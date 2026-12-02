@@ -883,11 +883,15 @@ def generate_canyon(
         sampling,
         endpoint_points,
     )
-    centre_distance = distance  # true distance to the route lines; ``distance`` is bent for the walls below
+    raw_min_distance = distance  # minimum Euclidean distance to any route centerline
+    centre_distance = distance  # distance to the governing corridor (edge-aware for mixed widths)
     if routes:
         widths = np.zeros(distance.shape, dtype=np.float64)
-        # Re-evaluate the minimum width at the closest route.  This preserves
-        # per-route widths at junctions without introducing topology.
+        best_ratio = np.full(distance.shape, np.inf, dtype=np.float64)
+        best_distance = np.full(distance.shape, np.inf, dtype=np.float64)
+        # Evaluate per-route normalized corridor-edge distance (d - w/2) / (w/2).
+        # Bit-for-bit identical to min(d) when all routes share one width, and eliminates
+        # cliff notches / pinching when wide and narrow routes meet at a junction.
         grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
         use_organic_routes = float(settings.slope_irregularity_hu) > 0.0
         # Domain-warped coordinates bend ruler-straight flank corridors into meandering natural canyons
@@ -896,9 +900,11 @@ def generate_canyon(
         wx_grid = grid_x + route_warp_scale * warp_dx
         wy_grid = grid_y + route_warp_scale * warp_dy
         fillet_k = min(float(settings.slope_irregularity_hu) * 1.9, 980.0) if use_organic_routes else 0.0
-        smin_warped = np.full(distance.shape, np.inf, dtype=np.float64)
+        smin_edge = np.full(distance.shape, np.inf, dtype=np.float64)
         for route in sorted(routes, key=lambda item: item.route_id):
             route_distance = np.full(distance.shape, np.inf, dtype=np.float64)
+            route_width = float(route.width_hu)
+            half_w = max(route_width * 0.5, 1.0)
             segments = list(zip(route.points, route.points[1:]))
             if endpoint_points is not None:
                 if route.start_endpoint is not None:
@@ -929,15 +935,19 @@ def generate_canyon(
                     w_px = first.x + w_param * delta_x
                     w_py = first.y + w_param * delta_y
                     seg_w_dist = np.hypot(wx_grid - w_px, wy_grid - w_py)
-                    smin_warped = smooth_min(smin_warped, seg_w_dist, fillet_k)
-            widths = np.where(
-                route_distance <= distance,
-                np.maximum(widths, float(route.width_hu)),
-                widths,
-            )
+                    smin_edge = smooth_min(smin_edge, seg_w_dist - half_w, fillet_k)
+            ratio = (route_distance - half_w) / half_w
+            closer = ratio < best_ratio
+            tied = ratio == best_ratio
+            best_ratio = np.where(closer, ratio, best_ratio)
+            best_distance = np.where(closer, route_distance, best_distance)
+            widths = np.where(closer, route_width, np.where(tied, np.maximum(widths, route_width), widths))
+        centre_distance = best_distance
+        distance = best_distance
         if use_organic_routes:
             # Blend smoothly from unwarped guaranteed corridor core into domain-warped smooth-min canyon walls!
             radius = np.maximum(widths / 2.0, 1.0)
+            smin_warped = smin_edge + radius
             core_blend = _smoothstep((centre_distance - radius * 0.85) / np.maximum(radius * 0.75, 128.0))
             # Never narrow the playable corridor below radius; allow natural river bends & corner fillets outside.
             organic_d = np.minimum(smin_warped, centre_distance) * (1.0 - 0.35 * core_blend) + smin_warped * (0.35 * core_blend)
@@ -1118,7 +1128,7 @@ def generate_canyon(
     if settings.floor_hills_hu > 0.0 and routes:
         # Mounds only on open ground: the route centre lane and every pad or basin stay flat.
         clear = np.maximum(widths * 0.2, HILL_LANE_HALF_HU)  # beyond one raster cell of the route centre
-        lane = np.clip((centre_distance - clear) / np.maximum(widths * 0.3, 1.0), 0.0, 1.0)
+        lane = np.clip((np.minimum(centre_distance, raw_min_distance) - clear) / np.maximum(widths * 0.3, 1.0), 0.0, 1.0)
         open_ground = factor >= 0.99
         keep_flat = pads
         for point, radius in stamps:

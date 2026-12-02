@@ -22,8 +22,9 @@ from .layout import (
     RouteType,
 )
 from .project_state import BorderStyle, ProjectState, generation_inputs
+from .route_curve import evaluate_catmull_rom
 from .skybox_settings import SkyboxSettings
-from .symmetry import SymmetryFixOptions, fix_symmetry
+from .symmetry import SymmetryFixOptions, SymmetryMode, fix_symmetry
 from .terrain.generator import apply_sculpt_strokes_to_terrain
 from .terrain.results import TerrainResult
 from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, WalkabilityMode
@@ -203,6 +204,49 @@ def _missing(entity: str, entity_id: str) -> StateValidationError:
     )
 
 
+def _move_attached_routes(
+    routes: tuple[Route, ...],
+    endpoint: RouteEndpoint,
+    delta_x: float,
+    delta_y: float,
+) -> tuple[Route, ...]:
+    """Shift endpoints (and spline endpoints) of all routes attached to ``endpoint``."""
+
+    if delta_x == 0.0 and delta_y == 0.0:
+        return routes
+    updated: list[Route] = []
+    changed = False
+    for route in routes:
+        start_match = route.start_endpoint == endpoint
+        end_match = route.end_endpoint == endpoint
+        if not start_match and not end_match:
+            updated.append(route)
+            continue
+        changed = True
+        points = list(route.points)
+        controls = list(route.control_points) if route.control_points is not None else None
+        if start_match:
+            points[0] = Point2D(points[0].x + delta_x, points[0].y + delta_y)
+            if controls is not None:
+                controls[0] = Point2D(controls[0].x + delta_x, controls[0].y + delta_y)
+        if end_match:
+            points[-1] = Point2D(points[-1].x + delta_x, points[-1].y + delta_y)
+            if controls is not None:
+                controls[-1] = Point2D(controls[-1].x + delta_x, controls[-1].y + delta_y)
+        if controls is not None and len(controls) >= 3:
+            new_points = evaluate_catmull_rom(controls, step_hu=max(160.0, float(route.width_hu) * 0.35))
+        else:
+            new_points = tuple(points)
+        updated.append(
+            replace(
+                route,
+                points=new_points,
+                control_points=tuple(controls) if controls is not None else None,
+            )
+        )
+    return tuple(updated) if changed else routes
+
+
 @dataclass(frozen=True)
 class AddResource:
     resource: Resource
@@ -215,15 +259,27 @@ class AddResource:
 @dataclass(frozen=True)
 class RemoveResource:
     resource_id: str
+    cascade_routes: bool = False
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
         matches = tuple(resource for resource in state.resources if resource.resource_id == self.resource_id)
         if not matches:
             raise _missing("resource", f"resources[{self.resource_id}]")
+        endpoint = RouteEndpoint.resource(self.resource_id)
+        routes = (
+            tuple(
+                route
+                for route in state.routes
+                if route.start_endpoint != endpoint and route.end_endpoint != endpoint
+            )
+            if self.cascade_routes
+            else state.routes
+        )
         return _replace_valid(
             state,
             resources=tuple(resource for resource in state.resources if resource.resource_id != self.resource_id),
+            routes=routes,
         )
 
 
@@ -235,15 +291,27 @@ class MoveResource:
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
-        if not any(resource.resource_id == self.resource_id for resource in state.resources):
+        existing = next(
+            (item for item in state.resources if item.resource_id == self.resource_id),
+            None,
+        )
+        if existing is None:
             raise _missing("resource", f"resources[{self.resource_id}]")
+        delta_x = self.x - existing.x
+        delta_y = self.y - existing.y
         resources = tuple(
             replace(resource, x=self.x, y=self.y)
             if resource.resource_id == self.resource_id
             else resource
             for resource in state.resources
         )
-        return _replace_valid(state, resources=resources)
+        routes = _move_attached_routes(
+            state.routes,
+            RouteEndpoint.resource(self.resource_id),
+            delta_x,
+            delta_y,
+        )
+        return _replace_valid(state, resources=resources, routes=routes)
 
 
 @dataclass(frozen=True)
@@ -479,59 +547,52 @@ class MoveJunction:
             else junction
             for junction in state.junctions
         )
-        routes = []
-        for route in state.routes:
-            points = list(route.points)
-            controls = list(route.control_points) if route.control_points is not None else None
-            if route.start_endpoint == RouteEndpoint.junction(self.junction_id):
-                points[0] = Point2D(points[0].x + delta_x, points[0].y + delta_y)
-                if controls is not None:
-                    controls[0] = Point2D(controls[0].x + delta_x, controls[0].y + delta_y)
-            if route.end_endpoint == RouteEndpoint.junction(self.junction_id):
-                points[-1] = Point2D(points[-1].x + delta_x, points[-1].y + delta_y)
-                if controls is not None:
-                    controls[-1] = Point2D(controls[-1].x + delta_x, controls[-1].y + delta_y)
-            routes.append(
-                replace(
-                    route,
-                    points=tuple(points),
-                    control_points=tuple(controls) if controls is not None else None,
-                )
-            )
-        return _replace_valid(state, junctions=junctions, routes=tuple(routes))
+        routes = _move_attached_routes(
+            state.routes,
+            RouteEndpoint.junction(self.junction_id),
+            delta_x,
+            delta_y,
+        )
+        return _replace_valid(state, junctions=junctions, routes=routes)
 
 
 @dataclass(frozen=True)
 class RemoveJunction:
-    """Remove a junction only when no route explicitly references it.
+    """Remove a junction (rejecting in-use junctions unless ``cascade_routes=True``).
 
-    Rejecting an in-use junction keeps the operation atomic and avoids
-    silently changing route topology or leaving invalid endpoint references.
+    When ``cascade_routes=True``, attached routes are removed atomically in the
+    same command so a single undo restores both the junction and its routes.
     """
 
     junction_id: str
+    cascade_routes: bool = False
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
         if not any(junction.junction_id == self.junction_id for junction in state.junctions):
             raise _missing("junction", f"junctions[{self.junction_id}]")
-        for route in state.routes:
-            endpoints = (route.start_endpoint, route.end_endpoint)
-            if any(
-                endpoint is not None
-                and endpoint.kind is EndpointKind.JUNCTION
-                and endpoint.node_id == self.junction_id
-                for endpoint in endpoints
-            ):
-                raise StateValidationError(
-                    (
-                        ValidationIssue(
-                            "junction_in_use",
-                            f"junctions[{self.junction_id}]",
-                            f"junction is referenced by route {route.route_id}",
-                        ),
+        endpoint = RouteEndpoint.junction(self.junction_id)
+        if not self.cascade_routes:
+            for route in state.routes:
+                if route.start_endpoint == endpoint or route.end_endpoint == endpoint:
+                    raise StateValidationError(
+                        (
+                            ValidationIssue(
+                                "junction_in_use",
+                                f"junctions[{self.junction_id}]",
+                                f"junction is referenced by route {route.route_id}",
+                            ),
+                        )
                     )
-                )
+        routes = (
+            tuple(
+                route
+                for route in state.routes
+                if route.start_endpoint != endpoint and route.end_endpoint != endpoint
+            )
+            if self.cascade_routes
+            else state.routes
+        )
         return _replace_valid(
             state,
             junctions=tuple(
@@ -539,6 +600,7 @@ class RemoveJunction:
                 for junction in state.junctions
                 if junction.junction_id != self.junction_id
             ),
+            routes=routes,
         )
 
 
@@ -553,9 +615,31 @@ class SetBase:
                 (ValidationIssue("invalid_type", "base", "expected a Base"),)
             )
         if self.base.faction is Faction.BE:
-            return _replace_valid(state, be_base=self.base)
+            previous = state.be_base
+            routes = (
+                _move_attached_routes(
+                    state.routes,
+                    RouteEndpoint.base(Faction.BE),
+                    self.base.x - previous.x,
+                    self.base.y - previous.y,
+                )
+                if previous is not None
+                else state.routes
+            )
+            return _replace_valid(state, be_base=self.base, routes=routes)
         if self.base.faction is Faction.NF:
-            return _replace_valid(state, nf_base=self.base)
+            previous = state.nf_base
+            routes = (
+                _move_attached_routes(
+                    state.routes,
+                    RouteEndpoint.base(Faction.NF),
+                    self.base.x - previous.x,
+                    self.base.y - previous.y,
+                )
+                if previous is not None
+                else state.routes
+            )
+            return _replace_valid(state, nf_base=self.base, routes=routes)
         raise StateValidationError(
             (ValidationIssue("invalid_enum", "base.faction", "unsupported faction"),)
         )
@@ -1066,6 +1150,63 @@ class AddRouteWithConnections:
             junctions=state.junctions + tuple(created_junctions),
             routes=tuple(routes),
         )
+
+
+@dataclass(frozen=True)
+class AddSymmetricRouteWithConnections:
+    """Atomically add a route and its mirrored counterpart under ``symmetry_mode``."""
+
+    route_id: str
+    mirror_route_id: str
+    route_type: RouteType
+    points: tuple[Point2D, ...]
+    width_hu: float
+    start_connection: RouteEndpoint | RouteAttachment
+    end_connection: RouteEndpoint | RouteAttachment
+    symmetry_mode: SymmetryMode
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        primary = AddRouteWithConnections(
+            self.route_id,
+            self.route_type,
+            self.points,
+            self.width_hu,
+            self.start_connection,
+            self.end_connection,
+        )
+        mid_state = primary.apply(state)
+        if self.symmetry_mode is SymmetryMode.OFF:
+            return mid_state
+
+        from .symmetry import is_self_symmetric_polyline, mirror_route_connection, symmetric_point
+
+        if is_self_symmetric_polyline(self.points, self.symmetry_mode):
+            return mid_state
+        m_start = mirror_route_connection(mid_state, self.start_connection, self.points[0], self.symmetry_mode)
+        m_end = mirror_route_connection(mid_state, self.end_connection, self.points[-1], self.symmetry_mode)
+        if m_start is None or m_end is None:
+            return mid_state
+        m_start_conn, m_start_pt = m_start
+        m_end_conn, m_end_pt = m_end
+        if _same_point(m_start_pt, m_end_pt):
+            return mid_state
+        interior = tuple(
+            symmetric_point(pt, self.symmetry_mode) or pt
+            for pt in self.points[1:-1]
+        )
+        mirrored_points = (m_start_pt, *interior, m_end_pt)
+        mirror_cmd = AddRouteWithConnections(
+            self.mirror_route_id,
+            self.route_type,
+            mirrored_points,
+            self.width_hu,
+            m_start_conn,
+            m_end_conn,
+        )
+        try:
+            return mirror_cmd.apply(mid_state)
+        except StateValidationError:
+            return mid_state
 
 
 @dataclass(frozen=True)

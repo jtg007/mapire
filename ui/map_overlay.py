@@ -115,6 +115,7 @@ _TOOL_CATEGORY_HEADERS: dict[EditorTool, str] = {
 
 VIEW_LAYOUT = "layout"
 VIEW_TERRAIN = "terrain"
+VIEW_TOPO = "topo"
 VIEW_3D = "3d"
 
 _BE = QColor(BE_BLUE)
@@ -565,7 +566,8 @@ class MapViewSwitch(_FloatingFrame):
         for key, title, tip in (
             (VIEW_LAYOUT, "Layout", "Only bases, routes, resources and build plots (1)."),
             (VIEW_TERRAIN, "Terrain", "Generated terrain under the layout – exact exported heights (2)."),
-            (VIEW_3D, "3D", "Interactive 3D OpenGL view of the exported terrain, sky and props (3)."),
+            (VIEW_TOPO, "Topo", "Topographical elevation hillshade, water depth and 256 / 1024 HU contour lines (3)."),
+            (VIEW_3D, "3D", "Interactive 3D OpenGL view of the exported terrain, sky and props (4)."),
         ):
             button = QToolButton(seg_frame)
             button.setObjectName("mapSegmentButton")
@@ -590,6 +592,7 @@ class MapViewSwitch(_FloatingFrame):
 
     def set_view(self, view: str, terrain_available: bool) -> None:
         self.buttons[VIEW_TERRAIN].setEnabled(terrain_available)
+        self.buttons[VIEW_TOPO].setEnabled(terrain_available)
         self.buttons[VIEW_3D].setEnabled(terrain_available)
         if view in self.buttons:
             self.buttons[view].setChecked(True)
@@ -889,6 +892,8 @@ class MapToolOptionsBar(_FloatingFrame):
     prop_display_changed = Signal()
     simplify_route_requested = Signal()
     bend_radius_changed = Signal(float)
+    route_width_previewed = Signal(float)
+    route_width_committed = Signal(float)
 
     _PROP_CHOICES: tuple[tuple[str, str], ...] = (
         ("tree", "Tree (large)"),
@@ -1085,6 +1090,15 @@ class MapToolOptionsBar(_FloatingFrame):
         rt_layout = QHBoxLayout(self.route_container)
         rt_layout.setContentsMargins(0, 0, 0, 0)
         rt_layout.setSpacing(6)
+        self._route_width_hu = 2048.0
+        self.route_width_label = QLabel("Width: 2048", self.route_container)
+        self.route_width_slider = QSlider(Qt.Orientation.Horizontal, self.route_container)
+        self.route_width_slider.setRange(4, 64)  # * 64 HU -> 256..4096 HU
+        self.route_width_slider.setValue(32)
+        self.route_width_slider.setFixedWidth(96)
+        self.route_width_slider.setToolTip("Corridor width of the selected route in Hammer units.")
+        self.route_width_slider.valueChanged.connect(self._on_route_width_slider_changed)
+        self.route_width_slider.sliderReleased.connect(self._on_route_width_slider_released)
         self.bend_radius_label = QLabel("Bend: 1536", self.route_container)
         self.bend_radius_slider = QSlider(Qt.Orientation.Horizontal, self.route_container)
         self.bend_radius_slider.setRange(2, 16)  # * 256 HU -> 512..4096 HU
@@ -1097,6 +1111,8 @@ class MapToolOptionsBar(_FloatingFrame):
             "Reduce dense or jagged route points into a few clean smooth curve handles."
         )
         self.simplify_route_button.clicked.connect(self.simplify_route_requested)
+        rt_layout.addWidget(self.route_width_label)
+        rt_layout.addWidget(self.route_width_slider)
         rt_layout.addWidget(self.bend_radius_label)
         rt_layout.addWidget(self.bend_radius_slider)
         rt_layout.addWidget(self.simplify_route_button)
@@ -1178,6 +1194,38 @@ class MapToolOptionsBar(_FloatingFrame):
     @property
     def bend_radius_hu(self) -> float:
         return float(self.bend_radius_slider.value() * 256)
+
+    @property
+    def route_width_hu(self) -> float:
+        return self._route_width_hu
+
+    def set_route_width(self, width_hu: float) -> None:
+        """Load the selected route's corridor width without emitting edit signals."""
+
+        self._route_width_hu = max(1.0, float(width_hu))
+        step = max(
+            self.route_width_slider.minimum(),
+            min(self.route_width_slider.maximum(), round(self._route_width_hu / 64.0)),
+        )
+        was_blocked = self.route_width_slider.blockSignals(True)
+        self.route_width_slider.setValue(step)
+        self.route_width_slider.blockSignals(was_blocked)
+        self.route_width_label.setText(f"Width: {self._route_width_hu:g}")
+        self.adjustSize()
+
+    def _on_route_width_slider_changed(self, value: int) -> None:
+        self._route_width_hu = float(value * 64)
+        self.route_width_label.setText(f"Width: {self._route_width_hu:.0f}")
+        self.adjustSize()
+        if self.route_width_slider.isSliderDown():
+            self.route_width_previewed.emit(self._route_width_hu)
+        else:
+            self.route_width_committed.emit(self._route_width_hu)
+
+    def _on_route_width_slider_released(self) -> None:
+        self._route_width_hu = float(self.route_width_slider.value() * 64)
+        self.route_width_label.setText(f"Width: {self._route_width_hu:.0f}")
+        self.route_width_committed.emit(self._route_width_hu)
 
     def adjust_sculpt_radius(self, delta_steps: int) -> None:
         self.radius_slider.setValue(max(self.radius_slider.minimum(), min(self.radius_slider.maximum(), self.radius_slider.value() + delta_steps)))
@@ -1286,6 +1334,8 @@ class MapToolOptionsBar(_FloatingFrame):
             "Replace the selected prop with this model type." if tool is EditorTool.SELECT
             else "Choose the prop model type to place."
         )
+        self.route_width_label.setVisible(route_selected)
+        self.route_width_slider.setVisible(route_selected)
         self.simplify_route_button.setEnabled(route_selected)
         self.sculpt_container.setVisible(show_sculpt)
         self.plot_container.setVisible(show_plot)
@@ -1538,6 +1588,7 @@ __all__ = [
     "VIEW_3D",
     "VIEW_LAYOUT",
     "VIEW_TERRAIN",
+    "VIEW_TOPO",
     "add_popover_section",
     "add_popover_toggle_row",
     "draw_map_badge",

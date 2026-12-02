@@ -101,6 +101,9 @@ class TerrainSettings:
     wall_shape: WallShape = WallShape.GENTLE
     variation: TerrainVariation = TerrainVariation.SMOOTH
     default_route_width_hu: float = 1024.0
+    # Optional explicit width for manually placed SIDE routes. ``None`` defaults to half of
+    # ``default_route_width_hu`` (minimum 256 HU) so side routes are visually and tactically narrower.
+    side_route_width_hu: float | None = None
     # These fields are intentionally optional.  Existing schema-2 projects do
     # not contain them and continue to describe the same non-custom terrain.
     # A custom raster is an external input; its HU range must be explicit.
@@ -163,6 +166,22 @@ class TerrainSettings:
         """Explicitly named alias for the public terrain variation setting."""
 
         return self.variation
+
+    @property
+    def effective_side_route_width_hu(self) -> float:
+        """Default width for new SIDE routes (explicit override or half of main route width)."""
+
+        if self.side_route_width_hu is not None:
+            return float(self.side_route_width_hu)
+        return max(256.0, float(self.default_route_width_hu) * 0.5)
+
+    def route_width_for_type(self, route_type: object) -> float:
+        """Return default corridor width for ``route_type`` (MAIN vs SIDE)."""
+
+        value = getattr(route_type, "value", route_type)
+        if value == "SIDE":
+            return self.effective_side_route_width_hu
+        return float(self.default_route_width_hu)
 
     @property
     def custom_heightmap_path(self) -> str | None:

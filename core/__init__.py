@@ -13,6 +13,7 @@ from .errors import (
 )
 from .commands import (
     AddRouteWithConnections,
+    AddSymmetricRouteWithConnections,
     AddJunction,
     AddBuildPlot,
     AddManualProp,

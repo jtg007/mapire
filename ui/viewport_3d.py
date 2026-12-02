@@ -2579,6 +2579,7 @@ class TerrainViewport3D(QWidget):
     overlays_changed = Signal(object)
     viewport_changed = Signal(object)
     tool_changed = Signal(object)       # EditorTool
+    selection_changed = Signal(object)  # Selection | None
     symmetry_changed = Signal(object)   # SymmetryMode
     fix_symmetry_requested = Signal(object)  # SymmetryFixOptions
     snap_changed = Signal(float)        # grid_hu
@@ -2804,6 +2805,7 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.prop_display_changed.connect(self.context_changed.emit)
         self.tool_options_bar.simplify_route_requested.connect(self._simplify_selected_route_3d)
         self.tool_options_bar.bend_radius_changed.connect(lambda _r: (self._position_floating(), self.context_changed.emit()))
+        self.tool_options_bar.route_width_committed.connect(self._on_route_width_committed_3d)
 
         self.hint = MapHint(self)
         self.cursor_hud = MapCursorHud(self)
@@ -2947,6 +2949,29 @@ class TerrainViewport3D(QWidget):
             self.layout_edited.emit()
         self._refresh_tool_overlay()
 
+    def _on_route_width_committed_3d(self, width_hu: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            route = self.controller.route(self.selection.object_id)
+        except StopIteration:
+            return
+        width = float(width_hu)
+        if width <= 0.0 or abs(width - float(route.width_hu)) < 1e-6:
+            return
+        updated = self._try_result(
+            lambda: self.controller.set_route_width(route.route_id, width, symmetry_mode=self.symmetry_mode)
+        )
+        if updated:
+            if len(updated) > 1:
+                self._emit_status(
+                    f"Set {updated[0].route_id} & {updated[1].route_id} width to {width:.0f} HU (mirrored). Ctrl+Z undoes."
+                )
+            else:
+                self._emit_status(f"Set {route.route_id} width to {width:.0f} HU. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self._refresh_tool_overlay()
+
     def _on_prop_options_changed(self) -> None:
         if self.current_tool is EditorTool.SELECT and self.selection is not None and self.selection.kind is SelectionKind.PROP:
             try:
@@ -2966,6 +2991,36 @@ class TerrainViewport3D(QWidget):
         self._refresh_tool_overlay()
         self.context_changed.emit()
 
+    def _delete_selection_with_confirmation_3d(self, sel: Selection) -> bool:
+        attached = self.controller.attached_routes_for_selection(sel)
+        cascade = False
+        if attached:
+            from PySide6.QtWidgets import QMessageBox
+
+            kind_label = "resource" if sel.kind is SelectionKind.RESOURCE else "junction"
+            count = len(attached)
+            plural = "s" if count != 1 else ""
+            answer = QMessageBox.question(
+                self,
+                f"Delete {kind_label} with attached routes?",
+                f"{sel.object_id} has {count} attached route{plural}.\n"
+                f"Delete the {kind_label} together with its attached route{plural}?\n\n"
+                "(You can undo this with Ctrl+Z.)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self._emit_status("Deletion cancelled.")
+                return False
+            cascade = True
+        if not self._try(lambda: self.controller.delete_selection(sel, cascade_routes=cascade)):
+            return False
+        if cascade:
+            count = len(attached)
+            plural = "s" if count != 1 else ""
+            self._emit_status(f"Deleted {sel.object_id} and {count} attached route{plural} in 3D. Ctrl+Z undoes.")
+        return True
+
     def _delete_selected_3d(self) -> None:
         if (
             self.canvas._scene_backend is not None
@@ -2977,10 +3032,11 @@ class TerrainViewport3D(QWidget):
         if self.selection is None:
             return
         sel = self.selection
-        if self._try(lambda: self.controller.delete_selection(sel)):
+        if self._delete_selection_with_confirmation_3d(sel):
             self._set_selection_3d(None)
             label = "prop" if sel.kind is SelectionKind.PROP else sel.object_id
-            self._emit_status(f"Deleted {label} in 3D. Ctrl+Z undoes.")
+            if not self.controller.attached_routes_for_selection(sel):
+                self._emit_status(f"Deleted {label} in 3D. Ctrl+Z undoes.")
             if sel.kind is not SelectionKind.PROP:
                 self.layout_edited.emit()
 
@@ -2989,6 +3045,7 @@ class TerrainViewport3D(QWidget):
         self._sync_prop_options()
         self._position_floating()
         self._refresh_tool_overlay()
+        self.selection_changed.emit(sel)
         self.context_changed.emit()
 
     def _sync_prop_options(self) -> None:
@@ -3005,7 +3062,8 @@ class TerrainViewport3D(QWidget):
                     self._cancel_active_gesture()
         if route_sel:
             try:
-                self.controller.route(self.selection.object_id)
+                route = self.controller.route(self.selection.object_id)
+                self.tool_options_bar.set_route_width(route.width_hu)
             except StopIteration:
                 route_sel = False
         self.tool_options_bar.show_for_tool(
@@ -3369,7 +3427,7 @@ class TerrainViewport3D(QWidget):
             return
         if tool is EditorTool.DELETE:
             sel = selection or self._object_at_world(world)
-            if sel is not None and self._try(lambda: self.controller.delete_selection(sel)):
+            if sel is not None and self._delete_selection_with_confirmation_3d(sel):
                 label = "prop" if sel.kind is SelectionKind.PROP else sel.object_id
                 self._emit_status(f"Deleted {label} in 3D. Ctrl+Z undoes.")
                 if sel.kind is not SelectionKind.PROP:
@@ -3553,7 +3611,11 @@ class TerrainViewport3D(QWidget):
         end_conn, end_pos = conn
         pts = tuple(self._route_points if self._route_points[-1] == end_pos else [*self._route_points, end_pos])
         rtype = RouteType.MAIN if self.current_tool is EditorTool.MAIN_ROUTE else RouteType.SIDE
-        route = self._try_result(lambda: self.controller.add_route_with_connections(rtype, pts, self._route_start, end_conn))
+        route = self._try_result(
+            lambda: self.controller.add_route_with_connections(
+                rtype, pts, self._route_start, end_conn, symmetry_mode=self.symmetry_mode
+            )
+        )
         if route is not None:
             self._route_start = None
             self._route_points.clear()

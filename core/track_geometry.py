@@ -109,16 +109,6 @@ def _fillet(points: list[XY], radius_hu: float) -> list[XY]:
     return _dedupe(out)
 
 
-def _back_on_route(points: list[XY], lead: XY) -> XY:
-    """Point on the route's first segment as far from its node as ``lead`` is, so the shortcut from the trunk
-    back onto the route stays next to the node (inside its base pad) instead of cutting across walls."""
-
-    node, nxt = points[0], points[1]
-    length = min(math.dist(node, lead), 0.5 * math.dist(node, nxt))
-    direction = _unit(nxt[0] - node[0], nxt[1] - node[1]) or (0.0, 0.0)
-    return (node[0] + direction[0] * length, node[1] + direction[1] * length)
-
-
 def _polyline_length(points: list[XY]) -> float:
     return sum(math.dist(a, b) for a, b in zip(points, points[1:]))
 
@@ -280,8 +270,14 @@ def track_polylines(
         chains.append((points, first_end, last_end))
 
     def lead_in(end: tuple[str, bool], node_point: XY, branch_dir: XY) -> tuple[str, XY | None, list[tuple[XY, XY]]]:
-        """How a branch end joins its node's trunk: ("before", point) runs in along a trunk arm (node passed
-        through), ("after", point) runs out along the single trunk arm of a dead-end node such as a base."""
+        """How a branch end joins its node's trunk:
+
+        - ``("before", point, trunk_segments)``: smooth tangential lead-in along a 2-arm junction trunk
+          when the turn angle is at most ``MAX_TRUNK_TURN_DEGREES``.
+        - ``("trim", None, trunk_segments)``: keep the branch strictly on its own route centreline and
+          trim it where it reaches ``clearance_hu`` from the trunk (used at dead-end nodes such as bases
+          and resources, and for sharp turns > ``MAX_TRUNK_TURN_DEGREES`` so tracks never drift off-route).
+        """
 
         key = node_of.get(end)
         if key is None or key not in trunk_arms:
@@ -294,22 +290,18 @@ def track_polylines(
             line = lines[trunk_arm.route_id] if trunk_arm.at_start else list(reversed(lines[trunk_arm.route_id]))
             trunk_segments.append((line[0], line[1]))
         if len(trunk) == 1:
-            arm = trunk[0]
-            turn = _turn_degrees(arm.direction, branch_dir)
-            mode = "after"
-        else:
-            turn, arm = min(
-                ((_turn_degrees((-a.direction[0], -a.direction[1]), branch_dir), a) for a in trunk),
-                key=lambda item: item[0],
-            )
-            mode = "before"
-        if turn < 1.0 or turn > MAX_TRUNK_TURN_DEGREES + 45.0:
-            return "", None, []
+            return "trim", None, trunk_segments
+        turn, arm = min(
+            ((_turn_degrees((-a.direction[0], -a.direction[1]), branch_dir), a) for a in trunk),
+            key=lambda item: item[0],
+        )
+        if turn < 1.0 or turn > MAX_TRUNK_TURN_DEGREES:
+            return "trim", None, trunk_segments
         trunk_line = lines[arm.route_id] if arm.at_start else list(reversed(lines[arm.route_id]))
         wanted = 2.0 * radius_hu * math.tan(math.radians(turn) / 2.0)
         length = min(wanted, math.dist(trunk_line[0], trunk_line[1]))
         point = (node_point[0] + arm.direction[0] * length, node_point[1] + arm.direction[1] * length)
-        return mode, point, trunk_segments
+        return "before", point, trunk_segments
 
     result: list[tuple[XY, ...]] = []
     for points, first_end, last_end in chains:
@@ -320,19 +312,14 @@ def track_polylines(
         head_mode, head, head_trunk = lead_in(first_end, points[0], head_dir) if head_dir else ("", None, [])
         tail_mode, tail, tail_trunk = lead_in(last_end, points[-1], tail_dir) if tail_dir else ("", None, [])
         extended = list(points)
-        if head_mode == "before":
+        if head_mode == "before" and head is not None:
             extended = [head] + extended
-        elif head_mode == "after":
-            extended = [extended[0], head, _back_on_route(extended, head)] + extended[1:]
-        if tail_mode == "before":
+        if tail_mode == "before" and tail is not None:
             extended = extended + [tail]
-        elif tail_mode == "after":
-            back = _back_on_route(list(reversed(extended)), tail)
-            extended = extended[:-1] + [back, tail, extended[-1]]
         smooth = _fillet(_dedupe(extended), radius_hu)
-        if head and clearance_hu > 0.0:
+        if head_trunk and clearance_hu > 0.0:
             smooth = _cut_start(smooth, head_trunk, clearance_hu)
-        if tail and clearance_hu > 0.0 and smooth:
+        if tail_trunk and clearance_hu > 0.0 and smooth:
             smooth = list(reversed(_cut_start(list(reversed(smooth)), tail_trunk, clearance_hu)))
         if len(smooth) >= 2:
             result.append(tuple(smooth))

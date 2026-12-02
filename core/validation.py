@@ -408,6 +408,16 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                     "must be a finite number > 0",
                 )
             )
+        if settings.side_route_width_hu is not None and (
+            not _is_finite_number(settings.side_route_width_hu) or settings.side_route_width_hu <= 0
+        ):
+            issues.append(
+                ValidationIssue(
+                    "invalid_width",
+                    "terrain_settings.side_route_width_hu",
+                    "must be None or a finite number > 0",
+                )
+            )
         for pad_field in ("base_pad_radius_hu", "resource_pad_radius_hu"):
             pad_value = getattr(settings, pad_field)
             if pad_value is not None and (not _is_finite_number(pad_value) or pad_value <= 0):

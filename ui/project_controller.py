@@ -17,6 +17,7 @@ from core import (
     AddJunction,
     AddManualProp,
     AddRouteWithConnections,
+    AddSymmetricRouteWithConnections,
     AddResource,
     AddRoute,
     AddSculptStrokes,
@@ -1146,8 +1147,8 @@ class ProjectController:
     def move_resource(self, resource_id: str, x: float, y: float) -> ProjectState:
         return self.execute(MoveResource(resource_id, x, y))
 
-    def remove_resource(self, resource_id: str) -> ProjectState:
-        return self.execute(RemoveResource(resource_id))
+    def remove_resource(self, resource_id: str, *, cascade_routes: bool = False) -> ProjectState:
+        return self.execute(RemoveResource(resource_id, cascade_routes=cascade_routes))
 
     def add_junction(self, x: float, y: float, junction_id: str | None = None) -> Junction:
         junction = Junction(junction_id or self._next_id("junction", (item.junction_id for item in self.draft_state.junctions)), x, y)
@@ -1157,8 +1158,8 @@ class ProjectController:
     def move_junction(self, junction_id: str, x: float, y: float) -> ProjectState:
         return self.execute(MoveJunction(junction_id, x, y))
 
-    def remove_junction(self, junction_id: str) -> ProjectState:
-        return self.execute(RemoveJunction(junction_id))
+    def remove_junction(self, junction_id: str, *, cascade_routes: bool = False) -> ProjectState:
+        return self.execute(RemoveJunction(junction_id, cascade_routes=cascade_routes))
 
     def add_route(
         self,
@@ -1174,7 +1175,7 @@ class ProjectController:
             route_id or self._next_id("route", (item.route_id for item in self.draft_state.routes)),
             route_type,
             tuple(points),
-            self.draft_state.terrain_settings.default_route_width_hu if width_hu is None else width_hu,
+            self.draft_state.terrain_settings.route_width_for_type(route_type) if width_hu is None else width_hu,
             start_endpoint,
             end_endpoint,
         )
@@ -1190,20 +1191,66 @@ class ProjectController:
         *,
         width_hu: float | None = None,
         route_id: str | None = None,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
     ) -> Route:
-        """Add a route, optionally creating explicit route-attachment junctions."""
+        """Add a route, optionally creating explicit route-attachment junctions (and symmetric mirror)."""
 
-        identifier = route_id or self._next_id("route", (item.route_id for item in self.draft_state.routes))
-        command = AddRouteWithConnections(
-            identifier,
-            route_type,
-            tuple(points),
-            self.draft_state.terrain_settings.default_route_width_hu if width_hu is None else width_hu,
-            start_connection,
-            end_connection,
+        existing_ids = {item.route_id for item in self.draft_state.routes}
+        identifier = route_id or self._next_id("route", existing_ids)
+        effective_width = (
+            self.draft_state.terrain_settings.route_width_for_type(route_type)
+            if width_hu is None
+            else width_hu
         )
+        if symmetry_mode is not SymmetryMode.OFF:
+            mirror_id = self._next_id("route", existing_ids | {identifier})
+            command = AddSymmetricRouteWithConnections(
+                identifier,
+                mirror_id,
+                route_type,
+                tuple(points),
+                effective_width,
+                start_connection,
+                end_connection,
+                symmetry_mode,
+            )
+        else:
+            command = AddRouteWithConnections(
+                identifier,
+                route_type,
+                tuple(points),
+                effective_width,
+                start_connection,
+                end_connection,
+            )
         self.execute(command)
         return next(route for route in self.draft_state.routes if route.route_id == identifier)
+
+    def set_route_width(
+        self,
+        route_id: str,
+        width_hu: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> tuple[Route, ...]:
+        """Set one route's width, optionally mirroring the change to its symmetric partner."""
+
+        from core.symmetry import find_symmetric_route
+
+        width = float(width_hu)
+        route = self.route(route_id)
+        updated_primary = replace(route, width_hu=width)
+        partner = (
+            find_symmetric_route(self.draft_state, route_id, symmetry_mode)
+            if symmetry_mode is not SymmetryMode.OFF
+            else None
+        )
+        if partner is not None and abs(float(partner.width_hu) - width) >= 1e-6:
+            updated_partner = replace(partner, width_hu=width)
+            self.execute(CompoundCommand((UpdateRoute(updated_primary), UpdateRoute(updated_partner))))
+            return (updated_primary, updated_partner)
+        self.execute(UpdateRoute(updated_primary))
+        return (updated_primary,)
 
     def update_route(self, route: Route) -> ProjectState:
         return self.execute(UpdateRoute(route))
@@ -1236,15 +1283,30 @@ class ProjectController:
             return self.execute(MoveRoute(selection.object_id, delta_x, delta_y))
         raise ValueError(f"unsupported selection kind: {selection.kind}")
 
-    def delete_selection(self, selection: Selection) -> ProjectState:
+    def attached_routes_for_selection(self, selection: Selection) -> tuple[Route, ...]:
+        """Return all routes attached to a resource or junction selection."""
+
         if selection.kind is SelectionKind.RESOURCE:
-            return self.remove_resource(selection.object_id)
+            endpoint = RouteEndpoint.resource(selection.object_id)
+        elif selection.kind is SelectionKind.JUNCTION:
+            endpoint = RouteEndpoint.junction(selection.object_id)
+        else:
+            return ()
+        return tuple(
+            route
+            for route in self.draft_state.routes
+            if route.start_endpoint == endpoint or route.end_endpoint == endpoint
+        )
+
+    def delete_selection(self, selection: Selection, *, cascade_routes: bool = False) -> ProjectState:
+        if selection.kind is SelectionKind.RESOURCE:
+            return self.remove_resource(selection.object_id, cascade_routes=cascade_routes)
         if selection.kind is SelectionKind.BUILD_PLOT:
             return self.remove_build_plot(selection.object_id)
         if selection.kind is SelectionKind.PROP:
             return self.remove_prop(selection.object_id)
         if selection.kind is SelectionKind.JUNCTION:
-            return self.remove_junction(selection.object_id)
+            return self.remove_junction(selection.object_id, cascade_routes=cascade_routes)
         if selection.kind is SelectionKind.ROUTE:
             return self.remove_route(selection.object_id)
         raise ValueError("bases cannot be deleted in Phase 3")

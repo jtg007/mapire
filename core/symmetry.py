@@ -2982,6 +2982,157 @@ def format_symmetry_report(report: SymmetryFixReport) -> str:
     return f"Fixed {mode_label} symmetry: {summary}{shift_str}. Ctrl+Z to undo.{warn_str}"
 
 
+def _sample_polyline_points(points: Sequence[Point2D], count: int = 5) -> tuple[Point2D, ...]:
+    if len(points) <= 1:
+        return tuple(points)
+    lengths = [math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(points, points[1:])]
+    total = sum(lengths)
+    if total <= 1e-6:
+        return (points[0], points[-1])
+    samples: list[Point2D] = []
+    for i in range(max(2, count)):
+        target = total * (i / max(count - 1, 1))
+        acc = 0.0
+        for (a, b), seg_len in zip(zip(points, points[1:]), lengths):
+            if acc + seg_len >= target - 1e-6 or seg_len <= 1e-6:
+                t = 0.0 if seg_len <= 1e-6 else max(0.0, min(1.0, (target - acc) / seg_len))
+                samples.append(Point2D(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+                break
+            acc += seg_len
+        else:
+            samples.append(points[-1])
+    return tuple(samples)
+
+
+def is_self_symmetric_polyline(
+    points: Sequence[Point2D],
+    mode: SymmetryMode,
+    *,
+    tolerance_hu: float = 128.0,
+) -> bool:
+    """Return True when ``T(points)`` coincides with ``points`` (forward or reversed)."""
+
+    if mode is SymmetryMode.OFF or len(points) < 2:
+        return False
+    sampled = _sample_polyline_points(points, count=5)
+    mirrored = tuple(symmetric_point(p, mode) or p for p in sampled)
+    fwd = max(_dist(a, b) for a, b in zip(sampled, mirrored))
+    rev = max(_dist(a, b) for a, b in zip(sampled, reversed(mirrored)))
+    return min(fwd, rev) <= float(tolerance_hu)
+
+
+def find_symmetric_route(
+    state: ProjectState,
+    route_id: str,
+    mode: SymmetryMode,
+    *,
+    tolerance_hu: float = 384.0,
+) -> Route | None:
+    """Return the distinct symmetric partner of ``route_id`` under ``mode``, or ``None``."""
+
+    if mode is SymmetryMode.OFF:
+        return None
+    target = next((r for r in state.routes if r.route_id == route_id), None)
+    if target is None or len(target.points) < 2:
+        return None
+    if is_self_symmetric_polyline(target.points, mode, tolerance_hu=min(128.0, float(tolerance_hu))):
+        return None
+    target_samples = _sample_polyline_points(target.points, count=5)
+    mirrored_samples = tuple(symmetric_point(p, mode) or p for p in target_samples)
+    best_route: Route | None = None
+    best_err = float(tolerance_hu)
+    for other in state.routes:
+        if other.route_id == route_id or len(other.points) < 2:
+            continue
+        other_samples = _sample_polyline_points(other.points, count=5)
+        fwd = max(_dist(a, b) for a, b in zip(mirrored_samples, other_samples))
+        rev = max(_dist(a, b) for a, b in zip(mirrored_samples, reversed(other_samples)))
+        err = min(fwd, rev)
+        if err <= best_err:
+            best_err = err
+            best_route = other
+    return best_route
+
+
+def _closest_point_on_route(route: Route, point: Point2D) -> tuple[float, Point2D]:
+    best_dist = math.inf
+    best_pt = route.points[0]
+    for a, b in zip(route.points, route.points[1:]):
+        dx = b.x - a.x
+        dy = b.y - a.y
+        lsq = dx * dx + dy * dy
+        if lsq <= 1e-9:
+            proj = a
+        else:
+            t = max(0.0, min(1.0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / lsq))
+            proj = Point2D(a.x + t * dx, a.y + t * dy)
+        d = _dist(point, proj)
+        if d < best_dist:
+            best_dist = d
+            best_pt = proj
+    return best_dist, best_pt
+
+
+def mirror_route_connection(
+    state: ProjectState,
+    connection: object,
+    point: Point2D,
+    mode: SymmetryMode,
+    *,
+    snap_tolerance_hu: float = 384.0,
+) -> tuple[object, Point2D] | None:
+    """Resolve the mirrored ``(RouteEndpoint | RouteAttachment, Point2D)`` in ``state``."""
+
+    m_pt = symmetric_point(point, mode)
+    if m_pt is None:
+        return None
+    tol = float(snap_tolerance_hu)
+    if isinstance(connection, RouteEndpoint):
+        if connection.kind is EndpointKind.BASE:
+            bases = [b for b in (state.be_base, state.nf_base) if b is not None]
+            best_base = min(bases, key=lambda b: _dist(Point2D(b.x, b.y), m_pt), default=None)
+            if best_base is not None and _dist(Point2D(best_base.x, best_base.y), m_pt) <= max(tol, 1024.0):
+                return RouteEndpoint.base(best_base.faction), Point2D(best_base.x, best_base.y)
+            return None
+        if connection.kind is EndpointKind.RESOURCE:
+            best_res = min(state.resources, key=lambda r: _dist(Point2D(r.x, r.y), m_pt), default=None)
+            if best_res is not None and _dist(Point2D(best_res.x, best_res.y), m_pt) <= tol:
+                return RouteEndpoint.resource(best_res.resource_id), Point2D(best_res.x, best_res.y)
+            return None
+        if connection.kind is EndpointKind.JUNCTION:
+            best_junc = min(state.junctions, key=lambda j: _dist(Point2D(j.x, j.y), m_pt), default=None)
+            if best_junc is not None and _dist(Point2D(best_junc.x, best_junc.y), m_pt) <= tol:
+                return RouteEndpoint.junction(best_junc.junction_id), Point2D(best_junc.x, best_junc.y)
+            # Fall through to route attachment lookup if no mirrored junction exists yet.
+
+    # RouteAttachment (or unsplit mirrored junction): reuse nearby junction first, else attach to nearest route.
+    best_junc = min(state.junctions, key=lambda j: _dist(Point2D(j.x, j.y), m_pt), default=None)
+    if best_junc is not None and _dist(Point2D(best_junc.x, best_junc.y), m_pt) <= 128.0:
+        return RouteEndpoint.junction(best_junc.junction_id), Point2D(best_junc.x, best_junc.y)
+
+    from .commands import RouteAttachment
+
+    best_route: Route | None = None
+    best_proj: Point2D | None = None
+    best_d = tol
+    for route in state.routes:
+        if route.start_endpoint is None or route.end_endpoint is None:
+            continue
+        d, proj = _closest_point_on_route(route, m_pt)
+        if d <= best_d:
+            best_d = d
+            best_route = route
+            best_proj = proj
+    if best_route is not None and best_proj is not None:
+        # If projected point lands right on an endpoint of best_route, reuse that endpoint cleanly.
+        if _dist(best_proj, best_route.points[0]) <= 64.0:
+            return best_route.start_endpoint, best_route.points[0]
+        if _dist(best_proj, best_route.points[-1]) <= 64.0:
+            return best_route.end_endpoint, best_route.points[-1]
+        return RouteAttachment(best_route.route_id, best_proj), best_proj
+    return None
+
+
 __all__ = [
     "SymmetryFixOptions",
     "SymmetryFixReport",
@@ -2993,9 +3144,12 @@ __all__ = [
     "axis_distance",
     "clamp_symmetric",
     "evaluate_catmull_rom",
+    "find_symmetric_route",
     "fix_symmetry",
     "format_symmetry_report",
+    "is_self_symmetric_polyline",
     "measure_symmetry",
+    "mirror_route_connection",
     "project_to_axis",
     "resolve_symmetry_mode",
     "symmetric_point",

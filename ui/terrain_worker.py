@@ -73,6 +73,7 @@ class TerrainWorkflowFailure:
 class TerrainWorkflowWorker(QObject):
     """Staged terrain worker: Stage A emits terrain; Stage B emits props early, then full views."""
 
+    progress = Signal(int, str)
     terrain_ready = Signal(object)
     props_ready = Signal(object)
     succeeded = Signal(object)
@@ -102,6 +103,7 @@ class TerrainWorkflowWorker(QObject):
                 if self._is_cancelled():
                     return
                 # Stage A: generate heightfield & walkability and publish immediately.
+                self.progress.emit(10, "Shaping terrain…")
                 terrain = generate_terrain(self._request.state, sampling=self._request.sampling)
                 if self._is_cancelled():
                     return
@@ -111,6 +113,7 @@ class TerrainWorkflowWorker(QObject):
                 # appearance renders once with all props before slow sightlines (~250 ms).
                 if self._is_cancelled():
                     return
+                self.progress.emit(58, "Analyzing terrain…")
                 analysis = analyze_terrain(
                     self._request.state,
                     terrain,
@@ -118,6 +121,7 @@ class TerrainWorkflowWorker(QObject):
                 )
                 if self._is_cancelled():
                     return
+                self.progress.emit(72, "Placing props…")
                 profile = gui_starter_profile(self._request.state)
                 density = float(profile.prop_density)
                 base_props = (
@@ -136,6 +140,7 @@ class TerrainWorkflowWorker(QObject):
                 # Stage B2: minimap (~9 ms), then sightlines last.
                 if self._is_cancelled():
                     return
+                self.progress.emit(84, "Rendering minimap…")
                 minimap = render_minimap(
                     self._request.state,
                     terrain,
@@ -146,9 +151,11 @@ class TerrainWorkflowWorker(QObject):
                 )
                 if self._is_cancelled():
                     return
+                self.progress.emit(92, "Computing sightlines…")
                 sightlines = analyze_sightlines(self._request.state, terrain)
                 if self._is_cancelled():
                     return
+                self.progress.emit(100, "Terrain ready")
             except Exception as error:
                 if not self._is_cancelled():
                     self.failed.emit(TerrainWorkflowFailure(self._request, self._message(error)))

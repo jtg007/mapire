@@ -714,6 +714,40 @@ def _paint_tracks(colour, state, textures, px_hu, xs, ys, width_hu, *, main_only
         colour[painted] = colour[painted] * (np.float32(1.0) - a) + best_rgb[painted] * a
 
 
+def _prop_shape_distance(
+    dx: np.ndarray,
+    dy: np.ndarray,
+    r_px32: np.float32,
+    yaw_rad: np.float32,
+    variant: int,
+    shape_kind: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return normalized shape-relative distance ``d`` and polar angle for one prop."""
+
+    angle = np.arctan2(dy, dx) + yaw_rad
+    if shape_kind == "rock":
+        edge = (
+            np.float32(1.0)
+            + np.float32(0.18) * np.cos(np.float32(3.0) * angle + np.float32(variant))
+            + np.float32(0.09) * np.sin(np.float32(5.0) * angle - np.float32(variant))
+        )
+    elif shape_kind == "palm":
+        fronds = np.float32(6.0 + (variant % 3))
+        edge = np.float32(0.68) + np.float32(0.38) * np.power(
+            np.abs(np.cos(fronds * np.float32(0.5) * angle + np.float32(variant))),
+            np.float32(1.35),
+        )
+    elif shape_kind == "dead":
+        edge = np.float32(0.52) + np.float32(0.28) * np.abs(np.sin(np.float32(4.0) * angle + np.float32(variant)))
+    else:
+        edge = (
+            np.float32(1.0)
+            + np.float32(0.12) * np.sin(np.float32(5.0) * angle + np.float32(variant))
+            + np.float32(0.06) * np.cos(np.float32(7.0) * angle - np.float32(2 * variant))
+        )
+    return np.hypot(dx, dy) / (r_px32 * edge), angle
+
+
 def _paint_props(
     rgb,
     state,
@@ -735,7 +769,7 @@ def _paint_props(
     rows, cols = rgb.shape[:2]
     to_sun_x, to_sun_y, to_sun_z = float(to_sun[0]), float(to_sun[1]), float(to_sun[2])
     horizontal = math.hypot(to_sun_x, to_sun_y)
-    cot = horizontal / max(to_sun_z, 0.05)
+    cot = min(1.35, horizontal / max(to_sun_z, 0.12))
     shadow_dx, shadow_dy = (-to_sun_x / horizontal, -to_sun_y / horizontal) if horizontal > 1e-6 else (0.0, 0.0)
     left, top = -field.world_width_hu / 2.0, field.world_height_hu / 2.0
     sun_x32 = np.float32(to_sun_x)
@@ -745,6 +779,8 @@ def _paint_props(
         from core import landscape_profile
         ecology = landscape_profile(state.terrain_settings.style).ecology
     eco_table = _ECOLOGY_PROP_LOOK.get(str(ecology), _ECOLOGY_PROP_LOOK["temperate_canyon"])
+
+    resolved = []
     for prop in placements:
         if prop.kind_id in eco_table:
             canopy, height_factor, shape_kind = eco_table[prop.kind_id]
@@ -754,54 +790,65 @@ def _paint_props(
         radius = _PROP_RADIUS.get(prop.kind_id, 100.0)
         r_px = max(1.0, radius / px_hu)
         r_px32 = np.float32(r_px)
-        shadow = radius * height_factor * cot
+        cast_offset = min(radius * 1.15, radius * height_factor * cot * 0.28)
         yaw_rad = np.float32(math.radians(prop.yaw_degrees))
-        is_rock = shape_kind == "rock"
-        is_palm = shape_kind == "palm"
+        resolved.append((prop, canopy, shape_kind, r_px, r_px32, cast_offset, yaw_rad))
+
+    # Pass 1: grounded contact shadows + bounded directional cast shadows before any canopy.
+    for prop, _canopy, shape_kind, r_px, r_px32, cast_offset, yaw_rad in resolved:
         is_dead = shape_kind == "dead"
-        for (cx_hu, cy_hu, kind) in ((prop.x + shadow_dx * shadow, prop.y + shadow_dy * shadow, "shadow"),
-                                     (prop.x, prop.y, "canopy")):
-            cx = (cx_hu - left) / px_hu
-            cy = (top - cy_hu) / px_hu
-            c0, c1 = max(0, int(cx - r_px - 1)), min(cols, int(cx + r_px + 2))
-            r0, r1 = max(0, int(cy - r_px - 1)), min(rows, int(cy + r_px + 2))
-            if c0 >= c1 or r0 >= r1:
-                continue
+        contact_r = max(1.0, r_px * 0.85)
+        cx_c = (prop.x - left) / px_hu
+        cy_c = (top - prop.y) / px_hu
+        c0, c1 = max(0, int(cx_c - contact_r - 1)), min(cols, int(cx_c + contact_r + 2))
+        r0, r1 = max(0, int(cy_c - contact_r - 1)), min(rows, int(cy_c + contact_r + 2))
+        if c0 < c1 and r0 < r1:
+            dx = np.arange(c0, c1, dtype=np.float32)[None, :] + np.float32(0.5 - cx_c)
+            dy = np.arange(r0, r1, dtype=np.float32)[:, None] + np.float32(0.5 - cy_c)
+            falloff = np.clip(np.float32(1.0) - np.hypot(dx, dy) / np.float32(contact_r), np.float32(0.0), np.float32(1.0))
+            rgb[r0:r1, c0:c1] *= np.float32(1.0) - np.float32(0.18 if is_dead else 0.26) * (falloff * falloff)[..., None]
+
+        cx = (prop.x + shadow_dx * cast_offset - left) / px_hu
+        cy = (top - (prop.y + shadow_dy * cast_offset)) / px_hu
+        c0, c1 = max(0, int(cx - r_px - 1)), min(cols, int(cx + r_px + 2))
+        r0, r1 = max(0, int(cy - r_px - 1)), min(rows, int(cy + r_px + 2))
+        if c0 < c1 and r0 < r1:
             dx = np.arange(c0, c1, dtype=np.float32)[None, :] + np.float32(0.5 - cx)
             dy = np.arange(r0, r1, dtype=np.float32)[:, None] + np.float32(0.5 - cy)
-            angle = np.arctan2(dy, dx) + yaw_rad
-            # Rocks: angular facets; palms: star-frond rosette; conifers/broadleaf: lobed foliage crown.
-            if is_rock:
-                edge = np.float32(1.0) + np.float32(0.18) * np.cos(np.float32(3.0) * angle + np.float32(prop.variant)) + np.float32(0.09) * np.sin(np.float32(5.0) * angle - np.float32(prop.variant))
-            elif is_palm:
-                fronds = np.float32(6.0 + (prop.variant % 3))
-                edge = np.float32(0.68) + np.float32(0.38) * np.power(np.abs(np.cos(fronds * np.float32(0.5) * angle + np.float32(prop.variant))), np.float32(1.35))
-            elif is_dead:
-                edge = np.float32(0.52) + np.float32(0.28) * np.abs(np.sin(np.float32(4.0) * angle + np.float32(prop.variant)))
-            else:
-                edge = np.float32(1.0) + np.float32(0.12) * np.sin(np.float32(5.0) * angle + np.float32(prop.variant)) + np.float32(0.06) * np.cos(np.float32(7.0) * angle - np.float32(2 * prop.variant))
-            d = np.hypot(dx, dy) / (r_px32 * edge)
-            block = rgb[r0:r1, c0:c1]
-            if kind == "shadow":
-                soft_mask = np.clip((np.float32(1.0) - d) * np.float32(max(r_px * 0.7, 1.0)), np.float32(0.0), np.float32(1.0))[..., None]
-                block *= np.float32(1.0) - np.float32(0.40 if not is_dead else 0.25) * soft_mask
-            else:
-                mask = np.clip((np.float32(1.0) - d) * np.float32(max(r_px * 1.35, 1.0)), np.float32(0.0), np.float32(1.0))[..., None]
-                jitter = np.float32(0.88 + 0.24 * ((prop.variant * 37 + int(prop.yaw_degrees)) % 10) / 10.0)
-                lit = (np.array(canopy, dtype=np.float32) * (jitter * np.float32(1.0 / 255.0)))
-                # Directional sunlight + subtle leaf/facet texture + dark contact outline.
-                toward = (dx * sun_x32 - dy * sun_y32) * np.float32(1.0 / max(r_px, 1.0))
-                if is_rock:
-                    facet = np.float32(0.12) * np.sign(np.sin(np.float32(3.0) * angle + np.float32(prop.variant * 0.7))) * np.clip(d, np.float32(0.0), np.float32(1.0))
-                    shade = np.clip(np.float32(0.92) + np.float32(0.36) * toward - np.float32(0.18) * d + facet, np.float32(0.45), np.float32(1.25))[..., None]
-                elif is_palm:
-                    frond_rib = np.float32(0.16) * np.abs(np.cos(np.float32(3.5) * angle + np.float32(prop.variant))) * np.clip(d, np.float32(0.1), np.float32(1.0))
-                    shade = np.clip(np.float32(0.98) + np.float32(0.36) * toward - np.float32(0.16) * d + frond_rib, np.float32(0.50), np.float32(1.32))[..., None]
-                else:
-                    foliage = np.float32(0.09) * np.sin(np.float32(6.0) * angle + np.float32(prop.variant)) * np.clip(d, np.float32(0.2), np.float32(1.0))
-                    rim_ao = np.where(d > np.float32(0.84), np.float32(0.82), np.float32(1.0))
-                    shade = np.clip((np.float32(1.02) + np.float32(0.34) * toward - np.float32(0.22) * d + foliage) * rim_ao, np.float32(0.48), np.float32(1.28))[..., None]
-                block[:] = block * (np.float32(1.0) - mask) + lit * shade * mask
+            d, _angle = _prop_shape_distance(dx, dy, r_px32, yaw_rad, prop.variant, shape_kind)
+            soft_mask = np.clip((np.float32(1.0) - d) * np.float32(max(r_px * 0.7, 1.0)), np.float32(0.0), np.float32(1.0))[..., None]
+            rgb[r0:r1, c0:c1] *= np.float32(1.0) - np.float32(0.22 if is_dead else 0.34) * soft_mask
+
+    # Pass 2: canopies on top of all ground shadows.
+    for prop, canopy, shape_kind, r_px, r_px32, _cast_offset, yaw_rad in resolved:
+        is_rock = shape_kind == "rock"
+        is_palm = shape_kind == "palm"
+        cx = (prop.x - left) / px_hu
+        cy = (top - prop.y) / px_hu
+        c0, c1 = max(0, int(cx - r_px - 1)), min(cols, int(cx + r_px + 2))
+        r0, r1 = max(0, int(cy - r_px - 1)), min(rows, int(cy + r_px + 2))
+        if c0 >= c1 or r0 >= r1:
+            continue
+        dx = np.arange(c0, c1, dtype=np.float32)[None, :] + np.float32(0.5 - cx)
+        dy = np.arange(r0, r1, dtype=np.float32)[:, None] + np.float32(0.5 - cy)
+        d, angle = _prop_shape_distance(dx, dy, r_px32, yaw_rad, prop.variant, shape_kind)
+        block = rgb[r0:r1, c0:c1]
+        mask = np.clip((np.float32(1.0) - d) * np.float32(max(r_px * 1.35, 1.0)), np.float32(0.0), np.float32(1.0))[..., None]
+        jitter = np.float32(0.88 + 0.24 * ((prop.variant * 37 + int(prop.yaw_degrees)) % 10) / 10.0)
+        lit = np.array(canopy, dtype=np.float32) * (jitter * np.float32(1.0 / 255.0))
+        # Directional sunlight + subtle leaf/facet texture + dark contact outline.
+        toward = (dx * sun_x32 - dy * sun_y32) * np.float32(1.0 / max(r_px, 1.0))
+        if is_rock:
+            facet = np.float32(0.12) * np.sign(np.sin(np.float32(3.0) * angle + np.float32(prop.variant * 0.7))) * np.clip(d, np.float32(0.0), np.float32(1.0))
+            shade = np.clip(np.float32(0.92) + np.float32(0.36) * toward - np.float32(0.18) * d + facet, np.float32(0.45), np.float32(1.25))[..., None]
+        elif is_palm:
+            frond_rib = np.float32(0.16) * np.abs(np.cos(np.float32(3.5) * angle + np.float32(prop.variant))) * np.clip(d, np.float32(0.1), np.float32(1.0))
+            shade = np.clip(np.float32(0.98) + np.float32(0.36) * toward - np.float32(0.16) * d + frond_rib, np.float32(0.50), np.float32(1.32))[..., None]
+        else:
+            foliage = np.float32(0.09) * np.sin(np.float32(6.0) * angle + np.float32(prop.variant)) * np.clip(d, np.float32(0.2), np.float32(1.0))
+            rim_ao = np.where(d > np.float32(0.84), np.float32(0.82), np.float32(1.0))
+            shade = np.clip((np.float32(1.02) + np.float32(0.34) * toward - np.float32(0.22) * d + foliage) * rim_ao, np.float32(0.48), np.float32(1.28))[..., None]
+        block[:] = block * (np.float32(1.0) - mask) + lit * shade * mask
     return len(placements)
 
 

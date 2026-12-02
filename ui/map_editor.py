@@ -53,12 +53,14 @@ from .map_layers import (
     snap_point,
     symmetric_point,
     symmetric_yaw,
+    topo_rgb_from_heightfield,
 )
 from .map_overlay import (
     TOOL_INFO,
     VIEW_3D,
     VIEW_LAYOUT,
     VIEW_TERRAIN,
+    VIEW_TOPO,
     MapCursorHud,
     MapHint,
     MapLayersBar,
@@ -209,6 +211,7 @@ class MapEditor(QWidget):
         self._stroke: _RouteStroke | None = None
         self._bend: _RouteBend | None = None
         self._bend_hover: _RouteHit | None = None
+        self._route_width_preview: tuple[str, float] | None = None
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setMinimumSize(320, 240)
@@ -272,6 +275,10 @@ class MapEditor(QWidget):
         self._slope_source: object | None = None
         self._walkability_image: QImage | None = None
         self._walkability_source: object | None = None
+        self._topo_image: QImage | None = None
+        self._topo_source: object | None = None
+        self._topo_pixmap: QPixmap | None = None
+        self._topo_pixmap_key: int | None = None
         # D-160/D-163: Optional SceneBackend + true-to-game orthographic top-down renderer & cache.
         self._scene_backend: SceneBackend | None = None
         self._scene_preview_package = None
@@ -314,6 +321,8 @@ class MapEditor(QWidget):
         self.tool_options_bar.plot_radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.simplify_route_requested.connect(self._simplify_selected_route)
         self.tool_options_bar.bend_radius_changed.connect(self._on_bend_radius_changed)
+        self.tool_options_bar.route_width_previewed.connect(self._on_route_width_previewed)
+        self.tool_options_bar.route_width_committed.connect(self._on_route_width_committed)
         self.hint = MapHint(self)
         self.cursor_hud = MapCursorHud(self)
         self.message.connect(self._show_hint_text)
@@ -325,7 +334,7 @@ class MapEditor(QWidget):
         fit_shortcut = QShortcut(QKeySequence("F"), self)
         fit_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
         fit_shortcut.activated.connect(self.fit_map)
-        for key, mode in (("1", VIEW_LAYOUT), ("2", VIEW_TERRAIN), ("3", VIEW_3D)):
+        for key, mode in (("1", VIEW_LAYOUT), ("2", VIEW_TERRAIN), ("3", VIEW_TOPO), ("4", VIEW_3D)):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.ShortcutContext.WindowShortcut)
             sc.activated.connect(lambda m=mode: self.set_view_mode(m, user=True))
@@ -359,6 +368,48 @@ class MapEditor(QWidget):
         self.context_changed.emit()
         self.update()
 
+    def set_route_width_preview(self, route_id: str | None, width_hu: float | None) -> None:
+        """Preview a route's corridor width live on the 2D map before committing."""
+
+        if route_id is None or width_hu is None:
+            if self._route_width_preview is not None:
+                self._route_width_preview = None
+                self.update()
+            return
+        self._route_width_preview = (route_id, float(width_hu))
+        self.update()
+
+    def _on_route_width_previewed(self, width_hu: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return
+        self._position_floating_controls()
+        self.set_route_width_preview(self.selection.object_id, width_hu)
+
+    def _on_route_width_committed(self, width_hu: float) -> None:
+        self._route_width_preview = None
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            route = self.controller.route(self.selection.object_id)
+        except StopIteration:
+            return
+        width = float(width_hu)
+        if width <= 0.0 or abs(width - float(route.width_hu)) < 1e-6:
+            self.update()
+            return
+        updated = self._try_result(
+            lambda: self.controller.set_route_width(route.route_id, width, symmetry_mode=self.symmetry_mode)
+        )
+        if updated:
+            if len(updated) > 1:
+                self.message.emit(
+                    f"Set {updated[0].route_id} & {updated[1].route_id} width to {width:.0f} HU (mirrored). Ctrl+Z undoes."
+                )
+            else:
+                self.message.emit(f"Set {route.route_id} width to {width:.0f} HU. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self.refresh()
+
     @staticmethod
     def _route_curve_step_hu(route: Route) -> float:
         return max(160.0, float(route.width_hu) * 0.35)
@@ -374,12 +425,50 @@ class MapEditor(QWidget):
             min_spacing_hu=max(280.0, float(route.width_hu) * 0.45),
         )
 
+    def _drag_endpoint_shift(self) -> tuple[RouteEndpoint, float, float] | None:
+        if (
+            self._drag_selection is None
+            or self._drag_current_world is None
+            or self._drag_start_world is None
+        ):
+            return None
+        kind = self._drag_selection.kind
+        obj_id = self._drag_selection.object_id
+        if kind is SelectionKind.JUNCTION:
+            reference = RouteEndpoint.junction(obj_id)
+        elif kind is SelectionKind.RESOURCE:
+            reference = RouteEndpoint.resource(obj_id)
+        elif kind is SelectionKind.BASE:
+            try:
+                reference = RouteEndpoint.base(Faction(obj_id))
+            except ValueError:
+                return None
+        else:
+            return None
+        dx = self._drag_current_world.x - self._drag_start_world.x
+        dy = self._drag_current_world.y - self._drag_start_world.y
+        return reference, dx, dy
+
     def _effective_control_points(self, route: Route) -> tuple[Point2D, ...]:
         if self._waypoint_drag is not None and self._waypoint_drag.route.route_id == route.route_id:
             updated = list(self._waypoint_drag.controls)
             updated[self._waypoint_drag.index] = self._waypoint_drag.current
             return tuple(updated)
-        return self._route_control_points(route)
+        controls = self._route_control_points(route)
+        shift = self._drag_endpoint_shift()
+        if shift is not None and len(controls) >= 2:
+            reference, dx, dy = shift
+            moved = list(controls)
+            changed = False
+            if route.start_endpoint == reference:
+                moved[0] = Point2D(moved[0].x + dx, moved[0].y + dy)
+                changed = True
+            if route.end_endpoint == reference:
+                moved[-1] = Point2D(moved[-1].x + dx, moved[-1].y + dy)
+                changed = True
+            if changed:
+                return tuple(moved)
+        return controls
 
     def _simplify_selected_route(self) -> None:
         if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
@@ -667,7 +756,7 @@ class MapEditor(QWidget):
         """Layout only, generated 2D terrain, or 3D viewport (display only)."""
 
         has_surface = self.controller.terrain_result is not None or self._scene_backend is not None
-        if view in (VIEW_TERRAIN, VIEW_3D) and not has_surface:
+        if view in (VIEW_TERRAIN, VIEW_TOPO, VIEW_3D) and not has_surface:
             view = VIEW_LAYOUT
         if user:
             self._user_chose_view = True
@@ -752,7 +841,7 @@ class MapEditor(QWidget):
         state = self.controller.draft_state
         self.transform.set_map_dimensions(state.map_width_hu, state.map_height_hu)
         self._discard_missing_selection()
-        if self.selection is not None and self.selection.kind is SelectionKind.PROP:
+        if self.selection is not None and self.selection.kind in (SelectionKind.PROP, SelectionKind.ROUTE):
             self._sync_prop_options()
         terrain = self.controller.terrain_result
         has_terrain = terrain is not None
@@ -886,6 +975,21 @@ class MapEditor(QWidget):
             rgba = slope_overlay_rgba(field)
         elif kind == "contours":
             rgba = contour_overlay_rgba(field)
+        elif kind == "topo":
+            water_level: float | None = None
+            pkg = self._scene_preview_package
+            if pkg is not None and getattr(pkg, "water", None) is not None:
+                water_level = float(pkg.water.water_level_hu)
+            rgb = topo_rgb_from_heightfield(field, water_level_hu=water_level)
+            qimg = QImage(
+                rgb.data,
+                rgb.shape[1],
+                rgb.shape[0],
+                rgb.strides[0],
+                QImage.Format.Format_RGB888,
+            ).copy()
+            self._scene_overlay_cache[kind] = (key, qimg)
+            return qimg
         elif kind == "walkability":
             walkable = np.asarray(backend.surface.walkable_mask(35.0), dtype=bool)[::-1]
             rows, cols = walkable.shape
@@ -929,11 +1033,20 @@ class MapEditor(QWidget):
         painter.fillRect(map_rect, QColor("#202a31"))
 
         if not is_layout:
-            pix = self._ensure_scene_bg_pixmap(backend)
-            painter.save()
-            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawPixmap(map_rect, pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
-            painter.restore()
+            is_topo = self.view_mode == VIEW_TOPO
+            if is_topo:
+                topo_img = self._scene_overlay_qimage(backend, "topo")
+                if topo_img is not None:
+                    painter.save()
+                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                    painter.drawImage(map_rect, topo_img)
+                    painter.restore()
+            else:
+                pix = self._ensure_scene_bg_pixmap(backend)
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                painter.drawPixmap(map_rect, pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+                painter.restore()
             if self.overlay_flags.slope:
                 ov = self._scene_overlay_qimage(backend, "slope")
                 if ov is not None:
@@ -942,7 +1055,7 @@ class MapEditor(QWidget):
                 ov = self._scene_overlay_qimage(backend, "walkability")
                 if ov is not None:
                     painter.drawImage(map_rect, ov)
-            if self.overlay_flags.contours:
+            if self.overlay_flags.contours and not is_topo:
                 ov = self._scene_overlay_qimage(backend, "contours")
                 if ov is not None:
                     painter.drawImage(map_rect, ov)
@@ -1487,11 +1600,55 @@ class MapEditor(QWidget):
         b = self.transform.world_to_screen(Point2D(hf.world_width_hu / 2.0, -hf.world_height_hu / 2.0))
         return QRectF(a.x, a.y, b.x - a.x, b.y - a.y)
 
+    def _topo_qimage(self) -> QImage | None:
+        if self._sculpt_preview_image is not None:
+            return self._sculpt_preview_image
+        terrain = self.controller.terrain_result
+        if terrain is None:
+            return None
+        if self._topo_source is not terrain or self._topo_image is None:
+            rgb = topo_rgb_from_heightfield(
+                terrain.heightfield,
+                water_level_hu=getattr(terrain, "water_level_hu", None),
+            )
+            self._topo_image = QImage(
+                rgb.data,
+                rgb.shape[1],
+                rgb.shape[0],
+                rgb.strides[0],
+                QImage.Format.Format_RGB888,
+            ).copy()
+            self._topo_source = terrain
+        return self._topo_image
+
+    def _draw_topo_legend(self, painter: QPainter, map_rect: QRectF, low_hu: float, high_hu: float, water_hu: float | None = None) -> None:
+        parts = [f"Topo · {low_hu:.0f} to {high_hu:.0f} HU"]
+        if water_hu is not None:
+            parts.append(f"Water {water_hu:.0f} HU")
+        parts.append("Contours 256 / 1024 HU")
+        text = "  ·  ".join(parts)
+        painter.save()
+        font = QFont("Sans", 8)
+        painter.setFont(font)
+        fm = painter.fontMetrics()
+        w = fm.horizontalAdvance(text) + 18
+        h = 22
+        x = map_rect.left() + 12
+        y = map_rect.bottom() - h - 12
+        rect = QRectF(x, y, float(w), float(h))
+        painter.setPen(QPen(QColor(140, 175, 195, 120), 1.0))
+        painter.setBrush(QBrush(QColor(15, 23, 30, 195)))
+        painter.drawRoundedRect(rect, 5.0, 5.0)
+        painter.setPen(QColor("#dbe9f4"))
+        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
     def _draw_map(self, painter: QPainter) -> None:
         left, top, right, bottom = self.transform.map_rect_screen()
         map_rect = QRectF(left, top, right - left, bottom - top)
         painter.fillRect(map_rect, QColor("#202a31"))
-        image = self._terrain_qimage() if self.view_mode == VIEW_TERRAIN else None
+        is_topo = self.view_mode == VIEW_TOPO
+        image = self._topo_qimage() if is_topo else (self._terrain_qimage() if self.view_mode == VIEW_TERRAIN else None)
         t_rect = self._terrain_rect_screen()
         if image is not None and t_rect is not None:
             painter.save()
@@ -1503,7 +1660,8 @@ class MapEditor(QWidget):
                 else None
             )
             use_held = (
-                self._sculpt_preview_image is None
+                not is_topo
+                and self._sculpt_preview_image is None
                 and not self.showing_game_look
                 and self._appearance_pending
                 and self._held_appearance_pixmap is not None
@@ -1517,6 +1675,19 @@ class MapEditor(QWidget):
                     held,
                     QRectF(0.0, 0.0, float(held.width()), float(held.height())),
                 )
+            elif is_topo:
+                img_key = image.cacheKey()
+                if self._topo_pixmap_key != img_key or self._topo_pixmap is None:
+                    self._topo_pixmap = QPixmap.fromImage(image)
+                    self._topo_pixmap_key = img_key
+                if self._topo_pixmap is not None and not self._topo_pixmap.isNull():
+                    painter.drawPixmap(
+                        t_rect,
+                        self._topo_pixmap,
+                        QRectF(0.0, 0.0, float(self._topo_pixmap.width()), float(self._topo_pixmap.height())),
+                    )
+                else:
+                    painter.drawImage(t_rect, image)
             else:
                 img_key = image.cacheKey()
                 if self._terrain_pixmap_key != img_key or self._terrain_pixmap is None:
@@ -1561,11 +1732,20 @@ class MapEditor(QWidget):
                 walk_img = self._overlay_qimage("walkability")
                 if walk_img is not None:
                     painter.drawImage(t_rect, walk_img)
-            if self.overlay_flags.contours:
+            if self.overlay_flags.contours and (not is_topo or self._sculpt_preview_image is not None):
                 contour_img = self._overlay_qimage("contours")
                 if contour_img is not None:
                     painter.drawImage(t_rect, contour_img)
             painter.restore()
+            if is_topo and terrain is not None:
+                vals = terrain.heightfield.values
+                self._draw_topo_legend(
+                    painter,
+                    map_rect,
+                    float(vals.min()),
+                    float(vals.max()),
+                    getattr(terrain, "water_level_hu", None),
+                )
         else:
             painter.setPen(QPen(QColor("#33434c"), 1))
             center = self.transform.world_to_screen(Point2D(0, 0))
@@ -2082,7 +2262,19 @@ class MapEditor(QWidget):
                 self._draw_polyline(painter, route.points)
                 color = QColor(_ROUTE_ACCENT)
             selected = bending or self.selection == Selection.route(route.route_id)
-            width = max(2.0, min(28.0, route.width_hu * self.transform.scale_px_per_hu))
+            effective_width_hu = (
+                self._route_width_preview[1]
+                if self._route_width_preview is not None and self._route_width_preview[0] == route.route_id
+                else float(route.width_hu)
+            )
+            if selected:
+                corridor_px = max(6.0, effective_width_hu * self.transform.scale_px_per_hu)
+                corridor_color = QColor(108, 235, 214, 42) if route.route_type is RouteType.MAIN else QColor(242, 206, 114, 38)
+                painter.setPen(
+                    QPen(corridor_color, corridor_px, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                )
+                self._draw_polyline(painter, points)
+            width = max(2.0, min(28.0, effective_width_hu * self.transform.scale_px_per_hu))
             if self.view_mode == VIEW_TERRAIN:
                 line = 4.0 if route.route_type is RouteType.MAIN else 3.0
                 casing = QColor("#ffffff") if selected else QColor(10, 14, 18, 170)
@@ -2090,12 +2282,24 @@ class MapEditor(QWidget):
                 self._draw_polyline(painter, points)
                 painter.setPen(QPen(color, line, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 self._draw_polyline(painter, points)
-                continue
-            if selected:
-                painter.setPen(QPen(QColor("#ffffff"), width + 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            else:
+                if selected:
+                    painter.setPen(QPen(QColor("#ffffff"), width + 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                    self._draw_polyline(painter, points)
+                painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 self._draw_polyline(painter, points)
-            painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            self._draw_polyline(painter, points)
+            if self._route_width_preview is not None and self._route_width_preview[0] == route.route_id:
+                mid_pt = points[len(points) // 2]
+                sc_mid = self.transform.world_to_screen(mid_pt)
+                badge_text = f"Width: {effective_width_hu:.0f} HU"
+                fm = painter.fontMetrics()
+                bw = fm.horizontalAdvance(badge_text) + 16.0
+                box = QRectF(sc_mid.x - bw * 0.5, sc_mid.y - 30.0, bw, 22.0)
+                painter.setPen(QPen(QColor(_ROUTE_ACCENT), 1.2))
+                painter.setBrush(QColor(21, 27, 33, 235))
+                painter.drawRoundedRect(box, 6.0, 6.0)
+                painter.setPen(QColor("#f1f5f8"))
+                painter.drawText(box, Qt.AlignmentFlag.AlignCenter, badge_text)
 
         # Draw bend influence span preview in CURVE_ROUTE (hover or active bend) and active SELECT line-bend.
         bend_source = (
@@ -2261,7 +2465,7 @@ class MapEditor(QWidget):
             points = tuple(self._route_points)
         if len(points) < 2:
             return
-        width = self.controller.draft_state.terrain_settings.default_route_width_hu
+        width = self.controller.draft_state.terrain_settings.route_width_for_type(self._drawing_route_type())
         width_px = max(3.0, width * self.transform.scale_px_per_hu)
         color = self._route_color(self._drawing_route_type())
         band = QColor(color)
@@ -2270,6 +2474,16 @@ class MapEditor(QWidget):
         self._draw_polyline(painter, points)
         painter.setPen(QPen(QColor("#e9f4f3"), 2, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
         self._draw_polyline(painter, points)
+        if self.symmetry_mode is not SymmetryMode.OFF:
+            mirrored = tuple(symmetric_point(p, self.symmetry_mode) or p for p in points)
+            ghost_band = QColor("#7dd3fc")
+            ghost_band.setAlpha(68)
+            painter.setPen(
+                QPen(ghost_band, width_px, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            )
+            self._draw_polyline(painter, mirrored)
+            painter.setPen(QPen(QColor(186, 230, 253, 185), 1.6, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+            self._draw_polyline(painter, mirrored)
 
     def _draw_route_guides(self, painter: QPainter) -> None:
         target = self._route_snap
@@ -2636,17 +2850,24 @@ class MapEditor(QWidget):
             dx = self._drag_current_world.x - self._drag_start_world.x
             dy = self._drag_current_world.y - self._drag_start_world.y
             return tuple(Point2D(point.x + dx, point.y + dy) for point in points)
-        if self._drag_selection is not None and self._drag_selection.kind is SelectionKind.JUNCTION and self._drag_current_world is not None and self._drag_start_world is not None:
-            reference = RouteEndpoint.junction(self._drag_selection.object_id)
-            dx = self._drag_current_world.x - self._drag_start_world.x
-            dy = self._drag_current_world.y - self._drag_start_world.y
-            route = next(route for route in self.controller.draft_state.routes if route.route_id == route_id)
-            moved = list(points)
-            if route.start_endpoint == reference:
-                moved[0] = Point2D(moved[0].x + dx, moved[0].y + dy)
-            if route.end_endpoint == reference:
-                moved[-1] = Point2D(moved[-1].x + dx, moved[-1].y + dy)
-            return tuple(moved)
+        shift = self._drag_endpoint_shift()
+        if shift is not None:
+            reference, dx, dy = shift
+            route = next((r for r in self.controller.draft_state.routes if r.route_id == route_id), None)
+            if route is not None and (route.start_endpoint == reference or route.end_endpoint == reference):
+                if route.control_points is not None and len(route.control_points) >= 3:
+                    controls = list(route.control_points)
+                    if route.start_endpoint == reference:
+                        controls[0] = Point2D(controls[0].x + dx, controls[0].y + dy)
+                    if route.end_endpoint == reference:
+                        controls[-1] = Point2D(controls[-1].x + dx, controls[-1].y + dy)
+                    return evaluate_catmull_rom(controls, step_hu=self._route_curve_step_hu(route))
+                moved = list(points)
+                if route.start_endpoint == reference:
+                    moved[0] = Point2D(moved[0].x + dx, moved[0].y + dy)
+                if route.end_endpoint == reference:
+                    moved[-1] = Point2D(moved[-1].x + dx, moved[-1].y + dy)
+                return tuple(moved)
         return points
 
     def _effective_node_point(self, selection: Selection, point: Point2D) -> Point2D:
@@ -2876,6 +3097,7 @@ class MapEditor(QWidget):
     def _set_selection(self, selection: Selection | None) -> None:
         if self.selection == selection:
             return
+        self._route_width_preview = None
         self.selection = selection
         self._sync_prop_options()
         self._position_floating_controls()
@@ -2895,7 +3117,8 @@ class MapEditor(QWidget):
                 prop_sel = False
         if route_sel:
             try:
-                self.controller.route(selection.object_id)
+                route = self.controller.route(selection.object_id)
+                self.tool_options_bar.set_route_width(route.width_hu)
             except StopIteration:
                 route_sel = False
         self.tool_options_bar.show_for_tool(
@@ -3344,12 +3567,44 @@ class MapEditor(QWidget):
             return
         super().keyPressEvent(event)
 
+    def _delete_selection_with_confirmation(self, selection: Selection) -> bool:
+        attached = self.controller.attached_routes_for_selection(selection)
+        cascade = False
+        if attached:
+            from PySide6.QtWidgets import QMessageBox
+
+            kind_label = "resource" if selection.kind is SelectionKind.RESOURCE else "junction"
+            count = len(attached)
+            plural = "s" if count != 1 else ""
+            answer = QMessageBox.question(
+                self,
+                f"Delete {kind_label} with attached routes?",
+                f"{selection.object_id} has {count} attached route{plural}.\n"
+                f"Delete the {kind_label} together with its attached route{plural}?\n\n"
+                "(You can undo this with Ctrl+Z.)",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                self.message.emit("Deletion cancelled.")
+                return False
+            cascade = True
+        if not self._try(lambda: self.controller.delete_selection(selection, cascade_routes=cascade)):
+            return False
+        if cascade:
+            count = len(attached)
+            plural = "s" if count != 1 else ""
+            self.message.emit(f"Deleted {selection.object_id} and {count} attached route{plural}. Ctrl+Z undoes.")
+        return True
+
     def _delete_selection(self) -> None:
         selection = self.selection
         if selection is None:
             return
-        if self._try(lambda: self.controller.delete_selection(selection)) and selection.kind is not SelectionKind.PROP:
-            self.layout_edited.emit()
+        if self._delete_selection_with_confirmation(selection):
+            self._set_selection(None)
+            if selection.kind is not SelectionKind.PROP:
+                self.layout_edited.emit()
         self.refresh()
 
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API name
@@ -3660,18 +3915,24 @@ class MapEditor(QWidget):
         start = self._route_start_connection
         if start is None:
             return
+        before_count = len(self.controller.draft_state.routes)
         route = self._try_result(
             lambda: self.controller.add_route_with_connections(
                 self._drawing_route_type(),
                 points,
                 start,
                 end_connection,
+                symmetry_mode=self.symmetry_mode,
             )
         )
         if route is not None:
             self.cancel_route()
             self._set_selection(Selection.route(route.route_id))
-            self.message.emit("Route connected. Ctrl+Z undoes the whole route.")
+            added_delta = len(self.controller.draft_state.routes) - before_count
+            if self.symmetry_mode is not SymmetryMode.OFF and added_delta >= 2:
+                self.message.emit("Route + mirrored partner connected. Ctrl+Z undoes both.")
+            else:
+                self.message.emit("Route connected. Ctrl+Z undoes the whole route.")
             self.layout_edited.emit()
             self.refresh()
 
@@ -3794,7 +4055,7 @@ class MapEditor(QWidget):
         selection = self._selection_at(screen)
         if selection is None:
             return
-        if self._try(lambda: self.controller.delete_selection(selection)):
+        if self._delete_selection_with_confirmation(selection):
             if self.selection == selection:
                 self._set_selection(None)
             if selection.kind is not SelectionKind.PROP:

@@ -313,6 +313,65 @@ def measure_surface_line_of_sight(
     )
 
 
+def topo_rgb_from_heightfield(
+    field: HeightField,
+    *,
+    water_level_hu: float | None = None,
+    base_shade_rgb: np.ndarray | None = None,
+) -> np.ndarray:
+    """Return north-up RGB uint8 topographic map: hypsometric hillshade + water + contours."""
+
+    values = np.asarray(field.values, dtype=np.float64)
+    if base_shade_rgb is not None:
+        rgb = np.array(base_shade_rgb, dtype=np.float32, copy=True)
+    else:
+        heights_north = values[::-1]
+        low = float(np.min(heights_north))
+        high = float(np.max(heights_north))
+        span = high - low
+        level = np.full(heights_north.shape, 0.5, dtype=np.float64) if span == 0.0 else (heights_north - low) / span
+        dy, dx = np.gradient(heights_north)
+        scale = max(span / 4.0, 1.0)
+        nx, ny, nz = -dx / scale, dy / scale, np.ones_like(heights_north)
+        norm = np.sqrt(nx * nx + ny * ny + nz * nz)
+        shade = np.clip((nx * -0.55 + ny * 0.55 + nz * 0.63) / norm, 0.0, 1.0)
+        light = 0.62 + 0.42 * shade
+        # Hypsometric topographic ramp: valley green -> ochre -> ridge terracotta -> alpine slate
+        stops = np.array([0.0, 0.30, 0.62, 0.86, 1.0], dtype=np.float64)
+        palette = np.array(
+            [
+                [56.0, 108.0, 82.0],
+                [122.0, 152.0, 96.0],
+                [178.0, 154.0, 106.0],
+                [152.0, 128.0, 114.0],
+                [214.0, 222.0, 226.0],
+            ],
+            dtype=np.float64,
+        )
+        rgb = np.empty((*heights_north.shape, 3), dtype=np.float32)
+        for ch in range(3):
+            rgb[..., ch] = (np.interp(level, stops, palette[:, ch]) * light).astype(np.float32)
+
+    if water_level_hu is not None:
+        heights_north = values[::-1]
+        submerged = heights_north <= float(water_level_hu)
+        if bool(np.any(submerged)):
+            depth = np.clip((float(water_level_hu) - heights_north) / 256.0, 0.0, 1.0).astype(np.float32)
+            shallow = np.array([66.0, 140.0, 174.0], dtype=np.float32)
+            deep = np.array([26.0, 62.0, 104.0], dtype=np.float32)
+            water = shallow * (1.0 - depth[..., None]) + deep * depth[..., None]
+            rgb[submerged] = rgb[submerged] * 0.14 + water[submerged] * 0.86
+            edge = np.zeros_like(submerged)
+            edge[:, :-1] |= submerged[:, :-1] != submerged[:, 1:]
+            edge[:-1, :] |= submerged[:-1, :] != submerged[1:, :]
+            rgb[edge] = rgb[edge] * 0.35 + np.array([170.0, 222.0, 236.0], dtype=np.float32) * 0.65
+
+    contours = contour_overlay_rgba(field)
+    alpha = contours[..., 3:4].astype(np.float32) / 255.0
+    blended = rgb * (1.0 - alpha) + contours[..., :3].astype(np.float32) * alpha
+    return np.ascontiguousarray(np.clip(blended, 0.0, 255.0).astype(np.uint8))
+
+
 __all__ = [
     "MapOverlayFlags",
     "RulerMeasurement",
@@ -329,4 +388,5 @@ __all__ = [
     "snap_point",
     "symmetric_point",
     "symmetric_yaw",
+    "topo_rgb_from_heightfield",
 ]

@@ -7,7 +7,7 @@ import math
 import numpy as np
 import pytest
 
-from core import Base, Faction, Junction, Point2D, ProjectState, Route, RouteEndpoint, RouteType, TerrainSettings, load_project
+from core import Base, Faction, Junction, Point2D, ProjectState, Resource, Route, RouteEndpoint, RouteType, TerrainSettings, load_project
 from core.terrain_settings import TerrainStyle
 from core.track_geometry import ARC_STEP_DEGREES, TRACK_CORNER_RADIUS_HU, track_polylines
 from source.path_overlays import MAX_OVERLAYS
@@ -240,3 +240,81 @@ def test_more_than_budget_distinct_track_lines_still_raises_too_many_path_overla
     with pytest.raises(SourceExportError) as exc_info:
         _fit_lines_to_budget(lines, budget)
     assert exc_info.value.code == "too_many_path_overlays"
+
+
+def test_branch_routes_from_base_and_resource_stay_aligned_on_route_centerline():
+    """Regression: branches leaving a base/resource must never swing off-route across open ground."""
+
+    be = Base(Faction.BE, -8000.0, 4000.0)
+    nf = Base(Faction.NF, 8000.0, -4000.0)
+    res = Resource("res-north", -4000.0, 1000.0)
+    junc = Junction("j-north", -3800.0, -4000.0)
+    routes = (
+        # Shortest MAIN arm from BE -> j-north (trunk at BE)
+        Route(
+            "main-west",
+            RouteType.MAIN,
+            (Point2D(be.x, be.y), Point2D(junc.x, junc.y)),
+            2048.0,
+            RouteEndpoint.base(Faction.BE),
+            RouteEndpoint.junction("j-north"),
+        ),
+        # Flank SIDE route BE -> res-north -> j-north (branches off BE at ~45 deg)
+        Route(
+            "flank-to-res",
+            RouteType.SIDE,
+            (Point2D(be.x, be.y), Point2D(res.x, res.y)),
+            2048.0,
+            RouteEndpoint.base(Faction.BE),
+            RouteEndpoint.resource("res-north"),
+        ),
+        Route(
+            "res-to-junc",
+            RouteType.SIDE,
+            (Point2D(res.x, res.y), Point2D(junc.x, junc.y)),
+            2048.0,
+            RouteEndpoint.resource("res-north"),
+            RouteEndpoint.junction("j-north"),
+        ),
+        Route(
+            "east-main",
+            RouteType.MAIN,
+            (Point2D(junc.x, junc.y), Point2D(nf.x, nf.y)),
+            2048.0,
+            RouteEndpoint.junction("j-north"),
+            RouteEndpoint.base(Faction.NF),
+        ),
+    )
+
+    state = ProjectState(
+        map_name="track_alignment",
+        map_width_hu=24576.0,
+        map_height_hu=16384.0,
+        seed=1,
+        be_base=be,
+        nf_base=nf,
+        resources=(res,),
+        junctions=(junc,),
+        routes=routes,
+        terrain_settings=TerrainSettings(style=TerrainStyle.FLAT, route_track_width_hu=384.0),
+    )
+    lines = track_polylines(state)
+
+    def dist_to_any_route(pt: tuple[float, float]) -> float:
+        best = math.inf
+        for r in routes:
+            for a, b in zip(r.points, r.points[1:]):
+                dx, dy = b.x - a.x, b.y - a.y
+                lsq = dx * dx + dy * dy
+                t = 0.0 if lsq <= 1e-6 else max(0.0, min(1.0, ((pt[0] - a.x) * dx + (pt[1] - a.y) * dy) / lsq))
+                best = min(best, math.hypot(pt[0] - (a.x + t * dx), pt[1] - (a.y + t * dy)))
+        return best
+
+    # Every vertex on the flank branch line must lie directly on its route centerline (no 1000+ HU detour),
+    # whereas before the fix `lead_in(mode="after")` pulled it thousands of HU into the meadow.
+    for line in lines:
+        for pt in line:
+            assert dist_to_any_route(pt) < 400.0
+    # Only the trunk track touches the BE base center directly
+    be_hits = [line for line in lines if math.dist(line[0], (be.x, be.y)) < 1.0 or math.dist(line[-1], (be.x, be.y)) < 1.0]
+    assert len(be_hits) == 1

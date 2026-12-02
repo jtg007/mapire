@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+import time
+
+from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPushButton,
     QSizePolicy,
     QSlider,
     QVBoxLayout,
@@ -217,7 +220,181 @@ def inspector_footer(parent: QWidget) -> tuple[QFrame, QVBoxLayout]:
     return frame, layout
 
 
+class ProgressButton(QPushButton):
+    """Studio-styled push button with an integrated animated progress bar and completion pulse."""
+
+    def __init__(self, text: str = "", parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self._busy = False
+        self._done_flash = False
+        self._done_until = 0.0
+        self._target_progress = 0.0
+        self._display_progress = 0.0
+        self._creep_cap = 0.55
+        self._progress_label = ""
+        self._shimmer_phase = 0.0
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(30)
+        self._anim_timer.timeout.connect(self._tick_animation)
+
+    @property
+    def progress_percent(self) -> int:
+        return int(round(self._target_progress * 100.0))
+
+    @property
+    def progress_label(self) -> str:
+        return self._progress_label
+
+    @property
+    def is_progress_active(self) -> bool:
+        return self._busy
+
+    def start_progress(self, label: str, percent: int = 5, *, creep_to: int = 55) -> None:
+        self._busy = True
+        self._done_flash = False
+        self._progress_label = label.strip()
+        pct = max(0.0, min(1.0, float(percent) / 100.0))
+        self._target_progress = pct
+        self._display_progress = pct
+        self._creep_cap = max(pct, min(0.95, float(creep_to) / 100.0))
+        self._shimmer_phase = 0.0
+        if not self._anim_timer.isActive():
+            self._anim_timer.start()
+        self.update()
+
+    def set_progress(self, percent: int, label: str = "", *, creep_to: int | None = None) -> None:
+        if not self._busy:
+            cap = min(95, max(int(percent), 55)) if creep_to is None else int(creep_to)
+            self.start_progress(label or self.text().strip(), percent, creep_to=cap)
+            return
+        pct = max(0.0, min(1.0, float(percent) / 100.0))
+        self._target_progress = max(self._target_progress, pct)
+        if label:
+            self._progress_label = label.strip()
+        if creep_to is not None:
+            self._creep_cap = max(self._target_progress, min(0.95, float(creep_to) / 100.0))
+        self.update()
+
+    def finish_progress(self, success: bool = True, done_label: str = "") -> None:
+        self._busy = False
+        if success:
+            self._done_flash = True
+            self._target_progress = 1.0
+            self._display_progress = 1.0
+            self._progress_label = (done_label or "Ready").strip()
+            self._done_until = time.monotonic() + 0.55
+            if not self._anim_timer.isActive():
+                self._anim_timer.start()
+            self.update()
+        else:
+            self.reset_progress()
+
+    def reset_progress(self) -> None:
+        self._busy = False
+        self._done_flash = False
+        self._target_progress = 0.0
+        self._display_progress = 0.0
+        self._progress_label = ""
+        self._anim_timer.stop()
+        self.update()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self._anim_timer.stop()
+        super().hideEvent(event)
+
+    def _tick_animation(self) -> None:
+        if self._done_flash:
+            if time.monotonic() >= self._done_until:
+                self.reset_progress()
+            else:
+                self.update()
+            return
+        if not self._busy:
+            self._anim_timer.stop()
+            return
+        if self._target_progress < self._creep_cap:
+            self._target_progress = min(self._creep_cap, self._target_progress + 0.0055)
+        self._display_progress += (self._target_progress - self._display_progress) * 0.24
+        if abs(self._target_progress - self._display_progress) < 0.002:
+            self._display_progress = self._target_progress
+        self._shimmer_phase = (self._shimmer_phase + 0.035) % 1.4
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if not self._busy and not self._done_flash:
+            super().paintEvent(event)
+            return
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(0.5, 0.5, max(1.0, self.width() - 1.0), max(1.0, self.height() - 1.0))
+        clip_path = QPainterPath()
+        clip_path.addRoundedRect(rect, 4.0, 4.0)
+
+        painter.fillPath(clip_path, QColor("#161920"))
+
+        frac = max(0.0, min(1.0, self._display_progress))
+        fill_w = max(4.0, rect.width() * frac) if frac > 0.0 else 0.0
+
+        painter.save()
+        painter.setClipPath(clip_path)
+        if fill_w > 0.5:
+            fill_rect = QRectF(rect.left(), rect.top(), fill_w, rect.height())
+            grad = QLinearGradient(fill_rect.left(), 0.0, max(fill_rect.right(), rect.left() + 40.0), 0.0)
+            if self._done_flash:
+                grad.setColorAt(0.0, QColor("#368a5c"))
+                grad.setColorAt(0.6, QColor("#4eb379"))
+                grad.setColorAt(1.0, QColor("#67d195"))
+            else:
+                grad.setColorAt(0.0, QColor("#336cb5"))
+                grad.setColorAt(0.6, QColor("#5c9ce6"))
+                grad.setColorAt(1.0, QColor("#7cc0ff"))
+            painter.fillRect(fill_rect, grad)
+
+            if self._busy and fill_w > 14.0:
+                painter.save()
+                fill_clip = QPainterPath()
+                fill_clip.addRect(fill_rect)
+                painter.setClipPath(fill_clip, Qt.ClipOperation.IntersectClip)
+                sweep_x = rect.left() + (self._shimmer_phase - 0.2) * rect.width()
+                band_w = max(28.0, rect.width() * 0.24)
+                shimmer = QLinearGradient(sweep_x - band_w * 0.5, 0.0, sweep_x + band_w * 0.5, rect.height() * 0.35)
+                shimmer.setColorAt(0.0, QColor(255, 255, 255, 0))
+                shimmer.setColorAt(0.5, QColor(255, 255, 255, 42))
+                shimmer.setColorAt(1.0, QColor(255, 255, 255, 0))
+                painter.fillRect(QRectF(sweep_x - band_w * 0.6, rect.top(), band_w * 1.2, rect.height()), shimmer)
+                painter.restore()
+
+            if 0.02 < frac < 0.995:
+                cap_color = QColor("#b5dcff") if not self._done_flash else QColor("#c3f5d6")
+                painter.fillRect(QRectF(rect.left() + max(0.0, fill_w - 2.0), rect.top(), 2.0, rect.height()), cap_color)
+        painter.restore()
+
+        border_color = QColor("#5ec285") if self._done_flash else QColor("#4677b3")
+        painter.setPen(QPen(border_color, 1.0))
+        painter.drawPath(clip_path)
+
+        base_font = QFont(self.font())
+        base_font.setWeight(QFont.Weight.DemiBold)
+        painter.setFont(base_font)
+        if self._done_flash:
+            display_text = f"{self._progress_label or 'Ready'}  ✓"
+        else:
+            pct_int = max(0, min(100, int(round(frac * 100.0))))
+            label = self._progress_label or self.text().strip() or "Working…"
+            display_text = f"{label}  {pct_int}%"
+
+        text_rect = rect.adjusted(10.0, 0.0, -10.0, 0.0)
+        flags = Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextSingleLine
+        painter.setPen(QColor(10, 14, 20, 190))
+        painter.drawText(text_rect.translated(0.0, 1.0), flags, display_text)
+        painter.setPen(QColor("#f4f7fb"))
+        painter.drawText(text_rect, flags, display_text)
+        painter.end()
+
+
 __all__ = [
+    "ProgressButton",
     "ScrubSlider",
     "inspector_field_label",
     "inspector_footer",

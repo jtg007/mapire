@@ -61,10 +61,13 @@ def route_distance_and_widths(
     """Return ``(min_distance_hu, width_at_closest_route_hu)`` over the raster."""
 
     grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    best_ratio = np.full(grid_x.shape, np.inf, dtype=np.float64)
     minimum = np.full(grid_x.shape, np.inf, dtype=np.float64)
     widths = np.zeros(grid_x.shape, dtype=np.float64)
     for route in sorted(routes, key=lambda item: item.route_id):
         route_distance = np.full(grid_x.shape, np.inf, dtype=np.float64)
+        route_width = float(route.width_hu)
+        half_w = max(route_width * 0.5, 1.0)
         segments = list(zip(route.points, route.points[1:]))
         if endpoint_points is not None:
             if route.start_endpoint is not None:
@@ -85,10 +88,12 @@ def route_distance_and_widths(
             px = first.x + param * dx
             py = first.y + param * dy
             route_distance = np.minimum(route_distance, np.hypot(grid_x - px, grid_y - py))
-        closer = route_distance < minimum
-        tied = route_distance == minimum
+        ratio = (route_distance - half_w) / half_w
+        closer = ratio < best_ratio
+        tied = ratio == best_ratio
+        best_ratio = np.where(closer, ratio, best_ratio)
         minimum = np.where(closer, route_distance, minimum)
-        widths = np.where(closer, float(route.width_hu), np.where(tied, np.maximum(widths, float(route.width_hu)), widths))
+        widths = np.where(closer, route_width, np.where(tied, np.maximum(widths, route_width), widths))
     return minimum, widths
 
 
@@ -115,8 +120,9 @@ def organic_route_distance(
     grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
     wx = grid_x + float(warp_scale) * warp_fields[0]
     wy = grid_y + float(warp_scale) * warp_fields[1]
-    smin_w = np.full(raw_dist.shape, np.inf, dtype=np.float64)
+    smin_edge = np.full(raw_dist.shape, np.inf, dtype=np.float64)
     for route in sorted(routes, key=lambda item: item.route_id):
+        half_w = max(float(route.width_hu) * 0.5, 1.0)
         segments = list(zip(route.points, route.points[1:]))
         if endpoint_points is not None:
             if route.start_endpoint is not None:
@@ -136,8 +142,9 @@ def organic_route_distance(
             param = np.clip(((wx - first.x) * dx + (wy - first.y) * dy) / length_sq, 0.0, 1.0)
             px = first.x + param * dx
             py = first.y + param * dy
-            smin_w = smooth_min(smin_w, np.hypot(wx - px, wy - py), fillet_k_hu)
+            smin_edge = smooth_min(smin_edge, np.hypot(wx - px, wy - py) - half_w, fillet_k_hu)
     radius = np.maximum(widths * 0.5, 1.0)
+    smin_w = smin_edge + radius
     core_blend = smoothstep((raw_dist - radius * 0.85) / np.maximum(radius * 0.75, 160.0))
     organic_dist = np.minimum(smin_w, raw_dist) * (1.0 - 0.42 * core_blend) + smin_w * (0.42 * core_blend)
     organic_dist = np.where(raw_dist <= radius, raw_dist, np.maximum(organic_dist, radius))

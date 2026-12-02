@@ -394,10 +394,11 @@ def _render_prop_shadow_map(
     for prop in placements:
         radius = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
         h_fac = float(_PROP_SHADOW_HEIGHT.get(prop.kind_id, 1.0))
-        # Two soft shadow lobes: ambient contact shadow at base + sun-projected canopy shadow.
+        cast_len = min(radius * 1.25, radius * h_fac * min(cot, 1.5) * 0.34)
+        # Two soft shadow lobes: ambient contact shadow at base + grounded sun-projected canopy shadow.
         for ox, oy, rad_scale, strength in (
             (0.0, 0.0, 0.72, 0.28),
-            (sdx * radius * h_fac * cot * 0.65, sdy * radius * h_fac * cot * 0.65, 0.95, 0.42),
+            (sdx * cast_len, sdy * cast_len, 0.95, 0.42),
         ):
             r_hu = radius * rad_scale
             rx = max(1.2, r_hu / px_x)

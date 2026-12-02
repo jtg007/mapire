@@ -6,8 +6,9 @@ from dataclasses import replace
 import platform
 from pathlib import Path
 from threading import Event
+import time
 
-from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer
+from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSlider,
     QSplitter,
     QStackedWidget,
     QTabWidget,
@@ -79,6 +81,7 @@ from .compile_worker import CompileWorker, CompileWorkerFailure
 from .imported_geometry_panel import ImportedMapGeometryPanel
 from .map_editor import MapEditor
 from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D
+from .notifications import DesktopNotifier
 from .project_controller import ProjectController, new_project_state
 from .terrain_panel import TerrainAnalysisPanel, TerrainWorkflowPanel
 from .seed_sweep_dialog import SeedSweepDialog
@@ -111,6 +114,11 @@ APPEARANCE_FULL_PX = 2048
 class RouteInspector(QFrame):
     """Compact editor for the selected route's type and width."""
 
+    width_previewed = Signal(float)
+    width_committed = Signal(float)
+
+    _WIDTH_PRESETS_HU: tuple[int, ...] = (512, 1024, 1536, 2048, 3072)
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("routeInspectorBar")
@@ -122,18 +130,75 @@ class RouteInspector(QFrame):
         self.width_edit = QLineEdit(self)
         self.width_edit.setPlaceholderText("positive number")
         self.width_edit.setToolTip("Route width in Hammer units (a tank is roughly 200 wide)")
-        self.width_edit.setMaximumWidth(120)
+        self.width_edit.setMaximumWidth(92)
+        self.width_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.width_slider.setRange(4, 64)  # * 64 HU -> 256..4096 HU
+        self.width_slider.setValue(32)
+        self.width_slider.setFixedWidth(110)
+        self.width_slider.setToolTip("Drag to adjust this route's corridor width (256–4096 HU).")
+        self.width_slider.valueChanged.connect(self._on_slider_changed)
+        self.width_slider.sliderReleased.connect(self._on_slider_released)
+        self.preset_buttons: dict[int, QToolButton] = {}
         self.bend_button = QPushButton("Bend on map", self)
         self.bend_button.setToolTip("Switch to the curve tool (C) and pull the route sideways.")
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(5)
         layout.addWidget(QLabel("Selected route:"))
         layout.addWidget(self.type_combo)
         layout.addWidget(QLabel("Width (units):"))
         layout.addWidget(self.width_edit)
+        layout.addWidget(self.width_slider)
+        for preset in self._WIDTH_PRESETS_HU:
+            btn = QToolButton(self)
+            btn.setObjectName("mapLayerButton")
+            btn.setText(str(preset))
+            btn.setCheckable(True)
+            btn.setToolTip(f"Set this route's width to {preset} HU.")
+            btn.clicked.connect(lambda _c=False, w=float(preset): self._apply_preset(w))
+            layout.addWidget(btn)
+            self.preset_buttons[preset] = btn
         layout.addWidget(self.bend_button)
         layout.addStretch(1)
         self.setVisible(False)
+
+    def _sync_slider_and_presets(self, width_hu: float) -> None:
+        step = max(
+            self.width_slider.minimum(),
+            min(self.width_slider.maximum(), round(float(width_hu) / 64.0)),
+        )
+        self.width_slider.blockSignals(True)
+        self.width_slider.setValue(step)
+        self.width_slider.blockSignals(False)
+        for preset, btn in self.preset_buttons.items():
+            btn.blockSignals(True)
+            btn.setChecked(abs(float(width_hu) - float(preset)) < 0.5)
+            btn.blockSignals(False)
+
+    def _on_slider_changed(self, value: int) -> None:
+        width = float(value * 64)
+        self.width_edit.blockSignals(True)
+        self.width_edit.setText(f"{width:g}")
+        self.width_edit.blockSignals(False)
+        for preset, btn in self.preset_buttons.items():
+            btn.blockSignals(True)
+            btn.setChecked(abs(width - float(preset)) < 0.5)
+            btn.blockSignals(False)
+        if self.width_slider.isSliderDown():
+            self.width_previewed.emit(width)
+        else:
+            self.width_committed.emit(width)
+
+    def _on_slider_released(self) -> None:
+        width = float(self.width_slider.value() * 64)
+        self.width_committed.emit(width)
+
+    def _apply_preset(self, width_hu: float) -> None:
+        self.width_edit.blockSignals(True)
+        self.width_edit.setText(f"{width_hu:g}")
+        self.width_edit.blockSignals(False)
+        self._sync_slider_and_presets(width_hu)
+        self.width_committed.emit(width_hu)
 
     def set_route(self, route) -> None:
         visible = route is not None
@@ -146,6 +211,7 @@ class RouteInspector(QFrame):
         self.width_edit.setText(f"{route.width_hu:g}")
         self.type_combo.blockSignals(False)
         self.width_edit.blockSignals(False)
+        self._sync_slider_and_presets(route.width_hu)
 
 
 class MainWindow(QMainWindow):
@@ -162,6 +228,7 @@ class MainWindow(QMainWindow):
         settings: QSettings | None = None,
         expert_mode: bool | None = None,
         game_dir: str | Path | None = None,
+        notifier: DesktopNotifier | None = None,
     ):
         super().__init__(parent)
         self.controller = controller
@@ -172,9 +239,12 @@ class MainWindow(QMainWindow):
         self._settings = settings
         self._release_info = load_release_info()
         self.setWindowIcon(mapire_icon())
+        self._notifier = notifier if notifier is not None else DesktopNotifier(self, icon=mapire_icon())
         self.setMinimumSize(900, 650)
         self._actions: dict[str, QAction] = {}
         self._generation_running = False
+        self._generation_started_at: float | None = None
+        self._generation_is_auto = False
         self._generation_thread: QThread | None = None
         self._generation_worker: TerrainWorkflowWorker | None = None
         self._generation_id = 0
@@ -562,6 +632,8 @@ class MainWindow(QMainWindow):
             lambda _index: self._route_type_changed(self.route_inspector.type_combo.currentData())
         )
         self.route_inspector.width_edit.editingFinished.connect(self._route_width_changed)
+        self.route_inspector.width_previewed.connect(self._route_width_previewed)
+        self.route_inspector.width_committed.connect(self._apply_selected_route_width)
         self.route_inspector.bend_button.clicked.connect(lambda: self.map_editor.set_tool(EditorTool.CURVE_ROUTE))
         self._refresh_active_tool_banner()
 
@@ -664,6 +736,7 @@ class MainWindow(QMainWindow):
             vp.view_selected.connect(lambda view: self.map_editor.set_view_mode(view, user=True))
             vp.overlays_changed.connect(self._on_3d_overlays_changed)
             vp.tool_changed.connect(self._on_3d_tool_changed)
+            vp.selection_changed.connect(self._selection_changed)
             vp.symmetry_changed.connect(self._on_3d_symmetry_changed)
             vp.fix_symmetry_requested.connect(self._on_fix_symmetry_requested)
             vp.fix_symmetry_button.set_status_provider(self._symmetry_status_summary)
@@ -796,6 +869,7 @@ class MainWindow(QMainWindow):
             vp.canvas.setFocus()
         else:
             self.map_stack.setCurrentWidget(self.map_editor)
+        self._update_route_inspector()
         self._refresh_active_tool_banner()
 
     def _sync_skybox_action(self, enabled: bool) -> None:
@@ -1742,11 +1816,16 @@ class MainWindow(QMainWindow):
                 preview_package=self._vmf_preview_package,
             )
 
+    def _active_route_selection(self) -> Selection | None:
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            return self._viewport_3d.selection
+        return self.map_editor.selection
+
     def _selection_changed(self, selection: Selection | None) -> None:
         self._update_route_inspector(selection)
 
     def _update_route_inspector(self, selection: Selection | None = None) -> None:
-        selection = self.map_editor.selection if selection is None else selection
+        selection = self._active_route_selection() if selection is None else selection
         route = None
         if selection is not None and selection.kind is SelectionKind.ROUTE:
             try:
@@ -1756,7 +1835,7 @@ class MainWindow(QMainWindow):
         self.route_inspector.set_route(route)
 
     def _route_type_changed(self, value: str) -> None:
-        selection = self.map_editor.selection
+        selection = self._active_route_selection()
         if selection is None or selection.kind is not SelectionKind.ROUTE:
             return
         try:
@@ -1766,20 +1845,48 @@ class MainWindow(QMainWindow):
         except (CoreError, ValueError, StopIteration) as error:
             self.statusBar().showMessage(str(error))
 
-    def _route_width_changed(self) -> None:
-        selection = self.map_editor.selection
+    def _route_width_previewed(self, width: float) -> None:
+        selection = self._active_route_selection()
+        if selection is None or selection.kind is not SelectionKind.ROUTE:
+            return
+        self.map_editor.set_route_width_preview(selection.object_id, width)
+
+    def _apply_selected_route_width(self, width: float) -> None:
+        self.map_editor.set_route_width_preview(None, None)
+        selection = self._active_route_selection()
         if selection is None or selection.kind is not SelectionKind.ROUTE:
             return
         try:
-            width = float(self.route_inspector.width_edit.text())
             if width <= 0:
                 raise ValueError("route width must be > 0 HU")
             route = self.controller.route(selection.object_id)
-            self.controller.update_route(replace(route, width_hu=width))
+            if abs(float(route.width_hu) - float(width)) < 1e-6:
+                self._update_route_inspector(selection)
+                return
+            self.controller.set_route_width(
+                route.route_id,
+                float(width),
+                symmetry_mode=self.map_editor.symmetry_mode,
+            )
+            self.map_editor.tool_options_bar.set_route_width(float(width))
+            if self._viewport_3d is not None:
+                self._viewport_3d.tool_options_bar.set_route_width(float(width))
             self._schedule_auto_terrain_update()
         except (CoreError, ValueError, StopIteration) as error:
             self.statusBar().showMessage(str(error))
             self._update_route_inspector()
+
+    def _route_width_changed(self) -> None:
+        selection = self._active_route_selection()
+        if selection is None or selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            width = float(self.route_inspector.width_edit.text())
+        except ValueError as error:
+            self.statusBar().showMessage(str(error))
+            self._update_route_inspector()
+            return
+        self._apply_selected_route_width(width)
 
     def _new_project(self) -> None:
         if not self._confirm_discard_if_dirty():
@@ -1989,9 +2096,9 @@ class MainWindow(QMainWindow):
             self.map_editor.set_terrain_updating(False)
             return
         self.active_tool_banner.show_feedback("Updating terrain & cleared areas…")
-        self._generate_terrain()
+        self._generate_terrain(auto=True)
 
-    def _generate_terrain(self) -> None:
+    def _generate_terrain(self, _checked: bool = False, *, auto: bool = False) -> None:
         if self._generation_running:
             return
         self._auto_regen_timer.stop()
@@ -2000,20 +2107,28 @@ class MainWindow(QMainWindow):
             self.map_editor.set_terrain_updating(False)
             return
         self._generation_id += 1
+        generation_id = self._generation_id
         cancel_event = Event()
         self._generation_cancel_event = cancel_event
         self._stage_a_committed_generation_id = None
         request = TerrainWorkflowRequest(
             self.controller.generation_state,
-            generation_id=self._generation_id,
+            generation_id=generation_id,
             cancel_event=cancel_event,
         )
         self._generation_running = True
+        self._generation_started_at = time.monotonic()
+        self._generation_is_auto = bool(auto)
         self.map_editor.set_terrain_updating(True)
+        self.terrain_workflow_panel.set_generation_progress(8, "Shaping terrain…")
         self._refresh()
         worker = TerrainWorkflowWorker(request)
         thread = QThread(self)
         worker.moveToThread(thread)
+        worker.progress.connect(
+            lambda pct, msg, gid=generation_id: self._on_terrain_generation_progress(gid, pct, msg),
+            Qt.ConnectionType.QueuedConnection,
+        )
         worker.terrain_ready.connect(self._terrain_stage_a_ready, Qt.ConnectionType.QueuedConnection)
         worker.props_ready.connect(self._terrain_props_ready, Qt.ConnectionType.QueuedConnection)
         worker.succeeded.connect(self._terrain_generation_succeeded, Qt.ConnectionType.QueuedConnection)
@@ -2101,6 +2216,24 @@ class MainWindow(QMainWindow):
             self.map_editor.update()
             self._request_appearance()
 
+    def _on_terrain_generation_progress(self, generation_id: int, percent: int, label: str) -> None:
+        if self._closing or not self._generation_running or generation_id != self._generation_id:
+            return
+        self.terrain_workflow_panel.set_generation_progress(percent, label)
+
+    def _notify_manual_terrain_ready(self) -> None:
+        if (
+            not self._generation_is_auto
+            and not self.isActiveWindow()
+            and self._generation_started_at is not None
+            and (time.monotonic() - self._generation_started_at) >= 2.5
+        ):
+            self._notifier.notify(
+                "Mapire — Terrain Ready",
+                f"{self.controller.state.map_name} terrain generation finished.",
+                level="info",
+            )
+
     def _terrain_generation_succeeded(self, result: TerrainWorkflowResult) -> None:
         if (
             self._closing
@@ -2119,6 +2252,8 @@ class MainWindow(QMainWindow):
                 sightlines=result.sightlines,
                 base_props=result.base_props,
             )
+            self.terrain_workflow_panel.finish_generation_progress(success=True)
+            self._notify_manual_terrain_ready()
             self.statusBar().showMessage("Terrain generated; preview, analysis, and minimap updated.")
             return
         if self._generation_inputs(self.controller.generation_state) != self._generation_inputs(result.request.state):
@@ -2136,6 +2271,8 @@ class MainWindow(QMainWindow):
         self._terrain_vmf_document = None
         self._starter_vmf_document = None
         self._artifacts = ArtifactState(project_path=self.controller.project_path)
+        self.terrain_workflow_panel.finish_generation_progress(success=True)
+        self._notify_manual_terrain_ready()
         self.statusBar().showMessage("Terrain generated; preview, analysis, and minimap updated.")
         self.active_tool_banner.show_feedback("Terrain & cleared areas updated")
 
@@ -2144,6 +2281,7 @@ class MainWindow(QMainWindow):
             return
         if self.controller.terrain_views_pending:
             self.controller.clear_terrain_views_pending()
+        self.terrain_workflow_panel.finish_generation_progress(success=False)
         self.statusBar().showMessage(f"Terrain generation failed: {failure.message}")
         QMessageBox.critical(self, "Terrain generation failed", failure.message)
 
@@ -2234,6 +2372,12 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"Terrain VMF exported to {path}. It is terrain/world geometry for Hammer, not a complete playable Empires map."
         )
+        self._notifier.notify(
+            "Mapire — VMF Export Complete",
+            f"Exported {path.name}.",
+            level="info",
+            flash_taskbar=False,
+        )
         self._refresh()
 
     def _starter_export_start_path(self) -> str:
@@ -2308,6 +2452,12 @@ class MainWindow(QMainWindow):
         )
         self.statusBar().showMessage(
             f"Empires starter candidate exported to {path}. Not verified in a running Empires match."
+        )
+        self._notifier.notify(
+            "Mapire — VMF Export Complete",
+            f"Exported {path.name}.",
+            level="info",
+            flash_taskbar=False,
         )
         self._refresh()
 
@@ -2534,6 +2684,16 @@ class MainWindow(QMainWindow):
         )
         thread = QThread(self)
         worker.moveToThread(thread)
+        self.terrain_workflow_panel.set_compile_progress(
+            starter=starter,
+            active=True,
+            percent=8,
+            label="Preparing compile…",
+        )
+        worker.progress.connect(
+            lambda pct, msg, is_starter=starter: self._on_compile_progress(is_starter, pct, msg),
+            Qt.ConnectionType.QueuedConnection,
+        )
         worker.succeeded.connect(self._compile_succeeded, Qt.ConnectionType.QueuedConnection)
         worker.failed.connect(self._compile_failed, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
@@ -2566,6 +2726,16 @@ class MainWindow(QMainWindow):
         self._refresh()
         self._compile_setup_failed(message, refresh=False)
 
+    def _on_compile_progress(self, starter: bool, percent: int, label: str) -> None:
+        if self._closing or not self._compile_running:
+            return
+        self.terrain_workflow_panel.set_compile_progress(
+            starter=starter,
+            active=True,
+            percent=percent,
+            label=label,
+        )
+
     def _compile_succeeded(self, result) -> None:
         starter = self._compile_target_kind == "starter"
         if starter and self._artifacts.starter_compile_input_vmf_path is None:
@@ -2586,9 +2756,15 @@ class MainWindow(QMainWindow):
                     compile_result=result,
                     compile_target="terrain",
                 )
+            self.terrain_workflow_panel.set_compile_progress(starter=starter, active=False, success=False)
             self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
             self.statusBar().showMessage(
                 f"VBSP compile failed at {result.stage.value} (return code {result.return_code})"
+            )
+            self._notifier.notify(
+                "Mapire — Map Compile Failed",
+                f"Failed at {result.stage.value} (exit code {result.return_code}).",
+                level="error",
             )
             return
         if starter:
@@ -2605,21 +2781,39 @@ class MainWindow(QMainWindow):
                 compile_result=result,
                 compile_target="terrain",
             )
+        self.terrain_workflow_panel.set_compile_progress(starter=starter, active=False, success=True)
         self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
         self.statusBar().showMessage(f"Compiled BSP to {result.output_bsp_path}")
+        bsp_name = result.output_bsp_path.name if result.output_bsp_path is not None else "map.bsp"
+        self._notifier.notify(
+            "Mapire — Map Compile Complete",
+            f"{bsp_name} is ready ({result.duration_seconds:.1f}s).",
+            level="info",
+        )
 
     def _compile_failed(self, failure: CompileWorkerFailure) -> None:
-        if self._compile_target_kind == "starter":
+        starter = self._compile_target_kind == "starter"
+        if starter:
             if self._artifacts.starter_compile_input_vmf_path is None:
                 return
             self._artifacts = replace(self._artifacts, starter_compile_result=None, compile_target="starter")
         else:
             self._artifacts = replace(self._artifacts, compile_result=None, compile_target="terrain")
+        self.terrain_workflow_panel.set_compile_progress(starter=starter, active=False, success=False)
         self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
+        self._notifier.notify("Mapire — Map Compile Failed", failure.message, level="error")
         QMessageBox.critical(self, "VBSP compile failed", failure.message)
         self.statusBar().showMessage(failure.message)
 
     def _compile_finished(self) -> None:
+        starter = self._compile_target_kind == "starter"
+        btn = (
+            self.terrain_workflow_panel.compile_starter_button
+            if starter
+            else self.terrain_workflow_panel.compile_button
+        )
+        if btn.is_progress_active:
+            btn.reset_progress()
         self._compile_running = False
         thread = self._compile_thread
         self._compile_worker = None
@@ -2647,6 +2841,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if self._confirm_discard_if_dirty():
             self._closing = True
+            self._notifier.shutdown()
             self._auto_regen_timer.stop()
             self.map_editor._stop_appearance_fade()
             self.map_editor.cleanup_scene_renderer()

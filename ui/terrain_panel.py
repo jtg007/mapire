@@ -50,7 +50,7 @@ from core.analysis.sightlines import SightlineResult
 from source.compiler import VBSPLaunchResolution
 
 from .branding import ui_icon
-from .inspector_ui import inspector_field_label, inspector_section
+from .inspector_ui import ProgressButton, inspector_field_label, inspector_section
 from .map_layers import contour_overlay_rgba, slope_overlay_rgba
 from .map_overlay import terrain_shade_rgb
 from .project_controller import ProjectController
@@ -603,6 +603,7 @@ class MinimapPreviewWidget(QFrame):
 # (TerrainSettings field, label, maximum, decimals, preset value, tooltip).  Every field changes the generated
 # heights, props or exported materials (tests/test_canyon_shaping.py); 0 switches it off.  Canyon style only.
 LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, float, str], ...] = (
+    ("cover_density", "Prop density", 4.0, 1, 2.0, "Trees, rocks, bushes and cover props (0 = no props, 2 = normal, 4 = dense)."),
     ("wall_roughness_hu", "Rocky walls (HU)", 2000.0, 0, 600.0, "Ridges and gullies on wall faces and plateaus."),
     ("wall_erosion_hu", "Erosion gullies (HU)", 1000.0, 0, 220.0, "Depth of drainage channels in walls."),
     ("wall_terrace_hu", "Rock ledge spacing (HU)", 2000.0, 0, 320.0, "Height between horizontal ledges."),
@@ -611,7 +612,6 @@ LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, float, str], ...] = (
     ("junction_basin_radius_hu", "Junction basin radius (HU)", 4000.0, 0, 1800.0, "Open flat disc at every junction."),
     ("floor_hills_hu", "Floor mounds (HU)", 600.0, 0, 220.0, "Mounds on open ground, away from route lines."),
     ("edge_ridge_hu", "Skyline ridge (HU)", 4000.0, 0, 900.0, "Raises the terrain towards the map edge."),
-    ("cover_density", "Decoration and cover (density)", 4.0, 1, 2.0, "Trees, rocks, bushes; 0 exports no props."),
     ("route_track_width_hu", "Wheel track width (HU)", 1024.0, 0, 384.0, "Track decals along the routes."),
     ("route_path_width_hu", "Dirt blend path width (HU)", 1024.0, 0, 0.0, "Earth stripe in the terrain blend instead of decals."),
     ("route_path_jitter_hu", "Ragged path edge (HU)", 400.0, 0, 0.0, "Irregular edge of the dirt blend path."),
@@ -641,6 +641,9 @@ class TerrainSettingsPanel(QFrame):
         self.map_height_spin = _number_box(minimum=0.01, maximum=1_000_000_000.0, decimals=2)
         self.terrain_height_spin = _number_box(minimum=0.0, maximum=1_000_000_000.0, decimals=2)
         self.route_width_spin = _number_box(minimum=0.01, maximum=1_000_000_000.0, decimals=2)
+        self.route_width_spin.setToolTip("Default corridor width for newly placed Main Routes.")
+        self.side_route_width_spin = _number_box(minimum=64.0, maximum=1_000_000_000.0, decimals=2)
+        self.side_route_width_spin.setToolTip("Default corridor width for newly placed Side Routes (defaults to half of Main route width).")
         self.wall_combo = QComboBox(self)
         for value in WallShape:
             self.wall_combo.addItem(value.value, value)
@@ -695,20 +698,22 @@ class TerrainSettingsPanel(QFrame):
 
         add_pair(0, "Style", self.style_combo, "Seed", self.seed_spin)
         add_pair(1, "Map width (HU)", self.map_width_spin, "Map height (HU)", self.map_height_spin)
-        add_pair(2, "Terrain height (HU)", self.terrain_height_spin, "Route width (HU)", self.route_width_spin)
-        add_pair(3, "Wall shape", self.wall_combo, "Terrain variation", self.variation_combo)
-        self.wall_label = layout.itemAtPosition(3, 0).widget()
-        self.variation_label = layout.itemAtPosition(3, 2).widget()
-        layout.addWidget(inspector_field_label(cfg_sec, "Custom heightmap", min_width=0), 4, 0)
-        layout.addLayout(heightmap_row, 4, 1, 1, 3)
-        layout.addWidget(self.heightmap_range_checkbox, 5, 0, 1, 2)
-        layout.addWidget(self.heightmap_min_label, 6, 0)
-        layout.addWidget(self.heightmap_min_spin, 6, 1)
-        layout.addWidget(self.heightmap_max_label, 6, 2)
-        layout.addWidget(self.heightmap_max_spin, 6, 3)
-        add_pair(7, "Slope threshold (°)", self.analysis_slope_spin, "Map border", self.border_style_combo)
-        add_pair(8, "Minimap width (px)", self.minimap_width_spin, "Minimap height (px)", self.minimap_height_spin)
-        layout.addWidget(self.walkability_checkbox, 9, 0, 1, 4)
+        add_pair(2, "Main route width (HU)", self.route_width_spin, "Side route width (HU)", self.side_route_width_spin)
+        add_pair(3, "Terrain height (HU)", self.terrain_height_spin, "Map border", self.border_style_combo)
+        add_pair(4, "Wall shape", self.wall_combo, "Terrain variation", self.variation_combo)
+        self.wall_label = layout.itemAtPosition(4, 0).widget()
+        self.variation_label = layout.itemAtPosition(4, 2).widget()
+        layout.addWidget(inspector_field_label(cfg_sec, "Custom heightmap", min_width=0), 5, 0)
+        layout.addLayout(heightmap_row, 5, 1, 1, 3)
+        layout.addWidget(self.heightmap_range_checkbox, 6, 0, 1, 2)
+        layout.addWidget(self.heightmap_min_label, 7, 0)
+        layout.addWidget(self.heightmap_min_spin, 7, 1)
+        layout.addWidget(self.heightmap_max_label, 7, 2)
+        layout.addWidget(self.heightmap_max_spin, 7, 3)
+        add_pair(8, "Slope threshold (°)", self.analysis_slope_spin, "Minimap width (px)", self.minimap_width_spin)
+        layout.addWidget(inspector_field_label(cfg_sec, "Minimap height (px)", min_width=0), 9, 2)
+        layout.addWidget(self.minimap_height_spin, 9, 3)
+        layout.addWidget(self.walkability_checkbox, 10, 0, 1, 4)
         cfg_outer.addLayout(layout)
         root.addWidget(cfg_sec)
 
@@ -748,6 +753,7 @@ class TerrainSettingsPanel(QFrame):
         self.map_height_spin.editingFinished.connect(self._commit_dimensions)
         self.terrain_height_spin.editingFinished.connect(self._commit_terrain_settings)
         self.route_width_spin.editingFinished.connect(self._commit_terrain_settings)
+        self.side_route_width_spin.editingFinished.connect(self._commit_terrain_settings)
         self.heightmap_range_checkbox.toggled.connect(self._commit_terrain_settings)
         self.heightmap_min_spin.editingFinished.connect(self._commit_terrain_settings)
         self.heightmap_max_spin.editingFinished.connect(self._commit_terrain_settings)
@@ -844,6 +850,7 @@ class TerrainSettingsPanel(QFrame):
             (self.map_height_spin, state.map_height_hu),
             (self.terrain_height_spin, settings.terrain_height_hu),
             (self.route_width_spin, settings.default_route_width_hu),
+            (self.side_route_width_spin, settings.effective_side_route_width_hu),
             (self.analysis_slope_spin, state.terrain_analysis_settings.max_slope_degrees or 0.0),
             (self.minimap_width_spin, state.minimap_width_px),
             (self.minimap_height_spin, state.minimap_height_px),
@@ -883,6 +890,11 @@ class TerrainSettingsPanel(QFrame):
         current = self.controller.draft_state.terrain_settings
         style = self._enum_from_combo(self.style_combo, TerrainStyle, "terrain style")
         use_range = style is TerrainStyle.CUSTOM_HEIGHTMAP and self.heightmap_range_checkbox.isChecked()
+        side_spin_val = self.side_route_width_spin.value()
+        if abs(side_spin_val - current.effective_side_route_width_hu) < 1e-3:
+            side_route_width_hu = current.side_route_width_hu
+        else:
+            side_route_width_hu = side_spin_val
         return replace(
             current,
             style=style,
@@ -890,6 +902,7 @@ class TerrainSettingsPanel(QFrame):
             wall_shape=self._enum_from_combo(self.wall_combo, WallShape, "wall shape"),
             variation=self._enum_from_combo(self.variation_combo, TerrainVariation, "terrain variation"),
             default_route_width_hu=self.route_width_spin.value(),
+            side_route_width_hu=side_route_width_hu,
             heightmap_path=self.heightmap_path_edit.text() or None,
             heightmap_min_hu=self.heightmap_min_spin.value() if use_range else None,
             heightmap_max_hu=self.heightmap_max_spin.value() if use_range else None,
@@ -1171,15 +1184,15 @@ class TerrainWorkflowPanel(QFrame):
         self.minimap_widget = MinimapPreviewWidget(self)
         self.minimap_widget.setToolTip("The overview image Empires shows in the map menu and on the commander screen.")
         self.setFrameShape(QFrame.Shape.NoFrame)
-        self.generate_button = QPushButton(" Generate Terrain", self)
+        self.generate_button = ProgressButton(" Generate Terrain", self)
         self.generate_button.setIcon(ui_icon("generate", 14, "#0f141c"))
         self.generate_button.setIconSize(QSize(14, 14))
         self.generate_button.setObjectName("primaryButton")
         self.export_minimap_button = QPushButton("Export Minimap…", self)
         self.export_vmf_button = QPushButton("Export Terrain VMF…", self)
         self.export_starter_vmf_button = QPushButton("Export Empires Starter VMF…", self)
-        self.compile_button = QPushButton("Compile Terrain VMF…", self)
-        self.compile_starter_button = QPushButton("Compile Starter Candidate", self)
+        self.compile_button = ProgressButton("Compile Terrain VMF…", self)
+        self.compile_starter_button = ProgressButton("Compile Starter Candidate", self)
         self.status_label = QLabel("No terrain generated", self)
         self.status_label.setObjectName("hintLabel")
         self.compiler_execution_label = QLabel(
@@ -1435,12 +1448,46 @@ class TerrainWorkflowPanel(QFrame):
             status = "Terrain generated" if terrain is not None else "No terrain generated"
         self.status_label.setText(status)
         self.settings_panel.set_busy(busy)
+        if busy:
+            if not self.generate_button.is_progress_active:
+                self.generate_button.start_progress("Shaping terrain…", 8, creep_to=55)
+        elif self.generate_button.is_progress_active:
+            self.generate_button.reset_progress()
         self.generate_button.setEnabled(not busy)
         self.export_minimap_button.setEnabled(not busy and not terrain_stale and minimap is not None)
         self.export_vmf_button.setEnabled(not busy and not terrain_stale and terrain is not None)
         self.export_starter_vmf_button.setEnabled(not busy and not terrain_stale and terrain is not None)
         self.compile_button.setEnabled(not busy and not terrain_stale and compile_available)
         self.compile_starter_button.setEnabled(not busy and not terrain_stale and starter_compile_available)
+
+    def set_generation_progress(self, percent: int, label: str) -> None:
+        """Update the Generate button's integrated progress bar."""
+
+        creep_to = 55 if percent < 50 else min(96, percent + 8)
+        self.generate_button.set_progress(percent, label, creep_to=creep_to)
+
+    def finish_generation_progress(self, *, success: bool = True) -> None:
+        """Show completion pulse (or reset on failure/cancel) in the Generate button."""
+
+        self.generate_button.finish_progress(success=success, done_label="Terrain ready")
+
+    def set_compile_progress(
+        self,
+        *,
+        starter: bool,
+        active: bool,
+        percent: int = 0,
+        label: str = "",
+        success: bool = True,
+    ) -> None:
+        """Update or finish the Compile button's integrated progress bar."""
+
+        btn = self.compile_starter_button if starter else self.compile_button
+        if active:
+            creep_to = min(94, max(percent + 20, 45))
+            btn.set_progress(percent, label, creep_to=creep_to)
+        else:
+            btn.finish_progress(success=success, done_label="Compiled")
 
 
 __all__ = [

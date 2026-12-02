@@ -26,6 +26,7 @@ class CompileWorkerFailure:
 
 
 class CompileWorker(QObject):
+    progress = Signal(int, str)
     succeeded = Signal(object)
     failed = Signal(object)
     finished = Signal()
@@ -56,6 +57,7 @@ class CompileWorker(QObject):
             if self.lighting_warning is None:
                 return vbsp
             return replace(vbsp, diagnostics=(*vbsp.diagnostics, self.lighting_warning))
+        self.progress.emit(55, "Lighting map (VVIS / VRAD)…")
         light = self.lighting_service.compile(self.lighting_request)
         if not light.success:
             return light.stages[-1]
@@ -71,6 +73,7 @@ class CompileWorker(QObject):
 
         if not result.success or self.pak_request is None:
             return result
+        self.progress.emit(88, "Packing custom assets…")
         pak = pack_custom_assets(self.pak_request)
         log = f"\n--- {CompileStage.PAKFILE.value} ---\n{pak.log_text()}"
         if not pak.success:
@@ -93,11 +96,14 @@ class CompileWorker(QObject):
     def run(self) -> None:
         try:
             try:
+                self.progress.emit(15, "Compiling geometry (VBSP)…")
                 result: CompileResult = self._with_pakfile(self._with_lighting(self.service.compile(self.request)))
             except Exception as error:
                 message = str(error).strip() or error.__class__.__name__
                 self.failed.emit(CompileWorkerFailure(self.request, f"Compile application error: {message}"))
                 return
+            if result.success:
+                self.progress.emit(100, "Compile complete")
             self.succeeded.emit(result)
         finally:
             self.finished.emit()
