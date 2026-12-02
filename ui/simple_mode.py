@@ -203,6 +203,8 @@ MAP_SIZES: tuple[tuple[str, float, float], ...] = (
 
 HEIGHT_STEP_HU = 128.0
 HEIGHT_MAX_HU = 3072.0
+BUMPS_STEP_HU = 16.0
+BUMPS_MAX_HU = 240.0
 DECORATION_STEP = 0.5
 DECORATION_MAX = 4.0
 
@@ -240,6 +242,18 @@ def decoration_words(density: float) -> str:
     if density <= 3.0:
         return "Dense"
     return "Very dense"
+
+
+def bumps_words(bumps_hu: float) -> str:
+    if bumps_hu <= 0:
+        return "Flat"
+    if bumps_hu <= 48:
+        return "Subtle"
+    if bumps_hu <= 112:
+        return "Rolling"
+    if bumps_hu <= 176:
+        return "Bumpy"
+    return "Rugged"
 
 
 def size_label(width_hu: float, height_hu: float) -> str:
@@ -300,6 +314,15 @@ class SimpleTerrainPanel(QFrame):
         self.height_value = QLabel(self)
         self.height_value.setVisible(False)
 
+        self.bumps_slider = ScrubSlider(self)
+        self.bumps_slider.setRange(0, int(BUMPS_MAX_HU / BUMPS_STEP_HU))
+        self.bumps_slider.setPageStep(2)
+        self.bumps_value = QLabel(self)
+        self.bumps_value.setVisible(False)
+        self.bumps_slider.setToolTip(
+            "Small rolling height differences across routes and playable ground (base and resource pads stay flat)."
+        )
+
         self.decoration_slider = ScrubSlider(self)
         self.decoration_slider.setRange(0, int(DECORATION_MAX / DECORATION_STEP))
         self.decoration_slider.setPageStep(2)
@@ -327,6 +350,7 @@ class SimpleTerrainPanel(QFrame):
         shape_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for text, field in (
             ("Height", self.height_slider),
+            ("Ground bumps", self.bumps_slider),
             ("Decoration", self.decoration_slider),
             ("Map size", self.size_combo),
             ("Map border", self.border_combo),
@@ -373,6 +397,8 @@ class SimpleTerrainPanel(QFrame):
         self.look_combo.activated.connect(self._look_chosen)
         self.height_slider.valueChanged.connect(self._height_moved)
         self.height_slider.sliderReleased.connect(self._commit_height)
+        self.bumps_slider.valueChanged.connect(self._bumps_moved)
+        self.bumps_slider.sliderReleased.connect(self._commit_bumps)
         self.decoration_slider.valueChanged.connect(self._decoration_moved)
         self.decoration_slider.sliderReleased.connect(self._commit_decoration)
         self.size_combo.activated.connect(self._size_chosen)
@@ -396,6 +422,9 @@ class SimpleTerrainPanel(QFrame):
             self.height_slider.setValue(round(settings.terrain_height_hu / HEIGHT_STEP_HU))
             self.height_slider.setEnabled(settings.style is not TerrainStyle.CUSTOM_HEIGHTMAP)
             self._show_height(settings.terrain_height_hu)
+            self.bumps_slider.setValue(round(settings.floor_detail_hu / BUMPS_STEP_HU))
+            self.bumps_slider.setEnabled(shaped)
+            self._show_bumps(settings.floor_detail_hu if shaped else 0.0, shaped)
             self.decoration_slider.setValue(round(settings.cover_density / DECORATION_STEP))
             self.decoration_slider.setEnabled(shaped)
             self._show_decoration(settings.cover_density if shaped else 0.0, shaped)
@@ -429,6 +458,11 @@ class SimpleTerrainPanel(QFrame):
         self.decoration_value.setText(word)
         self.decoration_slider.set_display_text(word, f"{density:g}×" if available else "")
 
+    def _show_bumps(self, bumps_hu: float, available: bool = True) -> None:
+        word = bumps_words(bumps_hu) if available else "Unavailable"
+        self.bumps_value.setText(f"{word}  ·  {bumps_hu:g}" if available else word)
+        self.bumps_slider.set_display_text(word, f"{bumps_hu:g} HU" if available else "")
+
     # ------------------------------------------------------------------ widgets → expert controls
     def _apply(self) -> bool:
         return self.settings_panel.apply_controls_to_draft()
@@ -448,8 +482,9 @@ class SimpleTerrainPanel(QFrame):
             combo.setCurrentIndex(combo.findData(value))
             combo.blockSignals(False)
         panel.terrain_height_spin.setValue(look.default_height_hu)
-        for name, value in look.shaping:
-            panel.landscape_spins[name].setValue(value)
+        for name, value in (*look.shaping, *look.extra_settings):
+            if name in panel.landscape_spins:
+                panel.landscape_spins[name].setValue(value)
         if look.default_decoration is not None and panel.landscape_spins["cover_density"].value() == 0.0:
             panel.landscape_spins["cover_density"].setValue(look.default_decoration)
         extra = dict(look.extra_settings) if look.extra_settings else None
@@ -506,6 +541,17 @@ class SimpleTerrainPanel(QFrame):
         if self._syncing:
             return
         self.settings_panel.terrain_height_spin.setValue(self.height_slider.value() * HEIGHT_STEP_HU)
+        self._apply()
+
+    def _bumps_moved(self, value: int) -> None:
+        self._show_bumps(value * BUMPS_STEP_HU)
+        if not self._syncing and not self.bumps_slider.isSliderDown():
+            self._commit_bumps()
+
+    def _commit_bumps(self) -> None:
+        if self._syncing:
+            return
+        self.settings_panel.landscape_spins["floor_detail_hu"].setValue(self.bumps_slider.value() * BUMPS_STEP_HU)
         self._apply()
 
     def _decoration_moved(self, value: int) -> None:

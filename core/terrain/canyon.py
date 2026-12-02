@@ -542,11 +542,14 @@ def vista_opening_mask(
             along = np.abs(grid_y - opening.center_hu)
             dist_from_edge = np.maximum(0.0, half_x + grid_x)
 
-        t_w = np.clip((along - opening.half_width_hu) / max(opening.transition_hu, 1.0), 0.0, 1.0)
-        w_factor = 1.0 - t_w * t_w * (3.0 - 2.0 * t_w)
-        t_d = np.clip(dist_from_edge / max(opening.depth_hu, 1.0), 0.0, 1.0)
-        d_factor = 1.0 - t_d * t_d * (3.0 - 2.0 * t_d)
-        mask = np.maximum(mask, w_factor * d_factor)
+        # Smooth elliptical mountain pass throat (never a sharp rectangular box cutout).
+        rx = np.maximum(0.0, along - opening.half_width_hu * 0.35) / max(
+            opening.half_width_hu * 0.65 + opening.transition_hu, 1.0
+        )
+        ry = dist_from_edge / max(opening.depth_hu, 1.0)
+        t = np.clip(np.hypot(rx, ry), 0.0, 1.0)
+        pass_shape = 1.0 - t * t * (3.0 - 2.0 * t)
+        mask = np.maximum(mask, pass_shape)
     return mask
 
 
@@ -1036,6 +1039,7 @@ def generate_canyon(
                 seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=False, outward_damp=wall_damp,
             ),
         )
+    play_factor = factor
     vista_cut: np.ndarray | None = None
     if openings:
         gx_v, gy_v = world_grid(world_width_hu, world_height_hu, sampling)
@@ -1047,8 +1051,11 @@ def generate_canyon(
     if float(settings.slope_irregularity_hu) > 0.0:
         merged_open = 1.0 - np.clip(smooth_min(1.0 - factor, 1.0 - pads, 0.28), 0.0, 1.0)
         factor = merged_open * (1.0 - wall)
+        play_open = 1.0 - np.clip(smooth_min(1.0 - play_factor, 1.0 - pads, 0.28), 0.0, 1.0)
+        play_factor = play_open * (1.0 - wall)
     else:
         factor = np.maximum(factor, pads) * (1.0 - wall)
+        play_factor = np.maximum(play_factor, pads) * (1.0 - wall)
     pads = pads * (1.0 - wall)
     normalized_height = np.clip((1.0 - factor) + outside_noise * noise_strength * (1.0 - factor), 0.0, 1.0)
     heights = normalized_height * float(settings.terrain_height_hu)
@@ -1077,7 +1084,8 @@ def generate_canyon(
             )
             pad_weight = np.minimum(pad_weight, 1.0 - org * wall_damp)
         heights = heights + float(settings.floor_relief_hu) * relief * factor * factor * pad_weight
-    intent = factor >= 0.5
+    # Never classify the decorative 3D-skybox vista pass at the map border as playable intent.
+    intent = play_factor >= 0.5
     # D-122: smooth everything, then flatten open junction basins and the protected pads back to floor level.
     stamps: list[tuple[Point2D, float]] = []
     if settings.junction_basin_radius_hu > 0.0:
@@ -1141,6 +1149,36 @@ def generate_canyon(
             )
         mounds = floor_mounds(seed, world_width_hu, world_height_hu, sampling)
         heights = heights + float(settings.floor_hills_hu) * mounds * lane * open_ground * (1.0 - keep_flat)
+    if settings.floor_detail_hu > 0.0:
+        from .primitives import grade_clamp_along_mask, playable_floor_detail
+
+        detail = playable_floor_detail(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
+        detail_stamps: list[tuple[Point2D, float]] = []
+        if base_pad_radius_hu is not None:
+            detail_stamps += [(point, float(base_pad_radius_hu)) for point in base_points]
+        if resource_pad_radius_hu is not None:
+            detail_stamps += [(point, float(resource_pad_radius_hu)) for point in resource_points]
+        detail_stamps += [(point, float(radius)) for point, radius in plot_pads]
+        if settings.junction_basin_radius_hu > 0.0:
+            detail_stamps += [(point, float(settings.junction_basin_radius_hu)) for point in junction_points]
+        detail_pad_weight = relief_pad_weight(
+            tuple(detail_stamps), world_width_hu, world_height_hu, sampling,
+            seed=seed, pad_fields=pad_fields, warp_fields=warp_fields,
+        )
+        for pt, r in detail_stamps:
+            org = _canyon_organic_pad_factor(
+                (pt,), r, world_width_hu, world_height_hu, sampling,
+                seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=True, outward_damp=wall_damp,
+            )
+            detail_pad_weight = np.minimum(detail_pad_weight, 1.0 - org * wall_damp)
+        heights = heights + float(settings.floor_detail_hu) * detail * (play_factor * play_factor) * detail_pad_weight
+        if routes:
+            route_grade_mask = np.clip(
+                1.0 - (centre_distance - widths * 0.55) / np.maximum(widths * 0.45, 1.0), 0.0, 1.0
+            )
+            heights = grade_clamp_along_mask(
+                heights, world_width_hu, world_height_hu, route_grade_mask, max_slope_degrees=15.0, iterations=14
+            )
     if settings.edge_ridge_hu > 0.0:
         ridge = edge_ridge(seed, world_width_hu, world_height_hu, sampling, openings=openings)
         outer_weight = np.maximum((factor <= 0.0).astype(np.float64) * (1.0 - pads), wall)
@@ -1194,8 +1232,12 @@ def generate_canyon(
     heights = _smooth_wall_creases(heights, floor_protect)
     if return_intent:
         # Intended play area (D-103): corridor floors, organic pad alcoves, and gentle lower talus
-        # slopes (aligned with final smooth walls so walkability never creates 1-cell foot spikes).
+        # slopes (aligned with final smooth walls so walkability never creates 1-cell foot spikes),
+        # while keeping the clipped outer 3D-skybox vista pass unwalkable.
         if float(settings.terrain_height_hu) > 0.0:
-            intent = intent | (heights <= 0.22 * float(settings.terrain_height_hu))
+            low_talus = heights <= 0.22 * float(settings.terrain_height_hu)
+            if vista_cut is not None:
+                low_talus = low_talus & ((vista_cut < 0.15) | (play_factor >= 0.5))
+            intent = intent | low_talus
         return heights, intent
     return heights

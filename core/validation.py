@@ -427,6 +427,7 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
         for relief_field, minimum in (
             ("floor_relief_hu", 0.0),
             ("floor_relief_wavelength_hu", 1.0),
+            ("floor_detail_hu", 0.0),
             ("slope_irregularity_hu", 0.0),
             ("smoothing_sigma_hu", 0.0),
             ("junction_basin_radius_hu", 0.0),

@@ -665,9 +665,12 @@ class MinimapPreviewWidget(QFrame):
 
 
 # (TerrainSettings field, label, maximum, decimals, preset value, tooltip).  Every field changes the generated
-# heights, props or exported materials (tests/test_canyon_shaping.py); 0 switches it off.  Canyon style only.
+# heights, props or exported materials (tests/test_canyon_shaping.py); 0 switches it off (except spacing >= 256).
 LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, float, str], ...] = (
     ("cover_density", "Prop density", 4.0, 1, 2.0, "Trees, rocks, bushes and cover props (0 = no props, 2 = normal, 4 = dense)."),
+    ("floor_detail_hu", "Small terrain bumps (HU)", 300.0, 0, 0.0, "Fine rolling height differences across routes and playable ground (pads stay flat; survives smoothing)."),
+    ("floor_relief_hu", "Floor undulation (HU)", 1000.0, 0, 512.0, "Smooth elevation swells across routes and playable ground (pads stay flat)."),
+    ("floor_relief_wavelength_hu", "Undulation spacing (HU)", 8192.0, 0, 4096.0, "Horizontal size of floor undulations (smaller = tighter rolling hills, larger = long gradual rises)."),
     ("wall_roughness_hu", "Rocky walls (HU)", 2000.0, 0, 600.0, "Ridges and gullies on wall faces and plateaus."),
     ("wall_erosion_hu", "Erosion gullies (HU)", 1000.0, 0, 220.0, "Depth of drainage channels in walls."),
     ("wall_terrace_hu", "Rock ledge spacing (HU)", 2000.0, 0, 320.0, "Height between horizontal ledges."),
@@ -681,6 +684,7 @@ LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, float, str], ...] = (
     ("route_path_jitter_hu", "Ragged path edge (HU)", 400.0, 0, 0.0, "Irregular edge of the dirt blend path."),
     ("ground_patch_strength", "Ground patches (0-1)", 1.0, 2, 0.2, "Second texture showing through on flat ground."),
 )
+_LANDSCAPE_FIELD_MINIMA: dict[str, float] = {"floor_relief_wavelength_hu": 256.0}
 LANDSCAPE_PRESET_EXTRA = {"wall_shape": WallShape.CLIFF, "terrain_height_hu": 1536.0}
 
 
@@ -790,8 +794,9 @@ class TerrainSettingsPanel(QFrame):
         grid.setColumnStretch(3, 1)
         self.landscape_spins: dict[str, QDoubleSpinBox] = {}
         for index, (name, label, maximum, decimals, _preset, tip) in enumerate(LANDSCAPE_FIELDS):
-            spin = _number_box(minimum=0.0, maximum=maximum, decimals=decimals)
-            spin.setSingleStep(10.0 if decimals == 0 else 0.1)
+            minimum = _LANDSCAPE_FIELD_MINIMA.get(name, 0.0)
+            spin = _number_box(minimum=minimum, maximum=maximum, decimals=decimals)
+            spin.setSingleStep(128.0 if name == "floor_relief_wavelength_hu" else (10.0 if decimals == 0 else 0.1))
             spin.setToolTip(tip)
             self.landscape_spins[name] = spin
             row, column = divmod(index, 2)

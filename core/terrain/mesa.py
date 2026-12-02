@@ -35,6 +35,8 @@ from .primitives import (
     organic_pad_factor,
     organic_pad_fields,
     organic_route_distance,
+    playable_floor_detail,
+    playable_floor_swells,
     relief_pad_weight,
     smooth_min,
     smoothstep,
@@ -89,7 +91,7 @@ def generate_mesa(
         warp_hu=820.0,
         symmetry="point",
     )
-    dune_amp_hu = min(190.0, max(float(settings.floor_hills_hu), 140.0))
+    dune_amp_hu = min(420.0, max(float(settings.floor_hills_hu), 0.0))
 
     butte_fbm = domain_warped_fbm(
         seed, 719, world_width_hu, world_height_hu, sampling,
@@ -150,9 +152,22 @@ def generate_mesa(
     )
 
     # Basin floor: dunes on open sand away from route centerlines & pads, subtle dry wadis off-route.
+    swells_term = (
+        0.40
+        * float(settings.floor_relief_hu)
+        * playable_floor_swells(
+            seed, world_width_hu, world_height_hu, sampling,
+            float(settings.floor_relief_wavelength_hu), symmetry="point",
+        )
+        * play_clear
+        * pad_weight
+        if settings.floor_relief_hu > 0.0
+        else 0.0
+    )
     basin_z = (
         MESA_BASIN_Z_HU
         + dune_amp_hu * dunes * (1.0 - route_lane) * pad_weight
+        + swells_term
         - wadi_depth * (1.0 - route_lane) * pad_weight
     )
 
@@ -204,9 +219,13 @@ def generate_mesa(
             min_height_hu=0.0,
         )
 
-    # 5. Smooth slightly, grade-clamp routes, and level all base/resource/plot/junction pads cleanly.
+    # 5. Smooth slightly, add crisp small terrain bumps, grade-clamp routes, and level all pads cleanly.
     if settings.smoothing_sigma_hu > 0.0:
         heights = gaussian_smooth(heights, min(float(settings.smoothing_sigma_hu), 130.0), world_width_hu, world_height_hu)
+    if settings.floor_detail_hu > 0.0:
+        detail = playable_floor_detail(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
+        detail_mask = np.clip(play_clear + 0.35 * (1.0 - mesa_cliff), 0.0, 1.0) * pad_weight
+        heights = heights + float(settings.floor_detail_hu) * detail * detail_mask
     if has_routes:
         heights = grade_clamp_along_mask(heights, world_width_hu, world_height_hu, np.clip(route_clear * 1.1, 0.0, 1.0), max_slope_degrees=12.0, iterations=22)
 
@@ -242,6 +261,11 @@ def generate_mesa(
     slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
     intent = (
         (play_clear >= 0.35)
-        | ((heights <= MESA_BASIN_Z_HU + dune_amp_hu + 120.0) & (slope_deg <= 30.0) & (wall < 0.58))
+        | (
+            (heights <= MESA_BASIN_Z_HU + dune_amp_hu + 120.0)
+            & (slope_deg <= 30.0)
+            & (wall < 0.58)
+            & (vista_cut <= 0.10)
+        )
     )
     return heights, intent, None, ()

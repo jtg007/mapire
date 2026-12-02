@@ -79,7 +79,8 @@ def test_starter_002_inventory_has_verified_foundation_and_no_generic_team_key()
     assert counts["emp_imp_commander"] == counts["emp_nf_commander"] == 1
     assert counts["emp_building_imp_barracks"] == counts["emp_building_nf_barracks"] == 1
     assert counts["emp_building_imp_refinery"] == counts["emp_building_nf_refinery"] == 1
-    assert counts["emp_resource_point"] == counts["emp_resource_point_prop"] == 3
+    # 2 dedicated main-base starter nodes under the pre-built refineries + 3 buildable layout resources.
+    assert counts["emp_resource_point"] == counts["emp_resource_point_prop"] == 5
     assert counts["emp_info_map_overview"] == counts["light_environment"] == 1
     assert counts["emp_info_player_imp"] == counts["emp_info_player_nf"] == 0
     assert DEFAULT_EMPIRES_STARTER_PROFILE.spawn_count_per_faction == 0
@@ -102,27 +103,49 @@ def test_starter_003_spawns_are_explicitly_enabled_and_refinery_targets_resolve_
             props = dict(entity.properties)
             assert props["startBuilt"] == "1"
             assert props["target"] in by_name
-            assert by_name[props["target"]].classname == "emp_resource_point"
+            node = by_name[props["target"]]
+            assert node.classname == "emp_resource_point"
+            # Pre-built starter refinery sits directly on its own main-base resource node.
+            assert dict(node.properties)["origin"] == props["origin"]
+            # Base resource prop starts hidden under the pre-built refinery and reappears via OnEnable if destroyed.
+            prop = by_name[f"{props['target']}_prop"]
+            assert prop.classname == "emp_resource_point_prop"
+            assert dict(prop.properties)["Enabled"] == "0"
+        if entity.classname == "emp_resource_point":
+            tname = dict(entity.properties)["targetname"]
+            prop_name = f"{tname}_prop"
+            assert prop_name in by_name
+            assert ("OnDisable", f"{prop_name},InputDisable,,0,-1") in entity.connections
+            assert ("OnEnable", f"{prop_name},InputEnable,,0,-1") in entity.connections
 
 
-def test_starter_004_requires_committed_current_terrain_bases_and_resources() -> None:
+def test_starter_004_requires_committed_current_terrain_and_bases() -> None:
     state, terrain = _fixture_state()
     assert build_empires_starter_document(replace(state, terrain_result=None), terrain).diagnostics[0].code == "missing_committed_terrain"
     assert build_empires_starter_document(replace(state, be_base=None), terrain).diagnostics[0].code == "missing_faction_base"
-    assert build_empires_starter_document(replace(state, resources=(state.resources[0],)), terrain).diagnostics[0].code == "insufficient_resources"
+    # Even with 0 extra layout resources, each faction still gets its main-base refinery + resource node.
+    zero_layout = build_empires_starter_document(replace(state, resources=()), terrain)
+    assert zero_layout.success
+    assert dict(zero_layout.entity_inventory)["emp_resource_point"] == 2
     other_state, other_terrain = _fixture_state()
     assert build_empires_starter_document(state, other_terrain).diagnostics[0].code == "stale_terrain_result"
 
 
-def test_starter_005_rejects_ambiguous_resource_assignment() -> None:
+def test_starter_005_exports_equidistant_layout_resources_as_neutral_without_ambiguity() -> None:
     state, terrain = _fixture_state()
     state = replace(
         state,
         resources=(Resource("resource-north", 0, 500), Resource("resource-south", 0, -500)),
     )
     result = build_empires_starter_document(state, terrain)
-    assert not result.success
-    assert result.diagnostics[0].code == "ambiguous_resource_assignment"
+    assert result.success
+    assert [extra.resource_targetname for extra in result.extra_resources] == [
+        "tg_mid_resource_01",
+        "tg_mid_resource_02",
+    ]
+    # Buildable field resource props start Enabled=1 and hide via OnDisable when a refinery is placed.
+    by_name = {dict(e.properties).get("targetname"): e for e in _entities(result)}
+    assert dict(by_name["tg_mid_resource_01_prop"].properties)["Enabled"] == "1"
 
 
 def test_starter_006_rejects_steep_build_patch_and_base_overlap() -> None:
@@ -151,7 +174,7 @@ def test_starter_008_serialized_candidate_is_parseable_as_top_level_entity_block
     state, terrain = _fixture_state()
     parsed = parse_vmf_text(export_empires_starter_text(state, terrain))
     assert sum(block.name == "world" for block in parsed.blocks) == 1
-    assert sum(block.name == "entity" for block in parsed.blocks) == 20  # + fog, shadow_control, soundscape, sky_camera, env_sun, tonemap, logic_auto
+    assert sum(block.name == "entity" for block in parsed.blocks) == 24  # + 2 dedicated base resource pairs, fog, shadow_control, soundscape, sky_camera, env_sun, tonemap, logic_auto
 
 
 def test_starter_009_profile_can_change_spawn_count_without_generic_team_numbers() -> None:

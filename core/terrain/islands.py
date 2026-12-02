@@ -39,6 +39,10 @@ from .primitives import (
     organic_pad_factor,
     organic_pad_fields,
     organic_route_distance,
+    playable_floor_detail,
+    playable_floor_mounds,
+    playable_floor_swells,
+    relief_pad_weight,
     ridged_multifractal,
     smoothstep,
     stream_power_erosion,
@@ -474,8 +478,35 @@ def generate_islands(
         for pt in junction_points:
             pad_stamps.append((pt, junc_flat_r, ISLANDS_WATER_LEVEL_HU + 124.0))
 
+    relief_stamps = tuple((pt, r) for pt, r, _z in pad_stamps)
+    pad_weight = relief_pad_weight(
+        relief_stamps, world_width_hu, world_height_hu, sampling,
+        seed=seed, pad_fields=pad_fields, warp_fields=warp_fields,
+    )
+    dry_playable = (
+        smoothstep((heights - (ISLANDS_WATER_LEVEL_HU + 36.0)) / 48.0)
+        * np.clip(combined_land, 0.0, 1.0)
+        * (1.0 - np.clip(peak_shape, 0.0, 1.0))
+        * pad_weight
+    )
+    if settings.floor_relief_hu > 0.0:
+        swells = playable_floor_swells(
+            seed, world_width_hu, world_height_hu, sampling,
+            float(settings.floor_relief_wavelength_hu), symmetry="point",
+        )
+        heights = heights + 0.30 * float(settings.floor_relief_hu) * swells * dry_playable
+    if settings.floor_hills_hu > 0.0 and has_routes:
+        clear = np.maximum(route_widths * 0.25, 260.0)
+        lane = np.clip((route_dist - clear) / np.maximum(route_widths * 0.30, 180.0), 0.0, 1.0)
+        mounds = playable_floor_mounds(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
+        heights = heights + 0.65 * float(settings.floor_hills_hu) * mounds * lane * dry_playable
+
     if settings.smoothing_sigma_hu > 0.0:
         heights = gaussian_smooth(heights, min(float(settings.smoothing_sigma_hu), 105.0), world_width_hu, world_height_hu)
+
+    if settings.floor_detail_hu > 0.0:
+        detail = playable_floor_detail(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
+        heights = heights + float(settings.floor_detail_hu) * detail * dry_playable
 
     if has_routes:
         causeway_target = ISLANDS_WATER_LEVEL_HU + ISLANDS_CAUSEWAY_CLEARANCE_HU + 16.0 * reef_noise

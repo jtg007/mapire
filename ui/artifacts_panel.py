@@ -25,6 +25,8 @@ class ArtifactState:
     starter_vmf_path: Path | None = None
     starter_compile_input_vmf_path: Path | None = None
     starter_bsp_path: Path | None = None
+    deployed_bsp_path: Path | None = None
+    deployed_minimap_path: Path | None = None
     starter_compile_result: CompileResult | None = None
     compile_target: str | None = None
 
@@ -92,6 +94,8 @@ class ArtifactsPanel(QFrame):
                     _path_line("Empires starter candidate VMF", state.starter_vmf_path, stale=terrain_stale),
                     _path_line("Starter compile VMF", state.starter_compile_input_vmf_path, stale=terrain_stale),
                     _path_line("Starter BSP (last successful compile)", state.starter_bsp_path, stale=terrain_stale),
+                    _path_line("Empires playable BSP (maps/)", state.deployed_bsp_path, stale=terrain_stale),
+                    _path_line("Empires minimap descriptor (resource/maps/)", state.deployed_minimap_path, stale=terrain_stale),
                 )
             )
         )

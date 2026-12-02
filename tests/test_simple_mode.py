@@ -81,6 +81,10 @@ def test_height_and_decoration_sliders_set_the_fields(app):
     controller, panel = _panel(app)
     panel.simple_panel.height_slider.setValue(16)  # 16 * 128
     assert controller.draft_state.terrain_settings.terrain_height_hu == 2048.0
+    panel.simple_panel.bumps_slider.setValue(5)  # 5 * 16
+    assert controller.draft_state.terrain_settings.floor_detail_hu == 80.0
+    panel.simple_panel.bumps_slider.setValue(0)
+    assert controller.draft_state.terrain_settings.floor_detail_hu == 0.0
     panel.simple_panel.decoration_slider.setValue(1)  # 1 * 0.5
     assert controller.draft_state.terrain_settings.cover_density == 0.5
     panel.simple_panel.decoration_slider.setValue(0)

@@ -68,6 +68,10 @@ def test_starter_ui_001_export_is_separate_and_warns_about_runtime_status(monkey
     app.processEvents()
 
     assert path.is_file()
+    # Exporting a starter VMF also generates the Empires overview minimap files in game layout.
+    assert (tmp_path / "materials" / "maps" / "starter.vtf").is_file()
+    assert (tmp_path / "materials" / "maps" / "starter.vmt").is_file()
+    assert (tmp_path / "resource" / "maps" / "starter.txt").is_file()
     assert window._artifacts.starter_vmf_path == path
     assert window._actions["compile_starter"].isEnabled()
     assert window.terrain_workflow_panel.compile_starter_button.isEnabled()
@@ -201,10 +205,19 @@ def test_starter_ui_003_lighting_runs_after_vbsp(monkeypatch, tmp_path) -> None:
         assert len(calls) == 1 and calls[0].vvis_executable.name == "vvis.exe"
         result = window._artifacts.starter_compile_result
         assert result.success and "vvis log" in result.stdout and "vrad log" in result.stdout
-        # D-152: the lit BSP gets its custom assets embedded, searched beside the exported VMF first.
+        # D-152: the lit BSP gets its custom assets & minimap embedded, searched beside the exported VMF first.
         assert len(pak_requests) == 1 and pak_requests[0].bsp_path == calls[0].bsp_path
         assert pak_requests[0].search_roots == (calls[0].bsp_path.parent,)
+        assert pak_requests[0].minimap_name == "starter"
         assert "--- pakfile ---" in result.stdout and "materials/skybox/x.vtf" in result.stdout
+        assert "--- deploy ---" in result.stdout
+        # Compiled BSP and Empires minimap assets are installed into the right Empires folders.
+        game_dir = pak_requests[0].game_path
+        assert (game_dir / "maps" / "starter.bsp").is_file()
+        assert (game_dir / "materials" / "maps" / "starter.vtf").is_file()
+        assert (game_dir / "materials" / "maps" / "starter.vmt").is_file()
+        assert (game_dir / "resource" / "maps" / "starter.txt").is_file()
+        assert window._artifacts.deployed_bsp_path == game_dir / "maps" / "starter.bsp"
     finally:
         window.hide(); window.deleteLater(); app.processEvents()
 

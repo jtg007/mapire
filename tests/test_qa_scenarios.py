@@ -41,7 +41,7 @@ def test_generated_map_has_flat_route_commander_classic_spawns_and_resources() -
     assert inventory["emp_building_nf_barracks"] == 1
     assert inventory["emp_imp_commander"] == 1
     assert inventory["emp_nf_commander"] == 1
-    assert inventory["emp_resource_point"] == 4
+    assert inventory["emp_resource_point"] == 6  # 2 main-base starter nodes + 4 field resources
     assert inventory.get("emp_info_player_imp", 0) == 0
     assert inventory.get("emp_info_player_nf", 0) == 0
     assert inventory.get("emp_building_nf_radar", 0) == 0

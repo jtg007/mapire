@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from srctools import Keyvalues, VMF, Vec
+from srctools import Keyvalues, Output, VMF, Vec
 
 from core.scene.interfaces import SceneObject
 from core.scene.overlay import VmfOverlayDocument
@@ -362,6 +362,21 @@ def export_vmf_with_overlay(
                 if str(k).startswith("_mapire_"):
                     continue
                 ent[str(k)] = str(v)
+            for out_name, out_spec in added.connections:
+                parts = [p.strip() for p in str(out_spec).split(",")]
+                if len(parts) >= 2:
+                    targ = parts[0]
+                    inp = parts[1]
+                    param = parts[2] if len(parts) >= 3 else ""
+                    try:
+                        delay = float(parts[3]) if len(parts) >= 4 and parts[3] else 0.0
+                    except ValueError:
+                        delay = 0.0
+                    try:
+                        times = int(parts[4]) if len(parts) >= 5 and parts[4] else -1
+                    except ValueError:
+                        times = -1
+                    ent.add_out(Output(str(out_name), targ, inp, param, delay, times=times, comma_sep=True))
             if vg_edits is not None:
                 ent.visgroup_ids.add(vg_edits.id)
             added_count += 1

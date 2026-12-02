@@ -106,3 +106,55 @@ def test_write_overview_assets_writes_the_three_files(tmp_path: Path) -> None:
     ]
     assert paths[0].stat().st_size == 80 + 1024 * 1024 * 3
     assert '"min_bounds_y"\t"14336"' in paths[2].read_text()  # 28672 x 20480 map -> square side 28672
+
+
+def test_appearance_overview_preserves_aspect_and_north_up_in_vtf(tmp_path: Path) -> None:
+    from core import generate_terrain, load_project
+    from source.minimap_overview import OVERVIEW_PADDING_RGB, render_appearance_overview_image, write_overview_assets
+
+    # North half green, south half sandy yellow on a 28672 x 20480 rectangular map.
+    rgb = np.zeros((160, 224, 3), dtype=np.uint8)
+    rgb[:80, :, :] = (40, 180, 60)
+    rgb[80:, :, :] = (210, 170, 70)
+    img = render_appearance_overview_image(rgb, 28672.0, 20480.0, size_px=1024)
+    arr = np.array(img)
+    assert arr.shape == (1024, 1024, 3)
+    # Top/bottom letterbox bars outside the rectangular map have padding color.
+    assert tuple(arr[10, 512].tolist()) == OVERVIEW_PADDING_RGB
+    assert tuple(arr[1010, 512].tolist()) == OVERVIEW_PADDING_RGB
+    # North interior is green, south interior is sandy yellow (north-up).
+    assert arr[300, 512, 1] > arr[300, 512, 0] + 80
+    assert arr[700, 512, 0] > arr[700, 512, 2] + 80
+
+    state = load_project("examples/canyon_paths.project.json")
+    field = generate_terrain(state, grid_width=33, grid_height=33).heightfield
+    vtf, vmt, txt = write_overview_assets(state, field, "emp_textured_test", tmp_path, appearance_rgb=rgb)
+    assert vtf.is_file() and vmt.is_file() and txt.is_file()
+    stored_bgr = np.frombuffer(vtf.read_bytes()[80:], dtype=np.uint8).reshape(1024, 1024, 3)
+    # BGR888: green channel is index 1, red is index 2.
+    assert int(stored_bgr[300, 512, 1]) > int(stored_bgr[300, 512, 2]) + 80
+
+
+def test_deploy_client_map_bundle_copies_bsp_and_minimap_to_empires_folders(tmp_path: Path) -> None:
+    from source.minimap_overview import deploy_client_map_bundle, sanitize_map_name
+
+    assert sanitize_map_name("My.Map-01!") == "my_map_01"
+    work = tmp_path / "work"
+    game = tmp_path / "Empires" / "empires"
+    work.mkdir(parents=True)
+    game.mkdir(parents=True)
+    bsp = work / "my_map_compile_starter.bsp"
+    bsp.write_bytes(b"BSPDATA")
+    (work / "materials" / "maps").mkdir(parents=True)
+    (work / "resource" / "maps").mkdir(parents=True)
+    (work / "materials" / "maps" / "my_map.vtf").write_bytes(b"VTFDATA")
+    (work / "materials" / "maps" / "my_map.vmt").write_text('"UnlitGeneric" {}', encoding="utf-8")
+    (work / "resource" / "maps" / "my_map.txt").write_text('"my_map" {}', encoding="utf-8")
+
+    deployed = deploy_client_map_bundle(bsp, game, "my_map", overview_source_root=work)
+    assert deployed.bsp_path == game / "maps" / "my_map.bsp"
+    assert deployed.bsp_path.read_bytes() == b"BSPDATA"
+    assert deployed.vtf_path == game / "materials" / "maps" / "my_map.vtf"
+    assert deployed.vmt_path == game / "materials" / "maps" / "my_map.vmt"
+    assert deployed.txt_path == game / "resource" / "maps" / "my_map.txt"
+    assert all(p.is_file() for p in deployed.all_paths)

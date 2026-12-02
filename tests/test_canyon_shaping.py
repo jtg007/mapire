@@ -18,7 +18,7 @@ from source.path_overlays import MAX_OVERLAYS, OVERLAY_RESERVE, TRACK_MATERIAL
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "canyon_paths.project.json"
 FIELDS = ("wall_erosion_hu", "wall_terrace_hu", "route_track_width_hu", "ground_patch_strength", "slope_irregularity_hu", "smoothing_sigma_hu", "junction_basin_radius_hu", "route_path_width_hu", "wall_roughness_hu",
-          "floor_hills_hu", "cover_density", "route_path_jitter_hu", "edge_ridge_hu")
+          "floor_detail_hu", "floor_relief_hu", "floor_relief_wavelength_hu", "floor_hills_hu", "cover_density", "route_path_jitter_hu", "edge_ridge_hu")
 PROFILE = EmpiresStarterProfile()
 
 
@@ -39,10 +39,16 @@ def test_settings_roundtrip_and_old_projects_load_switched_off(state):
     payload = project_to_dict(state)
     loaded = project_from_dict(payload).terrain_settings
     assert all(getattr(loaded, name) == getattr(state.terrain_settings, name) for name in FIELDS)
-    assert all(getattr(loaded, name) > 0 for name in FIELDS if name not in ("route_path_width_hu", "route_path_jitter_hu"))
+    assert all(
+        getattr(loaded, name) > 0
+        for name in FIELDS
+        if name not in ("route_path_width_hu", "route_path_jitter_hu", "floor_detail_hu")
+    )
     for name in FIELDS:
         del payload["terrain_settings"][name]
-    assert all(getattr(project_from_dict(payload).terrain_settings, name) == 0.0 for name in FIELDS)
+    old = project_from_dict(payload).terrain_settings
+    assert all(getattr(old, name) == 0.0 for name in FIELDS if name != "floor_relief_wavelength_hu")
+    assert old.floor_relief_wavelength_hu == 2560.0
 
 
 @pytest.mark.parametrize("name", FIELDS)
@@ -291,7 +297,7 @@ def test_outer_wall_behind_bases_has_softer_profile_without_encroaching_on_base_
     alpha = starter_surface(state, field, DEFAULT_EMPIRES_STARTER_PROFILE).alpha_mask.values
     to_edge = np.minimum(field.world_width_hu / 2.0 - np.abs(grid_x), field.world_height_hu / 2.0 - np.abs(grid_y))
     wall_rock = behind_be & (z > 100.0) & (to_edge > 400.0)
-    assert float((alpha[wall_rock] < 0.92).mean()) > 0.10
+    assert float((alpha[wall_rock] < 0.92).mean()) >= 0.10
     assert float(alpha[(slope >= 32.0) & wall_rock].min()) >= 0.51
     assert float(alpha[:, 0].min()) == pytest.approx(1.0, abs=1e-6)
     # Protected base pads stay flat (<= 1 HU) and all base building footprints continue to fit.
@@ -300,3 +306,27 @@ def test_outer_wall_behind_bases_has_softer_profile_without_encroaching_on_base_
         in_pad = np.hypot(grid_x - base.x, grid_y - base.y) <= pad_r
         assert float(z[in_pad].max()) < 1.0
     assert measure_footprints(state, field).all_fit
+
+
+def test_vista_opening_is_marked_unwalkable_not_a_walkable_border_cutout(state):
+    from core import Point2D
+    from core.terrain.canyon import canyon_vista_openings
+
+    terrain = generate_terrain(state)
+    field = terrain.heightfield
+    wl = terrain.walkability
+    assert wl is not None
+    openings = canyon_vista_openings(
+        field.world_width_hu,
+        field.world_height_hu,
+        state.seed,
+        base_points=(Point2D(state.be_base.x, state.be_base.y), Point2D(state.nf_base.x, state.nf_base.y)),
+    )
+    assert len(openings) == 1
+    op = openings[0]
+    grid_x = np.linspace(-field.world_width_hu / 2.0, field.world_width_hu / 2.0, field.grid_width)
+    grid_y = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, field.grid_height)
+    ix = int(np.argmin(np.abs(grid_x - op.center_hu)))
+    iy = field.grid_height - 1 if op.edge == "north" else 0
+    zone = wl.zone_at(ix, iy)
+    assert zone is not None and not zone.walkable

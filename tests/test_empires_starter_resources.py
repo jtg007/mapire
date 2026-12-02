@@ -43,8 +43,9 @@ def test_default_profile_exports_every_layout_resource() -> None:
     state, terrain = _six_resource_state()
     result = build_empires_starter_document(state, terrain, DEFAULT_EMPIRES_STARTER_PROFILE)
     assert result.success
-    assert dict(result.entity_inventory)["emp_resource_point"] == 6
-    assert len(result.extra_resources) == 4
+    # 2 dedicated main-base starter nodes + 6 buildable layout resources = 8 total.
+    assert dict(result.entity_inventory)["emp_resource_point"] == 8
+    assert len(result.extra_resources) == 6
     assert not any("omitted" in warning for warning in result.warnings)
 
 
@@ -53,7 +54,7 @@ def test_default_profile_exports_equidistant_resource_as_neutral() -> None:
     tied = replace(state, resources=(*state.resources, Resource("res-tie", 0, 2000)))
     result = build_empires_starter_document(tied, terrain, DEFAULT_EMPIRES_STARTER_PROFILE)
     assert result.success
-    assert dict(result.entity_inventory)["emp_resource_point"] == 7
+    assert dict(result.entity_inventory)["emp_resource_point"] == 9
     neutral = [extra for extra in result.extra_resources if extra.faction is None]
     assert [(extra.resource_id, extra.resource_targetname) for extra in neutral] == [
         ("res-tie", "tg_mid_resource_01")
@@ -67,19 +68,19 @@ def test_legacy_single_resource_profile_keeps_two_resources_and_warns() -> None:
     inventory = dict(result.entity_inventory)
     assert inventory["emp_resource_point"] == 2
     assert result.extra_resources == ()
-    assert any("4 additional layout resource(s) were omitted" in warning for warning in result.warnings)
+    assert any("6 additional layout resource(s) were omitted" in warning for warning in result.warnings)
 
 
 def test_full_profile_exports_all_six_resources() -> None:
     state, terrain = _six_resource_state()
-    profile = EmpiresStarterProfile(max_resource_points_per_faction=3)
+    profile = EmpiresStarterProfile(max_resource_points_per_faction=4)
     result = build_empires_starter_document(state, terrain, profile)
     assert result.success
     inventory = dict(result.entity_inventory)
-    assert inventory["emp_resource_point"] == 6
-    assert inventory["emp_resource_point_prop"] == 6
+    assert inventory["emp_resource_point"] == 8
+    assert inventory["emp_resource_point_prop"] == 8
     assert len(result.resource_links) == 2
-    assert len(result.extra_resources) == 4
+    assert len(result.extra_resources) == 6
     assert not any("omitted" in warning for warning in result.warnings)
     targetnames = [entity for entity in result.document.entities if entity.classname == "emp_resource_point"]
     names = sorted(
@@ -89,9 +90,11 @@ def test_full_profile_exports_all_six_resources() -> None:
         "tg_be_resource_01",
         "tg_be_resource_02",
         "tg_be_resource_03",
+        "tg_be_resource_04",
         "tg_nf_resource_01",
         "tg_nf_resource_02",
         "tg_nf_resource_03",
+        "tg_nf_resource_04",
     ]
     # Extra points sit on the committed terrain, not at zero height.
     for extra in result.extra_resources:
@@ -100,7 +103,7 @@ def test_full_profile_exports_all_six_resources() -> None:
 
 def test_extra_resource_entities_follow_deterministic_ids() -> None:
     state, terrain = _six_resource_state()
-    profile = EmpiresStarterProfile(max_resource_points_per_faction=3)
+    profile = EmpiresStarterProfile(max_resource_points_per_faction=4)
     first = build_empires_starter_document(state, terrain, profile)
     second = build_empires_starter_document(state, terrain, profile)
     assert first.success and second.success
@@ -114,7 +117,7 @@ def test_extra_resource_entities_follow_deterministic_ids() -> None:
 
 def test_over_cap_layout_fails_loudly() -> None:
     state, terrain = _six_resource_state()
-    profile = EmpiresStarterProfile(max_resource_points_per_faction=2)
+    profile = EmpiresStarterProfile(max_resource_points_per_faction=3)
     result = build_empires_starter_document(state, terrain, profile)
     assert not result.success
     assert result.diagnostics[0].code == "too_many_resources"
@@ -126,7 +129,7 @@ def test_equidistant_extra_resource_fails_loudly() -> None:
         state,
         resources=(*state.resources, Resource("res-tie", 0, 2000)),
     )
-    profile = EmpiresStarterProfile(max_resource_points_per_faction=4)
+    profile = EmpiresStarterProfile(max_resource_points_per_faction=5)
     result = build_empires_starter_document(tied, terrain, profile)
     assert not result.success
     assert result.diagnostics[0].code == "ambiguous_extra_resource_assignment"

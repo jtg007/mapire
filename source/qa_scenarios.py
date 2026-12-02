@@ -94,7 +94,8 @@ def starter_profile(definition: QAScenarioDefinition) -> EmpiresStarterProfile:
     """Return the scenario-specific starter resource profile from its config."""
 
     return EmpiresStarterProfile(
-        max_resource_points_per_faction=int(definition.config["resource_profile"]["points_per_faction"]),
+        # +1 accounts for the dedicated starter resource point directly under each faction's pre-built refinery.
+        max_resource_points_per_faction=int(definition.config["resource_profile"]["points_per_faction"]) + 1,
         resource_rate_per_second=float(definition.config["resource_profile"]["rate_per_second"]),
         terrain_material=str(definition.config.get("terrain_material", "dev/dev_measuregeneric01")),
         # The recorded QA routes and candidate regions were built around the
@@ -236,7 +237,7 @@ def scenario_manifest(
     if not _point_in_polygon(_point_on_route(route, 0.5), polygon):
         raise ValueError("planned NF-to-BE route no longer crosses the Radar candidate region")
     resources_per_faction = int(config["resource_profile"]["points_per_faction"])
-    if inventory.get("emp_resource_point", 0) != resources_per_faction * 2:
+    if inventory.get("emp_resource_point", 0) != (resources_per_faction + 1) * 2:
         raise ValueError("starter resource inventory does not match the configured QA profile")
     expected_rate = float(config["resource_profile"]["rate_per_second"])
     for entity in entities.get("emp_resource_point", []):

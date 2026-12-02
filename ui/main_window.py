@@ -57,6 +57,7 @@ from source.game_paths import (
     is_empires_game_dir,
 )
 from source.smoke import add_smoke_enclosure
+from source.minimap_overview import sanitize_map_name, write_overview_assets
 from source.skybox_assets import SKYBOX_GAME_SUBDIR, SkyboxAssetError, copy_skybox_files, ensure_skybox_files, gui_starter_profile
 from source.qa_scenarios import list_qa_scenarios, load_qa_scenario
 from source.compiler import (
@@ -716,6 +717,8 @@ class MainWindow(QMainWindow):
                     starter_vmf_path=None,
                     starter_compile_input_vmf_path=None,
                     starter_bsp_path=None,
+                    deployed_bsp_path=None,
+                    deployed_minimap_path=None,
                     starter_compile_result=None,
                     compile_target=None if self._artifacts.compile_target == "starter" else self._artifacts.compile_target,
                 )
@@ -2398,6 +2401,11 @@ class MainWindow(QMainWindow):
         filename = f"{stem}.vmf"
         return str(export_dir / filename) if export_dir is not None else filename
 
+    def _cached_appearance_rgb_for(self, terrain: TerrainResult):
+        if self._last_appearance_terrain is terrain and self._last_2d_appearance_rgb is not None:
+            return self._last_2d_appearance_rgb
+        return None
+
     def _export_starter_vmf(self) -> None:
         if self.controller.terrain_generation_pending:
             self.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
@@ -2421,11 +2429,12 @@ class MainWindow(QMainWindow):
         try:
             state = self.controller.state
             catalog, _thumb_cache = self.textures_panel.catalog_and_cache()
+            starter_profile = gui_starter_profile(state)
             result = build_empires_starter_document(
                 state,
                 terrain,
                 # D-127: decoration is exported when the project asks for it; D-141: custom sky + atmosphere.
-                gui_starter_profile(state),
+                starter_profile,
                 catalog=catalog,
             )
             document = result.require_document()
@@ -2437,6 +2446,18 @@ class MainWindow(QMainWindow):
                     copy_skybox_files(ensure_skybox_files(state.skybox), path.parent / SKYBOX_GAME_SUBDIR)
                 finally:
                     QApplication.restoreOverrideCursor()
+            # Generate Empires overview minimap (.vtf, .vmt, resource/maps/<map>.txt) in game layout.
+            clean_map_name = sanitize_map_name(path.stem)
+            _vtf, _vmt, overview_txt = write_overview_assets(
+                state,
+                terrain.heightfield,
+                clean_map_name,
+                path.parent,
+                terrain=terrain,
+                appearance_rgb=self._cached_appearance_rgb_for(terrain),
+                texture_game_dir=self._game_dir,
+                profile=starter_profile,
+            )
         except (CoreError, OSError, ValueError, SkyboxAssetError) as error:
             QMessageBox.critical(self, "Empires starter export failed", str(error))
             self._refresh()
@@ -2447,6 +2468,8 @@ class MainWindow(QMainWindow):
             starter_vmf_path=path,
             starter_compile_input_vmf_path=None,
             starter_bsp_path=None,
+            deployed_bsp_path=None,
+            deployed_minimap_path=overview_txt,
             starter_compile_result=None,
             compile_target=None,
         )
@@ -2612,12 +2635,30 @@ class MainWindow(QMainWindow):
             except (OSError, SkyboxAssetError) as error:
                 self._compile_setup_failed(f"Skybox files could not be deployed: {error}")
                 return
+        clean_map_name = sanitize_map_name(vmf_path.stem)
         if starter:
             # VVIS and VRAD interpret dots in the map name as extension separators.
             wrapper_name = f"{vmf_path.stem.replace('.', '_')}_compile_starter.vmf"
         else:
             wrapper_name = f"{vmf_path.stem}.compile-smoke.vmf"
         wrapper_path = vmf_path.with_name(wrapper_name)
+        if starter:
+            try:
+                # Generate/refresh the Empires minimap files beside the compile VMF so pakfile
+                # embeds them into the BSP and deploy copies them into <game>/materials/maps & resource/maps.
+                write_overview_assets(
+                    self.controller.state,
+                    terrain.heightfield,
+                    clean_map_name,
+                    wrapper_path.parent,
+                    terrain=terrain,
+                    appearance_rgb=self._cached_appearance_rgb_for(terrain),
+                    texture_game_dir=game_path,
+                    profile=gui_starter_profile(self.controller.state),
+                )
+            except (CoreError, OSError, ValueError) as error:
+                self._compile_setup_failed(f"Minimap overview files could not be generated: {error}")
+                return
         try:
             wrapper = source_document if starter else add_smoke_enclosure(source_document, terrain.heightfield)
             write_vmf_file(wrapper, wrapper_path, overwrite=True)
@@ -2673,14 +2714,25 @@ class MainWindow(QMainWindow):
             if lighting_request is not None
             else f"Compiling {vmf_path.name} with {compiler_path}…"
         )
-        # D-152: a shared starter BSP must carry its own custom sky (and any other non-official asset).
+        # D-152: a shared starter BSP must carry its own custom sky, seamless materials, and minimap.
         pak_request = (
-            PakRequest(request.output_bsp_path, game_path, search_roots=(wrapper_path.parent,))
+            PakRequest(
+                request.output_bsp_path,
+                game_path,
+                search_roots=(wrapper_path.parent,),
+                map_name=clean_map_name,
+            )
             if starter and lighting_request is not None
             else None
         )
+        deploy_config = (game_path, clean_map_name, wrapper_path.parent) if starter else None
         worker = CompileWorker(
-            request, VBSPCompileService(), lighting_request, lighting_warning=lighting_warning, pak_request=pak_request
+            request,
+            VBSPCompileService(),
+            lighting_request,
+            lighting_warning=lighting_warning,
+            pak_request=pak_request,
+            deploy_config=deploy_config,
         )
         thread = QThread(self)
         worker.moveToThread(thread)
@@ -2767,10 +2819,13 @@ class MainWindow(QMainWindow):
                 level="error",
             )
             return
+        deployed = self._compile_worker.deployed_bundle if self._compile_worker is not None else None
         if starter:
             self._artifacts = replace(
                 self._artifacts,
                 starter_bsp_path=result.output_bsp_path,
+                deployed_bsp_path=deployed.bsp_path if deployed is not None else None,
+                deployed_minimap_path=(deployed.txt_path if deployed is not None else self._artifacts.deployed_minimap_path),
                 starter_compile_result=result,
                 compile_target="starter",
             )
@@ -2783,13 +2838,23 @@ class MainWindow(QMainWindow):
             )
         self.terrain_workflow_panel.set_compile_progress(starter=starter, active=False, success=True)
         self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
-        self.statusBar().showMessage(f"Compiled BSP to {result.output_bsp_path}")
-        bsp_name = result.output_bsp_path.name if result.output_bsp_path is not None else "map.bsp"
-        self._notifier.notify(
-            "Mapire — Map Compile Complete",
-            f"{bsp_name} is ready ({result.duration_seconds:.1f}s).",
-            level="info",
-        )
+        if starter and deployed is not None:
+            self.statusBar().showMessage(
+                f"Compiled & installed {deployed.bsp_path.name} (+ minimap) into {deployed.bsp_path.parent}"
+            )
+            self._notifier.notify(
+                "Mapire — Map Ready for Empires",
+                f"{deployed.bsp_path.name} + minimap installed to maps/ ({result.duration_seconds:.1f}s).",
+                level="info",
+            )
+        else:
+            self.statusBar().showMessage(f"Compiled BSP to {result.output_bsp_path}")
+            bsp_name = result.output_bsp_path.name if result.output_bsp_path is not None else "map.bsp"
+            self._notifier.notify(
+                "Mapire — Map Compile Complete",
+                f"{bsp_name} is ready ({result.duration_seconds:.1f}s).",
+                level="info",
+            )
 
     def _compile_failed(self, failure: CompileWorkerFailure) -> None:
         starter = self._compile_target_kind == "starter"

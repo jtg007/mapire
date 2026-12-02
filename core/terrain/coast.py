@@ -37,6 +37,10 @@ from .primitives import (
     organic_pad_factor,
     organic_pad_fields,
     organic_route_distance,
+    playable_floor_detail,
+    playable_floor_mounds,
+    playable_floor_swells,
+    relief_pad_weight,
     ridged_multifractal,
     smooth_min,
     smoothstep,
@@ -272,9 +276,29 @@ def generate_coast(
     sea_stacks = smoothstep((stack_noise - 0.69) / 0.15) * offshore_zone * (1.0 - play_protect)
     heights = heights + sea_stacks * (340.0 + 0.20 * relief_scale * (0.45 + 0.55 * ridges))
 
-    # 7. Smooth, clamp route grades so coastal roads & inland passes are always tank-climbable, re-level pads.
+    # 7. Playable floor swells/mounds, smoothing, small terrain bumps, route grade clamp, and re-level pads.
+    relief_stamps = tuple((pt, r) for pt, r, _z in pad_stamps)
+    pad_weight = relief_pad_weight(
+        relief_stamps, world_width_hu, world_height_hu, sampling,
+        seed=seed, pad_fields=pad_fields, warp_fields=warp_fields,
+    )
+    dry_playable = smoothstep((heights - (COAST_WATER_LEVEL_HU + 36.0)) / 52.0) * np.clip(play_protect * 1.15, 0.0, 1.0) * pad_weight
+    if settings.floor_relief_hu > 0.0:
+        swells = playable_floor_swells(
+            seed, world_width_hu, world_height_hu, sampling,
+            float(settings.floor_relief_wavelength_hu), symmetry=sym,
+        )
+        heights = heights + 0.35 * float(settings.floor_relief_hu) * swells * dry_playable
+    if settings.floor_hills_hu > 0.0 and has_routes:
+        clear = np.maximum(route_widths * 0.25, 260.0)
+        lane = np.clip((route_dist - clear) / np.maximum(route_widths * 0.30, 180.0), 0.0, 1.0)
+        mounds = playable_floor_mounds(seed, world_width_hu, world_height_hu, sampling, symmetry=sym)
+        heights = heights + 0.75 * float(settings.floor_hills_hu) * mounds * lane * dry_playable
     if settings.smoothing_sigma_hu > 0.0:
         heights = gaussian_smooth(heights, min(float(settings.smoothing_sigma_hu), 180.0), world_width_hu, world_height_hu)
+    if settings.floor_detail_hu > 0.0:
+        detail = playable_floor_detail(seed, world_width_hu, world_height_hu, sampling, symmetry=sym)
+        heights = heights + float(settings.floor_detail_hu) * detail * dry_playable
     if has_routes:
         grade_mask = np.clip(corridor_inner * 1.25, 0.0, 1.0)
         heights = grade_clamp_along_mask(heights, world_width_hu, world_height_hu, grade_mask, max_slope_degrees=13.5, iterations=26)

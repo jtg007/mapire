@@ -124,6 +124,9 @@ class TerrainSettings:
     # about 1.5 * relief / wavelength (160 / 2560 HU -> 5.4 degrees).  ``0`` keeps the previous flat floors.
     floor_relief_hu: float = 0.0
     floor_relief_wavelength_hu: float = 2560.0
+    # Small-scale rolling height differences (HU) applied across playable ground and routes after smoothing
+    # so fine bumps/dips survive Gaussian smoothing while base, resource, and build pads stay flat (``0`` = off).
+    floor_detail_hu: float = 0.0
     # D-122: canyon shaping and visible paths; ``0`` switches each one off (projects saved before D-122
     # keep their terrain).  ``slope_irregularity_hu``: peak offset of the wall lines, the corridor floor never
     # narrows.  ``smoothing_sigma_hu``: Gaussian sigma over all heights, build pads are flattened again.

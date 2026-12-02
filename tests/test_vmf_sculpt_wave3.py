@@ -270,11 +270,17 @@ def test_vmf_build_plot_plateau_commander_and_resource_tools(tmp_path: Path) -> 
     be_anchor = next(a for a in be.analysis_anchors().bases if a.faction == "BE")
     assert math.isclose(be_anchor.x, -256.0, abs_tol=1e-2)
 
-    # Add resource node -> creates linked resource_point + resource_point_prop in 1 undo step
+    # Add resource node -> creates linked resource_point + resource_point_prop with OnDisable/OnEnable in 1 undo step
     pt_obj, prop_obj = be.add_resource_node(128.0, -128.0)
     assert pt_obj.classname == "emp_resource_point"
     assert prop_obj.classname == "emp_resource_point_prop"
     assert prop_obj.model == "models/props_wasteland/rockcliff01b.mdl"
+    exported_vmf = tmp_path / "tools_test_res_mapire.vmf"
+    export_vmf_with_overlay(src, be.overlay, output_vmf_path=exported_vmf)
+    exported_text = exported_vmf.read_text(encoding="utf-8")
+    prop_tname = dict(prop_obj.kv)["targetname"]
+    assert f'"OnDisable" "{prop_tname},InputDisable,,0,-1"' in exported_text
+    assert f'"OnEnable" "{prop_tname},InputEnable,,0,-1"' in exported_text
     assert be.undo()
     assert be.objects.get(pt_obj.object_id) is None
     assert be.objects.get(prop_obj.object_id) is None

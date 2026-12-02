@@ -416,3 +416,31 @@ def test_stream_power_erosion_respects_protected_play_mask() -> None:
     assert not np.array_equal(eroded[~play], heights[~play])
     assert np.allclose(eroded, eroded[::-1, ::-1], atol=1e-6)
 
+
+@pytest.mark.parametrize("style", ACTIVE_LANDSCAPE_STYLES, ids=lambda s: s.value)
+def test_floor_detail_adds_route_height_variation_while_keeping_pads_flat(style: TerrainStyle) -> None:
+    base_state = _example_with_style(style)
+    flat_state = replace(
+        base_state,
+        terrain_settings=replace(base_state.terrain_settings, floor_detail_hu=0.0, smoothing_sigma_hu=150.0),
+    )
+    bumpy_state = replace(
+        base_state,
+        terrain_settings=replace(base_state.terrain_settings, floor_detail_hu=112.0, smoothing_sigma_hu=150.0),
+    )
+    flat_field = generate_terrain(flat_state, sampling=GridSampling(65, 49)).heightfield
+    bumpy_field = generate_terrain(bumpy_state, sampling=GridSampling(65, 49)).heightfield
+    # Small terrain bumps survive smoothing and visibly modulate heights along routes.
+    route_deltas = []
+    for route in base_state.routes:
+        for a, b in zip(route.points, route.points[1:]):
+            for t in np.linspace(0.2, 0.8, 7):
+                x, y = a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t
+                route_deltas.append(abs(bumpy_field.sample_world(x, y) - flat_field.sample_world(x, y)))
+    assert max(route_deltas) > 15.0
+    # Protected base and resource centers remain level at their original pad heights.
+    for base in base_state.bases:
+        assert bumpy_field.sample_world(base.x, base.y) == pytest.approx(flat_field.sample_world(base.x, base.y), abs=1.0)
+    for res in base_state.resources:
+        assert bumpy_field.sample_world(res.x, res.y) == pytest.approx(flat_field.sample_world(res.x, res.y), abs=1.0)
+

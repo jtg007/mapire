@@ -877,6 +877,7 @@ class VmfOverlaySceneBackend:
         doc = self.overlay
         pt_id = doc.next_added_entity_id()
         targetname = f"mapire_res_{pt_id}"
+        prop_targetname = f"{targetname}_prop"
         pt_ent = AddedEntity(
             entity_id=pt_id,
             classname="emp_resource_point",
@@ -890,6 +891,10 @@ class VmfOverlaySceneBackend:
                 ("targetname", targetname),
             ),
             kind="resource",
+            connections=(
+                ("OnDisable", f"{prop_targetname},InputDisable,,0,-1"),
+                ("OnEnable", f"{prop_targetname},InputEnable,,0,-1"),
+            ),
         )
         doc2 = doc.with_added_entity(pt_ent)
         prop_id = doc2.next_added_entity_id()
@@ -901,9 +906,11 @@ class VmfOverlaySceneBackend:
             model=prop_model,
             keyvalues=(
                 ("Enabled", "1"),
+                ("disableshadows", "1"),
+                ("fademindist", "-1"),
                 ("skin", "0"),
                 ("spawnflags", "0"),
-                ("targetname", f"{targetname}_prop"),
+                ("targetname", prop_targetname),
             ),
             kind="resource_prop",
         )

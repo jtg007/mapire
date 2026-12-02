@@ -167,12 +167,13 @@ class EmpiresStarterProfile:
     # value opts into additional emp_info_player_* entities for map modes that
     # need explicit/capture-controlled spawn points; zero emits none.
     spawn_count_per_faction: int = 0
-    # How many layout resource points are exported per faction.  ``None``
-    # (the default since D-095) exports every layout resource: one primary
-    # with a pre-built refinery per faction, the rest as buildable points;
-    # a point equidistant from both bases is exported as neutral ``mid``.
-    # ``1`` reproduces the historical two-resource export with an omission
-    # warning.  Any other explicit cap fails loudly instead of omitting.
+    # How many resource points (including the main base starter node) are
+    # exported per faction.  ``None`` (the default since D-095) exports both
+    # dedicated main base starter nodes underneath the pre-built refineries
+    # plus every layout resource as a buildable point (equidistant layout
+    # points become neutral ``mid``).  ``1`` exports only the two main base
+    # starter nodes with an omission warning for any layout resources.  Any
+    # other explicit cap fails loudly instead of omitting.
     max_resource_points_per_faction: int | None = None
     # Round terrain tile counts up so every core raster node is an exported
     # displacement vertex (D-096): the analysed heights are the exported ones.
@@ -499,28 +500,13 @@ def _patch_measurement(field: HeightField, x: float, y: float, radius: float) ->
     return minimum, delta, slope
 
 
-def _assignment(
-    resources: tuple[Resource, ...],
-    be_base: Base,
-    nf_base: Base,
-) -> tuple[Resource, Resource] | None:
-    """Choose one distinct resource for each base, rejecting equal best pairs."""
+def _resource_point_connections(prop_targetname: str) -> tuple[tuple[str, str], ...]:
+    """Hammer I/O wiring that hides/shows an ``emp_resource_point_prop`` when a refinery is built/destroyed."""
 
-    choices: list[tuple[float, str, str, Resource, Resource]] = []
-    ordered = tuple(sorted(resources, key=lambda item: (item.resource_id, item.x, item.y)))
-    for be_resource in ordered:
-        for nf_resource in ordered:
-            if be_resource.resource_id == nf_resource.resource_id:
-                continue
-            cost = _distance(be_base, be_resource) + _distance(nf_base, nf_resource)
-            choices.append((cost, be_resource.resource_id, nf_resource.resource_id, be_resource, nf_resource))
-    if not choices:
-        return None
-    choices.sort(key=lambda item: (item[0], item[1], item[2]))
-    best = choices[0]
-    if len(choices) > 1 and math.isclose(choices[1][0], best[0], rel_tol=0.0, abs_tol=1e-9):
-        return None
-    return best[3], best[4]
+    return (
+        ("OnDisable", f"{prop_targetname},InputDisable,,0,-1"),
+        ("OnEnable", f"{prop_targetname},InputEnable,,0,-1"),
+    )
 
 
 def _extra_resources(
@@ -528,27 +514,27 @@ def _extra_resources(
     resources: tuple[Resource, ...],
     be_base: Base,
     nf_base: Base,
-    primaries: tuple[Resource, Resource],
     profile: EmpiresStarterProfile,
 ) -> tuple[StarterExtraResource, ...] | StarterDiagnostic:
-    """Assign non-primary layout resources to their nearest faction base.
+    """Assign layout resources to their nearest faction base (or neutral mid).
 
-    With the historical ``max_resource_points_per_faction == 1`` this
-    returns an empty tuple and the caller keeps the omit-with-warning path.
-    A larger limit exports every layout resource and fails loudly on ties
-    or over-cap layouts instead of omitting silently.
+    Each faction's pre-built main base refinery already has its own dedicated
+    ``emp_resource_point`` (``tg_be_resource_01`` / ``tg_nf_resource_01``)
+    directly underneath it, so layout resources start at index ``02`` per
+    faction.  With ``max_resource_points_per_faction == 1`` this returns an
+    empty tuple and the caller keeps the omit-with-warning path.  A larger
+    limit exports every layout resource and fails loudly on ties or over-cap
+    layouts instead of omitting silently.
     """
 
-    primary_ids = {resource.resource_id for resource in primaries}
     ordered = tuple(sorted(resources, key=lambda item: (item.resource_id, item.x, item.y)))
-    leftovers = tuple(item for item in ordered if item.resource_id not in primary_ids)
     if profile.max_resource_points_per_faction == 1:
         return ()
     assigned: list[StarterExtraResource] = []
     per_faction: dict[Faction, int] = {BE: 1, NF: 1}
     limit = profile.max_resource_points_per_faction
     neutral_count = 0
-    for resource in leftovers:
+    for resource in ordered:
         be_distance = _distance(be_base, resource)
         nf_distance = _distance(nf_base, resource)
         if math.isclose(be_distance, nf_distance, rel_tol=0.0, abs_tol=1e-9):
@@ -1196,8 +1182,6 @@ def build_empires_starter_document(
         return _failure("base_out_of_bounds", "both faction bases must lie inside the committed HeightField bounds")
     if _distance(be_base, nf_base) < profile.base_min_separation_hu:
         return _failure("base_overlap", "BE and NF bases are too close for the conservative starter profile")
-    if len(project_state.resources) < 2:
-        return _failure("insufficient_resources", "at least two resources are required for one resource per faction")
     if len({resource.resource_id for resource in project_state.resources}) != len(project_state.resources):
         return _failure("duplicate_resource_id", "resource identifiers must be unique")
     for resource in project_state.resources:
@@ -1222,12 +1206,8 @@ def build_empires_starter_document(
             budget = calculate_map_size_budget(project_state, budget_profile)
     except (SourceExportError, ValueError) as error:
         return _failure("invalid_terrain_budget", str(error))
-    assigned = _assignment(tuple(project_state.resources), be_base, nf_base)
-    if assigned is None:
-        return _failure("ambiguous_resource_assignment", "the nearest deterministic BE/NF resource assignment is not unique")
-    be_resource, nf_resource = assigned
     extra_resources = _extra_resources(
-        field, tuple(project_state.resources), be_base, nf_base, (be_resource, nf_resource), profile
+        field, tuple(project_state.resources), be_base, nf_base, profile
     )
     if isinstance(extra_resources, StarterDiagnostic):
         return EmpiresStarterBuildResult(success=False, diagnostics=(extra_resources,))
@@ -1480,8 +1460,8 @@ def build_empires_starter_document(
         for placement, origin in zip((be_placement, nf_placement), factory_origins)
     )
     links = (
-        StarterResourceLink(BE, be_resource.resource_id, _origin(field, be_resource.x, be_resource.y), "tg_be_resource_01", "tg_be_refinery"),
-        StarterResourceLink(NF, nf_resource.resource_id, _origin(field, nf_resource.x, nf_resource.y), "tg_nf_resource_01", "tg_nf_refinery"),
+        StarterResourceLink(BE, "base-be-resource", placements[0].refinery_origin, "tg_be_resource_01", "tg_be_refinery"),
+        StarterResourceLink(NF, "base-nf-resource", placements[1].refinery_origin, "tg_nf_resource_01", "tg_nf_refinery"),
     )
     for placement, resource_link, commander_class, barracks_class, refinery_class, prefix in (
         (placements[0], links[0], "emp_imp_commander", "emp_building_imp_barracks", "emp_building_imp_refinery", "be"),
@@ -1562,6 +1542,7 @@ def build_empires_starter_document(
                     ),
                 )
             )
+        base_prop_targetname = f"{resource_link.resource_targetname}_prop"
         entities.append(
             _entity(
                 ids,
@@ -1569,10 +1550,12 @@ def build_empires_starter_document(
                 (
                     ("spawnflags", "0"),
                     ("origin", _point_text(resource_link.resource_origin)),
+                    ("angles", "0 0 0"),
                     ("targetname", resource_link.resource_targetname),
                     ("Enabled", "1"),
                     ("ResourcesSecond", format_float(profile.resource_rate_per_second)),
                 ),
+                connections=_resource_point_connections(base_prop_targetname),
             )
         )
         entities.append(
@@ -1582,14 +1565,19 @@ def build_empires_starter_document(
                 (
                     ("spawnflags", "0"),
                     ("origin", _point_text(resource_link.resource_origin)),
-                    ("targetname", f"{resource_link.resource_targetname}_prop"),
+                    ("angles", "0 0 0"),
+                    ("targetname", base_prop_targetname),
                     ("model", profile.resource_prop_model),
                     ("skin", "0"),
-                    ("Enabled", "1"),
+                    ("fademindist", "-1"),
+                    ("disableshadows", "1"),
+                    # Pre-built refinery occupies this node at round start; OnEnable reveals the rock if destroyed.
+                    ("Enabled", "0"),
                 ),
             )
         )
     for extra in extra_resources:
+        extra_prop_targetname = f"{extra.resource_targetname}_prop"
         entities.append(
             _entity(
                 ids,
@@ -1597,10 +1585,12 @@ def build_empires_starter_document(
                 (
                     ("spawnflags", "0"),
                     ("origin", _point_text(extra.resource_origin)),
+                    ("angles", "0 0 0"),
                     ("targetname", extra.resource_targetname),
                     ("Enabled", "1"),
                     ("ResourcesSecond", format_float(profile.resource_rate_per_second)),
                 ),
+                connections=_resource_point_connections(extra_prop_targetname),
             )
         )
         entities.append(
@@ -1610,9 +1600,12 @@ def build_empires_starter_document(
                 (
                     ("spawnflags", "0"),
                     ("origin", _point_text(extra.resource_origin)),
-                    ("targetname", f"{extra.resource_targetname}_prop"),
+                    ("angles", "0 0 0"),
+                    ("targetname", extra_prop_targetname),
                     ("model", profile.resource_prop_model),
                     ("skin", "0"),
+                    ("fademindist", "-1"),
+                    ("disableshadows", "1"),
                     ("Enabled", "1"),
                 ),
             )
@@ -1773,7 +1766,7 @@ def build_empires_starter_document(
     )
     warnings.extend(limit_estimate.warnings())
     warnings.extend(factory_warnings)
-    omitted = len(project_state.resources) - 2 - len(extra_resources)
+    omitted = len(project_state.resources) - len(extra_resources)
     if omitted > 0:
         warnings.append(
             f"{omitted} additional layout resource(s) were omitted because this profile assigns only one verified resource per faction."

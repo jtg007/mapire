@@ -34,6 +34,10 @@ from .primitives import (
     organic_pad_factor,
     organic_pad_fields,
     organic_route_distance,
+    playable_floor_detail,
+    playable_floor_mounds,
+    playable_floor_swells,
+    relief_pad_weight,
     ridged_multifractal,
     smooth_min,
     smoothstep,
@@ -211,8 +215,29 @@ def generate_highlands(
         for pt in junction_points:
             pad_stamps.append((pt, jr, _sample_play_z(pt)))
 
+    relief_stamps = tuple((pt, r) for pt, r, _z in pad_stamps)
+    pad_weight = relief_pad_weight(
+        relief_stamps, world_width_hu, world_height_hu, sampling,
+        seed=seed, pad_fields=pad_fields, warp_fields=warp_fields,
+    )
+    if settings.floor_relief_hu > 0.0:
+        swells = playable_floor_swells(
+            seed, world_width_hu, world_height_hu, sampling,
+            float(settings.floor_relief_wavelength_hu), symmetry="point",
+        )
+        heights = heights + 0.45 * float(settings.floor_relief_hu) * swells * play_open * pad_weight
+    if settings.floor_hills_hu > 0.0 and has_routes:
+        clear = np.maximum(route_widths * 0.25, 260.0)
+        lane = np.clip((route_dist - clear) / np.maximum(route_widths * 0.30, 180.0), 0.0, 1.0)
+        mounds = playable_floor_mounds(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
+        heights = heights + 0.75 * float(settings.floor_hills_hu) * mounds * lane * play_open * pad_weight
+
     if settings.smoothing_sigma_hu > 0.0:
         heights = gaussian_smooth(heights, min(float(settings.smoothing_sigma_hu), 180.0), world_width_hu, world_height_hu)
+
+    if settings.floor_detail_hu > 0.0:
+        detail = playable_floor_detail(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
+        heights = heights + float(settings.floor_detail_hu) * detail * play_open * pad_weight
 
     # Smooth, grade-clamped alpine ramps along all routes connecting valley & elevated plateaus!
     if has_routes:
@@ -238,6 +263,11 @@ def generate_highlands(
     slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
     intent = (
         (play_open >= 0.40)
-        | ((slope_deg <= 32.0) & (wall < 0.62) & (heights <= HIGHLANDS_VALLEY_Z_HU + plateau_tier_hu * 1.45))
+        | (
+            (slope_deg <= 32.0)
+            & (wall < 0.62)
+            & (vista_cut <= 0.10)
+            & (heights <= HIGHLANDS_VALLEY_Z_HU + plateau_tier_hu * 1.45)
+        )
     )
     return heights, intent, None, ()

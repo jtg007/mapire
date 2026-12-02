@@ -102,6 +102,7 @@ class AddedEntity:
     model: str = ""
     keyvalues: tuple[tuple[str, str], ...] = ()
     kind: str = "prop"
+    connections: tuple[tuple[str, str], ...] = ()
 
     def keyvalues_dict(self) -> dict[str, str]:
         return dict(self.keyvalues)
@@ -118,6 +119,8 @@ class AddedEntity:
             out["model"] = self.model
         if self.keyvalues:
             out["keyvalues"] = dict(self.keyvalues)
+        if self.connections:
+            out["connections"] = [[out_name, spec] for out_name, spec in self.connections]
         return out
 
     @classmethod
@@ -132,6 +135,7 @@ class AddedEntity:
         angles = _vec3(data["angles"], "angles") if "angles" in data and data["angles"] is not None else (0.0, 0.0, 0.0)
         model = str(data.get("model") or "")
         kvs = _kv_pairs(data.get("keyvalues"))
+        conns = _kv_pairs(data.get("connections"))
         kind = str(data.get("kind") or ("prop" if cname.startswith("prop_") else "entity"))
         return cls(
             entity_id=eid,
@@ -141,6 +145,7 @@ class AddedEntity:
             model=model,
             keyvalues=kvs,
             kind=kind,
+            connections=conns,
         )
 
 

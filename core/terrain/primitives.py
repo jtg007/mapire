@@ -573,6 +573,91 @@ def flatten_pads_to_targets(
     return out
 
 
+def playable_floor_swells(
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    wavelength_hu: float,
+    *,
+    symmetry: str = "point",
+) -> np.ndarray:
+    """Symmetric smooth elevation swells in ``[0, 1]`` for playable floors and routes."""
+
+    raw = smooth_value_noise(
+        seed,
+        31,
+        world_width_hu,
+        world_height_hu,
+        sampling.grid_width,
+        sampling.grid_height,
+        max(float(wavelength_hu), 1.0),
+    )
+    sym = apply_symmetry(raw, symmetry)
+    return np.clip(0.5 + (sym - 0.5) * 1.4, 0.0, 1.0)
+
+
+def playable_floor_detail(
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    symmetry: str = "point",
+) -> np.ndarray:
+    """Symmetric multi-octave small-scale undulations in ``[0, 1]`` for tactical height variation.
+
+    Combines ~1200 HU medium swells (62%) and ~620 HU crisp bumps/dips (38%),
+    contrast-stretched around 0.5 so small height differences remain clearly visible
+    along routes and open corridors without creating impassable spikes.
+    """
+
+    med = smooth_value_noise(
+        seed,
+        907,
+        world_width_hu,
+        world_height_hu,
+        sampling.grid_width,
+        sampling.grid_height,
+        1200.0,
+    )
+    fine = smooth_value_noise(
+        seed,
+        919,
+        world_width_hu,
+        world_height_hu,
+        sampling.grid_width,
+        sampling.grid_height,
+        620.0,
+    )
+    combined = 0.62 * apply_symmetry(med, symmetry) + 0.38 * apply_symmetry(fine, symmetry)
+    return np.clip(0.5 + (combined - 0.5) * 1.75, 0.0, 1.0)
+
+
+def playable_floor_mounds(
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    symmetry: str = "point",
+) -> np.ndarray:
+    """Symmetric separate cover mounds in ``[0, 1]`` (mostly 0, rising into distinct mounds)."""
+
+    noise = smooth_value_noise(
+        seed,
+        83,
+        world_width_hu,
+        world_height_hu,
+        sampling.grid_width,
+        sampling.grid_height,
+        1800.0,
+    )
+    sym = apply_symmetry(noise, symmetry)
+    t = np.clip((sym - 0.52) / 0.3, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
 __all__ = [
     "VistaOpening",
     "_protected_pad_mask",
@@ -599,6 +684,9 @@ __all__ = [
     "organic_route_distance",
     "perimeter_wall_mask",
     "perimeter_wall_relief",
+    "playable_floor_detail",
+    "playable_floor_mounds",
+    "playable_floor_swells",
     "relief_pad_weight",
     "ridged_multifractal",
     "rock_ridges",

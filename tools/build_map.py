@@ -202,7 +202,15 @@ def main(argv: list[str] | None = None) -> int:
         if sky_sources:
             copy_skybox_files(sky_sources, asset_root / SKYBOX_GAME_SUBDIR)
         if exported:
-            write_overview_assets(exported[0], exported[1].heightfield, args.map_name, asset_root)
+            write_overview_assets(
+                exported[0],
+                exported[1].heightfield,
+                args.map_name,
+                asset_root,
+                terrain=exported[1],
+                texture_game_dir=game,
+                profile=profile_override,
+            )
         pak = pack_custom_assets(PakRequest(light.output_bsp_path, game, (asset_root,), args.map_name))
         summary["pakfile"] = pak.to_dict()
         if not pak.success:
@@ -223,7 +231,15 @@ def main(argv: list[str] | None = None) -> int:
             summary["overview"] = [
                 str(path)
                 for game_dir in (args.server / "empires", game)
-                for path in write_overview_assets(state, terrain.heightfield, args.map_name, game_dir)
+                for path in write_overview_assets(
+                    state,
+                    terrain.heightfield,
+                    args.map_name,
+                    game_dir,
+                    terrain=terrain,
+                    texture_game_dir=game,
+                    profile=profile_override,
+                )
             ]
     return _finish(summary, True, 0)
 
