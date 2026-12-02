@@ -26,7 +26,9 @@ def _prepared(monkeypatch, tmp_path, *, settings=None, export_name="starter.vmf"
     app = QApplication.instance() or QApplication([])
     controller = ProjectController(phase1_project())
     controller.replace_terrain(generate_terrain(controller.state, sampling=GridSampling(9, 5)))
-    window = MainWindow(controller, settings=settings)
+    wine = tmp_path / "fake-wine"
+    wine.write_text("#!/bin/sh\n", encoding="utf-8")
+    window = MainWindow(controller, settings=settings, wine_executable=wine)
     window.show()
     app.processEvents()
     path = tmp_path / export_name

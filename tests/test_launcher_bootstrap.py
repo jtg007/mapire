@@ -413,7 +413,10 @@ def test_failed_final_health_check_prevents_launch(tmp_path: Path) -> None:
 
     assert result.returncode != 0
     assert "Repair finished without a healthy V2 environment" in result.stdout
-    assert _events(context).count("run") == 0
+    assert not any(
+        line == "run" or line.startswith("run ")
+        for line in _events(context).splitlines()
+    )
 
 
 def test_explicit_recreate_is_the_only_destructive_environment_action(tmp_path: Path) -> None:
