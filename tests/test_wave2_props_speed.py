@@ -27,14 +27,15 @@ from core.terrain.generator import generate_terrain
 from source.skybox_assets import gui_starter_profile
 
 EXAMPLE_PATH = Path("examples/canyon_paths.project.json")
-EXPECTED_PROPS_COUNT = 602
-EXPECTED_PROPS_SHA256 = "b0cc64f8d1dd7c89bc24a89367b0fa15aefbc3b7b538364998031f85df4ac1f5"
-EXPECTED_PROPS_QUANTIZED_SHA256 = "ae458dc63f901132eaa85298b1efdf27f8c1c3de2bc61d84cdcd745081363c66"
-EXPECTED_FP_ALL_SHA256 = "f5538f40800fe9a3516a13d6a5420629462dc276b7b24ab77805885d6b747d12"
-EXPECTED_FP_BASES_SHA256 = "b0b8353616f5d94e2ec4b6a3bd423ce6ef06ea860acc37680f1047c4f2f1722d"
-EXPECTED_FP_SHIFTED_ALL_SHA256 = "7ca45778fcd01bd6e435e6f3b8d5dc356a0101ba4b9520d53a8ea192cb7f4af8"
-EXPECTED_FP_SHIFTED_BASES_SHA256 = "e4616a62ff38fa06721242529bb990427196e353f33d0dfaa891efe36e93b6f5"
-EXPECTED_FP_SMALL_SHIFT_BASES_SHA256 = "3b3fa9c14ae2b18e45055fd74bce4c8dcf55345daf1ebbe4d75400bb73555c72"
+EXPECTED_PROPS_COUNT = 824
+EXPECTED_PROPS_SHA256 = "9892a116b563b15e239ad4120cf4bbbb14200923f351f0cda1022da4e5d75d87"
+EXPECTED_PROPS_QUANTIZED_SHA256 = "61968babb5619be1d795ccf79abd0bd8db4216b5b618767098a4ac3522556100"
+EXPECTED_FP_ALL_SHA256 = "fc4779c9aea674a5b070aae8383b7af46d35552d4f062d599abfc3aac961580c"
+EXPECTED_FP_ALL_OBS_SHA256 = "948c6f1fcdc68e92f0726d84800d7794329b9bcc7e73de376ece26c6dc2712ff"
+EXPECTED_FP_BASES_SHA256 = "5f1ae303300e256de23f9d4be828dfc35874ba9138d97a337fc4845e6c51e7be"
+EXPECTED_FP_SHIFTED_ALL_SHA256 = "ce089ccecc020f015a1615ddb600a5bdd3e4bd76a87be14dd37c0593bb551949"
+EXPECTED_FP_SHIFTED_BASES_SHA256 = "4e8812d7b185517202d573f52a0a8c73665df786d9f4c2a03f2e490bf19e8f8a"
+EXPECTED_FP_SMALL_SHIFT_BASES_SHA256 = "af1c2ecc248e4ac3efedfe0fe5bebe0bd50f2268352735e642d1df1bd188c835"
 
 
 @pytest.fixture(scope="module")
@@ -99,7 +100,7 @@ def test_measure_footprints_bit_exact_with_and_without_obstacles(canyon_fixture)
     solid_obs = solid_prop_obstacles(state, field)
     report_all_obs = measure_footprints(state, field, obstacles=solid_obs)
     assert report_all_obs.all_fit
-    assert _sha256_repr(report_all_obs) == EXPECTED_FP_ALL_SHA256
+    assert _sha256_repr(report_all_obs) == EXPECTED_FP_ALL_OBS_SHA256
 
     report_bases_obs = measure_footprints(state, field, obstacles=solid_obs, bases_only=True)
     assert report_bases_obs.all_fit

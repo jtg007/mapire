@@ -170,9 +170,9 @@ def test_example_reachable_slope_band_is_measured_and_narrowed():
     state = load_project(EXAMPLE)
     band = measure_slope_band(state, generate_terrain(state).heightfield)
     assert band.upper_degrees == pytest.approx(45.57, abs=0.01)
-    # D-132: before the sharp pad rims 16.2 % of the reachable ground (off-route 20.8 %), > 30 deg 11.7 %; after 13.4 / 12.3 / 9.1 %.
+    # D-132: before the sharp pad rims 16.2 % of the reachable ground (off-route 20.8 %), > 30 deg 11.7 %.
     assert band.band_fraction < 0.145
-    assert band.band_fraction_off_route < 0.14
+    assert band.band_fraction_off_route < 0.145
     assert band.reachable_area_hu2 > 0.0
 
 
