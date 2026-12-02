@@ -40,9 +40,9 @@
 <br />
 
 <p align="center">
-  <img src="docs/screenshots/mapire-3d-studio.png" alt="Mapire 3D OpenGL True-to-Game Viewport showing a Coast landscape with Empires textures, reflective ocean water, skybox mountains, props, and dark studio UI" width="100%" />
+  <img src="docs/screenshots/mapire-2d-terrain.jpg" alt="Mapire Studio showing an Islands landscape with BE and NF bases, resource nodes, curved routes, props, and Slope analytical minimap" width="100%" />
   <br />
-  <sub><strong>3D True-to-Game Viewport</strong> — real Empires <code>.vtf</code> textures, reflective water, 3D skybox horizon, StudioMDL props, and live 5-mode minimap.</sub>
+  <sub><strong>Mapire Studio</strong> — Islands archetype (22k × 16k units) with symmetric bases, resource nodes, curved spline routes, props, and live <em>Slope</em> minimap analysis.</sub>
 </p>
 
 <br />
@@ -87,12 +87,6 @@ Go from an empty canvas to a compiled, playable Empires map in four steps:
 2. **Generate & Analyze Terrain** — Click **Generate Terrain** (or roll variations with **Reroll Terrain** / **Layout + Terrain**) and inspect tank slopes, walkability, reachability, and sightlines directly on the 5-mode minimap.
 3. **Preview, Sculpt & Style in 3D** — Switch to the hardware-accelerated **3D** viewport to sculpt hills, tweak biome texture presets and blend sliders, or drop in a custom 360° panorama skybox with live lighting.
 4. **Export & Compile** — Export a Hammer-canonical `.vmf` and run **VBSP / VVIS / VRAD** with automatic BSP asset packing — ready to load in Empires.
-
-<p align="center">
-  <img src="docs/screenshots/mapire-2d-terrain.jpg" alt="Mapire 2D Terrain View showing an Islands landscape with BE and NF bases, resource nodes, curved routes, props, and Slope analytical minimap" width="100%" />
-  <br />
-  <sub><strong>2D Terrain &amp; Layout View</strong> — Islands archetype (22k × 16k units) with symmetric bases, resource nodes, curved spline routes, props, and live <em>Slope</em> minimap analysis.</sub>
-</p>
 
 > [!NOTE]
 > **Editing an existing `.vmf`?** Just open any `.vmf` directly in Mapire (`File → Open`). Your original file is never overwritten — edits are saved in a `.mapire.json` sidecar and cleanly merged when you export.
