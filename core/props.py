@@ -21,7 +21,7 @@ from .project_state import ProjectState
 from .terrain.archetypes import landscape_profile
 from .terrain.canyon import canyon_vista_openings, distance_to_routes
 from .terrain.heightfield import GridSampling, HeightField
-from .terrain.noise import _rng
+from .terrain.noise import _rng, smooth_value_noise
 from .terrain_settings import TerrainStyle
 
 # Zones (all derived from the height field and the layout):
@@ -335,9 +335,18 @@ def _protected_distance(
     for base in (state.be_base, state.nf_base):
         if base is not None:
             base_distance = np.minimum(base_distance, np.hypot(grid_x - base.x, grid_y - base.y))
+    # Outward-only point-symmetric organic feathering breaks circular tree-line rings around pads
+    # while strictly preserving >= 100% of every pad's gameplay clearance radius!
+    edge_noise = smooth_value_noise(
+        int(state.seed), 47, field.world_width_hu, field.world_height_hu,
+        field.grid_width, field.grid_height, 1450.0,
+    )
+    edge_sym = 0.5 * (edge_noise + edge_noise[::-1, ::-1])
+    pad_jitter = np.clip((edge_sym - 0.25) / 0.75, 0.0, 1.0) * 240.0
+    other_pad = other_pad - pad_jitter
     pad = other_pad
     if settings.base_pad_radius_hu is not None:
-        pad = np.minimum(pad, base_distance - float(settings.base_pad_radius_hu))
+        pad = np.minimum(pad, (base_distance - float(settings.base_pad_radius_hu)) - pad_jitter * 1.45)
     ratio = np.full(shape, np.inf)
     edge_clearance = np.full(shape, np.inf)
     for route in sorted(state.routes, key=lambda item: item.route_id):

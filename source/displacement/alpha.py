@@ -10,6 +10,8 @@ heights and adjacent tiles agree on shared vertices by construction.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from core.terrain.heightfield import GridSampling, HeightField
@@ -208,11 +210,31 @@ def base_apron_alpha_mask(
     xs = np.linspace(-heightfield.world_width_hu / 2.0, heightfield.world_width_hu / 2.0, cols)
     ys = np.linspace(-heightfield.world_height_hu / 2.0, heightfield.world_height_hu / 2.0, rows)
     grid_x, grid_y = np.meshgrid(xs, ys)
+    from core.terrain.geology import organic_coordinate_warp
+    from core.terrain.noise import _rng
+
+    sampling = GridSampling(grid_width=cols, grid_height=rows)
+    warp_dx, warp_dy = organic_coordinate_warp(
+        seed, heightfield.world_width_hu, heightfield.world_height_hu, sampling,
+        symmetry="point", amplitude_hu=min(float(outer_radius_hu) * 0.32, 460.0), stream=163,
+    )
+    rng_apron = _rng(int(seed), 167)
+    phi_a = float(rng_apron.uniform(0.0, math.pi))
+    phi_b = float(rng_apron.uniform(0.0, math.pi))
+
     z_arr = np.asarray(heightfield.values, dtype=np.float64)
     dist = np.full((rows, cols), np.inf, dtype=np.float64)
     elev_diff = np.full((rows, cols), np.inf, dtype=np.float64)
     for cx, cy in centers:
-        d = np.hypot(grid_x - float(cx), grid_y - float(cy))
+        dx = grid_x - float(cx)
+        dy = grid_y - float(cy)
+        raw_d = np.hypot(dx, dy)
+        # Domain-warped organic dirt yard contour strictly inside outer_radius_hu (never a circular smudge!).
+        ramp = np.clip(raw_d / max(float(core_radius_hu), 256.0), 0.0, 1.0)
+        w_d = np.hypot(dx + 0.65 * warp_dx * ramp, dy + 0.65 * warp_dy * ramp)
+        theta = np.arctan2(dy, dx)
+        ang_mod = 1.0 + 0.16 * np.cos(2.0 * (theta - phi_a)) + 0.10 * np.cos(4.0 * (theta - phi_b))
+        d = np.where(raw_d <= float(core_radius_hu) * 0.55, raw_d, np.maximum(w_d / ang_mod, raw_d * 0.78))
         ix = int(np.clip(round((float(cx) + heightfield.world_width_hu / 2.0) / max(heightfield.world_width_hu, 1.0) * (cols - 1)), 0, cols - 1))
         iy = int(np.clip(round((float(cy) + heightfield.world_height_hu / 2.0) / max(heightfield.world_height_hu, 1.0) * (rows - 1)), 0, rows - 1))
         base_z = float(z_arr[iy, ix])

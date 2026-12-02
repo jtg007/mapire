@@ -38,9 +38,10 @@ from .primitives import (
     grade_clamp_along_mask,
     organic_pad_factor,
     organic_pad_fields,
+    organic_route_distance,
     ridged_multifractal,
-    route_distance_and_widths,
     smoothstep,
+    stream_power_erosion,
     terraced,
     world_grid,
 )
@@ -227,10 +228,19 @@ def generate_islands(
         land_mask = _soft_union(land_mask, m)
         island_core = _soft_union(island_core, c)
 
+    warp_fields = (warp_dx, warp_dy)
+
     def _add_relief_clear(pt: Point2D, inner_r: float, fade_r: float) -> None:
         nonlocal pad_relief_clear
-        dist = np.hypot(grid_x - float(pt.x), grid_y - float(pt.y))
-        pad_relief_clear = np.maximum(pad_relief_clear, 1.0 - smoothstep((dist - inner_r) / max(fade_r, 360.0)))
+        dx = grid_x - float(pt.x)
+        dy = grid_y - float(pt.y)
+        raw_r = np.hypot(dx, dy)
+        ramp = smoothstep(raw_r / max(inner_r * 0.95, 480.0))
+        warped_r = np.hypot(dx + 0.45 * warp_dx * ramp, dy + 0.45 * warp_dy * ramp)
+        effective_r = np.minimum(warped_r, raw_r)
+        local_inner = inner_r + inner_r * 0.16 * cape_lobes
+        local_fade = np.maximum(fade_r * (0.72 + 0.56 * cape_field), 360.0)
+        pad_relief_clear = np.maximum(pad_relief_clear, 1.0 - smoothstep((effective_r - local_inner) / local_fade))
 
     base_r = float(base_pad_radius_hu) if base_pad_radius_hu is not None else 2048.0
     base_aspect = float(rng.uniform(1.26, 1.46))
@@ -246,7 +256,7 @@ def generate_islands(
         )
         pad_union = np.maximum(
             pad_union,
-            organic_pad_factor((pt,), base_r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, lobe_gain=0.34),
+            organic_pad_factor((pt,), base_r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields, lobe_gain=0.34),
         )
         _add_relief_clear(pt, base_r * 1.14, 820.0)
 
@@ -266,7 +276,7 @@ def generate_islands(
         )
         pad_union = np.maximum(
             pad_union,
-            organic_pad_factor((pt,), res_r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, lobe_gain=0.34),
+            organic_pad_factor((pt,), res_r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields, lobe_gain=0.34),
         )
         _add_relief_clear(pt, max(res_r * 1.9, 980.0), 760.0)
 
@@ -280,7 +290,7 @@ def generate_islands(
         )
         pad_union = np.maximum(
             pad_union,
-            organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, lobe_gain=0.34),
+            organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields, lobe_gain=0.34),
         )
         _add_relief_clear(pt, float(radius) * 1.4, 680.0)
 
@@ -302,7 +312,7 @@ def generate_islands(
         if settings.junction_basin_radius_hu > 0.0:
             pad_union = np.maximum(
                 pad_union,
-                organic_pad_factor((pt,), junc_flat_r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, lobe_gain=0.34),
+                organic_pad_factor((pt,), junc_flat_r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields, lobe_gain=0.34),
             )
             _add_relief_clear(pt, junc_flat_r * 1.35, 760.0)
 
@@ -322,15 +332,16 @@ def generate_islands(
         _add_organic_island(Point2D(-flank_x, -flank_y), flank_r, min_dim * 0.095, 820.0, aspect=1.55, angle_offset=-0.5, harmonic_phase=2.0)
 
     # Route sandbars / tidal causeways linking islands cleanly across open ocean channels.
-    route_dist, route_widths = route_distance_and_widths(
-        routes, world_width_hu, world_height_hu, sampling, endpoint_points
+    route_dist, organic_route_dist, route_widths = organic_route_distance(
+        routes, world_width_hu, world_height_hu, sampling, endpoint_points,
+        warp_fields=warp_fields, warp_scale=0.55, fillet_k_hu=760.0,
     )
     has_routes = bool(routes) and np.isfinite(route_dist).any()
     if has_routes:
         route_radius = np.maximum(route_widths * 0.42, 224.0)
-        # Natural irregular sandy spits & shoals flaring along causeways (while centerline stays strictly dry!).
+        # Natural irregular sandy spits & shoals flaring along domain-warped causeways (centerline stays strictly dry!).
         spit_swell = (0.55 * cape_lobes + 0.25 * (0.5 + 0.5 * shore_crags)) * np.maximum(route_radius * 1.15, 320.0)
-        causeway_mask = 1.0 - smoothstep((route_dist - (route_radius * 0.62 + spit_swell)) / np.maximum(route_radius * 0.95, 360.0))
+        causeway_mask = 1.0 - smoothstep((organic_route_dist - (route_radius * 0.62 + spit_swell)) / np.maximum(route_radius * 0.95, 360.0))
         corridor_inner = 1.0 - smoothstep((route_dist - route_radius * 0.66) / np.maximum(route_radius * 0.48, 200.0))
     else:
         causeway_mask = np.zeros_like(grid_x, dtype=np.float64)
@@ -417,12 +428,20 @@ def generate_islands(
             sea_islets = np.maximum(sea_islets, skerry)
     heights = heights + sea_islets * (310.0 + 0.38 * relief_scale * (0.35 + 0.65 * broad_volcano))
 
-    # 6. Hydraulic erosion gullies & subtle volcanic cliff ledges on steep island slopes (off pads/routes).
+    # 6. Stream-power volcanic ravines, thermal talus & cliff ledges on steep island slopes (off pads/routes).
     peak_zone = smoothstep((heights - (ISLANDS_WATER_LEVEL_HU + 160.0)) / 240.0) * (1.0 - play_protect)
     if settings.wall_erosion_hu > 0.0:
-        flow = apply_symmetry(drainage(heights), "point")
-        carve = min(float(settings.wall_erosion_hu), 170.0) * np.clip(flow * 1.7, 0.0, 1.0) * peak_zone
-        heights = np.maximum(heights - carve, ISLANDS_SEABED_MIN_HU)
+        heights = stream_power_erosion(
+            heights,
+            world_width_hu,
+            world_height_hu,
+            peak_zone,
+            strength_hu=min(float(settings.wall_erosion_hu), 180.0) * 1.1,
+            passes=2,
+            talus_angle_deg=40.0,
+            symmetry="point",
+            min_height_hu=ISLANDS_SEABED_MIN_HU,
+        )
     if settings.wall_terrace_hu > 0.0:
         step = max(float(settings.wall_terrace_hu), 260.0)
         drift = apply_symmetry(
@@ -462,7 +481,7 @@ def generate_islands(
     # Organic soft pad transitions keep gameplay interiors flat without circular rims on island hillsides.
     heights = flatten_pads_to_targets(
         heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
-        sharp=False, seed=seed, symmetry="point", pad_fields=pad_fields,
+        sharp=False, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields,
     )
 
     # Guarantee 360° outer border stays cleanly submerged so main ocean docks smoothly into 3D-skybox ocean.

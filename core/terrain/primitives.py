@@ -36,29 +36,18 @@ from .canyon import (
     vista_opening_mask,
     world_grid,
 )
+from .geology import (
+    apply_symmetry,
+    harmonic_embed_pads,
+    organic_coordinate_warp,
+    smooth_min,
+    smoothstep,
+    stream_power_erosion,
+    thermal_erosion,
+    worley_cellular_field,
+)
 from .heightfield import GridSampling
 from .noise import _rng, smooth_value_noise
-
-
-def smoothstep(t: np.ndarray) -> np.ndarray:
-    """Cubic Hermite smoothstep clamped to [0, 1]."""
-
-    c = np.clip(t, 0.0, 1.0)
-    return c * c * (3.0 - 2.0 * c)
-
-
-def apply_symmetry(values: np.ndarray, mode: str) -> np.ndarray:
-    """Symmetrize a 2-D field deterministically (``point``, ``mirror_x``, ``mirror_y``, or ``none``)."""
-
-    if mode == "point":
-        return 0.5 * (values + values[::-1, ::-1])
-    if mode == "mirror_x":
-        return 0.5 * (values + values[:, ::-1])
-    if mode == "mirror_y":
-        return 0.5 * (values + values[::-1, :])
-    if mode == "none":
-        return values
-    raise ValueError(f"unsupported symmetry mode: {mode!r}")
 
 
 def route_distance_and_widths(
@@ -100,6 +89,58 @@ def route_distance_and_widths(
         minimum = np.where(closer, route_distance, minimum)
         widths = np.where(closer, float(route.width_hu), np.where(tied, np.maximum(widths, float(route.width_hu)), widths))
     return minimum, widths
+
+
+def organic_route_distance(
+    routes: tuple[Route, ...],
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
+    *,
+    warp_fields: tuple[np.ndarray, np.ndarray],
+    warp_scale: float = 0.65,
+    fillet_k_hu: float = 820.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return ``(raw_dist, organic_dist, widths)`` using domain-warped smooth-min (``smin``) union.
+
+    Eliminates ruler-straight route corridors and sharp polygonal corners while guaranteeing
+    ``organic_dist <= raw_dist`` inside the playable corridor core so routes never narrow.
+    """
+
+    raw_dist, widths = route_distance_and_widths(routes, world_width_hu, world_height_hu, sampling, endpoint_points)
+    if not routes or not np.isfinite(raw_dist).any():
+        return raw_dist, raw_dist, widths
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    wx = grid_x + float(warp_scale) * warp_fields[0]
+    wy = grid_y + float(warp_scale) * warp_fields[1]
+    smin_w = np.full(raw_dist.shape, np.inf, dtype=np.float64)
+    for route in sorted(routes, key=lambda item: item.route_id):
+        segments = list(zip(route.points, route.points[1:]))
+        if endpoint_points is not None:
+            if route.start_endpoint is not None:
+                endpoint = endpoint_points.get((route.start_endpoint.kind, route.start_endpoint.node_id))
+                if endpoint is not None:
+                    segments.insert(0, (endpoint, route.points[0]))
+            if route.end_endpoint is not None:
+                endpoint = endpoint_points.get((route.end_endpoint.kind, route.end_endpoint.node_id))
+                if endpoint is not None:
+                    segments.append((route.points[-1], endpoint))
+        for first, second in segments:
+            dx = second.x - first.x
+            dy = second.y - first.y
+            length_sq = dx * dx + dy * dy
+            if length_sq == 0.0:
+                continue
+            param = np.clip(((wx - first.x) * dx + (wy - first.y) * dy) / length_sq, 0.0, 1.0)
+            px = first.x + param * dx
+            py = first.y + param * dy
+            smin_w = smooth_min(smin_w, np.hypot(wx - px, wy - py), fillet_k_hu)
+    radius = np.maximum(widths * 0.5, 1.0)
+    core_blend = smoothstep((raw_dist - radius * 0.85) / np.maximum(radius * 0.75, 160.0))
+    organic_dist = np.minimum(smin_w, raw_dist) * (1.0 - 0.42 * core_blend) + smin_w * (0.42 * core_blend)
+    organic_dist = np.where(raw_dist <= radius, raw_dist, np.maximum(organic_dist, radius))
+    return raw_dist, organic_dist, widths
 
 
 def _bilinear_sample(grid: np.ndarray, gx: np.ndarray, gy: np.ndarray) -> np.ndarray:
@@ -340,15 +381,18 @@ def organic_pad_factor(
     seed: int,
     symmetry: str = "point",
     pad_fields: tuple[np.ndarray, np.ndarray] | None = None,
+    warp_fields: tuple[np.ndarray, np.ndarray] | None = None,
     sharp: bool = False,
     lobe_gain: float | None = None,
+    outward_damp: np.ndarray | None = None,
 ) -> np.ndarray:
     """Outward-only organic pad mask: strictly 1.0 inside ``radius_hu``, irregular natural rim outside.
 
-    Because the irregular contour only extends *outward* beyond ``radius_hu``
-    (``local_flat_r >= radius_hu`` everywhere), every gameplay building footprint
-    and flat build-area requirement inside ``radius_hu`` stays 100% intact while
-    eliminating circular craters/pancakes in the surrounding hills and cliffs.
+    Combines symmetric coordinate domain warping, anisotropic elongation, multi-harmonic
+    angular lobes, and domain-warped fBm rock/alcove fields (matching the Islands shoreline
+    method). Because ``effective_r == raw_r`` inside ``radius_hu`` and ``local_flat_r >= radius_hu``
+    everywhere, every gameplay building footprint and flat build-area requirement inside ``radius_hu``
+    stays 100% intact while eliminating circular craters/pancakes in surrounding terrain.
     """
 
     grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
@@ -360,42 +404,73 @@ def organic_pad_factor(
         if pad_fields is not None
         else organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry=symmetry)
     )
+    warp_dx, warp_dy = (
+        warp_fields
+        if warp_fields is not None
+        else organic_coordinate_warp(seed, world_width_hu, world_height_hu, sampling, symmetry=symmetry)
+    )
     rng = _rng(int(seed), 839)
     phi_a = float(rng.uniform(0.0, math.pi))
     phi_b = float(rng.uniform(0.0, math.pi))
-    # Mirror symmetry flips angle sign across the mirror axis; align angular lobes to axis so mirror stays exact.
+    strike_angle = float(rng.uniform(0.0, math.pi))
+    aspect = float(rng.uniform(1.26, 1.44))
     use_axis_aligned = symmetry in ("mirror_x", "mirror_y")
+    ca = 1.0 if use_axis_aligned else math.cos(strike_angle)
+    sa = 0.0 if use_axis_aligned else math.sin(strike_angle)
 
-    gain = float(lobe_gain) if lobe_gain is not None else (0.48 if sharp else 0.42)
-    rim_frac = 0.52 if sharp else 0.85
-    # Smaller pads (resources, compact junctions) need stronger relative angular & crag reach so
-    # they carve irregular natural alcoves instead of tiny smooth semicircles in cliff faces.
+    gain = float(lobe_gain) if lobe_gain is not None else (0.46 if sharp else 0.44)
+    rim_frac = 0.56 if sharp else 0.92
     small_boost = 1.45 if radius_hu <= 900.0 else 1.0
+    warp_gain = 0.52 if radius_hu > 900.0 else 0.42
 
     factor = np.zeros(grid_x.shape, dtype=np.float64)
+    lobe_shaped = np.power(lobe, 1.45)
     for point in points:
         dx = grid_x - float(point.x)
         dy = grid_y - float(point.y)
-        dist = np.hypot(dx, dy)
+        raw_r = np.hypot(dx, dy)
         theta = np.arctan2(dy, dx)
+
+        pt_phase = math.sin(abs(float(point.x)) * 0.00037 + abs(float(point.y)) * 0.00053) * 0.85
         if use_axis_aligned:
-            # cos(2*theta), cos(4*theta), and sin(3*theta) / cos(6*theta): use even/axis-invariant harmonics
-            # so mirror_x (theta -> pi - theta) and mirror_y (theta -> -theta) stay 100% symmetric!
+            pt_ca, pt_sa = ca, sa
+        else:
+            pt_ang = strike_angle + pt_phase
+            pt_ca, pt_sa = math.cos(pt_ang), math.sin(pt_ang)
+
+        warp_ramp = smoothstep(raw_r / max(radius_hu * 1.10, 520.0))
+        if outward_damp is not None:
+            warp_ramp = warp_ramp * outward_damp
+        w_dx = dx + warp_gain * warp_dx * warp_ramp
+        w_dy = dy + warp_gain * warp_dy * warp_ramp
+        along = w_dx * pt_ca + w_dy * pt_sa
+        across = -w_dx * pt_sa + w_dy * pt_ca
+        stretched_r = np.hypot(along / aspect, across)
+        effective_r = np.where(raw_r <= radius_hu, raw_r, np.minimum(stretched_r, raw_r * 1.04))
+        if outward_damp is not None:
+            effective_r = raw_r + (effective_r - raw_r) * outward_damp
+
+        if use_axis_aligned:
             ang_lobe = 0.48 * np.cos(2.0 * theta) + 0.34 * np.cos(4.0 * theta) + 0.18 * np.cos(6.0 * theta)
         else:
-            # Even harmonics are invariant under point reflection (theta -> theta + pi).
             ang_lobe = (
-                0.48 * np.cos(2.0 * (theta - phi_a))
-                + 0.34 * np.cos(4.0 * (theta - phi_b))
+                0.48 * np.cos(2.0 * (theta - (phi_a + pt_phase)))
+                + 0.34 * np.cos(4.0 * (theta - (phi_b - pt_phase)))
                 + 0.18 * np.cos(6.0 * (theta - 0.5 * (phi_a + phi_b)))
             )
         ang_01 = np.clip(0.5 + 0.5 * ang_lobe, 0.0, 1.0)
-        lobe_w = 0.42 if radius_hu <= 900.0 else 0.62
+        ang_shaped = np.power(ang_01, 1.35)
+        lobe_w = 0.42 if radius_hu <= 900.0 else 0.58
         ang_w = 1.0 - lobe_w
-        outward = radius_hu * (gain * small_boost * (lobe_w * lobe + ang_w * ang_01) + 0.20 * small_boost * crag)
+        outward = radius_hu * (gain * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + 0.16 * small_boost * crag)
+        if outward_damp is not None:
+            outward = outward * outward_damp
         local_flat_r = radius_hu + outward
-        local_rim = np.maximum(radius_hu * rim_frac * (0.62 + 0.76 * crag), 96.0)
-        t = np.clip((dist - local_flat_r) / local_rim, 0.0, 1.0)
+        rim_mod = 0.58 + 0.84 * crag
+        if outward_damp is not None:
+            rim_mod = 1.0 + (rim_mod - 1.0) * outward_damp
+        local_rim = np.maximum(radius_hu * rim_frac * rim_mod, 96.0)
+        t = np.clip((effective_r - local_flat_r) / local_rim, 0.0, 1.0)
         mask = 1.0 - t * t * (3.0 - 2.0 * t)
         factor = np.maximum(factor, mask)
     return factor
@@ -412,15 +487,42 @@ def flatten_pads_to_targets(
     seed: int | None = None,
     symmetry: str = "point",
     pad_fields: tuple[np.ndarray, np.ndarray] | None = None,
+    warp_fields: tuple[np.ndarray, np.ndarray] | None = None,
+    anchor_mask: np.ndarray | None = None,
+    use_harmonic: bool = True,
+    reach_scale: float = 1.65,
 ) -> np.ndarray:
-    """Blend each ``(point, radius_hu, target_z_hu)`` pad smoothly to its exact level height."""
+    """Embed each ``(point, radius_hu, target_z_hu)`` pad smoothly to its exact level height.
+
+    When ``seed`` is provided and ``use_harmonic=True`` (default), uses 3-level Multigrid
+    Harmonic PDE diffusion (:func:`harmonic_embed_pads`) so flat pads blend into surrounding
+    hills and coasts with minimum curvature and zero circular rims or pancake steps.
+    """
 
     if not stamps:
         return heights
+    if seed is not None and use_harmonic:
+        return harmonic_embed_pads(
+            heights,
+            stamps,
+            world_width_hu,
+            world_height_hu,
+            sampling,
+            seed=seed,
+            symmetry=symmetry,
+            pad_fields=pad_fields,
+            warp_fields=warp_fields,
+            anchor_mask=anchor_mask,
+            reach_scale=reach_scale,
+        )
     out = np.array(heights, dtype=np.float64, copy=True)
     fields = pad_fields
-    if fields is None and seed is not None:
-        fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry=symmetry)
+    warps = warp_fields
+    if seed is not None:
+        if fields is None:
+            fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry=symmetry)
+        if warps is None:
+            warps = organic_coordinate_warp(seed, world_width_hu, world_height_hu, sampling, symmetry=symmetry)
     for point, radius, target_z in stamps:
         if radius <= 0.0:
             continue
@@ -434,6 +536,7 @@ def flatten_pads_to_targets(
                 seed=seed,
                 symmetry=symmetry,
                 pad_fields=fields,
+                warp_fields=warps,
                 sharp=sharp,
             )
         elif sharp:
@@ -462,9 +565,12 @@ __all__ = [
     "floor_mounds",
     "gaussian_smooth",
     "grade_clamp_along_mask",
+    "harmonic_embed_pads",
     "irregular_distance",
+    "organic_coordinate_warp",
     "organic_pad_factor",
     "organic_pad_fields",
+    "organic_route_distance",
     "perimeter_wall_mask",
     "perimeter_wall_relief",
     "relief_pad_weight",
@@ -472,8 +578,12 @@ __all__ = [
     "rock_ridges",
     "route_distance_and_widths",
     "sharp_pad_factor",
+    "smooth_min",
     "smoothstep",
+    "stream_power_erosion",
     "terraced",
+    "thermal_erosion",
     "vista_opening_mask",
     "world_grid",
+    "worley_cellular_field",
 ]

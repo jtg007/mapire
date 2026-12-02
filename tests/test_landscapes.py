@@ -282,3 +282,69 @@ def test_water_landscapes_have_zero_dual_blend_tile_seams(style: TerrainStyle) -
                     assert int(ei.max()) == 0 and int(ej.max()) == 0
                 else:
                     assert int(np.abs(ei - ej).max()) == 0
+
+
+@pytest.mark.parametrize("symmetry", ("point", "mirror_x"))
+def test_harmonic_embed_pads_is_exact_non_circular_smooth_and_symmetric(symmetry: str) -> None:
+    from core import Point2D
+    from core.terrain.geology import harmonic_embed_pads, organic_coordinate_warp, worley_cellular_field
+    from core.terrain.primitives import organic_pad_fields, world_grid
+
+    w, h = 24576.0, 16384.0
+    sampling = GridSampling(129, 97)
+    gx, gy = world_grid(w, h, sampling)
+    # Uniform plateau at 900 HU cleanly isolates the non-circular alcove shape of harmonic_embed_pads.
+    wild = np.full(gx.shape, 900.0, dtype=np.float64)
+    if symmetry == "mirror_x":
+        pt_a, pt_b = Point2D(-5800.0, 800.0), Point2D(5800.0, 800.0)
+    else:
+        pt_a, pt_b = Point2D(-5800.0, 800.0), Point2D(5800.0, -800.0)
+
+    radius = 1400.0
+    target_z = 220.0
+    fields = organic_pad_fields(20260922, w, h, sampling, symmetry=symmetry)
+    warps = organic_coordinate_warp(20260922, w, h, sampling, symmetry=symmetry)
+    embedded = harmonic_embed_pads(
+        wild,
+        ((pt_a, radius, target_z), (pt_b, radius, target_z)),
+        w,
+        h,
+        sampling,
+        seed=20260922,
+        symmetry=symmetry,
+        pad_fields=fields,
+        warp_fields=warps,
+    )
+    # 1. Exact target height everywhere inside the guaranteed gameplay radius.
+    inside = np.hypot(gx - pt_a.x, gy - pt_a.y) <= radius
+    assert float(np.abs(embedded[inside] - target_z).max()) < 1e-6
+    # 2. Non-circular organic clearance outside radius (height around ring varies strongly by angle).
+    ring = np.abs(np.hypot(gx - pt_a.x, gy - pt_a.y) - radius * 1.75) <= 140.0
+    assert float(embedded[ring].max() - embedded[ring].min()) > 80.0
+    # 3. Exact symmetry preserved.
+    reflected = embedded[:, ::-1] if symmetry == "mirror_x" else embedded[::-1, ::-1]
+    assert np.allclose(embedded, reflected, atol=1e-6)
+    # 4. Worley cellular field stays normalized in [0, 1] and symmetric.
+    f1, edge = worley_cellular_field(20260922, 701, w, h, sampling, symmetry=symmetry, warp_fields=warps)
+    assert float(f1.min()) >= 0.0 and float(f1.max()) <= 1.0
+    assert float(edge.min()) >= 0.0 and float(edge.max()) <= 1.0
+    edge_ref = edge[:, ::-1] if symmetry == "mirror_x" else edge[::-1, ::-1]
+    assert np.allclose(edge, edge_ref, atol=1e-6)
+
+
+def test_stream_power_erosion_respects_protected_play_mask() -> None:
+    from core.terrain.geology import stream_power_erosion
+    from core.terrain.primitives import world_grid
+
+    w, h = 16384.0, 16384.0
+    sampling = GridSampling(65, 65)
+    gx, gy = world_grid(w, h, sampling)
+    r = np.hypot(gx, gy)
+    heights = np.maximum(1400.0 - 0.16 * r, 0.0)
+    play = r <= 2400.0
+    erode_mask = (~play).astype(np.float64)
+    eroded = stream_power_erosion(heights, w, h, erode_mask, strength_hu=180.0, passes=2, symmetry="point")
+    assert np.array_equal(eroded[play], heights[play])
+    assert not np.array_equal(eroded[~play], heights[~play])
+    assert np.allclose(eroded, eroded[::-1, ::-1], atol=1e-6)
+

@@ -33,13 +33,17 @@ from .primitives import (
     flatten_pads_to_targets,
     gaussian_smooth,
     grade_clamp_along_mask,
+    organic_coordinate_warp,
     organic_pad_factor,
     organic_pad_fields,
+    organic_route_distance,
     ridged_multifractal,
-    route_distance_and_widths,
+    smooth_min,
     smoothstep,
+    stream_power_erosion,
     terraced,
     world_grid,
+    worley_cellular_field,
 )
 
 COAST_WATER_LEVEL_HU = 280.0
@@ -151,14 +155,26 @@ def generate_coast(
     heights = heights + rim_boost
 
     # 4. Layout-authoritative sculpting: routes, bases, resources, build plots, junctions stay dry & playable.
-    route_dist, route_widths = route_distance_and_widths(
-        routes, world_width_hu, world_height_hu, sampling, endpoint_points
+    pad_fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry=sym)
+    warp_fields = organic_coordinate_warp(seed, world_width_hu, world_height_hu, sampling, symmetry=sym)
+    _, headland_fracture = worley_cellular_field(
+        seed, 479, world_width_hu, world_height_hu, sampling,
+        cell_size_hu=3400.0, symmetry=sym, warp_fields=warp_fields, warp_gain=0.60,
+    )
+    # Sculpt fractured wave-cut coastal ridges into inland highlands before layout blending.
+    heights = heights + (headland_fracture - 0.35) * 0.22 * relief_scale * (inland_ridge_t ** 1.1)
+
+    route_dist, organic_route_dist, route_widths = organic_route_distance(
+        routes, world_width_hu, world_height_hu, sampling, endpoint_points,
+        warp_fields=warp_fields, warp_scale=0.65, fillet_k_hu=880.0,
     )
     has_routes = bool(routes) and np.isfinite(route_dist).any()
     if has_routes:
         route_radius = np.maximum(route_widths * 0.5, 256.0)
-        # Broad smooth corridor carved through inland hills AND raised into a coastal berm if near water.
-        corridor_inner = 1.0 - smoothstep((route_dist - route_radius * 0.95) / np.maximum(route_radius * 1.15, 384.0))
+        # Domain-warped smooth-min corridor carved through inland hills AND raised into a coastal berm near water.
+        corridor_swell = (0.50 * pad_fields[0] + 0.22 * pad_fields[1]) * np.maximum(route_radius * 0.78, 240.0)
+        corridor_rim = np.maximum(route_radius * 1.15 * (0.75 + 0.50 * pad_fields[1]), 384.0)
+        corridor_inner = 1.0 - smoothstep((organic_route_dist - (route_radius * 0.95 + corridor_swell)) / corridor_rim)
         # Target scenic route elevation: gentle coastal terrace near shore, smooth climbing pass inland.
         route_target_z = (
             COAST_WATER_LEVEL_HU
@@ -174,7 +190,6 @@ def generate_coast(
 
     # Level protected pads (bases, resources, build plots, junction basins) strictly dry above water
     # using organic non-circular coastal terraces.
-    pad_fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry=sym)
     pad_stamps: list[tuple[Point2D, float, float]] = []
     pad_union = np.zeros_like(heights)
     def _sample_grid_z(pt: Point2D) -> float:
@@ -192,7 +207,7 @@ def generate_coast(
         base_z = min(base_z, COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU + 0.25 * relief_scale)
         for pt in base_points:
             pad_stamps.append((pt, r, base_z))
-            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields))
+            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     if resource_pad_radius_hu is not None and resource_points:
         r = float(resource_pad_radius_hu)
@@ -200,13 +215,13 @@ def generate_coast(
             rz = max(COAST_WATER_LEVEL_HU + COAST_RESOURCE_CLEARANCE_HU, _sample_grid_z(pt))
             rz = min(rz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale)
             pad_stamps.append((pt, r, rz))
-            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields))
+            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     for pt, radius in plot_pads:
         pz = max(COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU, _sample_grid_z(pt))
         pz = min(pz, COAST_WATER_LEVEL_HU + 0.30 * relief_scale)
         pad_stamps.append((pt, float(radius), pz))
-        pad_union = np.maximum(pad_union, organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields))
+        pad_union = np.maximum(pad_union, organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     if settings.junction_basin_radius_hu > 0.0 and junction_points:
         jr = min(float(settings.junction_basin_radius_hu), 1400.0)
@@ -214,20 +229,28 @@ def generate_coast(
             jz = max(COAST_WATER_LEVEL_HU + COAST_RESOURCE_CLEARANCE_HU, _sample_grid_z(pt))
             jz = min(jz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale)
             pad_stamps.append((pt, jr, jz))
-            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields))
+            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     heights = flatten_pads_to_targets(
         heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
-        sharp=False, seed=seed, symmetry=sym, pad_fields=pad_fields,
+        sharp=False, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields,
     )
 
-    # 5. Erosion gullies & sedimentary coastal cliff strata on inland cliffs & headlands (off pads/routes).
-    play_protect = np.maximum(corridor_inner, pad_union)
+    # 5. Stream-power fluvial gullies, thermal talus & coastal cliff strata on inland cliffs & headlands.
+    play_protect = 1.0 - np.clip(smooth_min(1.0 - corridor_inner, 1.0 - pad_union, 0.24), 0.0, 1.0)
     cliff_zone = np.clip((heights - (COAST_WATER_LEVEL_HU + 110.0)) / 240.0, 0.0, 1.0) * (1.0 - play_protect)
     if settings.wall_erosion_hu > 0.0:
-        flow = apply_symmetry(drainage(heights), sym)
-        carve = min(float(settings.wall_erosion_hu), 220.0) * np.clip(flow * 1.9, 0.0, 1.0) * cliff_zone
-        heights = np.maximum(heights - carve, COAST_SEABED_MIN_HU)
+        heights = stream_power_erosion(
+            heights,
+            world_width_hu,
+            world_height_hu,
+            cliff_zone,
+            strength_hu=min(float(settings.wall_erosion_hu), 240.0) * 1.15,
+            passes=3,
+            talus_angle_deg=40.0,
+            symmetry=sym,
+            min_height_hu=COAST_SEABED_MIN_HU,
+        )
     if settings.wall_terrace_hu > 0.0:
         step = max(float(settings.wall_terrace_hu), 220.0)
         drift = apply_symmetry(
@@ -260,7 +283,7 @@ def generate_coast(
         heights = np.maximum(heights, (COAST_WATER_LEVEL_HU + COAST_BEACH_CLEARANCE_HU) * center_mask)
     heights = flatten_pads_to_targets(
         heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
-        sharp=False, seed=seed, symmetry=sym, pad_fields=pad_fields,
+        sharp=False, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields,
     )
 
     # Guarantee open sea border stays cleanly submerged (except subtle side headlands at inland edges).
@@ -272,9 +295,9 @@ def generate_coast(
     heights = np.maximum(heights, COAST_SEABED_MIN_HU)
 
     # Playable intent mask: keep smooth organic coastal hills intact (no jagged 1-cell walkability stairs!),
-    # isolating only deep ocean, steep outer perimeter walls, and offshore sea-stacks.
+    # isolating only deep ocean, steep outer perimeter crests, and offshore sea-stacks.
     intent = (
-        (play_protect >= 0.35)
-        | ((heights >= COAST_WATER_LEVEL_HU + 6.0) & (rim_mask < 0.52) & (sea_stacks < 0.20))
+        (play_protect >= 0.30)
+        | ((heights >= COAST_WATER_LEVEL_HU + 6.0) & (rim_mask < 0.72) & (sea_stacks < 0.25))
     )
     return heights, intent, COAST_WATER_LEVEL_HU, (sea_edge,)

@@ -30,13 +30,17 @@ from .primitives import (
     flatten_pads_to_targets,
     gaussian_smooth,
     grade_clamp_along_mask,
+    organic_coordinate_warp,
     organic_pad_factor,
     organic_pad_fields,
+    organic_route_distance,
     ridged_multifractal,
-    route_distance_and_widths,
+    smooth_min,
     smoothstep,
+    stream_power_erosion,
     terraced,
     world_grid,
+    worley_cellular_field,
 )
 
 HIGHLANDS_VALLEY_Z_HU = 128.0
@@ -80,11 +84,21 @@ def generate_highlands(
         symmetry="point",
     )
 
-    # Distance from nearest base: central/mid-map zones rise naturally into elevated tactical highlands!
+    pad_fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
+    warp_fields = organic_coordinate_warp(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
+    warp_dx, warp_dy = warp_fields
+
+    # Distance from nearest base (domain-warped so valley basins aren't circular bowls):
+    # central/mid-map zones rise naturally into elevated tactical highlands!
     if base_points:
         dist_from_bases = np.full_like(grid_x, np.inf, dtype=np.float64)
         for pt in base_points:
-            dist_from_bases = np.minimum(dist_from_bases, np.hypot(grid_x - float(pt.x), grid_y - float(pt.y)))
+            dx = grid_x - float(pt.x)
+            dy = grid_y - float(pt.y)
+            raw_r = np.hypot(dx, dy)
+            ramp = smoothstep(raw_r / 2000.0)
+            warped_r = np.hypot(dx + 0.55 * warp_dx * ramp, dy + 0.55 * warp_dy * ramp)
+            dist_from_bases = np.minimum(dist_from_bases, np.minimum(warped_r, raw_r))
         mid_rise = smoothstep((dist_from_bases - 2800.0) / max(min(world_width_hu, world_height_hu) * 0.34, 3200.0))
     else:
         radial = np.hypot(grid_x / max(half_x, 1.0), grid_y / max(half_y, 1.0))
@@ -94,51 +108,60 @@ def generate_highlands(
     plateau_tier_hu = min(460.0, 0.28 * relief_scale)
     play_base_z = HIGHLANDS_VALLEY_Z_HU + plateau_tier_hu * mid_rise * (0.55 + 0.45 * broad_fbm)
 
-    # 2. Route & pad carving through the alpine ridges (preserves elevated multi-tier heights!).
-    route_dist, route_widths = route_distance_and_widths(
-        routes, world_width_hu, world_height_hu, sampling, endpoint_points
+    # 2. Route & pad carving through the alpine ridges (domain-warped smooth-min passes, multi-tier heights!).
+    route_dist, organic_route_dist, route_widths = organic_route_distance(
+        routes, world_width_hu, world_height_hu, sampling, endpoint_points,
+        warp_fields=warp_fields, warp_scale=0.68, fillet_k_hu=960.0,
     )
     has_routes = bool(routes) and np.isfinite(route_dist).any()
     if has_routes:
-        # Wider, more open alpine mountain passes than enclosed Canyon corridors!
+        # Wider, winding alpine mountain passes (never ruler-straight trenches!).
         route_radius = np.maximum(route_widths * 0.65, 320.0)
-        corridor = 1.0 - smoothstep((route_dist - route_radius) / np.maximum(route_radius * 1.45, 512.0))
+        pass_swell = (0.50 * pad_fields[0] + 0.22 * pad_fields[1]) * np.maximum(route_radius * 0.85, 280.0)
+        pass_rim = np.maximum(route_radius * 1.45 * (0.72 + 0.56 * pad_fields[1]), 512.0)
+        corridor = 1.0 - smoothstep((organic_route_dist - (route_radius + pass_swell)) / pass_rim)
         corridor_core = 1.0 - smoothstep((route_dist - route_radius * 0.80) / np.maximum(route_radius * 0.70, 280.0))
     else:
         corridor = np.zeros_like(grid_x, dtype=np.float64)
         corridor_core = np.zeros_like(grid_x, dtype=np.float64)
 
-    pad_fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
     pad_union = np.zeros_like(grid_x, dtype=np.float64)
     protected_stamps: list[tuple[Point2D, float]] = []
     if base_pad_radius_hu is not None and base_points:
         r = float(base_pad_radius_hu)
-        pad_union = np.maximum(pad_union, organic_pad_factor(base_points, r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields))
+        pad_union = np.maximum(pad_union, organic_pad_factor(base_points, r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
         protected_stamps.extend((pt, max(r, 1280.0)) for pt in base_points)
     if resource_pad_radius_hu is not None and resource_points:
         r = float(resource_pad_radius_hu)
-        pad_union = np.maximum(pad_union, organic_pad_factor(resource_points, r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields))
+        pad_union = np.maximum(pad_union, organic_pad_factor(resource_points, r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
         protected_stamps.extend((pt, r) for pt in resource_points)
     for pt, radius in plot_pads:
-        pad_union = np.maximum(pad_union, organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields))
+        pad_union = np.maximum(pad_union, organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
         protected_stamps.append((pt, float(radius)))
     if settings.junction_basin_radius_hu > 0.0 and junction_points:
         jr = min(float(settings.junction_basin_radius_hu), 1600.0)
-        pad_union = np.maximum(pad_union, organic_pad_factor(junction_points, jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields))
+        pad_union = np.maximum(pad_union, organic_pad_factor(junction_points, jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
 
-    play_open = np.maximum(corridor, pad_union)
+    play_open = 1.0 - np.clip(smooth_min(1.0 - corridor, 1.0 - pad_union, 0.28), 0.0, 1.0)
 
-    # 3. Serrated alpine mountain spines between routes & dramatic perimeter cirque with vista pass.
+    # 3. Serrated alpine mountain spines (ridged multifractal + Worley arêtes) & perimeter cirque with vista pass.
+    worley_f1, worley_edge = worley_cellular_field(
+        seed, 641, world_width_hu, world_height_hu, sampling,
+        cell_size_hu=3800.0, symmetry="point", warp_fields=warp_fields, warp_gain=0.65,
+    )
+    alpine_massif = np.clip(0.62 * alpine_peaks + 0.24 * (1.0 - worley_f1) + 0.14 * worley_edge, 0.0, 1.0)
+
     openings = canyon_vista_openings(world_width_hu, world_height_hu, seed, base_points=base_points)
     wall = perimeter_wall_mask(
         seed, world_width_hu, world_height_hu, sampling,
         openings=openings, protected_stamps=tuple(protected_stamps),
+        pad_fields=pad_fields, warp_fields=warp_fields,
     )
     vista_cut = vista_opening_mask(grid_x, grid_y, world_width_hu, world_height_hu, openings) if openings else np.zeros_like(grid_x)
 
     ridge_weight = np.clip((1.0 - play_open) * (1.0 - 0.72 * vista_cut), 0.0, 1.0)
-    inter_route_peaks = (0.32 + 0.68 * alpine_peaks) * (relief_scale * 0.85) * np.power(ridge_weight, 1.15)
-    perimeter_peaks = (0.45 + 0.55 * alpine_peaks) * (relief_scale * 0.95) * wall
+    inter_route_peaks = (0.30 + 0.70 * alpine_massif) * (relief_scale * 0.88) * np.power(ridge_weight, 1.15)
+    perimeter_peaks = (0.42 + 0.58 * alpine_massif) * (relief_scale * 0.96) * wall
     heights = play_base_z + np.maximum(inter_route_peaks, perimeter_peaks)
 
     if settings.edge_ridge_hu > 0.0:
@@ -152,11 +175,20 @@ def generate_highlands(
             0.0,
         )
 
-    # 4. Glacial erosion gullies on alpine peaks (never terraced sandstone steps, never cutting play_open floors).
+    # 4. Stream-power glacial valley erosion + thermal scree on alpine peaks (never cutting play_open floors).
     peak_mask = np.clip((1.0 - play_open), 0.0, 1.0)
     if settings.wall_erosion_hu > 0.0:
-        flow = apply_symmetry(drainage(heights), "point")
-        heights = np.maximum(heights - float(settings.wall_erosion_hu) * 1.1 * np.clip(flow * 2.0, 0.0, 1.0) * peak_mask, 0.0)
+        heights = stream_power_erosion(
+            heights,
+            world_width_hu,
+            world_height_hu,
+            peak_mask,
+            strength_hu=float(settings.wall_erosion_hu) * 1.25,
+            passes=3,
+            talus_angle_deg=39.0,
+            symmetry="point",
+            min_height_hu=0.0,
+        )
 
     # 5. Compute multi-level pad targets (bases in valley, central junctions/resources on elevated benches!).
     def _sample_play_z(pt: Point2D) -> float:
@@ -188,7 +220,7 @@ def generate_highlands(
 
     heights = flatten_pads_to_targets(
         heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
-        sharp=True, seed=seed, symmetry="point", pad_fields=pad_fields,
+        sharp=False, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields,
     )
 
     # Open alpine vista saddle if present.
@@ -204,5 +236,8 @@ def generate_highlands(
     spacing_y = world_height_hu / max(sampling.grid_height - 1, 1)
     gy, gx = np.gradient(heights, spacing_y, spacing_x)
     slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
-    intent = (play_open >= 0.45) | ((slope_deg <= 25.0) & (wall < 0.35) & (heights <= HIGHLANDS_VALLEY_Z_HU + plateau_tier_hu * 1.25))
+    intent = (
+        (play_open >= 0.40)
+        | ((slope_deg <= 32.0) & (wall < 0.62) & (heights <= HIGHLANDS_VALLEY_Z_HU + plateau_tier_hu * 1.45))
+    )
     return heights, intent, None, ()
