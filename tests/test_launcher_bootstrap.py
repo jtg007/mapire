@@ -6,9 +6,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from typing import Mapping
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX terrain.sh bootstrap launcher tests require a Unix shell",
+)
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]

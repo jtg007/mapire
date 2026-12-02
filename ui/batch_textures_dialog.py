@@ -85,7 +85,7 @@ class BatchTexturesDialog(QDialog):
         sc_layout = QVBoxLayout(scope_box)
         radio_row = QHBoxLayout()
         self.current_radio = QRadioButton("Current open project (undoable with Ctrl+Z)", scope_box)
-        self.multi_radio = QRadioButton("Multiple .project.json files on disk", scope_box)
+        self.multi_radio = QRadioButton("Multiple Mapire project files (.json) on disk", scope_box)
         self.current_radio.setChecked(True)
         group = QButtonGroup(self)
         group.addButton(self.current_radio)
@@ -204,9 +204,9 @@ class BatchTexturesDialog(QDialog):
     def _add_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
             self,
-            "Select V2 project files for batch texture replacement",
+            "Select Mapire project files for batch texture replacement",
             "",
-            "V2 Projects (*.project.json);;JSON files (*.json);;All files (*)",
+            "Mapire Projects (*.tgv2.json *.project.json *.json);;All files (*)",
         )
         if paths:
             self.add_project_paths(paths)

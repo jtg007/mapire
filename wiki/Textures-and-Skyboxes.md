@@ -37,18 +37,18 @@ Source Engine displacement tiles can show visible seams when adjacent tiles use 
 
 ---
 
-## VPK Material Picker &amp; Batch Presets
+## VPK Material Picker &amp; Batch Search/Replace
 
 - **VPK Material Browser:** browse real materials directly from your linked Empires VPK archives with live thumbnails and search filtering, and assign them to any material slot (Main ground/cliff, Path blend, Road overlay, Border, or 3D Skybox).
-- **Batch Texture Dialog (`Terrain → Batch Textures…`):** apply or preview a set of texture/biome presets across your map rapidly to compare visual moods without changing layout or heightfield geometry.
+- **Batch Textures (`Terrain → Batch Textures…`):** search and replace materials (by zone or wildcard `*`) with a mandatory **Dry-Run Preview** across either the currently open project (undoable via `Ctrl+Z`) or multiple Mapire `.json` project files on disk.
 
 ---
 
 ## Custom 360° Skybox Creator
 
-Open the **Skybox** panel to configure stock Empires skyboxes or create your own custom 6-face Source skybox from any 360° equirectangular panorama (HDR/EXR/PNG/JPG, such as CC0 skies from Poly Haven):
+Open the **Skybox** panel to configure stock Empires skyboxes or create your own custom 6-face Source skybox from any 360° equirectangular panorama (Radiance `.hdr` or LDR `.png`/`.jpg`, such as CC0 `.hdr` skies from Poly Haven):
 
-1. Select your 360° panorama image in the **Skybox** panel.
+1. Select your 360° panorama image in the **Skybox** panel and fine-tune exposure, sun compass rotation, and sun/ambient brightness with the live sunlit-vs.-shadow lighting preview bar.
 2. Mapire projects the panorama into the 6 Source cubemap faces (`up`, `dn`, `lf`, `rt`, `ft`, `bk`), converts them to `.vtf` + `.vmt`, and automatically estimates matching sun direction, sunlight color, ambient fill, and horizon fog.
 3. Custom skybox assets are stored with your project settings and automatically embedded into the BSP pakfile lump during compilation so players do not need external files.
 4. You can also patch a skybox non-destructively onto an existing VMF without re-exporting geometry.

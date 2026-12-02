@@ -1,82 +1,181 @@
-name: Build Windows Executable
+name: CI & Windows Release
 
 on:
   push:
     branches: [main, master]
     tags:
       - 'v*'
+  pull_request:
+    branches: [main, master]
   workflow_dispatch:
 
-# FIX: This forces GitHub to use the newer Node.js 24 engine,
-# which silences the deprecation warning.
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: config/requirements.txt
+
+      - name: Install Linux Qt offscreen runtime libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3
+
+      - name: Install runtime and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r config/requirements.txt
+          python -m pip install "pytest>=8.0" "pytest-xdist>=3.5"
+
+      - name: Run automated pytest suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest tests -q -n 4
+
+      - name: Run offline release smoke & GUI self-check
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m tools.release_smoke
+          python -m ui --version
+          python -m ui --smoke-check
+
+  build-windows:
+    name: Build Windows x64 (Portable + Installer)
     runs-on: windows-latest
+    needs: [test]
     permissions:
       contents: write
-    
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v4 # This will now run on Node 24 because of the 'env' above
 
-      - name: Set up Python
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: config/requirements.txt
 
-      - name: Install dependencies
+      - name: Install runtime and PyInstaller dependencies
         run: |
-          pip install -r config/requirements.txt
-          pip install pyinstaller
+          python -m pip install --upgrade pip
+          python -m pip install -r config/requirements.txt
+          python -m pip install "pyinstaller>=6.10"
 
-      - name: Build executable
+      - name: Resolve Mapire release metadata
+        id: meta
+        shell: pwsh
         run: |
-          python build_exe.py --onedir
+          $version = (python -c "from tools.release_info import load_release_info; print(load_release_info().release_identifier)").Trim()
+          $product = (python -c "from tools.release_info import load_release_info; print(load_release_info().product_name)").Trim()
+          Write-Host "Product: $product"
+          Write-Host "Version: $version"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "product=$product" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Display output
-        run: |
-          Get-ChildItem dist/ -Recurse -File | Select-Object FullName, @{Name="SizeMB";Expression={[math]::Round($_.Length/1MB,2)}}
-          $size = [math]::Round((Get-ChildItem dist/ -Recurse -File | Measure-Object -Property Length -Sum).Sum / 1MB, 2)
-          Write-Host "Total build size: $size MB"
-
-      - name: Create zip for release
-        run: |
-          Compress-Archive -Path "dist/TerrainGenerator/*" -DestinationPath "dist/TerrainGenerator-Windows.zip" -Force
-
-      - name: Upload to Release
-        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'latest' }}
-          files: dist/TerrainGenerator-Windows.zip
-          draft: false
-          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+      - name: Build Mapire.exe (onedir) + Portable ZIP + Smoke Test
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python build_exe.py --onedir --zip
 
-      - name: Upload all artifacts
+      - name: Verify built Mapire.exe --version output
+        shell: pwsh
+        run: |
+          python -c "import subprocess, sys; r = subprocess.run(['dist/Mapire/Mapire.exe', '--version'], capture_output=True, text=True, check=True); print(r.stdout); assert '${{ steps.meta.outputs.product }}' in r.stdout and '${{ steps.meta.outputs.version }}' in r.stdout"
+
+      - name: Build Windows Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc) {
+            $defaultIscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultIscc) {
+              $isccPath = $defaultIscc
+            } else {
+              choco install innosetup --no-progress -y
+              $isccPath = $defaultIscc
+            }
+          } else {
+            $isccPath = $iscc.Source
+          }
+          & $isccPath "/DMyAppName=${{ steps.meta.outputs.product }}" "/DMyAppVersion=${{ steps.meta.outputs.version }}" "packaging\windows\mapire.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $product = "${{ steps.meta.outputs.product }}"
+          $version = "${{ steps.meta.outputs.version }}"
+          $files = @(
+            "dist/$product-$version-Windows-x64-Portable.zip",
+            "dist/$product-$version-Windows-x64-Setup.exe"
+          )
+          $lines = @()
+          foreach ($f in $files) {
+            if (-not (Test-Path $f)) { throw "Missing release artifact: $f" }
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $f
+            $sizeMb = [math]::Round((Get-Item $f).Length / 1MB, 1)
+            Write-Host "$name ($sizeMb MB)  sha256:$hash"
+            $lines += "$hash  $name"
+          }
+          $lines | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Upload Windows build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: TerrainGenerator-Windows
+          name: Mapire-${{ steps.meta.outputs.version }}-Windows-x64
           path: |
-            dist/TerrainGenerator/
+            dist/${{ steps.meta.outputs.product }}-${{ steps.meta.outputs.version }}-Windows-x64-Portable.zip
+            dist/${{ steps.meta.outputs.product }}-${{ steps.meta.outputs.version }}-Windows-x64-Setup.exe
+            dist/SHA256SUMS.txt
+          retention-days: 30
 
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Publish GitHub Release automatically on main/master or version tags
+        if: >-
+          github.event_name != 'pull_request' &&
+          (
+            github.ref == 'refs/heads/main' ||
+            github.ref == 'refs/heads/master' ||
+            startsWith(github.ref, 'refs/tags/v') ||
+            github.event_name == 'workflow_dispatch'
+          )
+        uses: softprops/action-gh-release@v2
         with:
-          python-version: '3.10'
-          
-      - name: Install ruff
-        run: pip install ruff
-        
-      - name: Run linting
-        run: |
-          ruff check src/ tools/*.py || true
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('v{0}', steps.meta.outputs.version) }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ format('{0} v{1}', steps.meta.outputs.product, steps.meta.outputs.version) }}
+          generate_release_notes: true
+          make_latest: true
+          draft: false
+          prerelease: ${{ contains(steps.meta.outputs.version, '-') }}
+          files: |
+            dist/${{ steps.meta.outputs.product }}-${{ steps.meta.outputs.version }}-Windows-x64-Portable.zip
+            dist/${{ steps.meta.outputs.product }}-${{ steps.meta.outputs.version }}-Windows-x64-Setup.exe
+            dist/SHA256SUMS.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

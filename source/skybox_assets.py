@@ -131,7 +131,9 @@ def convert_panorama_to_settings(
 
 
 def default_cache_root() -> Path:
-    return Path.home() / ".cache" / "terrain_generator" / "skybox"
+    from core.app_paths import user_cache_dir
+
+    return user_cache_dir("terrain_generator") / "skybox"
 
 
 def cache_dir_for_key(conversion_key: dict[str, object], cache_root: str | Path | None = None) -> Path:

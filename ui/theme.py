@@ -221,6 +221,23 @@ QFrame#inspectorSection {{
     border: none;
     border-bottom: 1px solid {BORDER};
 }}
+QFrame#inspectorSectionPlain,
+QFrame#inspectorMinimapSection {{
+    background: transparent;
+    border: none;
+}}
+QPlainTextEdit#inspectorReadout {{
+    background: {SURFACE};
+    border: 1px solid {BORDER};
+    border-radius: 4px;
+    padding: 6px 8px;
+    color: {TEXT};
+    font-family: monospace;
+    font-size: 8.5pt;
+}}
+QPlainTextEdit#inspectorReadout:focus {{
+    border-color: {BORDER_STRONG};
+}}
 QLabel#inspectorSectionTitle {{
     color: {TEXT_MUTED};
     font-weight: 600;
@@ -576,6 +593,50 @@ QToolButton#mapSegmentButton:checked {{
 }}
 QToolButton#mapSegmentButton:disabled {{
     color: {TEXT_SUBTLE};
+}}
+QToolButton#minimapSegmentButton {{
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 2px 4px;
+    color: {TEXT_MUTED};
+    font-size: 8.5pt;
+}}
+QToolButton#minimapSegmentButton:hover {{
+    color: {TEXT};
+    background: {SURFACE_HOVER};
+}}
+QToolButton#minimapSegmentButton:checked {{
+    background: {ACCENT};
+    color: {ACCENT_TEXT};
+    font-weight: 600;
+}}
+QToolButton#minimapSegmentButton:disabled {{
+    color: {TEXT_SUBTLE};
+}}
+QToolButton#minimapOverlayToggle {{
+    background: {SURFACE_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 4px;
+    padding: 2px 6px;
+    color: {TEXT_MUTED};
+    font-size: 8.5pt;
+}}
+QToolButton#minimapOverlayToggle:hover {{
+    color: {TEXT};
+    background: {SURFACE_HOVER};
+    border-color: {BORDER_STRONG};
+}}
+QToolButton#minimapOverlayToggle:checked {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+    color: {TEXT};
+    font-weight: 600;
+}}
+QToolButton#minimapOverlayToggle:disabled {{
+    color: {TEXT_SUBTLE};
+    background: {SURFACE};
+    border-color: {BORDER};
 }}
 QToolButton#mapLayerButton {{
     background: {SURFACE_RAISED};

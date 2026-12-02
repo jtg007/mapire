@@ -3,8 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux srcds_run manual client harness uses POSIX shell scripts",
+)
 
 from tools.manual_client_test import (
     DEFAULT_BIND,

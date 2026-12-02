@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 import subprocess
+import sys
 from typing import Any
 
 
@@ -26,8 +27,13 @@ class ReleaseInfo:
 
 
 def repository_root() -> Path:
-    """Return the repository root for this source checkout."""
+    """Return the repository root, or the PyInstaller bundle root when frozen."""
 
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            return Path(meipass).resolve()
+        return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parents[1]
 
 
@@ -73,20 +79,27 @@ def source_commit(root: Path | None = None) -> str:
     """Return the short Git commit, or an archive manifest value, if present."""
 
     release_root = repository_root() if root is None else Path(root)
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=release_root,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
-        result = None
-    if result is not None and result.returncode == 0:
-        commit = result.stdout.strip()
-        if commit:
-            return commit
+    if (release_root / ".git").exists():
+        run_kwargs: dict[str, Any] = {
+            "cwd": release_root,
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "check": False,
+        }
+        if sys.platform == "win32":
+            create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            if create_no_window:
+                run_kwargs["creationflags"] = create_no_window
+        try:
+            result = subprocess.run(["git", "rev-parse", "--short", "HEAD"], **run_kwargs)
+        except OSError:
+            result = None
+        if result is not None and result.returncode == 0:
+            commit = result.stdout.strip()
+            if commit:
+                return commit
     return _manifest_commit(release_root) or "unknown"
 
 
@@ -111,3 +124,7 @@ __all__ = [
     "source_commit",
     "version_text",
 ]
+
+
+if __name__ == "__main__":
+    print(version_text())

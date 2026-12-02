@@ -287,7 +287,7 @@ class MainWindow(QMainWindow):
         self._actions["compare_seeds"] = QAction("Compare Seeds…", self)
         self._actions["compare_seeds"].triggered.connect(self._compare_seeds)
         self._actions["batch_textures"] = QAction("Batch Textures…", self)
-        self._actions["batch_textures"].setToolTip("Search & replace textures in this project or across multiple .project.json files.")
+        self._actions["batch_textures"].setToolTip("Search & replace textures in this project or across multiple Mapire project (.json) files.")
         self._actions["batch_textures"].triggered.connect(self._open_batch_textures_dialog)
         self._actions["export_minimap"] = QAction("Export Minimap…", self)
         self._actions["export_minimap"].triggered.connect(self._export_minimap)
@@ -921,7 +921,6 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(msg)
             self.active_tool_banner.show_feedback(msg)
             return
-        self.map_editor.flash_symmetry_axis(result.report.mode)
         if not result.changed:
             label = {
                 SymmetryMode.POINT_180: "180° Point",
@@ -1836,6 +1835,22 @@ class MainWindow(QMainWindow):
         if self._settings is not None:
             self._settings.setValue(PROJECT_DIR_KEY, str(folder))
 
+    def open_project_file(self, path: str | Path) -> bool:
+        """Open a Mapire project JSON file directly without showing a file dialog."""
+        try:
+            target = Path(path)
+            self.controller.open(target)
+            self._remember_project_dir(target)
+            self._terrain_vmf_document = None
+            self._starter_vmf_document = None
+            self._artifacts = ArtifactState(project_path=target)
+            self.map_editor.set_tool(EditorTool.SELECT)
+            self.map_editor._set_selection(None)
+            return True
+        except (CoreError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Open failed", str(error))
+            return False
+
     def _open_project(self) -> None:
         if not self._confirm_discard_if_dirty():
             return
@@ -1848,17 +1863,7 @@ class MainWindow(QMainWindow):
         )
         if not path:
             return
-        try:
-            target = Path(path)
-            self.controller.open(target)
-            self._remember_project_dir(target)
-            self._terrain_vmf_document = None
-            self._starter_vmf_document = None
-            self._artifacts = ArtifactState(project_path=target)
-            self.map_editor.set_tool(EditorTool.SELECT)
-            self.map_editor._set_selection(None)
-        except (CoreError, OSError, ValueError) as error:
-            QMessageBox.critical(self, "Open failed", str(error))
+        self.open_project_file(path)
 
     def _save_project(self) -> bool:
         if self.scene_controller.is_external_scene_active:

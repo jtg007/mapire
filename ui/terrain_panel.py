@@ -8,6 +8,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QComboBox,
     QCheckBox,
     QDoubleSpinBox,
@@ -18,7 +19,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
+    QToolButton,
     QVBoxLayout,
     QWidget,
     QFileDialog,
@@ -47,9 +50,89 @@ from core.analysis.sightlines import SightlineResult
 from source.compiler import VBSPLaunchResolution
 
 from .branding import ui_icon
+from .inspector_ui import inspector_field_label, inspector_section
+from .map_layers import contour_overlay_rgba, slope_overlay_rgba
 from .map_overlay import terrain_shade_rgb
 from .project_controller import ProjectController
-from .walkability_view import fit_rect, grid_point_at, walkability_overlay_rgba, walkability_summary_line
+from .walkability_view import (
+    fit_rect,
+    grid_point_at,
+    heightfield_walkability_rgba,
+    walkability_overlay_rgba,
+    walkability_summary_line,
+)
+
+MINIMAP_VIEW_TERRAIN = "terrain"
+MINIMAP_VIEW_TOPO = "topo"
+MINIMAP_VIEW_SLOPE = "slope"
+MINIMAP_VIEW_WALKABLE = "walkable"
+MINIMAP_VIEW_LAYOUT = "layout"
+
+MINIMAP_VIEWS: tuple[tuple[str, str, str], ...] = (
+    (MINIMAP_VIEW_TERRAIN, "Terrain", "Textured terrain preview with layout markers."),
+    (MINIMAP_VIEW_TOPO, "Topo", "Elevation hillshade, water depth and 256 / 1024 HU contour lines."),
+    (MINIMAP_VIEW_SLOPE, "Slope", "Geometric slope heatmap: ≤12° flat, 12–25° moderate, 25–40° steep, >40° cliff."),
+    (MINIMAP_VIEW_WALKABLE, "Walkable", "Playable ground, walkable plateaus and blocked zones."),
+    (MINIMAP_VIEW_LAYOUT, "Layout", "Clean tactical blueprint: grid, bases, resources, build plots and routes."),
+)
+_VALID_MINIMAP_VIEWS: frozenset[str] = frozenset(key for key, _, _ in MINIMAP_VIEWS)
+
+
+def _alpha_blend_rgb(base_rgb: np.ndarray, overlay_rgba: np.ndarray) -> np.ndarray:
+    """Alpha-composite an ``(H, W, 4)`` uint8 overlay onto an ``(H, W, 3)`` uint8 base."""
+
+    base = base_rgb.astype(np.float32)
+    alpha = overlay_rgba[..., 3:4].astype(np.float32) * (1.0 / 255.0)
+    blended = base * (1.0 - alpha) + overlay_rgba[..., :3].astype(np.float32) * alpha
+    return np.ascontiguousarray(np.clip(blended, 0.0, 255.0).astype(np.uint8))
+
+
+def _apply_water_tint(
+    rgb: np.ndarray,
+    terrain: TerrainResult,
+    *,
+    strength: float = 0.85,
+    shoreline: bool = False,
+) -> np.ndarray:
+    """Tint submerged cells below ``terrain.water_level_hu`` with shallow→deep ocean blue."""
+
+    water_level = terrain.water_level_hu
+    if water_level is None:
+        return rgb
+    heights_north = np.asarray(terrain.heightfield.values, dtype=np.float64)[::-1]
+    submerged = heights_north < float(water_level)
+    if not submerged.any():
+        return rgb
+    out = rgb.astype(np.float32, copy=True)
+    depth = np.clip((float(water_level) - heights_north) / 256.0, 0.0, 1.0).astype(np.float32)
+    shallow = np.array([66.0, 140.0, 174.0], dtype=np.float32)
+    deep = np.array([26.0, 62.0, 104.0], dtype=np.float32)
+    water = shallow * (1.0 - depth[..., None]) + deep * depth[..., None]
+    s = float(strength)
+    out[submerged] = out[submerged] * (1.0 - s) + water[submerged] * s
+    if shoreline:
+        edge = np.zeros_like(submerged)
+        edge[:, :-1] |= submerged[:, :-1] != submerged[:, 1:]
+        edge[:-1, :] |= submerged[:-1, :] != submerged[1:, :]
+        out[edge] = out[edge] * 0.35 + np.array([170.0, 222.0, 236.0], dtype=np.float32) * 0.65
+    return np.ascontiguousarray(np.clip(out, 0.0, 255.0).astype(np.uint8))
+
+
+def _desaturated_relief(rgb: np.ndarray, brightness: float = 0.72) -> np.ndarray:
+    """Muted grayscale hillshade backdrop so analytical overlays stay readable."""
+
+    lum = (
+        rgb[..., 0].astype(np.float32) * 0.299
+        + rgb[..., 1].astype(np.float32) * 0.587
+        + rgb[..., 2].astype(np.float32) * 0.114
+    ) * float(brightness)
+    gray = np.clip(lum, 0.0, 255.0).astype(np.uint8)
+    return np.ascontiguousarray(np.repeat(gray[..., None], 3, axis=-1))
+
+
+def _rgb_to_qimage(rgb: np.ndarray) -> QImage:
+    buf = np.ascontiguousarray(rgb, dtype=np.uint8)
+    return QImage(buf.data, buf.shape[1], buf.shape[0], buf.strides[0], QImage.Format.Format_RGB888).copy()
 
 
 def _number_box(*, minimum: float, maximum: float, decimals: int = 1) -> QDoubleSpinBox:
@@ -200,30 +283,60 @@ class TerrainPreviewWidget(QFrame):
 
 
 class MinimapPreviewWidget(QFrame):
-    """Interactive colored minimap preview with live viewport box and click/drag pan (D-146)."""
+    """Interactive minimap preview with switchable analytical views, viewport box and click/drag pan (D-146)."""
 
     pan_requested = Signal(float, float)
+    view_mode_changed = Signal(str)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._result: MinimapResult | None = None
         self._terrain: TerrainResult | None = None
         self._project_state: ProjectState | None = None
+        self._view_mode: str = MINIMAP_VIEW_TERRAIN
+        self._show_layout_overlay: bool = True
         self._relief_source: object | None = None
-        self._relief_image: QImage | None = None
+        self._relief_rgb: np.ndarray | None = None
+        self._view_cache_source: object | None = None
+        self._view_cache: dict[str, QImage] = {}
         self._appearance_source: object | None = None
         self._appearance_image: QImage | None = None
         self._appearance_pending = False
         self._viewport_world: tuple[float, float, float, float] | None = None  # (min_x, min_y, max_x, max_y)
         self._dragging = False
-        self.setMinimumSize(220, 190)
-        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setMinimumSize(220, 200)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setFrameShape(QFrame.Shape.NoFrame)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setToolTip("Click or drag to pan the map view.")
 
     @property
     def minimap_result(self) -> MinimapResult | None:
         return self._result
+
+    @property
+    def view_mode(self) -> str:
+        return self._view_mode
+
+    def set_view_mode(self, mode: str) -> None:
+        if mode not in _VALID_MINIMAP_VIEWS:
+            raise ValueError(f"unknown minimap view mode: {mode!r}")
+        if self._view_mode == mode:
+            return
+        self._view_mode = mode
+        self.view_mode_changed.emit(mode)
+        self.update()
+
+    @property
+    def show_layout_overlay(self) -> bool:
+        return self._show_layout_overlay
+
+    def set_show_layout_overlay(self, visible: bool) -> None:
+        flag = bool(visible)
+        if self._show_layout_overlay == flag:
+            return
+        self._show_layout_overlay = flag
+        self.update()
 
     @property
     def state_text(self) -> str:
@@ -235,10 +348,13 @@ class MinimapPreviewWidget(QFrame):
 
     def set_context(self, state: ProjectState | None, terrain: TerrainResult | None) -> None:
         self._project_state = state
-        self._terrain = terrain
-        if terrain is None:
+        if terrain is not self._terrain:
+            self._terrain = terrain
+            self._view_cache.clear()
+            self._view_cache_source = None
             self._relief_source = None
-            self._relief_image = None
+            self._relief_rgb = None
+        if terrain is None:
             self._appearance_source = None
             self._appearance_image = None
         self.update()
@@ -259,17 +375,22 @@ class MinimapPreviewWidget(QFrame):
         self._viewport_world = bounds
         self.update()
 
+    def _fit_aligned_rect(self, grid_w: int, grid_h: int) -> QRectF:
+        inset = 2
+        avail_w = max(1, self.width() - inset * 2)
+        avail_h = max(1, self.height() - inset * 2)
+        x, _y, w, h = fit_rect(avail_w, avail_h, grid_w, grid_h)
+        # Keep the map horizontally centered and anchored snugly below the view switcher so
+        # tall sidebars never leave dead space between header controls and the map.
+        return QRectF(x + inset, float(inset), w, h)
+
     def _map_rect(self) -> QRectF:
         state = self._project_state
         if state is not None and state.map_width_hu > 0 and state.map_height_hu > 0:
-            x, y, w, h = fit_rect(max(1, self.width() - 8), max(1, self.height() - 8),
-                                  max(2, round(state.map_width_hu)), max(2, round(state.map_height_hu)))
-            return QRectF(x + 4, y + 4, w, h)
+            return self._fit_aligned_rect(max(2, round(state.map_width_hu)), max(2, round(state.map_height_hu)))
         if self._result is not None:
-            fitted = self._result.output_width_px, self._result.output_height_px
-            x, y, w, h = fit_rect(max(1, self.width() - 8), max(1, self.height() - 8), fitted[0], fitted[1])
-            return QRectF(x + 4, y + 4, w, h)
-        return QRectF(self.rect()).adjusted(4, 4, -4, -4)
+            return self._fit_aligned_rect(self._result.output_width_px, self._result.output_height_px)
+        return QRectF(self.rect()).adjusted(2, 2, -2, -2)
 
     def _world_to_mini(self, rect: QRectF, x_hu: float, y_hu: float) -> QPointF:
         state = self._project_state
@@ -311,21 +432,59 @@ class MinimapPreviewWidget(QFrame):
             return
         super().mouseReleaseEvent(event)
 
+    def _base_relief_rgb(self, terrain: TerrainResult) -> np.ndarray:
+        if self._relief_source is not terrain or self._relief_rgb is None:
+            self._relief_rgb = terrain_shade_rgb(terrain.heightfield.values)
+            self._relief_source = terrain
+        return self._relief_rgb
+
+    def _cached_view_image(self, mode: str, terrain: TerrainResult) -> QImage:
+        if self._view_cache_source is not terrain:
+            self._view_cache.clear()
+            self._view_cache_source = terrain
+        cached = self._view_cache.get(mode)
+        if cached is not None:
+            return cached
+
+        relief = self._base_relief_rgb(terrain)
+        if mode == MINIMAP_VIEW_TOPO:
+            rgb = _apply_water_tint(relief, terrain, strength=0.86, shoreline=True)
+            contours = contour_overlay_rgba(terrain.heightfield)
+            rgb = _alpha_blend_rgb(rgb, contours)
+        elif mode == MINIMAP_VIEW_SLOPE:
+            base = _desaturated_relief(relief, brightness=0.70)
+            slopes = slope_overlay_rgba(terrain.heightfield)
+            rgb = _alpha_blend_rgb(base, slopes)
+            rgb = _apply_water_tint(rgb, terrain, strength=0.72, shoreline=True)
+        elif mode == MINIMAP_VIEW_WALKABLE:
+            base = _desaturated_relief(relief, brightness=0.76)
+            base = _apply_water_tint(base, terrain, strength=0.60, shoreline=False)
+            raw_walk = (
+                walkability_overlay_rgba(terrain.walkability)
+                if terrain.walkability is not None
+                else heightfield_walkability_rgba(terrain.heightfield)
+            )
+            rgb = _alpha_blend_rgb(base, np.ascontiguousarray(raw_walk[::-1]))
+        else:
+            rgb = _apply_water_tint(relief, terrain, strength=0.84, shoreline=False)
+
+        image = _rgb_to_qimage(rgb)
+        self._view_cache[mode] = image
+        return image
+
     def _background_image(self) -> QImage | None:
+        if self._view_mode == MINIMAP_VIEW_LAYOUT:
+            return None
         terrain = self._terrain
         if terrain is not None:
-            if self._appearance_image is not None and (
-                self._appearance_source is terrain or self._appearance_pending
-            ):
-                return self._appearance_image
-            if self._relief_source is not terrain:
-                rgb = terrain_shade_rgb(terrain.heightfield.values)
-                self._relief_image = QImage(
-                    rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888
-                ).copy()
-                self._relief_source = terrain
-            return self._relief_image
-        if self._result is not None:
+            if self._view_mode == MINIMAP_VIEW_TERRAIN:
+                if self._appearance_image is not None and (
+                    self._appearance_source is terrain or self._appearance_pending
+                ):
+                    return self._appearance_image
+                return self._cached_view_image(MINIMAP_VIEW_TERRAIN, terrain)
+            return self._cached_view_image(self._view_mode, terrain)
+        if self._view_mode == MINIMAP_VIEW_TERRAIN and self._result is not None:
             return QImage(
                 self._result.image.data,
                 self._result.output_width_px,
@@ -335,41 +494,69 @@ class MinimapPreviewWidget(QFrame):
             ).copy()
         return None
 
+    def _draw_tactical_grid(self, painter: QPainter, rect: QRectF, state: ProjectState | None) -> None:
+        painter.fillRect(rect, QColor("#15181e"))
+        minor_pen = QPen(QColor(255, 255, 255, 16), 1.0)
+        axis_pen = QPen(QColor(92, 156, 230, 48), 1.0, Qt.PenStyle.DashLine)
+        for i in range(1, 4):
+            fx = rect.left() + rect.width() * (i / 4.0)
+            fy = rect.top() + rect.height() * (i / 4.0)
+            painter.setPen(axis_pen if i == 2 else minor_pen)
+            painter.drawLine(QPointF(fx, rect.top()), QPointF(fx, rect.bottom()))
+            painter.drawLine(QPointF(rect.left(), fy), QPointF(rect.right(), fy))
+        if state is not None:
+            inset = rect.adjusted(3.0, 3.0, -3.0, -3.0)
+            if state.border_style is BorderStyle.FORTIFIED_WALL:
+                painter.setPen(QPen(QColor(156, 168, 178, 110), 2.0))
+            else:
+                painter.setPen(QPen(QColor(196, 152, 98, 95), 1.5, Qt.PenStyle.DotLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(inset)
+
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.fillRect(self.rect(), QColor(20, 24, 28))
         bg = self._background_image()
         state = self._project_state
         if bg is None and state is None:
-            painter.setPen(QColor(205, 210, 216))
+            painter.setPen(QColor(168, 176, 188))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No terrain generated")
             return
         rect = self._map_rect()
-        if bg is not None:
+        if self._view_mode == MINIMAP_VIEW_LAYOUT:
+            self._draw_tactical_grid(painter, rect, state)
+        elif bg is not None:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
             painter.drawImage(rect, bg)
         else:
             painter.fillRect(rect, QColor("#181a1e"))
-        if state is not None:
+
+        draw_markers = self._show_layout_overlay or self._view_mode == MINIMAP_VIEW_LAYOUT
+        if state is not None and draw_markers:
             for plot in state.build_plots:
                 center = self._world_to_mini(rect, plot.x, plot.y)
                 rx = plot.radius_hu / max(state.map_width_hu, 1.0) * rect.width()
                 ry = plot.radius_hu / max(state.map_height_hu, 1.0) * rect.height()
-                painter.setPen(QPen(QColor(92, 156, 230, 150), 1.0, Qt.PenStyle.DashLine))
-                painter.setBrush(QBrush(QColor(92, 156, 230, 32)))
+                painter.setPen(QPen(QColor(92, 156, 230, 155), 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(QBrush(QColor(92, 156, 230, 34)))
                 painter.drawEllipse(center, max(2.5, rx), max(2.5, ry))
             for route in state.routes:
                 if len(route.points) < 2:
                     continue
                 color = QColor("#e0a653") if route.route_type is RouteType.MAIN else QColor("#b8a85e")
                 width = 2.0 if route.route_type is RouteType.MAIN else 1.2
-                painter.setPen(QPen(QColor(15, 17, 20, 175), width + 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.setPen(QPen(QColor(15, 17, 20, 180), width + 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 poly = QPolygonF([self._world_to_mini(rect, pt.x, pt.y) for pt in route.points])
                 painter.drawPolyline(poly)
                 painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 painter.drawPolyline(poly)
+            if self._view_mode == MINIMAP_VIEW_LAYOUT:
+                for junction in state.junctions:
+                    pt = self._world_to_mini(rect, junction.x, junction.y)
+                    painter.setPen(QPen(QColor("#151618"), 1.0))
+                    painter.setBrush(QBrush(QColor("#e8c85a")))
+                    painter.drawEllipse(pt, 2.5, 2.5)
             for resource in state.resources:
                 pt = self._world_to_mini(rect, resource.x, resource.y)
                 painter.setPen(QPen(QColor("#151618"), 1.0))
@@ -388,15 +575,26 @@ class MinimapPreviewWidget(QFrame):
                     QPointF(pt.x(), pt.y() + r),
                     QPointF(pt.x() - r, pt.y()),
                 ]))
-            if self._viewport_world is not None:
-                min_x, min_y, max_x, max_y = self._viewport_world
-                top_left = self._world_to_mini(rect, min_x, max_y)
-                bottom_right = self._world_to_mini(rect, max_x, min_y)
-                vp_rect = QRectF(top_left, bottom_right).intersected(rect)
-                if vp_rect.width() > 3 and vp_rect.height() > 3:
-                    painter.setPen(QPen(QColor("#5c9ce6"), 1.5))
-                    painter.setBrush(QBrush(QColor(92, 156, 230, 26)))
-                    painter.drawRect(vp_rect)
+
+        if state is not None and self._viewport_world is not None:
+            min_x, min_y, max_x, max_y = self._viewport_world
+            top_left = self._world_to_mini(rect, min_x, max_y)
+            bottom_right = self._world_to_mini(rect, max_x, min_y)
+            vp_rect = QRectF(top_left, bottom_right).intersected(rect)
+            if vp_rect.width() > 3 and vp_rect.height() > 3:
+                painter.setPen(QPen(QColor("#5c9ce6"), 1.5))
+                painter.setBrush(QBrush(QColor(92, 156, 230, 26)))
+                painter.drawRect(vp_rect)
+
+        if self._terrain is None and self._view_mode in (MINIMAP_VIEW_TOPO, MINIMAP_VIEW_SLOPE, MINIMAP_VIEW_WALKABLE):
+            badge_h = 22.0
+            badge = QRectF(rect.left() + 8.0, rect.bottom() - badge_h - 8.0, max(40.0, rect.width() - 16.0), badge_h)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(18, 20, 24, 195))
+            painter.drawRoundedRect(badge, 4.0, 4.0)
+            painter.setPen(QColor("#a0a7b5"))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "Generate terrain to preview this view")
+
         painter.setPen(QPen(QColor("#3d414b"), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(rect)
@@ -422,13 +620,14 @@ LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, float, str], ...] = (
 LANDSCAPE_PRESET_EXTRA = {"wall_shape": WallShape.CLIFF, "terrain_height_hu": 1536.0}
 
 
-class TerrainSettingsPanel(QGroupBox):
+class TerrainSettingsPanel(QFrame):
     """Controls mapped one-to-one to existing Core project properties."""
 
     binding_error = Signal(str)
 
     def __init__(self, controller: ProjectController, parent: QWidget | None = None):
-        super().__init__("Terrain configuration", parent)
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.NoFrame)
         self.controller = controller
         self.style_combo = QComboBox(self)
         for style in (*ACTIVE_LANDSCAPE_STYLES, TerrainStyle.CUSTOM_HEIGHTMAP):
@@ -457,8 +656,8 @@ class TerrainSettingsPanel(QGroupBox):
         self.heightmap_path_edit = QLineEdit(self)
         self.heightmap_path_edit.setReadOnly(True)
         self.heightmap_range_checkbox = QCheckBox("Use explicit HU range", self)
-        self.heightmap_min_label = QLabel("Custom minimum elevation (HU):", self)
-        self.heightmap_max_label = QLabel("Custom maximum elevation (HU):", self)
+        self.heightmap_min_label = inspector_field_label(self, "Custom minimum elevation (HU)", min_width=0)
+        self.heightmap_max_label = inspector_field_label(self, "Custom maximum elevation (HU)", min_width=0)
         self.heightmap_min_spin = _number_box(minimum=-1_000_000_000.0, maximum=1_000_000_000.0, decimals=2)
         self.heightmap_max_spin = _number_box(minimum=-1_000_000_000.0, maximum=1_000_000_000.0, decimals=2)
         self.heightmap_browse_button = QPushButton("Browse…", self)
@@ -471,41 +670,55 @@ class TerrainSettingsPanel(QGroupBox):
         # rim/plateau tests); UI binding by tests/test_walkability_ui.py.
         self.walkability_checkbox = QCheckBox("Close raised zones automatically (plateaus, map edge)", self)
         heightmap_row = QHBoxLayout()
+        heightmap_row.setContentsMargins(0, 0, 0, 0)
+        heightmap_row.setSpacing(6)
         heightmap_row.addWidget(self.heightmap_path_edit, 1)
         heightmap_row.addWidget(self.heightmap_browse_button)
 
-        layout = QGridLayout(self)
-        layout.setHorizontalSpacing(12)
-        layout.setVerticalSpacing(4)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        cfg_sec, cfg_outer = inspector_section(self, "TERRAIN CONFIGURATION", divider=True)
+        layout = QGridLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setHorizontalSpacing(10)
+        layout.setVerticalSpacing(6)
         layout.setColumnStretch(1, 1)
         layout.setColumnStretch(3, 1)
 
         def add_pair(row: int, left_label: str, left_widget: QWidget, right_label: str, right_widget: QWidget) -> None:
-            layout.addWidget(QLabel(left_label), row, 0)
+            layout.addWidget(inspector_field_label(cfg_sec, left_label, min_width=0), row, 0)
             layout.addWidget(left_widget, row, 1)
-            layout.addWidget(QLabel(right_label), row, 2)
+            layout.addWidget(inspector_field_label(cfg_sec, right_label, min_width=0), row, 2)
             layout.addWidget(right_widget, row, 3)
 
-        add_pair(0, "Style:", self.style_combo, "Seed:", self.seed_spin)
-        add_pair(1, "Map width (HU):", self.map_width_spin, "Map height (HU):", self.map_height_spin)
-        add_pair(2, "Terrain height (HU):", self.terrain_height_spin, "Route width (HU):", self.route_width_spin)
-        add_pair(3, "Wall shape:", self.wall_combo, "Terrain variation:", self.variation_combo)
+        add_pair(0, "Style", self.style_combo, "Seed", self.seed_spin)
+        add_pair(1, "Map width (HU)", self.map_width_spin, "Map height (HU)", self.map_height_spin)
+        add_pair(2, "Terrain height (HU)", self.terrain_height_spin, "Route width (HU)", self.route_width_spin)
+        add_pair(3, "Wall shape", self.wall_combo, "Terrain variation", self.variation_combo)
         self.wall_label = layout.itemAtPosition(3, 0).widget()
         self.variation_label = layout.itemAtPosition(3, 2).widget()
-        layout.addWidget(QLabel("Custom heightmap:"), 4, 0)
+        layout.addWidget(inspector_field_label(cfg_sec, "Custom heightmap", min_width=0), 4, 0)
         layout.addLayout(heightmap_row, 4, 1, 1, 3)
         layout.addWidget(self.heightmap_range_checkbox, 5, 0, 1, 2)
         layout.addWidget(self.heightmap_min_label, 6, 0)
         layout.addWidget(self.heightmap_min_spin, 6, 1)
         layout.addWidget(self.heightmap_max_label, 6, 2)
         layout.addWidget(self.heightmap_max_spin, 6, 3)
-        add_pair(7, "Slope threshold (°):", self.analysis_slope_spin, "Map border:", self.border_style_combo)
-        add_pair(8, "Minimap width (px):", self.minimap_width_spin, "Minimap height (px):", self.minimap_height_spin)
+        add_pair(7, "Slope threshold (°)", self.analysis_slope_spin, "Map border", self.border_style_combo)
+        add_pair(8, "Minimap width (px)", self.minimap_width_spin, "Minimap height (px)", self.minimap_height_spin)
         layout.addWidget(self.walkability_checkbox, 9, 0, 1, 4)
+        cfg_outer.addLayout(layout)
+        root.addWidget(cfg_sec)
 
-        landscape = QGroupBox("Landscape details", self)
-        grid = QGridLayout(landscape)
-        grid.setVerticalSpacing(4)
+        landscape, landscape_outer = inspector_section(self, "LANDSCAPE DETAILS", divider=True)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
         self.landscape_spins: dict[str, QDoubleSpinBox] = {}
         for index, (name, label, maximum, decimals, _preset, tip) in enumerate(LANDSCAPE_FIELDS):
             spin = _number_box(minimum=0.0, maximum=maximum, decimals=decimals)
@@ -513,14 +726,15 @@ class TerrainSettingsPanel(QGroupBox):
             spin.setToolTip(tip)
             self.landscape_spins[name] = spin
             row, column = divmod(index, 2)
-            grid.addWidget(QLabel(label + ":"), row, column * 2)
+            grid.addWidget(inspector_field_label(landscape, label, min_width=0), row, column * 2)
             grid.addWidget(spin, row, column * 2 + 1)
+        landscape_outer.addLayout(grid)
         self.landscape_preset_button = QPushButton("Apply landscape preset", landscape)
         self.landscape_preset_button.setToolTip("Cliff walls, 1536 HU high, with the values of the example canyon map.")
         self.landscape_preset_button.clicked.connect(self._apply_landscape_preset)
-        grid.addWidget(self.landscape_preset_button, len(LANDSCAPE_FIELDS) // 2 + 1, 0, 1, 2)
+        landscape_outer.addWidget(self.landscape_preset_button)
         self.landscape_group = landscape
-        layout.addWidget(landscape, 10, 0, 1, 4)
+        root.addWidget(landscape)
 
         self._connect_controls()
 
@@ -859,16 +1073,23 @@ def sightline_summary_lines(result: SightlineResult | None, error: str | None = 
     return lines
 
 
-class TerrainAnalysisPanel(QGroupBox):
+class TerrainAnalysisPanel(QFrame):
     """Separate read-only presentation of actual TerrainAnalysisResult fields."""
 
     def __init__(self, parent: QWidget | None = None):
-        super().__init__("Terrain Analysis", parent)
-        self._text = QLabel(self)
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        sec, sec_layout = inspector_section(self, "TERRAIN ANALYSIS", divider=False)
+        self._text = QLabel(sec)
         self._text.setWordWrap(True)
+        self._text.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        sec_layout.addWidget(self._text, 0)
+        sec_layout.addStretch(1)
         layout = QVBoxLayout(self)
-        layout.addWidget(self._text)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(sec, 1)
 
     @property
     def text(self) -> str:
@@ -981,34 +1202,78 @@ class TerrainWorkflowPanel(QFrame):
         self.compile_button.clicked.connect(self.compile_requested)
         self.compile_starter_button.clicked.connect(self.compile_starter_requested)
 
-        preview_group = QGroupBox("EXACT TERRAIN PREVIEW", self)
-        preview_layout = QVBoxLayout(preview_group)
-        preview_layout.setContentsMargins(8, 8, 8, 8)
-        preview_layout.addWidget(self.walkability_overlay_checkbox)
-        preview_layout.addWidget(self.preview_widget)
+        preview_group, preview_layout = inspector_section(self, "EXACT TERRAIN PREVIEW", divider=True)
+        self.preview_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        preview_layout.addWidget(self.walkability_overlay_checkbox, 0)
+        preview_layout.addWidget(self.preview_widget, 1)
 
         minimap_group = QFrame(self)
-        minimap_group.setObjectName("inspectorSection")
+        minimap_group.setObjectName("inspectorMinimapSection")
         minimap_group.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         minimap_layout = QVBoxLayout(minimap_group)
-        minimap_layout.setContentsMargins(12, 8, 12, 9)
-        minimap_layout.setSpacing(5)
+        minimap_layout.setContentsMargins(12, 8, 12, 8)
+        minimap_layout.setSpacing(6)
+
         mini_hdr = QHBoxLayout()
         mini_hdr.setContentsMargins(0, 0, 0, 0)
+        mini_hdr.setSpacing(6)
         mini_title = QLabel("MINIMAP", minimap_group)
         mini_title.setObjectName("inspectorSectionTitle")
-        mini_hint = QLabel("Click to pan", minimap_group)
-        mini_hint.setObjectName("hintLabel")
+        mini_title.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.minimap_hint_label = QLabel("Click to pan", minimap_group)
+        self.minimap_hint_label.setObjectName("hintLabel")
+        self.minimap_hint_label.setTextFormat(Qt.TextFormat.RichText)
+        self.minimap_hint_label.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
         mini_hdr.addWidget(mini_title)
         mini_hdr.addStretch(1)
-        mini_hdr.addWidget(mini_hint)
-        minimap_layout.addLayout(mini_hdr)
-        minimap_layout.addWidget(self.minimap_widget)
+        mini_hdr.addWidget(self.minimap_hint_label)
+
+        mini_controls = QHBoxLayout()
+        mini_controls.setContentsMargins(0, 0, 0, 0)
+        mini_controls.setSpacing(6)
+        seg_frame = QFrame(minimap_group)
+        seg_frame.setObjectName("viewportSegmentGroup")
+        seg_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        seg_layout = QHBoxLayout(seg_frame)
+        seg_layout.setContentsMargins(2, 2, 2, 2)
+        seg_layout.setSpacing(2)
+        self._minimap_view_group = QButtonGroup(self)
+        self._minimap_view_group.setExclusive(True)
+        self.minimap_view_buttons: dict[str, QToolButton] = {}
+        for mode_key, title, tip in MINIMAP_VIEWS:
+            btn = QToolButton(seg_frame)
+            btn.setObjectName("minimapSegmentButton")
+            btn.setText(title)
+            btn.setToolTip(tip)
+            btn.setCheckable(True)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.clicked.connect(lambda _checked=False, chosen=mode_key: self._on_minimap_view_selected(chosen))
+            self._minimap_view_group.addButton(btn)
+            seg_layout.addWidget(btn, 1)
+            self.minimap_view_buttons[mode_key] = btn
+        self.minimap_view_buttons[MINIMAP_VIEW_TERRAIN].setChecked(True)
+
+        self.minimap_overlay_button = QToolButton(minimap_group)
+        self.minimap_overlay_button.setObjectName("minimapOverlayToggle")
+        self.minimap_overlay_button.setText("Markers")
+        self.minimap_overlay_button.setToolTip("Show or hide bases, routes, resources and build plots on the minimap.")
+        self.minimap_overlay_button.setCheckable(True)
+        self.minimap_overlay_button.setChecked(True)
+        self.minimap_overlay_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.minimap_overlay_button.toggled.connect(self.minimap_widget.set_show_layout_overlay)
+        self.minimap_widget.view_mode_changed.connect(self._sync_minimap_view_controls)
+
+        mini_controls.addWidget(seg_frame, 1)
+        mini_controls.addWidget(self.minimap_overlay_button, 0)
+
+        minimap_layout.addLayout(mini_hdr, 0)
+        minimap_layout.addLayout(mini_controls, 0)
+        minimap_layout.addWidget(self.minimap_widget, 1)
 
         self.preview_group = preview_group
         self.minimap_group = minimap_group
         self.preview_widget.setMinimumHeight(190)
-        self.minimap_widget.setMinimumHeight(130)
+        self.minimap_widget.setMinimumHeight(220)
         previews = QVBoxLayout()
         previews.setContentsMargins(0, 0, 0, 0)
         previews.setSpacing(0)
@@ -1049,11 +1314,51 @@ class TerrainWorkflowPanel(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.simple_panel)
-        layout.addWidget(self.settings_panel)
+        layout.addWidget(self.simple_panel, 0)
+        layout.addWidget(self.settings_panel, 0)
         layout.addLayout(previews, 1)
         layout.addWidget(footer, 0)
+        self._update_minimap_hint(self.minimap_widget.view_mode)
         self.set_expert_mode(False)
+
+    def _on_minimap_view_selected(self, mode: str) -> None:
+        self.minimap_widget.set_view_mode(mode)
+        self._sync_minimap_view_controls(mode)
+
+    def _sync_minimap_view_controls(self, mode: str) -> None:
+        btn = self.minimap_view_buttons.get(mode)
+        if btn is not None and not btn.isChecked():
+            btn.setChecked(True)
+        self.minimap_overlay_button.setEnabled(mode != MINIMAP_VIEW_LAYOUT)
+        self._update_minimap_hint(mode)
+
+    def _update_minimap_hint(self, mode: str) -> None:
+        if mode == MINIMAP_VIEW_TOPO:
+            text = "Contours · 256 / 1024 HU"
+        elif mode == MINIMAP_VIEW_SLOPE:
+            text = (
+                "<span style='color:#40c476;'>●</span> ≤12°&nbsp;&nbsp;"
+                "<span style='color:#f2ce44;'>●</span> 25°&nbsp;&nbsp;"
+                "<span style='color:#f28030;'>●</span> 40°&nbsp;&nbsp;"
+                "<span style='color:#e03a40;'>●</span> Cliff"
+            )
+        elif mode == MINIMAP_VIEW_WALKABLE:
+            terrain = self.minimap_widget._terrain
+            if terrain is not None and terrain.walkability is not None:
+                text = (
+                    "<span style='color:#3c82f6;'>●</span> Plateau&nbsp;&nbsp;"
+                    "<span style='color:#e63946;'>●</span> Blocked"
+                )
+            else:
+                text = (
+                    "<span style='color:#44c678;'>●</span> Playable&nbsp;&nbsp;"
+                    "<span style='color:#e03a40;'>●</span> Blocked"
+                )
+        elif mode == MINIMAP_VIEW_LAYOUT:
+            text = "Tactical grid · Click to pan"
+        else:
+            text = "Click to pan"
+        self.minimap_hint_label.setText(text)
 
     @property
     def expert_mode(self) -> bool:
@@ -1065,6 +1370,7 @@ class TerrainWorkflowPanel(QFrame):
         self._expert_mode = bool(expert)
         self.simple_panel.setVisible(not expert)
         self.settings_panel.setVisible(expert)
+        self.minimap_widget.setMinimumHeight(160 if expert else 220)
         for widget in (
             self.preview_group,
             self.walkability_overlay_checkbox,
@@ -1118,6 +1424,7 @@ class TerrainWorkflowPanel(QFrame):
         self.walkability_overlay_checkbox.setEnabled(terrain is not None and terrain.walkability is not None)
         self.minimap_widget.set_context(draft_state or state, terrain)
         self.minimap_widget.set_result(minimap)
+        self._update_minimap_hint(self.minimap_widget.view_mode)
         if busy:
             status = "Generating…"
         elif terrain_stale:
@@ -1135,6 +1442,12 @@ class TerrainWorkflowPanel(QFrame):
 
 
 __all__ = [
+    "MINIMAP_VIEWS",
+    "MINIMAP_VIEW_LAYOUT",
+    "MINIMAP_VIEW_SLOPE",
+    "MINIMAP_VIEW_TERRAIN",
+    "MINIMAP_VIEW_TOPO",
+    "MINIMAP_VIEW_WALKABLE",
     "MinimapPreviewWidget",
     "TerrainAnalysisPanel",
     "TerrainPreviewWidget",

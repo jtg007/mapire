@@ -34,7 +34,11 @@ from tools.release_manifest import CHECK_NAMES, build_manifest, manifest_json
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE_ROOT = REPO_ROOT / "examples" / "v2"
-VERSION_COMMAND = ["bash", str(REPO_ROOT / "terrain.sh"), "--version"]
+VERSION_COMMAND = (
+    [sys.executable, "-m", "tools.release_info"]
+    if sys.platform == "win32"
+    else ["bash", str(REPO_ROOT / "terrain.sh"), "--version"]
+)
 SMOKE_COMMAND = [sys.executable, "-m", "tools.release_smoke"]
 GEOMETRY_CONFIG = ImportedSolidGeometryAnalysisConfig(
     determinant_epsilon=0.0,
@@ -179,6 +183,7 @@ def test_release_smoke_is_offline_bounded_and_nonfatal_without_real_vbsp() -> No
     assert "Real Wine/VBSP: optional and not required" in first.stdout
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX terrain.sh launcher help check")
 def test_quickstart_commands_are_present_in_launcher_help() -> None:
     help_result = subprocess.run(
         ["bash", str(REPO_ROOT / "terrain.sh"), "--help"],

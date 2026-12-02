@@ -53,6 +53,7 @@ from source.path_overlays import TRACK_MATERIAL
 from source.skybox_3d import SKYBOX_TERRAIN_MATERIAL
 from source.terrain_materials import custom_terrain_vmt_text
 
+from .inspector_ui import ScrubSlider, inspector_field_label, inspector_footer, inspector_form, inspector_section
 from .material_picker_dialog import MaterialPickerDialog, load_catalog_and_cache
 from .project_controller import ProjectController
 
@@ -166,18 +167,21 @@ class TexturesPanel(QWidget):
         self._expert_mode = False
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.setSpacing(10)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
 
         # ---- 1. Biome Presets + Sky & Light coupling ----
-        presets_box = QGroupBox("Biome presets", self)
-        p_layout = QVBoxLayout(presets_box)
-        p_layout.setSpacing(6)
+        self._preset_count_label = QLabel("", self)
+        self._preset_count_label.setObjectName("hintLabel")
+        presets_box, p_layout = inspector_section(self, "BIOME PRESETS", self._preset_count_label)
 
         preset_row = QHBoxLayout()
+        preset_row.setContentsMargins(0, 0, 0, 0)
+        preset_row.setSpacing(6)
         self.preset_combo = QComboBox(presets_box)
         self.preset_combo.setToolTip("Apply a verified biome preset across terrain, paths, look & 3D skybox.")
         self.apply_preset_button = QPushButton("Apply", presets_box)
+        self.apply_preset_button.setObjectName("primaryButton")
         self.apply_preset_button.setToolTip("Apply the selected biome preset to the current project (1 Undo step).")
         preset_row.addWidget(self.preset_combo, 1)
         preset_row.addWidget(self.apply_preset_button, 0)
@@ -196,6 +200,8 @@ class TexturesPanel(QWidget):
         p_layout.addWidget(self.preset_hint)
 
         custom_row = QHBoxLayout()
+        custom_row.setContentsMargins(0, 0, 0, 0)
+        custom_row.setSpacing(6)
         self.save_preset_button = QPushButton("Save current as preset…", presets_box)
         self.save_preset_button.setToolTip("Save current slots, procedural look & biome sky/light as a custom preset.")
         self.delete_preset_button = QPushButton("Delete preset", presets_box)
@@ -205,51 +211,47 @@ class TexturesPanel(QWidget):
         p_layout.addLayout(custom_row)
         outer.addWidget(presets_box)
 
-        # ---- 2. 4 Procedural Look Sliders (non-destructive, no heightfield rebuild) ----
-        look_box = QGroupBox("Procedural look", self)
-        look_form = QFormLayout(look_box)
-        look_form.setHorizontalSpacing(10)
-        look_form.setVerticalSpacing(6)
-
-        def _slider_row(slider: QSlider, label: QLabel) -> QHBoxLayout:
-            row = QHBoxLayout()
-            row.setSpacing(8)
-            label.setMinimumWidth(64)
-            row.addWidget(slider, 1)
-            row.addWidget(label, 0)
-            return row
+        # ---- 2. Procedural Look Sliders (non-destructive, no heightfield rebuild) ----
+        look_hint = QLabel("Live · no rebuild", self)
+        look_hint.setObjectName("hintLabel")
+        look_box, look_outer = inspector_section(self, "PROCEDURAL LOOK", look_hint)
+        look_form = inspector_form(h_spacing=10, v_spacing=7)
 
         # 1. Cliff / slope threshold (5° .. 55°, default 20°)
-        self.slope_threshold_slider = QSlider(Qt.Orientation.Horizontal, look_box)
+        self.slope_threshold_slider = ScrubSlider(look_box)
         self.slope_threshold_slider.setRange(int(SLOPE_THRESHOLD_RANGE_DEG[0]), int(SLOPE_THRESHOLD_RANGE_DEG[1]))
         self.slope_threshold_slider.setValue(int(DEFAULT_SLOPE_THRESHOLD_DEG))
         self.slope_threshold_slider.setToolTip("Slope angle where flat ground starts blending into cliff rock/snow.")
         self.slope_threshold_value = QLabel(look_box)
-        look_form.addRow("Cliff / slope:", _slider_row(self.slope_threshold_slider, self.slope_threshold_value))
+        self.slope_threshold_value.setVisible(False)
+        look_form.addRow(inspector_field_label(look_box, "Cliff / slope", min_width=92), self.slope_threshold_slider)
 
         # 2. Altitude layering (0% .. 100%, default 0%)
-        self.altitude_blend_slider = QSlider(Qt.Orientation.Horizontal, look_box)
+        self.altitude_blend_slider = ScrubSlider(look_box)
         self.altitude_blend_slider.setRange(0, 100)
         self.altitude_blend_slider.setValue(0)
         self.altitude_blend_slider.setToolTip("How strongly high ridges and peaks blend toward cliff rock or snow.")
         self.altitude_blend_value = QLabel(look_box)
-        look_form.addRow("Altitude layer:", _slider_row(self.altitude_blend_slider, self.altitude_blend_value))
+        self.altitude_blend_value.setVisible(False)
+        look_form.addRow(inspector_field_label(look_box, "Altitude layer", min_width=92), self.altitude_blend_slider)
 
         # 3. Ground variation / noise (-1 = Auto terrain setting, 0..100%)
-        self.ground_noise_slider = QSlider(Qt.Orientation.Horizontal, look_box)
+        self.ground_noise_slider = ScrubSlider(look_box)
         self.ground_noise_slider.setRange(-1, 100)
         self.ground_noise_slider.setValue(-1)
         self.ground_noise_slider.setToolTip("Organic variation patches on flat ground (-1 = Auto from terrain preset).")
         self.ground_noise_value = QLabel(look_box)
-        look_form.addRow("Ground noise:", _slider_row(self.ground_noise_slider, self.ground_noise_value))
+        self.ground_noise_value.setVisible(False)
+        look_form.addRow(inspector_field_label(look_box, "Ground noise", min_width=92), self.ground_noise_slider)
 
         # 4. Routes & base wear (0% .. 200%, default 100%)
-        self.route_wear_slider = QSlider(Qt.Orientation.Horizontal, look_box)
+        self.route_wear_slider = ScrubSlider(look_box)
         self.route_wear_slider.setRange(0, 200)
         self.route_wear_slider.setValue(100)
         self.route_wear_slider.setToolTip("Intensity of worn dirt on base aprons and vehicle road beds.")
         self.route_wear_value = QLabel(look_box)
-        look_form.addRow("Routes & bases:", _slider_row(self.route_wear_slider, self.route_wear_value))
+        self.route_wear_value.setVisible(False)
+        look_form.addRow(inspector_field_label(look_box, "Routes & bases", min_width=92), self.route_wear_slider)
 
         # 5. Road track overlays mode (Main routes only / All routes / None)
         self.track_mode_combo = QComboBox(look_box)
@@ -260,24 +262,24 @@ class TexturesPanel(QWidget):
         self.track_mode_combo.setToolTip(
             "Choose which routes receive visible road track decals (live preview & VMF export; no terrain rebuild)."
         )
-        look_form.addRow("Road tracks:", self.track_mode_combo)
+        look_form.addRow(inspector_field_label(look_box, "Road tracks", min_width=92), self.track_mode_combo)
 
         # 6. Road track visual width scale (0% .. 150%, default 100%)
-        self.track_width_slider = QSlider(Qt.Orientation.Horizontal, look_box)
+        self.track_width_slider = ScrubSlider(look_box)
         self.track_width_slider.setRange(0, 150)
         self.track_width_slider.setValue(100)
         self.track_width_slider.setToolTip(
             "Visual width of painted road track decals (0% disables decals; 55% = subtle wheel trail)."
         )
         self.track_width_value = QLabel(look_box)
-        look_form.addRow("Track width:", _slider_row(self.track_width_slider, self.track_width_value))
+        self.track_width_value.setVisible(False)
+        look_form.addRow(inspector_field_label(look_box, "Track width", min_width=92), self.track_width_slider)
 
+        look_outer.addLayout(look_form)
         outer.addWidget(look_box)
 
         # ---- 3. Standard Material Slots ----
-        slots_box = QGroupBox("Material slots", self)
-        s_layout = QVBoxLayout(slots_box)
-        s_layout.setSpacing(4)
+        slots_box, s_layout = inspector_section(self, "MATERIAL SLOTS", divider=True)
         self.slot_rows: dict[str, _MaterialSlotRow] = {}
         for slot_key, title, subtitle in (
             ("main_material", "Main terrain", "Primary floor & cliff WorldVertexTransition blend."),
@@ -291,27 +293,19 @@ class TexturesPanel(QWidget):
             self.slot_rows[slot_key] = row
         outer.addWidget(slots_box)
 
-        # ---- 4. Batch & Reset Actions ----
-        actions_row = QHBoxLayout()
-        self.batch_button = QPushButton("Batch / Replace…", self)
-        self.batch_button.setToolTip("Search & replace materials in this project or across multiple .project.json files.")
-        self.reset_all_button = QPushButton("Reset all", self)
-        self.reset_all_button.setToolTip("Reset all texture slots, procedural look sliders & biome atmosphere to defaults.")
-        actions_row.addWidget(self.batch_button, 1)
-        actions_row.addWidget(self.reset_all_button, 0)
-        outer.addLayout(actions_row)
-
-        # ---- 5. Expert Section ($seamless_scale, extra slots & seam check) ----
-        self.expert_box = QGroupBox("Expert: Seamless, extra slots & seam check", self)
-        e_layout = QVBoxLayout(self.expert_box)
-        e_layout.setSpacing(6)
+        # ---- 4. Expert Section ($seamless_scale, extra slots & seam check) ----
+        expert_hint = QLabel("Seamless & extra slots", self)
+        expert_hint.setObjectName("hintLabel")
+        self.expert_box, e_layout = inspector_section(self, "EXPERT OPTIONS", expert_hint, divider=False)
 
         self.auto_seamless_check = QCheckBox("Auto $seamless_scale wrapper (prevents cliff stretching)", self.expert_box)
         self.auto_seamless_check.setChecked(True)
         e_layout.addWidget(self.auto_seamless_check)
 
         scale_row = QHBoxLayout()
-        scale_row.addWidget(QLabel("Seamless repeat (HU):", self.expert_box))
+        scale_row.setContentsMargins(0, 0, 0, 0)
+        scale_row.setSpacing(6)
+        scale_row.addWidget(inspector_field_label(self.expert_box, "Seamless repeat", min_width=92))
         self.seamless_repeat_spin = QDoubleSpinBox(self.expert_box)
         self.seamless_repeat_spin.setRange(0.0, SEAMLESS_REPEAT_HU_RANGE[1])
         self.seamless_repeat_spin.setSingleStep(64.0)
@@ -342,6 +336,20 @@ class TexturesPanel(QWidget):
         self.expert_box.setVisible(False)
         outer.addWidget(self.expert_box)
         outer.addStretch(1)
+
+        # ---- 5. Pinned Footer Actions ----
+        footer, footer_box = inspector_footer(self)
+        actions_row = QHBoxLayout()
+        actions_row.setContentsMargins(0, 0, 0, 0)
+        actions_row.setSpacing(6)
+        self.batch_button = QPushButton("Batch / Replace…", footer)
+        self.batch_button.setToolTip("Search & replace materials in this project or across multiple .project.json files.")
+        self.reset_all_button = QPushButton("Reset all", footer)
+        self.reset_all_button.setToolTip("Reset all texture slots, procedural look sliders & biome atmosphere to defaults.")
+        actions_row.addWidget(self.batch_button, 1)
+        actions_row.addWidget(self.reset_all_button, 0)
+        footer_box.addLayout(actions_row)
+        outer.addWidget(footer, 0)
 
         # Signals
         self.preset_combo.currentIndexChanged.connect(self._on_preset_selection_changed)
@@ -423,6 +431,7 @@ class TexturesPanel(QWidget):
                     self.preset_combo.setCurrentIndex(idx)
         finally:
             self._syncing = False
+        self._preset_count_label.setText(f"{len(self._presets)} presets")
         self._on_preset_selection_changed()
 
     def _current_preset(self) -> TexturePreset | None:
@@ -440,15 +449,41 @@ class TexturesPanel(QWidget):
         self.delete_preset_button.setEnabled(not preset.builtin)
 
     def _update_look_labels(self) -> None:
-        self.slope_threshold_value.setText(f"{self.slope_threshold_slider.value()}°")
-        self.altitude_blend_value.setText(f"{self.altitude_blend_slider.value()}%")
+        slope_deg = self.slope_threshold_slider.value()
+        slope_word = "Gentle" if slope_deg <= 15 else ("Normal" if slope_deg <= 28 else "Steep")
+        self.slope_threshold_value.setText(f"{slope_deg}°")
+        self.slope_threshold_slider.set_display_text(slope_word, f"{slope_deg}°")
+
+        alt_pct = self.altitude_blend_slider.value()
+        alt_word = "Off" if alt_pct == 0 else ("Subtle" if alt_pct <= 35 else ("Medium" if alt_pct <= 70 else "Strong"))
+        self.altitude_blend_value.setText(f"{alt_pct}%")
+        self.altitude_blend_slider.set_display_text(alt_word, f"{alt_pct}%")
+
         noise_val = self.ground_noise_slider.value()
-        self.ground_noise_value.setText("Auto" if noise_val < 0 else f"{noise_val}%")
-        self.route_wear_value.setText(f"{self.route_wear_slider.value()}%")
+        if noise_val < 0:
+            self.ground_noise_value.setText("Auto")
+            self.ground_noise_slider.set_display_text("Auto", "Preset")
+        else:
+            noise_word = "Off" if noise_val == 0 else ("Light" if noise_val <= 35 else ("Medium" if noise_val <= 70 else "Rich"))
+            self.ground_noise_value.setText(f"{noise_val}%")
+            self.ground_noise_slider.set_display_text(noise_word, f"{noise_val}%")
+
+        wear_pct = self.route_wear_slider.value()
+        wear_word = "Off" if wear_pct == 0 else ("Subtle" if wear_pct < 75 else ("Normal" if wear_pct <= 125 else "Heavy"))
+        self.route_wear_value.setText(f"{wear_pct}%")
+        self.route_wear_slider.set_display_text(wear_word, f"{wear_pct}%")
+
         mode = self.track_mode_combo.currentData()
         width_pct = self.track_width_slider.value()
-        self.track_width_slider.setEnabled(mode != "none")
-        self.track_width_value.setText("Off" if (mode == "none" or width_pct == 0) else f"{width_pct}%")
+        enabled = mode != "none"
+        self.track_width_slider.setEnabled(enabled)
+        if not enabled or width_pct == 0:
+            self.track_width_value.setText("Off")
+            self.track_width_slider.set_display_text("Off" if enabled else "Disabled", "0%" if enabled else "")
+        else:
+            tw_word = "Narrow" if width_pct < 75 else ("Normal" if width_pct <= 115 else "Wide")
+            self.track_width_value.setText(f"{width_pct}%")
+            self.track_width_slider.set_display_text(tw_word, f"{width_pct}%")
 
     def _update_seam_check_summary(self, main_mat: str, path_mat: str, catalog: MaterialCatalog | None) -> None:
         if main_mat == path_mat:

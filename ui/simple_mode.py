@@ -54,6 +54,7 @@ from core.analysis.sightlines import SightlineResult
 from core.terrain_settings import TerrainSettings, TerrainVariation, WallShape
 
 from .branding import ui_icon
+from .inspector_ui import ScrubSlider, inspector_section as _inspector_section
 from .terrain_panel import TerrainSettingsPanel
 
 
@@ -246,123 +247,6 @@ def size_label(width_hu: float, height_hu: float) -> str:
         if abs(width - width_hu) < 0.5 and abs(height - height_hu) < 0.5:
             return title
     return "Custom"
-
-
-class ScrubSlider(QSlider):
-    """Blender/Gaea-style horizontal value scrub bar preserving the full ``QSlider`` API."""
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(Qt.Orientation.Horizontal, parent)
-        self._left_text = ""
-        self._right_text = ""
-        self._hovered = False
-        self.setFixedHeight(26)
-        self.setCursor(Qt.CursorShape.SizeHorCursor)
-        self.setMouseTracking(True)
-
-    def set_display_text(self, left_text: str, right_text: str = "") -> None:
-        self._left_text = left_text
-        self._right_text = right_text
-        self.update()
-
-    def _value_for_x(self, x: float) -> int:
-        span = max(1, self.maximum() - self.minimum())
-        usable = max(1.0, float(self.width() - 4))
-        frac = max(0.0, min(1.0, (x - 2.0) / usable))
-        return int(round(self.minimum() + frac * span))
-
-    def enterEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
-
-    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
-            self.setSliderDown(True)
-            self.setValue(self._value_for_x(event.position().x()))
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        if self.isSliderDown() and self.isEnabled():
-            self.setValue(self._value_for_x(event.position().x()))
-            event.accept()
-            return
-        super().mouseMoveEvent(event)
-
-    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        if event.button() == Qt.MouseButton.LeftButton and self.isSliderDown():
-            self.setValue(self._value_for_x(event.position().x()))
-            self.setSliderDown(False)
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        del event
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        rect = QRectF(0.5, 0.5, max(1.0, self.width() - 1.0), max(1.0, self.height() - 1.0))
-        path = QPainterPath()
-        path.addRoundedRect(rect, 4.0, 4.0)
-
-        enabled = self.isEnabled()
-        painter.fillPath(path, QColor("#151618" if enabled else "#191a1d"))
-
-        span = max(1, self.maximum() - self.minimum())
-        frac = max(0.0, min(1.0, (self.value() - self.minimum()) / float(span)))
-        fill_w = rect.width() * frac
-        if fill_w > 0.5:
-            painter.save()
-            painter.setClipPath(path)
-            fill_rect = QRectF(rect.left(), rect.top(), fill_w, rect.height())
-            painter.fillRect(fill_rect, QColor(92, 156, 230, 44 if enabled else 18))
-            if enabled:
-                painter.fillRect(QRectF(rect.left() + max(0.0, fill_w - 2.0), rect.top(), 2.0, rect.height()), QColor("#5c9ce6"))
-            painter.restore()
-
-        border_hex = "#5c9ce6" if self.isSliderDown() else ("#3d414b" if self._hovered and enabled else "#2c2f36")
-        painter.setPen(QPen(QColor(border_hex), 1.0))
-        painter.drawPath(path)
-
-        text_rect = rect.adjusted(8.0, 0.0, -8.0, 0.0)
-        painter.setPen(QColor("#e5e7eb" if enabled else "#666c78"))
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._left_text)
-
-        if self._right_text:
-            mono = QFont(painter.font())
-            mono.setStyleHint(QFont.StyleHint.Monospace)
-            mono.setPointSizeF(max(8.0, mono.pointSizeF() - 0.7))
-            painter.setFont(mono)
-            painter.setPen(QColor("#848a96" if enabled else "#525763"))
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._right_text)
-        painter.end()
-
-
-def _inspector_section(parent: QWidget, title: str, right_widget: QWidget | None = None) -> tuple[QFrame, QVBoxLayout]:
-    frame = QFrame(parent)
-    frame.setObjectName("inspectorSection")
-    frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-    outer = QVBoxLayout(frame)
-    outer.setContentsMargins(12, 8, 12, 9)
-    outer.setSpacing(6)
-    hdr = QHBoxLayout()
-    hdr.setContentsMargins(0, 0, 0, 0)
-    hdr.setSpacing(6)
-    lbl = QLabel(title, frame)
-    lbl.setObjectName("inspectorSectionTitle")
-    hdr.addWidget(lbl)
-    hdr.addStretch(1)
-    if right_widget is not None:
-        hdr.addWidget(right_widget)
-    outer.addLayout(hdr)
-    return frame, outer
 
 
 class SimpleTerrainPanel(QFrame):
@@ -821,20 +705,21 @@ def map_check_items(
     return items
 
 
-class MapCheckPanel(QWidget):
-    """Readable summary of layout and terrain measurements for simple mode."""
+class MapCheckPanel(QFrame):
+    """Readable summary of layout and terrain measurements using the studio inspector design."""
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self._label = QLabel(self)
-        self._label.setTextFormat(Qt.TextFormat.RichText)
-        self._label.setWordWrap(True)
-        self._label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        self._label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 10, 14, 10)
-        layout.addWidget(self._label)
-        layout.addStretch(1)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(0, 0, 0, 0)
+        self._root.setSpacing(0)
+        self._sections_layout = QVBoxLayout()
+        self._sections_layout.setContentsMargins(0, 0, 0, 0)
+        self._sections_layout.setSpacing(0)
+        self._root.addLayout(self._sections_layout)
+        self._root.addStretch(1)
+        self._section_widgets: list[QWidget] = []
         self._items: list[tuple[str, str, str]] = []
 
     @property
@@ -843,15 +728,56 @@ class MapCheckPanel(QWidget):
 
     def set_items(self, items: list[tuple[str, str, str]]) -> None:
         self._items = list(items)
-        parts: list[str] = []
-        section = None
+        for widget in self._section_widgets:
+            self._sections_layout.removeWidget(widget)
+            widget.deleteLater()
+        self._section_widgets.clear()
+
+        grouped: list[tuple[str, list[tuple[str, str]]]] = []
         for item_section, level, text in items:
-            if item_section != section:
-                section = item_section
-                parts.append(f"<p style='margin:12px 0 4px 0; color:#5c9ce6; font-weight:600; letter-spacing:0.4px'>{section.upper()}</p>")
-            icon, colour = _ICONS[level]
-            parts.append(f"<div style='margin:2px 0'><span style='color:{colour}'>{icon}</span>&nbsp;&nbsp;{text}</div>")
-        self._label.setText("".join(parts))
+            if not grouped or grouped[-1][0] != item_section:
+                grouped.append((item_section, []))
+            grouped[-1][1].append((level, text))
+
+        if not grouped:
+            sec, sec_layout = _inspector_section(self, "MAP CHECK", divider=False)
+            empty = QLabel("No measurements available yet.", sec)
+            empty.setObjectName("hintLabel")
+            sec_layout.addWidget(empty)
+            self._sections_layout.addWidget(sec)
+            self._section_widgets.append(sec)
+            return
+
+        for idx, (section_name, entries) in enumerate(grouped):
+            warns = sum(1 for lvl, _ in entries if lvl == WARN)
+            oks = sum(1 for lvl, _ in entries if lvl == OK)
+            badge = QLabel(self)
+            badge.setObjectName("hintLabel")
+            if warns > 0:
+                badge.setText(f"{warns} warning" if warns == 1 else f"{warns} warnings")
+                badge.setStyleSheet("color: #d9a24c;")
+            elif oks > 0:
+                badge.setText("All clear")
+                badge.setStyleSheet("color: #5ec285;")
+            else:
+                badge.setText(f"{len(entries)} note" if len(entries) == 1 else f"{len(entries)} notes")
+
+            sec, sec_layout = _inspector_section(self, section_name, badge, divider=True)
+            rows_html = []
+            for level, text in entries:
+                icon, colour = _ICONS[level]
+                rows_html.append(
+                    f"<div style='margin:2px 0; line-height:1.35;'>"
+                    f"<span style='color:{colour}; font-weight:600;'>{icon}</span>&nbsp;&nbsp;{text}"
+                    f"</div>"
+                )
+            body = QLabel("".join(rows_html), sec)
+            body.setTextFormat(Qt.TextFormat.RichText)
+            body.setWordWrap(True)
+            body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            sec_layout.addWidget(body)
+            self._sections_layout.addWidget(sec)
+            self._section_widgets.append(sec)
 
 
 __all__ = [

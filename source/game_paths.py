@@ -63,6 +63,7 @@ def _steam_roots() -> list[Path]:
 
 def steam_library_paths(roots: list[Path] | None = None) -> list[Path]:
     libraries: list[Path] = []
+    seen_keys: set[str] = set()
     for root in roots if roots is not None else _steam_roots():
         manifest = root / "steamapps" / "libraryfolders.vdf"
         candidates = [root]
@@ -73,7 +74,9 @@ def steam_library_paths(roots: list[Path] | None = None) -> list[Path]:
         else:
             candidates.extend(Path(match.replace("\\\\", "/")) for match in _PATH_LINE.findall(text))
         for candidate in candidates:
-            if candidate not in libraries:
+            key = os.path.normcase(os.path.normpath(os.fspath(candidate)))
+            if key not in seen_keys:
+                seen_keys.add(key)
                 libraries.append(candidate)
     return libraries
 

@@ -17,6 +17,8 @@ import tempfile
 import numpy as np
 from PIL import Image
 
+from core.app_paths import user_cache_dir
+
 from .material_catalog import MaterialCatalog, vmt_parameters
 from .terrain_materials import custom_terrain_vmt_text
 from .vtf_read import VTFError, read_vtf_mip
@@ -27,7 +29,7 @@ DEFAULT_THUMBNAIL_SIZE_PX = 64
 def default_thumbnail_cache_root() -> Path:
     """Default per-user disk cache directory for decoded VPK material thumbnails."""
 
-    return Path.home() / ".cache" / "terrain_generator" / "material_thumbnails"
+    return user_cache_dir("terrain_generator") / "material_thumbnails"
 
 
 def _normalize(name: str) -> str:

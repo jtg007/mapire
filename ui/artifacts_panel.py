@@ -5,9 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from PySide6.QtWidgets import QGroupBox, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFrame, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
 from source.compiler import CompileResult, VBSPLaunchResolution
+
+from .inspector_ui import inspector_section
 
 
 @dataclass(frozen=True)
@@ -43,19 +46,30 @@ def _launch_resolution_text(resolution: VBSPLaunchResolution | None) -> str:
     return f"Unavailable — {resolution.diagnostic_message or 'launch method is unavailable'}"
 
 
-class ArtifactsPanel(QGroupBox):
+class ArtifactsPanel(QFrame):
     """Show current files and bounded compile diagnostics."""
 
     def __init__(self, parent: QWidget | None = None):
-        super().__init__("Artifacts and build result", parent)
-        self._paths = QLabel(self)
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        paths_sec, paths_layout = inspector_section(self, "ARTIFACTS", divider=True)
+        self._paths = QLabel(paths_sec)
         self._paths.setWordWrap(True)
-        self._details = QPlainTextEdit(self)
+        self._paths.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        paths_layout.addWidget(self._paths)
+
+        log_sec, log_layout = inspector_section(self, "BUILD & COMPILE RESULT", divider=False)
+        self._details = QPlainTextEdit(log_sec)
+        self._details.setObjectName("inspectorReadout")
         self._details.setReadOnly(True)
         self._details.setPlaceholderText("Export or compile an artifact to see its path and result.")
+        log_layout.addWidget(self._details, 1)
+
         layout = QVBoxLayout(self)
-        layout.addWidget(self._paths)
-        layout.addWidget(self._details, 1)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(paths_sec, 0)
+        layout.addWidget(log_sec, 1)
         self.set_state(ArtifactState())
 
     @property

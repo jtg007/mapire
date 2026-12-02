@@ -21,7 +21,18 @@ This guide walks you through installing Mapire, configuring your local Empires g
 
 ## Installation
 
-### Recommended: Launcher Script (`terrain.sh`)
+### Windows Standalone Download (Recommended for Windows)
+
+No Python installation is needed. Download the latest Windows x64 release from [**GitHub Releases**](https://github.com/jtg007/mapire/releases/latest):
+
+- **`Mapire-*-Windows-x64-Setup.exe`** — Windows installer with Start Menu entry, optional Desktop shortcut, and Explorer *"Open with"* integration for `.json` project and `.vmf` map files (installs per-user without requiring administrator privileges).
+- **`Mapire-*-Windows-x64-Portable.zip`** — portable folder build; extract anywhere and launch `Mapire.exe`.
+
+> **Windows SmartScreen:** Because release builds are currently unsigned open-source binaries, Windows may prompt *"Windows protected your PC"* on first run. Choose **More info → Run anyway**, and optionally verify the download with `SHA256SUMS.txt` from the release page.
+
+On Windows, Mapire automatically detects Steam's **Empires** directory via the Windows Registry (`HKCU\Software\Valve\Steam` / `HKLM\Software\WOW6432Node\Valve\Steam`), runs `vbsp.exe`/`vvis.exe`/`vrad.exe` natively without console pop-ups, and stores caches/presets cleanly under `%APPDATA%\Mapire` and `%LOCALAPPDATA%\Mapire\Cache`.
+
+### Recommended on Linux / macOS: Launcher Script (`terrain.sh`)
 
 Run all commands from the repository root. Mapire manages an isolated project-local virtual environment and never installs packages globally.
 
@@ -47,7 +58,19 @@ If you want to specify a particular Python interpreter during setup:
 TERRAIN_PYTHON=/path/to/python3 ./terrain.sh --setup-v2
 ```
 
-### Direct Python Setup (Windows / Manual)
+### Windows Source Setup (`terrain.ps1` / `mapire.bat`)
+
+If you prefer running from a Git checkout on Windows (Python 3.11+):
+
+```powershell
+.\terrain.ps1 -Doctor        # Print Python & release diagnostics
+.\terrain.ps1 -Setup         # Create .venv and install dependencies
+.\terrain.ps1                # Launch Mapire desktop GUI (or double-click mapire.bat)
+.\terrain.ps1 -Smoke         # Run offline release smoke check
+.\terrain.ps1 -BuildExe      # Build standalone Mapire.exe + Portable ZIP
+```
+
+### Direct Python Setup (Any OS / Manual)
 
 ```bash
 python -m venv .venv
@@ -62,7 +85,7 @@ python -m ui
 
 To enable **True-to-Game 3D/2D previews** (real VTF ground textures, skybox cubemaps, and StudioMDL trees/rocks/buildings) and **VMF compiling**:
 
-1. Open **View → Set Empires Game Directory…** in the menu bar.
+1. Open **View → Empires Game Folder…** in the menu bar.
 2. Select your Empires **client** `empires` directory (the folder containing `gameinfo.txt` and the `.vpk` material/model archives, typically `.../SteamLibrary/steamapps/common/Empires/empires`).
 
 > **Note:** Always point Mapire at the **client** `empires` directory rather than a dedicated server directory — dedicated server installs omit client material VPK archives.
@@ -84,8 +107,8 @@ Mapire works without an Empires directory too: it cleanly falls back to procedur
    - Press `V` (Select) to drag bases, resources, routes, or props; `C` (Curve Route) to bend roads smoothly; `T` (Sculpt) to raise, lower, flatten, or smooth terrain directly.
    - Click **Fix Sym** in the viewport header at any time to balance both sides symmetrically.
 6. **Save & Export:**
-   - Save your Mapire project (`Ctrl+S`) as a `.tgv2.json` file.
-   - Open **Build → Export Starter VMF…** to generate a Hammer-ready Empires VMF, or **Build → Compile Starter Candidate…** to run VBSP + VVIS + VRAD and pack custom assets into the `.bsp`.
+   - Save your Mapire project (`Ctrl+S`) as a `.json` project file (`.tgv2.json` / `.project.json` are also supported).
+   - Open **Build → Export Empires Starter VMF…** to generate a Hammer-ready Empires VMF, or **Build → Compile Starter Candidate…** to run VBSP + VVIS + VRAD and pack custom assets into the `.bsp`.
 
 ---
 

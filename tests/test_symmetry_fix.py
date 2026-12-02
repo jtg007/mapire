@@ -566,8 +566,8 @@ def test_ui_fix_symmetry_button_menu_and_vmf_visibility() -> None:
         assert not win.controller.measure_symmetry(SymmetryMode.POINT_180).is_symmetric
         win._actions["fix_symmetry"].trigger()
         assert win.controller.measure_symmetry(SymmetryMode.POINT_180).is_symmetric
-        # Axis flash activated on Fix Sym
-        assert win.map_editor._flash_symmetry_mode is SymmetryMode.POINT_180
+        # Fix Sym must not enable or flash symmetry guide lines on its own
+        assert win.map_editor.symmetry_mode is SymmetryMode.OFF
 
         # Split button uses dedicated non-clipped stylesheet objectName
         assert btn.objectName() == "mapLayerSplitButton"
@@ -577,7 +577,7 @@ def test_ui_fix_symmetry_button_menu_and_vmf_visibility() -> None:
         assert win.controller.measure_symmetry(SymmetryMode.QUAD_XY).is_symmetric
         assert win.controller.draft_state.be_base.y == pytest.approx(0.0, abs=1e-6)
         assert win.controller.draft_state.nf_base.y == pytest.approx(0.0, abs=1e-6)
-        assert win.map_editor._flash_symmetry_mode is SymmetryMode.QUAD_XY
+        assert win.map_editor.symmetry_mode is SymmetryMode.OFF
     finally:
         win.controller._saved_state = win.controller.document_state
         win.close()

@@ -34,9 +34,9 @@ Use the **Measure / Sightline** tool (`L`) to drag between any two points on the
 
 ---
 
-## Seed Sweep Comparison
+## Seed / Variant Sweep Comparison
 
-Open **Terrain → Compare Seeds…** to evaluate multiple seeds against your current layout side by side:
+Open **Terrain → Compare Variants…** to evaluate multiple seeds against your current layout side by side:
 
 - Measures connectivity, slope compliance, elevation relief, and terrain metrics across a range of seeds.
 - Highlights the **Pareto front** (non-dominated trade-offs) without forcing a single subjective ranking, so you can click straight to the seed that best fits your gameplay goals.

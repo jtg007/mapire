@@ -8,11 +8,11 @@ Mapire exports clean, **Hammer-canonical VMF** files (`dispinfo` blocks formatte
 
 | Menu Action | Output | Best For |
 | :--- | :--- | :--- |
-| **Build → Export Starter VMF…** | Sealed world with displacements, water, 3D skybox ring, sky/lighting/fog, BE &amp; NF commander vehicles, starter barracks/refineries, all resource nodes, props, road overlays, overview data, and Hammer visgroups. | Ready-to-compile Empires starter maps that you can test immediately or detail further in Hammer. |
+| **Build → Export Empires Starter VMF…** | Sealed world with displacements, water, 3D skybox ring, sky/lighting/fog, BE &amp; NF commander vehicles, starter barracks/refineries, all resource nodes, props, road overlays, overview data, and Hammer visgroups. | Ready-to-compile Empires starter maps that you can test immediately or detail further in Hammer. |
 | **Build → Compile Starter Candidate…** | Runs **VBSP**, followed automatically by **VVIS (`-fast`)** and full **VRAD** (when `vvis.exe` and `vrad.exe` sit beside `vbsp.exe`), then embeds any custom materials/skyboxes into the `.bsp` pakfile lump. | One-click playable `.bsp` builds from Mapire. |
 | **Expert → Export Terrain VMF…** | Terrain displacements and world hull geometry only (no gameplay entities). | Importing pure generated terrain into an existing Hammer project. |
 | **Expert → Compile Terrain VMF…** | Runs **VBSP only** (fast geometry validation without VVIS/VRAD). | Checking displacement/brush validity quickly. |
-| **File → Export Merged VMF…** | Combines an opened base `.vmf` with your `.mapire.json` sidecar edits (entity overrides, sculpted displacements, procedural foliage zones). | Non-destructive editing of existing Empires maps. |
+| **File → Export VMF Scene (_mapire.vmf)…** | Combines an opened base `.vmf` with your `.mapire.json` sidecar edits (entity overrides, sculpted displacements, procedural foliage zones). | Non-destructive editing of existing Empires maps. |
 
 ---
 

@@ -20,6 +20,7 @@ output/
 *.bsp
 *.vmf
 *.png
+!docs/screenshots/*.png
 *.raw
 
 # PyInstaller

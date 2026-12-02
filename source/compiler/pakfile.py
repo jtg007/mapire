@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 import io
 import os
 from pathlib import Path
+import sys
+import time
 import re
 import struct
 import tempfile
@@ -257,8 +259,17 @@ def _write_bsp_with_pakfile(path: Path, bsp: _BSP, pakfile: bytes) -> None:
             stream.write(base[HEADER_SIZE:])
             stream.write(b"\x00" * padding)
             stream.write(pakfile)
-        os.chmod(temp_name, mode)
-        os.replace(temp_name, path)
+        if sys.platform != "win32":
+            os.chmod(temp_name, mode)
+        attempts = 6 if sys.platform == "win32" else 1
+        for attempt in range(attempts):
+            try:
+                os.replace(temp_name, path)
+                break
+            except PermissionError:
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(0.05 * (attempt + 1))
     except BaseException:
         Path(temp_name).unlink(missing_ok=True)
         raise

@@ -17,7 +17,7 @@ from time import monotonic
 
 from .errors import CompileRequestError
 from .results import CompileDiagnostic, CompileResult, CompileStage, LightingCompileResult
-from .service import _file_signature, _known_error_diagnostics, _text
+from .service import _compiler_subprocess_kwargs, _file_signature, _known_error_diagnostics, _text
 
 # D-104: VRAD silently ignores unknown light keys, which renders the map black.
 _UNKNOWN_LIGHT_SPECIFIER = re.compile(r"unknown light specifier", re.IGNORECASE)
@@ -150,12 +150,11 @@ class LightingCompileService:
         try:
             process = subprocess.run(
                 list(command),
-                cwd=request.working_directory or request.bsp_path.parent,
-                capture_output=True,
-                text=True,
-                timeout=request.timeout_seconds,
-                check=False,
-                shell=False,
+                **_compiler_subprocess_kwargs(
+                    executable,
+                    cwd=request.working_directory or request.bsp_path.parent,
+                    timeout_seconds=request.timeout_seconds,
+                ),
             )
         except subprocess.TimeoutExpired as error:
             return failed(

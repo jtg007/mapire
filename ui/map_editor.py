@@ -217,10 +217,6 @@ class MapEditor(QWidget):
         self._user_chose_view = False
         self.overlay_flags = MapOverlayFlags()
         self.symmetry_mode = SymmetryMode.OFF
-        self._flash_symmetry_mode = SymmetryMode.OFF
-        self._flash_symmetry_timer = QTimer(self)
-        self._flash_symmetry_timer.setSingleShot(True)
-        self._flash_symmetry_timer.timeout.connect(self._clear_symmetry_flash)
         self.snap_grid_hu = 0.0
         self._terrain_image: QImage | None = None
         self._terrain_image_source: object | None = None
@@ -246,22 +242,24 @@ class MapEditor(QWidget):
         self._fade_timer.setInterval(16)
         self._fade_timer.timeout.connect(self._step_appearance_fade)
         # Pre-allocated prop pens/brushes to avoid per-prop allocations on every paintEvent.
-        self._prop_pen_compact = QPen(QColor("#152018"), 1.5)
-        self._prop_pen_selected = QPen(QColor("#ffffff"), 2.2)
+        self._prop_pen_compact = QPen(QColor(18, 24, 22, 130), 1.0)
+        self._prop_pen_manual = QPen(QColor(21, 32, 24, 185), 1.2)
+        self._prop_pen_selected = QPen(QColor("#ffffff"), 1.8)
+        self._prop_pen_footprint = QPen(QColor(255, 255, 255, 130), 1.0, Qt.PenStyle.DashLine)
         self._prop_brushes_compact = (
-            QBrush(QColor(160, 169, 180, 85)),   # rock
-            QBrush(QColor(91, 199, 114, 85)),    # tree
-            QBrush(QColor(140, 199, 91, 85)),    # bush / other
+            QBrush(QColor(152, 162, 174, 72)),   # rock
+            QBrush(QColor(84, 186, 108, 78)),    # tree
+            QBrush(QColor(132, 188, 88, 68)),    # bush / other
         )
         self._prop_brushes_manual = (
-            QBrush(QColor(160, 169, 180, 115)),
-            QBrush(QColor(91, 199, 114, 115)),
-            QBrush(QColor(140, 199, 91, 115)),
+            QBrush(QColor(160, 169, 180, 110)),
+            QBrush(QColor(91, 199, 114, 110)),
+            QBrush(QColor(140, 199, 91, 110)),
         )
         self._prop_brushes_selected = (
-            QBrush(QColor(160, 169, 180, 155)),
-            QBrush(QColor(91, 199, 114, 155)),
-            QBrush(QColor(140, 199, 91, 155)),
+            QBrush(QColor(160, 169, 180, 150)),
+            QBrush(QColor(91, 199, 114, 150)),
+            QBrush(QColor(140, 199, 91, 150)),
         )
         self._prop_arrow_pen_manual = QPen(QColor("#e5f0d8"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
         self._prop_arrow_pen_selected = QPen(QColor("#ffe66d"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
@@ -496,21 +494,6 @@ class MapEditor(QWidget):
         self.layers_bar.set_symmetry(mode)
         self._position_floating_controls()
         self.update()
-
-    def flash_symmetry_axis(self, mode: SymmetryMode, duration_ms: int = 2200) -> None:
-        """Briefly highlight the applied symmetry axis on the 2D canvas after Fix Symmetry."""
-
-        if mode is SymmetryMode.OFF:
-            self._clear_symmetry_flash()
-            return
-        self._flash_symmetry_mode = mode
-        self._flash_symmetry_timer.start(max(200, int(duration_ms)))
-        self.update()
-
-    def _clear_symmetry_flash(self) -> None:
-        if self._flash_symmetry_mode is not SymmetryMode.OFF:
-            self._flash_symmetry_mode = SymmetryMode.OFF
-            self.update()
 
     def set_tool(self, tool: EditorTool) -> None:
         if self.current_tool is tool:
@@ -1072,17 +1055,22 @@ class MapEditor(QWidget):
         # Base pad & refinery scale guides when Pads layer or Layout view is active (matching _draw_pad_guides)
         anchors = backend.analysis_anchors()
         if self.overlay_flags.footprints or is_layout:
+            left, top, right, bottom = self.transform.map_rect_screen()
+            painter.save()
+            painter.setClipRect(QRectF(left, top, right - left, bottom - top))
             for base in anchors.bases:
                 base_col = QColor("#4ea3ff") if base.faction == "BE" else QColor("#ff6767")
                 pt_b = self.transform.world_to_screen(Point2D(base.x, base.y))
                 pad_r_px = 1100.0 * scale
                 if pad_r_px >= 6.0:
                     fill = QColor(base_col)
-                    fill.setAlpha(18 if not is_layout else 26)
+                    fill.setAlpha(20 if is_layout else 9)
                     stroke = QColor(base_col)
-                    stroke.setAlpha(135)
+                    stroke.setAlpha(115 if is_layout else 72)
+                    pen = QPen(stroke, 1.15 if is_layout else 1.0, Qt.PenStyle.DashLine)
+                    pen.setDashPattern([4.0, 4.0])
                     painter.setBrush(QBrush(fill))
-                    painter.setPen(QPen(stroke, 1.3, Qt.PenStyle.DashLine))
+                    painter.setPen(pen)
                     painter.drawEllipse(QPointF(pt_b.x, pt_b.y), pad_r_px, pad_r_px)
                 cv_w, cv_h = 240.0 * scale, 160.0 * scale
                 if cv_w >= 6.0:
@@ -1099,6 +1087,7 @@ class MapEditor(QWidget):
                     painter.setBrush(QBrush(QColor(99, 214, 154, 42)))
                     painter.setPen(QPen(QColor(215, 245, 228, 150), 1.0))
                     painter.drawRect(QRectF(pt_r.x - ref_px / 2.0, pt_r.y - ref_px / 2.0, ref_px, ref_px))
+            painter.restore()
 
         # Props & editable VMF objects:
         # - In Layout mode (or CPU fallback), draw clean categorized footprints like normal editor _draw_props.
@@ -1582,20 +1571,16 @@ class MapEditor(QWidget):
             center = self.transform.world_to_screen(Point2D(0, 0))
             painter.drawLine(QPointF(left, center.y), QPointF(right, center.y))
             painter.drawLine(QPointF(center.x, top), QPointF(center.x, bottom))
-        # Subtle symmetry axis guide when symmetry is enabled (or briefly flashed after Fix Sym).
-        shown_sym = self.symmetry_mode if self.symmetry_mode is not SymmetryMode.OFF else self._flash_symmetry_mode
-        if shown_sym is not SymmetryMode.OFF:
-            is_flash = self._flash_symmetry_mode is not SymmetryMode.OFF
+        # Subtle symmetry axis guide only when the user explicitly enabled symmetry.
+        if self.symmetry_mode is not SymmetryMode.OFF:
             center = self.transform.world_to_screen(Point2D(0, 0))
             painter.save()
-            alpha = 185 if is_flash else 90
-            width = 1.8 if is_flash else 1.2
-            painter.setPen(QPen(QColor(108, 235, 214, alpha), width, Qt.PenStyle.DashLine))
-            if shown_sym in (SymmetryMode.MIRROR_X, SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
+            painter.setPen(QPen(QColor(108, 235, 214, 90), 1.2, Qt.PenStyle.DashLine))
+            if self.symmetry_mode in (SymmetryMode.MIRROR_X, SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
                 painter.drawLine(QPointF(center.x, top), QPointF(center.x, bottom))
-            if shown_sym in (SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
+            if self.symmetry_mode in (SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
                 painter.drawLine(QPointF(left, center.y), QPointF(right, center.y))
-            if shown_sym in (SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
+            if self.symmetry_mode in (SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
                 painter.drawEllipse(QPointF(center.x, center.y), 6, 6)
             painter.restore()
         painter.setPen(QPen(QColor("#788892"), 1.5))
@@ -1799,7 +1784,7 @@ class MapEditor(QWidget):
         self._draw_skybox_pill(painter, outer_rect, label)
         painter.restore()
 
-    def _pad_footprints(self) -> tuple[tuple[Point2D, float, QColor], ...]:
+    def _pad_footprints_with_selection(self) -> tuple[tuple[Point2D, float, QColor, Selection], ...]:
         """Exact flat-floor footprints (HU) stamped by canyon bases, junctions and resources."""
 
         state = self.controller.draft_state
@@ -1808,32 +1793,35 @@ class MapEditor(QWidget):
         if settings.style not in LAYOUT_SHAPED_STYLES:
             return ()
         flat_scale = 1.0 + (1.0 - PAD_RIM_FRACTION) / 2.0
-        guides: list[tuple[Point2D, float, QColor]] = []
+        guides: list[tuple[Point2D, float, QColor, Selection]] = []
         base_radius = settings.base_pad_radius_hu
         if base_radius is not None and base_radius > 0.0:
             if state.be_base is not None:
-                point = self._effective_node_point(Selection.base("BE"), Point2D(state.be_base.x, state.be_base.y))
-                guides.append((point, float(base_radius) * flat_scale, QColor("#4ea3ff")))
+                sel = Selection.base("BE")
+                point = self._effective_node_point(sel, Point2D(state.be_base.x, state.be_base.y))
+                guides.append((point, float(base_radius) * flat_scale, QColor("#4ea3ff"), sel))
             if state.nf_base is not None:
-                point = self._effective_node_point(Selection.base("NF"), Point2D(state.nf_base.x, state.nf_base.y))
-                guides.append((point, float(base_radius) * flat_scale, QColor("#ff6767")))
+                sel = Selection.base("NF")
+                point = self._effective_node_point(sel, Point2D(state.nf_base.x, state.nf_base.y))
+                guides.append((point, float(base_radius) * flat_scale, QColor("#ff6767"), sel))
         basin_radius = settings.junction_basin_radius_hu
         if basin_radius > 0.0:
             for junction in state.junctions:
-                point = self._effective_node_point(
-                    Selection.junction(junction.junction_id),
-                    Point2D(junction.x, junction.y),
-                )
-                guides.append((point, float(basin_radius) * flat_scale, QColor("#b477e8")))
+                sel = Selection.junction(junction.junction_id)
+                point = self._effective_node_point(sel, Point2D(junction.x, junction.y))
+                guides.append((point, float(basin_radius) * flat_scale, QColor("#b477e8"), sel))
         resource_radius = settings.resource_pad_radius_hu
         if resource_radius is not None and resource_radius > 0.0:
             for resource in state.resources:
-                point = self._effective_node_point(
-                    Selection.resource(resource.resource_id),
-                    Point2D(resource.x, resource.y),
-                )
-                guides.append((point, float(resource_radius) * flat_scale, QColor("#63d69a")))
+                sel = Selection.resource(resource.resource_id)
+                point = self._effective_node_point(sel, Point2D(resource.x, resource.y))
+                guides.append((point, float(resource_radius) * flat_scale, QColor("#63d69a"), sel))
         return tuple(guides)
+
+    def _pad_footprints(self) -> tuple[tuple[Point2D, float, QColor], ...]:
+        """Exact flat-floor footprints (HU) stamped by canyon bases, junctions and resources."""
+
+        return tuple((point, radius, color) for point, radius, color, _sel in self._pad_footprints_with_selection())
 
     def _draw_pad_guides(self, painter: QPainter) -> None:
         show_all = self.overlay_flags.footprints or self.view_mode == VIEW_LAYOUT
@@ -1845,17 +1833,37 @@ class MapEditor(QWidget):
         if not show_all and not dragging_pad:
             return
         scale = self.transform.scale_px_per_hu
-        for point, radius_hu, base_color in self._pad_footprints():
+        left, top, right, bottom = self.transform.map_rect_screen()
+        map_rect = QRectF(left, top, right - left, bottom - top)
+        painter.save()
+        painter.setClipRect(map_rect)
+        for point, radius_hu, base_color, sel in self._pad_footprints_with_selection():
             radius_px = radius_hu * scale
             if radius_px < 4.0:
                 continue
+            active = sel == self.selection or sel == self._drag_selection
             screen = self.transform.world_to_screen(point)
             fill = QColor(base_color)
-            fill.setAlpha(18 if self.view_mode == VIEW_TERRAIN else 24)
+            if active:
+                fill.setAlpha(28)
+            elif self.view_mode == VIEW_TERRAIN:
+                fill.setAlpha(9)
+            else:
+                fill.setAlpha(20)
             stroke = QColor(base_color)
-            stroke.setAlpha(155 if dragging_pad else 130)
+            if active:
+                stroke.setAlpha(175)
+                pen_w = 1.5
+            elif self.view_mode == VIEW_TERRAIN:
+                stroke.setAlpha(72)
+                pen_w = 1.0
+            else:
+                stroke.setAlpha(115)
+                pen_w = 1.15
+            pen = QPen(stroke, pen_w, Qt.PenStyle.DashLine)
+            pen.setDashPattern([4.0, 4.0])
             painter.setBrush(QBrush(fill))
-            painter.setPen(QPen(stroke, 1.5 if dragging_pad else 1.25, Qt.PenStyle.DashLine))
+            painter.setPen(pen)
             painter.drawEllipse(QPointF(screen.x, screen.y), radius_px, radius_px)
 
         # Starter building scale footprints inside base pads (approximate visual reference, not engine limits).
@@ -1899,11 +1907,14 @@ class MapEditor(QWidget):
                 painter.setBrush(QBrush(QColor(99, 214, 154, 42)))
                 painter.setPen(QPen(QColor(215, 245, 228, 150), 1.0))
                 painter.drawRect(QRectF(pt.x - ref_px / 2.0, pt.y - ref_px / 2.0, ref_px, ref_px))
+        painter.restore()
 
     def _draw_build_plots(self, painter: QPainter) -> None:
         if not self.overlay_flags.footprints and self.current_tool is not EditorTool.BUILD_PLOT and self.view_mode != VIEW_LAYOUT:
             return
         scale = self.transform.scale_px_per_hu
+        left, top, right, bottom = self.transform.map_rect_screen()
+        map_rect = QRectF(left, top, right - left, bottom - top)
         for plot in self.controller.draft_state.build_plots:
             sel = Selection.build_plot(plot.plot_id)
             center = self._effective_node_point(sel, Point2D(plot.x, plot.y))
@@ -1921,11 +1932,16 @@ class MapEditor(QWidget):
             )
             selected = self.selection == sel
             fill = QColor(base_color)
-            fill.setAlpha(48 if selected else 28)
-            stroke = QColor("#ffffff") if selected else base_color
+            fill.setAlpha(44 if selected else (14 if self.view_mode == VIEW_TERRAIN else 24))
+            stroke = QColor("#ffffff") if selected else QColor(base_color)
+            if not selected:
+                stroke.setAlpha(125 if self.view_mode == VIEW_TERRAIN else 175)
+            painter.save()
+            painter.setClipRect(map_rect)
             painter.setBrush(QBrush(fill))
-            painter.setPen(QPen(stroke, 2.2 if selected else 1.6, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(stroke, 2.0 if selected else 1.25, Qt.PenStyle.DashLine))
             painter.drawEllipse(QPointF(screen.x, screen.y), radius_px, radius_px)
+            painter.restore()
             # Center marker + label
             painter.setBrush(QBrush(base_color))
             painter.setPen(QPen(QColor("#121820"), 1.5))
@@ -1994,7 +2010,7 @@ class MapEditor(QWidget):
 
         # Group compact generated props by brush category so Qt changes pen/brush only 3 times total.
         compact_buckets: tuple[list[tuple[float, float, float]], ...] = ([], [], [])
-        detailed: list[tuple[object, float, float, float, int, bool]] = []
+        detailed: list[tuple[object, float, float, float, float, int, bool]] = []
         for prop in props:
             pid = prop.prop_id
             wx = prop.x + drag_dx if pid == drag_prop_id else prop.x
@@ -2003,17 +2019,23 @@ class MapEditor(QWidget):
             sy = oy - wy * scale
             kind_id = prop.kind_id
             radius_hu = _PROP_RADIUS.get(kind_id, 140.0)
+            full_r_px = radius_hu * scale
             selected = pid == selected_prop_id
             compact = not selected and pid not in manual_ids
-            r_px = max(3.0 if compact else 7.0, radius_hu * scale)
-            if not (-r_px <= sx <= width + r_px and -r_px <= sy <= height + r_px):
+            r_px = max(2.5, full_r_px * 0.58) if compact else max(5.5, full_r_px * 0.68)
+            cull_r = max(r_px, full_r_px) if selected else r_px
+            if not (-cull_r <= sx <= width + cull_r and -cull_r <= sy <= height + cull_r):
                 continue
-            category = 0 if kind_id in ("rock_large", "rock_medium") else 1 if "tree" in kind_id else 2
+            category = 0 if "rock" in kind_id else 1 if "tree" in kind_id else 2
             if compact:
                 compact_buckets[category].append((sx, sy, r_px))
             else:
-                detailed.append((prop, sx, sy, r_px, category, selected))
+                detailed.append((prop, sx, sy, r_px, full_r_px, category, selected))
 
+        left, top, right, bottom = self.transform.map_rect_screen()
+        map_rect = QRectF(left, top, right - left, bottom - top)
+        painter.save()
+        painter.setClipRect(map_rect)
         painter.setPen(self._prop_pen_compact)
         for category, items in enumerate(compact_buckets):
             if not items:
@@ -2021,24 +2043,31 @@ class MapEditor(QWidget):
             painter.setBrush(self._prop_brushes_compact[category])
             for sx, sy, r_px in items:
                 painter.drawEllipse(QPointF(sx, sy), r_px, r_px)
+        painter.restore()
 
-        for prop, sx, sy, r_px, category, selected in detailed:
+        for prop, sx, sy, r_px, full_r_px, category, selected in detailed:
+            center = QPointF(sx, sy)
+            if selected and full_r_px > r_px + 1.5:
+                # Show exact full collision/footprint hull ring when selected.
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(self._prop_pen_footprint)
+                painter.drawEllipse(center, full_r_px, full_r_px)
             painter.setBrush(
                 self._prop_brushes_selected[category] if selected else self._prop_brushes_manual[category]
             )
-            painter.setPen(self._prop_pen_selected if selected else self._prop_pen_compact)
-            center = QPointF(sx, sy)
+            painter.setPen(self._prop_pen_selected if selected else self._prop_pen_manual)
             painter.drawEllipse(center, r_px, r_px)
             # Facing arrow showing Source yaw (0° = +X east, 90° = +Y north -> screen -Y)
             rad = math.radians(prop.yaw_degrees)
-            arrow_len = max(12.0, r_px * 1.35)
+            arrow_len = max(11.0, r_px * 1.35)
             tip = QPointF(sx + math.cos(rad) * arrow_len, sy - math.sin(rad) * arrow_len)
             painter.setPen(self._prop_arrow_pen_selected if selected else self._prop_arrow_pen_manual)
             painter.drawLine(center, tip)
             if selected:
                 painter.setFont(self._prop_label_font)
                 painter.setPen(self._prop_label_pen)
-                painter.drawText(QPointF(sx + r_px + 6, sy + 4), f"{prop.yaw_degrees:.0f}°")
+                label_r = max(r_px, full_r_px)
+                painter.drawText(QPointF(sx + label_r + 6, sy + 4), f"{prop.yaw_degrees:.0f}°")
 
     def _draw_routes(self, painter: QPainter) -> None:
         for route in self.controller.draft_state.routes:
@@ -2737,7 +2766,7 @@ class MapEditor(QWidget):
         )
         for prop in props:
             sc = self.transform.world_to_screen(Point2D(prop.x, prop.y))
-            r_px = max(11.0, _PROP_RADIUS.get(prop.kind_id, 140.0) * scale + 3.0)
+            r_px = max(9.0, _PROP_RADIUS.get(prop.kind_id, 140.0) * 0.65 * scale + 3.0)
             dist = math.hypot(screen.x - sc.x, screen.y - sc.y)
             if dist <= r_px and dist < best_dist:
                 best = Selection.prop(prop.prop_id)

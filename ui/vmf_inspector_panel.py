@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -37,6 +37,8 @@ from core.scene import (
     SceneObject,
     VmfOverlaySceneBackend,
 )
+
+from .inspector_ui import inspector_field_label, inspector_section
 
 _INSPECTION_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("playerclip", "Player Clip (toolsplayerclip)"),
@@ -84,17 +86,21 @@ class VmfInspectorPanel(QWidget):
         self._updating_controls = False
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 8, 8, 8)
-        root.setSpacing(8)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
         # 1) Header + Sidecar & Export actions
-        header_box = QGroupBox("VMF Scene (Non-Destructive Overlay)", self)
-        header_layout = QVBoxLayout(header_box)
+        scene_hint = QLabel("Non-destructive overlay", self)
+        scene_hint.setObjectName("hintLabel")
+        header_box, header_layout = inspector_section(self, "VMF SCENE", scene_hint)
         self.summary_label = QLabel("No VMF scene loaded.", header_box)
+        self.summary_label.setObjectName("hintLabel")
         self.summary_label.setWordWrap(True)
         header_layout.addWidget(self.summary_label)
 
         sidecar_row = QHBoxLayout()
+        sidecar_row.setContentsMargins(0, 0, 0, 0)
+        sidecar_row.setSpacing(6)
         self.save_sidecar_btn = QPushButton("Save Overlay…", header_box)
         self.save_sidecar_btn.setToolTip("Save edits & zones into *.mapire.json without touching the original VMF.")
         self.save_sidecar_btn.clicked.connect(self.save_sidecar_requested.emit)
@@ -105,7 +111,10 @@ class VmfInspectorPanel(QWidget):
         header_layout.addLayout(sidecar_row)
 
         btn_row = QHBoxLayout()
+        btn_row.setContentsMargins(0, 0, 0, 0)
+        btn_row.setSpacing(6)
         self.export_btn = QPushButton("Export VMF (_mapire.vmf)…", header_box)
+        self.export_btn.setObjectName("primaryButton")
         self.export_btn.setToolTip("Deterministically merge edits & procedural zones into a new VMF file.")
         self.export_btn.clicked.connect(self.export_vmf_requested.emit)
         self.close_btn = QPushButton("Return to Project Mode", header_box)
@@ -122,13 +131,16 @@ class VmfInspectorPanel(QWidget):
         root.addWidget(header_box)
 
         # 2) Selected Entity Inspector (Wave 2)
-        sel_box = QGroupBox("Selected Entity / Prop", self)
-        sel_layout = QVBoxLayout(sel_box)
+        sel_box, sel_layout = inspector_section(self, "SELECTED ENTITY / PROP")
         self.sel_info_label = QLabel("Click a prop or entity in 2D/3D to inspect or edit.", sel_box)
+        self.sel_info_label.setObjectName("hintLabel")
         self.sel_info_label.setWordWrap(True)
         sel_layout.addWidget(self.sel_info_label)
 
         tf_grid = QGridLayout()
+        tf_grid.setContentsMargins(0, 0, 0, 0)
+        tf_grid.setHorizontalSpacing(8)
+        tf_grid.setVerticalSpacing(6)
         self.spin_x = self._make_coord_spin(sel_box)
         self.spin_y = self._make_coord_spin(sel_box)
         self.spin_z = self._make_coord_spin(sel_box)
@@ -137,17 +149,19 @@ class VmfInspectorPanel(QWidget):
         self.spin_yaw.setSingleStep(15.0)
         self.spin_yaw.setDecimals(1)
         self.spin_yaw.setSuffix("°")
-        tf_grid.addWidget(QLabel("X", sel_box), 0, 0)
+        tf_grid.addWidget(inspector_field_label(sel_box, "X", min_width=24), 0, 0)
         tf_grid.addWidget(self.spin_x, 0, 1)
-        tf_grid.addWidget(QLabel("Y", sel_box), 0, 2)
+        tf_grid.addWidget(inspector_field_label(sel_box, "Y", min_width=28), 0, 2)
         tf_grid.addWidget(self.spin_y, 0, 3)
-        tf_grid.addWidget(QLabel("Z", sel_box), 1, 0)
+        tf_grid.addWidget(inspector_field_label(sel_box, "Z", min_width=24), 1, 0)
         tf_grid.addWidget(self.spin_z, 1, 1)
-        tf_grid.addWidget(QLabel("Yaw", sel_box), 1, 2)
+        tf_grid.addWidget(inspector_field_label(sel_box, "Yaw", min_width=28), 1, 2)
         tf_grid.addWidget(self.spin_yaw, 1, 3)
         sel_layout.addLayout(tf_grid)
 
         tf_btns = QHBoxLayout()
+        tf_btns.setContentsMargins(0, 0, 0, 0)
+        tf_btns.setSpacing(6)
         self.apply_tf_btn = QPushButton("Apply", sel_box)
         self.apply_tf_btn.clicked.connect(lambda: self._emit_transform(ground_snap=False))
         self.snap_z_btn = QPushButton("Snap Z", sel_box)
@@ -163,6 +177,8 @@ class VmfInspectorPanel(QWidget):
         sel_layout.addLayout(tf_btns)
 
         kv_row = QHBoxLayout()
+        kv_row.setContentsMargins(0, 0, 0, 0)
+        kv_row.setSpacing(6)
         self.kv_key_combo = QComboBox(sel_box)
         self.kv_key_combo.setEditable(True)
         self.kv_key_combo.addItems(
@@ -179,8 +195,7 @@ class VmfInspectorPanel(QWidget):
         root.addWidget(sel_box)
 
         # 3) Add Prop / Entity Catalog (Wave 2)
-        add_box = QGroupBox("Place Verified Empires Prop / Entity", self)
-        add_layout = QVBoxLayout(add_box)
+        add_box, add_layout = inspector_section(self, "PLACE PROP / ENTITY")
         self.catalog_combo = QComboBox(add_box)
         add_layout.addWidget(self.catalog_combo)
         self.place_mode_btn = QPushButton("Activate Place Tool (Click in 2D or 3D)", add_box)
@@ -189,14 +204,17 @@ class VmfInspectorPanel(QWidget):
         root.addWidget(add_box)
 
         # 4) Procedural Polygon Zones (Wave 2)
-        zone_box = QGroupBox("Procedural Polygon Zones (Live 3D Mesh)", self)
-        zone_layout = QVBoxLayout(zone_box)
+        zone_hint = QLabel("Live 3D mesh", self)
+        zone_hint.setObjectName("hintLabel")
+        zone_box, zone_layout = inspector_section(self, "PROCEDURAL POLYGON ZONES", zone_hint)
         self.zones_list = QListWidget(zone_box)
         self.zones_list.setMaximumHeight(96)
         self.zones_list.currentRowChanged.connect(self._on_zone_row_changed)
         zone_layout.addWidget(self.zones_list)
 
         z_btns = QHBoxLayout()
+        z_btns.setContentsMargins(0, 0, 0, 0)
+        z_btns.setSpacing(6)
         self.draw_zone_btn = QPushButton("Draw Polygon (2D)", zone_box)
         self.draw_zone_btn.clicked.connect(self.draw_zone_requested.emit)
         self.add_center_zone_btn = QPushButton("+ Center Zone", zone_box)
@@ -209,6 +227,9 @@ class VmfInspectorPanel(QWidget):
         zone_layout.addLayout(z_btns)
 
         z_grid = QGridLayout()
+        z_grid.setContentsMargins(0, 0, 0, 0)
+        z_grid.setHorizontalSpacing(8)
+        z_grid.setVerticalSpacing(6)
         self.zone_preset_combo = QComboBox(zone_box)
         for pid, preset in ZONE_RULE_PRESETS.items():
             self.zone_preset_combo.addItem(preset.label, pid)
@@ -230,19 +251,21 @@ class VmfInspectorPanel(QWidget):
         self.zone_enabled_cb = QCheckBox("Enabled", zone_box)
         self.zone_enabled_cb.setChecked(True)
 
-        z_grid.addWidget(QLabel("Preset", zone_box), 0, 0)
+        z_grid.addWidget(inspector_field_label(zone_box, "Preset", min_width=0), 0, 0)
         z_grid.addWidget(self.zone_preset_combo, 0, 1, 1, 3)
-        z_grid.addWidget(QLabel("Seed", zone_box), 1, 0)
+        z_grid.addWidget(inspector_field_label(zone_box, "Seed", min_width=0), 1, 0)
         z_grid.addWidget(self.zone_seed_spin, 1, 1)
-        z_grid.addWidget(QLabel("Density", zone_box), 1, 2)
+        z_grid.addWidget(inspector_field_label(zone_box, "Density", min_width=0), 1, 2)
         z_grid.addWidget(self.zone_density_spin, 1, 3)
-        z_grid.addWidget(QLabel("Spacing", zone_box), 2, 0)
+        z_grid.addWidget(inspector_field_label(zone_box, "Spacing", min_width=0), 2, 0)
         z_grid.addWidget(self.zone_spacing_spin, 2, 1)
-        z_grid.addWidget(QLabel("Max Slope", zone_box), 2, 2)
+        z_grid.addWidget(inspector_field_label(zone_box, "Max slope", min_width=0), 2, 2)
         z_grid.addWidget(self.zone_slope_spin, 2, 3)
         zone_layout.addLayout(z_grid)
 
         z_apply_row = QHBoxLayout()
+        z_apply_row.setContentsMargins(0, 0, 0, 0)
+        z_apply_row.setSpacing(6)
         z_apply_row.addWidget(self.zone_enabled_cb)
         self.zone_apply_btn = QPushButton("Update Zone", zone_box)
         self.zone_apply_btn.clicked.connect(self._emit_update_zone)
@@ -251,16 +274,17 @@ class VmfInspectorPanel(QWidget):
         root.addWidget(zone_box)
 
         # 5) Measured Scene Analysis
-        analysis_box = QGroupBox("Scene Analysis (Measured)", self)
-        analysis_layout = QVBoxLayout(analysis_box)
+        analysis_box, analysis_layout = inspector_section(self, "SCENE ANALYSIS")
         self.analysis_label = QLabel("—", analysis_box)
+        self.analysis_label.setObjectName("hintLabel")
         self.analysis_label.setWordWrap(True)
         analysis_layout.addWidget(self.analysis_label)
         root.addWidget(analysis_box)
 
         # 6) Non-Floor Inspection Layers
-        layers_box = QGroupBox("Inspection Layers (Non-Floor)", self)
-        layers_layout = QVBoxLayout(layers_box)
+        layers_hint = QLabel("Non-floor", self)
+        layers_hint.setObjectName("hintLabel")
+        layers_box, layers_layout = inspector_section(self, "INSPECTION LAYERS", layers_hint)
         self._layer_checks: dict[str, QCheckBox] = {}
         for cat_id, label in _INSPECTION_CATEGORIES:
             cb = QCheckBox(label, layers_box)
@@ -271,8 +295,7 @@ class VmfInspectorPanel(QWidget):
         root.addWidget(layers_box)
 
         # 7) Conflicts & Load Warnings
-        warn_box = QGroupBox("Conflicts & Load Warnings", self)
-        warn_layout = QVBoxLayout(warn_box)
+        warn_box, warn_layout = inspector_section(self, "CONFLICTS & WARNINGS", divider=False)
         self.warnings_list = QListWidget(warn_box)
         self.warnings_list.setMaximumHeight(160)
         self.warnings_list.setWordWrap(True)

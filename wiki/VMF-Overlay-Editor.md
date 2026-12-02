@@ -6,12 +6,12 @@ In addition to generating new maps from scratch, Mapire can open **any existing 
 
 ## How Non-Destructive Sidecar Overlays Work
 
-1. Open a VMF via **File → Open VMF Scene…**
+1. Open a VMF via **File → Open VMF Scene (Non-Destructive Overlay)…**
 2. Mapire parses world brushes, detail brushes, displacements, entities, props, and 3D skyboxes (automatically filtering out `sky_camera` skybox shells so they do not pollute map bounds).
 3. All edits you make in Mapire are stored in a companion JSON sidecar next to the map (`<mapname>.mapire.json`) — your base `.vmf` remains untouched on disk.
 4. Mapire tracks the **SHA-256 hash** of the base VMF and reconciles entity overrides by **Hammer ID**:
    - If you later edit the base VMF in Hammer or re-decompile it, Mapire detects the hash change and safely skips any orphaned Hammer IDs with a clear warning instead of corrupting your map.
-5. When you are ready to build or hand off to Hammer, use **File → Export Merged VMF…** to write a clean new `.vmf` combining the base map and your sidecar edits.
+5. When you are ready to build or hand off to Hammer, use **File → Export VMF Scene (_mapire.vmf)…** to write a clean new `.vmf` combining the base map and your sidecar edits.
 
 ---
 

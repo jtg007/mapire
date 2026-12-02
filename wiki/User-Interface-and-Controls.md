@@ -21,10 +21,14 @@ Switch between views using the header buttons or number keys:
 
 ### 3D Camera Controls
 
-- **Orbit / Look:** Right-drag (or middle-drag) to rotate around the scene
-- **Pan:** Shift + drag (or WASD navigation when focused)
-- **Zoom:** Mouse wheel
+- **Orbit / Look:** Left-drag ground (in Select tool) or `Alt` + Left-drag (in any tool); Right-drag + `WASD` / `Q` / `E` to fly (`Shift` fast)
+- **Pan:** Middle-drag or `Shift` + Left-drag
+- **Zoom &amp; Ground Snap:** Mouse wheel to zoom; press `G` to snap to ground/tank eye height
 - **Camera Presets (`Overview ▾`):** jump directly to **Overview**, **BE Base**, **NF Base**, or adjust vertical exaggeration (`Height 1×`)
+
+### Interactive 5-Mode Minimap
+
+The inspector minimap tracks your active viewport rectangle (click or drag to pan instantly) and switches live between 5 analytical views — **Terrain**, **Topo** (256/1024 HU contours + water depth), **Slope** (`≤12°`, `12–25°`, `25–40°`, `>40°`), **Walkable**, and **Layout** — with an independent layout-marker toggle.
 
 ---
 
@@ -58,7 +62,7 @@ Switch between views using the header buttons or number keys:
 | `Ctrl+Shift+P` | Toggle Props visibility |
 | `Ctrl+Shift+B` | Toggle 3D Skybox overlay visibility |
 | `Ctrl+E` | Toggle **Expert Mode** |
-| `F1` | Open the built-in Controls & Shortcuts Guide |
+| `F1` | Open the built-in **Help → Controls &amp; Tools Guide…** |
 
 ---
 
@@ -83,7 +87,7 @@ If an existing layout has drifted or was edited asymmetrically, **Fix Sym** meas
 - **Straighten 4-Way (`↔ X + ↕ Y`):** aligns bases onto the primary axis and enforces full 4-way mirror symmetry.
 - **Mirror BE → NF / Mirror NF → BE:** mirrors one faction's half-space cleanly onto the other while keeping crossing routes intact.
 
-`Fix Sym` is **idempotent** (running it twice is a no-op) and briefly flashes the symmetry axis on the 2D canvas so you can immediately verify the result.
+`Fix Sym` is **idempotent** (running it twice is a no-op).
 
 ---
 

@@ -6,9 +6,15 @@ import json
 import os
 from pathlib import Path
 import stat
+import sys
 import textwrap
 
 import pytest
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Linux srcds_run PTY control harness requires POSIX shell and PTY",
+)
 
 import tools.runtime_smoke as smoke
 from tools.runtime_smoke import (

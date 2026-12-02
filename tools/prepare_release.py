@@ -22,12 +22,17 @@ ROOT_FILES: tuple[str, ...] = (
     "pyproject.toml",
     "requirements.txt",
     "terrain.sh",
+    "terrain.ps1",
+    "mapire.bat",
+    "build_exe.py",
+    "mapire.spec",
 )
 ROOT_DIRECTORIES: tuple[str, ...] = (
     "config",
     "core",
     "examples",
     "icons",
+    "packaging",
     "source",
     "tools",
     "ui",

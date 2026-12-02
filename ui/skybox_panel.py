@@ -21,8 +21,8 @@ import re
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QThread, Signal, Slot
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication,
     QBoxLayout,
@@ -72,13 +72,17 @@ from source.skybox_assets import (
 )
 from source.vmf_skybox_patch import VMFSkyboxPatchError, VMFSkyboxPatchResult, patch_vmf_skybox_file
 
+from .inspector_ui import ScrubSlider, inspector_field_label, inspector_footer, inspector_form, inspector_section
 from .project_controller import ProjectController
 
 PANORAMA_FILTER = "360° panoramas (*.hdr *.jpg *.jpeg *.png);;All files (*)"
-PREVIEW_FACE_PX = 96
+PREVIEW_FACE_PX = 72
 AUTO_FACE_SIZE = 0
 DEFAULT_SUN_BRIGHTNESS = 450
 DEFAULT_AMBIENT_BRIGHTNESS = 170
+_SUN_SLIDER_MAX = 1200
+_AMBIENT_SLIDER_MAX = 600
+_EXPOSURE_STEP_EV = 0.05
 # Horizontal-cross layout (row, column) of the six faces as seen from inside the cube.
 _CROSS_LAYOUT: dict[str, tuple[int, int]] = {
     "up": (0, 1),
@@ -90,6 +94,175 @@ _CROSS_LAYOUT: dict[str, tuple[int, int]] = {
 }
 _BYTES_PER_PIXEL = {"bgr888": 3.0, "dxt1": 0.5}
 _RECOVERABLE = (OSError, ValueError, SkyboxAssetError, VMFSkyboxPatchError, CoreError)
+
+
+def _clamp_u8(val: float) -> int:
+    return max(0, min(255, int(round(val))))
+
+
+def _exposure_words(ev: float) -> str:
+    if ev <= -2.0:
+        return "Very dark"
+    if ev <= -0.75:
+        return "Dark"
+    if ev <= -0.15:
+        return "Slightly dark"
+    if ev < 0.15:
+        return "Natural"
+    if ev < 0.75:
+        return "Slightly bright"
+    if ev < 2.0:
+        return "Bright"
+    return "Very bright"
+
+
+def _exposure_swatch(ev: float) -> QColor:
+    luma = max(0.08, min(1.0, 0.50 * (2.0 ** (ev * 0.45))))
+    return QColor(_clamp_u8(215 * luma), _clamp_u8(228 * luma), _clamp_u8(248 * luma))
+
+
+def _compass_words(degrees: float) -> str:
+    dirs = ("East", "North-East", "North", "North-West", "West", "South-West", "South", "South-East")
+    idx = int(round((degrees % 360.0) / 45.0)) % 8
+    return dirs[idx]
+
+
+def _sun_brightness_words(brightness: int) -> str:
+    if brightness < 120:
+        return "Night"
+    if brightness < 250:
+        return "Dusk / Dawn"
+    if brightness < 380:
+        return "Overcast"
+    if brightness < 560:
+        return "Daylight"
+    if brightness < 800:
+        return "Bright sun"
+    return "Harsh noon"
+
+
+def _sun_swatch(brightness: int) -> QColor:
+    t = max(0.0, min(1.0, (brightness / 750.0) ** 0.72))
+    return QColor(_clamp_u8(34 + 221 * t), _clamp_u8(40 + 196 * t), _clamp_u8(62 + 138 * (t ** 1.15)))
+
+
+def _ambient_brightness_words(brightness: int) -> str:
+    if brightness < 60:
+        return "Pitch dark"
+    if brightness < 130:
+        return "Deep shadows"
+    if brightness < 220:
+        return "Balanced"
+    if brightness < 340:
+        return "Soft shadows"
+    return "Bright fill"
+
+
+def _ambient_swatch(brightness: int) -> QColor:
+    t = max(0.0, min(1.0, (brightness / 420.0) ** 0.75))
+    return QColor(_clamp_u8(22 + 148 * t), _clamp_u8(28 + 168 * t), _clamp_u8(44 + 188 * t))
+
+
+class _LightPreviewBar(QWidget):
+    """Live visual preview showing how bright sunlit ground and shadows look at the current settings."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._sun = DEFAULT_SUN_BRIGHTNESS
+        self._ambient = DEFAULT_AMBIENT_BRIGHTNESS
+        self._enabled_matching = True
+        self.setFixedHeight(40)
+        self.setToolTip(
+            "Approximate in-game terrain brightness: sunlit ground vs. shadow side "
+            "(calibrated to Mapire's 2D/3D lighting)."
+        )
+
+    def set_lighting(self, sun_brightness: int, ambient_brightness: int, *, active: bool = True) -> None:
+        self._sun = max(1, int(sun_brightness))
+        self._ambient = max(1, int(ambient_brightness))
+        self._enabled_matching = bool(active)
+        self.update()
+
+    def _tone_colors(self) -> tuple[QColor, QColor, float, float]:
+        sun_norm = self._sun / float(DEFAULT_SUN_BRIGHTNESS)
+        amb_norm = self._ambient / float(DEFAULT_AMBIENT_BRIGHTNESS)
+        lit_f = min(1.65, 0.62 * sun_norm + 0.38 * amb_norm)
+        shd_f = min(1.40, 0.38 * amb_norm)
+
+        def _tonemap(v: float) -> float:
+            return v / (1.0 + 0.35 * max(0.0, v - 0.85))
+
+        lt = _tonemap(lit_f)
+        st = _tonemap(shd_f)
+        lit_col = QColor(_clamp_u8(168 * lt), _clamp_u8(156 * lt), _clamp_u8(126 * lt))
+        shd_col = QColor(_clamp_u8(116 * st), _clamp_u8(130 * st), _clamp_u8(154 * st))
+        return lit_col, shd_col, lit_f, shd_f
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(0.5, 0.5, max(1.0, self.width() - 1.0), max(1.0, self.height() - 1.0))
+        path = QPainterPath()
+        path.addRoundedRect(rect, 4.0, 4.0)
+        painter.fillPath(path, QColor("#151618"))
+        painter.setPen(QPen(QColor("#2c2f36"), 1.0))
+        painter.drawPath(path)
+
+        lit_col, shd_col, lit_f, shd_f = self._tone_colors()
+        active = self._enabled_matching and self.isEnabled()
+
+        # Left: mini 3D lit sphere showing sun vs shadow contrast
+        sphere_r = 12.0
+        cx = rect.left() + 20.0
+        cy = rect.center().y()
+        grad = QRadialGradient(QPointF(cx - 4.0, cy - 4.5), sphere_r * 1.45)
+        grad.setColorAt(0.0, lit_col.lighter(118))
+        grad.setColorAt(0.55, lit_col)
+        grad.setColorAt(1.0, shd_col)
+        painter.setPen(QPen(QColor(255, 255, 255, 55 if active else 25), 1.0))
+        painter.setBrush(QBrush(grad))
+        painter.drawEllipse(QPointF(cx, cy), sphere_r, sphere_r)
+
+        # Right: 2-tone Sun | Shade swatch strip
+        chip_w = 54.0
+        chip_h = 18.0
+        chip_x = rect.right() - chip_w - 8.0
+        chip_y = rect.center().y() - chip_h * 0.5
+        chip_rect = QRectF(chip_x, chip_y, chip_w, chip_h)
+        chip_path = QPainterPath()
+        chip_path.addRoundedRect(chip_rect, 3.0, 3.0)
+        painter.save()
+        painter.setClipPath(chip_path)
+        painter.fillRect(QRectF(chip_x, chip_y, chip_w * 0.5, chip_h), lit_col)
+        painter.fillRect(QRectF(chip_x + chip_w * 0.5, chip_y, chip_w * 0.5, chip_h), shd_col)
+        painter.restore()
+        painter.setPen(QPen(QColor("#3d414b"), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawPath(chip_path)
+
+        # Middle: plain-language brightness & shadow readout
+        text_left = rect.left() + 40.0
+        text_w = max(40.0, chip_x - text_left - 8.0)
+        top_rect = QRectF(text_left, rect.top() + 4.0, text_w, 16.0)
+        bot_rect = QRectF(text_left, rect.top() + 20.0, text_w, 15.0)
+        if active:
+            summary = f"{_sun_brightness_words(self._sun)} · {_ambient_brightness_words(self._ambient)}"
+            lit_pct = int(round(lit_f * 100.0))
+            shd_pct = int(round(shd_f * 100.0))
+            detail = f"Sunlit {lit_pct}% · Shadow {shd_pct}% (100% = default day)"
+            painter.setPen(QColor("#e5e7eb"))
+        else:
+            summary = "Using default map lighting"
+            detail = "Enable matching above to adjust sun & shadows"
+            painter.setPen(QColor("#7c828f"))
+        painter.drawText(top_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, summary)
+        small = painter.font()
+        small.setPointSizeF(max(7.5, small.pointSizeF() - 1.0))
+        painter.setFont(small)
+        painter.setPen(QColor("#848a96" if active else "#5a606c"))
+        painter.drawText(bot_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, detail)
+        painter.end()
 
 
 def suggested_skyname(map_name: str) -> str:
@@ -179,32 +352,43 @@ class SkyboxPanel(QWidget):
 
     # ------------------------------------------------------------------ UI
     @staticmethod
-    def _fixed_height(group: QGroupBox) -> QGroupBox:
-        group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
-        return group
+    def _fixed_height(widget: QWidget) -> QWidget:
+        widget.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        return widget
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        outer.addWidget(scroll)
+        outer.addWidget(scroll, 1)
         body = QWidget(scroll)
         scroll.setWidget(body)
-        columns = QBoxLayout(QBoxLayout.Direction.LeftToRight, body)
+        columns = QBoxLayout(QBoxLayout.Direction.TopToBottom, body)
         self._columns = columns
-        columns.setContentsMargins(8, 8, 8, 8)
-        columns.setSpacing(12)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(0)
         left = QVBoxLayout()
-        columns.addLayout(left, 3)
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(0)
+        columns.addLayout(left, 0)
         right = QVBoxLayout()
-        columns.addLayout(right, 2)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(0)
+        columns.addLayout(right, 0)
 
         # 1 · Panorama -------------------------------------------------------
-        source_group = self._fixed_height(QGroupBox("1 · Panorama", body))
-        source_form = QFormLayout(source_group)
+        pano_hint = QLabel("360° equirectangular", body)
+        pano_hint.setObjectName("hintLabel")
+        source_group, source_box = inspector_section(body, "PANORAMA", pano_hint)
+        self._fixed_height(source_group)
+        source_form = inspector_form()
         path_row = QHBoxLayout()
+        path_row.setContentsMargins(0, 0, 0, 0)
+        path_row.setSpacing(6)
         self.panorama_edit = QLineEdit(source_group)
         self.panorama_edit.setReadOnly(True)
         self.panorama_edit.setPlaceholderText("360° equirectangular image (.hdr, .jpg, .png) – 8k HDR recommended")
@@ -212,21 +396,24 @@ class SkyboxPanel(QWidget):
         self.open_button.clicked.connect(self.choose_panorama)
         path_row.addWidget(self.panorama_edit, 1)
         path_row.addWidget(self.open_button)
-        source_form.addRow("Image", path_row)
-        self.image_info_label = QLabel("—", source_group)
+        source_form.addRow(inspector_field_label(source_group, "Image", min_width=92), path_row)
+        self.image_info_label = QLabel("", source_group)
         self.image_info_label.setObjectName("hintLabel")
         self.image_info_label.setWordWrap(True)
-        source_form.addRow("", self.image_info_label)
+        source_form.addRow(QLabel("", source_group), self.image_info_label)
+        source_form.setRowVisible(self.image_info_label, False)
         self.skyname_edit = QLineEdit(source_group)
         self.skyname_edit.setPlaceholderText("tg_mymap_sky")
         self.skyname_edit.setToolTip("Source skybox name (letters, digits, _). Files: materials/skybox/<name>ft.vtf …")
-        source_form.addRow("Sky name", self.skyname_edit)
+        source_form.addRow(inspector_field_label(source_group, "Sky name", min_width=92), self.skyname_edit)
         self._source_form = source_form
+        source_box.addLayout(source_form)
         left.addWidget(source_group)
 
         # 2 · Sky look (needs Convert) --------------------------------------
-        look_group = self._fixed_height(QGroupBox("2 · Sky look", body))
-        look_form = QFormLayout(look_group)
+        look_group, look_box = inspector_section(body, "SKY LOOK")
+        self._fixed_height(look_group)
+        look_form = inspector_form(h_spacing=10, v_spacing=7)
         self.face_size_combo = QComboBox(look_group)
         self.face_size_combo.addItem("Auto (from image)", AUTO_FACE_SIZE)
         for size in SKYBOX_FACE_SIZES_PX:
@@ -235,115 +422,145 @@ class SkyboxPanel(QWidget):
             "Resolution per cube face. Auto = image width / 4 (8k → 2048, 4k → 1024); "
             "larger than the image adds no detail."
         )
-        look_form.addRow("Face size", self.face_size_combo)
+        look_form.addRow(inspector_field_label(look_group, "Face size", min_width=92), self.face_size_combo)
         self.format_combo = QComboBox(look_group)
         labels = {"bgr888": "BGR888 – lossless (no banding)", "dxt1": "DXT1 – compressed, 6× smaller"}
         for name in SKYBOX_FORMATS:
             self.format_combo.addItem(labels.get(name, name), name)
-        look_form.addRow("VTF format", self.format_combo)
+        look_form.addRow(inspector_field_label(look_group, "VTF format", min_width=92), self.format_combo)
         self._look_form = look_form
+
+        # Exposure: ScrubSlider with live brightness dot + hidden synced spinbox
         self.exposure_spin = QDoubleSpinBox(look_group)
         self.exposure_spin.setRange(*SKYBOX_EXPOSURE_RANGE_EV)
         self.exposure_spin.setSingleStep(0.25)
         self.exposure_spin.setDecimals(2)
         self.exposure_spin.setSuffix(" EV")
-        self.exposure_spin.setToolTip("Brighter (+) or darker (−) sky in photographic stops; +1 EV = twice as bright.")
-        look_form.addRow("Exposure", self.exposure_spin)
+        self.exposure_spin.setVisible(False)
+        self.exposure_slider = ScrubSlider(look_group)
+        self.exposure_slider.setRange(
+            int(round(SKYBOX_EXPOSURE_RANGE_EV[0] / _EXPOSURE_STEP_EV)),
+            int(round(SKYBOX_EXPOSURE_RANGE_EV[1] / _EXPOSURE_STEP_EV)),
+        )
+        self.exposure_slider.setValue(0)
+        self.exposure_slider.set_bipolar(True)
+        self.exposure_slider.setToolTip("Brighter (+) or darker (−) sky in photographic stops; +1 EV = twice as bright.")
+        look_form.addRow(inspector_field_label(look_group, "Exposure", min_width=92), self.exposure_slider)
+
+        # Rotation: ScrubSlider with compass direction + hidden synced spinbox
         self.rotation_spin = QDoubleSpinBox(look_group)
         self.rotation_spin.setRange(0.0, 359.9)
         self.rotation_spin.setSingleStep(15.0)
         self.rotation_spin.setDecimals(1)
         self.rotation_spin.setSuffix(" °")
         self.rotation_spin.setWrapping(True)
-        self.rotation_spin.setToolTip(
+        self.rotation_spin.setVisible(False)
+        self.rotation_slider = ScrubSlider(look_group)
+        self.rotation_slider.setRange(0, 359)
+        self.rotation_slider.setValue(0)
+        self.rotation_slider.setToolTip(
             "Turns the whole sky counter-clockwise; the sun direction and shadows turn with it "
             "(e.g. keep the sun out of one team's line of sight)."
         )
-        look_form.addRow("Rotation", self.rotation_spin)
+        look_form.addRow(inspector_field_label(look_group, "Rotation", min_width=92), self.rotation_slider)
+
         self.size_label = QLabel(look_group)
         self.size_label.setObjectName("hintLabel")
-        look_form.addRow("", self.size_label)
+        look_form.addRow(QLabel("", look_group), self.size_label)
+        look_box.addLayout(look_form)
         left.addWidget(look_group)
 
         # 3 · Light & fog (applies immediately) -----------------------------
-        light_group = self._fixed_height(QGroupBox("3 · Light && fog", body))
-        light_form = QFormLayout(light_group)
+        light_group, light_box = inspector_section(body, "LIGHT & FOG")
+        self._fixed_height(light_group)
         self.match_atmosphere_check = QCheckBox("Match sun direction, light and fog colour to the sky", light_group)
         self.match_atmosphere_check.setChecked(True)
-        light_form.addRow(self.match_atmosphere_check)
+        light_box.addWidget(self.match_atmosphere_check)
+        light_form = inspector_form(h_spacing=10, v_spacing=7)
+
         self.sun_brightness_spin = QSpinBox(light_group)
         self.sun_brightness_spin.setRange(*SKYBOX_BRIGHTNESS_RANGE)
         self.sun_brightness_spin.setSingleStep(25)
         self.sun_brightness_spin.setValue(DEFAULT_SUN_BRIGHTNESS)
-        self.sun_brightness_spin.setToolTip("light_environment _light brightness (starter default 450).")
-        light_form.addRow("Sun brightness", self.sun_brightness_spin)
+        self.sun_brightness_spin.setVisible(False)
+        self.sun_brightness_slider = ScrubSlider(light_group)
+        self.sun_brightness_slider.setRange(SKYBOX_BRIGHTNESS_RANGE[0], _SUN_SLIDER_MAX)
+        self.sun_brightness_slider.setValue(DEFAULT_SUN_BRIGHTNESS)
+        self.sun_brightness_slider.setToolTip(
+            "Direct sunlight intensity (light_environment _light; 450 = normal daylight)."
+        )
+        light_form.addRow(inspector_field_label(light_group, "Sun brightness", min_width=92), self.sun_brightness_slider)
+
         self.ambient_brightness_spin = QSpinBox(light_group)
         self.ambient_brightness_spin.setRange(*SKYBOX_BRIGHTNESS_RANGE)
         self.ambient_brightness_spin.setSingleStep(10)
         self.ambient_brightness_spin.setValue(DEFAULT_AMBIENT_BRIGHTNESS)
-        self.ambient_brightness_spin.setToolTip("light_environment _ambient brightness (starter default 170).")
-        light_form.addRow("Ambient brightness", self.ambient_brightness_spin)
+        self.ambient_brightness_spin.setVisible(False)
+        self.ambient_brightness_slider = ScrubSlider(light_group)
+        self.ambient_brightness_slider.setRange(SKYBOX_BRIGHTNESS_RANGE[0], _AMBIENT_SLIDER_MAX)
+        self.ambient_brightness_slider.setValue(DEFAULT_AMBIENT_BRIGHTNESS)
+        self.ambient_brightness_slider.setToolTip(
+            "Shadow & indirect sky fill brightness (light_environment _ambient; 170 = balanced shadows)."
+        )
+        light_form.addRow(inspector_field_label(light_group, "Ambient light", min_width=92), self.ambient_brightness_slider)
+        light_box.addLayout(light_form)
+
+        self.light_preview_bar = _LightPreviewBar(light_group)
+        light_box.addWidget(self.light_preview_bar)
+
         self.env_sun_check = QCheckBox("Sun sprite in the sky (env_sun)", light_group)
         self.env_sun_check.setChecked(True)
-        light_form.addRow(self.env_sun_check)
+        light_box.addWidget(self.env_sun_check)
         for widget in (self.match_atmosphere_check, self.env_sun_check):
             widget.toggled.connect(self._export_options_changed)
         for spin in (self.sun_brightness_spin, self.ambient_brightness_spin):
             spin.editingFinished.connect(self._export_options_changed)
         left.addWidget(light_group)
 
-        actions = QHBoxLayout()
-        self.convert_button = QPushButton("Convert && use in project", body)
-        self.convert_button.setObjectName("primaryButton")
-        self.convert_button.clicked.connect(self.convert_selected)
-        self.remove_button = QPushButton("Remove skybox", body)
-        self.remove_button.clicked.connect(self.remove_skybox)
-        actions.addWidget(self.convert_button)
-        actions.addWidget(self.remove_button)
-        actions.addStretch(1)
-        left.addLayout(actions)
-
-        # 4 · Existing VMF ---------------------------------------------------
-        vmf_group = self._fixed_height(QGroupBox("4 · Apply to an existing VMF (optional)", body))
-        vmf_form = QFormLayout(vmf_group)
+        # 4 · Existing VMF (Expert) -----------------------------------------
+        vmf_hint = QLabel("Optional", body)
+        vmf_hint.setObjectName("hintLabel")
+        vmf_group, vmf_box = inspector_section(body, "APPLY TO EXISTING VMF", vmf_hint)
+        self._fixed_height(vmf_group)
+        vmf_form = inspector_form()
         vmf_row = QHBoxLayout()
+        vmf_row.setContentsMargins(0, 0, 0, 0)
+        vmf_row.setSpacing(6)
         self.vmf_edit = QLineEdit(vmf_group)
         self.vmf_edit.setPlaceholderText("Any Hammer .vmf – patched in place, original kept as *.pre-skybox.vmf")
         vmf_browse = QPushButton("Browse…", vmf_group)
         vmf_browse.clicked.connect(self._choose_vmf)
         vmf_row.addWidget(self.vmf_edit, 1)
         vmf_row.addWidget(vmf_browse)
-        vmf_form.addRow("VMF", vmf_row)
+        vmf_form.addRow(inspector_field_label(vmf_group, "VMF", min_width=78), vmf_row)
         game_row = QHBoxLayout()
+        game_row.setContentsMargins(0, 0, 0, 0)
+        game_row.setSpacing(6)
         self.game_edit = QLineEdit(vmf_group)
         self.game_edit.setPlaceholderText("optional: …/Empires/empires – sky files are copied to materials/skybox/")
         game_browse = QPushButton("Browse…", vmf_group)
         game_browse.clicked.connect(self._choose_game_dir)
         game_row.addWidget(self.game_edit, 1)
         game_row.addWidget(game_browse)
-        vmf_form.addRow("Game dir", game_row)
+        vmf_form.addRow(inspector_field_label(vmf_group, "Game dir", min_width=78), game_row)
+        vmf_box.addLayout(vmf_form)
         self.apply_vmf_button = QPushButton("Apply skybox to VMF", vmf_group)
         self.apply_vmf_button.clicked.connect(self.apply_to_selected_vmf)
-        vmf_form.addRow(self.apply_vmf_button)
+        vmf_box.addWidget(self.apply_vmf_button)
         left.addWidget(vmf_group)
         self.vmf_group = vmf_group
-
-        self.progress = QProgressBar(body)
-        self.progress.setRange(0, 0)
-        self.progress.setTextVisible(False)
-        self.progress.setMaximumHeight(6)
-        self.progress.hide()
-        left.addWidget(self.progress)
-        self.status_label = QLabel(body)
-        self.status_label.setWordWrap(True)
-        self.status_label.setObjectName("hintLabel")
-        left.addWidget(self.status_label)
-        left.addStretch(1)
+        self._left_spacer = QWidget(body)
+        self._left_spacer.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
+        self._left_spacer.hide()
+        left.addWidget(self._left_spacer)
 
         # Preview ------------------------------------------------------------
-        preview_group = self._fixed_height(QGroupBox("Preview", body))
-        preview_layout = QVBoxLayout(preview_group)
+        preview_hint = QLabel("Cubemap cross", body)
+        preview_hint.setObjectName("hintLabel")
+        preview_group, preview_layout = inspector_section(body, "PREVIEW", preview_hint, divider=False)
+        self._fixed_height(preview_group)
         grid = QGridLayout()
+        grid.setContentsMargins(0, 2, 0, 2)
         grid.setSpacing(2)
         self.face_labels: dict[str, QLabel] = {}
         for suffix, (row, column) in _CROSS_LAYOUT.items():
@@ -353,7 +570,12 @@ class SkyboxPanel(QWidget):
             label.setObjectName("skyFace")
             grid.addWidget(label, row, column)
             self.face_labels[suffix] = label
-        preview_layout.addLayout(grid)
+        grid_wrap = QHBoxLayout()
+        grid_wrap.setContentsMargins(0, 0, 0, 0)
+        grid_wrap.addStretch(1)
+        grid_wrap.addLayout(grid)
+        grid_wrap.addStretch(1)
+        preview_layout.addLayout(grid_wrap)
         self.stale_label = QLabel(preview_group)
         self.stale_label.setObjectName("hintLabel")
         self.stale_label.setProperty("error", True)
@@ -362,23 +584,169 @@ class SkyboxPanel(QWidget):
         preview_layout.addWidget(self.stale_label)
         self.atmosphere_label = QLabel(preview_group)
         self.atmosphere_label.setTextFormat(Qt.TextFormat.RichText)
+        self.atmosphere_label.setObjectName("hintLabel")
         self.atmosphere_label.setWordWrap(True)
         preview_layout.addWidget(self.atmosphere_label)
         right.addWidget(preview_group)
         right.addStretch(1)
 
+        # Clean pinned studio footer matching the Terrain tab
+        footer, footer_box = inspector_footer(self)
+        actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setSpacing(6)
+        self.convert_button = QPushButton("Convert && use in project", footer)
+        self.convert_button.setObjectName("primaryButton")
+        self.convert_button.setMinimumHeight(32)
+        self.convert_button.clicked.connect(self.convert_selected)
+        self.remove_button = QPushButton("Remove skybox", footer)
+        self.remove_button.setMinimumHeight(32)
+        self.remove_button.clicked.connect(self.remove_skybox)
+        actions.addWidget(self.convert_button, 2)
+        actions.addWidget(self.remove_button, 1)
+        footer_box.addLayout(actions)
+        self.progress = QProgressBar(footer)
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setMaximumHeight(5)
+        self.progress.hide()
+        footer_box.addWidget(self.progress)
+        self.status_label = QLabel(footer)
+        self.status_label.setWordWrap(True)
+        self.status_label.setObjectName("hintLabel")
+        self.status_label.hide()
+        footer_box.addWidget(self.status_label)
+        outer.addWidget(footer, 0)
+
+        # Bidirectional sync: ScrubSliders <-> hidden backing spinboxes
+        self._slider_sync = False
+        self.exposure_slider.valueChanged.connect(self._on_exposure_slider_moved)
+        self.rotation_slider.valueChanged.connect(self._on_rotation_slider_moved)
+        self.sun_brightness_slider.valueChanged.connect(self._on_sun_slider_moved)
+        self.sun_brightness_slider.sliderReleased.connect(self._export_options_changed)
+        self.ambient_brightness_slider.valueChanged.connect(self._on_ambient_slider_moved)
+        self.ambient_brightness_slider.sliderReleased.connect(self._export_options_changed)
+
+        self.exposure_spin.valueChanged.connect(self._on_exposure_spin_changed)
+        self.rotation_spin.valueChanged.connect(self._on_rotation_spin_changed)
+        self.sun_brightness_spin.valueChanged.connect(self._on_sun_spin_changed)
+        self.ambient_brightness_spin.valueChanged.connect(self._on_ambient_spin_changed)
+
         self.vmf_edit.textChanged.connect(lambda _text: self._update_enabled())
         self.skyname_edit.textChanged.connect(lambda _text: self._update_hints())
         self.face_size_combo.currentIndexChanged.connect(lambda _index: self._update_hints())
         self.format_combo.currentIndexChanged.connect(lambda _index: self._update_hints())
-        self.exposure_spin.valueChanged.connect(lambda _value: self._update_hints())
-        self.rotation_spin.valueChanged.connect(lambda _value: self._update_hints())
+        self._sync_sliders_from_spins()
+
+    def _sync_sliders_from_spins(self) -> None:
+        self._slider_sync = True
+        try:
+            ev = float(self.exposure_spin.value())
+            self.exposure_slider.setValue(int(round(ev / _EXPOSURE_STEP_EV)))
+            self.exposure_slider.set_display_text(_exposure_words(ev), f"{ev:+.2f} EV")
+            self.exposure_slider.set_swatch_color(_exposure_swatch(ev))
+
+            deg = float(self.rotation_spin.value()) % 360.0
+            self.rotation_slider.setValue(int(round(deg)) % 360)
+            self.rotation_slider.set_display_text(_compass_words(deg), f"{deg:.0f}°")
+
+            sun = int(self.sun_brightness_spin.value())
+            self.sun_brightness_slider.setValue(min(_SUN_SLIDER_MAX, max(SKYBOX_BRIGHTNESS_RANGE[0], sun)))
+            self.sun_brightness_slider.set_display_text(_sun_brightness_words(sun), str(sun))
+            self.sun_brightness_slider.set_swatch_color(_sun_swatch(sun))
+
+            amb = int(self.ambient_brightness_spin.value())
+            self.ambient_brightness_slider.setValue(min(_AMBIENT_SLIDER_MAX, max(SKYBOX_BRIGHTNESS_RANGE[0], amb)))
+            self.ambient_brightness_slider.set_display_text(_ambient_brightness_words(amb), str(amb))
+            self.ambient_brightness_slider.set_swatch_color(_ambient_swatch(amb))
+
+            self.light_preview_bar.set_lighting(sun, amb, active=self.match_atmosphere_check.isChecked())
+        finally:
+            self._slider_sync = False
+
+    def _on_exposure_slider_moved(self, step: int) -> None:
+        if self._slider_sync:
+            return
+        ev = round(step * _EXPOSURE_STEP_EV, 2)
+        self._slider_sync = True
+        try:
+            self.exposure_spin.setValue(ev)
+            self.exposure_slider.set_display_text(_exposure_words(ev), f"{ev:+.2f} EV")
+            self.exposure_slider.set_swatch_color(_exposure_swatch(ev))
+        finally:
+            self._slider_sync = False
+        self._update_hints()
+
+    def _on_rotation_slider_moved(self, deg: int) -> None:
+        if self._slider_sync:
+            return
+        self._slider_sync = True
+        try:
+            self.rotation_spin.setValue(float(deg))
+            self.rotation_slider.set_display_text(_compass_words(deg), f"{deg}°")
+        finally:
+            self._slider_sync = False
+        self._update_hints()
+
+    def _on_sun_slider_moved(self, val: int) -> None:
+        if self._slider_sync:
+            return
+        self._slider_sync = True
+        try:
+            self.sun_brightness_spin.setValue(val)
+            self.sun_brightness_slider.set_display_text(_sun_brightness_words(val), str(val))
+            self.sun_brightness_slider.set_swatch_color(_sun_swatch(val))
+            self.light_preview_bar.set_lighting(
+                val, int(self.ambient_brightness_spin.value()), active=self.match_atmosphere_check.isChecked()
+            )
+        finally:
+            self._slider_sync = False
+        if not self._syncing and not self.sun_brightness_slider.isSliderDown():
+            self._export_options_changed()
+
+    def _on_ambient_slider_moved(self, val: int) -> None:
+        if self._slider_sync:
+            return
+        self._slider_sync = True
+        try:
+            self.ambient_brightness_spin.setValue(val)
+            self.ambient_brightness_slider.set_display_text(_ambient_brightness_words(val), str(val))
+            self.ambient_brightness_slider.set_swatch_color(_ambient_swatch(val))
+            self.light_preview_bar.set_lighting(
+                int(self.sun_brightness_spin.value()), val, active=self.match_atmosphere_check.isChecked()
+            )
+        finally:
+            self._slider_sync = False
+        if not self._syncing and not self.ambient_brightness_slider.isSliderDown():
+            self._export_options_changed()
+
+    def _on_exposure_spin_changed(self, _value: float) -> None:
+        if not self._slider_sync:
+            self._sync_sliders_from_spins()
+        self._update_hints()
+
+    def _on_rotation_spin_changed(self, _value: float) -> None:
+        if not self._slider_sync:
+            self._sync_sliders_from_spins()
+        self._update_hints()
+
+    def _on_sun_spin_changed(self, _value: int) -> None:
+        if not self._slider_sync:
+            self._sync_sliders_from_spins()
+
+    def _on_ambient_spin_changed(self, _value: int) -> None:
+        if not self._slider_sync:
+            self._sync_sliders_from_spins()
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        # D-142: stack the preview under the controls when the panel is a narrow side column.
-        direction = QBoxLayout.Direction.TopToBottom if self.width() < 820 else QBoxLayout.Direction.LeftToRight
+        # D-142: stack the preview tightly under the controls when the panel is a narrow side column.
+        stacked = self.width() < 820
+        direction = QBoxLayout.Direction.TopToBottom if stacked else QBoxLayout.Direction.LeftToRight
         if self._columns.direction() != direction:
             self._columns.setDirection(direction)
+        self._columns.setStretch(0, 0 if stacked else 3)
+        self._columns.setStretch(1, 0 if stacked else 2)
+        self._left_spacer.setVisible(not stacked)
         super().resizeEvent(event)
 
     def set_expert_mode(self, expert: bool) -> None:
@@ -487,8 +855,17 @@ class SkyboxPanel(QWidget):
         self.remove_button.setEnabled(idle and has_sky)
         self.match_atmosphere_check.setEnabled(idle)
         self.env_sun_check.setEnabled(idle)
+        self.exposure_slider.setEnabled(idle)
+        self.rotation_slider.setEnabled(idle)
         self.sun_brightness_spin.setEnabled(idle and matching)
         self.ambient_brightness_spin.setEnabled(idle and matching)
+        self.sun_brightness_slider.setEnabled(idle and matching)
+        self.ambient_brightness_slider.setEnabled(idle and matching)
+        self.light_preview_bar.set_lighting(
+            int(self.sun_brightness_spin.value()),
+            int(self.ambient_brightness_spin.value()),
+            active=idle and matching,
+        )
         self.apply_vmf_button.setEnabled(idle and has_sky and bool(self.vmf_edit.text().strip()))
 
     @staticmethod
@@ -547,6 +924,7 @@ class SkyboxPanel(QWidget):
         except (OSError, ValueError) as error:
             self._panorama_width = None
             self.image_info_label.setText(f"Cannot read image header: {error}")
+            self._source_form.setRowVisible(self.image_info_label, True)
             return
         self._panorama_width = width
         kind = "HDR" if is_hdr else "LDR (8-bit – HDR measures sun and light better)"
@@ -555,6 +933,7 @@ class SkyboxPanel(QWidget):
             f"{width} × {height} px · {kind} · native face size "
             f"{auto_face_size(width, SKYBOX_FACE_SIZES_PX)} px{ratio}"
         )
+        self._source_form.setRowVisible(self.image_info_label, True)
 
     def choose_panorama(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Open 360° panorama", "", PANORAMA_FILTER)
@@ -744,6 +1123,7 @@ class SkyboxPanel(QWidget):
 
     def _report(self, text: str, *, error: bool = False) -> None:
         self.status_label.setText(text)
+        self.status_label.setVisible(bool(text))
         self.status_label.setProperty("error", error)
         self.status_label.style().unpolish(self.status_label)
         self.status_label.style().polish(self.status_label)

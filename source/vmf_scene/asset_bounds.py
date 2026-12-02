@@ -118,7 +118,9 @@ def _normalize_model_path(model_path: str) -> str:
 
 
 def _default_cache_path() -> Path:
-    return Path.home() / ".cache" / "mapire" / "mdl_bounds_cache_v1.json"
+    from core.app_paths import user_cache_dir
+
+    return user_cache_dir("mapire") / "mdl_bounds_cache_v1.json"
 
 
 def _discover_map_asset_dirs(vmf_path: Path | None) -> list[Path]:

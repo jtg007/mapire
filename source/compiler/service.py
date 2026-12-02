@@ -7,13 +7,52 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from time import monotonic
-from typing import Sequence
+from typing import Any, Sequence
 
 from ..terrain_materials import install_custom_terrain_materials
 from .detail_vbsp import DETAIL_VBSP_NAME, install_detail_vbsp
 from .errors import CompileRequestError
 from .results import CompileDiagnostic, CompileResult, CompileStage, DiagnosticSeverity
+
+
+def _compiler_subprocess_kwargs(
+    compiler_executable: Path,
+    *,
+    cwd: Path,
+    timeout_seconds: float | None,
+) -> dict[str, Any]:
+    """Return platform-safe ``subprocess.run`` kwargs for Source SDK compilers.
+
+    On Windows this suppresses flashing console windows (``CREATE_NO_WINDOW``)
+    and prepends the compiler's ``bin`` directory to ``PATH`` so companion DLLs
+    (``tier0.dll``, ``vstdlib.dll``, ``filesystem_stdio.dll``) resolve reliably
+    even when ``cwd`` is a separate map output folder.
+    """
+
+    kwargs: dict[str, Any] = {
+        "cwd": cwd,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout_seconds,
+        "check": False,
+        "shell": False,
+    }
+    if sys.platform == "win32":
+        create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        if create_no_window:
+            kwargs["creationflags"] = create_no_window
+        bin_dir = os.fspath(Path(compiler_executable).parent)
+        env = os.environ.copy()
+        existing_path = env.get("PATH", "")
+        parts = existing_path.split(os.pathsep) if existing_path else []
+        if bin_dir and not any(os.path.normcase(part) == os.path.normcase(bin_dir) for part in parts):
+            env["PATH"] = f"{bin_dir}{os.pathsep}{existing_path}" if existing_path else bin_dir
+        kwargs["env"] = env
+    return kwargs
 
 
 def _read_vmf_text(vmf_path: Path) -> str:
@@ -276,12 +315,11 @@ class VBSPCompileService:
         try:
             process = subprocess.run(
                 list(command),
-                cwd=request.working_directory or request.input_vmf_path.parent,
-                capture_output=True,
-                text=True,
-                timeout=request.timeout_seconds,
-                check=False,
-                shell=False,
+                **_compiler_subprocess_kwargs(
+                    request.compiler_executable,
+                    cwd=request.working_directory or request.input_vmf_path.parent,
+                    timeout_seconds=request.timeout_seconds,
+                ),
             )
         except subprocess.TimeoutExpired as error:
             return failure(

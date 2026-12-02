@@ -4,22 +4,31 @@ from __future__ import annotations
 
 from math import isfinite
 
-from PySide6.QtWidgets import QPlainTextEdit, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
 from core import LayoutAnalysisResult, WarningCode
 
+from .inspector_ui import inspector_section
 
-class AnalysisPanel(QWidget):
+
+class AnalysisPanel(QFrame):
     """Render measurements and warnings without adding UI heuristics."""
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
-        self._text = QPlainTextEdit(self)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self._summary_badge = QLabel("", self)
+        self._summary_badge.setObjectName("hintLabel")
+        sec, sec_layout = inspector_section(self, "LAYOUT ANALYSIS", self._summary_badge, divider=False)
+        self._text = QPlainTextEdit(sec)
+        self._text.setObjectName("inspectorReadout")
         self._text.setReadOnly(True)
-        self._text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self._text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        sec_layout.addWidget(self._text, 1)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(6, 4, 6, 4)
-        layout.addWidget(self._text)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(sec, 1)
         self.setMinimumHeight(150)
 
     @property
@@ -60,6 +69,9 @@ class AnalysisPanel(QWidget):
                 f"- {distance.route_id}: {self._distance(distance.distance_hu)} HU"
                 for distance in result.route_distances
             )
+        connected = result.connectivity.base_connectivity
+        self._summary_badge.setText("Connected" if connected else "Disconnected")
+        self._summary_badge.setStyleSheet("color: #5ec285;" if connected else "color: #d9a24c;")
         self._text.setPlainText("\n".join(lines))
 
     @staticmethod

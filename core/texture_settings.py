@@ -17,6 +17,7 @@ import re
 import tempfile
 from typing import Any
 
+from .app_paths import user_config_dir
 from .errors import CoreError, SerializationError
 
 SEAMLESS_REPEAT_HU_RANGE: tuple[float, float] = (64.0, 4096.0)
@@ -445,7 +446,7 @@ _BUILTIN_PRESET_KEYS = frozenset(preset.key for preset in BUILTIN_TEXTURE_PRESET
 def default_custom_presets_path() -> Path:
     """Default per-user JSON store for custom texture presets."""
 
-    return Path.home() / ".config" / "terrain_generator" / "texture_presets.json"
+    return user_config_dir("terrain_generator") / "texture_presets.json"
 
 
 def _slugify_preset_key(title: str) -> str:
