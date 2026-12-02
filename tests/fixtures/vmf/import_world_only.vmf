@@ -1,0 +1,21 @@
+world
+{
+    "id" "1"
+    "world_note" "kept"
+    "world_note" "kept_again"
+    solid
+    {
+        "id" "10"
+        "solid_note" "raw"
+        side
+        {
+            "id" "100"
+            "plane" "(0 0 0) (1 0 0) (0 1 0)"
+        }
+        side
+        {
+            "id" "101"
+            "material" "TOOLS/TOOLSSKYBOX"
+        }
+    }
+}

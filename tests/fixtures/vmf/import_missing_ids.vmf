@@ -1,0 +1,15 @@
+world
+{
+    "world_note" "no id"
+}
+entity
+{
+    "classname" "info_target"
+    solid
+    {
+        side
+        {
+            "material" "TOOLS/TOOLSSKYBOX"
+        }
+    }
+}

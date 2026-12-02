@@ -1,0 +1,20 @@
+world
+{
+    "id" "1"
+    solid
+    {
+        "id" "12"
+        side
+        {
+            "id" "30"
+        }
+    }
+    solid
+    {
+        "id" "12"
+        side
+        {
+            "id" "30"
+        }
+    }
+}

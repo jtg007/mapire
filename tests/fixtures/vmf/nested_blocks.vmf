@@ -1,0 +1,15 @@
+world
+{
+    "classname" "worldspawn"
+    solid
+    {
+        side
+        {
+            "id" "3"
+        }
+    }
+    unknown_section
+    {
+        "opaque_key" "opaque_value"
+    }
+}

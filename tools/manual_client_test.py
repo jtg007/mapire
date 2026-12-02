@@ -17,7 +17,10 @@ import ipaddress
 import json
 import math
 import os
-import pty
+try:
+    import pty
+except ImportError:  # Windows has no POSIX pty/termios
+    pty = None  # type: ignore[assignment]
 from pathlib import Path
 import re
 import shutil

@@ -19,6 +19,7 @@ ENV/
 output/
 *.bsp
 *.vmf
+!tests/fixtures/vmf/*.vmf
 *.png
 !docs/screenshots/*.png
 *.raw

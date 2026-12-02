@@ -201,8 +201,8 @@ def test_gui_vmf_scene_mode_locks_procedural_and_renders_fast(tmp_path: Path):
     _app()
     src = REAL_DECOMPILED_VMF if REAL_DECOMPILED_VMF.is_file() else (tmp_path / "fallback.vmf")
     if not src.is_file():
-        from tests.test_vmf_scene_loader import _build_synthetic_vmf
-        _build_synthetic_vmf(src)
+        from tests.test_vmf_scene_loader import _write_synthetic_bspsource_vmf
+        _write_synthetic_bspsource_vmf(src)
 
     win = MainWindow(ProjectController(new_project_state()))
     win.resize(1024, 720)

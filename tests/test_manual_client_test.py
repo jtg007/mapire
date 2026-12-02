@@ -7,10 +7,11 @@ import sys
 
 import pytest
 
-pytestmark = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="Linux srcds_run manual client harness uses POSIX shell scripts",
-)
+if sys.platform == "win32":
+    pytest.skip(
+        "Linux srcds_run manual client harness uses POSIX shell scripts",
+        allow_module_level=True,
+    )
 
 from tools.manual_client_test import (
     DEFAULT_BIND,

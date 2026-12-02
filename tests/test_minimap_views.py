@@ -68,8 +68,8 @@ def test_minimap_layout_uses_available_space_without_header_dead_gap(app, island
         assert hint_rect.height() <= 30
         assert widget_rect.top() <= 90
         assert widget_rect.height() >= int(group_rect.height() * 0.75)
-        # Map spans almost the full widget width (no double-box letterboxing).
-        assert map_rect.width() >= widget_rect.width() - 10
+        # Aspect-fitted map fills at least one full axis (no double-box letterboxing on Linux or Windows).
+        assert map_rect.width() >= widget_rect.width() - 10 or map_rect.height() >= widget_rect.height() - 10
         assert map_rect.top() <= 4.0
         # Fits comfortably inside the 400px minimum sidebar width on Windows and Linux.
         assert panel.minimap_group.minimumSizeHint().width() <= 390

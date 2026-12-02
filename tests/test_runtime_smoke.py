@@ -404,7 +404,7 @@ def test_build_runtime_command_is_separate_argument_vector(tmp_path: Path) -> No
 
 def test_no_new_dependency_or_core_import_is_introduced() -> None:
     assert "PySide6" not in smoke.__file__
-    assert smoke.PROJECT_ROOT.name == "terrain_generator"
+    assert smoke.PROJECT_ROOT == Path(__file__).resolve().parents[1]
 
 
 def _bsp_with(classnames: list[str]) -> bytes:

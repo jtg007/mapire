@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import math
 from pathlib import Path
+import sys
 
 import numpy as np
 import pytest
@@ -47,6 +48,7 @@ _EXPECTED_DIGESTS = {
     "terrain_connectivity": "d4e049e7df548c33839bc7e198a71201168a7bd11fef201dd309a1cee5eb446f",
     "routes": "5581e1c07cba37db30e7ddc65f341c55d59509ec3e8cad0e80e47fb8c51f5a41",
 }
+_EXPECTED_QUANTIZED_ROUTES_DIGEST = "42877f887f258cb59b0f16d47140cda35260c8cb6dc8b598b18af819d7cf2ff5"
 
 
 def _make_state(
@@ -98,9 +100,34 @@ def test_canyon_paths_reference_digests_bit_exact() -> None:
         "components": hashlib.sha256(repr(an.traversability.components).encode("utf-8")).hexdigest(),
         "component_labels": hashlib.sha256(an.traversability.component_labels.tobytes()).hexdigest(),
         "terrain_connectivity": hashlib.sha256(repr(an.terrain_connectivity).encode("utf-8")).hexdigest(),
-        "routes": hashlib.sha256(repr(an.routes).encode("utf-8")).hexdigest(),
     }
-    assert actual == _EXPECTED_DIGESTS
+    for key, expected_digest in actual.items():
+        assert expected_digest == _EXPECTED_DIGESTS[key], key
+
+    # Cross-platform quantized route digest (glibc vs MSVC UCRT libm math.atan can differ by 1 ULP).
+    quantized_routes = tuple(
+        (
+            r.route_id,
+            r.route_type.value,
+            round(r.route_length_hu, 6),
+            round(r.min_elevation_hu, 6),
+            round(r.max_elevation_hu, 6),
+            round(r.elevation_range_hu, 6),
+            round(r.mean_centerline_slope_grade, 9),
+            round(r.max_centerline_slope_grade, 9),
+            round(r.mean_centerline_slope_degrees, 9),
+            round(r.max_centerline_slope_degrees, 9),
+            None if r.fraction_under_slope_threshold is None else round(r.fraction_under_slope_threshold, 9),
+            r.sample_count,
+        )
+        for r in an.routes
+    )
+    assert hashlib.sha256(repr(quantized_routes).encode("utf-8")).hexdigest() == _EXPECTED_QUANTIZED_ROUTES_DIGEST
+    if sys.platform != "win32":
+        assert hashlib.sha256(repr(an.routes).encode("utf-8")).hexdigest() == _EXPECTED_DIGESTS["routes"]
+    # Exact repeatability on the current platform
+    an_repeat = analyze_terrain(state, terrain, settings=state.terrain_analysis_settings)
+    assert repr(an_repeat.routes) == repr(an.routes)
 
 
 def test_corridor_flat_terrain_reaches_map_edges() -> None:

@@ -1,0 +1,48 @@
+versioninfo
+{
+    "editorversion" "400"
+}
+cameras
+{
+    "activecamera" "0"
+}
+world
+{
+    "id" "1"
+    editor
+    {
+        "color" "255 255 255"
+    }
+    solid
+    {
+        "id" "10"
+        unknown_solid_block
+        {
+            "opaque" "solid"
+        }
+        side
+        {
+            "id" "100"
+            dispinfo
+            {
+                "power" "2"
+            }
+            unknown_side_block
+            {
+                "opaque" "side"
+            }
+        }
+    }
+    unknown_world_block
+    {
+        "opaque" "world"
+    }
+}
+entity
+{
+    "id" "20"
+    unknown_entity_block
+    {
+        "opaque" "entity"
+    }
+}

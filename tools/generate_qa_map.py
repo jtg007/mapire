@@ -238,13 +238,13 @@ def generate(
     # declared overview resource was actually written before reporting success.
     manifest = dict(build.manifest)
     manifest["generated_artifacts"] = {
-        "project": str(project_path.relative_to(output)),
-        "vmf": str(vmf_path.relative_to(output)),
-        "navigation_intent": str(navigation_path.relative_to(output)),
-        "resource_files": [str(path.relative_to(output)) for path in resource_paths],
+        "project": project_path.relative_to(output).as_posix(),
+        "vmf": vmf_path.relative_to(output).as_posix(),
+        "navigation_intent": navigation_path.relative_to(output).as_posix(),
+        "resource_files": [path.relative_to(output).as_posix() for path in resource_paths],
     }
     declared = set(manifest["required_map_resources"][:3])
-    written = {str(path.relative_to(output)) for path in resource_paths}
+    written = {path.relative_to(output).as_posix() for path in resource_paths}
     if declared != written:
         raise ValueError("required overview resource list does not match generated files")
     resource_validation: dict[str, object] = {"status": "NOT_RUN", "reason": "--game was not supplied"}
@@ -268,7 +268,7 @@ def generate(
     bsp_result: dict[str, object] = {"status": "NOT_RUN"}
     if compiler is not None and game is not None:
         bsp_result = _compile(build, output, compiler, game, launcher, timeout_seconds)
-        manifest["generated_artifacts"]["bsp"] = str(Path(bsp_result["bsp"]).relative_to(output))
+        manifest["generated_artifacts"]["bsp"] = Path(bsp_result["bsp"]).relative_to(output).as_posix()
         manifest["generated_artifacts"]["bsp_sha256"] = bsp_result["bsp_sha256"]
         manifest["static_validation"]["compiled_bsp_entities"] = "PASS"
         manifest_path.write_bytes(_json_bytes(manifest))

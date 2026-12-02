@@ -1,0 +1,7 @@
+// comment before the block
+world // inline block comment
+{
+    "id" "1" // inline property comment
+    // comment between entries
+    "classname" "worldspawn"
+}
