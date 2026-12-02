@@ -1,0 +1,328 @@
+"""Deterministic displacement-alpha sampling from a 0..1 world mask.
+
+An alpha mask is an ordinary :class:`HeightField` whose values are blend
+weights in ``[0, 1]`` on the same world rectangle as the exported terrain
+(for example the combined Graph-to-Road shaping mask).  Sampling reuses the
+tested bilinear ``HeightField.sample_world`` at the exact export sample
+coordinates, so alpha edges follow the same world positions as the terrain
+heights and adjacent tiles agree on shared vertices by construction.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from core.terrain.heightfield import GridSampling, HeightField
+from core.terrain.canyon import distance_to_routes
+from core.layout import EndpointKind, Point2D, Route
+from core.terrain.noise import smooth_value_noise
+
+from ..errors import SourceExportError
+
+
+PATH_JITTER_WAVELENGTH_HU = 700.0
+
+
+def _isclose(first: float, second: float) -> bool:
+    return abs(float(first) - float(second)) <= 1e-9
+
+
+def validate_alpha_mask(mask: HeightField, heightfield: HeightField) -> HeightField:
+    """Reject masks that do not cover exactly the exported terrain."""
+
+    if not isinstance(mask, HeightField):
+        raise SourceExportError("invalid_alpha_mask", "expected a HeightField blend mask", "alpha_mask")
+    if not _isclose(mask.world_width_hu, heightfield.world_width_hu) or not _isclose(
+        mask.world_height_hu, heightfield.world_height_hu
+    ):
+        raise SourceExportError(
+            "alpha_mask_dimension_mismatch",
+            "alpha mask world dimensions must equal the exported HeightField dimensions",
+            "alpha_mask",
+        )
+    values = np.asarray(mask.values, dtype=np.float64)
+    if not np.isfinite(values).all():
+        raise SourceExportError("invalid_alpha_mask", "alpha mask must contain only finite values", "alpha_mask")
+    if values.min() < 0.0 or values.max() > 1.0:
+        raise SourceExportError("invalid_alpha_mask", "alpha mask values must lie in [0, 1]", "alpha_mask")
+    return mask
+
+
+def sample_alpha_tile(
+    mask: HeightField,
+    sample_xs: np.ndarray,
+    sample_ys: np.ndarray,
+) -> np.ndarray:
+    """Sample the mask at explicit world coordinates, quantized to 0..255 ints."""
+
+    dimension = len(sample_xs)
+    values = np.empty((dimension, dimension), dtype=np.float64)
+    for row, y in enumerate(sample_ys):
+        for column, x in enumerate(sample_xs):
+            values[row, column] = mask.sample_world(float(x), float(y))
+    quantized = np.rint(np.clip(values, 0.0, 1.0) * 255.0).astype(np.int64)
+    quantized.setflags(write=False)
+    return quantized
+
+
+__all__ = ["altitude_alpha_mask", "base_apron_alpha_mask", "beach_sand_alpha_mask", "combine_alpha_masks", "patch_alpha_mask", "route_alpha_mask", "sample_alpha_tile", "shoreline_alpha_mask", "slope_alpha_mask", "validate_alpha_mask"]
+
+
+def altitude_alpha_mask(
+    heightfield: HeightField,
+    *,
+    strength: float,
+    start_fraction: float = 0.55,
+) -> HeightField:
+    """Return a 0..1 blend mask that smoothly emphasizes high ridges/peaks (altitude layering)."""
+
+    weight = float(np.clip(strength, 0.0, 1.0))
+    values = np.asarray(heightfield.values, dtype=np.float64)
+    if weight <= 0.0:
+        return HeightField(np.zeros_like(values), heightfield.world_width_hu, heightfield.world_height_hu)
+    low = float(values.min())
+    high = float(values.max())
+    span = high - low
+    if span < 1.0:
+        return HeightField(np.zeros_like(values), heightfield.world_width_hu, heightfield.world_height_hu)
+    norm = (values - low) / span
+    t = np.clip((norm - float(start_fraction)) / max(1.0 - float(start_fraction), 1e-6), 0.0, 1.0)
+    mask = weight * t * t * (3.0 - 2.0 * t)
+    return HeightField(mask, heightfield.world_width_hu, heightfield.world_height_hu)
+
+
+def slope_alpha_mask(heightfield: HeightField, *, start_degrees: float, full_degrees: float) -> HeightField:
+    """Return a 0..1 blend mask that rises with terrain slope.
+
+    Slope is measured on the core raster with central differences
+    (``numpy.gradient``) in World HU, so it describes the same heights that
+    are exported.  Weight is 0 at or below ``start_degrees``, 1 at or above
+    ``full_degrees`` and linear in between.  The thresholds are a visual
+    choice, not an Empires traversability rule.
+    """
+
+    start = float(start_degrees)
+    full = float(full_degrees)
+    if not (np.isfinite(start) and np.isfinite(full) and 0.0 <= start < full <= 90.0):
+        raise SourceExportError(
+            "invalid_slope_blend", "thresholds must satisfy 0 <= start < full <= 90", "slope_blend_degrees"
+        )
+    values = np.asarray(heightfield.values, dtype=np.float64)
+    spacing_x = heightfield.world_width_hu / (heightfield.grid_width - 1)
+    spacing_y = heightfield.world_height_hu / (heightfield.grid_height - 1)
+    gradient_y, gradient_x = np.gradient(values, spacing_y, spacing_x)
+    slope_degrees = np.degrees(np.arctan(np.hypot(gradient_x, gradient_y)))
+    weights = np.clip((slope_degrees - start) / (full - start), 0.0, 1.0)
+    return HeightField(weights, heightfield.world_width_hu, heightfield.world_height_hu)
+
+
+def combine_alpha_masks(first: HeightField, second: HeightField) -> HeightField:
+    """Per-node maximum of two masks on ``first``'s raster.
+
+    ``second`` is sampled bilinearly at ``first``'s node coordinates, so the
+    masks may use different raster sizes but must cover the same rectangle.
+    """
+
+    validate_alpha_mask(second, first)
+    first_values = np.asarray(first.values, dtype=np.float64)
+    second_values = np.asarray(second.values, dtype=np.float64)
+    if first.grid_width == second.grid_width and first.grid_height == second.grid_height:
+        resampled = second_values
+    else:
+        gx = np.linspace(0.0, float(second.grid_width - 1), first.grid_width, dtype=np.float64)
+        gy = np.linspace(0.0, float(second.grid_height - 1), first.grid_height, dtype=np.float64)
+        x0 = np.minimum(np.floor(gx).astype(np.intp), second.grid_width - 2)
+        y0 = np.minimum(np.floor(gy).astype(np.intp), second.grid_height - 2)
+        tx = gx - x0
+        ty = gy - y0
+        horiz = second_values[:, x0] * (1.0 - tx) + second_values[:, x0 + 1] * tx
+        resampled = horiz[y0, :] * (1.0 - ty[:, None]) + horiz[y0 + 1, :] * ty[:, None]
+    combined = np.maximum(first_values, resampled)
+    return HeightField(np.clip(combined, 0.0, 1.0), first.world_width_hu, first.world_height_hu)
+
+
+GROUND_PATCH_WAVELENGTHS_HU = ((1600.0, 0.65), (500.0, 0.35))
+
+
+def patch_alpha_mask(heightfield: HeightField, *, strength: float, seed: int) -> HeightField:
+    """Seeded irregular patches with blend weights up to ``strength`` (D-125); appearance only."""
+
+    total = np.zeros((heightfield.grid_height, heightfield.grid_width))
+    for octave, (wavelength, share) in enumerate(GROUND_PATCH_WAVELENGTHS_HU):
+        total += share * smooth_value_noise(
+            seed, 101 + octave, heightfield.world_width_hu, heightfield.world_height_hu,
+            heightfield.grid_width, heightfield.grid_height, wavelength,
+        )
+    t = np.clip((total - 0.55) / 0.2, 0.0, 1.0)
+    values = float(np.clip(strength, 0.0, 1.0)) * t * t * (3.0 - 2.0 * t)
+    return HeightField(values, heightfield.world_width_hu, heightfield.world_height_hu)
+
+
+def route_alpha_mask(
+    heightfield: HeightField, routes: tuple[Route, ...], *,
+    core_width_hu: float, fade_width_hu: float,
+    endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
+    jitter_hu: float = 0.0, seed: int = 0, strength: float = 1.0,
+) -> HeightField:
+    """Make an earth-material mask along explicit routes and endpoint connectors.
+
+    Widths describe the visual stripe and one-sided fade, not walkability or
+    vehicle clearance. Intersections use the union; heights are untouched.
+    ``jitter_hu`` shifts the stripe's edge with seeded noise (D-124).
+    """
+    core_width = float(core_width_hu)
+    fade_width = float(fade_width_hu)
+    if not np.isfinite(core_width) or not np.isfinite(fade_width) or core_width <= 0 or fade_width <= 0:
+        raise SourceExportError("invalid_route_blend", "route core and fade widths must be finite and positive", "route_blend")
+    sampling = GridSampling(grid_width=heightfield.grid_width, grid_height=heightfield.grid_height)
+    distance = distance_to_routes(routes, heightfield.world_width_hu, heightfield.world_height_hu, sampling, endpoint_points)
+    if jitter_hu > 0.0:
+        noise = smooth_value_noise(
+            seed, 97, heightfield.world_width_hu, heightfield.world_height_hu,
+            sampling.grid_width, sampling.grid_height, PATH_JITTER_WAVELENGTH_HU,
+        )
+        distance = distance + (2.0 * noise - 1.0) * float(jitter_hu)
+    t = np.clip((distance - core_width / 2.0) / fade_width, 0.0, 1.0)
+    values = float(np.clip(strength, 0.0, 1.0)) * (1.0 - t * t * (3.0 - 2.0 * t))
+    return HeightField(values, heightfield.world_width_hu, heightfield.world_height_hu)
+
+
+def base_apron_alpha_mask(
+    heightfield: HeightField,
+    centers: tuple[tuple[float, float], ...],
+    *,
+    core_radius_hu: float = 950.0,
+    outer_radius_hu: float = 1650.0,
+    peak_strength: float = 0.82,
+    max_slope_degrees: float = 20.0,
+    seed: int = 0,
+) -> HeightField:
+    """Organic worn dirt/gravel apron around base buildings, suppressed on steep walls.
+
+    Produces values >= 0.55 across the core yard so ``%detailtype`` grass sprites stay
+    off the heavily trafficked base floor while tapering softly into surrounding grass.
+    """
+    rows, cols = heightfield.grid_height, heightfield.grid_width
+    if not centers or peak_strength <= 0.0:
+        return HeightField(np.zeros((rows, cols), dtype=np.float64), heightfield.world_width_hu, heightfield.world_height_hu)
+    xs = np.linspace(-heightfield.world_width_hu / 2.0, heightfield.world_width_hu / 2.0, cols)
+    ys = np.linspace(-heightfield.world_height_hu / 2.0, heightfield.world_height_hu / 2.0, rows)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    z_arr = np.asarray(heightfield.values, dtype=np.float64)
+    dist = np.full((rows, cols), np.inf, dtype=np.float64)
+    elev_diff = np.full((rows, cols), np.inf, dtype=np.float64)
+    for cx, cy in centers:
+        d = np.hypot(grid_x - float(cx), grid_y - float(cy))
+        ix = int(np.clip(round((float(cx) + heightfield.world_width_hu / 2.0) / max(heightfield.world_width_hu, 1.0) * (cols - 1)), 0, cols - 1))
+        iy = int(np.clip(round((float(cy) + heightfield.world_height_hu / 2.0) / max(heightfield.world_height_hu, 1.0) * (rows - 1)), 0, rows - 1))
+        base_z = float(z_arr[iy, ix])
+        closer = d < dist
+        dist = np.where(closer, d, dist)
+        elev_diff = np.where(closer, np.abs(z_arr - base_z), elev_diff)
+    macro = smooth_value_noise(
+        seed, 147, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 1650.0
+    )
+    broad = smooth_value_noise(
+        seed, 149, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 680.0
+    )
+    fine = smooth_value_noise(
+        seed, 151, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 280.0
+    )
+    raw_noise = 0.45 * macro + 0.35 * broad + 0.20 * fine
+    sym_raw = 0.5 * (raw_noise + raw_noise[::-1, ::-1])
+    n_std = max(float(np.std(sym_raw)), 0.08)
+    sym_signed = np.tanh(((sym_raw - float(np.mean(sym_raw))) / n_std) * 1.05)
+    sym_noise = 0.5 + 0.5 * sym_signed
+    # Irregular feathered dirt boundary strictly inside outer_radius_hu (no round dark spots, no wall bleed).
+    span = max(float(outer_radius_hu) - float(core_radius_hu), 1.0)
+    local_core = float(core_radius_hu) * (0.62 + 0.38 * sym_noise)
+    local_outer = float(core_radius_hu) + span * (0.35 + 0.65 * sym_noise)
+    t = np.clip((dist - local_core) / np.maximum(local_outer - local_core, 128.0), 0.0, 1.0)
+    apron = 1.0 - t * t * (3.0 - 2.0 * t)
+    # Subtle worn variation inside the yard (never flat uniform paint, stays >= 0.58 in core).
+    strength = float(np.clip(peak_strength, 0.0, 1.0)) * (0.76 + 0.24 * sym_noise)
+    values = np.clip(apron * strength, 0.0, 1.0)
+    # Keep off steep walls so cliffs never turn to dirt.
+    gy, gx = np.gradient(
+        np.asarray(heightfield.values, dtype=np.float64),
+        heightfield.world_height_hu / max(rows - 1, 1),
+        heightfield.world_width_hu / max(cols - 1, 1),
+    )
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+    flat_gate = np.clip((float(max_slope_degrees) - slope_deg) / 6.0, 0.0, 1.0)
+    elev_gate = np.clip((90.0 - elev_diff) / 45.0, 0.0, 1.0)
+    return HeightField(values * flat_gate * elev_gate, heightfield.world_width_hu, heightfield.world_height_hu)
+
+
+def shoreline_alpha_mask(
+    heightfield: HeightField,
+    water_level_hu: float,
+    *,
+    beach_band_hu: float = 95.0,
+    grass_fade_hu: float = 110.0,
+    max_slope_degrees: float = 24.0,
+    seed: int = 0,
+) -> HeightField:
+    """Return a 0..1 blend weight transitioning from sand (0) near water to lush grass (1) inland.
+
+    Designed for ``WorldVertexTransition`` materials whose ``$basetexture`` is sand/pebbles
+    (e.g. ``johnshandy/world/blendsandpebblesgrass``) and ``$basetexture2`` is grass:
+    values stay 0 across beaches and submerged shoals, then rise organically into grass
+    above ``water_level_hu + beach_band_hu`` on gentle slopes.
+    """
+
+    rows, cols = heightfield.grid_height, heightfield.grid_width
+    values = np.asarray(heightfield.values, dtype=np.float64)
+    wl = float(water_level_hu)
+    noise = smooth_value_noise(
+        seed, 173, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 900.0
+    )
+    elev = values - wl + (noise - 0.5) * 42.0
+    t = np.clip((elev - float(beach_band_hu)) / max(float(grass_fade_hu), 1.0), 0.0, 1.0)
+    grass = t * t * (3.0 - 2.0 * t)
+    gy, gx = np.gradient(
+        values,
+        heightfield.world_height_hu / max(rows - 1, 1),
+        heightfield.world_width_hu / max(cols - 1, 1),
+    )
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+    slope_gate = np.clip((float(max_slope_degrees) - slope_deg) / 8.0, 0.0, 1.0)
+    return HeightField(np.clip(grass * slope_gate, 0.0, 1.0), heightfield.world_width_hu, heightfield.world_height_hu)
+
+
+def beach_sand_alpha_mask(
+    heightfield: HeightField,
+    water_level_hu: float,
+    *,
+    sand_band_hu: float = 82.0,
+    fade_band_hu: float = 95.0,
+    max_slope_degrees: float = 22.0,
+    seed: int = 0,
+) -> HeightField:
+    """Return a 0..1 blend weight that is 1 (sand) underwater & on beaches and fades to 0 (grass) inland.
+
+    Paired with ``terrain_generator/blend_coast_sand_grass_seamless`` (alpha 0 = lush grass,
+    alpha 1 = golden sand).  Because the mask drops cleanly to 0 before steep inland cliffs,
+    every tile transition into ``blend_coast_rock_grass_seamless`` (alpha 0 = identical grass)
+    is 100% seamless with zero hard tile edges.
+    """
+
+    rows, cols = heightfield.grid_height, heightfield.grid_width
+    values = np.asarray(heightfield.values, dtype=np.float64)
+    wl = float(water_level_hu)
+    noise = smooth_value_noise(
+        seed, 179, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 850.0
+    )
+    elev = values - wl + (noise - 0.5) * 38.0
+    t = np.clip((elev - float(sand_band_hu)) / max(float(fade_band_hu), 1.0), 0.0, 1.0)
+    sand = 1.0 - t * t * (3.0 - 2.0 * t)
+    gy, gx = np.gradient(
+        values,
+        heightfield.world_height_hu / max(rows - 1, 1),
+        heightfield.world_width_hu / max(cols - 1, 1),
+    )
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+    # Keep steep coastal cliffs rocky (0 -> grass/rock) while submerged seabed & gentle beaches stay pure sand.
+    submerged = values <= wl + 12.0
+    slope_gate = np.where(submerged, 1.0, np.clip((float(max_slope_degrees) - slope_deg) / 7.0, 0.0, 1.0))
+    return HeightField(np.clip(sand * slope_gate, 0.0, 1.0), heightfield.world_width_hu, heightfield.world_height_hu)

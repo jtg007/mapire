@@ -1,0 +1,879 @@
+"""Qt-free 3D mesh builders from exact Core/Export truth (D-146).
+
+All vertex coordinates are in Source/Empires Z-up Hammer Units so 3D preview
+geometry matches exported displacements, props, bases, routes and skybox ring.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+import math
+
+import numpy as np
+
+from core import BorderStyle, Faction, HeightField, ManualProp, ProjectState, RouteType
+from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placements
+from core.terrain.skybox_ring import generate_skybox_ring
+from source.empires_starter import EmpiresStarterProfile
+from source.prop_catalog import PROP_MODELS
+
+_PROP_RADIUS = {kind.kind_id: kind.footprint_radius_hu for kind in PROP_KINDS}
+
+
+@dataclass(frozen=True)
+class TerrainMesh:
+    """Interleaved float32 vertices ``(x, y, z, nx, ny, nz, u, v)`` + uint32 triangle indices."""
+
+    vertices: np.ndarray  # (N, 8) float32
+    indices: np.ndarray   # (M,) uint32
+    vertex_count: int
+    index_count: int
+
+
+@dataclass(frozen=True)
+class ColoredMesh:
+    """Interleaved float32 vertices ``(x, y, z, nx, ny, nz, r, g, b)`` (non-indexed triangles)."""
+
+    vertices: np.ndarray  # (N, 9) float32
+    vertex_count: int
+
+
+@dataclass(frozen=True)
+class HorizonTerrainMesh:
+    """Textured 3D-skybox horizon ring vertices ``(x, y, z, nx, ny, nz, blend_alpha)`` (non-indexed triangles)."""
+
+    vertices: np.ndarray  # (N, 7) float32
+    vertex_count: int
+
+
+@dataclass(frozen=True)
+class WaterMesh:
+    """Subdivided 3D ocean surface vertices ``(x, y, z, depth_hu)`` (non-indexed triangles)."""
+
+    vertices: np.ndarray  # (N, 4) float32
+    vertex_count: int
+    water_level_hu: float
+    tropical: bool
+
+
+@dataclass(frozen=True)
+class PropMesh:
+    """Batched prop geometry with one vertex range and bounds per placement."""
+
+    mesh: ColoredMesh
+    bounds: np.ndarray
+    vertex_offsets: tuple[int, ...]
+
+    def pick(self, origin: np.ndarray, direction: np.ndarray, max_distance: float) -> int | None:
+        """Return the nearest prop triangle hit before terrain, using the render geometry."""
+
+        if self.mesh.vertex_count == 0:
+            return None
+        low, high = self.bounds[:, 0], self.bounds[:, 1]
+        parallel = np.abs(direction) < 1e-10
+        outside = np.any(parallel & ((origin < low) | (origin > high)), axis=1)
+        divisor = np.where(parallel, 1.0, direction)
+        a = (low - origin) / divisor
+        b = (high - origin) / divisor
+        enter = np.max(np.where(parallel, -np.inf, np.minimum(a, b)), axis=1)
+        leave = np.min(np.where(parallel, np.inf, np.maximum(a, b)), axis=1)
+        candidates = np.flatnonzero(~outside & (leave >= np.maximum(enter, 0.0)) & (enter <= max_distance))
+
+        best_index = None
+        for index in candidates:
+            start, end = self.vertex_offsets[index:index + 2]
+            triangles = self.mesh.vertices[start:end, :3].reshape(-1, 3, 3)
+            a, b, c = np.moveaxis(triangles, 1, 0)
+            ab, ac = b - a, c - a
+            p = np.cross(direction, ac)
+            det = np.einsum("ij,ij->i", ab, p)
+            valid = np.abs(det) > 1e-9
+            inv = np.divide(1.0, det, out=np.zeros_like(det), where=valid)
+            offset = origin - a
+            u = np.einsum("ij,ij->i", offset, p) * inv
+            q = np.cross(offset, ab)
+            v = (q @ direction) * inv
+            distance = np.einsum("ij,ij->i", ac, q) * inv
+            hits = valid & (u >= 0.0) & (v >= 0.0) & (u + v <= 1.0) & (distance >= 0.0)
+            nearest = float(np.min(distance, where=hits, initial=np.inf))
+            if nearest < max_distance:
+                max_distance = nearest
+                best_index = int(index)
+        return best_index
+
+
+def _sample_z_array(field: HeightField, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+    rows, cols = field.values.shape
+    gx = np.clip((xs + field.world_width_hu / 2.0) / field.world_width_hu * (cols - 1), 0.0, cols - 1.0)
+    gy = np.clip((ys + field.world_height_hu / 2.0) / field.world_height_hu * (rows - 1), 0.0, rows - 1.0)
+    x0 = np.minimum(np.floor(gx).astype(np.int32), max(0, cols - 2))
+    y0 = np.minimum(np.floor(gy).astype(np.int32), max(0, rows - 2))
+    x1 = np.minimum(x0 + 1, cols - 1)
+    y1 = np.minimum(y0 + 1, rows - 1)
+    fx = gx - x0
+    fy = gy - y0
+    v = field.values
+    top = v[y0, x0] * (1.0 - fx) + v[y0, x1] * fx
+    bot = v[y1, x0] * (1.0 - fx) + v[y1, x1] * fx
+    return top * (1.0 - fy) + bot * fy
+
+
+def _sample_z_scalar(field: HeightField, x: float, y: float) -> float:
+    return float(_sample_z_array(field, np.array([x], dtype=np.float64), np.array([y], dtype=np.float64))[0])
+
+
+def build_terrain_mesh(field: HeightField, *, max_dim: int = 513) -> TerrainMesh:
+    """Build an indexed Z-up triangle mesh directly from ``field`` (Preview = Export)."""
+
+    heights = np.asarray(field.values, dtype=np.float64)
+    rows, cols = heights.shape
+    step_r = max(1, (rows - 1 + max_dim - 2) // (max_dim - 1)) if rows > max_dim else 1
+    step_c = max(1, (cols - 1 + max_dim - 2) // (max_dim - 1)) if cols > max_dim else 1
+    r_idx = np.unique(np.append(np.arange(0, rows, step_r), rows - 1))
+    c_idx = np.unique(np.append(np.arange(0, cols, step_c), cols - 1))
+    z = heights[np.ix_(r_idx, c_idx)]
+    nr, nc = z.shape
+
+    xs = -field.world_width_hu / 2.0 + (c_idx / max(1, cols - 1)) * field.world_width_hu
+    ys = -field.world_height_hu / 2.0 + (r_idx / max(1, rows - 1)) * field.world_height_hu
+    xx, yy = np.meshgrid(xs, ys)
+
+    # Smooth vertex normals in world HU
+    sx = field.world_width_hu / max(1, nc - 1)
+    sy = field.world_height_hu / max(1, nr - 1)
+    dzdy, dzdx = np.gradient(z, sy, sx)
+    nx = -dzdx
+    ny = -dzdy
+    nz = np.ones_like(z)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    nx *= inv_len
+    ny *= inv_len
+    nz *= inv_len
+
+    # UV: u 0..1 west->east, v 0..1 north->south (matches north-up AppearanceImage & overlays)
+    uu = (xx + field.world_width_hu / 2.0) / field.world_width_hu
+    vv = 1.0 - (yy + field.world_height_hu / 2.0) / field.world_height_hu
+
+    verts = np.stack([xx, yy, z, nx, ny, nz, uu, vv], axis=-1).reshape(-1, 8).astype(np.float32)
+
+    rr = np.arange(nr - 1, dtype=np.uint32)
+    cc = np.arange(nc - 1, dtype=np.uint32)
+    g_r, g_c = np.meshgrid(rr, cc, indexing="ij")
+    i00 = (g_r * nc + g_c).ravel()
+    i10 = i00 + 1
+    i01 = i00 + nc
+    i11 = i01 + 1
+    # Two CCW triangles per quad (when viewed from +Z)
+    tris = np.empty(i00.size * 6, dtype=np.uint32)
+    tris[0::6] = i00
+    tris[1::6] = i10
+    tris[2::6] = i11
+    tris[3::6] = i00
+    tris[4::6] = i11
+    tris[5::6] = i01
+    return TerrainMesh(
+        vertices=np.ascontiguousarray(verts),
+        indices=np.ascontiguousarray(tris),
+        vertex_count=int(verts.shape[0]),
+        index_count=int(tris.shape[0]),
+    )
+
+
+def _append_box(
+    out: list[np.ndarray],
+    cx: float,
+    cy: float,
+    z0: float,
+    wx: float,
+    wy: float,
+    hz: float,
+    rgb: tuple[float, float, float],
+) -> None:
+    hx, hy = wx * 0.5, wy * 0.5
+    x0, x1 = cx - hx, cx + hx
+    y0, y1 = cy - hy, cy + hy
+    z1 = z0 + hz
+    r, g, b = rgb
+    faces = (
+        ((0, 0, 1), (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1)),
+        ((0, -1, 0), (x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)),
+        ((0, 1, 0), (x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1)),
+        ((1, 0, 0), (x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1)),
+        ((-1, 0, 0), (x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1)),
+    )
+    rows = []
+    for n, p0, p1, p2, p3 in faces:
+        for tri in ((p0, p1, p2), (p0, p2, p3)):
+            for p in tri:
+                rows.append((p[0], p[1], p[2], n[0], n[1], n[2], r, g, b))
+    out.append(np.array(rows, dtype=np.float32))
+
+
+def _append_cone(
+    out: list[np.ndarray],
+    cx: float,
+    cy: float,
+    z0: float,
+    radius: float,
+    height: float,
+    sides: int,
+    rgb: tuple[float, float, float],
+    *,
+    yaw_degrees: float = 0.0,
+    aspect_y: float = 1.0,
+) -> None:
+    yaw = math.radians(yaw_degrees)
+    cyaw, syaw = math.cos(yaw), math.sin(yaw)
+    angles = np.linspace(0.0, 2.0 * math.pi, sides + 1)
+    r, g, b = rgb
+    apex = (cx, cy, z0 + height)
+    nz = radius / math.hypot(radius, height)
+    nr = height / math.hypot(radius, height)
+    rows = []
+    for i in range(sides):
+        a0, a1 = float(angles[i]), float(angles[i + 1])
+        am = 0.5 * (a0 + a1)
+        lx0, ly0 = radius * math.cos(a0), radius * aspect_y * math.sin(a0)
+        lx1, ly1 = radius * math.cos(a1), radius * aspect_y * math.sin(a1)
+        p0 = (cx + lx0 * cyaw - ly0 * syaw, cy + lx0 * syaw + ly0 * cyaw, z0)
+        p1 = (cx + lx1 * cyaw - ly1 * syaw, cy + lx1 * syaw + ly1 * cyaw, z0)
+        lnx, lny = math.cos(am) * nr, math.sin(am) * nr
+        nx, ny = lnx * cyaw - lny * syaw, lnx * syaw + lny * cyaw
+        rows.append((p0[0], p0[1], p0[2], nx, ny, nz, r, g, b))
+        rows.append((p1[0], p1[1], p1[2], nx, ny, nz, r, g, b))
+        rows.append((apex[0], apex[1], apex[2], nx, ny, nz, r, g, b))
+    out.append(np.array(rows, dtype=np.float32))
+
+
+def _append_disc_ring(
+    out: list[np.ndarray],
+    field: HeightField,
+    cx: float,
+    cy: float,
+    radius: float,
+    thickness: float,
+    z_offset: float,
+    rgb: tuple[float, float, float],
+    sides: int = 36,
+) -> None:
+    angles = np.linspace(0.0, 2.0 * math.pi, sides + 1)
+    r_in = max(8.0, radius - thickness)
+    r_out = radius
+    xs_in = cx + r_in * np.cos(angles)
+    ys_in = cy + r_in * np.sin(angles)
+    xs_out = cx + r_out * np.cos(angles)
+    ys_out = cy + r_out * np.sin(angles)
+    zs_in = _sample_z_array(field, xs_in, ys_in) + z_offset
+    zs_out = _sample_z_array(field, xs_out, ys_out) + z_offset
+    r, g, b = rgb
+    rows = []
+    for i in range(sides):
+        p00 = (xs_in[i], ys_in[i], zs_in[i])
+        p10 = (xs_out[i], ys_out[i], zs_out[i])
+        p11 = (xs_out[i + 1], ys_out[i + 1], zs_out[i + 1])
+        p01 = (xs_in[i + 1], ys_in[i + 1], zs_in[i + 1])
+        for tri in ((p00, p10, p11), (p00, p11, p01)):
+            for p in tri:
+                rows.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, r, g, b))
+    out.append(np.array(rows, dtype=np.float32))
+
+
+def _concat_colored(chunks: list[np.ndarray]) -> ColoredMesh:
+    if not chunks:
+        empty = np.zeros((0, 9), dtype=np.float32)
+        return ColoredMesh(empty, 0)
+    verts = np.ascontiguousarray(np.vstack(chunks).astype(np.float32))
+    return ColoredMesh(verts, int(verts.shape[0]))
+
+
+def build_props_mesh(
+    state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+) -> ColoredMesh:
+    """Build batched 3D trees, rocks, and bushes at exact auto + manual prop positions."""
+
+    placements = all_prop_placements(
+        state,
+        field,
+        PropSettings(density=float(profile.prop_density), seed_offset=int(profile.prop_seed_offset)),
+    )
+    return build_prop_mesh(field, placements).mesh
+
+
+def build_prop_mesh(field: HeightField, placements: tuple[ManualProp | PropPlacement, ...]) -> PropMesh:
+    xs = np.array([p.x for p in placements], dtype=np.float64)
+    ys = np.array([p.y for p in placements], dtype=np.float64)
+    zs = _sample_z_array(field, xs, ys)
+
+    meshes: list[np.ndarray] = []
+    bounds = []
+    offsets = [0]
+    for prop, z_ground in zip(placements, zs):
+        chunks: list[np.ndarray] = []
+        z = float(z_ground) + float(prop.z_offset_hu)
+        rad = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
+        style_count = len(PROP_MODELS[prop.kind_id])
+        style = prop.variant % style_count
+        jitter = 0.88 + 0.24 * style / max(1, style_count - 1)
+        yaw = float(prop.yaw_degrees)
+        if prop.kind_id in ("tree", "tree_small"):
+            scale = 1.0 if prop.kind_id == "tree" else 0.72
+            trunk_h = 150.0 * scale * jitter
+            trunk_w = max(18.0, rad * 0.22)
+            _append_box(chunks, prop.x, prop.y, z - 8.0, trunk_w, trunk_w, trunk_h, (0.34, 0.24, 0.16))
+            c_rad = rad * 1.15 * scale * jitter
+            _append_cone(chunks, prop.x, prop.y, z + trunk_h * 0.55, c_rad, 240.0 * scale * jitter, 6, (0.16, 0.30, 0.12), yaw_degrees=yaw)
+            _append_cone(chunks, prop.x, prop.y, z + trunk_h * 1.15, c_rad * 0.74, 210.0 * scale * jitter, 6, (0.21, 0.38, 0.15), yaw_degrees=yaw + 30.0)
+        elif prop.kind_id in ("rock_large", "rock_medium"):
+            scale = 1.0 if prop.kind_id == "rock_large" else 0.72
+            tone = 0.38 * jitter
+            # Slight oblong aspect so yaw rotation is visibly legible on 3D rocks
+            _append_cone(chunks, prop.x, prop.y, z - 12.0, rad * 1.05 * scale, rad * 0.85 * scale, 5, (tone, tone * 0.98, tone * 0.94), yaw_degrees=yaw, aspect_y=0.72)
+        else:  # bush
+            _append_cone(chunks, prop.x, prop.y, z - 4.0, rad * 0.85, rad * 0.65, 5, (0.24, 0.36, 0.14), yaw_degrees=yaw, aspect_y=0.85)
+        vertices = np.concatenate(chunks)
+        meshes.append(vertices)
+        bounds.append((vertices[:, :3].min(axis=0), vertices[:, :3].max(axis=0)))
+        offsets.append(offsets[-1] + len(vertices))
+    return PropMesh(_concat_colored(meshes), np.asarray(bounds), tuple(offsets))
+
+
+def build_gameplay_markers_mesh(
+    state: ProjectState,
+    field: HeightField,
+    *,
+    include_scale_boxes: bool = True,
+) -> ColoredMesh:
+    """Build 3D gameplay helpers for BE/NF bases, resources, and build plots.
+
+    When ``include_scale_boxes`` is False (real StudioMDL Command Vehicles, Barracks,
+    Refineries, and Resource Point Props are rendered on GPU), only clean pad rings
+    and overhead beacon spires are emitted so boxes never clip through the 3D models.
+    """
+
+    chunks: list[np.ndarray] = []
+    # Bases + optional fallback scale boxes + beacon spire + pad ring
+    for faction_key, base, rgb, accent in (
+        ("BE", state.be_base, (0.26, 0.56, 0.96), (0.46, 0.74, 1.0)),
+        ("NF", state.nf_base, (0.94, 0.32, 0.30), (1.0, 0.52, 0.45)),
+    ):
+        if base is None:
+            continue
+        z = _sample_z_scalar(field, base.x, base.y)
+        sign = 1.0 if faction_key == "BE" else -1.0
+        if include_scale_boxes:
+            # Command Vehicle + Barracks + Vehicle Factory scale volumes (no-game-dir fallback)
+            _append_box(chunks, base.x, base.y, z, 240.0, 160.0, 140.0, rgb)
+            _append_box(chunks, base.x + sign * 420.0, base.y + 420.0, _sample_z_scalar(field, base.x + sign * 420.0, base.y + 420.0), 460.0, 280.0, 210.0, accent)
+            _append_box(chunks, base.x + sign * 420.0, base.y - 460.0, _sample_z_scalar(field, base.x + sign * 420.0, base.y - 460.0), 540.0, 360.0, 240.0, accent)
+        # Tall beacon spire above CV roof so base positions read clearly from overview altitude
+        spire_base_z = z + (240.0 if not include_scale_boxes else 140.0)
+        _append_cone(chunks, base.x, base.y, spire_base_z, 52.0, 620.0, 4, rgb)
+        if state.terrain_settings.base_pad_radius_hu:
+            _append_disc_ring(chunks, field, base.x, base.y, float(state.terrain_settings.base_pad_radius_hu), 48.0, 12.0, rgb, sides=40)
+
+    # Resources (optional fallback crystal + pad ring)
+    for resource in state.resources:
+        z = _sample_z_scalar(field, resource.x, resource.y)
+        if include_scale_boxes:
+            _append_box(chunks, resource.x, resource.y, z, 220.0, 220.0, 140.0, (0.28, 0.78, 0.50))
+            _append_cone(chunks, resource.x, resource.y, z + 140.0, 75.0, 340.0, 4, (0.45, 0.95, 0.65))
+        else:
+            _append_cone(chunks, resource.x, resource.y, z + 160.0, 44.0, 220.0, 4, (0.45, 0.95, 0.65))
+        if state.terrain_settings.resource_pad_radius_hu:
+            _append_disc_ring(chunks, field, resource.x, resource.y, float(state.terrain_settings.resource_pad_radius_hu), 36.0, 12.0, (0.38, 0.84, 0.60), sides=24)
+
+    # Build plots
+    for plot in state.build_plots:
+        rgb = (0.30, 0.64, 1.0) if plot.faction is Faction.BE else (1.0, 0.40, 0.40) if plot.faction is Faction.NF else (0.36, 0.78, 0.96)
+        _append_disc_ring(chunks, field, plot.x, plot.y, float(plot.radius_hu), 44.0, 16.0, rgb, sides=32)
+
+    return _concat_colored(chunks)
+
+
+def build_routes_mesh(state: ProjectState, field: HeightField) -> ColoredMesh:
+    """Build 3D route ribbons floating slightly above terrain height along every route polyline."""
+
+    chunks: list[np.ndarray] = []
+    for route in state.routes:
+        if len(route.points) < 2:
+            continue
+        rgb = (0.95, 0.64, 0.28) if route.route_type is RouteType.MAIN else (0.85, 0.76, 0.36)
+        half_w = 56.0 if route.route_type is RouteType.MAIN else 36.0
+        # Densify along segments so ribbon hugs terrain smoothly
+        dense: list[tuple[float, float]] = []
+        for a, b in zip(route.points, route.points[1:]):
+            dist = math.hypot(b.x - a.x, b.y - a.y)
+            steps = max(1, int(math.ceil(dist / 256.0)))
+            for s in range(steps):
+                t = s / steps
+                dense.append((a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t))
+        dense.append((route.points[-1].x, route.points[-1].y))
+        if len(dense) < 2:
+            continue
+        pts = np.array(dense, dtype=np.float64)
+        zs = _sample_z_array(field, pts[:, 0], pts[:, 1]) + 22.0
+        rows = []
+        r, g, b = rgb
+        for i in range(len(dense) - 1):
+            ax, ay, az = float(pts[i, 0]), float(pts[i, 1]), float(zs[i])
+            bx, by, bz = float(pts[i + 1, 0]), float(pts[i + 1, 1]), float(zs[i + 1])
+            dx, dy = bx - ax, by - ay
+            length = math.hypot(dx, dy)
+            if length <= 1e-6:
+                continue
+            nx, ny = -dy / length * half_w, dx / length * half_w
+            p00 = (ax - nx, ay - ny, az)
+            p10 = (ax + nx, ay + ny, az)
+            p11 = (bx + nx, by + ny, bz)
+            p01 = (bx - nx, by - ny, bz)
+            for tri in ((p00, p10, p11), (p00, p11, p01)):
+                for p in tri:
+                    rows.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, r, g, b))
+        if rows:
+            chunks.append(np.array(rows, dtype=np.float32))
+    return _concat_colored(chunks)
+
+
+def build_horizon_mesh(
+    state: ProjectState,
+    field: HeightField,
+    *,
+    include_water: bool = True,
+) -> ColoredMesh:
+    """Build either the deterministic 3D-skybox mountain ring (ROCK_EDGE) or fortified border walls."""
+
+    chunks: list[np.ndarray] = []
+    if state.border_style is BorderStyle.FORTIFIED_WALL:
+        hw, hh = field.world_width_hu / 2.0, field.world_height_hu / 2.0
+        z_min = float(field.values.min()) - 128.0
+        wall_h = max(1400.0, float(field.values.max()) - z_min + 512.0)
+        thick = 256.0
+        rgb = (0.38, 0.42, 0.46)
+        _append_box(chunks, 0.0, hh + thick * 0.5, z_min, field.world_width_hu + 2 * thick, thick, wall_h, rgb)
+        _append_box(chunks, 0.0, -hh - thick * 0.5, z_min, field.world_width_hu + 2 * thick, thick, wall_h, rgb)
+        _append_box(chunks, hw + thick * 0.5, 0.0, z_min, thick, field.world_height_hu, wall_h, rgb)
+        _append_box(chunks, -hw - thick * 0.5, 0.0, z_min, thick, field.world_height_hu, wall_h, rgb)
+        return _concat_colored(chunks)
+
+    # Exact deterministic 3D skybox mountain/ocean ring (D-139) in full world scale.
+    terrain_res = state.terrain_result
+    water_level = terrain_res.water_level_hu if terrain_res is not None else None
+    open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
+    ring = generate_skybox_ring(
+        field,
+        seed=state.seed,
+        water_level_hu=water_level,
+        open_water_edges=open_edges,
+    )
+    rows = []
+    # Vertical perimeter rock skirt closing closed cliff edges (omitted along open-ocean edges).
+    z_floor = min(float(field.values.min()), ring.min_z_hu) - 600.0
+    h_vals = field.values
+    nrows, ncols = h_vals.shape
+    xs_edge = np.linspace(-field.world_width_hu / 2.0, field.world_width_hu / 2.0, ncols)
+    ys_edge = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, nrows)
+    skirt_rgb = (0.34, 0.35, 0.36)
+    open_set = set(open_edges)
+    def _add_skirt(x_arr, y_arr, z_arr, nrm):
+        for i in range(len(z_arr) - 1):
+            p0 = (float(x_arr[i]), float(y_arr[i]), float(z_arr[i]))
+            p1 = (float(x_arr[i + 1]), float(y_arr[i + 1]), float(z_arr[i + 1]))
+            b0 = (p0[0], p0[1], z_floor)
+            b1 = (p1[0], p1[1], z_floor)
+            for tri in ((p0, b0, b1), (p0, b1, p1)):
+                for p in tri:
+                    rows.append((p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], *skirt_rgb))
+    if "south" not in open_set:
+        _add_skirt(xs_edge, np.full(ncols, -field.world_height_hu / 2.0), h_vals[0, :], (0.0, -1.0, 0.0))
+    if "north" not in open_set:
+        _add_skirt(xs_edge, np.full(ncols, field.world_height_hu / 2.0), h_vals[-1, :], (0.0, 1.0, 0.0))
+    if "west" not in open_set:
+        _add_skirt(np.full(nrows, -field.world_width_hu / 2.0), ys_edge, h_vals[:, 0], (-1.0, 0.0, 0.0))
+    if "east" not in open_set:
+        _add_skirt(np.full(nrows, field.world_width_hu / 2.0), ys_edge, h_vals[:, -1], (1.0, 0.0, 0.0))
+    # Continuous 3D ocean surface plane at exact water_level_hu across main map + 3D skybox ocean!
+    if include_water and water_level is not None:
+        tropical = state.terrain_settings.style.value == "ISLANDS"
+        wr, wg, wb = (0.10, 0.44, 0.56) if tropical else (0.09, 0.30, 0.44)
+        wx0, wx1 = -ring.outer_half_x_hu, ring.outer_half_x_hu
+        wy0, wy1 = -ring.outer_half_y_hu, ring.outer_half_y_hu
+        # Subdivide water plane so fog & horizon shading stay smooth across 60k HU.
+        w_xs = np.linspace(wx0, wx1, 16)
+        w_ys = np.linspace(wy0, wy1, 16)
+        wz = float(water_level)
+        for iy in range(len(w_ys) - 1):
+            for ix in range(len(w_xs) - 1):
+                p00 = (float(w_xs[ix]), float(w_ys[iy]), wz, 0.0, 0.0, 1.0, wr, wg, wb)
+                p10 = (float(w_xs[ix + 1]), float(w_ys[iy]), wz, 0.0, 0.0, 1.0, wr, wg, wb)
+                p11 = (float(w_xs[ix + 1]), float(w_ys[iy + 1]), wz, 0.0, 0.0, 1.0, wr, wg, wb)
+                p01 = (float(w_xs[ix]), float(w_ys[iy + 1]), wz, 0.0, 0.0, 1.0, wr, wg, wb)
+                rows.extend((p00, p10, p11, p00, p11, p01))
+    for tile in ring.tiles:
+        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)
+        ys = np.linspace(tile.min_y_hu, tile.max_y_hu, 5)
+        xx, yy = np.meshgrid(xs, ys)
+        zz = tile.heights_hu
+        sx = (tile.max_x_hu - tile.min_x_hu) / 4.0
+        sy = (tile.max_y_hu - tile.min_y_hu) / 4.0
+        dzdy, dzdx = np.gradient(zz, sy, sx)
+        nx, ny, nz = -dzdx, -dzdy, np.ones_like(zz)
+        inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+        nx, ny, nz = nx * inv, ny * inv, nz * inv
+        # Muted distant mountain rock/ridge palette
+        shade = 0.42 if tile.ring_index == 1 else 0.48 if tile.ring_index == 2 else 0.54
+        cr, cg, cb = shade * 0.92, shade * 0.94, shade * 1.0
+        for r in range(4):
+            for c in range(4):
+                p00 = (xx[r, c], yy[r, c], zz[r, c], nx[r, c], ny[r, c], nz[r, c])
+                p10 = (xx[r, c + 1], yy[r, c + 1], zz[r, c + 1], nx[r, c + 1], ny[r, c + 1], nz[r, c + 1])
+                p11 = (xx[r + 1, c + 1], yy[r + 1, c + 1], zz[r + 1, c + 1], nx[r + 1, c + 1], ny[r + 1, c + 1], nz[r + 1, c + 1])
+                p01 = (xx[r + 1, c], yy[r + 1, c], zz[r + 1, c], nx[r + 1, c], ny[r + 1, c], nz[r + 1, c])
+                for tri in ((p00, p10, p11), (p00, p11, p01)):
+                    for v in tri:
+                        rows.append((v[0], v[1], v[2], v[3], v[4], v[5], cr, cg, cb))
+    if rows:
+        chunks.append(np.array(rows, dtype=np.float32))
+    return _concat_colored(chunks)
+
+
+def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> HorizonTerrainMesh:
+    """Build the 3D-skybox mountain ring + cliff skirt with exact per-vertex blend alpha (D-158)."""
+
+    if state.border_style is BorderStyle.FORTIFIED_WALL:
+        return HorizonTerrainMesh(np.zeros((0, 7), dtype=np.float32), 0)
+
+    terrain_res = state.terrain_result
+    water_level = terrain_res.water_level_hu if terrain_res is not None else None
+    open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
+    ring = generate_skybox_ring(
+        field,
+        seed=state.seed,
+        water_level_hu=water_level,
+        open_water_edges=open_edges,
+    )
+    rows: list[tuple[float, float, float, float, float, float, float]] = []
+    # Vertical perimeter cliff skirt closing closed cliff edges (uses blend_alpha=1.0 rock).
+    z_floor = min(float(field.values.min()), ring.min_z_hu) - 600.0
+    h_vals = field.values
+    nrows, ncols = h_vals.shape
+    xs_edge = np.linspace(-field.world_width_hu / 2.0, field.world_width_hu / 2.0, ncols)
+    ys_edge = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, nrows)
+    open_set = set(open_edges)
+
+    def _add_skirt(x_arr: np.ndarray, y_arr: np.ndarray, z_arr: np.ndarray, nrm: tuple[float, float, float]) -> None:
+        for i in range(len(z_arr) - 1):
+            p0 = (float(x_arr[i]), float(y_arr[i]), float(z_arr[i]))
+            p1 = (float(x_arr[i + 1]), float(y_arr[i + 1]), float(z_arr[i + 1]))
+            b0 = (p0[0], p0[1], z_floor)
+            b1 = (p1[0], p1[1], z_floor)
+            for tri in ((p0, b0, b1), (p0, b1, p1)):
+                for p in tri:
+                    rows.append((p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], 1.0))
+
+    if "south" not in open_set:
+        _add_skirt(xs_edge, np.full(ncols, -field.world_height_hu / 2.0), h_vals[0, :], (0.0, -1.0, 0.0))
+    if "north" not in open_set:
+        _add_skirt(xs_edge, np.full(ncols, field.world_height_hu / 2.0), h_vals[-1, :], (0.0, 1.0, 0.0))
+    if "west" not in open_set:
+        _add_skirt(np.full(nrows, -field.world_width_hu / 2.0), ys_edge, h_vals[:, 0], (-1.0, 0.0, 0.0))
+    if "east" not in open_set:
+        _add_skirt(np.full(nrows, field.world_width_hu / 2.0), ys_edge, h_vals[:, -1], (1.0, 0.0, 0.0))
+
+    for tile in ring.tiles:
+        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)
+        ys = np.linspace(tile.min_y_hu, tile.max_y_hu, 5)
+        xx, yy = np.meshgrid(xs, ys)
+        zz = tile.heights_hu
+        aa = np.asarray(tile.alpha_0_255, dtype=np.float32) * np.float32(1.0 / 255.0)
+        sx = (tile.max_x_hu - tile.min_x_hu) / 4.0
+        sy = (tile.max_y_hu - tile.min_y_hu) / 4.0
+        dzdy, dzdx = np.gradient(zz, sy, sx)
+        nx, ny, nz = -dzdx, -dzdy, np.ones_like(zz)
+        inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+        nx, ny, nz = nx * inv, ny * inv, nz * inv
+        for r in range(4):
+            for c in range(4):
+                p00 = (xx[r, c], yy[r, c], zz[r, c], nx[r, c], ny[r, c], nz[r, c], aa[r, c])
+                p10 = (xx[r, c + 1], yy[r, c + 1], zz[r, c + 1], nx[r, c + 1], ny[r, c + 1], nz[r, c + 1], aa[r, c + 1])
+                p11 = (xx[r + 1, c + 1], yy[r + 1, c + 1], zz[r + 1, c + 1], nx[r + 1, c + 1], ny[r + 1, c + 1], nz[r + 1, c + 1], aa[r + 1, c + 1])
+                p01 = (xx[r + 1, c], yy[r + 1, c], zz[r + 1, c], nx[r + 1, c], ny[r + 1, c], nz[r + 1, c], aa[r + 1, c])
+                for tri in ((p00, p10, p11), (p00, p11, p01)):
+                    for v in tri:
+                        rows.append((float(v[0]), float(v[1]), float(v[2]), float(v[3]), float(v[4]), float(v[5]), float(v[6])))
+
+    if not rows:
+        return HorizonTerrainMesh(np.zeros((0, 7), dtype=np.float32), 0)
+    arr = np.ascontiguousarray(np.array(rows, dtype=np.float32))
+    return HorizonTerrainMesh(arr, int(arr.shape[0]))
+
+
+def build_water_mesh(state: ProjectState, field: HeightField) -> WaterMesh | None:
+    """Build a continuous ocean mesh across main map (high-res shoreline depth) + 3D skybox horizon."""
+
+    terrain_res = state.terrain_result
+    water_level = terrain_res.water_level_hu if terrain_res is not None else None
+    if water_level is None:
+        return None
+    open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
+    ring = generate_skybox_ring(
+        field,
+        seed=state.seed,
+        water_level_hu=water_level,
+        open_water_edges=open_edges,
+    )
+    wl = float(water_level)
+    tropical = state.terrain_settings.style.value in ("ISLANDS", "COAST")
+    hw, hh = field.world_width_hu / 2.0, field.world_height_hu / 2.0
+    ow, oh = float(ring.outer_half_x_hu), float(ring.outer_half_y_hu)
+
+    chunks: list[np.ndarray] = []
+
+    def _emit_grid(xs: np.ndarray, ys: np.ndarray, depths: np.ndarray) -> None:
+        xx, yy = np.meshgrid(xs, ys)
+        zz = np.full_like(xx, wl, dtype=np.float32)
+        nr, nc = xx.shape
+        g = np.stack([xx, yy, zz, depths], axis=-1).astype(np.float32)
+        p00 = g[:-1, :-1]
+        p10 = g[:-1, 1:]
+        p11 = g[1:, 1:]
+        p01 = g[1:, :-1]
+        tris = np.stack([p00, p10, p11, p00, p11, p01], axis=2).reshape(-1, 4)
+        chunks.append(tris)
+
+    # 1) Main map water grid (128x128 so shoreline depth & surf foam hug every beach smoothly).
+    in_nx = min(129, max(33, field.grid_width))
+    in_ny = min(129, max(33, field.grid_height))
+    in_xs = np.linspace(-hw, hw, in_nx, dtype=np.float64)
+    in_ys = np.linspace(-hh, hh, in_ny, dtype=np.float64)
+    ixx, iyy = np.meshgrid(in_xs, in_ys)
+    ground_z = _sample_z_array(field, ixx.ravel(), iyy.ravel()).reshape(in_ny, in_nx)
+    # Keep negative depths intact (clamped to -64) so interpolation across the shoreline stays sharp.
+    in_depth = np.clip(wl - ground_z, -64.0, 1024.0).astype(np.float32)
+    _emit_grid(in_xs, in_ys, in_depth)
+
+    # 2) Outer 3D-skybox ocean strips extending seamlessly from map boundary to ±ring.outer_half.
+    deep_fill = 512.0
+    for x0, x1, y0, y1 in (
+        (-ow, ow, -oh, -hh),  # south ocean
+        (-ow, ow, hh, oh),    # north ocean
+        (-ow, -hw, -hh, hh),  # west ocean
+        (hw, ow, -hh, hh),    # east ocean
+    ):
+        if x1 > x0 + 1.0 and y1 > y0 + 1.0:
+            sxs = np.linspace(x0, x1, 9, dtype=np.float64)
+            sys_ = np.linspace(y0, y1, 9, dtype=np.float64)
+            _emit_grid(sxs, sys_, np.full((9, 9), deep_fill, dtype=np.float32))
+
+    verts = np.ascontiguousarray(np.vstack(chunks).astype(np.float32))
+    return WaterMesh(verts, int(verts.shape[0]), wl, tropical)
+
+
+def build_brush_ring_mesh(
+    field: HeightField,
+    rings: tuple[tuple, ...],
+) -> ColoredMesh:
+    """Build 3D terrain-hugging cursor/brush rings ``(cx, cy, radius_hu, rgb[, yaw_deg])``."""
+
+    chunks: list[np.ndarray] = []
+    for item in rings:
+        cx, cy, radius, rgb = item[0], item[1], item[2], item[3]
+        yaw_deg = item[4] if len(item) >= 5 else None
+        thickness = max(24.0, min(96.0, radius * 0.08))
+        _append_disc_ring(chunks, field, cx, cy, max(48.0, radius), thickness, 26.0, rgb, sides=40)
+        z = _sample_z_scalar(field, cx, cy)
+        _append_cone(chunks, cx, cy, z + 10.0, max(24.0, thickness * 0.65), max(72.0, thickness * 1.8), 4, rgb)
+        if yaw_deg is not None:
+            # Ground-hugging facing arrow showing exact prop yaw rotation
+            rad_y = math.radians(float(yaw_deg))
+            dx, dy = math.cos(rad_y), math.sin(rad_y)
+            tip_dist = max(140.0, radius * 1.35)
+            tip_x, tip_y = cx + dx * tip_dist, cy + dy * tip_dist
+            tz = _sample_z_scalar(field, tip_x, tip_y)
+            arrow_rgb = (1.0, 0.92, 0.40)
+            _append_cone(chunks, tip_x, tip_y, tz + 14.0, max(36.0, thickness * 1.1), max(110.0, thickness * 2.4), 4, arrow_rgb)
+            # Shaft from center to tip
+            nx, ny = -dy * 16.0, dx * 16.0
+            a0 = (cx - nx, cy - ny, z + 30.0)
+            a1 = (cx + nx, cy + ny, z + 30.0)
+            b1 = (tip_x + nx, tip_y + ny, tz + 30.0)
+            b0 = (tip_x - nx, tip_y - ny, tz + 30.0)
+            r, g, b = arrow_rgb
+            shaft = [
+                (*p, 0.0, 0.0, 1.0, r, g, b)
+                for tri in ((a0, a1, b1), (a0, b1, b0))
+                for p in tri
+            ]
+            chunks.append(np.array(shaft, dtype=np.float32))
+    return _concat_colored(chunks)
+
+
+def build_polyline_ribbon_mesh(
+    field: HeightField,
+    points: tuple[tuple[float, float], ...],
+    rgb: tuple[float, float, float],
+    *,
+    half_width_hu: float = 48.0,
+    z_offset_hu: float = 30.0,
+) -> ColoredMesh:
+    """Build a single terrain-hugging 3D ribbon (e.g., live route draft preview)."""
+
+    if len(points) < 2:
+        return ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
+    dense: list[tuple[float, float]] = []
+    for (ax, ay), (bx, by) in zip(points, points[1:]):
+        dist = math.hypot(bx - ax, by - ay)
+        steps = max(1, int(math.ceil(dist / 256.0)))
+        for s in range(steps):
+            t = s / steps
+            dense.append((ax + (bx - ax) * t, ay + (by - ay) * t))
+    dense.append(points[-1])
+    pts = np.array(dense, dtype=np.float64)
+    zs = _sample_z_array(field, pts[:, 0], pts[:, 1]) + z_offset_hu
+    rows = []
+    r, g, b = rgb
+    for i in range(len(dense) - 1):
+        ax, ay, az = float(pts[i, 0]), float(pts[i, 1]), float(zs[i])
+        bx, by, bz = float(pts[i + 1, 0]), float(pts[i + 1, 1]), float(zs[i + 1])
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        if length <= 1e-6:
+            continue
+        nx, ny = -dy / length * half_width_hu, dx / length * half_width_hu
+        p00 = (ax - nx, ay - ny, az)
+        p10 = (ax + nx, ay + ny, az)
+        p11 = (bx + nx, by + ny, bz)
+        p01 = (bx - nx, by - ny, bz)
+        for tri in ((p00, p10, p11), (p00, p11, p01)):
+            for p in tri:
+                rows.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, r, g, b))
+    if not rows:
+        return ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
+    return _concat_colored([np.array(rows, dtype=np.float32)])
+
+
+def build_sightline_beam_mesh(
+    field: HeightField,
+    start_xy: tuple[float, float],
+    end_xy: tuple[float, float],
+    *,
+    clear: bool,
+    obstruction_xy: tuple[float, float] | None = None,
+    eye_height_hu: float = 64.0,
+) -> ColoredMesh:
+    """Build a 3D straight-line sightline beam + endpoint posts (+ red obstruction pillar if blocked)."""
+
+    chunks: list[np.ndarray] = []
+    sx, sy = start_xy
+    ex, ey = end_xy
+    sz = _sample_z_scalar(field, sx, sy)
+    ez = _sample_z_scalar(field, ex, ey)
+    rgb = (0.35, 0.94, 0.56) if clear else (0.98, 0.36, 0.36)
+
+    # Endpoint vertical posts
+    _append_box(chunks, sx, sy, sz, 48.0, 48.0, eye_height_hu + 180.0, (0.95, 0.97, 1.0))
+    _append_box(chunks, ex, ey, ez, 48.0, 48.0, eye_height_hu + 180.0, (0.95, 0.97, 1.0))
+
+    dx, dy = ex - sx, ey - sy
+    dist = math.hypot(dx, dy)
+    if dist > 1e-3:
+        nx, ny = -dy / dist * 26.0, dx / dist * 26.0
+        a0 = (sx - nx, sy - ny, sz + eye_height_hu)
+        a1 = (sx + nx, sy + ny, sz + eye_height_hu)
+        b1 = (ex + nx, ey + ny, ez + eye_height_hu)
+        b0 = (ex - nx, ey - ny, ez + eye_height_hu)
+        r, g, b = rgb
+        beam = []
+        # Horizontal ribbon + vertical fin so the beam is clearly visible from any 3D angle
+        for tri in ((a0, a1, b1), (a0, b1, b0)):
+            for p in tri:
+                beam.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, r, g, b))
+        v0 = (sx, sy, sz + eye_height_hu - 22.0)
+        v1 = (sx, sy, sz + eye_height_hu + 22.0)
+        v2 = (ex, ey, ez + eye_height_hu + 22.0)
+        v3 = (ex, ey, ez + eye_height_hu - 22.0)
+        for tri in ((v0, v1, v2), (v0, v2, v3)):
+            for p in tri:
+                beam.append((p[0], p[1], p[2], nx / 26.0, ny / 26.0, 0.0, r, g, b))
+        chunks.append(np.array(beam, dtype=np.float32))
+
+    if obstruction_xy is not None:
+        ox, oy = obstruction_xy
+        oz = _sample_z_scalar(field, ox, oy)
+        _append_cone(chunks, ox, oy, oz, 110.0, 520.0, 4, (1.0, 0.24, 0.24))
+
+    return _concat_colored(chunks)
+
+
+@dataclass(frozen=True)
+class SkyboxBoundsMesh:
+    """Interleaved ``(N, 8)`` float32 vertices ``(x, y, z, nx, ny, nz, u, v)`` for translucent skybox bounds."""
+
+    vertices: np.ndarray
+    vertex_count: int
+
+
+def build_skybox_bounds_mesh(
+    boxes: Sequence[tuple[tuple[float, float, float], tuple[float, float, float]]],
+    *,
+    skip_bottom: bool = False,
+) -> SkyboxBoundsMesh:
+    """Build clean 6-face (or 5-face) quads with face-local UVs for the 3D skybox bounds shader."""
+
+    chunks: list[np.ndarray] = []
+    for bmin, bmax in boxes:
+        x0, y0, z0 = float(bmin[0]), float(bmin[1]), float(bmin[2])
+        x1, y1, z1 = float(bmax[0]), float(bmax[1]), float(bmax[2])
+        if x1 <= x0 or y1 <= y0 or z1 <= z0:
+            continue
+        faces: list[tuple[tuple[float, float, float], tuple[tuple[float, float, float], ...]]] = [
+            # +Z ceiling
+            ((0.0, 0.0, 1.0), ((x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1))),
+            # -Y south wall
+            ((0.0, -1.0, 0.0), ((x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1))),
+            # +Y north wall
+            ((0.0, 1.0, 0.0), ((x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1))),
+            # -X west wall
+            ((-1.0, 0.0, 0.0), ((x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1))),
+            # +X east wall
+            ((1.0, 0.0, 0.0), ((x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1))),
+        ]
+        if not skip_bottom:
+            faces.append(((0.0, 0.0, -1.0), ((x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0))))
+
+        uvs = ((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0))
+        rows = []
+        for (nx, ny, nz), (p0, p1, p2, p3) in faces:
+            quad = ((p0, uvs[0]), (p1, uvs[1]), (p2, uvs[2]), (p0, uvs[0]), (p2, uvs[2]), (p3, uvs[3]))
+            for (px, py, pz), (u, v) in quad:
+                rows.append((px, py, pz, nx, ny, nz, u, v))
+        chunks.append(np.asarray(rows, dtype=np.float32))
+
+    if not chunks:
+        return SkyboxBoundsMesh(np.zeros((0, 8), dtype=np.float32), 0)
+    verts = np.ascontiguousarray(np.vstack(chunks), dtype=np.float32)
+    return SkyboxBoundsMesh(verts, int(verts.shape[0]))
+
+
+__all__ = [
+    "ColoredMesh",
+    "HorizonTerrainMesh",
+    "PropMesh",
+    "SkyboxBoundsMesh",
+    "TerrainMesh",
+    "WaterMesh",
+    "build_brush_ring_mesh",
+    "build_gameplay_markers_mesh",
+    "build_horizon_mesh",
+    "build_polyline_ribbon_mesh",
+    "build_prop_mesh",
+    "build_props_mesh",
+    "build_routes_mesh",
+    "build_sightline_beam_mesh",
+    "build_skybox_bounds_mesh",
+    "build_terrain_mesh",
+    "build_textured_horizon_mesh",
+    "build_water_mesh",
+]

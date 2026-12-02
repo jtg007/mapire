@@ -1,0 +1,46 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Generated files
+output/
+*.bsp
+*.vmf
+*.png
+*.raw
+
+# PyInstaller
+*.spec.bak
+dist/
+build/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Python
+*.egg-info/
+*.egg
+
+# Config with user paths (keep config.json.dist)
+config/config.json
+
+# Test files
+*.log
+
+# Local generated candidates, compile outputs and release bundles
+temp/
+tmp/

@@ -1,0 +1,338 @@
+"""Deterministic, headless Phase-4 terrain generation."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+
+from ..errors import TerrainGenerationError
+from ..layout import EndpointKind, Faction, Point2D
+from ..project_state import ProjectState
+from ..terrain_settings import LAYOUT_SHAPED_STYLES, TerrainStyle, WalkabilityMode
+from ..validation import ensure_valid
+from .canyon import generate_canyon
+from .coast import generate_coast
+from .custom_heightmap import generate_custom_heightmap
+from .flat import generate_flat
+from .heightfield import GridSampling, HeightField
+from .highlands import generate_highlands
+from .hills import generate_hills
+from .islands import generate_islands
+from .mesa import generate_mesa
+from .results import TerrainMetadata, TerrainResult
+from .sculpt import apply_sculpt_strokes
+from .track_bench import level_track_bench
+from .walkability import WalkabilityOverride, WalkabilityResult, enforce_walkability
+
+
+# Route-resolving raster (D-101).  Measured on the medium Classic canyon
+# candidate (28672 x 20480 HU, CLIFF walls, 640 HU resource branches): with
+# 448 HU cells no resource cell passed a 30 degree slope profile, with
+# 224 HU cells 0-3 of 8, with 112 HU cells all 8.  The ratio is a testable
+# hypothesis, not an engine rule.
+ROUTE_CELLS_PER_WIDTH = 5.0
+MIN_AUTO_GRID_CELLS = 64
+MAX_AUTO_GRID_CELLS = 512
+# Displacement reserve (D-098: 1024 = 50 % of dispinfo) at Power 3 (8 x 8 cells per
+# tile, D-101): 1024 tiles x 64 cells.  The automatic raster never exceeds this cell
+# count, so Preview = Export stays inside the reserve; routes the coarser raster cannot
+# resolve are reported by the terrain analyzer (D-109).
+MAX_AUTO_GRID_CELL_COUNT = 1024 * 8 * 8
+
+
+def _power_of_two_cells(extent_hu: float, spacing_hu: float) -> int:
+    needed = max(1, math.ceil(extent_hu / spacing_hu))
+    cells = MIN_AUTO_GRID_CELLS
+    while cells < needed and cells < MAX_AUTO_GRID_CELLS:
+        cells *= 2
+    return cells
+
+
+def route_resolving_sampling(state: ProjectState) -> GridSampling:
+    """Grid fine enough that every canyon route spans ``ROUTE_CELLS_PER_WIDTH`` cells.
+
+    Only canyon terrain is shaped by route widths; other styles and states
+    without routes keep the historical 65 x 65 grid.  Cell counts are powers
+    of two (grid = cells + 1) so the aligned Source export (D-096) can use
+    whole displacement tiles.  The grid is capped at 513 x 513; the terrain
+    analyzer reports any route the capped raster cannot resolve.
+    """
+
+    if state.terrain_settings.style not in LAYOUT_SHAPED_STYLES or not state.routes:
+        return GridSampling()
+    narrowest = min(float(route.width_hu) for route in state.routes)
+    spacing = narrowest / ROUTE_CELLS_PER_WIDTH
+    cells_x = _power_of_two_cells(state.map_width_hu, spacing)
+    cells_y = _power_of_two_cells(state.map_height_hu, spacing)
+    while cells_x * cells_y > MAX_AUTO_GRID_CELL_COUNT:
+        if cells_x >= cells_y:
+            cells_x //= 2
+        else:
+            cells_y //= 2
+    return GridSampling(grid_width=cells_x + 1, grid_height=cells_y + 1)
+
+
+def _resolve_sampling(
+    sampling: GridSampling | None,
+    grid_width: int | None,
+    grid_height: int | None,
+    state: ProjectState | None = None,
+) -> GridSampling:
+    if sampling is not None and (grid_width is not None or grid_height is not None):
+        raise TerrainGenerationError("conflicting_sampling", "provide sampling or grid dimensions, not both", "terrain")
+    if sampling is not None:
+        return sampling
+    if (grid_width is None) != (grid_height is None):
+        raise TerrainGenerationError("incomplete_sampling", "grid_width and grid_height must be provided together", "terrain")
+    if grid_width is None and state is not None:
+        return route_resolving_sampling(state)
+    return GridSampling(
+        grid_width=65 if grid_width is None else grid_width,
+        grid_height=65 if grid_height is None else grid_height,
+    )
+
+
+def _anchor_points(state: ProjectState) -> tuple[Point2D, ...]:
+    """Bases, resources, junctions and build plots: points that must stay in the play area."""
+
+    return (
+        *endpoint_points(state).values(),
+        *(Point2D(plot.x, plot.y) for plot in state.build_plots),
+    )
+
+
+def endpoint_points(state: ProjectState) -> dict[tuple[EndpointKind, str], Point2D]:
+    """Position of every node a route may end at: bases, resources, junctions."""
+
+    points: dict[tuple[EndpointKind, str], Point2D] = {}
+    if state.be_base is not None:
+        points[(EndpointKind.BASE, Faction.BE.value)] = Point2D(state.be_base.x, state.be_base.y)
+    if state.nf_base is not None:
+        points[(EndpointKind.BASE, Faction.NF.value)] = Point2D(state.nf_base.x, state.nf_base.y)
+    points.update(
+        {
+            (EndpointKind.RESOURCE, resource.resource_id): Point2D(resource.x, resource.y)
+            for resource in state.resources
+        }
+    )
+    points.update(
+        {
+            (EndpointKind.JUNCTION, junction.junction_id): Point2D(junction.x, junction.y)
+            for junction in state.junctions
+        }
+    )
+    return points
+
+
+def generate_terrain(
+    state: ProjectState,
+    *,
+    sampling: GridSampling | None = None,
+    grid_width: int | None = None,
+    grid_height: int | None = None,
+    custom_heightmap: Any = None,
+    heightmap: Any = None,
+    heightmap_min_hu: float | None = None,
+    heightmap_max_hu: float | None = None,
+) -> TerrainResult:
+    """Generate one absolute-HU ``TerrainResult`` from an immutable state.
+
+    ``custom_heightmap`` and ``heightmap`` are equivalent explicit source
+    arguments; the latter is retained as a concise convenience alias.  For
+    image/array sources the HU range must come from ``TerrainSettings`` or the
+    explicit override arguments.  A ``HeightField`` source is already in HU.
+    """
+
+    ensure_valid(state)
+    if custom_heightmap is not None and heightmap is not None:
+        raise TerrainGenerationError("conflicting_heightmap", "provide one custom heightmap source", "terrain")
+    if heightmap is not None:
+        custom_heightmap = heightmap
+    resolved_sampling = _resolve_sampling(sampling, grid_width, grid_height, state)
+    settings = state.terrain_settings
+    intent_mask = None
+    water_level_hu: float | None = None
+    open_water_edges: tuple[str, ...] = ()
+    layout_kwargs = dict(
+        base_points=tuple(
+            Point2D(base.x, base.y) for base in (state.be_base, state.nf_base) if base is not None
+        ),
+        base_pad_radius_hu=settings.base_pad_radius_hu,
+        resource_points=tuple(Point2D(resource.x, resource.y) for resource in state.resources),
+        resource_pad_radius_hu=settings.resource_pad_radius_hu,
+        plot_pads=tuple((Point2D(plot.x, plot.y), plot.radius_hu) for plot in state.build_plots),
+        junction_points=tuple(Point2D(junction.x, junction.y) for junction in state.junctions),
+    )
+    if settings.style is TerrainStyle.FLAT:
+        values = generate_flat(settings, resolved_sampling)
+    elif settings.style is TerrainStyle.HILLS:
+        values = generate_hills(settings, state.seed, resolved_sampling)
+    elif settings.style is TerrainStyle.CANYON:
+        values, intent_mask = generate_canyon(
+            settings,
+            state.routes,
+            state.seed,
+            state.map_width_hu,
+            state.map_height_hu,
+            resolved_sampling,
+            endpoint_points(state),
+            **layout_kwargs,
+            return_intent=True,
+        )
+    elif settings.style is TerrainStyle.COAST:
+        values, intent_mask, water_level_hu, open_water_edges = generate_coast(
+            settings,
+            state.routes,
+            state.seed,
+            state.map_width_hu,
+            state.map_height_hu,
+            resolved_sampling,
+            endpoint_points(state),
+            **layout_kwargs,
+        )
+    elif settings.style is TerrainStyle.ISLANDS:
+        values, intent_mask, water_level_hu, open_water_edges = generate_islands(
+            settings,
+            state.routes,
+            state.seed,
+            state.map_width_hu,
+            state.map_height_hu,
+            resolved_sampling,
+            endpoint_points(state),
+            **layout_kwargs,
+        )
+    elif settings.style is TerrainStyle.HIGHLANDS:
+        values, intent_mask, water_level_hu, open_water_edges = generate_highlands(
+            settings,
+            state.routes,
+            state.seed,
+            state.map_width_hu,
+            state.map_height_hu,
+            resolved_sampling,
+            endpoint_points(state),
+            **layout_kwargs,
+        )
+    elif settings.style is TerrainStyle.MESA:
+        values, intent_mask, water_level_hu, open_water_edges = generate_mesa(
+            settings,
+            state.routes,
+            state.seed,
+            state.map_width_hu,
+            state.map_height_hu,
+            resolved_sampling,
+            endpoint_points(state),
+            **layout_kwargs,
+        )
+    elif settings.style is TerrainStyle.CUSTOM_HEIGHTMAP:
+        values = generate_custom_heightmap(
+            settings,
+            resolved_sampling,
+            source=custom_heightmap,
+            min_height_hu=heightmap_min_hu,
+            max_height_hu=heightmap_max_hu,
+        )
+    else:
+        raise TerrainGenerationError("unsupported_style", f"unsupported terrain style {settings.style!r}", "terrain_settings.style")
+
+    values = np.asarray(values, dtype=np.float64)
+    if values.shape != (resolved_sampling.grid_height, resolved_sampling.grid_width):
+        raise TerrainGenerationError("invalid_generation_shape", "style returned an unexpected grid shape", "terrain")
+    if not np.isfinite(values).all():
+        raise TerrainGenerationError("invalid_generation_values", "style returned non-finite heights", "terrain")
+    track_width = float(settings.route_track_width_hu)
+    if settings.style in LAYOUT_SHAPED_STYLES and track_width > 0.0 and state.routes:
+        from ..track_geometry import track_polylines
+
+        # D-132: no cross slope under the drawn tracks (before walkability, which only raises zone rims).
+        values = level_track_bench(
+            values,
+            track_polylines(state),
+            half_width_hu=track_width / 2.0,
+            fade_hu=track_width,
+            world_width_hu=state.map_width_hu,
+            world_height_hu=state.map_height_hu,
+            sampling=resolved_sampling,
+        )
+    walkability: WalkabilityResult | None = None
+    if settings.walkability_mode is WalkabilityMode.AUTO and settings.style is not TerrainStyle.FLAT:
+        values, walkability = enforce_walkability(
+            values,
+            state.map_width_hu,
+            state.map_height_hu,
+            _anchor_points(state),
+            tuple(route.points for route in state.routes),
+            tuple(WalkabilityOverride(float(x), float(y), bool(walkable)) for x, y, walkable in settings.walkability_overrides),
+            intent_mask=intent_mask,
+        )
+    if settings.sculpt_strokes:
+        values = apply_sculpt_strokes(values, state.map_width_hu, state.map_height_hu, settings.sculpt_strokes)
+    heightfield = HeightField(
+        values=values,
+        world_width_hu=state.map_width_hu,
+        world_height_hu=state.map_height_hu,
+        grid_width=resolved_sampling.grid_width,
+        grid_height=resolved_sampling.grid_height,
+    )
+    metadata = TerrainMetadata(
+        min_height_hu=float(heightfield.values.min()),
+        max_height_hu=float(heightfield.values.max()),
+        route_ids=tuple(route.route_id for route in sorted(state.routes, key=lambda item: item.route_id)),
+        water_level_hu=water_level_hu,
+        open_water_edges=open_water_edges,
+    )
+    return TerrainResult(heightfield=heightfield, style=settings.style, metadata=metadata, walkability=walkability)
+
+
+def apply_sculpt_strokes_to_terrain(terrain: TerrainResult, strokes) -> TerrainResult:
+    """Apply incremental ``SculptStroke`` values to an existing ``TerrainResult``.
+
+    Produces bit-for-bit identical heights to re-running ``generate_terrain``
+    with the same strokes appended to ``TerrainSettings.sculpt_strokes``.
+    """
+
+    if not strokes:
+        return terrain
+    field = terrain.heightfield
+    values = apply_sculpt_strokes(field.values, field.world_width_hu, field.world_height_hu, strokes)
+    new_field = HeightField(
+        values=values,
+        world_width_hu=field.world_width_hu,
+        world_height_hu=field.world_height_hu,
+        grid_width=field.grid_width,
+        grid_height=field.grid_height,
+    )
+    new_metadata = TerrainMetadata(
+        min_height_hu=float(new_field.values.min()),
+        max_height_hu=float(new_field.values.max()),
+        route_ids=terrain.metadata.route_ids,
+        water_level_hu=terrain.metadata.water_level_hu,
+        open_water_edges=terrain.metadata.open_water_edges,
+    )
+    return TerrainResult(
+        heightfield=new_field,
+        style=terrain.style,
+        metadata=new_metadata,
+        walkability=terrain.walkability,
+    )
+
+
+class TerrainGenerator:
+    """Reusable facade around the pure module-level generator."""
+
+    def __init__(self, *, sampling: GridSampling | None = None, grid_width: int | None = None, grid_height: int | None = None):
+        if sampling is not None and (grid_width is not None or grid_height is not None):
+            raise ValueError("provide sampling or grid dimensions, not both")
+        self._sampling = sampling
+        self._grid_width = grid_width
+        self._grid_height = grid_height
+
+    def generate(self, state: ProjectState, **kwargs: Any) -> TerrainResult:
+        if "sampling" not in kwargs and "grid_width" not in kwargs and "grid_height" not in kwargs:
+            kwargs.update(
+                sampling=self._sampling,
+                grid_width=self._grid_width,
+                grid_height=self._grid_height,
+            )
+        return generate_terrain(state, **kwargs)

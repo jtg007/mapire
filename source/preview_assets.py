@@ -1,0 +1,791 @@
+"""Qt-free GPU preview asset builders from exact Empires VPK & Export truth (D-158).
+
+Supplies everything the OpenGL 3.3 Core viewport needs to look like the compiled game:
+- 6-face Source 2D skybox cubemap (custom skybox cache or Empires/HL2 VPKs) oriented
+  for OpenGL ``samplerCube`` with ``cubeDir = vec3(dir.x, dir.z, dir.y)``;
+- high-resolution tiled terrain textures (``$basetexture``, ``$basetexture2``, path material,
+  3D-skybox horizon material, optional ``$bumpmap`` normal maps) with exact Source world UV
+  scale (``0.25 HU/texel`` + ``$basetexturetransform`` or ``$seamless_scale``);
+- GPU splat, terrain shadow/AO + prop-shadow lightmap, and road-track decal textures;
+- exact per-instance StudioMDL prop transforms matching :func:`source.prop_catalog.build_prop_entities`
+  and :mod:`source.skybox_3d`.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+from pathlib import Path
+
+import numpy as np
+
+from core import HeightField, ManualProp, ProjectState, TerrainResult, landscape_profile
+from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placements
+from core.terrain.skybox_ring import generate_skybox_ring
+from core.track_geometry import track_polylines
+
+from .displacement.builder import BASE_TEXTURE_SCALE
+from .empires_starter import EmpiresStarterProfile, effective_track_options, starter_surface
+from .material_catalog import MaterialCatalog, read_vpk_directory
+from .path_overlays import TRACK_MATERIAL, TRACK_REPEAT_U, TRACK_V_RANGE, TRACK_VISIBLE_WIDTH_FRACTION
+from .prop_catalog import prop_models_for_ecology
+from .skybox_3d import SKYBOX_CARD_MODELS, SKYBOX_SCALE, SKYBOX_TREE_MODELS, skybox_material_for
+from .skybox_assets import cache_dir_for
+from .terrain_appearance import (
+    AppearanceError,
+    BlendMaterial,
+    TextureSource,
+    _bilinear_separable,
+    _grid_coords,
+    _tiled,
+    game_texture_source,
+    lighting_components,
+    sun_vector,
+)
+from .vtf_read import VTFError, read_vtf_mip
+
+_PROP_RADIUS = {kind.kind_id: kind.footprint_radius_hu for kind in PROP_KINDS}
+_PROP_SHADOW_HEIGHT = {
+    "tree": 2.4,
+    "tree_small": 1.8,
+    "rock_large": 0.9,
+    "rock_medium": 0.7,
+    "bush": 0.55,
+    "cliff_rock": 1.1,
+}
+
+
+@dataclass(frozen=True)
+class SkyboxCubemap:
+    """Six uint8 RGB faces oriented for OpenGL ``samplerCube`` via ``vec3(wx, wz, wy)``."""
+
+    skyname: str
+    pos_x: np.ndarray  # rt (+X East)
+    neg_x: np.ndarray  # lf (-X West)
+    pos_y: np.ndarray  # rot90(up, +1) (+Z Up)
+    neg_y: np.ndarray  # rot90(dn, -1) (-Z Down)
+    pos_z: np.ndarray  # bk (+Y North)
+    neg_z: np.ndarray  # ft (-Y South)
+
+
+@dataclass(frozen=True)
+class TerrainTextureSlot:
+    """One tiled terrain texture layer with its exact world-space repeat rate (repeats / HU)."""
+
+    rgb: np.ndarray  # uint8 (h, w, 3)
+    uv_per_hu: float
+    seamless: bool
+    normal_rgb: np.ndarray | None = None  # optional uint8 (h, w, 3) tangent-space normal map
+
+
+@dataclass(frozen=True)
+class TerrainGPUAssets:
+    """All GPU textures and calibrated lighting parameters for real-time 3D rendering."""
+
+    main_slot0: TerrainTextureSlot
+    main_slot1: TerrainTextureSlot
+    path_slot0: TerrainTextureSlot | None
+    path_slot1: TerrainTextureSlot | None
+    skybox_slot0: TerrainTextureSlot | None
+    skybox_slot1: TerrainTextureSlot | None
+    splat_rgba: np.ndarray   # uint8 (H, W, 4): alpha_main, path_mask, alpha_path, water_depth_norm
+    light_rgba: np.ndarray   # uint8 (H, W, 4): sun_visibility, ao_encoded, prop_shadow, 255
+    track_rgba: np.ndarray   # uint8 (H, W, 4): track decal RGB + alpha
+    sun_rgb: tuple[float, float, float]
+    sun_gain: float
+    ambient_rgb: tuple[float, float, float]
+    ambient_gain: float
+    water_level_hu: float | None
+    water_tropical: bool
+
+
+@dataclass(frozen=True)
+class PropInstance:
+    """Exact world-space placement of one StudioMDL prop or building (Preview = Export)."""
+
+    model_path: str
+    x: float
+    y: float
+    z: float
+    yaw_degrees: float
+    scale: float
+    kind_id: str
+    footprint_radius_hu: float
+    pitch_degrees: float = 0.0
+    roll_degrees: float = 0.0
+    skin: int = 0
+
+
+def _read_skybox_face_bytes(
+    skyname: str,
+    suffix: str,
+    *,
+    custom_dir: Path | None,
+    catalog: MaterialCatalog | None,
+    hl2_vpk,
+) -> bytes | None:
+    fname = f"{skyname}{suffix}.vtf"
+    if custom_dir is not None:
+        p = custom_dir / fname
+        if p.is_file():
+            return p.read_bytes()
+    rel = f"materials/skybox/{fname}".lower()
+    if catalog is not None:
+        raw = catalog.read_file(rel)
+        if raw is not None:
+            return raw
+    if hl2_vpk is not None and rel in hl2_vpk.entries:
+        return hl2_vpk.read(rel)
+    return None
+
+
+def load_skybox_cubemap(
+    state: ProjectState,
+    profile: EmpiresStarterProfile,
+    game_dir: str | Path | None,
+    *,
+    max_face_px: int = 512,
+) -> SkyboxCubemap | None:
+    """Load the 6 VTF faces for ``profile.skyname`` and orient them for OpenGL ``samplerCube``."""
+
+    skyname = profile.skyname.strip()
+    if not skyname:
+        return None
+    custom_dir: Path | None = None
+    if state.skybox is not None and state.skybox.skyname == skyname:
+        candidate = cache_dir_for(state.skybox)
+        if candidate.is_dir():
+            custom_dir = candidate
+
+    catalog: MaterialCatalog | None = None
+    hl2_vpk = None
+    if game_dir is not None:
+        gpath = Path(game_dir)
+        try:
+            catalog = MaterialCatalog(gpath)
+        except Exception:
+            catalog = None
+        hl2_path = gpath.parent / "hl2" / "hl2_textures_dir.vpk"
+        if hl2_path.is_file():
+            try:
+                hl2_vpk = read_vpk_directory(hl2_path)
+            except Exception:
+                hl2_vpk = None
+
+    decoded: dict[str, np.ndarray] = {}
+    for suffix in ("rt", "lf", "up", "dn", "bk", "ft"):
+        raw = _read_skybox_face_bytes(
+            skyname, suffix, custom_dir=custom_dir, catalog=catalog, hl2_vpk=hl2_vpk
+        )
+        if raw is None:
+            return None
+        try:
+            rgba = read_vtf_mip(raw, max_size=max_face_px)
+        except VTFError:
+            return None
+        decoded[suffix] = np.ascontiguousarray(rgba[..., :3])
+
+    # Verified against source/skybox_2d.py:face_directions() for OpenGL cubeDir = (wx, wz, wy).
+    return SkyboxCubemap(
+        skyname=skyname,
+        pos_x=decoded["rt"],
+        neg_x=decoded["lf"],
+        pos_y=np.ascontiguousarray(np.rot90(decoded["up"], k=1)),
+        neg_y=np.ascontiguousarray(np.rot90(decoded["dn"], k=-1)),
+        pos_z=decoded["bk"],
+        neg_z=decoded["ft"],
+    )
+
+
+def _load_texture_slot(
+    textures: TextureSource,
+    tex_name: str,
+    *,
+    transform_scale: float,
+    seamless_scale: float | None,
+    bumpmap_name: str | None,
+    max_size: int = 1024,
+) -> TerrainTextureSlot | None:
+    tex = textures.texture(tex_name, max_size)
+    if tex is None:
+        return None
+    rgb = np.ascontiguousarray(
+        np.clip(tex.rgba[..., :3] * np.float32(255.0) + np.float32(0.5), 0.0, 255.0).astype(np.uint8)
+    )
+    if seamless_scale is not None and seamless_scale > 0.0:
+        uv_per_hu = float(seamless_scale)
+        seamless = True
+    else:
+        uv_per_hu = float(transform_scale) / max(1.0, float(tex.full_width) * BASE_TEXTURE_SCALE)
+        seamless = False
+
+    normal_rgb: np.ndarray | None = None
+    if bumpmap_name:
+        bump = textures.texture(bumpmap_name, min(max_size, 512))
+        if bump is not None:
+            normal_rgb = np.ascontiguousarray(
+                np.clip(bump.rgba[..., :3] * np.float32(255.0) + np.float32(0.5), 0.0, 255.0).astype(np.uint8)
+            )
+    return TerrainTextureSlot(rgb=rgb, uv_per_hu=uv_per_hu, seamless=seamless, normal_rgb=normal_rgb)
+
+
+def _load_blend_slots(
+    textures: TextureSource,
+    material_name: str,
+    *,
+    max_size: int = 1024,
+) -> tuple[TerrainTextureSlot, TerrainTextureSlot] | None:
+    mat: BlendMaterial | None = textures.material(material_name)
+    if mat is None:
+        return None
+    slot0 = _load_texture_slot(
+        textures,
+        mat.base,
+        transform_scale=mat.scale,
+        seamless_scale=mat.seamless_scale,
+        bumpmap_name=mat.bumpmap,
+        max_size=max_size,
+    )
+    if slot0 is None:
+        return None
+    if mat.base2:
+        slot1 = _load_texture_slot(
+            textures,
+            mat.base2,
+            transform_scale=mat.scale2,
+            seamless_scale=mat.seamless_scale,
+            bumpmap_name=mat.bumpmap2,
+            max_size=max_size,
+        )
+    else:
+        slot1 = slot0
+    return slot0, (slot1 if slot1 is not None else slot0)
+
+
+def _render_track_overlay_rgba(
+    state: ProjectState,
+    field: HeightField,
+    textures: TextureSource,
+    *,
+    rows: int,
+    cols: int,
+) -> np.ndarray:
+    """Render road track decals into a transparent north-up RGBA uint8 texture."""
+
+    out = np.zeros((rows, cols, 4), dtype=np.uint8)
+    track_width, track_main_only = effective_track_options(state)
+    if track_width <= 0.0:
+        return out
+
+    from core import BUILTIN_TEXTURE_PRESETS, TerrainStyle
+
+    implicit_track = None
+    if state.textures is None and state.terrain_settings.style in (
+        TerrainStyle.COAST,
+        TerrainStyle.ISLANDS,
+        TerrainStyle.HIGHLANDS,
+        TerrainStyle.MESA,
+    ):
+        lprof = landscape_profile(state.terrain_settings.style)
+        preset = next((p for p in BUILTIN_TEXTURE_PRESETS if p.key == lprof.default_texture_preset), None)
+        if preset is not None:
+            implicit_track = preset.slots.track_overlay_material
+    track_material = (
+        state.textures.slots.track_overlay_material
+        if state.textures is not None and state.textures.slots.track_overlay_material
+        else (implicit_track or TRACK_MATERIAL)
+    )
+    texture = textures.texture(track_material, 512)
+    if texture is None:
+        return out
+    lines = track_polylines(state, clearance_hu=track_width * 0.4, main_only=track_main_only)
+    if not lines:
+        return out
+
+    width_hu, height_hu = field.world_width_hu, field.world_height_hu
+    px_hu_x = width_hu / float(cols)
+    px_hu_y = height_hu / float(rows)
+    xs = (-width_hu / 2.0 + (np.arange(cols, dtype=np.float64) + 0.5) * px_hu_x).astype(np.float32)
+    ys = (height_hu / 2.0 - (np.arange(rows, dtype=np.float64) + 0.5) * px_hu_y).astype(np.float32)
+    decal_width = track_width / TRACK_VISIBLE_WIDTH_FRACTION
+    half = decal_width / 2.0
+    half_f32 = np.float32(half)
+    x0, y0 = float(xs[0]), float(ys[0])
+    best_rgb = np.zeros((rows, cols, 3), dtype=np.float32)
+    best_a = np.zeros((rows, cols), dtype=np.float32)
+    full_w_f32 = np.float32(texture.full_width)
+    full_h_f32 = np.float32(texture.full_height)
+    v0_f32 = np.float32(TRACK_V_RANGE[0])
+    v_span_f32 = np.float32(TRACK_V_RANGE[1] - TRACK_V_RANGE[0])
+
+    for line in lines:
+        lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(line, line[1:])]
+        bounds = [0.0]
+        for length in lengths:
+            count = max(1, math.ceil(length / decal_width))
+            bounds.extend(bounds[-1] + length * step / count for step in range(1, count + 1))
+        bounds_array = np.array(bounds, dtype=np.float32)
+        pieces = len(bounds) - 1
+        us = np.array([0.0] + [TRACK_REPEAT_U[i % 2] for i in range(1, pieces)] + [1.0], dtype=np.float32)
+        travelled = 0.0
+        for (ax, ay), (bx, by), length in zip(line, line[1:], lengths):
+            if length <= 0:
+                continue
+            ux, uy = np.float32((bx - ax) / length), np.float32((by - ay) / length)
+            c0 = max(0, int((min(ax, bx) - half - x0) / px_hu_x))
+            c1 = min(cols, int((max(ax, bx) + half - x0) / px_hu_x) + 2)
+            r0 = max(0, int((y0 - max(ay, by) - half) / px_hu_y))
+            r1 = min(rows, int((y0 - min(ay, by) + half) / px_hu_y) + 2)
+            if c0 < c1 and r0 < r1:
+                px = xs[None, c0:c1] - np.float32(ax)
+                py = ys[r0:r1, None] - np.float32(ay)
+                along = px * ux + py * uy
+                across = -px * uy + py * ux
+                inside = (
+                    (along >= np.float32(-half * 0.5))
+                    & (along <= np.float32(length + half * 0.5))
+                    & (np.abs(across) <= half_f32)
+                )
+                if inside.any():
+                    s = np.clip(
+                        np.float32(travelled) + along[inside],
+                        np.float32(0.0),
+                        np.float32(bounds_array[-1] - 1e-4),
+                    )
+                    k = np.clip(np.searchsorted(bounds_array, s, side="right") - 1, 0, pieces - 1)
+                    f = (s - bounds_array[k]) / np.maximum(bounds_array[k + 1] - bounds_array[k], np.float32(1e-6))
+                    u = us[k] + (us[k + 1] - us[k]) * f
+                    v = v0_f32 + v_span_f32 * (across[inside] / half_f32 + np.float32(1.0)) * np.float32(0.5)
+                    sample = _tiled(texture, u * full_w_f32, v * full_h_f32)
+                    ri, ci = np.nonzero(inside)
+                    ri, ci = ri + r0, ci + c0
+                    better = sample[:, 3] > best_a[ri, ci]
+                    best_a[ri[better], ci[better]] = sample[better, 3]
+                    best_rgb[ri[better], ci[better]] = sample[better, :3]
+            travelled += length
+
+    out[..., :3] = np.clip(best_rgb * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    out[..., 3] = np.clip(best_a * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    return np.ascontiguousarray(out)
+
+
+def _render_prop_shadow_map(
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+    placements: tuple[ManualProp | PropPlacement, ...],
+    *,
+    rows: int,
+    cols: int,
+) -> np.ndarray:
+    """Render soft ground-contact & sun-cast prop shadows in ``[0..1]`` (1 = sunlit, 0 = dark shadow)."""
+
+    vis = np.ones((rows, cols), dtype=np.float32)
+    if not placements:
+        return vis
+    to_sun = sun_vector(profile)
+    sx, sy, sz = float(to_sun[0]), float(to_sun[1]), max(float(to_sun[2]), 0.12)
+    horiz = math.hypot(sx, sy)
+    cot = min(2.4, horiz / sz)
+    sdx, sdy = (-sx / horiz, -sy / horiz) if horiz > 1e-6 else (0.0, 0.0)
+    left, top = -field.world_width_hu / 2.0, field.world_height_hu / 2.0
+    px_x = field.world_width_hu / float(cols)
+    px_y = field.world_height_hu / float(rows)
+
+    for prop in placements:
+        radius = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
+        h_fac = float(_PROP_SHADOW_HEIGHT.get(prop.kind_id, 1.0))
+        # Two soft shadow lobes: ambient contact shadow at base + sun-projected canopy shadow.
+        for ox, oy, rad_scale, strength in (
+            (0.0, 0.0, 0.72, 0.28),
+            (sdx * radius * h_fac * cot * 0.65, sdy * radius * h_fac * cot * 0.65, 0.95, 0.42),
+        ):
+            r_hu = radius * rad_scale
+            rx = max(1.2, r_hu / px_x)
+            ry = max(1.2, r_hu / px_y)
+            cx = (prop.x + ox - left) / px_x
+            cy = (top - (prop.y + oy)) / px_y
+            c0, c1 = max(0, int(cx - rx - 1)), min(cols, int(cx + rx + 2))
+            r0, r1 = max(0, int(cy - ry - 1)), min(rows, int(cy + ry + 2))
+            if c0 >= c1 or r0 >= r1:
+                continue
+            dx = (np.arange(c0, c1, dtype=np.float32)[None, :] + np.float32(0.5 - cx)) / np.float32(rx)
+            dy = (np.arange(r0, r1, dtype=np.float32)[:, None] + np.float32(0.5 - cy)) / np.float32(ry)
+            d2 = dx * dx + dy * dy
+            falloff = np.clip(np.float32(1.0) - d2, np.float32(0.0), np.float32(1.0))
+            vis[r0:r1, c0:c1] *= np.float32(1.0) - np.float32(strength) * (falloff * falloff)
+    return vis
+
+
+def build_terrain_gpu_assets(
+    state: ProjectState,
+    terrain: TerrainResult,
+    profile: EmpiresStarterProfile,
+    game_dir: str | Path | None,
+    *,
+    placements: tuple[ManualProp | PropPlacement, ...] | None = None,
+    control_size_px: int = 1024,
+    max_texture_px: int = 1024,
+) -> TerrainGPUAssets | None:
+    """Build full GPU terrain texture slots and control maps from the exact export surface."""
+
+    if game_dir is None:
+        return None
+    try:
+        textures = game_texture_source(str(Path(game_dir).resolve()))
+    except AppearanceError:
+        return None
+
+    field = terrain.heightfield
+    catalog = getattr(textures, "_catalog", None)
+    surface = starter_surface(state, field, profile, catalog=catalog)
+
+    main_pair = _load_blend_slots(textures, surface.material, max_size=max_texture_px)
+    if main_pair is None:
+        return None
+    main_slot0, main_slot1 = main_pair
+
+    path_slot0: TerrainTextureSlot | None = None
+    path_slot1: TerrainTextureSlot | None = None
+    if surface.path_material is not None:
+        path_pair = _load_blend_slots(textures, surface.path_material, max_size=max_texture_px)
+        if path_pair is not None:
+            path_slot0, path_slot1 = path_pair
+
+    sky_mat = skybox_material_for(surface.material, catalog=catalog)
+    sky_pair = _load_blend_slots(textures, sky_mat, max_size=min(max_texture_px, 512))
+    if sky_pair is not None:
+        skybox_slot0, skybox_slot1 = sky_pair
+    else:
+        skybox_slot0, skybox_slot1 = main_slot0, main_slot1
+
+    width_hu, height_hu = field.world_width_hu, field.world_height_hu
+    px_hu = max(width_hu, height_hu) / float(control_size_px)
+    cols = max(16, int(round(width_hu / px_hu)))
+    rows = max(16, int(round(height_hu / px_hu)))
+    xs = (-width_hu / 2.0 + (np.arange(cols, dtype=np.float64) + 0.5) * px_hu).astype(np.float32)
+    ys = (height_hu / 2.0 - (np.arange(rows, dtype=np.float64) + 0.5) * px_hu).astype(np.float32)
+    gx_1d, gy_1d = _grid_coords(field, xs, ys)
+
+    alpha_main = (
+        _bilinear_separable(np.asarray(surface.alpha_mask.values, dtype=np.float32), gx_1d, gy_1d)
+        if surface.alpha_mask is not None
+        else np.zeros((rows, cols), dtype=np.float32)
+    )
+    if surface.path_mask is not None and path_slot0 is not None:
+        path_mask = _bilinear_separable(np.asarray(surface.path_mask.values, dtype=np.float32), gx_1d, gy_1d)
+        path_mask = np.clip(path_mask, np.float32(0.0), np.float32(1.0))
+        alpha_path = (
+            _bilinear_separable(np.asarray(surface.path_alpha_mask.values, dtype=np.float32), gx_1d, gy_1d)
+            if surface.path_alpha_mask is not None
+            else alpha_main
+        )
+    else:
+        path_mask = np.zeros((rows, cols), dtype=np.float32)
+        alpha_path = alpha_main
+
+    water_depth_norm = np.zeros((rows, cols), dtype=np.float32)
+    if surface.water_level_hu is not None:
+        z_px = _bilinear_separable(np.asarray(field.values, dtype=np.float32), gx_1d, gy_1d)
+        depth = np.maximum(np.float32(surface.water_level_hu) - z_px, np.float32(0.0))
+        water_depth_norm = np.clip(depth / np.float32(512.0), np.float32(0.0), np.float32(1.0))
+
+    splat = np.empty((rows, cols, 4), dtype=np.uint8)
+    splat[..., 0] = np.clip(alpha_main * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    splat[..., 1] = np.clip(path_mask * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    splat[..., 2] = np.clip(alpha_path * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    splat[..., 3] = np.clip(water_depth_norm * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+
+    _light_rgb, visible_grid, ao_grid, sun_rgb, sun_gain, ambient_rgb, ambient_gain = lighting_components(
+        field, profile
+    )
+    vis_px = _bilinear_separable(visible_grid, gx_1d, gy_1d)
+    ao_px = _bilinear_separable(ao_grid, gx_1d, gy_1d)
+
+    if placements is None:
+        placements = all_prop_placements(
+            state,
+            field,
+            PropSettings(density=float(profile.prop_density), seed_offset=int(profile.prop_seed_offset)),
+        )
+    prop_shadow_px = _render_prop_shadow_map(field, profile, placements, rows=rows, cols=cols)
+
+    light_tex = np.empty((rows, cols, 4), dtype=np.uint8)
+    light_tex[..., 0] = np.clip(vis_px * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    light_tex[..., 1] = np.clip((ao_px - 0.5) * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    light_tex[..., 2] = np.clip(prop_shadow_px * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    light_tex[..., 3] = 255
+
+    track_rgba = _render_track_overlay_rgba(state, field, textures, rows=rows, cols=cols)
+
+    return TerrainGPUAssets(
+        main_slot0=main_slot0,
+        main_slot1=main_slot1,
+        path_slot0=path_slot0,
+        path_slot1=path_slot1,
+        skybox_slot0=skybox_slot0,
+        skybox_slot1=skybox_slot1,
+        splat_rgba=np.ascontiguousarray(splat),
+        light_rgba=np.ascontiguousarray(light_tex),
+        track_rgba=track_rgba,
+        sun_rgb=sun_rgb,
+        sun_gain=sun_gain,
+        ambient_rgb=ambient_rgb,
+        ambient_gain=ambient_gain,
+        water_level_hu=surface.water_level_hu,
+        water_tropical=(state.terrain_settings.style.value in ("ISLANDS", "COAST")),
+    )
+
+
+def resolve_ecology_key(state: ProjectState, profile: EmpiresStarterProfile | None = None) -> str:
+    """Resolve the active prop ecology key matching the exporter."""
+
+    if profile is not None:
+        eco = getattr(profile, "prop_ecology", None) or getattr(profile, "ecology", None)
+        if eco:
+            return str(eco)
+    lprof = landscape_profile(state.terrain_settings.style)
+    return str(lprof.ecology)
+
+
+def resolve_prop_instances(
+    state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+    placements: tuple[ManualProp | PropPlacement, ...],
+) -> tuple[PropInstance, ...]:
+    """Resolve exact StudioMDL paths, grounded Z and yaw for every prop (matches VMF export)."""
+
+    if not placements:
+        return ()
+    ecology = resolve_ecology_key(state, profile)
+    catalog = prop_models_for_ecology(ecology)
+    step = 96.0
+    half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
+    instances: list[PropInstance] = []
+    for prop in placements:
+        models = catalog.get(prop.kind_id)
+        if not models:
+            continue
+        entry = models[prop.variant % len(models)]
+        ground = field.sample_world(prop.x, prop.y)
+        x0, x1 = max(-half_w, prop.x - step), min(half_w, prop.x + step)
+        y0, y1 = max(-half_h, prop.y - step), min(half_h, prop.y + step)
+        gx = (field.sample_world(x1, prop.y) - field.sample_world(x0, prop.y)) / max(x1 - x0, 1.0)
+        gy = (field.sample_world(prop.x, y1) - field.sample_world(prop.x, y0)) / max(y1 - y0, 1.0)
+        slope = math.hypot(gx, gy)
+        yaw = float(prop.yaw_degrees)
+        footprint = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
+        if prop.kind_id == "cliff_rock" and slope > 1e-3:
+            contour_yaw = math.degrees(math.atan2(gy, gx)) + 90.0
+            jitter = (prop.yaw_degrees % 40.0) - 20.0
+            yaw = (contour_yaw + jitter) % 360.0
+            sink = min(155.0, 0.35 * footprint * slope)
+        else:
+            sink = 0.5 * footprint * slope
+        z = ground + entry.z_offset_hu - sink + float(prop.z_offset_hu)
+        instances.append(
+            PropInstance(
+                model_path=entry.model,
+                x=float(prop.x),
+                y=float(prop.y),
+                z=float(z),
+                yaw_degrees=yaw,
+                scale=1.0,
+                kind_id=prop.kind_id,
+                footprint_radius_hu=footprint,
+            )
+        )
+    return tuple(instances)
+
+
+def resolve_skybox_tree_instances(
+    state: ProjectState,
+    field: HeightField,
+) -> tuple[PropInstance, ...]:
+    """Resolve world-scale 3D-skybox horizon tree instances matching :mod:`source.skybox_3d`."""
+
+    terrain_res = state.terrain_result
+    water_level = terrain_res.water_level_hu if terrain_res is not None else None
+    open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
+    ring = generate_skybox_ring(
+        field,
+        seed=state.seed,
+        water_level_hu=water_level,
+        open_water_edges=open_edges,
+    )
+    if not ring.props:
+        return ()
+    instances: list[PropInstance] = []
+    for prop in ring.props:
+        models = SKYBOX_TREE_MODELS if prop.kind == "skybox_tree" else SKYBOX_CARD_MODELS
+        model = models[prop.variant % len(models)]
+        instances.append(
+            PropInstance(
+                model_path=model,
+                x=float(prop.x_hu),
+                y=float(prop.y_hu),
+                z=float(prop.z_hu - 2.0 * SKYBOX_SCALE),
+                yaw_degrees=float(prop.yaw_degrees),
+                scale=float(SKYBOX_SCALE),
+                kind_id="skybox_tree",
+                footprint_radius_hu=160.0,
+            )
+        )
+    return tuple(instances)
+
+
+_BE_COMMANDER_MODEL = "models/imperial/vehicles/ground/command/imp_command.mdl"
+_NF_COMMANDER_MODEL = "models/nf/vehicles/ground/command/nf_command.mdl"
+_BE_BARRACKS_MODEL = "models/imperial/buildings/barracks/imp_barracks.mdl"
+_NF_BARRACKS_MODEL = "models/nf/buildings/barracks/nf_barracks.mdl"
+_BE_REFINERY_MODEL = "models/imperial/buildings/refinery/imp_refinery.mdl"
+_NF_REFINERY_MODEL = "models/nf/buildings/refinery/nf_refinery.mdl"
+_BE_VF_MODEL = "models/imperial/buildings/vehiclefactory/imp_vehiclefactory.mdl"
+_NF_VF_MODEL = "models/nf/buildings/vehiclefactory/nf_vehiclefactory.mdl"
+
+
+def resolve_gameplay_model_instances(
+    state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+) -> tuple[PropInstance, ...]:
+    """Resolve real Empires StudioMDL instances for bases, starter buildings, and resource nodes.
+
+    Uses the exact placement logic from :mod:`source.empires_starter` so the normal 3D
+    preview matches VMF export and VMF preview feature-for-feature.
+    """
+    from .empires_starter import (
+        StarterPlacement,
+        _placement as _starter_placement,
+        _vehicle_factory_origin as _starter_vf_origin,
+    )
+
+    instances: list[PropInstance] = []
+    be_base = state.be_base
+    nf_base = state.nf_base
+
+    be_pl = _starter_placement(field, be_base, nf_base, profile) if (be_base is not None and nf_base is not None) else None
+    nf_pl = _starter_placement(field, nf_base, be_base, profile) if (be_base is not None and nf_base is not None) else None
+    valid_be = be_pl if isinstance(be_pl, StarterPlacement) else None
+    valid_nf = nf_pl if isinstance(nf_pl, StarterPlacement) else None
+
+    vf_origins: dict[str, tuple[float, float, float] | None] = {"BE": None, "NF": None}
+    if profile.export_vehicle_factory and valid_be is not None and valid_nf is not None:
+        both = (valid_be, valid_nf)
+        chosen: list[tuple[float, float, float]] = []
+        for tag, pl in (("BE", valid_be), ("NF", valid_nf)):
+            vf_o = _starter_vf_origin(field, pl, both, tuple(chosen), profile)
+            vf_origins[tag] = vf_o
+            if vf_o is not None:
+                chosen.append(vf_o)
+
+    for tag, base, pl, cmd_mdl, bar_mdl, ref_mdl, vf_mdl in (
+        ("BE", be_base, valid_be, _BE_COMMANDER_MODEL, _BE_BARRACKS_MODEL, _BE_REFINERY_MODEL, _BE_VF_MODEL),
+        ("NF", nf_base, valid_nf, _NF_COMMANDER_MODEL, _NF_BARRACKS_MODEL, _NF_REFINERY_MODEL, _NF_VF_MODEL),
+    ):
+        if pl is not None:
+            yaw = float(pl.yaw_degrees)
+            cx, cy, cz = pl.commander_origin
+            bx, by, bz = pl.barracks_origin
+            rx, ry, rz = pl.refinery_origin
+            instances.append(
+                PropInstance(
+                    model_path=cmd_mdl,
+                    x=float(cx),
+                    y=float(cy),
+                    z=float(cz),
+                    yaw_degrees=yaw,
+                    scale=1.0,
+                    kind_id="commander",
+                    footprint_radius_hu=180.0,
+                )
+            )
+            instances.append(
+                PropInstance(
+                    model_path=bar_mdl,
+                    x=float(bx),
+                    y=float(by),
+                    z=float(bz),
+                    yaw_degrees=yaw,
+                    scale=1.0,
+                    kind_id="building",
+                    footprint_radius_hu=420.0,
+                )
+            )
+            instances.append(
+                PropInstance(
+                    model_path=ref_mdl,
+                    x=float(rx),
+                    y=float(ry),
+                    z=float(rz),
+                    yaw_degrees=yaw,
+                    scale=1.0,
+                    kind_id="building",
+                    footprint_radius_hu=260.0,
+                )
+            )
+            vf_o = vf_origins.get(tag)
+            if vf_o is not None:
+                instances.append(
+                    PropInstance(
+                        model_path=vf_mdl,
+                        x=float(vf_o[0]),
+                        y=float(vf_o[1]),
+                        z=float(vf_o[2]),
+                        yaw_degrees=yaw,
+                        scale=1.0,
+                        kind_id="building",
+                        footprint_radius_hu=640.0,
+                    )
+                )
+        elif base is not None:
+            # Incomplete layout or steep base terrain: still show the Command Vehicle at base origin
+            other = nf_base if tag == "BE" else be_base
+            tx = other.x if other is not None else 0.0
+            ty = other.y if other is not None else 0.0
+            yaw = math.degrees(math.atan2(ty - base.y, tx - base.x)) % 360.0
+            gz = float(field.sample_world(base.x, base.y))
+            instances.append(
+                PropInstance(
+                    model_path=cmd_mdl,
+                    x=float(base.x),
+                    y=float(base.y),
+                    z=gz,
+                    yaw_degrees=yaw,
+                    scale=1.0,
+                    kind_id="commander",
+                    footprint_radius_hu=180.0,
+                )
+            )
+
+    res_mdl = (profile.resource_prop_model or "models/props_wasteland/rockcliff01b.mdl").replace("\\", "/").lstrip("/").lower()
+    for resource in state.resources:
+        gz = float(field.sample_world(resource.x, resource.y))
+        instances.append(
+            PropInstance(
+                model_path=res_mdl,
+                x=float(resource.x),
+                y=float(resource.y),
+                z=gz,
+                yaw_degrees=0.0,
+                scale=1.0,
+                kind_id="resource_prop",
+                footprint_radius_hu=110.0,
+            )
+        )
+
+    return tuple(instances)
+
+
+__all__ = [
+    "PropInstance",
+    "SkyboxCubemap",
+    "TerrainGPUAssets",
+    "TerrainTextureSlot",
+    "build_terrain_gpu_assets",
+    "load_skybox_cubemap",
+    "resolve_ecology_key",
+    "resolve_gameplay_model_instances",
+    "resolve_prop_instances",
+    "resolve_skybox_tree_instances",
+]

@@ -1,0 +1,1270 @@
+"""Application/controller layer for the V2 design and terrain workflow.
+
+This module deliberately contains no Qt code.  It owns the current core
+snapshot, the one shared core history, the project path, dirty tracking, and
+the current typed analysis result.  Qt widgets call these methods and then
+redraw from ``state``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import Callable, Iterable, Sequence
+
+from core import (
+    AddBuildPlot,
+    AddJunction,
+    AddManualProp,
+    AddRouteWithConnections,
+    AddResource,
+    AddRoute,
+    AddSculptStrokes,
+    Base,
+    BuildPlot,
+    ClearSculptStrokes,
+    Command,
+    CompoundCommand,
+    CoreError,
+    Faction,
+    FixSymmetry,
+    History,
+    Junction,
+    LayoutAnalysisResult,
+    ManualProp,
+    MoveBuildPlot,
+    MoveJunction,
+    MoveManualProp,
+    MoveResource,
+    MoveRoute,
+    Point2D,
+    ProjectState,
+    RemoveBuildPlot,
+    RemoveJunction,
+    RemoveManualProp,
+    RemoveResource,
+    RemoveRoute,
+    ReplaceBuildPlots,
+    ReplaceLayout,
+    ResizeBuildPlot,
+    Resource,
+    RouteAttachment,
+    Route,
+    RouteEndpoint,
+    RouteType,
+    ReplaceWalkabilityOverridesCommand,
+    SculptStroke,
+    SetWalkabilityModeCommand,
+    SetSkybox,
+    SetTextures,
+    TextureSettings,
+    UpdateManualProp,
+    WalkabilityMode,
+    generation_inputs,
+    ReplaceTerrainWorkflow,
+    SetBase,
+    SetMapDimensions,
+    SetMinimapSettings,
+    SetSeed,
+    SetTerrainAnalysisSettings,
+    SetTerrainSettings,
+    SetGeneratedPropOverride,
+    SymmetryFixOptions,
+    SymmetryFixResult,
+    SymmetryMeasurement,
+    SymmetryMode,
+    TerrainAnalysisResult,
+    fix_symmetry as _fix_symmetry_core,
+    measure_symmetry as _measure_symmetry_core,
+    resolve_symmetry_mode,
+    TerrainAnalysisSettings,
+    TerrainSettings,
+    TerrainStyle,
+    TerrainVariation,
+    UpdateRoute,
+    WallShape,
+    analyze_layout,
+    analyze_terrain,
+    ensure_valid,
+    load_project,
+    propose_build_plots,
+    save_project,
+    MinimapResult,
+    MinimapSettings,
+    render_minimap,
+)
+from core.analysis.sightlines import SightlineResult, analyze_sightlines
+from core.props import PropPlacement, PropSettings, manual_prop_placements, propose_props
+from source.skybox_assets import gui_starter_profile
+
+from .tools import Selection, SelectionKind
+from .walkability_view import zone_override_after_click
+
+
+StateListener = Callable[[ProjectState, LayoutAnalysisResult], None]
+
+
+def _manual_to_placement(prop: ManualProp) -> PropPlacement:
+    return PropPlacement(
+        kind_id=prop.kind_id,
+        variant=int(prop.variant),
+        x=float(prop.x),
+        y=float(prop.y),
+        yaw_degrees=float(prop.yaw_degrees) % 360.0,
+        zone="manual",
+        z_offset_hu=float(prop.z_offset_hu),
+        placement_id=prop.prop_id,
+    )
+
+
+def _merge_prop_placements(
+    base_placements: tuple[PropPlacement, ...],
+    state: ProjectState,
+) -> tuple[PropPlacement, ...]:
+    overrides = {item.source_id: item.replacement for item in state.generated_prop_overrides}
+    promoted = tuple(_manual_to_placement(prop) for prop in overrides.values() if prop is not None)
+    return (
+        tuple(placement for placement in base_placements if placement.placement_id not in overrides)
+        + promoted
+        + manual_prop_placements(state)
+    )
+
+
+@dataclass(frozen=True)
+class _TerrainAwareCommand:
+    """Keep input edits and invalidation of stale terrain in one history step.
+
+    Freshness itself is enforced centrally by the core command layer
+    (``core.commands`` clears retained terrain whenever generation inputs
+    change).  This wrapper only preserves the controller's draft policy on
+    top: an idempotent edit that leaves all generation inputs unchanged must
+    not destroy the retained result, even if a legacy command clears it
+    unconditionally.  The input tuple is the single core definition.
+    """
+
+    command: Command
+
+    @staticmethod
+    def _generation_inputs(state: ProjectState) -> tuple[object, ...]:
+        return generation_inputs(state)
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        candidate = self.command.apply(state)
+        if self._generation_inputs(candidate) != self._generation_inputs(state):
+            candidate = replace(candidate, terrain_result=None)
+        else:
+            candidate = replace(candidate, terrain_result=state.terrain_result)
+        return ensure_valid(candidate)
+
+
+DEFAULT_NEW_TERRAIN_SETTINGS = TerrainSettings(
+    style=TerrainStyle.CANYON,
+    terrain_height_hu=1536.0,
+    wall_shape=WallShape.CLIFF,
+    variation=TerrainVariation.SMOOTH,
+    floor_relief_hu=512.0,
+    floor_relief_wavelength_hu=4096.0,
+    wall_roughness_hu=600.0,
+    wall_erosion_hu=220.0,
+    wall_terrace_hu=320.0,
+    slope_irregularity_hu=500.0,
+    smoothing_sigma_hu=150.0,
+    junction_basin_radius_hu=1800.0,
+    floor_hills_hu=220.0,
+    edge_ridge_hu=900.0,
+    cover_density=2.0,
+    route_track_width_hu=384.0,
+    ground_patch_strength=0.2,
+)
+
+
+def new_project_state(
+    *,
+    map_name: str = "untitled",
+    map_width_hu: float = 22528.0,
+    map_height_hu: float = 16384.0,
+    seed: int = 0,
+    terrain_settings: TerrainSettings | None = None,
+) -> ProjectState:
+    """Create the valid empty state used by the New Project action.
+
+    Defaults to a playable Medium map (22k x 16k) with the Canyon landscape
+    matching the verified example map.  The dimensions are an editor template,
+    not an Empires engine limit.
+    """
+
+    return ensure_valid(
+        ProjectState(
+            map_name=map_name,
+            map_width_hu=map_width_hu,
+            map_height_hu=map_height_hu,
+            seed=seed,
+            terrain_settings=DEFAULT_NEW_TERRAIN_SETTINGS if terrain_settings is None else terrain_settings,
+        )
+    )
+
+
+class ProjectController:
+    """Coordinate core commands, persistence, history, and analysis."""
+
+    def __init__(self, initial_state: ProjectState):
+        self._history = History(ensure_valid(initial_state))
+        self._draft_state: ProjectState | None = None
+        # Draft edits have their own history until a matching terrain is committed.
+        self._draft_history: list[ProjectState | None] = []
+        self._draft_redo: list[ProjectState] = []
+        self._draft_redo_base: ProjectState | None = None
+        self._saved_state = self._history.state
+        self._project_path: Path | None = None
+        self._analysis = analyze_layout(self._history.state)
+        self._terrain_analysis: TerrainAnalysisResult | None = None
+        self._terrain_analysis_error: str | None = None
+        self._terrain_analysis_key: tuple | None = None
+        self._terrain_analysis_terrain = None
+        self._minimap_result: MinimapResult | None = None
+        self._minimap_error: str | None = None
+        self._minimap_key: tuple | None = None
+        self._minimap_terrain = None
+        self._sightlines: SightlineResult | None = None
+        self._sightlines_error: str | None = None
+        self._sightlines_key: tuple | None = None
+        self._sightlines_terrain = None
+        self._base_props_cache: tuple[object, tuple[object, ...], tuple[PropPlacement, ...]] | None = None
+        self._prop_placements_cache: tuple[ProjectState, tuple[PropPlacement, ...]] | None = None
+        self._props_for_edit_cache: tuple[ProjectState, tuple[ManualProp, ...]] | None = None
+        self._terrain_views_pending: bool = False
+        self._refresh_terrain_views()
+        self._listeners: list[StateListener] = []
+
+    @property
+    def state(self) -> ProjectState:
+        return self._history.state
+
+    @staticmethod
+    def _generation_inputs(state: ProjectState) -> tuple[object, ...]:
+        return _TerrainAwareCommand._generation_inputs(state)
+
+    @staticmethod
+    def _with_generation_inputs(base: ProjectState, source: ProjectState) -> ProjectState:
+        """Overlay draftable generation fields while retaining current views."""
+
+        candidate = replace(
+            base,
+            map_width_hu=source.map_width_hu,
+            map_height_hu=source.map_height_hu,
+            seed=source.seed,
+            be_base=source.be_base,
+            nf_base=source.nf_base,
+            resources=source.resources,
+            routes=source.routes,
+            terrain_settings=source.terrain_settings,
+            junctions=source.junctions,
+            build_plots=source.build_plots,
+            terrain_result=None,
+        )
+        return ensure_valid(candidate)
+
+    @property
+    def draft_state(self) -> ProjectState:
+        """Current generation draft, or the committed state when no draft exists."""
+
+        if self._draft_state is None:
+            return self.state
+        # Cached: the map editor reads the draft many times per paint (D-142 fix).
+        key = (self.state, self._draft_state)
+        cached = getattr(self, "_draft_cache", None)
+        if cached is None or cached[0][0] is not key[0] or cached[0][1] is not key[1]:
+            cached = (key, self._with_generation_inputs(self.state, self._draft_state))
+            self._draft_cache = cached
+        return cached[1]
+
+    @property
+    def generation_state(self) -> ProjectState:
+        """Validated immutable snapshot that a generation worker must consume."""
+
+        return self._with_generation_inputs(self.state, self.draft_state)
+
+    @property
+    def terrain_generation_pending(self) -> bool:
+        """Whether visible generation controls describe terrain not yet committed."""
+
+        return (
+            self.state.terrain_result is not None
+            and self._draft_state is not None
+            and self._generation_inputs(self.draft_state) != self._generation_inputs(self.state)
+        )
+
+    @property
+    def analysis(self) -> LayoutAnalysisResult:
+        """Layout measurements of what the user edits: the draft while one exists (D-142 fix)."""
+
+        if self._draft_state is None:
+            return self._analysis
+        draft = self.draft_state
+        cached = getattr(self, "_draft_analysis", None)
+        if cached is None or cached[0] is not draft:
+            cached = (draft, analyze_layout(draft))
+            self._draft_analysis = cached
+        return cached[1]
+
+    @property
+    def project_path(self) -> Path | None:
+        return self._project_path
+
+    @property
+    def document_state(self) -> ProjectState:
+        """What the user sees and Save writes: the pending draft (without stale terrain) or the committed state."""
+
+        return self.draft_state if self.terrain_generation_pending else self.state
+
+    @property
+    def dirty(self) -> bool:
+        return self.document_state != self._saved_state
+
+    @property
+    def can_undo(self) -> bool:
+        return self.terrain_generation_pending or self._history.can_undo
+
+    @property
+    def can_redo(self) -> bool:
+        return self._can_redo_draft or (not self.terrain_generation_pending and self._history.can_redo)
+
+    @property
+    def _can_redo_draft(self) -> bool:
+        return bool(self._draft_redo) and self._draft_redo_base is self.state
+
+    @property
+    def terrain_result(self):
+        return self.state.terrain_result
+
+    @property
+    def terrain_analysis(self) -> TerrainAnalysisResult | None:
+        return self._terrain_analysis
+
+    @property
+    def terrain_analysis_error(self) -> str | None:
+        return self._terrain_analysis_error
+
+    @property
+    def minimap_result(self) -> MinimapResult | None:
+        return self._minimap_result
+
+    @property
+    def sightlines(self) -> SightlineResult | None:
+        """Line-of-sight measurements of the committed terrain (D-128)."""
+
+        return self._sightlines
+
+    @property
+    def sightlines_error(self) -> str | None:
+        return self._sightlines_error
+
+    @property
+    def minimap_error(self) -> str | None:
+        return self._minimap_error
+
+    @property
+    def terrain_views_pending(self) -> bool:
+        """Whether Stage A committed terrain and Stage B derived views are still computing."""
+
+        return self._terrain_views_pending and self.state.terrain_result is not None
+
+    def clear_terrain_views_pending(self) -> None:
+        """Clear the Stage-B pending flag (for example when Stage B is cancelled or fails)."""
+
+        self._terrain_views_pending = False
+
+    def subscribe(self, listener: StateListener) -> None:
+        if listener not in self._listeners:
+            self._listeners.append(listener)
+
+    def unsubscribe(self, listener: StateListener) -> None:
+        if listener in self._listeners:
+            self._listeners.remove(listener)
+
+    def _notify(self) -> None:
+        for listener in tuple(self._listeners):
+            listener(self.state, self.analysis)
+
+    def _terrain_analysis_inputs(self) -> tuple:
+        state = self.state
+        return (
+            state.map_width_hu,
+            state.map_height_hu,
+            state.terrain_analysis_settings,
+            state.be_base,
+            state.nf_base,
+            state.resources,
+            state.routes,
+        )
+
+    def _minimap_inputs(self) -> tuple:
+        state = self.state
+        return (
+            state.map_width_hu,
+            state.map_height_hu,
+            state.minimap_width_px,
+            state.minimap_height_px,
+            state.be_base,
+            state.nf_base,
+            state.resources,
+            state.junctions,
+            state.routes,
+        )
+
+    @staticmethod
+    def _base_prop_inputs(state: ProjectState) -> tuple[object, ...]:
+        profile = gui_starter_profile(state)
+        return (
+            state.map_width_hu,
+            state.map_height_hu,
+            state.seed,
+            state.terrain_settings,
+            float(profile.prop_density),
+            int(profile.prop_seed_offset),
+            state.be_base,
+            state.nf_base,
+            state.resources,
+            state.routes,
+            state.build_plots,
+            state.junctions,
+        )
+
+    def _clear_terrain_views(self) -> None:
+        self._terrain_analysis = None
+        self._terrain_analysis_error = None
+        self._terrain_analysis_key = None
+        self._terrain_analysis_terrain = None
+        self._minimap_result = None
+        self._minimap_error = None
+        self._minimap_key = None
+        self._minimap_terrain = None
+        self._sightlines = None
+        self._sightlines_error = None
+        self._sightlines_key = None
+        self._sightlines_terrain = None
+        self._base_props_cache = None
+        self._prop_placements_cache = None
+        self._props_for_edit_cache = None
+
+    def _refresh_terrain_views(
+        self,
+        *,
+        terrain_analysis: TerrainAnalysisResult | None = None,
+        minimap_result: MinimapResult | None = None,
+        analysis_error: str | None = None,
+        minimap_error: str | None = None,
+        sightlines: SightlineResult | None = None,
+        force: bool = False,
+    ) -> None:
+        terrain = self.state.terrain_result
+        if terrain is None:
+            self._terrain_views_pending = False
+            self._refresh_sightlines(sightlines)
+            self._terrain_analysis = None
+            self._terrain_analysis_error = None
+            self._terrain_analysis_key = None
+            self._terrain_analysis_terrain = None
+            self._minimap_result = None
+            self._minimap_error = None
+            self._minimap_key = None
+            self._minimap_terrain = None
+            return
+        if force:
+            self._terrain_views_pending = False
+        defer_compute = self._terrain_views_pending and not force
+        if not defer_compute or sightlines is not None:
+            self._refresh_sightlines(sightlines)
+
+        analysis_key = self._terrain_analysis_inputs()
+        if terrain_analysis is not None or analysis_error is not None:
+            self._terrain_analysis = terrain_analysis
+            self._terrain_analysis_error = analysis_error
+            if analysis_error is None:
+                self._terrain_analysis_key = analysis_key
+                self._terrain_analysis_terrain = terrain
+            else:
+                self._terrain_analysis_key = None
+                self._terrain_analysis_terrain = None
+        elif not defer_compute and (
+            force or analysis_key != self._terrain_analysis_key or terrain is not self._terrain_analysis_terrain
+        ):
+            self._terrain_analysis = None
+            self._terrain_analysis_error = None
+            try:
+                self._terrain_analysis = analyze_terrain(
+                    self.state,
+                    terrain,
+                    settings=self.state.terrain_analysis_settings,
+                )
+                self._terrain_analysis_key = analysis_key
+                self._terrain_analysis_terrain = terrain
+            except (CoreError, ValueError) as error:
+                self._terrain_analysis_error = str(error)
+                self._terrain_analysis_key = None
+                self._terrain_analysis_terrain = None
+
+        minimap_key = self._minimap_inputs()
+        if minimap_result is not None or minimap_error is not None:
+            self._minimap_result = minimap_result
+            self._minimap_error = minimap_error
+            if minimap_error is None:
+                self._minimap_key = minimap_key
+                self._minimap_terrain = terrain
+            else:
+                self._minimap_key = None
+                self._minimap_terrain = None
+        elif not defer_compute and (
+            force or minimap_key != self._minimap_key or terrain is not self._minimap_terrain
+        ):
+            self._minimap_result = None
+            self._minimap_error = None
+            try:
+                self._minimap_result = render_minimap(
+                    self.state,
+                    terrain,
+                    MinimapSettings(self.state.minimap_width_px, self.state.minimap_height_px),
+                )
+                self._minimap_key = minimap_key
+                self._minimap_terrain = terrain
+            except (CoreError, ValueError) as error:
+                self._minimap_error = str(error)
+                self._minimap_key = None
+                self._minimap_terrain = None
+
+    def _set_history(self, state: ProjectState, *, path: Path | None, saved: ProjectState) -> None:
+        self._history = History(state)
+        self._reset_draft()
+        self._terrain_views_pending = False
+        self._saved_state = saved
+        self._project_path = path
+        self._analysis = analyze_layout(state)
+        self._refresh_terrain_views()
+        self._notify()
+
+    def _clear_draft_redo(self) -> None:
+        self._draft_redo.clear()
+        self._draft_redo_base = None
+
+    def _reset_draft(self) -> None:
+        self._draft_state = None
+        self._draft_history.clear()
+        self._clear_draft_redo()
+
+    def execute(self, command: Command) -> ProjectState:
+        """Execute one core command and synchronously refresh analysis."""
+
+        wrapped = _TerrainAwareCommand(command)
+        if self._draft_state is not None:
+            draft = self.draft_state
+            candidate = wrapped.apply(draft)
+            draft_inputs = self._generation_inputs(draft)
+            candidate_inputs = self._generation_inputs(candidate)
+            committed_inputs = self._generation_inputs(self.state)
+            if candidate_inputs != draft_inputs:
+                self._clear_draft_redo()
+                self._draft_history.append(self._draft_state)
+                if candidate_inputs == committed_inputs:
+                    self._draft_state = None
+                    self._draft_history = []
+                else:
+                    self._draft_state = replace(candidate, terrain_result=None)
+                self._notify()
+                return self.state
+            # This command changes only a non-generation property.  Apply it
+            # to the committed state and keep the generation draft alongside
+            # that history entry.
+            state = self._history.execute(wrapped)
+            self._clear_draft_redo()
+            self._analysis = analyze_layout(state)
+            self._refresh_terrain_views()
+            self._notify()
+            return state
+        elif self.state.terrain_result is not None:
+            candidate = wrapped.apply(self.state)
+            if self._generation_inputs(candidate) != self._generation_inputs(self.state):
+                self._clear_draft_redo()
+                self._draft_history = [None]
+                self._draft_state = replace(candidate, terrain_result=None)
+                self._notify()
+                return self.state
+
+        state = self._history.execute(wrapped)
+        self._clear_draft_redo()
+        self._analysis = analyze_layout(state)
+        self._refresh_terrain_views()
+        self._notify()
+        return state
+
+    def undo(self) -> ProjectState:
+        if self._draft_state is not None and self.terrain_generation_pending:
+            self._draft_redo_base = self.state
+            self._draft_redo.append(self._draft_state)
+            self._draft_state = self._draft_history.pop() if self._draft_history else None
+            if self._draft_state is None:
+                self._draft_history.clear()
+            self._notify()
+            return self.state
+        state = self._history.undo()
+        self._terrain_views_pending = False
+        self._analysis = analyze_layout(state)
+        self._refresh_terrain_views()
+        self._notify()
+        return state
+
+    def redo(self) -> ProjectState:
+        if self._can_redo_draft:
+            self._draft_history.append(self._draft_state)
+            self._draft_state = self._draft_redo.pop()
+            if not self._draft_redo:
+                self._clear_draft_redo()
+            self._notify()
+            return self.state
+        if self.terrain_generation_pending:
+            return self.state
+        state = self._history.redo()
+        self._terrain_views_pending = False
+        self._analysis = analyze_layout(state)
+        self._refresh_terrain_views()
+        self._notify()
+        return state
+
+    def recompute_analysis(self) -> LayoutAnalysisResult:
+        self._analysis = analyze_layout(self.state)
+        self._notify()
+        return self._analysis
+
+    def recompute_terrain_analysis(self) -> TerrainAnalysisResult | None:
+        """Recompute views from the retained result without generating terrain."""
+
+        self._refresh_terrain_views(force=True)
+        self._notify()
+        return self._terrain_analysis
+
+    def new_project(self, state: ProjectState) -> ProjectState:
+        """Replace the current document with a valid, clean project state."""
+
+        state = ensure_valid(state)
+        self._set_history(state, path=None, saved=state)
+        return state
+
+    def save(self, path: str | Path | None = None) -> Path:
+        target = Path(path) if path is not None else self._project_path
+        if target is None:
+            raise ValueError("a project path is required for Save")
+        # A pending layout/terrain draft is saved as it is shown, without the outdated terrain.
+        document = self.document_state
+        save_project(document, target)
+        self._project_path = target
+        self._saved_state = document
+        self._notify()
+        return target
+
+    def open(self, path: str | Path) -> ProjectState:
+        """Load a project, reset history, and mark it clean only after success."""
+
+        target = Path(path)
+        state = load_project(target)
+        analysis = analyze_layout(state)
+        self._history = History(state)
+        self._reset_draft()
+        self._terrain_views_pending = False
+        self._saved_state = state
+        self._project_path = target
+        self._analysis = analysis
+        self._refresh_terrain_views()
+        self._notify()
+        return state
+
+    def set_terrain_settings(self, settings: TerrainSettings) -> ProjectState:
+        return self.execute(SetTerrainSettings(settings))
+
+    def set_textures(self, textures: TextureSettings | None, *, clear_custom_skybox: bool = False) -> ProjectState:
+        if clear_custom_skybox and self.state.skybox is not None:
+            return self.execute(CompoundCommand((SetSkybox(None), SetTextures(textures))))
+        return self.execute(SetTextures(textures))
+
+    def set_seed(self, seed: int) -> ProjectState:
+        return self.execute(SetSeed(seed))
+
+    def replace_layout(
+        self,
+        *,
+        be_base: Base | None,
+        nf_base: Base | None,
+        resources: Sequence[Resource],
+        junctions: Sequence[Junction],
+        routes: Sequence[Route],
+        build_plots: Sequence[BuildPlot] = (),
+        seed: int | None = None,
+    ) -> ProjectState:
+        return self.execute(
+            ReplaceLayout(
+                be_base=be_base,
+                nf_base=nf_base,
+                resources=tuple(resources),
+                junctions=tuple(junctions),
+                routes=tuple(routes),
+                build_plots=tuple(build_plots),
+                seed=seed,
+            )
+        )
+
+    def measure_symmetry(
+        self,
+        mode: SymmetryMode = SymmetryMode.OFF,
+        *,
+        options: SymmetryFixOptions | None = None,
+    ) -> SymmetryMeasurement:
+        """Read-only symmetry measurement of the current draft state."""
+
+        resolved = resolve_symmetry_mode(self.draft_state, mode)
+        return _measure_symmetry_core(self.draft_state, resolved, options=options)
+
+    def fix_symmetry(self, options: SymmetryFixOptions | None = None) -> SymmetryFixResult:
+        """Atomically symmetrize the map in one undoable step; no-op if already symmetric."""
+
+        opts = options or SymmetryFixOptions()
+        preview = _fix_symmetry_core(self.draft_state, opts)
+        if not preview.changed:
+            return preview
+        if (
+            self.state.terrain_result is not None
+            and preview.terrain_invalidated
+            and preview.state.manual_props != self.draft_state.manual_props
+        ):
+            # Both layout (generation inputs) and manual_props changed while terrain is committed:
+            # commit atomically to history so ReplaceTerrainWorkflow cannot drop manual_props.
+            if self._draft_state is not None:
+                target_state = preview.state
+
+                class _ApplySymmetrySnapshot:
+                    def apply(self, _current: ProjectState) -> ProjectState:
+                        return target_state
+
+                state = self._history.execute(_ApplySymmetrySnapshot())
+            else:
+                state = self._history.execute(FixSymmetry(opts))
+            self._reset_draft()
+            self._terrain_views_pending = False
+            self._analysis = analyze_layout(state)
+            self._refresh_terrain_views()
+            self._notify()
+            return preview
+        self.execute(FixSymmetry(opts))
+        return preview
+
+    def set_map_dimensions(self, width_hu: float, height_hu: float, *, scale_layout: bool = False) -> ProjectState:
+        return self.execute(SetMapDimensions(width_hu, height_hu, scale_layout=scale_layout))
+
+    def set_terrain_analysis_settings(self, settings: TerrainAnalysisSettings) -> ProjectState:
+        return self.execute(SetTerrainAnalysisSettings(settings))
+
+    def set_minimap_settings(self, output_width_px: int, output_height_px: int) -> ProjectState:
+        return self.execute(SetMinimapSettings(output_width_px, output_height_px))
+
+    def set_walkability_mode(self, mode: WalkabilityMode) -> ProjectState:
+        return self.execute(SetWalkabilityModeCommand(mode))
+
+    def toggle_walkability_zone(self, grid_x: int, grid_y: int) -> ProjectState | None:
+        """Flip the committed zone under grid vertex ``(grid_x, grid_y)`` (D-103).
+
+        Returns ``None`` without a command when there is no committed walkability
+        result or the vertex is on the play area.
+        """
+
+        terrain = self.state.terrain_result
+        if terrain is None or terrain.walkability is None:
+            return None
+        overrides = zone_override_after_click(
+            self.state.terrain_settings.walkability_overrides,
+            terrain.walkability,
+            terrain.heightfield,
+            grid_x,
+            grid_y,
+        )
+        if overrides is None:
+            return None
+        return self.execute(ReplaceWalkabilityOverridesCommand(overrides))
+
+    def toggle_walkability_at_world(self, x_hu: float, y_hu: float) -> ProjectState | None:
+        """Flip the committed walkability zone containing world coordinates ``(x_hu, y_hu)``."""
+
+        terrain = self.state.terrain_result
+        if terrain is None or terrain.walkability is None:
+            return None
+        field = terrain.heightfield
+        if abs(x_hu) > field.world_width_hu / 2.0 or abs(y_hu) > field.world_height_hu / 2.0:
+            return None
+        cols, rows = field.grid_width, field.grid_height
+        col = max(0, min(cols - 1, round((x_hu + field.world_width_hu / 2.0) / field.world_width_hu * (cols - 1))))
+        row = max(0, min(rows - 1, round((y_hu + field.world_height_hu / 2.0) / field.world_height_hu * (rows - 1))))
+        return self.toggle_walkability_zone(col, row)
+
+    def apply_sculpt_strokes(self, strokes: Sequence[SculptStroke]) -> ProjectState:
+        """Commit one or more deterministic sculpt strokes (live on fresh terrain)."""
+
+        stroke_tuple = tuple(strokes)
+        if self.state.terrain_result is not None and not self.terrain_generation_pending:
+            state = self._history.execute(AddSculptStrokes(stroke_tuple, update_terrain=True))
+            self._reset_draft()
+            self._terrain_views_pending = False
+            self._analysis = analyze_layout(state)
+            self._refresh_terrain_views()
+            self._notify()
+            return state
+        return self.execute(AddSculptStrokes(stroke_tuple, update_terrain=False))
+
+    def clear_sculpt_strokes(self) -> ProjectState:
+        """Remove all manual sculpt strokes from terrain settings."""
+
+        return self.execute(ClearSculptStrokes())
+
+    def replace_terrain(
+        self,
+        terrain_result,
+        *,
+        terrain_analysis: TerrainAnalysisResult | None = None,
+        minimap_result: MinimapResult | None = None,
+        base_props: tuple[PropPlacement, ...] | None = None,
+    ) -> ProjectState:
+        """Accept one successful generation snapshot as one history operation."""
+
+        return self.commit_terrain_workflow(
+            self.generation_state,
+            terrain_result,
+            terrain_analysis=terrain_analysis,
+            minimap_result=minimap_result,
+            base_props=base_props,
+        )
+
+    def _sightline_inputs(self) -> tuple:
+        state = self.state
+        return (
+            state.map_width_hu,
+            state.map_height_hu,
+            state.be_base,
+            state.nf_base,
+            state.resources,
+            state.routes,
+        )
+
+    def _refresh_sightlines(self, sightlines: SightlineResult | None) -> None:
+        """Recompute only when the terrain or an observer position changed (edits elsewhere keep the cache)."""
+
+        terrain = self.state.terrain_result
+        key = self._sightline_inputs()
+        if terrain is None:
+            self._sightlines, self._sightlines_error, self._sightlines_key = None, None, None
+            self._sightlines_terrain = None
+            return
+        if sightlines is not None:
+            self._sightlines, self._sightlines_error, self._sightlines_key = sightlines, None, key
+            self._sightlines_terrain = terrain
+            return
+        if key == self._sightlines_key and terrain is self._sightlines_terrain:
+            return
+        self._sightlines_key, self._sightlines_terrain = key, terrain
+        try:
+            self._sightlines = analyze_sightlines(self.state, terrain)
+            self._sightlines_error = None
+        except (CoreError, ValueError) as error:
+            self._sightlines = None
+            self._sightlines_error = str(error)
+
+    def commit_terrain_stage_a(
+        self,
+        generation_state: ProjectState,
+        terrain_result,
+    ) -> ProjectState:
+        """Commit Stage A terrain immediately without synchronously computing Stage B views."""
+
+        return self.commit_terrain_workflow(generation_state, terrain_result, defer_views=True)
+
+    def attach_base_props(
+        self,
+        terrain_result,
+        base_props: tuple[PropPlacement, ...],
+    ) -> bool:
+        """Cache precomputed procedural props onto the committed terrain as soon as ready."""
+
+        if self.state.terrain_result is not terrain_result:
+            return False
+        self._base_props_cache = (terrain_result, self._base_prop_inputs(self.state), tuple(base_props))
+        self._prop_placements_cache = None
+        self._props_for_edit_cache = None
+        return True
+
+    def attach_terrain_views(
+        self,
+        terrain_result,
+        *,
+        terrain_analysis: TerrainAnalysisResult | None = None,
+        minimap_result: MinimapResult | None = None,
+        sightlines: SightlineResult | None = None,
+        base_props: tuple[PropPlacement, ...] | None = None,
+    ) -> bool:
+        """Attach Stage B derived views onto the already-committed terrain without adding a history step."""
+
+        if self.state.terrain_result is not terrain_result:
+            return False
+        self._terrain_views_pending = False
+        if base_props is not None:
+            self._base_props_cache = (terrain_result, self._base_prop_inputs(self.state), tuple(base_props))
+            self._prop_placements_cache = None
+            self._props_for_edit_cache = None
+        self._refresh_terrain_views(
+            terrain_analysis=terrain_analysis,
+            minimap_result=minimap_result,
+            sightlines=sightlines,
+        )
+        self._notify()
+        return True
+
+    def commit_terrain_workflow(
+        self,
+        generation_state: ProjectState,
+        terrain_result,
+        *,
+        terrain_analysis: TerrainAnalysisResult | None = None,
+        minimap_result: MinimapResult | None = None,
+        sightlines: SightlineResult | None = None,
+        base_props: tuple[PropPlacement, ...] | None = None,
+        defer_views: bool = False,
+    ) -> ProjectState:
+        """Commit one worker snapshot and its request inputs as one history step."""
+
+        expected = self.generation_state
+        if self._generation_inputs(generation_state) != self._generation_inputs(expected):
+            raise ValueError("terrain generation result belongs to an older project draft")
+        state = self._history.execute(ReplaceTerrainWorkflow(generation_state, terrain_result))
+        self._reset_draft()
+        if defer_views:
+            self._clear_terrain_views()
+            self._terrain_views_pending = True
+            self._analysis = analyze_layout(state)
+            self._notify()
+            return state
+        self._terrain_views_pending = False
+        if base_props is not None:
+            self._base_props_cache = (state.terrain_result, self._base_prop_inputs(state), tuple(base_props))
+            self._prop_placements_cache = None
+            self._props_for_edit_cache = None
+        self._analysis = analyze_layout(state)
+        self._refresh_terrain_views(
+            terrain_analysis=terrain_analysis,
+            minimap_result=minimap_result,
+            sightlines=sightlines,
+        )
+        self._notify()
+        return state
+
+    def set_base(self, faction: Faction, x: float, y: float) -> ProjectState:
+        return self.execute(SetBase(Base(faction, x, y)))
+
+    def add_resource(self, x: float, y: float, resource_id: str | None = None, *, mirror: Point2D | None = None) -> Resource:
+        used = {item.resource_id for item in self.draft_state.resources}
+        first_id = resource_id or self._next_id("resource", used)
+        used.add(first_id)
+        resource = Resource(first_id, x, y)
+        if mirror is not None and (abs(mirror.x - x) > 1e-3 or abs(mirror.y - y) > 1e-3):
+            second_id = self._next_id("resource", used)
+            self.execute(CompoundCommand((AddResource(resource), AddResource(Resource(second_id, mirror.x, mirror.y)))))
+            return resource
+        self.execute(AddResource(resource))
+        return resource
+
+    def add_build_plot(
+        self,
+        x: float,
+        y: float,
+        radius_hu: float = 1536.0,
+        faction: Faction | None = None,
+        *,
+        plot_id: str | None = None,
+        mirror: Point2D | None = None,
+    ) -> BuildPlot:
+        used = {item.plot_id for item in self.draft_state.build_plots}
+        first_id = plot_id or self._next_id("plot", used)
+        used.add(first_id)
+        plot = BuildPlot(first_id, x, y, float(radius_hu), faction)
+        if mirror is not None and (abs(mirror.x - x) > 1e-3 or abs(mirror.y - y) > 1e-3):
+            second_id = self._next_id("plot", used)
+            other_faction = (
+                Faction.NF if faction is Faction.BE else Faction.BE if faction is Faction.NF else None
+            )
+            partner = BuildPlot(second_id, mirror.x, mirror.y, float(radius_hu), other_faction)
+            self.execute(CompoundCommand((AddBuildPlot(plot), AddBuildPlot(partner))))
+            return plot
+        self.execute(AddBuildPlot(plot))
+        return plot
+
+    def move_build_plot(self, plot_id: str, x: float, y: float) -> ProjectState:
+        return self.execute(MoveBuildPlot(plot_id, x, y))
+
+    def resize_build_plot(self, plot_id: str, radius_hu: float) -> ProjectState:
+        return self.execute(ResizeBuildPlot(plot_id, float(radius_hu)))
+
+    def remove_build_plot(self, plot_id: str) -> ProjectState:
+        return self.execute(RemoveBuildPlot(plot_id))
+
+    def propose_fair_build_plots(self, *, per_faction: int = 2, radius_hu: float = 1536.0) -> tuple[BuildPlot, ...]:
+        plots = propose_build_plots(self.draft_state, per_faction=per_faction, radius_hu=radius_hu)
+        self.execute(ReplaceBuildPlots(plots))
+        return plots
+
+    def add_manual_prop(
+        self,
+        kind_id: str,
+        x: float,
+        y: float,
+        *,
+        yaw_degrees: float = 0.0,
+        variant: int = 0,
+        z_offset_hu: float = 0.0,
+        prop_id: str | None = None,
+        mirror: Point2D | None = None,
+        mirror_yaw: float | None = None,
+    ) -> ManualProp:
+        used = {item.prop_id for item in self.draft_state.manual_props}
+        first_id = prop_id or self._next_id("prop", used)
+        used.add(first_id)
+        prop = ManualProp(first_id, kind_id, float(x), float(y), float(yaw_degrees) % 360.0, int(variant), float(z_offset_hu))
+        if mirror is not None and (abs(mirror.x - x) > 1e-3 or abs(mirror.y - y) > 1e-3):
+            second_id = self._next_id("prop", used)
+            partner_yaw = (float(yaw_degrees) + 180.0) % 360.0 if mirror_yaw is None else float(mirror_yaw) % 360.0
+            partner = ManualProp(second_id, kind_id, float(mirror.x), float(mirror.y), partner_yaw, int(variant), float(z_offset_hu))
+            self.execute(CompoundCommand((AddManualProp(prop), AddManualProp(partner))))
+            return prop
+        self.execute(AddManualProp(prop))
+        return prop
+
+    def move_manual_prop(self, prop_id: str, x: float, y: float, z_offset_hu: float | None = None) -> ProjectState:
+        return self.execute(MoveManualProp(prop_id, float(x), float(y), z_offset_hu))
+
+    def update_manual_prop(self, prop: ManualProp) -> ProjectState:
+        return self.execute(UpdateManualProp(prop))
+
+    def rotate_manual_prop(self, prop_id: str, yaw_degrees: float) -> ProjectState:
+        prop = self.manual_prop(prop_id)
+        return self.execute(UpdateManualProp(replace(prop, yaw_degrees=float(yaw_degrees) % 360.0)))
+
+    def remove_manual_prop(self, prop_id: str) -> ProjectState:
+        return self.execute(RemoveManualProp(prop_id))
+
+    def manual_prop(self, prop_id: str) -> ManualProp:
+        return next(prop for prop in self.draft_state.manual_props if prop.prop_id == prop_id)
+
+    def has_cached_base_props(self) -> bool:
+        """Whether base procedural prop placements are already cached for the current committed state."""
+
+        state = self.state
+        cache = self._base_props_cache
+        return (
+            cache is not None
+            and cache[0] is state.terrain_result
+            and cache[1] == self._base_prop_inputs(state)
+        )
+
+    def _base_prop_placements(self) -> tuple[PropPlacement, ...]:
+        state = self.state
+        terrain = state.terrain_result
+        key = self._base_prop_inputs(state)
+        cache = self._base_props_cache
+        if cache is not None and cache[0] is terrain and cache[1] == key:
+            return cache[2]
+        profile = gui_starter_profile(state)
+        density = float(profile.prop_density)
+        base = (
+            propose_props(
+                state,
+                terrain.heightfield,
+                PropSettings(density=density, seed_offset=int(profile.prop_seed_offset)),
+            )
+            if terrain is not None and density > 0.0
+            else ()
+        )
+        self._base_props_cache = (terrain, key, base)
+        return base
+
+    def prop_placements(self, *, allow_compute: bool = True) -> tuple[PropPlacement, ...]:
+        """Resolved manual and generated prop placements from the current committed terrain snapshot."""
+
+        state = self.state
+        if not allow_compute and not self.has_cached_base_props():
+            return _merge_prop_placements((), state)
+        cache = self._prop_placements_cache
+        if cache is not None and cache[0] is state:
+            return cache[1]
+        placements = _merge_prop_placements(self._base_prop_placements(), state)
+        self._prop_placements_cache = (state, placements)
+        return placements
+
+    def props_for_edit(self, *, allow_compute: bool = True) -> tuple[ManualProp, ...]:
+        """Editable manual and generated props from the current committed terrain snapshot."""
+
+        state = self.state
+        if not allow_compute and not self.has_cached_base_props():
+            return tuple(
+                ManualProp(p.placement_id, p.kind_id, p.x, p.y, p.yaw_degrees, p.variant, p.z_offset_hu)
+                for p in self.prop_placements(allow_compute=False)
+            )
+        cache = self._props_for_edit_cache
+        if cache is not None and cache[0] is state:
+            return cache[1]
+        props = tuple(
+            ManualProp(p.placement_id, p.kind_id, p.x, p.y, p.yaw_degrees, p.variant, p.z_offset_hu)
+            for p in self.prop_placements()
+        )
+        self._props_for_edit_cache = (state, props)
+        return props
+
+    def prop(self, prop_id: str) -> ManualProp:
+        return next(prop for prop in self.props_for_edit() if prop.prop_id == prop_id)
+
+    def update_prop(self, prop: ManualProp) -> ProjectState:
+        if any(item.prop_id == prop.prop_id for item in self.draft_state.manual_props):
+            return self.update_manual_prop(prop)
+        if prop.prop_id.startswith("generated:"):
+            self.prop(prop.prop_id)
+            return self.execute(SetGeneratedPropOverride(prop.prop_id, prop))
+        return self.update_manual_prop(prop)
+
+    def remove_prop(self, prop_id: str) -> ProjectState:
+        if any(item.prop_id == prop_id for item in self.draft_state.manual_props):
+            return self.remove_manual_prop(prop_id)
+        if prop_id.startswith("generated:"):
+            self.prop(prop_id)
+            return self.execute(SetGeneratedPropOverride(prop_id, None))
+        return self.remove_manual_prop(prop_id)
+
+    def move_prop(self, prop_id: str, x: float, y: float, z_offset_hu: float | None = None) -> ProjectState:
+        prop = self.prop(prop_id)
+        return self.update_prop(replace(prop, x=float(x), y=float(y),
+                                        z_offset_hu=prop.z_offset_hu if z_offset_hu is None else float(z_offset_hu)))
+
+    def move_resource(self, resource_id: str, x: float, y: float) -> ProjectState:
+        return self.execute(MoveResource(resource_id, x, y))
+
+    def remove_resource(self, resource_id: str) -> ProjectState:
+        return self.execute(RemoveResource(resource_id))
+
+    def add_junction(self, x: float, y: float, junction_id: str | None = None) -> Junction:
+        junction = Junction(junction_id or self._next_id("junction", (item.junction_id for item in self.draft_state.junctions)), x, y)
+        self.execute(AddJunction(junction))
+        return junction
+
+    def move_junction(self, junction_id: str, x: float, y: float) -> ProjectState:
+        return self.execute(MoveJunction(junction_id, x, y))
+
+    def remove_junction(self, junction_id: str) -> ProjectState:
+        return self.execute(RemoveJunction(junction_id))
+
+    def add_route(
+        self,
+        route_type: RouteType,
+        points: Sequence[Point2D],
+        start_endpoint: RouteEndpoint,
+        end_endpoint: RouteEndpoint,
+        *,
+        width_hu: float | None = None,
+        route_id: str | None = None,
+    ) -> Route:
+        route = Route(
+            route_id or self._next_id("route", (item.route_id for item in self.draft_state.routes)),
+            route_type,
+            tuple(points),
+            self.draft_state.terrain_settings.default_route_width_hu if width_hu is None else width_hu,
+            start_endpoint,
+            end_endpoint,
+        )
+        self.execute(AddRoute(route))
+        return route
+
+    def add_route_with_connections(
+        self,
+        route_type: RouteType,
+        points: Sequence[Point2D],
+        start_connection: RouteEndpoint | RouteAttachment,
+        end_connection: RouteEndpoint | RouteAttachment,
+        *,
+        width_hu: float | None = None,
+        route_id: str | None = None,
+    ) -> Route:
+        """Add a route, optionally creating explicit route-attachment junctions."""
+
+        identifier = route_id or self._next_id("route", (item.route_id for item in self.draft_state.routes))
+        command = AddRouteWithConnections(
+            identifier,
+            route_type,
+            tuple(points),
+            self.draft_state.terrain_settings.default_route_width_hu if width_hu is None else width_hu,
+            start_connection,
+            end_connection,
+        )
+        self.execute(command)
+        return next(route for route in self.draft_state.routes if route.route_id == identifier)
+
+    def update_route(self, route: Route) -> ProjectState:
+        return self.execute(UpdateRoute(route))
+
+    def remove_route(self, route_id: str) -> ProjectState:
+        return self.execute(RemoveRoute(route_id))
+
+    def move_selection(self, selection: Selection, delta_x: float, delta_y: float) -> ProjectState:
+        """Move one selected object with one atomic history entry."""
+
+        if selection.kind is SelectionKind.RESOURCE:
+            resource = self._resource(selection.object_id)
+            return self.move_resource(resource.resource_id, resource.x + delta_x, resource.y + delta_y)
+        if selection.kind is SelectionKind.BUILD_PLOT:
+            plot = self.build_plot(selection.object_id)
+            return self.move_build_plot(plot.plot_id, plot.x + delta_x, plot.y + delta_y)
+        if selection.kind is SelectionKind.PROP:
+            prop = self.prop(selection.object_id)
+            return self.move_prop(prop.prop_id, prop.x + delta_x, prop.y + delta_y)
+        if selection.kind is SelectionKind.JUNCTION:
+            junction = self._junction(selection.object_id)
+            return self.move_junction(junction.junction_id, junction.x + delta_x, junction.y + delta_y)
+        if selection.kind is SelectionKind.BASE:
+            faction = Faction(selection.object_id)
+            base = self.draft_state.be_base if faction is Faction.BE else self.draft_state.nf_base
+            if base is None:
+                raise ValueError(f"base {faction.value} is not configured")
+            return self.set_base(faction, base.x + delta_x, base.y + delta_y)
+        if selection.kind is SelectionKind.ROUTE:
+            return self.execute(MoveRoute(selection.object_id, delta_x, delta_y))
+        raise ValueError(f"unsupported selection kind: {selection.kind}")
+
+    def delete_selection(self, selection: Selection) -> ProjectState:
+        if selection.kind is SelectionKind.RESOURCE:
+            return self.remove_resource(selection.object_id)
+        if selection.kind is SelectionKind.BUILD_PLOT:
+            return self.remove_build_plot(selection.object_id)
+        if selection.kind is SelectionKind.PROP:
+            return self.remove_prop(selection.object_id)
+        if selection.kind is SelectionKind.JUNCTION:
+            return self.remove_junction(selection.object_id)
+        if selection.kind is SelectionKind.ROUTE:
+            return self.remove_route(selection.object_id)
+        raise ValueError("bases cannot be deleted in Phase 3")
+
+    def build_plot(self, plot_id: str) -> BuildPlot:
+        return next(plot for plot in self.draft_state.build_plots if plot.plot_id == plot_id)
+
+    def route(self, route_id: str) -> Route:
+        return next(route for route in self.draft_state.routes if route.route_id == route_id)
+
+    def _resource(self, resource_id: str) -> Resource:
+        return next(resource for resource in self.draft_state.resources if resource.resource_id == resource_id)
+
+    def _junction(self, junction_id: str) -> Junction:
+        return next(junction for junction in self.draft_state.junctions if junction.junction_id == junction_id)
+
+    @staticmethod
+    def _next_id(prefix: str, existing_ids: Iterable[str]) -> str:
+        existing = set(existing_ids)
+        index = 1
+        while f"{prefix}-{index}" in existing:
+            index += 1
+        return f"{prefix}-{index}"

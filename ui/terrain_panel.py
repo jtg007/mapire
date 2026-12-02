@@ -1,0 +1,1143 @@
+"""Qt widgets for the retained V2 terrain workflow."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPolygonF
+from PySide6.QtWidgets import (
+    QComboBox,
+    QCheckBox,
+    QDoubleSpinBox,
+    QFrame,
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+    QFileDialog,
+)
+
+from core import (
+    ACTIVE_LANDSCAPE_STYLES,
+    BorderStyle,
+    LAYOUT_SHAPED_STYLES,
+    LEGACY_TERRAIN_STYLES,
+    MinimapResult,
+    ProjectState,
+    RouteType,
+    SetBorderStyle,
+    TerrainAnalysisResult,
+    TerrainAnalysisSettings,
+    TerrainResult,
+    TerrainSettings,
+    TerrainStyle,
+    TerrainVariation,
+    WalkabilityMode,
+    WallShape,
+    ensure_valid,
+)
+from core.analysis.sightlines import SightlineResult
+from source.compiler import VBSPLaunchResolution
+
+from .branding import ui_icon
+from .map_overlay import terrain_shade_rgb
+from .project_controller import ProjectController
+from .walkability_view import fit_rect, grid_point_at, walkability_overlay_rgba, walkability_summary_line
+
+
+def _number_box(*, minimum: float, maximum: float, decimals: int = 1) -> QDoubleSpinBox:
+    box = QDoubleSpinBox()
+    box.setRange(minimum, maximum)
+    box.setDecimals(decimals)
+    box.setSingleStep(1.0)
+    return box
+
+
+class TerrainPreviewWidget(QFrame):
+    """North-up grayscale view of the exact retained HeightField.
+
+    The walkability overlay (D-103) is drawn on the same grid.  Its visibility
+    is display-only state of this widget; the zone assignment itself lives in
+    the Core project state.  A click on a visible overlay emits the grid vertex.
+    """
+
+    zone_clicked = Signal(int, int)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._terrain: TerrainResult | None = None
+        self._project_state: ProjectState | None = None
+        self._overlay_visible = False
+        self._click_enabled = False
+        self._overlay_source: object | None = None
+        self._overlay_image: QImage | None = None
+        self.setMinimumSize(260, 190)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+
+    @property
+    def terrain_result(self) -> TerrainResult | None:
+        return self._terrain
+
+    @property
+    def state_text(self) -> str:
+        return "Terrain generated" if self._terrain is not None else "No terrain generated"
+
+    def set_terrain(self, terrain: TerrainResult | None) -> None:
+        self._terrain = terrain
+        self.update()
+
+    def set_project_state(self, state: ProjectState) -> None:
+        """Set the saved map dimensions and border appearance for the preview."""
+        self._project_state = state
+        self.update()
+
+    @property
+    def overlay_visible(self) -> bool:
+        return self._overlay_visible
+
+    def set_overlay_visible(self, visible: bool) -> None:
+        self._overlay_visible = bool(visible)
+        self.update()
+
+    def set_click_enabled(self, enabled: bool) -> None:
+        """Clicks are accepted only for a committed, non-stale walkability result."""
+
+        self._click_enabled = bool(enabled)
+
+    def _walkability_overlay(self, terrain: TerrainResult) -> QImage | None:
+        if terrain.walkability is None:
+            return None
+        if self._overlay_source is not terrain:
+            rgba = np.ascontiguousarray(walkability_overlay_rgba(terrain.walkability)[::-1])
+            rows, columns = rgba.shape[0], rgba.shape[1]
+            self._overlay_image = QImage(rgba.data, columns, rows, rgba.strides[0], QImage.Format.Format_RGBA8888).copy()
+            self._overlay_source = terrain
+        return self._overlay_image
+
+    def _grid_rect(self, terrain: TerrainResult) -> QRect:
+        rows, columns = terrain.heightfield.values.shape
+        x, y, width, height = fit_rect(self.width(), self.height(), columns, rows)
+        return QRect(x, y, width, height)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        terrain = self._terrain
+        if (
+            terrain is None
+            or terrain.walkability is None
+            or not self._overlay_visible
+            or not self._click_enabled
+            or event.button() != Qt.MouseButton.LeftButton
+        ):
+            super().mousePressEvent(event)
+            return
+        rows, columns = terrain.heightfield.values.shape
+        position = event.position()
+        point = grid_point_at(self.width(), self.height(), columns, rows, position.x(), position.y())
+        if point is not None:
+            self.zone_clicked.emit(point[0], rows - 1 - point[1])
+
+    def _height_image(self, terrain: TerrainResult) -> QImage:
+        values = terrain.heightfield.values
+        minimum = float(np.min(values))
+        maximum = float(np.max(values))
+        if maximum == minimum:
+            intensity = np.full(values.shape, 128, dtype=np.uint8)
+        else:
+            intensity = np.rint(np.clip((values - minimum) / (maximum - minimum), 0.0, 1.0) * 255.0).astype(np.uint8)
+        # The byte image is a transient display buffer.  The widget retains
+        # only the immutable TerrainResult, never a second numeric terrain grid.
+        intensity = np.ascontiguousarray(intensity[::-1])
+        return QImage(intensity.data, intensity.shape[1], intensity.shape[0], intensity.strides[0], QImage.Format.Format_Grayscale8).copy()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        del event
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(24, 27, 31))
+        if self._terrain is None:
+            painter.setPen(QColor(205, 210, 216))
+            state = self._project_state
+            if state is None:
+                painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No terrain generated")
+                return
+            width = max(2, round(state.map_width_hu))
+            height = max(2, round(state.map_height_hu))
+            x, y, fitted_width, fitted_height = fit_rect(self.width(), self.height(), width, height)
+            target = QRect(x, y, fitted_width, fitted_height)
+            painter.drawText(target, Qt.AlignmentFlag.AlignCenter, "No terrain generated")
+        else:
+            image = self._height_image(self._terrain)
+            target = self._grid_rect(self._terrain)
+            painter.drawImage(target, image)
+            if self._overlay_visible:
+                overlay = self._walkability_overlay(self._terrain)
+                if overlay is not None:
+                    painter.drawImage(target, overlay)
+        painter.setPen(QPen(QColor(232, 236, 240), 1))
+        painter.drawRect(target.adjusted(0, 0, -1, -1))
+        state = self._project_state
+        if state is not None:
+            border = target.adjusted(2, 2, -3, -3)
+            width = max(3, min(9, round(min(target.width(), target.height()) * 0.025)))
+            if state.border_style is BorderStyle.FORTIFIED_WALL:
+                painter.setPen(QPen(QColor(55, 63, 69), width, Qt.PenStyle.SolidLine))
+                painter.drawRect(border)
+                inset = max(2, width // 2)
+                painter.setPen(QPen(QColor(185, 194, 197), 2, Qt.PenStyle.SolidLine))
+                painter.drawRect(border.adjusted(inset, inset, -inset, -inset))
+            else:
+                painter.setPen(QPen(QColor(116, 89, 65), width, Qt.PenStyle.SolidLine))
+                painter.drawRect(border)
+                inset = max(2, width // 2)
+                painter.setPen(QPen(QColor(228, 177, 109), 1, Qt.PenStyle.DotLine))
+                painter.drawRect(border.adjusted(inset, inset, -inset, -inset))
+
+
+class MinimapPreviewWidget(QFrame):
+    """Interactive colored minimap preview with live viewport box and click/drag pan (D-146)."""
+
+    pan_requested = Signal(float, float)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._result: MinimapResult | None = None
+        self._terrain: TerrainResult | None = None
+        self._project_state: ProjectState | None = None
+        self._relief_source: object | None = None
+        self._relief_image: QImage | None = None
+        self._appearance_source: object | None = None
+        self._appearance_image: QImage | None = None
+        self._appearance_pending = False
+        self._viewport_world: tuple[float, float, float, float] | None = None  # (min_x, min_y, max_x, max_y)
+        self._dragging = False
+        self.setMinimumSize(220, 190)
+        self.setFrameShape(QFrame.Shape.StyledPanel)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("Click or drag to pan the map view.")
+
+    @property
+    def minimap_result(self) -> MinimapResult | None:
+        return self._result
+
+    @property
+    def state_text(self) -> str:
+        return "Minimap ready" if self._result is not None else "No terrain generated"
+
+    def set_result(self, result: MinimapResult | None) -> None:
+        self._result = result
+        self.update()
+
+    def set_context(self, state: ProjectState | None, terrain: TerrainResult | None) -> None:
+        self._project_state = state
+        self._terrain = terrain
+        if terrain is None:
+            self._relief_source = None
+            self._relief_image = None
+            self._appearance_source = None
+            self._appearance_image = None
+        self.update()
+
+    def set_appearance_pending(self, pending: bool) -> None:
+        """Hold the previous textured appearance image while an updated look is rendering."""
+
+        self._appearance_pending = bool(pending)
+
+    def set_appearance_image(self, image: QImage | None, terrain: object | None) -> None:
+        if image is None and self._appearance_pending and self._appearance_image is not None:
+            return
+        self._appearance_image = image
+        self._appearance_source = terrain
+        self.update()
+
+    def set_viewport_bounds(self, bounds: tuple[float, float, float, float] | None) -> None:
+        self._viewport_world = bounds
+        self.update()
+
+    def _map_rect(self) -> QRectF:
+        state = self._project_state
+        if state is not None and state.map_width_hu > 0 and state.map_height_hu > 0:
+            x, y, w, h = fit_rect(max(1, self.width() - 8), max(1, self.height() - 8),
+                                  max(2, round(state.map_width_hu)), max(2, round(state.map_height_hu)))
+            return QRectF(x + 4, y + 4, w, h)
+        if self._result is not None:
+            fitted = self._result.output_width_px, self._result.output_height_px
+            x, y, w, h = fit_rect(max(1, self.width() - 8), max(1, self.height() - 8), fitted[0], fitted[1])
+            return QRectF(x + 4, y + 4, w, h)
+        return QRectF(self.rect()).adjusted(4, 4, -4, -4)
+
+    def _world_to_mini(self, rect: QRectF, x_hu: float, y_hu: float) -> QPointF:
+        state = self._project_state
+        if state is None or state.map_width_hu <= 0 or state.map_height_hu <= 0:
+            return rect.center()
+        u = (x_hu + state.map_width_hu / 2.0) / state.map_width_hu
+        v = (state.map_height_hu / 2.0 - y_hu) / state.map_height_hu
+        return QPointF(rect.left() + u * rect.width(), rect.top() + v * rect.height())
+
+    def _emit_pan_at(self, pos: QPointF) -> None:
+        state = self._project_state
+        if state is None or state.map_width_hu <= 0 or state.map_height_hu <= 0:
+            return
+        rect = self._map_rect()
+        if rect.width() <= 1 or rect.height() <= 1:
+            return
+        u = max(0.0, min(1.0, (pos.x() - rect.left()) / rect.width()))
+        v = max(0.0, min(1.0, (pos.y() - rect.top()) / rect.height()))
+        world_x = (u - 0.5) * state.map_width_hu
+        world_y = (0.5 - v) * state.map_height_hu
+        self.pan_requested.emit(world_x, world_y)
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.button() == Qt.MouseButton.LeftButton and self._project_state is not None:
+            self._dragging = True
+            self._emit_pan_at(event.position())
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._dragging:
+            self._emit_pan_at(event.position())
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.button() == Qt.MouseButton.LeftButton and self._dragging:
+            self._dragging = False
+            return
+        super().mouseReleaseEvent(event)
+
+    def _background_image(self) -> QImage | None:
+        terrain = self._terrain
+        if terrain is not None:
+            if self._appearance_image is not None and (
+                self._appearance_source is terrain or self._appearance_pending
+            ):
+                return self._appearance_image
+            if self._relief_source is not terrain:
+                rgb = terrain_shade_rgb(terrain.heightfield.values)
+                self._relief_image = QImage(
+                    rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888
+                ).copy()
+                self._relief_source = terrain
+            return self._relief_image
+        if self._result is not None:
+            return QImage(
+                self._result.image.data,
+                self._result.output_width_px,
+                self._result.output_height_px,
+                self._result.image.strides[0],
+                QImage.Format.Format_RGB888,
+            ).copy()
+        return None
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor(20, 24, 28))
+        bg = self._background_image()
+        state = self._project_state
+        if bg is None and state is None:
+            painter.setPen(QColor(205, 210, 216))
+            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No terrain generated")
+            return
+        rect = self._map_rect()
+        if bg is not None:
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawImage(rect, bg)
+        else:
+            painter.fillRect(rect, QColor("#181a1e"))
+        if state is not None:
+            for plot in state.build_plots:
+                center = self._world_to_mini(rect, plot.x, plot.y)
+                rx = plot.radius_hu / max(state.map_width_hu, 1.0) * rect.width()
+                ry = plot.radius_hu / max(state.map_height_hu, 1.0) * rect.height()
+                painter.setPen(QPen(QColor(92, 156, 230, 150), 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(QBrush(QColor(92, 156, 230, 32)))
+                painter.drawEllipse(center, max(2.5, rx), max(2.5, ry))
+            for route in state.routes:
+                if len(route.points) < 2:
+                    continue
+                color = QColor("#e0a653") if route.route_type is RouteType.MAIN else QColor("#b8a85e")
+                width = 2.0 if route.route_type is RouteType.MAIN else 1.2
+                painter.setPen(QPen(QColor(15, 17, 20, 175), width + 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                poly = QPolygonF([self._world_to_mini(rect, pt.x, pt.y) for pt in route.points])
+                painter.drawPolyline(poly)
+                painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.drawPolyline(poly)
+            for resource in state.resources:
+                pt = self._world_to_mini(rect, resource.x, resource.y)
+                painter.setPen(QPen(QColor("#151618"), 1.0))
+                painter.setBrush(QBrush(QColor("#5ec285")))
+                painter.drawEllipse(pt, 3.0, 3.0)
+            for base, color in ((state.be_base, QColor("#5c9ce6")), (state.nf_base, QColor("#dc575c"))):
+                if base is None:
+                    continue
+                pt = self._world_to_mini(rect, base.x, base.y)
+                r = 5.0
+                painter.setPen(QPen(QColor("#151618"), 1.2))
+                painter.setBrush(QBrush(color))
+                painter.drawPolygon(QPolygonF([
+                    QPointF(pt.x(), pt.y() - r),
+                    QPointF(pt.x() + r, pt.y()),
+                    QPointF(pt.x(), pt.y() + r),
+                    QPointF(pt.x() - r, pt.y()),
+                ]))
+            if self._viewport_world is not None:
+                min_x, min_y, max_x, max_y = self._viewport_world
+                top_left = self._world_to_mini(rect, min_x, max_y)
+                bottom_right = self._world_to_mini(rect, max_x, min_y)
+                vp_rect = QRectF(top_left, bottom_right).intersected(rect)
+                if vp_rect.width() > 3 and vp_rect.height() > 3:
+                    painter.setPen(QPen(QColor("#5c9ce6"), 1.5))
+                    painter.setBrush(QBrush(QColor(92, 156, 230, 26)))
+                    painter.drawRect(vp_rect)
+        painter.setPen(QPen(QColor("#3d414b"), 1.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(rect)
+
+
+# (TerrainSettings field, label, maximum, decimals, preset value, tooltip).  Every field changes the generated
+# heights, props or exported materials (tests/test_canyon_shaping.py); 0 switches it off.  Canyon style only.
+LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, float, str], ...] = (
+    ("wall_roughness_hu", "Rocky walls (HU)", 2000.0, 0, 600.0, "Ridges and gullies on wall faces and plateaus."),
+    ("wall_erosion_hu", "Erosion gullies (HU)", 1000.0, 0, 220.0, "Depth of drainage channels in walls."),
+    ("wall_terrace_hu", "Rock ledge spacing (HU)", 2000.0, 0, 320.0, "Height between horizontal ledges."),
+    ("slope_irregularity_hu", "Irregular wall lines (HU)", 2000.0, 0, 500.0, "Bends the wall lines; floors never narrow."),
+    ("smoothing_sigma_hu", "Smoothing (HU)", 1000.0, 0, 150.0, "Gaussian smoothing of all heights."),
+    ("junction_basin_radius_hu", "Junction basin radius (HU)", 4000.0, 0, 1800.0, "Open flat disc at every junction."),
+    ("floor_hills_hu", "Floor mounds (HU)", 600.0, 0, 220.0, "Mounds on open ground, away from route lines."),
+    ("edge_ridge_hu", "Skyline ridge (HU)", 4000.0, 0, 900.0, "Raises the terrain towards the map edge."),
+    ("cover_density", "Decoration and cover (density)", 4.0, 1, 2.0, "Trees, rocks, bushes; 0 exports no props."),
+    ("route_track_width_hu", "Wheel track width (HU)", 1024.0, 0, 384.0, "Track decals along the routes."),
+    ("route_path_width_hu", "Dirt blend path width (HU)", 1024.0, 0, 0.0, "Earth stripe in the terrain blend instead of decals."),
+    ("route_path_jitter_hu", "Ragged path edge (HU)", 400.0, 0, 0.0, "Irregular edge of the dirt blend path."),
+    ("ground_patch_strength", "Ground patches (0-1)", 1.0, 2, 0.2, "Second texture showing through on flat ground."),
+)
+LANDSCAPE_PRESET_EXTRA = {"wall_shape": WallShape.CLIFF, "terrain_height_hu": 1536.0}
+
+
+class TerrainSettingsPanel(QGroupBox):
+    """Controls mapped one-to-one to existing Core project properties."""
+
+    binding_error = Signal(str)
+
+    def __init__(self, controller: ProjectController, parent: QWidget | None = None):
+        super().__init__("Terrain configuration", parent)
+        self.controller = controller
+        self.style_combo = QComboBox(self)
+        for style in (*ACTIVE_LANDSCAPE_STYLES, TerrainStyle.CUSTOM_HEIGHTMAP):
+            self.style_combo.addItem(style.value, style)
+        self.border_style_combo = QComboBox(self)
+        self.border_style_combo.addItem("Rock edge", BorderStyle.ROCK_EDGE)
+        self.border_style_combo.addItem("Fortified wall", BorderStyle.FORTIFIED_WALL)
+        self.seed_spin = QSpinBox(self)
+        self.seed_spin.setRange(-2147483648, 2147483647)
+        self.map_width_spin = _number_box(minimum=0.01, maximum=1_000_000_000.0, decimals=2)
+        self.map_height_spin = _number_box(minimum=0.01, maximum=1_000_000_000.0, decimals=2)
+        self.terrain_height_spin = _number_box(minimum=0.0, maximum=1_000_000_000.0, decimals=2)
+        self.route_width_spin = _number_box(minimum=0.01, maximum=1_000_000_000.0, decimals=2)
+        self.wall_combo = QComboBox(self)
+        for value in WallShape:
+            self.wall_combo.addItem(value.value, value)
+        self.variation_combo = QComboBox(self)
+        for value in TerrainVariation:
+            self.variation_combo.addItem(value.value, value)
+        self.analysis_slope_spin = _number_box(minimum=0.0, maximum=180.0, decimals=2)
+        self.minimap_width_spin = QSpinBox(self)
+        self.minimap_width_spin.setRange(2, 16384)
+        self.minimap_height_spin = QSpinBox(self)
+        self.minimap_height_spin.setRange(2, 16384)
+
+        self.heightmap_path_edit = QLineEdit(self)
+        self.heightmap_path_edit.setReadOnly(True)
+        self.heightmap_range_checkbox = QCheckBox("Use explicit HU range", self)
+        self.heightmap_min_label = QLabel("Custom minimum elevation (HU):", self)
+        self.heightmap_max_label = QLabel("Custom maximum elevation (HU):", self)
+        self.heightmap_min_spin = _number_box(minimum=-1_000_000_000.0, maximum=1_000_000_000.0, decimals=2)
+        self.heightmap_max_spin = _number_box(minimum=-1_000_000_000.0, maximum=1_000_000_000.0, decimals=2)
+        self.heightmap_browse_button = QPushButton("Browse…", self)
+        self.heightmap_browse_button.clicked.connect(self._choose_heightmap)
+        # D-103 walkability switch.  Property: TerrainSettings.walkability_mode
+        # (WalkabilityMode.AUTO closes raised zones, OFF keeps the raw heights),
+        # changed through SetWalkabilityModeCommand, which clears the terrain
+        # result like other generation inputs.  Effect is proven by
+        # tests/test_walkability.py (test_mode_off_keeps_previous_terrain and the
+        # rim/plateau tests); UI binding by tests/test_walkability_ui.py.
+        self.walkability_checkbox = QCheckBox("Close raised zones automatically (plateaus, map edge)", self)
+        heightmap_row = QHBoxLayout()
+        heightmap_row.addWidget(self.heightmap_path_edit, 1)
+        heightmap_row.addWidget(self.heightmap_browse_button)
+
+        layout = QGridLayout(self)
+        layout.setHorizontalSpacing(12)
+        layout.setVerticalSpacing(4)
+        layout.setColumnStretch(1, 1)
+        layout.setColumnStretch(3, 1)
+
+        def add_pair(row: int, left_label: str, left_widget: QWidget, right_label: str, right_widget: QWidget) -> None:
+            layout.addWidget(QLabel(left_label), row, 0)
+            layout.addWidget(left_widget, row, 1)
+            layout.addWidget(QLabel(right_label), row, 2)
+            layout.addWidget(right_widget, row, 3)
+
+        add_pair(0, "Style:", self.style_combo, "Seed:", self.seed_spin)
+        add_pair(1, "Map width (HU):", self.map_width_spin, "Map height (HU):", self.map_height_spin)
+        add_pair(2, "Terrain height (HU):", self.terrain_height_spin, "Route width (HU):", self.route_width_spin)
+        add_pair(3, "Wall shape:", self.wall_combo, "Terrain variation:", self.variation_combo)
+        self.wall_label = layout.itemAtPosition(3, 0).widget()
+        self.variation_label = layout.itemAtPosition(3, 2).widget()
+        layout.addWidget(QLabel("Custom heightmap:"), 4, 0)
+        layout.addLayout(heightmap_row, 4, 1, 1, 3)
+        layout.addWidget(self.heightmap_range_checkbox, 5, 0, 1, 2)
+        layout.addWidget(self.heightmap_min_label, 6, 0)
+        layout.addWidget(self.heightmap_min_spin, 6, 1)
+        layout.addWidget(self.heightmap_max_label, 6, 2)
+        layout.addWidget(self.heightmap_max_spin, 6, 3)
+        add_pair(7, "Slope threshold (°):", self.analysis_slope_spin, "Map border:", self.border_style_combo)
+        add_pair(8, "Minimap width (px):", self.minimap_width_spin, "Minimap height (px):", self.minimap_height_spin)
+        layout.addWidget(self.walkability_checkbox, 9, 0, 1, 4)
+
+        landscape = QGroupBox("Landscape details", self)
+        grid = QGridLayout(landscape)
+        grid.setVerticalSpacing(4)
+        self.landscape_spins: dict[str, QDoubleSpinBox] = {}
+        for index, (name, label, maximum, decimals, _preset, tip) in enumerate(LANDSCAPE_FIELDS):
+            spin = _number_box(minimum=0.0, maximum=maximum, decimals=decimals)
+            spin.setSingleStep(10.0 if decimals == 0 else 0.1)
+            spin.setToolTip(tip)
+            self.landscape_spins[name] = spin
+            row, column = divmod(index, 2)
+            grid.addWidget(QLabel(label + ":"), row, column * 2)
+            grid.addWidget(spin, row, column * 2 + 1)
+        self.landscape_preset_button = QPushButton("Apply landscape preset", landscape)
+        self.landscape_preset_button.setToolTip("Cliff walls, 1536 HU high, with the values of the example canyon map.")
+        self.landscape_preset_button.clicked.connect(self._apply_landscape_preset)
+        grid.addWidget(self.landscape_preset_button, len(LANDSCAPE_FIELDS) // 2 + 1, 0, 1, 2)
+        self.landscape_group = landscape
+        layout.addWidget(landscape, 10, 0, 1, 4)
+
+        self._connect_controls()
+
+    def _connect_controls(self) -> None:
+        self.style_combo.currentIndexChanged.connect(self._commit_terrain_settings)
+        self.border_style_combo.currentIndexChanged.connect(self._commit_border_style)
+        self.wall_combo.currentIndexChanged.connect(self._commit_terrain_settings)
+        self.variation_combo.currentIndexChanged.connect(self._commit_terrain_settings)
+        self.seed_spin.editingFinished.connect(self._commit_seed)
+        self.map_width_spin.editingFinished.connect(self._commit_dimensions)
+        self.map_height_spin.editingFinished.connect(self._commit_dimensions)
+        self.terrain_height_spin.editingFinished.connect(self._commit_terrain_settings)
+        self.route_width_spin.editingFinished.connect(self._commit_terrain_settings)
+        self.heightmap_range_checkbox.toggled.connect(self._commit_terrain_settings)
+        self.heightmap_min_spin.editingFinished.connect(self._commit_terrain_settings)
+        self.heightmap_max_spin.editingFinished.connect(self._commit_terrain_settings)
+        self.analysis_slope_spin.editingFinished.connect(self._commit_analysis_settings)
+        self.minimap_width_spin.editingFinished.connect(self._commit_minimap_settings)
+        self.minimap_height_spin.editingFinished.connect(self._commit_minimap_settings)
+        self.walkability_checkbox.toggled.connect(self._commit_walkability_mode)
+        for spin in self.landscape_spins.values():
+            spin.editingFinished.connect(self._commit_terrain_settings)
+
+    def _apply_landscape_preset(self) -> None:
+        for name, _label, _maximum, _decimals, preset, _tip in LANDSCAPE_FIELDS:
+            self.landscape_spins[name].setValue(preset)
+        self.terrain_height_spin.setValue(LANDSCAPE_PRESET_EXTRA["terrain_height_hu"])
+        self.wall_combo.blockSignals(True)
+        self.wall_combo.setCurrentIndex(self.wall_combo.findData(LANDSCAPE_PRESET_EXTRA["wall_shape"]))
+        self.wall_combo.blockSignals(False)
+        self.apply_controls_to_draft()
+
+    @staticmethod
+    def _enum_from_combo(combo: QComboBox, enum_type: type, label: str):
+        """Read one exact Core Enum from Qt item data.
+
+        Core Enum values intentionally do not inherit from ``str``.  PySide6
+        otherwise converts string-like Enum members to display strings while
+        storing QVariant data, which is precisely the UI/Core boundary this
+        adapter protects.
+        """
+
+        value = combo.currentData()
+        if type(value) is not enum_type:
+            raise ValueError(f"Terrain settings could not be applied: invalid {label} selection.")
+        return value
+
+    @staticmethod
+    def _state_combo_index(combo: QComboBox, value: object, enum_type: type, label: str) -> int:
+        if type(value) is not enum_type:
+            raise ValueError(f"Terrain settings could not be displayed: invalid {label} state.")
+        index = combo.findData(value)
+        if index < 0:
+            raise ValueError(f"Terrain settings could not be displayed: unsupported {label} state.")
+        return index
+
+    def _report_binding_error(self, message: str) -> None:
+        self.binding_error.emit(message)
+
+    def _clear_combo_selections(self) -> None:
+        for combo in (self.style_combo, self.wall_combo, self.variation_combo, self.border_style_combo):
+            combo.blockSignals(True)
+            combo.setCurrentIndex(-1)
+            combo.blockSignals(False)
+
+    def set_state(self, state: ProjectState, *, report_error: bool = True) -> bool:
+        try:
+            settings = state.terrain_settings
+            if (
+                type(settings.style) is TerrainStyle
+                and settings.style in LEGACY_TERRAIN_STYLES
+                and self.style_combo.findData(settings.style) < 0
+            ):
+                self.style_combo.blockSignals(True)
+                self.style_combo.addItem(f"{settings.style.value} (legacy)", settings.style)
+                self.style_combo.blockSignals(False)
+            combo_indices = (
+                (
+                    self.style_combo,
+                    self._state_combo_index(self.style_combo, settings.style, TerrainStyle, "terrain style"),
+                ),
+                (
+                    self.wall_combo,
+                    self._state_combo_index(self.wall_combo, settings.wall_shape, WallShape, "wall shape"),
+                ),
+                (
+                    self.variation_combo,
+                    self._state_combo_index(self.variation_combo, settings.variation, TerrainVariation, "terrain variation"),
+                ),
+                (
+                    self.border_style_combo,
+                    self._state_combo_index(self.border_style_combo, state.border_style, BorderStyle, "map border"),
+                ),
+            )
+        except (AttributeError, TypeError, ValueError) as error:
+            self._clear_combo_selections()
+            if report_error:
+                self._report_binding_error(str(error))
+            return False
+        for combo, index in combo_indices:
+            combo.blockSignals(True)
+            combo.setCurrentIndex(index)
+            combo.blockSignals(False)
+        for widget, value in (
+            (self.seed_spin, state.seed),
+            (self.map_width_spin, state.map_width_hu),
+            (self.map_height_spin, state.map_height_hu),
+            (self.terrain_height_spin, settings.terrain_height_hu),
+            (self.route_width_spin, settings.default_route_width_hu),
+            (self.analysis_slope_spin, state.terrain_analysis_settings.max_slope_degrees or 0.0),
+            (self.minimap_width_spin, state.minimap_width_px),
+            (self.minimap_height_spin, state.minimap_height_px),
+        ):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+        self.heightmap_path_edit.setText(settings.heightmap_path or "")
+        self.heightmap_range_checkbox.blockSignals(True)
+        self.heightmap_range_checkbox.setChecked(
+            settings.style is TerrainStyle.CUSTOM_HEIGHTMAP
+            and settings.heightmap_min_hu is not None
+            and settings.heightmap_max_hu is not None
+        )
+        self.heightmap_range_checkbox.blockSignals(False)
+        for widget, value in (
+            (self.heightmap_min_spin, settings.heightmap_min_hu if settings.heightmap_min_hu is not None else 0.0),
+            (self.heightmap_max_spin, settings.heightmap_max_hu if settings.heightmap_max_hu is not None else 1024.0),
+        ):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
+        for name, spin in self.landscape_spins.items():
+            spin.blockSignals(True)
+            spin.setValue(getattr(settings, name))
+            spin.blockSignals(False)
+        self.walkability_checkbox.blockSignals(True)
+        self.walkability_checkbox.setChecked(settings.walkability_mode is WalkabilityMode.AUTO)
+        self.walkability_checkbox.blockSignals(False)
+        self._update_heightmap_controls(settings.style)
+        return True
+
+    def set_busy(self, busy: bool) -> None:
+        self.setEnabled(not busy)
+
+    def _settings_from_controls(self) -> TerrainSettings:
+        current = self.controller.draft_state.terrain_settings
+        style = self._enum_from_combo(self.style_combo, TerrainStyle, "terrain style")
+        use_range = style is TerrainStyle.CUSTOM_HEIGHTMAP and self.heightmap_range_checkbox.isChecked()
+        return replace(
+            current,
+            style=style,
+            terrain_height_hu=self.terrain_height_spin.value(),
+            wall_shape=self._enum_from_combo(self.wall_combo, WallShape, "wall shape"),
+            variation=self._enum_from_combo(self.variation_combo, TerrainVariation, "terrain variation"),
+            default_route_width_hu=self.route_width_spin.value(),
+            heightmap_path=self.heightmap_path_edit.text() or None,
+            heightmap_min_hu=self.heightmap_min_spin.value() if use_range else None,
+            heightmap_max_hu=self.heightmap_max_spin.value() if use_range else None,
+            # A spin box rounds to its decimals; keep the stored value unless the user changed it.
+            **{
+                name: getattr(current, name)
+                if abs(spin.value() - getattr(current, name)) < 10.0 ** -spin.decimals() else spin.value()
+                for name, spin in self.landscape_spins.items()
+            },
+        )
+
+    def _restore_controls_after_error(self, state: ProjectState) -> None:
+        """Restore the exact prior state after rejecting a malformed payload."""
+
+        settings = state.terrain_settings
+        for combo, value, enum_type in (
+            (self.style_combo, settings.style, TerrainStyle),
+            (self.wall_combo, settings.wall_shape, WallShape),
+            (self.variation_combo, settings.variation, TerrainVariation),
+        ):
+            if type(value) is not enum_type or combo.findData(value) >= 0:
+                continue
+            # This is recovery after an explicit error, not a default choice:
+            # restore the item slot that was populated from this Enum type.
+            ordered = (*ACTIVE_LANDSCAPE_STYLES, TerrainStyle.CUSTOM_HEIGHTMAP) if enum_type is TerrainStyle else tuple(enum_type)
+            if value in ordered:
+                combo.setItemData(ordered.index(value), value)
+            else:
+                combo.addItem(f"{value.value} (legacy)", value)
+        self.set_state(state, report_error=False)
+
+    def terrain_state_from_controls(
+        self,
+        *,
+        extra_terrain_settings: dict[str, object] | None = None,
+    ) -> ProjectState:
+        """Build one fully typed, validated snapshot from every visible control."""
+
+        current = self.controller.draft_state
+        settings = self._settings_from_controls()
+        if extra_terrain_settings:
+            settings = replace(settings, **extra_terrain_settings)
+        candidate = replace(
+            current,
+            seed=self.seed_spin.value(),
+            map_width_hu=self.map_width_spin.value(),
+            map_height_hu=self.map_height_spin.value(),
+            terrain_settings=settings,
+            terrain_analysis_settings=replace(
+                current.terrain_analysis_settings,
+                max_slope_degrees=self.analysis_slope_spin.value(),
+            ),
+            minimap_width_px=self.minimap_width_spin.value(),
+            minimap_height_px=self.minimap_height_spin.value(),
+            terrain_result=None,
+        )
+        return ensure_valid(candidate)
+
+    def apply_controls_to_draft(
+        self,
+        *,
+        extra_terrain_settings: dict[str, object] | None = None,
+    ) -> bool:
+        """Apply one complete control snapshot through the existing controller."""
+
+        try:
+            target = self.terrain_state_from_controls(extra_terrain_settings=extra_terrain_settings)
+            current = self.controller.draft_state
+            if target.seed != current.seed:
+                self.controller.set_seed(target.seed)
+            current = self.controller.draft_state
+            if (target.map_width_hu, target.map_height_hu) != (current.map_width_hu, current.map_height_hu):
+                self.controller.set_map_dimensions(target.map_width_hu, target.map_height_hu)
+            current = self.controller.draft_state
+            if target.terrain_settings != current.terrain_settings:
+                self.controller.set_terrain_settings(target.terrain_settings)
+            current = self.controller.draft_state
+            if target.terrain_analysis_settings != current.terrain_analysis_settings:
+                self.controller.set_terrain_analysis_settings(target.terrain_analysis_settings)
+            current = self.controller.draft_state
+            if (target.minimap_width_px, target.minimap_height_px) != (
+                current.minimap_width_px,
+                current.minimap_height_px,
+            ):
+                self.controller.set_minimap_settings(target.minimap_width_px, target.minimap_height_px)
+            self._update_heightmap_controls(target.terrain_settings.style)
+            return True
+        except (AttributeError, TypeError, ValueError) as error:
+            self._restore_controls_after_error(self.controller.draft_state)
+            self._report_binding_error(str(error))
+            return False
+
+    def _update_heightmap_controls(self, style: TerrainStyle | None = None) -> None:
+        style = self.style_combo.currentData() if style is None else style
+        custom = type(style) is TerrainStyle and style is TerrainStyle.CUSTOM_HEIGHTMAP
+        enabled = custom and self.heightmap_range_checkbox.isChecked()
+        self.heightmap_browse_button.setEnabled(custom)
+        self.heightmap_range_checkbox.setEnabled(custom)
+        for widget in (
+            self.heightmap_min_label,
+            self.heightmap_min_spin,
+            self.heightmap_max_label,
+            self.heightmap_max_spin,
+        ):
+            widget.setVisible(enabled)
+        self.heightmap_min_spin.setEnabled(enabled)
+        self.heightmap_max_spin.setEnabled(enabled)
+        # Controls only enabled where they change the result (V2_SPEC 4.2: wall shape is
+        # Canyon-only, variation is Hills/Canyon-only; AGENTS 5.2 "no control without effect").
+        known = type(style) is TerrainStyle
+        wall_active = known and style is TerrainStyle.CANYON
+        variation_active = known and style in (TerrainStyle.CANYON, TerrainStyle.HILLS)
+        self.landscape_group.setEnabled(known and style in LAYOUT_SHAPED_STYLES)
+        for widget in (self.wall_label, self.wall_combo):
+            widget.setEnabled(wall_active)
+        for widget in (self.variation_label, self.variation_combo):
+            widget.setEnabled(variation_active)
+
+    def _commit_terrain_settings(self) -> None:
+        self.apply_controls_to_draft()
+
+    def _commit_border_style(self) -> None:
+        try:
+            style = self._enum_from_combo(self.border_style_combo, BorderStyle, "map border")
+            self.controller.execute(SetBorderStyle(style))
+        except (AttributeError, TypeError, ValueError) as error:
+            self._restore_controls_after_error(self.controller.draft_state)
+            self._report_binding_error(str(error))
+
+    def _commit_seed(self) -> None:
+        self.apply_controls_to_draft()
+
+    def _commit_dimensions(self) -> None:
+        self.apply_controls_to_draft()
+
+    def _commit_analysis_settings(self) -> None:
+        self.apply_controls_to_draft()
+
+    def _commit_minimap_settings(self) -> None:
+        self.apply_controls_to_draft()
+
+    def _commit_walkability_mode(self, checked: bool) -> None:
+        mode = WalkabilityMode.AUTO if checked else WalkabilityMode.OFF
+        try:
+            self.controller.set_walkability_mode(mode)
+        except (AttributeError, TypeError, ValueError) as error:
+            self._restore_controls_after_error(self.controller.draft_state)
+            self._report_binding_error(str(error))
+
+    def _choose_heightmap(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Choose heightmap", "", "Images (*.png *.jpg *.jpeg *.bmp);;All files (*)")
+        if not path:
+            return
+        try:
+            self.heightmap_path_edit.setText(path)
+            self.apply_controls_to_draft()
+        except (ValueError, TypeError) as error:
+            self._report_binding_error(str(error))
+
+
+def sightline_summary_lines(result: SightlineResult | None, error: str | None = None) -> list[str]:
+    """Read-only lines for the sightline measurements (D-128); terrain is the only occluder."""
+
+    if error:
+        return [f"Sightline analysis failed: {error}"]
+    if result is None:
+        return []
+    settings = result.settings
+    lines = [
+        f"Sightlines (terrain only, eye {settings.eye_height_hu:.0f} HU / target {settings.target_height_hu:.0f} HU, hypothesis):"
+    ]
+    if result.bases_see_each_other is not None:
+        lines.append(f"  Bases see each other: {'yes' if result.bases_see_each_other else 'no'}")
+    lines.append(f"  Longest clear sightline: {result.max_clear_distance_hu:.0f} HU")
+    if result.route_mean_visible_area_fraction is not None:
+        lines.append(f"  Map seen from routes (mean): {result.route_mean_visible_area_fraction * 100.0:.1f}%")
+    for line in result.longest_sightlines[:3]:
+        lines.append(
+            f"  {line.clear_distance_hu:.0f} HU from {line.observer_id} at {line.direction_degrees:.0f}°"
+        )
+    return lines
+
+
+class TerrainAnalysisPanel(QGroupBox):
+    """Separate read-only presentation of actual TerrainAnalysisResult fields."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__("Terrain Analysis", parent)
+        self._text = QLabel(self)
+        self._text.setWordWrap(True)
+        self._text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        layout = QVBoxLayout(self)
+        layout.addWidget(self._text)
+
+    @property
+    def text(self) -> str:
+        return self._text.text()
+
+    def set_result(
+        self,
+        terrain: TerrainResult | None,
+        result: TerrainAnalysisResult | None,
+        error: str | None = None,
+        *,
+        sightlines: SightlineResult | None = None,
+        sightlines_error: str | None = None,
+    ) -> None:
+        if terrain is None:
+            self._text.setText("No terrain generated. Generate terrain to inspect measurements.")
+            return
+        if error:
+            self._text.setText(f"Terrain analysis failed:\n{error}")
+            return
+        if result is None:
+            self._text.setText("Analysis has not completed.")
+            return
+        relief = result.relief
+        slope = result.slope_statistics
+        lines = [
+            "Analysis succeeded (measurements of the retained HeightField).",
+            f"Elevation: {relief.min_height_hu:.2f}–{relief.max_height_hu:.2f} HU; relief {relief.elevation_range_hu:.2f} HU; mean {relief.mean_height_hu:.2f} HU",
+            f"Slope: mean {slope.mean_slope_degrees:.2f}°; maximum {slope.max_slope_degrees:.2f}°",
+        ]
+        if result.traversability is not None:
+            traversal = result.traversability
+            lines.append(
+                f"Geometric slope profile ≤ {traversal.max_slope_degrees:.2f}°: {traversal.passable_area_fraction * 100.0:.2f}% passable area; {traversal.component_count} component(s)"
+            )
+        if result.flat_candidate_area is not None:
+            lines.append(f"Flat candidate area: {result.flat_candidate_area.area_hu2:.2f} HU² in {result.flat_candidate_area.component_count} component(s)")
+        if result.terrain_connectivity is not None:
+            connected = result.terrain_connectivity.connected_under_slope_threshold
+            lines.append(f"BE/NF terrain connectivity under profile: {'connected' if connected else 'not connected' if connected is False else 'unavailable'}")
+            unreachable = sorted(
+                set(result.terrain_connectivity.unreachable_from_be) | set(result.terrain_connectivity.unreachable_from_nf)
+            )
+            if unreachable:
+                lines.append(f"WARNING resources not reachable over terrain under profile: {', '.join(unreachable)}")
+        if terrain.walkability is not None:
+            lines.append(walkability_summary_line(terrain.walkability))
+        if result.routes:
+            lines.append("Route measurements:")
+            lines.extend(
+                f"  {route.route_id}: {route.route_length_hu:.1f} HU, max centerline slope {route.max_centerline_slope_degrees:.2f}°"
+                for route in result.routes
+            )
+        lines.extend(sightline_summary_lines(sightlines, sightlines_error))
+        self._text.setText("\n".join(lines))
+
+
+class TerrainWorkflowPanel(QFrame):
+    """Single visible Terrain tab containing settings, previews, and actions."""
+
+    generate_requested = Signal()
+    export_minimap_requested = Signal()
+    export_vmf_requested = Signal()
+    export_starter_vmf_requested = Signal()
+    compile_requested = Signal()
+    compile_starter_requested = Signal()
+    # Grid vertex (x, y) clicked on the visible walkability overlay (D-103).
+    walkability_zone_clicked = Signal(int, int)
+
+    def __init__(self, controller: ProjectController, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.controller = controller
+        self.settings_panel = TerrainSettingsPanel(controller, self)
+        self.preview_widget = TerrainPreviewWidget(self)
+        # Display-only toggle: which overlay the preview draws and accepts clicks on.
+        self.walkability_overlay_checkbox = QCheckBox("Show walkability zones", self)
+        self.walkability_overlay_checkbox.toggled.connect(self.preview_widget.set_overlay_visible)
+        self.preview_widget.zone_clicked.connect(self.walkability_zone_clicked)
+        self.minimap_widget = MinimapPreviewWidget(self)
+        self.minimap_widget.setToolTip("The overview image Empires shows in the map menu and on the commander screen.")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.generate_button = QPushButton(" Generate Terrain", self)
+        self.generate_button.setIcon(ui_icon("generate", 14, "#0f141c"))
+        self.generate_button.setIconSize(QSize(14, 14))
+        self.generate_button.setObjectName("primaryButton")
+        self.export_minimap_button = QPushButton("Export Minimap…", self)
+        self.export_vmf_button = QPushButton("Export Terrain VMF…", self)
+        self.export_starter_vmf_button = QPushButton("Export Empires Starter VMF…", self)
+        self.compile_button = QPushButton("Compile Terrain VMF…", self)
+        self.compile_starter_button = QPushButton("Compile Starter Candidate", self)
+        self.status_label = QLabel("No terrain generated", self)
+        self.status_label.setObjectName("hintLabel")
+        self.compiler_execution_label = QLabel(
+            "Compiler execution: Auto — select a VBSP executable to resolve the launch method.", self
+        )
+        self.compiler_execution_label.setObjectName("compilerExecutionLabel")
+        self.compiler_execution_label.setWordWrap(True)
+        self.limitations_label = QLabel(
+            "Exports terrain/world geometry for further editing in Hammer. "
+            "The Empires starter candidate is structurally ready for runtime smoke, "
+            "but has not been verified in a running Empires match.",
+            self,
+        )
+        self.limitations_label.setWordWrap(True)
+        self.limitations_label.setObjectName("hintLabel")
+        self.generate_button.clicked.connect(self.generate_requested)
+        self.export_minimap_button.clicked.connect(self.export_minimap_requested)
+        self.export_vmf_button.clicked.connect(self.export_vmf_requested)
+        self.export_starter_vmf_button.clicked.connect(self.export_starter_vmf_requested)
+        self.compile_button.clicked.connect(self.compile_requested)
+        self.compile_starter_button.clicked.connect(self.compile_starter_requested)
+
+        preview_group = QGroupBox("EXACT TERRAIN PREVIEW", self)
+        preview_layout = QVBoxLayout(preview_group)
+        preview_layout.setContentsMargins(8, 8, 8, 8)
+        preview_layout.addWidget(self.walkability_overlay_checkbox)
+        preview_layout.addWidget(self.preview_widget)
+
+        minimap_group = QFrame(self)
+        minimap_group.setObjectName("inspectorSection")
+        minimap_group.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        minimap_layout = QVBoxLayout(minimap_group)
+        minimap_layout.setContentsMargins(12, 8, 12, 9)
+        minimap_layout.setSpacing(5)
+        mini_hdr = QHBoxLayout()
+        mini_hdr.setContentsMargins(0, 0, 0, 0)
+        mini_title = QLabel("MINIMAP", minimap_group)
+        mini_title.setObjectName("inspectorSectionTitle")
+        mini_hint = QLabel("Click to pan", minimap_group)
+        mini_hint.setObjectName("hintLabel")
+        mini_hdr.addWidget(mini_title)
+        mini_hdr.addStretch(1)
+        mini_hdr.addWidget(mini_hint)
+        minimap_layout.addLayout(mini_hdr)
+        minimap_layout.addWidget(self.minimap_widget)
+
+        self.preview_group = preview_group
+        self.minimap_group = minimap_group
+        self.preview_widget.setMinimumHeight(190)
+        self.minimap_widget.setMinimumHeight(130)
+        previews = QVBoxLayout()
+        previews.setContentsMargins(0, 0, 0, 0)
+        previews.setSpacing(0)
+        previews.addWidget(preview_group, 1)
+        previews.addWidget(minimap_group, 1)
+
+        # Clean build & export footer bar with unmistakable primary CTA
+        footer = QFrame(self)
+        footer.setObjectName("inspectorFooter")
+        footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        footer_box = QVBoxLayout(footer)
+        footer_box.setContentsMargins(12, 8, 12, 8)
+        footer_box.setSpacing(5)
+        actions = QGridLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
+        actions.setHorizontalSpacing(6)
+        actions.setVerticalSpacing(6)
+        self.generate_button.setMinimumHeight(34)
+        actions.addWidget(self.generate_button, 0, 0, 1, 2)
+        actions.addWidget(self.export_starter_vmf_button, 1, 0)
+        actions.addWidget(self.compile_starter_button, 1, 1)
+        actions.addWidget(self.export_vmf_button, 2, 0)
+        actions.addWidget(self.compile_button, 2, 1)
+        actions.addWidget(self.export_minimap_button, 3, 0)
+        footer_box.addLayout(actions)
+        footer_box.addWidget(self.status_label)
+        footer_box.addWidget(self.compiler_execution_label)
+        footer_box.addWidget(self.limitations_label)
+
+        # D-142: simple mode shows plain choices that drive the (hidden) expert controls.
+        from .simple_mode import SimpleTerrainPanel
+
+        self.simple_panel = SimpleTerrainPanel(self.settings_panel, self)
+        self.compare_variants_requested = self.simple_panel.compare_variants_requested
+        self.random_variant_applied = self.simple_panel.variant_applied
+        self._expert_mode = True
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self.simple_panel)
+        layout.addWidget(self.settings_panel)
+        layout.addLayout(previews, 1)
+        layout.addWidget(footer, 0)
+        self.set_expert_mode(False)
+
+    @property
+    def expert_mode(self) -> bool:
+        return self._expert_mode
+
+    def set_expert_mode(self, expert: bool) -> None:
+        """Simple mode: plain choices, one export path (Empires map); expert: every raw setting."""
+
+        self._expert_mode = bool(expert)
+        self.simple_panel.setVisible(not expert)
+        self.settings_panel.setVisible(expert)
+        for widget in (
+            self.preview_group,
+            self.walkability_overlay_checkbox,
+            self.export_minimap_button,
+            self.export_vmf_button,
+            self.compile_button,
+            self.compiler_execution_label,
+            self.limitations_label,
+        ):
+            widget.setVisible(expert)
+        if not expert and self.walkability_overlay_checkbox.isChecked():
+            self.walkability_overlay_checkbox.setChecked(False)
+        self.export_starter_vmf_button.setText("Export Empires Starter VMF…" if expert else "Export map for Empires…")
+        self.compile_starter_button.setText("Compile Starter Candidate" if expert else "Compile && light map…")
+        self.export_starter_vmf_button.setToolTip(
+            "" if expert else "Writes a complete Empires map (.vmf) with bases, resources, light and sky."
+        )
+        self.compile_starter_button.setToolTip(
+            "" if expert else "Runs VBSP, VVIS and VRAD on the exported map and creates the playable .bsp."
+        )
+
+    def set_compile_resolution(self, resolution: VBSPLaunchResolution | None) -> None:
+        if resolution is None:
+            text = "Compiler execution: Auto — select a VBSP executable to resolve the launch method."
+        elif resolution.available:
+            text = f"Compiler execution: {resolution.display_text}"
+        else:
+            text = f"Compiler execution unavailable — {resolution.diagnostic_message}"
+        self.compiler_execution_label.setText(text)
+
+    def refresh(
+        self,
+        state: ProjectState,
+        terrain: TerrainResult | None,
+        minimap: MinimapResult | None,
+        busy: bool,
+        compile_available: bool = False,
+        *,
+        draft_state: ProjectState | None = None,
+        terrain_stale: bool = False,
+        starter_compile_available: bool = False,
+    ) -> None:
+        self.settings_panel.set_state(draft_state or state)
+        self.simple_panel.set_state(draft_state or state)
+        self.simple_panel.setEnabled(not busy)
+        self.preview_widget.set_terrain(terrain)
+        self.preview_widget.set_project_state(draft_state or state)
+        # Zones of a stale or busy result must not be edited: the click would
+        # refer to terrain the user no longer sees.
+        self.preview_widget.set_click_enabled(not busy and not terrain_stale)
+        self.walkability_overlay_checkbox.setEnabled(terrain is not None and terrain.walkability is not None)
+        self.minimap_widget.set_context(draft_state or state, terrain)
+        self.minimap_widget.set_result(minimap)
+        if busy:
+            status = "Generating…"
+        elif terrain_stale:
+            status = "Terrain settings changed — generate again to apply them."
+        else:
+            status = "Terrain generated" if terrain is not None else "No terrain generated"
+        self.status_label.setText(status)
+        self.settings_panel.set_busy(busy)
+        self.generate_button.setEnabled(not busy)
+        self.export_minimap_button.setEnabled(not busy and not terrain_stale and minimap is not None)
+        self.export_vmf_button.setEnabled(not busy and not terrain_stale and terrain is not None)
+        self.export_starter_vmf_button.setEnabled(not busy and not terrain_stale and terrain is not None)
+        self.compile_button.setEnabled(not busy and not terrain_stale and compile_available)
+        self.compile_starter_button.setEnabled(not busy and not terrain_stale and starter_compile_available)
+
+
+__all__ = [
+    "MinimapPreviewWidget",
+    "TerrainAnalysisPanel",
+    "TerrainPreviewWidget",
+    "TerrainSettingsPanel",
+    "TerrainWorkflowPanel",
+]

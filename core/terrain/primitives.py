@@ -1,0 +1,479 @@
+"""Shared, deterministic geomorphological primitives for high-end V2 landscapes.
+
+Pure NumPy, zero Qt/Source/VMF dependencies.  Re-exports the proven Canyon
+building blocks alongside domain-warped fBm, ridged multifractals, anisotropic
+dunes, coastal orientation/symmetry helpers, pad elevation guarantees, and
+iterative grade-clamped ramps so every high-end landscape shares one tested
+mathematical foundation.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from ..layout import EndpointKind, Point2D, Route
+from .canyon import (
+    VistaOpening,
+    _protected_pad_mask,
+    _smooth_wall_creases,
+    base_pad_factor,
+    canyon_vista_openings,
+    corridor_factor,
+    distance_to_routes,
+    drainage,
+    edge_ridge,
+    floor_mounds,
+    gaussian_smooth,
+    irregular_distance,
+    perimeter_wall_mask,
+    perimeter_wall_relief,
+    relief_pad_weight,
+    rock_ridges,
+    sharp_pad_factor,
+    terraced,
+    vista_opening_mask,
+    world_grid,
+)
+from .heightfield import GridSampling
+from .noise import _rng, smooth_value_noise
+
+
+def smoothstep(t: np.ndarray) -> np.ndarray:
+    """Cubic Hermite smoothstep clamped to [0, 1]."""
+
+    c = np.clip(t, 0.0, 1.0)
+    return c * c * (3.0 - 2.0 * c)
+
+
+def apply_symmetry(values: np.ndarray, mode: str) -> np.ndarray:
+    """Symmetrize a 2-D field deterministically (``point``, ``mirror_x``, ``mirror_y``, or ``none``)."""
+
+    if mode == "point":
+        return 0.5 * (values + values[::-1, ::-1])
+    if mode == "mirror_x":
+        return 0.5 * (values + values[:, ::-1])
+    if mode == "mirror_y":
+        return 0.5 * (values + values[::-1, :])
+    if mode == "none":
+        return values
+    raise ValueError(f"unsupported symmetry mode: {mode!r}")
+
+
+def route_distance_and_widths(
+    routes: tuple[Route, ...],
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(min_distance_hu, width_at_closest_route_hu)`` over the raster."""
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    minimum = np.full(grid_x.shape, np.inf, dtype=np.float64)
+    widths = np.zeros(grid_x.shape, dtype=np.float64)
+    for route in sorted(routes, key=lambda item: item.route_id):
+        route_distance = np.full(grid_x.shape, np.inf, dtype=np.float64)
+        segments = list(zip(route.points, route.points[1:]))
+        if endpoint_points is not None:
+            if route.start_endpoint is not None:
+                endpoint = endpoint_points.get((route.start_endpoint.kind, route.start_endpoint.node_id))
+                if endpoint is not None:
+                    segments.insert(0, (endpoint, route.points[0]))
+            if route.end_endpoint is not None:
+                endpoint = endpoint_points.get((route.end_endpoint.kind, route.end_endpoint.node_id))
+                if endpoint is not None:
+                    segments.append((route.points[-1], endpoint))
+        for first, second in segments:
+            dx = second.x - first.x
+            dy = second.y - first.y
+            length_sq = dx * dx + dy * dy
+            if length_sq == 0.0:
+                continue
+            param = np.clip(((grid_x - first.x) * dx + (grid_y - first.y) * dy) / length_sq, 0.0, 1.0)
+            px = first.x + param * dx
+            py = first.y + param * dy
+            route_distance = np.minimum(route_distance, np.hypot(grid_x - px, grid_y - py))
+        closer = route_distance < minimum
+        tied = route_distance == minimum
+        minimum = np.where(closer, route_distance, minimum)
+        widths = np.where(closer, float(route.width_hu), np.where(tied, np.maximum(widths, float(route.width_hu)), widths))
+    return minimum, widths
+
+
+def _bilinear_sample(grid: np.ndarray, gx: np.ndarray, gy: np.ndarray) -> np.ndarray:
+    rows, cols = grid.shape
+    cx = np.clip(gx, 0.0, float(cols - 1))
+    cy = np.clip(gy, 0.0, float(rows - 1))
+    x0 = np.minimum(np.floor(cx).astype(np.intp), max(cols - 2, 0))
+    y0 = np.minimum(np.floor(cy).astype(np.intp), max(rows - 2, 0))
+    x1 = np.minimum(x0 + 1, cols - 1)
+    y1 = np.minimum(y0 + 1, rows - 1)
+    tx = cx - x0
+    ty = cy - y0
+    south = grid[y0, x0] * (1.0 - tx) + grid[y0, x1] * tx
+    north = grid[y1, x0] * (1.0 - tx) + grid[y1, x1] * tx
+    return south * (1.0 - ty) + north * ty
+
+
+def domain_warped_fbm(
+    seed: int,
+    stream: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    wavelengths_hu: tuple[tuple[float, float], ...] = ((4800.0, 0.55), (2200.0, 0.30), (1050.0, 0.15)),
+    warp_wavelength_hu: float = 4200.0,
+    warp_amplitude_hu: float = 900.0,
+    symmetry: str = "point",
+) -> np.ndarray:
+    """Multi-octave domain-warped fBm in [0, 1] for organic coastlines, islands, and basins."""
+
+    rows, cols = sampling.grid_height, sampling.grid_width
+    raw = np.zeros((rows, cols), dtype=np.float64)
+    weight_sum = 0.0
+    for idx, (wl, weight) in enumerate(wavelengths_hu):
+        raw += float(weight) * smooth_value_noise(
+            seed, stream + idx * 7, world_width_hu, world_height_hu, cols, rows, float(wl)
+        )
+        weight_sum += float(weight)
+    if weight_sum > 0.0:
+        raw /= weight_sum
+
+    if warp_amplitude_hu > 0.0 and rows > 2 and cols > 2:
+        wx = smooth_value_noise(seed, stream + 53, world_width_hu, world_height_hu, cols, rows, warp_wavelength_hu) - 0.5
+        wy = smooth_value_noise(seed, stream + 59, world_width_hu, world_height_hu, cols, rows, warp_wavelength_hu) - 0.5
+        spacing_x = world_width_hu / max(cols - 1, 1)
+        spacing_y = world_height_hu / max(rows - 1, 1)
+        gx, gy = np.meshgrid(np.arange(cols, dtype=np.float64), np.arange(rows, dtype=np.float64))
+        warped = _bilinear_sample(raw, gx + wx * (warp_amplitude_hu / spacing_x), gy + wy * (warp_amplitude_hu / spacing_y))
+    else:
+        warped = raw
+
+    sym = apply_symmetry(warped, symmetry)
+    lo, hi = float(sym.min()), float(sym.max())
+    if hi - lo > 1e-9:
+        sym = (sym - lo) / (hi - lo)
+    return np.clip(sym, 0.0, 1.0)
+
+
+def ridged_multifractal(
+    seed: int,
+    stream: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    wavelengths_hu: tuple[tuple[float, float], ...] = ((3800.0, 0.52), (1800.0, 0.30), (850.0, 0.18)),
+    sharpness: float = 1.65,
+    symmetry: str = "point",
+) -> np.ndarray:
+    """Sharp serrated mountain/volcanic ridges in [0, 1]."""
+
+    rows, cols = sampling.grid_height, sampling.grid_width
+    total = np.zeros((rows, cols), dtype=np.float64)
+    weight_sum = 0.0
+    for idx, (wl, weight) in enumerate(wavelengths_hu):
+        n = smooth_value_noise(seed, stream + idx * 11, world_width_hu, world_height_hu, cols, rows, float(wl))
+        ridge = np.power(np.clip(1.0 - np.abs(2.0 * n - 1.0), 0.0, 1.0), sharpness)
+        total += float(weight) * ridge
+        weight_sum += float(weight)
+    if weight_sum > 0.0:
+        total /= weight_sum
+    sym = apply_symmetry(total, symmetry)
+    lo, hi = float(sym.min()), float(sym.max())
+    if hi - lo > 1e-9:
+        sym = (sym - lo) / (hi - lo)
+    return np.clip(sym, 0.0, 1.0)
+
+
+def anisotropic_dunes(
+    seed: int,
+    stream: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    wavelength_hu: float = 1900.0,
+    angle_degrees: float = 28.0,
+    warp_hu: float = 750.0,
+    symmetry: str = "point",
+) -> np.ndarray:
+    """Asymmetric wind-sculpted sand dunes in [0, 1] (gentle windward rise, steeper leeward slip-face)."""
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    rad = math.radians(float(angle_degrees))
+    along = grid_x * math.cos(rad) + grid_y * math.sin(rad)
+    warp = smooth_value_noise(
+        seed, stream, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, wavelength_hu * 2.2
+    )
+    phase = (along + (warp - 0.5) * 2.0 * float(warp_hu)) / max(float(wavelength_hu), 64.0)
+    # Asymmetric sawtooth-smoothed wave: broad windward face, crisper crest.
+    frac = phase - np.floor(phase)
+    # Windward 0..0.68 rises smoothly, leeward 0.68..1.0 drops slightly steeper.
+    up = smoothstep(frac / 0.68)
+    down = 1.0 - smoothstep((frac - 0.68) / 0.32)
+    dune = np.where(frac <= 0.68, up, down)
+    envelope = 0.55 + 0.45 * smooth_value_noise(
+        seed, stream + 13, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, wavelength_hu * 3.1
+    )
+    return np.clip(apply_symmetry(dune * envelope, symmetry), 0.0, 1.0)
+
+
+def coastal_axis_info(
+    base_points: tuple[Point2D, ...],
+    world_width_hu: float,
+    world_height_hu: float,
+) -> tuple[str, str]:
+    """Return ``(open_sea_edge, symmetry_mode)`` aligned parallel to the BE<->NF base axis.
+
+    When bases run West<->East, the South edge (``-Y``) opens onto the ocean and
+    ``mirror_x`` symmetry keeps both teams' coastal bays and inland passes fair.
+    When bases run North<->South, the East edge (``+X``) opens onto the ocean with
+    ``mirror_y`` symmetry.
+    """
+
+    along_x = float(world_width_hu) >= float(world_height_hu)
+    if len(base_points) >= 2:
+        dx = float(base_points[1].x) - float(base_points[0].x)
+        dy = float(base_points[1].y) - float(base_points[0].y)
+        along_x = abs(dx) >= abs(dy)
+    if along_x:
+        return "south", "mirror_x"
+    return "east", "mirror_y"
+
+
+def grade_clamp_along_mask(
+    heights: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    mask: np.ndarray,
+    *,
+    max_slope_degrees: float = 14.0,
+    iterations: int = 24,
+) -> np.ndarray:
+    """Iteratively relax height steps exceeding ``max_slope_degrees`` inside ``mask`` (0..1 weight).
+
+    Preserves multi-level elevations (ramps stay continuous between low and high
+    tiers) while eliminating abrupt vehicle-blocking steps along route corridors.
+    """
+
+    rows, cols = heights.shape
+    if rows < 3 or cols < 3 or iterations <= 0:
+        return heights
+    out = np.array(heights, dtype=np.float64, copy=True)
+    w = np.clip(np.asarray(mask, dtype=np.float64), 0.0, 1.0)
+    if float(w.max()) <= 0.0:
+        return out
+    spacing_x = world_width_hu / max(cols - 1, 1)
+    spacing_y = world_height_hu / max(rows - 1, 1)
+    max_dz_x = math.tan(math.radians(float(max_slope_degrees))) * spacing_x
+    max_dz_y = math.tan(math.radians(float(max_slope_degrees))) * spacing_y
+
+    for _ in range(int(iterations)):
+        # Relax horizontal pairs
+        diff_x = out[:, 1:] - out[:, :-1]
+        excess_x = np.sign(diff_x) * np.maximum(np.abs(diff_x) - max_dz_x, 0.0)
+        wx = np.minimum(w[:, 1:], w[:, :-1])
+        step_x = 0.45 * wx * excess_x
+        out[:, :-1] += step_x
+        out[:, 1:] -= step_x
+
+        # Relax vertical pairs
+        diff_y = out[1:, :] - out[:-1, :]
+        excess_y = np.sign(diff_y) * np.maximum(np.abs(diff_y) - max_dz_y, 0.0)
+        wy = np.minimum(w[1:, :], w[:-1, :])
+        step_y = 0.45 * wy * excess_y
+        out[:-1, :] += step_y
+        out[1:, :] -= step_y
+    return out
+
+
+def organic_pad_fields(
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    symmetry: str = "point",
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return symmetric ``(lobe_field, crag_field)`` in ``[0, 1]`` for natural non-circular pads.
+
+    Used by :func:`organic_pad_factor` and :func:`flatten_pads_to_targets` so bases,
+    junctions, resources, and build plots carve irregular valley alcoves, coves, and
+    rocky ledges rather than compass-drawn circles.
+    """
+
+    lobe_raw = domain_warped_fbm(
+        seed, 811, world_width_hu, world_height_hu, sampling,
+        wavelengths_hu=((3800.0, 0.54), (1750.0, 0.30), (820.0, 0.16)),
+        warp_wavelength_hu=2800.0,
+        warp_amplitude_hu=920.0,
+        symmetry=symmetry,
+    )
+    lobe_mean = float(np.mean(lobe_raw))
+    lobe_std = max(float(np.std(lobe_raw)), 0.08)
+    lobe = 0.5 + 0.5 * np.tanh(((lobe_raw - lobe_mean) / lobe_std) * 1.05)
+
+    crag_raw = domain_warped_fbm(
+        seed, 827, world_width_hu, world_height_hu, sampling,
+        wavelengths_hu=((1250.0, 0.60), (580.0, 0.40)),
+        warp_wavelength_hu=1000.0,
+        warp_amplitude_hu=340.0,
+        symmetry=symmetry,
+    )
+    crag_mean = float(np.mean(crag_raw))
+    crag_std = max(float(np.std(crag_raw)), 0.08)
+    crag = 0.5 + 0.5 * np.tanh(((crag_raw - crag_mean) / crag_std) * 0.95)
+    return np.clip(lobe, 0.0, 1.0), np.clip(crag, 0.0, 1.0)
+
+
+def organic_pad_factor(
+    points: tuple[Point2D, ...],
+    radius_hu: float,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    seed: int,
+    symmetry: str = "point",
+    pad_fields: tuple[np.ndarray, np.ndarray] | None = None,
+    sharp: bool = False,
+    lobe_gain: float | None = None,
+) -> np.ndarray:
+    """Outward-only organic pad mask: strictly 1.0 inside ``radius_hu``, irregular natural rim outside.
+
+    Because the irregular contour only extends *outward* beyond ``radius_hu``
+    (``local_flat_r >= radius_hu`` everywhere), every gameplay building footprint
+    and flat build-area requirement inside ``radius_hu`` stays 100% intact while
+    eliminating circular craters/pancakes in the surrounding hills and cliffs.
+    """
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    if not points or radius_hu <= 0.0:
+        return np.zeros(grid_x.shape, dtype=np.float64)
+
+    lobe, crag = (
+        pad_fields
+        if pad_fields is not None
+        else organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry=symmetry)
+    )
+    rng = _rng(int(seed), 839)
+    phi_a = float(rng.uniform(0.0, math.pi))
+    phi_b = float(rng.uniform(0.0, math.pi))
+    # Mirror symmetry flips angle sign across the mirror axis; align angular lobes to axis so mirror stays exact.
+    use_axis_aligned = symmetry in ("mirror_x", "mirror_y")
+
+    gain = float(lobe_gain) if lobe_gain is not None else (0.48 if sharp else 0.42)
+    rim_frac = 0.52 if sharp else 0.85
+    # Smaller pads (resources, compact junctions) need stronger relative angular & crag reach so
+    # they carve irregular natural alcoves instead of tiny smooth semicircles in cliff faces.
+    small_boost = 1.45 if radius_hu <= 900.0 else 1.0
+
+    factor = np.zeros(grid_x.shape, dtype=np.float64)
+    for point in points:
+        dx = grid_x - float(point.x)
+        dy = grid_y - float(point.y)
+        dist = np.hypot(dx, dy)
+        theta = np.arctan2(dy, dx)
+        if use_axis_aligned:
+            # cos(2*theta), cos(4*theta), and sin(3*theta) / cos(6*theta): use even/axis-invariant harmonics
+            # so mirror_x (theta -> pi - theta) and mirror_y (theta -> -theta) stay 100% symmetric!
+            ang_lobe = 0.48 * np.cos(2.0 * theta) + 0.34 * np.cos(4.0 * theta) + 0.18 * np.cos(6.0 * theta)
+        else:
+            # Even harmonics are invariant under point reflection (theta -> theta + pi).
+            ang_lobe = (
+                0.48 * np.cos(2.0 * (theta - phi_a))
+                + 0.34 * np.cos(4.0 * (theta - phi_b))
+                + 0.18 * np.cos(6.0 * (theta - 0.5 * (phi_a + phi_b)))
+            )
+        ang_01 = np.clip(0.5 + 0.5 * ang_lobe, 0.0, 1.0)
+        lobe_w = 0.42 if radius_hu <= 900.0 else 0.62
+        ang_w = 1.0 - lobe_w
+        outward = radius_hu * (gain * small_boost * (lobe_w * lobe + ang_w * ang_01) + 0.20 * small_boost * crag)
+        local_flat_r = radius_hu + outward
+        local_rim = np.maximum(radius_hu * rim_frac * (0.62 + 0.76 * crag), 96.0)
+        t = np.clip((dist - local_flat_r) / local_rim, 0.0, 1.0)
+        mask = 1.0 - t * t * (3.0 - 2.0 * t)
+        factor = np.maximum(factor, mask)
+    return factor
+
+
+def flatten_pads_to_targets(
+    heights: np.ndarray,
+    stamps: tuple[tuple[Point2D, float, float], ...],
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    sharp: bool = True,
+    seed: int | None = None,
+    symmetry: str = "point",
+    pad_fields: tuple[np.ndarray, np.ndarray] | None = None,
+) -> np.ndarray:
+    """Blend each ``(point, radius_hu, target_z_hu)`` pad smoothly to its exact level height."""
+
+    if not stamps:
+        return heights
+    out = np.array(heights, dtype=np.float64, copy=True)
+    fields = pad_fields
+    if fields is None and seed is not None:
+        fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry=symmetry)
+    for point, radius, target_z in stamps:
+        if radius <= 0.0:
+            continue
+        if fields is not None and seed is not None:
+            w = organic_pad_factor(
+                (point,),
+                float(radius),
+                world_width_hu,
+                world_height_hu,
+                sampling,
+                seed=seed,
+                symmetry=symmetry,
+                pad_fields=fields,
+                sharp=sharp,
+            )
+        elif sharp:
+            w = sharp_pad_factor(point, float(radius), world_width_hu, world_height_hu, sampling)
+        else:
+            w = base_pad_factor((point,), float(radius), world_width_hu, world_height_hu, sampling)
+        out = out * (1.0 - w) + float(target_z) * w
+    return out
+
+
+__all__ = [
+    "VistaOpening",
+    "_protected_pad_mask",
+    "_smooth_wall_creases",
+    "anisotropic_dunes",
+    "apply_symmetry",
+    "base_pad_factor",
+    "canyon_vista_openings",
+    "coastal_axis_info",
+    "corridor_factor",
+    "distance_to_routes",
+    "domain_warped_fbm",
+    "drainage",
+    "edge_ridge",
+    "flatten_pads_to_targets",
+    "floor_mounds",
+    "gaussian_smooth",
+    "grade_clamp_along_mask",
+    "irregular_distance",
+    "organic_pad_factor",
+    "organic_pad_fields",
+    "perimeter_wall_mask",
+    "perimeter_wall_relief",
+    "relief_pad_weight",
+    "ridged_multifractal",
+    "rock_ridges",
+    "route_distance_and_widths",
+    "sharp_pad_factor",
+    "smoothstep",
+    "terraced",
+    "vista_opening_mask",
+    "world_grid",
+]

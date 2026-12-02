@@ -1,0 +1,2670 @@
+"""Main window for the V2 2D design and terrain workflow."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import platform
+from pathlib import Path
+from threading import Event
+
+from PySide6.QtCore import QSettings, QSize, Qt, QThread, QTimer
+from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QComboBox,
+    QApplication,
+    QDialog,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QSplitter,
+    QStackedWidget,
+    QTabWidget,
+    QToolBar,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from core import (
+    CoreError,
+    RouteType,
+    SymmetryFixOptions,
+    SymmetryMode,
+    TerrainResult,
+    format_symmetry_report,
+    resolve_symmetry_mode,
+)
+from source import (
+    build_empires_starter_document,
+    build_vmf_document,
+    resolve_gui_export_settings,
+    write_vmf_file,
+)
+from source.game_paths import (
+    find_empires_game_dir,
+    find_lighting_executables,
+    find_vbsp_executable,
+    is_empires_game_dir,
+)
+from source.smoke import add_smoke_enclosure
+from source.skybox_assets import SKYBOX_GAME_SUBDIR, SkyboxAssetError, copy_skybox_files, ensure_skybox_files, gui_starter_profile
+from source.qa_scenarios import list_qa_scenarios, load_qa_scenario
+from source.compiler import (
+    CompileDiagnostic,
+    DiagnosticSeverity,
+    LightingCompileRequest,
+    PakRequest,
+    VBSPCompileRequest,
+    VBSPCompileService,
+    VBSPLaunchMode,
+    VBSPLaunchResolution,
+    resolve_vbsp_launcher,
+)
+from tools.release_info import load_release_info
+
+from .analysis_panel import AnalysisPanel
+from .appearance_worker import AppearanceRequest, AppearanceResult, AppearanceWorker
+from .artifacts_panel import ArtifactState, ArtifactsPanel
+from .batch_textures_dialog import BatchTexturesDialog
+from .branding import mapire_icon, mapire_pixmap, ui_icon
+from .compile_worker import CompileWorker, CompileWorkerFailure
+from .imported_geometry_panel import ImportedMapGeometryPanel
+from .map_editor import MapEditor
+from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D
+from .project_controller import ProjectController, new_project_state
+from .terrain_panel import TerrainAnalysisPanel, TerrainWorkflowPanel
+from .seed_sweep_dialog import SeedSweepDialog
+from .simple_mode import MapCheckPanel, map_check_items
+from .skybox_panel import SkyboxPanel
+from .terrain_worker import (
+    TerrainPropsReadyResult,
+    TerrainStageAResult,
+    TerrainWorkflowFailure,
+    TerrainWorkflowRequest,
+    TerrainWorkflowResult,
+    TerrainWorkflowWorker,
+)
+from .textures_panel import TexturesPanel
+from .scene_controller import SceneController
+from .tools import EditorTool, Selection, SelectionKind
+from .viewport_3d import TerrainViewport3D
+from .vmf_inspector_panel import VmfInspectorPanel
+
+
+EXPERT_MODE_KEY = "ui/expert_mode"
+GAME_DIR_KEY = "paths/empires_game_dir"
+PROJECT_DIR_KEY = "paths/last_project_dir"
+COMPILER_PATH_KEY = "paths/vbsp_executable"
+AUTO_REGEN_DEBOUNCE_MS = 110
+APPEARANCE_PREVIEW_PX = 1024
+APPEARANCE_FULL_PX = 2048
+
+
+class RouteInspector(QFrame):
+    """Compact editor for the selected route's type and width."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("routeInspectorBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.type_combo = QComboBox(self)
+        self.type_combo.addItem("Main route", RouteType.MAIN.value)
+        self.type_combo.addItem("Side route", RouteType.SIDE.value)
+        self.width_edit = QLineEdit(self)
+        self.width_edit.setPlaceholderText("positive number")
+        self.width_edit.setToolTip("Route width in Hammer units (a tank is roughly 200 wide)")
+        self.width_edit.setMaximumWidth(120)
+        self.bend_button = QPushButton("Bend on map", self)
+        self.bend_button.setToolTip("Switch to the curve tool (C) and pull the route sideways.")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.addWidget(QLabel("Selected route:"))
+        layout.addWidget(self.type_combo)
+        layout.addWidget(QLabel("Width (units):"))
+        layout.addWidget(self.width_edit)
+        layout.addWidget(self.bend_button)
+        layout.addStretch(1)
+        self.setVisible(False)
+
+    def set_route(self, route) -> None:
+        visible = route is not None
+        self.setVisible(visible)
+        if not visible:
+            return
+        self.type_combo.blockSignals(True)
+        self.width_edit.blockSignals(True)
+        self.type_combo.setCurrentIndex(self.type_combo.findData(route.route_type.value))
+        self.width_edit.setText(f"{route.width_hu:g}")
+        self.type_combo.blockSignals(False)
+        self.width_edit.blockSignals(False)
+
+
+class MainWindow(QMainWindow):
+    """Application shell around the controller-backed V2 workflow."""
+
+    def __init__(
+        self,
+        controller: ProjectController,
+        parent: QWidget | None = None,
+        *,
+        host_platform: str | None = None,
+        configured_launcher: tuple[str, ...] | None = None,
+        wine_executable: str | Path | None = None,
+        settings: QSettings | None = None,
+        expert_mode: bool | None = None,
+        game_dir: str | Path | None = None,
+    ):
+        super().__init__(parent)
+        self.controller = controller
+        self.scene_controller = SceneController(controller)
+        self._vmf_tab_widget: QWidget | None = None
+        self._vmf_preview_package = None
+        # UI preference only (not project state); None = no persistence (tests).
+        self._settings = settings
+        self._release_info = load_release_info()
+        self.setWindowIcon(mapire_icon())
+        self.setMinimumSize(900, 650)
+        self._actions: dict[str, QAction] = {}
+        self._generation_running = False
+        self._generation_thread: QThread | None = None
+        self._generation_worker: TerrainWorkflowWorker | None = None
+        self._generation_id = 0
+        self._generation_cancel_event: Event | None = None
+        self._stage_a_committed_generation_id: int | None = None
+        self._committing_stage_a = False
+        self._regenerate_again_after_finish = False
+        self._auto_regen_timer = QTimer(self)
+        self._auto_regen_timer.setSingleShot(True)
+        self._auto_regen_timer.setInterval(AUTO_REGEN_DEBOUNCE_MS)
+        self._auto_regen_timer.timeout.connect(self._run_auto_terrain_update)
+        self._compile_running = False
+        self._compile_target_kind = "terrain"
+        self._compile_thread: QThread | None = None
+        self._compile_worker: CompileWorker | None = None
+        self._compile_host_platform = host_platform
+        self._configured_launcher = configured_launcher
+        self._wine_executable = wine_executable
+        self._terrain_vmf_document = None
+        self._starter_vmf_document = None
+        self._artifacts = ArtifactState()
+        self._last_state = self.controller.state
+        # D-144: in-game terrain look (background render from the local Empires files).
+        self._appearance_thread: QThread | None = None
+        self._appearance_worker: AppearanceWorker | None = None
+        self._appearance_request: AppearanceRequest | None = None
+        self._appearance_generation_id = 0
+        self._appearance_cancel_event: Event | None = None
+        self._last_appearance_px = 0
+        self._last_2d_appearance_rgb = None
+        self._last_2d_appearance_qimage = None
+        self._last_2d_appearance_props_shown: bool | None = None
+        self._last_3d_appearance_rgb = None
+        self._last_appearance_terrain = None
+        self._viewport_3d: TerrainViewport3D | None = None
+        self._viewport_3d_scene_key: tuple | None = None
+        self._closing = False
+        if self._settings is not None:
+            stored_project_dir = self._settings.value(PROJECT_DIR_KEY, "", type=str)
+            self._project_dir: Path | None = (
+                Path(stored_project_dir) if stored_project_dir and Path(stored_project_dir).is_dir() else None
+            )
+        else:
+            self._project_dir = None
+        # Only the real app (with settings) searches Steam; tests pass ``game_dir`` explicitly or render nothing.
+        if game_dir is not None:
+            self._game_dir: Path | None = Path(game_dir) if is_empires_game_dir(game_dir) else None
+        elif settings is not None:
+            stored = settings.value(GAME_DIR_KEY, "", type=str)
+            self._game_dir = Path(stored) if is_empires_game_dir(stored) else find_empires_game_dir()
+        else:
+            self._game_dir = None
+        self._build_actions()
+        self._build_ui()
+        self.controller.subscribe(self._on_controller_changed)
+        if expert_mode is None:
+            expert_mode = bool(settings.value(EXPERT_MODE_KEY, False, type=bool)) if settings is not None else False
+        self.set_expert_mode(expert_mode)
+        self._refresh()
+        self._request_appearance()
+
+    def _build_actions(self) -> None:
+        self._actions["new"] = QAction(ui_icon("new", 14), "New", self)
+        self._actions["new"].setShortcut(QKeySequence.StandardKey.New)
+        self._actions["new"].triggered.connect(self._new_project)
+        self._actions["open"] = QAction(ui_icon("open", 14), "Open…", self)
+        self._actions["open"].setShortcut(QKeySequence.StandardKey.Open)
+        self._actions["open"].triggered.connect(self._open_project)
+        self._actions["save"] = QAction(ui_icon("save", 14), "Save", self)
+        self._actions["save"].setShortcut(QKeySequence.StandardKey.Save)
+        self._actions["save"].triggered.connect(self._save_project)
+        self._actions["save_as"] = QAction("Save As…", self)
+        self._actions["save_as"].setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self._actions["save_as"].triggered.connect(self._save_project_as)
+        self._actions["undo"] = QAction(ui_icon("undo", 14), "Undo", self)
+        self._actions["undo"].setShortcuts([QKeySequence.StandardKey.Undo, QKeySequence("Ctrl+Z")])
+        self._actions["undo"].triggered.connect(self._undo)
+        self._actions["redo"] = QAction(ui_icon("redo", 14), "Redo", self)
+        self._actions["redo"].setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")])
+        self._actions["redo"].triggered.connect(self._redo)
+        self._actions["fix_symmetry"] = QAction("Fix Symmetry", self)
+        self._actions["fix_symmetry"].setShortcut(QKeySequence("Ctrl+Shift+M"))
+        self._actions["fix_symmetry"].setToolTip(
+            "Balance bases, resources, junctions, routes, plots, props & sculpts symmetrically without destroying layout structure (Ctrl+Shift+M)."
+        )
+        self._actions["fix_symmetry"].triggered.connect(lambda: self._on_fix_symmetry_requested(SymmetryFixOptions()))
+        self._actions["open_vmf_scene"] = QAction("Open VMF Scene (Non-Destructive Overlay)…", self)
+        self._actions["open_vmf_scene"].setToolTip(
+            "Load an existing Source/Empires VMF non-destructively for 2D/3D inspection & analysis."
+        )
+        self._actions["open_vmf_scene"].triggered.connect(self._open_vmf_scene_dialog)
+        self._actions["export_vmf_scene"] = QAction("Export VMF Scene (_mapire.vmf)…", self)
+        self._actions["export_vmf_scene"].setToolTip(
+            "Export the loaded VMF scene deterministically to a new file without overwriting the original."
+        )
+        self._actions["export_vmf_scene"].triggered.connect(self._export_vmf_scene_dialog)
+        self._actions["close_vmf_scene"] = QAction("Close VMF Scene (Project Mode)", self)
+        self._actions["close_vmf_scene"].triggered.connect(self._close_vmf_scene)
+        self._actions["analyze"] = QAction("Analyze", self)
+        self._actions["analyze"].triggered.connect(self._analyze)
+        self._actions["analyze_vmf_geometry"] = QAction("Analyze VMF Geometry…", self)
+        self._actions["analyze_vmf_geometry"].setToolTip(
+            "Legacy raw VMF brush-shell & plane validator (separate from File → Open VMF Scene)."
+        )
+        self._actions["analyze_vmf_geometry"].triggered.connect(
+            self._show_imported_geometry_panel
+        )
+        self._actions["generate_terrain"] = QAction("Generate Terrain", self)
+        self._actions["generate_terrain"].triggered.connect(self._generate_terrain)
+        self._actions["compare_seeds"] = QAction("Compare Seeds…", self)
+        self._actions["compare_seeds"].triggered.connect(self._compare_seeds)
+        self._actions["batch_textures"] = QAction("Batch Textures…", self)
+        self._actions["batch_textures"].setToolTip("Search & replace textures in this project or across multiple .project.json files.")
+        self._actions["batch_textures"].triggered.connect(self._open_batch_textures_dialog)
+        self._actions["export_minimap"] = QAction("Export Minimap…", self)
+        self._actions["export_minimap"].triggered.connect(self._export_minimap)
+        self._actions["export_vmf"] = QAction("Export Terrain VMF…", self)
+        self._actions["export_vmf"].triggered.connect(self._export_terrain_vmf)
+        self._actions["compile_vmf"] = QAction("Compile Terrain VMF…", self)
+        self._actions["compile_vmf"].triggered.connect(self._compile_vmf)
+        self._actions["export_starter_vmf"] = QAction("Export Empires Starter VMF…", self)
+        self._actions["export_starter_vmf"].triggered.connect(self._export_starter_vmf)
+        self._actions["compile_starter"] = QAction("Compile Starter Candidate…", self)
+        self._actions["compile_starter"].triggered.connect(self._compile_starter)
+        self._actions["fit"] = QAction("Fit Map", self)
+        self._actions["fit"].triggered.connect(self._fit_map)
+        self._actions["props"] = QAction(ui_icon("props", 14), "Props", self)
+        self._actions["props"].setCheckable(True)
+        self._actions["props"].setChecked(True)
+        self._actions["props"].setShortcut(QKeySequence("Ctrl+Shift+P"))
+        self._actions["props"].setToolTip(
+            "Show or hide trees, rocks, bushes and placed props in 2D and 3D views (Ctrl+Shift+P)."
+        )
+        self._actions["props"].toggled.connect(self._on_props_action_toggled)
+        self._actions["skybox"] = QAction(ui_icon("skybox", 14), "Skybox", self)
+        self._actions["skybox"].setCheckable(True)
+        self._actions["skybox"].setChecked(False)
+        self._actions["skybox"].setShortcut(QKeySequence("Ctrl+Shift+B"))
+        self._actions["skybox"].setToolTip(
+            "Show or hide the playable skybox walls & ceiling bounds in 2D and 3D views (Ctrl+Shift+B)."
+        )
+        self._actions["skybox"].toggled.connect(self._on_skybox_action_toggled)
+        self._actions["expert_mode"] = QAction("Expert mode", self)
+        self._actions["expert_mode"].setCheckable(True)
+        self._actions["expert_mode"].setShortcut(QKeySequence("Ctrl+E"))
+        self._actions["expert_mode"].setToolTip(
+            "Show every raw setting (Hammer units, minimap pixels, terrain-only export, analysis dumps)."
+        )
+        self._actions["expert_mode"].toggled.connect(self.set_expert_mode)
+        self._actions["compare_seeds"].setText("Compare Variants…")
+        self._actions["game_dir"] = QAction("Empires Game Folder…", self)
+        self._actions["game_dir"].setToolTip("Folder with Empires' gameinfo.txt; its textures give the terrain view the in-game look.")
+        self._actions["game_dir"].triggered.connect(self._choose_game_dir)
+        self._actions["controls_guide"] = QAction("Controls && Tools Guide…", self)
+        self._actions["controls_guide"].setShortcut(QKeySequence("F1"))
+        self._actions["controls_guide"].setToolTip("Show quick reference for workflow, mouse controls, 3D camera & all tools (F1).")
+        self._actions["controls_guide"].triggered.connect(self._show_controls_guide)
+
+    def _build_ui(self) -> None:
+        file_menu = self.menuBar().addMenu("File")
+        for name in ("new", "open", "save", "save_as"):
+            file_menu.addAction(self._actions[name])
+        file_menu.addSeparator()
+        file_menu.addAction(self._actions["open_vmf_scene"])
+        file_menu.addAction(self._actions["export_vmf_scene"])
+        file_menu.addAction(self._actions["close_vmf_scene"])
+        file_menu.addSeparator()
+        file_menu.addAction(self._actions["export_starter_vmf"])
+        edit_menu = self.menuBar().addMenu("Edit")
+        edit_menu.addAction(self._actions["undo"])
+        edit_menu.addAction(self._actions["redo"])
+        edit_menu.addSeparator()
+        edit_menu.addAction(self._actions["fix_symmetry"])
+        view_menu = self.menuBar().addMenu("View")
+        view_menu.addAction(self._actions["fit"])
+        view_menu.addAction(self._actions["props"])
+        view_menu.addAction(self._actions["skybox"])
+        view_menu.addSeparator()
+        view_menu.addAction(self._actions["game_dir"])
+        view_menu.addAction(self._actions["expert_mode"])
+        terrain_menu = self.menuBar().addMenu("Terrain")
+        terrain_menu.addAction(self._actions["generate_terrain"])
+        terrain_menu.addAction(self._actions["compare_seeds"])
+        terrain_menu.addSeparator()
+        terrain_menu.addAction(self._actions["batch_textures"])
+        build_menu = self.menuBar().addMenu("Build")
+        build_menu.addAction(self._actions["export_starter_vmf"])
+        build_menu.addAction(self._actions["compile_starter"])
+        # D-142: raw tools live in one menu that only expert mode shows (hidden QActions would be disabled).
+        expert_menu = self.menuBar().addMenu("Expert")
+        self._expert_menu_action = expert_menu.menuAction()
+        expert_menu.addAction(self._actions["analyze"])
+        expert_menu.addAction(self._actions["analyze_vmf_geometry"])
+        expert_menu.addSeparator()
+        expert_menu.addAction(self._actions["export_minimap"])
+        expert_menu.addAction(self._actions["export_vmf"])
+        expert_menu.addAction(self._actions["compile_vmf"])
+        expert_menu.addSeparator()
+        qa_menu = expert_menu.addMenu("New QA Scenario")
+        for scenario_id, display_name in list_qa_scenarios():
+            action = QAction(display_name, self)
+            action.triggered.connect(
+                lambda checked=False, identifier=scenario_id: self._open_qa_scenario(identifier)
+            )
+            qa_menu.addAction(action)
+        help_menu = self.menuBar().addMenu("Help")
+        help_menu.addAction(self._actions["controls_guide"])
+
+        toolbar = QToolBar("File / Edit", self)
+        toolbar.setMovable(False)
+        toolbar.setIconSize(QSize(14, 14))
+        toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+
+        brand_wrap = QWidget(toolbar)
+        brand_layout = QHBoxLayout(brand_wrap)
+        brand_layout.setContentsMargins(4, 0, 8, 0)
+        brand_layout.setSpacing(6)
+        brand_ico = QLabel(brand_wrap)
+        brand_ico.setPixmap(mapire_pixmap(20))
+        brand_ico.setFixedSize(20, 20)
+        brand_lbl = QLabel(self._release_info.product_name, brand_wrap)
+        brand_lbl.setObjectName("brandBadge")
+        brand_layout.addWidget(brand_ico)
+        brand_layout.addWidget(brand_lbl)
+        toolbar.addWidget(brand_wrap)
+        toolbar.addSeparator()
+
+        toolbar.addAction(self._actions["new"])
+        toolbar.addAction(self._actions["open"])
+        toolbar.addAction(self._actions["save"])
+        toolbar.addSeparator()
+        toolbar.addAction(self._actions["undo"])
+        toolbar.addAction(self._actions["redo"])
+        toolbar.addSeparator()
+        toolbar.addAction(self._actions["props"])
+        props_button = toolbar.widgetForAction(self._actions["props"])
+        if props_button is not None:
+            props_button.setObjectName("propsToggle")
+        toolbar.addAction(self._actions["skybox"])
+        skybox_button = toolbar.widgetForAction(self._actions["skybox"])
+        if skybox_button is not None:
+            skybox_button.setObjectName("skyboxToggle")
+        spacer = QWidget(toolbar)
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        toolbar.addWidget(spacer)
+        toolbar.addAction(self._actions["expert_mode"])
+        expert_button = toolbar.widgetForAction(self._actions["expert_mode"])
+        if expert_button is not None:
+            expert_button.setObjectName("expertToggle")
+        self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
+
+        self.map_editor = MapEditor(self.controller, self)
+        self.analysis_panel = AnalysisPanel(self)
+        self.terrain_workflow_panel = TerrainWorkflowPanel(self.controller, self)
+        self.terrain_analysis_panel = TerrainAnalysisPanel(self)
+        self.artifacts_panel = ArtifactsPanel(self)
+        self.terrain_workflow_panel.generate_requested.connect(self._generate_terrain)
+        self.terrain_workflow_panel.export_minimap_requested.connect(self._export_minimap)
+        self.terrain_workflow_panel.export_vmf_requested.connect(self._export_terrain_vmf)
+        self.terrain_workflow_panel.export_starter_vmf_requested.connect(self._export_starter_vmf)
+        self.terrain_workflow_panel.compile_requested.connect(self._compile_vmf)
+        self.terrain_workflow_panel.compile_starter_requested.connect(self._compile_starter)
+        self.terrain_workflow_panel.walkability_zone_clicked.connect(self._walkability_zone_clicked)
+        self.terrain_workflow_panel.compare_variants_requested.connect(self._compare_seeds)
+        self.terrain_workflow_panel.random_variant_applied.connect(self._on_random_variant_applied)
+        self.map_check_panel = MapCheckPanel(self)
+        self.vmf_inspector_panel = VmfInspectorPanel(self)
+        self.vmf_inspector_panel.hide()
+        self.vmf_inspector_panel.inspection_layers_changed.connect(self._on_vmf_inspection_layers_changed)
+        self.vmf_inspector_panel.save_sidecar_requested.connect(self._save_vmf_sidecar_dialog)
+        self.vmf_inspector_panel.load_sidecar_requested.connect(self._load_vmf_sidecar_dialog)
+        self.vmf_inspector_panel.export_vmf_requested.connect(self._export_vmf_scene_dialog)
+        self.vmf_inspector_panel.close_vmf_requested.connect(self._close_vmf_scene)
+        self.vmf_inspector_panel.entity_transform_applied.connect(self._on_vmf_entity_transform_applied)
+        self.vmf_inspector_panel.entity_kv_applied.connect(self._on_vmf_entity_kv_applied)
+        self.vmf_inspector_panel.entity_delete_requested.connect(self._on_vmf_object_delete)
+        self.vmf_inspector_panel.entity_restore_requested.connect(self._on_vmf_object_restore)
+        self.vmf_inspector_panel.place_catalog_mode_requested.connect(self._on_vmf_place_mode_requested)
+        self.vmf_inspector_panel.draw_zone_requested.connect(self._on_vmf_draw_zone_requested)
+        self.vmf_inspector_panel.create_center_zone_requested.connect(self._on_vmf_create_center_zone)
+        self.vmf_inspector_panel.zone_upserted.connect(self._on_vmf_zone_upserted)
+        self.vmf_inspector_panel.zone_delete_requested.connect(self._on_vmf_zone_deleted)
+        self.vmf_inspector_panel.clear_sculpts_requested.connect(self._on_vmf_clear_sculpts)
+        self.map_editor.vmf_object_selected.connect(self._on_vmf_object_selected)
+        self.map_editor.vmf_object_moved.connect(self._on_vmf_object_moved_2d)
+        self.map_editor.vmf_place_requested.connect(self._on_vmf_place_2d)
+        self.map_editor.vmf_object_delete_requested.connect(self._on_vmf_object_delete)
+        self.map_editor.vmf_zone_polygon_drawn.connect(self._on_vmf_zone_polygon_drawn)
+        self.map_editor.vmf_sculpt_stroke.connect(self._on_vmf_sculpt_stroke_2d)
+        self.map_editor.vmf_base_requested.connect(self._on_vmf_base_2d)
+        self.map_editor.vmf_resource_requested.connect(self._on_vmf_resource_2d)
+        self.map_editor.vmf_build_plot_requested.connect(self._on_vmf_build_plot_2d)
+        self.map_editor.vmf_clear_sculpts_requested.connect(self._on_vmf_clear_sculpts)
+        self.imported_geometry_panel = ImportedMapGeometryPanel(self)
+        self.skybox_panel = SkyboxPanel(self.controller, self)
+        self.skybox_panel.message.connect(self.statusBar().showMessage)
+        self.textures_panel = TexturesPanel(
+            self.controller,
+            game_dir_provider=lambda: self._game_dir,
+            parent=self,
+        )
+        self.textures_panel.batch_requested.connect(self._open_batch_textures_dialog)
+        self.textures_panel.message.connect(self.statusBar().showMessage)
+        # D-141: a VMF chosen for geometry analysis is the natural default target for the sky patch.
+        self.imported_geometry_panel.vmf_path_edit.textChanged.connect(
+            lambda text: self.skybox_panel.set_vmf_path(text) if text and not self.skybox_panel.vmf_edit.text() else None
+        )
+        self.imported_geometry_panel.busy_changed.connect(
+            lambda busy: self._actions["analyze_vmf_geometry"].setEnabled(not busy)
+        )
+        application = QApplication.instance()
+        if application is not None:
+            application.aboutToQuit.connect(
+                self.imported_geometry_panel.wait_for_analysis_shutdown
+            )
+            application.aboutToQuit.connect(self.skybox_panel.wait_for_shutdown)
+        self.route_inspector = RouteInspector(self)
+        self.active_tool_banner = ActiveToolBanner(self)
+        self.active_tool_banner.exit_tool_requested.connect(self._exit_active_tool)
+        self.active_tool_banner.guide_requested.connect(self._show_controls_guide)
+        self.tool_rail = MapToolPalette(self, labeled=True, collapsible=True)
+        self.tool_rail.tool_selected.connect(self.map_editor.set_tool)
+        self.map_editor.set_embedded_palette_visible(False)
+        self.map_editor.set_external_banner_active(True)
+        self.map_editor.selection_changed.connect(self._selection_changed)
+        self.map_editor.message.connect(self.statusBar().showMessage)
+        self.map_editor.message.connect(self.active_tool_banner.show_feedback)
+        self.map_editor.context_changed.connect(self._refresh_active_tool_banner)
+        self.map_editor.layout_edited.connect(self._schedule_auto_terrain_update)
+        self.map_editor.view_mode_changed.connect(self._on_map_view_mode_changed)
+        self.map_editor.overlays_changed.connect(self._on_2d_overlays_changed)
+        self.map_editor.tool_changed.connect(self._on_2d_tool_changed)
+        self.map_editor.layers_bar.symmetry_changed.connect(self._on_2d_symmetry_changed)
+        self.map_editor.layers_bar.fix_symmetry_requested.connect(self._on_fix_symmetry_requested)
+        self.map_editor.layers_bar.set_symmetry_status_provider(self._symmetry_status_summary)
+        self.map_editor.layers_bar.snap_changed.connect(self._on_2d_snap_changed)
+        self.map_editor.viewport_changed.connect(self.terrain_workflow_panel.minimap_widget.set_viewport_bounds)
+        self.terrain_workflow_panel.minimap_widget.pan_requested.connect(self._on_minimap_pan)
+
+        workflow_tabs = QTabWidget(self)
+        workflow_tabs.setDocumentMode(True)
+        self.workflow_tabs = workflow_tabs
+        # Scroll areas keep every control at its natural height instead of squeezing it (D-141 UI pass).
+        workflow_tabs.addTab(self._scrollable(self.terrain_workflow_panel), "Terrain")
+        workflow_tabs.addTab(self._scrollable(self.map_check_panel), "Map check")
+        workflow_tabs.addTab(self._scrollable(self.analysis_panel), "Layout Analysis")
+        workflow_tabs.addTab(self._scrollable(self.terrain_analysis_panel), "Terrain Analysis")
+        workflow_tabs.addTab(self.skybox_panel, "Sky && light")
+        workflow_tabs.addTab(self._scrollable(self.textures_panel), "Textures")
+        workflow_tabs.addTab(self._scrollable(self.artifacts_panel), "Export / Test")
+        # D-142: raw dumps and terrain-only export are expert tabs.
+        self._expert_tab_indices = (2, 3, 6)
+
+        # D-164: flush docked 3-pane workspace — full-height left tool rail, clean viewport + bottom context bar, right inspector.
+        self.map_stack = QStackedWidget(self)
+        self.map_stack.addWidget(self.map_editor)
+
+        viewport_column = QWidget(self)
+        viewport_layout = QVBoxLayout(viewport_column)
+        viewport_layout.setContentsMargins(0, 0, 0, 0)
+        viewport_layout.setSpacing(0)
+        viewport_layout.addWidget(self.route_inspector)
+        viewport_layout.addWidget(self.map_stack, 1)
+        viewport_layout.addWidget(self.active_tool_banner)
+
+        workspace_row = QWidget(self)
+        workspace_layout = QHBoxLayout(workspace_row)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
+        workspace_layout.addWidget(self.tool_rail, 0)
+        workspace_layout.addWidget(viewport_column, 1)
+
+        workflow_tabs.setMinimumWidth(400)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        splitter.setHandleWidth(1)
+        splitter.addWidget(workspace_row)
+        splitter.addWidget(workflow_tabs)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 0)
+        splitter.setChildrenCollapsible(False)
+        self.main_splitter = splitter
+
+        central = QWidget(self)
+        central_layout = QHBoxLayout(central)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+        central_layout.setSpacing(0)
+        central_layout.addWidget(splitter, 1)
+        self.setCentralWidget(central)
+        self.statusBar().showMessage(f"Ready — {self._release_info.product_name}")
+        self.terrain_workflow_panel.settings_panel.binding_error.connect(self.statusBar().showMessage)
+
+        self.route_inspector.type_combo.currentIndexChanged.connect(
+            lambda _index: self._route_type_changed(self.route_inspector.type_combo.currentData())
+        )
+        self.route_inspector.width_edit.editingFinished.connect(self._route_width_changed)
+        self.route_inspector.bend_button.clicked.connect(lambda: self.map_editor.set_tool(EditorTool.CURVE_ROUTE))
+        self._refresh_active_tool_banner()
+
+    @property
+    def expert_mode(self) -> bool:
+        return self._actions["expert_mode"].isChecked()
+
+    def set_expert_mode(self, expert: bool) -> None:
+        """D-142: simple mode hides raw Source settings; expert mode shows everything (UI preference only)."""
+
+        expert = bool(expert)
+        action = self._actions["expert_mode"]
+        if action.isChecked() != expert:
+            action.blockSignals(True)
+            action.setChecked(expert)
+            action.blockSignals(False)
+        self._expert_menu_action.setVisible(expert)
+        for index in self._expert_tab_indices:
+            self.workflow_tabs.setTabVisible(index, expert)
+        self.terrain_workflow_panel.set_expert_mode(expert)
+        self.skybox_panel.set_expert_mode(expert)
+        self.textures_panel.set_expert_mode(expert)
+        # Expert settings need a wider column; the map keeps the rest.
+        total = max(self.main_splitter.width(), self.width() - 12, 900)
+        column = 700 if expert else 470
+        self.main_splitter.setSizes([total - column, column])
+        if self._settings is not None:
+            self._settings.setValue(EXPERT_MODE_KEY, expert)
+        self.statusBar().showMessage(
+            "Expert mode on – every raw setting is visible." if expert
+            else "Simple mode – draw bases, routes and resources, pick a landscape, generate."
+        )
+
+    def _scrollable(self, widget: QWidget) -> QScrollArea:
+        area = QScrollArea(self)
+        area.setWidgetResizable(True)
+        area.setFrameShape(QFrame.Shape.NoFrame)
+        area.setWidget(widget)
+        return area
+
+    def _cancel_active_generation(self, *, bump_id: bool = True) -> None:
+        if bump_id:
+            self._generation_id += 1
+        if self._generation_cancel_event is not None:
+            self._generation_cancel_event.set()
+        self._stage_a_committed_generation_id = None
+
+    def _on_controller_changed(self, state, analysis) -> None:
+        del analysis
+        terrain_changed = state.terrain_result is not self._last_state.terrain_result
+        if self._generation_running and not self._committing_stage_a:
+            if terrain_changed:
+                self._cancel_active_generation()
+            elif (
+                self._generation_worker is not None
+                and self._generation_inputs(self.controller.generation_state)
+                != self._generation_inputs(self._generation_worker.request.state)
+            ):
+                self._cancel_active_generation()
+        border_changed = (
+            state.border_style != self._last_state.border_style
+            or state.skybox != self._last_state.skybox
+            or state.textures != self._last_state.textures
+        )
+        minimap_size_changed = (
+            state.minimap_width_px != self._last_state.minimap_width_px
+            or state.minimap_height_px != self._last_state.minimap_height_px
+        )
+        if (terrain_changed and not self._generation_running) or state.terrain_result is None and not self._generation_running:
+            self._terrain_vmf_document = None
+            self._starter_vmf_document = None
+            self._artifacts = ArtifactState(project_path=self.controller.project_path)
+        else:
+            if minimap_size_changed:
+                self._artifacts = replace(self._artifacts, minimap_path=None)
+            if border_changed:
+                self._starter_vmf_document = None
+                self._artifacts = replace(
+                    self._artifacts,
+                    starter_vmf_path=None,
+                    starter_compile_input_vmf_path=None,
+                    starter_bsp_path=None,
+                    starter_compile_result=None,
+                    compile_target=None if self._artifacts.compile_target == "starter" else self._artifacts.compile_target,
+                )
+        self._last_state = state
+        self._refresh()
+        self._request_appearance()
+
+    # ------------------------------------------------------------ 3D viewport & minimap sync (D-146)
+    @property
+    def viewport_3d(self) -> TerrainViewport3D | None:
+        return self._viewport_3d
+
+    def _ensure_viewport_3d(self) -> TerrainViewport3D:
+        if self._viewport_3d is None:
+            vp = TerrainViewport3D(self.controller, self)
+            vp.set_embedded_palette_visible(False)
+            vp.set_external_banner_active(True)
+            vp.view_selected.connect(lambda view: self.map_editor.set_view_mode(view, user=True))
+            vp.overlays_changed.connect(self._on_3d_overlays_changed)
+            vp.tool_changed.connect(self._on_3d_tool_changed)
+            vp.symmetry_changed.connect(self._on_3d_symmetry_changed)
+            vp.fix_symmetry_requested.connect(self._on_fix_symmetry_requested)
+            vp.fix_symmetry_button.set_status_provider(self._symmetry_status_summary)
+            vp.snap_changed.connect(self._on_3d_snap_changed)
+            vp.message.connect(self.statusBar().showMessage)
+            vp.message.connect(self.active_tool_banner.show_feedback)
+            vp.context_changed.connect(self._refresh_active_tool_banner)
+            vp.layout_edited.connect(self._schedule_auto_terrain_update)
+            vp.viewport_changed.connect(self.terrain_workflow_panel.minimap_widget.set_viewport_bounds)
+            vp.vmf_object_selected.connect(self._on_vmf_object_selected)
+            vp.vmf_object_moved.connect(self._on_vmf_object_moved_3d)
+            vp.vmf_place_requested.connect(self._on_vmf_place_3d)
+            vp.vmf_object_delete_requested.connect(self._on_vmf_object_delete)
+            vp.vmf_sculpt_dab.connect(self._on_vmf_sculpt_dab_3d)
+            vp.vmf_sculpt_committed.connect(self._on_vmf_sculpt_committed_3d)
+            vp.vmf_base_requested.connect(self._on_vmf_base_3d)
+            vp.vmf_resource_requested.connect(self._on_vmf_resource_3d)
+            vp.vmf_build_plot_requested.connect(self._on_vmf_build_plot_3d)
+            vp.vmf_clear_sculpts_requested.connect(self._on_vmf_clear_sculpts)
+            vp.set_tool(self.map_editor.current_tool, emit=False)
+            vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
+            vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
+            self.map_stack.addWidget(vp)
+            self._viewport_3d = vp
+            if self._last_3d_appearance_rgb is not None and self._last_appearance_terrain is self.controller.terrain_result:
+                vp.set_appearance_rgb(self._last_3d_appearance_rgb, self._last_appearance_terrain)
+        return self._viewport_3d
+
+    def _refresh_active_tool_banner(self) -> None:
+        is_3d = self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d
+        if self.scene_controller.is_external_scene_active:
+            tool = self.map_editor.current_tool
+            if tool is EditorTool.MEASURE:
+                html = "<b>VMF Overlay · Measure (L):</b> Drag across the map for 3D BVH distance, slope &amp; sightline check."
+            elif tool is EditorTool.SCULPT:
+                bar = self._viewport_3d.tool_options_bar if (is_3d and self._viewport_3d is not None) else self.map_editor.tool_options_bar
+                html = (
+                    f"<b>VMF Sculpt ({bar.vmf_sculpt_mode}):</b> Left-drag directly on VMF displacements "
+                    f"(size {bar.sculpt_radius_hu:.0f}, auto seam-stitching · <b>[ / ]</b> size · <b>Alt+drag</b> orbit · <b>Ctrl+Z</b> undo)."
+                )
+            elif tool is EditorTool.WALKABILITY_ZONE:
+                html = "<b>VMF Plateaus:</b> Click/drag on VMF displacements to raise a flat-topped plateau with smooth outer ramp (Ctrl+Z undoes)."
+            elif tool is EditorTool.BUILD_PLOT:
+                html = "<b>VMF Build Plot:</b> Click on VMF displacements to flatten a smooth circular build pad at ground height."
+            elif tool is EditorTool.BE_BASE:
+                html = "<b>VMF BE Base (B):</b> Click in 2D or 3D to place/move <code>emp_imp_commander</code> snapped to the surface."
+            elif tool is EditorTool.NF_BASE:
+                html = "<b>VMF NF Base (N):</b> Click in 2D or 3D to place/move <code>emp_nf_commander</code> snapped to the surface."
+            elif tool is EditorTool.RESOURCE:
+                html = "<b>VMF Resource (R):</b> Click in 2D or 3D to add a linked <code>emp_resource_point</code> + prop pair."
+            elif tool is EditorTool.PROP:
+                html = "<b>VMF Overlay · Place Prop/Entity (G):</b> Click in 2D or 3D to place the selected Empires asset (ground-snapped)."
+            elif tool is EditorTool.DELETE:
+                html = "<b>VMF Overlay · Delete (X):</b> Click a prop/entity to non-destructively hide/remove it (Ctrl+Z undoes)."
+            elif is_3d:
+                html = "<b>VMF Overlay · 3D Edit:</b> Click/drag prop to move on 3D mesh · Drag ground to orbit · Right-drag + WASD to fly."
+            else:
+                html = "<b>VMF Overlay · 2D Edit:</b> Click/drag prop to move · Drag empty space to pan · Scroll to zoom · Switch to <b>3D</b>."
+            self.tool_rail.set_current(tool)
+            self.active_tool_banner.set_context(tool, html, is_3d=is_3d, gesture_active=False)
+            return
+        if is_3d and self._viewport_3d is not None:
+            tool, html, gesture = self._viewport_3d.active_context()
+        else:
+            tool, html, gesture = self.map_editor.active_context()
+        self.tool_rail.set_current(tool)
+        self.active_tool_banner.set_context(tool, html, is_3d=is_3d, gesture_active=gesture)
+
+    def _exit_active_tool(self) -> None:
+        self.map_editor.cancel_vmf_zone_draw()
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            self._viewport_3d.handle_escape()
+        else:
+            self.map_editor.handle_escape()
+        self._refresh_active_tool_banner()
+
+    def _show_controls_guide(self) -> None:
+        dialog = ControlsGuideDialog(self)
+        dialog.exec()
+
+    def _sync_viewport_3d_scene(self) -> None:
+        if self._viewport_3d is None:
+            return
+        vmf_backend = self.scene_controller.vmf_backend
+        if vmf_backend is not None:
+            self._viewport_3d.set_scene_backend(
+                vmf_backend,
+                self.scene_controller.enabled_inspection_layers,
+                reset_camera=(self._viewport_3d_scene_key != ("vmf", id(vmf_backend))),
+                selected_object_id=self.scene_controller.selected_object_id,
+                preview_package=self._vmf_preview_package,
+            )
+            self._viewport_3d_scene_key = ("vmf", id(vmf_backend))
+            return
+        state = self.controller.draft_state
+        terrain = self.controller.terrain_result
+        key = (
+            terrain,
+            state.border_style,
+            state.skybox,
+            state.textures,
+            state.be_base,
+            state.nf_base,
+            state.resources,
+            state.build_plots,
+            state.manual_props,
+            state.generated_prop_overrides,
+            state.junctions,
+            state.routes,
+            state.terrain_settings.cover_density,
+            state.terrain_settings.sculpt_strokes,
+        )
+        if key == self._viewport_3d_scene_key:
+            return
+        self._viewport_3d_scene_key = key
+        self._viewport_3d.set_scene_backend(None)
+        self._viewport_3d.set_scene(state, terrain, self.map_editor.overlay_flags)
+
+    def _on_map_view_mode_changed(self, view: str) -> None:
+        has_3d = self.controller.terrain_result is not None or self.scene_controller.is_external_scene_active
+        if view == VIEW_3D and has_3d:
+            vp = self._ensure_viewport_3d()
+            vp.set_tool(self.map_editor.current_tool, emit=False)
+            vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
+            vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
+            vp.set_overlay_flags(self.map_editor.overlay_flags)
+            self._sync_viewport_3d_scene()
+            self.map_stack.setCurrentWidget(vp)
+            vp.view_switch.set_view(VIEW_3D, True)
+            vp.canvas.setFocus()
+        else:
+            self.map_stack.setCurrentWidget(self.map_editor)
+        self._refresh_active_tool_banner()
+
+    def _sync_skybox_action(self, enabled: bool) -> None:
+        act = self._actions.get("skybox")
+        if act is not None and act.isChecked() != bool(enabled):
+            act.blockSignals(True)
+            act.setChecked(bool(enabled))
+            act.blockSignals(False)
+
+    def _sync_props_action(self, enabled: bool) -> None:
+        act = self._actions.get("props")
+        if act is not None and act.isChecked() != bool(enabled):
+            act.blockSignals(True)
+            act.setChecked(bool(enabled))
+            act.blockSignals(False)
+
+    def _on_skybox_action_toggled(self, checked: bool) -> None:
+        new_flags = replace(self.map_editor.overlay_flags, skybox=bool(checked))
+        self.map_editor.set_overlay_flags(new_flags)
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_overlay_flags(new_flags)
+
+    def _on_props_action_toggled(self, checked: bool) -> None:
+        new_flags = replace(self.map_editor.overlay_flags, props=bool(checked))
+        self.map_editor.set_overlay_flags(new_flags)
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_overlay_flags(new_flags)
+
+    def _on_2d_overlays_changed(self, flags) -> None:
+        self._sync_skybox_action(bool(flags.skybox))
+        self._sync_props_action(bool(flags.props))
+        self._apply_2d_appearance_for_props()
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_overlay_flags(flags)
+
+    def _on_3d_overlays_changed(self, flags) -> None:
+        self._sync_skybox_action(bool(flags.skybox))
+        self._sync_props_action(bool(flags.props))
+        self.map_editor.set_overlay_flags(flags)
+
+    def _apply_2d_appearance_for_props(self, *, force: bool = False) -> None:
+        terrain = self._last_appearance_terrain
+        if terrain is None or terrain is not self.controller.terrain_result:
+            return
+        show_props = bool(self.map_editor.overlay_flags.props)
+        if not force and self._last_2d_appearance_props_shown == show_props:
+            return
+        if show_props or self._last_3d_appearance_rgb is None:
+            rgb = self._last_2d_appearance_rgb
+            if rgb is None:
+                return
+            if self._last_2d_appearance_qimage is not None:
+                self.map_editor.stage_appearance_qimage(rgb, self._last_2d_appearance_qimage)
+        else:
+            rgb = self._last_3d_appearance_rgb
+        self._last_2d_appearance_props_shown = show_props
+        self.map_editor.set_terrain_appearance(rgb, terrain)
+        self.terrain_workflow_panel.minimap_widget.set_appearance_image(
+            self.map_editor.appearance_qimage, terrain
+        )
+
+    def _on_2d_tool_changed(self, _tool_value: str) -> None:
+        self.tool_rail.set_current(self.map_editor.current_tool)
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_tool(self.map_editor.current_tool, emit=False)
+        self._refresh_active_tool_banner()
+
+    def _on_3d_tool_changed(self, tool: EditorTool) -> None:
+        self.tool_rail.set_current(tool)
+        self.map_editor.set_tool(tool)
+        self._refresh_active_tool_banner()
+
+    def _on_2d_symmetry_changed(self, mode) -> None:
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_symmetry_mode(mode, emit=False)
+
+    def _on_3d_symmetry_changed(self, mode) -> None:
+        self.map_editor.set_symmetry_mode(mode)
+
+    def _effective_symmetry_mode(self, requested: SymmetryMode) -> SymmetryMode:
+        if requested is not SymmetryMode.OFF:
+            return requested
+        if self.map_editor.symmetry_mode is not SymmetryMode.OFF:
+            return self.map_editor.symmetry_mode
+        return resolve_symmetry_mode(self.controller.draft_state, SymmetryMode.OFF)
+
+    def _symmetry_status_summary(self, requested: SymmetryMode) -> str:
+        mode = self._effective_symmetry_mode(requested)
+        m = self.controller.measure_symmetry(mode)
+        label = {
+            SymmetryMode.POINT_180: "180°",
+            SymmetryMode.MIRROR_X: "Mirror X",
+            SymmetryMode.MIRROR_Y: "Mirror Y",
+            SymmetryMode.QUAD_XY: "4-Way",
+            SymmetryMode.OFF: "Auto",
+        }[m.mode]
+        if m.is_symmetric:
+            return f"Already symmetric ({label})"
+        parts = [f"max Δ {m.max_position_error_hu:.0f} HU"]
+        if m.total_unmatched:
+            parts.append(f"{m.total_unmatched} unmatched")
+        return f"{label} · {' · '.join(parts)}"
+
+    def _on_fix_symmetry_requested(self, options: SymmetryFixOptions) -> None:
+        if self.scene_controller.is_external_scene_active:
+            return
+        had_terrain = self.controller.terrain_result is not None
+        effective_mode = self._effective_symmetry_mode(options.mode)
+        effective_opts = replace(options, mode=effective_mode)
+        try:
+            result = self.controller.fix_symmetry(effective_opts)
+        except CoreError as exc:
+            msg = f"Fix Symmetry failed: {exc}"
+            self.statusBar().showMessage(msg)
+            self.active_tool_banner.show_feedback(msg)
+            return
+        self.map_editor.flash_symmetry_axis(result.report.mode)
+        if not result.changed:
+            label = {
+                SymmetryMode.POINT_180: "180° Point",
+                SymmetryMode.MIRROR_X: "Mirror X",
+                SymmetryMode.MIRROR_Y: "Mirror Y",
+                SymmetryMode.QUAD_XY: "4-Way (↔ X + ↕ Y)",
+                SymmetryMode.OFF: "Auto",
+            }[result.report.mode]
+            if result.report.warnings:
+                msg = f"Warning: {result.report.warnings[0]}"
+            elif (
+                result.report.mode is SymmetryMode.POINT_180
+                and not self.controller.measure_symmetry(SymmetryMode.QUAD_XY).is_symmetric
+            ):
+                msg = (
+                    "Already 180° symmetric (BE = NF distance). "
+                    "Use Fix Sym ▾ → Straighten 4-Way (↔ X + ↕ Y) to align axes."
+                )
+            else:
+                msg = f"Map is already symmetric ({label})."
+            self.statusBar().showMessage(msg)
+            self.active_tool_banner.show_feedback(msg)
+            return
+        msg = format_symmetry_report(result.report)
+        self.statusBar().showMessage(msg)
+        self.active_tool_banner.show_feedback(msg)
+        if had_terrain and result.terrain_invalidated:
+            if self.controller.terrain_generation_pending:
+                self._schedule_auto_terrain_update()
+            else:
+                self._generate_terrain()
+
+    def _on_2d_snap_changed(self, grid_hu: float) -> None:
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_snap_grid_hu(grid_hu, emit=False)
+
+    def _on_3d_snap_changed(self, grid_hu: float) -> None:
+        self.map_editor.set_snap_grid_hu(grid_hu)
+
+    def _on_minimap_pan(self, world_x: float, world_y: float) -> None:
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            self._viewport_3d.focus_world(world_x, world_y)
+        else:
+            self.map_editor.pan_to_world(world_x, world_y)
+
+    # ------------------------------------------------------------ in-game look (D-144)
+    def _request_appearance(self) -> None:
+        if self._closing:
+            return
+        state = self.controller.state
+        terrain = state.terrain_result
+        game_dir = self._game_dir
+        previous = self._appearance_request
+        views_pending = self.controller.terrain_views_pending
+        props_ready = (not views_pending) or self.controller.has_cached_base_props()
+        includes_generated = props_ready
+        # When Stage A just committed and procedural props are ~90 ms away in Stage B1,
+        # hold the previous textured frame rather than flashing a bare treeless map.
+        if (
+            terrain is not None
+            and game_dir is not None
+            and views_pending
+            and not props_ready
+            and self._generation_running
+            and float(state.terrain_settings.cover_density) > 0.0
+        ):
+            self.map_editor.set_appearance_pending(True)
+            self.terrain_workflow_panel.minimap_widget.set_appearance_pending(True)
+            return
+        same_base = (
+            previous is not None
+            and terrain is previous.terrain
+            and state.skybox == previous.state.skybox
+            and state.textures == previous.state.textures
+            and game_dir == previous.game_dir
+        )
+        if same_base and (
+            state.manual_props == previous.state.manual_props
+            and state.generated_prop_overrides == previous.state.generated_prop_overrides
+            and includes_generated == previous.includes_generated_props
+        ):
+            return
+        reuse_base_rgb = (
+            self._last_3d_appearance_rgb
+            if same_base and self._last_3d_appearance_rgb is not None and self._last_appearance_terrain is terrain
+            else None
+        )
+        if terrain is None:
+            placements = None
+        elif self.controller.has_cached_base_props():
+            placements = self.controller.prop_placements()
+        elif views_pending:
+            placements = self.controller.prop_placements(allow_compute=False)
+        else:
+            placements = None
+        if terrain is None or game_dir is None:
+            request = None
+            cancel_event = None
+        else:
+            target_px = (
+                self._last_appearance_px
+                if reuse_base_rgb is not None and self._last_appearance_px > 0
+                else APPEARANCE_PREVIEW_PX
+            )
+            self._appearance_generation_id += 1
+            cancel_event = Event()
+            request = AppearanceRequest(
+                state,
+                terrain,
+                game_dir,
+                longest_side_px=target_px,
+                placements=placements,
+                base_rgb=reuse_base_rgb,
+                generation_id=self._appearance_generation_id,
+                cancel_event=cancel_event,
+                includes_generated_props=includes_generated,
+            )
+        if request is None and previous is None:
+            return
+        if self._appearance_cancel_event is not None:
+            self._appearance_cancel_event.set()
+        if request is None:
+            self._appearance_generation_id += 1
+        self._appearance_request = request
+        self._appearance_cancel_event = cancel_event
+        hold_visual = (
+            request is not None
+            and previous is not None
+            and previous.game_dir == game_dir
+            and self._last_appearance_terrain is not None
+        )
+        self.map_editor.set_appearance_pending(hold_visual)
+        self.terrain_workflow_panel.minimap_widget.set_appearance_pending(hold_visual)
+        if not same_base:
+            self._last_2d_appearance_rgb = None
+            self._last_2d_appearance_qimage = None
+            self._last_2d_appearance_props_shown = None
+            self._last_3d_appearance_rgb = None
+            self._last_appearance_terrain = None
+            self._last_appearance_px = 0
+            if self._viewport_3d is not None and not hold_visual:
+                self._viewport_3d.set_appearance_rgb(None, terrain)
+        if not same_base or reuse_base_rgb is None:
+            self.map_editor.set_terrain_appearance(self._last_3d_appearance_rgb, self._last_appearance_terrain)
+            self.terrain_workflow_panel.minimap_widget.set_appearance_image(
+                self.map_editor.appearance_qimage, self._last_appearance_terrain
+            )
+        if request is not None and self._appearance_thread is None:
+            self._start_appearance(request)
+
+    def _start_appearance(self, request: AppearanceRequest) -> None:
+        worker = AppearanceWorker(request)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        worker.succeeded.connect(self._appearance_succeeded, Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(self._appearance_failed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        # No worker.deleteLater (D-143): the reference dropped in _appearance_finished deletes it once.
+        thread.finished.connect(self._appearance_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._appearance_worker = worker
+        self._appearance_thread = thread
+        self.map_editor.hint.show_text("Rendering the in-game look from the Empires textures…")
+        thread.start()
+
+    def _appearance_succeeded(self, result: AppearanceResult) -> None:
+        if (
+            self._closing
+            or result.request is not self._appearance_request
+            or result.request.generation_id != self._appearance_generation_id
+        ):
+            return
+        self._last_2d_appearance_rgb = result.image.rgb
+        self._last_2d_appearance_qimage = result.qimage
+        self._last_3d_appearance_rgb = result.image.rgb_without_props
+        self._last_appearance_terrain = result.request.terrain
+        self._last_appearance_px = max(result.image.rgb.shape[:2])
+        self.terrain_workflow_panel.minimap_widget.set_appearance_pending(False)
+        self._apply_2d_appearance_for_props(force=True)
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_appearance_rgb(self._last_3d_appearance_rgb, result.request.terrain)
+        # Progressive 1024 -> 2048 px background upgrade once props are included.
+        if (
+            result.request.includes_generated_props
+            and result.request.longest_side_px < APPEARANCE_FULL_PX
+            and self._last_appearance_px >= APPEARANCE_PREVIEW_PX
+        ):
+            self._appearance_generation_id += 1
+            upgrade_cancel = Event()
+            self._appearance_cancel_event = upgrade_cancel
+            self._appearance_request = AppearanceRequest(
+                result.request.state,
+                result.request.terrain,
+                result.request.game_dir,
+                longest_side_px=APPEARANCE_FULL_PX,
+                placements=result.request.placements,
+                base_rgb=None,
+                generation_id=self._appearance_generation_id,
+                cancel_event=upgrade_cancel,
+                includes_generated_props=True,
+            )
+            self.map_editor.hint.show_text("Terrain preview ready – refining detail…")
+            return
+        self.map_editor.hint.show_text("Terrain view previews materials, lighting, tracks and props.")
+
+    def _appearance_failed(self, request: AppearanceRequest, message: str) -> None:
+        if (
+            self._closing
+            or request is not self._appearance_request
+            or request.generation_id != self._appearance_generation_id
+        ):
+            return
+        self._last_2d_appearance_rgb = None
+        self._last_2d_appearance_qimage = None
+        self._last_2d_appearance_props_shown = None
+        self.map_editor.set_appearance_pending(False)
+        self.terrain_workflow_panel.minimap_widget.set_appearance_pending(False)
+        self.terrain_workflow_panel.minimap_widget.set_appearance_image(None, None)
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_appearance_rgb(None, self.controller.terrain_result)
+        self.map_editor.hint.show_text(f"In-game look unavailable: {message} – showing relief shading.")
+
+    def _appearance_finished(self) -> None:
+        thread = self._appearance_thread
+        worker = self._appearance_worker
+        self._appearance_thread = None
+        self._appearance_worker = None
+        if thread is not None:
+            thread.deleteLater()
+        request = self._appearance_request
+        if not self._closing and request is not None and worker is not None and request is not worker.request:
+            self._start_appearance(request)
+
+    def wait_for_appearance(self) -> None:
+        """Wait for the current render and any replacement queued by the UI."""
+
+        while self._appearance_thread is not None:
+            self._appearance_thread.wait()
+            QApplication.processEvents()
+
+    def _choose_game_dir(self) -> None:
+        start = str(self._game_dir) if self._game_dir else ""
+        chosen = QFileDialog.getExistingDirectory(self, "Choose the Empires game folder (contains gameinfo.txt)", start)
+        if not chosen:
+            return
+        if not is_empires_game_dir(chosen):
+            QMessageBox.warning(self, "Not an Empires game folder", f"{chosen} has no gameinfo.txt.")
+            return
+        self._game_dir = Path(chosen)
+        if self._settings is not None:
+            self._settings.setValue(GAME_DIR_KEY, chosen)
+        self.textures_panel.refresh_catalog()
+        self._request_appearance()
+
+    def _open_batch_textures_dialog(self) -> None:
+        catalog, thumb_cache = self.textures_panel.catalog_and_cache()
+        entries = self.textures_panel.usable_entries()
+        dialog = BatchTexturesDialog(
+            self.controller,
+            catalog=catalog,
+            thumbnail_cache=thumb_cache,
+            entries=entries,
+            parent=self,
+        )
+        dialog.exec()
+
+    def _refresh(self) -> None:
+        self.map_editor.refresh()
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            if self.controller.terrain_result is None and not self.scene_controller.is_external_scene_active:
+                self.map_stack.setCurrentWidget(self.map_editor)
+            else:
+                self._sync_viewport_3d_scene()
+        self.analysis_panel.set_result(self.controller.analysis)
+        self.map_check_panel.set_items(
+            map_check_items(
+                self.controller.analysis,
+                self.controller.terrain_result,
+                self.controller.terrain_analysis,
+                self.controller.sightlines,
+                terrain_stale=self.controller.terrain_generation_pending,
+            )
+        )
+        compile_available = (
+            not self.controller.terrain_generation_pending
+            and self.controller.terrain_result is not None
+            and self._terrain_vmf_document is not None
+            and self._artifacts.terrain_vmf_path is not None
+            and self._artifacts.terrain_vmf_path.is_file()
+            and (
+                self._artifacts.launch_resolution is None
+                or self._artifacts.launch_resolution.available
+            )
+            and not self._compile_running
+        )
+        starter_compile_available = (
+            not self.controller.terrain_generation_pending
+            and self.controller.terrain_result is not None
+            and self._starter_vmf_document is not None
+            and self._artifacts.starter_vmf_path is not None
+            and self._artifacts.starter_vmf_path.is_file()
+            and (
+                self._artifacts.launch_resolution is None
+                or self._artifacts.launch_resolution.available
+            )
+            and not self._compile_running
+        )
+        self.terrain_workflow_panel.refresh(
+            self.controller.state,
+            self.controller.terrain_result,
+            self.controller.minimap_result,
+            self._generation_running,
+            compile_available,
+            draft_state=self.controller.draft_state,
+            terrain_stale=self.controller.terrain_generation_pending,
+            starter_compile_available=starter_compile_available,
+        )
+        self.terrain_workflow_panel.set_compile_resolution(self._artifacts.launch_resolution)
+        self.terrain_analysis_panel.set_result(
+            self.controller.terrain_result,
+            self.controller.terrain_analysis,
+            self.controller.terrain_analysis_error,
+            sightlines=self.controller.sightlines,
+            sightlines_error=self.controller.sightlines_error,
+        )
+        self.artifacts_panel.set_state(
+            self._artifacts.with_project_path(self.controller.project_path),
+            terrain_stale=self.controller.terrain_generation_pending,
+        )
+        caps = self.scene_controller.capabilities
+        proc_ok = caps.supports_procedural_generation
+        vmf_active = self.scene_controller.is_external_scene_active
+        self._actions["save"].setEnabled(
+            (proc_ok and (self.controller.dirty or self.controller.project_path is not None))
+            or vmf_active
+        )
+        self._actions["undo"].setEnabled(
+            (proc_ok and self.controller.can_undo) or (vmf_active and self.scene_controller.can_undo_overlay)
+        )
+        self._actions["redo"].setEnabled(
+            (proc_ok and self.controller.can_redo) or (vmf_active and self.scene_controller.can_redo_overlay)
+        )
+        self._actions["generate_terrain"].setEnabled(proc_ok and not self._generation_running)
+        self._actions["compare_seeds"].setEnabled(proc_ok and not self._generation_running)
+        self._actions["batch_textures"].setEnabled(proc_ok)
+        self._actions["fix_symmetry"].setEnabled(proc_ok)
+        self._actions["export_vmf_scene"].setEnabled(vmf_active)
+        self._actions["close_vmf_scene"].setEnabled(vmf_active)
+        self.terrain_workflow_panel.setEnabled(proc_ok)
+        self.skybox_panel.setEnabled(proc_ok)
+        self.textures_panel.setEnabled(proc_ok)
+        if proc_ok:
+            allowed_tools = None
+        elif caps.supports_displacement_deltas:
+            allowed_tools = frozenset({
+                EditorTool.SELECT,
+                EditorTool.BE_BASE,
+                EditorTool.NF_BASE,
+                EditorTool.RESOURCE,
+                EditorTool.BUILD_PLOT,
+                EditorTool.PROP,
+                EditorTool.WALKABILITY_ZONE,
+                EditorTool.SCULPT,
+                EditorTool.DELETE,
+                EditorTool.MEASURE,
+            })
+        elif caps.supports_entity_kv_edit:
+            allowed_tools = frozenset({EditorTool.SELECT, EditorTool.PROP, EditorTool.DELETE, EditorTool.MEASURE})
+        else:
+            allowed_tools = frozenset({EditorTool.SELECT, EditorTool.MEASURE})
+        self.tool_rail.set_enabled_tools(allowed_tools)
+        terrain_stale = self.controller.terrain_generation_pending
+        self._actions["export_minimap"].setEnabled(
+            proc_ok and not self._generation_running and not terrain_stale and self.controller.minimap_result is not None
+        )
+        self._actions["export_vmf"].setEnabled(
+            proc_ok and not self._generation_running and not terrain_stale and self.controller.terrain_result is not None
+        )
+        self._actions["compile_vmf"].setEnabled(proc_ok and not self._generation_running and compile_available)
+        self._actions["export_starter_vmf"].setEnabled(
+            proc_ok and not self._generation_running and not terrain_stale and self.controller.terrain_result is not None
+        )
+        self._actions["compile_starter"].setEnabled(proc_ok and not self._generation_running and starter_compile_available)
+        self._update_route_inspector()
+        if vmf_active and self.scene_controller.vmf_backend is not None:
+            vmf_name = self.scene_controller.vmf_backend.scene_name
+            ov_dirty = " *" if self.scene_controller.is_overlay_dirty else ""
+            self.setWindowTitle(
+                f"{self._release_info.product_name} — "
+                f"[VMF Overlay] {vmf_name}.vmf{ov_dirty}"
+            )
+        else:
+            path_name = self.controller.project_path.name if self.controller.project_path else "untitled"
+            dirty_marker = " *" if self.controller.dirty else ""
+            self.setWindowTitle(
+                f"{self._release_info.product_name} — "
+                f"{path_name}{dirty_marker}"
+            )
+
+    # ------------------------------------------------------------ Non-Destructive VMF Scene (D-160)
+    def open_vmf_scene(
+        self,
+        vmf_path: str | Path,
+        *,
+        use_disk_cache: bool = True,
+    ) -> None:
+        """Load a Source/Empires VMF into read-only scene mode and lock procedural generators."""
+        backend, report = self.scene_controller.open_vmf_scene(
+            vmf_path,
+            game_dir=self._game_dir,
+            use_disk_cache=use_disk_cache,
+        )
+        # Build true-to-game VTF/VMT/StudioMDL preview package once and share between 2D & 3D (D-163).
+        pkg = None
+        try:
+            from source.vmf_scene.vmf_preview_assets import build_vmf_preview_package
+
+            pkg = build_vmf_preview_package(backend, game_dir=self._game_dir, max_texture_px=512)
+        except Exception:
+            pkg = None
+        self._vmf_preview_package = pkg
+        self.map_editor.set_tool(EditorTool.SELECT)
+        self.map_editor.set_scene_backend(backend, preview_package=pkg)
+        self.map_editor.view_switch.set_view(self.map_editor.view_mode, True)
+        self.vmf_inspector_panel.set_scene(backend, report)
+        self.vmf_inspector_panel.show()
+        if self._vmf_tab_widget is None:
+            self._vmf_tab_widget = self._scrollable(self.vmf_inspector_panel)
+            self.workflow_tabs.addTab(self._vmf_tab_widget, "VMF Scene")
+        self.workflow_tabs.setCurrentWidget(self._vmf_tab_widget)
+        if self._viewport_3d is not None:
+            self._viewport_3d_scene_key = None
+            self._sync_viewport_3d_scene()
+        self._refresh()
+        self.statusBar().showMessage(
+            f"Loaded VMF scene '{backend.scene_name}' ({backend.base_data.stats.triangles:,} tris, "
+            f"{backend.base_data.stats.load_time_ms:.0f} ms)"
+        )
+
+    def _open_vmf_scene_dialog(self) -> None:
+        start_dir = str(self._project_dir) if self._project_dir is not None else ""
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Source VMF Scene (Non-Destructive Overlay)",
+            start_dir,
+            "Valve Map Files (*.vmf);;All Files (*)",
+        )
+        if not selected:
+            return
+        try:
+            self.open_vmf_scene(selected)
+        except Exception as error:
+            QMessageBox.critical(self, "Failed to load VMF scene", str(error))
+
+    def _export_vmf_scene_dialog(self) -> None:
+        backend = self.scene_controller.vmf_backend
+        if backend is None:
+            return
+        from source.vmf_scene import default_mapire_export_path
+
+        default_out = default_mapire_export_path(backend.base_data.source_vmf_path)
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export VMF Scene (Non-Destructive)",
+            str(default_out),
+            "Valve Map Files (*.vmf)",
+        )
+        if not selected:
+            return
+        try:
+            exported = self.scene_controller.export_vmf_scene(selected)
+            rep = self.scene_controller.last_export_report
+            if rep is not None:
+                self.statusBar().showMessage(
+                    f"Exported VMF to {exported} "
+                    f"(moved {rep.moved_count}, kv {rep.kv_edited_count}, deleted {rep.deleted_count}, "
+                    f"added {rep.added_count}, procedural {rep.procedural_count}, "
+                    f"sculpted disps {rep.displacements_edited_count})"
+                )
+            else:
+                self.statusBar().showMessage(f"Exported VMF cleanly to {exported}")
+        except Exception as error:
+            QMessageBox.critical(self, "VMF export failed", str(error))
+
+    def _save_vmf_sidecar_dialog(self) -> bool:
+        backend = self.scene_controller.vmf_backend
+        if backend is None:
+            return False
+        from core.scene import default_sidecar_path
+
+        default_sc = self.scene_controller.sidecar_path or default_sidecar_path(
+            backend.base_data.source_vmf_path
+        )
+        selected, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save VMF Overlay Sidecar (*.mapire.json)",
+            str(default_sc),
+            "Mapire Overlay (*.mapire.json);;JSON (*.json)",
+        )
+        if not selected:
+            return False
+        try:
+            saved = self.scene_controller.save_sidecar(selected)
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Saved VMF overlay sidecar to {saved}")
+            return True
+        except Exception as error:
+            QMessageBox.critical(self, "Overlay save failed", str(error))
+            return False
+
+    def _load_vmf_sidecar_dialog(self) -> None:
+        backend = self.scene_controller.vmf_backend
+        if backend is None:
+            return
+        start_dir = str(Path(backend.base_data.source_vmf_path).parent)
+        selected, _ = QFileDialog.getOpenFileName(
+            self,
+            "Load VMF Overlay Sidecar (*.mapire.json)",
+            start_dir,
+            "Mapire Overlay (*.mapire.json);;JSON (*.json)",
+        )
+        if not selected:
+            return
+        try:
+            recon = self.scene_controller.load_sidecar(selected)
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            msg = f"Loaded overlay {Path(selected).name} ({recon.applied_override_count} overrides"
+            if recon.conflicts:
+                msg += f", {len(recon.conflicts)} orphaned Hammer-ID conflicts"
+            if not recon.sha256_matches:
+                msg += ", SHA-256 mismatch!"
+            msg += ")"
+            self.statusBar().showMessage(msg)
+        except Exception as error:
+            QMessageBox.critical(self, "Overlay load failed", str(error))
+
+    def _sync_vmf_overlay_views(self, *, refresh_panel: bool = True) -> None:
+        backend = self.scene_controller.vmf_backend
+        if backend is None:
+            return
+        sel_id = self.scene_controller.selected_object_id
+        self.map_editor.set_vmf_selected_object(sel_id)
+        self.map_editor.update()
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_scene_backend(
+                backend,
+                self.scene_controller.enabled_inspection_layers,
+                reset_camera=False,
+                selected_object_id=sel_id,
+                preview_package=self._vmf_preview_package,
+            )
+        if refresh_panel:
+            self.map_editor.tool_options_bar.clear_sculpts_button.setEnabled(
+                bool(backend.overlay.displacement_deltas)
+            )
+            self.vmf_inspector_panel.set_scene(
+                backend,
+                self.scene_controller.analysis_report,
+                selected_object=self.scene_controller.selected_object,
+            )
+            self._actions["undo"].setEnabled(self.scene_controller.can_undo_overlay)
+            self._actions["redo"].setEnabled(self.scene_controller.can_redo_overlay)
+            ov_dirty = " *" if self.scene_controller.is_overlay_dirty else ""
+            self.setWindowTitle(
+                f"{self._release_info.product_name} — "
+                f"[VMF Overlay] {backend.scene_name}.vmf{ov_dirty}"
+            )
+
+    def _on_vmf_object_selected(self, object_id: str | None) -> None:
+        self.scene_controller.select_object(object_id)
+        self._sync_vmf_overlay_views(refresh_panel=True)
+
+    def _on_vmf_object_moved_2d(self, object_id: str, x: float, y: float, record_history: bool) -> None:
+        cur = self.scene_controller.vmf_backend.objects.get(object_id) if self.scene_controller.vmf_backend else None
+        if cur is None:
+            return
+        self.scene_controller.move_object(
+            object_id,
+            origin=(x, y, cur.origin[2]),
+            ground_snap=True,
+            record_history=record_history,
+        )
+        self._sync_vmf_overlay_views(refresh_panel=record_history)
+
+    def _on_vmf_object_moved_3d(
+        self, object_id: str, x: float, y: float, z: float, record_history: bool
+    ) -> None:
+        self.scene_controller.move_object(
+            object_id,
+            origin=(x, y, z),
+            ground_snap=False,
+            record_history=record_history,
+        )
+        self._sync_vmf_overlay_views(refresh_panel=record_history)
+
+    def _on_vmf_entity_transform_applied(
+        self, object_id: str, origin: tuple[float, float, float], angles: tuple[float, float, float], ground_snap: bool
+    ) -> None:
+        self.scene_controller.move_object(
+            object_id, origin=origin, angles=angles, ground_snap=ground_snap, record_history=True
+        )
+        self._sync_vmf_overlay_views(refresh_panel=True)
+
+    def _on_vmf_entity_kv_applied(self, object_id: str, values: dict[str, str]) -> None:
+        self.scene_controller.set_object_kv(object_id, values)
+        self._sync_vmf_overlay_views(refresh_panel=True)
+        self.statusBar().showMessage(f"Updated KV on {object_id}: {values}")
+
+    def _on_vmf_object_delete(self, object_id: str) -> None:
+        if self.scene_controller.delete_object(object_id):
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Deleted {object_id} in overlay (Ctrl+Z to undo)")
+
+    def _on_vmf_object_restore(self, hammer_id: int) -> None:
+        if self.scene_controller.restore_base_object(hammer_id):
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Reverted Hammer ID #{hammer_id} to base VMF")
+
+    def _on_vmf_place_mode_requested(self) -> None:
+        self.map_editor.set_tool(EditorTool.PROP)
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_tool(EditorTool.PROP, emit=False)
+        self._refresh_active_tool_banner()
+
+    def _on_vmf_place_2d(self, x: float, y: float) -> None:
+        entry = self.vmf_inspector_panel.active_catalog_entry()
+        if entry is None:
+            return
+        created = self.scene_controller.add_entity(
+            entry.classname,
+            (x, y, 0.0),
+            model=entry.model,
+            keyvalues=entry.default_keyvalues,
+            kind=entry.kind,
+            ground_snap=True,
+            z_offset_hu=entry.z_offset_hu,
+        )
+        if created is not None:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Placed {created.classname} ({created.object_id}) at ({created.origin[0]:.0f}, {created.origin[1]:.0f}, {created.origin[2]:.0f})")
+
+    def _on_vmf_place_3d(self, x: float, y: float, z: float) -> None:
+        entry = self.vmf_inspector_panel.active_catalog_entry()
+        if entry is None:
+            return
+        created = self.scene_controller.add_entity(
+            entry.classname,
+            (x, y, z + entry.z_offset_hu),
+            model=entry.model,
+            keyvalues=entry.default_keyvalues,
+            kind=entry.kind,
+            ground_snap=False,
+        )
+        if created is not None:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Placed {created.classname} ({created.object_id}) on 3D mesh")
+
+    # ------------------------------------------------------------ Wave-3 VMF Sculpt, Plot, Base & Resource handlers
+    def _on_vmf_sculpt_dab_3d(
+        self,
+        mode: str,
+        x: float,
+        y: float,
+        radius_hu: float,
+        strength: float,
+        target_z: float | None,
+    ) -> None:
+        if self.scene_controller.preview_vmf_displacement_brush(
+            mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z
+        ):
+            self._sync_vmf_overlay_views(refresh_panel=False)
+
+    def _on_vmf_sculpt_committed_3d(self) -> None:
+        if self.scene_controller.commit_vmf_displacement_preview():
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            be = self.scene_controller.vmf_backend
+            cnt = len(be.overlay.displacement_deltas) if be is not None else 0
+            self.statusBar().showMessage(f"Sculpted VMF terrain ({cnt} displacement(s) modified · Ctrl+Z to undo)")
+
+    def _on_vmf_sculpt_stroke_2d(
+        self,
+        mode: str,
+        points: tuple[tuple[float, float], ...],
+        radius_hu: float,
+        strength: float,
+        target_z: float | None,
+    ) -> None:
+        if self.scene_controller.apply_vmf_displacement_stroke(
+            mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z
+        ):
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            be = self.scene_controller.vmf_backend
+            cnt = len(be.overlay.displacement_deltas) if be is not None else 0
+            self.statusBar().showMessage(f"Sculpted VMF terrain ({mode}, {cnt} displacement(s) modified · Ctrl+Z to undo)")
+
+    def _on_vmf_clear_sculpts(self) -> None:
+        if self.scene_controller.clear_vmf_displacement_deltas():
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage("Reverted all VMF displacement sculpt & blend-alpha edits (Ctrl+Z to redo)")
+
+    def _on_vmf_build_plot_2d(self, x: float, y: float, radius_hu: float) -> None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return
+        hit = be.surface.sample_ground(x, y)
+        tz = float(hit.z) if hit is not None else None
+        if self.scene_controller.apply_vmf_displacement_stroke(
+            "build_plot", ((x, y),), radius_hu=radius_hu, strength=100.0, target_z=tz
+        ):
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Flattened VMF build pad (radius {radius_hu:.0f} HU · Ctrl+Z to undo)")
+
+    def _on_vmf_build_plot_3d(self, x: float, y: float, z: float, radius_hu: float) -> None:
+        if self.scene_controller.apply_vmf_displacement_stroke(
+            "build_plot", ((x, y),), radius_hu=radius_hu, strength=100.0, target_z=z
+        ):
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Flattened VMF build pad at Z={z:.0f} (radius {radius_hu:.0f} HU · Ctrl+Z to undo)")
+
+    def _on_vmf_base_2d(self, faction: str, x: float, y: float) -> None:
+        obj = self.scene_controller.place_vmf_commander(faction, x, y)
+        if obj is not None:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Placed/moved {faction} commander ({obj.classname}) to ({obj.origin[0]:.0f}, {obj.origin[1]:.0f}, {obj.origin[2]:.0f})")
+
+    def _on_vmf_base_3d(self, faction: str, x: float, y: float, z: float) -> None:
+        obj = self.scene_controller.place_vmf_commander(faction, x, y, z=z)
+        if obj is not None:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Placed/moved {faction} commander ({obj.classname}) on 3D mesh")
+
+    def _on_vmf_resource_2d(self, x: float, y: float) -> None:
+        pair = self.scene_controller.add_vmf_resource_node(x, y)
+        if pair is not None:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Added Empires resource node ({pair[0].object_id} + {pair[1].object_id})")
+
+    def _on_vmf_resource_3d(self, x: float, y: float, z: float) -> None:
+        pair = self.scene_controller.add_vmf_resource_node(x, y, z=z)
+        if pair is not None:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Added Empires resource node on 3D mesh ({pair[0].object_id} + {pair[1].object_id})")
+
+    def _on_vmf_draw_zone_requested(self) -> None:
+        self.map_stack.setCurrentWidget(self.map_editor)
+        self.map_editor.start_vmf_zone_draw()
+
+    def _on_vmf_zone_polygon_drawn(self, polygon: tuple[tuple[float, float], ...]) -> None:
+        backend = self.scene_controller.vmf_backend
+        if backend is None or len(polygon) < 3:
+            return
+        from core.scene import ZONE_RULE_PRESETS, ProceduralZone
+
+        preset_id = self.vmf_inspector_panel.active_zone_preset_id()
+        preset = ZONE_RULE_PRESETS.get(preset_id, ZONE_RULE_PRESETS["temperate_forest"])
+        zid = backend.overlay.next_zone_id()
+        zone = ProceduralZone(
+            zone_id=zid,
+            polygon=polygon,
+            rule_preset=preset.preset_id,
+            seed=int(self.vmf_inspector_panel.zone_seed_spin.value()),
+            density=float(preset.default_density),
+            min_spacing_hu=float(preset.default_spacing_hu),
+            max_slope_deg=float(preset.default_max_slope_deg),
+        )
+        objs = self.scene_controller.upsert_procedural_zone(zone)
+        self._sync_vmf_overlay_views(refresh_panel=True)
+        self.statusBar().showMessage(f"Created procedural zone '{zid}' ({len(objs)} props placed on 3D mesh)")
+
+    def _on_vmf_create_center_zone(self) -> None:
+        backend = self.scene_controller.vmf_backend
+        if backend is None:
+            return
+        b = backend.surface.bounds
+        half = min(b.width_hu, b.height_hu) * 0.12
+        cx, cy = b.center_x, b.center_y
+        poly = (
+            (cx - half, cy - half),
+            (cx + half, cy - half),
+            (cx + half, cy + half),
+            (cx - half, cy + half),
+        )
+        self._on_vmf_zone_polygon_drawn(poly)
+
+    def _on_vmf_zone_upserted(self, zone) -> None:
+        objs = self.scene_controller.upsert_procedural_zone(zone)
+        self._sync_vmf_overlay_views(refresh_panel=True)
+        self.statusBar().showMessage(f"Updated zone '{zone.zone_id}' ({len(objs)} props)")
+
+    def _on_vmf_zone_deleted(self, zone_id: str) -> None:
+        if self.scene_controller.delete_procedural_zone(zone_id):
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(f"Deleted procedural zone '{zone_id}'")
+
+    def _close_vmf_scene(self) -> None:
+        if not self.scene_controller.is_external_scene_active:
+            return
+        self.scene_controller.close_vmf_scene()
+        self._vmf_preview_package = None
+        self.map_editor.set_scene_backend(None)
+        self.vmf_inspector_panel.set_scene(None, None)
+        if self._vmf_tab_widget is not None:
+            tab_widget = self._vmf_tab_widget
+            self._vmf_tab_widget = None
+            idx = self.workflow_tabs.indexOf(tab_widget)
+            if idx >= 0:
+                self.workflow_tabs.removeTab(idx)
+            self.vmf_inspector_panel.setParent(self)
+            self.vmf_inspector_panel.hide()
+            tab_widget.hide()
+            tab_widget.deleteLater()
+        else:
+            self.vmf_inspector_panel.hide()
+        if self._viewport_3d is not None:
+            self._viewport_3d_scene_key = None
+            self._viewport_3d.set_scene_backend(None)
+        self._refresh()
+        self.statusBar().showMessage("Returned to procedural project mode.")
+
+    def _on_vmf_inspection_layers_changed(self, categories: frozenset[str]) -> None:
+        self.scene_controller.set_enabled_inspection_layers(categories)
+        self.map_editor.set_inspection_layers(categories)
+        if self._viewport_3d is not None and self.scene_controller.vmf_backend is not None:
+            self._viewport_3d.set_scene_backend(
+                self.scene_controller.vmf_backend,
+                categories,
+                reset_camera=False,
+                preview_package=self._vmf_preview_package,
+            )
+
+    def _selection_changed(self, selection: Selection | None) -> None:
+        self._update_route_inspector(selection)
+
+    def _update_route_inspector(self, selection: Selection | None = None) -> None:
+        selection = self.map_editor.selection if selection is None else selection
+        route = None
+        if selection is not None and selection.kind is SelectionKind.ROUTE:
+            try:
+                route = self.controller.route(selection.object_id)
+            except StopIteration:
+                route = None
+        self.route_inspector.set_route(route)
+
+    def _route_type_changed(self, value: str) -> None:
+        selection = self.map_editor.selection
+        if selection is None or selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            route = self.controller.route(selection.object_id)
+            self.controller.update_route(replace(route, route_type=RouteType(value)))
+            self._schedule_auto_terrain_update()
+        except (CoreError, ValueError, StopIteration) as error:
+            self.statusBar().showMessage(str(error))
+
+    def _route_width_changed(self) -> None:
+        selection = self.map_editor.selection
+        if selection is None or selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            width = float(self.route_inspector.width_edit.text())
+            if width <= 0:
+                raise ValueError("route width must be > 0 HU")
+            route = self.controller.route(selection.object_id)
+            self.controller.update_route(replace(route, width_hu=width))
+            self._schedule_auto_terrain_update()
+        except (CoreError, ValueError, StopIteration) as error:
+            self.statusBar().showMessage(str(error))
+            self._update_route_inspector()
+
+    def _new_project(self) -> None:
+        if not self._confirm_discard_if_dirty():
+            return
+        self.controller.new_project(new_project_state())
+        self._terrain_vmf_document = None
+        self._starter_vmf_document = None
+        self._artifacts = ArtifactState(project_path=None)
+        self.map_editor.set_tool(EditorTool.SELECT)
+        self.map_editor._set_selection(None)
+
+    def _open_qa_scenario(self, identifier: str) -> None:
+        """Replace the current document with a configured QA map and generate terrain."""
+
+        if self._generation_running or not self._confirm_discard_if_dirty():
+            return
+        try:
+            definition = load_qa_scenario(identifier)
+            self.controller.new_project(definition.project_state)
+        except (CoreError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "QA scenario could not be loaded", str(error))
+            return
+        self._terrain_vmf_document = None
+        self._starter_vmf_document = None
+        self._artifacts = ArtifactState(project_path=None)
+        self.map_editor.set_tool(EditorTool.SELECT)
+        self.map_editor._set_selection(None)
+        self.statusBar().showMessage(
+            f"Loaded {identifier} from data configuration; generating its flat terrain. "
+            "Build regions remain candidates until Empires accepts native placement."
+        )
+        self._generate_terrain()
+
+    def _project_dialog_dir(self) -> Path | None:
+        if self.controller.project_path is not None and self.controller.project_path.parent.is_dir():
+            return self.controller.project_path.parent
+        if self._project_dir is not None and self._project_dir.is_dir():
+            return self._project_dir
+        return None
+
+    def _remember_project_dir(self, path: Path) -> None:
+        folder = path.parent
+        self._project_dir = folder
+        if self._settings is not None:
+            self._settings.setValue(PROJECT_DIR_KEY, str(folder))
+
+    def _open_project(self) -> None:
+        if not self._confirm_discard_if_dirty():
+            return
+        start_dir = self._project_dialog_dir()
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open Mapire Project",
+            str(start_dir) if start_dir is not None else "",
+            "Mapire Project (*.json);;All files (*)",
+        )
+        if not path:
+            return
+        try:
+            target = Path(path)
+            self.controller.open(target)
+            self._remember_project_dir(target)
+            self._terrain_vmf_document = None
+            self._starter_vmf_document = None
+            self._artifacts = ArtifactState(project_path=target)
+            self.map_editor.set_tool(EditorTool.SELECT)
+            self.map_editor._set_selection(None)
+        except (CoreError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Open failed", str(error))
+
+    def _save_project(self) -> bool:
+        if self.scene_controller.is_external_scene_active:
+            try:
+                saved = self.scene_controller.save_sidecar()
+                self._sync_vmf_overlay_views(refresh_panel=True)
+                self.statusBar().showMessage(f"Saved VMF overlay sidecar to {saved}")
+                return True
+            except Exception as error:
+                QMessageBox.critical(self, "Overlay save failed", str(error))
+                return False
+        if self.controller.project_path is None:
+            return self._save_project_as()
+        try:
+            self.controller.save()
+        except (CoreError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Save failed", str(error))
+            return False
+        self._remember_project_dir(self.controller.project_path)
+        self.statusBar().showMessage(f"Saved {self.controller.project_path}")
+        self._artifacts = self._artifacts.with_project_path(self.controller.project_path)
+        self._refresh()
+        return True
+
+    def _save_project_as(self) -> bool:
+        start_dir = self._project_dialog_dir()
+        if self.controller.project_path is not None:
+            suggested_name = self.controller.project_path.name
+        else:
+            raw_name = (self.controller.draft_state.map_name or "untitled").strip()
+            stem = Path(raw_name).name.removesuffix(".json") or "untitled"
+            suggested_name = f"{stem}.json"
+        start_path = str(start_dir / suggested_name) if start_dir is not None else suggested_name
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Save Mapire Project",
+            start_path,
+            "Mapire Project (*.json);;All files (*)",
+        )
+        if not path:
+            return False
+        target = Path(path)
+        if not target.suffix and (not selected_filter or selected_filter.startswith(("Mapire Project", "V2 Project"))):
+            target = target.with_suffix(".json")
+            if not self._confirm_overwrite(self, target):
+                return False
+        try:
+            self.controller.save(target)
+        except (CoreError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Save failed", str(error))
+            return False
+        self._remember_project_dir(target)
+        self.statusBar().showMessage(f"Saved {target}")
+        self._artifacts = self._artifacts.with_project_path(target)
+        self._refresh()
+        return True
+
+    def _undo(self) -> None:
+        if self.scene_controller.is_external_scene_active:
+            if self.scene_controller.undo_overlay():
+                self._sync_vmf_overlay_views(refresh_panel=True)
+                self.statusBar().showMessage("Undid VMF overlay edit")
+            return
+        self.controller.undo()
+
+    def _redo(self) -> None:
+        if self.scene_controller.is_external_scene_active:
+            if self.scene_controller.redo_overlay():
+                self._sync_vmf_overlay_views(refresh_panel=True)
+                self.statusBar().showMessage("Redid VMF overlay edit")
+            return
+        self.controller.redo()
+
+    def _analyze(self) -> None:
+        self.controller.recompute_analysis()
+        self.statusBar().showMessage("Analysis updated")
+
+    def _show_imported_geometry_panel(self) -> None:
+        self.imported_geometry_panel.focus_workflow()
+
+    def _fit_map(self) -> None:
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            self._viewport_3d.reset_overview()
+        else:
+            self.map_editor.fit_map()
+
+    @staticmethod
+    def _source_export_settings(state, terrain: TerrainResult):
+        """Derive terrain tiling from the actual ProjectState via the GUI budget profile."""
+
+        return resolve_gui_export_settings(state, terrain)
+
+    @staticmethod
+    def _confirm_overwrite(parent: QWidget, path: Path) -> bool:
+        if not path.exists():
+            return True
+        answer = QMessageBox.question(
+            parent,
+            "Overwrite existing file?",
+            f"{path} already exists. Replace it?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
+    def _walkability_zone_clicked(self, grid_x: int, grid_y: int) -> None:
+        """Flip the zone under a click on the walkability overlay (D-103)."""
+
+        if self.controller.toggle_walkability_zone(grid_x, grid_y) is None:
+            if self.controller.terrain_result is not None and self.controller.terrain_result.walkability is not None:
+                self.statusBar().showMessage("play area cannot be made unwalkable")
+            return
+        self.statusBar().showMessage("Walkability zone changed — updating terrain…")
+        self._schedule_auto_terrain_update()
+
+    def _schedule_auto_terrain_update(self) -> None:
+        """Automatically refresh terrain & cleared pads after interactive map edits (D-149)."""
+
+        if self._closing:
+            return
+        if self.controller.terrain_result is None or not self.controller.terrain_generation_pending:
+            return
+        self.map_editor.set_terrain_updating(True)
+        if self._generation_running:
+            self._cancel_active_generation()
+            self._regenerate_again_after_finish = True
+            return
+        self._auto_regen_timer.start()
+
+    def _run_auto_terrain_update(self) -> None:
+        if self._closing or self.controller.terrain_result is None or not self.controller.terrain_generation_pending:
+            self.map_editor.set_terrain_updating(False)
+            return
+        self.active_tool_banner.show_feedback("Updating terrain & cleared areas…")
+        self._generate_terrain()
+
+    def _generate_terrain(self) -> None:
+        if self._generation_running:
+            return
+        self._auto_regen_timer.stop()
+        self._regenerate_again_after_finish = False
+        if not self.terrain_workflow_panel.settings_panel.apply_controls_to_draft():
+            self.map_editor.set_terrain_updating(False)
+            return
+        self._generation_id += 1
+        cancel_event = Event()
+        self._generation_cancel_event = cancel_event
+        self._stage_a_committed_generation_id = None
+        request = TerrainWorkflowRequest(
+            self.controller.generation_state,
+            generation_id=self._generation_id,
+            cancel_event=cancel_event,
+        )
+        self._generation_running = True
+        self.map_editor.set_terrain_updating(True)
+        self._refresh()
+        worker = TerrainWorkflowWorker(request)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        worker.terrain_ready.connect(self._terrain_stage_a_ready, Qt.ConnectionType.QueuedConnection)
+        worker.props_ready.connect(self._terrain_props_ready, Qt.ConnectionType.QueuedConnection)
+        worker.succeeded.connect(self._terrain_generation_succeeded, Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(self._terrain_generation_failed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        # No worker.deleteLater: Python owns the worker; dropping the reference in the
+        # finished handler deletes it once. Both together double-deleted it (segfault).
+        thread.finished.connect(self._terrain_generation_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._generation_worker = worker
+        self._generation_thread = thread
+        thread.start()
+
+    def _on_random_variant_applied(self, message: str) -> None:
+        """Immediately generate terrain after clicking the Random dice button (D-159)."""
+
+        self.statusBar().showMessage(message)
+        self.active_tool_banner.show_feedback(message)
+        if self._generation_running:
+            self._cancel_active_generation()
+            self._regenerate_again_after_finish = True
+            return
+        self._generate_terrain()
+
+    def _compare_seeds(self) -> int | None:
+        """Measure several seeds of the current layout (D-129); the chosen seed is one undoable command."""
+
+        if not self.terrain_workflow_panel.settings_panel.apply_controls_to_draft():
+            return None
+        dialog = SeedSweepDialog(self.controller.generation_state, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted or dialog.selected_seed is None:
+            return None
+        self.controller.set_seed(dialog.selected_seed)
+        self.statusBar().showMessage(f"Seed set to {dialog.selected_seed}; generate terrain to apply it.")
+        return dialog.selected_seed
+
+    @staticmethod
+    def _generation_inputs(state):
+        return (
+            state.map_width_hu,
+            state.map_height_hu,
+            state.seed,
+            state.be_base,
+            state.nf_base,
+            state.resources,
+            state.build_plots,
+            state.routes,
+            state.terrain_settings,
+            state.junctions,
+        )
+
+    def _terrain_stage_a_ready(self, stage_a: TerrainStageAResult) -> None:
+        if (
+            self._closing
+            or self._generation_thread is None
+            or stage_a.request.generation_id != self._generation_id
+        ):
+            return
+        if self._generation_inputs(self.controller.generation_state) != self._generation_inputs(stage_a.request.state):
+            self._cancel_active_generation()
+            self._regenerate_again_after_finish = True
+            self.statusBar().showMessage("Terrain generation finished for an older project snapshot; updating…")
+            return
+        self._committing_stage_a = True
+        try:
+            self.controller.commit_terrain_stage_a(stage_a.request.state, stage_a.terrain)
+        finally:
+            self._committing_stage_a = False
+        self._stage_a_committed_generation_id = stage_a.request.generation_id
+        self._terrain_vmf_document = None
+        self._starter_vmf_document = None
+        self._artifacts = ArtifactState(project_path=self.controller.project_path)
+        self.map_editor.set_terrain_updating(False)
+        self.statusBar().showMessage("Terrain generated; finishing analysis, minimap, and props…")
+        self.active_tool_banner.show_feedback("Terrain & cleared areas updated")
+
+    def _terrain_props_ready(self, props_ready: TerrainPropsReadyResult) -> None:
+        if (
+            self._closing
+            or self._generation_thread is None
+            or props_ready.request.generation_id != self._generation_id
+        ):
+            return
+        if self.controller.attach_base_props(props_ready.terrain, props_ready.base_props):
+            self.map_editor.update()
+            self._request_appearance()
+
+    def _terrain_generation_succeeded(self, result: TerrainWorkflowResult) -> None:
+        if (
+            self._closing
+            or self._generation_thread is None
+            or result.request.generation_id != self._generation_id
+        ):
+            return
+        if (
+            self._stage_a_committed_generation_id == result.request.generation_id
+            and self.controller.terrain_result is result.terrain
+        ):
+            self.controller.attach_terrain_views(
+                result.terrain,
+                terrain_analysis=result.analysis,
+                minimap_result=result.minimap,
+                sightlines=result.sightlines,
+                base_props=result.base_props,
+            )
+            self.statusBar().showMessage("Terrain generated; preview, analysis, and minimap updated.")
+            return
+        if self._generation_inputs(self.controller.generation_state) != self._generation_inputs(result.request.state):
+            self._regenerate_again_after_finish = True
+            self.statusBar().showMessage("Terrain generation finished for an older project snapshot; updating…")
+            return
+        self.controller.commit_terrain_workflow(
+            result.request.state,
+            result.terrain,
+            terrain_analysis=result.analysis,
+            minimap_result=result.minimap,
+            sightlines=result.sightlines,
+            base_props=result.base_props,
+        )
+        self._terrain_vmf_document = None
+        self._starter_vmf_document = None
+        self._artifacts = ArtifactState(project_path=self.controller.project_path)
+        self.statusBar().showMessage("Terrain generated; preview, analysis, and minimap updated.")
+        self.active_tool_banner.show_feedback("Terrain & cleared areas updated")
+
+    def _terrain_generation_failed(self, failure: TerrainWorkflowFailure) -> None:
+        if self._closing or failure.request.generation_id != self._generation_id:
+            return
+        if self.controller.terrain_views_pending:
+            self.controller.clear_terrain_views_pending()
+        self.statusBar().showMessage(f"Terrain generation failed: {failure.message}")
+        QMessageBox.critical(self, "Terrain generation failed", failure.message)
+
+    def _terrain_generation_finished(self) -> None:
+        self._generation_running = False
+        thread = self._generation_thread
+        self._generation_worker = None
+        self._generation_thread = None
+        self._generation_cancel_event = None
+        self._stage_a_committed_generation_id = None
+        if self.controller.terrain_views_pending:
+            self.controller.clear_terrain_views_pending()
+        if thread is not None:
+            thread.deleteLater()
+        if (
+            not self._closing
+            and self._regenerate_again_after_finish
+            and (self.controller.terrain_result is None or self.controller.terrain_generation_pending)
+        ):
+            self._regenerate_again_after_finish = False
+            self._generate_terrain()
+            return
+        self._regenerate_again_after_finish = False
+        self.map_editor.set_terrain_updating(False)
+        self._refresh()
+        if not self._closing and self._appearance_thread is None and self.map_editor._appearance_pending:
+            self._request_appearance()
+
+    def _export_minimap(self) -> None:
+        if self.controller.terrain_generation_pending:
+            self.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
+            self._refresh()
+            return
+        result = self.controller.minimap_result
+        if result is None:
+            self.statusBar().showMessage("No terrain generated.")
+            return
+        path_text, _ = QFileDialog.getSaveFileName(self, "Export Minimap", "", "PNG image (*.png);;All files (*)")
+        if not path_text:
+            return
+        path = Path(path_text)
+        if not self._confirm_overwrite(self, path):
+            return
+        try:
+            result.save_png(path, overwrite=True)
+        except (CoreError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Minimap export failed", str(error))
+            self._refresh()
+            return
+        self._artifacts = replace(self._artifacts, minimap_path=path)
+        self.statusBar().showMessage(f"Minimap exported to {path}")
+        self._refresh()
+
+    def _export_terrain_vmf(self) -> None:
+        if self.controller.terrain_generation_pending:
+            self.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
+            self._refresh()
+            return
+        terrain = self.controller.terrain_result
+        if terrain is None:
+            self.statusBar().showMessage("No terrain generated.")
+            return
+        path_text, _ = QFileDialog.getSaveFileName(self, "Export Terrain VMF", "", "VMF map (*.vmf);;All files (*)")
+        if not path_text:
+            return
+        path = Path(path_text)
+        if not self._confirm_overwrite(self, path):
+            return
+        try:
+            document = build_vmf_document(
+                self.controller.state,
+                terrain,
+                self._source_export_settings(self.controller.state, terrain),
+            )
+            write_vmf_file(document, path, overwrite=True)
+        except (CoreError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Terrain VMF export failed", str(error))
+            self._refresh()
+            return
+        self._terrain_vmf_document = document
+        self._artifacts = replace(
+            self._artifacts,
+            terrain_vmf_path=path,
+            compile_input_vmf_path=None,
+            compile_result=None,
+            launch_resolution=None,
+        )
+        self.statusBar().showMessage(
+            f"Terrain VMF exported to {path}. It is terrain/world geometry for Hammer, not a complete playable Empires map."
+        )
+        self._refresh()
+
+    def _starter_export_start_path(self) -> str:
+        """Default path for Export map for Empires: detected/saved Empires folder + map name."""
+
+        export_dir: Path | None = None
+        if is_empires_game_dir(self._game_dir):
+            export_dir = self._game_dir
+        elif self._settings is not None:
+            detected = find_empires_game_dir()
+            if detected is not None:
+                self._game_dir = detected
+                export_dir = detected
+        if export_dir is None and self._artifacts.starter_vmf_path is not None:
+            export_dir = self._artifacts.starter_vmf_path.parent
+        raw_name = (self.controller.state.map_name or "untitled").strip()
+        stem = Path(raw_name).name.removesuffix(".vmf") or "untitled"
+        filename = f"{stem}.vmf"
+        return str(export_dir / filename) if export_dir is not None else filename
+
+    def _export_starter_vmf(self) -> None:
+        if self.controller.terrain_generation_pending:
+            self.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
+            self._refresh()
+            return
+        terrain = self.controller.terrain_result
+        if terrain is None:
+            self.statusBar().showMessage("No terrain generated.")
+            return
+        path_text, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Empires Starter Candidate VMF",
+            self._starter_export_start_path(),
+            "VMF map (*.vmf);;All files (*)",
+        )
+        if not path_text:
+            return
+        path = Path(path_text)
+        if not self._confirm_overwrite(self, path):
+            return
+        try:
+            state = self.controller.state
+            catalog, _thumb_cache = self.textures_panel.catalog_and_cache()
+            result = build_empires_starter_document(
+                state,
+                terrain,
+                # D-127: decoration is exported when the project asks for it; D-141: custom sky + atmosphere.
+                gui_starter_profile(state),
+                catalog=catalog,
+            )
+            document = result.require_document()
+            write_vmf_file(document, path, overwrite=True)
+            if state.skybox is not None:
+                # Ship the 12 sky files beside the VMF in game layout (materials/skybox/).
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                try:
+                    copy_skybox_files(ensure_skybox_files(state.skybox), path.parent / SKYBOX_GAME_SUBDIR)
+                finally:
+                    QApplication.restoreOverrideCursor()
+        except (CoreError, OSError, ValueError, SkyboxAssetError) as error:
+            QMessageBox.critical(self, "Empires starter export failed", str(error))
+            self._refresh()
+            return
+        self._starter_vmf_document = document
+        self._artifacts = replace(
+            self._artifacts,
+            starter_vmf_path=path,
+            starter_compile_input_vmf_path=None,
+            starter_bsp_path=None,
+            starter_compile_result=None,
+            compile_target=None,
+        )
+        self.statusBar().showMessage(
+            f"Empires starter candidate exported to {path}. Not verified in a running Empires match."
+        )
+        self._refresh()
+
+    def _compile_vmf(self) -> None:
+        self._compile_target(False)
+
+    def _compile_starter(self) -> None:
+        self._compile_target(True)
+
+    def _resolve_starter_compile_paths(self) -> tuple[Path, Path] | None:
+        """Resolve (compiler_path, game_path) from the Empires install, prompting only when missing."""
+
+        game_path: Path | None = None
+        if is_empires_game_dir(self._game_dir):
+            game_path = self._game_dir
+        elif self._settings is not None:
+            detected = find_empires_game_dir()
+            if detected is not None:
+                self._game_dir = detected
+                self._settings.setValue(GAME_DIR_KEY, str(detected))
+                game_path = detected
+
+        if game_path is None:
+            game_text = QFileDialog.getExistingDirectory(self, "Choose game directory containing gameinfo.txt", "")
+            if not game_text:
+                return None
+            game_path = Path(game_text)
+            if is_empires_game_dir(game_path):
+                self._game_dir = game_path
+                if self._settings is not None:
+                    self._settings.setValue(GAME_DIR_KEY, str(game_path))
+
+        compiler_path = find_vbsp_executable(game_path)
+        if compiler_path is None and self._settings is not None:
+            saved_compiler = self._settings.value(COMPILER_PATH_KEY, "", type=str)
+            if saved_compiler and Path(saved_compiler).is_file():
+                compiler_path = Path(saved_compiler)
+
+        if compiler_path is None:
+            bin_dir = game_path.parent / "bin"
+            compiler_start = str(bin_dir) if bin_dir.is_dir() else ""
+            compiler_text, _ = QFileDialog.getOpenFileName(
+                self,
+                "Choose VBSP executable for starter candidate",
+                compiler_start,
+                "Executables (*.exe);;All files (*)",
+            )
+            if not compiler_text:
+                return None
+            compiler_path = Path(compiler_text)
+
+        return compiler_path, game_path
+
+    def _compile_target(self, starter: bool) -> None:
+        if self._compile_running:
+            return
+        if self.controller.terrain_generation_pending:
+            self.statusBar().showMessage("Terrain settings changed — generate again before compiling.")
+            self._refresh()
+            return
+        vmf_path = self._artifacts.starter_vmf_path if starter else self._artifacts.terrain_vmf_path
+        terrain = self.controller.terrain_result
+        source_document = self._starter_vmf_document if starter else self._terrain_vmf_document
+        if (
+            vmf_path is None
+            or not vmf_path.is_file()
+            or terrain is None
+            or source_document is None
+        ):
+            self.statusBar().showMessage(
+                "Export an Empires starter candidate VMF before compiling."
+                if starter
+                else "Export a terrain VMF before compiling."
+            )
+            return
+        if starter:
+            resolved_paths = self._resolve_starter_compile_paths()
+            if resolved_paths is None:
+                return
+            compiler_path, game_path = resolved_paths
+            compiler_text = str(compiler_path)
+        else:
+            compiler_start = self._settings.value(COMPILER_PATH_KEY, "", type=str) if self._settings is not None else ""
+            if compiler_start and not Path(compiler_start).is_file():
+                compiler_start = ""
+            if not compiler_start:
+                auto_vbsp = find_vbsp_executable(self._game_dir)
+                if auto_vbsp is not None:
+                    compiler_start = str(auto_vbsp)
+            compiler_text, _ = QFileDialog.getOpenFileName(
+                self,
+                "Choose VBSP executable",
+                compiler_start,
+                "Executables (*.exe);;All files (*)",
+            )
+            if not compiler_text:
+                return
+            game_start = str(self._game_dir) if is_empires_game_dir(self._game_dir) else ""
+            game_text = QFileDialog.getExistingDirectory(self, "Choose game directory containing gameinfo.txt", game_start)
+            if not game_text:
+                return
+            compiler_path = Path(compiler_text)
+            game_path = Path(game_text)
+        if not compiler_path.is_file():
+            resolution = resolve_vbsp_launcher(
+                compiler_path,
+                host_platform=self._compile_host_platform or platform.system(),
+                configured_launcher=self._configured_launcher,
+                wine_executable=self._wine_executable,
+            )
+            self._artifacts = replace(self._artifacts, launch_resolution=resolution)
+            self._refresh()
+            self._compile_setup_failed(resolution.diagnostic_message or "Selected VBSP executable is unavailable.", refresh=False)
+            return
+        if not game_path.is_dir():
+            self._set_compile_preflight_unavailable(
+                compiler_path,
+                "game_path_missing",
+                "selected game directory does not exist",
+            )
+            return
+        if not (game_path / "gameinfo.txt").is_file():
+            self._set_compile_preflight_unavailable(
+                compiler_path,
+                "gameinfo_missing",
+                "selected game directory must contain gameinfo.txt",
+            )
+            return
+        resolution = resolve_vbsp_launcher(
+            compiler_path,
+            host_platform=self._compile_host_platform or platform.system(),
+            configured_launcher=self._configured_launcher,
+            wine_executable=self._wine_executable,
+        )
+        self._artifacts = replace(self._artifacts, launch_resolution=resolution)
+        self._refresh()
+        if not resolution.available:
+            self._compile_setup_failed(resolution.diagnostic_message or "Compiler launch is unavailable.", refresh=False)
+            return
+        if self._settings is not None:
+            self._settings.setValue(COMPILER_PATH_KEY, compiler_text)
+        if starter and self.controller.state.skybox is not None:
+            # D-141: the client needs the custom sky files in <game>/materials/skybox/.
+            try:
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                try:
+                    copy_skybox_files(
+                        ensure_skybox_files(self.controller.state.skybox), game_path / SKYBOX_GAME_SUBDIR
+                    )
+                finally:
+                    QApplication.restoreOverrideCursor()
+            except (OSError, SkyboxAssetError) as error:
+                self._compile_setup_failed(f"Skybox files could not be deployed: {error}")
+                return
+        if starter:
+            # VVIS and VRAD interpret dots in the map name as extension separators.
+            wrapper_name = f"{vmf_path.stem.replace('.', '_')}_compile_starter.vmf"
+        else:
+            wrapper_name = f"{vmf_path.stem}.compile-smoke.vmf"
+        wrapper_path = vmf_path.with_name(wrapper_name)
+        try:
+            wrapper = source_document if starter else add_smoke_enclosure(source_document, terrain.heightfield)
+            write_vmf_file(wrapper, wrapper_path, overwrite=True)
+            request = VBSPCompileRequest(
+                input_vmf_path=wrapper_path,
+                compiler_executable=compiler_path,
+                game_path=game_path,
+                launcher=resolution.launcher,
+                working_directory=wrapper_path.parent,
+                reject_leaks=starter,
+            )
+        except (CoreError, OSError, ValueError) as error:
+            QMessageBox.critical(self, "Compile setup failed", str(error))
+            return
+        self._compile_running = True
+        self._compile_target_kind = "starter" if starter else "terrain"
+        if starter:
+            self._artifacts = replace(
+                self._artifacts,
+                starter_compile_input_vmf_path=wrapper_path,
+                starter_compile_result=None,
+                compile_target="starter",
+            )
+        else:
+            self._artifacts = replace(
+                self._artifacts,
+                compile_input_vmf_path=wrapper_path,
+                compile_result=None,
+                compile_target="terrain",
+            )
+        self._refresh()
+        lighting_request = None
+        lighting_warning = None
+        if starter:
+            vvis, vrad = find_lighting_executables(compiler_path, game_path)
+            if vvis is not None and vrad is not None:
+                lighting_request = LightingCompileRequest(
+                    bsp_path=request.output_bsp_path,
+                    vvis_executable=vvis,
+                    vrad_executable=vrad,
+                    game_path=game_path,
+                    launcher=resolution.launcher,
+                    working_directory=wrapper_path.parent,
+                )
+            else:
+                lighting_warning = CompileDiagnostic(
+                    "lighting_tools_missing",
+                    "vvis.exe/vrad.exe not found beside VBSP or in the Empires bin folder; the BSP is not lit",
+                    DiagnosticSeverity.WARNING,
+                )
+        self.statusBar().showMessage(
+            f"Compiling & lighting {vmf_path.name} with {compiler_path}…"
+            if lighting_request is not None
+            else f"Compiling {vmf_path.name} with {compiler_path}…"
+        )
+        # D-152: a shared starter BSP must carry its own custom sky (and any other non-official asset).
+        pak_request = (
+            PakRequest(request.output_bsp_path, game_path, search_roots=(wrapper_path.parent,))
+            if starter and lighting_request is not None
+            else None
+        )
+        worker = CompileWorker(
+            request, VBSPCompileService(), lighting_request, lighting_warning=lighting_warning, pak_request=pak_request
+        )
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        worker.succeeded.connect(self._compile_succeeded, Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(self._compile_failed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        # No worker.deleteLater: Python owns the worker; dropping the reference in the
+        # finished handler deletes it once. Both together double-deleted it (segfault).
+        thread.finished.connect(self._compile_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._compile_worker = worker
+        self._compile_thread = thread
+        thread.start()
+
+    def _compile_setup_failed(self, message: str, *, refresh: bool = True) -> None:
+        """Report preflight failure without writing a wrapper or starting a worker."""
+
+        if refresh:
+            self._refresh()
+        self.statusBar().showMessage(message)
+        QMessageBox.critical(self, "Compile setup failed", message)
+
+    def _set_compile_preflight_unavailable(self, compiler_path: Path, code: str, message: str) -> None:
+        resolution = VBSPLaunchResolution(
+            launcher=(),
+            mode=VBSPLaunchMode.UNAVAILABLE,
+            compiler_path=compiler_path,
+            display_text=f"Unavailable — {message}",
+            diagnostic_code=code,
+            diagnostic_message=message,
+        )
+        self._artifacts = replace(self._artifacts, launch_resolution=resolution)
+        self._refresh()
+        self._compile_setup_failed(message, refresh=False)
+
+    def _compile_succeeded(self, result) -> None:
+        starter = self._compile_target_kind == "starter"
+        if starter and self._artifacts.starter_compile_input_vmf_path is None:
+            return
+        if not result.success:
+            # A normal VBSP invocation can fail while still returning a typed
+            # CompileResult. Preserve the last successful BSP and show the
+            # structured stage/return-code/log details in the artifact panel.
+            if starter:
+                self._artifacts = replace(
+                    self._artifacts,
+                    starter_compile_result=result,
+                    compile_target="starter",
+                )
+            else:
+                self._artifacts = replace(
+                    self._artifacts,
+                    compile_result=result,
+                    compile_target="terrain",
+                )
+            self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
+            self.statusBar().showMessage(
+                f"VBSP compile failed at {result.stage.value} (return code {result.return_code})"
+            )
+            return
+        if starter:
+            self._artifacts = replace(
+                self._artifacts,
+                starter_bsp_path=result.output_bsp_path,
+                starter_compile_result=result,
+                compile_target="starter",
+            )
+        else:
+            self._artifacts = replace(
+                self._artifacts,
+                bsp_path=result.output_bsp_path,
+                compile_result=result,
+                compile_target="terrain",
+            )
+        self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
+        self.statusBar().showMessage(f"Compiled BSP to {result.output_bsp_path}")
+
+    def _compile_failed(self, failure: CompileWorkerFailure) -> None:
+        if self._compile_target_kind == "starter":
+            if self._artifacts.starter_compile_input_vmf_path is None:
+                return
+            self._artifacts = replace(self._artifacts, starter_compile_result=None, compile_target="starter")
+        else:
+            self._artifacts = replace(self._artifacts, compile_result=None, compile_target="terrain")
+        self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
+        QMessageBox.critical(self, "VBSP compile failed", failure.message)
+        self.statusBar().showMessage(failure.message)
+
+    def _compile_finished(self) -> None:
+        self._compile_running = False
+        thread = self._compile_thread
+        self._compile_worker = None
+        self._compile_thread = None
+        if thread is not None:
+            thread.deleteLater()
+        self._refresh()
+
+    def _confirm_discard_if_dirty(self) -> bool:
+        if not self.controller.dirty:
+            return True
+        answer = QMessageBox.warning(
+            self,
+            "Unsaved changes",
+            "The current project has unsaved changes.",
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Save,
+        )
+        if answer == QMessageBox.StandardButton.Save:
+            return self._save_project()
+        return answer == QMessageBox.StandardButton.Discard
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._confirm_discard_if_dirty():
+            self._closing = True
+            self._auto_regen_timer.stop()
+            self.map_editor._stop_appearance_fade()
+            self.map_editor.cleanup_scene_renderer()
+            self._regenerate_again_after_finish = False
+            self._cancel_active_generation()
+            if self._appearance_cancel_event is not None:
+                self._appearance_cancel_event.set()
+            self.imported_geometry_panel.wait_for_analysis_shutdown()
+            if self._generation_thread is not None and self._generation_thread.isRunning():
+                self._generation_thread.wait()
+            if self._compile_thread is not None and self._compile_thread.isRunning():
+                self._compile_thread.wait()
+            if self._appearance_thread is not None and self._appearance_thread.isRunning():
+                self._appearance_thread.wait()
+            event.accept()
+        else:
+            event.ignore()

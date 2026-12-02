@@ -1,0 +1,932 @@
+"""Layout-authoritative canyon corridor terrain."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+import numpy as np
+
+from ..layout import EndpointKind, Point2D, Route
+from ..terrain_settings import TerrainSettings, WallShape
+from .heightfield import GridSampling
+from .noise import _rng, normalized_terrain_noise, smooth_value_noise
+
+
+RELIEF_SYMMETRY_GAIN = 1.4  # restores the spread lost by averaging two independent fields (1 / 0.71)
+
+
+def world_grid(
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return centered world coordinates for every ``values[y, x]`` sample."""
+
+    x = np.linspace(-world_width_hu / 2.0, world_width_hu / 2.0, sampling.grid_width)
+    y = np.linspace(-world_height_hu / 2.0, world_height_hu / 2.0, sampling.grid_height)
+    return np.meshgrid(x, y)
+
+
+def distance_to_routes(
+    routes: tuple[Route, ...],
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
+) -> np.ndarray:
+    """Measure distance to actual polylines and explicit endpoint connectors.
+
+    Endpoint connectors are only added for references already present in the
+    ProjectState.  They close a small geometric gap at a declared junction;
+    they do not infer or create topology from proximity.
+    """
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    minimum = np.full(grid_x.shape, np.inf, dtype=np.float64)
+    for route in sorted(routes, key=lambda item: item.route_id):
+        segments = list(zip(route.points, route.points[1:]))
+        if endpoint_points is not None:
+            if route.start_endpoint is not None:
+                endpoint = endpoint_points.get(
+                    (route.start_endpoint.kind, route.start_endpoint.node_id)
+                )
+                if endpoint is not None:
+                    segments.insert(0, (endpoint, route.points[0]))
+            if route.end_endpoint is not None:
+                endpoint = endpoint_points.get(
+                    (route.end_endpoint.kind, route.end_endpoint.node_id)
+                )
+                if endpoint is not None:
+                    segments.append((route.points[-1], endpoint))
+        for first, second in segments:
+            delta_x = second.x - first.x
+            delta_y = second.y - first.y
+            length_squared = delta_x * delta_x + delta_y * delta_y
+            if length_squared == 0.0:
+                continue
+            parameter = (
+                (grid_x - first.x) * delta_x + (grid_y - first.y) * delta_y
+            ) / length_squared
+            parameter = np.clip(parameter, 0.0, 1.0)
+            projected_x = first.x + parameter * delta_x
+            projected_y = first.y + parameter * delta_y
+            distance = np.hypot(grid_x - projected_x, grid_y - projected_y)
+            minimum = np.minimum(minimum, distance)
+    return minimum
+
+
+def corridor_factor(distance: np.ndarray, width_hu: np.ndarray, wall_shape: WallShape) -> np.ndarray:
+    """Return 1 in the route corridor and 0 at the outer transition edge.
+
+    Route width is the total corridor width, so its inner influence radius is
+    ``width / 2``.  The transition has the same width as the inner radius.
+    GENTLE uses a linear falloff; CLIFF uses a square-root falloff and therefore
+    rises more rapidly immediately outside the corridor.
+    """
+
+    radius = width_hu / 2.0
+    transition = np.clip((distance - radius) / radius, 0.0, 1.0)
+    if wall_shape is WallShape.GENTLE:
+        falloff = 1.0 - transition
+    else:
+        falloff = 1.0 - np.sqrt(transition)
+    return np.where(np.isfinite(distance), falloff, 0.0)
+
+
+def base_pad_factor(
+    base_points: tuple[Point2D, ...],
+    radius_hu: float,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+) -> np.ndarray:
+    """1 inside each base disc, smoothstep to 0 over one further radius."""
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    factor = np.zeros(grid_x.shape, dtype=np.float64)
+    for point in base_points:
+        distance = np.hypot(grid_x - point.x, grid_y - point.y)
+        t = np.clip((distance - radius_hu) / radius_hu, 0.0, 1.0)
+        factor = np.maximum(factor, 1.0 - t * t * (3.0 - 2.0 * t))
+    return factor
+
+
+PAD_RIM_FRACTION = 0.5  # D-132 hypothesis: rim width as a fraction of the pad radius, centred on the old rim
+
+
+def sharp_pad_factor(
+    point: Point2D, radius_hu: float, world_width_hu: float, world_height_hu: float, sampling: GridSampling
+) -> np.ndarray:
+    """1 out to ``radius * (1 + (1 - f) / 2)``, smoothstep to 0 over ``f * radius`` (``f = PAD_RIM_FRACTION``).
+
+    Same midpoint as :func:`base_pad_factor`, so the flat area grows and the rim is ``1 / f`` times steeper.
+    """
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    start = radius_hu * (1.0 + (1.0 - PAD_RIM_FRACTION) / 2.0)
+    t = np.clip((np.hypot(grid_x - point.x, grid_y - point.y) - start) / (radius_hu * PAD_RIM_FRACTION), 0.0, 1.0)
+    return 1.0 - t * t * (3.0 - 2.0 * t)
+
+
+def _canyon_pad_fields(
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Point-symmetric multi-octave rock/alcove fields in [0, 1] for non-circular Canyon pads."""
+
+    lobe_raw = (
+        0.58 * smooth_value_noise(seed, 811, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 3600.0)
+        + 0.28 * smooth_value_noise(seed, 817, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 1650.0)
+        + 0.14 * smooth_value_noise(seed, 821, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 780.0)
+    )
+    lobe_sym = 0.5 * (lobe_raw + lobe_raw[::-1, ::-1])
+    lobe_std = max(float(np.std(lobe_sym)), 0.08)
+    lobe = np.clip(0.5 + 0.5 * np.tanh(((lobe_sym - float(np.mean(lobe_sym))) / lobe_std) * 1.05), 0.0, 1.0)
+
+    crag_raw = (
+        0.60 * smooth_value_noise(seed, 827, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 1200.0)
+        + 0.40 * smooth_value_noise(seed, 829, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 560.0)
+    )
+    crag_sym = 0.5 * (crag_raw + crag_raw[::-1, ::-1])
+    crag_std = max(float(np.std(crag_sym)), 0.08)
+    crag = np.clip(0.5 + 0.5 * np.tanh(((crag_sym - float(np.mean(crag_sym))) / crag_std) * 0.95), 0.0, 1.0)
+    return lobe, crag
+
+
+def _canyon_organic_pad_factor(
+    points: tuple[Point2D, ...],
+    radius_hu: float,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    seed: int,
+    pad_fields: tuple[np.ndarray, np.ndarray],
+    sharp: bool = False,
+    outward_damp: np.ndarray | None = None,
+) -> np.ndarray:
+    """Outward-only organic Canyon pad mask: strictly 1.0 inside ``radius_hu``, rocky alcove rim outside."""
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    if not points or radius_hu <= 0.0:
+        return np.zeros(grid_x.shape, dtype=np.float64)
+    lobe, crag = pad_fields
+    rng = _rng(int(seed), 839)
+    phi_a = float(rng.uniform(0.0, math.pi))
+    phi_b = float(rng.uniform(0.0, math.pi))
+    factor = np.zeros(grid_x.shape, dtype=np.float64)
+    for point in points:
+        dx = grid_x - float(point.x)
+        dy = grid_y - float(point.y)
+        dist = np.hypot(dx, dy)
+        theta = np.arctan2(dy, dx)
+        ang_01 = 0.5 + 0.5 * (0.58 * np.cos(2.0 * (theta - phi_a)) + 0.42 * np.cos(4.0 * (theta - phi_b)))
+        if sharp:
+            # Off-route rocky wall edge: strictly >= D-132 flat envelope (1.25*R), extending
+            # organically outward into irregular natural canyon alcoves up to ~1.55*R.
+            base_start = radius_hu * (1.0 + (1.0 - PAD_RIM_FRACTION) / 2.0)
+            delta = radius_hu * (0.26 * (0.62 * lobe + 0.38 * ang_01) + 0.08 * crag)
+            if outward_damp is not None:
+                delta = delta * outward_damp
+            local_flat_r = base_start + delta
+            rim_mod = 0.72 + 0.56 * crag
+            if outward_damp is not None:
+                rim_mod = 1.0 + (rim_mod - 1.0) * outward_damp
+            local_rim = np.maximum(radius_hu * PAD_RIM_FRACTION * rim_mod, 96.0)
+        else:
+            # Gentle wide ramp (used along routes and pre-wall factor): keeps gentle climbable grades
+            # and soft perimeter-wall talus while still breaking circular symmetry.
+            outward = radius_hu * (0.14 * (0.62 * lobe + 0.38 * ang_01))
+            if outward_damp is not None:
+                outward = outward * outward_damp
+            local_flat_r = radius_hu + outward
+            rim_mod = 0.95 + 0.35 * lobe + 0.12 * crag
+            if outward_damp is not None:
+                rim_mod = 1.0 + (rim_mod - 1.0) * outward_damp
+            local_rim = np.maximum(radius_hu * rim_mod, 128.0)
+        t = np.clip((dist - local_flat_r) / local_rim, 0.0, 1.0)
+        factor = np.maximum(factor, 1.0 - t * t * (3.0 - 2.0 * t))
+    return factor
+
+
+RELIEF_FADE_HU = 1536.0  # relief rises from 0 to full over this distance beyond each flat pad (D-116)
+
+
+def relief_pad_weight(
+    stamps: tuple[tuple[Point2D, float], ...],
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+) -> np.ndarray:
+    """0 inside every pad's flat radius, smoothstep to 1 over ``RELIEF_FADE_HU`` beyond it.
+
+    The pad stamps themselves fade over one further radius, which is too short to carry relief
+    without steep flanks; this weight is the separate, longer fade for the floor relief.
+    """
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    weight = np.ones(grid_x.shape, dtype=np.float64)
+    for point, radius in stamps:
+        t = np.clip((np.hypot(grid_x - point.x, grid_y - point.y) - radius) / RELIEF_FADE_HU, 0.0, 1.0)
+        weight = np.minimum(weight, t * t * (3.0 - 2.0 * t))
+    return weight
+
+
+IRREGULARITY_WAVELENGTH_HU = 3000.0  # D-122: size of the bulges in the wall lines
+
+
+def irregular_distance(
+    distance: np.ndarray,
+    widths: np.ndarray,
+    seed: int,
+    amplitude_hu: float,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+) -> np.ndarray:
+    """Bend the wall lines with point-symmetric noise (D-122).
+
+    The offset is 0 inside the route radius and fully applied from 1.5 radii; the result never drops below
+    the radius, so the corridor floor does not narrow.
+    """
+
+    noise = smooth_value_noise(
+        seed, 63, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, IRREGULARITY_WAVELENGTH_HU
+    )
+    noise = (noise + noise[::-1, ::-1] - 1.0) * amplitude_hu
+    radius = np.maximum(widths / 2.0, 1.0)
+    ramp = np.clip((distance - radius) / (radius * 0.5), 0.0, 1.0)
+    return np.maximum(distance + noise * ramp, radius)
+
+
+def gaussian_smooth(values: np.ndarray, sigma_hu: float, world_width_hu: float, world_height_hu: float) -> np.ndarray:
+    """Separable Gaussian with edge padding; ``sigma_hu`` is a World-HU length on both axes (D-122)."""
+
+    for axis, spacing in ((0, world_height_hu / (values.shape[0] - 1)), (1, world_width_hu / (values.shape[1] - 1))):
+        sigma = sigma_hu / spacing
+        reach = int(3 * sigma)
+        offsets = np.arange(-reach, reach + 1)
+        kernel = np.exp(-0.5 * (offsets / sigma) ** 2)
+        kernel /= kernel.sum()
+        values = np.apply_along_axis(
+            lambda line: np.convolve(np.pad(line, reach, mode="edge"), kernel, mode="valid"), axis, values
+        )
+    return values
+
+
+ROCK_WAVELENGTHS_HU = ((1400.0, 0.7), (600.0, 0.3))  # D-123: (ridge spacing, share of the amplitude)
+
+
+def rock_ridges(seed: int, world_width_hu: float, world_height_hu: float, sampling: GridSampling) -> np.ndarray:
+    """Point-symmetric ridged noise in -0.5..0.5: sharp crests, broad gullies (D-123)."""
+
+    total = np.zeros((sampling.grid_height, sampling.grid_width))
+    for octave, (wavelength, share) in enumerate(ROCK_WAVELENGTHS_HU):
+        noise = smooth_value_noise(
+            seed, 71 + octave, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, wavelength
+        )
+        ridge = 1.0 - np.abs(2.0 * noise - 1.0)
+        total += share * 0.5 * (ridge + ridge[::-1, ::-1])
+    return total - 0.5
+
+
+HILL_WAVELENGTH_HU = 1800.0   # D-124: spacing of the floor mounds
+HILL_LANE_HALF_HU = 260.0     # D-124: no mound this close to a route centre
+EDGE_RIDGE_BAND_HU = 2800.0   # D-124: the skyline ridge rises over this distance towards the map edge
+PERIMETER_CREST_WIDTH_HU = 224.0  # minimum crest band at the map edge so the border sits on rock
+PERIMETER_WALL_RUN_HU = 1344.0    # horizontal rise of the closed outer cliff wall (room for foot talus + mid bench)
+PERIMETER_WAVE_AMP_HU = 440.0     # wavy modulation so the outer rim never reads as a straight dam edge
+PERIMETER_BENCH_POSITION = 0.46   # normalized height fraction of the subtle mid-wall rock bench
+PERIMETER_BENCH_WIDTH = 0.15      # normalized vertical width of the bench inflection
+PERIMETER_BENCH_STRENGTH = 0.105  # bench flattening amplitude (A/w = 0.70 < 1 -> strictly monotonic)
+PERIMETER_RELIEF_DEPTH_HU = 220.0 # macro 3D buttress ribs and recessed alcoves on the outer cliff face
+WALL_CREASE_MAX_LAP_HU = 95.0     # excess-only Laplacian cap to remove single-vertex crest spikes/pits
+PAD_WALL_MARGIN_HU = 384.0        # smooth fade distance outside protected base/resource pads before outer wall rises
+VISTA_MIN_MAP_DIM_HU = 6144.0     # only open a vista canyon pass on maps large enough to hold one
+VISTA_SADDLE_HEIGHT_FRACTION = 0.24  # gentle pass lip at the map edge so the 3D-skybox seam hides behind it
+
+
+@dataclass(frozen=True)
+class VistaOpening:
+    """One deterministic valley opening through the outer canyon ridge into the 3D skybox."""
+
+    edge: str  # "north" (+Y), "south" (-Y), "east" (+X), "west" (-X)
+    center_hu: float
+    half_width_hu: float
+    transition_hu: float
+    depth_hu: float
+
+    @property
+    def outward_dir(self) -> tuple[float, float]:
+        return {
+            "north": (0.0, 1.0),
+            "south": (0.0, -1.0),
+            "east": (1.0, 0.0),
+            "west": (-1.0, 0.0),
+        }[self.edge]
+
+
+def canyon_vista_openings(
+    world_width_hu: float,
+    world_height_hu: float,
+    seed: int,
+    *,
+    base_points: tuple[Point2D, ...] = (),
+) -> tuple[VistaOpening, ...]:
+    """Choose one deterministic canyon-end vista opening perpendicular to the main base axis."""
+
+    min_dim = min(float(world_width_hu), float(world_height_hu))
+    if min_dim < VISTA_MIN_MAP_DIM_HU:
+        return ()
+
+    # Orient perpendicular to the BE<->NF axis so bases stay sheltered behind outer ridges.
+    along_x = True
+    if len(base_points) >= 2:
+        dx = float(base_points[1].x) - float(base_points[0].x)
+        dy = float(base_points[1].y) - float(base_points[0].y)
+        along_x = abs(dx) >= abs(dy)
+
+    rng = _rng(int(seed), 149)
+    if along_x:
+        candidates = ("north", "south")
+        edge_len, perp_len = float(world_width_hu), float(world_height_hu)
+    else:
+        candidates = ("east", "west")
+        edge_len, perp_len = float(world_height_hu), float(world_width_hu)
+
+    half_width = max(640.0, min(1400.0, 0.095 * edge_len))
+    transition = half_width * 1.25
+    depth = max(1600.0, min(3200.0, 0.18 * perp_len))
+    jitter_limit = max(0.0, min(0.08 * edge_len, edge_len / 2.0 - half_width - transition - 1024.0))
+    center = float((rng.random() * 2.0 - 1.0) * jitter_limit)
+
+    def _edge_clearance(edge_name: str) -> float:
+        if not base_points:
+            return 0.0
+        if edge_name == "north":
+            px, py = center, perp_len / 2.0
+        elif edge_name == "south":
+            px, py = center, -perp_len / 2.0
+        elif edge_name == "east":
+            px, py = perp_len / 2.0, center
+        else:
+            px, py = -perp_len / 2.0, center
+        return min(math.hypot(float(b.x) - px, float(b.y) - py) for b in base_points)
+
+    if base_points:
+        edge = max(candidates, key=_edge_clearance)
+    else:
+        edge = candidates[int(rng.integers(0, 2))]
+
+    return (
+        VistaOpening(
+            edge=edge,
+            center_hu=center,
+            half_width_hu=half_width,
+            transition_hu=transition,
+            depth_hu=depth,
+        ),
+    )
+
+
+def vista_opening_mask(
+    grid_x: np.ndarray,
+    grid_y: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    openings: tuple[VistaOpening, ...],
+) -> np.ndarray:
+    """0..1 smooth valley cut-out mask (1 inside the open canyon exit throat, 0 elsewhere)."""
+
+    mask = np.zeros_like(grid_x, dtype=np.float64)
+    half_x = float(world_width_hu) / 2.0
+    half_y = float(world_height_hu) / 2.0
+    for opening in openings:
+        if opening.edge == "north":
+            along = np.abs(grid_x - opening.center_hu)
+            dist_from_edge = np.maximum(0.0, half_y - grid_y)
+        elif opening.edge == "south":
+            along = np.abs(grid_x - opening.center_hu)
+            dist_from_edge = np.maximum(0.0, half_y + grid_y)
+        elif opening.edge == "east":
+            along = np.abs(grid_y - opening.center_hu)
+            dist_from_edge = np.maximum(0.0, half_x - grid_x)
+        else:
+            along = np.abs(grid_y - opening.center_hu)
+            dist_from_edge = np.maximum(0.0, half_x + grid_x)
+
+        t_w = np.clip((along - opening.half_width_hu) / max(opening.transition_hu, 1.0), 0.0, 1.0)
+        w_factor = 1.0 - t_w * t_w * (3.0 - 2.0 * t_w)
+        t_d = np.clip(dist_from_edge / max(opening.depth_hu, 1.0), 0.0, 1.0)
+        d_factor = 1.0 - t_d * t_d * (3.0 - 2.0 * t_d)
+        mask = np.maximum(mask, w_factor * d_factor)
+    return mask
+
+
+def floor_mounds(seed: int, world_width_hu: float, world_height_hu: float, sampling: GridSampling) -> np.ndarray:
+    """Point-symmetric separate mounds in 0..1; most of the ground stays 0 (D-124)."""
+
+    noise = smooth_value_noise(
+        seed, 83, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, HILL_WAVELENGTH_HU
+    )
+    t = np.clip((0.5 * (noise + noise[::-1, ::-1]) - 0.52) / 0.3, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _protected_pad_mask(
+    stamps: tuple[tuple[Point2D, float], ...],
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+) -> np.ndarray:
+    """1 inside every base/resource/plot flat pad, smoothstep to 0 over ``PAD_WALL_MARGIN_HU`` beyond it."""
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    protected = np.zeros(grid_x.shape, dtype=np.float64)
+    for point, radius in stamps:
+        dist = np.hypot(grid_x - float(point.x), grid_y - float(point.y))
+        t = np.clip((dist - float(radius)) / PAD_WALL_MARGIN_HU, 0.0, 1.0)
+        protected = np.maximum(protected, 1.0 - t * t * (3.0 - 2.0 * t))
+    return protected
+
+
+def perimeter_wall_mask(
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    openings: tuple[VistaOpening, ...] = (),
+    protected_stamps: tuple[tuple[Point2D, float], ...] = (),
+) -> np.ndarray:
+    """Organic 0..1 outer cliff wall mask around the map perimeter, with wavy spurs and optional vista pass.
+
+    Returns 1 on the outer rock crest at the closed map edges (no holes, no straight dam line),
+    yields cleanly around protected base/resource pads so buildings never clip into outer walls,
+    and carves smoothly to 0 across any declared ``VistaOpening`` so the canyon opens into the 3D skybox.
+    """
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    to_edge = np.minimum(world_width_hu / 2.0 - np.abs(grid_x), world_height_hu / 2.0 - np.abs(grid_y))
+    min_dim = min(world_width_hu, world_height_hu)
+    crest_width = min(PERIMETER_CREST_WIDTH_HU, 0.028 * min_dim)
+    wall_run = min(PERIMETER_WALL_RUN_HU, 0.10 * min_dim)
+    wave_amp = min(PERIMETER_WAVE_AMP_HU, 0.42 * wall_run if min_dim >= VISTA_MIN_MAP_DIM_HU else 0.35 * wall_run)
+    broad = smooth_value_noise(
+        seed, 91, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 3600.0
+    )
+    mid = smooth_value_noise(
+        seed, 95, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 2100.0
+    )
+    fine = smooth_value_noise(
+        seed, 97, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 1100.0
+    )
+    wave = (
+        0.55 * (broad + broad[::-1, ::-1] - 1.0)
+        + 0.30 * (mid + mid[::-1, ::-1] - 1.0)
+        + 0.15 * (fine + fine[::-1, ::-1] - 1.0)
+    )
+    inner_edge = crest_width + wall_run + wave * wave_amp
+    min_crest = min(96.0, 0.012 * min_dim)
+    outer_edge = np.maximum(crest_width + 0.40 * wave * wave_amp, min_crest)
+    t = np.clip((inner_edge - to_edge) / np.maximum(inner_edge - outer_edge, 1.0), 0.0, 1.0)
+    if protected_stamps:
+        pad_keep_clear = _protected_pad_mask(protected_stamps, world_width_hu, world_height_hu, sampling)
+        # Keep the absolute outer border rim (<= min_crest) sealed, but never push the wall into a base/resource pad.
+        # Apply pad clearance before shaping the vertical profile so the foot talus and mid-wall bench form
+        # smoothly right outside the protected pad instead of being clipped into a sheer step.
+        outer_rim_lock = np.clip(1.0 - np.maximum(to_edge - min_crest, 0.0) / max(min_crest, 1.0), 0.0, 1.0)
+        t = np.maximum(t * (1.0 - pad_keep_clear), t * outer_rim_lock)
+    # Natural cliff profile: gentler talus foot apron plus a slanted, undulating mid-wall bench,
+    # normalized to [0, 1] and strictly monotonic (no dips or overhangs).
+    strata_wave = 0.55 * (broad + broad[::-1, ::-1] - 1.0) + 0.45 * (mid + mid[::-1, ::-1] - 1.0)
+    bench_pos = np.clip(PERIMETER_BENCH_POSITION + 0.14 * strata_wave, 0.30, 0.64)
+
+    def _cliff_profile(x: np.ndarray) -> np.ndarray:
+        smooth = x * x * (3.0 - 2.0 * x)
+        base = 0.50 * smooth + 0.50 * np.power(np.maximum(x, 0.0), 1.55)
+        u = (x - bench_pos) / PERIMETER_BENCH_WIDTH
+        return base - PERIMETER_BENCH_STRENGTH * u * np.exp(-u * u)
+
+    p0 = _cliff_profile(np.zeros_like(t))
+    p1 = _cliff_profile(np.ones_like(t))
+    mask = np.clip((_cliff_profile(t) - p0) / np.maximum(p1 - p0, 1e-6), 0.0, 1.0)
+    if openings:
+        cut = vista_opening_mask(grid_x, grid_y, world_width_hu, world_height_hu, openings)
+        mask = mask * (1.0 - cut)
+    return mask
+
+
+def perimeter_wall_relief(
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    wall: np.ndarray,
+    *,
+    amplitude_hu: float = PERIMETER_RELIEF_DEPTH_HU,
+) -> np.ndarray:
+    """Staggered 3D rock ribs, recessed alcoves and slanted buttresses on the outer cliff face.
+
+    Weighted by ``4 * wall * (1 - wall)`` so relief peaks on the mid-wall face, stays strictly 0
+    on flat floors and inside every protected base/resource pad (``wall == 0``), and fades to 0
+    on the outer map border crest (``wall == 1``) so the 3D-skybox seam remains clean.
+    """
+
+    if amplitude_hu <= 0.0:
+        return np.zeros_like(wall, dtype=np.float64)
+    wall_face = np.clip(4.0 * wall * (1.0 - wall), 0.0, 1.0)
+    if float(wall_face.max()) <= 0.0:
+        return np.zeros_like(wall, dtype=np.float64)
+    broad = smooth_value_noise(
+        seed, 113, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 1650.0
+    )
+    spur = smooth_value_noise(
+        seed, 119, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 820.0
+    )
+    alcove = smooth_value_noise(
+        seed, 127, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 2500.0
+    )
+    rib_broad = 1.0 - np.abs(2.0 * (0.5 * (broad + broad[::-1, ::-1])) - 1.0) - 0.5
+    rib_spur = 1.0 - np.abs(2.0 * (0.5 * (spur + spur[::-1, ::-1])) - 1.0) - 0.5
+    alcove_wave = 0.5 * (alcove + alcove[::-1, ::-1]) - 0.5
+    pattern = 0.95 * rib_broad + 0.55 * rib_spur + 0.70 * alcove_wave
+    return amplitude_hu * pattern * wall_face
+
+
+def _smooth_wall_creases(
+    heights: np.ndarray,
+    floor_protect: np.ndarray,
+    *,
+    max_laplacian_hu: float = WALL_CREASE_MAX_LAP_HU,
+    iterations: int = 5,
+) -> np.ndarray:
+    """Excess-only Laplacian relaxation on wall/crest cells to eliminate single-vertex spikes/pits.
+
+    Preserves flat corridor floors, routes, junctions, and protected base/resource pads bit-for-bit
+    (via ``floor_protect``) and leaves smooth multi-cell 3D rock ribs untouched while smoothing
+    extreme single-cell creases that otherwise bake into dark VRAD shadow artifacts near the crest.
+    """
+
+    if heights.shape[0] < 3 or heights.shape[1] < 3 or max_laplacian_hu <= 0.0:
+        return heights
+    out = heights.astype(np.float64, copy=True)
+    interior_mask = (~floor_protect[1:-1, 1:-1]) & (out[1:-1, 1:-1] > 1.0)
+    for _ in range(iterations):
+        avg = 0.25 * (out[:-2, 1:-1] + out[2:, 1:-1] + out[1:-1, :-2] + out[1:-1, 2:])
+        dev = avg - out[1:-1, 1:-1]
+        excess = np.maximum(np.abs(dev) - max_laplacian_hu, 0.0)
+        delta = np.where(interior_mask, 0.60 * np.sign(dev) * excess, 0.0)
+        out[1:-1, 1:-1] = np.maximum(out[1:-1, 1:-1] + delta, 0.0)
+        # 1D excess-only relaxation along outer border edges (keeps skybox seam smooth without flattening).
+        edge_cap = 0.80 * max_laplacian_hu
+        for r in (0, -1):
+            row = out[r, :]
+            e_avg = 0.5 * (row[:-2] + row[2:])
+            e_dev = e_avg - row[1:-1]
+            e_exc = np.maximum(np.abs(e_dev) - edge_cap, 0.0)
+            e_mask = (~floor_protect[r, 1:-1]) & (row[1:-1] > 1.0)
+            out[r, 1:-1] = np.maximum(row[1:-1] + np.where(e_mask, 0.50 * np.sign(e_dev) * e_exc, 0.0), 0.0)
+        for c in (0, -1):
+            col = out[:, c]
+            e_avg = 0.5 * (col[:-2] + col[2:])
+            e_dev = e_avg - col[1:-1]
+            e_exc = np.maximum(np.abs(e_dev) - edge_cap, 0.0)
+            e_mask = (~floor_protect[1:-1, c]) & (col[1:-1] > 1.0)
+            out[1:-1, c] = np.maximum(col[1:-1] + np.where(e_mask, 0.50 * np.sign(e_dev) * e_exc, 0.0), 0.0)
+    return out
+
+
+def edge_ridge(
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    openings: tuple[VistaOpening, ...] = (),
+) -> np.ndarray:
+    """0 inside the map, up to ~1 at its edge, with an irregular undulating alpine crest (D-124)."""
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    to_edge = np.minimum(world_width_hu / 2.0 - np.abs(grid_x), world_height_hu / 2.0 - np.abs(grid_y))
+    broad = smooth_value_noise(
+        seed, 101, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 3600.0
+    )
+    detail = smooth_value_noise(
+        seed, 107, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 1600.0
+    )
+    band_wave = 1.0 + 0.28 * (broad + broad[::-1, ::-1] - 1.0)
+    t = np.clip(1.0 - to_edge / (EDGE_RIDGE_BAND_HU * band_wave), 0.0, 1.0)
+    undulation = 0.65 * (0.5 * (broad + broad[::-1, ::-1])) + 0.35 * (0.5 * (detail + detail[::-1, ::-1]))
+    crest = 0.55 + 0.80 * undulation + 0.95 * rock_ridges(seed + 1, world_width_hu, world_height_hu, sampling)
+    result = t * t * (3.0 - 2.0 * t) * np.clip(crest, 0.25, 1.85) / 1.5
+    if openings:
+        cut = vista_opening_mask(grid_x, grid_y, world_width_hu, world_height_hu, openings)
+        result = result * (1.0 - cut)
+    return result
+
+
+def terraced(heights: np.ndarray, step_hu: float, offset_hu: np.ndarray) -> np.ndarray:
+    """Flatten and steepen alternately every ``step_hu`` of height; ``offset_hu`` tilts the ledges (D-126)."""
+
+    level = (heights + offset_hu) / step_hu
+    base = np.floor(level)
+    t = np.clip((level - base - 0.25) / 0.5, 0.0, 1.0)
+    return (base + t * t * (3.0 - 2.0 * t)) * step_hu - offset_hu
+
+
+def drainage(heights: np.ndarray) -> np.ndarray:
+    """0..1 share of water collected per cell when every cell drains to its lowest neighbour (D-127)."""
+
+    rows, columns = heights.shape
+    flat = heights.ravel()
+    padded = np.pad(heights, 1, mode="edge")
+    offsets = [(dy, dx) for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx]
+    drops = np.stack([
+        (heights - padded[1 + dy:1 + dy + rows, 1 + dx:1 + dx + columns]) / np.hypot(dy, dx) for dy, dx in offsets
+    ])
+    best = drops.argmax(axis=0)
+    steps = np.array([dy * columns + dx for dy, dx in offsets])
+    target = np.where(drops.max(axis=0) > 0.0, np.arange(rows * columns).reshape(rows, columns) + steps[best], -1).ravel()
+    water = [1.0] * flat.size
+    receivers = target.tolist()
+    for cell in np.argsort(-flat, kind="stable").tolist():
+        receiver = receivers[cell]
+        if receiver >= 0:
+            water[receiver] += water[cell]
+    collected = np.log(np.array(water)).reshape(rows, columns)
+    top = float(collected.max())
+    return collected / top if top > 0.0 else collected
+
+
+def generate_canyon(
+    settings: TerrainSettings,
+    routes: tuple[Route, ...],
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
+    *,
+    base_points: tuple[Point2D, ...] = (),
+    base_pad_radius_hu: float | None = None,
+    resource_points: tuple[Point2D, ...] = (),
+    resource_pad_radius_hu: float | None = None,
+    plot_pads: tuple[tuple[Point2D, float], ...] = (),
+    junction_points: tuple[Point2D, ...] = (),
+    return_intent: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    """Form high terrain around the state's explicit route polylines.
+
+    With ``base_pad_radius_hu`` each point in ``base_points`` gets a flat disc
+    of that radius at corridor height, blended to the surroundings over the
+    same distance again with a smoothstep (zero slope at both edges).  The
+    same stamp, with ``resource_pad_radius_hu``, levels the build pad at each
+    resource point (D-112).
+    """
+
+    distance = distance_to_routes(
+        routes,
+        world_width_hu,
+        world_height_hu,
+        sampling,
+        endpoint_points,
+    )
+    centre_distance = distance  # true distance to the route lines; ``distance`` is bent for the walls below
+    if routes:
+        widths = np.zeros(distance.shape, dtype=np.float64)
+        # Re-evaluate the minimum width at the closest route.  This preserves
+        # per-route widths at junctions without introducing topology.
+        grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+        for route in sorted(routes, key=lambda item: item.route_id):
+            route_distance = np.full(distance.shape, np.inf, dtype=np.float64)
+            segments = list(zip(route.points, route.points[1:]))
+            if endpoint_points is not None:
+                if route.start_endpoint is not None:
+                    endpoint = endpoint_points.get(
+                        (route.start_endpoint.kind, route.start_endpoint.node_id)
+                    )
+                    if endpoint is not None:
+                        segments.insert(0, (endpoint, route.points[0]))
+                if route.end_endpoint is not None:
+                    endpoint = endpoint_points.get(
+                        (route.end_endpoint.kind, route.end_endpoint.node_id)
+                    )
+                    if endpoint is not None:
+                        segments.append((route.points[-1], endpoint))
+            for first, second in segments:
+                delta_x = second.x - first.x
+                delta_y = second.y - first.y
+                length_squared = delta_x * delta_x + delta_y * delta_y
+                if length_squared == 0.0:
+                    continue
+                parameter = ((grid_x - first.x) * delta_x + (grid_y - first.y) * delta_y) / length_squared
+                parameter = np.clip(parameter, 0.0, 1.0)
+                projected_x = first.x + parameter * delta_x
+                projected_y = first.y + parameter * delta_y
+                route_distance = np.minimum(route_distance, np.hypot(grid_x - projected_x, grid_y - projected_y))
+            widths = np.where(
+                route_distance <= distance,
+                np.maximum(widths, float(route.width_hu)),
+                widths,
+            )
+        if settings.slope_irregularity_hu > 0.0:
+            distance = irregular_distance(
+                distance, widths, seed, float(settings.slope_irregularity_hu),
+                world_width_hu, world_height_hu, sampling,
+            )
+        if settings.wall_roughness_hu > 0.0:
+            # D-123: buttresses and gullies in the wall face; the floor radius is never undercut.
+            ridges = rock_ridges(seed, world_width_hu, world_height_hu, sampling)
+            radius = np.maximum(widths / 2.0, 1.0)
+            ramp = np.clip((distance - radius) / (radius * 0.25), 0.0, 1.0)
+            distance = np.maximum(distance + float(settings.wall_roughness_hu) * ridges * ramp, radius)
+        factor = corridor_factor(distance, widths, settings.wall_shape)
+    else:
+        factor = np.zeros(distance.shape, dtype=np.float64)
+
+    outside_noise = normalized_terrain_noise(
+        seed,
+        sampling.grid_width,
+        sampling.grid_height,
+        settings.variation,
+    )
+    noise_strength = 0.04 if settings.variation.value == "SMOOTH" else 0.14
+    protected_stamps: list[tuple[Point2D, float]] = []
+    if base_points:
+        base_r = max(float(base_pad_radius_hu) if base_pad_radius_hu is not None else 0.0, 1280.0)
+        protected_stamps.extend((point, base_r) for point in base_points)
+    if resource_pad_radius_hu is not None and resource_points:
+        protected_stamps.extend((point, float(resource_pad_radius_hu)) for point in resource_points)
+    protected_stamps.extend((point, float(radius)) for point, radius in plot_pads)
+
+    openings = canyon_vista_openings(world_width_hu, world_height_hu, seed, base_points=base_points)
+    wall = perimeter_wall_mask(
+        seed,
+        world_width_hu,
+        world_height_hu,
+        sampling,
+        openings=openings,
+        protected_stamps=tuple(protected_stamps),
+    )
+    gx_w, gy_w = world_grid(world_width_hu, world_height_hu, sampling)
+    to_edge_w = np.minimum(world_width_hu / 2.0 - np.abs(gx_w), world_height_hu / 2.0 - np.abs(gy_w))
+    edge_t = np.clip((to_edge_w - 2800.0) / 1400.0, 0.0, 1.0)
+    wall_sym = np.maximum(wall, wall[::-1, ::-1])
+    wall_damp = np.clip(1.0 - wall_sym / 0.06, 0.0, 1.0) * (edge_t * edge_t * (3.0 - 2.0 * edge_t))
+
+    pad_fields = _canyon_pad_fields(seed, world_width_hu, world_height_hu, sampling)
+    pads = np.zeros(distance.shape, dtype=np.float64)
+    if base_pad_radius_hu is not None and base_points:
+        pads = np.maximum(
+            pads,
+            _canyon_organic_pad_factor(
+                base_points, float(base_pad_radius_hu), world_width_hu, world_height_hu, sampling,
+                seed=seed, pad_fields=pad_fields, sharp=False, outward_damp=wall_damp,
+            ),
+        )
+    if resource_pad_radius_hu is not None and resource_points:
+        pads = np.maximum(
+            pads,
+            _canyon_organic_pad_factor(
+                resource_points, float(resource_pad_radius_hu), world_width_hu, world_height_hu, sampling,
+                seed=seed, pad_fields=pad_fields, sharp=False, outward_damp=wall_damp,
+            ),
+        )
+    for plot_point, plot_radius in plot_pads:  # build plots (D-112 stage 3): same stamp, own radius
+        pads = np.maximum(
+            pads,
+            _canyon_organic_pad_factor(
+                (plot_point,), float(plot_radius), world_width_hu, world_height_hu, sampling,
+                seed=seed, pad_fields=pad_fields, sharp=False, outward_damp=wall_damp,
+            ),
+        )
+    vista_cut: np.ndarray | None = None
+    if openings:
+        gx_v, gy_v = world_grid(world_width_hu, world_height_hu, sampling)
+        vista_cut = vista_opening_mask(gx_v, gy_v, world_width_hu, world_height_hu, openings)
+        # Carve a broad, gentle mountain pass saddle (~24% wall height at the rim) rather than
+        # a sheer Z=0 canal cut, so the player looks over a natural crest into the 3D skybox valley.
+        factor = np.maximum(factor, vista_cut * (1.0 - VISTA_SADDLE_HEIGHT_FRACTION))
+    factor = np.maximum(factor, pads) * (1.0 - wall)
+    pads = pads * (1.0 - wall)
+    normalized_height = np.clip((1.0 - factor) + outside_noise * noise_strength * (1.0 - factor), 0.0, 1.0)
+    heights = normalized_height * float(settings.terrain_height_hu)
+    if settings.floor_relief_hu > 0.0:
+        # D-116: swells on the corridor floor only (weight factor^2 fades to 0 on the walls); pads stay level.
+        relief = smooth_value_noise(
+            seed, 31, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height,
+            float(settings.floor_relief_wavelength_hu),
+        )
+        # Point-symmetric like the layouts the editor produces (core/build_plots.py), so neither team gets the
+        # smoother or rougher half; the average of the field and its rotation is re-stretched around 0.5.
+        relief = np.clip(0.5 + (0.5 * (relief + relief[::-1, ::-1]) - 0.5) * RELIEF_SYMMETRY_GAIN, 0.0, 1.0)
+        stamps = tuple((point, float(base_pad_radius_hu)) for point in base_points) if base_pad_radius_hu is not None else ()
+        if resource_pad_radius_hu is not None:
+            stamps += tuple((point, float(resource_pad_radius_hu)) for point in resource_points)
+        stamps += tuple((point, float(radius)) for point, radius in plot_pads)
+        pad_weight = relief_pad_weight(stamps, world_width_hu, world_height_hu, sampling)
+        # Keep floor relief strictly outside the organic flat clearing of every protected pad.
+        for pt, r in stamps:
+            org = _canyon_organic_pad_factor(
+                (pt,), r, world_width_hu, world_height_hu, sampling,
+                seed=seed, pad_fields=pad_fields, sharp=True, outward_damp=wall_damp,
+            )
+            pad_weight = np.minimum(pad_weight, 1.0 - org * wall_damp)
+        heights = heights + float(settings.floor_relief_hu) * relief * factor * factor * pad_weight
+    intent = factor >= 0.5
+    # D-122: smooth everything, then flatten open junction basins and the protected pads back to floor level.
+    stamps: list[tuple[Point2D, float]] = []
+    if settings.junction_basin_radius_hu > 0.0:
+        stamps += [(point, float(settings.junction_basin_radius_hu)) for point in junction_points]
+    if settings.smoothing_sigma_hu > 0.0:
+        heights = gaussian_smooth(heights, float(settings.smoothing_sigma_hu), world_width_hu, world_height_hu)
+        if base_pad_radius_hu is not None:
+            stamps += [(point, float(base_pad_radius_hu)) for point in base_points]
+        if resource_pad_radius_hu is not None:
+            stamps += [(point, float(resource_pad_radius_hu)) for point in resource_points]
+        stamps += [(point, float(radius)) for point, radius in plot_pads]
+    if settings.wall_roughness_hu > 0.0:
+        ridges = rock_ridges(seed, world_width_hu, world_height_hu, sampling)
+        heights = np.maximum(heights + float(settings.wall_roughness_hu) * ridges * (1.0 - factor), 0.0)
+    if settings.wall_erosion_hu > 0.0:
+        # Point-symmetric: both halves get the same gullies.
+        flow = drainage(heights)
+        flow = 0.5 * (flow + drainage(heights[::-1, ::-1])[::-1, ::-1])
+        carve = float(settings.wall_erosion_hu) * np.clip(flow * 2.0, 0.0, 1.0)
+        heights = np.where(factor >= 0.99, heights, np.maximum(heights - carve, 0.0))
+    if settings.wall_terrace_hu > 0.0:
+        step = float(settings.wall_terrace_hu)
+        drift = smooth_value_noise(
+            seed, 89, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 2200.0
+        )
+        shelves = np.maximum(terraced(heights, step, 0.5 * step * (drift + drift[::-1, ::-1])), 0.0)
+        # Walls and plateaus only; the corridor floor (factor 1) keeps its heights.
+        heights = np.where(factor >= 0.99, heights, shelves)
+    if settings.floor_hills_hu > 0.0 and routes:
+        # Mounds only on open ground: the route centre lane and every pad or basin stay flat.
+        clear = np.maximum(widths * 0.2, HILL_LANE_HALF_HU)  # beyond one raster cell of the route centre
+        lane = np.clip((centre_distance - clear) / np.maximum(widths * 0.3, 1.0), 0.0, 1.0)
+        open_ground = factor >= 0.99
+        keep_flat = pads
+        for point, radius in stamps:
+            keep_flat = np.maximum(
+                keep_flat,
+                _canyon_organic_pad_factor(
+                    (point,), radius, world_width_hu, world_height_hu, sampling,
+                    seed=seed, pad_fields=pad_fields, sharp=False,
+                ),
+            )
+        mounds = floor_mounds(seed, world_width_hu, world_height_hu, sampling)
+        heights = heights + float(settings.floor_hills_hu) * mounds * lane * open_ground * (1.0 - keep_flat)
+    if settings.edge_ridge_hu > 0.0:
+        ridge = edge_ridge(seed, world_width_hu, world_height_hu, sampling, openings=openings)
+        outer_weight = np.maximum((factor <= 0.0).astype(np.float64) * (1.0 - pads), wall)
+        heights = heights + float(settings.edge_ridge_hu) * ridge * outer_weight
+    if float(settings.terrain_height_hu) > 0.0 and float(wall.max()) > 0.0:
+        relief_scale = min(1.2, float(settings.terrain_height_hu) / 1536.0)
+        heights = np.maximum(
+            heights
+            + perimeter_wall_relief(
+                seed, world_width_hu, world_height_hu, sampling, wall, amplitude_hu=PERIMETER_RELIEF_DEPTH_HU * relief_scale
+            ),
+            0.0,
+        )
+    # D-132: away from the routes the pad rims are a short cliff (flat out to 1.25 r, rising over 0.5 r), so the
+    # walkable ground does not end in a wide 20-45 degree ring; along a route the long ramp onto the corridor
+    # floor stays (otherwise routes climbing out of a bowl get steeper).
+    if routes:
+        on_route = np.clip(1.0 - (centre_distance - widths / 2.0) / np.maximum(widths / 2.0, 1.0), 0.0, 1.0)
+    else:
+        on_route = np.zeros(heights.shape, dtype=np.float64)
+    # Release the outer pad rim smoothly once the perimeter wall begins rising (always strictly
+    # outside protected pads via ``pad_keep_clear``) so the wall's talus foot is not squashed
+    # quadratically into a sheer 80-degree cliff.
+    wall_r = np.clip(wall / 0.10, 0.0, 1.0)
+    wall_release = wall_r * wall_r * (3.0 - 2.0 * wall_r)
+    pad_protect = np.zeros(heights.shape, dtype=bool)
+    for point, radius in stamps:
+        wide = _canyon_organic_pad_factor(
+            (point,), radius, world_width_hu, world_height_hu, sampling,
+            seed=seed, pad_fields=pad_fields, sharp=False, outward_damp=wall_damp,
+        )
+        sharp = _canyon_organic_pad_factor(
+            (point,), radius, world_width_hu, world_height_hu, sampling,
+            seed=seed, pad_fields=pad_fields, sharp=True, outward_damp=wall_damp,
+        )
+        mask = (sharp * (1.0 - on_route) + wide * on_route) * (1.0 - wall_release)
+        heights = heights * (1.0 - mask)
+        pad_protect |= mask >= 0.5
+        intent = intent | (mask >= 0.5)
+    # Smooth isolated single-vertex spikes/pits on high walls and near the upper crest (which cause
+    # dark VRAD shadow creases) while leaving corridor floors, routes, junctions and pads untouched.
+    floor_protect = (factor >= 0.98) | pad_protect | (on_route >= 0.5)
+    heights = _smooth_wall_creases(heights, floor_protect)
+    if return_intent:
+        # Intended play area (D-103): corridor floors, lower wall half and
+        # base pads; everything above half the wall height is plateau.
+        return heights, intent
+    return heights

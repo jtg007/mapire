@@ -1,0 +1,78 @@
+{
+  "schema_version": 1,
+  "scenario_type": "DYNAMIC_BUILDING_OBSTRUCTION",
+  "display_name": "Dynamic Building Obstruction",
+  "map_name": "tg_p10nav_dynamic_building_obstruction",
+  "map_dimensions_hu": [8192, 4096],
+  "seed": 20261008,
+  "terrain": {"style": "FLAT", "height_hu": 0},
+  "terrain_material": "source_texture_maker/road_blend_test3",
+  "terrain_material_dependencies": [
+    "materials/source_texture_maker/road_blend_test3.vmt",
+    "materials/common/terrain/terrain_grass_01a.vtf",
+    "materials/source_texture_maker/textur/textur.vtf"
+  ],
+  "bases": {
+    "BE": {"x": -3200, "y": 0, "spawn_entity_class": "emp_building_imp_barracks", "spawn_targetname": "tg_be_barracks"},
+    "NF": {"x": 3200, "y": 0, "spawn_entity_class": "emp_building_nf_barracks", "spawn_targetname": "tg_nf_barracks"}
+  },
+  "resources": [
+    {"id": "be-resource-west", "x": -2600, "y": -1200},
+    {"id": "be-resource-east", "x": -2500, "y": 1500},
+    {"id": "nf-resource-west", "x": 2400, "y": -1450},
+    {"id": "nf-resource-east", "x": 2650, "y": 1150}
+  ],
+  "resource_profile": {"points_per_faction": 2, "rate_per_second": 1.0},
+  "route": {
+    "id": "main_corridor",
+    "type": "main",
+    "width_hu": 384,
+    "points": [[3200, -512], [3200, 0], [-3200, 0], [-3200, 512]],
+    "start_faction": "NF",
+    "end_faction": "BE"
+  },
+  "overview_road_preview": {"shoulder_width_hu": 128, "profile_sigma_hu": 64},
+  "candidate_build_region": {
+    "shape": "polygon",
+    "coordinates_hu": [[-640, -768], [640, -768], [640, 768], [-640, 768]],
+    "placement_status": "candidate_only_native_empires_check_authoritative"
+  },
+  "exterior_bypass_regions": [
+    {"id": "north_open_bypass", "side": "north", "coordinates_hu": [[-1024, 768], [1024, 768], [1024, 1536], [-1024, 1536]]},
+    {"id": "south_open_bypass", "side": "south", "coordinates_hu": [[-1024, -1536], [1024, -1536], [1024, -768], [-1024, -768]]}
+  ],
+  "required_faction": "NF",
+  "required_building_type": "emp_building_nf_radar",
+  "intended_navigation_objective": {
+    "id": "nf_barracks_to_be_barracks",
+    "start_spawn_region": "NF",
+    "start_barracks_targetname": "tg_nf_barracks",
+    "goal_spawn_region": "BE",
+    "goal_barracks_targetname": "tg_be_barracks",
+    "route_id": "main_corridor",
+    "pre_obstruction_segment_hu": [[512, 0], [-512, 0]],
+    "purpose": "planned NF Barracks to BE Barracks travel through the central candidate crossing; native route selection and bot movement are unobserved"
+  },
+  "expected_test_phases": [
+    "confirm_nf_bot_spawns_at_nf_barracks",
+    "confirm_active_nf_to_be_route_before_any_building_is_placed",
+    "observe_bot_enter_the_candidate_crossing_before_build",
+    "record_initial_nf_radar_inventory_as_zero",
+    "request_nf_radar_placement_inside_candidate_region_and_record_native_result",
+    "if_accepted_confirm_dynamic_bypass_and_resume_the_same_be_barracks_objective"
+  ],
+  "expected_dynamic_obstruction_transitions": [
+    {"phase": "pre_build_route", "expected": "native active route from NF Barracks to BE Barracks crosses the candidate region", "evidence_status": "NOT_RUN"},
+    {"phase": "radar_placement", "expected": "normal NF Radar placement request yields an authoritative native accept or reject result", "evidence_status": "NOT_RUN"},
+    {"phase": "post_build_replan", "expected": "if placement is accepted and obstructs the route, the bot uses open exterior bypass space and keeps the BE Barracks objective", "evidence_status": "NOT_RUN"}
+  ],
+  "required_native_setup_capabilities": [
+    "Empires 2.39.4.3522 runtime",
+    "NF Commander-capable team and class setup",
+    "normal NF bot spawn and actor-state observation",
+    "native Empires building-placement request and acceptance result",
+    "active native navigation objective from NF Barracks to BE Barracks",
+    "available faction resource state and resource-income observation",
+    "server logs, process cleanup, and coredump observation"
+  ]
+}

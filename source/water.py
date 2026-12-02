@@ -1,0 +1,243 @@
+"""Deterministic Source 2013 / Empires water brushes, LOD control, cubemaps & offshore clips.
+
+Empires 2.39.4 (Source 2013) renders expensive reflective water reliably only
+when all visible water surfaces share one constant Z plane.  Every official
+Empires water map inspected (``emp_isle``, ``emp_coast``, ``emp_palmbay``,
+``emp_cyclopean``, ``emp_mvalley``, ``emp_chain``) places coplanar water
+brushes at a single world Z paired with ``water_lod_control``
+(``cheapwaterstartdistance 1000``, ``cheapwaterenddistance 2000``) and
+``env_cubemap`` probes.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import math
+
+import numpy as np
+
+from core.terrain.heightfield import HeightField
+
+from .errors import SourceExportError
+from .vmf.brush import axis_aligned_texture_axes, box_solid
+from .vmf.document import Solid, VMFEntity
+from .vmf.ids import DeterministicIdAllocator
+from .vmf.writer import format_float
+from .world_hull import HULL_CEILING_CLEARANCE_HU
+
+DEFAULT_WATER_MATERIAL = "nature/water/water_oceana"
+TROPICAL_WATER_MATERIAL = "common/nature/water/emp_water_tropical"
+LAKE_WATER_MATERIAL = "common/nature/water/emp_water_01_lake"
+
+_NODRAW = "tools/toolsnodraw"
+_CLIP = "tools/toolsclip"
+WATER_TILE_SIZE_HU = 4096.0
+WATER_BRUSH_BOTTOM_MARGIN_HU = 128.0
+WATER_LIGHTMAP_SCALE = 64
+WATER_TEXTURE_SCALE = 0.25
+OFFSHORE_CLIP_INSET_HU = 320.0
+OFFSHORE_CLIP_THICKNESS_HU = 64.0
+CUBEMAP_GRID_STEP_HU = 4096.0
+CUBEMAP_HEIGHT_OFFSET_HU = 96.0
+
+
+@dataclass(frozen=True)
+class WaterGeometry:
+    """Generated world-water brushes, offshore clip walls, and water entities."""
+
+    water_solids: tuple[Solid, ...]
+    clip_solids: tuple[Solid, ...]
+    entities: tuple[VMFEntity, ...]
+    water_level_hu: float
+    water_material: str
+
+
+def _water_box_solid(
+    *,
+    ids: DeterministicIdAllocator,
+    min_x: float,
+    max_x: float,
+    min_y: float,
+    max_y: float,
+    min_z: float,
+    max_z: float,
+    material: str,
+    visgroup_id: int | None,
+) -> Solid:
+    """One Source water brush: top face carries the Water VMT, all other 5 faces are nodraw."""
+
+    first_id = ids.allocate()
+    for _ in range(6):
+        ids.allocate()
+    solid = box_solid(
+        next_id=first_id,
+        min_x_hu=min_x,
+        max_x_hu=max_x,
+        min_y_hu=min_y,
+        max_y_hu=max_y,
+        min_z_hu=min_z,
+        max_z_hu=max_z,
+        material=_NODRAW,
+    )
+    sides = list(solid.sides)
+    top = sides[0]
+    uaxis, vaxis = axis_aligned_texture_axes(top.plane, WATER_TEXTURE_SCALE)
+    sides[0] = replace(
+        top,
+        material=material,
+        uaxis=uaxis,
+        vaxis=vaxis,
+        lightmapscale=WATER_LIGHTMAP_SCALE,
+    )
+    return replace(solid, sides=tuple(sides), visgroup_id=visgroup_id)
+
+
+def build_water_geometry(
+    field: HeightField,
+    water_level_hu: float,
+    *,
+    water_material: str = DEFAULT_WATER_MATERIAL,
+    open_water_edges: tuple[str, ...] = (),
+    ids: DeterministicIdAllocator,
+    visgroup_id: int | None = None,
+    clip_visgroup_id: int | None = None,
+    cheap_start_hu: float = 3000.0,
+    cheap_end_hu: float = 6000.0,
+    include_cubemaps: bool = False,
+) -> WaterGeometry:
+    """Build coplanar water brushes over submerged terrain cells, LOD control, and offshore clips.
+
+    ``include_cubemaps`` defaults to ``False`` because unbaked ``env_cubemap`` entities cause
+    VBSP to patch water VMTs with missing ``c<x>_<y>_<z>.vtf`` references (purple checkerboard
+    on cheap water until ``buildcubemaps`` is run in-client).  Without unbaked cubemaps, DX9
+    expensive water uses real-time ``_rt_WaterReflection`` and distant water falls back cleanly
+    to the map's 2D skybox reflection with zero missing pakfile assets.
+    """
+
+    wl = float(water_level_hu)
+    if not math.isfinite(wl):
+        raise SourceExportError("invalid_water_level", "water_level_hu must be finite", "water_level_hu")
+    if not isinstance(water_material, str) or not water_material.strip() or any(c in water_material for c in '"\r\n'):
+        raise SourceExportError("invalid_water_material", "water_material must be a non-empty VMF-safe string", "water_material")
+
+    half_x = field.world_width_hu / 2.0
+    half_y = field.world_height_hu / 2.0
+    values = np.asarray(field.values, dtype=np.float64)
+    rows, cols = values.shape
+    min_z = min(float(values.min()), wl) - WATER_BRUSH_BOTTOM_MARGIN_HU
+
+    # Subdivide into coarse ~4096-HU cells and emit water brushes ONLY where terrain dips
+    # below water_level_hu (+16 HU margin so shoreline edges always seal cleanly under the beach).
+    nx = max(1, int(math.ceil(field.world_width_hu / WATER_TILE_SIZE_HU)))
+    ny = max(1, int(math.ceil(field.world_height_hu / WATER_TILE_SIZE_HU)))
+    x_edges = np.linspace(-half_x, half_x, nx + 1)
+    y_edges = np.linspace(-half_y, half_y, ny + 1)
+
+    water_solids: list[Solid] = []
+    cubemap_points: list[tuple[float, float]] = []
+    for iy in range(ny):
+        y0, y1 = float(y_edges[iy]), float(y_edges[iy + 1])
+        r0 = max(0, int(math.floor((y0 + half_y) / field.world_height_hu * (rows - 1))))
+        r1 = min(rows - 1, int(math.ceil((y1 + half_y) / field.world_height_hu * (rows - 1))))
+        for ix in range(nx):
+            x0, x1 = float(x_edges[ix]), float(x_edges[ix + 1])
+            c0 = max(0, int(math.floor((x0 + half_x) / field.world_width_hu * (cols - 1))))
+            c1 = min(cols - 1, int(math.ceil((x1 + half_x) / field.world_width_hu * (cols - 1))))
+            cell_min = float(values[r0 : r1 + 1, c0 : c1 + 1].min())
+            if cell_min < wl + 16.0:
+                water_solids.append(
+                    _water_box_solid(
+                        ids=ids,
+                        min_x=x0,
+                        max_x=x1,
+                        min_y=y0,
+                        max_y=y1,
+                        min_z=min_z,
+                        max_z=wl,
+                        material=water_material,
+                        visgroup_id=visgroup_id,
+                    )
+                )
+                cubemap_points.append(((x0 + x1) * 0.5, (y0 + y1) * 0.5))
+
+    entities: list[VMFEntity] = []
+    if water_solids:
+        entities.append(
+            VMFEntity(
+                entity_id=ids.allocate(),
+                classname="water_lod_control",
+                properties=(
+                    ("origin", f"0 0 {format_float(wl + 64.0)}"),
+                    ("cheapwaterstartdistance", format_float(cheap_start_hu)),
+                    ("cheapwaterenddistance", format_float(cheap_end_hu)),
+                ),
+                visgroup_id=visgroup_id,
+            )
+        )
+        if include_cubemaps:
+            # Cap cubemap probes cleanly (every water tile center, thinning if very large map)
+            step = max(1, len(cubemap_points) // 16)
+            for cx, cy in cubemap_points[::step]:
+                ground = field.sample_world(cx, cy)
+                z_probe = max(wl, ground) + CUBEMAP_HEIGHT_OFFSET_HU
+                entities.append(
+                    VMFEntity(
+                        entity_id=ids.allocate(),
+                        classname="env_cubemap",
+                        properties=(
+                            ("origin", f"{format_float(cx)} {format_float(cy)} {format_float(z_probe)}"),
+                            ("cubemapsize", "1"),
+                        ),
+                        visgroup_id=visgroup_id,
+                    )
+                )
+
+    # Offshore tools/toolsclip barriers along open-water edges keep vehicles & infantry inside
+    # the playable map while leaving the ocean horizon 100% unobstructed.
+    clip_solids: list[Solid] = []
+    if open_water_edges:
+        floor_z = min_z - 128.0
+        ceil_z = float(values.max()) + HULL_CEILING_CLEARANCE_HU
+        inset = min(OFFSHORE_CLIP_INSET_HU, min(half_x, half_y) * 0.15)
+        t = OFFSHORE_CLIP_THICKNESS_HU
+        edge_boxes = {
+            "south": (-half_x, half_x, -half_y + inset, -half_y + inset + t),
+            "north": (-half_x, half_x, half_y - inset - t, half_y - inset),
+            "west": (-half_x + inset, -half_x + inset + t, -half_y, half_y),
+            "east": (half_x - inset - t, half_x - inset, -half_y, half_y),
+        }
+        for edge in open_water_edges:
+            if edge not in edge_boxes:
+                continue
+            x0, x1, y0, y1 = edge_boxes[edge]
+            first_id = ids.allocate()
+            for _ in range(6):
+                ids.allocate()
+            solid = box_solid(
+                next_id=first_id,
+                min_x_hu=x0,
+                max_x_hu=x1,
+                min_y_hu=y0,
+                max_y_hu=y1,
+                min_z_hu=floor_z,
+                max_z_hu=ceil_z,
+                material=_CLIP,
+            )
+            clip_solids.append(replace(solid, visgroup_id=clip_visgroup_id))
+
+    return WaterGeometry(
+        water_solids=tuple(water_solids),
+        clip_solids=tuple(clip_solids),
+        entities=tuple(entities),
+        water_level_hu=wl,
+        water_material=water_material,
+    )
+
+
+__all__ = [
+    "DEFAULT_WATER_MATERIAL",
+    "LAKE_WATER_MATERIAL",
+    "TROPICAL_WATER_MATERIAL",
+    "WaterGeometry",
+    "build_water_geometry",
+]

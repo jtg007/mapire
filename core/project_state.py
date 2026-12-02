@@ -1,0 +1,118 @@
+"""The explicit, GUI-independent V2 project state."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import TYPE_CHECKING
+
+from .layout import Base, BuildPlot, GeneratedPropOverride, Junction, ManualProp, Resource, Route
+from .skybox_settings import SkyboxSettings
+from .terrain_settings import TerrainAnalysisSettings, TerrainSettings
+from .texture_settings import TextureSettings
+
+if TYPE_CHECKING:
+    from .terrain.results import TerrainResult
+
+
+CURRENT_SCHEMA_VERSION = 3
+LEGACY_SCHEMA_VERSION = 1
+TOPOLOGY_SCHEMA_VERSION = 2
+
+
+class BorderStyle(Enum):
+    """Surface treatment for the map perimeter."""
+
+    ROCK_EDGE = "rock_edge"
+    FORTIFIED_WALL = "fortified_wall"
+
+
+def _default_terrain_analysis_settings() -> TerrainAnalysisSettings:
+    """Use a visible geometric profile for newly created V2 projects."""
+
+    return TerrainAnalysisSettings(max_slope_degrees=45.0)
+
+
+@dataclass(frozen=True)
+class ProjectState:
+    """All Phase-1 editable data needed to reproduce a V2 project.
+
+    Coordinates are World-Space X/Y values in HU.  The model does not infer
+    GUI coordinates, engine bounds, or hidden layout objects.
+    """
+
+    map_name: str = ""
+    map_width_hu: float = 0.0
+    map_height_hu: float = 0.0
+    seed: int = 0
+    be_base: Base | None = None
+    nf_base: Base | None = None
+    resources: tuple[Resource, ...] = field(default_factory=tuple)
+    routes: tuple[Route, ...] = field(default_factory=tuple)
+    terrain_settings: TerrainSettings = field(default_factory=TerrainSettings)
+    schema_version: int = CURRENT_SCHEMA_VERSION
+    junctions: tuple[Junction, ...] = field(default_factory=tuple)
+    terrain_result: "TerrainResult | None" = None
+    terrain_analysis_settings: TerrainAnalysisSettings = field(default_factory=_default_terrain_analysis_settings)
+    minimap_width_px: int = 512
+    minimap_height_px: int = 512
+    build_plots: tuple[BuildPlot, ...] = field(default_factory=tuple)
+    # D-147: user-placed individual props (moveable, rotatable, ground-snapped, exported 1:1).
+    manual_props: tuple[ManualProp, ...] = field(default_factory=tuple)
+    border_style: BorderStyle = BorderStyle.ROCK_EDGE
+    # D-141: optional custom 2D skybox (panorama + measured atmosphere); None = profile default sky.
+    skybox: SkyboxSettings | None = None
+    # Non-destructive texture slot overrides, presets & paint layer; None = profile defaults.
+    textures: TextureSettings | None = None
+    generated_prop_overrides: tuple[GeneratedPropOverride, ...] = field(default_factory=tuple)
+
+    def __post_init__(self) -> None:
+        if isinstance(self.resources, (list, tuple)):
+            object.__setattr__(self, "resources", tuple(self.resources))
+        if isinstance(self.routes, (list, tuple)):
+            object.__setattr__(self, "routes", tuple(self.routes))
+        if isinstance(self.junctions, (list, tuple)):
+            object.__setattr__(self, "junctions", tuple(self.junctions))
+        if isinstance(self.build_plots, (list, tuple)):
+            object.__setattr__(self, "build_plots", tuple(self.build_plots))
+        if isinstance(self.manual_props, (list, tuple)):
+            object.__setattr__(self, "manual_props", tuple(self.manual_props))
+        if isinstance(self.generated_prop_overrides, (list, tuple)):
+            object.__setattr__(self, "generated_prop_overrides", tuple(self.generated_prop_overrides))
+
+    @property
+    def terrain(self) -> "TerrainResult | None":
+        """Compatibility alias for the retained generated terrain snapshot."""
+
+        return self.terrain_result
+
+    @property
+    def bases(self) -> tuple[Base, ...]:
+        """Return configured bases in deterministic faction order."""
+
+        return tuple(base for base in (self.be_base, self.nf_base) if base is not None)
+
+
+def generation_inputs(state: ProjectState) -> tuple[object, ...]:
+    """Return exactly the state fields consumed by the terrain generator.
+
+    This is the single, GUI-independent definition of terrain freshness used
+    by the command layer and the UI controller alike.  Analysis thresholds,
+    minimap dimensions, and the map name consume the retained result instead
+    of changing it, so edits there must not invalidate committed terrain.
+    The raster resolution is a per-generation caller argument, not stored
+    state, and is therefore not part of this tuple.
+    """
+
+    return (
+        state.map_width_hu,
+        state.map_height_hu,
+        state.seed,
+        state.be_base,
+        state.nf_base,
+        state.resources,
+        state.routes,
+        state.terrain_settings,
+        state.junctions,
+        state.build_plots,
+    )

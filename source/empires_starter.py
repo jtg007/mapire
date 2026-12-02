@@ -1,0 +1,1834 @@
+"""Deterministic Empires starter-candidate VMF translation.
+
+This module is deliberately a Source-layer adapter.  It consumes one
+committed Core ``TerrainResult`` and the immutable layout in ``ProjectState``
+and emits a small, fixed Empires entity set.  It does not claim that the
+result is a playable map: compiler success and an in-game runtime smoke test
+remain separate acceptance stages.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import math
+from pathlib import Path
+from typing import Iterable
+
+import numpy as np
+
+from core import Base, CoreError, EndpointKind, Faction, HeightField, Point2D, ProjectState, Resource, RouteType, TerrainResult, TerrainStyle, ensure_valid, landscape_profile
+from core.texture_settings import BUILTIN_TEXTURE_PRESETS, SLOPE_BLEND_BAND_DEG
+
+from .errors import SourceExportError
+from .base_dressing import BaseDressingAnchor, build_base_dressing_entities
+from .bsp_budget import estimate_generated_usage
+from .displacement.alpha import altitude_alpha_mask, base_apron_alpha_mask, beach_sand_alpha_mask, combine_alpha_masks, patch_alpha_mask, route_alpha_mask, shoreline_alpha_mask, slope_alpha_mask
+from .compiler.detail_vbsp import DETAIL_VBSP_NAME
+from core.props import PropSettings, all_prop_placements, propose_props, tree_rock_min_distance_hu, vista_blockade_placements
+from core.terrain.canyon import VistaOpening, canyon_vista_openings, vista_opening_mask
+from core.terrain.generator import endpoint_points
+from core.terrain.noise import smooth_value_noise
+from .material_catalog import MaterialCatalog
+from .path_overlays import TRACK_MATERIAL, build_path_overlays
+from .prop_catalog import build_prop_entities
+from .export import EMPIRES_TERRAIN_MATERIAL, SourceExportSettings, build_vmf_document, write_vmf_file
+from .size_budget import (
+    LIGHTMAP_SAFE_MAX_TILE_HU,
+    MapSizeBudget,
+    MapSizeBudgetProfile,
+    calculate_aligned_map_size_budget,
+    calculate_map_size_budget,
+)
+from .vmf.document import VMFDocument, VMFEntity, VersionInfo, Visgroup, World
+from .vmf.ids import DeterministicIdAllocator
+from .vmf.writer import VMFWriter, format_float
+from .skybox_2d import SkyboxAtmosphere
+from .skybox_3d import build_skybox_3d
+from .terrain_materials import (
+    SEAMLESS_CLIFF_GRASS_MATERIAL,
+    SEAMLESS_COAST_SAND_GRASS_MATERIAL,
+    SEAMLESS_DIRT_GRASS_MATERIAL,
+    resolve_seamless_material,
+)
+from .water import DEFAULT_WATER_MATERIAL, build_water_geometry
+from .world_hull import build_vista_clip_brushes, build_world_hull
+
+
+BE = Faction.BE
+NF = Faction.NF
+
+BUILDING_LAYOUTS: tuple[str, ...] = ("behind", "across")
+
+# Vehicle factory classnames, evidenced by the entity lump of the official map
+# ``emp_vehicletraining_2013.bsp`` (both ``emp_building_imp_vehiclefactory`` and
+# ``emp_building_nf_vehiclefactory`` appear as ``classname`` values, with
+# ``startBuilt``/``angles`` keys) and by the bot project's
+# ``NATIVE_LINUX_EMPIRES_MILESTONES.md`` (binary class strings).
+# Official maps (as_escort, con_glycencity, con_urbanchaos) set ``model`` on their factories.
+VEHICLE_FACTORY_MODELS: dict[Faction, str] = {
+    BE: "models/Imperial/Buildings/VehicleFactory/imp_vehiclefactory.mdl",
+    NF: "models/NF/Buildings/VehicleFactory/nf_vehiclefactory.mdl",
+}
+
+VEHICLE_FACTORY_CLASSNAMES: dict[Faction, str] = {
+    BE: "emp_building_imp_vehiclefactory",
+    NF: "emp_building_nf_vehiclefactory",
+}
+
+
+PATH_FADE_PER_WIDTH = 0.75  # D-122: one-sided fade of the visible path, relative to its core width
+
+_TERRAIN_GROUP = Visgroup(1, "Terrain", (115, 159, 95))
+_TRACKS_GROUP = Visgroup(2, "Tracks/Overlays", (194, 157, 93))
+_PROPS_GROUP = Visgroup(3, "Props", (85, 150, 140))
+_GAMEPLAY_GROUP = Visgroup(4, "Bases/Gameplay", (201, 106, 89))
+_HULL_GROUP = Visgroup(5, "World-Hull", (112, 139, 175))
+_ENVIRONMENT_GROUP = Visgroup(6, "Environment", (153, 133, 168))
+_SKYBOX_3D_GROUP = Visgroup(7, "3D-Skybox", (130, 165, 200))
+_WATER_GROUP = Visgroup(8, "Water", (68, 152, 208))
+_STARTER_VISGROUPS = (
+    _TERRAIN_GROUP, _TRACKS_GROUP, _PROPS_GROUP, _GAMEPLAY_GROUP, _HULL_GROUP, _ENVIRONMENT_GROUP, _SKYBOX_3D_GROUP, _WATER_GROUP,
+)
+_SEABED_REEF_MATERIAL = "johnshandy/world/blendsandpebblesreef"
+_PRESET_BY_KEY = {preset.key: preset for preset in BUILTIN_TEXTURE_PRESETS}
+
+
+@dataclass(frozen=True)
+class EmpiresStarterProfile:
+    """Fixed, evidence-backed class/key policy plus conservative placement.
+
+    The spacing, footprint, and flatness values are Source-layer placement
+    heuristics.  They are intentionally not presented as universal Empires
+    engine limits; the profile is the explicit place where those testable
+    hypotheses can be changed later.
+    """
+
+    # D-114: atmosphere "day" from the median of 16 official Empires maps (entity lumps):
+    # sky material exists in the client VPK (the former sky_day01_01 does not), sun light
+    # (245,225,180 @ 450), bluish ambient (175,195,205 @ 170), sun pitch -45, fog 4000..16000 HU with
+    # farz = fog end, shadow_control and a wind soundscape (as emp_canyon).  Fog start/end are
+    # per-map choices of the officials (500-12000 / 10000-45000), not engine rules.
+    # Official Empires 2048x2048 HDR+LDR skybox (emp_cyclopean) with CLAMP_S/T set so the zenith has no cube seam.
+    skyname: str = "sky20"
+    sun_light: str = "255 224 176 460"
+    ambient_light: str = "150 182 222 215"
+    sun_pitch_degrees: float = -28.0
+    sun_yaw_degrees: float = 138.0
+    # D-140: env_sun sprite aligned with light_environment (emp_arid/emp_canyon keys).
+    env_sun_enabled: bool = True
+    env_sun_color: str = "255 240 186"
+    env_sun_size: int = 12
+    fog_enabled: bool = True
+    fog_color: str = "162 178 196"
+    fog_start_hu: float = 3500.0
+    fog_end_hu: float = 16000.0
+    # D-139: 1:16 3D-skybox mountain/horizon ring around the map perimeter.
+    # Official Empires BSPs (8/8 with fog + 3D skybox) use identical 1:1 world-HU
+    # fogstart/fogend/fogcolor on env_fog_controller and sky_camera.
+    enable_3d_skybox: bool = True
+    sky_fog_start_hu: float | None = None
+    sky_fog_end_hu: float | None = None
+    # HDR tonemapping via env_tonemap_controller + logic_auto (tuned to emp_canyon so sky never blows out white).
+    tonemap_enabled: bool = True
+    tonemap_min_exposure: float = 0.45
+    tonemap_max_exposure: float = 0.85
+    tonemap_bloom_scale: float = 0.20
+    tonemap_rate: float = 0.25
+    shadow_distance_hu: float = 512.0
+    soundscape: str | None = "d1_canals.util_windgusts"
+    # D-117: decoration (trees, rocks, bushes as prop_static).  0 = none (default, entity counts of existing
+    # exports unchanged); 1 = the measured baseline density of core/props.py.  ``prop_seed_offset`` re-rolls the layout.
+    # D-120: the NF commander vehicle is a tall body with a central origin; official maps set it 59-152 HU (median ~86,
+    # nav comparison on 6 maps) above the ground, the Imperial one 0-32.  At 0 the NF commander sank into the
+    # terrain and the bot's entry trace fell through to the world floor (bot TODO 5.19).
+    nf_commander_height_hu: float = 90.0
+    prop_density: float = 0.0
+    prop_seed_offset: int = 0
+    terrain_tiles_x: int = 4
+    terrain_tiles_y: int = 4
+    # Maximum tile width (D-098): lightmap-safe, fewest displacements.
+    terrain_tile_target_width_hu: float = LIGHTMAP_SAFE_MAX_TILE_HU
+    terrain_power: int = 2
+    # Terrain displacement material (D-097): a verified Empires grass/rock
+    # WorldVertexTransition blend.  ``DEV_TERRAIN_MATERIAL`` stays available.
+    terrain_material: str = EMPIRES_TERRAIN_MATERIAL
+    # Optional slope blend (start, full) in degrees: displacement alpha rises
+    # from 0 at ``start`` to 255 at ``full`` so steep terrain shows the
+    # blend's second texture.  A visual heuristic, not an engine rule.
+    slope_blend_degrees: tuple[float, float] | None = (20.0, 40.0)
+    # D-122 / seamless cliff blend: used instead of ``terrain_material`` when the project asks for
+    # visible paths (``route_path_width_hu`` > 0) or tracks (``route_track_width_hu`` > 0).
+    # Custom ``$seamless_scale`` VMT wraps the stock ``blend_rocklayered01grass_01`` VTFs without
+    # vertical cliff stretching and is packed into the BSP pakfile (D-152).
+    path_material: str = "generic/l01/blend_dirt01grass_01"
+    path_offroad_material: str = SEAMLESS_CLIFF_GRASS_MATERIAL
+    ground_dirt_material: str = SEAMLESS_DIRT_GRASS_MATERIAL
+    # Classic maps can spawn directly at the faction Barracks.  A positive
+    # value opts into additional emp_info_player_* entities for map modes that
+    # need explicit/capture-controlled spawn points; zero emits none.
+    spawn_count_per_faction: int = 0
+    # How many layout resource points are exported per faction.  ``None``
+    # (the default since D-095) exports every layout resource: one primary
+    # with a pre-built refinery per faction, the rest as buildable points;
+    # a point equidistant from both bases is exported as neutral ``mid``.
+    # ``1`` reproduces the historical two-resource export with an omission
+    # warning.  Any other explicit cap fails loudly instead of omitting.
+    max_resource_points_per_faction: int | None = None
+    # Round terrain tile counts up so every core raster node is an exported
+    # displacement vertex (D-096): the analysed heights are the exported ones.
+    align_to_core_grid: bool = True
+    # Powers the aligned export may choose from; the fewest displacements
+    # win (D-098).  ``None`` restricts the choice to ``terrain_power``.
+    # Power 4 is excluded by default (D-101): a 16x16-tile power-4 map
+    # crashed the isolated Empires 2.39.4 server on load (qhull precision
+    # errors); the same raster at power 3 loaded.
+    terrain_power_candidates: tuple[int, ...] | None = (2, 3)
+    building_spacing_hu: float = 512.0
+    building_half_extent_hu: float = 192.0
+    commander_half_extent_hu: float = 96.0
+    placement_clearance_hu: float = 64.0
+    # Arrangement of barracks and refinery around the commander anchor.
+    # ``"behind"`` (default, D-100): both sit away from the enemy base, at
+    # ``building_spacing_hu`` behind the anchor and ``behind_lateral_offset_hu``
+    # to either side, so the forward lane stays open.  ``"across"`` is the
+    # legacy layout (both sideways at ``building_spacing_hu``), which can wall
+    # off a narrow corridor that ends at the base.  Both are hypotheses, not
+    # engine rules.
+    building_layout: str = "behind"
+    behind_lateral_offset_hu: float = 512.0
+    # Half width of the open lane along the base-to-enemy axis.  Building
+    # envelopes must stay at least this far from the axis (D-100).
+    forward_lane_half_width_hu: float = 256.0
+    base_min_separation_hu: float = 1024.0
+    max_building_height_delta_hu: float = 128.0
+    max_building_slope_degrees: float = 25.0
+    # Pre-built vehicle factory per faction (D-100).  The classnames are
+    # evidenced in the official map ``emp_vehicletraining_2013.bsp``; the
+    # placement distances and footprint are hypotheses.  Bot notes measured a
+    # factory rejected at the commander and accepted ~1000 HU away.
+    # Off by default (D-100 revision): on tg_medium_stage1e the spawned
+    # factories overlapped the barracks; the footprint must be modelled as
+    # an oriented, asymmetric box before this is enabled again.
+    export_vehicle_factory: bool = False
+    # Collision envelope: the bot building registry measured the spawned
+    # factory boxes on tg_medium_stage1e at up to ~1950 x 1660 HU, reaching
+    # ~1200 HU from the origin (asymmetric).  1280 covers that; the flat
+    # patch only needs the factory core (``factory_flat_half_extent_hu``).
+    factory_half_extent_hu: float = 1280.0
+    factory_flat_half_extent_hu: float = 512.0
+    factory_min_commander_distance_hu: float = 1024.0
+    # Candidates behind and beside the commander; beside is needed because a
+    # base can sit closer to the map edge than a factory envelope.
+    factory_back_distances_hu: tuple[float, ...] = (2176.0, 1536.0, 1024.0, 512.0, 0.0)
+    factory_lateral_offsets_hu: tuple[float, ...] = (0.0, 2176.0, -2176.0, 2560.0, -2560.0, 3072.0, -3072.0)
+    resource_rate_per_second: float = 1.0
+    resource_prop_model: str = "models/props_wasteland/rockcliff01b.mdl"
+    overview_height_offset_hu: float = 256.0
+    candidate_anchor_offsets_hu: tuple[tuple[float, float], ...] = (
+        (0.0, 0.0),
+        (512.0, 0.0),
+        (-512.0, 0.0),
+        (0.0, 512.0),
+        (0.0, -512.0),
+    )
+
+    def __post_init__(self) -> None:
+        if self.building_layout not in BUILDING_LAYOUTS:
+            raise ValueError(f"building_layout must be one of {BUILDING_LAYOUTS}")
+        if not isinstance(self.export_vehicle_factory, bool):
+            raise ValueError("export_vehicle_factory must be a bool")
+        if self.building_layout == "behind" and (
+            float(self.behind_lateral_offset_hu)
+            < float(self.forward_lane_half_width_hu) + float(self.building_half_extent_hu) + float(self.placement_clearance_hu)
+        ):
+            raise ValueError(
+                "behind_lateral_offset_hu must keep building envelopes outside the forward lane "
+                "(>= forward_lane_half_width_hu + building_half_extent_hu + placement_clearance_hu)"
+            )
+        if not self.factory_back_distances_hu or not self.factory_lateral_offsets_hu:
+            raise ValueError("factory search offsets must not be empty")
+        for name in ("factory_back_distances_hu", "factory_lateral_offsets_hu"):
+            if not all(math.isfinite(float(value)) for value in getattr(self, name)):
+                raise ValueError(f"{name} must contain finite values")
+        if not math.isfinite(float(self.nf_commander_height_hu)) or float(self.nf_commander_height_hu) < 0.0:
+            raise ValueError("nf_commander_height_hu must be a finite number >= 0")
+        if not math.isfinite(float(self.prop_density)) or float(self.prop_density) < 0.0:
+            raise ValueError("prop_density must be a finite number >= 0")
+        if isinstance(self.prop_seed_offset, bool) or not isinstance(self.prop_seed_offset, int):
+            raise ValueError("prop_seed_offset must be an integer")
+        if not self.skyname or any(character in self.skyname for character in '"\r\n'):
+            raise ValueError("skyname must be a non-empty VMF-safe string")
+        for name in ("sun_light", "ambient_light", "fog_color", "env_sun_color"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or any(character in value for character in '"\r\n') or not value.strip():
+                raise ValueError(f"{name} must be a non-empty VMF-safe string")
+        if not isinstance(self.env_sun_enabled, bool):
+            raise ValueError("env_sun_enabled must be a bool")
+        if isinstance(self.env_sun_size, bool) or not isinstance(self.env_sun_size, int) or self.env_sun_size < 1:
+            raise ValueError("env_sun_size must be a positive integer")
+        for name in ("sun_pitch_degrees", "sun_yaw_degrees", "fog_start_hu", "fog_end_hu", "shadow_distance_hu"):
+            if not math.isfinite(float(getattr(self, name))):
+                raise ValueError(f"{name} must be finite")
+        if self.fog_enabled and not 0.0 <= self.fog_start_hu < self.fog_end_hu:
+            raise ValueError("fog needs 0 <= fog_start_hu < fog_end_hu")
+        if not isinstance(self.enable_3d_skybox, bool):
+            raise ValueError("enable_3d_skybox must be a bool")
+        for name in ("sky_fog_start_hu", "sky_fog_end_hu"):
+            val = getattr(self, name)
+            if val is not None and not math.isfinite(float(val)):
+                raise ValueError(f"{name} must be finite or None")
+        if self.sky_fog_start_hu is not None and self.sky_fog_end_hu is not None:
+            if not 0.0 <= float(self.sky_fog_start_hu) < float(self.sky_fog_end_hu):
+                raise ValueError("sky_fog needs 0 <= sky_fog_start_hu < sky_fog_end_hu")
+        if self.soundscape is not None and (not self.soundscape or any(c in self.soundscape for c in '"\r\n')):
+            raise ValueError("soundscape must be None or a non-empty VMF-safe string")
+        if (
+            isinstance(self.spawn_count_per_faction, bool)
+            or not isinstance(self.spawn_count_per_faction, int)
+            or self.spawn_count_per_faction < 0
+        ):
+            raise ValueError("spawn_count_per_faction must be a non-negative integer")
+        if self.spawn_count_per_faction > 4:
+            raise ValueError("spawn_count_per_faction cannot exceed the four-spawn local evidence")
+        for name in ("terrain_tiles_x", "terrain_tiles_y"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if self.max_resource_points_per_faction is not None and (
+            isinstance(self.max_resource_points_per_faction, bool)
+            or not isinstance(self.max_resource_points_per_faction, int)
+            or self.max_resource_points_per_faction < 1
+        ):
+            raise ValueError("max_resource_points_per_faction must be a positive integer")
+        for name in (
+            "building_spacing_hu",
+            "building_half_extent_hu",
+            "commander_half_extent_hu",
+            "placement_clearance_hu",
+            "behind_lateral_offset_hu",
+            "forward_lane_half_width_hu",
+            "factory_half_extent_hu",
+            "factory_flat_half_extent_hu",
+            "factory_min_commander_distance_hu",
+            "base_min_separation_hu",
+            "max_building_height_delta_hu",
+            "max_building_slope_degrees",
+            "resource_rate_per_second",
+            "overview_height_offset_hu",
+            "terrain_tile_target_width_hu",
+        ):
+            value = float(getattr(self, name))
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be finite and > 0")
+        MapSizeBudgetProfile(
+            name="empires_starter_profile",
+            tile_target_width_hu=self.terrain_tile_target_width_hu,
+            power=self.terrain_power,
+            minimum_tiles_x=self.terrain_tiles_x,
+            minimum_tiles_y=self.terrain_tiles_y,
+        )
+        if not self.resource_prop_model or any(character in self.resource_prop_model for character in '"\r\n'):
+            raise ValueError("resource_prop_model must be a non-empty VMF-safe string")
+        if (
+            not isinstance(self.terrain_material, str)
+            or not self.terrain_material.strip()
+            or any(character in self.terrain_material for character in '"\r\n')
+        ):
+            raise ValueError("terrain_material must be a non-empty VMF-safe string")
+        if self.slope_blend_degrees is not None:
+            start, full = (float(value) for value in self.slope_blend_degrees)
+            if not (math.isfinite(start) and math.isfinite(full) and 0.0 <= start < full <= 90.0):
+                raise ValueError("slope_blend_degrees must satisfy 0 <= start < full <= 90")
+        if not self.candidate_anchor_offsets_hu:
+            raise ValueError("candidate_anchor_offsets_hu must not be empty")
+        for offset in self.candidate_anchor_offsets_hu:
+            if len(offset) != 2 or not all(math.isfinite(float(value)) for value in offset):
+                raise ValueError("candidate anchor offsets must be finite x/y pairs")
+
+
+    def with_skybox_atmosphere(self, skyname: str, atmosphere: SkyboxAtmosphere) -> EmpiresStarterProfile:
+        """Return a copy of this profile synced to a converted 2D skybox's sun and horizon fog."""
+
+        return replace(
+            self,
+            skyname=skyname,
+            sun_pitch_degrees=float(atmosphere.sun_pitch_degrees),
+            sun_yaw_degrees=float(atmosphere.sun_yaw_degrees),
+            sun_light=atmosphere.sun_light,
+            ambient_light=atmosphere.ambient_light,
+            env_sun_enabled=True,
+            env_sun_color=atmosphere.env_sun_color,
+            fog_enabled=True,
+            fog_color=atmosphere.fog_color,
+        )
+
+
+DEFAULT_EMPIRES_STARTER_PROFILE = EmpiresStarterProfile()
+
+
+@dataclass(frozen=True)
+class StarterDiagnostic:
+    code: str
+    message: str
+
+
+@dataclass(frozen=True)
+class StarterPlacement:
+    faction: Faction
+    yaw_degrees: float
+    commander_origin: tuple[float, float, float]
+    barracks_origin: tuple[float, float, float]
+    refinery_origin: tuple[float, float, float]
+    vehicle_factory_origin: tuple[float, float, float] | None = None
+
+
+@dataclass(frozen=True)
+class StarterResourceLink:
+    faction: Faction | None
+    resource_id: str
+    resource_origin: tuple[float, float, float]
+    resource_targetname: str
+    refinery_targetname: str
+
+
+@dataclass(frozen=True)
+class StarterExtraResource:
+    """One exported layout resource without a pre-built refinery.
+
+    Extra points are ordinary buildable resource spots: the commander can
+    construct a refinery on them in game.  They reuse the verified
+    ``emp_resource_point``/``_prop`` entity logic; only the pre-built
+    refinery link is absent.
+    """
+
+    faction: Faction | None
+    resource_id: str
+    resource_origin: tuple[float, float, float]
+    resource_targetname: str
+
+
+@dataclass(frozen=True)
+class EmpiresStarterBuildResult:
+    """Structured immutable outcome of one starter-candidate build."""
+
+    success: bool
+    document: VMFDocument | None = None
+    diagnostics: tuple[StarterDiagnostic, ...] = ()
+    warnings: tuple[str, ...] = ()
+    placements: tuple[StarterPlacement, ...] = ()
+    resource_links: tuple[StarterResourceLink, ...] = ()
+    extra_resources: tuple[StarterExtraResource, ...] = ()
+    entity_inventory: tuple[tuple[str, int], ...] = ()
+    map_size_budget: MapSizeBudget | None = None
+
+    @property
+    def errors(self) -> tuple[StarterDiagnostic, ...]:
+        """Alias for callers that use the validation vocabulary."""
+
+        return self.diagnostics
+
+    def require_document(self) -> VMFDocument:
+        if not self.success or self.document is None:
+            detail = "; ".join(f"{item.code}: {item.message}" for item in self.diagnostics)
+            raise SourceExportError("starter_build_failed", detail or "starter candidate was not built")
+        return self.document
+
+
+def _failure(code: str, message: str) -> EmpiresStarterBuildResult:
+    return EmpiresStarterBuildResult(
+        success=False,
+        diagnostics=(StarterDiagnostic(code, message),),
+    )
+
+
+def _point_text(point: tuple[float, float, float]) -> str:
+    return " ".join(format_float(value) for value in point)
+
+
+def _angles(yaw_degrees: float) -> str:
+    return f"0 {format_float(yaw_degrees)} 0"
+
+
+def _entity(
+    allocator: DeterministicIdAllocator,
+    classname: str,
+    properties: Iterable[tuple[str, str]],
+    *,
+    connections: Iterable[tuple[str, str]] = (),
+) -> VMFEntity:
+    return VMFEntity(
+        entity_id=allocator.allocate(),
+        classname=classname,
+        properties=tuple(properties),
+        connections=tuple(connections),
+    )
+
+
+def _origin(field: HeightField, x: float, y: float, z_offset: float = 0.0) -> tuple[float, float, float]:
+    return (float(x), float(y), float(field.sample_world(x, y) + z_offset))
+
+
+def _distance(first: Base | Resource, second: Base | Resource) -> float:
+    return math.hypot(float(first.x) - float(second.x), float(first.y) - float(second.y))
+
+
+def _inside(field: HeightField, x: float, y: float, envelope: float) -> bool:
+    return (
+        -field.world_width_hu / 2.0 + envelope <= x <= field.world_width_hu / 2.0 - envelope
+        and -field.world_height_hu / 2.0 + envelope <= y <= field.world_height_hu / 2.0 - envelope
+    )
+
+
+def _patch_measurement(field: HeightField, x: float, y: float, radius: float) -> tuple[float, float, float] | None:
+    samples: list[float] = []
+    for dx, dy in (
+        (0.0, 0.0),
+        (-radius, -radius),
+        (-radius, radius),
+        (radius, -radius),
+        (radius, radius),
+    ):
+        try:
+            samples.append(field.sample_world(x + dx, y + dy))
+        except ValueError:
+            return None
+    minimum = min(samples)
+    maximum = max(samples)
+    delta = maximum - minimum
+    slope = math.degrees(math.atan2(delta, max(1.0, radius * 2.0)))
+    return minimum, delta, slope
+
+
+def _assignment(
+    resources: tuple[Resource, ...],
+    be_base: Base,
+    nf_base: Base,
+) -> tuple[Resource, Resource] | None:
+    """Choose one distinct resource for each base, rejecting equal best pairs."""
+
+    choices: list[tuple[float, str, str, Resource, Resource]] = []
+    ordered = tuple(sorted(resources, key=lambda item: (item.resource_id, item.x, item.y)))
+    for be_resource in ordered:
+        for nf_resource in ordered:
+            if be_resource.resource_id == nf_resource.resource_id:
+                continue
+            cost = _distance(be_base, be_resource) + _distance(nf_base, nf_resource)
+            choices.append((cost, be_resource.resource_id, nf_resource.resource_id, be_resource, nf_resource))
+    if not choices:
+        return None
+    choices.sort(key=lambda item: (item[0], item[1], item[2]))
+    best = choices[0]
+    if len(choices) > 1 and math.isclose(choices[1][0], best[0], rel_tol=0.0, abs_tol=1e-9):
+        return None
+    return best[3], best[4]
+
+
+def _extra_resources(
+    field: HeightField,
+    resources: tuple[Resource, ...],
+    be_base: Base,
+    nf_base: Base,
+    primaries: tuple[Resource, Resource],
+    profile: EmpiresStarterProfile,
+) -> tuple[StarterExtraResource, ...] | StarterDiagnostic:
+    """Assign non-primary layout resources to their nearest faction base.
+
+    With the historical ``max_resource_points_per_faction == 1`` this
+    returns an empty tuple and the caller keeps the omit-with-warning path.
+    A larger limit exports every layout resource and fails loudly on ties
+    or over-cap layouts instead of omitting silently.
+    """
+
+    primary_ids = {resource.resource_id for resource in primaries}
+    ordered = tuple(sorted(resources, key=lambda item: (item.resource_id, item.x, item.y)))
+    leftovers = tuple(item for item in ordered if item.resource_id not in primary_ids)
+    if profile.max_resource_points_per_faction == 1:
+        return ()
+    assigned: list[StarterExtraResource] = []
+    per_faction: dict[Faction, int] = {BE: 1, NF: 1}
+    limit = profile.max_resource_points_per_faction
+    neutral_count = 0
+    for resource in leftovers:
+        be_distance = _distance(be_base, resource)
+        nf_distance = _distance(nf_base, resource)
+        if math.isclose(be_distance, nf_distance, rel_tol=0.0, abs_tol=1e-9):
+            if limit is not None:
+                return StarterDiagnostic(
+                    "ambiguous_extra_resource_assignment",
+                    f"extra resource {resource.resource_id!r} is equidistant from both bases",
+                )
+            neutral_count += 1
+            assigned.append(
+                StarterExtraResource(
+                    faction=None,
+                    resource_id=resource.resource_id,
+                    resource_origin=_origin(field, resource.x, resource.y),
+                    resource_targetname=f"tg_mid_resource_{neutral_count:02d}",
+                )
+            )
+            continue
+        faction = BE if be_distance < nf_distance else NF
+        per_faction[faction] += 1
+        if limit is not None and per_faction[faction] > limit:
+            return StarterDiagnostic(
+                "too_many_resources",
+                f"faction {faction.value} needs {per_faction[faction]} resource points "
+                f"but the profile allows {profile.max_resource_points_per_faction}",
+            )
+        prefix = "be" if faction is BE else "nf"
+        index = per_faction[faction]
+        assigned.append(
+            StarterExtraResource(
+                faction=faction,
+                resource_id=resource.resource_id,
+                resource_origin=_origin(field, resource.x, resource.y),
+                resource_targetname=f"tg_{prefix}_resource_{index:02d}",
+            )
+        )
+    return tuple(assigned)
+
+
+def _effective_alpha_mask(
+    field: HeightField, profile: EmpiresStarterProfile, alpha_mask: HeightField | None
+) -> HeightField | None:
+    """Combine the caller mask with the profile slope blend (per-node maximum)."""
+
+    if profile.slope_blend_degrees is None:
+        return alpha_mask
+    start, full = profile.slope_blend_degrees
+    slope = slope_alpha_mask(field, start_degrees=float(start), full_degrees=float(full))
+    return slope if alpha_mask is None else combine_alpha_masks(alpha_mask, slope)
+
+
+@dataclass(frozen=True)
+class StarterSurface:
+    """Terrain materials and per-node blend exactly as the starter export writes them (D-144).
+
+    ``alpha_mask`` is 0 = ``$basetexture`` (grass) … 1 = ``$basetexture2`` (rock/earth); ``path_mask`` > 0
+    marks the ground whose displacement tiles use ``path_material`` instead of ``material``.
+    """
+
+    material: str
+    path_material: str | None
+    alpha_mask: HeightField | None
+    path_mask: HeightField | None
+    path_alpha_mask: HeightField | None = None
+    seabed_material: str | None = None
+    water_level_hu: float | None = None
+
+
+def _perimeter_rock_alpha_mask(
+    field: HeightField,
+    openings: tuple[VistaOpening, ...] = (),
+) -> HeightField:
+    """Blend the outer closed canyon crest strip to cliff rock while keeping open vista valleys grassy."""
+
+    xs = np.linspace(-field.world_width_hu / 2.0, field.world_width_hu / 2.0, field.grid_width)
+    ys = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, field.grid_height)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    to_edge = np.minimum(field.world_width_hu / 2.0 - np.abs(grid_x), field.world_height_hu / 2.0 - np.abs(grid_y))
+    min_dim = min(field.world_width_hu, field.world_height_hu)
+    crest = min(256.0, 0.03 * min_dim)
+    fade = min(384.0, 0.045 * min_dim)
+    t = np.clip(1.0 - (to_edge - crest) / max(fade, 1.0), 0.0, 1.0)
+    values = t * t * (3.0 - 2.0 * t)
+    if openings:
+        cut = vista_opening_mask(grid_x, grid_y, field.world_width_hu, field.world_height_hu, openings)
+        values = values * (1.0 - cut)
+    return HeightField(
+        values=values,
+        world_width_hu=field.world_width_hu,
+        world_height_hu=field.world_height_hu,
+        grid_width=field.grid_width,
+        grid_height=field.grid_height,
+    )
+
+
+def _canyon_openings_for_state(project_state: ProjectState, field: HeightField) -> tuple[VistaOpening, ...]:
+    if project_state.terrain_settings.style not in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+        return ()
+    base_pts = tuple(Point2D(b.x, b.y) for b in (project_state.be_base, project_state.nf_base) if b is not None)
+    return canyon_vista_openings(field.world_width_hu, field.world_height_hu, project_state.seed, base_points=base_pts)
+
+
+def _apply_cliff_moss_pockets(
+    field: HeightField,
+    alpha_mask: HeightField | None,
+    seed: int,
+    perimeter_rock: HeightField,
+) -> HeightField | None:
+    """Blend subtle grass/moss alpha pockets onto gentler wall shelves without touching the outer seam.
+
+    Keeps steep-wall alpha >= 0.52 so VBSP detail grass sprites (which fade out at alpha 0.50) never
+    sprout sideways out of cliffs, and preserves 1.0 pure rock along the closed 3D-skybox seam.
+    """
+
+    if alpha_mask is None:
+        return None
+    gy, gx = np.gradient(
+        field.values,
+        field.world_height_hu / max(field.grid_height - 1, 1),
+        field.world_width_hu / max(field.grid_width - 1, 1),
+    )
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+    broad = smooth_value_noise(
+        seed, 131, field.world_width_hu, field.world_height_hu, field.grid_width, field.grid_height, 1300.0
+    )
+    fine = smooth_value_noise(
+        seed, 137, field.world_width_hu, field.world_height_hu, field.grid_width, field.grid_height, 540.0
+    )
+    sym = 0.65 * (0.5 * (broad + broad[::-1, ::-1])) + 0.35 * (0.5 * (fine + fine[::-1, ::-1]))
+    pocket = np.clip((sym - 0.48) / 0.28, 0.0, 1.0)
+    pocket = pocket * pocket * (3.0 - 2.0 * pocket)
+    # Strongest on 28-54 deg benches/pockets, tapering cleanly to 0 on sheer >64 deg walls.
+    ledge_weight = np.clip((64.0 - slope_deg) / 26.0, 0.0, 1.0)
+    wall_only = np.clip((alpha_mask.values - 0.55) / 0.35, 0.0, 1.0)
+    inside_seam = 1.0 - np.clip(perimeter_rock.values, 0.0, 1.0)
+    reduction = 0.46 * pocket * ledge_weight * wall_only * inside_seam
+    blended = alpha_mask.values - reduction
+    # On steep rock (>= 32 deg) stay >= 0.52 so grass detail sprites never spawn sideways on cliffs.
+    blended = np.where(slope_deg >= 32.0, np.maximum(blended, np.minimum(alpha_mask.values, 0.52)), blended)
+    blended = np.clip(blended, 0.0, 1.0)
+    return HeightField(
+        values=blended,
+        world_width_hu=alpha_mask.world_width_hu,
+        world_height_hu=alpha_mask.world_height_hu,
+        grid_width=alpha_mask.grid_width,
+        grid_height=alpha_mask.grid_height,
+    )
+
+
+def effective_track_options(project_state: ProjectState) -> tuple[float, bool]:
+    """Return ``(effective_track_width_hu, main_only)`` shared by export and 2D/3D previews."""
+
+    base_width = max(float(project_state.terrain_settings.route_track_width_hu), 0.0)
+    if base_width <= 0.0:
+        return (0.0, False)
+    style = project_state.terrain_settings.style
+    lprofile = landscape_profile(style)
+    if project_state.textures is not None:
+        look = project_state.textures.look
+    elif style in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA) and lprofile.default_texture_preset in _PRESET_BY_KEY:
+        look = _PRESET_BY_KEY[lprofile.default_texture_preset].look
+    else:
+        look = None
+    if look is None:
+        return (base_width, False)
+    mode = str(look.track_overlay_mode)
+    if mode == "none":
+        return (0.0, False)
+    scale = max(float(look.track_width_scale), 0.0)
+    if scale <= 0.0:
+        return (0.0, False)
+    return (base_width * scale, mode == "main")
+
+
+def starter_surface(
+    project_state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+    *,
+    alpha_mask: HeightField | None = None,
+    catalog: MaterialCatalog | None = None,
+) -> StarterSurface:
+    """Single source of the exported terrain blend; the GUI appearance preview reads the same values."""
+
+    style = project_state.terrain_settings.style
+    lprofile = landscape_profile(style)
+    implicit_preset = (
+        _PRESET_BY_KEY.get(lprofile.default_texture_preset)
+        if project_state.textures is None
+        and style in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA)
+        and lprofile.default_texture_preset
+        else None
+    )
+    slots = (
+        project_state.textures.slots
+        if project_state.textures is not None
+        else (implicit_preset.slots if implicit_preset is not None else None)
+    )
+    look = (
+        project_state.textures.look
+        if project_state.textures is not None
+        else (implicit_preset.look if implicit_preset is not None else None)
+    )
+    water_level_hu: float | None = (
+        project_state.terrain_result.water_level_hu
+        if project_state.terrain_result is not None and project_state.terrain_result.style is style
+        else (280.0 if lprofile.uses_water else None)
+    )
+    patch_strength = (
+        float(look.ground_noise_strength)
+        if look is not None and look.ground_noise_strength is not None
+        else float(project_state.terrain_settings.ground_patch_strength)
+    )
+    if patch_strength > 0.0:
+        patches = patch_alpha_mask(field, strength=patch_strength, seed=project_state.seed)
+        alpha_mask = patches if alpha_mask is None else combine_alpha_masks(patches, alpha_mask)
+    path_width = float(project_state.terrain_settings.route_path_width_hu)
+    path_mask = None
+    if path_width > 0.0 and (look is None or look.track_overlay_mode != "none"):
+        path_mask = route_alpha_mask(
+            field, project_state.routes, core_width_hu=path_width,
+            fade_width_hu=path_width * PATH_FADE_PER_WIDTH, endpoint_points=endpoint_points(project_state),
+            jitter_hu=float(project_state.terrain_settings.route_path_jitter_hu), seed=project_state.seed,
+        )
+        alpha_mask = path_mask if alpha_mask is None else combine_alpha_masks(path_mask, alpha_mask)
+    perimeter_rock: HeightField | None = None
+    if style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+        perimeter_rock = _perimeter_rock_alpha_mask(field, _canyon_openings_for_state(project_state, field))
+        alpha_mask = perimeter_rock if alpha_mask is None else combine_alpha_masks(alpha_mask, perimeter_rock)
+    beach_sand_mask: HeightField | None = None
+    if water_level_hu is not None:
+        beach_sand_mask = beach_sand_alpha_mask(
+            field,
+            water_level_hu,
+            sand_band_hu=56.0 if style is TerrainStyle.ISLANDS else 44.0,
+            fade_band_hu=62.0 if style is TerrainStyle.ISLANDS else 52.0,
+            max_slope_degrees=21.0,
+            seed=project_state.seed,
+        )
+    track_width = float(project_state.terrain_settings.route_track_width_hu)
+    # D-125: the track look uses the blend with the large cliff texture; the default blend tiles its rock
+    # four times smaller and reads as gravel on high walls (seen in-game).
+    surface_material = profile.terrain_material if track_width <= 0.0 else profile.path_offroad_material
+    dirt_mask: HeightField | None = None
+    dirt_material: str | None = None
+    path_alpha: HeightField | None = None
+    wear_scale = float(look.route_base_wear) if look is not None else 1.0
+    if water_level_hu is not None and path_mask is None:
+        # On Coast/Islands, beach/submerged tiles use ``blend_coast_sand_grass_seamless`` with their OWN
+        # dedicated ``beach_sand_mask`` (1 = golden sand near water -> 0 = identical lush grass inland),
+        # while inland/cliff tiles use ``blend_coast_rock_grass_seamless`` with slope alpha (0 = identical
+        # lush grass -> 1 = coastal cliff rock).  Every tile edge meets at alpha=0 lush grass -> ZERO seams!
+        dirt_mask = beach_sand_mask
+        path_alpha = beach_sand_mask
+        dirt_material = (
+            slots.path_material if slots is not None and slots.path_material is not None
+            else SEAMLESS_COAST_SAND_GRASS_MATERIAL
+        )
+    elif path_mask is None and track_width > 0.0 and wear_scale > 0.0:
+        # Ground base yards with worn dirt/earth and give track routes a subtle, defined dirt bed
+        # on flat floor tiles (steep wall tiles keep the cliff rock blend via path_max_slope_degrees).
+        base_centers = tuple(
+            (float(base.x), float(base.y))
+            for base in (project_state.be_base, project_state.nf_base)
+            if base is not None
+        )
+        if base_centers:
+            dirt_mask = base_apron_alpha_mask(
+                field,
+                base_centers,
+                peak_strength=min(1.0, 0.82 * wear_scale),
+                seed=project_state.seed,
+            )
+        eff_track_width, track_main_only = effective_track_options(project_state)
+        if project_state.routes and eff_track_width > 0.0:
+            bed_routes = project_state.routes
+            if track_main_only:
+                mains = tuple(r for r in bed_routes if r.route_type is RouteType.MAIN)
+                bed_routes = mains if mains else tuple(
+                    r for r in bed_routes
+                    if r.start_endpoint.kind is not EndpointKind.RESOURCE
+                    and r.end_endpoint.kind is not EndpointKind.RESOURCE
+                )
+            if bed_routes:
+                track_bed = route_alpha_mask(
+                    field,
+                    bed_routes,
+                    core_width_hu=max(72.0, eff_track_width * 0.55),
+                    fade_width_hu=max(96.0, eff_track_width * 0.75),
+                    endpoint_points=endpoint_points(project_state),
+                    jitter_hu=96.0,
+                    seed=project_state.seed,
+                    strength=min(1.0, 0.62 * wear_scale),
+                )
+                gy, gx = np.gradient(
+                    np.asarray(field.values, dtype=np.float64),
+                    field.world_height_hu / max(field.grid_height - 1, 1),
+                    field.world_width_hu / max(field.grid_width - 1, 1),
+                )
+                slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+                flat_gate = np.clip((22.0 - slope_deg) / 6.0, 0.0, 1.0)
+                track_bed = HeightField(
+                    np.asarray(track_bed.values, dtype=np.float64) * flat_gate,
+                    field.world_width_hu,
+                    field.world_height_hu,
+                )
+                dirt_mask = track_bed if dirt_mask is None else combine_alpha_masks(dirt_mask, track_bed)
+        if dirt_mask is not None and float(np.asarray(dirt_mask.values).max()) > 0.0:
+            alpha_mask = dirt_mask if alpha_mask is None else combine_alpha_masks(alpha_mask, dirt_mask)
+            dirt_material = profile.ground_dirt_material
+    effective_profile = profile
+    if look is not None and profile.slope_blend_degrees is not None:
+        start_deg = float(look.slope_threshold_degrees)
+        full_deg = min(89.0, start_deg + SLOPE_BLEND_BAND_DEG)
+        effective_profile = replace(profile, slope_blend_degrees=(start_deg, full_deg))
+    effective_alpha = _effective_alpha_mask(field, effective_profile, alpha_mask)
+    if look is not None and float(look.altitude_blend_strength) > 0.0:
+        alt_mask = altitude_alpha_mask(field, strength=float(look.altitude_blend_strength))
+        effective_alpha = alt_mask if effective_alpha is None else combine_alpha_masks(effective_alpha, alt_mask)
+    if beach_sand_mask is not None and effective_alpha is not None and path_mask is None:
+        # Suppress rock blend smoothly wherever beach sand is active so sand_grass <-> rock_grass tile
+        # edges always meet at alpha=0 lush grass (100% seamless with zero tile boundaries).
+        no_sand_gate = np.clip(1.0 - np.asarray(beach_sand_mask.values, dtype=np.float64) * 4.0, 0.0, 1.0)
+        effective_alpha = HeightField(
+            values=np.asarray(effective_alpha.values, dtype=np.float64) * no_sand_gate,
+            world_width_hu=effective_alpha.world_width_hu,
+            world_height_hu=effective_alpha.world_height_hu,
+            grid_width=effective_alpha.grid_width,
+            grid_height=effective_alpha.grid_height,
+        )
+    if perimeter_rock is not None and path_mask is None:
+        effective_alpha = _apply_cliff_moss_pockets(field, effective_alpha, project_state.seed, perimeter_rock)
+    resolved_path_mask = path_mask if path_mask is not None else dirt_mask
+    resolved_path_material = (
+        profile.path_material if path_mask is not None else dirt_material
+    )
+    resolved_main = surface_material if path_mask is None else profile.path_offroad_material
+    if slots is not None:
+        if slots.main_material is not None:
+            resolved_main = resolve_seamless_material(
+                slots.main_material,
+                catalog=catalog,
+                repeat_hu=slots.seamless_repeat_hu,
+                auto_seamless=slots.auto_seamless,
+            )
+        elif slots.seamless_repeat_hu is not None:
+            resolved_main = resolve_seamless_material(
+                resolved_main,
+                catalog=catalog,
+                repeat_hu=slots.seamless_repeat_hu,
+                auto_seamless=slots.auto_seamless,
+            )
+        if resolved_path_mask is not None:
+            raw_path = slots.path_material if slots.path_material is not None else resolved_path_material
+            if raw_path is not None:
+                resolved_path_material = resolve_seamless_material(
+                    raw_path,
+                    catalog=catalog,
+                    repeat_hu=slots.seamless_repeat_hu,
+                    auto_seamless=slots.auto_seamless,
+                )
+    # With ``blend_coast_sand_grass_seamless``, submerged seabed & beaches already render as continuous
+    # golden sand seamlessly transitioning to lush grass without requiring a 3rd tile switch.
+    return StarterSurface(
+        material=resolved_main,
+        path_material=resolved_path_material,
+        alpha_mask=effective_alpha,
+        path_mask=resolved_path_mask,
+        path_alpha_mask=path_alpha,
+        seabed_material=None,
+        water_level_hu=water_level_hu,
+    )
+
+
+def _existing_max_id(document: VMFDocument) -> int:
+    ids = [document.world.vmf_id]
+    ids.extend(solid.vmf_id for solid in document.world.solids)
+    ids.extend(side.vmf_id for solid in document.world.solids for side in solid.sides)
+    ids.extend(entity.entity_id for entity in document.entities)
+    return max(ids)
+
+
+def _placement_boxes(
+    placement: StarterPlacement,
+    profile: EmpiresStarterProfile,
+) -> tuple[tuple[float, float, float], ...]:
+    envelope = profile.building_half_extent_hu + profile.placement_clearance_hu
+    commander_envelope = profile.commander_half_extent_hu + profile.placement_clearance_hu
+    return (
+        (placement.commander_origin[0], placement.commander_origin[1], commander_envelope),
+        (placement.barracks_origin[0], placement.barracks_origin[1], envelope),
+        (placement.refinery_origin[0], placement.refinery_origin[1], envelope),
+    )
+
+
+def _boxes_collide(
+    first: Iterable[tuple[float, float, float]],
+    second: Iterable[tuple[float, float, float]],
+) -> bool:
+    """True when any square envelope ``(x, y, radius)`` of one set overlaps the other."""
+
+    second_boxes = tuple(second)
+    for first_x, first_y, first_radius in first:
+        for second_x, second_y, second_radius in second_boxes:
+            if (
+                abs(first_x - second_x) < first_radius + second_radius
+                and abs(first_y - second_y) < first_radius + second_radius
+            ):
+                return True
+    return False
+
+
+def _placements_overlap(
+    first: StarterPlacement,
+    second: StarterPlacement,
+    profile: EmpiresStarterProfile,
+) -> bool:
+    return _boxes_collide(_placement_boxes(first, profile), _placement_boxes(second, profile))
+
+
+def _lane_blocked(
+    origin: tuple[float, float],
+    target: tuple[float, float],
+    center: tuple[float, float],
+    radius: float,
+    lane_half_width: float,
+) -> bool:
+    """Conservative test whether a square envelope touches the lane origin->target.
+
+    The envelope is replaced by its circumscribed circle, so the test can only
+    over-report blocking, never miss it.
+    """
+
+    axis_x = target[0] - origin[0]
+    axis_y = target[1] - origin[1]
+    length = math.hypot(axis_x, axis_y)
+    if length <= 0.0:
+        return False
+    unit_x = axis_x / length
+    unit_y = axis_y / length
+    rel_x = center[0] - origin[0]
+    rel_y = center[1] - origin[1]
+    along = rel_x * unit_x + rel_y * unit_y
+    across = abs(-rel_x * unit_y + rel_y * unit_x)
+    circumscribed = radius * math.sqrt(2.0)
+    return along + circumscribed > 0.0 and along - circumscribed < length and across - circumscribed < lane_half_width
+
+
+def _placement(
+    field: HeightField,
+    base: Base,
+    opposing: Base,
+    profile: EmpiresStarterProfile,
+) -> StarterPlacement | StarterDiagnostic:
+    yaw = math.degrees(math.atan2(opposing.y - base.y, opposing.x - base.x)) % 360.0
+    forward = (math.cos(math.radians(yaw)), math.sin(math.radians(yaw)))
+    right = (-forward[1], forward[0])
+    footprint = max(profile.building_half_extent_hu, profile.commander_half_extent_hu) + profile.placement_clearance_hu
+    for offset_x, offset_y in profile.candidate_anchor_offsets_hu:
+        anchor_x = float(base.x) + float(offset_x)
+        anchor_y = float(base.y) + float(offset_y)
+        commander_xy = (anchor_x, anchor_y)
+        if profile.building_layout == "behind":
+            # Both buildings sit away from the enemy (-forward), mirrored
+            # sideways, so the forward lane from the commander stays free.
+            back_x = anchor_x - forward[0] * profile.building_spacing_hu
+            back_y = anchor_y - forward[1] * profile.building_spacing_hu
+            side_x = right[0] * profile.behind_lateral_offset_hu
+            side_y = right[1] * profile.behind_lateral_offset_hu
+            barracks_xy = (back_x + side_x, back_y + side_y)
+            refinery_xy = (back_x - side_x, back_y - side_y)
+        else:
+            barracks_xy = (
+                anchor_x + right[0] * profile.building_spacing_hu,
+                anchor_y + right[1] * profile.building_spacing_hu,
+            )
+            refinery_xy = (
+                anchor_x - right[0] * profile.building_spacing_hu,
+                anchor_y - right[1] * profile.building_spacing_hu,
+            )
+        if not all(_inside(field, x, y, footprint) for x, y in (commander_xy, barracks_xy, refinery_xy)):
+            continue
+        commander_patch = _patch_measurement(field, *commander_xy, profile.commander_half_extent_hu)
+        barracks_patch = _patch_measurement(field, *barracks_xy, profile.building_half_extent_hu)
+        refinery_patch = _patch_measurement(field, *refinery_xy, profile.building_half_extent_hu)
+        patches = (commander_patch, barracks_patch, refinery_patch)
+        if any(patch is None for patch in patches):
+            continue
+        if any(
+            patch[1] > profile.max_building_height_delta_hu or patch[2] > profile.max_building_slope_degrees
+            for patch in patches
+            if patch is not None
+        ):
+            continue
+        own_boxes = (
+            (commander_xy[0], commander_xy[1], profile.commander_half_extent_hu + profile.placement_clearance_hu),
+            (barracks_xy[0], barracks_xy[1], profile.building_half_extent_hu + profile.placement_clearance_hu),
+            (refinery_xy[0], refinery_xy[1], profile.building_half_extent_hu + profile.placement_clearance_hu),
+        )
+        if any(
+            _boxes_collide((own_boxes[index],), (own_boxes[other],))
+            for index in range(len(own_boxes))
+            for other in range(index + 1, len(own_boxes))
+        ):
+            continue
+        spawn_offsets = ((200.0, 0.0), (0.0, 200.0), (-200.0, 0.0), (0.0, -200.0))
+        spawn_points = tuple(
+            (barracks_xy[0] + spawn_offsets[index % len(spawn_offsets)][0], barracks_xy[1] + spawn_offsets[index % len(spawn_offsets)][1])
+            for index in range(profile.spawn_count_per_faction)
+        )
+        if any(not _inside(field, x, y, 0.0) for x, y in spawn_points):
+            continue
+        try:
+            for x, y in spawn_points:
+                field.sample_world(x, y)
+        except ValueError:
+            continue
+        return StarterPlacement(
+            faction=base.faction,
+            yaw_degrees=yaw,
+            commander_origin=_origin(
+                field, *commander_xy, profile.nf_commander_height_hu if base.faction is NF else 0.0
+            ),
+            barracks_origin=_origin(field, *barracks_xy),
+            refinery_origin=_origin(field, *refinery_xy),
+        )
+    return StarterDiagnostic(
+        "no_valid_build_patch",
+        f"no deterministic flat, in-bounds, non-overlapping starter patch exists for {base.faction.value}",
+    )
+
+
+def _vehicle_factory_origin(
+    field: HeightField,
+    placement: StarterPlacement,
+    all_placements: tuple[StarterPlacement, ...],
+    placed_factories: tuple[tuple[float, float, float], ...],
+    profile: EmpiresStarterProfile,
+) -> tuple[float, float, float] | None:
+    """First deterministic flat patch behind the commander for one faction's factory.
+
+    Candidates lie behind the commander (away from the enemy), at least
+    ``factory_min_commander_distance_hu`` from it, inside the map, on a patch
+    that passes the same height and slope checks as the other buildings, and
+    clear of every other building envelope and of both forward lanes.
+    """
+
+    yaw = math.radians(placement.yaw_degrees)
+    forward = (math.cos(yaw), math.sin(yaw))
+    right = (-forward[1], forward[0])
+    anchor_x, anchor_y = placement.commander_origin[0], placement.commander_origin[1]
+    envelope = profile.factory_half_extent_hu + profile.placement_clearance_hu
+    obstacles: list[tuple[float, float, float]] = []
+    for other in all_placements:
+        obstacles.extend(_placement_boxes(other, profile))
+    obstacles.extend((origin[0], origin[1], envelope) for origin in placed_factories)
+    lanes = tuple(
+        ((first.commander_origin[0], first.commander_origin[1]), (second.commander_origin[0], second.commander_origin[1]))
+        for first in all_placements
+        for second in all_placements
+        if first is not second
+    )
+    for back in profile.factory_back_distances_hu:
+        for lateral in profile.factory_lateral_offsets_hu:
+            x = anchor_x - forward[0] * float(back) + right[0] * float(lateral)
+            y = anchor_y - forward[1] * float(back) + right[1] * float(lateral)
+            if math.hypot(x - anchor_x, y - anchor_y) < profile.factory_min_commander_distance_hu:
+                continue
+            if not _inside(field, x, y, envelope):
+                continue
+            patch = _patch_measurement(field, x, y, profile.factory_flat_half_extent_hu)
+            if patch is None:
+                continue
+            if patch[1] > profile.max_building_height_delta_hu or patch[2] > profile.max_building_slope_degrees:
+                continue
+            if _boxes_collide(((x, y, envelope),), obstacles):
+                continue
+            if any(
+                _lane_blocked(origin, target, (x, y), envelope, profile.forward_lane_half_width_hu)
+                for origin, target in lanes
+            ):
+                continue
+            return _origin(field, x, y)
+    return None
+
+
+def _inventory(entities: tuple[VMFEntity, ...]) -> tuple[tuple[str, int], ...]:
+    counts: dict[str, int] = {}
+    for entity in entities:
+        counts[entity.classname] = counts.get(entity.classname, 0) + 1
+    return tuple(sorted(counts.items()))
+
+
+def _entity_visgroup(entity: VMFEntity) -> int:
+    if entity.visgroup_id is not None:
+        return entity.visgroup_id
+    if entity.classname in ("info_overlay", "infodecal"):
+        return _TRACKS_GROUP.id
+    if entity.classname == "prop_static":
+        return _PROPS_GROUP.id
+    if entity.classname.startswith("emp_"):
+        return _GAMEPLAY_GROUP.id
+    if entity.classname == "sky_camera":
+        return _SKYBOX_3D_GROUP.id
+    return _ENVIRONMENT_GROUP.id
+
+
+def build_empires_starter_document(
+    project_state: ProjectState,
+    terrain_result: TerrainResult,
+    profile: EmpiresStarterProfile = DEFAULT_EMPIRES_STARTER_PROFILE,
+    *,
+    alpha_mask: HeightField | None = None,
+    include_world_hull: bool = True,
+    catalog: MaterialCatalog | None = None,
+) -> EmpiresStarterBuildResult:
+    """Build a sealed Hammer-ready starter VMF from committed data.
+
+    Historical fixtures can opt out of the world hull and editor grouping to
+    apply their own compile geometry.
+    """
+
+    try:
+        ensure_valid(project_state)
+    except (CoreError, TypeError, ValueError) as error:
+        return _failure("invalid_project_state", str(error))
+    if not isinstance(terrain_result, TerrainResult):
+        return _failure("invalid_terrain_result", "starter export requires a committed TerrainResult")
+    if project_state.terrain_result is None:
+        return _failure("missing_committed_terrain", "starter export requires committed terrain")
+    if terrain_result is not project_state.terrain_result:
+        return _failure("stale_terrain_result", "supplied TerrainResult is not the exact committed project snapshot")
+    field = terrain_result.heightfield
+    if not math.isclose(field.world_width_hu, project_state.map_width_hu, rel_tol=0.0, abs_tol=1e-9):
+        return _failure("world_width_mismatch", "committed HeightField width does not match ProjectState")
+    if not math.isclose(field.world_height_hu, project_state.map_height_hu, rel_tol=0.0, abs_tol=1e-9):
+        return _failure("world_height_mismatch", "committed HeightField height does not match ProjectState")
+    be_base = project_state.be_base
+    nf_base = project_state.nf_base
+    if be_base is None or nf_base is None:
+        return _failure("missing_faction_base", "both BE and NF bases are required for a starter candidate")
+    if be_base.faction is not BE or nf_base.faction is not NF:
+        return _failure("invalid_faction_base", "configured faction bases must be BE and NF respectively")
+    if not _inside(field, be_base.x, be_base.y, 0.0) or not _inside(field, nf_base.x, nf_base.y, 0.0):
+        return _failure("base_out_of_bounds", "both faction bases must lie inside the committed HeightField bounds")
+    if _distance(be_base, nf_base) < profile.base_min_separation_hu:
+        return _failure("base_overlap", "BE and NF bases are too close for the conservative starter profile")
+    if len(project_state.resources) < 2:
+        return _failure("insufficient_resources", "at least two resources are required for one resource per faction")
+    if len({resource.resource_id for resource in project_state.resources}) != len(project_state.resources):
+        return _failure("duplicate_resource_id", "resource identifiers must be unique")
+    for resource in project_state.resources:
+        if not _inside(field, resource.x, resource.y, 0.0):
+            return _failure("resource_out_of_bounds", f"resource {resource.resource_id!r} lies outside the committed map")
+    try:
+        budget_profile = MapSizeBudgetProfile(
+            name="empires_starter",
+            tile_target_width_hu=profile.terrain_tile_target_width_hu,
+            power=profile.terrain_power,
+            minimum_tiles_x=profile.terrain_tiles_x,
+            minimum_tiles_y=profile.terrain_tiles_y,
+        )
+        if profile.align_to_core_grid:
+            budget = calculate_aligned_map_size_budget(
+                project_state,
+                budget_profile,
+                (field.grid_width, field.grid_height),
+                profile.terrain_power_candidates or (profile.terrain_power,),
+            )
+        else:
+            budget = calculate_map_size_budget(project_state, budget_profile)
+    except (SourceExportError, ValueError) as error:
+        return _failure("invalid_terrain_budget", str(error))
+    assigned = _assignment(tuple(project_state.resources), be_base, nf_base)
+    if assigned is None:
+        return _failure("ambiguous_resource_assignment", "the nearest deterministic BE/NF resource assignment is not unique")
+    be_resource, nf_resource = assigned
+    extra_resources = _extra_resources(
+        field, tuple(project_state.resources), be_base, nf_base, (be_resource, nf_resource), profile
+    )
+    if isinstance(extra_resources, StarterDiagnostic):
+        return EmpiresStarterBuildResult(success=False, diagnostics=(extra_resources,))
+    be_placement = _placement(field, be_base, nf_base, profile)
+    nf_placement = _placement(field, nf_base, be_base, profile)
+    placement_errors = tuple(item for item in (be_placement, nf_placement) if isinstance(item, StarterDiagnostic))
+    if placement_errors:
+        return EmpiresStarterBuildResult(success=False, diagnostics=placement_errors)
+    assert isinstance(be_placement, StarterPlacement)
+    assert isinstance(nf_placement, StarterPlacement)
+    if _placements_overlap(be_placement, nf_placement, profile):
+        return _failure("base_placement_overlap", "the selected BE and NF starter patches overlap")
+
+    lprofile = landscape_profile(project_state.terrain_settings.style)
+    if (
+        project_state.textures is None
+        and project_state.skybox is None
+        and project_state.terrain_settings.style in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA)
+        and lprofile.default_texture_preset
+    ):
+        implicit_preset = _PRESET_BY_KEY.get(lprofile.default_texture_preset)
+        if implicit_preset is not None and implicit_preset.atmosphere is not None:
+            atm = implicit_preset.atmosphere
+            if profile.skyname == DEFAULT_EMPIRES_STARTER_PROFILE.skyname:
+                profile = replace(
+                    profile,
+                    skyname=atm.skyname,
+                    sun_pitch_degrees=float(atm.sun_pitch_degrees),
+                    sun_yaw_degrees=float(atm.sun_yaw_degrees),
+                    sun_light=atm.sun_light,
+                    ambient_light=atm.ambient_light,
+                    env_sun_enabled=bool(atm.env_sun_enabled),
+                    env_sun_color=atm.env_sun_color,
+                    fog_enabled=bool(atm.fog_enabled),
+                    fog_color=atm.fog_color,
+                    fog_start_hu=float(atm.fog_start_hu),
+                    fog_end_hu=float(atm.fog_end_hu),
+                    soundscape=lprofile.default_soundscape,
+                )
+
+    slots = project_state.textures.slots if project_state.textures is not None else None
+    surface = starter_surface(project_state, field, profile, alpha_mask=alpha_mask, catalog=catalog)
+    terrain_document = build_vmf_document(
+        project_state,
+        terrain_result,
+        SourceExportSettings(
+            power=budget.power,
+            tiles_x=budget.tiles_x,
+            tiles_y=budget.tiles_y,
+            base_brush_depth_hu=max(1.0, terrain_result.max_height_hu - terrain_result.min_height_hu + 1.0),
+            material=surface.material,
+            path_material=surface.path_material,
+            path_max_slope_degrees=24.0 if (
+                surface.path_material is not None
+                and surface.path_alpha_mask is None
+                and float(project_state.terrain_settings.route_path_width_hu) <= 0.0
+            ) else None,
+            seabed_material=surface.seabed_material,
+            seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,
+            # A shared world-space projection keeps grass and rock continuous at tile edges.
+            compensate_slope_texture=False,
+        ),
+        alpha_mask=surface.alpha_mask,
+        path_mask=surface.path_mask,
+        path_alpha_mask=surface.path_alpha_mask,
+    )
+    ids = DeterministicIdAllocator(first_id=_existing_max_id(terrain_document) + 1)
+    world = World(
+        vmf_id=terrain_document.world.vmf_id,
+        solids=terrain_document.world.solids,
+        classname=terrain_document.world.classname,
+        mapversion=terrain_document.world.mapversion,
+        properties=(("skyname", profile.skyname), ("detailvbsp", DETAIL_VBSP_NAME), ("detailmaterial", "detail/detailsprites")),
+    )
+    entities: list[VMFEntity] = []
+    entities.append(
+        _entity(
+            ids,
+            "light_environment",
+            (
+                ("spawnflags", "0"),
+                ("origin", "0 0 0"),
+                ("pitch", format_float(profile.sun_pitch_degrees)),
+                ("angles", f"{format_float(profile.sun_pitch_degrees)} {format_float(profile.sun_yaw_degrees)} 0"),
+                # Canonical VRAD keys as in official Empires maps (emp_crossroads,
+                # emp_canyon).  The former ``brightnessHDR``/``ambientHDR`` are
+                # unknown to VRAD ("unknown light specifier type"): the LDR
+                # compile had no sun and the terrain rendered black in-game.
+                ("_light", profile.sun_light),
+                ("_ambient", profile.ambient_light),
+                ("_lightHDR", "-1 -1 -1 1"),
+                ("_ambientHDR", "-1 -1 -1 1"),
+                ("_lightscaleHDR", "1"),
+                ("_AmbientScaleHDR", "1"),
+                ("SunSpreadAngle", "3"),
+            ),
+        )
+    )
+    # Atmosphere entities as in the official maps (D-114/D-140).  Origins are inert; shadow direction follows the sun.
+    if profile.env_sun_enabled:
+        entities.append(
+            _entity(
+                ids,
+                "env_sun",
+                (
+                    ("origin", "0 0 320"),
+                    ("use_angles", "1"),
+                    ("pitch", format_float(profile.sun_pitch_degrees)),
+                    ("angles", f"{format_float(profile.sun_pitch_degrees)} {format_float(profile.sun_yaw_degrees)} 0"),
+                    ("rendercolor", profile.env_sun_color),
+                    ("size", str(profile.env_sun_size)),
+                    ("material", "sprites/light_glow02_add_noz.spr"),
+                    ("overlaymaterial", "sprites/light_glow02_add_noz.spr"),
+                    ("overlaysize", "-1"),
+                    ("overlaycolor", "0 0 0"),
+                ),
+            )
+        )
+    use_3d_skybox = include_world_hull and profile.enable_3d_skybox
+    effective_fog_start = (
+        float(profile.sky_fog_start_hu)
+        if (use_3d_skybox and profile.sky_fog_start_hu is not None)
+        else float(profile.fog_start_hu)
+    )
+    effective_fog_end = (
+        float(profile.sky_fog_end_hu)
+        if (use_3d_skybox and profile.sky_fog_end_hu is not None)
+        else (max(float(profile.fog_end_hu) * 1.625, 26000.0) if use_3d_skybox else float(profile.fog_end_hu))
+    )
+    if profile.fog_enabled:
+        entities.append(
+            _entity(
+                ids,
+                "env_fog_controller",
+                (
+                    ("targetname", "fog_controller"),
+                    ("origin", "0 0 256"),
+                    ("fogenable", "1"),
+                    ("fogblend", "0"),
+                    ("fogcolor", profile.fog_color),
+                    ("fogcolor2", profile.fog_color),
+                    ("fogdir", "1 0 0"),
+                    ("fogstart", format_float(effective_fog_start)),
+                    ("fogend", format_float(effective_fog_end)),
+                    ("fogmaxdensity", "1"),
+                    # D-139: with a 3D skybox active, farz=-1 prevents clipping the far
+                    # main-map terrain and exposing a sky gap below the 3D mountain ring.
+                    ("farz", "-1" if use_3d_skybox else format_float(profile.fog_end_hu)),
+                    ("angles", "0 0 0"),
+                ),
+            )
+        )
+    if profile.tonemap_enabled:
+        entities.append(
+            _entity(
+                ids,
+                "env_tonemap_controller",
+                (
+                    ("targetname", "tg_tonemap"),
+                    ("origin", "0 0 288"),
+                ),
+            )
+        )
+        entities.append(
+            _entity(
+                ids,
+                "logic_auto",
+                (
+                    ("origin", "0 0 304"),
+                    ("spawnflags", "1"),
+                ),
+                connections=(
+                    ("OnMapSpawn", f"tg_tonemap,SetAutoExposureMin,{format_float(profile.tonemap_min_exposure)},0,-1"),
+                    ("OnMapSpawn", f"tg_tonemap,SetAutoExposureMax,{format_float(profile.tonemap_max_exposure)},0,-1"),
+                    ("OnMapSpawn", f"tg_tonemap,SetBloomScale,{format_float(profile.tonemap_bloom_scale)},0,-1"),
+                    ("OnMapSpawn", f"tg_tonemap,SetTonemapRate,{format_float(profile.tonemap_rate)},0,-1"),
+                ),
+            )
+        )
+    shadow_pitch = max(15.0, min(85.0, abs(float(profile.sun_pitch_degrees))))
+    entities.append(
+        _entity(
+            ids,
+            "shadow_control",
+            (
+                ("targetname", "shadow_control"),
+                ("origin", "0 0 192"),
+                ("angles", f"{format_float(shadow_pitch)} {format_float(profile.sun_yaw_degrees)} 0"),
+                ("color", "128 128 128"),
+                ("distance", format_float(profile.shadow_distance_hu)),
+            ),
+        )
+    )
+    if profile.soundscape is not None:
+        entities.append(
+            _entity(
+                ids,
+                "env_soundscape",
+                (("origin", "0 0 128"), ("soundscape", profile.soundscape), ("radius", "-1")),
+            )
+        )
+    entities.append(
+        _entity(
+            ids,
+            "emp_info_params",
+            (
+                ("AllowedTeams", "0"),
+                ("Skin", "0"),
+                ("AutoResearch", "0"),
+                ("NFRes", "100"),
+                ("ImpRes", "100"),
+                ("NFReinf", "100"),
+                ("ImpReinf", "100"),
+                ("origin", "0 0 0"),
+            ),
+        )
+    )
+    overview_z = max(float(field.values.max()) + profile.overview_height_offset_hu, 1.0)
+    entities.append(
+        _entity(
+            ids,
+            "emp_info_map_overview",
+            (("origin", _point_text((0.0, 0.0, overview_z))), ("angles", "90 0 0")),
+        )
+    )
+
+    factory_warnings: list[str] = []
+    factory_origins: list[tuple[float, float, float] | None] = []
+    if profile.export_vehicle_factory:
+        base_placements = (be_placement, nf_placement)
+        for placement in base_placements:
+            origin = _vehicle_factory_origin(
+                field,
+                placement,
+                base_placements,
+                tuple(item for item in factory_origins if item is not None),
+                profile,
+            )
+            factory_origins.append(origin)
+            if origin is None:
+                factory_warnings.append(
+                    f"vehicle_factory_skipped: no valid flat patch at least "
+                    f"{format_float(profile.factory_min_commander_distance_hu)} HU behind the "
+                    f"{placement.faction.value} commander; no {placement.faction.value} vehicle factory was exported."
+                )
+    else:
+        factory_origins = [None, None]
+    placements = tuple(
+        replace(placement, vehicle_factory_origin=origin)
+        for placement, origin in zip((be_placement, nf_placement), factory_origins)
+    )
+    links = (
+        StarterResourceLink(BE, be_resource.resource_id, _origin(field, be_resource.x, be_resource.y), "tg_be_resource_01", "tg_be_refinery"),
+        StarterResourceLink(NF, nf_resource.resource_id, _origin(field, nf_resource.x, nf_resource.y), "tg_nf_resource_01", "tg_nf_refinery"),
+    )
+    for placement, resource_link, commander_class, barracks_class, refinery_class, prefix in (
+        (placements[0], links[0], "emp_imp_commander", "emp_building_imp_barracks", "emp_building_imp_refinery", "be"),
+        (placements[1], links[1], "emp_nf_commander", "emp_building_nf_barracks", "emp_building_nf_refinery", "nf"),
+    ):
+        entities.append(
+            _entity(
+                ids,
+                commander_class,
+                (
+                    ("spawnflags", "0"),
+                    ("origin", _point_text(placement.commander_origin)),
+                    ("targetname", f"tg_{prefix}_commander"),
+                    ("angles", _angles(placement.yaw_degrees)),
+                ),
+            )
+        )
+        entities.append(
+            _entity(
+                ids,
+                barracks_class,
+                (
+                    ("spawnflags", "0"),
+                    ("origin", _point_text(placement.barracks_origin)),
+                    ("targetname", f"tg_{prefix}_barracks"),
+                    ("angles", _angles(placement.yaw_degrees)),
+                    ("startBuilt", "1"),
+                ),
+            )
+        )
+        entities.append(
+            _entity(
+                ids,
+                refinery_class,
+                (
+                    ("spawnflags", "0"),
+                    ("origin", _point_text(placement.refinery_origin)),
+                    ("targetname", resource_link.refinery_targetname),
+                    ("target", resource_link.resource_targetname),
+                    ("angles", _angles(placement.yaw_degrees)),
+                    ("startBuilt", "1"),
+                ),
+            )
+        )
+        if placement.vehicle_factory_origin is not None:
+            entities.append(
+                _entity(
+                    ids,
+                    VEHICLE_FACTORY_CLASSNAMES[placement.faction],
+                    (
+                        ("spawnflags", "0"),
+                        ("origin", _point_text(placement.vehicle_factory_origin)),
+                        ("targetname", f"tg_{prefix}_vehiclefactory"),
+                        ("model", VEHICLE_FACTORY_MODELS[placement.faction]),
+                        ("angles", _angles(placement.yaw_degrees)),
+                        ("startBuilt", "1"),
+                    ),
+                )
+            )
+        spawn_offsets = ((200.0, 0.0), (0.0, 200.0), (-200.0, 0.0), (0.0, -200.0))
+        for index in range(profile.spawn_count_per_faction):
+            offset_x, offset_y = spawn_offsets[index % len(spawn_offsets)]
+            spawn_x = placement.barracks_origin[0] + offset_x
+            spawn_y = placement.barracks_origin[1] + offset_y
+            spawn_z = field.sample_world(spawn_x, spawn_y)
+            spawn_class = "emp_info_player_imp" if placement.faction is BE else "emp_info_player_nf"
+            entities.append(
+                _entity(
+                    ids,
+                    spawn_class,
+                    (
+                        ("spawnflags", "0"),
+                        ("origin", _point_text((spawn_x, spawn_y, spawn_z))),
+                        ("targetname", f"tg_{prefix}_spawn_{index + 1:02d}"),
+                        ("pointNumber", str(index)),
+                        ("spawnEnabled", "1"),
+                        ("angles", _angles(placement.yaw_degrees)),
+                    ),
+                )
+            )
+        entities.append(
+            _entity(
+                ids,
+                "emp_resource_point",
+                (
+                    ("spawnflags", "0"),
+                    ("origin", _point_text(resource_link.resource_origin)),
+                    ("targetname", resource_link.resource_targetname),
+                    ("Enabled", "1"),
+                    ("ResourcesSecond", format_float(profile.resource_rate_per_second)),
+                ),
+            )
+        )
+        entities.append(
+            _entity(
+                ids,
+                "emp_resource_point_prop",
+                (
+                    ("spawnflags", "0"),
+                    ("origin", _point_text(resource_link.resource_origin)),
+                    ("targetname", f"{resource_link.resource_targetname}_prop"),
+                    ("model", profile.resource_prop_model),
+                    ("skin", "0"),
+                    ("Enabled", "1"),
+                ),
+            )
+        )
+    for extra in extra_resources:
+        entities.append(
+            _entity(
+                ids,
+                "emp_resource_point",
+                (
+                    ("spawnflags", "0"),
+                    ("origin", _point_text(extra.resource_origin)),
+                    ("targetname", extra.resource_targetname),
+                    ("Enabled", "1"),
+                    ("ResourcesSecond", format_float(profile.resource_rate_per_second)),
+                ),
+            )
+        )
+        entities.append(
+            _entity(
+                ids,
+                "emp_resource_point_prop",
+                (
+                    ("spawnflags", "0"),
+                    ("origin", _point_text(extra.resource_origin)),
+                    ("targetname", f"{extra.resource_targetname}_prop"),
+                    ("model", profile.resource_prop_model),
+                    ("skin", "0"),
+                    ("Enabled", "1"),
+                ),
+            )
+        )
+
+    track_width, track_main_only = effective_track_options(project_state)
+    if track_width > 0.0:
+        implicit_preset_track = (
+            _PRESET_BY_KEY[lprofile.default_texture_preset].slots.track_overlay_material
+            if project_state.textures is None
+            and project_state.terrain_settings.style in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA)
+            and lprofile.default_texture_preset in _PRESET_BY_KEY
+            else None
+        )
+        track_mat = (
+            slots.track_overlay_material
+            if slots is not None and slots.track_overlay_material
+            else (implicit_preset_track or TRACK_MATERIAL)
+        )
+        try:
+            entities.extend(
+                build_path_overlays(
+                    project_state, world.solids, track_width, ids, material=track_mat, main_only=track_main_only
+                )
+            )
+        except SourceExportError as error:
+            return _failure("invalid_path_overlays", str(error))
+    placements_props = all_prop_placements(
+        project_state, field, PropSettings(density=float(profile.prop_density), seed_offset=int(profile.prop_seed_offset))
+    )
+    if include_world_hull and float(profile.prop_density) > 0.0:
+        blockade = vista_blockade_placements(project_state, field)
+        if blockade:
+            filtered = tuple(
+                rock
+                for rock in blockade
+                if all(
+                    math.hypot(rock.x - other.x, rock.y - other.y)
+                    >= max(420.0, tree_rock_min_distance_hu(rock.kind_id, other.kind_id))
+                    for other in placements_props
+                )
+            )
+            placements_props = placements_props + filtered
+    prop_entities = build_prop_entities(placements_props, field, ids, ecology=lprofile.ecology)
+    prop_count = len(prop_entities)
+    entities.extend(prop_entities)
+    if float(profile.prop_density) > 0.0:
+        dressing_anchors = tuple(
+            BaseDressingAnchor(
+                faction=placement.faction,
+                yaw_degrees=placement.yaw_degrees,
+                commander_xy=(placement.commander_origin[0], placement.commander_origin[1]),
+                barracks_xy=(placement.barracks_origin[0], placement.barracks_origin[1]),
+                refinery_xy=(placement.refinery_origin[0], placement.refinery_origin[1]),
+                vehicle_factory_xy=(
+                    None
+                    if placement.vehicle_factory_origin is None
+                    else (placement.vehicle_factory_origin[0], placement.vehicle_factory_origin[1])
+                ),
+            )
+            for placement in placements
+        )
+        dressing = build_base_dressing_entities(
+            project_state,
+            field,
+            dressing_anchors,
+            placements_props,
+            ids,
+            decal_textures=slots.decal_materials if slots is not None else None,
+        )
+        entities.extend(dressing.entities)
+        prop_count += sum(1 for entity in dressing.entities if entity.classname == "prop_static")
+    visgroups: tuple[Visgroup, ...] = ()
+    skybox_disp_count = 0
+    water_solids: tuple = ()
+    water_clip_solids: tuple = ()
+    water_material = lprofile.default_water_material or DEFAULT_WATER_MATERIAL
+    if terrain_result.water_level_hu is not None:
+        water_geo = build_water_geometry(
+            field,
+            terrain_result.water_level_hu,
+            water_material=water_material,
+            open_water_edges=terrain_result.open_water_edges if include_world_hull else (),
+            ids=ids,
+            visgroup_id=_WATER_GROUP.id if include_world_hull else None,
+            clip_visgroup_id=_HULL_GROUP.id if include_world_hull else None,
+        )
+        water_solids = water_geo.water_solids
+        water_clip_solids = water_geo.clip_solids
+        entities.extend(water_geo.entities)
+    if include_world_hull:
+        vista_openings = _canyon_openings_for_state(project_state, field)
+        terrain_solids = tuple(replace(solid, visgroup_id=_TERRAIN_GROUP.id) for solid in world.solids)
+        skybox_solids: tuple = ()
+        if profile.enable_3d_skybox:
+            skybox_material = (
+                slots.skybox_3d_material
+                if slots is not None and slots.skybox_3d_material
+                else surface.material
+            )
+            try:
+                skybox_3d = build_skybox_3d(
+                    field,
+                    seed=project_state.seed,
+                    ids=ids,
+                    material=skybox_material,
+                    visgroup_id=_SKYBOX_3D_GROUP.id,
+                    fog_enabled=profile.fog_enabled,
+                    fog_color=profile.fog_color,
+                    fog_start_hu=effective_fog_start,
+                    fog_end_hu=effective_fog_end,
+                    openings=vista_openings,
+                    include_props=float(profile.prop_density) > 0.0 and lprofile.ecology != "arid_mesa",
+                    catalog=catalog,
+                    water_level_hu=terrain_result.water_level_hu,
+                    open_water_edges=terrain_result.open_water_edges,
+                    water_material=water_material if terrain_result.water_level_hu is not None else None,
+                )
+            except SourceExportError as error:
+                return _failure(error.code, error.message)
+            skybox_solids = skybox_3d.solids
+            skybox_disp_count = skybox_3d.displacement_count
+            entities.append(skybox_3d.sky_camera)
+            if skybox_3d.prop_entities:
+                entities.extend(skybox_3d.prop_entities)
+                prop_count += len(skybox_3d.prop_entities)
+        vista_clips = build_vista_clip_brushes(
+            field, vista_openings, ids=ids, visgroup_id=_HULL_GROUP.id
+        )
+        hull = build_world_hull(
+            field, project_state.border_style, first_id=ids.allocate(), visgroup_id=_HULL_GROUP.id,
+            tiles_x=budget.tiles_x, tiles_y=budget.tiles_y,
+            seamless_skybox_rim=profile.enable_3d_skybox,
+            border_material_override=slots.border_material if slots is not None else None,
+            open_water_edges=terrain_result.open_water_edges,
+        )
+        world = replace(world, solids=terrain_solids + water_solids + skybox_solids + vista_clips + water_clip_solids + hull)
+        entities = [replace(entity, visgroup_id=_entity_visgroup(entity)) for entity in entities]
+        used_groups = {
+            _TERRAIN_GROUP.id,
+            _HULL_GROUP.id,
+            *(solid.visgroup_id for solid in (water_solids + skybox_solids) if solid.visgroup_id is not None),
+            *(entity.visgroup_id for entity in entities if entity.visgroup_id is not None),
+        }
+        visgroups = tuple(group for group in _STARTER_VISGROUPS if group.id in used_groups)
+    elif water_solids:
+        world = replace(world, solids=world.solids + water_solids)
+    document = VMFDocument(versioninfo=VersionInfo(), world=world, entities=tuple(entities), visgroups=visgroups)
+    warnings = [
+        "Starter candidate contains only the fixed BE/NF runtime foundation; capture, vehicles, nav, VVIS, VRAD, and game launch are deferred.",
+        "Placement clearances and flatness are conservative Source-layer hypotheses, not verified Empires engine limits.",
+    ]
+    limit_estimate = estimate_generated_usage(
+        displacement_count=budget.displacement_count + skybox_disp_count,
+        vertices_per_displacement=budget.vertices_per_displacement,
+        power=budget.power,
+        entity_count=len(entities) - prop_count,  # prop_static goes into the static-prop lump, not the entity lump
+    )
+    warnings.extend(limit_estimate.warnings())
+    warnings.extend(factory_warnings)
+    omitted = len(project_state.resources) - 2 - len(extra_resources)
+    if omitted > 0:
+        warnings.append(
+            f"{omitted} additional layout resource(s) were omitted because this profile assigns only one verified resource per faction."
+        )
+    return EmpiresStarterBuildResult(
+        success=True,
+        document=document,
+        warnings=tuple(warnings),
+        placements=placements,
+        resource_links=links,
+        extra_resources=extra_resources,
+        entity_inventory=_inventory(document.entities),
+        map_size_budget=budget,
+    )
+
+
+def export_empires_starter_text(
+    project_state: ProjectState,
+    terrain_result: TerrainResult,
+    profile: EmpiresStarterProfile = DEFAULT_EMPIRES_STARTER_PROFILE,
+    *,
+    alpha_mask: HeightField | None = None,
+) -> str:
+    """Return canonical text for a successful starter candidate."""
+
+    return VMFWriter().to_text(
+        build_empires_starter_document(project_state, terrain_result, profile, alpha_mask=alpha_mask).require_document()
+    )
+
+
+def write_empires_starter_file(
+    project_state: ProjectState,
+    terrain_result: TerrainResult,
+    path: str | Path,
+    profile: EmpiresStarterProfile = DEFAULT_EMPIRES_STARTER_PROFILE,
+    *,
+    overwrite: bool = False,
+    alpha_mask: HeightField | None = None,
+) -> Path:
+    """Write a successful starter candidate through the existing atomic writer."""
+
+    result = build_empires_starter_document(project_state, terrain_result, profile, alpha_mask=alpha_mask)
+    document = result.require_document()
+    return write_vmf_file(document, path, overwrite=overwrite)
+
+
+__all__ = [
+    "DEFAULT_EMPIRES_STARTER_PROFILE",
+    "EmpiresStarterBuildResult",
+    "EmpiresStarterProfile",
+    "StarterDiagnostic",
+    "StarterExtraResource",
+    "StarterPlacement",
+    "StarterResourceLink",
+    "build_empires_starter_document",
+    "export_empires_starter_text",
+    "write_empires_starter_file",
+]

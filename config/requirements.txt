@@ -1,0 +1,5 @@
+# Authoritative V2 runtime dependencies.
+Pillow>=10.0
+numpy>=1.24
+PySide6>=6.5.0
+srctools>=2.7.0

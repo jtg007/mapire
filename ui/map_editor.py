@@ -1,0 +1,3806 @@
+"""Interactive 2D gameplay layout & terrain editor (Phase 3 + D-142/D-144/D-145/D-146)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import math
+import time
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
+
+from core import (
+    BuildPlot,
+    CoreError,
+    Faction,
+    Point2D,
+    Route,
+    RouteAttachment,
+    RouteEndpoint,
+    RouteType,
+    SculptKind,
+    SculptStroke,
+    TerrainStyle,
+    apply_sculpt_strokes,
+)
+from core.props import PROP_KINDS
+from core.scene import SceneBackend
+from core.terrain.canyon import PAD_RIM_FRACTION
+from source.world_hull import HULL_CEILING_CLEARANCE_HU, HULL_FLOOR_CLEARANCE_HU, HULL_THICKNESS_HU
+
+from .lane_geometry import (
+    bend_influence_span,
+    bend_lane,
+    evaluate_catmull_rom,
+    extract_control_points,
+    insert_control_point,
+    simplify_route,
+    smooth_stroke,
+    span_midpoints,
+)
+from .map_layers import (
+    MapOverlayFlags,
+    RulerMeasurement,
+    SymmetryMode,
+    contour_overlay_rgba,
+    measure_line_of_sight,
+    measure_surface_line_of_sight,
+    probe_surface_at,
+    probe_terrain_at,
+    slope_overlay_rgba,
+    snap_point,
+    symmetric_point,
+    symmetric_yaw,
+)
+from .map_overlay import (
+    TOOL_INFO,
+    VIEW_3D,
+    VIEW_LAYOUT,
+    VIEW_TERRAIN,
+    MapCursorHud,
+    MapHint,
+    MapLayersBar,
+    MapToolOptionsBar,
+    MapToolPalette,
+    MapViewSwitch,
+    draw_map_badge,
+    terrain_shade_rgb,
+)
+from .project_controller import ProjectController
+from .tools import EditorTool, Selection, SelectionKind
+from .transforms import ScreenPoint, WorldScreenTransform
+from .vmf_topdown_renderer import VmfTopDownRenderer
+from .walkability_view import heightfield_walkability_rgba, walkability_overlay_rgba
+
+
+_ROUTE_TOOLS = (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE)
+_ROUTE_DRAG_PX = 5.0
+_SELECT_ROUTE_DRAG_PX = 14.0
+_HANDLE_DRAG_PX = 6.0
+_STROKE_SAMPLE_PX = 3.0
+_STROKE_TOLERANCE_PX = 2.5
+_SNAP_TAIL_PX = 8.0
+_ROUTE_ACCENT = "#6cebd6"
+_PROP_RADIUS = {kind.kind_id: kind.footprint_radius_hu for kind in PROP_KINDS}
+_VMF_PROP_KINDS = ("prop", "resource_prop", "building", "crate")
+
+
+@dataclass(frozen=True)
+class _RouteHit:
+    route: Route
+    segment: int
+    point: Point2D
+
+
+@dataclass
+class _RouteStroke:
+    press: ScreenPoint
+    start: RouteEndpoint | RouteAttachment | None
+    samples: list[Point2D]
+    preview: tuple[Point2D, ...] = ()
+
+
+@dataclass
+class _RouteBend:
+    hit: _RouteHit
+    press: ScreenPoint
+    radius_hu: float
+    target: Point2D
+    points: tuple[Point2D, ...]
+    drag_threshold_px: float = _ROUTE_DRAG_PX
+
+
+@dataclass
+class _WaypointDrag:
+    route: Route
+    controls: tuple[Point2D, ...]
+    index: int
+    current: Point2D
+    inserted: bool = False
+    press_screen: ScreenPoint | None = None
+    engaged: bool = False
+
+
+@dataclass
+class _PlotResize:
+    plot: BuildPlot
+    radius_hu: float
+
+
+@dataclass
+class _SculptDrag:
+    points: list[Point2D]
+    target_height_hu: float | None = None
+
+
+class MapEditor(QWidget):
+    """Render the controller state and turn mouse actions into core commands."""
+
+    tool_changed = Signal(str)
+    selection_changed = Signal(object)
+    message = Signal(str)
+    view_mode_changed = Signal(str)
+    viewport_changed = Signal(object)
+    overlays_changed = Signal(object)
+    context_changed = Signal()
+    layout_edited = Signal()
+    # Wave-2 & Wave-3 non-destructive VMF editing signals (D-161, D-162)
+    vmf_object_selected = Signal(object)                     # str | None
+    vmf_object_moved = Signal(str, float, float, bool)       # (object_id, x, y, record_history)
+    vmf_place_requested = Signal(float, float)               # (x, y)
+    vmf_object_delete_requested = Signal(str)                # object_id
+    vmf_zone_polygon_drawn = Signal(object)                  # tuple[tuple[float, float], ...]
+    vmf_sculpt_stroke = Signal(str, object, float, float, object)  # (mode, pts_xy, radius, strength, target_z)
+    vmf_base_requested = Signal(str, float, float)           # (faction, x, y)
+    vmf_resource_requested = Signal(float, float)            # (x, y)
+    vmf_build_plot_requested = Signal(float, float, float)   # (x, y, radius_hu)
+    vmf_clear_sculpts_requested = Signal()
+
+    def __init__(self, controller: ProjectController, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.controller = controller
+        self.current_tool = EditorTool.SELECT
+        self.selection: Selection | None = None
+        self.transform = WorldScreenTransform(
+            controller.draft_state.map_width_hu,
+            controller.draft_state.map_height_hu,
+            1.0,
+            1.0,
+        )
+        self._panning = False
+        self._last_screen: ScreenPoint | None = None
+        self._hover_screen: ScreenPoint | None = None
+        self._hover_world: Point2D | None = None
+        self._hover_selection: Selection | None = None
+        self._embedded_palette_visible = True
+        self._external_banner_active = False
+        self._terrain_updating = False
+        self._drag_selection: Selection | None = None
+        self._drag_start_world: Point2D | None = None
+        self._drag_current_world: Point2D | None = None
+        self._drag_prop_destination: Point2D | None = None
+        self._drag_press_screen: ScreenPoint | None = None
+        self._drag_threshold_px: float = 0.0
+        self._drag_engaged: bool = False
+        self._waypoint_drag: _WaypointDrag | None = None
+        self._hover_control_index: int | None = None
+        self._hover_midpoint_index: int | None = None
+        self._plot_resize: _PlotResize | None = None
+        self._sculpt_drag: _SculptDrag | None = None
+        self._sculpt_preview_image: QImage | None = None
+        self._measure_start: Point2D | None = None
+        self._measure_result: RulerMeasurement | None = None
+        self._vmf_selected_object_id: str | None = None
+        self._vmf_hover_object_id: str | None = None
+        self._vmf_drag_object_id: str | None = None
+        self._vmf_drag_last_xy: tuple[float, float] | None = None
+        self._vmf_sculpt_points: list[tuple[float, float]] | None = None
+        self._vmf_sculpt_mode: str = "raise"
+        self._vmf_sculpt_target_z: float | None = None
+        self._vmf_zone_drawing: bool = False
+        self._vmf_zone_draft_points: list[tuple[float, float]] = []
+        self._route_start_connection: RouteEndpoint | RouteAttachment | None = None
+        self._route_points: list[Point2D] = []
+        self._route_checkpoints: list[int] = []
+        self._route_preview_world: Point2D | None = None
+        self._route_snap: Point2D | None = None
+        self._stroke: _RouteStroke | None = None
+        self._bend: _RouteBend | None = None
+        self._bend_hover: _RouteHit | None = None
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setMouseTracking(True)
+        self.setMinimumSize(320, 240)
+        # D-142/D-146: tools, view switch, layers, options, cursor HUD and hints float on the map.
+        self.view_mode = VIEW_LAYOUT
+        self._user_chose_view = False
+        self.overlay_flags = MapOverlayFlags()
+        self.symmetry_mode = SymmetryMode.OFF
+        self._flash_symmetry_mode = SymmetryMode.OFF
+        self._flash_symmetry_timer = QTimer(self)
+        self._flash_symmetry_timer.setSingleShot(True)
+        self._flash_symmetry_timer.timeout.connect(self._clear_symmetry_flash)
+        self.snap_grid_hu = 0.0
+        self._terrain_image: QImage | None = None
+        self._terrain_image_source: object | None = None
+        # D-144: in-game look rendered from the game files; used while it belongs to the shown terrain.
+        self._appearance_image: QImage | None = None
+        self._appearance_source: object | None = None
+        self._staged_appearance_qimage: tuple[object, QImage] | None = None
+        self._terrain_pixmap: QPixmap | None = None
+        self._terrain_pixmap_key: int | None = None
+        # Hold-last-frame & smooth crossfade state (prevents gray relief flashes on rebuild).
+        self._appearance_pending = False
+        self._last_appearance_pixmap: QPixmap | None = None
+        self._last_appearance_world_size: tuple[float, float] | None = None
+        self._held_appearance_pixmap: QPixmap | None = None
+        self._held_appearance_world_size: tuple[float, float] | None = None
+        self._held_props: tuple = ()
+        self._held_props_world_size: tuple[float, float] | None = None
+        self._fade_from_pixmap: QPixmap | None = None
+        self._fade_start_time: float = 0.0
+        self._fade_progress: float = 1.0
+        self._fade_duration_s: float = 0.12
+        self._fade_timer = QTimer(self)
+        self._fade_timer.setInterval(16)
+        self._fade_timer.timeout.connect(self._step_appearance_fade)
+        # Pre-allocated prop pens/brushes to avoid per-prop allocations on every paintEvent.
+        self._prop_pen_compact = QPen(QColor("#152018"), 1.5)
+        self._prop_pen_selected = QPen(QColor("#ffffff"), 2.2)
+        self._prop_brushes_compact = (
+            QBrush(QColor(160, 169, 180, 85)),   # rock
+            QBrush(QColor(91, 199, 114, 85)),    # tree
+            QBrush(QColor(140, 199, 91, 85)),    # bush / other
+        )
+        self._prop_brushes_manual = (
+            QBrush(QColor(160, 169, 180, 115)),
+            QBrush(QColor(91, 199, 114, 115)),
+            QBrush(QColor(140, 199, 91, 115)),
+        )
+        self._prop_brushes_selected = (
+            QBrush(QColor(160, 169, 180, 155)),
+            QBrush(QColor(91, 199, 114, 155)),
+            QBrush(QColor(140, 199, 91, 155)),
+        )
+        self._prop_arrow_pen_manual = QPen(QColor("#e5f0d8"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        self._prop_arrow_pen_selected = QPen(QColor("#ffe66d"), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        self._prop_label_pen = QPen(QColor("#f1f6fa"), 1)
+        self._prop_label_font = QFont("Sans", 8)
+        # Cached analysis overlays keyed by TerrainResult identity.
+        self._contour_image: QImage | None = None
+        self._contour_source: object | None = None
+        self._slope_image: QImage | None = None
+        self._slope_source: object | None = None
+        self._walkability_image: QImage | None = None
+        self._walkability_source: object | None = None
+        # D-160/D-163: Optional SceneBackend + true-to-game orthographic top-down renderer & cache.
+        self._scene_backend: SceneBackend | None = None
+        self._scene_preview_package = None
+        self._scene_topdown_renderer = VmfTopDownRenderer(max_size_px=1536)
+        self._inspection_layers: frozenset[str] = frozenset()
+        self._scene_bg_pixmap: QPixmap | None = None
+        self._scene_bg_key: tuple[object, ...] | None = None
+        self._scene_overlay_cache: dict[str, tuple[tuple[object, ...], QImage]] = {}
+
+        self.header_bar = QFrame(self)
+        self.header_bar.setObjectName("viewportHeader")
+        self.header_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.header_bar.setFixedHeight(36)
+        hdr_layout = QHBoxLayout(self.header_bar)
+        hdr_layout.setContentsMargins(10, 0, 10, 0)
+        hdr_layout.setSpacing(8)
+
+        self.tool_palette = MapToolPalette(self)
+        self.tool_palette.tool_selected.connect(self.set_tool)
+        self.view_switch = MapViewSwitch(self.header_bar, docked=True)
+        self.view_switch.view_selected.connect(lambda view: self.set_view_mode(view, user=True))
+        self.view_switch.fit_requested.connect(self.fit_map)
+        self.layers_bar = MapLayersBar(self.header_bar, docked=True)
+        self.layers_bar.overlays_changed.connect(self._on_overlays_changed)
+        self.layers_bar.symmetry_changed.connect(self._on_symmetry_changed)
+        self.layers_bar.snap_changed.connect(self._on_snap_changed)
+        hdr_layout.addWidget(self.view_switch, 0)
+        hdr_layout.addStretch(1)
+        hdr_layout.addWidget(self.layers_bar, 0)
+        self.tool_options_bar = MapToolOptionsBar(self)
+        self.tool_options_bar.clear_sculpts_requested.connect(self._clear_sculpts)
+        self.tool_options_bar.propose_plots_requested.connect(self._propose_plots)
+        self.tool_options_bar.prop_options_changed.connect(self._on_prop_options_changed)
+        self.tool_options_bar.prop_display_changed.connect(self.context_changed.emit)
+        delete_prop = QShortcut(QKeySequence(Qt.Key.Key_Delete), self.tool_options_bar.prop_container)
+        delete_prop.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        delete_prop.activated.connect(self._delete_selection)
+        self.tool_options_bar.sculpt_changed.connect(self.context_changed.emit)
+        self.tool_options_bar.radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
+        self.tool_options_bar.plot_radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
+        self.tool_options_bar.simplify_route_requested.connect(self._simplify_selected_route)
+        self.tool_options_bar.bend_radius_changed.connect(self._on_bend_radius_changed)
+        self.hint = MapHint(self)
+        self.cursor_hud = MapCursorHud(self)
+        self.message.connect(self._show_hint_text)
+
+        for tool, (_title, key, _how) in TOOL_INFO.items():
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+            shortcut.activated.connect(lambda chosen=tool: self.set_tool(chosen))
+        fit_shortcut = QShortcut(QKeySequence("F"), self)
+        fit_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
+        fit_shortcut.activated.connect(self.fit_map)
+        for key, mode in (("1", VIEW_LAYOUT), ("2", VIEW_TERRAIN), ("3", VIEW_3D)):
+            sc = QShortcut(QKeySequence(key), self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(lambda m=mode: self.set_view_mode(m, user=True))
+        shrink_sc = QShortcut(QKeySequence("["), self)
+        shrink_sc.setContext(Qt.ShortcutContext.WindowShortcut)
+        shrink_sc.activated.connect(lambda: self._nudge_brush(-1))
+        grow_sc = QShortcut(QKeySequence("]"), self)
+        grow_sc.setContext(Qt.ShortcutContext.WindowShortcut)
+        grow_sc.activated.connect(lambda: self._nudge_brush(1))
+        self._show_tool_hint()
+
+    def _nudge_brush(self, delta: int) -> None:
+        if self.current_tool is EditorTool.SCULPT:
+            self.tool_options_bar.adjust_sculpt_radius(delta)
+            self._position_floating_controls()
+            self.update()
+        elif self.current_tool is EditorTool.CURVE_ROUTE or (
+            self.current_tool is EditorTool.SELECT
+            and self.selection is not None
+            and self.selection.kind is SelectionKind.ROUTE
+        ):
+            self.tool_options_bar.adjust_bend_radius(delta)
+            self._position_floating_controls()
+            self.update()
+        elif self.current_tool is EditorTool.PROP or (self.selection is not None and self.selection.kind is SelectionKind.PROP):
+            self.tool_options_bar.rotate_prop_yaw(delta * 15.0)
+            self.update()
+
+    def _on_bend_radius_changed(self, _radius_hu: float) -> None:
+        self._position_floating_controls()
+        self.context_changed.emit()
+        self.update()
+
+    @staticmethod
+    def _route_curve_step_hu(route: Route) -> float:
+        return max(160.0, float(route.width_hu) * 0.35)
+
+    @staticmethod
+    def _route_control_points(route: Route) -> tuple[Point2D, ...]:
+        if route.control_points is not None:
+            return route.control_points
+        return extract_control_points(
+            route.points,
+            tolerance_hu=max(140.0, float(route.width_hu) * 0.25),
+            max_interior=8,
+            min_spacing_hu=max(280.0, float(route.width_hu) * 0.45),
+        )
+
+    def _effective_control_points(self, route: Route) -> tuple[Point2D, ...]:
+        if self._waypoint_drag is not None and self._waypoint_drag.route.route_id == route.route_id:
+            updated = list(self._waypoint_drag.controls)
+            updated[self._waypoint_drag.index] = self._waypoint_drag.current
+            return tuple(updated)
+        return self._route_control_points(route)
+
+    def _simplify_selected_route(self) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            route = self.controller.route(self.selection.object_id)
+        except StopIteration:
+            return
+        new_points, new_controls = simplify_route(route.points, width_hu=route.width_hu)
+        if new_points == route.points and new_controls == route.control_points:
+            self.message.emit(f"{route.route_id} is already clean and smooth.")
+            return
+        updated = replace(route, points=new_points, control_points=new_controls)
+        if self._try(lambda: self.controller.update_route(updated)):
+            interior = max(0, len(new_controls) - 2)
+            self.message.emit(f"Smoothed {route.route_id} to {interior} curve handle(s). Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_snap_changed(self, grid_hu: float) -> None:
+        self.snap_grid_hu = float(grid_hu)
+        self._position_floating_controls()
+        self.message.emit("Grid snap off." if grid_hu <= 0.0 else f"Grid snap: {grid_hu:.0f} HU active.")
+        self.update()
+
+    def set_snap_grid_hu(self, grid_hu: float) -> None:
+        self.snap_grid_hu = float(grid_hu)
+        self.layers_bar.set_snap_grid(grid_hu)
+        self._position_floating_controls()
+        self.update()
+
+    def _snap_world(self, point: Point2D) -> Point2D:
+        return self._limit_world(snap_point(point, self.snap_grid_hu))
+
+    def set_embedded_palette_visible(self, visible: bool) -> None:
+        self._embedded_palette_visible = bool(visible)
+        self.tool_palette.setVisible(self._embedded_palette_visible)
+        self._position_floating_controls()
+
+    def set_external_banner_active(self, active: bool) -> None:
+        self._external_banner_active = bool(active)
+        if self._external_banner_active:
+            self.hint.setVisible(False)
+        else:
+            self.hint.show_text(self.hint.text())
+
+    def set_terrain_updating(self, updating: bool) -> None:
+        self._terrain_updating = bool(updating)
+        self.update()
+
+    def _show_hint_text(self, text: str) -> None:
+        self.hint.show_text(text)
+        if self._external_banner_active:
+            self.hint.setVisible(False)
+
+    def _on_prop_options_changed(self) -> None:
+        if self.current_tool is EditorTool.SELECT and self.selection is not None and self.selection.kind is SelectionKind.PROP:
+            try:
+                prop = self.controller.prop(self.selection.object_id)
+            except StopIteration:
+                return
+            updated = replace(
+                prop,
+                kind_id=self.tool_options_bar.prop_kind_id,
+                variant=self.tool_options_bar.prop_variant,
+                yaw_degrees=self.tool_options_bar.prop_yaw_degrees,
+                z_offset_hu=self.tool_options_bar.prop_z_offset_hu,
+            )
+            if updated != prop:
+                self._try(lambda: self.controller.update_prop(updated))
+                self.refresh()
+        self.context_changed.emit()
+        self.update()
+
+    def _clear_hidden_prop_selection(self) -> None:
+        if self._hover_selection is not None and self._hover_selection.kind is SelectionKind.PROP:
+            self._hover_selection = None
+        if self._drag_selection is not None and self._drag_selection.kind is SelectionKind.PROP:
+            self._clear_drag()
+        if self.selection is not None and self.selection.kind is SelectionKind.PROP:
+            self._set_selection(None)
+
+    def _on_overlays_changed(self, flags: MapOverlayFlags) -> None:
+        self.overlay_flags = flags
+        if not flags.props:
+            self._clear_hidden_prop_selection()
+        self.overlays_changed.emit(flags)
+        self.update()
+
+    def _on_symmetry_changed(self, mode: SymmetryMode) -> None:
+        self.symmetry_mode = mode
+        self._position_floating_controls()
+        label = {
+            SymmetryMode.OFF: "Symmetry off.",
+            SymmetryMode.POINT_180: "Symmetry: 180° point reflection active for resources, plots & sculpts.",
+            SymmetryMode.MIRROR_X: "Symmetry: Left-right X mirror active for resources, plots & sculpts.",
+            SymmetryMode.MIRROR_Y: "Symmetry: North-south Y mirror active for resources, plots & sculpts.",
+        }[mode]
+        self.message.emit(label)
+        self.update()
+
+    def set_overlay_flags(self, flags: MapOverlayFlags) -> None:
+        self.overlay_flags = flags
+        if not flags.props:
+            self._clear_hidden_prop_selection()
+        self.layers_bar.set_flags(flags)
+        self.overlays_changed.emit(flags)
+        self.update()
+
+    def set_symmetry_mode(self, mode: SymmetryMode) -> None:
+        self.symmetry_mode = mode
+        self.layers_bar.set_symmetry(mode)
+        self._position_floating_controls()
+        self.update()
+
+    def flash_symmetry_axis(self, mode: SymmetryMode, duration_ms: int = 2200) -> None:
+        """Briefly highlight the applied symmetry axis on the 2D canvas after Fix Symmetry."""
+
+        if mode is SymmetryMode.OFF:
+            self._clear_symmetry_flash()
+            return
+        self._flash_symmetry_mode = mode
+        self._flash_symmetry_timer.start(max(200, int(duration_ms)))
+        self.update()
+
+    def _clear_symmetry_flash(self) -> None:
+        if self._flash_symmetry_mode is not SymmetryMode.OFF:
+            self._flash_symmetry_mode = SymmetryMode.OFF
+            self.update()
+
+    def set_tool(self, tool: EditorTool) -> None:
+        if self.current_tool is tool:
+            return
+        self.cancel_route()
+        self._clear_drag()
+        self._measure_start = None
+        self._measure_result = None
+        self.current_tool = tool
+        cross_tools = (*_ROUTE_TOOLS, EditorTool.BUILD_PLOT, EditorTool.PROP, EditorTool.SCULPT, EditorTool.MEASURE)
+        if tool in cross_tools:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        elif tool is EditorTool.WALKABILITY_ZONE:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.tool_palette.set_current(tool)
+        self._sync_prop_options()
+        has_surface = self.controller.terrain_result is not None or self._is_vmf_mode()
+        if tool is EditorTool.WALKABILITY_ZONE and has_surface:
+            if self.view_mode == VIEW_LAYOUT:
+                self.set_view_mode(VIEW_TERRAIN, user=True)
+            if not self._is_vmf_mode() and not self.overlay_flags.walkability:
+                self.set_overlay_flags(replace(self.overlay_flags, walkability=True))
+        elif tool is EditorTool.SCULPT and has_surface and self.view_mode == VIEW_LAYOUT:
+            self.set_view_mode(VIEW_TERRAIN, user=True)
+        self._position_floating_controls()
+        self._show_tool_hint()
+        self.tool_changed.emit(tool.value)
+        self.context_changed.emit()
+        self.update()
+
+    def _show_tool_hint(self) -> None:
+        title, _key, how = TOOL_INFO[self.current_tool]
+        self._show_hint_text(f"{title}: {how}")
+
+    def has_active_gesture(self) -> bool:
+        return any(
+            x is not None
+            for x in (
+                self._stroke,
+                self._route_start_connection,
+                self._bend,
+                self._sculpt_drag,
+                self._drag_selection,
+                self._waypoint_drag,
+                self._plot_resize,
+                self._measure_start,
+                self._measure_result,
+            )
+        )
+
+    def handle_escape(self) -> None:
+        """Cancel active gesture first; on a clean Escape return safely to Select."""
+
+        if self.has_active_gesture():
+            self.cancel_route()
+            self._clear_drag()
+            self._measure_start = None
+            self._measure_result = None
+            self._show_tool_hint()
+            self.context_changed.emit()
+            self.update()
+            return
+        if self.current_tool is not EditorTool.SELECT:
+            self.set_tool(EditorTool.SELECT)
+            return
+        if self.selection is not None:
+            self._set_selection(None)
+            self.context_changed.emit()
+
+    def active_context(self) -> tuple[EditorTool, str, bool]:
+        """Return ``(tool, rich_action_html, gesture_active)`` for the live ActiveToolBanner."""
+
+        tool = self.current_tool
+        gesture = self.has_active_gesture()
+        if tool is EditorTool.SELECT:
+            if self.selection is not None:
+                if self.selection.kind is SelectionKind.PROP:
+                    try:
+                        p = self.controller.prop(self.selection.object_id)
+                        name = self.tool_options_bar.prop_kind_combo.currentText()
+                        return (
+                            tool,
+                            f"<b>{name}</b> ({p.yaw_degrees:.0f}°) · Drag to move · Choose model to replace · <b>Del</b> delete",
+                            gesture,
+                        )
+                    except StopIteration:
+                        pass
+                if self.selection.kind is SelectionKind.ROUTE:
+                    r = self.tool_options_bar.bend_radius_hu
+                    return (
+                        tool,
+                        f"<b>Selected {self.selection.object_id}</b> · Drag handles or line to curve (bend {r:.0f}) · <b>+</b> or <b>Shift+click</b> add · <b>Alt+click</b> remove · <b>[ / ]</b> size",
+                        False,
+                    )
+                if self.selection.kind is SelectionKind.BUILD_PLOT:
+                    return (
+                        tool,
+                        f"<b>Selected {self.selection.object_id}</b> · Drag centre to move · Drag rim to resize · <b>Del</b> delete",
+                        False,
+                    )
+                return (
+                    tool,
+                    f"<b>Selected {self.selection.object_id}</b> · Drag to move · <b>Del</b> delete · <b>Esc</b> deselect",
+                    False,
+                )
+            return (tool, "<b>Click</b> select · <b>Drag</b> move object · <b>Right-drag</b> pan · <b>Wheel</b> zoom", False)
+
+        if tool is EditorTool.BE_BASE:
+            return (tool, "<b>Click map</b> to place or move the <b>BE Base</b> · <b>Right-drag</b> pan", gesture)
+        if tool is EditorTool.NF_BASE:
+            return (tool, "<b>Click map</b> to place or move the <b>NF Base</b> · <b>Right-drag</b> pan", gesture)
+        if tool is EditorTool.RESOURCE:
+            return (tool, "<b>Click map</b> to place a <b>Resource point</b> (refinery) · <b>Right-drag</b> pan", gesture)
+        if tool is EditorTool.BUILD_PLOT:
+            r = self.tool_options_bar.plot_radius_hu
+            return (tool, f"<b>Click map</b> to place a flat <b>Build Plot</b> (size {r:.0f}) · Use bar below for team/size", gesture)
+        if tool is EditorTool.PROP:
+            kind_title = self.tool_options_bar.prop_kind_combo.currentText()
+            yaw = self.tool_options_bar.prop_yaw_degrees
+            return (tool, f"<b>Click map</b> to place <b>{kind_title}</b> ({yaw:.0f}°) · <b>[ / ]</b> rotate ±15°", gesture)
+        if tool in _ROUTE_TOOLS:
+            kind_name = "Main Route" if tool is EditorTool.MAIN_ROUTE else "Side Route"
+            if self._route_start_connection is not None or self._stroke is not None:
+                pts = len(self._route_points)
+                return (
+                    tool,
+                    f"<b>Step 2/2 ({pts} pts):</b> Click waypoints or click a <b>base, resource or route</b> to finish · <b>Backspace</b> undo · <b>Esc</b> cancel",
+                    True,
+                )
+            return (
+                tool,
+                f"<b>Step 1/2:</b> Click or drag from a <b>base, resource, junction or route</b> to start a {kind_name}",
+                False,
+            )
+        if tool is EditorTool.CURVE_ROUTE:
+            r = self.tool_options_bar.bend_radius_hu
+            return (
+                tool,
+                f"<b>Drag any route line</b> in any direction to bend smoothly (radius {r:.0f}) · <b>[ / ]</b> bend size · Endpoints stay connected",
+                gesture,
+            )
+        if tool is EditorTool.WALKABILITY_ZONE:
+            if self.controller.terrain_result is None:
+                return (tool, "<b>Generate Terrain first</b> (orange button on right) to edit raised plateaus", False)
+            return (tool, "<b>Click any coloured plateau</b> to switch between Walkable (green) and Blocked (red)", False)
+        if tool is EditorTool.SCULPT:
+            if self.controller.terrain_result is None:
+                return (tool, "<b>Generate Terrain first</b> (orange button on right) before sculpting", False)
+            mode_verb = {
+                SculptKind.RAISE: "raise",
+                SculptKind.LOWER: "lower",
+                SculptKind.FLATTEN: "flatten",
+                SculptKind.SMOOTH: "smooth",
+            }[self.tool_options_bar.sculpt_kind]
+            r = self.tool_options_bar.sculpt_radius_hu
+            return (tool, f"<b>Left-drag</b> to <b>{mode_verb}</b> terrain (size {r:.0f}) · <b>[ / ]</b> brush size · <b>Right-drag</b> pan", gesture)
+        if tool is EditorTool.MEASURE:
+            if self._measure_result is not None and self._measure_result.distance_hu > 1.0:
+                m = self._measure_result
+                los = "LOS clear" if m.clear_sightline is True else ("LOS blocked" if m.clear_sightline is False else "")
+                extra = f" · {los}" if los else ""
+                return (tool, f"<b>Measured {m.distance_hu:,.0f} HU</b>{extra} · Drag again to re-measure · <b>Esc</b> clear".replace(",", " "), True)
+            return (tool, "<b>Left-drag between 2 points</b> to measure distance, height change, slope &amp; line of sight", gesture)
+        if tool is EditorTool.DELETE:
+            return (tool, "<b>Click any resource, build plot, prop, junction or route</b> to delete it · <b>Ctrl+Z</b> undoes", False)
+        return (tool, TOOL_INFO[tool][2], gesture)
+
+    def set_view_mode(self, view: str, *, user: bool = False) -> None:
+        """Layout only, generated 2D terrain, or 3D viewport (display only)."""
+
+        has_surface = self.controller.terrain_result is not None or self._scene_backend is not None
+        if view in (VIEW_TERRAIN, VIEW_3D) and not has_surface:
+            view = VIEW_LAYOUT
+        if user:
+            self._user_chose_view = True
+        changed = view != self.view_mode
+        self.view_mode = view
+        self.view_switch.set_view(view, has_surface)
+        if changed:
+            self.view_mode_changed.emit(view)
+        self.update()
+
+    def _is_vmf_mode(self) -> bool:
+        return self._scene_backend is not None and not self._scene_backend.capabilities.supports_procedural_generation
+
+    def cleanup_scene_renderer(self) -> None:
+        """Release offscreen OpenGL resources held by the VMF 2D top-down renderer."""
+        self._scene_topdown_renderer.cleanup()
+
+    def set_scene_backend(
+        self,
+        backend: SceneBackend | None,
+        inspection_layers: frozenset[str] | None = None,
+        *,
+        preview_package=None,
+    ) -> None:
+        """Attach an external ``SceneBackend`` (e.g. non-destructive VMF) or ``None`` for procedural mode."""
+        self._scene_backend = backend
+        self._scene_preview_package = preview_package
+        is_vmf = backend is not None and not backend.capabilities.supports_procedural_generation
+        self.tool_options_bar.set_vmf_mode(is_vmf)
+        self.layers_bar.set_vmf_mode(is_vmf)
+        if inspection_layers is not None:
+            self._inspection_layers = frozenset(inspection_layers)
+        self._scene_bg_pixmap = None
+        self._scene_bg_key = None
+        self._scene_topdown_renderer.clear_cache()
+        self._scene_overlay_cache.clear()
+        self._measure_start = None
+        self._measure_result = None
+        self._vmf_sculpt_points = None
+        self._vmf_hover_object_id = None
+        self._vmf_selected_object_id = None
+        if backend is not None:
+            ov = getattr(backend, "overlay", None)
+            self.tool_options_bar.clear_sculpts_button.setEnabled(bool(ov and ov.displacement_deltas))
+            b = backend.surface.bounds
+            self.transform.set_map_dimensions(
+                b.width_hu,
+                b.height_hu,
+                center_x_hu=b.center_x,
+                center_y_hu=b.center_y,
+            )
+            self.transform.fit_map()
+            self.view_mode = VIEW_TERRAIN
+            self.view_switch.set_view(self.view_mode, True)
+            self.layers_bar.set_terrain_available(True, True)
+        else:
+            state = self.controller.draft_state
+            self.transform.set_map_dimensions(state.map_width_hu, state.map_height_hu)
+            self.transform.fit_map()
+        self.refresh()
+
+    def set_inspection_layers(self, layers: frozenset[str]) -> None:
+        """Toggle visibility of non-floor inspection volumes (clip, trigger, comm_restrict, etc.)."""
+        self._inspection_layers = frozenset(layers)
+        self.update()
+
+    def refresh(self) -> None:
+        if self._is_vmf_mode() and self._scene_backend is not None:
+            b = self._scene_backend.surface.bounds
+            self.transform.set_map_dimensions(
+                b.width_hu,
+                b.height_hu,
+                center_x_hu=b.center_x,
+                center_y_hu=b.center_y,
+            )
+            self.view_switch.set_view(self.view_mode, True)
+            self.layers_bar.set_terrain_available(True, True)
+            self._emit_viewport_bounds()
+            self.context_changed.emit()
+            self.update()
+            return
+        state = self.controller.draft_state
+        self.transform.set_map_dimensions(state.map_width_hu, state.map_height_hu)
+        self._discard_missing_selection()
+        if self.selection is not None and self.selection.kind is SelectionKind.PROP:
+            self._sync_prop_options()
+        terrain = self.controller.terrain_result
+        has_terrain = terrain is not None
+        has_walkability = has_terrain
+        previous_view = self.view_mode
+        if has_terrain and not self._user_chose_view:
+            self.view_mode = VIEW_TERRAIN
+        elif not has_terrain:
+            self.view_mode = VIEW_LAYOUT
+        self.view_switch.set_view(self.view_mode, has_terrain)
+        self.layers_bar.set_terrain_available(has_terrain, has_walkability)
+        self.tool_options_bar.clear_sculpts_button.setEnabled(bool(state.terrain_settings.sculpt_strokes))
+        if self.view_mode != previous_view:
+            self.view_mode_changed.emit(self.view_mode)
+        self._emit_viewport_bounds()
+        self.context_changed.emit()
+        self.update()
+
+    def fit_map(self) -> None:
+        self.transform.fit_map()
+        self._emit_viewport_bounds()
+        self.update()
+
+    def pan_to_world(self, world_x: float, world_y: float) -> None:
+        """Center the 2D viewport on world coordinates ``(world_x, world_y)`` (interactive minimap)."""
+
+        self._apply_viewport()
+        target = self.transform.world_to_screen(Point2D(world_x, world_y))
+        cx = self.width() / 2.0
+        cy = self.height() / 2.0
+        self.transform.pan(cx - target.x, cy - target.y)
+        self._emit_viewport_bounds()
+        self.update()
+
+    def _emit_viewport_bounds(self) -> None:
+        if self.width() <= 1 or self.height() <= 1:
+            return
+        tl = self.transform.screen_to_world(ScreenPoint(0.0, 0.0))
+        br = self.transform.screen_to_world(ScreenPoint(float(self.width()), float(self.height())))
+        self.viewport_changed.emit((min(tl.x, br.x), min(tl.y, br.y), max(tl.x, br.x), max(tl.y, br.y)))
+
+    def cancel_route(self) -> None:
+        self._route_start_connection = None
+        self._route_points.clear()
+        self._route_checkpoints.clear()
+        self._route_preview_world = None
+        self._route_snap = None
+        self._stroke = None
+        self.context_changed.emit()
+        self.update()
+
+    def _position_floating_controls(self) -> None:
+        header_h = self.header_bar.height()
+        self.header_bar.setGeometry(0, 0, self.width(), header_h)
+        self.header_bar.raise_()
+        if self._embedded_palette_visible:
+            self.tool_palette.move(12, header_h + 10)
+        left_margin = (12 + self.tool_palette.width() + 10) if self._embedded_palette_visible else 12
+        if self.tool_options_bar.isVisible():
+            self.tool_options_bar.adjustSize()
+            # Sit neatly above the bottom cursor HUD / hint pill with zero overlap.
+            cx = (self.width() - self.tool_options_bar.width()) // 2
+            bottom_pad = 44 if self._external_banner_active else 52
+            bottom_y = self.height() - self.tool_options_bar.height() - bottom_pad
+            max_x = max(left_margin, self.width() - self.tool_options_bar.width() - 12)
+            self.tool_options_bar.move(min(max_x, max(left_margin, cx)), max(header_h + 10, bottom_y))
+        if not self._external_banner_active:
+            self.hint.show_text(self.hint.text())
+        else:
+            self.hint.setVisible(False)
+        if self.cursor_hud.isVisible():
+            self.cursor_hud.show_text(self.cursor_hud.text())
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self._apply_viewport()
+        super().resizeEvent(event)
+        self._position_floating_controls()
+        self._emit_viewport_bounds()
+        self.update()
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        del event
+        self._apply_viewport()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(self.rect(), QColor("#151618"))
+        if self._is_vmf_mode() and self._scene_backend is not None:
+            self._draw_scene_backend(painter, self._scene_backend)
+            self._draw_tool_previews(painter)
+            self._draw_measurement(painter)
+            painter.end()
+            return
+        self._draw_map(painter)
+        self._draw_pad_guides(painter)
+        self._draw_build_plots(painter)
+        self._draw_props(painter)
+        if self.view_mode == VIEW_LAYOUT or self.overlay_flags.routes or self.current_tool in (*_ROUTE_TOOLS, EditorTool.CURVE_ROUTE):
+            self._draw_routes(painter)
+            self._draw_route_draft(painter)
+            self._draw_nodes(painter)
+            self._draw_route_waypoints(painter)
+        self._draw_route_guides(painter)
+        self._draw_tool_previews(painter)
+        self._draw_measurement(painter)
+        painter.end()
+
+    def _ensure_scene_bg_pixmap(self, backend: SceneBackend) -> QPixmap:
+        """Build & cache the true-to-game orthographic top-down 2D map image for a loaded VMF (D-163)."""
+        disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
+        overlay_rev = int(backend.objects.overlay_revision)
+        pkg_id = id(self._scene_preview_package) if self._scene_preview_package is not None else 0
+        show_props = bool(self.overlay_flags.props)
+        key = (id(backend), pkg_id, backend.surface.terrain_revision, disp_rev, overlay_rev, show_props)
+        if self._scene_bg_key == key and self._scene_bg_pixmap is not None and not self._scene_bg_pixmap.isNull():
+            return self._scene_bg_pixmap
+
+        qimg = self._scene_topdown_renderer.render(backend, self._scene_preview_package, show_props=show_props)
+        pix = QPixmap.fromImage(qimg)
+        self._scene_bg_pixmap = pix
+        self._scene_bg_key = key
+        return pix
+
+    def _scene_overlay_qimage(self, backend: SceneBackend, kind: str) -> QImage | None:
+        disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
+        key = (id(backend), backend.surface.terrain_revision, disp_rev)
+        cached = self._scene_overlay_cache.get(kind)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        field = backend.surface.primary_heightfield
+        if kind == "slope":
+            rgba = slope_overlay_rgba(field)
+        elif kind == "contours":
+            rgba = contour_overlay_rgba(field)
+        elif kind == "walkability":
+            walkable = np.asarray(backend.surface.walkable_mask(35.0), dtype=bool)[::-1]
+            rows, cols = walkable.shape
+            rgba = np.zeros((rows, cols, 4), dtype=np.uint8)
+            rgba[walkable] = (76, 206, 122, 68)
+            rgba[~walkable] = (224, 72, 68, 125)
+            # Mark underwater terrain distinctly when water is present
+            water_level: float | None = None
+            pkg = self._scene_preview_package
+            if pkg is not None and getattr(pkg, "water", None) is not None:
+                water_level = float(pkg.water.water_level_hu)
+            else:
+                wvols = [v for v in backend.inspection_volumes() if v.category == "water"]
+                if wvols:
+                    water_level = float(max(v.bounds_max[2] for v in wvols))
+            if water_level is not None:
+                h_north = np.asarray(field.values, dtype=np.float64)[::-1]
+                rgba[h_north < water_level - 8.0] = (46, 134, 210, 92)
+            rgba = np.ascontiguousarray(rgba)
+        else:
+            return None
+        qimg = QImage(
+            rgba.data,
+            rgba.shape[1],
+            rgba.shape[0],
+            rgba.strides[0],
+            QImage.Format.Format_RGBA8888,
+        ).copy()
+        self._scene_overlay_cache[kind] = (key, qimg)
+        return qimg
+
+    def _draw_scene_backend(self, painter: QPainter, backend: SceneBackend) -> None:
+        left, top, right, bottom = self.transform.map_rect_screen()
+        map_rect = QRectF(left, top, right - left, bottom - top)
+        scale = self.transform.scale_px_per_hu
+        is_layout = self.view_mode == VIEW_LAYOUT
+
+        # ---- 1) Map canvas background (clipped to map_rect) ----
+        painter.save()
+        painter.setClipRect(map_rect)
+        painter.fillRect(map_rect, QColor("#202a31"))
+
+        if not is_layout:
+            pix = self._ensure_scene_bg_pixmap(backend)
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(map_rect, pix, QRectF(0.0, 0.0, float(pix.width()), float(pix.height())))
+            painter.restore()
+            if self.overlay_flags.slope:
+                ov = self._scene_overlay_qimage(backend, "slope")
+                if ov is not None:
+                    painter.drawImage(map_rect, ov)
+            if self.overlay_flags.walkability:
+                ov = self._scene_overlay_qimage(backend, "walkability")
+                if ov is not None:
+                    painter.drawImage(map_rect, ov)
+            if self.overlay_flags.contours:
+                ov = self._scene_overlay_qimage(backend, "contours")
+                if ov is not None:
+                    painter.drawImage(map_rect, ov)
+        else:
+            # Clean schematic Layout mode matching the normal editor: dark canvas + origin axes + subtle water/contours
+            for vol in backend.inspection_volumes():
+                if vol.category != "water":
+                    continue
+                tl = self.transform.world_to_screen(Point2D(vol.bounds_min[0], vol.bounds_max[1]))
+                br = self.transform.world_to_screen(Point2D(vol.bounds_max[0], vol.bounds_min[1]))
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QBrush(QColor(26, 62, 92, 95)))
+                painter.drawRect(QRectF(tl.x, tl.y, max(2.0, br.x - tl.x), max(2.0, br.y - tl.y)))
+            if self.overlay_flags.contours:
+                ov = self._scene_overlay_qimage(backend, "contours")
+                if ov is not None:
+                    painter.drawImage(map_rect, ov)
+            painter.setPen(QPen(QColor("#33434c"), 1))
+            origin = self.transform.world_to_screen(Point2D(0.0, 0.0))
+            painter.drawLine(QPointF(left, origin.y), QPointF(right, origin.y))
+            painter.drawLine(QPointF(origin.x, top), QPointF(origin.x, bottom))
+
+        # Symmetry axis guide (identical to normal editor)
+        if self.symmetry_mode is not SymmetryMode.OFF:
+            b = backend.surface.bounds
+            center = self.transform.world_to_screen(Point2D(b.center_x, b.center_y))
+            painter.save()
+            painter.setPen(QPen(QColor(108, 235, 214, 90), 1.2, Qt.PenStyle.DashLine))
+            if self.symmetry_mode in (SymmetryMode.MIRROR_X, SymmetryMode.POINT_180):
+                painter.drawLine(QPointF(center.x, top), QPointF(center.x, bottom))
+            if self.symmetry_mode in (SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180):
+                painter.drawLine(QPointF(left, center.y), QPointF(right, center.y))
+            if self.symmetry_mode is SymmetryMode.POINT_180:
+                painter.drawEllipse(QPointF(center.x, center.y), 6, 6)
+            painter.restore()
+
+        # Toggleable non-floor inspection volumes (clip/playerclip/blockbullets/trigger/comm_restrict/func_instance/water)
+        if self._inspection_layers:
+            cat_colors = {
+                "playerclip": QColor(235, 92, 165, 90),
+                "clip": QColor(220, 75, 110, 85),
+                "blockbullets": QColor(255, 150, 50, 90),
+                "trigger": QColor(240, 210, 60, 80),
+                "comm_restrict": QColor(255, 70, 70, 105),
+                "eng_restrict": QColor(255, 120, 70, 90),
+                "areaportal": QColor(75, 225, 235, 95),
+                "occluder": QColor(175, 110, 240, 90),
+                "hint": QColor(120, 235, 120, 70),
+                "func_instance": QColor(255, 225, 90, 150),
+                "water": QColor(50, 150, 230, 85),
+            }
+            for vol in backend.inspection_volumes():
+                if vol.category not in self._inspection_layers:
+                    continue
+                tl = self.transform.world_to_screen(Point2D(vol.bounds_min[0], vol.bounds_max[1]))
+                br = self.transform.world_to_screen(Point2D(vol.bounds_max[0], vol.bounds_min[1]))
+                col = cat_colors.get(vol.category, QColor(200, 200, 200, 80))
+                painter.setPen(QPen(col.lighter(135), 1.3))
+                painter.setBrush(QBrush(col))
+                painter.drawRect(QRectF(tl.x, tl.y, max(3.0, br.x - tl.x), max(3.0, br.y - tl.y)))
+
+        # Procedural polygon zones + active draft polygon (Wave 2, D-161)
+        overlay = getattr(backend, "overlay", None)
+        if overlay is not None and getattr(overlay, "procedural_zones", ()):
+            for zone in overlay.procedural_zones:
+                if len(zone.polygon) < 3:
+                    continue
+                qpoly = QPolygonF(
+                    [
+                        QPointF(
+                            self.transform.world_to_screen(Point2D(px, py)).x,
+                            self.transform.world_to_screen(Point2D(px, py)).y,
+                        )
+                        for px, py in zone.polygon
+                    ]
+                )
+                fill = QColor(72, 224, 118, 52) if zone.enabled else QColor(140, 148, 152, 34)
+                edge = QColor(98, 245, 145, 220) if zone.enabled else QColor(165, 175, 180, 160)
+                pen = QPen(edge, 1.8, Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.setBrush(QBrush(fill))
+                painter.drawPolygon(qpoly)
+                cx = sum(p.x() for p in qpoly) / float(len(qpoly))
+                cy = sum(p.y() for p in qpoly) / float(len(qpoly))
+                painter.setPen(QColor("#e8fff0"))
+                painter.setFont(QFont("Sans", 8, QFont.Weight.DemiBold))
+                painter.drawText(QPointF(cx - 24.0, cy), f"{zone.zone_id} ({zone.rule_preset})")
+
+        if self._vmf_zone_drawing and self._vmf_zone_draft_points:
+            pts_sc = [
+                QPointF(
+                    self.transform.world_to_screen(Point2D(px, py)).x,
+                    self.transform.world_to_screen(Point2D(px, py)).y,
+                )
+                for px, py in self._vmf_zone_draft_points
+            ]
+            if self._hover_world is not None:
+                h_sc = self.transform.world_to_screen(self._hover_world)
+                pts_sc.append(QPointF(h_sc.x, h_sc.y))
+            painter.setPen(QPen(QColor("#62f591"), 2.0))
+            painter.setBrush(QBrush(QColor(98, 245, 145, 45)))
+            if len(pts_sc) >= 3:
+                painter.drawPolygon(QPolygonF(pts_sc))
+            elif len(pts_sc) == 2:
+                painter.drawLine(pts_sc[0], pts_sc[1])
+            for pt_s in pts_sc[:-1] if self._hover_world is not None else pts_sc:
+                painter.setBrush(QBrush(QColor("#ffffff")))
+                painter.drawEllipse(pt_s, 4.0, 4.0)
+
+        # Base pad & refinery scale guides when Pads layer or Layout view is active (matching _draw_pad_guides)
+        anchors = backend.analysis_anchors()
+        if self.overlay_flags.footprints or is_layout:
+            for base in anchors.bases:
+                base_col = QColor("#4ea3ff") if base.faction == "BE" else QColor("#ff6767")
+                pt_b = self.transform.world_to_screen(Point2D(base.x, base.y))
+                pad_r_px = 1100.0 * scale
+                if pad_r_px >= 6.0:
+                    fill = QColor(base_col)
+                    fill.setAlpha(18 if not is_layout else 26)
+                    stroke = QColor(base_col)
+                    stroke.setAlpha(135)
+                    painter.setBrush(QBrush(fill))
+                    painter.setPen(QPen(stroke, 1.3, Qt.PenStyle.DashLine))
+                    painter.drawEllipse(QPointF(pt_b.x, pt_b.y), pad_r_px, pad_r_px)
+                cv_w, cv_h = 240.0 * scale, 160.0 * scale
+                if cv_w >= 6.0:
+                    cv_rect = QRectF(pt_b.x - cv_w / 2.0, pt_b.y - cv_h / 2.0, cv_w, cv_h)
+                    fill = QColor(base_col)
+                    fill.setAlpha(45)
+                    painter.setBrush(QBrush(fill))
+                    painter.setPen(QPen(QColor(235, 242, 248, 170), 1.1))
+                    painter.drawRect(cv_rect)
+            for res in anchors.resources:
+                ref_px = 240.0 * scale
+                if ref_px >= 5.0:
+                    pt_r = self.transform.world_to_screen(Point2D(res.x, res.y))
+                    painter.setBrush(QBrush(QColor(99, 214, 154, 42)))
+                    painter.setPen(QPen(QColor(215, 245, 228, 150), 1.0))
+                    painter.drawRect(QRectF(pt_r.x - ref_px / 2.0, pt_r.y - ref_px / 2.0, ref_px, ref_px))
+
+        # Props & editable VMF objects:
+        # - In Layout mode (or CPU fallback), draw clean categorized footprints like normal editor _draw_props.
+        # - In Terrain GPU true-to-game mode, real StudioMDL props are already rendered in the top-down image;
+        #   only draw crisp markers for overlay edits/additions/zones/fallbacks to keep the map uncluttered.
+        show_props = bool(self.overlay_flags.props)
+        show_all_base_footprints = show_props and (is_layout or not self._scene_topdown_renderer.last_used_gpu)
+        sel_obj = None
+        hover_obj = None
+        compact_buckets: tuple[list[tuple[float, float, float]], ...] = ([], [], [])
+        for obj in backend.objects.active_objects():
+            hidden_prop = (not show_props) and (obj.kind in _VMF_PROP_KINDS)
+            if not hidden_prop:
+                if obj.object_id == self._vmf_selected_object_id:
+                    sel_obj = obj
+                if obj.object_id == self._vmf_hover_object_id:
+                    hover_obj = obj
+            if hidden_prop or obj.kind not in ("prop", "resource_prop", "building", "crate", "spawn", "entity"):
+                continue
+            pt = self.transform.world_to_screen(Point2D(obj.origin[0], obj.origin[1]))
+            if obj.origin_layer == "override":
+                r_px = max(5.0, min(14.0, obj.footprint_radius_hu * scale))
+                painter.setPen(QPen(QColor("#38e4ff"), 1.8))
+                painter.setBrush(QBrush(QColor(56, 228, 255, 110)))
+                painter.drawEllipse(QPointF(pt.x, pt.y), r_px, r_px)
+                yaw_rad = math.radians(float(obj.angles[1]))
+                al = max(11.0, r_px * 1.3)
+                painter.drawLine(QPointF(pt.x, pt.y), QPointF(pt.x + math.cos(yaw_rad) * al, pt.y - math.sin(yaw_rad) * al))
+            elif obj.origin_layer == "added":
+                r_px = max(5.5, min(14.0, obj.footprint_radius_hu * scale))
+                painter.setPen(QPen(QColor("#9bff78"), 1.8))
+                painter.setBrush(QBrush(QColor(91, 220, 118, 130)))
+                painter.drawEllipse(QPointF(pt.x, pt.y), r_px, r_px)
+                yaw_rad = math.radians(float(obj.angles[1]))
+                al = max(11.0, r_px * 1.3)
+                painter.setPen(QPen(QColor("#e8f8d8"), 1.8))
+                painter.drawLine(QPointF(pt.x, pt.y), QPointF(pt.x + math.cos(yaw_rad) * al, pt.y - math.sin(yaw_rad) * al))
+            elif obj.origin_layer == "procedural_zone":
+                r_px = max(3.0, min(9.0, obj.footprint_radius_hu * scale))
+                painter.setPen(QPen(QColor("#14301d"), 1.0))
+                painter.setBrush(QBrush(QColor(96, 228, 132, 165)))
+                painter.drawEllipse(QPointF(pt.x, pt.y), r_px, r_px)
+            elif obj.bounds_is_fallback and obj.kind == "prop":
+                r_px = max(3.5, min(12.0, obj.footprint_radius_hu * scale))
+                painter.setPen(QPen(QColor(255, 168, 52, 220), 1.3, Qt.PenStyle.DashLine))
+                painter.setBrush(QBrush(QColor(255, 159, 67, 70)))
+                painter.drawRect(QRectF(pt.x - r_px, pt.y - r_px, 2.0 * r_px, 2.0 * r_px))
+            elif show_all_base_footprints and obj.kind in ("prop", "building", "crate"):
+                r_px = max(2.8, min(18.0, obj.footprint_radius_hu * scale))
+                mdl_low = (obj.model or "").lower()
+                if any(tok in mdl_low for tok in ("rock", "cliff", "stone", "boulder")) or obj.kind == "building":
+                    cat = 0
+                elif any(tok in mdl_low for tok in ("tree", "palm", "pine", "foliage")):
+                    cat = 1
+                else:
+                    cat = 2
+                compact_buckets[cat].append((pt.x, pt.y, r_px))
+
+        if any(compact_buckets):
+            painter.setPen(self._prop_pen_compact)
+            for cat, items in enumerate(compact_buckets):
+                if not items:
+                    continue
+                painter.setBrush(self._prop_brushes_compact[cat])
+                for sx, sy, r_px in items:
+                    painter.drawEllipse(QPointF(sx, sy), r_px, r_px)
+
+        # Live VMF sculpt stroke preview while dragging in 2D
+        if self._vmf_sculpt_points and len(self._vmf_sculpt_points) >= 1:
+            sc_pts = [
+                QPointF(
+                    self.transform.world_to_screen(Point2D(px, py)).x,
+                    self.transform.world_to_screen(Point2D(px, py)).y,
+                )
+                for px, py in self._vmf_sculpt_points
+            ]
+            stroke_col = self._vmf_sculpt_color(self._vmf_sculpt_mode)
+            r_px = max(6.0, self.tool_options_bar.sculpt_radius_hu * scale)
+            band = QColor(stroke_col)
+            band.setAlpha(65)
+            painter.setPen(QPen(band, max(4.0, r_px * 2.0), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            if len(sc_pts) >= 2:
+                painter.drawPolyline(QPolygonF(sc_pts))
+            else:
+                painter.setBrush(QBrush(band))
+                painter.drawEllipse(sc_pts[0], r_px, r_px)
+            painter.setPen(QPen(stroke_col, 2.0, Qt.PenStyle.DashLine))
+            if len(sc_pts) >= 2:
+                painter.drawPolyline(QPolygonF(sc_pts))
+
+        painter.restore()
+
+        # ---- 2) Map border & badge (identical to normal editor _draw_map) ----
+        painter.setPen(QPen(QColor("#788892"), 1.5))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(map_rect)
+
+        if self.overlay_flags.skybox:
+            self._draw_skybox_overlay_2d(painter, backend=backend)
+
+        b = backend.surface.bounds
+        badge = f"{b.width_hu / 1024:g}k × {b.height_hu / 1024:g}k units  ·  VMF"
+        if is_layout:
+            badge += "  ·  Layout"
+        if overlay is not None:
+            n_edits = (
+                len(getattr(overlay, "entity_overrides", ()))
+                + len(getattr(overlay, "added_entities", ()))
+            )
+            n_sculpts = len(getattr(overlay, "displacement_deltas", ()))
+            if n_edits:
+                badge += f"  ·  {n_edits} edit{'s' if n_edits != 1 else ''}"
+            if n_sculpts:
+                badge += f"  ·  {n_sculpts} sculpted disp{'s' if n_sculpts != 1 else ''}"
+        painter.setFont(QFont("Sans", 9))
+        draw_map_badge(painter, map_rect, badge)
+
+        # ---- 3) Empires gameplay anchors (unclipped, identical visual language to normal editor) ----
+        if is_layout or self.overlay_flags.routes or self.overlay_flags.footprints:
+            for res in anchors.resources:
+                pt = self.transform.world_to_screen(Point2D(res.x, res.y))
+                painter.setPen(QPen(QColor("#102018"), 2.0))
+                painter.setBrush(QBrush(QColor("#63d69a")))
+                painter.drawEllipse(QPointF(pt.x, pt.y), 8.5, 8.5)
+            for cap in anchors.cap_points:
+                pt = self.transform.world_to_screen(Point2D(cap.x, cap.y))
+                painter.setPen(QPen(QColor("#121820"), 2.0))
+                painter.setBrush(QBrush(QColor("#48d9b8")))
+                painter.drawRect(QRectF(pt.x - 6.0, pt.y - 6.0, 12.0, 12.0))
+            for base in anchors.bases:
+                pt = self.transform.world_to_screen(Point2D(base.x, base.y))
+                color = QColor("#4ea3ff") if base.faction == "BE" else QColor("#ff6767")
+                painter.setPen(QPen(QColor("#121820"), 2.5))
+                painter.setBrush(QBrush(color))
+                painter.drawPolygon(
+                    QPolygonF(
+                        [
+                            QPointF(pt.x, pt.y - 13.0),
+                            QPointF(pt.x + 13.0, pt.y),
+                            QPointF(pt.x, pt.y + 13.0),
+                            QPointF(pt.x - 13.0, pt.y),
+                        ]
+                    )
+                )
+                label = base.faction if base.faction in ("BE", "NF") else base.anchor_id
+                painter.setFont(QFont("Sans", 9, QFont.Weight.Bold))
+                metrics = painter.fontMetrics()
+                tw = metrics.horizontalAdvance(label)
+                tx = pt.x - 16.0 - tw if (pt.x + 16.0 + tw > self.width() - 8.0) else (pt.x + 16.0)
+                # Subtle dark halo so label stays crisp on bright sandy beaches or snow
+                painter.setPen(QPen(QColor(15, 20, 26, 210), 1))
+                painter.drawText(QPointF(tx + 1.0, pt.y + 5.0), label)
+                painter.setPen(QPen(QColor("#f1f4f6"), 1))
+                painter.drawText(QPointF(tx, pt.y + 4.0), label)
+
+        # ---- 4) Hover & selection highlights (unclipped) ----
+        if (
+            hover_obj is not None
+            and hover_obj is not sel_obj
+            and self.current_tool in (EditorTool.SELECT, EditorTool.DELETE)
+            and self._vmf_drag_object_id is None
+        ):
+            hpt = self.transform.world_to_screen(Point2D(hover_obj.origin[0], hover_obj.origin[1]))
+            ring_col = QColor("#ff5c5c") if self.current_tool is EditorTool.DELETE else QColor("#6cebd6")
+            painter.setBrush(QBrush(QColor(ring_col.red(), ring_col.green(), ring_col.blue(), 42)))
+            painter.setPen(QPen(ring_col, 2.2))
+            painter.drawEllipse(QPointF(hpt.x, hpt.y), 14.0, 14.0)
+
+        if sel_obj is not None:
+            spt = self.transform.world_to_screen(Point2D(sel_obj.origin[0], sel_obj.origin[1]))
+            painter.setPen(QPen(QColor("#ffe84a"), 2.4))
+            painter.setBrush(QBrush(QColor(255, 232, 74, 70)))
+            painter.drawEllipse(QPointF(spt.x, spt.y), 11.5, 11.5)
+            yaw_rad = math.radians(float(sel_obj.angles[1]))
+            ex = spt.x + math.cos(yaw_rad) * 20.0
+            ey = spt.y - math.sin(yaw_rad) * 20.0
+            painter.setPen(QPen(QColor("#38f0ff"), 2.2))
+            painter.drawLine(QPointF(spt.x, spt.y), QPointF(ex, ey))
+            lbl = sel_obj.label or sel_obj.classname
+            painter.setFont(QFont("Sans", 8, QFont.Weight.DemiBold))
+            metrics = painter.fontMetrics()
+            lw = metrics.horizontalAdvance(lbl) + 12.0
+            lx = spt.x + 14.0
+            if lx + lw > self.width() - 8.0:
+                lx = max(8.0, spt.x - lw - 14.0)
+            lbox = QRectF(lx, spt.y - 11.0, lw, 20.0)
+            painter.setBrush(QColor(17, 23, 28, 224))
+            painter.setPen(QPen(QColor("#ffe84a"), 1.0))
+            painter.drawRoundedRect(lbox, 5.0, 5.0)
+            painter.setPen(QColor("#fff8c4"))
+            painter.drawText(lbox, Qt.AlignmentFlag.AlignCenter, lbl)
+
+    @staticmethod
+    def _vmf_sculpt_color(mode: str) -> QColor:
+        return {
+            "raise": QColor("#f0a04b"),
+            "lower": QColor("#ff6b6b"),
+            "flatten": QColor("#5ec7f5"),
+            "smooth": QColor("#8fe37a"),
+            "plateau": QColor("#8fe37a"),
+            "alpha_raise": QColor("#c58cff"),
+            "alpha_lower": QColor("#6cebd6"),
+        }.get(mode, QColor("#f0a04b"))
+
+    FIT_MARGIN_X_PX = 72
+    FIT_MARGIN_Y_PX = 70
+
+    def _apply_viewport(self) -> None:
+        self.transform.set_viewport_size(max(1, self.width()), max(1, self.height()))
+        roomy = self.width() > 4 * self.FIT_MARGIN_X_PX and self.height() > 4 * self.FIT_MARGIN_Y_PX
+        self.transform.fit_margin_x_px = self.FIT_MARGIN_X_PX if roomy else 0.0
+        self.transform.fit_margin_y_px = self.FIT_MARGIN_Y_PX if roomy else 0.0
+
+    def _step_appearance_fade(self) -> None:
+        if self._fade_from_pixmap is None:
+            self._fade_timer.stop()
+            self._fade_progress = 1.0
+            return
+        elapsed = time.perf_counter() - self._fade_start_time
+        if elapsed >= self._fade_duration_s or self._fade_duration_s <= 0.0:
+            self._fade_progress = 1.0
+            self._fade_from_pixmap = None
+            self._fade_timer.stop()
+        else:
+            self._fade_progress = max(0.0, min(1.0, elapsed / self._fade_duration_s))
+        self.update()
+
+    def _stop_appearance_fade(self) -> None:
+        self._fade_timer.stop()
+        self._fade_from_pixmap = None
+        self._fade_progress = 1.0
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self._stop_appearance_fade()
+        super().hideEvent(event)
+
+    def set_appearance_pending(self, pending: bool) -> None:
+        """Hold the previous textured map frame while an updated in-game appearance is rendering."""
+
+        pending = bool(pending)
+        if pending:
+            self._appearance_pending = True
+            if self._held_appearance_pixmap is None:
+                if self._last_appearance_pixmap is not None and not self._last_appearance_pixmap.isNull():
+                    self._held_appearance_pixmap = self._last_appearance_pixmap
+                    self._held_appearance_world_size = self._last_appearance_world_size
+                elif self._appearance_image is not None and self._appearance_source is not None:
+                    hf = getattr(self._appearance_source, "heightfield", None)
+                    if hf is not None:
+                        self._held_appearance_pixmap = QPixmap.fromImage(self._appearance_image)
+                        self._held_appearance_world_size = (hf.world_width_hu, hf.world_height_hu)
+        else:
+            was_held = self._held_appearance_pixmap is not None
+            self._appearance_pending = False
+            self._held_appearance_pixmap = None
+            self._held_appearance_world_size = None
+            if was_held and not self.showing_game_look:
+                self.update()
+
+    def stage_appearance_qimage(self, rgb, qimage: QImage | None) -> None:
+        """Stage a worker-built Format_RGB32 QImage for zero-copy adoption by ``set_terrain_appearance``."""
+
+        self._staged_appearance_qimage = None if (rgb is None or qimage is None) else (rgb, qimage)
+
+    def set_terrain_appearance(self, rgb, terrain) -> None:
+        """Show ``rgb`` (uint8, row 0 = north) as the look of ``terrain``; ``None`` falls back to relief shading."""
+
+        staged = self._staged_appearance_qimage
+        self._staged_appearance_qimage = None
+        if rgb is None:
+            if not self._appearance_pending:
+                self._stop_appearance_fade()
+                self._last_appearance_pixmap = None
+                self._last_appearance_world_size = None
+            if self._appearance_image is None and self._appearance_source is None:
+                return
+            self._appearance_image = None
+            self._appearance_source = None
+            self._terrain_pixmap = None
+            self._terrain_pixmap_key = None
+        else:
+            hf = getattr(terrain, "heightfield", None)
+            new_world_size = (hf.world_width_hu, hf.world_height_hu) if hf is not None else None
+            prev_pixmap = None
+            if (
+                self._held_appearance_pixmap is not None
+                and not self._held_appearance_pixmap.isNull()
+                and self._held_appearance_world_size == new_world_size
+            ):
+                prev_pixmap = self._held_appearance_pixmap
+            elif (
+                self._last_appearance_pixmap is not None
+                and not self._last_appearance_pixmap.isNull()
+                and self._last_appearance_world_size == new_world_size
+            ):
+                prev_pixmap = self._last_appearance_pixmap
+
+            if staged is not None and staged[0] is rgb:
+                self._appearance_image = staged[1]
+            else:
+                contiguous = np.ascontiguousarray(rgb)
+                self._appearance_image = QImage(
+                    contiguous.data,
+                    contiguous.shape[1],
+                    contiguous.shape[0],
+                    contiguous.strides[0],
+                    QImage.Format.Format_RGB888,
+                ).convertToFormat(QImage.Format.Format_RGB32)
+            self._appearance_source = terrain
+            new_pixmap = QPixmap.fromImage(self._appearance_image)
+            self._terrain_pixmap = new_pixmap if not new_pixmap.isNull() else None
+            self._terrain_pixmap_key = self._appearance_image.cacheKey() if self._terrain_pixmap is not None else None
+            self._last_appearance_pixmap = self._terrain_pixmap
+            self._last_appearance_world_size = new_world_size
+            self._appearance_pending = False
+            self._held_appearance_pixmap = None
+            self._held_appearance_world_size = None
+
+            if prev_pixmap is not None and self._terrain_pixmap is not None and self.isVisible():
+                self._fade_from_pixmap = prev_pixmap
+                self._fade_start_time = time.perf_counter()
+                self._fade_progress = 0.0
+                if not self._fade_timer.isActive():
+                    self._fade_timer.start()
+            else:
+                self._stop_appearance_fade()
+        self.update()
+
+    @property
+    def appearance_qimage(self) -> QImage | None:
+        return self._appearance_image if self.showing_game_look else None
+
+    @property
+    def showing_game_look(self) -> bool:
+        terrain = self.controller.terrain_result
+        return terrain is not None and self._appearance_source is terrain and self._appearance_image is not None
+
+    def _terrain_qimage(self) -> QImage | None:
+        if self._sculpt_preview_image is not None:
+            return self._sculpt_preview_image
+        terrain = self.controller.terrain_result
+        if terrain is None:
+            return None
+        if self.showing_game_look:
+            return self._appearance_image
+        if self._terrain_image_source is not terrain:
+            rgb = terrain_shade_rgb(terrain.heightfield.values)
+            self._terrain_image = QImage(
+                rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888
+            ).convertToFormat(QImage.Format.Format_RGB32)
+            self._terrain_image_source = terrain
+            self._terrain_pixmap = None
+            self._terrain_pixmap_key = None
+        return self._terrain_image
+
+    def _overlay_qimage(self, kind: str) -> QImage | None:
+        terrain = self.controller.terrain_result
+        if terrain is None:
+            return None
+        if kind == "contours":
+            if self._contour_source is not terrain:
+                rgba = contour_overlay_rgba(terrain.heightfield)
+                self._contour_image = QImage(
+                    rgba.data, rgba.shape[1], rgba.shape[0], rgba.strides[0], QImage.Format.Format_RGBA8888
+                ).copy()
+                self._contour_source = terrain
+            return self._contour_image
+        if kind == "slope":
+            if self._slope_source is not terrain:
+                rgba = slope_overlay_rgba(terrain.heightfield)
+                self._slope_image = QImage(
+                    rgba.data, rgba.shape[1], rgba.shape[0], rgba.strides[0], QImage.Format.Format_RGBA8888
+                ).copy()
+                self._slope_source = terrain
+            return self._slope_image
+        if kind == "walkability":
+            if self._walkability_source is not terrain:
+                raw_rgba = (
+                    walkability_overlay_rgba(terrain.walkability)
+                    if terrain.walkability is not None
+                    else heightfield_walkability_rgba(terrain.heightfield)
+                )
+                rgba = np.ascontiguousarray(raw_rgba[::-1])
+                self._walkability_image = QImage(
+                    rgba.data, rgba.shape[1], rgba.shape[0], rgba.strides[0], QImage.Format.Format_RGBA8888
+                ).copy()
+                self._walkability_source = terrain
+            return self._walkability_image
+        return None
+
+    def _terrain_rect_screen(self) -> QRectF | None:
+        terrain = self.controller.terrain_result
+        if terrain is None:
+            return None
+        hf = terrain.heightfield
+        a = self.transform.world_to_screen(Point2D(-hf.world_width_hu / 2.0, hf.world_height_hu / 2.0))
+        b = self.transform.world_to_screen(Point2D(hf.world_width_hu / 2.0, -hf.world_height_hu / 2.0))
+        return QRectF(a.x, a.y, b.x - a.x, b.y - a.y)
+
+    def _draw_map(self, painter: QPainter) -> None:
+        left, top, right, bottom = self.transform.map_rect_screen()
+        map_rect = QRectF(left, top, right - left, bottom - top)
+        painter.fillRect(map_rect, QColor("#202a31"))
+        image = self._terrain_qimage() if self.view_mode == VIEW_TERRAIN else None
+        t_rect = self._terrain_rect_screen()
+        if image is not None and t_rect is not None:
+            painter.save()
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            terrain = self.controller.terrain_result
+            world_size = (
+                (terrain.heightfield.world_width_hu, terrain.heightfield.world_height_hu)
+                if terrain is not None
+                else None
+            )
+            use_held = (
+                self._sculpt_preview_image is None
+                and not self.showing_game_look
+                and self._appearance_pending
+                and self._held_appearance_pixmap is not None
+                and not self._held_appearance_pixmap.isNull()
+                and self._held_appearance_world_size == world_size
+            )
+            if use_held:
+                held = self._held_appearance_pixmap
+                painter.drawPixmap(
+                    t_rect,
+                    held,
+                    QRectF(0.0, 0.0, float(held.width()), float(held.height())),
+                )
+            else:
+                img_key = image.cacheKey()
+                if self._terrain_pixmap_key != img_key or self._terrain_pixmap is None:
+                    self._terrain_pixmap = QPixmap.fromImage(image)
+                    self._terrain_pixmap_key = img_key
+                if self._terrain_pixmap is not None and not self._terrain_pixmap.isNull():
+                    if (
+                        self.showing_game_look
+                        and self._sculpt_preview_image is None
+                        and self._fade_from_pixmap is not None
+                        and not self._fade_from_pixmap.isNull()
+                        and self._fade_progress < 1.0
+                    ):
+                        prev = self._fade_from_pixmap
+                        painter.drawPixmap(
+                            t_rect,
+                            prev,
+                            QRectF(0.0, 0.0, float(prev.width()), float(prev.height())),
+                        )
+                        eased = 1.0 - (1.0 - self._fade_progress) ** 3
+                        painter.setOpacity(eased)
+                        painter.drawPixmap(
+                            t_rect,
+                            self._terrain_pixmap,
+                            QRectF(0.0, 0.0, float(self._terrain_pixmap.width()), float(self._terrain_pixmap.height())),
+                        )
+                        painter.setOpacity(1.0)
+                    else:
+                        painter.drawPixmap(
+                            t_rect,
+                            self._terrain_pixmap,
+                            QRectF(0.0, 0.0, float(self._terrain_pixmap.width()), float(self._terrain_pixmap.height())),
+                        )
+                else:
+                    painter.drawImage(t_rect, image)
+            # Optional analysis overlays directly on top of the terrain.
+            if self.overlay_flags.slope:
+                slope_img = self._overlay_qimage("slope")
+                if slope_img is not None:
+                    painter.drawImage(t_rect, slope_img)
+            if self.overlay_flags.walkability:
+                walk_img = self._overlay_qimage("walkability")
+                if walk_img is not None:
+                    painter.drawImage(t_rect, walk_img)
+            if self.overlay_flags.contours:
+                contour_img = self._overlay_qimage("contours")
+                if contour_img is not None:
+                    painter.drawImage(t_rect, contour_img)
+            painter.restore()
+        else:
+            painter.setPen(QPen(QColor("#33434c"), 1))
+            center = self.transform.world_to_screen(Point2D(0, 0))
+            painter.drawLine(QPointF(left, center.y), QPointF(right, center.y))
+            painter.drawLine(QPointF(center.x, top), QPointF(center.x, bottom))
+        # Subtle symmetry axis guide when symmetry is enabled (or briefly flashed after Fix Sym).
+        shown_sym = self.symmetry_mode if self.symmetry_mode is not SymmetryMode.OFF else self._flash_symmetry_mode
+        if shown_sym is not SymmetryMode.OFF:
+            is_flash = self._flash_symmetry_mode is not SymmetryMode.OFF
+            center = self.transform.world_to_screen(Point2D(0, 0))
+            painter.save()
+            alpha = 185 if is_flash else 90
+            width = 1.8 if is_flash else 1.2
+            painter.setPen(QPen(QColor(108, 235, 214, alpha), width, Qt.PenStyle.DashLine))
+            if shown_sym in (SymmetryMode.MIRROR_X, SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
+                painter.drawLine(QPointF(center.x, top), QPointF(center.x, bottom))
+            if shown_sym in (SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
+                painter.drawLine(QPointF(left, center.y), QPointF(right, center.y))
+            if shown_sym in (SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
+                painter.drawEllipse(QPointF(center.x, center.y), 6, 6)
+            painter.restore()
+        painter.setPen(QPen(QColor("#788892"), 1.5))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(map_rect)
+        if self.overlay_flags.skybox:
+            self._draw_skybox_overlay_2d(painter, backend=None)
+        state = self.controller.draft_state
+        badge = f"{state.map_width_hu / 1024:g}k × {state.map_height_hu / 1024:g}k units"
+        if state.terrain_settings.sculpt_strokes:
+            badge += f"  ·  {len(state.terrain_settings.sculpt_strokes)} sculpts"
+        if image is not None and self._terrain_updating:
+            badge += "  ·  updating terrain…"
+        elif image is not None and self.controller.terrain_generation_pending:
+            badge += "  ·  terrain outdated – generate again"
+        painter.setFont(QFont("Sans", 9))
+        draw_map_badge(painter, map_rect, badge)
+
+    def _draw_skybox_corner_brackets(self, painter: QPainter, rect: QRectF, color: QColor, *, length: float = 14.0) -> None:
+        """Draw crisp L-shaped architectural corner brackets and edge mid-ticks around ``rect``."""
+
+        arm = min(length, rect.width() * 0.22, rect.height() * 0.22)
+        if arm < 3.0:
+            return
+        l, t, r, b = rect.left(), rect.top(), rect.right(), rect.bottom()
+        pen = QPen(color, 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.MiterJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        # Top-left, top-right, bottom-left, bottom-right L brackets
+        painter.drawPolyline(QPolygonF([QPointF(l, t + arm), QPointF(l, t), QPointF(l + arm, t)]))
+        painter.drawPolyline(QPolygonF([QPointF(r - arm, t), QPointF(r, t), QPointF(r, t + arm)]))
+        painter.drawPolyline(QPolygonF([QPointF(l, b - arm), QPointF(l, b), QPointF(l + arm, b)]))
+        painter.drawPolyline(QPolygonF([QPointF(r - arm, b), QPointF(r, b), QPointF(r, b - arm)]))
+        # Subtle cardinal midpoint ticks
+        mid_x, mid_y = 0.5 * (l + r), 0.5 * (t + b)
+        tick = min(6.0, arm * 0.55)
+        tick_col = QColor(color)
+        tick_col.setAlpha(155)
+        painter.setPen(QPen(tick_col, 1.3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(mid_x, t - tick * 0.5), QPointF(mid_x, t + tick * 0.5))
+        painter.drawLine(QPointF(mid_x, b - tick * 0.5), QPointF(mid_x, b + tick * 0.5))
+        painter.drawLine(QPointF(l - tick * 0.5, mid_y), QPointF(l + tick * 0.5, mid_y))
+        painter.drawLine(QPointF(r - tick * 0.5, mid_y), QPointF(r + tick * 0.5, mid_y))
+
+    def _draw_skybox_pill(self, painter: QPainter, anchor_rect: QRectF, label: str) -> None:
+        """Draw a compact translucent dark pill with sky-cyan accent at top-right of ``anchor_rect``."""
+
+        font = QFont("Sans", 8, QFont.Weight.DemiBold)
+        painter.setFont(font)
+        fm = painter.fontMetrics()
+        text_w = fm.horizontalAdvance(label)
+        text_h = fm.height()
+        pad_x, pad_y = 9.0, 4.0
+        dot_gap = 12.0
+        pill_w = text_w + pad_x * 2.0 + dot_gap
+        pill_h = text_h + pad_y * 2.0
+        px = min(float(self.width()) - pill_w - 14.0, anchor_rect.right() - pill_w)
+        px = max(14.0, px)
+        py = max(56.0, anchor_rect.top() - pill_h - 8.0)
+        pill = QRectF(px, py, pill_w, pill_h)
+        painter.setPen(QPen(QColor(110, 214, 255, 165), 1.1))
+        painter.setBrush(QBrush(QColor(13, 22, 32, 215)))
+        painter.drawRoundedRect(pill, 5.0, 5.0)
+        # Luminous sky-blue indicator dot
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(QColor("#74dcff")))
+        painter.drawEllipse(QPointF(px + pad_x + 3.0, py + pill_h * 0.5), 3.1, 3.1)
+        painter.setPen(QColor("#d9f4ff"))
+        painter.drawText(
+            QRectF(px + pad_x + dot_gap, py, text_w + 4.0, pill_h),
+            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+            label,
+        )
+
+    def _draw_skybox_overlay_2d(self, painter: QPainter, *, backend: SceneBackend | None = None) -> None:
+        """Render a clean, modern architectural skybox boundary overlay (never opaque Hammer blocks)."""
+
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        sky_accent = QColor(116, 220, 255, 225)
+        sky_outer = QColor(82, 186, 248, 130)
+        sky_glass = QColor(78, 198, 255, 34)
+        sky_hatch = QColor(126, 226, 255, 62)
+
+        if backend is not None:
+            sky_vols = [v for v in backend.inspection_volumes() if v.category == "skybox"]
+            b = backend.surface.bounds
+            play_area = max(1.0, b.width_hu * b.height_hu)
+            if sky_vols:
+                # Classify horizontal ceiling/floor slabs vs vertical perimeter wall brushes
+                wall_vols = []
+                cap_vols = []
+                max_z = max(float(v.bounds_max[2]) for v in sky_vols)
+                min_z = min(float(v.bounds_min[2]) for v in sky_vols)
+                env_x0 = min(float(v.bounds_min[0]) for v in sky_vols)
+                env_x1 = max(float(v.bounds_max[0]) for v in sky_vols)
+                env_y0 = min(float(v.bounds_min[1]) for v in sky_vols)
+                env_y1 = max(float(v.bounds_max[1]) for v in sky_vols)
+                for vol in sky_vols:
+                    vw = max(0.0, float(vol.bounds_max[0] - vol.bounds_min[0]))
+                    vh = max(0.0, float(vol.bounds_max[1] - vol.bounds_min[1]))
+                    if (vw * vh) >= 0.55 * play_area:
+                        cap_vols.append(vol)
+                    else:
+                        wall_vols.append(vol)
+
+                # Soft atmospheric outer halo around full skybox envelope
+                env_tl = self.transform.world_to_screen(Point2D(env_x0, env_y1))
+                env_br = self.transform.world_to_screen(Point2D(env_x1, env_y0))
+                env_rect = QRectF(env_tl.x, env_tl.y, max(4.0, env_br.x - env_tl.x), max(4.0, env_br.y - env_tl.y))
+                for expand, alpha in ((10.0, 18), (5.0, 32)):
+                    painter.setPen(QPen(QColor(90, 204, 255, alpha), 3.0))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawRect(env_rect.adjusted(-expand, -expand, expand, expand))
+
+                # Overhead cap brushes: crisp perimeter frame only (keeps map interior crystal-clear)
+                for vol in cap_vols:
+                    tl = self.transform.world_to_screen(Point2D(vol.bounds_min[0], vol.bounds_max[1]))
+                    br = self.transform.world_to_screen(Point2D(vol.bounds_max[0], vol.bounds_min[1]))
+                    rect = QRectF(tl.x, tl.y, max(3.0, br.x - tl.x), max(3.0, br.y - tl.y))
+                    painter.setPen(QPen(sky_outer, 1.2, Qt.PenStyle.DashLine))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawRect(rect)
+
+                # Perimeter wall skybox brushes: subtle frosted glass + micro-hatching
+                for vol in wall_vols:
+                    tl = self.transform.world_to_screen(Point2D(vol.bounds_min[0], vol.bounds_max[1]))
+                    br = self.transform.world_to_screen(Point2D(vol.bounds_max[0], vol.bounds_min[1]))
+                    rect = QRectF(tl.x, tl.y, max(4.0, br.x - tl.x), max(4.0, br.y - tl.y))
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.setBrush(QBrush(sky_glass))
+                    painter.drawRect(rect)
+                    painter.setBrush(QBrush(sky_hatch, Qt.BrushStyle.BDiagPattern))
+                    painter.drawRect(rect)
+                    painter.setPen(QPen(sky_accent, 1.35))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawRect(rect)
+
+                self._draw_skybox_corner_brackets(painter, env_rect, QColor("#a6ecff"))
+                ceil_str = f"{max_z:+,.0f}".replace(",", " ")
+                floor_str = f"{min_z:+,.0f}".replace(",", " ")
+                label = f"SKYBOX · {len(sky_vols)} brush{'es' if len(sky_vols) != 1 else ''} · Z {floor_str} … {ceil_str} HU"
+                self._draw_skybox_pill(painter, env_rect, label)
+                painter.restore()
+                return
+
+            # Fallback for VMF scenes without explicit toolsskybox brushes: playable bounds envelope
+            left, top, right, bottom = self.transform.map_rect_screen()
+            inner_rect = QRectF(left, top, right - left, bottom - top)
+            ceil_str = f"{b.max_z:+,.0f}".replace(",", " ")
+            label = f"SKYBOX (bounds) · Z up to {ceil_str} HU"
+        else:
+            state = self.controller.draft_state
+            half_x = state.map_width_hu / 2.0
+            half_y = state.map_height_hu / 2.0
+            in_tl = self.transform.world_to_screen(Point2D(-half_x, half_y))
+            in_br = self.transform.world_to_screen(Point2D(half_x, -half_y))
+            inner_rect = QRectF(in_tl.x, in_tl.y, max(4.0, in_br.x - in_tl.x), max(4.0, in_br.y - in_tl.y))
+            terrain = self.controller.terrain_result
+            if terrain is not None:
+                ceil_z = float(terrain.heightfield.values.max()) + HULL_CEILING_CLEARANCE_HU
+                floor_z = float(terrain.heightfield.values.min()) - HULL_FLOOR_CLEARANCE_HU
+            else:
+                ceil_z = HULL_CEILING_CLEARANCE_HU
+                floor_z = -HULL_FLOOR_CLEARANCE_HU
+            ceil_str = f"{ceil_z:+,.0f}".replace(",", " ")
+            floor_str = f"{floor_z:+,.0f}".replace(",", " ")
+            label = f"SKYBOX · Ceiling {ceil_str} HU · Floor {floor_str} HU"
+
+        # Procedural (or VMF fallback) hollow outer skybox wall band — keeps interior 100% unobstructed
+        wall_px = max(7.0, HULL_THICKNESS_HU * self.transform.scale_px_per_hu)
+        outer_rect = inner_rect.adjusted(-wall_px, -wall_px, wall_px, wall_px)
+
+        # 1) Soft atmospheric outer halo
+        for expand, alpha in ((11.0, 16), (5.5, 30)):
+            painter.setPen(QPen(QColor(86, 202, 255, alpha), 3.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(outer_rect.adjusted(-expand, -expand, expand, expand))
+
+        # 2) Frosted glass + fine diagonal hatching strictly in the hollow skybox wall band
+        band_path = QPainterPath()
+        band_path.setFillRule(Qt.FillRule.OddEvenFill)
+        band_path.addRect(outer_rect)
+        band_path.addRect(inner_rect)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QBrush(sky_glass))
+        painter.drawPath(band_path)
+        painter.setBrush(QBrush(sky_hatch, Qt.BrushStyle.BDiagPattern))
+        painter.drawPath(band_path)
+
+        # 3) Crisp inner playable seam + dashed outer hull rim
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(sky_outer, 1.1, Qt.PenStyle.DashLine))
+        painter.drawRect(outer_rect)
+        painter.setPen(QPen(sky_accent, 1.7))
+        painter.drawRect(inner_rect)
+
+        # 4) Precision CAD corner brackets & compact skybox pill
+        self._draw_skybox_corner_brackets(painter, outer_rect, QColor("#b0eeff"))
+        self._draw_skybox_pill(painter, outer_rect, label)
+        painter.restore()
+
+    def _pad_footprints(self) -> tuple[tuple[Point2D, float, QColor], ...]:
+        """Exact flat-floor footprints (HU) stamped by canyon bases, junctions and resources."""
+
+        state = self.controller.draft_state
+        settings = state.terrain_settings
+        from core.terrain_settings import LAYOUT_SHAPED_STYLES
+        if settings.style not in LAYOUT_SHAPED_STYLES:
+            return ()
+        flat_scale = 1.0 + (1.0 - PAD_RIM_FRACTION) / 2.0
+        guides: list[tuple[Point2D, float, QColor]] = []
+        base_radius = settings.base_pad_radius_hu
+        if base_radius is not None and base_radius > 0.0:
+            if state.be_base is not None:
+                point = self._effective_node_point(Selection.base("BE"), Point2D(state.be_base.x, state.be_base.y))
+                guides.append((point, float(base_radius) * flat_scale, QColor("#4ea3ff")))
+            if state.nf_base is not None:
+                point = self._effective_node_point(Selection.base("NF"), Point2D(state.nf_base.x, state.nf_base.y))
+                guides.append((point, float(base_radius) * flat_scale, QColor("#ff6767")))
+        basin_radius = settings.junction_basin_radius_hu
+        if basin_radius > 0.0:
+            for junction in state.junctions:
+                point = self._effective_node_point(
+                    Selection.junction(junction.junction_id),
+                    Point2D(junction.x, junction.y),
+                )
+                guides.append((point, float(basin_radius) * flat_scale, QColor("#b477e8")))
+        resource_radius = settings.resource_pad_radius_hu
+        if resource_radius is not None and resource_radius > 0.0:
+            for resource in state.resources:
+                point = self._effective_node_point(
+                    Selection.resource(resource.resource_id),
+                    Point2D(resource.x, resource.y),
+                )
+                guides.append((point, float(resource_radius) * flat_scale, QColor("#63d69a")))
+        return tuple(guides)
+
+    def _draw_pad_guides(self, painter: QPainter) -> None:
+        show_all = self.overlay_flags.footprints or self.view_mode == VIEW_LAYOUT
+        dragging_pad = self._drag_selection is not None and self._drag_selection.kind in (
+            SelectionKind.BASE,
+            SelectionKind.RESOURCE,
+            SelectionKind.JUNCTION,
+        )
+        if not show_all and not dragging_pad:
+            return
+        scale = self.transform.scale_px_per_hu
+        for point, radius_hu, base_color in self._pad_footprints():
+            radius_px = radius_hu * scale
+            if radius_px < 4.0:
+                continue
+            screen = self.transform.world_to_screen(point)
+            fill = QColor(base_color)
+            fill.setAlpha(18 if self.view_mode == VIEW_TERRAIN else 24)
+            stroke = QColor(base_color)
+            stroke.setAlpha(155 if dragging_pad else 130)
+            painter.setBrush(QBrush(fill))
+            painter.setPen(QPen(stroke, 1.5 if dragging_pad else 1.25, Qt.PenStyle.DashLine))
+            painter.drawEllipse(QPointF(screen.x, screen.y), radius_px, radius_px)
+
+        # Starter building scale footprints inside base pads (approximate visual reference, not engine limits).
+        if self.overlay_flags.footprints:
+            state = self.controller.draft_state
+            for faction_key, base, color in (
+                ("BE", state.be_base, QColor("#4ea3ff")),
+                ("NF", state.nf_base, QColor("#ff6767")),
+            ):
+                if base is None:
+                    continue
+                center = self._effective_node_point(Selection.base(faction_key), Point2D(base.x, base.y))
+                sign = 1.0 if faction_key == "BE" else -1.0
+                # CV box (~240x160), Barracks (~460x280), VF (~540x360) around the base pad.
+                boxes = (
+                    (0.0, 0.0, 240.0, 160.0, "CV"),
+                    (sign * 420.0, 420.0, 460.0, 280.0, "Rax"),
+                    (sign * 420.0, -460.0, 540.0, 360.0, "VF"),
+                )
+                for ox, oy, bw, bh, tag in boxes:
+                    w_px, h_px = bw * scale, bh * scale
+                    if w_px < 6.0:
+                        continue
+                    pt = self.transform.world_to_screen(Point2D(center.x + ox, center.y + oy))
+                    rect = QRectF(pt.x - w_px / 2.0, pt.y - h_px / 2.0, w_px, h_px)
+                    fill = QColor(color)
+                    fill.setAlpha(45)
+                    painter.setBrush(QBrush(fill))
+                    painter.setPen(QPen(QColor(235, 242, 248, 175), 1.1))
+                    painter.drawRect(rect)
+                    if w_px >= 20.0:
+                        painter.setFont(QFont("Sans", 7))
+                        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, tag)
+            for resource in state.resources:
+                ref_px = 240.0 * scale
+                if ref_px < 5.0:
+                    continue
+                pt = self.transform.world_to_screen(
+                    self._effective_node_point(Selection.resource(resource.resource_id), Point2D(resource.x, resource.y))
+                )
+                painter.setBrush(QBrush(QColor(99, 214, 154, 42)))
+                painter.setPen(QPen(QColor(215, 245, 228, 150), 1.0))
+                painter.drawRect(QRectF(pt.x - ref_px / 2.0, pt.y - ref_px / 2.0, ref_px, ref_px))
+
+    def _draw_build_plots(self, painter: QPainter) -> None:
+        if not self.overlay_flags.footprints and self.current_tool is not EditorTool.BUILD_PLOT and self.view_mode != VIEW_LAYOUT:
+            return
+        scale = self.transform.scale_px_per_hu
+        for plot in self.controller.draft_state.build_plots:
+            sel = Selection.build_plot(plot.plot_id)
+            center = self._effective_node_point(sel, Point2D(plot.x, plot.y))
+            radius_hu = (
+                self._plot_resize.radius_hu
+                if self._plot_resize is not None and self._plot_resize.plot.plot_id == plot.plot_id
+                else plot.radius_hu
+            )
+            radius_px = max(8.0, radius_hu * scale)
+            screen = self.transform.world_to_screen(center)
+            base_color = (
+                QColor("#4ea3ff") if plot.faction is Faction.BE
+                else QColor("#ff6767") if plot.faction is Faction.NF
+                else QColor("#5ec7f5")
+            )
+            selected = self.selection == sel
+            fill = QColor(base_color)
+            fill.setAlpha(48 if selected else 28)
+            stroke = QColor("#ffffff") if selected else base_color
+            painter.setBrush(QBrush(fill))
+            painter.setPen(QPen(stroke, 2.2 if selected else 1.6, Qt.PenStyle.DashLine))
+            painter.drawEllipse(QPointF(screen.x, screen.y), radius_px, radius_px)
+            # Center marker + label
+            painter.setBrush(QBrush(base_color))
+            painter.setPen(QPen(QColor("#121820"), 1.5))
+            painter.drawRect(QRectF(screen.x - 4.5, screen.y - 4.5, 9.0, 9.0))
+            painter.setPen(QPen(QColor("#e6f2fa"), 1))
+            painter.setFont(QFont("Sans", 8))
+            painter.drawText(QPointF(screen.x + 8, screen.y - 6), f"{plot.plot_id} ({radius_hu:.0f})")
+            # Interactive resize handle on the east rim when selected
+            if selected:
+                handle = QPointF(screen.x + radius_px, screen.y)
+                painter.setBrush(QBrush(QColor("#6cebd6")))
+                painter.setPen(QPen(QColor("#121820"), 1.8))
+                painter.drawEllipse(handle, 6.0, 6.0)
+
+    def _draw_props(self, painter: QPainter) -> None:
+        if not self.overlay_flags.props:
+            return
+        state = self.controller.draft_state
+        world_size = (state.map_width_hu, state.map_height_hu)
+        if self.controller.terrain_result is None:
+            self._held_props = ()
+            self._held_props_world_size = None
+        if self.controller.terrain_views_pending and not self.controller.has_cached_base_props():
+            if self._held_props and self._held_props_world_size == world_size:
+                props = self._held_props
+            else:
+                props = self.controller.props_for_edit(allow_compute=False)
+        else:
+            props = self.controller.props_for_edit(allow_compute=True)
+            if self.controller.terrain_result is not None:
+                self._held_props = props
+                self._held_props_world_size = world_size
+        if not props:
+            return
+        scale = self.transform.scale_px_per_hu
+        ox = self.transform.viewport_width_px * 0.5 + self.transform.pan_x_px
+        oy = self.transform.viewport_height_px * 0.5 + self.transform.pan_y_px
+        width = float(self.width())
+        height = float(self.height())
+        manual_ids = {prop.prop_id for prop in self.controller.draft_state.manual_props}
+        selected_prop_id = (
+            self.selection.object_id
+            if self.selection is not None and self.selection.kind is SelectionKind.PROP
+            else None
+        )
+        drag_prop_id = (
+            self._drag_selection.object_id
+            if (
+                self._drag_selection is not None
+                and self._drag_selection.kind is SelectionKind.PROP
+                and self._drag_current_world is not None
+                and self._drag_start_world is not None
+            )
+            else None
+        )
+        drag_dx = (
+            self._drag_current_world.x - self._drag_start_world.x
+            if drag_prop_id is not None and self._drag_current_world is not None and self._drag_start_world is not None
+            else 0.0
+        )
+        drag_dy = (
+            self._drag_current_world.y - self._drag_start_world.y
+            if drag_prop_id is not None and self._drag_current_world is not None and self._drag_start_world is not None
+            else 0.0
+        )
+
+        # Group compact generated props by brush category so Qt changes pen/brush only 3 times total.
+        compact_buckets: tuple[list[tuple[float, float, float]], ...] = ([], [], [])
+        detailed: list[tuple[object, float, float, float, int, bool]] = []
+        for prop in props:
+            pid = prop.prop_id
+            wx = prop.x + drag_dx if pid == drag_prop_id else prop.x
+            wy = prop.y + drag_dy if pid == drag_prop_id else prop.y
+            sx = ox + wx * scale
+            sy = oy - wy * scale
+            kind_id = prop.kind_id
+            radius_hu = _PROP_RADIUS.get(kind_id, 140.0)
+            selected = pid == selected_prop_id
+            compact = not selected and pid not in manual_ids
+            r_px = max(3.0 if compact else 7.0, radius_hu * scale)
+            if not (-r_px <= sx <= width + r_px and -r_px <= sy <= height + r_px):
+                continue
+            category = 0 if kind_id in ("rock_large", "rock_medium") else 1 if "tree" in kind_id else 2
+            if compact:
+                compact_buckets[category].append((sx, sy, r_px))
+            else:
+                detailed.append((prop, sx, sy, r_px, category, selected))
+
+        painter.setPen(self._prop_pen_compact)
+        for category, items in enumerate(compact_buckets):
+            if not items:
+                continue
+            painter.setBrush(self._prop_brushes_compact[category])
+            for sx, sy, r_px in items:
+                painter.drawEllipse(QPointF(sx, sy), r_px, r_px)
+
+        for prop, sx, sy, r_px, category, selected in detailed:
+            painter.setBrush(
+                self._prop_brushes_selected[category] if selected else self._prop_brushes_manual[category]
+            )
+            painter.setPen(self._prop_pen_selected if selected else self._prop_pen_compact)
+            center = QPointF(sx, sy)
+            painter.drawEllipse(center, r_px, r_px)
+            # Facing arrow showing Source yaw (0° = +X east, 90° = +Y north -> screen -Y)
+            rad = math.radians(prop.yaw_degrees)
+            arrow_len = max(12.0, r_px * 1.35)
+            tip = QPointF(sx + math.cos(rad) * arrow_len, sy - math.sin(rad) * arrow_len)
+            painter.setPen(self._prop_arrow_pen_selected if selected else self._prop_arrow_pen_manual)
+            painter.drawLine(center, tip)
+            if selected:
+                painter.setFont(self._prop_label_font)
+                painter.setPen(self._prop_label_pen)
+                painter.drawText(QPointF(sx + r_px + 6, sy + 4), f"{prop.yaw_degrees:.0f}°")
+
+    def _draw_routes(self, painter: QPainter) -> None:
+        for route in self.controller.draft_state.routes:
+            points = self._effective_route_points(route.route_id, route.points)
+            if len(points) < 2:
+                continue
+            color = self._route_color(route.route_type)
+            bending = self._bend is not None and self._bend.hit.route.route_id == route.route_id
+            curving_handle = self._waypoint_drag is not None and self._waypoint_drag.route.route_id == route.route_id
+            if (bending or curving_handle) and points != route.points:
+                painter.setPen(QPen(QColor("#a4b9bf"), 2, Qt.PenStyle.DashLine))
+                self._draw_polyline(painter, route.points)
+                color = QColor(_ROUTE_ACCENT)
+            selected = bending or self.selection == Selection.route(route.route_id)
+            width = max(2.0, min(28.0, route.width_hu * self.transform.scale_px_per_hu))
+            if self.view_mode == VIEW_TERRAIN:
+                line = 4.0 if route.route_type is RouteType.MAIN else 3.0
+                casing = QColor("#ffffff") if selected else QColor(10, 14, 18, 170)
+                painter.setPen(QPen(casing, line + 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                self._draw_polyline(painter, points)
+                painter.setPen(QPen(color, line, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                self._draw_polyline(painter, points)
+                continue
+            if selected:
+                painter.setPen(QPen(QColor("#ffffff"), width + 5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                self._draw_polyline(painter, points)
+            painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            self._draw_polyline(painter, points)
+
+        # Draw bend influence span preview in CURVE_ROUTE (hover or active bend) and active SELECT line-bend.
+        bend_source = (
+            (self._bend.hit.route, self._bend.hit.segment, self._bend.hit.point, self._bend.radius_hu, self._bend.target)
+            if self._bend is not None
+            else (
+                (
+                    self._bend_hover.route,
+                    self._bend_hover.segment,
+                    self._bend_hover.point,
+                    self._effective_bend_radius_hu(),
+                    self._bend_hover.point,
+                )
+                if self.current_tool is EditorTool.CURVE_ROUTE and self._bend_hover is not None
+                else None
+            )
+        )
+        if bend_source is not None:
+            b_route, b_seg, b_grab, b_radius, b_target = bend_source
+            if self._bend is None:
+                span_pts = bend_influence_span(b_route.points, b_seg, b_grab, b_radius)
+                if len(span_pts) >= 2:
+                    painter.setPen(
+                        QPen(QColor(108, 235, 214, 200), 6.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                    )
+                    self._draw_polyline(painter, span_pts)
+            sc_center = self.transform.world_to_screen(b_target)
+            r_px = max(14.0, b_radius * self.transform.scale_px_per_hu)
+            painter.setBrush(QBrush(QColor(108, 235, 214, 18)))
+            painter.setPen(QPen(QColor(108, 235, 214, 140), 1.4, Qt.PenStyle.DashLine))
+            painter.drawEllipse(QPointF(sc_center.x, sc_center.y), r_px, r_px)
+            painter.setBrush(QBrush(QColor(_ROUTE_ACCENT)))
+            painter.setPen(QPen(QColor("#121820"), 1.8))
+            painter.drawEllipse(QPointF(sc_center.x, sc_center.y), 5.0, 5.0)
+
+    def _draw_route_waypoints(self, painter: QPainter) -> None:
+        """Draw sparse spline control handles and '+' midpoint insert handles for a selected route."""
+
+        if (
+            self.current_tool is not EditorTool.SELECT
+            or self.selection is None
+            or self.selection.kind is not SelectionKind.ROUTE
+            or self._bend is not None
+        ):
+            return
+        try:
+            route = self.controller.route(self.selection.object_id)
+        except StopIteration:
+            return
+        controls = self._effective_control_points(route)
+        if len(controls) < 2:
+            return
+
+        # Draw subtle '+' insert handles on spans with enough screen length (hidden while dragging).
+        if self._waypoint_drag is None:
+            for insert_idx, mid_pt in span_midpoints(controls):
+                a_sc = self.transform.world_to_screen(controls[insert_idx - 1])
+                b_sc = self.transform.world_to_screen(controls[insert_idx])
+                if math.hypot(b_sc.x - a_sc.x, b_sc.y - a_sc.y) < 44.0:
+                    continue
+                sc = self.transform.world_to_screen(mid_pt)
+                hovered = self._hover_midpoint_index == insert_idx
+                radius = 6.5 if hovered else 5.0
+                painter.setPen(QPen(QColor("#6cebd6") if hovered else QColor(210, 224, 232, 185), 1.6))
+                painter.setBrush(QBrush(QColor(22, 34, 42, 235 if hovered else 190)))
+                painter.drawEllipse(QPointF(sc.x, sc.y), radius, radius)
+                cross = 3.0 if hovered else 2.5
+                painter.setPen(QPen(QColor("#6cebd6") if hovered else QColor("#e3edf2"), 1.6))
+                painter.drawLine(QPointF(sc.x - cross, sc.y), QPointF(sc.x + cross, sc.y))
+                painter.drawLine(QPointF(sc.x, sc.y - cross), QPointF(sc.x, sc.y + cross))
+
+        for idx in range(1, len(controls) - 1):
+            sc = self.transform.world_to_screen(controls[idx])
+            dragging = self._waypoint_drag is not None and self._waypoint_drag.index == idx
+            hovered = self._hover_control_index == idx and self._waypoint_drag is None
+            active = dragging or hovered
+            radius = 7.0 if active else 5.5
+            painter.setPen(QPen(QColor("#121820"), 2.0))
+            painter.setBrush(QBrush(QColor("#6cebd6") if active else QColor("#ffffff")))
+            painter.drawEllipse(QPointF(sc.x, sc.y), radius, radius)
+
+    @staticmethod
+    def _route_color(route_type: RouteType) -> QColor:
+        return QColor("#f0a04b") if route_type is RouteType.MAIN else QColor("#d5c15f")
+
+    def _draw_polyline(self, painter: QPainter, points: tuple[Point2D, ...] | list[Point2D]) -> None:
+        screen = [self.transform.world_to_screen(point) for point in points]
+        painter.drawPolyline(QPolygonF([QPointF(point.x, point.y) for point in screen]))
+
+    def _draw_nodes(self, painter: QPainter) -> None:
+        state = self.controller.draft_state
+        if state.be_base is not None:
+            self._draw_base(painter, state.be_base.faction, state.be_base.x, state.be_base.y)
+        if state.nf_base is not None:
+            self._draw_base(painter, state.nf_base.faction, state.nf_base.x, state.nf_base.y)
+        for resource in state.resources:
+            self._draw_circle_node(
+                painter,
+                Selection.resource(resource.resource_id),
+                Point2D(resource.x, resource.y),
+                QColor("#63d69a"),
+                resource.resource_id,
+            )
+        for junction in state.junctions:
+            point = self._effective_node_point(Selection.junction(junction.junction_id), Point2D(junction.x, junction.y))
+            screen = self.transform.world_to_screen(point)
+            selected = self.selection == Selection.junction(junction.junction_id)
+            connected = self._junction_is_connected(junction.junction_id)
+            radius = 6.0 if connected else 4.0
+            painter.setPen(QPen(QColor("#ffffff") if selected else (QColor("#e0c6ff") if connected else QColor("#788892")), 2))
+            painter.setBrush(QBrush(QColor("#b477e8") if connected else QColor("#202a31")))
+            painter.drawEllipse(QPointF(screen.x, screen.y), radius, radius)
+
+    def _junction_is_connected(self, junction_id: str) -> bool:
+        reference = RouteEndpoint.junction(junction_id)
+        return any(
+            route.start_endpoint == reference or route.end_endpoint == reference
+            for route in self.controller.draft_state.routes
+        )
+
+    def _draw_base(self, painter: QPainter, faction: Faction, x: float, y: float) -> None:
+        selection = Selection.base(faction.value)
+        screen = self.transform.world_to_screen(self._effective_node_point(selection, Point2D(x, y)))
+        color = QColor("#4ea3ff") if faction is Faction.BE else QColor("#ff6767")
+        selected = self.selection == selection
+        painter.setPen(QPen(QColor("#ffffff") if selected else QColor("#121820"), 2.5))
+        painter.setBrush(QBrush(color))
+        painter.drawPolygon(
+            QPolygonF([
+                QPointF(screen.x, screen.y - 13),
+                QPointF(screen.x + 13, screen.y),
+                QPointF(screen.x, screen.y + 13),
+                QPointF(screen.x - 13, screen.y),
+            ])
+        )
+        painter.setPen(QPen(QColor("#f1f4f6"), 1))
+        painter.setFont(QFont("Sans", 9, QFont.Weight.Bold))
+        painter.drawText(QPointF(screen.x + 16, screen.y + 4), faction.value)
+
+    def _draw_circle_node(
+        self,
+        painter: QPainter,
+        selection: Selection,
+        point: Point2D,
+        color: QColor,
+        label: str,
+    ) -> None:
+        screen = self.transform.world_to_screen(self._effective_node_point(selection, point))
+        selected = self.selection == selection
+        painter.setPen(QPen(QColor("#ffffff") if selected else QColor("#102018"), 2.0))
+        painter.setBrush(QBrush(color))
+        painter.drawEllipse(QPointF(screen.x, screen.y), 9, 9)
+        painter.setPen(QPen(QColor("#d7efe2"), 1))
+        painter.setFont(QFont("Sans", 8))
+        painter.drawText(QPointF(screen.x + 12, screen.y + 4), label)
+
+    def _draw_route_draft(self, painter: QPainter) -> None:
+        if self._stroke is not None and self._stroke.preview:
+            points = (*self._route_points[:-1], *self._stroke.preview)
+        elif self._route_preview_world is not None and self._route_points:
+            points = (*self._route_points, self._route_preview_world)
+        else:
+            points = tuple(self._route_points)
+        if len(points) < 2:
+            return
+        width = self.controller.draft_state.terrain_settings.default_route_width_hu
+        width_px = max(3.0, width * self.transform.scale_px_per_hu)
+        color = self._route_color(self._drawing_route_type())
+        band = QColor(color)
+        band.setAlpha(115)
+        painter.setPen(QPen(band, width_px, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        self._draw_polyline(painter, points)
+        painter.setPen(QPen(QColor("#e9f4f3"), 2, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+        self._draw_polyline(painter, points)
+
+    def _draw_route_guides(self, painter: QPainter) -> None:
+        target = self._route_snap
+        radius = 20.0
+        if self._bend is not None:
+            target = self._bend.target
+            radius = 7.0
+        elif self._bend_hover is not None:
+            target = self._bend_hover.point
+            radius = 7.0
+        if target is None:
+            return
+        screen = self.transform.world_to_screen(target)
+        centre = QPointF(screen.x, screen.y)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#11191e"), 4))
+        painter.drawEllipse(centre, radius, radius)
+        painter.setPen(QPen(QColor(_ROUTE_ACCENT), 2))
+        painter.drawEllipse(centre, radius, radius)
+
+    def _draw_tool_previews(self, painter: QPainter) -> None:
+        """Draw live hover brush ring, build-plot preview, and symmetry ghost."""
+
+        hover = self._hover_world
+        if hover is None:
+            return
+        scale = self.transform.scale_px_per_hu
+        is_vmf = self._is_vmf_mode()
+        mirror = None if is_vmf else symmetric_point(hover, self.symmetry_mode)
+        if self.current_tool is EditorTool.SCULPT:
+            r_px = max(6.0, self.tool_options_bar.sculpt_radius_hu * scale)
+            if is_vmf:
+                color = self._vmf_sculpt_color(self.tool_options_bar.vmf_sculpt_mode)
+            else:
+                kind = self.tool_options_bar.sculpt_kind
+                color = {
+                    SculptKind.RAISE: QColor("#f0a04b"),
+                    SculptKind.LOWER: QColor("#ff6b6b"),
+                    SculptKind.FLATTEN: QColor("#5ec7f5"),
+                    SculptKind.SMOOTH: QColor("#8fe37a"),
+                }[kind]
+            for pt, alpha in ((hover, 210), (mirror, 110)):
+                if pt is None:
+                    continue
+                sc = self.transform.world_to_screen(pt)
+                pen_col = QColor(color)
+                pen_col.setAlpha(alpha)
+                fill_col = QColor(color)
+                fill_col.setAlpha(28 if alpha == 210 else 16)
+                painter.setBrush(QBrush(fill_col))
+                painter.setPen(QPen(pen_col, 2.0, Qt.PenStyle.SolidLine if alpha == 210 else Qt.PenStyle.DashLine))
+                painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+        elif is_vmf and self.current_tool is EditorTool.WALKABILITY_ZONE:
+            r_px = max(6.0, self.tool_options_bar.sculpt_radius_hu * scale)
+            sc = self.transform.world_to_screen(hover)
+            painter.setBrush(QBrush(QColor(143, 227, 122, 30)))
+            painter.setPen(QPen(QColor("#8fe37a"), 2.0, Qt.PenStyle.DashLine))
+            painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+        elif self.current_tool is EditorTool.BUILD_PLOT:
+            r_px = max(8.0, self.tool_options_bar.plot_radius_hu * scale)
+            for pt, alpha in ((hover, 180), (mirror, 100)):
+                if pt is None:
+                    continue
+                sc = self.transform.world_to_screen(pt)
+                painter.setBrush(QBrush(QColor(94, 199, 245, 32 if alpha == 180 else 18)))
+                painter.setPen(QPen(QColor(94, 199, 245, alpha), 1.8, Qt.PenStyle.DashLine))
+                painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+        elif self.current_tool is EditorTool.PROP:
+            snapped = self._snap_world(hover)
+            snapped_mirror = self._snap_world(mirror) if mirror is not None else None
+            r_px = max(7.0, _PROP_RADIUS.get(self.tool_options_bar.prop_kind_id, 140.0) * scale)
+            yaw = self.tool_options_bar.prop_yaw_degrees
+            m_yaw = symmetric_yaw(yaw, self.symmetry_mode)
+            for pt, ang, alpha in ((snapped, yaw, 210), (snapped_mirror, m_yaw, 120)):
+                if pt is None:
+                    continue
+                sc = self.transform.world_to_screen(pt)
+                painter.setBrush(QBrush(QColor(91, 199, 114, 55 if alpha == 210 else 32)))
+                painter.setPen(QPen(QColor(91, 199, 114, alpha), 1.8, Qt.PenStyle.DashLine))
+                painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+                rad = math.radians(ang)
+                tip = QPointF(sc.x + math.cos(rad) * max(14.0, r_px * 1.4), sc.y - math.sin(rad) * max(14.0, r_px * 1.4))
+                painter.setPen(QPen(QColor(255, 230, 109, alpha), 2.0))
+                painter.drawLine(QPointF(sc.x, sc.y), tip)
+        elif self.current_tool is EditorTool.RESOURCE:
+            snapped = self._snap_world(hover)
+            snapped_mirror = self._snap_world(mirror) if mirror is not None else None
+            for pt, alpha in ((snapped, 210), (snapped_mirror, 130)):
+                if pt is None:
+                    continue
+                sc = self.transform.world_to_screen(pt)
+                painter.setBrush(QBrush(QColor(99, 214, 154, 70 if alpha == 210 else 45)))
+                painter.setPen(QPen(QColor(99, 214, 154, alpha), 1.8, Qt.PenStyle.DashLine))
+                painter.drawEllipse(QPointF(sc.x, sc.y), 9, 9)
+        elif self.current_tool in (EditorTool.BE_BASE, EditorTool.NF_BASE):
+            snapped = self._snap_world(hover)
+            sc = self.transform.world_to_screen(snapped)
+            color = QColor("#4d9cff") if self.current_tool is EditorTool.BE_BASE else QColor("#ff5c5c")
+            pad_r_hu = 1100.0 if is_vmf else float(self.controller.draft_state.terrain_settings.base_pad_radius_hu or 1200.0)
+            pad_r = max(14.0, pad_r_hu * scale)
+            painter.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 26)))
+            painter.setPen(QPen(QColor(color.red(), color.green(), color.blue(), 170), 1.6, Qt.PenStyle.DashLine))
+            painter.drawEllipse(QPointF(sc.x, sc.y), pad_r, pad_r)
+            r = 10.0
+            painter.setBrush(QBrush(QColor(color.red(), color.green(), color.blue(), 170)))
+            painter.setPen(QPen(QColor("#e3e8ec"), 1.5))
+            painter.drawPolygon(QPolygonF([
+                QPointF(sc.x, sc.y - r),
+                QPointF(sc.x + r, sc.y),
+                QPointF(sc.x, sc.y + r),
+                QPointF(sc.x - r, sc.y),
+            ]))
+        elif (
+            not is_vmf
+            and self.current_tool in (EditorTool.DELETE, EditorTool.SELECT)
+            and self._hover_selection is not None
+            and not self.has_active_gesture()
+        ):
+            pt = self._selection_world_point(self._hover_selection)
+            if pt is not None:
+                sc = self.transform.world_to_screen(pt)
+                ring_col = QColor("#ff5c5c") if self.current_tool is EditorTool.DELETE else QColor("#6cebd6")
+                painter.setBrush(QBrush(QColor(ring_col.red(), ring_col.green(), ring_col.blue(), 42)))
+                painter.setPen(QPen(ring_col, 2.2))
+                painter.drawEllipse(QPointF(sc.x, sc.y), 16.0, 16.0)
+
+        self._draw_cursor_action_tag(painter)
+
+    def _selection_world_point(self, sel: Selection) -> Point2D | None:
+        state = self.controller.draft_state
+        if sel.kind is SelectionKind.BASE:
+            base = state.be_base if sel.object_id == "BE" else state.nf_base
+            return Point2D(base.x, base.y) if base is not None else None
+        if sel.kind is SelectionKind.RESOURCE:
+            for r in state.resources:
+                if r.resource_id == sel.object_id:
+                    return Point2D(r.x, r.y)
+        elif sel.kind is SelectionKind.BUILD_PLOT:
+            for p in state.build_plots:
+                if p.plot_id == sel.object_id:
+                    return Point2D(p.x, p.y)
+        elif sel.kind is SelectionKind.PROP:
+            try:
+                prop = self.controller.prop(sel.object_id)
+                return Point2D(prop.x, prop.y)
+            except StopIteration:
+                return None
+        elif sel.kind is SelectionKind.JUNCTION:
+            for j in state.junctions:
+                if j.junction_id == sel.object_id:
+                    return Point2D(j.x, j.y)
+        elif sel.kind is SelectionKind.ROUTE:
+            for r in state.routes:
+                if r.route_id == sel.object_id and r.points:
+                    mid = r.points[len(r.points) // 2]
+                    return mid
+        return None
+
+    def _hover_action_text(self) -> tuple[str, QColor] | None:
+        """Return a short contextual tag + accent color describing what clicking at the cursor will do."""
+
+        if self._hover_world is None or self._panning:
+            return None
+        tool = self.current_tool
+        muted = QColor("#8fa1ad")
+        if self._is_vmf_mode() and self._scene_backend is not None:
+            if self._vmf_zone_drawing:
+                return ("Click: Add polygon vertex · Right-click: Finish", QColor("#62f591"))
+            if tool is EditorTool.SELECT:
+                if self._vmf_drag_object_id is not None:
+                    return None
+                if self._vmf_hover_object_id is not None:
+                    obj = self._scene_backend.objects.get(self._vmf_hover_object_id)
+                    lbl = (obj.label or obj.classname) if obj is not None else "Object"
+                    return (f"{lbl} · Click to select · Drag to move", QColor("#6cebd6"))
+                return None
+            if tool is EditorTool.DELETE:
+                if self._vmf_hover_object_id is not None:
+                    obj = self._scene_backend.objects.get(self._vmf_hover_object_id)
+                    lbl = (obj.label or obj.classname) if obj is not None else "Object"
+                    return (f"Click: Delete {lbl}", QColor("#ff5c5c"))
+                return ("Hover a VMF prop or entity to delete", muted)
+            if tool is EditorTool.SCULPT:
+                mode = self.tool_options_bar.vmf_sculpt_mode
+                strength = self.tool_options_bar.vmf_sculpt_strength
+                vmf_labels = {
+                    "raise": f"Drag: Raise displacement (+{strength:.0f})",
+                    "lower": f"Drag: Lower displacement (-{strength:.0f})",
+                    "flatten": "Drag: Flatten displacement to start height",
+                    "smooth": "Drag: Smooth displacement",
+                    "alpha_raise": "Drag: Paint blend texture 2 (+)",
+                    "alpha_lower": "Drag: Paint blend texture 1 (-)",
+                }
+                return (vmf_labels.get(mode, f"Drag: Sculpt ({mode})"), self._vmf_sculpt_color(mode))
+            if tool is EditorTool.WALKABILITY_ZONE:
+                return ("Drag: Raise plateau on VMF displacements", QColor("#8fe37a"))
+            if tool is EditorTool.BUILD_PLOT:
+                return (f"Click: Flatten build plot ({self.tool_options_bar.plot_radius_hu:.0f} HU)", QColor("#5ec7f5"))
+            if tool is EditorTool.BE_BASE:
+                return ("Click: Place BE base & flatten pad", QColor("#4d9cff"))
+            if tool is EditorTool.NF_BASE:
+                return ("Click: Place NF base & flatten pad", QColor("#ff5c5c"))
+            if tool is EditorTool.RESOURCE:
+                return ("Click: Place resource node", QColor("#63d69a"))
+            if tool is EditorTool.PROP:
+                return ("Click: Place VMF prop / entity", QColor("#5bc772"))
+            if tool is EditorTool.MEASURE:
+                return None if self._measure_start is not None else ("Drag: Measure 3D distance & sightline", QColor("#6cebd6"))
+            return None
+        if tool is EditorTool.SELECT:
+            if self.has_active_gesture():
+                return None
+            if self._hover_control_index is not None:
+                return ("Drag: Curve handle · Alt+click: Remove", QColor("#6cebd6"))
+            if self._hover_midpoint_index is not None:
+                return ("Drag: Insert & bend curve", QColor("#6cebd6"))
+            if self._hover_selection is None:
+                return None
+            sel = self._hover_selection
+            if sel.kind is SelectionKind.BASE:
+                return (f"{sel.object_id} Base · Drag to move", QColor("#6cebd6"))
+            if sel.kind is SelectionKind.PROP:
+                return ("Prop · Click to select · Drag to move", QColor("#6cebd6"))
+            if sel.kind is SelectionKind.ROUTE:
+                if self.selection == sel:
+                    return (f"{sel.object_id} · Drag line to bend · Shift+click: Add handle", QColor("#6cebd6"))
+                return (f"{sel.object_id} · Click to select", QColor("#6cebd6"))
+            return (f"{sel.object_id} · Drag to move", QColor("#6cebd6"))
+        if tool is EditorTool.BE_BASE:
+            return ("Click: Place BE Base", QColor("#4d9cff"))
+        if tool is EditorTool.NF_BASE:
+            return ("Click: Place NF Base", QColor("#ff5c5c"))
+        if tool is EditorTool.RESOURCE:
+            return ("Click: Place Resource", QColor("#63d69a"))
+        if tool is EditorTool.BUILD_PLOT:
+            return (f"Click: Place Build Plot ({self.tool_options_bar.plot_radius_hu:.0f})", QColor("#5ec7f5"))
+        if tool is EditorTool.PROP:
+            kind_title = self.tool_options_bar.prop_kind_combo.currentText()
+            yaw = self.tool_options_bar.prop_yaw_degrees
+            return (f"Click: Place {kind_title} ({yaw:.0f}°)", QColor("#5bc772"))
+        if tool in _ROUTE_TOOLS:
+            if self._route_start_connection is not None or self._stroke is not None:
+                if self._route_snap is not None:
+                    return ("Click: Finish route here", QColor("#6cebd6"))
+                return ("Click: Add waypoint · Esc cancels", QColor("#f0a04b"))
+            if self._route_snap is not None:
+                return ("Click/drag: Start route here", QColor("#6cebd6"))
+            return ("Hover a base, resource or route to start", muted)
+        if tool is EditorTool.CURVE_ROUTE:
+            if self._bend is not None:
+                return ("Release to apply bend · Esc cancels", QColor("#6cebd6"))
+            if self._bend_hover is not None:
+                return (f"Drag: Bend route (radius {self.tool_options_bar.bend_radius_hu:.0f})", QColor("#6cebd6"))
+            return ("Hover a route line to bend it", muted)
+        if tool is EditorTool.WALKABILITY_ZONE:
+            terrain = self.controller.terrain_result
+            if terrain is None or terrain.walkability is None:
+                return ("Generate terrain first", muted)
+            probe = probe_terrain_at(terrain, self._hover_world.x, self._hover_world.y)
+            if probe is not None and probe.walkable is False:
+                return ("Click: Make plateau walkable", QColor("#8fe37a"))
+            if probe is not None and probe.walkable is True:
+                return ("Click: Toggle plateau zone", QColor("#f0a04b"))
+            return ("Hover a raised plateau", muted)
+        if tool is EditorTool.SCULPT:
+            if self.controller.terrain_result is None:
+                return ("Generate terrain first", muted)
+            kind = self.tool_options_bar.sculpt_kind
+            label_map = {
+                SculptKind.RAISE: (f"Drag: Raise (+{self.tool_options_bar.sculpt_strength:.0f})", QColor("#f0a04b")),
+                SculptKind.LOWER: (f"Drag: Lower (-{self.tool_options_bar.sculpt_strength:.0f})", QColor("#ff6b6b")),
+                SculptKind.FLATTEN: ("Drag: Flatten to start height", QColor("#5ec7f5")),
+                SculptKind.SMOOTH: ("Drag: Smooth terrain", QColor("#8fe37a")),
+            }
+            return label_map[kind]
+        if tool is EditorTool.MEASURE:
+            if self._measure_start is not None:
+                return None  # live ruler label already drawn on the line
+            return ("Drag: Measure distance & sightline", QColor("#6cebd6"))
+        if tool is EditorTool.DELETE:
+            if self._hover_selection is not None:
+                label = "prop" if self._hover_selection.kind is SelectionKind.PROP else self._hover_selection.object_id
+                return (f"Click: Delete {label}", QColor("#ff5c5c"))
+            return ("Hover an object to delete", muted)
+        return None
+
+    def _draw_cursor_action_tag(self, painter: QPainter) -> None:
+        if self._hover_screen is None:
+            return
+        info = self._hover_action_text()
+        if info is None:
+            return
+        text, accent = info
+        painter.save()
+        painter.setFont(QFont("Sans", 8, QFont.Weight.DemiBold))
+        metrics = painter.fontMetrics()
+        w = metrics.horizontalAdvance(text) + 16
+        h = 22.0
+        x = self._hover_screen.x + 16.0
+        y = self._hover_screen.y + 18.0
+        if x + w > self.width() - 8:
+            x = max(8.0, self._hover_screen.x - w - 12.0)
+        if y + h > self.height() - 40:
+            y = max(8.0, self._hover_screen.y - h - 10.0)
+        box = QRectF(x, y, w, h)
+        painter.setBrush(QColor(17, 23, 28, 228))
+        painter.setPen(QPen(accent, 1.1))
+        painter.drawRoundedRect(box, 6, 6)
+        painter.setPen(QColor("#eef4f7"))
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
+    def _draw_measurement(self, painter: QPainter) -> None:
+        m = self._measure_result
+        if m is None:
+            return
+        a = self.transform.world_to_screen(m.start)
+        b = self.transform.world_to_screen(m.end)
+        clear = m.clear_sightline is not False
+        line_color = QColor("#63e69e") if clear else QColor("#ff6b6b")
+        painter.save()
+        painter.setPen(QPen(QColor(12, 16, 20, 200), 5.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(a.x, a.y), QPointF(b.x, b.y))
+        painter.setPen(QPen(line_color, 2.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(a.x, a.y), QPointF(b.x, b.y))
+        for pt in (a, b):
+            painter.setBrush(QBrush(QColor("#ffffff")))
+            painter.setPen(QPen(QColor("#121820"), 1.6))
+            painter.drawEllipse(QPointF(pt.x, pt.y), 5.0, 5.0)
+        if m.obstruction is not None:
+            obs = self.transform.world_to_screen(m.obstruction)
+            painter.setPen(QPen(QColor("#ff5252"), 2.6))
+            painter.drawLine(QPointF(obs.x - 6, obs.y - 6), QPointF(obs.x + 6, obs.y + 6))
+            painter.drawLine(QPointF(obs.x + 6, obs.y - 6), QPointF(obs.x - 6, obs.y + 6))
+        parts = [f"{m.distance_hu:,.0f} HU".replace(",", " ")]
+        if m.delta_z_hu is not None:
+            parts.append(f"ΔZ {m.delta_z_hu:+.0f}")
+        if m.max_slope_degrees is not None:
+            parts.append(f"max {m.max_slope_degrees:.0f}°")
+        if m.clear_sightline is not None:
+            parts.append("LOS clear" if m.clear_sightline else "LOS blocked")
+        label = "  ·  ".join(parts)
+        painter.setFont(QFont("Sans", 9, QFont.Weight.DemiBold))
+        metrics = painter.fontMetrics()
+        mid_x = (a.x + b.x) / 2.0
+        mid_y = (a.y + b.y) / 2.0 - 18.0
+        w = metrics.horizontalAdvance(label) + 18
+        box = QRectF(mid_x - w / 2.0, mid_y - 12.0, w, 24.0)
+        painter.setPen(QPen(line_color, 1.2))
+        painter.setBrush(QColor(21, 27, 33, 235))
+        painter.drawRoundedRect(box, 7, 7)
+        painter.setPen(QColor("#f1f5f8"))
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, label)
+        painter.restore()
+
+    def _effective_route_points(self, route_id: str, points: tuple[Point2D, ...]) -> tuple[Point2D, ...]:
+        if self._waypoint_drag is not None and self._waypoint_drag.route.route_id == route_id:
+            updated = list(self._waypoint_drag.controls)
+            updated[self._waypoint_drag.index] = self._waypoint_drag.current
+            return evaluate_catmull_rom(updated, step_hu=self._route_curve_step_hu(self._waypoint_drag.route))
+        if self._bend is not None and self._bend.hit.route.route_id == route_id:
+            return self._bend.points
+        if self._drag_selection == Selection.route(route_id) and self._drag_current_world is not None and self._drag_start_world is not None:
+            dx = self._drag_current_world.x - self._drag_start_world.x
+            dy = self._drag_current_world.y - self._drag_start_world.y
+            return tuple(Point2D(point.x + dx, point.y + dy) for point in points)
+        if self._drag_selection is not None and self._drag_selection.kind is SelectionKind.JUNCTION and self._drag_current_world is not None and self._drag_start_world is not None:
+            reference = RouteEndpoint.junction(self._drag_selection.object_id)
+            dx = self._drag_current_world.x - self._drag_start_world.x
+            dy = self._drag_current_world.y - self._drag_start_world.y
+            route = next(route for route in self.controller.draft_state.routes if route.route_id == route_id)
+            moved = list(points)
+            if route.start_endpoint == reference:
+                moved[0] = Point2D(moved[0].x + dx, moved[0].y + dy)
+            if route.end_endpoint == reference:
+                moved[-1] = Point2D(moved[-1].x + dx, moved[-1].y + dy)
+            return tuple(moved)
+        return points
+
+    def _effective_node_point(self, selection: Selection, point: Point2D) -> Point2D:
+        if self._drag_selection == selection and self._drag_current_world is not None and self._drag_start_world is not None:
+            return Point2D(
+                point.x + self._drag_current_world.x - self._drag_start_world.x,
+                point.y + self._drag_current_world.y - self._drag_start_world.y,
+            )
+        return point
+
+    def _waypoint_hit_at(self, screen: ScreenPoint) -> tuple[Route, tuple[Point2D, ...], int] | None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return None
+        try:
+            route = self.controller.route(self.selection.object_id)
+        except StopIteration:
+            return None
+        controls = self._route_control_points(route)
+        best: tuple[Route, tuple[Point2D, ...], int] | None = None
+        best_dist = 11.5
+        for idx in range(1, len(controls) - 1):
+            sc = self.transform.world_to_screen(controls[idx])
+            dist = math.hypot(screen.x - sc.x, screen.y - sc.y)
+            if dist <= best_dist:
+                best_dist = dist
+                best = (route, controls, idx)
+        return best
+
+    def _midpoint_handle_hit_at(self, screen: ScreenPoint) -> tuple[Route, tuple[Point2D, ...], int, Point2D] | None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return None
+        try:
+            route = self.controller.route(self.selection.object_id)
+        except StopIteration:
+            return None
+        controls = self._route_control_points(route)
+        if len(controls) < 2:
+            return None
+        best: tuple[Route, tuple[Point2D, ...], int, Point2D] | None = None
+        best_dist = 10.5
+        for insert_idx, mid_pt in span_midpoints(controls):
+            a_sc = self.transform.world_to_screen(controls[insert_idx - 1])
+            b_sc = self.transform.world_to_screen(controls[insert_idx])
+            if math.hypot(b_sc.x - a_sc.x, b_sc.y - a_sc.y) < 44.0:
+                continue
+            sc = self.transform.world_to_screen(mid_pt)
+            dist = math.hypot(screen.x - sc.x, screen.y - sc.y)
+            if dist <= best_dist:
+                best_dist = dist
+                best = (route, controls, insert_idx, mid_pt)
+        return best
+
+    def _effective_bend_radius_hu(self) -> float:
+        return max(self.tool_options_bar.bend_radius_hu, 48.0 / max(self.transform.scale_px_per_hu, 1e-6))
+
+    def _plot_resize_handle_at(self, screen: ScreenPoint) -> BuildPlot | None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
+            return None
+        try:
+            plot = self.controller.build_plot(self.selection.object_id)
+        except StopIteration:
+            return None
+        sc = self.transform.world_to_screen(Point2D(plot.x, plot.y))
+        radius_px = max(8.0, plot.radius_hu * self.transform.scale_px_per_hu)
+        if math.hypot(screen.x - (sc.x + radius_px), screen.y - sc.y) <= 11.0:
+            return plot
+        return None
+
+    def _build_plot_selection_at(self, screen: ScreenPoint) -> Selection | None:
+        best: Selection | None = None
+        best_dist = math.inf
+        scale = self.transform.scale_px_per_hu
+        for plot in self.controller.draft_state.build_plots:
+            sc = self.transform.world_to_screen(Point2D(plot.x, plot.y))
+            radius_px = max(12.0, plot.radius_hu * scale)
+            dist = math.hypot(screen.x - sc.x, screen.y - sc.y)
+            if dist <= radius_px and dist < best_dist:
+                best = Selection.build_plot(plot.plot_id)
+                best_dist = dist
+        return best
+
+    def _node_selection_at(self, screen: ScreenPoint) -> Selection | None:
+        state = self.controller.draft_state
+        candidates: list[tuple[Selection, Point2D]] = []
+        if state.be_base is not None:
+            candidates.append((Selection.base(Faction.BE.value), Point2D(state.be_base.x, state.be_base.y)))
+        if state.nf_base is not None:
+            candidates.append((Selection.base(Faction.NF.value), Point2D(state.nf_base.x, state.nf_base.y)))
+        candidates.extend(
+            (Selection.resource(resource.resource_id), Point2D(resource.x, resource.y))
+            for resource in state.resources
+        )
+        candidates.extend(
+            (Selection.junction(junction.junction_id), Point2D(junction.x, junction.y))
+            for junction in state.junctions
+        )
+        nearest = None
+        nearest_distance = math.inf
+        for selection, point in candidates:
+            rendered = self.transform.world_to_screen(point)
+            distance = math.hypot(screen.x - rendered.x, screen.y - rendered.y)
+            if distance <= 16 and distance < nearest_distance:
+                nearest = selection
+                nearest_distance = distance
+        return nearest
+
+    def _prop_selection_at(self, screen: ScreenPoint) -> Selection | None:
+        if not self.overlay_flags.props:
+            return None
+        best: Selection | None = None
+        best_dist = math.inf
+        scale = self.transform.scale_px_per_hu
+        props = (
+            self.controller.draft_state.manual_props
+            if self.current_tool is EditorTool.RESOURCE
+            else self.controller.props_for_edit(allow_compute=not self.controller.terrain_views_pending)
+        )
+        for prop in props:
+            sc = self.transform.world_to_screen(Point2D(prop.x, prop.y))
+            r_px = max(11.0, _PROP_RADIUS.get(prop.kind_id, 140.0) * scale + 3.0)
+            dist = math.hypot(screen.x - sc.x, screen.y - sc.y)
+            if dist <= r_px and dist < best_dist:
+                best = Selection.prop(prop.prop_id)
+                best_dist = dist
+        return best
+
+    def _selection_at(self, screen: ScreenPoint) -> Selection | None:
+        node = self._node_selection_at(screen)
+        if node is not None:
+            return node
+        prop = self._prop_selection_at(screen)
+        if prop is not None:
+            return prop
+        hit = self._route_hit_at(screen)
+        if hit is not None:
+            return Selection.route(hit.route.route_id)
+        return self._build_plot_selection_at(screen)
+
+    def _route_hit_at(self, screen: ScreenPoint) -> _RouteHit | None:
+        best = None
+        best_distance = math.inf
+        for route in reversed(self.controller.draft_state.routes):
+            points = tuple(self.transform.world_to_screen(point) for point in route.points)
+            threshold = max(10.0, min(28.0, route.width_hu * self.transform.scale_px_per_hu) / 2.0 + 5.0)
+            for index, (first, second) in enumerate(zip(points, points[1:])):
+                projected, distance = self._project_to_segment(screen, first, second)
+                if distance <= threshold and distance < best_distance:
+                    best_distance = distance
+                    best = _RouteHit(route, index, self.transform.screen_to_world(projected))
+        return best
+
+    @staticmethod
+    def _project_to_segment(point: ScreenPoint, first: ScreenPoint, second: ScreenPoint) -> tuple[ScreenPoint, float]:
+        dx = second.x - first.x
+        dy = second.y - first.y
+        length_squared = dx * dx + dy * dy
+        if length_squared == 0:
+            return first, math.hypot(point.x - first.x, point.y - first.y)
+        projection = ((point.x - first.x) * dx + (point.y - first.y) * dy) / length_squared
+        projection = max(0.0, min(1.0, projection))
+        closest_x = first.x + projection * dx
+        closest_y = first.y + projection * dy
+        return ScreenPoint(closest_x, closest_y), math.hypot(point.x - closest_x, point.y - closest_y)
+
+    def _endpoint_at(self, screen: ScreenPoint) -> tuple[RouteEndpoint, Point2D] | None:
+        selection = self._node_selection_at(screen)
+        if selection is None:
+            return None
+        return self._endpoint_for_selection(selection), self._node_position(selection)
+
+    def _connection_at(self, screen: ScreenPoint) -> tuple[RouteEndpoint | RouteAttachment, Point2D] | None:
+        endpoint = self._endpoint_at(screen)
+        if endpoint is not None:
+            return endpoint
+        hit = self._route_hit_at(screen)
+        return None if hit is None else (RouteAttachment(hit.route.route_id, hit.point), hit.point)
+
+    def _endpoint_for_selection(self, selection: Selection) -> RouteEndpoint:
+        if selection.kind is SelectionKind.BASE:
+            return RouteEndpoint.base(Faction(selection.object_id))
+        if selection.kind is SelectionKind.RESOURCE:
+            return RouteEndpoint.resource(selection.object_id)
+        if selection.kind is SelectionKind.JUNCTION:
+            return RouteEndpoint.junction(selection.object_id)
+        raise ValueError("routes can only use explicit layout nodes as endpoints")
+
+    def _node_position(self, selection: Selection) -> Point2D:
+        state = self.controller.draft_state
+        if selection.kind is SelectionKind.BASE:
+            base = state.be_base if selection.object_id == Faction.BE.value else state.nf_base
+            if base is None:
+                raise ValueError(f"base {selection.object_id} is not configured")
+            return Point2D(base.x, base.y)
+        if selection.kind is SelectionKind.RESOURCE:
+            resource = next(item for item in state.resources if item.resource_id == selection.object_id)
+            return Point2D(resource.x, resource.y)
+        if selection.kind is SelectionKind.BUILD_PLOT:
+            plot = next(item for item in state.build_plots if item.plot_id == selection.object_id)
+            return Point2D(plot.x, plot.y)
+        if selection.kind is SelectionKind.PROP:
+            prop = self.controller.prop(selection.object_id)
+            return Point2D(prop.x, prop.y)
+        if selection.kind is SelectionKind.JUNCTION:
+            junction = next(item for item in state.junctions if item.junction_id == selection.object_id)
+            return Point2D(junction.x, junction.y)
+        raise ValueError("selection is not a node")
+
+    def _discard_missing_selection(self) -> None:
+        if self.selection is None:
+            return
+        try:
+            if self.selection.kind in (
+                SelectionKind.BASE,
+                SelectionKind.RESOURCE,
+                SelectionKind.BUILD_PLOT,
+                SelectionKind.PROP,
+                SelectionKind.JUNCTION,
+            ):
+                self._node_position(self.selection)
+            else:
+                self.controller.route(self.selection.object_id)
+        except (StopIteration, ValueError):
+            if self._drag_selection == self.selection:
+                self._clear_drag()
+            self._set_selection(None)
+
+    def _set_selection(self, selection: Selection | None) -> None:
+        if self.selection == selection:
+            return
+        self.selection = selection
+        self._sync_prop_options()
+        self._position_floating_controls()
+        self.selection_changed.emit(selection)
+        self.context_changed.emit()
+        self.update()
+
+    def _sync_prop_options(self) -> None:
+        selection = self.selection
+        prop_sel = selection is not None and selection.kind is SelectionKind.PROP
+        route_sel = selection is not None and selection.kind is SelectionKind.ROUTE
+        if prop_sel and self.current_tool is EditorTool.SELECT:
+            try:
+                prop = self.controller.prop(selection.object_id)
+                self.tool_options_bar.set_prop_values(prop.kind_id, prop.variant, prop.yaw_degrees, prop.z_offset_hu)
+            except StopIteration:
+                prop_sel = False
+        if route_sel:
+            try:
+                self.controller.route(selection.object_id)
+            except StopIteration:
+                route_sel = False
+        self.tool_options_bar.show_for_tool(
+            self.current_tool,
+            prop_selected=prop_sel,
+            route_selected=route_sel,
+        )
+
+    def _screen_point(self, event) -> ScreenPoint:
+        position = event.position()
+        return ScreenPoint(position.x(), position.y())
+
+    def _update_cursor_hud(self, world: Point2D) -> None:
+        if self._scene_backend is not None and not self._scene_backend.capabilities.supports_procedural_generation:
+            surface = self._scene_backend.surface
+            if not surface.bounds.contains_xy(world.x, world.y):
+                self.cursor_hud.setVisible(False)
+                return
+            probe = probe_surface_at(surface, world.x, world.y)
+            layers = surface.sample_layers_at(world.x, world.y)
+            if probe is None:
+                self.cursor_hud.show_text(f"X {world.x:+.0f}  Y {world.y:+.0f} HU")
+            else:
+                layer_txt = f"  ·  {len(layers)} levels" if len(layers) > 1 else ""
+                self.cursor_hud.show_text(
+                    f"X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{layer_txt}"
+                )
+            return
+        state = self.controller.draft_state
+        if abs(world.x) > state.map_width_hu / 2.0 or abs(world.y) > state.map_height_hu / 2.0:
+            self.cursor_hud.setVisible(False)
+            return
+        probe = probe_terrain_at(self.controller.terrain_result, world.x, world.y)
+        if probe is None:
+            self.cursor_hud.show_text(f"X {world.x:+.0f}  Y {world.y:+.0f} HU")
+        else:
+            zone_txt = ""
+            if probe.walkable is True:
+                zone_txt = "  ·  walkable"
+            elif probe.walkable is False:
+                zone_txt = "  ·  blocked"
+            self.cursor_hud.show_text(
+                f"X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{zone_txt}"
+            )
+
+    def set_vmf_selected_object(self, object_id: str | None) -> None:
+        if self._vmf_selected_object_id != object_id:
+            self._vmf_selected_object_id = object_id
+            self.update()
+
+    def start_vmf_zone_draw(self) -> None:
+        self._vmf_zone_drawing = True
+        self._vmf_zone_draft_points = []
+        self.message.emit("Click polygon vertices in 2D · Right-click or Double-click to finish (Esc cancels)")
+        self.update()
+
+    def cancel_vmf_zone_draw(self) -> None:
+        if self._vmf_zone_drawing or self._vmf_zone_draft_points:
+            self._vmf_zone_drawing = False
+            self._vmf_zone_draft_points = []
+            self.update()
+
+    def _finish_vmf_zone_draw(self) -> None:
+        pts = tuple(self._vmf_zone_draft_points)
+        self._vmf_zone_drawing = False
+        self._vmf_zone_draft_points = []
+        self.update()
+        if len(pts) >= 3:
+            self.vmf_zone_polygon_drawn.emit(pts)
+
+    def _pick_vmf_object_2d(self, screen: ScreenPoint) -> str | None:
+        backend = self._scene_backend
+        if backend is None:
+            return None
+        world = self.transform.screen_to_world(screen)
+        world_p2 = self.transform.screen_to_world(ScreenPoint(screen.x + 14.0, screen.y))
+        radius_hu = max(64.0, abs(world_p2.x - world.x) * 1.4)
+        best_id: str | None = None
+        best_px = 14.0
+        for obj in backend.objects.query_radius(world.x, world.y, radius_hu):
+            if obj.locked or obj.origin_layer == "procedural_zone":
+                continue
+            if not self.overlay_flags.props and obj.kind in _VMF_PROP_KINDS:
+                continue
+            if obj.kind not in ("prop", "commander", "resource", "resource_prop", "building", "crate", "spawn", "entity"):
+                continue
+            sc = self.transform.world_to_screen(Point2D(obj.origin[0], obj.origin[1]))
+            d = math.hypot(sc.x - screen.x, sc.y - screen.y)
+            if d <= best_px:
+                best_px = d
+                best_id = obj.object_id
+        return best_id
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        screen = self._screen_point(event)
+        self._last_screen = screen
+        if event.button() == Qt.MouseButton.RightButton and self._vmf_zone_drawing:
+            if len(self._vmf_zone_draft_points) >= 3:
+                self._finish_vmf_zone_draw()
+            else:
+                self.cancel_vmf_zone_draw()
+            return
+        if event.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton):
+            self._stroke = None
+            self._route_snap = None
+            self._route_preview_world = None
+            self._clear_drag()
+            self._panning = True
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        world = self.transform.screen_to_world(screen)
+        if self._scene_backend is not None and not self._scene_backend.capabilities.supports_procedural_generation:
+            if self._vmf_zone_drawing:
+                clamped = self._limit_world(world)
+                self._vmf_zone_draft_points.append((float(clamped.x), float(clamped.y)))
+                self.update()
+                return
+            if self.current_tool is EditorTool.MEASURE:
+                self._measure_start = self._limit_world(world)
+                self._measure_result = measure_surface_line_of_sight(
+                    self._scene_backend.surface, self._measure_start, self._measure_start
+                )
+                self.update()
+            elif (
+                self.current_tool in (EditorTool.SCULPT, EditorTool.WALKABILITY_ZONE)
+                and self._scene_backend.capabilities.supports_displacement_deltas
+            ):
+                clamped = self._limit_world(world)
+                hit = self._scene_backend.surface.sample_ground(float(clamped.x), float(clamped.y))
+                if self.current_tool is EditorTool.WALKABILITY_ZONE:
+                    self._vmf_sculpt_mode = "plateau"
+                    base_z = float(hit.z) if hit is not None else 0.0
+                    self._vmf_sculpt_target_z = base_z + max(48.0, self.tool_options_bar.vmf_sculpt_strength * 1.5)
+                else:
+                    self._vmf_sculpt_mode = self.tool_options_bar.vmf_sculpt_mode
+                    self._vmf_sculpt_target_z = (
+                        float(hit.z)
+                        if (self._vmf_sculpt_mode == "flatten" and hit is not None)
+                        else None
+                    )
+                self._vmf_sculpt_points = [(float(clamped.x), float(clamped.y))]
+                self.update()
+            elif (
+                self.current_tool is EditorTool.BUILD_PLOT
+                and self._scene_backend.capabilities.supports_displacement_deltas
+            ):
+                clamped = self._snap_world(world)
+                self.vmf_build_plot_requested.emit(
+                    float(clamped.x), float(clamped.y), float(self.tool_options_bar.plot_radius_hu)
+                )
+            elif (
+                self.current_tool in (EditorTool.BE_BASE, EditorTool.NF_BASE)
+                and self._scene_backend.capabilities.supports_entity_kv_edit
+            ):
+                clamped = self._snap_world(world)
+                fac = "BE" if self.current_tool is EditorTool.BE_BASE else "NF"
+                self.vmf_base_requested.emit(fac, float(clamped.x), float(clamped.y))
+            elif (
+                self.current_tool is EditorTool.RESOURCE
+                and self._scene_backend.capabilities.supports_entity_kv_edit
+            ):
+                clamped = self._snap_world(world)
+                self.vmf_resource_requested.emit(float(clamped.x), float(clamped.y))
+            elif self.current_tool is EditorTool.PROP and self._scene_backend.capabilities.supports_entity_kv_edit:
+                if not self.overlay_flags.props:
+                    self.set_overlay_flags(replace(self.overlay_flags, props=True))
+                clamped = self._snap_world(world)
+                self.vmf_place_requested.emit(float(clamped.x), float(clamped.y))
+            elif self.current_tool is EditorTool.DELETE and self._scene_backend.capabilities.supports_entity_kv_edit:
+                oid = self._pick_vmf_object_2d(screen)
+                if oid is not None:
+                    self.vmf_object_delete_requested.emit(oid)
+            elif self.current_tool is EditorTool.SELECT and self._scene_backend.capabilities.supports_entity_kv_edit:
+                oid = self._pick_vmf_object_2d(screen)
+                if oid is not None:
+                    self._vmf_selected_object_id = oid
+                    self._vmf_drag_object_id = oid
+                    self._vmf_drag_last_xy = None
+                    self.vmf_object_selected.emit(oid)
+                    self.update()
+                else:
+                    self._panning = True
+            else:
+                self._panning = True
+            return
+        if self.current_tool in _ROUTE_TOOLS:
+            self._press_route(screen)
+            return
+        if self.current_tool is EditorTool.CURVE_ROUTE:
+            self._press_bend(screen)
+            return
+        if self.current_tool is EditorTool.BE_BASE:
+            self._set_base(Faction.BE, world)
+            return
+        if self.current_tool is EditorTool.NF_BASE:
+            self._set_base(Faction.NF, world)
+            return
+        if self.current_tool is EditorTool.BUILD_PLOT:
+            self._place_build_plot(world)
+            return
+        if self.current_tool is EditorTool.PROP:
+            self._place_manual_prop(world)
+            return
+        if self.current_tool is EditorTool.WALKABILITY_ZONE:
+            self._click_walkability_zone(world)
+            return
+        if self.current_tool is EditorTool.SCULPT:
+            self._press_sculpt(world)
+            return
+        if self.current_tool is EditorTool.MEASURE:
+            self._measure_start = self._limit_world(world)
+            field = self.controller.terrain_result.heightfield if self.controller.terrain_result is not None else None
+            self._measure_result = measure_line_of_sight(field, self._measure_start, self._measure_start)
+            self.update()
+            return
+        if self.current_tool is EditorTool.DELETE:
+            self._delete_at(screen)
+            return
+        if self.current_tool in (EditorTool.SELECT, EditorTool.RESOURCE):
+            self._select_or_start_action(screen, world, event.modifiers())
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        screen = self._screen_point(event)
+        world = self.transform.screen_to_world(screen)
+        self._hover_screen = screen
+        self._hover_world = self._limit_world(world)
+        self._update_cursor_hud(world)
+        if self._is_vmf_mode():
+            self._hover_selection = None
+            self._hover_control_index = None
+            self._hover_midpoint_index = None
+            if self.current_tool in (EditorTool.SELECT, EditorTool.DELETE) and not self._panning and self._vmf_drag_object_id is None:
+                self._vmf_hover_object_id = self._pick_vmf_object_2d(screen)
+            else:
+                self._vmf_hover_object_id = None
+        elif self.current_tool in (EditorTool.SELECT, EditorTool.DELETE) and not self._panning:
+            self._hover_selection = self._selection_at(screen)
+            if self.current_tool is EditorTool.SELECT and not self.has_active_gesture():
+                wp_hit = self._waypoint_hit_at(screen)
+                self._hover_control_index = wp_hit[2] if wp_hit is not None else None
+                if self._hover_control_index is None:
+                    mid_hit = self._midpoint_handle_hit_at(screen)
+                    self._hover_midpoint_index = mid_hit[2] if mid_hit is not None else None
+                else:
+                    self._hover_midpoint_index = None
+            else:
+                self._hover_control_index = None
+                self._hover_midpoint_index = None
+        else:
+            self._hover_selection = None
+            self._hover_control_index = None
+            self._hover_midpoint_index = None
+
+        if self._vmf_sculpt_points is not None:
+            clamped = self._limit_world(world)
+            self._vmf_sculpt_points.append((float(clamped.x), float(clamped.y)))
+            self.update()
+            return
+        if self._vmf_drag_object_id is not None:
+            clamped = self._snap_world(world)
+            self._vmf_drag_last_xy = (float(clamped.x), float(clamped.y))
+            self.vmf_object_moved.emit(self._vmf_drag_object_id, float(clamped.x), float(clamped.y), False)
+            self.update()
+            return
+        if self._panning and self._last_screen is not None:
+            self.transform.pan(screen.x - self._last_screen.x, screen.y - self._last_screen.y)
+            self._last_screen = screen
+            self._emit_viewport_bounds()
+            self.update()
+            return
+        if self._sculpt_drag is not None:
+            self._update_sculpt(self._limit_world(world))
+            return
+        if self._measure_start is not None:
+            end = self._limit_world(world)
+            if self._scene_backend is not None and not self._scene_backend.capabilities.supports_procedural_generation:
+                self._measure_result = measure_surface_line_of_sight(
+                    self._scene_backend.surface, self._measure_start, end
+                )
+            else:
+                field = self.controller.terrain_result.heightfield if self.controller.terrain_result is not None else None
+                self._measure_result = measure_line_of_sight(field, self._measure_start, end)
+            self.context_changed.emit()
+            self.update()
+            return
+        if self._waypoint_drag is not None:
+            drag = self._waypoint_drag
+            if not drag.engaged and drag.press_screen is not None:
+                if math.hypot(screen.x - drag.press_screen.x, screen.y - drag.press_screen.y) < _HANDLE_DRAG_PX:
+                    return
+                drag.engaged = True
+            drag.current = self._limit_world(world)
+            self.update()
+            return
+        if self._plot_resize is not None:
+            dx = world.x - self._plot_resize.plot.x
+            dy = world.y - self._plot_resize.plot.y
+            self._plot_resize.radius_hu = max(256.0, min(6144.0, round(math.hypot(dx, dy) / 32.0) * 32.0))
+            self.update()
+            return
+        if self._bend is not None:
+            self._update_bend(screen)
+            return
+        if self.current_tool is EditorTool.CURVE_ROUTE:
+            self._update_bend_hover(screen)
+            return
+        if self._drag_selection is not None and self._drag_start_world is not None:
+            if not self._drag_engaged and self._drag_threshold_px > 0.0 and self._drag_press_screen is not None:
+                if math.hypot(screen.x - self._drag_press_screen.x, screen.y - self._drag_press_screen.y) < self._drag_threshold_px:
+                    return
+                self._drag_engaged = True
+            if self._drag_selection.kind is SelectionKind.PROP:
+                start = self._drag_start_world
+                position = self._node_position(self._drag_selection)
+                destination = self._snap_world(Point2D(position.x + world.x - start.x, position.y + world.y - start.y))
+                self._drag_prop_destination = destination if world != start else None
+                self._drag_current_world = (
+                    Point2D(start.x + destination.x - position.x, start.y + destination.y - position.y)
+                    if world != start else start
+                )
+            else:
+                self._drag_prop_destination = None
+                self._drag_current_world = self._snap_world(world) if self.snap_grid_hu > 0.0 else world
+            self.update()
+            return
+        if self.current_tool in _ROUTE_TOOLS:
+            connection_hit = self._connection_at(screen)
+            self._route_snap = connection_hit[1] if connection_hit is not None else None
+            self._route_preview_world = self._route_snap or self._route_world(screen)
+            self._update_stroke(screen, self._route_preview_world)
+            self.update()
+            return
+        self.update()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton):
+            self._panning = False
+            return
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self._vmf_sculpt_points is not None:
+            pts = tuple(self._vmf_sculpt_points)
+            mode = self._vmf_sculpt_mode
+            tz = self._vmf_sculpt_target_z
+            self._vmf_sculpt_points = None
+            self._vmf_sculpt_target_z = None
+            if pts:
+                self.vmf_sculpt_stroke.emit(
+                    mode,
+                    pts,
+                    float(self.tool_options_bar.sculpt_radius_hu),
+                    float(self.tool_options_bar.vmf_sculpt_strength),
+                    tz,
+                )
+            self.update()
+            return
+        if self._vmf_drag_object_id is not None:
+            oid = self._vmf_drag_object_id
+            last_xy = self._vmf_drag_last_xy
+            self._vmf_drag_object_id = None
+            self._vmf_drag_last_xy = None
+            if last_xy is not None:
+                self.vmf_object_moved.emit(oid, last_xy[0], last_xy[1], True)
+            self.update()
+            return
+        if self._sculpt_drag is not None:
+            self._release_sculpt()
+            return
+        if self._measure_start is not None:
+            self._measure_start = None
+            self.context_changed.emit()
+            self.update()
+            return
+        if self._waypoint_drag is not None:
+            drag = self._waypoint_drag
+            self._waypoint_drag = None
+            new_controls = list(drag.controls)
+            new_controls[drag.index] = drag.current
+            updated_controls = tuple(new_controls)
+            new_points = evaluate_catmull_rom(updated_controls, step_hu=self._route_curve_step_hu(drag.route))
+            if drag.inserted or new_points != drag.route.points or updated_controls != drag.route.control_points:
+                updated_route = replace(drag.route, points=new_points, control_points=updated_controls)
+                if self._try(lambda: self.controller.update_route(updated_route)):
+                    self.layout_edited.emit()
+            self.refresh()
+            return
+        if self._plot_resize is not None:
+            resize = self._plot_resize
+            self._plot_resize = None
+            if abs(resize.radius_hu - resize.plot.radius_hu) > 1e-3:
+                if self._try(lambda: self.controller.resize_build_plot(resize.plot.plot_id, resize.radius_hu)):
+                    self.layout_edited.emit()
+            self.refresh()
+            return
+        if self._stroke is not None:
+            self._release_route(self._screen_point(event))
+            return
+        if self._bend is not None:
+            self._release_bend(self._screen_point(event))
+            return
+        if self._drag_selection is not None and self._drag_start_world is not None:
+            current = self._drag_current_world or self._drag_start_world
+            delta_x = current.x - self._drag_start_world.x
+            delta_y = current.y - self._drag_start_world.y
+            selection = self._drag_selection
+            prop_dest = self._drag_prop_destination
+            self._clear_drag()
+            if selection.kind is SelectionKind.PROP and prop_dest is not None and (delta_x != 0 or delta_y != 0):
+                self._try(lambda: self.controller.move_prop(selection.object_id, prop_dest.x, prop_dest.y))
+            elif delta_x != 0 or delta_y != 0:
+                if self._try(lambda: self.controller.move_selection(selection, delta_x, delta_y)):
+                    if selection.kind is not SelectionKind.PROP:
+                        self.layout_edited.emit()
+            self.refresh()
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._stroke is not None or self._bend is not None or self._sculpt_drag is not None:
+            return
+        screen = self._screen_point(event)
+        factor = 1.15 if event.angleDelta().y() > 0 else 1.0 / 1.15
+        self.transform.zoom_at(factor, screen.x, screen.y)
+        self._emit_viewport_bounds()
+        self.update()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.key() == Qt.Key.Key_Escape:
+            self.handle_escape()
+            return
+        if event.key() == Qt.Key.Key_Backspace and (self._stroke is not None or self._route_start_connection is not None):
+            if self._route_checkpoints and self._stroke is None:
+                del self._route_points[self._route_checkpoints.pop():]
+                self.context_changed.emit()
+                self.update()
+            return
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and (
+            self._stroke is not None or self._route_start_connection is not None or self._bend is not None
+        ):
+            return
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self._is_vmf_mode():
+            if self._vmf_selected_object_id is not None:
+                self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
+                return
+        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.selection is not None:
+            self._delete_selection()
+            return
+        super().keyPressEvent(event)
+
+    def _delete_selection(self) -> None:
+        selection = self.selection
+        if selection is None:
+            return
+        if self._try(lambda: self.controller.delete_selection(selection)) and selection.kind is not SelectionKind.PROP:
+            self.layout_edited.emit()
+        self.refresh()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self._hover_screen = None
+        self._hover_world = None
+        self._hover_selection = None
+        self._vmf_hover_object_id = None
+        self._route_snap = None
+        self._route_preview_world = None
+        self._bend_hover = None
+        self.cursor_hud.setVisible(False)
+        self.update()
+        super().leaveEvent(event)
+
+    # ------------------------------------------------------------ sculpt tool
+    def _build_sculpt_strokes(self, points: list[Point2D], target_height_hu: float | None) -> tuple[SculptStroke, ...]:
+        kind = self.tool_options_bar.sculpt_kind
+        radius = self.tool_options_bar.sculpt_radius_hu
+        strength = self.tool_options_bar.sculpt_strength
+        primary = SculptStroke(kind=kind, points=tuple(points), radius_hu=radius, strength=strength, target_height_hu=target_height_hu)
+        if self.symmetry_mode is SymmetryMode.OFF:
+            return (primary,)
+        mirrored_pts = tuple(symmetric_point(pt, self.symmetry_mode) or pt for pt in points)
+        partner = SculptStroke(kind=kind, points=mirrored_pts, radius_hu=radius, strength=strength, target_height_hu=target_height_hu)
+        return (primary, partner)
+
+    def _press_sculpt(self, world: Point2D) -> None:
+        if self.controller.terrain_result is None:
+            self.message.emit("Generate terrain first before sculpting.")
+            return
+        pt = self._limit_world(world)
+        target_h: float | None = None
+        if self.tool_options_bar.sculpt_kind is SculptKind.FLATTEN:
+            probe = probe_terrain_at(self.controller.terrain_result, pt.x, pt.y)
+            target_h = probe.z_hu if probe is not None else 0.0
+        self._sculpt_drag = _SculptDrag(points=[pt], target_height_hu=target_h)
+        self._update_sculpt_preview()
+
+    def _update_sculpt(self, pt: Point2D) -> None:
+        drag = self._sculpt_drag
+        if drag is None:
+            return
+        last = drag.points[-1]
+        min_step = max(32.0, self.tool_options_bar.sculpt_radius_hu * 0.12)
+        if math.hypot(pt.x - last.x, pt.y - last.y) >= min_step:
+            drag.points.append(pt)
+            self._update_sculpt_preview()
+
+    def _update_sculpt_preview(self) -> None:
+        drag = self._sculpt_drag
+        terrain = self.controller.terrain_result
+        if drag is None or terrain is None:
+            return
+        strokes = self._build_sculpt_strokes(drag.points, drag.target_height_hu)
+        hf = terrain.heightfield
+        preview_values = apply_sculpt_strokes(hf.values, hf.world_width_hu, hf.world_height_hu, strokes)
+        rgb = terrain_shade_rgb(preview_values)
+        self._sculpt_preview_image = QImage(
+            rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888
+        ).copy()
+        self.update()
+
+    def _release_sculpt(self) -> None:
+        drag = self._sculpt_drag
+        self._sculpt_drag = None
+        self._sculpt_preview_image = None
+        if drag is None or not drag.points:
+            self.update()
+            return
+        strokes = self._build_sculpt_strokes(drag.points, drag.target_height_hu)
+        if self._try(lambda: self.controller.apply_sculpt_strokes(strokes)):
+            self.message.emit("Terrain sculpted (applied to preview & export). Ctrl+Z undoes.")
+        self.refresh()
+
+    def _clear_sculpts(self) -> None:
+        if self._scene_backend is not None and not self._scene_backend.capabilities.supports_procedural_generation:
+            self.vmf_clear_sculpts_requested.emit()
+            return
+        if self._try(self.controller.clear_sculpt_strokes):
+            self.message.emit("All manual sculpt strokes cleared.")
+            self.layout_edited.emit()
+            self.refresh()
+
+    # ------------------------------------------------------------ build plots, props & walkability
+    def _place_manual_prop(self, world: Point2D) -> None:
+        pt = self._snap_world(world)
+        kind_id = self.tool_options_bar.prop_kind_id
+        variant = self.tool_options_bar.prop_variant
+        yaw = self.tool_options_bar.prop_yaw_degrees
+        z_off = self.tool_options_bar.prop_z_offset_hu
+        mirror = symmetric_point(pt, self.symmetry_mode)
+        if mirror is not None:
+            mirror = self._snap_world(mirror)
+        m_yaw = symmetric_yaw(yaw, self.symmetry_mode)
+        prop = self._try_result(
+            lambda: self.controller.add_manual_prop(
+                kind_id, pt.x, pt.y, yaw_degrees=yaw, variant=variant, z_offset_hu=z_off, mirror=mirror, mirror_yaw=m_yaw
+            )
+        )
+        if prop is not None:
+            if not self.overlay_flags.props:
+                self.set_overlay_flags(replace(self.overlay_flags, props=True))
+            self._set_selection(Selection.prop(prop.prop_id))
+            self.message.emit(f"Placed {prop.prop_id} ({kind_id}, yaw {yaw:.0f}°). [ / ] rotates ±15°.")
+            self.refresh()
+
+    def _place_build_plot(self, world: Point2D) -> None:
+        pt = self._snap_world(world)
+        faction = self.tool_options_bar.plot_faction
+        if faction is None:
+            state = self.controller.draft_state
+            if state.be_base is not None and state.nf_base is not None:
+                d_be = math.hypot(pt.x - state.be_base.x, pt.y - state.be_base.y)
+                d_nf = math.hypot(pt.x - state.nf_base.x, pt.y - state.nf_base.y)
+                faction = Faction.BE if d_be <= d_nf else Faction.NF
+        mirror = symmetric_point(pt, self.symmetry_mode)
+        if mirror is not None:
+            mirror = self._limit_world(mirror)
+        radius = self.tool_options_bar.plot_radius_hu
+        plot = self._try_result(lambda: self.controller.add_build_plot(pt.x, pt.y, radius, faction, mirror=mirror))
+        if plot is not None:
+            self._set_selection(Selection.build_plot(plot.plot_id))
+            self.message.emit(f"Placed build plot {plot.plot_id} (radius {radius:.0f} HU).")
+            self.layout_edited.emit()
+            self.refresh()
+
+    def _propose_plots(self) -> None:
+        radius = self.tool_options_bar.plot_radius_hu
+        plots = self._try_result(lambda: self.controller.propose_fair_build_plots(radius_hu=radius))
+        if plots is not None:
+            self.message.emit(f"Proposed {len(plots)} symmetric build plots along the main routes.")
+            self.layout_edited.emit()
+            self.refresh()
+
+    def _click_walkability_zone(self, world: Point2D) -> None:
+        if self.controller.terrain_result is None or self.controller.terrain_result.walkability is None:
+            self.message.emit("Generate canyon/hills terrain with Walkability AUTO to edit plateau zones.")
+            return
+        if self.controller.terrain_generation_pending:
+            self.message.emit("Updating terrain — click again once ready.")
+            return
+        result = self._try_result(lambda: self.controller.toggle_walkability_at_world(world.x, world.y))
+        if result is None:
+            self.message.emit("Clicked on playable ground — click a coloured raised plateau/zone to toggle it.")
+        else:
+            count = len(self.controller.draft_state.terrain_settings.walkability_overrides)
+            self.message.emit(f"Zone toggled ({count} override{'s' if count != 1 else ''}).")
+            self.layout_edited.emit()
+            self.refresh()
+
+    # ------------------------------------------------------------ routes & selection
+    def _limit_world(self, point: Point2D) -> Point2D:
+        half_width = self.transform.map_width_hu / 2.0
+        half_height = self.transform.map_height_hu / 2.0
+        cx = self.transform.center_x_hu
+        cy = self.transform.center_y_hu
+        return Point2D(
+            min(cx + half_width, max(cx - half_width, point.x)),
+            min(cy + half_height, max(cy - half_height, point.y)),
+        )
+
+    def _route_world(self, screen: ScreenPoint) -> Point2D:
+        return self._limit_world(self.transform.screen_to_world(screen))
+
+    def _drawing_route_type(self) -> RouteType:
+        return RouteType.MAIN if self.current_tool is EditorTool.MAIN_ROUTE else RouteType.SIDE
+
+    def _press_route(self, screen: ScreenPoint) -> None:
+        if self._route_start_connection is None:
+            hit = self._connection_at(screen)
+            if hit is None:
+                self.message.emit("Start on a base, resource, junction or existing route.")
+                return
+            start, anchor = hit
+        else:
+            start, anchor = None, self._route_points[-1]
+        self._stroke = _RouteStroke(screen, start, [anchor])
+        self._route_snap = anchor
+        self.update()
+
+    def _update_stroke(self, screen: ScreenPoint, endpoint: Point2D) -> None:
+        stroke = self._stroke
+        if stroke is None:
+            return
+        if not stroke.preview and math.hypot(screen.x - stroke.press.x, screen.y - stroke.press.y) < _ROUTE_DRAG_PX:
+            return
+        scale = self.transform.scale_px_per_hu
+        raw = self._route_world(screen)
+        last = stroke.samples[-1]
+        if math.hypot(raw.x - last.x, raw.y - last.y) * scale >= _STROKE_SAMPLE_PX:
+            stroke.samples.append(raw)
+        samples = stroke.samples.copy()
+        if endpoint != raw:
+            while (
+                len(samples) > 1
+                and math.hypot(samples[-1].x - endpoint.x, samples[-1].y - endpoint.y) * scale <= _SNAP_TAIL_PX
+            ):
+                samples.pop()
+        stroke.preview = smooth_stroke((*samples, endpoint), _STROKE_TOLERANCE_PX / scale)
+
+    def _release_route(self, screen: ScreenPoint) -> None:
+        stroke = self._stroke
+        if stroke is None:
+            return
+        hit = self._connection_at(screen)
+        self._update_stroke(screen, hit[1] if hit is not None else self._route_world(screen))
+        self._stroke = None
+        if not stroke.preview:
+            self._route_click(stroke.press, self._route_world(stroke.press))
+            return
+        if self._route_start_connection is None:
+            self._route_start_connection = stroke.start
+        if len(stroke.preview) > 1:
+            self._route_checkpoints.append(max(1, len(self._route_points)))
+        self._route_points = [*self._route_points[:-1], *stroke.preview]
+        self._route_snap = hit[1] if hit is not None else None
+        self._route_preview_world = None
+        if hit is not None:
+            self._finish_route(tuple(self._route_points), hit[0])
+        else:
+            self.message.emit("Continue drawing or click a connection. Backspace removes the last stroke.")
+        self.update()
+
+    def _update_bend_hover(self, screen: ScreenPoint) -> None:
+        self._bend_hover = self._route_hit_at(screen)
+        self.setCursor(Qt.CursorShape.OpenHandCursor if self._bend_hover is not None else Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def _press_bend(self, screen: ScreenPoint) -> None:
+        hit = self._route_hit_at(screen)
+        if hit is None:
+            self._set_selection(None)
+            return
+        radius = self._effective_bend_radius_hu()
+        self._bend = _RouteBend(hit, screen, radius, hit.point, hit.route.points)
+        self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        self.update()
+
+    def _update_bend(self, screen: ScreenPoint) -> None:
+        bend = self._bend
+        if bend is None:
+            return
+        hit = bend.hit
+        offset_x, offset_y = screen.x - bend.press.x, screen.y - bend.press.y
+        if math.hypot(offset_x, offset_y) < bend.drag_threshold_px:
+            bend.target, bend.points = hit.point, hit.route.points
+        else:
+            world = self._limit_world(self.transform.screen_to_world(screen))
+            press_world = self.transform.screen_to_world(bend.press)
+            bend.target = self._limit_world(
+                Point2D(hit.point.x + (world.x - press_world.x), hit.point.y + (world.y - press_world.y))
+            )
+            delta = Point2D(bend.target.x - hit.point.x, bend.target.y - hit.point.y)
+            bend.points = bend_lane(hit.route.points, hit.segment, hit.point, delta, bend.radius_hu)
+        self.update()
+
+    def _release_bend(self, screen: ScreenPoint) -> None:
+        bend = self._bend
+        if bend is None:
+            return
+        self._update_bend(screen)
+        self._bend = None
+        route = bend.hit.route
+        if bend.points != route.points:
+            def commit_bend() -> None:
+                if self.controller.route(route.route_id) != route:
+                    raise ValueError("The route changed during the drag. Grab it again to bend it.")
+                self.controller.update_route(replace(route, points=bend.points, control_points=None))
+
+            if self._try(commit_bend):
+                self.message.emit("Route reshaped. Ctrl+Z undoes the drag.")
+                self.layout_edited.emit()
+        self._set_selection(Selection.route(route.route_id))
+        self.refresh()
+        if self.current_tool is EditorTool.CURVE_ROUTE:
+            self._update_bend_hover(screen)
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+
+    def _route_click(self, screen: ScreenPoint, world: Point2D) -> None:
+        if self._route_start_connection is None:
+            connection_hit = self._connection_at(screen)
+            if connection_hit is None:
+                self.message.emit("Start on a base, resource, junction or existing route.")
+                return
+            connection, node_position = connection_hit
+            self._route_start_connection = connection
+            self._route_points = [node_position]
+            self._route_preview_world = world
+            self.message.emit("Click waypoints or drag to sketch. Finish on a connection. Esc cancels.")
+            self.context_changed.emit()
+            self.update()
+            return
+        connection_hit = self._connection_at(screen)
+        if connection_hit is None:
+            if world != self._route_points[-1]:
+                self._route_checkpoints.append(len(self._route_points))
+                self._route_points.append(world)
+            self._route_preview_world = world
+            self.context_changed.emit()
+            self.update()
+            return
+        end_connection, end_position = connection_hit
+        points = tuple(self._route_points if self._route_points[-1] == end_position else [*self._route_points, end_position])
+        self._finish_route(points, end_connection)
+
+    def _finish_route(self, points: tuple[Point2D, ...], end_connection: RouteEndpoint | RouteAttachment) -> None:
+        start = self._route_start_connection
+        if start is None:
+            return
+        route = self._try_result(
+            lambda: self.controller.add_route_with_connections(
+                self._drawing_route_type(),
+                points,
+                start,
+                end_connection,
+            )
+        )
+        if route is not None:
+            self.cancel_route()
+            self._set_selection(Selection.route(route.route_id))
+            self.message.emit("Route connected. Ctrl+Z undoes the whole route.")
+            self.layout_edited.emit()
+            self.refresh()
+
+    def _set_base(self, faction: Faction, world: Point2D) -> None:
+        pt = self._snap_world(world)
+        if self._try(lambda: self.controller.set_base(faction, pt.x, pt.y)):
+            self._set_selection(Selection.base(faction.value))
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _select_or_start_action(self, screen: ScreenPoint, world: Point2D, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
+        previous_selection = self.selection
+        if self.current_tool is EditorTool.SELECT:
+            # 1) Check build-plot resize handle first
+            resize_plot = self._plot_resize_handle_at(screen)
+            if resize_plot is not None:
+                self._plot_resize = _PlotResize(resize_plot, resize_plot.radius_hu)
+                return
+            # 2) Check selected route interior curve handle
+            wp = self._waypoint_hit_at(screen)
+            if wp is not None:
+                route, controls, idx = wp
+                if modifiers & Qt.KeyboardModifier.AltModifier and len(controls) > 2:
+                    trimmed_controls = tuple(pt for i, pt in enumerate(controls) if i != idx)
+                    new_points = evaluate_catmull_rom(trimmed_controls, step_hu=self._route_curve_step_hu(route))
+                    if self._try(
+                        lambda: self.controller.update_route(
+                            replace(route, points=new_points, control_points=trimmed_controls)
+                        )
+                    ):
+                        self.message.emit("Removed route curve handle.")
+                        self.layout_edited.emit()
+                    self.refresh()
+                    return
+                self._waypoint_drag = _WaypointDrag(route, controls, idx, controls[idx], press_screen=screen)
+                return
+            # 3) Check '+' midpoint handle on selected route: insert and bend in one drag
+            mid = self._midpoint_handle_hit_at(screen)
+            if mid is not None:
+                route, controls, insert_idx, mid_pt = mid
+                new_controls = (*controls[:insert_idx], mid_pt, *controls[insert_idx:])
+                self._waypoint_drag = _WaypointDrag(
+                    route, new_controls, insert_idx, mid_pt, inserted=True, press_screen=screen, engaged=True
+                )
+                self.update()
+                return
+            # 4) Shift+click on selected route inserts a curve handle
+            if (modifiers & Qt.KeyboardModifier.ShiftModifier) and self.selection is not None and self.selection.kind is SelectionKind.ROUTE:
+                hit = self._route_hit_at(screen)
+                if hit is not None and hit.route.route_id == self.selection.object_id:
+                    controls = self._route_control_points(hit.route)
+                    new_controls, _idx = insert_control_point(controls, hit.point)
+                    new_points = evaluate_catmull_rom(new_controls, step_hu=self._route_curve_step_hu(hit.route))
+                    if self._try(
+                        lambda: self.controller.update_route(
+                            replace(hit.route, points=new_points, control_points=new_controls)
+                        )
+                    ):
+                        self.message.emit("Inserted route curve handle — drag to reshape.")
+                        self.layout_edited.emit()
+                    self.refresh()
+                    return
+            # 5) Deliberate drag directly on an already-selected connected route bends it smoothly
+            if (
+                self.selection is not None
+                and self.selection.kind is SelectionKind.ROUTE
+                and self._selection_at(screen) == self.selection
+            ):
+                hit = self._route_hit_at(screen)
+                if (
+                    hit is not None
+                    and hit.route.route_id == self.selection.object_id
+                    and hit.route.start_endpoint is not None
+                ):
+                    radius = self._effective_bend_radius_hu()
+                    self._bend = _RouteBend(
+                        hit, screen, radius, hit.point, hit.route.points, drag_threshold_px=_SELECT_ROUTE_DRAG_PX
+                    )
+                    self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                    self.update()
+                    return
+
+        hit = self._selection_at(screen)
+        if self.current_tool is EditorTool.RESOURCE and hit is None:
+            pt = self._snap_world(world)
+            mirror = symmetric_point(pt, self.symmetry_mode)
+            if mirror is not None:
+                mirror = self._snap_world(mirror)
+            resource = self._try_result(lambda: self.controller.add_resource(pt.x, pt.y, mirror=mirror))
+            if resource is not None:
+                self._set_selection(Selection.resource(resource.resource_id))
+                self.layout_edited.emit()
+                self.refresh()
+            return
+        self._set_selection(hit)
+        if hit is not None:
+            if hit.kind is SelectionKind.ROUTE:
+                # Clicking an unselected lane only selects it; moving an unconnected lane requires
+                # clicking an already-selected lane and dragging past the deliberate threshold.
+                if hit != previous_selection:
+                    return
+                try:
+                    route = self.controller.route(hit.object_id)
+                except StopIteration:
+                    return
+                if route.start_endpoint is not None or route.end_endpoint is not None:
+                    return
+                self._drag_threshold_px = _SELECT_ROUTE_DRAG_PX
+                self._drag_engaged = False
+            else:
+                self._drag_threshold_px = 0.0
+                self._drag_engaged = True
+            self._drag_selection = hit
+            self._drag_press_screen = screen
+            anchor = world if hit.kind is SelectionKind.PROP else self._snap_world(world)
+            self._drag_start_world = anchor
+            self._drag_current_world = anchor
+
+    def _delete_at(self, screen: ScreenPoint) -> None:
+        selection = self._selection_at(screen)
+        if selection is None:
+            return
+        if self._try(lambda: self.controller.delete_selection(selection)):
+            if self.selection == selection:
+                self._set_selection(None)
+            if selection.kind is not SelectionKind.PROP:
+                self.layout_edited.emit()
+        self.refresh()
+
+    def _clear_drag(self) -> None:
+        self._drag_selection = None
+        self._drag_start_world = None
+        self._drag_current_world = None
+        self._drag_prop_destination = None
+        self._drag_press_screen = None
+        self._drag_threshold_px = 0.0
+        self._drag_engaged = False
+        self._waypoint_drag = None
+        self._plot_resize = None
+        self._sculpt_drag = None
+        self._sculpt_preview_image = None
+        self._bend = None
+        self._bend_hover = None
+        if self.current_tool is EditorTool.CURVE_ROUTE:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+        self.update()
+
+    def _try(self, callback) -> bool:
+        try:
+            callback()
+        except (CoreError, ValueError, StopIteration) as error:
+            self.message.emit(str(error))
+            return False
+        return True
+
+    def _try_result(self, callback):
+        try:
+            return callback()
+        except (CoreError, ValueError, StopIteration) as error:
+            self.message.emit(str(error))
+            return None

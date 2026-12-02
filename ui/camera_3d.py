@@ -1,0 +1,273 @@
+"""Qt-free Z-up 3D orbit & fly camera math + terrain ray picking (D-146).
+
+Coordinates follow Source / Empires world space in Hammer Units:
+``+X`` east, ``+Y`` north, ``+Z`` up.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+import numpy as np
+
+from core import HeightField, Point2D
+
+
+def _normalize(v: np.ndarray) -> np.ndarray:
+    n = float(np.linalg.norm(v))
+    return v / n if n > 1e-9 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+
+def look_at_matrix(eye: np.ndarray, target: np.ndarray, up: np.ndarray) -> np.ndarray:
+    """Right-handed OpenGL column-major view matrix (returned row-major, transpose for GL)."""
+
+    f = _normalize(target - eye)
+    s = _normalize(np.cross(f, up))
+    u = np.cross(s, f)
+    m = np.eye(4, dtype=np.float32)
+    m[0, :3] = s
+    m[1, :3] = u
+    m[2, :3] = -f
+    m[0, 3] = -float(np.dot(s, eye))
+    m[1, 3] = -float(np.dot(u, eye))
+    m[2, 3] = float(np.dot(f, eye))
+    return m
+
+
+def perspective_matrix(fov_y_deg: float, aspect: float, near: float, far: float) -> np.ndarray:
+    """Standard OpenGL perspective projection matrix (row-major; pass transpose=GL_TRUE)."""
+
+    f = 1.0 / math.tan(math.radians(max(10.0, min(120.0, fov_y_deg))) / 2.0)
+    asp = max(aspect, 1e-4)
+    m = np.zeros((4, 4), dtype=np.float32)
+    m[0, 0] = f / asp
+    m[1, 1] = f
+    m[2, 2] = (far + near) / (near - far)
+    m[2, 3] = (2.0 * far * near) / (near - far)
+    m[3, 2] = -1.0
+    return m
+
+
+@dataclass
+class OrbitFlyCamera:
+    """Interactive orbit + WASD free-fly camera in Z-up world HU coordinates."""
+
+    target_x: float = 0.0
+    target_y: float = 0.0
+    target_z: float = 400.0
+    yaw_deg: float = -45.0       # angle around +Z; 0 = looking north (+Y), 90 = looking east (+X)
+    pitch_deg: float = 38.0      # elevation above horizon (degrees), positive = camera above target
+    distance_hu: float = 22000.0
+    fov_deg: float = 55.0
+    near_hu: float = 32.0
+    far_hu: float = 240000.0
+
+    MIN_DISTANCE_HU = 160.0
+    MAX_DISTANCE_HU = 95000.0
+    MIN_PITCH_DEG = -80.0
+    MAX_PITCH_DEG = 88.0
+
+    @property
+    def target(self) -> np.ndarray:
+        return np.array([self.target_x, self.target_y, self.target_z], dtype=np.float64)
+
+    def set_target(self, x: float, y: float, z: float) -> None:
+        self.target_x = float(x)
+        self.target_y = float(y)
+        self.target_z = float(z)
+
+    def forward(self) -> np.ndarray:
+        """Unit vector pointing from camera eye toward the target."""
+
+        yaw = math.radians(self.yaw_deg)
+        pitch = math.radians(self.pitch_deg)
+        # Eye sits opposite forward; forward points downward when pitch > 0.
+        cos_p = math.cos(pitch)
+        return np.array([
+            math.sin(yaw) * cos_p,
+            math.cos(yaw) * cos_p,
+            -math.sin(pitch),
+        ], dtype=np.float64)
+
+    def eye(self) -> np.ndarray:
+        return self.target - self.forward() * float(self.distance_hu)
+
+    def right(self) -> np.ndarray:
+        world_up = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+        return _normalize(np.cross(self.forward(), world_up))
+
+    def up(self) -> np.ndarray:
+        return _normalize(np.cross(self.right(), self.forward()))
+
+    def view_matrix(self) -> np.ndarray:
+        return look_at_matrix(self.eye(), self.target, np.array([0.0, 0.0, 1.0], dtype=np.float64))
+
+    def projection_matrix(self, aspect: float) -> np.ndarray:
+        return perspective_matrix(self.fov_deg, aspect, self.near_hu, self.far_hu)
+
+    def mvp_matrix(self, aspect: float) -> np.ndarray:
+        return (self.projection_matrix(aspect) @ self.view_matrix()).astype(np.float32)
+
+    def orbit(self, dx_px: float, dy_px: float, sensitivity: float = 0.32) -> None:
+        self.yaw_deg = (self.yaw_deg + dx_px * sensitivity) % 360.0
+        self.pitch_deg = max(self.MIN_PITCH_DEG, min(self.MAX_PITCH_DEG, self.pitch_deg + dy_px * sensitivity))
+
+    def look_in_place(self, dx_px: float, dy_px: float, sensitivity: float = 0.25) -> None:
+        """Rotate view around the eye position (FPS free-look)."""
+
+        eye_pos = self.eye()
+        self.yaw_deg = (self.yaw_deg + dx_px * sensitivity) % 360.0
+        self.pitch_deg = max(self.MIN_PITCH_DEG, min(self.MAX_PITCH_DEG, self.pitch_deg + dy_px * sensitivity))
+        new_target = eye_pos + self.forward() * float(self.distance_hu)
+        self.set_target(new_target[0], new_target[1], new_target[2])
+
+    def pan(self, dx_px: float, dy_px: float, viewport_height_px: float = 700.0) -> None:
+        """Drag the terrain horizontally/vertically proportional to camera distance."""
+
+        world_per_px = 2.0 * self.distance_hu * math.tan(math.radians(self.fov_deg / 2.0)) / max(viewport_height_px, 1.0)
+        # Keep pan mostly parallel to ground plane for natural map navigation.
+        r = self.right()
+        fwd_flat = _normalize(np.array([self.forward()[0], self.forward()[1], 0.0], dtype=np.float64))
+        delta = (-r * dx_px + fwd_flat * dy_px) * world_per_px
+        self.set_target(self.target_x + delta[0], self.target_y + delta[1], self.target_z)
+
+    def zoom(self, wheel_steps: float) -> None:
+        factor = 0.86 ** wheel_steps
+        self.distance_hu = max(self.MIN_DISTANCE_HU, min(self.MAX_DISTANCE_HU, self.distance_hu * factor))
+
+    def fly(self, forward_amount: float, right_amount: float, up_amount: float) -> None:
+        """Move both eye and target along camera basis (WASD / QE)."""
+
+        delta = (
+            self.forward() * float(forward_amount)
+            + self.right() * float(right_amount)
+            + np.array([0.0, 0.0, 1.0], dtype=np.float64) * float(up_amount)
+        )
+        self.set_target(self.target_x + delta[0], self.target_y + delta[1], self.target_z + delta[2])
+
+    def preset_overview(self, width_hu: float, height_hu: float, mean_z: float = 400.0) -> None:
+        span = max(width_hu, height_hu, 4096.0)
+        self.set_target(0.0, 0.0, mean_z)
+        self.yaw_deg = 0.0
+        self.pitch_deg = 44.0
+        self.distance_hu = min(self.MAX_DISTANCE_HU, span * 0.92)
+
+    def preset_focus(self, x: float, y: float, z: float, *, yaw_deg: float = 45.0, pitch_deg: float = 28.0, distance_hu: float = 4200.0) -> None:
+        self.set_target(x, y, z)
+        self.yaw_deg = yaw_deg
+        self.pitch_deg = pitch_deg
+        self.distance_hu = max(self.MIN_DISTANCE_HU, min(self.MAX_DISTANCE_HU, distance_hu))
+
+    def preset_ground_eye(self, x: float, y: float, ground_z: float, *, yaw_deg: float = 90.0, eye_height_hu: float = 96.0) -> None:
+        """Place camera eye at player/tank height above ``(x, y, ground_z)`` looking forward."""
+
+        self.yaw_deg = yaw_deg
+        self.pitch_deg = 2.0
+        self.distance_hu = 600.0
+        eye = np.array([x, y, ground_z + eye_height_hu], dtype=np.float64)
+        target = eye + self.forward() * self.distance_hu
+        self.set_target(target[0], target[1], target[2])
+
+    def ray_from_screen(
+        self,
+        screen_x: float,
+        screen_y: float,
+        viewport_width: float,
+        viewport_height: float,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """World-space ray ``(origin, unit_direction)`` through screen pixel ``(screen_x, screen_y)``."""
+
+        w = max(float(viewport_width), 1.0)
+        h = max(float(viewport_height), 1.0)
+        ndc_x = (2.0 * screen_x / w) - 1.0
+        ndc_y = 1.0 - (2.0 * screen_y / h)
+        inv_mvp = np.linalg.inv(self.mvp_matrix(w / h).astype(np.float64))
+        near_pt = inv_mvp @ np.array([ndc_x, ndc_y, -1.0, 1.0], dtype=np.float64)
+        far_pt = inv_mvp @ np.array([ndc_x, ndc_y, 1.0, 1.0], dtype=np.float64)
+        near_w = near_pt[:3] / near_pt[3]
+        far_w = far_pt[:3] / far_pt[3]
+        return near_w, _normalize(far_w - near_w)
+
+
+def _sample_z(field: HeightField, x: float, y: float, z_scale: float) -> float:
+    rows, cols = field.values.shape
+    gx = float(np.clip((x + field.world_width_hu / 2.0) / field.world_width_hu * (cols - 1), 0.0, cols - 1.0))
+    gy = float(np.clip((y + field.world_height_hu / 2.0) / field.world_height_hu * (rows - 1), 0.0, rows - 1.0))
+    x0 = min(int(math.floor(gx)), max(0, cols - 2))
+    y0 = min(int(math.floor(gy)), max(0, rows - 2))
+    x1 = min(x0 + 1, cols - 1)
+    y1 = min(y0 + 1, rows - 1)
+    fx, fy = gx - x0, gy - y0
+    v = field.values
+    top = float(v[y0, x0]) * (1.0 - fx) + float(v[y0, x1]) * fx
+    bot = float(v[y1, x0]) * (1.0 - fx) + float(v[y1, x1]) * fx
+    return (top * (1.0 - fy) + bot * fy) * z_scale
+
+
+def intersect_heightfield(
+    field: HeightField,
+    origin: np.ndarray,
+    direction: np.ndarray,
+    *,
+    z_scale: float = 1.0,
+) -> tuple[Point2D, float] | None:
+    """Fast ray-march + binary refinement against ``field`` bounding box; returns ``(Point2D, z_hu)``."""
+
+    half_w = field.world_width_hu / 2.0
+    half_h = field.world_height_hu / 2.0
+    z_min = float(field.values.min()) * z_scale - 64.0
+    z_max = float(field.values.max()) * z_scale + 64.0
+
+    # Slab intersection with world AABB
+    bmin = np.array([-half_w, -half_h, z_min], dtype=np.float64)
+    bmax = np.array([half_w, half_h, z_max], dtype=np.float64)
+    t_enter, t_exit = 0.0, 200000.0
+    for axis in range(3):
+        d = float(direction[axis])
+        o = float(origin[axis])
+        if abs(d) < 1e-9:
+            if o < bmin[axis] or o > bmax[axis]:
+                return None
+        else:
+            t1 = (bmin[axis] - o) / d
+            t2 = (bmax[axis] - o) / d
+            t_enter = max(t_enter, min(t1, t2))
+            t_exit = min(t_exit, max(t1, t2))
+            if t_enter > t_exit:
+                return None
+
+    span = t_exit - t_enter
+    if span <= 0.0:
+        return None
+    steps = 160
+    dt = span / steps
+    prev_t = t_enter
+    prev_p = origin + direction * prev_t
+    prev_diff = float(prev_p[2]) - _sample_z(field, float(prev_p[0]), float(prev_p[1]), z_scale)
+    for i in range(1, steps + 1):
+        t = t_enter + i * dt
+        p = origin + direction * t
+        diff = float(p[2]) - _sample_z(field, float(p[0]), float(p[1]), z_scale)
+        if diff <= 0.0 <= prev_diff or diff <= 0.0 and i == 1:
+            lo, hi = prev_t, t
+            for _ in range(10):
+                mid = 0.5 * (lo + hi)
+                mp = origin + direction * mid
+                if float(mp[2]) - _sample_z(field, float(mp[0]), float(mp[1]), z_scale) > 0.0:
+                    lo = mid
+                else:
+                    hi = mid
+            hit = origin + direction * hi
+            hz = _sample_z(field, float(hit[0]), float(hit[1]), 1.0)
+            return Point2D(float(hit[0]), float(hit[1])), hz
+        prev_t, prev_diff = t, diff
+    return None
+
+
+__all__ = [
+    "OrbitFlyCamera",
+    "intersect_heightfield",
+    "look_at_matrix",
+    "perspective_matrix",
+]

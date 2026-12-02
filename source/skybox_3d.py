@@ -1,0 +1,450 @@
+"""Build a sealed 1:16 3D-skybox mountain ring, chamber, and ``sky_camera``.
+
+All coordinates are validated to stay strictly inside the Source world bounds
+(±16384 HU with safety margin) and cleanly below the main world hull without
+touching it.  3D-skybox displacements use ``power 2``, coarse ``lightmapscale``,
+and disabled collision flags (``2 | 4 | 8 = 14``) to keep VVIS, VRAD, and
+physics-terrain overhead minimal.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import math
+
+from core.terrain.canyon import VistaOpening
+from core.terrain.heightfield import HeightField
+from core.terrain.skybox_ring import SkyboxRingResult, SkyboxRingSettings, generate_skybox_ring
+
+from .errors import SourceExportError
+from .material_catalog import MaterialCatalog
+from .terrain_materials import ORIGINAL_CLIFF_GRASS_MATERIAL, SEAMLESS_CLIFF_GRASS_MATERIAL, resolve_skybox_3d_material
+from .vmf.brush import axis_aligned_texture_axes, box_solid
+from .vmf.document import DisplacementInfo, Point3D, Side, Solid, VMFEntity
+from .vmf.ids import DeterministicIdAllocator
+from .vmf.writer import format_float
+from .world_hull import HULL_FLOOR_CLEARANCE_HU, HULL_THICKNESS_HU
+
+SKYBOX_SCALE = 16.0
+# Source dispinfo collision-disable bitmask:
+#   2 = NO_PHYSICS_COLL, 4 = NO_HULL_COLL, 8 = NO_RAY_COLL
+DISP_FLAGS_NO_COLLISION = 14
+SKYBOX_LIGHTMAP_SCALE = 64
+# In 1:16 space, 0.25 / 16 = 0.015625 matches the main map's 0.25 texel density 1:1
+# along Ring 1 (the seam transition strip), stepping smoothly through 0.03125 on Ring 2
+# to 0.0625 on Ring 3+ for grand distant alpine silhouettes without high-frequency tiling.
+SKYBOX_INNER_TEXTURE_SCALE = 0.25 / SKYBOX_SCALE
+SKYBOX_MID_TEXTURE_SCALE = 0.5 / SKYBOX_SCALE
+SKYBOX_TEXTURE_SCALE = 0.0625
+SKYBOX_BASE_BRUSH_DEPTH_HU = 64.0
+SKYBOX_CHAMBER_WALL_THICKNESS_HU = 64.0
+SKYBOX_CHAMBER_XY_MARGIN_HU = 256.0
+SKYBOX_CHAMBER_FLOOR_MARGIN_HU = 256.0
+SKYBOX_CHAMBER_CEILING_MARGIN_HU = 1024.0
+WORLD_BOUND_HU = 16384.0
+WORLD_BOUND_MARGIN_HU = 256.0
+HULL_SEPARATION_MARGIN_HU = 256.0
+
+_SKY = "tools/toolsskybox"
+_NODRAW = "tools/toolsnodraw"
+SKYBOX_TERRAIN_MATERIAL = "generic/l01/blend_rocklayered01grass_01skybox"
+
+_RAPPE_SKY = "models/custom/rappe/props_foliage/trees/"
+# Verified 1:16 Empires skybox conifers (Ring 1 near crest) and billboard tree-cards (mid/distant slopes).
+SKYBOX_TREE_MODELS: tuple[str, ...] = (
+    _RAPPE_SKY + "rappe_fir01_skybox.mdl",
+    _RAPPE_SKY + "rappe_fir03_skybox.mdl",
+    _RAPPE_SKY + "rappe_pine01_skybox.mdl",
+    _RAPPE_SKY + "rappe_pine02_skybox.mdl",
+)
+SKYBOX_CARD_MODELS: tuple[str, ...] = (
+    _RAPPE_SKY + "rappe_fir01_skybox_cheap.mdl",
+    _RAPPE_SKY + "rappe_fir02_skybox_cheap.mdl",
+    _RAPPE_SKY + "rappe_fir03_skybox_cheap.mdl",
+    _RAPPE_SKY + "rappe_pine01_skybox_cheap.mdl",
+    _RAPPE_SKY + "rappe_pine02_skybox_cheap.mdl",
+)
+
+
+def skybox_material_for(main_material: str, *, catalog: MaterialCatalog | None = None) -> str:
+    """Return a detail-free 3D-skybox material for any chosen terrain material."""
+
+    if main_material.strip().lower() in (ORIGINAL_CLIFF_GRASS_MATERIAL, SEAMLESS_CLIFF_GRASS_MATERIAL):
+        return SKYBOX_TERRAIN_MATERIAL
+    return resolve_skybox_3d_material(main_material, catalog=catalog)
+
+
+@dataclass(frozen=True)
+class Skybox3DGeometry:
+    """Sealed 3D-skybox solids, ``sky_camera`` entity, skybox props, and measured bounds."""
+
+    solids: tuple[Solid, ...]
+    sky_camera: VMFEntity
+    displacement_count: int
+    chamber_brush_count: int
+    sky_camera_z_hu: float
+    chamber_bounds_hu: tuple[float, float, float, float, float, float]  # min_x, max_x, min_y, max_y, min_z, max_z
+    ring: SkyboxRingResult
+    prop_entities: tuple[VMFEntity, ...] = ()
+
+
+def _vertical_normals_5x5() -> tuple[tuple[Point3D, ...], ...]:
+    normal = Point3D(0.0, 0.0, 1.0)
+    return tuple(tuple(normal for _ in range(5)) for _ in range(5))
+
+
+def _build_skybox_displacement_solid(
+    min_x: float,
+    max_x: float,
+    min_y: float,
+    max_y: float,
+    base_z: float,
+    distances_z: tuple[tuple[float, ...], ...],
+    alphas: tuple[tuple[int, ...], ...],
+    *,
+    ids: DeterministicIdAllocator,
+    material: str,
+    visgroup_id: int | None,
+    texture_scale: float,
+    lightmapscale: int,
+    flags: int,
+) -> Solid:
+    top_z = base_z
+    bottom_z = base_z - SKYBOX_BASE_BRUSH_DEPTH_HU
+    sw_top = Point3D(min_x, min_y, top_z)
+    se_top = Point3D(max_x, min_y, top_z)
+    ne_top = Point3D(max_x, max_y, top_z)
+    nw_top = Point3D(min_x, max_y, top_z)
+    sw_bot = Point3D(min_x, min_y, bottom_z)
+    se_bot = Point3D(max_x, min_y, bottom_z)
+    ne_bot = Point3D(max_x, max_y, bottom_z)
+    nw_bot = Point3D(min_x, max_y, bottom_z)
+
+    displacement = DisplacementInfo(
+        power=2,
+        start_position=sw_top,
+        normals=_vertical_normals_5x5(),
+        distances=distances_z,
+        flags=flags,
+        alphas=alphas,
+    )
+    solid_id = ids.allocate()
+    side_specs = (
+        ((nw_top, ne_top, se_top), material, displacement),
+        ((sw_bot, se_bot, ne_bot), _NODRAW, None),
+        ((nw_top, sw_top, sw_bot), _NODRAW, None),
+        ((ne_bot, se_bot, se_top), _NODRAW, None),
+        ((ne_top, nw_top, nw_bot), _NODRAW, None),
+        ((se_bot, sw_bot, sw_top), _NODRAW, None),
+    )
+    sides = []
+    for plane, side_mat, disp in side_specs:
+        scale = texture_scale if disp is not None else 0.25
+        uaxis, vaxis = axis_aligned_texture_axes(plane, scale)
+        sides.append(
+            Side(
+                vmf_id=ids.allocate(),
+                plane=plane,
+                material=side_mat,
+                uaxis=uaxis,
+                vaxis=vaxis,
+                lightmapscale=lightmapscale,
+                displacement=disp,
+            )
+        )
+    return Solid(vmf_id=solid_id, sides=tuple(sides), visgroup_id=visgroup_id)
+
+
+def _build_chamber_box(
+    ids: DeterministicIdAllocator,
+    min_x: float,
+    max_x: float,
+    min_y: float,
+    max_y: float,
+    min_z: float,
+    max_z: float,
+    *,
+    visgroup_id: int | None,
+) -> tuple[Solid, ...]:
+    """Create a 6-brush hollow sealed ``tools/toolsskybox`` chamber."""
+
+    t = SKYBOX_CHAMBER_WALL_THICKNESS_HU
+    outer_min_x, outer_max_x = min_x - t, max_x + t
+    outer_min_y, outer_max_y = min_y - t, max_y + t
+    boxes = (
+        # Floor & ceiling span full outer XY so corners are completely sealed.
+        (outer_min_x, outer_max_x, outer_min_y, outer_max_y, min_z - t, min_z),
+        (outer_min_x, outer_max_x, outer_min_y, outer_max_y, max_z, max_z + t),
+        # West & east walls span full outer Y between floor and ceiling.
+        (outer_min_x, min_x, outer_min_y, outer_max_y, min_z, max_z),
+        (max_x, outer_max_x, outer_min_y, outer_max_y, min_z, max_z),
+        # South & north walls fit between west and east walls.
+        (min_x, max_x, outer_min_y, min_y, min_z, max_z),
+        (min_x, max_x, max_y, outer_max_y, min_z, max_z),
+    )
+    solids: list[Solid] = []
+    for x0, x1, y0, y1, z0, z1 in boxes:
+        first_id = ids.allocate()
+        for _ in range(6):
+            ids.allocate()
+        solid = box_solid(
+            next_id=first_id,
+            min_x_hu=x0,
+            max_x_hu=x1,
+            min_y_hu=y0,
+            max_y_hu=y1,
+            min_z_hu=z0,
+            max_z_hu=z1,
+            material=_SKY,
+        )
+        solids.append(replace(solid, visgroup_id=visgroup_id))
+    return tuple(solids)
+
+
+def _ring_texture_scale(ring_index: int, outer_scale: float, inner_scale: float | None) -> float:
+    """Select UV scale per ring so Ring 1 matches the main map's 1:16 cliff texel density."""
+
+    if inner_scale is None:
+        if ring_index == 1:
+            return min(outer_scale, SKYBOX_INNER_TEXTURE_SCALE)
+        if ring_index == 2:
+            return min(outer_scale, SKYBOX_MID_TEXTURE_SCALE)
+        return outer_scale
+    if ring_index == 1:
+        return inner_scale
+    if ring_index == 2:
+        return math.sqrt(inner_scale * outer_scale)
+    return outer_scale
+
+
+def build_skybox_3d(
+    field: HeightField,
+    *,
+    seed: int,
+    ids: DeterministicIdAllocator,
+    material: str,
+    visgroup_id: int | None,
+    fog_enabled: bool,
+    fog_color: str,
+    fog_start_hu: float,
+    fog_end_hu: float,
+    ring_settings: SkyboxRingSettings = SkyboxRingSettings(),
+    openings: tuple[VistaOpening, ...] = (),
+    include_props: bool = True,
+    texture_scale: float = SKYBOX_TEXTURE_SCALE,
+    inner_texture_scale: float | None = None,
+    lightmapscale: int = SKYBOX_LIGHTMAP_SCALE,
+    disp_flags: int = DISP_FLAGS_NO_COLLISION,
+    catalog: MaterialCatalog | None = None,
+    water_level_hu: float | None = None,
+    open_water_edges: tuple[str, ...] = (),
+    water_material: str | None = None,
+) -> Skybox3DGeometry:
+    """Build the 1:16 3D-skybox ring, sealed chamber, ``sky_camera``, optional ocean plane, and skybox vegetation."""
+
+    ring = generate_skybox_ring(
+        field,
+        seed=seed,
+        settings=ring_settings,
+        openings=openings,
+        water_level_hu=water_level_hu,
+        open_water_edges=open_water_edges,
+    )
+    resolved_material = skybox_material_for(material, catalog=catalog)
+    scale = SKYBOX_SCALE
+
+    main_hull_bottom = float(field.values.min()) - HULL_FLOOR_CLEARANCE_HU - HULL_THICKNESS_HU
+    max_rel_z = max(0.0, ring.max_z_hu / scale)
+    min_rel_z = min(-SKYBOX_BASE_BRUSH_DEPTH_HU, ring.min_z_hu / scale)
+
+    # Place sky_camera safely below the main hull, snapped to a 64-HU grid.
+    highest_safe_sky_z = (
+        main_hull_bottom
+        - HULL_SEPARATION_MARGIN_HU
+        - SKYBOX_CHAMBER_WALL_THICKNESS_HU
+        - SKYBOX_CHAMBER_CEILING_MARGIN_HU
+        - max_rel_z
+        - 1024.0
+    )
+    preferred_sky_z = min(-8192.0, highest_safe_sky_z)
+    sky_z = math.floor(preferred_sky_z / 64.0) * 64.0
+
+    # If the main map sits unusually low, clamp sky_z upward while keeping hull separation.
+    min_allowed_sky_z = (
+        -WORLD_BOUND_HU
+        + WORLD_BOUND_MARGIN_HU
+        + SKYBOX_CHAMBER_WALL_THICKNESS_HU
+        + SKYBOX_CHAMBER_FLOOR_MARGIN_HU
+        - min_rel_z
+    )
+    if sky_z < min_allowed_sky_z:
+        sky_z = math.ceil(min_allowed_sky_z / 64.0) * 64.0
+
+    inner_min_x = -ring.outer_half_x_hu / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_max_x = ring.outer_half_x_hu / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_min_y = -ring.outer_half_y_hu / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_max_y = ring.outer_half_y_hu / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_min_z = math.floor((sky_z + min_rel_z - SKYBOX_CHAMBER_FLOOR_MARGIN_HU) / 64.0) * 64.0
+    inner_max_z = math.ceil((sky_z + max_rel_z + SKYBOX_CHAMBER_CEILING_MARGIN_HU) / 64.0) * 64.0
+
+    t = SKYBOX_CHAMBER_WALL_THICKNESS_HU
+    outer_bounds = (
+        inner_min_x - t,
+        inner_max_x + t,
+        inner_min_y - t,
+        inner_max_y + t,
+        inner_min_z - t,
+        inner_max_z + t,
+    )
+    limit = WORLD_BOUND_HU - WORLD_BOUND_MARGIN_HU
+    if any(abs(coord) > limit for coord in outer_bounds):
+        raise SourceExportError(
+            "skybox_3d_out_of_bounds",
+            f"3D skybox chamber bounds {outer_bounds} exceed safe ±{limit} HU world limits",
+        )
+    if outer_bounds[5] >= main_hull_bottom - HULL_SEPARATION_MARGIN_HU:
+        raise SourceExportError(
+            "skybox_3d_hull_overlap",
+            f"3D skybox chamber top {outer_bounds[5]} HU is too close to main world hull bottom {main_hull_bottom} HU",
+        )
+
+    sky_camera_id = ids.allocate()
+    chamber_solids = _build_chamber_box(
+        ids,
+        inner_min_x,
+        inner_max_x,
+        inner_min_y,
+        inner_max_y,
+        inner_min_z,
+        inner_max_z,
+        visgroup_id=visgroup_id,
+    )
+
+    disp_solids: list[Solid] = []
+    for tile in ring.tiles:
+        distances = tuple(
+            tuple(float(value) / scale for value in row)
+            for row in tile.heights_hu
+        )
+        alphas = tuple(tuple(int(value) for value in row) for row in tile.alpha_0_255)
+        disp_solids.append(
+            _build_skybox_displacement_solid(
+                tile.min_x_hu / scale,
+                tile.max_x_hu / scale,
+                tile.min_y_hu / scale,
+                tile.max_y_hu / scale,
+                sky_z,
+                distances,
+                alphas,
+                ids=ids,
+                material=resolved_material,
+                visgroup_id=visgroup_id,
+                texture_scale=_ring_texture_scale(tile.ring_index, texture_scale, inner_texture_scale),
+                lightmapscale=lightmapscale,
+                flags=disp_flags,
+            )
+        )
+
+    sky_camera = VMFEntity(
+        entity_id=sky_camera_id,
+        classname="sky_camera",
+        properties=(
+            ("origin", f"0 0 {format_float(sky_z)}"),
+            ("angles", "0 0 0"),
+            ("scale", format_float(scale)),
+            ("fogenable", "1" if fog_enabled else "0"),
+            ("fogblend", "0"),
+            ("fogcolor", fog_color),
+            ("fogcolor2", fog_color),
+            ("fogdir", "1 0 0"),
+            ("fogstart", format_float(fog_start_hu)),
+            ("fogend", format_float(fog_end_hu)),
+        ),
+        visgroup_id=visgroup_id,
+    )
+
+    prop_entities: list[VMFEntity] = []
+    if include_props and ring.props:
+        for prop in ring.props:
+            models = SKYBOX_TREE_MODELS if prop.kind == "skybox_tree" else SKYBOX_CARD_MODELS
+            model = models[prop.variant % len(models)]
+            ox = prop.x_hu / scale
+            oy = prop.y_hu / scale
+            oz = sky_z + prop.z_hu / scale - 2.0  # slight sink in 1:16 space so trunks never float
+            prop_entities.append(
+                VMFEntity(
+                    entity_id=ids.allocate(),
+                    classname="prop_static",
+                    properties=(
+                        ("model", model),
+                        ("origin", f"{format_float(ox)} {format_float(oy)} {format_float(oz)}"),
+                        ("angles", f"0 {format_float(prop.yaw_degrees)} 0"),
+                        ("skin", "0"),
+                        ("solid", "0"),
+                        ("disableshadows", "1"),
+                    ),
+                    visgroup_id=visgroup_id,
+                )
+            )
+
+    # Optional 1:16 3D-skybox ocean strips along open-water edges, docked seamlessly at water_level_hu / 16.
+    water_solids: list[Solid] = []
+    if water_level_hu is not None and open_water_edges and water_material:
+        sky_wl = sky_z + float(water_level_hu) / scale
+        sky_w_bot = max(inner_min_z + 8.0, sky_wl - 32.0)
+        map_hx = (field.world_width_hu / 2.0) / scale
+        map_hy = (field.world_height_hu / 2.0) / scale
+        tuck = 2.0  # 32 world-HU overlap beneath main map edge prevents any horizon hairline
+        open_set = set(open_water_edges)
+        strip_boxes: list[tuple[float, float, float, float]] = []
+        if "south" in open_set:
+            strip_boxes.append((inner_min_x + 4.0, inner_max_x - 4.0, inner_min_y + 4.0, -map_hy + tuck))
+        if "north" in open_set:
+            strip_boxes.append((inner_min_x + 4.0, inner_max_x - 4.0, map_hy - tuck, inner_max_y - 4.0))
+        y_mid_lo = (-map_hy + tuck) if "south" in open_set else (inner_min_y + 4.0)
+        y_mid_hi = (map_hy - tuck) if "north" in open_set else (inner_max_y - 4.0)
+        if "west" in open_set and y_mid_hi > y_mid_lo:
+            strip_boxes.append((inner_min_x + 4.0, -map_hx + tuck, y_mid_lo, y_mid_hi))
+        if "east" in open_set and y_mid_hi > y_mid_lo:
+            strip_boxes.append((map_hx - tuck, inner_max_x - 4.0, y_mid_lo, y_mid_hi))
+        for x0, x1, y0, y1 in strip_boxes:
+            first_id = ids.allocate()
+            for _ in range(6):
+                ids.allocate()
+            solid = box_solid(
+                next_id=first_id,
+                min_x_hu=x0, max_x_hu=x1, min_y_hu=y0, max_y_hu=y1,
+                min_z_hu=sky_w_bot, max_z_hu=sky_wl,
+                material=_NODRAW,
+            )
+            sides = list(solid.sides)
+            uaxis, vaxis = axis_aligned_texture_axes(sides[0].plane, 0.25 / scale)
+            sides[0] = replace(sides[0], material=water_material, uaxis=uaxis, vaxis=vaxis, lightmapscale=lightmapscale)
+            water_solids.append(replace(solid, sides=tuple(sides), visgroup_id=visgroup_id))
+
+    return Skybox3DGeometry(
+        solids=chamber_solids + tuple(disp_solids) + tuple(water_solids),
+        sky_camera=sky_camera,
+        displacement_count=len(disp_solids),
+        chamber_brush_count=len(chamber_solids),
+        sky_camera_z_hu=sky_z,
+        chamber_bounds_hu=outer_bounds,
+        ring=ring,
+        prop_entities=tuple(prop_entities),
+    )
+
+
+__all__ = [
+    "DISP_FLAGS_NO_COLLISION",
+    "SKYBOX_CARD_MODELS",
+    "SKYBOX_INNER_TEXTURE_SCALE",
+    "SKYBOX_LIGHTMAP_SCALE",
+    "SKYBOX_MID_TEXTURE_SCALE",
+    "SKYBOX_SCALE",
+    "SKYBOX_TERRAIN_MATERIAL",
+    "SKYBOX_TEXTURE_SCALE",
+    "SKYBOX_TREE_MODELS",
+    "Skybox3DGeometry",
+    "build_skybox_3d",
+    "skybox_material_for",
+]

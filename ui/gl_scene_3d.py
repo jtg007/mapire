@@ -1,0 +1,1088 @@
+"""OpenGL 3.3 Core shaders and GPU asset upload helpers for true-to-game 3D preview (D-158).
+
+Uses pure ``PySide6.QtOpenGL`` (zero PyOpenGL dependency).  All shaders and GPU
+resources degrade gracefully when no Empires game directory is present.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+import numpy as np
+from shiboken6 import VoidPtr
+from PySide6.QtGui import QImage, QMatrix3x3
+from PySide6.QtOpenGL import QOpenGLBuffer, QOpenGLTexture
+
+from source.mdl_read import GameModelLibrary, ParsedModel, ScopedModelLibrary
+from source.preview_assets import SkyboxCubemap
+
+# Standard OpenGL 3.3 Core numeric constants.
+GL_TRIANGLES = 0x0004
+GL_UNSIGNED_INT = 0x1405
+GL_FLOAT = 0x1406
+GL_DEPTH_TEST = 0x0B71
+GL_LEQUAL = 0x0203
+GL_BLEND = 0x0BE2
+GL_SRC_ALPHA = 0x0302
+GL_ONE_MINUS_SRC_ALPHA = 0x0303
+GL_CULL_FACE = 0x0B44
+GL_TEXTURE_CUBE_MAP_SEAMLESS = 0x884F
+GL_RGBA8 = 0x8058
+GL_COLOR_BUFFER_BIT = 0x00004000
+GL_DEPTH_BUFFER_BIT = 0x00000100
+
+# ------------------------------------------------------------------ Skybox shader
+
+SKY_VERT = """
+#version 330 core
+in vec2 aPos;
+out vec2 vNdc;
+void main() {
+    vNdc = aPos;
+    gl_Position = vec4(aPos, 0.9999, 1.0);
+}
+"""
+
+SKY_FRAG = """
+#version 330 core
+in vec2 vNdc;
+out vec4 fragColor;
+uniform mat4 uInvVP;
+uniform vec3 uSunDir;
+uniform vec3 uFogColor;
+uniform vec3 uZenithColor;
+uniform vec3 uSunColor;
+uniform samplerCube uSkyCube;
+uniform int uHasSkyCube;
+void main() {
+    vec4 nearP = uInvVP * vec4(vNdc, -1.0, 1.0);
+    vec4 farP  = uInvVP * vec4(vNdc,  1.0, 1.0);
+    vec3 dir = normalize(farP.xyz / farP.w - nearP.xyz / nearP.w);
+    vec3 sky;
+    if (uHasSkyCube == 1) {
+        // Source Z-up (wx, wy, wz) -> OpenGL cubemap (wx, wz, wy)
+        sky = texture(uSkyCube, vec3(dir.x, dir.z, dir.y)).rgb;
+        // Blend subtle sun bloom only near the sun disc so it matches env_sun
+        float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+        sky += uSunColor * (pow(sunDot, 48.0) * 0.14 + smoothstep(0.9982, 0.9995, sunDot) * 0.65);
+    } else {
+        float h = clamp(dir.z, 0.0, 1.0);
+        sky = mix(uFogColor, uZenithColor, pow(h, 0.52));
+        if (dir.z < 0.0) {
+            sky = mix(uFogColor, uFogColor * 0.55, clamp(-dir.z * 3.0, 0.0, 1.0));
+        }
+        float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+        sky += uSunColor * (pow(sunDot, 16.0) * 0.28 + smoothstep(0.9975, 0.9993, sunDot) * 1.4);
+    }
+    fragColor = vec4(clamp(sky, 0.0, 1.0), 1.0);
+}
+"""
+
+# ------------------------------------------------------------------ High-res GPU terrain shader
+
+TERRAIN_VERT = """
+#version 330 core
+in vec3 aPos;
+in vec3 aNormal;
+in vec2 aUv;
+out vec3 vWorldPos;
+out vec3 vRawPos;
+out vec3 vNormal;
+out vec2 vUv;
+uniform mat4 uMVP;
+uniform float uZScale;
+void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZScale);
+    vec3 n = normalize(vec3(aNormal.x * uZScale, aNormal.y * uZScale, aNormal.z));
+    vWorldPos = p;
+    vRawPos = aPos;
+    vNormal = n;
+    vUv = aUv;
+    gl_Position = uMVP * vec4(p, 1.0);
+}
+"""
+
+TERRAIN_FRAG = """
+#version 330 core
+in vec3 vWorldPos;
+in vec3 vRawPos;
+in vec3 vNormal;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uBaseTex;
+uniform sampler2D uOverlayTex;
+uniform int uUseOverlay;
+uniform int uPreLit;
+uniform int uUseGpuTerrain;
+
+// High-res world-space terrain slots
+uniform sampler2D uMainTex0;
+uniform sampler2D uMainTex1;
+uniform sampler2D uPathTex0;
+uniform sampler2D uPathTex1;
+uniform sampler2D uSplatTex;
+uniform sampler2D uLightTex;
+uniform sampler2D uTrackTex;
+uniform float uMainScale0;
+uniform float uMainScale1;
+uniform int uMainSeamless0;
+uniform int uMainSeamless1;
+uniform float uPathScale0;
+uniform float uPathScale1;
+uniform int uPathSeamless0;
+uniform int uPathSeamless1;
+uniform int uHasPath;
+
+// Calibrated light_environment parameters
+uniform vec3 uSunDir;
+uniform vec3 uSunRgb;
+uniform float uSunGain;
+uniform vec3 uAmbientRgb;
+uniform float uAmbientGain;
+
+// Water shoreline darkening
+uniform int uHasWater;
+uniform float uWaterLevel;
+
+// Atmosphere & fog
+uniform vec3 uEyePos;
+uniform vec3 uFogColor;
+uniform int uUseFog;
+uniform float uFogStart;
+uniform float uFogEnd;
+
+vec3 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless) {
+    if (seamless == 1) {
+        // Source $seamless_scale triplanar projection (prevents vertical stretching on cliffs)
+        vec3 w = pow(abs(n), vec3(4.0));
+        w /= max(w.x + w.y + w.z, 1e-4);
+        vec3 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
+        vec3 cXZ = texture(tex, vec2(pos.x * scale, -pos.z * scale)).rgb;
+        vec3 cYZ = texture(tex, vec2(pos.y * scale, -pos.z * scale)).rgb;
+        return cXY * w.z + cXZ * w.y + cYZ * w.x;
+    }
+    return texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
+}
+
+vec3 softHighlight(vec3 c) {
+    // Gentle Source-HDR-style highlight shoulder above 0.72 so bright sand & snow keep texture detail
+    vec3 lo = min(c, vec3(0.72));
+    vec3 hi = max(c - vec3(0.72), vec3(0.0));
+    return lo + (hi * 0.28) / (hi + vec3(0.28));
+}
+
+void main() {
+    vec3 n = normalize(vNormal);
+    vec3 l = normalize(uSunDir);
+    float ndl = max(dot(n, l), 0.0);
+    vec3 col;
+
+    if (uUseGpuTerrain == 1) {
+        vec4 splat = texture(uSplatTex, vUv);
+        vec4 lm = texture(uLightTex, vUv);
+        float alphaMain = splat.r;
+        float pathMask = splat.g;
+        float alphaPath = splat.b;
+
+        vec3 m0 = sampleWorldTex(uMainTex0, vRawPos, n, uMainScale0, uMainSeamless0);
+        vec3 m1 = sampleWorldTex(uMainTex1, vRawPos, n, uMainScale1, uMainSeamless1);
+        vec3 albedo = mix(m0, m1, alphaMain);
+
+        if (uHasPath == 1 && pathMask > 0.01) {
+            vec3 p0 = sampleWorldTex(uPathTex0, vRawPos, n, uPathScale0, uPathSeamless0);
+            vec3 p1 = sampleWorldTex(uPathTex1, vRawPos, n, uPathScale1, uPathSeamless1);
+            vec3 pathCol = mix(p0, p1, alphaPath);
+            albedo = mix(albedo, pathCol, smoothstep(0.15, 0.85, pathMask));
+        }
+
+        // Subtle high-frequency detail modulation from world position so flat grass/snow feels crisp up close
+        float micro = sin(vRawPos.x * 0.055) * cos(vRawPos.y * 0.055) * 0.025
+                    + sin((vRawPos.x + vRawPos.y) * 0.019) * 0.02;
+        albedo = clamp(albedo * (1.0 + micro), 0.0, 1.0);
+
+        // Road track decals (100% matching export track_overlay_mode & width)
+        vec4 track = texture(uTrackTex, vUv);
+        if (track.a > 0.005) {
+            albedo = mix(albedo, track.rgb, track.a);
+        }
+
+        // Subtle wet-shoreline darkening just above & below water level
+        if (uHasWater == 1) {
+            float above = vRawPos.z - uWaterLevel;
+            float wet = smoothstep(26.0, -6.0, above);
+            albedo *= mix(1.0, 0.78, wet * 0.85);
+        }
+
+        float sunVis = lm.r;
+        float ao = lm.g + 0.5;
+        float propShadow = lm.b;
+        vec3 direct = uSunRgb * (uSunGain * ndl * sunVis * propShadow);
+        vec3 amb = uAmbientRgb * (uAmbientGain * ao * mix(0.84, 1.0, propShadow));
+        col = softHighlight(albedo * (direct + amb));
+    } else {
+        vec3 base = texture(uBaseTex, vUv).rgb;
+        if (uPreLit == 1) {
+            float boost = 0.94 + 0.12 * ndl;
+            col = base * boost;
+        } else {
+            col = base * (0.48 + 0.65 * ndl);
+        }
+    }
+
+    if (uUseOverlay == 1) {
+        vec4 ov = texture(uOverlayTex, vUv);
+        col = mix(col, ov.rgb, ov.a);
+    }
+
+    if (uUseFog == 1) {
+        float dist = length(vWorldPos - uEyePos);
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.94);
+        col = mix(col, uFogColor, smoothstep(0.0, 1.0, f));
+    }
+
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+# ------------------------------------------------------------------ Textured 3D-skybox horizon shader
+
+HORIZON_VERT = """
+#version 330 core
+in vec3 aPos;
+in vec3 aNormal;
+in float aAlpha;
+out vec3 vWorldPos;
+out vec3 vRawPos;
+out vec3 vNormal;
+out float vAlpha;
+uniform mat4 uMVP;
+uniform float uZScale;
+void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZScale);
+    vec3 n = normalize(vec3(aNormal.x * uZScale, aNormal.y * uZScale, aNormal.z));
+    vWorldPos = p;
+    vRawPos = aPos;
+    vNormal = n;
+    vAlpha = aAlpha;
+    gl_Position = uMVP * vec4(p, 1.0);
+}
+"""
+
+HORIZON_FRAG = """
+#version 330 core
+in vec3 vWorldPos;
+in vec3 vRawPos;
+in vec3 vNormal;
+in float vAlpha;
+out vec4 fragColor;
+
+uniform sampler2D uSkyTex0;
+uniform sampler2D uSkyTex1;
+uniform float uSkyScale0;
+uniform float uSkyScale1;
+uniform vec3 uSunDir;
+uniform vec3 uSunRgb;
+uniform float uSunGain;
+uniform vec3 uAmbientRgb;
+uniform float uAmbientGain;
+uniform vec3 uEyePos;
+uniform vec3 uFogColor;
+uniform int uUseFog;
+uniform float uFogStart;
+uniform float uFogEnd;
+
+vec3 sampleTriplanar(sampler2D tex, vec3 pos, vec3 n, float scale) {
+    vec3 w = pow(abs(n), vec3(4.0));
+    w /= max(w.x + w.y + w.z, 1e-4);
+    vec3 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
+    vec3 cXZ = texture(tex, vec2(pos.x * scale, -pos.z * scale)).rgb;
+    vec3 cYZ = texture(tex, vec2(pos.y * scale, -pos.z * scale)).rgb;
+    return cXY * w.z + cXZ * w.y + cYZ * w.x;
+}
+
+void main() {
+    vec3 n = normalize(vNormal);
+    vec3 l = normalize(uSunDir);
+    float ndl = max(dot(n, l), 0.0);
+    // Slightly larger repeat on distant skybox hills matches SKYBOX_MID_TEXTURE_SCALE (avoids tiling)
+    vec3 t0 = sampleTriplanar(uSkyTex0, vRawPos, n, uSkyScale0 * 0.55);
+    vec3 t1 = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1 * 0.55);
+    vec3 albedo = mix(t0, t1, clamp(vAlpha, 0.0, 1.0));
+    vec3 lit = albedo * (uSunRgb * (uSunGain * ndl * 0.95) + uAmbientRgb * (uAmbientGain * 1.02));
+    vec3 lo = min(lit, vec3(0.72));
+    vec3 hi = max(lit - vec3(0.72), vec3(0.0));
+    vec3 col = lo + (hi * 0.28) / (hi + vec3(0.28));
+    if (uUseFog == 1) {
+        float dist = length(vWorldPos - uEyePos);
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.68);
+        col = mix(col, uFogColor, smoothstep(0.0, 1.0, f));
+    }
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+# ------------------------------------------------------------------ Reflective translucent 3D water shader
+
+WATER_VERT = """
+#version 330 core
+in vec3 aPos;
+in float aDepth;
+out vec3 vWorldPos;
+out vec3 vRawPos;
+out float vDepth;
+uniform mat4 uMVP;
+uniform float uZScale;
+void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZScale);
+    vWorldPos = p;
+    vRawPos = aPos;
+    vDepth = aDepth;
+    gl_Position = uMVP * vec4(p, 1.0);
+}
+"""
+
+WATER_FRAG = """
+#version 330 core
+in vec3 vWorldPos;
+in vec3 vRawPos;
+in float vDepth;
+out vec4 fragColor;
+
+uniform samplerCube uSkyCube;
+uniform int uHasSkyCube;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uFogColor;
+uniform vec3 uZenithColor;
+uniform vec3 uEyePos;
+uniform int uUseFog;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform int uTropical;
+uniform float uTime;
+
+vec3 sampleSky(vec3 dir) {
+    if (uHasSkyCube == 1) {
+        return texture(uSkyCube, vec3(dir.x, dir.z, dir.y)).rgb;
+    }
+    float h = clamp(dir.z, 0.0, 1.0);
+    return mix(uFogColor, uZenithColor, pow(h, 0.52));
+}
+
+void main() {
+    if (vDepth < -1.5) {
+        discard;
+    }
+    float d = max(vDepth, 0.0);
+
+    // Distance-attenuated multi-octave procedural surface ripples (zero mid-distance moiré)
+    float dist = length(vWorldPos - uEyePos);
+    float nearFade = 1.0 / (1.0 + dist * 0.00045);
+    float fineFade = 1.0 / (1.0 + dist * 0.0014);
+    vec2 p = vRawPos.xy;
+    float t = uTime;
+    float w1 = sin(p.x * 0.009 + p.y * 0.006 + t * 0.7);
+    float w2 = cos(p.x * 0.017 - p.y * 0.023 - t * 0.95);
+    float w3 = sin(p.x * 0.043 + p.y * 0.031 + t * 1.3);
+    float w4 = cos(-p.x * 0.029 + p.y * 0.053 + t * 1.1);
+    vec3 n = normalize(vec3(
+        (w1 * 0.018 + w2 * 0.014) * nearFade + (w3 * 0.012 + w4 * 0.008) * fineFade,
+        (w2 * 0.016 - w1 * 0.013) * nearFade + (w4 * 0.012 - w3 * 0.009) * fineFade,
+        1.0
+    ));
+
+    vec3 viewDir = normalize(uEyePos - vWorldPos);
+    vec3 sunDir = normalize(uSunDir);
+    vec3 reflDir = reflect(-viewDir, n);
+    reflDir.z = max(reflDir.z, 0.03);
+    vec3 skyRefl = sampleSky(reflDir);
+
+    // Schlick Fresnel (grazing angles reflect the skybox strongly like Source DX9 reflective water)
+    float ndv = max(dot(n, viewDir), 0.0);
+    float fresnel = clamp(0.06 + 0.82 * pow(1.0 - ndv, 4.2), 0.06, 0.88);
+
+    // Depth-dependent absorption tint
+    vec3 shallowCol = (uTropical == 1) ? vec3(0.16, 0.58, 0.62) : vec3(0.12, 0.40, 0.50);
+    vec3 deepCol    = (uTropical == 1) ? vec3(0.04, 0.22, 0.36) : vec3(0.04, 0.15, 0.26);
+    float depthT = clamp(1.0 - exp(-d / 115.0), 0.0, 1.0);
+    vec3 waterBody = mix(shallowCol, deepCol, depthT);
+
+    // Combine refracted body + skybox reflection + crisp sun specular sparkle
+    vec3 col = mix(waterBody, skyRefl, fresnel);
+    vec3 halfVec = normalize(sunDir + viewDir);
+    float spec = pow(max(dot(n, halfVec), 0.0), 160.0) * 1.15 + pow(max(dot(n, halfVec), 0.0), 28.0) * 0.18;
+    col += uSunColor * spec;
+
+    // Soft foamy surf along the beach edge (0..18 HU depth)
+    float foamNoise = 0.72 + 0.28 * (w2 * 0.6 + w3 * 0.4);
+    float foam = clamp((16.0 - d) / 16.0, 0.0, 1.0);
+    foam = foam * foam * foamNoise * 0.62;
+    col = mix(col, vec3(0.95, 0.97, 0.98), foam);
+
+    // Smooth shoreline alpha: transparent right at the wet beach edge, opaque in deep water
+    float alpha = clamp(0.28 + 0.68 * pow(depthT, 0.65) + fresnel * 0.24 + foam * 0.35, 0.0, 0.96);
+    alpha *= smoothstep(0.0, 4.5, d);
+
+    if (uUseFog == 1) {
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.96);
+        col = mix(col, uFogColor, smoothstep(0.0, 1.0, f));
+    }
+
+    fragColor = vec4(clamp(col, 0.0, 1.0), alpha);
+}
+"""
+
+# ------------------------------------------------------------------ StudioMDL 3D Prop shader
+
+PROP_VERT = """
+#version 330 core
+in vec3 aPos;
+in vec3 aNormal;
+in vec2 aUv;
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec2 vUv;
+out vec2 vMapUv;
+uniform mat4 uMVP;
+uniform vec3 uPos;      // world origin (Source HU)
+uniform mat3 uRotMat;   // Source AngleMatrix(pitch, yaw, roll)
+uniform float uScale;
+uniform float uZScale;
+uniform vec2 uWorldSize;
+void main() {
+    vec3 lp = aPos * uScale;
+    vec3 rp = uRotMat * lp;
+    vec3 wp = vec3(
+        uPos.x + rp.x,
+        uPos.y + rp.y,
+        (uPos.z + rp.z) * uZScale
+    );
+    vec3 wn = normalize(uRotMat * aNormal);
+    vWorldPos = wp;
+    vNormal = wn;
+    vUv = aUv;
+    vMapUv = vec2(
+        (wp.x + uWorldSize.x * 0.5) / max(uWorldSize.x, 1.0),
+        1.0 - (wp.y + uWorldSize.y * 0.5) / max(uWorldSize.y, 1.0)
+    );
+    gl_Position = uMVP * vec4(wp, 1.0);
+}
+"""
+
+PROP_FRAG = """
+#version 330 core
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec2 vUv;
+in vec2 vMapUv;
+out vec4 fragColor;
+
+uniform sampler2D uPropTex;
+uniform sampler2D uLightTex;
+uniform int uHasPropTex;
+uniform int uHasLightTex;
+uniform int uAlphaTest;
+uniform vec3 uTintRgb;
+uniform vec3 uSunDir;
+uniform vec3 uSunRgb;
+uniform float uSunGain;
+uniform vec3 uAmbientRgb;
+uniform float uAmbientGain;
+uniform vec3 uEyePos;
+uniform vec3 uFogColor;
+uniform int uUseFog;
+uniform float uFogStart;
+uniform float uFogEnd;
+
+vec3 propSoftShoulder(vec3 c) {
+    vec3 lo = min(c, vec3(0.78));
+    vec3 hi = max(c - vec3(0.78), vec3(0.0));
+    return lo + (hi * 0.22) / (hi + vec3(0.22));
+}
+
+void main() {
+    vec4 tex = (uHasPropTex == 1) ? texture(uPropTex, vUv) : vec4(0.32, 0.40, 0.28, 1.0);
+    if (uAlphaTest == 1 && tex.a < 0.42) {
+        discard;
+    }
+    vec3 albedo = tex.rgb * uTintRgb;
+    vec3 n = normalize(vNormal);
+    if (!gl_FrontFacing) {
+        n = -n;
+    }
+    vec3 l = normalize(uSunDir);
+    // Source VertexLitGeneric Half-Lambert + soft wrap prevents dark-albedo rocks/foliage/buildings
+    // from crushing to black on their shadow side (matches DX9 ambient cube + radiosity bounce).
+    float halfLambert = clamp(dot(n, l) * 0.5 + 0.5, 0.0, 1.0);
+    float lambert = max(dot(n, l), 0.0);
+    float ndl = (uAlphaTest == 1)
+        ? (halfLambert * halfLambert * 0.90 + 0.14)
+        : mix(lambert, halfLambert * halfLambert, 0.50);
+
+    float terrainVis = 1.0;
+    if (uHasLightTex == 1 && vMapUv.x >= 0.0 && vMapUv.x <= 1.0 && vMapUv.y >= 0.0 && vMapUv.y <= 1.0) {
+        terrainVis = mix(0.55, 1.0, texture(uLightTex, vMapUv).r);
+    }
+    float hemi = mix(0.78, 1.12, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
+    // Gentle Source DX9 overbright lift (especially for dark foliage VTFs like palm fronds)
+    float overbright = (uAlphaTest == 1) ? 1.38 : 1.16;
+    vec3 lit = (uSunRgb * (uSunGain * ndl * terrainVis) + uAmbientRgb * (uAmbientGain * hemi)) * overbright;
+    vec3 col = propSoftShoulder(albedo * lit);
+
+    if (uUseFog == 1) {
+        float dist = length(vWorldPos - uEyePos);
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.95);
+        col = mix(col, uFogColor, smoothstep(0.0, 1.0, f));
+    }
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+# ------------------------------------------------------------------ Colored editor overlay shader
+
+COLOR_VERT = """
+#version 330 core
+in vec3 aPos;
+in vec3 aNormal;
+in vec3 aColor;
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec3 vColor;
+uniform mat4 uMVP;
+uniform float uZScale;
+void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZScale);
+    vWorldPos = p;
+    vNormal = aNormal;
+    vColor = aColor;
+    gl_Position = uMVP * vec4(p, 1.0);
+}
+"""
+
+COLOR_FRAG = """
+#version 330 core
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec3 vColor;
+out vec4 fragColor;
+uniform vec3 uSunDir;
+uniform vec3 uEyePos;
+uniform vec3 uFogColor;
+uniform int uUseFog;
+uniform float uFogStart;
+uniform float uFogEnd;
+void main() {
+    vec3 n = normalize(vNormal);
+    vec3 l = normalize(uSunDir);
+    float ndl = max(dot(n, l), 0.0);
+    float hemi = 0.5 + 0.5 * n.z;
+    vec3 col = vColor * (0.34 + 0.24 * hemi + 0.62 * ndl);
+    if (uUseFog == 1) {
+        float dist = length(vWorldPos - uEyePos);
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.92);
+        col = mix(col, uFogColor, f * f);
+    }
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+
+# ------------------------------------------------------------------ Texture & Cubemap upload helpers
+
+
+def upload_2d_texture(
+    old_tex: QOpenGLTexture | None,
+    img: np.ndarray,
+    *,
+    has_alpha: bool,
+    repeat: bool = False,
+    mipmaps: bool = True,
+    max_anisotropy: float = 8.0,
+) -> QOpenGLTexture:
+    """Upload a contiguous uint8 RGB or RGBA array to a ``QOpenGLTexture``."""
+
+    if old_tex is not None:
+        old_tex.destroy()
+    arr = np.ascontiguousarray(img)
+    h, w = arr.shape[0], arr.shape[1]
+    qfmt = QImage.Format.Format_RGBA8888 if has_alpha else QImage.Format.Format_RGB888
+    qimg = QImage(arr.data, w, h, arr.strides[0], qfmt).copy()
+    mip_mode = (
+        QOpenGLTexture.MipMapGeneration.GenerateMipMaps
+        if mipmaps
+        else QOpenGLTexture.MipMapGeneration.DontGenerateMipMaps
+    )
+    tex = QOpenGLTexture(qimg, mip_mode)
+    tex.setMinificationFilter(
+        QOpenGLTexture.Filter.LinearMipMapLinear if mipmaps else QOpenGLTexture.Filter.Linear
+    )
+    tex.setMagnificationFilter(QOpenGLTexture.Filter.Linear)
+    tex.setWrapMode(QOpenGLTexture.WrapMode.Repeat if repeat else QOpenGLTexture.WrapMode.ClampToEdge)
+    if mipmaps and max_anisotropy > 1.0:
+        tex.setMaximumAnisotropy(float(max_anisotropy))
+    return tex
+
+
+def _rgb_to_rgba_u8(rgb: np.ndarray) -> np.ndarray:
+    h, w = rgb.shape[:2]
+    out = np.empty((h, w, 4), dtype=np.uint8)
+    out[..., :3] = rgb
+    out[..., 3] = 255
+    return np.ascontiguousarray(out)
+
+
+def upload_skybox_cubemap(
+    old_tex: QOpenGLTexture | None,
+    cubemap: SkyboxCubemap,
+) -> QOpenGLTexture:
+    """Upload 6 oriented RGB faces into an OpenGL ``GL_TEXTURE_CUBE_MAP``."""
+
+    if old_tex is not None:
+        old_tex.destroy()
+    size = int(cubemap.pos_x.shape[0])
+    tex = QOpenGLTexture(QOpenGLTexture.Target.TargetCubeMap)
+    tex.setFormat(QOpenGLTexture.TextureFormat.RGBA8_UNorm)
+    tex.setSize(size, size)
+    tex.setMipLevels(1)
+    tex.allocateStorage()
+
+    faces = (
+        (QOpenGLTexture.CubeMapFace.CubeMapPositiveX, cubemap.pos_x),
+        (QOpenGLTexture.CubeMapFace.CubeMapNegativeX, cubemap.neg_x),
+        (QOpenGLTexture.CubeMapFace.CubeMapPositiveY, cubemap.pos_y),
+        (QOpenGLTexture.CubeMapFace.CubeMapNegativeY, cubemap.neg_y),
+        (QOpenGLTexture.CubeMapFace.CubeMapPositiveZ, cubemap.pos_z),
+        (QOpenGLTexture.CubeMapFace.CubeMapNegativeZ, cubemap.neg_z),
+    )
+    for face_enum, rgb in faces:
+        rgba = _rgb_to_rgba_u8(rgb)
+        tex.setData(
+            0,
+            0,
+            face_enum,
+            QOpenGLTexture.PixelFormat.RGBA,
+            QOpenGLTexture.PixelType.UInt8,
+            VoidPtr(rgba.ctypes.data),
+        )
+    tex.setMinificationFilter(QOpenGLTexture.Filter.Linear)
+    tex.setMagnificationFilter(QOpenGLTexture.Filter.Linear)
+    tex.setWrapMode(QOpenGLTexture.WrapMode.ClampToEdge)
+    return tex
+
+
+# ------------------------------------------------------------------ GPU StudioMDL model cache
+
+
+@dataclass
+class GLPropSubmesh:
+    vbo: QOpenGLBuffer
+    ibo: QOpenGLBuffer
+    index_count: int
+    texture: QOpenGLTexture | None
+    alpha_test: bool
+    no_cull: bool
+    tint_rgb: tuple[float, float, float]
+
+
+@dataclass
+class GLPropModel:
+    model_path: str
+    submeshes: tuple[GLPropSubmesh, ...]
+    bounds_min: tuple[float, float, float]
+    bounds_max: tuple[float, float, float]
+
+
+def source_angle_matrix_rows(
+    pitch_deg: float,
+    yaw_deg: float,
+    roll_deg: float,
+) -> tuple[float, float, float, float, float, float, float, float, float]:
+    """Return row-major 3x3 rotation matrix matching Valve SDK ``AngleMatrix(pitch, yaw, roll)``."""
+    p = math.radians(float(pitch_deg))
+    y = math.radians(float(yaw_deg))
+    r = math.radians(float(roll_deg))
+    sp, cp = math.sin(p), math.cos(p)
+    sy, cy = math.sin(y), math.cos(y)
+    sr, cr = math.sin(r), math.cos(r)
+    return (
+        cp * cy, sr * sp * cy - cr * sy, cr * sp * cy + sr * sy,
+        cp * sy, sr * sp * sy + cr * cy, cr * sp * sy - sr * cy,
+        -sp,     sr * cp,                cr * cp,
+    )
+
+
+def source_angle_matrix_qmat3(pitch_deg: float, yaw_deg: float, roll_deg: float) -> QMatrix3x3:
+    """Return a ``QMatrix3x3`` matching Valve SDK ``AngleMatrix(pitch, yaw, roll)``."""
+    return QMatrix3x3(list(source_angle_matrix_rows(pitch_deg, yaw_deg, roll_deg)))
+
+
+class GLPropCache:
+    """Caches uploaded OpenGL VBO/IBO/textures for unique Empires/HL2/custom StudioMDL props."""
+
+    def __init__(self) -> None:
+        self._models: dict[tuple[str, str, int], GLPropModel | None] = {}
+
+    def get_or_upload(
+        self,
+        model_path: str,
+        library: GameModelLibrary | ScopedModelLibrary,
+        *,
+        skin: int = 0,
+    ) -> GLPropModel | None:
+        key = model_path.replace("\\", "/").lstrip("/").lower()
+        skin_i = max(0, int(skin))
+        scope = getattr(library, "scope_id", "") or ""
+        cache_key = (scope, key, skin_i)
+        if cache_key in self._models:
+            return self._models[cache_key]
+        parsed: ParsedModel | None = library.load_model(key, skin=skin_i)
+        if parsed is None:
+            self._models[cache_key] = None
+            return None
+        gl_subs: list[GLPropSubmesh] = []
+        for sub in parsed.submeshes:
+            vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+            vbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
+            if not vbo.create():
+                continue
+            vbo.bind()
+            vbo.allocate(sub.vertices.tobytes(), sub.vertices.nbytes)
+            vbo.release()
+
+            ibo = QOpenGLBuffer(QOpenGLBuffer.Type.IndexBuffer)
+            ibo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
+            if not ibo.create():
+                vbo.destroy()
+                continue
+            ibo.bind()
+            ibo.allocate(sub.indices.tobytes(), sub.indices.nbytes)
+            ibo.release()
+
+            tex: QOpenGLTexture | None = None
+            if sub.material.rgba is not None:
+                tex = upload_2d_texture(
+                    None,
+                    sub.material.rgba,
+                    has_alpha=True,
+                    repeat=True,
+                    mipmaps=True,
+                    max_anisotropy=4.0,
+                )
+            gl_subs.append(
+                GLPropSubmesh(
+                    vbo=vbo,
+                    ibo=ibo,
+                    index_count=int(sub.indices.size),
+                    texture=tex,
+                    alpha_test=bool(sub.material.alpha_test or sub.material.translucent),
+                    no_cull=bool(sub.material.no_cull),
+                    tint_rgb=sub.material.tint_rgb,
+                )
+            )
+        if not gl_subs:
+            self._models[cache_key] = None
+            return None
+        gl_model = GLPropModel(
+            model_path=key,
+            submeshes=tuple(gl_subs),
+            bounds_min=parsed.bounds_min,
+            bounds_max=parsed.bounds_max,
+        )
+        self._models[cache_key] = gl_model
+        return gl_model
+
+    def clear(self) -> None:
+        for model in self._models.values():
+            if model is None:
+                continue
+            for sub in model.submeshes:
+                sub.vbo.destroy()
+                sub.ibo.destroy()
+                if sub.texture is not None:
+                    sub.texture.destroy()
+        self._models.clear()
+
+
+# ------------------------------------------------------------------ VMF Textured Material Shader (D-160b)
+
+VMF_MAT_VERT = """
+#version 330 core
+in vec3 aPos;
+in vec3 aNormal;
+in vec2 aUv;
+in float aAlpha;
+out vec3 vWorldPos;
+out vec3 vRawPos;
+out vec3 vNormal;
+out vec2 vUv;
+out float vAlpha;
+uniform mat4 uMVP;
+uniform float uZScale;
+void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZScale);
+    vec3 n = normalize(vec3(aNormal.x * uZScale, aNormal.y * uZScale, aNormal.z));
+    vWorldPos = p;
+    vRawPos = aPos;
+    vNormal = n;
+    vUv = aUv;
+    vAlpha = aAlpha;
+    gl_Position = uMVP * vec4(p, 1.0);
+}
+"""
+
+VMF_MAT_FRAG = """
+#version 330 core
+in vec3 vWorldPos;
+in vec3 vRawPos;
+in vec3 vNormal;
+in vec2 vUv;
+in float vAlpha;
+out vec4 fragColor;
+
+uniform sampler2D uTex0;
+uniform sampler2D uTex1;
+uniform int uHasTex0;
+uniform int uHasTex1;
+uniform vec2 uTex0InvSize;
+uniform vec2 uTex1InvSize;
+uniform float uScale0;
+uniform float uScale1;
+uniform float uSeamlessScale;
+uniform vec3 uTintRgb;
+
+uniform vec3 uSunDir;
+uniform vec3 uSunRgb;
+uniform float uSunGain;
+uniform vec3 uAmbientRgb;
+uniform float uAmbientGain;
+
+uniform vec3 uEyePos;
+uniform vec3 uFogColor;
+uniform int uUseFog;
+uniform float uFogStart;
+uniform float uFogEnd;
+
+vec3 sampleTriplanar(sampler2D tex, vec3 pos, vec3 n, float scale) {
+    vec3 w = pow(abs(n), vec3(4.0));
+    w /= max(w.x + w.y + w.z, 1e-4);
+    vec3 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
+    vec3 cXZ = texture(tex, vec2(pos.x * scale, -pos.z * scale)).rgb;
+    vec3 cYZ = texture(tex, vec2(pos.y * scale, -pos.z * scale)).rgb;
+    return cXY * w.z + cXZ * w.y + cYZ * w.x;
+}
+
+vec3 sampleTriplanarAntiTile(sampler2D tex, vec3 pos, vec3 n, float scale, float dist) {
+    // Blend near detail with a rotated low-frequency macro sample to prevent regular waffle tiling
+    // across large 16k-32k HU community maps while keeping crisp ground-level detail.
+    vec3 nearCol = sampleTriplanar(tex, pos, n, scale);
+    // 37-degree rotated coordinates at 0.24x frequency break axis-aligned repetition cleanly
+    vec3 rpos = vec3(
+        pos.x * 0.7986 - pos.y * 0.6018,
+        pos.x * 0.6018 + pos.y * 0.7986,
+        pos.z
+    );
+    vec3 macroCol = sampleTriplanar(tex, rpos, n, scale * 0.24);
+    float distBlend = clamp((dist - 1400.0) / 7200.0, 0.14, 0.56);
+    float macroWave = 0.93 + 0.14 * (
+        0.5
+        + 0.30 * sin(pos.x * 0.00055 + pos.y * 0.00041)
+        + 0.20 * cos(pos.x * 0.00029 - pos.y * 0.00063)
+    );
+    return mix(nearCol, macroCol, distBlend) * macroWave;
+}
+
+vec3 softShoulder(vec3 c) {
+    vec3 lo = min(c, vec3(0.76));
+    vec3 hi = max(c - vec3(0.76), vec3(0.0));
+    return lo + (hi * 0.24) / (hi + vec3(0.24));
+}
+
+void main() {
+    vec3 n = normalize(vNormal);
+    if (!gl_FrontFacing) {
+        n = -n;
+    }
+    vec3 l = normalize(uSunDir);
+    float ndl = max(dot(n, l), 0.0);
+    float dist = length(vWorldPos - uEyePos);
+
+    vec3 albedo = uTintRgb;
+    if (uHasTex0 == 1) {
+        vec3 c0;
+        if (uSeamlessScale > 0.0) {
+            c0 = sampleTriplanarAntiTile(uTex0, vRawPos, n, uSeamlessScale * uScale0, dist);
+        } else {
+            c0 = texture(uTex0, vUv * uTex0InvSize * uScale0).rgb;
+        }
+        if (uHasTex1 == 1) {
+            vec3 c1;
+            if (uSeamlessScale > 0.0) {
+                c1 = sampleTriplanarAntiTile(uTex1, vRawPos, n, uSeamlessScale * uScale1, dist);
+            } else {
+                c1 = texture(uTex1, vUv * uTex1InvSize * uScale1).rgb;
+            }
+            albedo = mix(c0, c1, clamp(vAlpha, 0.0, 1.0)) * uTintRgb;
+        } else {
+            albedo = c0 * uTintRgb;
+        }
+    }
+
+    // Hemisphere ambient bounce + directional sun calibrated to Empires light_environment
+    float hemi = mix(0.72, 1.06, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
+    vec3 light = uAmbientRgb * uAmbientGain * hemi + uSunRgb * uSunGain * ndl;
+    vec3 col = softShoulder(albedo * light);
+
+    if (uUseFog == 1) {
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.85);
+        col = mix(col, uFogColor, f);
+    }
+    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+}
+"""
+
+# ------------------------------------------------------------------ Sleek translucent Skybox Bounds shader
+
+SKYBOX_BOUNDS_VERT = """
+#version 330 core
+in vec3 aPos;
+in vec3 aNormal;
+in vec2 aUv;
+out vec3 vWorldPos;
+out vec3 vRawPos;
+out vec3 vNormal;
+out vec2 vUv;
+uniform mat4 uMVP;
+uniform float uZScale;
+void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZScale);
+    vec3 n = normalize(vec3(aNormal.x * uZScale, aNormal.y * uZScale, aNormal.z));
+    vWorldPos = p;
+    vRawPos = aPos;
+    vNormal = n;
+    vUv = aUv;
+    gl_Position = uMVP * vec4(p, 1.0);
+}
+"""
+
+SKYBOX_BOUNDS_FRAG = """
+#version 330 core
+in vec3 vWorldPos;
+in vec3 vRawPos;
+in vec3 vNormal;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform vec3 uEyePos;
+
+float aaGrid(vec2 coord, float stepHu) {
+    vec2 cell = coord / stepHu;
+    vec2 d = max(fwidth(cell), vec2(1e-4));
+    vec2 g = abs(fract(cell - 0.5) - 0.5) / d;
+    return 1.0 - clamp(min(g.x, g.y), 0.0, 1.0);
+}
+
+void main() {
+    vec3 n = normalize(vNormal);
+    vec3 viewVec = uEyePos - vWorldPos;
+    float dist = length(viewVec);
+    vec3 v = viewVec / max(dist, 1e-4);
+
+    // Fresnel grazing glow: crystal-clear head-on, softly luminous at oblique angles
+    float ndv = abs(dot(n, v));
+    float fresnel = pow(1.0 - clamp(ndv, 0.0, 1.0), 2.1);
+
+    // World-space architectural grid aligned to each face's tangent plane
+    vec3 an = abs(n);
+    vec2 planar = (an.z > 0.5) ? vRawPos.xy : ((an.x > 0.5) ? vRawPos.yz : vRawPos.xz);
+    float minorGrid = aaGrid(planar, 512.0) * smoothstep(26000.0, 6500.0, dist);
+    float majorGrid = aaGrid(planar, 2048.0) * smoothstep(64000.0, 16000.0, dist);
+
+    // Crisp face-perimeter border framing + subtle soft inner halo
+    vec2 edgeDist = min(vUv, 1.0 - vUv);
+    vec2 edgeWidth = max(fwidth(vUv), vec2(1e-4));
+    float edgePx = min(edgeDist.x / edgeWidth.x, edgeDist.y / edgeWidth.y);
+    float borderLine = 1.0 - smoothstep(0.8, 2.3, edgePx);
+    float innerHalo = exp(-min(edgeDist.x, edgeDist.y) * 26.0) * 0.14;
+
+    // Subtle cool cerulean-to-ice palette
+    vec3 baseCol = vec3(0.30, 0.72, 1.00);
+    vec3 gridCol = vec3(0.56, 0.88, 1.00);
+    vec3 edgeCol = vec3(0.76, 0.96, 1.00);
+
+    float glassAlpha = 0.035 + 0.135 * fresnel + innerHalo;
+    float gridAlpha = minorGrid * 0.14 + majorGrid * 0.30;
+    float edgeAlpha = borderLine * 0.78;
+
+    float alpha = clamp(glassAlpha + gridAlpha + edgeAlpha, 0.0, 0.86);
+    vec3 col = mix(baseCol, gridCol, clamp(majorGrid * 0.7 + minorGrid * 0.35 + fresnel * 0.35, 0.0, 1.0));
+    col = mix(col, edgeCol, clamp(borderLine * 0.9 + innerHalo * 1.6, 0.0, 1.0));
+
+    // Gentle far-distance fade so huge skyboxes stay airy
+    float farFade = smoothstep(95000.0, 32000.0, dist);
+    alpha *= mix(0.35, 1.0, farFade);
+
+    if (alpha < 0.008) {
+        discard;
+    }
+    fragColor = vec4(col, alpha);
+}
+"""
+
+
+@dataclass
+class GLVmfMaterialBatch:
+    """Uploaded static/dynamic GPU VBO + textures for one VMF material group."""
+
+    vbo: QOpenGLBuffer
+    vertex_count: int
+    tex0: QOpenGLTexture | None
+    tex1: QOpenGLTexture | None
+    tex0_inv_size: tuple[float, float]
+    tex1_inv_size: tuple[float, float]
+    scale0: float
+    scale1: float
+    seamless_scale: float
+    tint_rgb: tuple[float, float, float]
+    source_vertex_indices: np.ndarray | None = None
+    vertices_buf: np.ndarray | None = None
+
+
+__all__ = [
+    "COLOR_FRAG",
+    "COLOR_VERT",
+    "GLPropCache",
+    "GLPropModel",
+    "GLPropSubmesh",
+    "GLVmfMaterialBatch",
+    "GL_BLEND",
+    "GL_COLOR_BUFFER_BIT",
+    "GL_CULL_FACE",
+    "GL_DEPTH_BUFFER_BIT",
+    "GL_DEPTH_TEST",
+    "GL_FLOAT",
+    "GL_LEQUAL",
+    "GL_ONE_MINUS_SRC_ALPHA",
+    "GL_RGBA8",
+    "GL_SRC_ALPHA",
+    "GL_TEXTURE_CUBE_MAP_SEAMLESS",
+    "GL_TRIANGLES",
+    "GL_UNSIGNED_INT",
+    "HORIZON_FRAG",
+    "HORIZON_VERT",
+    "PROP_FRAG",
+    "PROP_VERT",
+    "SKYBOX_BOUNDS_FRAG",
+    "SKYBOX_BOUNDS_VERT",
+    "SKY_FRAG",
+    "SKY_VERT",
+    "TERRAIN_FRAG",
+    "TERRAIN_VERT",
+    "VMF_MAT_FRAG",
+    "VMF_MAT_VERT",
+    "WATER_FRAG",
+    "WATER_VERT",
+    "upload_2d_texture",
+    "upload_skybox_cubemap",
+]

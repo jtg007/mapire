@@ -1,0 +1,392 @@
+"""Pure ProjectState/HeightField to minimal deterministic VMF translation."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import math
+import os
+from pathlib import Path
+import tempfile
+
+import numpy as np
+
+from core.project_state import ProjectState
+from core.terrain.heightfield import HeightField
+from core.terrain.results import TerrainResult
+from core.validation import ensure_valid
+
+from .displacement.builder import build_terrain_solid
+from .displacement.sampler import sample_dimension_for_power, sample_heightfield
+from .errors import SourceExportError, VMFFileExportError
+from .size_budget import (
+    LIGHTMAP_SAFE_MAX_TILE_HU,
+    MapSizeBudget,
+    MapSizeBudgetProfile,
+    calculate_aligned_map_size_budget,
+    calculate_map_size_budget,
+)
+from .vmf.document import VMFDocument, VersionInfo, World
+from .vmf.ids import DeterministicIdAllocator
+from .vmf.writer import VMFWriter
+
+
+# D-098: largest lightmap-safe tiles, so the core-grid-aligned export needs
+# the fewest displacements and leaves the dispinfo budget to the mapper.
+GUI_DEFAULT_BUDGET_PROFILE = MapSizeBudgetProfile(
+    name="gui_default_power2_lightmap_max",
+    tile_target_width_hu=LIGHTMAP_SAFE_MAX_TILE_HU,
+    power=2,
+)
+
+# D-097: Empires grass/rock WorldVertexTransition blend.  Verified present
+# with all referenced textures in the local Empires client VPKs by
+# ``source.material_catalog``; alpha 0 shows grass, alpha 255 shows rock.
+EMPIRES_TERRAIN_MATERIAL = "common/terrain/blend_grass01a_rock01a"
+DEV_TERRAIN_MATERIAL = "dev/dev_measuregeneric01"
+GUI_TERRAIN_MATERIAL = EMPIRES_TERRAIN_MATERIAL
+
+
+@dataclass(frozen=True)
+class SourceExportSettings:
+    """Explicit, source-layer-only terrain tiling and test-material settings.
+
+    Tile counts, brush depth, and material are deliberately supplied by the
+    caller.  Phase 7 makes no statement about Source engine limits, automatic
+    tile-size choice, or gameplay material selection.
+    """
+
+    power: int
+    tiles_x: int
+    tiles_y: int
+    base_brush_depth_hu: float
+    material: str
+    # D-122: tiles touched by the ``path_mask`` use this blend instead of ``material``.
+    path_material: str | None = None
+    # Optional max terrain slope (degrees) for switching a tile to ``path_material`` so
+    # steep canyon walls touching a base/road tile keep the rock blend instead of turning to dirt.
+    path_max_slope_degrees: float | None = None
+    # Optional underwater seabed blend used for tiles whose maximum vertex sits below ``seabed_max_z_hu``.
+    seabed_material: str | None = None
+    seabed_max_z_hu: float | None = None
+    compensate_slope_texture: bool = True
+
+    def __post_init__(self) -> None:
+        sample_dimension_for_power(self.power)
+        for name, value in (("tiles_x", self.tiles_x), ("tiles_y", self.tiles_y)):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise SourceExportError("invalid_tile_count", "must be a positive integer", f"settings.{name}")
+        if isinstance(self.base_brush_depth_hu, bool):
+            raise SourceExportError(
+                "invalid_brush_depth",
+                "must be a finite number > 0",
+                "settings.base_brush_depth_hu",
+            )
+        try:
+            depth = float(self.base_brush_depth_hu)
+        except (TypeError, ValueError) as error:
+            raise SourceExportError(
+                "invalid_brush_depth",
+                "must be a finite number > 0",
+                "settings.base_brush_depth_hu",
+            ) from error
+        if not math.isfinite(depth) or depth <= 0.0:
+            raise SourceExportError(
+                "invalid_brush_depth",
+                "must be a finite number > 0",
+                "settings.base_brush_depth_hu",
+            )
+        for name, material in (("material", self.material), ("path_material", self.path_material)):
+            if name == "path_material" and material is None:
+                continue
+            if not isinstance(material, str) or not material.strip() or any(c in material for c in '"\n\r'):
+                raise SourceExportError("invalid_material", "must be a non-empty string", f"settings.{name}")
+
+
+def gui_legacy_single_tile_settings(terrain: TerrainResult | HeightField) -> SourceExportSettings:
+    """Explicit legacy profile reproducing the historical fixed 1x1 GUI export.
+
+    This exists only so the previous terrain-loss behavior stays reproducible
+    in regression tests.  Production GUI code must use
+    :func:`resolve_gui_export_settings` instead; no map-size-based automatic
+    fallback to this profile is performed anywhere.
+    """
+
+    heightfield = _heightfield_from(terrain)
+    relief = float(heightfield.values.max() - heightfield.values.min())
+    return SourceExportSettings(
+        power=2,
+        tiles_x=1,
+        tiles_y=1,
+        base_brush_depth_hu=max(1.0, relief + 1.0),
+        material=GUI_TERRAIN_MATERIAL,
+    )
+
+
+def resolve_gui_export_settings(
+    state: ProjectState,
+    terrain: TerrainResult | HeightField,
+    profile: MapSizeBudgetProfile | None = None,
+) -> SourceExportSettings:
+    """Derive terrain export tiling from the actual ProjectState dimensions.
+
+    Power and tile counts come from :func:`calculate_aligned_map_size_budget`:
+    the export grid contains every core raster node, tiles stay below the
+    profile's maximum width (default: lightmap-safe 2000 HU), and the layout
+    with the fewest vertices within the generator's displacement share wins.
+    """
+
+    active = profile if profile is not None else GUI_DEFAULT_BUDGET_PROFILE
+    heightfield = _heightfield_from(terrain)
+    budget = calculate_aligned_map_size_budget(state, active, core_grid_of(heightfield))
+    relief = float(heightfield.values.max() - heightfield.values.min())
+    return SourceExportSettings(
+        power=budget.power,
+        tiles_x=budget.tiles_x,
+        tiles_y=budget.tiles_y,
+        base_brush_depth_hu=max(1.0, relief + 1.0),
+        material=GUI_TERRAIN_MATERIAL,
+    )
+
+
+def gui_export_budget(
+    state: ProjectState,
+    profile: MapSizeBudgetProfile | None = None,
+    terrain: TerrainResult | HeightField | None = None,
+) -> MapSizeBudget:
+    """Return the deterministic tile budget behind :func:`resolve_gui_export_settings`.
+
+    Pass ``terrain`` to get the core-grid-aligned budget the export uses;
+    without it the unaligned planning budget is returned.
+    """
+
+    active = profile if profile is not None else GUI_DEFAULT_BUDGET_PROFILE
+    if terrain is None:
+        return calculate_map_size_budget(state, active)
+    return calculate_aligned_map_size_budget(state, active, core_grid_of(_heightfield_from(terrain)))
+
+
+def core_grid_of(heightfield: HeightField) -> tuple[int, int]:
+    """Return the (columns, rows) core raster a congruent export must contain."""
+
+    return (int(heightfield.grid_width), int(heightfield.grid_height))
+
+
+def _heightfield_from(terrain: TerrainResult | HeightField) -> HeightField:
+    if isinstance(terrain, TerrainResult):
+        return terrain.heightfield
+    if isinstance(terrain, HeightField):
+        return terrain
+    raise SourceExportError(
+        "invalid_terrain_input",
+        "expected a TerrainResult or HeightField",
+        "terrain",
+    )
+
+
+def _validate_world_dimensions(state: ProjectState, heightfield: HeightField) -> None:
+    if not math.isclose(heightfield.world_width_hu, state.map_width_hu, rel_tol=0.0, abs_tol=1e-9):
+        raise SourceExportError(
+            "world_width_mismatch",
+            "HeightField world width must equal ProjectState.map_width_hu",
+            "terrain.world_width_hu",
+        )
+    if not math.isclose(heightfield.world_height_hu, state.map_height_hu, rel_tol=0.0, abs_tol=1e-9):
+        raise SourceExportError(
+            "world_height_mismatch",
+            "HeightField world height must equal ProjectState.map_height_hu",
+            "terrain.world_height_hu",
+        )
+
+
+def build_vmf_document(
+    state: ProjectState,
+    terrain: TerrainResult | HeightField,
+    settings: SourceExportSettings,
+    *,
+    alpha_mask: HeightField | None = None,
+    path_mask: HeightField | None = None,
+    path_alpha_mask: HeightField | None = None,
+) -> VMFDocument:
+    """Build, without mutation, one world-only VMF document from core truth.
+
+    A ``TerrainResult`` argument must be the state's committed snapshot: a
+    retained result from before a terrain-relevant layout change is rejected
+    with ``stale_terrain_result`` instead of being exported silently.  Regrow
+    terrain through the generation workflow and commit it first; this function
+    never regenerates as a side effect.  A raw ``HeightField`` remains an
+    explicit caller-owned input without a freshness binding.
+
+    ``alpha_mask`` is an optional 0..1 blend-weight field on the same world
+    rectangle (for example a combined road mask); it is sampled at exactly
+    the export sample coordinates.  ``None`` keeps the alpha-free output.
+    ``path_mask`` only selects ``settings.path_material`` for the tiles it
+    touches (D-122); the visible blend still comes from ``alpha_mask``.
+    """
+
+    ensure_valid(state)
+    if isinstance(terrain, TerrainResult):
+        committed = state.terrain_result
+        if committed is None or terrain != committed:
+            raise SourceExportError(
+                "stale_terrain_result",
+                "supplied TerrainResult is not the committed project snapshot; regenerate and commit terrain first",
+                "terrain",
+            )
+    heightfield = _heightfield_from(terrain)
+    _validate_world_dimensions(state, heightfield)
+    tiles = sample_heightfield(
+        heightfield,
+        tiles_x=settings.tiles_x,
+        tiles_y=settings.tiles_y,
+        power=settings.power,
+        alpha_mask=alpha_mask,
+    )
+    path_tiles = (
+        sample_heightfield(
+            heightfield,
+            tiles_x=settings.tiles_x,
+            tiles_y=settings.tiles_y,
+            power=settings.power,
+            alpha_mask=path_alpha_mask,
+        )
+        if path_alpha_mask is not None
+        else None
+    )
+    ids = DeterministicIdAllocator()
+    world_id = ids.allocate()
+    tile_mats = [_tile_material(tile, settings, path_mask) for tile in tiles]
+    active_tiles = [
+        (
+            path_tiles[index]
+            if path_tiles is not None and settings.path_material is not None and tile_mats[index] == settings.path_material
+            else tile
+        )
+        for index, tile in enumerate(tiles)
+    ]
+    if path_tiles is not None and settings.path_material is not None:
+        active_tiles = _stitch_dual_blend_seams(active_tiles, tile_mats)
+    solids_list = [
+        build_terrain_solid(
+            active_tile,
+            ids=ids,
+            material=mat,
+            base_brush_depth_hu=settings.base_brush_depth_hu,
+            compensate_slope_texture=settings.compensate_slope_texture,
+        )
+        for active_tile, mat in zip(active_tiles, tile_mats)
+    ]
+    return VMFDocument(versioninfo=VersionInfo(), world=World(vmf_id=world_id, solids=tuple(solids_list)))
+
+
+def _stitch_dual_blend_seams(active_tiles: list, tile_mats: list[str]) -> list:
+    """Guarantee alpha=0 on every shared vertex where two tiles switch WorldVertexTransition material.
+
+    When dual blends share an identical ``$basetexture`` at alpha=0 (e.g. grass on both
+    ``blend_coast_rock_grass_seamless`` and ``blend_coast_sand_grass_seamless``), clamping
+    boundary edges/corners of material transitions to alpha=0 makes every seam 100% invisible
+    while keeping all adjacent tiles agreeing identically on every shared vertex.
+    """
+
+    mat_by_xy = {(t.tile_x, t.tile_y): m for t, m in zip(active_tiles, tile_mats)}
+    stitched = []
+    for tile, mat in zip(active_tiles, tile_mats):
+        if tile.alpha_0_255 is None:
+            stitched.append(tile)
+            continue
+        tx, ty = tile.tile_x, tile.tile_y
+        diff_w = mat_by_xy.get((tx - 1, ty), mat) != mat
+        diff_e = mat_by_xy.get((tx + 1, ty), mat) != mat
+        diff_s = mat_by_xy.get((tx, ty - 1), mat) != mat
+        diff_n = mat_by_xy.get((tx, ty + 1), mat) != mat
+        diff_sw = mat_by_xy.get((tx - 1, ty - 1), mat) != mat
+        diff_se = mat_by_xy.get((tx + 1, ty - 1), mat) != mat
+        diff_nw = mat_by_xy.get((tx - 1, ty + 1), mat) != mat
+        diff_ne = mat_by_xy.get((tx + 1, ty + 1), mat) != mat
+        if not (diff_w or diff_e or diff_s or diff_n or diff_sw or diff_se or diff_nw or diff_ne):
+            stitched.append(tile)
+            continue
+        arr = np.array(tile.alpha_0_255, dtype=tile.alpha_0_255.dtype, copy=True)
+        if diff_w:
+            arr[:, 0] = 0
+        if diff_e:
+            arr[:, -1] = 0
+        if diff_s:
+            arr[0, :] = 0
+        if diff_n:
+            arr[-1, :] = 0
+        if diff_sw:
+            arr[0, 0] = 0
+        if diff_se:
+            arr[0, -1] = 0
+        if diff_nw:
+            arr[-1, 0] = 0
+        if diff_ne:
+            arr[-1, -1] = 0
+        stitched.append(replace(tile, alpha_0_255=arr))
+    return stitched
+
+
+def _tile_material(tile, settings: SourceExportSettings, path_mask: HeightField | None) -> str:
+    if settings.seabed_material is not None and settings.seabed_max_z_hu is not None:
+        if float(np.asarray(tile.absolute_z_hu, dtype=np.float64).max()) <= float(settings.seabed_max_z_hu):
+            return settings.seabed_material
+    if path_mask is None or settings.path_material is None:
+        return settings.material
+    touched = any(
+        path_mask.sample_world(float(x), float(y)) > 0.0
+        for y in np.linspace(tile.min_y_hu, tile.max_y_hu, tile.sample_dimension)
+        for x in np.linspace(tile.min_x_hu, tile.max_x_hu, tile.sample_dimension)
+    )
+    if not touched:
+        return settings.material
+    if settings.path_max_slope_degrees is not None and tile.sample_dimension > 1:
+        heights = np.asarray(tile.absolute_z_hu, dtype=np.float64)
+        dx = (tile.max_x_hu - tile.min_x_hu) / (tile.sample_dimension - 1)
+        dy = (tile.max_y_hu - tile.min_y_hu) / (tile.sample_dimension - 1)
+        gy, gx = np.gradient(heights, dy, dx)
+        max_slope = float(np.degrees(np.arctan(np.hypot(gx, gy))).max())
+        if max_slope > float(settings.path_max_slope_degrees):
+            return settings.material
+    return settings.path_material
+
+
+def export_vmf_text(
+    state: ProjectState,
+    terrain: TerrainResult | HeightField,
+    settings: SourceExportSettings,
+) -> str:
+    """Translate immutable core data to canonical deterministic VMF text."""
+
+    return VMFWriter().to_text(build_vmf_document(state, terrain, settings))
+
+
+def write_vmf_file(document: VMFDocument, path: str | Path, *, overwrite: bool = False) -> Path:
+    """Atomically write canonical VMF text, refusing existing targets by default."""
+
+    target = Path(path)
+    if target.exists() and not overwrite:
+        raise VMFFileExportError("target_exists", "refusing to overwrite an existing file", str(target))
+    parent = target.parent
+    if not parent.exists() or not parent.is_dir():
+        raise VMFFileExportError("missing_target_directory", "target directory does not exist", str(parent))
+    rendered = VMFWriter().to_text(document)
+    temporary_path: Path | None = None
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=parent, text=True)
+        temporary_path = Path(temporary_name)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(rendered)
+            stream.flush()
+            os.fsync(stream.fileno())
+        if target.exists() and not overwrite:
+            raise VMFFileExportError("target_exists", "refusing to overwrite an existing file", str(target))
+        os.replace(temporary_path, target)
+        temporary_path = None
+    except VMFFileExportError:
+        raise
+    except OSError as error:
+        raise VMFFileExportError("write_failed", str(error), str(target)) from error
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+    return target

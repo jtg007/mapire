@@ -1,0 +1,221 @@
+"""High-end procedural Mesa (Arid Desert Mesas, Caprock Buttes & Sand Dunes) generator.
+
+Creates an unmistakable arid armor-warfare landscape distinct from enclosed Canyons:
+
+- Broad open desert basin sculpted with anisotropic wind-carved sand dunes
+  (gentle 6-11 deg crests giving natural tank defilade cover across flanks).
+- Iconic Monument-Valley-style flat-topped sandstone mesas & isolated buttes:
+  sweeping ~24 deg talus/scree apron -> abrupt stratified vertical caprock cliff
+  -> crisp flat plateau top (isolated cleanly by walkability).
+- Shallow meandering dry wadi/arroyo channels carved off-route in the basin floor.
+- Dramatic desert mesa perimeter with an open desert horizon pass into the 3D skybox.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from ..layout import EndpointKind, Point2D, Route
+from ..terrain_settings import TerrainSettings
+from .canyon import VISTA_SADDLE_HEIGHT_FRACTION, canyon_vista_openings, perimeter_wall_mask, vista_opening_mask
+from .heightfield import GridSampling
+from .noise import smooth_value_noise
+from .primitives import (
+    _smooth_wall_creases,
+    anisotropic_dunes,
+    apply_symmetry,
+    base_pad_factor,
+    domain_warped_fbm,
+    drainage,
+    edge_ridge,
+    flatten_pads_to_targets,
+    gaussian_smooth,
+    grade_clamp_along_mask,
+    organic_pad_factor,
+    organic_pad_fields,
+    relief_pad_weight,
+    route_distance_and_widths,
+    smoothstep,
+    terraced,
+    world_grid,
+)
+
+MESA_BASIN_Z_HU = 96.0
+
+
+def _mesa_profile(u: np.ndarray) -> np.ndarray:
+    """Monument-Valley cross-section: sweeping 24 deg talus skirt -> sheer caprock cliff -> flat mesa top."""
+
+    x = np.clip(u, 0.0, 1.0)
+    # 0.00..0.48: concave talus apron rising gently to 0.32 height
+    talus = 0.32 * np.power(np.clip(x / 0.48, 0.0, 1.0), 1.45)
+    # 0.48..0.76: sheer sandstone caprock cliff rising steeply from 0.32 to 0.96
+    cliff = 0.32 + 0.64 * smoothstep((x - 0.48) / 0.28)
+    # 0.76..1.00: nearly flat weathered caprock plateau (0.96 -> 1.00)
+    cap = 0.96 + 0.04 * smoothstep((x - 0.76) / 0.24)
+    return np.where(x < 0.48, talus, np.where(x < 0.76, cliff, cap))
+
+
+def generate_mesa(
+    settings: TerrainSettings,
+    routes: tuple[Route, ...],
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
+    *,
+    base_points: tuple[Point2D, ...] = (),
+    base_pad_radius_hu: float | None = None,
+    resource_points: tuple[Point2D, ...] = (),
+    resource_pad_radius_hu: float | None = None,
+    plot_pads: tuple[tuple[Point2D, float], ...] = (),
+    junction_points: tuple[Point2D, ...] = (),
+) -> tuple[np.ndarray, np.ndarray, float | None, tuple[str, ...]]:
+    """Generate ``(heights, intent_mask, None, ())`` for the arid Mesa & dunes landscape."""
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    relief_scale = max(float(settings.terrain_height_hu), 512.0)
+
+    # 1. Open desert basin + wind-sculpted anisotropic sand dunes + shallow dry wadi channels.
+    dunes = anisotropic_dunes(
+        seed, 701, world_width_hu, world_height_hu, sampling,
+        wavelength_hu=2100.0,
+        angle_degrees=26.0,
+        warp_hu=820.0,
+        symmetry="point",
+    )
+    dune_amp_hu = min(190.0, max(float(settings.floor_hills_hu), 140.0))
+
+    butte_fbm = domain_warped_fbm(
+        seed, 719, world_width_hu, world_height_hu, sampling,
+        wavelengths_hu=((4800.0, 0.58), (2200.0, 0.28), (1050.0, 0.14)),
+        warp_wavelength_hu=3800.0,
+        warp_amplitude_hu=760.0,
+        symmetry="point",
+    )
+    wadi_fbm = domain_warped_fbm(
+        seed, 733, world_width_hu, world_height_hu, sampling,
+        wavelengths_hu=((5200.0, 0.65), (2000.0, 0.35)),
+        warp_wavelength_hu=3600.0,
+        warp_amplitude_hu=900.0,
+        symmetry="point",
+    )
+    # Narrow meandering dry wadi troughs where wadi_fbm crosses 0.5.
+    wadi_depth = (1.0 - smoothstep(np.abs(wadi_fbm - 0.5) / 0.055)) * 56.0
+
+    # 2. Layout-authoritative desert lanes & wide tactical basin (much wider than Canyon!).
+    route_dist, route_widths = route_distance_and_widths(
+        routes, world_width_hu, world_height_hu, sampling, endpoint_points
+    )
+    has_routes = bool(routes) and np.isfinite(route_dist).any()
+    if has_routes:
+        route_radius = np.maximum(route_widths * 0.72, 384.0)
+        route_clear = 1.0 - smoothstep((route_dist - route_radius * 1.15) / np.maximum(route_radius * 1.35, 640.0))
+        route_lane = 1.0 - smoothstep((route_dist - route_radius * 0.55) / np.maximum(route_radius * 0.50, 260.0))
+    else:
+        route_clear = np.zeros_like(grid_x, dtype=np.float64)
+        route_lane = np.zeros_like(grid_x, dtype=np.float64)
+
+    pad_fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
+    pad_union = np.zeros_like(grid_x, dtype=np.float64)
+    protected_stamps: list[tuple[Point2D, float]] = []
+    if base_pad_radius_hu is not None and base_points:
+        r = float(base_pad_radius_hu)
+        pad_union = np.maximum(pad_union, organic_pad_factor(base_points, r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields))
+        protected_stamps.extend((pt, max(r, 1280.0)) for pt in base_points)
+    if resource_pad_radius_hu is not None and resource_points:
+        r = float(resource_pad_radius_hu)
+        pad_union = np.maximum(pad_union, organic_pad_factor(resource_points, r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields))
+        protected_stamps.extend((pt, r) for pt in resource_points)
+    for pt, radius in plot_pads:
+        pad_union = np.maximum(pad_union, organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields))
+        protected_stamps.append((pt, float(radius)))
+    if settings.junction_basin_radius_hu > 0.0 and junction_points:
+        jr = min(float(settings.junction_basin_radius_hu), 1700.0)
+        pad_union = np.maximum(pad_union, organic_pad_factor(junction_points, jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields))
+
+    play_clear = np.maximum(route_clear, pad_union)
+    pad_weight = relief_pad_weight(tuple(protected_stamps), world_width_hu, world_height_hu, sampling)
+
+    # Basin floor: dunes on open sand away from route centerlines & pads, subtle dry wadis off-route.
+    basin_z = (
+        MESA_BASIN_Z_HU
+        + dune_amp_hu * dunes * (1.0 - route_lane) * pad_weight
+        - wadi_depth * (1.0 - route_lane) * pad_weight
+    )
+
+    # 3. Sculpt flat-topped sandstone mesas & isolated buttes in the spaces between routes!
+    # Thresholded domain-warped fBm -> Monument-Valley talus + vertical caprock + flat top!
+    openings = canyon_vista_openings(world_width_hu, world_height_hu, seed, base_points=base_points)
+    wall = perimeter_wall_mask(
+        seed, world_width_hu, world_height_hu, sampling,
+        openings=openings, protected_stamps=tuple(protected_stamps),
+    )
+    vista_cut = vista_opening_mask(grid_x, grid_y, world_width_hu, world_height_hu, openings) if openings else np.zeros_like(grid_x)
+
+    butte_raw = np.clip((butte_fbm - 0.50) / 0.34, 0.0, 1.0) * (1.0 - play_clear) * (1.0 - vista_cut)
+    mesa_height = _mesa_profile(butte_raw) * (relief_scale * 0.92)
+    rim_mesa = _mesa_profile(wall) * (relief_scale * 0.96)
+    heights = basin_z + np.maximum(mesa_height, rim_mesa)
+
+    if settings.edge_ridge_hu > 0.0:
+        ridge = edge_ridge(seed, world_width_hu, world_height_hu, sampling, openings=openings)
+        outer_w = np.maximum((1.0 - play_clear) * (1.0 - pad_union), wall)
+        heights = heights + float(settings.edge_ridge_hu) * 0.55 * ridge * outer_w
+
+    # 4. Pronounced horizontal sedimentary sandstone strata + erosion gullies on mesa cliffs!
+    mesa_cliff = smoothstep((heights - (MESA_BASIN_Z_HU + 210.0)) / 180.0) * (1.0 - play_clear)
+    step = max(float(settings.wall_terrace_hu), 220.0) if settings.wall_terrace_hu > 0.0 else 260.0
+    drift = apply_symmetry(
+        smooth_value_noise(seed, 743, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 3200.0),
+        "point",
+    )
+    shelves = terraced(heights, step, 0.28 * step * drift)
+    heights = heights * (1.0 - 0.72 * mesa_cliff) + shelves * (0.72 * mesa_cliff)
+
+    if settings.wall_erosion_hu > 0.0:
+        flow = apply_symmetry(drainage(heights), "point")
+        heights = np.maximum(heights - min(float(settings.wall_erosion_hu), 180.0) * np.clip(flow * 1.8, 0.0, 1.0) * mesa_cliff, 0.0)
+
+    # 5. Smooth slightly, grade-clamp routes, and level all base/resource/plot/junction pads cleanly.
+    if settings.smoothing_sigma_hu > 0.0:
+        heights = gaussian_smooth(heights, min(float(settings.smoothing_sigma_hu), 130.0), world_width_hu, world_height_hu)
+    if has_routes:
+        heights = grade_clamp_along_mask(heights, world_width_hu, world_height_hu, np.clip(route_clear * 1.1, 0.0, 1.0), max_slope_degrees=12.0, iterations=22)
+
+    pad_stamps: list[tuple[Point2D, float, float]] = []
+    if base_pad_radius_hu is not None and base_points:
+        for pt in base_points:
+            pad_stamps.append((pt, float(base_pad_radius_hu), MESA_BASIN_Z_HU))
+    if resource_pad_radius_hu is not None and resource_points:
+        for pt in resource_points:
+            pad_stamps.append((pt, float(resource_pad_radius_hu), MESA_BASIN_Z_HU))
+    for pt, radius in plot_pads:
+        pad_stamps.append((pt, float(radius), MESA_BASIN_Z_HU))
+    if settings.junction_basin_radius_hu > 0.0 and junction_points:
+        jr = min(float(settings.junction_basin_radius_hu), 1600.0)
+        for pt in junction_points:
+            pad_stamps.append((pt, jr, MESA_BASIN_Z_HU))
+    heights = flatten_pads_to_targets(
+        heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
+        sharp=True, seed=seed, symmetry="point", pad_fields=pad_fields,
+    )
+
+    if openings:
+        saddle_z = MESA_BASIN_Z_HU + VISTA_SADDLE_HEIGHT_FRACTION * relief_scale * 0.65
+        heights = heights * (1.0 - 0.65 * vista_cut) + np.minimum(heights, saddle_z) * (0.65 * vista_cut)
+
+    floor_protect = (route_lane >= 0.45) | (pad_union >= 0.45)
+    heights = _smooth_wall_creases(heights, floor_protect)
+    heights = np.maximum(heights, 0.0)
+
+    spacing_x = world_width_hu / max(sampling.grid_width - 1, 1)
+    spacing_y = world_height_hu / max(sampling.grid_height - 1, 1)
+    gy, gx = np.gradient(heights, spacing_y, spacing_x)
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+    intent = (
+        (play_clear >= 0.40)
+        | ((heights <= MESA_BASIN_Z_HU + dune_amp_hu + 85.0) & (slope_deg <= 24.0) & (wall < 0.30))
+    )
+    return heights, intent, None, ()

@@ -1,0 +1,5 @@
+# Legacy V1-only extras. V2 runtime requirements are declared in
+# config/requirements.txt and are intentionally not duplicated here.
+vmflib>=0.1.1
+pyqtgraph>=0.14.0
+PyOpenGL>=3.1.0

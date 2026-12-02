@@ -1,0 +1,503 @@
+{
+  "bases": {
+    "BE": {
+      "faction": "BE",
+      "x": -11000.0,
+      "y": 0.0
+    },
+    "NF": {
+      "faction": "NF",
+      "x": 11000.0,
+      "y": 0.0
+    }
+  },
+  "build_plots": [
+    {
+      "faction": "BE",
+      "id": "plot-be-1",
+      "radius_hu": 1536.0,
+      "x": -10098.32137211879,
+      "y": 2708.033626662226
+    },
+    {
+      "faction": "BE",
+      "id": "plot-be-2",
+      "radius_hu": 1536.0,
+      "x": -6401.67862788121,
+      "y": 291.96637333777403
+    },
+    {
+      "faction": "NF",
+      "id": "plot-nf-1",
+      "radius_hu": 1536.0,
+      "x": 10098.32137211879,
+      "y": -2708.033626662226
+    },
+    {
+      "faction": "NF",
+      "id": "plot-nf-2",
+      "radius_hu": 1536.0,
+      "x": 6401.67862788121,
+      "y": -291.96637333777403
+    }
+  ],
+  "format": "terrain-generator-v2",
+  "junctions": [
+    {
+      "id": "junction-west",
+      "x": -5500.0,
+      "y": 3000.0
+    },
+    {
+      "id": "junction-center",
+      "x": 0.0,
+      "y": 0.0
+    },
+    {
+      "id": "junction-east",
+      "x": 5500.0,
+      "y": -3000.0
+    }
+  ],
+  "map_height_hu": 20480.0,
+  "map_name": "tg_medium_classic_v2_20260922a",
+  "map_width_hu": 28672.0,
+  "minimap_settings": {
+    "output_height_px": 512,
+    "output_width_px": 512
+  },
+  "resources": [
+    {
+      "id": "resource-01",
+      "x": -8000.0,
+      "y": -2200.0
+    },
+    {
+      "id": "resource-02",
+      "x": -7000.0,
+      "y": 2500.0
+    },
+    {
+      "id": "resource-03",
+      "x": -3200.0,
+      "y": -3200.0
+    },
+    {
+      "id": "resource-04",
+      "x": -2400.0,
+      "y": 3000.0
+    },
+    {
+      "id": "resource-05",
+      "x": 2600.0,
+      "y": -3000.0
+    },
+    {
+      "id": "resource-06",
+      "x": 3400.0,
+      "y": 3000.0
+    },
+    {
+      "id": "resource-07",
+      "x": 7600.0,
+      "y": -2200.0
+    },
+    {
+      "id": "resource-08",
+      "x": 8500.0,
+      "y": 2400.0
+    }
+  ],
+  "routes": [
+    {
+      "end_endpoint": {
+        "id": "junction-west",
+        "kind": "JUNCTION"
+      },
+      "id": "main-west",
+      "points": [
+        {
+          "x": -11000.0,
+          "y": 0.0
+        },
+        {
+          "x": -5500.0,
+          "y": 3000.0
+        }
+      ],
+      "route_type": "MAIN",
+      "start_endpoint": {
+        "id": "BE",
+        "kind": "BASE"
+      },
+      "width_hu": 2048.0
+    },
+    {
+      "end_endpoint": {
+        "id": "junction-center",
+        "kind": "JUNCTION"
+      },
+      "id": "main-center-west",
+      "points": [
+        {
+          "x": -5500.0,
+          "y": 3000.0
+        },
+        {
+          "x": 0.0,
+          "y": 0.0
+        }
+      ],
+      "route_type": "MAIN",
+      "start_endpoint": {
+        "id": "junction-west",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 2048.0
+    },
+    {
+      "end_endpoint": {
+        "id": "junction-east",
+        "kind": "JUNCTION"
+      },
+      "id": "main-center-east",
+      "points": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": 5500.0,
+          "y": -3000.0
+        }
+      ],
+      "route_type": "MAIN",
+      "start_endpoint": {
+        "id": "junction-center",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 2048.0
+    },
+    {
+      "end_endpoint": {
+        "id": "NF",
+        "kind": "BASE"
+      },
+      "id": "main-east",
+      "points": [
+        {
+          "x": 5500.0,
+          "y": -3000.0
+        },
+        {
+          "x": 11000.0,
+          "y": 0.0
+        }
+      ],
+      "route_type": "MAIN",
+      "start_endpoint": {
+        "id": "junction-east",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 2048.0
+    },
+    {
+      "end_endpoint": {
+        "id": "NF",
+        "kind": "BASE"
+      },
+      "id": "alternative-north",
+      "points": [
+        {
+          "x": -11000.0,
+          "y": 0.0
+        },
+        {
+          "x": -8000.0,
+          "y": 4800.0
+        },
+        {
+          "x": -3500.0,
+          "y": 6900.0
+        },
+        {
+          "x": 2500.0,
+          "y": 6200.0
+        },
+        {
+          "x": 7000.0,
+          "y": 7000.0
+        },
+        {
+          "x": 11000.0,
+          "y": 0.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "BE",
+        "kind": "BASE"
+      },
+      "width_hu": 1536.0
+    },
+    {
+      "end_endpoint": {
+        "id": "NF",
+        "kind": "BASE"
+      },
+      "id": "alternative-south",
+      "points": [
+        {
+          "x": -11000.0,
+          "y": -0.0
+        },
+        {
+          "x": -7000.0,
+          "y": -7000.0
+        },
+        {
+          "x": -2500.0,
+          "y": -6200.0
+        },
+        {
+          "x": 3500.0,
+          "y": -6900.0
+        },
+        {
+          "x": 8000.0,
+          "y": -4800.0
+        },
+        {
+          "x": 11000.0,
+          "y": -0.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "BE",
+        "kind": "BASE"
+      },
+      "width_hu": 1536.0
+    },
+    {
+      "end_endpoint": {
+        "id": "resource-01",
+        "kind": "RESOURCE"
+      },
+      "id": "resource-01-branch",
+      "points": [
+        {
+          "x": -5500.0,
+          "y": 3000.0
+        },
+        {
+          "x": -8000.0,
+          "y": -2200.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "junction-west",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 1024.0
+    },
+    {
+      "end_endpoint": {
+        "id": "resource-02",
+        "kind": "RESOURCE"
+      },
+      "id": "resource-02-branch",
+      "points": [
+        {
+          "x": -5500.0,
+          "y": 3000.0
+        },
+        {
+          "x": -7000.0,
+          "y": 2500.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "junction-west",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 1024.0
+    },
+    {
+      "end_endpoint": {
+        "id": "resource-03",
+        "kind": "RESOURCE"
+      },
+      "id": "resource-03-branch",
+      "points": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": -3200.0,
+          "y": -3200.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "junction-center",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 1024.0
+    },
+    {
+      "end_endpoint": {
+        "id": "resource-04",
+        "kind": "RESOURCE"
+      },
+      "id": "resource-04-branch",
+      "points": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": -2400.0,
+          "y": 3000.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "junction-center",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 1024.0
+    },
+    {
+      "end_endpoint": {
+        "id": "resource-05",
+        "kind": "RESOURCE"
+      },
+      "id": "resource-05-branch",
+      "points": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": 2600.0,
+          "y": -3000.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "junction-center",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 1024.0
+    },
+    {
+      "end_endpoint": {
+        "id": "resource-06",
+        "kind": "RESOURCE"
+      },
+      "id": "resource-06-branch",
+      "points": [
+        {
+          "x": 0.0,
+          "y": 0.0
+        },
+        {
+          "x": 3400.0,
+          "y": 3000.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "junction-center",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 1024.0
+    },
+    {
+      "end_endpoint": {
+        "id": "resource-07",
+        "kind": "RESOURCE"
+      },
+      "id": "resource-07-branch",
+      "points": [
+        {
+          "x": 5500.0,
+          "y": -3000.0
+        },
+        {
+          "x": 7600.0,
+          "y": -2200.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "junction-east",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 1024.0
+    },
+    {
+      "end_endpoint": {
+        "id": "resource-08",
+        "kind": "RESOURCE"
+      },
+      "id": "resource-08-branch",
+      "points": [
+        {
+          "x": 5500.0,
+          "y": -3000.0
+        },
+        {
+          "x": 8500.0,
+          "y": 2400.0
+        }
+      ],
+      "route_type": "SIDE",
+      "start_endpoint": {
+        "id": "junction-east",
+        "kind": "JUNCTION"
+      },
+      "width_hu": 1024.0
+    }
+  ],
+  "schema_version": 3,
+  "seed": 20260922,
+  "terrain_analysis_settings": {
+    "max_slope_degrees": 45.0,
+    "sampling_spacing_hu": null
+  },
+  "terrain_result": null,
+  "terrain_settings": {
+    "base_pad_radius_hu": 2048.0,
+    "default_route_width_hu": 768.0,
+    "floor_relief_hu": 512.0,
+    "floor_relief_wavelength_hu": 4096.0,
+    "heightmap_max_hu": null,
+    "heightmap_min_hu": null,
+    "heightmap_path": null,
+    "resource_pad_radius_hu": 512.0,
+    "style": "CANYON",
+    "terrain_height_hu": 1536.0,
+    "variation": "SMOOTH",
+    "walkability_mode": "AUTO",
+    "walkability_overrides": [],
+    "wall_shape": "CLIFF",
+    "slope_irregularity_hu": 500.0,
+    "smoothing_sigma_hu": 150.0,
+    "junction_basin_radius_hu": 1800.0,
+    "route_path_width_hu": 0.0,
+    "wall_roughness_hu": 600.0,
+    "floor_hills_hu": 220.0,
+    "cover_density": 2.0,
+    "route_path_jitter_hu": 0.0,
+    "edge_ridge_hu": 900.0,
+    "route_track_width_hu": 384.0,
+    "ground_patch_strength": 0.2,
+    "wall_terrace_hu": 320.0,
+    "wall_erosion_hu": 220.0
+  }
+}

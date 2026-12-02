@@ -1,0 +1,172 @@
+"""Deterministic, local terrain sculpting strokes applied in world HU space (D-146).
+
+Strokes are stored explicitly in ``TerrainSettings.sculpt_strokes`` so every edit
+is serializable, reproducible across seeds/reloads, supports undo/redo, and yields
+the exact same heights in preview and Source export (Preview = Export).
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Sequence
+
+import numpy as np
+
+from ..layout import Point2D
+from ..terrain_settings import SculptKind, SculptStroke
+
+
+def _distance_to_polyline(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    points: Sequence[Point2D],
+) -> np.ndarray:
+    """Minimum Euclidean distance (HU) from every grid sample to ``points``."""
+
+    if len(points) == 1:
+        p0 = points[0]
+        return np.hypot(xs - float(p0.x), ys - float(p0.y))
+    best_sq = np.full(xs.shape, np.inf, dtype=np.float64)
+    for first, second in zip(points, points[1:]):
+        ax, ay = float(first.x), float(first.y)
+        bx, by = float(second.x), float(second.y)
+        dx, dy = bx - ax, by - ay
+        len_sq = dx * dx + dy * dy
+        if len_sq <= 1e-12:
+            d_sq = (xs - ax) ** 2 + (ys - ay) ** 2
+        else:
+            t = np.clip(((xs - ax) * dx + (ys - ay) * dy) / len_sq, 0.0, 1.0)
+            px = ax + t * dx
+            py = ay + t * dy
+            d_sq = (xs - px) ** 2 + (ys - py) ** 2
+        best_sq = np.minimum(best_sq, d_sq)
+    return np.sqrt(best_sq)
+
+
+def _sample_height(
+    values: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    point: Point2D,
+) -> float:
+    """Bilinear sample of ``values`` (row 0 = south) at world ``point``."""
+
+    rows, cols = values.shape
+    gx = float(np.clip((point.x + world_width_hu / 2.0) / world_width_hu * (cols - 1), 0.0, cols - 1.0))
+    gy = float(np.clip((point.y + world_height_hu / 2.0) / world_height_hu * (rows - 1), 0.0, rows - 1.0))
+    x0 = min(int(math.floor(gx)), max(0, cols - 2))
+    y0 = min(int(math.floor(gy)), max(0, rows - 2))
+    x1 = min(x0 + 1, cols - 1)
+    y1 = min(y0 + 1, rows - 1)
+    fx = gx - x0
+    fy = gy - y0
+    top = float(values[y0, x0]) * (1.0 - fx) + float(values[y0, x1]) * fx
+    bottom = float(values[y1, x0]) * (1.0 - fx) + float(values[y1, x1]) * fx
+    return top * (1.0 - fy) + bottom * fy
+
+
+def _smooth_patch(patch: np.ndarray, passes: int = 3) -> np.ndarray:
+    """Separable 3x3 weighted smoothing kernel (pure numpy, deterministic)."""
+
+    out = patch.astype(np.float64, copy=True)
+    for _ in range(passes):
+        padded = np.pad(out, 1, mode="edge")
+        out = (
+            padded[:-2, :-2]
+            + 2.0 * padded[:-2, 1:-1]
+            + padded[:-2, 2:]
+            + 2.0 * padded[1:-1, :-2]
+            + 4.0 * padded[1:-1, 1:-1]
+            + 2.0 * padded[1:-1, 2:]
+            + padded[2:, :-2]
+            + 2.0 * padded[2:, 1:-1]
+            + padded[2:, 2:]
+        ) / 16.0
+    return out
+
+
+def apply_sculpt_stroke(
+    values: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    stroke: SculptStroke,
+) -> np.ndarray:
+    """Return a new float64 height grid with one ``SculptStroke`` applied."""
+
+    result = np.array(values, dtype=np.float64, copy=True)
+    if not stroke.points or stroke.radius_hu <= 0.0 or stroke.strength <= 0.0:
+        return result
+    rows, cols = result.shape
+    if rows < 2 or cols < 2:
+        return result
+
+    radius = float(stroke.radius_hu)
+    xs_pts = [float(p.x) for p in stroke.points]
+    ys_pts = [float(p.y) for p in stroke.points]
+    min_x, max_x = min(xs_pts) - radius, max(xs_pts) + radius
+    min_y, max_y = min(ys_pts) - radius, max(ys_pts) + radius
+
+    half_w = world_width_hu / 2.0
+    half_h = world_height_hu / 2.0
+    step_x = world_width_hu / (cols - 1)
+    step_y = world_height_hu / (rows - 1)
+
+    pad = 4 if stroke.kind is SculptKind.SMOOTH else 1
+    c0 = max(0, int(math.floor((min_x + half_w) / step_x)) - pad)
+    c1 = min(cols, int(math.ceil((max_x + half_w) / step_x)) + 1 + pad)
+    r0 = max(0, int(math.floor((min_y + half_h) / step_y)) - pad)
+    r1 = min(rows, int(math.ceil((max_y + half_h) / step_y)) + 1 + pad)
+    if c0 >= c1 or r0 >= r1:
+        return result
+
+    grid_x = -half_w + np.arange(c0, c1, dtype=np.float64) * step_x
+    grid_y = -half_h + np.arange(r0, r1, dtype=np.float64) * step_y
+    xx, yy = np.meshgrid(grid_x, grid_y)
+
+    dist = _distance_to_polyline(xx, yy, stroke.points)
+    norm = np.clip(dist / radius, 0.0, 1.0)
+    # Smooth C1 radial falloff: 1 at center, 0 at radius, flat derivative at both ends.
+    falloff = (1.0 - norm * norm) ** 2
+    if not np.any(falloff > 0.0):
+        return result
+
+    patch = result[r0:r1, c0:c1]
+    if stroke.kind is SculptKind.RAISE:
+        patch += falloff * float(stroke.strength)
+    elif stroke.kind is SculptKind.LOWER:
+        patch -= falloff * float(stroke.strength)
+    elif stroke.kind is SculptKind.FLATTEN:
+        target = (
+            float(stroke.target_height_hu)
+            if stroke.target_height_hu is not None
+            else _sample_height(result, world_width_hu, world_height_hu, stroke.points[0])
+        )
+        weight = np.clip(falloff * min(1.0, float(stroke.strength)), 0.0, 1.0)
+        patch[:] = patch * (1.0 - weight) + target * weight
+    elif stroke.kind is SculptKind.SMOOTH:
+        blurred = _smooth_patch(patch, passes=4)
+        weight = np.clip(falloff * min(1.0, float(stroke.strength)), 0.0, 1.0)
+        patch[:] = patch * (1.0 - weight) + blurred * weight
+    return result
+
+
+def apply_sculpt_strokes(
+    values: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    strokes: Sequence[SculptStroke],
+) -> np.ndarray:
+    """Apply a sequence of ``SculptStroke`` values in order."""
+
+    result = np.array(values, dtype=np.float64, copy=True)
+    for stroke in strokes:
+        result = apply_sculpt_stroke(result, world_width_hu, world_height_hu, stroke)
+    return result
+
+
+__all__ = [
+    "SculptKind",
+    "SculptStroke",
+    "apply_sculpt_stroke",
+    "apply_sculpt_strokes",
+]

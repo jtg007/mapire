@@ -1,0 +1,646 @@
+"""Structural validation for the V2 Phase-1 state model."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from numbers import Real
+
+from .errors import StateValidationError, ValidationIssue
+from .layout import (
+    Base,
+    BuildPlot,
+    EndpointKind,
+    Faction,
+    GeneratedPropOverride,
+    Junction,
+    ManualProp,
+    Point2D,
+    Resource,
+    Route,
+    RouteEndpoint,
+    RouteType,
+)
+from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, ProjectState
+from .skybox_settings import SkyboxSettings
+from .terrain.heightfield import HeightField
+from .terrain.results import TerrainResult
+from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, TerrainStyle, TerrainVariation, WallShape
+from .texture_settings import (
+    ALTITUDE_BLEND_RANGE,
+    GROUND_NOISE_RANGE,
+    ROUTE_BASE_WEAR_RANGE,
+    SEAMLESS_REPEAT_HU_RANGE,
+    SLOPE_THRESHOLD_RANGE_DEG,
+    TRACK_OVERLAY_MODES,
+    TRACK_WIDTH_SCALE_RANGE,
+    BiomeAtmosphere,
+    TextureBlendLook,
+    TextureSettings,
+    TextureSlots,
+    is_valid_material_name,
+)
+
+
+def _is_finite_number(value: object) -> bool:
+    return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _is_non_empty_string(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _validate_point(value: object, path: str, issues: list[ValidationIssue]) -> None:
+    if not isinstance(value, Point2D):
+        issues.append(ValidationIssue("invalid_type", path, "expected a Point2D"))
+        return
+    if not _is_finite_number(value.x):
+        issues.append(ValidationIssue("non_finite_coordinate", f"{path}.x", "expected a finite number"))
+    if not _is_finite_number(value.y):
+        issues.append(ValidationIssue("non_finite_coordinate", f"{path}.y", "expected a finite number"))
+
+
+def _validate_base(value: object, expected_faction: Faction, path: str, issues: list[ValidationIssue]) -> None:
+    if value is None:
+        return
+    if not isinstance(value, Base):
+        issues.append(ValidationIssue("invalid_type", path, "expected a Base or null"))
+        return
+    if value.faction is not expected_faction:
+        issues.append(
+            ValidationIssue("base_role_mismatch", f"{path}.faction", f"expected {expected_faction.value}")
+        )
+    if not _is_finite_number(value.x):
+        issues.append(ValidationIssue("non_finite_coordinate", f"{path}.x", "expected a finite number"))
+    if not _is_finite_number(value.y):
+        issues.append(ValidationIssue("non_finite_coordinate", f"{path}.y", "expected a finite number"))
+
+
+def _validate_resources(resources: object, issues: list[ValidationIssue]) -> set[str]:
+    ids: set[str] = set()
+    if not isinstance(resources, Sequence) or isinstance(resources, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "resources", "expected a sequence of Resource values"))
+        return ids
+    for index, resource in enumerate(resources):
+        path = f"resources[{index}]"
+        if not isinstance(resource, Resource):
+            issues.append(ValidationIssue("invalid_type", path, "expected a Resource"))
+            continue
+        if not _is_non_empty_string(resource.resource_id):
+            issues.append(ValidationIssue("invalid_id", f"{path}.resource_id", "must be a non-empty string"))
+        elif resource.resource_id in ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.resource_id", "resource ID is already in use"))
+        else:
+            ids.add(resource.resource_id)
+        if not _is_finite_number(resource.x):
+            issues.append(ValidationIssue("non_finite_coordinate", f"{path}.x", "expected a finite number"))
+        if not _is_finite_number(resource.y):
+            issues.append(ValidationIssue("non_finite_coordinate", f"{path}.y", "expected a finite number"))
+    return ids
+
+
+def _validate_build_plots(plots: object, issues: list[ValidationIssue]) -> None:
+    if not isinstance(plots, Sequence) or isinstance(plots, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "build_plots", "expected a sequence of BuildPlot values"))
+        return
+    ids: set[str] = set()
+    for index, plot in enumerate(plots):
+        path = f"build_plots[{index}]"
+        if not isinstance(plot, BuildPlot):
+            issues.append(ValidationIssue("invalid_type", path, "expected a BuildPlot"))
+            continue
+        if not _is_non_empty_string(plot.plot_id):
+            issues.append(ValidationIssue("invalid_id", f"{path}.plot_id", "must be a non-empty string"))
+        elif plot.plot_id in ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.plot_id", "build plot ID is already in use"))
+        else:
+            ids.add(plot.plot_id)
+        for axis in ("x", "y"):
+            if not _is_finite_number(getattr(plot, axis)):
+                issues.append(ValidationIssue("non_finite_coordinate", f"{path}.{axis}", "expected a finite number"))
+        if not _is_finite_number(plot.radius_hu) or plot.radius_hu <= 0:
+            issues.append(ValidationIssue("invalid_radius", f"{path}.radius_hu", "must be a finite number > 0"))
+        if plot.faction is not None and not isinstance(plot.faction, Faction):
+            issues.append(ValidationIssue("invalid_faction", f"{path}.faction", "must be None or a Faction"))
+
+
+_ALLOWED_PROP_KINDS = frozenset({"tree", "tree_small", "rock_large", "rock_medium", "bush"})
+
+
+def _validate_manual_prop(prop: object, path: str, issues: list[ValidationIssue]) -> None:
+    if not isinstance(prop, ManualProp):
+        issues.append(ValidationIssue("invalid_type", path, "expected a ManualProp"))
+        return
+    if not _is_non_empty_string(prop.prop_id):
+        issues.append(ValidationIssue("invalid_id", f"{path}.prop_id", "must be a non-empty string"))
+    if not isinstance(prop.kind_id, str) or prop.kind_id not in _ALLOWED_PROP_KINDS:
+        issues.append(ValidationIssue("invalid_prop_kind", f"{path}.kind_id", f"unsupported prop kind {prop.kind_id!r}"))
+    for axis in ("x", "y", "yaw_degrees", "z_offset_hu"):
+        if not _is_finite_number(getattr(prop, axis)):
+            issues.append(ValidationIssue("non_finite_coordinate", f"{path}.{axis}", "expected a finite number"))
+    if isinstance(prop.variant, bool) or not isinstance(prop.variant, int) or prop.variant < 0:
+        issues.append(ValidationIssue("invalid_variant", f"{path}.variant", "must be an integer >= 0"))
+
+
+def _validate_manual_props(manual_props: object, issues: list[ValidationIssue]) -> None:
+    ids: set[str] = set()
+    if not isinstance(manual_props, Sequence) or isinstance(manual_props, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "manual_props", "expected a sequence of ManualProp values"))
+        return
+    for index, prop in enumerate(manual_props):
+        path = f"manual_props[{index}]"
+        _validate_manual_prop(prop, path, issues)
+        if not isinstance(prop, ManualProp) or not _is_non_empty_string(prop.prop_id):
+            continue
+        if prop.prop_id in ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.prop_id", "prop ID is already in use"))
+        ids.add(prop.prop_id)
+
+
+def _validate_generated_prop_overrides(values: object, issues: list[ValidationIssue]) -> None:
+    ids: set[str] = set()
+    if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "generated_prop_overrides", "expected a sequence"))
+        return
+    for index, item in enumerate(values):
+        path = f"generated_prop_overrides[{index}]"
+        if not isinstance(item, GeneratedPropOverride):
+            issues.append(ValidationIssue("invalid_type", path, "expected GeneratedPropOverride"))
+            continue
+        if not _is_non_empty_string(item.source_id) or not item.source_id.startswith("generated:"):
+            issues.append(ValidationIssue("invalid_id", f"{path}.source_id", "must be a generated placement ID"))
+        elif item.source_id in ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.source_id", "source ID already overridden"))
+        else:
+            ids.add(item.source_id)
+        if item.replacement is not None:
+            _validate_manual_prop(item.replacement, f"{path}.replacement", issues)
+            if isinstance(item.replacement, ManualProp) and item.replacement.prop_id != item.source_id:
+                issues.append(ValidationIssue("invalid_id", f"{path}.replacement.prop_id", "must match the source ID"))
+
+
+def _validate_junctions(junctions: object, issues: list[ValidationIssue]) -> set[str]:
+    ids: set[str] = set()
+    if not isinstance(junctions, Sequence) or isinstance(junctions, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "junctions", "expected a sequence of Junction values"))
+        return ids
+    for index, junction in enumerate(junctions):
+        path = f"junctions[{index}]"
+        if not isinstance(junction, Junction):
+            issues.append(ValidationIssue("invalid_type", path, "expected a Junction"))
+            continue
+        if not _is_non_empty_string(junction.junction_id):
+            issues.append(ValidationIssue("invalid_id", f"{path}.junction_id", "must be a non-empty string"))
+        elif junction.junction_id in ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.junction_id", "junction ID is already in use"))
+        else:
+            ids.add(junction.junction_id)
+        if not _is_finite_number(junction.x):
+            issues.append(ValidationIssue("non_finite_coordinate", f"{path}.x", "expected a finite number"))
+        if not _is_finite_number(junction.y):
+            issues.append(ValidationIssue("non_finite_coordinate", f"{path}.y", "expected a finite number"))
+    return ids
+
+
+def _validate_endpoint(
+    endpoint: object,
+    path: str,
+    resource_ids: set[str],
+    junction_ids: set[str],
+    bases: dict[Faction, Base | None],
+    issues: list[ValidationIssue],
+) -> None:
+    if not isinstance(endpoint, RouteEndpoint):
+        issues.append(ValidationIssue("invalid_type", path, "expected a RouteEndpoint or null"))
+        return
+    if not isinstance(endpoint.kind, EndpointKind):
+        issues.append(ValidationIssue("invalid_enum", f"{path}.kind", "unsupported endpoint kind"))
+        return
+    if not _is_non_empty_string(endpoint.node_id):
+        issues.append(ValidationIssue("invalid_id", f"{path}.node_id", "must be a non-empty string"))
+        return
+    if endpoint.kind is EndpointKind.BASE:
+        try:
+            faction = Faction(endpoint.node_id)
+        except ValueError:
+            issues.append(ValidationIssue("unknown_endpoint", path, "base endpoint must reference BE or NF"))
+        else:
+            if bases[faction] is None:
+                issues.append(ValidationIssue("unknown_endpoint", path, f"base {faction.value} is not configured"))
+    elif endpoint.kind is EndpointKind.RESOURCE:
+        if endpoint.node_id not in resource_ids:
+            issues.append(ValidationIssue("unknown_endpoint", path, "resource endpoint does not exist"))
+    elif endpoint.kind is EndpointKind.JUNCTION:
+        if endpoint.node_id not in junction_ids:
+            issues.append(ValidationIssue("unknown_endpoint", path, "junction endpoint does not exist"))
+
+
+def _validate_routes(
+    routes: object,
+    used_ids: set[str],
+    resource_ids: set[str],
+    junction_ids: set[str],
+    bases: dict[Faction, Base | None],
+    issues: list[ValidationIssue],
+) -> None:
+    if not isinstance(routes, Sequence) or isinstance(routes, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "routes", "expected a sequence of Route values"))
+        return
+    for index, route in enumerate(routes):
+        path = f"routes[{index}]"
+        if not isinstance(route, Route):
+            issues.append(ValidationIssue("invalid_type", path, "expected a Route"))
+            continue
+        if not _is_non_empty_string(route.route_id):
+            issues.append(ValidationIssue("invalid_id", f"{path}.route_id", "must be a non-empty string"))
+        elif route.route_id in used_ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.route_id", "editable object ID is already in use"))
+        else:
+            used_ids.add(route.route_id)
+        if not isinstance(route.route_type, RouteType):
+            issues.append(ValidationIssue("invalid_enum", f"{path}.route_type", "unsupported route type"))
+        if not isinstance(route.points, Sequence) or isinstance(route.points, (str, bytes)):
+            issues.append(ValidationIssue("invalid_type", f"{path}.points", "expected an ordered point sequence"))
+            continue
+        if len(route.points) < 2:
+            issues.append(ValidationIssue("too_few_points", f"{path}.points", "route needs at least two points"))
+        for point_index, point in enumerate(route.points):
+            _validate_point(point, f"{path}.points[{point_index}]", issues)
+        for point_index, (first, second) in enumerate(zip(route.points, route.points[1:])):
+            if isinstance(first, Point2D) and isinstance(second, Point2D):
+                if _is_finite_number(first.x) and _is_finite_number(first.y) and _is_finite_number(second.x) and _is_finite_number(second.y):
+                    if first.x == second.x and first.y == second.y:
+                        issues.append(
+                            ValidationIssue(
+                                "degenerate_segment",
+                                f"{path}.points[{point_index}:{point_index + 1}]",
+                                "adjacent route points must differ",
+                            )
+                        )
+        if route.control_points is not None:
+            if not isinstance(route.control_points, Sequence) or isinstance(route.control_points, (str, bytes)):
+                issues.append(
+                    ValidationIssue("invalid_type", f"{path}.control_points", "expected an ordered point sequence")
+                )
+            else:
+                if len(route.control_points) < 2:
+                    issues.append(
+                        ValidationIssue(
+                            "too_few_points",
+                            f"{path}.control_points",
+                            "route control_points needs at least two points",
+                        )
+                    )
+                for cp_index, cp in enumerate(route.control_points):
+                    _validate_point(cp, f"{path}.control_points[{cp_index}]", issues)
+                for cp_index, (first, second) in enumerate(zip(route.control_points, route.control_points[1:])):
+                    if isinstance(first, Point2D) and isinstance(second, Point2D):
+                        if (
+                            _is_finite_number(first.x)
+                            and _is_finite_number(first.y)
+                            and _is_finite_number(second.x)
+                            and _is_finite_number(second.y)
+                            and first.x == second.x
+                            and first.y == second.y
+                        ):
+                            issues.append(
+                                ValidationIssue(
+                                    "degenerate_segment",
+                                    f"{path}.control_points[{cp_index}:{cp_index + 1}]",
+                                    "adjacent route control_points must differ",
+                                )
+                            )
+        if not _is_finite_number(route.width_hu):
+            issues.append(ValidationIssue("invalid_width", f"{path}.width_hu", "must be a finite number > 0"))
+        elif route.width_hu <= 0:
+            issues.append(ValidationIssue("invalid_width", f"{path}.width_hu", "must be > 0"))
+        if (route.start_endpoint is None) != (route.end_endpoint is None):
+            issues.append(
+                ValidationIssue(
+                    "partial_endpoints",
+                    path,
+                    "a route must define both endpoints or neither",
+                )
+            )
+        if route.start_endpoint is not None:
+            _validate_endpoint(
+                route.start_endpoint,
+                f"{path}.start_endpoint",
+                resource_ids,
+                junction_ids,
+                bases,
+                issues,
+            )
+        if route.end_endpoint is not None:
+            _validate_endpoint(
+                route.end_endpoint,
+                f"{path}.end_endpoint",
+                resource_ids,
+                junction_ids,
+                bases,
+                issues,
+            )
+
+
+def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
+    """Return all structural issues without mutating or repairing ``state``."""
+
+    issues: list[ValidationIssue] = []
+    if not isinstance(state, ProjectState):
+        return (ValidationIssue("invalid_type", "project", "expected a ProjectState"),)
+    if not isinstance(state.schema_version, int) or isinstance(state.schema_version, bool):
+        issues.append(ValidationIssue("invalid_type", "schema_version", "expected an integer"))
+    elif state.schema_version != CURRENT_SCHEMA_VERSION:
+        issues.append(
+            ValidationIssue("unsupported_schema_version", "schema_version", f"supported version is {CURRENT_SCHEMA_VERSION}")
+        )
+    if not _is_non_empty_string(state.map_name):
+        issues.append(ValidationIssue("invalid_map_name", "map_name", "must be a non-empty string"))
+    if not _is_finite_number(state.map_width_hu) or state.map_width_hu <= 0:
+        issues.append(ValidationIssue("invalid_dimension", "map_width_hu", "must be a finite number > 0"))
+    if not _is_finite_number(state.map_height_hu) or state.map_height_hu <= 0:
+        issues.append(ValidationIssue("invalid_dimension", "map_height_hu", "must be a finite number > 0"))
+    if not isinstance(state.seed, int) or isinstance(state.seed, bool):
+        issues.append(ValidationIssue("invalid_seed", "seed", "must be an integer"))
+    if not isinstance(state.border_style, BorderStyle):
+        issues.append(ValidationIssue("invalid_enum", "border_style", "unsupported border style"))
+    if state.skybox is not None:
+        if not isinstance(state.skybox, SkyboxSettings):
+            issues.append(ValidationIssue("invalid_type", "skybox", "expected SkyboxSettings or None"))
+        else:
+            for code, name, message in state.skybox.issues():
+                issues.append(ValidationIssue(code, f"skybox.{name}", message))
+    _validate_textures(state.textures, issues)
+    _validate_base(state.be_base, Faction.BE, "be_base", issues)
+    _validate_base(state.nf_base, Faction.NF, "nf_base", issues)
+    resource_ids = _validate_resources(state.resources, issues)
+    junction_ids = _validate_junctions(state.junctions, issues)
+    _validate_build_plots(state.build_plots, issues)
+    _validate_manual_props(state.manual_props, issues)
+    _validate_generated_prop_overrides(state.generated_prop_overrides, issues)
+    used_ids = set(resource_ids)
+    _validate_routes(
+        state.routes,
+        used_ids,
+        resource_ids,
+        junction_ids,
+        {Faction.BE: state.be_base, Faction.NF: state.nf_base},
+        issues,
+    )
+
+    settings = state.terrain_settings
+    if not isinstance(settings, TerrainSettings):
+        issues.append(ValidationIssue("invalid_type", "terrain_settings", "expected TerrainSettings"))
+    else:
+        if not isinstance(settings.style, TerrainStyle):
+            issues.append(ValidationIssue("invalid_enum", "terrain_settings.style", "unsupported terrain style"))
+        if not _is_finite_number(settings.terrain_height_hu) or settings.terrain_height_hu < 0:
+            issues.append(ValidationIssue("invalid_height", "terrain_settings.terrain_height_hu", "must be a finite number >= 0"))
+        if not isinstance(settings.wall_shape, WallShape):
+            issues.append(ValidationIssue("invalid_enum", "terrain_settings.wall_shape", "unsupported wall shape"))
+        if not isinstance(settings.variation, TerrainVariation):
+            issues.append(ValidationIssue("invalid_enum", "terrain_settings.variation", "unsupported terrain variation"))
+        if not _is_finite_number(settings.default_route_width_hu) or settings.default_route_width_hu <= 0:
+            issues.append(
+                ValidationIssue(
+                    "invalid_width",
+                    "terrain_settings.default_route_width_hu",
+                    "must be a finite number > 0",
+                )
+            )
+        for pad_field in ("base_pad_radius_hu", "resource_pad_radius_hu"):
+            pad_value = getattr(settings, pad_field)
+            if pad_value is not None and (not _is_finite_number(pad_value) or pad_value <= 0):
+                issues.append(
+                    ValidationIssue("invalid_radius", f"terrain_settings.{pad_field}", "must be None or a finite number > 0")
+                )
+        for relief_field, minimum in (
+            ("floor_relief_hu", 0.0),
+            ("floor_relief_wavelength_hu", 1.0),
+            ("slope_irregularity_hu", 0.0),
+            ("smoothing_sigma_hu", 0.0),
+            ("junction_basin_radius_hu", 0.0),
+            ("route_path_width_hu", 0.0),
+            ("wall_roughness_hu", 0.0),
+            ("floor_hills_hu", 0.0),
+            ("cover_density", 0.0),
+            ("route_path_jitter_hu", 0.0),
+            ("edge_ridge_hu", 0.0),
+            ("route_track_width_hu", 0.0),
+            ("ground_patch_strength", 0.0),
+            ("wall_terrace_hu", 0.0),
+            ("wall_erosion_hu", 0.0),
+        ):
+            relief_value = getattr(settings, relief_field)
+            if not _is_finite_number(relief_value) or relief_value < minimum or (minimum > 0 and relief_value <= 0):
+                issues.append(
+                    ValidationIssue("invalid_relief", f"terrain_settings.{relief_field}", f"must be a finite number >= {minimum:g}")
+                )
+        if not isinstance(settings.walkability_overrides, tuple) or not all(
+            isinstance(item, tuple)
+            and len(item) == 3
+            and _is_finite_number(item[0])
+            and _is_finite_number(item[1])
+            and isinstance(item[2], bool)
+            for item in settings.walkability_overrides
+        ):
+            issues.append(
+                ValidationIssue(
+                    "invalid_walkability_override",
+                    "terrain_settings.walkability_overrides",
+                    "must be a tuple of (x, y, walkable) with finite x/y and boolean walkable",
+                )
+            )
+        if not isinstance(settings.sculpt_strokes, tuple):
+            issues.append(
+                ValidationIssue(
+                    "invalid_sculpt_stroke",
+                    "terrain_settings.sculpt_strokes",
+                    "must be a tuple of SculptStroke",
+                )
+            )
+        else:
+            for s_index, stroke in enumerate(settings.sculpt_strokes):
+                s_path = f"terrain_settings.sculpt_strokes[{s_index}]"
+                if not isinstance(stroke, SculptStroke):
+                    issues.append(ValidationIssue("invalid_sculpt_stroke", s_path, "expected a SculptStroke"))
+                    continue
+                if not isinstance(stroke.kind, SculptKind):
+                    issues.append(ValidationIssue("invalid_enum", f"{s_path}.kind", "unsupported sculpt kind"))
+                if not isinstance(stroke.points, tuple) or not stroke.points:
+                    issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.points", "must have at least one Point2D"))
+                else:
+                    for p_index, pt in enumerate(stroke.points):
+                        _validate_point(pt, f"{s_path}.points[{p_index}]", issues)
+                if not _is_finite_number(stroke.radius_hu) or stroke.radius_hu <= 0:
+                    issues.append(ValidationIssue("invalid_radius", f"{s_path}.radius_hu", "must be a finite number > 0"))
+                if not _is_finite_number(stroke.strength) or stroke.strength <= 0:
+                    issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.strength", "must be a finite number > 0"))
+                if stroke.target_height_hu is not None and not _is_finite_number(stroke.target_height_hu):
+                    issues.append(ValidationIssue("invalid_height", f"{s_path}.target_height_hu", "must be a finite number or None"))
+        if settings.heightmap_path is not None and not _is_non_empty_string(settings.heightmap_path):
+            issues.append(
+                ValidationIssue(
+                    "invalid_heightmap_path",
+                    "terrain_settings.heightmap_path",
+                    "must be a non-empty string when provided",
+                )
+            )
+        min_height = settings.heightmap_min_hu
+        max_height = settings.heightmap_max_hu
+        if (min_height is None) != (max_height is None):
+            issues.append(
+                ValidationIssue(
+                    "incomplete_heightmap_range",
+                    "terrain_settings",
+                    "heightmap_min_hu and heightmap_max_hu must be provided together",
+                )
+            )
+        elif min_height is not None and max_height is not None:
+            if not _is_finite_number(min_height) or not _is_finite_number(max_height):
+                issues.append(
+                    ValidationIssue(
+                        "invalid_heightmap_range",
+                        "terrain_settings",
+                        "heightmap HU range must contain finite numbers",
+                    )
+                )
+            elif max_height < min_height:
+                issues.append(
+                    ValidationIssue(
+                        "invalid_heightmap_range",
+                        "terrain_settings",
+                        "heightmap_max_hu must be >= heightmap_min_hu",
+                    )
+                )
+    analysis_settings = state.terrain_analysis_settings
+    if not isinstance(analysis_settings, TerrainAnalysisSettings):
+        issues.append(ValidationIssue("invalid_type", "terrain_analysis_settings", "expected TerrainAnalysisSettings"))
+    else:
+        threshold = analysis_settings.max_slope_degrees
+        if threshold is not None and (not _is_finite_number(threshold) or threshold < 0):
+            issues.append(
+                ValidationIssue(
+                    "invalid_slope_threshold",
+                    "terrain_analysis_settings.max_slope_degrees",
+                    "must be a finite number >= 0 or null",
+                )
+            )
+        spacing = analysis_settings.sampling_spacing_hu
+        if spacing is not None and (not _is_finite_number(spacing) or spacing <= 0):
+            issues.append(
+                ValidationIssue(
+                    "invalid_sampling_spacing",
+                    "terrain_analysis_settings.sampling_spacing_hu",
+                    "must be a finite number > 0 or null",
+                )
+            )
+    for name in ("minimap_width_px", "minimap_height_px"):
+        value = getattr(state, name)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+            issues.append(ValidationIssue("invalid_minimap_dimension", name, "must be an integer >= 2"))
+    terrain = state.terrain_result
+    if terrain is not None:
+        if not isinstance(terrain, TerrainResult):
+            issues.append(ValidationIssue("invalid_type", "terrain_result", "expected a TerrainResult or null"))
+        else:
+            field = terrain.heightfield
+            if not isinstance(field, HeightField):
+                issues.append(ValidationIssue("invalid_type", "terrain_result.heightfield", "expected a HeightField"))
+            else:
+                metadata = terrain.metadata
+                if not _is_finite_number(metadata.min_height_hu) or not _is_finite_number(metadata.max_height_hu):
+                    issues.append(ValidationIssue("invalid_terrain_metadata", "terrain_result.metadata", "height metadata must be finite"))
+                elif metadata.max_height_hu < metadata.min_height_hu:
+                    issues.append(ValidationIssue("invalid_terrain_metadata", "terrain_result.metadata", "max height must be >= min height"))
+                elif not math.isclose(metadata.min_height_hu, float(field.values.min()), rel_tol=0.0, abs_tol=1e-9) or not math.isclose(
+                    metadata.max_height_hu, float(field.values.max()), rel_tol=0.0, abs_tol=1e-9
+                ):
+                    issues.append(ValidationIssue("terrain_metadata_mismatch", "terrain_result.metadata", "height metadata must match the HeightField"))
+                if not isinstance(metadata.route_ids, tuple) or not all(isinstance(route_id, str) for route_id in metadata.route_ids):
+                    issues.append(ValidationIssue("invalid_terrain_metadata", "terrain_result.metadata.route_ids", "route_ids must be a tuple of strings"))
+                if not isinstance(terrain.style, TerrainStyle):
+                    issues.append(ValidationIssue("invalid_enum", "terrain_result.style", "unsupported terrain style"))
+                if not math.isclose(field.world_width_hu, state.map_width_hu, rel_tol=0.0, abs_tol=1e-9):
+                    issues.append(ValidationIssue("terrain_dimension_mismatch", "terrain_result.heightfield.world_width_hu", "must match map_width_hu"))
+                if not math.isclose(field.world_height_hu, state.map_height_hu, rel_tol=0.0, abs_tol=1e-9):
+                    issues.append(ValidationIssue("terrain_dimension_mismatch", "terrain_result.heightfield.world_height_hu", "must match map_height_hu"))
+                if isinstance(settings, TerrainSettings) and terrain.style is not settings.style:
+                    issues.append(ValidationIssue("terrain_style_mismatch", "terrain_result.style", "must match terrain_settings.style"))
+    return tuple(issues)
+
+
+def _validate_textures(textures: object, issues: list[ValidationIssue]) -> None:
+    if textures is None:
+        return
+    if not isinstance(textures, TextureSettings):
+        issues.append(ValidationIssue("invalid_type", "textures", "expected TextureSettings or None"))
+        return
+    slots = textures.slots
+    if not isinstance(slots, TextureSlots):
+        issues.append(ValidationIssue("invalid_type", "textures.slots", "expected TextureSlots"))
+    else:
+        for attr in (
+            "main_material",
+            "path_material",
+            "skybox_3d_material",
+            "track_overlay_material",
+            "border_material",
+        ):
+            val = getattr(slots, attr)
+            if val is not None and not is_valid_material_name(val):
+                issues.append(ValidationIssue("invalid_material", f"textures.slots.{attr}", "must be a valid VMF-safe material name"))
+        if slots.decal_materials is not None:
+            if not isinstance(slots.decal_materials, Sequence) or isinstance(slots.decal_materials, (str, bytes)):
+                issues.append(ValidationIssue("invalid_type", "textures.slots.decal_materials", "expected a sequence of material strings"))
+            else:
+                for idx, mat in enumerate(slots.decal_materials):
+                    if not is_valid_material_name(mat):
+                        issues.append(ValidationIssue("invalid_material", f"textures.slots.decal_materials[{idx}]", "must be a valid VMF-safe material name"))
+        if not isinstance(slots.auto_seamless, bool):
+            issues.append(ValidationIssue("invalid_type", "textures.slots.auto_seamless", "must be a boolean"))
+        if slots.seamless_repeat_hu is not None:
+            low, high = SEAMLESS_REPEAT_HU_RANGE
+            if not _is_finite_number(slots.seamless_repeat_hu) or not (low <= float(slots.seamless_repeat_hu) <= high):
+                issues.append(ValidationIssue("invalid_seamless_repeat", "textures.slots.seamless_repeat_hu", f"must lie in [{low}, {high}]"))
+    look = textures.look
+    if not isinstance(look, TextureBlendLook):
+        issues.append(ValidationIssue("invalid_type", "textures.look", "expected TextureBlendLook"))
+    else:
+        for attr, bounds in (
+            ("slope_threshold_degrees", SLOPE_THRESHOLD_RANGE_DEG),
+            ("altitude_blend_strength", ALTITUDE_BLEND_RANGE),
+            ("route_base_wear", ROUTE_BASE_WEAR_RANGE),
+            ("track_width_scale", TRACK_WIDTH_SCALE_RANGE),
+        ):
+            val = getattr(look, attr)
+            if not _is_finite_number(val) or not (bounds[0] <= float(val) <= bounds[1]):
+                issues.append(ValidationIssue("invalid_look_value", f"textures.look.{attr}", f"must lie in [{bounds[0]}, {bounds[1]}]"))
+        if not isinstance(look.track_overlay_mode, str) or look.track_overlay_mode not in TRACK_OVERLAY_MODES:
+            issues.append(
+                ValidationIssue(
+                    "invalid_look_value",
+                    "textures.look.track_overlay_mode",
+                    f"must be one of {TRACK_OVERLAY_MODES}",
+                )
+            )
+        if look.ground_noise_strength is not None:
+            low, high = GROUND_NOISE_RANGE
+            if not _is_finite_number(look.ground_noise_strength) or not (low <= float(look.ground_noise_strength) <= high):
+                issues.append(ValidationIssue("invalid_look_value", "textures.look.ground_noise_strength", f"must lie in [{low}, {high}]"))
+    atmos = textures.atmosphere
+    if atmos is not None:
+        if not isinstance(atmos, BiomeAtmosphere):
+            issues.append(ValidationIssue("invalid_type", "textures.atmosphere", "expected BiomeAtmosphere or None"))
+        else:
+            for code, field_name, message in atmos.issues():
+                issues.append(ValidationIssue(code, f"textures.atmosphere.{field_name}", message))
+
+
+def ensure_valid(state: ProjectState) -> ProjectState:
+    """Raise a structured error if ``state`` is invalid, otherwise return it."""
+
+    issues = validate_project_state(state)
+    if issues:
+        raise StateValidationError(issues)
+    return state

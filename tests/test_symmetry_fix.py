@@ -1,0 +1,671 @@
+"""Tests for structure-preserving symmetry measurement, repair & Undo/Redo (D-165)."""
+
+from __future__ import annotations
+
+import math
+
+import pytest
+
+from core import (
+    Base,
+    BuildPlot,
+    Faction,
+    FixSymmetry,
+    Junction,
+    ManualProp,
+    Point2D,
+    ProjectState,
+    Resource,
+    Route,
+    RouteEndpoint,
+    RouteType,
+    SculptKind,
+    SculptStroke,
+    SymmetryFixOptions,
+    SymmetryMode,
+    SymmetryStrategy,
+    TerrainSettings,
+    TerrainStyle,
+    analyze_layout,
+    average_symmetric_yaw,
+    ensure_valid,
+    evaluate_catmull_rom,
+    fix_symmetry,
+    format_symmetry_report,
+    generate_terrain,
+    measure_symmetry,
+    resolve_symmetry_mode,
+    symmetric_point,
+    symmetric_yaw,
+    transform_point,
+)
+from ui.project_controller import ProjectController
+
+
+def _base_state(
+    *,
+    width: float = 24576.0,
+    height: float = 20480.0,
+    style: TerrainStyle = TerrainStyle.CANYON,
+    be_base: Base | None = Base(Faction.BE, -9000.0, -4000.0),
+    nf_base: Base | None = Base(Faction.NF, 9400.0, 3600.0),
+    resources: tuple[Resource, ...] = (),
+    junctions: tuple[Junction, ...] = (),
+    routes: tuple[Route, ...] = (),
+    build_plots: tuple[BuildPlot, ...] = (),
+    manual_props: tuple[ManualProp, ...] = (),
+    sculpt_strokes: tuple[SculptStroke, ...] = (),
+    walkability_overrides: tuple[tuple[float, float, bool], ...] = (),
+) -> ProjectState:
+    return ProjectState(
+        map_name="sym_test",
+        map_width_hu=width,
+        map_height_hu=height,
+        seed=42,
+        be_base=be_base,
+        nf_base=nf_base,
+        resources=resources,
+        junctions=junctions,
+        routes=routes,
+        build_plots=build_plots,
+        manual_props=manual_props,
+        terrain_settings=TerrainSettings(
+            style=style,
+            terrain_height_hu=768.0,
+            sculpt_strokes=sculpt_strokes,
+            walkability_overrides=walkability_overrides,
+        ),
+    )
+
+
+def test_basic_point_and_yaw_symmetry_math() -> None:
+    p = Point2D(1200.0, -800.0)
+    assert symmetric_point(p, SymmetryMode.OFF) is None
+    assert symmetric_point(p, SymmetryMode.POINT_180) == Point2D(-1200.0, 800.0)
+    assert symmetric_point(p, SymmetryMode.MIRROR_X) == Point2D(-1200.0, -800.0)
+    assert symmetric_point(p, SymmetryMode.MIRROR_Y) == Point2D(1200.0, 800.0)
+
+    assert symmetric_yaw(30.0, SymmetryMode.POINT_180) == pytest.approx(210.0)
+    assert symmetric_yaw(30.0, SymmetryMode.MIRROR_X) == pytest.approx(150.0)
+    assert symmetric_yaw(30.0, SymmetryMode.MIRROR_Y) == pytest.approx(330.0)
+
+    # Circular wrap-around average: 355° and (5° mirrored by 180° -> 185°; b_in_a = 5°) => 0° and 180°
+    ya, yb = average_symmetric_yaw(355.0, 185.0, SymmetryMode.POINT_180)
+    assert min(ya, 360.0 - ya) < 1e-6
+    assert abs(yb - 180.0) < 1e-6
+
+
+def test_auto_mode_detection_matches_landscape_archetypes() -> None:
+    canyon = _base_state(style=TerrainStyle.CANYON)
+    assert resolve_symmetry_mode(canyon, SymmetryMode.OFF) is SymmetryMode.POINT_180
+
+    islands = _base_state(style=TerrainStyle.ISLANDS)
+    assert resolve_symmetry_mode(islands, SymmetryMode.OFF) is SymmetryMode.POINT_180
+
+    coast_we = _base_state(
+        style=TerrainStyle.COAST,
+        be_base=Base(Faction.BE, -8000.0, 1000.0),
+        nf_base=Base(Faction.NF, 8200.0, 1100.0),
+    )
+    assert resolve_symmetry_mode(coast_we, SymmetryMode.OFF) is SymmetryMode.MIRROR_X
+
+    coast_ns = _base_state(
+        style=TerrainStyle.COAST,
+        be_base=Base(Faction.BE, -1000.0, -7500.0),
+        nf_base=Base(Faction.NF, -1200.0, 7400.0),
+    )
+    assert resolve_symmetry_mode(coast_ns, SymmetryMode.OFF) is SymmetryMode.MIRROR_Y
+
+    flat_mx = _base_state(
+        style=TerrainStyle.FLAT,
+        be_base=Base(Faction.BE, -7000.0, 3000.0),
+        nf_base=Base(Faction.NF, 7100.0, 3050.0),
+    )
+    assert resolve_symmetry_mode(flat_mx, SymmetryMode.OFF) is SymmetryMode.MIRROR_X
+
+
+def test_bases_balanced_missing_mirrored_and_collapse_protected() -> None:
+    # 1. Both bases slightly uneven -> averaged symmetrically
+    state = _base_state(
+        be_base=Base(Faction.BE, -9000.0, -4000.0),
+        nf_base=Base(Faction.NF, 9400.0, 3600.0),
+    )
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res.changed
+    assert res.state.be_base == Base(Faction.BE, -9200.0, -3800.0)
+    assert res.state.nf_base == Base(Faction.NF, 9200.0, 3800.0)
+    assert res.after.is_symmetric
+
+    # 2. Only BE base placed -> NF base mirrored automatically
+    only_be = _base_state(be_base=Base(Faction.BE, -8000.0, -2000.0), nf_base=None)
+    res2 = fix_symmetry(only_be, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res2.state.nf_base == Base(Faction.NF, 8000.0, 2000.0)
+    assert res2.report.bases_added == 1
+
+    # 3. Collapse guard: BE & NF along Y axis (x ~ 0), user forces MIRROR_X -> must NOT collapse!
+    ns_bases = _base_state(
+        be_base=Base(Faction.BE, -100.0, -7000.0),
+        nf_base=Base(Faction.NF, 100.0, 7000.0),
+    )
+    res3 = fix_symmetry(ns_bases, SymmetryFixOptions(mode=SymmetryMode.MIRROR_X))
+    assert res3.report.warnings
+    assert res3.state.be_base == ns_bases.be_base
+    assert res3.state.nf_base == ns_bases.nf_base
+
+
+def test_structure_preserving_nodes_pair_center_snap_and_unmatched_mirror() -> None:
+    # 2 BE-side + 2 slightly shifted NF-side resources, 1 slightly off-center contested resource,
+    # and 1 extra BE-only flank resource far from the others.
+    resources = (
+        Resource("res-be-1", -5000.0, -2000.0),
+        Resource("res-nf-1", 5300.0, 1800.0),
+        Resource("res-be-2", -4500.0, 3200.0),
+        Resource("res-nf-2", 4200.0, -3000.0),
+        Resource("res-mid", 80.0, -40.0),          # contested center -> must snap to (0, 0), NOT double!
+        Resource("res-be-flank", -7500.0, 5200.0), # one-sided -> kept + mirrored counterpart!
+    )
+    state = _base_state(resources=resources)
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res.changed
+    assert res.after.is_symmetric
+    assert res.after.max_position_error_hu <= 1e-6
+
+    # Count: 4 paired + 1 snapped center + 1 original flank + 1 mirrored flank = 7 (NOT 8!)
+    assert len(res.state.resources) == 7
+    by_id = {r.resource_id: r for r in res.state.resources}
+    assert by_id["res-mid"].x == pytest.approx(0.0)
+    assert by_id["res-mid"].y == pytest.approx(0.0)
+    assert by_id["res-be-1"].x == pytest.approx(-5150.0)
+    assert by_id["res-be-1"].y == pytest.approx(-1900.0)
+    assert by_id["res-nf-1"].x == pytest.approx(5150.0)
+    assert by_id["res-nf-1"].y == pytest.approx(1900.0)
+    # Original one-sided flank kept at exact spot, mirrored counterpart added
+    assert by_id["res-be-flank"].x == pytest.approx(-7500.0)
+    assert by_id["res-be-flank"].y == pytest.approx(5200.0)
+    mirrored_flanks = [r for r in res.state.resources if r.resource_id.startswith("resource-sym-")]
+    assert len(mirrored_flanks) == 1
+    assert mirrored_flanks[0].x == pytest.approx(7500.0)
+    assert mirrored_flanks[0].y == pytest.approx(-5200.0)
+
+
+def test_routes_splines_connectivity_and_idempotence() -> None:
+    be = Base(Faction.BE, -9000.0, -3000.0)
+    nf = Base(Faction.NF, 9400.0, 2600.0)
+    j_be = Junction("j-be", -4000.0, 2500.0)
+    j_nf = Junction("j-nf", 4400.0, -2100.0)
+    r_mid = Resource("r-mid", 110.0, -70.0)
+    r_flank = Resource("r-flank", -6000.0, 5000.0)
+
+    # 1) Direct BE <-> NF spline route (self-symmetric bridge) with slightly skewed handles
+    bridge_cp = (
+        Point2D(be.x, be.y),
+        Point2D(-3000.0, -1200.0),
+        Point2D(100.0, 50.0),
+        Point2D(3200.0, 900.0),
+        Point2D(nf.x, nf.y),
+    )
+    bridge = Route(
+        route_id="main-bridge",
+        route_type=RouteType.MAIN,
+        points=evaluate_catmull_rom(bridge_cp),
+        width_hu=1024.0,
+        start_endpoint=RouteEndpoint.base(Faction.BE),
+        end_endpoint=RouteEndpoint.base(Faction.NF),
+        control_points=bridge_cp,
+    )
+
+    # 2) Paired flank routes (one MAIN 1024, one SIDE 800 -> unified to MAIN 912)
+    flank_be = Route(
+        route_id="flank-be",
+        route_type=RouteType.MAIN,
+        points=(Point2D(be.x, be.y), Point2D(-7000.0, 400.0), Point2D(j_be.x, j_be.y)),
+        width_hu=1024.0,
+        start_endpoint=RouteEndpoint.base(Faction.BE),
+        end_endpoint=RouteEndpoint.junction("j-be"),
+    )
+    flank_nf = Route(
+        route_id="flank-nf",
+        route_type=RouteType.SIDE,
+        points=(Point2D(nf.x, nf.y), Point2D(6600.0, -200.0), Point2D(j_nf.x, j_nf.y)),
+        width_hu=800.0,
+        start_endpoint=RouteEndpoint.base(Faction.NF),
+        end_endpoint=RouteEndpoint.junction("j-nf"),
+    )
+
+    # 3) One-sided branch from j-be to r-flank -> must be preserved + mirrored to j-nf <-> mirrored resource!
+    branch_be = Route(
+        route_id="branch-be",
+        route_type=RouteType.SIDE,
+        points=(Point2D(j_be.x, j_be.y), Point2D(-5200.0, 3900.0), Point2D(r_flank.x, r_flank.y)),
+        width_hu=768.0,
+        start_endpoint=RouteEndpoint.junction("j-be"),
+        end_endpoint=RouteEndpoint.resource("r-flank"),
+    )
+
+    # 4) Spur from j-be to center resource -> paired mirror spur from j-nf to r-mid!
+    spur_be = Route(
+        route_id="spur-be",
+        route_type=RouteType.SIDE,
+        points=(Point2D(j_be.x, j_be.y), Point2D(r_mid.x, r_mid.y)),
+        width_hu=768.0,
+        start_endpoint=RouteEndpoint.junction("j-be"),
+        end_endpoint=RouteEndpoint.resource("r-mid"),
+    )
+
+    state = _base_state(
+        be_base=be,
+        nf_base=nf,
+        resources=(r_mid, r_flank),
+        junctions=(j_be, j_nf),
+        routes=(bridge, flank_be, flank_nf, branch_be, spur_be),
+    )
+
+    before_analysis = analyze_layout(state)
+    assert before_analysis.connectivity.base_connectivity
+
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res.changed
+    assert res.terrain_invalidated
+    ensure_valid(res.state)
+    assert res.after.is_symmetric
+
+    after_analysis = analyze_layout(res.state)
+    assert after_analysis.connectivity.base_connectivity
+    assert after_analysis.connectivity.unreachable_resources == ()
+    # Redundancy improved from 1 to >= 2 because spur-be was mirrored across center resource!
+    assert after_analysis.route_redundancy.edge_disjoint_paths_be_nf >= before_analysis.route_redundancy.edge_disjoint_paths_be_nf
+
+    # Check spline bridge preserved control_points & exact symmetry
+    routes_by_id = {r.route_id: r for r in res.state.routes}
+    fixed_bridge = routes_by_id["main-bridge"]
+    assert fixed_bridge.control_points is not None
+    assert len(fixed_bridge.control_points) == 5
+    mid_cp = fixed_bridge.control_points[2]
+    assert mid_cp.x == pytest.approx(0.0, abs=1e-6)
+    assert mid_cp.y == pytest.approx(0.0, abs=1e-6)
+    assert fixed_bridge.points[0] == Point2D(res.state.be_base.x, res.state.be_base.y)
+    assert fixed_bridge.points[-1] == Point2D(res.state.nf_base.x, res.state.nf_base.y)
+
+    # Check paired routes unified type & width
+    assert routes_by_id["flank-be"].route_type is RouteType.MAIN
+    assert routes_by_id["flank-nf"].route_type is RouteType.MAIN
+    assert routes_by_id["flank-be"].width_hu == pytest.approx(912.0)
+    assert routes_by_id["flank-nf"].width_hu == pytest.approx(912.0)
+
+    # Idempotence: second fix must be an exact no-op
+    res_again = fix_symmetry(res.state, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert not res_again.changed
+    assert res_again.state == res.state
+    assert "Fixed 180° symmetry" in format_symmetry_report(res.report)
+
+
+def test_axis_road_vs_bow_route_under_mirror_x() -> None:
+    j_north = Junction("j-n", 40.0, 5000.0)
+    j_south = Junction("j-s", -30.0, -5000.0)
+    # 1) Road hugging X=0 axis -> stays 1 road snapped to X=0
+    axis_road = Route(
+        "axis-road",
+        RouteType.MAIN,
+        (Point2D(40.0, 5000.0), Point2D(60.0, 0.0), Point2D(-30.0, -5000.0)),
+        1024.0,
+        RouteEndpoint.junction("j-n"),
+        RouteEndpoint.junction("j-s"),
+    )
+    # 2) Bow route curving far west (-3500, 0) -> gets mirrored east bow (+3500, 0)!
+    west_bow = Route(
+        "west-bow",
+        RouteType.SIDE,
+        (Point2D(40.0, 5000.0), Point2D(-3500.0, 0.0), Point2D(-30.0, -5000.0)),
+        768.0,
+        RouteEndpoint.junction("j-n"),
+        RouteEndpoint.junction("j-s"),
+    )
+    state = _base_state(
+        style=TerrainStyle.COAST,
+        be_base=Base(Faction.BE, -8000.0, 0.0),
+        nf_base=Base(Faction.NF, 8000.0, 0.0),
+        junctions=(j_north, j_south),
+        routes=(axis_road, west_bow),
+    )
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.MIRROR_X))
+    assert res.after.is_symmetric
+    assert len(res.state.routes) == 3  # 1 axis road + west bow + mirrored east bow
+    r_axis = next(r for r in res.state.routes if r.route_id == "axis-road")
+    assert all(abs(p.x) < 1e-6 for p in r_axis.points)
+    mir_bows = [r for r in res.state.routes if r.route_id.startswith("route-sym-")]
+    assert len(mir_bows) == 1
+    assert any(p.x > 3000.0 for p in mir_bows[0].points)
+
+
+def test_plots_props_sculpts_and_walkability_overrides() -> None:
+    plots = (
+        BuildPlot("p-be-1", -6000.0, -2000.0, 1400.0, Faction.BE),
+        BuildPlot("p-nf-1", 6200.0, 1900.0, 1600.0, Faction.NF),
+        BuildPlot("p-be-extra", -4000.0, 4000.0, 1536.0, Faction.BE),
+        BuildPlot("p-mid", 50.0, -40.0, 1536.0, None),
+    )
+    props = (
+        ManualProp("tree-a", "tree", -3000.0, 1000.0, yaw_degrees=355.0, variant=2, z_offset_hu=4.0),
+        ManualProp("tree-b", "tree", 3100.0, -1050.0, yaw_degrees=185.0, variant=0, z_offset_hu=8.0),
+        ManualProp("rock-one", "rock_large", -5000.0, 2500.0, yaw_degrees=45.0, variant=1, z_offset_hu=0.0),
+    )
+    # One already-symmetric sculpt pair (must NOT double!) + one one-sided sculpt stroke (must mirror!)
+    sculpts = (
+        SculptStroke(SculptKind.RAISE, (Point2D(-4000.0, -1000.0), Point2D(-3500.0, -1200.0)), 600.0, 120.0),
+        SculptStroke(SculptKind.RAISE, (Point2D(4000.0, 1000.0), Point2D(3500.0, 1200.0)), 600.0, 120.0),
+        SculptStroke(SculptKind.LOWER, (Point2D(-2000.0, 4000.0),), 500.0, 90.0),
+    )
+    overrides = ((-3000.0, 2000.0, True),)
+
+    state = _base_state(
+        be_base=Base(Faction.BE, -8000.0, -2000.0),
+        nf_base=Base(Faction.NF, 8000.0, 2000.0),
+        build_plots=plots,
+        manual_props=props,
+        sculpt_strokes=sculpts,
+        walkability_overrides=overrides,
+    )
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res.changed
+    assert res.after.is_symmetric
+
+    # Plots: 2 paired + 1 mirrored BE-extra (now NF) + 1 center shared = 5
+    assert len(res.state.build_plots) == 5
+    by_pid = {p.plot_id: p for p in res.state.build_plots}
+    assert by_pid["p-be-1"].radius_hu == pytest.approx(1500.0)
+    assert by_pid["p-nf-1"].radius_hu == pytest.approx(1500.0)
+    assert by_pid["p-mid"].x == pytest.approx(0.0) and by_pid["p-mid"].faction is None
+    mir_plot = next(p for p in res.state.build_plots if p.plot_id.startswith("plot-sym-"))
+    assert mir_plot.faction is Faction.NF
+    assert mir_plot.x == pytest.approx(4000.0) and mir_plot.y == pytest.approx(-4000.0)
+
+    # Props: 2 balanced trees + 1 original rock + 1 mirrored rock = 4
+    assert len(res.state.manual_props) == 4
+    p_by_id = {p.prop_id: p for p in res.state.manual_props}
+    assert p_by_id["tree-a"].variant == p_by_id["tree-b"].variant
+    assert p_by_id["tree-a"].z_offset_hu == pytest.approx(6.0)
+    assert p_by_id["tree-b"].z_offset_hu == pytest.approx(6.0)
+    mir_rock = next(p for p in res.state.manual_props if p.prop_id.startswith("prop-sym-"))
+    assert mir_rock.kind_id == "rock_large"
+    assert mir_rock.yaw_degrees == pytest.approx(225.0)
+
+    # Sculpts: 2 (already-symmetric pair NOT doubled!) + 2 (mirrored one-sided) = 4
+    assert len(res.state.terrain_settings.sculpt_strokes) == 4
+
+    # Walkability overrides: 1 original + 1 mirrored = 2
+    assert len(res.state.terrain_settings.walkability_overrides) == 2
+
+    # Idempotent
+    assert not fix_symmetry(res.state, SymmetryFixOptions(mode=SymmetryMode.POINT_180)).changed
+
+
+def test_mirror_be_to_nf_preserves_center_and_crossing_route() -> None:
+    be = Base(Faction.BE, -8000.0, -2000.0)
+    nf = Base(Faction.NF, 9500.0, 1000.0)
+    res_be = Resource("res-be", -5000.0, 2000.0)
+    res_nf_old = Resource("res-nf-junk", 2000.0, 5000.0)
+    res_center = Resource("res-center", 60.0, -50.0)
+    main_route = Route(
+        "r-main",
+        RouteType.MAIN,
+        (Point2D(be.x, be.y), Point2D(-4000.0, -1500.0), Point2D(500.0, 300.0), Point2D(nf.x, nf.y)),
+        1024.0,
+        RouteEndpoint.base(Faction.BE),
+        RouteEndpoint.base(Faction.NF),
+    )
+    be_branch = Route(
+        "r-be-branch",
+        RouteType.SIDE,
+        (Point2D(be.x, be.y), Point2D(res_be.x, res_be.y)),
+        768.0,
+        RouteEndpoint.base(Faction.BE),
+        RouteEndpoint.resource("res-be"),
+    )
+    state = _base_state(
+        be_base=be,
+        nf_base=nf,
+        resources=(res_be, res_nf_old, res_center),
+        routes=(main_route, be_branch),
+    )
+    res = fix_symmetry(
+        state,
+        SymmetryFixOptions(mode=SymmetryMode.POINT_180, strategy=SymmetryStrategy.MIRROR_BE_TO_NF),
+    )
+    assert res.changed
+    ensure_valid(res.state)
+    assert res.state.be_base == be
+    assert res.state.nf_base == Base(Faction.NF, 8000.0, 2000.0)
+    assert res.after.is_symmetric
+    # Center resource preserved at (0, 0), BE resource mirrored to (5000, -2000), NF junk replaced
+    by_id = {r.resource_id: r for r in res.state.resources}
+    assert "res-center" in by_id and by_id["res-center"].x == pytest.approx(0.0)
+    assert any(abs(r.x - 5000.0) < 1e-3 and abs(r.y + 2000.0) < 1e-3 for r in res.state.resources)
+    # Main crossing route still connects BE <-> NF!
+    analysis = analyze_layout(res.state)
+    assert analysis.connectivity.base_connectivity
+
+
+def test_controller_undo_redo_and_props_only_preserves_terrain() -> None:
+    # Already-symmetric layout + generated terrain + 1 asymmetric manual prop
+    sym_state = _base_state(
+        style=TerrainStyle.FLAT,
+        be_base=Base(Faction.BE, -6000.0, 0.0),
+        nf_base=Base(Faction.NF, 6000.0, 0.0),
+        manual_props=(ManualProp("p1", "tree", -2000.0, 1500.0, yaw_degrees=30.0),),
+    )
+    terrain = generate_terrain(sym_state, grid_width=17, grid_height=17)
+    with_terrain = ProjectState(
+        map_name=sym_state.map_name,
+        map_width_hu=sym_state.map_width_hu,
+        map_height_hu=sym_state.map_height_hu,
+        seed=sym_state.seed,
+        be_base=sym_state.be_base,
+        nf_base=sym_state.nf_base,
+        manual_props=sym_state.manual_props,
+        terrain_settings=sym_state.terrain_settings,
+        terrain_result=terrain,
+    )
+    controller = ProjectController(with_terrain)
+    result = controller.fix_symmetry(SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert result.changed
+    assert not result.terrain_invalidated
+    assert controller.state.terrain_result is terrain  # Terrain NOT unnecessarily invalidated!
+    assert len(controller.state.manual_props) == 2
+
+    # Second call is a no-op and does NOT add an undo entry
+    second = controller.fix_symmetry(SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert not second.changed
+
+    # Single Ctrl+Z restores exact original state
+    controller.undo()
+    assert len(controller.state.manual_props) == 1
+    assert controller.state.terrain_result is terrain
+
+    # Redo restores symmetric state
+    controller.redo()
+    assert len(controller.state.manual_props) == 2
+
+
+def test_controller_combined_layout_and_props_with_committed_terrain() -> None:
+    mixed = _base_state(
+        style=TerrainStyle.FLAT,
+        be_base=Base(Faction.BE, -6000.0, 0.0),
+        nf_base=Base(Faction.NF, 6400.0, 200.0),
+        manual_props=(ManualProp("p1", "tree", -2000.0, 1500.0, yaw_degrees=30.0),),
+    )
+    terrain = generate_terrain(mixed, grid_width=17, grid_height=17)
+    with_terrain = ProjectState(
+        map_name=mixed.map_name,
+        map_width_hu=mixed.map_width_hu,
+        map_height_hu=mixed.map_height_hu,
+        seed=mixed.seed,
+        be_base=mixed.be_base,
+        nf_base=mixed.nf_base,
+        manual_props=mixed.manual_props,
+        terrain_settings=mixed.terrain_settings,
+        terrain_result=terrain,
+    )
+    controller = ProjectController(with_terrain)
+    result = controller.fix_symmetry(SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert result.changed
+    assert result.terrain_invalidated
+    assert len(controller.state.manual_props) == 2
+    assert controller.state.be_base == Base(Faction.BE, -6200.0, -100.0)
+    assert controller.state.nf_base == Base(Faction.NF, 6200.0, 100.0)
+
+    # Single undo restores BOTH old bases, old props, and old committed terrain!
+    controller.undo()
+    assert len(controller.state.manual_props) == 1
+    assert controller.state.be_base == mixed.be_base
+    assert controller.state.terrain_result is terrain
+
+
+def test_ui_fix_symmetry_button_menu_and_vmf_visibility() -> None:
+    from PySide6.QtWidgets import QApplication
+    from ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+
+    state = _base_state(
+        style=TerrainStyle.CANYON,
+        be_base=Base(Faction.BE, -8000.0, -3000.0),
+        nf_base=Base(Faction.NF, 8400.0, 2600.0),
+        resources=(
+            Resource("r-mid", 75.0, -50.0),
+            Resource("r-be", -5000.0, 2000.0),
+        ),
+    )
+    win = MainWindow(ProjectController(state), settings=None, game_dir=None)
+    try:
+        bar = win.map_editor.layers_bar
+        btn = bar.fix_symmetry_button
+        assert btn.isVisibleTo(bar)
+
+        # Live status check updates before menu shows
+        btn._refresh_status_label()
+        assert "max Δ" in btn._status_action.text()
+
+        # 1-click button click fixes symmetry
+        btn.click()
+        assert win.controller.measure_symmetry(SymmetryMode.POINT_180).is_symmetric
+        assert len(win.controller.draft_state.resources) == 3  # center snapped + r-be + mirrored partner
+
+        # Live status now reports already symmetric
+        btn._refresh_status_label()
+        assert "Already symmetric" in btn._status_action.text()
+
+        # VMF mode hides the Fix Sym button
+        bar.set_vmf_mode(True)
+        assert not btn.isVisibleTo(bar)
+        bar.set_vmf_mode(False)
+        assert btn.isVisibleTo(bar)
+
+        # Edit menu action exists & works after Undo
+        win._undo()
+        assert not win.controller.measure_symmetry(SymmetryMode.POINT_180).is_symmetric
+        win._actions["fix_symmetry"].trigger()
+        assert win.controller.measure_symmetry(SymmetryMode.POINT_180).is_symmetric
+        # Axis flash activated on Fix Sym
+        assert win.map_editor._flash_symmetry_mode is SymmetryMode.POINT_180
+
+        # Split button uses dedicated non-clipped stylesheet objectName
+        assert btn.objectName() == "mapLayerSplitButton"
+
+        # Dropdown 4-Way Straighten action straightens slanted bases onto Y=0
+        btn._act_straighten_4way.trigger()
+        assert win.controller.measure_symmetry(SymmetryMode.QUAD_XY).is_symmetric
+        assert win.controller.draft_state.be_base.y == pytest.approx(0.0, abs=1e-6)
+        assert win.controller.draft_state.nf_base.y == pytest.approx(0.0, abs=1e-6)
+        assert win.map_editor._flash_symmetry_mode is SymmetryMode.QUAD_XY
+    finally:
+        win.controller._saved_state = win.controller.document_state
+        win.close()
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_quad_xy_straightens_slanted_parallelogram_without_doubling_nodes() -> None:
+    """Exact user scenario: 180°-symmetric slanted parallelogram straightened into a clean diamond."""
+
+    nf = Base(Faction.NF, -7800.0, 3200.0)
+    be = Base(Faction.BE, 7800.0, -3200.0)
+    r1 = Resource("resource-1", 2300.0, 5600.0)
+    r2 = Resource("resource-2", -2300.0, -5600.0)
+    routes = (
+        Route("r-main", RouteType.MAIN, (Point2D(nf.x, nf.y), Point2D(be.x, be.y)), 1024.0, RouteEndpoint.base(Faction.NF), RouteEndpoint.base(Faction.BE)),
+        Route("r-nf-1", RouteType.SIDE, (Point2D(nf.x, nf.y), Point2D(r1.x, r1.y)), 1024.0, RouteEndpoint.base(Faction.NF), RouteEndpoint.resource("resource-1")),
+        Route("r-be-2", RouteType.SIDE, (Point2D(be.x, be.y), Point2D(r2.x, r2.y)), 1024.0, RouteEndpoint.base(Faction.BE), RouteEndpoint.resource("resource-2")),
+        Route("r-nf-2", RouteType.SIDE, (Point2D(nf.x, nf.y), Point2D(r2.x, r2.y)), 1024.0, RouteEndpoint.base(Faction.NF), RouteEndpoint.resource("resource-2")),
+        Route("r-be-1", RouteType.SIDE, (Point2D(be.x, be.y), Point2D(r1.x, r1.y)), 1024.0, RouteEndpoint.base(Faction.BE), RouteEndpoint.resource("resource-1")),
+        Route("r-mid", RouteType.SIDE, (Point2D(r1.x, r1.y), Point2D(r2.x, r2.y)), 1024.0, RouteEndpoint.resource("resource-1"), RouteEndpoint.resource("resource-2")),
+    )
+    state = _base_state(
+        width=22528.0,
+        height=16384.0,
+        be_base=be,
+        nf_base=nf,
+        resources=(r1, r2),
+        routes=routes,
+    )
+    # Already 180° symmetric, NOT 4-way symmetric
+    assert measure_symmetry(state, SymmetryMode.POINT_180).is_symmetric
+    assert not measure_symmetry(state, SymmetryMode.QUAD_XY).is_symmetric
+
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.QUAD_XY))
+    assert res.changed
+    ensure_valid(res.state)
+
+    # Exact structure preserved: still 2 resources and 6 routes (ZERO duplication!)
+    assert len(res.state.resources) == 2
+    assert len(res.state.routes) == 6
+    assert res.state.nf_base == Base(Faction.NF, -7800.0, 0.0)
+    assert res.state.be_base == Base(Faction.BE, 7800.0, 0.0)
+    by_id = {r.resource_id: r for r in res.state.resources}
+    assert by_id["resource-1"].x == pytest.approx(0.0, abs=1e-6)
+    assert by_id["resource-1"].y == pytest.approx(5600.0, abs=1e-6)
+    assert by_id["resource-2"].x == pytest.approx(0.0, abs=1e-6)
+    assert by_id["resource-2"].y == pytest.approx(-5600.0, abs=1e-6)
+
+    # Symmetric under ALL THREE groups simultaneously (Mirror X, Mirror Y, 180° Point, and 4-Way!)
+    assert res.after.is_symmetric
+    assert measure_symmetry(res.state, SymmetryMode.MIRROR_X).is_symmetric
+    assert measure_symmetry(res.state, SymmetryMode.MIRROR_Y).is_symmetric
+    assert measure_symmetry(res.state, SymmetryMode.POINT_180).is_symmetric
+
+    # Every resource now equidistant from BE and NF (delta = 0 HU!)
+    analysis = analyze_layout(res.state)
+    assert analysis.connectivity.base_connectivity
+    assert analysis.route_redundancy.edge_disjoint_paths_be_nf == 3
+    for ra in analysis.resources:
+        assert ra.absolute_delta_hu == pytest.approx(0.0, abs=1e-3)
+
+    # 100% idempotent
+    assert not fix_symmetry(res.state, SymmetryFixOptions(mode=SymmetryMode.QUAD_XY)).changed
+
+
+def test_quad_xy_completes_three_of_four_corners_and_preserves_plot_factions() -> None:
+    state = _base_state(
+        be_base=Base(Faction.BE, -8000.0, 200.0),
+        nf_base=Base(Faction.NF, 8200.0, -200.0),
+        resources=(
+            Resource("c1", -5100.0, 4000.0),
+            Resource("c2", 4900.0, 4100.0),
+            Resource("c3", -5000.0, -3900.0),
+            # 4th corner (+5000, -4000) missing -> should complete to 4 exact corners!
+        ),
+        build_plots=(
+            BuildPlot("be-top", -6000.0, 3000.0, 1536.0, Faction.BE),
+        ),
+    )
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.QUAD_XY))
+    assert res.changed
+    assert res.after.is_symmetric
+    assert len(res.state.resources) == 4
+    # 1 BE plot on top-left -> 4 plots: 2 BE plots on left (top+bottom) and 2 NF plots on right (top+bottom)!
+    assert len(res.state.build_plots) == 4
+    be_plots = [p for p in res.state.build_plots if p.faction is Faction.BE]
+    nf_plots = [p for p in res.state.build_plots if p.faction is Faction.NF]
+    assert len(be_plots) == 2 and all(p.x < 0.0 for p in be_plots)
+    assert len(nf_plots) == 2 and all(p.x > 0.0 for p in nf_plots)
+    assert not fix_symmetry(res.state, SymmetryFixOptions(mode=SymmetryMode.QUAD_XY)).changed
