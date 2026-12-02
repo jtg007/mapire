@@ -47,6 +47,12 @@
 - **Preview = Export:** the heights inspected in 2D/3D are the exact displacement vertices written to VMF.
 - **Non-destructive VMF editing:** existing `.vmf` files stay untouched on disk while edits live in a sidecar.
 
+<p align="center">
+  <img src="docs/screenshots/mapire-2d-terrain.jpg" alt="Mapire 2D Terrain View showing an Islands landscape with BE and NF bases, resource nodes, curved routes, props, and Slope analytical minimap" width="100%" />
+  <br />
+  <em>Mapire in 2D Terrain view — Islands archetype with symmetric bases, resource nodes, curved routes, props, and live Slope minimap analysis.</em>
+</p>
+
 ---
 
 ## ⬇ Download (Windows)
