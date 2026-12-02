@@ -269,6 +269,68 @@ def _harmonic_relax(
     return out
 
 
+def asymmetric_pad_angle_factor(
+    dx: np.ndarray,
+    dy: np.ndarray,
+    point: Point2D,
+    *,
+    symmetry: str,
+    phi_a: float,
+    phi_b: float,
+    pt_phase: float,
+    is_small_pad: bool = False,
+) -> np.ndarray:
+    """Return a symmetry-exact ``[0, 1]`` angular alcove profile with odd+even harmonics.
+
+    For off-center pads (like resource points, flank plots, and bases), constructs a
+    symmetry-invariant local angle ``theta_local`` so asymmetric 3-lobe and 5-lobe harmonics
+    break oval/centrosymmetric shapes while keeping exact ``point``, ``mirror_x``, and
+    ``mirror_y`` symmetry between paired nodes.
+    """
+
+    px = float(point.x)
+    py = float(point.y)
+    if symmetry == "point" and math.hypot(px, py) > 1.0:
+        theta_local = np.arctan2(dy, dx) - math.atan2(py, px)
+        use_odd = True
+    elif symmetry == "mirror_x" and abs(px) > 1.0:
+        sx = 1.0 if px >= 0.0 else -1.0
+        theta_local = np.arctan2(dy, dx * sx)
+        use_odd = True
+    elif symmetry == "mirror_y" and abs(py) > 1.0:
+        sy = 1.0 if py >= 0.0 else -1.0
+        theta_local = np.arctan2(dy * sy, dx)
+        use_odd = True
+    elif symmetry == "none":
+        theta_local = np.arctan2(dy, dx)
+        use_odd = True
+    else:
+        theta_local = np.arctan2(dy, dx)
+        use_odd = False
+
+    if use_odd and is_small_pad:
+        # Resource points (r <= 800 HU): strong asymmetric 3-lobe + 5-lobe + 2-lobe rock-niche profile!
+        ang = (
+            0.38 * np.cos(3.0 * (theta_local - (phi_a + pt_phase)))
+            + 0.28 * np.cos(2.0 * (theta_local - (phi_b - pt_phase)))
+            + 0.20 * np.sin(5.0 * theta_local + phi_a)
+            + 0.14 * np.cos(4.0 * (theta_local + pt_phase))
+        )
+    else:
+        # Large pads (already broken up asymmetrically by macro warp & lobe fields) and exact
+        # center/axis nodes keep the proven even-harmonic angular backbone.
+        theta = np.arctan2(dy, dx)
+        if symmetry in ("mirror_x", "mirror_y"):
+            ang = 0.48 * np.cos(2.0 * theta) + 0.34 * np.cos(4.0 * theta) + 0.18 * np.cos(6.0 * theta)
+        else:
+            ang = (
+                0.48 * np.cos(2.0 * (theta - (phi_a + pt_phase)))
+                + 0.34 * np.cos(4.0 * (theta - (phi_b - pt_phase)))
+                + 0.18 * np.cos(6.0 * (theta - 0.5 * (phi_a + phi_b)))
+            )
+    return np.clip(0.5 + 0.5 * ang, 0.0, 1.0)
+
+
 def harmonic_embed_pads(
     heights: np.ndarray,
     stamps: tuple[tuple[Point2D, float, float], ...],
@@ -317,6 +379,15 @@ def harmonic_embed_pads(
         crag = apply_symmetry(raw_c, symmetry)
 
     lobe_shaped = np.power(np.clip(lobe, 0.0, 1.0), 1.40)
+    # Fine-scale rock-crag field (~520 HU wavelength) so small resource pads (r ~ 512 HU)
+    # get genuine multi-feature rock alcoves instead of seeing only a constant low-frequency wave!
+    micro_raw = smooth_value_noise(
+        seed, 887, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 540.0
+    )
+    micro_sym = apply_symmetry(micro_raw, symmetry)
+    micro_std = max(float(np.std(micro_sym)), 0.08)
+    micro_crag = np.clip(0.5 + 0.5 * np.tanh(((micro_sym - float(np.mean(micro_sym))) / micro_std) * 1.10), 0.0, 1.0)
+
     rng = _rng(int(seed), 881)
     phi_a = float(rng.uniform(0.0, math.pi))
     phi_b = float(rng.uniform(0.0, math.pi))
@@ -338,52 +409,65 @@ def harmonic_embed_pads(
         if r <= 0.0:
             continue
         any_pad = True
+        is_small = r <= 800.0
         tz = float(target_z)
         dx = grid_x - float(point.x)
         dy = grid_y - float(point.y)
         raw_r = np.hypot(dx, dy)
-        theta = np.arctan2(dy, dx)
 
         # Guaranteed gameplay core radius (+0.35 cell for exact bilinear sample_world inside r).
         core_r = r + 0.35 * cell
 
         # Symmetric per-pad strike & lobe variation (invariant under point, mirror_x, mirror_y).
         pt_phase = math.sin(abs(float(point.x)) * 0.00037 + abs(float(point.y)) * 0.00053) * 0.85
-        ang = 0.0 if use_axis else (strike + pt_phase)
+        if symmetry == "mirror_x" and abs(float(point.x)) > 1.0:
+            ang = (strike + pt_phase) * (1.0 if float(point.x) >= 0.0 else -1.0)
+        elif symmetry == "mirror_y" and abs(float(point.y)) > 1.0:
+            ang = (strike + pt_phase) * (1.0 if float(point.y) >= 0.0 else -1.0)
+        else:
+            ang = 0.0 if use_axis else (strike + pt_phase)
         ca, sa = math.cos(ang), math.sin(ang)
-        ramp = smoothstep(raw_r / max(r * 1.05, 480.0))
+        ramp = smoothstep(raw_r / max(r * 1.05, 420.0))
         if outward_damp is not None:
             ramp = ramp * outward_damp
-        warp_gain = (0.48 if r > 900.0 else 0.40) * out_scale
+        warp_gain = (0.48 if not is_small else 0.38) * out_scale
         w_dx = dx + warp_gain * warp_dx * ramp
         w_dy = dy + warp_gain * warp_dy * ramp
         along = w_dx * ca + w_dy * sa
         across = -w_dx * sa + w_dy * ca
-        eff_aspect = 1.0 + (aspect - 1.0) * out_scale
+        pad_aspect = (aspect * 1.14) if is_small else aspect
+        eff_aspect = 1.0 + (pad_aspect - 1.0) * out_scale
         stretched_r = np.hypot(along / eff_aspect, across)
         # Strictly <= raw_r inside core_r so organic flat alcove ALWAYS strictly contains raw_r <= r!
         eff_r = np.where(raw_r <= core_r, raw_r, np.minimum(stretched_r, raw_r * 1.04))
         if outward_damp is not None:
             eff_r = raw_r + (eff_r - raw_r) * outward_damp
 
-        if use_axis:
-            ang_lobe = 0.48 * np.cos(2.0 * theta) + 0.34 * np.cos(4.0 * theta) + 0.18 * np.cos(6.0 * theta)
-        else:
-            ang_lobe = (
-                0.48 * np.cos(2.0 * (theta - (phi_a + pt_phase)))
-                + 0.34 * np.cos(4.0 * (theta - (phi_b - pt_phase)))
-                + 0.18 * np.cos(6.0 * (theta - 0.5 * (phi_a + phi_b)))
+        ang_01 = asymmetric_pad_angle_factor(
+            dx, dy, point, symmetry=symmetry, phi_a=phi_a, phi_b=phi_b, pt_phase=pt_phase, is_small_pad=is_small
+        )
+        ang_shaped = np.power(ang_01, 1.45)
+        if is_small:
+            # Small resource pads need local asymmetric harmonics + fine micro-crags so they carve
+            # jagged natural rock niches instead of small round/oval bulbs!
+            outward = r * out_scale * (
+                0.06
+                + 0.62 * (0.28 * lobe_shaped + 0.52 * ang_shaped + 0.20 * micro_crag)
+                + 0.24 * crag
             )
-        ang_shaped = np.power(np.clip(0.5 + 0.5 * ang_lobe, 0.0, 1.0), 1.45)
-        small_boost = 1.35 if r <= 900.0 else 1.0
-        # Irregular outward alcove strictly containing core_r while preserving canyon pillars & mesas.
-        outward = r * out_scale * (0.05 + 0.28 * small_boost * (0.54 * lobe_shaped + 0.46 * ang_shaped) + 0.12 * small_boost * crag)
+            local_crag = 0.50 * crag + 0.50 * micro_crag
+        else:
+            outward = r * out_scale * (0.05 + 0.28 * (0.54 * lobe_shaped + 0.46 * ang_shaped) + 0.12 * crag)
+            local_crag = crag
         if outward_damp is not None:
             outward = outward * outward_damp
         local_flat_r = core_r + outward
         pad_sdf = eff_r - local_flat_r
 
-        pad_rim = np.maximum(r * max(0.68, float(reach_scale) * 0.58) * (0.64 + 0.72 * crag), 340.0)
+        if is_small:
+            pad_rim = np.maximum(r * max(0.68, float(reach_scale) * 0.58) * (0.60 + 0.80 * local_crag), 280.0)
+        else:
+            pad_rim = np.maximum(r * max(0.68, float(reach_scale) * 0.58) * (0.64 + 0.72 * crag), 340.0)
         w_i = 1.0 - smoothstep(np.maximum(pad_sdf, 0.0) / pad_rim)
 
         # Smooth probabilistic union (never sharp creases, never Voronoi seams!).
@@ -593,6 +677,7 @@ def stream_power_erosion(
 
 __all__ = [
     "apply_symmetry",
+    "asymmetric_pad_angle_factor",
     "harmonic_embed_pads",
     "organic_coordinate_warp",
     "smooth_min",

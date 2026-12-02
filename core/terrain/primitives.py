@@ -38,6 +38,7 @@ from .canyon import (
 )
 from .geology import (
     apply_symmetry,
+    asymmetric_pad_angle_factor,
     harmonic_embed_pads,
     organic_coordinate_warp,
     smooth_min,
@@ -420,8 +421,18 @@ def organic_pad_factor(
 
     gain = float(lobe_gain) if lobe_gain is not None else (0.46 if sharp else 0.44)
     rim_frac = 0.56 if sharp else 0.92
-    small_boost = 1.45 if radius_hu <= 900.0 else 1.0
+    is_small = radius_hu <= 800.0
+    small_boost = 1.55 if is_small else (1.35 if radius_hu <= 900.0 else 1.0)
     warp_gain = 0.52 if radius_hu > 900.0 else 0.42
+
+    micro_crag = crag
+    if is_small:
+        micro_raw = smooth_value_noise(
+            seed, 887, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 540.0
+        )
+        micro_sym = apply_symmetry(micro_raw, symmetry)
+        micro_std = max(float(np.std(micro_sym)), 0.08)
+        micro_crag = np.clip(0.5 + 0.5 * np.tanh(((micro_sym - float(np.mean(micro_sym))) / micro_std) * 1.10), 0.0, 1.0)
 
     factor = np.zeros(grid_x.shape, dtype=np.float64)
     lobe_shaped = np.power(lobe, 1.45)
@@ -429,44 +440,52 @@ def organic_pad_factor(
         dx = grid_x - float(point.x)
         dy = grid_y - float(point.y)
         raw_r = np.hypot(dx, dy)
-        theta = np.arctan2(dy, dx)
 
         pt_phase = math.sin(abs(float(point.x)) * 0.00037 + abs(float(point.y)) * 0.00053) * 0.85
-        if use_axis_aligned:
+        if symmetry == "mirror_x" and abs(float(point.x)) > 1.0:
+            pt_ang = (strike_angle + pt_phase) * (1.0 if float(point.x) >= 0.0 else -1.0)
+            pt_ca, pt_sa = math.cos(pt_ang), math.sin(pt_ang)
+        elif symmetry == "mirror_y" and abs(float(point.y)) > 1.0:
+            pt_ang = (strike_angle + pt_phase) * (1.0 if float(point.y) >= 0.0 else -1.0)
+            pt_ca, pt_sa = math.cos(pt_ang), math.sin(pt_ang)
+        elif use_axis_aligned:
             pt_ca, pt_sa = ca, sa
         else:
             pt_ang = strike_angle + pt_phase
             pt_ca, pt_sa = math.cos(pt_ang), math.sin(pt_ang)
 
-        warp_ramp = smoothstep(raw_r / max(radius_hu * 1.10, 520.0))
+        warp_ramp = smoothstep(raw_r / max(radius_hu * 1.10, 420.0))
         if outward_damp is not None:
             warp_ramp = warp_ramp * outward_damp
         w_dx = dx + warp_gain * warp_dx * warp_ramp
         w_dy = dy + warp_gain * warp_dy * warp_ramp
         along = w_dx * pt_ca + w_dy * pt_sa
         across = -w_dx * pt_sa + w_dy * pt_ca
-        stretched_r = np.hypot(along / aspect, across)
+        pad_aspect = (aspect * 1.14) if is_small else aspect
+        stretched_r = np.hypot(along / pad_aspect, across)
         effective_r = np.where(raw_r <= radius_hu, raw_r, np.minimum(stretched_r, raw_r * 1.04))
         if outward_damp is not None:
             effective_r = raw_r + (effective_r - raw_r) * outward_damp
 
-        if use_axis_aligned:
-            ang_lobe = 0.48 * np.cos(2.0 * theta) + 0.34 * np.cos(4.0 * theta) + 0.18 * np.cos(6.0 * theta)
-        else:
-            ang_lobe = (
-                0.48 * np.cos(2.0 * (theta - (phi_a + pt_phase)))
-                + 0.34 * np.cos(4.0 * (theta - (phi_b - pt_phase)))
-                + 0.18 * np.cos(6.0 * (theta - 0.5 * (phi_a + phi_b)))
-            )
-        ang_01 = np.clip(0.5 + 0.5 * ang_lobe, 0.0, 1.0)
+        ang_01 = asymmetric_pad_angle_factor(
+            dx, dy, point, symmetry=symmetry, phi_a=phi_a, phi_b=phi_b, pt_phase=pt_phase, is_small_pad=is_small
+        )
         ang_shaped = np.power(ang_01, 1.35)
-        lobe_w = 0.42 if radius_hu <= 900.0 else 0.58
-        ang_w = 1.0 - lobe_w
-        outward = radius_hu * (gain * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + 0.16 * small_boost * crag)
+        if is_small:
+            outward = radius_hu * (
+                gain * small_boost * (0.28 * lobe_shaped + 0.52 * ang_shaped + 0.20 * micro_crag)
+                + 0.22 * small_boost * (0.50 * crag + 0.50 * micro_crag)
+            )
+            local_crag = 0.50 * crag + 0.50 * micro_crag
+        else:
+            lobe_w = 0.42 if radius_hu <= 900.0 else 0.58
+            ang_w = 1.0 - lobe_w
+            outward = radius_hu * (gain * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + 0.16 * small_boost * crag)
+            local_crag = crag
         if outward_damp is not None:
             outward = outward * outward_damp
         local_flat_r = radius_hu + outward
-        rim_mod = 0.58 + 0.84 * crag
+        rim_mod = 0.58 + 0.84 * local_crag
         if outward_damp is not None:
             rim_mod = 1.0 + (rim_mod - 1.0) * outward_damp
         local_rim = np.maximum(radius_hu * rim_frac * rim_mod, 96.0)

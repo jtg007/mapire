@@ -10,6 +10,7 @@ import numpy as np
 from ..layout import EndpointKind, Point2D, Route
 from ..terrain_settings import TerrainSettings, WallShape
 from .geology import (
+    asymmetric_pad_angle_factor,
     harmonic_embed_pads,
     organic_coordinate_warp,
     smooth_min,
@@ -226,10 +227,20 @@ def _canyon_organic_pad_factor(
     aspect = float(rng.uniform(1.26, 1.44))
     ca = math.cos(strike_angle)
     sa = math.sin(strike_angle)
-    small_boost = 1.45 if radius_hu <= 900.0 else 1.0
-    warp_gain = 0.46 if radius_hu > 900.0 else 0.36
-    lobe_w = 0.44 if radius_hu <= 900.0 else 0.62
+    is_small = radius_hu <= 800.0
+    small_boost = 1.60 if is_small else (1.45 if radius_hu <= 900.0 else 1.0)
+    warp_gain = 0.46 if radius_hu > 900.0 else 0.38
+    lobe_w = 0.30 if is_small else (0.44 if radius_hu <= 900.0 else 0.62)
     ang_w = 1.0 - lobe_w
+
+    micro_crag = crag
+    if is_small:
+        micro_raw = smooth_value_noise(
+            seed, 887, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 540.0
+        )
+        micro_sym = 0.5 * (micro_raw + micro_raw[::-1, ::-1])
+        micro_std = max(float(np.std(micro_sym)), 0.08)
+        micro_crag = np.clip(0.5 + 0.5 * np.tanh(((micro_sym - float(np.mean(micro_sym))) / micro_std) * 1.10), 0.0, 1.0)
 
     factor = np.zeros(grid_x.shape, dtype=np.float64)
     lobe_shaped = np.power(lobe, 1.45)
@@ -237,14 +248,13 @@ def _canyon_organic_pad_factor(
         dx = grid_x - float(point.x)
         dy = grid_y - float(point.y)
         raw_r = np.hypot(dx, dy)
-        theta = np.arctan2(dy, dx)
 
         # Symmetric per-pad angle variation so bases, junctions, resources & plots look distinct.
         pt_phase = math.sin(abs(float(point.x)) * 0.00037 + abs(float(point.y)) * 0.00053) * 0.85
         pt_ang = strike_angle + pt_phase
         pt_ca, pt_sa = math.cos(pt_ang), math.sin(pt_ang)
 
-        warp_t = np.clip(raw_r / max(radius_hu * 1.10, 520.0), 0.0, 1.0)
+        warp_t = np.clip(raw_r / max(radius_hu * 1.10, 420.0), 0.0, 1.0)
         warp_ramp = warp_t * warp_t * (3.0 - 2.0 * warp_t)
         if outward_damp is not None:
             warp_ramp = warp_ramp * outward_damp
@@ -252,43 +262,39 @@ def _canyon_organic_pad_factor(
         w_dy = dy + warp_gain * warp_dy * warp_ramp
         along = w_dx * pt_ca + w_dy * pt_sa
         across = -w_dx * pt_sa + w_dy * pt_ca
-        stretched_r = np.hypot(along / aspect, across)
+        pad_aspect = (aspect * 1.15) if is_small else aspect
+        stretched_r = np.hypot(along / pad_aspect, across)
         effective_r = np.where(raw_r <= radius_hu, raw_r, np.minimum(stretched_r, raw_r * 1.04))
         if outward_damp is not None:
             effective_r = raw_r + (effective_r - raw_r) * outward_damp
 
-        ang_01 = np.clip(
-            0.5
-            + 0.5
-            * (
-                0.48 * np.cos(2.0 * (theta - (phi_a + pt_phase)))
-                + 0.34 * np.cos(4.0 * (theta - (phi_b - pt_phase)))
-                + 0.18 * np.cos(6.0 * (theta - 0.5 * (phi_a + phi_b)))
-            ),
-            0.0,
-            1.0,
+        ang_01 = asymmetric_pad_angle_factor(
+            dx, dy, point, symmetry="point", phi_a=phi_a, phi_b=phi_b, pt_phase=pt_phase, is_small_pad=is_small
         )
         ang_shaped = np.power(ang_01, 1.35)
+        local_crag = (0.50 * crag + 0.50 * micro_crag) if is_small else crag
         if sharp:
             # Off-route rocky wall edge: strictly >= D-132 flat envelope (1.25*R), extending
             # organically outward into irregular natural canyon alcoves.
             base_start = radius_hu * (1.0 + (1.0 - PAD_RIM_FRACTION) / 2.0)
-            delta = radius_hu * (0.48 * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + 0.16 * small_boost * crag)
+            crag_w = 0.20 if is_small else 0.16
+            delta = radius_hu * (0.48 * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + crag_w * small_boost * local_crag)
             if outward_damp is not None:
                 delta = delta * outward_damp
             local_flat_r = base_start + delta
-            rim_mod = 0.62 + 0.78 * crag
+            rim_mod = 0.62 + 0.78 * local_crag
             if outward_damp is not None:
                 rim_mod = 1.0 + (rim_mod - 1.0) * outward_damp
             local_rim = np.maximum(radius_hu * PAD_RIM_FRACTION * rim_mod, 96.0)
         else:
             # Gentle wide ramp (used along routes and pre-wall factor): keeps gentle climbable grades
             # and soft perimeter-wall talus while breaking circular symmetry.
-            outward = radius_hu * (0.36 * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + 0.12 * small_boost * crag)
+            crag_w = 0.16 if is_small else 0.12
+            outward = radius_hu * (0.36 * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + crag_w * small_boost * local_crag)
             if outward_damp is not None:
                 outward = outward * outward_damp
             local_flat_r = radius_hu + outward
-            rim_mod = 0.82 + 0.48 * lobe + 0.22 * crag
+            rim_mod = 0.82 + 0.48 * lobe + 0.22 * local_crag
             if outward_damp is not None:
                 rim_mod = 1.0 + (rim_mod - 1.0) * outward_damp
             local_rim = np.maximum(radius_hu * rim_mod, 128.0)
@@ -601,12 +607,18 @@ def _protected_pad_mask(
             w_dx = dx + 0.24 * warp_dx * warp_ramp
             w_dy = dy + 0.24 * warp_dy * warp_ramp
             effective_r = np.where(raw_r <= r, raw_r, np.maximum(np.hypot(w_dx, w_dy), raw_r * 0.94))
-            theta = np.arctan2(dy, dx)
-            ang_01 = np.clip(
-                0.5 + 0.5 * (0.54 * np.cos(2.0 * (theta - phi_a)) + 0.46 * np.cos(4.0 * (theta - phi_b))),
-                0.0,
-                1.0,
-            )
+            if r <= 800.0:
+                pt_phase = math.sin(abs(float(point.x)) * 0.00037 + abs(float(point.y)) * 0.00053) * 0.85
+                ang_01 = asymmetric_pad_angle_factor(
+                    dx, dy, point, symmetry="point", phi_a=phi_a, phi_b=phi_b, pt_phase=pt_phase, is_small_pad=True
+                )
+            else:
+                theta = np.arctan2(dy, dx)
+                ang_01 = np.clip(
+                    0.5 + 0.5 * (0.54 * np.cos(2.0 * (theta - phi_a)) + 0.46 * np.cos(4.0 * (theta - phi_b))),
+                    0.0,
+                    1.0,
+                )
             local_margin = PAD_WALL_MARGIN_HU * (0.86 + 0.28 * (0.60 * lobe + 0.40 * ang_01) + 0.08 * crag)
             t = np.clip((effective_r - r) / np.maximum(local_margin, 256.0), 0.0, 1.0)
         else:

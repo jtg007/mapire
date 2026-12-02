@@ -332,6 +332,74 @@ def test_harmonic_embed_pads_is_exact_non_circular_smooth_and_symmetric(symmetry
     assert np.allclose(edge, edge_ref, atol=1e-6)
 
 
+@pytest.mark.parametrize("symmetry", ("point", "mirror_x"))
+def test_small_resource_pads_are_asymmetric_non_circular_and_symmetric(symmetry: str) -> None:
+    from core import Point2D
+    from core.terrain.geology import harmonic_embed_pads, organic_coordinate_warp
+    from core.terrain.primitives import organic_pad_factor, organic_pad_fields, world_grid
+
+    w, h = 24576.0, 16384.0
+    sampling = GridSampling(193, 129)
+    gx, gy = world_grid(w, h, sampling)
+    wild = np.full(gx.shape, 900.0, dtype=np.float64)
+    if symmetry == "mirror_x":
+        pt_a, pt_b = Point2D(-4200.0, 2600.0), Point2D(4200.0, 2600.0)
+    else:
+        pt_a, pt_b = Point2D(-4200.0, 2600.0), Point2D(4200.0, -2600.0)
+
+    radius = 512.0
+    target_z = 200.0
+    fields = organic_pad_fields(20260922, w, h, sampling, symmetry=symmetry)
+    warps = organic_coordinate_warp(20260922, w, h, sampling, symmetry=symmetry)
+
+    # 1. Harmonic PDE embedding at resource scale (512 HU): flat inside, strongly non-circular & asymmetric outside.
+    embedded = harmonic_embed_pads(
+        wild,
+        ((pt_a, radius, target_z), (pt_b, radius, target_z)),
+        w,
+        h,
+        sampling,
+        seed=20260922,
+        symmetry=symmetry,
+        pad_fields=fields,
+        warp_fields=warps,
+    )
+    dx = gx - pt_a.x
+    dy = gy - pt_a.y
+    dist = np.hypot(dx, dy)
+    assert float(np.abs(embedded[dist <= radius] - target_z).max()) < 1e-6
+    ring = np.abs(dist - radius * 1.90) <= 110.0
+    assert float(embedded[ring].max() - embedded[ring].min()) > 120.0
+    reflected = embedded[:, ::-1] if symmetry == "mirror_x" else embedded[::-1, ::-1]
+    assert np.allclose(embedded, reflected, atol=1e-6)
+
+    # 2. Organic pad mask at resource scale breaks both circularity AND centrosymmetric ellipse symmetry.
+    mask = organic_pad_factor(
+        (pt_a, pt_b),
+        radius,
+        w,
+        h,
+        sampling,
+        seed=20260922,
+        pad_fields=fields,
+        warp_fields=warps,
+        symmetry=symmetry,
+    )
+    assert float(mask[dist <= radius].min()) == 1.0
+    mask_ref = mask[:, ::-1] if symmetry == "mirror_x" else mask[::-1, ::-1]
+    assert np.allclose(mask, mask_ref, atol=1e-6)
+    # Check opposite-direction (theta vs theta+pi) asymmetry around pt_a (proves odd harmonics break oval shape).
+    ring_m = np.abs(dist - radius * 1.50) <= 120.0
+    angles = np.arctan2(dy[ring_m], dx[ring_m])
+    vals = mask[ring_m]
+    east = vals[np.abs(angles) < 0.65]
+    west = vals[np.abs(angles) > (np.pi - 0.65)]
+    north = vals[(angles > 0.9) & (angles < 2.2)]
+    south = vals[(angles < -0.9) & (angles > -2.2)]
+    asymmetry = max(abs(float(east.mean()) - float(west.mean())), abs(float(north.mean()) - float(south.mean())))
+    assert asymmetry > 0.08
+
+
 def test_stream_power_erosion_respects_protected_play_mask() -> None:
     from core.terrain.geology import stream_power_erosion
     from core.terrain.primitives import world_grid

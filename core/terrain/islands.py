@@ -188,16 +188,23 @@ def generate_islands(
         raw_dy = grid_y - float(pt.y)
         raw_r = np.hypot(raw_dx, raw_dy)
 
-        # Low-order angular asymmetry (2-lobe + 3-lobe + 5-lobe) breaks circularity immediately around every node!
-        # Use abs/even-symmetric angular reference relative to point reflection so BE & NF mirror each other cleanly.
+        # Low-order asymmetric angular lobes (2 + 3 + 5-lobe) break oval/circular symmetry around every
+        # resource islet and harbor island while staying 100% point-symmetric between BE <-> NF pairs!
         theta = np.arctan2(raw_dy, raw_dx)
-        # Make angular shape point-symmetric across (-x, -y) pairs: even harmonics (2, 4) are invariant under theta+pi;
-        # for odd harmonics (3, 5) flip sign with dot against base axis or use cos(2*theta), cos(4*theta) + spatial noise!
-        ang_lobe = (
-            0.52 * np.cos(2.0 * (theta - (strike_angle + angle_offset)))
-            + 0.30 * np.cos(4.0 * (theta - harmonic_phase))
-            + 0.18 * np.sin(2.0 * theta + harmonic_phase)
-        )
+        if math.hypot(float(pt.x), float(pt.y)) > 1.0:
+            theta_local = theta - math.atan2(float(pt.y), float(pt.x))
+            ang_lobe = (
+                0.38 * np.cos(3.0 * (theta_local - harmonic_phase))
+                + 0.30 * np.cos(2.0 * (theta_local - (strike_angle + angle_offset)))
+                + 0.20 * np.sin(5.0 * theta_local + harmonic_phase)
+                + 0.12 * np.cos(4.0 * (theta_local - harmonic_phase))
+            )
+        else:
+            ang_lobe = (
+                0.52 * np.cos(2.0 * (theta - (strike_angle + angle_offset)))
+                + 0.30 * np.cos(4.0 * (theta - harmonic_phase))
+                + 0.18 * np.sin(2.0 * theta + harmonic_phase)
+            )
         ang_factor = np.clip(0.5 + 0.5 * ang_lobe, 0.0, 1.0)
 
         # Domain-warped directional radius: strictly >= min_dry_radius_hu everywhere so the flat pad NEVER

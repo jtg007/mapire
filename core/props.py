@@ -335,18 +335,23 @@ def _protected_distance(
     for base in (state.be_base, state.nf_base):
         if base is not None:
             base_distance = np.minimum(base_distance, np.hypot(grid_x - base.x, grid_y - base.y))
-    # Outward-only point-symmetric organic feathering breaks circular tree-line rings around pads
-    # while strictly preserving >= 100% of every pad's gameplay clearance radius!
-    edge_noise = smooth_value_noise(
+    # Outward-only point-symmetric organic feathering (multi-scale: 1450 HU + fine 560 HU for resources!)
+    # breaks circular tree/rock-line rings around bases, build plots, and resource points while
+    # strictly preserving >= 100% of every pad's gameplay clearance radius.
+    edge_broad = smooth_value_noise(
         int(state.seed), 47, field.world_width_hu, field.world_height_hu,
         field.grid_width, field.grid_height, 1450.0,
     )
-    edge_sym = 0.5 * (edge_noise + edge_noise[::-1, ::-1])
-    pad_jitter = np.clip((edge_sym - 0.25) / 0.75, 0.0, 1.0) * 240.0
+    edge_fine = smooth_value_noise(
+        int(state.seed), 53, field.world_width_hu, field.world_height_hu,
+        field.grid_width, field.grid_height, 560.0,
+    )
+    edge_sym = 0.62 * (0.5 * (edge_broad + edge_broad[::-1, ::-1])) + 0.38 * (0.5 * (edge_fine + edge_fine[::-1, ::-1]))
+    pad_jitter = np.clip((edge_sym - 0.22) / 0.78, 0.0, 1.0) * 280.0
     other_pad = other_pad - pad_jitter
     pad = other_pad
     if settings.base_pad_radius_hu is not None:
-        pad = np.minimum(pad, (base_distance - float(settings.base_pad_radius_hu)) - pad_jitter * 1.45)
+        pad = np.minimum(pad, (base_distance - float(settings.base_pad_radius_hu)) - pad_jitter * 1.40)
     ratio = np.full(shape, np.inf)
     edge_clearance = np.full(shape, np.inf)
     for route in sorted(state.routes, key=lambda item: item.route_id):
