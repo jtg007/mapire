@@ -15,6 +15,7 @@ from core import (
     BuildPlot,
     CoreError,
     Faction,
+    HeightField,
     Point2D,
     Route,
     RouteAttachment,
@@ -44,16 +45,26 @@ from .map_layers import (
     MapOverlayFlags,
     RulerMeasurement,
     SymmetryMode,
+    TopoRenderResult,
     contour_overlay_rgba,
     measure_line_of_sight,
     measure_surface_line_of_sight,
     probe_surface_at,
     probe_terrain_at,
+    render_topo_map,
+    sector_code_at,
     slope_overlay_rgba,
     snap_point,
     symmetric_point,
     symmetric_yaw,
     topo_rgb_from_heightfield,
+)
+from .topo_painter import (
+    draw_topo_contour_labels,
+    draw_topo_legend_card,
+    draw_topo_peaks,
+    draw_topo_scale_bar,
+    draw_topo_sector_grid,
 )
 from .map_overlay import (
     TOOL_INFO,
@@ -276,6 +287,7 @@ class MapEditor(QWidget):
         self._walkability_image: QImage | None = None
         self._walkability_source: object | None = None
         self._topo_image: QImage | None = None
+        self._topo_result: TopoRenderResult | None = None
         self._topo_source: object | None = None
         self._topo_pixmap: QPixmap | None = None
         self._topo_pixmap_key: int | None = None
@@ -287,6 +299,7 @@ class MapEditor(QWidget):
         self._scene_bg_pixmap: QPixmap | None = None
         self._scene_bg_key: tuple[object, ...] | None = None
         self._scene_overlay_cache: dict[str, tuple[tuple[object, ...], QImage]] = {}
+        self._scene_topo_cache: tuple[tuple[object, ...], TopoRenderResult, QImage] | None = None
 
         self.header_bar = QFrame(self)
         self.header_bar.setObjectName("viewportHeader")
@@ -793,6 +806,7 @@ class MapEditor(QWidget):
         self._scene_bg_key = None
         self._scene_topdown_renderer.clear_cache()
         self._scene_overlay_cache.clear()
+        self._scene_topo_cache = None
         self._measure_start = None
         self._measure_result = None
         self._vmf_sculpt_points = None
@@ -944,6 +958,8 @@ class MapEditor(QWidget):
             self._draw_nodes(painter)
             self._draw_route_waypoints(painter)
         self._draw_route_guides(painter)
+        if self.view_mode == VIEW_TOPO:
+            self._draw_topo_hud(painter)
         self._draw_tool_previews(painter)
         self._draw_measurement(painter)
         painter.end()
@@ -964,6 +980,33 @@ class MapEditor(QWidget):
         self._scene_bg_key = key
         return pix
 
+    def _scene_topo_bundle(self, backend: SceneBackend) -> tuple[TopoRenderResult, QImage]:
+        disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
+        pkg = self._scene_preview_package
+        water_level: float | None = None
+        if pkg is not None and getattr(pkg, "water", None) is not None:
+            water_level = float(pkg.water.water_level_hu)
+        else:
+            wvols = [v for v in backend.inspection_volumes() if v.category == "water"]
+            if wvols:
+                water_level = float(max(v.bounds_max[2] for v in wvols))
+        key = (id(backend), backend.surface.terrain_revision, disp_rev, water_level)
+        cached = self._scene_topo_cache
+        if cached is not None and cached[0] == key:
+            return cached[1], cached[2]
+        field = backend.surface.primary_heightfield
+        topo = render_topo_map(field, water_level_hu=water_level, max_size_px=1024, include_annotations=True)
+        rgb = topo.rgb
+        qimg = QImage(
+            rgb.data,
+            rgb.shape[1],
+            rgb.shape[0],
+            rgb.strides[0],
+            QImage.Format.Format_RGB888,
+        ).copy()
+        self._scene_topo_cache = (key, topo, qimg)
+        return topo, qimg
+
     def _scene_overlay_qimage(self, backend: SceneBackend, kind: str) -> QImage | None:
         disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
         key = (id(backend), backend.surface.terrain_revision, disp_rev)
@@ -974,21 +1017,9 @@ class MapEditor(QWidget):
         if kind == "slope":
             rgba = slope_overlay_rgba(field)
         elif kind == "contours":
-            rgba = contour_overlay_rgba(field)
+            rgba = contour_overlay_rgba(field, max_size_px=1024)
         elif kind == "topo":
-            water_level: float | None = None
-            pkg = self._scene_preview_package
-            if pkg is not None and getattr(pkg, "water", None) is not None:
-                water_level = float(pkg.water.water_level_hu)
-            rgb = topo_rgb_from_heightfield(field, water_level_hu=water_level)
-            qimg = QImage(
-                rgb.data,
-                rgb.shape[1],
-                rgb.shape[0],
-                rgb.strides[0],
-                QImage.Format.Format_RGB888,
-            ).copy()
-            self._scene_overlay_cache[kind] = (key, qimg)
+            _topo, qimg = self._scene_topo_bundle(backend)
             return qimg
         elif kind == "walkability":
             walkable = np.asarray(backend.surface.walkable_mask(35.0), dtype=bool)[::-1]
@@ -1032,15 +1063,28 @@ class MapEditor(QWidget):
         painter.setClipRect(map_rect)
         painter.fillRect(map_rect, QColor("#202a31"))
 
+        scene_topo: TopoRenderResult | None = None
         if not is_layout:
             is_topo = self.view_mode == VIEW_TOPO
             if is_topo:
-                topo_img = self._scene_overlay_qimage(backend, "topo")
-                if topo_img is not None:
-                    painter.save()
-                    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-                    painter.drawImage(map_rect, topo_img)
-                    painter.restore()
+                scene_topo, topo_img = self._scene_topo_bundle(backend)
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                painter.drawImage(map_rect, topo_img)
+                painter.restore()
+                b = backend.surface.bounds
+                vis_rect = self._visible_map_rect(map_rect)
+                draw_topo_sector_grid(
+                    painter,
+                    map_rect,
+                    world_min_x=b.min_x,
+                    world_max_y=b.max_y,
+                    world_width_hu=b.width_hu,
+                    world_height_hu=b.height_hu,
+                    grid_step_hu=scene_topo.grid_step_hu,
+                    show_labels=True,
+                    visible_rect=vis_rect,
+                )
             else:
                 pix = self._ensure_scene_bg_pixmap(backend)
                 painter.save()
@@ -1393,6 +1437,47 @@ class MapEditor(QWidget):
             painter.setPen(QColor("#fff8c4"))
             painter.drawText(lbox, Qt.AlignmentFlag.AlignCenter, lbl)
 
+        if scene_topo is not None:
+            vis_rect = self._visible_map_rect(map_rect)
+            legend_rect = draw_topo_legend_card(painter, scene_topo, vis_rect)
+            scale_rect = draw_topo_scale_bar(
+                painter,
+                self.transform.scale_px_per_hu,
+                vis_rect,
+                bottom_clearance_px=34.0 if abs(vis_rect.bottom() - map_rect.bottom()) < 4.0 else 10.0,
+            )
+            avoid_pts: list[tuple[float, float]] = []
+            for res in anchors.resources:
+                p = self.transform.world_to_screen(Point2D(res.x, res.y))
+                avoid_pts.append((p.x, p.y))
+            for base in anchors.bases:
+                p = self.transform.world_to_screen(Point2D(base.x, base.y))
+                avoid_pts.append((p.x, p.y))
+            avoid_rects = [r for r in (legend_rect, scale_rect) if not r.isEmpty()]
+            peak_pts = draw_topo_peaks(
+                painter,
+                scene_topo,
+                lambda wx, wy: (
+                    (p := self.transform.world_to_screen(Point2D(wx, wy))).x,
+                    p.y,
+                ),
+                vis_rect,
+                compact=False,
+                avoid_screen_points=avoid_pts,
+                avoid_rects=avoid_rects,
+            )
+            draw_topo_contour_labels(
+                painter,
+                scene_topo,
+                lambda wx, wy: (
+                    (p := self.transform.world_to_screen(Point2D(wx, wy))).x,
+                    p.y,
+                ),
+                vis_rect,
+                avoid_screen_points=(*avoid_pts, *peak_pts),
+                avoid_rects=avoid_rects,
+            )
+
     @staticmethod
     def _vmf_sculpt_color(mode: str) -> QColor:
         return {
@@ -1562,7 +1647,7 @@ class MapEditor(QWidget):
             return None
         if kind == "contours":
             if self._contour_source is not terrain:
-                rgba = contour_overlay_rgba(terrain.heightfield)
+                rgba = contour_overlay_rgba(terrain.heightfield, max_size_px=1024)
                 self._contour_image = QImage(
                     rgba.data, rgba.shape[1], rgba.shape[0], rgba.strides[0], QImage.Format.Format_RGBA8888
                 ).copy()
@@ -1600,17 +1685,37 @@ class MapEditor(QWidget):
         b = self.transform.world_to_screen(Point2D(hf.world_width_hu / 2.0, -hf.world_height_hu / 2.0))
         return QRectF(a.x, a.y, b.x - a.x, b.y - a.y)
 
-    def _topo_qimage(self) -> QImage | None:
-        if self._sculpt_preview_image is not None:
-            return self._sculpt_preview_image
+    def _visible_map_rect(self, map_rect: QRectF) -> QRectF:
+        """Intersection of ``map_rect`` with the unobstructed viewport area below the header bar."""
+
+        top_clear = float(self.header_bar.height()) if self.header_bar.isVisible() else 0.0
+        left_clear = (
+            float(self.tool_palette.geometry().right() + 6)
+            if (self._embedded_palette_visible and self.tool_palette.isVisible())
+            else 0.0
+        )
+        vp = QRectF(
+            left_clear,
+            top_clear,
+            max(1.0, float(self.width()) - left_clear),
+            max(1.0, float(self.height()) - top_clear),
+        )
+        vis = map_rect.intersected(vp)
+        return vis if not vis.isEmpty() else map_rect
+
+    def _ensure_topo_bundle(self) -> tuple[TopoRenderResult | None, QImage | None]:
         terrain = self.controller.terrain_result
         if terrain is None:
-            return None
-        if self._topo_source is not terrain or self._topo_image is None:
-            rgb = topo_rgb_from_heightfield(
+            return None, None
+        if self._topo_source is not terrain or self._topo_image is None or self._topo_result is None:
+            topo = render_topo_map(
                 terrain.heightfield,
                 water_level_hu=getattr(terrain, "water_level_hu", None),
+                max_size_px=1024,
+                include_annotations=True,
             )
+            rgb = topo.rgb
+            self._topo_result = topo
             self._topo_image = QImage(
                 rgb.data,
                 rgb.shape[1],
@@ -1619,29 +1724,79 @@ class MapEditor(QWidget):
                 QImage.Format.Format_RGB888,
             ).copy()
             self._topo_source = terrain
-        return self._topo_image
+            self._topo_pixmap = None
+            self._topo_pixmap_key = None
+        return self._topo_result, self._topo_image
 
-    def _draw_topo_legend(self, painter: QPainter, map_rect: QRectF, low_hu: float, high_hu: float, water_hu: float | None = None) -> None:
-        parts = [f"Topo · {low_hu:.0f} to {high_hu:.0f} HU"]
-        if water_hu is not None:
-            parts.append(f"Water {water_hu:.0f} HU")
-        parts.append("Contours 256 / 1024 HU")
-        text = "  ·  ".join(parts)
-        painter.save()
-        font = QFont("Sans", 8)
-        painter.setFont(font)
-        fm = painter.fontMetrics()
-        w = fm.horizontalAdvance(text) + 18
-        h = 22
-        x = map_rect.left() + 12
-        y = map_rect.bottom() - h - 12
-        rect = QRectF(x, y, float(w), float(h))
-        painter.setPen(QPen(QColor(140, 175, 195, 120), 1.0))
-        painter.setBrush(QBrush(QColor(15, 23, 30, 195)))
-        painter.drawRoundedRect(rect, 5.0, 5.0)
-        painter.setPen(QColor("#dbe9f4"))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, text)
-        painter.restore()
+    def _topo_qimage(self) -> QImage | None:
+        if self._sculpt_preview_image is not None:
+            return self._sculpt_preview_image
+        _topo, image = self._ensure_topo_bundle()
+        return image
+
+    def _topo_avoid_points_and_rects(self) -> tuple[list[tuple[float, float]], list[QRectF]]:
+        state = self.controller.draft_state
+        pts: list[tuple[float, float]] = []
+        rects: list[QRectF] = []
+        for base in (state.be_base, state.nf_base):
+            if base is not None:
+                p = self.transform.world_to_screen(Point2D(base.x, base.y))
+                pts.append((p.x, p.y))
+                rects.append(QRectF(p.x - 16.0, p.y - 16.0, 118.0, 32.0))
+        for res in state.resources:
+            p = self.transform.world_to_screen(Point2D(res.x, res.y))
+            pts.append((p.x, p.y))
+            rects.append(QRectF(p.x - 12.0, p.y - 12.0, 134.0, 24.0))
+        for junc in state.junctions:
+            p = self.transform.world_to_screen(Point2D(junc.x, junc.y))
+            pts.append((p.x, p.y))
+        return pts, rects
+
+    def _draw_topo_hud(self, painter: QPainter) -> None:
+        """Draw crisp elevation colorbar legend, dynamic HU scale bar, peak heights & contour numbers."""
+
+        topo, _img = self._ensure_topo_bundle()
+        if topo is None:
+            return
+        left, top, right, bottom = self.transform.map_rect_screen()
+        map_rect = QRectF(left, top, right - left, bottom - top)
+        vis_rect = self._visible_map_rect(map_rect)
+
+        legend_rect = draw_topo_legend_card(painter, topo, vis_rect)
+        bottom_clear = 34.0 if abs(vis_rect.bottom() - map_rect.bottom()) < 4.0 else 10.0
+        scale_rect = draw_topo_scale_bar(
+            painter,
+            self.transform.scale_px_per_hu,
+            vis_rect,
+            bottom_clearance_px=bottom_clear,
+        )
+        if self._sculpt_preview_image is not None:
+            return
+        avoid_pts, label_rects = self._topo_avoid_points_and_rects()
+        avoid_rects = [r for r in (legend_rect, scale_rect, *label_rects) if not r.isEmpty()]
+        peak_pts = draw_topo_peaks(
+            painter,
+            topo,
+            lambda wx, wy: (
+                (p := self.transform.world_to_screen(Point2D(wx, wy))).x,
+                p.y,
+            ),
+            vis_rect,
+            compact=False,
+            avoid_screen_points=avoid_pts,
+            avoid_rects=avoid_rects,
+        )
+        draw_topo_contour_labels(
+            painter,
+            topo,
+            lambda wx, wy: (
+                (p := self.transform.world_to_screen(Point2D(wx, wy))).x,
+                p.y,
+            ),
+            vis_rect,
+            avoid_screen_points=(*avoid_pts, *peak_pts),
+            avoid_rects=avoid_rects,
+        )
 
     def _draw_map(self, painter: QPainter) -> None:
         left, top, right, bottom = self.transform.map_rect_screen()
@@ -1737,14 +1892,18 @@ class MapEditor(QWidget):
                 if contour_img is not None:
                     painter.drawImage(t_rect, contour_img)
             painter.restore()
-            if is_topo and terrain is not None:
-                vals = terrain.heightfield.values
-                self._draw_topo_legend(
+            if is_topo and terrain is not None and self._topo_result is not None:
+                hf = terrain.heightfield
+                draw_topo_sector_grid(
                     painter,
-                    map_rect,
-                    float(vals.min()),
-                    float(vals.max()),
-                    getattr(terrain, "water_level_hu", None),
+                    t_rect,
+                    world_min_x=hf.min_x_hu,
+                    world_max_y=hf.min_y_hu + hf.world_height_hu,
+                    world_width_hu=hf.world_width_hu,
+                    world_height_hu=hf.world_height_hu,
+                    grid_step_hu=self._topo_result.grid_step_hu,
+                    show_labels=True,
+                    visible_rect=self._visible_map_rect(map_rect),
                 )
         else:
             painter.setPen(QPen(QColor("#33434c"), 1))
@@ -2026,7 +2185,7 @@ class MapEditor(QWidget):
             fill = QColor(base_color)
             if active:
                 fill.setAlpha(28)
-            elif self.view_mode == VIEW_TERRAIN:
+            elif self.view_mode in (VIEW_TERRAIN, VIEW_TOPO):
                 fill.setAlpha(9)
             else:
                 fill.setAlpha(20)
@@ -2034,7 +2193,7 @@ class MapEditor(QWidget):
             if active:
                 stroke.setAlpha(175)
                 pen_w = 1.5
-            elif self.view_mode == VIEW_TERRAIN:
+            elif self.view_mode in (VIEW_TERRAIN, VIEW_TOPO):
                 stroke.setAlpha(72)
                 pen_w = 1.0
             else:
@@ -2112,10 +2271,10 @@ class MapEditor(QWidget):
             )
             selected = self.selection == sel
             fill = QColor(base_color)
-            fill.setAlpha(44 if selected else (14 if self.view_mode == VIEW_TERRAIN else 24))
+            fill.setAlpha(44 if selected else (14 if self.view_mode in (VIEW_TERRAIN, VIEW_TOPO) else 24))
             stroke = QColor("#ffffff") if selected else QColor(base_color)
             if not selected:
-                stroke.setAlpha(125 if self.view_mode == VIEW_TERRAIN else 175)
+                stroke.setAlpha(125 if self.view_mode in (VIEW_TERRAIN, VIEW_TOPO) else 175)
             painter.save()
             painter.setClipRect(map_rect)
             painter.setBrush(QBrush(fill))
@@ -2126,9 +2285,14 @@ class MapEditor(QWidget):
             painter.setBrush(QBrush(base_color))
             painter.setPen(QPen(QColor("#121820"), 1.5))
             painter.drawRect(QRectF(screen.x - 4.5, screen.y - 4.5, 9.0, 9.0))
-            painter.setPen(QPen(QColor("#e6f2fa"), 1))
             painter.setFont(QFont("Sans", 8))
-            painter.drawText(QPointF(screen.x + 8, screen.y - 6), f"{plot.plot_id} ({radius_hu:.0f})")
+            plot_txt = f"{plot.plot_id} ({radius_hu:.0f})"
+            if self.view_mode == VIEW_TOPO:
+                painter.setPen(QPen(QColor(14, 18, 22, 220), 1))
+                for dx, dy in ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)):
+                    painter.drawText(QPointF(screen.x + 8 + dx, screen.y - 6 + dy), plot_txt)
+            painter.setPen(QPen(QColor("#e6f2fa"), 1))
+            painter.drawText(QPointF(screen.x + 8, screen.y - 6), plot_txt)
             # Interactive resize handle on the east rim when selected
             if selected:
                 handle = QPointF(screen.x + radius_px, screen.y)
@@ -2216,6 +2380,8 @@ class MapEditor(QWidget):
         map_rect = QRectF(left, top, right - left, bottom - top)
         painter.save()
         painter.setClipRect(map_rect)
+        if self.view_mode == VIEW_TOPO:
+            painter.setOpacity(0.42)
         painter.setPen(self._prop_pen_compact)
         for category, items in enumerate(compact_buckets):
             if not items:
@@ -2275,9 +2441,9 @@ class MapEditor(QWidget):
                 )
                 self._draw_polyline(painter, points)
             width = max(2.0, min(28.0, effective_width_hu * self.transform.scale_px_per_hu))
-            if self.view_mode == VIEW_TERRAIN:
+            if self.view_mode in (VIEW_TERRAIN, VIEW_TOPO):
                 line = 4.0 if route.route_type is RouteType.MAIN else 3.0
-                casing = QColor("#ffffff") if selected else QColor(10, 14, 18, 170)
+                casing = QColor("#ffffff") if selected else QColor(10, 14, 18, 180)
                 painter.setPen(QPen(casing, line + 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 self._draw_polyline(painter, points)
                 painter.setPen(QPen(color, line, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
@@ -2422,7 +2588,8 @@ class MapEditor(QWidget):
 
     def _draw_base(self, painter: QPainter, faction: Faction, x: float, y: float) -> None:
         selection = Selection.base(faction.value)
-        screen = self.transform.world_to_screen(self._effective_node_point(selection, Point2D(x, y)))
+        world_pt = self._effective_node_point(selection, Point2D(x, y))
+        screen = self.transform.world_to_screen(world_pt)
         color = QColor("#4ea3ff") if faction is Faction.BE else QColor("#ff6767")
         selected = self.selection == selection
         painter.setPen(QPen(QColor("#ffffff") if selected else QColor("#121820"), 2.5))
@@ -2435,9 +2602,18 @@ class MapEditor(QWidget):
                 QPointF(screen.x - 13, screen.y),
             ])
         )
-        painter.setPen(QPen(QColor("#f1f4f6"), 1))
+        label = faction.value
+        if self.view_mode == VIEW_TOPO and self.controller.terrain_result is not None:
+            z_hu = self.controller.terrain_result.heightfield.sample_world(world_pt.x, world_pt.y)
+            label = f"{faction.value} · {z_hu:.0f} HU"
         painter.setFont(QFont("Sans", 9, QFont.Weight.Bold))
-        painter.drawText(QPointF(screen.x + 16, screen.y + 4), faction.value)
+        pos = QPointF(screen.x + 16, screen.y + 4)
+        if self.view_mode == VIEW_TOPO:
+            painter.setPen(QPen(QColor(14, 18, 22, 225), 1))
+            for dx, dy in ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)):
+                painter.drawText(QPointF(pos.x() + dx, pos.y() + dy), label)
+        painter.setPen(QPen(QColor("#f1f4f6"), 1))
+        painter.drawText(pos, label)
 
     def _draw_circle_node(
         self,
@@ -2447,14 +2623,24 @@ class MapEditor(QWidget):
         color: QColor,
         label: str,
     ) -> None:
-        screen = self.transform.world_to_screen(self._effective_node_point(selection, point))
+        world_pt = self._effective_node_point(selection, point)
+        screen = self.transform.world_to_screen(world_pt)
         selected = self.selection == selection
         painter.setPen(QPen(QColor("#ffffff") if selected else QColor("#102018"), 2.0))
         painter.setBrush(QBrush(color))
         painter.drawEllipse(QPointF(screen.x, screen.y), 9, 9)
-        painter.setPen(QPen(QColor("#d7efe2"), 1))
+        text = label
+        if self.view_mode == VIEW_TOPO and self.controller.terrain_result is not None:
+            z_hu = self.controller.terrain_result.heightfield.sample_world(world_pt.x, world_pt.y)
+            text = f"{label} · {z_hu:.0f} HU"
         painter.setFont(QFont("Sans", 8))
-        painter.drawText(QPointF(screen.x + 12, screen.y + 4), label)
+        pos = QPointF(screen.x + 12, screen.y + 4)
+        if self.view_mode == VIEW_TOPO:
+            painter.setPen(QPen(QColor(14, 18, 22, 220), 1))
+            for dx, dy in ((-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)):
+                painter.drawText(QPointF(pos.x() + dx, pos.y() + dy), text)
+        painter.setPen(QPen(QColor("#e8f6ee") if self.view_mode == VIEW_TOPO else QColor("#d7efe2"), 1))
+        painter.drawText(pos, text)
 
     def _draw_route_draft(self, painter: QPainter) -> None:
         if self._stroke is not None and self._stroke.preview:
@@ -3143,8 +3329,20 @@ class MapEditor(QWidget):
                 self.cursor_hud.show_text(f"X {world.x:+.0f}  Y {world.y:+.0f} HU")
             else:
                 layer_txt = f"  ·  {len(layers)} levels" if len(layers) > 1 else ""
+                sector_prefix = ""
+                if self.view_mode == VIEW_TOPO:
+                    b = surface.bounds
+                    sec = sector_code_at(
+                        probe.x_hu,
+                        probe.y_hu,
+                        b.width_hu,
+                        b.height_hu,
+                        min_x_hu=b.min_x,
+                        max_y_hu=b.max_y,
+                    )
+                    sector_prefix = f"[{sec}]  "
                 self.cursor_hud.show_text(
-                    f"X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{layer_txt}"
+                    f"{sector_prefix}X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{layer_txt}"
                 )
             return
         state = self.controller.draft_state
@@ -3160,8 +3358,19 @@ class MapEditor(QWidget):
                 zone_txt = "  ·  walkable"
             elif probe.walkable is False:
                 zone_txt = "  ·  blocked"
+            sector_prefix = ""
+            if self.view_mode == VIEW_TOPO:
+                grid_step = self._topo_result.grid_step_hu if self._topo_result is not None else None
+                sec = sector_code_at(
+                    probe.x_hu,
+                    probe.y_hu,
+                    state.map_width_hu,
+                    state.map_height_hu,
+                    grid_step,
+                )
+                sector_prefix = f"[{sec}]  "
             self.cursor_hud.show_text(
-                f"X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{zone_txt}"
+                f"{sector_prefix}X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{zone_txt}"
             )
 
     def set_vmf_selected_object(self, object_id: str | None) -> None:
@@ -3661,7 +3870,21 @@ class MapEditor(QWidget):
         strokes = self._build_sculpt_strokes(drag.points, drag.target_height_hu)
         hf = terrain.heightfield
         preview_values = apply_sculpt_strokes(hf.values, hf.world_width_hu, hf.world_height_hu, strokes)
-        rgb = terrain_shade_rgb(preview_values)
+        if self.view_mode == VIEW_TOPO:
+            preview_hf = HeightField(
+                preview_values,
+                hf.world_width_hu,
+                hf.world_height_hu,
+                min_x_hu=hf.min_x_hu,
+                min_y_hu=hf.min_y_hu,
+            )
+            rgb = topo_rgb_from_heightfield(
+                preview_hf,
+                water_level_hu=getattr(terrain, "water_level_hu", None),
+                max_size_px=448,
+            )
+        else:
+            rgb = terrain_shade_rgb(preview_values)
         self._sculpt_preview_image = QImage(
             rgb.data, rgb.shape[1], rgb.shape[0], rgb.strides[0], QImage.Format.Format_RGB888
         ).copy()

@@ -566,7 +566,7 @@ class MapViewSwitch(_FloatingFrame):
         for key, title, tip in (
             (VIEW_LAYOUT, "Layout", "Only bases, routes, resources and build plots (1)."),
             (VIEW_TERRAIN, "Terrain", "Generated terrain under the layout – exact exported heights (2)."),
-            (VIEW_TOPO, "Topo", "Topographical elevation hillshade, water depth and 256 / 1024 HU contour lines (3)."),
+            (VIEW_TOPO, "Topo", "Cartographic topographic map: hypsometric relief, adaptive contours, water bathymetry, peaks & sector grid (3)."),
             (VIEW_3D, "3D", "Interactive 3D OpenGL view of the exported terrain, sky and props (4)."),
         ):
             button = QToolButton(seg_frame)
@@ -756,7 +756,7 @@ class MapLayersBar(_FloatingFrame):
         for key, label, sub, tip, default in (
             ("slope", "Slope Heatmap", "Tank & infantry steepness angles", "Geometric slope angle heatmap (green ≤12°, yellow 12–25°, orange 25–40°, red >40°).", False),
             ("walkability", "Walkability Zones", "Playable vs blocked plateaus", "Walkability zones (green playable, red/amber blocked plateaus).", False),
-            ("contours", "Contour Lines", "Elevation steps (256 / 1024 HU)", "Topographic contour lines (256 / 1024 HU).", False),
+            ("contours", "Contour Lines", "Adaptive elevation isolines (HU)", "Smooth anti-aliased topographic contour lines (adaptive power-of-two HU intervals).", False),
         ):
             btn = add_popover_toggle_row(self.overlays_menu, title=label, subtitle=sub, tooltip=tip, checked=default)
             btn.toggled.connect(self._emit_flags)
@@ -1469,7 +1469,7 @@ class ControlsGuideDialog(QDialog):
         workflow = QLabel(
             "1. <b>Layout:</b> Place <b>BE Base</b>, <b>NF Base</b>, <b>Resources</b> and draw <b>Routes</b> between them.<br>"
             "2. <b>Generate Terrain:</b> Pick a landscape on the right and click <b>Generate Terrain</b>.<br>"
-            "3. <b>Refine in 2D or 3D:</b> Switch between <b>Layout</b> (1), <b>Terrain</b> (2) and <b>3D</b> (3). "
+            "3. <b>Refine in 2D or 3D:</b> Switch between <b>Layout</b> (1), <b>Terrain</b> (2), <b>Topo</b> (3) and <b>3D</b> (4). "
             "Use <b>Sculpt</b>, <b>Plateaus</b>, <b>Build Plot</b>, <b>Place Prop</b> and <b>Measure</b>.<br>"
             "4. <b>Check &amp; Build:</b> Open <b>Map check</b>, then click <b>Export map for Empires…</b> or <b>Compile &amp; light map…</b>",
             body,
@@ -1485,7 +1485,7 @@ class ControlsGuideDialog(QDialog):
             ("2D Map", "<b>Right-drag</b> or <b>Middle-drag</b> pan &nbsp;·&nbsp; <b>Wheel</b> zoom &nbsp;·&nbsp; <b>F</b> fit whole map"),
             ("3D Camera (Select)", "<b>Left-drag ground</b> orbit &nbsp;·&nbsp; <b>Right-drag</b> look + <b>WASD / Q / E</b> fly (<b>Shift</b> fast) &nbsp;·&nbsp; <b>Wheel</b> zoom"),
             ("3D Camera (Any Tool)", "<b>Alt + Left-drag</b> orbit &nbsp;·&nbsp; <b>Middle-drag</b> pan &nbsp;·&nbsp; <b>Right-drag + WASD</b> fly"),
-            ("3D Views & Keys", "<b>G</b> ground/tank eye height &nbsp;·&nbsp; <b>F</b> overview &nbsp;·&nbsp; <b>1 / 2 / 3</b> Layout / Terrain / 3D"),
+            ("3D Views & Keys", "<b>G</b> ground/tank eye height &nbsp;·&nbsp; <b>F</b> overview &nbsp;·&nbsp; <b>1 / 2 / 3 / 4</b> Layout / Terrain / Topo / 3D"),
             ("Editing Shortcuts", "<b>Esc</b> cancel action / back to Select &nbsp;·&nbsp; <b>[ / ]</b> brush/bend size or rotate prop ±15° &nbsp;·&nbsp; <b>Ctrl+Z / Ctrl+Y</b> Undo / Redo"),
         )):
             k_lbl = QLabel(f"<b>{where}</b>", body)

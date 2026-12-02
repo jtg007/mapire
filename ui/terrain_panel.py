@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from core import (
     ACTIVE_LANDSCAPE_STYLES,
     BorderStyle,
+    Faction,
     LAYOUT_SHAPED_STYLES,
     LEGACY_TERRAIN_STYLES,
     MinimapResult,
@@ -51,9 +52,11 @@ from source.compiler import VBSPLaunchResolution
 
 from .branding import ui_icon
 from .inspector_ui import ProgressButton, inspector_field_label, inspector_section
-from .map_layers import contour_overlay_rgba, slope_overlay_rgba
+from .map_layers import slope_overlay_rgba
 from .map_overlay import terrain_shade_rgb
 from .project_controller import ProjectController
+from .topo_map import TopoRenderResult, choose_topo_intervals, render_topo_map
+from .topo_painter import draw_topo_peaks, draw_topo_sector_grid
 from .walkability_view import (
     fit_rect,
     grid_point_at,
@@ -70,7 +73,7 @@ MINIMAP_VIEW_LAYOUT = "layout"
 
 MINIMAP_VIEWS: tuple[tuple[str, str, str], ...] = (
     (MINIMAP_VIEW_TERRAIN, "Terrain", "Textured terrain preview with layout markers."),
-    (MINIMAP_VIEW_TOPO, "Topo", "Elevation hillshade, water depth and 256 / 1024 HU contour lines."),
+    (MINIMAP_VIEW_TOPO, "Topo", "Cartographic topographic map matching the main Topo view: hypsometric relief, adaptive contours, water depth & peaks."),
     (MINIMAP_VIEW_SLOPE, "Slope", "Geometric slope heatmap: ≤12° flat, 12–25° moderate, 25–40° steep, >40° cliff."),
     (MINIMAP_VIEW_WALKABLE, "Walkable", "Playable ground, walkable plateaus and blocked zones."),
     (MINIMAP_VIEW_LAYOUT, "Layout", "Clean tactical blueprint: grid, bases, resources, build plots and routes."),
@@ -297,6 +300,8 @@ class MinimapPreviewWidget(QFrame):
         self._show_layout_overlay: bool = True
         self._relief_source: object | None = None
         self._relief_rgb: np.ndarray | None = None
+        self._topo_source: object | None = None
+        self._topo_result: TopoRenderResult | None = None
         self._view_cache_source: object | None = None
         self._view_cache: dict[str, QImage] = {}
         self._appearance_source: object | None = None
@@ -354,6 +359,8 @@ class MinimapPreviewWidget(QFrame):
             self._view_cache_source = None
             self._relief_source = None
             self._relief_rgb = None
+            self._topo_source = None
+            self._topo_result = None
         if terrain is None:
             self._appearance_source = None
             self._appearance_image = None
@@ -438,6 +445,23 @@ class MinimapPreviewWidget(QFrame):
             self._relief_source = terrain
         return self._relief_rgb
 
+    def _ensure_topo_result(self, terrain: TerrainResult) -> TopoRenderResult:
+        if self._topo_source is not terrain or self._topo_result is None:
+            self._topo_result = render_topo_map(
+                terrain.heightfield,
+                water_level_hu=getattr(terrain, "water_level_hu", None),
+                max_size_px=640,
+                include_annotations=True,
+            )
+            self._topo_source = terrain
+        return self._topo_result
+
+    @property
+    def topo_result(self) -> TopoRenderResult | None:
+        if self._terrain is None:
+            return None
+        return self._ensure_topo_result(self._terrain)
+
     def _cached_view_image(self, mode: str, terrain: TerrainResult) -> QImage:
         if self._view_cache_source is not terrain:
             self._view_cache.clear()
@@ -446,27 +470,26 @@ class MinimapPreviewWidget(QFrame):
         if cached is not None:
             return cached
 
-        relief = self._base_relief_rgb(terrain)
         if mode == MINIMAP_VIEW_TOPO:
-            rgb = _apply_water_tint(relief, terrain, strength=0.86, shoreline=True)
-            contours = contour_overlay_rgba(terrain.heightfield)
-            rgb = _alpha_blend_rgb(rgb, contours)
-        elif mode == MINIMAP_VIEW_SLOPE:
-            base = _desaturated_relief(relief, brightness=0.70)
-            slopes = slope_overlay_rgba(terrain.heightfield)
-            rgb = _alpha_blend_rgb(base, slopes)
-            rgb = _apply_water_tint(rgb, terrain, strength=0.72, shoreline=True)
-        elif mode == MINIMAP_VIEW_WALKABLE:
-            base = _desaturated_relief(relief, brightness=0.76)
-            base = _apply_water_tint(base, terrain, strength=0.60, shoreline=False)
-            raw_walk = (
-                walkability_overlay_rgba(terrain.walkability)
-                if terrain.walkability is not None
-                else heightfield_walkability_rgba(terrain.heightfield)
-            )
-            rgb = _alpha_blend_rgb(base, np.ascontiguousarray(raw_walk[::-1]))
+            rgb = self._ensure_topo_result(terrain).rgb
         else:
-            rgb = _apply_water_tint(relief, terrain, strength=0.84, shoreline=False)
+            relief = self._base_relief_rgb(terrain)
+            if mode == MINIMAP_VIEW_SLOPE:
+                base = _desaturated_relief(relief, brightness=0.70)
+                slopes = slope_overlay_rgba(terrain.heightfield)
+                rgb = _alpha_blend_rgb(base, slopes)
+                rgb = _apply_water_tint(rgb, terrain, strength=0.72, shoreline=True)
+            elif mode == MINIMAP_VIEW_WALKABLE:
+                base = _desaturated_relief(relief, brightness=0.76)
+                base = _apply_water_tint(base, terrain, strength=0.60, shoreline=False)
+                raw_walk = (
+                    walkability_overlay_rgba(terrain.walkability)
+                    if terrain.walkability is not None
+                    else heightfield_walkability_rgba(terrain.heightfield)
+                )
+                rgb = _alpha_blend_rgb(base, np.ascontiguousarray(raw_walk[::-1]))
+            else:
+                rgb = _apply_water_tint(relief, terrain, strength=0.84, shoreline=False)
 
         image = _rgb_to_qimage(rgb)
         self._view_cache[mode] = image
@@ -533,23 +556,64 @@ class MinimapPreviewWidget(QFrame):
             painter.fillRect(rect, QColor("#181a1e"))
 
         draw_markers = self._show_layout_overlay or self._view_mode == MINIMAP_VIEW_LAYOUT
+        if self._view_mode == MINIMAP_VIEW_TOPO and self._terrain is not None:
+            topo = self._ensure_topo_result(self._terrain)
+            hf = self._terrain.heightfield
+            draw_topo_sector_grid(
+                painter,
+                rect,
+                world_min_x=hf.min_x_hu,
+                world_max_y=hf.min_y_hu + hf.world_height_hu,
+                world_width_hu=hf.world_width_hu,
+                world_height_hu=hf.world_height_hu,
+                grid_step_hu=topo.grid_step_hu,
+                show_labels=False,
+            )
+            avoid_pts: list[tuple[float, float]] = []
+            if state is not None and draw_markers:
+                for node in (*(b for b in (state.be_base, state.nf_base) if b is not None), *state.resources):
+                    p = self._world_to_mini(rect, node.x, node.y)
+                    avoid_pts.append((p.x(), p.y()))
+            draw_topo_peaks(
+                painter,
+                topo,
+                lambda wx, wy: (
+                    (p := self._world_to_mini(rect, wx, wy)).x(),
+                    p.y(),
+                ),
+                rect,
+                compact=True,
+                avoid_screen_points=avoid_pts,
+            )
+
         if state is not None and draw_markers:
             for plot in state.build_plots:
                 center = self._world_to_mini(rect, plot.x, plot.y)
                 rx = plot.radius_hu / max(state.map_width_hu, 1.0) * rect.width()
                 ry = plot.radius_hu / max(state.map_height_hu, 1.0) * rect.height()
-                painter.setPen(QPen(QColor(92, 156, 230, 155), 1.0, Qt.PenStyle.DashLine))
-                painter.setBrush(QBrush(QColor(92, 156, 230, 34)))
+                plot_col = (
+                    QColor("#4ea3ff")
+                    if plot.faction is Faction.BE
+                    else QColor("#ff6767")
+                    if plot.faction is Faction.NF
+                    else QColor("#5ec7f5")
+                )
+                stroke_col = QColor(plot_col)
+                stroke_col.setAlpha(145)
+                fill_col = QColor(plot_col)
+                fill_col.setAlpha(26)
+                painter.setPen(QPen(stroke_col, 1.0, Qt.PenStyle.DashLine))
+                painter.setBrush(QBrush(fill_col))
                 painter.drawEllipse(center, max(2.5, rx), max(2.5, ry))
             for route in state.routes:
                 if len(route.points) < 2:
                     continue
-                color = QColor("#e0a653") if route.route_type is RouteType.MAIN else QColor("#b8a85e")
-                width = 2.0 if route.route_type is RouteType.MAIN else 1.2
-                painter.setPen(QPen(QColor(15, 17, 20, 180), width + 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                color = QColor("#f0a04b") if route.route_type is RouteType.MAIN else QColor("#d5c15f")
+                width = 2.0 if route.route_type is RouteType.MAIN else 1.25
+                painter.setPen(QPen(QColor(15, 17, 20, 185), width + 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 poly = QPolygonF([self._world_to_mini(rect, pt.x, pt.y) for pt in route.points])
                 painter.drawPolyline(poly)
-                painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                painter.setPen(QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 painter.drawPolyline(poly)
             if self._view_mode == MINIMAP_VIEW_LAYOUT:
                 for junction in state.junctions:
@@ -560,9 +624,9 @@ class MinimapPreviewWidget(QFrame):
             for resource in state.resources:
                 pt = self._world_to_mini(rect, resource.x, resource.y)
                 painter.setPen(QPen(QColor("#151618"), 1.0))
-                painter.setBrush(QBrush(QColor("#5ec285")))
+                painter.setBrush(QBrush(QColor("#63d69a")))
                 painter.drawEllipse(pt, 3.0, 3.0)
-            for base, color in ((state.be_base, QColor("#5c9ce6")), (state.nf_base, QColor("#dc575c"))):
+            for base, color in ((state.be_base, QColor("#4ea3ff")), (state.nf_base, QColor("#ff6767"))):
                 if base is None:
                     continue
                 pt = self._world_to_mini(rect, base.x, base.y)
@@ -1349,7 +1413,18 @@ class TerrainWorkflowPanel(QFrame):
 
     def _update_minimap_hint(self, mode: str) -> None:
         if mode == MINIMAP_VIEW_TOPO:
-            text = "Contours · 256 / 1024 HU"
+            terrain = self.minimap_widget._terrain
+            if terrain is not None:
+                vals = terrain.heightfield.values
+                low = float(np.min(vals))
+                high = float(np.max(vals))
+                wl = getattr(terrain, "water_level_hu", None)
+                land_min = float(wl) if (wl is not None and float(wl) > low) else low
+                span = max(high - land_min, 0.0) if (wl is not None and float(wl) > low and high > float(wl)) else (high - low)
+                minor_hu, major_hu = choose_topo_intervals(span)
+                text = f"Contours {minor_hu:.0f}/{major_hu:.0f} · {low:.0f}–{high:.0f} HU"
+            else:
+                text = "Contours · Adaptive HU"
         elif mode == MINIMAP_VIEW_SLOPE:
             text = (
                 "<span style='color:#40c476;'>●</span> ≤12°&nbsp;&nbsp;"

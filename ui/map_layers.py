@@ -15,7 +15,20 @@ import numpy as np
 
 from core import HeightField, Point2D, SymmetryMode, TerrainResult, symmetric_point, symmetric_yaw
 from core.scene import SurfaceQuery
-from core.scene.interfaces import SurfaceQuery
+
+from .topo_map import (
+    TopoContourLabel,
+    TopoRenderResult,
+    TopoSpotHeight,
+    choose_scale_bar_hu,
+    choose_sector_grid_step,
+    choose_topo_intervals,
+    render_contour_overlay_rgba,
+    render_topo_map,
+    sector_code_at,
+    topo_land_color_rgb,
+    topo_water_color_rgb,
+)
 
 SNAP_STEPS_HU: tuple[float, ...] = (0.0, 64.0, 128.0, 256.0, 512.0)
 
@@ -193,31 +206,18 @@ def measure_line_of_sight(
 def contour_overlay_rgba(
     field: HeightField,
     *,
-    minor_hu: float = 256.0,
-    major_hu: float = 1024.0,
+    minor_hu: float | None = None,
+    major_hu: float | None = None,
+    max_size_px: int | None = None,
 ) -> np.ndarray:
-    """Return north-up RGBA uint8 topographic contour lines from ``field``."""
+    """Return north-up anti-aliased RGBA uint8 topographic contour lines from ``field``."""
 
-    values = np.asarray(field.values, dtype=np.float64)[::-1]  # row 0 = north
-    rows, cols = values.shape
-    rgba = np.zeros((rows, cols, 4), dtype=np.uint8)
-    span = float(values.max() - values.min())
-    if span < 1.0:
-        return rgba
-
-    def crossings(interval: float) -> np.ndarray:
-        band = np.floor(values / interval)
-        mask = np.zeros((rows, cols), dtype=bool)
-        mask[:, :-1] |= band[:, :-1] != band[:, 1:]
-        mask[:-1, :] |= band[:-1, :] != band[1:, :]
-        return mask
-
-    minor = crossings(minor_hu)
-    major = crossings(major_hu)
-    # Minor lines: subtle dark charcoal; major lines: crisp warm ivory.
-    rgba[minor] = (20, 24, 28, 130)
-    rgba[major] = (248, 232, 185, 210)
-    return np.ascontiguousarray(rgba)
+    return render_contour_overlay_rgba(
+        field,
+        minor_hu=minor_hu,
+        major_hu=major_hu,
+        max_size_px=max_size_px,
+    )
 
 
 def slope_overlay_rgba(field: HeightField) -> np.ndarray:
@@ -318,58 +318,17 @@ def topo_rgb_from_heightfield(
     *,
     water_level_hu: float | None = None,
     base_shade_rgb: np.ndarray | None = None,
+    max_size_px: int = 1024,
 ) -> np.ndarray:
-    """Return north-up RGB uint8 topographic map: hypsometric hillshade + water + contours."""
+    """Return north-up RGB uint8 cartographic topographic map (shared with Minimap)."""
 
-    values = np.asarray(field.values, dtype=np.float64)
-    if base_shade_rgb is not None:
-        rgb = np.array(base_shade_rgb, dtype=np.float32, copy=True)
-    else:
-        heights_north = values[::-1]
-        low = float(np.min(heights_north))
-        high = float(np.max(heights_north))
-        span = high - low
-        level = np.full(heights_north.shape, 0.5, dtype=np.float64) if span == 0.0 else (heights_north - low) / span
-        dy, dx = np.gradient(heights_north)
-        scale = max(span / 4.0, 1.0)
-        nx, ny, nz = -dx / scale, dy / scale, np.ones_like(heights_north)
-        norm = np.sqrt(nx * nx + ny * ny + nz * nz)
-        shade = np.clip((nx * -0.55 + ny * 0.55 + nz * 0.63) / norm, 0.0, 1.0)
-        light = 0.62 + 0.42 * shade
-        # Hypsometric topographic ramp: valley green -> ochre -> ridge terracotta -> alpine slate
-        stops = np.array([0.0, 0.30, 0.62, 0.86, 1.0], dtype=np.float64)
-        palette = np.array(
-            [
-                [56.0, 108.0, 82.0],
-                [122.0, 152.0, 96.0],
-                [178.0, 154.0, 106.0],
-                [152.0, 128.0, 114.0],
-                [214.0, 222.0, 226.0],
-            ],
-            dtype=np.float64,
-        )
-        rgb = np.empty((*heights_north.shape, 3), dtype=np.float32)
-        for ch in range(3):
-            rgb[..., ch] = (np.interp(level, stops, palette[:, ch]) * light).astype(np.float32)
-
-    if water_level_hu is not None:
-        heights_north = values[::-1]
-        submerged = heights_north <= float(water_level_hu)
-        if bool(np.any(submerged)):
-            depth = np.clip((float(water_level_hu) - heights_north) / 256.0, 0.0, 1.0).astype(np.float32)
-            shallow = np.array([66.0, 140.0, 174.0], dtype=np.float32)
-            deep = np.array([26.0, 62.0, 104.0], dtype=np.float32)
-            water = shallow * (1.0 - depth[..., None]) + deep * depth[..., None]
-            rgb[submerged] = rgb[submerged] * 0.14 + water[submerged] * 0.86
-            edge = np.zeros_like(submerged)
-            edge[:, :-1] |= submerged[:, :-1] != submerged[:, 1:]
-            edge[:-1, :] |= submerged[:-1, :] != submerged[1:, :]
-            rgb[edge] = rgb[edge] * 0.35 + np.array([170.0, 222.0, 236.0], dtype=np.float32) * 0.65
-
-    contours = contour_overlay_rgba(field)
-    alpha = contours[..., 3:4].astype(np.float32) / 255.0
-    blended = rgb * (1.0 - alpha) + contours[..., :3].astype(np.float32) * alpha
-    return np.ascontiguousarray(np.clip(blended, 0.0, 255.0).astype(np.uint8))
+    del base_shade_rgb  # Kept for signature backwards compatibility; unified cartographic renderer is authoritative.
+    return render_topo_map(
+        field,
+        water_level_hu=water_level_hu,
+        max_size_px=max_size_px,
+        include_annotations=False,
+    ).rgb
 
 
 __all__ = [
@@ -378,15 +337,25 @@ __all__ = [
     "SNAP_STEPS_HU",
     "SymmetryMode",
     "TerrainProbe",
+    "TopoContourLabel",
+    "TopoRenderResult",
+    "TopoSpotHeight",
+    "choose_scale_bar_hu",
+    "choose_sector_grid_step",
+    "choose_topo_intervals",
     "contour_overlay_rgba",
     "measure_line_of_sight",
     "measure_surface_line_of_sight",
     "probe_surface_at",
     "probe_terrain_at",
+    "render_topo_map",
+    "sector_code_at",
     "slope_degrees_grid",
     "slope_overlay_rgba",
     "snap_point",
     "symmetric_point",
     "symmetric_yaw",
+    "topo_land_color_rgb",
     "topo_rgb_from_heightfield",
+    "topo_water_color_rgb",
 ]
