@@ -63,12 +63,12 @@ def test_skybox_toolbar_2d_3d_sync_and_ingame_restore(qapp: QApplication) -> Non
         assert window.map_editor.overlay_flags == MapOverlayFlags()
         assert window.map_editor.overlay_flags.skybox is False
 
-        # Toolbar contains the checkable Skybox action
+        # Skybox action is checkable in the View menu & Overlays popovers, NOT on the top toolbar
         sky_action = window._actions["skybox"]
         assert sky_action.isCheckable()
         assert not sky_action.isChecked()
         toolbars = window.findChildren(QToolBar)
-        assert any(sky_action in tb.actions() for tb in toolbars)
+        assert all(sky_action not in tb.actions() for tb in toolbars)
 
         # Toggle ON via toolbar -> updates 2D overlay flags & 2D popover
         sky_action.setChecked(True)

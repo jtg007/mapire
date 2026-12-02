@@ -46,7 +46,15 @@ jobs:
           python -m pip install -r config/requirements.txt
           python -m pip install "pytest>=8.0" "pytest-xdist>=3.5" "pytest-timeout>=2.3"
 
-      - name: Run automated pytest suite
+      - name: Run automated pytest suite (Linux)
+        if: runner.os == 'Linux'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m pytest tests -q --timeout=45 --timeout-method=thread -o faulthandler_timeout=35
+
+      - name: Run automated pytest suite (Windows)
+        if: runner.os == 'Windows'
         env:
           QT_QPA_PLATFORM: offscreen
         run: |

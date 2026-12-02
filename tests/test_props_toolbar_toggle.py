@@ -42,12 +42,12 @@ def test_props_toolbar_2d_3d_sync_and_ingame_restore(qapp: QApplication) -> None
         assert window.map_editor.overlay_flags == MapOverlayFlags()
         assert window.map_editor.overlay_flags.props is True
 
-        # Toolbar contains the checkable Props action (checked by default)
+        # Props action is checkable (checked by default) in the View menu & Overlays popovers, NOT on the top toolbar
         props_action = window._actions["props"]
         assert props_action.isCheckable()
         assert props_action.isChecked()
         toolbars = window.findChildren(QToolBar)
-        assert any(props_action in tb.actions() for tb in toolbars)
+        assert all(props_action not in tb.actions() for tb in toolbars)
 
         # Toggle OFF via toolbar -> updates 2D overlay flags & 2D popover
         props_action.setChecked(False)

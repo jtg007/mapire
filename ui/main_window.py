@@ -408,15 +408,6 @@ class MainWindow(QMainWindow):
         toolbar.addSeparator()
         toolbar.addAction(self._actions["undo"])
         toolbar.addAction(self._actions["redo"])
-        toolbar.addSeparator()
-        toolbar.addAction(self._actions["props"])
-        props_button = toolbar.widgetForAction(self._actions["props"])
-        if props_button is not None:
-            props_button.setObjectName("propsToggle")
-        toolbar.addAction(self._actions["skybox"])
-        skybox_button = toolbar.widgetForAction(self._actions["skybox"])
-        if skybox_button is not None:
-            skybox_button.setObjectName("skyboxToggle")
         spacer = QWidget(toolbar)
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         toolbar.addWidget(spacer)
