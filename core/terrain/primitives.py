@@ -16,6 +16,7 @@ import numpy as np
 from ..layout import EndpointKind, Point2D, Route
 from .canyon import (
     VistaOpening,
+    _fill_cliff_foot_ditches,
     _protected_pad_mask,
     _smooth_wall_creases,
     base_pad_factor,

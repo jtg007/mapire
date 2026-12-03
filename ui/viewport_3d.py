@@ -54,6 +54,8 @@ from core import (
     SculptKind,
     SculptStroke,
     TerrainResult,
+    WalkabilityBrushStroke,
+    WalkabilityMode,
     apply_sculpt_strokes,
     plateau_target_height_hu,
 )
@@ -1662,9 +1664,20 @@ class _GLCanvas3D(QWidget):
             )
             sand_tex = self._gpu_path_tex1 if has_sky_sand else self._gpu_sky_tex0
             sand_tex.bind(2)
+            has_border_maps = (
+                self._gpu_terrain_ready
+                and self._gpu_light_tex is not None
+                and self._gpu_splat_tex is not None
+            )
+            if has_border_maps:
+                self._gpu_light_tex.bind(3)
+                self._gpu_splat_tex.bind(4)
             gl.glUniform1i(hprog.uniformLocation("uSkyTex0"), 0)
             gl.glUniform1i(hprog.uniformLocation("uSkyTex1"), 1)
             gl.glUniform1i(hprog.uniformLocation("uSkySandTex"), 2)
+            gl.glUniform1i(hprog.uniformLocation("uLightTex"), 3)
+            gl.glUniform1i(hprog.uniformLocation("uSplatTex"), 4)
+            gl.glUniform1i(hprog.uniformLocation("uHasBorderMaps"), 1 if has_border_maps else 0)
             gl.glUniform1f(hprog.uniformLocation("uSkyScale0"), float(self._gpu_sky_scale0))
             gl.glUniform1f(hprog.uniformLocation("uSkyScale1"), float(self._gpu_sky_scale1))
             gl.glUniform1f(
@@ -1706,6 +1719,9 @@ class _GLCanvas3D(QWidget):
             hprog.disableAttributeArray(a_nrm)
             hprog.disableAttributeArray(a_alp)
             self._horizon_vbo.release()
+            if has_border_maps:
+                self._gpu_splat_tex.release(4)
+                self._gpu_light_tex.release(3)
             sand_tex.release(2)
             self._gpu_sky_tex1.release(1)
             self._gpu_sky_tex0.release(0)
@@ -2666,6 +2682,8 @@ class TerrainViewport3D(QWidget):
         # Active 3D editing gestures
         self._sculpt_points: list[Point2D] | None = None
         self._sculpt_target_h: float | None = None
+        self._walkability_brush_points: list[Point2D] | None = None
+        self._walkability_brush_blocked: bool = True
         self._drag_selection: Selection | None = None
         self._drag_start_world: Point2D | None = None
         self._drag_origin_world: Point2D | None = None
@@ -2838,6 +2856,9 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.propose_plots_requested.connect(self._propose_plots)
         self.tool_options_bar.sculpt_changed.connect(self._refresh_tool_overlay)
         self.tool_options_bar.sculpt_changed.connect(self.context_changed.emit)
+        self.tool_options_bar.walkability_options_changed.connect(self._on_walkability_options_changed_3d)
+        self.tool_options_bar.walkability_auto_toggled.connect(self._on_walkability_auto_toggled_3d)
+        self.tool_options_bar.clear_walkability_requested.connect(self._clear_walkability_edits_3d)
         self.tool_options_bar.radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.plot_radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.prop_options_changed.connect(self._on_prop_options_changed)
@@ -2959,6 +2980,11 @@ class TerrainViewport3D(QWidget):
             self.tool_options_bar.adjust_sculpt_radius(delta)
             self._position_floating()
             self._refresh_tool_overlay()
+        elif self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
+            if self.tool_options_bar.walkability_brush_mode in ("block", "unblock"):
+                self.tool_options_bar.adjust_walkability_radius(delta)
+                self._position_floating()
+                self._refresh_tool_overlay()
         elif self.current_tool is EditorTool.CURVE_ROUTE or (
             self.current_tool is EditorTool.SELECT
             and self.selection is not None
@@ -3194,7 +3220,25 @@ class TerrainViewport3D(QWidget):
             r = self.tool_options_bar.bend_radius_hu
             return (tool, f"<b>Left-drag any route line</b> to bend smoothly (radius {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
         if tool is EditorTool.WALKABILITY_ZONE:
-            return (tool, f"<b>Click a coloured raised zone</b> to toggle Walkable ↔ Blocked · <b>Sculpt (T) → Plateau</b> builds plateaus · {cam_hint}", False)
+            mode = self.tool_options_bar.walkability_brush_mode
+            r = self.tool_options_bar.walkability_radius_hu
+            if mode == "block":
+                return (
+                    tool,
+                    f"<b>Left-drag</b> to <b>paint blocked zones</b> freely (size {r:.0f}) · <b>[ / ]</b> size · {cam_hint}",
+                    bool(self._walkability_brush_points),
+                )
+            if mode == "unblock":
+                return (
+                    tool,
+                    f"<b>Left-drag</b> to <b>erase / open</b> any blocked zone freely (size {r:.0f}) · <b>[ / ]</b> size · {cam_hint}",
+                    bool(self._walkability_brush_points),
+                )
+            return (
+                tool,
+                f"<b>Click a coloured zone</b> to toggle Walkable ↔ Blocked · Use <b>Block + / Unblock -</b> to paint freely · {cam_hint}",
+                False,
+            )
         if tool is EditorTool.SCULPT:
             mode_verb = {
                 SculptKind.RAISE: "raise",
@@ -3260,6 +3304,12 @@ class TerrainViewport3D(QWidget):
         self._sync_overlay_buttons(overlay_flags)
         self.view_switch.set_view(VIEW_3D, terrain is not None)
         self.tool_options_bar.clear_sculpts_button.setEnabled(bool(state.terrain_settings.sculpt_strokes))
+        self.tool_options_bar.set_walkability_auto_checked(
+            state.terrain_settings.walkability_mode is WalkabilityMode.AUTO
+        )
+        self.tool_options_bar.clear_walkability_button.setEnabled(
+            bool(state.terrain_settings.walkability_overrides or state.terrain_settings.walkability_brush_strokes)
+        )
         reset_cam = terrain is not None and self._camera_initialized_for is None
         if reset_cam:
             self._camera_initialized_for = terrain
@@ -3495,6 +3545,13 @@ class TerrainViewport3D(QWidget):
                 self._sculpt_points.append(world)
                 self._apply_live_sculpt_preview_3d()
             return
+        if self._walkability_brush_points is not None:
+            last = self._walkability_brush_points[-1]
+            min_step = max(40.0, self.tool_options_bar.walkability_radius_hu * 0.14)
+            if math.hypot(world.x - last.x, world.y - last.y) >= min_step:
+                self._walkability_brush_points.append(world)
+                self._refresh_tool_overlay()
+            return
         if self._drag_selection is not None:
             self._drag_current_world = self._drag_destination(world)
             self._refresh_tool_overlay()
@@ -3522,6 +3579,24 @@ class TerrainViewport3D(QWidget):
                 self._emit_status("Terrain sculpted in 3D (live & exported). Ctrl+Z undoes.")
                 if self.controller.terrain_generation_pending:
                     self.layout_edited.emit()
+            self._refresh_tool_overlay()
+            return
+        if self._walkability_brush_points is not None:
+            pts = self._walkability_brush_points
+            blocked = self._walkability_brush_blocked
+            self._walkability_brush_points = None
+            radius = self.tool_options_bar.walkability_radius_hu
+            primary = WalkabilityBrushStroke(blocked=blocked, points=tuple(pts), radius_hu=radius)
+            if self.symmetry_mode is SymmetryMode.OFF:
+                strokes = (primary,)
+            else:
+                mirrored = tuple(symmetric_point(p, self.symmetry_mode) or p for p in pts)
+                strokes = (primary, WalkabilityBrushStroke(blocked=blocked, points=mirrored, radius_hu=radius))
+            if self._try(lambda: self.controller.add_walkability_brush_strokes(strokes)):
+                verb = "Blocked zone painted" if blocked else "Blocked zone cleared"
+                count = len(self.controller.draft_state.terrain_settings.walkability_brush_strokes)
+                self._emit_status(f"3D {verb} ({count} brush edit{'s' if count != 1 else ''}). Ctrl+Z undoes.")
+                self.layout_edited.emit()
             self._refresh_tool_overlay()
             return
         if self._drag_selection is not None and self._drag_origin_world is not None:
@@ -3627,16 +3702,45 @@ class TerrainViewport3D(QWidget):
             self._emit_status(f"Placed build plot {plot.plot_id} in 3D (radius {radius:.0f} HU).")
             self.layout_edited.emit()
 
+    def _on_walkability_options_changed_3d(self) -> None:
+        self._position_floating()
+        self._refresh_tool_overlay()
+        self.context_changed.emit()
+
+    def _on_walkability_auto_toggled_3d(self, checked: bool) -> None:
+        mode = WalkabilityMode.AUTO if checked else WalkabilityMode.OFF
+        if self._try(lambda: self.controller.set_walkability_mode(mode)):
+            self._emit_status(
+                "Auto-blocked rim & plateaus enabled."
+                if checked
+                else "Auto-blocked rim disabled (manual Block + / Unblock - zones only)."
+            )
+            self.layout_edited.emit()
+
+    def _clear_walkability_edits_3d(self) -> None:
+        if self._try(lambda: self.controller.clear_walkability_edits()):
+            self._emit_status("Cleared all manual block-zone paints and overrides.")
+            self.layout_edited.emit()
+
     def _click_walkability_3d(self, world: Point2D) -> None:
-        if self._terrain is None or self._terrain.walkability is None:
-            self._emit_status("Generate canyon/hills terrain with Walkability AUTO to edit plateau zones.")
+        if self._terrain is None:
+            self._emit_status("Generate terrain first to edit blocked zones.")
             return
         if self.controller.terrain_generation_pending:
-            self._emit_status("Updating terrain — click again once ready.")
+            self._emit_status("Updating terrain — try again once ready.")
+            return
+        mode = self.tool_options_bar.walkability_brush_mode
+        if mode in ("block", "unblock"):
+            self._walkability_brush_blocked = mode == "block"
+            self._walkability_brush_points = [self._limit_world(world)]
+            self._refresh_tool_overlay()
+            return
+        if self._terrain.walkability is None:
+            self._emit_status("Auto rim is off — switch to Block + to paint blocked zones freely, or enable Auto rim.")
             return
         res = self._try_result(lambda: self.controller.toggle_walkability_at_world(world.x, world.y))
         if res is None:
-            self._emit_status("Clicked playable ground or water — click a coloured raised zone to toggle it, or use Sculpt (T) → Plateau to build a plateau.")
+            self._emit_status("Clicked playable ground or water — switch to Block + to paint a blocked zone here.")
         else:
             count = len(self.controller.draft_state.terrain_settings.walkability_overrides)
             self._emit_status(f"3D zone toggled ({count} override{'s' if count != 1 else ''}).")
@@ -3741,10 +3845,15 @@ class TerrainViewport3D(QWidget):
         if self._sculpt_points is not None:
             self._on_terrain_released(None)
 
+    def _is_vmf_mode(self) -> bool:
+        backend = self.canvas._scene_backend
+        return backend is not None and not backend.capabilities.supports_procedural_generation
+
     def _cancel_active_gesture(self) -> None:
         had_sculpt_preview = self._sculpt_points is not None
         self._sculpt_points = None
         self._sculpt_target_h = None
+        self._walkability_brush_points = None
         self._drag_selection = None
         self._drag_start_world = None
         self._drag_origin_world = None
@@ -3919,6 +4028,25 @@ class TerrainViewport3D(QWidget):
                 build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu)
             )
             return
+        if self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
+            mode = self.tool_options_bar.walkability_brush_mode
+            if mode in ("block", "unblock"):
+                r = self.tool_options_bar.walkability_radius_hu
+                rgb = (0.98, 0.30, 0.30) if mode == "block" else (0.30, 0.80, 0.96)
+                dim = (rgb[0] * 0.72, rgb[1] * 0.72, rgb[2] * 0.72)
+                if self._walkability_brush_points and len(self._walkability_brush_points) >= 2:
+                    pts = tuple((p.x, p.y) for p in self._walkability_brush_points)
+                    self.canvas.set_tool_overlay_mesh(
+                        build_polyline_ribbon_mesh(field, pts, rgb, half_width_hu=max(48.0, r * 0.65), z_offset_hu=34.0)
+                    )
+                    return
+                rings = [(hover.x, hover.y, r, rgb)]
+                if mirror is not None:
+                    rings.append((mirror.x, mirror.y, r, dim))
+                self.canvas.set_tool_overlay_mesh(
+                    build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu)
+                )
+                return
         if self.current_tool is EditorTool.BUILD_PLOT:
             r = self.tool_options_bar.plot_radius_hu
             rings = [(hover.x, hover.y, r, (0.38, 0.80, 0.98))]

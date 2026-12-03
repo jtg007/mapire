@@ -21,9 +21,11 @@ from core import (
     AddResource,
     AddRoute,
     AddSculptStrokes,
+    AddWalkabilityBrushStrokes,
     Base,
     BuildPlot,
     ClearSculptStrokes,
+    ClearWalkabilityEdits,
     Command,
     CompoundCommand,
     CoreError,
@@ -60,6 +62,7 @@ from core import (
     SetTextures,
     TextureSettings,
     UpdateManualProp,
+    WalkabilityBrushStroke,
     WalkabilityMode,
     generation_inputs,
     ReplaceTerrainWorkflow,
@@ -804,6 +807,16 @@ class ProjectController:
         col = max(0, min(cols - 1, round((x_hu + field.world_width_hu / 2.0) / field.world_width_hu * (cols - 1))))
         row = max(0, min(rows - 1, round((y_hu + field.world_height_hu / 2.0) / field.world_height_hu * (rows - 1))))
         return self.toggle_walkability_zone(col, row)
+
+    def add_walkability_brush_strokes(self, strokes: Sequence[WalkabilityBrushStroke]) -> ProjectState:
+        """Commit one or more deterministic free-paint blocked/unblocked brush strokes."""
+
+        return self.execute(AddWalkabilityBrushStrokes(tuple(strokes)))
+
+    def clear_walkability_edits(self) -> ProjectState:
+        """Remove all manual walkability overrides and free-paint blocked brush strokes."""
+
+        return self.execute(ClearWalkabilityEdits())
 
     def apply_sculpt_strokes(self, strokes: Sequence[SculptStroke]) -> ProjectState:
         """Commit one or more deterministic sculpt strokes (live on fresh terrain)."""

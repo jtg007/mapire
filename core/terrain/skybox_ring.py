@@ -22,10 +22,11 @@ from .noise import _rng
 
 DEFAULT_INNER_SEGMENTS_X = 14
 DEFAULT_INNER_SEGMENTS_Y = 10
-# Ring 1 docks directly to the main map's outer cliff crest (tucked 256 HU inside and
-# 48 HU below the crest so there is no gap, floating slab, or z-fighting from any angle);
-# Rings 2-3 rise smoothly into distant layered mountain ranges with true parallax.
-DEFAULT_RING_WIDTHS_HU: tuple[float, ...] = (2048.0, 8192.0, 16384.0)
+# Ring 1 docks directly to the main map's outer rim: width 1024 HU = 4 * 256 HU overlap so
+# vertex column/row #1 of every power-2 (5x5) Ring-1 tile lands *exactly* on ±half_x / ±half_y
+# with 0.0 HU vertical gap (eliminating interpolation sag), while vertex #0 stays tucked 256 HU
+# inside and 48 HU below the map surface. Rings 2-3 rise smoothly into distant layered ranges.
+DEFAULT_RING_WIDTHS_HU: tuple[float, ...] = (1024.0, 8192.0, 17408.0)
 DEFAULT_INNER_OVERLAP_HU = 256.0
 DEFAULT_INNER_OFFSET_HU = -48.0
 DEFAULT_RIDGE_HEIGHT_HU = 5200.0
@@ -249,24 +250,129 @@ def generate_skybox_ring(
         c = np.clip(v, 0.0, 1.0)
         return c * c * (3.0 - 2.0 * c)
 
+    # For partial open-sea landscapes (e.g. Coast), locate where the main map's shoreline
+    # meets each perpendicular border so the 3D skybox continues an organic meandering coastline
+    # outward instead of guillotining distant mountains along a straight horizontal wall.
+    partial_coast_edge: str | None = None
+    shore_neg_coord = 0.0
+    shore_pos_coord = 0.0
+    if len(open_sea_set) == 1 and water_level_hu is not None:
+        partial_coast_edge = next(iter(open_sea_set))
+        wl_scan = float(water_level_hu)
+        vals = np.asarray(field.values, dtype=np.float64)
+        nrows_f, ncols_f = vals.shape
+        ys_f = np.linspace(-half_y, half_y, nrows_f)
+        xs_f = np.linspace(-half_x, half_x, ncols_f)
+
+        def _find_shore_crossing(coords: np.ndarray, profile: np.ndarray, *, from_high: bool = False) -> float:
+            c = coords[::-1] if from_high else coords
+            p = profile[::-1] if from_high else profile
+            for idx in range(len(p) - 1):
+                if p[idx] < wl_scan <= p[idx + 1]:
+                    frac = (wl_scan - p[idx]) / max(p[idx + 1] - p[idx], 1e-6)
+                    return float(c[idx] + frac * (c[idx + 1] - c[idx]))
+            # Fallback if edge is entirely submerged or dry
+            return float(c[int(len(c) * 0.30)])
+
+        if partial_coast_edge == "south":
+            shore_neg_coord = _find_shore_crossing(ys_f, vals[:, 0], from_high=False)
+            shore_pos_coord = _find_shore_crossing(ys_f, vals[:, -1], from_high=False)
+        elif partial_coast_edge == "north":
+            shore_neg_coord = _find_shore_crossing(ys_f, vals[:, 0], from_high=True)
+            shore_pos_coord = _find_shore_crossing(ys_f, vals[:, -1], from_high=True)
+        elif partial_coast_edge == "west":
+            shore_neg_coord = _find_shore_crossing(xs_f, vals[0, :], from_high=False)
+            shore_pos_coord = _find_shore_crossing(xs_f, vals[-1, :], from_high=False)
+        else:  # east
+            shore_neg_coord = _find_shore_crossing(xs_f, vals[0, :], from_high=True)
+            shore_pos_coord = _find_shore_crossing(xs_f, vals[-1, :], from_high=True)
+
+    def _coast_inland_distance(
+        wx: np.ndarray,
+        wy: np.ndarray,
+        *,
+        n_macro: np.ndarray,
+        n_ridge: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Signed distance (HU) inland from the meandering extended coastline + flank distance."""
+
+        if partial_coast_edge is None:
+            z0 = np.zeros_like(wx, dtype=np.float64)
+            return z0, z0
+        if partial_coast_edge in ("south", "north"):
+            side_out = np.maximum(0.0, np.abs(wx) - half_x)
+            u_side = np.clip((wx + half_x) / max(2.0 * half_x, 1.0), 0.0, 1.0)
+            base_shore = shore_neg_coord * (1.0 - u_side) + shore_pos_coord * u_side
+            # Sweeping organic coves & headlands gently receding inland as the coast reaches the horizon.
+            flank_t = _smoothstep(side_out / 3400.0)
+            meander = (
+                (n_macro - 0.5) * 6800.0
+                + (n_ridge - 0.5) * 2800.0
+                + 0.16 * side_out * (0.35 + 0.65 * n_macro)
+            ) * flank_t
+            if partial_coast_edge == "south":
+                coast_line = base_shore + meander
+                return wy - coast_line, side_out
+            coast_line = base_shore - meander
+            return coast_line - wy, side_out
+        else:
+            side_out = np.maximum(0.0, np.abs(wy) - half_y)
+            u_side = np.clip((wy + half_y) / max(2.0 * half_y, 1.0), 0.0, 1.0)
+            base_shore = shore_neg_coord * (1.0 - u_side) + shore_pos_coord * u_side
+            flank_t = _smoothstep(side_out / 3400.0)
+            meander = (
+                (n_macro - 0.5) * 6800.0
+                + (n_ridge - 0.5) * 2800.0
+                + 0.16 * side_out * (0.35 + 0.65 * n_macro)
+            ) * flank_t
+            if partial_coast_edge == "west":
+                coast_line = base_shore + meander
+                return wx - coast_line, side_out
+            coast_line = base_shore - meander
+            return coast_line - wx, side_out
+
     def _open_sea_weight(
         wx: np.ndarray,
         wy: np.ndarray,
         *,
         edge_z_raw: np.ndarray,
         dist_out: np.ndarray,
-        n_meander: np.ndarray,
-    ) -> np.ndarray:
-        """0..1 weight for open-ocean horizon zones (1 on open water sides, 0 behind inland ridges)."""
+        n_macro: np.ndarray,
+        n_ridge: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Return ``(sea_w, coast_inland_hu, side_out_hu)`` for open-ocean horizon zones."""
 
         if not open_sea_set or water_level_hu is None:
-            return np.zeros_like(wx, dtype=np.float64)
+            z0 = np.zeros_like(wx, dtype=np.float64)
+            return z0, z0, z0
         if len(open_sea_set) == 4:
-            return np.ones_like(wx, dtype=np.float64)
+            z0 = np.zeros_like(wx, dtype=np.float64)
+            return np.ones_like(wx, dtype=np.float64), z0, z0
         wl = float(water_level_hu)
+        if partial_coast_edge is not None:
+            coast_inland, side_out = _coast_inland_distance(wx, wy, n_macro=n_macro, n_ridge=n_ridge)
+            # Directly seaward of the map's open-ocean edge stays open sea.
+            if partial_coast_edge == "south":
+                direct_sea = _smoothstep(((-half_y + 1200.0) - wy) / 2600.0)
+            elif partial_coast_edge == "north":
+                direct_sea = _smoothstep((wy - (half_y - 1200.0)) / 2600.0)
+            elif partial_coast_edge == "west":
+                direct_sea = _smoothstep(((-half_x + 1200.0) - wx) / 2600.0)
+            else:
+                direct_sea = _smoothstep((wx - (half_x - 1200.0)) / 2600.0)
+            # Right along the side border (side_out < 1600 HU) honor the map's exact bay/beach
+            # height (0 sea weight on dry land >= wl + 16 HU so beaches weld flush to 0.0 HU);
+            # further out, transition smoothly across a broad natural coastal shelf (never a vertical wall).
+            shore_sea_border = 1.0 - _smoothstep((edge_z_raw - (wl - 72.0)) / 88.0)
+            coast_sea_far = 1.0 - _smoothstep((coast_inland + 1100.0) / 3400.0)
+            side_blend = _smoothstep((side_out - 256.0) / 2200.0)
+            flank_sea = shore_sea_border * (1.0 - side_blend) + coast_sea_far * side_blend
+            return np.maximum(direct_sea, flank_sea), coast_inland, side_out
+
+        # Fallback for 2- or 3-edge open sea layouts.
         weight = np.zeros_like(wx, dtype=np.float64)
         blend_span = 4600.0
-        meander = (n_meander - 0.5) * 1800.0 * _smoothstep(dist_out / 3600.0)
+        meander = (n_ridge - 0.5) * 1800.0 * _smoothstep(dist_out / 3600.0)
         for edge in open_sea_set:
             if edge == "south":
                 t = np.clip(((-half_y + 2600.0 + meander) - wy) / blend_span, 0.0, 1.0)
@@ -277,10 +383,9 @@ def generate_skybox_ring(
             else:
                 t = np.clip(((-half_x + 2600.0 + meander) - wx) / blend_span, 0.0, 1.0)
             weight = np.maximum(weight, t * t * (3.0 - 2.0 * t))
-        # Continue submerged bays and low coastal beaches smoothly out past side borders
-        # instead of abruptly raising a mountain wall right off the west/east coastline.
         shore_sea = 1.0 - _smoothstep((edge_z_raw - (wl - 18.0)) / 135.0)
-        return np.maximum(weight, shore_sea)
+        z0 = np.zeros_like(wx, dtype=np.float64)
+        return np.maximum(weight, shore_sea), z0, z0
 
     def _vista_valley_weight(wx: np.ndarray, wy: np.ndarray) -> np.ndarray:
         """0..1 weight for a wide, meandering alpine basin/valley beyond an open canyon pass.
@@ -351,11 +456,11 @@ def generate_skybox_ring(
         safe_d = np.maximum(dist_out, 1e-6)
         ux = np.where(dist_out > 1e-6, dx_s / safe_d, 0.0)
         uy = np.where(dist_out > 1e-6, dy_s / safe_d, 0.0)
-        step_in = 384.0
+        step_in = 128.0
         z_b = _sample_field_vectorized(field, bx, by)
         z_in = _sample_field_vectorized(field, bx - ux * step_in, by - uy * step_in)
-        slope_out = np.clip((z_b - z_in) / step_in, -0.36, 0.36)
-        reach_s = 1350.0
+        slope_out = np.clip((z_b - z_in) / step_in, -0.85, 0.85)
+        reach_s = 1200.0
         return np.where(dist_out > 0.0, slope_out * reach_s * (1.0 - np.exp(-dist_out / reach_s)), 0.0)
 
     def eval_elevation(
@@ -368,12 +473,6 @@ def generate_skybox_ring(
         outer_reach = max(reach - overlap, 1.0)
         t = np.clip(dist_out / outer_reach, 0.0, 1.0)
         valley = _vista_valley_weight(wx, wy)
-
-        # Dock Ring 1 strictly beneath the main map's outer rim/saddle inside the overlap strip
-        # so there is never a floating edge or dark gap, while tapering flush at the exact map border
-        # so gentle coastal plains/beaches never show a 48 HU vertical cliff step.
-        edge_z_raw = _sample_field_vectorized(field, wx, wy)
-        edge_z = _safe_border_z(wx, wy)
 
         n_macro = _smooth_noise_at(
             wx, wy, seed=seed, stream=301, wavelength_hu=14000.0,
@@ -388,6 +487,31 @@ def generate_skybox_ring(
             origin_x=-outer_half_x, origin_y=-outer_half_y, span_x=span_x, span_y=span_y,
         )
 
+        # Sample the border height cleanly at dist_out == 0, and smoothly domain-warp + low-pass
+        # the border lookup as dist_out grows so border ridges bend and dissolve organically
+        # instead of extruding straight outward like parallel rails!
+        edge_z_raw = _sample_field_vectorized(field, wx, wy)
+        if not openings:
+            warp_amp = 2200.0 * _smoothstep((dist_out - 256.0) / 3600.0)
+            warp_y = (n_ridge - 0.5) * warp_amp * (dx_out / np.maximum(dist_out, 1.0))
+            warp_x = (n_ridge - 0.5) * warp_amp * (dy_out / np.maximum(dist_out, 1.0))
+            edge_z_warped = _sample_field_vectorized(field, wx + warp_x, wy + warp_y)
+            # Also blend toward a broad tangential average along the border so narrow border spurs
+            # taper softly into rolling 2D foothills instead of stretching into long straight ridges.
+            blur_span = 1800.0 * _smoothstep((dist_out - 256.0) / 3000.0)
+            is_ew = dx_out >= dy_out
+            off_x = np.where(is_ew, 0.0, blur_span)
+            off_y = np.where(is_ew, blur_span, 0.0)
+            edge_z_smooth = (
+                edge_z_warped
+                + _sample_field_vectorized(field, wx + warp_x + off_x, wy + warp_y + off_y)
+                + _sample_field_vectorized(field, wx + warp_x - off_x, wy + warp_y - off_y)
+            ) / 3.0
+            smooth_t = _smoothstep((dist_out - 384.0) / 2800.0)
+            edge_z = edge_z_raw * (1.0 - smooth_t) + edge_z_smooth * smooth_t
+        else:
+            edge_z = _safe_border_z(wx, wy)
+
         # Modulate mountain onset organically with noise so foothills weave instead of tracing a rectangle.
         rise_start = (
             680.0 + 1650.0 * (0.58 * n_macro + 0.42 * n_ridge)
@@ -395,8 +519,8 @@ def generate_skybox_ring(
             else 384.0 + 1050.0 * (0.55 * n_macro + 0.45 * n_ridge)
         )
         rise = _smoothstep((dist_out - rise_start) / 7600.0)
-        anchor_start = 960.0 if open_sea_set else 512.0
-        anchor_span = 8400.0 if open_sea_set else 6200.0
+        anchor_start = 448.0 if open_sea_set else 512.0
+        anchor_span = 3600.0 if open_sea_set else 5400.0
         anchor_blend = _smoothstep((dist_out - anchor_start) / anchor_span) * (1.0 - 0.65 * valley)
         outer_taper = 1.0 - 0.45 * np.clip((t - 0.78) / 0.22, 0.0, 1.0) ** 2
 
@@ -406,25 +530,54 @@ def generate_skybox_ring(
         silhouette = (0.38 + 0.62 * n_macro) * (0.68 * (ridged ** 1.35) + 0.32 * ridged_detail)
 
         # Keep exact settings.inner_offset_hu at the inner overlap edge (tuck_depth == overlap)
-        # and rise smoothly to a flush dock at the outer map boundary (tuck_depth == 0).
+        # and rise smoothly to a 0.0 HU flush weld at the exact map boundary (tuck_depth == 0)
+        # so Ring-1 vertex #1 sits seamlessly on ±half_x / ±half_y with zero step or drop.
         if include_tuck:
             tuck_depth = np.maximum(0.0, np.minimum(half_x - np.abs(wx), half_y - np.abs(wy)))
             tuck_t = _smoothstep(tuck_depth / max(overlap, 1.0)) if overlap > 0.0 else np.zeros_like(dist_out)
-            edge_tuck = -1.5 if open_sea_set else max(float(settings.inner_offset_hu) * 0.12, -6.0)
-            seam_offset = float(settings.inner_offset_hu) * tuck_t + edge_tuck * (1.0 - tuck_t) * (1.0 - rise)
+            seam_offset = float(settings.inner_offset_hu) * tuck_t
         else:
             seam_offset = np.zeros_like(dist_out)
 
-        sea_w = _open_sea_weight(wx, wy, edge_z_raw=edge_z_raw, dist_out=dist_out, n_meander=n_ridge)
+        sea_w, coast_inland, side_out = _open_sea_weight(
+            wx, wy, edge_z_raw=edge_z_raw, dist_out=dist_out, n_macro=n_macro, n_ridge=n_ridge
+        )
         slope_extrap = _border_outward_extrap(wx, wy, dist_out) * (1.0 - anchor_blend) * (1.0 - valley) * (1.0 - sea_w)
         valley_drop = -220.0 * valley * np.clip(dist_out / 4000.0, 0.0, 1.0) * (1.0 - 0.5 * n_detail)
-        base_z = (
-            (edge_z + slope_extrap) * (1.0 - anchor_blend)
-            + anchor_border_z * anchor_blend
-            + seam_offset
-            + valley_drop
-        )
-        mountains = settings.ridge_height_hu * (rise ** 1.15) * outer_taper * silhouette * (1.0 - 0.72 * valley)
+
+        if partial_coast_edge is not None and water_level_hu is not None:
+            wl = float(water_level_hu)
+            # Along the extended coastline east/west of the map, keep the shoreward shelf gentle
+            # (rolling green coastal headlands + sandy coves) and let tall mountain ranges rise
+            # gradually *inland* behind the bays — never slamming a vertical wall into the sea!
+            inland_mtn_t = _smoothstep((coast_inland - 1600.0) / 10500.0)
+            inland_anchor_t = _smoothstep((coast_inland - 900.0) / 7600.0)
+            coastal_headland_z = wl + 110.0 + 340.0 * (0.45 * n_macro + 0.35 * ridged + 0.20 * ridged_detail)
+            effective_anchor_z = coastal_headland_z * (1.0 - inland_anchor_t) + anchor_border_z * inland_anchor_t
+            coastal_rise = rise * inland_mtn_t
+            # Gentle rolling green coastal bluffs on the near-shore flank beyond the map edge.
+            flank_headlands = (
+                _smoothstep(side_out / 2600.0)
+                * _smoothstep((coast_inland + 400.0) / 2600.0)
+                * (1.0 - 0.65 * inland_mtn_t)
+                * (140.0 + 380.0 * (0.55 * n_macro + 0.45 * ridged))
+            )
+            base_z = (
+                (edge_z + slope_extrap) * (1.0 - anchor_blend)
+                + effective_anchor_z * anchor_blend
+                + seam_offset
+                + valley_drop
+                + flank_headlands
+            )
+            mountains = settings.ridge_height_hu * (coastal_rise ** 1.15) * outer_taper * silhouette * (1.0 - 0.72 * valley)
+        else:
+            base_z = (
+                (edge_z + slope_extrap) * (1.0 - anchor_blend)
+                + anchor_border_z * anchor_blend
+                + seam_offset
+                + valley_drop
+            )
+            mountains = settings.ridge_height_hu * (rise ** 1.15) * outer_taper * silhouette * (1.0 - 0.72 * valley)
         z = base_z + mountains
         if open_sea_set and water_level_hu is not None:
             wl = float(water_level_hu)
@@ -449,7 +602,7 @@ def generate_skybox_ring(
             # Transition smoothly from the exact border seabed height into open ocean depth (wl - 260)
             # so shallow bays & beaches never hit a sudden drop or wall along the map edge.
             sea_far = _smoothstep(dist_out / 2800.0)
-            near_seabed_z = np.minimum(edge_z + seam_offset, wl - 10.0)
+            near_seabed_z = np.minimum(edge_z + seam_offset, wl - 10.0 * _smoothstep(dist_out / 512.0))
             seabed_target = near_seabed_z * (1.0 - sea_far) + (wl - 260.0) * sea_far
             distant_islands_z = seabed_target + volcanic_profile * far_band * peak_amp
             z = z * (1.0 - sea_w) + distant_islands_z * sea_w

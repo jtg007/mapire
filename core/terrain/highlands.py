@@ -21,6 +21,7 @@ from .canyon import VISTA_SADDLE_HEIGHT_FRACTION, canyon_vista_openings, perimet
 from .heightfield import GridSampling
 from .noise import smooth_value_noise
 from .primitives import (
+    _fill_cliff_foot_ditches,
     _smooth_wall_creases,
     apply_symmetry,
     base_pad_factor,
@@ -254,6 +255,10 @@ def generate_highlands(
         heights = heights * (1.0 - 0.65 * vista_cut) + np.minimum(heights, saddle_z) * (0.65 * vista_cut)
 
     floor_protect = (corridor_core >= 0.45) | (pad_union >= 0.45)
+    ditch_protect = pad_union >= 0.45
+    if has_routes:
+        ditch_protect = ditch_protect | (route_dist <= np.maximum(route_widths * 0.30, 256.0))
+    heights = _fill_cliff_foot_ditches(heights, ditch_protect)
     heights = _smooth_wall_creases(heights, floor_protect)
     heights = np.maximum(heights, 0.0)
 

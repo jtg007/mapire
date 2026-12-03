@@ -156,11 +156,13 @@ def walkability_summary_line(walkability: WalkabilityResult) -> str:
     unwalkable = [zone for zone in zones if not zone.walkable]
     auto = sum(1 for zone in unwalkable if zone.source == "auto")
     override = sum(1 for zone in unwalkable if zone.source == "override")
+    brush = sum(1 for zone in unwalkable if zone.source == "brush")
     raised = sum(zone.raised_vertices for zone in zones)
     max_raise = max((zone.max_raise_hu for zone in zones), default=0.0)
+    split = f"{auto} auto / {override} override" + (f" / {brush} painted" if brush else "")
     return (
         f"Walkability: {len(zones)} zones, {len(unwalkable)} unwalkable "
-        f"({auto} auto / {override} override), raised vertices {raised}, "
+        f"({split}), raised vertices {raised}, "
         f"max raise {max_raise:.2f} HU"
     )
 

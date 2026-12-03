@@ -249,3 +249,56 @@ def test_preview_click_emits_vertex_only_when_overlay_visible_and_enabled() -> N
     QTest.mouseClick(widget, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, point)
     assert received == [(gx, gy)]
     app.processEvents()
+
+
+def test_block_zones_tool_options_bar_paint_unblock_auto_reset_2d_and_3d() -> None:
+    from PySide6.QtWidgets import QApplication
+
+    from core import WalkabilityBrushStroke
+    from ui.map_editor import MapEditor
+    from ui.tools import EditorTool
+    from ui.viewport_3d import TerrainViewport3D
+
+    app = QApplication.instance() or QApplication([])
+    controller = _generated_terrain_controller()
+    editor = MapEditor(controller)
+    editor.refresh()
+    editor.set_tool(EditorTool.WALKABILITY_ZONE)
+
+    bar = editor.tool_options_bar
+    assert not bar.isHidden()
+    assert not bar.walkability_container.isHidden()
+    assert bar.walkability_brush_mode == "block"
+    assert bar.walkability_auto_button.isChecked() is True
+    assert bar.clear_walkability_button.isEnabled() is False
+
+    # Paint a free blocked brush stroke through controller, commit regeneration, and verify Reset + Undo.
+    stroke = WalkabilityBrushStroke(blocked=True, points=(Point2D(0.0, 0.0), Point2D(512.0, 0.0)), radius_hu=768.0)
+    controller.add_walkability_brush_strokes((stroke,))
+    controller.replace_terrain(generate_terrain(controller.generation_state))
+    editor.refresh()
+    assert len(controller.state.terrain_settings.walkability_brush_strokes) == 1
+    assert bar.clear_walkability_button.isEnabled() is True
+
+    # Syncing to 3D viewport mirrors Block Zones mode, brush size, and Auto toggle.
+    bar.walkability_buttons["unblock"].click()
+    bar.adjust_walkability_radius(2)
+    vp = TerrainViewport3D(controller)
+    vp.tool_options_bar.sync_sculpt_options_from(bar)
+    assert vp.tool_options_bar.walkability_brush_mode == "unblock"
+    assert vp.tool_options_bar.walkability_radius_hu == bar.walkability_radius_hu
+
+    # Clear button removes all manual edits cleanly and Undo restores the committed stroke.
+    bar.clear_walkability_button.click()
+    assert controller.draft_state.terrain_settings.walkability_brush_strokes == ()
+    controller.replace_terrain(generate_terrain(controller.generation_state))
+    assert controller.state.terrain_settings.walkability_brush_strokes == ()
+    controller.undo()
+    assert len(controller.state.terrain_settings.walkability_brush_strokes) == 1
+
+    # Toggling Auto rim switches WalkabilityMode to OFF cleanly.
+    bar.walkability_auto_button.click()
+    assert controller.draft_state.terrain_settings.walkability_mode is WalkabilityMode.OFF
+    vp.close()
+    editor.close()
+    app.processEvents()

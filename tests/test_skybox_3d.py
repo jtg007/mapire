@@ -316,3 +316,54 @@ def test_coast_skybox_ring_has_no_straight_rock_seam_and_continues_bay_water_smo
     for row in west_verts:
         by_y.setdefault(round(float(row[1]), 1), []).append(float(row[3]))
     assert max(max(ds) - min(ds) for ds in by_y.values()) < 1e-4
+
+
+def test_skybox_ring_welds_flush_at_exact_map_border_and_avoids_sea_facing_wall() -> None:
+    from core import ProjectState, TerrainSettings, TerrainStyle
+    from core.random_variant import generate_random_layout
+
+    base = ProjectState(
+        map_name="coast_wall_check",
+        map_width_hu=22528.0,
+        map_height_hu=16384.0,
+        seed=891714,
+        terrain_settings=TerrainSettings(
+            style=TerrainStyle.COAST,
+            terrain_height_hu=1280.0,
+            floor_detail_hu=0.0,
+            resource_barracks_pad_radius_hu=896.0,
+        ),
+    )
+    state = generate_random_layout(base, 891714)
+    terrain = generate_terrain(state)
+    field = terrain.heightfield
+    wl = float(terrain.water_level_hu)
+    ring = generate_skybox_ring(
+        field,
+        seed=state.seed,
+        water_level_hu=wl,
+        open_water_edges=terrain.open_water_edges,
+    )
+    hx = field.world_width_hu / 2.0
+    # 1. Ring-1 vertex column #1 lands directly on x = -hx (0.0 HU vertical seam offset at tile vertices).
+    west_r1 = [
+        t for t in ring.tiles
+        if t.ring_index == 1
+        and abs(t.max_x_hu - (-ring.inner_half_x_hu)) < 1e-3
+        and t.min_y_hu >= -ring.inner_half_y_hu - 1.0
+        and t.max_y_hu <= ring.inner_half_y_hu + 1.0
+    ]
+    assert west_r1
+    for tile in west_r1:
+        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)
+        assert xs[3] == pytest.approx(-hx, abs=1e-4)
+        ys = np.linspace(tile.min_y_hu, tile.max_y_hu, 5)
+        expected = np.array([field.sample_world(-hx, float(y)) for y in ys])
+        assert np.allclose(tile.heights_hu[:, 3], expected, atol=1.0)
+
+    # 2. Far west flank (-hx - 4096) rises gently from ocean into coastal headlands — no sheer sea-facing wall!
+    ys_scan = np.linspace(-field.world_height_hu / 2.0, 0.0, 33)
+    zs_flank = ring.sample_heights(np.full_like(ys_scan, -hx - 4096.0), ys_scan)
+    step_y = float(ys_scan[1] - ys_scan[0])
+    max_seaward_slope_deg = float(np.degrees(np.arctan(np.max(np.abs(np.diff(zs_flank))) / step_y)))
+    assert max_seaward_slope_deg < 35.0

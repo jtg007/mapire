@@ -42,6 +42,24 @@ class SculptStroke:
             object.__setattr__(self, "points", tuple(self.points))
 
 
+@dataclass(frozen=True)
+class WalkabilityBrushStroke:
+    """One deterministic free-paint brush stroke adding or clearing blocked zones.
+
+    - ``blocked=True`` paints an unwalkable/blocked zone (enforced as a smooth,
+      steep natural escarpment on dry terrain).
+    - ``blocked=False`` clears/unblocks terrain back into playable ground.
+    """
+
+    blocked: bool
+    points: tuple[Point2D, ...]
+    radius_hu: float
+
+    def __post_init__(self) -> None:
+        if isinstance(self.points, (list, tuple)):
+            object.__setattr__(self, "points", tuple(self.points))
+
+
 class TerrainStyle(Enum):
     FLAT = "FLAT"
     CANYON = "CANYON"
@@ -172,6 +190,7 @@ class TerrainSettings:
     # saved before D-103 load as OFF and keep their terrain.
     walkability_mode: WalkabilityMode = WalkabilityMode.AUTO
     walkability_overrides: tuple[tuple[float, float, bool], ...] = ()
+    walkability_brush_strokes: tuple[WalkabilityBrushStroke, ...] = ()
     # D-146: deterministic local sculpt brush strokes applied on top of generated terrain.
     sculpt_strokes: tuple[SculptStroke, ...] = ()
 

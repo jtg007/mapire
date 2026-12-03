@@ -24,6 +24,7 @@ from ..terrain_settings import TerrainSettings
 from .heightfield import GridSampling
 from .noise import smooth_value_noise
 from .primitives import (
+    _fill_cliff_foot_ditches,
     _smooth_wall_creases,
     apply_symmetry,
     base_pad_factor,
@@ -112,8 +113,8 @@ def generate_coast(
     )
     # Shoreline meanders between 23% and 39% inland from the ocean edge so bays & surf are prominent.
     shore_u = 0.31 + (coast_warp - 0.5) * 0.16
-    # Pull shoreline slightly back at the extreme left/right borders so side headlands frame the bay.
-    shore_u = shore_u - 0.055 * smoothstep((along_norm - 0.72) / 0.28)
+    # Gently curve side headlands without creating boxed-in breakwater walls at the extreme edges.
+    shore_u = shore_u - 0.030 * smoothstep((along_norm - 0.74) / 0.26)
     dist_inland_hu = (inland_u - shore_u) * coast_span
 
     # 2. Coastal shelf profile: deep offshore seabed -> shallow surf zone -> beach/headland bluff -> inland highlands.
@@ -149,13 +150,14 @@ def generate_coast(
     shore_blend = smoothstep((dist_inland_hu + 220.0) / 440.0)
     heights = seabed_z * (1.0 - shore_blend) + land_z * shore_blend
 
-    # 3. Organic wavy inland perimeter cliffs on the 3 non-ocean sides (never a straight dam line!).
-    land_mask = smoothstep((inland_u - 0.24) / 0.22)
-    rim_wave = (coast_warp - 0.5) * 1400.0 + (headland_noise - 0.5) * 700.0
-    inland_rim_t = smoothstep(1.0 - (to_inland_edge + rim_wave) / max(0.17 * coast_span, 2200.0))
-    side_rim_t = smoothstep(1.0 - (to_side_edge + rim_wave * 0.75) / max(0.13 * min(world_width_hu, world_height_hu), 1700.0)) * land_mask
+    # 3. Organic wavy inland perimeter ridges on the 3 non-ocean sides:
+    #    side flanks rise gently *inland* of the curved shoreline (never slamming straight walls into the sea).
+    land_mask = smoothstep((dist_inland_hu - 320.0) / 2600.0)
+    rim_wave = (coast_warp - 0.5) * 1800.0 + (headland_noise - 0.5) * 900.0
+    inland_rim_t = smoothstep(1.0 - (to_inland_edge + rim_wave) / max(0.18 * coast_span, 2400.0))
+    side_rim_t = smoothstep(1.0 - (to_side_edge + rim_wave * 0.85) / max(0.14 * min(world_width_hu, world_height_hu), 1850.0)) * land_mask
     rim_mask = np.maximum(inland_rim_t, side_rim_t)
-    rim_boost = (0.45 + 0.55 * ridges) * relief_scale * 0.78 * rim_mask
+    rim_boost = (0.38 + 0.62 * ridges) * relief_scale * 0.68 * rim_mask
     heights = heights + rim_boost
 
     # 4. Layout-authoritative sculpting: routes, bases, resources, build plots, junctions stay dry & playable.
@@ -315,15 +317,26 @@ def generate_coast(
     heights = heights * (1.0 - sea_border_t) + np.minimum(heights, COAST_WATER_LEVEL_HU - 140.0) * sea_border_t
 
     floor_protect = (play_protect >= 0.45) | (heights <= COAST_WATER_LEVEL_HU + 24.0)
+    ditch_protect = (pad_union >= 0.45) | (heights <= COAST_WATER_LEVEL_HU + 24.0)
+    if has_routes:
+        ditch_protect = ditch_protect | (route_dist <= np.maximum(route_widths * 0.30, 256.0))
+    heights = _fill_cliff_foot_ditches(heights, ditch_protect)
     heights = _smooth_wall_creases(heights, floor_protect)
     heights = np.maximum(heights, COAST_SEABED_MIN_HU)
 
     # Playable intent mask: keep smooth organic coastal hills and submerged ocean out of
     # clickable walkability zones (water is never a blocked cliff wall!), isolating only
-    # steep outer perimeter crests and dry offshore sea-stacks.
+    # the steep upper outer perimeter crests and dry offshore sea-stacks.
+    spacing_x = world_width_hu / max(sampling.grid_width - 1, 1)
+    spacing_y = world_height_hu / max(sampling.grid_height - 1, 1)
+    gy, gx = np.gradient(heights, spacing_y, spacing_x)
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
     intent = (
         (play_protect >= 0.30)
         | (heights <= COAST_WATER_LEVEL_HU + 6.0)
-        | ((rim_mask < 0.72) & (sea_stacks < 0.25))
+        | (
+            (sea_stacks < 0.25)
+            & ((rim_mask < 0.78) | ((rim_mask < 0.88) & (slope_deg < 24.0)))
+        )
     )
     return heights, intent, COAST_WATER_LEVEL_HU, (sea_edge,)

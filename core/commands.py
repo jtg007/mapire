@@ -27,7 +27,7 @@ from .skybox_settings import SkyboxSettings
 from .symmetry import SymmetryFixOptions, SymmetryMode, fix_symmetry
 from .terrain.generator import apply_sculpt_strokes_to_terrain
 from .terrain.results import TerrainResult
-from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, WalkabilityMode
+from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, WalkabilityBrushStroke, WalkabilityMode
 from .texture_settings import TextureSettings
 from .validation import ensure_valid
 
@@ -783,6 +783,49 @@ class ReplaceWalkabilityOverridesCommand:
 
 
 @dataclass(frozen=True)
+class AddWalkabilityBrushStrokes:
+    """Append one or more deterministic free-paint blocked/unblocked brush strokes."""
+
+    strokes: tuple[WalkabilityBrushStroke, ...]
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not isinstance(self.strokes, tuple) or not self.strokes:
+            raise _invalid(
+                "walkability_brush_strokes",
+                "invalid_walkability_brush_stroke",
+                "expected a non-empty tuple of WalkabilityBrushStroke",
+            )
+        new_settings = replace(
+            state.terrain_settings,
+            walkability_brush_strokes=state.terrain_settings.walkability_brush_strokes + self.strokes,
+        )
+        return _replace_valid(state, terrain_settings=new_settings, terrain_result=None)
+
+
+@dataclass(frozen=True)
+class ClearWalkabilityEdits:
+    """Remove all manual walkability overrides and free-paint blocked brush strokes."""
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if (
+            not state.terrain_settings.walkability_overrides
+            and not state.terrain_settings.walkability_brush_strokes
+        ):
+            return state
+        return _replace_valid(
+            state,
+            terrain_settings=replace(
+                state.terrain_settings,
+                walkability_overrides=(),
+                walkability_brush_strokes=(),
+            ),
+            terrain_result=None,
+        )
+
+
+@dataclass(frozen=True)
 class AddSculptStrokes:
     """Append one or more deterministic sculpt strokes (D-146).
 
@@ -929,9 +972,25 @@ class SetMapDimensions:
             (ox * scale_x, oy * scale_y, walkable)
             for ox, oy, walkable in state.terrain_settings.walkability_overrides
         )
+        scale_r = math.sqrt(scale_x * scale_y)
+        brush_strokes = tuple(
+            replace(
+                stroke,
+                points=tuple(Point2D(pt.x * scale_x, pt.y * scale_y) for pt in stroke.points),
+                radius_hu=stroke.radius_hu * scale_r,
+            )
+            for stroke in state.terrain_settings.walkability_brush_strokes
+        )
         terrain_settings = (
-            replace(state.terrain_settings, walkability_overrides=overrides)
-            if overrides != state.terrain_settings.walkability_overrides
+            replace(
+                state.terrain_settings,
+                walkability_overrides=overrides,
+                walkability_brush_strokes=brush_strokes,
+            )
+            if (
+                overrides != state.terrain_settings.walkability_overrides
+                or brush_strokes != state.terrain_settings.walkability_brush_strokes
+            )
             else state.terrain_settings
         )
         return _replace_valid(

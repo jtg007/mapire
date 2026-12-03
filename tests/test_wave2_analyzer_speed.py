@@ -42,13 +42,13 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _CANYON_PATHS = _REPO_ROOT / "examples" / "canyon_paths.project.json"
 
 _EXPECTED_DIGESTS = {
-    "corridor_widths": "a1325998524ec2a5a4ebc1726bb7228f4451c3e215b307441d68f7f3639a89e4",
-    "components": "a8f513eeddef555ee1b45452540a4361fdadd889211e9857ce310f634fc45520",
-    "component_labels": "00b450bc2bad5c488a0f9de137c42ab772a17bd8f4cb0fdd1d97c4925270376d",
+    "corridor_widths": "4d6e87ec61701b9aed609c9e205b2229351e67fb8457310ba49bf56aa29eae06",
+    "components": "3b76e8573bb52255d39a668b5d3fd5d680ef15bbaae91fad29e4bcd72c679b1f",
+    "component_labels": "307af78a342776ea2c3220d7cfd83827e8f1427c3c18b44f18a5322af9535fdf",
     "terrain_connectivity": "5a596e58ecfa17431a49a9f6b6339a861920dbb605b7f9f163b266510501126e",
-    "routes": "f4735e142ea6f07667aa4148f9531a02f0a44f6e0552ac829f5069f6e6d8e7c5",
+    "routes": "757a22aa39992426866043e17d70b0fb1771584cab2ea0de65a1f328c9e53995",
 }
-_EXPECTED_QUANTIZED_ROUTES_DIGEST = "66efce4b97a182a49e8ac4e6456a66952e3c96ff3c308df73b0cb786e41ebbf2"
+_EXPECTED_QUANTIZED_ROUTES_DIGEST = "18934e1ca240f487eff5b3dffd097fc2967a3b82db570730e8fbfd9c87274769"
 
 
 def _make_state(

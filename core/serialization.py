@@ -27,7 +27,7 @@ from .layout import (
 )
 from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, TOPOLOGY_SCHEMA_VERSION, ProjectState
 from .skybox_settings import SkyboxSettings
-from .terrain_settings import SculptKind, SculptStroke, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityMode, WallShape
+from .terrain_settings import SculptKind, SculptStroke, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WalkabilityMode, WallShape
 from .texture_settings import (
     TextureSettings,
     _atmosphere_from_dict,
@@ -275,6 +275,20 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
                 {"x": x, "y": y, "walkable": walkable}
                 for x, y, walkable in state.terrain_settings.walkability_overrides
             ],
+            **(
+                {
+                    "walkability_brush_strokes": [
+                        {
+                            "blocked": stroke.blocked,
+                            "points": [{"x": pt.x, "y": pt.y} for pt in stroke.points],
+                            "radius_hu": stroke.radius_hu,
+                        }
+                        for stroke in state.terrain_settings.walkability_brush_strokes
+                    ]
+                }
+                if state.terrain_settings.walkability_brush_strokes
+                else {}
+            ),
             "sculpt_strokes": [
                 {
                     "kind": stroke.kind.value,
@@ -491,6 +505,12 @@ def _parse_terrain_settings(value: Any, path: str) -> TerrainSettings:
             _parse_walkability_override(item, f"{path}.walkability_overrides[{index}]")
             for index, item in enumerate(_list(raw.get("walkability_overrides", []), f"{path}.walkability_overrides"))
         ),
+        walkability_brush_strokes=tuple(
+            _parse_walkability_brush_stroke(item, f"{path}.walkability_brush_strokes[{index}]")
+            for index, item in enumerate(
+                _list(raw.get("walkability_brush_strokes", []), f"{path}.walkability_brush_strokes")
+            )
+        ),
         sculpt_strokes=tuple(
             _parse_sculpt_stroke(item, f"{path}.sculpt_strokes[{index}]")
             for index, item in enumerate(_list(raw.get("sculpt_strokes", []), f"{path}.sculpt_strokes"))
@@ -514,6 +534,26 @@ def _parse_sculpt_stroke(value: Any, path: str) -> SculptStroke:
         radius_hu=_required(raw, "radius_hu", path),
         strength=_required(raw, "strength", path),
         target_height_hu=raw.get("target_height_hu"),
+    )
+
+
+def _parse_walkability_brush_stroke(value: Any, path: str) -> WalkabilityBrushStroke:
+    raw = _mapping(value, path)
+    blocked = _required(raw, "blocked", path)
+    if not isinstance(blocked, bool):
+        raise SerializationError("invalid_type", "blocked must be a boolean", f"{path}.blocked")
+    pts_raw = _list(_required(raw, "points", path), f"{path}.points")
+    points = tuple(
+        Point2D(
+            x=_required(_mapping(pt, f"{path}.points[{idx}]"), "x", f"{path}.points[{idx}]"),
+            y=_required(_mapping(pt, f"{path}.points[{idx}]"), "y", f"{path}.points[{idx}]"),
+        )
+        for idx, pt in enumerate(pts_raw)
+    )
+    return WalkabilityBrushStroke(
+        blocked=blocked,
+        points=points,
+        radius_hu=_required(raw, "radius_hu", path),
     )
 
 

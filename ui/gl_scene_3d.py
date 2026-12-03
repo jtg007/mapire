@@ -281,6 +281,9 @@ out vec4 fragColor;
 uniform sampler2D uSkyTex0;
 uniform sampler2D uSkyTex1;
 uniform sampler2D uSkySandTex;
+uniform sampler2D uLightTex;
+uniform sampler2D uSplatTex;
+uniform int uHasBorderMaps;
 uniform float uSkyScale0;
 uniform float uSkyScale1;
 uniform float uSkySandScale;
@@ -324,7 +327,30 @@ void main() {
     vec3 t1Far  = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1 * 0.55);
     vec3 t0 = mix(t0Near, t0Far, farScaleT);
     vec3 t1 = mix(t1Near, t1Far, farScaleT);
-    vec3 albedo = mix(t0, t1, clamp(vAlpha, 0.0, 1.0));
+    float borderBlend = smoothstep(0.0, 640.0, distOut);
+    float effAlpha = clamp(vAlpha, 0.0, 1.0);
+    float sunVis = 1.0;
+    float ao = 1.0;
+    if (uHasBorderMaps == 1) {
+        vec2 mapUv = clamp(
+            vec2(
+                (vRawPos.x + uMapHalfSize.x) / max(2.0 * uMapHalfSize.x, 1.0),
+                1.0 - (vRawPos.y + uMapHalfSize.y) / max(2.0 * uMapHalfSize.y, 1.0)
+            ),
+            vec2(0.001),
+            vec2(0.999)
+        );
+        float borderAlpha = texture(uSplatTex, mapUv).r;
+        effAlpha = mix(borderAlpha, effAlpha, borderBlend);
+        vec4 lm = texture(uLightTex, mapUv);
+        float lightFade = smoothstep(0.0, 1800.0, distOut);
+        sunVis = mix(lm.r, 1.0, lightFade);
+        ao = mix(lm.g + 0.5, 1.0, lightFade);
+    }
+    vec3 albedo = mix(t0, t1, effAlpha);
+    float micro = (sin(vRawPos.x * 0.055) * cos(vRawPos.y * 0.055) * 0.025
+                + sin((vRawPos.x + vRawPos.y) * 0.019) * 0.02) * (1.0 - farScaleT);
+    albedo = clamp(albedo * (1.0 + micro), 0.0, 1.0);
 
     // Coastal beach sand & wet-shoreline continuation matching TERRAIN_FRAG seamlessly across borders
     if (uHasWater == 1) {
@@ -342,7 +368,7 @@ void main() {
         albedo *= mix(1.0, 0.78, wet * 0.85);
     }
 
-    vec3 lit = albedo * (uSunRgb * (uSunGain * ndl) + uAmbientRgb * uAmbientGain);
+    vec3 lit = albedo * (uSunRgb * (uSunGain * ndl * sunVis) + uAmbientRgb * (uAmbientGain * ao));
     vec3 lo = min(lit, vec3(0.72));
     vec3 hi = max(lit - vec3(0.72), vec3(0.0));
     vec3 col = lo + (hi * 0.28) / (hi + vec3(0.28));

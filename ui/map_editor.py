@@ -24,6 +24,8 @@ from core import (
     SculptKind,
     SculptStroke,
     TerrainStyle,
+    WalkabilityBrushStroke,
+    WalkabilityMode,
     apply_sculpt_strokes,
     plateau_target_height_hu,
 )
@@ -215,6 +217,8 @@ class MapEditor(QWidget):
         self._vmf_sculpt_target_z: float | None = None
         self._vmf_zone_drawing: bool = False
         self._vmf_zone_draft_points: list[tuple[float, float]] = []
+        self._walkability_brush_points: list[Point2D] | None = None
+        self._walkability_brush_blocked: bool = True
         self._route_drawing = False
         self._route_start_connection: RouteEndpoint | RouteAttachment | None = None
         self._route_points: list[Point2D] = []
@@ -332,6 +336,9 @@ class MapEditor(QWidget):
         delete_prop.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         delete_prop.activated.connect(self._delete_selection)
         self.tool_options_bar.sculpt_changed.connect(self.context_changed.emit)
+        self.tool_options_bar.walkability_options_changed.connect(self._on_walkability_options_changed)
+        self.tool_options_bar.walkability_auto_toggled.connect(self._on_walkability_auto_toggled)
+        self.tool_options_bar.clear_walkability_requested.connect(self._clear_walkability_edits)
         self.tool_options_bar.radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.plot_radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.simplify_route_requested.connect(self._simplify_selected_route)
@@ -369,6 +376,11 @@ class MapEditor(QWidget):
             self.tool_options_bar.adjust_sculpt_radius(delta)
             self._position_floating_controls()
             self.update()
+        elif self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
+            if self.tool_options_bar.walkability_brush_mode in ("block", "unblock"):
+                self.tool_options_bar.adjust_walkability_radius(delta)
+                self._position_floating_controls()
+                self.update()
         elif self.current_tool is EditorTool.CURVE_ROUTE or (
             self.current_tool is EditorTool.SELECT
             and self.selection is not None
@@ -614,7 +626,12 @@ class MapEditor(QWidget):
         if tool in cross_tools:
             self.setCursor(Qt.CursorShape.CrossCursor)
         elif tool is EditorTool.WALKABILITY_ZONE:
-            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            mode = self.tool_options_bar.walkability_brush_mode
+            self.setCursor(
+                Qt.CursorShape.CrossCursor
+                if (not self._is_vmf_mode() and mode in ("block", "unblock"))
+                else Qt.CursorShape.PointingHandCursor
+            )
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
         self.tool_palette.set_current(tool)
@@ -646,6 +663,7 @@ class MapEditor(QWidget):
                 self._route_start_connection,
                 self._bend,
                 self._sculpt_drag,
+                self._walkability_brush_points,
                 self._drag_selection,
                 self._waypoint_drag,
                 self._plot_resize,
@@ -748,9 +766,23 @@ class MapEditor(QWidget):
         if tool is EditorTool.WALKABILITY_ZONE:
             if self.controller.terrain_result is None:
                 return (tool, "<b>Generate Terrain first</b> (orange button on right) to edit blocked zones", False)
+            mode = self.tool_options_bar.walkability_brush_mode
+            r = self.tool_options_bar.walkability_radius_hu
+            if mode == "block":
+                return (
+                    tool,
+                    f"<b>Left-drag</b> to <b>paint blocked zones</b> freely (size {r:.0f}) · <b>[ / ]</b> brush size · <b>Unblock -</b> carves openings",
+                    gesture,
+                )
+            if mode == "unblock":
+                return (
+                    tool,
+                    f"<b>Left-drag</b> to <b>erase / open</b> any blocked zone freely (size {r:.0f}) · <b>[ / ]</b> brush size · <b>Auto rim</b> toggles auto border",
+                    gesture,
+                )
             return (
                 tool,
-                "<b>Click any coloured zone</b> to toggle Walkable (blue) ↔ Blocked (red) · Use <b>Sculpt (T) → Plateau</b> to build new plateaus",
+                "<b>Click any coloured zone</b> to toggle Walkable (blue) ↔ Blocked (red) · Switch to <b>Block + / Unblock -</b> to paint freely",
                 False,
             )
         if tool is EditorTool.SCULPT:
@@ -901,6 +933,12 @@ class MapEditor(QWidget):
         self.view_switch.set_view(self.view_mode, has_terrain)
         self.layers_bar.set_terrain_available(has_terrain, has_walkability)
         self.tool_options_bar.clear_sculpts_button.setEnabled(bool(state.terrain_settings.sculpt_strokes))
+        self.tool_options_bar.set_walkability_auto_checked(
+            state.terrain_settings.walkability_mode is WalkabilityMode.AUTO
+        )
+        self.tool_options_bar.clear_walkability_button.setEnabled(
+            bool(state.terrain_settings.walkability_overrides or state.terrain_settings.walkability_brush_strokes)
+        )
         if self.view_mode != previous_view:
             self.view_mode_changed.emit(self.view_mode)
         self._emit_viewport_bounds()
@@ -2803,6 +2841,47 @@ class MapEditor(QWidget):
             painter.setBrush(QBrush(QColor(143, 227, 122, 30)))
             painter.setPen(QPen(QColor("#8fe37a"), 2.0, Qt.PenStyle.DashLine))
             painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+        elif (not is_vmf) and self.current_tool is EditorTool.WALKABILITY_ZONE:
+            mode = self.tool_options_bar.walkability_brush_mode
+            if mode in ("block", "unblock"):
+                r_px = max(6.0, self.tool_options_bar.walkability_radius_hu * scale)
+                color = QColor("#ff5252") if mode == "block" else QColor("#4cc9f0")
+                # Draw live painted stroke preview trail while dragging
+                if self._walkability_brush_points:
+                    for is_mirror in (False, True):
+                        if is_mirror and self.symmetry_mode is SymmetryMode.OFF:
+                            continue
+                        pts_src = (
+                            [symmetric_point(p, self.symmetry_mode) or p for p in self._walkability_brush_points]
+                            if is_mirror
+                            else self._walkability_brush_points
+                        )
+                        trail_col = QColor(color)
+                        trail_col.setAlpha(68 if not is_mirror else 38)
+                        if len(pts_src) >= 2:
+                            pen = QPen(trail_col, max(4.0, r_px * 2.0), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                            painter.setPen(pen)
+                            painter.setBrush(Qt.BrushStyle.NoBrush)
+                            for a_pt, b_pt in zip(pts_src, pts_src[1:]):
+                                sa = self.transform.world_to_screen(a_pt)
+                                sb = self.transform.world_to_screen(b_pt)
+                                painter.drawLine(QPointF(sa.x, sa.y), QPointF(sb.x, sb.y))
+                        else:
+                            sc0 = self.transform.world_to_screen(pts_src[0])
+                            painter.setPen(Qt.PenStyle.NoPen)
+                            painter.setBrush(QBrush(trail_col))
+                            painter.drawEllipse(QPointF(sc0.x, sc0.y), r_px, r_px)
+                for pt, alpha in ((hover, 220), (mirror, 120)):
+                    if pt is None:
+                        continue
+                    sc = self.transform.world_to_screen(pt)
+                    pen_col = QColor(color)
+                    pen_col.setAlpha(alpha)
+                    fill_col = QColor(color)
+                    fill_col.setAlpha(36 if alpha == 220 else 18)
+                    painter.setBrush(QBrush(fill_col))
+                    painter.setPen(QPen(pen_col, 2.0, Qt.PenStyle.SolidLine if alpha == 220 else Qt.PenStyle.DashLine))
+                    painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
         elif self.current_tool is EditorTool.BUILD_PLOT:
             r_px = max(8.0, self.tool_options_bar.plot_radius_hu * scale)
             for pt, alpha in ((hover, 180), (mirror, 100)):
@@ -3723,6 +3802,9 @@ class MapEditor(QWidget):
         if self._sculpt_drag is not None:
             self._update_sculpt(self._limit_world(world))
             return
+        if self._walkability_brush_points is not None:
+            self._update_walkability_brush(self._limit_world(world))
+            return
         if self._measure_start is not None:
             end = self._limit_world(world)
             if self._scene_backend is not None and not self._scene_backend.capabilities.supports_procedural_generation:
@@ -3817,6 +3899,9 @@ class MapEditor(QWidget):
             return
         if self._sculpt_drag is not None:
             self._release_sculpt()
+            return
+        if self._walkability_brush_points is not None:
+            self._release_walkability_brush()
             return
         if self._measure_start is not None:
             self._measure_start = None
@@ -4044,6 +4129,7 @@ class MapEditor(QWidget):
         drag = self._sculpt_drag
         self._sculpt_drag = None
         self._sculpt_preview_image = None
+        self._walkability_brush_points = None
         if drag is None or not drag.points:
             self.update()
             return
@@ -4114,16 +4200,90 @@ class MapEditor(QWidget):
             self.layout_edited.emit()
             self.refresh()
 
+    def _on_walkability_options_changed(self) -> None:
+        if self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
+            mode = self.tool_options_bar.walkability_brush_mode
+            self.setCursor(
+                Qt.CursorShape.CrossCursor if mode in ("block", "unblock") else Qt.CursorShape.PointingHandCursor
+            )
+        self._position_floating_controls()
+        self.context_changed.emit()
+        self.update()
+
+    def _on_walkability_auto_toggled(self, checked: bool) -> None:
+        mode = WalkabilityMode.AUTO if checked else WalkabilityMode.OFF
+        if self._try(lambda: self.controller.set_walkability_mode(mode)):
+            self.message.emit(
+                "Auto-blocked rim & plateaus enabled."
+                if checked
+                else "Auto-blocked rim disabled (manual Block + / Unblock - zones only)."
+            )
+            self.layout_edited.emit()
+            self.refresh()
+
+    def _clear_walkability_edits(self) -> None:
+        if self._try(lambda: self.controller.clear_walkability_edits()):
+            self.message.emit("Cleared all manual block-zone paints and overrides.")
+            self.layout_edited.emit()
+            self.refresh()
+
+    def _build_walkability_brush_strokes(
+        self, points: list[Point2D], blocked: bool
+    ) -> tuple[WalkabilityBrushStroke, ...]:
+        radius = self.tool_options_bar.walkability_radius_hu
+        primary = WalkabilityBrushStroke(blocked=blocked, points=tuple(points), radius_hu=radius)
+        if self.symmetry_mode is SymmetryMode.OFF:
+            return (primary,)
+        mirrored_pts = tuple(symmetric_point(pt, self.symmetry_mode) or pt for pt in points)
+        partner = WalkabilityBrushStroke(blocked=blocked, points=mirrored_pts, radius_hu=radius)
+        return (primary, partner)
+
+    def _update_walkability_brush(self, pt: Point2D) -> None:
+        pts = self._walkability_brush_points
+        if pts is None:
+            return
+        last = pts[-1]
+        min_step = max(32.0, self.tool_options_bar.walkability_radius_hu * 0.14)
+        if math.hypot(pt.x - last.x, pt.y - last.y) >= min_step:
+            pts.append(pt)
+            self.update()
+
+    def _release_walkability_brush(self) -> None:
+        pts = self._walkability_brush_points
+        blocked = self._walkability_brush_blocked
+        self._walkability_brush_points = None
+        if not pts:
+            self.update()
+            return
+        strokes = self._build_walkability_brush_strokes(pts, blocked)
+        if self._try(lambda: self.controller.add_walkability_brush_strokes(strokes)):
+            verb = "Blocked zone painted" if blocked else "Blocked zone cleared"
+            count = len(self.controller.draft_state.terrain_settings.walkability_brush_strokes)
+            self.message.emit(f"{verb} ({count} brush edit{'s' if count != 1 else ''}). Ctrl+Z undoes.")
+            self.layout_edited.emit()
+            self.refresh()
+        else:
+            self.update()
+
     def _click_walkability_zone(self, world: Point2D) -> None:
-        if self.controller.terrain_result is None or self.controller.terrain_result.walkability is None:
-            self.message.emit("Generate canyon/hills terrain with Walkability AUTO to edit plateau zones.")
+        if self.controller.terrain_result is None:
+            self.message.emit("Generate terrain first to edit blocked zones.")
             return
         if self.controller.terrain_generation_pending:
-            self.message.emit("Updating terrain — click again once ready.")
+            self.message.emit("Updating terrain — try again once ready.")
+            return
+        mode = self.tool_options_bar.walkability_brush_mode
+        if mode in ("block", "unblock"):
+            self._walkability_brush_blocked = mode == "block"
+            self._walkability_brush_points = [self._limit_world(world)]
+            self.update()
+            return
+        if self.controller.terrain_result.walkability is None:
+            self.message.emit("Auto rim is off — switch to Block + to paint blocked zones freely, or enable Auto rim.")
             return
         result = self._try_result(lambda: self.controller.toggle_walkability_at_world(world.x, world.y))
         if result is None:
-            self.message.emit("Clicked playable ground or water — click a coloured raised zone to toggle it, or use Sculpt (T) → Plateau to build a plateau.")
+            self.message.emit("Clicked playable ground or water — switch to Block + to paint a blocked zone here.")
         else:
             count = len(self.controller.draft_state.terrain_settings.walkability_overrides)
             self.message.emit(f"Zone toggled ({count} override{'s' if count != 1 else ''}).")
@@ -4474,6 +4634,7 @@ class MapEditor(QWidget):
         self._plot_resize = None
         self._sculpt_drag = None
         self._sculpt_preview_image = None
+        self._walkability_brush_points = None
         self._bend = None
         self._bend_hover = None
         if self.current_tool is EditorTool.CURVE_ROUTE:

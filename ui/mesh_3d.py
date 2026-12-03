@@ -598,12 +598,15 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
     xs_edge = np.linspace(-field.world_width_hu / 2.0, field.world_width_hu / 2.0, ncols)
     ys_edge = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, nrows)
     open_set = set(open_edges)
+    gy_b, gx_b = np.gradient(
+        h_vals,
+        field.world_height_hu / max(nrows - 1, 1),
+        field.world_width_hu / max(ncols - 1, 1),
+    )
+    nx_b, ny_b, nz_b = -gx_b, -gy_b, np.ones_like(h_vals)
+    inv_b = 1.0 / np.sqrt(nx_b * nx_b + ny_b * ny_b + nz_b * nz_b)
+    nx_b, ny_b, nz_b = nx_b * inv_b, ny_b * inv_b, nz_b * inv_b
     if open_set:
-        gy_b, gx_b = np.gradient(
-            h_vals,
-            field.world_height_hu / max(nrows - 1, 1),
-            field.world_width_hu / max(ncols - 1, 1),
-        )
         slope_b = np.degrees(np.arctan(np.hypot(gx_b, gy_b)))
         skirt_alpha_grid = np.clip((slope_b - 20.0) / 20.0, 0.0, 1.0)
         if water_level is not None:
@@ -616,29 +619,38 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
         y_arr: np.ndarray,
         z_arr: np.ndarray,
         a_arr: np.ndarray,
-        nrm: tuple[float, float, float],
+        nx_arr: np.ndarray,
+        ny_arr: np.ndarray,
+        nz_arr: np.ndarray,
     ) -> None:
         for i in range(len(z_arr) - 1):
             z0, z1 = float(z_arr[i]), float(z_arr[i + 1])
             if water_level is not None and z0 <= float(water_level) + 16.0 and z1 <= float(water_level) + 16.0:
                 continue
-            p0 = (float(x_arr[i]), float(y_arr[i]), z0)
-            p1 = (float(x_arr[i + 1]), float(y_arr[i + 1]), z1)
+            # Sit -2 HU below the flush Ring-1 border weld using the terrain's smooth border normal
+            # so the skirt seals sub-cell chord gaps invisibly without catching harsh vertical lighting.
+            p0 = (float(x_arr[i]), float(y_arr[i]), z0 - 2.0)
+            p1 = (float(x_arr[i + 1]), float(y_arr[i + 1]), z1 - 2.0)
             b0 = (p0[0], p0[1], z_floor)
             b1 = (p1[0], p1[1], z_floor)
+            n0 = (float(nx_arr[i]), float(ny_arr[i]), float(nz_arr[i]))
+            n1 = (float(nx_arr[i + 1]), float(ny_arr[i + 1]), float(nz_arr[i + 1]))
             a0, a1 = float(a_arr[i]), float(a_arr[i + 1])
-            for tri in (((p0, a0), (b0, a0), (b1, a1)), ((p0, a0), (b1, a1), (p1, a1))):
-                for p, a in tri:
+            for tri in (
+                ((p0, n0, a0), (b0, n0, a0), (b1, n1, a1)),
+                ((p0, n0, a0), (b1, n1, a1), (p1, n1, a1)),
+            ):
+                for p, nrm, a in tri:
                     rows.append((p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], a))
 
     if "south" not in open_set:
-        _add_skirt(xs_edge, np.full(ncols, -field.world_height_hu / 2.0), h_vals[0, :], skirt_alpha_grid[0, :], (0.0, -1.0, 0.0))
+        _add_skirt(xs_edge, np.full(ncols, -field.world_height_hu / 2.0), h_vals[0, :], skirt_alpha_grid[0, :], nx_b[0, :], ny_b[0, :], nz_b[0, :])
     if "north" not in open_set:
-        _add_skirt(xs_edge, np.full(ncols, field.world_height_hu / 2.0), h_vals[-1, :], skirt_alpha_grid[-1, :], (0.0, 1.0, 0.0))
+        _add_skirt(xs_edge, np.full(ncols, field.world_height_hu / 2.0), h_vals[-1, :], skirt_alpha_grid[-1, :], nx_b[-1, :], ny_b[-1, :], nz_b[-1, :])
     if "west" not in open_set:
-        _add_skirt(np.full(nrows, -field.world_width_hu / 2.0), ys_edge, h_vals[:, 0], skirt_alpha_grid[:, 0], (-1.0, 0.0, 0.0))
+        _add_skirt(np.full(nrows, -field.world_width_hu / 2.0), ys_edge, h_vals[:, 0], skirt_alpha_grid[:, 0], nx_b[:, 0], ny_b[:, 0], nz_b[:, 0])
     if "east" not in open_set:
-        _add_skirt(np.full(nrows, field.world_width_hu / 2.0), ys_edge, h_vals[:, -1], skirt_alpha_grid[:, -1], (1.0, 0.0, 0.0))
+        _add_skirt(np.full(nrows, field.world_width_hu / 2.0), ys_edge, h_vals[:, -1], skirt_alpha_grid[:, -1], nx_b[:, -1], ny_b[:, -1], nz_b[:, -1])
 
     for tile in ring.tiles:
         xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)

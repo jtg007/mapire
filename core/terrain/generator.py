@@ -314,7 +314,9 @@ def generate_terrain(
             sampling=resolved_sampling,
         )
     walkability: WalkabilityResult | None = None
-    if settings.walkability_mode is WalkabilityMode.AUTO and settings.style is not TerrainStyle.FLAT:
+    auto_walkability = settings.walkability_mode is WalkabilityMode.AUTO and settings.style is not TerrainStyle.FLAT
+    has_brush_strokes = bool(settings.walkability_brush_strokes)
+    if auto_walkability or has_brush_strokes:
         values, walkability = enforce_walkability(
             values,
             state.map_width_hu,
@@ -322,8 +324,10 @@ def generate_terrain(
             (*_anchor_points(state), *ramp_landing_anchors),
             tuple(route.points for route in state.routes),
             tuple(WalkabilityOverride(float(x), float(y), bool(walkable)) for x, y, walkable in settings.walkability_overrides),
-            intent_mask=intent_mask,
+            intent_mask=intent_mask if auto_walkability else None,
             water_level_hu=water_level_hu,
+            brush_strokes=settings.walkability_brush_strokes,
+            auto_zones=auto_walkability,
         )
     unsculpted_values: np.ndarray | None = None
     if settings.sculpt_strokes:

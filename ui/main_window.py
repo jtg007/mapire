@@ -859,6 +859,9 @@ class MainWindow(QMainWindow):
             state.routes,
             state.terrain_settings.cover_density,
             state.terrain_settings.sculpt_strokes,
+            state.terrain_settings.walkability_mode,
+            state.terrain_settings.walkability_overrides,
+            state.terrain_settings.walkability_brush_strokes,
         )
         if key == self._viewport_3d_scene_key:
             return

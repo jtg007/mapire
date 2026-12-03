@@ -74,7 +74,7 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
     EditorTool.WALKABILITY_ZONE: (
         "Block zones",
         "Z",
-        "Click a coloured raised zone (cliff, ridge or island) to toggle it between Walkable (blue) and Blocked (red). Use Sculpt (T) → Plateau to build new plateaus.",
+        "Paint blocked zones freely (Block + / Unblock -), toggle Auto rim, or click any coloured zone to flip it.",
     ),
     EditorTool.SCULPT: (
         "Sculpt terrain",
@@ -887,6 +887,9 @@ class MapToolOptionsBar(_FloatingFrame):
 
     sculpt_changed = Signal()
     clear_sculpts_requested = Signal()
+    walkability_options_changed = Signal()
+    walkability_auto_toggled = Signal(bool)
+    clear_walkability_requested = Signal()
     propose_plots_requested = Signal()
     prop_options_changed = Signal()
     prop_display_changed = Signal()
@@ -1131,7 +1134,60 @@ class MapToolOptionsBar(_FloatingFrame):
         rt_layout.addWidget(self.bend_radius_slider)
         rt_layout.addWidget(self.simplify_route_button)
 
+        # ---- Free Block Zones editing controls ----
+        self.walkability_container = QWidget(self)
+        w_layout = QHBoxLayout(self.walkability_container)
+        w_layout.setContentsMargins(0, 0, 0, 0)
+        w_layout.setSpacing(4)
+        self._walkability_mode = "block"  # "block" | "unblock" | "toggle"
+        self.walkability_buttons: dict[str, QToolButton] = {}
+        w_group = QButtonGroup(self)
+        w_group.setExclusive(True)
+        for mode_key, title, tip in (
+            ("block", "Block +", "Paint blocked cliff zones freely anywhere on dry terrain."),
+            ("unblock", "Unblock -", "Erase or carve openings out of any automatic or painted blocked zone."),
+            ("toggle", "Toggle", "Click any coloured zone to flip it between Blocked (red) and Walkable (blue)."),
+        ):
+            w_btn = QToolButton(self.walkability_container)
+            w_btn.setObjectName("mapSegmentButton")
+            w_btn.setText(title)
+            w_btn.setToolTip(tip)
+            w_btn.setCheckable(True)
+            w_btn.clicked.connect(lambda _c=False, m=mode_key: self._set_walkability_brush_mode(m))
+            w_group.addButton(w_btn)
+            w_layout.addWidget(w_btn)
+            self.walkability_buttons[mode_key] = w_btn
+        self.walkability_buttons["block"].setChecked(True)
+
+        self.walkability_radius_label = QLabel("Size: 768", self.walkability_container)
+        self.walkability_radius_slider = QSlider(Qt.Orientation.Horizontal, self.walkability_container)
+        self.walkability_radius_slider.setRange(2, 24)  # * 128 HU -> 256..3072 HU
+        self.walkability_radius_slider.setValue(6)
+        self.walkability_radius_slider.setFixedWidth(74)
+        self.walkability_radius_slider.setToolTip("Block Zone brush radius in Hammer units (shortcuts: [ and ]). ")
+        self.walkability_radius_slider.valueChanged.connect(self._on_walkability_radius_changed)
+
+        self.walkability_auto_button = QToolButton(self.walkability_container)
+        self.walkability_auto_button.setObjectName("mapLayerButton")
+        self.walkability_auto_button.setText("Auto rim")
+        self.walkability_auto_button.setCheckable(True)
+        self.walkability_auto_button.setChecked(True)
+        self.walkability_auto_button.setToolTip(
+            "Automatically block raised perimeter rims and plateaus. Turn off for 100% manual blocked zones."
+        )
+        self.walkability_auto_button.clicked.connect(self.walkability_auto_toggled)
+
+        self.clear_walkability_button = QPushButton("Reset", self.walkability_container)
+        self.clear_walkability_button.setToolTip("Remove all manual blocked-zone paints and overrides.")
+        self.clear_walkability_button.clicked.connect(self.clear_walkability_requested)
+
+        w_layout.addWidget(self.walkability_radius_label)
+        w_layout.addWidget(self.walkability_radius_slider)
+        w_layout.addWidget(self.walkability_auto_button)
+        w_layout.addWidget(self.clear_walkability_button)
+
         self._outer.addWidget(self.sculpt_container)
+        self._outer.addWidget(self.walkability_container)
         self._outer.addWidget(self.plot_container)
         self._outer.addWidget(self.prop_container)
         self._outer.addWidget(self.route_container)
@@ -1242,6 +1298,41 @@ class MapToolOptionsBar(_FloatingFrame):
         self.route_width_label.setText(f"Width: {self._route_width_hu:.0f}")
         self.route_width_committed.emit(self._route_width_hu)
 
+    @property
+    def walkability_brush_mode(self) -> str:
+        return self._walkability_mode
+
+    @property
+    def walkability_radius_hu(self) -> float:
+        return float(self.walkability_radius_slider.value() * 128)
+
+    def adjust_walkability_radius(self, delta_steps: int) -> None:
+        self.walkability_radius_slider.setValue(
+            max(
+                self.walkability_radius_slider.minimum(),
+                min(self.walkability_radius_slider.maximum(), self.walkability_radius_slider.value() + delta_steps),
+            )
+        )
+
+    def set_walkability_auto_checked(self, enabled: bool) -> None:
+        was = self.walkability_auto_button.blockSignals(True)
+        self.walkability_auto_button.setChecked(bool(enabled))
+        self.walkability_auto_button.blockSignals(was)
+
+    def _set_walkability_brush_mode(self, mode: str) -> None:
+        self._walkability_mode = mode
+        if mode in self.walkability_buttons:
+            self.walkability_buttons[mode].setChecked(True)
+        is_brush = mode in ("block", "unblock")
+        self.walkability_radius_label.setVisible(is_brush)
+        self.walkability_radius_slider.setVisible(is_brush)
+        self._update_labels()
+        self.walkability_options_changed.emit()
+
+    def _on_walkability_radius_changed(self, _value: int) -> None:
+        self._update_labels()
+        self.walkability_options_changed.emit()
+
     def adjust_sculpt_radius(self, delta_steps: int) -> None:
         self.radius_slider.setValue(max(self.radius_slider.minimum(), min(self.radius_slider.maximum(), self.radius_slider.value() + delta_steps)))
 
@@ -1328,10 +1419,26 @@ class MapToolOptionsBar(_FloatingFrame):
             blocked = dst.blockSignals(True)
             dst.setValue(src.value())
             dst.blockSignals(blocked)
+        self.sync_walkability_options_from(other)
         self._update_labels()
+
+    def sync_walkability_options_from(self, other: "MapToolOptionsBar") -> None:
+        """Mirror Block Zones brush mode, size, and Auto toggle from another view without emitting signals."""
+        self._walkability_mode = other._walkability_mode
+        if self._walkability_mode in self.walkability_buttons:
+            self.walkability_buttons[self._walkability_mode].setChecked(True)
+        is_brush = self._walkability_mode in ("block", "unblock")
+        self.walkability_radius_label.setVisible(is_brush)
+        self.walkability_radius_slider.setVisible(is_brush)
+        blocked = self.walkability_radius_slider.blockSignals(True)
+        self.walkability_radius_slider.setValue(other.walkability_radius_slider.value())
+        self.walkability_radius_slider.blockSignals(blocked)
+        self.set_walkability_auto_checked(other.walkability_auto_button.isChecked())
+        self.clear_walkability_button.setEnabled(other.clear_walkability_button.isEnabled())
 
     def _update_labels(self) -> None:
         self.radius_label.setText(f"Size: {self.sculpt_radius_hu:.0f}")
+        self.walkability_radius_label.setText(f"Size: {self.walkability_radius_hu:.0f}")
         if self._vmf_alpha_mode == "alpha_raise":
             self.strength_label.setText(f"Alpha: +{self.strength_slider.value() * 5}%")
         elif self._vmf_alpha_mode == "alpha_lower":
@@ -1360,6 +1467,7 @@ class MapToolOptionsBar(_FloatingFrame):
         can_finish_route: bool = True,
     ) -> None:
         show_sculpt = tool is EditorTool.SCULPT or (self._vmf_mode and tool is EditorTool.WALKABILITY_ZONE)
+        show_walkability = (not self._vmf_mode) and (tool is EditorTool.WALKABILITY_ZONE)
         show_plot = tool is EditorTool.BUILD_PLOT
         show_prop = (not self._vmf_mode) and (tool is EditorTool.PROP or (tool is EditorTool.SELECT and prop_selected))
         show_curve_controls = (not self._vmf_mode) and (
@@ -1380,10 +1488,11 @@ class MapToolOptionsBar(_FloatingFrame):
         self.simplify_route_button.setVisible(show_curve_controls)
         self.simplify_route_button.setEnabled(route_selected)
         self.sculpt_container.setVisible(show_sculpt)
+        self.walkability_container.setVisible(show_walkability)
         self.plot_container.setVisible(show_plot)
         self.prop_container.setVisible(show_prop)
         self.route_container.setVisible(show_route)
-        visible = show_sculpt or show_plot or show_prop or show_route
+        visible = show_sculpt or show_walkability or show_plot or show_prop or show_route
         self.setVisible(visible)
         if visible:
             self.adjustSize()

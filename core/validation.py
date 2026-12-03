@@ -25,7 +25,7 @@ from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, ProjectState
 from .skybox_settings import SkyboxSettings
 from .terrain.heightfield import HeightField
 from .terrain.results import TerrainResult
-from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, TerrainStyle, TerrainVariation, WallShape
+from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WallShape
 from .texture_settings import (
     ALTITUDE_BLEND_RANGE,
     GROUND_NOISE_RANGE,
@@ -470,6 +470,41 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                     "must be a tuple of (x, y, walkable) with finite x/y and boolean walkable",
                 )
             )
+        if not isinstance(settings.walkability_brush_strokes, tuple):
+            issues.append(
+                ValidationIssue(
+                    "invalid_walkability_brush_stroke",
+                    "terrain_settings.walkability_brush_strokes",
+                    "must be a tuple of WalkabilityBrushStroke",
+                )
+            )
+        else:
+            for b_index, stroke in enumerate(settings.walkability_brush_strokes):
+                b_path = f"terrain_settings.walkability_brush_strokes[{b_index}]"
+                if not isinstance(stroke, WalkabilityBrushStroke):
+                    issues.append(
+                        ValidationIssue("invalid_walkability_brush_stroke", b_path, "expected a WalkabilityBrushStroke")
+                    )
+                    continue
+                if not isinstance(stroke.blocked, bool):
+                    issues.append(
+                        ValidationIssue("invalid_walkability_brush_stroke", f"{b_path}.blocked", "must be a bool")
+                    )
+                if not isinstance(stroke.points, tuple) or not stroke.points:
+                    issues.append(
+                        ValidationIssue(
+                            "invalid_walkability_brush_stroke",
+                            f"{b_path}.points",
+                            "must have at least one Point2D",
+                        )
+                    )
+                else:
+                    for p_index, pt in enumerate(stroke.points):
+                        _validate_point(pt, f"{b_path}.points[{p_index}]", issues)
+                if not _is_finite_number(stroke.radius_hu) or stroke.radius_hu <= 0:
+                    issues.append(
+                        ValidationIssue("invalid_radius", f"{b_path}.radius_hu", "must be a finite number > 0")
+                    )
         if not isinstance(settings.sculpt_strokes, tuple):
             issues.append(
                 ValidationIssue(

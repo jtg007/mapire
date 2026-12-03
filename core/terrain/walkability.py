@@ -29,6 +29,8 @@ import math
 import numpy as np
 
 from ..layout import Point2D
+from ..terrain_settings import WalkabilityBrushStroke
+from .sculpt import _distance_to_polyline
 
 
 @dataclass(frozen=True)
@@ -208,6 +210,168 @@ def _route_samples(points: tuple[Point2D, ...], step_hu: float) -> list[tuple[fl
     return samples
 
 
+def _rasterize_brush_stroke(
+    rows: int,
+    columns: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    stroke: WalkabilityBrushStroke,
+) -> np.ndarray:
+    """Boolean vertex mask covered by one free-paint ``WalkabilityBrushStroke``."""
+
+    mask = np.zeros((rows, columns), dtype=bool)
+    if not stroke.points or stroke.radius_hu <= 0.0 or rows < 2 or columns < 2:
+        return mask
+    radius = float(stroke.radius_hu)
+    xs_pts = [float(p.x) for p in stroke.points]
+    ys_pts = [float(p.y) for p in stroke.points]
+    min_x, max_x = min(xs_pts) - radius, max(xs_pts) + radius
+    min_y, max_y = min(ys_pts) - radius, max(ys_pts) + radius
+
+    half_w = world_width_hu / 2.0
+    half_h = world_height_hu / 2.0
+    step_x = world_width_hu / (columns - 1)
+    step_y = world_height_hu / (rows - 1)
+
+    c0 = max(0, int(math.floor((min_x + half_w) / step_x)) - 1)
+    c1 = min(columns, int(math.ceil((max_x + half_w) / step_x)) + 2)
+    r0 = max(0, int(math.floor((min_y + half_h) / step_y)) - 1)
+    r1 = min(rows, int(math.ceil((max_y + half_h) / step_y)) + 2)
+    if c0 >= c1 or r0 >= r1:
+        return mask
+
+    grid_x = -half_w + np.arange(c0, c1, dtype=np.float64) * step_x
+    grid_y = -half_h + np.arange(r0, r1, dtype=np.float64) * step_y
+    xx, yy = np.meshgrid(grid_x, grid_y)
+    dist = _distance_to_polyline(xx, yy, stroke.points)
+    mask[r0:r1, c0:c1] = dist <= radius
+    return mask
+
+
+def _enforce_unwalkable_escarpment(
+    original: np.ndarray,
+    unwalkable_mask: np.ndarray,
+    spacing_x: float,
+    spacing_y: float,
+    profile: WalkabilityProfile,
+    *,
+    solid_fill_mask: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Enforce unwalkable zones as solid, natural cliff bluffs (no 1-vertex razor fence).
+
+    Every boundary vertex of ``unwalkable_mask`` strictly satisfies the 8-neighbor
+    navigation slope and crouch-jump height constraint, while interior vertices are
+    raised via Neumann-BC Red-Black SOR harmonic continuation of the rim elevation
+    blended smoothly (C1 polynomial smooth-max) into higher terrain behind the lip.
+    Play-area vertices (``~unwalkable_mask``) are never modified.
+    """
+
+    rows, columns = original.shape
+    grade_limit = math.tan(math.radians(profile.nav_slope_limit_degrees))
+    required = np.full((rows, columns), -np.inf, dtype=np.float64)
+    for dx, dy in _NEIGHBORS_8:
+        distance = math.hypot(dx * spacing_x, dy * spacing_y)
+        rise = max(profile.rise_safety_factor * grade_limit * distance, profile.crouch_jump_height_hu)
+        ys = slice(max(0, -dy), rows - max(0, dy))
+        xs = slice(max(0, -dx), columns - max(0, dx))
+        ny = slice(max(0, dy), rows - max(0, -dy))
+        nx = slice(max(0, dx), columns - max(0, -dx))
+        constraint = np.where(
+            unwalkable_mask[ys, xs] & ~unwalkable_mask[ny, nx],
+            original[ny, nx] + rise,
+            -np.inf,
+        )
+        required[ys, xs] = np.maximum(required[ys, xs], constraint)
+
+    boundary_mask = required > -np.inf
+    boundary_lift = np.where(boundary_mask & (required > original), required - original, 0.0)
+    if not np.any(boundary_lift > 0.0):
+        return original.copy(), np.zeros_like(original)
+
+    # 1. Strictly monotonic navigation-barrier surface: seed boundary vertices with ``required``
+    #    (not ``max(original, required)``) so already-steep tall cliffs never smear high elevations
+    #    into adjacent low vista saddles, while every lifted rim still forms a solid bluff floor.
+    #    Because ``required`` is monotonically non-decreasing in ``original`` and harmonic relaxation
+    #    with omega=1.0 satisfies the discrete Maximum Principle, ``max(original, H(required))``
+    #    is guaranteed 100% monotonic in ``original``, raises flat painted zones into solid
+    #    flat-topped plateaus, eliminates 1-vertex razor fences on rising slopes, and leaves
+    #    already-steep canyon walls and vista saddles untouched.
+    interior_mask = unwalkable_mask & ~boundary_mask
+    if np.any(interior_mask):
+        z_field = np.where(boundary_mask, required, 0.0)
+        seeded = boundary_mask.copy()
+
+        # Geodesic seed flood & inward step distance inside unwalkable_mask.
+        geod_dist = np.where(boundary_mask, 0, -1)
+        max_flood = min(40, max(rows, columns) // 3)
+        for step_idx in range(1, max_flood + 1):
+            unseeded = interior_mask & ~seeded
+            if not np.any(unseeded):
+                break
+            p_s = np.pad(seeded, 1, mode="constant", constant_values=False)
+            p_z = np.pad(z_field, 1, mode="edge")
+            acc_z = np.zeros_like(z_field)
+            acc_c = np.zeros_like(z_field)
+            for dy, dx, wt in (
+                (-1, 0, 2.0), (1, 0, 2.0), (0, -1, 2.0), (0, 1, 2.0),
+                (-1, -1, 1.0), (-1, 1, 1.0), (1, -1, 1.0), (1, 1, 1.0),
+            ):
+                nb_s = p_s[1 + dy : 1 + dy + rows, 1 + dx : 1 + dx + columns]
+                acc_z += np.where(nb_s, wt * p_z[1 + dy : 1 + dy + rows, 1 + dx : 1 + dx + columns], 0.0)
+                acc_c += np.where(nb_s, wt, 0.0)
+            reached = unseeded & (acc_c > 0.0)
+            if not np.any(reached):
+                break
+            z_field = np.where(reached, acc_z / np.maximum(acc_c, 1.0), z_field)
+            geod_dist = np.where(reached, step_idx, geod_dist)
+            seeded |= reached
+
+        # Red-Black Gauss-Seidel harmonic relaxation (omega=1.0 is strictly monotonic & non-oscillatory)
+        # inside interior_mask with Neumann zero-flux on map edges and Dirichlet ``required`` on boundary_mask.
+        yy, xx = np.indices((rows, columns))
+        red_mask = interior_mask & (((yy + xx) & 1) == 0)
+        black_mask = interior_mask & (((yy + xx) & 1) == 1)
+        p_u = np.pad(unwalkable_mask, 1, mode="constant", constant_values=False)
+        nb_count = (
+            p_u[:-2, 1:-1].astype(np.float64)
+            + p_u[2:, 1:-1].astype(np.float64)
+            + p_u[1:-1, :-2].astype(np.float64)
+            + p_u[1:-1, 2:].astype(np.float64)
+        )
+        safe_count = np.maximum(nb_count, 1.0)
+        for _ in range(44):
+            for color_mask in (red_mask, black_mask):
+                if not np.any(color_mask):
+                    continue
+                pz = np.pad(z_field, 1, mode="edge")
+                z_sum = (
+                    np.where(p_u[:-2, 1:-1], pz[:-2, 1:-1], 0.0)
+                    + np.where(p_u[2:, 1:-1], pz[2:, 1:-1], 0.0)
+                    + np.where(p_u[1:-1, :-2], pz[1:-1, :-2], 0.0)
+                    + np.where(p_u[1:-1, 2:], pz[1:-1, 2:], 0.0)
+                )
+                z_field = np.where(color_mask, z_sum / safe_count, z_field)
+
+        # Keep a solid 3-cell bluff shoulder behind auto rims (eliminating 1-vertex razor fences)
+        # while smoothly tapering deep inland (> 10 cells) so distant valleys/vista saddles behind
+        # tall canyon ridges stay untouched; user-painted ``solid_fill_mask`` stays 100% solid throughout.
+        d_eff = np.where(geod_dist >= 0, geod_dist.astype(np.float64), 999.0)
+        t_fade = np.clip((d_eff - 3.0) / 7.0, 0.0, 1.0)
+        shoulder_taper = 1.0 - t_fade * t_fade * (3.0 - 2.0 * t_fade)
+        if solid_fill_mask is not None:
+            shoulder_taper = np.where(solid_fill_mask, 1.0, shoulder_taper)
+        z_bluff = z_field * shoulder_taper
+        enforced = np.where(unwalkable_mask, np.maximum(original, z_bluff), original)
+    else:
+        enforced = np.where(boundary_mask, np.maximum(original, required), original)
+
+    # Final hard invariant checks: play area untouched, every boundary >= required, monotonic lift.
+    enforced = np.where(unwalkable_mask, np.maximum(enforced, original), original)
+    enforced = np.where(boundary_mask, np.maximum(enforced, required), enforced)
+    lift = enforced - original
+    return enforced, lift
+
+
 def enforce_walkability(
     values: np.ndarray,
     world_width_hu: float,
@@ -218,6 +382,8 @@ def enforce_walkability(
     profile: WalkabilityProfile | None = None,
     intent_mask: np.ndarray | None = None,
     water_level_hu: float | None = None,
+    brush_strokes: tuple[WalkabilityBrushStroke, ...] = (),
+    auto_zones: bool = True,
 ) -> tuple[np.ndarray, WalkabilityResult]:
     """Return enforced heights and the zone report for one raster.
 
@@ -230,6 +396,10 @@ def enforce_walkability(
     from clickable walkability zones so open ocean or lakes can never be
     toggled into a blocked zone or raise jagged walls along shorelines, while
     dry offshore islands/sea-stacks remain independent zones.
+
+    ``brush_strokes`` are applied deterministically in order after automatic
+    zone detection and point ``overrides`` so users can freely paint new
+    blocked zones or carve openings out of automatic zones.
     """
 
     profile = profile or WalkabilityProfile()
@@ -246,119 +416,189 @@ def enforce_walkability(
     sample_step = min(spacing_x, spacing_y)
     for polyline in route_polylines:
         anchors.extend(_route_samples(polyline, sample_step))
-    if intent_mask is not None:
-        intent = np.asarray(intent_mask, dtype=bool)
-        if intent.shape != heights.shape:
-            raise ValueError("intent_mask must match the height raster")
-        if submerged is not None:
-            intent = intent | submerged
-        outside_labels, outside_count = _label_mask(~intent)
-        labels = np.where(intent, outside_count, outside_labels).astype(np.int32)
-        count = outside_count + 1
-        sizes = np.bincount(labels.ravel(), minlength=count)
-        play = {outside_count}
-        # An anchor outside the intent mask still claims its region.
-        for x, y in anchors:
-            vx, vy = _world_to_vertex(x, y, world_width_hu, world_height_hu, columns, rows)
-            play.add(int(labels[vy, vx]))
-    else:
-        labels, count = _label_components(heights, spacing_x, spacing_y, math.tan(math.radians(profile.intent_slope_degrees)))
-        sizes = np.bincount(labels.ravel(), minlength=count)
-        play = set()
-        for x, y in anchors:
-            vx, vy = _world_to_vertex(x, y, world_width_hu, world_height_hu, columns, rows)
-            play.add(_anchor_component(labels, sizes, vx, vy))
-        if submerged is not None:
-            for component in range(count):
-                if component not in play and float(submerged[labels == component].mean()) >= 0.5:
-                    play.add(component)
 
-    # Candidate zones: non-play components large and thick enough to matter.
-    zone_components = [
-        component for component in range(count)
-        if component not in play
-        and sizes[component] >= profile.min_zone_vertices
-        and _has_core(labels == component, profile.min_zone_vertices)
-    ]
-    zone_index = {component: index for index, component in enumerate(zone_components)}
-    zone_labels = np.full((rows, columns), -1, dtype=np.int32)
-    for component, index in zone_index.items():
-        zone_labels[labels == component] = index
-
-    # Elevation: boundary vertices of the zone versus their outside neighbors.
-    inside_sum = np.zeros(len(zone_components))
-    outside_sum = np.zeros(len(zone_components))
-    pair_count = np.zeros(len(zone_components))
-    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-        source = labels[max(0, -dy):rows - max(0, dy), max(0, -dx):columns - max(0, dx)]
-        target = labels[max(0, dy):rows - max(0, -dy), max(0, dx):columns - max(0, -dx)]
-        source_h = heights[max(0, -dy):rows - max(0, dy), max(0, -dx):columns - max(0, dx)]
-        target_h = heights[max(0, dy):rows - max(0, -dy), max(0, dx):columns - max(0, -dx)]
-        boundary = source != target
-        for component, index in zone_index.items():
-            mask = boundary & (source == component)
-            if mask.any():
-                inside_sum[index] += float(source_h[mask].sum())
-                outside_sum[index] += float(target_h[mask].sum())
-                pair_count[index] += float(mask.sum())
-
-    walkable = []
-    sources = []
-    elevated_flags = []
-    for index in range(len(zone_components)):
-        elevated = bool(pair_count[index] > 0 and inside_sum[index] > outside_sum[index])
-        elevated_flags.append(elevated)
-        walkable.append(not elevated)
-        sources.append("auto")
     ignored: list[WalkabilityOverride] = []
-    for override in overrides:
-        vx, vy = _world_to_vertex(override.x, override.y, world_width_hu, world_height_hu, columns, rows)
-        index = int(zone_labels[vy, vx])
-        if index < 0:
-            ignored.append(override)
-            continue
-        walkable[index] = override.walkable
-        sources[index] = "override"
+    if auto_zones:
+        if intent_mask is not None:
+            intent = np.asarray(intent_mask, dtype=bool)
+            if intent.shape != heights.shape:
+                raise ValueError("intent_mask must match the height raster")
+            if submerged is not None:
+                intent = intent | submerged
+            outside_labels, outside_count = _label_mask(~intent)
+            labels = np.where(intent, outside_count, outside_labels).astype(np.int32)
+            count = outside_count + 1
+            sizes = np.bincount(labels.ravel(), minlength=count)
+            play = {outside_count}
+            # An anchor outside the intent mask still claims its region.
+            for x, y in anchors:
+                vx, vy = _world_to_vertex(x, y, world_width_hu, world_height_hu, columns, rows)
+                play.add(int(labels[vy, vx]))
+        else:
+            labels, count = _label_components(heights, spacing_x, spacing_y, math.tan(math.radians(profile.intent_slope_degrees)))
+            sizes = np.bincount(labels.ravel(), minlength=count)
+            play = set()
+            for x, y in anchors:
+                vx, vy = _world_to_vertex(x, y, world_width_hu, world_height_hu, columns, rows)
+                play.add(_anchor_component(labels, sizes, vx, vy))
+            if submerged is not None:
+                for component in range(count):
+                    if component not in play and float(submerged[labels == component].mean()) >= 0.5:
+                        play.add(component)
 
-    # Enforcement: raise boundary vertices of unwalkable zones where needed.
-    grade_limit = math.tan(math.radians(profile.nav_slope_limit_degrees))
-    raised = np.zeros(len(zone_components), dtype=np.int64)
-    max_raise = np.zeros(len(zone_components))
-    unwalkable_mask = np.zeros((rows, columns), dtype=bool)
-    for index in range(len(zone_components)):
-        if not walkable[index]:
-            unwalkable_mask |= zone_labels == index
-    if unwalkable_mask.any():
-        original = heights.copy()
-        required = np.full((rows, columns), -np.inf)
-        for dx, dy in _NEIGHBORS_8:
-            distance = math.hypot(dx * spacing_x, dy * spacing_y)
-            rise = max(profile.rise_safety_factor * grade_limit * distance, profile.crouch_jump_height_hu)
-            # neighbor (y+dy, x+dx) outside the unwalkable set constrains vertex (y, x)
-            ys = slice(max(0, -dy), rows - max(0, dy))
-            xs = slice(max(0, -dx), columns - max(0, dx))
-            ny = slice(max(0, dy), rows - max(0, -dy))
-            nx = slice(max(0, dx), columns - max(0, -dx))
-            constraint = np.where(
-                unwalkable_mask[ys, xs] & ~unwalkable_mask[ny, nx],
-                original[ny, nx] + rise,
-                -np.inf,
-            )
-            required[ys, xs] = np.maximum(required[ys, xs], constraint)
-        lift = np.where(required > heights, required - heights, 0.0)
-        heights = heights + lift
+        # Candidate zones: non-play components large and thick enough to matter.
+        zone_components = [
+            component for component in range(count)
+            if component not in play
+            and sizes[component] >= profile.min_zone_vertices
+            and _has_core(labels == component, profile.min_zone_vertices)
+        ]
+        zone_index = {component: index for index, component in enumerate(zone_components)}
+        zone_labels = np.full((rows, columns), -1, dtype=np.int32)
+        for component, index in zone_index.items():
+            zone_labels[labels == component] = index
+
+        # Elevation: boundary vertices of the zone versus their outside neighbors.
+        inside_sum = np.zeros(len(zone_components))
+        outside_sum = np.zeros(len(zone_components))
+        pair_count = np.zeros(len(zone_components))
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            source = labels[max(0, -dy):rows - max(0, dy), max(0, -dx):columns - max(0, dx)]
+            target = labels[max(0, dy):rows - max(0, -dy), max(0, dx):columns - max(0, -dx)]
+            source_h = heights[max(0, -dy):rows - max(0, dy), max(0, -dx):columns - max(0, dx)]
+            target_h = heights[max(0, dy):rows - max(0, -dy), max(0, dx):columns - max(0, -dx)]
+            boundary = source != target
+            for component, index in zone_index.items():
+                mask = boundary & (source == component)
+                if mask.any():
+                    inside_sum[index] += float(source_h[mask].sum())
+                    outside_sum[index] += float(target_h[mask].sum())
+                    pair_count[index] += float(mask.sum())
+
+        walkable: list[bool] = []
+        sources: list[str] = []
+        elevated_flags: list[bool] = []
         for index in range(len(zone_components)):
+            elevated = bool(pair_count[index] > 0 and inside_sum[index] > outside_sum[index])
+            elevated_flags.append(elevated)
+            walkable.append(not elevated)
+            sources.append("auto")
+        for override in overrides:
+            vx, vy = _world_to_vertex(override.x, override.y, world_width_hu, world_height_hu, columns, rows)
+            index = int(zone_labels[vy, vx])
+            if index < 0:
+                ignored.append(override)
+                continue
+            walkable[index] = override.walkable
+            sources[index] = "override"
+    else:
+        zone_labels = np.full((rows, columns), -1, dtype=np.int32)
+        zone_components = []
+        walkable = []
+        sources = []
+        elevated_flags = []
+        ignored.extend(overrides)
+
+    unwalkable_mask = np.zeros((rows, columns), dtype=bool)
+    walkable_zone_mask = np.zeros((rows, columns), dtype=bool)
+    override_mask = np.zeros((rows, columns), dtype=bool)
+    for index in range(len(zone_components)):
+        zmask = zone_labels == index
+        if not walkable[index]:
+            unwalkable_mask |= zmask
+        else:
+            walkable_zone_mask |= zmask
+        if sources[index] == "override":
+            override_mask |= zmask
+
+    # Apply free-paint blocked/unblocked brush strokes deterministically in order.
+    brush_solid_mask: np.ndarray | None = None
+    if brush_strokes:
+        brush_added = np.zeros((rows, columns), dtype=bool)
+        for stroke in brush_strokes:
+            smask = _rasterize_brush_stroke(rows, columns, world_width_hu, world_height_hu, stroke)
+            if submerged is not None:
+                smask &= ~submerged
+            if stroke.blocked:
+                unwalkable_mask |= smask
+                walkable_zone_mask &= ~smask
+                brush_added |= smask
+            else:
+                unwalkable_mask &= ~smask
+                brush_added &= ~smask
+        if brush_added.any():
+            brush_solid_mask = brush_added
+
+        # Rebuild zone_labels and metadata from the final edited masks so overlays & Toggle stay exact.
+        new_labels = np.full((rows, columns), -1, dtype=np.int32)
+        new_walkable: list[bool] = []
+        new_sources: list[str] = []
+        new_elevated: list[bool] = []
+        next_id = 0
+
+        if unwalkable_mask.any():
+            u_labels, u_count = _label_mask(unwalkable_mask)
+            for comp in range(u_count):
+                cmask = u_labels == comp
+                if int(cmask.sum()) < 1:
+                    continue
+                new_labels[cmask] = next_id
+                new_walkable.append(False)
+                new_elevated.append(True)
+                if np.any(brush_added & cmask):
+                    new_sources.append("brush")
+                elif np.any(override_mask & cmask):
+                    new_sources.append("override")
+                else:
+                    new_sources.append("auto")
+                next_id += 1
+
+        rem_walk = walkable_zone_mask & ~unwalkable_mask
+        if rem_walk.any():
+            w_labels, w_count = _label_mask(rem_walk)
+            for comp in range(w_count):
+                cmask = w_labels == comp
+                if int(cmask.sum()) < profile.min_zone_vertices or not _has_core(cmask, profile.min_zone_vertices):
+                    continue
+                new_labels[cmask] = next_id
+                new_walkable.append(True)
+                new_elevated.append(bool(np.any(override_mask & cmask)))
+                new_sources.append("override" if np.any(override_mask & cmask) else "auto")
+                next_id += 1
+
+        zone_labels = new_labels
+        walkable = new_walkable
+        sources = new_sources
+        elevated_flags = new_elevated
+        num_zones = next_id
+    else:
+        num_zones = len(zone_components)
+
+    # Enforcement: raise unwalkable zones as solid natural escarpments (no thin 1-vertex wall).
+    raised = np.zeros(num_zones, dtype=np.int64)
+    max_raise = np.zeros(num_zones, dtype=np.float64)
+    if unwalkable_mask.any():
+        heights, lift = _enforce_unwalkable_escarpment(
+            heights,
+            unwalkable_mask,
+            spacing_x,
+            spacing_y,
+            profile,
+            solid_fill_mask=brush_solid_mask,
+        )
+        for index in range(num_zones):
             if walkable[index]:
                 continue
             zone_lift = lift[zone_labels == index]
-            raised[index] = int(np.count_nonzero(zone_lift))
+            raised[index] = int(np.count_nonzero(zone_lift > 1e-9))
             max_raise[index] = float(zone_lift.max()) if zone_lift.size else 0.0
 
     zones = []
     cell_area = spacing_x * spacing_y
-    for component, index in zone_index.items():
-        ys, xs = np.nonzero(labels == component)
-        # Representative point: the zone vertex closest to the zone centroid.
+    for index in range(num_zones):
+        ys, xs = np.nonzero(zone_labels == index)
+        if ys.size == 0:
+            continue
         cy, cx = float(ys.mean()), float(xs.mean())
         nearest = int(np.argmin((ys - cy) ** 2 + (xs - cx) ** 2))
         rx = xs[nearest] * spacing_x - world_width_hu / 2.0
@@ -366,8 +606,8 @@ def enforce_walkability(
         zones.append(
             WalkabilityZone(
                 zone_id=index,
-                vertex_count=int(sizes[component]),
-                area_hu2=float(sizes[component]) * cell_area,
+                vertex_count=int(ys.size),
+                area_hu2=float(ys.size) * cell_area,
                 representative_x=float(rx),
                 representative_y=float(ry),
                 elevated=elevated_flags[index],
@@ -377,7 +617,7 @@ def enforce_walkability(
                 max_raise_hu=float(max_raise[index]),
             )
         )
-    play_vertices = int(sum(sizes[component] for component in play))
+    play_vertices = int(np.count_nonzero(zone_labels < 0))
     result = WalkabilityResult(
         zones=tuple(zones),
         zone_labels=zone_labels,

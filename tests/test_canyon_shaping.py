@@ -330,3 +330,26 @@ def test_vista_opening_is_marked_unwalkable_not_a_walkable_border_cutout(state):
     iy = field.grid_height - 1 if op.edge == "north" else 0
     zone = wl.zone_at(ix, iy)
     assert zone is not None and not zone.walkable
+
+
+def test_canyon_route_edges_have_no_deep_cliff_foot_ditches(state):
+    """Smooth wall-foot blending + talus bridging prevent V-shaped ditches along canyon route shoulders."""
+
+    terrain = generate_terrain(state)
+    h = terrain.heightfield.values
+    rows, cols = h.shape
+    berm_ditches = 0
+    for dy, dx in ((0, 1), (1, 0)):
+        c = h[1:-1, 1:-1]
+        a = h[1 - dy : rows - 1 - dy, 1 - dx : cols - 1 - dx]
+        b = h[1 + dy : rows - 1 + dy, 1 + dx : cols - 1 + dx]
+        # Narrow 1-cell V-ditch along a route cliff-foot: lower than a roadside berm (< 280 HU)
+        # by > 24 HU while directly flanking a steep cliff wall (> 300 HU).
+        ditch = (
+            (c < 220.0)
+            & (np.minimum(a, b) - c > 24.0)
+            & (np.minimum(a, b) < 280.0)
+            & (np.maximum(a, b) > 300.0)
+        )
+        berm_ditches += int(np.count_nonzero(ditch))
+    assert berm_ditches < 30

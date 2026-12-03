@@ -203,3 +203,96 @@ def test_coast_and_islands_ocean_clicks_never_create_coastal_walls() -> None:
         )
         terrain_override = generate_terrain(state_override, sampling=GridSampling(65, 49))
         assert np.array_equal(terrain_override.heightfield.values, vals)
+
+
+def test_unwalkable_escarpment_raises_solid_bluff_without_thin_razor_wall() -> None:
+    """Enforcing an unwalkable zone lifts its interior solidly (no hollow moat behind a 1-cell fence)."""
+
+    from core import WalkabilityBrushStroke
+
+    heights = np.zeros((N, N), dtype=np.float64)
+    stroke = WalkabilityBrushStroke(blocked=True, points=(Point2D(0.0, 0.0),), radius_hu=320.0)
+    enforced, result = enforce_walkability(
+        heights,
+        WIDTH,
+        HEIGHT,
+        (Point2D(-800.0, -800.0),),
+        brush_strokes=(stroke,),
+        auto_zones=False,
+    )
+    assert len(result.zones) == 1
+    zone = result.zones[0]
+    assert not zone.walkable and zone.source == "brush"
+    mask = result.zone_labels == zone.zone_id
+    limit = math.tan(math.radians(WalkabilityProfile().nav_slope_limit_degrees))
+    assert _max_step_grade(enforced, mask) > limit
+    # Center of painted plateau must sit at the same solid elevation as its rim (no hollow crater).
+    center_h = float(enforced[N // 2, N // 2])
+    rim_min = float(enforced[mask].min())
+    assert center_h >= rim_min - 1.0 and center_h >= 64.0
+    # Play area outside the painted brush stays completely untouched.
+    assert np.all(enforced[~mask] == 0.0)
+
+
+def test_free_block_and_unblock_brush_strokes_manual_mode_and_serialization() -> None:
+    from core import (
+        AddWalkabilityBrushStrokes,
+        ClearWalkabilityEdits,
+        GridSampling,
+        TerrainStyle,
+        WalkabilityBrushStroke,
+        deserialize_project,
+        load_project,
+        serialize_project,
+    )
+    from tests.test_canyon_shaping import EXAMPLE
+
+    base = load_project(EXAMPLE)
+    coast = replace(
+        base,
+        terrain_result=None,
+        terrain_settings=replace(base.terrain_settings, style=TerrainStyle.COAST, terrain_height_hu=1280.0),
+    )
+    t_auto = generate_terrain(coast, sampling=GridSampling(65, 49))
+    assert t_auto.walkability is not None and t_auto.walkability.unwalkable_zones
+
+    # 1. Unblock brush carves a playable opening directly out of an auto-blocked zone.
+    z0 = max(t_auto.walkability.unwalkable_zones, key=lambda z: z.vertex_count)
+    unblock_stroke = WalkabilityBrushStroke(
+        blocked=False,
+        points=(Point2D(z0.representative_x, z0.representative_y),),
+        radius_hu=1200.0,
+    )
+    s_unblocked = AddWalkabilityBrushStrokes((unblock_stroke,)).apply(coast)
+    t_unblocked = generate_terrain(s_unblocked, sampling=GridSampling(65, 49))
+    assert t_unblocked.walkability is not None
+    gx, gy = t_unblocked.heightfield.world_to_grid(z0.representative_x, z0.representative_y)
+    assert t_unblocked.walkability.zone_at(int(round(gx)), int(round(gy))) is None
+
+    # 2. Manual-only mode (WalkabilityMode.OFF + Block + stroke) enforces ONLY painted dry zones (never water).
+    block_stroke = WalkabilityBrushStroke(
+        blocked=True,
+        points=(Point2D(0.0, 2000.0), Point2D(1200.0, 2000.0)),
+        radius_hu=900.0,
+    )
+    manual_state = replace(
+        coast,
+        terrain_settings=replace(
+            coast.terrain_settings,
+            walkability_mode=WalkabilityMode.OFF,
+            walkability_brush_strokes=(block_stroke,),
+        ),
+    )
+    t_manual = generate_terrain(manual_state, sampling=GridSampling(65, 49))
+    assert t_manual.walkability is not None
+    assert len(t_manual.walkability.unwalkable_zones) >= 1
+    assert all(z.source == "brush" for z in t_manual.walkability.unwalkable_zones)
+    submerged = t_manual.heightfield.values <= float(t_manual.water_level_hu) + 6.0
+    assert np.all(t_manual.walkability.zone_labels[submerged] == -1)
+
+    # 3. Serialization round-trip + ClearWalkabilityEdits.
+    rt = deserialize_project(serialize_project(manual_state))
+    assert rt.terrain_settings.walkability_brush_strokes == (block_stroke,)
+    cleared = ClearWalkabilityEdits().apply(rt)
+    assert cleared.terrain_settings.walkability_brush_strokes == ()
+    assert cleared.terrain_settings.walkability_overrides == ()

@@ -771,6 +771,50 @@ def perimeter_wall_relief(
     return amplitude_hu * pattern * wall_face
 
 
+def _fill_cliff_foot_ditches(
+    heights: np.ndarray,
+    pad_protect: np.ndarray,
+    *,
+    zone_mask: np.ndarray | None = None,
+    iterations: int = 6,
+) -> np.ndarray:
+    """Fill narrow V-shaped cliff-foot ditches via strictly monotonic directional talus bridging.
+
+    A vertex inside ``zone_mask`` (and outside ``pad_protect``) sitting strictly lower than
+    BOTH opposite sides along any cardinal or diagonal axis is raised monotonically toward
+    the lower flanking shoulder.  Being strictly monotonic in ``heights``, it never inverts
+    positive floor relief, never lowers ridges/cliffs, and leaves flat pads/routes untouched.
+    """
+
+    rows, cols = heights.shape
+    if rows < 5 or cols < 5:
+        return heights
+    out = heights.astype(np.float64, copy=True)
+    editable = ~pad_protect
+    if zone_mask is not None:
+        editable = editable & np.asarray(zone_mask, dtype=bool)
+    if not np.any(editable):
+        return out
+    for _ in range(iterations):
+        target = out.copy()
+        for step in (1, 2):
+            for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+                y0, y1 = step * abs(dy), rows - step * abs(dy)
+                x0, x1 = step * abs(dx), cols - step * abs(dx)
+                if y1 <= y0 or x1 <= x0:
+                    continue
+                c = out[y0:y1, x0:x1]
+                a = out[y0 - step * dy : y1 - step * dy, x0 - step * dx : x1 - step * dx]
+                b = out[y0 + step * dy : y1 + step * dy, x0 + step * dx : x1 + step * dx]
+                bridge = np.minimum(a, b)
+                in_ditch = editable[y0:y1, x0:x1] & (bridge > c)
+                if np.any(in_ditch):
+                    filled = c + 0.65 * (bridge - c)
+                    target[y0:y1, x0:x1] = np.where(in_ditch, np.maximum(target[y0:y1, x0:x1], filled), target[y0:y1, x0:x1])
+        out = target
+    return out
+
+
 def _smooth_wall_creases(
     heights: np.ndarray,
     floor_protect: np.ndarray,
@@ -1138,13 +1182,16 @@ def generate_canyon(
             cell_size_hu=3400.0, symmetry="point", warp_fields=warp_fields, warp_gain=0.60,
         )
         rock_massif = 0.58 * ridges + 0.42 * ((worley_edge - 0.32) * 1.45)
-        # Keep outer map border crest strictly >= baseline plateau height so closed borders never dip.
+        # Keep outer map border crest strictly >= baseline plateau height so closed borders never dip,
+        # and prevent negative rock-fracture dips right at the cliff foot (which dig route-edge ditches).
         crest_safe = _smoothstep((to_edge_w - 192.0) / 384.0)
-        massif_delta = np.where(crest_safe < 0.99, np.maximum(rock_massif, 0.0) * (1.0 - crest_safe) + rock_massif * crest_safe, rock_massif)
+        foot_safe = _smoothstep((1.0 - factor - 0.04) / 0.14)
+        neg_allow = crest_safe * foot_safe
+        massif_delta = np.where(neg_allow < 0.99, np.maximum(rock_massif, 0.0) * (1.0 - neg_allow) + rock_massif * neg_allow, rock_massif)
         heights = np.maximum(heights + float(settings.wall_roughness_hu) * massif_delta * (1.0 - factor), 0.0)
     if settings.wall_erosion_hu > 0.0:
         # Multi-pass analytical Stream-Power fluvial erosion + thermal talus weathering strictly off corridor floors!
-        # Keep absolute border rim sealed (to_edge > 128 HU) and corridor floor (factor >= 0.99) 100% untouched.
+        # Start smoothly above the cliff foot so gullies never carve V-ditches along route edges.
         rim_lock = _smoothstep((to_edge_w - 128.0) / 320.0)
         erode_mask = np.where(factor >= 0.99, 0.0, (1.0 - _smoothstep((factor - 0.72) / 0.27)) * rim_lock)
         heights = stream_power_erosion(
@@ -1164,13 +1211,17 @@ def generate_canyon(
             seed, 89, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 2200.0
         )
         shelves = np.maximum(terraced(heights, step, 0.5 * step * (drift + drift[::-1, ::-1])), 0.0)
-        # Walls and plateaus only; the corridor floor (factor 1) keeps its heights.
-        heights = np.where(factor >= 0.99, heights, shelves)
+        # Blend terrace shelves smoothly above the cliff foot (preserving steep upper walls while
+        # preventing a hard drop into a cliff-foot trench at factor == 0.99).
+        terrace_w = _smoothstep((1.0 - factor - 0.01) / 0.06)
+        heights = heights * (1.0 - terrace_w) + shelves * terrace_w
     if settings.floor_hills_hu > 0.0 and routes:
         # Mounds only on open ground: the route centre lane and every pad or basin stay flat.
+        # Taper smoothly into the cliff foot (instead of a hard binary cutoff at factor == 0.99)
+        # so roadside berms never drop vertically into a cliff-foot ditch!
         clear = np.maximum(widths * 0.2, HILL_LANE_HALF_HU)  # beyond one raster cell of the route centre
         lane = np.clip((np.minimum(centre_distance, raw_min_distance) - clear) / np.maximum(widths * 0.3, 1.0), 0.0, 1.0)
-        open_ground = factor >= 0.99
+        open_ground = _smoothstep((factor - 0.88) / 0.10)
         keep_flat = pads
         for point, radius in stamps:
             keep_flat = np.maximum(
@@ -1262,8 +1313,17 @@ def generate_canyon(
             ) * (1.0 - wall_release)
             pad_protect |= org >= 0.5
             intent = intent | (org >= 0.5)
-    # Smooth isolated single-vertex spikes/pits on high walls and near the upper crest (which cause
-    # dark VRAD shadow creases) while leaving corridor floors, routes, junctions and pads untouched.
+    # Smooth isolated single-vertex spikes/pits on high walls and fill narrow V-shaped cliff-foot
+    # ditches along route edges while keeping protected pads and route centerlines strictly untouched.
+    route_center_protect = (
+        (centre_distance <= np.maximum(widths * 0.30, 256.0))
+        if routes
+        else np.zeros(heights.shape, dtype=bool)
+    )
+    # Fill narrow V-shaped ditches along the corridor/cliff-foot edge (factor >= 0.84) while keeping
+    # protected pads, route centerlines, and steep upper canyon walls (factor < 0.84) untouched.
+    cliff_foot_zone = factor >= 0.84
+    heights = _fill_cliff_foot_ditches(heights, pad_protect | route_center_protect, zone_mask=cliff_foot_zone)
     floor_protect = (factor >= 0.98) | pad_protect | (on_route >= 0.5)
     heights = _smooth_wall_creases(heights, floor_protect)
     if return_intent:
