@@ -50,14 +50,24 @@ All six quality pillars across the active V2 architecture (`core/`, `source/`, `
 
 ## Pending Tests & Follow-Up Tasks (TODO)
 
-1. **Full Repository `pytest` Suite & Open Test Fixes**:
-   - The full ~1,750-test suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q` or with `pytest-xdist` `-n auto`) was stopped early for this handoff commit and still needs to be run to completion.
-   - Early in the full run, 3 failures appeared in the first ~10% of collected tests (not yet inspected — likely canyon reference digests or preset assertions) plus one known failure:
-     - `tests/test_track_geometry.py::test_example_reachable_slope_band_is_measured_and_narrowed`: `band_fraction_off_route = 0.205` vs `< 0.145` (`band_fraction = 0.116 < 0.145` and `steeper_than_30_fraction = 0.058` pass). Needs investigation against `core/terrain/canyon.py` / `core/terrain/geology.py` wall-foot/island skirt slopes.
-   - Run full suite:
-     ```bash
-     QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -q
-     ```
+1. **Full Repository `pytest` Suite — Exact Failure List (`1757 passed, 4 skipped, 15 failed` pre-ambient-fix -> 14 remaining)**:
+   - Run with `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n auto -q`.
+   - Exact failures reported by the full suite (full log in session task-779):
+     1. `tests/test_base_dressing.py::test_canyon_surface_grounds_bases_and_roads_with_seamless_dirt_while_keeping_cliff_rock` — asserts `surface.alpha_mask.sample_world(base.x, base.y) >= 0.55`, got `0.0` because Loop-2 intentionally separated road/base dirt onto `surface.path_alpha_mask` so cliff rock (`l04_cliff_a01`) no longer bleeds into Canyon roads/bases (update test to check `path_alpha_mask` or `alpha_mask` per tile material).
+     2. `tests/test_base_dressing.py::test_default_lighting_balance_lifts_cool_ambient_and_rotates_sun` — `amb_parts[3] = 192 < 200`; **already fixed** in commit `1e864b2` (`DEFAULT_AMBIENT_LIGHT = "158 192 238 245"`, re-verify in next run).
+     3. `tests/test_build_areas.py::test_floor_relief_is_bounded_deterministic_point_symmetric_and_keeps_pads_flat` — check impact of `shape_inner_islands_as_mesas` / `canyon.py`.
+     4. `tests/test_empires_starter.py::test_atmosphere_entities_follow_the_official_map_pattern` — likely expects old fog/lighting/sky_camera defaults before `fogmaxdensity` / `fogblend` / ambient update.
+     5. `tests/test_map_tools_and_3d.py::test_moving_resource_base_and_plot_auto_updates_cleared_terrain` — inspect failure detail.
+     6. `tests/test_stage1_export.py::test_default_starter_export_is_aligned_to_core_grid` — likely checks old single UV axis or `prop_count`/`info_lighting`.
+     7. `tests/test_terrain_core.py::test_terrain_004_canyon_follows_polyline_not_endpoint_chord` — check impact of `shape_inner_islands_as_mesas` / promontory shaping.
+     8. `tests/test_track_geometry.py::test_example_reachable_slope_band_is_measured_and_narrowed` — `band_fraction_off_route = 0.205` vs `< 0.145` (`band_fraction = 0.116 < 0.145` and `steeper_than_30_fraction = 0.058` pass).
+     9. `tests/test_wave2_analyzer_speed.py::test_canyon_paths_reference_digests_bit_exact` — expected SHA-256 reference digest update after canyon geometry changes.
+     10. `tests/test_wave2_props_speed.py::test_canyon_props_bit_exact_sha256` — expected SHA-256 / count update (`1236` vs old `642` after lush multi-tiered forest overhaul).
+     11. `tests/test_wave2_props_speed.py::test_measure_footprints_bit_exact_with_and_without_obstacles` — expected reference digest update.
+     12. `tests/test_wave2_props_speed.py::test_measure_footprints_shifted_obstacles_and_incremental_session_exactness` — expected reference digest update.
+     13. `tests/test_wave2_props_speed.py::test_canyon_props_and_footprints_speed_budget` — asserts `len(props) == 642` (now `1236`).
+     14. `tests/test_world_hull.py::test_perimeter_rims_pair_with_sky_and_cover_all_edges_and_corners` — got `31` solids vs old formula (`world_hull.py` change).
+     15. `tests/test_world_hull.py::test_export_texture_frames_are_tangent_for_underlays_and_both_hulls` — asserts every displacement face uses only `[1 0 0 0] 0.25` / `[0 -1 0 0] 0.25`, failing on steep cliff tiles that now get wall-aligned stretch-compensated UV axes in `source/displacement/builder.py`.
 
 2. **Final In-Game Eye-Level & Post-Polish Visual Verification (Loop 3)**:
    - Re-compile `Canyon`, `Coast`, and `Highlands` after the final pre-commit polish edits (`DETAIL_DENSITY = 150`, `DEFAULT_AMBIENT_LIGHT = "158 192 238 245"`, removal of thin slab `lake/rocklarge_c.mdl` from `alpine_highlands["rock_large"]`, and `high_cliff_w` rocky shoulder continuity in `core/terrain/skybox_ring.py`).
