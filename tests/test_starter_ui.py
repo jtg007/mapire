@@ -398,3 +398,66 @@ def test_starter_ui_008_find_compile_tools_helpers(tmp_path) -> None:
     custom_vbsp.parent.mkdir()
     custom_vbsp.write_bytes(b"MZ")
     assert find_lighting_executables(custom_vbsp, game) == (main_vvis, main_vrad)
+
+
+def test_starter_ui_009_compile_from_empires_maps_dir_stays_clean(monkeypatch, tmp_path) -> None:
+    """Saving a VMF inside <empires>/maps/ must not leave *_compile_starter.bsp or maps/materials/ behind."""
+
+    from source.compiler import CompileResult, CompileStage
+
+    app, window, _unused = _prepared(monkeypatch, tmp_path)
+    empires_root = tmp_path / "Empires"
+    game = empires_root / "empires"
+    maps_dir = game / "maps"
+    bin_dir = empires_root / "bin"
+    maps_dir.mkdir(parents=True)
+    bin_dir.mkdir(parents=True)
+    (game / "gameinfo.txt").write_text('"GameInfo"\n{\n}\n', encoding="utf-8")
+    (bin_dir / "vbsp.exe").write_bytes(b"native")
+
+    vmf_in_maps = maps_dir / "my_battle.vmf"
+    monkeypatch.setattr(
+        "ui.main_window.QFileDialog.getSaveFileName",
+        staticmethod(lambda *a, **k: (str(vmf_in_maps), "Valve Map (*.vmf)")),
+    )
+    monkeypatch.setattr(
+        "ui.main_window.QFileDialog.getExistingDirectory",
+        staticmethod(lambda *a, **k: str(game)),
+    )
+
+    requests = []
+
+    class VbspService:
+        def compile(self, request):
+            requests.append(request)
+            request.output_bsp_path.write_bytes(b"compiled BSP")
+            return CompileResult(
+                True, CompileStage.OUTPUT_VALIDATION, 0, request.command, "vbsp log", "",
+                request.output_bsp_path, 0.0, (),
+            )
+
+    monkeypatch.setattr("ui.main_window.VBSPCompileService", VbspService)
+    try:
+        window._export_starter_vmf()
+        assert vmf_in_maps.is_file()
+        # Exporting inside <game>/maps/ writes overview assets into <game>/materials/maps and <game>/resource/maps,
+        # NOT into <game>/maps/materials/.
+        assert not (maps_dir / "materials").exists()
+        assert not (maps_dir / "resource").exists()
+        assert (game / "materials" / "maps" / "my_battle.vtf").is_file()
+        assert (game / "materials" / "maps" / "my_battle.vmt").is_file()
+        assert (game / "resource" / "maps" / "my_battle.txt").is_file()
+
+        window._compile_starter()
+        _wait(app, window)
+        assert len(requests) == 1
+        # Intermediate *_compile_starter.vmf/.bsp must be staged outside <game>/maps/.
+        assert requests[0].input_vmf_path.parent.resolve() != maps_dir.resolve()
+        assert not list(maps_dir.glob("*_compile_starter*"))
+        assert (maps_dir / "my_battle.bsp").is_file()
+        assert window._artifacts.starter_bsp_path == maps_dir / "my_battle.bsp"
+        assert window._artifacts.deployed_bsp_path == maps_dir / "my_battle.bsp"
+    finally:
+        window.hide()
+        window.deleteLater()
+        app.processEvents()

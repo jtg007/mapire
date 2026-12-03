@@ -883,6 +883,8 @@ class AppearanceRenderer(Protocol):
         longest_side_px: int = 2048,
         include_clean_rgb: bool = False,
         placements: tuple[PropPlacement, ...] | None = None,
+        include_tracks: bool = True,
+        include_props: bool = True,
     ) -> AppearanceImage: ...
 
     def composite_props(
@@ -948,6 +950,8 @@ def _render_terrain_appearance_impl(
     include_clean_rgb: bool = False,
     placements: tuple[PropPlacement, ...] | None = None,
     tile_cache: _TiledLayerCache | None = None,
+    include_tracks: bool = True,
+    include_props: bool = True,
 ) -> AppearanceImage:
     field = terrain.heightfield
     width_hu, height_hu = field.world_width_hu, field.world_height_hu
@@ -984,9 +988,10 @@ def _render_terrain_appearance_impl(
 
     from .empires_starter import effective_track_options
 
-    track_width, track_main_only = effective_track_options(state)
-    if track_width > 0.0:
-        _paint_tracks(colour, state, textures, px_hu, xs, ys, track_width, main_only=track_main_only)
+    if include_tracks:
+        track_width, track_main_only = effective_track_options(state)
+        if track_width > 0.0:
+            _paint_tracks(colour, state, textures, px_hu, xs, ys, track_width, main_only=track_main_only)
 
     light, _visible = _lighting(field, profile)
     colour *= _bilinear_separable(light, gx_1d, gy_1d)
@@ -1004,7 +1009,11 @@ def _render_terrain_appearance_impl(
         np.clip(rgb * np.float32(255.0) + np.float32(0.5), np.float32(0.0), np.float32(255.0)).astype(np.uint8)
         if include_clean_rgb else None
     )
-    count = _paint_props(rgb, state, field, profile, px_hu, sun_vector(profile), placements=placements)
+    count = (
+        _paint_props(rgb, state, field, profile, px_hu, sun_vector(profile), placements=placements)
+        if include_props
+        else 0
+    )
     if count:
         notes.append(f"{count} props drawn as canopies at their exported positions")
     out = np.clip(rgb * np.float32(255.0) + np.float32(0.5), np.float32(0.0), np.float32(255.0)).astype(np.uint8)
@@ -1038,6 +1047,8 @@ class SoftwareAppearanceRenderer:
         longest_side_px: int = 2048,
         include_clean_rgb: bool = False,
         placements: tuple[PropPlacement, ...] | None = None,
+        include_tracks: bool = True,
+        include_props: bool = True,
     ) -> AppearanceImage:
         return _render_terrain_appearance_impl(
             state,
@@ -1048,6 +1059,8 @@ class SoftwareAppearanceRenderer:
             include_clean_rgb=include_clean_rgb,
             placements=placements,
             tile_cache=self._tile_cache,
+            include_tracks=include_tracks,
+            include_props=include_props,
         )
 
     def composite_props(
@@ -1095,6 +1108,8 @@ def render_terrain_appearance(
     longest_side_px: int = 2048,
     include_clean_rgb: bool = False,
     placements: tuple[PropPlacement, ...] | None = None,
+    include_tracks: bool = True,
+    include_props: bool = True,
 ) -> AppearanceImage:
     """Render committed terrain from above with the exported materials and lighting.
 
@@ -1110,6 +1125,8 @@ def render_terrain_appearance(
         longest_side_px=longest_side_px,
         include_clean_rgb=include_clean_rgb,
         placements=placements,
+        include_tracks=include_tracks,
+        include_props=include_props,
     )
 
 

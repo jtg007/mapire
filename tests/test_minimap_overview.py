@@ -158,3 +158,67 @@ def test_deploy_client_map_bundle_copies_bsp_and_minimap_to_empires_folders(tmp_
     assert deployed.vmt_path == game / "materials" / "maps" / "my_map.vmt"
     assert deployed.txt_path == game / "resource" / "maps" / "my_map.txt"
     assert all(p.is_file() for p in deployed.all_paths)
+
+
+def test_vtf_72_flags_match_official_empires_overviews(tmp_path: Path) -> None:
+    from source.minimap_overview import VTF_OVERVIEW_FLAGS
+
+    field = field_from_function()
+    image = render_overview_image(field, None, (), size_px=64)
+    target = write_vtf_72(image, tmp_path / "flags.vtf")
+    data = target.read_bytes()
+    (flags,) = struct.unpack_from("<I", data, 20)
+    assert flags == VTF_OVERVIEW_FLAGS == 0x030C
+    # Opaque BGR888 overview must NOT set TEXTUREFLAGS_EIGHTBITALPHA (0x2000).
+    assert (flags & 0x2000) == 0
+    # Must clamp S/T and disable mipmaps/LOD like official Empires overviews.
+    assert (flags & 0x000C) == 0x000C
+    assert (flags & 0x0300) == 0x0300
+
+
+def test_overview_sector_size_and_root_helpers(tmp_path: Path) -> None:
+    from source.minimap_overview import overview_root_for_vmf, overview_sector_size_px
+
+    assert overview_sector_size_px(16384.0, 16384.0) == 256
+    assert overview_sector_size_px(20480.0, 16384.0) == 256
+    assert overview_sector_size_px(22528.0, 16384.0) == 205
+    assert overview_sector_size_px(28672.0, 20480.0) == 205
+    assert '"sector_width"\t"205"' in overview_txt_text("emp_big", 28672.0, 20480.0)
+    assert '"sector_width"\t"256"' in overview_txt_text("emp_med", 16384.0, 16384.0)
+
+    empires = tmp_path / "Empires" / "empires"
+    maps_dir = empires / "maps"
+    maps_dir.mkdir(parents=True)
+    (empires / "gameinfo.txt").write_text('"GameInfo"\n{\n}\n', encoding="utf-8")
+    assert overview_root_for_vmf(maps_dir / "my_map.vmf") == empires
+    standalone = tmp_path / "work" / "my_map.vmf"
+    standalone.parent.mkdir(parents=True)
+    assert overview_root_for_vmf(standalone) == standalone.parent
+
+
+def test_tactical_overview_renders_water_resources_and_is_deterministic() -> None:
+    from dataclasses import replace
+    from core import TerrainStyle, generate_terrain, load_project
+    from source.minimap_overview import render_tactical_overview_image, world_to_pixel
+
+    base = load_project("examples/canyon_paths.project.json")
+    coast_state = replace(base, terrain_settings=replace(base.terrain_settings, style=TerrainStyle.COAST))
+    coast_terrain = generate_terrain(coast_state, grid_width=65, grid_height=65)
+
+    img_a = render_tactical_overview_image(coast_state, coast_terrain.heightfield, terrain=coast_terrain, size_px=512)
+    img_b = render_tactical_overview_image(coast_state, coast_terrain.heightfield, terrain=coast_terrain, size_px=512)
+    assert img_a.tobytes() == img_b.tobytes()
+    arr = np.asarray(img_a)
+    assert arr.shape == (512, 512, 3)
+
+    # Southern ocean on Coast renders clearly blue (B > R).
+    ocean_patch = arr[400:430, 200:310].mean(axis=(0, 1))
+    assert ocean_patch[2] > ocean_patch[0] + 25.0
+
+    # Resource node rings paint warm gold pixels around each resource coordinate.
+    res = coast_state.resources[0]
+    rx, ry = world_to_pixel(coast_terrain.heightfield, res.x, res.y, 512)
+    ix, iy = int(round(rx)), int(round(ry))
+    ring_patch = arr[max(0, iy - 6) : iy + 7, max(0, ix - 6) : ix + 7]
+    gold_pixels = (ring_patch[..., 0] > 160) & (ring_patch[..., 1] > 130) & (ring_patch[..., 2] < 130)
+    assert int(gold_pixels.sum()) >= 4
