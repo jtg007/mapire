@@ -11,13 +11,27 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
+from pathlib import Path
 
+import numpy as np
+
+from core.skybox_settings import derive_secondary_fog_color, scale_skybox_fog_distances, sun_fog_direction
 from core.terrain.canyon import VistaOpening
 from core.terrain.heightfield import HeightField
-from core.terrain.skybox_ring import SkyboxRingResult, SkyboxRingSettings, generate_skybox_ring
+from core.terrain.skybox_ring import (
+    SKYBOX_PROP_MAX_CONVEXITY_HU,
+    SKYBOX_PROP_MAX_SLOPE_DEGREES,
+    SkyboxPropPlacement,
+    SkyboxRingResult,
+    SkyboxRingSettings,
+    SkyboxRingTile,
+    generate_skybox_ring,
+    procedural_vista_openings,
+)
 
 from .errors import SourceExportError
 from .material_catalog import MaterialCatalog
+from .skybox_2d import resolve_skybox_horizon_color
 from .terrain_materials import ORIGINAL_CLIFF_GRASS_MATERIAL, SEAMLESS_CLIFF_GRASS_MATERIAL, resolve_skybox_3d_material
 from .vmf.brush import axis_aligned_texture_axes, box_solid
 from .vmf.document import DisplacementInfo, Point3D, Side, Solid, VMFEntity
@@ -217,6 +231,99 @@ def _ring_texture_scale(ring_index: int, outer_scale: float, inner_scale: float 
     return outer_scale
 
 
+def compute_skybox_blend_alphas(
+    tile: SkyboxRingTile,
+    *,
+    flat_slope_deg: float = 16.0,
+    steep_slope_deg: float = 30.0,
+    open_sea: bool = False,
+) -> tuple[tuple[int, ...], ...]:
+    """Compute slope-driven blend alpha (0 = grass/ground, 255 = rock) for one 5x5 skybox tile.
+
+    Uses ``tile.normals`` when present so adjacent tiles share identical seam alpha values,
+    falling back to finite-difference tile slopes otherwise.  Steep mountain flanks turn rocky
+    while flat hollows/valleys remain grassy, preserving underwater ``0`` on open-sea tiles
+    and rock-seam ``255`` on closed cliff borders.
+    """
+
+    base_alpha = np.asarray(tile.alpha_0_255, dtype=np.float64)
+    if tile.normals is not None and tile.normals.shape == (5, 5, 3):
+        nz = np.clip(np.asarray(tile.normals[..., 2], dtype=np.float64), -1.0, 1.0)
+        slope_deg = np.degrees(np.arccos(nz))
+    else:
+        dx = max((tile.max_x_hu - tile.min_x_hu) / 4.0, 1.0)
+        dy = max((tile.max_y_hu - tile.min_y_hu) / 4.0, 1.0)
+        gy, gx = np.gradient(np.asarray(tile.heights_hu, dtype=np.float64), dy, dx)
+        slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+
+    span = max(float(steep_slope_deg) - float(flat_slope_deg), 1e-3)
+    t = np.clip((slope_deg - float(flat_slope_deg)) / span, 0.0, 1.0)
+    slope_alpha = (t * t * (3.0 - 2.0 * t)) * 255.0
+
+    if open_sea:
+        # Preserve submerged/beach zero-rock masks cleanly while turning steep coastal cliffs rocky.
+        merged = np.where(base_alpha <= 0.5, 0.0, np.maximum(base_alpha, slope_alpha * 0.94))
+    else:
+        merged = np.maximum(base_alpha, slope_alpha)
+    rounded = np.clip(np.round(merged), 0.0, 255.0).astype(int)
+    return tuple(tuple(int(v) for v in row) for row in rounded)
+
+
+def is_valid_skybox_tree_site(
+    ring: SkyboxRingResult,
+    x_hu: float,
+    y_hu: float,
+    *,
+    max_slope_deg: float = SKYBOX_PROP_MAX_SLOPE_DEGREES,
+    max_convexity_hu: float = SKYBOX_PROP_MAX_CONVEXITY_HU,
+    step_hu: float = 384.0,
+) -> bool:
+    """Return True iff ``(x_hu, y_hu)`` lies in a gentle hollow/foothill (never a cliff or ridge crest)."""
+
+    h1 = max(float(step_hu), 64.0)
+    h2 = h1 * 2.0
+    xs = np.array([x_hu, x_hu + h1, x_hu - h1, x_hu, x_hu, x_hu + h2, x_hu - h2, x_hu, x_hu], dtype=np.float64)
+    ys = np.array([y_hu, y_hu, y_hu, y_hu + h1, y_hu - h1, y_hu, y_hu, y_hu + h2, y_hu - h2], dtype=np.float64)
+    zs = ring.sample_heights(xs, ys)
+    zc = float(zs[0])
+    gx = (float(zs[1]) - float(zs[2])) / (2.0 * h1)
+    gy = (float(zs[3]) - float(zs[4])) / (2.0 * h1)
+    slope_deg = math.degrees(math.atan(math.hypot(gx, gy)))
+    if slope_deg > float(max_slope_deg):
+        return False
+    # Discrete Laplacian convexity: positive means site sticks up above neighbors (sharp ridge/peak).
+    conv_near = zc - 0.25 * float(zs[1] + zs[2] + zs[3] + zs[4])
+    conv_mid = zc - 0.25 * float(zs[5] + zs[6] + zs[7] + zs[8])
+    if conv_near > float(max_convexity_hu) or conv_mid > float(max_convexity_hu) * 2.5:
+        return False
+    return True
+
+
+def filter_skybox_props(
+    ring: SkyboxRingResult,
+    props: tuple[SkyboxPropPlacement, ...] | None = None,
+    *,
+    max_slope_deg: float = SKYBOX_PROP_MAX_SLOPE_DEGREES,
+    max_convexity_hu: float = SKYBOX_PROP_MAX_CONVEXITY_HU,
+    step_hu: float = 384.0,
+) -> tuple[SkyboxPropPlacement, ...]:
+    """Filter candidate 3D-skybox trees/cards by both terrain slope and ridge-crest curvature."""
+
+    source = ring.props if props is None else props
+    return tuple(
+        prop
+        for prop in source
+        if is_valid_skybox_tree_site(
+            ring,
+            prop.x_hu,
+            prop.y_hu,
+            max_slope_deg=max_slope_deg,
+            max_convexity_hu=max_convexity_hu,
+            step_hu=step_hu,
+        )
+    )
+
+
 def build_skybox_3d(
     field: HeightField,
     *,
@@ -239,14 +346,32 @@ def build_skybox_3d(
     water_level_hu: float | None = None,
     open_water_edges: tuple[str, ...] = (),
     water_material: str | None = None,
+    fog_color2: str | None = None,
+    fog_blend: bool | None = None,
+    fog_dir: str | None = None,
+    sun_yaw_degrees: float | None = None,
+    skyname: str | None = None,
+    skybox_faces: dict[str, np.ndarray] | None = None,
+    skybox_dirs: tuple[str | Path, ...] = (),
+    auto_horizon_fog: bool = False,
+    auto_vista_openings: bool = False,
 ) -> Skybox3DGeometry:
     """Build the 1:16 3D-skybox ring, sealed chamber, ``sky_camera``, optional ocean plane, and skybox vegetation."""
+
+    effective_openings = openings
+    if auto_vista_openings and not open_water_edges and len(openings) < 2:
+        effective_openings = procedural_vista_openings(
+            field,
+            seed=seed,
+            open_water_edges=open_water_edges,
+            existing_openings=openings,
+        )
 
     ring = generate_skybox_ring(
         field,
         seed=seed,
         settings=ring_settings,
-        openings=openings,
+        openings=effective_openings,
         water_level_hu=water_level_hu,
         open_water_edges=open_water_edges,
     )
@@ -320,13 +445,14 @@ def build_skybox_3d(
         visgroup_id=visgroup_id,
     )
 
+    is_open_sea = bool(open_water_edges)
     disp_solids: list[Solid] = []
     for tile in ring.tiles:
         distances = tuple(
             tuple(float(value) / scale for value in row)
             for row in tile.heights_hu
         )
-        alphas = tuple(tuple(int(value) for value in row) for row in tile.alpha_0_255)
+        alphas = compute_skybox_blend_alphas(tile, open_sea=is_open_sea)
         disp_solids.append(
             _build_skybox_displacement_solid(
                 tile.min_x_hu / scale,
@@ -345,6 +471,35 @@ def build_skybox_3d(
             )
         )
 
+    # Synchronize sky_camera fog color, fogblend, fogdir, and exact /16 scaled fogstart/fogend.
+    effective_fog_color = fog_color
+    if skybox_faces is not None or (auto_horizon_fog and (skyname or skybox_dirs)):
+        effective_fog_color = resolve_skybox_horizon_color(
+            skyname or "",
+            faces=skybox_faces,
+            skybox_dirs=skybox_dirs,
+            fallback=fog_color,
+        )
+    if fog_dir is not None:
+        effective_fog_dir = fog_dir
+    elif sun_yaw_degrees is not None:
+        effective_fog_dir = sun_fog_direction(sun_yaw_degrees)
+    else:
+        effective_fog_dir = "1 0 0"
+
+    if fog_color2 is not None:
+        effective_fog_color2 = fog_color2
+    elif fog_blend is True or sun_yaw_degrees is not None:
+        effective_fog_color2 = derive_secondary_fog_color(effective_fog_color)
+    else:
+        effective_fog_color2 = effective_fog_color
+
+    if fog_blend is None:
+        effective_fog_blend = bool(fog_enabled and effective_fog_color2 != effective_fog_color)
+    else:
+        effective_fog_blend = bool(fog_blend and fog_enabled)
+    sky_fog_start, sky_fog_end = scale_skybox_fog_distances(fog_start_hu, fog_end_hu, scale=scale)
+
     sky_camera = VMFEntity(
         entity_id=sky_camera_id,
         classname="sky_camera",
@@ -353,19 +508,20 @@ def build_skybox_3d(
             ("angles", "0 0 0"),
             ("scale", format_float(scale)),
             ("fogenable", "1" if fog_enabled else "0"),
-            ("fogblend", "0"),
-            ("fogcolor", fog_color),
-            ("fogcolor2", fog_color),
-            ("fogdir", "1 0 0"),
-            ("fogstart", format_float(fog_start_hu)),
-            ("fogend", format_float(fog_end_hu)),
+            ("fogblend", "1" if effective_fog_blend else "0"),
+            ("fogcolor", effective_fog_color),
+            ("fogcolor2", effective_fog_color2),
+            ("fogdir", effective_fog_dir),
+            ("fogstart", format_float(sky_fog_start)),
+            ("fogend", format_float(sky_fog_end)),
         ),
         visgroup_id=visgroup_id,
     )
 
     prop_entities: list[VMFEntity] = []
     if include_props and ring.props:
-        for prop in ring.props:
+        valid_props = filter_skybox_props(ring)
+        for prop in valid_props:
             models = SKYBOX_TREE_MODELS if prop.kind == "skybox_tree" else SKYBOX_CARD_MODELS
             model = models[prop.variant % len(models)]
             ox = prop.x_hu / scale
@@ -446,5 +602,8 @@ __all__ = [
     "SKYBOX_TREE_MODELS",
     "Skybox3DGeometry",
     "build_skybox_3d",
+    "compute_skybox_blend_alphas",
+    "filter_skybox_props",
+    "is_valid_skybox_tree_site",
     "skybox_material_for",
 ]

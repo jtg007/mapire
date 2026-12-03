@@ -8,13 +8,26 @@ deploys anything.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import os
 from pathlib import Path
 import re
 import subprocess
 from time import monotonic
 
+from core.skybox_settings import (
+    SkyboxSettings,
+    balance_sun_and_ambient,
+    derive_secondary_fog_color,
+    derive_tonemap_setup,
+    scale_skybox_fog_distances,
+    sun_fog_direction,
+)
+
+from ..skybox_2d import SkyboxAtmosphere, resolve_skybox_horizon_color
+from ..vmf.document import VMFEntity
+from ..vmf.ids import DeterministicIdAllocator
+from ..vmf.writer import format_float
 from .errors import CompileRequestError
 from .results import CompileDiagnostic, CompileResult, CompileStage, LightingCompileResult
 from .service import _compiler_subprocess_kwargs, _file_signature, _known_error_diagnostics, _text
@@ -201,3 +214,242 @@ class LightingCompileService:
             True, stage, process.returncode, command, stdout, stderr, request.bsp_path,
             monotonic() - started_at, (),
         )
+
+
+@dataclass(frozen=True)
+class AtmosphereLightingSetup:
+    """Synchronized 2D-skybox horizon fog, 3D-skybox /16 fog, light_environment, and tonemap values."""
+
+    skyname: str
+    horizon_fog_color: str
+    horizon_fog_color2: str
+    fog_blend: bool
+    fog_dir: str
+    fog_start_hu: float
+    fog_end_hu: float
+    sky_fog_start_hu: float
+    sky_fog_end_hu: float
+    sun_pitch_degrees: float
+    sun_yaw_degrees: float
+    light_environment_light: str
+    light_environment_ambient: str
+    tonemap_auto_exposure_min: float
+    tonemap_auto_exposure_max: float
+    tonemap_bloom_scale: float
+    tonemap_bloom_exponent: float
+    tonemap_bloom_saturation: float
+    skybox_scale: float = 16.0
+
+    def tonemap_io_commands(self, targetname: str = "tonemap_global") -> tuple[tuple[str, str], ...]:
+        """Return Source ``logic_auto`` ``OnMapSpawn`` I/O tuples configuring ``env_tonemap_controller``."""
+
+        return (
+            ("OnMapSpawn", f"{targetname},SetAutoExposureMin,{format_float(self.tonemap_auto_exposure_min)},0,-1"),
+            ("OnMapSpawn", f"{targetname},SetAutoExposureMax,{format_float(self.tonemap_auto_exposure_max)},0,-1"),
+            ("OnMapSpawn", f"{targetname},SetBloomScale,{format_float(self.tonemap_bloom_scale)},0,-1"),
+            ("OnMapSpawn", f"{targetname},SetBloomExponent,{format_float(self.tonemap_bloom_exponent)},0,-1"),
+            ("OnMapSpawn", f"{targetname},SetBloomSaturation,{format_float(self.tonemap_bloom_saturation)},0,-1"),
+        )
+
+
+def build_synced_atmosphere_setup(
+    skyname: str,
+    *,
+    fog_start_hu: float = 4000.0,
+    fog_end_hu: float = 26000.0,
+    skybox_scale: float = 16.0,
+    skybox_settings: SkyboxSettings | None = None,
+    atmosphere: SkyboxAtmosphere | None = None,
+    faces: dict[str, object] | None = None,
+    skybox_dirs: tuple[str | Path, ...] = (),
+    sun_pitch_degrees: float | None = None,
+    sun_yaw_degrees: float | None = None,
+    sun_light: str | None = None,
+    ambient_light: str | None = None,
+    fog_color: str | None = None,
+) -> AtmosphereLightingSetup:
+    """Automatically resolve the active 2D skybox's horizon color and synchronize fog, light & tonemap."""
+
+    active_skyname = skyname.strip() or (skybox_settings.skyname if skybox_settings is not None else "empsky_day3_")
+    if fog_color is not None:
+        resolved_fog = fog_color
+    elif faces is not None or skybox_dirs:
+        resolved_fog = resolve_skybox_horizon_color(
+            active_skyname,
+            faces=faces,  # type: ignore[arg-type]
+            skybox_dirs=skybox_dirs,
+            fallback=(
+                atmosphere.fog_color
+                if atmosphere is not None
+                else (skybox_settings.fog_color if skybox_settings is not None else None)
+            ),
+        )
+    elif atmosphere is not None:
+        resolved_fog = atmosphere.fog_color
+    elif skybox_settings is not None and skybox_settings.match_atmosphere:
+        resolved_fog = skybox_settings.fog_color
+    else:
+        resolved_fog = resolve_skybox_horizon_color(active_skyname)
+
+    pitch = (
+        float(sun_pitch_degrees)
+        if sun_pitch_degrees is not None
+        else (
+            float(atmosphere.sun_pitch_degrees)
+            if atmosphere is not None
+            else (float(skybox_settings.sun_pitch_degrees) if skybox_settings is not None else -42.0)
+        )
+    )
+    yaw = (
+        float(sun_yaw_degrees)
+        if sun_yaw_degrees is not None
+        else (
+            float(atmosphere.sun_yaw_degrees)
+            if atmosphere is not None
+            else (float(skybox_settings.sun_yaw_degrees) if skybox_settings is not None else 150.0)
+        )
+    )
+
+    raw_sun = (
+        sun_light
+        if sun_light is not None
+        else (
+            atmosphere.sun_light
+            if atmosphere is not None
+            else (skybox_settings.sun_light if skybox_settings is not None else "255 244 218 450")
+        )
+    )
+    raw_amb = (
+        ambient_light
+        if ambient_light is not None
+        else (
+            atmosphere.ambient_light
+            if atmosphere is not None
+            else (skybox_settings.ambient_light if skybox_settings is not None else "162 184 218 170")
+        )
+    )
+    balanced_sun, balanced_amb = balance_sun_and_ambient(raw_sun, raw_amb)
+    sun_parts = balanced_sun.split()
+    amb_parts = balanced_amb.split()
+    sun_brightness = int(sun_parts[3]) if len(sun_parts) >= 4 else 450
+    amb_brightness = int(amb_parts[3]) if len(amb_parts) >= 4 else 170
+
+    fog_color2 = derive_secondary_fog_color(resolved_fog, sun_light=balanced_sun)
+    fog_dir = sun_fog_direction(yaw)
+    fog_blend = fog_color2 != resolved_fog
+    sky_start, sky_end = scale_skybox_fog_distances(fog_start_hu, fog_end_hu, scale=skybox_scale)
+    tonemap = derive_tonemap_setup(pitch, sun_brightness=sun_brightness, ambient_brightness=amb_brightness)
+
+    return AtmosphereLightingSetup(
+        skyname=active_skyname,
+        horizon_fog_color=resolved_fog,
+        horizon_fog_color2=fog_color2,
+        fog_blend=fog_blend,
+        fog_dir=fog_dir,
+        fog_start_hu=float(fog_start_hu),
+        fog_end_hu=float(fog_end_hu),
+        sky_fog_start_hu=sky_start,
+        sky_fog_end_hu=sky_end,
+        sun_pitch_degrees=pitch,
+        sun_yaw_degrees=yaw,
+        light_environment_light=balanced_sun,
+        light_environment_ambient=balanced_amb,
+        tonemap_auto_exposure_min=tonemap["auto_exposure_min"],
+        tonemap_auto_exposure_max=tonemap["auto_exposure_max"],
+        tonemap_bloom_scale=tonemap["bloom_scale"],
+        tonemap_bloom_exponent=tonemap["bloom_exponent"],
+        tonemap_bloom_saturation=tonemap["bloom_saturation"],
+        skybox_scale=float(skybox_scale),
+    )
+
+
+def build_synced_lighting_entities(
+    setup: AtmosphereLightingSetup,
+    *,
+    ids: DeterministicIdAllocator,
+    visgroup_id: int | None = None,
+    origin: str = "0 0 512",
+    tonemap_targetname: str = "tonemap_global",
+) -> tuple[VMFEntity, ...]:
+    """Emit synchronized ``light_environment``, ``env_fog_controller``, and ``env_tonemap_controller`` entities."""
+
+    light_env = VMFEntity(
+        entity_id=ids.allocate(),
+        classname="light_environment",
+        properties=(
+            ("origin", origin),
+            ("angles", f"0 {format_float(setup.sun_yaw_degrees)} 0"),
+            ("pitch", format_float(setup.sun_pitch_degrees)),
+            ("_light", setup.light_environment_light),
+            ("_ambient", setup.light_environment_ambient),
+            ("_lightHDR", "-1 -1 -1 1"),
+            ("_ambientHDR", "-1 -1 -1 1"),
+            ("_lightscaleHDR", "1"),
+            ("_ambientscaleHDR", "1"),
+            ("SunSpreadAngle", "5"),
+        ),
+        visgroup_id=visgroup_id,
+    )
+    fog_controller = VMFEntity(
+        entity_id=ids.allocate(),
+        classname="env_fog_controller",
+        properties=(
+            ("origin", origin),
+            ("targetname", "fog_global"),
+            ("fogenable", "1"),
+            ("fogblend", "1" if setup.fog_blend else "0"),
+            ("fogcolor", setup.horizon_fog_color),
+            ("fogcolor2", setup.horizon_fog_color2),
+            ("fogdir", setup.fog_dir),
+            ("fogstart", format_float(setup.fog_start_hu)),
+            ("fogend", format_float(setup.fog_end_hu)),
+            ("fogmaxdensity", "1"),
+            ("farz", "-1"),
+        ),
+        visgroup_id=visgroup_id,
+    )
+    tonemap_controller = VMFEntity(
+        entity_id=ids.allocate(),
+        classname="env_tonemap_controller",
+        properties=(
+            ("origin", origin),
+            ("targetname", tonemap_targetname),
+        ),
+        visgroup_id=visgroup_id,
+    )
+    return (light_env, fog_controller, tonemap_controller)
+
+
+def synchronize_sky_camera_fog(
+    sky_camera: VMFEntity,
+    fog_controller: VMFEntity,
+    *,
+    scale: float | None = None,
+) -> VMFEntity:
+    """Return a copy of ``sky_camera`` whose fog settings match ``fog_controller`` with exact ``/ scale`` distances."""
+
+    fog_props = dict(fog_controller.properties)
+    cam_props = dict(sky_camera.properties)
+    effective_scale = float(scale) if scale is not None else float(cam_props.get("scale", "16"))
+    world_start = float(fog_props.get("fogstart", "4000"))
+    world_end = float(fog_props.get("fogend", "26000"))
+    sky_start, sky_end = scale_skybox_fog_distances(world_start, world_end, scale=effective_scale)
+
+    updates = {
+        "fogenable": fog_props.get("fogenable", cam_props.get("fogenable", "1")),
+        "fogblend": fog_props.get("fogblend", cam_props.get("fogblend", "0")),
+        "fogcolor": fog_props.get("fogcolor", cam_props.get("fogcolor", "190 198 210")),
+        "fogcolor2": fog_props.get("fogcolor2", fog_props.get("fogcolor", cam_props.get("fogcolor2", "190 198 210"))),
+        "fogdir": fog_props.get("fogdir", cam_props.get("fogdir", "1 0 0")),
+        "fogstart": format_float(sky_start),
+        "fogend": format_float(sky_end),
+    }
+    ordered: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for key, value in sky_camera.properties:
+        ordered.append((key, updates.get(key, value)))
+        seen.add(key)
+    for key, value in updates.items():
+        if key not in seen:
+            ordered.append((key, value))
+    return replace(sky_camera, properties=tuple(ordered))

@@ -131,3 +131,101 @@ def test_preflight_missing_bsp(tmp_path):
 def test_request_validation(tmp_path):
     with pytest.raises(CompileRequestError):
         _request(tmp_path, timeout_seconds=0.0)
+
+
+def test_synced_atmosphere_fog_light_and_tonemap_entities(tmp_path):
+    import numpy as np
+
+    from core.skybox_settings import SkyboxSettings
+    from source.compiler.lighting import (
+        build_synced_atmosphere_setup,
+        build_synced_lighting_entities,
+        synchronize_sky_camera_fog,
+    )
+    from source.vmf.document import VMFEntity
+    from source.vmf.ids import DeterministicIdAllocator
+
+    # Simulate a 2D skybox with warm dusty horizon (208, 192, 174).
+    faces = {}
+    for suffix in ("ft", "bk", "lf", "rt"):
+        face = np.zeros((32, 32, 3), dtype=np.uint8)
+        face[:10, :, :] = (80, 125, 200)
+        face[10:20, :, :] = (208, 192, 174)
+        face[20:, :, :] = (65, 60, 50)
+        faces[suffix] = face
+
+    settings = SkyboxSettings(
+        panorama_path="sky.hdr",
+        panorama_sha256="a" * 64,
+        skyname="custom_sunset",
+        sun_pitch_degrees=-32.0,
+        sun_yaw_degrees=140.0,
+        sun_light="255 255 255 480",
+        ambient_light="180 180 180 165",
+        fog_color="100 100 100",
+    )
+    assert settings.issues() == ()
+
+    setup = build_synced_atmosphere_setup(
+        settings.skyname,
+        fog_start_hu=4800.0,
+        fog_end_hu=32000.0,
+        skybox_settings=settings,
+        faces=faces,
+    )
+    assert setup.horizon_fog_color == "208 192 174"
+    assert setup.fog_blend is True
+    assert setup.sky_fog_start_hu == pytest.approx(4800.0 / 16.0)
+    assert setup.sky_fog_end_hu == pytest.approx(32000.0 / 16.0)
+
+    # Warm sun key (R > B) + cooler sky ambient fill (B > R).
+    sr, sg, sb, s_bright = (int(v) for v in setup.light_environment_light.split())
+    ar, ag, ab, a_bright = (int(v) for v in setup.light_environment_ambient.split())
+    assert sr > sb and s_bright == 480
+    assert ab > ar and a_bright == 165
+
+    # Subtle tonemap setup avoids blowout.
+    assert 0.60 <= setup.tonemap_auto_exposure_min < 1.0
+    assert 1.0 < setup.tonemap_auto_exposure_max <= 1.40
+    assert 0.10 <= setup.tonemap_bloom_scale <= 0.35
+    io_cmds = dict(setup.tonemap_io_commands())
+    assert "OnMapSpawn" in io_cmds
+    assert len(setup.tonemap_io_commands()) == 5
+
+    ids = DeterministicIdAllocator(first_id=500)
+    light_env, fog_ctrl, tonemap_ctrl = build_synced_lighting_entities(setup, ids=ids, visgroup_id=3)
+    assert light_env.classname == "light_environment"
+    assert fog_ctrl.classname == "env_fog_controller"
+    assert tonemap_ctrl.classname == "env_tonemap_controller"
+
+    fog_props = dict(fog_ctrl.properties)
+    assert fog_props["fogcolor"] == "208 192 174"
+    assert fog_props["fogblend"] == "1"
+    assert float(fog_props["fogstart"]) == pytest.approx(4800.0)
+    assert float(fog_props["fogend"]) == pytest.approx(32000.0)
+
+    raw_cam = VMFEntity(
+        entity_id=ids.allocate(),
+        classname="sky_camera",
+        properties=(
+            ("origin", "0 0 -8192"),
+            ("scale", "16"),
+            ("fogenable", "0"),
+            ("fogblend", "0"),
+            ("fogcolor", "0 0 0"),
+            ("fogcolor2", "0 0 0"),
+            ("fogdir", "1 0 0"),
+            ("fogstart", "0"),
+            ("fogend", "0"),
+        ),
+        visgroup_id=7,
+    )
+    synced_cam = synchronize_sky_camera_fog(raw_cam, fog_ctrl)
+    cam_props = dict(synced_cam.properties)
+    assert cam_props["fogenable"] == "1"
+    assert cam_props["fogblend"] == fog_props["fogblend"] == "1"
+    assert cam_props["fogcolor"] == fog_props["fogcolor"] == "208 192 174"
+    assert cam_props["fogcolor2"] == fog_props["fogcolor2"]
+    assert cam_props["fogdir"] == fog_props["fogdir"]
+    assert float(cam_props["fogstart"]) == pytest.approx(4800.0 / 16.0)
+    assert float(cam_props["fogend"]) == pytest.approx(32000.0 / 16.0)

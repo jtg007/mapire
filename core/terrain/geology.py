@@ -698,11 +698,120 @@ def stream_power_erosion(
     return out
 
 
+def radial_horizon_falloff(
+    wx: np.ndarray,
+    wy: np.ndarray,
+    *,
+    inner_half_x: float,
+    inner_half_y: float,
+    outer_half_x: float,
+    outer_half_y: float,
+    outer_taper_start: float = 0.68,
+    outer_floor: float = 0.24,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return smooth elliptical-radial ``(radial_t, outer_envelope)`` for distant horizon rings.
+
+    Unlike axis-aligned ``max(|x|-hx, |y|-hy)`` distances that trace a rectangle into the skybox,
+    elliptical-radial coordinates produce isotropic mountain belts that taper gently into the
+    horizon fog in every azimuth direction.
+    """
+
+    px = np.asarray(wx, dtype=np.float64)
+    py = np.asarray(wy, dtype=np.float64)
+    # Elliptical distance measured against the inscribed/circumscribed map ellipse and outer ring.
+    r_in = np.hypot(px / max(float(inner_half_x), 1.0), py / max(float(inner_half_y), 1.0))
+    r_out = np.hypot(px / max(float(outer_half_x), 1.0), py / max(float(outer_half_y), 1.0))
+    # Smoothly remap [r_in == 1 .. r_out == 1] into radial_t in [0, 1].
+    in_excess = np.maximum(r_in - 1.0, 0.0)
+    span_ratio = np.maximum(
+        np.hypot(
+            max(float(outer_half_x), 1.0) / max(float(inner_half_x), 1.0),
+            max(float(outer_half_y), 1.0) / max(float(inner_half_y), 1.0),
+        )
+        / math.sqrt(2.0)
+        - 1.0,
+        1e-3,
+    )
+    radial_t = np.clip(0.55 * (in_excess / span_ratio) + 0.45 * np.clip((r_out - 0.22) / 0.78, 0.0, 1.0), 0.0, 1.0)
+    taper_span = max(1.0 - float(outer_taper_start), 1e-3)
+    taper_u = smoothstep((radial_t - float(outer_taper_start)) / taper_span)
+    outer_envelope = 1.0 - (1.0 - float(outer_floor)) * taper_u
+    return radial_t, outer_envelope
+
+
+def apply_outer_horizon_lip(
+    heights: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    *,
+    lip_width_hu: float = 384.0,
+    lip_drop_hu: float = 40.0,
+    water_level_hu: float | None = None,
+    open_water_edges: tuple[str, ...] = (),
+    seed: int = 0,
+) -> np.ndarray:
+    """Roll off the outermost meters of a heightfield into a natural hidden-horizon lip.
+
+    Creates a gentle downward roll-off over the final ``lip_width_hu`` to the map perimeter so
+    that a 3D-skybox ring starting just beneath this sightline crest stays occluded behind the
+    lip, hiding the VRAD lighting discontinuity between main world and 3D skybox.
+    """
+
+    out = np.array(heights, dtype=np.float64, copy=True)
+    if lip_width_hu <= 0.0 or lip_drop_hu <= 0.0 or out.shape[0] < 3 or out.shape[1] < 3:
+        return out
+    rows, cols = out.shape
+    half_x = float(world_width_hu) / 2.0
+    half_y = float(world_height_hu) / 2.0
+    xs = np.linspace(-half_x, half_x, cols, dtype=np.float64)
+    ys = np.linspace(-half_y, half_y, rows, dtype=np.float64)
+    gx, gy = np.meshgrid(xs, ys)
+
+    open_set = frozenset(open_water_edges)
+    # Distance inward from each non-open-water boundary.
+    d_min = np.full(out.shape, np.inf, dtype=np.float64)
+    if "west" not in open_set:
+        d_min = np.minimum(d_min, gx + half_x)
+    if "east" not in open_set:
+        d_min = np.minimum(d_min, half_x - gx)
+    if "south" not in open_set:
+        d_min = np.minimum(d_min, gy + half_y)
+    if "north" not in open_set:
+        d_min = np.minimum(d_min, half_y - gy)
+
+    if not np.any(np.isfinite(d_min)):
+        return out
+
+    # Gentle organic variation so the lip never looks machined.
+    mod = smooth_value_noise(int(seed), 919, world_width_hu, world_height_hu, cols, rows, 1400.0)
+    local_width = float(lip_width_hu) * (0.82 + 0.36 * mod)
+    lip_u = 1.0 - smoothstep(d_min / np.maximum(local_width, 1.0))
+    # Smooth quadratic-Hermite roll-off: flat slope at the inner shoulder, gentle drop at the edge.
+    drop = float(lip_drop_hu) * (lip_u * lip_u) * (0.85 + 0.30 * mod)
+
+    # Apply the hidden sightline lip ONLY on low, flat openings/terraces (never behind tall rock
+    # cliff walls that already occlude the 1:16 skybox horizon seam).
+    floor_ref = float(water_level_hu) if water_level_hu is not None else float(np.percentile(out, 20.0))
+    cliff_above = out - floor_ref
+    low_opening_w = 1.0 - smoothstep((cliff_above - 320.0) / 340.0)
+    drop = drop * low_opening_w
+
+    if water_level_hu is not None:
+        wl = float(water_level_hu)
+        # Never push beaches or submerged areas under/through the water plane.
+        dry_w = smoothstep((out - (wl + 24.0)) / 96.0)
+        drop = drop * dry_w
+        return np.where(dry_w > 0.0, np.maximum(out - drop, wl + 16.0), out)
+    return out - drop
+
+
 __all__ = [
+    "apply_outer_horizon_lip",
     "apply_symmetry",
     "asymmetric_pad_angle_factor",
     "harmonic_embed_pads",
     "organic_coordinate_warp",
+    "radial_horizon_falloff",
     "smooth_min",
     "smoothstep",
     "stream_power_erosion",

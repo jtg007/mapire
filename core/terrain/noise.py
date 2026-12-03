@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 
 import numpy as np
@@ -114,3 +115,153 @@ def smooth_value_noise(
     top = a * (1.0 - tx[None, :]) + b * tx[None, :]
     bottom = c * (1.0 - tx[None, :]) + d * tx[None, :]
     return top * (1.0 - ty[:, None]) + bottom * ty[:, None]
+
+
+@lru_cache(maxsize=256)
+def _value_noise_lattice(seed: int, stream: int, cells_x: int, cells_y: int) -> np.ndarray:
+    """Return a cached, read-only deterministic value-noise lattice for repeated world queries."""
+
+    lattice = _rng(int(seed), int(stream)).random((int(cells_y) + 3, int(cells_x) + 3))
+    lattice.setflags(write=False)
+    return lattice
+
+
+def smooth_value_noise_at(
+    wx: np.ndarray,
+    wy: np.ndarray,
+    *,
+    seed: int,
+    stream: int,
+    wavelength_hu: float,
+    origin_x: float,
+    origin_y: float,
+    span_x: float,
+    span_y: float,
+) -> np.ndarray:
+    """Evaluate C2-continuous quintic value noise in ``[0, 1]`` at arbitrary world ``(wx, wy)``."""
+
+    if wavelength_hu <= 0.0:
+        raise ValueError("wavelength_hu must be > 0")
+    cells_x = max(2, math.ceil(span_x / wavelength_hu))
+    cells_y = max(2, math.ceil(span_y / wavelength_hu))
+    lattice = _value_noise_lattice(int(seed), int(stream), cells_x, cells_y)
+    u = np.clip((wx - origin_x) / wavelength_hu, 0.0, float(cells_x))
+    v = np.clip((wy - origin_y) / wavelength_hu, 0.0, float(cells_y))
+    x0 = np.floor(u).astype(np.int64)
+    y0 = np.floor(v).astype(np.int64)
+    tx = u - x0
+    ty = v - y0
+    # Quintic C2 fade eliminates grid-aligned curvature creases in normals & Laplacians.
+    tx = tx * tx * tx * (tx * (tx * 6.0 - 15.0) + 10.0)
+    ty = ty * ty * ty * (ty * (ty * 6.0 - 15.0) + 10.0)
+    a = lattice[y0, x0]
+    b = lattice[y0, x0 + 1]
+    c = lattice[y0 + 1, x0]
+    d = lattice[y0 + 1, x0 + 1]
+    top = a * (1.0 - tx) + b * tx
+    bottom = c * (1.0 - tx) + d * tx
+    return top * (1.0 - ty) + bottom * ty
+
+
+def domain_warped_ridged_multifractal(
+    wx: np.ndarray,
+    wy: np.ndarray,
+    *,
+    seed: int,
+    stream: int,
+    origin_x: float,
+    origin_y: float,
+    span_x: float,
+    span_y: float,
+    base_wavelength_hu: float = 11500.0,
+    octaves: int = 4,
+    lacunarity: float = 2.09,
+    gain: float = 0.50,
+    warp_strength_hu: float = 3200.0,
+    asymmetry: float = 0.38,
+) -> np.ndarray:
+    """Evaluate asymmetric, rotated-frame domain-warped ridged multifractal noise in ``[0, 1]``.
+
+    Combines:
+    - Two-stage coordinate domain warping so ridges curve and interlock organically instead of
+      forming axis-aligned stripes or symmetric cones.
+    - Non-orthogonal per-octave frame rotations eliminating cardinal-axis pyramids.
+    - Directional scarp/dip skew so mountain ridges have realistic asymmetric flanks.
+    - Signal-weighted ridged multifractal octaves clustering fine crags along main crests.
+    """
+
+    px = np.asarray(wx, dtype=np.float64)
+    py = np.asarray(wy, dtype=np.float64)
+    rng = _rng(int(seed), int(stream))
+    base_angle = float(rng.uniform(0.0, 2.0 * math.pi))
+    skew_angle = float(rng.uniform(0.0, 2.0 * math.pi))
+
+    # Expanded sampling box keeps rotated + warped coordinates strictly inside the lattice.
+    diag = math.hypot(span_x, span_y) + 2.0 * abs(float(warp_strength_hu)) + 2048.0
+    cx = origin_x + 0.5 * span_x
+    cy = origin_y + 0.5 * span_y
+    rot_origin_x = cx - 0.5 * diag
+    rot_origin_y = cy - 0.5 * diag
+
+    def _eval_rotated(
+        x: np.ndarray, y: np.ndarray, *, angle: float, sub_stream: int, wl: float
+    ) -> np.ndarray:
+        ca, sa = math.cos(angle), math.sin(angle)
+        dx = x - cx
+        dy = y - cy
+        rx = cx + dx * ca - dy * sa
+        ry = cy + dx * sa + dy * ca
+        return smooth_value_noise_at(
+            rx,
+            ry,
+            seed=seed,
+            stream=sub_stream,
+            wavelength_hu=wl,
+            origin_x=rot_origin_x,
+            origin_y=rot_origin_y,
+            span_x=diag,
+            span_y=diag,
+        )
+
+    # Stage 1: macro + mid-scale domain warp breaks up periodicity and rectangular artifacts.
+    warp_wl_1 = max(base_wavelength_hu * 1.15, 2048.0)
+    warp_wl_2 = max(base_wavelength_hu * 0.52, 1024.0)
+    w_x1 = _eval_rotated(px, py, angle=base_angle + 0.37, sub_stream=stream + 11, wl=warp_wl_1) - 0.5
+    w_y1 = _eval_rotated(px, py, angle=base_angle + 1.49, sub_stream=stream + 17, wl=warp_wl_1) - 0.5
+    w_x2 = _eval_rotated(px, py, angle=base_angle + 2.21, sub_stream=stream + 23, wl=warp_wl_2) - 0.5
+    w_y2 = _eval_rotated(px, py, angle=base_angle + 3.05, sub_stream=stream + 29, wl=warp_wl_2) - 0.5
+
+    qx = px + float(warp_strength_hu) * (0.72 * w_x1 + 0.28 * w_x2)
+    qy = py + float(warp_strength_hu) * (0.72 * w_y1 + 0.28 * w_y2)
+
+    # Stage 2: asymmetric scarp/dip skew displaces ridges along a strike vector proportional to
+    # local warped elevation, turning symmetric domes/cones into tilted alpine mountain ridges.
+    skew_field = _eval_rotated(qx, qy, angle=skew_angle, sub_stream=stream + 37, wl=max(base_wavelength_hu * 0.85, 1536.0))
+    skew_mag = float(warp_strength_hu) * float(asymmetry) * (skew_field - 0.5)
+    qx = qx + skew_mag * math.cos(skew_angle)
+    qy = qy + skew_mag * math.sin(skew_angle)
+
+    total = np.zeros_like(px, dtype=np.float64)
+    norm = 0.0
+    amp = 1.0
+    wl = max(float(base_wavelength_hu), 512.0)
+    weight = np.ones_like(px, dtype=np.float64)
+    eps = 0.018
+    inv_smooth = 1.0 / math.sqrt(1.0 + eps)
+
+    for oct_idx in range(max(1, int(octaves))):
+        ang = base_angle + oct_idx * 0.69115038  # non-orthogonal rotation per octave
+        n = _eval_rotated(qx, qy, angle=ang, sub_stream=stream + 53 + oct_idx * 13, wl=wl)
+        centered = 2.0 * n - 1.0
+        # Smooth-crested ridge (C2 continuous near zero) avoids harsh digital creases.
+        ridge = np.clip(1.0 - np.sqrt(centered * centered + eps) * inv_smooth, 0.0, 1.0)
+        ridge = np.power(ridge, 1.45)
+        signal = ridge * weight
+        total += signal * amp
+        norm += amp
+        # Multifractal weighting: higher-frequency spurs concentrate along primary ridge flanks.
+        weight = np.clip(0.32 + 0.68 * signal * 1.45, 0.25, 1.0)
+        amp *= float(gain)
+        wl = max(wl / float(lacunarity), 256.0)
+
+    return np.clip(total / max(norm, 1e-9), 0.0, 1.0)

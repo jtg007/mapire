@@ -15,7 +15,7 @@ import numpy as np
 from core import BorderStyle, Faction, HeightField, ManualProp, Point2D, ProjectState, RouteType, TerrainStyle
 from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placements
 from core.terrain.canyon import VistaOpening, canyon_vista_openings
-from core.terrain.skybox_ring import generate_skybox_ring
+from core.terrain.skybox_ring import build_skybox_ring_preview_patches, generate_skybox_ring
 from source.empires_starter import EmpiresStarterProfile
 from source.prop_catalog import PROP_MODELS
 
@@ -490,7 +490,7 @@ def build_horizon_mesh(
     water_level = terrain_res.water_level_hu if terrain_res is not None else None
     open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
     openings = _vista_openings_for_state(state, field)
-    ring = generate_skybox_ring(
+    ring, preview_patches = build_skybox_ring_preview_patches(
         field,
         seed=state.seed,
         openings=openings,
@@ -542,39 +542,35 @@ def build_horizon_mesh(
                 p11 = (float(w_xs[ix + 1]), float(w_ys[iy + 1]), wz, 0.0, 0.0, 1.0, wr, wg, wb)
                 p01 = (float(w_xs[ix]), float(w_ys[iy + 1]), wz, 0.0, 0.0, 1.0, wr, wg, wb)
                 rows.extend((p00, p10, p11, p00, p11, p01))
-    for tile in ring.tiles:
-        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)
-        ys = np.linspace(tile.min_y_hu, tile.max_y_hu, 5)
-        xx, yy = np.meshgrid(xs, ys)
-        zz = tile.heights_hu
-        if tile.normals is not None:
-            nx, ny, nz = tile.normals[..., 0], tile.normals[..., 1], tile.normals[..., 2]
-        else:
-            sx = (tile.max_x_hu - tile.min_x_hu) / 4.0
-            sy = (tile.max_y_hu - tile.min_y_hu) / 4.0
-            dzdy, dzdx = np.gradient(zz, sy, sx)
-            nx, ny, nz = -dzdx, -dzdy, np.ones_like(zz)
-            inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
-            nx, ny, nz = nx * inv, ny * inv, nz * inv
-        # Muted distant mountain rock/ridge palette
-        shade = 0.42 if tile.ring_index == 1 else 0.48 if tile.ring_index == 2 else 0.54
-        cr, cg, cb = shade * 0.92, shade * 0.94, shade * 1.0
-        for r in range(4):
-            for c in range(4):
-                p00 = (xx[r, c], yy[r, c], zz[r, c], nx[r, c], ny[r, c], nz[r, c])
-                p10 = (xx[r, c + 1], yy[r, c + 1], zz[r, c + 1], nx[r, c + 1], ny[r, c + 1], nz[r, c + 1])
-                p11 = (xx[r + 1, c + 1], yy[r + 1, c + 1], zz[r + 1, c + 1], nx[r + 1, c + 1], ny[r + 1, c + 1], nz[r + 1, c + 1])
-                p01 = (xx[r + 1, c], yy[r + 1, c], zz[r + 1, c], nx[r + 1, c], ny[r + 1, c], nz[r + 1, c])
-                for tri in ((p00, p10, p11), (p00, p11, p01)):
-                    for v in tri:
-                        rows.append((v[0], v[1], v[2], v[3], v[4], v[5], cr, cg, cb))
     if rows:
         chunks.append(np.array(rows, dtype=np.float32))
+    # Vectorized isotropic subdivided horizon ring matching rock/meadow blend palette.
+    grass_rgb = np.array((0.28, 0.38, 0.21), dtype=np.float32)
+    rock_rgb = np.array((0.44, 0.43, 0.42), dtype=np.float32)
+    for patch in preview_patches:
+        xx, yy = np.meshgrid(patch.xs_hu, patch.ys_hu)
+        zz = patch.heights_hu
+        nrm = patch.normals
+        aa = patch.alpha_0_1[..., None]
+        col = grass_rgb * (np.float32(1.0) - aa) + rock_rgb * aa
+        ring_lift = np.float32(1.0 if patch.ring_index == 1 else 1.06 if patch.ring_index == 2 else 1.12)
+        col = np.clip(col * ring_lift, 0.0, 1.0)
+        grid = np.empty((zz.shape[0], zz.shape[1], 9), dtype=np.float32)
+        grid[..., 0] = xx
+        grid[..., 1] = yy
+        grid[..., 2] = zz
+        grid[..., 3:6] = nrm
+        grid[..., 6:9] = col
+        p00 = grid[:-1, :-1]
+        p10 = grid[:-1, 1:]
+        p11 = grid[1:, 1:]
+        p01 = grid[1:, :-1]
+        chunks.append(np.stack((p00, p10, p11, p00, p11, p01), axis=2).reshape(-1, 9))
     return _concat_colored(chunks)
 
 
 def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> HorizonTerrainMesh:
-    """Build the 3D-skybox mountain ring + cliff skirt with exact per-vertex blend alpha (D-158)."""
+    """Build the isotropic subdivided 3D-skybox mountain ring + cliff skirt with exact blend alpha (D-158)."""
 
     if state.border_style is BorderStyle.FORTIFIED_WALL:
         return HorizonTerrainMesh(np.zeros((0, 7), dtype=np.float32), 0)
@@ -583,15 +579,16 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
     water_level = terrain_res.water_level_hu if terrain_res is not None else None
     open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
     openings = _vista_openings_for_state(state, field)
-    ring = generate_skybox_ring(
+    ring, preview_patches = build_skybox_ring_preview_patches(
         field,
         seed=state.seed,
         openings=openings,
         water_level_hu=water_level,
         open_water_edges=open_edges,
     )
-    rows: list[tuple[float, float, float, float, float, float, float]] = []
-    # Vertical perimeter skirt closing closed cliff edges (matches local rock alpha on open-sea borders).
+    chunks: list[np.ndarray] = []
+    skirt_rows: list[tuple[float, float, float, float, float, float, float]] = []
+    # Vertical perimeter skirt closing closed cliff edges (matches local rock alpha on open-sea/vista borders).
     z_floor = min(float(field.values.min()), ring.min_z_hu) - 600.0
     h_vals = field.values
     nrows, ncols = h_vals.shape
@@ -606,13 +603,15 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
     nx_b, ny_b, nz_b = -gx_b, -gy_b, np.ones_like(h_vals)
     inv_b = 1.0 / np.sqrt(nx_b * nx_b + ny_b * ny_b + nz_b * nz_b)
     nx_b, ny_b, nz_b = nx_b * inv_b, ny_b * inv_b, nz_b * inv_b
+    slope_b = np.degrees(np.arctan(np.hypot(gx_b, gy_b)))
     if open_set:
-        slope_b = np.degrees(np.arctan(np.hypot(gx_b, gy_b)))
-        skirt_alpha_grid = np.clip((slope_b - 20.0) / 20.0, 0.0, 1.0)
+        skirt_alpha_grid = np.clip((slope_b - 18.0) / 18.0, 0.0, 1.0)
         if water_level is not None:
             skirt_alpha_grid = np.where(h_vals <= float(water_level) + 56.0, 0.0, skirt_alpha_grid)
     else:
-        skirt_alpha_grid = np.ones_like(h_vals, dtype=np.float64)
+        floor_z = float(np.percentile(h_vals, 20.0))
+        high_edge = np.clip((h_vals - (floor_z + 320.0)) / 360.0, 0.0, 1.0)
+        skirt_alpha_grid = np.maximum(high_edge, np.clip((slope_b - 18.0) / 18.0, 0.0, 1.0))
 
     def _add_skirt(
         x_arr: np.ndarray,
@@ -627,8 +626,6 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
             z0, z1 = float(z_arr[i]), float(z_arr[i + 1])
             if water_level is not None and z0 <= float(water_level) + 16.0 and z1 <= float(water_level) + 16.0:
                 continue
-            # Sit -2 HU below the flush Ring-1 border weld using the terrain's smooth border normal
-            # so the skirt seals sub-cell chord gaps invisibly without catching harsh vertical lighting.
             p0 = (float(x_arr[i]), float(y_arr[i]), z0 - 2.0)
             p1 = (float(x_arr[i + 1]), float(y_arr[i + 1]), z1 - 2.0)
             b0 = (p0[0], p0[1], z_floor)
@@ -641,7 +638,7 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
                 ((p0, n0, a0), (b1, n1, a1), (p1, n1, a1)),
             ):
                 for p, nrm, a in tri:
-                    rows.append((p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], a))
+                    skirt_rows.append((p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], a))
 
     if "south" not in open_set:
         _add_skirt(xs_edge, np.full(ncols, -field.world_height_hu / 2.0), h_vals[0, :], skirt_alpha_grid[0, :], nx_b[0, :], ny_b[0, :], nz_b[0, :])
@@ -651,35 +648,29 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
         _add_skirt(np.full(nrows, -field.world_width_hu / 2.0), ys_edge, h_vals[:, 0], skirt_alpha_grid[:, 0], nx_b[:, 0], ny_b[:, 0], nz_b[:, 0])
     if "east" not in open_set:
         _add_skirt(np.full(nrows, field.world_width_hu / 2.0), ys_edge, h_vals[:, -1], skirt_alpha_grid[:, -1], nx_b[:, -1], ny_b[:, -1], nz_b[:, -1])
+    if skirt_rows:
+        chunks.append(np.asarray(skirt_rows, dtype=np.float32))
 
-    for tile in ring.tiles:
-        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)
-        ys = np.linspace(tile.min_y_hu, tile.max_y_hu, 5)
-        xx, yy = np.meshgrid(xs, ys)
-        zz = tile.heights_hu
-        aa = np.asarray(tile.alpha_0_255, dtype=np.float32) * np.float32(1.0 / 255.0)
-        if tile.normals is not None:
-            nx, ny, nz = tile.normals[..., 0], tile.normals[..., 1], tile.normals[..., 2]
-        else:
-            sx = (tile.max_x_hu - tile.min_x_hu) / 4.0
-            sy = (tile.max_y_hu - tile.min_y_hu) / 4.0
-            dzdy, dzdx = np.gradient(zz, sy, sx)
-            nx, ny, nz = -dzdx, -dzdy, np.ones_like(zz)
-            inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
-            nx, ny, nz = nx * inv, ny * inv, nz * inv
-        for r in range(4):
-            for c in range(4):
-                p00 = (xx[r, c], yy[r, c], zz[r, c], nx[r, c], ny[r, c], nz[r, c], aa[r, c])
-                p10 = (xx[r, c + 1], yy[r, c + 1], zz[r, c + 1], nx[r, c + 1], ny[r, c + 1], nz[r, c + 1], aa[r, c + 1])
-                p11 = (xx[r + 1, c + 1], yy[r + 1, c + 1], zz[r + 1, c + 1], nx[r + 1, c + 1], ny[r + 1, c + 1], nz[r + 1, c + 1], aa[r + 1, c + 1])
-                p01 = (xx[r + 1, c], yy[r + 1, c], zz[r + 1, c], nx[r + 1, c], ny[r + 1, c], nz[r + 1, c], aa[r + 1, c])
-                for tri in ((p00, p10, p11), (p00, p11, p01)):
-                    for v in tri:
-                        rows.append((float(v[0]), float(v[1]), float(v[2]), float(v[3]), float(v[4]), float(v[5]), float(v[6])))
+    # Vectorized isotropic subdivided patches: ~1:1 square quads with crisp rock stratification,
+    # continuous shared edge vertices & normals, and zero stretched-quad striping.
+    for patch in preview_patches:
+        xx, yy = np.meshgrid(patch.xs_hu, patch.ys_hu)
+        zz = patch.heights_hu
+        grid = np.empty((zz.shape[0], zz.shape[1], 7), dtype=np.float32)
+        grid[..., 0] = xx
+        grid[..., 1] = yy
+        grid[..., 2] = zz
+        grid[..., 3:6] = patch.normals
+        grid[..., 6] = patch.alpha_0_1
+        p00 = grid[:-1, :-1]
+        p10 = grid[:-1, 1:]
+        p11 = grid[1:, 1:]
+        p01 = grid[1:, :-1]
+        chunks.append(np.stack((p00, p10, p11, p00, p11, p01), axis=2).reshape(-1, 7))
 
-    if not rows:
+    if not chunks:
         return HorizonTerrainMesh(np.zeros((0, 7), dtype=np.float32), 0)
-    arr = np.ascontiguousarray(np.array(rows, dtype=np.float32))
+    arr = np.ascontiguousarray(np.vstack(chunks), dtype=np.float32)
     return HorizonTerrainMesh(arr, int(arr.shape[0]))
 
 
@@ -723,9 +714,9 @@ def build_water_mesh(state: ProjectState, field: HeightField) -> WaterMesh | Non
         span = end - start
         if abs(span) <= 1.0:
             return np.array([start, end], dtype=np.float64)
-        # Quadratic spacing clusters vertices near the shoreline/border for seamless depth transitions.
-        u = np.linspace(0.0, 1.0, 13, dtype=np.float64)
-        return start + span * (u * u)
+        # Dense near-shoreline clustering prevents coarse triangular depth streaks along lateral beaches.
+        u = np.linspace(0.0, 1.0, 19, dtype=np.float64)
+        return start + span * np.power(u, 2.35)
 
     def _sample_ocean_depth(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
         xx, yy = np.meshgrid(xs, ys)

@@ -22,8 +22,28 @@ import struct
 import numpy as np
 from PIL import Image
 
+from core.skybox_settings import balance_sun_and_ambient, derive_secondary_fog_color, format_rgb
+
 SKYBOX_FACE_SIZE_PX = 1024
 SKYBOX_FACE_SUFFIXES: tuple[str, ...] = ("ft", "bk", "lf", "rt", "up", "dn")
+SKYBOX_HORIZON_FACES: tuple[str, ...] = ("ft", "bk", "lf", "rt")
+
+# Verified horizon tones (sRGB R G B) for common Empires / Source 2D skyboxes when VTFs are not on disk.
+KNOWN_SKYBOX_HORIZON_COLORS: dict[str, str] = {
+    "empsky_day3_": "186 198 210",
+    "sky_day01_01": "196 206 216",
+    "sky_day01_04": "204 202 192",
+    "sky_day01_05": "210 194 176",
+    "sky_day01_06": "218 190 162",
+    "sky_day01_08": "184 196 212",
+    "sky_day01_09": "152 166 184",
+    "sky_day02_01": "192 204 214",
+    "sky_day02_06": "198 194 184",
+    "sky_day03_01": "188 196 204",
+    "sky_stormy04": "144 154 166",
+    "sky_wasteland02": "212 196 168",
+    "sky_borealis01": "176 190 204",
+}
 
 # VTF 7.2 constants (Source SDK 2013 vtf.h)
 VTF_FLAG_CLAMP_S = 0x0004
@@ -448,6 +468,145 @@ def read_vtf_72_bgr888(path: str | Path) -> np.ndarray | None:
     return bgr.reshape(height, width, 3)[..., ::-1].copy()
 
 
+def decode_dxt1(payload: bytes, width: int, height: int) -> np.ndarray:
+    """Decode raw opaque DXT1 (BC1) bytes into a ``(H, W, 3)`` uint8 RGB array."""
+
+    if width < 4 or height < 4 or width % 4 != 0 or height % 4 != 0:
+        raise ValueError("DXT1 dimensions must be positive multiples of 4")
+    bh, bw = height // 4, width // 4
+    expected = bh * bw * 8
+    if len(payload) < expected:
+        raise ValueError("truncated DXT1 payload")
+    raw = np.frombuffer(payload, dtype=np.uint8, count=expected).reshape(bh * bw, 8)
+    c0 = raw[:, 0].astype(np.uint16) | (raw[:, 1].astype(np.uint16) << 8)
+    c1 = raw[:, 2].astype(np.uint16) | (raw[:, 3].astype(np.uint16) << 8)
+    bits = (
+        raw[:, 4].astype(np.uint32)
+        | (raw[:, 5].astype(np.uint32) << 8)
+        | (raw[:, 6].astype(np.uint32) << 16)
+        | (raw[:, 7].astype(np.uint32) << 24)
+    )
+
+    def unpack565(c: np.ndarray) -> np.ndarray:
+        r = ((c >> 11) & 31).astype(np.float32) * (255.0 / 31.0)
+        g = ((c >> 5) & 63).astype(np.float32) * (255.0 / 63.0)
+        b = (c & 31).astype(np.float32) * (255.0 / 31.0)
+        return np.stack([r, g, b], axis=-1)
+
+    p0 = unpack565(c0)
+    p1 = unpack565(c1)
+    p2 = (2.0 * p0 + p1) / 3.0
+    p3 = (p0 + 2.0 * p1) / 3.0
+    palette = np.stack([p0, p1, p2, p3], axis=1)  # (N, 4, 3)
+
+    shifts = (np.arange(16, dtype=np.uint32) * 2)[None, :]
+    indices = ((bits[:, None] >> shifts) & 0x3).astype(np.intp)
+    rows = np.arange(bh * bw)[:, None]
+    pixels = palette[rows, indices]  # (N, 16, 3)
+    img = pixels.reshape(bh, bw, 4, 4, 3).transpose(0, 2, 1, 3, 4).reshape(height, width, 3)
+    return np.clip(np.round(img), 0.0, 255.0).astype(np.uint8)
+
+
+def read_vtf_72_rgb(path: str | Path) -> np.ndarray | None:
+    """Read a BGR888 or DXT1 VTF 7.2 single-frame skybox face into ``(H, W, 3)`` RGB uint8."""
+
+    file_path = Path(path)
+    if not file_path.is_file():
+        return None
+    data = file_path.read_bytes()
+    if len(data) < 80 or data[:4] != b"VTF\0":
+        return None
+    header_size, width, height = struct.unpack_from("<I2H", data, 12)
+    (image_format,) = struct.unpack_from("<I", data, 52)
+    if width <= 0 or height <= 0 or header_size > len(data):
+        return None
+    if image_format == VTF_FORMAT_BGR888:
+        size = width * height * 3
+        if len(data) < header_size + size:
+            return None
+        # Highest mip sits at the end of the VTF payload when mipmaps exist.
+        offset = len(data) - size
+        bgr = np.frombuffer(data, dtype=np.uint8, count=size, offset=offset)
+        return bgr.reshape(height, width, 3)[..., ::-1].copy()
+    if image_format == VTF_FORMAT_DXT1 and width % 4 == 0 and height % 4 == 0:
+        size = (width // 4) * (height // 4) * 8
+        if len(data) < header_size + size:
+            return None
+        offset = len(data) - size
+        return decode_dxt1(data[offset : offset + size], width, height)
+    return None
+
+
+def extract_horizon_color_from_faces(
+    faces: dict[str, np.ndarray],
+    *,
+    band_fraction: float = 0.14,
+) -> str:
+    """Sample the median horizon RGB across the horizontal 2D skybox faces (``ft/bk/lf/rt``).
+
+    Focuses on the narrow sky-side horizon strip just around the vertical midpoint so distant
+    3D-skybox silhouettes dissolve directly into the visible 2D skybox horizon.
+    """
+
+    samples: list[np.ndarray] = []
+    frac = max(0.04, min(0.40, float(band_fraction)))
+    for suffix in SKYBOX_HORIZON_FACES:
+        face = faces.get(suffix)
+        if face is None:
+            continue
+        arr = np.asarray(face, dtype=np.float64)
+        if arr.ndim != 3 or arr.shape[2] < 3 or arr.shape[0] < 2:
+            continue
+        h = arr.shape[0]
+        # Horizon sits at v = 0 (row h/2); bias slightly skyward [-3 deg, +9 deg].
+        top_row = max(0, int(round(h * (0.50 - frac * 0.78))))
+        bot_row = min(h, max(top_row + 1, int(round(h * (0.50 + frac * 0.22)))))
+        samples.append(arr[top_row:bot_row, :, :3].reshape(-1, 3))
+    if not samples:
+        return "190 198 210"
+    all_px = np.concatenate(samples, axis=0)
+    med = np.median(all_px, axis=0)
+    return format_rgb(float(med[0]), float(med[1]), float(med[2]))
+
+
+def extract_horizon_color_from_vtf_dir(skyname: str, skybox_dir: str | Path) -> str | None:
+    """Read ``{skyname}{ft,bk,lf,rt}.vtf`` from ``skybox_dir`` and return its median horizon RGB."""
+
+    base = Path(skybox_dir)
+    if not base.is_dir():
+        return None
+    loaded: dict[str, np.ndarray] = {}
+    for suffix in SKYBOX_HORIZON_FACES:
+        face = read_vtf_72_rgb(base / f"{skyname}{suffix}.vtf")
+        if face is not None:
+            loaded[suffix] = face
+    if not loaded:
+        return None
+    return extract_horizon_color_from_faces(loaded)
+
+
+def resolve_skybox_horizon_color(
+    skyname: str,
+    *,
+    faces: dict[str, np.ndarray] | None = None,
+    skybox_dirs: tuple[str | Path, ...] = (),
+    fallback: str | None = None,
+) -> str:
+    """Resolve the active 2D skybox's exact horizon color from faces, VTFs, or known skybox table."""
+
+    if faces:
+        return extract_horizon_color_from_faces(faces)
+    clean_name = skyname.strip()
+    for directory in skybox_dirs:
+        found = extract_horizon_color_from_vtf_dir(clean_name, directory)
+        if found is not None:
+            return found
+    known = KNOWN_SKYBOX_HORIZON_COLORS.get(clean_name.lower())
+    if known is not None:
+        return known
+    return fallback if fallback else "190 198 210"
+
+
 def write_vtf_72_dxt1(rgb_uint8: np.ndarray, path: Path) -> Path:
     """Write a VTF 7.2 DXT1 file with ``CLAMP_S | CLAMP_T | NO_MIPMAP`` flags."""
 
@@ -537,8 +696,7 @@ def extract_atmosphere(linear_panorama: np.ndarray, *, is_hdr: bool, exposure_ev
     sun_rgb = (upper_srgb * weights[..., None]).sum(axis=(0, 1)) / max(float(weights.sum()), 1e-9)
     sun_peak = max(float(sun_rgb.max()), 1e-4)
     sun_norm = np.clip(sun_rgb / sun_peak, 0.0, 1.0)
-    # Blend slightly toward warm daylight white if HDR clipped all channels to 1.0.
-    sun_light = f"{_rgb_str(sun_norm, min_channel=120)} 450"
+    raw_sun_light = f"{_rgb_str(sun_norm, min_channel=120)} 450"
     env_sun_color = _rgb_str(sun_norm, min_channel=140)
 
     # Ambient sky color: solid-angle weighted mean of upper hemisphere excluding the sun core.
@@ -548,7 +706,9 @@ def extract_atmosphere(linear_panorama: np.ndarray, *, is_hdr: bool, exposure_ev
     amb_rgb = (upper_srgb * sky_weights[..., None]).sum(axis=(0, 1)) / float(sky_weights.sum())
     amb_peak = max(float(amb_rgb.max()), 1e-4)
     amb_norm = np.clip(amb_rgb / amb_peak * 0.85, 0.0, 1.0)
-    ambient_light = f"{_rgb_str(amb_norm, min_channel=80)} 170"
+    raw_ambient_light = f"{_rgb_str(amb_norm, min_channel=80)} 170"
+    # Balance for natural warm direct sunlight + cooler sky ambient bounce.
+    sun_light, ambient_light = balance_sun_and_ambient(raw_sun_light, raw_ambient_light)
 
     # Horizon fog color: median of tonemapped sRGB in the [-4 deg, +10 deg] horizon band,
     # so 3D-skybox mountains dissolve directly into the rendered 2D skybox horizon.
@@ -615,8 +775,10 @@ def convert_skybox_panorama(
 
 
 __all__ = [
+    "KNOWN_SKYBOX_HORIZON_COLORS",
     "SKYBOX_FACE_SIZE_PX",
     "SKYBOX_FACE_SUFFIXES",
+    "SKYBOX_HORIZON_FACES",
     "SKYBOX_VTF_FLAGS",
     "SKYBOX_VTF_FORMATS",
     "Skybox2DResult",
@@ -627,16 +789,21 @@ __all__ = [
     "VTF_FORMAT_BGR888",
     "VTF_FORMAT_DXT1",
     "auto_face_size",
-    "panorama_dimensions",
-    "read_vtf_72_bgr888",
-    "rotate_panorama",
     "convert_skybox_panorama",
+    "decode_dxt1",
     "encode_dxt1",
     "extract_atmosphere",
+    "extract_horizon_color_from_faces",
+    "extract_horizon_color_from_vtf_dir",
     "face_directions",
     "load_equirectangular_panorama",
+    "panorama_dimensions",
     "read_radiance_hdr",
+    "read_vtf_72_bgr888",
+    "read_vtf_72_rgb",
     "render_skybox_faces",
+    "resolve_skybox_horizon_color",
+    "rotate_panorama",
     "skybox_vmt_text",
     "tonemap_to_srgb",
     "write_vtf_72_bgr888",

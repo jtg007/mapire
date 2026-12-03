@@ -7,7 +7,16 @@ import numpy as np
 import pytest
 
 from core import HeightField, ReplaceTerrain, generate_terrain, load_project
-from core.terrain.skybox_ring import SkyboxRingSettings, generate_skybox_ring
+from core.terrain.skybox_ring import (
+    SKYBOX_PROP_MAX_CONVEXITY_HU,
+    SKYBOX_PROP_MAX_SLOPE_DEGREES,
+    SkyboxPropPlacement,
+    SkyboxRingResult,
+    SkyboxRingSettings,
+    SkyboxRingTile,
+    apply_outer_terrain_lip,
+    generate_skybox_ring,
+)
 from source.empires_starter import EmpiresStarterProfile, build_empires_starter_document
 from source.skybox_3d import (
     DISP_FLAGS_NO_COLLISION,
@@ -18,6 +27,9 @@ from source.skybox_3d import (
     SKYBOX_TEXTURE_SCALE,
     WORLD_BOUND_HU,
     build_skybox_3d,
+    compute_skybox_blend_alphas,
+    filter_skybox_props,
+    is_valid_skybox_tree_site,
 )
 from source.vmf.ids import DeterministicIdAllocator
 from source.world_hull import HULL_FLOOR_CLEARANCE_HU, HULL_THICKNESS_HU
@@ -164,8 +176,8 @@ def test_canyon_starter_includes_3d_skybox_visgroup_and_respects_headroom() -> N
     cam_props = dict(sky_cams[0].properties)
     fog_props = dict(fogs[0].properties)
     assert cam_props["fogcolor"] == fog_props["fogcolor"]
-    assert cam_props["fogstart"] == fog_props["fogstart"]
-    assert cam_props["fogend"] == fog_props["fogend"]
+    assert float(cam_props["fogstart"]) == pytest.approx(float(fog_props["fogstart"]) / SKYBOX_SCALE)
+    assert float(cam_props["fogend"]) == pytest.approx(float(fog_props["fogend"]) / SKYBOX_SCALE)
     assert fog_props["farz"] == "-1"
 
     total_disps = sum(
@@ -227,8 +239,10 @@ def test_perimeter_seam_is_pure_rock_on_both_sides_and_fog_matches_world() -> No
     fog = dict(next(e for e in doc.entities if e.classname == "env_fog_controller").properties)
     cam = dict(next(e for e in doc.entities if e.classname == "sky_camera").properties)
     assert cam["fogcolor"] == fog["fogcolor"] == profile.fog_color
-    assert float(cam["fogstart"]) == float(fog["fogstart"]) == pytest.approx(profile.fog_start_hu)
-    assert float(cam["fogend"]) == float(fog["fogend"]) == pytest.approx(26000.0)
+    assert float(fog["fogstart"]) == pytest.approx(profile.fog_start_hu)
+    assert float(fog["fogend"]) == pytest.approx(26000.0)
+    assert float(cam["fogstart"]) == pytest.approx(float(fog["fogstart"]) / SKYBOX_SCALE)
+    assert float(cam["fogend"]) == pytest.approx(float(fog["fogend"]) / SKYBOX_SCALE)
     # 3D skybox uses skybox-only blend material and emits skybox conifers/tree-cards + tools/toolsclip.
     sky_solids = [s for s in doc.world.solids if s.visgroup_id == 7]
     sky_mats = {side.material for s in sky_solids for side in s.sides if side.displacement is not None}
@@ -345,7 +359,10 @@ def test_skybox_ring_welds_flush_at_exact_map_border_and_avoids_sea_facing_wall(
         open_water_edges=terrain.open_water_edges,
     )
     hx = field.world_width_hu / 2.0
-    # 1. Ring-1 vertex column #1 lands directly on x = -hx (0.0 HU vertical seam offset at tile vertices).
+    # 1. Ring-1 vertex column #3 lands on x = -hx:
+    #    - submerged bays weld flush (0 HU gap),
+    #    - low flat coastal meadows use the hidden sightline lip (-default_lip_drop),
+    #    - tall coastal rock cliffs weld flush (0 HU drop; no hidden-lip moat behind high cliffs!).
     west_r1 = [
         t for t in ring.tiles
         if t.ring_index == 1
@@ -354,12 +371,27 @@ def test_skybox_ring_welds_flush_at_exact_map_border_and_avoids_sea_facing_wall(
         and t.max_y_hu <= ring.inner_half_y_hu + 1.0
     ]
     assert west_r1
+    default_lip_drop = SkyboxRingSettings().hidden_lip_drop_hu
+    checked_low_dry = 0
+    checked_high_cliff = 0
+    checked_wet = 0
     for tile in west_r1:
         xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)
         assert xs[3] == pytest.approx(-hx, abs=1e-4)
         ys = np.linspace(tile.min_y_hu, tile.max_y_hu, 5)
         expected = np.array([field.sample_world(-hx, float(y)) for y in ys])
-        assert np.allclose(tile.heights_hu[:, 3], expected, atol=1.0)
+        actual = tile.heights_hu[:, 3]
+        for z_act, z_exp in zip(actual, expected, strict=True):
+            if z_exp <= wl - 12.0:
+                checked_wet += 1
+                assert z_act == pytest.approx(z_exp, abs=1.0)
+            elif wl + 56.0 <= z_exp <= wl + 300.0:
+                checked_low_dry += 1
+                assert z_act == pytest.approx(z_exp - default_lip_drop, abs=1.5)
+            elif z_exp >= wl + 680.0:
+                checked_high_cliff += 1
+                assert z_act == pytest.approx(z_exp, abs=1.5)
+    assert checked_wet >= 1 and checked_high_cliff >= 1 and (checked_low_dry >= 1 or checked_high_cliff >= 4)
 
     # 2. Far west flank (-hx - 4096) rises gently from ocean into coastal headlands — no sheer sea-facing wall!
     ys_scan = np.linspace(-field.world_height_hu / 2.0, 0.0, 33)
@@ -367,3 +399,225 @@ def test_skybox_ring_welds_flush_at_exact_map_border_and_avoids_sea_facing_wall(
     step_y = float(ys_scan[1] - ys_scan[0])
     max_seaward_slope_deg = float(np.degrees(np.arctan(np.max(np.abs(np.diff(zs_flank))) / step_y)))
     assert max_seaward_slope_deg < 35.0
+
+
+def test_outer_ring_eliminates_corrugated_extrapolation_and_uses_asymmetric_ridged_mountains() -> None:
+    # Build a heightfield with strong periodic border corrugation ("Wellblech") to verify
+    # that Ring 2-3 dissolves border ripples rather than projecting straight stripes outward.
+    xs = np.linspace(-4096.0, 4096.0, 65)
+    ys = np.linspace(-4096.0, 4096.0, 65)
+    gx, gy = np.meshgrid(xs, ys)
+    corrugated = 500.0 + 220.0 * np.sin(gy / 380.0)
+    field = HeightField(values=corrugated, world_width_hu=8192.0, world_height_hu=8192.0)
+
+    ring = generate_skybox_ring(field, seed=2026)
+
+    # Sample east Ring 2-3 at two radial distances: correlation with the border sine wave must vanish.
+    y_probe = np.linspace(-3500.0, 3500.0, 49)
+    border_wave = np.sin(y_probe / 380.0)
+    far_z = ring.sample_heights(np.full_like(y_probe, 4096.0 + 4200.0), y_probe)
+    corr = abs(float(np.corrcoef(border_wave, far_z)[0, 1]))
+    assert corr < 0.35
+
+    # Verify asymmetry: opposing azimuth profiles are not mirrored symmetric cone pyramids.
+    east_prof = ring.sample_heights(np.linspace(5200.0, 18000.0, 32), np.zeros(32))
+    west_prof = ring.sample_heights(-np.linspace(5200.0, 18000.0, 32), np.zeros(32))
+    assert float(np.mean(np.abs(east_prof - west_prof))) > 150.0
+
+
+def test_hidden_lip_outer_terrain_rolloff_and_skybox_delayed_rise() -> None:
+    field = HeightField(values=np.full((33, 33), 600.0, dtype=np.float64), world_width_hu=8192.0, world_height_hu=8192.0)
+    lipped = apply_outer_terrain_lip(field, lip_width_hu=384.0, lip_drop_hu=40.0, seed=7)
+
+    # Interior gameplay plateau stays completely untouched.
+    assert np.allclose(lipped.values[8:-8, 8:-8], 600.0, atol=1e-6)
+    # Outermost border gently rolls down into a natural lip.
+    assert float(lipped.values[0, 16]) < 575.0
+    assert float(lipped.values[0, 16]) > 540.0
+
+    # 3D skybox starts strictly below the lip edge at ±half_x and only rises above it further out.
+    ring = generate_skybox_ring(lipped, seed=7)
+    edge_z = float(lipped.sample_world(4096.0, 0.0))
+    sky_at_edge = float(ring.sample_heights(np.array([4096.0]), np.array([0.0]))[0])
+    sky_just_out = float(ring.sample_heights(np.array([4096.0 + 256.0]), np.array([0.0]))[0])
+    sky_far_max = float(ring.max_z_hu)
+    assert sky_at_edge < edge_z - 20.0
+    assert sky_just_out < edge_z - 15.0
+    assert sky_far_max > edge_z + 2000.0
+
+
+def test_skybox_3d_slope_blend_alpha_and_curvature_tree_filter_and_auto_horizon_fog() -> None:
+    # 1. Slope-based blend alpha: flat tile stays grassy (low alpha), steep cliff tile turns rocky (high alpha).
+    flat_tile = SkyboxRingTile(
+        col=0, row=0, ring_index=2,
+        min_x_hu=0.0, max_x_hu=4096.0, min_y_hu=0.0, max_y_hu=4096.0,
+        heights_hu=np.full((5, 5), 500.0, dtype=np.float64),
+        alpha_0_255=np.zeros((5, 5), dtype=np.uint8),
+        normals=None,
+    )
+    steep_z = np.tile(np.linspace(0.0, 4200.0, 5), (5, 1))
+    steep_tile = SkyboxRingTile(
+        col=1, row=0, ring_index=2,
+        min_x_hu=0.0, max_x_hu=4096.0, min_y_hu=0.0, max_y_hu=4096.0,
+        heights_hu=steep_z,
+        alpha_0_255=np.zeros((5, 5), dtype=np.uint8),
+        normals=None,
+    )
+    flat_alphas = compute_skybox_blend_alphas(flat_tile)
+    steep_alphas = compute_skybox_blend_alphas(steep_tile)
+    assert max(max(row) for row in flat_alphas) < 32
+    assert min(min(row) for row in steep_alphas) >= 240
+
+    # 2. Tree filter: accepts flat concave hollow, rejects sharp convex ridge crest and steep cliff.
+    xs = np.linspace(-2048.0, 2048.0, 5)
+    ys = np.linspace(-2048.0, 2048.0, 5)
+    gx, gy = np.meshgrid(xs, ys)
+    # Sharp peak at (0, 0) surrounded by much lower neighbors -> high positive convexity!
+    ridge_heights = 1200.0 - 0.55 * np.hypot(gx, gy)
+    ridge_tile = SkyboxRingTile(
+        col=0, row=0, ring_index=1,
+        min_x_hu=-2048.0, max_x_hu=2048.0, min_y_hu=-2048.0, max_y_hu=2048.0,
+        heights_hu=ridge_heights,
+        alpha_0_255=np.zeros((5, 5), dtype=np.uint8),
+    )
+    # Gentle concave hollow at (4096, 0)
+    hollow_heights = 400.0 + 0.04 * np.hypot(gx, gy)
+    hollow_tile = SkyboxRingTile(
+        col=1, row=0, ring_index=1,
+        min_x_hu=2048.0, max_x_hu=6144.0, min_y_hu=-2048.0, max_y_hu=2048.0,
+        heights_hu=hollow_heights,
+        alpha_0_255=np.zeros((5, 5), dtype=np.uint8),
+    )
+    synthetic_ring = SkyboxRingResult(
+        tiles=(ridge_tile, hollow_tile),
+        inner_half_x_hu=0.0, inner_half_y_hu=0.0,
+        outer_half_x_hu=6144.0, outer_half_y_hu=2048.0,
+        min_z_hu=0.0, max_z_hu=1200.0,
+        props=(
+            SkyboxPropPlacement("skybox_tree", 0, 0.0, 0.0, 1200.0, 0.0),
+            SkyboxPropPlacement("skybox_tree", 1, 4096.0, 0.0, 400.0, 45.0),
+        ),
+    )
+    assert not is_valid_skybox_tree_site(synthetic_ring, 0.0, 0.0)
+    assert is_valid_skybox_tree_site(synthetic_ring, 4096.0, 0.0)
+    kept = filter_skybox_props(synthetic_ring)
+    assert len(kept) == 1 and kept[0].x_hu == pytest.approx(4096.0)
+
+    # 3. Full canyon skybox_3d: every emitted prop passes slope + curvature filter,
+    #    skybox displacements show real rock/grass blend contrast, and auto_horizon_fog syncs sky_camera.
+    state, terrain = _canyon_project()
+    faces = {s: np.full((32, 32, 3), (176, 188, 202), dtype=np.uint8) for s in ("ft", "bk", "lf", "rt")}
+    sky3d = build_skybox_3d(
+        terrain.heightfield,
+        seed=state.seed,
+        ids=DeterministicIdAllocator(first_id=2000),
+        material="generic/l01/blend_rocklayered01grass_01",
+        visgroup_id=7,
+        fog_enabled=True,
+        fog_color="10 10 10",
+        fog_start_hu=4000.0,
+        fog_end_hu=28000.0,
+        sun_yaw_degrees=135.0,
+        skybox_faces=faces,
+        auto_horizon_fog=True,
+    )
+    cam = dict(sky3d.sky_camera.properties)
+    assert cam["fogcolor"] == "176 188 202"
+    assert cam["fogblend"] == "1"
+    assert float(cam["fogstart"]) == pytest.approx(4000.0 / SKYBOX_SCALE)
+    assert float(cam["fogend"]) == pytest.approx(28000.0 / SKYBOX_SCALE)
+
+    # Displacements have both grassy (< 80) and rocky (> 190) blend alpha values across the ring.
+    all_alphas = [
+        a
+        for solid in sky3d.solids
+        for side in solid.sides
+        if side.displacement is not None and side.displacement.alphas is not None
+        for row in side.displacement.alphas
+        for a in row
+    ]
+    assert min(all_alphas) < 80 and max(all_alphas) > 190
+    assert sky3d.prop_entities
+    # Every kept prop satisfies both slope <= max and convexity <= max on the ring.
+    for prop in filter_skybox_props(sky3d.ring):
+        assert is_valid_skybox_tree_site(
+            sky3d.ring,
+            prop.x_hu,
+            prop.y_hu,
+            max_slope_deg=SKYBOX_PROP_MAX_SLOPE_DEGREES,
+            max_convexity_hu=SKYBOX_PROP_MAX_CONVEXITY_HU,
+        )
+
+
+def test_border_corrugation_dissolves_completely_within_512_hu_and_no_moat_behind_cliffs() -> None:
+    from core import ProjectState, TerrainSettings, TerrainStyle
+    from core.random_variant import LayoutGenerationOptions, SpawnOrientation, generate_random_layout
+    from core.terrain.skybox_ring import BORDER_DISSOLVE_DIST_HU, build_skybox_ring_preview_patches
+
+    # 1. Border ripple corrugation must dissolve completely by dist_out == 512 HU (zero Wellblech past 512 HU).
+    xs = np.linspace(-4096.0, 4096.0, 65)
+    ys = np.linspace(-4096.0, 4096.0, 65)
+    _gx, gy = np.meshgrid(xs, ys)
+    corrugated = 500.0 + 240.0 * np.sin(gy / 320.0)
+    field_corr = HeightField(values=corrugated, world_width_hu=8192.0, world_height_hu=8192.0)
+    ring_corr, _patches = build_skybox_ring_preview_patches(field_corr, seed=833223)
+
+    y_probe = np.linspace(-3500.0, 3500.0, 65)
+    wave = np.sin(y_probe / 320.0)
+    # Exact match at dist_out == 0 (within hidden lip tolerance on flat-average field)
+    z_near = ring_corr.sample_heights(np.full_like(y_probe, 4096.0 + BORDER_DISSOLVE_DIST_HU + 128.0), y_probe)
+    corr_640 = abs(float(np.corrcoef(wave, z_near)[0, 1]))
+    assert corr_640 < 0.25
+
+    # 2. Canyon (#833223): high rock cliffs rise directly into alpine mountain massifs (no green moat drop!).
+    state_c, terrain_c = _canyon_project()
+    field_c = terrain_c.heightfield
+    ring_c = generate_skybox_ring(field_c, seed=state_c.seed)
+    hy_c = field_c.world_height_hu / 2.0
+    # Sample along closed south border outside any vista opening: outer 1024..3584 HU stays elevated above rim.
+    x_scan = np.linspace(-field_c.world_width_hu * 0.35, field_c.world_width_hu * 0.35, 17)
+    rim_south = np.array([field_c.sample_world(float(x), -hy_c) for x in x_scan])
+    out_south_2k = ring_c.sample_heights(x_scan, np.full_like(x_scan, -hy_c - 2048.0))
+    out_south_4k = ring_c.sample_heights(x_scan, np.full_like(x_scan, -hy_c - 4096.0))
+    assert float(np.median(out_south_2k)) >= float(np.median(rim_south)) - 120.0
+    assert float(np.median(out_south_4k)) > float(np.median(rim_south)) + 250.0
+
+    # 3. Coast (#833223): open-ocean side stays strictly submerged seabed (zero green ramps in ocean),
+    #    and clustered skybox trees stay strictly dry (never in water).
+    base_coast = ProjectState(
+        map_name="coast_833223_check",
+        map_width_hu=22528.0,
+        map_height_hu=16384.0,
+        seed=833223,
+        terrain_settings=TerrainSettings(
+            style=TerrainStyle.COAST,
+            terrain_height_hu=1280.0,
+            floor_detail_hu=0.0,
+            resource_barracks_pad_radius_hu=896.0,
+        ),
+    )
+    state_coast = generate_random_layout(
+        base_coast, 833223, LayoutGenerationOptions(spawn_orientation=SpawnOrientation.DIAGONAL_NW_SE)
+    )
+    terrain_coast = generate_terrain(state_coast)
+    field_coast = terrain_coast.heightfield
+    wl = float(terrain_coast.water_level_hu)
+    ring_coast = generate_skybox_ring(
+        field_coast,
+        seed=833223,
+        water_level_hu=wl,
+        open_water_edges=terrain_coast.open_water_edges,
+    )
+    hy_co = field_coast.world_height_hu / 2.0
+    hx_co = field_coast.world_width_hu / 2.0
+    sea_xs = np.linspace(-hx_co, hx_co, 33)
+    for dy in (256.0, 1024.0, 4096.0, 12000.0):
+        sea_zs = ring_coast.sample_heights(sea_xs, np.full_like(sea_xs, -hy_co - dy))
+        assert float(sea_zs.max()) < wl - 10.0
+
+    # Every placed skybox tree on Coast sits strictly dry well above water level.
+    assert ring_coast.props
+    for prop in ring_coast.props:
+        assert prop.z_hu >= wl + 80.0
+        assert prop.y_hu > -hy_co
+

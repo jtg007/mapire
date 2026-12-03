@@ -603,6 +603,21 @@ def lighting_components(
     inv_scale = np.float32(1.0 / (max(sx, sy, 1.0) * 1.4))
     cavity = np.clip((heights - local_mean) * inv_scale, np.float32(-1.0), np.float32(1.0))
     ao = np.float32(1.0) + np.float32(0.14) * cavity - np.float32(0.08) * np.maximum(-cavity, np.float32(0.0))
+
+    # Tangentially smooth the outermost 1-cell border of sun visibility & AO so clamped border
+    # sampling in the 3D horizon shader never extrudes harsh dark shadow stripes across the outer ring.
+    if rows >= 5 and cols >= 5:
+        k_edge = min(15, max(5, (min(rows, cols) // 12) * 2 + 1))
+        ker = np.ones(k_edge, dtype=np.float32) / np.float32(k_edge)
+        pad = k_edge // 2
+        for arr, target_val in ((visible, np.float32(0.92)), (ao, np.float32(1.0))):
+            for r_idx in (0, rows - 1):
+                sm = np.convolve(np.pad(arr[r_idx, :], pad, mode="edge"), ker, mode="valid")
+                arr[r_idx, :] = np.float32(0.35) * sm + np.float32(0.65) * target_val
+            for c_idx in (0, cols - 1):
+                sm = np.convolve(np.pad(arr[:, c_idx], pad, mode="edge"), ker, mode="valid")
+                arr[:, c_idx] = np.float32(0.35) * sm + np.float32(0.65) * target_val
+
     sun_gain = float(sun_brightness * SUN_GAIN_PER_BRIGHTNESS)
     ambient_gain = float(ambient_brightness * AMBIENT_GAIN_PER_BRIGHTNESS)
     light = (

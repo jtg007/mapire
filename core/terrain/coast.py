@@ -155,23 +155,30 @@ def generate_coast(
     shore_blend = smoothstep((dist_inland_hu + 220.0) / 440.0)
     heights = seabed_z * (1.0 - shore_blend) + land_z * shore_blend
 
-    # 3. Organic wavy inland perimeter ridges on the 3 non-ocean sides:
-    #    side flanks rise gently *inland* of the curved shoreline (never slamming straight walls into the sea).
-    land_mask = smoothstep((dist_inland_hu - 320.0) / 2600.0)
-    rim_wave = (coast_warp - 0.5) * 1800.0 + (headland_noise - 0.5) * 900.0
-    inland_rim_t = smoothstep(1.0 - (to_inland_edge + rim_wave) / max(0.18 * coast_span, 2400.0))
-    side_rim_t = smoothstep(1.0 - (to_side_edge + rim_wave * 0.85) / max(0.14 * min(world_width_hu, world_height_hu), 1850.0)) * land_mask
-    rim_mask = np.maximum(inland_rim_t, side_rim_t)
-    rim_boost = (0.38 + 0.62 * ridges) * relief_scale * 0.68 * rim_mask
-    heights = heights + rim_boost
-
-    # 4. Layout-authoritative sculpting: routes, bases, resources, build plots, junctions stay dry & playable.
-    pad_fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry=sym)
+    # 3. Organic curving inland cliff amphitheater on the 3 non-ocean sides:
+    #    generously filleted inland corners & deep sweeping promontories/alcoves break up any
+    #    rectangular box cliff line while connecting directly into the 3D-skybox mountain range.
+    land_mask = smoothstep((dist_inland_hu - 320.0) / 2400.0)
     warp_fields = organic_coordinate_warp(seed, world_width_hu, world_height_hu, sampling, symmetry=sym)
     _, headland_fracture = worley_cellular_field(
         seed, 479, world_width_hu, world_height_hu, sampling,
         cell_size_hu=3400.0, symmetry=sym, warp_fields=warp_fields, warp_gain=0.60,
     )
+    rim_wave = (
+        (coast_warp - 0.5) * 3200.0
+        + (headland_noise - 0.5) * 1600.0
+        + (headland_fracture - 0.42) * 1250.0
+    )
+    inland_corner_dist = np.maximum(smooth_min(to_inland_edge, to_side_edge, 3400.0), 0.0)
+    inland_rim_t = smoothstep(1.0 - (inland_corner_dist + rim_wave) / max(0.24 * coast_span, 3200.0)) * land_mask
+    inland_back_t = smoothstep(1.0 - (to_inland_edge + rim_wave * 0.95) / max(0.22 * coast_span, 2900.0))
+    side_rim_t = smoothstep(1.0 - (to_side_edge + rim_wave * 0.90) / max(0.18 * min(world_width_hu, world_height_hu), 2400.0)) * land_mask
+    rim_mask = np.maximum(np.maximum(inland_back_t, inland_rim_t), side_rim_t)
+    rim_boost = (0.36 + 0.64 * ridges) * relief_scale * 0.68 * rim_mask
+    heights = heights + rim_boost
+
+    # 4. Layout-authoritative sculpting: routes, bases, resources, build plots, junctions stay dry & playable.
+    pad_fields = organic_pad_fields(seed, world_width_hu, world_height_hu, sampling, symmetry=sym)
     # Sculpt fractured wave-cut coastal ridges into inland highlands before layout blending.
     heights = heights + (headland_fracture - 0.35) * 0.22 * relief_scale * (inland_ridge_t ** 1.1)
 
@@ -277,8 +284,15 @@ def generate_coast(
         shelves = terraced(heights, step, 0.45 * step * drift)
         heights = heights * (1.0 - 0.65 * cliff_zone) + shelves * (0.65 * cliff_zone)
 
-    # 6. Dramatic offshore jagged rocky skerries rising out of deep bay water (strictly clear of routes/pads).
-    offshore_zone = smoothstep((-dist_inland_hu - 450.0) / 700.0) * (1.0 - smoothstep((-dist_inland_hu - 0.24 * coast_span) / 900.0))
+    # 6. Dramatic offshore jagged rocky skerries rising out of deep bay water (strictly clear of routes/pads,
+    #    and offset from the mirror symmetry plane so they never form a Rorschach inkblot dead-center).
+    along_axis = np.abs(grid_x) if sea_edge == "south" else np.abs(grid_y)
+    axis_clear = smoothstep((along_axis - 420.0) / 960.0)
+    offshore_zone = (
+        smoothstep((-dist_inland_hu - 480.0) / 700.0)
+        * (1.0 - smoothstep((-dist_inland_hu - 0.22 * coast_span) / 900.0))
+        * axis_clear
+    )
     stack_noise = domain_warped_fbm(
         seed, 467, world_width_hu, world_height_hu, sampling,
         wavelengths_hu=((2800.0, 0.55), (1200.0, 0.30), (580.0, 0.15)),
@@ -323,8 +337,8 @@ def generate_coast(
         sharp=False, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields,
     )
 
-    # Guarantee open sea border stays cleanly submerged (except subtle side headlands at inland edges).
-    sea_border_t = smoothstep((0.06 - inland_u) / 0.06) * (1.0 - play_protect)
+    # Guarantee the entire open-sea border stays cleanly submerged for seamless 3D-skybox ocean docking.
+    sea_border_t = smoothstep((0.08 - inland_u) / 0.08) * (1.0 - play_protect)
     heights = heights * (1.0 - sea_border_t) + np.minimum(heights, COAST_WATER_LEVEL_HU - 140.0) * sea_border_t
 
     floor_protect = (play_protect >= 0.45) | (heights <= COAST_WATER_LEVEL_HU + 24.0)

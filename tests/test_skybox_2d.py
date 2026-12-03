@@ -207,3 +207,52 @@ def test_convert_skybox_panorama_and_starter_env_sun_integration(tmp_path: Path)
     # Sanity check face_directions returns unit vectors.
     wx, wy, wz = face_directions("up", 16)
     assert np.allclose(wx * wx + wy * wy + wz * wz, 1.0, atol=1e-6)
+
+
+def test_horizon_color_extraction_from_faces_vtf_and_warm_cool_lighting_balance(tmp_path: Path) -> None:
+    from source.skybox_2d import (
+        decode_dxt1,
+        extract_horizon_color_from_faces,
+        extract_horizon_color_from_vtf_dir,
+        read_vtf_72_rgb,
+        resolve_skybox_horizon_color,
+    )
+
+    # 1. Cubemap faces with blue zenith, dark ground, and distinct misty-gold horizon band (196, 184, 162).
+    faces: dict[str, np.ndarray] = {}
+    for suffix in ("ft", "bk", "lf", "rt"):
+        img = np.zeros((64, 64, 3), dtype=np.uint8)
+        img[:22, :, :] = (70, 120, 210)
+        img[22:36, :, :] = (196, 184, 162)
+        img[36:, :, :] = (50, 55, 45)
+        faces[suffix] = img
+        write_vtf_72_dxt1(img, tmp_path / f"haze_dxt{suffix}.vtf")
+        write_vtf_72_bgr888(img, tmp_path / f"haze_bgr{suffix}.vtf")
+
+    assert extract_horizon_color_from_faces(faces) == "196 184 162"
+    assert extract_horizon_color_from_vtf_dir("haze_bgr", tmp_path) == "196 184 162"
+    dxt_color = extract_horizon_color_from_vtf_dir("haze_dxt", tmp_path)
+    assert dxt_color is not None
+    dr, dg, db = (int(v) for v in dxt_color.split())
+    assert abs(dr - 196) <= 10 and abs(dg - 184) <= 10 and abs(db - 162) <= 10
+
+    # Round-trip check for DXT1 decode + read_vtf_72_rgb.
+    decoded_vtf = read_vtf_72_rgb(tmp_path / "haze_dxtft.vtf")
+    assert decoded_vtf is not None and decoded_vtf.shape == (64, 64, 3)
+    raw_vtf = (tmp_path / "haze_dxtft.vtf").read_bytes()
+    assert np.array_equal(decode_dxt1(raw_vtf[80:], 64, 64), decoded_vtf)
+
+    # Known skybox fallback when no faces/VTFs are provided.
+    known_fog = resolve_skybox_horizon_color("empsky_day3_")
+    assert len(known_fog.split()) == 3
+    assert resolve_skybox_horizon_color("haze_bgr", skybox_dirs=(tmp_path,)) == "196 184 162"
+
+    # 2. Even when an HDR sun clips to sterile neutral white (1, 1, 1), extract_atmosphere
+    #    balances warm direct sunlight (R > B) against cooler sky ambient (B > R).
+    pano = np.full((64, 128, 3), (0.35, 0.40, 0.42), dtype=np.float32)
+    pano[10:14, 30:34, :] = 60.0  # clipped neutral white sun core
+    atmo = extract_atmosphere(pano, is_hdr=True)
+    sr, sg, sb, _ = (int(v) for v in atmo.sun_light.split())
+    ar, ag, ab, _ = (int(v) for v in atmo.ambient_light.split())
+    assert sr > sb
+    assert ab > ar

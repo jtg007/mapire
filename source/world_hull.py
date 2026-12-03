@@ -10,6 +10,7 @@ import numpy as np
 from core.project_state import BorderStyle
 from core.terrain.canyon import VistaOpening
 from core.terrain.heightfield import HeightField
+from core.terrain.skybox_ring import procedural_vista_openings
 
 from .vmf.brush import axis_aligned_texture_axes, box_solid
 from .vmf.document import Point3D, Solid
@@ -78,6 +79,52 @@ def _sloped_cap(
     return replace(solid, sides=tuple(sides))
 
 
+def _default_vista_seed(heightfield: HeightField) -> int:
+    """Derive a deterministic integer seed from border samples when caller passes ``seed=None``."""
+
+    vals = np.asarray(heightfield.values, dtype=np.float64)
+    border = np.concatenate((vals[0, :], vals[-1, :], vals[:, 0], vals[:, -1]))
+    scaled = np.round(border * 10.0).astype(np.int64)
+    checksum = int(np.sum((scaled & 0xFFFF) * (np.arange(scaled.size, dtype=np.int64) + 1)))
+    return (checksum ^ int(round(heightfield.world_width_hu)) ^ (int(round(heightfield.world_height_hu)) << 5)) & 0x7FFFFFFF
+
+
+def _span_in_openings(edge_name: str, start: float, stop: float, openings: tuple[VistaOpening, ...]) -> bool:
+    mid = 0.5 * (start + stop)
+    for opening in openings:
+        if opening.edge != edge_name:
+            continue
+        if abs(mid - opening.center_hu) <= opening.half_width_hu:
+            return True
+    return False
+
+
+def _vista_clip_box_for_opening(
+    opening: VistaOpening,
+    *,
+    half_x: float,
+    half_y: float,
+    floor: float,
+    ceiling: float,
+) -> tuple[float, float, float, float, float, float]:
+    span = opening.half_width_hu + opening.transition_hu + 256.0
+    t = VISTA_CLIP_THICKNESS_HU
+    inset = min(VISTA_CLIP_INSET_HU, half_x * 0.25, half_y * 0.25)
+    if opening.edge == "north":
+        x0, x1 = max(-half_x, opening.center_hu - span), min(half_x, opening.center_hu + span)
+        y0, y1 = half_y - inset - t, half_y - inset
+    elif opening.edge == "south":
+        x0, x1 = max(-half_x, opening.center_hu - span), min(half_x, opening.center_hu + span)
+        y0, y1 = -half_y + inset, -half_y + inset + t
+    elif opening.edge == "east":
+        x0, x1 = half_x - inset - t, half_x - inset
+        y0, y1 = max(-half_y, opening.center_hu - span), min(half_y, opening.center_hu + span)
+    else:
+        x0, x1 = -half_x + inset, -half_x + inset + t
+        y0, y1 = max(-half_y, opening.center_hu - span), min(half_y, opening.center_hu + span)
+    return (x0, x1, y0, y1, floor, ceiling)
+
+
 def build_world_hull(
     heightfield: HeightField,
     border_style: BorderStyle,
@@ -89,11 +136,19 @@ def build_world_hull(
     seamless_skybox_rim: bool = False,
     border_material_override: str | None = None,
     open_water_edges: tuple[str, ...] = (),
+    openings: tuple[VistaOpening, ...] = (),
+    seed: int | None = None,
+    procedural_vistas: bool = True,
+    include_vista_clips: bool | None = None,
 ) -> tuple[Solid, ...]:
     """Seal the perimeter with an opaque lower rim and sky above it.
 
     Each rim segment and its sky brush share a cap. Their combined collision
     fills the full side up to the sky ceiling, leaving no ledge behind the rim.
+    For closed ``ROCK_EDGE`` perimeters, 2 to 4 procedural valley/gorge vista
+    openings replace the opaque rock wall with leak-tight ``tools/toolsskybox``
+    and inset ``tools/toolsclip`` barriers so players/vehicles see out into the
+    3D skybox without leaks or walking off the map.
     When ``seamless_skybox_rim`` is True and ``border_style`` is ``ROCK_EDGE``,
     the perimeter walls use pure ``tools/toolsskybox`` so the 3D-skybox mountain
     ring continues the canyon rim seamlessly without a dark vertical rock fence.
@@ -143,7 +198,48 @@ def build_world_hull(
                 material=_SKY,
             )
             hull.append(replace(solid, visgroup_id=visgroup_id))
+        if include_vista_clips:
+            effective_openings = (
+                openings
+                if len(openings) >= 2 or not procedural_vistas
+                else procedural_vista_openings(
+                    heightfield,
+                    seed=seed if seed is not None else _default_vista_seed(heightfield),
+                    open_water_edges=open_water_edges,
+                    existing_openings=openings,
+                )
+            )
+            clip_floor = float(field.min()) - 256.0
+            for opening in effective_openings:
+                cx0, cx1, cy0, cy1, cz0, cz1 = _vista_clip_box_for_opening(
+                    opening, half_x=half_x, half_y=half_y, floor=clip_floor, ceiling=ceiling
+                )
+                clip_solid = box_solid(
+                    next_id=first_id + 7 * len(hull),
+                    min_x_hu=cx0,
+                    max_x_hu=cx1,
+                    min_y_hu=cy0,
+                    max_y_hu=cy1,
+                    min_z_hu=cz0,
+                    max_z_hu=cz1,
+                    material=_CLIP,
+                )
+                hull.append(replace(clip_solid, visgroup_id=visgroup_id))
         return tuple(hull)
+
+    effective_openings: tuple[VistaOpening, ...] = ()
+    if border_style is BorderStyle.ROCK_EDGE:
+        if len(openings) >= 2:
+            effective_openings = openings
+        elif procedural_vistas:
+            effective_openings = procedural_vista_openings(
+                heightfield,
+                seed=seed if seed is not None else _default_vista_seed(heightfield),
+                open_water_edges=open_water_edges,
+                existing_openings=openings,
+            )
+        else:
+            effective_openings = openings
 
     edge_samples = (field[0, :], field[-1, :], field[:, 0], field[:, -1])
     if border_style is BorderStyle.ROCK_EDGE:
@@ -171,6 +267,7 @@ def build_world_hull(
         ("west", False, -outer_x, -half_x, 3, y, west),
         ("east", False, half_x, outer_x, 2, y, east),
     )
+    opened_any_vista: set[int] = set()
     for edge_name, along_x, cross_start, cross_stop, inward, positions, crests in edges:
         if edge_name in open_set:
             x0, x1, y0, y1 = (
@@ -188,6 +285,19 @@ def build_world_hull(
         spans = zip(positions[:-1], positions[1:], crests[:-1], crests[1:], strict=True)
         for start, stop, start_z, stop_z in spans:
             x0, x1, y0, y1 = (start, stop, cross_start, cross_stop) if along_x else (cross_start, cross_stop, start, stop)
+            if effective_openings and _span_in_openings(edge_name, float(start), float(stop), effective_openings):
+                # Open this vista span with a full-height leak-tight tools/toolsskybox brush.
+                solid = box_solid(
+                    next_id=first_id + 7 * len(hull),
+                    min_x_hu=x0, max_x_hu=x1, min_y_hu=y0, max_y_hu=y1,
+                    min_z_hu=floor, max_z_hu=ceiling, material=_SKY,
+                )
+                hull.append(replace(solid, visgroup_id=visgroup_id))
+                mid = 0.5 * (float(start) + float(stop))
+                for idx_op, op in enumerate(effective_openings):
+                    if op.edge == edge_name and abs(mid - op.center_hu) <= op.half_width_hu:
+                        opened_any_vista.add(idx_op)
+                continue
             for bottom, top, join, surface, scale in (
                 (floor, start_z, 0, material, texture_scale),
                 (start_z, ceiling, 1, _SKY, 0.25),
@@ -202,6 +312,24 @@ def build_world_hull(
                 uaxis, vaxis = axis_aligned_texture_axes(sides[inward].plane, scale)
                 sides[inward] = replace(sides[inward], material=surface, uaxis=uaxis, vaxis=vaxis, lightmapscale=64)
                 hull.append(replace(solid, sides=tuple(sides), visgroup_id=visgroup_id))
+
+    if effective_openings and (include_vista_clips is not False):
+        clip_floor = float(field.min()) - 256.0
+        for opening in effective_openings:
+            cx0, cx1, cy0, cy1, cz0, cz1 = _vista_clip_box_for_opening(
+                opening, half_x=half_x, half_y=half_y, floor=clip_floor, ceiling=ceiling
+            )
+            clip_solid = box_solid(
+                next_id=first_id + 7 * len(hull),
+                min_x_hu=cx0,
+                max_x_hu=cx1,
+                min_y_hu=cy0,
+                max_y_hu=cy1,
+                min_z_hu=cz0,
+                max_z_hu=cz1,
+                material=_CLIP,
+            )
+            hull.append(replace(clip_solid, visgroup_id=visgroup_id))
     return tuple(hull)
 
 
@@ -226,21 +354,9 @@ def build_vista_clip_brushes(
     ceiling = float(heightfield.values.max()) + HULL_CEILING_CLEARANCE_HU
     solids: list[Solid] = []
     for opening in openings:
-        span = opening.half_width_hu + opening.transition_hu + 256.0
-        t = VISTA_CLIP_THICKNESS_HU
-        inset = VISTA_CLIP_INSET_HU
-        if opening.edge == "north":
-            x0, x1 = max(-half_x, opening.center_hu - span), min(half_x, opening.center_hu + span)
-            y0, y1 = half_y - inset - t, half_y - inset
-        elif opening.edge == "south":
-            x0, x1 = max(-half_x, opening.center_hu - span), min(half_x, opening.center_hu + span)
-            y0, y1 = -half_y + inset, -half_y + inset + t
-        elif opening.edge == "east":
-            x0, x1 = half_x - inset - t, half_x - inset
-            y0, y1 = max(-half_y, opening.center_hu - span), min(half_y, opening.center_hu + span)
-        else:
-            x0, x1 = -half_x + inset, -half_x + inset + t
-            y0, y1 = max(-half_y, opening.center_hu - span), min(half_y, opening.center_hu + span)
+        x0, x1, y0, y1, cz0, cz1 = _vista_clip_box_for_opening(
+            opening, half_x=half_x, half_y=half_y, floor=floor, ceiling=ceiling
+        )
         first_id = ids.allocate()
         for _ in range(6):
             ids.allocate()
@@ -250,8 +366,8 @@ def build_vista_clip_brushes(
             max_x_hu=x1,
             min_y_hu=y0,
             max_y_hu=y1,
-            min_z_hu=floor,
-            max_z_hu=ceiling,
+            min_z_hu=cz0,
+            max_z_hu=cz1,
             material=_CLIP,
         )
         solids.append(replace(solid, visgroup_id=visgroup_id))
