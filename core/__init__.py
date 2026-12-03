@@ -55,6 +55,7 @@ from .commands import (
     SetTerrainAnalysisSettings,
     SetMinimapSettings,
     SetWalkabilityModeCommand,
+    UpdateJunction,
     UpdateResource,
     UpdateRoute,
 )
@@ -224,7 +225,13 @@ from .minimap import (
     render_minimap,
     save_minimap_png,
 )
-from .validation import ensure_valid, validate_project_state
+from .validation import (
+    DEFAULT_RAMP_FEASIBILITY_MAX_SLOPE_DEG,
+    ensure_valid,
+    validate_project_state,
+    validate_project_warnings,
+    validate_ramp_feasibility,
+)
 
 __all__ = [
     "Base",
@@ -265,6 +272,7 @@ __all__ = [
     "has_layout",
     "layout_signature",
     "pick_random_variant",
+    "UpdateJunction",
     "UpdateManualProp",
     "UpdateResource",
     "SculptKind",
@@ -408,7 +416,10 @@ __all__ = [
     "road_surface_height",
     "save_project",
     "serialize_project",
+    "DEFAULT_RAMP_FEASIBILITY_MAX_SLOPE_DEG",
     "validate_project_state",
+    "validate_project_warnings",
+    "validate_ramp_feasibility",
     "analyze_layout",
     "AnalysisSettings",
     "SlopeField",

@@ -669,3 +669,98 @@ def test_quad_xy_completes_three_of_four_corners_and_preserves_plot_factions() -
     assert len(be_plots) == 2 and all(p.x < 0.0 for p in be_plots)
     assert len(nf_plots) == 2 and all(p.x > 0.0 for p in nf_plots)
     assert not fix_symmetry(res.state, SymmetryFixOptions(mode=SymmetryMode.QUAD_XY)).changed
+
+
+def test_fix_symmetry_balances_and_mirrors_node_heights_radius_and_variation() -> None:
+    from ui import ProjectController
+
+    state = _base_state(
+        resources=(
+            Resource("res-a", -2000.0, 1200.0, base_height=128.0),
+            Resource("res-b", 2000.0, -1200.0, base_height=256.0),
+            Resource("res-one", -1200.0, -2400.0, base_height=-160.0),
+        ),
+        junctions=(
+            Junction("j-a", -1000.0, 800.0, base_height=64.0, radius=768.0, height_variation=16.0),
+            Junction("j-b", 1000.0, -800.0, base_height=192.0, radius=1024.0, height_variation=48.0),
+            Junction("j-one", -2600.0, 1600.0, base_height=-128.0, radius=640.0, height_variation=24.0),
+        ),
+        routes=(
+            Route(
+                "r-a",
+                RouteType.SIDE,
+                (Point2D(-4000.0, 0.0), Point2D(-1000.0, 800.0)),
+                512.0,
+                RouteEndpoint.base(Faction.BE),
+                RouteEndpoint.junction("j-a"),
+                height_variation=16.0,
+            ),
+            Route(
+                "r-b",
+                RouteType.SIDE,
+                (Point2D(4000.0, 0.0), Point2D(1000.0, -800.0)),
+                512.0,
+                RouteEndpoint.base(Faction.NF),
+                RouteEndpoint.junction("j-b"),
+                height_variation=48.0,
+            ),
+            Route(
+                "r-one",
+                RouteType.SIDE,
+                (Point2D(-4000.0, 0.0), Point2D(-2600.0, 1600.0)),
+                384.0,
+                RouteEndpoint.base(Faction.BE),
+                RouteEndpoint.junction("j-one"),
+                height_variation=24.0,
+            ),
+        ),
+    )
+
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res.changed
+    res_map = {r.resource_id: r for r in res.state.resources}
+    assert res_map["res-a"].base_height == pytest.approx(192.0)
+    assert res_map["res-b"].base_height == pytest.approx(192.0)
+    # Unmatched negative-height resource is mirrored with exact same base_height
+    mirrored_res = [r for r in res.state.resources if r.resource_id not in {"res-a", "res-b", "res-one"}]
+    assert len(mirrored_res) == 1
+    assert mirrored_res[0].base_height == pytest.approx(-160.0)
+
+    j_map = {j.junction_id: j for j in res.state.junctions}
+    assert j_map["j-a"].base_height == pytest.approx(128.0)
+    assert j_map["j-b"].base_height == pytest.approx(128.0)
+    assert j_map["j-a"].radius == pytest.approx(896.0)
+    assert j_map["j-b"].radius == pytest.approx(896.0)
+    assert j_map["j-a"].height_variation == pytest.approx(32.0)
+    assert j_map["j-b"].height_variation == pytest.approx(32.0)
+    mirrored_j = [j for j in res.state.junctions if j.junction_id not in {"j-a", "j-b", "j-one"}]
+    assert len(mirrored_j) == 1
+    assert mirrored_j[0].base_height == pytest.approx(-128.0)
+    assert mirrored_j[0].radius == pytest.approx(640.0)
+    assert mirrored_j[0].height_variation == pytest.approx(24.0)
+
+    r_map = {r.route_id: r for r in res.state.routes}
+    assert r_map["r-a"].height_variation == pytest.approx(32.0)
+    assert r_map["r-b"].height_variation == pytest.approx(32.0)
+    mirrored_r = [r for r in res.state.routes if r.route_id not in {"r-a", "r-b", "r-one"}]
+    assert len(mirrored_r) == 1
+    assert mirrored_r[0].height_variation == pytest.approx(24.0)
+
+    # Live controller symmetry mirrors edits atomically in one undo step
+    ctrl = ProjectController(res.state)
+    ctrl.update_junction("j-a", base_height=320.0, radius=1152.0, height_variation=40.0, symmetry_mode=SymmetryMode.POINT_180)
+    assert ctrl.junction("j-a").base_height == pytest.approx(320.0)
+    assert ctrl.junction("j-b").base_height == pytest.approx(320.0)
+    assert ctrl.junction("j-b").radius == pytest.approx(1152.0)
+    assert ctrl.junction("j-b").height_variation == pytest.approx(40.0)
+    ctrl.undo()
+    assert ctrl.junction("j-a").base_height == pytest.approx(128.0)
+    assert ctrl.junction("j-b").base_height == pytest.approx(128.0)
+
+    ctrl.update_resource("res-a", base_height=-96.0, keep_barracks_spot=True, symmetry_mode=SymmetryMode.POINT_180)
+    assert ctrl.resource("res-a").base_height == pytest.approx(-96.0)
+    assert ctrl.resource("res-b").base_height == pytest.approx(-96.0)
+
+    ctrl.set_route_height_variation("r-a", 56.0, symmetry_mode=SymmetryMode.POINT_180)
+    assert ctrl.route("r-a").height_variation == pytest.approx(56.0)
+    assert ctrl.route("r-b").height_variation == pytest.approx(56.0)

@@ -125,3 +125,51 @@ def test_atomic_save_preserves_existing_file_on_replace_failure(tmp_path, monkey
     assert error.value.code == "save_failed"
     assert path.read_text(encoding="utf-8") == original
     assert load_project(path) == phase1_project()
+
+
+def test_backward_compatible_load_without_new_height_radius_variation_fields() -> None:
+    payload = project_to_dict(phase1_project())
+    for res in payload["resources"]:
+        res.pop("base_height", None)
+    for junc in payload["junctions"]:
+        junc.pop("base_height", None)
+        junc.pop("radius", None)
+        junc.pop("height_variation", None)
+    for route in payload["routes"]:
+        route.pop("height_variation", None)
+
+    loaded = deserialize_project(json.dumps(payload))
+    assert all(r.base_height == 0.0 for r in loaded.resources)
+    assert all(j.base_height == 0.0 and j.radius is None and j.height_variation == 0.0 for j in loaded.junctions)
+    assert all(r.height_variation == 0.0 for r in loaded.routes)
+
+
+def test_roundtrip_persists_base_height_radius_and_height_variation(tmp_path) -> None:
+    from core import Junction
+
+    base = phase1_project()
+    custom = replace(
+        base,
+        resources=(
+            replace(base.resources[0], base_height=-256.0),
+            *base.resources[1:],
+        ),
+        junctions=(
+            Junction("j-custom", 128.0, -256.0, base_height=320.0, radius=1024.0, height_variation=36.0),
+            *base.junctions,
+        ),
+        routes=(
+            replace(base.routes[0], height_variation=48.0),
+            *base.routes[1:],
+        ),
+    )
+    path = tmp_path / "custom_heights.tgv2.json"
+    save_project(custom, path)
+    loaded = load_project(path)
+    assert loaded == custom
+    assert serialize_project(loaded) == serialize_project(custom)
+    assert loaded.resources[0].base_height == -256.0
+    assert loaded.junctions[0].base_height == 320.0
+    assert loaded.junctions[0].radius == 1024.0
+    assert loaded.junctions[0].height_variation == 36.0
+    assert loaded.routes[0].height_variation == 48.0

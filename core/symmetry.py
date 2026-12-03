@@ -1642,10 +1642,20 @@ def _fix_symmetry_quad_xy(
                 _propagate_endpoint_deltas(r.points, ds, de, half_w, half_h), s_pos, e_pos
             )
         adjusted_routes.append(
-            Route(r.route_id, r.route_type, adj_pts, r.width_hu, r.start_endpoint, r.end_endpoint, adj_cp)
+            Route(
+                r.route_id,
+                r.route_type,
+                adj_pts,
+                r.width_hu,
+                r.start_endpoint,
+                r.end_endpoint,
+                adj_cp,
+                height_variation=r.height_variation,
+            )
         )
 
     orig_res_by_id = {r.resource_id: r for r in state.resources}
+    orig_junc_by_id = {j.junction_id: j for j in state.junctions}
     staged = ensure_valid(
         replace(
             state,
@@ -1658,10 +1668,21 @@ def _fix_symmetry_quad_xy(
                     pt.y,
                     value_multiplier=orig_res_by_id[rid].value_multiplier if rid in orig_res_by_id else 1.0,
                     barracks_spot=orig_res_by_id[rid].barracks_spot if rid in orig_res_by_id else None,
+                    base_height=orig_res_by_id[rid].base_height if rid in orig_res_by_id else 0.0,
                 )
                 for rid, pt in sorted(res_nodes, key=lambda x: x[0])
             ),
-            junctions=tuple(Junction(jid, pt.x, pt.y) for jid, pt in sorted(junc_nodes, key=lambda x: x[0])),
+            junctions=tuple(
+                Junction(
+                    jid,
+                    pt.x,
+                    pt.y,
+                    base_height=orig_junc_by_id[jid].base_height if jid in orig_junc_by_id else 0.0,
+                    radius=orig_junc_by_id[jid].radius if jid in orig_junc_by_id else None,
+                    height_variation=orig_junc_by_id[jid].height_variation if jid in orig_junc_by_id else 0.0,
+                )
+                for jid, pt in sorted(junc_nodes, key=lambda x: x[0])
+            ),
             routes=tuple(adjusted_routes),
             terrain_result=None,
         )
@@ -2289,28 +2310,79 @@ def fix_symmetry(
     )
 
     orig_res_by_id = {r.resource_id: r for r in state.resources}
+    orig_junc_by_id = {j.junction_id: j for j in state.junctions}
 
-    def _resource_meta(rid: str, pt: Point2D) -> tuple[float, bool | None]:
+    def _resource_meta(rid: str, pt: Point2D) -> tuple[float, bool | None, float]:
         orig = orig_res_by_id.get(rid)
         partner_key = node_partner.get((EndpointKind.RESOURCE, rid))
         partner_orig = orig_res_by_id.get(partner_key[1]) if partner_key is not None else None
         if is_mirror_one:
             side = _side_sign(pt, mode, source_base, target_base, source_faction, axis_tol)
             if side >= 0 and orig is not None:
-                return orig.value_multiplier, orig.barracks_spot
+                return orig.value_multiplier, orig.barracks_spot, float(orig.base_height)
             if side < 0 and partner_orig is not None:
-                return partner_orig.value_multiplier, partner_orig.barracks_spot
+                return partner_orig.value_multiplier, partner_orig.barracks_spot, float(partner_orig.base_height)
+        if orig is not None and partner_orig is not None and partner_orig.resource_id != orig.resource_id:
+            avg_bh = 0.5 * (float(orig.base_height) + float(partner_orig.base_height))
+            return orig.value_multiplier, orig.barracks_spot, avg_bh
         if orig is not None:
-            return orig.value_multiplier, orig.barracks_spot
+            return orig.value_multiplier, orig.barracks_spot, float(orig.base_height)
         if partner_orig is not None:
-            return partner_orig.value_multiplier, partner_orig.barracks_spot
-        return 1.0, None
+            return partner_orig.value_multiplier, partner_orig.barracks_spot, float(partner_orig.base_height)
+        return 1.0, None, 0.0
+
+    def _junction_meta(jid: str, pt: Point2D) -> tuple[float, float | None, float]:
+        orig = orig_junc_by_id.get(jid)
+        partner_key = node_partner.get((EndpointKind.JUNCTION, jid))
+        partner_orig = orig_junc_by_id.get(partner_key[1]) if partner_key is not None else None
+        if is_mirror_one:
+            side = _side_sign(pt, mode, source_base, target_base, source_faction, axis_tol)
+            if side >= 0 and orig is not None:
+                return float(orig.base_height), orig.radius, float(orig.height_variation)
+            if side < 0 and partner_orig is not None:
+                return float(partner_orig.base_height), partner_orig.radius, float(partner_orig.height_variation)
+        if orig is not None and partner_orig is not None and partner_orig.junction_id != orig.junction_id:
+            avg_bh = 0.5 * (float(orig.base_height) + float(partner_orig.base_height))
+            avg_hv = 0.5 * (float(orig.height_variation) + float(partner_orig.height_variation))
+            if orig.radius is not None and partner_orig.radius is not None:
+                avg_r: float | None = 0.5 * (float(orig.radius) + float(partner_orig.radius))
+            elif orig.radius is not None:
+                avg_r = float(orig.radius)
+            elif partner_orig.radius is not None:
+                avg_r = float(partner_orig.radius)
+            else:
+                avg_r = None
+            return avg_bh, avg_r, avg_hv
+        if orig is not None:
+            return float(orig.base_height), orig.radius, float(orig.height_variation)
+        if partner_orig is not None:
+            return float(partner_orig.base_height), partner_orig.radius, float(partner_orig.height_variation)
+        return 0.0, None, 0.0
 
     new_resources = tuple(
-        Resource(rid, pt.x, pt.y, value_multiplier=_resource_meta(rid, pt)[0], barracks_spot=_resource_meta(rid, pt)[1])
+        Resource(
+            rid,
+            pt.x,
+            pt.y,
+            value_multiplier=meta[0],
+            barracks_spot=meta[1],
+            base_height=meta[2],
+        )
         for rid, pt in sorted(res_nodes, key=lambda x: x[0])
+        for meta in (_resource_meta(rid, pt),)
     )
-    new_junctions = tuple(Junction(jid, pt.x, pt.y) for jid, pt in sorted(junc_nodes, key=lambda x: x[0]))
+    new_junctions = tuple(
+        Junction(
+            jid,
+            pt.x,
+            pt.y,
+            base_height=meta[0],
+            radius=meta[1],
+            height_variation=meta[2],
+        )
+        for jid, pt in sorted(junc_nodes, key=lambda x: x[0])
+        for meta in (_junction_meta(jid, pt),)
+    )
 
     # ------------------------------------------------------------------ 3. Routes
     new_routes: list[Route] = []
@@ -2339,7 +2411,16 @@ def fix_symmetry(
                         s_pos, e_pos,
                     )
                     new_routes.append(
-                        Route(r.route_id, r.route_type, axis_pts, r.width_hu, r.start_endpoint, r.end_endpoint, None)
+                        Route(
+                            r.route_id,
+                            r.route_type,
+                            axis_pts,
+                            r.width_hu,
+                            r.start_endpoint,
+                            r.end_endpoint,
+                            None,
+                            height_variation=r.height_variation,
+                        )
                     )
                     routes_self_sym += 1
                 elif side >= 0:
@@ -2350,7 +2431,16 @@ def fix_symmetry(
                         else None
                     )
                     new_routes.append(
-                        Route(r.route_id, r.route_type, clamped, r.width_hu, r.start_endpoint, r.end_endpoint, cp)
+                        Route(
+                            r.route_id,
+                            r.route_type,
+                            clamped,
+                            r.width_hu,
+                            r.start_endpoint,
+                            r.end_endpoint,
+                            cp,
+                            height_variation=r.height_variation,
+                        )
                     )
                     ps = node_partner.get(s_key) if s_key else None
                     pe = node_partner.get(e_key) if e_key else None
@@ -2360,7 +2450,18 @@ def fix_symmetry(
                         mir_cp = tuple(transform_point(p, mode) for p in cp) if cp is not None else None
                         mir_start = RouteEndpoint(ps[0], ps[1]) if ps is not None else None
                         mir_end = RouteEndpoint(pe[0], pe[1]) if pe is not None else None
-                        new_routes.append(Route(mir_id, r.route_type, mir_pts, r.width_hu, mir_start, mir_end, mir_cp))
+                        new_routes.append(
+                            Route(
+                                mir_id,
+                                r.route_type,
+                                mir_pts,
+                                r.width_hu,
+                                mir_start,
+                                mir_end,
+                                mir_cp,
+                                height_variation=r.height_variation,
+                            )
+                        )
                         routes_mirrored += 1
                 continue
 
@@ -2380,7 +2481,18 @@ def fix_symmetry(
                         [clamp_symmetric(project_to_axis(p, mode), half_w, half_h) for p in r.points],
                         s_pt, e_pt,
                     )
-                    new_routes.append(Route(r.route_id, r.route_type, axis_pts, r.width_hu, r.start_endpoint, r.end_endpoint, None))
+                    new_routes.append(
+                        Route(
+                            r.route_id,
+                            r.route_type,
+                            axis_pts,
+                            r.width_hu,
+                            r.start_endpoint,
+                            r.end_endpoint,
+                            None,
+                            height_variation=r.height_variation,
+                        )
+                    )
                     routes_self_sym += 1
                 else:
                     mid_side = _side_sign(_sample_polyline(r.points, 0.5), mode, source_base, target_base, source_faction, axis_tol)
@@ -2389,11 +2501,33 @@ def fix_symmetry(
                         cp_a = _ensure_valid_polyline(r.control_points, s_pt, e_pt) if r.control_points is not None else None
                         if cp_a is not None:
                             pts_a = _ensure_valid_polyline(evaluate_catmull_rom(cp_a), s_pt, e_pt)
-                        new_routes.append(Route(r.route_id, r.route_type, pts_a, r.width_hu, r.start_endpoint, r.end_endpoint, cp_a))
+                        new_routes.append(
+                            Route(
+                                r.route_id,
+                                r.route_type,
+                                pts_a,
+                                r.width_hu,
+                                r.start_endpoint,
+                                r.end_endpoint,
+                                cp_a,
+                                height_variation=r.height_variation,
+                            )
+                        )
                         mir_id = _next_id("route-sym", used_node_route_ids)
                         mir_pts = tuple(transform_point(p, mode) for p in pts_a)
                         mir_cp = tuple(transform_point(p, mode) for p in cp_a) if cp_a is not None else None
-                        new_routes.append(Route(mir_id, r.route_type, mir_pts, r.width_hu, r.start_endpoint, r.end_endpoint, mir_cp))
+                        new_routes.append(
+                            Route(
+                                mir_id,
+                                r.route_type,
+                                mir_pts,
+                                r.width_hu,
+                                r.start_endpoint,
+                                r.end_endpoint,
+                                mir_cp,
+                                height_variation=r.height_variation,
+                            )
+                        )
                         routes_mirrored += 1
                 continue
 
@@ -2414,7 +2548,18 @@ def fix_symmetry(
                     pts_a = _ensure_valid_polyline(evaluate_catmull_rom(cp_a), s_pt, e_pt)
                 else:
                     pts_a = _ensure_valid_polyline(pts_a, s_pt, e_pt)
-                new_routes.append(Route(r.route_id, r.route_type, pts_a, r.width_hu, r.start_endpoint, r.end_endpoint, cp_a))
+                new_routes.append(
+                    Route(
+                        r.route_id,
+                        r.route_type,
+                        pts_a,
+                        r.width_hu,
+                        r.start_endpoint,
+                        r.end_endpoint,
+                        cp_a,
+                        height_variation=r.height_variation,
+                    )
+                )
                 mir_id = _next_id("route-sym", used_node_route_ids)
                 mir_pts = tuple(transform_point(p, mode) for p in pts_a)
                 mir_cp = tuple(transform_point(p, mode) for p in cp_a) if cp_a is not None else None
@@ -2427,6 +2572,7 @@ def fix_symmetry(
                         RouteEndpoint(ps_key[0], ps_key[1]),
                         RouteEndpoint(pe_key[0], pe_key[1]),
                         mir_cp,
+                        height_variation=r.height_variation,
                     )
                 )
                 routes_mirrored += 1
@@ -2459,6 +2605,7 @@ def fix_symmetry(
                             RouteEndpoint(src_key[0], src_key[1]),
                             RouteEndpoint(partner_key[0], partner_key[1]),
                             None,
+                            height_variation=r.height_variation,
                         )
                     )
                     routes_self_sym += 1
@@ -2497,7 +2644,16 @@ def fix_symmetry(
                 routes_self_sym += 1
                 max_shift = max(max_shift, shift)
             new_routes.append(
-                Route(r.route_id, r.route_type, new_pts, r.width_hu, r.start_endpoint, r.end_endpoint, new_cp)
+                Route(
+                    r.route_id,
+                    r.route_type,
+                    new_pts,
+                    r.width_hu,
+                    r.start_endpoint,
+                    r.end_endpoint,
+                    new_cp,
+                    height_variation=r.height_variation,
+                )
             )
 
         # Case 2: Paired routes
@@ -2523,6 +2679,7 @@ def fix_symmetry(
                 else None
             )
             avg_width = 0.5 * (float(ra.width_hu) + float(rb.width_hu))
+            avg_hv = 0.5 * (float(ra.height_variation) + float(rb.height_variation))
             unified_type = RouteType.MAIN if (ra.route_type is RouteType.MAIN or rb.route_type is RouteType.MAIN) else RouteType.SIDE
 
             shift_a = _curve_max_distance(ra.points, new_pts_a)
@@ -2531,6 +2688,7 @@ def fix_symmetry(
                 shift_a > _SYMMETRY_TOL_HU
                 or shift_b > _SYMMETRY_TOL_HU
                 or abs(ra.width_hu - avg_width) > _SYMMETRY_TOL_HU
+                or abs(ra.height_variation - avg_hv) > _SYMMETRY_TOL_HU
                 or ra.route_type is not unified_type
                 or rb.route_type is not unified_type
             ):
@@ -2538,10 +2696,28 @@ def fix_symmetry(
                 max_shift = max(max_shift, shift_a, shift_b)
 
             new_routes.append(
-                Route(ra.route_id, unified_type, new_pts_a, avg_width, ra.start_endpoint, ra.end_endpoint, new_cp_a)
+                Route(
+                    ra.route_id,
+                    unified_type,
+                    new_pts_a,
+                    avg_width,
+                    ra.start_endpoint,
+                    ra.end_endpoint,
+                    new_cp_a,
+                    height_variation=avg_hv,
+                )
             )
             new_routes.append(
-                Route(rb.route_id, unified_type, new_pts_b, avg_width, rb.start_endpoint, rb.end_endpoint, new_cp_b)
+                Route(
+                    rb.route_id,
+                    unified_type,
+                    new_pts_b,
+                    avg_width,
+                    rb.start_endpoint,
+                    rb.end_endpoint,
+                    new_cp_b,
+                    height_variation=avg_hv,
+                )
             )
 
         # Case 3: Unmatched routes -> smoothly preserve + mirror counterpart
@@ -2564,7 +2740,18 @@ def fix_symmetry(
                     _propagate_endpoint_deltas(r.points, ds, de, half_w, half_h), s_pos, e_pos
                 )
 
-            new_routes.append(Route(r.route_id, r.route_type, adj_pts, r.width_hu, r.start_endpoint, r.end_endpoint, adj_cp))
+            new_routes.append(
+                Route(
+                    r.route_id,
+                    r.route_type,
+                    adj_pts,
+                    r.width_hu,
+                    r.start_endpoint,
+                    r.end_endpoint,
+                    adj_cp,
+                    height_variation=r.height_variation,
+                )
+            )
 
             # Build mirrored counterpart
             ps = node_partner.get(s_key) if s_key else None
@@ -2575,7 +2762,18 @@ def fix_symmetry(
                 mir_cp = tuple(transform_point(p, mode) for p in adj_cp) if adj_cp is not None else None
                 mir_start = RouteEndpoint(ps[0], ps[1]) if ps is not None else None
                 mir_end = RouteEndpoint(pe[0], pe[1]) if pe is not None else None
-                new_routes.append(Route(mir_id, r.route_type, mir_pts, r.width_hu, mir_start, mir_end, mir_cp))
+                new_routes.append(
+                    Route(
+                        mir_id,
+                        r.route_type,
+                        mir_pts,
+                        r.width_hu,
+                        mir_start,
+                        mir_end,
+                        mir_cp,
+                        height_variation=r.height_variation,
+                    )
+                )
                 routes_mirrored += 1
 
     new_routes.sort(key=lambda r: r.route_id)

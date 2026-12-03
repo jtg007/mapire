@@ -12,14 +12,16 @@ class CoreError(Exception):
 
 @dataclass(frozen=True)
 class ValidationIssue:
-    """One machine-readable and human-readable validation problem."""
+    """One machine-readable and human-readable validation problem or warning."""
 
     code: str
     path: str
     message: str
+    severity: str = "error"
 
     def __str__(self) -> str:
-        return f"{self.path}: {self.message} ({self.code})"
+        prefix = "[warning] " if self.severity == "warning" else ""
+        return f"{prefix}{self.path}: {self.message} ({self.code})"
 
 
 class StateValidationError(CoreError, ValueError):

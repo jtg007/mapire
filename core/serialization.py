@@ -199,6 +199,11 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
                     if resource.barracks_spot is not None
                     else {}
                 ),
+                **(
+                    {"base_height": resource.base_height}
+                    if resource.base_height != 0.0
+                    else {}
+                ),
             }
             for resource in state.resources
         ],
@@ -221,7 +226,26 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             for item in state.generated_prop_overrides
         ],
         "junctions": [
-            {"id": junction.junction_id, "x": junction.x, "y": junction.y}
+            {
+                "id": junction.junction_id,
+                "x": junction.x,
+                "y": junction.y,
+                **(
+                    {"base_height": junction.base_height}
+                    if junction.base_height != 0.0
+                    else {}
+                ),
+                **(
+                    {"radius": junction.radius}
+                    if junction.radius is not None
+                    else {}
+                ),
+                **(
+                    {"height_variation": junction.height_variation}
+                    if junction.height_variation != 0.0
+                    else {}
+                ),
+            }
             for junction in state.junctions
         ],
         "routes": [
@@ -235,6 +259,11 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
                 **(
                     {"control_points": [{"x": pt.x, "y": pt.y} for pt in route.control_points]}
                     if route.control_points is not None
+                    else {}
+                ),
+                **(
+                    {"height_variation": route.height_variation}
+                    if route.height_variation != 0.0
                     else {}
                 ),
             }
@@ -373,6 +402,7 @@ def _parse_resource(value: Any, path: str) -> Resource:
         y=_required(raw, "y", path),
         value_multiplier=raw.get("value_multiplier", 1.0),
         barracks_spot=raw.get("barracks_spot"),
+        base_height=raw.get("base_height", 0.0),
     )
 
 
@@ -418,6 +448,9 @@ def _parse_junction(value: Any, path: str) -> Junction:
         junction_id=_required(raw, "id", path),
         x=_required(raw, "x", path),
         y=_required(raw, "y", path),
+        base_height=raw.get("base_height", 0.0),
+        radius=raw.get("radius"),
+        height_variation=raw.get("height_variation", 0.0),
     )
 
 
@@ -464,6 +497,7 @@ def _parse_route(value: Any, path: str, *, endpoints_required: bool) -> Route:
             else None
         ),
         control_points=control_points,
+        height_variation=raw.get("height_variation", 0.0),
     )
 
 

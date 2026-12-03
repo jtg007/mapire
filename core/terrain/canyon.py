@@ -821,6 +821,7 @@ def _smooth_wall_creases(
     *,
     max_laplacian_hu: float = WALL_CREASE_MAX_LAP_HU,
     iterations: int = 5,
+    min_height_hu: float = 0.0,
 ) -> np.ndarray:
     """Excess-only Laplacian relaxation on wall/crest cells to eliminate single-vertex spikes/pits.
 
@@ -832,13 +833,14 @@ def _smooth_wall_creases(
     if heights.shape[0] < 3 or heights.shape[1] < 3 or max_laplacian_hu <= 0.0:
         return heights
     out = heights.astype(np.float64, copy=True)
-    interior_mask = (~floor_protect[1:-1, 1:-1]) & (out[1:-1, 1:-1] > 1.0)
+    floor_cap = float(min_height_hu)
+    interior_mask = (~floor_protect[1:-1, 1:-1]) & (out[1:-1, 1:-1] > floor_cap + 1.0)
     for _ in range(iterations):
         avg = 0.25 * (out[:-2, 1:-1] + out[2:, 1:-1] + out[1:-1, :-2] + out[1:-1, 2:])
         dev = avg - out[1:-1, 1:-1]
         excess = np.maximum(np.abs(dev) - max_laplacian_hu, 0.0)
         delta = np.where(interior_mask, 0.60 * np.sign(dev) * excess, 0.0)
-        out[1:-1, 1:-1] = np.maximum(out[1:-1, 1:-1] + delta, 0.0)
+        out[1:-1, 1:-1] = np.maximum(out[1:-1, 1:-1] + delta, floor_cap)
         # 1D excess-only relaxation along outer border edges (keeps skybox seam smooth without flattening).
         edge_cap = 0.80 * max_laplacian_hu
         for r in (0, -1):
@@ -846,15 +848,15 @@ def _smooth_wall_creases(
             e_avg = 0.5 * (row[:-2] + row[2:])
             e_dev = e_avg - row[1:-1]
             e_exc = np.maximum(np.abs(e_dev) - edge_cap, 0.0)
-            e_mask = (~floor_protect[r, 1:-1]) & (row[1:-1] > 1.0)
-            out[r, 1:-1] = np.maximum(row[1:-1] + np.where(e_mask, 0.50 * np.sign(e_dev) * e_exc, 0.0), 0.0)
+            e_mask = (~floor_protect[r, 1:-1]) & (row[1:-1] > floor_cap + 1.0)
+            out[r, 1:-1] = np.maximum(row[1:-1] + np.where(e_mask, 0.50 * np.sign(e_dev) * e_exc, 0.0), floor_cap)
         for c in (0, -1):
             col = out[:, c]
             e_avg = 0.5 * (col[:-2] + col[2:])
             e_dev = e_avg - col[1:-1]
             e_exc = np.maximum(np.abs(e_dev) - edge_cap, 0.0)
-            e_mask = (~floor_protect[1:-1, c]) & (col[1:-1] > 1.0)
-            out[1:-1, c] = np.maximum(col[1:-1] + np.where(e_mask, 0.50 * np.sign(e_dev) * e_exc, 0.0), 0.0)
+            e_mask = (~floor_protect[1:-1, c]) & (col[1:-1] > floor_cap + 1.0)
+            out[1:-1, c] = np.maximum(col[1:-1] + np.where(e_mask, 0.50 * np.sign(e_dev) * e_exc, 0.0), floor_cap)
     return out
 
 
@@ -920,6 +922,81 @@ def drainage(heights: np.ndarray) -> np.ndarray:
     return collected / top if top > 0.0 else collected
 
 
+def _compute_canyon_floor_base_z(
+    grid_x: np.ndarray,
+    grid_y: np.ndarray,
+    routes: tuple[Route, ...],
+    endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None,
+    endpoint_heights: dict[tuple[EndpointKind, str], float] | None,
+    node_stamps: tuple[tuple[Point2D, float, float], ...],
+) -> np.ndarray:
+    """Build a smooth per-cell target floor elevation field from individual node heights & routes."""
+
+    w_sum = np.zeros_like(grid_x, dtype=np.float64)
+    z_sum = np.zeros_like(grid_x, dtype=np.float64)
+    for pt, radius, target_z in node_stamps:
+        r = max(float(radius), 256.0)
+        d = np.hypot(grid_x - float(pt.x), grid_y - float(pt.y))
+        sigma = max(r * 1.15, 512.0)
+        w = np.where(d <= r, 10.0, np.exp(-0.5 * ((d - r) / sigma) ** 2) * 10.0)
+        w_sum += w
+        z_sum += w * float(target_z)
+
+    if routes and endpoint_heights:
+        for route in sorted(routes, key=lambda item: item.route_id):
+            z0 = (
+                float(endpoint_heights.get((route.start_endpoint.kind, route.start_endpoint.node_id), 0.0))
+                if route.start_endpoint is not None
+                else 0.0
+            )
+            z1 = (
+                float(endpoint_heights.get((route.end_endpoint.kind, route.end_endpoint.node_id), 0.0))
+                if route.end_endpoint is not None
+                else 0.0
+            )
+            pts = list(route.points)
+            if endpoint_points is not None:
+                if route.start_endpoint is not None:
+                    ep = endpoint_points.get((route.start_endpoint.kind, route.start_endpoint.node_id))
+                    if ep is not None:
+                        pts.insert(0, ep)
+                if route.end_endpoint is not None:
+                    ep = endpoint_points.get((route.end_endpoint.kind, route.end_endpoint.node_id))
+                    if ep is not None:
+                        pts.append(ep)
+            if len(pts) < 2:
+                continue
+            seg_lens = [math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(pts, pts[1:])]
+            total = sum(seg_lens)
+            if total <= 1e-6:
+                continue
+            cum = 0.0
+            best_d = np.full(grid_x.shape, np.inf, dtype=np.float64)
+            best_s = np.zeros(grid_x.shape, dtype=np.float64)
+            for (first, second), slen in zip(zip(pts, pts[1:]), seg_lens):
+                if slen <= 1e-6:
+                    continue
+                dx = second.x - first.x
+                dy = second.y - first.y
+                lsq = dx * dx + dy * dy
+                t = np.clip(((grid_x - first.x) * dx + (grid_y - first.y) * dy) / lsq, 0.0, 1.0)
+                d = np.hypot(grid_x - (first.x + t * dx), grid_y - (first.y + t * dy))
+                closer = d < best_d
+                best_d = np.where(closer, d, best_d)
+                best_s = np.where(closer, cum + t * slen, best_s)
+                cum += slen
+            frac = np.clip(best_s / total, 0.0, 1.0)
+            ease = frac * frac * frac * (frac * (6.0 * frac - 15.0) + 10.0)
+            rz = z0 + (z1 - z0) * ease
+            hw = max(float(route.width_hu) * 0.5, 128.0)
+            sigma = max(hw * 1.4, 384.0)
+            w = np.where(best_d <= hw, 6.0, np.exp(-0.5 * ((best_d - hw) / sigma) ** 2) * 6.0)
+            w_sum += w
+            z_sum += w * rz
+
+    return np.where(w_sum > 1e-9, z_sum / np.where(w_sum > 1e-9, w_sum, 1.0), 0.0)
+
+
 def generate_canyon(
     settings: TerrainSettings,
     routes: tuple[Route, ...],
@@ -933,8 +1010,13 @@ def generate_canyon(
     base_pad_radius_hu: float | None = None,
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
+    resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
+    plot_heights: tuple[float, ...] = (),
     junction_points: tuple[Point2D, ...] = (),
+    junction_radii_hu: tuple[float | None, ...] = (),
+    junction_heights: tuple[float, ...] = (),
+    endpoint_heights: dict[tuple[EndpointKind, str], float] | None = None,
     return_intent: bool = False,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Form high terrain around the state's explicit route polylines.
@@ -1079,6 +1161,27 @@ def generate_canyon(
     small_edge_t = np.clip((to_edge_w - 680.0) / 720.0, 0.0, 1.0)
     small_wall_damp = np.clip(1.0 - wall_sym / 0.25, 0.0, 1.0) * (small_edge_t * small_edge_t * (3.0 - 2.0 * small_edge_t))
 
+    resolved_resource_heights = tuple(
+        float(resource_heights[idx]) if idx < len(resource_heights) else 0.0
+        for idx in range(len(resource_points))
+    )
+    resolved_plot_heights = tuple(
+        float(plot_heights[idx]) if idx < len(plot_heights) else 0.0
+        for idx in range(len(plot_pads))
+    )
+    resolved_junction_specs: list[tuple[Point2D, float, float]] = []
+    for idx, pt in enumerate(junction_points):
+        custom_r = junction_radii_hu[idx] if idx < len(junction_radii_hu) else None
+        eff_r = float(custom_r) if custom_r is not None else float(settings.junction_basin_radius_hu)
+        jh = float(junction_heights[idx]) if idx < len(junction_heights) else 0.0
+        resolved_junction_specs.append((pt, eff_r, jh))
+
+    all_node_heights = [0.0, *resolved_resource_heights, *resolved_plot_heights, *(jh for _pt, _r, jh in resolved_junction_specs)]
+    if endpoint_heights:
+        all_node_heights.extend(float(v) for v in endpoint_heights.values())
+    has_custom_heights = any(abs(h) > 1e-6 for h in all_node_heights)
+    floor_min = min(0.0, min(all_node_heights))
+
     pads = np.zeros(distance.shape, dtype=np.float64)
     if base_pad_radius_hu is not None and base_points:
         pads = np.maximum(
@@ -1105,16 +1208,18 @@ def generate_canyon(
                 seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=False, outward_damp=plot_damp,
             ),
         )
-    if settings.junction_basin_radius_hu > 0.0 and junction_points:
-        # Carve junction basins into the canyon rock walls before roughness/erosion/terracing so
-        # surrounding rock strata form organically around the junction instead of cookie-cutter circles.
-        pads = np.maximum(
-            pads,
-            _canyon_organic_pad_factor(
-                junction_points, float(settings.junction_basin_radius_hu), world_width_hu, world_height_hu, sampling,
-                seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=False, outward_damp=small_wall_damp,
-            ),
-        )
+    for j_point, j_radius, _jh in resolved_junction_specs:
+        if j_radius > 0.0:
+            # Carve junction basins into the canyon rock walls before roughness/erosion/terracing so
+            # surrounding rock strata form organically around the junction instead of cookie-cutter circles.
+            j_damp = wall_damp if j_radius > 1280.0 else small_wall_damp
+            pads = np.maximum(
+                pads,
+                _canyon_organic_pad_factor(
+                    (j_point,), j_radius, world_width_hu, world_height_hu, sampling,
+                    seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=False, outward_damp=j_damp,
+                ),
+            )
     play_factor = factor
     vista_cut: np.ndarray | None = None
     if openings:
@@ -1134,7 +1239,34 @@ def generate_canyon(
         play_factor = np.maximum(play_factor, pads) * (1.0 - wall)
     pads = pads * (1.0 - wall)
     normalized_height = np.clip((1.0 - factor) + outside_noise * noise_strength * (1.0 - factor), 0.0, 1.0)
-    heights = normalized_height * float(settings.terrain_height_hu)
+    floor_base_z = np.zeros(distance.shape, dtype=np.float64)
+    if has_custom_heights:
+        base_node_stamps: list[tuple[Point2D, float, float]] = []
+        if base_points:
+            br = float(base_pad_radius_hu) if base_pad_radius_hu is not None else 1280.0
+            base_node_stamps.extend((pt, br, 0.0) for pt in base_points)
+        if resource_points:
+            rr = float(resource_pad_radius_hu) if resource_pad_radius_hu is not None else 512.0
+            base_node_stamps.extend((pt, rr, rh) for pt, rh in zip(resource_points, resolved_resource_heights))
+        for (pt, pr), ph in zip(plot_pads, resolved_plot_heights):
+            base_node_stamps.append((pt, float(pr), ph))
+        for j_point, j_radius, jh in resolved_junction_specs:
+            base_node_stamps.append((j_point, max(j_radius, 384.0), jh))
+        floor_base_z = _compute_canyon_floor_base_z(
+            gx_w,
+            gy_w,
+            routes,
+            endpoint_points,
+            endpoint_heights,
+            tuple(base_node_stamps),
+        )
+        terrain_h = float(settings.terrain_height_hu)
+        wall_top = np.clip(1.0 + outside_noise * noise_strength, 0.0, 1.0) * terrain_h
+        min_wall_above = min(terrain_h, 384.0) if terrain_h > 0.0 else 0.0
+        wall_z = np.maximum(wall_top, floor_base_z + min_wall_above)
+        heights = floor_base_z * factor + wall_z * (1.0 - factor)
+    else:
+        heights = normalized_height * float(settings.terrain_height_hu)
     if settings.floor_relief_hu > 0.0:
         # D-116: swells on the corridor floor only (weight factor^2 fades to 0 on the walls); pads stay level.
         relief = smooth_value_noise(
@@ -1163,17 +1295,37 @@ def generate_canyon(
         heights = heights + float(settings.floor_relief_hu) * relief * factor * factor * pad_weight
     # Never classify the decorative 3D-skybox vista pass at the map border as playable intent.
     intent = play_factor >= 0.5
-    # D-122: smooth everything, then flatten open junction basins and the protected pads back to floor level.
-    stamps: list[tuple[Point2D, float]] = []
-    if settings.junction_basin_radius_hu > 0.0:
-        stamps += [(point, float(settings.junction_basin_radius_hu)) for point in junction_points]
+    # D-122: smooth everything, then flatten open junction basins and the protected pads back to target levels.
+    stamps_with_z: list[tuple[Point2D, float, float]] = []
+    for j_point, j_radius, jh in resolved_junction_specs:
+        if j_radius > 0.0:
+            stamps_with_z.append((j_point, j_radius, jh))
     if settings.smoothing_sigma_hu > 0.0:
         heights = gaussian_smooth(heights, float(settings.smoothing_sigma_hu), world_width_hu, world_height_hu)
         if base_pad_radius_hu is not None:
-            stamps += [(point, float(base_pad_radius_hu)) for point in base_points]
+            stamps_with_z += [(point, float(base_pad_radius_hu), 0.0) for point in base_points]
         if resource_pad_radius_hu is not None:
-            stamps += [(point, float(resource_pad_radius_hu)) for point in resource_points]
-        stamps += [(point, float(radius)) for point, radius in plot_pads]
+            stamps_with_z += [
+                (point, float(resource_pad_radius_hu), rh)
+                for point, rh in zip(resource_points, resolved_resource_heights)
+            ]
+        stamps_with_z += [
+            (point, float(radius), ph)
+            for (point, radius), ph in zip(plot_pads, resolved_plot_heights)
+        ]
+    elif has_custom_heights:
+        # Ensure nodes with custom base_height are always embedded at their exact elevation even with sigma=0.
+        if resource_pad_radius_hu is not None:
+            for point, rh in zip(resource_points, resolved_resource_heights):
+                if abs(rh) > 1e-6:
+                    stamps_with_z.append((point, float(resource_pad_radius_hu), rh))
+        for (point, radius), ph in zip(plot_pads, resolved_plot_heights):
+            if abs(ph) > 1e-6:
+                stamps_with_z.append((point, float(radius), ph))
+        for j_point, j_radius, jh in resolved_junction_specs:
+            if j_radius <= 0.0 and abs(jh) > 1e-6:
+                stamps_with_z.append((j_point, 384.0, jh))
+    stamps = [(pt, r) for pt, r, _z in stamps_with_z]
     if settings.wall_roughness_hu > 0.0:
         ridges = rock_ridges(seed, world_width_hu, world_height_hu, sampling)
         # Domain-warped Worley rock-fracture massifs break up flat gray plateaus into authentic canyon geology!
@@ -1188,7 +1340,7 @@ def generate_canyon(
         foot_safe = _smoothstep((1.0 - factor - 0.04) / 0.14)
         neg_allow = crest_safe * foot_safe
         massif_delta = np.where(neg_allow < 0.99, np.maximum(rock_massif, 0.0) * (1.0 - neg_allow) + rock_massif * neg_allow, rock_massif)
-        heights = np.maximum(heights + float(settings.wall_roughness_hu) * massif_delta * (1.0 - factor), 0.0)
+        heights = np.maximum(heights + float(settings.wall_roughness_hu) * massif_delta * (1.0 - factor), floor_min)
     if settings.wall_erosion_hu > 0.0:
         # Multi-pass analytical Stream-Power fluvial erosion + thermal talus weathering strictly off corridor floors!
         # Start smoothly above the cliff foot so gullies never carve V-ditches along route edges.
@@ -1203,14 +1355,14 @@ def generate_canyon(
             passes=3,
             talus_angle_deg=44.0,
             symmetry="point",
-            min_height_hu=0.0,
+            min_height_hu=floor_min,
         )
     if settings.wall_terrace_hu > 0.0:
         step = float(settings.wall_terrace_hu)
         drift = smooth_value_noise(
             seed, 89, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 2200.0
         )
-        shelves = np.maximum(terraced(heights, step, 0.5 * step * (drift + drift[::-1, ::-1])), 0.0)
+        shelves = np.maximum(terraced(heights, step, 0.5 * step * (drift + drift[::-1, ::-1])), floor_min)
         # Blend terrace shelves smoothly above the cliff foot (preserving steep upper walls while
         # preventing a hard drop into a cliff-foot trench at factor == 0.99).
         terrace_w = _smoothstep((1.0 - factor - 0.01) / 0.06)
@@ -1243,8 +1395,9 @@ def generate_canyon(
         if resource_pad_radius_hu is not None:
             detail_stamps += [(point, float(resource_pad_radius_hu)) for point in resource_points]
         detail_stamps += [(point, float(radius)) for point, radius in plot_pads]
-        if settings.junction_basin_radius_hu > 0.0:
-            detail_stamps += [(point, float(settings.junction_basin_radius_hu)) for point in junction_points]
+        for j_point, j_radius, _jh in resolved_junction_specs:
+            if j_radius > 0.0:
+                detail_stamps.append((j_point, j_radius))
         detail_pad_weight = relief_pad_weight(
             tuple(detail_stamps), world_width_hu, world_height_hu, sampling,
             seed=seed, pad_fields=pad_fields, warp_fields=warp_fields,
@@ -1275,9 +1428,9 @@ def generate_canyon(
             + perimeter_wall_relief(
                 seed, world_width_hu, world_height_hu, sampling, wall, amplitude_hu=PERIMETER_RELIEF_DEPTH_HU * relief_scale
             ),
-            0.0,
+            floor_min,
         )
-    # Embed every protected base, resource, plot, and junction pad to exact floor level (0.0 HU)
+    # Embed every protected base, resource, plot, and junction pad to its exact target floor level
     # via harmonic PDE diffusion + organic alcove mask, releasing cleanly where outer cliffs rise.
     if routes:
         on_route = np.clip(1.0 - (centre_distance - widths / 2.0) / np.maximum(widths / 2.0, 1.0), 0.0, 1.0)
@@ -1286,11 +1439,10 @@ def generate_canyon(
     wall_r = np.clip(wall / 0.10, 0.0, 1.0)
     wall_release = wall_r * wall_r * (3.0 - 2.0 * wall_r)
     pad_protect = np.zeros(heights.shape, dtype=bool)
-    if stamps:
-        zero_stamps = tuple((pt, float(r), 0.0) for pt, r in stamps)
+    if stamps_with_z:
         heights = harmonic_embed_pads(
             heights,
-            zero_stamps,
+            tuple(stamps_with_z),
             world_width_hu,
             world_height_hu,
             sampling,
@@ -1304,8 +1456,8 @@ def generate_canyon(
             reach_scale=0.58,
             outward_scale=0.80,
         )
-        heights = np.maximum(heights, 0.0)
-        for point, radius in stamps:
+        heights = np.maximum(heights, floor_min)
+        for point, radius, _target_z in stamps_with_z:
             p_damp = wall_damp if float(radius) > 1280.0 else small_wall_damp
             org = _canyon_organic_pad_factor(
                 (point,), radius, world_width_hu, world_height_hu, sampling,
@@ -1313,10 +1465,36 @@ def generate_canyon(
             ) * (1.0 - wall_release)
             pad_protect |= org >= 0.5
             intent = intent | (org >= 0.5)
+
+    # Post-smoothing protected route carve + symmetric road shoulder pass:
+    # ensures narrow side routes (256-384 HU) beside tall cliffs stay continuously walkable
+    # and both sides of every road transition symmetrically without one-sided cliff drop-offs.
+    route_walkable = np.zeros(heights.shape, dtype=bool)
+    if routes and (settings.smoothing_sigma_hu > 0.0 or has_custom_heights or any(float(r.width_hu) <= 512.0 for r in routes)):
+        from .road import carve_protected_routes
+
+        canyon_ep_heights: dict[tuple[EndpointKind, str], float] = {}
+        if endpoint_heights:
+            canyon_ep_heights.update({k: float(v) for k, v in endpoint_heights.items()})
+        heights, route_walkable = carve_protected_routes(
+            heights,
+            routes,
+            world_width_hu,
+            world_height_hu,
+            sampling,
+            endpoint_points,
+            endpoint_heights=canyon_ep_heights if canyon_ep_heights else None,
+            protected_pads=tuple(stamps),
+            max_longitudinal_slope_deg=float(settings.route_ramp_max_slope_deg or 20.0),
+            shoulder_slope_deg=34.0,
+            preserve_gentle_wide_floor=True,
+        )
+        intent = intent | route_walkable
+
     # Smooth isolated single-vertex spikes/pits on high walls and fill narrow V-shaped cliff-foot
     # ditches along route edges while keeping protected pads and route centerlines strictly untouched.
     route_center_protect = (
-        (centre_distance <= np.maximum(widths * 0.30, 256.0))
+        (centre_distance <= np.maximum(widths * 0.30, 256.0)) | route_walkable
         if routes
         else np.zeros(heights.shape, dtype=bool)
     )
@@ -1324,14 +1502,14 @@ def generate_canyon(
     # protected pads, route centerlines, and steep upper canyon walls (factor < 0.84) untouched.
     cliff_foot_zone = factor >= 0.84
     heights = _fill_cliff_foot_ditches(heights, pad_protect | route_center_protect, zone_mask=cliff_foot_zone)
-    floor_protect = (factor >= 0.98) | pad_protect | (on_route >= 0.5)
-    heights = _smooth_wall_creases(heights, floor_protect)
+    floor_protect = (factor >= 0.98) | pad_protect | (on_route >= 0.5) | route_walkable
+    heights = _smooth_wall_creases(heights, floor_protect, min_height_hu=floor_min)
     if return_intent:
         # Intended play area (D-103): corridor floors, organic pad alcoves, and gentle lower talus
         # slopes (aligned with final smooth walls so walkability never creates 1-cell foot spikes),
         # while keeping the clipped outer 3D-skybox vista pass unwalkable.
         if float(settings.terrain_height_hu) > 0.0:
-            low_talus = heights <= 0.22 * float(settings.terrain_height_hu)
+            low_talus = (heights - floor_base_z) <= 0.22 * float(settings.terrain_height_hu)
             if vista_cut is not None:
                 low_talus = low_talus & ((vista_cut < 0.15) | (play_factor >= 0.5))
             intent = intent | low_talus

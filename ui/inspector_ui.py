@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import time
 
-from PySide6.QtCore import QRectF, Qt, QTimer
+from PySide6.QtCore import QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
+    QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -14,6 +16,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSlider,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -393,8 +396,336 @@ class ProgressButton(QPushButton):
         painter.end()
 
 
+NODE_HEIGHT_MIN_HU = -512.0
+NODE_HEIGHT_STEP_HU = 16.0
+JUNCTION_RADIUS_MIN_HU = 128.0
+JUNCTION_RADIUS_MAX_HU = 4096.0
+JUNCTION_RADIUS_STEP_HU = 64.0
+HEIGHT_VARIATION_MAX_HU = 256.0
+HEIGHT_VARIATION_STEP_HU = 8.0
+
+
+class JunctionInspector(QFrame):
+    """Compact contextual bar for editing a selected junction's height, radius, and floor variation."""
+
+    height_committed = Signal(float)
+    radius_previewed = Signal(float)
+    radius_committed = Signal(float)
+    radius_reset_requested = Signal()
+    height_variation_committed = Signal(float)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("routeInspectorBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+
+        self._max_height_hu = 2048.0
+        self._default_radius_hu = 1800.0
+
+        self.title_label = QLabel("Selected junction:", self)
+        self.height_spin = QDoubleSpinBox(self)
+        self.height_spin.setRange(NODE_HEIGHT_MIN_HU, self._max_height_hu)
+        self.height_spin.setSingleStep(NODE_HEIGHT_STEP_HU)
+        self.height_spin.setDecimals(0)
+        self.height_spin.setSuffix(" HU")
+        self.height_spin.setToolTip(
+            "Target base height of this junction in Hammer units (negative values carve depressions/craters)."
+        )
+        self.height_spin.editingFinished.connect(self._on_height_spin_finished)
+
+        self.height_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.height_slider.setRange(
+            int(NODE_HEIGHT_MIN_HU // NODE_HEIGHT_STEP_HU),
+            int(self._max_height_hu // NODE_HEIGHT_STEP_HU),
+        )
+        self.height_slider.setValue(0)
+        self.height_slider.setFixedWidth(96)
+        self.height_slider.setToolTip("Adjust this junction's base height in 16 HU steps.")
+        self.height_slider.valueChanged.connect(self._on_height_slider_changed)
+        self.height_slider.sliderReleased.connect(self._on_height_slider_released)
+
+        self.radius_spin = QDoubleSpinBox(self)
+        self.radius_spin.setRange(JUNCTION_RADIUS_MIN_HU, JUNCTION_RADIUS_MAX_HU)
+        self.radius_spin.setSingleStep(JUNCTION_RADIUS_STEP_HU)
+        self.radius_spin.setDecimals(0)
+        self.radius_spin.setSuffix(" HU")
+        self.radius_spin.setToolTip("Individual basin radius of this junction in Hammer units.")
+        self.radius_spin.editingFinished.connect(self._on_radius_spin_finished)
+
+        self.radius_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.radius_slider.setRange(
+            int(JUNCTION_RADIUS_MIN_HU // JUNCTION_RADIUS_STEP_HU),
+            int(JUNCTION_RADIUS_MAX_HU // JUNCTION_RADIUS_STEP_HU),
+        )
+        self.radius_slider.setValue(int(self._default_radius_hu // JUNCTION_RADIUS_STEP_HU))
+        self.radius_slider.setFixedWidth(96)
+        self.radius_slider.setToolTip("Drag to preview and adjust this junction's radius on the map.")
+        self.radius_slider.valueChanged.connect(self._on_radius_slider_changed)
+        self.radius_slider.sliderReleased.connect(self._on_radius_slider_released)
+
+        self.radius_auto_button = QToolButton(self)
+        self.radius_auto_button.setObjectName("mapLayerButton")
+        self.radius_auto_button.setText("Auto")
+        self.radius_auto_button.setToolTip("Reset this junction's radius to the global terrain setting.")
+        self.radius_auto_button.clicked.connect(self.radius_reset_requested)
+
+        self.variation_spin = QDoubleSpinBox(self)
+        self.variation_spin.setRange(0.0, HEIGHT_VARIATION_MAX_HU)
+        self.variation_spin.setSingleStep(HEIGHT_VARIATION_STEP_HU)
+        self.variation_spin.setDecimals(0)
+        self.variation_spin.setSuffix(" HU")
+        self.variation_spin.setToolTip("Floor height variation inside this junction (0 = completely flat).")
+        self.variation_spin.editingFinished.connect(
+            lambda: self.height_variation_committed.emit(float(self.variation_spin.value()))
+        )
+
+        self.warning_label = QLabel("", self)
+        self.warning_label.setStyleSheet("color: #f2b84b; font-weight: 600;")
+        self.warning_label.setVisible(False)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(5)
+        layout.addWidget(self.title_label)
+        layout.addWidget(QLabel("Height:"))
+        layout.addWidget(self.height_spin)
+        layout.addWidget(self.height_slider)
+        layout.addWidget(QLabel("Radius:"))
+        layout.addWidget(self.radius_spin)
+        layout.addWidget(self.radius_slider)
+        layout.addWidget(self.radius_auto_button)
+        layout.addWidget(QLabel("Variation:"))
+        layout.addWidget(self.variation_spin)
+        layout.addWidget(self.warning_label)
+        layout.addStretch(1)
+        self.setVisible(False)
+
+    def _on_height_spin_finished(self) -> None:
+        val = float(self.height_spin.value())
+        step = max(self.height_slider.minimum(), min(self.height_slider.maximum(), round(val / NODE_HEIGHT_STEP_HU)))
+        self.height_slider.blockSignals(True)
+        self.height_slider.setValue(step)
+        self.height_slider.blockSignals(False)
+        self.height_committed.emit(val)
+
+    def _on_height_slider_changed(self, step: int) -> None:
+        val = float(step) * NODE_HEIGHT_STEP_HU
+        self.height_spin.blockSignals(True)
+        self.height_spin.setValue(val)
+        self.height_spin.blockSignals(False)
+        if not self.height_slider.isSliderDown():
+            self.height_committed.emit(val)
+
+    def _on_height_slider_released(self) -> None:
+        val = float(self.height_slider.value()) * NODE_HEIGHT_STEP_HU
+        self.height_committed.emit(val)
+
+    def _on_radius_spin_finished(self) -> None:
+        val = float(self.radius_spin.value())
+        step = max(self.radius_slider.minimum(), min(self.radius_slider.maximum(), round(val / JUNCTION_RADIUS_STEP_HU)))
+        self.radius_slider.blockSignals(True)
+        self.radius_slider.setValue(step)
+        self.radius_slider.blockSignals(False)
+        self.radius_committed.emit(val)
+
+    def _on_radius_slider_changed(self, step: int) -> None:
+        val = float(step) * JUNCTION_RADIUS_STEP_HU
+        self.radius_spin.blockSignals(True)
+        self.radius_spin.setValue(val)
+        self.radius_spin.blockSignals(False)
+        if self.radius_slider.isSliderDown():
+            self.radius_previewed.emit(val)
+        else:
+            self.radius_committed.emit(val)
+
+    def _on_radius_slider_released(self) -> None:
+        val = float(self.radius_slider.value()) * JUNCTION_RADIUS_STEP_HU
+        self.radius_committed.emit(val)
+
+    def set_warning(self, message: str) -> None:
+        text = message.strip()
+        self.warning_label.setText(text)
+        self.warning_label.setVisible(bool(text))
+
+    def set_junction(
+        self,
+        junction,
+        *,
+        default_radius_hu: float = 1800.0,
+        max_height_hu: float = 2048.0,
+        warning_text: str = "",
+    ) -> None:
+        visible = junction is not None
+        self.setVisible(visible)
+        if not visible:
+            self.set_warning("")
+            return
+        self._max_height_hu = max(512.0, float(max_height_hu))
+        self._default_radius_hu = max(JUNCTION_RADIUS_MIN_HU, float(default_radius_hu or 640.0))
+        self.title_label.setText(f"Junction {junction.junction_id}:")
+
+        self.height_spin.blockSignals(True)
+        self.height_slider.blockSignals(True)
+        self.height_spin.setRange(NODE_HEIGHT_MIN_HU, self._max_height_hu)
+        self.height_slider.setRange(
+            int(NODE_HEIGHT_MIN_HU // NODE_HEIGHT_STEP_HU),
+            int(math.ceil(self._max_height_hu / NODE_HEIGHT_STEP_HU)),
+        )
+        bh = float(junction.base_height)
+        self.height_spin.setValue(bh)
+        self.height_slider.setValue(
+            max(self.height_slider.minimum(), min(self.height_slider.maximum(), round(bh / NODE_HEIGHT_STEP_HU)))
+        )
+        self.height_spin.blockSignals(False)
+        self.height_slider.blockSignals(False)
+
+        eff_r = float(junction.radius) if junction.radius is not None else self._default_radius_hu
+        self.radius_spin.blockSignals(True)
+        self.radius_slider.blockSignals(True)
+        self.radius_spin.setValue(eff_r)
+        self.radius_slider.setValue(
+            max(self.radius_slider.minimum(), min(self.radius_slider.maximum(), round(eff_r / JUNCTION_RADIUS_STEP_HU)))
+        )
+        self.radius_spin.blockSignals(False)
+        self.radius_slider.blockSignals(False)
+        self.radius_auto_button.setEnabled(junction.radius is not None)
+
+        self.variation_spin.blockSignals(True)
+        self.variation_spin.setValue(float(junction.height_variation))
+        self.variation_spin.blockSignals(False)
+        self.set_warning(warning_text)
+
+
+class ResourceInspector(QFrame):
+    """Compact contextual bar for editing a selected resource node's base height."""
+
+    height_committed = Signal(float)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("routeInspectorBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+
+        self._max_height_hu = 2048.0
+        self.title_label = QLabel("Selected resource:", self)
+        self.height_spin = QDoubleSpinBox(self)
+        self.height_spin.setRange(NODE_HEIGHT_MIN_HU, self._max_height_hu)
+        self.height_spin.setSingleStep(NODE_HEIGHT_STEP_HU)
+        self.height_spin.setDecimals(0)
+        self.height_spin.setSuffix(" HU")
+        self.height_spin.setToolTip(
+            "Target base height of this resource node in Hammer units (negative values carve depressions/craters)."
+        )
+        self.height_spin.editingFinished.connect(self._on_height_spin_finished)
+
+        self.height_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.height_slider.setRange(
+            int(NODE_HEIGHT_MIN_HU // NODE_HEIGHT_STEP_HU),
+            int(self._max_height_hu // NODE_HEIGHT_STEP_HU),
+        )
+        self.height_slider.setValue(0)
+        self.height_slider.setFixedWidth(110)
+        self.height_slider.setToolTip("Adjust this resource node's base height in 16 HU steps.")
+        self.height_slider.valueChanged.connect(self._on_height_slider_changed)
+        self.height_slider.sliderReleased.connect(self._on_height_slider_released)
+
+        self.reset_button = QToolButton(self)
+        self.reset_button.setObjectName("mapLayerButton")
+        self.reset_button.setText("0 HU")
+        self.reset_button.setToolTip("Reset this resource node's base height to 0 HU.")
+        self.reset_button.clicked.connect(lambda: self._commit_height(0.0))
+
+        self.warning_label = QLabel("", self)
+        self.warning_label.setStyleSheet("color: #f2b84b; font-weight: 600;")
+        self.warning_label.setVisible(False)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(5)
+        layout.addWidget(self.title_label)
+        layout.addWidget(QLabel("Height:"))
+        layout.addWidget(self.height_spin)
+        layout.addWidget(self.height_slider)
+        layout.addWidget(self.reset_button)
+        layout.addWidget(self.warning_label)
+        layout.addStretch(1)
+        self.setVisible(False)
+
+    def _commit_height(self, val: float) -> None:
+        self.height_spin.blockSignals(True)
+        self.height_slider.blockSignals(True)
+        self.height_spin.setValue(val)
+        self.height_slider.setValue(
+            max(self.height_slider.minimum(), min(self.height_slider.maximum(), round(val / NODE_HEIGHT_STEP_HU)))
+        )
+        self.height_spin.blockSignals(False)
+        self.height_slider.blockSignals(False)
+        self.height_committed.emit(val)
+
+    def _on_height_spin_finished(self) -> None:
+        self._commit_height(float(self.height_spin.value()))
+
+    def _on_height_slider_changed(self, step: int) -> None:
+        val = float(step) * NODE_HEIGHT_STEP_HU
+        self.height_spin.blockSignals(True)
+        self.height_spin.setValue(val)
+        self.height_spin.blockSignals(False)
+        if not self.height_slider.isSliderDown():
+            self.height_committed.emit(val)
+
+    def _on_height_slider_released(self) -> None:
+        val = float(self.height_slider.value()) * NODE_HEIGHT_STEP_HU
+        self.height_committed.emit(val)
+
+    def set_warning(self, message: str) -> None:
+        text = message.strip()
+        self.warning_label.setText(text)
+        self.warning_label.setVisible(bool(text))
+
+    def set_resource(
+        self,
+        resource,
+        *,
+        max_height_hu: float = 2048.0,
+        warning_text: str = "",
+    ) -> None:
+        visible = resource is not None
+        self.setVisible(visible)
+        if not visible:
+            self.set_warning("")
+            return
+        self._max_height_hu = max(512.0, float(max_height_hu))
+        self.title_label.setText(f"Resource {resource.resource_id}:")
+        self.height_spin.blockSignals(True)
+        self.height_slider.blockSignals(True)
+        self.height_spin.setRange(NODE_HEIGHT_MIN_HU, self._max_height_hu)
+        self.height_slider.setRange(
+            int(NODE_HEIGHT_MIN_HU // NODE_HEIGHT_STEP_HU),
+            int(math.ceil(self._max_height_hu / NODE_HEIGHT_STEP_HU)),
+        )
+        bh = float(resource.base_height)
+        self.height_spin.setValue(bh)
+        self.height_slider.setValue(
+            max(self.height_slider.minimum(), min(self.height_slider.maximum(), round(bh / NODE_HEIGHT_STEP_HU)))
+        )
+        self.height_spin.blockSignals(False)
+        self.height_slider.blockSignals(False)
+        self.set_warning(warning_text)
+
+
 __all__ = [
+    "HEIGHT_VARIATION_MAX_HU",
+    "HEIGHT_VARIATION_STEP_HU",
+    "JUNCTION_RADIUS_MAX_HU",
+    "JUNCTION_RADIUS_MIN_HU",
+    "JUNCTION_RADIUS_STEP_HU",
+    "JunctionInspector",
+    "NODE_HEIGHT_MIN_HU",
+    "NODE_HEIGHT_STEP_HU",
     "ProgressButton",
+    "ResourceInspector",
     "ScrubSlider",
     "inspector_field_label",
     "inspector_footer",

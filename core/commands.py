@@ -175,6 +175,7 @@ def _split_route(
                 route.width_hu,
                 start_endpoint,
                 end_endpoint,
+                height_variation=route.height_variation,
             )
         )
     return tuple(result)
@@ -316,11 +317,12 @@ class MoveResource:
 
 @dataclass(frozen=True)
 class UpdateResource:
-    """Update gameplay/terrain attributes (income multiplier, Barracks spot) of one resource node."""
+    """Update gameplay/terrain attributes (income multiplier, Barracks spot, elevation) of one resource node."""
 
     resource_id: str
     value_multiplier: float = 1.0
     barracks_spot: bool | None = None
+    base_height: float | None = None
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
@@ -331,6 +333,7 @@ class UpdateResource:
                 resource,
                 value_multiplier=float(self.value_multiplier),
                 barracks_spot=self.barracks_spot,
+                base_height=resource.base_height if self.base_height is None else self.base_height,
             )
             if resource.resource_id == self.resource_id
             else resource
@@ -579,6 +582,36 @@ class MoveJunction:
             delta_y,
         )
         return _replace_valid(state, junctions=junctions, routes=routes)
+
+
+@dataclass(frozen=True)
+class UpdateJunction:
+    """Update elevation, individual basin radius, and floor variation of one junction."""
+
+    junction_id: str
+    base_height: float | None = None
+    radius: float | None = None
+    height_variation: float | None = None
+    clear_radius: bool = False
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not any(item.junction_id == self.junction_id for item in state.junctions):
+            raise _missing("junction", f"junctions[{self.junction_id}]")
+        junctions = tuple(
+            replace(
+                junction,
+                base_height=junction.base_height if self.base_height is None else self.base_height,
+                radius=None if self.clear_radius else (junction.radius if self.radius is None else self.radius),
+                height_variation=(
+                    junction.height_variation if self.height_variation is None else self.height_variation
+                ),
+            )
+            if junction.junction_id == self.junction_id
+            else junction
+            for junction in state.junctions
+        )
+        return _replace_valid(state, junctions=junctions)
 
 
 @dataclass(frozen=True)
@@ -1115,6 +1148,7 @@ class AddRouteWithConnections:
     width_hu: float
     start_connection: RouteEndpoint | RouteAttachment | None
     end_connection: RouteEndpoint | RouteAttachment | None
+    height_variation: float = 0.0
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
@@ -1160,6 +1194,7 @@ class AddRouteWithConnections:
                     self.width_hu,
                     resolved_endpoints[0],
                     resolved_endpoints[1],
+                    height_variation=self.height_variation,
                 )
             ).apply(state)
 
@@ -1220,6 +1255,7 @@ class AddRouteWithConnections:
             self.width_hu,
             resolved_endpoints[0],
             resolved_endpoints[1],
+            height_variation=self.height_variation,
         )
 
         routes: list[Route] = []
@@ -1245,6 +1281,7 @@ class AddSymmetricRouteWithConnections:
     start_connection: RouteEndpoint | RouteAttachment | None
     end_connection: RouteEndpoint | RouteAttachment | None
     symmetry_mode: SymmetryMode
+    height_variation: float = 0.0
 
     def apply(self, state: ProjectState) -> ProjectState:
         primary = AddRouteWithConnections(
@@ -1254,6 +1291,7 @@ class AddSymmetricRouteWithConnections:
             self.width_hu,
             self.start_connection,
             self.end_connection,
+            height_variation=self.height_variation,
         )
         mid_state = primary.apply(state)
         if self.symmetry_mode is SymmetryMode.OFF:
@@ -1283,6 +1321,7 @@ class AddSymmetricRouteWithConnections:
             self.width_hu,
             m_start_conn,
             m_end_conn,
+            height_variation=self.height_variation,
         )
         try:
             return mirror_cmd.apply(mid_state)

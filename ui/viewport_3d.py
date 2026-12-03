@@ -3970,7 +3970,12 @@ class TerrainViewport3D(QWidget):
                         break
                 ring = (p.x, p.y, plot_r, (0.38, 0.80, 0.98))
             elif sel.kind is SelectionKind.JUNCTION:
-                r = max(460.0, float(settings.junction_basin_radius_hu or 640.0))
+                junc_r = float(settings.junction_basin_radius_hu or 640.0)
+                for jn in self.controller.draft_state.junctions:
+                    if jn.junction_id == sel.object_id and jn.radius is not None:
+                        junc_r = float(jn.radius)
+                        break
+                r = max(128.0, junc_r)
                 ring = (p.x, p.y, r, (0.72, 0.48, 0.92))
             else:
                 ring = (p.x, p.y, 460.0, (0.42, 0.92, 0.84))

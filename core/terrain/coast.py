@@ -71,8 +71,13 @@ def generate_coast(
     base_pad_radius_hu: float | None = None,
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
+    resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
+    plot_heights: tuple[float, ...] = (),
     junction_points: tuple[Point2D, ...] = (),
+    junction_radii_hu: tuple[float | None, ...] = (),
+    junction_heights: tuple[float, ...] = (),
+    endpoint_heights: dict[tuple[EndpointKind, str], float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float, tuple[str, ...]]:
     """Generate ``(heights, intent_mask, water_level_hu, open_water_edges)`` for the Coast landscape."""
 
@@ -215,27 +220,33 @@ def generate_coast(
             pad_stamps.append((pt, r, base_z))
             pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
+    resolved_res_h = tuple(float(resource_heights[i]) if i < len(resource_heights) else 0.0 for i in range(len(resource_points)))
+    resolved_plot_h = tuple(float(plot_heights[i]) if i < len(plot_heights) else 0.0 for i in range(len(plot_pads)))
+    resolved_junc_h = tuple(float(junction_heights[i]) if i < len(junction_heights) else 0.0 for i in range(len(junction_points)))
+
     if resource_pad_radius_hu is not None and resource_points:
         r = float(resource_pad_radius_hu)
-        for pt in resource_points:
+        for pt, rh in zip(resource_points, resolved_res_h):
             rz = max(COAST_WATER_LEVEL_HU + COAST_RESOURCE_CLEARANCE_HU, _sample_grid_z(pt))
-            rz = min(rz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale)
+            rz = min(rz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale) + rh
             pad_stamps.append((pt, r, rz))
             pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
-    for pt, radius in plot_pads:
+    for (pt, radius), ph in zip(plot_pads, resolved_plot_h):
         pz = max(COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU, _sample_grid_z(pt))
-        pz = min(pz, COAST_WATER_LEVEL_HU + 0.30 * relief_scale)
+        pz = min(pz, COAST_WATER_LEVEL_HU + 0.30 * relief_scale) + ph
         pad_stamps.append((pt, float(radius), pz))
         pad_union = np.maximum(pad_union, organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
-    if settings.junction_basin_radius_hu > 0.0 and junction_points:
-        jr = min(float(settings.junction_basin_radius_hu), 1400.0)
-        for pt in junction_points:
+    for idx, (pt, jh) in enumerate(zip(junction_points, resolved_junc_h)):
+        custom_r = junction_radii_hu[idx] if idx < len(junction_radii_hu) else None
+        jr = float(custom_r) if custom_r is not None else (min(float(settings.junction_basin_radius_hu), 1400.0) if settings.junction_basin_radius_hu > 0.0 else 0.0)
+        if jr > 0.0 or abs(jh) > 1e-6:
+            eff_jr = jr if jr > 0.0 else 384.0
             jz = max(COAST_WATER_LEVEL_HU + COAST_RESOURCE_CLEARANCE_HU, _sample_grid_z(pt))
-            jz = min(jz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale)
-            pad_stamps.append((pt, jr, jz))
-            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
+            jz = min(jz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale) + jh
+            pad_stamps.append((pt, eff_jr, jz))
+            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), eff_jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     heights = flatten_pads_to_targets(
         heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
@@ -320,9 +331,10 @@ def generate_coast(
     ditch_protect = (pad_union >= 0.45) | (heights <= COAST_WATER_LEVEL_HU + 24.0)
     if has_routes:
         ditch_protect = ditch_protect | (route_dist <= np.maximum(route_widths * 0.30, 256.0))
+    floor_min = min(COAST_SEABED_MIN_HU, *(z for _pt, _r, z in pad_stamps)) if pad_stamps else COAST_SEABED_MIN_HU
     heights = _fill_cliff_foot_ditches(heights, ditch_protect)
-    heights = _smooth_wall_creases(heights, floor_protect)
-    heights = np.maximum(heights, COAST_SEABED_MIN_HU)
+    heights = _smooth_wall_creases(heights, floor_protect, min_height_hu=floor_min)
+    heights = np.maximum(heights, floor_min)
 
     # Playable intent mask: keep smooth organic coastal hills and submerged ocean out of
     # clickable walkability zones (water is never a blocked cliff wall!), isolating only

@@ -57,6 +57,7 @@ class Resource:
     y: float
     value_multiplier: float = 1.0
     barracks_spot: bool | None = None
+    base_height: float = 0.0
 
     @property
     def id(self) -> str:
@@ -67,11 +68,22 @@ class Resource:
 
 @dataclass(frozen=True)
 class Junction:
-    """An explicit, stable topology node for connecting route endpoints."""
+    """An explicit, stable topology node for connecting route endpoints.
+
+    ``base_height`` sets the target elevation offset in HU (0.0 = default floor,
+    negative values carve depressions/craters, positive values raise terraces).
+    ``radius`` optionally overrides the global ``junction_basin_radius_hu`` for
+    this individual junction (``None`` inherits the global setting).
+    ``height_variation`` adds deterministic, drivable floor undulation in HU
+    inside this junction (0.0 = strictly level).
+    """
 
     junction_id: str
     x: float
     y: float
+    base_height: float = 0.0
+    radius: float | None = None
+    height_variation: float = 0.0
 
     @property
     def id(self) -> str:
@@ -166,6 +178,7 @@ class Route:
     start_endpoint: RouteEndpoint | None = None
     end_endpoint: RouteEndpoint | None = None
     control_points: tuple[Point2D, ...] | None = None
+    height_variation: float = 0.0
 
     def __post_init__(self) -> None:
         if isinstance(self.points, (list, tuple)):

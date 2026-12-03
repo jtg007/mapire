@@ -212,3 +212,225 @@ def test_per_route_width_editing_via_inspector_presets_slider_and_floating_bar()
         win.hide()
         win.deleteLater()
         app.processEvents()
+
+
+def test_junction_resource_and_route_inspectors_with_2d_radius_preview() -> None:
+    app = QApplication.instance() or QApplication([])
+    ctrl = ProjectController(new_project_state(map_width_hu=12288, map_height_hu=8192))
+    ctrl.set_base(Faction.BE, -4000.0, 0.0)
+    ctrl.set_base(Faction.NF, 4000.0, 0.0)
+    ctrl.add_junction(0.0, 0.0, "j-1")
+    ctrl.add_resource(-3600.0, 400.0, "res-1")
+    ctrl.add_route(
+        RouteType.MAIN,
+        (Point2D(-4000.0, 0.0), Point2D(0.0, 0.0)),
+        RouteEndpoint.base(Faction.BE),
+        RouteEndpoint.junction("j-1"),
+        width_hu=1024.0,
+        route_id="main-1",
+    )
+    ctrl.add_route(
+        RouteType.SIDE,
+        (Point2D(-4000.0, 0.0), Point2D(-3600.0, 400.0)),
+        RouteEndpoint.base(Faction.BE),
+        RouteEndpoint.resource("res-1"),
+        width_hu=384.0,
+        route_id="short-res",
+    )
+
+    win = MainWindow(ctrl)
+    win.resize(1200, 800)
+    win.show()
+    app.processEvents()
+    try:
+        # 1. Select junction -> JunctionInspector edits negative height, custom radius, variation
+        win.map_editor._set_selection(Selection.junction("j-1"))
+        app.processEvents()
+        assert win.junction_inspector.isVisible()
+        assert not win.route_inspector.isVisible()
+        assert not win.resource_inspector.isVisible()
+
+        win.junction_inspector.height_spin.setValue(-256.0)
+        win.junction_inspector.height_spin.editingFinished.emit()
+        assert ctrl.junction("j-1").base_height == pytest.approx(-256.0)
+
+        win.junction_inspector.radius_spin.setValue(960.0)
+        win.junction_inspector.radius_spin.editingFinished.emit()
+        assert ctrl.junction("j-1").radius == pytest.approx(960.0)
+        # 2D pad footprint reflects the custom 960 HU radius
+        j_guides = [r for _pt, r, _c, sel in win.map_editor._pad_footprints_with_selection() if sel == Selection.junction("j-1")]
+        assert len(j_guides) == 1
+        assert j_guides[0] == pytest.approx(960.0 * 1.25)
+
+        # Live preview overrides 2D guide before commit
+        win.map_editor.set_junction_radius_preview("j-1", 1280.0)
+        j_prev = [r for _pt, r, _c, sel in win.map_editor._pad_footprints_with_selection() if sel == Selection.junction("j-1")]
+        assert j_prev[0] == pytest.approx(1280.0 * 1.25)
+        win.map_editor.set_junction_radius_preview(None, None)
+
+        win.junction_inspector.variation_spin.setValue(32.0)
+        win.junction_inspector.variation_spin.editingFinished.emit()
+        assert ctrl.junction("j-1").height_variation == pytest.approx(32.0)
+
+        # 2. Select resource -> ResourceInspector edits height and surfaces steep-grade warning
+        win.map_editor._set_selection(Selection.resource("res-1"))
+        app.processEvents()
+        assert win.resource_inspector.isVisible()
+        win.resource_inspector.height_spin.setValue(640.0)
+        win.resource_inspector.height_spin.editingFinished.emit()
+        assert ctrl.resource("res-1").base_height == pytest.approx(640.0)
+        assert win.resource_inspector.warning_label.isVisible()
+
+        # Negative height allowed manually in ResourceInspector
+        win.resource_inspector.height_spin.setValue(-192.0)
+        win.resource_inspector.height_spin.editingFinished.emit()
+        assert ctrl.resource("res-1").base_height == pytest.approx(-192.0)
+
+        # 3. Select route -> RouteInspector sets height_variation with Undo
+        win.map_editor._set_selection(Selection.route("main-1"))
+        app.processEvents()
+        assert win.route_inspector.isVisible()
+        win.route_inspector.variation_spin.setValue(40.0)
+        win.route_inspector.variation_spin.editingFinished.emit()
+        assert ctrl.route("main-1").height_variation == pytest.approx(40.0)
+        ctrl.undo()
+        assert ctrl.route("main-1").height_variation == pytest.approx(0.0)
+    finally:
+        win._notifier.shutdown()
+        win.hide()
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_individual_node_heights_negative_depressions_variation_and_flat_build_plots() -> None:
+    import numpy as np
+    from dataclasses import replace as dc_replace
+    from core import (
+        BuildPlot,
+        GridSampling,
+        Junction,
+        TerrainSettings,
+        TerrainStyle,
+        WalkabilityMode,
+        WallShape,
+        generate_terrain,
+    )
+
+    base = new_project_state(map_width_hu=12288, map_height_hu=8192)
+    state = dc_replace(
+        base,
+        seed=42,
+        be_base=Base(Faction.BE, -4200.0, 0.0),
+        nf_base=Base(Faction.NF, 4200.0, 0.0),
+        junctions=(
+            Junction("j-high", 0.0, 1400.0, base_height=256.0, radius=1024.0, height_variation=0.0),
+            Junction("j-flat", 0.0, -1400.0, base_height=0.0, radius=768.0, height_variation=0.0),
+        ),
+        resources=(
+            Resource("res-crater", -2200.0, -2200.0, base_height=-224.0, barracks_spot=False),
+        ),
+        build_plots=(
+            BuildPlot("plot-1", -1600.0, 1400.0, radius_hu=640.0, faction=Faction.BE),
+        ),
+        routes=(
+            Route(
+                "r-varied",
+                RouteType.MAIN,
+                (Point2D(-4200.0, 0.0), Point2D(0.0, 1400.0)),
+                1024.0,
+                RouteEndpoint.base(Faction.BE),
+                RouteEndpoint.junction("j-high"),
+                height_variation=48.0,
+            ),
+            Route(
+                "r-flat",
+                RouteType.MAIN,
+                (Point2D(-4200.0, 0.0), Point2D(0.0, -1400.0)),
+                1024.0,
+                RouteEndpoint.base(Faction.BE),
+                RouteEndpoint.junction("j-flat"),
+                height_variation=0.0,
+            ),
+            Route(
+                "r-to-nf",
+                RouteType.MAIN,
+                (Point2D(0.0, 1400.0), Point2D(4200.0, 0.0)),
+                1024.0,
+                RouteEndpoint.junction("j-high"),
+                RouteEndpoint.base(Faction.NF),
+                height_variation=0.0,
+            ),
+            Route(
+                "r-crater",
+                RouteType.SIDE,
+                (Point2D(0.0, -1400.0), Point2D(-2200.0, -2200.0)),
+                384.0,
+                RouteEndpoint.junction("j-flat"),
+                RouteEndpoint.resource("res-crater"),
+                height_variation=0.0,
+            ),
+        ),
+        terrain_settings=TerrainSettings(
+            style=TerrainStyle.CANYON,
+            terrain_height_hu=1280.0,
+            wall_shape=WallShape.CLIFF,
+            default_route_width_hu=1024.0,
+            base_pad_radius_hu=1280.0,
+            resource_pad_radius_hu=512.0,
+            junction_basin_radius_hu=768.0,
+            smoothing_sigma_hu=180.0,
+            walkability_mode=WalkabilityMode.AUTO,
+        ),
+    )
+    terrain = generate_terrain(state, sampling=GridSampling(97, 65))
+    field = terrain.heightfield
+
+    # 1. Elevated junction sits near +256 HU across its custom radius
+    z_high = field.sample_world(0.0, 1400.0)
+    assert 220.0 <= z_high <= 290.0
+    # 2. Depressed resource sits strictly below 0.0 (never clamped to 0.0!)
+    z_crater = field.sample_world(-2200.0, -2200.0)
+    assert z_crater <= -180.0
+    assert terrain.metadata.min_height_hu <= -180.0
+
+    # 3. Route with height_variation=48 differs measurably from height_variation=0
+    state_no_var = dc_replace(
+        state,
+        routes=tuple(dc_replace(r, height_variation=0.0) for r in state.routes),
+    )
+    terrain_no_var = generate_terrain(state_no_var, sampling=GridSampling(97, 65))
+    diff = np.abs(terrain.heightfield.values - terrain_no_var.heightfield.values)
+    assert float(diff.max()) > 10.0
+
+    # 4. Build Plot remains strictly flat (zero variation inside plot radius)
+    xs = np.linspace(-1600.0 - 400.0, -1600.0 + 400.0, 7)
+    ys = np.linspace(1400.0 - 400.0, 1400.0 + 400.0, 7)
+    plot_diffs = [
+        abs(field.sample_world(x, y) - terrain_no_var.heightfield.sample_world(x, y))
+        for x in xs
+        for y in ys
+        if (x + 1600.0) ** 2 + (y - 1400.0) ** 2 <= 500.0 ** 2
+    ]
+    assert max(plot_diffs) < 1e-6
+
+
+def test_procedural_elevation_staging_stays_non_negative_and_symmetric() -> None:
+    from dataclasses import replace as dc_replace
+    from core import (
+        LayoutGenerationOptions,
+        TerrainSettings,
+        TerrainStyle,
+        generate_random_layout,
+        validate_ramp_feasibility,
+    )
+
+    for style in (TerrainStyle.CANYON, TerrainStyle.COAST):
+        empty = dc_replace(
+            new_project_state(map_width_hu=16384, map_height_hu=12288),
+            terrain_settings=TerrainSettings(style=style, terrain_height_hu=1280.0),
+        )
+        staged = generate_random_layout(empty, 314159, LayoutGenerationOptions(elevation_staging_hu=192.0))
+        assert all(r.base_height >= 0.0 for r in staged.resources)
+        assert all(j.base_height >= 0.0 for j in staged.junctions)
+        assert any(r.base_height > 0.0 for r in staged.resources) or any(j.base_height > 0.0 for j in staged.junctions)
+        assert validate_ramp_feasibility(staged) == ()

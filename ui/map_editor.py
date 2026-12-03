@@ -229,6 +229,7 @@ class MapEditor(QWidget):
         self._bend: _RouteBend | None = None
         self._bend_hover: _RouteHit | None = None
         self._route_width_preview: tuple[str, float] | None = None
+        self._junction_radius_preview: tuple[str, float] | None = None
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setMouseTracking(True)
         self.setMinimumSize(320, 240)
@@ -407,6 +408,17 @@ class MapEditor(QWidget):
                 self.update()
             return
         self._route_width_preview = (route_id, float(width_hu))
+        self.update()
+
+    def set_junction_radius_preview(self, junction_id: str | None, radius_hu: float | None) -> None:
+        """Preview one junction's individual basin radius live on the 2D map before committing."""
+
+        if junction_id is None or radius_hu is None:
+            if self._junction_radius_preview is not None:
+                self._junction_radius_preview = None
+                self.update()
+            return
+        self._junction_radius_preview = (junction_id, float(radius_hu))
         self.update()
 
     def _on_route_width_previewed(self, width_hu: float) -> None:
@@ -2218,11 +2230,20 @@ class MapEditor(QWidget):
                 point = self._effective_node_point(sel, Point2D(state.nf_base.x, state.nf_base.y))
                 guides.append((point, float(base_radius) * flat_scale, QColor("#ff6767"), sel))
         basin_radius = settings.junction_basin_radius_hu
-        if basin_radius > 0.0:
-            for junction in state.junctions:
+        for junction in state.junctions:
+            if (
+                self._junction_radius_preview is not None
+                and self._junction_radius_preview[0] == junction.junction_id
+            ):
+                eff_radius = float(self._junction_radius_preview[1])
+            elif junction.radius is not None:
+                eff_radius = float(junction.radius)
+            else:
+                eff_radius = float(basin_radius)
+            if eff_radius > 0.0:
                 sel = Selection.junction(junction.junction_id)
                 point = self._effective_node_point(sel, Point2D(junction.x, junction.y))
-                guides.append((point, float(basin_radius) * flat_scale, QColor("#b477e8"), sel))
+                guides.append((point, eff_radius * flat_scale, QColor("#b477e8"), sel))
         resource_radius = settings.resource_pad_radius_hu
         if resource_radius is not None and resource_radius > 0.0:
             for resource in state.resources:
@@ -2667,6 +2688,8 @@ class MapEditor(QWidget):
             node_color = QColor("#f2c14e") if is_high_value else QColor("#63d69a")
             pct = round((float(resource.value_multiplier) - 1.0) * 100.0)
             label = f"{resource.resource_id} (+{pct}%)" if is_high_value else resource.resource_id
+            if abs(float(resource.base_height)) >= 1.0:
+                label = f"{label} [{float(resource.base_height):+.0f}]"
             self._draw_circle_node(
                 painter,
                 Selection.resource(resource.resource_id),
@@ -2683,6 +2706,9 @@ class MapEditor(QWidget):
             painter.setPen(QPen(QColor("#ffffff") if selected else (QColor("#e0c6ff") if connected else QColor("#788892")), 2))
             painter.setBrush(QBrush(QColor("#b477e8") if connected else QColor("#202a31")))
             painter.drawEllipse(QPointF(screen.x, screen.y), radius, radius)
+            if abs(float(junction.base_height)) >= 1.0:
+                painter.setPen(QColor("#e9d8ff"))
+                painter.drawText(QPointF(screen.x + 8.0, screen.y - 6.0), f"{float(junction.base_height):+.0f}")
 
     def _junction_is_connected(self, junction_id: str) -> bool:
         reference = RouteEndpoint.junction(junction_id)

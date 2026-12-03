@@ -102,8 +102,13 @@ def generate_islands(
     base_pad_radius_hu: float | None = None,
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
+    resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
+    plot_heights: tuple[float, ...] = (),
     junction_points: tuple[Point2D, ...] = (),
+    junction_radii_hu: tuple[float | None, ...] = (),
+    junction_heights: tuple[float, ...] = (),
+    endpoint_heights: dict[tuple[EndpointKind, str], float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float, tuple[str, ...]]:
     """Generate ``(heights, intent_mask, water_level_hu, open_water_edges)`` for the Islands archipelago."""
 
@@ -305,27 +310,35 @@ def generate_islands(
         )
         _add_relief_clear(pt, float(radius) * 1.4, 680.0)
 
-    # Keep junction flat clearing compact (~680 HU) so junction islands stay distinct & organic across open channels!
+    resolved_res_h = tuple(float(resource_heights[i]) if i < len(resource_heights) else 0.0 for i in range(len(resource_points)))
+    resolved_plot_h = tuple(float(plot_heights[i]) if i < len(plot_heights) else 0.0 for i in range(len(plot_pads)))
+    resolved_junc_h = tuple(float(junction_heights[i]) if i < len(junction_heights) else 0.0 for i in range(len(junction_points)))
+
+    # Keep junction flat clearing compact (~680 HU) by default, honoring any individual junction.radius override.
     junc_flat_r = min(max(float(settings.junction_basin_radius_hu) * 0.50, 640.0), 740.0) if settings.junction_basin_radius_hu > 0.0 else 680.0
     junc_aspect = float(rng.uniform(1.32, 1.58))
     junc_angle = float(rng.uniform(-0.6, 0.6))
     junc_phase = float(rng.uniform(0.0, math.pi))
-    for pt in junction_points:
+    resolved_junc_radii: list[float] = []
+    for idx, pt in enumerate(junction_points):
+        custom_r = junction_radii_hu[idx] if idx < len(junction_radii_hu) else None
+        eff_jr = float(custom_r) if custom_r is not None else junc_flat_r
+        resolved_junc_radii.append(eff_jr)
         _add_organic_island(
             pt,
-            min_dry_radius_hu=junc_flat_r * 1.06,
+            min_dry_radius_hu=eff_jr * 1.06,
             cape_reach_hu=float(rng.uniform(780.0, 1180.0)),
             beach_span_hu=700.0,
             aspect=junc_aspect,
             angle_offset=junc_angle,
             harmonic_phase=junc_phase,
         )
-        if settings.junction_basin_radius_hu > 0.0:
+        if custom_r is not None or settings.junction_basin_radius_hu > 0.0:
             pad_union = np.maximum(
                 pad_union,
-                organic_pad_factor((pt,), junc_flat_r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields, lobe_gain=0.34),
+                organic_pad_factor((pt,), eff_jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields, lobe_gain=0.34),
             )
-            _add_relief_clear(pt, junc_flat_r * 1.35, 760.0)
+            _add_relief_clear(pt, eff_jr * 1.35, 760.0)
 
     # Fallback scenic point-symmetric archipelago if a brand-new map has no bases/routes yet.
     if not base_points and not routes and not resource_points and not junction_points:
@@ -470,13 +483,14 @@ def generate_islands(
             pad_stamps.append((pt, float(base_pad_radius_hu), base_z))
     if resource_pad_radius_hu is not None and resource_points:
         res_z = ISLANDS_WATER_LEVEL_HU + 128.0
-        for pt in resource_points:
-            pad_stamps.append((pt, float(resource_pad_radius_hu), res_z))
-    for pt, radius in plot_pads:
-        pad_stamps.append((pt, float(radius), ISLANDS_WATER_LEVEL_HU + 152.0))
-    if settings.junction_basin_radius_hu > 0.0 and junction_points:
-        for pt in junction_points:
-            pad_stamps.append((pt, junc_flat_r, ISLANDS_WATER_LEVEL_HU + 124.0))
+        for pt, rh in zip(resource_points, resolved_res_h):
+            pad_stamps.append((pt, float(resource_pad_radius_hu), res_z + rh))
+    for (pt, radius), ph in zip(plot_pads, resolved_plot_h):
+        pad_stamps.append((pt, float(radius), ISLANDS_WATER_LEVEL_HU + 152.0 + ph))
+    for idx, (pt, jh) in enumerate(zip(junction_points, resolved_junc_h)):
+        custom_r = junction_radii_hu[idx] if idx < len(junction_radii_hu) else None
+        if custom_r is not None or settings.junction_basin_radius_hu > 0.0 or abs(jh) > 1e-6:
+            pad_stamps.append((pt, resolved_junc_radii[idx], ISLANDS_WATER_LEVEL_HU + 124.0 + jh))
 
     relief_stamps = tuple((pt, r) for pt, r, _z in pad_stamps)
     pad_weight = relief_pad_weight(
@@ -528,8 +542,9 @@ def generate_islands(
     heights = heights * (1.0 - outer_border_sea) + np.minimum(heights, ISLANDS_WATER_LEVEL_HU - 140.0) * outer_border_sea
 
     floor_protect = (play_protect >= 0.45) | (heights <= ISLANDS_WATER_LEVEL_HU + 24.0)
-    heights = _smooth_wall_creases(heights, floor_protect)
-    heights = np.maximum(heights, ISLANDS_SEABED_MIN_HU)
+    floor_min = min(ISLANDS_SEABED_MIN_HU, *(z for _pt, _r, z in pad_stamps)) if pad_stamps else ISLANDS_SEABED_MIN_HU
+    heights = _smooth_wall_creases(heights, floor_protect, min_height_hu=floor_min)
+    heights = np.maximum(heights, floor_min)
 
     # Keep open ocean out of clickable walkability zones so clicking water never walls off
     # shorelines, while dry volcanic peaks and jagged offshore islets stay independent zones.

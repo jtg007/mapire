@@ -384,6 +384,7 @@ def enforce_walkability(
     water_level_hu: float | None = None,
     brush_strokes: tuple[WalkabilityBrushStroke, ...] = (),
     auto_zones: bool = True,
+    route_widths_hu: tuple[float, ...] = (),
 ) -> tuple[np.ndarray, WalkabilityResult]:
     """Return enforced heights and the zone report for one raster.
 
@@ -413,9 +414,26 @@ def enforce_walkability(
         else None
     )
     anchors: list[tuple[float, float]] = [(point.x, point.y) for point in anchor_points]
-    sample_step = min(spacing_x, spacing_y)
+    min_spacing = min(spacing_x, spacing_y)
+    min_route_w = min((float(w) for w in route_widths_hu if float(w) > 0.0), default=min_spacing * 2.0)
+    sample_step = max(4.0, min(min_spacing * 0.5, min_route_w * 0.25))
     for polyline in route_polylines:
         anchors.extend(_route_samples(polyline, sample_step))
+
+    route_corridor_mask: np.ndarray | None = None
+    if route_polylines and route_widths_hu and len(route_widths_hu) == len(route_polylines):
+        half_w_world = world_width_hu / 2.0
+        half_h_world = world_height_hu / 2.0
+        xs_grid = np.linspace(-half_w_world, half_w_world, columns)
+        ys_grid = np.linspace(-half_h_world, half_h_world, rows)
+        gx_all, gy_all = np.meshgrid(xs_grid, ys_grid)
+        route_corridor_mask = np.zeros((rows, columns), dtype=bool)
+        for polyline, width in zip(route_polylines, route_widths_hu):
+            if not polyline or float(width) <= 0.0:
+                continue
+            corridor_r = max(float(width) * 0.5, min_spacing * 0.65)
+            dist = _distance_to_polyline(gx_all, gy_all, polyline)
+            route_corridor_mask |= dist <= corridor_r
 
     ignored: list[WalkabilityOverride] = []
     if auto_zones:
@@ -423,6 +441,8 @@ def enforce_walkability(
             intent = np.asarray(intent_mask, dtype=bool)
             if intent.shape != heights.shape:
                 raise ValueError("intent_mask must match the height raster")
+            if route_corridor_mask is not None:
+                intent = intent | route_corridor_mask
             if submerged is not None:
                 intent = intent | submerged
             outside_labels, outside_count = _label_mask(~intent)
@@ -510,6 +530,9 @@ def enforce_walkability(
             walkable_zone_mask |= zmask
         if sources[index] == "override":
             override_mask |= zmask
+    # Never let automatic unwalkable escarpments clip into explicit route corridors.
+    if route_corridor_mask is not None:
+        unwalkable_mask &= ~route_corridor_mask
 
     # Apply free-paint blocked/unblocked brush strokes deterministically in order.
     brush_solid_mask: np.ndarray | None = None

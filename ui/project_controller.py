@@ -85,6 +85,7 @@ from core import (
     TerrainSettings,
     TerrainStyle,
     TerrainVariation,
+    UpdateJunction,
     UpdateResource,
     UpdateRoute,
     WallShape,
@@ -1163,34 +1164,57 @@ class ProjectController:
     def move_resource(self, resource_id: str, x: float, y: float) -> ProjectState:
         return self.execute(MoveResource(resource_id, x, y))
 
+    def resource(self, resource_id: str) -> Resource:
+        return next(item for item in self.draft_state.resources if item.resource_id == resource_id)
+
+    def junction(self, junction_id: str) -> Junction:
+        return next(item for item in self.draft_state.junctions if item.junction_id == junction_id)
+
     def update_resource(
         self,
         resource_id: str,
         *,
-        value_multiplier: float = 1.0,
+        value_multiplier: float | None = None,
         barracks_spot: bool | None = None,
+        base_height: float | None = None,
+        keep_barracks_spot: bool = False,
         mirror: Point2D | None = None,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
     ) -> ProjectState:
+        existing = self.resource(resource_id)
+        eff_val = float(existing.value_multiplier) if value_multiplier is None else float(value_multiplier)
+        eff_barracks = existing.barracks_spot if keep_barracks_spot else barracks_spot
         commands: list[Command] = [
-            UpdateResource(resource_id, value_multiplier=float(value_multiplier), barracks_spot=barracks_spot)
+            UpdateResource(
+                resource_id,
+                value_multiplier=eff_val,
+                barracks_spot=eff_barracks,
+                base_height=base_height,
+            )
         ]
-        if mirror is not None:
+        partner_pt = mirror
+        if partner_pt is None and symmetry_mode is not SymmetryMode.OFF:
+            from core.symmetry import symmetric_point
+
+            partner_pt = symmetric_point(Point2D(existing.x, existing.y), symmetry_mode)
+        if partner_pt is not None:
             partner = min(
                 (
                     r
                     for r in self.draft_state.resources
                     if r.resource_id != resource_id
-                    and ((r.x - mirror.x) ** 2 + (r.y - mirror.y) ** 2) <= 256.0 ** 2
+                    and ((r.x - partner_pt.x) ** 2 + (r.y - partner_pt.y) ** 2) <= 256.0 ** 2
                 ),
-                key=lambda r: (r.x - mirror.x) ** 2 + (r.y - mirror.y) ** 2,
+                key=lambda r: (r.x - partner_pt.x) ** 2 + (r.y - partner_pt.y) ** 2,
                 default=None,
             )
             if partner is not None:
                 commands.append(
                     UpdateResource(
                         partner.resource_id,
-                        value_multiplier=float(value_multiplier),
-                        barracks_spot=barracks_spot,
+                        value_multiplier=eff_val,
+                        barracks_spot=partner.barracks_spot if keep_barracks_spot else barracks_spot,
+                        base_height=base_height,
                     )
                 )
         if len(commands) == 1:
@@ -1207,6 +1231,57 @@ class ProjectController:
 
     def move_junction(self, junction_id: str, x: float, y: float) -> ProjectState:
         return self.execute(MoveJunction(junction_id, x, y))
+
+    def update_junction(
+        self,
+        junction_id: str,
+        *,
+        base_height: float | None = None,
+        radius: float | None = None,
+        height_variation: float | None = None,
+        clear_radius: bool = False,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Update one junction's elevation, radius or variation, mirroring to its symmetric partner when active."""
+
+        existing = self.junction(junction_id)
+        commands: list[Command] = [
+            UpdateJunction(
+                junction_id,
+                base_height=base_height,
+                radius=radius,
+                height_variation=height_variation,
+                clear_radius=clear_radius,
+            )
+        ]
+        if symmetry_mode is not SymmetryMode.OFF:
+            from core.symmetry import symmetric_point
+
+            partner_pt = symmetric_point(Point2D(existing.x, existing.y), symmetry_mode)
+            if partner_pt is not None:
+                partner = min(
+                    (
+                        j
+                        for j in self.draft_state.junctions
+                        if j.junction_id != junction_id
+                        and ((j.x - partner_pt.x) ** 2 + (j.y - partner_pt.y) ** 2) <= 256.0 ** 2
+                    ),
+                    key=lambda j: (j.x - partner_pt.x) ** 2 + (j.y - partner_pt.y) ** 2,
+                    default=None,
+                )
+                if partner is not None:
+                    commands.append(
+                        UpdateJunction(
+                            partner.junction_id,
+                            base_height=base_height,
+                            radius=radius,
+                            height_variation=height_variation,
+                            clear_radius=clear_radius,
+                        )
+                    )
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
 
     def remove_junction(self, junction_id: str, *, cascade_routes: bool = False) -> ProjectState:
         return self.execute(RemoveJunction(junction_id, cascade_routes=cascade_routes))
@@ -1297,6 +1372,32 @@ class ProjectController:
         )
         if partner is not None and abs(float(partner.width_hu) - width) >= 1e-6:
             updated_partner = replace(partner, width_hu=width)
+            self.execute(CompoundCommand((UpdateRoute(updated_primary), UpdateRoute(updated_partner))))
+            return (updated_primary, updated_partner)
+        self.execute(UpdateRoute(updated_primary))
+        return (updated_primary,)
+
+    def set_route_height_variation(
+        self,
+        route_id: str,
+        height_variation: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> tuple[Route, ...]:
+        """Set one route's floor height variation, mirroring to its symmetric partner when active."""
+
+        from core.symmetry import find_symmetric_route
+
+        variation = float(height_variation)
+        route = self.route(route_id)
+        updated_primary = replace(route, height_variation=variation)
+        partner = (
+            find_symmetric_route(self.draft_state, route_id, symmetry_mode)
+            if symmetry_mode is not SymmetryMode.OFF
+            else None
+        )
+        if partner is not None and abs(float(partner.height_variation) - variation) >= 1e-6:
+            updated_partner = replace(partner, height_variation=variation)
             self.execute(CompoundCommand((UpdateRoute(updated_primary), UpdateRoute(updated_partner))))
             return (updated_primary, updated_partner)
         self.execute(UpdateRoute(updated_primary))

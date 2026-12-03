@@ -80,6 +80,9 @@ class LayoutGenerationOptions:
     - ``high_value_no_barracks_chance``: probability in ``[0.0, 1.0]`` per symmetric resource
       pair (or neutral center node) to omit its Barracks spot and instead grant +50% income
       (``value_multiplier = 1.5``).
+    - ``elevation_staging_hu``: optional gentle upward elevation staging (in HU, ``>= 0.0``)
+      for procedural junctions and resources. Strictly non-negative so coastal and island
+      archetypes always remain safely above water, and always symmetric between both teams.
     """
 
     spawn_orientation: SpawnOrientation = SpawnOrientation.DIAGONAL
@@ -88,6 +91,7 @@ class LayoutGenerationOptions:
     resource_nodes: int | None = None
     resource_barracks_spots: bool = True
     high_value_no_barracks_chance: float = 0.0
+    elevation_staging_hu: float = 0.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.spawn_orientation, SpawnOrientation):
@@ -105,6 +109,9 @@ class LayoutGenerationOptions:
         chance = float(self.high_value_no_barracks_chance)
         if not math.isfinite(chance) or not (0.0 <= chance <= 1.0):
             raise ValueError("high_value_no_barracks_chance must be a finite number in [0.0, 1.0]")
+        staging = float(self.elevation_staging_hu)
+        if not math.isfinite(staging) or staging < 0.0:
+            raise ValueError("elevation_staging_hu must be a finite number >= 0.0")
 
 
 def has_layout(state: ProjectState) -> bool:
@@ -983,6 +990,99 @@ def _build_coast_layout(
     return be_base, nf_base, tuple(resources), tuple(junctions), tuple(routes)
 
 
+def _apply_symmetric_elevation_staging(
+    be_base: Base,
+    nf_base: Base,
+    resources: tuple[Resource, ...],
+    junctions: tuple[Junction, ...],
+    routes: tuple[Route, ...],
+    *,
+    max_staging_hu: float,
+    style: TerrainStyle,
+    rng: np.random.Generator,
+) -> tuple[tuple[Resource, ...], tuple[Junction, ...]]:
+    """Assign gentle, strictly non-negative (>= 0.0), symmetric ``base_height`` steps.
+
+    Only steps upward from base elevation (never negative) so coastal and island
+    archetypes always remain dry above water. Clamps each node's elevation to keep
+    every connected route well within gentle drivable grades (<= ~11 degrees).
+    """
+
+    cap_hu = max(0.0, float(max_staging_hu))
+    if cap_hu <= 0.0:
+        return resources, junctions
+    # Keep water-bearing styles gentler so dry causeways stay smooth.
+    if has_water_style(style):
+        cap_hu = min(cap_hu, 192.0)
+
+    max_grade_tan = math.tan(math.radians(11.0))
+    base_pts = (Point2D(be_base.x, be_base.y), Point2D(nf_base.x, nf_base.y))
+    base_span = max(_dist(base_pts[0], base_pts[1]) * 0.5, 1024.0)
+
+    # Measure shortest attached route length per node to guarantee gentle ramps.
+    min_route_len: dict[tuple[str, str], float] = {}
+    for route in routes:
+        length = sum(_dist(a, b) for a, b in zip(route.points, route.points[1:]))
+        for ep in (route.start_endpoint, route.end_endpoint):
+            if ep is None:
+                continue
+            key = (ep.kind.value, ep.node_id)
+            prev = min_route_len.get(key)
+            if prev is None or length < prev:
+                min_route_len[key] = length
+
+    def _safe_tier(pt: Point2D, key: tuple[str, str], jitter: float) -> float:
+        d_base = min(_dist(pt, bp) for bp in base_pts)
+        # Rise smoothly with distance from team bases (home naturals stay low, mid/flank nodes rise).
+        dist_frac = max(0.0, min(1.0, (d_base - base_span * 0.28) / max(base_span * 0.72, 512.0)))
+        raw_h = cap_hu * (0.35 + 0.65 * dist_frac) * jitter
+        route_cap = min_route_len.get(key, base_span) * max_grade_tan
+        h = max(0.0, min(cap_hu, raw_h, route_cap))
+        return float(round(h / 32.0) * 32.0)
+
+    def _sym_key(pt: Point2D) -> tuple[float, float]:
+        if style is TerrainStyle.COAST:
+            return (round(abs(pt.x), 0), round(pt.y, 0))
+        return (round(abs(pt.x), 0), round(abs(pt.y), 0))
+
+    jitter_by_group: dict[tuple[str, tuple[float, float]], float] = {}
+
+    def _group_jitter(kind: str, pt: Point2D) -> float:
+        gkey = (kind, _sym_key(pt))
+        if gkey not in jitter_by_group:
+            jitter_by_group[gkey] = float(rng.uniform(0.65, 1.0))
+        return jitter_by_group[gkey]
+
+    # Compute symmetric heights per group (using min safe cap across symmetric partners).
+    j_raw: dict[str, float] = {
+        j.junction_id: _safe_tier(Point2D(j.x, j.y), ("JUNCTION", j.junction_id), _group_jitter("J", Point2D(j.x, j.y)))
+        for j in junctions
+    }
+    j_groups: dict[tuple[float, float], list[str]] = {}
+    for j in junctions:
+        j_groups.setdefault(_sym_key(Point2D(j.x, j.y)), []).append(j.junction_id)
+    for group_ids in j_groups.values():
+        unified = min(j_raw[jid] for jid in group_ids)
+        for jid in group_ids:
+            j_raw[jid] = max(0.0, unified)
+
+    r_raw: dict[str, float] = {
+        r.resource_id: _safe_tier(Point2D(r.x, r.y), ("RESOURCE", r.resource_id), _group_jitter("R", Point2D(r.x, r.y)))
+        for r in resources
+    }
+    r_groups: dict[tuple[float, float], list[str]] = {}
+    for r in resources:
+        r_groups.setdefault(_sym_key(Point2D(r.x, r.y)), []).append(r.resource_id)
+    for group_ids in r_groups.values():
+        unified = min(r_raw[rid] for rid in group_ids)
+        for rid in group_ids:
+            r_raw[rid] = max(0.0, unified)
+
+    staged_junctions = tuple(replace(j, base_height=j_raw[j.junction_id]) for j in junctions)
+    staged_resources = tuple(replace(r, base_height=r_raw[r.resource_id]) for r in resources)
+    return staged_resources, staged_junctions
+
+
 def generate_random_layout(
     state: ProjectState,
     seed: int,
@@ -1001,6 +1101,17 @@ def generate_random_layout(
     else:
         be_base, nf_base, resources, junctions, routes = _build_point_symmetric_layout(
             state.map_width_hu, state.map_height_hu, style, rng, resolved_options
+        )
+    if float(resolved_options.elevation_staging_hu) > 0.0:
+        resources, junctions = _apply_symmetric_elevation_staging(
+            be_base,
+            nf_base,
+            resources,
+            junctions,
+            routes,
+            max_staging_hu=float(resolved_options.elevation_staging_hu),
+            style=style,
+            rng=rng,
         )
     candidate = replace(
         state,

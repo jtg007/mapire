@@ -296,3 +296,143 @@ def test_free_block_and_unblock_brush_strokes_manual_mode_and_serialization() ->
     cleared = ClearWalkabilityEdits().apply(rt)
     assert cleared.terrain_settings.walkability_brush_strokes == ()
     assert cleared.terrain_settings.walkability_overrides == ()
+
+
+def test_narrow_256_hu_side_route_stays_continuously_walkable_beside_tall_cliffs() -> None:
+    """Narrow 256 HU infantry side routes beside 1536 HU cliffs must survive global smoothing."""
+
+    from core import (
+        Base,
+        Faction,
+        GridSampling,
+        ProjectState,
+        Resource,
+        Route,
+        RouteEndpoint,
+        RouteType,
+        TerrainSettings,
+        TerrainStyle,
+        WallShape,
+    )
+
+    state = ProjectState(
+        map_name="narrow_side_route",
+        map_width_hu=12288.0,
+        map_height_hu=8192.0,
+        seed=77,
+        be_base=Base(Faction.BE, -4200.0, 0.0),
+        nf_base=Base(Faction.NF, 4200.0, 0.0),
+        resources=(
+            Resource("res-north", 0.0, 2200.0, barracks_spot=False),
+        ),
+        routes=(
+            Route(
+                "main-1",
+                RouteType.MAIN,
+                (Point2D(-4200.0, 0.0), Point2D(4200.0, 0.0)),
+                1024.0,
+                RouteEndpoint.base(Faction.BE),
+                RouteEndpoint.base(Faction.NF),
+            ),
+            Route(
+                "side-narrow-be",
+                RouteType.SIDE,
+                (Point2D(-4200.0, 0.0), Point2D(-2200.0, 2200.0), Point2D(0.0, 2200.0)),
+                256.0,
+                RouteEndpoint.base(Faction.BE),
+                RouteEndpoint.resource("res-north"),
+            ),
+            Route(
+                "side-narrow-nf",
+                RouteType.SIDE,
+                (Point2D(0.0, 2200.0), Point2D(2200.0, 2200.0), Point2D(4200.0, 0.0)),
+                256.0,
+                RouteEndpoint.resource("res-north"),
+                RouteEndpoint.base(Faction.NF),
+            ),
+        ),
+        terrain_settings=TerrainSettings(
+            style=TerrainStyle.CANYON,
+            terrain_height_hu=1536.0,
+            wall_shape=WallShape.CLIFF,
+            default_route_width_hu=1024.0,
+            base_pad_radius_hu=1280.0,
+            resource_pad_radius_hu=512.0,
+            smoothing_sigma_hu=280.0,
+            walkability_mode=WalkabilityMode.AUTO,
+        ),
+    )
+
+    terrain = generate_terrain(state)
+    field = terrain.heightfield
+    assert terrain.walkability is not None
+
+    # Every sample along the narrow 256 HU path stays at walkable floor elevation (never buried by smoothing).
+    for t in np.linspace(0.0, 1.0, 25):
+        x = -2200.0 + 2200.0 * float(t)
+        y = 2200.0
+        z = field.sample_world(x, y)
+        assert z < 160.0, f"256 HU side route buried at ({x:.0f}, {y:.0f}): z={z:.1f} HU"
+        gx, gy = field.world_to_grid(x, y)
+        assert terrain.walkability.zone_at(int(round(gx)), int(round(gy))) is None
+
+    analysis = analyze_terrain(state, terrain, max_slope_degrees=30.0)
+    assert analysis.terrain_connectivity is not None
+    assert analysis.terrain_connectivity.connected_under_slope_threshold
+    assert analysis.terrain_connectivity.unreachable_from_be == ()
+    assert analysis.terrain_connectivity.unreachable_from_nf == ()
+    narrow_reports = [r for r in analysis.routes if r.route_id.startswith("side-narrow")]
+    assert len(narrow_reports) == 2
+    assert all(r.max_centerline_slope_degrees < 30.0 for r in narrow_reports)
+
+
+def test_road_edges_have_symmetric_shoulders_without_one_sided_cliff_dropoff() -> None:
+    """Both sides of a road must transition symmetrically via controlled cosine shoulders."""
+
+    from core import GridSampling, Route, RouteType
+    from core.terrain.road import carve_protected_routes
+
+    width_hu = 4096.0
+    height_hu = 4096.0
+    sampling = GridSampling(129, 129)
+    xs = np.linspace(-width_hu / 2.0, width_hu / 2.0, sampling.grid_width)
+    ys = np.linspace(-height_hu / 2.0, height_hu / 2.0, sampling.grid_height)
+    _gx, gy = np.meshgrid(xs, ys)
+
+    # Asymmetric surroundings: north (+Y) sits near 1024 HU cliff, south (-Y) sits near 960 HU.
+    raw = np.where(gy > 180.0, 1024.0, np.where(gy < -180.0, 960.0, 0.0))
+    route = Route(
+        "r-sym-shoulder",
+        RouteType.SIDE,
+        (Point2D(-1600.0, 0.0), Point2D(1600.0, 0.0)),
+        256.0,
+    )
+    carved, mask = carve_protected_routes(
+        raw,
+        (route,),
+        width_hu,
+        height_hu,
+        sampling,
+        endpoint_heights=None,
+        shoulder_slope_deg=34.0,
+    )
+    mid_col = sampling.grid_width // 2
+    center_row = sampling.grid_height // 2
+    # Core is level at 0 HU
+    assert abs(float(carved[center_row, mid_col])) < 1.0
+    assert bool(mask[center_row, mid_col])
+
+    # Check left (+Y) and right (-Y) bank profiles at matching offsets outside the road edge.
+    spacing = height_hu / (sampling.grid_height - 1)
+    north_slopes = []
+    south_slopes = []
+    for k in range(1, 14):
+        n_slope = abs(float(carved[center_row + k, mid_col] - carved[center_row + k - 1, mid_col])) / spacing
+        s_slope = abs(float(carved[center_row - k, mid_col] - carved[center_row - k + 1, mid_col])) / spacing
+        north_slopes.append(math.degrees(math.atan(n_slope)))
+        south_slopes.append(math.degrees(math.atan(s_slope)))
+    # Neither side has an abrupt > 55 deg sheer vertical cliff right off the road edge,
+    # and both sides share nearly symmetric shoulder slopes.
+    assert max(north_slopes[:6]) < 52.0
+    assert max(south_slopes[:6]) < 52.0
+    assert abs(max(north_slopes) - max(south_slopes)) < 8.0

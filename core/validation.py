@@ -100,6 +100,8 @@ def _validate_resources(resources: object, issues: list[ValidationIssue]) -> set
             issues.append(ValidationIssue("invalid_resource_value", f"{path}.value_multiplier", "must be a finite number > 0"))
         if resource.barracks_spot is not None and not isinstance(resource.barracks_spot, bool):
             issues.append(ValidationIssue("invalid_type", f"{path}.barracks_spot", "must be None or a boolean"))
+        if not _is_finite_number(resource.base_height):
+            issues.append(ValidationIssue("invalid_height", f"{path}.base_height", "expected a finite number"))
     return ids
 
 
@@ -203,6 +205,14 @@ def _validate_junctions(junctions: object, issues: list[ValidationIssue]) -> set
             issues.append(ValidationIssue("non_finite_coordinate", f"{path}.x", "expected a finite number"))
         if not _is_finite_number(junction.y):
             issues.append(ValidationIssue("non_finite_coordinate", f"{path}.y", "expected a finite number"))
+        if not _is_finite_number(junction.base_height):
+            issues.append(ValidationIssue("invalid_height", f"{path}.base_height", "expected a finite number"))
+        if junction.radius is not None and (not _is_finite_number(junction.radius) or float(junction.radius) <= 0.0):
+            issues.append(ValidationIssue("invalid_radius", f"{path}.radius", "must be None or a finite number > 0"))
+        if not _is_finite_number(junction.height_variation) or float(junction.height_variation) < 0.0:
+            issues.append(
+                ValidationIssue("invalid_height_variation", f"{path}.height_variation", "must be a finite number >= 0")
+            )
     return ids
 
 
@@ -318,6 +328,10 @@ def _validate_routes(
             issues.append(ValidationIssue("invalid_width", f"{path}.width_hu", "must be a finite number > 0"))
         elif route.width_hu <= 0:
             issues.append(ValidationIssue("invalid_width", f"{path}.width_hu", "must be > 0"))
+        if not _is_finite_number(route.height_variation) or float(route.height_variation) < 0.0:
+            issues.append(
+                ValidationIssue("invalid_height_variation", f"{path}.height_variation", "must be a finite number >= 0")
+            )
         if route.start_endpoint is not None:
             _validate_endpoint(
                 route.start_endpoint,
@@ -689,6 +703,87 @@ def _validate_textures(textures: object, issues: list[ValidationIssue]) -> None:
         else:
             for code, field_name, message in atmos.issues():
                 issues.append(ValidationIssue(code, f"textures.atmosphere.{field_name}", message))
+
+
+DEFAULT_RAMP_FEASIBILITY_MAX_SLOPE_DEG = 30.0
+
+
+def _endpoint_elevation_hu(
+    state: ProjectState,
+    endpoint: RouteEndpoint | None,
+    resource_heights: dict[str, float],
+    junction_heights: dict[str, float],
+) -> float | None:
+    if endpoint is None:
+        return None
+    if endpoint.kind is EndpointKind.BASE:
+        return 0.0
+    if endpoint.kind is EndpointKind.RESOURCE:
+        return resource_heights.get(endpoint.node_id)
+    if endpoint.kind is EndpointKind.JUNCTION:
+        return junction_heights.get(endpoint.node_id)
+    return None
+
+
+def _route_polyline_length_hu(route: Route) -> float:
+    total = 0.0
+    for first, second in zip(route.points, route.points[1:]):
+        total += math.hypot(float(second.x) - float(first.x), float(second.y) - float(first.y))
+    return total
+
+
+def validate_ramp_feasibility(
+    state: ProjectState,
+    *,
+    max_slope_degrees: float | None = None,
+) -> tuple[ValidationIssue, ...]:
+    """Return non-blocking warnings for routes whose endpoint height delta exceeds a walkable/drivable grade."""
+
+    if not isinstance(state, ProjectState):
+        return ()
+    if max_slope_degrees is not None:
+        limit_deg = float(max_slope_degrees)
+    elif state.terrain_settings.route_ramp_max_slope_deg is not None:
+        limit_deg = float(state.terrain_settings.route_ramp_max_slope_deg)
+    else:
+        limit_deg = DEFAULT_RAMP_FEASIBILITY_MAX_SLOPE_DEG
+    if not math.isfinite(limit_deg) or limit_deg <= 0.0:
+        limit_deg = DEFAULT_RAMP_FEASIBILITY_MAX_SLOPE_DEG
+
+    resource_heights = {r.resource_id: float(r.base_height) for r in state.resources if _is_finite_number(r.base_height)}
+    junction_heights = {j.junction_id: float(j.base_height) for j in state.junctions if _is_finite_number(j.base_height)}
+    warnings: list[ValidationIssue] = []
+    for index, route in enumerate(state.routes):
+        if not isinstance(route, Route):
+            continue
+        z0 = _endpoint_elevation_hu(state, route.start_endpoint, resource_heights, junction_heights)
+        z1 = _endpoint_elevation_hu(state, route.end_endpoint, resource_heights, junction_heights)
+        if z0 is None or z1 is None:
+            continue
+        dz = abs(z1 - z0)
+        if dz <= 1e-6:
+            continue
+        length = _route_polyline_length_hu(route)
+        grade_deg = 90.0 if length <= 1e-6 else math.degrees(math.atan2(dz, length))
+        if grade_deg > limit_deg + 1e-6:
+            warnings.append(
+                ValidationIssue(
+                    code="infeasible_ramp_grade",
+                    path=f"routes[{index}]",
+                    message=(
+                        f"route '{route.route_id}' requires {grade_deg:.1f} deg longitudinal slope "
+                        f"({dz:.0f} HU elevation change over {length:.0f} HU), exceeding the {limit_deg:.1f} deg limit"
+                    ),
+                    severity="warning",
+                )
+            )
+    return tuple(warnings)
+
+
+def validate_project_warnings(state: ProjectState) -> tuple[ValidationIssue, ...]:
+    """Return all non-blocking validation warnings for ``state`` (e.g. infeasible ramp grades)."""
+
+    return validate_ramp_feasibility(state)
 
 
 def ensure_valid(state: ProjectState) -> ProjectState:

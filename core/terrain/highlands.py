@@ -64,8 +64,13 @@ def generate_highlands(
     base_pad_radius_hu: float | None = None,
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
+    resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
+    plot_heights: tuple[float, ...] = (),
     junction_points: tuple[Point2D, ...] = (),
+    junction_radii_hu: tuple[float | None, ...] = (),
+    junction_heights: tuple[float, ...] = (),
+    endpoint_heights: dict[tuple[EndpointKind, str], float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, float | None, tuple[str, ...]]:
     """Generate ``(heights, intent_mask, None, ())`` for the multi-elevation Highlands landscape."""
 
@@ -143,9 +148,18 @@ def generate_highlands(
     for pt, radius in plot_pads:
         pad_union = np.maximum(pad_union, organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
         protected_stamps.append((pt, float(radius)))
-    if settings.junction_basin_radius_hu > 0.0 and junction_points:
-        jr = min(float(settings.junction_basin_radius_hu), 1600.0)
-        pad_union = np.maximum(pad_union, organic_pad_factor(junction_points, jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
+    resolved_res_h = tuple(float(resource_heights[i]) if i < len(resource_heights) else 0.0 for i in range(len(resource_points)))
+    resolved_plot_h = tuple(float(plot_heights[i]) if i < len(plot_heights) else 0.0 for i in range(len(plot_pads)))
+    resolved_junc_r = tuple(
+        float(junction_radii_hu[i])
+        if (i < len(junction_radii_hu) and junction_radii_hu[i] is not None)
+        else (min(float(settings.junction_basin_radius_hu), 1600.0) if settings.junction_basin_radius_hu > 0.0 else 0.0)
+        for i in range(len(junction_points))
+    )
+    resolved_junc_h = tuple(float(junction_heights[i]) if i < len(junction_heights) else 0.0 for i in range(len(junction_points)))
+    for pt, jr in zip(junction_points, resolved_junc_r):
+        if jr > 0.0:
+            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
 
     play_open = 1.0 - np.clip(smooth_min(1.0 - corridor, 1.0 - pad_union, 0.28), 0.0, 1.0)
 
@@ -207,14 +221,15 @@ def generate_highlands(
         for pt in base_points:
             pad_stamps.append((pt, float(base_pad_radius_hu), base_z))
     if resource_pad_radius_hu is not None and resource_points:
-        for pt in resource_points:
-            pad_stamps.append((pt, float(resource_pad_radius_hu), _sample_play_z(pt)))
-    for pt, radius in plot_pads:
-        pad_stamps.append((pt, float(radius), _sample_play_z(pt)))
-    if settings.junction_basin_radius_hu > 0.0 and junction_points:
-        jr = min(float(settings.junction_basin_radius_hu), 1500.0)
-        for pt in junction_points:
-            pad_stamps.append((pt, jr, _sample_play_z(pt)))
+        for pt, rh in zip(resource_points, resolved_res_h):
+            pad_stamps.append((pt, float(resource_pad_radius_hu), _sample_play_z(pt) + rh))
+    for (pt, radius), ph in zip(plot_pads, resolved_plot_h):
+        pad_stamps.append((pt, float(radius), _sample_play_z(pt) + ph))
+    for idx, (pt, jh) in enumerate(zip(junction_points, resolved_junc_h)):
+        custom_r = junction_radii_hu[idx] if idx < len(junction_radii_hu) else None
+        jr = float(custom_r) if custom_r is not None else (min(float(settings.junction_basin_radius_hu), 1500.0) if settings.junction_basin_radius_hu > 0.0 else 0.0)
+        if jr > 0.0 or abs(jh) > 1e-6:
+            pad_stamps.append((pt, jr if jr > 0.0 else 384.0, _sample_play_z(pt) + jh))
 
     relief_stamps = tuple((pt, r) for pt, r, _z in pad_stamps)
     pad_weight = relief_pad_weight(
@@ -258,9 +273,10 @@ def generate_highlands(
     ditch_protect = pad_union >= 0.45
     if has_routes:
         ditch_protect = ditch_protect | (route_dist <= np.maximum(route_widths * 0.30, 256.0))
+    floor_min = min(0.0, *(z for _pt, _r, z in pad_stamps)) if pad_stamps else 0.0
     heights = _fill_cliff_foot_ditches(heights, ditch_protect)
-    heights = _smooth_wall_creases(heights, floor_protect)
-    heights = np.maximum(heights, 0.0)
+    heights = _smooth_wall_creases(heights, floor_protect, min_height_hu=floor_min)
+    heights = np.maximum(heights, floor_min)
 
     spacing_x = world_width_hu / max(sampling.grid_width - 1, 1)
     spacing_y = world_height_hu / max(sampling.grid_height - 1, 1)

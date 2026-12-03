@@ -200,3 +200,87 @@ def test_ux_junction_014_analyzer_uses_explicit_generated_topology() -> None:
     assert result.connectivity.base_connectivity
     assert result.connectivity.reachable_from_be == ("resource-branch",)
     assert result.connectivity.reachable_from_nf == ("resource-branch",)
+
+
+def test_ux_junction_015_update_junction_height_radius_variation_and_undo_redo() -> None:
+    from core import UpdateJunction
+
+    controller = ProjectController(_branch_state())
+    controller.execute(_branch_command())
+    before = controller.state
+
+    controller.update_junction("junction-1", base_height=-192.0, radius=960.0, height_variation=32.0)
+    j = controller.junction("junction-1")
+    assert j.base_height == pytest.approx(-192.0)
+    assert j.radius == pytest.approx(960.0)
+    assert j.height_variation == pytest.approx(32.0)
+
+    controller.update_junction("junction-1", clear_radius=True)
+    assert controller.junction("junction-1").radius is None
+    assert controller.junction("junction-1").base_height == pytest.approx(-192.0)
+
+    controller.undo()
+    assert controller.junction("junction-1").radius == pytest.approx(960.0)
+    controller.undo()
+    assert controller.state == before
+    controller.redo()
+    assert controller.junction("junction-1").base_height == pytest.approx(-192.0)
+
+    with pytest.raises(StateValidationError):
+        UpdateJunction("junction-1", radius=0.0).apply(controller.state)
+    with pytest.raises(StateValidationError):
+        UpdateJunction("junction-1", height_variation=-4.0).apply(controller.state)
+
+
+def test_ux_junction_016_split_route_preserves_height_variation() -> None:
+    state = _branch_state()
+    main = replace(state.routes[0], height_variation=42.0)
+    state = replace(state, routes=(main,))
+
+    after = _branch_command().apply(state)
+    split_routes = [route for route in after.routes if route.route_id.startswith("route-main")]
+    assert len(split_routes) == 2
+    assert all(route.height_variation == pytest.approx(42.0) for route in split_routes)
+
+
+def test_ux_junction_017_ramp_feasibility_warning_for_extreme_node_heights() -> None:
+    from core import ensure_valid, validate_project_warnings, validate_ramp_feasibility
+
+    # Short 500 HU route climbing 600 HU -> ~50.2 deg > 30 deg limit -> non-blocking warning
+    steep_state = replace(
+        _branch_state(),
+        junctions=(Junction("j-high", -2500.0, 0.0, base_height=600.0),),
+        routes=(
+            Route(
+                "r-steep",
+                RouteType.SIDE,
+                (Point2D(-3000.0, 0.0), Point2D(-2500.0, 0.0)),
+                384.0,
+                RouteEndpoint.base(Faction.BE),
+                RouteEndpoint.junction("j-high"),
+            ),
+        ),
+    )
+    ensure_valid(steep_state)
+    warnings = validate_project_warnings(steep_state)
+    assert len(warnings) == 1
+    assert warnings[0].code == "infeasible_ramp_grade"
+    assert warnings[0].severity == "warning"
+    assert "r-steep" in warnings[0].message
+
+    # Gentle 3000 HU route climbing 256 HU -> ~4.9 deg -> no warning
+    gentle_state = replace(
+        _branch_state(),
+        junctions=(Junction("j-gentle", 0.0, 0.0, base_height=256.0),),
+        routes=(
+            Route(
+                "r-gentle",
+                RouteType.MAIN,
+                (Point2D(-3000.0, 0.0), Point2D(0.0, 0.0)),
+                1024.0,
+                RouteEndpoint.base(Faction.BE),
+                RouteEndpoint.junction("j-gentle"),
+            ),
+        ),
+    )
+    assert validate_ramp_feasibility(gentle_state) == ()
