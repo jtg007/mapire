@@ -320,7 +320,9 @@ def test_patch_changes_only_atmosphere_values_and_adds_env_sun_at_spawn() -> Non
     light = _values(patched, "light_environment")
     assert light["_light"] == "255 255 255 450" and light["angles"] == "-47.87 145.74 0" and light["pitch"] == "-47.87"
     fog = _values(patched, "env_fog_controller")
-    assert fog["fogcolor"] == fog["fogcolor2"] == "189 193 205" and fog["fogenable"] == "1"
+    assert fog["fogcolor"] == "189 193 205" and fog["fogenable"] == "1"
+    assert fog["fogblend"] == "1" and fog["fogcolor2"] != fog["fogcolor"]
+    assert 0.65 <= float(fog["fogmaxdensity"]) <= 0.72
     assert fog["fogstart"] == "1000"  # distances are map-scale specific and stay untouched
     assert _values(patched, "shadow_control")["angles"] == "80 145.74 0"
     sun = _values(patched, "env_sun")

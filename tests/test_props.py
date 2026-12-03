@@ -125,15 +125,23 @@ def test_prop_static_export_uses_catalog_models_solidity_and_ground_height(world
     state, field = world
     props = propose_props(state, field)
     entities = build_prop_entities(props, field, DeterministicIdAllocator(first_id=100))
-    assert len(entities) == len(props) and all(e.classname == "prop_static" for e in entities)
+    prop_entities = [e for e in entities if e.classname == "prop_static"]
+    light_anchors = {dict(e.properties)["targetname"]: e for e in entities if e.classname == "info_lighting"}
+    assert len(prop_entities) == len(props)
     assert set(PROP_MODELS) == set(KINDS)
     allowed = {m.model for models in PROP_MODELS.values() for m in models}
-    for placement, entity in zip(props, entities):
+    for placement, entity in zip(props, prop_entities, strict=True):
         values = dict(entity.properties)
         assert values["model"] in allowed
         assert values["solid"] == (SOLID_VPHYSICS if KINDS[placement.kind_id].collides else SOLID_NONE)
         z = float(values["origin"].split()[2])
-        assert abs(z - field.sample_world(placement.x, placement.y)) < 200.0  # offsets and slope sink are small
+        ground = field.sample_world(placement.x, placement.y)
+        assert abs(z - ground) < 200.0  # offsets and slope sink are small
+        if placement.kind_id in ("cliff_rock", "rock_large", "rock_medium") or z < ground + 8.0:
+            anchor_name = values.get("lightingorigin")
+            assert anchor_name in light_anchors
+            lx, ly, lz = (float(v) for v in dict(light_anchors[anchor_name].properties)["origin"].split())
+            assert lz >= field.sample_world(lx, ly) + 40.0
     assert len({e.entity_id for e in entities}) == len(entities)
 
 
@@ -147,10 +155,19 @@ def test_props_never_fade_before_their_baked_shadow_would_show(world) -> None:
         for model in models:
             assert model.fade_max_hu <= 0.0 or model.fade_min_hu >= 10000.0
     state, field = world
-    entities = build_prop_entities(propose_props(state, field), field, DeterministicIdAllocator(first_id=100))
-    # Unlit grassclump01.mdl (UnlitGeneric without $vertexcolor) must never be emitted.
-    assert not any("grassclump" in dict(e.properties)["model"].lower() for e in entities)
-    assert not any("grassclump" in m.model.lower() for models in PROP_MODELS.values() for m in models)
+    entities = [
+        e for e in build_prop_entities(propose_props(state, field), field, DeterministicIdAllocator(first_id=100))
+        if e.classname == "prop_static"
+    ]
+    # Unlit grassclump01.mdl, white-speckled lake/spruce_* cards, and pale dead-twig bigbush1a must never be emitted.
+    for forbidden in ("grassclump", "lake/spruce_", "bigbush1a"):
+        assert not any(forbidden in dict(e.properties)["model"].lower() for e in entities)
+        assert not any(forbidden in m.model.lower() for models in PROP_MODELS.values() for m in models)
+    # Canyon rock clusters must never use broken skin 0 ($ssbump on VertexLitGeneric).
+    for models in PROP_MODELS.values():
+        for model in models:
+            if "rockcliff_cluster" in model.model.lower():
+                assert model.skin != 0
 
 
 def test_starter_profile_places_props_only_when_enabled_and_keeps_entity_budget() -> None:
@@ -165,7 +182,7 @@ def test_starter_profile_places_props_only_when_enabled_and_keeps_entity_budget(
     off = build_empires_starter_document(committed, terrain, EmpiresStarterProfile()).require_document()
     on = build_empires_starter_document(committed, terrain, EmpiresStarterProfile(prop_density=1.0)).require_document()
     assert not any(e.classname == "prop_static" for e in off.entities)
-    decoration_classes = {"prop_static", "light_spot", "env_sprite", "infodecal"}
+    decoration_classes = {"prop_static", "info_lighting", "light_spot", "env_sprite", "infodecal"}
     extra = [e for e in on.entities if e.classname in decoration_classes]
     extra_props = [e for e in on.entities if e.classname == "prop_static"]
     assert extra_props and len(on.entities) == len(off.entities) + len(extra)
@@ -242,15 +259,65 @@ def test_canyon_props_enforce_tree_rock_clearance_and_grounded_cliff_rocks() -> 
         gy = (field.sample_world(rock.x, min(rock.y + step, half_h)) - field.sample_world(rock.x, max(rock.y - step, -half_h))) / (2.0 * step)
         assert math.degrees(math.atan(math.hypot(gx, gy))) <= CLIFF_MAX_SLOPE_DEGREES + 5.0
 
-    # Exported cliff_rocks are embedded below ground height on sloped ground (never floating above it).
-    cliff_entities = build_prop_entities(cliff_rocks, field, DeterministicIdAllocator(first_id=500))
+    # Exported cliff_rocks are embedded below ground height on sloped ground (never floating above it),
+    # and carry sunlit info_lighting anchors so VRAD never samples pitch-black displacement interiors.
+    raw_cliff_entities = build_prop_entities(cliff_rocks, field, DeterministicIdAllocator(first_id=500))
+    cliff_entities = [e for e in raw_cliff_entities if e.classname == "prop_static"]
+    cliff_lights = {dict(e.properties)["targetname"]: e for e in raw_cliff_entities if e.classname == "info_lighting"}
     for rock, entity in zip(cliff_rocks, cliff_entities, strict=True):
-        z = float(dict(entity.properties)["origin"].split()[2])
+        props_map = dict(entity.properties)
+        z = float(props_map["origin"].split()[2])
         ground = field.sample_world(rock.x, rock.y)
         assert z < ground
         assert abs(z - ground) < 200.0
+        anchor_name = props_map["lightingorigin"]
+        assert anchor_name in cliff_lights
+        lx, ly, lz = (float(v) for v in dict(cliff_lights[anchor_name].properties)["origin"].split())
+        assert lz >= field.sample_world(lx, ly) + 64.0
 
     # Wall-foot rock clusters break up the bare outer wall foot behind both bases.
     behind_be_foot = [r for r in rocks if r.x < -11800.0 and abs(r.y) < 4500.0 and field.sample_world(r.x, r.y) < 350.0]
     behind_nf_foot = [r for r in rocks if r.x > 11800.0 and abs(r.y) < 4500.0 and field.sample_world(r.x, r.y) < 350.0]
     assert len(behind_be_foot) >= 8 and len(behind_nf_foot) >= 8
+
+    # Dense multi-tiered forest clusters (not lonely 4096 HU single trees): median tree nearest-neighbor < 900 HU.
+    forest_props = [p for p in props if p.zone == "forest"]
+    assert forest_props
+    assert any(p.kind_id == "tree" for p in forest_props)
+    assert any(p.kind_id == "tree_small" for p in forest_props)
+    assert any(p.kind_id == "bush" for p in forest_props)
+    nn_dists = [
+        min(math.hypot(a.x - b.x, a.y - b.y) for j, b in enumerate(trees) if i != j)
+        for i, a in enumerate(trees)
+    ]
+    assert float(np.median(nn_dists)) < 900.0
+    # Talus & cliff dressing populates grounded boulder clusters.
+    assert any(p.zone == "talus" for p in props)
+
+    # Geological rock rule: zero rock props on open flat green meadows far from steep cliff faces.
+    from core.props import _slope_degrees
+
+    slope_grid = _slope_degrees(field)
+    steep_mask = slope_grid >= 30.0
+    cw = field.world_width_hu / (field.grid_width - 1)
+    ch = field.world_height_hu / (field.grid_height - 1)
+    near_steep = np.zeros_like(steep_mask)
+    rx, ry = max(1, int(450.0 / cw)), max(1, int(450.0 / ch))
+    for dy in range(-ry, ry + 1):
+        for dx in range(-rx, rx + 1):
+            near_steep |= np.roll(steep_mask, (dy, dx), axis=(0, 1))
+    for rock in rocks:
+        c = int(round((rock.x + half_w) / cw))
+        r = int(round((rock.y + half_h) / ch))
+        assert near_steep[r, c] or slope_grid[r, c] >= 10.0, (
+            f"Rock {rock.kind_id} ({rock.zone}) placed on open flat meadow at ({rock.x:.0f}, {rock.y:.0f})"
+        )
+
+    # Strict skybox hull clearance: no tree canopy or rock hull ever clips into the map border wall.
+    for prop in props:
+        edge_dist = min(half_w - abs(prop.x), half_h - abs(prop.y))
+        assert edge_dist >= KINDS[prop.kind_id].footprint_radius_hu + 100.0
+
+    # Rich multi-tiered forests (hundreds of layered trees + understory shrubs, not sparse twigs).
+    bushes = [p for p in props if p.kind_id == "bush"]
+    assert len(trees) >= 180 and len(bushes) >= 200

@@ -338,3 +338,68 @@ def track_segments(state: ProjectState, **kwargs) -> tuple[tuple[XY, XY], ...]:
                 seen.add(key)
                 segments.append((first, second))
     return tuple(segments)
+
+
+def meander_lateral_offset(
+    px: float,
+    py: float,
+    u: float,
+    segment_length_hu: float,
+    *,
+    amplitude_hu: float = 135.0,
+    seed: int = 0,
+) -> float:
+    """Deterministic, point-symmetric lateral offset (HU) for organic country-road meandering.
+
+    Uses even ``cos`` harmonics in world ``(x, y)`` so mirroring a segment ``(A, B) -> (-A, -B)``
+    produces the exact point-reflected curve (tangent & left-normal flip sign while the scalar
+    offset keeps its sign).  Multiplied by ``sin(pi * u)^2`` so endpoints & junctions stay
+    strictly pinned with zero kink.
+    """
+
+    if amplitude_hu <= 0.0 or segment_length_hu < 900.0 or u <= 0.0 or u >= 1.0:
+        return 0.0
+    env = math.sin(math.pi * u)
+    env = env * env
+    eff_amp = min(float(amplitude_hu), segment_length_hu * 0.052)
+    s_ang = (int(seed) % 997) * 0.0063
+    ca, sa = math.cos(s_ang), math.sin(s_ang)
+    rx = px * ca - py * sa
+    ry = px * sa + py * ca
+    # Even spatial wave (f(-rx, -ry) == f(rx, ry)) yields exact BE <-> NF point symmetry.
+    wave = (
+        0.62 * math.cos(rx * 0.00086 + ry * 0.00062)
+        + 0.38 * math.cos(rx * 0.00148 - ry * 0.00112)
+    )
+    return eff_amp * env * wave
+
+
+def meander_polyline(
+    line: tuple[XY, ...],
+    *,
+    amplitude_hu: float = 135.0,
+    seed: int = 0,
+    step_hu: float = 480.0,
+) -> tuple[XY, ...]:
+    """Subdivide long straight polyline spans into gently meandering organic country lanes."""
+
+    if len(line) < 2 or amplitude_hu <= 0.0:
+        return tuple(line)
+    out: list[XY] = [line[0]]
+    step = max(float(step_hu), 128.0)
+    for (ax, ay), (bx, by) in zip(line, line[1:]):
+        dx, dy = bx - ax, by - ay
+        length = math.hypot(dx, dy)
+        if length < 900.0:
+            out.append((bx, by))
+            continue
+        nx, ny = -dy / length, dx / length
+        count = max(2, int(math.ceil(length / step)))
+        for k in range(1, count):
+            u = k / count
+            px = ax + dx * u
+            py = ay + dy * u
+            lat = meander_lateral_offset(px, py, u, length, amplitude_hu=amplitude_hu, seed=seed)
+            out.append((px + nx * lat, py + ny * lat))
+        out.append((bx, by))
+    return tuple(_dedupe(out))

@@ -22,12 +22,18 @@ import numpy as np
 from core import HeightField, ManualProp, ProjectState, TerrainResult, landscape_profile
 from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placements
 from core.terrain.skybox_ring import generate_skybox_ring
-from core.track_geometry import track_polylines
+from core.track_geometry import meander_polyline, track_polylines
 
 from .displacement.builder import BASE_TEXTURE_SCALE
 from .empires_starter import EmpiresStarterProfile, effective_track_options, starter_surface
 from .material_catalog import MaterialCatalog, read_vpk_directory
-from .path_overlays import TRACK_MATERIAL, TRACK_REPEAT_U, TRACK_V_RANGE, TRACK_VISIBLE_WIDTH_FRACTION
+from .path_overlays import (
+    TRACK_MATERIAL,
+    TRACK_REPEAT_U,
+    TRACK_V_RANGE,
+    TRACK_VISIBLE_WIDTH_FRACTION,
+    track_v_range_for_material,
+)
 from .prop_catalog import prop_models_for_ecology
 from .skybox_3d import SKYBOX_CARD_MODELS, SKYBOX_SCALE, SKYBOX_TREE_MODELS, skybox_material_for
 from .skybox_assets import cache_dir_for
@@ -298,25 +304,30 @@ def _render_track_overlay_rgba(
     texture = textures.texture(track_material, 512)
     if texture is None:
         return out
-    lines = track_polylines(state, clearance_hu=track_width * 0.4, main_only=track_main_only)
-    if not lines:
+    decal_width = track_width / TRACK_VISIBLE_WIDTH_FRACTION
+    half = decal_width / 2.0
+    raw_lines = track_polylines(state, clearance_hu=track_width * 0.4, main_only=track_main_only)
+    if not raw_lines:
         return out
+    lines = tuple(
+        meander_polyline(line, amplitude_hu=min(215.0, half * 0.65), seed=int(state.seed))
+        for line in raw_lines
+    )
 
     width_hu, height_hu = field.world_width_hu, field.world_height_hu
     px_hu_x = width_hu / float(cols)
     px_hu_y = height_hu / float(rows)
     xs = (-width_hu / 2.0 + (np.arange(cols, dtype=np.float64) + 0.5) * px_hu_x).astype(np.float32)
     ys = (height_hu / 2.0 - (np.arange(rows, dtype=np.float64) + 0.5) * px_hu_y).astype(np.float32)
-    decal_width = track_width / TRACK_VISIBLE_WIDTH_FRACTION
-    half = decal_width / 2.0
     half_f32 = np.float32(half)
     x0, y0 = float(xs[0]), float(ys[0])
     best_rgb = np.zeros((rows, cols, 3), dtype=np.float32)
     best_a = np.zeros((rows, cols), dtype=np.float32)
     full_w_f32 = np.float32(texture.full_width)
     full_h_f32 = np.float32(texture.full_height)
-    v0_f32 = np.float32(TRACK_V_RANGE[0])
-    v_span_f32 = np.float32(TRACK_V_RANGE[1] - TRACK_V_RANGE[0])
+    v_range = track_v_range_for_material(track_material)
+    v0_f32 = np.float32(v_range[0])
+    v_span_f32 = np.float32(v_range[1] - v_range[0])
 
     for line in lines:
         lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(line, line[1:])]
@@ -455,7 +466,27 @@ def build_terrain_gpu_assets(
     sky_mat = skybox_material_for(surface.material, catalog=catalog)
     sky_pair = _load_blend_slots(textures, sky_mat, max_size=min(max_texture_px, 512))
     if sky_pair is not None:
-        skybox_slot0, skybox_slot1 = sky_pair
+        raw_sky0, raw_sky1 = sky_pair
+        # Source 3D-skybox VMTs multiply $seamless_scale by 16 (SKYBOX_3D_SCALE) because skybox
+        # geometry is authored at 1:16 scale; the 3D editor renders the horizon ring at full 1:1
+        # world scale, so convert 1:16 skybox UV rates back to 1:1 world units for exact seam parity.
+        from .terrain_materials import SKYBOX_3D_SCALE
+
+        if sky_mat != surface.material and raw_sky0.seamless and raw_sky0.uv_per_hu > main_slot0.uv_per_hu * 4.0:
+            raw_sky0 = TerrainTextureSlot(
+                rgb=raw_sky0.rgb,
+                uv_per_hu=raw_sky0.uv_per_hu / SKYBOX_3D_SCALE,
+                seamless=raw_sky0.seamless,
+                normal_rgb=raw_sky0.normal_rgb,
+            )
+        if sky_mat != surface.material and raw_sky1.seamless and raw_sky1.uv_per_hu > main_slot1.uv_per_hu * 4.0:
+            raw_sky1 = TerrainTextureSlot(
+                rgb=raw_sky1.rgb,
+                uv_per_hu=raw_sky1.uv_per_hu / SKYBOX_3D_SCALE,
+                seamless=raw_sky1.seamless,
+                normal_rgb=raw_sky1.normal_rgb,
+            )
+        skybox_slot0, skybox_slot1 = raw_sky0, raw_sky1
     else:
         skybox_slot0, skybox_slot1 = main_slot0, main_slot1
 
@@ -575,14 +606,24 @@ def resolve_prop_instances(
         gy = (field.sample_world(prop.x, y1) - field.sample_world(prop.x, y0)) / max(y1 - y0, 1.0)
         slope = math.hypot(gx, gy)
         yaw = float(prop.yaw_degrees)
+        pitch = 0.0
+        roll = 0.0
         footprint = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
         if prop.kind_id == "cliff_rock" and slope > 1e-3:
             contour_yaw = math.degrees(math.atan2(gy, gx)) + 90.0
-            jitter = (prop.yaw_degrees % 40.0) - 20.0
+            jitter = ((prop.yaw_degrees % 44.0) - 22.0)
             yaw = (contour_yaw + jitter) % 360.0
-            sink = min(155.0, 0.35 * footprint * slope)
+            sink = max(14.0, min(145.0, 0.42 * footprint * slope))
+            pitch = (((prop.variant % 9) - 4) * 1.0)
+            roll = ((((prop.variant >> 4) % 9) - 4) * 1.0)
+        elif prop.kind_id in ("rock_large", "rock_medium"):
+            is_manual = isinstance(prop, ManualProp) or getattr(prop, "zone", None) == "manual"
+            sink = min(140.0, 0.56 * footprint * slope + (6.0 if slope > 0.05 else 0.0))
+            if slope > 0.05 and not is_manual:
+                pitch = (((prop.variant % 11) - 5) * 1.2)
+                roll = ((((prop.variant >> 4) % 11) - 5) * 1.2)
         else:
-            sink = 0.5 * footprint * slope
+            sink = min(120.0, 0.5 * footprint * slope)
         z = ground + entry.z_offset_hu - sink + float(prop.z_offset_hu)
         instances.append(
             PropInstance(
@@ -594,6 +635,9 @@ def resolve_prop_instances(
                 scale=1.0,
                 kind_id=prop.kind_id,
                 footprint_radius_hu=footprint,
+                pitch_degrees=pitch,
+                roll_degrees=roll,
+                skin=int(entry.skin),
             )
         )
     return tuple(instances)

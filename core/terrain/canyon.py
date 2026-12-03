@@ -13,6 +13,7 @@ from .geology import (
     asymmetric_pad_angle_factor,
     harmonic_embed_pads,
     organic_coordinate_warp,
+    shape_inner_islands_as_mesas,
     smooth_min,
     smoothstep as _smoothstep,
     stream_power_erosion,
@@ -446,7 +447,7 @@ PERIMETER_BENCH_POSITION = 0.46   # normalized height fraction of the subtle mid
 PERIMETER_BENCH_WIDTH = 0.15      # normalized vertical width of the bench inflection
 PERIMETER_BENCH_STRENGTH = 0.105  # bench flattening amplitude (A/w = 0.70 < 1 -> strictly monotonic)
 PERIMETER_RELIEF_DEPTH_HU = 220.0 # macro 3D buttress ribs and recessed alcoves on the outer cliff face
-WALL_CREASE_MAX_LAP_HU = 95.0     # excess-only Laplacian cap to remove single-vertex crest spikes/pits
+WALL_CREASE_MAX_LAP_HU = 88.0     # excess-only Laplacian cap to remove single-vertex spikes & concave VRAD shadow pits
 PAD_WALL_MARGIN_HU = 384.0        # smooth fade distance outside protected base/resource pads before outer wall rises
 VISTA_MIN_MAP_DIM_HU = 6144.0     # only open a vista canyon pass on maps large enough to hold one
 VISTA_SADDLE_HEIGHT_FRACTION = 0.24  # gentle pass lip at the map edge so the 3D-skybox seam hides behind it
@@ -691,7 +692,7 @@ def perimeter_wall_mask(
     min_dim = min(world_width_hu, world_height_hu)
 
     # Smooth-min corner fillet eliminates sharp 90-degree rectangular quarry corners.
-    corner_fillet = min(0.20 * min_dim, 2600.0)
+    corner_fillet = min(0.24 * min_dim, 3200.0)
     filleted_edge = np.maximum(smooth_min(dx_edge, dy_edge, corner_fillet), 0.0)
 
     crest_width = min(PERIMETER_CREST_WIDTH_HU, 0.028 * min_dim)
@@ -699,8 +700,8 @@ def perimeter_wall_mask(
     # Strong multi-scale promontory & side-valley modulation breaks straight-line box edges:
     # positive lobes push massive rocky spurs ("Felsnasen") inward while negative lobes carve
     # deep recessed side-valley alcoves ("Seitental-Einschnitte") right back toward the rim.
-    base_wave_amp = min(PERIMETER_WAVE_AMP_HU, 0.42 * wall_run if min_dim >= VISTA_MIN_MAP_DIM_HU else 0.35 * wall_run)
-    extra_prom_amp = min(640.0, 0.045 * min_dim) if min_dim >= VISTA_MIN_MAP_DIM_HU else 0.0
+    base_wave_amp = min(PERIMETER_WAVE_AMP_HU * 1.15, 0.46 * wall_run if min_dim >= VISTA_MIN_MAP_DIM_HU else 0.35 * wall_run)
+    extra_prom_amp = min(920.0, 0.064 * min_dim) if min_dim >= VISTA_MIN_MAP_DIM_HU else 0.0
     macro = smooth_value_noise(
         seed, 87, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 5800.0
     )
@@ -757,17 +758,19 @@ def perimeter_wall_mask(
     if min_dim >= VISTA_MIN_MAP_DIM_HU:
         _, worley_spur = worley_cellular_field(
             seed, 93, world_width_hu, world_height_hu, sampling,
-            cell_size_hu=4200.0, symmetry="point", warp_fields=warp_fields, warp_gain=0.55,
+            cell_size_hu=3800.0, symmetry="point", warp_fields=warp_fields, warp_gain=0.62,
         )
-        spur_boost = np.maximum(worley_spur - 0.48, 0.0) * min(820.0, 0.058 * min_dim) * flank_free
+        spur_boost = np.maximum(worley_spur - 0.44, 0.0) * min(1050.0, 0.072 * min_dim) * flank_free
     else:
         spur_boost = 0.0
 
     min_run = min(384.0, 0.06 * min_dim)
-    inner_edge = np.maximum(crest_width + wall_run + promontory_offset + spur_boost, crest_width + min_run)
-    # Allow deep recessed alcoves to carve cleanly back toward min_crest so the outer cliff face
-    # retains bold 3D rock ribs & shadowed pockets rather than forming a flat top bar.
-    outer_edge = np.maximum(crest_width + 0.40 * (base_wave * base_wave_amp + 0.50 * macro_prom), min_crest)
+    total_prom = promontory_offset + spur_boost
+    # Advance BOTH outer_edge and inner_edge together across promontory headlands so jutting
+    # canyon spurs keep crisp steep cliff faces (with forested upper rim plateaus on top) instead
+    # of stretching into wide shallow ramps.
+    outer_edge = np.maximum(crest_width + 0.88 * total_prom, min_crest)
+    inner_edge = np.maximum(outer_edge + wall_run + 0.12 * total_prom, outer_edge + min_run)
     t = np.clip((inner_edge - filleted_edge) / np.maximum(inner_edge - outer_edge, 1.0), 0.0, 1.0)
     if float(keep_clear.max()) > 0.0:
         t = np.maximum(t * (1.0 - keep_clear), np.maximum(t, outer_rim_lock) * outer_rim_lock)
@@ -803,11 +806,12 @@ def perimeter_wall_relief(
     *,
     amplitude_hu: float = PERIMETER_RELIEF_DEPTH_HU,
 ) -> np.ndarray:
-    """Staggered 3D rock ribs, recessed alcoves and slanted buttresses on the outer cliff face.
+    """Staggered 3D rock buttresses, diagonal erosion gullies, and recessed alcoves on outer cliffs.
 
-    Weighted by ``4 * wall * (1 - wall)`` so relief peaks on the mid-wall face, stays strictly 0
-    on flat floors and inside every protected base/resource pad (``wall == 0``), and fades to 0
-    on the outer map border crest (``wall == 1``) so the 3D-skybox seam remains clean.
+    Evaluates domain-warped oblique coordinates (non-axis-aligned) weighted by
+    ``4 * wall * (1 - wall)`` so long canyon walls break free of displacement-grid vertical
+    corrugation while flat floors, pads (``wall == 0``), and the outer border crest (``wall == 1``)
+    stay clean.
     """
 
     if amplitude_hu <= 0.0:
@@ -815,19 +819,43 @@ def perimeter_wall_relief(
     wall_face = np.clip(4.0 * wall * (1.0 - wall), 0.0, 1.0)
     if float(wall_face.max()) <= 0.0:
         return np.zeros_like(wall, dtype=np.float64)
-    broad = smooth_value_noise(
-        seed, 113, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 1650.0
+    from .noise import smooth_value_noise_at
+
+    grid_x, grid_y = world_grid(world_width_hu, world_height_hu, sampling)
+    span_x = float(world_width_hu) * 1.6
+    span_y = float(world_height_hu) * 1.6
+    # Rotate sample frame off-axis (31 deg and -26 deg) so buttresses and erosion chutes cut
+    # organically across displacement grid lines instead of forming regular vertical grooves.
+    c1, s1 = math.cos(math.radians(31.0)), math.sin(math.radians(31.0))
+    c2, s2 = math.cos(math.radians(-26.0)), math.sin(math.radians(-26.0))
+    rx1 = grid_x * c1 - grid_y * s1
+    ry1 = grid_x * s1 + grid_y * c1
+    rx2 = grid_x * c2 - grid_y * s2
+    ry2 = grid_x * s2 + grid_y * c2
+
+    broad = smooth_value_noise_at(
+        rx1, ry1, seed=seed, stream=113, wavelength_hu=2100.0,
+        origin_x=-span_x * 0.5, origin_y=-span_y * 0.5, span_x=span_x, span_y=span_y,
     )
-    spur = smooth_value_noise(
-        seed, 119, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 820.0
+    spur = smooth_value_noise_at(
+        rx2, ry2, seed=seed, stream=119, wavelength_hu=1150.0,
+        origin_x=-span_x * 0.5, origin_y=-span_y * 0.5, span_x=span_x, span_y=span_y,
+    )
+    gully = smooth_value_noise_at(
+        rx1 + (spur - 0.5) * 640.0, ry1 + (broad - 0.5) * 640.0,
+        seed=seed, stream=127, wavelength_hu=1550.0,
+        origin_x=-span_x * 0.5, origin_y=-span_y * 0.5, span_x=span_x, span_y=span_y,
     )
     alcove = smooth_value_noise(
-        seed, 127, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 2500.0
+        seed, 131, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 3100.0
     )
     rib_broad = 1.0 - np.abs(2.0 * (0.5 * (broad + broad[::-1, ::-1])) - 1.0) - 0.5
     rib_spur = 1.0 - np.abs(2.0 * (0.5 * (spur + spur[::-1, ::-1])) - 1.0) - 0.5
+    # Eroded chute troughs cut deeper where gully noise dips low (asymmetric buttress + chute look).
+    gully_sym = 0.5 * (gully + gully[::-1, ::-1])
+    chute = -np.power(np.clip(1.0 - 2.0 * gully_sym, 0.0, 1.0), 1.45) * 0.65
     alcove_wave = 0.5 * (alcove + alcove[::-1, ::-1]) - 0.5
-    pattern = 0.95 * rib_broad + 0.55 * rib_spur + 0.70 * alcove_wave
+    pattern = 0.90 * rib_broad + 0.50 * rib_spur + 0.72 * alcove_wave + chute
     return amplitude_hu * pattern * wall_face
 
 
@@ -880,14 +908,16 @@ def _smooth_wall_creases(
     floor_protect: np.ndarray,
     *,
     max_laplacian_hu: float = WALL_CREASE_MAX_LAP_HU,
-    iterations: int = 5,
+    iterations: int = 8,
     min_height_hu: float = 0.0,
+    cell_spacing_hu: float = 224.0,
 ) -> np.ndarray:
-    """Excess-only Laplacian relaxation on wall/crest cells to eliminate single-vertex spikes/pits.
+    """Excess-only Laplacian & steep-concave-pocket relaxation to eliminate VRAD black spots.
 
     Preserves flat corridor floors, routes, junctions, and protected base/resource pads bit-for-bit
-    (via ``floor_protect``) and leaves smooth multi-cell 3D rock ribs untouched while smoothing
-    extreme single-cell creases that otherwise bake into dark VRAD shadow artifacts near the crest.
+    (via ``floor_protect``) and leaves bold multi-cell 3D rock ribs untouched while smoothing
+    extreme single-cell creases, concave cliff shadow pits, and near-vertical folded cliff steps
+    that otherwise bake into pitch-black VRAD lightmap artifacts.
     """
 
     if heights.shape[0] < 3 or heights.shape[1] < 3 or max_laplacian_hu <= 0.0:
@@ -895,12 +925,44 @@ def _smooth_wall_creases(
     out = heights.astype(np.float64, copy=True)
     floor_cap = float(min_height_hu)
     interior_mask = (~floor_protect[1:-1, 1:-1]) & (out[1:-1, 1:-1] > floor_cap + 1.0)
+    # Cap extreme single-cell cliff-step jump (~65 deg) so no displacement quad pinches/folds in VRAD.
+    max_step_hu = max(float(cell_spacing_hu) * 2.15, 160.0)
+    concave_cap = max_laplacian_hu * 0.36
     for _ in range(iterations):
-        avg = 0.25 * (out[:-2, 1:-1] + out[2:, 1:-1] + out[1:-1, :-2] + out[1:-1, 2:])
-        dev = avg - out[1:-1, 1:-1]
-        excess = np.maximum(np.abs(dev) - max_laplacian_hu, 0.0)
-        delta = np.where(interior_mask, 0.60 * np.sign(dev) * excess, 0.0)
-        out[1:-1, 1:-1] = np.maximum(out[1:-1, 1:-1] + delta, floor_cap)
+        n_up = out[:-2, 1:-1]
+        n_dn = out[2:, 1:-1]
+        n_lt = out[1:-1, :-2]
+        n_rt = out[1:-1, 2:]
+        center = out[1:-1, 1:-1]
+        avg = 0.25 * (n_up + n_dn + n_lt + n_rt)
+        dev = avg - center
+        # Tighter threshold ONLY on genuine concave cliff pits/troughs (3+ higher neighbors or
+        # recessed between opposite wall faces) because those occlude VRAD raycasts into black holes,
+        # while leaving flat valley/vista floor shoulders meeting a single wall face untouched.
+        higher_count = (
+            (n_up > center + 16.0).astype(np.int8)
+            + (n_dn > center + 16.0).astype(np.int8)
+            + (n_lt > center + 16.0).astype(np.int8)
+            + (n_rt > center + 16.0).astype(np.int8)
+        )
+        opposing_trough = (np.minimum(n_up, n_dn) > center + 24.0) | (np.minimum(n_lt, n_rt) > center + 24.0)
+        is_concave_pit = (dev > 0.0) & ((higher_count >= 3) | opposing_trough)
+        local_cap = np.where(is_concave_pit, concave_cap, max_laplacian_hu)
+        excess = np.maximum(np.abs(dev) - local_cap, 0.0)
+        delta = np.where(interior_mask, 0.62 * np.sign(dev) * excess, 0.0)
+        # Also relax extreme single-quad cliff-step pinches (> ~68 deg) on mid-cliff faces & pits
+        # (never pulling flat floor/vista border cells upward).
+        max_nbr_diff = np.maximum(
+            np.maximum(np.abs(center - n_up), np.abs(center - n_dn)),
+            np.maximum(np.abs(center - n_lt), np.abs(center - n_rt)),
+        )
+        min_nbr = np.minimum(np.minimum(n_up, n_dn), np.minimum(n_lt, n_rt))
+        on_cliff_face = (center - min_nbr > 32.0) | is_concave_pit
+        steep_pinch = interior_mask & on_cliff_face & (max_nbr_diff > max_step_hu)
+        if np.any(steep_pinch):
+            pinch_pull = 0.35 * dev * np.clip((max_nbr_diff - max_step_hu) / max_step_hu, 0.0, 1.0)
+            delta = np.where(steep_pinch, delta + pinch_pull, delta)
+        out[1:-1, 1:-1] = np.maximum(center + delta, floor_cap)
         # 1D excess-only relaxation along outer border edges (keeps skybox seam smooth without flattening).
         edge_cap = 0.80 * max_laplacian_hu
         for r in (0, -1):
@@ -1336,6 +1398,32 @@ def generate_canyon(
         heights = floor_base_z * factor + wall_z * (1.0 - factor)
     else:
         heights = normalized_height * float(settings.terrain_height_hu)
+
+    # Compute exact clearance outside all route corridors and flat pads so interior terrain
+    # islands are shaped into width-proportional stepped mesas & low rocky ridges (never pointy cones).
+    route_clear_dist_hu: np.ndarray | None = None
+    if routes and float(settings.terrain_height_hu) > 0.0:
+        route_clear_dist_hu = np.maximum(centre_distance - widths * 0.5, 0.0)
+        all_pad_clear_specs: list[tuple[Point2D, float]] = list(protected_stamps)
+        for j_point, j_radius, _jh in resolved_junction_specs:
+            if j_radius > 0.0:
+                all_pad_clear_specs.append((j_point, j_radius))
+        for p_pt, p_rad in all_pad_clear_specs:
+            if p_rad > 0.0:
+                d_pad_clr = np.maximum(np.hypot(gx_w - float(p_pt.x), gy_w - float(p_pt.y)) - float(p_rad), 0.0)
+                route_clear_dist_hu = np.minimum(route_clear_dist_hu, d_pad_clr)
+        heights = shape_inner_islands_as_mesas(
+            heights,
+            floor_base_z,
+            route_clear_dist_hu,
+            wall,
+            world_width_hu,
+            world_height_hu,
+            sampling,
+            terrain_height_hu=float(settings.terrain_height_hu),
+            seed=seed,
+            symmetry="point",
+        )
     if settings.floor_relief_hu > 0.0:
         # D-116: swells on the corridor floor only (weight factor^2 fades to 0 on the walls); pads stay level.
         relief = smooth_value_noise(
@@ -1436,6 +1524,21 @@ def generate_canyon(
         # preventing a hard drop into a cliff-foot trench at factor == 0.99).
         terrace_w = _smoothstep((1.0 - factor - 0.01) / 0.06)
         heights = heights * (1.0 - terrace_w) + shelves * terrace_w
+    if route_clear_dist_hu is not None and float(settings.terrain_height_hu) > 0.0:
+        # Re-enforce the width-proportional mesa/ridge ceiling softly after roughness/erosion/terracing
+        # so rocky wall relief never re-inflates narrow divider islands into sharp sugarloaf spires.
+        heights = shape_inner_islands_as_mesas(
+            heights,
+            floor_base_z,
+            route_clear_dist_hu,
+            wall,
+            world_width_hu,
+            world_height_hu,
+            sampling,
+            terrain_height_hu=float(settings.terrain_height_hu),
+            seed=seed,
+            symmetry="point",
+        )
     if settings.floor_hills_hu > 0.0 and routes:
         # Mounds only on open ground: the route centre lane and every pad or basin stay flat.
         # Taper smoothly into the cliff foot (instead of a hard binary cutoff at factor == 0.99)
@@ -1585,12 +1688,16 @@ def generate_canyon(
         if routes
         else np.zeros(heights.shape, dtype=bool)
     )
-    # Fill narrow V-shaped ditches along the corridor/cliff-foot edge (factor >= 0.84) while keeping
-    # protected pads, route centerlines, and steep upper canyon walls (factor < 0.84) untouched.
-    cliff_foot_zone = factor >= 0.84
-    heights = _fill_cliff_foot_ditches(heights, pad_protect | route_center_protect, zone_mask=cliff_foot_zone)
+    # Fill narrow V-shaped ditches along the corridor/cliff-foot edge (factor >= 0.72) while keeping
+    # protected pads, route centerlines, and steep upper canyon walls (factor < 0.72) untouched.
+    cliff_foot_zone = factor >= 0.72
+    heights = _fill_cliff_foot_ditches(heights, pad_protect | route_center_protect, zone_mask=cliff_foot_zone, iterations=8)
     floor_protect = (factor >= 0.98) | pad_protect | (on_route >= 0.5) | route_walkable
-    heights = _smooth_wall_creases(heights, floor_protect, min_height_hu=floor_min)
+    cell_spacing = 0.5 * (
+        float(world_width_hu) / max(sampling.grid_width - 1, 1)
+        + float(world_height_hu) / max(sampling.grid_height - 1, 1)
+    )
+    heights = _smooth_wall_creases(heights, floor_protect, min_height_hu=floor_min, cell_spacing_hu=cell_spacing)
     if return_intent:
         # Intended play area (D-103): corridor floors, organic pad alcoves, and gentle lower talus
         # slopes (aligned with final smooth walls so walkability never creates 1-cell foot spikes),

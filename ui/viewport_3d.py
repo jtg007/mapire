@@ -406,6 +406,9 @@ class _GLCanvas3D(QWidget):
         self.z_scale = 1.0
         self._sun_dir = np.array([0.5, -0.5, 0.7], dtype=np.float32)
         self._fog_color = (0.72, 0.78, 0.84)
+        self._fog_color2 = (0.78, 0.82, 0.84)
+        self._fog_dir = (0.707, -0.707, 0.0)
+        self._fog_max_density = 0.70
         self._zenith_color = (0.28, 0.46, 0.74)
         self._sun_color = (1.0, 0.94, 0.82)
         self._fog_start = 8000.0
@@ -549,6 +552,8 @@ class _GLCanvas3D(QWidget):
                 self._gpu_ambient_rgb = atm.ambient_rgb
                 self._gpu_ambient_gain = atm.ambient_gain
                 self._fog_color = atm.fog_rgb
+                self._fog_color2 = atm.fog_rgb
+                self._fog_max_density = 0.70
                 self._zenith_color = atm.zenith_rgb
                 self._fog_start = atm.fog_start
                 self._fog_end = atm.fog_end
@@ -865,7 +870,7 @@ class _GLCanvas3D(QWidget):
         field = terrain.heightfield
         self._world_size_hu = (float(field.world_width_hu), float(field.world_height_hu))
         profile = gui_starter_profile(state)
-        self._update_atmosphere(profile)
+        self._update_atmosphere(profile, state=state, field=field)
 
         self._pending_terrain_mesh = build_terrain_mesh(field)
         if appearance_rgb is not None:
@@ -911,7 +916,12 @@ class _GLCanvas3D(QWidget):
         self._pending_skybox_bounds_dirty = True
         self.show_skybox = bool(overlay_flags.skybox)
 
-        tex_horizon = build_textured_horizon_mesh(state, field)
+        from source.empires_starter import starter_surface as _starter_surface
+
+        _border_surface = _starter_surface(state, field, profile)
+        tex_horizon = build_textured_horizon_mesh(
+            state, field, border_alpha_field=_border_surface.alpha_mask
+        )
         self._pending_horizon_mesh = tex_horizon
         self._pending_colored["horizon"] = build_horizon_mesh(
             state, field, include_water=(water_mesh is None)
@@ -968,11 +978,59 @@ class _GLCanvas3D(QWidget):
         self._pending_overlay_dirty = True
         self._mark_dirty_and_update()
 
-    def _update_atmosphere(self, profile: EmpiresStarterProfile) -> None:
-        sv = sun_vector(profile)
+    def _update_atmosphere(
+        self,
+        profile: EmpiresStarterProfile,
+        *,
+        state: ProjectState | None = None,
+        field: HeightField | None = None,
+    ) -> None:
+        from core.skybox_settings import (
+            DEFAULT_FOG_MAX_DENSITY,
+            clamp_fog_max_density,
+            derive_secondary_fog_color,
+            sun_fog_direction,
+        )
+        from core.terrain.skybox_ring import SkyboxRingSettings
+        from source.compiler.lighting import (
+            compute_dynamic_skybox_fog_distances,
+            compute_valley_sun_angles,
+            resolve_skybox_horizon_color,
+        )
+        from source.empires_starter import DEFAULT_EMPIRES_STARTER_PROFILE
+
+        eff_pitch = float(profile.sun_pitch_degrees)
+        eff_yaw = float(profile.sun_yaw_degrees)
+        if (
+            state is not None
+            and state.be_base is not None
+            and state.nf_base is not None
+            and math.isclose(eff_pitch, DEFAULT_EMPIRES_STARTER_PROFILE.sun_pitch_degrees, abs_tol=1e-6)
+            and math.isclose(eff_yaw, DEFAULT_EMPIRES_STARTER_PROFILE.sun_yaw_degrees, abs_tol=1e-6)
+        ):
+            eff_pitch, eff_yaw = compute_valley_sun_angles(
+                ((float(state.be_base.x), float(state.be_base.y)), (float(state.nf_base.x), float(state.nf_base.y)))
+            )
+            eff_profile = replace(profile, sun_pitch_degrees=eff_pitch, sun_yaw_degrees=eff_yaw)
+        else:
+            eff_profile = profile
+
+        sv = sun_vector(eff_profile)
         self._sun_dir = np.array([sv[0], sv[1], max(sv[2], 0.08)], dtype=np.float32)
         self._sun_dir /= float(np.linalg.norm(self._sun_dir))
-        self._fog_color = _parse_rgb_01(profile.fog_color, (0.72, 0.78, 0.84))
+
+        if profile.fog_color == DEFAULT_EMPIRES_STARTER_PROFILE.fog_color:
+            fog_str = resolve_skybox_horizon_color(profile.skyname, fallback=profile.fog_color)
+        else:
+            fog_str = profile.fog_color
+        fog2_str = derive_secondary_fog_color(fog_str, sun_light=profile.sun_light)
+        self._fog_color = _parse_rgb_01(fog_str, (0.72, 0.78, 0.84))
+        self._fog_color2 = _parse_rgb_01(fog2_str, self._fog_color)
+        fog_dir_parts = [float(v) for v in sun_fog_direction(eff_yaw).split()[:3]]
+        f_len = math.sqrt(sum(v * v for v in fog_dir_parts)) or 1.0
+        self._fog_dir = (fog_dir_parts[0] / f_len, fog_dir_parts[1] / f_len, fog_dir_parts[2] / f_len)
+        self._fog_max_density = float(clamp_fog_max_density(DEFAULT_FOG_MAX_DENSITY))
+
         amb = _parse_rgb_01(profile.ambient_light, (0.62, 0.72, 0.84))
         self._zenith_color = (
             max(0.08, amb[0] * 0.55),
@@ -980,8 +1038,24 @@ class _GLCanvas3D(QWidget):
             min(1.0, max(0.28, amb[2] * 0.96)),
         )
         self._sun_color = _parse_rgb_01(profile.sun_light, (1.0, 0.94, 0.82))
-        self._fog_start = max(4000.0, float(profile.fog_start_hu))
-        self._fog_end = max(self._fog_start + 8000.0, float(profile.fog_end_hu))
+        if field is not None and profile.enable_3d_skybox:
+            ring_cfg = SkyboxRingSettings()
+            hx = field.world_width_hu * 0.5
+            hy = field.world_height_hu * 0.5
+            ov = min(float(ring_cfg.inner_overlap_hu), hx * 0.25, hy * 0.25)
+            dyn_s, dyn_e = compute_dynamic_skybox_fog_distances(
+                field.world_width_hu,
+                field.world_height_hu,
+                (hx - ov) + ring_cfg.total_reach_hu,
+                (hy - ov) + ring_cfg.total_reach_hu,
+                base_fog_start_hu=float(profile.fog_start_hu),
+                base_fog_end_hu=float(profile.fog_end_hu),
+            )
+            self._fog_start = float(profile.sky_fog_start_hu) if profile.sky_fog_start_hu is not None else dyn_s
+            self._fog_end = float(profile.sky_fog_end_hu) if profile.sky_fog_end_hu is not None else dyn_e
+        else:
+            self._fog_start = max(4000.0, float(profile.fog_start_hu))
+            self._fog_end = max(self._fog_start + 8000.0, float(profile.fog_end_hu))
 
     # ------------------------------------------------------------ OpenGL offscreen GPU lifecycle
     def _mark_dirty_and_update(self) -> None:
@@ -1502,6 +1576,9 @@ class _GLCanvas3D(QWidget):
         gl.glUniform1f(prog.uniformLocation("uAmbientGain"), float(self._gpu_ambient_gain))
         prog.setUniformValue("uEyePos", eye_vec)
         prog.setUniformValue("uFogColor", fog_vec)
+        prog.setUniformValue("uFogColor2", QVector3D(*self._fog_color2))
+        prog.setUniformValue("uFogDir", QVector3D(*self._fog_dir))
+        gl.glUniform1f(prog.uniformLocation("uFogMaxDensity"), float(self._fog_max_density))
         gl.glUniform1i(prog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
         gl.glUniform1f(prog.uniformLocation("uFogStart"), float(fog_start))
         gl.glUniform1f(prog.uniformLocation("uFogEnd"), float(fog_end))
@@ -1630,14 +1707,17 @@ class _GLCanvas3D(QWidget):
         gl.glEnable(GL_DEPTH_TEST)
         gl.glDepthFunc(GL_LEQUAL)
 
-        # Authentic in-game fog vs overview-pushed fog
+        # Authentic in-game fog vs overview-pushed fog (identical across world, horizon, props & water)
         cam_dist = float(self.camera.distance_hu)
         if self.in_game_mode:
             dyn_fog_start = float(self._fog_start)
             dyn_fog_end = float(self._fog_end)
         else:
-            dyn_fog_start = max(float(self._fog_start), cam_dist * 1.15)
-            dyn_fog_end = max(float(self._fog_end), dyn_fog_start + 32000.0)
+            dyn_fog_start = max(float(self._fog_start), cam_dist * 0.75)
+            dyn_fog_end = max(float(self._fog_end), dyn_fog_start + 42000.0)
+        fog2_vec = QVector3D(*self._fog_color2)
+        fog_dir_vec = QVector3D(*self._fog_dir)
+        fog_max_d = float(self._fog_max_density)
         q_mvp = _qmat4(mvp)
 
         # 2) Textured 3D-skybox mountain horizon ring (when GPU biome textures are available)
@@ -1699,6 +1779,9 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1f(hprog.uniformLocation("uAmbientGain"), float(self._gpu_ambient_gain))
             hprog.setUniformValue("uEyePos", eye_vec)
             hprog.setUniformValue("uFogColor", fog_vec)
+            hprog.setUniformValue("uFogColor2", fog2_vec)
+            hprog.setUniformValue("uFogDir", fog_dir_vec)
+            gl.glUniform1f(hprog.uniformLocation("uFogMaxDensity"), fog_max_d)
             gl.glUniform1i(hprog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
             gl.glUniform1f(hprog.uniformLocation("uFogStart"), float(dyn_fog_start))
             gl.glUniform1f(hprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
@@ -1742,6 +1825,9 @@ class _GLCanvas3D(QWidget):
             tprog.setUniformValue("uSunDir", sun_vec)
             tprog.setUniformValue("uEyePos", eye_vec)
             tprog.setUniformValue("uFogColor", fog_vec)
+            tprog.setUniformValue("uFogColor2", fog2_vec)
+            tprog.setUniformValue("uFogDir", fog_dir_vec)
+            gl.glUniform1f(tprog.uniformLocation("uFogMaxDensity"), fog_max_d)
             gl.glUniform1i(tprog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
             gl.glUniform1f(tprog.uniformLocation("uFogStart"), float(dyn_fog_start))
             gl.glUniform1f(tprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
@@ -1934,8 +2020,8 @@ class _GLCanvas3D(QWidget):
                 sun_vec,
                 eye_vec,
                 fog_vec,
-                max(dyn_fog_start, 6000.0),
-                max(dyn_fog_end * 1.9, 52000.0),
+                dyn_fog_start,
+                dyn_fog_end,
             )
 
         # 5) Colored editor layers (fallback horizon/props + markers, routes, active 3D tool overlays)
@@ -2016,11 +2102,14 @@ class _GLCanvas3D(QWidget):
             wprog.setUniformValue("uSunDir", sun_vec)
             wprog.setUniformValue("uSunColor", QVector3D(*self._sun_color))
             wprog.setUniformValue("uFogColor", fog_vec)
+            wprog.setUniformValue("uFogColor2", fog2_vec)
+            wprog.setUniformValue("uFogDir", fog_dir_vec)
+            gl.glUniform1f(wprog.uniformLocation("uFogMaxDensity"), fog_max_d)
             wprog.setUniformValue("uZenithColor", QVector3D(*self._zenith_color))
             wprog.setUniformValue("uEyePos", eye_vec)
             gl.glUniform1i(wprog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
             gl.glUniform1f(wprog.uniformLocation("uFogStart"), float(dyn_fog_start))
-            gl.glUniform1f(wprog.uniformLocation("uFogEnd"), float(dyn_fog_end * 1.15))
+            gl.glUniform1f(wprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
             gl.glUniform1i(wprog.uniformLocation("uTropical"), 1 if self._water_tropical else 0)
             gl.glUniform1f(wprog.uniformLocation("uTime"), float(time.monotonic() - self._start_time))
 

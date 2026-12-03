@@ -8,6 +8,8 @@ import pytest
 
 from core import HeightField, ReplaceTerrain, generate_terrain, load_project
 from core.terrain.skybox_ring import (
+    SKYBOX_INNER_MID_POWER,
+    SKYBOX_OUTER_POWER,
     SKYBOX_PROP_MAX_CONVEXITY_HU,
     SKYBOX_PROP_MAX_SLOPE_DEGREES,
     SkyboxPropPlacement,
@@ -57,17 +59,30 @@ def test_skybox_ring_is_deterministic_and_sewn_at_every_shared_tile_edge() -> No
         assert np.array_equal(a.alpha_0_255, b.alpha_0_255)
     assert any(not np.array_equal(a.heights_hu, b.heights_hu) for a, b in zip(first.tiles, other.tiles, strict=True))
 
-    # Every adjacent pair of tiles must share identical heights along their common edge.
+    # Every adjacent pair of tiles must share identical heights along their common edge,
+    # including collinear T-junction vertices across power-3 (Ring 2) <-> power-2 (Ring 3) seams.
     by_coord = {(tile.col, tile.row): tile for tile in first.tiles}
     seams_checked = 0
+
+    def _assert_edge_sewn(edge_a: np.ndarray, edge_b: np.ndarray, atol: float = 1e-9) -> None:
+        if edge_a.shape == edge_b.shape:
+            assert np.allclose(edge_a, edge_b, atol=atol)
+        elif edge_a.shape[0] == 2 * edge_b.shape[0] - 1:
+            assert np.allclose(edge_a[::2], edge_b, atol=atol)
+            assert np.allclose(edge_a[1::2], 0.5 * (edge_a[:-2:2] + edge_a[2::2]), atol=atol)
+        else:
+            assert edge_b.shape[0] == 2 * edge_a.shape[0] - 1
+            assert np.allclose(edge_b[::2], edge_a, atol=atol)
+            assert np.allclose(edge_b[1::2], 0.5 * (edge_b[:-2:2] + edge_b[2::2]), atol=atol)
+
     for (col, row), tile in by_coord.items():
         east = by_coord.get((col + 1, row))
         if east is not None:
-            assert np.allclose(tile.heights_hu[:, -1], east.heights_hu[:, 0], atol=1e-9)
+            _assert_edge_sewn(tile.heights_hu[:, -1], east.heights_hu[:, 0])
             seams_checked += 1
         north = by_coord.get((col, row + 1))
         if north is not None:
-            assert np.allclose(tile.heights_hu[-1, :], north.heights_hu[0, :], atol=1e-9)
+            _assert_edge_sewn(tile.heights_hu[-1, :], north.heights_hu[0, :])
             seams_checked += 1
     assert seams_checked > 150
 
@@ -94,7 +109,8 @@ def test_skybox_ring_inner_seam_is_tucked_behind_map_border_and_anchored_to_edge
     assert len(south_inner) == settings.inner_segments_x
     assert 128.0 <= settings.inner_overlap_hu <= 256.0
     for tile in south_inner:
-        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)
+        dim = tile.heights_hu.shape[0]
+        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, dim)
         expected_crest = np.array(
             [field.sample_world(float(x), float(tile.max_y_hu)) + settings.inner_offset_hu for x in xs]
         )
@@ -141,14 +157,15 @@ def test_skybox_3d_bounds_flags_lightmap_and_hull_separation() -> None:
     assert cam_props["fogenable"] == "1"
     assert cam_props["fogcolor"] == "180 190 200"
 
-    # Every displacement solid uses power 2, flags=14 (no collision), coarse lightmapscale,
-    # and ring-matched UV scale (Ring 1 = 0.015625 exact 1:16 match, Ring 2 = 0.03125, Ring 3 = 0.0625).
+    # Inner/mid displacement solids use finer power 3 (9x9) and outer Ring 3 uses power 2 (5x5),
+    # all with flags=14 (no collision), coarse lightmapscale, and ring-matched UV scales.
     disp_sides = [side for solid in sky3d.solids for side in solid.sides if side.displacement is not None]
     assert len(disp_sides) == 180
     expected_scales = {1: SKYBOX_INNER_TEXTURE_SCALE, 2: SKYBOX_MID_TEXTURE_SCALE, 3: SKYBOX_TEXTURE_SCALE}
     for tile, side in zip(sky3d.ring.tiles, disp_sides, strict=True):
         assert side.displacement is not None
-        assert side.displacement.power == 2
+        expected_power = SKYBOX_INNER_MID_POWER if tile.ring_index <= 2 else SKYBOX_OUTER_POWER
+        assert side.displacement.power == expected_power
         assert side.displacement.flags == DISP_FLAGS_NO_COLLISION
         assert side.lightmapscale == SKYBOX_LIGHTMAP_SCALE
         expected_scale = expected_scales[tile.ring_index]
@@ -238,15 +255,24 @@ def test_perimeter_seam_is_pure_rock_on_both_sides_and_fog_matches_world() -> No
     doc = build_empires_starter_document(state, terrain, profile).require_document()
     fog = dict(next(e for e in doc.entities if e.classname == "env_fog_controller").properties)
     cam = dict(next(e for e in doc.entities if e.classname == "sky_camera").properties)
+    ring = generate_skybox_ring(terrain.heightfield, seed=state.seed)
+    map_diag = float(np.hypot(terrain.heightfield.world_width_hu, terrain.heightfield.world_height_hu))
+    sky_outer_radius = float(np.hypot(ring.outer_half_x_hu, ring.outer_half_y_hu))
     assert cam["fogcolor"] == fog["fogcolor"] == profile.fog_color
-    assert float(fog["fogstart"]) == pytest.approx(profile.fog_start_hu)
-    assert float(fog["fogend"]) == pytest.approx(26000.0)
+    assert fog["fogblend"] == cam["fogblend"] == "1"
+    assert fog["fogcolor2"] == cam["fogcolor2"] != fog["fogcolor"]
+    assert float(fog["fogstart"]) >= profile.fog_start_hu
+    assert float(fog["fogend"]) > 0.5 * map_diag + sky_outer_radius
+    assert 0.68 <= float(fog["fogmaxdensity"]) <= 0.75
+    assert float(cam["fogmaxdensity"]) == pytest.approx(float(fog["fogmaxdensity"]))
     assert float(cam["fogstart"]) == pytest.approx(float(fog["fogstart"]) / SKYBOX_SCALE)
     assert float(cam["fogend"]) == pytest.approx(float(fog["fogend"]) / SKYBOX_SCALE)
-    # 3D skybox uses skybox-only blend material and emits skybox conifers/tree-cards + tools/toolsclip.
+    # 3D skybox uses shader-matched skybox blend material and emits skybox conifers/tree-cards + tools/toolsclip.
+    from source.skybox_3d import SKYBOX_TERRAIN_MATERIAL
+
     sky_solids = [s for s in doc.world.solids if s.visgroup_id == 7]
     sky_mats = {side.material for s in sky_solids for side in s.sides if side.displacement is not None}
-    assert sky_mats == {"generic/l01/blend_rocklayered01grass_01skybox"}
+    assert sky_mats == {SKYBOX_TERRAIN_MATERIAL}
     sky_props = [e for e in doc.entities if e.classname == "prop_static" and e.visgroup_id == 7]
     assert sky_props
     assert any("skybox_cheap.mdl" in dict(e.properties)["model"] for e in sky_props)
@@ -282,16 +308,29 @@ def test_coast_skybox_ring_has_no_straight_rock_seam_and_continues_bay_water_smo
         open_water_edges=terrain.open_water_edges,
     )
 
-    # 1. Continuous normals across adjacent skybox tiles (eliminates faceted tile creases).
+    # 1. Continuous normals across adjacent skybox tiles (including power-3 <-> power-2 boundaries).
     by_coord = {(tile.col, tile.row): tile for tile in ring.tiles}
     for (col, row), tile in by_coord.items():
-        assert tile.normals is not None and tile.normals.shape == (5, 5, 3)
+        dim = tile.heights_hu.shape[0]
+        assert tile.normals is not None and tile.normals.shape == (dim, dim, 3)
         east = by_coord.get((col + 1, row))
         if east is not None and east.normals is not None:
-            assert np.allclose(tile.normals[:, -1, :], east.normals[:, 0, :], atol=1e-6)
+            a, b = tile.normals[:, -1, :], east.normals[:, 0, :]
+            if a.shape == b.shape:
+                assert np.allclose(a, b, atol=1e-6)
+            elif a.shape[0] == 2 * b.shape[0] - 1:
+                assert np.allclose(a[::2], b, atol=1e-6)
+            else:
+                assert np.allclose(b[::2], a, atol=1e-6)
         north = by_coord.get((col, row + 1))
         if north is not None and north.normals is not None:
-            assert np.allclose(tile.normals[-1, :, :], north.normals[0, :, :], atol=1e-6)
+            a, b = tile.normals[-1, :, :], north.normals[0, :, :]
+            if a.shape == b.shape:
+                assert np.allclose(a, b, atol=1e-6)
+            elif a.shape[0] == 2 * b.shape[0] - 1:
+                assert np.allclose(a[::2], b, atol=1e-6)
+            else:
+                assert np.allclose(b[::2], a, atol=1e-6)
 
     # 2. West border on Coast: submerged bay stays underwater (no cliff wall out of water),
     #    and gentle grassy areas have low rock alpha (no forced 255 white rock stripe).
@@ -376,11 +415,13 @@ def test_skybox_ring_welds_flush_at_exact_map_border_and_avoids_sea_facing_wall(
     checked_high_cliff = 0
     checked_wet = 0
     for tile in west_r1:
-        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)
-        assert xs[3] == pytest.approx(-hx, abs=1e-4)
-        ys = np.linspace(tile.min_y_hu, tile.max_y_hu, 5)
+        dim = tile.heights_hu.shape[0]
+        border_col = (dim - 1) * 3 // 4
+        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, dim)
+        assert xs[border_col] == pytest.approx(-hx, abs=1e-4)
+        ys = np.linspace(tile.min_y_hu, tile.max_y_hu, dim)
         expected = np.array([field.sample_world(-hx, float(y)) for y in ys])
-        actual = tile.heights_hu[:, 3]
+        actual = tile.heights_hu[:, border_col]
         for z_act, z_exp in zip(actual, expected, strict=True):
             if z_exp <= wl - 12.0:
                 checked_wet += 1

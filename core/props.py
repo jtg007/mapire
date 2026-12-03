@@ -34,18 +34,18 @@ from .terrain_settings import TerrainStyle
 ZONES = ("plateau", "crest", "cliff", "verge", "floor", "rim")
 # D-133: zone "bowl" (sparse cover inside the flat base bowl), placed after everything else; see ``_bowl_cover``.
 # D-124: groups beside the routes (zone "cover"), only with ``cover_density`` > 0.
-COVER_GROUPS_PER_1E8 = 60.0       # group centres per 1e8 HU² of eligible ground at cover density 1
+COVER_GROUPS_PER_1E8 = 48.0       # group centres per 1e8 HU² of eligible ground at cover density 1
 COVER_GROUP_SIZE = (3, 7)         # members tried per group (inclusive, exclusive)
-COVER_GROUP_RADIUS_HU = 450.0
+COVER_GROUP_RADIUS_HU = 480.0
 COVER_LANE_HALF_HU = 200.0        # kept free on both sides of every route centre line
 COVER_MAX_ROUTE_DISTANCE_HU = 1600.0
 COVER_MAX_SLOPE_DEGREES = 20.0
-COVER_KINDS = ("tree", "tree_small", "rock_medium", "bush")
-# D-126: boulders where the floor meets the wall (zone "foot"), also scaled by ``cover_density``.
-FOOT_ROCKS_PER_1E8 = 220.0
-FOOT_REACH_HU = 450.0             # distance to steep ground that still counts as wall foot
-FOOT_STEEP_DEGREES = 40.0
-FOOT_KINDS = ("rock_medium", "rock_large", "bush", "rock_medium")
+COVER_KINDS = ("tree", "tree_small", "bush")
+# D-126: boulders strictly where the floor meets a steep cliff wall (zone "foot"), scaled by ``cover_density``.
+FOOT_ROCKS_PER_1E8 = 48.0
+FOOT_REACH_HU = 300.0             # tight distance to steep cliff face that counts as wall foot
+FOOT_STEEP_DEGREES = 34.0
+FOOT_KINDS = ("rock_large", "rock_medium", "bush")
 # D-127: non-solid vegetation patches on open ground, also on base pads (zone "meadow").
 MEADOW_GROUPS_PER_1E8 = 8.0
 MEADOW_GROUP_SIZE = (3, 6)
@@ -60,16 +60,16 @@ BOWL_GROUP_RADIUS_HU = 250.0
 BOWL_RING_RADII_HU = (1950.0, 2200.0, 2400.0)  # inside the flat bowl (flat out to 1.25 pad radii, D-132)
 BOWL_KEEP_CLEAR_HU = 512.0  # around factory/barracks rectangles and the factory exit lane
 BOWL_MIN_GROUP_GAP_HU = 1500.0
-BOWL_KINDS = ("rock_medium", "bush", "rock_medium")
+BOWL_KINDS = ("tree_small", "bush", "bush")
 BOWL_MAX_SLOPE_DEGREES = 8.0
 BASE_RIM_INNER_HU = 1700.0      # nothing inside this radius of a base: starter buildings and the build lane
 BASE_RIM_OUTER_EXTRA_HU = 900.0  # ... out to this far beyond the flat pad radius (where the ground starts to rise)
 
 PLATEAU_HEIGHT_FRACTION = 0.8   # of (max - min) height: counts as plateau
-CREST_HEIGHT_FRACTION = 0.60    # upper outer ridge crest eligible for skyline rocks & conifers
-CREST_MIN_EDGE_HU = 192.0       # sit right along the wavy outer rim without clipping outside the world
-CREST_MAX_EDGE_HU = 1280.0      # upper outer cliff band
-CLIFF_MIN_SLOPE_DEGREES = 14.0  # rocky wall-foot aprons & stepped benches dressed with cliff_rock props
+CREST_HEIGHT_FRACTION = 0.56    # upper outer ridge crest eligible for skyline woodland & cliff-edge cover
+CREST_MIN_EDGE_HU = 440.0       # keep tree canopies & rocks strictly inside the skybox hull wall
+CREST_MAX_EDGE_HU = 1760.0      # broad upper outer rim band transitioning into 3D-skybox forests
+CLIFF_MIN_SLOPE_DEGREES = 16.0  # rocky wall-foot aprons & stepped benches dressed with cliff_rock props
 CLIFF_MAX_SLOPE_DEGREES = 42.0  # never paste isolated balcony rocks onto steep mid-wall faces
 CLIFF_ROCK_FOOTPRINT_HU = 460.0  # conservative horizontal hull radius of rockcliff_cluster01b (446x888)
 CLIFF_ROCK_WALL_DEPTH_HU = 240.0 # half-depth perpendicular to the contour line (measured 200-249 HU across cliff models)
@@ -79,12 +79,18 @@ CLIFF_FOOT_MAX_DROP_HU = 170.0         # max downhill drop across base ring at w
 CLIFF_BENCH_MAX_DROP_HU = 120.0        # stricter downhill drop on mid-wall steps/benches
 CLIFF_BENCH_MIN_BACKING_HU = 40.0      # bench rocks must back into a rising upslope rock face
 CLIFF_BENCH_MAX_HEIGHT_FRACTION = 0.78 # keep cliff rocks off sheer upper rims
-WALL_FOOT_CLUSTER_GROUPS_PER_1E8 = 175.0 # dense canyonrocks outcrops along long bare wall feet (incl. behind bases)
-WALL_FOOT_CLUSTER_MIN_GAP_HU = 620.0     # break up long smooth wall feet while keeping distinct organic clusters
-WALL_FOOT_CLUSTER_SIZE = (3, 6)          # 3-5 interlocking boulders per wall-foot rock cluster
-WALL_FOOT_CLUSTER_SPREAD_HU = 360.0      # satellite spread around cluster anchor along wall foot
+WALL_FOOT_CLUSTER_GROUPS_PER_1E8 = 115.0 # grounded canyonrocks outcrops strictly along steep cliff wall feet
+WALL_FOOT_CLUSTER_MIN_GAP_HU = 720.0     # distinct organic outcrops along cliff bases
+WALL_FOOT_CLUSTER_SIZE = (3, 5)          # 3-4 interlocking boulders per wall-foot rock cluster
+WALL_FOOT_CLUSTER_SPREAD_HU = 320.0      # satellite spread around cluster anchor along wall foot
 WALL_FOOT_BASE_REACH_HU = 3200.0         # reach beyond base_pad_radius so outer walls behind bases get clusters
-ROADSIDE_GUIDE_MIN_GAP_HU = 680.0        # spaced stone/bush guide accents along route curves
+ROADSIDE_GUIDE_MIN_GAP_HU = 680.0        # spaced woodland/bush guide accents along route curves
+# Procedural Cliff & Talus Rock Dressing + Multi-Tiered Forest Cluster constants:
+CLIFF_NOSE_MIN_GAP_HU = 740.0
+TALUS_CLUSTER_MIN_GAP_HU = 680.0
+FOREST_GROVE_MIN_GAP_HU = 920.0          # cohesive woodland groves flowing across alcoves, slopes, and rims
+FOREST_GROVE_RADIUS_RANGE_HU = (760.0, 1320.0)
+FOREST_MAIN_ROUTE_EXTRA_CLEARANCE_HU = 180.0
 TREE_KINDS: frozenset[str] = frozenset({"tree", "tree_small"})
 ROCK_KINDS: frozenset[str] = frozenset({"cliff_rock", "rock_large", "rock_medium"})
 TREE_ROCK_EXTRA_CLEARANCE_HU = 80.0    # clearance beyond full rock hull + half tree crown so trunks never clip rocks
@@ -118,14 +124,24 @@ class PropKind:
 
 
 PROP_KINDS: tuple[PropKind, ...] = (
-    PropKind("cliff_rock", CLIFF_ROCK_FOOTPRINT_HU, True, CLIFF_MAX_SLOPE_DEGREES, (("cliff", 55.0),)),
-    PropKind("tree", 294.0, True, 25.0, (("plateau", 40.0), ("crest", 44.0), ("verge", 40.0), ("rim", 150.0))),
-    PropKind("tree_small", 160.0, True, 25.0, (("plateau", 30.0), ("crest", 32.0), ("verge", 40.0), ("rim", 150.0))),
-    PropKind("rock_large", 305.0, True, 34.0, (("plateau", 14.0), ("crest", 34.0), ("verge", 25.0), ("rim", 100.0))),
-    PropKind("rock_medium", 162.0, True, 30.0, (("plateau", 18.0), ("verge", 30.0), ("rim", 200.0))),
-    PropKind("bush", 60.0, False, 30.0, (("plateau", 60.0), ("verge", 60.0), ("floor", 80.0), ("rim", 300.0))),
+    PropKind("cliff_rock", CLIFF_ROCK_FOOTPRINT_HU, True, CLIFF_MAX_SLOPE_DEGREES, (("cliff", 42.0),)),
+    # Multi-tiered forest groves carry the main woodland density; background tree/bush rates
+    # gently feather upper rims and plateaus while NEVER scattering isolated rocks on flat meadows.
+    PropKind("tree", 294.0, True, 25.0, (("plateau", 22.0), ("crest", 42.0), ("verge", 12.0), ("rim", 38.0))),
+    PropKind("tree_small", 160.0, True, 25.0, (("plateau", 20.0), ("crest", 34.0), ("verge", 16.0), ("rim", 46.0))),
+    # Geological rule: rocks never scatter across flat green meadows/rims/verges — only cliff faces,
+    # cliff noses, and immediate steep wall-foot talus (via wall_foot and _cliff_and_talus_rock_dressing).
+    PropKind("rock_large", 305.0, True, 34.0, ()),
+    PropKind("rock_medium", 162.0, True, 30.0, ()),
+    PropKind("bush", 60.0, False, 30.0, (("plateau", 52.0), ("verge", 44.0), ("floor", 36.0), ("rim", 120.0))),
 )
 _KIND_BY_ID: dict[str, PropKind] = {kind.kind_id: kind for kind in PROP_KINDS}
+
+
+def _edge_margin_for_kind(kind: PropKind) -> float:
+    """Minimum distance (HU) from the map boundary so prop crowns/hulls never clip the skybox wall."""
+
+    return max(320.0, float(kind.footprint_radius_hu) + 128.0)
 _CLIFF_RING_OFFSETS: tuple[tuple[float, float], ...] = tuple(
     (
         CLIFF_SUPPORT_RING_RADIUS_HU * math.cos(i * math.pi / 4.0),
@@ -623,19 +639,21 @@ def propose_props(
     sampling = GridSampling(grid_width=field.grid_width, grid_height=field.grid_height)
     centre_distance: np.ndarray | None = None
     near_wall: np.ndarray | None = None
+    if state.routes:
+        centre_distance = distance_to_routes(state.routes, field.world_width_hu, field.world_height_hu, sampling)
+        steep_wf = slope_grid >= FOOT_STEEP_DEGREES
+        near_wall = np.zeros(steep_wf.shape, dtype=bool)
+        rx_wf, ry_wf = max(1, int(FOOT_REACH_HU / cell_w)), max(1, int(FOOT_REACH_HU / cell_h))
+        for dy in range(-ry_wf, ry_wf + 1):
+            for dx in range(-rx_wf, rx_wf + 1):
+                near_wall |= np.roll(steep_wf, (dy, dx), axis=(0, 1))
     if cover > 0.0 and state.routes:
         # Place wall-foot canyonrocks/rockcliff_cluster* formations FIRST (before rim trees/bushes)
         # so the long outer cliff walls behind both bases get grounded multi-boulder outcrops while
         # subsequent trees naturally keep full tree<->rock clearance around them.
-        centre_distance = distance_to_routes(state.routes, field.world_width_hu, field.world_height_hu, sampling)
+        assert centre_distance is not None and near_wall is not None
         base_pad_r = float(state.terrain_settings.base_pad_radius_hu or 2048.0)
         base_reach = base_pad_r + WALL_FOOT_BASE_REACH_HU
-        steep_wf = slope_grid >= FOOT_STEEP_DEGREES
-        near_wall = np.zeros(steep_wf.shape, dtype=bool)
-        rx_wf, ry_wf = int(FOOT_REACH_HU / cell_w), int(FOOT_REACH_HU / cell_h)
-        for dy in range(-ry_wf, ry_wf + 1):
-            for dx in range(-rx_wf, rx_wf + 1):
-                near_wall |= np.roll(steep_wf, (dy, dx), axis=(0, 1))
         wf_pad_ok = (other_pad_all >= PAD_CLEARANCE_HU) & (base_dist_all >= max(BASE_RIM_INNER_HU, base_pad_r - 64.0))
         wf_mask = (
             (field_span > 0.0)
@@ -648,7 +666,7 @@ def propose_props(
         )
         wf_mask &= wf_mask[::-1, ::-1]
         wf_cells = np.argwhere(wf_mask)
-        wf_target = int(round(WALL_FOOT_CLUSTER_GROUPS_PER_1E8 * cover * len(wf_cells) * cell_area / 1e8 / 2.0))
+        wf_target = min(24, int(round(WALL_FOOT_CLUSTER_GROUPS_PER_1E8 * cover * len(wf_cells) * cell_area / 1e8 / 2.0)))
         wf_anchors: list[tuple[float, float]] = []
         half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
         near_base_idx = [i for i, (r, c) in enumerate(wf_cells) if base_dist_all[r, c] <= base_pad_r + 1200.0]
@@ -656,13 +674,14 @@ def propose_props(
         wf_order = list(rng.permutation(near_base_idx)) + list(rng.permutation(other_idx))
 
         def _wf_ground_ok(px: float, py: float, kind_id: str) -> bool:
-            if abs(px) > half_w - 256.0 or abs(py) > half_h - 256.0:
+            edge_m = _edge_margin_for_kind(kinds[kind_id])
+            if abs(px) > half_w - edge_m or abs(py) > half_h - edge_m:
                 return False
             c = int(round((px + half_w) / cell_w))
             r = int(round((py + half_h) / cell_h))
             if not (0 <= r < field.grid_height and 0 <= c < field.grid_width):
                 return False
-            if not wf_pad_ok[r, c]:
+            if not wf_pad_ok[r, c] or not near_wall[r, c]:
                 return False
             if route_edge_all[r, c] < SOLID_ROUTE_CLEARANCE_HU + CLIFF_ROCK_WALL_DEPTH_HU:
                 return False
@@ -674,9 +693,10 @@ def propose_props(
             s_step = 112.0
             gx = (fast_sample(min(px + s_step, half_w), py) - fast_sample(max(px - s_step, -half_w), py)) / (2.0 * s_step)
             gy = (fast_sample(px, min(py + s_step, half_h)) - fast_sample(px, max(py - s_step, -half_h))) / (2.0 * s_step)
-            if math.degrees(math.atan(math.hypot(gx, gy))) > 40.0:
+            if math.degrees(math.atan(math.hypot(gx, gy))) > 36.0:
                 return False
             ring_min = math.inf
+            ring_max = -math.inf
             for rdx, rdy in _CLIFF_RING_OFFSETS:
                 rz = fast_sample(
                     max(-half_w, min(half_w, px + rdx)),
@@ -684,10 +704,13 @@ def propose_props(
                 )
                 if rz < ring_min:
                     ring_min = rz
-            return (zc - ring_min) <= CLIFF_FOOT_MAX_DROP_HU
+                if rz > ring_max:
+                    ring_max = rz
+            return (zc - ring_min) <= CLIFF_FOOT_MAX_DROP_HU and (ring_max - zc) >= 28.0
 
+        wf_budget_cap = int(MAX_PROPS * 0.14)
         for index in wf_order:
-            if len(wf_anchors) >= wf_target or len(placed) + 2 > MAX_PROPS:
+            if len(wf_anchors) >= wf_target or len(placed) + 2 > wf_budget_cap:
                 break
             row, col = wf_cells[index]
             ax = -half_w + col * cell_w
@@ -768,7 +791,8 @@ def propose_props(
                 f_out = f_out_base + float(rng.random()) * 180.0
                 fx = ax + f_along * tx + f_out * nx
                 fy = ay + f_along * ty + f_out * ny
-                if abs(fx) > half_w - 256.0 or abs(fy) > half_h - 256.0:
+                f_edge = _edge_margin_for_kind(f_kind)
+                if abs(fx) > half_w - f_edge or abs(fy) > half_h - f_edge:
                     continue
                 if math.hypot(2.0 * fx, 2.0 * fy) < 2.0 * f_kind.footprint_radius_hu:
                     continue
@@ -801,6 +825,50 @@ def propose_props(
                 claim(fx, fy, f_rad, f_kind.kind_id)
                 claim(-fx, -fy, f_rad, f_kind.kind_id)
 
+    # Procedural Cliff & Talus Rock Dressing pass: embed large cliff rocks directly into protruding
+    # steep cliff noses/walls and scatter grounded talus boulders strictly along steep cliff feet
+    # (never on open green meadows).
+    _cliff_and_talus_rock_dressing(
+        state,
+        field,
+        placed,
+        free,
+        claim,
+        rng,
+        pad_all=pad_all,
+        base_dist_all=base_dist_all,
+        route_edge_all=route_edge_all,
+        slope_grid=slope_grid,
+        near_wall=near_wall,
+        sample_z=fast_sample,
+        field_low=field_low,
+        field_span=field_span,
+        density=float(settings.density),
+        max_budget=min(MAX_PROPS, len(placed) + int(round(190 * min(float(settings.density), 1.5)))),
+    )
+
+    # Procedural Multi-Tiered Forest Cluster pass: dense layered woodland groves (tall canopy core ->
+    # mid-tier trees -> lush shrub/fern understory) in valley alcoves, cliff-foot aprons, benches,
+    # and upper rim plateaus transitioning organically into the 3D-skybox forests.
+    _forest_cluster_props(
+        state,
+        field,
+        placed,
+        free,
+        claim,
+        rng,
+        pad_all=pad_all,
+        base_dist_all=base_dist_all,
+        route_edge_all=route_edge_all,
+        slope_grid=slope_grid,
+        near_wall=near_wall,
+        sample_z=fast_sample,
+        field_low=field_low,
+        field_span=field_span,
+        density=float(settings.density),
+        max_budget=min(MAX_PROPS - 180, len(placed) + int(round(920 * min(float(settings.density), 1.5)))),
+    )
+
     for kind in PROP_KINDS:  # fixed order: big things first, so small ones fill around them
         for zone, rate in kind.rates:
             mask = masks[kind.kind_id][zone]
@@ -823,7 +891,7 @@ def propose_props(
             order = rng.permutation(len(cells_list)).tolist()
             made = 0
             half_w_p, half_h_p = field.world_width_hu / 2.0, field.world_height_hu / 2.0
-            edge_margin = 160.0 if zone == "crest" else 256.0
+            edge_margin = _edge_margin_for_kind(kind)
             lim_w_p, lim_h_p = half_w_p - edge_margin, half_h_p - edge_margin
             rng_random = rng.random
             for index in order:
@@ -883,16 +951,19 @@ def propose_props(
         lim_h_el = half_h_el - 256.0
 
         def eligible(x: float, y: float, kind: PropKind) -> bool:
-            if abs(x) > lim_w_el or abs(y) > lim_h_el:
+            edge_m = _edge_margin_for_kind(kind)
+            if abs(x) > half_w_el - edge_m or abs(y) > half_h_el - edge_m:
                 return False
             col = int(round((x + half_w_el) / cell_w))
             row = int(round((y + half_h_el) / cell_h))
+            if not (0 <= row <= grid_h_m1 and 0 <= col <= grid_w_m1):
+                return False
             if not ground[row, col]:
                 return False
             margin = COVER_LANE_HALF_HU + (kind.footprint_radius_hu if kind.collides else 0.0)
             return bool(min(centre_distance[row, col], centre_distance[grid_h_m1 - row, grid_w_m1 - col]) >= margin)
 
-        foot = np.argwhere(ground & near_wall & (centre_distance >= COVER_LANE_HALF_HU + 300.0))
+        foot = np.argwhere(ground & near_wall & (slope_grid >= 10.0) & (centre_distance >= COVER_LANE_HALF_HU + 300.0))
         wanted = int(round(FOOT_ROCKS_PER_1E8 * cover * len(foot) * cell_area / 1e8 / 2.0))
         made = 0
         for index in rng.permutation(len(foot)):
@@ -988,19 +1059,19 @@ def propose_props(
                 for ox, oy in cluster_anchors
             ):
                 continue
-            # Cohesive cluster recipe: 1 tall tree + 1-2 smaller trees + 1 rock + 2-4 bushes closely grouped.
+            # Cohesive woodland copse recipe: tall tree + 1-2 mid trees + 3-5 bushes (zero rocks on open meadow).
             recipe: list[tuple[str, float, float]] = [
                 ("tree", 0.0, 120.0),
-                ("tree_small", 140.0, 260.0),
-                ("rock_medium", 260.0, 390.0),
-                ("bush", 70.0, 190.0),
+                ("tree_small", 150.0, 290.0),
+                ("bush", 60.0, 180.0),
                 ("bush", 90.0, 230.0),
-                ("bush", 120.0, 270.0),
+                ("bush", 120.0, 280.0),
+                ("bush", 140.0, 310.0),
             ]
-            if float(rng.random()) < 0.6:
-                recipe.append(("tree_small", 180.0, 320.0))
-            if float(rng.random()) < 0.5:
-                recipe.append(("bush", 140.0, 300.0))
+            if float(rng.random()) < 0.70:
+                recipe.append(("tree_small", 190.0, 340.0))
+            if float(rng.random()) < 0.55:
+                recipe.append(("bush", 160.0, 330.0))
             added_any = False
             for kind_id, r_min, r_max in recipe:
                 if len(placed) + 2 > MAX_PROPS:
@@ -1029,7 +1100,7 @@ def propose_props(
             if added_any:
                 cluster_anchors.append((cx, cy))
 
-        # Punctual roadside stone + bush guide accents along route curves (outside vehicle corridor).
+        # Punctual roadside woodland + bush guide accents along route curves (outside vehicle corridor).
         guide_anchors: list[tuple[float, float]] = []
         track_half = max(float(state.terrain_settings.route_track_width_hu), 384.0) / 2.0
         for bx, by in bend_points:
@@ -1042,27 +1113,27 @@ def propose_props(
                 continue
             for side_ang in rng.permutation(8):
                 ang = float(side_ang) * (math.pi / 4.0) + float(rng.random()) * 0.4
-                offset_d = track_half + SOLID_ROUTE_CLEARANCE_HU + 140.0
+                offset_d = track_half + SOLID_ROUTE_CLEARANCE_HU + 160.0
                 gx, gy = bx + offset_d * math.cos(ang), by + offset_d * math.sin(ang)
-                rock_k = kinds["rock_medium"]
-                if math.hypot(2.0 * gx, 2.0 * gy) < 2.0 * rock_k.footprint_radius_hu:
+                guide_k = kinds["tree_small"]
+                if math.hypot(2.0 * gx, 2.0 * gy) < 2.0 * guide_k.footprint_radius_hu:
                     continue
-                if not (eligible(gx, gy, rock_k) and eligible(-gx, -gy, rock_k)):
+                if not (eligible(gx, gy, guide_k) and eligible(-gx, -gy, guide_k)):
                     continue
-                if not (free(gx, gy, 0.55 * rock_k.footprint_radius_hu, True, "rock_medium")
-                        and free(-gx, -gy, 0.55 * rock_k.footprint_radius_hu, True, "rock_medium")):
+                if not (free(gx, gy, guide_k.footprint_radius_hu, True, "tree_small")
+                        and free(-gx, -gy, guide_k.footprint_radius_hu, True, "tree_small")):
                     continue
                 ryaw = float(rng.random() * 360.0)
                 rvar = int(rng.integers(0, 1 << 16))
-                placed.append(PropPlacement("rock_medium", rvar, gx, gy, ryaw, "cover"))
-                placed.append(PropPlacement("rock_medium", rvar, -gx, -gy, (ryaw + 180.0) % 360.0, "cover"))
-                claim(gx, gy, 0.55 * rock_k.footprint_radius_hu, "rock_medium")
-                claim(-gx, -gy, 0.55 * rock_k.footprint_radius_hu, "rock_medium")
-                for b_i in range(2):
+                placed.append(PropPlacement("tree_small", rvar, gx, gy, ryaw, "cover"))
+                placed.append(PropPlacement("tree_small", rvar, -gx, -gy, (ryaw + 180.0) % 360.0, "cover"))
+                claim(gx, gy, guide_k.footprint_radius_hu, "tree_small")
+                claim(-gx, -gy, guide_k.footprint_radius_hu, "tree_small")
+                for b_i in range(3):
                     if len(placed) + 2 > MAX_PROPS:
                         break
-                    bang = ang + (0.6 if b_i == 0 else -0.6)
-                    bdist = 110.0 + float(rng.random()) * 70.0
+                    bang = ang + (b_i - 1) * 0.75
+                    bdist = 100.0 + float(rng.random()) * 85.0
                     px, py = gx + bdist * math.cos(bang), gy + bdist * math.sin(bang)
                     if not (eligible(px, py, bush) and eligible(-px, -py, bush)):
                         continue
@@ -1094,6 +1165,458 @@ def propose_props(
         replace(p, placement_id=_placement_id(p.kind_id, p.variant, p.x, p.y, p.yaw_degrees, p.zone))
         for p in placed
     )
+
+
+def _cliff_and_talus_rock_dressing(
+    state: ProjectState,
+    field: HeightField,
+    placed: list[PropPlacement],
+    free,
+    claim,
+    rng: np.random.Generator,
+    *,
+    pad_all: np.ndarray,
+    base_dist_all: np.ndarray,
+    route_edge_all: np.ndarray,
+    slope_grid: np.ndarray,
+    near_wall: np.ndarray | None,
+    sample_z,
+    field_low: float,
+    field_span: float,
+    density: float,
+    max_budget: int,
+) -> None:
+    """Embed 3D cliff rocks into protruding cliff noses/walls & dress talus feet and central ridges.
+
+    Strictly respects route clearance, pad/plot clearance, full solid footprint separation,
+    ground contact (zero floating downhill edges), and exact point symmetry.
+    """
+
+    if density <= 0.0 or field_span <= 1.0 or len(placed) + 2 > max_budget:
+        return
+
+    rows, cols = field.grid_height, field.grid_width
+    cell_w = field.world_width_hu / max(cols - 1, 1)
+    cell_h = field.world_height_hu / max(rows - 1, 1)
+    cell_area = cell_w * cell_h
+    half_w = field.world_width_hu / 2.0
+    half_h = field.world_height_hu / 2.0
+    kinds = _KIND_BY_ID
+    vals = np.asarray(field.values, dtype=np.float64)
+
+    xs = np.linspace(-half_w, half_w, cols)
+    ys = np.linspace(-half_h, half_h, rows)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    to_edge = np.minimum(half_w - np.abs(grid_x), half_h - np.abs(grid_y))
+
+    # Convexity detector: positive where a rocky nose/promontory or narrow central ridge protrudes.
+    padded_z = np.pad(vals, 1, mode="edge")
+    nbr_avg = 0.25 * (padded_z[:-2, 1:-1] + padded_z[2:, 1:-1] + padded_z[1:-1, :-2] + padded_z[1:-1, 2:])
+    convexity = vals - nbr_avg
+
+    pad_ok = (pad_all >= PAD_CLEARANCE_HU) & (base_dist_all >= BASE_RIM_INNER_HU)
+    route_ok_cliff = route_edge_all >= SOLID_ROUTE_CLEARANCE_HU + CLIFF_ROCK_WALL_DEPTH_HU
+    route_ok_rock = route_edge_all >= SOLID_ROUTE_CLEARANCE_HU + 64.0
+
+    def _local_slope(px: float, py: float) -> float:
+        s_step = 112.0
+        gx = (sample_z(min(px + s_step, half_w), py) - sample_z(max(px - s_step, -half_w), py)) / (2.0 * s_step)
+        gy = (sample_z(px, min(py + s_step, half_h)) - sample_z(px, max(py - s_step, -half_h))) / (2.0 * s_step)
+        return math.degrees(math.atan(math.hypot(gx, gy)))
+
+    # 1. Steep cliff noses & backed rock benches dressed with large embedded cliff_rock props.
+    cliff_nose_mask = (
+        (slope_grid >= CLIFF_MIN_SLOPE_DEGREES + 2.0)
+        & (slope_grid <= CLIFF_MAX_SLOPE_DEGREES)
+        & (vals >= field_low + 0.03 * field_span)
+        & (vals <= field_low + CLIFF_BENCH_MAX_HEIGHT_FRACTION * field_span)
+        & (pad_all >= PAD_CLEARANCE_HU + CLIFF_ROCK_WALL_DEPTH_HU)
+        & (base_dist_all >= BASE_RIM_INNER_HU)
+        & route_ok_cliff
+    )
+    cliff_nose_mask &= cliff_nose_mask[::-1, ::-1]
+    nose_cells = np.argwhere(cliff_nose_mask)
+    if len(nose_cells) > 0:
+        # Prioritize outward-protruding cliff noses (higher convexity + rocky mid-flank slope).
+        nose_scores = np.array(
+            [convexity[r, c] * 1.4 + slope_grid[r, c] * 0.4 + float(rng.random()) * 6.0 for r, c in nose_cells],
+            dtype=np.float64,
+        )
+        nose_order = np.argsort(-nose_scores)
+        cliff_kind = kinds["cliff_rock"]
+        cliff_edge_m = _edge_margin_for_kind(cliff_kind)
+        nose_target = min(30, max(4, int(round(26.0 * density * len(nose_cells) * cell_area / 1e8 / 2.0))))
+        nose_anchors: list[tuple[float, float]] = []
+        cliff_cap = min(max_budget, len(placed) + nose_target * 2)
+        for idx in nose_order:
+            if len(nose_anchors) >= nose_target or len(placed) + 2 > cliff_cap:
+                break
+            r, c = nose_cells[int(idx)]
+            px = -half_w + c * cell_w
+            py = -half_h + r * cell_h
+            if abs(px) > half_w - cliff_edge_m or abs(py) > half_h - cliff_edge_m:
+                continue
+            if math.hypot(2.0 * px, 2.0 * py) < 2.0 * cliff_kind.footprint_radius_hu:
+                continue
+            if any(
+                min(math.hypot(px - ox, py - oy), math.hypot(-px - ox, -py - oy)) < CLIFF_NOSE_MIN_GAP_HU
+                for ox, oy in nose_anchors
+            ):
+                continue
+            if not (
+                _cliff_rock_has_ground_contact(field, px, py, field_low, field_span, _sample=sample_z)
+                and _cliff_rock_has_ground_contact(field, -px, -py, field_low, field_span, _sample=sample_z)
+            ):
+                continue
+            if not (
+                free(px, py, cliff_kind.footprint_radius_hu, True, "cliff_rock")
+                and free(-px, -py, cliff_kind.footprint_radius_hu, True, "cliff_rock")
+            ):
+                continue
+            yaw = float(rng.random() * 360.0)
+            variant = int(rng.integers(0, 1 << 16))
+            z_sink = -float(rng.uniform(8.0, 22.0))
+            placed.append(PropPlacement("cliff_rock", variant, px, py, yaw, "cliff", z_offset_hu=z_sink))
+            placed.append(PropPlacement("cliff_rock", variant, -px, -py, (yaw + 180.0) % 360.0, "cliff", z_offset_hu=z_sink))
+            claim(px, py, cliff_kind.footprint_radius_hu, "cliff_rock")
+            claim(-px, -py, cliff_kind.footprint_radius_hu, "cliff_rock")
+            nose_anchors.append((px, py))
+
+    # 2. Grounded talus & scree boulder clusters STRICTLY along immediate steep cliff wall feet
+    # (never scattered across flat green valley meadows or gentle interior mounds).
+    if near_wall is None:
+        steep_wf = slope_grid >= FOOT_STEEP_DEGREES
+        wall_proximity = np.zeros(steep_wf.shape, dtype=bool)
+        rx_wf, ry_wf = max(1, int(FOOT_REACH_HU / max(cell_w, 1.0))), max(1, int(FOOT_REACH_HU / max(cell_h, 1.0)))
+        for dy in range(-ry_wf, ry_wf + 1):
+            for dx in range(-rx_wf, rx_wf + 1):
+                wall_proximity |= np.roll(steep_wf, (dy, dx), axis=(0, 1))
+    else:
+        wall_proximity = near_wall
+
+    talus_foot = (
+        wall_proximity
+        & (vals >= field_low + 0.015 * field_span)
+        & (vals <= field_low + 0.28 * field_span)
+        & (slope_grid >= 10.0)
+        & (slope_grid <= 30.0)
+    )
+    talus_mask = talus_foot & pad_ok & route_ok_rock
+    talus_mask &= talus_mask[::-1, ::-1]
+    talus_cells = np.argwhere(talus_mask)
+    if len(talus_cells) == 0 or len(placed) + 2 > max_budget:
+        return
+
+    # Prioritize protruding cliff-foot noses and steep wall-foot aprons.
+    talus_scores = np.array(
+        [
+            max(0.0, convexity[r, c]) * 0.9
+            + slope_grid[r, c] * 0.55
+            + float(rng.random()) * 10.0
+            for r, c in talus_cells
+        ],
+        dtype=np.float64,
+    )
+    talus_order = np.argsort(-talus_scores)
+    talus_target = min(18, max(4, int(round(20.0 * density * len(talus_cells) * cell_area / 1e8 / 2.0))))
+    talus_anchors: list[tuple[float, float]] = []
+
+    def _talus_site_ok(px: float, py: float, kind: PropKind) -> bool:
+        edge_m = _edge_margin_for_kind(kind)
+        if abs(px) > half_w - edge_m or abs(py) > half_h - edge_m:
+            return False
+        cc = int(round((px + half_w) / cell_w))
+        rr = int(round((py + half_h) / cell_h))
+        if not (0 <= rr < rows and 0 <= cc < cols):
+            return False
+        sym_r, sym_c = rows - 1 - rr, cols - 1 - cc
+        if not (pad_ok[rr, cc] and pad_ok[sym_r, sym_c]):
+            return False
+        if kind.kind_id in ROCK_KINDS:
+            if not (wall_proximity[rr, cc] and wall_proximity[sym_r, sym_c]):
+                return False
+            if min(_local_slope(px, py), _local_slope(-px, -py)) < 8.5:
+                return False
+        if kind.collides and min(route_edge_all[rr, cc], route_edge_all[sym_r, sym_c]) < SOLID_ROUTE_CLEARANCE_HU + 48.0:
+            return False
+        return max(_local_slope(px, py), _local_slope(-px, -py)) <= kind.max_slope_degrees
+
+    for idx in talus_order:
+        if len(talus_anchors) >= talus_target or len(placed) + 2 > max_budget:
+            break
+        r, c = talus_cells[int(idx)]
+        ax = -half_w + c * cell_w
+        ay = -half_h + r * cell_h
+        if any(
+            min(math.hypot(ax - ox, ay - oy), math.hypot(-ax - ox, -ay - oy)) < TALUS_CLUSTER_MIN_GAP_HU
+            for ox, oy in talus_anchors
+        ):
+            continue
+        anchor_k = kinds["rock_large"]
+        if math.hypot(2.0 * ax, 2.0 * ay) < 2.0 * anchor_k.footprint_radius_hu:
+            continue
+        if not _talus_site_ok(ax, ay, anchor_k):
+            continue
+        if not (
+            free(ax, ay, anchor_k.footprint_radius_hu, True, "rock_large")
+            and free(-ax, -ay, anchor_k.footprint_radius_hu, True, "rock_large")
+        ):
+            continue
+        yaw = float(rng.random() * 360.0)
+        variant = int(rng.integers(0, 1 << 16))
+        z_off = -float(rng.uniform(22.0, 42.0))
+        placed.append(PropPlacement("rock_large", variant, ax, ay, yaw, "talus", z_offset_hu=z_off))
+        placed.append(PropPlacement("rock_large", variant, -ax, -ay, (yaw + 180.0) % 360.0, "talus", z_offset_hu=z_off))
+        claim(ax, ay, anchor_k.footprint_radius_hu, "rock_large")
+        claim(-ax, -ay, anchor_k.footprint_radius_hu, "rock_large")
+        talus_anchors.append((ax, ay))
+
+        # Satellite scree boulders & hardy scrub around the talus anchor (full solid footprint clearance).
+        sat_recipe = (
+            ("rock_medium", 475.0, 560.0),
+            ("rock_medium", 480.0, 610.0),
+            ("bush", 210.0, 340.0),
+            ("bush", 250.0, 410.0),
+        )
+        base_ang = float(rng.random() * 2.0 * math.pi)
+        for s_i, (s_kind_id, r_lo, r_hi) in enumerate(sat_recipe):
+            if len(placed) + 2 > max_budget:
+                break
+            sk = kinds[s_kind_id]
+            ang = base_ang + s_i * 1.55 + float(rng.uniform(-0.35, 0.35))
+            dist = float(rng.uniform(r_lo, r_hi))
+            sx = ax + dist * math.cos(ang)
+            sy = ay + dist * math.sin(ang)
+            if math.hypot(2.0 * sx, 2.0 * sy) < 2.0 * sk.footprint_radius_hu:
+                continue
+            if not _talus_site_ok(sx, sy, sk):
+                continue
+            rad = sk.footprint_radius_hu if sk.collides else 30.0
+            if not (free(sx, sy, rad, sk.collides, s_kind_id) and free(-sx, -sy, rad, sk.collides, s_kind_id)):
+                continue
+            syaw = float(rng.random() * 360.0)
+            svar = int(rng.integers(0, 1 << 16))
+            sz_off = -float(rng.uniform(10.0, 24.0)) if s_kind_id == "rock_medium" else 0.0
+            placed.append(PropPlacement(s_kind_id, svar, sx, sy, syaw, "talus", z_offset_hu=sz_off))
+            placed.append(PropPlacement(s_kind_id, svar, -sx, -sy, (syaw + 180.0) % 360.0, "talus", z_offset_hu=sz_off))
+            claim(sx, sy, rad, s_kind_id)
+            claim(-sx, -sy, rad, s_kind_id)
+
+
+def _forest_cluster_props(
+    state: ProjectState,
+    field: HeightField,
+    placed: list[PropPlacement],
+    free,
+    claim,
+    rng: np.random.Generator,
+    *,
+    pad_all: np.ndarray,
+    base_dist_all: np.ndarray,
+    route_edge_all: np.ndarray,
+    slope_grid: np.ndarray,
+    near_wall: np.ndarray | None,
+    sample_z,
+    field_low: float,
+    field_span: float,
+    density: float,
+    max_budget: int,
+) -> None:
+    """Populate dense, multi-tiered forest islands (noise mask + Poisson sampling).
+
+    Places interlocking conifer/woodland groves in valley alcoves, at wall feet, on broad
+    mesa plateaus, and along upper rims:
+      - Core: tall canopy trees (``tree``) at dense natural spacing (~600-780 HU).
+      - Mid ring: smaller understory trees (``tree_small``).
+      - Woodland fringe: shrubs/bushes (``bush``) and glacial boulders (``rock_medium``),
+        strictly clear of routes, primary combat sightlines, bases, resources, and build plots.
+    """
+
+    if density <= 0.0 or len(placed) + 2 > max_budget:
+        return
+    style = state.terrain_settings.style
+    if landscape_profile(style).ecology == "arid_mesa":
+        return
+
+    rows, cols = field.grid_height, field.grid_width
+    cell_w = field.world_width_hu / max(cols - 1, 1)
+    cell_h = field.world_height_hu / max(rows - 1, 1)
+    cell_area = cell_w * cell_h
+    half_w = field.world_width_hu / 2.0
+    half_h = field.world_height_hu / 2.0
+    kinds = _KIND_BY_ID
+    vals = np.asarray(field.values, dtype=np.float64)
+
+    xs = np.linspace(-half_w, half_w, cols)
+    ys = np.linspace(-half_h, half_h, rows)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    to_edge = np.minimum(half_w - np.abs(grid_x), half_h - np.abs(grid_y))
+
+    # Point-symmetric multi-scale organic forest density mask (creates natural groves & clearings).
+    n_macro = smooth_value_noise(int(state.seed), 401, field.world_width_hu, field.world_height_hu, cols, rows, 3600.0)
+    n_edge = smooth_value_noise(int(state.seed), 409, field.world_width_hu, field.world_height_hu, cols, rows, 1350.0)
+    forest_noise = 0.68 * (0.5 * (n_macro + n_macro[::-1, ::-1])) + 0.32 * (0.5 * (n_edge + n_edge[::-1, ::-1]))
+
+    # Keep main combat sightlines open by applying extra route clearance along MAIN routes.
+    from .layout import RouteType
+
+    main_routes = tuple(r for r in state.routes if r.route_type is RouteType.MAIN)
+    if main_routes:
+        sampling = GridSampling(grid_width=cols, grid_height=rows)
+        main_clear = np.full((rows, cols), np.inf, dtype=np.float64)
+        for route in sorted(main_routes, key=lambda item: item.route_id):
+            d_r = distance_to_routes((route,), field.world_width_hu, field.world_height_hu, sampling)
+            main_clear = np.minimum(main_clear, d_r - float(route.width_hu) * 0.5)
+        sightline_ok = main_clear >= SOLID_ROUTE_CLEARANCE_HU + FOREST_MAIN_ROUTE_EXTRA_CLEARANCE_HU
+    else:
+        sightline_ok = np.ones((rows, cols), dtype=bool)
+
+    # Habitat zones: valley niches / wall feet, broad interior mesa plateaus, outer plateaus, and upper rims.
+    is_crest = (
+        (field_span > 0.0)
+        & (to_edge >= CREST_MIN_EDGE_HU)
+        & (to_edge <= CREST_MAX_EDGE_HU)
+        & (vals >= field_low + CREST_HEIGHT_FRACTION * field_span)
+    )
+    is_plateau = (field_span > 0.0) & (vals >= field_low + PLATEAU_HEIGHT_FRACTION * field_span) & (~is_crest)
+    is_mesa_top = (
+        (field_span > 0.0)
+        & (vals >= field_low + 0.24 * field_span)
+        & (vals < field_low + PLATEAU_HEIGHT_FRACTION * field_span)
+        & (slope_grid <= 14.0)
+        & (~is_crest)
+    )
+    is_wall_foot = (near_wall if near_wall is not None else np.zeros((rows, cols), dtype=bool)) & (slope_grid <= 22.0)
+    is_valley_niche = (vals <= field_low + 0.55 * max(field_span, 1.0)) & (slope_grid <= 22.0)
+
+    habitat = is_crest | is_plateau | is_mesa_top | is_wall_foot | is_valley_niche
+    eligible_grid = (
+        habitat
+        & (slope_grid <= 23.0)
+        & (pad_all >= PAD_CLEARANCE_HU)
+        & (base_dist_all >= BASE_RIM_INNER_HU)
+        & (route_edge_all >= SOLID_ROUTE_CLEARANCE_HU + 64.0)
+        & sightline_ok
+    )
+    eligible_grid &= eligible_grid[::-1, ::-1]
+    seed_mask = eligible_grid & ((forest_noise >= 0.40) | is_mesa_top | is_crest | is_plateau)
+    seed_cells = np.argwhere(seed_mask)
+    if len(seed_cells) < 4:
+        seed_cells = np.argwhere(eligible_grid)
+    if len(seed_cells) == 0:
+        return
+
+    # Score candidate grove centers: build cohesive multi-tiered woodland groves in valley alcoves,
+    # sheltered cliff-foot aprons, interior benches, and upper rim plateaus so playable-map forests
+    # flow organically into the surrounding 3D-skybox groves while keeping main combat lanes open.
+    scores = np.array(
+        [
+            forest_noise[r, c] * 2.0
+            + (1.10 if is_mesa_top[r, c] else 0.0)
+            + (1.05 if is_wall_foot[r, c] else 0.0)
+            + (0.95 if is_crest[r, c] else 0.0)
+            + (0.85 if is_plateau[r, c] else 0.0)
+            + float(rng.random()) * 0.45
+            for r, c in seed_cells
+        ],
+        dtype=np.float64,
+    )
+    order = np.argsort(-scores)
+    target_groves = min(56, max(14, int(round(44.0 * density * len(seed_cells) * cell_area / 1e8 / 2.0))))
+
+    def _local_slope(px: float, py: float) -> float:
+        s_step = 112.0
+        gx = (sample_z(min(px + s_step, half_w), py) - sample_z(max(px - s_step, -half_w), py)) / (2.0 * s_step)
+        gy = (sample_z(px, min(py + s_step, half_h)) - sample_z(px, max(py - s_step, -half_h))) / (2.0 * s_step)
+        return math.degrees(math.atan(math.hypot(gx, gy)))
+
+    def _member_ok(px: float, py: float, kind: PropKind) -> bool:
+        edge_m = _edge_margin_for_kind(kind)
+        if abs(px) > half_w - edge_m or abs(py) > half_h - edge_m:
+            return False
+        cc = int(round((px + half_w) / cell_w))
+        rr = int(round((py + half_h) / cell_h))
+        if not (0 <= rr < rows and 0 <= cc < cols):
+            return False
+        sym_r, sym_c = rows - 1 - rr, cols - 1 - cc
+        if not (pad_all[rr, cc] >= PAD_CLEARANCE_HU and pad_all[sym_r, sym_c] >= PAD_CLEARANCE_HU):
+            return False
+        if min(base_dist_all[rr, cc], base_dist_all[sym_r, sym_c]) < BASE_RIM_INNER_HU:
+            return False
+        if kind.collides:
+            if min(route_edge_all[rr, cc], route_edge_all[sym_r, sym_c]) < SOLID_ROUTE_CLEARANCE_HU:
+                return False
+            if not (sightline_ok[rr, cc] and sightline_ok[sym_r, sym_c]):
+                return False
+        return max(_local_slope(px, py), _local_slope(-px, -py)) <= kind.max_slope_degrees
+
+    # Poisson-disc selection of cohesive woodland island centers.
+    grove_centers: list[tuple[float, float, float, bool]] = []
+    for idx in order:
+        if len(grove_centers) >= target_groves:
+            break
+        r, c = seed_cells[int(idx)]
+        gx = -half_w + c * cell_w
+        gy = -half_h + r * cell_h
+        if abs(gx) > half_w - CREST_MIN_EDGE_HU or abs(gy) > half_h - CREST_MIN_EDGE_HU:
+            continue
+        if any(
+            min(math.hypot(gx - ox, gy - oy), math.hypot(-gx - ox, -gy - oy)) < FOREST_GROVE_MIN_GAP_HU
+            for ox, oy, _, _ in grove_centers
+        ):
+            continue
+        g_radius = float(rng.uniform(*FOREST_GROVE_RADIUS_RANGE_HU))
+        grove_centers.append((gx, gy, g_radius, bool(is_crest[r, c])))
+
+    for gx, gy, g_radius, on_crest in grove_centers:
+        if len(placed) + 2 > max_budget:
+            break
+        orient = float(rng.uniform(0.0, math.pi))
+        ca, sa = math.cos(orient), math.sin(orient)
+        elong = float(rng.uniform(1.12, 1.52))
+        zone_name = "crest" if on_crest else "forest"
+
+        def _try_place_tier(
+            kind_id: str,
+            count_target: int,
+            r_min_frac: float,
+            r_max_frac: float,
+            attempts: int,
+        ) -> None:
+            kind = kinds[kind_id]
+            rad = kind.footprint_radius_hu if kind.collides else 30.0
+            made = 0
+            for _ in range(attempts):
+                if made >= count_target or len(placed) + 2 > max_budget:
+                    break
+                frac = r_min_frac + math.sqrt(float(rng.random())) * max(0.0, r_max_frac - r_min_frac)
+                theta = float(rng.uniform(0.0, 2.0 * math.pi))
+                lx = frac * g_radius * elong * math.cos(theta)
+                ly = frac * g_radius * math.sin(theta)
+                px = gx + lx * ca - ly * sa
+                py = gy + lx * sa + ly * ca
+                if math.hypot(2.0 * px, 2.0 * py) < 2.0 * kind.footprint_radius_hu:
+                    continue
+                if not _member_ok(px, py, kind):
+                    continue
+                if not (free(px, py, rad, kind.collides, kind_id) and free(-px, -py, rad, kind.collides, kind_id)):
+                    continue
+                yaw = float(rng.random() * 360.0)
+                variant = int(rng.integers(0, 1 << 16))
+                placed.append(PropPlacement(kind_id, variant, px, py, yaw, zone_name))
+                placed.append(PropPlacement(kind_id, variant, -px, -py, (yaw + 180.0) % 360.0, zone_name))
+                claim(px, py, rad, kind_id)
+                claim(-px, -py, rad, kind_id)
+                made += 1
+
+        # Tier 1: Tall landmark canopy trees anchored in the woodland core.
+        _try_place_tier("tree", int(rng.integers(4, 8)), 0.0, 0.66, attempts=36)
+        # Tier 2: Mid-tier sub-canopy trees stepping down around and between the tall trunks.
+        _try_place_tier("tree_small", int(rng.integers(5, 9)), 0.24, 0.96, attempts=40)
+        # Tier 3: Lush shrub & fern understory carpeting valley/slope woodland interiors and edges
+        # (crest zone stays clean skyline conifers; zero isolated rocks on flat green woodland floors).
+        if not on_crest:
+            _try_place_tier("bush", int(rng.integers(6, 12)), 0.16, 1.15, attempts=34)
 
 
 def _coastal_fringe_props(
@@ -1170,8 +1693,8 @@ def _coastal_fringe_props(
         ]
         if float(rng.random()) < 0.65:
             recipe.append(("tree", 140.0, 270.0))
-        if float(rng.random()) < 0.45:
-            recipe.append(("rock_medium", 210.0, 340.0))
+        if float(rng.random()) < 0.55:
+            recipe.append(("bush", 120.0, 260.0))
         added_any = False
         for kind_id, r_min, r_max in recipe:
             if len(placed) + 2 > MAX_PROPS:
@@ -1181,7 +1704,8 @@ def _coastal_fringe_props(
             dist_m = r_min + float(rng.random()) * max(0.0, r_max - r_min)
             x = cx + dist_m * math.cos(ang)
             y = cy + dist_m * math.sin(ang)
-            if abs(x) > half_w - 256.0 or abs(y) > half_h - 256.0:
+            edge_m = _edge_margin_for_kind(kind)
+            if abs(x) > half_w - edge_m or abs(y) > half_h - edge_m:
                 continue
             if math.hypot(2.0 * x, 2.0 * y) < 2.0 * kind.footprint_radius_hu:
                 continue

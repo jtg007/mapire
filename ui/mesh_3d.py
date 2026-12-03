@@ -544,9 +544,9 @@ def build_horizon_mesh(
                 rows.extend((p00, p10, p11, p00, p11, p01))
     if rows:
         chunks.append(np.array(rows, dtype=np.float32))
-    # Vectorized isotropic subdivided horizon ring matching rock/meadow blend palette.
-    grass_rgb = np.array((0.28, 0.38, 0.21), dtype=np.float32)
-    rock_rgb = np.array((0.44, 0.43, 0.42), dtype=np.float32)
+    # Vectorized isotropic subdivided horizon ring matching warm canyon rock/meadow blend palette.
+    grass_rgb = np.array((0.28, 0.37, 0.19), dtype=np.float32)
+    rock_rgb = np.array((0.46, 0.41, 0.36), dtype=np.float32)
     for patch in preview_patches:
         xx, yy = np.meshgrid(patch.xs_hu, patch.ys_hu)
         zz = patch.heights_hu
@@ -569,7 +569,12 @@ def build_horizon_mesh(
     return _concat_colored(chunks)
 
 
-def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> HorizonTerrainMesh:
+def build_textured_horizon_mesh(
+    state: ProjectState,
+    field: HeightField,
+    *,
+    border_alpha_field: HeightField | None = None,
+) -> HorizonTerrainMesh:
     """Build the isotropic subdivided 3D-skybox mountain ring + cliff skirt with exact blend alpha (D-158)."""
 
     if state.border_style is BorderStyle.FORTIFIED_WALL:
@@ -585,6 +590,7 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
         openings=openings,
         water_level_hu=water_level,
         open_water_edges=open_edges,
+        border_alpha_field=border_alpha_field,
     )
     chunks: list[np.ndarray] = []
     skirt_rows: list[tuple[float, float, float, float, float, float, float]] = []

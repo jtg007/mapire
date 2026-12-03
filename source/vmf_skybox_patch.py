@@ -27,6 +27,13 @@ from pathlib import Path
 import re
 import tempfile
 
+from core.skybox_settings import (
+    DEFAULT_FOG_MAX_DENSITY,
+    clamp_fog_max_density,
+    derive_secondary_fog_color,
+    scale_skybox_fog_distances,
+    sun_fog_direction,
+)
 from .skybox_2d import SkyboxAtmosphere
 from .vmf.writer import format_float
 from .vmf_import.model import RawVMFBlock, RawVMFProperty, SourcePosition, VMFParseError
@@ -94,6 +101,10 @@ def _atmosphere_values(atmosphere: SkyboxAtmosphere) -> dict[str, dict[str, str]
     pitch = format_float(float(atmosphere.sun_pitch_degrees))
     yaw = format_float(float(atmosphere.sun_yaw_degrees))
     angles = f"{pitch} {yaw} 0"
+    fog_color2 = derive_secondary_fog_color(atmosphere.fog_color, sun_light=atmosphere.sun_light)
+    fog_dir = sun_fog_direction(float(atmosphere.sun_yaw_degrees))
+    fog_blend = "1" if fog_color2 != atmosphere.fog_color else "0"
+    fog_max_density = format_float(clamp_fog_max_density(DEFAULT_FOG_MAX_DENSITY))
     return {
         "light_environment": {
             "pitch": pitch,
@@ -109,7 +120,11 @@ def _atmosphere_values(atmosphere: SkyboxAtmosphere) -> dict[str, dict[str, str]
         },
         "env_fog_controller": {
             "fogenable": "1",
+            "fogblend": fog_blend,
             "fogcolor": atmosphere.fog_color,
+            "fogcolor2": fog_color2,
+            "fogdir": fog_dir,
+            "fogmaxdensity": fog_max_density,
         },
     }
 
@@ -194,13 +209,43 @@ def patch_vmf_skybox_text(
         classname = (_first_value(entity, "classname") or "").lower()
         by_class.setdefault(classname, []).append(entity)
 
+    fog_start_world: float | None = None
+    fog_end_world: float | None = None
     for classname, values in targets.items():
         for entity in by_class.get(classname, []):
             label = f"{classname}#{_first_value(entity, 'id') or '?'}"
             entity_values = dict(values)
-            if classname == "env_fog_controller" and _first_value(entity, "fogcolor2") is not None:
-                entity_values["fogcolor2"] = atmosphere.fog_color
+            if classname == "env_fog_controller":
+                raw_fs = _first_value(entity, "fogstart")
+                raw_fe = _first_value(entity, "fogend")
+                try:
+                    if raw_fs is not None and fog_start_world is None:
+                        fog_start_world = float(raw_fs)
+                    if raw_fe is not None and fog_end_world is None:
+                        fog_end_world = float(raw_fe)
+                except ValueError:
+                    pass
             set_keys(entity, label, entity_values)
+
+    # Synchronize every sky_camera mathematically with env_fog_controller (exact colors, blend, dir,
+    # density, and /scale distances) so 3D-skybox horizons never show a color or haze break.
+    if apply_atmosphere and "env_fog_controller" in targets:
+        base_fog = targets["env_fog_controller"]
+        for entity in by_class.get("sky_camera", []):
+            label = f"sky_camera#{_first_value(entity, 'id') or '?'}"
+            cam_values = dict(base_fog)
+            raw_scale = _first_value(entity, "scale")
+            try:
+                cam_scale = float(raw_scale) if raw_scale is not None else 16.0
+                if cam_scale <= 0.0:
+                    cam_scale = 16.0
+            except ValueError:
+                cam_scale = 16.0
+            if fog_start_world is not None and fog_end_world is not None:
+                sky_fs, sky_fe = scale_skybox_fog_distances(fog_start_world, fog_end_world, scale=cam_scale)
+                cam_values["fogstart"] = format_float(sky_fs)
+                cam_values["fogend"] = format_float(sky_fe)
+            set_keys(entity, label, cam_values)
 
     yaw = format_float(float(atmosphere.sun_yaw_degrees))
     for entity in by_class.get("shadow_control", []) if apply_atmosphere else []:

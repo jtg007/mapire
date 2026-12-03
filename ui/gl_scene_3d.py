@@ -146,14 +146,18 @@ uniform float uAmbientGain;
 uniform int uHasWater;
 uniform float uWaterLevel;
 
-// Atmosphere & fog
+// Atmosphere & directional two-color fog (matches Source env_fog_controller + sky_camera)
 uniform vec3 uEyePos;
 uniform vec3 uFogColor;
+uniform vec3 uFogColor2;
+uniform vec3 uFogDir;
+uniform float uFogMaxDensity;
 uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
 
-vec3 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless) {
+vec3 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless, float dist) {
+    vec3 nearCol;
     if (seamless == 1) {
         // Source $seamless_scale triplanar projection (prevents vertical stretching on cliffs)
         vec3 w = pow(abs(n), vec3(4.0));
@@ -161,9 +165,30 @@ vec3 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless) 
         vec3 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
         vec3 cXZ = texture(tex, vec2(pos.x * scale, -pos.z * scale)).rgb;
         vec3 cYZ = texture(tex, vec2(pos.y * scale, -pos.z * scale)).rgb;
-        return cXY * w.z + cXZ * w.y + cYZ * w.x;
+        nearCol = cXY * w.z + cXZ * w.y + cYZ * w.x;
+    } else {
+        nearCol = texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
     }
-    return texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
+    // 37-deg rotated low-frequency macro blend eliminates distant grid tiling on large meadows & cliffs
+    vec3 rpos = vec3(
+        pos.x * 0.7986 - pos.y * 0.6018,
+        pos.x * 0.6018 + pos.y * 0.7986,
+        pos.z
+    );
+    float macroScale = scale * 0.27;
+    vec3 macroCol;
+    if (seamless == 1) {
+        vec3 w = pow(abs(n), vec3(4.0));
+        w /= max(w.x + w.y + w.z, 1e-4);
+        vec3 cXY = texture(tex, vec2(rpos.x * macroScale, -rpos.y * macroScale)).rgb;
+        vec3 cXZ = texture(tex, vec2(rpos.x * macroScale, -rpos.z * macroScale)).rgb;
+        vec3 cYZ = texture(tex, vec2(rpos.y * macroScale, -rpos.z * macroScale)).rgb;
+        macroCol = cXY * w.z + cXZ * w.y + cYZ * w.x;
+    } else {
+        macroCol = texture(tex, vec2(rpos.x * macroScale, -rpos.y * macroScale)).rgb;
+    }
+    float distBlend = clamp((dist - 1600.0) / 8500.0, 0.12, 0.44);
+    return mix(nearCol, macroCol, distBlend);
 }
 
 vec3 softHighlight(vec3 c) {
@@ -179,6 +204,7 @@ void main() {
     float ndl = max(dot(n, l), 0.0);
     vec3 col;
 
+    float camDist = length(vWorldPos - uEyePos);
     if (uUseGpuTerrain == 1) {
         vec4 splat = texture(uSplatTex, vUv);
         vec4 lm = texture(uLightTex, vUv);
@@ -186,15 +212,16 @@ void main() {
         float pathMask = splat.g;
         float alphaPath = splat.b;
 
-        vec3 m0 = sampleWorldTex(uMainTex0, vRawPos, n, uMainScale0, uMainSeamless0);
-        vec3 m1 = sampleWorldTex(uMainTex1, vRawPos, n, uMainScale1, uMainSeamless1);
+        vec3 m0 = sampleWorldTex(uMainTex0, vRawPos, n, uMainScale0, uMainSeamless0, camDist);
+        vec3 m1 = sampleWorldTex(uMainTex1, vRawPos, n, uMainScale1, uMainSeamless1, camDist);
         vec3 albedo = mix(m0, m1, alphaMain);
 
-        if (uHasPath == 1 && pathMask > 0.01) {
-            vec3 p0 = sampleWorldTex(uPathTex0, vRawPos, n, uPathScale0, uPathSeamless0);
-            vec3 p1 = sampleWorldTex(uPathTex1, vRawPos, n, uPathScale1, uPathSeamless1);
+        if (uHasPath == 1 && pathMask > 0.005) {
+            vec3 p0 = sampleWorldTex(uPathTex0, vRawPos, n, uPathScale0, uPathSeamless0, camDist);
+            vec3 p1 = sampleWorldTex(uPathTex1, vRawPos, n, uPathScale1, uPathSeamless1, camDist);
             vec3 pathCol = mix(p0, p1, alphaPath);
-            albedo = mix(albedo, pathCol, smoothstep(0.15, 0.85, pathMask));
+            float pathBlend = smoothstep(0.02, 0.28, pathMask) * (1.0 - smoothstep(0.42, 0.72, alphaMain));
+            albedo = mix(albedo, pathCol, pathBlend);
         }
 
         // Subtle high-frequency detail modulation from world position so flat grass/snow feels crisp up close
@@ -218,8 +245,9 @@ void main() {
         float sunVis = lm.r;
         float ao = lm.g + 0.5;
         float propShadow = lm.b;
+        float hemi = mix(0.84, 1.08, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
         vec3 direct = uSunRgb * (uSunGain * ndl * sunVis * propShadow);
-        vec3 amb = uAmbientRgb * (uAmbientGain * ao * mix(0.84, 1.0, propShadow));
+        vec3 amb = uAmbientRgb * (uAmbientGain * ao * hemi * mix(0.84, 1.0, propShadow));
         col = softHighlight(albedo * (direct + amb));
     } else {
         vec3 base = texture(uBaseTex, vUv).rgb;
@@ -237,9 +265,13 @@ void main() {
     }
 
     if (uUseFog == 1) {
-        float dist = length(vWorldPos - uEyePos);
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.94);
-        col = mix(col, uFogColor, smoothstep(0.0, 1.0, f));
+        vec3 delta = vWorldPos - uEyePos;
+        float dist = length(delta);
+        vec3 viewRay = delta / max(dist, 1e-4);
+        float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        col = mix(col, fogRgb, f);
     }
 
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -298,6 +330,9 @@ uniform vec3 uAmbientRgb;
 uniform float uAmbientGain;
 uniform vec3 uEyePos;
 uniform vec3 uFogColor;
+uniform vec3 uFogColor2;
+uniform vec3 uFogDir;
+uniform float uFogMaxDensity;
 uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
@@ -317,17 +352,22 @@ void main() {
     float ndl = max(dot(n, l), 0.0);
 
     // Distance strictly outside the main map border (0 at the seam): match main-map UV scale
-    // 1:1 right at the boundary and blend smoothly to coarser scale on distant alpine ridges.
+    // 1:1 across the boundary and blend gently to rotated macro detail far out on distant massifs.
     vec2 outXY = max(abs(vRawPos.xy) - uMapHalfSize, vec2(0.0));
     float distOut = length(outXY);
-    float farScaleT = smoothstep(512.0, 5200.0, distOut);
+    float farScaleT = smoothstep(1400.0, 9600.0, distOut);
+    vec3 rpos = vec3(
+        vRawPos.x * 0.7986 - vRawPos.y * 0.6018,
+        vRawPos.x * 0.6018 + vRawPos.y * 0.7986,
+        vRawPos.z
+    );
     vec3 t0Near = sampleTriplanar(uSkyTex0, vRawPos, n, uSkyScale0);
-    vec3 t0Far  = sampleTriplanar(uSkyTex0, vRawPos, n, uSkyScale0 * 0.55);
+    vec3 t0Far  = sampleTriplanar(uSkyTex0, rpos, n, uSkyScale0 * 0.28);
     vec3 t1Near = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1);
-    vec3 t1Far  = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1 * 0.55);
-    vec3 t0 = mix(t0Near, t0Far, farScaleT);
-    vec3 t1 = mix(t1Near, t1Far, farScaleT);
-    float borderBlend = smoothstep(0.0, 640.0, distOut);
+    vec3 t1Far  = sampleTriplanar(uSkyTex1, rpos, n, uSkyScale1 * 0.28);
+    vec3 t0 = mix(t0Near, t0Far, clamp(0.18 + 0.44 * farScaleT, 0.0, 0.62));
+    vec3 t1 = mix(t1Near, t1Far, clamp(0.18 + 0.44 * farScaleT, 0.0, 0.62));
+    float borderBlend = smoothstep(0.0, 768.0, distOut);
     float effAlpha = clamp(vAlpha, 0.0, 1.0);
     float sunVis = 1.0;
     float ao = 1.0;
@@ -368,17 +408,19 @@ void main() {
         albedo *= mix(1.0, 0.78, wet * 0.85);
     }
 
-    vec3 lit = albedo * (uSunRgb * (uSunGain * ndl * sunVis) + uAmbientRgb * (uAmbientGain * ao));
+    float hemi = mix(0.84, 1.08, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
+    vec3 lit = albedo * (uSunRgb * (uSunGain * ndl * sunVis) + uAmbientRgb * (uAmbientGain * ao * hemi));
     vec3 lo = min(lit, vec3(0.72));
     vec3 hi = max(lit - vec3(0.72), vec3(0.0));
     vec3 col = lo + (hi * 0.28) / (hi + vec3(0.28));
     if (uUseFog == 1) {
-        float dist = length(vWorldPos - uEyePos);
-        // Match main-map fog exactly at the boundary, relaxing slightly on far horizon peaks
-        float fogEndEff = mix(uFogEnd, max(uFogEnd * 1.55, 42000.0), farScaleT);
-        float maxFog = mix(0.94, 0.76, farScaleT);
-        float f = clamp((dist - uFogStart) / max(fogEndEff - uFogStart, 1.0), 0.0, maxFog);
-        col = mix(col, uFogColor, smoothstep(0.0, 1.0, f));
+        vec3 delta = vWorldPos - uEyePos;
+        float dist = length(delta);
+        vec3 viewRay = delta / max(dist, 1e-4);
+        float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        col = mix(col, fogRgb, f);
     }
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
@@ -416,6 +458,9 @@ uniform int uHasSkyCube;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uFogColor;
+uniform vec3 uFogColor2;
+uniform vec3 uFogDir;
+uniform float uFogMaxDensity;
 uniform vec3 uZenithColor;
 uniform vec3 uEyePos;
 uniform int uUseFog;
@@ -487,8 +532,12 @@ void main() {
     alpha *= smoothstep(0.0, 4.5, d);
 
     if (uUseFog == 1) {
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.96);
-        col = mix(col, uFogColor, smoothstep(0.0, 1.0, f));
+        vec3 delta = vWorldPos - uEyePos;
+        vec3 viewRay = delta / max(dist, 1e-4);
+        float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        col = mix(col, fogRgb, f);
     }
 
     fragColor = vec4(clamp(col, 0.0, 1.0), alpha);
@@ -553,6 +602,9 @@ uniform vec3 uAmbientRgb;
 uniform float uAmbientGain;
 uniform vec3 uEyePos;
 uniform vec3 uFogColor;
+uniform vec3 uFogColor2;
+uniform vec3 uFogDir;
+uniform float uFogMaxDensity;
 uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
@@ -593,9 +645,13 @@ void main() {
     vec3 col = propSoftShoulder(albedo * lit);
 
     if (uUseFog == 1) {
-        float dist = length(vWorldPos - uEyePos);
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.95);
-        col = mix(col, uFogColor, smoothstep(0.0, 1.0, f));
+        vec3 delta = vWorldPos - uEyePos;
+        float dist = length(delta);
+        vec3 viewRay = delta / max(dist, 1e-4);
+        float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        col = mix(col, fogRgb, f);
     }
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

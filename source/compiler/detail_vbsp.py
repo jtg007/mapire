@@ -19,30 +19,61 @@ import tempfile
 from .errors import CompileRequestError
 
 DETAIL_VBSP_NAME = "detail_tg.vbsp"
-# %detailtype of the two terrain blends in use; neither name is in the game's detail.vbsp.
-DETAIL_TYPE_NAMES = ("grass02c", "tropicvendetta_grass01")
-# VBSP places area * density * 1e-6 samples per face and aborts at 64K props; this value targets about
-# half of that on the 28672 x 20480 HU example.
-DETAIL_DENSITY = 95
-DETAIL_SPRITE_SIZE_HU = (40, 20)
-# Top-left corners of four 64 x 64 tufts in the 512 px sheet, the ones emp_dmz_b1 places.
+# %detailtype names referenced by generated grass/valley blend materials.
+DETAIL_TYPE_NAMES = ("grass02c", "tropicvendetta_grass01", "auto_grass_profile")
+# VBSP places area * density * 1e-6 samples per face and aborts at 64K props; 150 targets dense
+# lush meadow grass & wildflowers (~50K on Canyon, ~60K on wide 28672 x 20480 Coast) safely below 65,535.
+DETAIL_DENSITY = 150
+DETAIL_SPRITE_SIZE_HU = (48, 24)
+# Verified sprite entries on the official Empires 1024x1024 detail/detailsprites sheet (512px ref):
+# (x, y, w_px, h_px, world_w_hu, world_h_hu, rand_scale, amount, orientation)
+# Covers lush multi-tone meadow grass tufts, tall field blades, and subtle wildflower clumps.
+DETAIL_MEADOW_MODELS: tuple[tuple[int, int, int, int, int, int, float, float, int], ...] = (
+    (16, 16, 64, 64, 52, 26, 0.30, 0.20, 2),   # broad olive meadow grass tuft A
+    (96, 16, 64, 64, 54, 28, 0.28, 0.18, 2),   # warm sunlit meadow grass tuft B
+    (336, 16, 64, 64, 48, 26, 0.28, 0.18, 2),  # bright spring green grass tuft C
+    (16, 96, 64, 64, 46, 30, 0.26, 0.14, 2),   # tall lush field grass tuft D
+    (416, 96, 64, 64, 46, 24, 0.26, 0.10, 2),  # fine golden-green grass tuft E
+    (176, 176, 64, 64, 38, 36, 0.26, 0.08, 2), # crisp tall wild grass clump F
+    (16, 176, 64, 64, 34, 32, 0.24, 0.07, 2),  # delicate white meadow wildflowers
+    (96, 176, 64, 64, 32, 30, 0.24, 0.05, 2),  # subtle warm meadow wildflowers
+)
+# Sparse roadside & cliff-foot transition group (alpha 0.30) for soft organic grass feathering.
+DETAIL_EDGE_MODELS: tuple[tuple[int, int, int, int, int, int, float, float, int], ...] = (
+    (416, 96, 64, 64, 36, 18, 0.25, 0.26, 2),  # shorter golden grass edge tuft
+    (96, 16, 64, 64, 32, 16, 0.24, 0.18, 2),   # worn roadside grass tuft
+    (256, 176, 64, 64, 26, 16, 0.22, 0.14, 2), # low hardy cliff-foot tuft
+)
+# Keep legacy 4-corner tuple exported for backwards compatibility.
 DETAIL_SPRITE_CORNERS = ((16, 16), (336, 16), (416, 96), (256, 176))
 
 
-def grass_block(name: str) -> str:
-    width, height = DETAIL_SPRITE_SIZE_HU
-    models = "".join(
-        f'\t\t\tModel{number}\n\t\t\t{{\n\t\t\t\t"sprite" "{x} {y} 64 64 512"\n'
-        f'\t\t\t\t"spritesize" "0.5 0.0 {width} {height}"\n\t\t\t\t"spriterandomscale" "0.2"\n'
-        f'\t\t\t\t"amount" "0.25"\n\t\t\t\t"detailOrientation" "2"\n\t\t\t}}\n'
-        for number, (x, y) in enumerate(DETAIL_SPRITE_CORNERS, start=1)
+def _format_detail_models(
+    specs: tuple[tuple[int, int, int, int, int, int, float, float, int], ...],
+) -> str:
+    return "".join(
+        f'\t\t\tModel{number}\n\t\t\t{{\n'
+        f'\t\t\t\t"sprite" "{x} {y} {sw} {sh} 512"\n'
+        f'\t\t\t\t"spritesize" "0.5 0.0 {ww} {wh}"\n'
+        f'\t\t\t\t"spriterandomscale" "{rscale:.2f}"\n'
+        f'\t\t\t\t"amount" "{amount:.2f}"\n'
+        f'\t\t\t\t"detailOrientation" "{orient}"\n'
+        f'\t\t\t}}\n'
+        for number, (x, y, sw, sh, ww, wh, rscale, amount, orient) in enumerate(specs, start=1)
     )
+
+
+def grass_block(name: str) -> str:
+    meadow_models = _format_detail_models(DETAIL_MEADOW_MODELS)
+    edge_models = _format_detail_models(DETAIL_EDGE_MODELS)
     # VBSP picks the group by displacement alpha (utils/vbsp/detailobjects.cpp): 0 = first blend texture
-    # (grass), 1 = second (rock).  Full density on grass, thinning out to nothing half way into the blend.
+    # (grass), 1 = second (rock/dirt).  Dense multi-species grass & herbs at alpha 0.0, feathering
+    # through shorter roadside scrub & small stones at alpha 0.30, cleanly zero at alpha >= 0.50.
     return (
         f'\t{name}\n\t{{\n\t\t"density" "{DETAIL_DENSITY}.0"\n'
-        f'\t\tGroup1\n\t\t{{\n\t\t\t"alpha" "0.0"\n{models}\t\t}}\n'
-        f'\t\tGroup2\n\t\t{{\n\t\t\t"alpha" "0.5"\n\t\t}}\n\t}}\n'
+        f'\t\tGroup1\n\t\t{{\n\t\t\t"alpha" "0.0"\n{meadow_models}\t\t}}\n'
+        f'\t\tGroup2\n\t\t{{\n\t\t\t"alpha" "0.30"\n{edge_models}\t\t}}\n'
+        f'\t\tGroup3\n\t\t{{\n\t\t\t"alpha" "0.5"\n\t\t}}\n\t}}\n'
     )
 
 

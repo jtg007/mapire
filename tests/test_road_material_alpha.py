@@ -172,3 +172,40 @@ def test_route_alpha_marks_connections_without_changing_heightfield() -> None:
     np.testing.assert_array_equal(field.values, original)
     with pytest.raises(SourceExportError):
         route_alpha_mask(field, (route,), core_width_hu=0, fade_width_hu=20)
+
+
+def test_fractal_cliff_blend_organic_double_track_and_building_apron() -> None:
+    from core.layout import Point2D, Route, RouteType
+    from source.displacement.alpha import (
+        building_foundation_apron_alpha_mask,
+        route_alpha_mask,
+        slope_alpha_mask,
+    )
+
+    # 1. Multi-scale fractal noise modulates cliff rock/grass transitions deterministically.
+    xs = np.linspace(-2048.0, 2048.0, 65)
+    ys = np.linspace(-2048.0, 2048.0, 65)
+    gx, _gy = np.meshgrid(xs, ys)
+    ramp = np.clip((gx + 1024.0) * 0.65, 0.0, 1200.0)
+    cliff_field = HeightField(ramp, 4096.0, 4096.0)
+    plain = slope_alpha_mask(cliff_field, start_degrees=20.0, full_degrees=40.0)
+    fractal_a = slope_alpha_mask(cliff_field, start_degrees=20.0, full_degrees=40.0, seed=42, fractal_noise_strength=1.0)
+    fractal_b = slope_alpha_mask(cliff_field, start_degrees=20.0, full_degrees=40.0, seed=42, fractal_noise_strength=1.0)
+    np.testing.assert_array_equal(fractal_a.values, fractal_b.values)
+    assert not np.array_equal(plain.values, fractal_a.values)
+    assert float(fractal_a.values.min()) >= 0.0 and float(fractal_a.values.max()) <= 1.0
+
+    # 2. Double-track wear gives heavier earth in wheel ruts than the median crown and frays edges.
+    flat = HeightField(np.zeros((129, 129), dtype=np.float64), 4096.0, 4096.0)
+    route = Route(route_id="main", route_type=RouteType.MAIN, points=(Point2D(-1600, 0), Point2D(1600, 0)), width_hu=512.0)
+    worn = route_alpha_mask(
+        flat, (route,), core_width_hu=280.0, fade_width_hu=220.0, jitter_hu=96.0, seed=17, strength=0.75, double_track_wear=0.35
+    )
+    center_vals = [worn.sample_world(x, 0.0) for x in np.linspace(-1000.0, 1000.0, 21)]
+    rut_vals = [worn.sample_world(x, 98.0) for x in np.linspace(-1000.0, 1000.0, 21)]
+    assert float(np.mean(rut_vals)) > float(np.mean(center_vals))
+
+    # 3. Building foundation apron covers the building core and feathers smoothly to 0 outside.
+    apron = building_foundation_apron_alpha_mask(flat, ((0.0, 0.0, 220.0),), peak_strength=0.9, fade_extra_hu=320.0, seed=9)
+    assert apron.sample_world(0.0, 0.0) > 0.72
+    assert apron.sample_world(1200.0, 0.0) == pytest.approx(0.0, abs=1e-6)

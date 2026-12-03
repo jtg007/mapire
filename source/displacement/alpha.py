@@ -67,7 +67,19 @@ def sample_alpha_tile(
     return quantized
 
 
-__all__ = ["altitude_alpha_mask", "base_apron_alpha_mask", "beach_sand_alpha_mask", "combine_alpha_masks", "patch_alpha_mask", "route_alpha_mask", "sample_alpha_tile", "shoreline_alpha_mask", "slope_alpha_mask", "validate_alpha_mask"]
+__all__ = [
+    "altitude_alpha_mask",
+    "base_apron_alpha_mask",
+    "beach_sand_alpha_mask",
+    "building_foundation_apron_alpha_mask",
+    "combine_alpha_masks",
+    "patch_alpha_mask",
+    "route_alpha_mask",
+    "sample_alpha_tile",
+    "shoreline_alpha_mask",
+    "slope_alpha_mask",
+    "validate_alpha_mask",
+]
 
 
 def altitude_alpha_mask(
@@ -93,14 +105,22 @@ def altitude_alpha_mask(
     return HeightField(mask, heightfield.world_width_hu, heightfield.world_height_hu)
 
 
-def slope_alpha_mask(heightfield: HeightField, *, start_degrees: float, full_degrees: float) -> HeightField:
-    """Return a 0..1 blend mask that rises with terrain slope.
+def slope_alpha_mask(
+    heightfield: HeightField,
+    *,
+    start_degrees: float,
+    full_degrees: float,
+    seed: int | None = None,
+    fractal_noise_strength: float = 0.0,
+) -> HeightField:
+    """Return a 0..1 blend mask that rises with terrain slope, optionally modulated by multi-scale fBm.
 
     Slope is measured on the core raster with central differences
     (``numpy.gradient``) in World HU, so it describes the same heights that
-    are exported.  Weight is 0 at or below ``start_degrees``, 1 at or above
-    ``full_degrees`` and linear in between.  The thresholds are a visual
-    choice, not an Empires traversability rule.
+    are exported.  When ``fractal_noise_strength > 0`` (e.g. ``1.0``), 3-octave
+    point-symmetric fractal noise breaks up straight horizontal cliff-contour lines
+    and adds natural rocky/mossy variation while keeping steep rock (``>= 32 deg``)
+    above ``0.52`` so detail grass sprites never spawn sideways on cliffs.
     """
 
     start = float(start_degrees)
@@ -110,11 +130,42 @@ def slope_alpha_mask(heightfield: HeightField, *, start_degrees: float, full_deg
             "invalid_slope_blend", "thresholds must satisfy 0 <= start < full <= 90", "slope_blend_degrees"
         )
     values = np.asarray(heightfield.values, dtype=np.float64)
-    spacing_x = heightfield.world_width_hu / (heightfield.grid_width - 1)
-    spacing_y = heightfield.world_height_hu / (heightfield.grid_height - 1)
+    spacing_x = heightfield.world_width_hu / max(heightfield.grid_width - 1, 1)
+    spacing_y = heightfield.world_height_hu / max(heightfield.grid_height - 1, 1)
     gradient_y, gradient_x = np.gradient(values, spacing_y, spacing_x)
     slope_degrees = np.degrees(np.arctan(np.hypot(gradient_x, gradient_y)))
-    weights = np.clip((slope_degrees - start) / (full - start), 0.0, 1.0)
+    strength = float(np.clip(fractal_noise_strength, 0.0, 1.5))
+    if strength > 0.0:
+        s = int(seed or 0)
+        cols, rows = heightfield.grid_width, heightfield.grid_height
+        fbm = np.zeros((rows, cols), dtype=np.float64)
+        for octave, (wavelength, share) in enumerate(((1900.0, 0.46), (780.0, 0.30), (320.0, 0.24))):
+            n = smooth_value_noise(
+                s, 211 + octave * 7, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, wavelength
+            )
+            fbm += share * (0.5 * (n + n[::-1, ::-1]))
+        # Oblique rotated geological strata & scree streaks break orthogonal grid banding on long walls.
+        xs = np.linspace(-heightfield.world_width_hu / 2.0, heightfield.world_width_hu / 2.0, cols)
+        ys = np.linspace(-heightfield.world_height_hu / 2.0, heightfield.world_height_hu / 2.0, rows)
+        gx_w, gy_w = np.meshgrid(xs, ys)
+        u_ob = gx_w * 0.8746 + gy_w * 0.4848   # +29 deg
+        v_ob = -gx_w * 0.4067 + gy_w * 0.9135  # -24 deg
+        chutes = 0.55 * np.cos(u_ob * 0.0024 + np.cos(v_ob * 0.00095) * 1.6) + 0.45 * np.cos(v_ob * 0.0031 - np.cos(u_ob * 0.0011) * 1.4)
+        signed_fbm = np.clip((2.0 * fbm - 1.0) * 0.82 + chutes * 0.28, -1.0, 1.0)
+        # Shift the grass->rock transition organically across ledges/gullies (±7.2 deg),
+        # fading cleanly on gentle valley floors/vista passes so pure grass stays grass.
+        slope_gate = np.clip((slope_degrees - max(start - 6.0, 8.0)) / 8.0, 0.0, 1.0)
+        slope_gate = slope_gate * slope_gate * (3.0 - 2.0 * slope_gate)
+        eff_slope = slope_degrees + signed_fbm * (7.2 * strength) * slope_gate
+        t = np.clip((eff_slope - start) / (full - start), 0.0, 1.0)
+        weights = t * t * (3.0 - 2.0 * t)
+        # Multi-scale mid-cliff earthy/mossy & scree breakup on 22..62 deg flanks without dropping below 0.52 on cliffs.
+        mid_cliff = np.clip((slope_degrees - 22.0) / 14.0, 0.0, 1.0) * np.clip((64.0 - slope_degrees) / 22.0, 0.0, 1.0)
+        weights = weights + signed_fbm * (0.19 * strength) * mid_cliff
+        weights = np.where(slope_degrees >= 32.0, np.maximum(weights, np.minimum(t, 0.52)), weights)
+        weights = np.clip(weights, 0.0, 1.0)
+    else:
+        weights = np.clip((slope_degrees - start) / (full - start), 0.0, 1.0)
     return HeightField(weights, heightfield.world_width_hu, heightfield.world_height_hu)
 
 
@@ -143,19 +194,20 @@ def combine_alpha_masks(first: HeightField, second: HeightField) -> HeightField:
     return HeightField(np.clip(combined, 0.0, 1.0), first.world_width_hu, first.world_height_hu)
 
 
-GROUND_PATCH_WAVELENGTHS_HU = ((1600.0, 0.65), (500.0, 0.35))
+GROUND_PATCH_WAVELENGTHS_HU = ((2100.0, 0.52), (820.0, 0.30), (340.0, 0.18))
 
 
 def patch_alpha_mask(heightfield: HeightField, *, strength: float, seed: int) -> HeightField:
-    """Seeded irregular patches with blend weights up to ``strength`` (D-125); appearance only."""
+    """Seeded multi-scale fractal ground patches with blend weights up to ``strength`` (D-125)."""
 
-    total = np.zeros((heightfield.grid_height, heightfield.grid_width))
+    total = np.zeros((heightfield.grid_height, heightfield.grid_width), dtype=np.float64)
     for octave, (wavelength, share) in enumerate(GROUND_PATCH_WAVELENGTHS_HU):
-        total += share * smooth_value_noise(
+        n = smooth_value_noise(
             seed, 101 + octave, heightfield.world_width_hu, heightfield.world_height_hu,
             heightfield.grid_width, heightfield.grid_height, wavelength,
         )
-    t = np.clip((total - 0.55) / 0.2, 0.0, 1.0)
+        total += share * (0.5 * (n + n[::-1, ::-1]))
+    t = np.clip((total - 0.52) / 0.24, 0.0, 1.0)
     values = float(np.clip(strength, 0.0, 1.0)) * t * t * (3.0 - 2.0 * t)
     return HeightField(values, heightfield.world_width_hu, heightfield.world_height_hu)
 
@@ -165,27 +217,147 @@ def route_alpha_mask(
     core_width_hu: float, fade_width_hu: float,
     endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
     jitter_hu: float = 0.0, seed: int = 0, strength: float = 1.0,
+    double_track_wear: float = 0.0,
+    meander_hu: float = 0.0,
 ) -> HeightField:
-    """Make an earth-material mask along explicit routes and endpoint connectors.
+    """Make an organic earth/gravel mask along explicit routes and endpoint connectors.
 
     Widths describe the visual stripe and one-sided fade, not walkability or
     vehicle clearance. Intersections use the union; heights are untouched.
-    ``jitter_hu`` shifts the stripe's edge with seeded noise (D-124).
+    ``jitter_hu`` frays the road edges with multi-scale fractal noise (D-124),
+    ``meander_hu`` gently bends long straight segments inside their drivable corridor
+    (pinned to 0 at endpoints and strictly clamped for narrow 256 HU paths), and
+    ``double_track_wear`` (> 0) modulates a realistic two-rut vehicle wear profile
+    with organic longitudinal width breathing and soft feathered shoulders.
     """
     core_width = float(core_width_hu)
     fade_width = float(fade_width_hu)
     if not np.isfinite(core_width) or not np.isfinite(fade_width) or core_width <= 0 or fade_width <= 0:
         raise SourceExportError("invalid_route_blend", "route core and fade widths must be finite and positive", "route_blend")
     sampling = GridSampling(grid_width=heightfield.grid_width, grid_height=heightfield.grid_height)
-    distance = distance_to_routes(routes, heightfield.world_width_hu, heightfield.world_height_hu, sampling, endpoint_points)
+    effective_routes = routes
+    if float(meander_hu) > 0.0 and routes:
+        from dataclasses import replace as _dc_replace
+        from core.track_geometry import meander_polyline
+
+        curved: list[Route] = []
+        for route in routes:
+            pts = list(route.points)
+            if endpoint_points is not None:
+                if route.start_endpoint is not None:
+                    ep = endpoint_points.get((route.start_endpoint.kind, route.start_endpoint.node_id))
+                    if ep is not None and math.hypot(ep.x - pts[0].x, ep.y - pts[0].y) > 1e-3:
+                        pts.insert(0, ep)
+                if route.end_endpoint is not None:
+                    ep = endpoint_points.get((route.end_endpoint.kind, route.end_endpoint.node_id))
+                    if ep is not None and math.hypot(ep.x - pts[-1].x, ep.y - pts[-1].y) > 1e-3:
+                        pts.append(ep)
+            # Clamp meander strictly inside each route's carved drivable corridor (safe for 256 HU paths).
+            route_amp = min(float(meander_hu), max(0.0, float(route.width_hu) * 0.20))
+            bent = meander_polyline(
+                tuple((float(p.x), float(p.y)) for p in pts),
+                amplitude_hu=route_amp,
+                seed=int(seed),
+            )
+            curved.append(_dc_replace(route, points=tuple(Point2D(x, y) for x, y in bent)))
+        effective_routes = tuple(curved)
+    raw_distance = distance_to_routes(
+        effective_routes, heightfield.world_width_hu, heightfield.world_height_hu, sampling,
+        None if effective_routes is not routes else endpoint_points,
+    )
+    distance = raw_distance
+    cols, rows = sampling.grid_width, sampling.grid_height
+    fray_noise = None
+    long_wear = None
     if jitter_hu > 0.0:
-        noise = smooth_value_noise(
-            seed, 97, heightfield.world_width_hu, heightfield.world_height_hu,
-            sampling.grid_width, sampling.grid_height, PATH_JITTER_WAVELENGTH_HU,
+        n_broad = smooth_value_noise(seed, 97, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 960.0)
+        n_mid = smooth_value_noise(seed, 103, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 420.0)
+        n_fine = smooth_value_noise(seed, 109, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 200.0)
+        fray_noise = (
+            0.50 * (0.5 * (n_broad + n_broad[::-1, ::-1]))
+            + 0.30 * (0.5 * (n_mid + n_mid[::-1, ::-1]))
+            + 0.20 * (0.5 * (n_fine + n_fine[::-1, ::-1]))
         )
-        distance = distance + (2.0 * noise - 1.0) * float(jitter_hu)
-    t = np.clip((distance - core_width / 2.0) / fade_width, 0.0, 1.0)
-    values = float(np.clip(strength, 0.0, 1.0)) * (1.0 - t * t * (3.0 - 2.0 * t))
+        distance = raw_distance + (2.0 * fray_noise - 1.0) * float(jitter_hu)
+
+    wear = float(np.clip(double_track_wear, 0.0, 1.0))
+    if wear > 0.0:
+        n_long = smooth_value_noise(seed, 113, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 1450.0)
+        long_wear = 0.5 * (n_long + n_long[::-1, ::-1])
+        # Natural longitudinal width breathing (±22%) breaks ruler-constant highway width.
+        eff_core = core_width * (1.0 + wear * (2.0 * long_wear - 1.0) * 0.24)
+        eff_fade = fade_width * (0.85 + 0.35 * long_wear)
+    else:
+        eff_core = core_width
+        eff_fade = fade_width
+
+    t = np.clip((distance - eff_core / 2.0) / eff_fade, 0.0, 1.0)
+    envelope = 1.0 - t * t * (3.0 - 2.0 * t)
+    peak = float(np.clip(strength, 0.0, 1.0))
+
+    if wear > 0.0:
+        if fray_noise is None:
+            n_mid = smooth_value_noise(seed, 103, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 520.0)
+            fray_noise = 0.5 * (n_mid + n_mid[::-1, ::-1])
+        assert long_wear is not None
+        # Double-track wheel ruts centered at ±0.35 * core_width with a noticeably grassier center crown.
+        rut_center = max(core_width * 0.35, 36.0)
+        rut_sigma = max(core_width * 0.24, 28.0)
+        rut_profile = np.exp(-0.5 * ((raw_distance - rut_center) / rut_sigma) ** 2)
+        center_median = np.exp(-0.5 * (raw_distance / max(core_width * 0.22, 24.0)) ** 2)
+        # Longitudinal wear breaks uniformity so quiet stretches soften naturally into meadow grass.
+        median_grass_dip = wear * center_median * (0.40 + 0.60 * long_wear) * 0.48
+        rut_boost = wear * rut_profile * (0.65 + 0.35 * fray_noise) * 0.30
+        long_fade = 1.0 - wear * (1.0 - long_wear) * 0.26
+        edge_fray = 1.0 - wear * (1.0 - envelope) * (0.52 * (1.0 - fray_noise))
+        values = np.clip(envelope * (peak * (1.0 - median_grass_dip + rut_boost)) * long_fade * edge_fray, 0.0, 1.0)
+    else:
+        values = peak * envelope
+    return HeightField(values, heightfield.world_width_hu, heightfield.world_height_hu)
+
+
+def building_foundation_apron_alpha_mask(
+    heightfield: HeightField,
+    building_centers: tuple[tuple[float, float, float], ...],
+    *,
+    peak_strength: float = 0.90,
+    fade_extra_hu: float = 320.0,
+    seed: int = 0,
+) -> HeightField:
+    """Soft organic dirt/gravel grounding apron around starter buildings (x, y, half_extent_hu).
+
+    Keeps earth/gravel alpha high directly beneath and around building concrete foundations so
+    slab edges blend organically into the base yard with zero grass clipping through corners.
+    """
+
+    rows, cols = heightfield.grid_height, heightfield.grid_width
+    if not building_centers or peak_strength <= 0.0:
+        return HeightField(np.zeros((rows, cols), dtype=np.float64), heightfield.world_width_hu, heightfield.world_height_hu)
+    xs = np.linspace(-heightfield.world_width_hu / 2.0, heightfield.world_width_hu / 2.0, cols)
+    ys = np.linspace(-heightfield.world_height_hu / 2.0, heightfield.world_height_hu / 2.0, rows)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    n_broad = smooth_value_noise(seed, 223, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 520.0)
+    n_fine = smooth_value_noise(seed, 227, heightfield.world_width_hu, heightfield.world_height_hu, cols, rows, 210.0)
+    noise = 0.60 * (0.5 * (n_broad + n_broad[::-1, ::-1])) + 0.40 * (0.5 * (n_fine + n_fine[::-1, ::-1]))
+
+    apron = np.zeros((rows, cols), dtype=np.float64)
+    fade = max(float(fade_extra_hu), 96.0)
+    for bx, by, half_ext in building_centers:
+        r_core = max(float(half_ext), 128.0) + 48.0
+        d = np.hypot(grid_x - float(bx), grid_y - float(by))
+        local_fade = fade * (0.65 + 0.70 * noise)
+        t = np.clip((d - r_core) / local_fade, 0.0, 1.0)
+        w = 1.0 - t * t * (3.0 - 2.0 * t)
+        apron = np.maximum(apron, w)
+
+    gy, gx = np.gradient(
+        np.asarray(heightfield.values, dtype=np.float64),
+        heightfield.world_height_hu / max(rows - 1, 1),
+        heightfield.world_width_hu / max(cols - 1, 1),
+    )
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+    flat_gate = np.clip((18.0 - slope_deg) / 6.0, 0.0, 1.0)
+    values = np.clip(apron * float(np.clip(peak_strength, 0.0, 1.0)) * (0.86 + 0.14 * noise) * flat_gate, 0.0, 1.0)
     return HeightField(values, heightfield.world_width_hu, heightfield.world_height_hu)
 
 

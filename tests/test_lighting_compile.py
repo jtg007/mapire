@@ -64,6 +64,7 @@ def test_both_stages_succeed_in_order(monkeypatch, tmp_path):
     assert "-fast" not in calls[1]  # D-115: VRAD -fast leaves seam lines on displacement tile edges
     assert "-both" in calls[1]
     assert "-StaticPropLighting" in calls[1] and "-StaticPropPolys" in calls[1]
+    assert "-textureshadows" in calls[1]
     assert request.timeout_seconds >= 900.0
 
 
@@ -199,8 +200,11 @@ def test_synced_atmosphere_fog_light_and_tonemap_entities(tmp_path):
     assert tonemap_ctrl.classname == "env_tonemap_controller"
 
     fog_props = dict(fog_ctrl.properties)
+    light_props = dict(light_env.properties)
+    assert light_props["SunSpreadAngle"] == "3"
     assert fog_props["fogcolor"] == "208 192 174"
     assert fog_props["fogblend"] == "1"
+    assert 0.68 <= float(fog_props["fogmaxdensity"]) <= 0.75
     assert float(fog_props["fogstart"]) == pytest.approx(4800.0)
     assert float(fog_props["fogend"]) == pytest.approx(32000.0)
 
@@ -227,5 +231,41 @@ def test_synced_atmosphere_fog_light_and_tonemap_entities(tmp_path):
     assert cam_props["fogcolor"] == fog_props["fogcolor"] == "208 192 174"
     assert cam_props["fogcolor2"] == fog_props["fogcolor2"]
     assert cam_props["fogdir"] == fog_props["fogdir"]
+    assert float(cam_props["fogmaxdensity"]) == pytest.approx(float(fog_props["fogmaxdensity"]))
     assert float(cam_props["fogstart"]) == pytest.approx(4800.0 / 16.0)
     assert float(cam_props["fogend"]) == pytest.approx(32000.0 / 16.0)
+
+
+def test_dynamic_skybox_fog_and_valley_sun_angles():
+    import math
+    from source.compiler.lighting import (
+        build_synced_atmosphere_setup,
+        compute_dynamic_skybox_fog_distances,
+        compute_valley_sun_angles,
+    )
+
+    fog_start, fog_end = compute_dynamic_skybox_fog_distances(28672.0, 20480.0, 36608.0, 32512.0)
+    map_diag = math.hypot(28672.0, 20480.0)
+    outer_radius = math.hypot(36608.0, 32512.0)
+    assert fog_start >= 3500.0
+    assert fog_end > 0.5 * map_diag + outer_radius
+
+    pitch, yaw = compute_valley_sun_angles(((-11000.0, 0.0), (11000.0, 0.0)))
+    assert -52.0 <= pitch <= -42.0
+    # Oblique to the East-West valley axis (not parallel 0/180 and not perpendicular 90/270).
+    assert 20.0 <= min(yaw % 180.0, 180.0 - (yaw % 180.0)) <= 65.0
+
+    setup = build_synced_atmosphere_setup(
+        "sky20",
+        world_width_hu=28672.0,
+        world_height_hu=20480.0,
+        skybox_outer_half_x_hu=36608.0,
+        skybox_outer_half_y_hu=32512.0,
+        base_points=((-11000.0, 0.0), (11000.0, 0.0)),
+    )
+    assert -52.0 <= setup.sun_pitch_degrees <= -42.0
+    assert 0.68 <= setup.fog_max_density <= 0.75
+    assert setup.fog_end_hu == pytest.approx(fog_end)
+    assert setup.sky_fog_end_hu == pytest.approx(fog_end / 16.0)
+    amb_parts = [int(v) for v in setup.light_environment_ambient.split()]
+    assert amb_parts[2] > amb_parts[0] and amb_parts[3] >= 240

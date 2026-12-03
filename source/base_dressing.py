@@ -43,7 +43,6 @@ BE_SUPPLY_MODELS: tuple[str, ...] = (
     "models/imperial/props/imp_crate1.mdl",
     "models/imperial/props/imp_crate2.mdl",
     "models/imperial/props/imp_crate3.mdl",
-    "models/imperial/props/imp_crateammo.mdl",
 )
 NF_SUPPLY_MODELS: tuple[str, ...] = (
     "models/nf/props/nf_crate01.mdl",
@@ -66,6 +65,37 @@ MILITARY_BARRIER_CLEARANCE_RADIUS_HU = 175.0
 MILITARY_SUPPLY_CLEARANCE_RADIUS_HU = 120.0
 BASE_DRESSING_MAX_SLOPE_DEGREES = 12.0
 BASE_DECAL_COUNT_PER_BASE = 10
+STARTER_BUILDING_FOUNDATION_EMBED_HU = 4.0
+FOUNDATION_APRON_DECAL_TEXTURES: tuple[str, ...] = (
+    "maps/emp_mvalley/ground_overlay",
+    "decals/debris_concrete001a",
+    "decals/decalstain001a",
+    "decals/decaltiremark001a",
+)
+
+
+def embed_starter_building_z(
+    field: HeightField,
+    x: float,
+    y: float,
+    half_extent_hu: float = 192.0,
+    *,
+    embed_depth_hu: float = STARTER_BUILDING_FOUNDATION_EMBED_HU,
+) -> float:
+    """Return a grounded Z origin for a starter building so no foundation corner protrudes.
+
+    Samples center and all 4 rotated/cardinal foundation corners and sinks ``embed_depth_hu``
+    below the lowest ground sample, keeping concrete slab edges cleanly seated in earth/gravel.
+    """
+
+    half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
+    r = max(float(half_extent_hu), 32.0)
+    samples = [field.sample_world(max(-half_w, min(half_w, x)), max(-half_h, min(half_h, y)))]
+    for dx, dy in ((-r, -r), (-r, r), (r, -r), (r, r), (-r, 0.0), (r, 0.0), (0.0, -r), (0.0, r)):
+        sx = max(-half_w, min(half_w, x + dx))
+        sy = max(-half_h, min(half_h, y + dy))
+        samples.append(field.sample_world(sx, sy))
+    return float(min(samples) - max(0.0, float(embed_depth_hu)))
 
 _PROP_KIND_BY_ID = {kind.kind_id: kind for kind in PROP_KINDS}
 
@@ -160,17 +190,38 @@ def _prop_static(
     yaw: float,
     *,
     solid: str = "6",
+    lighting_origin: str | None = None,
 ) -> VMFEntity:
+    props: list[tuple[str, str]] = [
+        ("model", model),
+        ("origin", f"{format_float(x)} {format_float(y)} {format_float(z)}"),
+        ("angles", f"0 {format_float(yaw % 360.0)} 0"),
+        ("skin", "0"),
+        ("solid", solid),
+        ("disablevertexlighting", "0"),
+    ]
+    if lighting_origin:
+        props.append(("lightingorigin", lighting_origin))
     return VMFEntity(
         entity_id=ids.allocate(),
         classname="prop_static",
+        properties=tuple(props),
+    )
+
+
+def _info_lighting(
+    ids: DeterministicIdAllocator,
+    targetname: str,
+    x: float,
+    y: float,
+    z: float,
+) -> VMFEntity:
+    return VMFEntity(
+        entity_id=ids.allocate(),
+        classname="info_lighting",
         properties=(
-            ("model", model),
+            ("targetname", targetname),
             ("origin", f"{format_float(x)} {format_float(y)} {format_float(z)}"),
-            ("angles", f"0 {format_float(yaw % 360.0)} 0"),
-            ("skin", "0"),
-            ("solid", solid),
-            ("disablevertexlighting", "0"),
         ),
     )
 
@@ -323,7 +374,9 @@ def build_base_dressing_entities(
                 obs = (px, py, FLOODLIGHT_RADIUS_HU)
                 if not footprint_still_fits((obs,)):
                     continue
-                entities.append(_prop_static(ids, FLOODLIGHT_MODEL, px, py, pz, pole_yaw))
+                light_anchor = f"tg_lamp_light_{ids.peek() if hasattr(ids, 'peek') else floodlight_count}_{anchor.faction.value}"
+                entities.append(_info_lighting(ids, light_anchor, px, py, pz + 72.0))
+                entities.append(_prop_static(ids, FLOODLIGHT_MODEL, px, py, pz, pole_yaw, lighting_origin=light_anchor))
                 spot_x = head_x + FLOODLIGHT_SPOT_FORWARD_HU * math.cos(aim_rad)
                 spot_y = head_y + FLOODLIGHT_SPOT_FORWARD_HU * math.sin(aim_rad)
                 spot_z = pz + FLOODLIGHT_SPOT_Z_HU
@@ -436,16 +489,59 @@ def build_base_dressing_entities(
                 if not footprint_still_fits(group_obs):
                     continue
                 for model, mx, my, myaw, _ in group_specs:
-                    slope_tan = math.tan(math.radians(_local_slope_degrees(field, mx, my)))
-                    mz = field.sample_world(mx, my) - min(8.0, 28.0 * slope_tan)
-                    entities.append(_prop_static(ids, model, mx, my, mz, myaw))
+                    # Ground each military barrier/crate against its lowest local footprint sample.
+                    probe_r = 64.0 if model == CONCRETE_BARRIER_MODEL else 36.0
+                    local_min = min(
+                        field.sample_world(
+                            max(-half_w, min(half_w, mx + dx)),
+                            max(-half_h, min(half_h, my + dy)),
+                        )
+                        for dx, dy in ((0.0, 0.0), (-probe_r, 0.0), (probe_r, 0.0), (0.0, -probe_r), (0.0, probe_r))
+                    )
+                    mz = local_min - 2.0
+                    m_light = f"tg_mil_light_{military_prop_count}_{anchor.faction.value}"
+                    entities.append(_info_lighting(ids, m_light, mx, my, max(local_min, field.sample_world(mx, my)) + 48.0))
+                    entities.append(_prop_static(ids, model, mx, my, mz, myaw, lighting_origin=m_light))
                     military_prop_count += 1
                 solid_obstacles.extend(group_obs)
                 added_obstacles.extend(group_obs)
                 placed_groups.append((gx, gy))
                 break
 
-        # 3. Ground grime / tire-mark / gravel infodecal details around the base yard (0 overlay slots).
+        # 3. Ground grime / tire-mark / gravel infodecal details around the base yard (0 overlay slots),
+        #    plus dedicated foundation-edge transitions around barracks, refinery, and factory corners
+        #    so concrete foundations blend softly into earth/gravel without hard slab edges on grass.
+        active_decals = tuple(decal_textures) if decal_textures else BASE_DECAL_TEXTURES
+        foundation_decals = tuple(decal_textures) if decal_textures else FOUNDATION_APRON_DECAL_TEXTURES
+        f_cos, f_sin = math.cos(fwd_rad), math.sin(fwd_rad)
+        building_aprons: list[tuple[tuple[float, float], float, float]] = [
+            (anchor.barracks_xy, 235.0, 175.0),
+            (anchor.refinery_xy, 215.0, 175.0),
+        ]
+        if anchor.vehicle_factory_xy is not None:
+            building_aprons.append((anchor.vehicle_factory_xy, 380.0, 280.0))
+        for b_idx, ((bx, by), half_l, half_w_b) in enumerate(building_aprons):
+            # Place soft earth/gravel edge decals at the 4 corners & 2 flanking sides of each building foundation.
+            edge_offsets = (
+                (-half_l, -half_w_b),
+                (-half_l, half_w_b),
+                (half_l, -half_w_b),
+                (half_l, half_w_b),
+                (0.0, -half_w_b - 36.0),
+                (0.0, half_w_b + 36.0),
+            )
+            for e_idx, (ol, ow) in enumerate(edge_offsets):
+                dx = bx + ol * f_cos - ow * f_sin
+                dy = by + ol * f_sin + ow * f_cos
+                if abs(dx) > half_w - 256.0 or abs(dy) > half_h - 256.0:
+                    continue
+                if _local_slope_degrees(field, dx, dy) > 12.0:
+                    continue
+                dz = field.sample_world(dx, dy) + 1.0
+                tex = foundation_decals[(b_idx + e_idx) % len(foundation_decals)]
+                entities.append(_infodecal(ids, tex, dx, dy, dz))
+                decal_count += 1
+
         decal_anchors = (
             anchor.commander_xy,
             anchor.barracks_xy,
@@ -463,7 +559,6 @@ def build_base_dressing_entities(
             if _local_slope_degrees(field, dx, dy) > 10.0:
                 continue
             dz = field.sample_world(dx, dy) + 1.0
-            active_decals = tuple(decal_textures) if decal_textures else BASE_DECAL_TEXTURES
             tex = active_decals[d_idx % len(active_decals)]
             entities.append(_infodecal(ids, tex, dx, dy, dz))
             decal_count += 1
@@ -485,9 +580,12 @@ __all__ = [
     "CONCRETE_BARRIER_MODEL",
     "FLOODLIGHT_MODEL",
     "FLOODLIGHT_SPRITE",
+    "FOUNDATION_APRON_DECAL_TEXTURES",
     "HEDGEHOG_MODEL",
     "NF_SUPPLY_MODELS",
     "PALLET_MODEL",
     "ROADBLOCK_MODEL",
+    "STARTER_BUILDING_FOUNDATION_EMBED_HU",
     "build_base_dressing_entities",
+    "embed_starter_building_z",
 ]

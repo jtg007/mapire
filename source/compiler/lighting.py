@@ -9,20 +9,35 @@ deploys anything.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import math
 import os
 from pathlib import Path
 import re
 import subprocess
 from time import monotonic
+from typing import Sequence
 
 from core.skybox_settings import (
+    DEFAULT_FOG_MAX_DENSITY,
+    MAX_FOG_MAX_DENSITY,
+    MIN_FOG_MAX_DENSITY,
     SkyboxSettings,
     balance_sun_and_ambient,
+    clamp_fog_max_density,
     derive_secondary_fog_color,
     derive_tonemap_setup,
     scale_skybox_fog_distances,
     sun_fog_direction,
 )
+
+# High-end daylight defaults: sculptural sun pitch (-46 deg), oblique valley azimuth,
+# warm golden sunlight (~550) balanced against cool-blue sky shadow ambient (~245) for rich
+# cliff relief & luminous blue shadows while sunlit info_lighting anchors keep embedded rocks out of void.
+DEFAULT_SUN_PITCH_DEGREES = -46.0
+DEFAULT_SUN_YAW_DEGREES = 142.0
+DEFAULT_SUN_SPREAD_ANGLE = 3.0
+DEFAULT_SUN_LIGHT = "255 236 196 550"
+DEFAULT_AMBIENT_LIGHT = "158 192 238 245"
 
 from ..skybox_2d import SkyboxAtmosphere, resolve_skybox_horizon_color
 from ..vmf.document import VMFEntity
@@ -93,7 +108,7 @@ class LightingCompileRequest:
             if self.hdr:
                 extra.append("-both")
             if self.static_prop_lighting:
-                extra.extend(("-StaticPropLighting", "-StaticPropPolys"))
+                extra.extend(("-StaticPropLighting", "-StaticPropPolys", "-textureshadows"))
         return (
             *self.launcher,
             os.fspath(executable),
@@ -216,6 +231,55 @@ class LightingCompileService:
         )
 
 
+def compute_dynamic_skybox_fog_distances(
+    world_width_hu: float,
+    world_height_hu: float,
+    skybox_outer_half_x_hu: float,
+    skybox_outer_half_y_hu: float,
+    *,
+    base_fog_start_hu: float = 3500.0,
+    base_fog_end_hu: float = 16000.0,
+) -> tuple[float, float]:
+    """Compute world-space ``(fogstart, fogend)`` so ``fogend`` always lies behind the outermost 3D-skybox peaks.
+
+    Uses map diagonal + full 3D-skybox outer radius so distant horizon massifs retain
+    atmospheric perspective, sunlight shading, and rock texture instead of drowning in 100% haze.
+    """
+
+    map_diag = math.hypot(float(world_width_hu), float(world_height_hu))
+    sky_outer_radius = math.hypot(float(skybox_outer_half_x_hu), float(skybox_outer_half_y_hu))
+    # Distance from a playable edge to the farthest outer skybox peak on the opposite side.
+    farthest_peak_dist = 0.5 * map_diag + sky_outer_radius
+    fog_start = max(float(base_fog_start_hu), min(0.20 * map_diag, 8000.0))
+    fog_end = max(float(base_fog_end_hu), farthest_peak_dist * 1.15, fog_start + 8192.0)
+    return (round(fog_start, 2), round(fog_end, 2))
+
+
+def compute_valley_sun_angles(
+    base_points: Sequence[tuple[float, float]] = (),
+    *,
+    pitch_degrees: float = DEFAULT_SUN_PITCH_DEGREES,
+    oblique_offset_degrees: float = 38.0,
+) -> tuple[float, float]:
+    """Choose sculptural ``(sun_pitch_degrees, sun_yaw_degrees)`` oblique to the main valley axis.
+
+    Keeps pitch in ``[-52, -42]`` so bases and valley floors receive warm direct sunlight
+    instead of lying wholly in mountain shadow, while raking diagonally across cliff faces.
+    """
+
+    pitch = max(-52.0, min(-42.0, float(pitch_degrees)))
+    if len(base_points) >= 2:
+        (x0, y0), (x1, y1) = base_points[0], base_points[1]
+        dx = float(x1) - float(x0)
+        dy = float(y1) - float(y0)
+        if math.hypot(dx, dy) > 1.0:
+            valley_axis = math.degrees(math.atan2(dy, dx)) % 360.0
+            # Light travels obliquely across the valley (180 - offset from axis).
+            yaw = (valley_axis + 180.0 - float(oblique_offset_degrees)) % 360.0
+            return (pitch, round(yaw, 2))
+    return (pitch, DEFAULT_SUN_YAW_DEGREES)
+
+
 @dataclass(frozen=True)
 class AtmosphereLightingSetup:
     """Synchronized 2D-skybox horizon fog, 3D-skybox /16 fog, light_environment, and tonemap values."""
@@ -239,6 +303,8 @@ class AtmosphereLightingSetup:
     tonemap_bloom_exponent: float
     tonemap_bloom_saturation: float
     skybox_scale: float = 16.0
+    fog_max_density: float = DEFAULT_FOG_MAX_DENSITY
+    sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE
 
     def tonemap_io_commands(self, targetname: str = "tonemap_global") -> tuple[tuple[str, str], ...]:
         """Return Source ``logic_auto`` ``OnMapSpawn`` I/O tuples configuring ``env_tonemap_controller``."""
@@ -267,10 +333,17 @@ def build_synced_atmosphere_setup(
     sun_light: str | None = None,
     ambient_light: str | None = None,
     fog_color: str | None = None,
+    fog_max_density: float = DEFAULT_FOG_MAX_DENSITY,
+    sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE,
+    world_width_hu: float | None = None,
+    world_height_hu: float | None = None,
+    skybox_outer_half_x_hu: float | None = None,
+    skybox_outer_half_y_hu: float | None = None,
+    base_points: Sequence[tuple[float, float]] = (),
 ) -> AtmosphereLightingSetup:
     """Automatically resolve the active 2D skybox's horizon color and synchronize fog, light & tonemap."""
 
-    active_skyname = skyname.strip() or (skybox_settings.skyname if skybox_settings is not None else "empsky_day3_")
+    active_skyname = skyname.strip() or (skybox_settings.skyname if skybox_settings is not None else "sky20")
     if fog_color is not None:
         resolved_fog = fog_color
     elif faces is not None or skybox_dirs:
@@ -291,13 +364,14 @@ def build_synced_atmosphere_setup(
     else:
         resolved_fog = resolve_skybox_horizon_color(active_skyname)
 
+    default_pitch, default_yaw = compute_valley_sun_angles(base_points)
     pitch = (
         float(sun_pitch_degrees)
         if sun_pitch_degrees is not None
         else (
             float(atmosphere.sun_pitch_degrees)
             if atmosphere is not None
-            else (float(skybox_settings.sun_pitch_degrees) if skybox_settings is not None else -42.0)
+            else (float(skybox_settings.sun_pitch_degrees) if skybox_settings is not None else default_pitch)
         )
     )
     yaw = (
@@ -306,7 +380,7 @@ def build_synced_atmosphere_setup(
         else (
             float(atmosphere.sun_yaw_degrees)
             if atmosphere is not None
-            else (float(skybox_settings.sun_yaw_degrees) if skybox_settings is not None else 150.0)
+            else (float(skybox_settings.sun_yaw_degrees) if skybox_settings is not None else default_yaw)
         )
     )
 
@@ -316,7 +390,7 @@ def build_synced_atmosphere_setup(
         else (
             atmosphere.sun_light
             if atmosphere is not None
-            else (skybox_settings.sun_light if skybox_settings is not None else "255 244 218 450")
+            else (skybox_settings.sun_light if skybox_settings is not None else DEFAULT_SUN_LIGHT)
         )
     )
     raw_amb = (
@@ -325,19 +399,37 @@ def build_synced_atmosphere_setup(
         else (
             atmosphere.ambient_light
             if atmosphere is not None
-            else (skybox_settings.ambient_light if skybox_settings is not None else "162 184 218 170")
+            else (skybox_settings.ambient_light if skybox_settings is not None else DEFAULT_AMBIENT_LIGHT)
         )
     )
     balanced_sun, balanced_amb = balance_sun_and_ambient(raw_sun, raw_amb)
     sun_parts = balanced_sun.split()
     amb_parts = balanced_amb.split()
-    sun_brightness = int(sun_parts[3]) if len(sun_parts) >= 4 else 450
-    amb_brightness = int(amb_parts[3]) if len(amb_parts) >= 4 else 170
+    sun_brightness = int(sun_parts[3]) if len(sun_parts) >= 4 else 520
+    amb_brightness = int(amb_parts[3]) if len(amb_parts) >= 4 else 265
 
+    eff_fog_start = float(fog_start_hu)
+    eff_fog_end = float(fog_end_hu)
+    if (
+        world_width_hu is not None
+        and world_height_hu is not None
+        and skybox_outer_half_x_hu is not None
+        and skybox_outer_half_y_hu is not None
+    ):
+        eff_fog_start, eff_fog_end = compute_dynamic_skybox_fog_distances(
+            world_width_hu,
+            world_height_hu,
+            skybox_outer_half_x_hu,
+            skybox_outer_half_y_hu,
+            base_fog_start_hu=eff_fog_start,
+            base_fog_end_hu=eff_fog_end,
+        )
+
+    eff_max_density = clamp_fog_max_density(fog_max_density)
     fog_color2 = derive_secondary_fog_color(resolved_fog, sun_light=balanced_sun)
     fog_dir = sun_fog_direction(yaw)
     fog_blend = fog_color2 != resolved_fog
-    sky_start, sky_end = scale_skybox_fog_distances(fog_start_hu, fog_end_hu, scale=skybox_scale)
+    sky_start, sky_end = scale_skybox_fog_distances(eff_fog_start, eff_fog_end, scale=skybox_scale)
     tonemap = derive_tonemap_setup(pitch, sun_brightness=sun_brightness, ambient_brightness=amb_brightness)
 
     return AtmosphereLightingSetup(
@@ -346,8 +438,8 @@ def build_synced_atmosphere_setup(
         horizon_fog_color2=fog_color2,
         fog_blend=fog_blend,
         fog_dir=fog_dir,
-        fog_start_hu=float(fog_start_hu),
-        fog_end_hu=float(fog_end_hu),
+        fog_start_hu=eff_fog_start,
+        fog_end_hu=eff_fog_end,
         sky_fog_start_hu=sky_start,
         sky_fog_end_hu=sky_end,
         sun_pitch_degrees=pitch,
@@ -360,6 +452,8 @@ def build_synced_atmosphere_setup(
         tonemap_bloom_exponent=tonemap["bloom_exponent"],
         tonemap_bloom_saturation=tonemap["bloom_saturation"],
         skybox_scale=float(skybox_scale),
+        fog_max_density=eff_max_density,
+        sun_spread_angle=float(sun_spread_angle),
     )
 
 
@@ -386,10 +480,11 @@ def build_synced_lighting_entities(
             ("_ambientHDR", "-1 -1 -1 1"),
             ("_lightscaleHDR", "1"),
             ("_ambientscaleHDR", "1"),
-            ("SunSpreadAngle", "5"),
+            ("SunSpreadAngle", format_float(setup.sun_spread_angle)),
         ),
         visgroup_id=visgroup_id,
     )
+    eff_density = clamp_fog_max_density(setup.fog_max_density)
     fog_controller = VMFEntity(
         entity_id=ids.allocate(),
         classname="env_fog_controller",
@@ -403,7 +498,7 @@ def build_synced_lighting_entities(
             ("fogdir", setup.fog_dir),
             ("fogstart", format_float(setup.fog_start_hu)),
             ("fogend", format_float(setup.fog_end_hu)),
-            ("fogmaxdensity", "1"),
+            ("fogmaxdensity", format_float(eff_density)),
             ("farz", "-1"),
         ),
         visgroup_id=visgroup_id,
@@ -434,15 +529,21 @@ def synchronize_sky_camera_fog(
     world_start = float(fog_props.get("fogstart", "4000"))
     world_end = float(fog_props.get("fogend", "26000"))
     sky_start, sky_end = scale_skybox_fog_distances(world_start, world_end, scale=effective_scale)
+    raw_density = fog_props.get("fogmaxdensity", cam_props.get("fogmaxdensity"))
+    try:
+        eff_density = clamp_fog_max_density(float(raw_density) if raw_density is not None else None)
+    except ValueError:
+        eff_density = DEFAULT_FOG_MAX_DENSITY
 
     updates = {
         "fogenable": fog_props.get("fogenable", cam_props.get("fogenable", "1")),
         "fogblend": fog_props.get("fogblend", cam_props.get("fogblend", "0")),
-        "fogcolor": fog_props.get("fogcolor", cam_props.get("fogcolor", "190 198 210")),
-        "fogcolor2": fog_props.get("fogcolor2", fog_props.get("fogcolor", cam_props.get("fogcolor2", "190 198 210"))),
+        "fogcolor": fog_props.get("fogcolor", cam_props.get("fogcolor", "174 202 230")),
+        "fogcolor2": fog_props.get("fogcolor2", fog_props.get("fogcolor", cam_props.get("fogcolor2", "174 202 230"))),
         "fogdir": fog_props.get("fogdir", cam_props.get("fogdir", "1 0 0")),
         "fogstart": format_float(sky_start),
         "fogend": format_float(sky_end),
+        "fogmaxdensity": format_float(eff_density),
     }
     ordered: list[tuple[str, str]] = []
     seen: set[str] = set()

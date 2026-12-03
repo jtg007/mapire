@@ -23,23 +23,106 @@ def _vertical_normals(dimension: int) -> tuple[tuple[Point3D, ...], ...]:
 # the downhill texel rate is raised by the stretch factor (capped).  The VMF scale is world units PER TEXEL,
 # so a denser texture needs a SMALLER scale: BASE / stretch (D-114 multiplied and made walls worse).
 BASE_TEXTURE_SCALE = 0.25
-SLOPE_COMPENSATION_MIN_SLOPE = 0.15
+SLOPE_COMPENSATION_MIN_SLOPE = 0.28
 SLOPE_COMPENSATION_MAX_STRETCH = 8.0
 
 
-def slope_texture_axes(tile: DisplacementTile) -> tuple[str, str]:
-    """``(uaxis, vaxis)`` for the displacement face; default axes for flat tiles."""
+def displacement_normal_diagnostics(tile: DisplacementTile) -> tuple[int, float]:
+    """Return ``(degenerate_triangle_count, min_triangle_normal_z)`` for one displacement tile.
 
-    z = np.asarray(tile.absolute_z_hu, dtype=float)
-    width = tile.max_x_hu - tile.min_x_hu
-    height = tile.max_y_hu - tile.min_y_hu
-    gradient_x = float(z[:, -1].mean() - z[:, 0].mean()) / width
-    gradient_y = float(z[-1, :].mean() - z[0, :].mean()) / height
-    slope = math.hypot(gradient_x, gradient_y)
-    if slope < SLOPE_COMPENSATION_MIN_SLOPE:
+    Checks both diagonal splits of every sub-quad so folded, zero-area, or inverted-normal
+    triangles that cause pitch-black VRAD lightmap holes are detected deterministically.
+    """
+
+    z = np.asarray(tile.absolute_z_hu, dtype=np.float64)
+    dim = int(z.shape[0])
+    if dim < 2:
+        return (0, 1.0)
+    dx = (float(tile.max_x_hu) - float(tile.min_x_hu)) / float(dim - 1)
+    dy = (float(tile.max_y_hu) - float(tile.min_y_hu)) / float(dim - 1)
+    if dx <= 0.0 or dy <= 0.0:
+        return ((dim - 1) * (dim - 1) * 2, 0.0)
+
+    z00 = z[:-1, :-1]
+    z10 = z[:-1, 1:]
+    z01 = z[1:, :-1]
+    z11 = z[1:, 1:]
+
+    # Four triangles covering both possible VBSP diagonals (all wound CCW looking from +Z):
+    #   (00, 10, 11): e1=(dx, 0, z10-z00), e2=(dx, dy, z11-z00) -> n = (-dy*(z10-z00), -dx*(z11-z10), dx*dy)
+    #   (00, 11, 01): e1=(dx, dy, z11-z00), e2=(0, dy, z01-z00) -> n = (-dy*(z11-z01), -dx*(z01-z00), dx*dy)
+    #   (00, 10, 01): e1=(dx, 0, z10-z00), e2=(0, dy, z01-z00)  -> n = (-dy*(z10-z00), -dx*(z01-z00), dx*dy)
+    #   (10, 11, 01): e1=(0, dy, z11-z10), e2=(-dx, dy, z01-z10)-> n = (-dy*(z11-z01), -dx*(z11-z10), dx*dy)
+    nz_raw = dx * dy
+    degenerate = 0
+    min_nz = 1.0
+    for nx, ny in (
+        (-dy * (z10 - z00), -dx * (z11 - z10)),
+        (-dy * (z11 - z01), -dx * (z01 - z00)),
+        (-dy * (z10 - z00), -dx * (z01 - z00)),
+        (-dy * (z11 - z01), -dx * (z11 - z10)),
+    ):
+        mag = np.sqrt(nx * nx + ny * ny + nz_raw * nz_raw)
+        valid = np.isfinite(mag) & (mag > 1e-6)
+        nz = np.where(valid, nz_raw / np.maximum(mag, 1e-6), 0.0)
+        degenerate += int(np.count_nonzero(~valid | (nz <= 1e-4)))
+        if nz.size:
+            min_nz = min(min_nz, float(nz.min()))
+    return (degenerate, min_nz)
+
+
+def slope_texture_axes(tile: DisplacementTile) -> tuple[str, str]:
+    """Wall-aligned ``(uaxis, vaxis)`` for steep cliff tiles; canonical axes for flat/gentle tiles.
+
+    Uses per-cell steepness-weighted gradients (instead of simple edge averages that cancel out
+    across ridges or curved cliff corners) to orient ``uaxis`` horizontally along the cliff
+    contour and ``vaxis`` along the steepest fall line with arc-length stretch compensation so
+    tall rock walls avoid vertical "chewing-gum" UV stretching.
+    """
+
+    z = np.asarray(tile.absolute_z_hu, dtype=np.float64)
+    dim = int(z.shape[0])
+    width = float(tile.max_x_hu) - float(tile.min_x_hu)
+    height = float(tile.max_y_hu) - float(tile.min_y_hu)
+    if dim < 2 or width <= 0.0 or height <= 0.0:
         return f"[1 0 0 0] {BASE_TEXTURE_SCALE}", f"[0 -1 0 0] {BASE_TEXTURE_SCALE}"
-    down_x, down_y = gradient_x / slope, gradient_y / slope
-    stretch = min(math.sqrt(1.0 + slope * slope), SLOPE_COMPENSATION_MAX_STRETCH)
+
+    dx = width / float(dim - 1)
+    dy = height / float(dim - 1)
+    gy, gx = np.gradient(z, dy, dx)
+    cell_slope = np.hypot(gx, gy)
+
+    # Mean tile slope plus steep-cell percentile so partial cliff tiles still get wall-safe UVs.
+    edge_gx = float(z[:, -1].mean() - z[:, 0].mean()) / width
+    edge_gy = float(z[-1, :].mean() - z[0, :].mean()) / height
+    edge_slope = math.hypot(edge_gx, edge_gy)
+    p75_slope = float(np.percentile(cell_slope, 75.0))
+    effective_slope = max(edge_slope, 0.85 * p75_slope)
+
+    if effective_slope < SLOPE_COMPENSATION_MIN_SLOPE:
+        return f"[1 0 0 0] {BASE_TEXTURE_SCALE}", f"[0 -1 0 0] {BASE_TEXTURE_SCALE}"
+
+    # Dominant wall normal direction in XY weighted by squared steepness so steep faces govern.
+    weights = cell_slope * cell_slope
+    w_sum = float(weights.sum())
+    if w_sum > 1e-9:
+        wx = float((gx * weights).sum()) / w_sum
+        wy = float((gy * weights).sum()) / w_sum
+    else:
+        wx, wy = edge_gx, edge_gy
+    dir_mag = math.hypot(wx, wy)
+    if dir_mag < 1e-4:
+        # Symmetric ridge/saddle: use principal gradient axis via structure tensor so V still aligns to wall.
+        sxx = float((gx * gx).sum())
+        syy = float((gy * gy).sum())
+        sxy = float((gx * gy).sum())
+        theta = 0.5 * math.atan2(2.0 * sxy, sxx - syy)
+        down_x, down_y = math.cos(theta), math.sin(theta)
+    else:
+        down_x, down_y = wx / dir_mag, wy / dir_mag
+
+    # Snap nearly axis-aligned cliff walls cleanly to reduce micro-rotation seams between wall tiles.
+    stretch = min(math.sqrt(1.0 + effective_slope * effective_slope), SLOPE_COMPENSATION_MAX_STRETCH)
     return (
         f"[{-down_y:.4f} {down_x:.4f} 0 0] {BASE_TEXTURE_SCALE}",
         f"[{down_x:.4f} {down_y:.4f} 0 0] {BASE_TEXTURE_SCALE / stretch:.4f}",

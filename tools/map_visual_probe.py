@@ -189,6 +189,39 @@ def _draw_grid(draw: ImageDraw.ImageDraw, transform: MinimapTransform) -> None:
         draw.line((left, round(y), right, round(y)), fill=COLORS["grid"], width=1)
 
 
+SCENERY_ENTITY_CLASSES = frozenset({
+    "prop_static",
+    "infodecal",
+    "info_overlay",
+    "env_sprite",
+    "light_spot",
+    "env_soundscape",
+    "sky_camera",
+    "env_fog_controller",
+    "env_sun",
+    "env_tonemap_controller",
+    "shadow_control",
+    "logic_auto",
+})
+
+
+def _entity_draw_priority(entity: PointEntity) -> int:
+    """Layer order so scenery/decals never paint over primary gameplay markers."""
+
+    name = entity.classname.casefold()
+    if (
+        "barracks" in name
+        or "refinery" in name
+        or "commander" in name
+        or "vehiclefactory" in name
+        or name == "emp_resource_point"
+    ):
+        return 2
+    if name == "emp_resource_point_prop":
+        return 1
+    return 0
+
+
 def _draw_entity(
     draw: ImageDraw.ImageDraw,
     transform: MinimapTransform,
@@ -199,6 +232,10 @@ def _draw_entity(
     color = _entity_color(entity)
     classname = entity.classname.casefold()
     radius = 8
+    left, top = MAP_ORIGIN
+    right, bottom = left + MAP_SIZE[0] - 1, top + MAP_SIZE[1] - 1
+    in_map_panel = left <= x <= right and top <= y <= bottom
+    in_skybox_chamber = entity.origin_hu[2] < -4096.0
     if "barracks" in classname:
         draw.rectangle((x - 8, y - 8, x + 8, y + 8), fill=color, outline=COLORS["text"], width=2)
     elif "refinery" in classname:
@@ -211,6 +248,9 @@ def _draw_entity(
         draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color, outline=COLORS["text"], width=2)
     elif classname in GLOBAL_ENTITY_CLASSES:
         draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill=color, outline=COLORS["text"], width=1)
+    elif classname in SCENERY_ENTITY_CLASSES:
+        if in_map_panel and not in_skybox_chamber and classname == "prop_static":
+            draw.ellipse((x - 2, y - 2, x + 2, y + 2), fill=color)
     else:
         draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill=color, outline=COLORS["text"], width=1)
 
@@ -435,13 +475,9 @@ def create_visual_probe(
     draw.text((center_px[0], center_px[1] + 8), "LEGALITY UNVERIFIED", font=_font(12), fill=COLORS["text"], anchor="mm")
 
     entity_metadata = []
-    # Draw resource model prop outlines first so their colocated resource-point
-    # entities remain visible at the exact same VMF origin.
-    ordered_entities = sorted(
-        vmf_entities,
-        key=lambda entity: entity.classname.casefold() == "emp_resource_point_prop",
-        reverse=True,
-    )
+    # Draw scenery/decals first, then resource prop outlines, and primary gameplay entities
+    # last on top so building and resource markers remain visible at their exact VMF origins.
+    ordered_entities = sorted(vmf_entities, key=_entity_draw_priority)
     global_entities = []
     for entity in ordered_entities:
         if entity.classname.casefold() in GLOBAL_ENTITY_CLASSES:

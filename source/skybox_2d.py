@@ -30,6 +30,7 @@ SKYBOX_HORIZON_FACES: tuple[str, ...] = ("ft", "bk", "lf", "rt")
 
 # Verified horizon tones (sRGB R G B) for common Empires / Source 2D skyboxes when VTFs are not on disk.
 KNOWN_SKYBOX_HORIZON_COLORS: dict[str, str] = {
+    "sky20": "174 202 230",
     "empsky_day3_": "186 198 210",
     "sky_day01_01": "196 206 216",
     "sky_day01_04": "204 202 192",
@@ -558,9 +559,10 @@ def extract_horizon_color_from_faces(
         if arr.ndim != 3 or arr.shape[2] < 3 or arr.shape[0] < 2:
             continue
         h = arr.shape[0]
-        # Horizon sits at v = 0 (row h/2); bias slightly skyward [-3 deg, +9 deg].
-        top_row = max(0, int(round(h * (0.50 - frac * 0.78))))
-        bot_row = min(h, max(top_row + 1, int(round(h * (0.50 + frac * 0.22)))))
+        # Horizon sits at v = 0 (row h/2); focus on the lower-sky atmospheric band [+0 deg, +11 deg]
+        # so dark terrain/ground pixels below the horizon never pull fog toward dull grey.
+        top_row = max(0, int(round(h * (0.50 - frac * 0.86))))
+        bot_row = min(h, max(top_row + 1, int(round(h * (0.50 + frac * 0.14)))))
         samples.append(arr[top_row:bot_row, :, :3].reshape(-1, 3))
     if not samples:
         return "190 198 210"

@@ -521,10 +521,14 @@ def pack_custom_assets(request: PakRequest) -> PakResult:
         for entity in _entities(bsp):
             values = dict(entity)
             sky = values.get("skyname", "").strip()
-            if values.get("classname") == "worldspawn" and sky:
-                for suffix in SKY_SUFFIXES:
-                    collector.material(f"skybox/{sky}{suffix}")
-                    collector.material(f"skybox/{sky}_hdr{suffix}", required=False)
+            if values.get("classname") == "worldspawn":
+                if sky:
+                    for suffix in SKY_SUFFIXES:
+                        collector.material(f"skybox/{sky}{suffix}")
+                        collector.material(f"skybox/{sky}_hdr{suffix}", required=False)
+                detail_vbsp = values.get("detailvbsp", "").strip()
+                if detail_vbsp:
+                    collector.file(detail_vbsp, required=False)
             for key, value in entity:
                 key = key.lower()
                 lowered = value.strip().lower()

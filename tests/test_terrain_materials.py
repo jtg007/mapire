@@ -40,7 +40,7 @@ def test_seamless_cliff_vmt_is_source2013_compatible_and_references_stock_vtfs()
     assert f'"$basetexture" "{CLIFF_BASETEXTURE}"' in lowered
     assert f'"$basetexture2" "{CLIFF_BASETEXTURE2}"' in lowered
     assert f'"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"' in lowered
-    assert SEAMLESS_CLIFF_GRASS_SCALE == pytest.approx(1.0 / 512.0)
+    assert SEAMLESS_CLIFF_GRASS_SCALE == pytest.approx(1.0 / 640.0)
     assert '"%detailtype" "tropicvendetta_grass01"' in lowered
     assert '"$surfaceprop" "grass"' in lowered
     assert '"$surfaceprop2" "boulder"' in lowered
@@ -135,3 +135,59 @@ def test_game_texture_source_resolves_custom_seamless_vmt_without_loose_file(tmp
     assert blend.base == CLIFF_BASETEXTURE
     assert blend.base2 == CLIFF_BASETEXTURE2
     assert custom_terrain_vmt_text(f"materials/{SEAMLESS_CLIFF_GRASS_MATERIAL}.vmt") == seamless_cliff_grass_vmt_text()
+
+
+def test_procedural_country_dirt_track_vtf_installs_parses_and_packs(tmp_path: Path) -> None:
+    from source.procedural_textures import COUNTRY_DIRT_TRACK_MATERIAL, country_dirt_track_vtf_bytes
+    from source.terrain_materials import custom_terrain_vtf_bytes
+    from source.vtf_read import read_header, read_vtf_mip
+
+    raw = custom_terrain_vtf_bytes(COUNTRY_DIRT_TRACK_MATERIAL)
+    assert raw is not None
+    assert raw == country_dirt_track_vtf_bytes()
+    hdr = read_header(raw)
+    assert hdr.version == (7, 2)
+    assert hdr.width == 512 and hdr.height == 512
+    assert hdr.mip_count == 10
+    mip = read_vtf_mip(raw, max_size=256)
+    assert mip.shape == (256, 256, 4)
+    assert int(mip[..., 3].max()) >= 200
+
+    root = tmp_path / "Empires"
+    game = root / "empires"
+    _write(game / "gameinfo.txt", GAMEINFO)
+    _write(game / "materials_dir.vpk", _vpk(["materials/placeholder.vmt"]))
+    _write(root / "hl2" / "hl2_textures_dir.vpk", _vpk(["materials/sprites/glow.vmt"]))
+    _write(root / "hl2" / "materials" / "detail" / "detailsprites.vmt", '"UnlitGeneric" {}')
+    for suffix in ("bk", "dn", "ft", "lf", "rt", "up"):
+        _write(game / "materials" / "skybox" / f"sky20{suffix}.vmt", f'"UnlitGeneric" {{ "$basetexture" "skybox/sky20{suffix}" }}')
+        _write(game / "materials" / "skybox" / f"sky20{suffix}.vtf", b"VTF")
+
+    # GameTextureSource reads procedural VTF even before writing loose files
+    source = GameTextureSource(game)
+    tex = source.texture(COUNTRY_DIRT_TRACK_MATERIAL, 128)
+    assert tex is not None and tex.full_width == 512
+
+    # install_custom_terrain_materials writes both VMT and VTF (even when VMT already exists)
+    staging = tmp_path / "stage"
+    vmf_ref = f'"material" "{COUNTRY_DIRT_TRACK_MATERIAL}"'
+    first = install_custom_terrain_materials(staging, vmf_ref)
+    assert (staging / "materials" / f"{COUNTRY_DIRT_TRACK_MATERIAL}.vmt").is_file()
+    assert (staging / "materials" / f"{COUNTRY_DIRT_TRACK_MATERIAL}.vtf").is_file()
+    assert len(first) == 2
+
+    # Re-running after deleting only VTF must restore the VTF even though VMT matches
+    (staging / "materials" / f"{COUNTRY_DIRT_TRACK_MATERIAL}.vtf").unlink()
+    install_custom_terrain_materials(staging, vmf_ref)
+    assert (staging / "materials" / f"{COUNTRY_DIRT_TRACK_MATERIAL}.vtf").is_file()
+
+    # Pakfile embeds both VMT and procedural VTF with zero missing files
+    bsp = _write(
+        tmp_path / "out" / "tg_track_test.bsp",
+        _bsp(_entities(sky="sky20"), [COUNTRY_DIRT_TRACK_MATERIAL]),
+    )
+    result = pack_custom_assets(PakRequest(bsp, game, (staging,)))
+    assert result.success
+    assert result.missing == ()
+    assert f"materials/{COUNTRY_DIRT_TRACK_MATERIAL}.vmt" in result.packed
+    assert f"materials/{COUNTRY_DIRT_TRACK_MATERIAL}.vtf" in result.packed

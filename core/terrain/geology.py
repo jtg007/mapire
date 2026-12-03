@@ -17,6 +17,7 @@ Provides shared, deterministic, symmetry-preserving algorithms for all Mapire la
 
 from __future__ import annotations
 
+from collections import deque
 import math
 
 import numpy as np
@@ -805,6 +806,184 @@ def apply_outer_horizon_lip(
     return out - drop
 
 
+def shape_inner_islands_as_mesas(
+    heights: np.ndarray,
+    floor_base_z: np.ndarray,
+    route_clear_dist_hu: np.ndarray,
+    outer_wall_mask: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    *,
+    terrain_height_hu: float,
+    seed: int,
+    symmetry: str = "point",
+) -> np.ndarray:
+    """Cap and reshape interior canyon islands into flat-topped mesas and low rocky ridges.
+
+    Strictly limits the height of interior landforms between routes/pads proportionally to
+    their local half-width (inscribed clearance distance from surrounding corridors):
+      - Narrow route dividers become low, broad-shouldered rock ridges / talus berms.
+      - Wider interior islands become stepped, flat-topped table mountains (mesas) with a
+        generous concave-to-convex talus foot apron instead of pointy sugarloaf cones.
+      - Outer perimeter canyon walls connected to the map border remain at full height.
+    """
+
+    th = float(terrain_height_hu)
+    rows, cols = heights.shape
+    if th <= 1.0 or rows < 5 or cols < 5:
+        return heights
+
+    clear = np.maximum(np.asarray(route_clear_dist_hu, dtype=np.float64), 0.0)
+    if float(clear.max()) <= 1.0:
+        return heights
+
+    dx_cell = float(world_width_hu) / max(cols - 1, 1)
+    dy_cell = float(world_height_hu) / max(rows - 1, 1)
+    cell_step = 0.5 * (dx_cell + dy_cell)
+
+    # 1. Classify connected land components outside routes/pads:
+    #    components touching the map border form the outer canyon rim; strictly enclosed
+    #    components are interior valley islands.
+    land = clear > 1.0
+    rim_connected = np.zeros((rows, cols), dtype=bool)
+    queue: deque[tuple[int, int]] = deque()
+    for c in range(cols):
+        if land[0, c]:
+            rim_connected[0, c] = True
+            queue.append((0, c))
+        if land[rows - 1, c] and not rim_connected[rows - 1, c]:
+            rim_connected[rows - 1, c] = True
+            queue.append((rows - 1, c))
+    for r in range(1, rows - 1):
+        if land[r, 0] and not rim_connected[r, 0]:
+            rim_connected[r, 0] = True
+            queue.append((r, 0))
+        if land[r, cols - 1] and not rim_connected[r, cols - 1]:
+            rim_connected[r, cols - 1] = True
+            queue.append((r, cols - 1))
+    while queue:
+        r, c = queue.popleft()
+        if r > 0 and land[r - 1, c] and not rim_connected[r - 1, c]:
+            rim_connected[r - 1, c] = True
+            queue.append((r - 1, c))
+        if r + 1 < rows and land[r + 1, c] and not rim_connected[r + 1, c]:
+            rim_connected[r + 1, c] = True
+            queue.append((r + 1, c))
+        if c > 0 and land[r, c - 1] and not rim_connected[r, c - 1]:
+            rim_connected[r, c - 1] = True
+            queue.append((r, c - 1))
+        if c + 1 < cols and land[r, c + 1] and not rim_connected[r, c + 1]:
+            rim_connected[r, c + 1] = True
+            queue.append((r, c + 1))
+
+    enclosed = land & (~rim_connected)
+
+    # Measure local landform half-width R_local by propagating local peaks of `clear`
+    # within land cells (a fast geodesic max-dilation of ~1250 HU radius).
+    r_local = clear.copy()
+    dilate_steps = max(2, min(14, int(round(1250.0 / max(cell_step, 1.0)))))
+    for _ in range(dilate_steps):
+        padded = np.pad(r_local, 1, mode="edge")
+        nbr_max = np.maximum(
+            np.maximum(padded[:-2, 1:-1], padded[2:, 1:-1]),
+            np.maximum(padded[1:-1, :-2], padded[1:-1, 2:]),
+        )
+        r_local = np.where(land, np.maximum(r_local, nbr_max), 0.0)
+
+    # Also measure each strictly enclosed island's maximum inscribed radius so thin flanks
+    # reflect true landform scale while tapering cleanly at narrow tips.
+    comp_max_r = np.zeros((rows, cols), dtype=np.float64)
+    visited = np.zeros((rows, cols), dtype=bool)
+    enc_coords = np.argwhere(enclosed)
+    for start_r, start_c in enc_coords:
+        sr, sc = int(start_r), int(start_c)
+        if visited[sr, sc]:
+            continue
+        visited[sr, sc] = True
+        q: deque[tuple[int, int]] = deque([(sr, sc)])
+        members: list[tuple[int, int]] = [(sr, sc)]
+        peak_r = float(clear[sr, sc])
+        while q:
+            cr, cc = q.popleft()
+            for nr, nc in ((cr - 1, cc), (cr + 1, cc), (cr, cc - 1), (cr, cc + 1)):
+                if 0 <= nr < rows and 0 <= nc < cols and enclosed[nr, nc] and not visited[nr, nc]:
+                    visited[nr, nc] = True
+                    q.append((nr, nc))
+                    members.append((nr, nc))
+                    val = float(clear[nr, nc])
+                    if val > peak_r:
+                        peak_r = val
+        for mr, mc in members:
+            comp_max_r[mr, mc] = peak_r
+
+    # Smooth interior mask: 1.0 on strictly enclosed islands, plus smooth coverage on narrow
+    # interior rock fingers protruding between routes well away from the outer perimeter cliff.
+    grid_x, grid_y = _world_grid(world_width_hu, world_height_hu, sampling)
+    to_edge = np.minimum(world_width_hu / 2.0 - np.abs(grid_x), world_height_hu / 2.0 - np.abs(grid_y))
+    wall = np.clip(np.asarray(outer_wall_mask, dtype=np.float64), 0.0, 1.0)
+    away_from_rim = (1.0 - smoothstep(wall / 0.05)) * smoothstep((to_edge - 2400.0) / 1100.0)
+    narrow_peninsula_w = away_from_rim * (1.0 - smoothstep((r_local - 1350.0) / 950.0))
+    island_w = np.where(enclosed, 1.0, narrow_peninsula_w)
+    if float(island_w.max()) <= 1e-4:
+        return heights
+    for _ in range(2):
+        p = np.pad(island_w, 1, mode="edge")
+        avg_w = 0.25 * (p[:-2, 1:-1] + p[2:, 1:-1] + p[1:-1, :-2] + p[1:-1, 2:])
+        island_w = np.where(land, np.maximum(island_w, avg_w), island_w * 0.5)
+    island_w = np.clip(island_w * (1.0 - smoothstep((wall - 0.04) / 0.14)), 0.0, 1.0)
+    if symmetry != "none":
+        island_w = apply_symmetry(island_w, symmetry)
+
+    # Effective half-width blends local cross-section width with enclosed component scale
+    # so narrow necks stay low ridges while broad island bellies form stepped mesas.
+    eff_r = np.where(enclosed, 0.72 * r_local + 0.28 * comp_max_r, r_local)
+    if symmetry != "none":
+        eff_r = apply_symmetry(eff_r, symmetry)
+
+    # 2. Width-proportional height ceiling keeping narrow dividers clearly drivable (<20 deg)
+    #    while broader interior islands form crisp stepped mesas instead of ambiguous 30-42 deg mounds:
+    #    - Narrow divider (R <= 750 HU): gentle grassy rolling hill (slope < 20 deg).
+    #    - Broad island (R >= 1100 HU): up to 0.80 * terrain_height_hu flat-topped rocky mesa.
+    max_mesa_cap = 0.80 * th
+    mesa_regime = smoothstep((eff_r - 820.0) / 520.0)
+    gentle_cap = np.maximum(0.18 * eff_r - 12.0, 0.0)
+    tall_cap = np.maximum(0.46 * eff_r - 40.0, 0.0)
+    linear_cap = gentle_cap * (1.0 - mesa_regime) + tall_cap * mesa_regime
+    plateau_cap = smooth_min(linear_cap, np.full_like(linear_cap, max_mesa_cap), max(220.0, 0.18 * th))
+
+    # 3. Gentle rolling slope on low dividers, crisp cliff-flank + flat table-top on wide mesas.
+    gentle_run = np.clip(eff_r * 0.88, 320.0, 1200.0)
+    mesa_run = np.clip(eff_r * 0.40, 240.0, 680.0)
+    foot_run = gentle_run * (1.0 - mesa_regime) + mesa_run * mesa_regime
+    u = np.clip(clear / np.maximum(foot_run, 1.0), 0.0, 1.0)
+    s = smoothstep(u)
+    bench_w = smoothstep((eff_r - 950.0) / 550.0)
+    u_bench = (s - 0.48) / 0.16
+    stepped_profile = np.clip(s - 0.11 * bench_w * u_bench * np.exp(-u_bench * u_bench), 0.0, 1.0)
+    crown_n = (
+        0.65 * smooth_value_noise(seed, 941, world_width_hu, world_height_hu, cols, rows, 2400.0)
+        + 0.35 * smooth_value_noise(seed, 947, world_width_hu, world_height_hu, cols, rows, 960.0)
+    )
+    if symmetry != "none":
+        crown_n = apply_symmetry(crown_n, symmetry)
+    crown_mod = 0.93 + 0.14 * crown_n
+
+    mesa_rel_h = plateau_cap * stepped_profile * crown_mod
+    base_z = np.asarray(floor_base_z, dtype=np.float64)
+    cur_rel_h = np.maximum(np.asarray(heights, dtype=np.float64) - base_z, 0.0)
+
+    # Pull protruding cones down onto the clean rolling-hill or stepped-mesa envelope without
+    # creating steep 30-42 deg skirts on narrow dividers.
+    soft_env = plateau_cap * crown_mod * np.power(np.clip(u, 0.0, 1.0), 0.72)
+    mesa_upper = np.maximum(mesa_rel_h, np.minimum(cur_rel_h, soft_env))
+    blend_k = np.maximum(0.18 * plateau_cap, 48.0)
+    capped_rel = smooth_min(cur_rel_h, mesa_upper, blend_k)
+    shaped_rel = 0.55 * capped_rel + 0.45 * np.minimum(cur_rel_h, mesa_upper * 1.04)
+    final_rel = cur_rel_h * (1.0 - island_w) + shaped_rel * island_w
+    return base_z + final_rel
+
+
 __all__ = [
     "apply_outer_horizon_lip",
     "apply_symmetry",
@@ -812,6 +991,7 @@ __all__ = [
     "harmonic_embed_pads",
     "organic_coordinate_warp",
     "radial_horizon_falloff",
+    "shape_inner_islands_as_mesas",
     "smooth_min",
     "smoothstep",
     "stream_power_erosion",

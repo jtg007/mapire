@@ -167,8 +167,11 @@ def test_track_overlays_reference_displacement_faces_within_map_limits(state):
         PROFILE.path_offroad_material,
         PROFILE.ground_dirt_material,
     }
-    # A single projection keeps the grass and rock textures aligned across every tile edge.
-    assert {(side.uaxis, side.vaxis) for side in terrain_faces} == {("[1 0 0 0] 0.25", "[0 -1 0 0] 0.25")}
+    # Flat floor tiles share canonical world-space projection while steep cliff tiles get
+    # wall-aligned stretch-compensated UV axes (eliminating vertical chewing-gum stretching).
+    uv_pairs = {(side.uaxis, side.vaxis) for side in terrain_faces}
+    assert ("[1 0 0 0] 0.25", "[0 -1 0 0] 0.25") in uv_pairs
+    assert len(uv_pairs) > 1
     off = _document(_settings(tracked, route_track_width_hu=0.0))
     assert not any(e.classname == "info_overlay" for e in off.entities)
 
@@ -353,3 +356,22 @@ def test_canyon_route_edges_have_no_deep_cliff_foot_ditches(state):
         )
         berm_ditches += int(np.count_nonzero(ditch))
     assert berm_ditches < 30
+
+
+def test_interior_canyon_islands_form_mesas_not_spires_and_displacements_have_valid_normals(state):
+    from source.displacement.fidelity import check_displacement_mesh_health
+
+    terrain = generate_terrain(state)
+    field = terrain.heightfield
+    xs = np.linspace(-field.world_width_hu / 2.0, field.world_width_hu / 2.0, field.grid_width)
+    ys = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, field.grid_height)
+    gx, gy = np.meshgrid(xs, ys)
+    # Interior valley islands between routes must be capped well below full wall height (no sugarloaf spires).
+    interior = (np.abs(gx) < 8800.0) & (np.abs(gy) < 5800.0)
+    assert float(field.values[interior].max()) < 0.85 * float(state.terrain_settings.terrain_height_hu)
+    assert float(np.percentile(field.values[interior], 98.0)) < 0.65 * float(state.terrain_settings.terrain_height_hu)
+
+    doc = _document(state)
+    health = check_displacement_mesh_health(doc)
+    assert health.degenerate_triangle_count == 0
+    assert health.min_normal_z > 0.10

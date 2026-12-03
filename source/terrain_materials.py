@@ -34,18 +34,28 @@ from typing import TYPE_CHECKING
 
 from .compiler.errors import CompileRequestError
 from .material_catalog import vmt_parameters, vmt_shader
+from .procedural_textures import (
+    COUNTRY_DIRT_TRACK_MATERIAL,
+    country_dirt_track_vmt_text,
+    country_dirt_track_vtf_bytes,
+)
 
 if TYPE_CHECKING:
     from .material_catalog import MaterialCatalog
 
 ORIGINAL_CLIFF_GRASS_MATERIAL = "generic/l01/blend_rocklayered01grass_01"
+LEGACY_STOCK_SKYBOX_MATERIAL = "generic/l01/blend_rocklayered01grass_01skybox"
 SEAMLESS_CLIFF_GRASS_MATERIAL = "terrain_generator/blend_rocklayered01grass_01_seamless"
+SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL = "terrain_generator/blend_rocklayered01grass_01_skybox3d"
 SEAMLESS_DIRT_GRASS_MATERIAL = "terrain_generator/blend_dirt01grass_01_seamless"
 SEAMLESS_COAST_ROCK_GRASS_MATERIAL = "terrain_generator/blend_coast_rock_grass_seamless"
+SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL = "terrain_generator/blend_coast_rock_grass_skybox3d"
 SEAMLESS_COAST_SAND_GRASS_MATERIAL = "terrain_generator/blend_coast_sand_grass_seamless"
 SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL = "terrain_generator/blend_alpine_snow_rock_seamless"
+SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL = "terrain_generator/blend_alpine_snow_rock_skybox3d"
 SEAMLESS_ALPINE_SNOW_ROAD_MATERIAL = "terrain_generator/blend_alpine_snow_road_seamless"
 SEAMLESS_MESA_CLIFF_DIRT_MATERIAL = "terrain_generator/blend_mesa_cliff_dirt_seamless"
+SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL = "terrain_generator/blend_mesa_cliff_dirt_skybox3d"
 SEAMLESS_MESA_DIRT_ROAD_MATERIAL = "terrain_generator/blend_mesa_dirt_road_seamless"
 CLIFF_BASETEXTURE = "johnshandy/world/isle_hilltopgrass01"
 CLIFF_BASETEXTURE2 = "generic/l04/l04_cliff_a01"
@@ -61,8 +71,10 @@ MESA_CLIFF_BASETEXTURE2 = "nature/cliff/stone_cliff_colorado"
 MESA_ROAD_BASETEXTURE2 = "silk/silk_ground_06b"
 CLIFF_BASETEXTURE_SIZE_PX = 2048
 CLIFF_BASETEXTURE2_SIZE_PX = 1024
-SEAMLESS_CLIFF_REPEAT_HU = 512.0  # 0.25 HU/texel on 2048 grass; 4x fewer cliff repeats on tall walls
-SEAMLESS_CLIFF_GRASS_SCALE = 1.0 / SEAMLESS_CLIFF_REPEAT_HU  # 0.001953125
+SEAMLESS_CLIFF_REPEAT_HU = 640.0  # 0.3125 HU/texel on 2048 grass; 6.25x fewer cliff repeats vs 256 HU on tall walls
+SEAMLESS_CLIFF_GRASS_SCALE = 1.0 / SEAMLESS_CLIFF_REPEAT_HU  # 0.0015625
+SKYBOX_3D_SCALE = 16.0
+SEAMLESS_SKYBOX_3D_SCALE = SEAMLESS_CLIFF_GRASS_SCALE * SKYBOX_3D_SCALE  # 0.025 -> exact 1:1 world scale across seam
 
 
 def seamless_cliff_grass_vmt_text() -> str:
@@ -210,15 +222,109 @@ def seamless_mesa_dirt_road_vmt_text() -> str:
     )
 
 
+def seamless_cliff_grass_skybox_vmt_text() -> str:
+    """Shader-identical 1:16 3D-skybox twin of :func:`seamless_cliff_grass_vmt_text`.
+
+    Uses the exact same ``$basetexture``, ``$basetexture2``, and Source-2013 ``$seamless_scale``
+    triplanar shader (scaled by 16x for 1:16 skybox coordinates) without ``%detailtype``,
+    ``$bumpmap``, or ``WorldVertexTransition_HDR_DX9`` ``detail/detailhdr`` wash-out, so the
+    3D skybox mountains match the main canyon walls seamlessly in color, scale, and lighting.
+    """
+
+    return (
+        '"WorldVertexTransition"\n'
+        "{\n"
+        f'\t"$basetexture" "{CLIFF_BASETEXTURE}"\n'
+        f'\t"$basetexture2" "{CLIFF_BASETEXTURE2}"\n'
+        f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
+        '\t"$surfaceprop" "grass"\n'
+        '\t"$surfaceprop2" "boulder"\n'
+        '\t"%tooltexture" "Generic/L01/L01_grass_01"\n'
+        '\t"%keywords" "empires"\n'
+        "}\n"
+    )
+
+
+def seamless_coast_rock_grass_skybox_vmt_text() -> str:
+    """Shader-identical 1:16 3D-skybox twin of :func:`seamless_coast_rock_grass_vmt_text`."""
+
+    return (
+        '"WorldVertexTransition"\n'
+        "{\n"
+        f'\t"$basetexture" "{CLIFF_BASETEXTURE}"\n'
+        f'\t"$basetexture2" "{COAST_ROCK_BASETEXTURE2}"\n'
+        f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
+        '\t"$surfaceprop" "grass"\n'
+        '\t"$surfaceprop2" "boulder"\n'
+        '\t"%tooltexture" "Generic/L01/L01_grass_01"\n'
+        '\t"%keywords" "empires"\n'
+        "}\n"
+    )
+
+
+def seamless_alpine_snow_rock_skybox_vmt_text() -> str:
+    """Shader-identical 1:16 3D-skybox twin of :func:`seamless_alpine_snow_rock_vmt_text`."""
+
+    return (
+        '"WorldVertexTransition"\n'
+        "{\n"
+        f'\t"$basetexture" "{ALPINE_SNOW_BASETEXTURE}"\n'
+        f'\t"$basetexture2" "{ALPINE_ROCK_BASETEXTURE2}"\n'
+        f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
+        '\t"$surfaceprop" "snow"\n'
+        '\t"$surfaceprop2" "boulder"\n'
+        '\t"%keywords" "empires"\n'
+        "}\n"
+    )
+
+
+def seamless_mesa_cliff_dirt_skybox_vmt_text() -> str:
+    """Shader-identical 1:16 3D-skybox twin of :func:`seamless_mesa_cliff_dirt_vmt_text`."""
+
+    return (
+        '"WorldVertexTransition"\n'
+        "{\n"
+        f'\t"$basetexture" "{MESA_FLOOR_BASETEXTURE}"\n'
+        f'\t"$basetexture2" "{MESA_CLIFF_BASETEXTURE2}"\n'
+        f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
+        '\t"$surfaceprop" "dirt"\n'
+        '\t"$surfaceprop2" "boulder"\n'
+        '\t"%keywords" "empires"\n'
+        "}\n"
+    )
+
+
 CUSTOM_TERRAIN_MATERIALS: dict[str, str] = {
     SEAMLESS_CLIFF_GRASS_MATERIAL: seamless_cliff_grass_vmt_text(),
+    SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL: seamless_cliff_grass_skybox_vmt_text(),
     SEAMLESS_DIRT_GRASS_MATERIAL: seamless_dirt_grass_vmt_text(),
     SEAMLESS_COAST_ROCK_GRASS_MATERIAL: seamless_coast_rock_grass_vmt_text(),
+    SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL: seamless_coast_rock_grass_skybox_vmt_text(),
     SEAMLESS_COAST_SAND_GRASS_MATERIAL: seamless_coast_sand_grass_vmt_text(),
     SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL: seamless_alpine_snow_rock_vmt_text(),
+    SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL: seamless_alpine_snow_rock_skybox_vmt_text(),
     SEAMLESS_ALPINE_SNOW_ROAD_MATERIAL: seamless_alpine_snow_road_vmt_text(),
     SEAMLESS_MESA_CLIFF_DIRT_MATERIAL: seamless_mesa_cliff_dirt_vmt_text(),
+    SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL: seamless_mesa_cliff_dirt_skybox_vmt_text(),
     SEAMLESS_MESA_DIRT_ROAD_MATERIAL: seamless_mesa_dirt_road_vmt_text(),
+    COUNTRY_DIRT_TRACK_MATERIAL: country_dirt_track_vmt_text(),
+}
+
+_CUSTOM_TERRAIN_VTFS = {
+    COUNTRY_DIRT_TRACK_MATERIAL: country_dirt_track_vtf_bytes,
+}
+
+_STATIC_SKYBOX_3D_TWINS: dict[str, str] = {
+    ORIGINAL_CLIFF_GRASS_MATERIAL: SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL,
+    LEGACY_STOCK_SKYBOX_MATERIAL: SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL,
+    SEAMLESS_CLIFF_GRASS_MATERIAL: SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL,
+    SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL: SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL,
+    SEAMLESS_COAST_ROCK_GRASS_MATERIAL: SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL,
+    SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL: SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL,
+    SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL: SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL,
+    SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL: SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL,
+    SEAMLESS_MESA_CLIFF_DIRT_MATERIAL: SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL,
+    SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL: SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL,
 }
 
 # Deterministic runtime-registered wrapper VMTs for arbitrary user-selected materials.
@@ -254,26 +360,51 @@ def build_seamless_wrapper_vmt(source_vmt_text: str, *, repeat_hu: float = SEAML
     if "$basetexture2" in params:
         lines.append(f'\t"$basetexture2" "{params["$basetexture2"]}"')
     lines.append(f'\t"$seamless_scale" "{scale:.8f}"')
+    has_detail = "%detailtype" in params
     for key in ("%detailtype", "$surfaceprop", "$surfaceprop2", "%tooltexture", "%keywords"):
         if key in params:
             lines.append(f'\t"{key}" "{params[key]}"')
+    if not has_detail and params.get("$surfaceprop", "").strip().lower() == "grass":
+        lines.append('\t"%detailtype" "tropicvendetta_grass01"')
     if "%keywords" not in params:
         lines.append('\t"%keywords" "empires"')
     lines.append("}")
     return "\n".join(lines) + "\n"
 
 
-def build_skybox_3d_wrapper_vmt(source_vmt_text: str) -> str:
-    """Create a 3D-skybox-safe VMT without ``%detailtype`` (no giant 16x grass sprites in skybox)."""
+def build_skybox_3d_wrapper_vmt(
+    source_vmt_text: str,
+    *,
+    skybox_scale: float = SKYBOX_3D_SCALE,
+    main_repeat_hu: float | None = None,
+) -> str:
+    """Create a shader-matched 1:16 3D-skybox VMT with exact textures & triplanar scale.
+
+    Strips ``%detailtype`` (no giant 16x grass sprites in skybox), ``$bumpmap*``, ``$detail*``,
+    and HDR-washout sub-blocks, and applies ``$seamless_scale`` scaled by ``skybox_scale``
+    so 1:16 mountain slopes share identical color, lighting response, and texel density with
+    the main map without vertical UV stretching.
+    """
 
     shader = vmt_shader(source_vmt_text) or "WorldVertexTransition"
     params = vmt_parameters(source_vmt_text)
     base1 = params.get("$basetexture")
     if not base1:
         raise ValueError("source VMT has no $basetexture")
+    if main_repeat_hu is not None and math.isfinite(float(main_repeat_hu)) and float(main_repeat_hu) > 0.0:
+        main_scale = 1.0 / float(main_repeat_hu)
+    else:
+        raw_scale = params.get("$seamless_scale")
+        try:
+            parsed_scale = float(raw_scale) if raw_scale is not None else SEAMLESS_CLIFF_GRASS_SCALE
+        except ValueError:
+            parsed_scale = SEAMLESS_CLIFF_GRASS_SCALE
+        main_scale = parsed_scale if math.isfinite(parsed_scale) and parsed_scale > 0.0 else SEAMLESS_CLIFF_GRASS_SCALE
+    sky_seamless_scale = main_scale * float(skybox_scale)
     lines = [f'"{shader}"', "{", f'\t"$basetexture" "{base1}"']
     if "$basetexture2" in params:
         lines.append(f'\t"$basetexture2" "{params["$basetexture2"]}"')
+    lines.append(f'\t"$seamless_scale" "{sky_seamless_scale:.8f}"')
     for key in ("$surfaceprop", "$surfaceprop2", "%tooltexture", "%keywords"):
         if key in params:
             lines.append(f'\t"{key}" "{params[key]}"')
@@ -340,22 +471,28 @@ def resolve_skybox_3d_material(
     *,
     catalog: MaterialCatalog | None = None,
 ) -> str:
-    """Return a ``%detailtype``-free material suitable for the 1:16 3D skybox ring."""
+    """Return a shader-matched, ``%detailtype``-free 1:16 3D-skybox material for ``material``."""
 
-    key = _normalize_material(material)
-    key = _DYNAMIC_SOURCE_ORIGIN.get(key, key)
-    if key in (ORIGINAL_CLIFF_GRASS_MATERIAL, SEAMLESS_CLIFF_GRASS_MATERIAL):
-        return "generic/l01/blend_rocklayered01grass_01skybox"
-    vmt_text = _lookup_vmt_text(key, catalog)
+    raw_key = _normalize_material(material)
+    if not raw_key:
+        return raw_key
+    # Keep custom repeat scale if caller passed a dynamic seamless wrapper (`terrain_generator/s_*`).
+    dynamic_vmt = _DYNAMIC_TERRAIN_MATERIALS.get(raw_key)
+    origin_key = _DYNAMIC_SOURCE_ORIGIN.get(raw_key, raw_key)
+    if dynamic_vmt is None and origin_key in _STATIC_SKYBOX_3D_TWINS:
+        return _STATIC_SKYBOX_3D_TWINS[origin_key]
+    vmt_text = dynamic_vmt if dynamic_vmt is not None else _lookup_vmt_text(origin_key, catalog)
     if vmt_text is None:
-        return key
+        if origin_key in _STATIC_SKYBOX_3D_TWINS:
+            return _STATIC_SKYBOX_3D_TWINS[origin_key]
+        return origin_key
     params = vmt_parameters(vmt_text)
-    if "%detailtype" not in params and "$seamless_scale" not in params:
-        return key
     if "$basetexture" not in params:
-        return key
+        return origin_key
     wrapped = build_skybox_3d_wrapper_vmt(vmt_text)
-    digest = hashlib.sha256(f"skybox3d:{key}".encode("utf-8")).hexdigest()[:8]
+    # Include scale in digest so custom main repeat_hu gets its own matched 1:16 skybox wrapper.
+    scale_sig = params.get("$seamless_scale", f"{SEAMLESS_CLIFF_GRASS_SCALE:.8f}")
+    digest = hashlib.sha256(f"skybox3d:{origin_key}:{scale_sig}".encode("utf-8")).hexdigest()[:8]
     out_name = f"terrain_generator/k_{digest}"
     return register_dynamic_terrain_material(out_name, wrapped)
 
@@ -373,6 +510,16 @@ def custom_terrain_vmt_text(material_name: str) -> str | None:
     """Return generated VMT contents for ``material_name``, or ``None`` if not a custom terrain material."""
 
     return _all_custom_materials().get(_normalize_material(material_name))
+
+
+def custom_terrain_vtf_bytes(texture_name: str) -> bytes | None:
+    """Return generated VTF bytes for a procedural custom texture, or ``None``."""
+
+    key = _normalize_material(texture_name)
+    if key.endswith(".vtf"):
+        key = key[:-4]
+    provider = _CUSTOM_TERRAIN_VTFS.get(key)
+    return None if provider is None else provider()
 
 
 def referenced_custom_terrain_materials(vmf_text: str) -> tuple[str, ...]:
@@ -399,19 +546,41 @@ def install_custom_terrain_materials(root_dir: Path, vmf_text: str | None = None
         try:
             if target.is_file() and target.read_text(encoding="utf-8", errors="replace") == content:
                 written.append(target)
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-            try:
-                with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                    handle.write(content)
-                os.replace(temporary, target)
-            except BaseException:
-                Path(temporary).unlink(missing_ok=True)
-                raise
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+                try:
+                    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                        handle.write(content)
+                    os.replace(temporary, target)
+                except BaseException:
+                    Path(temporary).unlink(missing_ok=True)
+                    raise
+                written.append(target)
         except OSError as error:
             raise CompileRequestError("custom_terrain_vmt_write_failed", f"cannot write {target}: {error}") from error
-        written.append(target)
+        vtf_provider = _CUSTOM_TERRAIN_VTFS.get(name)
+        if vtf_provider is not None:
+            vtf_bytes = vtf_provider()
+            vtf_target = Path(root_dir) / "materials" / f"{name}.vtf"
+            try:
+                if vtf_target.is_file() and vtf_target.read_bytes() == vtf_bytes:
+                    written.append(vtf_target)
+                else:
+                    vtf_target.parent.mkdir(parents=True, exist_ok=True)
+                    descriptor, temporary = tempfile.mkstemp(prefix=f".{vtf_target.name}.", dir=vtf_target.parent)
+                    try:
+                        with os.fdopen(descriptor, "wb") as handle:
+                            handle.write(vtf_bytes)
+                        os.replace(temporary, vtf_target)
+                    except BaseException:
+                        Path(temporary).unlink(missing_ok=True)
+                        raise
+                    written.append(vtf_target)
+            except OSError as error:
+                raise CompileRequestError(
+                    "custom_terrain_vtf_write_failed", f"cannot write {vtf_target}: {error}"
+                ) from error
     return tuple(written)
 
 
@@ -420,22 +589,38 @@ __all__ = [
     "CLIFF_BASETEXTURE2",
     "CLIFF_BASETEXTURE_SIZE_PX",
     "CLIFF_BASETEXTURE2_SIZE_PX",
+    "COUNTRY_DIRT_TRACK_MATERIAL",
     "CUSTOM_TERRAIN_MATERIALS",
     "DIRT_BASETEXTURE",
     "DIRT_BASETEXTURE2",
+    "LEGACY_STOCK_SKYBOX_MATERIAL",
     "ORIGINAL_CLIFF_GRASS_MATERIAL",
+    "SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL",
+    "SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL",
     "SEAMLESS_CLIFF_GRASS_MATERIAL",
     "SEAMLESS_CLIFF_GRASS_SCALE",
+    "SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL",
     "SEAMLESS_CLIFF_REPEAT_HU",
+    "SEAMLESS_COAST_ROCK_GRASS_MATERIAL",
+    "SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL",
     "SEAMLESS_DIRT_GRASS_MATERIAL",
+    "SEAMLESS_MESA_CLIFF_DIRT_MATERIAL",
+    "SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL",
+    "SEAMLESS_SKYBOX_3D_SCALE",
+    "SKYBOX_3D_SCALE",
     "build_seamless_wrapper_vmt",
     "build_skybox_3d_wrapper_vmt",
     "custom_terrain_vmt_text",
+    "custom_terrain_vtf_bytes",
     "install_custom_terrain_materials",
     "referenced_custom_terrain_materials",
     "register_dynamic_terrain_material",
     "resolve_seamless_material",
     "resolve_skybox_3d_material",
+    "seamless_alpine_snow_rock_skybox_vmt_text",
+    "seamless_cliff_grass_skybox_vmt_text",
     "seamless_cliff_grass_vmt_text",
+    "seamless_coast_rock_grass_skybox_vmt_text",
     "seamless_dirt_grass_vmt_text",
+    "seamless_mesa_cliff_dirt_skybox_vmt_text",
 ]

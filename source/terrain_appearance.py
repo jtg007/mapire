@@ -33,13 +33,19 @@ import numpy as np
 
 from core import HeightField, ProjectState, TerrainResult
 from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placements, propose_props
-from core.track_geometry import track_polylines
+from core.track_geometry import meander_polyline, track_polylines
 
 from .displacement.builder import BASE_TEXTURE_SCALE
 from .empires_starter import DEFAULT_EMPIRES_STARTER_PROFILE, EmpiresStarterProfile, starter_surface
 from .material_catalog import MaterialCatalog, MaterialCatalogError
-from .path_overlays import TRACK_MATERIAL, TRACK_REPEAT_U, TRACK_V_RANGE, TRACK_VISIBLE_WIDTH_FRACTION
-from .terrain_materials import custom_terrain_vmt_text
+from .path_overlays import (
+    TRACK_MATERIAL,
+    TRACK_REPEAT_U,
+    TRACK_V_RANGE,
+    TRACK_VISIBLE_WIDTH_FRACTION,
+    track_v_range_for_material,
+)
+from .terrain_materials import custom_terrain_vmt_text, custom_terrain_vtf_bytes
 from .vtf_read import VTFError, read_header, read_vtf_mip
 
 # Calibrated on the in-game overhead (see module docstring): gain per brightness unit.
@@ -213,6 +219,8 @@ class GameTextureSource:
             if key in self._textures:
                 return self._textures[key]
         raw = self._catalog.read_file(f"materials/{key[0]}.vtf")
+        if raw is None:
+            raw = custom_terrain_vtf_bytes(key[0])
         if raw is None:
             loaded: Texture | None = None
         else:
@@ -666,12 +674,16 @@ def _paint_tracks(colour, state, textures, px_hu, xs, ys, width_hu, *, main_only
     texture_probe = textures.texture(track_material, 1 << 16)
     if texture_probe is None:
         raise AppearanceError(f"texture not found in the game files: {track_material}")
-    lines = track_polylines(state, clearance_hu=width_hu * 0.4, main_only=main_only)
-    if not lines:
-        return
     decal_width = width_hu / TRACK_VISIBLE_WIDTH_FRACTION
-    texture = textures.texture(track_material, _mip_budget(texture_probe.full_width, decal_width / px_hu))
     half = decal_width / 2.0
+    raw_lines = track_polylines(state, clearance_hu=width_hu * 0.4, main_only=main_only)
+    if not raw_lines:
+        return
+    lines = tuple(
+        meander_polyline(line, amplitude_hu=min(215.0, half * 0.65), seed=int(state.seed))
+        for line in raw_lines
+    )
+    texture = textures.texture(track_material, _mip_budget(texture_probe.full_width, decal_width / px_hu))
     half_f32 = np.float32(half)
     x0, y0 = float(xs[0]), float(ys[0])
     rows, cols = int(ys.shape[0]), int(xs.shape[0])
@@ -679,8 +691,9 @@ def _paint_tracks(colour, state, textures, px_hu, xs, ys, width_hu, *, main_only
     best_a = np.zeros((rows, cols), dtype=np.float32)
     full_w_f32 = np.float32(texture.full_width)
     full_h_f32 = np.float32(texture.full_height)
-    v0_f32 = np.float32(TRACK_V_RANGE[0])
-    v_span_f32 = np.float32(TRACK_V_RANGE[1] - TRACK_V_RANGE[0])
+    v_range = track_v_range_for_material(track_material)
+    v0_f32 = np.float32(v_range[0])
+    v_span_f32 = np.float32(v_range[1] - v_range[0])
     for line in lines:
         lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(line, line[1:])]
         # Piece boundaries along the whole line, as build_path_overlays cuts them (repeat = decal width).

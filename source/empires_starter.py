@@ -17,17 +17,44 @@ from typing import Iterable
 import numpy as np
 
 from core import Base, CoreError, EndpointKind, Faction, HeightField, Point2D, ProjectState, Resource, RouteType, TerrainResult, TerrainStyle, ensure_valid, landscape_profile
+from core.skybox_settings import (
+    DEFAULT_FOG_MAX_DENSITY,
+    clamp_fog_max_density,
+    derive_secondary_fog_color,
+    sun_fog_direction,
+)
 from core.texture_settings import BUILTIN_TEXTURE_PRESETS, SLOPE_BLEND_BAND_DEG
 
 from .errors import SourceExportError
-from .base_dressing import BaseDressingAnchor, build_base_dressing_entities
+from .base_dressing import BaseDressingAnchor, build_base_dressing_entities, embed_starter_building_z
 from .bsp_budget import estimate_generated_usage
-from .displacement.alpha import altitude_alpha_mask, base_apron_alpha_mask, beach_sand_alpha_mask, combine_alpha_masks, patch_alpha_mask, route_alpha_mask, shoreline_alpha_mask, slope_alpha_mask
+from .displacement.alpha import (
+    altitude_alpha_mask,
+    base_apron_alpha_mask,
+    beach_sand_alpha_mask,
+    building_foundation_apron_alpha_mask,
+    combine_alpha_masks,
+    patch_alpha_mask,
+    route_alpha_mask,
+    shoreline_alpha_mask,
+    slope_alpha_mask,
+)
 from .compiler.detail_vbsp import DETAIL_VBSP_NAME
+from .compiler.lighting import (
+    DEFAULT_AMBIENT_LIGHT,
+    DEFAULT_SUN_LIGHT,
+    DEFAULT_SUN_PITCH_DEGREES,
+    DEFAULT_SUN_SPREAD_ANGLE,
+    DEFAULT_SUN_YAW_DEGREES,
+    compute_dynamic_skybox_fog_distances,
+    compute_valley_sun_angles,
+    synchronize_sky_camera_fog,
+)
 from core.props import PropSettings, all_prop_placements, propose_props, tree_rock_min_distance_hu, vista_blockade_placements
 from core.terrain.canyon import VistaOpening, canyon_vista_openings, vista_opening_mask
 from core.terrain.generator import endpoint_points
 from core.terrain.noise import smooth_value_noise
+from core.terrain.skybox_ring import SkyboxRingSettings
 from .material_catalog import MaterialCatalog
 from .path_overlays import TRACK_MATERIAL, build_path_overlays
 from .prop_catalog import build_prop_entities
@@ -42,7 +69,7 @@ from .size_budget import (
 from .vmf.document import VMFDocument, VMFEntity, VersionInfo, Visgroup, World
 from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import VMFWriter, format_float
-from .skybox_2d import SkyboxAtmosphere
+from .skybox_2d import SkyboxAtmosphere, resolve_skybox_horizon_color
 from .skybox_3d import build_skybox_3d
 from .terrain_materials import (
     SEAMLESS_CLIFF_GRASS_MATERIAL,
@@ -110,29 +137,29 @@ class EmpiresStarterProfile:
     # per-map choices of the officials (500-12000 / 10000-45000), not engine rules.
     # Official Empires 2048x2048 HDR+LDR skybox (emp_cyclopean) with CLAMP_S/T set so the zenith has no cube seam.
     skyname: str = "sky20"
-    sun_light: str = "255 224 176 460"
-    ambient_light: str = "150 182 222 215"
-    sun_pitch_degrees: float = -28.0
-    sun_yaw_degrees: float = 138.0
+    sun_light: str = DEFAULT_SUN_LIGHT
+    ambient_light: str = DEFAULT_AMBIENT_LIGHT
+    sun_pitch_degrees: float = DEFAULT_SUN_PITCH_DEGREES
+    sun_yaw_degrees: float = DEFAULT_SUN_YAW_DEGREES
     # D-140: env_sun sprite aligned with light_environment (emp_arid/emp_canyon keys).
     env_sun_enabled: bool = True
-    env_sun_color: str = "255 240 186"
+    env_sun_color: str = "255 242 198"
     env_sun_size: int = 12
     fog_enabled: bool = True
-    fog_color: str = "162 178 196"
+    fog_color: str = "174 202 230"
     fog_start_hu: float = 3500.0
     fog_end_hu: float = 16000.0
     # D-139: 1:16 3D-skybox mountain/horizon ring around the map perimeter.
-    # Official Empires BSPs (8/8 with fog + 3D skybox) use identical 1:1 world-HU
-    # fogstart/fogend/fogcolor on env_fog_controller and sky_camera.
+    # Dynamic fogstart/fogend place fogend behind the outermost 3D-skybox peaks with
+    # fogmaxdensity capped in [0.68, 0.75] so distant mountains retain sunlight and rock detail.
     enable_3d_skybox: bool = True
     sky_fog_start_hu: float | None = None
     sky_fog_end_hu: float | None = None
-    # HDR tonemapping via env_tonemap_controller + logic_auto (tuned to emp_canyon so sky never blows out white).
+    # HDR tonemapping via env_tonemap_controller + logic_auto for crisp daylight contrast without sky blowout.
     tonemap_enabled: bool = True
-    tonemap_min_exposure: float = 0.45
-    tonemap_max_exposure: float = 0.85
-    tonemap_bloom_scale: float = 0.20
+    tonemap_min_exposure: float = 0.78
+    tonemap_max_exposure: float = 1.16
+    tonemap_bloom_scale: float = 0.18
     tonemap_rate: float = 0.25
     shadow_distance_hu: float = 512.0
     soundscape: str | None = "d1_canals.util_windgusts"
@@ -578,14 +605,24 @@ def _extra_resources(
 
 
 def _effective_alpha_mask(
-    field: HeightField, profile: EmpiresStarterProfile, alpha_mask: HeightField | None
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+    alpha_mask: HeightField | None,
+    *,
+    seed: int = 0,
 ) -> HeightField | None:
-    """Combine the caller mask with the profile slope blend (per-node maximum)."""
+    """Combine the caller mask with the multi-scale fractal-modulated slope blend (per-node maximum)."""
 
     if profile.slope_blend_degrees is None:
         return alpha_mask
     start, full = profile.slope_blend_degrees
-    slope = slope_alpha_mask(field, start_degrees=float(start), full_degrees=float(full))
+    slope = slope_alpha_mask(
+        field,
+        start_degrees=float(start),
+        full_degrees=float(full),
+        seed=seed,
+        fractal_noise_strength=1.0,
+    )
     return slope if alpha_mask is None else combine_alpha_masks(alpha_mask, slope)
 
 
@@ -666,14 +703,18 @@ def _apply_cliff_moss_pockets(
     fine = smooth_value_noise(
         seed, 137, field.world_width_hu, field.world_height_hu, field.grid_width, field.grid_height, 540.0
     )
-    sym = 0.65 * (0.5 * (broad + broad[::-1, ::-1])) + 0.35 * (0.5 * (fine + fine[::-1, ::-1]))
-    pocket = np.clip((sym - 0.48) / 0.28, 0.0, 1.0)
+    xs_m = np.linspace(-field.world_width_hu / 2.0, field.world_width_hu / 2.0, field.grid_width)
+    ys_m = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, field.grid_height)
+    gx_m, gy_m = np.meshgrid(xs_m, ys_m)
+    ob_streak = 0.5 + 0.5 * np.cos((gx_m * 0.857 - gy_m * 0.515) * 0.0028 + (gx_m * 0.515 + gy_m * 0.857) * 0.0009)
+    sym = 0.52 * (0.5 * (broad + broad[::-1, ::-1])) + 0.30 * (0.5 * (fine + fine[::-1, ::-1])) + 0.18 * ob_streak
+    pocket = np.clip((sym - 0.42) / 0.28, 0.0, 1.0)
     pocket = pocket * pocket * (3.0 - 2.0 * pocket)
-    # Strongest on 28-54 deg benches/pockets, tapering cleanly to 0 on sheer >64 deg walls.
-    ledge_weight = np.clip((64.0 - slope_deg) / 26.0, 0.0, 1.0)
-    wall_only = np.clip((alpha_mask.values - 0.55) / 0.35, 0.0, 1.0)
+    # Strongest on 26-58 deg benches/erosion pockets, tapering cleanly to 0 on sheer >68 deg walls.
+    ledge_weight = np.clip((68.0 - slope_deg) / 28.0, 0.0, 1.0)
+    wall_only = np.clip((alpha_mask.values - 0.52) / 0.34, 0.0, 1.0)
     inside_seam = 1.0 - np.clip(perimeter_rock.values, 0.0, 1.0)
-    reduction = 0.46 * pocket * ledge_weight * wall_only * inside_seam
+    reduction = 0.56 * pocket * ledge_weight * wall_only * inside_seam
     blended = alpha_mask.values - reduction
     # On steep rock (>= 32 deg) stay >= 0.52 so grass detail sprites never spawn sideways on cliffs.
     blended = np.where(slope_deg >= 32.0, np.maximum(blended, np.minimum(alpha_mask.values, 0.52)), blended)
@@ -811,6 +852,39 @@ def starter_surface(
                 peak_strength=min(1.0, 0.82 * wear_scale),
                 seed=project_state.seed,
             )
+            # Soft worn dirt/gravel grounding aprons directly under barracks/refinery/commander pads
+            # so concrete foundations merge smoothly into the yard with zero sharp grass edges.
+            if project_state.be_base is not None and project_state.nf_base is not None:
+                bldg_boxes: list[tuple[float, float, float]] = []
+                for base_a, base_b in (
+                    (project_state.be_base, project_state.nf_base),
+                    (project_state.nf_base, project_state.be_base),
+                ):
+                    yaw_rad = math.atan2(base_b.y - base_a.y, base_b.x - base_a.x)
+                    fwd_x, fwd_y = math.cos(yaw_rad), math.sin(yaw_rad)
+                    rgt_x, rgt_y = -fwd_y, fwd_x
+                    ax, ay = float(base_a.x), float(base_a.y)
+                    bldg_boxes.append((ax, ay, profile.commander_half_extent_hu + 96.0))
+                    if profile.building_layout == "behind":
+                        bx = ax - fwd_x * profile.building_spacing_hu
+                        by = ay - fwd_y * profile.building_spacing_hu
+                        sx = rgt_x * profile.behind_lateral_offset_hu
+                        sy = rgt_y * profile.behind_lateral_offset_hu
+                        bldg_boxes.append((bx + sx, by + sy, profile.building_half_extent_hu + 64.0))
+                        bldg_boxes.append((bx - sx, by - sy, profile.building_half_extent_hu + 64.0))
+                    else:
+                        sx = rgt_x * profile.building_spacing_hu
+                        sy = rgt_y * profile.building_spacing_hu
+                        bldg_boxes.append((ax + sx, ay + sy, profile.building_half_extent_hu + 64.0))
+                        bldg_boxes.append((ax - sx, ay - sy, profile.building_half_extent_hu + 64.0))
+                bldg_apron = building_foundation_apron_alpha_mask(
+                    field,
+                    tuple(bldg_boxes),
+                    peak_strength=min(1.0, 0.90 * wear_scale),
+                    fade_extra_hu=320.0,
+                    seed=project_state.seed,
+                )
+                dirt_mask = combine_alpha_masks(dirt_mask, bldg_apron)
         eff_track_width, track_main_only = effective_track_options(project_state)
         if project_state.routes and eff_track_width > 0.0:
             bed_routes = project_state.routes
@@ -825,12 +899,14 @@ def starter_surface(
                 track_bed = route_alpha_mask(
                     field,
                     bed_routes,
-                    core_width_hu=max(72.0, eff_track_width * 0.55),
-                    fade_width_hu=max(96.0, eff_track_width * 0.75),
+                    core_width_hu=max(76.0, eff_track_width * 0.42),
+                    fade_width_hu=max(160.0, eff_track_width * 0.90),
                     endpoint_points=endpoint_points(project_state),
-                    jitter_hu=96.0,
+                    jitter_hu=195.0,
                     seed=project_state.seed,
-                    strength=min(1.0, 0.62 * wear_scale),
+                    strength=min(1.0, 0.56 * wear_scale),
+                    double_track_wear=0.64,
+                    meander_hu=215.0,
                 )
                 gy, gx = np.gradient(
                     np.asarray(field.values, dtype=np.float64),
@@ -846,14 +922,16 @@ def starter_surface(
                 )
                 dirt_mask = track_bed if dirt_mask is None else combine_alpha_masks(dirt_mask, track_bed)
         if dirt_mask is not None and float(np.asarray(dirt_mask.values).max()) > 0.0:
-            alpha_mask = dirt_mask if alpha_mask is None else combine_alpha_masks(alpha_mask, dirt_mask)
+            # Keep road/yard earth strictly on its dedicated path_alpha_mask (identical grass at alpha=0)
+            # instead of polluting cliff-rock alpha_mask with pale cliff rock along valley roads!
+            path_alpha = dirt_mask
             dirt_material = profile.ground_dirt_material
     effective_profile = profile
     if look is not None and profile.slope_blend_degrees is not None:
         start_deg = float(look.slope_threshold_degrees)
         full_deg = min(89.0, start_deg + SLOPE_BLEND_BAND_DEG)
         effective_profile = replace(profile, slope_blend_degrees=(start_deg, full_deg))
-    effective_alpha = _effective_alpha_mask(field, effective_profile, alpha_mask)
+    effective_alpha = _effective_alpha_mask(field, effective_profile, alpha_mask, seed=project_state.seed)
     if look is not None and float(look.altitude_blend_strength) > 0.0:
         alt_mask = altitude_alpha_mask(field, strength=float(look.altitude_blend_strength))
         effective_alpha = alt_mask if effective_alpha is None else combine_alpha_masks(effective_alpha, alt_mask)
@@ -1061,8 +1139,16 @@ def _placement(
             commander_origin=_origin(
                 field, *commander_xy, profile.nf_commander_height_hu if base.faction is NF else 0.0
             ),
-            barracks_origin=_origin(field, *barracks_xy),
-            refinery_origin=_origin(field, *refinery_xy),
+            barracks_origin=(
+                float(barracks_xy[0]),
+                float(barracks_xy[1]),
+                embed_starter_building_z(field, barracks_xy[0], barracks_xy[1], profile.building_half_extent_hu),
+            ),
+            refinery_origin=(
+                float(refinery_xy[0]),
+                float(refinery_xy[1]),
+                embed_starter_building_z(field, refinery_xy[0], refinery_xy[1], profile.building_half_extent_hu),
+            ),
         )
     return StarterDiagnostic(
         "no_valid_build_patch",
@@ -1120,7 +1206,11 @@ def _vehicle_factory_origin(
                 for origin, target in lanes
             ):
                 continue
-            return _origin(field, x, y)
+            return (
+                float(x),
+                float(y),
+                embed_starter_building_z(field, x, y, profile.factory_flat_half_extent_hu),
+            )
     return None
 
 
@@ -1136,7 +1226,7 @@ def _entity_visgroup(entity: VMFEntity) -> int:
         return entity.visgroup_id
     if entity.classname in ("info_overlay", "infodecal"):
         return _TRACKS_GROUP.id
-    if entity.classname == "prop_static":
+    if entity.classname in ("prop_static", "info_lighting"):
         return _PROPS_GROUP.id
     if entity.classname.startswith("emp_"):
         return _GAMEPLAY_GROUP.id
@@ -1263,15 +1353,16 @@ def build_empires_starter_document(
             base_brush_depth_hu=max(1.0, terrain_result.max_height_hu - terrain_result.min_height_hu + 1.0),
             material=surface.material,
             path_material=surface.path_material,
-            path_max_slope_degrees=24.0 if (
+            path_max_slope_degrees=32.0 if (
                 surface.path_material is not None
-                and surface.path_alpha_mask is None
+                and surface.water_level_hu is None
                 and float(project_state.terrain_settings.route_path_width_hu) <= 0.0
             ) else None,
             seabed_material=surface.seabed_material,
             seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,
-            # A shared world-space projection keeps grass and rock continuous at tile edges.
-            compensate_slope_texture=False,
+            # Wall-aligned UV axes on steep cliff tiles eliminate vertical texture stretching,
+            # while flat/gentle tiles keep canonical [1 0 0 0] / [0 -1 0 0] world projection.
+            compensate_slope_texture=True,
         ),
         alpha_mask=surface.alpha_mask,
         path_mask=surface.path_mask,
@@ -1285,6 +1376,19 @@ def build_empires_starter_document(
         mapversion=terrain_document.world.mapversion,
         properties=(("skyname", profile.skyname), ("detailvbsp", DETAIL_VBSP_NAME), ("detailmaterial", "detail/detailsprites")),
     )
+    # Choose valley-axis-oblique sun angles automatically when using default lighting so
+    # both bases and valley floors receive warm sunlight while cliffs stay sculpted in relief.
+    if (
+        math.isclose(float(profile.sun_pitch_degrees), DEFAULT_EMPIRES_STARTER_PROFILE.sun_pitch_degrees, abs_tol=1e-6)
+        and math.isclose(float(profile.sun_yaw_degrees), DEFAULT_EMPIRES_STARTER_PROFILE.sun_yaw_degrees, abs_tol=1e-6)
+    ):
+        effective_sun_pitch, effective_sun_yaw = compute_valley_sun_angles(
+            ((float(be_base.x), float(be_base.y)), (float(nf_base.x), float(nf_base.y)))
+        )
+    else:
+        effective_sun_pitch = float(profile.sun_pitch_degrees)
+        effective_sun_yaw = float(profile.sun_yaw_degrees)
+
     entities: list[VMFEntity] = []
     entities.append(
         _entity(
@@ -1293,8 +1397,8 @@ def build_empires_starter_document(
             (
                 ("spawnflags", "0"),
                 ("origin", "0 0 0"),
-                ("pitch", format_float(profile.sun_pitch_degrees)),
-                ("angles", f"{format_float(profile.sun_pitch_degrees)} {format_float(profile.sun_yaw_degrees)} 0"),
+                ("pitch", format_float(effective_sun_pitch)),
+                ("angles", f"{format_float(effective_sun_pitch)} {format_float(effective_sun_yaw)} 0"),
                 # Canonical VRAD keys as in official Empires maps (emp_crossroads,
                 # emp_canyon).  The former ``brightnessHDR``/``ambientHDR`` are
                 # unknown to VRAD ("unknown light specifier type"): the LDR
@@ -1305,7 +1409,7 @@ def build_empires_starter_document(
                 ("_ambientHDR", "-1 -1 -1 1"),
                 ("_lightscaleHDR", "1"),
                 ("_AmbientScaleHDR", "1"),
-                ("SunSpreadAngle", "3"),
+                ("SunSpreadAngle", format_float(DEFAULT_SUN_SPREAD_ANGLE)),
             ),
         )
     )
@@ -1318,8 +1422,8 @@ def build_empires_starter_document(
                 (
                     ("origin", "0 0 320"),
                     ("use_angles", "1"),
-                    ("pitch", format_float(profile.sun_pitch_degrees)),
-                    ("angles", f"{format_float(profile.sun_pitch_degrees)} {format_float(profile.sun_yaw_degrees)} 0"),
+                    ("pitch", format_float(effective_sun_pitch)),
+                    ("angles", f"{format_float(effective_sun_pitch)} {format_float(effective_sun_yaw)} 0"),
                     ("rendercolor", profile.env_sun_color),
                     ("size", str(profile.env_sun_size)),
                     ("material", "sprites/light_glow02_add_noz.spr"),
@@ -1330,39 +1434,64 @@ def build_empires_starter_document(
             )
         )
     use_3d_skybox = include_world_hull and profile.enable_3d_skybox
-    effective_fog_start = (
-        float(profile.sky_fog_start_hu)
-        if (use_3d_skybox and profile.sky_fog_start_hu is not None)
-        else float(profile.fog_start_hu)
-    )
-    effective_fog_end = (
-        float(profile.sky_fog_end_hu)
-        if (use_3d_skybox and profile.sky_fog_end_hu is not None)
-        else (max(float(profile.fog_end_hu) * 1.625, 26000.0) if use_3d_skybox else float(profile.fog_end_hu))
-    )
-    if profile.fog_enabled:
-        entities.append(
-            _entity(
-                ids,
-                "env_fog_controller",
-                (
-                    ("targetname", "fog_controller"),
-                    ("origin", "0 0 256"),
-                    ("fogenable", "1"),
-                    ("fogblend", "0"),
-                    ("fogcolor", profile.fog_color),
-                    ("fogcolor2", profile.fog_color),
-                    ("fogdir", "1 0 0"),
-                    ("fogstart", format_float(effective_fog_start)),
-                    ("fogend", format_float(effective_fog_end)),
-                    ("fogmaxdensity", "1"),
-                    # D-139: with a 3D skybox active, farz=-1 prevents clipping the far
-                    # main-map terrain and exposing a sky gap below the 3D mountain ring.
-                    ("farz", "-1" if use_3d_skybox else format_float(profile.fog_end_hu)),
-                    ("angles", "0 0 0"),
-                ),
-            )
+    sky_ring_settings = SkyboxRingSettings()
+    if use_3d_skybox:
+        half_x_f = field.world_width_hu / 2.0
+        half_y_f = field.world_height_hu / 2.0
+        overlap_f = min(float(sky_ring_settings.inner_overlap_hu), half_x_f * 0.25, half_y_f * 0.25)
+        outer_hx = (half_x_f - overlap_f) + sky_ring_settings.total_reach_hu
+        outer_hy = (half_y_f - overlap_f) + sky_ring_settings.total_reach_hu
+        dyn_fog_start, dyn_fog_end = compute_dynamic_skybox_fog_distances(
+            field.world_width_hu,
+            field.world_height_hu,
+            outer_hx,
+            outer_hy,
+            base_fog_start_hu=float(profile.fog_start_hu),
+            base_fog_end_hu=float(profile.fog_end_hu),
         )
+        effective_fog_start = (
+            float(profile.sky_fog_start_hu) if profile.sky_fog_start_hu is not None else dyn_fog_start
+        )
+        effective_fog_end = (
+            float(profile.sky_fog_end_hu) if profile.sky_fog_end_hu is not None else dyn_fog_end
+        )
+    else:
+        effective_fog_start = float(profile.fog_start_hu)
+        effective_fog_end = float(profile.fog_end_hu)
+
+    # Harmonize fogcolor & fogcolor2 (fogblend=1) with the active 2D skybox's lower atmosphere
+    # and cap fogmaxdensity in [0.68, 0.75] so distant 3D-skybox mountains keep sunlight & texture.
+    if profile.fog_color == DEFAULT_EMPIRES_STARTER_PROFILE.fog_color:
+        effective_fog_color = resolve_skybox_horizon_color(profile.skyname, fallback=profile.fog_color)
+    else:
+        effective_fog_color = profile.fog_color
+    effective_fog_color2 = derive_secondary_fog_color(effective_fog_color, sun_light=profile.sun_light)
+    effective_fog_dir = sun_fog_direction(effective_sun_yaw)
+    effective_fog_blend = effective_fog_color2 != effective_fog_color
+    effective_fog_max_density = clamp_fog_max_density(DEFAULT_FOG_MAX_DENSITY)
+    fog_controller_entity: VMFEntity | None = None
+    if profile.fog_enabled:
+        fog_controller_entity = _entity(
+            ids,
+            "env_fog_controller",
+            (
+                ("targetname", "fog_controller"),
+                ("origin", "0 0 256"),
+                ("fogenable", "1"),
+                ("fogblend", "1" if effective_fog_blend else "0"),
+                ("fogcolor", effective_fog_color),
+                ("fogcolor2", effective_fog_color2),
+                ("fogdir", effective_fog_dir),
+                ("fogstart", format_float(effective_fog_start)),
+                ("fogend", format_float(effective_fog_end)),
+                ("fogmaxdensity", format_float(effective_fog_max_density)),
+                # D-139: with a 3D skybox active, farz=-1 prevents clipping the far
+                # main-map terrain and exposing a sky gap below the 3D mountain ring.
+                ("farz", "-1" if use_3d_skybox else format_float(profile.fog_end_hu)),
+                ("angles", "0 0 0"),
+            ),
+        )
+        entities.append(fog_controller_entity)
     if profile.tonemap_enabled:
         entities.append(
             _entity(
@@ -1386,11 +1515,13 @@ def build_empires_starter_document(
                     ("OnMapSpawn", f"tg_tonemap,SetAutoExposureMin,{format_float(profile.tonemap_min_exposure)},0,-1"),
                     ("OnMapSpawn", f"tg_tonemap,SetAutoExposureMax,{format_float(profile.tonemap_max_exposure)},0,-1"),
                     ("OnMapSpawn", f"tg_tonemap,SetBloomScale,{format_float(profile.tonemap_bloom_scale)},0,-1"),
+                    ("OnMapSpawn", "tg_tonemap,SetBloomExponent,2.6,0,-1"),
+                    ("OnMapSpawn", "tg_tonemap,SetBloomSaturation,0.9,0,-1"),
                     ("OnMapSpawn", f"tg_tonemap,SetTonemapRate,{format_float(profile.tonemap_rate)},0,-1"),
                 ),
             )
         )
-    shadow_pitch = max(15.0, min(85.0, abs(float(profile.sun_pitch_degrees))))
+    shadow_pitch = max(15.0, min(85.0, abs(float(effective_sun_pitch))))
     entities.append(
         _entity(
             ids,
@@ -1398,8 +1529,8 @@ def build_empires_starter_document(
             (
                 ("targetname", "shadow_control"),
                 ("origin", "0 0 192"),
-                ("angles", f"{format_float(shadow_pitch)} {format_float(profile.sun_yaw_degrees)} 0"),
-                ("color", "128 128 128"),
+                ("angles", f"{format_float(shadow_pitch)} {format_float(effective_sun_yaw)} 0"),
+                ("color", "118 128 142"),
                 ("distance", format_float(profile.shadow_distance_hu)),
             ),
         )
@@ -1653,7 +1784,7 @@ def build_empires_starter_document(
             )
             placements_props = placements_props + filtered
     prop_entities = build_prop_entities(placements_props, field, ids, ecology=lprofile.ecology)
-    prop_count = len(prop_entities)
+    prop_count = sum(1 for entity in prop_entities if entity.classname == "prop_static")
     entities.extend(prop_entities)
     if float(profile.prop_density) > 0.0:
         dressing_anchors = tuple(
@@ -1717,21 +1848,34 @@ def build_empires_starter_document(
                     material=skybox_material,
                     visgroup_id=_SKYBOX_3D_GROUP.id,
                     fog_enabled=profile.fog_enabled,
-                    fog_color=profile.fog_color,
+                    fog_color=effective_fog_color,
                     fog_start_hu=effective_fog_start,
                     fog_end_hu=effective_fog_end,
+                    ring_settings=sky_ring_settings,
                     openings=vista_openings,
                     include_props=float(profile.prop_density) > 0.0 and lprofile.ecology != "arid_mesa",
                     catalog=catalog,
                     water_level_hu=terrain_result.water_level_hu,
                     open_water_edges=terrain_result.open_water_edges,
                     water_material=water_material if terrain_result.water_level_hu is not None else None,
+                    fog_color2=effective_fog_color2,
+                    fog_blend=effective_fog_blend,
+                    fog_dir=effective_fog_dir,
+                    fog_max_density=effective_fog_max_density,
+                    sun_yaw_degrees=effective_sun_yaw,
+                    skyname=profile.skyname,
+                    border_alpha_field=surface.alpha_mask,
                 )
             except SourceExportError as error:
                 return _failure(error.code, error.message)
             skybox_solids = skybox_3d.solids
             skybox_disp_count = skybox_3d.displacement_count
-            entities.append(skybox_3d.sky_camera)
+            synced_sky_camera = (
+                synchronize_sky_camera_fog(skybox_3d.sky_camera, fog_controller_entity)
+                if fog_controller_entity is not None
+                else skybox_3d.sky_camera
+            )
+            entities.append(synced_sky_camera)
             if skybox_3d.prop_entities:
                 entities.extend(skybox_3d.prop_entities)
                 prop_count += len(skybox_3d.prop_entities)

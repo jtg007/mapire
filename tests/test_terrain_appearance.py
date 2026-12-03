@@ -143,7 +143,8 @@ def test_tracks_and_props_follow_the_project_settings(example):
     tracks = replace(none, terrain_settings=replace(none.terrain_settings, route_track_width_hu=384.0))
     textures = _FakeTextures()
     with_tracks = render_terrain_appearance(tracks, terrain, textures, DEFAULT_EMPIRES_STARTER_PROFILE, longest_side_px=256)
-    assert "maps/emp_bush/silk_pathway2" in textures.requested
+    from source.path_overlays import TRACK_MATERIAL
+    assert TRACK_MATERIAL in textures.requested
     assert not np.array_equal(with_tracks.rgb, _render(none, terrain).rgb)
     props = replace(none.terrain_settings, cover_density=2.0)
     profile = replace(DEFAULT_EMPIRES_STARTER_PROFILE, prop_density=1.0)

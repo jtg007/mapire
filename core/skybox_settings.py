@@ -19,6 +19,10 @@ SKYBOX_FORMATS: tuple[str, ...] = ("bgr888", "dxt1")
 SKYBOX_EXPOSURE_RANGE_EV: tuple[float, float] = (-3.0, 3.0)
 # Brightness value range accepted for light_environment _light/_ambient (4th component).
 SKYBOX_BRIGHTNESS_RANGE: tuple[int, int] = (1, 5000)
+# Never drown distant 3D-skybox peaks in 100% opaque fog: keep ~28-35% sunlight & rock detail visible.
+MIN_FOG_MAX_DENSITY: float = 0.65
+MAX_FOG_MAX_DENSITY: float = 0.72
+DEFAULT_FOG_MAX_DENSITY: float = 0.70
 _SKYNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]+$")
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
@@ -64,6 +68,14 @@ def sun_fog_direction(sun_yaw_degrees: float) -> str:
     return f"{dx:g} {dy:g} 0"
 
 
+def clamp_fog_max_density(value: float | None = None) -> float:
+    """Clamp ``fogmaxdensity`` into ``[0.68, 0.75]`` so distant peaks keep sunlight and texture."""
+
+    if value is None or not math.isfinite(float(value)):
+        return DEFAULT_FOG_MAX_DENSITY
+    return max(MIN_FOG_MAX_DENSITY, min(MAX_FOG_MAX_DENSITY, float(value)))
+
+
 def derive_secondary_fog_color(horizon_fog_color: str, *, sun_light: str | None = None) -> str:
     """Derive a subtly sun-warmed secondary horizon fog color for Source ``fogblend=1``."""
 
@@ -71,11 +83,11 @@ def derive_secondary_fog_color(horizon_fog_color: str, *, sun_light: str | None 
     if sun_light:
         sr, sg, sb = parse_rgb(sun_light)
     else:
-        sr, sg, sb = (255, 244, 218)
-    # Subtle 12% forward-scatter warmth toward the sunlit horizon keeps the seam invisible.
-    r2 = r + (sr - r) * 0.12 + 4.0
-    g2 = g + (sg - g) * 0.10 + 2.0
-    b2 = b + (sb - b) * 0.06
+        sr, sg, sb = (255, 240, 206)
+    # Subtle forward-scatter warmth toward the sunlit horizon keeps atmospheric transition seamless.
+    r2 = r + (sr - r) * 0.16 + 5.0
+    g2 = g + (sg - g) * 0.12 + 3.0
+    b2 = b + (sb - b) * 0.05
     return format_rgb(r2, g2, b2)
 
 
@@ -122,26 +134,26 @@ def scale_skybox_fog_distances(
 
 
 def derive_tonemap_setup(
-    sun_pitch_degrees: float = -45.0,
+    sun_pitch_degrees: float = -46.0,
     *,
-    sun_brightness: int = 450,
-    ambient_brightness: int = 170,
+    sun_brightness: int = 520,
+    ambient_brightness: int = 265,
 ) -> dict[str, float]:
-    """Return a subtle, anti-blowout ``env_tonemap_controller`` parameter set."""
+    """Return a crisp, clear-contrast, anti-blowout ``env_tonemap_controller`` parameter set."""
 
     elev = max(10.0, min(85.0, abs(float(sun_pitch_degrees))))
     # Lower sun angles get a touch more exposure latitude and slightly warmer/softer bloom ceiling.
-    low_sun_t = max(0.0, min(1.0, (45.0 - elev) / 35.0))
-    bright_ratio = max(0.5, min(2.0, float(sun_brightness) / max(float(ambient_brightness), 1.0) / 2.65))
-    auto_min = round(0.74 - 0.04 * low_sun_t, 3)
-    auto_max = round(min(1.35, 1.18 + 0.10 * low_sun_t + 0.04 * (bright_ratio - 1.0)), 3)
-    bloom_scale = round(0.20 + 0.06 * low_sun_t, 3)
+    low_sun_t = max(0.0, min(1.0, (46.0 - elev) / 36.0))
+    bright_ratio = max(0.5, min(2.0, float(sun_brightness) / max(float(ambient_brightness), 1.0) / 2.2))
+    auto_min = round(0.78 - 0.04 * low_sun_t, 3)
+    auto_max = round(min(1.30, 1.16 + 0.08 * low_sun_t + 0.03 * (bright_ratio - 1.0)), 3)
+    bloom_scale = round(0.18 + 0.05 * low_sun_t, 3)
     return {
         "auto_exposure_min": auto_min,
         "auto_exposure_max": auto_max,
         "bloom_scale": bloom_scale,
-        "bloom_exponent": 2.5,
-        "bloom_saturation": 0.85,
+        "bloom_exponent": 2.6,
+        "bloom_saturation": 0.90,
     }
 
 
@@ -263,12 +275,16 @@ class SkyboxSettings:
 
 
 __all__ = [
+    "DEFAULT_FOG_MAX_DENSITY",
+    "MAX_FOG_MAX_DENSITY",
+    "MIN_FOG_MAX_DENSITY",
     "SKYBOX_BRIGHTNESS_RANGE",
     "SKYBOX_EXPOSURE_RANGE_EV",
     "SKYBOX_FACE_SIZES_PX",
     "SKYBOX_FORMATS",
     "SkyboxSettings",
     "balance_sun_and_ambient",
+    "clamp_fog_max_density",
     "derive_secondary_fog_color",
     "derive_tonemap_setup",
     "format_rgb",

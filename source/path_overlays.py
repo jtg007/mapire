@@ -9,15 +9,16 @@ from __future__ import annotations
 import math
 
 from core import ProjectState
-from core.track_geometry import XY, track_polylines
+from core.track_geometry import XY, meander_lateral_offset, track_polylines
 
 from .errors import SourceExportError
+from .procedural_textures import COUNTRY_DIRT_TRACK_MATERIAL
 from .vmf.document import Solid, VMFEntity
 from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import format_float
 
-TRACK_MATERIAL = "maps/emp_bush/silk_pathway2"
-# The lower of two dirt stamps in the Empires texture. Use its middle for
+TRACK_MATERIAL = COUNTRY_DIRT_TRACK_MATERIAL
+# The lower of two dirt stamps in the track texture. Use its middle for
 # connected pieces and its naturally faded ends only for line endpoints.
 TRACK_V_RANGE = (0.5, 1.0)
 TRACK_REPEAT_U = (0.25, 0.75)
@@ -25,6 +26,12 @@ TRACK_VISIBLE_WIDTH_FRACTION = 0.52  # median width at alpha >= 128 in the middl
 MAX_OVERLAYS = 512
 OVERLAY_RESERVE = 32
 MAX_FACES_PER_OVERLAY = 64
+
+
+def track_v_range_for_material(material_name: str) -> tuple[float, float]:
+    """Return ``(StartV, EndV)`` band matching ``material_name``'s stamp layout."""
+
+    return (0.0, 1.0) if "road_overlay" in material_name.lower() else TRACK_V_RANGE
 
 
 def _displacement_faces(solids: tuple[Solid, ...]) -> list[tuple[int, float, float, float, float]]:
@@ -39,7 +46,13 @@ def _displacement_faces(solids: tuple[Solid, ...]) -> list[tuple[int, float, flo
 
 
 def _cross_sections(
-    line: tuple[XY, ...], lengths: list[float], counts: list[int], half_width: float,
+    line: tuple[XY, ...],
+    lengths: list[float],
+    counts: list[int],
+    half_width: float,
+    *,
+    seed: int = 0,
+    meander_hu: float = 135.0,
 ) -> list[tuple[XY, XY]]:
     """Return shared right/left edge points at bends and along straight repeats."""
 
@@ -80,8 +93,20 @@ def _cross_sections(
         count = counts[i]
         result.append(section((ax, ay), offsets[i]))
         for step in range(1, count):
-            distance = lengths[i] * step / count
-            result.append(section((ax + dx * distance, ay + dy * distance), (-dy * half_width, dx * half_width)))
+            u = step / count
+            distance = lengths[i] * u
+            px, py = ax + dx * distance, ay + dy * distance
+            # Point-symmetric organic country-road meander (locked to displacement dirt bed) plus
+            # natural ±16% width variation breaks ruler-straight highway stripes while keeping every
+            # shared quad cross-section watertight and 100% inside the carved drivable corridor.
+            lat = meander_lateral_offset(
+                px, py, u, lengths[i],
+                amplitude_hu=min(float(meander_hu), half_width * 0.65),
+                seed=seed,
+            )
+            w_wave = 0.65 * math.cos(px * 0.0029 + py * 0.0037) + 0.35 * math.cos(px * 0.0053 - py * 0.0041)
+            w_mod = half_width * (1.0 + 0.16 * w_wave * math.sin(math.pi * u))
+            result.append(section((px - dy * lat, py + dx * lat), (-dy * w_mod, dx * w_mod)))
     result.append(section(line[-1], offsets[-1]))
     return result
 
@@ -183,10 +208,15 @@ def build_path_overlays(
         repeat *= 1.1
         counts = [[math.ceil(length / repeat) for length in pieces] for pieces in lengths]
 
+    mat_name = material or TRACK_MATERIAL
+    v_range = track_v_range_for_material(mat_name)
     faces = _displacement_faces(solids)
     entities: list[VMFEntity] = []
     for line, line_lengths, line_counts in zip(lines, lengths, counts):
-        sections = _cross_sections(line, line_lengths, line_counts, decal_width / 2.0)
+        sections = _cross_sections(
+            line, line_lengths, line_counts, decal_width / 2.0,
+            seed=int(state.seed), meander_hu=215.0,
+        )
         us = [0.0] + [TRACK_REPEAT_U[i % 2] for i in range(1, len(sections) - 1)] + [1.0]
         for (right0, left0), (right1, left1), start_u, end_u in zip(sections, sections[1:], us, us[1:]):
             corners = (right0, left0, left1, right1)
@@ -204,13 +234,13 @@ def build_path_overlays(
             cx, cy = sum(xs) / 4.0, sum(ys) / 4.0
             origin = f"{format_float(cx)} {format_float(cy)} 0"
             properties = [
-                ("material", material or TRACK_MATERIAL),
+                ("material", mat_name),
                 ("sides", " ".join(str(side) for side in sides)),
                 ("RenderOrder", "0"),
                 ("StartU", format_float(start_u)),
                 ("EndU", format_float(end_u)),
-                ("StartV", format_float(TRACK_V_RANGE[0])),
-                ("EndV", format_float(TRACK_V_RANGE[1])),
+                ("StartV", format_float(v_range[0])),
+                ("EndV", format_float(v_range[1])),
                 ("BasisOrigin", origin),
                 ("BasisU", "1 0 0"),
                 ("BasisV", "0 1 0"),

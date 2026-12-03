@@ -386,11 +386,63 @@ def compare_heightfield_to_export(heightfield: HeightField, document: VMFDocumen
     )
 
 
+@dataclass(frozen=True)
+class DisplacementMeshHealth:
+    """Normal and triangle sanity summary across all emitted terrain displacements."""
+
+    displacement_count: int
+    degenerate_triangle_count: int
+    min_normal_z: float
+    max_step_slope_degrees: float
+
+
+def check_displacement_mesh_health(document: VMFDocument) -> DisplacementMeshHealth:
+    """Verify no displacement triangle folds, collapses, or produces degenerate VRAD normals."""
+
+    grids = _solid_grids(document)
+    degenerate = 0
+    min_nz = 1.0
+    max_slope_deg = 0.0
+    for grid in grids:
+        z = grid.distances
+        dim = int(z.shape[0])
+        dx = (grid.max_x - grid.min_x) / max(dim - 1, 1)
+        dy = (grid.max_y - grid.min_y) / max(dim - 1, 1)
+        if dx <= 0.0 or dy <= 0.0:
+            degenerate += (dim - 1) * (dim - 1) * 2
+            min_nz = 0.0
+            continue
+        z00, z10, z01, z11 = z[:-1, :-1], z[:-1, 1:], z[1:, :-1], z[1:, 1:]
+        nz_raw = dx * dy
+        for nx, ny in (
+            (-dy * (z10 - z00), -dx * (z11 - z10)),
+            (-dy * (z11 - z01), -dx * (z01 - z00)),
+            (-dy * (z10 - z00), -dx * (z01 - z00)),
+            (-dy * (z11 - z01), -dx * (z11 - z10)),
+        ):
+            mag = np.sqrt(nx * nx + ny * ny + nz_raw * nz_raw)
+            valid = np.isfinite(mag) & (mag > 1e-6)
+            nz = np.where(valid, nz_raw / np.maximum(mag, 1e-6), 0.0)
+            degenerate += int(np.count_nonzero(~valid | (nz <= 1e-4)))
+            if nz.size:
+                cur_min = float(nz.min())
+                min_nz = min(min_nz, cur_min)
+                max_slope_deg = max(max_slope_deg, math.degrees(math.acos(max(0.0, min(1.0, cur_min)))))
+    return DisplacementMeshHealth(
+        displacement_count=len(grids),
+        degenerate_triangle_count=degenerate,
+        min_normal_z=min_nz,
+        max_step_slope_degrees=max_slope_deg,
+    )
+
+
 __all__ = [
     "ASSUMED_DIAGONAL",
     "CategoryStats",
+    "DisplacementMeshHealth",
     "FidelityReport",
     "PointDeviation",
+    "check_displacement_mesh_health",
     "compare_heightfield_to_export",
     "compare_points_to_export",
     "find_displacement_side",

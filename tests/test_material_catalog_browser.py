@@ -182,13 +182,15 @@ def test_dynamic_seamless_and_detail_free_skybox_wrappers_and_export(tmp_path) -
     assert "$bumpmap" not in vmt
     assert "$detail" not in vmt
 
-    sky_wrapped = resolve_skybox_3d_material("common/terrain/blend_sand_rock", catalog=catalog)
+    sky_wrapped = resolve_skybox_3d_material(wrapped, catalog=catalog)
     assert sky_wrapped.startswith("terrain_generator/k_")
     assert len(sky_wrapped) <= 32
     sky_vmt = custom_terrain_vmt_text(sky_wrapped)
     assert sky_vmt is not None
     assert "%detailtype" not in sky_vmt
-    assert "$seamless_scale" not in sky_vmt
+    assert '"$seamless_scale" "0.03124992"' in sky_vmt
+    assert "$bumpmap" not in sky_vmt
+    assert "$detail" not in sky_vmt
 
     # Export with overridden slots emits the wrapped seamless terrain + detail-free 3D skybox + border + track.
     state = ProjectState(

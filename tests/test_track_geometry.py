@@ -103,7 +103,7 @@ def test_example_tracks_are_deterministic_smooth_and_barely_overlap():
 def test_example_path_decals_join_at_shared_corners_and_texture_coordinates():
     from core import ReplaceTerrain, generate_terrain
     from source.empires_starter import EmpiresStarterProfile, build_empires_starter_document
-    from source.path_overlays import TRACK_REPEAT_U, TRACK_V_RANGE
+    from source.path_overlays import TRACK_MATERIAL, TRACK_REPEAT_U, TRACK_V_RANGE
 
     state = load_project(EXAMPLE)
     terrain = generate_terrain(state)
@@ -111,7 +111,7 @@ def test_example_path_decals_join_at_shared_corners_and_texture_coordinates():
     document = build_empires_starter_document(committed, terrain, EmpiresStarterProfile()).require_document()
     overlays = [dict(e.properties) for e in document.entities if e.classname == "info_overlay"]
     assert 0 < len(overlays) <= MAX_OVERLAYS // 2
-    assert {v["material"] for v in overlays} == {"maps/emp_bush/silk_pathway2"}
+    assert {v["material"] for v in overlays} == {TRACK_MATERIAL}
     assert {(float(v["StartV"]), float(v["EndV"])) for v in overlays} == {TRACK_V_RANGE}
 
     def corner(overlay, index):
