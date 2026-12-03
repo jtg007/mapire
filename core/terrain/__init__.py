@@ -4,7 +4,7 @@ from .generator import TerrainGenerator, apply_sculpt_strokes_to_terrain, genera
 from .heightfield import GridSampling, GridSpec, HeightField, SamplingPolicy
 from .ramps import DEFAULT_BANK_SLOPE_DEG, DEFAULT_RAMP_MAX_SLOPE_DEG, carve_route_ramps
 from .results import TerrainMetadata, TerrainResult
-from .sculpt import apply_sculpt_stroke, apply_sculpt_strokes
+from .sculpt import apply_sculpt_stroke, apply_sculpt_strokes, plateau_target_height_hu
 from .road import (
     GradeViolation,
     RoadError,
@@ -37,6 +37,7 @@ __all__ = [
     "find_grade_violations",
     "generate_terrain",
     "longitudinal_profile",
+    "plateau_target_height_hu",
     "road_mask",
     "road_surface_height",
 ]

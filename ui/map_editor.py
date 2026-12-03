@@ -25,6 +25,7 @@ from core import (
     SculptStroke,
     TerrainStyle,
     apply_sculpt_strokes,
+    plateau_target_height_hu,
 )
 from core.props import PROP_KINDS
 from core.scene import SceneBackend
@@ -746,8 +747,12 @@ class MapEditor(QWidget):
             )
         if tool is EditorTool.WALKABILITY_ZONE:
             if self.controller.terrain_result is None:
-                return (tool, "<b>Generate Terrain first</b> (orange button on right) to edit raised plateaus", False)
-            return (tool, "<b>Click any coloured plateau</b> to switch between Walkable (green) and Blocked (red)", False)
+                return (tool, "<b>Generate Terrain first</b> (orange button on right) to edit blocked zones", False)
+            return (
+                tool,
+                "<b>Click any coloured zone</b> to toggle Walkable (blue) ↔ Blocked (red) · Use <b>Sculpt (T) → Plateau</b> to build new plateaus",
+                False,
+            )
         if tool is EditorTool.SCULPT:
             if self.controller.terrain_result is None:
                 return (tool, "<b>Generate Terrain first</b> (orange button on right) before sculpting", False)
@@ -756,6 +761,7 @@ class MapEditor(QWidget):
                 SculptKind.LOWER: "lower",
                 SculptKind.FLATTEN: "flatten",
                 SculptKind.SMOOTH: "smooth",
+                SculptKind.PLATEAU: "build a flat plateau on",
             }[self.tool_options_bar.sculpt_kind]
             r = self.tool_options_bar.sculpt_radius_hu
             return (tool, f"<b>Left-drag</b> to <b>{mode_verb}</b> terrain (size {r:.0f}) · <b>[ / ]</b> brush size · <b>Right-drag</b> pan", gesture)
@@ -2764,13 +2770,16 @@ class MapEditor(QWidget):
             r_px = max(6.0, self.tool_options_bar.sculpt_radius_hu * scale)
             if is_vmf:
                 color = self._vmf_sculpt_color(self.tool_options_bar.vmf_sculpt_mode)
+                is_plateau = self.tool_options_bar.vmf_sculpt_mode == "plateau"
             else:
                 kind = self.tool_options_bar.sculpt_kind
+                is_plateau = kind is SculptKind.PLATEAU
                 color = {
                     SculptKind.RAISE: QColor("#f0a04b"),
                     SculptKind.LOWER: QColor("#ff6b6b"),
                     SculptKind.FLATTEN: QColor("#5ec7f5"),
                     SculptKind.SMOOTH: QColor("#8fe37a"),
+                    SculptKind.PLATEAU: QColor("#b892ff"),
                 }[kind]
             for pt, alpha in ((hover, 210), (mirror, 110)):
                 if pt is None:
@@ -2783,6 +2792,11 @@ class MapEditor(QWidget):
                 painter.setBrush(QBrush(fill_col))
                 painter.setPen(QPen(pen_col, 2.0, Qt.PenStyle.SolidLine if alpha == 210 else Qt.PenStyle.DashLine))
                 painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+                if is_plateau:
+                    inner_px = max(4.0, r_px * 0.62)
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(QPen(pen_col, 1.4, Qt.PenStyle.DashLine))
+                    painter.drawEllipse(QPointF(sc.x, sc.y), inner_px, inner_px)
         elif is_vmf and self.current_tool is EditorTool.WALKABILITY_ZONE:
             r_px = max(6.0, self.tool_options_bar.sculpt_radius_hu * scale)
             sc = self.transform.world_to_screen(hover)
@@ -2996,10 +3010,10 @@ class MapEditor(QWidget):
                 return ("Generate terrain first", muted)
             probe = probe_terrain_at(terrain, self._hover_world.x, self._hover_world.y)
             if probe is not None and probe.walkable is False:
-                return ("Click: Make plateau walkable", QColor("#8fe37a"))
+                return ("Click: Make zone walkable", QColor("#8fe37a"))
             if probe is not None and probe.walkable is True:
-                return ("Click: Toggle plateau zone", QColor("#f0a04b"))
-            return ("Hover a raised plateau", muted)
+                return ("Click: Block this zone", QColor("#f0a04b"))
+            return ("Hover a coloured raised zone", muted)
         if tool is EditorTool.SCULPT:
             if self.controller.terrain_result is None:
                 return ("Generate terrain first", muted)
@@ -3009,6 +3023,7 @@ class MapEditor(QWidget):
                 SculptKind.LOWER: (f"Drag: Lower (-{self.tool_options_bar.sculpt_strength:.0f})", QColor("#ff6b6b")),
                 SculptKind.FLATTEN: ("Drag: Flatten to start height", QColor("#5ec7f5")),
                 SculptKind.SMOOTH: ("Drag: Smooth terrain", QColor("#8fe37a")),
+                SculptKind.PLATEAU: (f"Drag: Build plateau (+{self.tool_options_bar.sculpt_strength:.0f})", QColor("#b892ff")),
             }
             return label_map[kind]
         if tool is EditorTool.MEASURE:
@@ -3564,7 +3579,7 @@ class MapEditor(QWidget):
             ):
                 clamped = self._limit_world(world)
                 hit = self._scene_backend.surface.sample_ground(float(clamped.x), float(clamped.y))
-                if self.current_tool is EditorTool.WALKABILITY_ZONE:
+                if self.current_tool is EditorTool.WALKABILITY_ZONE or self.tool_options_bar.vmf_sculpt_mode == "plateau":
                     self._vmf_sculpt_mode = "plateau"
                     base_z = float(hit.z) if hit is not None else 0.0
                     self._vmf_sculpt_target_z = base_z + max(48.0, self.tool_options_bar.vmf_sculpt_strength * 1.5)
@@ -3975,6 +3990,15 @@ class MapEditor(QWidget):
         if self.tool_options_bar.sculpt_kind is SculptKind.FLATTEN:
             probe = probe_terrain_at(self.controller.terrain_result, pt.x, pt.y)
             target_h = probe.z_hu if probe is not None else 0.0
+        elif self.tool_options_bar.sculpt_kind is SculptKind.PLATEAU:
+            probe = probe_terrain_at(self.controller.terrain_result, pt.x, pt.y)
+            ground_z = probe.z_hu if probe is not None else 0.0
+            water_level = getattr(self.controller.terrain_result, "water_level_hu", None)
+            target_h = plateau_target_height_hu(
+                ground_z,
+                self.tool_options_bar.sculpt_strength,
+                water_level_hu=water_level,
+            )
         self._sculpt_drag = _SculptDrag(points=[pt], target_height_hu=target_h)
         self._update_sculpt_preview()
 
@@ -4099,7 +4123,7 @@ class MapEditor(QWidget):
             return
         result = self._try_result(lambda: self.controller.toggle_walkability_at_world(world.x, world.y))
         if result is None:
-            self.message.emit("Clicked on playable ground — click a coloured raised plateau/zone to toggle it.")
+            self.message.emit("Clicked playable ground or water — click a coloured raised zone to toggle it, or use Sculpt (T) → Plateau to build a plateau.")
         else:
             count = len(self.controller.draft_state.terrain_settings.walkability_overrides)
             self.message.emit(f"Zone toggled ({count} override{'s' if count != 1 else ''}).")

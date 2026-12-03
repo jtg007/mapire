@@ -85,6 +85,19 @@ def _smooth_patch(patch: np.ndarray, passes: int = 3) -> np.ndarray:
     return out
 
 
+def plateau_target_height_hu(
+    ground_z_hu: float,
+    height_hu: float,
+    water_level_hu: float | None = None,
+) -> float:
+    """Target elevation for a ``PLATEAU`` stroke, lifting cleanly above water when submerged."""
+
+    base_z = float(ground_z_hu)
+    if water_level_hu is not None:
+        base_z = max(base_z, float(water_level_hu))
+    return base_z + float(height_hu)
+
+
 def apply_sculpt_stroke(
     values: np.ndarray,
     world_width_hu: float,
@@ -147,6 +160,21 @@ def apply_sculpt_stroke(
         blurred = _smooth_patch(patch, passes=4)
         weight = np.clip(falloff * min(1.0, float(stroke.strength)), 0.0, 1.0)
         patch[:] = patch * (1.0 - weight) + blurred * weight
+    elif stroke.kind is SculptKind.PLATEAU:
+        inner_radius = radius * 0.62
+        ramp_width = max(radius - inner_radius, 1e-6)
+        ramp_t = np.clip(1.0 - (dist - inner_radius) / ramp_width, 0.0, 1.0)
+        plat_falloff = np.where(
+            dist <= inner_radius,
+            1.0,
+            ramp_t * ramp_t * ramp_t * (ramp_t * (6.0 * ramp_t - 15.0) + 10.0),
+        )
+        target = (
+            float(stroke.target_height_hu)
+            if stroke.target_height_hu is not None
+            else _sample_height(result, world_width_hu, world_height_hu, stroke.points[0]) + float(stroke.strength)
+        )
+        patch[:] = patch * (1.0 - plat_falloff) + target * plat_falloff
     return result
 
 
@@ -169,4 +197,5 @@ __all__ = [
     "SculptStroke",
     "apply_sculpt_stroke",
     "apply_sculpt_strokes",
+    "plateau_target_height_hu",
 ]

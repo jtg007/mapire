@@ -72,14 +72,14 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
         "Drag any route line in any direction to bend it smoothly. [ / ] changes bend size.",
     ),
     EditorTool.WALKABILITY_ZONE: (
-        "Walkability zone",
+        "Block zones",
         "Z",
-        "Click a coloured raised plateau to switch it between Walkable (green) and Blocked (red).",
+        "Click a coloured raised zone (cliff, ridge or island) to toggle it between Walkable (blue) and Blocked (red). Use Sculpt (T) → Plateau to build new plateaus.",
     ),
     EditorTool.SCULPT: (
         "Sculpt terrain",
         "T",
-        "Drag on the terrain to raise, lower, flatten or smooth it directly. [ / ] changes brush size.",
+        "Drag on land or water to raise, lower, flatten, smooth or build flat plateaus directly. [ / ] changes brush size.",
     ),
     EditorTool.MEASURE: (
         "Measure / sightline",
@@ -100,7 +100,7 @@ TOOL_SHORT_LABELS: dict[EditorTool, str] = {
     EditorTool.MAIN_ROUTE: "Main Route",
     EditorTool.SIDE_ROUTE: "Side Route",
     EditorTool.CURVE_ROUTE: "Curve Route",
-    EditorTool.WALKABILITY_ZONE: "Plateaus",
+    EditorTool.WALKABILITY_ZONE: "Block Zones",
     EditorTool.SCULPT: "Sculpt",
     EditorTool.MEASURE: "Measure",
     EditorTool.DELETE: "Delete",
@@ -921,15 +921,21 @@ class MapToolOptionsBar(_FloatingFrame):
         self.sculpt_buttons: dict[SculptKind, QToolButton] = {}
         group = QButtonGroup(self)
         group.setExclusive(True)
-        for kind, title in (
-            (SculptKind.RAISE, "Raise +"),
-            (SculptKind.LOWER, "Lower -"),
-            (SculptKind.FLATTEN, "Flatten ="),
-            (SculptKind.SMOOTH, "Smooth ~"),
+        for kind, title, tip in (
+            (SculptKind.RAISE, "Raise +", "Raise terrain smoothly under the brush."),
+            (SculptKind.LOWER, "Lower -", "Lower terrain smoothly under the brush."),
+            (SculptKind.FLATTEN, "Flatten =", "Level terrain smoothly toward the starting click height."),
+            (SculptKind.SMOOTH, "Smooth ~", "Soften sharp ridges and bumps under the brush."),
+            (
+                SculptKind.PLATEAU,
+                "Plateau",
+                "Build a flat-topped plateau with a smooth outer ramp (works on land and lifts cleanly above water).",
+            ),
         ):
             btn = QToolButton(self.sculpt_container)
             btn.setObjectName("mapSegmentButton")
             btn.setText(title)
+            btn.setToolTip(tip)
             btn.setCheckable(True)
             btn.clicked.connect(lambda _c=False, k=kind: self._set_sculpt_kind(k))
             group.addButton(btn)
@@ -1145,6 +1151,7 @@ class MapToolOptionsBar(_FloatingFrame):
             SculptKind.LOWER: "lower",
             SculptKind.FLATTEN: "flatten",
             SculptKind.SMOOTH: "smooth",
+            SculptKind.PLATEAU: "plateau",
         }.get(self._sculpt_kind, "raise")
 
     @property
@@ -1505,7 +1512,7 @@ class ControlsGuideDialog(QDialog):
             "1. <b>Layout:</b> Place <b>BE Base</b>, <b>NF Base</b>, <b>Resources</b> and draw <b>Routes</b> between them.<br>"
             "2. <b>Generate Terrain:</b> Pick a landscape on the right and click <b>Generate Terrain</b>.<br>"
             "3. <b>Refine in 2D or 3D:</b> Switch between <b>Layout</b> (1), <b>Terrain</b> (2), <b>Topo</b> (3) and <b>3D</b> (4). "
-            "Use <b>Sculpt</b>, <b>Plateaus</b>, <b>Build Plot</b>, <b>Place Prop</b> and <b>Measure</b>.<br>"
+            "Use <b>Sculpt</b> (including <b>Plateau</b> for land or water), <b>Block Zones</b>, <b>Build Plot</b>, <b>Place Prop</b> and <b>Measure</b>.<br>"
             "4. <b>Check &amp; Build:</b> Open <b>Map check</b>, then click <b>Export map for Empires…</b> or <b>Compile &amp; light map…</b>",
             body,
         )

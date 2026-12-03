@@ -136,3 +136,70 @@ def test_generation_is_deterministic() -> None:
     second = generate_terrain(state)
     assert np.array_equal(first.heightfield.values, second.heightfield.values)
     assert np.array_equal(first.walkability.zone_labels, second.walkability.zone_labels)
+
+
+def test_water_is_excluded_from_walkability_zones_and_never_raises_shoreline_walls() -> None:
+    grid_x, grid_y = _grid()
+    water_level = 280.0
+    # North half = flat dry coastal beach (340 HU), south half = submerged ocean (120 HU),
+    # plus one isolated dry offshore rocky islet (420 HU) in the south-west water.
+    heights = np.where(grid_y >= 0.0, 340.0, 120.0)
+    islet_mask = np.hypot(grid_x + 450.0, grid_y + 550.0) <= 220.0
+    heights = np.where(islet_mask, 420.0, heights)
+    intent = (grid_y >= 0.0) & (~islet_mask)
+
+    enforced, result = enforce_walkability(
+        heights,
+        WIDTH,
+        HEIGHT,
+        (Point2D(0.0, 400.0),),
+        intent_mask=intent,
+        water_level_hu=water_level,
+    )
+    # Submerged ocean vertices must never become a clickable zone (zone_labels == -1).
+    submerged = heights <= water_level + 6.0
+    assert np.all(result.zone_labels[submerged] == -1)
+    # Trying to block the ocean via an override must be ignored and leave the shoreline untouched.
+    enforced_with_water_click, clicked_result = enforce_walkability(
+        heights,
+        WIDTH,
+        HEIGHT,
+        (Point2D(0.0, 400.0),),
+        overrides=(WalkabilityOverride(500.0, -600.0, False),),
+        intent_mask=intent,
+        water_level_hu=water_level,
+    )
+    assert len(clicked_result.ignored_overrides) == 1
+    assert np.array_equal(enforced_with_water_click, enforced)
+    # The dry offshore islet stays its own independent elevated zone (not merged with the ocean).
+    assert len(result.zones) == 1
+    assert result.zones[0].elevated and not result.zones[0].walkable
+
+
+def test_coast_and_islands_ocean_clicks_never_create_coastal_walls() -> None:
+    from core import GridSampling, TerrainStyle, load_project
+    from tests.test_canyon_shaping import EXAMPLE
+
+    base = load_project(EXAMPLE)
+    for style in (TerrainStyle.COAST, TerrainStyle.ISLANDS):
+        state = replace(
+            base,
+            terrain_result=None,
+            terrain_settings=replace(base.terrain_settings, style=style, terrain_height_hu=1280.0),
+        )
+        terrain = generate_terrain(state, sampling=GridSampling(65, 49))
+        assert terrain.walkability is not None
+        assert terrain.water_level_hu is not None
+        vals = terrain.heightfield.values
+        submerged = vals <= terrain.water_level_hu + 6.0
+        assert submerged.any()
+        assert np.all(terrain.walkability.zone_labels[submerged] == -1)
+        # Pick a submerged ocean point and verify overriding it has zero effect on heights.
+        sy, sx = np.argwhere(submerged)[0]
+        wx, wy = terrain.heightfield.grid_to_world(int(sx), int(sy))
+        state_override = replace(
+            state,
+            terrain_settings=replace(state.terrain_settings, walkability_overrides=((wx, wy, False),)),
+        )
+        terrain_override = generate_terrain(state_override, sampling=GridSampling(65, 49))
+        assert np.array_equal(terrain_override.heightfield.values, vals)

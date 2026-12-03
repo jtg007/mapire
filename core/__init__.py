@@ -208,7 +208,7 @@ from .terrain.archetypes import (
     landscape_profile,
 )
 from .terrain.walkability import WalkabilityOverride, WalkabilityProfile, WalkabilityResult, WalkabilityZone
-from .terrain import DEFAULT_BANK_SLOPE_DEG, DEFAULT_RAMP_MAX_SLOPE_DEG, GridSampling, GridSpec, HeightField, SamplingPolicy, TerrainGenerator, TerrainMetadata, TerrainResult, apply_sculpt_stroke, apply_sculpt_strokes, apply_sculpt_strokes_to_terrain, carve_route_ramps, generate_terrain
+from .terrain import DEFAULT_BANK_SLOPE_DEG, DEFAULT_RAMP_MAX_SLOPE_DEG, GridSampling, GridSpec, HeightField, SamplingPolicy, TerrainGenerator, TerrainMetadata, TerrainResult, apply_sculpt_stroke, apply_sculpt_strokes, apply_sculpt_strokes_to_terrain, carve_route_ramps, generate_terrain, plateau_target_height_hu
 from .terrain import GradeViolation, RoadError, RoadProfile, apply_road, find_grade_violations, longitudinal_profile, road_mask, road_surface_height
 from .minimap import (
     MinimapMetadata,
@@ -267,6 +267,7 @@ __all__ = [
     "apply_sculpt_stroke",
     "apply_sculpt_strokes",
     "apply_sculpt_strokes_to_terrain",
+    "plateau_target_height_hu",
     "carve_route_ramps",
     "propose_build_plots",
     "resource_barracks_pad_radius",

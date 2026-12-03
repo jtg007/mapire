@@ -307,3 +307,113 @@ def test_sculpt_view_switch_ctrl_z_undoes_sculpt_across_2d_topo_and_3d():
     finally:
         win.close()
         app.processEvents()
+
+
+def test_plateau_sculpt_creates_flat_top_smooth_ramp_and_lifts_above_water() -> None:
+    from core import plateau_target_height_hu
+    from core.terrain.sculpt import apply_sculpt_stroke
+
+    assert plateau_target_height_hu(90.0, 128.0, water_level_hu=280.0) == pytest.approx(408.0)
+    assert plateau_target_height_hu(350.0, 128.0, water_level_hu=280.0) == pytest.approx(478.0)
+    assert plateau_target_height_hu(100.0, 200.0, water_level_hu=None) == pytest.approx(300.0)
+
+    # Flat submerged seabed at 80 HU with water at 280 HU -> plateau lifts cleanly to 408 HU
+    seabed = np.full((65, 65), 80.0, dtype=np.float64)
+    target_z = plateau_target_height_hu(80.0, 128.0, water_level_hu=280.0)
+    stroke = SculptStroke(
+        kind=SculptKind.PLATEAU,
+        points=(Point2D(0.0, 0.0),),
+        radius_hu=1600.0,
+        strength=128.0,
+        target_height_hu=target_z,
+    )
+    after = apply_sculpt_stroke(seabed, 8192.0, 8192.0, stroke)
+    # Center and inner cap (<= 0.62 * radius) are dead-flat at target_z (408 HU)
+    assert after[32, 32] == pytest.approx(408.0)
+    assert after[32, 35] == pytest.approx(408.0)  # 3 * 128 = 384 HU < 0.62 * 1600 = 992 HU
+    # Outer ramp transitions smoothly between seabed and plateau top
+    ramp_h = after[32, 42]  # 10 * 128 = 1280 HU (in ramp band 992..1600 HU)
+    assert 80.0 < ramp_h < 408.0
+    # Outside radius stays untouched
+    assert after[0, 0] == pytest.approx(80.0)
+
+    # Serialization + deterministic terrain regeneration round-trip
+    state = _sample_state()
+    state_after = AddSculptStrokes((stroke,)).apply(state)
+    restored = deserialize_project(serialize_project(state_after))
+    assert restored.terrain_settings.sculpt_strokes == (stroke,)
+    t1 = generate_terrain(state_after, grid_width=65, grid_height=65)
+    t2 = generate_terrain(restored, grid_width=65, grid_height=65)
+    assert np.array_equal(t1.heightfield.values, t2.heightfield.values)
+
+
+def test_ui_plateau_brush_builds_dry_island_in_coast_water_and_renames_zones_tool() -> None:
+    from dataclasses import replace
+
+    from PySide6.QtWidgets import QApplication
+
+    from core import GridSampling, load_project
+    from tests.test_canyon_shaping import EXAMPLE
+    from ui.main_window import MainWindow
+    from ui.map_overlay import TOOL_SHORT_LABELS, VIEW_3D
+    from ui.project_controller import ProjectController
+    from ui.tools import EditorTool
+
+    assert TOOL_SHORT_LABELS[EditorTool.WALKABILITY_ZONE] == "Block Zones"
+
+    app = QApplication.instance() or QApplication([])
+    base = load_project(EXAMPLE)
+    state = replace(
+        base,
+        terrain_result=None,
+        terrain_settings=replace(base.terrain_settings, style=TerrainStyle.COAST, terrain_height_hu=1280.0),
+    )
+    terrain = generate_terrain(state, sampling=GridSampling(65, 49))
+    assert terrain.water_level_hu is not None
+    wl = terrain.water_level_hu
+    submerged = np.argwhere(terrain.heightfield.values < wl - 40.0)
+    assert len(submerged) > 0
+    sy, sx = submerged[len(submerged) // 2]
+    wx, wy = terrain.heightfield.grid_to_world(int(sx), int(sy))
+    water_pt = Point2D(wx, wy)
+
+    ctrl = ProjectController(state)
+    ctrl.replace_terrain(terrain)
+    win = MainWindow(ctrl, game_dir=None, settings=None)
+    win._confirm_discard_if_dirty = lambda: True
+    win.resize(1000, 700)
+    win.show()
+    app.processEvents()
+    try:
+        # Clicking water with Block Zones (Z) must be a clean no-op (never creates coastal walls)
+        assert ctrl.toggle_walkability_at_world(water_pt.x, water_pt.y) is None
+
+        # Using Sculpt -> Plateau directly in the water lifts a dry flat island above water_level_hu
+        win.map_editor.set_tool(EditorTool.SCULPT)
+        win.map_editor.tool_options_bar._set_sculpt_kind(SculptKind.PLATEAU)
+        assert SculptKind.PLATEAU in win.map_editor.tool_options_bar.sculpt_buttons
+        win.map_editor._press_sculpt(water_pt)
+        win.map_editor._release_sculpt()
+        app.processEvents()
+
+        assert len(ctrl.state.terrain_settings.sculpt_strokes) == 1
+        stroke = ctrl.state.terrain_settings.sculpt_strokes[0]
+        assert stroke.kind is SculptKind.PLATEAU
+        assert stroke.target_height_hu is not None and stroke.target_height_hu > wl
+        assert ctrl.terrain_result is not None
+        assert ctrl.terrain_result.heightfield.sample_world(water_pt.x, water_pt.y) > wl + 32.0
+
+        # Switching to 3D preserves Plateau brush selection and works over water too
+        win.map_editor.set_view_mode(VIEW_3D, user=True)
+        app.processEvents()
+        assert win.viewport_3d is not None
+        assert win.viewport_3d.tool_options_bar.sculpt_kind is SculptKind.PLATEAU
+        win.viewport_3d._start_sculpt_3d(water_pt)
+        win.viewport_3d._on_terrain_released(water_pt)
+        app.processEvents()
+        assert len(ctrl.state.terrain_settings.sculpt_strokes) == 2
+        assert ctrl.state.terrain_settings.sculpt_strokes[1].kind is SculptKind.PLATEAU
+        assert ctrl.state.terrain_settings.sculpt_strokes[1].target_height_hu > wl
+    finally:
+        win.close()
+        app.processEvents()

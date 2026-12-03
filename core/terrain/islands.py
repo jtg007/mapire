@@ -531,8 +531,11 @@ def generate_islands(
     heights = _smooth_wall_creases(heights, floor_protect)
     heights = np.maximum(heights, ISLANDS_SEABED_MIN_HU)
 
+    # Keep open ocean out of clickable walkability zones so clicking water never walls off
+    # shorelines, while dry volcanic peaks and jagged offshore islets stay independent zones.
     intent = (
         (play_protect >= 0.35)
-        | ((heights >= ISLANDS_WATER_LEVEL_HU + 6.0) & (sea_islets < 0.20) & (peak_shape < 0.45))
+        | (heights <= ISLANDS_WATER_LEVEL_HU + 6.0)
+        | ((sea_islets < 0.20) & (peak_shape < 0.45))
     )
     return heights, intent, ISLANDS_WATER_LEVEL_HU, ("north", "south", "east", "west")

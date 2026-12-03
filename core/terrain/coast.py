@@ -318,10 +318,12 @@ def generate_coast(
     heights = _smooth_wall_creases(heights, floor_protect)
     heights = np.maximum(heights, COAST_SEABED_MIN_HU)
 
-    # Playable intent mask: keep smooth organic coastal hills intact (no jagged 1-cell walkability stairs!),
-    # isolating only deep ocean, steep outer perimeter crests, and offshore sea-stacks.
+    # Playable intent mask: keep smooth organic coastal hills and submerged ocean out of
+    # clickable walkability zones (water is never a blocked cliff wall!), isolating only
+    # steep outer perimeter crests and dry offshore sea-stacks.
     intent = (
         (play_protect >= 0.30)
-        | ((heights >= COAST_WATER_LEVEL_HU + 6.0) & (rim_mask < 0.72) & (sea_stacks < 0.25))
+        | (heights <= COAST_WATER_LEVEL_HU + 6.0)
+        | ((rim_mask < 0.72) & (sea_stacks < 0.25))
     )
     return heights, intent, COAST_WATER_LEVEL_HU, (sea_edge,)

@@ -323,6 +323,7 @@ def generate_terrain(
             tuple(route.points for route in state.routes),
             tuple(WalkabilityOverride(float(x), float(y), bool(walkable)) for x, y, walkable in settings.walkability_overrides),
             intent_mask=intent_mask,
+            water_level_hu=water_level_hu,
         )
     unsculpted_values: np.ndarray | None = None
     if settings.sculpt_strokes:

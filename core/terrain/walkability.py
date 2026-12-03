@@ -217,6 +217,7 @@ def enforce_walkability(
     overrides: tuple[WalkabilityOverride, ...] = (),
     profile: WalkabilityProfile | None = None,
     intent_mask: np.ndarray | None = None,
+    water_level_hu: float | None = None,
 ) -> tuple[np.ndarray, WalkabilityResult]:
     """Return enforced heights and the zone report for one raster.
 
@@ -224,6 +225,11 @@ def enforce_walkability(
     knows its design, such as the canyon corridors and base pads; every
     connected region outside it becomes a zone.  Without it, zones are the
     components under the intent slope that contain no anchor.
+
+    When ``water_level_hu`` is given, submerged water vertices are excluded
+    from clickable walkability zones so open ocean or lakes can never be
+    toggled into a blocked zone or raise jagged walls along shorelines, while
+    dry offshore islands/sea-stacks remain independent zones.
     """
 
     profile = profile or WalkabilityProfile()
@@ -231,6 +237,11 @@ def enforce_walkability(
     rows, columns = heights.shape
     spacing_x = world_width_hu / (columns - 1)
     spacing_y = world_height_hu / (rows - 1)
+    submerged = (
+        heights <= float(water_level_hu) + 6.0
+        if water_level_hu is not None
+        else None
+    )
     anchors: list[tuple[float, float]] = [(point.x, point.y) for point in anchor_points]
     sample_step = min(spacing_x, spacing_y)
     for polyline in route_polylines:
@@ -239,6 +250,8 @@ def enforce_walkability(
         intent = np.asarray(intent_mask, dtype=bool)
         if intent.shape != heights.shape:
             raise ValueError("intent_mask must match the height raster")
+        if submerged is not None:
+            intent = intent | submerged
         outside_labels, outside_count = _label_mask(~intent)
         labels = np.where(intent, outside_count, outside_labels).astype(np.int32)
         count = outside_count + 1
@@ -255,6 +268,10 @@ def enforce_walkability(
         for x, y in anchors:
             vx, vy = _world_to_vertex(x, y, world_width_hu, world_height_hu, columns, rows)
             play.add(_anchor_component(labels, sizes, vx, vy))
+        if submerged is not None:
+            for component in range(count):
+                if component not in play and float(submerged[labels == component].mean()) >= 0.5:
+                    play.add(component)
 
     # Candidate zones: non-play components large and thick enough to matter.
     zone_components = [

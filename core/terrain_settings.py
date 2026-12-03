@@ -15,6 +15,7 @@ class SculptKind(Enum):
     LOWER = "LOWER"
     FLATTEN = "FLATTEN"
     SMOOTH = "SMOOTH"
+    PLATEAU = "PLATEAU"
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,8 @@ class SculptStroke:
       ``target_height_hu`` (or the ground height at ``points[0]`` if ``None``).
     - ``SMOOTH``: ``strength`` is blend weight in ``(0, 1]`` toward local
       averaged terrain heights inside the brush radius.
+    - ``PLATEAU``: creates a flat-topped plateau with a smooth outer ramp at
+      ``target_height_hu`` (or ``ground(points[0]) + strength`` if ``None``).
     """
 
     kind: SculptKind

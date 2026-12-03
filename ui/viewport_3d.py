@@ -55,6 +55,7 @@ from core import (
     SculptStroke,
     TerrainResult,
     apply_sculpt_strokes,
+    plateau_target_height_hu,
 )
 from core.props import PROP_KINDS
 from core.scene import SceneBackend, TriangleMeshData
@@ -2283,7 +2284,7 @@ class _GLCanvas3D(QWidget):
                     hit_xyz = self._pick_vmf_surface(event.position())
                     if hit_xyz is not None:
                         mode, radius, strength, _plot_r = self._vmf_brush_params()
-                        if self._edit_tool is EditorTool.WALKABILITY_ZONE:
+                        if self._edit_tool is EditorTool.WALKABILITY_ZONE or mode == "plateau":
                             mode = "plateau"
                             target_z = float(hit_xyz[2] + max(48.0, strength * 1.5))
                         elif mode == "flatten":
@@ -3193,13 +3194,14 @@ class TerrainViewport3D(QWidget):
             r = self.tool_options_bar.bend_radius_hu
             return (tool, f"<b>Left-drag any route line</b> to bend smoothly (radius {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
         if tool is EditorTool.WALKABILITY_ZONE:
-            return (tool, f"<b>Click a coloured plateau</b> to toggle Walkable ↔ Blocked · {cam_hint}", False)
+            return (tool, f"<b>Click a coloured raised zone</b> to toggle Walkable ↔ Blocked · <b>Sculpt (T) → Plateau</b> builds plateaus · {cam_hint}", False)
         if tool is EditorTool.SCULPT:
             mode_verb = {
                 SculptKind.RAISE: "raise",
                 SculptKind.LOWER: "lower",
                 SculptKind.FLATTEN: "flatten",
                 SculptKind.SMOOTH: "smooth",
+                SculptKind.PLATEAU: "build a flat plateau on",
             }[self.tool_options_bar.sculpt_kind]
             r = self.tool_options_bar.sculpt_radius_hu
             return (tool, f"<b>Left-drag</b> to <b>{mode_verb}</b> terrain (size {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
@@ -3561,6 +3563,14 @@ class TerrainViewport3D(QWidget):
         if self.tool_options_bar.sculpt_kind is SculptKind.FLATTEN:
             probe = probe_terrain_at(self._terrain, world.x, world.y)
             target_h = probe.z_hu if probe is not None else 0.0
+        elif self.tool_options_bar.sculpt_kind is SculptKind.PLATEAU:
+            probe = probe_terrain_at(self._terrain, world.x, world.y)
+            ground_z = probe.z_hu if probe is not None else 0.0
+            target_h = plateau_target_height_hu(
+                ground_z,
+                self.tool_options_bar.sculpt_strength,
+                water_level_hu=self._terrain.water_level_hu,
+            )
         self._sculpt_points = [world]
         self._sculpt_target_h = target_h
         self._apply_live_sculpt_preview_3d()
@@ -3626,7 +3636,7 @@ class TerrainViewport3D(QWidget):
             return
         res = self._try_result(lambda: self.controller.toggle_walkability_at_world(world.x, world.y))
         if res is None:
-            self._emit_status("Clicked playable ground — click a coloured raised plateau in 3D to toggle it.")
+            self._emit_status("Clicked playable ground or water — click a coloured raised zone to toggle it, or use Sculpt (T) → Plateau to build a plateau.")
         else:
             count = len(self.controller.draft_state.terrain_settings.walkability_overrides)
             self._emit_status(f"3D zone toggled ({count} override{'s' if count != 1 else ''}).")
@@ -3889,23 +3899,34 @@ class TerrainViewport3D(QWidget):
             return
         if self.current_tool is EditorTool.SCULPT:
             r = self.tool_options_bar.sculpt_radius_hu
+            kind = self.tool_options_bar.sculpt_kind
             rgb = {
                 SculptKind.RAISE: (0.96, 0.64, 0.30),
                 SculptKind.LOWER: (1.0, 0.42, 0.42),
                 SculptKind.FLATTEN: (0.38, 0.78, 0.96),
                 SculptKind.SMOOTH: (0.56, 0.90, 0.48),
-            }[self.tool_options_bar.sculpt_kind]
+                SculptKind.PLATEAU: (0.72, 0.57, 1.0),
+            }[kind]
             rings = [(hover.x, hover.y, r, rgb)]
+            if kind is SculptKind.PLATEAU:
+                rings.append((hover.x, hover.y, r * 0.62, (0.86, 0.76, 1.0)))
             if mirror is not None:
-                rings.append((mirror.x, mirror.y, r, (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)))
-            self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, tuple(rings)))
+                dim = (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)
+                rings.append((mirror.x, mirror.y, r, dim))
+                if kind is SculptKind.PLATEAU:
+                    rings.append((mirror.x, mirror.y, r * 0.62, dim))
+            self.canvas.set_tool_overlay_mesh(
+                build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu)
+            )
             return
         if self.current_tool is EditorTool.BUILD_PLOT:
             r = self.tool_options_bar.plot_radius_hu
             rings = [(hover.x, hover.y, r, (0.38, 0.80, 0.98))]
             if mirror is not None:
                 rings.append((mirror.x, mirror.y, r, (0.28, 0.62, 0.80)))
-            self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, tuple(rings)))
+            self.canvas.set_tool_overlay_mesh(
+                build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu)
+            )
             return
         if self.current_tool is EditorTool.RESOURCE:
             rings = [(hover.x, hover.y, 380.0, (0.39, 0.86, 0.60))]

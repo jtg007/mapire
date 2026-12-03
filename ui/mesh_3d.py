@@ -257,6 +257,8 @@ def _append_disc_ring(
     z_offset: float,
     rgb: tuple[float, float, float],
     sides: int = 36,
+    *,
+    min_z_hu: float | None = None,
 ) -> None:
     angles = np.linspace(0.0, 2.0 * math.pi, sides + 1)
     r_in = max(8.0, radius - thickness)
@@ -265,8 +267,13 @@ def _append_disc_ring(
     ys_in = cy + r_in * np.sin(angles)
     xs_out = cx + r_out * np.cos(angles)
     ys_out = cy + r_out * np.sin(angles)
-    zs_in = _sample_z_array(field, xs_in, ys_in) + z_offset
-    zs_out = _sample_z_array(field, xs_out, ys_out) + z_offset
+    base_in = _sample_z_array(field, xs_in, ys_in)
+    base_out = _sample_z_array(field, xs_out, ys_out)
+    if min_z_hu is not None:
+        base_in = np.maximum(base_in, float(min_z_hu))
+        base_out = np.maximum(base_out, float(min_z_hu))
+    zs_in = base_in + z_offset
+    zs_out = base_out + z_offset
     r, g, b = rgb
     rows = []
     for i in range(sides):
@@ -751,6 +758,8 @@ def build_water_mesh(state: ProjectState, field: HeightField) -> WaterMesh | Non
 def build_brush_ring_mesh(
     field: HeightField,
     rings: tuple[tuple, ...],
+    *,
+    min_z_hu: float | None = None,
 ) -> ColoredMesh:
     """Build 3D terrain-hugging cursor/brush rings ``(cx, cy, radius_hu, rgb[, yaw_deg])``."""
 
@@ -759,8 +768,10 @@ def build_brush_ring_mesh(
         cx, cy, radius, rgb = item[0], item[1], item[2], item[3]
         yaw_deg = item[4] if len(item) >= 5 else None
         thickness = max(24.0, min(96.0, radius * 0.08))
-        _append_disc_ring(chunks, field, cx, cy, max(48.0, radius), thickness, 26.0, rgb, sides=40)
+        _append_disc_ring(chunks, field, cx, cy, max(48.0, radius), thickness, 26.0, rgb, sides=40, min_z_hu=min_z_hu)
         z = _sample_z_scalar(field, cx, cy)
+        if min_z_hu is not None:
+            z = max(z, float(min_z_hu))
         _append_cone(chunks, cx, cy, z + 10.0, max(24.0, thickness * 0.65), max(72.0, thickness * 1.8), 4, rgb)
         if yaw_deg is not None:
             # Ground-hugging facing arrow showing exact prop yaw rotation
