@@ -1645,12 +1645,22 @@ def _fix_symmetry_quad_xy(
             Route(r.route_id, r.route_type, adj_pts, r.width_hu, r.start_endpoint, r.end_endpoint, adj_cp)
         )
 
+    orig_res_by_id = {r.resource_id: r for r in state.resources}
     staged = ensure_valid(
         replace(
             state,
             be_base=new_be,
             nf_base=new_nf,
-            resources=tuple(Resource(rid, pt.x, pt.y) for rid, pt in sorted(res_nodes, key=lambda x: x[0])),
+            resources=tuple(
+                Resource(
+                    rid,
+                    pt.x,
+                    pt.y,
+                    value_multiplier=orig_res_by_id[rid].value_multiplier if rid in orig_res_by_id else 1.0,
+                    barracks_spot=orig_res_by_id[rid].barracks_spot if rid in orig_res_by_id else None,
+                )
+                for rid, pt in sorted(res_nodes, key=lambda x: x[0])
+            ),
             junctions=tuple(Junction(jid, pt.x, pt.y) for jid, pt in sorted(junc_nodes, key=lambda x: x[0])),
             routes=tuple(adjusted_routes),
             terrain_result=None,
@@ -2278,7 +2288,28 @@ def fix_symmetry(
         state.junctions, EndpointKind.JUNCTION, "junction-sym", _MIN_JUNCTION_SEPARATION_HU
     )
 
-    new_resources = tuple(Resource(rid, pt.x, pt.y) for rid, pt in sorted(res_nodes, key=lambda x: x[0]))
+    orig_res_by_id = {r.resource_id: r for r in state.resources}
+
+    def _resource_meta(rid: str, pt: Point2D) -> tuple[float, bool | None]:
+        orig = orig_res_by_id.get(rid)
+        partner_key = node_partner.get((EndpointKind.RESOURCE, rid))
+        partner_orig = orig_res_by_id.get(partner_key[1]) if partner_key is not None else None
+        if is_mirror_one:
+            side = _side_sign(pt, mode, source_base, target_base, source_faction, axis_tol)
+            if side >= 0 and orig is not None:
+                return orig.value_multiplier, orig.barracks_spot
+            if side < 0 and partner_orig is not None:
+                return partner_orig.value_multiplier, partner_orig.barracks_spot
+        if orig is not None:
+            return orig.value_multiplier, orig.barracks_spot
+        if partner_orig is not None:
+            return partner_orig.value_multiplier, partner_orig.barracks_spot
+        return 1.0, None
+
+    new_resources = tuple(
+        Resource(rid, pt.x, pt.y, value_multiplier=_resource_meta(rid, pt)[0], barracks_spot=_resource_meta(rid, pt)[1])
+        for rid, pt in sorted(res_nodes, key=lambda x: x[0])
+    )
     new_junctions = tuple(Junction(jid, pt.x, pt.y) for jid, pt in sorted(junc_nodes, key=lambda x: x[0]))
 
     # ------------------------------------------------------------------ 3. Routes
@@ -2292,28 +2323,45 @@ def fix_symmetry(
         # Keep source-side routes & cross-axis bridges; drop target-side-only routes
         for r in sorted(state.routes, key=lambda item: item.route_id):
             if r.start_endpoint is None or r.end_endpoint is None:
+                s_key = (r.start_endpoint.kind, r.start_endpoint.node_id) if r.start_endpoint else None
+                e_key = (r.end_endpoint.kind, r.end_endpoint.node_id) if r.end_endpoint else None
+                if (s_key is not None and s_key not in valid_endpoints) or (
+                    e_key is not None and e_key not in valid_endpoints
+                ):
+                    continue
+                s_pos = node_pos.get(s_key) if s_key else None
+                e_pos = node_pos.get(e_key) if e_key else None
                 mid = _sample_polyline(r.points, 0.5)
                 side = _side_sign(mid, mode, source_base, target_base, source_faction, axis_tol)
                 if side == 0 and _route_is_axis_hugging(r.points, mode, axis_tol):
                     axis_pts = _ensure_valid_polyline(
                         [clamp_symmetric(project_to_axis(p, mode), half_w, half_h) for p in r.points],
-                        None, None,
+                        s_pos, e_pos,
                     )
-                    new_routes.append(Route(r.route_id, r.route_type, axis_pts, r.width_hu, None, None, None))
+                    new_routes.append(
+                        Route(r.route_id, r.route_type, axis_pts, r.width_hu, r.start_endpoint, r.end_endpoint, None)
+                    )
                     routes_self_sym += 1
                 elif side >= 0:
-                    clamped = _ensure_valid_polyline([clamp_symmetric(p, half_w, half_h) for p in r.points], None, None)
+                    clamped = _ensure_valid_polyline([clamp_symmetric(p, half_w, half_h) for p in r.points], s_pos, e_pos)
                     cp = (
-                        _ensure_valid_polyline([clamp_symmetric(p, half_w, half_h) for p in r.control_points], None, None)
+                        _ensure_valid_polyline([clamp_symmetric(p, half_w, half_h) for p in r.control_points], s_pos, e_pos)
                         if r.control_points is not None
                         else None
                     )
-                    new_routes.append(Route(r.route_id, r.route_type, clamped, r.width_hu, None, None, cp))
-                    mir_id = _next_id("route-sym", used_node_route_ids)
-                    mir_pts = tuple(transform_point(p, mode) for p in clamped)
-                    mir_cp = tuple(transform_point(p, mode) for p in cp) if cp is not None else None
-                    new_routes.append(Route(mir_id, r.route_type, mir_pts, r.width_hu, None, None, mir_cp))
-                    routes_mirrored += 1
+                    new_routes.append(
+                        Route(r.route_id, r.route_type, clamped, r.width_hu, r.start_endpoint, r.end_endpoint, cp)
+                    )
+                    ps = node_partner.get(s_key) if s_key else None
+                    pe = node_partner.get(e_key) if e_key else None
+                    if (s_key is None or ps is not None) and (e_key is None or pe is not None):
+                        mir_id = _next_id("route-sym", used_node_route_ids)
+                        mir_pts = tuple(transform_point(p, mode) for p in clamped)
+                        mir_cp = tuple(transform_point(p, mode) for p in cp) if cp is not None else None
+                        mir_start = RouteEndpoint(ps[0], ps[1]) if ps is not None else None
+                        mir_end = RouteEndpoint(pe[0], pe[1]) if pe is not None else None
+                        new_routes.append(Route(mir_id, r.route_type, mir_pts, r.width_hu, mir_start, mir_end, mir_cp))
+                        routes_mirrored += 1
                 continue
 
             s_key = (r.start_endpoint.kind, r.start_endpoint.node_id)
@@ -2521,7 +2569,7 @@ def fix_symmetry(
             # Build mirrored counterpart
             ps = node_partner.get(s_key) if s_key else None
             pe = node_partner.get(e_key) if e_key else None
-            if (s_key is None and e_key is None) or (ps is not None and pe is not None):
+            if (s_key is None or ps is not None) and (e_key is None or pe is not None):
                 mir_id = _next_id("route-sym", used_node_route_ids)
                 mir_pts = tuple(transform_point(p, mode) for p in adj_pts)
                 mir_cp = tuple(transform_point(p, mode) for p in adj_cp) if adj_cp is not None else None
@@ -3081,11 +3129,14 @@ def mirror_route_connection(
     *,
     snap_tolerance_hu: float = 384.0,
 ) -> tuple[object, Point2D] | None:
-    """Resolve the mirrored ``(RouteEndpoint | RouteAttachment, Point2D)`` in ``state``."""
+    """Resolve the mirrored ``(RouteEndpoint | RouteAttachment | None, Point2D)`` in ``state``."""
 
     m_pt = symmetric_point(point, mode)
     if m_pt is None:
         return None
+    if connection is None:
+        clamped = clamp_symmetric(m_pt, state.map_width_hu / 2.0, state.map_height_hu / 2.0)
+        return None, clamped
     tol = float(snap_tolerance_hu)
     if isinstance(connection, RouteEndpoint):
         if connection.kind is EndpointKind.BASE:
@@ -3116,8 +3167,6 @@ def mirror_route_connection(
     best_proj: Point2D | None = None
     best_d = tol
     for route in state.routes:
-        if route.start_endpoint is None or route.end_endpoint is None:
-            continue
         d, proj = _closest_point_on_route(route, m_pt)
         if d <= best_d:
             best_d = d
@@ -3125,9 +3174,9 @@ def mirror_route_connection(
             best_proj = proj
     if best_route is not None and best_proj is not None:
         # If projected point lands right on an endpoint of best_route, reuse that endpoint cleanly.
-        if _dist(best_proj, best_route.points[0]) <= 64.0:
+        if best_route.start_endpoint is not None and _dist(best_proj, best_route.points[0]) <= 64.0:
             return best_route.start_endpoint, best_route.points[0]
-        if _dist(best_proj, best_route.points[-1]) <= 64.0:
+        if best_route.end_endpoint is not None and _dist(best_proj, best_route.points[-1]) <= 64.0:
             return best_route.end_endpoint, best_route.points[-1]
         return RouteAttachment(best_route.route_id, best_proj), best_proj
     return None

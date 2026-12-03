@@ -321,10 +321,18 @@ class MainWindow(QMainWindow):
         self._actions["save_as"].setShortcut(QKeySequence("Ctrl+Shift+S"))
         self._actions["save_as"].triggered.connect(self._save_project_as)
         self._actions["undo"] = QAction(ui_icon("undo", 14), "Undo", self)
-        self._actions["undo"].setShortcuts([QKeySequence.StandardKey.Undo, QKeySequence("Ctrl+Z")])
+        undo_shortcuts = list(QKeySequence.keyBindings(QKeySequence.StandardKey.Undo))
+        ctrl_z = QKeySequence("Ctrl+Z")
+        if ctrl_z not in undo_shortcuts:
+            undo_shortcuts.append(ctrl_z)
+        self._actions["undo"].setShortcuts(undo_shortcuts)
         self._actions["undo"].triggered.connect(self._undo)
         self._actions["redo"] = QAction(ui_icon("redo", 14), "Redo", self)
-        self._actions["redo"].setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")])
+        redo_shortcuts = [QKeySequence("Ctrl+Shift+Z"), QKeySequence("Ctrl+Y")]
+        for seq in QKeySequence.keyBindings(QKeySequence.StandardKey.Redo):
+            if seq not in redo_shortcuts:
+                redo_shortcuts.append(seq)
+        self._actions["redo"].setShortcuts(redo_shortcuts)
         self._actions["redo"].triggered.connect(self._redo)
         self._actions["fix_symmetry"] = QAction("Fix Symmetry", self)
         self._actions["fix_symmetry"].setShortcut(QKeySequence("Ctrl+Shift+M"))
@@ -855,14 +863,17 @@ class MainWindow(QMainWindow):
         if key == self._viewport_3d_scene_key:
             return
         self._viewport_3d_scene_key = key
-        self._viewport_3d.set_scene_backend(None)
+        if self._viewport_3d.canvas._scene_backend is not None:
+            self._viewport_3d.set_scene_backend(None)
         self._viewport_3d.set_scene(state, terrain, self.map_editor.overlay_flags)
 
     def _on_map_view_mode_changed(self, view: str) -> None:
         has_3d = self.controller.terrain_result is not None or self.scene_controller.is_external_scene_active
         if view == VIEW_3D and has_3d:
+            self.map_editor.commit_active_sculpt()
             vp = self._ensure_viewport_3d()
             vp.set_tool(self.map_editor.current_tool, emit=False)
+            vp.tool_options_bar.sync_sculpt_options_from(self.map_editor.tool_options_bar)
             vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
             vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
             vp.set_overlay_flags(self.map_editor.overlay_flags)
@@ -871,7 +882,11 @@ class MainWindow(QMainWindow):
             vp.view_switch.set_view(VIEW_3D, True)
             vp.canvas.setFocus()
         else:
+            if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+                self._viewport_3d.commit_active_sculpt()
+                self.map_editor.tool_options_bar.sync_sculpt_options_from(self._viewport_3d.tool_options_bar)
             self.map_stack.setCurrentWidget(self.map_editor)
+            self.map_editor.setFocus()
         self._update_route_inspector()
         self._refresh_active_tool_banner()
 
@@ -1114,11 +1129,16 @@ class MainWindow(QMainWindow):
             self._appearance_generation_id += 1
         self._appearance_request = request
         self._appearance_cancel_event = cancel_event
+        sculpt_changed = (
+            previous is not None
+            and state.terrain_settings.sculpt_strokes != previous.state.terrain_settings.sculpt_strokes
+        )
         hold_visual = (
             request is not None
             and previous is not None
             and previous.game_dir == game_dir
             and self._last_appearance_terrain is not None
+            and not sculpt_changed
         )
         self.map_editor.set_appearance_pending(hold_visual)
         self.terrain_workflow_panel.minimap_widget.set_appearance_pending(hold_visual)
@@ -2022,7 +2042,14 @@ class MainWindow(QMainWindow):
         self._refresh()
         return True
 
+    def _commit_active_sculpt_before_history(self) -> None:
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            self._viewport_3d.commit_active_sculpt()
+        else:
+            self.map_editor.commit_active_sculpt()
+
     def _undo(self) -> None:
+        self._commit_active_sculpt_before_history()
         if self.scene_controller.is_external_scene_active:
             if self.scene_controller.undo_overlay():
                 self._sync_vmf_overlay_views(refresh_panel=True)
@@ -2031,6 +2058,7 @@ class MainWindow(QMainWindow):
         self.controller.undo()
 
     def _redo(self) -> None:
+        self._commit_active_sculpt_before_history()
         if self.scene_controller.is_external_scene_active:
             if self.scene_controller.redo_overlay():
                 self._sync_vmf_overlay_views(refresh_panel=True)

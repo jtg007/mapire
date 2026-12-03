@@ -59,12 +59,12 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
     EditorTool.MAIN_ROUTE: (
         "Main route",
         "M",
-        "Click a base, resource or route to start, then click waypoints or drag freehand to connect.",
+        "Click anywhere (or snap to a base, resource or route) to draw a main lane or ramp. Double-click or press Enter to finish freely.",
     ),
     EditorTool.SIDE_ROUTE: (
         "Side route",
         "S",
-        "Click a base, resource or route to start, then click waypoints or drag to add a flank route.",
+        "Click anywhere (or snap to a base, resource or route) to draw a flank lane or plateau ramp. Double-click or press Enter to finish freely.",
     ),
     EditorTool.CURVE_ROUTE: (
         "Curve route",
@@ -891,6 +891,7 @@ class MapToolOptionsBar(_FloatingFrame):
     prop_options_changed = Signal()
     prop_display_changed = Signal()
     simplify_route_requested = Signal()
+    finish_route_requested = Signal()
     bend_radius_changed = Signal(float)
     route_width_previewed = Signal(float)
     route_width_committed = Signal(float)
@@ -1111,6 +1112,13 @@ class MapToolOptionsBar(_FloatingFrame):
             "Reduce dense or jagged route points into a few clean smooth curve handles."
         )
         self.simplify_route_button.clicked.connect(self.simplify_route_requested)
+        self.finish_route_button = QPushButton("Finish lane (Enter)", self.route_container)
+        self.finish_route_button.setObjectName("primaryButton")
+        self.finish_route_button.setToolTip(
+            "Finish the current free lane at its last point (automatic terrain ramps carve between elevation levels)."
+        )
+        self.finish_route_button.clicked.connect(self.finish_route_requested)
+        rt_layout.addWidget(self.finish_route_button)
         rt_layout.addWidget(self.route_width_label)
         rt_layout.addWidget(self.route_width_slider)
         rt_layout.addWidget(self.bend_radius_label)
@@ -1299,6 +1307,22 @@ class MapToolOptionsBar(_FloatingFrame):
         self._update_labels()
         self.sculpt_changed.emit()
 
+    def sync_sculpt_options_from(self, other: "MapToolOptionsBar") -> None:
+        """Mirror sculpt brush mode, size, and strength from another view without emitting signals."""
+        self._sculpt_kind = other._sculpt_kind
+        self._vmf_alpha_mode = other._vmf_alpha_mode
+        if self._vmf_alpha_mode == "alpha_raise":
+            self.alpha_raise_button.setChecked(True)
+        elif self._vmf_alpha_mode == "alpha_lower":
+            self.alpha_lower_button.setChecked(True)
+        else:
+            self.sculpt_buttons[self._sculpt_kind].setChecked(True)
+        for dst, src in ((self.radius_slider, other.radius_slider), (self.strength_slider, other.strength_slider)):
+            blocked = dst.blockSignals(True)
+            dst.setValue(src.value())
+            dst.blockSignals(blocked)
+        self._update_labels()
+
     def _update_labels(self) -> None:
         self.radius_label.setText(f"Size: {self.sculpt_radius_hu:.0f}")
         if self._vmf_alpha_mode == "alpha_raise":
@@ -1325,17 +1349,28 @@ class MapToolOptionsBar(_FloatingFrame):
         *,
         prop_selected: bool = False,
         route_selected: bool = False,
+        route_drawing: bool = False,
+        can_finish_route: bool = True,
     ) -> None:
         show_sculpt = tool is EditorTool.SCULPT or (self._vmf_mode and tool is EditorTool.WALKABILITY_ZONE)
         show_plot = tool is EditorTool.BUILD_PLOT
         show_prop = (not self._vmf_mode) and (tool is EditorTool.PROP or (tool is EditorTool.SELECT and prop_selected))
-        show_route = (not self._vmf_mode) and (tool is EditorTool.CURVE_ROUTE or (tool is EditorTool.SELECT and route_selected))
+        show_curve_controls = (not self._vmf_mode) and (
+            tool is EditorTool.CURVE_ROUTE or (tool is EditorTool.SELECT and route_selected)
+        )
+        show_finish = (not self._vmf_mode) and route_drawing and tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE)
+        show_route = show_curve_controls or show_finish
         self.prop_kind_combo.setToolTip(
             "Replace the selected prop with this model type." if tool is EditorTool.SELECT
             else "Choose the prop model type to place."
         )
-        self.route_width_label.setVisible(route_selected)
-        self.route_width_slider.setVisible(route_selected)
+        self.finish_route_button.setVisible(show_finish)
+        self.finish_route_button.setEnabled(show_finish and bool(can_finish_route))
+        self.route_width_label.setVisible(show_curve_controls and route_selected)
+        self.route_width_slider.setVisible(show_curve_controls and route_selected)
+        self.bend_radius_label.setVisible(show_curve_controls)
+        self.bend_radius_slider.setVisible(show_curve_controls)
+        self.simplify_route_button.setVisible(show_curve_controls)
         self.simplify_route_button.setEnabled(route_selected)
         self.sculpt_container.setVisible(show_sculpt)
         self.plot_container.setVisible(show_plot)

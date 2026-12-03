@@ -406,6 +406,7 @@ class StarterExtraResource:
     resource_id: str
     resource_origin: tuple[float, float, float]
     resource_targetname: str
+    value_multiplier: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -550,6 +551,7 @@ def _extra_resources(
                     resource_id=resource.resource_id,
                     resource_origin=_origin(field, resource.x, resource.y),
                     resource_targetname=f"tg_mid_resource_{neutral_count:02d}",
+                    value_multiplier=float(resource.value_multiplier),
                 )
             )
             continue
@@ -569,6 +571,7 @@ def _extra_resources(
                 resource_id=resource.resource_id,
                 resource_origin=_origin(field, resource.x, resource.y),
                 resource_targetname=f"tg_{prefix}_resource_{index:02d}",
+                value_multiplier=float(resource.value_multiplier),
             )
         )
     return tuple(assigned)
@@ -815,8 +818,8 @@ def starter_surface(
                 mains = tuple(r for r in bed_routes if r.route_type is RouteType.MAIN)
                 bed_routes = mains if mains else tuple(
                     r for r in bed_routes
-                    if r.start_endpoint.kind is not EndpointKind.RESOURCE
-                    and r.end_endpoint.kind is not EndpointKind.RESOURCE
+                    if (r.start_endpoint is None or r.start_endpoint.kind is not EndpointKind.RESOURCE)
+                    and (r.end_endpoint is None or r.end_endpoint.kind is not EndpointKind.RESOURCE)
                 )
             if bed_routes:
                 track_bed = route_alpha_mask(
@@ -1588,7 +1591,7 @@ def build_empires_starter_document(
                     ("angles", "0 0 0"),
                     ("targetname", extra.resource_targetname),
                     ("Enabled", "1"),
-                    ("ResourcesSecond", format_float(profile.resource_rate_per_second)),
+                    ("ResourcesSecond", format_float(profile.resource_rate_per_second * float(extra.value_multiplier))),
                 ),
                 connections=_resource_point_connections(extra_prop_targetname),
             )

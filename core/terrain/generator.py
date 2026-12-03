@@ -7,8 +7,9 @@ from typing import Any
 
 import numpy as np
 
+from ..build_plots import resource_barracks_pads
 from ..errors import TerrainGenerationError
-from ..layout import EndpointKind, Faction, Point2D
+from ..layout import EndpointKind, Faction, Point2D, Route, Route
 from ..project_state import ProjectState
 from ..terrain_settings import LAYOUT_SHAPED_STYLES, TerrainStyle, WalkabilityMode
 from ..validation import ensure_valid
@@ -21,6 +22,7 @@ from .highlands import generate_highlands
 from .hills import generate_hills
 from .islands import generate_islands
 from .mesa import generate_mesa
+from .ramps import DEFAULT_RAMP_MAX_SLOPE_DEG, carve_route_ramps
 from .results import TerrainMetadata, TerrainResult
 from .sculpt import apply_sculpt_strokes
 from .track_bench import level_track_bench
@@ -95,11 +97,12 @@ def _resolve_sampling(
 
 
 def _anchor_points(state: ProjectState) -> tuple[Point2D, ...]:
-    """Bases, resources, junctions and build plots: points that must stay in the play area."""
+    """Bases, resources, junctions, build plots and resource Barracks pads that stay in the play area."""
 
     return (
         *endpoint_points(state).values(),
         *(Point2D(plot.x, plot.y) for plot in state.build_plots),
+        *(center for _res, center, _radius in resource_barracks_pads(state)),
     )
 
 
@@ -155,6 +158,19 @@ def generate_terrain(
     intent_mask = None
     water_level_hu: float | None = None
     open_water_edges: tuple[str, ...] = ()
+    barracks_pads = tuple((center, radius) for _res, center, radius in resource_barracks_pads(state))
+    # Free-ended lanes (start_endpoint or end_endpoint is None) keep surrounding plateaus intact
+    # during base landscape generation so automatic ramps can climb smoothly onto raised terrain,
+    # unless the map has no other layout elements yet (blank map sketching).
+    network_routes = tuple(
+        route for route in state.routes if route.start_endpoint is not None and route.end_endpoint is not None
+    )
+    free_routes = tuple(
+        route for route in state.routes if route.start_endpoint is None or route.end_endpoint is None
+    )
+    has_other_layout = bool(network_routes or state.bases or state.resources or state.junctions or state.build_plots)
+    style_routes = network_routes if (free_routes and has_other_layout) else state.routes
+
     layout_kwargs = dict(
         base_points=tuple(
             Point2D(base.x, base.y) for base in (state.be_base, state.nf_base) if base is not None
@@ -162,7 +178,10 @@ def generate_terrain(
         base_pad_radius_hu=settings.base_pad_radius_hu,
         resource_points=tuple(Point2D(resource.x, resource.y) for resource in state.resources),
         resource_pad_radius_hu=settings.resource_pad_radius_hu,
-        plot_pads=tuple((Point2D(plot.x, plot.y), plot.radius_hu) for plot in state.build_plots),
+        plot_pads=(
+            *tuple((Point2D(plot.x, plot.y), plot.radius_hu) for plot in state.build_plots),
+            *barracks_pads,
+        ),
         junction_points=tuple(Point2D(junction.x, junction.y) for junction in state.junctions),
     )
     if settings.style is TerrainStyle.FLAT:
@@ -172,7 +191,7 @@ def generate_terrain(
     elif settings.style is TerrainStyle.CANYON:
         values, intent_mask = generate_canyon(
             settings,
-            state.routes,
+            style_routes,
             state.seed,
             state.map_width_hu,
             state.map_height_hu,
@@ -184,7 +203,7 @@ def generate_terrain(
     elif settings.style is TerrainStyle.COAST:
         values, intent_mask, water_level_hu, open_water_edges = generate_coast(
             settings,
-            state.routes,
+            style_routes,
             state.seed,
             state.map_width_hu,
             state.map_height_hu,
@@ -195,7 +214,7 @@ def generate_terrain(
     elif settings.style is TerrainStyle.ISLANDS:
         values, intent_mask, water_level_hu, open_water_edges = generate_islands(
             settings,
-            state.routes,
+            style_routes,
             state.seed,
             state.map_width_hu,
             state.map_height_hu,
@@ -206,7 +225,7 @@ def generate_terrain(
     elif settings.style is TerrainStyle.HIGHLANDS:
         values, intent_mask, water_level_hu, open_water_edges = generate_highlands(
             settings,
-            state.routes,
+            style_routes,
             state.seed,
             state.map_width_hu,
             state.map_height_hu,
@@ -217,7 +236,7 @@ def generate_terrain(
     elif settings.style is TerrainStyle.MESA:
         values, intent_mask, water_level_hu, open_water_edges = generate_mesa(
             settings,
-            state.routes,
+            style_routes,
             state.seed,
             state.map_width_hu,
             state.map_height_hu,
@@ -241,6 +260,45 @@ def generate_terrain(
         raise TerrainGenerationError("invalid_generation_shape", "style returned an unexpected grid shape", "terrain")
     if not np.isfinite(values).all():
         raise TerrainGenerationError("invalid_generation_values", "style returned non-finite heights", "terrain")
+
+    ramp_landing_anchors: tuple[Point2D, ...] = ()
+    if settings.style is not TerrainStyle.FLAT and state.routes:
+        ramp_routes: tuple[Route, ...] = ()
+        if settings.route_ramp_max_slope_deg is not None:
+            ramp_routes = state.routes
+            ramp_max_deg = float(settings.route_ramp_max_slope_deg)
+        elif free_routes:
+            ramp_routes = free_routes
+            ramp_max_deg = DEFAULT_RAMP_MAX_SLOPE_DEG
+        if ramp_routes:
+            protected: list[tuple[Point2D, float]] = []
+            if settings.base_pad_radius_hu is not None:
+                protected.extend(
+                    (Point2D(b.x, b.y), float(settings.base_pad_radius_hu))
+                    for b in (state.be_base, state.nf_base)
+                    if b is not None
+                )
+            if settings.resource_pad_radius_hu is not None:
+                protected.extend(
+                    (Point2D(r.x, r.y), float(settings.resource_pad_radius_hu))
+                    for r in state.resources
+                )
+            protected.extend((Point2D(p.x, p.y), float(p.radius_hu)) for p in state.build_plots)
+            protected.extend(barracks_pads)
+            values, ramp_intent, ramp_landing_anchors = carve_route_ramps(
+                values,
+                ramp_routes,
+                state.map_width_hu,
+                state.map_height_hu,
+                resolved_sampling,
+                max_grade_degrees=ramp_max_deg,
+                water_level_hu=water_level_hu,
+                protected_pads=tuple(protected),
+                force_ramp_route_ids=frozenset(r.route_id for r in free_routes),
+            )
+            if intent_mask is not None and bool(ramp_intent.any()):
+                intent_mask = np.asarray(intent_mask, dtype=bool) | ramp_intent
+
     track_width = float(settings.route_track_width_hu)
     if settings.style in LAYOUT_SHAPED_STYLES and track_width > 0.0 and state.routes:
         from ..track_geometry import track_polylines
@@ -261,12 +319,15 @@ def generate_terrain(
             values,
             state.map_width_hu,
             state.map_height_hu,
-            _anchor_points(state),
+            (*_anchor_points(state), *ramp_landing_anchors),
             tuple(route.points for route in state.routes),
             tuple(WalkabilityOverride(float(x), float(y), bool(walkable)) for x, y, walkable in settings.walkability_overrides),
             intent_mask=intent_mask,
         )
+    unsculpted_values: np.ndarray | None = None
     if settings.sculpt_strokes:
+        unsculpted_values = np.array(values, dtype=np.float64, copy=True)
+        unsculpted_values.setflags(write=False)
         values = apply_sculpt_strokes(values, state.map_width_hu, state.map_height_hu, settings.sculpt_strokes)
     heightfield = HeightField(
         values=values,
@@ -274,6 +335,7 @@ def generate_terrain(
         world_height_hu=state.map_height_hu,
         grid_width=resolved_sampling.grid_width,
         grid_height=resolved_sampling.grid_height,
+        unsculpted_values=unsculpted_values,
     )
     metadata = TerrainMetadata(
         min_height_hu=float(heightfield.values.min()),
@@ -295,6 +357,7 @@ def apply_sculpt_strokes_to_terrain(terrain: TerrainResult, strokes) -> TerrainR
     if not strokes:
         return terrain
     field = terrain.heightfield
+    base_values = field.unsculpted_values if field.unsculpted_values is not None else field.values
     values = apply_sculpt_strokes(field.values, field.world_width_hu, field.world_height_hu, strokes)
     new_field = HeightField(
         values=values,
@@ -302,6 +365,9 @@ def apply_sculpt_strokes_to_terrain(terrain: TerrainResult, strokes) -> TerrainR
         world_height_hu=field.world_height_hu,
         grid_width=field.grid_width,
         grid_height=field.grid_height,
+        origin_x_hu=field.origin_x_hu,
+        origin_y_hu=field.origin_y_hu,
+        unsculpted_values=base_values,
     )
     new_metadata = TerrainMetadata(
         min_height_hu=float(new_field.values.min()),

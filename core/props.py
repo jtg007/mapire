@@ -324,20 +324,15 @@ def _protected_distance(
     ys = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, field.grid_height)
     grid_x, grid_y = np.meshgrid(xs, ys)
     settings = state.terrain_settings
-    other: list[tuple[float, float, float]] = []
-    if settings.resource_pad_radius_hu is not None:
-        other += [(r.x, r.y, float(settings.resource_pad_radius_hu)) for r in state.resources]
-    other += [(p.x, p.y, float(p.radius_hu)) for p in state.build_plots]
-    other_pad = np.full(shape, np.inf)
-    for x, y, radius in other:
-        other_pad = np.minimum(other_pad, np.hypot(grid_x - x, grid_y - y) - radius)
-    base_distance = np.full(shape, np.inf)
-    for base in (state.be_base, state.nf_base):
-        if base is not None:
-            base_distance = np.minimum(base_distance, np.hypot(grid_x - base.x, grid_y - base.y))
-    # Outward-only point-symmetric organic feathering (multi-scale: 1450 HU + fine 560 HU for resources!)
-    # breaks circular tree/rock-line rings around bases, build plots, and resource points while
-    # strictly preserving >= 100% of every pad's gameplay clearance radius.
+    from .build_plots import resource_barracks_pads
+    from .layout import Point2D
+    from .terrain.geology import asymmetric_pad_angle_factor, organic_coordinate_warp
+    from .terrain.noise import _rng as _terrain_rng
+
+    # Outward-only point-symmetric organic feathering (coordinate domain warp + asymmetric
+    # odd/even angular lobes + multi-scale noise) breaks circular tree/rock-line rings around
+    # bases, build plots, barracks spots, and resource points while strictly preserving >= 100%
+    # of every pad's gameplay clearance radius!
     edge_broad = smooth_value_noise(
         int(state.seed), 47, field.world_width_hu, field.world_height_hu,
         field.grid_width, field.grid_height, 1450.0,
@@ -346,12 +341,64 @@ def _protected_distance(
         int(state.seed), 53, field.world_width_hu, field.world_height_hu,
         field.grid_width, field.grid_height, 560.0,
     )
-    edge_sym = 0.62 * (0.5 * (edge_broad + edge_broad[::-1, ::-1])) + 0.38 * (0.5 * (edge_fine + edge_fine[::-1, ::-1]))
-    pad_jitter = np.clip((edge_sym - 0.22) / 0.78, 0.0, 1.0) * 280.0
-    other_pad = other_pad - pad_jitter
+    edge_broad_sym = 0.5 * (edge_broad + edge_broad[::-1, ::-1])
+    edge_fine_sym = 0.5 * (edge_fine + edge_fine[::-1, ::-1])
+    edge_sym = 0.62 * edge_broad_sym + 0.38 * edge_fine_sym
+    warp_dx, warp_dy = organic_coordinate_warp(
+        int(state.seed),
+        field.world_width_hu,
+        field.world_height_hu,
+        sampling,
+        symmetry="point",
+        amplitude_hu=min(min(field.world_width_hu, field.world_height_hu) * 0.055, 680.0),
+        stream=853,
+    )
+    rng_pad = _terrain_rng(int(state.seed), 839)
+    phi_a = float(rng_pad.uniform(0.0, math.pi))
+    phi_b = float(rng_pad.uniform(0.0, math.pi))
+
+    def _organic_pad_clearance(cx: float, cy: float, radius: float) -> tuple[np.ndarray, np.ndarray]:
+        """Return ``(signed_clearance_hu, effective_distance_hu)`` strictly ``<= raw_r - radius``."""
+
+        dx = grid_x - cx
+        dy = grid_y - cy
+        raw_r = np.hypot(dx, dy)
+        pt_phase = math.sin(abs(cx) * 0.00037 + abs(cy) * 0.00053) * 0.85
+        ramp = np.clip(raw_r / max(radius * 1.10, 420.0), 0.0, 1.0)
+        ramp = ramp * ramp * (3.0 - 2.0 * ramp)
+        warped_r = np.hypot(dx + 0.34 * warp_dx * ramp, dy + 0.34 * warp_dy * ramp)
+        eff_r = np.maximum(np.minimum(warped_r, raw_r), raw_r * 0.90)
+        ang_01 = asymmetric_pad_angle_factor(
+            dx, dy, Point2D(cx, cy), symmetry="point",
+            phi_a=phi_a, phi_b=phi_b, pt_phase=pt_phase, is_small_pad=(radius <= 800.0),
+        )
+        alcove = np.power(np.clip(0.42 * edge_sym + 0.58 * ang_01, 0.0, 1.0), 1.75)
+        extra_span = min(max(radius * 0.28, 220.0), 420.0)
+        extra = extra_span * alcove + 80.0 * edge_fine_sym * (0.25 + 0.75 * alcove)
+        return eff_r - (radius + extra), eff_r - extra * 0.35
+
+    other: list[tuple[float, float, float]] = []
+    if settings.resource_pad_radius_hu is not None:
+        other += [(r.x, r.y, float(settings.resource_pad_radius_hu)) for r in state.resources]
+    other += [(p.x, p.y, float(p.radius_hu)) for p in state.build_plots]
+    other += [(center.x, center.y, float(radius)) for _res, center, radius in resource_barracks_pads(state)]
+    other_pad = np.full(shape, np.inf)
+    for x, y, radius in other:
+        clr, _ = _organic_pad_clearance(float(x), float(y), float(radius))
+        other_pad = np.minimum(other_pad, clr)
+
+    base_r = float(settings.base_pad_radius_hu) if settings.base_pad_radius_hu is not None else 2048.0
+    base_distance = np.full(shape, np.inf)
+    base_pad_clr = np.full(shape, np.inf)
+    for base in (state.be_base, state.nf_base):
+        if base is not None:
+            clr, eff_dist = _organic_pad_clearance(float(base.x), float(base.y), base_r)
+            base_pad_clr = np.minimum(base_pad_clr, clr)
+            base_distance = np.minimum(base_distance, eff_dist)
+
     pad = other_pad
     if settings.base_pad_radius_hu is not None:
-        pad = np.minimum(pad, (base_distance - float(settings.base_pad_radius_hu)) - pad_jitter * 1.40)
+        pad = np.minimum(pad, base_pad_clr)
     ratio = np.full(shape, np.inf)
     edge_clearance = np.full(shape, np.inf)
     for route in sorted(state.routes, key=lambda item: item.route_id):
@@ -456,6 +503,61 @@ def zone_masks(state: ProjectState, field: HeightField) -> dict[str, dict[str, n
     return _zone_masks_from_fields(state, field, protected, slope)
 
 
+def _filter_props_after_sculpt(
+    state: ProjectState,
+    base_field: HeightField,
+    sculpted_field: HeightField,
+    placements: tuple[PropPlacement, ...],
+) -> tuple[PropPlacement, ...]:
+    """Keep props outside sculpted strokes untouched; remove only locally invalidated ones."""
+
+    if not placements:
+        return ()
+    delta = np.abs(sculpted_field.values - base_field.values)
+    if float(delta.max()) <= 1e-6:
+        return placements
+    half_w = sculpted_field.world_width_hu / 2.0
+    half_h = sculpted_field.world_height_hu / 2.0
+    sample_base = _make_fast_sampler(base_field)
+    sample_sculpt = _make_fast_sampler(sculpted_field)
+    field_low, field_high = float(sculpted_field.values.min()), float(sculpted_field.values.max())
+    if state.terrain_settings.edge_ridge_hu > 0.0:
+        field_high = min(field_high, field_low + float(state.terrain_settings.terrain_height_hu))
+    field_span = field_high - field_low
+    s_step = 112.0
+    kept: list[PropPlacement] = []
+    for prop in placements:
+        px = max(-half_w, min(half_w, float(prop.x)))
+        py = max(-half_h, min(half_h, float(prop.y)))
+        # Only re-validate props whose local neighborhood was modified by sculpt strokes.
+        changed = abs(sample_sculpt(px, py) - sample_base(px, py)) > 1e-3
+        if not changed:
+            for dx, dy in ((s_step, 0.0), (-s_step, 0.0), (0.0, s_step), (0.0, -s_step)):
+                nx = max(-half_w, min(half_w, px + dx))
+                ny = max(-half_h, min(half_h, py + dy))
+                if abs(sample_sculpt(nx, ny) - sample_base(nx, ny)) > 1e-3:
+                    changed = True
+                    break
+        if not changed:
+            kept.append(prop)
+            continue
+        kind = _KIND_BY_ID.get(prop.kind_id)
+        if kind is None:
+            kept.append(prop)
+            continue
+        gx = (sample_sculpt(min(px + s_step, half_w), py) - sample_sculpt(max(px - s_step, -half_w), py)) / (2.0 * s_step)
+        gy = (sample_sculpt(px, min(py + s_step, half_h)) - sample_sculpt(px, max(py - s_step, -half_h))) / (2.0 * s_step)
+        local_slope = math.degrees(math.atan(math.hypot(gx, gy)))
+        if local_slope > kind.max_slope_degrees + 6.0:
+            continue
+        if prop.kind_id == "cliff_rock" and not _cliff_rock_has_ground_contact(
+            sculpted_field, px, py, field_low, field_span, _sample=sample_sculpt
+        ):
+            continue
+        kept.append(prop)
+    return tuple(kept)
+
+
 def propose_props(
     state: ProjectState,
     field: HeightField,
@@ -465,6 +567,10 @@ def propose_props(
 
     if settings.density <= 0.0:
         return ()
+    if field.unsculpted_values is not None:
+        base_field = field.unsculpted_field
+        base_props = propose_props(state, base_field, settings)
+        return _filter_props_after_sculpt(state, base_field, field, base_props)
     protected = _protected_distance(state, field.values.shape, field)
     pad_all, other_pad_all, base_dist_all, _ratio_all, route_edge_all = protected
     slope_grid = _slope_degrees(field)
@@ -1285,6 +1391,14 @@ def _bowl_cover(state, field, placed, free, claim, rng, *, fp_ctx=None, slope=No
         if slope[row, col] > BOWL_MAX_SLOPE_DEGREES:
             return False
         reach = BOWL_GROUP_RADIUS_HU
+        for plot in state.build_plots:
+            if math.hypot(x - plot.x, y - plot.y) < float(plot.radius_hu) + reach:
+                return False
+        res_r = float(state.terrain_settings.resource_pad_radius_hu or 0.0)
+        if res_r > 0.0:
+            for res in state.resources:
+                if math.hypot(x - res.x, y - res.y) < res_r + reach:
+                    return False
         for cx, cy, angle, length, width in keep:
             a = math.radians(angle)
             along = (x - cx) * math.cos(a) + (y - cy) * math.sin(a)

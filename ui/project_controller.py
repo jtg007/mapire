@@ -82,6 +82,7 @@ from core import (
     TerrainSettings,
     TerrainStyle,
     TerrainVariation,
+    UpdateResource,
     UpdateRoute,
     WallShape,
     analyze_layout,
@@ -163,6 +164,8 @@ DEFAULT_NEW_TERRAIN_SETTINGS = TerrainSettings(
     terrain_height_hu=1536.0,
     wall_shape=WallShape.CLIFF,
     variation=TerrainVariation.SMOOTH,
+    resource_barracks_pad_radius_hu=896.0,
+    route_ramp_max_slope_deg=18.0,
     floor_relief_hu=512.0,
     floor_relief_wavelength_hu=4096.0,
     wall_roughness_hu=600.0,
@@ -1147,6 +1150,40 @@ class ProjectController:
     def move_resource(self, resource_id: str, x: float, y: float) -> ProjectState:
         return self.execute(MoveResource(resource_id, x, y))
 
+    def update_resource(
+        self,
+        resource_id: str,
+        *,
+        value_multiplier: float = 1.0,
+        barracks_spot: bool | None = None,
+        mirror: Point2D | None = None,
+    ) -> ProjectState:
+        commands: list[Command] = [
+            UpdateResource(resource_id, value_multiplier=float(value_multiplier), barracks_spot=barracks_spot)
+        ]
+        if mirror is not None:
+            partner = min(
+                (
+                    r
+                    for r in self.draft_state.resources
+                    if r.resource_id != resource_id
+                    and ((r.x - mirror.x) ** 2 + (r.y - mirror.y) ** 2) <= 256.0 ** 2
+                ),
+                key=lambda r: (r.x - mirror.x) ** 2 + (r.y - mirror.y) ** 2,
+                default=None,
+            )
+            if partner is not None:
+                commands.append(
+                    UpdateResource(
+                        partner.resource_id,
+                        value_multiplier=float(value_multiplier),
+                        barracks_spot=barracks_spot,
+                    )
+                )
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
+
     def remove_resource(self, resource_id: str, *, cascade_routes: bool = False) -> ProjectState:
         return self.execute(RemoveResource(resource_id, cascade_routes=cascade_routes))
 
@@ -1165,8 +1202,8 @@ class ProjectController:
         self,
         route_type: RouteType,
         points: Sequence[Point2D],
-        start_endpoint: RouteEndpoint,
-        end_endpoint: RouteEndpoint,
+        start_endpoint: RouteEndpoint | None = None,
+        end_endpoint: RouteEndpoint | None = None,
         *,
         width_hu: float | None = None,
         route_id: str | None = None,
@@ -1186,8 +1223,8 @@ class ProjectController:
         self,
         route_type: RouteType,
         points: Sequence[Point2D],
-        start_connection: RouteEndpoint | RouteAttachment,
-        end_connection: RouteEndpoint | RouteAttachment,
+        start_connection: RouteEndpoint | RouteAttachment | None,
+        end_connection: RouteEndpoint | RouteAttachment | None,
         *,
         width_hu: float | None = None,
         route_id: str | None = None,

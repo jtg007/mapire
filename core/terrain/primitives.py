@@ -426,20 +426,19 @@ def organic_pad_factor(
     ca = 1.0 if use_axis_aligned else math.cos(strike_angle)
     sa = 0.0 if use_axis_aligned else math.sin(strike_angle)
 
-    gain = float(lobe_gain) if lobe_gain is not None else (0.46 if sharp else 0.44)
-    rim_frac = 0.56 if sharp else 0.92
     is_small = radius_hu <= 800.0
-    small_boost = 1.55 if is_small else (1.35 if radius_hu <= 900.0 else 1.0)
-    warp_gain = 0.52 if radius_hu > 900.0 else 0.42
+    is_medium = 800.0 < radius_hu <= 1650.0
+    gain = float(lobe_gain) if lobe_gain is not None else ((0.46 if sharp else 0.44) if is_small else (0.48 if sharp else 0.46))
+    rim_frac = 0.56 if sharp else 0.92
+    small_boost = 1.55 if is_small else (1.35 if is_medium else 1.15)
+    warp_gain = 0.42 if is_small else (0.52 if is_medium else 0.58)
 
-    micro_crag = crag
-    if is_small:
-        micro_raw = smooth_value_noise(
-            seed, 887, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 540.0
-        )
-        micro_sym = apply_symmetry(micro_raw, symmetry)
-        micro_std = max(float(np.std(micro_sym)), 0.08)
-        micro_crag = np.clip(0.5 + 0.5 * np.tanh(((micro_sym - float(np.mean(micro_sym))) / micro_std) * 1.10), 0.0, 1.0)
+    micro_raw = smooth_value_noise(
+        seed, 887, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 540.0
+    )
+    micro_sym = apply_symmetry(micro_raw, symmetry)
+    micro_std = max(float(np.std(micro_sym)), 0.08)
+    micro_crag = np.clip(0.5 + 0.5 * np.tanh(((micro_sym - float(np.mean(micro_sym))) / micro_std) * 1.10), 0.0, 1.0)
 
     factor = np.zeros(grid_x.shape, dtype=np.float64)
     lobe_shaped = np.power(lobe, 1.45)
@@ -468,7 +467,7 @@ def organic_pad_factor(
         w_dy = dy + warp_gain * warp_dy * warp_ramp
         along = w_dx * pt_ca + w_dy * pt_sa
         across = -w_dx * pt_sa + w_dy * pt_ca
-        pad_aspect = (aspect * 1.14) if is_small else aspect
+        pad_aspect = (aspect * 1.14) if is_small else ((aspect * 1.10) if is_medium else (aspect * 1.06))
         stretched_r = np.hypot(along / pad_aspect, across)
         effective_r = np.where(raw_r <= radius_hu, raw_r, np.minimum(stretched_r, raw_r * 1.04))
         if outward_damp is not None:
@@ -484,11 +483,14 @@ def organic_pad_factor(
                 + 0.22 * small_boost * (0.50 * crag + 0.50 * micro_crag)
             )
             local_crag = 0.50 * crag + 0.50 * micro_crag
+        elif is_medium:
+            alcove = np.power(np.clip(0.36 * lobe + 0.50 * ang_01 + 0.14 * micro_crag, 0.0, 1.0), 1.60)
+            local_crag = 0.58 * crag + 0.42 * micro_crag
+            outward = radius_hu * (gain * 1.45 * alcove + 0.18 * local_crag * (0.25 + 0.75 * alcove))
         else:
-            lobe_w = 0.42 if radius_hu <= 900.0 else 0.58
-            ang_w = 1.0 - lobe_w
-            outward = radius_hu * (gain * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + 0.16 * small_boost * crag)
-            local_crag = crag
+            alcove = np.power(np.clip(0.42 * lobe + 0.46 * ang_01 + 0.12 * micro_crag, 0.0, 1.0), 1.75)
+            local_crag = 0.62 * crag + 0.38 * micro_crag
+            outward = radius_hu * (gain * 1.15 * alcove + 0.14 * local_crag * (0.25 + 0.75 * alcove))
         if outward_damp is not None:
             outward = outward * outward_damp
         local_flat_r = radius_hu + outward

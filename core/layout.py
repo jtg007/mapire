@@ -43,11 +43,20 @@ class Base:
 
 @dataclass(frozen=True)
 class Resource:
-    """A resource point with an explicit, stable identifier."""
+    """A resource point with an explicit, stable identifier.
+
+    ``value_multiplier`` scales the exported ``emp_resource_point`` income rate
+    (``1.0`` = normal node, ``1.5`` = +50% high-value risk/reward node).
+    ``barracks_spot`` controls whether terrain generation plans an adjacent flat
+    Barracks build site right beside this node: ``True`` forces one, ``False``
+    omits it, and ``None`` follows ``TerrainSettings.resource_barracks_pad_radius_hu``.
+    """
 
     resource_id: str
     x: float
     y: float
+    value_multiplier: float = 1.0
+    barracks_spot: bool | None = None
 
     @property
     def id(self) -> str:

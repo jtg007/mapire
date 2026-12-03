@@ -570,6 +570,8 @@ class _GLCanvas3D(QWidget):
                 # Textured batches replace flat scene_mesh; only unresolved props stay as fallback boxes
                 self._pending_colored["scene_mesh"] = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
                 self._pending_colored["scene_props"] = self._scene_objects_to_colored(pkg.fallback_objects)
+                if disp_rev > 0:
+                    self._pending_vmf_disp_refresh = True
             else:
                 self._vmf_has_textured_base = False
                 self._vmf_model_library = None
@@ -1652,10 +1654,30 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1f(hprog.uniformLocation("uZScale"), float(self.z_scale))
             self._gpu_sky_tex0.bind(0)
             self._gpu_sky_tex1.bind(1)
+            has_sky_sand = (
+                self._gpu_water_level is not None
+                and self._gpu_has_path
+                and self._gpu_path_tex1 is not None
+            )
+            sand_tex = self._gpu_path_tex1 if has_sky_sand else self._gpu_sky_tex0
+            sand_tex.bind(2)
             gl.glUniform1i(hprog.uniformLocation("uSkyTex0"), 0)
             gl.glUniform1i(hprog.uniformLocation("uSkyTex1"), 1)
+            gl.glUniform1i(hprog.uniformLocation("uSkySandTex"), 2)
             gl.glUniform1f(hprog.uniformLocation("uSkyScale0"), float(self._gpu_sky_scale0))
             gl.glUniform1f(hprog.uniformLocation("uSkyScale1"), float(self._gpu_sky_scale1))
+            gl.glUniform1f(
+                hprog.uniformLocation("uSkySandScale"),
+                float(self._gpu_path_scale1 if has_sky_sand else self._gpu_sky_scale0),
+            )
+            gl.glUniform1i(hprog.uniformLocation("uHasSand"), 1 if has_sky_sand else 0)
+            gl.glUniform1i(hprog.uniformLocation("uHasWater"), 1 if self._gpu_water_level is not None else 0)
+            gl.glUniform1f(hprog.uniformLocation("uWaterLevel"), float(self._gpu_water_level or 0.0))
+            gl.glUniform2f(
+                hprog.uniformLocation("uMapHalfSize"),
+                float(self._world_size_hu[0]) * 0.5,
+                float(self._world_size_hu[1]) * 0.5,
+            )
             hprog.setUniformValue("uSunDir", sun_vec)
             hprog.setUniformValue("uSunRgb", QVector3D(*self._gpu_sun_rgb))
             gl.glUniform1f(hprog.uniformLocation("uSunGain"), float(self._gpu_sun_gain))
@@ -1664,8 +1686,8 @@ class _GLCanvas3D(QWidget):
             hprog.setUniformValue("uEyePos", eye_vec)
             hprog.setUniformValue("uFogColor", fog_vec)
             gl.glUniform1i(hprog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
-            gl.glUniform1f(hprog.uniformLocation("uFogStart"), float(max(dyn_fog_start, 6000.0)))
-            gl.glUniform1f(hprog.uniformLocation("uFogEnd"), float(max(dyn_fog_end * 1.9, 52000.0)))
+            gl.glUniform1f(hprog.uniformLocation("uFogStart"), float(dyn_fog_start))
+            gl.glUniform1f(hprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
 
             self._horizon_vbo.bind()
             a_pos = hprog.attributeLocation("aPos")
@@ -1683,6 +1705,7 @@ class _GLCanvas3D(QWidget):
             hprog.disableAttributeArray(a_nrm)
             hprog.disableAttributeArray(a_alp)
             self._horizon_vbo.release()
+            sand_tex.release(2)
             self._gpu_sky_tex1.release(1)
             self._gpu_sky_tex0.release(0)
             hprog.release()
@@ -2327,6 +2350,15 @@ class _GLCanvas3D(QWidget):
                 self._empty_select_click = True
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.button() == Qt.MouseButton.LeftButton and self._edit_tool in (
+            EditorTool.MAIN_ROUTE,
+            EditorTool.SIDE_ROUTE,
+        ):
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D) and parent._route_drawing and len(parent._route_points) >= 2:
+                parent.finish_active_route_3d()
+                event.accept()
+                return
         if event.button() == Qt.MouseButton.LeftButton and self._edit_tool is EditorTool.SELECT:
             if (
                 self._scene_backend is not None
@@ -2497,6 +2529,11 @@ class _GLCanvas3D(QWidget):
             if isinstance(parent, TerrainViewport3D):
                 parent.handle_escape()
             return
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D) and parent._route_drawing and len(parent._route_points) >= 2:
+                parent.finish_active_route_3d()
+            return
         if key == Qt.Key.Key_Backspace:
             parent = self.parentWidget()
             if isinstance(parent, TerrainViewport3D):
@@ -2632,6 +2669,7 @@ class TerrainViewport3D(QWidget):
         self._drag_start_world: Point2D | None = None
         self._drag_origin_world: Point2D | None = None
         self._drag_current_world: Point2D | None = None
+        self._route_drawing: bool = False
         self._route_start: RouteEndpoint | RouteAttachment | None = None
         self._route_points: list[Point2D] = []
         self._bend_3d: _Bend3D | None = None
@@ -2804,6 +2842,7 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.prop_options_changed.connect(self._on_prop_options_changed)
         self.tool_options_bar.prop_display_changed.connect(self.context_changed.emit)
         self.tool_options_bar.simplify_route_requested.connect(self._simplify_selected_route_3d)
+        self.tool_options_bar.finish_route_requested.connect(self.finish_active_route_3d)
         self.tool_options_bar.bend_radius_changed.connect(lambda _r: (self._position_floating(), self.context_changed.emit()))
         self.tool_options_bar.route_width_committed.connect(self._on_route_width_committed_3d)
 
@@ -3070,10 +3109,11 @@ class TerrainViewport3D(QWidget):
             self.current_tool,
             prop_selected=prop_sel,
             route_selected=route_sel,
+            route_drawing=self._route_drawing and len(self._route_points) >= 2,
         )
 
     def has_active_gesture(self) -> bool:
-        return bool(self._route_points) or any(
+        return self._route_drawing or bool(self._route_points) or any(
             x is not None
             for x in (
                 self._sculpt_points,
@@ -3142,13 +3182,13 @@ class TerrainViewport3D(QWidget):
             yaw = self.tool_options_bar.prop_yaw_degrees
             return (tool, f"<b>Click</b> place <b>{kind_title}</b> ({yaw:.0f}°) · <b>[ / ]</b> rot · {cam_hint}", gesture)
         if tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
-            if self._route_start is not None:
+            if self._route_drawing:
                 return (
                     tool,
-                    f"<b>Step 2/2 ({len(self._route_points)} pts):</b> Click waypoints or finish on a <b>base/resource/route</b> · <b>Backspace</b> undo · <b>Esc</b> cancel",
+                    f"<b>3D Lane ({len(self._route_points)} pts):</b> Click waypoints, <b>double-click / Enter</b> to finish freely, or click a <b>node/route</b> · <b>Backspace</b> undo · <b>Esc</b> cancel",
                     True,
                 )
-            return (tool, f"<b>Step 1/2:</b> Click a <b>base, resource, junction or route</b> to start · {cam_hint}", False)
+            return (tool, f"<b>3D Lane:</b> Click <b>anywhere</b> (or snap to a base/resource/route) to draw a lane or ramp · {cam_hint}", False)
         if tool is EditorTool.CURVE_ROUTE:
             r = self.tool_options_bar.bend_radius_hu
             return (tool, f"<b>Left-drag any route line</b> to bend smoothly (radius {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
@@ -3478,6 +3518,8 @@ class TerrainViewport3D(QWidget):
             strokes = self._build_sculpt_strokes(points, target_h)
             if self._try(lambda: self.controller.apply_sculpt_strokes(strokes)):
                 self._emit_status("Terrain sculpted in 3D (live & exported). Ctrl+Z undoes.")
+                if self.controller.terrain_generation_pending:
+                    self.layout_edited.emit()
             self._refresh_tool_overlay()
             return
         if self._drag_selection is not None and self._drag_origin_world is not None:
@@ -3591,35 +3633,79 @@ class TerrainViewport3D(QWidget):
             self.layout_edited.emit()
 
     def _click_route_3d(self, world: Point2D) -> None:
-        if self._route_start is None:
+        if not self._route_drawing:
             conn = self._connection_at_world(world)
-            if conn is None:
-                self._emit_status("3D Route: click a base, resource, junction or existing route to start.")
-                return
-            self._route_start = conn[0]
-            self._route_points = [conn[1]]
-            self._emit_status("3D Route started: click waypoints, finish on a base/resource/route. Esc cancels.")
+            if conn is not None:
+                self._route_start = conn[0]
+                start_pt = conn[1]
+            else:
+                self._route_start = None
+                start_pt = world
+            self._route_drawing = True
+            self._route_points = [start_pt]
+            self._sync_prop_options()
+            self._position_floating()
+            self._emit_status(
+                "3D Lane started: click waypoints, double-click / Enter to finish freely, or click a node/route. Esc cancels."
+            )
             self._refresh_tool_overlay()
             self.context_changed.emit()
             return
         conn = self._connection_at_world(world)
         if conn is None:
-            self._route_points.append(world)
+            if world != self._route_points[-1]:
+                self._route_points.append(world)
+            self._sync_prop_options()
+            self._position_floating()
+            if self._terrain is not None and len(self._route_points) >= 2:
+                hf = self._terrain.heightfield
+                dz = hf.sample_world(self._route_points[-1].x, self._route_points[-1].y) - hf.sample_world(
+                    self._route_points[0].x, self._route_points[0].y
+                )
+                dist = sum(
+                    math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(self._route_points, self._route_points[1:])
+                )
+                if abs(dz) >= 96.0 and dist > 64.0:
+                    deg = math.degrees(math.atan2(abs(dz), dist))
+                    self._emit_status(
+                        f"3D Auto Ramp ({'↑' if dz > 0 else '↓'} {abs(dz):.0f} HU, ~{deg:.0f}°) — double-click / Enter to finish."
+                    )
             self._refresh_tool_overlay()
             self.context_changed.emit()
             return
         end_conn, end_pos = conn
         pts = tuple(self._route_points if self._route_points[-1] == end_pos else [*self._route_points, end_pos])
+        self._commit_route_3d(pts, end_conn)
+
+    def finish_active_route_3d(self) -> None:
+        """Finish the active 3D lane freely without requiring an endpoint anchor."""
+
+        if not self._route_drawing or len(self._route_points) < 2:
+            return
+        self._commit_route_3d(tuple(self._route_points), None)
+
+    def _commit_route_3d(
+        self,
+        pts: tuple[Point2D, ...],
+        end_conn: RouteEndpoint | RouteAttachment | None,
+    ) -> None:
+        if len(pts) < 2:
+            return
+        start = self._route_start
         rtype = RouteType.MAIN if self.current_tool is EditorTool.MAIN_ROUTE else RouteType.SIDE
         route = self._try_result(
             lambda: self.controller.add_route_with_connections(
-                rtype, pts, self._route_start, end_conn, symmetry_mode=self.symmetry_mode
+                rtype, pts, start, end_conn, symmetry_mode=self.symmetry_mode
             )
         )
         if route is not None:
+            self._route_drawing = False
             self._route_start = None
             self._route_points.clear()
-            self._emit_status(f"Connected {route.route_id} in 3D. Ctrl+Z undoes.")
+            self._sync_prop_options()
+            self._position_floating()
+            kind = "free lane" if (start is None or end_conn is None) else "route"
+            self._emit_status(f"Placed {kind} {route.route_id} in 3D. Ctrl+Z undoes.")
             self._refresh_tool_overlay()
             self.context_changed.emit()
             self.layout_edited.emit()
@@ -3627,23 +3713,43 @@ class TerrainViewport3D(QWidget):
     def _pop_route_point(self) -> None:
         if len(self._route_points) > 1:
             self._route_points.pop()
+            self._sync_prop_options()
+            self._position_floating()
             self._refresh_tool_overlay()
             self.context_changed.emit()
-        elif self._route_points:
+        elif self._route_points or self._route_drawing:
             self._cancel_active_gesture()
 
+    def commit_active_sculpt(self) -> None:
+        """Commit any in-progress 3D sculpt drag before switching back to 2D/Topo/Layout."""
+        if self.canvas._vmf_sculpt_active:
+            self.canvas._vmf_sculpt_active = False
+            self.canvas._vmf_sculpt_last_xy = None
+            self.canvas._vmf_sculpt_target_z = None
+            self.canvas._last_pos = None
+            self.vmf_sculpt_committed.emit()
+        if self._sculpt_points is not None:
+            self._on_terrain_released(None)
+
     def _cancel_active_gesture(self) -> None:
+        had_sculpt_preview = self._sculpt_points is not None
         self._sculpt_points = None
         self._sculpt_target_h = None
         self._drag_selection = None
         self._drag_start_world = None
         self._drag_origin_world = None
         self._drag_current_world = None
+        self._route_drawing = False
         self._route_start = None
         self._route_points.clear()
         self._bend_3d = None
         self._measure_start = None
         self._measure_result = None
+        self._sync_prop_options()
+        self._position_floating()
+        if had_sculpt_preview and self._state is not None and self._terrain is not None:
+            self.set_scene(self._state, self._terrain, self._overlay_flags)
+            return
         self._refresh_tool_overlay()
         self.context_changed.emit()
 

@@ -96,6 +96,10 @@ def _validate_resources(resources: object, issues: list[ValidationIssue]) -> set
             issues.append(ValidationIssue("non_finite_coordinate", f"{path}.x", "expected a finite number"))
         if not _is_finite_number(resource.y):
             issues.append(ValidationIssue("non_finite_coordinate", f"{path}.y", "expected a finite number"))
+        if not _is_finite_number(resource.value_multiplier) or float(resource.value_multiplier) <= 0.0:
+            issues.append(ValidationIssue("invalid_resource_value", f"{path}.value_multiplier", "must be a finite number > 0"))
+        if resource.barracks_spot is not None and not isinstance(resource.barracks_spot, bool):
+            issues.append(ValidationIssue("invalid_type", f"{path}.barracks_spot", "must be None or a boolean"))
     return ids
 
 
@@ -314,14 +318,6 @@ def _validate_routes(
             issues.append(ValidationIssue("invalid_width", f"{path}.width_hu", "must be a finite number > 0"))
         elif route.width_hu <= 0:
             issues.append(ValidationIssue("invalid_width", f"{path}.width_hu", "must be > 0"))
-        if (route.start_endpoint is None) != (route.end_endpoint is None):
-            issues.append(
-                ValidationIssue(
-                    "partial_endpoints",
-                    path,
-                    "a route must define both endpoints or neither",
-                )
-            )
         if route.start_endpoint is not None:
             _validate_endpoint(
                 route.start_endpoint,
@@ -418,12 +414,24 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                     "must be None or a finite number > 0",
                 )
             )
-        for pad_field in ("base_pad_radius_hu", "resource_pad_radius_hu"):
+        for pad_field in ("base_pad_radius_hu", "resource_pad_radius_hu", "resource_barracks_pad_radius_hu"):
             pad_value = getattr(settings, pad_field)
             if pad_value is not None and (not _is_finite_number(pad_value) or pad_value <= 0):
                 issues.append(
                     ValidationIssue("invalid_radius", f"terrain_settings.{pad_field}", "must be None or a finite number > 0")
                 )
+        if settings.route_ramp_max_slope_deg is not None and (
+            not _is_finite_number(settings.route_ramp_max_slope_deg)
+            or float(settings.route_ramp_max_slope_deg) <= 0.0
+            or float(settings.route_ramp_max_slope_deg) > 60.0
+        ):
+            issues.append(
+                ValidationIssue(
+                    "invalid_slope_threshold",
+                    "terrain_settings.route_ramp_max_slope_deg",
+                    "must be None or a finite number in (0, 60]",
+                )
+            )
         for relief_field, minimum in (
             ("floor_relief_hu", 0.0),
             ("floor_relief_wavelength_hu", 1.0),

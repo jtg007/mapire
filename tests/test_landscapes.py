@@ -444,3 +444,125 @@ def test_floor_detail_adds_route_height_variation_while_keeping_pads_flat(style:
     for res in base_state.resources:
         assert bumpy_field.sample_world(res.x, res.y) == pytest.approx(flat_field.sample_world(res.x, res.y), abs=1.0)
 
+
+@pytest.mark.parametrize("radius", (896.0, 1536.0, 2048.0), ids=("barracks", "plot", "base"))
+@pytest.mark.parametrize("symmetry", ("point", "mirror_x"))
+def test_all_pad_sizes_are_asymmetric_non_circular_and_symmetric(radius: float, symmetry: str) -> None:
+    from core import Point2D
+    from core.terrain.geology import harmonic_embed_pads, organic_coordinate_warp
+    from core.terrain.primitives import organic_pad_factor, organic_pad_fields, world_grid
+
+    w, h = 24576.0, 16384.0
+    sampling = GridSampling(193, 129)
+    gx, gy = world_grid(w, h, sampling)
+    wild = np.full(gx.shape, 900.0, dtype=np.float64)
+    if symmetry == "mirror_x":
+        pt_a, pt_b = Point2D(-5600.0, 1800.0), Point2D(5600.0, 1800.0)
+    else:
+        pt_a, pt_b = Point2D(-5600.0, 1800.0), Point2D(5600.0, -1800.0)
+
+    target_z = 200.0
+    fields = organic_pad_fields(20260922, w, h, sampling, symmetry=symmetry)
+    warps = organic_coordinate_warp(20260922, w, h, sampling, symmetry=symmetry)
+
+    # 1. Harmonic PDE pad embedding stays strictly flat inside radius and non-circular/symmetric outside.
+    embedded = harmonic_embed_pads(
+        wild,
+        ((pt_a, radius, target_z), (pt_b, radius, target_z)),
+        w,
+        h,
+        sampling,
+        seed=20260922,
+        symmetry=symmetry,
+        pad_fields=fields,
+        warp_fields=warps,
+    )
+    dx = gx - pt_a.x
+    dy = gy - pt_a.y
+    dist = np.hypot(dx, dy)
+    assert float(np.abs(embedded[dist <= radius] - target_z).max()) < 1e-6
+    ring = np.abs(dist - radius * 1.45) <= 130.0
+    assert float(embedded[ring].max() - embedded[ring].min()) > 90.0
+    reflected = embedded[:, ::-1] if symmetry == "mirror_x" else embedded[::-1, ::-1]
+    assert np.allclose(embedded, reflected, atol=1e-6)
+
+    # 2. Organic pad mask breaks both circularity AND opposite-side (theta vs theta+pi) symmetry.
+    mask = organic_pad_factor(
+        (pt_a, pt_b),
+        radius,
+        w,
+        h,
+        sampling,
+        seed=20260922,
+        pad_fields=fields,
+        warp_fields=warps,
+        symmetry=symmetry,
+    )
+    assert float(mask[dist <= radius].min()) == 1.0
+    mask_ref = mask[:, ::-1] if symmetry == "mirror_x" else mask[::-1, ::-1]
+    assert np.allclose(mask, mask_ref, atol=1e-6)
+    ring_m = np.abs(dist - radius * 1.75) <= 140.0
+    angles = np.arctan2(dy[ring_m], dx[ring_m])
+    vals = mask[ring_m]
+    east = vals[np.abs(angles) < 0.65]
+    west = vals[np.abs(angles) > (np.pi - 0.65)]
+    north = vals[(angles > 0.9) & (angles < 2.2)]
+    south = vals[(angles < -0.9) & (angles > -2.2)]
+    asymmetry = max(abs(float(east.mean()) - float(west.mean())), abs(float(north.mean()) - float(south.mean())))
+    assert asymmetry > 0.06
+
+
+def test_canyon_near_border_pads_and_prop_clearances_are_non_circular() -> None:
+    import math
+    from core import ProjectState, TerrainSettings
+    from core.build_plots import resource_barracks_pads
+    from core.props import _protected_distance
+    from core.random_variant import LayoutGenerationOptions, SpawnOrientation, generate_random_layout
+
+    base = ProjectState(
+        map_name="canyon_noncircular_check",
+        map_width_hu=22528.0,
+        map_height_hu=16384.0,
+        seed=620507,
+        terrain_settings=TerrainSettings(
+            style=TerrainStyle.CANYON,
+            terrain_height_hu=2176.0,
+            floor_detail_hu=176.0,
+            resource_barracks_pad_radius_hu=896.0,
+        ),
+    )
+    state = generate_random_layout(base, 620507, LayoutGenerationOptions(spawn_orientation=SpawnOrientation.DIAGONAL_NW_SE))
+    field = generate_terrain(state).heightfield
+    hx, hy = field.world_width_hu / 2.0, field.world_height_hu / 2.0
+
+    # Corner bases and outer resource barracks pads must carve irregular non-circular alcoves (ratio >= 1.30).
+    for pt, rad in (
+        (state.be_base, float(state.terrain_settings.base_pad_radius_hu)),
+        *[(center, r) for _res, center, r in resource_barracks_pads(state)],
+    ):
+        radii = []
+        for a in np.linspace(0.0, 2.0 * math.pi, 24, endpoint=False):
+            for d in np.linspace(rad, rad * 2.6, 36):
+                px, py = pt.x + d * math.cos(a), pt.y + d * math.sin(a)
+                if abs(px) >= hx or abs(py) >= hy:
+                    break
+                if field.sample_world(px, py) >= 160.0:
+                    radii.append(d / rad)
+                    break
+        assert len(radii) >= 12
+        assert max(radii) / min(radii) >= 1.30
+
+    # Prop clearance field must stay strictly outward-only (<= raw_r - r) and strongly non-circular.
+    pad_clr, _other_clr, base_dist, _ratio, _edge = _protected_distance(state, field.values.shape, field)
+    gx, gy = np.meshgrid(
+        np.linspace(-hx, hx, field.grid_width),
+        np.linspace(-hy, hy, field.grid_height),
+    )
+    base_r = float(state.terrain_settings.base_pad_radius_hu)
+    raw_be = np.hypot(gx - state.be_base.x, gy - state.be_base.y)
+    assert float((pad_clr - (raw_be - base_r)).max()) <= 1e-6
+    assert float((base_dist - raw_be).max()) <= 1e-6
+    ring_be = np.abs(raw_be - (base_r + 320.0)) <= 120.0
+    assert float(pad_clr[ring_be].max() - pad_clr[ring_be].min()) > 350.0
+
+

@@ -79,6 +79,7 @@ class SkyboxRingTile:
     max_y_hu: float
     heights_hu: np.ndarray  # shape (5, 5), row 0 = south (min_y_hu), col 0 = west (min_x_hu)
     alpha_0_255: np.ndarray  # shape (5, 5), uint8 blend weight (higher = more rock)
+    normals: np.ndarray | None = None  # optional shape (5, 5, 3) continuous unit normals
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,38 @@ class SkyboxRingResult:
     min_z_hu: float
     max_z_hu: float
     props: tuple[SkyboxPropPlacement, ...] = ()
+
+    def sample_heights(self, wx: np.ndarray, wy: np.ndarray, *, default_z: float | None = None) -> np.ndarray:
+        """Bilinearly sample ring elevations at arbitrary world coordinates ``(wx, wy)``."""
+
+        qx = np.asarray(wx, dtype=np.float64)
+        qy = np.asarray(wy, dtype=np.float64)
+        fill = float(default_z) if default_z is not None else float(self.min_z_hu)
+        out = np.full(qx.shape, fill, dtype=np.float64)
+        if not self.tiles or qx.size == 0:
+            return out
+        for tile in self.tiles:
+            in_tile = (
+                (qx >= tile.min_x_hu - 1e-6)
+                & (qx <= tile.max_x_hu + 1e-6)
+                & (qy >= tile.min_y_hu - 1e-6)
+                & (qy <= tile.max_y_hu + 1e-6)
+            )
+            if not np.any(in_tile):
+                continue
+            tx_span = max(tile.max_x_hu - tile.min_x_hu, 1e-6)
+            ty_span = max(tile.max_y_hu - tile.min_y_hu, 1e-6)
+            u = np.clip((qx[in_tile] - tile.min_x_hu) / tx_span * 4.0, 0.0, 4.0)
+            v = np.clip((qy[in_tile] - tile.min_y_hu) / ty_span * 4.0, 0.0, 4.0)
+            x0 = np.minimum(np.floor(u).astype(np.int64), 3)
+            y0 = np.minimum(np.floor(v).astype(np.int64), 3)
+            fx = u - x0
+            fy = v - y0
+            h = tile.heights_hu
+            south = h[y0, x0] * (1.0 - fx) + h[y0, x0 + 1] * fx
+            north = h[y0 + 1, x0] * (1.0 - fx) + h[y0 + 1, x0 + 1] * fx
+            out[in_tile] = south * (1.0 - fy) + north * fy
+        return out
 
 
 def _smooth_noise_at(
@@ -206,27 +239,48 @@ def generate_skybox_ring(
         (field.values[0, :], field.values[-1, :], field.values[:, 0], field.values[:, -1])
     )
     mean_border_z = float(np.mean(border_values))
+    if open_sea_set and water_level_hu is not None:
+        dry_border = border_values[border_values > float(water_level_hu) + 48.0]
+        anchor_border_z = float(np.median(dry_border)) if dry_border.size > 0 else mean_border_z
+    else:
+        anchor_border_z = mean_border_z
 
-    def _open_sea_weight(wx: np.ndarray, wy: np.ndarray) -> np.ndarray:
+    def _smoothstep(v: np.ndarray) -> np.ndarray:
+        c = np.clip(v, 0.0, 1.0)
+        return c * c * (3.0 - 2.0 * c)
+
+    def _open_sea_weight(
+        wx: np.ndarray,
+        wy: np.ndarray,
+        *,
+        edge_z_raw: np.ndarray,
+        dist_out: np.ndarray,
+        n_meander: np.ndarray,
+    ) -> np.ndarray:
         """0..1 weight for open-ocean horizon zones (1 on open water sides, 0 behind inland ridges)."""
 
         if not open_sea_set or water_level_hu is None:
             return np.zeros_like(wx, dtype=np.float64)
         if len(open_sea_set) == 4:
             return np.ones_like(wx, dtype=np.float64)
+        wl = float(water_level_hu)
         weight = np.zeros_like(wx, dtype=np.float64)
         blend_span = 4600.0
+        meander = (n_meander - 0.5) * 1800.0 * _smoothstep(dist_out / 3600.0)
         for edge in open_sea_set:
             if edge == "south":
-                t = np.clip(((-half_y + 2200.0) - wy) / blend_span, 0.0, 1.0)
+                t = np.clip(((-half_y + 2600.0 + meander) - wy) / blend_span, 0.0, 1.0)
             elif edge == "north":
-                t = np.clip((wy - (half_y - 2200.0)) / blend_span, 0.0, 1.0)
+                t = np.clip((wy - (half_y - 2600.0 + meander)) / blend_span, 0.0, 1.0)
             elif edge == "east":
-                t = np.clip((wx - (half_x - 2200.0)) / blend_span, 0.0, 1.0)
+                t = np.clip((wx - (half_x - 2600.0 + meander)) / blend_span, 0.0, 1.0)
             else:
-                t = np.clip(((-half_x + 2200.0) - wx) / blend_span, 0.0, 1.0)
+                t = np.clip(((-half_x + 2600.0 + meander) - wx) / blend_span, 0.0, 1.0)
             weight = np.maximum(weight, t * t * (3.0 - 2.0 * t))
-        return weight
+        # Continue submerged bays and low coastal beaches smoothly out past side borders
+        # instead of abruptly raising a mountain wall right off the west/east coastline.
+        shore_sea = 1.0 - _smoothstep((edge_z_raw - (wl - 18.0)) / 135.0)
+        return np.maximum(weight, shore_sea)
 
     def _vista_valley_weight(wx: np.ndarray, wy: np.ndarray) -> np.ndarray:
         """0..1 weight for a wide, meandering alpine basin/valley beyond an open canyon pass.
@@ -287,7 +341,26 @@ def generate_skybox_ring(
         valley = _vista_valley_weight(wx, wy)
         return z_center * (1.0 - valley) + z_min * valley
 
-    def eval_elevation(wx: np.ndarray, wy: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    def _border_outward_extrap(wx: np.ndarray, wy: np.ndarray, dist_out: np.ndarray) -> np.ndarray:
+        """Smooth C1-damped outward slope continuation from the main map boundary."""
+
+        bx = np.clip(wx, -half_x, half_x)
+        by = np.clip(wy, -half_y, half_y)
+        dx_s = wx - bx
+        dy_s = wy - by
+        safe_d = np.maximum(dist_out, 1e-6)
+        ux = np.where(dist_out > 1e-6, dx_s / safe_d, 0.0)
+        uy = np.where(dist_out > 1e-6, dy_s / safe_d, 0.0)
+        step_in = 384.0
+        z_b = _sample_field_vectorized(field, bx, by)
+        z_in = _sample_field_vectorized(field, bx - ux * step_in, by - uy * step_in)
+        slope_out = np.clip((z_b - z_in) / step_in, -0.36, 0.36)
+        reach_s = 1350.0
+        return np.where(dist_out > 0.0, slope_out * reach_s * (1.0 - np.exp(-dist_out / reach_s)), 0.0)
+
+    def eval_elevation(
+        wx: np.ndarray, wy: np.ndarray, *, include_tuck: bool = True
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         # Distance strictly outside the exact map border (0 on/inside the map).
         dx_out = np.maximum(0.0, np.abs(wx) - half_x)
         dy_out = np.maximum(0.0, np.abs(wy) - half_y)
@@ -297,13 +370,10 @@ def generate_skybox_ring(
         valley = _vista_valley_weight(wx, wy)
 
         # Dock Ring 1 strictly beneath the main map's outer rim/saddle inside the overlap strip
-        # so there is never a floating edge or dark gap from player or spectator angles.
+        # so there is never a floating edge or dark gap, while tapering flush at the exact map border
+        # so gentle coastal plains/beaches never show a 48 HU vertical cliff step.
+        edge_z_raw = _sample_field_vectorized(field, wx, wy)
         edge_z = _safe_border_z(wx, wy)
-        rise_raw = np.clip((dist_out - 384.0) / 7200.0, 0.0, 1.0)
-        rise = rise_raw * rise_raw * (3.0 - 2.0 * rise_raw)
-        anchor_raw = np.clip(dist_out / 5500.0, 0.0, 1.0)
-        anchor_blend = anchor_raw * anchor_raw * (3.0 - 2.0 * anchor_raw) * (1.0 - 0.65 * valley)
-        outer_taper = 1.0 - 0.45 * np.clip((t - 0.78) / 0.22, 0.0, 1.0) ** 2
 
         n_macro = _smooth_noise_at(
             wx, wy, seed=seed, stream=301, wavelength_hu=14000.0,
@@ -318,31 +388,51 @@ def generate_skybox_ring(
             origin_x=-outer_half_x, origin_y=-outer_half_y, span_x=span_x, span_y=span_y,
         )
 
+        # Modulate mountain onset organically with noise so foothills weave instead of tracing a rectangle.
+        rise_start = (
+            680.0 + 1650.0 * (0.58 * n_macro + 0.42 * n_ridge)
+            if open_sea_set
+            else 384.0 + 1050.0 * (0.55 * n_macro + 0.45 * n_ridge)
+        )
+        rise = _smoothstep((dist_out - rise_start) / 7600.0)
+        anchor_start = 960.0 if open_sea_set else 512.0
+        anchor_span = 8400.0 if open_sea_set else 6200.0
+        anchor_blend = _smoothstep((dist_out - anchor_start) / anchor_span) * (1.0 - 0.65 * valley)
+        outer_taper = 1.0 - 0.45 * np.clip((t - 0.78) / 0.22, 0.0, 1.0) ** 2
+
         # Ridged multifractal silhouette + interlocking foothills inside the distant valley.
         ridged = 1.0 - np.abs(2.0 * n_ridge - 1.0)
         ridged_detail = 1.0 - np.abs(2.0 * n_detail - 1.0)
         silhouette = (0.38 + 0.62 * n_macro) * (0.68 * (ridged ** 1.35) + 0.32 * ridged_detail)
 
-        # Always keep inner_offset_hu negative at the overlap strip (including across vista pass).
-        seam_offset = float(settings.inner_offset_hu) * (1.0 - rise)
+        # Keep exact settings.inner_offset_hu at the inner overlap edge (tuck_depth == overlap)
+        # and rise smoothly to a flush dock at the outer map boundary (tuck_depth == 0).
+        if include_tuck:
+            tuck_depth = np.maximum(0.0, np.minimum(half_x - np.abs(wx), half_y - np.abs(wy)))
+            tuck_t = _smoothstep(tuck_depth / max(overlap, 1.0)) if overlap > 0.0 else np.zeros_like(dist_out)
+            edge_tuck = -1.5 if open_sea_set else max(float(settings.inner_offset_hu) * 0.12, -6.0)
+            seam_offset = float(settings.inner_offset_hu) * tuck_t + edge_tuck * (1.0 - tuck_t) * (1.0 - rise)
+        else:
+            seam_offset = np.zeros_like(dist_out)
+
+        sea_w = _open_sea_weight(wx, wy, edge_z_raw=edge_z_raw, dist_out=dist_out, n_meander=n_ridge)
+        slope_extrap = _border_outward_extrap(wx, wy, dist_out) * (1.0 - anchor_blend) * (1.0 - valley) * (1.0 - sea_w)
         valley_drop = -220.0 * valley * np.clip(dist_out / 4000.0, 0.0, 1.0) * (1.0 - 0.5 * n_detail)
         base_z = (
-            edge_z * (1.0 - anchor_blend)
-            + mean_border_z * anchor_blend
+            (edge_z + slope_extrap) * (1.0 - anchor_blend)
+            + anchor_border_z * anchor_blend
             + seam_offset
             + valley_drop
         )
         mountains = settings.ridge_height_hu * (rise ** 1.15) * outer_taper * silhouette * (1.0 - 0.72 * valley)
         z = base_z + mountains
         if open_sea_set and water_level_hu is not None:
-            sea_w = _open_sea_weight(wx, wy)
             wl = float(water_level_hu)
             # Distant misty horizon islets far offshore so the foreground ocean bay stays expansive and
             # unobstructed (never bulky dome mounds sitting directly off the beach).
             all_ocean = len(open_sea_set) == 4
             isle_start = 6800.0 if all_ocean else 9200.0
-            far_band = np.clip((dist_out - isle_start) / 6400.0, 0.0, 1.0)
-            far_band = far_band * far_band * (3.0 - 2.0 * far_band) * outer_taper
+            far_band = _smoothstep((dist_out - isle_start) / 6400.0) * outer_taper
             isle_n = _smooth_noise_at(
                 wx, wy, seed=seed, stream=337, wavelength_hu=8200.0,
                 origin_x=-outer_half_x, origin_y=-outer_half_y, span_x=span_x, span_y=span_y,
@@ -356,41 +446,68 @@ def generate_skybox_ring(
             isle_t = np.clip((isle_field - isle_thresh) / 0.22, 0.0, 1.0)
             volcanic_profile = np.power(isle_t, 1.65) * (0.35 + 0.65 * (ridged ** 1.6) * (0.60 + 0.40 * ridged_detail))
             peak_amp = (1350.0 + 0.16 * settings.ridge_height_hu) if all_ocean else (1050.0 + 0.12 * settings.ridge_height_hu)
-            distant_islands_z = (wl - 260.0) + volcanic_profile * far_band * peak_amp
+            # Transition smoothly from the exact border seabed height into open ocean depth (wl - 260)
+            # so shallow bays & beaches never hit a sudden drop or wall along the map edge.
+            sea_far = _smoothstep(dist_out / 2800.0)
+            near_seabed_z = np.minimum(edge_z + seam_offset, wl - 10.0)
+            seabed_target = near_seabed_z * (1.0 - sea_far) + (wl - 260.0) * sea_far
+            distant_islands_z = seabed_target + volcanic_profile * far_band * peak_amp
             z = z * (1.0 - sea_w) + distant_islands_z * sea_w
-        return z, rise, ridged, valley
+        return z, rise, ridged, valley, n_detail, sea_w
+
+    def eval_gradient(wx: np.ndarray, wy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        step = 256.0
+        zx1 = eval_elevation(wx + step, wy, include_tuck=False)[0]
+        zx0 = eval_elevation(wx - step, wy, include_tuck=False)[0]
+        zy1 = eval_elevation(wx, wy + step, include_tuck=False)[0]
+        zy0 = eval_elevation(wx, wy - step, include_tuck=False)[0]
+        return (zx1 - zx0) / (2.0 * step), (zy1 - zy0) / (2.0 * step)
 
     def eval_slope_degrees(wx: np.ndarray, wy: np.ndarray) -> np.ndarray:
-        step = 256.0
-        zx1 = eval_elevation(wx + step, wy)[0]
-        zx0 = eval_elevation(wx - step, wy)[0]
-        zy1 = eval_elevation(wx, wy + step)[0]
-        zy0 = eval_elevation(wx, wy - step)[0]
-        gx = (zx1 - zx0) / (2.0 * step)
-        gy = (zy1 - zy0) / (2.0 * step)
+        gx, gy = eval_gradient(wx, wy)
         return np.degrees(np.arctan(np.hypot(gx, gy)))
 
-    def eval_elevation_and_alpha(wx: np.ndarray, wy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        z, rise, ridged, valley = eval_elevation(wx, wy)
-        slope_deg = eval_slope_degrees(wx, wy)
+    def eval_elevation_alpha_and_normals(
+        wx: np.ndarray, wy: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        z, _rise, ridged, valley, n_detail, sea_w = eval_elevation(wx, wy)
+        gx, gy = eval_gradient(wx, wy)
+        slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+        nx = -gx
+        ny = -gy
+        nz = np.ones_like(z)
+        inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+        normals = np.stack((nx * inv, ny * inv, nz * inv), axis=-1).astype(np.float32)
+
         dx_out = np.maximum(0.0, np.abs(wx) - half_x)
         dy_out = np.maximum(0.0, np.abs(wy) - half_y)
         dist_out = np.hypot(dx_out, dy_out)
 
         # Natural grass -> rock transition driven by slope and altitude (matching main map):
         # gentle valleys & lower slopes stay forested/green, steep flanks & alpine peaks turn rocky.
-        slope_t = np.clip((slope_deg - 20.0) / 20.0, 0.0, 1.0)
-        slope_rock = slope_t * slope_t * (3.0 - 2.0 * slope_t)
-        rel_h = np.clip((z - mean_border_z) / max(settings.ridge_height_hu * 0.65, 1.0), 0.0, 1.0)
-        alt_rock = np.clip((rel_h - 0.30) / 0.45, 0.0, 1.0)
-        # Keep closed perimeter seams rocky directly behind the main-map crest; open vista valleys stay green.
-        seam_rock = np.clip(1.0 - np.maximum(dist_out - 512.0, 0.0) / 1024.0, 0.0, 1.0) * (1.0 - valley)
-        rock_factor = np.maximum(
-            seam_rock,
-            np.clip(0.12 + 0.72 * slope_rock + 0.35 * alt_rock + 0.12 * (ridged - 0.5) - 0.18 * valley, 0.05, 1.0),
-        )
-        alpha = np.round(rock_factor * 255.0).astype(np.uint8)
-        return z, alpha
+        slope_rock = _smoothstep((slope_deg - 20.0) / 20.0)
+        rel_h = np.clip((z - anchor_border_z) / max(settings.ridge_height_hu * 0.65, 1.0), 0.0, 1.0)
+        alt_rock = np.clip((rel_h - 0.34) / 0.45, 0.0, 1.0)
+        if open_sea_set:
+            # Open-sea landscapes (Coast/Islands) have grassy/sandy borders — never paint a straight rock
+            # stripe along the map boundary; let slope and alpine altitude drive rock organically.
+            base_rock = np.clip(0.84 * slope_rock + 0.32 * alt_rock + 0.08 * (ridged - 0.5) * slope_rock, 0.0, 1.0)
+            if water_level_hu is not None:
+                shore_dry = _smoothstep((z - (float(water_level_hu) + 52.0)) / 95.0)
+                rock_factor = base_rock * shore_dry * (1.0 - 0.85 * sea_w * (1.0 - slope_rock))
+            else:
+                rock_factor = base_rock
+        else:
+            # Closed cliff landscapes (Canyon/Highlands/Mesa): keep the tucked cliff seam 100% rock
+            # so rock meets rock across the cliff rim, then break the outer fade organically with noise.
+            fade_len = 640.0 + 760.0 * n_detail
+            seam_rock = (1.0 - _smoothstep((dist_out - 192.0) / fade_len)) * (1.0 - valley)
+            rock_factor = np.maximum(
+                seam_rock,
+                np.clip(0.10 + 0.76 * slope_rock + 0.35 * alt_rock + 0.12 * (ridged - 0.5) - 0.18 * valley, 0.02, 1.0),
+            )
+        alpha = np.round(np.clip(rock_factor, 0.0, 1.0) * 255.0).astype(np.uint8)
+        return z, alpha, normals
 
     tiles: list[SkyboxRingTile] = []
     min_z = math.inf
@@ -416,7 +533,7 @@ def generate_skybox_ring(
             xs = np.linspace(x0, x1, 5)
             ys = np.linspace(y0, y1, 5)
             grid_x, grid_y = np.meshgrid(xs, ys)
-            heights, alpha = eval_elevation_and_alpha(grid_x, grid_y)
+            heights, alpha, normals = eval_elevation_alpha_and_normals(grid_x, grid_y)
             min_z = min(min_z, float(heights.min()))
             max_z = max(max_z, float(heights.max()))
             tiles.append(
@@ -430,6 +547,7 @@ def generate_skybox_ring(
                     max_y_hu=y1,
                     heights_hu=heights,
                     alpha_0_255=alpha,
+                    normals=normals,
                 )
             )
 
@@ -439,7 +557,7 @@ def generate_skybox_ring(
     max_tree_dist = float(settings.ring_widths_hu[0]) + (
         float(settings.ring_widths_hu[1]) * 0.75 if len(settings.ring_widths_hu) > 1 else 0.0
     )
-    max_tree_z = mean_border_z + 0.55 * float(settings.ridge_height_hu)
+    max_tree_z = anchor_border_z + 0.55 * float(settings.ridge_height_hu)
     candidates: list[tuple[float, float, int]] = []
     for tile in tiles:
         if tile.ring_index > 2:

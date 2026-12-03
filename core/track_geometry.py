@@ -177,8 +177,8 @@ def track_polylines(
             routes = [
                 route
                 for route in routes
-                if route.start_endpoint.kind is not EndpointKind.RESOURCE
-                and route.end_endpoint.kind is not EndpointKind.RESOURCE
+                if (route.start_endpoint is None or route.start_endpoint.kind is not EndpointKind.RESOURCE)
+                and (route.end_endpoint is None or route.end_endpoint.kind is not EndpointKind.RESOURCE)
             ]
     lines: dict[str, list[XY]] = {}
     node_of: dict[tuple[str, bool], NodeKey] = {}

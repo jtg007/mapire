@@ -280,8 +280,14 @@ out vec4 fragColor;
 
 uniform sampler2D uSkyTex0;
 uniform sampler2D uSkyTex1;
+uniform sampler2D uSkySandTex;
 uniform float uSkyScale0;
 uniform float uSkyScale1;
+uniform float uSkySandScale;
+uniform int uHasSand;
+uniform int uHasWater;
+uniform float uWaterLevel;
+uniform vec2 uMapHalfSize;
 uniform vec3 uSunDir;
 uniform vec3 uSunRgb;
 uniform float uSunGain;
@@ -306,17 +312,46 @@ void main() {
     vec3 n = normalize(vNormal);
     vec3 l = normalize(uSunDir);
     float ndl = max(dot(n, l), 0.0);
-    // Slightly larger repeat on distant skybox hills matches SKYBOX_MID_TEXTURE_SCALE (avoids tiling)
-    vec3 t0 = sampleTriplanar(uSkyTex0, vRawPos, n, uSkyScale0 * 0.55);
-    vec3 t1 = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1 * 0.55);
+
+    // Distance strictly outside the main map border (0 at the seam): match main-map UV scale
+    // 1:1 right at the boundary and blend smoothly to coarser scale on distant alpine ridges.
+    vec2 outXY = max(abs(vRawPos.xy) - uMapHalfSize, vec2(0.0));
+    float distOut = length(outXY);
+    float farScaleT = smoothstep(512.0, 5200.0, distOut);
+    vec3 t0Near = sampleTriplanar(uSkyTex0, vRawPos, n, uSkyScale0);
+    vec3 t0Far  = sampleTriplanar(uSkyTex0, vRawPos, n, uSkyScale0 * 0.55);
+    vec3 t1Near = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1);
+    vec3 t1Far  = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1 * 0.55);
+    vec3 t0 = mix(t0Near, t0Far, farScaleT);
+    vec3 t1 = mix(t1Near, t1Far, farScaleT);
     vec3 albedo = mix(t0, t1, clamp(vAlpha, 0.0, 1.0));
-    vec3 lit = albedo * (uSunRgb * (uSunGain * ndl * 0.95) + uAmbientRgb * (uAmbientGain * 1.02));
+
+    // Coastal beach sand & wet-shoreline continuation matching TERRAIN_FRAG seamlessly across borders
+    if (uHasWater == 1) {
+        float above = vRawPos.z - uWaterLevel;
+        if (uHasSand == 1) {
+            float sandElev = 1.0 - smoothstep(40.0, 102.0, above);
+            float gentleSlope = smoothstep(0.86, 0.96, n.z);
+            float sandMask = (above <= 12.0) ? 1.0 : (sandElev * gentleSlope);
+            if (sandMask > 0.005) {
+                vec3 sandCol = sampleTriplanar(uSkySandTex, vRawPos, n, uSkySandScale);
+                albedo = mix(albedo, sandCol, sandMask);
+            }
+        }
+        float wet = smoothstep(26.0, -6.0, above);
+        albedo *= mix(1.0, 0.78, wet * 0.85);
+    }
+
+    vec3 lit = albedo * (uSunRgb * (uSunGain * ndl) + uAmbientRgb * uAmbientGain);
     vec3 lo = min(lit, vec3(0.72));
     vec3 hi = max(lit - vec3(0.72), vec3(0.0));
     vec3 col = lo + (hi * 0.28) / (hi + vec3(0.28));
     if (uUseFog == 1) {
         float dist = length(vWorldPos - uEyePos);
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.68);
+        // Match main-map fog exactly at the boundary, relaxing slightly on far horizon peaks
+        float fogEndEff = mix(uFogEnd, max(uFogEnd * 1.55, 42000.0), farScaleT);
+        float maxFog = mix(0.94, 0.76, farScaleT);
+        float f = clamp((dist - uFogStart) / max(fogEndEff - uFogStart, 1.0), 0.0, maxFog);
         col = mix(col, uFogColor, smoothstep(0.0, 1.0, f));
     }
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);

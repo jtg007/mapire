@@ -719,6 +719,18 @@ class TerrainSettingsPanel(QFrame):
         for value in TerrainVariation:
             self.variation_combo.addItem(value.value, value)
         self.analysis_slope_spin = _number_box(minimum=0.0, maximum=180.0, decimals=2)
+        self.resource_barracks_pad_spin = _number_box(minimum=0.0, maximum=4096.0, decimals=0)
+        self.resource_barracks_pad_spin.setSingleStep(64.0)
+        self.resource_barracks_pad_spin.setSpecialValueText("Off")
+        self.resource_barracks_pad_spin.setToolTip(
+            "Radius (HU) of the flat Barracks build site planned beside each standard resource node (0 = off)."
+        )
+        self.ramp_slope_spin = _number_box(minimum=0.0, maximum=45.0, decimals=1)
+        self.ramp_slope_spin.setSingleStep(1.0)
+        self.ramp_slope_spin.setSpecialValueText("Free only")
+        self.ramp_slope_spin.setToolTip(
+            "Maximum longitudinal grade (°) enforced by automatic terrain ramps along routes (0 = free lanes only)."
+        )
         self.minimap_width_spin = QSpinBox(self)
         self.minimap_width_spin.setRange(2, 16384)
         self.minimap_height_spin = QSpinBox(self)
@@ -779,9 +791,10 @@ class TerrainSettingsPanel(QFrame):
         layout.addWidget(self.heightmap_max_label, 7, 2)
         layout.addWidget(self.heightmap_max_spin, 7, 3)
         add_pair(8, "Slope threshold (°)", self.analysis_slope_spin, "Minimap width (px)", self.minimap_width_spin)
-        layout.addWidget(inspector_field_label(cfg_sec, "Minimap height (px)", min_width=0), 9, 2)
-        layout.addWidget(self.minimap_height_spin, 9, 3)
-        layout.addWidget(self.walkability_checkbox, 10, 0, 1, 4)
+        add_pair(9, "Res. barracks pad (HU)", self.resource_barracks_pad_spin, "Minimap height (px)", self.minimap_height_spin)
+        layout.addWidget(inspector_field_label(cfg_sec, "Auto ramp slope (°)", min_width=0), 10, 0)
+        layout.addWidget(self.ramp_slope_spin, 10, 1)
+        layout.addWidget(self.walkability_checkbox, 11, 0, 1, 4)
         cfg_outer.addLayout(layout)
         root.addWidget(cfg_sec)
 
@@ -827,6 +840,8 @@ class TerrainSettingsPanel(QFrame):
         self.heightmap_min_spin.editingFinished.connect(self._commit_terrain_settings)
         self.heightmap_max_spin.editingFinished.connect(self._commit_terrain_settings)
         self.analysis_slope_spin.editingFinished.connect(self._commit_analysis_settings)
+        self.resource_barracks_pad_spin.editingFinished.connect(self._commit_terrain_settings)
+        self.ramp_slope_spin.editingFinished.connect(self._commit_terrain_settings)
         self.minimap_width_spin.editingFinished.connect(self._commit_minimap_settings)
         self.minimap_height_spin.editingFinished.connect(self._commit_minimap_settings)
         self.walkability_checkbox.toggled.connect(self._commit_walkability_mode)
@@ -920,6 +935,8 @@ class TerrainSettingsPanel(QFrame):
             (self.terrain_height_spin, settings.terrain_height_hu),
             (self.route_width_spin, settings.default_route_width_hu),
             (self.side_route_width_spin, settings.effective_side_route_width_hu),
+            (self.resource_barracks_pad_spin, float(settings.resource_barracks_pad_radius_hu or 0.0)),
+            (self.ramp_slope_spin, float(settings.route_ramp_max_slope_deg or 0.0)),
             (self.analysis_slope_spin, state.terrain_analysis_settings.max_slope_degrees or 0.0),
             (self.minimap_width_spin, state.minimap_width_px),
             (self.minimap_height_spin, state.minimap_height_px),
@@ -964,6 +981,20 @@ class TerrainSettingsPanel(QFrame):
             side_route_width_hu = current.side_route_width_hu
         else:
             side_route_width_hu = side_spin_val
+        bks_spin_val = self.resource_barracks_pad_spin.value()
+        if bks_spin_val <= 0.0:
+            resource_barracks_pad_radius_hu = None
+        elif current.resource_barracks_pad_radius_hu is not None and abs(bks_spin_val - current.resource_barracks_pad_radius_hu) < 1.0:
+            resource_barracks_pad_radius_hu = current.resource_barracks_pad_radius_hu
+        else:
+            resource_barracks_pad_radius_hu = bks_spin_val
+        ramp_spin_val = self.ramp_slope_spin.value()
+        if ramp_spin_val <= 0.0:
+            route_ramp_max_slope_deg = None
+        elif current.route_ramp_max_slope_deg is not None and abs(ramp_spin_val - current.route_ramp_max_slope_deg) < 0.05:
+            route_ramp_max_slope_deg = current.route_ramp_max_slope_deg
+        else:
+            route_ramp_max_slope_deg = ramp_spin_val
         return replace(
             current,
             style=style,
@@ -972,6 +1003,8 @@ class TerrainSettingsPanel(QFrame):
             variation=self._enum_from_combo(self.variation_combo, TerrainVariation, "terrain variation"),
             default_route_width_hu=self.route_width_spin.value(),
             side_route_width_hu=side_route_width_hu,
+            resource_barracks_pad_radius_hu=resource_barracks_pad_radius_hu,
+            route_ramp_max_slope_deg=route_ramp_max_slope_deg,
             heightmap_path=self.heightmap_path_edit.text() or None,
             heightmap_min_hu=self.heightmap_min_spin.value() if use_range else None,
             heightmap_max_hu=self.heightmap_max_spin.value() if use_range else None,

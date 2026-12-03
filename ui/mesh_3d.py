@@ -12,8 +12,9 @@ import math
 
 import numpy as np
 
-from core import BorderStyle, Faction, HeightField, ManualProp, ProjectState, RouteType
+from core import BorderStyle, Faction, HeightField, ManualProp, Point2D, ProjectState, RouteType, TerrainStyle
 from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placements
+from core.terrain.canyon import VistaOpening, canyon_vista_openings
 from core.terrain.skybox_ring import generate_skybox_ring
 from source.empires_starter import EmpiresStarterProfile
 from source.prop_catalog import PROP_MODELS
@@ -374,16 +375,26 @@ def build_gameplay_markers_mesh(
         if state.terrain_settings.base_pad_radius_hu:
             _append_disc_ring(chunks, field, base.x, base.y, float(state.terrain_settings.base_pad_radius_hu), 48.0, 12.0, rgb, sides=40)
 
-    # Resources (optional fallback crystal + pad ring)
+    # Resources (optional fallback crystal + pad ring; gold tint for +50% high-value nodes)
     for resource in state.resources:
         z = _sample_z_scalar(field, resource.x, resource.y)
+        high_val = float(resource.value_multiplier) > 1.01
+        box_rgb = (0.86, 0.64, 0.16) if high_val else (0.28, 0.78, 0.50)
+        spire_rgb = (1.0, 0.84, 0.24) if high_val else (0.45, 0.95, 0.65)
+        ring_rgb = (0.96, 0.76, 0.22) if high_val else (0.38, 0.84, 0.60)
         if include_scale_boxes:
-            _append_box(chunks, resource.x, resource.y, z, 220.0, 220.0, 140.0, (0.28, 0.78, 0.50))
-            _append_cone(chunks, resource.x, resource.y, z + 140.0, 75.0, 340.0, 4, (0.45, 0.95, 0.65))
+            _append_box(chunks, resource.x, resource.y, z, 220.0, 220.0, 140.0, box_rgb)
+            _append_cone(chunks, resource.x, resource.y, z + 140.0, 78.0 if high_val else 75.0, 420.0 if high_val else 340.0, 4, spire_rgb)
         else:
-            _append_cone(chunks, resource.x, resource.y, z + 160.0, 44.0, 220.0, 4, (0.45, 0.95, 0.65))
+            _append_cone(chunks, resource.x, resource.y, z + 160.0, 48.0 if high_val else 44.0, 290.0 if high_val else 220.0, 4, spire_rgb)
         if state.terrain_settings.resource_pad_radius_hu:
-            _append_disc_ring(chunks, field, resource.x, resource.y, float(state.terrain_settings.resource_pad_radius_hu), 36.0, 12.0, (0.38, 0.84, 0.60), sides=24)
+            _append_disc_ring(chunks, field, resource.x, resource.y, float(state.terrain_settings.resource_pad_radius_hu), 36.0, 12.0, ring_rgb, sides=24)
+
+    # Adjacent flat Barracks spots planned beside resource nodes
+    from core.build_plots import resource_barracks_pads
+
+    for _resource, pad_center, pad_radius in resource_barracks_pads(state):
+        _append_disc_ring(chunks, field, pad_center.x, pad_center.y, float(pad_radius), 36.0, 14.0, (0.32, 0.72, 0.92), sides=28)
 
     # Build plots
     for plot in state.build_plots:
@@ -437,6 +448,15 @@ def build_routes_mesh(state: ProjectState, field: HeightField) -> ColoredMesh:
     return _concat_colored(chunks)
 
 
+def _vista_openings_for_state(state: ProjectState, field: HeightField) -> tuple[VistaOpening, ...]:
+    """Return deterministic vista openings matching ``source.empires_starter`` (Preview = Export)."""
+
+    if state.terrain_settings.style not in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+        return ()
+    base_pts = tuple(Point2D(b.x, b.y) for b in (state.be_base, state.nf_base) if b is not None)
+    return canyon_vista_openings(field.world_width_hu, field.world_height_hu, state.seed, base_points=base_pts)
+
+
 def build_horizon_mesh(
     state: ProjectState,
     field: HeightField,
@@ -462,9 +482,11 @@ def build_horizon_mesh(
     terrain_res = state.terrain_result
     water_level = terrain_res.water_level_hu if terrain_res is not None else None
     open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
+    openings = _vista_openings_for_state(state, field)
     ring = generate_skybox_ring(
         field,
         seed=state.seed,
+        openings=openings,
         water_level_hu=water_level,
         open_water_edges=open_edges,
     )
@@ -481,6 +503,8 @@ def build_horizon_mesh(
         for i in range(len(z_arr) - 1):
             p0 = (float(x_arr[i]), float(y_arr[i]), float(z_arr[i]))
             p1 = (float(x_arr[i + 1]), float(y_arr[i + 1]), float(z_arr[i + 1]))
+            if water_level is not None and p0[2] <= float(water_level) + 16.0 and p1[2] <= float(water_level) + 16.0:
+                continue
             b0 = (p0[0], p0[1], z_floor)
             b1 = (p1[0], p1[1], z_floor)
             for tri in ((p0, b0, b1), (p0, b1, p1)):
@@ -516,12 +540,15 @@ def build_horizon_mesh(
         ys = np.linspace(tile.min_y_hu, tile.max_y_hu, 5)
         xx, yy = np.meshgrid(xs, ys)
         zz = tile.heights_hu
-        sx = (tile.max_x_hu - tile.min_x_hu) / 4.0
-        sy = (tile.max_y_hu - tile.min_y_hu) / 4.0
-        dzdy, dzdx = np.gradient(zz, sy, sx)
-        nx, ny, nz = -dzdx, -dzdy, np.ones_like(zz)
-        inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
-        nx, ny, nz = nx * inv, ny * inv, nz * inv
+        if tile.normals is not None:
+            nx, ny, nz = tile.normals[..., 0], tile.normals[..., 1], tile.normals[..., 2]
+        else:
+            sx = (tile.max_x_hu - tile.min_x_hu) / 4.0
+            sy = (tile.max_y_hu - tile.min_y_hu) / 4.0
+            dzdy, dzdx = np.gradient(zz, sy, sx)
+            nx, ny, nz = -dzdx, -dzdy, np.ones_like(zz)
+            inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+            nx, ny, nz = nx * inv, ny * inv, nz * inv
         # Muted distant mountain rock/ridge palette
         shade = 0.42 if tile.ring_index == 1 else 0.48 if tile.ring_index == 2 else 0.54
         cr, cg, cb = shade * 0.92, shade * 0.94, shade * 1.0
@@ -548,39 +575,63 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
     terrain_res = state.terrain_result
     water_level = terrain_res.water_level_hu if terrain_res is not None else None
     open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
+    openings = _vista_openings_for_state(state, field)
     ring = generate_skybox_ring(
         field,
         seed=state.seed,
+        openings=openings,
         water_level_hu=water_level,
         open_water_edges=open_edges,
     )
     rows: list[tuple[float, float, float, float, float, float, float]] = []
-    # Vertical perimeter cliff skirt closing closed cliff edges (uses blend_alpha=1.0 rock).
+    # Vertical perimeter skirt closing closed cliff edges (matches local rock alpha on open-sea borders).
     z_floor = min(float(field.values.min()), ring.min_z_hu) - 600.0
     h_vals = field.values
     nrows, ncols = h_vals.shape
     xs_edge = np.linspace(-field.world_width_hu / 2.0, field.world_width_hu / 2.0, ncols)
     ys_edge = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, nrows)
     open_set = set(open_edges)
+    if open_set:
+        gy_b, gx_b = np.gradient(
+            h_vals,
+            field.world_height_hu / max(nrows - 1, 1),
+            field.world_width_hu / max(ncols - 1, 1),
+        )
+        slope_b = np.degrees(np.arctan(np.hypot(gx_b, gy_b)))
+        skirt_alpha_grid = np.clip((slope_b - 20.0) / 20.0, 0.0, 1.0)
+        if water_level is not None:
+            skirt_alpha_grid = np.where(h_vals <= float(water_level) + 56.0, 0.0, skirt_alpha_grid)
+    else:
+        skirt_alpha_grid = np.ones_like(h_vals, dtype=np.float64)
 
-    def _add_skirt(x_arr: np.ndarray, y_arr: np.ndarray, z_arr: np.ndarray, nrm: tuple[float, float, float]) -> None:
+    def _add_skirt(
+        x_arr: np.ndarray,
+        y_arr: np.ndarray,
+        z_arr: np.ndarray,
+        a_arr: np.ndarray,
+        nrm: tuple[float, float, float],
+    ) -> None:
         for i in range(len(z_arr) - 1):
-            p0 = (float(x_arr[i]), float(y_arr[i]), float(z_arr[i]))
-            p1 = (float(x_arr[i + 1]), float(y_arr[i + 1]), float(z_arr[i + 1]))
+            z0, z1 = float(z_arr[i]), float(z_arr[i + 1])
+            if water_level is not None and z0 <= float(water_level) + 16.0 and z1 <= float(water_level) + 16.0:
+                continue
+            p0 = (float(x_arr[i]), float(y_arr[i]), z0)
+            p1 = (float(x_arr[i + 1]), float(y_arr[i + 1]), z1)
             b0 = (p0[0], p0[1], z_floor)
             b1 = (p1[0], p1[1], z_floor)
-            for tri in ((p0, b0, b1), (p0, b1, p1)):
-                for p in tri:
-                    rows.append((p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], 1.0))
+            a0, a1 = float(a_arr[i]), float(a_arr[i + 1])
+            for tri in (((p0, a0), (b0, a0), (b1, a1)), ((p0, a0), (b1, a1), (p1, a1))):
+                for p, a in tri:
+                    rows.append((p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], a))
 
     if "south" not in open_set:
-        _add_skirt(xs_edge, np.full(ncols, -field.world_height_hu / 2.0), h_vals[0, :], (0.0, -1.0, 0.0))
+        _add_skirt(xs_edge, np.full(ncols, -field.world_height_hu / 2.0), h_vals[0, :], skirt_alpha_grid[0, :], (0.0, -1.0, 0.0))
     if "north" not in open_set:
-        _add_skirt(xs_edge, np.full(ncols, field.world_height_hu / 2.0), h_vals[-1, :], (0.0, 1.0, 0.0))
+        _add_skirt(xs_edge, np.full(ncols, field.world_height_hu / 2.0), h_vals[-1, :], skirt_alpha_grid[-1, :], (0.0, 1.0, 0.0))
     if "west" not in open_set:
-        _add_skirt(np.full(nrows, -field.world_width_hu / 2.0), ys_edge, h_vals[:, 0], (-1.0, 0.0, 0.0))
+        _add_skirt(np.full(nrows, -field.world_width_hu / 2.0), ys_edge, h_vals[:, 0], skirt_alpha_grid[:, 0], (-1.0, 0.0, 0.0))
     if "east" not in open_set:
-        _add_skirt(np.full(nrows, field.world_width_hu / 2.0), ys_edge, h_vals[:, -1], (1.0, 0.0, 0.0))
+        _add_skirt(np.full(nrows, field.world_width_hu / 2.0), ys_edge, h_vals[:, -1], skirt_alpha_grid[:, -1], (1.0, 0.0, 0.0))
 
     for tile in ring.tiles:
         xs = np.linspace(tile.min_x_hu, tile.max_x_hu, 5)
@@ -588,12 +639,15 @@ def build_textured_horizon_mesh(state: ProjectState, field: HeightField) -> Hori
         xx, yy = np.meshgrid(xs, ys)
         zz = tile.heights_hu
         aa = np.asarray(tile.alpha_0_255, dtype=np.float32) * np.float32(1.0 / 255.0)
-        sx = (tile.max_x_hu - tile.min_x_hu) / 4.0
-        sy = (tile.max_y_hu - tile.min_y_hu) / 4.0
-        dzdy, dzdx = np.gradient(zz, sy, sx)
-        nx, ny, nz = -dzdx, -dzdy, np.ones_like(zz)
-        inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
-        nx, ny, nz = nx * inv, ny * inv, nz * inv
+        if tile.normals is not None:
+            nx, ny, nz = tile.normals[..., 0], tile.normals[..., 1], tile.normals[..., 2]
+        else:
+            sx = (tile.max_x_hu - tile.min_x_hu) / 4.0
+            sy = (tile.max_y_hu - tile.min_y_hu) / 4.0
+            dzdy, dzdx = np.gradient(zz, sy, sx)
+            nx, ny, nz = -dzdx, -dzdy, np.ones_like(zz)
+            inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+            nx, ny, nz = nx * inv, ny * inv, nz * inv
         for r in range(4):
             for c in range(4):
                 p00 = (xx[r, c], yy[r, c], zz[r, c], nx[r, c], ny[r, c], nz[r, c], aa[r, c])
@@ -618,9 +672,11 @@ def build_water_mesh(state: ProjectState, field: HeightField) -> WaterMesh | Non
     if water_level is None:
         return None
     open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
+    openings = _vista_openings_for_state(state, field)
     ring = generate_skybox_ring(
         field,
         seed=state.seed,
+        openings=openings,
         water_level_hu=water_level,
         open_water_edges=open_edges,
     )
@@ -634,7 +690,6 @@ def build_water_mesh(state: ProjectState, field: HeightField) -> WaterMesh | Non
     def _emit_grid(xs: np.ndarray, ys: np.ndarray, depths: np.ndarray) -> None:
         xx, yy = np.meshgrid(xs, ys)
         zz = np.full_like(xx, wl, dtype=np.float32)
-        nr, nc = xx.shape
         g = np.stack([xx, yy, zz, depths], axis=-1).astype(np.float32)
         p00 = g[:-1, :-1]
         p10 = g[:-1, 1:]
@@ -642,6 +697,25 @@ def build_water_mesh(state: ProjectState, field: HeightField) -> WaterMesh | Non
         p01 = g[1:, :-1]
         tris = np.stack([p00, p10, p11, p00, p11, p01], axis=2).reshape(-1, 4)
         chunks.append(tris)
+
+    def _outward_stops(start: float, end: float) -> np.ndarray:
+        """Non-uniform samples dense near the map boundary and coarser toward the horizon."""
+
+        span = end - start
+        if abs(span) <= 1.0:
+            return np.array([start, end], dtype=np.float64)
+        # Quadratic spacing clusters vertices near the shoreline/border for seamless depth transitions.
+        u = np.linspace(0.0, 1.0, 13, dtype=np.float64)
+        return start + span * (u * u)
+
+    def _sample_ocean_depth(xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+        xx, yy = np.meshgrid(xs, ys)
+        on_main = (np.abs(xx) <= hw + 1e-3) & (np.abs(yy) <= hh + 1e-3)
+        ring_z = ring.sample_heights(xx, yy, default_z=wl - 260.0)
+        if np.any(on_main):
+            main_z = _sample_z_array(field, xx[on_main], yy[on_main])
+            ring_z[on_main] = main_z
+        return np.clip(wl - ring_z, -64.0, 1024.0).astype(np.float32)
 
     # 1) Main map water grid (128x128 so shoreline depth & surf foam hug every beach smoothly).
     in_nx = min(129, max(33, field.grid_width))
@@ -654,18 +728,21 @@ def build_water_mesh(state: ProjectState, field: HeightField) -> WaterMesh | Non
     in_depth = np.clip(wl - ground_z, -64.0, 1024.0).astype(np.float32)
     _emit_grid(in_xs, in_ys, in_depth)
 
-    # 2) Outer 3D-skybox ocean strips extending seamlessly from map boundary to ±ring.outer_half.
-    deep_fill = 512.0
-    for x0, x1, y0, y1 in (
-        (-ow, ow, -oh, -hh),  # south ocean
-        (-ow, ow, hh, oh),    # north ocean
-        (-ow, -hw, -hh, hh),  # west ocean
-        (hw, ow, -hh, hh),    # east ocean
+    # 2) Outer 3D-skybox ocean strips sharing exact boundary vertices & continuous depths with the main map.
+    west_xs = _outward_stops(-hw, -ow)[::-1]
+    east_xs = _outward_stops(hw, ow)
+    south_ys = _outward_stops(-hh, -oh)[::-1]
+    north_ys = _outward_stops(hh, oh)
+    full_xs = np.concatenate((west_xs[:-1], in_xs, east_xs[1:]))
+
+    for sxs, sys_ in (
+        (full_xs, south_ys),  # south ocean (shared exact vertices along y = -hh)
+        (full_xs, north_ys),  # north ocean (shared exact vertices along y = +hh)
+        (west_xs, in_ys),     # west ocean (shared exact vertices along x = -hw)
+        (east_xs, in_ys),     # east ocean (shared exact vertices along x = +hw)
     ):
-        if x1 > x0 + 1.0 and y1 > y0 + 1.0:
-            sxs = np.linspace(x0, x1, 9, dtype=np.float64)
-            sys_ = np.linspace(y0, y1, 9, dtype=np.float64)
-            _emit_grid(sxs, sys_, np.full((9, 9), deep_fill, dtype=np.float32))
+        if len(sxs) >= 2 and len(sys_) >= 2 and float(sxs[-1] - sxs[0]) > 1.0 and float(sys_[-1] - sys_[0]) > 1.0:
+            _emit_grid(sxs, sys_, _sample_ocean_depth(sxs, sys_))
 
     verts = np.ascontiguousarray(np.vstack(chunks).astype(np.float32))
     return WaterMesh(verts, int(verts.shape[0]), wl, tropical)

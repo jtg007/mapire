@@ -316,9 +316,17 @@ def asymmetric_pad_angle_factor(
             + 0.20 * np.sin(5.0 * theta_local + phi_a)
             + 0.14 * np.cos(4.0 * (theta_local + pt_phase))
         )
+    elif use_odd:
+        # Off-center bases, build plots, barracks spots, and junctions: asymmetric 1+2+3+5-lobe
+        # valley/alcove profile breaks both circularity AND oval symmetry while preserving exact symmetry!
+        ang = (
+            0.34 * np.cos(3.0 * (theta_local - (phi_a + pt_phase)))
+            + 0.28 * np.cos(2.0 * (theta_local - (phi_b - pt_phase)))
+            + 0.22 * np.cos(theta_local - (phi_a - 0.5 * pt_phase))
+            + 0.16 * np.sin(5.0 * theta_local + phi_b)
+        )
     else:
-        # Large pads (already broken up asymmetrically by macro warp & lobe fields) and exact
-        # center/axis nodes keep the proven even-harmonic angular backbone.
+        # Exact center/axis nodes keep the proven even-harmonic angular backbone.
         theta = np.arctan2(dy, dx)
         if symmetry in ("mirror_x", "mirror_y"):
             ang = 0.48 * np.cos(2.0 * theta) + 0.34 * np.cos(4.0 * theta) + 0.18 * np.cos(6.0 * theta)
@@ -344,6 +352,7 @@ def harmonic_embed_pads(
     warp_fields: tuple[np.ndarray, np.ndarray] | None = None,
     anchor_mask: np.ndarray | None = None,
     outward_damp: np.ndarray | None = None,
+    compact_outward_damp: np.ndarray | None = None,
     reach_scale: float = 1.65,
     outward_scale: float = 1.0,
 ) -> np.ndarray:
@@ -410,6 +419,12 @@ def harmonic_embed_pads(
             continue
         any_pad = True
         is_small = r <= 800.0
+        is_medium = 800.0 < r <= 1650.0
+        pad_damp = (
+            compact_outward_damp
+            if (compact_outward_damp is not None and r <= 1280.0)
+            else outward_damp
+        )
         tz = float(target_z)
         dx = grid_x - float(point.x)
         dy = grid_y - float(point.y)
@@ -428,20 +443,21 @@ def harmonic_embed_pads(
             ang = 0.0 if use_axis else (strike + pt_phase)
         ca, sa = math.cos(ang), math.sin(ang)
         ramp = smoothstep(raw_r / max(r * 1.05, 420.0))
-        if outward_damp is not None:
-            ramp = ramp * outward_damp
-        warp_gain = (0.48 if not is_small else 0.38) * out_scale
+        if pad_damp is not None:
+            ramp = ramp * pad_damp
+        warp_gain = (0.38 if is_small else (0.38 if is_medium else 0.46)) * out_scale
         w_dx = dx + warp_gain * warp_dx * ramp
         w_dy = dy + warp_gain * warp_dy * ramp
         along = w_dx * ca + w_dy * sa
         across = -w_dx * sa + w_dy * ca
-        pad_aspect = (aspect * 1.14) if is_small else aspect
+        pad_aspect = (aspect * 1.14) if is_small else (1.0 + (aspect - 1.0) * (0.62 if is_medium else 0.68))
         eff_aspect = 1.0 + (pad_aspect - 1.0) * out_scale
         stretched_r = np.hypot(along / eff_aspect, across)
         # Strictly <= raw_r inside core_r so organic flat alcove ALWAYS strictly contains raw_r <= r!
-        eff_r = np.where(raw_r <= core_r, raw_r, np.minimum(stretched_r, raw_r * 1.04))
-        if outward_damp is not None:
-            eff_r = raw_r + (eff_r - raw_r) * outward_damp
+        min_eff = raw_r * (0.76 if is_small else 0.84)
+        eff_r = np.where(raw_r <= core_r, raw_r, np.maximum(np.minimum(stretched_r, raw_r * 1.04), min_eff))
+        if pad_damp is not None:
+            eff_r = raw_r + (eff_r - raw_r) * pad_damp
 
         ang_01 = asymmetric_pad_angle_factor(
             dx, dy, point, symmetry=symmetry, phi_a=phi_a, phi_b=phi_b, pt_phase=pt_phase, is_small_pad=is_small
@@ -456,18 +472,25 @@ def harmonic_embed_pads(
                 + 0.24 * crag
             )
             local_crag = 0.50 * crag + 0.50 * micro_crag
+        elif is_medium:
+            # Barracks spots (896 HU), build plots (1536 HU), and junctions: high-contrast coves & spurs.
+            alcove = np.power(np.clip(0.36 * lobe + 0.50 * ang_01 + 0.14 * micro_crag, 0.0, 1.0), 1.65)
+            local_crag = 0.58 * crag + 0.42 * micro_crag
+            outward = r * out_scale * (0.01 + 0.44 * alcove + 0.13 * local_crag * (0.25 + 0.75 * alcove))
         else:
-            outward = r * out_scale * (0.05 + 0.28 * (0.54 * lobe_shaped + 0.46 * ang_shaped) + 0.12 * crag)
-            local_crag = crag
-        if outward_damp is not None:
-            outward = outward * outward_damp
+            # Large base basins (2048 HU): crisp asymmetric coves with tight rock spurs (no bloated circles).
+            alcove = np.power(np.clip(0.42 * lobe + 0.46 * ang_01 + 0.12 * micro_crag, 0.0, 1.0), 1.75)
+            local_crag = 0.62 * crag + 0.38 * micro_crag
+            outward = r * out_scale * (0.01 + 0.38 * alcove + 0.11 * local_crag * (0.25 + 0.75 * alcove))
+        if pad_damp is not None:
+            outward = outward * pad_damp
         local_flat_r = core_r + outward
         pad_sdf = eff_r - local_flat_r
 
         if is_small:
             pad_rim = np.maximum(r * max(0.68, float(reach_scale) * 0.58) * (0.60 + 0.80 * local_crag), 280.0)
         else:
-            pad_rim = np.maximum(r * max(0.68, float(reach_scale) * 0.58) * (0.64 + 0.72 * crag), 340.0)
+            pad_rim = np.maximum(r * max(0.68, float(reach_scale) * 0.58) * (0.60 + 0.80 * local_crag), 340.0)
         w_i = 1.0 - smoothstep(np.maximum(pad_sdf, 0.0) / pad_rim)
 
         # Smooth probabilistic union (never sharp creases, never Voronoi seams!).

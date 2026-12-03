@@ -315,6 +315,31 @@ class MoveResource:
 
 
 @dataclass(frozen=True)
+class UpdateResource:
+    """Update gameplay/terrain attributes (income multiplier, Barracks spot) of one resource node."""
+
+    resource_id: str
+    value_multiplier: float = 1.0
+    barracks_spot: bool | None = None
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not any(item.resource_id == self.resource_id for item in state.resources):
+            raise _missing("resource", f"resources[{self.resource_id}]")
+        resources = tuple(
+            replace(
+                resource,
+                value_multiplier=float(self.value_multiplier),
+                barracks_spot=self.barracks_spot,
+            )
+            if resource.resource_id == self.resource_id
+            else resource
+            for resource in state.resources
+        )
+        return _replace_valid(state, resources=resources)
+
+
+@dataclass(frozen=True)
 class AddBuildPlot:
     plot: BuildPlot
 
@@ -1029,8 +1054,8 @@ class AddRouteWithConnections:
     route_type: RouteType
     points: tuple[Point2D, ...]
     width_hu: float
-    start_connection: RouteEndpoint | RouteAttachment
-    end_connection: RouteEndpoint | RouteAttachment
+    start_connection: RouteEndpoint | RouteAttachment | None
+    end_connection: RouteEndpoint | RouteAttachment | None
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
@@ -1038,10 +1063,13 @@ class AddRouteWithConnections:
             raise _invalid("points", "too_few_points", "route needs at least two points")
         connections = (self.start_connection, self.end_connection)
         attachments: list[tuple[int, RouteAttachment, _RouteLocation]] = []
-        resolved_endpoints: list[RouteEndpoint] = []
+        resolved_endpoints: list[RouteEndpoint | None] = []
         route_by_id = {route.route_id: route for route in state.routes}
 
         for connection_index, connection in enumerate(connections):
+            if connection is None:
+                resolved_endpoints.append(None)
+                continue
             if isinstance(connection, RouteEndpoint):
                 resolved_endpoints.append(connection)
                 continue
@@ -1049,7 +1077,7 @@ class AddRouteWithConnections:
                 raise _invalid(
                     f"connections[{connection_index}]",
                     "invalid_type",
-                    "expected a RouteEndpoint or RouteAttachment",
+                    "expected a RouteEndpoint, RouteAttachment, or None",
                 )
             route = route_by_id.get(connection.route_id)
             if route is None:
@@ -1081,12 +1109,6 @@ class AddRouteWithConnections:
             grouped.setdefault(attachment[1].route_id, []).append(attachment)
         for route_id, group in grouped.items():
             group.sort(key=lambda item: (item[2].distance_hu, item[0]))
-            if route_by_id[route_id].start_endpoint is None or route_by_id[route_id].end_endpoint is None:
-                raise _invalid(
-                    f"routes[{route_id}]",
-                    "unconnected_route_attachment",
-                    "an existing route must have explicit endpoints before it can be branched",
-                )
             for previous, current in zip(group, group[1:]):
                 if math.isclose(
                     previous[2].distance_hu,
@@ -1161,8 +1183,8 @@ class AddSymmetricRouteWithConnections:
     route_type: RouteType
     points: tuple[Point2D, ...]
     width_hu: float
-    start_connection: RouteEndpoint | RouteAttachment
-    end_connection: RouteEndpoint | RouteAttachment
+    start_connection: RouteEndpoint | RouteAttachment | None
+    end_connection: RouteEndpoint | RouteAttachment | None
     symmetry_mode: SymmetryMode
 
     def apply(self, state: ProjectState) -> ProjectState:

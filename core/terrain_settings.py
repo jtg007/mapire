@@ -104,6 +104,10 @@ class TerrainSettings:
     # Optional explicit width for manually placed SIDE routes. ``None`` defaults to half of
     # ``default_route_width_hu`` (minimum 256 HU) so side routes are visually and tactically narrower.
     side_route_width_hu: float | None = None
+    # Maximum longitudinal ramp grade (degrees) enforced by automatic terrain ramps along routes.
+    # ``None`` disables automatic grading on attached routes (preserving legacy digests) while
+    # free-ended lanes still carve automatic drivable ramps (default 18 deg).
+    route_ramp_max_slope_deg: float | None = None
     # These fields are intentionally optional.  Existing schema-2 projects do
     # not contain them and continue to describe the same non-custom terrain.
     # A custom raster is an external input; its HU range must be explicit.
@@ -119,6 +123,10 @@ class TerrainSettings:
     # D-100) has level ground; measured on the 112 x 80 HU medium raster: 512 HU gives a 560 HU flat square.  ``None`` (projects
     # saved before D-112) keeps the previous corridor-only resource ends.
     resource_pad_radius_hu: float | None = 512.0
+    # Empires-style adjacent flat Barracks build pad planned beside each resource node
+    # (BE Barracks hull 1120 x 756 HU, NF 992 x 714 HU -> 896 HU radius fits both cleanly at any angle).
+    # ``None`` disables default Barracks pads on resources with ``barracks_spot=None`` (keeps legacy projects bit-identical).
+    resource_barracks_pad_radius_hu: float | None = None
     # D-116: smooth relief on corridor floors (0..this height, HU) so the ground is not a perfect plane; build
     # pads, resource pads and base pads stay flat.  Wavelength sets the size of the swells; peak slope is
     # about 1.5 * relief / wavelength (160 / 2560 HU -> 5.4 degrees).  ``0`` keeps the previous flat floors.

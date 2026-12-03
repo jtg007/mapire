@@ -105,11 +105,13 @@ def test_schema_two_migrates_heightmap_extension_without_inventing_data() -> Non
     assert migrated.junctions == topology_state().junctions
 
 
-def test_partial_endpoint_reference_is_rejected() -> None:
+def test_partial_and_free_endpoint_references_are_valid_and_roundtrip() -> None:
     state = topology_state()
     route = state.routes[0]
-    invalid = replace(state, routes=(replace(route, end_endpoint=None), state.routes[1]))
+    half_free = replace(state, routes=(replace(route, end_endpoint=None), state.routes[1]))
+    fully_free = replace(state, routes=(replace(route, start_endpoint=None, end_endpoint=None), state.routes[1]))
 
-    issues = validate_project_state(invalid)
-
-    assert any(issue.code == "partial_endpoints" for issue in issues)
+    assert validate_project_state(half_free) == ()
+    assert validate_project_state(fully_free) == ()
+    assert deserialize_project(serialize_project(half_free)) == half_free
+    assert deserialize_project(serialize_project(fully_free)) == fully_free

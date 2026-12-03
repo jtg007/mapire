@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 
 import numpy as np
@@ -40,6 +40,7 @@ class HeightField:
     grid_height: int | None = None
     origin_x_hu: float = 0.0
     origin_y_hu: float = 0.0
+    unsculpted_values: np.ndarray | None = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         values = np.asarray(self.values, dtype=np.float64)
@@ -65,6 +66,32 @@ class HeightField:
         object.__setattr__(self, "grid_height", actual_height)
         object.__setattr__(self, "origin_x_hu", float(self.origin_x_hu))
         object.__setattr__(self, "origin_y_hu", float(self.origin_y_hu))
+        if self.unsculpted_values is not None:
+            uv = np.asarray(self.unsculpted_values, dtype=np.float64)
+            if uv.shape != (actual_height, actual_width):
+                raise ValueError("unsculpted_values shape must match values")
+            if not np.isfinite(uv).all():
+                raise ValueError("unsculpted_values must contain only finite heights")
+            if uv.flags.writeable:
+                uv = np.array(uv, dtype=np.float64, copy=True)
+                uv.setflags(write=False)
+            object.__setattr__(self, "unsculpted_values", uv)
+
+    @property
+    def unsculpted_field(self) -> "HeightField":
+        """Pre-sculpt heightfield when manual sculpt strokes were applied, else ``self``."""
+
+        if self.unsculpted_values is None:
+            return self
+        return HeightField(
+            values=self.unsculpted_values,
+            world_width_hu=self.world_width_hu,
+            world_height_hu=self.world_height_hu,
+            grid_width=self.grid_width,
+            grid_height=self.grid_height,
+            origin_x_hu=self.origin_x_hu,
+            origin_y_hu=self.origin_y_hu,
+        )
 
     @property
     def min_x_hu(self) -> float:

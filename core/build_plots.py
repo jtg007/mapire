@@ -12,20 +12,125 @@ from __future__ import annotations
 
 import math
 
-from .layout import BuildPlot, EndpointKind, Faction, Point2D, Route, RouteType
+from .layout import BuildPlot, EndpointKind, Faction, Point2D, Resource, Route, RouteEndpoint, RouteType
 from .project_state import ProjectState
+from .terrain_settings import TerrainSettings, TerrainStyle
 
 DEFAULT_PLOTS_PER_FACTION = 2
 DEFAULT_PLOT_RADIUS_HU = 1536.0
+DEFAULT_RESOURCE_BARRACKS_RADIUS_HU = 896.0
+
+
+def resource_barracks_pad_radius(resource: Resource, settings: TerrainSettings) -> float | None:
+    """Return the adjacent Barracks pad radius (HU) for ``resource``, or ``None`` if omitted."""
+
+    if resource.barracks_spot is False:
+        return None
+    if resource.barracks_spot is True:
+        configured = settings.resource_barracks_pad_radius_hu
+        return float(configured) if configured is not None and float(configured) > 0.0 else DEFAULT_RESOURCE_BARRACKS_RADIUS_HU
+    configured = settings.resource_barracks_pad_radius_hu
+    if configured is not None and float(configured) > 0.0:
+        return float(configured)
+    return None
+
+
+def resource_has_barracks_spot(resource: Resource, settings: TerrainSettings) -> bool:
+    """Return True when terrain generation reserves an adjacent flat Barracks site beside ``resource``."""
+
+    return resource_barracks_pad_radius(resource, settings) is not None
+
+
+def resource_barracks_pads(state: ProjectState) -> tuple[tuple[Resource, Point2D, float], ...]:
+    """Deterministically compute adjacent flat Barracks pad centers beside eligible resource nodes.
+
+    Placement direction uses incoming route vectors (or radial map direction as fallback),
+    which preserves both 180-degree point symmetry and Mirror-X symmetry automatically.
+    """
+
+    settings = state.terrain_settings
+    half_w = state.map_width_hu / 2.0
+    half_h = state.map_height_hu / 2.0
+    res_pad_r = float(settings.resource_pad_radius_hu or 512.0)
+    is_coast = settings.style is TerrainStyle.COAST
+
+    # Pre-index incoming unit vectors per resource endpoint for O(R + E) deterministic lookup.
+    incoming: dict[str, list[tuple[float, float]]] = {}
+    for route in state.routes:
+        if len(route.points) < 2:
+            continue
+        if route.start_endpoint is not None and route.start_endpoint.kind is EndpointKind.RESOURCE:
+            p0, p1 = route.points[0], route.points[1]
+            dx, dy = p0.x - p1.x, p0.y - p1.y
+            length = math.hypot(dx, dy)
+            if length > 1e-6:
+                incoming.setdefault(route.start_endpoint.node_id, []).append((dx / length, dy / length))
+        if route.end_endpoint is not None and route.end_endpoint.kind is EndpointKind.RESOURCE:
+            p0, p1 = route.points[-1], route.points[-2]
+            dx, dy = p0.x - p1.x, p0.y - p1.y
+            length = math.hypot(dx, dy)
+            if length > 1e-6:
+                incoming.setdefault(route.end_endpoint.node_id, []).append((dx / length, dy / length))
+
+    pads: list[tuple[Resource, Point2D, float]] = []
+    for resource in state.resources:
+        radius = resource_barracks_pad_radius(resource, settings)
+        if radius is None:
+            continue
+        vecs = incoming.get(resource.resource_id, ())
+        sx = sum(vx for vx, _vy in vecs)
+        sy = sum(vy for _vx, vy in vecs)
+        snorm = math.hypot(sx, sy)
+        if snorm >= 0.15:
+            dir_x, dir_y = sx / snorm, sy / snorm
+        else:
+            rnorm = math.hypot(resource.x, resource.y)
+            if rnorm >= 64.0:
+                dir_x, dir_y = resource.x / rnorm, resource.y / rnorm
+            elif state.be_base is not None and state.nf_base is not None:
+                ax = state.nf_base.x - state.be_base.x
+                ay = state.nf_base.y - state.be_base.y
+                anorm = math.hypot(ax, ay)
+                dir_x, dir_y = (-ay / anorm, ax / anorm) if anorm > 1e-6 else (0.0, 1.0)
+            else:
+                dir_x, dir_y = (0.0, 1.0)
+
+        offset = max(res_pad_r + 384.0, 0.58 * (res_pad_r + radius))
+        pad_margin_x = min(max(256.0, radius * 0.85), max(128.0, half_w * 0.30))
+        pad_margin_y = min(max(256.0, radius * 0.85), max(128.0, half_h * 0.30))
+        min_coast_y = -half_h * 0.24
+
+        def _fits(cx: float, cy: float) -> bool:
+            if abs(cx) > half_w - pad_margin_x or abs(cy) > half_h - pad_margin_y:
+                return False
+            if is_coast and cy < min_coast_y:
+                return False
+            return True
+
+        c1_x, c1_y = resource.x + dir_x * offset, resource.y + dir_y * offset
+        c2_x, c2_y = resource.x - dir_x * offset, resource.y - dir_y * offset
+        if _fits(c1_x, c1_y):
+            cx, cy = c1_x, c1_y
+        elif _fits(c2_x, c2_y):
+            cx, cy = c2_x, c2_y
+        elif is_coast and _fits(resource.x, resource.y + offset):
+            cx, cy = resource.x, resource.y + offset
+        else:
+            cx = max(-(half_w - pad_margin_x), min(half_w - pad_margin_x, c1_x))
+            cy = max(-(half_h - pad_margin_y), min(half_h - pad_margin_y, c1_y))
+            if is_coast:
+                cy = max(min_coast_y, cy)
+        pads.append((resource, Point2D(round(cx, 1), round(cy, 1)), float(radius)))
+    return tuple(pads)
 
 
 def _polyline_from_base(route: Route, faction: Faction) -> tuple[Point2D, ...] | None:
     """Route points ordered so the polyline starts at the faction's base; ``None`` if it has no base end."""
 
     base = (EndpointKind.BASE, faction.value)
-    if (route.start_endpoint.kind, route.start_endpoint.node_id) == base:
+    if route.start_endpoint is not None and (route.start_endpoint.kind, route.start_endpoint.node_id) == base:
         return route.points
-    if (route.end_endpoint.kind, route.end_endpoint.node_id) == base:
+    if route.end_endpoint is not None and (route.end_endpoint.kind, route.end_endpoint.node_id) == base:
         return tuple(reversed(route.points))
     return None
 

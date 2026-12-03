@@ -214,6 +214,7 @@ class MapEditor(QWidget):
         self._vmf_sculpt_target_z: float | None = None
         self._vmf_zone_drawing: bool = False
         self._vmf_zone_draft_points: list[tuple[float, float]] = []
+        self._route_drawing = False
         self._route_start_connection: RouteEndpoint | RouteAttachment | None = None
         self._route_points: list[Point2D] = []
         self._route_checkpoints: list[int] = []
@@ -333,6 +334,7 @@ class MapEditor(QWidget):
         self.tool_options_bar.radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.plot_radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.simplify_route_requested.connect(self._simplify_selected_route)
+        self.tool_options_bar.finish_route_requested.connect(self.finish_active_route)
         self.tool_options_bar.bend_radius_changed.connect(self._on_bend_radius_changed)
         self.tool_options_bar.route_width_previewed.connect(self._on_route_width_previewed)
         self.tool_options_bar.route_width_committed.connect(self._on_route_width_committed)
@@ -352,14 +354,16 @@ class MapEditor(QWidget):
             sc.setContext(Qt.ShortcutContext.WindowShortcut)
             sc.activated.connect(lambda m=mode: self.set_view_mode(m, user=True))
         shrink_sc = QShortcut(QKeySequence("["), self)
-        shrink_sc.setContext(Qt.ShortcutContext.WindowShortcut)
+        shrink_sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         shrink_sc.activated.connect(lambda: self._nudge_brush(-1))
         grow_sc = QShortcut(QKeySequence("]"), self)
-        grow_sc.setContext(Qt.ShortcutContext.WindowShortcut)
+        grow_sc.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         grow_sc.activated.connect(lambda: self._nudge_brush(1))
         self._show_tool_hint()
 
     def _nudge_brush(self, delta: int) -> None:
+        if not self.isVisible():
+            return
         if self.current_tool is EditorTool.SCULPT:
             self.tool_options_bar.adjust_sculpt_radius(delta)
             self._position_floating_controls()
@@ -637,6 +641,7 @@ class MapEditor(QWidget):
             x is not None
             for x in (
                 self._stroke,
+                self._route_drawing or None,
                 self._route_start_connection,
                 self._bend,
                 self._sculpt_drag,
@@ -720,16 +725,16 @@ class MapEditor(QWidget):
             return (tool, f"<b>Click map</b> to place <b>{kind_title}</b> ({yaw:.0f}°) · <b>[ / ]</b> rotate ±15°", gesture)
         if tool in _ROUTE_TOOLS:
             kind_name = "Main Route" if tool is EditorTool.MAIN_ROUTE else "Side Route"
-            if self._route_start_connection is not None or self._stroke is not None:
+            if self._route_drawing or self._stroke is not None:
                 pts = len(self._route_points)
                 return (
                     tool,
-                    f"<b>Step 2/2 ({pts} pts):</b> Click waypoints or click a <b>base, resource or route</b> to finish · <b>Backspace</b> undo · <b>Esc</b> cancel",
+                    f"<b>Step 2/2 ({pts} pts):</b> Click waypoints, <b>double-click / Enter</b> to finish freely, or click a <b>node/route</b> · <b>Backspace</b> undo · <b>Esc</b> cancel",
                     True,
                 )
             return (
                 tool,
-                f"<b>Step 1/2:</b> Click or drag from a <b>base, resource, junction or route</b> to start a {kind_name}",
+                f"<b>Step 1/2:</b> Click or drag <b>anywhere</b> to start a free {kind_name}, or snap to a <b>base, resource, junction or route</b>",
                 False,
             )
         if tool is EditorTool.CURVE_ROUTE:
@@ -765,9 +770,31 @@ class MapEditor(QWidget):
             return (tool, "<b>Click any resource, build plot, prop, junction or route</b> to delete it · <b>Ctrl+Z</b> undoes", False)
         return (tool, TOOL_INFO[tool][2], gesture)
 
+    def commit_active_sculpt(self) -> None:
+        """Commit any in-progress 2D sculpt drag before switching views or closing."""
+        if self._vmf_sculpt_points is not None:
+            pts = tuple(self._vmf_sculpt_points)
+            mode = self._vmf_sculpt_mode
+            tz = self._vmf_sculpt_target_z
+            self._vmf_sculpt_points = None
+            self._vmf_sculpt_target_z = None
+            if pts:
+                self.vmf_sculpt_stroke.emit(
+                    mode,
+                    pts,
+                    float(self.tool_options_bar.sculpt_radius_hu),
+                    float(self.tool_options_bar.vmf_sculpt_strength),
+                    tz,
+                )
+        if self._sculpt_drag is not None:
+            self._release_sculpt()
+        elif self._sculpt_preview_image is not None:
+            self._sculpt_preview_image = None
+
     def set_view_mode(self, view: str, *, user: bool = False) -> None:
         """Layout only, generated 2D terrain, or 3D viewport (display only)."""
 
+        self.commit_active_sculpt()
         has_surface = self.controller.terrain_result is not None or self._scene_backend is not None
         if view in (VIEW_TERRAIN, VIEW_TOPO, VIEW_3D) and not has_surface:
             view = VIEW_LAYOUT
@@ -898,12 +925,15 @@ class MapEditor(QWidget):
         self.viewport_changed.emit((min(tl.x, br.x), min(tl.y, br.y), max(tl.x, br.x), max(tl.y, br.y)))
 
     def cancel_route(self) -> None:
+        self._route_drawing = False
         self._route_start_connection = None
         self._route_points.clear()
         self._route_checkpoints.clear()
         self._route_preview_world = None
         self._route_snap = None
         self._stroke = None
+        self._sync_prop_options()
+        self._position_floating_controls()
         self.context_changed.emit()
         self.update()
 
@@ -2154,7 +2184,15 @@ class MapEditor(QWidget):
             for resource in state.resources:
                 sel = Selection.resource(resource.resource_id)
                 point = self._effective_node_point(sel, Point2D(resource.x, resource.y))
-                guides.append((point, float(resource_radius) * flat_scale, QColor("#63d69a"), sel))
+                color = QColor("#f2c14e") if resource.value_multiplier > 1.01 else QColor("#63d69a")
+                guides.append((point, float(resource_radius) * flat_scale, color, sel))
+        from core.build_plots import resource_barracks_pads
+
+        for resource, pad_center, pad_radius in resource_barracks_pads(state):
+            sel = Selection.resource(resource.resource_id)
+            eff_res = self._effective_node_point(sel, Point2D(resource.x, resource.y))
+            shifted = Point2D(pad_center.x + (eff_res.x - resource.x), pad_center.y + (eff_res.y - resource.y))
+            guides.append((shifted, float(pad_radius) * flat_scale, QColor("#52b8d8"), sel))
         return tuple(guides)
 
     def _pad_footprints(self) -> tuple[tuple[Point2D, float, QColor], ...]:
@@ -2308,7 +2346,19 @@ class MapEditor(QWidget):
         if self.controller.terrain_result is None:
             self._held_props = ()
             self._held_props_world_size = None
-        if self.controller.terrain_views_pending and not self.controller.has_cached_base_props():
+        holding_appearance_frame = (
+            self.view_mode == VIEW_TERRAIN
+            and self._appearance_pending
+            and self._held_appearance_pixmap is not None
+            and not self._held_appearance_pixmap.isNull()
+            and self._held_appearance_world_size == world_size
+            and not self.showing_game_look
+            and self._sculpt_preview_image is None
+        )
+        if (
+            (self.controller.terrain_views_pending and not self.controller.has_cached_base_props())
+            or holding_appearance_frame
+        ):
             if self._held_props and self._held_props_world_size == world_size:
                 props = self._held_props
             else:
@@ -2537,14 +2587,21 @@ class MapEditor(QWidget):
                 painter.drawLine(QPointF(sc.x - cross, sc.y), QPointF(sc.x + cross, sc.y))
                 painter.drawLine(QPointF(sc.x, sc.y - cross), QPointF(sc.x, sc.y + cross))
 
-        for idx in range(1, len(controls) - 1):
+        for idx in self._editable_control_indices(route, controls):
             sc = self.transform.world_to_screen(controls[idx])
             dragging = self._waypoint_drag is not None and self._waypoint_drag.index == idx
             hovered = self._hover_control_index == idx and self._waypoint_drag is None
             active = dragging or hovered
-            radius = 7.0 if active else 5.5
-            painter.setPen(QPen(QColor("#121820"), 2.0))
-            painter.setBrush(QBrush(QColor("#6cebd6") if active else QColor("#ffffff")))
+            is_free_end = (idx == 0 and route.start_endpoint is None) or (
+                idx == len(controls) - 1 and route.end_endpoint is None
+            )
+            radius = 7.5 if active else (6.5 if is_free_end else 5.5)
+            if is_free_end:
+                painter.setPen(QPen(QColor("#6cebd6") if active else QColor("#f0a04b"), 2.4))
+                painter.setBrush(QBrush(QColor("#1a242c")))
+            else:
+                painter.setPen(QPen(QColor("#121820"), 2.0))
+                painter.setBrush(QBrush(QColor("#6cebd6") if active else QColor("#ffffff")))
             painter.drawEllipse(QPointF(sc.x, sc.y), radius, radius)
 
     @staticmethod
@@ -2562,12 +2619,16 @@ class MapEditor(QWidget):
         if state.nf_base is not None:
             self._draw_base(painter, state.nf_base.faction, state.nf_base.x, state.nf_base.y)
         for resource in state.resources:
+            is_high_value = float(resource.value_multiplier) > 1.01
+            node_color = QColor("#f2c14e") if is_high_value else QColor("#63d69a")
+            pct = round((float(resource.value_multiplier) - 1.0) * 100.0)
+            label = f"{resource.resource_id} (+{pct}%)" if is_high_value else resource.resource_id
             self._draw_circle_node(
                 painter,
                 Selection.resource(resource.resource_id),
                 Point2D(resource.x, resource.y),
-                QColor("#63d69a"),
-                resource.resource_id,
+                node_color,
+                label,
             )
         for junction in state.junctions:
             point = self._effective_node_point(Selection.junction(junction.junction_id), Point2D(junction.x, junction.y))
@@ -2911,13 +2972,18 @@ class MapEditor(QWidget):
             yaw = self.tool_options_bar.prop_yaw_degrees
             return (f"Click: Place {kind_title} ({yaw:.0f}°)", QColor("#5bc772"))
         if tool in _ROUTE_TOOLS:
-            if self._route_start_connection is not None or self._stroke is not None:
+            if self._route_drawing or self._stroke is not None:
+                ramp_hint = self._active_route_ramp_hint()
                 if self._route_snap is not None:
+                    if ramp_hint is not None:
+                        return (f"Click: Snap finish · {ramp_hint[0]}", ramp_hint[1])
                     return ("Click: Finish route here", QColor("#6cebd6"))
-                return ("Click: Add waypoint · Esc cancels", QColor("#f0a04b"))
+                if ramp_hint is not None:
+                    return (f"{ramp_hint[0]} · Double-click/Enter finishes", ramp_hint[1])
+                return ("Click: Add waypoint · Double-click/Enter finishes · Esc cancels", QColor("#f0a04b"))
             if self._route_snap is not None:
-                return ("Click/drag: Start route here", QColor("#6cebd6"))
-            return ("Hover a base, resource or route to start", muted)
+                return ("Click/drag: Snap start here", QColor("#6cebd6"))
+            return ("Click/drag: Start free lane anywhere", QColor("#f0a04b"))
         if tool is EditorTool.CURVE_ROUTE:
             if self._bend is not None:
                 return ("Release to apply bend · Esc cancels", QColor("#6cebd6"))
@@ -3064,6 +3130,45 @@ class MapEditor(QWidget):
             )
         return point
 
+    @staticmethod
+    def _editable_control_indices(route: Route, controls: tuple[Point2D, ...]) -> tuple[int, ...]:
+        """Return control-point indices draggable in Select mode (interior handles + any free endpoints)."""
+
+        indices: list[int] = []
+        if route.start_endpoint is None and len(controls) >= 2:
+            indices.append(0)
+        indices.extend(range(1, len(controls) - 1))
+        if route.end_endpoint is None and len(controls) >= 2:
+            indices.append(len(controls) - 1)
+        return tuple(indices)
+
+    def _active_route_ramp_hint(self) -> tuple[str, QColor] | None:
+        """Estimate live ramp elevation climb and grade while sketching a lane on generated terrain."""
+
+        terrain = self.controller.terrain_result
+        if terrain is None:
+            return None
+        pts = list(self._route_points)
+        if self._stroke is not None and self._stroke.preview:
+            pts = [*pts[:-1], *self._stroke.preview] if pts else list(self._stroke.preview)
+        elif self._hover_world is not None and pts and self._hover_world != pts[-1]:
+            pts.append(self._hover_world)
+        if len(pts) < 2:
+            return None
+        hf = terrain.heightfield
+        z0 = float(hf.sample_world(pts[0].x, pts[0].y))
+        z1 = float(hf.sample_world(pts[-1].x, pts[-1].y))
+        dz = z1 - z0
+        if abs(dz) < 96.0:
+            return None
+        total = sum(math.hypot(b.x - a.x, b.y - a.y) for a, b in zip(pts, pts[1:]))
+        if total < 32.0:
+            return None
+        deg = math.degrees(math.atan2(abs(dz), total))
+        arrow = "↑" if dz > 0.0 else "↓"
+        col = QColor("#8fe37a") if deg <= 20.0 else (QColor("#f0a04b") if deg <= 28.0 else QColor("#ff6b6b"))
+        return (f"Auto ramp {arrow}{abs(dz):.0f} HU (~{deg:.0f}°)", col)
+
     def _waypoint_hit_at(self, screen: ScreenPoint) -> tuple[Route, tuple[Point2D, ...], int] | None:
         if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
             return None
@@ -3074,7 +3179,7 @@ class MapEditor(QWidget):
         controls = self._route_control_points(route)
         best: tuple[Route, tuple[Point2D, ...], int] | None = None
         best_dist = 11.5
-        for idx in range(1, len(controls) - 1):
+        for idx in self._editable_control_indices(route, controls):
             sc = self.transform.world_to_screen(controls[idx])
             dist = math.hypot(screen.x - sc.x, screen.y - sc.y)
             if dist <= best_dist:
@@ -3311,6 +3416,7 @@ class MapEditor(QWidget):
             self.current_tool,
             prop_selected=prop_sel,
             route_selected=route_sel,
+            route_drawing=self._route_drawing and len(self._route_points) >= 2,
         )
 
     def _screen_point(self, event) -> ScreenPoint:
@@ -3753,18 +3859,38 @@ class MapEditor(QWidget):
         self._emit_viewport_bounds()
         self.update()
 
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and self.current_tool in _ROUTE_TOOLS
+            and self._route_drawing
+            and len(self._route_points) >= 2
+        ):
+            self._stroke = None
+            self.finish_active_route(None)
+            return
+        super().mouseDoubleClickEvent(event)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if event.key() == Qt.Key.Key_Escape:
             self.handle_escape()
             return
-        if event.key() == Qt.Key.Key_Backspace and (self._stroke is not None or self._route_start_connection is not None):
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self._route_drawing and len(self._route_points) >= 2:
+            self._stroke = None
+            self.finish_active_route(None)
+            return
+        if event.key() == Qt.Key.Key_Backspace and (self._stroke is not None or self._route_drawing):
             if self._route_checkpoints and self._stroke is None:
                 del self._route_points[self._route_checkpoints.pop():]
+                self._sync_prop_options()
+                self._position_floating_controls()
                 self.context_changed.emit()
                 self.update()
+            elif self._stroke is None and len(self._route_points) <= 1:
+                self.cancel_route()
             return
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and (
-            self._stroke is not None or self._route_start_connection is not None or self._bend is not None
+            self._stroke is not None or self._route_drawing or self._bend is not None
         ):
             return
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self._is_vmf_mode():
@@ -3875,8 +4001,8 @@ class MapEditor(QWidget):
                 preview_values,
                 hf.world_width_hu,
                 hf.world_height_hu,
-                min_x_hu=hf.min_x_hu,
-                min_y_hu=hf.min_y_hu,
+                origin_x_hu=hf.origin_x_hu,
+                origin_y_hu=hf.origin_y_hu,
             )
             rgb = topo_rgb_from_heightfield(
                 preview_hf,
@@ -3900,6 +4026,8 @@ class MapEditor(QWidget):
         strokes = self._build_sculpt_strokes(drag.points, drag.target_height_hu)
         if self._try(lambda: self.controller.apply_sculpt_strokes(strokes)):
             self.message.emit("Terrain sculpted (applied to preview & export). Ctrl+Z undoes.")
+            if self.controller.terrain_generation_pending:
+                self.layout_edited.emit()
         self.refresh()
 
     def _clear_sculpts(self) -> None:
@@ -3996,16 +4124,18 @@ class MapEditor(QWidget):
         return RouteType.MAIN if self.current_tool is EditorTool.MAIN_ROUTE else RouteType.SIDE
 
     def _press_route(self, screen: ScreenPoint) -> None:
-        if self._route_start_connection is None:
+        if not self._route_drawing:
             hit = self._connection_at(screen)
-            if hit is None:
-                self.message.emit("Start on a base, resource, junction or existing route.")
-                return
-            start, anchor = hit
+            if hit is not None:
+                start, anchor = hit
+                self._route_snap = anchor
+            else:
+                start = None
+                anchor = self._snap_world(self._route_world(screen))
+                self._route_snap = None
         else:
             start, anchor = None, self._route_points[-1]
         self._stroke = _RouteStroke(screen, start, [anchor])
-        self._route_snap = anchor
         self.update()
 
     def _update_stroke(self, screen: ScreenPoint, endpoint: Point2D) -> None:
@@ -4038,7 +4168,8 @@ class MapEditor(QWidget):
         if not stroke.preview:
             self._route_click(stroke.press, self._route_world(stroke.press))
             return
-        if self._route_start_connection is None:
+        if not self._route_drawing:
+            self._route_drawing = True
             self._route_start_connection = stroke.start
         if len(stroke.preview) > 1:
             self._route_checkpoints.append(max(1, len(self._route_points)))
@@ -4048,7 +4179,10 @@ class MapEditor(QWidget):
         if hit is not None:
             self._finish_route(tuple(self._route_points), hit[0])
         else:
-            self.message.emit("Continue drawing or click a connection. Backspace removes the last stroke.")
+            self._sync_prop_options()
+            self._position_floating_controls()
+            self.context_changed.emit()
+            self.message.emit("Continue drawing, double-click or press Enter to finish freely, or click a connection. Backspace undoes last stroke.")
         self.update()
 
     def _update_bend_hover(self, screen: ScreenPoint) -> None:
@@ -4108,25 +4242,33 @@ class MapEditor(QWidget):
             self.setCursor(Qt.CursorShape.ArrowCursor)
 
     def _route_click(self, screen: ScreenPoint, world: Point2D) -> None:
-        if self._route_start_connection is None:
+        if not self._route_drawing:
             connection_hit = self._connection_at(screen)
-            if connection_hit is None:
-                self.message.emit("Start on a base, resource, junction or existing route.")
-                return
-            connection, node_position = connection_hit
-            self._route_start_connection = connection
-            self._route_points = [node_position]
-            self._route_preview_world = world
-            self.message.emit("Click waypoints or drag to sketch. Finish on a connection. Esc cancels.")
+            if connection_hit is not None:
+                connection, node_position = connection_hit
+                self._route_start_connection = connection
+                start_pt = node_position
+            else:
+                self._route_start_connection = None
+                start_pt = self._snap_world(world)
+            self._route_drawing = True
+            self._route_points = [start_pt]
+            self._route_preview_world = start_pt
+            self._sync_prop_options()
+            self._position_floating_controls()
+            self.message.emit("Click waypoints or drag to sketch. Double-click or press Enter to finish freely, or snap to a node/route. Esc cancels.")
             self.context_changed.emit()
             self.update()
             return
         connection_hit = self._connection_at(screen)
         if connection_hit is None:
-            if world != self._route_points[-1]:
+            snapped = self._snap_world(world)
+            if snapped != self._route_points[-1]:
                 self._route_checkpoints.append(len(self._route_points))
-                self._route_points.append(world)
-            self._route_preview_world = world
+                self._route_points.append(snapped)
+            self._route_preview_world = snapped
+            self._sync_prop_options()
+            self._position_floating_controls()
             self.context_changed.emit()
             self.update()
             return
@@ -4134,10 +4276,17 @@ class MapEditor(QWidget):
         points = tuple(self._route_points if self._route_points[-1] == end_position else [*self._route_points, end_position])
         self._finish_route(points, end_connection)
 
-    def _finish_route(self, points: tuple[Point2D, ...], end_connection: RouteEndpoint | RouteAttachment) -> None:
-        start = self._route_start_connection
-        if start is None:
+    def finish_active_route(self, end_connection: RouteEndpoint | RouteAttachment | None = None) -> None:
+        """Commit the currently sketched route (with optional or free ``end_connection``)."""
+
+        if not self._route_drawing or len(self._route_points) < 2:
             return
+        self._finish_route(tuple(self._route_points), end_connection)
+
+    def _finish_route(self, points: tuple[Point2D, ...], end_connection: RouteEndpoint | RouteAttachment | None) -> None:
+        if not self._route_drawing or len(points) < 2:
+            return
+        start = self._route_start_connection
         before_count = len(self.controller.draft_state.routes)
         route = self._try_result(
             lambda: self.controller.add_route_with_connections(
@@ -4149,13 +4298,16 @@ class MapEditor(QWidget):
             )
         )
         if route is not None:
+            is_free = start is None or end_connection is None
             self.cancel_route()
             self._set_selection(Selection.route(route.route_id))
             added_delta = len(self.controller.draft_state.routes) - before_count
             if self.symmetry_mode is not SymmetryMode.OFF and added_delta >= 2:
-                self.message.emit("Route + mirrored partner connected. Ctrl+Z undoes both.")
+                kind_msg = "Free lane + mirrored partner placed" if is_free else "Route + mirrored partner connected"
+                self.message.emit(f"{kind_msg}. Ctrl+Z undoes both.")
             else:
-                self.message.emit("Route connected. Ctrl+Z undoes the whole route.")
+                kind_msg = "Free lane placed" if is_free else "Route connected"
+                self.message.emit(f"{kind_msg}. Ctrl+Z undoes the whole route.")
             self.layout_edited.emit()
             self.refresh()
 
@@ -4178,7 +4330,8 @@ class MapEditor(QWidget):
             wp = self._waypoint_hit_at(screen)
             if wp is not None:
                 route, controls, idx = wp
-                if modifiers & Qt.KeyboardModifier.AltModifier and len(controls) > 2:
+                is_endpoint = idx == 0 or idx == len(controls) - 1
+                if (modifiers & Qt.KeyboardModifier.AltModifier) and not is_endpoint and len(controls) > 2:
                     trimmed_controls = tuple(pt for i, pt in enumerate(controls) if i != idx)
                     new_points = evaluate_catmull_rom(trimmed_controls, step_hu=self._route_curve_step_hu(route))
                     if self._try(
@@ -4228,7 +4381,7 @@ class MapEditor(QWidget):
                 if (
                     hit is not None
                     and hit.route.route_id == self.selection.object_id
-                    and hit.route.start_endpoint is not None
+                    and (hit.route.start_endpoint is not None or hit.route.end_endpoint is not None)
                 ):
                     radius = self._effective_bend_radius_hu()
                     self._bend = _RouteBend(

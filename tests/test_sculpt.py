@@ -141,3 +141,169 @@ def test_resize_build_plot_and_compound_command():
     history.undo()
     assert len(history.state.resources) == 0
     assert len(history.state.build_plots) == 0
+
+
+def test_local_sculpt_preserves_props_outside_brush_and_matches_regen():
+    from core.layout import Base, Route, RouteEndpoint, RouteType
+    from core.props import PropSettings, propose_props
+
+    base_state = ensure_valid(
+        ProjectState(
+            map_name="sculpt_props_stable",
+            map_width_hu=16384.0,
+            map_height_hu=12288.0,
+            seed=42,
+            be_base=Base(Faction.BE, -6000.0, 0.0),
+            nf_base=Base(Faction.NF, 6000.0, 0.0),
+            resources=(Resource("res-1", 0.0, 0.0),),
+            routes=(
+                Route(
+                    "route-1",
+                    RouteType.MAIN,
+                    (Point2D(-6000.0, 0.0), Point2D(0.0, 0.0)),
+                    1536.0,
+                    RouteEndpoint.base(Faction.BE),
+                    RouteEndpoint.resource("res-1"),
+                ),
+                Route(
+                    "route-2",
+                    RouteType.MAIN,
+                    (Point2D(0.0, 0.0), Point2D(6000.0, 0.0)),
+                    1536.0,
+                    RouteEndpoint.resource("res-1"),
+                    RouteEndpoint.base(Faction.NF),
+                ),
+            ),
+            terrain_settings=TerrainSettings(style=TerrainStyle.CANYON, terrain_height_hu=1024.0, cover_density=2.0),
+        )
+    )
+    t0 = generate_terrain(base_state, grid_width=65, grid_height=65)
+    committed = ReplaceTerrain(t0).apply(base_state)
+    props_before = propose_props(committed, t0.heightfield, PropSettings(density=1.0))
+    assert len(props_before) > 20
+
+    # Local raise stroke far from most props
+    stroke = SculptStroke(
+        kind=SculptKind.RAISE,
+        points=(Point2D(2500.0, 2500.0), Point2D(2800.0, 2500.0)),
+        radius_hu=768.0,
+        strength=256.0,
+    )
+    after = AddSculptStrokes((stroke,), update_terrain=True).apply(committed)
+    assert after.terrain_result is not None
+    props_after_inc = propose_props(after, after.terrain_result.heightfield, PropSettings(density=1.0))
+
+    # Preview = Export: full regeneration must produce identical props
+    regen = generate_terrain(after, grid_width=65, grid_height=65)
+    props_after_regen = propose_props(after, regen.heightfield, PropSettings(density=1.0))
+    assert props_after_inc == props_after_regen
+
+    # Every prop well outside the brush radius must keep its exact position, yaw, variant and placement_id
+    after_ids = {p.placement_id for p in props_after_inc}
+    outside_before = [p for p in props_before if np.hypot(p.x - 2650.0, p.y - 2500.0) > 1500.0]
+    assert len(outside_before) > 15
+    for prop in outside_before:
+        assert prop.placement_id in after_ids
+
+
+def test_sculpt_view_switch_ctrl_z_undoes_sculpt_across_2d_topo_and_3d():
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+
+    from core.layout import Base, Route, RouteEndpoint, RouteType
+    from ui.main_window import MainWindow
+    from ui.map_overlay import VIEW_3D, VIEW_TERRAIN, VIEW_TOPO
+    from ui.project_controller import ProjectController
+    from ui.tools import EditorTool
+
+    app = QApplication.instance() or QApplication([])
+    state = ensure_valid(
+        ProjectState(
+            map_name="sculpt_view_undo",
+            map_width_hu=8192.0,
+            map_height_hu=8192.0,
+            seed=7,
+            be_base=Base(Faction.BE, -3000.0, 0.0),
+            nf_base=Base(Faction.NF, 3000.0, 0.0),
+            resources=(Resource("res-1", 0.0, 0.0),),
+            routes=(
+                Route(
+                    "route-1",
+                    RouteType.MAIN,
+                    (Point2D(-3000.0, 0.0), Point2D(0.0, 0.0)),
+                    1536.0,
+                    RouteEndpoint.base(Faction.BE),
+                    RouteEndpoint.resource("res-1"),
+                ),
+                Route(
+                    "route-2",
+                    RouteType.MAIN,
+                    (Point2D(0.0, 0.0), Point2D(3000.0, 0.0)),
+                    1536.0,
+                    RouteEndpoint.resource("res-1"),
+                    RouteEndpoint.base(Faction.NF),
+                ),
+            ),
+            terrain_settings=TerrainSettings(style=TerrainStyle.FLAT, terrain_height_hu=0.0, cover_density=2.0),
+        )
+    )
+    t0 = generate_terrain(state, grid_width=65, grid_height=65)
+    ctrl = ProjectController(state)
+    ctrl.replace_terrain(t0)
+
+    win = MainWindow(ctrl, game_dir=None, settings=None)
+    win._confirm_discard_if_dirty = lambda: True
+    win.resize(1000, 700)
+    win.show()
+    app.processEvents()
+    try:
+        # 1. Sculpt in 2D Terrain -> switch to 3D -> Ctrl+Z undoes sculpt (not props)
+        win.map_editor.set_tool(EditorTool.SCULPT)
+        win.map_editor._press_sculpt(Point2D(500.0, 500.0))
+        win.map_editor._update_sculpt(Point2D(900.0, 500.0))
+        win.map_editor._release_sculpt()
+        app.processEvents()
+        assert len(ctrl.state.terrain_settings.sculpt_strokes) == 1
+        assert ctrl.terrain_result.heightfield.values.max() > 100.0
+
+        win.map_editor.set_view_mode(VIEW_3D, user=True)
+        app.processEvents()
+        QTest.keyClick(win.viewport_3d.canvas, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        app.processEvents()
+        assert len(ctrl.state.terrain_settings.sculpt_strokes) == 0
+        assert ctrl.terrain_result.heightfield.values.max() == pytest.approx(0.0)
+        assert ctrl.state.manual_props == ()
+        assert ctrl.state.generated_prop_overrides == ()
+
+        # 2. Sculpt in 3D -> switch to Topo -> Ctrl+Z undoes sculpt
+        win.viewport_3d._start_sculpt_3d(Point2D(-500.0, -500.0))
+        win.viewport_3d._on_terrain_released(Point2D(-500.0, -500.0))
+        app.processEvents()
+        assert len(ctrl.state.terrain_settings.sculpt_strokes) == 1
+
+        win.map_editor.set_view_mode(VIEW_TOPO, user=True)
+        app.processEvents()
+        QTest.keyClick(win.map_editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        app.processEvents()
+        assert len(ctrl.state.terrain_settings.sculpt_strokes) == 0
+        assert ctrl.terrain_result.heightfield.values.max() == pytest.approx(0.0)
+
+        # 3. Sculpt directly in Topo view (previously raised TypeError on min_x_hu) and commit on view switch
+        win.map_editor._press_sculpt(Point2D(0.0, 1200.0))
+        win.map_editor._update_sculpt(Point2D(400.0, 1200.0))
+        assert win.map_editor._sculpt_preview_image is not None
+        # Switch to 2D Terrain mid-stroke: active sculpt must commit cleanly and clear preview
+        win.map_editor.set_view_mode(VIEW_TERRAIN, user=True)
+        app.processEvents()
+        assert win.map_editor._sculpt_drag is None
+        assert win.map_editor._sculpt_preview_image is None
+        assert len(ctrl.state.terrain_settings.sculpt_strokes) == 1
+
+        QTest.keyClick(win.map_editor, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        app.processEvents()
+        assert len(ctrl.state.terrain_settings.sculpt_strokes) == 0
+        assert ctrl.terrain_result.heightfield.values.max() == pytest.approx(0.0)
+    finally:
+        win.close()
+        app.processEvents()

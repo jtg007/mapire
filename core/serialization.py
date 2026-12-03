@@ -185,7 +185,21 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             "NF": _base_to_dict(state.nf_base),
         },
         "resources": [
-            {"id": resource.resource_id, "x": resource.x, "y": resource.y}
+            {
+                "id": resource.resource_id,
+                "x": resource.x,
+                "y": resource.y,
+                **(
+                    {"value_multiplier": resource.value_multiplier}
+                    if resource.value_multiplier != 1.0
+                    else {}
+                ),
+                **(
+                    {"barracks_spot": resource.barracks_spot}
+                    if resource.barracks_spot is not None
+                    else {}
+                ),
+            }
             for resource in state.resources
         ],
         "build_plots": [
@@ -233,11 +247,13 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             "variation": state.terrain_settings.variation.value,
             "default_route_width_hu": state.terrain_settings.default_route_width_hu,
             "side_route_width_hu": state.terrain_settings.side_route_width_hu,
+            "route_ramp_max_slope_deg": state.terrain_settings.route_ramp_max_slope_deg,
             "heightmap_path": state.terrain_settings.heightmap_path,
             "heightmap_min_hu": state.terrain_settings.heightmap_min_hu,
             "heightmap_max_hu": state.terrain_settings.heightmap_max_hu,
             "base_pad_radius_hu": state.terrain_settings.base_pad_radius_hu,
             "resource_pad_radius_hu": state.terrain_settings.resource_pad_radius_hu,
+            "resource_barracks_pad_radius_hu": state.terrain_settings.resource_barracks_pad_radius_hu,
             "floor_relief_hu": state.terrain_settings.floor_relief_hu,
             "floor_relief_wavelength_hu": state.terrain_settings.floor_relief_wavelength_hu,
             "floor_detail_hu": state.terrain_settings.floor_detail_hu,
@@ -341,6 +357,8 @@ def _parse_resource(value: Any, path: str) -> Resource:
         resource_id=_required(raw, "id", path),
         x=_required(raw, "x", path),
         y=_required(raw, "y", path),
+        value_multiplier=raw.get("value_multiplier", 1.0),
+        barracks_spot=raw.get("barracks_spot"),
     )
 
 
@@ -444,11 +462,13 @@ def _parse_terrain_settings(value: Any, path: str) -> TerrainSettings:
         variation=_enum(_required(raw, "variation", path), TerrainVariation, f"{path}.variation"),
         default_route_width_hu=_required(raw, "default_route_width_hu", path),
         side_route_width_hu=raw.get("side_route_width_hu"),
+        route_ramp_max_slope_deg=raw.get("route_ramp_max_slope_deg"),
         heightmap_path=raw.get("heightmap_path"),
         heightmap_min_hu=raw.get("heightmap_min_hu"),
         heightmap_max_hu=raw.get("heightmap_max_hu"),
         base_pad_radius_hu=raw.get("base_pad_radius_hu"),
         resource_pad_radius_hu=raw.get("resource_pad_radius_hu"),
+        resource_barracks_pad_radius_hu=raw.get("resource_barracks_pad_radius_hu"),
         floor_relief_hu=raw.get("floor_relief_hu", 0.0),
         floor_relief_wavelength_hu=raw.get("floor_relief_wavelength_hu", 2560.0),
         floor_detail_hu=raw.get("floor_detail_hu", 0.0),

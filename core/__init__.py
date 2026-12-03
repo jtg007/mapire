@@ -53,6 +53,7 @@ from .commands import (
     SetTerrainAnalysisSettings,
     SetMinimapSettings,
     SetWalkabilityModeCommand,
+    UpdateResource,
     UpdateRoute,
 )
 from .history import History, HistoryEntry
@@ -108,7 +109,13 @@ from .layout import (
     RouteEndpoint,
     RouteType,
 )
-from .build_plots import propose_build_plots
+from .build_plots import (
+    DEFAULT_RESOURCE_BARRACKS_RADIUS_HU,
+    propose_build_plots,
+    resource_barracks_pad_radius,
+    resource_barracks_pads,
+    resource_has_barracks_spot,
+)
 from .symmetry import (
     SymmetryFixOptions,
     SymmetryFixReport,
@@ -131,10 +138,13 @@ from .symmetry import (
 )
 from .random_variant import (
     DEFAULT_MAX_CANDIDATES,
+    HIGH_VALUE_RESOURCE_MULTIPLIER,
+    LayoutGenerationOptions,
     RandomVariantResult,
     SEED_MAX,
     SEED_MIN,
     SeedVerification,
+    SpawnOrientation,
     evaluate_seed,
     generate_random_layout,
     has_layout,
@@ -198,7 +208,7 @@ from .terrain.archetypes import (
     landscape_profile,
 )
 from .terrain.walkability import WalkabilityOverride, WalkabilityProfile, WalkabilityResult, WalkabilityZone
-from .terrain import GridSampling, GridSpec, HeightField, SamplingPolicy, TerrainGenerator, TerrainMetadata, TerrainResult, apply_sculpt_stroke, apply_sculpt_strokes, apply_sculpt_strokes_to_terrain, generate_terrain
+from .terrain import DEFAULT_BANK_SLOPE_DEG, DEFAULT_RAMP_MAX_SLOPE_DEG, GridSampling, GridSpec, HeightField, SamplingPolicy, TerrainGenerator, TerrainMetadata, TerrainResult, apply_sculpt_stroke, apply_sculpt_strokes, apply_sculpt_strokes_to_terrain, carve_route_ramps, generate_terrain
 from .terrain import GradeViolation, RoadError, RoadProfile, apply_road, find_grade_violations, longitudinal_profile, road_mask, road_surface_height
 from .minimap import (
     MinimapMetadata,
@@ -234,23 +244,34 @@ __all__ = [
     "ReplaceBuildPlots",
     "ReplaceLayout",
     "ResizeBuildPlot",
+    "DEFAULT_BANK_SLOPE_DEG",
     "DEFAULT_MAX_CANDIDATES",
+    "DEFAULT_RAMP_MAX_SLOPE_DEG",
+    "DEFAULT_RESOURCE_BARRACKS_RADIUS_HU",
+    "HIGH_VALUE_RESOURCE_MULTIPLIER",
+    "LayoutGenerationOptions",
     "RandomVariantResult",
     "SEED_MAX",
     "SEED_MIN",
     "SeedVerification",
+    "SpawnOrientation",
     "evaluate_seed",
     "generate_random_layout",
     "has_layout",
     "layout_signature",
     "pick_random_variant",
     "UpdateManualProp",
+    "UpdateResource",
     "SculptKind",
     "SculptStroke",
     "apply_sculpt_stroke",
     "apply_sculpt_strokes",
     "apply_sculpt_strokes_to_terrain",
+    "carve_route_ramps",
     "propose_build_plots",
+    "resource_barracks_pad_radius",
+    "resource_barracks_pads",
+    "resource_has_barracks_spot",
     "AddRoute",
     "AddRouteWithConnections",
     "AnalysisWarning",

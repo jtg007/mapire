@@ -237,3 +237,82 @@ def test_perimeter_seam_is_pure_rock_on_both_sides_and_fog_matches_world() -> No
     assert sky_props
     assert any("skybox_cheap.mdl" in dict(e.properties)["model"] for e in sky_props)
     assert any(side.material == "tools/toolsclip" for s in doc.world.solids for side in s.sides)
+
+
+def test_coast_skybox_ring_has_no_straight_rock_seam_and_continues_bay_water_smoothly() -> None:
+    from core import ProjectState, TerrainSettings, TerrainStyle
+    from core.random_variant import generate_random_layout
+    from ui.mesh_3d import build_water_mesh
+
+    base = ProjectState(
+        map_name="coast_seam_check",
+        map_width_hu=22528.0,
+        map_height_hu=16384.0,
+        seed=620507,
+        terrain_settings=TerrainSettings(
+            style=TerrainStyle.COAST,
+            terrain_height_hu=2176.0,
+            floor_detail_hu=176.0,
+            resource_barracks_pad_radius_hu=896.0,
+        ),
+    )
+    state = generate_random_layout(base, 620507)
+    terrain = generate_terrain(state)
+    state = ReplaceTerrain(terrain).apply(state)
+    field = terrain.heightfield
+    wl = float(terrain.water_level_hu)
+    ring = generate_skybox_ring(
+        field,
+        seed=state.seed,
+        water_level_hu=wl,
+        open_water_edges=terrain.open_water_edges,
+    )
+
+    # 1. Continuous normals across adjacent skybox tiles (eliminates faceted tile creases).
+    by_coord = {(tile.col, tile.row): tile for tile in ring.tiles}
+    for (col, row), tile in by_coord.items():
+        assert tile.normals is not None and tile.normals.shape == (5, 5, 3)
+        east = by_coord.get((col + 1, row))
+        if east is not None and east.normals is not None:
+            assert np.allclose(tile.normals[:, -1, :], east.normals[:, 0, :], atol=1e-6)
+        north = by_coord.get((col, row + 1))
+        if north is not None and north.normals is not None:
+            assert np.allclose(tile.normals[-1, :, :], north.normals[0, :, :], atol=1e-6)
+
+    # 2. West border on Coast: submerged bay stays underwater (no cliff wall out of water),
+    #    and gentle grassy areas have low rock alpha (no forced 255 white rock stripe).
+    hx = field.world_width_hu / 2.0
+    west_r1 = [
+        t for t in ring.tiles
+        if t.ring_index == 1
+        and abs(t.max_x_hu - (-ring.inner_half_x_hu)) < 1e-3
+        and t.min_y_hu >= -ring.inner_half_y_hu - 1.0
+        and t.max_y_hu <= ring.inner_half_y_hu + 1.0
+    ]
+    assert west_r1
+    checked_bay = 0
+    low_alpha_land = 0
+    for tile in west_r1:
+        ymid = 0.5 * (tile.min_y_hu + tile.max_y_hu)
+        z_edge = field.sample_world(-hx, ymid)
+        if z_edge < wl - 40.0:
+            checked_bay += 1
+            assert float(tile.heights_hu[2, :].max()) < wl - 5.0
+            assert int(tile.alpha_0_255[2, :].max()) == 0
+        elif z_edge > wl + 80.0:
+            # No forced 255 white rock stripe on Coast Ring-1 tiles.
+            assert int(tile.alpha_0_255[2, :].max()) < 250
+            if int(tile.alpha_0_255[2, 2]) < 64:
+                low_alpha_land += 1
+    assert checked_bay >= 1 and low_alpha_land >= 1
+
+    # 3. 3D water mesh shares exact continuous depths along the map boundary (zero rectangular color jump).
+    water = build_water_mesh(state, field)
+    assert water is not None
+    verts = water.vertices
+    west_verts = verts[np.abs(verts[:, 0] - (-hx)) < 1e-2]
+    assert west_verts.shape[0] > 32
+    by_y: dict[float, list[float]] = {}
+    for row in west_verts:
+        by_y.setdefault(round(float(row[1]), 1), []).append(float(row[3]))
+    assert max(max(ds) - min(ds) for ds in by_y.values()) < 1e-4

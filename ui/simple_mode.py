@@ -16,6 +16,7 @@ from math import isfinite
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFormLayout,
     QFrame,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSlider,
+    QSpinBox,
     QVBoxLayout,
     QWidget,
 )
@@ -36,11 +38,13 @@ from core import (
     CompoundCommand,
     LAYOUT_SHAPED_STYLES,
     LayoutAnalysisResult,
+    LayoutGenerationOptions,
     ProjectState,
     SEED_MAX,
     SEED_MIN,
     SetTerrainSettings,
     SetTextures,
+    SpawnOrientation,
     TerrainAnalysisResult,
     TerrainResult,
     TerrainStyle,
@@ -362,7 +366,51 @@ class SimpleTerrainPanel(QFrame):
         shape_layout.addLayout(shape_form)
         root.addWidget(sec_shape)
 
-        # ---- Section 3: Seed & Variations ----
+        # ---- Section 3: Seed & Variations + Empires Layout Generator ----
+        self.spawn_orientation_combo = QComboBox(self)
+        self.spawn_orientation_combo.addItem("Diagonal corners (auto)", SpawnOrientation.DIAGONAL)
+        self.spawn_orientation_combo.addItem("Diagonal SW ↔ NE", SpawnOrientation.DIAGONAL_SW_NE)
+        self.spawn_orientation_combo.addItem("Diagonal NW ↔ SE", SpawnOrientation.DIAGONAL_NW_SE)
+        self.spawn_orientation_combo.addItem("West ↔ East", SpawnOrientation.WEST_EAST)
+        self.spawn_orientation_combo.setToolTip(
+            "Team spawn placement for generated Empires layouts (opposite corners by default)."
+        )
+
+        self.main_lanes_spin = QSpinBox(self)
+        self.main_lanes_spin.setRange(0, 3)
+        self.main_lanes_spin.setValue(0)
+        self.main_lanes_spin.setSpecialValueText("Auto")
+        self.main_lanes_spin.setToolTip("Desired number of Main lanes (Auto or 1–3).")
+
+        self.flank_lanes_spin = QSpinBox(self)
+        self.flank_lanes_spin.setRange(-1, 4)
+        self.flank_lanes_spin.setValue(-1)
+        self.flank_lanes_spin.setSpecialValueText("Auto")
+        self.flank_lanes_spin.setToolTip("Desired number of Flank lanes (Auto or 0–4).")
+
+        self.resource_nodes_spin = QSpinBox(self)
+        self.resource_nodes_spin.setRange(0, 16)
+        self.resource_nodes_spin.setValue(0)
+        self.resource_nodes_spin.setSpecialValueText("Auto")
+        self.resource_nodes_spin.setToolTip(
+            "Desired total Resource Nodes (Auto or 1–16; odd counts include a contested center node)."
+        )
+
+        self.resource_barracks_checkbox = QCheckBox("Plan Barracks spot at resource nodes", self)
+        self.resource_barracks_checkbox.setChecked(True)
+        self.resource_barracks_checkbox.setToolTip(
+            "Reserve a buildable flat Barracks pad right beside each standard resource node during terrain generation."
+        )
+
+        self.high_value_chance_slider = ScrubSlider(self)
+        self.high_value_chance_slider.setRange(0, 20)
+        self.high_value_chance_slider.setPageStep(2)
+        self.high_value_chance_slider.setValue(0)
+        self.high_value_chance_slider.setToolTip(
+            "Chance per symmetric resource pair to omit the Barracks spot and instead boost income by +50% (1.5×)."
+        )
+        self._show_high_value_chance(0)
+
         self.variant_label = QLabel(self)
         self.variant_label.setStyleSheet("font-family: monospace; color: #e5e7eb;")
         self.variant_label.setToolTip("Same layout and settings + same variant number = the same terrain every time.")
@@ -377,14 +425,47 @@ class SimpleTerrainPanel(QFrame):
         self.random_map_button.setIcon(ui_icon("shuffle", 14))
         self.random_map_button.setIconSize(QSize(14, 14))
         self.random_map_button.setToolTip(
-            "Generate a landscape-tailored symmetric layout (bases, resources, junctions, routes) "
+            "Generate an Empires-style symmetric layout (diagonal spawns, lanes, resource nodes) "
             "with a verified terrain seed and generate immediately."
         )
         self.compare_button = QPushButton("Compare Variants Side-by-Side…", self)
         self.compare_button.setObjectName("subtleButton")
         self.compare_button.setToolTip("Generate several variants side by side and pick the best one.")
 
-        sec_seed, seed_layout = _inspector_section(self, "SEED & VARIATIONS", self.variant_label)
+        sec_seed, seed_layout = _inspector_section(self, "SEED & LAYOUT GENERATOR", self.variant_label)
+        gen_form = QFormLayout()
+        gen_form.setContentsMargins(0, 0, 0, 0)
+        gen_form.setHorizontalSpacing(10)
+        gen_form.setVerticalSpacing(6)
+        gen_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+
+        lanes_row = QHBoxLayout()
+        lanes_row.setContentsMargins(0, 0, 0, 0)
+        lanes_row.setSpacing(6)
+        m_lbl = QLabel("Main", sec_seed)
+        m_lbl.setObjectName("hintLabel")
+        f_lbl = QLabel("Flank", sec_seed)
+        f_lbl.setObjectName("hintLabel")
+        lanes_row.addWidget(m_lbl)
+        lanes_row.addWidget(self.main_lanes_spin, 1)
+        lanes_row.addWidget(f_lbl)
+        lanes_row.addWidget(self.flank_lanes_spin, 1)
+        lanes_wrap = QWidget(sec_seed)
+        lanes_wrap.setLayout(lanes_row)
+
+        for text, field in (
+            ("Spawns", self.spawn_orientation_combo),
+            ("Lanes", lanes_wrap),
+            ("Resources", self.resource_nodes_spin),
+            ("+50% chance", self.high_value_chance_slider),
+        ):
+            lbl = QLabel(text, sec_seed)
+            lbl.setObjectName("inspectorFieldLabel")
+            lbl.setMinimumWidth(78)
+            gen_form.addRow(lbl, field)
+        seed_layout.addLayout(gen_form)
+        seed_layout.addWidget(self.resource_barracks_checkbox)
+
         random_row = QHBoxLayout()
         random_row.setContentsMargins(0, 0, 0, 0)
         random_row.setSpacing(6)
@@ -401,6 +482,7 @@ class SimpleTerrainPanel(QFrame):
         self.bumps_slider.sliderReleased.connect(self._commit_bumps)
         self.decoration_slider.valueChanged.connect(self._decoration_moved)
         self.decoration_slider.sliderReleased.connect(self._commit_decoration)
+        self.high_value_chance_slider.valueChanged.connect(self._show_high_value_chance)
         self.size_combo.activated.connect(self._size_chosen)
         self.border_combo.activated.connect(self._border_chosen)
         self.new_variant_button.clicked.connect(self._roll_terrain_clicked)
@@ -462,6 +544,31 @@ class SimpleTerrainPanel(QFrame):
         word = bumps_words(bumps_hu) if available else "Unavailable"
         self.bumps_value.setText(f"{word}  ·  {bumps_hu:g}" if available else word)
         self.bumps_slider.set_display_text(word, f"{bumps_hu:g} HU" if available else "")
+
+    def _show_high_value_chance(self, steps: int) -> None:
+        pct = max(0, min(100, int(steps) * 5))
+        if pct <= 0:
+            self.high_value_chance_slider.set_display_text("Off", "0%")
+        else:
+            self.high_value_chance_slider.set_display_text("Risk/reward", f"{pct}% (+50%)")
+
+    def layout_generation_options(self) -> LayoutGenerationOptions:
+        """Read the current Empires layout generation parameters from the controls."""
+
+        orient = self.spawn_orientation_combo.currentData()
+        if not isinstance(orient, SpawnOrientation):
+            orient = SpawnOrientation.DIAGONAL
+        main_val = self.main_lanes_spin.value()
+        flank_val = self.flank_lanes_spin.value()
+        res_val = self.resource_nodes_spin.value()
+        return LayoutGenerationOptions(
+            spawn_orientation=orient,
+            main_lanes=None if main_val <= 0 else int(main_val),
+            flank_lanes=None if flank_val < 0 else int(flank_val),
+            resource_nodes=None if res_val <= 0 else int(res_val),
+            resource_barracks_spots=bool(self.resource_barracks_checkbox.isChecked()),
+            high_value_no_barracks_chance=round(self.high_value_chance_slider.value() * 0.05, 4),
+        )
 
     # ------------------------------------------------------------------ widgets → expert controls
     def _apply(self) -> bool:
@@ -637,6 +744,7 @@ class SimpleTerrainPanel(QFrame):
             current,
             start_seed=start_seed,
             generate_layout=include_layout,
+            layout_options=self.layout_generation_options() if include_layout else None,
         )
         style_title = landscape_profile(current.terrain_settings.style).title
         if result.layout_generated:
