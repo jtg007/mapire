@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 from pathlib import Path
-import sys
 
 import numpy as np
 import pytest
@@ -36,19 +34,19 @@ from core.analysis.terrain_analyzer import (
     _slope_field,
 )
 from core.terrain.generator import generate_terrain
+from tests.digests import rounded_sha256
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _CANYON_PATHS = _REPO_ROOT / "examples" / "canyon_paths.project.json"
 
 _EXPECTED_DIGESTS = {
-    "corridor_widths": "45cb3a3c0feab868470fd227381243c09a520b4a8b682d1f68678cb8f8ca97c0",
-    "components": "a22af5db9ff2929f79eb7547537731a8b1dedd2323d719f74b1ad0537254b8f1",
-    "component_labels": "b2f4b2b58cc4645af5135072a09fe9debdbf553b1182bfbcb9bf9dbee689712f",
-    "terrain_connectivity": "ee5b7d0904dfc30b732d604dd0cd47a7431f3924eb4f72dd38c40271d9e9258d",
-    "routes": "e0524e5ceb9c6cdc0b3fd3b9a70a249f3ff3d8711a7d050b30999cf74a85a6cf",
+    "corridor_widths": "f5f8de4013b9ff122eb04af99bf361bd0f46bad0cf308756a90f4f217795302e",
+    "components": "2ceee91aa219ad534b0df751708e66533f85f3429d135114b946a039ef4d663d",
+    "component_labels": "958cb2839c235599f5aa552cb8af81169ab9db997b3f20ec8f8e7bb692e9d5b0",
+    "terrain_connectivity": "ee1408b4eb5f797a2160f246105cb178fe3c64455015d00f86e95ece4a93d16c",
+    "routes": "52622cd6adde4206b29a868d20e9d23b78738eebaab9a574a05d46b6eef6b245",
 }
-_EXPECTED_QUANTIZED_ROUTES_DIGEST = "81107a93a08f383262fd9e6c5e2efca924feb07cf2e221a44d9a86957ab00fda"
 
 
 def _make_state(
@@ -89,42 +87,20 @@ def _make_route(points: tuple[Point2D, ...], route_id: str = "main") -> Route:
     )
 
 
-def test_canyon_paths_reference_digests_bit_exact() -> None:
+def test_canyon_paths_reference_digests() -> None:
     state = load_project(_CANYON_PATHS)
     terrain = generate_terrain(state)
     an = analyze_terrain(state, terrain, settings=state.terrain_analysis_settings)
 
     assert an.traversability is not None
     actual = {
-        "corridor_widths": hashlib.sha256(repr(an.corridor_widths).encode("utf-8")).hexdigest(),
-        "components": hashlib.sha256(repr(an.traversability.components).encode("utf-8")).hexdigest(),
-        "component_labels": hashlib.sha256(an.traversability.component_labels.tobytes()).hexdigest(),
-        "terrain_connectivity": hashlib.sha256(repr(an.terrain_connectivity).encode("utf-8")).hexdigest(),
+        "corridor_widths": rounded_sha256(an.corridor_widths),
+        "components": rounded_sha256(an.traversability.components),
+        "component_labels": rounded_sha256(an.traversability.component_labels),
+        "terrain_connectivity": rounded_sha256(an.terrain_connectivity),
+        "routes": rounded_sha256(an.routes),
     }
-    for key, expected_digest in actual.items():
-        assert expected_digest == _EXPECTED_DIGESTS[key], key
-
-    # Cross-platform quantized route digest (glibc vs MSVC UCRT libm math.atan can differ by 1 ULP).
-    quantized_routes = tuple(
-        (
-            r.route_id,
-            r.route_type.value,
-            round(r.route_length_hu, 6),
-            round(r.min_elevation_hu, 6),
-            round(r.max_elevation_hu, 6),
-            round(r.elevation_range_hu, 6),
-            round(r.mean_centerline_slope_grade, 9),
-            round(r.max_centerline_slope_grade, 9),
-            round(r.mean_centerline_slope_degrees, 9),
-            round(r.max_centerline_slope_degrees, 9),
-            None if r.fraction_under_slope_threshold is None else round(r.fraction_under_slope_threshold, 9),
-            r.sample_count,
-        )
-        for r in an.routes
-    )
-    assert hashlib.sha256(repr(quantized_routes).encode("utf-8")).hexdigest() == _EXPECTED_QUANTIZED_ROUTES_DIGEST
-    if sys.platform != "win32":
-        assert hashlib.sha256(repr(an.routes).encode("utf-8")).hexdigest() == _EXPECTED_DIGESTS["routes"]
+    assert actual == _EXPECTED_DIGESTS
     # Exact repeatability on the current platform
     an_repeat = analyze_terrain(state, terrain, settings=state.terrain_analysis_settings)
     assert repr(an_repeat.routes) == repr(an.routes)

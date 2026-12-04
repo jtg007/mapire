@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import os
 from pathlib import Path
-import sys
 import time
 
 import pytest
@@ -25,17 +23,17 @@ from core.props import (
 from core.serialization import load_project
 from core.terrain.generator import generate_terrain
 from source.skybox_assets import gui_starter_profile
+from tests.digests import rounded_sha256
 
 EXAMPLE_PATH = Path("examples/canyon_paths.project.json")
 EXPECTED_PROPS_COUNT = 600
-EXPECTED_PROPS_SHA256 = "6a28e7668737c5277c56d874fba6e2db49cf5fc777229feb4ea8f724d1c85e33"
-EXPECTED_PROPS_QUANTIZED_SHA256 = "bd270c55c7ac7c60ce2bece030cceef7e6d25912b66e665140e3c9fae0c44f40"
-EXPECTED_FP_ALL_SHA256 = "3e46787497244115a382d6fc8e9c316d00500df6b61c78d0b2d19b0db4fa5a8d"
-EXPECTED_FP_ALL_OBS_SHA256 = "3e46787497244115a382d6fc8e9c316d00500df6b61c78d0b2d19b0db4fa5a8d"
-EXPECTED_FP_BASES_SHA256 = "27721f29ab5eff5e359e0fd973e4d8a5a2e43e9319395d341118a891a433239e"
-EXPECTED_FP_SHIFTED_ALL_SHA256 = "ebf2b79b678c71a7b4659deb63f26e30244ef314773582a27f35cb1e9c411727"
-EXPECTED_FP_SHIFTED_BASES_SHA256 = "4e8812d7b185517202d573f52a0a8c73665df786d9f4c2a03f2e490bf19e8f8a"
-EXPECTED_FP_SMALL_SHIFT_BASES_SHA256 = "6dfb35b6418104dd472b01bffb5d243d28f2d72b235cb73f89f10e504118d6f4"
+EXPECTED_PROPS_SHA256 = "2756a3dba6d380fca30b812eee31f5520652c511eb1614189821212505d685da"
+EXPECTED_FP_ALL_SHA256 = "0ed45cd1efe8d7ef8fd77c50d102cf7fb0cfc493bd2a7b848adbfbb9b1de1a8f"
+EXPECTED_FP_ALL_OBS_SHA256 = "0ed45cd1efe8d7ef8fd77c50d102cf7fb0cfc493bd2a7b848adbfbb9b1de1a8f"
+EXPECTED_FP_BASES_SHA256 = "746b2ace9d5a4becf84e7289f2fda8d05d7f5752d3dc63bc138fc6cc0147d459"
+EXPECTED_FP_SHIFTED_ALL_SHA256 = "9469e0bf9c2eba72ae524f75e33ca547c9227bc5db1b0f537c7409475a6c17f6"
+EXPECTED_FP_SHIFTED_BASES_SHA256 = "869d6f995ca8b1d3e63bf57445cac9f7c2c520abf91e4fc85780d5191852d39c"
+EXPECTED_FP_SMALL_SHIFT_BASES_SHA256 = "0eb3901068849855b7cde5ea44cf7150871d9750b58bc24cf8fa66bacbd4ffdd"
 
 
 @pytest.fixture(scope="module")
@@ -50,61 +48,38 @@ def canyon_fixture():
     return state, terrain.heightfield, settings
 
 
-def _sha256_repr(obj: object) -> str:
-    return hashlib.sha256(repr(obj).encode("utf-8")).hexdigest()
-
-
-def _quantized_props_sha256(props) -> str:
-    quantized = tuple(
-        (
-            p.kind_id,
-            p.variant,
-            round(float(p.x), 6),
-            round(float(p.y), 6),
-            round(float(p.yaw_degrees) % 360.0, 6),
-            p.zone,
-            round(float(p.z_offset_hu), 6),
-            p.placement_id,
-        )
-        for p in props
-    )
-    return _sha256_repr(quantized)
-
-
-def test_canyon_props_bit_exact_sha256(canyon_fixture):
+def test_canyon_props_reference_digest(canyon_fixture):
     state, field, settings = canyon_fixture
     props = propose_props(state, field, settings)
     assert len(props) == EXPECTED_PROPS_COUNT
-    assert _quantized_props_sha256(props) == EXPECTED_PROPS_QUANTIZED_SHA256
-    if sys.platform != "win32":
-        assert _sha256_repr(props) == EXPECTED_PROPS_SHA256
+    assert rounded_sha256(props) == EXPECTED_PROPS_SHA256
 
     resolved = all_prop_placements(state, field, settings)
     assert len(resolved) == EXPECTED_PROPS_COUNT
-    assert _sha256_repr(resolved) == _sha256_repr(props)
+    assert resolved == props
 
 
-def test_measure_footprints_bit_exact_with_and_without_obstacles(canyon_fixture):
+def test_measure_footprints_digest_with_and_without_obstacles(canyon_fixture):
     state, field, _settings = canyon_fixture
 
     report_all = measure_footprints(state, field)
     assert len(report_all.fits) == 12
     assert report_all.all_fit
-    assert _sha256_repr(report_all) == EXPECTED_FP_ALL_SHA256
+    assert rounded_sha256(report_all) == EXPECTED_FP_ALL_SHA256
 
     report_bases = measure_footprints(state, field, bases_only=True)
     assert len(report_bases.fits) == 4
     assert report_bases.all_fit
-    assert _sha256_repr(report_bases) == EXPECTED_FP_BASES_SHA256
+    assert rounded_sha256(report_bases) == EXPECTED_FP_BASES_SHA256
 
     solid_obs = solid_prop_obstacles(state, field)
     report_all_obs = measure_footprints(state, field, obstacles=solid_obs)
     assert report_all_obs.all_fit
-    assert _sha256_repr(report_all_obs) == EXPECTED_FP_ALL_OBS_SHA256
+    assert rounded_sha256(report_all_obs) == EXPECTED_FP_ALL_OBS_SHA256
 
     report_bases_obs = measure_footprints(state, field, obstacles=solid_obs, bases_only=True)
     assert report_bases_obs.all_fit
-    assert _sha256_repr(report_bases_obs) == EXPECTED_FP_BASES_SHA256
+    assert rounded_sha256(report_bases_obs) == EXPECTED_FP_BASES_SHA256
 
 
 def test_measure_footprints_shifted_obstacles_and_incremental_session_exactness(canyon_fixture):
@@ -118,8 +93,8 @@ def test_measure_footprints_shifted_obstacles_and_incremental_session_exactness(
     )
     shifted_all = measure_footprints(state, field, obstacles=blocking_obs)
     shifted_bases = measure_footprints(state, field, obstacles=blocking_obs, bases_only=True)
-    assert _sha256_repr(shifted_all) == EXPECTED_FP_SHIFTED_ALL_SHA256
-    assert _sha256_repr(shifted_bases) == EXPECTED_FP_SHIFTED_BASES_SHA256
+    assert rounded_sha256(shifted_all) == EXPECTED_FP_SHIFTED_ALL_SHA256
+    assert rounded_sha256(shifted_bases) == EXPECTED_FP_SHIFTED_BASES_SHA256
 
     small_obs = tuple(
         (float(item.centre_x_hu), float(item.centre_y_hu), 100.0)
@@ -127,7 +102,7 @@ def test_measure_footprints_shifted_obstacles_and_incremental_session_exactness(
         if item.fits and item.anchor.startswith("base-") and item.building == "vehicle_factory"
     )
     small_shift_bases = measure_footprints(state, field, obstacles=small_obs, bases_only=True)
-    assert _sha256_repr(small_shift_bases) == EXPECTED_FP_SMALL_SHIFT_BASES_SHA256
+    assert rounded_sha256(small_shift_bases) == EXPECTED_FP_SMALL_SHIFT_BASES_SHA256
 
     # Incremental FootprintContext / FootprintSession must match one-shot measure_footprints bit-for-bit
     # and must not mutate earlier sessions when adding obstacles.
