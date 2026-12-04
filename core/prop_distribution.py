@@ -7,7 +7,7 @@
 - which of the proposed placements are kept for the chosen amounts (:func:`thin_placements`).  Thinning only removes
   placements, and a higher amount always keeps everything a lower one kept, so a slider never re-rolls the map and
   saved edits of single props stay attached;
-- where the optional compact groves in the open field stand (:func:`open_grove_centres`).
+- where the few loose trees in the open field stand (:func:`field_tree_spots`).
 """
 
 from __future__ import annotations
@@ -29,10 +29,11 @@ WOOD_NOISE_MIN = 0.38               # below: clearing
 WOOD_LINK_HU = 950.0                # trees closer than this belong to the same wood
 WOOD_MIN_TREES = 3                  # smaller leftovers are scattered single trees and are dropped
 
-OPEN_GROVE_MAX_PAIRS = 10           # grove pairs at amount 1, map space permitting
-OPEN_GROVE_RADIUS_HU = 380.0
-OPEN_GROVE_PASSAGE_HU = 640.0       # free width between a grove and any wall, pad or route corridor
-OPEN_GROVE_GAP_HU = 2400.0          # between grove centres
+FIELD_SPOT_AREA_HU2 = 5.0e6         # driving area per tree spot at amount 1
+FIELD_SPOT_RADIUS_HU = 300.0        # a spot holds one to three trees, never a wood
+FIELD_SPOT_PASSAGE_HU = 420.0       # free width between a spot and any wall
+FIELD_LANE_HALF_HU = 640.0          # kept free on both sides of every route centre line (tanks are ~250 HU wide)
+FIELD_SPOT_GAP_HU = 1300.0          # between spot centres
 
 # Share of the proposed placements removed per unit of amount: amount 1 keeps ``1 - x``, amount 2 ``1 - x**2``, ...
 # Calibrated so a normal 22k-28k map lands at 250-650 props; official Empires maps carry 0-873.
@@ -114,46 +115,53 @@ def tree_ground_mask(field: HeightField, noise: np.ndarray, drivable: np.ndarray
     return (noise >= WOOD_NOISE_MIN) & (~drivable | fringe)
 
 
-def open_grove_centres(
+def field_tree_spots(
     seed: int,
     field: HeightField,
     drivable: np.ndarray,
     slope_degrees: np.ndarray,
     pad_clearance: np.ndarray,
-    route_edge_clearance: np.ndarray,
+    route_centre_distance: np.ndarray,
     amount: float,
+    *,
     mirror_y: float = -1.0,
+    water_level_hu: float | None = None,
 ) -> list[tuple[float, float]]:
-    """One centre per grove pair in the open field, every side passable for vehicles.
+    """One centre per pair of loose tree spots in the open field; a higher amount only appends spots.
 
     The partner of ``(x, y)`` is ``(-x, mirror_y * y)``: the point mirror by default, the left/right mirror with ``1``.
     """
 
-    wanted = int(round(OPEN_GROVE_MAX_PAIRS * min(1.0, max(0.0, float(amount)))))
-    if wanted == 0:
+    if amount <= 0.0:
         return []
     cell_w = field.world_width_hu / (field.grid_width - 1)
     cell_h = field.world_height_hu / (field.grid_height - 1)
-    reach = OPEN_GROVE_RADIUS_HU + OPEN_GROVE_PASSAGE_HU
+    reach = FIELD_SPOT_RADIUS_HU + FIELD_SPOT_PASSAGE_HU
     open_field = (
         drivable
         & ~_within(~drivable, reach, cell_w, cell_h)
         & (slope_degrees <= 14.0)
-        & (pad_clearance >= reach)
-        & (route_edge_clearance >= OPEN_GROVE_RADIUS_HU + 320.0)
+        & (pad_clearance >= FIELD_SPOT_RADIUS_HU + 160.0)
+        & (route_centre_distance >= FIELD_LANE_HALF_HU + FIELD_SPOT_RADIUS_HU)
     )
+    if water_level_hu is not None:
+        dry = field.values >= water_level_hu + 96.0  # not on the beach
+        open_field &= dry
+        drivable = drivable & dry
     open_field &= open_field[::-1, ::-1] if mirror_y < 0.0 else open_field[:, ::-1]
     half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
     cells = np.argwhere(open_field)
+    wanted = math.ceil(float(amount) * np.count_nonzero(drivable) * cell_w * cell_h / FIELD_SPOT_AREA_HU2 / 2.0)
     centres: list[tuple[float, float]] = []
     for index in _rng(int(seed), 433).permutation(len(cells)):
         if len(centres) >= wanted:
             break
         x, y = -half_w + cells[index][1] * cell_w, -half_h + cells[index][0] * cell_h
-        if max(abs(x) - half_w, abs(y) - half_h) > -reach or math.hypot(2.0 * x, (1.0 - mirror_y) * y) < OPEN_GROVE_GAP_HU:
+        if max(abs(x) - half_w, abs(y) - half_h) > -reach or math.hypot(2.0 * x, (1.0 - mirror_y) * y) < FIELD_SPOT_GAP_HU:
             continue
         if all(
-            min(math.hypot(x - ox, y - oy), math.hypot(x + ox, y - mirror_y * oy)) >= OPEN_GROVE_GAP_HU for ox, oy in centres
+            min(math.hypot(x - ox, y - oy), math.hypot(x + ox, y - mirror_y * oy)) >= FIELD_SPOT_GAP_HU
+            for ox, oy in centres
         ):
             centres.append((float(x), float(y)))
     return centres

@@ -460,7 +460,7 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
             ("tree_amount", 0.0),
             ("bush_amount", 0.0),
             ("rock_amount", 0.0),
-            ("open_grove_amount", 0.0),
+            ("field_tree_amount", 0.0),
             ("route_path_jitter_hu", 0.0),
             ("edge_ridge_hu", 0.0),
             ("route_track_width_hu", 0.0),

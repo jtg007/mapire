@@ -101,10 +101,10 @@ If an existing layout has drifted or was edited asymmetrically, **Fix Sym** meas
 | Control | Effect |
 |---|---|
 | **All props** | Overall amount; *None* removes every generated prop. |
-| **Trees** | Woods on plateaus, map edges and as a narrow line along walls and shores. Trees never stand in the driving area. |
+| **Trees** | Woods on plateaus, map edges and as a narrow line along walls and shores. |
 | **Bushes** | Undergrowth and meadow bushes; vehicles drive through them. |
 | **Rocks** | Rocks at cliff faces and wall feet. |
-| **Field groves** | Optional compact tree groups as cover in the open field, placed fairly for both teams with room to drive around each one. Off by default. |
+| **Field trees** | Single trees and pairs spread loosely over the driving area, fair for both teams. Routes and build pads stay free. |
 
 The sliders only add or remove props; they never re-roll the rest. A generated map updates by itself after each change.
 

@@ -174,12 +174,12 @@ class TerrainSettings:
     # map edge.
     floor_hills_hu: float = 0.0
     cover_density: float = 0.0
-    # Amount per prop family relative to ``cover_density`` (1 = normal, 0 = none).  Trees stand where vehicles do
-    # not drive; ``open_grove_amount`` (0..1) adds compact groves to the open field as cover.
+    # Amount per prop family relative to ``cover_density`` (1 = normal, 0 = none).  Woods stand where vehicles
+    # do not drive; ``field_tree_amount`` (0..1, 0.5 = normal) spreads a few loose trees over the open field.
     tree_amount: float = 1.0
     bush_amount: float = 1.0
     rock_amount: float = 1.0
-    open_grove_amount: float = 0.0
+    field_tree_amount: float = 0.5
     route_path_jitter_hu: float = 0.0
     edge_ridge_hu: float = 0.0
     # D-125 (appearance only, ``0`` = off): ``route_track_width_hu`` lays wheel-track decals along the

@@ -18,10 +18,10 @@ import numpy as np
 from .errors import CoreError
 from .layout import ManualProp, Point2D
 from .prop_distribution import (
-    OPEN_GROVE_RADIUS_HU,
+    FIELD_SPOT_RADIUS_HU,
     drivable_ground,
     drop_scattered_trees,
-    open_grove_centres,
+    field_tree_spots,
     thin_placements,
     tree_ground_mask,
     wood_noise,
@@ -41,7 +41,7 @@ from .terrain_settings import TerrainStyle
 #   floor    corridor floors and open ground (non-solid kinds only), away from pads
 #   rim      outer ring of each base pad (ground level, where the players spend their time), clear of routes
 ZONES = ("plateau", "crest", "cliff", "verge", "floor", "rim")
-# Zone "grove": compact tree groups in the open field, only with ``open_grove_amount`` > 0.
+# Zone "field": single trees and pairs loosely spread over the open field, scaled by ``field_tree_amount``.
 # D-133: zone "bowl" (sparse cover inside the flat base bowl), placed after everything else; see ``_bowl_cover``.
 # D-124: groups beside the routes (zone "cover"), only with ``cover_density`` > 0.
 COVER_GROUPS_PER_1E8 = 48.0       # group centres per 1e8 HU² of eligible ground at cover density 1
@@ -363,18 +363,27 @@ def _water_level_hu(state: ProjectState) -> float | None:
     return 280.0 if landscape_profile(style).uses_water else None
 
 
-def _open_groves(state: ProjectState, centres, placed: list[PropPlacement], unoccupied, claim, *, mirror_y: float) -> None:
-    """Fill each grove centre pair with a few trees and undergrowth; every grove has its own random stream."""
+def _field_trees(state: ProjectState, spots, placed: list[PropPlacement], unoccupied, claim, *, mirror_y: float, undergrowth: bool) -> None:
+    """One to three trees and a little undergrowth per spot; every spot has its own random stream."""
 
-    recipe = ("tree", "tree", "tree_small", "tree_small", "tree_small", "bush", "bush", "bush", "bush")
-    for number, (cx, cy) in enumerate(centres):
+    recipes = (
+        ("tree", "bush"),
+        ("tree_small", "bush"),
+        ("tree", "tree_small", "bush"),
+        ("tree_small", "tree_small", "bush"),
+        ("tree", "tree_small", "tree_small", "bush", "bush"),
+    )
+    for number, (cx, cy) in enumerate(spots):
         rng = _rng(int(state.seed), 4400 + number)
+        recipe = recipes[int(rng.integers(0, len(recipes)))]
         for kind_id in recipe:
+            if kind_id == "bush" and not undergrowth:
+                continue
             kind = _KIND_BY_ID[kind_id]
             radius = 0.6 * kind.footprint_radius_hu if kind.collides else 30.0
             for _ in range(12):
                 angle = float(rng.random()) * 2.0 * math.pi
-                reach = math.sqrt(float(rng.random())) * OPEN_GROVE_RADIUS_HU
+                reach = math.sqrt(float(rng.random())) * FIELD_SPOT_RADIUS_HU
                 x, y = cx + reach * math.cos(angle), cy + reach * math.sin(angle)
                 yaw, variant = float(rng.random() * 360.0), int(rng.integers(0, 1 << 16))
                 mx, my = -x, mirror_y * y
@@ -384,8 +393,8 @@ def _open_groves(state: ProjectState, centres, placed: list[PropPlacement], unoc
                 ):
                     continue
                 mirror_yaw = (yaw + 180.0 if mirror_y < 0.0 else 180.0 - yaw) % 360.0
-                placed.append(PropPlacement(kind_id, variant, x, y, yaw, "grove"))
-                placed.append(PropPlacement(kind_id, variant, mx, my, mirror_yaw, "grove"))
+                placed.append(PropPlacement(kind_id, variant, x, y, yaw, "field"))
+                placed.append(PropPlacement(kind_id, variant, mx, my, mirror_yaw, "field"))
                 claim(x, y, radius, kind_id)
                 claim(mx, my, radius, kind_id)
                 break
@@ -1235,15 +1244,22 @@ def propose_props(
     placed = thin_placements(field, woods, placed, amounts)
     if landscape_profile(state.terrain_settings.style).ecology != "arid_mesa":  # lone dead trees belong to a desert
         placed = drop_scattered_trees(placed, TREE_KINDS)
-    if amounts["tree"] > 0.0:
-        occupied.clear()
-        for prop in placed:
+    # Loose field trees only keep clear of rocks and each other, so the amounts of other kinds never move them.
+    occupied.clear()
+    for prop in placed:
+        if prop.kind_id in ROCK_KINDS:
             claim(prop.x, prop.y, kinds[prop.kind_id].footprint_radius_hu, prop.kind_id)
-        centres = open_grove_centres(
-            int(state.seed), field, drivable, slope_grid, pad_all, route_edge_all,
-            float(state.terrain_settings.open_grove_amount), mirror_y=1.0 if is_coast else -1.0,
-        )
-        _open_groves(state, centres, placed, unoccupied, claim, mirror_y=1.0 if is_coast else -1.0)
+    mirror_y = 1.0 if is_coast else -1.0
+    spots = field_tree_spots(
+        int(state.seed), field, drivable, slope_grid, pad_all,
+        np.full(slope_grid.shape, np.inf) if centre_distance is None else centre_distance,
+        amounts["tree"] * float(state.terrain_settings.field_tree_amount),
+        mirror_y=mirror_y, water_level_hu=_water_level_hu(state),
+    )
+    _field_trees(state, spots, placed, unoccupied, claim, mirror_y=mirror_y, undergrowth=amounts["bush"] > 0.0)
+    for prop in placed:
+        if prop.kind_id not in ROCK_KINDS and prop.zone != "field":
+            claim(prop.x, prop.y, kinds[prop.kind_id].footprint_radius_hu, prop.kind_id)
     if state.be_base is not None and state.nf_base is not None and state.routes:
         from .analysis.footprints import FootprintContext
 

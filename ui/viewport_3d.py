@@ -867,6 +867,9 @@ class _GLCanvas3D(QWidget):
             self._sky_tree_instances_by_model = {}
             self.update()
             return
+        if state.terrain_result is not terrain:
+            # A pending edit carries no terrain: without it water level and open sea edges would be lost.
+            state = replace(state, terrain_result=terrain)
         field = terrain.heightfield
         self._world_size_hu = (float(field.world_width_hu), float(field.world_height_hu))
         profile = gui_starter_profile(state)

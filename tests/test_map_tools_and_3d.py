@@ -491,7 +491,7 @@ def test_select_generated_prop_by_visible_crown_and_edit_it_in_both_views(app):
         be_base=Base(Faction.BE, -2000.0, 0.0),
         nf_base=Base(Faction.NF, 2000.0, 0.0),
         terrain_settings=TerrainSettings(
-            style=TerrainStyle.FLAT, terrain_height_hu=0.0, cover_density=1.0, open_grove_amount=1.0
+            style=TerrainStyle.FLAT, terrain_height_hu=0.0, cover_density=1.0, field_tree_amount=1.0
         ),
     )
     terrain = generate_terrain(state, sampling=GridSampling(65, 65))

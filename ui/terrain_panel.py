@@ -669,10 +669,10 @@ class MinimapPreviewWidget(QFrame):
 # heights, props or exported materials (tests/test_canyon_shaping.py); 0 switches it off (except spacing >= 256).
 LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, str], ...] = (
     ("cover_density", "All props", 4.0, 1, "Overall amount of trees, bushes and rocks (0 = no props at all, 2 = normal, 4 = dense)."),
-    ("tree_amount", "Trees", 2.0, 2, "Trees relative to the overall amount (1 = normal). They stand on plateaus, rims and along walls, never in the driving area."),
+    ("tree_amount", "Trees", 2.0, 2, "Trees relative to the overall amount (1 = normal). Woods stand on plateaus, rims and along walls."),
     ("bush_amount", "Bushes", 2.0, 2, "Bushes relative to the overall amount (1 = normal). Vehicles drive through them."),
     ("rock_amount", "Rocks", 2.0, 2, "Rocks at cliff faces and wall feet relative to the overall amount (1 = normal)."),
-    ("open_grove_amount", "Groves in open field", 1.0, 2, "Compact tree groups as cover in the driving area, with room to drive around each one (0 = none)."),
+    ("field_tree_amount", "Trees in open field", 1.0, 2, "Single trees and pairs spread over the driving area (0.5 = normal, 0 = none). Routes and pads stay free."),
     ("floor_detail_hu", "Small terrain bumps (HU)", 300.0, 0, "Fine rolling height differences across routes and playable ground (pads stay flat; survives smoothing)."),
     ("floor_relief_hu", "Floor undulation (HU)", 1000.0, 0, "Smooth elevation swells across routes and playable ground (pads stay flat)."),
     ("floor_relief_wavelength_hu", "Undulation spacing (HU)", 8192.0, 0, "Horizontal size of floor undulations (smaller = tighter rolling hills, larger = long gradual rises)."),
@@ -691,7 +691,7 @@ LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, str], ...] = (
 )
 _LANDSCAPE_FIELD_MINIMA: dict[str, float] = {"floor_relief_wavelength_hu": 256.0}
 # Expert sections: (title, LANDSCAPE_FIELDS names).  "ROUTES" also holds the route width controls.
-VEGETATION_FIELDS = ("cover_density", "tree_amount", "bush_amount", "rock_amount", "open_grove_amount")
+VEGETATION_FIELDS = ("cover_density", "tree_amount", "bush_amount", "rock_amount", "field_tree_amount")
 _ROUTE_FIELDS = ("route_track_width_hu", "route_path_width_hu", "route_path_jitter_hu", "junction_basin_radius_hu")
 _GROUND_FIELDS = (
     "floor_detail_hu", "floor_relief_hu", "floor_relief_wavelength_hu", "floor_hills_hu", "smoothing_sigma_hu",
@@ -712,7 +712,7 @@ _DEPENDENT_FIELDS = {
     "tree_amount": "cover_density",
     "bush_amount": "cover_density",
     "rock_amount": "cover_density",
-    "open_grove_amount": "cover_density",
+    "field_tree_amount": "cover_density",
 }
 
 

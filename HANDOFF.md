@@ -78,7 +78,7 @@ kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen)
   außerhalb der Fahrfläche oder höchstens 620 HU vor Wand/Ufer/Kartenrand, nie einzeln (Ausnahme Mesa). `core/props.py` fragt
   das zentral in `free()` ab.
 - Die Platzierung schlägt immer gleich viel vor; `tree_amount`, `bush_amount`, `rock_amount` × `cover_density / 2` dünnen nur
-  aus. Regler würfeln deshalb nichts neu. `open_grove_amount` (Standard 0) setzt Baumgruppen ins offene Feld.
+  aus. Regler würfeln deshalb nichts neu. `field_tree_amount` (Standard 0,5) streut einzelne Bäume und Paare ins offene Feld.
 - Beispielkarte: 600 statt 1206 Props (offizielle Karten: höchstens 873). Alte Projekte übernehmen die neue Verteilung:
   früher verschobene Props bleiben stehen, früher gelöschte passen nicht mehr zu den neuen Platzierungen.
 - Expertenmodus: Preset + Generator bleiben sichtbar, Rohwerte in Gruppen, wirkungslose Felder je Landschaft ausgeblendet

@@ -2,6 +2,7 @@
 
 from threading import Event
 
+import time
 import pytest
 
 pytest.importorskip("PySide6")
@@ -193,7 +194,7 @@ import numpy as np
 from dataclasses import replace
 
 from ui.map_editor import MapEditor
-from ui.map_overlay import VIEW_LAYOUT, VIEW_TERRAIN, terrain_shade_rgb
+from ui.map_overlay import VIEW_3D, VIEW_LAYOUT, VIEW_TERRAIN, terrain_shade_rgb
 from ui.tools import EditorTool
 
 
@@ -546,3 +547,52 @@ def test_save_as_appends_json_and_open_remembers_project_dir(app, monkeypatch, t
         assert reopened.controller.project_path == save_dir / "my_map.json"
     finally:
         reopened.close()
+
+
+def test_3d_view_keeps_water_and_updates_trees_after_a_prop_slider(app, monkeypatch):
+    """A pending edit has no terrain result: the 3D view used to drop the sea and never got it back."""
+
+    import ui.viewport_3d as viewport_module
+    from core import generate_random_layout, generate_terrain
+
+    look = next(item for item in LOOKS if item.key == "coast")
+    state = new_project_state(seed=3)
+    state = replace(
+        state,
+        terrain_settings=replace(
+            state.terrain_settings, style=look.style, terrain_height_hu=look.default_height_hu,
+            **dict((*look.shaping, *look.extra_settings)),
+        ),
+    )
+    state = generate_random_layout(state, 424242)
+    controller = ProjectController(replace(state, terrain_result=generate_terrain(state)))
+    window = MainWindow(controller, settings=None)
+    window.show()
+    scenes = []
+    original = viewport_module.build_water_mesh
+
+    def record(scene_state, field):
+        mesh = original(scene_state, field)
+        scenes.append((scene_state.terrain_settings.tree_amount, mesh))
+        return mesh
+
+    monkeypatch.setattr(viewport_module, "build_water_mesh", record)
+    try:
+        window.map_editor.set_view_mode(VIEW_3D, user=True)
+        app.processEvents()
+        trees = len([p for p in window.viewport_3d.canvas._props if p.kind_id in ("tree", "tree_small")])
+        window.terrain_workflow_panel.simple_panel.amount_sliders["tree_amount"].setValue(8)
+        assert controller.terrain_generation_pending
+        deadline = time.monotonic() + 40.0
+        while (
+            controller.terrain_generation_pending or controller.terrain_views_pending or window._generation_running
+        ) and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert not controller.terrain_generation_pending
+        app.processEvents()
+        assert scenes and all(mesh is not None and mesh.vertex_count > 0 for _amount, mesh in scenes)
+        assert len([p for p in window.viewport_3d.canvas._props if p.kind_id in ("tree", "tree_small")]) > trees
+    finally:
+        controller._saved_state = controller.document_state  # no save question on close
+        window.close()

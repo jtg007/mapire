@@ -216,11 +216,11 @@ AMOUNT_MAX = 2.0
 # (TerrainSettings field, label, maximum, tooltip) of the per-kind sliders below "All props".
 AMOUNT_SLIDERS: tuple[tuple[str, str, float, str], ...] = (
     ("tree_amount", "Trees", AMOUNT_MAX,
-     "How many trees grow. They stand on plateaus, map edges and along walls, never in the driving area."),
+     "How many trees grow. Woods stand on plateaus, map edges and along walls."),
     ("bush_amount", "Bushes", AMOUNT_MAX, "How many bushes grow. Vehicles drive through them."),
     ("rock_amount", "Rocks", AMOUNT_MAX, "How many rocks lie at cliffs and wall feet."),
-    ("open_grove_amount", "Field groves", 1.0,
-     "Small tree groups as cover in the driving area, with room to drive around each one."),
+    ("field_tree_amount", "Field trees", 1.0,
+     "Single trees and pairs spread over the driving area. Routes and build pads stay free."),
 )
 
 
@@ -259,11 +259,11 @@ def decoration_words(density: float) -> str:
     return "Very dense"
 
 
-def amount_words(amount: float, *, groves: bool = False) -> str:
+def amount_words(amount: float, *, field_trees: bool = False) -> str:
     if amount <= 0:
         return "None"
-    if groves:
-        return "Few" if amount <= 0.25 else "Some" if amount <= 0.5 else "Many"
+    if field_trees:
+        return "Few" if amount <= 0.25 else "Normal" if amount <= 0.5 else "Many"
     if amount <= 0.5:
         return "Few"
     if amount < 1.0:
@@ -612,7 +612,7 @@ class SimpleTerrainPanel(QFrame):
 
     def _show_amount(self, name: str, amount: float) -> None:
         self.amount_sliders[name].set_display_text(
-            amount_words(amount, groves=name == "open_grove_amount"), f"{amount * 100:.0f}%"
+            amount_words(amount, field_trees=name == "field_tree_amount"), f"{amount * 100:.0f}%"
         )
 
     def _show_bumps(self, bumps_hu: float, available: bool = True) -> None:

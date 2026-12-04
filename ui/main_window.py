@@ -238,6 +238,18 @@ class RouteInspector(QFrame):
         self._sync_slider_and_presets(route.width_hu)
 
 
+class _Identity:
+    """Keeps ``target`` alive and compares by identity inside cache keys."""
+
+    def __init__(self, target: object):
+        self.target = target
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, _Identity) and other.target is self.target
+
+    __hash__ = None
+
+
 class MainWindow(QMainWindow):
     """Application shell around the controller-backed V2 workflow."""
 
@@ -880,7 +892,8 @@ class MainWindow(QMainWindow):
         state = self.controller.draft_state
         terrain = self.controller.terrain_result
         key = (
-            terrain,
+            # Identity, not value: a prop-only regeneration yields equal heights but new props.
+            None if terrain is None else _Identity(terrain),
             state.border_style,
             state.skybox,
             state.textures,
@@ -896,7 +909,7 @@ class MainWindow(QMainWindow):
             state.terrain_settings.tree_amount,
             state.terrain_settings.bush_amount,
             state.terrain_settings.rock_amount,
-            state.terrain_settings.open_grove_amount,
+            state.terrain_settings.field_tree_amount,
             state.terrain_settings.sculpt_strokes,
             state.terrain_settings.walkability_mode,
             state.terrain_settings.walkability_overrides,

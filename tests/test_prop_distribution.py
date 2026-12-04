@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from core import TerrainSettings, TerrainStyle, generate_terrain, load_project
-from core.prop_distribution import TREE_FRINGE_HU, WOOD_LINK_HU, drivable_ground, open_grove_centres
+from core.prop_distribution import FIELD_LANE_HALF_HU, TREE_FRINGE_HU, WOOD_LINK_HU, drivable_ground, field_tree_spots
 from core.props import ROCK_KINDS, TREE_KINDS, _protected_distance, _slope_degrees, propose_props
 from core.random_variant import generate_random_layout
 from core.serialization import project_from_dict, project_to_dict
@@ -55,12 +55,12 @@ def _distance_to_undrivable(field, drivable, x: float, y: float) -> float:
     return min(edge, float(np.hypot(bx - x, by - y).min()))
 
 
-def test_trees_stay_out_of_the_driving_area(world) -> None:
+def test_woods_stay_out_of_the_driving_area(world) -> None:
     state, field, drivable = world
     cell = math.hypot(field.world_width_hu / (field.grid_width - 1), field.world_height_hu / (field.grid_height - 1))
     props = propose_props(state, field)
     assert 0 < len(props) <= MAX_NORMAL_PROPS
-    for tree in (prop for prop in props if prop.kind_id in TREE_KINDS):
+    for tree in (prop for prop in props if prop.kind_id in TREE_KINDS and prop.zone != "field"):
         assert _distance_to_undrivable(field, drivable, tree.x, tree.y) <= TREE_FRINGE_HU + cell
 
 
@@ -68,7 +68,7 @@ def test_trees_stand_in_woods_not_alone(world) -> None:
     state, field, _drivable = world
     if state.terrain_settings.style is TerrainStyle.MESA:
         pytest.skip("single dead trees are the desert look")
-    trees = np.array([(p.x, p.y) for p in propose_props(state, field) if p.kind_id in TREE_KINDS])
+    trees = np.array([(p.x, p.y) for p in propose_props(state, field) if p.kind_id in TREE_KINDS and p.zone != "field"])
     assert len(trees) >= 30
     distance = np.hypot(*(trees[:, None] - trees[None]).transpose(2, 0, 1))
     np.fill_diagonal(distance, np.inf)
@@ -98,25 +98,28 @@ def test_zero_bushes_and_rocks_remove_them_completely() -> None:
     assert kinds and set(kinds) <= TREE_KINDS
 
 
-def test_open_groves_are_optional_passable_and_fair(world) -> None:
+def test_field_trees_are_few_loose_fair_and_keep_lanes_free(world) -> None:
     state, field, drivable = world
-    assert not any(p.zone == "grove" for p in propose_props(state, field))
-    few, many = (
-        [p for p in propose_props(_with(state, open_grove_amount=amount), field) if p.zone == "grove"]
-        for amount in (0.25, 1.0)
+    none, normal, many = (
+        [p for p in propose_props(_with(state, field_tree_amount=amount), field)
+         if p.zone == "field" and p.kind_id in TREE_KINDS]
+        for amount in (0.0, 0.5, 1.0)
     )
-    assert len(few) <= len(many)
-    mirror_y = 1.0 if state.terrain_settings.style is TerrainStyle.COAST else -1.0
-    places = {(round(p.x, 2), round(p.y, 2)) for p in many if p.kind_id in TREE_KINDS}
+    assert not none
+    assert {p.placement_id for p in normal} <= {p.placement_id for p in many}
     if state.terrain_settings.style is not TerrainStyle.MESA:  # desert thinning takes single trees
+        assert 8 <= len(normal) <= 60
+        mirror_y = 1.0 if state.terrain_settings.style is TerrainStyle.COAST else -1.0
+        places = {(round(p.x, 2), round(p.y, 2)) for p in many}
         assert all((round(-x, 2), round(mirror_y * y, 2)) in places for x, y in places)
-    for x, y in places:
-        assert _distance_to_undrivable(field, drivable, x, y) >= 500.0
+    for tree in many:
+        assert _distance_to_undrivable(field, drivable, tree.x, tree.y) >= 300.0
+        assert sum(math.hypot(tree.x - o.x, tree.y - o.y) <= 620.0 for o in many) <= 3  # itself included
         for route in state.routes:
             for a, b in zip(route.points, route.points[1:]):
                 dx, dy = b.x - a.x, b.y - a.y
-                t = max(0.0, min(1.0, ((x - a.x) * dx + (y - a.y) * dy) / ((dx * dx + dy * dy) or 1.0)))
-                assert math.hypot(x - a.x - t * dx, y - a.y - t * dy) >= route.width_hu / 2.0 + 150.0
+                s = max(0.0, min(1.0, ((tree.x - a.x) * dx + (tree.y - a.y) * dy) / ((dx * dx + dy * dy) or 1.0)))
+                assert math.hypot(tree.x - a.x - s * dx, tree.y - a.y - s * dy) >= FIELD_LANE_HALF_HU - 130.0
 
 
 def test_completely_flat_map_without_any_wall_works() -> None:
@@ -125,14 +128,14 @@ def test_completely_flat_map_without_any_wall_works() -> None:
     drivable = drivable_ground(field, np.zeros(shape), np.zeros(shape), np.zeros(shape), None)
     assert drivable.all()
     far = np.full(shape, 1e6)
-    assert len(open_grove_centres(1, field, drivable, np.zeros(shape), far, far, 1.0)) == 10
+    assert len(field_tree_spots(1, field, drivable, np.zeros(shape), far, far, 1.0)) >= 5
 
 
 def test_amounts_round_trip_and_old_projects_get_the_normal_amount() -> None:
-    state = _with(load_project(EXAMPLE), tree_amount=0.5, bush_amount=1.5, rock_amount=0.25, open_grove_amount=0.75)
+    state = _with(load_project(EXAMPLE), tree_amount=0.5, bush_amount=1.5, rock_amount=0.25, field_tree_amount=0.75)
     data = project_to_dict(state)
     assert project_from_dict(data).terrain_settings == state.terrain_settings
-    for name in ("tree_amount", "bush_amount", "rock_amount", "open_grove_amount"):
+    for name in ("tree_amount", "bush_amount", "rock_amount", "field_tree_amount"):
         del data["terrain_settings"][name]
     old = project_from_dict(data).terrain_settings
-    assert (old.tree_amount, old.bush_amount, old.rock_amount, old.open_grove_amount) == (1.0, 1.0, 1.0, 0.0)
+    assert (old.tree_amount, old.bush_amount, old.rock_amount, old.field_tree_amount) == (1.0, 1.0, 1.0, 0.5)
