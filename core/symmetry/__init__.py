@@ -1,0 +1,78 @@
+"""Pure, deterministic, structure-preserving symmetry measurement & repair (D-165).
+
+Pure Python + NumPy, zero Qt/UI/Source imports (AGENTS §4, §5.4).
+
+Unlike naive half-map mirroring (which deletes edits on the opposite half, splits
+center-crossing routes, and duplicates axis nodes), :func:`fix_symmetry` defaults to
+``BALANCE_BOTH``:
+
+1. Matches symmetric pairs of bases, resources, junctions, routes, build plots,
+   manual props, sculpt strokes, and walkability overrides using topology-aware
+   minimum-cost involution matching and gently pulls each pair onto its exact
+   symmetric midpoint ``a' = 0.5 * (a + T(b))``, ``b' = T(a')``.
+2. Detects center/axis elements (within ``axis_tolerance_hu`` of the fixed set of
+   ``T``) and snaps them individually onto the fixed set instead of duplicating them.
+3. Keeps genuinely one-sided features intact and adds their exact symmetric
+   counterpart ``T(u)`` (including connected routes & mirrored endpoints).
+4. Preserves route graph connectivity, editable spline ``control_points`` (centripetal
+   Catmull-Rom), and smooth kink-free endpoint adjustment.
+
+Optional explicit ``MIRROR_BE_TO_NF`` and ``MIRROR_NF_TO_BE`` strategies are also
+provided while still preserving axis nodes and cross-axis main routes.
+"""
+
+from __future__ import annotations
+
+from .geometry import (
+    average_symmetric_yaw,
+    axis_distance,
+    clamp_symmetric,
+    evaluate_catmull_rom,
+    find_symmetric_route,
+    is_self_symmetric_polyline,
+    mirror_route_connection,
+    project_to_axis,
+    resolve_symmetry_mode,
+    symmetric_point,
+    symmetric_yaw,
+    transform_point,
+)
+from .measure import (
+    format_symmetry_report,
+    measure_symmetry,
+)
+from .quad import (
+    fix_symmetry,
+)
+from .types import (
+    SymmetryFixOptions,
+    SymmetryFixReport,
+    SymmetryFixResult,
+    SymmetryMeasurement,
+    SymmetryMode,
+    SymmetryStrategy,
+)
+
+__all__ = [
+    "SymmetryFixOptions",
+    "SymmetryFixReport",
+    "SymmetryFixResult",
+    "SymmetryMeasurement",
+    "SymmetryMode",
+    "SymmetryStrategy",
+    "average_symmetric_yaw",
+    "axis_distance",
+    "clamp_symmetric",
+    "evaluate_catmull_rom",
+    "find_symmetric_route",
+    "fix_symmetry",
+    "format_symmetry_report",
+    "is_self_symmetric_polyline",
+    "measure_symmetry",
+    "mirror_route_connection",
+    "project_to_axis",
+    "resolve_symmetry_mode",
+    "symmetric_point",
+    "symmetric_yaw",
+    "transform_point",
+]
