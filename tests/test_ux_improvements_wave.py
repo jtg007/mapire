@@ -89,7 +89,7 @@ def test_expert_panel_exposes_side_route_width_and_prop_density_label() -> None:
     panel.set_state(ctrl.draft_state)
     try:
         assert LANDSCAPE_FIELDS[0][0] == "cover_density"
-        assert LANDSCAPE_FIELDS[0][1] == "Prop density"
+        assert LANDSCAPE_FIELDS[0][1] == "All props"
         assert "cover_density" in panel.landscape_spins
         assert panel.side_route_width_spin.value() == pytest.approx(
             ctrl.draft_state.terrain_settings.effective_side_route_width_hu

@@ -211,6 +211,17 @@ BUMPS_STEP_HU = 16.0
 BUMPS_MAX_HU = 240.0
 DECORATION_STEP = 0.5
 DECORATION_MAX = 4.0
+AMOUNT_STEP = 0.25
+AMOUNT_MAX = 2.0
+# (TerrainSettings field, label, maximum, tooltip) of the per-kind sliders below "All props".
+AMOUNT_SLIDERS: tuple[tuple[str, str, float, str], ...] = (
+    ("tree_amount", "Trees", AMOUNT_MAX,
+     "How many trees grow. They stand on plateaus, map edges and along walls, never in the driving area."),
+    ("bush_amount", "Bushes", AMOUNT_MAX, "How many bushes grow. Vehicles drive through them."),
+    ("rock_amount", "Rocks", AMOUNT_MAX, "How many rocks lie at cliffs and wall feet."),
+    ("open_grove_amount", "Field groves", 1.0,
+     "Small tree groups as cover in the driving area, with room to drive around each one."),
+)
 
 
 def look_for_settings(settings: TerrainSettings) -> str:
@@ -246,6 +257,20 @@ def decoration_words(density: float) -> str:
     if density <= 3.0:
         return "Dense"
     return "Very dense"
+
+
+def amount_words(amount: float, *, groves: bool = False) -> str:
+    if amount <= 0:
+        return "None"
+    if groves:
+        return "Few" if amount <= 0.25 else "Some" if amount <= 0.5 else "Many"
+    if amount <= 0.5:
+        return "Few"
+    if amount < 1.0:
+        return "Less"
+    if amount == 1.0:
+        return "Normal"
+    return "More" if amount <= 1.5 else "Many"
 
 
 def bumps_words(bumps_hu: float) -> str:
@@ -332,7 +357,14 @@ class SimpleTerrainPanel(QFrame):
         self.decoration_slider.setPageStep(2)
         self.decoration_value = QLabel(self)
         self.decoration_value.setVisible(False)
-        self.decoration_slider.setToolTip("Trees, rocks and bushes beside the routes.")
+        self.decoration_slider.setToolTip("Overall amount of trees, bushes and rocks. None removes all of them.")
+        self.amount_sliders: dict[str, ScrubSlider] = {}
+        for name, _label, maximum, tip in AMOUNT_SLIDERS:
+            slider = ScrubSlider(self)
+            slider.setRange(0, round(maximum / AMOUNT_STEP))
+            slider.setPageStep(1)
+            slider.setToolTip(tip)
+            self.amount_sliders[name] = slider
 
         self.size_combo = QComboBox(self)
         for title, width, height in MAP_SIZES:
@@ -355,7 +387,6 @@ class SimpleTerrainPanel(QFrame):
         for text, field in (
             ("Height", self.height_slider),
             ("Ground bumps", self.bumps_slider),
-            ("Decoration", self.decoration_slider),
             ("Map size", self.size_combo),
             ("Map border", self.border_combo),
         ):
@@ -365,8 +396,29 @@ class SimpleTerrainPanel(QFrame):
             shape_form.addRow(lbl, field)
         shape_layout.addLayout(shape_form)
         root.addWidget(sec_shape)
+        self.shape_section = sec_shape
 
-        # ---- Section 3: Seed & Variations + Empires Layout Generator ----
+        # ---- Section 3: Vegetation & Props ----
+        sec_props, props_layout = _inspector_section(self, "VEGETATION & PROPS")
+        props_form = QFormLayout()
+        props_form.setContentsMargins(0, 0, 0, 0)
+        props_form.setHorizontalSpacing(10)
+        props_form.setVerticalSpacing(7)
+        props_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for text, field in (
+            ("All props", self.decoration_slider),
+            *((label, self.amount_sliders[name]) for name, label, _maximum, _tip in AMOUNT_SLIDERS),
+        ):
+            lbl = QLabel(text, sec_props)
+            lbl.setObjectName("inspectorFieldLabel")
+            lbl.setMinimumWidth(78)
+            lbl.setToolTip(field.toolTip())
+            props_form.addRow(lbl, field)
+        props_layout.addLayout(props_form)
+        root.addWidget(sec_props)
+        self.vegetation_section = sec_props
+
+        # ---- Section 4: Seed & Variations + Empires Layout Generator ----
         self.spawn_orientation_combo = QComboBox(self)
         self.spawn_orientation_combo.addItem("Diagonal corners (auto)", SpawnOrientation.DIAGONAL)
         self.spawn_orientation_combo.addItem("Diagonal SW ↔ NE", SpawnOrientation.DIAGONAL_SW_NE)
@@ -463,6 +515,7 @@ class SimpleTerrainPanel(QFrame):
             lbl.setObjectName("inspectorFieldLabel")
             lbl.setMinimumWidth(78)
             gen_form.addRow(lbl, field)
+        self._gen_form = gen_form
         seed_layout.addLayout(gen_form)
         seed_layout.addWidget(self.resource_barracks_checkbox)
 
@@ -482,12 +535,24 @@ class SimpleTerrainPanel(QFrame):
         self.bumps_slider.sliderReleased.connect(self._commit_bumps)
         self.decoration_slider.valueChanged.connect(self._decoration_moved)
         self.decoration_slider.sliderReleased.connect(self._commit_decoration)
+        for name, slider in self.amount_sliders.items():
+            slider.valueChanged.connect(lambda _value, field=name: self._amount_moved(field))
+            slider.sliderReleased.connect(lambda field=name: self._commit_amount(field))
         self.high_value_chance_slider.valueChanged.connect(self._show_high_value_chance)
         self.size_combo.activated.connect(self._size_chosen)
         self.border_combo.activated.connect(self._border_chosen)
         self.new_variant_button.clicked.connect(self._roll_terrain_clicked)
         self.random_map_button.clicked.connect(self._roll_random_map_clicked)
         self.compare_button.clicked.connect(self.compare_variants_requested)
+        self.set_expert_mode(False)
+
+    def set_expert_mode(self, expert: bool) -> None:
+        """Expert mode shows the raw shape and vegetation fields instead, plus the rare generator options."""
+
+        self.shape_section.setVisible(not expert)
+        self.vegetation_section.setVisible(not expert)
+        self._gen_form.setRowVisible(self.high_value_chance_slider, expert)
+        self.resource_barracks_checkbox.setVisible(expert)
 
     # ------------------------------------------------------------------ state → widgets
     def set_state(self, state: ProjectState) -> None:
@@ -510,6 +575,11 @@ class SimpleTerrainPanel(QFrame):
             self.decoration_slider.setValue(round(settings.cover_density / DECORATION_STEP))
             self.decoration_slider.setEnabled(shaped)
             self._show_decoration(settings.cover_density if shaped else 0.0, shaped)
+            for name, slider in self.amount_sliders.items():
+                amount = float(getattr(settings, name))
+                slider.setValue(round(amount / AMOUNT_STEP))
+                slider.setEnabled(shaped and settings.cover_density > 0.0)
+                self._show_amount(name, amount)
             size_index = next(
                 (
                     index
@@ -538,7 +608,12 @@ class SimpleTerrainPanel(QFrame):
     def _show_decoration(self, density: float, available: bool = True) -> None:
         word = decoration_words(density) if available else "Unavailable"
         self.decoration_value.setText(word)
-        self.decoration_slider.set_display_text(word, f"{density:g}×" if available else "")
+        self.decoration_slider.set_display_text(word, f"{density * 50:.0f}%" if available else "")
+
+    def _show_amount(self, name: str, amount: float) -> None:
+        self.amount_sliders[name].set_display_text(
+            amount_words(amount, groves=name == "open_grove_amount"), f"{amount * 100:.0f}%"
+        )
 
     def _show_bumps(self, bumps_hu: float, available: bool = True) -> None:
         word = bumps_words(bumps_hu) if available else "Unavailable"
@@ -670,6 +745,18 @@ class SimpleTerrainPanel(QFrame):
         if self._syncing:
             return
         self.settings_panel.landscape_spins["cover_density"].setValue(self.decoration_slider.value() * DECORATION_STEP)
+        self._apply()
+
+    def _amount_moved(self, name: str) -> None:
+        slider = self.amount_sliders[name]
+        self._show_amount(name, slider.value() * AMOUNT_STEP)
+        if not self._syncing and not slider.isSliderDown():
+            self._commit_amount(name)
+
+    def _commit_amount(self, name: str) -> None:
+        if self._syncing:
+            return
+        self.settings_panel.landscape_spins[name].setValue(self.amount_sliders[name].value() * AMOUNT_STEP)
         self._apply()
 
     def _size_chosen(self, index: int) -> None:

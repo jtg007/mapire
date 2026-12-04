@@ -93,8 +93,20 @@ If an existing layout has drifted or was edited asymmetrically, **Fix Sym** meas
 
 ## Simple Mode vs. Expert Mode (`Ctrl+E`)
 
-- **Simple Mode (default):** focused workspace for choosing landscapes, rolling random layouts/seeds, editing layouts & textures, and exporting/compiling Starter VMFs.
-- **Expert Mode (`Ctrl+E`):** unlocks the **Expert** menu and advanced panels for fine-grained heightfield shaping parameters, raw terrain-only VMF export, VMF geometry diagnostics, minimap export, QA scenario templates, and direct VBSP-only compiles.
+- **Simple Mode (default):** landscape preset, size and height, vegetation, layout generator, sky, textures, export and compile.
+- **Expert Mode (`Ctrl+E`):** keeps the preset and the layout generator (plus the Barracks-spot and +50% income options) and replaces the sliders with every raw setting, grouped by vegetation, map, routes, ground, walls and checks. Settings the chosen landscape does not use are hidden. It also unlocks the **Expert** menu: terrain-only VMF export, VMF geometry diagnostics, minimap export, QA scenarios and VBSP-only compiles.
+
+### Vegetation & props
+
+| Control | Effect |
+|---|---|
+| **All props** | Overall amount; *None* removes every generated prop. |
+| **Trees** | Woods on plateaus, map edges and as a narrow line along walls and shores. Trees never stand in the driving area. |
+| **Bushes** | Undergrowth and meadow bushes; vehicles drive through them. |
+| **Rocks** | Rocks at cliff faces and wall feet. |
+| **Field groves** | Optional compact tree groups as cover in the open field, placed fairly for both teams with room to drive around each one. Off by default. |
+
+The sliders only add or remove props; they never re-roll the rest. A generated map updates by itself after each change.
 
 ---
 

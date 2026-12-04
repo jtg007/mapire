@@ -532,6 +532,7 @@ class MainWindow(QMainWindow):
         self.terrain_workflow_panel.compile_starter_requested.connect(self._compile_starter)
         self.terrain_workflow_panel.walkability_zone_clicked.connect(self._walkability_zone_clicked)
         self.terrain_workflow_panel.compare_variants_requested.connect(self._compare_seeds)
+        self.terrain_workflow_panel.vegetation_changed.connect(self._schedule_auto_terrain_update)
         self.terrain_workflow_panel.random_variant_applied.connect(self._on_random_variant_applied)
         self.map_check_panel = MapCheckPanel(self)
         self.vmf_inspector_panel = VmfInspectorPanel(self)
@@ -892,6 +893,10 @@ class MainWindow(QMainWindow):
             state.junctions,
             state.routes,
             state.terrain_settings.cover_density,
+            state.terrain_settings.tree_amount,
+            state.terrain_settings.bush_amount,
+            state.terrain_settings.rock_amount,
+            state.terrain_settings.open_grove_amount,
             state.terrain_settings.sculpt_strokes,
             state.terrain_settings.walkability_mode,
             state.terrain_settings.walkability_overrides,

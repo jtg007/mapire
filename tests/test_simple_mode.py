@@ -17,6 +17,7 @@ from ui.simple_mode import (
     CUSTOM_LOOK,
     LOOKS,
     MAP_SIZES,
+    amount_words,
     decoration_words,
     height_words,
     look_for_settings,
@@ -91,6 +92,17 @@ def test_height_and_decoration_sliders_set_the_fields(app):
     assert controller.draft_state.terrain_settings.cover_density == 0.0
 
 
+def test_amount_sliders_set_the_fields_and_need_props(app):
+    controller, panel = _panel(app)
+    simple = panel.simple_panel
+    for name, slider in simple.amount_sliders.items():
+        slider.setValue(1)
+        assert getattr(controller.draft_state.terrain_settings, name) == 0.25
+    simple.decoration_slider.setValue(0)
+    panel.refresh(controller.state, None, None, False, draft_state=controller.draft_state)
+    assert not any(slider.isEnabled() for slider in simple.amount_sliders.values())
+
+
 def test_refresh_does_not_round_stored_values(app):
     state = load_project(EXAMPLE)
     controller, panel = _panel(app, state)
@@ -116,6 +128,7 @@ def test_size_border_and_variant(app):
 
 
 def test_words():
+    assert [amount_words(value) for value in (0, 0.25, 1.0, 2.0)] == ["None", "Few", "Normal", "Many"]
     assert height_words(0) == "None" and height_words(1536) == "Medium" and height_words(3072) == "Very high"
     assert decoration_words(0) == "None" and decoration_words(2.0) == "Normal" and decoration_words(4.0) == "Very dense"
 
@@ -144,6 +157,8 @@ def test_expert_toggle_hides_raw_settings_and_is_remembered(app, tmp_path):
         assert not window.expert_mode
         assert workflow.simple_panel.isVisible() and not workflow.settings_panel.isVisible()
         assert not workflow.export_vmf_button.isVisible()
+        assert not workflow.simple_panel.high_value_chance_slider.isVisible()
+        assert not workflow.simple_panel.resource_barracks_checkbox.isVisible()
         visible_tabs = [window.workflow_tabs.tabText(i) for i in range(window.workflow_tabs.count())
                         if window.workflow_tabs.isTabVisible(i)]
         assert visible_tabs == ["Terrain", "Map check", "Sky && light", "Textures"]
@@ -153,7 +168,12 @@ def test_expert_toggle_hides_raw_settings_and_is_remembered(app, tmp_path):
         window._actions["expert_mode"].trigger()
         app.processEvents()
         assert window.expert_mode and settings.value(EXPERT_MODE_KEY, type=bool)
-        assert workflow.settings_panel.isVisible() and not workflow.simple_panel.isVisible()
+        simple = workflow.simple_panel
+        assert workflow.settings_panel.isVisible()
+        # Preset and layout generator stay; the sliders make room for the raw fields.
+        assert simple.look_combo.isVisible() and simple.random_map_button.isVisible()
+        assert not simple.height_slider.isVisible() and not simple.decoration_slider.isVisible()
+        assert simple.high_value_chance_slider.isVisible() and simple.resource_barracks_checkbox.isVisible()
         assert workflow.export_vmf_button.isVisible() and expert_menu.isVisible()
         assert all(window.workflow_tabs.isTabVisible(i) for i in range(window.workflow_tabs.count()))
         # Raw actions stay enabled in both modes (they are only hidden from the menu bar).

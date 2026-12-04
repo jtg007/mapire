@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QCheckBox,
     QDoubleSpinBox,
+    QFormLayout,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -664,34 +665,62 @@ class MinimapPreviewWidget(QFrame):
         painter.drawRect(rect)
 
 
-# (TerrainSettings field, label, maximum, decimals, preset value, tooltip).  Every field changes the generated
+# (TerrainSettings field, label, maximum, decimals, tooltip).  Every field changes the generated
 # heights, props or exported materials (tests/test_canyon_shaping.py); 0 switches it off (except spacing >= 256).
-LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, float, str], ...] = (
-    ("cover_density", "Prop density", 4.0, 1, 2.0, "Trees, rocks, bushes and cover props (0 = no props, 2 = normal, 4 = dense)."),
-    ("floor_detail_hu", "Small terrain bumps (HU)", 300.0, 0, 0.0, "Fine rolling height differences across routes and playable ground (pads stay flat; survives smoothing)."),
-    ("floor_relief_hu", "Floor undulation (HU)", 1000.0, 0, 512.0, "Smooth elevation swells across routes and playable ground (pads stay flat)."),
-    ("floor_relief_wavelength_hu", "Undulation spacing (HU)", 8192.0, 0, 4096.0, "Horizontal size of floor undulations (smaller = tighter rolling hills, larger = long gradual rises)."),
-    ("wall_roughness_hu", "Rocky walls (HU)", 2000.0, 0, 600.0, "Ridges and gullies on wall faces and plateaus."),
-    ("wall_erosion_hu", "Erosion gullies (HU)", 1000.0, 0, 220.0, "Depth of drainage channels in walls."),
-    ("wall_terrace_hu", "Rock ledge spacing (HU)", 2000.0, 0, 320.0, "Height between horizontal ledges."),
-    ("slope_irregularity_hu", "Irregular wall lines (HU)", 2000.0, 0, 500.0, "Bends the wall lines; floors never narrow."),
-    ("smoothing_sigma_hu", "Smoothing (HU)", 1000.0, 0, 150.0, "Gaussian smoothing of all heights."),
-    ("junction_basin_radius_hu", "Junction basin radius (HU)", 4000.0, 0, 1800.0, "Open flat disc at every junction."),
-    ("floor_hills_hu", "Floor mounds (HU)", 600.0, 0, 220.0, "Mounds on open ground, away from route lines."),
-    ("edge_ridge_hu", "Skyline ridge (HU)", 4000.0, 0, 900.0, "Raises the terrain towards the map edge."),
-    ("route_track_width_hu", "Wheel track width (HU)", 1024.0, 0, 384.0, "Track decals along the routes."),
-    ("route_path_width_hu", "Dirt blend path width (HU)", 1024.0, 0, 0.0, "Earth stripe in the terrain blend instead of decals."),
-    ("route_path_jitter_hu", "Ragged path edge (HU)", 400.0, 0, 0.0, "Irregular edge of the dirt blend path."),
-    ("ground_patch_strength", "Ground patches (0-1)", 1.0, 2, 0.2, "Second texture showing through on flat ground."),
+LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, str], ...] = (
+    ("cover_density", "All props", 4.0, 1, "Overall amount of trees, bushes and rocks (0 = no props at all, 2 = normal, 4 = dense)."),
+    ("tree_amount", "Trees", 2.0, 2, "Trees relative to the overall amount (1 = normal). They stand on plateaus, rims and along walls, never in the driving area."),
+    ("bush_amount", "Bushes", 2.0, 2, "Bushes relative to the overall amount (1 = normal). Vehicles drive through them."),
+    ("rock_amount", "Rocks", 2.0, 2, "Rocks at cliff faces and wall feet relative to the overall amount (1 = normal)."),
+    ("open_grove_amount", "Groves in open field", 1.0, 2, "Compact tree groups as cover in the driving area, with room to drive around each one (0 = none)."),
+    ("floor_detail_hu", "Small terrain bumps (HU)", 300.0, 0, "Fine rolling height differences across routes and playable ground (pads stay flat; survives smoothing)."),
+    ("floor_relief_hu", "Floor undulation (HU)", 1000.0, 0, "Smooth elevation swells across routes and playable ground (pads stay flat)."),
+    ("floor_relief_wavelength_hu", "Undulation spacing (HU)", 8192.0, 0, "Horizontal size of floor undulations (smaller = tighter rolling hills, larger = long gradual rises)."),
+    ("wall_roughness_hu", "Rocky walls (HU)", 2000.0, 0, "Ridges and gullies on wall faces and plateaus."),
+    ("wall_erosion_hu", "Erosion gullies (HU)", 1000.0, 0, "Depth of drainage channels in walls."),
+    ("wall_terrace_hu", "Rock ledge spacing (HU)", 2000.0, 0, "Height between horizontal ledges."),
+    ("slope_irregularity_hu", "Irregular wall lines (HU)", 2000.0, 0, "Bends the wall lines; floors never narrow."),
+    ("smoothing_sigma_hu", "Smoothing (HU)", 1000.0, 0, "Gaussian smoothing of all heights."),
+    ("junction_basin_radius_hu", "Junction basin radius (HU)", 4000.0, 0, "Open flat disc at every junction."),
+    ("floor_hills_hu", "Floor mounds (HU)", 600.0, 0, "Mounds on open ground, away from route lines."),
+    ("edge_ridge_hu", "Skyline ridge (HU)", 4000.0, 0, "Raises the terrain towards the map edge."),
+    ("route_track_width_hu", "Wheel track width (HU)", 1024.0, 0, "Track decals along the routes."),
+    ("route_path_width_hu", "Dirt blend path width (HU)", 1024.0, 0, "Earth stripe in the terrain blend instead of decals."),
+    ("route_path_jitter_hu", "Ragged path edge (HU)", 400.0, 0, "Irregular edge of the dirt blend path."),
+    ("ground_patch_strength", "Ground patches (0-1)", 1.0, 2, "Second texture showing through on flat ground."),
 )
 _LANDSCAPE_FIELD_MINIMA: dict[str, float] = {"floor_relief_wavelength_hu": 256.0}
-LANDSCAPE_PRESET_EXTRA = {"wall_shape": WallShape.CLIFF, "terrain_height_hu": 1536.0}
+# Expert sections: (title, LANDSCAPE_FIELDS names).  "ROUTES" also holds the route width controls.
+VEGETATION_FIELDS = ("cover_density", "tree_amount", "bush_amount", "rock_amount", "open_grove_amount")
+_ROUTE_FIELDS = ("route_track_width_hu", "route_path_width_hu", "route_path_jitter_hu", "junction_basin_radius_hu")
+_GROUND_FIELDS = (
+    "floor_detail_hu", "floor_relief_hu", "floor_relief_wavelength_hu", "floor_hills_hu", "smoothing_sigma_hu",
+    "ground_patch_strength",
+)
+_WALL_FIELDS = ("wall_roughness_hu", "wall_erosion_hu", "wall_terrace_hu", "slope_irregularity_hu", "edge_ridge_hu")
+# Fields the generator of a landscape never reads: their rows are hidden there (tests/test_landscape_ui.py).
+FIELDS_WITHOUT_EFFECT: dict[TerrainStyle, frozenset[str]] = {
+    TerrainStyle.COAST: frozenset({"wall_roughness_hu", "slope_irregularity_hu", "edge_ridge_hu"}),
+    TerrainStyle.ISLANDS: frozenset({"wall_roughness_hu", "slope_irregularity_hu", "edge_ridge_hu"}),
+    TerrainStyle.HIGHLANDS: frozenset({"wall_roughness_hu", "slope_irregularity_hu", "wall_terrace_hu"}),
+    TerrainStyle.MESA: frozenset({"wall_roughness_hu", "slope_irregularity_hu"}),
+}
+# Fields that only refine another one: hidden while that one is 0.
+_DEPENDENT_FIELDS = {
+    "floor_relief_wavelength_hu": "floor_relief_hu",
+    "route_path_jitter_hu": "route_path_width_hu",
+    "tree_amount": "cover_density",
+    "bush_amount": "cover_density",
+    "rock_amount": "cover_density",
+    "open_grove_amount": "cover_density",
+}
 
 
 class TerrainSettingsPanel(QFrame):
     """Controls mapped one-to-one to existing Core project properties."""
 
     binding_error = Signal(str)
+    vegetation_changed = Signal()
 
     def __init__(self, controller: ProjectController, parent: QWidget | None = None):
         super().__init__(parent)
@@ -739,8 +768,6 @@ class TerrainSettingsPanel(QFrame):
         self.heightmap_path_edit = QLineEdit(self)
         self.heightmap_path_edit.setReadOnly(True)
         self.heightmap_range_checkbox = QCheckBox("Use explicit HU range", self)
-        self.heightmap_min_label = inspector_field_label(self, "Custom minimum elevation (HU)", min_width=0)
-        self.heightmap_max_label = inspector_field_label(self, "Custom maximum elevation (HU)", min_width=0)
         self.heightmap_min_spin = _number_box(minimum=-1_000_000_000.0, maximum=1_000_000_000.0, decimals=2)
         self.heightmap_max_spin = _number_box(minimum=-1_000_000_000.0, maximum=1_000_000_000.0, decimals=2)
         self.heightmap_browse_button = QPushButton("Browse…", self)
@@ -752,7 +779,8 @@ class TerrainSettingsPanel(QFrame):
         # tests/test_walkability.py (test_mode_off_keeps_previous_terrain and the
         # rim/plateau tests); UI binding by tests/test_walkability_ui.py.
         self.walkability_checkbox = QCheckBox("Close raised zones automatically (plateaus, map edge)", self)
-        heightmap_row = QHBoxLayout()
+        heightmap_wrap = QWidget(self)
+        heightmap_row = QHBoxLayout(heightmap_wrap)
         heightmap_row.setContentsMargins(0, 0, 0, 0)
         heightmap_row.setSpacing(6)
         heightmap_row.addWidget(self.heightmap_path_edit, 1)
@@ -762,66 +790,73 @@ class TerrainSettingsPanel(QFrame):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        cfg_sec, cfg_outer = inspector_section(self, "TERRAIN CONFIGURATION", divider=True)
-        layout = QGridLayout()
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setHorizontalSpacing(10)
-        layout.setVerticalSpacing(6)
-        layout.setColumnStretch(1, 1)
-        layout.setColumnStretch(3, 1)
-
-        def add_pair(row: int, left_label: str, left_widget: QWidget, right_label: str, right_widget: QWidget) -> None:
-            layout.addWidget(inspector_field_label(cfg_sec, left_label, min_width=0), row, 0)
-            layout.addWidget(left_widget, row, 1)
-            layout.addWidget(inspector_field_label(cfg_sec, right_label, min_width=0), row, 2)
-            layout.addWidget(right_widget, row, 3)
-
-        add_pair(0, "Style", self.style_combo, "Seed", self.seed_spin)
-        add_pair(1, "Map width (HU)", self.map_width_spin, "Map height (HU)", self.map_height_spin)
-        add_pair(2, "Main route width (HU)", self.route_width_spin, "Side route width (HU)", self.side_route_width_spin)
-        add_pair(3, "Terrain height (HU)", self.terrain_height_spin, "Map border", self.border_style_combo)
-        add_pair(4, "Wall shape", self.wall_combo, "Terrain variation", self.variation_combo)
-        self.wall_label = layout.itemAtPosition(4, 0).widget()
-        self.variation_label = layout.itemAtPosition(4, 2).widget()
-        layout.addWidget(inspector_field_label(cfg_sec, "Custom heightmap", min_width=0), 5, 0)
-        layout.addLayout(heightmap_row, 5, 1, 1, 3)
-        layout.addWidget(self.heightmap_range_checkbox, 6, 0, 1, 2)
-        layout.addWidget(self.heightmap_min_label, 7, 0)
-        layout.addWidget(self.heightmap_min_spin, 7, 1)
-        layout.addWidget(self.heightmap_max_label, 7, 2)
-        layout.addWidget(self.heightmap_max_spin, 7, 3)
-        add_pair(8, "Slope threshold (°)", self.analysis_slope_spin, "Minimap width (px)", self.minimap_width_spin)
-        add_pair(9, "Res. barracks pad (HU)", self.resource_barracks_pad_spin, "Minimap height (px)", self.minimap_height_spin)
-        layout.addWidget(inspector_field_label(cfg_sec, "Auto ramp slope (°)", min_width=0), 10, 0)
-        layout.addWidget(self.ramp_slope_spin, 10, 1)
-        layout.addWidget(self.walkability_checkbox, 11, 0, 1, 4)
-        cfg_outer.addLayout(layout)
-        root.addWidget(cfg_sec)
-
-        landscape, landscape_outer = inspector_section(self, "LANDSCAPE DETAILS", divider=True)
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(6)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnStretch(3, 1)
         self.landscape_spins: dict[str, QDoubleSpinBox] = {}
-        for index, (name, label, maximum, decimals, _preset, tip) in enumerate(LANDSCAPE_FIELDS):
-            minimum = _LANDSCAPE_FIELD_MINIMA.get(name, 0.0)
-            spin = _number_box(minimum=minimum, maximum=maximum, decimals=decimals)
+        for name, _label, maximum, decimals, tip in LANDSCAPE_FIELDS:
+            spin = _number_box(minimum=_LANDSCAPE_FIELD_MINIMA.get(name, 0.0), maximum=maximum, decimals=decimals)
             spin.setSingleStep(128.0 if name == "floor_relief_wavelength_hu" else (10.0 if decimals == 0 else 0.1))
             spin.setToolTip(tip)
             self.landscape_spins[name] = spin
-            row, column = divmod(index, 2)
-            grid.addWidget(inspector_field_label(landscape, label, min_width=0), row, column * 2)
-            grid.addWidget(spin, row, column * 2 + 1)
-        landscape_outer.addLayout(grid)
-        self.landscape_preset_button = QPushButton("Apply landscape preset", landscape)
-        self.landscape_preset_button.setToolTip("Cliff walls, 1536 HU high, with the values of the example canyon map.")
-        self.landscape_preset_button.clicked.connect(self._apply_landscape_preset)
-        landscape_outer.addWidget(self.landscape_preset_button)
-        self.landscape_group = landscape
-        root.addWidget(landscape)
+        field_labels = {name: label for name, label, *_rest in LANDSCAPE_FIELDS}
+        self._landscape_rows: list[tuple[str, QFormLayout, QWidget]] = []
+
+        def section(title: str, *, divider: bool = True) -> tuple[QFrame, QFormLayout, QVBoxLayout]:
+            frame, outer = inspector_section(self, title, divider=divider)
+            form = QFormLayout()
+            form.setContentsMargins(0, 0, 0, 0)
+            form.setHorizontalSpacing(10)
+            form.setVerticalSpacing(6)
+            form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+            outer.addLayout(form)
+            root.addWidget(frame)
+            return frame, form, outer
+
+        def row(form: QFormLayout, text: str, widget: QWidget) -> QLabel:
+            label = inspector_field_label(self, text, min_width=150)
+            label.setToolTip(widget.toolTip())
+            form.addRow(label, widget)
+            return label
+
+        def landscape_rows(form: QFormLayout, names: tuple[str, ...]) -> None:
+            for name in names:
+                row(form, field_labels[name], self.landscape_spins[name])
+                self._landscape_rows.append((name, form, self.landscape_spins[name]))
+
+        _frame, vegetation, _outer = section("VEGETATION & PROPS")
+        landscape_rows(vegetation, VEGETATION_FIELDS)
+
+        _frame, form, _outer = section("MAP & HEIGHT")
+        self._map_form = form
+        row(form, "Style", self.style_combo)
+        row(form, "Seed", self.seed_spin)
+        row(form, "Map width (HU)", self.map_width_spin)
+        row(form, "Map height (HU)", self.map_height_spin)
+        row(form, "Terrain height (HU)", self.terrain_height_spin)
+        row(form, "Map border", self.border_style_combo)
+        self.wall_label = row(form, "Wall shape", self.wall_combo)
+        self.variation_label = row(form, "Terrain variation", self.variation_combo)
+        row(form, "Custom heightmap", heightmap_wrap)
+        form.addRow(self.heightmap_range_checkbox)
+        self.heightmap_min_label = row(form, "Lowest elevation (HU)", self.heightmap_min_spin)
+        self.heightmap_max_label = row(form, "Highest elevation (HU)", self.heightmap_max_spin)
+        self._heightmap_wrap = heightmap_wrap
+
+        _frame, form, _outer = section("ROUTES & PADS")
+        row(form, "Main route width (HU)", self.route_width_spin)
+        row(form, "Side route width (HU)", self.side_route_width_spin)
+        row(form, "Max. ramp slope (°)", self.ramp_slope_spin)
+        row(form, "Barracks pad (HU)", self.resource_barracks_pad_spin)
+        landscape_rows(form, _ROUTE_FIELDS)
+
+        self.ground_group, form, _outer = section("GROUND")
+        landscape_rows(form, _GROUND_FIELDS)
+        self.wall_group, form, _outer = section("WALLS & MAP EDGE")
+        landscape_rows(form, _WALL_FIELDS)
+
+        _frame, form, _outer = section("CHECKS & MINIMAP EXPORT")
+        form.addRow(self.walkability_checkbox)
+        row(form, "Slope threshold (°)", self.analysis_slope_spin)
+        row(form, "Minimap width (px)", self.minimap_width_spin)
+        row(form, "Minimap height (px)", self.minimap_height_spin)
 
         self._connect_controls()
 
@@ -847,15 +882,6 @@ class TerrainSettingsPanel(QFrame):
         self.walkability_checkbox.toggled.connect(self._commit_walkability_mode)
         for spin in self.landscape_spins.values():
             spin.editingFinished.connect(self._commit_terrain_settings)
-
-    def _apply_landscape_preset(self) -> None:
-        for name, _label, _maximum, _decimals, preset, _tip in LANDSCAPE_FIELDS:
-            self.landscape_spins[name].setValue(preset)
-        self.terrain_height_spin.setValue(LANDSCAPE_PRESET_EXTRA["terrain_height_hu"])
-        self.wall_combo.blockSignals(True)
-        self.wall_combo.setCurrentIndex(self.wall_combo.findData(LANDSCAPE_PRESET_EXTRA["wall_shape"]))
-        self.wall_combo.blockSignals(False)
-        self.apply_controls_to_draft()
 
     @staticmethod
     def _enum_from_combo(combo: QComboBox, enum_type: type, label: str):
@@ -1080,7 +1106,16 @@ class TerrainSettingsPanel(QFrame):
                 self.controller.set_map_dimensions(target.map_width_hu, target.map_height_hu)
             current = self.controller.draft_state
             if target.terrain_settings != current.terrain_settings:
+                changed = {
+                    name for name in VEGETATION_FIELDS
+                    if getattr(target.terrain_settings, name) != getattr(current.terrain_settings, name)
+                }
+                only_vegetation = target.terrain_settings == replace(
+                    current.terrain_settings, **{name: getattr(target.terrain_settings, name) for name in changed}
+                )
                 self.controller.set_terrain_settings(target.terrain_settings)
+                if only_vegetation:
+                    self.vegetation_changed.emit()
             current = self.controller.draft_state
             if target.terrain_analysis_settings != current.terrain_analysis_settings:
                 self.controller.set_terrain_analysis_settings(target.terrain_analysis_settings)
@@ -1103,13 +1138,13 @@ class TerrainSettingsPanel(QFrame):
         enabled = custom and self.heightmap_range_checkbox.isChecked()
         self.heightmap_browse_button.setEnabled(custom)
         self.heightmap_range_checkbox.setEnabled(custom)
-        for widget in (
-            self.heightmap_min_label,
-            self.heightmap_min_spin,
-            self.heightmap_max_label,
-            self.heightmap_max_spin,
+        for widget, visible in (
+            (self._heightmap_wrap, custom),
+            (self.heightmap_range_checkbox, custom),
+            (self.heightmap_min_spin, enabled),
+            (self.heightmap_max_spin, enabled),
         ):
-            widget.setVisible(enabled)
+            self._map_form.setRowVisible(widget, visible)
         self.heightmap_min_spin.setEnabled(enabled)
         self.heightmap_max_spin.setEnabled(enabled)
         # Controls only enabled where they change the result (V2_SPEC 4.2: wall shape is
@@ -1117,7 +1152,18 @@ class TerrainSettingsPanel(QFrame):
         known = type(style) is TerrainStyle
         wall_active = known and style is TerrainStyle.CANYON
         variation_active = known and style in (TerrainStyle.CANYON, TerrainStyle.HILLS)
-        self.landscape_group.setEnabled(known and style in LAYOUT_SHAPED_STYLES)
+        shaped = known and style in LAYOUT_SHAPED_STYLES
+        unused = FIELDS_WITHOUT_EFFECT.get(style, frozenset()) if known else frozenset()
+        for name, form, spin in self._landscape_rows:
+            parent = _DEPENDENT_FIELDS.get(name)
+            spin.setEnabled(shaped)
+            form.setRowVisible(
+                spin, shaped and name not in unused and (parent is None or self.landscape_spins[parent].value() > 0.0)
+            )
+        self.ground_group.setVisible(shaped)
+        self.wall_group.setVisible(shaped)
+        self._map_form.setRowVisible(self.wall_combo, wall_active)
+        self._map_form.setRowVisible(self.variation_combo, variation_active)
         for widget in (self.wall_label, self.wall_combo):
             widget.setEnabled(wall_active)
         for widget in (self.variation_label, self.variation_combo):
@@ -1433,6 +1479,7 @@ class TerrainWorkflowPanel(QFrame):
         layout.setSpacing(0)
         layout.addWidget(self.simple_panel, 0)
         layout.addWidget(self.settings_panel, 0)
+        self.vegetation_changed = self.settings_panel.vegetation_changed
         layout.addLayout(previews, 1)
         layout.addWidget(footer, 0)
         self._update_minimap_hint(self.minimap_widget.view_mode)
@@ -1493,10 +1540,14 @@ class TerrainWorkflowPanel(QFrame):
         return self._expert_mode
 
     def set_expert_mode(self, expert: bool) -> None:
-        """Simple mode: plain choices, one export path (Empires map); expert: every raw setting."""
+        """Simple mode: plain choices, one export path (Empires map).
+
+        Expert mode keeps the landscape preset and the layout generator and replaces the shape and vegetation
+        sliders with every raw setting.
+        """
 
         self._expert_mode = bool(expert)
-        self.simple_panel.setVisible(not expert)
+        self.simple_panel.set_expert_mode(expert)
         self.settings_panel.setVisible(expert)
         self.minimap_widget.setMinimumHeight(160 if expert else 220)
         for widget in (

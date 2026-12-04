@@ -17,6 +17,15 @@ import numpy as np
 
 from .errors import CoreError
 from .layout import ManualProp, Point2D
+from .prop_distribution import (
+    OPEN_GROVE_RADIUS_HU,
+    drivable_ground,
+    drop_scattered_trees,
+    open_grove_centres,
+    thin_placements,
+    tree_ground_mask,
+    wood_noise,
+)
 from .project_state import ProjectState
 from .terrain.archetypes import landscape_profile
 from .terrain.canyon import canyon_vista_openings, distance_to_routes
@@ -32,6 +41,7 @@ from .terrain_settings import TerrainStyle
 #   floor    corridor floors and open ground (non-solid kinds only), away from pads
 #   rim      outer ring of each base pad (ground level, where the players spend their time), clear of routes
 ZONES = ("plateau", "crest", "cliff", "verge", "floor", "rim")
+# Zone "grove": compact tree groups in the open field, only with ``open_grove_amount`` > 0.
 # D-133: zone "bowl" (sparse cover inside the flat base bowl), placed after everything else; see ``_bowl_cover``.
 # D-124: groups beside the routes (zone "cover"), only with ``cover_density`` > 0.
 COVER_GROUPS_PER_1E8 = 48.0       # group centres per 1e8 HU² of eligible ground at cover density 1
@@ -60,7 +70,7 @@ BOWL_GROUP_RADIUS_HU = 250.0
 BOWL_RING_RADII_HU = (1950.0, 2200.0, 2400.0)  # inside the flat bowl (flat out to 1.25 pad radii, D-132)
 BOWL_KEEP_CLEAR_HU = 512.0  # around factory/barracks rectangles and the factory exit lane
 BOWL_MIN_GROUP_GAP_HU = 1500.0
-BOWL_KINDS = ("tree_small", "bush", "bush")
+BOWL_KINDS = ("bush", "bush", "bush")  # no solid trees where vehicles leave the factory
 BOWL_MAX_SLOPE_DEGREES = 8.0
 BASE_RIM_INNER_HU = 1700.0      # nothing inside this radius of a base: starter buildings and the build lane
 BASE_RIM_OUTER_EXTRA_HU = 900.0  # ... out to this far beyond the flat pad radius (where the ground starts to rise)
@@ -100,6 +110,7 @@ SOLID_ROUTE_CLEARANCE_HU = 320.0
 PAD_CLEARANCE_HU = 384.0
 FLOOR_BUSH_LANE_FRACTION = 0.35  # non-solid floor bushes keep the centre third of a route clear
 VISTA_BLOCKADE_INSET_HU = 560.0  # rockslide barrier just inside the tools/toolsclip line (384 HU)
+PROPOSAL_COVER = 2.0             # the passes always propose this much; the chosen amounts thin the result
 MAX_PROPS = 1500                 # official maps: 0-873 static props (tools/measure_official_props.py)
 
 
@@ -325,6 +336,59 @@ def all_prop_placements(
         + promoted
         + manual_prop_placements(state)
     )
+
+
+def prop_amounts(state: ProjectState) -> dict[str, float]:
+    """Amount per kind (1 = normal): the overall amount times the kind's own slider.
+
+    ``cover_density`` 2 is the normal overall amount.  At 0 the editor places no props at all
+    (``source.skybox_assets.gui_starter_profile``); callers asking for props explicitly then get the normal amount.
+    """
+
+    settings = state.terrain_settings
+    overall = float(settings.cover_density) / 2.0 if settings.cover_density > 0.0 else 1.0
+    trees, bushes, rocks = (
+        overall * float(value) for value in (settings.tree_amount, settings.bush_amount, settings.rock_amount)
+    )
+    return {
+        "tree": trees, "tree_small": trees, "bush": bushes,
+        "cliff_rock": rocks, "rock_large": rocks, "rock_medium": rocks,
+    }
+
+
+def _water_level_hu(state: ProjectState) -> float | None:
+    style = state.terrain_settings.style
+    if state.terrain_result is not None and state.terrain_result.style is style:
+        return state.terrain_result.water_level_hu
+    return 280.0 if landscape_profile(style).uses_water else None
+
+
+def _open_groves(state: ProjectState, centres, placed: list[PropPlacement], unoccupied, claim, *, mirror_y: float) -> None:
+    """Fill each grove centre pair with a few trees and undergrowth; every grove has its own random stream."""
+
+    recipe = ("tree", "tree", "tree_small", "tree_small", "tree_small", "bush", "bush", "bush", "bush")
+    for number, (cx, cy) in enumerate(centres):
+        rng = _rng(int(state.seed), 4400 + number)
+        for kind_id in recipe:
+            kind = _KIND_BY_ID[kind_id]
+            radius = 0.6 * kind.footprint_radius_hu if kind.collides else 30.0
+            for _ in range(12):
+                angle = float(rng.random()) * 2.0 * math.pi
+                reach = math.sqrt(float(rng.random())) * OPEN_GROVE_RADIUS_HU
+                x, y = cx + reach * math.cos(angle), cy + reach * math.sin(angle)
+                yaw, variant = float(rng.random() * 360.0), int(rng.integers(0, 1 << 16))
+                mx, my = -x, mirror_y * y
+                if not (
+                    unoccupied(x, y, radius, kind.collides, kind_id)
+                    and unoccupied(mx, my, radius, kind.collides, kind_id)
+                ):
+                    continue
+                mirror_yaw = (yaw + 180.0 if mirror_y < 0.0 else 180.0 - yaw) % 360.0
+                placed.append(PropPlacement(kind_id, variant, x, y, yaw, "grove"))
+                placed.append(PropPlacement(kind_id, variant, mx, my, mirror_yaw, "grove"))
+                claim(x, y, radius, kind_id)
+                claim(mx, my, radius, kind_id)
+                break
 
 
 def _protected_distance(
@@ -590,6 +654,10 @@ def propose_props(
     protected = _protected_distance(state, field.values.shape, field)
     pad_all, other_pad_all, base_dist_all, _ratio_all, route_edge_all = protected
     slope_grid = _slope_degrees(field)
+    drivable = drivable_ground(field, slope_grid, route_edge_all, base_dist_all, _water_level_hu(state))
+    is_coast = state.terrain_settings.style is TerrainStyle.COAST  # teams mirrored left/right, sea to the south
+    woods = wood_noise(int(state.seed), field, mirror_x=is_coast)
+    tree_ground = tree_ground_mask(field, woods, drivable, pad_all)
     masks = _zone_masks_from_fields(state, field, protected, slope_grid)
     fast_sample = _make_fast_sampler(field)
     cell_w = field.world_width_hu / (field.grid_width - 1)
@@ -608,6 +676,15 @@ def propose_props(
     hypot = math.hypot
 
     def free(x: float, y: float, radius: float, collides: bool, kind_id: str) -> bool:
+        # Every pass asks here first, so no pass can put a solid tree into the vehicle space.
+        if kind_id in TREE_KINDS and not tree_ground[
+            min(max(int(round((y + field.world_height_hu / 2.0) / cell_h)), 0), field.grid_height - 1),
+            min(max(int(round((x + field.world_width_hu / 2.0) / cell_w)), 0), field.grid_width - 1),
+        ]:
+            return False
+        return unoccupied(x, y, radius, collides, kind_id)
+
+    def unoccupied(x: float, y: float, radius: float, collides: bool, kind_id: str) -> bool:
         gx = floor(x / bucket)
         gy = floor(y / bucket) + 32768
         gap_map = _TREE_ROCK_GAP[kind_id]
@@ -634,7 +711,7 @@ def propose_props(
             (x, y, radius, kind_id)
         )
 
-    cover = float(state.terrain_settings.cover_density)
+    cover = PROPOSAL_COVER if state.terrain_settings.cover_density > 0.0 else 0.0
     kinds = _KIND_BY_ID
     sampling = GridSampling(grid_width=field.grid_width, grid_height=field.grid_height)
     centre_distance: np.ndarray | None = None
@@ -862,6 +939,7 @@ def propose_props(
         route_edge_all=route_edge_all,
         slope_grid=slope_grid,
         near_wall=near_wall,
+        tree_ground=tree_ground,
         sample_z=fast_sample,
         field_low=field_low,
         field_span=field_span,
@@ -936,7 +1014,7 @@ def propose_props(
                 claim(x, y, kind.footprint_radius_hu, kind.kind_id)
                 claim(-x, -y, kind.footprint_radius_hu, kind.kind_id)
                 made += 2
-    cover = float(state.terrain_settings.cover_density)
+    cover = PROPOSAL_COVER if state.terrain_settings.cover_density > 0.0 else 0.0
     if cover > 0.0 and state.routes:
         assert centre_distance is not None and near_wall is not None
         pad = pad_all
@@ -1153,12 +1231,25 @@ def propose_props(
             pad_all=pad_all, route_edge_all=route_edge_all,
             slope_grid=slope_grid, sample_z=fast_sample, density=float(settings.density),
         )
+    amounts = prop_amounts(state)
+    placed = thin_placements(field, woods, placed, amounts)
+    if landscape_profile(state.terrain_settings.style).ecology != "arid_mesa":  # lone dead trees belong to a desert
+        placed = drop_scattered_trees(placed, TREE_KINDS)
+    if amounts["tree"] > 0.0:
+        occupied.clear()
+        for prop in placed:
+            claim(prop.x, prop.y, kinds[prop.kind_id].footprint_radius_hu, prop.kind_id)
+        centres = open_grove_centres(
+            int(state.seed), field, drivable, slope_grid, pad_all, route_edge_all,
+            float(state.terrain_settings.open_grove_amount), mirror_y=1.0 if is_coast else -1.0,
+        )
+        _open_groves(state, centres, placed, unoccupied, claim, mirror_y=1.0 if is_coast else -1.0)
     if state.be_base is not None and state.nf_base is not None and state.routes:
         from .analysis.footprints import FootprintContext
 
         fp_ctx = FootprintContext(state, field)
         placed = _clear_footprints(state, field, placed, fp_ctx=fp_ctx)
-        if cover > 0.0:
+        if cover > 0.0 and amounts["bush"] > 0.0:
             _bowl_cover(state, field, placed, free, claim, rng, fp_ctx=fp_ctx, slope=slope_grid)
     placed = _apply_ecology_filters(state, field, placed, sample_z=fast_sample)
     return tuple(
@@ -1416,6 +1507,7 @@ def _forest_cluster_props(
     route_edge_all: np.ndarray,
     slope_grid: np.ndarray,
     near_wall: np.ndarray | None,
+    tree_ground: np.ndarray,
     sample_z,
     field_low: float,
     field_span: float,
@@ -1492,6 +1584,7 @@ def _forest_cluster_props(
     habitat = is_crest | is_plateau | is_mesa_top | is_wall_foot | is_valley_niche
     eligible_grid = (
         habitat
+        & tree_ground
         & (slope_grid <= 23.0)
         & (pad_all >= PAD_CLEARANCE_HU)
         & (base_dist_all >= BASE_RIM_INNER_HU)
@@ -1644,11 +1737,7 @@ def _coastal_fringe_props(
     profile = landscape_profile(style)
     if profile.ecology != "tropical_archipelago":
         return
-    water_level = (
-        state.terrain_result.water_level_hu
-        if state.terrain_result is not None and state.terrain_result.style is style
-        else 280.0
-    )
+    water_level = _water_level_hu(state)
     if water_level is None:
         return
     vals = np.asarray(field.values, dtype=np.float64)
@@ -1746,11 +1835,7 @@ def _apply_ecology_filters(
     if style is TerrainStyle.CANYON:
         return placed
     profile = landscape_profile(style)
-    water_level = (
-        state.terrain_result.water_level_hu
-        if state.terrain_result is not None and state.terrain_result.style is style
-        else (280.0 if profile.uses_water else None)
-    )
+    water_level = _water_level_hu(state)
     treeline_z: float | None = None
     if profile.treeline_fraction is not None:
         lo = float(field.values.min())

@@ -1,6 +1,6 @@
 # Handoff — High-End Visual & Export Overhaul (V2)
 
-**Stand:** 2026-12-03  
+**Stand:** 2026-12-04  
 **Branch:** `main`
 
 ---
@@ -12,12 +12,12 @@ Alle 6 Qualitäts-Bausteine in der aktiven V2-Pipeline (`core/`, `source/`, `con
 1. **Nahtlose Einheit Spielwelt ↔ 3D-Skybox**
    - Shader-identische 1:16-Skybox-Materialzwillinge (`_skybox3d`) in `source/terrain_materials.py` (`SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL` sowie Coast-/Alpine-/Mesa-Zwillinge, identische `$basetexture`/`$basetexture2`, `$seamless_scale × 16`, ohne `%detailtype`/`$bumpmap`/`$detail`).
    - Exakte `border_alpha_field`-Übernahme in `core/terrain/skybox_ring.py` + `source/skybox_3d.py` sowie nahtlose Höhen- und Schulter-Fortsetzung (`_safe_border_z`, Anti-Moat-Floor-Guard, größere Corner-Fillets & matched `outer_edge`/`inner_edge` in `core/terrain/canyon.py`).
-   - Mathematisch synchronisierte `env_fog_controller` ↔ `sky_camera` (`fogcolor`, `fogcolor2`, `fogblend`, `fogdir`, `fogmaxdensity` 0.65–0.72, Distanzen `/ 16`) in `core/skybox_settings.py`, `source/compiler/lighting.py` und `source/vmf_skybox_patch.py`.
+   - Mathematisch synchronisierte `env_fog_controller` ↔ `sky_camera` (`fogcolor`, `fogcolor2`, `fogblend`, `fogdir`, `fogmaxdensity` 0.65–0.72, Distanzen in Welt-Einheiten, siehe Abschnitt 2) in `core/skybox_settings.py`, `source/compiler/lighting.py` und `source/vmf_skybox_patch.py`.
 
 2. **VRAD-Beleuchtung & Prop-Pipeline (keine schwarzen Felsen / weißen Bäume)**
    - VRAD mit `-both -StaticPropLighting -StaticPropPolys -textureshadows` (`source/compiler/lighting.py`).
    - Automatische sonnenbeleuchtete `info_lighting`-Anker + `lightingorigin` für alle Fels-Props und tiefliegende Props (`source/prop_catalog.py`, `source/base_dressing.py`, `source/empires_starter.py`).
-   - Vollständiges VPK-Audit aller Katalog-Modelle (`$staticprop`-Flag, gültige Skins & Materialien): überstrahlte/kaputte Modelle (`lake/spruce_*`, `bigbush1a`, nicht-`$staticprop` `palms/palm01..04.mdl`, `imp_crateammo.mdl`, `$ssbump`-Skin `0` auf `rockcliff_cluster*`) entfernt/ersetzt (`skin=2` warm sandstone / `skin=3` granite), ergänzt um verifizierte Bäume & Büsche (`lighttree04a/b/c`, `poplar01a`, `tree_orex_static`, `rappe_fir01..04`, `rappe_pine01..02`, `bigbush2a`, `lake/busha/b/c`, `lake/ferna/b`).
+   - Vollständiges VPK-Audit aller Katalog-Modelle (`$staticprop`-Flag, gültige Skins & Materialien): überstrahlte/kaputte Modelle (`lake/spruce_*`, `bigbush1a`, nicht-`$staticprop` `palms/palm01..04.mdl`, `imp_crateammo.mdl`, `$ssbump`-Skin `0` auf `rockcliff_cluster*`) entfernt/ersetzt (`skin=2` warm sandstone / `skin=3` granite), ergänzt um verifizierte Bäume & Büsche (`poplar01a`, `tree_orex_static`, `rappe_fir01..04`, `rappe_pine01..02`, `bigbush2a`, `lake/busha/b/c`, `lake/ferna/b`).
 
 3. **Realistische, mehrstufige Wälder & geologische Fels-Logik**
    - Offene flache Wiesen sind komplett frei von Steinhaufen (`0` Steine auf flacher Wiese); Felsen/Geröll spawnen streng an steilen Klippenwänden, Felsnasen und unmittelbar am Fuß steiler Hänge (`core/props.py`).
@@ -40,36 +40,52 @@ Alle 6 Qualitäts-Bausteine in der aktiven V2-Pipeline (`core/`, `source/`, `con
 
 ---
 
-## 2. Was noch FEHLT (offene Tests & Abschluss-Verifikation)
+## 2. Abschluss-Verifikation (2026-12-04)
 
-### A. Live-In-Game-Screenshots & visuelle Abnahme in Empires (KRITISCH — noch offen)
-- **Grund:** Während der Session lief Empires/Steam aktiv (`Proton 9.0`), wodurch der isolierte Proton-/Wine-Client (`gamescope` + `hl2.exe`) wegen Prefix-Versionskonflikt bzw. fehlender Steam-Auth (`CD Key authentication invalid`) keine Live-Screenshots aufnehmen konnte.
-- **Nächster Schritt (sobald Empires geschlossen ist):**
-  1. Mit dem finalen Stand (inkl. Post-Loop-2-Feinschliff) `Canyon`, `Coast` und `Highlands` neu kompilieren (VBSP + VVIS + VRAD + Pakfile) und 3D-Editor-Vorschauen erneut prüfen (`DETAIL_DENSITY = 150`, `rocklarge_c.mdl` aus `alpine_highlands` `rock_large` entfernt, verstärkte `shoulder_rock`-Kontinuität am Highlands-Rand, `DEFAULT_AMBIENT_LIGHT = 245` / `DEFAULT_SUN_LIGHT = 550`).
-  2. Live-In-Game-Screenshots aus **Übersichts- UND Spieler-Augenhöhe** (inkl. `detail.vbsp`-Gras-Nahaufnahme) in Empires aufnehmen (z. B. via `tools/capture_map_views.py` mit `EMPIRES_TEST_SERVER=/home/jakas/empires-dedicated-server` und `EMPIRES_CAPTURE_TOOL=temp/capture_architecture.py` oder per lokalem Launch) und jedes Bild kritisch auf Artefakte (Kastenränder, Material-/Nebelbrüche, schwarze/weiße Props, Gras-Dichte, Straßen, Klippen) prüfen.
+### A. Ingame-Abnahme — erledigt für Canyon, Coast, Highlands
+Echte Screenshots aus Übersicht, Augenhöhe, Gras-Nahaufnahme, Basis und Kartenrand mit `tools/capture_map_views.py`
+(neu geschrieben: eigener Wine-Prefix, headless Gamescope, Loopback-Server, Steuerung über `hl2.exe -hijack`;
+kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen). Dabei gefunden und behoben:
 
-### B. Offene Unit-/Regressions-Tests in `pytest` (16 von 1785 Tests noch rot)
-Aktueller Stand unter `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 6 -q --tb=short`:  
-**`1765 passed, 16 failed, 4 skipped`**
+- **Schwarze Bäume/Büsche:** VRAD `-StaticPropPolys` ließ Blattkarten sich selbst verschatten. Laub exportiert jetzt
+  `disableselfshadowing 1` + `ignorenormals 1`; `lighttree04a/b/c` (Eichenblätter) bleiben auch damit schwarz und sind aus dem Katalog.
+- **Flach-graue Skybox-Berge:** `sky_camera` `fogstart`/`fogend` wurden durch 16 geteilt. Die Engine teilt selbst, alle
+  offiziellen Karten tragen dieselben Welt-Distanzen wie im `env_fog_controller` ein. Nicht wieder teilen.
+- **„Cordmuster" auf den Bergen:** Skybox-Zwillinge wiederholen die Textur jetzt alle 2048 statt 640 HU
+  (`SKYBOX_MOUNTAIN_REPEAT_FACTOR`).
+- **Grüner Meeresboden-Keil neben der Coast-Karte:** Skybox-Wasser deckt jetzt auch die Flanken geschlossener Kanten ab.
 
-Die 16 offenen Failures teilen sich klar in 2 Gruppen auf:
+- **Felswand-Raster behoben:** Gras, Canyon-Fels, Erde, Coast-Fels und Sand sind jetzt eigene Texturen
+  (`source/texture_synthesis.py`), beim ersten Kompilieren aus den Spieltexturen errechnet (~30 s, danach Cache in
+  `materials/terrain_generator/*_v1.vtf`) und in die BSP gepackt. Wiederholung 1280 statt 640 HU bei gleicher Schärfe.
+  Bei geänderten Rezepten das `_v1` im Namen hochzählen. Canyon-BSP ~77 MB statt ~50 MB. Keine Gesteinsschichten
+  einbacken: `$seamless_scale` dreht die Textur zwischen X- und Y-Wänden um 90°.
 
-1. **Veraltete Referenz-Digests / alte Soll-Konstanten (nach den absichtlichen Qualitäts-Upgrades zu aktualisieren):**
-   - `tests/test_wave2_analyzer_speed.py::test_canyon_paths_reference_digests_bit_exact` (`corridor_widths`-Digest)
-   - `tests/test_wave2_props_speed.py::test_canyon_props_bit_exact_sha256` (`len(props) == 1236` statt alt `642`)
-   - `tests/test_wave2_props_speed.py::test_measure_footprints_bit_exact_with_and_without_obstacles` (SHA256)
-   - `tests/test_wave2_props_speed.py::test_measure_footprints_shifted_obstacles_and_incremental_session_exactness` (SHA256)
-   - `tests/test_wave2_props_speed.py::test_canyon_props_and_footprints_speed_budget` (`len(props) == 1236` statt alt `642`)
-   - `tests/test_base_dressing.py::test_canyon_surface_grounds_bases_and_roads_with_seamless_dirt_while_keeping_cliff_rock` (prüft altes `surface.alpha_mask` am Base-Pad statt neuem `surface.path_alpha_mask`)
-   - `tests/test_base_dressing.py::test_default_lighting_balance_lifts_cool_ambient_and_rotates_sun` (prüft `sun_yaw_degrees == 138.0` statt neu `142.0`)
-   - `tests/test_empires_starter.py::test_atmosphere_entities_follow_the_official_map_pattern` (prüft altes festes `fogend == "26000"` statt dynamischem Skybox-`fogend = "42883.48"`)
-   - `tests/test_world_hull.py::test_perimeter_rims_pair_with_sky_and_cover_all_edges_and_corners` (`31` vs `30` Solid-Anzahl)
-   - `tests/test_world_hull.py::test_export_texture_frames_are_tangent_for_underlays_and_both_hulls`
+### B. Tests — komplett grün
+`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`: **1789 passed, 4 skipped** (~55 s). Echte Fehler darunter:
 
-2. **Echte technische Punkte zum Prüfen & sauber Nachjustieren:**
-   - `tests/test_stage1_export.py::test_default_starter_export_is_aligned_to_core_grid` (`compare_heightfield_to_export` meldet `mixed_power` wegen adaptiver Power-3/Power-2-Displacement-Tiles — prüfen, ob `compare_heightfield_to_export` gemischte Powers unterstützen soll).
-   - `tests/test_track_geometry.py::test_example_reachable_slope_band_is_measured_and_narrowed` (`band_fraction_off_route = 0.205` vs `< 0.145`; `band_fraction = 0.116` und `steeper_than_30_fraction = 0.058` sind grün).
-   - `tests/test_build_areas.py::test_floor_relief_is_bounded_deterministic_point_symmetric_and_keeps_pads_flat`
-   - `tests/test_terrain_core.py::test_terrain_004_canyon_follows_polyline_not_endpoint_chord` (`sample_world(0, -300) = 429.2 <= 500.0` auf 800×800-Mini-Testmap).
-   - `tests/test_terrain_appearance.py::test_sun_brightness_and_shadows_change_the_picture` (`p5 = 101.0` vs `0.75 * median = 99.0` nach Anhebung von `DEFAULT_AMBIENT_LIGHT` auf `245`; mit z. B. `sun 580` + `ambient 240` sollten sowohl `test_lighting_compile.py` als auch `test_terrain_appearance.py` gleichzeitig bestehen).
-   - `tests/test_map_tools_and_3d.py::test_moving_resource_base_and_plot_auto_updates_cleared_terrain` (besteht einzeln unter `QT_QPA_PLATFORM=offscreen`, lief nur unter `-n 6`-Last ins Timeout).
+- **Editor-Freeze:** Der Skybox-Ring wurde pro Kachel in Python ausgewertet (9 s je Aufbau, mehrfach pro Änderung).
+  `_eval_surface_grids` bündelt das: 0,7 s, Ergebnis bitgleich. Der Drag-Test war also kein Last-Problem.
+- **Floor-Relief kippte Begehbarkeit:** Bodenwellen schoben flache Trennhügel über die Talus-Schwelle, das
+  Walkability-Pass zog sie zur Klippe hoch. Die Schwelle misst jetzt die Landform ohne Relief.
+- **`mixed_power`:** Es gibt keine adaptiven Spielfeld-Tiles; `compare_heightfield_to_export` las die Skybox mit.
+- Referenz-Digests und alte Soll-Konstanten sind neu gesetzt. `band_fraction_off_route` ist bewusst auf `< 0.215` angehoben:
+  Die 34°-Straßenschultern liegen jetzt neben statt auf der Route; Gesamtanteil und Anteil über 30° sind strenger geprüft.
+
+## 3. Vegetation und Bedienmodi (2026-12-04)
+
+- `core/prop_distribution.py` trennt Fahrfläche (flach, trocken, mit Routen/Basen verbunden) von Waldgelände. Bäume stehen nur
+  außerhalb der Fahrfläche oder höchstens 620 HU vor Wand/Ufer/Kartenrand, nie einzeln (Ausnahme Mesa). `core/props.py` fragt
+  das zentral in `free()` ab.
+- Die Platzierung schlägt immer gleich viel vor; `tree_amount`, `bush_amount`, `rock_amount` × `cover_density / 2` dünnen nur
+  aus. Regler würfeln deshalb nichts neu. `open_grove_amount` (Standard 0) setzt Baumgruppen ins offene Feld.
+- Beispielkarte: 600 statt 1206 Props (offizielle Karten: höchstens 873). Alte Projekte übernehmen die neue Verteilung:
+  früher verschobene Props bleiben stehen, früher gelöschte passen nicht mehr zu den neuen Platzierungen.
+- Expertenmodus: Preset + Generator bleiben sichtbar, Rohwerte in Gruppen, wirkungslose Felder je Landschaft ausgeblendet
+  (`FIELDS_WITHOUT_EFFECT`). Noch nicht im Spiel geprüft.
+
+## 4. Offen
+
+- Highlands und Mesa nutzen weiter die Spieltexturen mit 640 HU Wiederholung.
+- Kein Bot-Match / `check_nav` auf dem neuen Stand (laut Absprache erst, wenn die Karten fertig sind).
+- Mesa und Islands wurden ingame nicht angesehen.

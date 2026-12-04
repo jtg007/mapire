@@ -169,11 +169,17 @@ class TerrainSettings:
     # corridor floors and pads stay untouched.
     wall_roughness_hu: float = 0.0
     # D-124 (``0`` = off): ``floor_hills_hu`` peak height of mounds on open ground (cover; route centres and
-    # pads stay flat), ``cover_density`` scales tree/rock groups beside the routes (only with props enabled),
+    # pads stay flat), ``cover_density`` is the overall prop amount (0 = no props, 2 = normal),
     # ``route_path_jitter_hu`` makes the visible path ragged, ``edge_ridge_hu`` raises a skyline ridge at the
     # map edge.
     floor_hills_hu: float = 0.0
     cover_density: float = 0.0
+    # Amount per prop family relative to ``cover_density`` (1 = normal, 0 = none).  Trees stand where vehicles do
+    # not drive; ``open_grove_amount`` (0..1) adds compact groves to the open field as cover.
+    tree_amount: float = 1.0
+    bush_amount: float = 1.0
+    rock_amount: float = 1.0
+    open_grove_amount: float = 0.0
     route_path_jitter_hu: float = 0.0
     edge_ridge_hu: float = 0.0
     # D-125 (appearance only, ``0`` = off): ``route_track_width_hu`` lays wheel-track decals along the
