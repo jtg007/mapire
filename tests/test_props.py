@@ -361,3 +361,44 @@ def test_prop_catalog_blocks_broken_vrad_and_ssbump_models_across_all_ecologies(
                     assert banned not in lower, f"{catalog_name}.{kind} contains banned model {entry.model}"
                 if "rockcliff_cluster" in lower:
                     assert entry.skin != 0, f"{catalog_name}.{kind} uses broken $ssbump skin 0 on {entry.model}"
+
+
+def test_max_sliders_export_stays_safely_below_source_4096_static_prop_limit() -> None:
+    """Even at maximum vegetation sliders, total exported prop_static (gameplay + dressing + 3D skybox) stays < 4096."""
+
+    from dataclasses import replace
+
+    from core import ReplaceTerrain, load_project
+    from core.analysis.footprints import measure_footprints, solid_prop_obstacles
+    from source import EmpiresStarterProfile, build_empires_starter_document
+    from source.empires_starter import MAX_EXPORT_STATIC_PROPS
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "canyon_paths.project.json"
+    base_state = load_project(example)
+    max_state = replace(
+        base_state,
+        terrain_settings=replace(
+            base_state.terrain_settings,
+            cover_density=4.0,
+            tree_amount=2.0,
+            bush_amount=2.0,
+            rock_amount=2.0,
+            field_tree_amount=1.0,
+        ),
+    )
+    terrain = generate_terrain(max_state)
+    committed = ReplaceTerrain(terrain).apply(max_state)
+    props = propose_props(committed, terrain.heightfield)
+    assert len(props) <= MAX_PROPS
+
+    # Base and build-plot footprints must still fit cleanly with dense max-slider forests.
+    obs = solid_prop_obstacles(committed, terrain.heightfield)
+    assert measure_footprints(committed, terrain.heightfield, obstacles=obs).all_fit
+
+    doc = build_empires_starter_document(
+        committed,
+        terrain,
+        EmpiresStarterProfile(prop_density=1.0, enable_3d_skybox=True),
+    ).require_document()
+    total_static_props = sum(1 for e in doc.entities if e.classname == "prop_static")
+    assert len(props) < total_static_props <= MAX_EXPORT_STATIC_PROPS < 4096

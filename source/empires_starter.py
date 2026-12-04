@@ -86,6 +86,10 @@ NF = Faction.NF
 
 BUILDING_LAYOUTS: tuple[str, ...] = ("behind", "across")
 
+# Hard safety cap on total exported ``prop_static`` entities (gameplay + vista blockade + base dressing +
+# 3D skybox) so compiled maps always stay safely below Source Engine's 4096 static-prop lump limit.
+MAX_EXPORT_STATIC_PROPS = 3600
+
 # Vehicle factory classnames, evidenced by the entity lump of the official map
 # ``emp_vehicletraining_2013.bsp`` (both ``emp_building_imp_vehiclefactory`` and
 # ``emp_building_nf_vehiclefactory`` appear as ``classname`` values, with
@@ -1878,8 +1882,10 @@ def build_empires_starter_document(
             )
             entities.append(synced_sky_camera)
             if skybox_3d.prop_entities:
-                entities.extend(skybox_3d.prop_entities)
-                prop_count += len(skybox_3d.prop_entities)
+                remaining_static_budget = max(0, MAX_EXPORT_STATIC_PROPS - prop_count)
+                skybox_props = skybox_3d.prop_entities[:remaining_static_budget]
+                entities.extend(skybox_props)
+                prop_count += len(skybox_props)
         vista_clips = build_vista_clip_brushes(
             field, vista_openings, ids=ids, visgroup_id=_HULL_GROUP.id
         )

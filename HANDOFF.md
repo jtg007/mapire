@@ -80,13 +80,17 @@ kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen)
 
 ## 3. Vegetation und Bedienmodi (2026-12-04)
 
-- `core/prop_distribution.py` trennt Fahrfläche (flach, trocken, mit Routen/Basen verbunden) von Waldgelände. Bäume stehen nur
-  außerhalb der Fahrfläche oder höchstens 620 HU vor Wand/Ufer/Kartenrand, nie einzeln (Ausnahme Mesa). `core/props.py` fragt
-  das zentral in `free()` ab.
-- Die Platzierung schlägt immer gleich viel vor; `tree_amount`, `bush_amount`, `rock_amount` × `cover_density / 2` dünnen nur
-  aus. Regler würfeln deshalb nichts neu. `field_tree_amount` (Standard 0,5) streut einzelne Bäume und Paare ins offene Feld.
-- Beispielkarte: 600 statt 1206 Props (offizielle Karten: höchstens 873). Alte Projekte übernehmen die neue Verteilung:
-  früher verschobene Props bleiben stehen, früher gelöschte passen nicht mehr zu den neuen Platzierungen.
+- `core/prop_distribution.py` trennt Fahrfläche (flach, trocken, mit Routen/Basen verbunden) von Waldgelände. Nicht befahrbare
+  grüne Zwischenhügel/Plateaus (`~drivable`, Steigung ≤ 24°) und Hangnischen/Waldränder (bis 620 HU vor Wand/Ufer/Kartenrand)
+  erhalten dichte, mehrstufige Waldgruppen (`tree` + `tree_small` + `bush`) mit ineinandergreifenden Kronen; steile Felswände,
+  Routen, Sichtlinien-Korridore, Basen und Build-Plots bleiben frei. `core/props.py` fragt das zentral in `free()` ab.
+- Die Platzierung schlägt einen erweiterten deterministischen Kandidatenpool vor (`MAX_PROPS = 3200`, Export-Sicherheitsdeckel
+  `MAX_EXPORT_STATIC_PROPS = 3600` inkl. Base-Dressing & 3D-Skybox, sicher unter Source's 4096-Limit); `tree_amount`,
+  `bush_amount`, `rock_amount` × `cover_density / 2` dünnen die sortierte Liste nur aus, ohne Positionen neu zu würfeln.
+  Standardwerte liefern spürbar bewaldete Hügel/Waldränder (~880–1110 Props auf großen Karten), volle Regler skalieren
+  kontinuierlich bis ~1900–2500 Vegetations-Props. `field_tree_amount` (Standard 0,5) streut einzelne Bäume/Paare ins offene Feld.
+- Alte Projekte übernehmen die neue Verteilung: früher verschobene Props bleiben stehen, früher gelöschte passen nicht mehr zu
+  den neuen Platzierungen.
 - Expertenmodus: Preset + Generator bleiben sichtbar, Rohwerte in Gruppen, wirkungslose Felder je Landschaft ausgeblendet
   (`FIELDS_WITHOUT_EFFECT`). Noch nicht im Spiel geprüft.
 

@@ -10,9 +10,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from core import TerrainSettings, TerrainStyle, generate_terrain, load_project
+from core import Base, Faction, Point2D, Route, RouteType, TerrainSettings, TerrainStyle, generate_terrain, load_project
 from core.prop_distribution import FIELD_LANE_HALF_HU, TREE_FRINGE_HU, WOOD_LINK_HU, drivable_ground, field_tree_spots
-from core.props import ROCK_KINDS, TREE_KINDS, _protected_distance, _slope_degrees, propose_props
+from core.props import MAX_PROPS, ROCK_KINDS, SOLID_ROUTE_CLEARANCE_HU, TREE_KINDS, _protected_distance, _slope_degrees, propose_props
 from core.random_variant import generate_random_layout
 from core.serialization import project_from_dict, project_to_dict
 from ui.project_controller import new_project_state
@@ -139,3 +139,131 @@ def test_amounts_round_trip_and_old_projects_get_the_normal_amount() -> None:
         del data["terrain_settings"][name]
     old = project_from_dict(data).terrain_settings
     assert (old.tree_amount, old.bush_amount, old.rock_amount, old.field_tree_amount) == (1.0, 1.0, 1.0, 0.5)
+
+
+def test_high_sliders_scale_monotonically_without_rerolling_and_reach_dense_forests() -> None:
+    state = load_project(EXAMPLE)
+    field = generate_terrain(state).heightfield
+    steps = (
+        (2.0, 0.5, 0.5),
+        (2.0, 1.0, 1.0),
+        (2.0, 2.0, 2.0),
+        (4.0, 1.5, 1.5),
+        (4.0, 2.0, 2.0),
+    )
+    prev_wood_trees: set[str] = set()
+    counts: list[int] = []
+    veg_counts: list[int] = []
+    for cover_density, tree_amount, bush_amount in steps:
+        props = propose_props(
+            _with(state, cover_density=cover_density, tree_amount=tree_amount, bush_amount=bush_amount),
+            field,
+        )
+        assert len(props) <= MAX_PROPS
+        wood_trees = {p.placement_id for p in props if p.kind_id in TREE_KINDS and p.zone != "field"}
+        assert prev_wood_trees <= wood_trees
+        prev_wood_trees = wood_trees
+        counts.append(len(wood_trees))
+        veg_counts.append(sum(1 for p in props if p.kind_id in TREE_KINDS or p.kind_id == "bush"))
+    # Strict growth across every upward step all the way to max sliders.
+    assert counts[0] < counts[1] < counts[2] < counts[3] < counts[4]
+    assert counts[4] >= int(counts[1] * 1.9)
+    assert veg_counts[-1] >= 1800
+
+
+def test_non_drivable_divider_hills_between_routes_receive_dense_multi_tier_forests() -> None:
+    look = next(item for item in LOOKS if item.key == "canyon")
+    base_state = new_project_state(seed=7)
+    state = replace(
+        base_state,
+        map_width_hu=28672.0,
+        map_height_hu=20480.0,
+        be_base=Base(Faction.BE, -10240.0, 0.0),
+        nf_base=Base(Faction.NF, 10240.0, 0.0),
+        routes=(
+            Route(
+                route_id="r1",
+                route_type=RouteType.MAIN,
+                width_hu=1024.0,
+                points=(
+                    Point2D(-10240.0, 0.0),
+                    Point2D(-4000.0, 4500.0),
+                    Point2D(0.0, 0.0),
+                    Point2D(4000.0, -4500.0),
+                    Point2D(10240.0, 0.0),
+                ),
+            ),
+            Route(
+                route_id="r2",
+                route_type=RouteType.MAIN,
+                width_hu=1024.0,
+                points=(
+                    Point2D(-10240.0, 0.0),
+                    Point2D(-4000.0, -4500.0),
+                    Point2D(0.0, 0.0),
+                    Point2D(4000.0, 4500.0),
+                    Point2D(10240.0, 0.0),
+                ),
+            ),
+            Route(route_id="r3", route_type=RouteType.SIDE, width_hu=768.0, points=(Point2D(-4000.0, 4500.0), Point2D(4000.0, 4500.0))),
+            Route(route_id="r4", route_type=RouteType.SIDE, width_hu=768.0, points=(Point2D(-4000.0, -4500.0), Point2D(4000.0, -4500.0))),
+        ),
+        terrain_settings=replace(
+            base_state.terrain_settings,
+            style=look.style,
+            terrain_height_hu=look.default_height_hu,
+            cover_density=2.0,
+            **dict((*look.shaping, *look.extra_settings)),
+        ),
+    )
+    field = generate_terrain(state).heightfield
+    slope = _slope_degrees(field)
+    _pad, _other, base_dist, _ratio, route_edge = _protected_distance(state, field.values.shape, field)
+    drivable = drivable_ground(field, slope, route_edge, base_dist, None)
+    cell_w = field.world_width_hu / (field.grid_width - 1)
+    cell_h = field.world_height_hu / (field.grid_height - 1)
+
+    def _interior_hill_props(props):
+        result = []
+        for p in props:
+            if abs(p.x) < 6000.0 and abs(p.y) < 5500.0:
+                col = max(0, min(field.grid_width - 1, int(round((p.x + field.world_width_hu / 2.0) / cell_w))))
+                row = max(0, min(field.grid_height - 1, int(round((p.y + field.world_height_hu / 2.0) / cell_h))))
+                if not drivable[row, col]:
+                    result.append(p)
+        return result
+
+    default_props = propose_props(state, field)
+    max_props = propose_props(_with(state, cover_density=4.0, tree_amount=2.0, bush_amount=2.0), field)
+    default_hill = _interior_hill_props(default_props)
+    max_hill = _interior_hill_props(max_props)
+
+    assert len(max_props) <= MAX_PROPS
+    assert sum(1 for p in max_props if p.kind_id in TREE_KINDS or p.kind_id == "bush") >= 1800
+    assert {p.kind_id for p in default_hill} >= {"tree", "tree_small", "bush"}
+    default_hill_trees = [p for p in default_hill if p.kind_id in TREE_KINDS]
+    max_hill_trees = [p for p in max_hill if p.kind_id in TREE_KINDS]
+    assert len(default_hill_trees) >= 80
+    assert len(max_hill_trees) >= 170
+    assert len(max_hill_trees) > len(default_hill_trees) * 1.8
+
+    # Steep cliff faces, routes, and bases stay 100% clear of trees even at maximum sliders.
+    half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
+    step = 112.0
+    for tree in (p for p in max_props if p.kind_id in TREE_KINDS and p.zone != "field"):
+        gx = (
+            field.sample_world(min(tree.x + step, half_w), tree.y)
+            - field.sample_world(max(tree.x - step, -half_w), tree.y)
+        ) / (2.0 * step)
+        gy = (
+            field.sample_world(tree.x, min(tree.y + step, half_h))
+            - field.sample_world(tree.x, max(tree.y - step, -half_h))
+        ) / (2.0 * step)
+        assert math.degrees(math.atan(math.hypot(gx, gy))) <= 31.0
+        col = max(0, min(field.grid_width - 1, int(round((tree.x + half_w) / cell_w))))
+        row = max(0, min(field.grid_height - 1, int(round((tree.y + half_h) / cell_h))))
+        if tree.zone == "cover":
+            assert route_edge[row, col] >= 0.0
+        else:
+            assert route_edge[row, col] >= SOLID_ROUTE_CLEARANCE_HU - 140.0
+        assert base_dist[row, col] >= 1550.0

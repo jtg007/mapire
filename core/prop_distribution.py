@@ -22,10 +22,11 @@ from .terrain.noise import _rng, smooth_value_noise
 from .terrain.walkability import _label_mask
 
 DRIVABLE_MAX_SLOPE_DEGREES = 18.0   # gentler ground connected to the routes counts as vehicle space
-MIN_OBSTACLE_AREA_HU2 = 1.6e6       # smaller steep spots inside the field are bumps, not walls with a tree line
+MIN_OBSTACLE_AREA_HU2 = 4.5e5       # smaller steep spots inside the field are bumps, not divider hills or walls
 TREE_FRINGE_HU = 620.0              # depth of the tree line in front of a wall or shore
 WOOD_WAVELENGTH_HU = 3000.0         # size of one wood / one clearing
-WOOD_NOISE_MIN = 0.38               # below: clearing
+WOOD_NOISE_MIN = 0.38               # below: clearing along the driving-area fringe
+HILL_WOOD_NOISE_MIN = 0.12          # undrivable hills/plateaus stay broadly forestable; thinning carves clearings
 WOOD_LINK_HU = 950.0                # trees closer than this belong to the same wood
 WOOD_MIN_TREES = 3                  # smaller leftovers are scattered single trees and are dropped
 
@@ -36,8 +37,16 @@ FIELD_LANE_HALF_HU = 640.0          # kept free on both sides of every route cen
 FIELD_SPOT_GAP_HU = 1300.0          # between spot centres
 
 # Share of the proposed placements removed per unit of amount: amount 1 keeps ``1 - x``, amount 2 ``1 - x**2``, ...
-# Calibrated so a normal 22k-28k map lands at 250-650 props; official Empires maps carry 0-873.
-_REMOVED_AT_NORMAL = {"tree": 0.3, "tree_small": 0.3, "bush": 0.45, "rock_medium": 0.3, "rock_large": 0.3, "cliff_rock": 0.3}
+# Calibrated so normal (amount 1) yields cohesive forested hills & edges while turning sliders up to maximum
+# (cover_density=4, tree_amount=2 -> amount 4) continuously scales up into dense woodland without re-rolling.
+_REMOVED_AT_NORMAL = {
+    "tree": 0.60,
+    "tree_small": 0.60,
+    "bush": 0.65,
+    "rock_medium": 0.30,
+    "rock_large": 0.30,
+    "cliff_rock": 0.30,
+}
 
 
 def keep_fraction(kind_id: str, amount: float) -> float:
@@ -112,7 +121,7 @@ def tree_ground_mask(field: HeightField, noise: np.ndarray, drivable: np.ndarray
     obstacles = ~drivable
     obstacles[[0, -1], :] = obstacles[:, [0, -1]] = True  # the map border stops vehicles like a wall does
     fringe = drivable & _within(obstacles, TREE_FRINGE_HU, cell_w, cell_h) & (pad_clearance >= 0.0)
-    return (noise >= WOOD_NOISE_MIN) & (~drivable | fringe)
+    return ((~drivable) & (noise >= HILL_WOOD_NOISE_MIN)) | (fringe & (noise >= WOOD_NOISE_MIN))
 
 
 def field_tree_spots(
@@ -199,10 +208,15 @@ def thin_placements(field: HeightField, noise: np.ndarray, placed: list, amounts
         rank = {index: coherent(pairs[index][0]) for index in members}
         if kind_id == "bush":
             solids = np.array([(prop.x, prop.y) for index in sorted(kept) for prop in pairs[index]]).reshape(-1, 2)
-            for index in members:
-                prop = pairs[index][0]
-                if len(solids) and float(np.hypot(solids[:, 0] - prop.x, solids[:, 1] - prop.y).min()) <= 520.0:
-                    rank[index] += 1.0
+            if len(solids):
+                sx, sy = solids[:, 0], solids[:, 1]
+                lim2 = 520.0 * 520.0
+                for index in members:
+                    prop = pairs[index][0]
+                    dx = sx - prop.x
+                    dy = sy - prop.y
+                    if float((dx * dx + dy * dy).min()) <= lim2:
+                        rank[index] += 1.0
         count = int(round(keep_fraction(kind_id, amounts[kind_id]) * len(members)))
         kept.update(sorted(members, key=lambda index: (-rank[index], index))[:count])
     return [prop for index, pair in enumerate(pairs) if index in kept for prop in pair]
