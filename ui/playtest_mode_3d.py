@@ -11,7 +11,8 @@ import math
 import time
 
 import numpy as np
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, QPointF, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QWidget
 
 from core.playtest_sim import (
@@ -400,6 +401,79 @@ class PlaytestModeBar(QFrame):
             act.setChecked(vid == spec.vehicle_id)
 
 
+def draw_playtest_reticle(painter: QPainter, rect: QRect, state: PlaytestState | None) -> None:
+    """Paint a crisp Empires-style crosshair (Walk) or gunner reticle + hull/turret diagram (Drive)."""
+
+    if state is None or state.mode is PlaytestMode.EDITOR:
+        return
+    cx = rect.center().x()
+    cy = rect.center().y()
+    painter.save()
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    if state.mode is PlaytestMode.WALK:
+        # Clean Source-style 4-tick crosshair
+        shadow_pen = QPen(QColor(0, 0, 0, 165), 3.0)
+        main_pen = QPen(QColor(232, 246, 236, 220), 1.5)
+        for pen in (shadow_pen, main_pen):
+            painter.setPen(pen)
+            painter.drawLine(cx - 10, cy, cx - 4, cy)
+            painter.drawLine(cx + 4, cy, cx + 10, cy)
+            painter.drawLine(cx, cy - 10, cx, cy - 4)
+            painter.drawLine(cx, cy + 4, cx, cy + 10)
+        painter.restore()
+        return
+
+    spec = get_vehicle_spec(state.vehicle_id)
+    # Gunner aiming reticle (shown in 1st-person and subtly in 3rd-person for armed vehicles)
+    if spec.has_turret:
+        col = QColor(94, 214, 128, 225) if state.hull_down_clear else QColor(240, 108, 78, 225)
+        shadow = QPen(QColor(0, 0, 0, 170), 3.0)
+        fg = QPen(col, 1.6)
+        gap = 7 if not state.third_person else 10
+        arm = 18 if not state.third_person else 14
+        for pen in (shadow, fg):
+            painter.setPen(pen)
+            painter.drawLine(cx - arm, cy, cx - gap, cy)
+            painter.drawLine(cx + gap, cy, cx + arm, cy)
+            painter.drawLine(cx, cy - arm + 4, cx, cy - gap)
+            painter.drawLine(cx, cy + gap, cx, cy + arm - 2)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(col)
+        painter.drawEllipse(QPointF(cx, cy), 2.2, 2.2)
+
+    # Empires-style mini Hull-vs-Turret alignment widget (bottom-right above telemetry bar)
+    ind_r = 26.0
+    ix = float(rect.right()) - 46.0
+    iy = float(rect.bottom()) - 72.0
+    painter.setPen(QPen(QColor(255, 255, 255, 55), 1.2))
+    painter.setBrush(QColor(16, 18, 22, 185))
+    painter.drawEllipse(QPointF(ix, iy), ind_r, ind_r)
+
+    # Turret always points straight UP in the indicator; hull rotates by (hull_yaw - turret_yaw)
+    rel_hull_deg = state.yaw_deg - state.turret_yaw_deg
+    painter.save()
+    painter.translate(ix, iy)
+    painter.rotate(rel_hull_deg)
+    painter.setPen(QPen(QColor(180, 200, 175, 210), 1.5))
+    painter.setBrush(QColor(88, 118, 86, 150))
+    painter.drawRoundedRect(-9, -15, 18, 30, 3, 3)
+    # Front-of-hull bright marker
+    painter.setPen(QPen(QColor(240, 220, 120, 240), 2.2))
+    painter.drawLine(-6, -15, 6, -15)
+    painter.restore()
+
+    # Forward turret barrel line (pointing straight up = camera aim direction)
+    if spec.has_turret:
+        painter.setPen(QPen(QColor(120, 230, 150, 235), 2.0))
+        painter.drawLine(QPointF(ix, iy), QPointF(ix, iy - 21.0))
+        painter.setBrush(QColor(120, 230, 150, 235))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(ix, iy), 4.0, 4.0)
+
+    painter.restore()
+
+
 class PlaytestTelemetryHud(QFrame):
     """Compact bottom-center live telemetry strip shown during Walk / Tank playtest."""
 
@@ -450,9 +524,9 @@ class PlaytestTelemetryHud(QFrame):
             self._last_text = text
             self._label.setText(text)
             self._hint.setText(
-                "WASD Drive · Drag Aim · Space Brake · Wheel/C 1st/3rd · [ ] Vehicle · R Unstuck · Esc Exit"
+                "WASD Drive · Mouse Aim · Space Brake · F/C/Wheel 1st/3rd · [ ] Vehicle · R Unstuck · Alt Cursor · Esc Exit"
                 if state.mode is PlaytestMode.TANK
-                else "WASD Walk · Shift Sprint · Space Jump · Ctrl Crouch · Drag Look · Esc Exit"
+                else "WASD Walk · Mouse Look · Shift Sprint · Space Jump · Ctrl Crouch · Alt Cursor · Esc Exit"
             )
         if not self.isVisible():
             self.adjustSize()
@@ -688,6 +762,7 @@ __all__ = [
     "build_tank_preview_mesh",
     "build_vehicle_mdl_instances",
     "capture_camera_snapshot",
+    "draw_playtest_reticle",
     "format_playtest_telemetry",
     "restore_camera_snapshot",
     "rotation_matrix_to_source_angles",

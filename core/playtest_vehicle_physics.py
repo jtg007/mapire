@@ -192,8 +192,17 @@ def step_vehicle_vphysics(
     )
 
     vspec = get_vehicle_spec(state.vehicle_id)
-    steer = max(-1.0, min(1.0, float(inp.right)))
+    steer_target = max(-1.0, min(1.0, float(inp.right)))
     throttle = max(-1.0, min(1.0, float(inp.forward)))
+
+    # Smooth Empires steering-wheel ramp (matches slowsteeringrate / steeringRestRateSlow)
+    steer_rate = 5.2 if abs(steer_target) > 0.05 else 6.5
+    steer_delta = steer_target - state.steer_angle
+    max_steer_step = steer_rate * dt
+    if abs(steer_delta) <= max_steer_step:
+        steer_angle = steer_target
+    else:
+        steer_angle = state.steer_angle + math.copysign(max_steer_step, steer_delta)
 
     g_eff = INFANTRY_GRAVITY_HU_S2 * (1.0 + vspec.add_gravity)
 
@@ -215,15 +224,19 @@ def step_vehicle_vphysics(
     if not grounded:
         eff_turn_rate = 0.0
     elif vspec.tracked:
-        pivot_factor = 0.60 + 0.40 * min(1.0, abs_fwd / 110.0)
+        pivot_factor = 0.72 + 0.28 * min(1.0, abs_fwd / 95.0)
         eff_turn_rate = vspec.turn_rate_deg_s * pivot_factor * steer_scale * max(0.25, probe_now.wheel_contact)
     else:
-        roll_factor = min(1.0, abs_fwd / 72.0)
-        eff_turn_rate = vspec.turn_rate_deg_s * roll_factor * steer_scale * max(0.20, probe_now.wheel_contact)
+        # Wheeled vehicles turn cleanly when rolling; handbrake + steer tightens drift turn
+        roll_factor = min(1.0, abs_fwd / 58.0)
+        handbrake_boost = 1.28 if (inp.jump and abs_fwd > 120.0) else 1.0
+        eff_turn_rate = vspec.turn_rate_deg_s * roll_factor * steer_scale * handbrake_boost * max(0.20, probe_now.wheel_contact)
 
-    steer_sign = -1.0 if v_fwd < -18.0 else 1.0
-    hull_yaw = _normalize_angle(state.yaw_deg + steer * steer_sign * eff_turn_rate * dt)
-    turret_yaw = _normalize_angle(state.turret_yaw_deg + inp.look_yaw_delta_deg)
+    steer_sign = -1.0 if v_fwd < -14.0 else 1.0
+    d_hull_yaw = steer_angle * steer_sign * eff_turn_rate * dt
+    hull_yaw = _normalize_angle(state.yaw_deg + d_hull_yaw)
+    # 1:1 Empires behavior: turret/camera rides on the chassis and rotates with hull turn + free mouse aim!
+    turret_yaw = _normalize_angle(state.turret_yaw_deg + d_hull_yaw + inp.look_yaw_delta_deg)
 
     fx, fy = _forward_xy(hull_yaw)
     rx, ry = _right_xy(hull_yaw)
@@ -445,6 +458,7 @@ def step_vehicle_vphysics(
         wheel_contact=probe_next.wheel_contact,
         belly_clearance_hu=probe_next.belly_clearance_hu,
         lateral_speed_hu_s=v_lat,
+        steer_angle=steer_angle,
     )
 
 

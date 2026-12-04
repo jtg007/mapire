@@ -163,6 +163,8 @@ class PlaytestState:
     wheel_contact: float = 1.0
     belly_clearance_hu: float = 18.0
     lateral_speed_hu_s: float = 0.0
+    steer_angle: float = 0.0
+    eye_height_hu: float = INFANTRY_EYE_STAND_HU
 
     @property
     def speed_kmh(self) -> float:
@@ -547,6 +549,13 @@ def _step_walk(state: PlaytestState, world: PlaytestWorld, inp: PlaytestInput, d
         else:
             traction = TractionState.OK
 
+    target_eye_h = INFANTRY_EYE_CROUCH_HU if crouching else INFANTRY_EYE_STAND_HU
+    eye_step = 260.0 * dt
+    if abs(target_eye_h - state.eye_height_hu) <= eye_step:
+        eye_h = target_eye_h
+    else:
+        eye_h = state.eye_height_hu + math.copysign(eye_step, target_eye_h - state.eye_height_hu)
+
     speed = math.hypot((cand_x - state.x) / dt, (cand_y - state.y) / dt)
     return PlaytestState(
         mode=PlaytestMode.WALK,
@@ -572,6 +581,7 @@ def _step_walk(state: PlaytestState, world: PlaytestWorld, inp: PlaytestInput, d
         gun_elevation_deg=-pitch,
         hull_down_clear=True,
         hit_border=hit_border,
+        eye_height_hu=eye_h,
     )
 
 
@@ -726,8 +736,8 @@ def playtest_camera_pose(
             fov_deg=62.0,
         )
 
-    # Infantry 1st-person view
-    eye_h = INFANTRY_EYE_CROUCH_HU if state.crouching else INFANTRY_EYE_STAND_HU
+    # Infantry 1st-person view (smooth crouch eye-height transition)
+    eye_h = state.eye_height_hu if state.eye_height_hu > 0.0 else (INFANTRY_EYE_CROUCH_HU if state.crouching else INFANTRY_EYE_STAND_HU)
     eye = (state.x, state.y, (state.z + eye_h) * zs)
     yaw = state.yaw_deg
     pitch = state.look_pitch_deg

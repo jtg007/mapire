@@ -26,7 +26,7 @@ import time
 import numpy as np
 from shiboken6 import VoidPtr
 from PySide6.QtCore import QPointF, QRect, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QImage, QKeySequence, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QPainter, QShortcut, QSurfaceFormat, QVector3D
+from PySide6.QtGui import QColor, QCursor, QImage, QKeySequence, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QPainter, QShortcut, QSurfaceFormat, QVector3D
 from PySide6.QtOpenGL import (
     QOpenGLBuffer,
     QOpenGLFramebufferObject,
@@ -136,6 +136,7 @@ from .playtest_mode_3d import (
     PlaytestTelemetryHud,
     build_tank_preview_mesh,
     build_vehicle_mdl_instances,
+    draw_playtest_reticle,
 )
 from .lane_geometry import bend_lane, simplify_route
 from .map_layers import (
@@ -476,6 +477,9 @@ class _GLCanvas3D(QWidget):
         self.show_grass = True
         self.in_game_mode = False
         self._playtest_active = False
+        self._playtest_mouselook_unlocked = False
+        self._playtest_ignore_warp = False
+        self._playtest_last_mouse: QPointF | None = None
         self.z_scale = 1.0
         self._shadow_map = GLShadowMap()
         self._shadow_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] = (
@@ -1348,6 +1352,10 @@ class _GLCanvas3D(QWidget):
         painter = QPainter(self)
         if self._last_frame is not None:
             painter.drawImage(QRect(0, 0, self.width(), self.height()), self._last_frame)
+            if self._playtest_active:
+                parent = self.parentWidget()
+                if isinstance(parent, TerrainViewport3D):
+                    draw_playtest_reticle(painter, self.rect(), parent._playtest.state)
         else:
             painter.fillRect(self.rect(), QColor("#151618"))
             painter.setPen(QColor("#848a96"))
@@ -2754,10 +2762,38 @@ class _GLCanvas3D(QWidget):
         arr = np.asarray(rows, dtype=np.float32)
         self.set_tool_overlay_mesh(ColoredMesh(arr, int(arr.shape[0])))
 
+    def _supports_cursor_warp(self) -> bool:
+        app = QApplication.instance()
+        if app is None:
+            return False
+        plat = app.platformName().lower()
+        return plat not in ("wayland", "offscreen", "minimal")
+
+    def set_playtest_mouselook(self, active: bool, *, unlocked: bool = False) -> None:
+        self._playtest_active = bool(active)
+        self._playtest_mouselook_unlocked = bool(unlocked)
+        self._playtest_last_mouse = None
+        if active and not unlocked and self._supports_cursor_warp():
+            self.setCursor(Qt.CursorShape.BlankCursor)
+            self._warp_cursor_to_center()
+        else:
+            self.setCursor(Qt.CursorShape.CrossCursor if (active and not unlocked) else Qt.CursorShape.ArrowCursor)
+
+    def _warp_cursor_to_center(self) -> None:
+        if not self._supports_cursor_warp() or self.width() <= 2 or self.height() <= 2:
+            return
+        center_local = QPointF(self.width() * 0.5, self.height() * 0.5)
+        self._playtest_ignore_warp = True
+        self._playtest_last_mouse = center_local
+        QCursor.setPos(self.mapToGlobal(center_local.toPoint()))
+
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API name
         self.setFocus()
         self._last_pos = event.position()
         if self._playtest_active:
+            if self._playtest_mouselook_unlocked:
+                self.set_playtest_mouselook(True, unlocked=False)
+                return
             if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
                 self._drag_mode = "playtest_look"
             return
@@ -2939,6 +2975,25 @@ class _GLCanvas3D(QWidget):
             self.update()
             return
         if self._playtest_active:
+            if self._playtest_mouselook_unlocked:
+                self._playtest_last_mouse = pos
+                return
+            if self._playtest_ignore_warp:
+                self._playtest_ignore_warp = False
+                self._playtest_last_mouse = pos
+                return
+            if self._playtest_last_mouse is None:
+                self._playtest_last_mouse = pos
+                return
+            dx = pos.x() - self._playtest_last_mouse.x()
+            dy = pos.y() - self._playtest_last_mouse.y()
+            self._playtest_last_mouse = pos
+            if dx or dy:
+                parent = self.parentWidget()
+                if isinstance(parent, TerrainViewport3D):
+                    parent._handle_playtest_look(dx, dy)
+                if self._supports_cursor_warp():
+                    self._warp_cursor_to_center()
             return
         if self._claiming_left_drag:
             if pos == self._last_pos:
@@ -3044,13 +3099,20 @@ class _GLCanvas3D(QWidget):
                 event.accept()
                 return
         if self._playtest_active:
+            if event.isAutoRepeat():
+                event.accept()
+                return
             parent = self.parentWidget()
             if key == Qt.Key.Key_Escape:
                 if isinstance(parent, TerrainViewport3D):
                     parent.set_playtest_mode(PlaytestMode.EDITOR)
                 event.accept()
                 return
-            if key == Qt.Key.Key_C and not (event.modifiers() & _COMMAND_MODIFIERS):
+            if key in (Qt.Key.Key_Alt, Qt.Key.Key_Tab):
+                self.set_playtest_mouselook(True, unlocked=not self._playtest_mouselook_unlocked)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_C, Qt.Key.Key_F) and not (event.modifiers() & _COMMAND_MODIFIERS):
                 if isinstance(parent, TerrainViewport3D):
                     parent.toggle_playtest_tank_camera()
                 event.accept()
@@ -3127,6 +3189,9 @@ class _GLCanvas3D(QWidget):
 
     def keyReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if self._playtest_active:
+            if event.isAutoRepeat():
+                event.accept()
+                return
             parent = self.parentWidget()
             if isinstance(parent, TerrainViewport3D):
                 key = event.key()
@@ -3156,6 +3221,7 @@ class _GLCanvas3D(QWidget):
         super().focusOutEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self._playtest_last_mouse = None
         self.hovered.emit(None)
         self.terrain_hovered.emit(None, None)
         super().leaveEvent(event)
@@ -4868,7 +4934,7 @@ class TerrainViewport3D(QWidget):
             self._playtest_timer.stop()
             was_active = self._playtest.stop(self.canvas.camera)
             self._playtest_world = None
-            self.canvas._playtest_active = False
+            self.canvas.set_playtest_mouselook(False)
             self.canvas.set_playtest_vehicle_mesh(None)
             if was_active:
                 self.canvas.z_scale = self._playtest_saved_z_scale
@@ -4893,7 +4959,7 @@ class TerrainViewport3D(QWidget):
             self.z_scale_button.setText("Height 1×")
             self.canvas._shadow_map.mark_dirty()
         self._playtest_world = world
-        self.canvas._playtest_active = True
+        self.canvas.set_playtest_mouselook(True, unlocked=False)
         self.cursor_hud.setVisible(False)
         self._playtest.start(
             mode,

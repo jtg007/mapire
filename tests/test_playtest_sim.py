@@ -90,8 +90,10 @@ def test_infantry_walk_eye_height_crouch_sprint_and_jump() -> None:
     st_sprint = step_playtest(st, world, PlaytestInput(forward=1.0, sprint=True), 0.05)
     assert st_sprint.y > st_walk.y > st.y
 
-    # Crouch lowers eye height to 28 HU
-    st_crouch = step_playtest(st, world, PlaytestInput(crouch=True), 0.05)
+    # Crouch smoothly lowers eye height to 28 HU
+    st_crouch = st
+    for _ in range(5):
+        st_crouch = step_playtest(st_crouch, world, PlaytestInput(crouch=True), 0.05)
     pose_crouch = playtest_camera_pose(st_crouch, world)
     assert st_crouch.crouching is True
     assert math.isclose(pose_crouch.eye[2], 120.0 + INFANTRY_EYE_CROUCH_HU, abs_tol=1e-3)
@@ -319,7 +321,46 @@ def test_empires_vphysics_high_centering_nose_dig_side_slip_flood_and_steering()
     tank_still = create_playtest_state(flat, PlaytestMode.TANK, 0.0, 0.0, yaw_deg=0.0, vehicle_id="be_heavy")
     tank_turn = step_playtest(tank_still, flat, PlaytestInput(right=1.0), 0.05)
     assert abs(jeep_turn.yaw_deg - jeep_still.yaw_deg) < 0.1
-    assert abs(tank_turn.yaw_deg - tank_still.yaw_deg) > 1.0
+    assert abs(tank_turn.yaw_deg - tank_still.yaw_deg) > 0.3
+    # 1:1 Empires hull-coupled camera: turning tank hull rotates turret/view along with hull
+    assert math.isclose(tank_turn.turret_yaw_deg, tank_turn.yaw_deg, abs_tol=1e-4)
+
+    # Free mouse-look without holding any mouse button + auto-repeat KeyRelease guard
+    from PySide6.QtCore import QPointF
+    from PySide6.QtGui import QMouseEvent
+
+    app = QApplication.instance() or QApplication([])
+    state = new_project_state()
+    terrain = generate_terrain(state, grid_width=49, grid_height=49)
+    vp = TerrainViewport3D(ProjectController(state))
+    vp.resize(800, 500)
+    vp.canvas.resize(800, 464)
+    vp.set_scene(state, terrain, MapOverlayFlags())
+    vp.set_playtest_mode(PlaytestMode.TANK, spawn_xy=(0.0, 0.0))
+
+    # Auto-repeat KeyRelease must NOT release W throttle while holding W
+    vp.canvas.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_W, Qt.KeyboardModifier.NoModifier, "", False))
+    assert "forward" in vp._playtest._keys_down
+    vp.canvas.keyReleaseEvent(QKeyEvent(QKeyEvent.Type.KeyRelease, Qt.Key.Key_W, Qt.KeyboardModifier.NoModifier, "", True))
+    assert "forward" in vp._playtest._keys_down
+    vp.canvas.keyReleaseEvent(QKeyEvent(QKeyEvent.Type.KeyRelease, Qt.Key.Key_W, Qt.KeyboardModifier.NoModifier, "", False))
+    assert "forward" not in vp._playtest._keys_down
+
+    # Moving mouse without holding any button aims turret directly
+    yaw_before = vp._playtest.state.turret_yaw_deg
+    ev1 = QMouseEvent(QMouseEvent.Type.MouseMove, QPointF(300.0, 200.0), QPointF(300.0, 200.0), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    ev2 = QMouseEvent(QMouseEvent.Type.MouseMove, QPointF(380.0, 200.0), QPointF(380.0, 200.0), Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier)
+    vp.canvas.mouseMoveEvent(ev1)
+    vp.canvas.mouseMoveEvent(ev2)
+    assert vp._playtest.state.turret_yaw_deg != yaw_before
+
+    # Alt toggles cursor unlock
+    vp.canvas.keyPressEvent(QKeyEvent(QKeyEvent.Type.KeyPress, Qt.Key.Key_Alt, Qt.KeyboardModifier.AltModifier))
+    assert vp.canvas._playtest_mouselook_unlocked is True
+
+    vp.set_playtest_mode(PlaytestMode.EDITOR)
+    vp.close()
+    app.processEvents()
 
 
 def test_viewport_playtest_mode_and_camera_restore() -> None:
