@@ -447,6 +447,11 @@ def test_starter_ui_009_compile_from_empires_maps_dir_stays_clean(monkeypatch, t
         assert (game / "materials" / "maps" / "my_battle.vtf").is_file()
         assert (game / "materials" / "maps" / "my_battle.vmt").is_file()
         assert (game / "resource" / "maps" / "my_battle.txt").is_file()
+        assert (maps_dir / "my_battle.res").is_file()
+        res_text = (maps_dir / "my_battle.res").read_text(encoding="utf-8")
+        assert '"maps/my_battle.bsp" "file"' in res_text
+        assert '"maps/my_battle.res" "file"' in res_text
+        assert '"resource/maps/my_battle.txt" "file"' in res_text
 
         window._compile_starter()
         _wait(app, window)
@@ -455,6 +460,7 @@ def test_starter_ui_009_compile_from_empires_maps_dir_stays_clean(monkeypatch, t
         assert requests[0].input_vmf_path.parent.resolve() != maps_dir.resolve()
         assert not list(maps_dir.glob("*_compile_starter*"))
         assert (maps_dir / "my_battle.bsp").is_file()
+        assert (maps_dir / "my_battle.res").is_file()
         assert window._artifacts.starter_bsp_path == maps_dir / "my_battle.bsp"
         assert window._artifacts.deployed_bsp_path == maps_dir / "my_battle.bsp"
     finally:

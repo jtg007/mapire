@@ -156,10 +156,42 @@ def test_deploy_client_map_bundle_copies_bsp_and_minimap_to_empires_folders(tmp_
     deployed = deploy_client_map_bundle(bsp, game, "my_map", overview_source_root=work)
     assert deployed.bsp_path == game / "maps" / "my_map.bsp"
     assert deployed.bsp_path.read_bytes() == b"BSPDATA"
+    assert deployed.res_path == game / "maps" / "my_map.res"
     assert deployed.vtf_path == game / "materials" / "maps" / "my_map.vtf"
     assert deployed.vmt_path == game / "materials" / "maps" / "my_map.vmt"
     assert deployed.txt_path == game / "resource" / "maps" / "my_map.txt"
     assert all(p.is_file() for p in deployed.all_paths)
+    res_text = deployed.res_path.read_text(encoding="utf-8")
+    assert res_text == (
+        '"Resources"\n'
+        "{\n"
+        '\t"maps/my_map.bsp" "file"\n'
+        '\t"maps/my_map.res" "file"\n'
+        '\t"materials/maps/my_map.vmt" "file"\n'
+        '\t"materials/maps/my_map.vtf" "file"\n'
+        '\t"resource/maps/my_map.txt" "file"\n'
+        "}\n"
+    )
+
+
+def test_map_res_text_normalizes_paths_and_deduplicates() -> None:
+    from source.minimap_overview import map_res_text
+
+    text = map_res_text(
+        "Emp.My-Map!",
+        extra_files=(r"materials\maps\emp_my_map.vmt", "maps/emp_my_map.nav"),
+    )
+    assert text == (
+        '"Resources"\n'
+        "{\n"
+        '\t"maps/emp_my_map.bsp" "file"\n'
+        '\t"maps/emp_my_map.res" "file"\n'
+        '\t"materials/maps/emp_my_map.vmt" "file"\n'
+        '\t"materials/maps/emp_my_map.vtf" "file"\n'
+        '\t"resource/maps/emp_my_map.txt" "file"\n'
+        '\t"maps/emp_my_map.nav" "file"\n'
+        "}\n"
+    )
 
 
 def test_vtf_72_flags_match_official_empires_overviews(tmp_path: Path) -> None:

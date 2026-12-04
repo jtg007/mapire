@@ -60,7 +60,13 @@ from source.game_paths import (
     is_empires_game_dir,
 )
 from source.smoke import add_smoke_enclosure
-from source.minimap_overview import export_minimap_image, overview_root_for_vmf, sanitize_map_name, write_overview_assets
+from source.minimap_overview import (
+    export_minimap_image,
+    overview_root_for_vmf,
+    sanitize_map_name,
+    write_map_res_file,
+    write_overview_assets,
+)
 from source.skybox_assets import SKYBOX_GAME_SUBDIR, SkyboxAssetError, copy_skybox_files, ensure_skybox_files, gui_starter_profile
 from source.qa_scenarios import list_qa_scenarios, load_qa_scenario
 from source.compiler import (
@@ -2766,7 +2772,7 @@ class MainWindow(QMainWindow):
                     copy_skybox_files(ensure_skybox_files(state.skybox), overview_root / SKYBOX_GAME_SUBDIR)
                 finally:
                     QApplication.restoreOverrideCursor()
-            # Generate Empires overview minimap (.vtf, .vmt, resource/maps/<map>.txt) in game layout.
+            # Generate Empires overview minimap (.vtf, .vmt, resource/maps/<map>.txt) and maps/<map>.res download list.
             _vtf, _vmt, overview_txt = write_overview_assets(
                 state,
                 terrain.heightfield,
@@ -2777,6 +2783,7 @@ class MainWindow(QMainWindow):
                 texture_game_dir=self._game_dir,
                 profile=starter_profile,
             )
+            write_map_res_file(clean_map_name, overview_root)
         except (CoreError, OSError, ValueError, SkyboxAssetError) as error:
             QMessageBox.critical(self, "Empires starter export failed", str(error))
             self._refresh()

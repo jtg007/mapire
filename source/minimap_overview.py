@@ -206,10 +206,11 @@ class ClientDeployResult:
     vtf_path: Path | None = None
     vmt_path: Path | None = None
     txt_path: Path | None = None
+    res_path: Path | None = None
 
     @property
     def all_paths(self) -> tuple[Path, ...]:
-        return tuple(p for p in (self.bsp_path, self.vtf_path, self.vmt_path, self.txt_path) if p is not None)
+        return tuple(p for p in (self.bsp_path, self.res_path, self.vtf_path, self.vmt_path, self.txt_path) if p is not None)
 
 
 def _atomic_replace(src: Path, dst: Path) -> None:
@@ -1224,6 +1225,56 @@ def write_overview_assets(
     return vtf, vmt, txt
 
 
+def map_res_text(
+    map_name: str,
+    *,
+    include_overview: bool = True,
+    extra_files: tuple[str, ...] | list[str] = (),
+) -> str:
+    """Return the Source/Empires ``maps/<map>.res`` download list in KeyValues format."""
+
+    clean_name = sanitize_map_name(map_name)
+    entries: list[str] = [
+        f"maps/{clean_name}.bsp",
+        f"maps/{clean_name}.res",
+    ]
+    if include_overview:
+        entries.extend(
+            (
+                f"materials/maps/{clean_name}.vmt",
+                f"materials/maps/{clean_name}.vtf",
+                f"resource/maps/{clean_name}.txt",
+            )
+        )
+    seen = set(entries)
+    for raw in extra_files:
+        normalized = str(raw).replace("\\", "/").lstrip("/")
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            entries.append(normalized)
+    lines = ['"Resources"', "{"]
+    lines.extend(f'\t"{entry}" "file"' for entry in entries)
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def write_map_res_file(
+    map_name: str,
+    game_dir: Path,
+    *,
+    include_overview: bool = True,
+    extra_files: tuple[str, ...] | list[str] = (),
+) -> Path:
+    """Write ``<game_dir>/maps/<map>.res`` download list atomically."""
+
+    clean_name = sanitize_map_name(map_name)
+    res_path = Path(game_dir) / "maps" / f"{clean_name}.res"
+    return _atomic_write_bytes(
+        res_path,
+        map_res_text(clean_name, include_overview=include_overview, extra_files=extra_files).encode("utf-8"),
+    )
+
+
 def deploy_client_map_bundle(
     bsp_path: Path,
     game_dir: Path,
@@ -1231,10 +1282,11 @@ def deploy_client_map_bundle(
     *,
     overview_source_root: Path | None = None,
 ) -> ClientDeployResult:
-    """Copy a compiled BSP and its minimap overview files into Empires' client folders.
+    """Copy a compiled BSP, its minimap overview files, and ``maps/<map>.res`` into Empires' client folders.
 
     Places:
     - ``<game_dir>/maps/<map_name>.bsp``
+    - ``<game_dir>/maps/<map_name>.res``
     - ``<game_dir>/materials/maps/<map_name>.vtf``
     - ``<game_dir>/materials/maps/<map_name>.vmt``
     - ``<game_dir>/resource/maps/<map_name>.txt``
@@ -1261,12 +1313,21 @@ def deploy_client_map_bundle(
         vtf_out = copied.get("vtf")
         vmt_out = copied.get("vmt")
         txt_out = copied.get("txt")
+    res_extras: list[str] = []
+    if vmt_out is not None:
+        res_extras.append(f"materials/maps/{clean_name}.vmt")
+    if vtf_out is not None:
+        res_extras.append(f"materials/maps/{clean_name}.vtf")
+    if txt_out is not None:
+        res_extras.append(f"resource/maps/{clean_name}.txt")
+    res_out = write_map_res_file(clean_name, root, include_overview=False, extra_files=res_extras)
     return ClientDeployResult(
         map_name=clean_name,
         bsp_path=deployed_bsp,
         vtf_path=vtf_out,
         vmt_path=vmt_out,
         txt_path=txt_out,
+        res_path=res_out,
     )
 
 
@@ -1278,6 +1339,7 @@ __all__ = [
     "VTF_OVERVIEW_FLAGS",
     "deploy_client_map_bundle",
     "export_minimap_image",
+    "map_res_text",
     "overview_root_for_vmf",
     "SectorGrid",
     "overview_sector_grid",
@@ -1290,6 +1352,7 @@ __all__ = [
     "render_overview_image",
     "render_tactical_overview_image",
     "sanitize_map_name",
+    "write_map_res_file",
     "write_overview_assets",
     "write_vtf_72",
 ]
