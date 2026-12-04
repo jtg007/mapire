@@ -98,7 +98,6 @@ excludes: list[str] = [
     "tkinter",
     "_tkinter",
     "pytest",
-    "src",
     "PySide6.Qt3DAnimation",
     "PySide6.Qt3DCore",
     "PySide6.Qt3DExtras",

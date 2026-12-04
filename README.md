@@ -161,7 +161,6 @@ Double-click **`mapire.bat`**, or run in PowerShell:
 ./terrain.sh --repair-v2     # Reinstall missing packages in place
 ./terrain.sh --version       # Show Mapire version and git commit
 ./terrain.sh --smoke-v2      # Run offline release smoke check
-./terrain.sh --legacy-gui    # Launch retained V1 GUI (requires --setup-legacy)
 ```
 
 **Windows PowerShell maintenance &amp; packaging:**

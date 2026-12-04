@@ -11,6 +11,8 @@ FORBIDDEN_IMPORT_ROOTS = {
     "pyqtgraph",
     "OpenGL",
     "source",
+    "src",
+    "ui",
     "steam_paths",
     "terrain_pipeline",
     "qt_widgets",

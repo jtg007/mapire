@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # terrain.sh - Mapire launcher
-# The default GUI is the current V2 application; legacy V1 remains explicit.
+# Launches the Mapire V2 desktop application and maintenance/QA workflows.
 #
 
 set -euo pipefail
@@ -20,7 +20,6 @@ else
 fi
 VENV_PYTHON="$VENV_DIR/bin/python"
 V2_REQUIREMENTS_FILE="$SCRIPT_DIR/config/requirements.txt"
-V1_REQUIREMENTS_FILE="$SCRIPT_DIR/config/requirements-v1.txt"
 RELEASE_METADATA_FILE="$SCRIPT_DIR/config/release.json"
 RELEASE_MANIFEST_FILE="$SCRIPT_DIR/release/manifest.json"
 V2_PROBE_MODULE="tools.v2_environment"
@@ -550,55 +549,8 @@ check_project_python() {
         return 0
     fi
     printf 'Project environment is not runnable.\n'
-    printf 'Use ./terrain.sh --setup-v2 before this legacy/CLI/compile path.\n'
+    printf 'Use ./terrain.sh --setup-v2 before this compile path.\n'
     return 1
-}
-
-check_legacy_runtime() {
-    if ! check_project_python; then
-        return 1
-    fi
-
-    local missing_modules=()
-    local module_name
-    for module_name in PySide6 numpy PIL vmflib pyqtgraph OpenGL; do
-        case "$module_name" in
-            PySide6) "$V2_SELECTED_PYTHON" -c 'import PySide6' >/dev/null 2>&1 || missing_modules+=("PySide6") ;;
-            numpy) "$V2_SELECTED_PYTHON" -c 'import numpy' >/dev/null 2>&1 || missing_modules+=("numpy") ;;
-            PIL) "$V2_SELECTED_PYTHON" -c 'import PIL' >/dev/null 2>&1 || missing_modules+=("PIL (package: Pillow)") ;;
-            vmflib) "$V2_SELECTED_PYTHON" -c 'import vmflib' >/dev/null 2>&1 || missing_modules+=("vmflib") ;;
-            pyqtgraph) "$V2_SELECTED_PYTHON" -c 'import pyqtgraph' >/dev/null 2>&1 || missing_modules+=("pyqtgraph") ;;
-            OpenGL) "$V2_SELECTED_PYTHON" -c 'import OpenGL' >/dev/null 2>&1 || missing_modules+=("OpenGL (package: PyOpenGL)") ;;
-        esac
-    done
-    if [ ${#missing_modules[@]} -gt 0 ]; then
-        printf 'Legacy V1 runtime is incomplete. Missing modules:\n'
-        printf '  %s\n' "${missing_modules[@]}"
-        printf 'Install the legacy-only extras explicitly with:\n  %s -m pip install -r %s\n' "$V2_SELECTED_PYTHON" "$V1_REQUIREMENTS_FILE"
-        return 1
-    fi
-    return 0
-}
-
-setup_legacy() {
-    if ! check_project_python; then
-        return 1
-    fi
-    local install_output
-    printf 'Installing legacy V1-only extras from:\n  %s\n' "$V1_REQUIREMENTS_FILE"
-    if ! install_output=$("$V2_SELECTED_PYTHON" -m pip install --disable-pip-version-check -r "$V1_REQUIREMENTS_FILE" 2>&1); then
-        local concise_output
-        concise_output=$(printf '%s' "$install_output" | tr '\n' ' ' | tr -s ' ' | cut -c1-500)
-        printf 'Legacy dependency installation failed.\n'
-        printf 'Installer output (concise): %s\n' "$concise_output"
-        printf 'The repository files were not modified; the project environment was retained for retry.\n'
-        return 1
-    fi
-    if ! check_legacy_runtime; then
-        return 1
-    fi
-    printf 'Legacy V1 extras are ready.\n'
-    return 0
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -872,12 +824,10 @@ show_main_menu() {
     
     echo -e "  ${WHITE}[1]${NC}  ${BOLD}V2 GUI${NC}           Current terrain workflow application"
     [ $display_ok -eq 0 ] && echo -e "                      ${DIM}(display required)${NC}"
-    echo -e "  ${WHITE}[2]${NC}  ${BOLD}Legacy CLI${NC}       Legacy command-line terrain generation"
-    echo -e "  ${WHITE}[3]${NC}  ${BOLD}Compile VMF${NC}      Legacy standalone compile helper"
+    echo -e "  ${WHITE}[2]${NC}  ${BOLD}Compile VMF${NC}      Standalone compile helper"
     echo ""
-    echo -e "  ${WHITE}[4]${NC}  ${BOLD}Legacy V1 GUI${NC}   Retained legacy application"
-    echo -e "  ${WHITE}[5]${NC}  ${BOLD}Setup/Repair${NC}    Create or repair the V2 environment"
-    echo -e "  ${WHITE}[6]${NC}  ${BOLD}Help${NC}            Usage information"
+    echo -e "  ${WHITE}[3]${NC}  ${BOLD}Setup/Repair${NC}    Create or repair the V2 environment"
+    echo -e "  ${WHITE}[4]${NC}  ${BOLD}Help${NC}            Usage information"
     echo ""
     echo -e "  ${WHITE}[Q]${NC}  ${BOLD}Quit${NC}"
     echo ""
@@ -895,11 +845,9 @@ show_main_menu() {
             fi
             run_v2_gui
             ;;
-        2) show_cli_menu ;;
-        3) run_compile ;;
-        4) run_legacy_gui ;;
-        5) run_setup ;;
-        6) show_help ;;
+        2) run_compile ;;
+        3) run_setup ;;
+        4) show_help ;;
         Q|q) 
             echo -e "${DIM}Goodbye!${NC}"
             exit 0
@@ -911,17 +859,6 @@ show_main_menu() {
     esac
     
     return 0
-}
-
-show_cli_menu() {
-    echo -e "${CYAN}╔══════════════════════════════════════════════════════════╗${NC}"
-    echo -e "${CYAN}║${NC}              ${BOLD}${CYAN}CLI TERRAIN GENERATION${NC}                      ${CYAN}║${NC}"
-    echo -e "${CYAN}╚══════════════════════════════════════════════════════════╝${NC}"
-    echo ""
-    
-    echo -e "  Generating terrain with custom options..."
-    echo ""
-    run_cli
 }
 
 show_help() {
@@ -937,15 +874,12 @@ show_help() {
     echo -e "${BOLD}Options:${NC}"
     echo -e "  ${WHITE}--version${NC}              Show V2 release identity and source commit"
     echo -e "  ${WHITE}--gui${NC}                 Launch the V2 desktop application"
-    echo -e "  ${WHITE}--legacy-gui${NC}          Launch the retained legacy V1 GUI"
-    echo -e "  ${WHITE}--cli [ARGS]${NC}           CLI mode (optional args)"
     echo -e "  ${WHITE}--compile [VMF]${NC}        Compile VMF to BSP"
     echo -e "  ${WHITE}--doctor${NC}               Read-only V2 environment diagnosis"
     echo -e "  ${WHITE}--setup-v2${NC}             Create or repair the V2 environment"
     echo -e "  ${WHITE}--repair-v2${NC}            Repair the existing V2 environment in place"
     echo -e "  ${WHITE}--recreate-v2${NC}          Explicitly replace the V2 environment"
     echo -e "  ${WHITE}--setup${NC}                Alias for --setup-v2"
-    echo -e "  ${WHITE}--setup-legacy${NC}         Install explicit V1-only compatibility extras"
     echo -e "  ${WHITE}--smoke-v2${NC}             Run bounded offline V2 release smoke"
     echo -e "  ${WHITE}--synthetic-test-v2 [ARGS]${NC} Run isolated synthetic external-tester harness"
     echo -e "  ${WHITE}--runtime-smoke-v2 [ARGS]${NC} Run optional bounded local Empires runtime smoke"
@@ -970,12 +904,6 @@ show_help() {
     echo -e "  ${WHITE}Runtime smoke args:${NC}      --dry-run --output PATH --timeout SEC"
     echo -e "                           --keep-artifacts --server PATH --game PATH"
     echo -e "                           --compiler PATH --launcher ARG --run-id ID"
-    echo ""
-    
-    echo -e "${BOLD}CLI Examples:${NC}"
-    echo -e "  ${DIM}./terrain.sh --cli${NC}                     Interactive CLI"
-    echo -e "  ${DIM}./terrain.sh --cli --seed 42${NC}           Terrain with seed 42"
-    echo -e "  ${DIM}./terrain.sh --cli --tiles-x 24 --tiles-y 20${NC}"
     echo ""
     
     echo -e "${BOLD}Requirements:${NC}"
@@ -1030,58 +958,6 @@ run_v2_gui() {
         print_error "V2 GUI exited with code $exit_code"
         print_info "The environment passed imports; inspect the GUI stderr above or run the direct diagnostic path."
     fi
-    return $exit_code
-}
-
-run_legacy_gui() {
-    echo -e "${DIM}Launching legacy V1 GUI...${NC}"
-    if ! check_legacy_runtime; then
-        return 1
-    fi
-    "$V2_SELECTED_PYTHON" tools/terrain_generator.py
-}
-
-run_cli() {
-    local extra_args=()
-    while [ $# -gt 0 ]; do
-        extra_args+=("$1")
-        shift
-    done
-    
-    echo -e "${DIM}CLI Terrain Generation${NC}"
-    echo ""
-    
-    if ! check_legacy_runtime; then
-        return 1
-    fi
-    
-    echo ""
-    
-    local cmd=("$VENV_PYTHON" tools/generate_organic_vmf.py)
-    
-    echo -e "${GREEN}Generating terrain with custom options...${NC}"
-    
-    if [ ${#extra_args[@]} -gt 0 ]; then
-        cmd+=("${extra_args[@]}")
-    fi
-    
-    echo -e "${DIM}Command: ${WHITE}${cmd[*]}${NC}"
-    echo ""
-    
-    local exit_code=0
-    if "${cmd[@]}"; then
-        exit_code=0
-    else
-        exit_code=$?
-    fi
-    echo ""
-    if [ $exit_code -eq 0 ]; then
-        print_success "Terrain generated successfully!"
-        print_info "Output: $OUTPUT_DIR/terrain.vmf"
-    else
-        print_error "Generation failed with code $exit_code"
-    fi
-    
     return $exit_code
 }
 
@@ -1210,20 +1086,6 @@ parse_args() {
                 run_v2_gui
                 exit $?
                 ;;
-            --legacy-gui)
-                run_legacy_gui
-                exit $?
-                ;;
-            --cli)
-                shift
-                local preset=""
-                if [ $# -gt 0 ] && [[ ! "$1" =~ ^-- ]]; then
-                    preset="$1"
-                    shift
-                fi
-                run_cli "$preset" "$@"
-                exit $?
-                ;;
             --compile)
                 shift
                 if [ $# -gt 0 ]; then
@@ -1246,10 +1108,6 @@ parse_args() {
                 ;;
             --recreate-v2)
                 recreate_v2
-                exit $?
-                ;;
-            --setup-legacy)
-                setup_legacy
                 exit $?
                 ;;
             --smoke-v2)

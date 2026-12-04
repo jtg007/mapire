@@ -28,7 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
-from src.steam_paths import find_empires_path as _find_empires_path  # noqa: E402
+from source.game_paths import find_empires_game_dir  # noqa: E402
 
 OUT_ROOT = REPO / "temp" / "screenshots"
 CAPTURE_TOOL = Path(os.environ.get("EMPIRES_CAPTURE_TOOL", ""))
@@ -59,7 +59,8 @@ def demo_coverage(demo: Path, capture_dir: Path) -> tuple[int, int]:
     return min(ticks), max(ticks)
 
 
-CLIENT_ROOT = Path(os.environ.get("EMPIRES_CLIENT") or _find_empires_path() or "Empires")
+_DETECTED_GAME = find_empires_game_dir()
+CLIENT_ROOT = Path(os.environ.get("EMPIRES_CLIENT") or (_DETECTED_GAME.parent if _DETECTED_GAME is not None else "Empires"))
 
 
 def demo_map_name(demo: Path) -> str:

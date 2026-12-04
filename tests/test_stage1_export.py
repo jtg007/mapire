@@ -26,8 +26,8 @@ from source.material_catalog import (
     vmt_shader,
     vmt_texture_references,
 )
+from source.game_paths import find_empires_game_dir
 from source.size_budget import _aligned_tile_count
-from src.steam_paths import find_empires_path
 
 from .fixtures.source import phase7_state
 
@@ -36,9 +36,9 @@ def _resolve_empires_game_dir() -> Path:
     env = os.environ.get("EMPIRES_GAME_DIR")
     if env:
         return Path(env)
-    found = find_empires_path()
-    if found:
-        return Path(found) / "empires"
+    found = find_empires_game_dir()
+    if found is not None:
+        return found
     return Path("__empires_not_installed__")
 
 

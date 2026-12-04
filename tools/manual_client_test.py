@@ -33,7 +33,7 @@ from typing import Iterable, Mapping, Sequence, TextIO
 
 from source import EmpiresStarterProfile
 from source.compiler import VBSPCompileRequest, VBSPCompileService
-from src.steam_paths import find_empires_path as _find_empires_path
+from source.game_paths import find_empires_game_dir
 from tools import runtime_smoke
 
 
@@ -41,9 +41,9 @@ def _default_client_executable() -> Path:
     env = os.environ.get("EMPIRES_CLIENT_EXECUTABLE")
     if env:
         return Path(env)
-    found = _find_empires_path()
-    if found:
-        return Path(found) / "hl2.exe"
+    found = find_empires_game_dir()
+    if found is not None:
+        return found.parent / "hl2.exe"
     return Path("hl2.exe")
 
 

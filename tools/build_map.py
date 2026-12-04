@@ -39,17 +39,17 @@ from source.material_catalog import MaterialCatalog  # noqa: E402
 from source.minimap_overview import write_overview_assets  # noqa: E402
 from source.skybox_2d import auto_face_size, convert_skybox_panorama, panorama_dimensions  # noqa: E402
 from source.skybox_assets import SKYBOX_GAME_SUBDIR, copy_skybox_files, ensure_skybox_files, starter_profile_for_state  # noqa: E402
+from source.game_paths import find_empires_game_dir  # noqa: E402
 from source.terrain_materials import install_custom_terrain_materials  # noqa: E402
-from src.steam_paths import find_empires_path as _find_empires_path  # noqa: E402
 
 
 def _default_game_dir() -> Path:
     env = os.environ.get("EMPIRES_GAME_DIR")
     if env:
         return Path(env)
-    found = _find_empires_path()
-    if found:
-        return Path(found) / "empires"
+    found = find_empires_game_dir()
+    if found is not None:
+        return found
     return Path("empires")
 
 

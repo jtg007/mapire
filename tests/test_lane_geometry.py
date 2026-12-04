@@ -5,7 +5,7 @@ import math
 import pytest
 
 from core.layout import Point2D
-from ui.lane_geometry import (
+from core.lane_geometry import (
     bend_influence_span,
     bend_lane,
     evaluate_catmull_rom,
@@ -15,6 +15,7 @@ from ui.lane_geometry import (
     smooth_stroke,
     span_midpoints,
 )
+import ui.lane_geometry as ui_lane_geometry
 
 
 def test_smooth_stroke_handles_empty_single_and_duplicate_points():
@@ -148,3 +149,14 @@ def test_insert_control_point_span_midpoints_and_bend_influence_span():
     span = bend_influence_span((Point2D(0, 0), Point2D(3000, 0)), 0, Point2D(1500, 0), 500.0)
     assert span[0] == Point2D(1000, 0)
     assert span[-1] == Point2D(2000, 0)
+
+
+def test_ui_lane_geometry_reexports_core_helpers():
+    assert ui_lane_geometry.bend_lane is bend_lane
+    assert ui_lane_geometry.bend_influence_span is bend_influence_span
+    assert ui_lane_geometry.evaluate_catmull_rom is evaluate_catmull_rom
+    assert ui_lane_geometry.extract_control_points is extract_control_points
+    assert ui_lane_geometry.insert_control_point is insert_control_point
+    assert ui_lane_geometry.simplify_route is simplify_route
+    assert ui_lane_geometry.smooth_stroke is smooth_stroke
+    assert ui_lane_geometry.span_midpoints is span_midpoints

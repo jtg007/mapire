@@ -14,17 +14,17 @@ import struct
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from source.game_paths import find_empires_game_dir  # noqa: E402
 from source.material_catalog import read_vpk_directory  # noqa: E402
-from src.steam_paths import find_empires_path as _find_empires_path  # noqa: E402
 
 
 def _default_game_dir() -> Path:
     env = os.environ.get("EMPIRES_GAME_DIR")
     if env:
         return Path(env)
-    found = _find_empires_path()
-    if found:
-        return Path(found) / "empires"
+    found = find_empires_game_dir()
+    if found is not None:
+        return found
     return Path("empires")
 
 

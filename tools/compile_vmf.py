@@ -20,7 +20,21 @@ from pathlib import Path
 
 # Import shared path detection
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from src.steam_paths import is_windows, find_empires_path, find_empires_bin
+from source.game_paths import find_empires_game_dir, find_vbsp_executable
+
+
+def is_windows() -> bool:
+    return sys.platform == "win32"
+
+
+def find_empires_path() -> str | None:
+    found = find_empires_game_dir()
+    return str(found) if found is not None else None
+
+
+def find_empires_bin() -> str | None:
+    vbsp = find_vbsp_executable(find_empires_game_dir())
+    return str(vbsp.parent) if vbsp is not None else None
 
 def deploy_vmt_patches(project_root: Path, empires_path: str) -> None:
     """Copy VMT patches to the game's materials dir so VBSP/Hammer can find them."""

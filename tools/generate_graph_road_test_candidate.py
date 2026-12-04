@@ -114,11 +114,11 @@ def _default_empires_root() -> Path:
     if env:
         return Path(env)
     try:
-        from src.steam_paths import find_empires_path
+        from source.game_paths import find_empires_game_dir
 
-        found = find_empires_path()
-        if found:
-            return Path(found)
+        found = find_empires_game_dir()
+        if found is not None:
+            return found.parent
     except Exception:
         pass
     return Path("Empires")

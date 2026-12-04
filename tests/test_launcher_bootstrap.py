@@ -131,7 +131,7 @@ fi
 
 if { [ "${1:-}" = "-m" ] && [ "${2:-}" = "ui" ]; } ||
    case "${1:-}" in
-       *tools/terrain_generator.py|*tools/generate_organic_vmf.py|*tools/compile_vmf.py) true ;;
+       *tools/compile_vmf.py) true ;;
        *) false ;;
    esac
 then
@@ -459,20 +459,6 @@ def test_healthy_gui_and_default_launch_use_project_python_and_same_v2_entrypoin
     assert "run <-m> <ui>" in _events(default_context)
 
 
-def test_legacy_and_cli_paths_remain_separate_from_v2_entrypoint(tmp_path: Path) -> None:
-    legacy_context = _context(tmp_path / "legacy", values={}, with_venv=True)
-    legacy_result = _run(legacy_context, "--legacy-gui")
-    assert legacy_result.returncode == 0
-    assert "tools/terrain_generator.py" in _events(legacy_context)
-    assert "<ui>" not in _events(legacy_context)
-
-    cli_context = _context(tmp_path / "cli", values={}, with_venv=True)
-    cli_result = _run(cli_context, "--cli", "--seed", "42")
-    assert cli_result.returncode == 0
-    assert "tools/generate_organic_vmf.py" in _events(cli_context)
-    assert "<--seed> <42>" in _events(cli_context)
-
-
 def test_runtime_dependency_source_contains_only_actual_v2_packages() -> None:
     requirements = {
         line.strip()
@@ -486,14 +472,13 @@ def test_runtime_dependency_source_contains_only_actual_v2_packages() -> None:
     assert "RUNTIME_IMPORTS" in V2_PROBE.read_text(encoding="utf-8")
 
 
-def test_documented_v2_and_legacy_entrypoints_are_explicit() -> None:
+def test_documented_v2_entrypoints_are_explicit() -> None:
     root_readme = (REPOSITORY_ROOT / "README.md").read_text(encoding="utf-8")
     launcher_text = LAUNCHER.read_text(encoding="utf-8")
     assert "python -m ui" in root_readme
     assert "./terrain.sh --doctor" in root_readme
     assert "./terrain.sh --setup-v2" in root_readme
     assert "./terrain.sh --repair-v2" in root_readme
-    assert "./terrain.sh --legacy-gui" in root_readme
-    assert "tools/terrain_generator.py" in launcher_text
-    assert "tools/generate_organic_vmf.py" in launcher_text
     assert "tools/compile_vmf.py" in launcher_text
+    assert "tools/terrain_generator.py" not in launcher_text
+    assert "tools/generate_organic_vmf.py" not in launcher_text
