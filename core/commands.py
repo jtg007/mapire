@@ -704,6 +704,36 @@ class SetBase:
 
 
 @dataclass(frozen=True)
+class UpdateBase:
+    """Update elevation (``base_height``) of one configured faction base."""
+
+    faction: Faction
+    base_height: float | None = None
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if self.faction is Faction.BE:
+            if state.be_base is None:
+                raise _missing("base", "be_base")
+            updated = replace(
+                state.be_base,
+                base_height=state.be_base.base_height if self.base_height is None else self.base_height,
+            )
+            return _replace_valid(state, be_base=updated)
+        if self.faction is Faction.NF:
+            if state.nf_base is None:
+                raise _missing("base", "nf_base")
+            updated = replace(
+                state.nf_base,
+                base_height=state.nf_base.base_height if self.base_height is None else self.base_height,
+            )
+            return _replace_valid(state, nf_base=updated)
+        raise StateValidationError(
+            (ValidationIssue("invalid_enum", "faction", "unsupported faction"),)
+        )
+
+
+@dataclass(frozen=True)
 class SetBorderStyle:
     """Change the saved perimeter appearance as one undoable state edit."""
 

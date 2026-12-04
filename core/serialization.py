@@ -49,7 +49,10 @@ FORMAT_NAME = "terrain-generator-v2"
 def _base_to_dict(base: Base | None) -> dict[str, Any] | None:
     if base is None:
         return None
-    return {"faction": base.faction.value, "x": base.x, "y": base.y}
+    data: dict[str, Any] = {"faction": base.faction.value, "x": base.x, "y": base.y}
+    if base.base_height != 0.0:
+        data["base_height"] = base.base_height
+    return data
 
 
 def _endpoint_to_dict(endpoint: RouteEndpoint | None) -> dict[str, Any] | None:
@@ -397,6 +400,7 @@ def _parse_base(value: Any, faction: Faction, path: str) -> Base | None:
         faction=raw_faction,
         x=_required(raw, "x", path),
         y=_required(raw, "y", path),
+        base_height=raw.get("base_height", 0.0),
     )
 
 

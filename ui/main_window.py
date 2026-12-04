@@ -45,6 +45,7 @@ from core import (
     format_symmetry_report,
     resolve_symmetry_mode,
     validate_ramp_feasibility,
+    validate_water_clearance,
 )
 from source import (
     build_empires_starter_document,
@@ -83,6 +84,7 @@ from .branding import mapire_icon, mapire_pixmap, ui_icon
 from .compile_worker import CompileWorker, CompileWorkerFailure
 from .imported_geometry_panel import ImportedMapGeometryPanel
 from .inspector_ui import (
+    BaseInspector,
     HEIGHT_VARIATION_MAX_HU,
     HEIGHT_VARIATION_STEP_HU,
     JunctionInspector,
@@ -600,6 +602,7 @@ class MainWindow(QMainWindow):
         self.route_inspector = RouteInspector(self)
         self.junction_inspector = JunctionInspector(self)
         self.resource_inspector = ResourceInspector(self)
+        self.base_inspector = BaseInspector(self)
         self.active_tool_banner = ActiveToolBanner(self)
         self.active_tool_banner.exit_tool_requested.connect(self._exit_active_tool)
         self.active_tool_banner.guide_requested.connect(self._show_controls_guide)
@@ -647,6 +650,7 @@ class MainWindow(QMainWindow):
         viewport_layout.addWidget(self.route_inspector)
         viewport_layout.addWidget(self.junction_inspector)
         viewport_layout.addWidget(self.resource_inspector)
+        viewport_layout.addWidget(self.base_inspector)
         viewport_layout.addWidget(self.map_stack, 1)
         viewport_layout.addWidget(self.active_tool_banner)
 
@@ -691,6 +695,7 @@ class MainWindow(QMainWindow):
         self.junction_inspector.radius_reset_requested.connect(self._reset_selected_junction_radius)
         self.junction_inspector.height_variation_committed.connect(self._apply_selected_junction_variation)
         self.resource_inspector.height_committed.connect(self._apply_selected_resource_height)
+        self.base_inspector.height_committed.connect(self._apply_selected_base_height)
         self._refresh_active_tool_banner()
 
     @property
@@ -1904,6 +1909,12 @@ class MainWindow(QMainWindow):
 
     def _ramp_warning_for_node(self, kind_name: str, node_id: str) -> str:
         state = self.controller.draft_state
+        water_warnings = validate_water_clearance(state)
+        for warn in water_warnings:
+            if kind_name == "BASE" and warn.path == f"{node_id.lower()}_base.base_height":
+                return f"Warning: {warn.message}"
+            if kind_name in ("JUNCTION", "RESOURCE") and f"'{node_id}'" in warn.message:
+                return f"Warning: {warn.message}"
         warnings = validate_ramp_feasibility(state)
         if not warnings:
             return ""
@@ -1925,6 +1936,7 @@ class MainWindow(QMainWindow):
         route = None
         junction = None
         resource = None
+        base = None
         if selection is not None:
             if selection.kind is SelectionKind.ROUTE:
                 try:
@@ -1941,6 +1953,11 @@ class MainWindow(QMainWindow):
                     resource = self.controller.resource(selection.object_id)
                 except StopIteration:
                     resource = None
+            elif selection.kind is SelectionKind.BASE:
+                try:
+                    base = self.controller.base(selection.object_id)
+                except ValueError:
+                    base = None
         self.route_inspector.set_route(route)
         self.junction_inspector.set_junction(
             junction,
@@ -1952,6 +1969,11 @@ class MainWindow(QMainWindow):
             resource,
             max_height_hu=max_height,
             warning_text=self._ramp_warning_for_node("RESOURCE", resource.resource_id) if resource is not None else "",
+        )
+        self.base_inspector.set_base(
+            base,
+            max_height_hu=max_height,
+            warning_text=self._ramp_warning_for_node("BASE", base.faction.value) if base is not None else "",
         )
         if junction is None:
             self.map_editor.set_junction_radius_preview(None, None)
@@ -2076,6 +2098,30 @@ class MainWindow(QMainWindow):
                 symmetry_mode=self.map_editor.symmetry_mode,
             )
             warning = self._ramp_warning_for_node("RESOURCE", resource.resource_id)
+            if warning:
+                self.statusBar().showMessage(warning)
+            self._update_route_inspector(selection)
+            self._schedule_auto_terrain_update()
+        except (CoreError, ValueError, StopIteration) as error:
+            self.statusBar().showMessage(str(error))
+            self._update_route_inspector()
+
+    def _apply_selected_base_height(self, base_height: float) -> None:
+        selection = self._active_route_selection()
+        if selection is None or selection.kind is not SelectionKind.BASE:
+            return
+        try:
+            base = self.controller.base(selection.object_id)
+            if base is None:
+                return
+            if abs(float(base.base_height) - float(base_height)) < 1e-6:
+                return
+            self.controller.update_base(
+                base.faction,
+                base_height=float(base_height),
+                symmetry_mode=self.map_editor.symmetry_mode,
+            )
+            warning = self._ramp_warning_for_node("BASE", base.faction.value)
             if warning:
                 self.statusBar().showMessage(warning)
             self._update_route_inspector(selection)

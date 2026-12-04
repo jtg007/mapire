@@ -74,6 +74,7 @@ def generate_mesa(
     *,
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
+    base_heights: tuple[float, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
     resource_heights: tuple[float, ...] = (),
@@ -244,10 +245,11 @@ def generate_mesa(
     if has_routes:
         heights = grade_clamp_along_mask(heights, world_width_hu, world_height_hu, np.clip(route_clear * 1.1, 0.0, 1.0), max_slope_degrees=12.0, iterations=22)
 
+    resolved_base_h = tuple(float(base_heights[i]) if i < len(base_heights) else 0.0 for i in range(len(base_points)))
     pad_stamps: list[tuple[Point2D, float, float]] = []
     if base_pad_radius_hu is not None and base_points:
-        for pt in base_points:
-            pad_stamps.append((pt, float(base_pad_radius_hu), MESA_BASIN_Z_HU))
+        for pt, bh in zip(base_points, resolved_base_h):
+            pad_stamps.append((pt, float(base_pad_radius_hu), MESA_BASIN_Z_HU + bh))
     if resource_pad_radius_hu is not None and resource_points:
         for pt, rh in zip(resource_points, resolved_res_h):
             pad_stamps.append((pt, float(resource_pad_radius_hu), MESA_BASIN_Z_HU + rh))

@@ -100,6 +100,7 @@ def generate_islands(
     *,
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
+    base_heights: tuple[float, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
     resource_heights: tuple[float, ...] = (),
@@ -476,11 +477,15 @@ def generate_islands(
         heights = heights * (1.0 - 0.45 * peak_zone) + shelves * (0.45 * peak_zone)
 
     # 7. Level all gameplay pads strictly dry above sea level & clamp route causeway grades.
+    resolved_base_h = tuple(float(base_heights[i]) if i < len(base_heights) else 0.0 for i in range(len(base_points)))
     pad_stamps: list[tuple[Point2D, float, float]] = []
     if base_pad_radius_hu is not None and base_points:
         base_z = ISLANDS_WATER_LEVEL_HU + 152.0
-        for pt in base_points:
-            pad_stamps.append((pt, float(base_pad_radius_hu), base_z))
+        for pt, bh in zip(base_points, resolved_base_h):
+            target_z = base_z + bh
+            if bh < 0.0:
+                target_z = max(ISLANDS_WATER_LEVEL_HU + 28.0, target_z)
+            pad_stamps.append((pt, float(base_pad_radius_hu), target_z))
     if resource_pad_radius_hu is not None and resource_points:
         res_z = ISLANDS_WATER_LEVEL_HU + 128.0
         for pt, rh in zip(resource_points, resolved_res_h):

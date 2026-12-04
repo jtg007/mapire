@@ -715,7 +715,126 @@ class ResourceInspector(QFrame):
         self.set_warning(warning_text)
 
 
+class BaseInspector(QFrame):
+    """Compact contextual bar for editing a selected faction base's elevation."""
+
+    height_committed = Signal(float)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("routeInspectorBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+
+        self._max_height_hu = 2048.0
+        self.title_label = QLabel("Selected base:", self)
+        self.height_spin = QDoubleSpinBox(self)
+        self.height_spin.setRange(NODE_HEIGHT_MIN_HU, self._max_height_hu)
+        self.height_spin.setSingleStep(NODE_HEIGHT_STEP_HU)
+        self.height_spin.setDecimals(0)
+        self.height_spin.setSuffix(" HU")
+        self.height_spin.setToolTip(
+            "Target base height of this faction base plateau in Hammer units (negative values lower the plateau)."
+        )
+        self.height_spin.editingFinished.connect(self._on_height_spin_finished)
+
+        self.height_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.height_slider.setRange(
+            int(NODE_HEIGHT_MIN_HU // NODE_HEIGHT_STEP_HU),
+            int(self._max_height_hu // NODE_HEIGHT_STEP_HU),
+        )
+        self.height_slider.setValue(0)
+        self.height_slider.setFixedWidth(110)
+        self.height_slider.setToolTip("Adjust this faction base's height in 16 HU steps.")
+        self.height_slider.valueChanged.connect(self._on_height_slider_changed)
+        self.height_slider.sliderReleased.connect(self._on_height_slider_released)
+
+        self.reset_button = QToolButton(self)
+        self.reset_button.setObjectName("mapLayerButton")
+        self.reset_button.setText("0 HU")
+        self.reset_button.setToolTip("Reset this faction base's height to 0 HU.")
+        self.reset_button.clicked.connect(lambda: self._commit_height(0.0))
+
+        self.warning_label = QLabel("", self)
+        self.warning_label.setStyleSheet("color: #f2b84b; font-weight: 600;")
+        self.warning_label.setVisible(False)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(5)
+        layout.addWidget(self.title_label)
+        layout.addWidget(QLabel("Height:"))
+        layout.addWidget(self.height_spin)
+        layout.addWidget(self.height_slider)
+        layout.addWidget(self.reset_button)
+        layout.addWidget(self.warning_label)
+        layout.addStretch(1)
+        self.setVisible(False)
+
+    def _commit_height(self, val: float) -> None:
+        self.height_spin.blockSignals(True)
+        self.height_slider.blockSignals(True)
+        self.height_spin.setValue(val)
+        self.height_slider.setValue(
+            max(self.height_slider.minimum(), min(self.height_slider.maximum(), round(val / NODE_HEIGHT_STEP_HU)))
+        )
+        self.height_spin.blockSignals(False)
+        self.height_slider.blockSignals(False)
+        self.height_committed.emit(val)
+
+    def _on_height_spin_finished(self) -> None:
+        self._commit_height(float(self.height_spin.value()))
+
+    def _on_height_slider_changed(self, step: int) -> None:
+        val = float(step) * NODE_HEIGHT_STEP_HU
+        self.height_spin.blockSignals(True)
+        self.height_spin.setValue(val)
+        self.height_spin.blockSignals(False)
+        if not self.height_slider.isSliderDown():
+            self.height_committed.emit(val)
+
+    def _on_height_slider_released(self) -> None:
+        val = float(self.height_slider.value()) * NODE_HEIGHT_STEP_HU
+        self.height_committed.emit(val)
+
+    def set_warning(self, message: str) -> None:
+        text = message.strip()
+        self.warning_label.setText(text)
+        self.warning_label.setVisible(bool(text))
+
+    def set_base(
+        self,
+        base,
+        *,
+        max_height_hu: float = 2048.0,
+        warning_text: str = "",
+    ) -> None:
+        visible = base is not None
+        self.setVisible(visible)
+        if not visible:
+            self.set_warning("")
+            return
+        self._max_height_hu = max(512.0, float(max_height_hu))
+        self.title_label.setText(f"{base.faction.value} Base:")
+        self.height_spin.blockSignals(True)
+        self.height_slider.blockSignals(True)
+        self.height_spin.setRange(NODE_HEIGHT_MIN_HU, self._max_height_hu)
+        self.height_slider.setRange(
+            int(NODE_HEIGHT_MIN_HU // NODE_HEIGHT_STEP_HU),
+            int(math.ceil(self._max_height_hu / NODE_HEIGHT_STEP_HU)),
+        )
+        bh = float(base.base_height)
+        self.height_spin.setValue(bh)
+        self.height_slider.setValue(
+            max(self.height_slider.minimum(), min(self.height_slider.maximum(), round(bh / NODE_HEIGHT_STEP_HU)))
+        )
+        self.height_spin.blockSignals(False)
+        self.height_slider.blockSignals(False)
+        self.set_warning(warning_text)
+
+
 __all__ = [
+    "BaseInspector",
     "HEIGHT_VARIATION_MAX_HU",
     "HEIGHT_VARIATION_STEP_HU",
     "JUNCTION_RADIUS_MAX_HU",

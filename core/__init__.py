@@ -56,6 +56,7 @@ from .commands import (
     SetTerrainAnalysisSettings,
     SetMinimapSettings,
     SetWalkabilityModeCommand,
+    UpdateBase,
     UpdateJunction,
     UpdateResource,
     UpdateRoute,
@@ -232,6 +233,7 @@ from .validation import (
     validate_project_state,
     validate_project_warnings,
     validate_ramp_feasibility,
+    validate_water_clearance,
 )
 
 __all__ = [
@@ -273,6 +275,7 @@ __all__ = [
     "has_layout",
     "layout_signature",
     "pick_random_variant",
+    "UpdateBase",
     "UpdateJunction",
     "UpdateManualProp",
     "UpdateResource",
@@ -422,6 +425,7 @@ __all__ = [
     "validate_project_state",
     "validate_project_warnings",
     "validate_ramp_feasibility",
+    "validate_water_clearance",
     "analyze_layout",
     "AnalysisSettings",
     "SlopeField",

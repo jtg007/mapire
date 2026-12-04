@@ -69,6 +69,7 @@ def generate_coast(
     *,
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
+    base_heights: tuple[float, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
     resource_heights: tuple[float, ...] = (),
@@ -215,6 +216,7 @@ def generate_coast(
         gy = int(round(np.clip((pt.y + half_y) / max(world_height_hu, 1.0) * (sampling.grid_height - 1), 0, sampling.grid_height - 1)))
         return float(heights[gy, gx])
 
+    resolved_base_h = tuple(float(base_heights[i]) if i < len(base_heights) else 0.0 for i in range(len(base_points)))
     if base_pad_radius_hu is not None and base_points:
         r = float(base_pad_radius_hu)
         # Keep symmetric base elevations so neither team starts higher/lower than the other.
@@ -223,8 +225,11 @@ def generate_coast(
             float(np.median([_sample_grid_z(pt) for pt in base_points])),
         )
         base_z = min(base_z, COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU + 0.25 * relief_scale)
-        for pt in base_points:
-            pad_stamps.append((pt, r, base_z))
+        for pt, bh in zip(base_points, resolved_base_h):
+            target_z = base_z + bh
+            if bh < 0.0:
+                target_z = max(COAST_WATER_LEVEL_HU + 28.0, target_z)
+            pad_stamps.append((pt, r, target_z))
             pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     resolved_res_h = tuple(float(resource_heights[i]) if i < len(resource_heights) else 0.0 for i in range(len(resource_points)))

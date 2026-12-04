@@ -179,11 +179,17 @@ def generate_terrain(
     base_r_val = float(settings.base_pad_radius_hu) if settings.base_pad_radius_hu is not None else 0.0
     res_r_val = float(settings.resource_pad_radius_hu) if settings.resource_pad_radius_hu is not None else 0.0
     if state.be_base is not None:
-        ep_heights[(EndpointKind.BASE, Faction.BE.value)] = 0.0
-        ep_radii[(EndpointKind.BASE, Faction.BE.value)] = base_r_val
+        be_h = float(state.be_base.base_height)
+        ep_heights[(EndpointKind.BASE, Faction.BE.value)] = be_h
+        ep_radii[(EndpointKind.BASE, Faction.BE.value)] = (
+            base_r_val if base_r_val > 0.0 else (1280.0 if abs(be_h) > 1e-6 else 0.0)
+        )
     if state.nf_base is not None:
-        ep_heights[(EndpointKind.BASE, Faction.NF.value)] = 0.0
-        ep_radii[(EndpointKind.BASE, Faction.NF.value)] = base_r_val
+        nf_h = float(state.nf_base.base_height)
+        ep_heights[(EndpointKind.BASE, Faction.NF.value)] = nf_h
+        ep_radii[(EndpointKind.BASE, Faction.NF.value)] = (
+            base_r_val if base_r_val > 0.0 else (1280.0 if abs(nf_h) > 1e-6 else 0.0)
+        )
     for resource in state.resources:
         ep_heights[(EndpointKind.RESOURCE, resource.resource_id)] = float(resource.base_height)
         ep_radii[(EndpointKind.RESOURCE, resource.resource_id)] = res_r_val
@@ -194,11 +200,32 @@ def generate_terrain(
         )
     has_custom_node_heights = any(abs(h) > 1e-6 for h in ep_heights.values())
 
+    def _plot_inherited_height(plot) -> float:
+        base_reach = max(base_r_val, 1280.0)
+        candidates = (
+            (state.be_base,)
+            if plot.faction is Faction.BE
+            else ((state.nf_base,) if plot.faction is Faction.NF else (state.be_base, state.nf_base))
+        )
+        nearest_h = 0.0
+        nearest_d = float("inf")
+        for base in candidates:
+            if base is None:
+                continue
+            d = math.hypot(float(plot.x) - float(base.x), float(plot.y) - float(base.y))
+            if d <= base_reach + float(plot.radius_hu) and d < nearest_d:
+                nearest_d = d
+                nearest_h = float(base.base_height)
+        return nearest_h
+
     layout_kwargs = dict(
         base_points=tuple(
             Point2D(base.x, base.y) for base in (state.be_base, state.nf_base) if base is not None
         ),
         base_pad_radius_hu=settings.base_pad_radius_hu,
+        base_heights=tuple(
+            float(base.base_height) for base in (state.be_base, state.nf_base) if base is not None
+        ),
         resource_points=tuple(Point2D(resource.x, resource.y) for resource in state.resources),
         resource_pad_radius_hu=settings.resource_pad_radius_hu,
         resource_heights=tuple(float(resource.base_height) for resource in state.resources),
@@ -207,7 +234,7 @@ def generate_terrain(
             *barracks_pads,
         ),
         plot_heights=(
-            *tuple(0.0 for _plot in state.build_plots),
+            *tuple(_plot_inherited_height(plot) for plot in state.build_plots),
             *barracks_heights,
         ),
         junction_points=tuple(Point2D(junction.x, junction.y) for junction in state.junctions),
@@ -300,6 +327,12 @@ def generate_terrain(
             for b in (state.be_base, state.nf_base)
             if b is not None
         )
+    else:
+        flat_protected_pads.extend(
+            (Point2D(b.x, b.y), 1280.0)
+            for b in (state.be_base, state.nf_base)
+            if b is not None and abs(float(b.base_height)) > 1e-6
+        )
     if settings.resource_pad_radius_hu is not None:
         flat_protected_pads.extend(
             (Point2D(r.x, r.y), float(settings.resource_pad_radius_hu))
@@ -316,6 +349,18 @@ def generate_terrain(
         and state.routes
         and (has_custom_node_heights or any(float(r.width_hu) <= 512.0 for r in state.routes))
     ):
+        non_canyon_ep_heights: dict[tuple[EndpointKind, str], float] | None = None
+        if has_custom_node_heights:
+            ep_pts = endpoint_points(state)
+            half_w = state.map_width_hu * 0.5
+            half_h = state.map_height_hu * 0.5
+            gw_m1 = max(resolved_sampling.grid_width - 1, 1)
+            gh_m1 = max(resolved_sampling.grid_height - 1, 1)
+            non_canyon_ep_heights = {}
+            for key, pt in ep_pts.items():
+                gx = int(round(np.clip((float(pt.x) + half_w) / max(state.map_width_hu, 1.0) * gw_m1, 0, gw_m1)))
+                gy = int(round(np.clip((float(pt.y) + half_h) / max(state.map_height_hu, 1.0) * gh_m1, 0, gh_m1)))
+                non_canyon_ep_heights[key] = float(values[gy, gx])
         values, protected_route_mask = carve_protected_routes(
             values,
             state.routes,
@@ -323,7 +368,7 @@ def generate_terrain(
             state.map_height_hu,
             resolved_sampling,
             endpoint_points(state),
-            endpoint_heights=ep_heights if has_custom_node_heights else None,
+            endpoint_heights=non_canyon_ep_heights,
             endpoint_radii=ep_radii,
             protected_pads=tuple(flat_protected_pads),
             water_level_hu=water_level_hu,

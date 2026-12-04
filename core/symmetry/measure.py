@@ -97,7 +97,10 @@ def measure_symmetry(
         p_be = Point2D(state.be_base.x, state.be_base.y)
         p_nf = Point2D(state.nf_base.x, state.nf_base.y)
         if swaps_factions:
-            base_error_hu = 0.5 * _dist(p_be, transform_point(p_nf, resolved))
+            base_error_hu = max(
+                0.5 * _dist(p_be, transform_point(p_nf, resolved)),
+                0.5 * abs(float(state.be_base.base_height) - float(state.nf_base.base_height)),
+            )
             node_partner[(EndpointKind.BASE, Faction.BE.value)] = (EndpointKind.BASE, Faction.NF.value)
             node_partner[(EndpointKind.BASE, Faction.NF.value)] = (EndpointKind.BASE, Faction.BE.value)
         else:

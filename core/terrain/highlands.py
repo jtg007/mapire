@@ -62,6 +62,7 @@ def generate_highlands(
     *,
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
+    base_heights: tuple[float, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
     resource_heights: tuple[float, ...] = (),
@@ -215,11 +216,12 @@ def generate_highlands(
         gy = int(round(np.clip((pt.y + half_y) / max(world_height_hu, 1.0) * (sampling.grid_height - 1), 0, sampling.grid_height - 1)))
         return float(play_base_z[gy, gx])
 
+    resolved_base_h = tuple(float(base_heights[i]) if i < len(base_heights) else 0.0 for i in range(len(base_points)))
     pad_stamps: list[tuple[Point2D, float, float]] = []
     if base_pad_radius_hu is not None and base_points:
         base_z = HIGHLANDS_VALLEY_Z_HU
-        for pt in base_points:
-            pad_stamps.append((pt, float(base_pad_radius_hu), base_z))
+        for pt, bh in zip(base_points, resolved_base_h):
+            pad_stamps.append((pt, float(base_pad_radius_hu), base_z + bh))
     if resource_pad_radius_hu is not None and resource_points:
         for pt, rh in zip(resource_points, resolved_res_h):
             pad_stamps.append((pt, float(resource_pad_radius_hu), _sample_play_z(pt) + rh))

@@ -1146,6 +1146,7 @@ def generate_canyon(
     *,
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
+    base_heights: tuple[float, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
     resource_heights: tuple[float, ...] = (),
@@ -1306,6 +1307,10 @@ def generate_canyon(
     small_edge_t = np.clip((to_edge_w - 680.0) / 720.0, 0.0, 1.0)
     small_wall_damp = np.clip(1.0 - wall_sym / 0.25, 0.0, 1.0) * (small_edge_t * small_edge_t * (3.0 - 2.0 * small_edge_t))
 
+    resolved_base_heights = tuple(
+        float(base_heights[idx]) if idx < len(base_heights) else 0.0
+        for idx in range(len(base_points))
+    )
     resolved_resource_heights = tuple(
         float(resource_heights[idx]) if idx < len(resource_heights) else 0.0
         for idx in range(len(resource_points))
@@ -1321,7 +1326,7 @@ def generate_canyon(
         jh = float(junction_heights[idx]) if idx < len(junction_heights) else 0.0
         resolved_junction_specs.append((pt, eff_r, jh))
 
-    all_node_heights = [0.0, *resolved_resource_heights, *resolved_plot_heights, *(jh for _pt, _r, jh in resolved_junction_specs)]
+    all_node_heights = [0.0, *resolved_base_heights, *resolved_resource_heights, *resolved_plot_heights, *(jh for _pt, _r, jh in resolved_junction_specs)]
     if endpoint_heights:
         all_node_heights.extend(float(v) for v in endpoint_heights.values())
     has_custom_heights = any(abs(h) > 1e-6 for h in all_node_heights)
@@ -1389,7 +1394,7 @@ def generate_canyon(
         base_node_stamps: list[tuple[Point2D, float, float]] = []
         if base_points:
             br = float(base_pad_radius_hu) if base_pad_radius_hu is not None else 1280.0
-            base_node_stamps.extend((pt, br, 0.0) for pt in base_points)
+            base_node_stamps.extend((pt, br, bh) for pt, bh in zip(base_points, resolved_base_heights))
         if resource_points:
             rr = float(resource_pad_radius_hu) if resource_pad_radius_hu is not None else 512.0
             base_node_stamps.extend((pt, rr, rh) for pt, rh in zip(resource_points, resolved_resource_heights))
@@ -1477,7 +1482,14 @@ def generate_canyon(
     if settings.smoothing_sigma_hu > 0.0:
         heights = gaussian_smooth(heights, float(settings.smoothing_sigma_hu), world_width_hu, world_height_hu)
         if base_pad_radius_hu is not None:
-            stamps_with_z += [(point, float(base_pad_radius_hu), 0.0) for point in base_points]
+            stamps_with_z += [
+                (point, float(base_pad_radius_hu), bh)
+                for point, bh in zip(base_points, resolved_base_heights)
+            ]
+        elif has_custom_heights:
+            for point, bh in zip(base_points, resolved_base_heights):
+                if abs(bh) > 1e-6:
+                    stamps_with_z.append((point, 1280.0, bh))
         if resource_pad_radius_hu is not None:
             stamps_with_z += [
                 (point, float(resource_pad_radius_hu), rh)
@@ -1489,6 +1501,10 @@ def generate_canyon(
         ]
     elif has_custom_heights:
         # Ensure nodes with custom base_height are always embedded at their exact elevation even with sigma=0.
+        br_fallback = float(base_pad_radius_hu) if base_pad_radius_hu is not None else 1280.0
+        for point, bh in zip(base_points, resolved_base_heights):
+            if abs(bh) > 1e-6:
+                stamps_with_z.append((point, br_fallback, bh))
         if resource_pad_radius_hu is not None:
             for point, rh in zip(resource_points, resolved_resource_heights):
                 if abs(rh) > 1e-6:
@@ -1692,6 +1708,10 @@ def generate_canyon(
         flat_pad_specs: list[tuple[Point2D, float]] = []
         if base_pad_radius_hu is not None:
             flat_pad_specs.extend((pt, float(base_pad_radius_hu)) for pt in base_points)
+        elif has_custom_heights:
+            flat_pad_specs.extend(
+                (pt, 1280.0) for pt, bh in zip(base_points, resolved_base_heights) if abs(bh) > 1e-6
+            )
         if resource_pad_radius_hu is not None:
             flat_pad_specs.extend((pt, float(resource_pad_radius_hu)) for pt in resource_points)
         flat_pad_specs.extend((pt, float(rad)) for pt, rad in plot_pads)

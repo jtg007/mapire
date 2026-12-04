@@ -78,6 +78,8 @@ def _validate_base(value: object, expected_faction: Faction, path: str, issues: 
         issues.append(ValidationIssue("non_finite_coordinate", f"{path}.x", "expected a finite number"))
     if not _is_finite_number(value.y):
         issues.append(ValidationIssue("non_finite_coordinate", f"{path}.y", "expected a finite number"))
+    if not _is_finite_number(value.base_height):
+        issues.append(ValidationIssue("invalid_height", f"{path}.base_height", "expected a finite number"))
 
 
 def _validate_resources(resources: object, issues: list[ValidationIssue]) -> set[str]:
@@ -731,6 +733,13 @@ def _endpoint_elevation_hu(
     if endpoint is None:
         return None
     if endpoint.kind is EndpointKind.BASE:
+        base = (
+            state.be_base
+            if endpoint.node_id == Faction.BE.value
+            else (state.nf_base if endpoint.node_id == Faction.NF.value else None)
+        )
+        if base is not None and _is_finite_number(base.base_height):
+            return float(base.base_height)
         return 0.0
     if endpoint.kind is EndpointKind.RESOURCE:
         return resource_heights.get(endpoint.node_id)
@@ -794,10 +803,73 @@ def validate_ramp_feasibility(
     return tuple(warnings)
 
 
-def validate_project_warnings(state: ProjectState) -> tuple[ValidationIssue, ...]:
-    """Return all non-blocking validation warnings for ``state`` (e.g. infeasible ramp grades)."""
+def validate_water_clearance(state: ProjectState) -> tuple[ValidationIssue, ...]:
+    """Return non-blocking warnings when bases/nodes drop to or below sea level on water archetypes."""
 
-    return validate_ramp_feasibility(state)
+    if not isinstance(state, ProjectState):
+        return ()
+    style = state.terrain_settings.style
+    if style is TerrainStyle.COAST:
+        base_clearance_hu = 96.0
+        resource_clearance_hu = 68.0
+        junction_clearance_hu = 68.0
+    elif style is TerrainStyle.ISLANDS:
+        base_clearance_hu = 152.0
+        resource_clearance_hu = 128.0
+        junction_clearance_hu = 124.0
+    else:
+        return ()
+
+    warnings: list[ValidationIssue] = []
+    for attr, label, base in (
+        ("be_base", "BE base", state.be_base),
+        ("nf_base", "NF base", state.nf_base),
+    ):
+        if base is not None and _is_finite_number(base.base_height) and float(base.base_height) <= -base_clearance_hu:
+            warnings.append(
+                ValidationIssue(
+                    code="submerged_base_height",
+                    path=f"{attr}.base_height",
+                    message=(
+                        f"{label} height ({float(base.base_height):+.0f} HU) drops at or below water level "
+                        f"on {style.value} terrain (safe minimum > -{base_clearance_hu:.0f} HU)"
+                    ),
+                    severity="warning",
+                )
+            )
+    for index, resource in enumerate(state.resources):
+        if _is_finite_number(resource.base_height) and float(resource.base_height) <= -resource_clearance_hu:
+            warnings.append(
+                ValidationIssue(
+                    code="submerged_node_height",
+                    path=f"resources[{index}].base_height",
+                    message=(
+                        f"resource '{resource.resource_id}' height ({float(resource.base_height):+.0f} HU) "
+                        f"drops at or below water level on {style.value} terrain"
+                    ),
+                    severity="warning",
+                )
+            )
+    for index, junction in enumerate(state.junctions):
+        if _is_finite_number(junction.base_height) and float(junction.base_height) <= -junction_clearance_hu:
+            warnings.append(
+                ValidationIssue(
+                    code="submerged_node_height",
+                    path=f"junctions[{index}].base_height",
+                    message=(
+                        f"junction '{junction.junction_id}' height ({float(junction.base_height):+.0f} HU) "
+                        f"drops at or below water level on {style.value} terrain"
+                    ),
+                    severity="warning",
+                )
+            )
+    return tuple(warnings)
+
+
+def validate_project_warnings(state: ProjectState) -> tuple[ValidationIssue, ...]:
+    """Return all non-blocking validation warnings for ``state`` (e.g. infeasible ramp grades, submerged nodes)."""
+
+    return (*validate_ramp_feasibility(state), *validate_water_clearance(state))
 
 
 def ensure_valid(state: ProjectState) -> ProjectState:

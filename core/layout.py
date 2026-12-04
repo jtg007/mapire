@@ -34,11 +34,16 @@ class Point2D:
 
 @dataclass(frozen=True)
 class Base:
-    """A faction base identified by its unique faction role."""
+    """A faction base identified by its unique faction role.
+
+    ``base_height`` sets the target elevation offset in HU (0.0 = default floor,
+    negative values lower the plateau, positive values raise a terraced base).
+    """
 
     faction: Faction
     x: float
     y: float
+    base_height: float = 0.0
 
 
 @dataclass(frozen=True)

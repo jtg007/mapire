@@ -67,6 +67,7 @@ from core import (
     generation_inputs,
     ReplaceTerrainWorkflow,
     SetBase,
+    UpdateBase,
     SetMapDimensions,
     SetMinimapSettings,
     SetSeed,
@@ -977,8 +978,37 @@ class ProjectController:
         self._notify()
         return state
 
-    def set_base(self, faction: Faction, x: float, y: float) -> ProjectState:
-        return self.execute(SetBase(Base(faction, x, y)))
+    def set_base(self, faction: Faction, x: float, y: float, *, base_height: float | None = None) -> ProjectState:
+        existing = self.draft_state.be_base if faction is Faction.BE else self.draft_state.nf_base
+        eff_height = (
+            float(base_height)
+            if base_height is not None
+            else (float(existing.base_height) if existing is not None else 0.0)
+        )
+        return self.execute(SetBase(Base(faction, x, y, base_height=eff_height)))
+
+    def base(self, faction: Faction | str) -> Base | None:
+        resolved = faction if isinstance(faction, Faction) else Faction(faction)
+        return self.draft_state.be_base if resolved is Faction.BE else self.draft_state.nf_base
+
+    def update_base(
+        self,
+        faction: Faction,
+        *,
+        base_height: float | None = None,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Update one base's elevation, mirroring to the opposite base when symmetry is active."""
+
+        commands: list[Command] = [UpdateBase(faction, base_height=base_height)]
+        if symmetry_mode is not SymmetryMode.OFF:
+            other_faction = Faction.NF if faction is Faction.BE else Faction.BE
+            other_base = self.draft_state.nf_base if other_faction is Faction.NF else self.draft_state.be_base
+            if other_base is not None:
+                commands.append(UpdateBase(other_faction, base_height=base_height))
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
 
     def add_resource(self, x: float, y: float, resource_id: str | None = None, *, mirror: Point2D | None = None) -> Resource:
         used = {item.resource_id for item in self.draft_state.resources}

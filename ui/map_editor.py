@@ -2678,9 +2678,9 @@ class MapEditor(QWidget):
     def _draw_nodes(self, painter: QPainter) -> None:
         state = self.controller.draft_state
         if state.be_base is not None:
-            self._draw_base(painter, state.be_base.faction, state.be_base.x, state.be_base.y)
+            self._draw_base(painter, state.be_base.faction, state.be_base.x, state.be_base.y, state.be_base.base_height)
         if state.nf_base is not None:
-            self._draw_base(painter, state.nf_base.faction, state.nf_base.x, state.nf_base.y)
+            self._draw_base(painter, state.nf_base.faction, state.nf_base.x, state.nf_base.y, state.nf_base.base_height)
         for resource in state.resources:
             is_high_value = float(resource.value_multiplier) > 1.01
             node_color = QColor("#f2c14e") if is_high_value else QColor("#63d69a")
@@ -2715,7 +2715,7 @@ class MapEditor(QWidget):
             for route in self.controller.draft_state.routes
         )
 
-    def _draw_base(self, painter: QPainter, faction: Faction, x: float, y: float) -> None:
+    def _draw_base(self, painter: QPainter, faction: Faction, x: float, y: float, base_height: float = 0.0) -> None:
         selection = Selection.base(faction.value)
         world_pt = self._effective_node_point(selection, Point2D(x, y))
         screen = self.transform.world_to_screen(world_pt)
@@ -2735,6 +2735,8 @@ class MapEditor(QWidget):
         if self.view_mode == VIEW_TOPO and self.controller.terrain_result is not None:
             z_hu = self.controller.terrain_result.heightfield.sample_world(world_pt.x, world_pt.y)
             label = f"{faction.value} · {z_hu:.0f} HU"
+        elif abs(float(base_height)) >= 1.0:
+            label = f"{faction.value} [{float(base_height):+.0f}]"
         painter.setFont(QFont("Sans", 9, QFont.Weight.Bold))
         pos = QPointF(screen.x + 16, screen.y + 4)
         if self.view_mode == VIEW_TOPO:
