@@ -1653,7 +1653,7 @@ def _forest_cluster_props(
         gy = (sample_z(px, min(py + s_step, half_h)) - sample_z(px, max(py - s_step, -half_h))) / (2.0 * s_step)
         return math.degrees(math.atan(math.hypot(gx, gy)))
 
-    def _member_ok(px: float, py: float, kind: PropKind) -> bool:
+    def _member_grid_ok(px: float, py: float, kind: PropKind) -> bool:
         edge_m = _edge_margin_for_kind(kind)
         if abs(px) > half_w - edge_m or abs(py) > half_h - edge_m:
             return False
@@ -1671,6 +1671,9 @@ def _forest_cluster_props(
                 return False
             if not (sightline_ok[rr, cc] and sightline_ok[sym_r, sym_c]):
                 return False
+        return True
+
+    def _member_slope_ok(px: float, py: float, kind: PropKind) -> bool:
         return max(_local_slope(px, py), _local_slope(-px, -py)) <= kind.max_slope_degrees
 
     # Poisson-disc selection of cohesive woodland island centers (spatial bucket for O(1) neighbor check).
@@ -1754,9 +1757,11 @@ def _forest_cluster_props(
             py = gy + lx * sa + ly * ca
             if math.hypot(2.0 * px, 2.0 * py) < 2.0 * kind.footprint_radius_hu:
                 continue
-            if not _member_ok(px, py, kind):
+            if not _member_grid_ok(px, py, kind):
                 continue
             if not (free(px, py, rad, kind.collides, kind_id) and free(-px, -py, rad, kind.collides, kind_id)):
+                continue
+            if not _member_slope_ok(px, py, kind):
                 continue
             yaw = float(rng.random() * 360.0)
             variant = int(rng.integers(0, 1 << 16))

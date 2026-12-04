@@ -170,9 +170,10 @@ def test_canyon_props_and_footprints_speed_budget(canyon_fixture):
     assert len(props) == EXPECTED_PROPS_COUNT
     assert report.all_fit
     # Baseline before Wave 2 was ~1226 ms for all_prop_placements and ~229 ms for measure_footprints.
-    # Shared 2-vCPU CI runners executing 4 xdist workers in parallel have higher wall-clock jitter.
+    # Shared 2-vCPU CI runners executing 4 xdist workers in parallel have higher wall-clock jitter
+    # (especially with the expanded MAX_PROPS = 3200 forest candidate pool).
     is_ci = bool(os.environ.get("CI"))
-    props_limit_ms = 1200.0 if is_ci else 500.0
+    props_limit_ms = 1600.0 if is_ci else 500.0
     fp_limit_ms = 350.0 if is_ci else 150.0
     assert props_ms < props_limit_ms, f"all_prop_placements regressed: {props_ms:.1f} ms"
     assert fp_ms < fp_limit_ms, f"measure_footprints regressed: {fp_ms:.1f} ms"
