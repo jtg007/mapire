@@ -31,18 +31,21 @@ Alle 6 Qualitäts-Bausteine in der aktiven V2-Pipeline (`core/`, `source/`, `con
 5. **3D-Editor-Viewport an In-Game-Look angeglichen**
    - Identischer 2-Farben-Richtungsnebel (`uFogColor`, `uFogColor2`, `uFogDir`, `uFogMaxDensity`), warmes Sonnenlicht + kühles Himmels-Ambient, 1:1-Welt-UV-Skalierung auf 1:16-Skybox-Materialien, gedrehter Anti-Tiling-Makro-Blend und einheitliche Border-Alpha-Übernahme in `ui/gl_scene_3d.py`, `ui/viewport_3d.py`, `ui/mesh_3d.py` und `source/preview_assets.py`.
 
-6. **Loop-2-Build & 3D-Editor-Sichtprüfung abgeschlossen**
-   - Realer Wine-Compile (VBSP + VVIS + VRAD `-both -StaticPropLighting -StaticPropPolys -textureshadows` + Pakfile) für alle 3 Testkarten erfolgreich:
+6. **Loop-2-Build, V2-Hardening & Ingame-Sichtprüfung abgeschlossen**
+   - Realer Wine-Compile (VBSP + VVIS + VRAD `-both -StaticPropLighting -StaticPropPolys -textureshadows` + Pakfile) für alle 5 Landschaftsstile erfolgreich:
      - `tg_qa_canyon`: `dprp=52677`, `props=1274`, `lights=1103`, `fog_sync=True`, `pak_missing=0`, `sp_errs=0`
      - `tg_qa_coast`: `dprp=62338`, `props=993`, `lights=782`, `fog_sync=True`, `pak_missing=0`, `sp_errs=0`
-     - `tg_qa_highlands`: `dprp=0`, `props=1376`, `lights=1242`, `fog_sync=True`, `pak_missing=0`, `sp_errs=0`
+     - `tg_qa_highlands` (`48.89 MB`): `dprp=39954` (`auto_grass_profile`), `props=734`, `lights=555`, `fog_sync=True`, `pak_missing=0`, `sp_errs=0`
+     - `tg_qa_mesa` (`57.70 MB`): `dprp=6541` (`auto_mesa_scrub`), `props=203`, `lights=203`, `fog_sync=True`, `pak_missing=0`, `sp_errs=0`
+     - `tg_qa_islands` (`48.72 MB`): `dprp=30346`, `props=463`, `lights=463`, `fog_sync=True`, `pak_missing=0`, `sp_errs=0`
    - 12 Hardware-OpenGL-3.3-Editor-Renderings + 2D-Topdowns visuell geprüft (`Canyon`, `Coast`, `Highlands`).
+   - V1-Cleanup & V2-Hardening abgeschlossen: Legacy-V1-Code entfernt, Game-Path-Aufrufer migriert, Lane-Geometrie nach `core/`, `core/symmetry` modularisiert, Packaging/Icon-Dateinamen gehärtet.
 
 ---
 
 ## 2. Abschluss-Verifikation (2026-12-04)
 
-### A. Ingame-Abnahme — erledigt für Canyon, Coast, Highlands
+### A. Ingame-Abnahme — erledigt für alle 5 Stile (Canyon, Coast, Highlands, Mesa, Islands)
 Echte Screenshots aus Übersicht, Augenhöhe, Gras-Nahaufnahme, Basis und Kartenrand mit `tools/capture_map_views.py`
 (neu geschrieben: eigener Wine-Prefix, headless Gamescope, Loopback-Server, Steuerung über `hl2.exe -hijack`;
 kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen). Dabei gefunden und behoben:
@@ -55,14 +58,17 @@ kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen)
   (`SKYBOX_MOUNTAIN_REPEAT_FACTOR`).
 - **Grüner Meeresboden-Keil neben der Coast-Karte:** Skybox-Wasser deckt jetzt auch die Flanken geschlossener Kanten ab.
 
-- **Felswand-Raster behoben:** Gras, Canyon-Fels, Erde, Coast-Fels und Sand sind jetzt eigene Texturen
-  (`source/texture_synthesis.py`), beim ersten Kompilieren aus den Spieltexturen errechnet (~30 s, danach Cache in
-  `materials/terrain_generator/*_v1.vtf`) und in die BSP gepackt. Wiederholung 1280 statt 640 HU bei gleicher Schärfe.
-  Bei geänderten Rezepten das `_v1` im Namen hochzählen. Canyon-BSP ~77 MB statt ~50 MB. Keine Gesteinsschichten
-  einbacken: `$seamless_scale` dreht die Textur zwischen X- und Y-Wänden um 90°.
+- **Felswand-Raster behoben (alle 5 Stile auf 1280-HU-Parität):** Gras, Canyon-Fels, Erde, Coast-Fels, Sand sowie
+  Highlands/Alpine (`alpine_snow_v1`, `alpine_rock_v1`, `alpine_road_v1`) und Mesa/Colorado (`mesa_floor_v1`, `mesa_cliff_v1`,
+  `mesa_road_v1`) nutzen eigene Synthese-Texturen (`source/texture_synthesis.py`), beim ersten Kompilieren aus den Spieltexturen
+  errechnet (~30 s, danach per-User-Cache über `core.app_paths.user_cache_dir`) und in die BSP gepackt. Wiederholung 1280 statt
+  640 HU (Skybox-Zwillinge 2048 HU) bei gleicher Schärfe. Bei geänderten Rezepten das `_v1` im Namen hochzählen. Keine
+  Gesteinsschichten einbacken: `$seamless_scale` dreht die Textur zwischen X- und Y-Wänden um 90°.
+- **Highlands- & Mesa-Detailprops:** Highlands nutzt `auto_grass_profile` (`dprp=39954` statt `0`), Mesa nutzt das trockene
+  `auto_mesa_scrub`-Profil (`density 45`, `dprp=6541`).
 
 ### B. Tests — komplett grün
-`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`: **1789 passed, 4 skipped** (~55 s). Echte Fehler darunter:
+`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`: **1832 passed, 3 skipped** (~62 s). Echte Fehler darunter:
 
 - **Editor-Freeze:** Der Skybox-Ring wurde pro Kachel in Python ausgewertet (9 s je Aufbau, mehrfach pro Änderung).
   `_eval_surface_grids` bündelt das: 0,7 s, Ergebnis bitgleich. Der Drag-Test war also kein Last-Problem.
@@ -86,6 +92,5 @@ kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen)
 
 ## 4. Offen
 
-- Highlands und Mesa nutzen weiter die Spieltexturen mit 640 HU Wiederholung.
 - Kein Bot-Match / `check_nav` auf dem neuen Stand (laut Absprache erst, wenn die Karten fertig sind).
-- Mesa und Islands wurden ingame nicht angesehen.
+- Expertenmodus noch nicht im Spiel geprüft.
