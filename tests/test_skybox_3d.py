@@ -195,6 +195,8 @@ def test_canyon_starter_includes_3d_skybox_visgroup_and_respects_headroom() -> N
     assert cam_props["fogcolor"] == fog_props["fogcolor"]
     assert float(cam_props["fogstart"]) == pytest.approx(float(fog_props["fogstart"]))
     assert float(cam_props["fogend"]) == pytest.approx(float(fog_props["fogend"]))
+    assert fog_props["fogenable"] == "1"
+    assert fog_props["spawnflags"] == "1"
     assert fog_props["farz"] == "-1"
 
     total_disps = sum(

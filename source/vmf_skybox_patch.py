@@ -118,12 +118,14 @@ def _atmosphere_values(atmosphere: SkyboxAtmosphere) -> dict[str, dict[str, str]
             "rendercolor": atmosphere.env_sun_color,
         },
         "env_fog_controller": {
+            "spawnflags": "1",
             "fogenable": "1",
             "fogblend": fog_blend,
             "fogcolor": atmosphere.fog_color,
             "fogcolor2": fog_color2,
             "fogdir": fog_dir,
             "fogmaxdensity": fog_max_density,
+            "farz": "-1",
         },
     }
 
@@ -229,7 +231,11 @@ def patch_vmf_skybox_text(
     # Synchronize every sky_camera mathematically with env_fog_controller (exact colors, blend, dir,
     # density, and distances in world units; the engine applies the skybox scale) so 3D-skybox horizons never show a color or haze break.
     if apply_atmosphere and "env_fog_controller" in targets:
-        base_fog = targets["env_fog_controller"]
+        base_fog = {
+            key: value
+            for key, value in targets["env_fog_controller"].items()
+            if key not in ("spawnflags", "farz")
+        }
         for entity in by_class.get("sky_camera", []):
             label = f"sky_camera#{_first_value(entity, 'id') or '?'}"
             cam_values = dict(base_fog)

@@ -241,3 +241,68 @@ def test_sector_grid_matches_the_exported_descriptor_and_counts_rows_from_the_so
     assert grid.code_at(-x, y) == f"A{last}"
     assert grid.code_at(-x, -y) == "A1"
     assert grid.code_at(x, -y) == f"{east}1"
+
+
+def test_export_minimap_image_writes_colored_png_and_tga(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from core import generate_terrain, load_project
+    from source.minimap_overview import export_minimap_image, render_minimap_overview_image
+
+    state = load_project("examples/canyon_paths.project.json")
+    terrain = generate_terrain(state, grid_width=65, grid_height=65)
+    expected = np.asarray(
+        render_minimap_overview_image(state, terrain.heightfield, terrain=terrain),
+        dtype=np.uint8,
+    )
+
+    png_path = export_minimap_image(state, terrain.heightfield, tmp_path / "overview.png", terrain=terrain)
+    tga_path = export_minimap_image(state, terrain.heightfield, tmp_path / "overview.tga", terrain=terrain)
+    assert png_path.is_file() and png_path.suffix == ".png"
+    assert tga_path.is_file() and tga_path.suffix == ".tga"
+
+    png_arr = np.asarray(Image.open(png_path).convert("RGB"), dtype=np.uint8)
+    tga_arr = np.asarray(Image.open(tga_path).convert("RGB"), dtype=np.uint8)
+    assert png_arr.shape == (1024, 1024, 3)
+    assert tga_arr.shape == (1024, 1024, 3)
+    assert np.array_equal(png_arr, expected)
+    assert np.array_equal(tga_arr, expected)
+    # Must be genuinely colored (not the legacy grayscale route mask).
+    chroma = np.max(png_arr, axis=2) - np.min(png_arr, axis=2)
+    assert int((chroma >= 12).sum()) > 10_000
+
+
+def test_main_window_export_minimap_uses_colored_overview_renderer(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+    from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+    from core import generate_terrain, load_project
+    from ui.main_window import MainWindow
+    from ui.project_controller import ProjectController
+
+    QApplication.instance() or QApplication([])
+    state = load_project("examples/canyon_paths.project.json")
+    terrain = generate_terrain(state, grid_width=65, grid_height=65)
+    win = MainWindow(ProjectController(state), settings=None, game_dir=tmp_path)
+    try:
+        win.controller.replace_terrain(terrain)
+        out_png = tmp_path / "exported_minimap.png"
+        monkeypatch.setattr(
+            QFileDialog,
+            "getSaveFileName",
+            staticmethod(lambda *args, **kwargs: (str(out_png), "PNG image (*.png)")),
+        )
+        monkeypatch.setattr(
+            QMessageBox,
+            "critical",
+            staticmethod(lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError(f"Unexpected error dialog: {args}"))),
+        )
+        win._export_minimap()
+        assert out_png.is_file()
+        assert win._artifacts.minimap_path == out_png
+        arr = np.asarray(Image.open(out_png).convert("RGB"), dtype=np.uint8)
+        assert arr.shape == (1024, 1024, 3)
+        chroma = np.max(arr, axis=2) - np.min(arr, axis=2)
+        assert int((chroma >= 12).sum()) > 10_000
+    finally:
+        win.deleteLater()

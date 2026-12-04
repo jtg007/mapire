@@ -1477,6 +1477,7 @@ def build_empires_starter_document(
             (
                 ("targetname", "fog_controller"),
                 ("origin", "0 0 256"),
+                ("spawnflags", "1"),
                 ("fogenable", "1"),
                 ("fogblend", "1" if effective_fog_blend else "0"),
                 ("fogcolor", effective_fog_color),
@@ -1485,9 +1486,9 @@ def build_empires_starter_document(
                 ("fogstart", format_float(effective_fog_start)),
                 ("fogend", format_float(effective_fog_end)),
                 ("fogmaxdensity", format_float(effective_fog_max_density)),
-                # D-139: with a 3D skybox active, farz=-1 prevents clipping the far
-                # main-map terrain and exposing a sky gap below the 3D mountain ring.
-                ("farz", "-1" if use_3d_skybox else format_float(profile.fog_end_hu)),
+                # D-139: fogmaxdensity is capped below 1.0, so farz=-1 leaves clipping to
+                # the engine and avoids a hard black horizon cut on both main-map and 3D-skybox geometry.
+                ("farz", "-1"),
                 ("angles", "0 0 0"),
             ),
         )

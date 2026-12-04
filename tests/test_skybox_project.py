@@ -321,6 +321,7 @@ def test_patch_changes_only_atmosphere_values_and_adds_env_sun_at_spawn() -> Non
     assert light["_light"] == "255 255 255 450" and light["angles"] == "-47.87 145.74 0" and light["pitch"] == "-47.87"
     fog = _values(patched, "env_fog_controller")
     assert fog["fogcolor"] == "189 193 205" and fog["fogenable"] == "1"
+    assert fog["spawnflags"] == "1" and fog["farz"] == "-1"
     assert fog["fogblend"] == "1" and fog["fogcolor2"] != fog["fogcolor"]
     assert 0.65 <= float(fog["fogmaxdensity"]) <= 0.72
     assert fog["fogstart"] == "1000"  # distances are map-scale specific and stay untouched
@@ -451,3 +452,25 @@ def test_skybox_panel_converts_in_background_and_stores_one_command(tmp_path: Pa
     controller.undo()
     assert controller.state.skybox is None
     panel.wait_for_shutdown()
+
+
+def test_patch_upgrades_legacy_fog_farz_and_master_flag_without_dividing_sky_camera() -> None:
+    legacy_vmf = (
+        HAMMER_VMF.replace(
+            '\t"fogstart" "1000"\n',
+            '\t"fogenable" "0"\n\t"spawnflags" "0"\n\t"fogstart" "4000"\n\t"fogend" "32000"\n\t"farz" "14000"\n',
+        )
+        + 'entity\n{\n\t"id" "19"\n\t"classname" "sky_camera"\n\t"scale" "16"\n\t"fogenable" "0"\n\t"fogstart" "250"\n\t"fogend" "2000"\n\t"origin" "0 0 -1000"\n}\n'
+    )
+    result = patch_vmf_skybox_text(legacy_vmf, "tg_unit_sky", ATMOSPHERE)
+    fog = _values(result.text, "env_fog_controller")
+    cam = _values(result.text, "sky_camera")
+    assert fog["fogenable"] == "1"
+    assert fog["spawnflags"] == "1"
+    assert fog["farz"] == "-1"
+    # sky_camera must mirror undivided world-unit distances and must NOT inherit farz or spawnflags.
+    assert cam["fogenable"] == "1"
+    assert cam["fogstart"] == "4000"
+    assert cam["fogend"] == "32000"
+    assert "farz" not in cam
+    assert "spawnflags" not in cam

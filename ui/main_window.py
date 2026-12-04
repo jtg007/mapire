@@ -60,7 +60,7 @@ from source.game_paths import (
     is_empires_game_dir,
 )
 from source.smoke import add_smoke_enclosure
-from source.minimap_overview import overview_root_for_vmf, sanitize_map_name, write_overview_assets
+from source.minimap_overview import export_minimap_image, overview_root_for_vmf, sanitize_map_name, write_overview_assets
 from source.skybox_assets import SKYBOX_GAME_SUBDIR, SkyboxAssetError, copy_skybox_files, ensure_skybox_files, gui_starter_profile
 from source.qa_scenarios import list_qa_scenarios, load_qa_scenario
 from source.compiler import (
@@ -1442,7 +1442,7 @@ class MainWindow(QMainWindow):
         self.tool_rail.set_enabled_tools(allowed_tools)
         terrain_stale = self.controller.terrain_generation_pending
         self._actions["export_minimap"].setEnabled(
-            proc_ok and not self._generation_running and not terrain_stale and self.controller.minimap_result is not None
+            proc_ok and not self._generation_running and not terrain_stale and self.controller.terrain_result is not None
         )
         self._actions["export_vmf"].setEnabled(
             proc_ok and not self._generation_running and not terrain_stale and self.controller.terrain_result is not None
@@ -2619,24 +2619,41 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
             self._refresh()
             return
-        result = self.controller.minimap_result
-        if result is None:
+        terrain = self.controller.terrain_result
+        if terrain is None:
             self.statusBar().showMessage("No terrain generated.")
             return
-        path_text, _ = QFileDialog.getSaveFileName(self, "Export Minimap", "", "PNG image (*.png);;All files (*)")
+        path_text, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Export Minimap",
+            "",
+            "PNG image (*.png);;TGA image (*.tga);;All files (*)",
+        )
         if not path_text:
             return
         path = Path(path_text)
+        if path.suffix.lower() not in (".png", ".tga"):
+            path = path.with_suffix(".tga" if "*.tga" in selected_filter else ".png")
         if not self._confirm_overwrite(self, path):
             return
         try:
-            result.save_png(path, overwrite=True)
+            state = self.controller.state
+            starter_profile = gui_starter_profile(state)
+            written_path = export_minimap_image(
+                state,
+                terrain.heightfield,
+                path,
+                terrain=terrain,
+                appearance_rgb=None if is_empires_game_dir(self._game_dir) else self._cached_appearance_rgb_for(terrain),
+                texture_game_dir=self._game_dir,
+                profile=starter_profile,
+            )
         except (CoreError, OSError, ValueError) as error:
             QMessageBox.critical(self, "Minimap export failed", str(error))
             self._refresh()
             return
-        self._artifacts = replace(self._artifacts, minimap_path=path)
-        self.statusBar().showMessage(f"Minimap exported to {path}")
+        self._artifacts = replace(self._artifacts, minimap_path=written_path)
+        self.statusBar().showMessage(f"Minimap exported to {written_path}")
         self._refresh()
 
     def _export_terrain_vmf(self) -> None:

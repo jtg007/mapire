@@ -200,6 +200,9 @@ def test_synced_atmosphere_fog_light_and_tonemap_entities(tmp_path):
     fog_props = dict(fog_ctrl.properties)
     light_props = dict(light_env.properties)
     assert light_props["SunSpreadAngle"] == "3"
+    assert fog_props["fogenable"] == "1"
+    assert fog_props["spawnflags"] == "1"
+    assert fog_props["farz"] == "-1"
     assert fog_props["fogcolor"] == "208 192 174"
     assert fog_props["fogblend"] == "1"
     assert 0.68 <= float(fog_props["fogmaxdensity"]) <= 0.75

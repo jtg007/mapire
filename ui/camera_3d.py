@@ -8,10 +8,56 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import sys
 
 import numpy as np
 
 from core import HeightField, Point2D
+
+
+# Physical hardware scancodes for the QWERTY WASD/QE movement block so that
+# QWERTY, QWERTZ, and AZERTY keyboards share the exact same finger positions.
+# Windows Set-1 scancodes (Q/W/E = 0x10..0x12, A/S/D = 0x1E..0x20)
+WINDOWS_FLY_SCANCODES: dict[int, str] = {
+    0x11: "forward",
+    0x1E: "left",
+    0x1F: "back",
+    0x20: "right",
+    0x10: "down",
+    0x12: "up",
+}
+
+# Linux X11/Wayland evdev+8 scancodes (KEY_Q=16 -> 24, KEY_W=17 -> 25, ...)
+LINUX_FLY_SCANCODES: dict[int, str] = {
+    25: "forward",
+    38: "left",
+    39: "back",
+    40: "right",
+    24: "down",
+    26: "up",
+}
+
+
+def platform_fly_scancode_map(platform: str | None = None) -> dict[int, str] | None:
+    """Return the hardware scancode -> fly-action table for ``platform``, or ``None``."""
+
+    plat = (sys.platform if platform is None else platform).lower()
+    if plat.startswith("win"):
+        return WINDOWS_FLY_SCANCODES
+    if plat.startswith("linux"):
+        return LINUX_FLY_SCANCODES
+    return None
+
+
+def resolve_fly_action_from_scancode(scancode: int, *, platform: str | None = None) -> str | None:
+    """Map a physical hardware ``scancode`` (> 0) to a canonical 3D camera fly action."""
+
+    if scancode <= 0:
+        return None
+    table = platform_fly_scancode_map(platform)
+    if table is None:
+        return None
+    return table.get(int(scancode))
 
 
 def _normalize(v: np.ndarray) -> np.ndarray:
@@ -266,8 +312,12 @@ def intersect_heightfield(
 
 
 __all__ = [
+    "LINUX_FLY_SCANCODES",
     "OrbitFlyCamera",
+    "WINDOWS_FLY_SCANCODES",
     "intersect_heightfield",
     "look_at_matrix",
     "perspective_matrix",
+    "platform_fly_scancode_map",
+    "resolve_fly_action_from_scancode",
 ]

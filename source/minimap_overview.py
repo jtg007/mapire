@@ -16,6 +16,7 @@ map centred), so the picture is never stretched.
 
 from __future__ import annotations
 
+import io
 import math
 import os
 import re
@@ -1097,6 +1098,86 @@ def _try_render_clean_appearance_image(
         return None, profile
 
 
+def render_minimap_overview_image(
+    state,
+    field: HeightField,
+    *,
+    terrain=None,
+    appearance_rgb: np.ndarray | None = None,
+    texture_game_dir: Path | None = None,
+    profile=None,
+    size_px: int = OVERVIEW_SIZE_PX,
+    include_overlays: bool = True,
+) -> Image.Image:
+    """Render the colored, shaded in-game tactical minimap overview image.
+
+    Shared by both BSP overview asset generation (:func:`write_overview_assets`)
+    and standalone PNG/TGA export (:func:`export_minimap_image`) so exported
+    minimaps match what Empires displays in-game.
+    """
+
+    resolved_profile = profile
+    rgb = appearance_rgb
+    # Prefer clean ground textures (without chunky 2D preview decals/blobs) whenever
+    # Empires textures are accessible, so roads/ramps/props render cleanly for the minimap.
+    if rgb is None:
+        rgb, resolved_profile = _try_render_clean_appearance_image(
+            state, terrain, texture_game_dir, profile=profile
+        )
+    if resolved_profile is None:
+        try:
+            from .skybox_assets import gui_starter_profile
+
+            resolved_profile = gui_starter_profile(state)
+        except Exception:
+            resolved_profile = None
+
+    return render_tactical_overview_image(
+        state,
+        field,
+        terrain=terrain,
+        appearance_rgb=rgb,
+        profile=resolved_profile if terrain is not None else None,
+        size_px=size_px,
+        include_overlays=include_overlays,
+    )
+
+
+def export_minimap_image(
+    state,
+    field: HeightField,
+    path: Path,
+    *,
+    terrain=None,
+    appearance_rgb: np.ndarray | None = None,
+    texture_game_dir: Path | None = None,
+    profile=None,
+    size_px: int = OVERVIEW_SIZE_PX,
+    include_overlays: bool = True,
+) -> Path:
+    """Render and atomically write the colored tactical minimap overview as PNG or TGA."""
+
+    target = Path(path)
+    suffix = target.suffix.lower()
+    if suffix not in (".png", ".tga"):
+        target = target.with_suffix(".png")
+        suffix = ".png"
+    image = render_minimap_overview_image(
+        state,
+        field,
+        terrain=terrain,
+        appearance_rgb=appearance_rgb,
+        texture_game_dir=texture_game_dir,
+        profile=profile,
+        size_px=size_px,
+        include_overlays=include_overlays,
+    )
+    buf = io.BytesIO()
+    fmt = "TGA" if suffix == ".tga" else "PNG"
+    image.convert("RGB").save(buf, format=fmt)
+    return _atomic_write_bytes(target, buf.getvalue())
+
+
 def write_overview_assets(
     state,
     field: HeightField,
@@ -1116,26 +1197,13 @@ def write_overview_assets(
     markers, and perimeter sector coordinates aligned with ``resource/maps/<map>.txt``.
     """
 
-    resolved_profile = profile
-    rgb = appearance_rgb
-    # Prefer clean ground textures (without chunky 2D preview decals/blobs) whenever
-    # Empires textures are accessible, so roads/ramps/props render cleanly for the minimap.
-    if rgb is None:
-        rgb, resolved_profile = _try_render_clean_appearance_image(state, terrain, texture_game_dir, profile=profile)
-    if resolved_profile is None:
-        try:
-            from .skybox_assets import gui_starter_profile
-
-            resolved_profile = gui_starter_profile(state)
-        except Exception:
-            resolved_profile = None
-
-    image = render_tactical_overview_image(
+    image = render_minimap_overview_image(
         state,
         field,
         terrain=terrain,
-        appearance_rgb=rgb,
-        profile=resolved_profile if terrain is not None else None,
+        appearance_rgb=appearance_rgb,
+        texture_game_dir=texture_game_dir,
+        profile=profile,
         size_px=OVERVIEW_SIZE_PX,
         include_overlays=True,
     )
@@ -1209,6 +1277,7 @@ __all__ = [
     "OverviewPoint",
     "VTF_OVERVIEW_FLAGS",
     "deploy_client_map_bundle",
+    "export_minimap_image",
     "overview_root_for_vmf",
     "SectorGrid",
     "overview_sector_grid",
@@ -1217,6 +1286,7 @@ __all__ = [
     "overview_txt_text",
     "overview_vmt_text",
     "render_appearance_overview_image",
+    "render_minimap_overview_image",
     "render_overview_image",
     "render_tactical_overview_image",
     "sanitize_map_name",

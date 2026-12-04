@@ -1617,7 +1617,7 @@ class TerrainWorkflowPanel(QFrame):
         elif self.generate_button.is_progress_active:
             self.generate_button.reset_progress()
         self.generate_button.setEnabled(not busy)
-        self.export_minimap_button.setEnabled(not busy and not terrain_stale and minimap is not None)
+        self.export_minimap_button.setEnabled(not busy and not terrain_stale and terrain is not None)
         self.export_vmf_button.setEnabled(not busy and not terrain_stale and terrain is not None)
         self.export_starter_vmf_button.setEnabled(not busy and not terrain_stale and terrain is not None)
         self.compile_button.setEnabled(not busy and not terrain_stale and compile_available)

@@ -482,6 +482,7 @@ def build_synced_lighting_entities(
         properties=(
             ("origin", origin),
             ("targetname", "fog_global"),
+            ("spawnflags", "1"),
             ("fogenable", "1"),
             ("fogblend", "1" if setup.fog_blend else "0"),
             ("fogcolor", setup.horizon_fog_color),

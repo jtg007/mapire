@@ -78,7 +78,12 @@ from source.skybox_assets import gui_starter_profile
 from source.terrain_appearance import sun_vector
 from source.world_hull import HULL_CEILING_CLEARANCE_HU, HULL_FLOOR_CLEARANCE_HU
 
-from .camera_3d import OrbitFlyCamera, intersect_heightfield
+from .camera_3d import (
+    OrbitFlyCamera,
+    intersect_heightfield,
+    platform_fly_scancode_map,
+    resolve_fly_action_from_scancode,
+)
 from .gl_scene_3d import (
     COLOR_FRAG,
     COLOR_VERT,
@@ -165,6 +170,53 @@ from .mesh_3d import (
 from .project_controller import ProjectController
 from .tools import EditorTool, Selection, SelectionKind
 from .walkability_view import heightfield_walkability_rgba, walkability_overlay_rgba
+
+
+_LOGICAL_ARROW_FLY_ACTIONS: dict[int, str] = {
+    int(Qt.Key.Key_Up): "forward",
+    int(Qt.Key.Key_Down): "back",
+    int(Qt.Key.Key_Left): "left",
+    int(Qt.Key.Key_Right): "right",
+    int(Qt.Key.Key_Shift): "boost",
+}
+
+_LOGICAL_WASD_FLY_ACTIONS: dict[int, str] = {
+    int(Qt.Key.Key_W): "forward",
+    int(Qt.Key.Key_S): "back",
+    int(Qt.Key.Key_A): "left",
+    int(Qt.Key.Key_D): "right",
+    int(Qt.Key.Key_Q): "down",
+    int(Qt.Key.Key_E): "up",
+}
+
+_COMMAND_MODIFIERS = (
+    Qt.KeyboardModifier.ControlModifier
+    | Qt.KeyboardModifier.AltModifier
+    | Qt.KeyboardModifier.MetaModifier
+)
+
+
+def resolve_fly_action_for_key_event(event, *, platform: str | None = None) -> str | None:
+    """Resolve a Qt key press/release event to a canonical 3D fly action.
+
+    Uses physical hardware scancodes when ``event.nativeScanCode() > 0`` on
+    platforms with a known scancode table (Windows / Linux) so QWERTY, QWERTZ,
+    and AZERTY share the exact same physical movement block. Falls back to
+    logical ``Qt.Key_W/A/S/D/Q/E`` when ``nativeScanCode() == 0`` (e.g.
+    synthetic test events) or on unsupported platforms, and always supports
+    arrow keys + Shift boost.
+    """
+
+    key = int(event.key())
+    arrow_or_boost = _LOGICAL_ARROW_FLY_ACTIONS.get(key)
+    if arrow_or_boost is not None:
+        return arrow_or_boost
+
+    scancode = int(event.nativeScanCode()) if hasattr(event, "nativeScanCode") else 0
+    if scancode > 0 and platform_fly_scancode_map(platform) is not None:
+        return resolve_fly_action_from_scancode(scancode, platform=platform)
+
+    return _LOGICAL_WASD_FLY_ACTIONS.get(key)
 
 
 def _qmat4(mat: np.ndarray) -> QMatrix4x4:
@@ -424,7 +476,7 @@ class _GLCanvas3D(QWidget):
 
         self._drag_mode: str | None = None
         self._last_pos: QPointF | None = None
-        self._keys_down: set[int] = set()
+        self._keys_down: set[str] = set()
         self._last_fly_time: float = 0.0
         self._fly_timer = QTimer(self)
         self._fly_timer.setInterval(16)
@@ -2621,15 +2673,20 @@ class _GLCanvas3D(QWidget):
             self.update()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        key = event.key()
-        if key in (Qt.Key.Key_W, Qt.Key.Key_A, Qt.Key.Key_S, Qt.Key.Key_D, Qt.Key.Key_Q, Qt.Key.Key_E, Qt.Key.Key_Shift):
-            self._keys_down.add(key)
-            if not self._fly_timer.isActive():
+        if event.modifiers() & _COMMAND_MODIFIERS:
+            super().keyPressEvent(event)
+            return
+        action = resolve_fly_action_for_key_event(event)
+        if action is not None:
+            self._keys_down.add(action)
+            if (self._keys_down - {"boost"}) and not self._fly_timer.isActive():
                 self._last_fly_time = time.monotonic()
                 interval_ms = max(4, int(round(1000.0 / self._monitor_refresh_hz())))
                 self._fly_timer.setInterval(interval_ms)
                 self._fly_timer.start()
+            event.accept()
             return
+        key = event.key()
         if key == Qt.Key.Key_G:
             self.snap_to_ground()
             return
@@ -2661,10 +2718,17 @@ class _GLCanvas3D(QWidget):
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        self._keys_down.discard(event.key())
-        if not (self._keys_down - {Qt.Key.Key_Shift}):
+        action = resolve_fly_action_for_key_event(event)
+        if action is not None:
+            self._keys_down.discard(action)
+        if not (self._keys_down - {"boost"}):
             self._fly_timer.stop()
         super().keyReleaseEvent(event)
+
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self._keys_down.clear()
+        self._fly_timer.stop()
+        super().focusOutEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API name
         self.hovered.emit(None)
@@ -2677,12 +2741,12 @@ class _GLCanvas3D(QWidget):
         self._last_fly_time = now
         # Frame-rate independent speed (calibrated to feel identical on 60 Hz, 144 Hz, 240 Hz monitors).
         speed_per_sec = max(4200.0, self.camera.distance_hu * 0.90)
-        if Qt.Key.Key_Shift in self._keys_down:
+        if "boost" in self._keys_down:
             speed_per_sec *= 2.8
         step = speed_per_sec * dt
-        fwd = (1.0 if Qt.Key.Key_W in self._keys_down else 0.0) - (1.0 if Qt.Key.Key_S in self._keys_down else 0.0)
-        right = (1.0 if Qt.Key.Key_D in self._keys_down else 0.0) - (1.0 if Qt.Key.Key_A in self._keys_down else 0.0)
-        up = (1.0 if Qt.Key.Key_E in self._keys_down else 0.0) - (1.0 if Qt.Key.Key_Q in self._keys_down else 0.0)
+        fwd = (1.0 if "forward" in self._keys_down else 0.0) - (1.0 if "back" in self._keys_down else 0.0)
+        right = (1.0 if "right" in self._keys_down else 0.0) - (1.0 if "left" in self._keys_down else 0.0)
+        up = (1.0 if "up" in self._keys_down else 0.0) - (1.0 if "down" in self._keys_down else 0.0)
         if fwd or right or up:
             self.camera.fly(fwd * step, right * step, up * step)
             self.camera_changed.emit()
