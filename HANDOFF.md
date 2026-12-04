@@ -125,9 +125,9 @@ kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen)
 
 ---
 
-### Ingame-Feedback aus Playtest (`emp_procedural_canyon`, vor/mit Paket 2 beheben)
+### Ingame- & Playtester-Feedback (vor/mit Paket 2 & 3 beheben)
 
-Aus einem echten Ingame-Screenshot (Canyon-Übersicht) stammen zwei konkrete Baustellen für die nächste Session:
+Aus echten Ingame-Tests & Community-Playtester-Rückmeldungen (`emp_procedural_canyon` / `Xiam`) stammen **5 konkrete Punkte**:
 
 1. **Fehlender Nebel & schwarzer Far-Clip-Streifen am fernen Kartenrand („Fog is still missing it seems"):**
    - Am hinteren Ende der spielbaren Canyon-Karte zeigt sich im Spiel ein **schwarzer abgeschnittener Streifen** vor den 3D-Skybox-Bergen, und im spielbaren Tal fehlt sichtbarer atmosphärischer Tiefennebel.
@@ -136,8 +136,15 @@ Aus einem echten Ingame-Screenshot (Canyon-Übersicht) stammen zwei konkrete Bau
      - Prüfen, ob in Empires `env_fog_controller` per `logic_auto` (`TurnOn`) aktiviert werden muss oder warum `fogstart`/`fogend` bzw. `farz` im Spiel nicht greifen (ggf. zu hohe `fogstart`/`fogend`-Werte durch `compute_dynamic_skybox_fog_distances`, sodass im spielbaren Tal kaum Nebel sichtbar ist, sowie Ursache des schwarzen Far-Cutoffs am Canyon-Ende: `farz`, `world_hull`/Skybox-Lücke oder VVIS-Leaf-Culling).
 2. **Waldverteilung wirkt noch wie einzeln verstreute Bäume statt kompakter Waldstücke („still feels like scattered trees instead of small patches of forest"):**
    - Die Bäume im Tal stehen trotz höherer Anzahl relativ gleichmäßig verteilt statt in **klaren, dichten Baumgruppen/Wald-Inseln** mit freien Wiesen dazwischen.
-   - **Ansatz für Session 2 (passt perfekt zu Paket 2 / `core/prop_distribution.py` + V2-Foliage-Zonen):**
+   - **Ansatz für Session 2 (passt direkt zu Paket 2 / `core/prop_distribution.py` + V2-Foliage-Zonen):**
      - Stärkeres Cluster-/Grove-Gating (kompakte Wald-Patches mit dicht stehenden Leitbäumen + Mittelstufe + Büschen als Unterholz am Rand, und dazwischen deutlich offenere, baumfreie Wiesenkorridore).
+3. **Symmetrisches Löschen bei aktivem Symmetriemodus („I forgot symmetry doesn't delete stuff on both sides so there's a leftover build plot on the right side"):**
+   - Ist ein Symmetriemodus aktiv (`180°`, `X`, `Y`), muss das Löschen (`Delete` / `X`) von `BuildPlot`, `Resource`, `ManualProp`, `Junction` und `Route` in 2D **und** 3D auch das gespiegelte Gegenstück auf der anderen Kartenseite mitlöschen (analog zu Platzieren/Verschieben/Breitenänderung, als ein gemeinsamer Undo-Schritt!).
+4. **Bäume regenerieren nach dem Löschen von Build Plots nicht zuverlässig + direkter Wald-Radierer („I did manage to clear some areas by putting build plots and then deleting them, it doesn't always regenerate the trees"):**
+   - **Bug prüfen (Session 2):** Prüfen, warum das Löschen eines `BuildPlot` nicht immer die prozedurale Baum-/Prop-Verteilung neu berechnet (`ProjectController`, `generation_inputs`, `TerrainWorker` / Prop-Refresh-Pipeline).
+   - **UX-Lösung (Paket 2):** Ein direkter **Foliage-Erase-/Exclusion-Brush** (Sperrzonen / Bäume wegradieren mit Live-Symmetrie), damit Mapper keine Build-Plot-Workarounds mehr brauchen, um Lichtungen zu schaffen.
+5. **Laufenden Compile abbrechen können („a way to cancel compiling while it's running"):**
+   - Während VBSP / VVIS / VRAD läuft (`Compiling... XX%`), braucht die UI einen **Cancel-Compile-Button** (bzw. Klick auf den laufenden Progress-Button), der den aktiven Subprozess sauber plattformübergreifend (Windows native `vbsp.exe`/`vvis.exe`/`vrad.exe` und Linux Wine-Prozessbaum via `Popen` + `terminate()`/`kill()` ohne verwaiste Compiler-Prozesse) abbricht und die UI sauber zurücksetzt. (Kann direkt in Session 2 oder zusammen mit den Compile-Profilen in Paket 3 umgesetzt werden – hoher UX-Nutzen, klein & klar abgegrenzt in `source/compiler/service.py` + `ui/compile_worker.py`!)
 
 ---
 
@@ -162,7 +169,7 @@ Aus einem echten Ingame-Screenshot (Canyon-Übersicht) stammen zwei konkrete Bau
    - Danach **pausieren** und `HANDOFF.md` für **Paket 3** aktualisieren.
 
 **Copy-&-Paste-Startprompt für Session 2:**
-> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1 ist abgeschlossen. Behebe zuerst die beiden dokumentierten Ingame-Feedback-Punkte (fehlender Nebel + schwarzer Far-Clip-Streifen am Canyon-Ende sowie echte dichte Wald-Patches statt gleichmäßig verstreuter Bäume) und setze danach ausschließlich **Paket 2** (Ramp-/Roughen-Brush, nicht-destruktives 2D/3D Texture-Alpha-Painting mit `Preview = Export` und V2-Foliage-Zonen / Prop-Picker) sauber modular um. Verifiziere mit neuen Domain-Tests und der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`), aktualisiere `HANDOFF.md` mit dem Übergabestand + Startprompt für Paket 3 und pausiere danach.
+> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1 ist abgeschlossen. Behebe zuerst die dokumentierten Ingame-/Playtester-Punkte (1. fehlender Nebel + schwarzer Far-Clip-Streifen am Canyon-Ende, 2. dichte Wald-Patches statt gleichmäßig verstreuter Bäume, 3. symmetrisches Löschen bei aktivem Symmetriemodus, 4. zuverlässige Prop-Regeneration nach Build-Plot-Löschung, 5. Cancel-Button zum sauberen Abbrechen laufender Compiles) und setze danach ausschließlich **Paket 2** (Ramp-/Roughen-Brush, nicht-destruktives 2D/3D Texture-Alpha-Painting mit `Preview = Export` und V2-Foliage-Zonen / Erase-Brush / Prop-Picker) sauber modular um. Verifiziere mit neuen Domain-Tests und der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`), aktualisiere `HANDOFF.md` mit dem Übergabestand + Startprompt für Paket 3 und pausiere danach.
 
 ---
 
