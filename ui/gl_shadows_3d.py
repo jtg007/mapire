@@ -1,0 +1,574 @@
+"""OpenGL 3.3 Core directional sun shadow mapping & near-camera grass preview (Paket 1).
+
+Uses pure ``PySide6.QtOpenGL`` (zero ``PyOpenGL`` dependency) so shadow rendering
+and grass tufts work identically on Windows and Linux and degrade cleanly when
+running under Qt's ``offscreen`` test platform or limited drivers.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import math
+
+import numpy as np
+from PySide6.QtCore import QSize
+from PySide6.QtOpenGL import (
+    QOpenGLFramebufferObject,
+    QOpenGLFramebufferObjectFormat,
+    QOpenGLShader,
+    QOpenGLShaderProgram,
+)
+
+from core import HeightField, TerrainStyle
+from .camera_3d import look_at_matrix
+
+
+# Standard OpenGL 3.3 Core numeric constants used for shadow FBO texture sampling.
+GL_R32F = 0x822E
+GL_TEXTURE_2D = 0x0DE1
+GL_TEXTURE0 = 0x84C0
+GL_TEXTURE_MIN_FILTER = 0x2801
+GL_TEXTURE_MAG_FILTER = 0x2800
+GL_TEXTURE_WRAP_S = 0x2802
+GL_TEXTURE_WRAP_T = 0x2803
+GL_NEAREST = 0x2600
+GL_CLAMP_TO_EDGE = 0x812F
+GL_POLYGON_OFFSET_FILL = 0x8037
+
+DEFAULT_SHADOW_MAP_SIZE = 2048
+
+
+# ------------------------------------------------------------------ Shadow caster shaders
+
+SHADOW_TERRAIN_VERT = """
+#version 330 core
+in vec3 aPos;
+uniform mat4 uLightMVP;
+uniform float uZScale;
+void main() {
+    vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZScale);
+    gl_Position = uLightMVP * vec4(p, 1.0);
+}
+"""
+
+SHADOW_PROP_VERT = """
+#version 330 core
+in vec3 aPos;
+in vec2 aUv;
+out vec2 vUv;
+uniform mat4 uLightMVP;
+uniform vec3 uPos;
+uniform mat3 uRotMat;
+uniform float uScale;
+uniform float uZScale;
+void main() {
+    vec3 rp = uRotMat * (aPos * uScale);
+    vec3 wp = vec3(uPos.x + rp.x, uPos.y + rp.y, (uPos.z + rp.z) * uZScale);
+    vUv = aUv;
+    gl_Position = uLightMVP * vec4(wp, 1.0);
+}
+"""
+
+SHADOW_TERRAIN_FRAG = """
+#version 330 core
+out vec4 fragDepth;
+void main() {
+    fragDepth = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
+}
+"""
+
+SHADOW_PROP_FRAG = """
+#version 330 core
+in vec2 vUv;
+out vec4 fragDepth;
+uniform sampler2D uPropTex;
+uniform int uHasPropTex;
+uniform int uAlphaTest;
+void main() {
+    if (uAlphaTest == 1 && uHasPropTex == 1) {
+        if (texture(uPropTex, vUv).a < 0.42) {
+            discard;
+        }
+    }
+    fragDepth = vec4(gl_FragCoord.z, 0.0, 0.0, 1.0);
+}
+"""
+
+
+# ------------------------------------------------------------------ Shared GLSL 3x3 PCF shadow sampler
+
+GLSL_SHADOW_SAMPLER = """
+float sampleSunShadowPCF(
+    sampler2D shadowMap,
+    mat4 lightMVP,
+    vec3 worldPos,
+    vec3 n,
+    vec3 sunDir,
+    float texelSize
+) {
+    vec4 lp = lightMVP * vec4(worldPos, 1.0);
+    vec3 proj = lp.xyz / max(lp.w, 1e-5);
+    vec3 uvz = proj * 0.5 + 0.5;
+    if (uvz.x <= 0.002 || uvz.x >= 0.998 || uvz.y <= 0.002 || uvz.y >= 0.998 || uvz.z <= 0.0 || uvz.z >= 1.0) {
+        return 1.0;
+    }
+    float ndl = max(dot(n, sunDir), 0.0);
+    float bias = clamp(0.00055 + 0.0018 * (1.0 - ndl), 0.00055, 0.0032);
+    float vis = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            float d = texture(shadowMap, uvz.xy + vec2(float(dx), float(dy)) * texelSize).r;
+            vis += (uvz.z - bias <= d) ? 1.0 : 0.0;
+        }
+    }
+    return vis / 9.0;
+}
+"""
+
+
+# ------------------------------------------------------------------ Near-camera detail grass shader
+
+GRASS_VERT = """
+#version 330 core
+in vec3 aPos;
+in vec3 aNormal;
+in vec2 aMeta;   // x = blade tip factor (0 root .. 1 tip), y = color variation (0..1)
+out vec3 vWorldPos;
+out vec3 vNormal;
+out float vTip;
+out float vVar;
+out float vFade;
+uniform mat4 uMVP;
+uniform float uZScale;
+uniform vec3 uEyePos;
+uniform float uTime;
+void main() {
+    vec3 basePos = vec3(aPos.x, aPos.y, aPos.z * uZScale);
+    float dist = length(basePos - uEyePos);
+    float fade = 1.0 - smoothstep(1050.0, 2250.0, dist);
+    float sway = (
+        sin(uTime * 1.85 + aPos.x * 0.017 + aPos.y * 0.011) * 0.65
+        + cos(uTime * 1.15 - aPos.x * 0.009 + aPos.y * 0.019) * 0.35
+    ) * 4.5 * aMeta.x * fade;
+    vec3 wp = basePos + vec3(sway, sway * 0.55, 0.0);
+    if (fade <= 0.002) {
+        // Collapse distant blades below clip so fragment cost drops to zero
+        wp.z -= 128.0;
+    }
+    vWorldPos = wp;
+    vNormal = normalize(aNormal);
+    vTip = aMeta.x;
+    vVar = aMeta.y;
+    vFade = fade;
+    gl_Position = uMVP * vec4(wp, 1.0);
+}
+"""
+
+GRASS_FRAG = """
+#version 330 core
+in vec3 vWorldPos;
+in vec3 vNormal;
+in float vTip;
+in float vVar;
+in float vFade;
+out vec4 fragColor;
+
+uniform vec3 uRootRgb;
+uniform vec3 uTipRgb;
+uniform vec3 uSunDir;
+uniform vec3 uSunRgb;
+uniform float uSunGain;
+uniform vec3 uAmbientRgb;
+uniform float uAmbientGain;
+uniform vec3 uEyePos;
+uniform vec3 uFogColor;
+uniform vec3 uFogColor2;
+uniform vec3 uFogDir;
+uniform float uFogMaxDensity;
+uniform int uUseFog;
+uniform float uFogStart;
+uniform float uFogEnd;
+uniform sampler2D uShadowMap;
+uniform mat4 uLightMVP;
+uniform int uShadowsEnabled;
+uniform float uShadowTexelSize;
+
+""" + GLSL_SHADOW_SAMPLER + """
+
+void main() {
+    if (vFade <= 0.02) {
+        discard;
+    }
+    vec3 n = normalize(vNormal);
+    vec3 l = normalize(uSunDir);
+    float ndl = clamp(dot(n, l) * 0.45 + 0.55, 0.0, 1.0);
+    float rtShadow = 1.0;
+    if (uShadowsEnabled == 1) {
+        rtShadow = sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize);
+        rtShadow = mix(0.45, 1.0, rtShadow);
+    }
+    vec3 baseCol = mix(uRootRgb, uTipRgb, clamp(vTip * 0.88 + vVar * 0.22, 0.0, 1.0));
+    baseCol *= (0.86 + 0.26 * vVar);
+    vec3 lit = baseCol * (uSunRgb * (uSunGain * ndl * rtShadow) + uAmbientRgb * (uAmbientGain * mix(0.75, 1.08, vTip)));
+    vec3 col = lit;
+    if (uUseFog == 1) {
+        vec3 delta = vWorldPos - uEyePos;
+        float dist = length(delta);
+        vec3 viewRay = delta / max(dist, 1e-4);
+        float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
+        vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
+        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        col = mix(col, fogRgb, f);
+    }
+    fragColor = vec4(clamp(col, 0.0, 1.0), vFade);
+}
+"""
+
+
+# ------------------------------------------------------------------ Orthographic sun matrix math
+
+def ortho_matrix(
+    left: float,
+    right: float,
+    bottom: float,
+    top: float,
+    near: float,
+    far: float,
+) -> np.ndarray:
+    """Standard right-handed OpenGL orthographic projection matrix (row-major)."""
+
+    rl = max(right - left, 1e-3)
+    tb = max(top - bottom, 1e-3)
+    fn = max(far - near, 1e-3)
+    m = np.zeros((4, 4), dtype=np.float32)
+    m[0, 0] = 2.0 / rl
+    m[0, 3] = -(right + left) / rl
+    m[1, 1] = 2.0 / tb
+    m[1, 3] = -(top + bottom) / tb
+    m[2, 2] = -2.0 / fn
+    m[2, 3] = -(far + near) / fn
+    m[3, 3] = 1.0
+    return m
+
+
+def compute_sun_light_mvp(
+    sun_dir: np.ndarray | tuple[float, float, float],
+    bounds_min: tuple[float, float, float],
+    bounds_max: tuple[float, float, float],
+    *,
+    z_scale: float = 1.0,
+    shadow_map_size: int = DEFAULT_SHADOW_MAP_SIZE,
+) -> np.ndarray:
+    """Compute a texel-snapped orthographic light-space MVP covering ``[bounds_min, bounds_max]``.
+
+    ``sun_dir`` points *toward* the sun (same convention as ``uSunDir`` in the viewport).
+    ``bounds_min`` / ``bounds_max`` are raw Source HU extents; ``z_scale`` scales the Z axis
+    identically to the terrain and prop vertex shaders.
+    """
+
+    sdir = np.asarray(sun_dir, dtype=np.float64)
+    norm = float(np.linalg.norm(sdir))
+    if norm < 1e-6:
+        sdir = np.array([0.5, -0.5, 0.7], dtype=np.float64)
+        norm = float(np.linalg.norm(sdir))
+    sdir = sdir / norm
+
+    zs = max(0.1, float(z_scale))
+    bmin = np.array([float(bounds_min[0]), float(bounds_min[1]), float(bounds_min[2]) * zs], dtype=np.float64)
+    bmax = np.array([float(bounds_max[0]), float(bounds_max[1]), float(bounds_max[2]) * zs], dtype=np.float64)
+    # Pad Z upwards so tall trees / buildings on the highest ridge stay inside the shadow frustum
+    bmax[2] += 1100.0 * zs
+    bmin[2] -= 128.0 * zs
+
+    center = 0.5 * (bmin + bmax)
+    diag = float(np.linalg.norm(bmax - bmin))
+    dist = max(4096.0, diag * 0.85)
+    light_eye = center + sdir * dist
+    up_hint = (
+        np.array([0.0, 1.0, 0.0], dtype=np.float64)
+        if abs(float(sdir[2])) > 0.96
+        else np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    )
+    view = look_at_matrix(light_eye, center, up_hint).astype(np.float64)
+
+    corners = np.array(
+        [
+            [x, y, z, 1.0]
+            for x in (bmin[0], bmax[0])
+            for y in (bmin[1], bmax[1])
+            for z in (bmin[2], bmax[2])
+        ],
+        dtype=np.float64,
+    )
+    ls = (view @ corners.T).T
+    left = float(ls[:, 0].min())
+    right = float(ls[:, 0].max())
+    bottom = float(ls[:, 1].min())
+    top = float(ls[:, 1].max())
+    # Right-handed view space looks along -Z, so depth distances are positive -z
+    near = max(16.0, float(-ls[:, 2].max()) - 512.0)
+    far = max(near + 256.0, float(-ls[:, 2].min()) + 512.0)
+
+    # Keep frustum square and texel-snapped to avoid shadow edge crawling
+    span = max(right - left, top - bottom, 256.0)
+    cx = 0.5 * (left + right)
+    cy = 0.5 * (bottom + top)
+    texel = span / max(1.0, float(shadow_map_size))
+    cx = math.floor(cx / texel) * texel
+    cy = math.floor(cy / texel) * texel
+    half_span = 0.5 * span
+    proj = ortho_matrix(cx - half_span, cx + half_span, cy - half_span, cy + half_span, near, far)
+    return (proj.astype(np.float64) @ view).astype(np.float32)
+
+
+# ------------------------------------------------------------------ Near-camera grass mesh builder
+
+@dataclass(frozen=True)
+class GrassTuftMesh:
+    """Interleaved float32 vertices ``(x, y, z, nx, ny, nz, tip_t, color_var)`` for crossed grass blades."""
+
+    vertices: np.ndarray  # (N, 8) float32
+    vertex_count: int
+    root_rgb: tuple[float, float, float]
+    tip_rgb: tuple[float, float, float]
+
+
+def grass_palette_for_style(style: TerrainStyle | None) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Return biome-matched natural ``(root_rgb, tip_rgb)`` for near-camera detail grass preview."""
+
+    if style is TerrainStyle.MESA:
+        return ((0.24, 0.21, 0.12), (0.42, 0.37, 0.21))
+    if style is TerrainStyle.HIGHLANDS:
+        return ((0.14, 0.21, 0.11), (0.29, 0.36, 0.20))
+    if style is TerrainStyle.ISLANDS:
+        return ((0.11, 0.23, 0.10), (0.25, 0.40, 0.16))
+    if style is TerrainStyle.COAST:
+        return ((0.13, 0.22, 0.10), (0.28, 0.38, 0.17))
+    return ((0.13, 0.21, 0.10), (0.28, 0.37, 0.16))
+
+
+def build_grass_tuft_mesh(
+    field: HeightField,
+    *,
+    style: TerrainStyle | None = None,
+    water_level_hu: float | None = None,
+    seed: int = 0,
+    max_tufts: int = 3600,
+    max_slope_deg: float = 24.0,
+) -> GrassTuftMesh:
+    """Deterministically scatter crossed-quad grass tufts over flat, dry grassy terrain."""
+
+    root_rgb, tip_rgb = grass_palette_for_style(style)
+    values = np.asarray(field.values, dtype=np.float64)
+    rows, cols = values.shape
+    if rows < 3 or cols < 3 or max_tufts <= 0:
+        return GrassTuftMesh(np.zeros((0, 8), dtype=np.float32), 0, root_rgb, tip_rgb)
+
+    dx = float(field.world_width_hu) / max(1, cols - 1)
+    dy = float(field.world_height_hu) / max(1, rows - 1)
+    gy, gx = np.gradient(values, dy, dx)
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+
+    # Keep grass off steep cliffs, underwater beds, and wet beaches (matching detail.vbsp)
+    eligible = slope_deg <= float(max_slope_deg)
+    if water_level_hu is not None:
+        eligible &= values >= (float(water_level_hu) + 32.0)
+    # Keep slightly inset from map perimeter
+    eligible[0, :] = False
+    eligible[-1, :] = False
+    eligible[:, 0] = False
+    eligible[:, -1] = False
+
+    cand_r, cand_c = np.nonzero(eligible)
+    if cand_r.size == 0:
+        return GrassTuftMesh(np.zeros((0, 8), dtype=np.float32), 0, root_rgb, tip_rgb)
+
+    rng = np.random.default_rng((int(seed) ^ 0x5A17D3) & 0xFFFFFFFF)
+    target = min(int(max_tufts), int(cand_r.size * 2))
+    if style is TerrainStyle.MESA:
+        target = min(target, 900)
+    chosen = rng.integers(0, cand_r.size, size=target)
+
+    half_w = float(field.world_width_hu) * 0.5
+    half_h = float(field.world_height_hu) * 0.5
+    jitter_x = rng.uniform(-0.48 * dx, 0.48 * dx, size=target)
+    jitter_y = rng.uniform(-0.48 * dy, 0.48 * dy, size=target)
+    xs = np.clip(-half_w + cand_c[chosen] * dx + jitter_x, -half_w + 64.0, half_w - 64.0)
+    ys = np.clip(-half_h + cand_r[chosen] * dy + jitter_y, -half_h + 64.0, half_h - 64.0)
+
+    # Bilinear height sampling on the exact grid
+    fx_idx = np.clip((xs + half_w) / max(field.world_width_hu, 1.0) * (cols - 1), 0.0, cols - 1.0)
+    fy_idx = np.clip((ys + half_h) / max(field.world_height_hu, 1.0) * (rows - 1), 0.0, rows - 1.0)
+    x0 = np.minimum(np.floor(fx_idx).astype(np.int32), cols - 2)
+    y0 = np.minimum(np.floor(fy_idx).astype(np.int32), rows - 2)
+    tx = fx_idx - x0
+    ty = fy_idx - y0
+    zs = (
+        values[y0, x0] * (1.0 - tx) * (1.0 - ty)
+        + values[y0, x0 + 1] * tx * (1.0 - ty)
+        + values[y0 + 1, x0] * (1.0 - tx) * ty
+        + values[y0 + 1, x0 + 1] * tx * ty
+    )
+
+    # Filter out any jittered sample that ended up underwater
+    if water_level_hu is not None:
+        dry = zs >= (float(water_level_hu) + 28.0)
+        xs, ys, zs = xs[dry], ys[dry], zs[dry]
+    n = int(xs.size)
+    if n == 0:
+        return GrassTuftMesh(np.zeros((0, 8), dtype=np.float32), 0, root_rgb, tip_rgb)
+
+    angles = rng.uniform(0.0, math.pi * 2.0, size=n)
+    half_widths = rng.uniform(3.2, 6.0, size=n)
+    heights = rng.uniform(14.0, 26.0, size=n)
+    if style is TerrainStyle.MESA:
+        heights *= 0.72
+    color_var = rng.uniform(0.0, 1.0, size=n)
+
+    # 4 fanned tapered triangular blades per tuft -> 4 triangles -> 12 vertices per tuft
+    verts = np.empty((n, 12, 8), dtype=np.float32)
+    blade_specs = (
+        (0.0, 1.0, 0.38),
+        (math.pi * 0.5, 0.88, 0.44),
+        (math.pi * 1.05, 0.78, 0.50),
+        (math.pi * 1.55, 0.94, 0.34),
+    )
+    for b_idx, (angle_off, h_scale, lean) in enumerate(blade_specs):
+        ang = angles + angle_off
+        ca = np.cos(ang)
+        sa = np.sin(ang)
+        # Base width perpendicular to blade lean direction
+        dx_w = -sa * half_widths
+        dy_w = ca * half_widths
+        # Tip fans outward along (ca, sa) so tufts look organic instead of vertical rectangles
+        tip_lean = heights * h_scale * lean
+        nx = (ca * 0.30).astype(np.float32)
+        ny = (sa * 0.30).astype(np.float32)
+        nz = np.full(n, 0.954, dtype=np.float32)
+
+        x_l = (xs - dx_w).astype(np.float32)
+        y_l = (ys - dy_w).astype(np.float32)
+        x_r = (xs + dx_w).astype(np.float32)
+        y_r = (ys + dy_w).astype(np.float32)
+        x_t = (xs + ca * tip_lean).astype(np.float32)
+        y_t = (ys + sa * tip_lean).astype(np.float32)
+        z_b = (zs - 2.0).astype(np.float32)
+        z_t = (zs + heights * h_scale).astype(np.float32)
+        cv = color_var.astype(np.float32)
+
+        base = b_idx * 3
+        verts[:, base + 0, :] = np.stack([x_l, y_l, z_b, nx, ny, nz, np.zeros(n, np.float32), cv], axis=1)
+        verts[:, base + 1, :] = np.stack([x_r, y_r, z_b, nx, ny, nz, np.zeros(n, np.float32), cv], axis=1)
+        verts[:, base + 2, :] = np.stack([x_t, y_t, z_t, nx, ny, nz, np.ones(n, np.float32), cv], axis=1)
+
+    flat = np.ascontiguousarray(verts.reshape(-1, 8), dtype=np.float32)
+    return GrassTuftMesh(flat, int(flat.shape[0]), root_rgb, tip_rgb)
+
+
+# ------------------------------------------------------------------ GPU Shadow Map FBO controller
+
+class GLShadowMap:
+    """Manages an OpenGL 3.3 Core R32F depth-shadow FBO and caster shaders."""
+
+    def __init__(self, size: int = DEFAULT_SHADOW_MAP_SIZE) -> None:
+        self.size: int = max(256, int(size))
+        self.fbo: QOpenGLFramebufferObject | None = None
+        self.terrain_prog: QOpenGLShaderProgram | None = None
+        self.prop_prog: QOpenGLShaderProgram | None = None
+        self.available: bool = False
+        self.dirty: bool = True
+        self.light_mvp: np.ndarray = np.eye(4, dtype=np.float32)
+
+    @property
+    def texel_size(self) -> float:
+        return 1.0 / float(self.size)
+
+    def mark_dirty(self) -> None:
+        self.dirty = True
+
+    def initialize(self, parent_qobj, gl) -> bool:
+        """Create shadow shader programs and the R32F depth FBO inside an active GL context."""
+
+        self.terrain_prog = self._compile(parent_qobj, SHADOW_TERRAIN_VERT, SHADOW_TERRAIN_FRAG)
+        self.prop_prog = self._compile(parent_qobj, SHADOW_PROP_VERT, SHADOW_PROP_FRAG)
+        if self.terrain_prog is None or self.prop_prog is None:
+            self.available = False
+            return False
+
+        fmt = QOpenGLFramebufferObjectFormat()
+        fmt.setAttachment(QOpenGLFramebufferObject.Attachment.Depth)
+        fmt.setInternalTextureFormat(GL_R32F)
+        fbo = QOpenGLFramebufferObject(QSize(self.size, self.size), fmt)
+        if not fbo.isValid():
+            self.available = False
+            return False
+
+        tex_id = int(fbo.texture())
+        gl.glActiveTexture(GL_TEXTURE0)
+        gl.glBindTexture(GL_TEXTURE_2D, tex_id)
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST)
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST)
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
+        gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
+        gl.glBindTexture(GL_TEXTURE_2D, 0)
+
+        self.fbo = fbo
+        self.available = True
+        self.dirty = True
+        return True
+
+    def bind_texture(self, gl, unit: int) -> bool:
+        if not self.available or self.fbo is None:
+            return False
+        gl.glActiveTexture(GL_TEXTURE0 + int(unit))
+        gl.glBindTexture(GL_TEXTURE_2D, int(self.fbo.texture()))
+        return True
+
+    def release_texture(self, gl, unit: int) -> None:
+        gl.glActiveTexture(GL_TEXTURE0 + int(unit))
+        gl.glBindTexture(GL_TEXTURE_2D, 0)
+        gl.glActiveTexture(GL_TEXTURE0)
+
+    def destroy(self) -> None:
+        if self.fbo is not None:
+            del self.fbo
+            self.fbo = None
+        self.terrain_prog = None
+        self.prop_prog = None
+        self.available = False
+        self.dirty = True
+
+    @staticmethod
+    def _compile(parent_qobj, vert_src: str, frag_src: str) -> QOpenGLShaderProgram | None:
+        prog = QOpenGLShaderProgram(parent_qobj)
+        if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Vertex, vert_src):
+            return None
+        if not prog.addShaderFromSourceCode(QOpenGLShader.ShaderTypeBit.Fragment, frag_src):
+            return None
+        if not prog.link():
+            return None
+        return prog
+
+
+__all__ = [
+    "DEFAULT_SHADOW_MAP_SIZE",
+    "GLSL_SHADOW_SAMPLER",
+    "GLShadowMap",
+    "GL_CLAMP_TO_EDGE",
+    "GL_NEAREST",
+    "GL_POLYGON_OFFSET_FILL",
+    "GL_R32F",
+    "GL_TEXTURE0",
+    "GL_TEXTURE_2D",
+    "GRASS_FRAG",
+    "GRASS_VERT",
+    "GrassTuftMesh",
+    "SHADOW_PROP_FRAG",
+    "SHADOW_PROP_VERT",
+    "SHADOW_TERRAIN_FRAG",
+    "SHADOW_TERRAIN_VERT",
+    "build_grass_tuft_mesh",
+    "compute_sun_light_mvp",
+    "grass_palette_for_style",
+    "ortho_matrix",
+]

@@ -1,0 +1,780 @@
+"""Deterministic, Qt-free first/third-person Infantry Walk & Heavy Tank Drive physics.
+
+Coordinates follow Source / Empires world space in Hammer Units (HU):
+``+X`` east, ``+Y`` north, ``+Z`` up.
+
+Angle conventions match :class:`ui.camera_3d.OrbitFlyCamera`:
+- ``yaw_deg``: 0 = north (``+Y``), 90 = east (``+X``), clockwise around ``+Z``.
+- ``look_pitch_deg``: positive = looking downward, negative = looking upward.
+- ``hull_pitch_deg``: positive = tank nose pitched upward (climbing).
+- ``hull_roll_deg``: positive = right track lower than left track.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from enum import Enum
+import math
+from typing import Callable, Sequence
+
+import numpy as np
+
+from .playtest_vehicle_physics import (
+    VehicleGroundProbe as _VehicleGroundProbe,
+    probe_vehicle_ground as _probe_vehicle_ground,
+    step_vehicle_vphysics as _step_tank,
+)
+from .playtest_vehicles import (
+    DEFAULT_VEHICLE_ID,
+    EMPIRES_VEHICLES,
+    VehicleSpec,
+    get_vehicle_spec,
+)
+from .terrain.heightfield import HeightField
+
+
+# ------------------------------------------------------------------ Source / Empires constants
+
+INFANTRY_EYE_STAND_HU: float = 64.0
+INFANTRY_EYE_CROUCH_HU: float = 28.0
+INFANTRY_WALK_SPEED_HU_S: float = 200.0
+INFANTRY_SPRINT_SPEED_HU_S: float = 295.0
+INFANTRY_CROUCH_SPEED_HU_S: float = 110.0
+INFANTRY_SWIM_SPEED_HU_S: float = 165.0
+INFANTRY_GRAVITY_HU_S2: float = 600.0
+INFANTRY_JUMP_SPEED_HU_S: float = 255.0
+INFANTRY_MAX_SLOPE_DEG: float = 45.0
+INFANTRY_STEP_HEIGHT_HU: float = 18.0
+INFANTRY_RADIUS_HU: float = 20.0
+INFANTRY_WATER_WADE_DEPTH_HU: float = 38.0
+
+# Empires Heavy Tank envelope & climbing profile (measured ~200 HU wide x 320 HU long)
+TANK_HALF_WIDTH_HU: float = 100.0
+TANK_HALF_LENGTH_HU: float = 160.0
+TANK_RADIUS_HU: float = 112.0
+TANK_GUNNER_EYE_Z_HU: float = 104.0
+TANK_MAX_FWD_SPEED_HU_S: float = 360.0
+TANK_MAX_REV_SPEED_HU_S: float = 175.0
+TANK_ACCEL_HU_S2: float = 280.0
+TANK_BRAKE_DECEL_HU_S2: float = 440.0
+TANK_COAST_DECEL_HU_S2: float = 190.0
+TANK_TURN_RATE_DEG_S: float = 54.0
+TANK_FULL_SPEED_SLOPE_DEG: float = 18.0
+TANK_SLOW_SLOPE_DEG: float = 28.0
+TANK_STALL_SLOPE_DEG: float = 32.0
+TANK_HARD_WALL_SLOPE_DEG: float = 36.0
+TANK_MAX_FORD_DEPTH_HU: float = 68.0
+TANK_GUN_MAX_DEPRESSION_DEG: float = 10.0  # nose-down below hull plane
+TANK_GUN_MAX_ELEVATION_DEG: float = 22.0   # nose-up above hull plane
+TANK_FOLLOW_DIST_MIN_HU: float = 240.0
+TANK_FOLLOW_DIST_MAX_HU: float = 920.0
+TANK_FOLLOW_DIST_DEFAULT_HU: float = 440.0
+
+DEFAULT_BORDER_MARGIN_HU: float = 256.0
+MAX_SIM_DT: float = 0.05
+_MAX_SUBSTEP_DT: float = 1.0 / 60.0
+
+
+class PlaytestMode(str, Enum):
+    """Active 3D viewport navigation/playtest mode."""
+
+    EDITOR = "editor"
+    WALK = "walk"
+    TANK = "tank"
+
+
+class TractionState(str, Enum):
+    """Live in-game Empires VPhysics traversability & stuck diagnostics."""
+
+    OK = "ok"
+    SLOW = "slow"
+    STALL = "stall"
+    HIGH_CENTERED = "high_centered"
+    NOSE_DIG = "nose_dig"
+    SIDE_SLIP = "side_slip"
+    TIPPING = "tipping"
+    FLOODED = "flooded"
+    SWIMMING = "swimming"
+    AIRBORNE = "airborne"
+
+
+@dataclass(frozen=True)
+class PlaytestInput:
+    """Instantaneous player/driver control state for one simulation step."""
+
+    forward: float = 0.0
+    right: float = 0.0
+    jump: bool = False
+    crouch: bool = False
+    sprint: bool = False
+    look_yaw_delta_deg: float = 0.0
+    look_pitch_delta_deg: float = 0.0
+
+
+@dataclass(frozen=True)
+class GroundSample:
+    """Terrain elevation, unit upward surface normal, and steepness at a world XY point."""
+
+    z_hu: float
+    normal: tuple[float, float, float]
+    slope_deg: float
+
+
+@dataclass(frozen=True)
+class CameraPose:
+    """Camera eye/target/angles derived from a :class:`PlaytestState`."""
+
+    eye: tuple[float, float, float]
+    target: tuple[float, float, float]
+    yaw_deg: float
+    pitch_deg: float
+    distance_hu: float
+    fov_deg: float
+
+
+@dataclass(frozen=True)
+class PlaytestState:
+    """Immutable snapshot of the simulated Infantry or Heavy Tank agent."""
+
+    mode: PlaytestMode
+    x: float
+    y: float
+    z: float
+    vx: float = 0.0
+    vy: float = 0.0
+    vz: float = 0.0
+    yaw_deg: float = 0.0
+    turret_yaw_deg: float = 0.0
+    look_pitch_deg: float = 4.0
+    hull_pitch_deg: float = 0.0
+    hull_roll_deg: float = 0.0
+    grounded: bool = True
+    crouching: bool = False
+    submerged: bool = False
+    slope_deg: float = 0.0
+    traction: TractionState = TractionState.OK
+    speed_hu_s: float = 0.0
+    third_person: bool = False
+    follow_dist_hu: float = TANK_FOLLOW_DIST_DEFAULT_HU
+    gun_elevation_deg: float = 0.0
+    hull_down_clear: bool = True
+    hit_border: bool = False
+    vehicle_id: str = DEFAULT_VEHICLE_ID
+    wheel_contact: float = 1.0
+    belly_clearance_hu: float = 18.0
+    lateral_speed_hu_s: float = 0.0
+
+    @property
+    def speed_kmh(self) -> float:
+        """Convert Source HU/s (~1 HU = 0.01905 m) to approximate km/h."""
+
+        return abs(self.speed_hu_s) * 0.01905 * 3.6
+
+
+HeightSamplerFn = Callable[[float, float], float]
+
+
+class PlaytestWorld:
+    """Read-only terrain, water, border, and obstacle query surface for playtesting."""
+
+    def __init__(
+        self,
+        *,
+        sample_z: HeightSamplerFn,
+        bounds_xy: tuple[float, float, float, float],
+        water_level_hu: float | None = None,
+        obstacles: Sequence[tuple[float, float, float]] = (),
+        border_margin_hu: float = DEFAULT_BORDER_MARGIN_HU,
+        normal_step_hu: float = 48.0,
+    ) -> None:
+        self._sample_z = sample_z
+        min_x, max_x, min_y, max_y = bounds_xy
+        self.min_x = float(min_x)
+        self.max_x = float(max_x)
+        self.min_y = float(min_y)
+        self.max_y = float(max_y)
+        self.water_level_hu = None if water_level_hu is None else float(water_level_hu)
+        self.obstacles: tuple[tuple[float, float, float], ...] = tuple(
+            (float(ox), float(oy), max(0.0, float(r))) for ox, oy, r in obstacles if float(r) > 0.0
+        )
+        max_margin_x = max(0.0, (self.max_x - self.min_x) * 0.25)
+        max_margin_y = max(0.0, (self.max_y - self.min_y) * 0.25)
+        self.border_margin_hu = min(max(0.0, float(border_margin_hu)), max_margin_x, max_margin_y)
+        self.normal_step_hu = max(8.0, float(normal_step_hu))
+
+    @classmethod
+    def from_heightfield(
+        cls,
+        field: HeightField,
+        *,
+        water_level_hu: float | None = None,
+        obstacles: Sequence[tuple[float, float, float]] = (),
+        border_margin_hu: float = DEFAULT_BORDER_MARGIN_HU,
+    ) -> "PlaytestWorld":
+        half_w = float(field.world_width_hu) * 0.5
+        half_h = float(field.world_height_hu) * 0.5
+
+        def _sampler(x: float, y: float) -> float:
+            cx = max(-half_w, min(half_w, float(x)))
+            cy = max(-half_h, min(half_h, float(y)))
+            return float(field.sample_world(cx, cy))
+
+        step = max(
+            16.0,
+            min(
+                64.0,
+                float(field.world_width_hu) / max(1, field.grid_width - 1),
+            ),
+        )
+        return cls(
+            sample_z=_sampler,
+            bounds_xy=(-half_w, half_w, -half_h, half_h),
+            water_level_hu=water_level_hu,
+            obstacles=obstacles,
+            border_margin_hu=border_margin_hu,
+            normal_step_hu=step,
+        )
+
+    def sample_z(self, x: float, y: float) -> float:
+        cx = max(self.min_x, min(self.max_x, float(x)))
+        cy = max(self.min_y, min(self.max_y, float(y)))
+        return float(self._sample_z(cx, cy))
+
+    def sample_ground(self, x: float, y: float) -> GroundSample:
+        h = self.normal_step_hu
+        cx = max(self.min_x, min(self.max_x, float(x)))
+        cy = max(self.min_y, min(self.max_y, float(y)))
+        z = float(self._sample_z(cx, cy))
+        x0 = max(self.min_x, cx - h)
+        x1 = min(self.max_x, cx + h)
+        y0 = max(self.min_y, cy - h)
+        y1 = min(self.max_y, cy + h)
+        dzdx = (self._sample_z(x1, cy) - self._sample_z(x0, cy)) / max(x1 - x0, 1e-3)
+        dzdy = (self._sample_z(cx, y1) - self._sample_z(cx, y0)) / max(y1 - y0, 1e-3)
+        nx, ny, nz = -dzdx, -dzdy, 1.0
+        inv = 1.0 / math.sqrt(nx * nx + ny * ny + nz * nz)
+        nx *= inv
+        ny *= inv
+        nz *= inv
+        slope_deg = math.degrees(math.acos(max(-1.0, min(1.0, nz))))
+        return GroundSample(z_hu=z, normal=(nx, ny, nz), slope_deg=slope_deg)
+
+    def clamp_world_xy(self, x: float, y: float, agent_radius_hu: float = 0.0) -> tuple[float, float, bool]:
+        inset = self.border_margin_hu + max(0.0, float(agent_radius_hu))
+        lo_x = self.min_x + inset
+        hi_x = self.max_x - inset
+        lo_y = self.min_y + inset
+        hi_y = self.max_y - inset
+        if lo_x > hi_x:
+            lo_x = hi_x = 0.5 * (self.min_x + self.max_x)
+        if lo_y > hi_y:
+            lo_y = hi_y = 0.5 * (self.min_y + self.max_y)
+        cx = max(lo_x, min(hi_x, float(x)))
+        cy = max(lo_y, min(hi_y, float(y)))
+        hit = (abs(cx - x) > 1e-6) or (abs(cy - y) > 1e-6)
+        return cx, cy, hit
+
+    def resolve_obstacles_xy(self, x: float, y: float, agent_radius_hu: float) -> tuple[float, float]:
+        if not self.obstacles:
+            return x, y
+        px, py = float(x), float(y)
+        ar = max(0.0, float(agent_radius_hu))
+        for _ in range(2):
+            moved = False
+            for ox, oy, radius in self.obstacles:
+                min_dist = radius + ar
+                dx = px - ox
+                dy = py - oy
+                dist_sq = dx * dx + dy * dy
+                if dist_sq < min_dist * min_dist:
+                    dist = math.sqrt(dist_sq)
+                    if dist < 1e-6:
+                        px = ox + min_dist
+                    else:
+                        push = (min_dist - dist) / dist
+                        px += dx * push
+                        py += dy * push
+                    moved = True
+            if not moved:
+                break
+        return px, py
+
+
+def _forward_xy(yaw_deg: float) -> tuple[float, float]:
+    rad = math.radians(float(yaw_deg))
+    return (math.sin(rad), math.cos(rad))
+
+
+def _right_xy(yaw_deg: float) -> tuple[float, float]:
+    rad = math.radians(float(yaw_deg))
+    return (math.cos(rad), -math.sin(rad))
+
+
+def _normalize_angle(deg: float) -> float:
+    return float(deg) % 360.0
+
+
+def _check_hull_down_clear(
+    world: PlaytestWorld,
+    x: float,
+    y: float,
+    gun_z: float,
+    turret_yaw_deg: float,
+    look_pitch_deg: float,
+) -> bool:
+    """True when the turret line of fire clears terrain crests out to 750 HU."""
+
+    fx, fy = _forward_xy(turret_yaw_deg)
+    pitch_rad = math.radians(float(look_pitch_deg))
+    cos_p = math.cos(pitch_rad)
+    dz_per_hu = -math.sin(pitch_rad)
+    for dist in (200.0, 360.0, 540.0, 750.0):
+        sx = x + fx * (dist * cos_p)
+        sy = y + fy * (dist * cos_p)
+        ray_z = gun_z + dz_per_hu * dist
+        if world.sample_z(sx, sy) > ray_z - 8.0:
+            return False
+    return True
+
+
+def create_playtest_state(
+    world: PlaytestWorld,
+    mode: PlaytestMode,
+    x: float,
+    y: float,
+    *,
+    yaw_deg: float = 0.0,
+    third_person: bool = False,
+    vehicle_id: str = DEFAULT_VEHICLE_ID,
+) -> PlaytestState:
+    """Spawn a grounded Infantry or Empires vehicle playtest agent inside ``world``."""
+
+    vspec = get_vehicle_spec(vehicle_id)
+    radius = vspec.radius_hu if mode is PlaytestMode.TANK else INFANTRY_RADIUS_HU
+    cx, cy, hit = world.clamp_world_xy(x, y, radius)
+    cx, cy = world.resolve_obstacles_xy(cx, cy, radius)
+    cx, cy, hit2 = world.clamp_world_xy(cx, cy, radius)
+    norm_yaw = _normalize_angle(yaw_deg)
+
+    if mode is PlaytestMode.TANK:
+        probe = _probe_vehicle_ground(world, cx, cy, norm_yaw, vspec)
+        z_sup, hp, hr, slope = probe.z_support, probe.hull_pitch_deg, probe.hull_roll_deg, probe.effective_slope_deg
+        submerged = (
+            world.water_level_hu is not None
+            and (world.water_level_hu - z_sup) > vspec.max_ford_depth_hu
+        )
+        if submerged:
+            traction = TractionState.FLOODED
+        elif probe.belly_clearance_hu < -6.0:
+            traction = TractionState.HIGH_CENTERED
+        elif abs(hr) >= vspec.rollover_angle_deg:
+            traction = TractionState.TIPPING
+        elif slope > vspec.stall_slope_deg:
+            traction = TractionState.STALL
+        elif slope > vspec.full_speed_slope_deg:
+            traction = TractionState.SLOW
+        else:
+            traction = TractionState.OK
+        default_pitch = 12.0 if third_person else 2.0
+        if third_person:
+            look_pitch = default_pitch
+        else:
+            look_pitch = max(-vspec.gun_max_elevation_deg - hp, min(vspec.gun_max_depression_deg - hp, default_pitch))
+        gun_elev = max(-vspec.gun_max_depression_deg, min(vspec.gun_max_elevation_deg, -look_pitch - hp))
+        clear = _check_hull_down_clear(world, cx, cy, z_sup + vspec.gunner_eye_z_hu, norm_yaw, -gun_elev - hp)
+        return PlaytestState(
+            mode=PlaytestMode.TANK,
+            x=cx,
+            y=cy,
+            z=z_sup,
+            yaw_deg=norm_yaw,
+            turret_yaw_deg=norm_yaw,
+            look_pitch_deg=look_pitch,
+            hull_pitch_deg=hp,
+            hull_roll_deg=hr,
+            grounded=True,
+            submerged=submerged,
+            slope_deg=slope,
+            traction=traction,
+            speed_hu_s=0.0,
+            third_person=bool(third_person),
+            follow_dist_hu=vspec.follow_dist_default_hu,
+            gun_elevation_deg=gun_elev,
+            hull_down_clear=clear,
+            hit_border=hit or hit2,
+            vehicle_id=vspec.vehicle_id,
+            wheel_contact=probe.wheel_contact,
+            belly_clearance_hu=probe.belly_clearance_hu,
+            lateral_speed_hu_s=0.0,
+        )
+
+    ground = world.sample_ground(cx, cy)
+    z = ground.z_hu
+    submerged = False
+    if world.water_level_hu is not None and (world.water_level_hu - z) > INFANTRY_WATER_WADE_DEPTH_HU:
+        z = max(z, world.water_level_hu - INFANTRY_WATER_WADE_DEPTH_HU)
+        submerged = True
+    traction = TractionState.SWIMMING if submerged else (
+        TractionState.STALL if ground.slope_deg > INFANTRY_MAX_SLOPE_DEG else TractionState.OK
+    )
+    return PlaytestState(
+        mode=PlaytestMode.WALK,
+        x=cx,
+        y=cy,
+        z=z,
+        yaw_deg=norm_yaw,
+        turret_yaw_deg=norm_yaw,
+        look_pitch_deg=3.0,
+        grounded=not submerged,
+        submerged=submerged,
+        slope_deg=ground.slope_deg,
+        traction=traction,
+        speed_hu_s=0.0,
+        third_person=False,
+        hit_border=hit or hit2,
+    )
+
+
+def _step_walk(state: PlaytestState, world: PlaytestWorld, inp: PlaytestInput, dt: float) -> PlaytestState:
+    yaw = _normalize_angle(state.yaw_deg + inp.look_yaw_delta_deg)
+    pitch = max(-82.0, min(82.0, state.look_pitch_deg + inp.look_pitch_delta_deg))
+
+    fx, fy = _forward_xy(yaw)
+    rx, ry = _right_xy(yaw)
+    move_f = max(-1.0, min(1.0, float(inp.forward)))
+    move_r = max(-1.0, min(1.0, float(inp.right)))
+    wish_x = fx * move_f + rx * move_r
+    wish_y = fy * move_f + ry * move_r
+    wish_len = math.hypot(wish_x, wish_y)
+    if wish_len > 1.0:
+        wish_x /= wish_len
+        wish_y /= wish_len
+
+    crouching = bool(inp.crouch) and not state.submerged
+    if state.submerged:
+        target_speed = INFANTRY_SWIM_SPEED_HU_S
+    elif crouching:
+        target_speed = INFANTRY_CROUCH_SPEED_HU_S
+    elif inp.sprint:
+        target_speed = INFANTRY_SPRINT_SPEED_HU_S
+    else:
+        target_speed = INFANTRY_WALK_SPEED_HU_S
+
+    vx = wish_x * target_speed
+    vy = wish_y * target_speed
+    vz = state.vz
+
+    ground_now = world.sample_ground(state.x, state.y)
+    # Steep slope sliding when grounded on >45 deg rock faces
+    sliding = state.grounded and not state.submerged and ground_now.slope_deg > INFANTRY_MAX_SLOPE_DEG
+    if sliding:
+        nx, ny, _nz = ground_now.normal
+        n_xy = math.hypot(nx, ny)
+        if n_xy > 1e-6:
+            down_x, down_y = nx / n_xy, ny / n_xy
+            # Block uphill component, add downhill slide
+            uphill = -(vx * down_x + vy * down_y)
+            if uphill > 0.0:
+                vx += down_x * uphill
+                vy += down_y * uphill
+            vx += down_x * 180.0
+            vy += down_y * 180.0
+
+    cand_x = state.x + vx * dt
+    cand_y = state.y + vy * dt
+    cand_x, cand_y = world.resolve_obstacles_xy(cand_x, cand_y, INFANTRY_RADIUS_HU)
+    cand_x, cand_y, hit_border = world.clamp_world_xy(cand_x, cand_y, INFANTRY_RADIUS_HU)
+    ground_next = world.sample_ground(cand_x, cand_y)
+
+    # Prevent walking straight up a >45 deg cliff face higher than step height
+    if (
+        state.grounded
+        and not state.submerged
+        and ground_next.slope_deg > INFANTRY_MAX_SLOPE_DEG
+        and (ground_next.z_hu - state.z) > INFANTRY_STEP_HEIGHT_HU
+    ):
+        cand_x, cand_y = state.x, state.y
+        ground_next = ground_now
+        vx, vy = 0.0, 0.0
+
+    water_z = world.water_level_hu
+    swim_surface_z = (water_z - INFANTRY_WATER_WADE_DEPTH_HU) if water_z is not None else -1e9
+    in_water = water_z is not None and (water_z - ground_next.z_hu) > INFANTRY_WATER_WADE_DEPTH_HU
+
+    if in_water and state.z <= swim_surface_z + 12.0:
+        # Buoyant swimming near water surface; Space kicks upward slightly
+        target_z = max(ground_next.z_hu, swim_surface_z)
+        if inp.jump:
+            vz = min(140.0, vz + 260.0 * dt)
+        else:
+            vz = (target_z - state.z) * 6.0
+        new_z = max(ground_next.z_hu, state.z + vz * dt)
+        if new_z > swim_surface_z + 6.0 and not inp.jump:
+            new_z = swim_surface_z + 6.0
+            vz = 0.0
+        grounded = new_z <= ground_next.z_hu + 1.0
+        submerged = True
+        traction = TractionState.SWIMMING
+    else:
+        submerged = False
+        if state.grounded and inp.jump and not sliding:
+            vz = INFANTRY_JUMP_SPEED_HU_S
+            grounded = False
+        else:
+            grounded = state.grounded
+        if grounded:
+            # Stay glued to mild downhill slopes; go airborne on abrupt drop-offs
+            dz = ground_next.z_hu - state.z
+            if dz < -INFANTRY_STEP_HEIGHT_HU * 2.2:
+                grounded = False
+                vz -= INFANTRY_GRAVITY_HU_S2 * dt
+                new_z = state.z + vz * dt
+            else:
+                new_z = ground_next.z_hu
+                vz = 0.0
+        else:
+            vz -= INFANTRY_GRAVITY_HU_S2 * dt
+            new_z = state.z + vz * dt
+            if new_z <= ground_next.z_hu:
+                new_z = ground_next.z_hu
+                vz = 0.0
+                grounded = True
+
+        if not grounded:
+            traction = TractionState.AIRBORNE
+        elif ground_next.slope_deg > INFANTRY_MAX_SLOPE_DEG:
+            traction = TractionState.STALL
+        else:
+            traction = TractionState.OK
+
+    speed = math.hypot((cand_x - state.x) / dt, (cand_y - state.y) / dt)
+    return PlaytestState(
+        mode=PlaytestMode.WALK,
+        x=cand_x,
+        y=cand_y,
+        z=new_z,
+        vx=vx,
+        vy=vy,
+        vz=vz,
+        yaw_deg=yaw,
+        turret_yaw_deg=yaw,
+        look_pitch_deg=pitch,
+        hull_pitch_deg=0.0,
+        hull_roll_deg=0.0,
+        grounded=grounded,
+        crouching=crouching,
+        submerged=submerged,
+        slope_deg=ground_next.slope_deg,
+        traction=traction,
+        speed_hu_s=speed,
+        third_person=False,
+        follow_dist_hu=state.follow_dist_hu,
+        gun_elevation_deg=-pitch,
+        hull_down_clear=True,
+        hit_border=hit_border,
+    )
+
+
+def step_playtest(
+    state: PlaytestState,
+    world: PlaytestWorld,
+    inp: PlaytestInput,
+    dt: float,
+) -> PlaytestState:
+    """Advance ``state`` deterministically by ``dt`` seconds (sub-stepped at <= 1/60 s)."""
+
+    if state.mode is PlaytestMode.EDITOR:
+        return state
+    clamped_dt = max(0.0, min(MAX_SIM_DT, float(dt)))
+    if clamped_dt <= 1e-6 and inp.look_yaw_delta_deg == 0.0 and inp.look_pitch_delta_deg == 0.0:
+        return state
+
+    steps = max(1, int(math.ceil(clamped_dt / _MAX_SUBSTEP_DT)))
+    sub_dt = clamped_dt / steps if clamped_dt > 1e-6 else 1e-4
+    cur = state
+    for i in range(steps):
+        # Apply mouse look deltas exactly once on the first substep.
+        sub_inp = inp if i == 0 else replace(inp, look_yaw_delta_deg=0.0, look_pitch_delta_deg=0.0)
+        if cur.mode is PlaytestMode.TANK:
+            cur = _step_tank(cur, world, sub_inp, sub_dt)
+        else:
+            cur = _step_walk(cur, world, sub_inp, sub_dt)
+    return cur
+
+
+def unstuck_vehicle(state: PlaytestState, world: PlaytestWorld) -> PlaytestState:
+    """Find the nearest non-beached, drivable terrain spot around ``state`` (``R`` unstuck key)."""
+
+    if state.mode is not PlaytestMode.TANK:
+        return state
+    vspec = get_vehicle_spec(state.vehicle_id)
+    best_xy = (state.x, state.y)
+    best_score = float("inf")
+    for radius in (0.0, 128.0, 256.0, 420.0, 640.0):
+        angles = (0.0,) if radius == 0.0 else tuple(i * 45.0 for i in range(8))
+        for ang in angles:
+            rad = math.radians(ang)
+            cx, cy, _ = world.clamp_world_xy(state.x + math.sin(rad) * radius, state.y + math.cos(rad) * radius, vspec.radius_hu)
+            cx, cy = world.resolve_obstacles_xy(cx, cy, vspec.radius_hu)
+            probe = _probe_vehicle_ground(world, cx, cy, state.yaw_deg, vspec)
+            flooded = world.water_level_hu is not None and (world.water_level_hu - probe.z_support) > vspec.max_ford_depth_hu
+            penalty = (
+                probe.effective_slope_deg
+                + (80.0 if probe.belly_clearance_hu < 0.0 else 0.0)
+                + (120.0 if flooded else 0.0)
+                + radius * 0.015
+            )
+            if penalty < best_score:
+                best_score = penalty
+                best_xy = (cx, cy)
+            if probe.effective_slope_deg <= 18.0 and probe.belly_clearance_hu >= 4.0 and not flooded:
+                return create_playtest_state(
+                    world,
+                    PlaytestMode.TANK,
+                    cx,
+                    cy,
+                    yaw_deg=state.yaw_deg,
+                    third_person=state.third_person,
+                    vehicle_id=state.vehicle_id,
+                )
+    return create_playtest_state(
+        world,
+        PlaytestMode.TANK,
+        best_xy[0],
+        best_xy[1],
+        yaw_deg=state.yaw_deg,
+        third_person=state.third_person,
+        vehicle_id=state.vehicle_id,
+    )
+
+
+def adjust_tank_follow_camera(state: PlaytestState, wheel_steps: float) -> PlaytestState:
+    """Scroll wheel in Tank mode switches smoothly between 1st-person gunner & 3rd-person chase cam."""
+
+    if state.mode is not PlaytestMode.TANK or wheel_steps == 0.0:
+        return state
+    if wheel_steps < 0.0:
+        # Scroll down -> pull back into 3rd person or zoom chase camera further out
+        if not state.third_person:
+            return replace(state, third_person=True, follow_dist_hu=TANK_FOLLOW_DIST_DEFAULT_HU, look_pitch_deg=max(10.0, state.look_pitch_deg))
+        dist = min(TANK_FOLLOW_DIST_MAX_HU, state.follow_dist_hu * (1.16 ** (-wheel_steps)))
+        return replace(state, follow_dist_hu=dist)
+    # Scroll up -> zoom chase camera closer, then snap into 1st-person gunner sight
+    if not state.third_person:
+        return state
+    dist = state.follow_dist_hu / (1.16 ** wheel_steps)
+    if dist < TANK_FOLLOW_DIST_MIN_HU:
+        rel_yaw = math.radians(state.turret_yaw_deg - state.yaw_deg)
+        hp_turret = state.hull_pitch_deg * math.cos(rel_yaw) - state.hull_roll_deg * math.sin(rel_yaw)
+        clamped_pitch = max(
+            -TANK_GUN_MAX_ELEVATION_DEG - hp_turret,
+            min(TANK_GUN_MAX_DEPRESSION_DEG - hp_turret, state.look_pitch_deg),
+        )
+        return replace(state, third_person=False, follow_dist_hu=TANK_FOLLOW_DIST_DEFAULT_HU, look_pitch_deg=clamped_pitch)
+    return replace(state, follow_dist_hu=dist)
+
+
+def playtest_camera_pose(
+    state: PlaytestState,
+    world: PlaytestWorld,
+    *,
+    z_scale: float = 1.0,
+) -> CameraPose:
+    """Compute the 3D camera eye/target/angles for the current :class:`PlaytestState`."""
+
+    zs = float(z_scale)
+    if state.mode is PlaytestMode.TANK:
+        vspec = get_vehicle_spec(state.vehicle_id)
+        anchor_z = (state.z + vspec.gunner_eye_z_hu) * zs
+        yaw = state.turret_yaw_deg
+        pitch = state.look_pitch_deg
+        yaw_rad = math.radians(yaw)
+        pitch_rad = math.radians(pitch)
+        fwd = (
+            math.sin(yaw_rad) * math.cos(pitch_rad),
+            math.cos(yaw_rad) * math.cos(pitch_rad),
+            -math.sin(pitch_rad),
+        )
+        if state.third_person:
+            dist = float(state.follow_dist_hu)
+            pivot = (state.x, state.y, anchor_z + 36.0 * zs)
+            eye_x = pivot[0] - fwd[0] * dist
+            eye_y = pivot[1] - fwd[1] * dist
+            eye_z = pivot[2] - fwd[2] * dist
+            # Keep chase camera safely above terrain surface
+            ground_at_eye = world.sample_z(eye_x, eye_y) * zs + 36.0
+            if eye_z < ground_at_eye:
+                eye_z = ground_at_eye
+            return CameraPose(
+                eye=(eye_x, eye_y, eye_z),
+                target=pivot,
+                yaw_deg=yaw,
+                pitch_deg=pitch,
+                distance_hu=math.dist((eye_x, eye_y, eye_z), pivot),
+                fov_deg=65.0,
+            )
+        # 1st-person gunner sight
+        dist = 180.0
+        eye = (state.x, state.y, anchor_z)
+        target = (eye[0] + fwd[0] * dist, eye[1] + fwd[1] * dist, eye[2] + fwd[2] * dist)
+        return CameraPose(
+            eye=eye,
+            target=target,
+            yaw_deg=yaw,
+            pitch_deg=pitch,
+            distance_hu=dist,
+            fov_deg=62.0,
+        )
+
+    # Infantry 1st-person view
+    eye_h = INFANTRY_EYE_CROUCH_HU if state.crouching else INFANTRY_EYE_STAND_HU
+    eye = (state.x, state.y, (state.z + eye_h) * zs)
+    yaw = state.yaw_deg
+    pitch = state.look_pitch_deg
+    yaw_rad = math.radians(yaw)
+    pitch_rad = math.radians(pitch)
+    fwd = (
+        math.sin(yaw_rad) * math.cos(pitch_rad),
+        math.cos(yaw_rad) * math.cos(pitch_rad),
+        -math.sin(pitch_rad),
+    )
+    dist = 180.0
+    target = (eye[0] + fwd[0] * dist, eye[1] + fwd[1] * dist, eye[2] + fwd[2] * dist)
+    return CameraPose(
+        eye=eye,
+        target=target,
+        yaw_deg=yaw,
+        pitch_deg=pitch,
+        distance_hu=dist,
+        fov_deg=68.0,
+    )
+
+
+__all__ = [
+    "CameraPose",
+    "DEFAULT_VEHICLE_ID",
+    "EMPIRES_VEHICLES",
+    "GroundSample",
+    "INFANTRY_EYE_CROUCH_HU",
+    "INFANTRY_EYE_STAND_HU",
+    "INFANTRY_MAX_SLOPE_DEG",
+    "PlaytestInput",
+    "PlaytestMode",
+    "PlaytestState",
+    "PlaytestWorld",
+    "TANK_FULL_SPEED_SLOPE_DEG",
+    "TANK_GUN_MAX_DEPRESSION_DEG",
+    "TANK_GUN_MAX_ELEVATION_DEG",
+    "TANK_HALF_LENGTH_HU",
+    "TANK_HALF_WIDTH_HU",
+    "TANK_MAX_FORD_DEPTH_HU",
+    "TANK_STALL_SLOPE_DEG",
+    "TractionState",
+    "VehicleSpec",
+    "adjust_tank_follow_camera",
+    "create_playtest_state",
+    "get_vehicle_spec",
+    "playtest_camera_pose",
+    "step_playtest",
+    "unstuck_vehicle",
+]

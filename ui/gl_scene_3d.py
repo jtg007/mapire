@@ -17,6 +17,8 @@ from PySide6.QtOpenGL import QOpenGLBuffer, QOpenGLTexture
 from source.mdl_read import GameModelLibrary, ParsedModel, ScopedModelLibrary
 from source.preview_assets import SkyboxCubemap
 
+from .gl_shadows_3d import GLSL_SHADOW_SAMPLER
+
 # Standard OpenGL 3.3 Core numeric constants.
 GL_TRIANGLES = 0x0004
 GL_UNSIGNED_INT = 0x1405
@@ -156,6 +158,14 @@ uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
 
+// Real-time directional sun shadow map (2048x2048 R32F + 3x3 PCF)
+uniform sampler2D uShadowMap;
+uniform mat4 uLightMVP;
+uniform int uShadowsEnabled;
+uniform float uShadowTexelSize;
+
+""" + GLSL_SHADOW_SAMPLER + """
+
 vec3 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless, float dist) {
     vec3 nearCol;
     if (seamless == 1) {
@@ -245,17 +255,26 @@ void main() {
         float sunVis = lm.r;
         float ao = lm.g + 0.5;
         float propShadow = lm.b;
+        float rtShadow = 1.0;
+        if (uShadowsEnabled == 1) {
+            rtShadow = sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize);
+        }
+        float effectiveSunVis = (uShadowsEnabled == 1) ? min(sunVis, rtShadow) : (sunVis * propShadow);
+        float contactShadow = (uShadowsEnabled == 1) ? mix(0.88, 1.0, propShadow) : 1.0;
         float hemi = mix(0.84, 1.08, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
-        vec3 direct = uSunRgb * (uSunGain * ndl * sunVis * propShadow);
-        vec3 amb = uAmbientRgb * (uAmbientGain * ao * hemi * mix(0.84, 1.0, propShadow));
+        vec3 direct = uSunRgb * (uSunGain * ndl * effectiveSunVis * contactShadow);
+        vec3 amb = uAmbientRgb * (uAmbientGain * ao * hemi * mix(0.84, 1.0, min(propShadow, mix(0.75, 1.0, rtShadow))));
         col = softHighlight(albedo * (direct + amb));
     } else {
         vec3 base = texture(uBaseTex, vUv).rgb;
+        float rtShadow = (uShadowsEnabled == 1)
+            ? sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize)
+            : 1.0;
         if (uPreLit == 1) {
-            float boost = 0.94 + 0.12 * ndl;
+            float boost = (0.94 + 0.12 * ndl) * mix(0.76, 1.0, rtShadow);
             col = base * boost;
         } else {
-            col = base * (0.48 + 0.65 * ndl);
+            col = base * (0.48 + 0.65 * ndl * rtShadow);
         }
     }
 
@@ -468,6 +487,12 @@ uniform float uFogStart;
 uniform float uFogEnd;
 uniform int uTropical;
 uniform float uTime;
+uniform sampler2D uShadowMap;
+uniform mat4 uLightMVP;
+uniform int uShadowsEnabled;
+uniform float uShadowTexelSize;
+
+""" + GLSL_SHADOW_SAMPLER + """
 
 vec3 sampleSky(vec3 dir) {
     if (uHasSkyCube == 1) {
@@ -516,10 +541,13 @@ void main() {
     vec3 waterBody = mix(shallowCol, deepCol, depthT);
 
     // Combine refracted body + skybox reflection + crisp sun specular sparkle
-    vec3 col = mix(waterBody, skyRefl, fresnel);
+    float rtShadow = (uShadowsEnabled == 1)
+        ? sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, vec3(0.0, 0.0, 1.0), sunDir, uShadowTexelSize)
+        : 1.0;
+    vec3 col = mix(waterBody * mix(0.74, 1.0, rtShadow), skyRefl, fresnel);
     vec3 halfVec = normalize(sunDir + viewDir);
     float spec = pow(max(dot(n, halfVec), 0.0), 160.0) * 1.15 + pow(max(dot(n, halfVec), 0.0), 28.0) * 0.18;
-    col += uSunColor * spec;
+    col += uSunColor * spec * rtShadow;
 
     // Soft foamy surf along the beach edge (0..18 HU depth)
     float foamNoise = 0.72 + 0.28 * (w2 * 0.6 + w3 * 0.4);
@@ -608,6 +636,12 @@ uniform float uFogMaxDensity;
 uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
+uniform sampler2D uShadowMap;
+uniform mat4 uLightMVP;
+uniform int uShadowsEnabled;
+uniform float uShadowTexelSize;
+
+""" + GLSL_SHADOW_SAMPLER + """
 
 vec3 propSoftShoulder(vec3 c) {
     vec3 lo = min(c, vec3(0.78));
@@ -637,6 +671,12 @@ void main() {
     float terrainVis = 1.0;
     if (uHasLightTex == 1 && vMapUv.x >= 0.0 && vMapUv.x <= 1.0 && vMapUv.y >= 0.0 && vMapUv.y <= 1.0) {
         terrainVis = mix(0.55, 1.0, texture(uLightTex, vMapUv).r);
+    }
+    if (uShadowsEnabled == 1) {
+        float rtShadow = sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize);
+        // Foliage keeps soft sunlit bounce (matching VRAD disableselfshadowing 1 + ignorenormals 1)
+        float propShadow = (uAlphaTest == 1) ? mix(0.68, 1.0, rtShadow) : mix(0.32, 1.0, rtShadow);
+        terrainVis = min(terrainVis, propShadow);
     }
     float hemi = mix(0.78, 1.12, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
     // Gentle Source DX9 overbright lift (especially for dark foliage VTFs like palm fronds)
@@ -980,6 +1020,12 @@ uniform vec3 uFogColor;
 uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
+uniform sampler2D uShadowMap;
+uniform mat4 uLightMVP;
+uniform int uShadowsEnabled;
+uniform float uShadowTexelSize;
+
+""" + GLSL_SHADOW_SAMPLER + """
 
 vec3 sampleTriplanar(sampler2D tex, vec3 pos, vec3 n, float scale) {
     vec3 w = pow(abs(n), vec3(4.0));
@@ -1047,8 +1093,11 @@ void main() {
     }
 
     // Hemisphere ambient bounce + directional sun calibrated to Empires light_environment
+    float rtShadow = (uShadowsEnabled == 1)
+        ? sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize)
+        : 1.0;
     float hemi = mix(0.72, 1.06, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
-    vec3 light = uAmbientRgb * uAmbientGain * hemi + uSunRgb * uSunGain * ndl;
+    vec3 light = uAmbientRgb * uAmbientGain * hemi + uSunRgb * uSunGain * ndl * rtShadow;
     vec3 col = softShoulder(albedo * light);
 
     if (uUseFog == 1) {

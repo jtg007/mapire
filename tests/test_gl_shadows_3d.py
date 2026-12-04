@@ -1,0 +1,153 @@
+"""Tests for directional sun shadow map math, near-camera grass builder, and UI toggles."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QSettings
+from PySide6.QtWidgets import QApplication
+
+from core import HeightField, TerrainStyle, generate_terrain
+from ui.gl_scene_3d import PROP_FRAG, TERRAIN_FRAG, VMF_MAT_FRAG, WATER_FRAG
+from ui.gl_shadows_3d import (
+    GRASS_FRAG,
+    GRASS_VERT,
+    SHADOW_PROP_FRAG,
+    SHADOW_PROP_VERT,
+    SHADOW_TERRAIN_FRAG,
+    SHADOW_TERRAIN_VERT,
+    build_grass_tuft_mesh,
+    compute_sun_light_mvp,
+    grass_palette_for_style,
+)
+from ui.map_layers import MapOverlayFlags
+from ui.project_controller import ProjectController, new_project_state
+from ui.viewport_3d import TerrainViewport3D
+
+
+def test_sun_light_mvp_covers_world_bounds_and_orders_depth() -> None:
+    bmin = (-8192.0, -6144.0, -256.0)
+    bmax = (8192.0, 6144.0, 1280.0)
+    sun_dir = np.array([0.45, -0.55, 0.70], dtype=np.float32)
+    mvp = compute_sun_light_mvp(sun_dir, bmin, bmax, z_scale=1.5, shadow_map_size=2048)
+    assert mvp.shape == (4, 4)
+    assert np.all(np.isfinite(mvp))
+
+    # All 8 world bounding-box corners (scaled by z_scale=1.5) must lie inside NDC [-1, 1]
+    for x in (bmin[0], bmax[0]):
+        for y in (bmin[1], bmax[1]):
+            for z in (bmin[2] * 1.5, bmax[2] * 1.5):
+                clip = mvp @ np.array([x, y, z, 1.0], dtype=np.float32)
+                ndc = clip[:3] / clip[3]
+                assert -1.001 <= float(ndc[0]) <= 1.001
+                assert -1.001 <= float(ndc[1]) <= 1.001
+                assert -1.001 <= float(ndc[2]) <= 1.001
+
+    # A tall cliff point closer to the sun must have a smaller depth than a point behind it in shadow
+    caster = np.array([0.0, 0.0, 900.0, 1.0], dtype=np.float32)
+    shadowed = np.array([-450.0, 550.0, 200.0, 1.0], dtype=np.float32)
+    c_ndc = (mvp @ caster)[:3]
+    s_ndc = (mvp @ shadowed)[:3]
+    assert float(c_ndc[2]) < float(s_ndc[2])
+
+
+def test_sun_light_mvp_handles_vertical_and_degenerate_sun_dir() -> None:
+    bmin = (-2048.0, -2048.0, 0.0)
+    bmax = (2048.0, 2048.0, 512.0)
+    mvp_top = compute_sun_light_mvp((0.0, 0.0, 1.0), bmin, bmax)
+    mvp_zero = compute_sun_light_mvp((0.0, 0.0, 0.0), bmin, bmax)
+    assert np.all(np.isfinite(mvp_top))
+    assert np.all(np.isfinite(mvp_zero))
+
+
+def test_grass_tuft_mesh_deterministic_and_respects_slope_and_water() -> None:
+    # Half flat dry meadow, half steep cliff / submerged basin
+    grid = np.zeros((65, 65), dtype=np.float64)
+    grid[:, :32] = 120.0      # flat dry west half
+    grid[:, 32:] = -80.0      # underwater east half
+    hf = HeightField(grid, 8192.0, 8192.0)
+
+    m1 = build_grass_tuft_mesh(hf, style=TerrainStyle.COAST, water_level_hu=0.0, seed=42, max_tufts=400)
+    m2 = build_grass_tuft_mesh(hf, style=TerrainStyle.COAST, water_level_hu=0.0, seed=42, max_tufts=400)
+    assert m1.vertex_count > 0
+    assert m1.vertex_count == m2.vertex_count
+    assert np.array_equal(m1.vertices, m2.vertices)
+    assert m1.vertices.shape[1] == 8
+    # Every grass blade sits above water + 20 HU (no underwater grass!)
+    assert float(m1.vertices[:, 2].min()) >= 20.0
+
+    # Steep cliff everywhere -> 0 grass tufts
+    ys = np.linspace(0.0, 8192.0, 65)
+    cliff = HeightField(np.broadcast_to((ys * 1.4)[:, None], (65, 65)).copy(), 8192.0, 8192.0)
+    m_cliff = build_grass_tuft_mesh(cliff, style=TerrainStyle.CANYON, seed=7, max_tufts=400)
+    assert m_cliff.vertex_count == 0
+
+    # Distinct biome palettes
+    assert grass_palette_for_style(TerrainStyle.MESA) != grass_palette_for_style(TerrainStyle.CANYON)
+
+
+def test_shadow_and_grass_glsl_shaders_well_formed() -> None:
+    for src in (
+        SHADOW_TERRAIN_VERT,
+        SHADOW_TERRAIN_FRAG,
+        SHADOW_PROP_VERT,
+        SHADOW_PROP_FRAG,
+        GRASS_VERT,
+        GRASS_FRAG,
+        TERRAIN_FRAG,
+        PROP_FRAG,
+        WATER_FRAG,
+        VMF_MAT_FRAG,
+    ):
+        assert "#version 330 core" in src
+        assert "void main()" in src
+
+    for receiver in (TERRAIN_FRAG, PROP_FRAG, WATER_FRAG, VMF_MAT_FRAG, GRASS_FRAG):
+        assert "uShadowMap" in receiver
+        assert "uLightMVP" in receiver
+        assert "uShadowsEnabled" in receiver
+        assert "sampleSunShadowPCF" in receiver
+
+
+def test_shadow_and_grass_toggles_persist_in_qsettings(tmp_path: Path) -> None:
+    app = QApplication.instance() or QApplication([])
+    ini_path = tmp_path / "viewport_settings.ini"
+    settings = QSettings(str(ini_path), QSettings.Format.IniFormat)
+
+    state = new_project_state()
+    terrain = generate_terrain(state, grid_width=49, grid_height=49)
+    controller = ProjectController(state)
+
+    vp1 = TerrainViewport3D(controller, settings=settings)
+    vp1.set_scene(state, terrain, MapOverlayFlags())
+    assert vp1.toggle_buttons["shadows"].isChecked() is True
+    assert vp1.toggle_buttons["grass"].isChecked() is True
+    assert vp1.canvas.show_shadows is True
+    assert vp1.canvas.show_grass is True
+
+    # Toggle both off -> persisted to QSettings
+    vp1.toggle_buttons["shadows"].setChecked(False)
+    vp1.toggle_buttons["grass"].setChecked(False)
+    assert vp1.canvas.show_shadows is False
+    assert vp1.canvas.show_grass is False
+    settings.sync()
+    vp1.close()
+
+    # New viewport instance restores persisted toggle states
+    settings2 = QSettings(str(ini_path), QSettings.Format.IniFormat)
+    vp2 = TerrainViewport3D(controller, settings=settings2)
+    assert vp2.toggle_buttons["shadows"].isChecked() is False
+    assert vp2.toggle_buttons["grass"].isChecked() is False
+    assert vp2.canvas.show_shadows is False
+    assert vp2.canvas.show_grass is False
+
+    # Re-enabling shadows marks the shadow map dirty for refresh
+    vp2.canvas._shadow_map.dirty = False
+    vp2.toggle_buttons["shadows"].setChecked(True)
+    assert vp2.canvas.show_shadows is True
+    assert vp2.canvas._shadow_map.dirty is True
+
+    vp2.close()
+    app.processEvents()

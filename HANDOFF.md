@@ -98,3 +98,77 @@ kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen)
 
 - Kein Bot-Match / `check_nav` auf dem neuen Stand (laut Absprache erst, wenn die Karten fertig sind).
 - Expertenmodus noch nicht im Spiel geprüft.
+
+---
+
+## 5. Next-Level 3-Paket-Ausbau — Session-Handoff (2026-12-04)
+
+**Arbeitsmodus:** Pro Session wird **genau 1 Paket** umgesetzt und vollständig getestet (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`). Nach Abschluss jedes Pakets wird dieser Abschnitt aktualisiert und **pausiert**.
+
+### Paket 1 (Session 1): Echtzeit-Sonnenschatten & „Walk / Tank Test-Drive" — ABGESCHLOSSEN
+
+- **Echtzeit-Directional-Shadow-Mapping & Nahbereichs-Gras (`ui/gl_shadows_3d.py`, `ui/gl_scene_3d.py`, `ui/viewport_3d.py`):**
+  - Portables OpenGL-3.3-Core-Shadow-FBO (`QOpenGLFramebufferObject` mit `GL_R32F` + Hardware-Depth, 2048×2048, null `PyOpenGL`-Abhängigkeit, Dirty-Flag-Caching ohne Neu-Render beim Kamera-Orbit/Fahren).
+  - Texel-gesnappte orthografische Lichtmatrix (`compute_sun_light_mvp`) über Spielfeld-Bounds inkl. `z_scale`; Shadow-Caster für Terrain-Heightfield, VMF-Batches und StudioMDL-Props (inkl. Alpha-Test-Laub-Silhouetten).
+  - 3×3-PCF Soft-Shadow-Sampling (`sampleSunShadowPCF`) in `TERRAIN_FRAG`, `PROP_FRAG`, `WATER_FRAG`, `VMF_MAT_FRAG` und `GRASS_FRAG`.
+  - Deterministischer Nahbereichs-Gras-Tuft-Builder (`build_grass_tuft_mesh`, 2 gekreuzte Quads pro Büschel, Wind-Animation, Distanz-Fade 1050..2250 HU analog `cl_detaildist`, Biom-Farbpaletten).
+  - Neue persistente Toggles `Sun Shadows` (`viewport3d/sun_shadows`) und `Grass Preview` (`viewport3d/grass_preview`) im 3D-Overlays-Popover (`QSettings`, Standard: aktiv).
+- **Deterministische Infanterie- & Heavy-Tank-Testfahrt (`core/playtest_sim.py`, `ui/playtest_mode_3d.py`, `ui/viewport_3d.py`):**
+  - 100 % Qt-freies Physikmodell in `core/playtest_sim.py`:
+    - **Walk Mode (Infantry):** 64 HU Augenhöhe / 28 HU Ducken (`Ctrl`), Sprint (`Shift`), Sprung (`Space`), 45°-Steigungsgrenze + Abrutschen, Schwimmen ab `water_level_hu`, Kartenrand- & Hindernis-Kollision.
+    - **Drive Mode (alle 14 offiziellen Empires-Fahrzeuge, BE & NF — `core/playtest_vehicles.py`, `core/playtest_vehicle_physics.py`):** BE & NF Jeep, APC, AFV / Light Tank, Medium Tank, Heavy Tank, Artillery Tank (+55° Rohrerhöhung) und Command Vehicle mit echten Ingame-StudioMDL-Modellen (Wanne + unabhängiger Turm + Kanone auf exakten Bone-Pivots aus den VPKs, automatischer Fallback ohne VPKs) sowie echter Source-/Empires-VPhysics-Simulation aus den offiziellen `scripts/*/vehicles/ground/*.txt` (`massoverride`, `addgravity`, `horsepower`, `maxspeed` in mph, `wheel.radius`, `degreesSlow`/`degreesFast`): 6-Rad/Ketten-Bodenkontakt, realistische Steigungs-/Schwungphysik, Aufsitzen auf scharfen Kuppen (`BEACHED / HIGH-CENTERED`), Böschungswinkel-Stoßfänger-Stopp (`NOSE DIG`), seitliches Abrutschen & Kippgefahr (`SIDE SLIP` / `TIPPING!`), Wasser-Absaufen (`FLOODED`), Ketten-Pivot vs. Rad-Ackermann-Lenkung, Hull-Down-Sichtlinienprüfung (`hull_down_clear`), `R`-Unstuck-Taste, 1st-/3rd-Person-Wechsel (`Mausrad` / `C`) und Fahrzeugwechsel per Header-Dropdown (`BE Heavy ▾`) oder `[` / `]`.
+  - UI-Integration: Gedockter `Editor | Walk | Drive + Fahrzeug-Dropdown`-Umschalter im 3D-Header (`F5` / `Shift+F5`, `Esc` stellt exakt die vorherige Editor-Kamera + `z_scale` wieder her), physische Scancodes (QWERTY/QWERTZ/AZERTY), Live-Telemetrie-HUD (`PlaytestTelemetryHud`) und Partial-Clip-Repaint-Schutz in `_GLCanvas3D.paintEvent`. Funktioniert auch auf importierten VMF-Szenen.
+- **Verifikation Paket 1:**
+  - Neue Domain-Tests: `tests/test_playtest_sim.py` und `tests/test_gl_shadows_3d.py`.
+  - Echter Hardware-OpenGL-3.3-Check unter Wayland: Shadow-FBO `available=True`, alle Shader kompiliert, sichtbarer Schattenkontrast (`max_diff=128`), 43.200 Gras-Vertices sowie alle 14 BE- & NF-Ingame-Fahrzeug-MDLs (inkl. 3/4-Sichtprüfung von Turm-/Kanonen-Pivots) verifiziert.
+  - Vollständige Test-Suite: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **1873 passed, 3 skipped**.
+
+---
+
+### Ingame-Feedback aus Playtest (`emp_procedural_canyon`, vor/mit Paket 2 beheben)
+
+Aus einem echten Ingame-Screenshot (Canyon-Übersicht) stammen zwei konkrete Baustellen für die nächste Session:
+
+1. **Fehlender Nebel & schwarzer Far-Clip-Streifen am fernen Kartenrand („Fog is still missing it seems"):**
+   - Am hinteren Ende der spielbaren Canyon-Karte zeigt sich im Spiel ein **schwarzer abgeschnittener Streifen** vor den 3D-Skybox-Bergen, und im spielbaren Tal fehlt sichtbarer atmosphärischer Tiefennebel.
+   - **Prüfpunkte für Session 2:**
+     - Entity-Lump der exportierten/kompilierten `emp_procedural_canyon.bsp` prüfen (`env_fog_controller`: `fogenable "1"`, `spawnflags "1"` (Master), `farz "-1"`, `fogstart`/`fogend`/`fogmaxdensity`; `sky_camera`: ungeteilte Welt-Distanzen, `fogenable "1"`).
+     - Prüfen, ob in Empires `env_fog_controller` per `logic_auto` (`TurnOn`) aktiviert werden muss oder warum `fogstart`/`fogend` bzw. `farz` im Spiel nicht greifen (ggf. zu hohe `fogstart`/`fogend`-Werte durch `compute_dynamic_skybox_fog_distances`, sodass im spielbaren Tal kaum Nebel sichtbar ist, sowie Ursache des schwarzen Far-Cutoffs am Canyon-Ende: `farz`, `world_hull`/Skybox-Lücke oder VVIS-Leaf-Culling).
+2. **Waldverteilung wirkt noch wie einzeln verstreute Bäume statt kompakter Waldstücke („still feels like scattered trees instead of small patches of forest"):**
+   - Die Bäume im Tal stehen trotz höherer Anzahl relativ gleichmäßig verteilt statt in **klaren, dichten Baumgruppen/Wald-Inseln** mit freien Wiesen dazwischen.
+   - **Ansatz für Session 2 (passt perfekt zu Paket 2 / `core/prop_distribution.py` + V2-Foliage-Zonen):**
+     - Stärkeres Cluster-/Grove-Gating (kompakte Wald-Patches mit dicht stehenden Leitbäumen + Mittelstufe + Büschen als Unterholz am Rand, und dazwischen deutlich offenere, baumfreie Wiesenkorridore).
+
+---
+
+### NÄCHSTER SCHRITT → Paket 2 (Session 2): Ingame-Fog/Wald-Patches + Ramp-Brush, Texture-Alpha-Painting & V2-Foliage-Zonen / Prop-Picker
+
+**Ziel:** Volle künstlerische Direktkontrolle im 2D- & 3D-V2-Editor unter strikter Wahrung von `Preview = Export`, Determinismus, Symmetrie (`180°`, `X`, `Y`, `4-way`), Cross-Platform (Windows & Linux) und der Monolith-Grenze (< ~1.000 Zeilen pro neuem Modul).
+
+**Konkrete Bausteine für Session 2:**
+1. **Panzertauglicher Ramp-Brush & Roughen-Sculpt (`core/terrain/grade_ramp.py` + `core/terrain/sculpt.py`):**
+   - `SculptKind.RAMP` (Klick A → Ziehen B verbindet `z(A)` und `z(B)` mit einstellbarer Breite + C2-Böschungen; 2D/3D-Vorschau zeigt Live-Länge & Steigungswinkel farbcodiert grün ≤ 20° / gelb 20–28° / rot > 28°).
+   - `SculptKind.ROUGHEN` (deterministisches lokales fBm-Mikrorelief). Volle Symmetrie + Undo/Redo.
+2. **Nicht-destruktives 2D/3D Texture-Alpha-Painting (`core/texture_paint.py` + `core/texture_settings.py` + `core/serialization.py` + `source/displacement/alpha.py` + `source/preview_assets.py`):**
+   - Serialisierbare `TexturePaintStroke`-Liste auf `TextureSettings.paint_strokes` (außerhalb von `generation_inputs`, sodass Malen weder Heightfield noch Props invalidiert!).
+   - Pinselmodi: *Cliff/Rock malen*, *Grass/Floor wiederherstellen*, *Dirt/Gravel malen* und *Paint radieren*.
+   - Exakte `Preview = Export`-Parität: dieselbe Alpha-Auswertung speist GPU-Preview (`source/preview_assets.py`) und VMF-Displacement-Alpha (`source/displacement/alpha.py`).
+3. **V2-Polygon-Wald-/Geröllzonen, Prop-Spray-Brush & VPK-Prop-Browser (`core/prop_zones.py`, `ui/prop_brush_tool.py`, `ui/prop_picker_dialog.py`):**
+   - Polygon-Zonen (analog `core/scene/procedural_zones.py`) im nativen V2-`ProjectState` (Wald-, Busch-, Fels-, Sperrzonen inkl. Symmetrie & 3600-Static-Prop-Deckel).
+   - Optionales explizites `model_path` auf `ManualProp` (`core/layout.py`) + durchsuchbarer 3D-Prop-Picker über alle auditierten Katalog-Modelle (`source/prop_catalog.py`) + Multi-Select-Verschieben/Drehen.
+4. **Tests & Session-Gate 2:**
+   - Neue Domain-Tests: `tests/test_grade_ramp.py`, `tests/test_texture_paint.py`, `tests/test_prop_zones.py` (inkl. Serialisierungs-Roundtrip & `Preview = Export`-Alpha-Parität).
+   - `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` komplett grün.
+   - Danach **pausieren** und `HANDOFF.md` für **Paket 3** aktualisieren.
+
+**Copy-&-Paste-Startprompt für Session 2:**
+> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1 ist abgeschlossen. Behebe zuerst die beiden dokumentierten Ingame-Feedback-Punkte (fehlender Nebel + schwarzer Far-Clip-Streifen am Canyon-Ende sowie echte dichte Wald-Patches statt gleichmäßig verstreuter Bäume) und setze danach ausschließlich **Paket 2** (Ramp-/Roughen-Brush, nicht-destruktives 2D/3D Texture-Alpha-Painting mit `Preview = Export` und V2-Foliage-Zonen / Prop-Picker) sauber modular um. Verifiziere mit neuen Domain-Tests und der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`), aktualisiere `HANDOFF.md` mit dem Übergabestand + Startprompt für Paket 3 und pausiere danach.
+
+---
+
+### Danach geplant → Paket 3 (Session 3): Auto-VIS-Blocker, Compile-Profile, Rush-Timing-Analyse & Brücken/Bunker-Prefabs
+
+- `source/vis_optimization.py`: Automatische vergrabene `tools/toolsnodraw`-Kerne in Bergrücken (Weiterentwicklung von `tools/prepare_vis_blockers.py`) + sichere `func_viscluster` über offenen Talbecken.
+- `source/compiler/`: Compile-Profile `Fast Draft` (`vvis -fast` / `vrad -fast`) vs. `Final HDR Release` + expliziter 1-Klick-Button „Launch Map in Empires" (Windows & Linux).
+- `core/analysis/rush_timing.py`: Fahrzeit-/Rush-Asymmetrie-Analyse (Jeep / Heavy Tank / Infanterie BE vs. NF zu allen Resources).
+- `core/structures.py` + `source/structures_vmf.py`: Symmetriefähige Brücken-, Bunker- und Stützmauer-Prefabs (`func_detail` + verifizierte Props) inkl. 2D/3D-Vorschau und Starter-VMF-Export.

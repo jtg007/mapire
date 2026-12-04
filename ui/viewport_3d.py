@@ -25,7 +25,7 @@ import time
 
 import numpy as np
 from shiboken6 import VoidPtr
-from PySide6.QtCore import QPointF, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRect, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QKeySequence, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QPainter, QShortcut, QSurfaceFormat, QVector3D
 from PySide6.QtOpenGL import (
     QOpenGLBuffer,
@@ -59,6 +59,7 @@ from core import (
     apply_sculpt_strokes,
     plateau_target_height_hu,
 )
+from core.playtest_sim import PlaytestMode, PlaytestWorld
 from core.props import PROP_KINDS
 from core.scene import SceneBackend, TriangleMeshData
 from source.empires_starter import EmpiresStarterProfile
@@ -119,6 +120,22 @@ from .gl_scene_3d import (
     source_angle_matrix_qmat3,
     upload_2d_texture,
     upload_skybox_cubemap,
+)
+from .gl_shadows_3d import (
+    GLShadowMap,
+    GL_POLYGON_OFFSET_FILL,
+    GRASS_FRAG,
+    GRASS_VERT,
+    GrassTuftMesh,
+    build_grass_tuft_mesh,
+    compute_sun_light_mvp,
+)
+from .playtest_mode_3d import (
+    PlaytestController3D,
+    PlaytestModeBar,
+    PlaytestTelemetryHud,
+    build_tank_preview_mesh,
+    build_vehicle_mdl_instances,
 )
 from .lane_geometry import bend_lane, simplify_route
 from .map_layers import (
@@ -437,6 +454,7 @@ class _GLCanvas3D(QWidget):
         self._prop_instances_by_model: dict[str, list[PropInstance]] = {}
         self._gameplay_instances_by_model: dict[str, list[PropInstance]] = {}
         self._sky_tree_instances_by_model: dict[str, list[PropInstance]] = {}
+        self._playtest_vehicle_mdl_groups: dict[str, list[PropInstance]] = {}
         self._vmf_model_library: ScopedModelLibrary | GameModelLibrary | None = None
         self._start_time: float = time.monotonic()
 
@@ -454,8 +472,23 @@ class _GLCanvas3D(QWidget):
         self.show_horizon = True
         self.show_fog = True
         self.show_skybox = False
+        self.show_shadows = True
+        self.show_grass = True
         self.in_game_mode = False
+        self._playtest_active = False
         self.z_scale = 1.0
+        self._shadow_map = GLShadowMap()
+        self._shadow_bounds: tuple[tuple[float, float, float], tuple[float, float, float]] = (
+            (-14336.0, -10240.0, -512.0),
+            (14336.0, 10240.0, 2048.0),
+        )
+        self._grass_prog: QOpenGLShaderProgram | None = None
+        self._grass_vbo: QOpenGLBuffer | None = None
+        self._grass_vert_count: int = 0
+        self._grass_root_rgb: tuple[float, float, float] = (0.15, 0.29, 0.13)
+        self._grass_tip_rgb: tuple[float, float, float] = (0.39, 0.57, 0.24)
+        self._pending_grass_mesh: GrassTuftMesh | None = None
+        self._pending_grass_dirty: bool = False
         self._sun_dir = np.array([0.5, -0.5, 0.7], dtype=np.float32)
         self._fog_color = (0.72, 0.78, 0.84)
         self._fog_color2 = (0.78, 0.82, 0.84)
@@ -510,6 +543,19 @@ class _GLCanvas3D(QWidget):
         self._pending_colored["tool_overlay"] = mesh
         self.update()
 
+    def set_playtest_vehicle_mesh(
+        self,
+        mesh: ColoredMesh | None,
+        mdl_groups: dict[str, list[PropInstance]] | None = None,
+    ) -> None:
+        """Upload/clear the 3rd-person Empires vehicle MDL instances & fallback colored mesh."""
+
+        self._playtest_vehicle_mdl_groups = dict(mdl_groups) if mdl_groups else {}
+        if mesh is None:
+            mesh = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
+        self._pending_colored["playtest_vehicle"] = mesh
+        self.update()
+
     def set_game_dir(self, game_dir: str | Path | None) -> None:
         """Override the Empires game directory used for skyboxes, GPU textures, and 3D MDL props."""
 
@@ -536,6 +582,13 @@ class _GLCanvas3D(QWidget):
         self._pending_base_rgb = np.ascontiguousarray(terrain_shade_rgb(preview_field.values))
         self._pre_lit = False
         self._gpu_terrain_ready = False
+        hw = float(preview_field.world_width_hu) * 0.5
+        hh = float(preview_field.world_height_hu) * 0.5
+        self._shadow_bounds = (
+            (-hw, -hh, float(preview_field.values.min())),
+            (hw, hh, float(preview_field.values.max())),
+        )
+        self._shadow_map.mark_dirty()
         self.update()
 
     def set_scene_backend(
@@ -572,6 +625,13 @@ class _GLCanvas3D(QWidget):
 
         b = backend.surface.bounds
         self._world_size_hu = (float(b.width_hu), float(b.height_hu))
+        self._shadow_bounds = (
+            (float(b.min_x), float(b.min_y), float(b.min_z)),
+            (float(b.max_x), float(b.max_y), float(b.max_z)),
+        )
+        self._pending_grass_mesh = None
+        self._pending_grass_dirty = True
+        self._shadow_map.mark_dirty()
         self._terrain_index_count = 0
         self._gpu_terrain_ready = False
         self._gameplay_instances_by_model = {}
@@ -963,8 +1023,19 @@ class _GLCanvas3D(QWidget):
 
         half_x = float(field.world_width_hu) * 0.5
         half_y = float(field.world_height_hu) * 0.5
-        floor_z = float(field.values.min()) - HULL_FLOOR_CLEARANCE_HU
-        ceil_z = float(field.values.max()) + HULL_CEILING_CLEARANCE_HU
+        min_z = float(field.values.min())
+        max_z = float(field.values.max())
+        self._shadow_bounds = ((-half_x, -half_y, min_z), (half_x, half_y, max_z))
+        self._shadow_map.mark_dirty()
+        self._pending_grass_mesh = build_grass_tuft_mesh(
+            field,
+            style=state.terrain_settings.style,
+            water_level_hu=terrain.water_level_hu,
+            seed=state.seed,
+        )
+        self._pending_grass_dirty = True
+        floor_z = min_z - HULL_FLOOR_CLEARANCE_HU
+        ceil_z = max_z + HULL_CEILING_CLEARANCE_HU
         self._pending_skybox_bounds_mesh = build_skybox_bounds_mesh(
             [(( -half_x, -half_y, floor_z), (half_x, half_y, ceil_z))]
         )
@@ -1073,6 +1144,7 @@ class _GLCanvas3D(QWidget):
         sv = sun_vector(eff_profile)
         self._sun_dir = np.array([sv[0], sv[1], max(sv[2], 0.08)], dtype=np.float32)
         self._sun_dir /= float(np.linalg.norm(self._sun_dir))
+        self._shadow_map.mark_dirty()
 
         if profile.fog_color == DEFAULT_EMPIRES_STARTER_PROFILE.fog_color:
             fog_str = resolve_skybox_horizon_color(profile.skyname, fallback=profile.fog_color)
@@ -1169,6 +1241,8 @@ class _GLCanvas3D(QWidget):
             self._color_prog = self._compile_program(COLOR_VERT, COLOR_FRAG)
             self._vmf_mat_prog = self._compile_program(VMF_MAT_VERT, VMF_MAT_FRAG)
             self._skybox_bounds_prog = self._compile_program(SKYBOX_BOUNDS_VERT, SKYBOX_BOUNDS_FRAG)
+            self._grass_prog = self._compile_program(GRASS_VERT, GRASS_FRAG)
+            self._shadow_map.initialize(self, funcs)
             if not (
                 self._sky_prog
                 and self._terrain_prog
@@ -1253,6 +1327,7 @@ class _GLCanvas3D(QWidget):
             fbo = self._ensure_fbo(w, h)
             if fbo is None:
                 return
+            self._prepare_gl_frame()
             fbo.bind()
             self._draw_gl_scene(w, h)
             img = fbo.toImage()
@@ -1265,9 +1340,11 @@ class _GLCanvas3D(QWidget):
             self._gl_ctx.doneCurrent()
 
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        del event
-        if self._frame_dirty or self._last_frame is None:
+        full_repaint = event.rect().contains(self.rect())
+        if self._last_frame is None or (self._frame_dirty and full_repaint):
             self._render_to_image()
+        elif self._frame_dirty and not self._frame_timer.isActive():
+            super().update()
         painter = QPainter(self)
         if self._last_frame is not None:
             painter.drawImage(QRect(0, 0, self.width(), self.height()), self._last_frame)
@@ -1308,6 +1385,7 @@ class _GLCanvas3D(QWidget):
                 for vbo, _count in self._layer_vbos.values():
                     vbo.destroy()
                 self._layer_vbos.clear()
+                self._shadow_map.destroy()
                 for buf_attr in (
                     "_terrain_vbo",
                     "_terrain_ibo",
@@ -1315,6 +1393,7 @@ class _GLCanvas3D(QWidget):
                     "_horizon_vbo",
                     "_water_vbo",
                     "_skybox_bounds_vbo",
+                    "_grass_vbo",
                 ):
                     buf = getattr(self, buf_attr, None)
                     if buf is not None:
@@ -1499,6 +1578,26 @@ class _GLCanvas3D(QWidget):
             self._terrain_ibo.allocate(mesh.indices.tobytes(), mesh.indices.nbytes)
             self._terrain_ibo.release()
             self._terrain_index_count = mesh.index_count
+            self._shadow_map.mark_dirty()
+
+        if self._pending_grass_dirty:
+            self._pending_grass_dirty = False
+            gmesh = self._pending_grass_mesh
+            self._pending_grass_mesh = None
+            if gmesh is not None and gmesh.vertex_count > 0:
+                if self._grass_vbo is None:
+                    gvbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+                    gvbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
+                    gvbo.create()
+                    self._grass_vbo = gvbo
+                self._grass_vbo.bind()
+                self._grass_vbo.allocate(gmesh.vertices.tobytes(), gmesh.vertices.nbytes)
+                self._grass_vbo.release()
+                self._grass_vert_count = gmesh.vertex_count
+                self._grass_root_rgb = gmesh.root_rgb
+                self._grass_tip_rgb = gmesh.tip_rgb
+            else:
+                self._grass_vert_count = 0
 
         if self._pending_base_rgb is not None:
             self._base_tex = self._upload_texture(self._base_tex, self._pending_base_rgb, has_alpha=False)
@@ -1533,6 +1632,7 @@ class _GLCanvas3D(QWidget):
 
         if self._pending_vmf_batches_dirty:
             self._pending_vmf_batches_dirty = False
+            self._shadow_map.mark_dirty()
             self._destroy_vmf_gl_batches()
             pending = self._pending_vmf_batches or ()
             self._pending_vmf_batches = None
@@ -1575,6 +1675,7 @@ class _GLCanvas3D(QWidget):
 
         if self._pending_vmf_disp_refresh:
             self._pending_vmf_disp_refresh = False
+            self._shadow_map.mark_dirty()
             be = self._scene_backend
             disp_eng = getattr(be, "displacement_engine", None) if be is not None else None
             if disp_eng is not None and self._vmf_gl_batches:
@@ -1599,6 +1700,135 @@ class _GLCanvas3D(QWidget):
             if batch.tex1 is not None:
                 batch.tex1.destroy()
         self._vmf_gl_batches.clear()
+
+    def _prepare_gl_frame(self) -> None:
+        gl = self._gl_funcs
+        if gl is None or self._vao is None:
+            return
+        self._vao.bind()
+        self._flush_uploads()
+        if self.show_shadows and self._shadow_map.available and self._shadow_map.dirty:
+            self._render_shadow_map(gl)
+        self._vao.release()
+
+    def _render_shadow_map(self, gl) -> None:
+        sm = self._shadow_map
+        if not sm.available or sm.fbo is None or sm.terrain_prog is None or sm.prop_prog is None:
+            return
+        sm.light_mvp = compute_sun_light_mvp(
+            self._sun_dir,
+            self._shadow_bounds[0],
+            self._shadow_bounds[1],
+            z_scale=self.z_scale,
+            shadow_map_size=sm.size,
+        )
+        q_light_mvp = _qmat4(sm.light_mvp)
+        sm.fbo.bind()
+        gl.glViewport(0, 0, sm.size, sm.size)
+        gl.glClearColor(1.0, 1.0, 1.0, 1.0)
+        gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
+        gl.glEnable(GL_DEPTH_TEST)
+        gl.glDepthFunc(GL_LEQUAL)
+        gl.glDepthMask(True)
+        gl.glDisable(GL_BLEND)
+        gl.glDisable(GL_CULL_FACE)
+        gl.glEnable(GL_POLYGON_OFFSET_FILL)
+        gl.glPolygonOffset(2.0, 4.0)
+
+        # 1) Terrain heightfield shadow caster
+        tprog = sm.terrain_prog
+        tprog.bind()
+        tprog.setUniformValue("uLightMVP", q_light_mvp)
+        gl.glUniform1f(tprog.uniformLocation("uZScale"), float(self.z_scale))
+        a_pos = tprog.attributeLocation("aPos")
+        if (
+            self._terrain_index_count > 0
+            and self._terrain_vbo is not None
+            and self._terrain_ibo is not None
+        ):
+            self._terrain_vbo.bind()
+            self._terrain_ibo.bind()
+            tprog.enableAttributeArray(a_pos)
+            tprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, 8 * 4)
+            gl.glDrawElements(GL_TRIANGLES, self._terrain_index_count, GL_UNSIGNED_INT, VoidPtr(0))
+            tprog.disableAttributeArray(a_pos)
+            self._terrain_ibo.release()
+            self._terrain_vbo.release()
+
+        # 2) VMF brush/displacement shadow casters
+        if self._vmf_gl_batches and self._scene_backend is not None:
+            for batch in self._vmf_gl_batches:
+                batch.vbo.bind()
+                tprog.enableAttributeArray(a_pos)
+                tprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, 9 * 4)
+                gl.glDrawArrays(GL_TRIANGLES, 0, batch.vertex_count)
+                tprog.disableAttributeArray(a_pos)
+                batch.vbo.release()
+        tprog.release()
+
+        # 3) Real StudioMDL props & buildings (including alpha-tested foliage silhouettes)
+        lib = self._get_model_library()
+        if lib is not None:
+            pprog = sm.prop_prog
+            pprog.bind()
+            pprog.setUniformValue("uLightMVP", q_light_mvp)
+            gl.glUniform1f(pprog.uniformLocation("uZScale"), float(self.z_scale))
+            pa_pos = pprog.attributeLocation("aPos")
+            pa_uv = pprog.attributeLocation("aUv")
+            loc_pos = pprog.uniformLocation("uPos")
+            loc_rot = pprog.uniformLocation("uRotMat")
+            loc_scale = pprog.uniformLocation("uScale")
+            loc_alpha = pprog.uniformLocation("uAlphaTest")
+            loc_has_tex = pprog.uniformLocation("uHasPropTex")
+            loc_tex = pprog.uniformLocation("uPropTex")
+            stride = 8 * 4
+            caster_groups = []
+            if self.show_props and self._prop_instances_by_model:
+                caster_groups.append(self._prop_instances_by_model)
+            if self._gameplay_instances_by_model and (self.show_props or self.in_game_mode or self._playtest_active or self.show_markers):
+                caster_groups.append(self._gameplay_instances_by_model)
+            for groups in caster_groups:
+                for model_path, instances in groups.items():
+                    by_skin: dict[int, list[PropInstance]] = {}
+                    for inst in instances:
+                        by_skin.setdefault(int(inst.skin), []).append(inst)
+                    for skin_idx, skin_instances in by_skin.items():
+                        gl_model = self._prop_cache.get_or_upload(model_path, lib, skin=skin_idx)
+                        if gl_model is None:
+                            continue
+                        for sub in gl_model.submeshes:
+                            gl.glUniform1i(loc_alpha, 1 if sub.alpha_test else 0)
+                            if sub.alpha_test and sub.texture is not None:
+                                sub.texture.bind(0)
+                                gl.glUniform1i(loc_tex, 0)
+                                gl.glUniform1i(loc_has_tex, 1)
+                            else:
+                                gl.glUniform1i(loc_has_tex, 0)
+                            sub.vbo.bind()
+                            sub.ibo.bind()
+                            pprog.enableAttributeArray(pa_pos)
+                            pprog.enableAttributeArray(pa_uv)
+                            pprog.setAttributeBuffer(pa_pos, GL_FLOAT, 0, 3, stride)
+                            pprog.setAttributeBuffer(pa_uv, GL_FLOAT, 24, 2, stride)
+                            for inst in skin_instances:
+                                gl.glUniform3f(loc_pos, inst.x, inst.y, inst.z)
+                                pprog.setUniformValue(
+                                    loc_rot,
+                                    source_angle_matrix_qmat3(inst.pitch_degrees, inst.yaw_degrees, inst.roll_degrees),
+                                )
+                                gl.glUniform1f(loc_scale, inst.scale)
+                                gl.glDrawElements(GL_TRIANGLES, sub.index_count, GL_UNSIGNED_INT, VoidPtr(0))
+                            pprog.disableAttributeArray(pa_pos)
+                            pprog.disableAttributeArray(pa_uv)
+                            sub.ibo.release()
+                            sub.vbo.release()
+                            if sub.alpha_test and sub.texture is not None:
+                                sub.texture.release(0)
+            pprog.release()
+
+        gl.glDisable(GL_POLYGON_OFFSET_FILL)
+        sm.fbo.release()
+        sm.dirty = False
 
     def _draw_mdl_prop_groups(
         self,
@@ -1643,6 +1873,13 @@ class _GLCanvas3D(QWidget):
         if has_light and self._gpu_light_tex is not None:
             self._gpu_light_tex.bind(1)
             gl.glUniform1i(prog.uniformLocation("uLightTex"), 1)
+        shadows_on = self.show_shadows and self._shadow_map.available
+        gl.glUniform1i(prog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
+        prog.setUniformValue("uLightMVP", _qmat4(self._shadow_map.light_mvp))
+        gl.glUniform1f(prog.uniformLocation("uShadowTexelSize"), float(self._shadow_map.texel_size))
+        if shadows_on:
+            self._shadow_map.bind_texture(gl, 2)
+            gl.glUniform1i(prog.uniformLocation("uShadowMap"), 2)
 
         a_pos = prog.attributeLocation("aPos")
         a_nrm = prog.attributeLocation("aNormal")
@@ -1707,6 +1944,8 @@ class _GLCanvas3D(QWidget):
                     if sub.texture is not None:
                         sub.texture.release(0)
 
+        if shadows_on:
+            self._shadow_map.release_texture(gl, 2)
         if has_light and self._gpu_light_tex is not None:
             self._gpu_light_tex.release(1)
         prog.release()
@@ -1717,7 +1956,6 @@ class _GLCanvas3D(QWidget):
         if gl is None or self._vao is None:
             return
         self._vao.bind()
-        self._flush_uploads()
         gl.glViewport(0, 0, w, h)
         gl.glClearColor(self._fog_color[0], self._fog_color[1], self._fog_color[2], 1.0)
         gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
@@ -1764,12 +2002,15 @@ class _GLCanvas3D(QWidget):
 
         # Authentic in-game fog vs overview-pushed fog (identical across world, horizon, props & water)
         cam_dist = float(self.camera.distance_hu)
-        if self.in_game_mode:
+        if self.in_game_mode or self._playtest_active:
             dyn_fog_start = float(self._fog_start)
             dyn_fog_end = float(self._fog_end)
         else:
             dyn_fog_start = max(float(self._fog_start), cam_dist * 0.75)
             dyn_fog_end = max(float(self._fog_end), dyn_fog_start + 42000.0)
+        shadows_on = self.show_shadows and self._shadow_map.available
+        q_light_mvp = _qmat4(self._shadow_map.light_mvp)
+        shadow_texel = float(self._shadow_map.texel_size)
         fog2_vec = QVector3D(*self._fog_color2)
         fog_dir_vec = QVector3D(*self._fog_dir)
         fog_max_d = float(self._fog_max_density)
@@ -1888,6 +2129,12 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1f(tprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
             gl.glUniform1i(tprog.uniformLocation("uPreLit"), 1 if self._pre_lit else 0)
             gl.glUniform1i(tprog.uniformLocation("uUseOverlay"), 1 if self._has_overlay_tex else 0)
+            gl.glUniform1i(tprog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
+            tprog.setUniformValue("uLightMVP", q_light_mvp)
+            gl.glUniform1f(tprog.uniformLocation("uShadowTexelSize"), shadow_texel)
+            if shadows_on:
+                self._shadow_map.bind_texture(gl, 9)
+                gl.glUniform1i(tprog.uniformLocation("uShadowMap"), 9)
 
             use_gpu = (
                 self._gpu_terrain_ready
@@ -1956,6 +2203,8 @@ class _GLCanvas3D(QWidget):
             tprog.disableAttributeArray(a_uv)
             self._terrain_ibo.release()
             self._terrain_vbo.release()
+            if shadows_on:
+                self._shadow_map.release_texture(gl, 9)
             if use_gpu:
                 self._gpu_track_tex.release(8)
                 self._gpu_light_tex.release(7)
@@ -1985,6 +2234,12 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1i(vprog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
             gl.glUniform1f(vprog.uniformLocation("uFogStart"), float(dyn_fog_start))
             gl.glUniform1f(vprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
+            gl.glUniform1i(vprog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
+            vprog.setUniformValue("uLightMVP", q_light_mvp)
+            gl.glUniform1f(vprog.uniformLocation("uShadowTexelSize"), shadow_texel)
+            if shadows_on:
+                self._shadow_map.bind_texture(gl, 2)
+                gl.glUniform1i(vprog.uniformLocation("uShadowMap"), 2)
 
             a_pos = vprog.attributeLocation("aPos")
             a_nrm = vprog.attributeLocation("aNormal")
@@ -2041,6 +2296,8 @@ class _GLCanvas3D(QWidget):
                     batch.tex1.release(1)
                 if batch.tex0 is not None:
                     batch.tex0.release(0)
+            if shadows_on:
+                self._shadow_map.release_texture(gl, 2)
             vprog.release()
 
         # 4) Real Empires/HL2 StudioMDL 3D Props, Gameplay Buildings/Commanders & Horizon Trees
@@ -2079,13 +2336,86 @@ class _GLCanvas3D(QWidget):
                 dyn_fog_end,
             )
 
+        used_real_vehicle = False
+        if self._playtest_active and self._playtest_vehicle_mdl_groups:
+            used_real_vehicle = self._draw_mdl_prop_groups(
+                gl,
+                self._playtest_vehicle_mdl_groups,
+                q_mvp,
+                sun_vec,
+                eye_vec,
+                fog_vec,
+                dyn_fog_start,
+                dyn_fog_end,
+            )
+
+        # 4b) Near-camera animated detail grass tufts (fades cleanly at 2250 HU like Source cl_detaildist)
+        if (
+            self.show_grass
+            and self._grass_prog is not None
+            and self._grass_vbo is not None
+            and self._grass_vert_count > 0
+            and self._scene_backend is None
+            and (self._playtest_active or cam_dist < 4200.0)
+        ):
+            gl.glEnable(GL_BLEND)
+            gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            gprog = self._grass_prog
+            gprog.bind()
+            gprog.setUniformValue("uMVP", q_mvp)
+            gl.glUniform1f(gprog.uniformLocation("uZScale"), float(self.z_scale))
+            gprog.setUniformValue("uEyePos", eye_vec)
+            gl.glUniform1f(gprog.uniformLocation("uTime"), float(time.monotonic() - self._start_time))
+            gprog.setUniformValue("uRootRgb", QVector3D(*self._grass_root_rgb))
+            gprog.setUniformValue("uTipRgb", QVector3D(*self._grass_tip_rgb))
+            gprog.setUniformValue("uSunDir", sun_vec)
+            gprog.setUniformValue("uSunRgb", QVector3D(*self._gpu_sun_rgb))
+            gl.glUniform1f(gprog.uniformLocation("uSunGain"), float(self._gpu_sun_gain))
+            gprog.setUniformValue("uAmbientRgb", QVector3D(*self._gpu_ambient_rgb))
+            gl.glUniform1f(gprog.uniformLocation("uAmbientGain"), float(self._gpu_ambient_gain))
+            gprog.setUniformValue("uFogColor", fog_vec)
+            gprog.setUniformValue("uFogColor2", fog2_vec)
+            gprog.setUniformValue("uFogDir", fog_dir_vec)
+            gl.glUniform1f(gprog.uniformLocation("uFogMaxDensity"), fog_max_d)
+            gl.glUniform1i(gprog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
+            gl.glUniform1f(gprog.uniformLocation("uFogStart"), float(dyn_fog_start))
+            gl.glUniform1f(gprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
+            gl.glUniform1i(gprog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
+            gprog.setUniformValue("uLightMVP", q_light_mvp)
+            gl.glUniform1f(gprog.uniformLocation("uShadowTexelSize"), shadow_texel)
+            if shadows_on:
+                self._shadow_map.bind_texture(gl, 0)
+                gl.glUniform1i(gprog.uniformLocation("uShadowMap"), 0)
+
+            self._grass_vbo.bind()
+            ga_pos = gprog.attributeLocation("aPos")
+            ga_nrm = gprog.attributeLocation("aNormal")
+            ga_meta = gprog.attributeLocation("aMeta")
+            g_stride = 8 * 4
+            gprog.enableAttributeArray(ga_pos)
+            gprog.enableAttributeArray(ga_nrm)
+            gprog.enableAttributeArray(ga_meta)
+            gprog.setAttributeBuffer(ga_pos, GL_FLOAT, 0, 3, g_stride)
+            gprog.setAttributeBuffer(ga_nrm, GL_FLOAT, 12, 3, g_stride)
+            gprog.setAttributeBuffer(ga_meta, GL_FLOAT, 24, 2, g_stride)
+            gl.glDrawArrays(GL_TRIANGLES, 0, self._grass_vert_count)
+            gprog.disableAttributeArray(ga_pos)
+            gprog.disableAttributeArray(ga_nrm)
+            gprog.disableAttributeArray(ga_meta)
+            self._grass_vbo.release()
+            if shadows_on:
+                self._shadow_map.release_texture(gl, 0)
+            gprog.release()
+            gl.glDisable(GL_BLEND)
+
         # 5) Colored editor layers (fallback horizon/props + markers, routes, active 3D tool overlays)
         layers_to_draw = []
+        clean_view = self.in_game_mode or self._playtest_active
         if self._scene_backend is not None and not self._scene_backend.capabilities.supports_procedural_generation:
             layers_to_draw.append("scene_mesh")
             if self.show_props:
                 layers_to_draw.append("scene_props")
-            if not self.in_game_mode:
+            if not clean_view:
                 if self.show_markers:
                     layers_to_draw.append("scene_zones")
                 layers_to_draw.append("scene_volumes")
@@ -2095,12 +2425,14 @@ class _GLCanvas3D(QWidget):
                 layers_to_draw.append("horizon")
             if self.show_props and not used_real_props:
                 layers_to_draw.append("props")
-            if self.show_markers and not self.in_game_mode:
+            if self.show_markers and not clean_view:
                 layers_to_draw.append("markers")
-            if self.show_routes and not self.in_game_mode:
+            if self.show_routes and not clean_view:
                 layers_to_draw.append("routes")
-            if not self.in_game_mode:
+            if not clean_view:
                 layers_to_draw.append("tool_overlay")
+        if self._playtest_active and not used_real_vehicle:
+            layers_to_draw.append("playtest_vehicle")
 
         if self._color_prog is not None and layers_to_draw:
             self._color_prog.bind()
@@ -2167,6 +2499,12 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1f(wprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
             gl.glUniform1i(wprog.uniformLocation("uTropical"), 1 if self._water_tropical else 0)
             gl.glUniform1f(wprog.uniformLocation("uTime"), float(time.monotonic() - self._start_time))
+            gl.glUniform1i(wprog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
+            wprog.setUniformValue("uLightMVP", q_light_mvp)
+            gl.glUniform1f(wprog.uniformLocation("uShadowTexelSize"), shadow_texel)
+            if shadows_on:
+                self._shadow_map.bind_texture(gl, 1)
+                gl.glUniform1i(wprog.uniformLocation("uShadowMap"), 1)
 
             self._water_vbo.bind()
             a_pos = wprog.attributeLocation("aPos")
@@ -2180,6 +2518,8 @@ class _GLCanvas3D(QWidget):
             wprog.disableAttributeArray(a_pos)
             wprog.disableAttributeArray(a_dep)
             self._water_vbo.release()
+            if shadows_on:
+                self._shadow_map.release_texture(gl, 1)
             if has_cube and self._sky_cube_tex is not None:
                 self._sky_cube_tex.release(0)
             wprog.release()
@@ -2190,6 +2530,7 @@ class _GLCanvas3D(QWidget):
         if (
             self.show_skybox
             and not self.in_game_mode
+            and not self._playtest_active
             and self._skybox_bounds_prog is not None
             and self._skybox_bounds_vbo is not None
             and self._skybox_bounds_vert_count > 0
@@ -2416,6 +2757,10 @@ class _GLCanvas3D(QWidget):
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API name
         self.setFocus()
         self._last_pos = event.position()
+        if self._playtest_active:
+            if event.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton):
+                self._drag_mode = "playtest_look"
+            return
         mods = event.modifiers()
         if event.button() == Qt.MouseButton.RightButton:
             self._drag_mode = "look"
@@ -2579,6 +2924,11 @@ class _GLCanvas3D(QWidget):
             self._last_pos = pos
             if dx or dy:
                 self._empty_select_click = False
+            if self._drag_mode == "playtest_look":
+                parent = self.parentWidget()
+                if isinstance(parent, TerrainViewport3D):
+                    parent._handle_playtest_look(dx, dy)
+                return
             if self._drag_mode == "orbit":
                 self.camera.orbit(dx, dy)
             elif self._drag_mode == "look":
@@ -2587,6 +2937,8 @@ class _GLCanvas3D(QWidget):
                 self.camera.pan(dx, dy, max(self.height(), 1))
             self.camera_changed.emit()
             self.update()
+            return
+        if self._playtest_active:
             return
         if self._claiming_left_drag:
             if pos == self._last_pos:
@@ -2667,12 +3019,69 @@ class _GLCanvas3D(QWidget):
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API name
         steps = event.angleDelta().y() / 120.0
-        if steps != 0:
-            self.camera.zoom(steps)
-            self.camera_changed.emit()
-            self.update()
+        if steps == 0:
+            return
+        if self._playtest_active:
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D):
+                parent._handle_playtest_wheel(steps)
+            return
+        self.camera.zoom(steps)
+        self.camera_changed.emit()
+        self.update()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        key = event.key()
+        if key == Qt.Key.Key_F5:
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D):
+                want = (
+                    PlaytestMode.TANK
+                    if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                    else (PlaytestMode.EDITOR if self._playtest_active else PlaytestMode.WALK)
+                )
+                parent.set_playtest_mode(want)
+                event.accept()
+                return
+        if self._playtest_active:
+            parent = self.parentWidget()
+            if key == Qt.Key.Key_Escape:
+                if isinstance(parent, TerrainViewport3D):
+                    parent.set_playtest_mode(PlaytestMode.EDITOR)
+                event.accept()
+                return
+            if key == Qt.Key.Key_C and not (event.modifiers() & _COMMAND_MODIFIERS):
+                if isinstance(parent, TerrainViewport3D):
+                    parent.toggle_playtest_tank_camera()
+                event.accept()
+                return
+            if key == Qt.Key.Key_R and not (event.modifiers() & _COMMAND_MODIFIERS):
+                if isinstance(parent, TerrainViewport3D):
+                    parent.unstuck_playtest_vehicle()
+                event.accept()
+                return
+            if key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight) and not (event.modifiers() & _COMMAND_MODIFIERS):
+                if isinstance(parent, TerrainViewport3D):
+                    parent.cycle_playtest_vehicle(-1 if key == Qt.Key.Key_BracketLeft else 1)
+                event.accept()
+                return
+            if key == Qt.Key.Key_Space:
+                if isinstance(parent, TerrainViewport3D):
+                    parent._playtest.set_action_pressed("jump", True)
+                event.accept()
+                return
+            if key == Qt.Key.Key_Control:
+                if isinstance(parent, TerrainViewport3D):
+                    parent._playtest.set_action_pressed("crouch", True)
+                event.accept()
+                return
+            if not (event.modifiers() & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier)):
+                action = resolve_fly_action_for_key_event(event)
+                if action is not None and isinstance(parent, TerrainViewport3D):
+                    parent._playtest.set_action_pressed(action, True)
+                    event.accept()
+                    return
+            return
         if event.modifiers() & _COMMAND_MODIFIERS:
             super().keyPressEvent(event)
             return
@@ -2686,7 +3095,6 @@ class _GLCanvas3D(QWidget):
                 self._fly_timer.start()
             event.accept()
             return
-        key = event.key()
         if key == Qt.Key.Key_G:
             self.snap_to_ground()
             return
@@ -2718,6 +3126,20 @@ class _GLCanvas3D(QWidget):
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._playtest_active:
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D):
+                key = event.key()
+                if key == Qt.Key.Key_Space:
+                    parent._playtest.set_action_pressed("jump", False)
+                elif key == Qt.Key.Key_Control:
+                    parent._playtest.set_action_pressed("crouch", False)
+                else:
+                    action = resolve_fly_action_for_key_event(event)
+                    if action is not None:
+                        parent._playtest.set_action_pressed(action, False)
+            super().keyReleaseEvent(event)
+            return
         action = resolve_fly_action_for_key_event(event)
         if action is not None:
             self._keys_down.discard(action)
@@ -2728,6 +3150,9 @@ class _GLCanvas3D(QWidget):
     def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API name
         self._keys_down.clear()
         self._fly_timer.stop()
+        parent = self.parentWidget()
+        if isinstance(parent, TerrainViewport3D):
+            parent._playtest.clear_keys()
         super().focusOutEvent(event)
 
     def leaveEvent(self, event) -> None:  # noqa: N802 - Qt API name
@@ -2816,9 +3241,25 @@ class TerrainViewport3D(QWidget):
         (SymmetryMode.MIRROR_Y, "Sym: ↕ Y"),
     )
 
-    def __init__(self, controller: ProjectController, parent: QWidget | None = None):
+    _SUN_SHADOWS_SETTINGS_KEY = "viewport3d/sun_shadows"
+    _GRASS_PREVIEW_SETTINGS_KEY = "viewport3d/grass_preview"
+
+    def __init__(
+        self,
+        controller: ProjectController,
+        parent: QWidget | None = None,
+        *,
+        settings: QSettings | None = None,
+    ):
         super().__init__(parent)
         self.controller = controller
+        app = QApplication.instance()
+        if settings is not None:
+            self._settings: QSettings | None = settings
+        elif app is not None and app.platformName() != "offscreen":
+            self._settings = QSettings()
+        else:
+            self._settings = None
         self._state: ProjectState | None = None
         self._terrain: TerrainResult | None = None
         self._appearance_rgb: np.ndarray | None = None
@@ -2928,6 +3369,18 @@ class TerrainViewport3D(QWidget):
         cam_layout.addWidget(self.camera_menu_button)
         hdr_layout.addWidget(self.camera_bar, 0)
 
+        # Docked Play-in-Editor switcher (Editor | Walk | Tank)
+        self._playtest = PlaytestController3D(self)
+        self._playtest_world: PlaytestWorld | None = None
+        self._playtest_saved_z_scale: float = 1.0
+        self._playtest_timer = QTimer(self)
+        self._playtest_timer.setInterval(16)
+        self._playtest_timer.timeout.connect(self._on_playtest_tick)
+        self.playtest_bar = PlaytestModeBar(self.header_bar)
+        self.playtest_bar.mode_requested.connect(self.set_playtest_mode)
+        self.playtest_bar.vehicle_selected.connect(self.set_playtest_vehicle)
+        hdr_layout.addWidget(self.playtest_bar, 0)
+
         hdr_layout.addStretch(1)
 
         # Right side of header: In-Game + Overlays popover + Symmetry + Snap
@@ -2952,9 +3405,15 @@ class TerrainViewport3D(QWidget):
 
         self.overlays_menu = QMenu(self.controls_bar)
         self.toggle_buttons: dict[str, QToolButton] = {}
+        init_shadows = self._load_bool_setting(self._SUN_SHADOWS_SETTINGS_KEY, True)
+        init_grass = self._load_bool_setting(self._GRASS_PREVIEW_SETTINGS_KEY, True)
+        self.canvas.show_shadows = init_shadows
+        self.canvas.show_grass = init_grass
         add_popover_section(self.overlays_menu, "SCENE VISIBILITY", first=True)
         for key, title, sub, tip, checked in (
             ("props", "Props (Trees & Rocks)", "3D vegetation and cover models", "Show 3D trees, rocks and bushes.", True),
+            ("shadows", "Sun Shadows", "Real-time directional 3D shadows", "Render real-time directional shadows from cliffs, trees, and buildings.", init_shadows),
+            ("grass", "Grass Preview", "Near-camera detail grass tufts", "Show animated near-camera grass tufts matching detail.vbsp.", init_grass),
             ("routes", "Routes & Waypoints", "3D lane ribbons over terrain", "Show 3D route ribbons.", True),
             ("markers", "Base & Build Pads", "BE/NF scale buildings & plots", "Show BE/NF base scale buildings, refineries and build plots.", True),
             ("fog", "Atmospheric Fog", "Source horizon distance fog", "Atmospheric distance fog matching the skybox.", True),
@@ -3026,6 +3485,9 @@ class TerrainViewport3D(QWidget):
 
         self.hint = MapHint(self)
         self.cursor_hud = MapCursorHud(self)
+        self.playtest_hud = PlaytestTelemetryHud(self)
+        self._playtest.state_updated.connect(self._on_playtest_state_updated)
+        self._playtest.mode_changed.connect(self.playtest_bar.set_mode)
 
         # Wire canvas signals
         self.canvas.hovered.connect(self._on_hover_probe)
@@ -3047,6 +3509,13 @@ class TerrainViewport3D(QWidget):
         delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), self)
         delete_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         delete_shortcut.activated.connect(self._delete_selected_3d)
+        playtest_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F5), self)
+        playtest_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        playtest_shortcut.activated.connect(
+            lambda: self.set_playtest_mode(
+                PlaytestMode.EDITOR if self._playtest.active else PlaytestMode.WALK
+            )
+        )
 
         self._show_tool_hint()
 
@@ -3309,8 +3778,11 @@ class TerrainViewport3D(QWidget):
         )
 
     def handle_escape(self) -> None:
-        """Cancel active 3D gesture first; on a clean Escape return safely to Select/Orbit."""
+        """Exit Walk/Tank playtest or cancel active 3D gesture; return safely to Select/Orbit."""
 
+        if self._playtest.active:
+            self.set_playtest_mode(PlaytestMode.EDITOR)
+            return
         if self.has_active_gesture():
             self._cancel_active_gesture()
             self._show_tool_hint()
@@ -3451,6 +3923,10 @@ class TerrainViewport3D(QWidget):
             preview_package=preview_package,
         )
         self.tool_options_bar.show_for_tool(self.current_tool)
+        if self._playtest.active:
+            self._playtest_world = self._build_playtest_world()
+            if self._playtest_world is None:
+                self.set_playtest_mode(PlaytestMode.EDITOR)
         self._position_floating()
 
     def set_scene(self, state: ProjectState, terrain: TerrainResult | None, overlay_flags: MapOverlayFlags) -> None:
@@ -3475,6 +3951,10 @@ class TerrainViewport3D(QWidget):
             self._sync_prop_options()
             self._position_floating()
         self._refresh_tool_overlay()
+        if self._playtest.active:
+            self._playtest_world = self._build_playtest_world()
+            if self._playtest_world is None:
+                self.set_playtest_mode(PlaytestMode.EDITOR)
         self._emit_minimap_box()
 
     def set_appearance_rgb(self, rgb: np.ndarray | None, terrain: TerrainResult | None) -> None:
@@ -4333,13 +4813,200 @@ class TerrainViewport3D(QWidget):
             btn.blockSignals(False)
         self._update_overlays_badge()
 
+    def _load_bool_setting(self, key: str, default: bool) -> bool:
+        if self._settings is None:
+            return bool(default)
+        raw = self._settings.value(key, default)
+        if isinstance(raw, bool):
+            return raw
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("1", "true", "yes", "on")
+        return bool(raw)
+
+    def _save_bool_setting(self, key: str, value: bool) -> None:
+        if self._settings is not None:
+            self._settings.setValue(key, bool(value))
+
+    def _build_playtest_world(self) -> PlaytestWorld | None:
+        be = self.canvas._scene_backend
+        if be is not None and not be.capabilities.supports_procedural_generation:
+            b = be.surface.bounds
+            hf = be.surface.primary_heightfield
+            fallback_z = float(np.median(hf.values)) if hf.values.size > 0 else float(b.center_z)
+
+            def _vmf_sample(x: float, y: float) -> float:
+                hit = be.surface.sample_ground(x, y)
+                return float(hit.z) if hit is not None else fallback_z
+
+            return PlaytestWorld(
+                sample_z=_vmf_sample,
+                bounds_xy=(float(b.min_x), float(b.max_x), float(b.min_y), float(b.max_y)),
+                water_level_hu=None,
+                border_margin_hu=128.0,
+            )
+        if self._terrain is None:
+            return None
+        obstacles: list[tuple[float, float, float]] = []
+        for p in self.canvas._props:
+            r = self._PROP_RADIUS.get(p.kind_id, 0.0)
+            if p.kind_id in ("rock_large", "rock_medium", "tree") and r > 0.0:
+                obstacles.append((float(p.x), float(p.y), float(r) * 0.65))
+        return PlaytestWorld.from_heightfield(
+            self._terrain.heightfield,
+            water_level_hu=self._terrain.water_level_hu,
+            obstacles=obstacles,
+        )
+
+    @property
+    def playtest_mode(self) -> PlaytestMode:
+        return self._playtest.mode
+
+    def set_playtest_mode(self, mode: PlaytestMode, *, spawn_xy: tuple[float, float] | None = None) -> None:
+        """Switch between 3D Editor, Infantry Walk (64 HU), and Heavy Tank Drive modes."""
+
+        if mode is PlaytestMode.EDITOR:
+            self._playtest_timer.stop()
+            was_active = self._playtest.stop(self.canvas.camera)
+            self._playtest_world = None
+            self.canvas._playtest_active = False
+            self.canvas.set_playtest_vehicle_mesh(None)
+            if was_active:
+                self.canvas.z_scale = self._playtest_saved_z_scale
+                self.z_scale_button.setText(f"Height {self.canvas.z_scale:g}×")
+                self.canvas._shadow_map.mark_dirty()
+            self.playtest_bar.set_mode(PlaytestMode.EDITOR)
+            self.playtest_hud.update_state(None)
+            self.canvas.camera_changed.emit()
+            self._position_floating()
+            self.canvas._mark_dirty_and_update()
+            return
+
+        world = self._build_playtest_world()
+        if world is None:
+            self.playtest_bar.set_mode(PlaytestMode.EDITOR)
+            return
+
+        if not self._playtest.active:
+            self._cancel_active_gesture()
+            self._playtest_saved_z_scale = float(self.canvas.z_scale)
+            self.canvas.z_scale = 1.0
+            self.z_scale_button.setText("Height 1×")
+            self.canvas._shadow_map.mark_dirty()
+        self._playtest_world = world
+        self.canvas._playtest_active = True
+        self.cursor_hud.setVisible(False)
+        self._playtest.start(
+            mode,
+            world,
+            self.canvas.camera,
+            spawn_xy=spawn_xy,
+            z_scale=1.0,
+        )
+        self._playtest_timer.setInterval(16)
+        if not self._playtest_timer.isActive():
+            self._playtest_timer.start()
+        self.canvas.setFocus()
+        self.canvas.camera_changed.emit()
+        self._position_floating()
+        self.canvas._mark_dirty_and_update()
+
+    def set_playtest_vehicle(self, vehicle_id: str) -> None:
+        """Select an Empires BE/NF vehicle and enter (or hot-swap in) Drive mode."""
+
+        self._playtest.vehicle_id = vehicle_id
+        self.playtest_bar.set_vehicle_id(vehicle_id)
+        if self._playtest.active and self._playtest.mode is PlaytestMode.TANK and self._playtest_world is not None:
+            self._playtest.start(
+                PlaytestMode.TANK,
+                self._playtest_world,
+                self.canvas.camera,
+                z_scale=1.0,
+                vehicle_id=vehicle_id,
+            )
+            self.canvas.setFocus()
+            self.canvas.camera_changed.emit()
+            self._position_floating()
+            self.canvas._mark_dirty_and_update()
+            return
+        self.set_playtest_mode(PlaytestMode.TANK)
+
+    def cycle_playtest_vehicle(self, delta: int) -> None:
+        if self._playtest_world is None or not self._playtest.active or self._playtest.mode is not PlaytestMode.TANK:
+            return
+        vid = self._playtest.cycle_vehicle(delta, self._playtest_world, self.canvas.camera, z_scale=1.0)
+        self.playtest_bar.set_vehicle_id(vid)
+        self.canvas.camera_changed.emit()
+        self.canvas._mark_dirty_and_update()
+
+    def unstuck_playtest_vehicle(self) -> None:
+        if self._playtest_world is None:
+            return
+        if self._playtest.unstuck(self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale):
+            self.canvas.camera_changed.emit()
+            self.canvas._mark_dirty_and_update()
+
+    def toggle_playtest_tank_camera(self) -> None:
+        if self._playtest_world is None:
+            return
+        if self._playtest.toggle_tank_camera(self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale):
+            self.canvas.camera_changed.emit()
+            self.canvas._mark_dirty_and_update()
+
+    def _handle_playtest_look(self, dx_px: float, dy_px: float) -> None:
+        if self._playtest_world is None:
+            return
+        if self._playtest.apply_mouse_look(dx_px, dy_px, self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale) is not None:
+            self.canvas.camera_changed.emit()
+            self.canvas._mark_dirty_and_update()
+
+    def _handle_playtest_wheel(self, steps: float) -> None:
+        if self._playtest_world is None:
+            return
+        if self._playtest.apply_wheel(steps, self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale):
+            self.canvas.camera_changed.emit()
+            self.canvas._mark_dirty_and_update()
+
+    def _on_playtest_tick(self) -> None:
+        if not self._playtest.active or self._playtest_world is None:
+            self._playtest_timer.stop()
+            return
+        prev = self._playtest.state
+        nxt = self._playtest.tick(self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale)
+        if nxt is not None and nxt != prev:
+            self.canvas.camera_changed.emit()
+            self.canvas._mark_dirty_and_update()
+
+    def _on_playtest_state_updated(self, state) -> None:
+        self.playtest_hud.update_state(state)
+        if state is not None and state.mode is PlaytestMode.TANK and state.third_person:
+            self.canvas.set_playtest_vehicle_mesh(
+                build_tank_preview_mesh(state),
+                build_vehicle_mdl_instances(state),
+            )
+        else:
+            self.canvas.set_playtest_vehicle_mesh(None, None)
+        self._position_floating()
+
     def _on_toggle_changed(self) -> None:
         self._update_overlays_badge()
         show_props = self.toggle_buttons["props"].isChecked()
         if self.canvas.show_props and not show_props:
             self.canvas.show_props = False
             self._clear_hidden_prop_selection_3d()
+            self.canvas._shadow_map.mark_dirty()
+        elif not self.canvas.show_props and show_props:
+            self.canvas._shadow_map.mark_dirty()
         self.canvas.show_props = show_props
+        show_shadows = self.toggle_buttons["shadows"].isChecked()
+        if show_shadows != self.canvas.show_shadows:
+            self.canvas.show_shadows = show_shadows
+            self._save_bool_setting(self._SUN_SHADOWS_SETTINGS_KEY, show_shadows)
+            if show_shadows:
+                self.canvas._shadow_map.mark_dirty()
+        show_grass = self.toggle_buttons["grass"].isChecked()
+        if show_grass != self.canvas.show_grass:
+            self.canvas.show_grass = show_grass
+            self._save_bool_setting(self._GRASS_PREVIEW_SETTINGS_KEY, show_grass)
         self.canvas.show_routes = self.toggle_buttons["routes"].isChecked()
         self.canvas.show_markers = self.toggle_buttons["markers"].isChecked()
         self.canvas.show_fog = self.toggle_buttons["fog"].isChecked()
@@ -4422,13 +5089,14 @@ class TerrainViewport3D(QWidget):
         idx = next((i for i, s in enumerate(scales) if abs(s - self.canvas.z_scale) < 0.05), 0)
         nxt = scales[(idx + 1) % len(scales)]
         self.canvas.z_scale = nxt
+        self.canvas._shadow_map.mark_dirty()
         self.z_scale_button.setText(f"Height {nxt:g}×")
         self.camera_bar.adjustSize()
         self._position_floating()
         self.canvas._mark_dirty_and_update()
 
     def _on_hover_probe(self, probe) -> None:
-        if probe is None:
+        if self._playtest.active or probe is None:
             self.cursor_hud.setVisible(False)
             return
         zone_txt = ""
@@ -4469,8 +5137,16 @@ class TerrainViewport3D(QWidget):
             self.hint.setVisible(False)
         if self.cursor_hud.isVisible():
             self.cursor_hud.show_text(self.cursor_hud.text())
+        if self.playtest_hud.isVisible():
+            self.playtest_hud.adjustSize()
+            px = max(12, (self.width() - self.playtest_hud.width()) // 2)
+            py = max(header_h + 10, self.height() - self.playtest_hud.height() - 14)
+            if self.playtest_hud.pos().x() != px or self.playtest_hud.pos().y() != py:
+                self.playtest_hud.move(px, py)
+            self.playtest_hud.raise_()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self._playtest_timer.stop()
         self.canvas._cleanup_gl()
         super().closeEvent(event)
 
