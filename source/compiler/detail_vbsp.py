@@ -44,6 +44,13 @@ DETAIL_EDGE_MODELS: tuple[tuple[int, int, int, int, int, int, float, float, int]
     (96, 16, 64, 64, 32, 16, 0.24, 0.18, 2),   # worn roadside grass tuft
     (256, 176, 64, 64, 26, 16, 0.22, 0.14, 2), # low hardy cliff-foot tuft
 )
+# Sparse dry desert scrub/tuft profile for Mesa pebble floors (no lush green meadow grass or wildflowers).
+MESA_SCRUB_DETAIL_TYPE = "auto_mesa_scrub"
+MESA_SCRUB_DENSITY = 45
+DETAIL_MESA_SCRUB_MODELS: tuple[tuple[int, int, int, int, int, int, float, float, int], ...] = (
+    (416, 96, 64, 64, 34, 18, 0.25, 0.35, 2),   # dry golden scrub tuft
+    (256, 176, 64, 64, 26, 16, 0.22, 0.25, 2),  # low hardy desert cliff-foot tuft
+)
 # Keep legacy 4-corner tuple exported for backwards compatibility.
 DETAIL_SPRITE_CORNERS = ((16, 16), (336, 16), (416, 96), (256, 176))
 
@@ -77,13 +84,25 @@ def grass_block(name: str) -> str:
     )
 
 
+def mesa_scrub_block(name: str = MESA_SCRUB_DETAIL_TYPE) -> str:
+    """Sparse dry tufts on flat Mesa desert floors (alpha 0.0), cleanly zero on roads/cliffs (alpha >= 0.30)."""
+
+    scrub_models = _format_detail_models(DETAIL_MESA_SCRUB_MODELS)
+    return (
+        f'\t{name}\n\t{{\n\t\t"density" "{MESA_SCRUB_DENSITY}.0"\n'
+        f'\t\tGroup1\n\t\t{{\n\t\t\t"alpha" "0.0"\n{scrub_models}\t\t}}\n'
+        f'\t\tGroup2\n\t\t{{\n\t\t\t"alpha" "0.30"\n\t\t}}\n\t}}\n'
+    )
+
+
 def build_detail_vbsp(base_text: str) -> str:
-    """Base table plus our block, inserted before the final closing brace."""
+    """Base table plus our blocks, inserted before the final closing brace."""
 
     end = base_text.rstrip().rfind("}")
     if end < 0:
         raise CompileRequestError("detail_vbsp_invalid", "detail.vbsp has no closing brace")
-    return base_text[:end] + "\n" + "".join(grass_block(name) for name in DETAIL_TYPE_NAMES) + base_text[end:]
+    blocks = "".join(grass_block(name) for name in DETAIL_TYPE_NAMES) + mesa_scrub_block(MESA_SCRUB_DETAIL_TYPE)
+    return base_text[:end] + "\n" + blocks + base_text[end:]
 
 
 def install_detail_vbsp(game_path: Path) -> Path | None:

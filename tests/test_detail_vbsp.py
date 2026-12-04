@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 from source.compiler.detail_vbsp import (
     DETAIL_DENSITY,
     DETAIL_EDGE_MODELS,
     DETAIL_MEADOW_MODELS,
+    DETAIL_MESA_SCRUB_MODELS,
     DETAIL_TYPE_NAMES,
     DETAIL_VBSP_NAME,
+    MESA_SCRUB_DENSITY,
+    MESA_SCRUB_DETAIL_TYPE,
     build_detail_vbsp,
     install_detail_vbsp,
 )
@@ -21,15 +26,30 @@ BASE = 'detail\n{\n\tgrass02\n\t{\n\t\t"density" "600.0"\n\t\tGroup1\n\t\t{\n\t\
 def test_grass_block_is_added_and_the_base_table_is_kept() -> None:
     text = build_detail_vbsp(BASE)
     assert all(f"\t{name}\n" in text for name in DETAIL_TYPE_NAMES) and "\tgrass02\n" in text and "\trocks1\n" in text
+    assert f"\t{MESA_SCRUB_DETAIL_TYPE}\n" in text
     assert DETAIL_DENSITY >= 150
-    assert text.count('"density" "600.0"') == 1 and text.count(f'"density" "{DETAIL_DENSITY}.0"') == len(DETAIL_TYPE_NAMES)
-    expected_models = (len(DETAIL_MEADOW_MODELS) + len(DETAIL_EDGE_MODELS)) * len(DETAIL_TYPE_NAMES)
+    assert text.count('"density" "600.0"') == 1
+    assert text.count(f'"density" "{DETAIL_DENSITY}.0"') == len(DETAIL_TYPE_NAMES)
+    assert text.count(f'"density" "{MESA_SCRUB_DENSITY}.0"') == 1
+    expected_models = (len(DETAIL_MEADOW_MODELS) + len(DETAIL_EDGE_MODELS)) * len(DETAIL_TYPE_NAMES) + len(
+        DETAIL_MESA_SCRUB_MODELS
+    )
     assert text.count('"spritesize"') == expected_models
     ours = text[text.index(DETAIL_TYPE_NAMES[0]):]
     # Models belong to alpha 0.0 (grass) and transition alpha 0.30, cleanly zero by alpha 0.5 (rock/dirt).
     assert ours.index('"alpha" "0.0"') < ours.index('"sprite"') < ours.index('"alpha" "0.30"') < ours.index('"alpha" "0.5"')
+    mesa_section = text[text.index(MESA_SCRUB_DETAIL_TYPE):]
+    assert mesa_section.index('"alpha" "0.0"') < mesa_section.index('"sprite"') < mesa_section.index('"alpha" "0.30"')
     assert text.count("{") == text.count("}")
     assert text.rstrip().endswith("}")
+
+
+def test_repo_auto_detail_vbsp_defines_highlands_and_mesa_profiles() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    auto_detail = (repo_root / "materials" / "vmf_generator_assets" / "auto_detail.vbsp").read_text(encoding="utf-8")
+    assert "auto_grass_profile" in auto_detail
+    assert MESA_SCRUB_DETAIL_TYPE in auto_detail
+    assert auto_detail.count("{") == auto_detail.count("}")
 
 
 def test_pakfile_embeds_custom_detail_vbsp_from_worldspawn(tmp_path) -> None:

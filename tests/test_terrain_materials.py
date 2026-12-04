@@ -18,15 +18,43 @@ from source.terrain_appearance import GameTextureSource, parse_blend_material
 from source.terrain_materials import (
     GRASS_FAMILY_SCALE,
     ORIGINAL_CLIFF_GRASS_MATERIAL,
+    SEAMLESS_ALPINE_SNOW_ROAD_MATERIAL,
+    SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL,
+    SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL,
     SEAMLESS_CLIFF_GRASS_MATERIAL,
+    SEAMLESS_COAST_ROCK_GRASS_MATERIAL,
+    SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL,
+    SEAMLESS_COAST_SAND_GRASS_MATERIAL,
     SEAMLESS_DIRT_GRASS_MATERIAL,
+    SEAMLESS_MESA_CLIFF_DIRT_MATERIAL,
+    SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL,
+    SEAMLESS_MESA_DIRT_ROAD_MATERIAL,
+    SEAMLESS_SKYBOX_3D_SCALE,
     custom_terrain_vmt_text,
     install_custom_terrain_materials,
     referenced_custom_terrain_materials,
+    resolve_skybox_3d_material,
+    seamless_alpine_snow_road_vmt_text,
+    seamless_alpine_snow_rock_skybox_vmt_text,
+    seamless_alpine_snow_rock_vmt_text,
     seamless_cliff_grass_vmt_text,
     seamless_dirt_grass_vmt_text,
+    seamless_mesa_cliff_dirt_skybox_vmt_text,
+    seamless_mesa_cliff_dirt_vmt_text,
+    seamless_mesa_dirt_road_vmt_text,
 )
-from source.texture_synthesis import CANYON_ROCK_TEXTURE, EARTH_TEXTURE, GRASS_TEXTURE
+from source.texture_synthesis import (
+    ALPINE_ROAD_TEXTURE,
+    ALPINE_ROCK_TEXTURE,
+    ALPINE_SNOW_TEXTURE,
+    CANYON_ROCK_TEXTURE,
+    EARTH_TEXTURE,
+    GRASS_TEXTURE,
+    MESA_CLIFF_TEXTURE,
+    MESA_FLOOR_TEXTURE,
+    MESA_ROAD_TEXTURE,
+    synthesized_texture_cache_dir,
+)
 from tests.test_bsp_pakfile import GAMEINFO, _bsp, _entities, _lumps, _pak, _vpk, _write
 
 
@@ -226,15 +254,85 @@ def test_synthesized_textures_are_periodic_deterministic_and_installed_from_the_
         for source in filter(None, (recipe.source, recipe.detail_source)):
             _write(game / "materials" / f"{source}.vtf", vtf)
     reference = f'"material" "{SEAMLESS_CLIFF_GRASS_MATERIAL}"'
-    written = install_custom_terrain_materials(game, reference)
+    cache_dir = tmp_path / "vtf_cache"
+    written = install_custom_terrain_materials(game, reference, cache_dir=cache_dir)
     assert {path.name for path in written} >= {"meadow_grass_v1.vtf", "canyon_rock_v1.vtf"}
     target = game / "materials" / f"{CANYON_ROCK_TEXTURE}.vtf"
     assert read_header(target.read_bytes()).width == 128
     stamp = target.stat().st_mtime_ns
-    install_custom_terrain_materials(game, reference)
+    install_custom_terrain_materials(game, reference, cache_dir=cache_dir)
     assert target.stat().st_mtime_ns == stamp
+    # A second game folder reuses the per-user VTF cache without re-running synthesis.
+    game2 = tmp_path / "empires_copy"
+    _write(game2 / "gameinfo.txt", GAMEINFO)
+    for name in (GRASS_TEXTURE, CANYON_ROCK_TEXTURE):
+        recipe = SYNTHESIZED_TEXTURES[name]
+        for source in filter(None, (recipe.source, recipe.detail_source)):
+            _write(game2 / "materials" / f"{source}.vtf", vtf)
+    monkeypatch.setattr(
+        "source.terrain_materials.synthesize_texture_rgb",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should hit user VTF cache")),
+    )
+    written2 = install_custom_terrain_materials(game2, reference, cache_dir=cache_dir)
+    assert {path.name for path in written2} >= {"meadow_grass_v1.vtf", "canyon_rock_v1.vtf"}
+    assert (game2 / "materials" / f"{CANYON_ROCK_TEXTURE}.vtf").read_bytes() == target.read_bytes()
     # The editor preview works before the first export and for small sizes.
     target.unlink()
     texture = GameTextureSource(game).texture(CANYON_ROCK_TEXTURE, 64)
     assert texture is not None and texture.rgba.shape == (64, 64, 4) and texture.full_width == 128
     assert synthesize_texture_rgb("unknown", lambda _path: None) is None
+
+
+def test_highlands_mesa_and_islands_1280hu_parity_and_detailtypes() -> None:
+    from core.app_paths import user_cache_dir
+    from core.texture_settings import BUILTIN_TEXTURE_PRESETS
+
+    assert synthesized_texture_cache_dir() == user_cache_dir("terrain_generator") / "synthesized_vtf"
+
+    # Highlands (Alpine) uses 1280-HU synthesized textures + auto_grass_profile (fixes dprp=0).
+    alpine_main = seamless_alpine_snow_rock_vmt_text().lower()
+    alpine_road = seamless_alpine_snow_road_vmt_text().lower()
+    alpine_sky = seamless_alpine_snow_rock_skybox_vmt_text().lower()
+    assert f'"$basetexture" "{ALPINE_SNOW_TEXTURE}"' in alpine_main
+    assert f'"$basetexture2" "{ALPINE_ROCK_TEXTURE}"' in alpine_main
+    assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in alpine_main
+    assert '"%detailtype" "auto_grass_profile"' in alpine_main
+    assert "$bumpmap" not in alpine_main and "$detail" not in alpine_main
+    assert f'"$basetexture" "{ALPINE_SNOW_TEXTURE}"' in alpine_road
+    assert f'"$basetexture2" "{ALPINE_ROAD_TEXTURE}"' in alpine_road
+    assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in alpine_road
+    assert '"%detailtype" "auto_grass_profile"' in alpine_road
+    assert resolve_skybox_3d_material(SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL) == SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL
+    assert f'"$basetexture" "{ALPINE_SNOW_TEXTURE}"' in alpine_sky
+    assert f'"$basetexture2" "{ALPINE_ROCK_TEXTURE}"' in alpine_sky
+    assert f'"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"' in alpine_sky
+    assert "%detailtype" not in alpine_sky
+
+    # Mesa uses 1280-HU synthesized textures + sparse arid auto_mesa_scrub tufts.
+    mesa_main = seamless_mesa_cliff_dirt_vmt_text().lower()
+    mesa_road = seamless_mesa_dirt_road_vmt_text().lower()
+    mesa_sky = seamless_mesa_cliff_dirt_skybox_vmt_text().lower()
+    assert f'"$basetexture" "{MESA_FLOOR_TEXTURE}"' in mesa_main
+    assert f'"$basetexture2" "{MESA_CLIFF_TEXTURE}"' in mesa_main
+    assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in mesa_main
+    assert '"%detailtype" "auto_mesa_scrub"' in mesa_main
+    assert "$bumpmap" not in mesa_main and "$detail" not in mesa_main
+    assert f'"$basetexture" "{MESA_FLOOR_TEXTURE}"' in mesa_road
+    assert f'"$basetexture2" "{MESA_ROAD_TEXTURE}"' in mesa_road
+    assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in mesa_road
+    assert '"%detailtype" "auto_mesa_scrub"' in mesa_road
+    assert resolve_skybox_3d_material(SEAMLESS_MESA_CLIFF_DIRT_MATERIAL) == SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL
+    assert f'"$basetexture" "{MESA_FLOOR_TEXTURE}"' in mesa_sky
+    assert f'"$basetexture2" "{MESA_CLIFF_TEXTURE}"' in mesa_sky
+    assert f'"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"' in mesa_sky
+    assert "%detailtype" not in mesa_sky
+
+    # Islands (tropical_archipelago) uses the 1280-HU Coast grass/rock/sand family + detailtype + 3D skybox twin.
+    by_key = {preset.key: preset for preset in BUILTIN_TEXTURE_PRESETS}
+    islands = by_key["tropical_archipelago"]
+    assert islands.slots.main_material == SEAMLESS_COAST_ROCK_GRASS_MATERIAL
+    assert islands.slots.path_material == SEAMLESS_COAST_SAND_GRASS_MATERIAL
+    assert resolve_skybox_3d_material(islands.slots.main_material) == SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL
+    assert '"%detailtype" "tropicvendetta_grass01"' in (custom_terrain_vmt_text(SEAMLESS_COAST_ROCK_GRASS_MATERIAL) or "").lower()
+    assert custom_terrain_vmt_text(SEAMLESS_ALPINE_SNOW_ROAD_MATERIAL) == seamless_alpine_snow_road_vmt_text()
+    assert custom_terrain_vmt_text(SEAMLESS_MESA_DIRT_ROAD_MATERIAL) == seamless_mesa_dirt_road_vmt_text()

@@ -4,10 +4,10 @@ The stock ``generic/l01/blend_rocklayered01grass_01`` VMT in ``materials_legacy_
 planar UVs with normal ``$bumpmap``/``$bumpmap2`` (no ``$ssbump``) and ``$detail``, causing steep
 main-map canyon cliffs to stretch vertically.
 
-The grass family (canyon cliff, earth, coast rock, coast sand) uses textures synthesised from the stock ones
-(:mod:`source.texture_synthesis`): 1280 HU per repeat at the stock texel density, without a recurring feature
-inside the tile.  Both blend layers share one ``$seamless_scale``, so all of them switch together.  The snow and
-mesa families keep the stock textures at 640 HU.
+All five biome families (Canyon, Coast, Islands, Highlands/Alpine, and Mesa) use textures
+synthesised from the stock ones (:mod:`source.texture_synthesis`): 1280 HU per repeat at the
+stock texel density, without a recurring feature inside the tile.  Both blend layers share one
+``$seamless_scale``, so all of them switch together.
 
 Source 2013 compatibility: ``$seamless_scale`` on ``WorldVertexTransition`` must NOT be combined
 with non-ssbump ``$bumpmap``/``$bumpmap2`` or ``$detail``/``$seamless_detail`` (0/all Empires VPK
@@ -29,14 +29,22 @@ from typing import TYPE_CHECKING
 from .compiler.errors import CompileRequestError
 from .material_catalog import vmt_parameters, vmt_shader
 from .texture_synthesis import (
+    ALPINE_ROAD_TEXTURE,
+    ALPINE_ROCK_TEXTURE,
+    ALPINE_SNOW_TEXTURE,
     CANYON_ROCK_TEXTURE,
     COAST_ROCK_TEXTURE,
     COAST_SAND_TEXTURE,
     EARTH_TEXTURE,
     GRASS_TEXTURE,
+    MESA_CLIFF_TEXTURE,
+    MESA_FLOOR_TEXTURE,
+    MESA_ROAD_TEXTURE,
     SYNTHESIZED_TEXTURES,
     encode_vtf_dxt1_mipmapped,
     synthesize_texture_rgb,
+    synthesized_cache_filename,
+    synthesized_texture_cache_dir,
 )
 from .procedural_textures import (
     COUNTRY_DIRT_TRACK_MATERIAL,
@@ -175,9 +183,10 @@ def seamless_alpine_snow_rock_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{ALPINE_SNOW_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{ALPINE_ROCK_BASETEXTURE2}"\n'
-        f'\t"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"\n'
+        f'\t"$basetexture" "{ALPINE_SNOW_TEXTURE}"\n'
+        f'\t"$basetexture2" "{ALPINE_ROCK_TEXTURE}"\n'
+        f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
+        '\t"%detailtype" "auto_grass_profile"\n'
         '\t"$surfaceprop" "snow"\n'
         '\t"$surfaceprop2" "boulder"\n'
         '\t"%keywords" "empires"\n'
@@ -191,9 +200,10 @@ def seamless_alpine_snow_road_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{ALPINE_SNOW_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{ALPINE_ROAD_BASETEXTURE2}"\n'
-        f'\t"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"\n'
+        f'\t"$basetexture" "{ALPINE_SNOW_TEXTURE}"\n'
+        f'\t"$basetexture2" "{ALPINE_ROAD_TEXTURE}"\n'
+        f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
+        '\t"%detailtype" "auto_grass_profile"\n'
         '\t"$surfaceprop" "snow"\n'
         '\t"$surfaceprop2" "gravel"\n'
         '\t"%keywords" "empires"\n'
@@ -207,9 +217,10 @@ def seamless_mesa_cliff_dirt_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{MESA_FLOOR_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{MESA_CLIFF_BASETEXTURE2}"\n'
-        f'\t"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"\n'
+        f'\t"$basetexture" "{MESA_FLOOR_TEXTURE}"\n'
+        f'\t"$basetexture2" "{MESA_CLIFF_TEXTURE}"\n'
+        f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
+        '\t"%detailtype" "auto_mesa_scrub"\n'
         '\t"$surfaceprop" "dirt"\n'
         '\t"$surfaceprop2" "boulder"\n'
         '\t"%keywords" "empires"\n'
@@ -223,9 +234,10 @@ def seamless_mesa_dirt_road_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{MESA_FLOOR_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{MESA_ROAD_BASETEXTURE2}"\n'
-        f'\t"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"\n'
+        f'\t"$basetexture" "{MESA_FLOOR_TEXTURE}"\n'
+        f'\t"$basetexture2" "{MESA_ROAD_TEXTURE}"\n'
+        f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
+        '\t"%detailtype" "auto_mesa_scrub"\n'
         '\t"$surfaceprop" "dirt"\n'
         '\t"$surfaceprop2" "dirt"\n'
         '\t"%keywords" "empires"\n'
@@ -279,8 +291,8 @@ def seamless_alpine_snow_rock_skybox_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{ALPINE_SNOW_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{ALPINE_ROCK_BASETEXTURE2}"\n'
+        f'\t"$basetexture" "{ALPINE_SNOW_TEXTURE}"\n'
+        f'\t"$basetexture2" "{ALPINE_ROCK_TEXTURE}"\n'
         f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
         '\t"$surfaceprop" "snow"\n'
         '\t"$surfaceprop2" "boulder"\n'
@@ -295,8 +307,8 @@ def seamless_mesa_cliff_dirt_skybox_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{MESA_FLOOR_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{MESA_CLIFF_BASETEXTURE2}"\n'
+        f'\t"$basetexture" "{MESA_FLOOR_TEXTURE}"\n'
+        f'\t"$basetexture2" "{MESA_CLIFF_TEXTURE}"\n'
         f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
         '\t"$surfaceprop" "dirt"\n'
         '\t"$surfaceprop2" "boulder"\n'
@@ -459,7 +471,16 @@ def resolve_seamless_material(
     if not auto_seamless and repeat_hu is None:
         return key
     target_repeat = SEAMLESS_CLIFF_REPEAT_HU if repeat_hu is None else float(repeat_hu)
-    if key in (SEAMLESS_CLIFF_GRASS_MATERIAL, SEAMLESS_DIRT_GRASS_MATERIAL) and abs(target_repeat - SEAMLESS_CLIFF_REPEAT_HU) < 1e-6:
+    if key in (
+        SEAMLESS_CLIFF_GRASS_MATERIAL,
+        SEAMLESS_DIRT_GRASS_MATERIAL,
+        SEAMLESS_COAST_ROCK_GRASS_MATERIAL,
+        SEAMLESS_COAST_SAND_GRASS_MATERIAL,
+        SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL,
+        SEAMLESS_ALPINE_SNOW_ROAD_MATERIAL,
+        SEAMLESS_MESA_CLIFF_DIRT_MATERIAL,
+        SEAMLESS_MESA_DIRT_ROAD_MATERIAL,
+    ) and abs(target_repeat - SEAMLESS_CLIFF_REPEAT_HU) < 1e-6:
         return key
     vmt_text = _lookup_vmt_text(key, catalog)
     if vmt_text is None:
@@ -562,11 +583,20 @@ def _write_if_changed(target: Path, content: bytes, error_code: str) -> None:
         raise CompileRequestError(error_code, f"cannot write {target}: {error}") from error
 
 
-def _install_synthesized_textures(root_dir: Path, vmt_texts: list[str]) -> list[Path]:
+def _install_synthesized_textures(
+    root_dir: Path,
+    vmt_texts: list[str],
+    *,
+    cache_dir: Path | None = None,
+) -> list[Path]:
     """Generate the textures used by ``vmt_texts`` from the stock textures below ``root_dir``.
 
-    Generation takes seconds, so an existing file is kept: its versioned name identifies the recipe.  Folders
-    without the stock textures (e.g. a pakfile staging folder) are skipped; the packer finds the game's copy.
+    Generation takes seconds, so an existing file is kept: its versioned name identifies the recipe.
+    Synthesized VTFs are also cached under :func:`synthesized_texture_cache_dir` (a writable per-user
+    directory via ``core.app_paths.user_cache_dir``) so installed/frozen Windows builds never write
+    caches into read-only program directories and repeat installs across game directories are instant.
+    Folders without the stock textures (e.g. a pakfile staging folder) are skipped; the packer finds
+    the game's copy.
     """
 
     from .material_catalog import MaterialCatalog, MaterialCatalogError
@@ -574,6 +604,7 @@ def _install_synthesized_textures(root_dir: Path, vmt_texts: list[str]) -> list[
     used = {params.get(key, "") for text in vmt_texts for params in (vmt_parameters(text),) for key in ("$basetexture", "$basetexture2")}
     written: list[Path] = []
     catalog: MaterialCatalog | None = None
+    cache_root = synthesized_texture_cache_dir() if cache_dir is None else Path(cache_dir)
     for name in sorted(used & set(SYNTHESIZED_TEXTURES)):
         target = root_dir / "materials" / f"{name}.vtf"
         if not target.is_file():
@@ -582,15 +613,42 @@ def _install_synthesized_textures(root_dir: Path, vmt_texts: list[str]) -> list[
                     catalog = MaterialCatalog(root_dir)
                 except MaterialCatalogError:
                     break
-            rgb = synthesize_texture_rgb(name, catalog.read_file)
-            if rgb is None:
+            recipe = SYNTHESIZED_TEXTURES[name]
+            source_bytes = catalog.read_file(f"materials/{recipe.source}.vtf")
+            if source_bytes is None:
                 continue
-            _write_if_changed(target, encode_vtf_dxt1_mipmapped(rgb), "custom_terrain_vtf_write_failed")
+            detail_bytes: bytes | None = None
+            if recipe.detail_source is not None:
+                detail_bytes = catalog.read_file(f"materials/{recipe.detail_source}.vtf")
+                if detail_bytes is None:
+                    continue
+            cache_file = cache_root / synthesized_cache_filename(name, recipe, source_bytes, detail_bytes)
+            vtf_bytes: bytes | None = None
+            if cache_file.is_file():
+                try:
+                    vtf_bytes = cache_file.read_bytes()
+                except OSError:
+                    vtf_bytes = None
+            if vtf_bytes is None:
+                rgb = synthesize_texture_rgb(name, catalog.read_file)
+                if rgb is None:
+                    continue
+                vtf_bytes = encode_vtf_dxt1_mipmapped(rgb)
+                try:
+                    _write_if_changed(cache_file, vtf_bytes, "synthesized_vtf_cache_write_failed")
+                except CompileRequestError:
+                    pass
+            _write_if_changed(target, vtf_bytes, "custom_terrain_vtf_write_failed")
         written.append(target)
     return written
 
 
-def install_custom_terrain_materials(root_dir: Path, vmf_text: str | None = None) -> tuple[Path, ...]:
+def install_custom_terrain_materials(
+    root_dir: Path,
+    vmf_text: str | None = None,
+    *,
+    cache_dir: Path | None = None,
+) -> tuple[Path, ...]:
     """Write referenced custom terrain VMTs and their textures atomically under ``<root_dir>/materials/``.
 
     If ``vmf_text`` is ``None``, all registered custom terrain materials are written.
@@ -609,7 +667,7 @@ def install_custom_terrain_materials(root_dir: Path, vmf_text: str | None = None
             vtf_target = target.with_suffix(".vtf")
             _write_if_changed(vtf_target, vtf_provider(), "custom_terrain_vtf_write_failed")
             written.append(vtf_target)
-    written.extend(_install_synthesized_textures(Path(root_dir), [merged[name] for name in names]))
+    written.extend(_install_synthesized_textures(Path(root_dir), [merged[name] for name in names], cache_dir=cache_dir))
     return tuple(written)
 
 

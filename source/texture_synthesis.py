@@ -12,9 +12,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+import hashlib
+from pathlib import Path
 import struct
 
 import numpy as np
+
+from core.app_paths import user_cache_dir
 
 from .procedural_textures import _fbm_periodic
 from .skybox_2d import encode_dxt1
@@ -185,8 +189,14 @@ CANYON_ROCK_TEXTURE = "terrain_generator/canyon_rock_v1"
 EARTH_TEXTURE = "terrain_generator/earth_v1"
 COAST_ROCK_TEXTURE = "terrain_generator/coast_rock_v1"
 COAST_SAND_TEXTURE = "terrain_generator/coast_sand_v1"
+ALPINE_SNOW_TEXTURE = "terrain_generator/alpine_snow_v1"
+ALPINE_ROCK_TEXTURE = "terrain_generator/alpine_rock_v1"
+ALPINE_ROAD_TEXTURE = "terrain_generator/alpine_road_v1"
+MESA_FLOOR_TEXTURE = "terrain_generator/mesa_floor_v1"
+MESA_CLIFF_TEXTURE = "terrain_generator/mesa_cliff_v1"
+MESA_ROAD_TEXTURE = "terrain_generator/mesa_road_v1"
 
-# ``size`` keeps the texel density of the stock texture at twice its repeat distance.
+# ``size`` keeps the texel density of the stock texture at twice its repeat distance (1280 HU vs 640 HU).
 SYNTHESIZED_TEXTURES: dict[str, SynthesizedTexture] = {
     GRASS_TEXTURE: SynthesizedTexture("johnshandy/world/isle_hilltopgrass01", 4096, 5, 3.0, 7),
     CANYON_ROCK_TEXTURE: SynthesizedTexture(
@@ -195,9 +205,49 @@ SYNTHESIZED_TEXTURES: dict[str, SynthesizedTexture] = {
     EARTH_TEXTURE: SynthesizedTexture("generic/l01/l01_earth_01", 2048, 5, 3.0, 13),
     COAST_ROCK_TEXTURE: SynthesizedTexture("johnshandy/world/keefrock07", 2048, 4, 6.0, 17),
     COAST_SAND_TEXTURE: SynthesizedTexture("johnshandy/world/keefsand01", 2048, 5, 3.0, 19),
+    ALPINE_SNOW_TEXTURE: SynthesizedTexture("common/emp_snow/snowfloor003b", 1024, 5, 3.0, 29),
+    ALPINE_ROCK_TEXTURE: SynthesizedTexture("maps/emp_chain/silk_rock9bb", 4096, 4, 6.0, 31),
+    ALPINE_ROAD_TEXTURE: SynthesizedTexture("common/road/roadfloor06", 2048, 5, 3.5, 37),
+    MESA_FLOOR_TEXTURE: SynthesizedTexture("nature/ground/ground_dirt_pebbles", 4096, 5, 3.5, 41),
+    MESA_CLIFF_TEXTURE: SynthesizedTexture("nature/cliff/stone_cliff_colorado", 4096, 4, 6.0, 43),
+    MESA_ROAD_TEXTURE: SynthesizedTexture("silk/silk_ground_06b", 4096, 5, 3.0, 47),
 }
 
 ReadFile = Callable[[str], bytes | None]
+
+
+def synthesized_texture_cache_dir() -> Path:
+    """Return the writable per-user cache directory for synthesized VTF files.
+
+    Resolves via :func:`core.app_paths.user_cache_dir` (``%LOCALAPPDATA%\\Mapire\\Cache\\synthesized_vtf``
+    on Windows, ``~/.cache/terrain_generator/synthesized_vtf`` on Linux/macOS) so installed/frozen
+    builds never attempt to write cache files into a read-only program directory.
+    """
+
+    return user_cache_dir("terrain_generator") / "synthesized_vtf"
+
+
+def synthesized_cache_filename(
+    name: str,
+    recipe: SynthesizedTexture,
+    source_bytes: bytes,
+    detail_bytes: bytes | None = None,
+) -> str:
+    """Return a deterministic cache filename keyed by recipe parameters and stock source bytes."""
+
+    hasher = hashlib.sha256()
+    hasher.update(
+        f"{name}|{recipe.source}|{recipe.size}|{recipe.cells}|{recipe.sharpness:.4f}|{recipe.seed}|{recipe.magnify}".encode(
+            "utf-8"
+        )
+    )
+    hasher.update(struct.pack("<Q", len(source_bytes)))
+    hasher.update(source_bytes)
+    if detail_bytes is not None:
+        hasher.update(struct.pack("<Q", len(detail_bytes)))
+        hasher.update(detail_bytes)
+    safe_name = name.strip("/").replace("/", "__")
+    return f"{safe_name}_{recipe.size}_{hasher.hexdigest()[:12]}.vtf"
 
 
 def synthesize_texture_rgb(name: str, read_file: ReadFile, *, max_size: int | None = None) -> np.ndarray | None:
@@ -235,15 +285,23 @@ def synthesize_texture_rgb(name: str, read_file: ReadFile, *, max_size: int | No
 
 
 __all__ = [
+    "ALPINE_ROAD_TEXTURE",
+    "ALPINE_ROCK_TEXTURE",
+    "ALPINE_SNOW_TEXTURE",
     "CANYON_ROCK_TEXTURE",
     "COAST_ROCK_TEXTURE",
     "COAST_SAND_TEXTURE",
     "EARTH_TEXTURE",
     "GRASS_TEXTURE",
+    "MESA_CLIFF_TEXTURE",
+    "MESA_FLOOR_TEXTURE",
+    "MESA_ROAD_TEXTURE",
     "SYNTHESIZED_TEXTURES",
     "SynthesizedTexture",
     "encode_vtf_dxt1_mipmapped",
     "grade_canyon_rock",
     "synthesize_texture_rgb",
     "synthesize_tile",
+    "synthesized_cache_filename",
+    "synthesized_texture_cache_dir",
 ]
