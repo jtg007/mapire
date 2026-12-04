@@ -30,8 +30,8 @@ else:
 
 ICONS_DIR = PROJECT_ROOT / "icons"
 SVG_RENDERERS = {
-    "imp": QSvgRenderer(str(ICONS_DIR / "be base.svg")),
-    "nf": QSvgRenderer(str(ICONS_DIR / "nf base.svg")),
+    "imp": QSvgRenderer(str(ICONS_DIR / "be_base.svg")),
+    "nf": QSvgRenderer(str(ICONS_DIR / "nf_base.svg")),
     "res": QSvgRenderer(str(ICONS_DIR / "resource_node.svg")),
 }
 

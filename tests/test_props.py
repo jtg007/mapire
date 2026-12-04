@@ -344,3 +344,20 @@ def test_foliage_disables_vrad_self_shadowing_so_crowns_do_not_bake_black() -> N
         expected = "1" if kind in FOLIAGE_KINDS else None
         assert prop.get("disableselfshadowing") == expected
         assert prop.get("ignorenormals") == expected
+
+
+def test_prop_catalog_blocks_broken_vrad_and_ssbump_models_across_all_ecologies() -> None:
+    """Banned models (lighttree04a/b/c, non-$staticprop palms/palm0*, rockcliff_cluster skin 0) must stay excluded."""
+
+    from source.prop_catalog import ECOLOGY_PROP_MODELS, PROP_MODELS
+
+    all_catalogs = [("default", PROP_MODELS), *ECOLOGY_PROP_MODELS.items()]
+    banned_substrings = ("lighttree04", "palms/palm0", "grassclump", "lake/spruce_", "bigbush1a")
+    for catalog_name, catalog in all_catalogs:
+        for kind, models in catalog.items():
+            for entry in models:
+                lower = entry.model.lower()
+                for banned in banned_substrings:
+                    assert banned not in lower, f"{catalog_name}.{kind} contains banned model {entry.model}"
+                if "rockcliff_cluster" in lower:
+                    assert entry.skin != 0, f"{catalog_name}.{kind} uses broken $ssbump skin 0 on {entry.model}"

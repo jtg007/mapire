@@ -57,8 +57,8 @@ def _load_svg(path):
 
 
 SVG_RENDERERS = {
-    "imp": _load_svg(ICONS_DIR / "be base.svg"),
-    "nf": _load_svg(ICONS_DIR / "nf base.svg"),
+    "imp": _load_svg(ICONS_DIR / "be_base.svg"),
+    "nf": _load_svg(ICONS_DIR / "nf_base.svg"),
     "res": _load_svg(ICONS_DIR / "resource_node.svg"),
 }
 

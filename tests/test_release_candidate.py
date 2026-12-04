@@ -258,10 +258,14 @@ def test_release_materials_state_scope_and_dependency_policy_are_explicit() -> N
         assert phrase.casefold() in limitations.casefold()
     assert "Mapire" in readme
     assert "Mapire" in wiki_home
+    import tomllib
+
     requirements = {
         line.strip()
         for line in (REPO_ROOT / "config" / "requirements.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }
-    assert requirements == {"Pillow>=10.0", "numpy>=1.24", "PySide6>=6.5.0", "srctools>=2.7.0"}
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    pyproject_deps = set(pyproject["project"]["dependencies"])
+    assert requirements == pyproject_deps == {"Pillow>=10.0", "numpy>=1.26", "PySide6>=6.6", "srctools>=2.7.0"}
     assert not (REPO_ROOT / "AGENTS_old.md").exists()

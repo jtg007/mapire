@@ -479,7 +479,7 @@ def test_runtime_dependency_source_contains_only_actual_v2_packages() -> None:
         for line in V2_REQUIREMENTS.read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.lstrip().startswith("#")
     }
-    assert requirements == {"Pillow>=10.0", "numpy>=1.24", "PySide6>=6.5.0", "srctools>=2.7.0"}
+    assert requirements == {"Pillow>=10.0", "numpy>=1.26", "PySide6>=6.6", "srctools>=2.7.0"}
     assert "worldengine" not in V2_REQUIREMENTS.read_text(encoding="utf-8")
     assert "vmflib" not in V2_REQUIREMENTS.read_text(encoding="utf-8")
     assert "pyqtgraph" not in V2_REQUIREMENTS.read_text(encoding="utf-8")
