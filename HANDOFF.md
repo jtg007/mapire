@@ -128,7 +128,7 @@ kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen)
 
 ### Ingame- & Playtester-Feedback (vor/mit Paket 2 & 3 beheben)
 
-Aus echten Ingame-Tests & Community-Playtester-Rückmeldungen (`emp_procedural_canyon` / `Xiam`) stammen **5 konkrete Punkte**:
+Aus echten Ingame-Tests & Community-Playtester-Rückmeldungen (`emp_procedural_canyon` / `emp_procedural_smallcanyon` / `Xiam`, Windows) stammen **6 konkrete Punkte**:
 
 1. **Fehlender Nebel & schwarzer Far-Clip-Streifen am fernen Kartenrand („Fog is still missing it seems"):**
    - Am hinteren Ende der spielbaren Canyon-Karte zeigt sich im Spiel ein **schwarzer abgeschnittener Streifen** vor den 3D-Skybox-Bergen, und im spielbaren Tal fehlt sichtbarer atmosphärischer Tiefennebel.
@@ -146,6 +146,11 @@ Aus echten Ingame-Tests & Community-Playtester-Rückmeldungen (`emp_procedural_c
    - **UX-Lösung (Paket 2):** Ein direkter **Foliage-Erase-/Exclusion-Brush** (Sperrzonen / Bäume wegradieren mit Live-Symmetrie), damit Mapper keine Build-Plot-Workarounds mehr brauchen, um Lichtungen zu schaffen.
 5. **Laufenden Compile abbrechen können („a way to cancel compiling while it's running"):**
    - Während VBSP / VVIS / VRAD läuft (`Compiling... XX%`), braucht die UI einen **Cancel-Compile-Button** (bzw. Klick auf den laufenden Progress-Button), der den aktiven Subprozess sauber plattformübergreifend (Windows native `vbsp.exe`/`vvis.exe`/`vrad.exe` und Linux Wine-Prozessbaum via `Popen` + `terminate()`/`kill()` ohne verwaiste Compiler-Prozesse) abbricht und die UI sauber zurücksetzt. (Kann direkt in Session 2 oder zusammen mit den Compile-Profilen in Paket 3 umgesetzt werden – hoher UX-Nutzen, klein & klar abgegrenzt in `source/compiler/service.py` + `ui/compile_worker.py`!)
+6. **Re-Compile-Fehler auf Windows nach Editieren (z. B. Build Plot löschen), der nach Mapire-Neustart sofort verschwindet („Huh, I only removed that plot and now it's failing to compile … Restarted mapire and now it works fine"):**
+   - **Beobachtung (Windows, `emp_procedural_smallcanyon_compile_starter.log`):** VBSP, VVIS und der erste VRAD-Durchlauf (`Ready to Finish` + Object-Table) liefen sauber durch; erst danach schlug der Compile-Schritt fehl (z. B. VRAD-HDR, Pakfile-Packing oder Kopieren/Überschreiben der `.bsp` / `.vmf` / `.log`). Nach einem Neustart von Mapire kompilierte exakt dasselbe Projekt fehlerfrei.
+   - **Prüfpunkte für Session 2:**
+     - Alle Datei-Handles im Compile-, Pakfile-, VPK- und Deploy-Pfad auf Windows-File-Locks prüfen (`source/compiler/service.py`, `source/compiler/pakfile.py`, `source/deployment/`, `ui/compile_worker.py`): bleiben geöffnete Handles, offene Subprocess-Pipes, temporäre `.bsp`/`.vmf`-Dateien oder `QSettings`/Cache-Referenzen nach einem vorherigen Compile in derselben Session offen (`WinError 32` / `PermissionError` beim Überschreiben)?
+     - Prüfen, ob das Löschen eines `BuildPlot` im laufenden Zustand veraltete Compile-/Export-Pfade oder -Caches in `MainWindow` / `CompileWorker` zurücklässt und ob die echte Fehlerursache/Exception aus den letzten Log-Zeilen nach VRAD klar im UI-Fehlerdialog angezeigt wird (statt abgeschnittenem Log).
 
 ---
 
@@ -170,7 +175,7 @@ Aus echten Ingame-Tests & Community-Playtester-Rückmeldungen (`emp_procedural_c
    - Danach **pausieren** und `HANDOFF.md` für **Paket 3** aktualisieren.
 
 **Copy-&-Paste-Startprompt für Session 2:**
-> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1 ist abgeschlossen. Behebe zuerst die dokumentierten Ingame-/Playtester-Punkte (1. fehlender Nebel + schwarzer Far-Clip-Streifen am Canyon-Ende, 2. dichte Wald-Patches statt gleichmäßig verstreuter Bäume, 3. symmetrisches Löschen bei aktivem Symmetriemodus, 4. zuverlässige Prop-Regeneration nach Build-Plot-Löschung, 5. Cancel-Button zum sauberen Abbrechen laufender Compiles) und setze danach ausschließlich **Paket 2** (Ramp-/Roughen-Brush, nicht-destruktives 2D/3D Texture-Alpha-Painting mit `Preview = Export` und V2-Foliage-Zonen / Erase-Brush / Prop-Picker) sauber modular um. Verifiziere mit neuen Domain-Tests und der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`), aktualisiere `HANDOFF.md` mit dem Übergabestand + Startprompt für Paket 3 und pausiere danach.
+> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1 ist abgeschlossen. Behebe zuerst die 6 dokumentierten Ingame-/Playtester-Punkte (1. fehlender Nebel + schwarzer Far-Clip-Streifen am Canyon-Ende, 2. dichte Wald-Patches statt gleichmäßig verstreuter Bäume, 3. symmetrisches Löschen bei aktivem Symmetriemodus, 4. zuverlässige Prop-Regeneration nach Build-Plot-Löschung, 5. Cancel-Button zum sauberen Abbrechen laufender Compiles, 6. Windows-Re-Compile-Fehler nach Edit/Plot-Löschung, der erst nach Mapire-Neustart verschwindet — File-Handles/Locks & Compile-State prüfen) und setze danach ausschließlich **Paket 2** (Ramp-/Roughen-Brush, nicht-destruktives 2D/3D Texture-Alpha-Painting mit `Preview = Export` und V2-Foliage-Zonen / Erase-Brush / Prop-Picker) sauber modular um. Verifiziere mit neuen Domain-Tests und der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`), aktualisiere `HANDOFF.md` mit dem Übergabestand + Startprompt für Paket 3 und pausiere danach.
 
 ---
 
