@@ -26,7 +26,6 @@ from core.skybox_settings import (
     clamp_fog_max_density,
     derive_secondary_fog_color,
     derive_tonemap_setup,
-    scale_skybox_fog_distances,
     sun_fog_direction,
 )
 
@@ -282,7 +281,7 @@ def compute_valley_sun_angles(
 
 @dataclass(frozen=True)
 class AtmosphereLightingSetup:
-    """Synchronized 2D-skybox horizon fog, 3D-skybox /16 fog, light_environment, and tonemap values."""
+    """Synchronized 2D-skybox horizon fog, light_environment, and tonemap values."""
 
     skyname: str
     horizon_fog_color: str
@@ -291,8 +290,6 @@ class AtmosphereLightingSetup:
     fog_dir: str
     fog_start_hu: float
     fog_end_hu: float
-    sky_fog_start_hu: float
-    sky_fog_end_hu: float
     sun_pitch_degrees: float
     sun_yaw_degrees: float
     light_environment_light: str
@@ -302,7 +299,6 @@ class AtmosphereLightingSetup:
     tonemap_bloom_scale: float
     tonemap_bloom_exponent: float
     tonemap_bloom_saturation: float
-    skybox_scale: float = 16.0
     fog_max_density: float = DEFAULT_FOG_MAX_DENSITY
     sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE
 
@@ -323,7 +319,6 @@ def build_synced_atmosphere_setup(
     *,
     fog_start_hu: float = 4000.0,
     fog_end_hu: float = 26000.0,
-    skybox_scale: float = 16.0,
     skybox_settings: SkyboxSettings | None = None,
     atmosphere: SkyboxAtmosphere | None = None,
     faces: dict[str, object] | None = None,
@@ -429,7 +424,6 @@ def build_synced_atmosphere_setup(
     fog_color2 = derive_secondary_fog_color(resolved_fog, sun_light=balanced_sun)
     fog_dir = sun_fog_direction(yaw)
     fog_blend = fog_color2 != resolved_fog
-    sky_start, sky_end = scale_skybox_fog_distances(eff_fog_start, eff_fog_end, scale=skybox_scale)
     tonemap = derive_tonemap_setup(pitch, sun_brightness=sun_brightness, ambient_brightness=amb_brightness)
 
     return AtmosphereLightingSetup(
@@ -440,8 +434,6 @@ def build_synced_atmosphere_setup(
         fog_dir=fog_dir,
         fog_start_hu=eff_fog_start,
         fog_end_hu=eff_fog_end,
-        sky_fog_start_hu=sky_start,
-        sky_fog_end_hu=sky_end,
         sun_pitch_degrees=pitch,
         sun_yaw_degrees=yaw,
         light_environment_light=balanced_sun,
@@ -451,7 +443,6 @@ def build_synced_atmosphere_setup(
         tonemap_bloom_scale=tonemap["bloom_scale"],
         tonemap_bloom_exponent=tonemap["bloom_exponent"],
         tonemap_bloom_saturation=tonemap["bloom_saturation"],
-        skybox_scale=float(skybox_scale),
         fog_max_density=eff_max_density,
         sun_spread_angle=float(sun_spread_angle),
     )
@@ -518,17 +509,13 @@ def build_synced_lighting_entities(
 def synchronize_sky_camera_fog(
     sky_camera: VMFEntity,
     fog_controller: VMFEntity,
-    *,
-    scale: float | None = None,
 ) -> VMFEntity:
-    """Return a copy of ``sky_camera`` whose fog settings match ``fog_controller`` with exact ``/ scale`` distances."""
+    """Return a copy of ``sky_camera`` whose fog settings equal ``fog_controller`` (world-unit distances)."""
 
     fog_props = dict(fog_controller.properties)
     cam_props = dict(sky_camera.properties)
-    effective_scale = float(scale) if scale is not None else float(cam_props.get("scale", "16"))
     world_start = float(fog_props.get("fogstart", "4000"))
     world_end = float(fog_props.get("fogend", "26000"))
-    sky_start, sky_end = scale_skybox_fog_distances(world_start, world_end, scale=effective_scale)
     raw_density = fog_props.get("fogmaxdensity", cam_props.get("fogmaxdensity"))
     try:
         eff_density = clamp_fog_max_density(float(raw_density) if raw_density is not None else None)
@@ -541,8 +528,8 @@ def synchronize_sky_camera_fog(
         "fogcolor": fog_props.get("fogcolor", cam_props.get("fogcolor", "174 202 230")),
         "fogcolor2": fog_props.get("fogcolor2", fog_props.get("fogcolor", cam_props.get("fogcolor2", "174 202 230"))),
         "fogdir": fog_props.get("fogdir", cam_props.get("fogdir", "1 0 0")),
-        "fogstart": format_float(sky_start),
-        "fogend": format_float(sky_end),
+        "fogstart": format_float(world_start),
+        "fogend": format_float(world_end),
         "fogmaxdensity": format_float(eff_density),
     }
     ordered: list[tuple[str, str]] = []

@@ -4,16 +4,10 @@ The stock ``generic/l01/blend_rocklayered01grass_01`` VMT in ``materials_legacy_
 planar UVs with normal ``$bumpmap``/``$bumpmap2`` (no ``$ssbump``) and ``$detail``, causing steep
 main-map canyon cliffs to stretch vertically.
 
-Our generated ``terrain_generator/blend_rocklayered01grass_01_seamless`` VMT references the exact
-same official VPK VTF textures (so zero VTFs need to be duplicated into the BSP pakfile):
-- ``$basetexture``  ``johnshandy/world/isle_hilltopgrass01`` (2048x2048 DXT1 in ``materials_legacy_dir.vpk``)
-- ``$basetexture2`` ``generic/l04/l04_cliff_a01`` (1024x1024 DXT1 in ``materials_legacy_dir.vpk``)
-
-Scale calculation: ``isle_hilltopgrass01`` is 2048x2048 (native 0.25 HU/texel = 512 HU/repeat),
-and using ``512 HU/repeat`` (``$seamless_scale = 1 / 512 = 0.001953125``) keeps flat grass at its
-exact native 0.25 texel density while doubling the cliff repeat size from 256 HU to 512 HU
-(4x fewer tiles per area on tall canyon walls, avoiding "wallpaper" tiling without introducing a
-material seam between floor and cliff tiles).
+The grass family (canyon cliff, earth, coast rock, coast sand) uses textures synthesised from the stock ones
+(:mod:`source.texture_synthesis`): 1280 HU per repeat at the stock texel density, without a recurring feature
+inside the tile.  Both blend layers share one ``$seamless_scale``, so all of them switch together.  The snow and
+mesa families keep the stock textures at 640 HU.
 
 Source 2013 compatibility: ``$seamless_scale`` on ``WorldVertexTransition`` must NOT be combined
 with non-ssbump ``$bumpmap``/``$bumpmap2`` or ``$detail``/``$seamless_detail`` (0/all Empires VPK
@@ -34,6 +28,16 @@ from typing import TYPE_CHECKING
 
 from .compiler.errors import CompileRequestError
 from .material_catalog import vmt_parameters, vmt_shader
+from .texture_synthesis import (
+    CANYON_ROCK_TEXTURE,
+    COAST_ROCK_TEXTURE,
+    COAST_SAND_TEXTURE,
+    EARTH_TEXTURE,
+    GRASS_TEXTURE,
+    SYNTHESIZED_TEXTURES,
+    encode_vtf_dxt1_mipmapped,
+    synthesize_texture_rgb,
+)
 from .procedural_textures import (
     COUNTRY_DIRT_TRACK_MATERIAL,
     country_dirt_track_vmt_text,
@@ -73,8 +77,15 @@ CLIFF_BASETEXTURE_SIZE_PX = 2048
 CLIFF_BASETEXTURE2_SIZE_PX = 1024
 SEAMLESS_CLIFF_REPEAT_HU = 640.0  # 0.3125 HU/texel on 2048 grass; 6.25x fewer cliff repeats vs 256 HU on tall walls
 SEAMLESS_CLIFF_GRASS_SCALE = 1.0 / SEAMLESS_CLIFF_REPEAT_HU  # 0.0015625
+# Synthesised grass-family textures show twice the area of the stock ones.
+GRASS_FAMILY_REPEAT_HU = 2.0 * SEAMLESS_CLIFF_REPEAT_HU
+GRASS_FAMILY_SCALE = 1.0 / GRASS_FAMILY_REPEAT_HU
 SKYBOX_3D_SCALE = 16.0
-SEAMLESS_SKYBOX_3D_SCALE = SEAMLESS_CLIFF_GRASS_SCALE * SKYBOX_3D_SCALE  # 0.025 -> exact 1:1 world scale across seam
+# Mountains are only ever seen from thousands of HU away, where the 640 HU cliff repeat turns into a
+# visible "corduroy" grid; a 2048 HU repeat keeps the same textures without the pattern.
+SKYBOX_MOUNTAIN_REPEAT_FACTOR = 3.2
+SKYBOX_3D_TEXTURE_SCALE = SKYBOX_3D_SCALE / SKYBOX_MOUNTAIN_REPEAT_FACTOR
+SEAMLESS_SKYBOX_3D_SCALE = SEAMLESS_CLIFF_GRASS_SCALE * SKYBOX_3D_TEXTURE_SCALE
 
 
 def seamless_cliff_grass_vmt_text() -> str:
@@ -83,9 +94,9 @@ def seamless_cliff_grass_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{CLIFF_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{CLIFF_BASETEXTURE2}"\n'
-        f'\t"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"\n'
+        f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$basetexture2" "{CANYON_ROCK_TEXTURE}"\n'
+        f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "tropicvendetta_grass01"\n'
         '\t"$surfaceprop" "grass"\n'
         '\t"$surfaceprop2" "boulder"\n'
@@ -105,9 +116,9 @@ def seamless_dirt_grass_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{DIRT_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{DIRT_BASETEXTURE2}"\n'
-        f'\t"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"\n'
+        f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$basetexture2" "{EARTH_TEXTURE}"\n'
+        f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "tropicvendetta_grass01"\n'
         '\t"$surfaceprop" "grass"\n'
         '\t"$surfaceprop2" "dirt"\n'
@@ -123,9 +134,9 @@ def seamless_coast_rock_grass_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{CLIFF_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{COAST_ROCK_BASETEXTURE2}"\n'
-        f'\t"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"\n'
+        f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$basetexture2" "{COAST_ROCK_TEXTURE}"\n'
+        f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "tropicvendetta_grass01"\n'
         '\t"$surfaceprop" "grass"\n'
         '\t"$surfaceprop2" "boulder"\n'
@@ -146,9 +157,9 @@ def seamless_coast_sand_grass_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{CLIFF_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{COAST_SAND_BASETEXTURE2}"\n'
-        f'\t"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"\n'
+        f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$basetexture2" "{COAST_SAND_TEXTURE}"\n'
+        f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "tropicvendetta_grass01"\n'
         '\t"$surfaceprop" "grass"\n'
         '\t"$surfaceprop2" "sand"\n'
@@ -234,8 +245,8 @@ def seamless_cliff_grass_skybox_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{CLIFF_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{CLIFF_BASETEXTURE2}"\n'
+        f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$basetexture2" "{CANYON_ROCK_TEXTURE}"\n'
         f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
         '\t"$surfaceprop" "grass"\n'
         '\t"$surfaceprop2" "boulder"\n'
@@ -251,8 +262,8 @@ def seamless_coast_rock_grass_skybox_vmt_text() -> str:
     return (
         '"WorldVertexTransition"\n'
         "{\n"
-        f'\t"$basetexture" "{CLIFF_BASETEXTURE}"\n'
-        f'\t"$basetexture2" "{COAST_ROCK_BASETEXTURE2}"\n'
+        f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$basetexture2" "{COAST_ROCK_TEXTURE}"\n'
         f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
         '\t"$surfaceprop" "grass"\n'
         '\t"$surfaceprop2" "boulder"\n'
@@ -375,7 +386,7 @@ def build_seamless_wrapper_vmt(source_vmt_text: str, *, repeat_hu: float = SEAML
 def build_skybox_3d_wrapper_vmt(
     source_vmt_text: str,
     *,
-    skybox_scale: float = SKYBOX_3D_SCALE,
+    skybox_scale: float = SKYBOX_3D_TEXTURE_SCALE,
     main_repeat_hu: float | None = None,
 ) -> str:
     """Create a shader-matched 1:16 3D-skybox VMT with exact textures & triplanar scale.
@@ -458,6 +469,8 @@ def resolve_seamless_material(
         return key
     if "$basetexture" not in params:
         return key
+    if params["$basetexture"] in SYNTHESIZED_TEXTURES:
+        target_repeat *= GRASS_FAMILY_REPEAT_HU / SEAMLESS_CLIFF_REPEAT_HU  # same texel density as a stock texture
     wrapped = build_seamless_wrapper_vmt(vmt_text, repeat_hu=target_repeat)
     digest = hashlib.sha256(f"{key}:{target_repeat:.4f}".encode("utf-8")).hexdigest()[:8]
     # Keep material path short (<= 28 chars) so VBSP's ``maps/<map>/<mat>_wvt_patch`` stays well under 128 chars.
@@ -530,8 +543,55 @@ def referenced_custom_terrain_materials(vmf_text: str) -> tuple[str, ...]:
     return tuple(name for name in sorted(merged) if name in lowered)
 
 
+def _write_if_changed(target: Path, content: bytes, error_code: str) -> None:
+    """Atomically write ``content`` unless ``target`` already holds it."""
+
+    try:
+        if target.is_file() and target.read_bytes() == content:
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+            os.replace(temporary, target)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+    except OSError as error:
+        raise CompileRequestError(error_code, f"cannot write {target}: {error}") from error
+
+
+def _install_synthesized_textures(root_dir: Path, vmt_texts: list[str]) -> list[Path]:
+    """Generate the textures used by ``vmt_texts`` from the stock textures below ``root_dir``.
+
+    Generation takes seconds, so an existing file is kept: its versioned name identifies the recipe.  Folders
+    without the stock textures (e.g. a pakfile staging folder) are skipped; the packer finds the game's copy.
+    """
+
+    from .material_catalog import MaterialCatalog, MaterialCatalogError
+
+    used = {params.get(key, "") for text in vmt_texts for params in (vmt_parameters(text),) for key in ("$basetexture", "$basetexture2")}
+    written: list[Path] = []
+    catalog: MaterialCatalog | None = None
+    for name in sorted(used & set(SYNTHESIZED_TEXTURES)):
+        target = root_dir / "materials" / f"{name}.vtf"
+        if not target.is_file():
+            if catalog is None:
+                try:
+                    catalog = MaterialCatalog(root_dir)
+                except MaterialCatalogError:
+                    break
+            rgb = synthesize_texture_rgb(name, catalog.read_file)
+            if rgb is None:
+                continue
+            _write_if_changed(target, encode_vtf_dxt1_mipmapped(rgb), "custom_terrain_vtf_write_failed")
+        written.append(target)
+    return written
+
+
 def install_custom_terrain_materials(root_dir: Path, vmf_text: str | None = None) -> tuple[Path, ...]:
-    """Write referenced custom terrain VMTs atomically under ``<root_dir>/materials/``.
+    """Write referenced custom terrain VMTs and their textures atomically under ``<root_dir>/materials/``.
 
     If ``vmf_text`` is ``None``, all registered custom terrain materials are written.
     Existing files with identical content are left untouched.
@@ -541,46 +601,15 @@ def install_custom_terrain_materials(root_dir: Path, vmf_text: str | None = None
     names = sorted(merged) if vmf_text is None else referenced_custom_terrain_materials(vmf_text)
     written: list[Path] = []
     for name in names:
-        content = merged[name]
         target = Path(root_dir) / "materials" / f"{name}.vmt"
-        try:
-            if target.is_file() and target.read_text(encoding="utf-8", errors="replace") == content:
-                written.append(target)
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
-                try:
-                    with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                        handle.write(content)
-                    os.replace(temporary, target)
-                except BaseException:
-                    Path(temporary).unlink(missing_ok=True)
-                    raise
-                written.append(target)
-        except OSError as error:
-            raise CompileRequestError("custom_terrain_vmt_write_failed", f"cannot write {target}: {error}") from error
+        _write_if_changed(target, merged[name].encode("utf-8"), "custom_terrain_vmt_write_failed")
+        written.append(target)
         vtf_provider = _CUSTOM_TERRAIN_VTFS.get(name)
         if vtf_provider is not None:
-            vtf_bytes = vtf_provider()
-            vtf_target = Path(root_dir) / "materials" / f"{name}.vtf"
-            try:
-                if vtf_target.is_file() and vtf_target.read_bytes() == vtf_bytes:
-                    written.append(vtf_target)
-                else:
-                    vtf_target.parent.mkdir(parents=True, exist_ok=True)
-                    descriptor, temporary = tempfile.mkstemp(prefix=f".{vtf_target.name}.", dir=vtf_target.parent)
-                    try:
-                        with os.fdopen(descriptor, "wb") as handle:
-                            handle.write(vtf_bytes)
-                        os.replace(temporary, vtf_target)
-                    except BaseException:
-                        Path(temporary).unlink(missing_ok=True)
-                        raise
-                    written.append(vtf_target)
-            except OSError as error:
-                raise CompileRequestError(
-                    "custom_terrain_vtf_write_failed", f"cannot write {vtf_target}: {error}"
-                ) from error
+            vtf_target = target.with_suffix(".vtf")
+            _write_if_changed(vtf_target, vtf_provider(), "custom_terrain_vtf_write_failed")
+            written.append(vtf_target)
+    written.extend(_install_synthesized_textures(Path(root_dir), [merged[name] for name in names]))
     return tuple(written)
 
 
@@ -593,6 +622,8 @@ __all__ = [
     "CUSTOM_TERRAIN_MATERIALS",
     "DIRT_BASETEXTURE",
     "DIRT_BASETEXTURE2",
+    "GRASS_FAMILY_REPEAT_HU",
+    "GRASS_FAMILY_SCALE",
     "LEGACY_STOCK_SKYBOX_MATERIAL",
     "ORIGINAL_CLIFF_GRASS_MATERIAL",
     "SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL",

@@ -46,6 +46,7 @@ from .path_overlays import (
     track_v_range_for_material,
 )
 from .terrain_materials import custom_terrain_vmt_text, custom_terrain_vtf_bytes
+from .texture_synthesis import SYNTHESIZED_TEXTURES, synthesize_texture_rgb
 from .vtf_read import VTFError, read_header, read_vtf_mip
 
 # Calibrated on the in-game overhead (see module docstring): gain per brightness unit.
@@ -203,12 +204,12 @@ class GameTextureSource:
         with self._lock:
             if key in self._materials:
                 return self._materials[key]
-        raw = self._catalog.read_file(f"materials/{key}.vmt")
-        if raw is not None:
-            parsed: BlendMaterial | None = parse_blend_material(raw.decode("latin-1"))
-        else:
-            generated = custom_terrain_vmt_text(key)
-            parsed = None if generated is None else parse_blend_material(generated)
+        # Our own materials first: a loose copy in the game folder may stem from an older export.
+        text = custom_terrain_vmt_text(key)
+        if text is None:
+            raw = self._catalog.read_file(f"materials/{key}.vmt")
+            text = None if raw is None else raw.decode("latin-1")
+        parsed: BlendMaterial | None = None if text is None else parse_blend_material(text)
         with self._lock:
             self._materials.setdefault(key, parsed)
             return self._materials[key]
@@ -222,7 +223,13 @@ class GameTextureSource:
         if raw is None:
             raw = custom_terrain_vtf_bytes(key[0])
         if raw is None:
+            rgb = synthesize_texture_rgb(key[0], self._catalog.read_file, max_size=max_size)
             loaded: Texture | None = None
+            if rgb is not None:
+                full = SYNTHESIZED_TEXTURES[key[0]].size
+                rgba = np.ones((*rgb.shape[:2], 4), dtype=np.float32)
+                rgba[..., :3] = rgb.astype(np.float32) * np.float32(1.0 / 255.0)
+                loaded = Texture(rgba, full, full)
         else:
             try:
                 header = read_header(raw)

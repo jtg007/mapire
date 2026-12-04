@@ -42,13 +42,13 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _CANYON_PATHS = _REPO_ROOT / "examples" / "canyon_paths.project.json"
 
 _EXPECTED_DIGESTS = {
-    "corridor_widths": "4d6e87ec61701b9aed609c9e205b2229351e67fb8457310ba49bf56aa29eae06",
-    "components": "3b76e8573bb52255d39a668b5d3fd5d680ef15bbaae91fad29e4bcd72c679b1f",
-    "component_labels": "307af78a342776ea2c3220d7cfd83827e8f1427c3c18b44f18a5322af9535fdf",
-    "terrain_connectivity": "5a596e58ecfa17431a49a9f6b6339a861920dbb605b7f9f163b266510501126e",
-    "routes": "757a22aa39992426866043e17d70b0fb1771584cab2ea0de65a1f328c9e53995",
+    "corridor_widths": "45cb3a3c0feab868470fd227381243c09a520b4a8b682d1f68678cb8f8ca97c0",
+    "components": "a22af5db9ff2929f79eb7547537731a8b1dedd2323d719f74b1ad0537254b8f1",
+    "component_labels": "b2f4b2b58cc4645af5135072a09fe9debdbf553b1182bfbcb9bf9dbee689712f",
+    "terrain_connectivity": "ee5b7d0904dfc30b732d604dd0cd47a7431f3924eb4f72dd38c40271d9e9258d",
+    "routes": "e0524e5ceb9c6cdc0b3fd3b9a70a249f3ff3d8711a7d050b30999cf74a85a6cf",
 }
-_EXPECTED_QUANTIZED_ROUTES_DIGEST = "18934e1ca240f487eff5b3dffd097fc2967a3b82db570730e8fbfd9c87274769"
+_EXPECTED_QUANTIZED_ROUTES_DIGEST = "81107a93a08f383262fd9e6c5e2efca924feb07cf2e221a44d9a86957ab00fda"
 
 
 def _make_state(

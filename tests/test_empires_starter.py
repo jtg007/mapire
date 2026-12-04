@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 
 from core import Base, Faction, HeightField, ProjectState, Resource, TerrainMetadata, TerrainResult, TerrainSettings, TerrainStyle
+from core.terrain.skybox_ring import DEFAULT_RING_WIDTHS_HU
 from source import (
     DEFAULT_EMPIRES_STARTER_PROFILE,
     EmpiresStarterProfile,
@@ -454,9 +455,13 @@ def test_atmosphere_entities_follow_the_official_map_pattern() -> None:
     state, terrain = _fixture_state()
     entities = {entity.classname: entity for entity in _entities(build_empires_starter_document(state, terrain))}
     fog = dict(entities["env_fog_controller"].properties)
-    assert fog["fogenable"] == "1" and fog["farz"] == "-1" and fog["fogstart"] == "3500" and fog["fogend"] == "26000"
+    assert fog["fogenable"] == "1" and fog["farz"] == "-1" and fog["fogstart"] == "3500"
+    # The far fog distance follows the 3D-skybox extent: it must end behind the outermost peak.
+    sky_side = 4096.0 / 2.0 - 256.0 + sum(DEFAULT_RING_WIDTHS_HU)
+    assert float(fog["fogend"]) > math.hypot(4096.0, 4096.0) / 2.0 + math.hypot(sky_side, sky_side)
     assert {"env_tonemap_controller", "logic_auto", "env_sun"} <= set(entities)
-    assert len(entities["logic_auto"].connections) == 4
+    tonemap_inputs = {str(target).split(",")[1] for _output, target in entities["logic_auto"].connections}
+    assert {"SetAutoExposureMin", "SetAutoExposureMax", "SetBloomScale"} <= tonemap_inputs
     no_3d = {
         entity.classname: entity
         for entity in _entities(build_empires_starter_document(state, terrain, EmpiresStarterProfile(enable_3d_skybox=False)))

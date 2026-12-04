@@ -21,6 +21,7 @@ from core.app_paths import user_cache_dir
 
 from .material_catalog import MaterialCatalog, vmt_parameters
 from .terrain_materials import custom_terrain_vmt_text
+from .texture_synthesis import synthesize_texture_rgb
 from .vtf_read import VTFError, read_vtf_mip
 
 DEFAULT_THUMBNAIL_SIZE_PX = 64
@@ -74,7 +75,11 @@ class MaterialThumbnailCache:
         tex_key = _normalize(texture_name)
         raw = self.catalog.read_file(f"materials/{tex_key}.vtf")
         if raw is None:
-            return None
+            generated = synthesize_texture_rgb(tex_key, self.catalog.read_file, max_size=max(64, self.size_px * 2))
+            if generated is None:
+                return None
+            image = Image.fromarray(generated).resize((self.size_px, self.size_px), Image.Resampling.BILINEAR)
+            return np.asarray(image, dtype=np.uint8)
         try:
             rgba = read_vtf_mip(raw, min_size=min(16, self.size_px), max_size=max(64, self.size_px * 2))
         except VTFError:

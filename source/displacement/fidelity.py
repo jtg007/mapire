@@ -33,6 +33,9 @@ from ..vmf.document import Side, Solid, VMFDocument
 
 ASSUMED_DIAGONAL = "sw_ne"
 
+# The 1:16 skybox ring lives far outside the playable raster, so it has no HeightField reference.
+SKYBOX_VISGROUP_NAME = "3D-Skybox"
+
 
 @dataclass(frozen=True)
 class CategoryStats:
@@ -148,9 +151,12 @@ def _top_bounds(side: Side) -> tuple[float, float, float, float]:
     return min_x, max_x, min_y, max_y
 
 
-def _solid_grids(document: VMFDocument) -> tuple[_SolidGrid, ...]:
+def _solid_grids(document: VMFDocument, *, include_skybox: bool = False) -> tuple[_SolidGrid, ...]:
+    skybox_groups = {group.id for group in document.visgroups if group.name == SKYBOX_VISGROUP_NAME}
     grids: list[_SolidGrid] = []
     for solid in document.world.solids:
+        if not include_skybox and solid.visgroup_id in skybox_groups:
+            continue
         if not any(side.displacement is not None for side in solid.sides):
             continue
         side = find_displacement_side(solid)
@@ -399,7 +405,7 @@ class DisplacementMeshHealth:
 def check_displacement_mesh_health(document: VMFDocument) -> DisplacementMeshHealth:
     """Verify no displacement triangle folds, collapses, or produces degenerate VRAD normals."""
 
-    grids = _solid_grids(document)
+    grids = _solid_grids(document, include_skybox=True)
     degenerate = 0
     min_nz = 1.0
     max_slope_deg = 0.0

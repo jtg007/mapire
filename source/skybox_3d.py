@@ -19,7 +19,6 @@ from core.skybox_settings import (
     DEFAULT_FOG_MAX_DENSITY,
     clamp_fog_max_density,
     derive_secondary_fog_color,
-    scale_skybox_fog_distances,
     sun_fog_direction,
 )
 from core.terrain.canyon import VistaOpening
@@ -348,6 +347,59 @@ def filter_skybox_props(
     )
 
 
+def _closed_flank_ocean_boxes(
+    ring: SkyboxRingResult,
+    *,
+    water_level_hu: float,
+    scale: float,
+    open_set: set[str],
+    map_half: tuple[float, float],
+    inner_bounds: tuple[float, float, float, float],
+) -> list[tuple[float, float, float, float]]:
+    """Return ``(x0, x1, y0, y1)`` sky-space boxes for sea that continues beside a closed map edge.
+
+    A coastline keeps running past the map corner, so ring tiles next to a closed edge can be seabed up to
+    the shoreline.  Without water above them the bare seabed shows as a green wedge on the horizon.
+    """
+
+    half_x, half_y = map_half
+    min_x, max_x, min_y, max_y = inner_bounds
+    wet = [
+        (t.min_x_hu / scale, t.max_x_hu / scale, t.min_y_hu / scale, t.max_y_hu / scale)
+        for t in ring.tiles
+        if float(t.heights_hu.min()) < water_level_hu
+    ]
+    boxes: list[tuple[float, float, float, float]] = []
+
+    def _span(lo: float, hi: float, intervals: list[tuple[float, float]], from_low: bool, from_high: bool) -> tuple[float, float]:
+        """Shrink ``[lo, hi]`` to the wet part that is connected to the open side(s)."""
+
+        if from_low and from_high:
+            return lo, hi
+        if from_low:
+            return lo, min(hi, max((b for _a, b in intervals), default=lo))
+        return max(lo, min((a for a, _b in intervals), default=hi)), hi
+
+    south, north, west, east = ("south" in open_set, "north" in open_set, "west" in open_set, "east" in open_set)
+    if south or north:
+        lo, hi = (-half_y if south else min_y), (half_y if north else max_y)
+        for closed, x0, x1 in ((not west, min_x, -half_x), (not east, half_x, max_x)):
+            if not closed:
+                continue
+            side = [(c, d) for a, b, c, d in wet if 0.5 * (a + b) > x0 and 0.5 * (a + b) < x1]
+            y0, y1 = _span(lo, hi, side, south, north)
+            if y1 - y0 > 1.0:
+                boxes.append((x0, x1, y0, y1))
+    elif west or east:
+        lo, hi = (-half_x if west else min_x), (half_x if east else max_x)
+        for y0, y1 in ((min_y, -half_y), (half_y, max_y)):
+            side = [(a, b) for a, b, c, d in wet if 0.5 * (c + d) > y0 and 0.5 * (c + d) < y1]
+            x0, x1 = _span(lo, hi, side, west, east)
+            if x1 - x0 > 1.0:
+                boxes.append((x0, x1, y0, y1))
+    return boxes
+
+
 def build_skybox_3d(
     field: HeightField,
     *,
@@ -499,7 +551,10 @@ def build_skybox_3d(
             )
         )
 
-    # Synchronize sky_camera fog color, fogblend, fogdir, and exact /16 scaled fogstart/fogend.
+    # Synchronize sky_camera fog color, fogblend, fogdir, fogstart and fogend with env_fog_controller.
+    # The distances stay in WORLD units: the engine divides them by the sky_camera scale itself
+    # (CSkyboxView::Enable3dSkyboxFog), and every official emp_ map stores the same numbers in both
+    # entities.  Dividing here as well made the horizon fog 16x too dense (flat grey mountains).
     effective_fog_color = fog_color
     if skybox_faces is not None or (auto_horizon_fog and (skyname or skybox_dirs)):
         effective_fog_color = resolve_skybox_horizon_color(
@@ -526,7 +581,6 @@ def build_skybox_3d(
         effective_fog_blend = bool(fog_enabled and effective_fog_color2 != effective_fog_color)
     else:
         effective_fog_blend = bool(fog_blend and fog_enabled)
-    sky_fog_start, sky_fog_end = scale_skybox_fog_distances(fog_start_hu, fog_end_hu, scale=scale)
     effective_fog_max_density = clamp_fog_max_density(fog_max_density)
 
     sky_camera = VMFEntity(
@@ -541,8 +595,8 @@ def build_skybox_3d(
             ("fogcolor", effective_fog_color),
             ("fogcolor2", effective_fog_color2),
             ("fogdir", effective_fog_dir),
-            ("fogstart", format_float(sky_fog_start)),
-            ("fogend", format_float(sky_fog_end)),
+            ("fogstart", format_float(fog_start_hu)),
+            ("fogend", format_float(fog_end_hu)),
             ("fogmaxdensity", format_float(effective_fog_max_density)),
         ),
         visgroup_id=visgroup_id,
@@ -568,6 +622,8 @@ def build_skybox_3d(
                         ("skin", "0"),
                         ("solid", "0"),
                         ("disableshadows", "1"),
+                        ("disableselfshadowing", "1"),
+                        ("ignorenormals", "1"),
                     ),
                     visgroup_id=visgroup_id,
                 )
@@ -593,6 +649,16 @@ def build_skybox_3d(
             strip_boxes.append((inner_min_x + 4.0, -map_hx + tuck, y_mid_lo, y_mid_hi))
         if "east" in open_set and y_mid_hi > y_mid_lo:
             strip_boxes.append((map_hx - tuck, inner_max_x - 4.0, y_mid_lo, y_mid_hi))
+        strip_boxes.extend(
+            _closed_flank_ocean_boxes(
+                ring,
+                water_level_hu=float(water_level_hu),
+                scale=scale,
+                open_set=open_set,
+                map_half=(map_hx - tuck, map_hy - tuck),
+                inner_bounds=(inner_min_x + 4.0, inner_max_x - 4.0, inner_min_y + 4.0, inner_max_y - 4.0),
+            )
+        )
         for x0, x1, y0, y1 in strip_boxes:
             first_id = ids.allocate()
             for _ in range(6):

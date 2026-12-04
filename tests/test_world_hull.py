@@ -26,7 +26,8 @@ def _plane(side):
 def test_perimeter_rims_pair_with_sky_and_cover_all_edges_and_corners() -> None:
     field = HeightField(np.array([[20.0, -150.0, -200.0], [70.0, 650.0, 280.0], [90.0, 50.0, 350.0]]), 4000.0, 6000.0)
     args = dict(first_id=100, visgroup_id=5, tiles_x=2, tiles_y=3)
-    rock = build_world_hull(field, BorderStyle.ROCK_EDGE, **args)
+    # Vista openings replace rim pairs on purpose; tests/test_border_style.py covers them.
+    rock = build_world_hull(field, BorderStyle.ROCK_EDGE, procedural_vistas=False, **args)
     wall = build_world_hull(field, BorderStyle.FORTIFIED_WALL, **args)
     assert len(rock) == 2 + 2 * (2 * (args["tiles_x"] + 2) + 2 * args["tiles_y"])
     assert len(wall) == 2 + 2 * 4
@@ -166,9 +167,17 @@ def test_export_texture_frames_are_tangent_for_underlays_and_both_hulls() -> Non
                 assert abs(np.dot(normal, u)) < 1e-6, f"U axis leaves face plane {side.vmf_id}"
                 assert abs(np.dot(normal, v)) < 1e-6, f"V axis leaves face plane {side.vmf_id}"
                 assert abs(np.dot(normal, np.cross(u, v))) > 1e-9, f"degenerate texture frame {side.vmf_id}"
-                if side.displacement is not None:
-                    allowed = ("0.015625", "0.03125", "0.0625") if solid.visgroup_id == 7 else ("0.25",)
+                if side.displacement is None:
+                    continue
+                if solid.visgroup_id == 7:
                     assert any(
                         (side.uaxis, side.vaxis) == (f"[1 0 0 0] {scale}", f"[0 -1 0 0] {scale}")
-                        for scale in allowed
+                        for scale in ("0.015625", "0.03125", "0.0625")
                     )
+                elif (side.uaxis, side.vaxis) != ("[1 0 0 0] 0.25", "[0 -1 0 0] 0.25"):
+                    # Steep tiles may turn the frame along the wall and tighten V by the arc-length stretch
+                    # (at most 8x); U keeps the canonical texel density.
+                    u_scale, v_scale = (float(axis.rsplit(" ", 1)[1]) for axis in (side.uaxis, side.vaxis))
+                    assert u_scale == 0.25 and 0.25 / 8.0 - 1e-4 <= v_scale < 0.25
+                    assert abs(np.linalg.norm(u) - 1.0) < 1e-3 and abs(np.linalg.norm(v) - 1.0) < 1e-3
+                    assert abs(np.dot(u, v)) < 1e-3

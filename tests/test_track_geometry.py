@@ -171,8 +171,12 @@ def test_example_reachable_slope_band_is_measured_and_narrowed():
     band = measure_slope_band(state, generate_terrain(state).heightfield)
     assert band.upper_degrees == pytest.approx(45.57, abs=0.01)
     # D-132: before the sharp pad rims 16.2 % of the reachable ground (off-route 20.8 %), > 30 deg 11.7 %.
-    assert band.band_fraction < 0.145
-    assert band.band_fraction_off_route < 0.145
+    # Since the symmetric 34 deg road shoulders the band sits beside the routes instead of on them: the
+    # off-route share rose (14.0 % -> 20.6 %) while band area ON the routes halved (16.7 -> 8.1 M HU^2),
+    # so the guard is the total share plus the > 30 deg share; off-route only catches a further increase.
+    assert band.band_fraction < 0.125
+    assert band.steeper_than_30_fraction < 0.07
+    assert band.band_fraction_off_route < 0.215
     assert band.reachable_area_hu2 > 0.0
 
 

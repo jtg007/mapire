@@ -321,3 +321,24 @@ def test_canyon_props_enforce_tree_rock_clearance_and_grounded_cliff_rocks() -> 
     # Rich multi-tiered forests (hundreds of layered trees + understory shrubs, not sparse twigs).
     bushes = [p for p in props if p.kind_id == "bush"]
     assert len(trees) >= 180 and len(bushes) >= 200
+
+
+def test_foliage_disables_vrad_self_shadowing_so_crowns_do_not_bake_black() -> None:
+    """VRAD's -StaticPropPolys lets leaf cards shadow their own crown; rocks must keep full shading."""
+
+    from core import HeightField
+    from core.props import PropPlacement
+    from source.prop_catalog import FOLIAGE_KINDS, build_prop_entities
+    from source.vmf.ids import DeterministicIdAllocator
+
+    field = HeightField(np.zeros((9, 9)), 4096.0, 4096.0)
+    for kind in (*sorted(FOLIAGE_KINDS), "rock_large"):
+        placement = PropPlacement(kind_id=kind, variant=0, x=0.0, y=0.0, yaw_degrees=0.0, zone="open")
+        (prop,) = (
+            dict(entity.properties)
+            for entity in build_prop_entities([placement], field, DeterministicIdAllocator())
+            if entity.classname == "prop_static"
+        )
+        expected = "1" if kind in FOLIAGE_KINDS else None
+        assert prop.get("disableselfshadowing") == expected
+        assert prop.get("ignorenormals") == expected

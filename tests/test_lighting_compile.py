@@ -176,8 +176,6 @@ def test_synced_atmosphere_fog_light_and_tonemap_entities(tmp_path):
     )
     assert setup.horizon_fog_color == "208 192 174"
     assert setup.fog_blend is True
-    assert setup.sky_fog_start_hu == pytest.approx(4800.0 / 16.0)
-    assert setup.sky_fog_end_hu == pytest.approx(32000.0 / 16.0)
 
     # Warm sun key (R > B) + cooler sky ambient fill (B > R).
     sr, sg, sb, s_bright = (int(v) for v in setup.light_environment_light.split())
@@ -232,8 +230,8 @@ def test_synced_atmosphere_fog_light_and_tonemap_entities(tmp_path):
     assert cam_props["fogcolor2"] == fog_props["fogcolor2"]
     assert cam_props["fogdir"] == fog_props["fogdir"]
     assert float(cam_props["fogmaxdensity"]) == pytest.approx(float(fog_props["fogmaxdensity"]))
-    assert float(cam_props["fogstart"]) == pytest.approx(4800.0 / 16.0)
-    assert float(cam_props["fogend"]) == pytest.approx(32000.0 / 16.0)
+    # World units in both entities: the engine applies 1 / sky_camera.scale itself (as in the emp_ maps).
+    assert cam_props["fogstart"] == fog_props["fogstart"] and cam_props["fogend"] == fog_props["fogend"]
 
 
 def test_dynamic_skybox_fog_and_valley_sun_angles():
@@ -266,6 +264,5 @@ def test_dynamic_skybox_fog_and_valley_sun_angles():
     assert -52.0 <= setup.sun_pitch_degrees <= -42.0
     assert 0.68 <= setup.fog_max_density <= 0.75
     assert setup.fog_end_hu == pytest.approx(fog_end)
-    assert setup.sky_fog_end_hu == pytest.approx(fog_end / 16.0)
     amb_parts = [int(v) for v in setup.light_environment_ambient.split()]
     assert amb_parts[2] > amb_parts[0] and amb_parts[3] >= 240

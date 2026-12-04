@@ -188,7 +188,7 @@ def test_dynamic_seamless_and_detail_free_skybox_wrappers_and_export(tmp_path) -
     sky_vmt = custom_terrain_vmt_text(sky_wrapped)
     assert sky_vmt is not None
     assert "%detailtype" not in sky_vmt
-    assert '"$seamless_scale" "0.03124992"' in sky_vmt
+    assert '"$seamless_scale" "0.00976560"' in sky_vmt  # 512 HU repeat * 3.2 mountain factor, 1:16 space
     assert "$bumpmap" not in sky_vmt
     assert "$detail" not in sky_vmt
 

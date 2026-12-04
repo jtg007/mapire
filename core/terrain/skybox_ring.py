@@ -1218,6 +1218,51 @@ def _build_ring_eval_context(
     )
 
 
+# Points per evaluator call: large enough that NumPy dominates over Python call overhead, small
+# enough that the ~100 temporaries of one elevation sample stay inside the CPU caches.
+_EVAL_BATCH_POINTS = 16384
+
+
+def _eval_surface_grids(
+    ctx: _RingEvalContext,
+    grids: list[tuple[np.ndarray, np.ndarray]],
+    *,
+    grad_step: float,
+) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """Evaluate ``(heights, alpha_u8, normals)`` for many ``(grid_x, grid_y)`` tiles in few batched calls.
+
+    The ring evaluator is purely elementwise, so tile boundaries carry no meaning for it.  Calling it
+    once per 5x5/9x9 tile spent nearly all its time in Python and froze the editor for seconds.
+    """
+
+    if not grids:
+        return []
+    flat_x = np.concatenate([gx.ravel() for gx, _gy in grids])
+    flat_y = np.concatenate([gy.ravel() for _gx, gy in grids])
+    parts = [
+        ctx.eval_elevation_alpha_and_normals(
+            flat_x[start : start + _EVAL_BATCH_POINTS],
+            flat_y[start : start + _EVAL_BATCH_POINTS],
+            grad_step=grad_step,
+        )
+        for start in range(0, flat_x.size, _EVAL_BATCH_POINTS)
+    ]
+    heights, alpha, normals = (np.concatenate(column) for column in zip(*parts))
+    results: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    offset = 0
+    for gx, _gy in grids:
+        stop = offset + gx.size
+        results.append(
+            (
+                heights[offset:stop].reshape(gx.shape).copy(),
+                alpha[offset:stop].reshape(gx.shape).copy(),
+                normals[offset:stop].reshape((*gx.shape, 3)).copy(),
+            )
+        )
+        offset = stop
+    return results
+
+
 def _subdivision_counts(edges: np.ndarray, *, inner_start: int, inner_stop: int) -> tuple[int, ...]:
     """Return per-band quad subdivision counts so preview meshes stay ~1:1 square & watertight."""
 
@@ -1282,7 +1327,7 @@ def build_skybox_ring_preview_patches(
     sub_x = _subdivision_counts(ctx.x_edges, inner_start=inner_col_start, inner_stop=inner_col_stop)
     sub_y = _subdivision_counts(ctx.y_edges, inner_start=inner_row_start, inner_stop=inner_row_stop)
 
-    patches: list[SkyboxPreviewPatch] = []
+    patch_specs: list[tuple[int, int, int, np.ndarray, np.ndarray]] = []
     for row in range(rows_total):
         y0, y1 = float(ctx.y_edges[row]), float(ctx.y_edges[row + 1])
         ys = np.linspace(y0, y1, sub_y[row] + 1)
@@ -1295,22 +1340,26 @@ def build_skybox_ring_preview_patches(
 
             x0, x1 = float(ctx.x_edges[col]), float(ctx.x_edges[col + 1])
             xs = np.linspace(x0, x1, sub_x[col] + 1)
-            grid_x, grid_y = np.meshgrid(xs, ys)
-            # Continuous uniform grad_step across shared edges guarantees identical edge normals.
-            heights, alpha_u8, normals = ctx.eval_elevation_alpha_and_normals(grid_x, grid_y, grad_step=192.0)
-            patches.append(
-                SkyboxPreviewPatch(
-                    col=col,
-                    row=row,
-                    ring_index=ring_index,
-                    xs_hu=xs,
-                    ys_hu=ys,
-                    heights_hu=heights,
-                    alpha_0_1=(alpha_u8.astype(np.float32) * np.float32(1.0 / 255.0)),
-                    normals=normals,
-                )
-            )
-    return ring, tuple(patches)
+            patch_specs.append((col, row, ring_index, xs, ys))
+
+    # Continuous uniform grad_step across shared edges guarantees identical edge normals.
+    surfaces = _eval_surface_grids(
+        ctx, [tuple(np.meshgrid(xs, ys)) for _c, _r, _i, xs, ys in patch_specs], grad_step=192.0
+    )
+    patches = tuple(
+        SkyboxPreviewPatch(
+            col=col,
+            row=row,
+            ring_index=ring_index,
+            xs_hu=xs,
+            ys_hu=ys,
+            heights_hu=heights,
+            alpha_0_1=(alpha_u8.astype(np.float32) * np.float32(1.0 / 255.0)),
+            normals=normals,
+        )
+        for (col, row, ring_index, xs, ys), (heights, alpha_u8, normals) in zip(patch_specs, surfaces)
+    )
+    return ring, patches
 
 
 def _assemble_ring_result(
@@ -1321,9 +1370,8 @@ def _assemble_ring_result(
     settings: SkyboxRingSettings,
     water_level_hu: float | None,
 ) -> SkyboxRingResult:
-    tiles: list[SkyboxRingTile] = []
-    min_z = math.inf
-    max_z = -math.inf
+    tile_specs: list[tuple[int, int, int, int, float, float, float, float]] = []
+    tile_grids: list[tuple[np.ndarray, np.ndarray]] = []
     cols_total = len(ctx.x_edges) - 1
     rows_total = len(ctx.y_edges) - 1
     inner_col_start = ctx.n_rings
@@ -1345,25 +1393,31 @@ def _assemble_ring_result(
             y0, y1 = float(ctx.y_edges[row]), float(ctx.y_edges[row + 1])
             xs = np.linspace(x0, x1, dim)
             ys = np.linspace(y0, y1, dim)
-            grid_x, grid_y = np.meshgrid(xs, ys)
-            heights, alpha, normals = ctx.eval_elevation_alpha_and_normals(grid_x, grid_y, grad_step=224.0)
-            min_z = min(min_z, float(heights.min()))
-            max_z = max(max_z, float(heights.max()))
-            tiles.append(
-                SkyboxRingTile(
-                    col=col,
-                    row=row,
-                    ring_index=ring_index,
-                    min_x_hu=x0,
-                    max_x_hu=x1,
-                    min_y_hu=y0,
-                    max_y_hu=y1,
-                    heights_hu=heights,
-                    alpha_0_255=alpha,
-                    normals=normals,
-                    power=tile_power,
-                )
+            tile_grids.append(tuple(np.meshgrid(xs, ys)))
+            tile_specs.append((col, row, ring_index, tile_power, x0, x1, y0, y1))
+
+    tiles: list[SkyboxRingTile] = []
+    min_z = math.inf
+    max_z = -math.inf
+    surfaces = _eval_surface_grids(ctx, tile_grids, grad_step=224.0)
+    for (col, row, ring_index, tile_power, x0, x1, y0, y1), (heights, alpha, normals) in zip(tile_specs, surfaces):
+        min_z = min(min_z, float(heights.min()))
+        max_z = max(max_z, float(heights.max()))
+        tiles.append(
+            SkyboxRingTile(
+                col=col,
+                row=row,
+                ring_index=ring_index,
+                min_x_hu=x0,
+                max_x_hu=x1,
+                min_y_hu=y0,
+                max_y_hu=y1,
+                heights_hu=heights,
+                alpha_0_255=alpha,
+                normals=normals,
+                power=tile_power,
             )
+        )
 
     # Enforce exact T-junction collinearity along any power-3 <-> power-2 seam (Ring 2 <-> Ring 3)
     # so VBSP sews mixed-power neighbors seamlessly with zero cracks or shading kinks.

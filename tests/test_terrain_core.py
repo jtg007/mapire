@@ -121,7 +121,9 @@ def test_terrain_004_canyon_follows_polyline_not_endpoint_chord() -> None:
     assert field.sample_world(-300, 0) == 0.0
     assert field.sample_world(-300, 300) == 0.0
     assert field.sample_world(0, 300) == 0.0
-    assert field.sample_world(0, -300) > 500.0
+    # The route's symmetric shoulder (up to 512 HU) reaches this point on an 800 HU map and lowers it
+    # to ~430 HU; carving along the chord (212 HU away) would pull it far below the limit.
+    assert field.sample_world(0, -300) > 350.0
 
 
 def test_terrain_005_canyon_does_not_change_layout_authority() -> None:

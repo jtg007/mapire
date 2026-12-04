@@ -126,8 +126,11 @@ def test_flat_floor_is_grass_and_steep_walls_are_rock(example):
     assert (green_ratio > 1.5).mean() > 0.2 and (green_ratio < 0.7).mean() > 0.05
 
 
-def test_sun_brightness_and_shadows_change_the_picture(example):
-    state, terrain = example
+def test_sun_brightness_and_shadows_change_the_picture():
+    # Full project raster: the coarse 65x33 fixture averages most cast shadows away.
+    state = load_project(EXAMPLE)
+    terrain = generate_terrain(state)
+    state = replace(state, terrain_result=terrain)
     plain = replace(state, terrain_settings=replace(state.terrain_settings, cover_density=0.0, route_track_width_hu=0.0))
     base = _render(plain, terrain).rgb.astype(float)
     brighter = _render(plain, terrain, replace(DEFAULT_EMPIRES_STARTER_PROFILE, sun_light="245 225 180 900")).rgb

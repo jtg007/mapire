@@ -7,6 +7,7 @@ from pathlib import Path
 import struct
 import zipfile
 
+import numpy as np
 import pytest
 
 from source.compiler import PakRequest, pack_custom_assets
@@ -15,13 +16,9 @@ from source.empires_starter import DEFAULT_EMPIRES_STARTER_PROFILE
 from source.skybox_3d import SKYBOX_TERRAIN_MATERIAL, skybox_material_for
 from source.terrain_appearance import GameTextureSource, parse_blend_material
 from source.terrain_materials import (
-    CLIFF_BASETEXTURE,
-    CLIFF_BASETEXTURE2,
-    DIRT_BASETEXTURE,
-    DIRT_BASETEXTURE2,
+    GRASS_FAMILY_SCALE,
     ORIGINAL_CLIFF_GRASS_MATERIAL,
     SEAMLESS_CLIFF_GRASS_MATERIAL,
-    SEAMLESS_CLIFF_GRASS_SCALE,
     SEAMLESS_DIRT_GRASS_MATERIAL,
     custom_terrain_vmt_text,
     install_custom_terrain_materials,
@@ -29,18 +26,19 @@ from source.terrain_materials import (
     seamless_cliff_grass_vmt_text,
     seamless_dirt_grass_vmt_text,
 )
+from source.texture_synthesis import CANYON_ROCK_TEXTURE, EARTH_TEXTURE, GRASS_TEXTURE
 from tests.test_bsp_pakfile import GAMEINFO, _bsp, _entities, _lumps, _pak, _vpk, _write
 
 
-def test_seamless_cliff_vmt_is_source2013_compatible_and_references_stock_vtfs() -> None:
+def test_seamless_cliff_vmt_is_source2013_compatible_and_references_synthesized_vtfs() -> None:
     vmt = seamless_cliff_grass_vmt_text()
     lowered = vmt.lower()
 
     assert '"worldvertextransition"' in lowered
-    assert f'"$basetexture" "{CLIFF_BASETEXTURE}"' in lowered
-    assert f'"$basetexture2" "{CLIFF_BASETEXTURE2}"' in lowered
-    assert f'"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"' in lowered
-    assert SEAMLESS_CLIFF_GRASS_SCALE == pytest.approx(1.0 / 640.0)
+    assert f'"$basetexture" "{GRASS_TEXTURE}"' in lowered
+    assert f'"$basetexture2" "{CANYON_ROCK_TEXTURE}"' in lowered
+    assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in lowered
+    assert GRASS_FAMILY_SCALE == pytest.approx(1.0 / 1280.0)
     assert '"%detailtype" "tropicvendetta_grass01"' in lowered
     assert '"$surfaceprop" "grass"' in lowered
     assert '"$surfaceprop2" "boulder"' in lowered
@@ -53,14 +51,14 @@ def test_seamless_cliff_vmt_is_source2013_compatible_and_references_stock_vtfs()
     assert "worldvertextransition_hdr_dx9" not in lowered
 
     parsed = parse_blend_material(vmt)
-    assert parsed.base == CLIFF_BASETEXTURE
-    assert parsed.base2 == CLIFF_BASETEXTURE2
+    assert parsed.base == GRASS_TEXTURE
+    assert parsed.base2 == CANYON_ROCK_TEXTURE
 
     dirt_vmt = seamless_dirt_grass_vmt_text()
     dirt_low = dirt_vmt.lower()
-    assert f'"$basetexture" "{DIRT_BASETEXTURE}"' in dirt_low
-    assert f'"$basetexture2" "{DIRT_BASETEXTURE2}"' in dirt_low
-    assert f'"$seamless_scale" "{SEAMLESS_CLIFF_GRASS_SCALE:.8f}"' in dirt_low
+    assert f'"$basetexture" "{GRASS_TEXTURE}"' in dirt_low
+    assert f'"$basetexture2" "{EARTH_TEXTURE}"' in dirt_low
+    assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in dirt_low
     assert "$bumpmap" not in dirt_low and "$detail" not in dirt_low
     assert custom_terrain_vmt_text(SEAMLESS_DIRT_GRASS_MATERIAL) == dirt_vmt
 
@@ -87,16 +85,13 @@ def test_install_custom_terrain_materials_is_atomic_and_idempotent(tmp_path: Pat
     assert target.stat().st_mtime_ns == first_mtime
 
 
-def test_pakfile_packs_seamless_vmt_and_treats_stock_vtfs_as_official(tmp_path: Path) -> None:
+def test_pakfile_packs_seamless_vmt_with_its_synthesized_textures(tmp_path: Path) -> None:
     root = tmp_path / "Empires"
     game = root / "empires"
     _write(game / "gameinfo.txt", GAMEINFO)
     _write(
         game / "materials_dir.vpk",
-        _vpk([
-            f"materials/{CLIFF_BASETEXTURE}.vtf",
-            f"materials/{CLIFF_BASETEXTURE2}.vtf",
-        ]),
+        _vpk(["materials/placeholder.vmt"]),
     )
     _write(root / "hl2" / "hl2_textures_dir.vpk", _vpk(["materials/sprites/glow.vmt"]))
     _write(root / "hl2" / "materials" / "detail" / "detailsprites.vmt", '"UnlitGeneric" {}')
@@ -105,7 +100,10 @@ def test_pakfile_packs_seamless_vmt_and_treats_stock_vtfs_as_official(tmp_path: 
         _write(game / "materials" / "skybox" / f"sky20{suffix}.vtf", b"VTF")
 
     staging = tmp_path / "stage"
-    install_custom_terrain_materials(staging)
+    install_custom_terrain_materials(staging)  # a staging folder has no stock textures to generate from
+    for texture in (GRASS_TEXTURE, CANYON_ROCK_TEXTURE):  # generated once, below the game folder
+        assert not (staging / "materials" / f"{texture}.vtf").exists()
+        _write(game / "materials" / f"{texture}.vtf", b"VTF")
 
     bsp = _write(
         tmp_path / "out" / "tg_seamless_test.bsp",
@@ -116,10 +114,8 @@ def test_pakfile_packs_seamless_vmt_and_treats_stock_vtfs_as_official(tmp_path: 
     assert result.missing == ()
     vmt_rel = f"materials/{SEAMLESS_CLIFF_GRASS_MATERIAL}.vmt"
     assert vmt_rel in result.packed
-    assert f"materials/{CLIFF_BASETEXTURE}.vtf" in result.official
-    assert f"materials/{CLIFF_BASETEXTURE2}.vtf" in result.official
-    assert f"materials/{CLIFF_BASETEXTURE}.vtf" not in result.packed
-    assert f"materials/{CLIFF_BASETEXTURE2}.vtf" not in result.packed
+    assert f"materials/{GRASS_TEXTURE}.vtf" in result.packed
+    assert f"materials/{CANYON_ROCK_TEXTURE}.vtf" in result.packed
 
     pak = _pak(bsp.read_bytes())
     assert pak[vmt_rel].decode("utf-8") == seamless_cliff_grass_vmt_text()
@@ -132,8 +128,8 @@ def test_game_texture_source_resolves_custom_seamless_vmt_without_loose_file(tmp
     source = GameTextureSource(game)
     blend = source.material(SEAMLESS_CLIFF_GRASS_MATERIAL)
     assert blend is not None
-    assert blend.base == CLIFF_BASETEXTURE
-    assert blend.base2 == CLIFF_BASETEXTURE2
+    assert blend.base == GRASS_TEXTURE
+    assert blend.base2 == CANYON_ROCK_TEXTURE
     assert custom_terrain_vmt_text(f"materials/{SEAMLESS_CLIFF_GRASS_MATERIAL}.vmt") == seamless_cliff_grass_vmt_text()
 
 
@@ -191,3 +187,54 @@ def test_procedural_country_dirt_track_vtf_installs_parses_and_packs(tmp_path: P
     assert result.missing == ()
     assert f"materials/{COUNTRY_DIRT_TRACK_MATERIAL}.vmt" in result.packed
     assert f"materials/{COUNTRY_DIRT_TRACK_MATERIAL}.vtf" in result.packed
+
+
+def test_synthesized_textures_are_periodic_deterministic_and_installed_from_the_game(tmp_path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from source.texture_synthesis import (
+        SYNTHESIZED_TEXTURES,
+        encode_vtf_dxt1_mipmapped,
+        synthesize_texture_rgb,
+        synthesize_tile,
+    )
+    from source.vtf_read import read_header, read_vtf_mip
+
+    # Stock stand-in with one dominant bright block, the feature that used to repeat on every wall.
+    rng = np.random.default_rng(1)
+    stock = 70.0 + 20.0 * rng.random((64, 64, 1)) * np.array([1.0, 0.9, 0.7])
+    stock[16:44, 16:44] += 90.0
+    tile = synthesize_tile(stock, 256, cells=5, seed=3)
+    assert np.array_equal(tile, synthesize_tile(stock, 256, cells=5, seed=3))
+    assert np.abs(tile.mean(axis=(0, 1)) - stock.mean(axis=(0, 1))).max() < 12.0
+    luma = tile.mean(axis=2) - tile.mean()
+    repeated = np.tile(stock, (4, 4, 1)).mean(axis=2)
+    repeated = repeated - repeated.mean()
+    correlation = lambda image: float((image * np.roll(image, 64, axis=1)).mean() / (image * image).mean())  # noqa: E731
+    assert correlation(repeated) == pytest.approx(1.0) and correlation(luma) < 0.5
+    inner = np.abs(np.diff(luma, axis=1)).mean()  # wrapping around the edge is as smooth as the inside
+    assert np.abs(luma[:, 0] - luma[:, -1]).mean() < 2.0 * inner
+
+    game = tmp_path / "empires"
+    _write(game / "gameinfo.txt", GAMEINFO)
+    vtf = encode_vtf_dxt1_mipmapped(stock)
+    assert read_header(vtf).mip_count == 7
+    assert np.abs(read_vtf_mip(vtf)[..., :3].astype(float) - stock).mean() < 8.0
+    for name in (GRASS_TEXTURE, CANYON_ROCK_TEXTURE):
+        recipe = replace(SYNTHESIZED_TEXTURES[name], size=128)
+        monkeypatch.setitem(SYNTHESIZED_TEXTURES, name, recipe)
+        for source in filter(None, (recipe.source, recipe.detail_source)):
+            _write(game / "materials" / f"{source}.vtf", vtf)
+    reference = f'"material" "{SEAMLESS_CLIFF_GRASS_MATERIAL}"'
+    written = install_custom_terrain_materials(game, reference)
+    assert {path.name for path in written} >= {"meadow_grass_v1.vtf", "canyon_rock_v1.vtf"}
+    target = game / "materials" / f"{CANYON_ROCK_TEXTURE}.vtf"
+    assert read_header(target.read_bytes()).width == 128
+    stamp = target.stat().st_mtime_ns
+    install_custom_terrain_materials(game, reference)
+    assert target.stat().st_mtime_ns == stamp
+    # The editor preview works before the first export and for small sizes.
+    target.unlink()
+    texture = GameTextureSource(game).texture(CANYON_ROCK_TEXTURE, 64)
+    assert texture is not None and texture.rgba.shape == (64, 64, 4) and texture.full_width == 128
+    assert synthesize_texture_rgb("unknown", lambda _path: None) is None

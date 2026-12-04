@@ -193,8 +193,8 @@ def test_canyon_starter_includes_3d_skybox_visgroup_and_respects_headroom() -> N
     cam_props = dict(sky_cams[0].properties)
     fog_props = dict(fogs[0].properties)
     assert cam_props["fogcolor"] == fog_props["fogcolor"]
-    assert float(cam_props["fogstart"]) == pytest.approx(float(fog_props["fogstart"]) / SKYBOX_SCALE)
-    assert float(cam_props["fogend"]) == pytest.approx(float(fog_props["fogend"]) / SKYBOX_SCALE)
+    assert float(cam_props["fogstart"]) == pytest.approx(float(fog_props["fogstart"]))
+    assert float(cam_props["fogend"]) == pytest.approx(float(fog_props["fogend"]))
     assert fog_props["farz"] == "-1"
 
     total_disps = sum(
@@ -265,8 +265,8 @@ def test_perimeter_seam_is_pure_rock_on_both_sides_and_fog_matches_world() -> No
     assert float(fog["fogend"]) > 0.5 * map_diag + sky_outer_radius
     assert 0.68 <= float(fog["fogmaxdensity"]) <= 0.75
     assert float(cam["fogmaxdensity"]) == pytest.approx(float(fog["fogmaxdensity"]))
-    assert float(cam["fogstart"]) == pytest.approx(float(fog["fogstart"]) / SKYBOX_SCALE)
-    assert float(cam["fogend"]) == pytest.approx(float(fog["fogend"]) / SKYBOX_SCALE)
+    assert float(cam["fogstart"]) == pytest.approx(float(fog["fogstart"]))
+    assert float(cam["fogend"]) == pytest.approx(float(fog["fogend"]))
     # 3D skybox uses shader-matched skybox blend material and emits skybox conifers/tree-cards + tools/toolsclip.
     from source.skybox_3d import SKYBOX_TERRAIN_MATERIAL
 
@@ -565,8 +565,8 @@ def test_skybox_3d_slope_blend_alpha_and_curvature_tree_filter_and_auto_horizon_
     cam = dict(sky3d.sky_camera.properties)
     assert cam["fogcolor"] == "176 188 202"
     assert cam["fogblend"] == "1"
-    assert float(cam["fogstart"]) == pytest.approx(4000.0 / SKYBOX_SCALE)
-    assert float(cam["fogend"]) == pytest.approx(28000.0 / SKYBOX_SCALE)
+    assert float(cam["fogstart"]) == pytest.approx(4000.0)
+    assert float(cam["fogend"]) == pytest.approx(28000.0)
 
     # Displacements have both grassy (< 80) and rocky (> 190) blend alpha values across the ring.
     all_alphas = [
@@ -662,3 +662,47 @@ def test_border_corrugation_dissolves_completely_within_512_hu_and_no_moat_behin
         assert prop.z_hu >= wl + 80.0
         assert prop.y_hu > -hy_co
 
+
+@pytest.mark.parametrize("open_edges", [("south",), ("north",), ("west",), ("east",), ("south", "east"), ("north", "south")])
+def test_skybox_ocean_covers_every_submerged_tile_outside_the_map(open_edges) -> None:
+    """The coastline continues past the map corners: no bare seabed wedge beside a closed edge."""
+
+    half = 4096.0
+    xs = np.linspace(-half, half, 33)
+    gx, gy = np.meshgrid(xs, xs)
+    toward = {"south": -gy, "north": gy, "west": -gx, "east": gx}
+    sea = np.max([toward[edge] for edge in open_edges], axis=0)
+    field = HeightField(np.clip(600.0 - 0.25 * (sea + half), 0.0, 600.0) - 60.0, 2 * half, 2 * half)
+    water_level = 200.0
+    geometry = build_skybox_3d(
+        field,
+        seed=5,
+        ids=DeterministicIdAllocator(first_id=1),
+        material="common/terrain/blend_grass01a_rock01a",
+        visgroup_id=7,
+        fog_enabled=False,
+        fog_color="180 190 200",
+        fog_start_hu=4000.0,
+        fog_end_hu=28000.0,
+        include_props=False,
+        water_level_hu=water_level,
+        open_water_edges=open_edges,
+        water_material="nature/sea_water",
+    )
+    boxes = []
+    for solid in geometry.solids:
+        if any(side.material == "nature/sea_water" for side in solid.sides):
+            points = [point for side in solid.sides for point in side.plane]
+            boxes.append((min(p.x for p in points), max(p.x for p in points), min(p.y for p in points), max(p.y for p in points)))
+    for index, a in enumerate(boxes):
+        for b in boxes[index + 1 :]:
+            overlap = min(a[1], b[1]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[2], b[2])
+            assert min(overlap) <= 1e-6, (a, b)
+    for tile in geometry.ring.tiles:
+        if float(tile.heights_hu.max()) >= water_level:
+            continue
+        cx = 0.5 * (tile.min_x_hu + tile.max_x_hu) / SKYBOX_SCALE
+        cy = 0.5 * (tile.min_y_hu + tile.max_y_hu) / SKYBOX_SCALE
+        if max(abs(cx), abs(cy)) * SKYBOX_SCALE <= half:
+            continue
+        assert any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, x1, y0, y1 in boxes), (cx, cy)

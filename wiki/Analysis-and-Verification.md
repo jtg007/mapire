@@ -52,7 +52,7 @@ After compiling a map and generating a `.nav` file, Mapire includes standalone C
 | **Navmesh Connectivity Check** | `python3 tools/check_nav.py map.nav --bsp map.bsp` | Verifies navmesh reachability between BE/NF bases and all resource nodes (`0 unreachable`). |
 | **Navmesh Overview Image** | `python3 tools/nav_overview.py map.nav --output nav.png` | Renders a color-coded top-down overview of walkable navmesh areas and links. |
 | **Material Audit** | `python3 tools/check_materials.py /path/to/Empires/empires` | Checks that referenced terrain materials and VTF textures exist in your game directory. |
-| **Multi-View Visual Capture** | `python3 tools/capture_map_views.py` | Captures overhead and angled verification renders for visual QA. |
+| **In-Game Screenshots** (Linux) | `python3 tools/capture_map_views.py --project map.project.json --output shots map.bsp` | Runs a private, headless Empires client (`gamescope` + `wine`) and takes real screenshots: overview, eye level, grass, base, border. |
 
 ---
 

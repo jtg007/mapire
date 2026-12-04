@@ -1424,6 +1424,7 @@ def generate_canyon(
             seed=seed,
             symmetry="point",
         )
+    relief_lift: np.ndarray | float = 0.0
     if settings.floor_relief_hu > 0.0:
         # D-116: swells on the corridor floor only (weight factor^2 fades to 0 on the walls); pads stay level.
         relief = smooth_value_noise(
@@ -1449,7 +1450,8 @@ def generate_canyon(
                 seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=True, outward_damp=p_damp,
             )
             pad_weight = np.minimum(pad_weight, 1.0 - org * p_damp)
-        heights = heights + float(settings.floor_relief_hu) * relief * factor * factor * pad_weight
+        relief_lift = float(settings.floor_relief_hu) * relief * factor * factor * pad_weight
+        heights = heights + relief_lift
     # Never classify the decorative 3D-skybox vista pass at the map border as playable intent.
     intent = play_factor >= 0.5
     # D-122: smooth everything, then flatten open junction basins and the protected pads back to target levels.
@@ -1527,18 +1529,25 @@ def generate_canyon(
     if route_clear_dist_hu is not None and float(settings.terrain_height_hu) > 0.0:
         # Re-enforce the width-proportional mesa/ridge ceiling softly after roughness/erosion/terracing
         # so rocky wall relief never re-inflates narrow divider islands into sharp sugarloaf spires.
-        heights = shape_inner_islands_as_mesas(
-            heights,
-            floor_base_z,
-            route_clear_dist_hu,
-            wall,
-            world_width_hu,
-            world_height_hu,
-            sampling,
-            terrain_height_hu=float(settings.terrain_height_hu),
-            seed=seed,
-            symmetry="point",
-        )
+        def _shape_islands(field: np.ndarray) -> np.ndarray:
+            return shape_inner_islands_as_mesas(
+                field,
+                floor_base_z,
+                route_clear_dist_hu,
+                wall,
+                world_width_hu,
+                world_height_hu,
+                sampling,
+                terrain_height_hu=float(settings.terrain_height_hu),
+                seed=seed,
+                symmetry="point",
+            )
+
+        shaped = _shape_islands(heights)
+        if return_intent and settings.floor_relief_hu > 0.0:
+            # The mesa ceiling compresses the swells; keep only the lift that survives it.
+            relief_lift = shaped - _shape_islands(heights - relief_lift)
+        heights = shaped
     if settings.floor_hills_hu > 0.0 and routes:
         # Mounds only on open ground: the route centre lane and every pad or basin stay flat.
         # Taper smoothly into the cliff foot (instead of a hard binary cutoff at factor == 0.99)
@@ -1703,7 +1712,9 @@ def generate_canyon(
         # slopes (aligned with final smooth walls so walkability never creates 1-cell foot spikes),
         # while keeping the clipped outer 3D-skybox vista pass unwalkable.
         if float(settings.terrain_height_hu) > 0.0:
-            low_talus = (heights - floor_base_z) <= 0.22 * float(settings.terrain_height_hu)
+            # Floor swells must not decide walkability: measure the landform below the relief, otherwise
+            # a gentle divider hill crosses the cap and the walkability pass raises it into a cliff.
+            low_talus = (heights - relief_lift - floor_base_z) <= 0.22 * float(settings.terrain_height_hu)
             if vista_cut is not None:
                 low_talus = low_talus & ((vista_cut < 0.15) | (play_factor >= 0.5))
             intent = intent | low_talus

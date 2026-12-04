@@ -31,7 +31,6 @@ from core.skybox_settings import (
     DEFAULT_FOG_MAX_DENSITY,
     clamp_fog_max_density,
     derive_secondary_fog_color,
-    scale_skybox_fog_distances,
     sun_fog_direction,
 )
 from .skybox_2d import SkyboxAtmosphere
@@ -228,23 +227,15 @@ def patch_vmf_skybox_text(
             set_keys(entity, label, entity_values)
 
     # Synchronize every sky_camera mathematically with env_fog_controller (exact colors, blend, dir,
-    # density, and /scale distances) so 3D-skybox horizons never show a color or haze break.
+    # density, and distances in world units; the engine applies the skybox scale) so 3D-skybox horizons never show a color or haze break.
     if apply_atmosphere and "env_fog_controller" in targets:
         base_fog = targets["env_fog_controller"]
         for entity in by_class.get("sky_camera", []):
             label = f"sky_camera#{_first_value(entity, 'id') or '?'}"
             cam_values = dict(base_fog)
-            raw_scale = _first_value(entity, "scale")
-            try:
-                cam_scale = float(raw_scale) if raw_scale is not None else 16.0
-                if cam_scale <= 0.0:
-                    cam_scale = 16.0
-            except ValueError:
-                cam_scale = 16.0
             if fog_start_world is not None and fog_end_world is not None:
-                sky_fs, sky_fe = scale_skybox_fog_distances(fog_start_world, fog_end_world, scale=cam_scale)
-                cam_values["fogstart"] = format_float(sky_fs)
-                cam_values["fogend"] = format_float(sky_fe)
+                cam_values["fogstart"] = format_float(fog_start_world)
+                cam_values["fogend"] = format_float(fog_end_world)
             set_keys(entity, label, cam_values)
 
     yaw = format_float(float(atmosphere.sun_yaw_degrees))

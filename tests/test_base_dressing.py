@@ -97,12 +97,14 @@ def test_canyon_surface_grounds_bases_and_roads_with_seamless_dirt_while_keeping
     assert surface.material == SEAMLESS_CLIFF_GRASS_MATERIAL
     assert surface.path_material == SEAMLESS_DIRT_GRASS_MATERIAL
     assert surface.path_mask is not None
-    assert surface.alpha_mask is not None
+    assert surface.alpha_mask is not None and surface.path_alpha_mask is not None
 
     # Base yards have worn dirt alpha >= 0.55 (suppressing %detailtype grass tufts in the base).
     for base in (committed.be_base, committed.nf_base):
         assert base is not None
-        assert surface.alpha_mask.sample_world(base.x, base.y) >= 0.55
+        assert surface.path_alpha_mask.sample_world(base.x, base.y) >= 0.55
+        # Worn dirt lives in the path blend only; the cliff blend must not paint rock onto the yard.
+        assert surface.alpha_mask.sample_world(base.x, base.y) <= 0.05
 
     # Exported VMF uses both seamless dirt (flat bases/roads) and seamless cliff (walls/hills).
     doc = build_empires_starter_document(committed, terrain, DEFAULT_EMPIRES_STARTER_PROFILE).require_document()
@@ -120,5 +122,5 @@ def test_default_lighting_balance_lifts_cool_ambient_and_rotates_sun() -> None:
     amb_parts = [int(v) for v in DEFAULT_EMPIRES_STARTER_PROFILE.ambient_light.split()]
     assert amb_parts[3] >= 200
     assert amb_parts[2] > amb_parts[0]  # cool blue-tinted shadow fill
-    assert DEFAULT_EMPIRES_STARTER_PROFILE.sun_yaw_degrees == 138.0
-    assert DEFAULT_EMPIRES_STARTER_PROFILE.sun_pitch_degrees == -28.0
+    assert DEFAULT_EMPIRES_STARTER_PROFILE.sun_yaw_degrees == 142.0
+    assert DEFAULT_EMPIRES_STARTER_PROFILE.sun_pitch_degrees == -46.0

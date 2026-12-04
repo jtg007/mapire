@@ -120,19 +120,6 @@ def balance_sun_and_ambient(sun_light: str, ambient_light: str) -> tuple[str, st
     return (f"{format_rgb(wr, wg, wb)} {s_bright}", f"{format_rgb(cr, cg, cb)} {a_bright}")
 
 
-def scale_skybox_fog_distances(
-    fog_start_hu: float,
-    fog_end_hu: float,
-    *,
-    scale: float = 16.0,
-) -> tuple[float, float]:
-    """Scale world-space fog distances by ``1 / scale`` for Source ``sky_camera``."""
-
-    if scale <= 0.0 or not math.isfinite(scale):
-        raise ValueError("scale must be finite and > 0")
-    return (float(fog_start_hu) / float(scale), float(fog_end_hu) / float(scale))
-
-
 def derive_tonemap_setup(
     sun_pitch_degrees: float = -46.0,
     *,
@@ -257,13 +244,6 @@ class SkyboxSettings:
 
         return balance_sun_and_ambient(self.sun_light, self.ambient_light)
 
-    def sky_camera_fog_distances(
-        self, fog_start_hu: float, fog_end_hu: float, *, scale: float = 16.0
-    ) -> tuple[float, float]:
-        """Return exact ``/ scale`` fog distances for ``sky_camera``."""
-
-        return scale_skybox_fog_distances(fog_start_hu, fog_end_hu, scale=scale)
-
     def tonemap_setup(self) -> dict[str, float]:
         """Return subtle ``env_tonemap_controller`` parameters tuned to this skybox."""
 
@@ -289,6 +269,5 @@ __all__ = [
     "derive_tonemap_setup",
     "format_rgb",
     "parse_rgb",
-    "scale_skybox_fog_distances",
     "sun_fog_direction",
 ]

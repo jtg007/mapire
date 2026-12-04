@@ -19,6 +19,9 @@ from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import format_float
 
 
+FOLIAGE_KINDS = frozenset({"tree", "tree_small", "bush"})
+
+
 @dataclass(frozen=True)
 class PropModel:
     model: str
@@ -33,8 +36,8 @@ _ROCKS = "models/canyonrocks/"
 _RAPPE = "models/custom/rappe/props_foliage/trees/"
 _FOLIAGE = "models/common/props_foliage/"
 
-# Hull radii (HU, from the studio headers): fir01 138, fir03 221, pine01 233, pine02 190, orex 210,
-# lighttree04a 254, 04b 249, 04c 267, poplar01a 130; fir02 80, fir04 129;
+# Hull radii (HU, from the studio headers): fir01 138, fir03 221, pine01 233, pine02 190,
+# orex 210, poplar01a 130; fir02 80, fir04 129;
 # cluster01b 444 (446x888), cluster02a 303, 02b 286, 02c 249, rocklarge_a 314, b 217, c 298;
 # cluster03a 151, 03b 162, 03c 144, rockmedium_vara 75.
 #
@@ -43,6 +46,8 @@ _FOLIAGE = "models/common/props_foliage/"
 #   into snow-white speckles on sunlit cliff rims -> replaced by lush clean conifers & broadleaf trees.
 # - ``shrubs/bigbush1a.mdl``: pale cream-white speckled leaves + bare gray twigs -> replaced by lush
 #   green ``bigbush2a``, ``lake/busha/b/c``, and ``lake/ferna/b``.
+# - ``trees/lighttree04a/b/c.mdl``: their ``treeBranch_oak01*`` leaf cards stay pitch black in-game even with
+#   ``disableselfshadowing`` + ``ignorenormals`` -> ``tree_orex_static`` is the broadleaf tree.
 # - ``canyonrocks/rockcliff_cluster*`` skin=0 uses ``rockcliff02a`` (cold gray + broken ``$ssbump 1``
 #   on VertexLitGeneric!). Always use skin=2 (``rockcliff02c``, warm brown canyon sandstone) on warm
 #   biomes or skin=3 (``rockcliff02d``, neutral granite) on cool biomes.
@@ -60,9 +65,6 @@ PROP_MODELS: dict[str, tuple[PropModel, ...]] = {
         PropModel(_RAPPE + "rappe_pine02.mdl", -28.0, skin=0),
         PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, skin=0),
         PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, skin=1),
-        PropModel(_FOLIAGE + "trees/lighttree04a.mdl", -22.0, skin=0),
-        PropModel(_FOLIAGE + "trees/lighttree04b.mdl", -22.0, skin=0),
-        PropModel(_FOLIAGE + "trees/lighttree04c.mdl", -22.0, skin=0),
     ),
     "tree_small": (
         PropModel(_RAPPE + "rappe_fir02.mdl", -18.0, skin=0),
@@ -106,9 +108,6 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
             PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, skin=3),
         ),
         "tree": (
-            PropModel(_FOLIAGE + "trees/lighttree04a.mdl", -24.0),
-            PropModel(_FOLIAGE + "trees/lighttree04b.mdl", -24.0),
-            PropModel(_FOLIAGE + "trees/lighttree04c.mdl", -24.0),
             PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, skin=0),
             PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, skin=1),
             PropModel(_RAPPE + "rappe_pine01.mdl", -30.0, skin=0),
@@ -395,6 +394,10 @@ def build_prop_entities(
             )
         if entry.fade_max_hu > 0.0:
             properties += [("fademindist", format_float(entry.fade_min_hu)), ("fademaxdist", format_float(entry.fade_max_hu))]
+        if placement.kind_id in FOLIAGE_KINDS:
+            # VRAD runs with -StaticPropPolys: leaf cards otherwise shadow themselves and the back-facing
+            # half of every crown bakes to black (measured in-game, 2026-12-04).
+            properties += [("disableselfshadowing", "1"), ("ignorenormals", "1")]
         if entry.no_shadow:
             properties.append(("disableshadows", "1"))
         entities.append(VMFEntity(entity_id=prop_id, classname="prop_static", properties=tuple(properties)))
