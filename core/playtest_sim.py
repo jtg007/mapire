@@ -367,7 +367,7 @@ def create_playtest_state(
         )
         if submerged:
             traction = TractionState.FLOODED
-        elif probe.belly_clearance_hu < -6.0:
+        elif probe.belly_clearance_hu < -8.0:
             traction = TractionState.HIGH_CENTERED
         elif abs(hr) >= vspec.rollover_angle_deg:
             traction = TractionState.TIPPING
@@ -612,6 +612,122 @@ def step_playtest(
     return cur
 
 
+def find_playtest_spawn_point(
+    world: PlaytestWorld,
+    mode: PlaytestMode,
+    *,
+    anchor_xy: tuple[float, float] | None = None,
+    look_target_xy: tuple[float, float] = (0.0, 0.0),
+    vehicle_id: str = DEFAULT_VEHICLE_ID,
+) -> tuple[float, float, float]:
+    """Find a flat, dry, unobstructed spawn beside ``anchor_xy`` facing ``look_target_xy``.
+
+    When ``anchor_xy`` is provided (typically the matching BE/NF Base), searches
+    apron rings outside the starter base buildings preferring the open forward
+    lane toward ``look_target_xy``. Falls back to the flattest dry spot around
+    ``look_target_xy`` if no base anchor is present.
+    """
+
+    vspec = get_vehicle_spec(vehicle_id)
+    is_tank = mode is PlaytestMode.TANK
+    radius = vspec.radius_hu if is_tank else INFANTRY_RADIUS_HU
+    tx, ty = float(look_target_xy[0]), float(look_target_xy[1])
+
+    def _yaw_toward(px: float, py: float, target_x: float, target_y: float, fallback: float) -> float:
+        dx = target_x - px
+        dy = target_y - py
+        if math.hypot(dx, dy) > 1.0:
+            return _normalize_angle(math.degrees(math.atan2(dx, dy)))
+        return _normalize_angle(fallback)
+
+    if anchor_xy is not None:
+        ax, ay = float(anchor_xy[0]), float(anchor_xy[1])
+        base_yaw = _yaw_toward(ax, ay, tx, ty, 0.0)
+        radii = (440.0, 620.0, 820.0, 1050.0, 1300.0) if is_tank else (320.0, 480.0, 680.0, 920.0)
+        angle_offsets = (0.0, 25.0, -25.0, 50.0, -50.0, 75.0, -75.0, 110.0, -110.0, 145.0, -145.0, 180.0)
+        min_clear = 260.0 if is_tank else 180.0
+    else:
+        ax, ay = tx, ty
+        base_yaw = _yaw_toward(ax, ay, 0.0, 0.0, 0.0)
+        radii = (0.0, 280.0, 560.0, 900.0, 1300.0)
+        angle_offsets = (0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0)
+        min_clear = 0.0
+
+    best_spawn = (ax, ay, base_yaw)
+    best_score = float("inf")
+    for r in radii:
+        offsets = (0.0,) if r == 0.0 else angle_offsets
+        for ang_off in offsets:
+            cand_ang = _normalize_angle(base_yaw + ang_off)
+            dx_dir, dy_dir = _forward_xy(cand_ang)
+            raw_x = ax + dx_dir * r
+            raw_y = ay + dy_dir * r
+            cx, cy, hit_edge = world.clamp_world_xy(raw_x, raw_y, radius)
+            cx, cy = world.resolve_obstacles_xy(cx, cy, radius)
+            cx, cy, hit_edge2 = world.clamp_world_xy(cx, cy, radius)
+            yaw = _yaw_toward(cx, cy, tx, ty, base_yaw) if anchor_xy is not None else _yaw_toward(cx, cy, 0.0, 0.0, base_yaw)
+            dist_anchor = math.hypot(cx - ax, cy - ay)
+
+            if is_tank:
+                probe = _probe_vehicle_ground(world, cx, cy, yaw, vspec)
+                fx, fy = _forward_xy(yaw)
+                ahead_slope = world.sample_ground(cx + fx * 220.0, cy + fy * 220.0).slope_deg
+                flooded = (
+                    world.water_level_hu is not None
+                    and (world.water_level_hu - probe.z_support) > vspec.max_ford_depth_hu
+                )
+                ideal = (
+                    not flooded
+                    and probe.effective_slope_deg <= 12.0
+                    and ahead_slope <= 22.0
+                    and probe.belly_clearance_hu >= 6.0
+                    and probe.wheel_contact >= 0.90
+                    and dist_anchor >= min_clear
+                    and not (hit_edge or hit_edge2)
+                )
+                if ideal and abs(ang_off) <= 50.0:
+                    return (cx, cy, yaw)
+                score = (
+                    probe.effective_slope_deg
+                    + 0.35 * ahead_slope
+                    + (140.0 if flooded else 0.0)
+                    + (95.0 if probe.belly_clearance_hu < 0.0 else 0.0)
+                    + (45.0 if probe.wheel_contact < 0.85 else 0.0)
+                    + (40.0 if dist_anchor < min_clear else 0.0)
+                    + (25.0 if (hit_edge or hit_edge2) else 0.0)
+                    + abs(ang_off) * 0.08
+                    + r * 0.012
+                )
+            else:
+                ground = world.sample_ground(cx, cy)
+                submerged = (
+                    world.water_level_hu is not None
+                    and (world.water_level_hu - ground.z_hu) > INFANTRY_WATER_WADE_DEPTH_HU
+                )
+                ideal = (
+                    not submerged
+                    and ground.slope_deg <= 16.0
+                    and dist_anchor >= min_clear
+                    and not (hit_edge or hit_edge2)
+                )
+                if ideal and abs(ang_off) <= 50.0:
+                    return (cx, cy, yaw)
+                score = (
+                    ground.slope_deg
+                    + (120.0 if submerged else 0.0)
+                    + (35.0 if dist_anchor < min_clear else 0.0)
+                    + (20.0 if (hit_edge or hit_edge2) else 0.0)
+                    + abs(ang_off) * 0.06
+                    + r * 0.010
+                )
+
+            if score < best_score:
+                best_score = score
+                best_spawn = (cx, cy, yaw)
+
+    return best_spawn
+
+
 def unstuck_vehicle(state: PlaytestState, world: PlaytestWorld) -> PlaytestState:
     """Find the nearest non-beached, drivable terrain spot around ``state`` (``R`` unstuck key)."""
 
@@ -783,6 +899,7 @@ __all__ = [
     "VehicleSpec",
     "adjust_tank_follow_camera",
     "create_playtest_state",
+    "find_playtest_spawn_point",
     "get_vehicle_spec",
     "playtest_camera_pose",
     "step_playtest",

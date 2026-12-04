@@ -59,7 +59,7 @@ from core import (
     apply_sculpt_strokes,
     plateau_target_height_hu,
 )
-from core.playtest_sim import PlaytestMode, PlaytestWorld
+from core.playtest_sim import PlaytestMode, PlaytestWorld, find_playtest_spawn_point, get_vehicle_spec
 from core.props import PROP_KINDS
 from core.scene import SceneBackend, TriangleMeshData
 from source.empires_starter import EmpiresStarterProfile
@@ -3212,6 +3212,11 @@ class _GLCanvas3D(QWidget):
             self._fly_timer.stop()
         super().keyReleaseEvent(event)
 
+    def focusNextPrevChild(self, next_child: bool) -> bool:  # noqa: N802 - Qt API name
+        if self._playtest_active:
+            return False
+        return super().focusNextPrevChild(next_child)
+
     def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API name
         self._keys_down.clear()
         self._fly_timer.stop()
@@ -3445,6 +3450,7 @@ class TerrainViewport3D(QWidget):
         self.playtest_bar = PlaytestModeBar(self.header_bar)
         self.playtest_bar.mode_requested.connect(self.set_playtest_mode)
         self.playtest_bar.vehicle_selected.connect(self.set_playtest_vehicle)
+        self.playtest_bar.vehicle_menu.aboutToHide.connect(self._restore_playtest_focus)
         hdr_layout.addWidget(self.playtest_bar, 0)
 
         hdr_layout.addStretch(1)
@@ -4923,6 +4929,50 @@ class TerrainViewport3D(QWidget):
             obstacles=obstacles,
         )
 
+    def _restore_playtest_focus(self) -> None:
+        if self._playtest.active:
+            QTimer.singleShot(0, self.canvas.setFocus)
+
+    def _default_playtest_spawn(
+        self,
+        world: PlaytestWorld,
+        mode: PlaytestMode,
+        vehicle_id: str,
+    ) -> tuple[float, float, float]:
+        """Compute a flat, unobstructed base-adjacent spawn facing the enemy base / map center."""
+
+        want_faction = get_vehicle_spec(vehicle_id).faction if mode is PlaytestMode.TANK else "BE"
+        be_xy: tuple[float, float] | None = None
+        nf_xy: tuple[float, float] | None = None
+
+        be_backend = self.canvas._scene_backend
+        if be_backend is not None and not be_backend.capabilities.supports_procedural_generation:
+            for anchor in be_backend.analysis_anchors().bases:
+                if anchor.faction == "BE" and be_xy is None:
+                    be_xy = (float(anchor.x), float(anchor.y))
+                elif anchor.faction == "NF" and nf_xy is None:
+                    nf_xy = (float(anchor.x), float(anchor.y))
+        elif self._state is not None:
+            if self._state.be_base is not None:
+                be_xy = (float(self._state.be_base.x), float(self._state.be_base.y))
+            if self._state.nf_base is not None:
+                nf_xy = (float(self._state.nf_base.x), float(self._state.nf_base.y))
+
+        if want_faction == "NF":
+            anchor_xy = nf_xy if nf_xy is not None else be_xy
+            look_xy = be_xy if (nf_xy is not None and be_xy is not None) else (0.0, 0.0)
+        else:
+            anchor_xy = be_xy if be_xy is not None else nf_xy
+            look_xy = nf_xy if (be_xy is not None and nf_xy is not None) else (0.0, 0.0)
+
+        return find_playtest_spawn_point(
+            world,
+            mode,
+            anchor_xy=anchor_xy,
+            look_target_xy=look_xy,
+            vehicle_id=vehicle_id,
+        )
+
     @property
     def playtest_mode(self) -> PlaytestMode:
         return self._playtest.mode
@@ -4952,12 +5002,19 @@ class TerrainViewport3D(QWidget):
             self.playtest_bar.set_mode(PlaytestMode.EDITOR)
             return
 
-        if not self._playtest.active:
+        entering_fresh = not self._playtest.active
+        if entering_fresh:
             self._cancel_active_gesture()
             self._playtest_saved_z_scale = float(self.canvas.z_scale)
             self.canvas.z_scale = 1.0
             self.z_scale_button.setText("Height 1×")
             self.canvas._shadow_map.mark_dirty()
+
+        spawn_yaw_deg: float | None = None
+        if entering_fresh and spawn_xy is None:
+            sx, sy, spawn_yaw_deg = self._default_playtest_spawn(world, mode, self._playtest.vehicle_id)
+            spawn_xy = (sx, sy)
+
         self._playtest_world = world
         self.canvas.set_playtest_mouselook(True, unlocked=False)
         self.cursor_hud.setVisible(False)
@@ -4966,12 +5023,14 @@ class TerrainViewport3D(QWidget):
             world,
             self.canvas.camera,
             spawn_xy=spawn_xy,
+            spawn_yaw_deg=spawn_yaw_deg,
             z_scale=1.0,
         )
         self._playtest_timer.setInterval(16)
         if not self._playtest_timer.isActive():
             self._playtest_timer.start()
         self.canvas.setFocus()
+        QTimer.singleShot(0, self.canvas.setFocus)
         self.canvas.camera_changed.emit()
         self._position_floating()
         self.canvas._mark_dirty_and_update()
@@ -4990,6 +5049,7 @@ class TerrainViewport3D(QWidget):
                 vehicle_id=vehicle_id,
             )
             self.canvas.setFocus()
+            QTimer.singleShot(0, self.canvas.setFocus)
             self.canvas.camera_changed.emit()
             self._position_floating()
             self.canvas._mark_dirty_and_update()

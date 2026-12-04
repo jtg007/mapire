@@ -350,6 +350,7 @@ class PlaytestModeBar(QFrame):
         for mode, label, tip in specs:
             btn = QToolButton(self)
             btn.setObjectName("mapLayerButton")
+            btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setCheckable(True)
             btn.setText(label)
             btn.setToolTip(tip)
@@ -378,6 +379,7 @@ class PlaytestModeBar(QFrame):
 
         self.vehicle_button = QToolButton(self)
         self.vehicle_button.setObjectName("mapLayerButton")
+        self.vehicle_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.vehicle_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.vehicle_button.setMenu(self.vehicle_menu)
         self.vehicle_button.setToolTip("Select any Empires BE or NF vehicle to test-drive in 3D.")
@@ -561,6 +563,7 @@ class PlaytestController3D(QObject):
         camera: OrbitFlyCamera,
         *,
         spawn_xy: tuple[float, float] | None = None,
+        spawn_yaw_deg: float | None = None,
         z_scale: float = 1.0,
         vehicle_id: str | None = None,
     ) -> PlaytestState | None:
@@ -581,13 +584,13 @@ class PlaytestController3D(QObject):
         )
         if self.state is not None and spawn_xy is None:
             sx, sy = self.state.x, self.state.y
-            yaw = self.state.turret_yaw_deg
+            yaw = float(spawn_yaw_deg) if spawn_yaw_deg is not None else self.state.turret_yaw_deg
         elif spawn_xy is not None:
             sx, sy = float(spawn_xy[0]), float(spawn_xy[1])
-            yaw = float(camera.yaw_deg)
+            yaw = float(spawn_yaw_deg) if spawn_yaw_deg is not None else float(camera.yaw_deg)
         else:
             sx, sy = float(camera.target_x), float(camera.target_y)
-            yaw = float(camera.yaw_deg)
+            yaw = float(spawn_yaw_deg) if spawn_yaw_deg is not None else float(camera.yaw_deg)
 
         self.mode = mode
         self.state = create_playtest_state(

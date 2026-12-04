@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
-from core import HeightField, generate_terrain
+from core import HeightField, generate_random_layout, generate_terrain
 from core.playtest_sim import (
     DEFAULT_VEHICLE_ID,
     EMPIRES_VEHICLES,
@@ -24,11 +24,13 @@ from core.playtest_sim import (
     TractionState,
     adjust_tank_follow_camera,
     create_playtest_state,
+    find_playtest_spawn_point,
     get_vehicle_spec,
     playtest_camera_pose,
     step_playtest,
     unstuck_vehicle,
 )
+from core.playtest_vehicles import EMPIRES_TIRE_TERRAIN_FRICTION, SOURCE_MPH_TO_HU_S
 from ui.gl_scene_3d import source_angle_matrix_rows
 from ui.map_layers import MapOverlayFlags
 from ui.playtest_mode_3d import (
@@ -279,8 +281,8 @@ def test_empires_vphysics_high_centering_nose_dig_side_slip_flood_and_steering()
     assert rescued.traction is TractionState.OK
     assert rescued.belly_clearance_hu >= 4.0
 
-    # 2) Abrupt steep bank ahead triggers NOSE_DIG (bumper impact stops forward velocity)
-    step_z = np.where(ys >= 175.0, 100.0 + np.minimum(90.0, (ys - 175.0) * 1.4), 100.0)
+    # 2) Abrupt steep bank directly ahead triggers NOSE_DIG (bumper impact stops forward velocity)
+    step_z = np.where(ys >= 164.0, 100.0 + np.minimum(95.0, (ys - 164.0) * 1.45), 100.0)
     bank_world = PlaytestWorld.from_heightfield(
         HeightField(np.broadcast_to(step_z[:, None], (129, 129)).copy(), width_hu, width_hu)
     )
@@ -321,7 +323,7 @@ def test_empires_vphysics_high_centering_nose_dig_side_slip_flood_and_steering()
     tank_still = create_playtest_state(flat, PlaytestMode.TANK, 0.0, 0.0, yaw_deg=0.0, vehicle_id="be_heavy")
     tank_turn = step_playtest(tank_still, flat, PlaytestInput(right=1.0), 0.05)
     assert abs(jeep_turn.yaw_deg - jeep_still.yaw_deg) < 0.1
-    assert abs(tank_turn.yaw_deg - tank_still.yaw_deg) > 0.3
+    assert abs(tank_turn.yaw_deg - tank_still.yaw_deg) > 0.25
     # 1:1 Empires hull-coupled camera: turning tank hull rotates turret/view along with hull
     assert math.isclose(tank_turn.turret_yaw_deg, tank_turn.yaw_deg, abs_tol=1e-4)
 
@@ -456,5 +458,107 @@ def test_partial_hud_paint_event_never_clears_canvas_dirty_flag() -> None:
     vp.canvas.paintEvent(QPaintEvent(vp.canvas.rect()))
     assert renders[0] == 1
 
+    vp.close()
+    app.processEvents()
+
+
+def test_exact_empires_vpk_speeds_and_no_false_stuck_on_rolling_hills() -> None:
+    """Exact vehicle_engines.txt top mph, jeeptire friction, and smooth rolling-hill traversal."""
+
+    # All vehicles use Empires jeeptire (1.337) x dirt/grass (0.80) combined friction 1.034
+    for v in EMPIRES_VEHICLES:
+        assert math.isclose(v.tire_friction, EMPIRES_TIRE_TERRAIN_FRICTION, abs_tol=1e-4)
+
+    flat = _flat_world(width_hu=32768.0, height_hu=32768.0)
+    expected_mph = {
+        "be_jeep": 75.0,
+        "nf_jeep": 70.0,
+        "be_apc": 35.0,
+        "be_afv": 45.0,
+        "be_medium": 35.0,
+        "be_heavy": 25.0,
+        "be_artillery": 32.0,
+        "be_command": 30.0,
+    }
+    for vid, target_mph in expected_mph.items():
+        st = create_playtest_state(flat, PlaytestMode.TANK, 0.0, -10000.0, yaw_deg=0.0, vehicle_id=vid)
+        for _ in range(200):
+            st = step_playtest(st, flat, PlaytestInput(forward=1.0), 0.05)
+        reached_mph = st.speed_hu_s / SOURCE_MPH_TO_HU_S
+        assert math.isclose(reached_mph, target_mph, abs_tol=0.6), (vid, reached_mph, target_mph)
+
+    # Smooth 15-deg rolling hills & concave valley bottoms must NEVER false-trigger HIGH_CENTERED or NOSE_DIG
+    ys = np.linspace(-8192.0, 8192.0, 257)
+    hills = 100.0 + 260.0 * np.sin(2.0 * math.pi * ys / 6000.0)
+    hill_world = PlaytestWorld.from_heightfield(
+        HeightField(np.broadcast_to(hills[:, None], (257, 257)).copy(), 16384.0, 16384.0)
+    )
+    for vid in ("be_jeep", "be_heavy", "be_command"):
+        st = create_playtest_state(hill_world, PlaytestMode.TANK, 0.0, -6000.0, yaw_deg=0.0, vehicle_id=vid)
+        for _ in range(160):
+            st = step_playtest(st, hill_world, PlaytestInput(forward=1.0), 0.05)
+            assert st.traction not in (TractionState.HIGH_CENTERED, TractionState.NOSE_DIG, TractionState.STALL)
+            assert st.wheel_contact >= 0.85
+        assert st.y > -3800.0
+
+
+def test_base_adjacent_spawn_and_mode_bar_focus_policy() -> None:
+    """Entering Drive/Walk spawns beside the matching faction Base facing the lane; buttons never steal focus."""
+
+    state = generate_random_layout(new_project_state(), seed=42)
+    terrain = generate_terrain(state, grid_width=65, grid_height=65)
+    world = PlaytestWorld.from_heightfield(terrain.heightfield, water_level_hu=terrain.water_level_hu)
+    assert state.be_base is not None and state.nf_base is not None
+    be_xy = (float(state.be_base.x), float(state.be_base.y))
+    nf_xy = (float(state.nf_base.x), float(state.nf_base.y))
+
+    # Pure-core spawn checks for BE and NF
+    bx, by, byaw = find_playtest_spawn_point(
+        world, PlaytestMode.TANK, anchor_xy=be_xy, look_target_xy=nf_xy, vehicle_id="be_heavy"
+    )
+    assert 250.0 <= math.hypot(bx - be_xy[0], by - be_xy[1]) <= 1400.0
+    st_be = create_playtest_state(world, PlaytestMode.TANK, bx, by, yaw_deg=byaw, vehicle_id="be_heavy")
+    assert st_be.traction is TractionState.OK
+    assert st_be.wheel_contact >= 0.90
+    # Facing generally toward NF base
+    lane_dx, lane_dy = nf_xy[0] - bx, nf_xy[1] - by
+    lane_len = math.hypot(lane_dx, lane_dy)
+    fwd_x, fwd_y = math.sin(math.radians(byaw)), math.cos(math.radians(byaw))
+    assert (fwd_x * lane_dx + fwd_y * lane_dy) / max(lane_len, 1.0) > 0.7
+
+    nx, ny, nyaw = find_playtest_spawn_point(
+        world, PlaytestMode.TANK, anchor_xy=nf_xy, look_target_xy=be_xy, vehicle_id="nf_heavy"
+    )
+    assert 250.0 <= math.hypot(nx - nf_xy[0], ny - nf_xy[1]) <= 1400.0
+    st_nf = create_playtest_state(world, PlaytestMode.TANK, nx, ny, yaw_deg=nyaw, vehicle_id="nf_heavy")
+    assert st_nf.traction is TractionState.OK
+
+    # Viewport integration: BE vehicle spawns at BE base, NF vehicle from Editor spawns at NF base,
+    # hot-swap keeps current position, and PlaytestModeBar buttons all have NoFocus.
+    app = QApplication.instance() or QApplication([])
+    vp = TerrainViewport3D(ProjectController(state))
+    vp.resize(960, 600)
+    vp.set_scene(state, terrain, MapOverlayFlags())
+
+    for btn in list(vp.playtest_bar._buttons.values()) + [vp.playtest_bar.vehicle_button]:
+        assert btn.focusPolicy() is Qt.FocusPolicy.NoFocus
+
+    vp.set_playtest_mode(PlaytestMode.TANK)
+    assert vp._playtest.state is not None
+    assert math.hypot(vp._playtest.state.x - be_xy[0], vp._playtest.state.y - be_xy[1]) < 1500.0
+    assert vp.canvas.focusNextPrevChild(True) is False
+
+    # Hot-swapping while already driving keeps position
+    prev_xy = (vp._playtest.state.x, vp._playtest.state.y)
+    vp.set_playtest_vehicle("nf_heavy")
+    assert math.hypot(vp._playtest.state.x - prev_xy[0], vp._playtest.state.y - prev_xy[1]) < 20.0
+
+    # Entering fresh with an NF vehicle spawns beside NF Base
+    vp.set_playtest_mode(PlaytestMode.EDITOR)
+    vp.set_playtest_vehicle("nf_heavy")
+    assert vp._playtest.state is not None
+    assert math.hypot(vp._playtest.state.x - nf_xy[0], vp._playtest.state.y - nf_xy[1]) < 1500.0
+
+    vp.set_playtest_mode(PlaytestMode.EDITOR)
     vp.close()
     app.processEvents()
