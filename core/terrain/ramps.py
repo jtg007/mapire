@@ -17,8 +17,9 @@ import math
 
 import numpy as np
 
-from ..layout import Point2D, Route
+from ..layout import EndpointKind, Point2D, Route
 from .heightfield import GridSampling
+from .road import effective_endpoint_radii
 
 DEFAULT_RAMP_MAX_SLOPE_DEG = 18.0
 DEFAULT_BANK_SLOPE_DEG = 38.0
@@ -109,13 +110,16 @@ def _balanced_grade_profile(
     max_grade_degrees: float,
     *,
     monotonic_ramp: bool = False,
+    r_start: float = 0.0,
+    r_end: float = 0.0,
 ) -> np.ndarray:
     """Compute an O(N), reversal-symmetric, C1-smooth grade-limited longitudinal profile.
 
     Uses the exact midpoint of the upper-cut and lower-fill Lipschitz envelopes:
     - Guarantees ``|dz/ds| <= tan(eff_grade)`` everywhere in one deterministic pass.
     - Balances cut and fill equally across cliff lips and toes.
-    - Preserves ``z[0] == z0`` and ``z[-1] == z1`` with smooth vertical ease curves.
+    - Preserves ``z[0] == z0`` and ``z[-1] == z1`` with smooth vertical ease curves,
+      keeping ``[0, r_start]`` flat at ``z0`` and ``[L - r_end, L]`` flat at ``z1``.
     - Exact identity wherever ``z_raw`` already meets the slope limit.
     """
 
@@ -123,6 +127,29 @@ def _balanced_grade_profile(
     total = float(stations[-1] - stations[0])
     if n < 2 or total <= 1e-6:
         return np.full(n, 0.5 * (z0 + z1), dtype=np.float64)
+
+    rs, re = effective_endpoint_radii(total, r_start, r_end)
+    if rs > 0.0 or re > 0.0:
+        s0 = float(stations[0])
+        rel_s = stations - s0
+        i0 = int(np.searchsorted(rel_s, rs, side="right")) - 1
+        i0 = max(0, min(i0, n - 2))
+        i1 = int(np.searchsorted(rel_s, total - re, side="left"))
+        i1 = max(i0 + 1, min(i1, n - 1))
+        out = np.empty(n, dtype=np.float64)
+        out[: i0 + 1] = z0
+        out[i1:] = z1
+        if i1 > i0 + 1:
+            inner_s = rel_s[i0 : i1 + 1] - rel_s[i0]
+            out[i0 : i1 + 1] = _balanced_grade_profile(
+                inner_s,
+                z_raw[i0 : i1 + 1],
+                z0,
+                z1,
+                max_grade_degrees,
+                monotonic_ramp=monotonic_ramp,
+            )
+        return out
 
     ds = total / (n - 1)
     g_limit = math.tan(math.radians(max(1.0, min(60.0, float(max_grade_degrees)))))
@@ -246,6 +273,7 @@ def carve_route_ramps(
     bank_slope_degrees: float = DEFAULT_BANK_SLOPE_DEG,
     water_level_hu: float | None = None,
     protected_pads: tuple[tuple[Point2D, float], ...] = (),
+    endpoint_radii: dict[tuple[EndpointKind, str], float] | None = None,
     force_ramp_route_ids: frozenset[str] = frozenset(),
 ) -> tuple[np.ndarray, np.ndarray, tuple[Point2D, ...]]:
     """Carve and smoothly blend automatic drivable ramps along eligible routes.
@@ -343,6 +371,17 @@ def carve_route_ramps(
         if not needs_grading:
             continue
 
+        r_start = (
+            float(endpoint_radii.get((route.start_endpoint.kind, route.start_endpoint.node_id), 0.0))
+            if (endpoint_radii is not None and route.start_endpoint is not None)
+            else 0.0
+        )
+        r_end = (
+            float(endpoint_radii.get((route.end_endpoint.kind, route.end_endpoint.node_id), 0.0))
+            if (endpoint_radii is not None and route.end_endpoint is not None)
+            else 0.0
+        )
+
         # Decide whether this route is a monotone climb/descent ramp (Auffahrt) vs general ridge/pass grading.
         z_lo, z_hi = (z0, z1) if z0 <= z1 else (z1, z0)
         monotonic_ramp = end_delta >= _MIN_RAMP_ENDPOINT_DELTA_HU and (
@@ -355,6 +394,8 @@ def carve_route_ramps(
             z1,
             max_grade_degrees,
             monotonic_ramp=monotonic_ramp,
+            r_start=r_start,
+            r_end=r_end,
         )
         if water_level_hu is not None:
             z_target = np.maximum(z_target, float(water_level_hu) + 28.0)

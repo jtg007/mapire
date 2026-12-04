@@ -2,7 +2,7 @@ detail
 {
 	auto_grass_profile
 	{
-		"density" "150.0"
+		"density" "120.0"
 		Group1
 		{
 			"alpha" "0.0"

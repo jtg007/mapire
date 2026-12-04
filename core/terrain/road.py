@@ -358,6 +358,52 @@ def _quintic_smoothstep(t: np.ndarray) -> np.ndarray:
     return c * c * c * (c * (6.0 * c - 15.0) + 10.0)
 
 
+def effective_endpoint_radii(
+    total_len: float,
+    r_start: float = 0.0,
+    r_end: float = 0.0,
+) -> tuple[float, float]:
+    """Return effective flat start/end radii along a route of length ``total_len``.
+
+    Within ``[0, r_start]`` and ``[total_len - r_end, total_len]`` the route stays flat on
+    its endpoint elevation so ramps begin at the outer rim of each node plateau.
+    When ``r_start + r_end >= total_len`` on very short segments, both radii are scaled down
+    proportionally so a positive, division-safe transition span remains.
+    """
+
+    length = float(total_len)
+    rs = max(0.0, float(r_start))
+    re = max(0.0, float(r_end))
+    if length <= 1e-6 or (rs <= 0.0 and re <= 0.0):
+        return 0.0, 0.0
+    if rs + re < length - 1e-6:
+        return rs, re
+    scale = (0.80 * length) / (rs + re)
+    return rs * scale, re * scale
+
+
+def route_elevation_progress(
+    stations: np.ndarray,
+    total_len: float,
+    r_start: float = 0.0,
+    r_end: float = 0.0,
+) -> np.ndarray:
+    """Normalized ``[0, 1]`` elevation transition progress along ``stations``.
+
+    Strictly ``0.0`` inside ``[0, r_start]``, strictly ``1.0`` inside
+    ``[total_len - r_end, total_len]``, and linear ``0 -> 1`` between the two node rims
+    (with a division-safe proportional fallback when ``r_start + r_end >= total_len``).
+    """
+
+    s = np.asarray(stations, dtype=np.float64)
+    length = float(total_len)
+    if length <= 1e-6:
+        return np.zeros_like(s, dtype=np.float64)
+    rs, re = effective_endpoint_radii(length, r_start, r_end)
+    span = max(length - rs - re, 1e-6)
+    return np.clip((s - rs) / span, 0.0, 1.0)
+
+
 def _sample_grid_bilinear(
     heights: np.ndarray,
     xs: np.ndarray,
@@ -419,6 +465,9 @@ def _lipschitz_grade_profile(
     z0: float,
     z1: float,
     max_slope_deg: float,
+    *,
+    r_start: float = 0.0,
+    r_end: float = 0.0,
 ) -> np.ndarray:
     """Reversal-symmetric longitudinal height profile clamped to ``max_slope_deg``."""
 
@@ -426,6 +475,29 @@ def _lipschitz_grade_profile(
     total = float(stations[-1] - stations[0])
     if n < 2 or total <= 1e-6:
         return np.full(n, 0.5 * (z0 + z1), dtype=np.float64)
+
+    rs, re = effective_endpoint_radii(total, r_start, r_end)
+    if rs > 0.0 or re > 0.0:
+        s0 = float(stations[0])
+        rel_s = stations - s0
+        i0 = int(np.searchsorted(rel_s, rs, side="right")) - 1
+        i0 = max(0, min(i0, n - 2))
+        i1 = int(np.searchsorted(rel_s, total - re, side="left"))
+        i1 = max(i0 + 1, min(i1, n - 1))
+        out = np.empty(n, dtype=np.float64)
+        out[: i0 + 1] = z0
+        out[i1:] = z1
+        if i1 > i0 + 1:
+            inner_s = rel_s[i0 : i1 + 1] - rel_s[i0]
+            out[i0 : i1 + 1] = _lipschitz_grade_profile(
+                inner_s,
+                z_raw[i0 : i1 + 1],
+                z0,
+                z1,
+                max_slope_deg,
+            )
+        return out
+
     ds = total / (n - 1)
     g_limit = math.tan(math.radians(max(1.0, min(60.0, float(max_slope_deg)))))
     g_eff = max(g_limit, abs(z1 - z0) / max(0.90 * total, 1.0))
@@ -477,6 +549,7 @@ def carve_protected_routes(
     endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
     *,
     endpoint_heights: dict[tuple[EndpointKind, str], float] | None = None,
+    endpoint_radii: dict[tuple[EndpointKind, str], float] | None = None,
     reference_floor: np.ndarray | None = None,
     protected_pads: tuple[tuple[Point2D, float], ...] = (),
     water_level_hu: float | None = None,
@@ -595,12 +668,23 @@ def carve_protected_routes(
             or abs(z1 - z0) > 12.0
         )
 
+        r_start = (
+            float(endpoint_radii.get((route.start_endpoint.kind, route.start_endpoint.node_id), 0.0))
+            if (endpoint_radii is not None and route.start_endpoint is not None)
+            else 0.0
+        )
+        r_end = (
+            float(endpoint_radii.get((route.end_endpoint.kind, route.end_endpoint.node_id), 0.0))
+            if (endpoint_radii is not None and route.end_endpoint is not None)
+            else 0.0
+        )
+
         # Determine longitudinal target profile z_target(s).
         if reference_floor is not None:
             z_raw = _sample_grid_bilinear(reference_floor, sx, sy, world_width_hu, world_height_hu)
         elif is_narrow or (z_start_exp is not None and z_end_exp is not None and has_custom_z):
-            # Linear/smooth ramp between endpoints, immune to smoothing spillover from tall cliffs.
-            frac = stations / max(total_len, 1e-6)
+            # Smooth ramp between endpoint outer rims, immune to smoothing spillover from tall cliffs.
+            frac = route_elevation_progress(stations, total_len, r_start, r_end)
             z_raw = z0 + (z1 - z0) * _quintic_smoothstep(frac)
         else:
             z_raw = _sample_grid_bilinear(out, sx, sy, world_width_hu, world_height_hu)
@@ -608,13 +692,36 @@ def carve_protected_routes(
         if water_level_hu is not None:
             z_raw = np.maximum(z_raw, float(water_level_hu) + 28.0)
 
-        z_target = _lipschitz_grade_profile(stations, z_raw, z0, z1, max_longitudinal_slope_deg)
+        use_flat_ends = has_custom_z and (r_start > 0.0 or r_end > 0.0)
+        z_target = _lipschitz_grade_profile(
+            stations,
+            z_raw,
+            z0,
+            z1,
+            max_longitudinal_slope_deg,
+            r_start=r_start if use_flat_ends else 0.0,
+            r_end=r_end if use_flat_ends else 0.0,
+        )
         if water_level_hu is not None:
             z_target = np.maximum(z_target, float(water_level_hu) + 28.0)
 
+        # Core radius guarantees a completely flat walkable corridor even on 45-degree diagonals
+        # for narrow infantry paths (256-512 HU) without altering wide vehicle routes (> 512 HU).
+        diag_cell = math.hypot(cell_x, cell_y)
+        if is_narrow and width_hu >= 256.0 - 1e-6:
+            narrow_t = min(
+                1.0,
+                max(0.0, (float(narrow_width_threshold_hu) - width_hu) / max(float(narrow_width_threshold_hu) - 256.0, 1.0)),
+            )
+            core_hw = max(half_w + diag_cell * 0.55 * narrow_t, diag_cell * 1.05)
+        elif is_narrow:
+            core_hw = max(half_w, min_cell * 0.72)
+        else:
+            core_hw = half_w
+
         # Measure left and right terrain height symmetrically outside the corridor edge so BOTH
         # edges share one matched shoulder width (eliminating one-sided abrupt cliff drop-offs).
-        probe_offset = max(half_w + min_cell * 1.25, half_w * 1.65, 224.0)
+        probe_offset = max(core_hw + min_cell * 1.25, half_w * 1.65, 224.0)
         lx = np.clip(sx + nx * probe_offset, -half_world_w, half_world_w)
         ly = np.clip(sy + ny * probe_offset, -half_world_h, half_world_h)
         rx = np.clip(sx - nx * probe_offset, -half_world_w, half_world_w)
@@ -629,8 +736,6 @@ def carve_protected_routes(
         ds_station = total_len / max(count - 1, 1)
         shoulder_stations = _smooth_1d_clamped(shoulder_stations, max(160.0, half_w) / max(ds_station, 1e-6))
 
-        # Core radius guarantees at least a continuous swath of vertices even for narrow 256 HU paths.
-        core_hw = max(half_w, min_cell * 0.72) if is_narrow else half_w
         max_sh = float(shoulder_stations.max())
         pad_box = core_hw + max_sh + min_cell * 2.0
 
@@ -794,8 +899,10 @@ __all__ = [
     "apply_element_height_variation",
     "apply_road",
     "carve_protected_routes",
+    "effective_endpoint_radii",
     "find_grade_violations",
     "longitudinal_profile",
     "road_mask",
     "road_surface_height",
+    "route_elevation_progress",
 ]

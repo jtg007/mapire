@@ -299,13 +299,14 @@ class VBSPCompileService:
                 ),
             )
 
+        vmf_text = _read_vmf_text(request.input_vmf_path)
         if _references_detail_table(request.input_vmf_path):
             try:
-                install_detail_vbsp(request.game_path)
+                install_detail_vbsp(request.game_path, vmf_text=vmf_text)
             except CompileRequestError as error:
                 return failure(CompileStage.PREFLIGHT, CompileDiagnostic(error.code, error.message))
         try:
-            install_custom_terrain_materials(request.game_path, _read_vmf_text(request.input_vmf_path))
+            install_custom_terrain_materials(request.game_path, vmf_text)
         except CompileRequestError as error:
             return failure(CompileStage.PREFLIGHT, CompileDiagnostic(error.code, error.message))
 

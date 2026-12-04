@@ -428,10 +428,17 @@ def enforce_walkability(
         ys_grid = np.linspace(-half_h_world, half_h_world, rows)
         gx_all, gy_all = np.meshgrid(xs_grid, ys_grid)
         route_corridor_mask = np.zeros((rows, columns), dtype=bool)
+        diag_spacing = math.hypot(spacing_x, spacing_y)
         for polyline, width in zip(route_polylines, route_widths_hu):
             if not polyline or float(width) <= 0.0:
                 continue
-            corridor_r = max(float(width) * 0.5, min_spacing * 0.65)
+            w_f = float(width)
+            half_w = w_f * 0.5
+            if 256.0 - 1e-6 <= w_f <= 512.0:
+                narrow_t = min(1.0, max(0.0, (512.0 - w_f) / 256.0))
+                corridor_r = max(half_w + diag_spacing * 0.55 * narrow_t, diag_spacing * 1.05)
+            else:
+                corridor_r = max(half_w, min_spacing * 0.65)
             dist = _distance_to_polyline(gx_all, gy_all, polyline)
             route_corridor_mask |= dist <= corridor_r
 

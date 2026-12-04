@@ -12,8 +12,10 @@ when it is already up to date.
 
 from __future__ import annotations
 
+import math
 import os
 from pathlib import Path
+import re
 import tempfile
 
 from .errors import CompileRequestError
@@ -21,9 +23,11 @@ from .errors import CompileRequestError
 DETAIL_VBSP_NAME = "detail_tg.vbsp"
 # %detailtype names referenced by generated grass/valley blend materials.
 DETAIL_TYPE_NAMES = ("grass02c", "tropicvendetta_grass01", "auto_grass_profile")
-# VBSP places area * density * 1e-6 samples per face and aborts at 64K props; 150 targets dense
-# lush meadow grass & wildflowers (~50K on Canyon, ~60K on wide 28672 x 20480 Coast) safely below 65,535.
-DETAIL_DENSITY = 150
+# VBSP places area * density * 1e-6 samples per face and aborts at 65,535 props (64K max!).
+# 120 targets lush meadow grass & wildflowers while leaving generous headroom on standard maps;
+# larger grass expanses are automatically scaled down to stay within DETAIL_PROP_SAFE_BUDGET.
+DETAIL_DENSITY = 120
+DETAIL_PROP_SAFE_BUDGET = 45_000
 DETAIL_SPRITE_SIZE_HU = (48, 24)
 # Verified sprite entries on the official Empires 1024x1024 detail/detailsprites sheet (512px ref):
 # (x, y, w_px, h_px, world_w_hu, world_h_hu, rand_scale, amount, orientation)
@@ -70,43 +74,227 @@ def _format_detail_models(
     )
 
 
-def grass_block(name: str) -> str:
+_PLANE_RE = re.compile(
+    r'"plane"\s+"\(\s*([^\s)]+)\s+([^\s)]+)\s+([^\s)]+)\s*\)\s*'
+    r'\(\s*([^\s)]+)\s+([^\s)]+)\s+([^\s)]+)\s*\)\s*'
+    r'\(\s*([^\s)]+)\s+([^\s)]+)\s+([^\s)]+)\s*\)"'
+)
+_MATERIAL_RE = re.compile(r'"material"\s+"([^"]+)"')
+_FLAGS_RE = re.compile(r'"flags"\s+"(-?\d+)"')
+_ROW_RE = re.compile(r'"row\d+"\s+"([^"]*)"')
+_GRASS_GROUP1_WEIGHT = sum(spec[7] for spec in DETAIL_MEADOW_MODELS)
+_GRASS_GROUP2_WEIGHT = sum(spec[7] for spec in DETAIL_EDGE_MODELS)
+_MESA_GROUP1_WEIGHT = sum(spec[7] for spec in DETAIL_MESA_SCRUB_MODELS)
+
+
+def _quad_area_from_plane(plane_match: re.Match[str]) -> float:
+    """Return the exact rectangle area from any three distinct corner points of a brush face."""
+
+    coords = [float(plane_match.group(idx)) for idx in range(1, 10)]
+    v1x, v1y, v1z = coords[3] - coords[0], coords[4] - coords[1], coords[5] - coords[2]
+    v2x, v2y, v2z = coords[6] - coords[0], coords[7] - coords[1], coords[8] - coords[2]
+    cx = v1y * v2z - v1z * v2y
+    cy = v1z * v2x - v1x * v2z
+    cz = v1x * v2y - v1y * v2x
+    return math.sqrt(cx * cx + cy * cy + cz * cz)
+
+
+def _detail_weight_from_alphas(alpha_values: list[float], *, is_mesa: bool) -> float:
+    """Estimate VBSP's emitted-sprite fraction from displacement vertex alphas (0..255).
+
+    Matches VBSP's nearest-group alpha selection (``detailobjects.cpp``):
+    - Grass profiles: Group1 at 0.0 (``alpha < 0.15``), Group2 at 0.30 (``0.15 <= alpha < 0.40``),
+      Group3 empty at 0.50 (``alpha >= 0.40``).
+    - Mesa scrub profile: Group1 at 0.0 (``alpha < 0.15``), Group2 empty at 0.30 (``alpha >= 0.15``).
+    """
+
+    if not alpha_values:
+        return _MESA_GROUP1_WEIGHT if is_mesa else _GRASS_GROUP1_WEIGHT
+    total = 0.0
+    if is_mesa:
+        for raw in alpha_values:
+            a = raw / 255.0
+            if a < 0.15:
+                total += _MESA_GROUP1_WEIGHT
+    else:
+        for raw in alpha_values:
+            a = raw / 255.0
+            if a < 0.15:
+                total += _GRASS_GROUP1_WEIGHT
+            elif a < 0.40:
+                total += _GRASS_GROUP2_WEIGHT
+    return total / len(alpha_values)
+
+
+def estimate_vmf_detail_props(
+    vmf_text: str,
+    *,
+    grass_density: float = DETAIL_DENSITY,
+    mesa_density: float = MESA_SCRUB_DENSITY,
+) -> float:
+    """Estimate total detail sprites VBSP will emit on playable displacements in ``vmf_text``.
+
+    Excludes 3D-skybox displacements (``_skybox3d`` / ``skybox`` materials or no-collision
+    skybox displacement flags ``14``) and non-terrain tool materials.
+    """
+
+    if not vmf_text or "dispinfo" not in vmf_text:
+        return 0.0
+
+    expected = 0.0
+    pos = 0
+    text_len = len(vmf_text)
+    while True:
+        disp_idx = vmf_text.find("dispinfo", pos)
+        if disp_idx < 0:
+            break
+        # Locate enclosing `side` block header before `dispinfo`.
+        side_idx = vmf_text.rfind("\tside", max(0, disp_idx - 2048), disp_idx)
+        if side_idx < 0:
+            side_idx = vmf_text.rfind("side", max(0, disp_idx - 2048), disp_idx)
+        header = vmf_text[max(0, side_idx) : disp_idx] if side_idx >= 0 else vmf_text[max(0, disp_idx - 1024) : disp_idx]
+
+        # Find end of the `dispinfo` block by brace depth.
+        brace_open = vmf_text.find("{", disp_idx)
+        if brace_open < 0:
+            break
+        depth = 1
+        scan = brace_open + 1
+        while scan < text_len and depth > 0:
+            ch = vmf_text[scan]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            scan += 1
+        disp_block = vmf_text[brace_open:scan]
+        pos = scan
+
+        mat_match = _MATERIAL_RE.search(header)
+        if mat_match is None:
+            continue
+        mat_lower = mat_match.group(1).strip().lower()
+        if (
+            "skybox" in mat_lower
+            or mat_lower.startswith("tools/")
+            or "water" in mat_lower
+        ):
+            continue
+
+        flags_match = _FLAGS_RE.search(disp_block[:512])
+        if flags_match is not None and (int(flags_match.group(1)) & 14) == 14:
+            continue
+
+        plane_match = _PLANE_RE.search(header)
+        if plane_match is None:
+            continue
+        area = _quad_area_from_plane(plane_match)
+        if area <= 0.0:
+            continue
+
+        alpha_values: list[float] = []
+        alphas_idx = disp_block.find("alphas")
+        if alphas_idx >= 0:
+            a_open = disp_block.find("{", alphas_idx)
+            a_close = disp_block.find("}", a_open + 1) if a_open >= 0 else -1
+            if a_open >= 0 and a_close > a_open:
+                for row_match in _ROW_RE.finditer(disp_block[a_open:a_close]):
+                    for token in row_match.group(1).split():
+                        try:
+                            alpha_values.append(float(token))
+                        except ValueError:
+                            continue
+
+        is_mesa = "mesa" in mat_lower
+        weight = _detail_weight_from_alphas(alpha_values, is_mesa=is_mesa)
+        density = float(mesa_density if is_mesa else grass_density)
+        expected += area * weight * density * 1e-6
+
+    return expected
+
+
+def compute_detail_density_scale(
+    vmf_text: str | None,
+    *,
+    budget: int = DETAIL_PROP_SAFE_BUDGET,
+    grass_density: float = DETAIL_DENSITY,
+    mesa_density: float = MESA_SCRUB_DENSITY,
+) -> float:
+    """Return a multiplier in ``(0, 1]`` keeping estimated detail sprites within ``budget``."""
+
+    if not vmf_text or budget <= 0:
+        return 1.0
+    estimated = estimate_vmf_detail_props(
+        vmf_text,
+        grass_density=grass_density,
+        mesa_density=mesa_density,
+    )
+    if estimated <= float(budget):
+        return 1.0
+    return max(0.01, min(1.0, float(budget) / estimated))
+
+
+def _format_density(base_density: float, density_scale: float) -> str:
+    scaled = float(base_density) * float(density_scale)
+    if density_scale < 1.0:
+        # Floor to 0.1 so rounding never pushes expected sprites back over budget.
+        scaled = max(1.0, math.floor(scaled * 10.0) / 10.0)
+    return f"{scaled:.1f}"
+
+
+def grass_block(name: str, *, density_scale: float = 1.0) -> str:
     meadow_models = _format_detail_models(DETAIL_MEADOW_MODELS)
     edge_models = _format_detail_models(DETAIL_EDGE_MODELS)
+    density_str = _format_density(DETAIL_DENSITY, density_scale)
     # VBSP picks the group by displacement alpha (utils/vbsp/detailobjects.cpp): 0 = first blend texture
     # (grass), 1 = second (rock/dirt).  Dense multi-species grass & herbs at alpha 0.0, feathering
     # through shorter roadside scrub & small stones at alpha 0.30, cleanly zero at alpha >= 0.50.
     return (
-        f'\t{name}\n\t{{\n\t\t"density" "{DETAIL_DENSITY}.0"\n'
+        f'\t{name}\n\t{{\n\t\t"density" "{density_str}"\n'
         f'\t\tGroup1\n\t\t{{\n\t\t\t"alpha" "0.0"\n{meadow_models}\t\t}}\n'
         f'\t\tGroup2\n\t\t{{\n\t\t\t"alpha" "0.30"\n{edge_models}\t\t}}\n'
         f'\t\tGroup3\n\t\t{{\n\t\t\t"alpha" "0.5"\n\t\t}}\n\t}}\n'
     )
 
 
-def mesa_scrub_block(name: str = MESA_SCRUB_DETAIL_TYPE) -> str:
+def mesa_scrub_block(name: str = MESA_SCRUB_DETAIL_TYPE, *, density_scale: float = 1.0) -> str:
     """Sparse dry tufts on flat Mesa desert floors (alpha 0.0), cleanly zero on roads/cliffs (alpha >= 0.30)."""
 
     scrub_models = _format_detail_models(DETAIL_MESA_SCRUB_MODELS)
+    density_str = _format_density(MESA_SCRUB_DENSITY, density_scale)
     return (
-        f'\t{name}\n\t{{\n\t\t"density" "{MESA_SCRUB_DENSITY}.0"\n'
+        f'\t{name}\n\t{{\n\t\t"density" "{density_str}"\n'
         f'\t\tGroup1\n\t\t{{\n\t\t\t"alpha" "0.0"\n{scrub_models}\t\t}}\n'
         f'\t\tGroup2\n\t\t{{\n\t\t\t"alpha" "0.30"\n\t\t}}\n\t}}\n'
     )
 
 
-def build_detail_vbsp(base_text: str) -> str:
+def build_detail_vbsp(base_text: str, *, density_scale: float = 1.0) -> str:
     """Base table plus our blocks, inserted before the final closing brace."""
 
     end = base_text.rstrip().rfind("}")
     if end < 0:
         raise CompileRequestError("detail_vbsp_invalid", "detail.vbsp has no closing brace")
-    blocks = "".join(grass_block(name) for name in DETAIL_TYPE_NAMES) + mesa_scrub_block(MESA_SCRUB_DETAIL_TYPE)
+    scale = max(0.01, min(1.0, float(density_scale)))
+    blocks = (
+        "".join(grass_block(name, density_scale=scale) for name in DETAIL_TYPE_NAMES)
+        + mesa_scrub_block(MESA_SCRUB_DETAIL_TYPE, density_scale=scale)
+    )
     return base_text[:end] + "\n" + blocks + base_text[end:]
 
 
-def install_detail_vbsp(game_path: Path) -> Path | None:
+def install_detail_vbsp(
+    game_path: Path,
+    *,
+    vmf_text: str | None = None,
+    density_scale: float | None = None,
+    budget: int = DETAIL_PROP_SAFE_BUDGET,
+) -> Path | None:
     """Write ``detail_tg.vbsp`` next to the game's ``detail.vbsp``; return its path.
+
+    When ``vmf_text`` is provided, estimates the map's playable detail-sprite count and
+    proportionally scales down ``density`` whenever it would exceed ``budget`` (default 45,000),
+    preventing VBSP's 64K detail-prop abort on maps with large flat grass expanses.
 
     Returns ``None`` when the game directory has no ``detail.vbsp`` (VBSP itself then reports the
     missing file and places no detail props); an unreadable or unwritable file is an error.
@@ -119,7 +307,12 @@ def install_detail_vbsp(game_path: Path) -> Path | None:
         base_text = base.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
         raise CompileRequestError("detail_vbsp_unreadable", f"cannot read {base}: {error}") from error
-    content = build_detail_vbsp(base_text)
+    resolved_scale = (
+        float(density_scale)
+        if density_scale is not None
+        else compute_detail_density_scale(vmf_text, budget=budget)
+    )
+    content = build_detail_vbsp(base_text, density_scale=resolved_scale)
     target = game_path / DETAIL_VBSP_NAME
     try:
         if target.is_file() and target.read_text(encoding="utf-8", errors="replace") == content:

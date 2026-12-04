@@ -175,14 +175,23 @@ def generate_terrain(
     style_routes = network_routes if (free_routes and has_other_layout) else state.routes
 
     ep_heights: dict[tuple[EndpointKind, str], float] = {}
+    ep_radii: dict[tuple[EndpointKind, str], float] = {}
+    base_r_val = float(settings.base_pad_radius_hu) if settings.base_pad_radius_hu is not None else 0.0
+    res_r_val = float(settings.resource_pad_radius_hu) if settings.resource_pad_radius_hu is not None else 0.0
     if state.be_base is not None:
         ep_heights[(EndpointKind.BASE, Faction.BE.value)] = 0.0
+        ep_radii[(EndpointKind.BASE, Faction.BE.value)] = base_r_val
     if state.nf_base is not None:
         ep_heights[(EndpointKind.BASE, Faction.NF.value)] = 0.0
+        ep_radii[(EndpointKind.BASE, Faction.NF.value)] = base_r_val
     for resource in state.resources:
         ep_heights[(EndpointKind.RESOURCE, resource.resource_id)] = float(resource.base_height)
+        ep_radii[(EndpointKind.RESOURCE, resource.resource_id)] = res_r_val
     for junction in state.junctions:
         ep_heights[(EndpointKind.JUNCTION, junction.junction_id)] = float(junction.base_height)
+        ep_radii[(EndpointKind.JUNCTION, junction.junction_id)] = (
+            float(junction.radius) if junction.radius is not None else float(settings.junction_basin_radius_hu)
+        )
     has_custom_node_heights = any(abs(h) > 1e-6 for h in ep_heights.values())
 
     layout_kwargs = dict(
@@ -220,6 +229,7 @@ def generate_terrain(
             resolved_sampling,
             endpoint_points(state),
             **layout_kwargs,
+            endpoint_radii=ep_radii,
             return_intent=True,
         )
     elif settings.style is TerrainStyle.COAST:
@@ -313,6 +323,8 @@ def generate_terrain(
             state.map_height_hu,
             resolved_sampling,
             endpoint_points(state),
+            endpoint_heights=ep_heights if has_custom_node_heights else None,
+            endpoint_radii=ep_radii,
             protected_pads=tuple(flat_protected_pads),
             water_level_hu=water_level_hu,
             max_longitudinal_slope_deg=float(settings.route_ramp_max_slope_deg or DEFAULT_RAMP_MAX_SLOPE_DEG),
@@ -341,6 +353,7 @@ def generate_terrain(
                 max_grade_degrees=ramp_max_deg,
                 water_level_hu=water_level_hu,
                 protected_pads=tuple(flat_protected_pads),
+                endpoint_radii=ep_radii,
                 force_ramp_route_ids=frozenset(r.route_id for r in free_routes),
             )
             if intent_mask is not None and bool(ramp_intent.any()):

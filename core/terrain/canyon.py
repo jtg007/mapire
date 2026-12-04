@@ -1054,8 +1054,11 @@ def _compute_canyon_floor_base_z(
     endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None,
     endpoint_heights: dict[tuple[EndpointKind, str], float] | None,
     node_stamps: tuple[tuple[Point2D, float, float], ...],
+    endpoint_radii: dict[tuple[EndpointKind, str], float] | None = None,
 ) -> np.ndarray:
     """Build a smooth per-cell target floor elevation field from individual node heights & routes."""
+
+    from .road import route_elevation_progress
 
     w_sum = np.zeros_like(grid_x, dtype=np.float64)
     z_sum = np.zeros_like(grid_x, dtype=np.float64)
@@ -1110,7 +1113,17 @@ def _compute_canyon_floor_base_z(
                 best_d = np.where(closer, d, best_d)
                 best_s = np.where(closer, cum + t * slen, best_s)
                 cum += slen
-            frac = np.clip(best_s / total, 0.0, 1.0)
+            r_start = (
+                float(endpoint_radii.get((route.start_endpoint.kind, route.start_endpoint.node_id), 0.0))
+                if (endpoint_radii is not None and route.start_endpoint is not None)
+                else 0.0
+            )
+            r_end = (
+                float(endpoint_radii.get((route.end_endpoint.kind, route.end_endpoint.node_id), 0.0))
+                if (endpoint_radii is not None and route.end_endpoint is not None)
+                else 0.0
+            )
+            frac = route_elevation_progress(best_s, total, r_start, r_end)
             ease = frac * frac * frac * (frac * (6.0 * frac - 15.0) + 10.0)
             rz = z0 + (z1 - z0) * ease
             hw = max(float(route.width_hu) * 0.5, 128.0)
@@ -1142,6 +1155,7 @@ def generate_canyon(
     junction_radii_hu: tuple[float | None, ...] = (),
     junction_heights: tuple[float, ...] = (),
     endpoint_heights: dict[tuple[EndpointKind, str], float] | None = None,
+    endpoint_radii: dict[tuple[EndpointKind, str], float] | None = None,
     return_intent: bool = False,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Form high terrain around the state's explicit route polylines.
@@ -1390,6 +1404,7 @@ def generate_canyon(
             endpoint_points,
             endpoint_heights,
             tuple(base_node_stamps),
+            endpoint_radii=endpoint_radii,
         )
         terrain_h = float(settings.terrain_height_hu)
         wall_top = np.clip(1.0 + outside_noise * noise_strength, 0.0, 1.0) * terrain_h
@@ -1666,6 +1681,7 @@ def generate_canyon(
             sampling,
             endpoint_points,
             endpoint_heights=canyon_ep_heights if canyon_ep_heights else None,
+            endpoint_radii=endpoint_radii,
             protected_pads=tuple(stamps),
             max_longitudinal_slope_deg=float(settings.route_ramp_max_slope_deg or 20.0),
             shoulder_slope_deg=34.0,

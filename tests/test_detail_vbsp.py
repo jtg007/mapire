@@ -11,11 +11,14 @@ from source.compiler.detail_vbsp import (
     DETAIL_EDGE_MODELS,
     DETAIL_MEADOW_MODELS,
     DETAIL_MESA_SCRUB_MODELS,
+    DETAIL_PROP_SAFE_BUDGET,
     DETAIL_TYPE_NAMES,
     DETAIL_VBSP_NAME,
     MESA_SCRUB_DENSITY,
     MESA_SCRUB_DETAIL_TYPE,
     build_detail_vbsp,
+    compute_detail_density_scale,
+    estimate_vmf_detail_props,
     install_detail_vbsp,
 )
 from source.compiler.errors import CompileRequestError
@@ -27,7 +30,7 @@ def test_grass_block_is_added_and_the_base_table_is_kept() -> None:
     text = build_detail_vbsp(BASE)
     assert all(f"\t{name}\n" in text for name in DETAIL_TYPE_NAMES) and "\tgrass02\n" in text and "\trocks1\n" in text
     assert f"\t{MESA_SCRUB_DETAIL_TYPE}\n" in text
-    assert DETAIL_DENSITY >= 150
+    assert 100 <= DETAIL_DENSITY <= 150
     assert text.count('"density" "600.0"') == 1
     assert text.count(f'"density" "{DETAIL_DENSITY}.0"') == len(DETAIL_TYPE_NAMES)
     assert text.count(f'"density" "{MESA_SCRUB_DENSITY}.0"') == 1
@@ -95,3 +98,71 @@ def test_install_is_idempotent_and_never_touches_the_base_file(tmp_path) -> None
 def test_game_directory_without_detail_vbsp_is_left_alone(tmp_path) -> None:
     assert install_detail_vbsp(tmp_path) is None
     assert list(tmp_path.iterdir()) == []
+
+
+def _make_disp_side(
+    width_hu: float,
+    height_hu: float,
+    *,
+    material: str = "terrain_generator/blend_rocklayered01grass_01_seamless",
+    alpha_value: int = 0,
+    flags: int = 0,
+) -> str:
+    row = " ".join(str(alpha_value) for _ in range(5))
+    alphas = "\n".join(f'\t\t\t\t"row{i}" "{row}"' for i in range(5))
+    return (
+        "\tside\n\t{\n"
+        '\t\t"id" "1"\n'
+        f'\t\t"plane" "(0 {height_hu:.0f} 0) ({width_hu:.0f} {height_hu:.0f} 0) ({width_hu:.0f} 0 0)"\n'
+        f'\t\t"material" "{material}"\n'
+        "\t\tdispinfo\n\t\t{\n"
+        '\t\t\t"power" "2"\n'
+        f'\t\t\t"flags" "{flags}"\n'
+        "\t\t\talphas\n\t\t\t{\n"
+        f"{alphas}\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
+        "\t}\n"
+    )
+
+
+def test_huge_grass_map_scales_density_below_64k_budget(tmp_path: Path) -> None:
+    # 300 tiles of 2048x2048 pure flat grass (alpha=0) -> 1.26e9 HU^2 -> ~151K sprites at density 120.
+    huge_vmf = "world\n{\n" + (_make_disp_side(2048.0, 2048.0, alpha_value=0) * 300) + "}\n"
+    estimated_unscaled = estimate_vmf_detail_props(huge_vmf)
+    assert estimated_unscaled > 100_000.0
+
+    scale = compute_detail_density_scale(huge_vmf)
+    assert 0.0 < scale < 1.0
+    assert estimated_unscaled * scale <= DETAIL_PROP_SAFE_BUDGET + 1e-6
+
+    (tmp_path / "detail.vbsp").write_text(BASE, encoding="utf-8")
+    target = install_detail_vbsp(tmp_path, vmf_text=huge_vmf)
+    assert target is not None
+    written = target.read_text(encoding="utf-8")
+    # Extract the scaled grass density written into detail_tg.vbsp and verify it stays safely under 45K.
+    import re
+    densities = [
+        float(m.group(1))
+        for m in re.finditer(r'tropicvendetta_grass01\s*\{\s*"density"\s+"([0-9.]+)"', written)
+    ]
+    assert len(densities) == 1
+    scaled_density = densities[0]
+    assert scaled_density < DETAIL_DENSITY
+    assert estimate_vmf_detail_props(huge_vmf, grass_density=scaled_density) <= DETAIL_PROP_SAFE_BUDGET
+
+
+def test_skybox_3d_displacements_and_rock_alpha_are_excluded_from_detail_budget() -> None:
+    vmf = (
+        "world\n{\n"
+        # Huge 3D-skybox displacements must never count toward playable detail props.
+        + (_make_disp_side(8192.0, 8192.0, material="terrain_generator/blend_rocklayered01grass_01_skybox3d", flags=14) * 40)
+        # Pure rock displacements (alpha=255) emit zero grass sprites.
+        + (_make_disp_side(4096.0, 4096.0, alpha_value=255) * 40)
+        # One modest playable grass tile (4096x4096 = 16.78M HU^2 -> ~2013 sprites at density 120).
+        + _make_disp_side(4096.0, 4096.0, alpha_value=0)
+        + "}\n"
+    )
+    estimated = estimate_vmf_detail_props(vmf)
+    assert 1500.0 < estimated < 3000.0
+    assert compute_detail_density_scale(vmf) == 1.0
