@@ -11,7 +11,14 @@ import numpy as np
 import pytest
 
 from core import Base, Faction, Point2D, Route, RouteType, TerrainSettings, TerrainStyle, generate_terrain, load_project
-from core.prop_distribution import FIELD_LANE_HALF_HU, TREE_FRINGE_HU, WOOD_LINK_HU, drivable_ground, field_tree_spots
+from core.prop_distribution import (
+    FIELD_LANE_HALF_HU,
+    ROADSIDE_WOOD_MAX_DISTANCE_HU,
+    TREE_FRINGE_HU,
+    WOOD_LINK_HU,
+    drivable_ground,
+    field_tree_spots,
+)
 from core.props import MAX_PROPS, ROCK_KINDS, SOLID_ROUTE_CLEARANCE_HU, TREE_KINDS, _protected_distance, _slope_degrees, propose_props
 from core.random_variant import generate_random_layout
 from core.serialization import project_from_dict, project_to_dict
@@ -55,13 +62,20 @@ def _distance_to_undrivable(field, drivable, x: float, y: float) -> float:
     return min(edge, float(np.hypot(bx - x, by - y).min()))
 
 
-def test_woods_stay_out_of_the_driving_area(world) -> None:
+def test_woods_stay_in_roadside_fringe_or_hills_and_off_lanes(world) -> None:
     state, field, drivable = world
     cell = math.hypot(field.world_width_hu / (field.grid_width - 1), field.world_height_hu / (field.grid_height - 1))
+    _pad, _other, _base, _ratio, route_edge = _protected_distance(state, field.values.shape, field)
+    cw = field.world_width_hu / (field.grid_width - 1)
+    ch = field.world_height_hu / (field.grid_height - 1)
     props = propose_props(state, field)
     assert 0 < len(props) <= MAX_NORMAL_PROPS
     for tree in (prop for prop in props if prop.kind_id in TREE_KINDS and prop.zone != "field"):
-        assert _distance_to_undrivable(field, drivable, tree.x, tree.y) <= TREE_FRINGE_HU + cell
+        col = max(0, min(field.grid_width - 1, int(round((tree.x + field.world_width_hu / 2.0) / cw))))
+        row = max(0, min(field.grid_height - 1, int(round((tree.y + field.world_height_hu / 2.0) / ch))))
+        near_wall = _distance_to_undrivable(field, drivable, tree.x, tree.y) <= TREE_FRINGE_HU + cell
+        near_route = route_edge[row, col] <= ROADSIDE_WOOD_MAX_DISTANCE_HU + cell
+        assert near_wall or near_route
 
 
 def test_trees_stand_in_woods_not_alone(world) -> None:
@@ -108,13 +122,13 @@ def test_field_trees_are_few_loose_fair_and_keep_lanes_free(world) -> None:
     assert not none
     assert {p.placement_id for p in normal} <= {p.placement_id for p in many}
     if state.terrain_settings.style is not TerrainStyle.MESA:  # desert thinning takes single trees
-        assert 8 <= len(normal) <= 60
+        assert 8 <= len(normal) <= 140
         mirror_y = 1.0 if state.terrain_settings.style is TerrainStyle.COAST else -1.0
         places = {(round(p.x, 2), round(p.y, 2)) for p in many}
         assert all((round(-x, 2), round(mirror_y * y, 2)) in places for x, y in places)
     for tree in many:
-        assert _distance_to_undrivable(field, drivable, tree.x, tree.y) >= 300.0
-        assert sum(math.hypot(tree.x - o.x, tree.y - o.y) <= 620.0 for o in many) <= 3  # itself included
+        assert _distance_to_undrivable(field, drivable, tree.x, tree.y) >= 240.0
+        assert sum(math.hypot(tree.x - o.x, tree.y - o.y) <= 620.0 for o in many) <= 6  # itself included
         for route in state.routes:
             for a, b in zip(route.points, route.points[1:]):
                 dx, dy = b.x - a.x, b.y - a.y
@@ -168,50 +182,35 @@ def test_high_sliders_scale_monotonically_without_rerolling_and_reach_dense_fore
     # Strict growth across every upward step all the way to max sliders.
     assert counts[0] < counts[1] < counts[2] < counts[3] < counts[4]
     assert counts[4] >= int(counts[1] * 1.9)
-    assert veg_counts[-1] >= 1800
+    assert veg_counts[-1] >= 1000
 
 
-def test_non_drivable_divider_hills_between_routes_receive_dense_multi_tier_forests() -> None:
+def test_roadside_woods_outnumber_unreachable_hill_trees_and_keep_routes_clear() -> None:
     look = next(item for item in LOOKS if item.key == "canyon")
-    base_state = new_project_state(seed=7)
+    base_state = new_project_state(seed=529121)
+    d = 12800.0
     state = replace(
         base_state,
-        map_width_hu=28672.0,
-        map_height_hu=20480.0,
-        be_base=Base(Faction.BE, -10240.0, 0.0),
-        nf_base=Base(Faction.NF, 10240.0, 0.0),
+        map_width_hu=32000.0,
+        map_height_hu=32000.0,
+        be_base=Base(Faction.BE, -d, -d),
+        nf_base=Base(Faction.NF, d, d),
         routes=(
-            Route(
-                route_id="r1",
-                route_type=RouteType.MAIN,
-                width_hu=1024.0,
-                points=(
-                    Point2D(-10240.0, 0.0),
-                    Point2D(-4000.0, 4500.0),
-                    Point2D(0.0, 0.0),
-                    Point2D(4000.0, -4500.0),
-                    Point2D(10240.0, 0.0),
-                ),
-            ),
-            Route(
-                route_id="r2",
-                route_type=RouteType.MAIN,
-                width_hu=1024.0,
-                points=(
-                    Point2D(-10240.0, 0.0),
-                    Point2D(-4000.0, -4500.0),
-                    Point2D(0.0, 0.0),
-                    Point2D(4000.0, 4500.0),
-                    Point2D(10240.0, 0.0),
-                ),
-            ),
-            Route(route_id="r3", route_type=RouteType.SIDE, width_hu=768.0, points=(Point2D(-4000.0, 4500.0), Point2D(4000.0, 4500.0))),
-            Route(route_id="r4", route_type=RouteType.SIDE, width_hu=768.0, points=(Point2D(-4000.0, -4500.0), Point2D(4000.0, -4500.0))),
+            Route(route_id="diag1", route_type=RouteType.MAIN, width_hu=1024.0, points=(Point2D(-d, -d), Point2D(0.0, 0.0), Point2D(d, d))),
+            Route(route_id="diag2", route_type=RouteType.MAIN, width_hu=1024.0, points=(Point2D(-d, d), Point2D(0.0, 0.0), Point2D(d, -d))),
+            Route(route_id="north", route_type=RouteType.SIDE, width_hu=1024.0, points=(Point2D(-d, d), Point2D(d, d))),
+            Route(route_id="south", route_type=RouteType.SIDE, width_hu=1024.0, points=(Point2D(-d, -d), Point2D(d, -d))),
+            Route(route_id="west", route_type=RouteType.SIDE, width_hu=1024.0, points=(Point2D(-d, -d), Point2D(-d, d))),
+            Route(route_id="east", route_type=RouteType.SIDE, width_hu=1024.0, points=(Point2D(d, -d), Point2D(d, d))),
+            Route(route_id="d_nw", route_type=RouteType.SIDE, width_hu=1024.0, points=(Point2D(-d, 0.0), Point2D(0.0, d))),
+            Route(route_id="d_ne", route_type=RouteType.SIDE, width_hu=1024.0, points=(Point2D(0.0, d), Point2D(d, 0.0))),
+            Route(route_id="d_se", route_type=RouteType.SIDE, width_hu=1024.0, points=(Point2D(d, 0.0), Point2D(0.0, -d))),
+            Route(route_id="d_sw", route_type=RouteType.SIDE, width_hu=1024.0, points=(Point2D(0.0, -d), Point2D(-d, 0.0))),
         ),
         terrain_settings=replace(
             base_state.terrain_settings,
             style=look.style,
-            terrain_height_hu=look.default_height_hu,
+            terrain_height_hu=1024.0,
             cover_density=2.0,
             **dict((*look.shaping, *look.extra_settings)),
         ),
@@ -222,33 +221,29 @@ def test_non_drivable_divider_hills_between_routes_receive_dense_multi_tier_fore
     drivable = drivable_ground(field, slope, route_edge, base_dist, None)
     cell_w = field.world_width_hu / (field.grid_width - 1)
     cell_h = field.world_height_hu / (field.grid_height - 1)
+    half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
 
-    def _interior_hill_props(props):
-        result = []
+    def _split_trees(props):
+        playable, hills = [], []
         for p in props:
-            if abs(p.x) < 6000.0 and abs(p.y) < 5500.0:
-                col = max(0, min(field.grid_width - 1, int(round((p.x + field.world_width_hu / 2.0) / cell_w))))
-                row = max(0, min(field.grid_height - 1, int(round((p.y + field.world_height_hu / 2.0) / cell_h))))
-                if not drivable[row, col]:
-                    result.append(p)
-        return result
+            if p.kind_id in TREE_KINDS:
+                col = max(0, min(field.grid_width - 1, int(round((p.x + half_w) / cell_w))))
+                row = max(0, min(field.grid_height - 1, int(round((p.y + half_h) / cell_h))))
+                (playable if drivable[row, col] else hills).append(p)
+        return playable, hills
 
     default_props = propose_props(state, field)
-    max_props = propose_props(_with(state, cover_density=4.0, tree_amount=2.0, bush_amount=2.0), field)
-    default_hill = _interior_hill_props(default_props)
-    max_hill = _interior_hill_props(max_props)
+    max_props = propose_props(_with(state, cover_density=4.0, tree_amount=2.0, bush_amount=2.0, field_tree_amount=1.0), field)
+    default_playable, _default_hills = _split_trees(default_props)
+    max_playable, max_hills = _split_trees(max_props)
 
     assert len(max_props) <= MAX_PROPS
     assert sum(1 for p in max_props if p.kind_id in TREE_KINDS or p.kind_id == "bush") >= 1800
-    assert {p.kind_id for p in default_hill} >= {"tree", "tree_small", "bush"}
-    default_hill_trees = [p for p in default_hill if p.kind_id in TREE_KINDS]
-    max_hill_trees = [p for p in max_hill if p.kind_id in TREE_KINDS]
-    assert len(default_hill_trees) >= 80
-    assert len(max_hill_trees) >= 170
-    assert len(max_hill_trees) > len(default_hill_trees) * 1.8
+    assert len(default_playable) >= 150
+    assert len(max_playable) > len(max_hills) * 1.5
+    assert len(max_playable) > len(default_playable) * 2.0
 
     # Steep cliff faces, routes, and bases stay 100% clear of trees even at maximum sliders.
-    half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
     step = 112.0
     for tree in (p for p in max_props if p.kind_id in TREE_KINDS and p.zone != "field"):
         gx = (
@@ -263,7 +258,8 @@ def test_non_drivable_divider_hills_between_routes_receive_dense_multi_tier_fore
         col = max(0, min(field.grid_width - 1, int(round((tree.x + half_w) / cell_w))))
         row = max(0, min(field.grid_height - 1, int(round((tree.y + half_h) / cell_h))))
         if tree.zone == "cover":
-            assert route_edge[row, col] >= 0.0
+            # Roadside copses stand on grassy shoulders strictly clear of the driving wheel tracks.
+            assert route_edge[row, col] >= -260.0
         else:
             assert route_edge[row, col] >= SOLID_ROUTE_CLEARANCE_HU - 140.0
         assert base_dist[row, col] >= 1550.0

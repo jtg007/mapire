@@ -23,18 +23,21 @@ from .terrain.walkability import _label_mask
 
 DRIVABLE_MAX_SLOPE_DEGREES = 18.0   # gentler ground connected to the routes counts as vehicle space
 MIN_OBSTACLE_AREA_HU2 = 4.5e5       # smaller steep spots inside the field are bumps, not divider hills or walls
-TREE_FRINGE_HU = 620.0              # depth of the tree line in front of a wall or shore
+TREE_FRINGE_HU = 760.0              # depth of the tree line in front of a wall or shore
+ROADSIDE_WOOD_MIN_CLEARANCE_HU = 64.0   # minimum shoulder outside route corridor edge for roadside woods
+ROADSIDE_WOOD_MAX_DISTANCE_HU = 2800.0  # reach beside routes for playable woodland copses
 WOOD_WAVELENGTH_HU = 3000.0         # size of one wood / one clearing
-WOOD_NOISE_MIN = 0.38               # below: clearing along the driving-area fringe
-HILL_WOOD_NOISE_MIN = 0.12          # undrivable hills/plateaus stay broadly forestable; thinning carves clearings
+WOOD_NOISE_MIN = 0.30               # below: clearing along the wall/shore fringe
+ROADSIDE_WOOD_NOISE_MIN = 0.24      # below: open tactical clearing beside routes
+HILL_WOOD_NOISE_MIN = 0.58          # unreachable hilltops get light skyline groves so props focus on playable areas
 WOOD_LINK_HU = 950.0                # trees closer than this belong to the same wood
 WOOD_MIN_TREES = 3                  # smaller leftovers are scattered single trees and are dropped
 
-FIELD_SPOT_AREA_HU2 = 5.0e6         # driving area per tree spot at amount 1
+FIELD_SPOT_AREA_HU2 = 1.4e6         # driving area per tree spot at amount 1
 FIELD_SPOT_RADIUS_HU = 300.0        # a spot holds one to three trees, never a wood
-FIELD_SPOT_PASSAGE_HU = 420.0       # free width between a spot and any wall
-FIELD_LANE_HALF_HU = 640.0          # kept free on both sides of every route centre line (tanks are ~250 HU wide)
-FIELD_SPOT_GAP_HU = 1300.0          # between spot centres
+FIELD_SPOT_PASSAGE_HU = 320.0       # free width between a spot and any wall
+FIELD_LANE_HALF_HU = 480.0          # kept free on both sides of every route centre line (tanks are ~250 HU wide)
+FIELD_SPOT_GAP_HU = 820.0           # between spot centres
 
 # Share of the proposed placements removed per unit of amount: amount 1 keeps ``1 - x``, amount 2 ``1 - x**2``, ...
 # Calibrated so normal (amount 1) yields cohesive forested hills & edges while turning sliders up to maximum
@@ -113,15 +116,42 @@ def drivable_ground(
     return drivable | ((~drivable) & (sizes[obstacles] * cell_area < MIN_OBSTACLE_AREA_HU2))
 
 
-def tree_ground_mask(field: HeightField, noise: np.ndarray, drivable: np.ndarray, pad_clearance: np.ndarray) -> np.ndarray:
-    """Cells that may carry solid trees: woods (with clearings) off the vehicle space plus a fringe along its edge."""
+def tree_ground_mask(
+    field: HeightField,
+    noise: np.ndarray,
+    drivable: np.ndarray,
+    pad_clearance: np.ndarray,
+    *,
+    route_edge_clearance: np.ndarray | None = None,
+    route_centre_distance: np.ndarray | None = None,
+) -> np.ndarray:
+    """Cells that may carry solid trees: playable roadside/fringe woods (with clearings) plus moderate hill woods."""
 
     cell_w = field.world_width_hu / (field.grid_width - 1)
     cell_h = field.world_height_hu / (field.grid_height - 1)
     obstacles = ~drivable
     obstacles[[0, -1], :] = obstacles[:, [0, -1]] = True  # the map border stops vehicles like a wall does
     fringe = drivable & _within(obstacles, TREE_FRINGE_HU, cell_w, cell_h) & (pad_clearance >= 0.0)
-    return ((~drivable) & (noise >= HILL_WOOD_NOISE_MIN)) | (fringe & (noise >= WOOD_NOISE_MIN))
+    mask = ((~drivable) & (noise >= HILL_WOOD_NOISE_MIN)) | (fringe & (noise >= WOOD_NOISE_MIN))
+    if route_centre_distance is not None:
+        roadside = (
+            drivable
+            & (pad_clearance >= 0.0)
+            & (route_centre_distance >= 300.0)
+            & (route_centre_distance <= ROADSIDE_WOOD_MAX_DISTANCE_HU)
+            & (noise >= ROADSIDE_WOOD_NOISE_MIN)
+        )
+        mask |= roadside
+    elif route_edge_clearance is not None:
+        roadside = (
+            drivable
+            & (pad_clearance >= 0.0)
+            & (route_edge_clearance >= ROADSIDE_WOOD_MIN_CLEARANCE_HU)
+            & (route_edge_clearance <= ROADSIDE_WOOD_MAX_DISTANCE_HU)
+            & (noise >= ROADSIDE_WOOD_NOISE_MIN)
+        )
+        mask |= roadside
+    return mask
 
 
 def field_tree_spots(

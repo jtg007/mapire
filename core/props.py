@@ -44,11 +44,11 @@ ZONES = ("plateau", "crest", "cliff", "verge", "floor", "rim")
 # Zone "field": single trees and pairs loosely spread over the open field, scaled by ``field_tree_amount``.
 # D-133: zone "bowl" (sparse cover inside the flat base bowl), placed after everything else; see ``_bowl_cover``.
 # D-124: groups beside the routes (zone "cover"), only with ``cover_density`` > 0.
-COVER_GROUPS_PER_1E8 = 48.0       # group centres per 1e8 HU² of eligible ground at cover density 1
+COVER_GROUPS_PER_1E8 = 165.0      # group centres per 1e8 HU² of eligible ground at cover density 1
 COVER_GROUP_SIZE = (3, 7)         # members tried per group (inclusive, exclusive)
 COVER_GROUP_RADIUS_HU = 480.0
 COVER_LANE_HALF_HU = 200.0        # kept free on both sides of every route centre line
-COVER_MAX_ROUTE_DISTANCE_HU = 1600.0
+COVER_MAX_ROUTE_DISTANCE_HU = 2800.0
 COVER_MAX_SLOPE_DEGREES = 20.0
 COVER_KINDS = ("tree", "tree_small", "bush")
 # D-126: boulders strictly where the floor meets a steep cliff wall (zone "foot"), scaled by ``cover_density``.
@@ -98,9 +98,9 @@ ROADSIDE_GUIDE_MIN_GAP_HU = 680.0        # spaced woodland/bush guide accents al
 # Procedural Cliff & Talus Rock Dressing + Multi-Tiered Forest Cluster constants:
 CLIFF_NOSE_MIN_GAP_HU = 740.0
 TALUS_CLUSTER_MIN_GAP_HU = 680.0
-FOREST_GROVE_MIN_GAP_HU = 640.0          # cohesive woodland groves flowing across hill plateaus, alcoves, and rims
+FOREST_GROVE_MIN_GAP_HU = 640.0          # cohesive woodland groves flowing across roadside valleys, alcoves, and rims
 FOREST_GROVE_RADIUS_RANGE_HU = (720.0, 1280.0)
-FOREST_MAIN_ROUTE_EXTRA_CLEARANCE_HU = 180.0
+FOREST_MAIN_ROUTE_EXTRA_CLEARANCE_HU = 64.0
 TREE_KINDS: frozenset[str] = frozenset({"tree", "tree_small"})
 ROCK_KINDS: frozenset[str] = frozenset({"cliff_rock", "rock_large", "rock_medium"})
 TREE_ROCK_EXTRA_CLEARANCE_HU = 80.0    # clearance beyond full rock hull + half tree crown so trunks never clip rocks
@@ -139,13 +139,13 @@ PROP_KINDS: tuple[PropKind, ...] = (
     PropKind("cliff_rock", CLIFF_ROCK_FOOTPRINT_HU, True, CLIFF_MAX_SLOPE_DEGREES, (("cliff", 42.0),)),
     # Multi-tiered forest groves carry the main woodland density; background tree/bush rates
     # gently feather upper rims and plateaus while NEVER scattering isolated rocks on flat meadows.
-    PropKind("tree", 294.0, True, 25.0, (("plateau", 48.0), ("crest", 56.0), ("verge", 36.0), ("rim", 42.0))),
-    PropKind("tree_small", 160.0, True, 25.0, (("plateau", 52.0), ("crest", 48.0), ("verge", 44.0), ("rim", 52.0))),
+    PropKind("tree", 294.0, True, 25.0, (("plateau", 12.0), ("crest", 22.0), ("verge", 26.0), ("rim", 42.0))),
+    PropKind("tree_small", 160.0, True, 25.0, (("plateau", 12.0), ("crest", 20.0), ("verge", 30.0), ("rim", 52.0))),
     # Geological rule: rocks never scatter across flat green meadows/rims/verges — only cliff faces,
     # cliff noses, and immediate steep wall-foot talus (via wall_foot and _cliff_and_talus_rock_dressing).
     PropKind("rock_large", 305.0, True, 34.0, ()),
     PropKind("rock_medium", 162.0, True, 30.0, ()),
-    PropKind("bush", 60.0, False, 30.0, (("plateau", 72.0), ("verge", 58.0), ("floor", 36.0), ("rim", 120.0))),
+    PropKind("bush", 60.0, False, 30.0, (("plateau", 24.0), ("verge", 48.0), ("floor", 36.0), ("rim", 120.0))),
 )
 _KIND_BY_ID: dict[str, PropKind] = {kind.kind_id: kind for kind in PROP_KINDS}
 
@@ -671,7 +671,20 @@ def propose_props(
     drivable = drivable_ground(field, slope_grid, route_edge_all, base_dist_all, _water_level_hu(state))
     is_coast = state.terrain_settings.style is TerrainStyle.COAST  # teams mirrored left/right, sea to the south
     woods = wood_noise(int(state.seed), field, mirror_x=is_coast)
-    tree_ground = tree_ground_mask(field, woods, drivable, pad_all)
+    sampling = GridSampling(grid_width=field.grid_width, grid_height=field.grid_height)
+    centre_distance: np.ndarray | None = (
+        distance_to_routes(state.routes, field.world_width_hu, field.world_height_hu, sampling)
+        if state.routes
+        else None
+    )
+    tree_ground = tree_ground_mask(
+        field,
+        woods,
+        drivable,
+        pad_all,
+        route_edge_clearance=route_edge_all,
+        route_centre_distance=centre_distance,
+    )
     masks = _zone_masks_from_fields(state, field, protected, slope_grid)
     fast_sample = _make_fast_sampler(field)
     cell_w = field.world_width_hu / (field.grid_width - 1)
@@ -727,11 +740,8 @@ def propose_props(
 
     cover = PROPOSAL_COVER if state.terrain_settings.cover_density > 0.0 else 0.0
     kinds = _KIND_BY_ID
-    sampling = GridSampling(grid_width=field.grid_width, grid_height=field.grid_height)
-    centre_distance: np.ndarray | None = None
     near_wall: np.ndarray | None = None
     if state.routes:
-        centre_distance = distance_to_routes(state.routes, field.world_width_hu, field.world_height_hu, sampling)
         steep_wf = slope_grid >= FOOT_STEEP_DEGREES
         near_wall = np.zeros(steep_wf.shape, dtype=bool)
         rx_wf, ry_wf = max(1, int(FOOT_REACH_HU / cell_w)), max(1, int(FOOT_REACH_HU / cell_h))
@@ -962,7 +972,7 @@ def propose_props(
         field_low=field_low,
         field_span=field_span,
         density=float(settings.density),
-        max_budget=min(CANDIDATE_POOL_CAP - 320, len(placed) + int(round(2400 * min(float(settings.density), 1.5)))),
+        max_budget=min(CANDIDATE_POOL_CAP - 1250, len(placed) + int(round(1350 * min(float(settings.density), 1.5)))),
         interlock_canopy=(cover > 0.0),
     )
 
@@ -1057,8 +1067,22 @@ def propose_props(
                 return False
             if not ground[row, col]:
                 return False
-            margin = COVER_LANE_HALF_HU + (kind.footprint_radius_hu if kind.collides else 0.0)
-            return bool(min(centre_distance[row, col], centre_distance[grid_h_m1 - row, grid_w_m1 - col]) >= margin)
+            margin = COVER_LANE_HALF_HU + (0.5 * kind.footprint_radius_hu if kind.collides else 0.0)
+            if min(centre_distance[row, col], centre_distance[grid_h_m1 - row, grid_w_m1 - col]) < margin:
+                return False
+            if kind.collides:
+                s_step = 112.0
+                gx_s = (
+                    fast_sample(min(x + s_step, half_w_el), y)
+                    - fast_sample(max(x - s_step, -half_w_el), y)
+                ) / (2.0 * s_step)
+                gy_s = (
+                    fast_sample(x, min(y + s_step, half_h_el))
+                    - fast_sample(x, max(y - s_step, -half_h_el))
+                ) / (2.0 * s_step)
+                if math.degrees(math.atan(math.hypot(gx_s, gy_s))) > kind.max_slope_degrees:
+                    return False
+            return True
 
         foot = np.argwhere(ground & near_wall & (slope_grid >= 10.0) & (centre_distance >= COVER_LANE_HALF_HU + 300.0))
         wanted = int(round(FOOT_ROCKS_PER_1E8 * cover * len(foot) * cell_area / 1e8 / 2.0))
@@ -1125,7 +1149,7 @@ def propose_props(
                     if math.degrees(math.acos(cos_a)) >= 14.0:
                         bend_points.append((float(cur_p.x), float(cur_p.y)))
 
-        centres = np.argwhere(ground & (centre_distance >= COVER_LANE_HALF_HU + 200.0))
+        centres = np.argwhere(ground & (centre_distance >= COVER_LANE_HALF_HU + 120.0) & drivable)
         near_bend_or_wall_idx: list[int] = []
         other_centre_idx: list[int] = []
         for idx_c, (r_c, c_c) in enumerate(centres):
@@ -1152,23 +1176,23 @@ def propose_props(
             cx = -field.world_width_hu / 2.0 + col * cell_w
             cy = -field.world_height_hu / 2.0 + row * cell_h
             if any(
-                min(math.hypot(cx - ox, cy - oy), math.hypot(-cx - ox, -cy - oy)) < 520.0
+                min(math.hypot(cx - ox, cy - oy), math.hypot(-cx - ox, -cy - oy)) < 440.0
                 for ox, oy in cluster_anchors
             ):
                 continue
-            # Cohesive woodland copse recipe: tall tree + 1-2 mid trees + 3-5 bushes (zero rocks on open meadow).
+            # Cohesive roadside woodland copse recipe: 2 tall trees + 2-3 mid trees + 2-3 bushes (zero rocks on open meadow).
             recipe: list[tuple[str, float, float]] = [
                 ("tree", 0.0, 120.0),
-                ("tree_small", 150.0, 290.0),
+                ("tree_small", 140.0, 280.0),
+                ("tree_small", 180.0, 340.0),
+                ("tree", 190.0, 360.0),
                 ("bush", 60.0, 180.0),
-                ("bush", 90.0, 230.0),
-                ("bush", 120.0, 280.0),
-                ("bush", 140.0, 310.0),
+                ("bush", 100.0, 250.0),
             ]
             if float(rng.random()) < 0.70:
-                recipe.append(("tree_small", 190.0, 340.0))
-            if float(rng.random()) < 0.55:
-                recipe.append(("bush", 160.0, 330.0))
+                recipe.append(("tree_small", 210.0, 380.0))
+            if float(rng.random()) < 0.60:
+                recipe.append(("bush", 140.0, 310.0))
             added_any = False
             for kind_id, r_min, r_max in recipe:
                 if len(placed) + 2 > CANDIDATE_POOL_CAP:
@@ -1608,40 +1632,45 @@ def _forest_cluster_props(
         & (slope_grid <= 16.0)
         & (~is_crest)
     )
+    is_roadside = (
+        drivable
+        & (route_edge_all >= SOLID_ROUTE_CLEARANCE_HU)
+        & (route_edge_all <= 2200.0)
+        & (slope_grid <= 18.0)
+    )
     is_hill_wood = (~drivable) & (slope_grid <= 24.0) & (~is_crest)
     is_wall_foot = (near_wall if near_wall is not None else np.zeros((rows, cols), dtype=bool)) & (slope_grid <= 22.0)
     is_valley_niche = (vals <= field_low + 0.55 * max(field_span, 1.0)) & (slope_grid <= 22.0)
 
-    habitat = is_crest | is_plateau | is_mesa_top | is_hill_wood | is_wall_foot | is_valley_niche
+    habitat = is_roadside | is_wall_foot | is_valley_niche | is_crest | is_plateau | is_mesa_top | is_hill_wood
     eligible_grid = (
         habitat
         & tree_ground
         & (slope_grid <= 24.0)
         & (pad_all >= PAD_CLEARANCE_HU)
         & (base_dist_all >= BASE_RIM_INNER_HU)
-        & (route_edge_all >= SOLID_ROUTE_CLEARANCE_HU + 64.0)
+        & (route_edge_all >= SOLID_ROUTE_CLEARANCE_HU)
         & sightline_ok
     )
     eligible_grid &= eligible_grid[::-1, ::-1]
-    seed_mask = eligible_grid & ((forest_noise >= 0.36) | is_hill_wood | is_mesa_top | is_crest | is_plateau)
+    seed_mask = eligible_grid & ((forest_noise >= 0.34) | is_roadside | is_wall_foot | is_crest)
     seed_cells = np.argwhere(seed_mask)
     if len(seed_cells) < 4:
         seed_cells = np.argwhere(eligible_grid)
     if len(seed_cells) == 0:
         return
 
-    # Score candidate grove centers: build cohesive multi-tiered woodland groves across interior
-    # non-drivable hill plateaus, valley alcoves, sheltered cliff-foot aprons, and upper rim plateaus
-    # so playable-map forests flow organically into the 3D-skybox groves while keeping routes open.
+    # Score candidate grove centers: prioritize playable roadside woodland copses, valley alcoves,
+    # and wall-foot aprons while keeping unreachable hilltops lightly/moderately framed.
     sr = seed_cells[:, 0]
     sc = seed_cells[:, 1]
     scores = (
         forest_noise[sr, sc] * 2.0
-        + np.where(is_hill_wood[sr, sc], 1.25, 0.0)
-        + np.where(is_mesa_top[sr, sc], 1.10, 0.0)
-        + np.where(is_wall_foot[sr, sc], 1.05, 0.0)
-        + np.where(is_crest[sr, sc], 0.95, 0.0)
-        + np.where(is_plateau[sr, sc], 0.85, 0.0)
+        + np.where(is_roadside[sr, sc], 1.80, 0.0)
+        + np.where(is_wall_foot[sr, sc], 1.15, 0.0)
+        + np.where(is_valley_niche[sr, sc] & drivable[sr, sc], 0.85, 0.0)
+        + np.where(is_crest[sr, sc], 0.35, 0.0)
+        - np.where(is_hill_wood[sr, sc], 0.45, 0.0)
         + rng.random(len(seed_cells)) * 0.45
     )
     order = np.argsort(-scores)

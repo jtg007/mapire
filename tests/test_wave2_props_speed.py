@@ -26,8 +26,8 @@ from source.skybox_assets import gui_starter_profile
 from tests.digests import rounded_sha256
 
 EXAMPLE_PATH = Path("examples/canyon_paths.project.json")
-EXPECTED_PROPS_COUNT = 872
-EXPECTED_PROPS_SHA256 = "fc76ca5fbb7f2e12053b2b3267dae68d39bac719f5b790b85420241df2e2ef71"
+EXPECTED_PROPS_COUNT = 636
+EXPECTED_PROPS_SHA256 = "1b723b7143d1df6fd485183298aa698215b752a76de992a13ee3e64e04f60beb"
 EXPECTED_FP_ALL_SHA256 = "0ed45cd1efe8d7ef8fd77c50d102cf7fb0cfc493bd2a7b848adbfbb9b1de1a8f"
 EXPECTED_FP_ALL_OBS_SHA256 = "0ed45cd1efe8d7ef8fd77c50d102cf7fb0cfc493bd2a7b848adbfbb9b1de1a8f"
 EXPECTED_FP_BASES_SHA256 = "746b2ace9d5a4becf84e7289f2fda8d05d7f5752d3dc63bc138fc6cc0147d459"

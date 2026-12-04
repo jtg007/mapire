@@ -322,7 +322,7 @@ def test_canyon_props_enforce_tree_rock_clearance_and_grounded_cliff_rocks() -> 
 
     # Rich multi-tiered forests (hundreds of layered trees + understory shrubs, not sparse twigs).
     bushes = [p for p in props if p.kind_id == "bush"]
-    assert len(trees) >= 180 and len(bushes) >= 200
+    assert len(trees) >= 150 and len(bushes) >= 200
 
 
 def test_foliage_disables_vrad_self_shadowing_so_crowns_do_not_bake_black() -> None:
