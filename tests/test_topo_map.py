@@ -19,14 +19,13 @@ from core import (
     load_project,
 )
 from tests.test_canyon_shaping import EXAMPLE
+from source.minimap_overview import overview_sector_grid
 from ui.map_layers import contour_overlay_rgba, topo_rgb_from_heightfield
 from ui.topo_map import (
     choose_scale_bar_hu,
-    choose_sector_grid_step,
     choose_topo_intervals,
     detect_topo_peaks,
     render_topo_map,
-    sector_code_at,
     topo_land_color_rgb,
     topo_water_color_rgb,
 )
@@ -87,17 +86,11 @@ def test_topo_handles_flat_tiny_and_negative_heightfields() -> None:
     assert neg_res.max_hu == pytest.approx(512.0)
 
 
-def test_adaptive_intervals_sector_codes_and_scale_bar() -> None:
+def test_adaptive_intervals_and_scale_bar() -> None:
     assert choose_topo_intervals(100.0) == (16.0, 64.0)
     assert choose_topo_intervals(1000.0) == (64.0, 256.0)
     assert choose_topo_intervals(2400.0) == (128.0, 512.0)
     assert choose_topo_intervals(5000.0) == (256.0, 1024.0)
-
-    step = choose_sector_grid_step(28672.0, 20480.0)
-    assert step == pytest.approx(4096.0)
-    # North-west corner is A1; south-east corner is G5
-    assert sector_code_at(-14000.0, 10000.0, 28672.0, 20480.0, step) == "A1"
-    assert sector_code_at(14000.0, -10000.0, 28672.0, 20480.0, step) == "G5"
 
     bar_hu, bar_px = choose_scale_bar_hu(0.03)
     assert bar_hu in (64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 16384.0)
@@ -169,7 +162,6 @@ def test_main_topo_and_minimap_topo_share_unified_pipeline_and_visual_parity() -
         # Exact cartographic parity between Main Topo and Minimap Topo
         assert main_topo.minor_interval_hu == mini_topo.minor_interval_hu
         assert main_topo.major_interval_hu == mini_topo.major_interval_hu
-        assert main_topo.grid_step_hu == mini_topo.grid_step_hu
         assert main_topo.has_water == mini_topo.has_water
         assert main_topo.water_level_hu == mini_topo.water_level_hu
         assert main_topo.peaks == mini_topo.peaks
@@ -188,6 +180,10 @@ def test_main_topo_and_minimap_topo_share_unified_pipeline_and_visual_parity() -
         editor._update_cursor_hud(Point2D(0.0, 0.0))
         assert editor.cursor_hud.isVisible()
         assert "[" in editor.cursor_hud.text() and "]" in editor.cursor_hud.text()
+        state = editor.controller.draft_state
+        grid = overview_sector_grid(state.map_width_hu, state.map_height_hu)
+        editor._update_cursor_hud(Point2D(state.map_width_hu / 2.0 - 1.0, state.map_height_hu / 2.0 - 1.0))
+        assert f"[{grid.column_label(grid.count - 1)}{grid.count}]" in editor.cursor_hud.text()
 
         # Wrapper function returns valid uint8 RGB matching render_topo_map
         rgb = topo_rgb_from_heightfield(terrain.heightfield, water_level_hu=terrain.water_level_hu, max_size_px=256)

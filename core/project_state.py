@@ -65,6 +65,9 @@ class ProjectState:
     # Non-destructive texture slot overrides, presets & paint layer; None = profile defaults.
     textures: TextureSettings | None = None
     generated_prop_overrides: tuple[GeneratedPropOverride, ...] = field(default_factory=tuple)
+    # What each team starts a match with (``emp_info_params``: reinforcements and resources); equal for both teams.
+    starting_tickets: int = 400
+    starting_resources: int = 1000
 
     def __post_init__(self) -> None:
         if isinstance(self.resources, (list, tuple)):

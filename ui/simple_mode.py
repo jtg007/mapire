@@ -42,6 +42,7 @@ from core import (
     ProjectState,
     SEED_MAX,
     SEED_MIN,
+    SetMatchSettings,
     SetTerrainSettings,
     SetTextures,
     SpawnOrientation,
@@ -55,6 +56,7 @@ from core import (
     pick_random_variant,
 )
 from core.analysis.sightlines import SightlineResult
+from core.validation import MAX_MATCH_VALUE
 from core.terrain_settings import TerrainSettings, TerrainVariation, WallShape
 
 from .branding import ui_icon
@@ -528,6 +530,32 @@ class SimpleTerrainPanel(QFrame):
         seed_layout.addWidget(self.compare_button)
         root.addWidget(sec_seed)
 
+        # ---- Section 5: Match start (both modes) ----
+        self.tickets_spin = QSpinBox(self)
+        self.tickets_spin.setRange(1, MAX_MATCH_VALUE)
+        self.tickets_spin.setSingleStep(50)
+        self.tickets_spin.setToolTip("Tickets (reinforcements) each team starts the match with.")
+        self.start_resources_spin = QSpinBox(self)
+        self.start_resources_spin.setRange(0, MAX_MATCH_VALUE)
+        self.start_resources_spin.setSingleStep(100)
+        self.start_resources_spin.setToolTip("Resources each team starts the match with.")
+        sec_match, match_layout = _inspector_section(self, "MATCH START")
+        match_form = QFormLayout()
+        match_form.setContentsMargins(0, 0, 0, 0)
+        match_form.setHorizontalSpacing(10)
+        match_form.setVerticalSpacing(6)
+        match_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for text, spin in (("Start tickets", self.tickets_spin), ("Start resources", self.start_resources_spin)):
+            spin.setKeyboardTracking(False)
+            spin.valueChanged.connect(self._commit_match)
+            lbl = QLabel(text, sec_match)
+            lbl.setObjectName("inspectorFieldLabel")
+            lbl.setMinimumWidth(78)
+            lbl.setToolTip(spin.toolTip())
+            match_form.addRow(lbl, spin)
+        match_layout.addLayout(match_form)
+        root.addWidget(sec_match)
+
         self.look_combo.activated.connect(self._look_chosen)
         self.height_slider.valueChanged.connect(self._height_moved)
         self.height_slider.sliderReleased.connect(self._commit_height)
@@ -594,6 +622,8 @@ class SimpleTerrainPanel(QFrame):
             )
             self.size_combo.setCurrentIndex(size_index)
             self.border_combo.setCurrentIndex(self.border_combo.findData(state.border_style))
+            self.tickets_spin.setValue(state.starting_tickets)
+            self.start_resources_spin.setValue(state.starting_resources)
             self.variant_label.setText(f"#{state.seed}")
             if self._auto_layout_sig is not None and layout_signature(state) != self._auto_layout_sig:
                 self._auto_layout_sig = None
@@ -758,6 +788,12 @@ class SimpleTerrainPanel(QFrame):
             return
         self.settings_panel.landscape_spins[name].setValue(self.amount_sliders[name].value() * AMOUNT_STEP)
         self._apply()
+
+    def _commit_match(self) -> None:
+        if not self._syncing:
+            self.settings_panel.controller.execute(
+                SetMatchSettings(self.tickets_spin.value(), self.start_resources_spin.value())
+            )
 
     def _size_chosen(self, index: int) -> None:
         dimensions = self.size_combo.itemData(index)

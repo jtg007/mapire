@@ -567,7 +567,6 @@ class MinimapPreviewWidget(QFrame):
                 world_max_y=hf.min_y_hu + hf.world_height_hu,
                 world_width_hu=hf.world_width_hu,
                 world_height_hu=hf.world_height_hu,
-                grid_step_hu=topo.grid_step_hu,
                 show_labels=False,
             )
             avoid_pts: list[tuple[float, float]] = []

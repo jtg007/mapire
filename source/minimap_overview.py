@@ -152,6 +152,51 @@ def overview_sector_size_px(map_width_hu: float, map_height_hu: float) -> int:
 
 
 @dataclass(frozen=True)
+class SectorGrid:
+    """The sector grid players see on the in-game minimap (descriptor of :func:`overview_txt_text`).
+
+    Columns are lettered from west to east; rows are numbered from south to north, so the north-east corner of a
+    5x5 grid is ``E5``.  The grid covers the square overview area, which is larger than a non-square map.
+    """
+
+    left_hu: float
+    top_hu: float
+    step_hu: float
+    count: int
+
+    def column(self, x_hu: float) -> int:
+        return max(0, min(self.count - 1, math.floor((float(x_hu) - self.left_hu) / self.step_hu)))
+
+    def row_from_top(self, y_hu: float) -> int:
+        return max(0, min(self.count - 1, math.floor((self.top_hu - float(y_hu)) / self.step_hu)))
+
+    @staticmethod
+    def column_label(column: int) -> str:
+        return chr(ord("A") + column)
+
+    def row_label(self, row_from_top: int) -> str:
+        return str(self.count - row_from_top)
+
+    def code_at(self, x_hu: float, y_hu: float) -> str:
+        return self.column_label(self.column(x_hu)) + self.row_label(self.row_from_top(y_hu))
+
+
+def overview_sector_grid(
+    map_width_hu: float, map_height_hu: float, *, center_x_hu: float = 0.0, center_y_hu: float = 0.0
+) -> SectorGrid:
+    """Sector grid of the exported minimap for a map of this size."""
+
+    side = overview_side_hu(map_width_hu, map_height_hu)
+    sector_px = overview_sector_size_px(map_width_hu, map_height_hu)
+    return SectorGrid(
+        left_hu=float(center_x_hu) - side / 2.0,
+        top_hu=float(center_y_hu) + side / 2.0,
+        step_hu=side * sector_px / OVERVIEW_SIZE_PX,
+        count=round(OVERVIEW_SIZE_PX / sector_px),
+    )
+
+
+@dataclass(frozen=True)
 class ClientDeployResult:
     """Files written into an Empires client game directory (``maps/``, ``materials/maps/``, ``resource/maps/``)."""
 
@@ -647,8 +692,8 @@ def _draw_tactical_hud_overlays(
     # 4. Subtle perimeter sector labels (A1..E5 or A1..D4) aligned 1:1 with resource/maps/<map>.txt.
     # Empires numbers columns A..Z left-to-right and rows 1..N bottom-to-top (verified on emp_canyon / emp_mvalley / emp_isle).
     sector_px = overview_sector_size_px(state.map_width_hu, state.map_height_hu)
-    cols = max(1, int(round(size_px / float(sector_px))))
-    rows = max(1, int(round(size_px / float(sector_px))))
+    grid = overview_sector_grid(state.map_width_hu, state.map_height_hu)
+    cols = rows = grid.count
     font_px = max(14, int(round(size_px * 0.023)))
     try:
         font = ImageFont.load_default(size=font_px)
@@ -660,7 +705,7 @@ def _draw_tactical_hud_overlays(
             # Perimeter cells only — keep the center battlefield completely clean and unobstructed.
             if 0 < r_idx < rows - 1 and 0 < c_idx < cols - 1:
                 continue
-            label = f"{chr(ord('A') + c_idx)}{rows - r_idx}"
+            label = grid.column_label(c_idx) + grid.row_label(r_idx)
             tx = int(round(c_idx * sector_px)) + inset
             ty = int(round(r_idx * sector_px)) + inset
             for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1), (1, 1)):
@@ -1165,6 +1210,8 @@ __all__ = [
     "VTF_OVERVIEW_FLAGS",
     "deploy_client_map_bundle",
     "overview_root_for_vmf",
+    "SectorGrid",
+    "overview_sector_grid",
     "overview_sector_size_px",
     "overview_side_hu",
     "overview_txt_text",

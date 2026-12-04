@@ -717,6 +717,20 @@ class SetBorderStyle:
 
 
 @dataclass(frozen=True)
+class SetMatchSettings:
+    """Set the tickets and resources both teams start with as one undoable edit."""
+
+    starting_tickets: int
+    starting_resources: int
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        return _replace_valid(
+            state, starting_tickets=self.starting_tickets, starting_resources=self.starting_resources
+        )
+
+
+@dataclass(frozen=True)
 class SetSkybox:
     """Set or clear the project's custom 2D skybox as one undoable edit (D-141).
 

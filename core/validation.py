@@ -42,6 +42,10 @@ from .texture_settings import (
 )
 
 
+# Editor limit for starting tickets and resources; official maps use 50-3000 tickets and 0-10000 resources.
+MAX_MATCH_VALUE = 100_000
+
+
 def _is_finite_number(value: object) -> bool:
     return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(float(value))
 
@@ -374,6 +378,12 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
         issues.append(ValidationIssue("invalid_seed", "seed", "must be an integer"))
     if not isinstance(state.border_style, BorderStyle):
         issues.append(ValidationIssue("invalid_enum", "border_style", "unsupported border style"))
+    for name, minimum in (("starting_tickets", 1), ("starting_resources", 0)):
+        value = getattr(state, name)
+        if not isinstance(value, int) or isinstance(value, bool) or not minimum <= value <= MAX_MATCH_VALUE:
+            issues.append(
+                ValidationIssue("invalid_match_setting", name, f"must be an integer from {minimum} to {MAX_MATCH_VALUE}")
+            )
     if state.skybox is not None:
         if not isinstance(state.skybox, SkyboxSettings):
             issues.append(ValidationIssue("invalid_type", "skybox", "expected SkyboxSettings or None"))

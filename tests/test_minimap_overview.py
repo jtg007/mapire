@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 import struct
 import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -222,3 +224,20 @@ def test_tactical_overview_renders_water_resources_and_is_deterministic() -> Non
     ring_patch = arr[max(0, iy - 6) : iy + 7, max(0, ix - 6) : ix + 7]
     gold_pixels = (ring_patch[..., 0] > 160) & (ring_patch[..., 1] > 130) & (ring_patch[..., 2] < 130)
     assert int(gold_pixels.sum()) >= 4
+
+
+@pytest.mark.parametrize(("width", "height", "last"), ((28672.0, 20480.0, 5), (22528.0, 16384.0, 5), (16384.0, 12288.0, 4)))
+def test_sector_grid_matches_the_exported_descriptor_and_counts_rows_from_the_south(width, height, last) -> None:
+    from source.minimap_overview import overview_sector_grid, overview_txt_text
+
+    grid = overview_sector_grid(width, height)
+    values = dict(re.findall(r'"(\w+)"\s+"(-?\d+)"', overview_txt_text("emp_x", width, height)))
+    side = int(values["max_bounds_x"]) - int(values["min_bounds_x"])
+    assert (grid.left_hu, grid.top_hu) == (int(values["min_bounds_x"]), int(values["min_bounds_y"]))
+    assert grid.step_hu == pytest.approx(side * int(values["sector_width"]) / 1024)
+    east = "ABCDE"[last - 1]
+    x, y = width / 2.0 - 1.0, height / 2.0 - 1.0
+    assert grid.code_at(x, y) == f"{east}{last}"
+    assert grid.code_at(-x, y) == f"A{last}"
+    assert grid.code_at(-x, -y) == "A1"
+    assert grid.code_at(x, -y) == f"{east}1"

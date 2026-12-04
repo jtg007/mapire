@@ -178,6 +178,8 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
         "map_height_hu": state.map_height_hu,
         "seed": state.seed,
         "border_style": state.border_style.value,
+        "starting_tickets": state.starting_tickets,
+        "starting_resources": state.starting_resources,
         "skybox": _skybox_to_dict(state.skybox),
         "textures": _textures_to_dict(state.textures),
         "bases": {
@@ -708,6 +710,8 @@ def project_from_dict(payload: object) -> ProjectState:
         map_width_hu=_required(raw, "map_width_hu", "project"),
         map_height_hu=_required(raw, "map_height_hu", "project"),
         seed=_required(raw, "seed", "project"),
+        starting_tickets=raw.get("starting_tickets", ProjectState.starting_tickets),
+        starting_resources=raw.get("starting_resources", ProjectState.starting_resources),
         border_style=_enum(raw.get("border_style", BorderStyle.ROCK_EDGE.value), BorderStyle, "border_style"),
         be_base=_parse_base(_required(bases, "BE", "bases"), Faction.BE, "bases.BE"),
         nf_base=_parse_base(_required(bases, "NF", "bases"), Faction.NF, "bases.NF"),

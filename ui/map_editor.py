@@ -32,6 +32,7 @@ from core import (
 from core.props import PROP_KINDS
 from core.scene import SceneBackend
 from core.terrain.canyon import PAD_RIM_FRACTION
+from source.minimap_overview import overview_sector_grid
 from source.world_hull import HULL_CEILING_CLEARANCE_HU, HULL_FLOOR_CLEARANCE_HU, HULL_THICKNESS_HU
 
 from .lane_geometry import (
@@ -55,7 +56,6 @@ from .map_layers import (
     probe_surface_at,
     probe_terrain_at,
     render_topo_map,
-    sector_code_at,
     slope_overlay_rgba,
     snap_point,
     symmetric_point,
@@ -1167,7 +1167,6 @@ class MapEditor(QWidget):
                     world_max_y=b.max_y,
                     world_width_hu=b.width_hu,
                     world_height_hu=b.height_hu,
-                    grid_step_hu=scene_topo.grid_step_hu,
                     show_labels=True,
                     visible_rect=vis_rect,
                 )
@@ -1987,7 +1986,6 @@ class MapEditor(QWidget):
                     world_max_y=hf.min_y_hu + hf.world_height_hu,
                     world_width_hu=hf.world_width_hu,
                     world_height_hu=hf.world_height_hu,
-                    grid_step_hu=self._topo_result.grid_step_hu,
                     show_labels=True,
                     visible_rect=self._visible_map_rect(map_rect),
                 )
@@ -3558,14 +3556,12 @@ class MapEditor(QWidget):
                 sector_prefix = ""
                 if self.view_mode == VIEW_TOPO:
                     b = surface.bounds
-                    sec = sector_code_at(
-                        probe.x_hu,
-                        probe.y_hu,
+                    sec = overview_sector_grid(
                         b.width_hu,
                         b.height_hu,
-                        min_x_hu=b.min_x,
-                        max_y_hu=b.max_y,
-                    )
+                        center_x_hu=b.min_x + b.width_hu / 2.0,
+                        center_y_hu=b.max_y - b.height_hu / 2.0,
+                    ).code_at(probe.x_hu, probe.y_hu)
                     sector_prefix = f"[{sec}]  "
                 self.cursor_hud.show_text(
                     f"{sector_prefix}X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{layer_txt}"
@@ -3586,14 +3582,7 @@ class MapEditor(QWidget):
                 zone_txt = "  ·  blocked"
             sector_prefix = ""
             if self.view_mode == VIEW_TOPO:
-                grid_step = self._topo_result.grid_step_hu if self._topo_result is not None else None
-                sec = sector_code_at(
-                    probe.x_hu,
-                    probe.y_hu,
-                    state.map_width_hu,
-                    state.map_height_hu,
-                    grid_step,
-                )
+                sec = overview_sector_grid(state.map_width_hu, state.map_height_hu).code_at(probe.x_hu, probe.y_hu)
                 sector_prefix = f"[{sec}]  "
             self.cursor_hud.show_text(
                 f"{sector_prefix}X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{zone_txt}"

@@ -85,7 +85,6 @@ class TopoRenderResult:
     major_interval_hu: float
     bathymetry_interval_hu: float | None
     land_gamma: float
-    grid_step_hu: float
     peaks: tuple[TopoSpotHeight, ...]
     contour_labels: tuple[TopoContourLabel, ...]
 
@@ -105,48 +104,6 @@ def choose_topo_intervals(span_hu: float) -> tuple[float, float]:
     if span <= 6000.0:
         return 256.0, 1024.0
     return 512.0, 2048.0
-
-
-def choose_sector_grid_step(world_width_hu: float, world_height_hu: float) -> float:
-    """Select a power-of-two tactical sector grid spacing (~5-9 sectors on the long side)."""
-
-    longest = max(float(world_width_hu), float(world_height_hu), 1.0)
-    for step in (256.0, 512.0, 1024.0, 2048.0, 4096.0, 8192.0, 16384.0):
-        if longest / step <= 9.0:
-            return step
-    return 16384.0
-
-
-def sector_code_at(
-    x_hu: float,
-    y_hu: float,
-    world_width_hu: float,
-    world_height_hu: float,
-    grid_step_hu: float | None = None,
-    *,
-    min_x_hu: float | None = None,
-    max_y_hu: float | None = None,
-) -> str:
-    """Return military/Empires grid sector code (e.g. ``'C2'``; A..Z east, 1..N south)."""
-
-    step = float(grid_step_hu) if grid_step_hu and grid_step_hu > 0.0 else choose_sector_grid_step(world_width_hu, world_height_hu)
-    left_hu = (-world_width_hu * 0.5) if min_x_hu is None else float(min_x_hu)
-    top_hu = (world_height_hu * 0.5) if max_y_hu is None else float(max_y_hu)
-    n_cols = max(1, int(math.ceil(world_width_hu / step)))
-    n_rows = max(1, int(math.ceil(world_height_hu / step)))
-    col = max(0, min(n_cols - 1, int(math.floor((x_hu - left_hu) / step))))
-    row = max(0, min(n_rows - 1, int(math.floor((top_hu - y_hu) / step))))
-    col_label = _column_letters(col)
-    return f"{col_label}{row + 1}"
-
-
-def _column_letters(index: int) -> str:
-    """Convert 0-based column index to A..Z, AA..AZ."""
-
-    idx = max(0, int(index))
-    if idx < 26:
-        return chr(ord("A") + idx)
-    return chr(ord("A") + (idx // 26) - 1) + chr(ord("A") + (idx % 26))
 
 
 def choose_scale_bar_hu(scale_px_per_hu: float, min_px: float = 64.0, max_px: float = 148.0) -> tuple[float, float]:
@@ -513,7 +470,6 @@ def render_topo_map(
 
     minor_hu, major_hu = choose_topo_intervals(land_span if (has_water and land_span > 1.0) else span_hu)
     bath_step = max(32.0, minor_hu * 0.5) if has_water else None
-    grid_step = choose_sector_grid_step(field.world_width_hu, field.world_height_hu)
 
     Z = upsample_heightfield_north(field, max_size_px=max_size_px)
     h_px, w_px = Z.shape
@@ -690,7 +646,6 @@ def render_topo_map(
         major_interval_hu=major_hu,
         bathymetry_interval_hu=bath_step,
         land_gamma=TOPO_LAND_GAMMA,
-        grid_step_hu=grid_step,
         peaks=peaks,
         contour_labels=contour_labels,
     )
@@ -775,12 +730,10 @@ __all__ = [
     "TopoRenderResult",
     "TopoSpotHeight",
     "choose_scale_bar_hu",
-    "choose_sector_grid_step",
     "choose_topo_intervals",
     "detect_topo_peaks",
     "render_contour_overlay_rgba",
     "render_topo_map",
-    "sector_code_at",
     "topo_land_color_rgb",
     "topo_water_color_rgb",
     "upsample_heightfield_north",

@@ -104,6 +104,34 @@ def test_amount_sliders_set_the_fields_and_need_props(app):
     assert not any(slider.isEnabled() for slider in simple.amount_sliders.values())
 
 
+def test_match_start_is_saved_undoable_and_keeps_the_terrain(app):
+    from core import generate_terrain
+    from core.serialization import project_from_dict, project_to_dict
+    from source import build_empires_starter_document
+
+    state = load_project(EXAMPLE)
+    assert (state.starting_tickets, state.starting_resources) == (400, 1000)  # projects saved before the option
+    terrain = generate_terrain(state)
+    controller, panel = _panel(app, replace(state, terrain_result=terrain))
+    # A pending terrain edit must not swallow or lose the match settings.
+    panel.settings_panel.landscape_spins["floor_hills_hu"].setValue(100.0)
+    panel.settings_panel.apply_controls_to_draft()
+    panel.simple_panel.tickets_spin.setValue(250)
+    panel.simple_panel.start_resources_spin.setValue(0)
+    for current in (controller.state, controller.draft_state, controller.generation_state):
+        assert (current.starting_tickets, current.starting_resources) == (250, 0)
+    assert controller.state.terrain_result is terrain
+    saved = project_from_dict(project_to_dict(controller.draft_state))
+    assert (saved.starting_tickets, saved.starting_resources) == (250, 0)
+    document = build_empires_starter_document(controller.state, terrain).require_document()
+    params = dict(next(e for e in document.entities if e.classname == "emp_info_params").properties)
+    assert [params[key] for key in ("ImpReinf", "NFReinf", "ImpRes", "NFRes")] == ["250", "250", "0", "0"]
+    controller, panel = _panel(app, state)
+    panel.simple_panel.tickets_spin.setValue(250)
+    controller.undo()
+    assert controller.state.starting_tickets == 400
+
+
 def test_refresh_does_not_round_stored_values(app):
     state = load_project(EXAMPLE)
     controller, panel = _panel(app, state)

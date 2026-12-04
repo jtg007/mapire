@@ -14,10 +14,11 @@ from typing import Callable, Iterable
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPolygonF
 
+from source.minimap_overview import overview_sector_grid
+
 from .topo_map import (
     TOPO_CLIFF_SWATCH_RGB,
     TopoRenderResult,
-    _column_letters,
     choose_scale_bar_hu,
     topo_land_color_rgb,
     topo_water_color_rgb,
@@ -61,21 +62,30 @@ def draw_topo_sector_grid(
     world_max_y: float,
     world_width_hu: float,
     world_height_hu: float,
-    grid_step_hu: float,
     show_labels: bool = True,
     visible_rect: QRectF | None = None,
 ) -> None:
-    """Draw matching subtle cartographic sector lines (A..Z / 1..N) on Main and Minimap."""
+    """Draw the in-game minimap sector grid (A.. west to east, 1.. south to north) on Main and Minimap."""
 
-    if world_width_hu <= 0.0 or world_height_hu <= 0.0 or grid_step_hu <= 0.0:
+    if world_width_hu <= 0.0 or world_height_hu <= 0.0:
         return
     if map_rect.width() < 24.0 or map_rect.height() < 24.0:
         return
 
-    n_cols = max(1, int(math.ceil(world_width_hu / grid_step_hu)))
-    n_rows = max(1, int(math.ceil(world_height_hu / grid_step_hu)))
+    grid = overview_sector_grid(
+        world_width_hu,
+        world_height_hu,
+        center_x_hu=world_min_x + world_width_hu / 2.0,
+        center_y_hu=world_max_y - world_height_hu / 2.0,
+    )
     px_per_hu_x = map_rect.width() / world_width_hu
     px_per_hu_y = map_rect.height() / world_height_hu
+
+    def column_x(col: int) -> float:
+        return map_rect.left() + (grid.left_hu + col * grid.step_hu - world_min_x) * px_per_hu_x
+
+    def row_y(row: int) -> float:
+        return map_rect.top() + (world_max_y - grid.top_hu + row * grid.step_hu) * px_per_hu_y
 
     painter.save()
     clip = map_rect if visible_rect is None else map_rect.intersected(visible_rect)
@@ -90,13 +100,13 @@ def draw_topo_sector_grid(
     painter.setPen(grid_pen)
     painter.setBrush(Qt.BrushStyle.NoBrush)
 
-    for col in range(1, n_cols):
-        x_px = map_rect.left() + col * grid_step_hu * px_per_hu_x
+    for col in range(1, grid.count):
+        x_px = column_x(col)
         if clip.left() <= x_px <= clip.right():
             painter.drawLine(QPointF(x_px, clip.top()), QPointF(x_px, clip.bottom()))
 
-    for row in range(1, n_rows):
-        y_px = map_rect.top() + row * grid_step_hu * px_per_hu_y
+    for row in range(1, grid.count):
+        y_px = row_y(row)
         if clip.top() <= y_px <= clip.bottom():
             painter.drawLine(QPointF(clip.left(), y_px), QPointF(clip.right(), y_px))
 
@@ -109,15 +119,15 @@ def draw_topo_sector_grid(
 
         # Column headers (A, B, C...) tucked cleanly along top edge of visible map area
         top_y = clip.top() + 5.0
-        for col in range(n_cols):
-            x0 = map_rect.left() + col * grid_step_hu * px_per_hu_x
-            x1 = min(map_rect.right(), map_rect.left() + (col + 1) * grid_step_hu * px_per_hu_x)
+        for col in range(grid.count):
+            x0 = max(map_rect.left(), column_x(col))
+            x1 = min(map_rect.right(), column_x(col + 1))
             if x1 - x0 < 28.0:
                 continue
             cx = (max(x0, clip.left()) + min(x1, clip.right())) * 0.5
             if cx < clip.left() + 26.0 or cx > clip.right() - 26.0:
                 continue
-            tag = _column_letters(col)
+            tag = grid.column_label(col)
             box = QRectF(cx - 9.0, top_y, 18.0, 14.0)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(pill_bg)
@@ -127,15 +137,15 @@ def draw_topo_sector_grid(
 
         # Row headers (1, 2, 3...) tucked cleanly along left edge of visible map area
         left_x = clip.left() + 5.0
-        for row in range(n_rows):
-            y0 = map_rect.top() + row * grid_step_hu * px_per_hu_y
-            y1 = min(map_rect.bottom(), map_rect.top() + (row + 1) * grid_step_hu * px_per_hu_y)
+        for row in range(grid.count):
+            y0 = max(map_rect.top(), row_y(row))
+            y1 = min(map_rect.bottom(), row_y(row + 1))
             if y1 - y0 < 28.0:
                 continue
             cy = (max(y0, clip.top()) + min(y1, clip.bottom())) * 0.5
             if cy < clip.top() + 26.0 or cy > clip.bottom() - 68.0:
                 continue
-            tag = str(row + 1)
+            tag = grid.row_label(row)
             box = QRectF(left_x, cy - 7.0, 16.0, 14.0)
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(pill_bg)
