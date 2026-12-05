@@ -583,7 +583,7 @@ def build_textured_horizon_mesh(
 ) -> HorizonTerrainMesh:
     """Build the isotropic subdivided 3D-skybox mountain ring + cliff skirt with exact blend alpha (D-158)."""
 
-    if state.border_style is BorderStyle.FORTIFIED_WALL:
+    if state.border_style is BorderStyle.FORTIFIED_WALL or not getattr(state, "skybox_3d_enabled", True):
         return HorizonTerrainMesh(np.zeros((0, 7), dtype=np.float32), 0)
 
     terrain_res = state.terrain_result
@@ -592,10 +592,17 @@ def build_textured_horizon_mesh(
     if precomputed_ring_patches is not None:
         ring, preview_patches = precomputed_ring_patches
     else:
+        from core.terrain.skybox_ring import DEFAULT_RIDGE_HEIGHT_HU, SkyboxRingSettings
+
         openings = _vista_openings_for_state(state, field)
+        ring_cfg = SkyboxRingSettings(
+            ridge_height_hu=DEFAULT_RIDGE_HEIGHT_HU * float(getattr(state, "skybox_3d_ridge_scale", 1.0)),
+            inner_ring_power=int(getattr(state, "skybox_3d_inner_power", 3)),
+        )
         ring, preview_patches = build_skybox_ring_preview_patches(
             field,
             seed=state.seed,
+            settings=ring_cfg,
             openings=openings,
             water_level_hu=water_level,
             open_water_edges=open_edges,

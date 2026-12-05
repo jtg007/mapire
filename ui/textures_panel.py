@@ -274,7 +274,7 @@ class TexturesPanel(QWidget):
         )
         self.track_width_value = QLabel(look_box)
         self.track_width_value.setVisible(False)
-        look_form.addRow(inspector_field_label(look_box, "Track width", min_width=92), self.track_width_slider)
+        look_form.addRow(inspector_field_label(look_box, "Road overlay width", min_width=92), self.track_width_slider)
 
         look_outer.addLayout(look_form)
         outer.addWidget(look_box)
@@ -504,8 +504,11 @@ class TexturesPanel(QWidget):
             self.track_width_slider.set_display_text("Off" if enabled else "Disabled", "0%" if enabled else "")
         else:
             tw_word = "Narrow" if width_pct < 75 else ("Normal" if width_pct <= 115 else "Wide")
-            self.track_width_value.setText(f"{width_pct}%")
-            self.track_width_slider.set_display_text(tw_word, f"{width_pct}%")
+            base_w = float(self.controller.state.terrain_settings.route_track_width_hu)
+            eff_hu = base_w * (width_pct / 100.0)
+            hu_tag = f"{eff_hu:.0f} HU · {width_pct}%" if base_w > 0.0 else f"{width_pct}%"
+            self.track_width_value.setText(hu_tag)
+            self.track_width_slider.set_display_text(tw_word, hu_tag)
 
     def _update_seam_check_summary(self, main_mat: str, path_mat: str, catalog: MaterialCatalog | None) -> None:
         if main_mat == path_mat:

@@ -13,6 +13,23 @@ from .heightfield import GridSampling, HeightField
 from .noise import resize_bilinear
 
 
+def probe_heightmap_dimensions(source: Any) -> tuple[int, int] | None:
+    """Return ``(width, height)`` in pixels for an existing image file, or ``None`` if unavailable."""
+
+    if not isinstance(source, (str, Path)):
+        return None
+    try:
+        from PIL import Image
+
+        with Image.open(source) as image:
+            width, height = image.size
+            if width >= 2 and height >= 2:
+                return int(width), int(height)
+    except (ImportError, OSError, ValueError, TypeError):
+        return None
+    return None
+
+
 def _load_source(source: Any) -> tuple[np.ndarray, bool]:
     if isinstance(source, HeightField):
         return np.asarray(source.values, dtype=np.float64), True
@@ -21,8 +38,13 @@ def _load_source(source: Any) -> tuple[np.ndarray, bool]:
             from PIL import Image
 
             with Image.open(source) as image:
-                image = image.convert("L")
-                return np.asarray(image, dtype=np.float64), False
+                if image.mode in ("I", "I;16", "I;16L", "I;16B", "F", "L"):
+                    arr = np.asarray(image, dtype=np.float64)
+                else:
+                    arr = np.asarray(image.convert("F"), dtype=np.float64)
+                # Image row 0 is the top edge (North / +Y), whereas HeightField row 0
+                # is min_y_hu (South / -Y). Flip vertically so imported images match map orientation.
+                return np.flipud(arr).copy(), False
         except ImportError as error:
             raise TerrainGenerationError(
                 "heightmap_dependency_missing",

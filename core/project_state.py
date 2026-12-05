@@ -75,6 +75,14 @@ class ProjectState:
     # What each team starts a match with (``emp_info_params``: reinforcements and resources); equal for both teams.
     starting_tickets: int = 400
     starting_resources: int = 1000
+    # Optional Source displacement export geometry settings (outside generation_inputs).
+    export_disp_power: int | None = None  # None = Auto (2/3), or explicit 2 / 3
+    export_tile_width_hu: float = 2000.0
+    export_brush_depth_hu: float = 16.0
+    # Optional 3D skybox horizon ring settings (outside generation_inputs).
+    skybox_3d_enabled: bool = True
+    skybox_3d_ridge_scale: float = 1.0
+    skybox_3d_inner_power: int = 3  # 2, 3, or 4 (collision-free skybox seam ring)
 
     def __post_init__(self) -> None:
         if isinstance(self.resources, (list, tuple)):

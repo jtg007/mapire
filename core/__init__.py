@@ -67,6 +67,8 @@ from .commands import (
     ReplaceTerrainWorkflow,
     ReplaceWalkabilityOverridesCommand,
     SetTerrainAnalysisSettings,
+    SetExportGeometrySettings,
+    SetSkybox3DSettings,
     SetMinimapSettings,
     SetWalkabilityModeCommand,
     UpdateBase,
@@ -169,6 +171,7 @@ from .prop_zones import (
     FoliageEraseStroke,
     MAX_ZONE_GENERATED_PROPS_PER_ZONE,
     PROP_ZONE_DENSITY_RANGE,
+    PropMixEntry,
     PropZone,
     PropZoneKind,
     apply_prop_zones_and_erases,
@@ -179,6 +182,7 @@ from .prop_zones import (
     points_in_polygon,
     polygon_area_hu2,
 )
+from .terrain.cliff_escarpment import CLIFF_FACE_ROCK_MODELS, apply_cliff_stroke, propose_cliff_face_rocks
 from .structures import (
     MAX_STRUCTURE_DIM_HU,
     MIN_STRUCTURE_DIM_HU,
@@ -474,6 +478,8 @@ __all__ = [
     "ReplaceTerrainWorkflow",
     "ReplaceWalkabilityOverridesCommand",
     "SetTerrainAnalysisSettings",
+    "SetExportGeometrySettings",
+    "SetSkybox3DSettings",
     "SetMinimapSettings",
     "SetWalkabilityModeCommand",
     "StateValidationError",
@@ -596,7 +602,9 @@ __all__ = [
     "FoliageEraseStroke",
     "MAX_ZONE_GENERATED_PROPS_PER_ZONE",
     "PROP_ZONE_DENSITY_RANGE",
+    "PropMixEntry",
     "PropZone",
+    "propose_cliff_face_rocks",
     "PropZoneKind",
     "apply_prop_zones_and_erases",
     "AddStructures",

@@ -201,6 +201,7 @@ class MapEditor(QWidget):
     vmf_base_requested = Signal(str, float, float)           # (faction, x, y)
     vmf_resource_requested = Signal(float, float)            # (x, y)
     vmf_build_plot_requested = Signal(float, float, float)   # (x, y, radius_hu)
+    vmf_route_finished = Signal(object)                      # tuple[tuple[float, float], ...]
     vmf_clear_sculpts_requested = Signal()
 
     def __init__(self, controller: ProjectController, parent: QWidget | None = None):
@@ -713,7 +714,9 @@ class MapEditor(QWidget):
         zkind = self.tool_options_bar.prop_zone_kind
         density = self.tool_options_bar.prop_density
         existing_ids = [z.zone_id for z in self.controller.draft_state.prop_zones]
-        zones = build_prop_zones_symmetric(zkind, pts, density, self.symmetry_mode, existing_ids)
+        zones = build_prop_zones_symmetric(
+            zkind, pts, density, self.symmetry_mode, existing_ids, mix=self.tool_options_bar.prop_mix
+        )
         if self._try(lambda: self.controller.add_prop_zones(zones)):
             if not self.overlay_flags.props:
                 self.set_overlay_flags(replace(self.overlay_flags, props=True))
@@ -1075,7 +1078,8 @@ class MapEditor(QWidget):
                 SculptKind.SMOOTH: "smooth",
                 SculptKind.PLATEAU: "build a flat plateau on",
                 SculptKind.ROUGHEN: "add local micro-relief to",
-            }[kind]
+                SculptKind.CLIFF: "carve a cliff escarpment along",
+            }.get(kind, "sculpt")
             r = self.tool_options_bar.sculpt_radius_hu
             return (tool, f"<b>Left-drag</b> to <b>{mode_verb}</b> terrain (size {r:.0f}) · <b>[ / ]</b> brush size · <b>Right-drag</b> pan", gesture)
         if tool is EditorTool.TEXTURE_PAINT:
@@ -1185,8 +1189,16 @@ class MapEditor(QWidget):
             self.layers_bar.set_terrain_available(True, True)
         else:
             state = self.controller.draft_state
-            self.transform.set_map_dimensions(state.map_width_hu, state.map_height_hu)
+            self.transform.set_map_dimensions(
+                state.map_width_hu,
+                state.map_height_hu,
+                center_x_hu=0.0,
+                center_y_hu=0.0,
+            )
             self.transform.fit_map()
+            has_terrain = self.controller.terrain_result is not None
+            self.view_mode = VIEW_TERRAIN if has_terrain else VIEW_LAYOUT
+            self.view_switch.set_view(self.view_mode, has_terrain)
         self.refresh()
 
     def set_inspection_layers(self, layers: frozenset[str]) -> None:
@@ -1320,6 +1332,7 @@ class MapEditor(QWidget):
         painter.fillRect(self.rect(), QColor("#151618"))
         if self._is_vmf_mode() and self._scene_backend is not None:
             self._draw_scene_backend(painter, self._scene_backend)
+            self._draw_route_draft(painter)
             self._draw_tool_previews(painter)
             self._draw_measurement(painter)
             painter.end()
@@ -1585,6 +1598,45 @@ class MapEditor(QWidget):
             for pt_s in pts_sc[:-1] if self._hover_world is not None else pts_sc:
                 painter.setBrush(QBrush(QColor("#ffffff")))
                 painter.drawEllipse(pt_s, 4.0, 4.0)
+
+        # Committed VMF overlay routes (rendered as translucent road corridors + centerlines)
+        ov_routes = getattr(overlay, "routes", ()) if overlay is not None else ()
+        if ov_routes and (self.overlay_flags.routes or is_layout or self.current_tool in _ROUTE_TOOLS):
+            for route in ov_routes:
+                if len(route.points) < 2:
+                    continue
+                sc_pts = [
+                    QPointF(
+                        self.transform.world_to_screen(Point2D(px, py)).x,
+                        self.transform.world_to_screen(Point2D(px, py)).y,
+                    )
+                    for px, py in route.points
+                ]
+                band_w = max(4.0, float(route.width_hu) * scale)
+                painter.setPen(
+                    QPen(
+                        QColor(240, 160, 75, 72),
+                        band_w,
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin,
+                    )
+                )
+                painter.drawPolyline(QPolygonF(sc_pts))
+                painter.setPen(
+                    QPen(
+                        QColor("#f0a04b"),
+                        2.2,
+                        Qt.PenStyle.SolidLine,
+                        Qt.PenCapStyle.RoundCap,
+                        Qt.PenJoinStyle.RoundJoin,
+                    )
+                )
+                painter.drawPolyline(QPolygonF(sc_pts))
+                painter.setBrush(QBrush(QColor("#fff2d6")))
+                painter.setPen(QPen(QColor("#1e2024"), 1.0))
+                for pt_s in sc_pts:
+                    painter.drawEllipse(pt_s, 3.5, 3.5)
 
         # Base pad & refinery scale guides when Pads layer or Layout view is active (matching _draw_pad_guides)
         anchors = backend.analysis_anchors()
@@ -2301,6 +2353,8 @@ class MapEditor(QWidget):
         painter.setPen(QPen(QColor("#788892"), 1.5))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(map_rect)
+        if self.overlay_flags.wireframe and terrain is not None:
+            self._draw_displacement_tile_grid_2d(painter, map_rect, terrain)
         if self.overlay_flags.skybox:
             self._draw_skybox_overlay_2d(painter, backend=None)
         state = self.controller.draft_state
@@ -2313,6 +2367,26 @@ class MapEditor(QWidget):
             badge += "  ·  terrain outdated – generate again"
         painter.setFont(QFont("Sans", 9))
         draw_map_badge(painter, map_rect, badge)
+
+    def _draw_displacement_tile_grid_2d(self, painter: QPainter, map_rect: QRectF, terrain: TerrainResult) -> None:
+        """Overlay exact Source displacement brush tile boundaries on the 2D map."""
+
+        try:
+            from source.export import resolve_gui_export_settings
+
+            cfg = resolve_gui_export_settings(self.controller.draft_state, terrain)
+            tx, ty = max(1, int(cfg.tiles_x)), max(1, int(cfg.tiles_y))
+        except Exception:
+            tx, ty = 8, 8
+        painter.save()
+        painter.setPen(QPen(QColor(42, 232, 248, 130), 1.0))
+        for i in range(1, tx):
+            x = map_rect.left() + map_rect.width() * (i / tx)
+            painter.drawLine(QPointF(x, map_rect.top()), QPointF(x, map_rect.bottom()))
+        for j in range(1, ty):
+            y = map_rect.top() + map_rect.height() * (j / ty)
+            painter.drawLine(QPointF(map_rect.left(), y), QPointF(map_rect.right(), y))
+        painter.restore()
 
     def _draw_skybox_corner_brackets(self, painter: QPainter, rect: QRectF, color: QColor, *, length: float = 14.0) -> None:
         """Draw crisp L-shaped architectural corner brackets and edge mid-ticks around ``rect``."""
@@ -3202,7 +3276,8 @@ class MapEditor(QWidget):
                     SculptKind.PLATEAU: QColor("#b892ff"),
                     SculptKind.RAMP: QColor("#45d483"),
                     SculptKind.ROUGHEN: QColor("#e8b86d"),
-                }[kind]
+                    SculptKind.CLIFF: QColor("#d97757"),
+                }.get(kind, QColor("#f0a04b"))
             if is_ramp and self._sculpt_drag is not None and len(self._sculpt_drag.points) >= 2:
                 a_pt, b_pt = self._sculpt_drag.points[0], self._sculpt_drag.points[-1]
                 terrain = self.controller.terrain_result
@@ -3637,8 +3712,11 @@ class MapEditor(QWidget):
                 SculptKind.FLATTEN: ("Drag: Flatten to start height", QColor("#5ec7f5")),
                 SculptKind.SMOOTH: ("Drag: Smooth terrain", QColor("#8fe37a")),
                 SculptKind.PLATEAU: (f"Drag: Build plateau (+{self.tool_options_bar.sculpt_strength:.0f})", QColor("#b892ff")),
+                SculptKind.RAMP: ("Drag A→B: Grade drivable ramp", QColor("#45d483")),
+                SculptKind.ROUGHEN: (f"Drag: Roughen (±{self.tool_options_bar.sculpt_strength:.0f})", QColor("#e8b86d")),
+                SculptKind.CLIFF: (f"Drag: Carve cliff (+{self.tool_options_bar.sculpt_strength:.0f})", QColor("#d97757")),
             }
-            return label_map[kind]
+            return label_map.get(kind, ("Drag: Sculpt terrain", QColor("#f0a04b")))
         if tool is EditorTool.MEASURE:
             if self._measure_start is not None:
                 return None  # live ruler label already drawn on the line
@@ -3969,6 +4047,8 @@ class MapEditor(QWidget):
         return self._endpoint_for_selection(selection), self._node_position(selection)
 
     def _connection_at(self, screen: ScreenPoint) -> tuple[RouteEndpoint | RouteAttachment, Point2D] | None:
+        if self._is_vmf_mode():
+            return None
         endpoint = self._endpoint_at(screen)
         if endpoint is not None:
             return endpoint
@@ -4197,6 +4277,9 @@ class MapEditor(QWidget):
                     self._scene_backend.surface, self._measure_start, self._measure_start
                 )
                 self.update()
+            elif self.current_tool in _ROUTE_TOOLS:
+                self._press_route(screen)
+                return
             elif (
                 self.current_tool in (EditorTool.SCULPT, EditorTool.WALKABILITY_ZONE)
                 and self._scene_backend.capabilities.supports_displacement_deltas
@@ -4730,7 +4813,7 @@ class MapEditor(QWidget):
                 water_level_hu=water_level,
             )
         self._sculpt_drag = _SculptDrag(points=[pt], target_height_hu=target_h)
-        if self.tool_options_bar.sculpt_kind is not SculptKind.RAMP:
+        if self.tool_options_bar.sculpt_kind not in (SculptKind.RAMP, SculptKind.CLIFF):
             self._update_sculpt_preview()
         else:
             self.context_changed.emit()
@@ -4850,6 +4933,7 @@ class MapEditor(QWidget):
             field=terrain.heightfield if terrain is not None else None,
             water_level_hu=terrain.water_level_hu if terrain is not None else None,
             state=state,
+            mix=self.tool_options_bar.prop_mix,
         )
         if created and self._try(lambda: self.controller.add_manual_props_batch(created)):
             if not self.overlay_flags.props:
@@ -4923,7 +5007,7 @@ class MapEditor(QWidget):
         if drag is None or not drag.points:
             self.update()
             return
-        if self.tool_options_bar.sculpt_kind is SculptKind.RAMP and len(drag.points) < 2:
+        if self.tool_options_bar.sculpt_kind in (SculptKind.RAMP, SculptKind.CLIFF) and len(drag.points) < 2:
             self.message.emit("Drag from ramp start to end to grade a ramp.")
             self.update()
             return
@@ -5268,6 +5352,12 @@ class MapEditor(QWidget):
 
     def _finish_route(self, points: tuple[Point2D, ...], end_connection: RouteEndpoint | RouteAttachment | None) -> None:
         if not self._route_drawing or len(points) < 2:
+            return
+        if self._scene_backend is not None and not self._scene_backend.capabilities.supports_procedural_generation:
+            pts_xy = tuple((float(p.x), float(p.y)) for p in points)
+            self.cancel_route()
+            self.vmf_route_finished.emit(pts_xy)
+            self.refresh()
             return
         start = self._route_start_connection
         before_count = len(self.controller.draft_state.routes)

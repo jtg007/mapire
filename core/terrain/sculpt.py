@@ -14,6 +14,7 @@ import numpy as np
 
 from ..layout import Point2D
 from ..terrain_settings import SculptKind, SculptStroke
+from .cliff_escarpment import apply_cliff_stroke
 from .grade_ramp import apply_ramp_stroke, apply_ramp_strokes_batch, apply_roughen_stroke
 
 
@@ -166,6 +167,8 @@ def apply_sculpt_stroke(
         blurred = _smooth_patch(patch, passes=4)
         weight = np.clip(falloff * min(1.0, float(stroke.strength)), 0.0, 1.0)
         patch[:] = patch * (1.0 - weight) + blurred * weight
+    elif stroke.kind is SculptKind.CLIFF:
+        return apply_cliff_stroke(result, world_width_hu, world_height_hu, stroke)
     elif stroke.kind is SculptKind.PLATEAU:
         inner_radius = radius * 0.62
         ramp_width = max(radius - inner_radius, 1e-6)

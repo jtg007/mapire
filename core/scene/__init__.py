@@ -63,6 +63,7 @@ from .vmf_backend import (
     VmfOverlaySceneBackend,
 )
 from .vmf_displacements import VmfDisplacementEngine, VmfDisplacementPatch
+from .vmf_routes import VmfOverlayRoute
 
 __all__ = [
     "AddedEntity",
@@ -106,6 +107,7 @@ __all__ = [
     "VmfDisplacementPatch",
     "VmfLoadStats",
     "VmfOverlayDocument",
+    "VmfOverlayRoute",
     "VmfOverlaySceneBackend",
     "WarningSeverity",
     "ZONE_RULE_PRESETS",

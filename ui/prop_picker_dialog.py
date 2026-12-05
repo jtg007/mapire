@@ -14,6 +14,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -29,7 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from source.mdl_read import GameModelLibrary, ParsedModel, game_model_library
-from source.prop_catalog import AuditedPropEntry, audited_prop_catalog_entries
+from source.prop_catalog import AuditedPropEntry, audited_prop_catalog_entries, discover_vpk_static_props
 
 _KIND_LABELS: dict[str, str] = {
     "tree": "Tree (large)",
@@ -269,7 +270,9 @@ class PropPickerDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("Choose Audited 3D Prop Model")
         self.resize(760, 500)
-        self._entries = entries if entries is not None else audited_prop_catalog_entries()
+        self._base_entries = entries if entries is not None else audited_prop_catalog_entries()
+        self._entries = self._base_entries
+        self._vpk_extra_entries: tuple[AuditedPropEntry, ...] | None = None
         self._game_dir = Path(game_dir) if game_dir is not None else None
         self._model_lib: GameModelLibrary | None = None
         if self._game_dir is not None:
@@ -308,6 +311,14 @@ class PropPickerDialog(QDialog):
         filter_row.addWidget(self.kind_combo, 0)
         filter_row.addWidget(self.ecology_combo, 0)
         outer.addLayout(filter_row)
+
+        self.vpk_all_checkbox = QCheckBox("Show all verified VPK static props", self)
+        self.vpk_all_checkbox.setToolTip(
+            "Scan the configured Empires VPKs for additional $staticprop MDL models (banned broken models remain excluded)."
+        )
+        self.vpk_all_checkbox.setEnabled(self._game_dir is not None)
+        self.vpk_all_checkbox.toggled.connect(self._on_vpk_scan_toggled)
+        outer.addWidget(self.vpk_all_checkbox)
 
         self.status_label = QLabel(self)
         self.status_label.setObjectName("hintLabel")
@@ -355,6 +366,15 @@ class PropPickerDialog(QDialog):
         self.list_widget.currentItemChanged.connect(self._on_current_changed)
         self.list_widget.itemDoubleClicked.connect(lambda _item: self._accept_current())
 
+        self._rebuild_list()
+
+    def _on_vpk_scan_toggled(self, checked: bool) -> None:
+        if checked and self._game_dir is not None:
+            if self._vpk_extra_entries is None:
+                self._vpk_extra_entries = discover_vpk_static_props(self._game_dir)
+            self._entries = self._base_entries + self._vpk_extra_entries
+        else:
+            self._entries = self._base_entries
         self._rebuild_list()
 
     @property

@@ -76,6 +76,15 @@ class PropZoneKind(str, Enum):
 
 
 @dataclass(frozen=True)
+class PropMixEntry:
+    """One weighted prop choice inside a custom cluster/zone ratio palette."""
+
+    kind_id: str
+    model_path: str | None = None
+    weight: float = 1.0
+
+
+@dataclass(frozen=True)
 class PropZone:
     """One closed world-space polygon controlling foliage/rock generation or clearing."""
 
@@ -84,10 +93,13 @@ class PropZone:
     points: tuple[Point2D, ...]
     density: float = DEFAULT_PROP_ZONE_DENSITY
     seed_offset: int = 0
+    mix: tuple[PropMixEntry, ...] = ()
 
     def __post_init__(self) -> None:
         if isinstance(self.points, (list, tuple)):
             object.__setattr__(self, "points", tuple(self.points))
+        if isinstance(self.mix, (list, tuple)):
+            object.__setattr__(self, "mix", tuple(self.mix))
 
     @property
     def id(self) -> str:
@@ -140,6 +152,7 @@ def mirror_prop_zone(
                 points=pts,
                 density=zone.density,
                 seed_offset=zone.seed_offset,
+                mix=zone.mix,
             )
         )
     return tuple(out)
@@ -433,9 +446,19 @@ def apply_prop_zones_and_erases(
         if max_x <= min_x or max_y <= min_y:
             continue
 
-        mix = _ZONE_KIND_MIX[zone.kind.value]
-        mix_kinds = [k for k, _ in mix]
-        mix_probs = np.asarray([w for _, w in mix], dtype=np.float64)
+        if zone.mix:
+            valid_mix = [item for item in zone.mix if float(item.weight) > 0.0]
+            if valid_mix:
+                mix_entries: list[tuple[str, str | None]] = [(item.kind_id, item.model_path) for item in valid_mix]
+                mix_probs = np.asarray([float(item.weight) for item in valid_mix], dtype=np.float64)
+            else:
+                mix = _ZONE_KIND_MIX[zone.kind.value]
+                mix_entries = [(k, None) for k, _ in mix]
+                mix_probs = np.asarray([w for _, w in mix], dtype=np.float64)
+        else:
+            mix = _ZONE_KIND_MIX[zone.kind.value]
+            mix_entries = [(k, None) for k, _ in mix]
+            mix_probs = np.asarray([w for _, w in mix], dtype=np.float64)
         mix_probs /= mix_probs.sum()
 
         rng = _zone_rng(state.seed, zone)
@@ -451,7 +474,7 @@ def apply_prop_zones_and_erases(
         if in_xs.size == 0:
             continue
 
-        kind_choices = rng.choice(len(mix_kinds), size=in_xs.size, p=mix_probs)
+        kind_choices = rng.choice(len(mix_entries), size=in_xs.size, p=mix_probs)
         variants = rng.integers(0, 1 << 16, size=in_xs.size)
         yaws = rng.uniform(0.0, 360.0, size=in_xs.size)
 
@@ -461,7 +484,7 @@ def apply_prop_zones_and_erases(
                 break
             px = float(in_xs[i])
             py = float(in_ys[i])
-            kind_id = mix_kinds[int(kind_choices[i])]
+            kind_id, chosen_model = mix_entries[int(kind_choices[i])]
             if _is_excluded(px, py, kind_id):
                 continue
             if _hits_gameplay_or_structure(px, py):
@@ -494,6 +517,7 @@ def apply_prop_zones_and_erases(
                     zone=f"prop_zone:{zone.kind.value}",
                     z_offset_hu=0.0,
                     placement_id=pid,
+                    model_path=chosen_model,
                 )
             )
             _claim(px, py, footprint, kind_id)
@@ -507,6 +531,7 @@ __all__ = [
     "FoliageEraseStroke",
     "MAX_ZONE_GENERATED_PROPS_PER_ZONE",
     "PROP_ZONE_DENSITY_RANGE",
+    "PropMixEntry",
     "PropZone",
     "PropZoneKind",
     "apply_prop_zones_and_erases",

@@ -232,7 +232,22 @@ def starter_profile_for_state(state: ProjectState, prop_density: float) -> Empir
     the profile's default light and fog; ``env_sun_enabled=False`` omits the sun sprite.
     """
 
-    profile = EmpiresStarterProfile(prop_density=prop_density)
+    export_power = getattr(state, "export_disp_power", None)
+    export_tile_w = float(getattr(state, "export_tile_width_hu", 2000.0))
+    export_brush_d = float(getattr(state, "export_brush_depth_hu", 16.0))
+    sky_3d_enabled = bool(getattr(state, "skybox_3d_enabled", True))
+    sky_3d_ridge = float(getattr(state, "skybox_3d_ridge_scale", 1.0))
+    sky_3d_power = int(getattr(state, "skybox_3d_inner_power", 3))
+    profile = EmpiresStarterProfile(
+        prop_density=prop_density,
+        terrain_tile_target_width_hu=export_tile_w,
+        terrain_power=int(export_power) if export_power is not None else 2,
+        terrain_power_candidates=(int(export_power),) if export_power is not None else (2, 3),
+        base_brush_depth_hu=export_brush_d,
+        enable_3d_skybox=sky_3d_enabled,
+        skybox_3d_ridge_scale=sky_3d_ridge,
+        skybox_3d_inner_power=sky_3d_power,
+    )
     skybox = state.skybox
     if skybox is not None:
         if skybox.match_atmosphere:

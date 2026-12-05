@@ -62,6 +62,7 @@ class VmfInspectorPanel(QWidget):
     save_sidecar_requested = Signal()
     load_sidecar_requested = Signal()
     export_vmf_requested = Signal()
+    compile_vmf_requested = Signal()
     close_vmf_requested = Signal()
 
     # Wave-2 entity editing signals
@@ -72,6 +73,8 @@ class VmfInspectorPanel(QWidget):
 
     # Wave-2 placement & procedural zone signals
     place_catalog_mode_requested = Signal()
+    browse_3d_models_requested = Signal()
+    auto_slope_alpha_requested = Signal(float, float, bool)       # (slope_start_deg, slope_full_deg, invert)
     draw_zone_requested = Signal()
     create_center_zone_requested = Signal()
     zone_upserted = Signal(object)                                # ProceduralZone
@@ -117,11 +120,18 @@ class VmfInspectorPanel(QWidget):
         self.export_btn.setObjectName("primaryButton")
         self.export_btn.setToolTip("Deterministically merge edits & procedural zones into a new VMF file.")
         self.export_btn.clicked.connect(self.export_vmf_requested.emit)
+        self.compile_btn = QPushButton("Compile BSP…", header_box)
+        self.compile_btn.setToolTip(
+            "Export a merged temporary VMF and compile it to BSP with VBSP/VVIS/VRAD without modifying the original VMF."
+        )
+        self.compile_btn.clicked.connect(self.compile_vmf_requested.emit)
+        btn_row.addWidget(self.export_btn)
+        btn_row.addWidget(self.compile_btn)
+        header_layout.addLayout(btn_row)
+
         self.close_btn = QPushButton("Return to Project Mode", header_box)
         self.close_btn.clicked.connect(self.close_vmf_requested.emit)
-        btn_row.addWidget(self.export_btn)
-        btn_row.addWidget(self.close_btn)
-        header_layout.addLayout(btn_row)
+        header_layout.addWidget(self.close_btn)
 
         self.clear_sculpts_btn = QPushButton("Reset Terrain Sculpt", header_box)
         self.clear_sculpts_btn.setToolTip("Revert all non-destructive displacement sculpt & blend-alpha edits back to base VMF.")
@@ -198,10 +208,63 @@ class VmfInspectorPanel(QWidget):
         add_box, add_layout = inspector_section(self, "PLACE PROP / ENTITY")
         self.catalog_combo = QComboBox(add_box)
         add_layout.addWidget(self.catalog_combo)
-        self.place_mode_btn = QPushButton("Activate Place Tool (Click in 2D or 3D)", add_box)
+        place_row = QHBoxLayout()
+        place_row.setContentsMargins(0, 0, 0, 0)
+        place_row.setSpacing(6)
+        self.place_mode_btn = QPushButton("Place Tool (2D/3D)", add_box)
         self.place_mode_btn.clicked.connect(self.place_catalog_mode_requested.emit)
-        add_layout.addWidget(self.place_mode_btn)
+        self.browse_3d_models_btn = QPushButton("Browse 3D Models…", add_box)
+        self.browse_3d_models_btn.setToolTip(
+            "Open the 3D Empires prop picker (including optional full VPK scan) to select any prop_static model."
+        )
+        self.browse_3d_models_btn.clicked.connect(self.browse_3d_models_requested.emit)
+        place_row.addWidget(self.place_mode_btn, 1)
+        place_row.addWidget(self.browse_3d_models_btn)
+        add_layout.addLayout(place_row)
         root.addWidget(add_box)
+
+        # 3b) Auto Blend Alpha by Slope (Stufe 5)
+        alpha_box, alpha_layout = inspector_section(self, "AUTO BLEND ALPHA")
+        alpha_grid = QGridLayout()
+        alpha_grid.setContentsMargins(0, 0, 0, 0)
+        alpha_grid.setHorizontalSpacing(8)
+        alpha_grid.setVerticalSpacing(6)
+        self.slope_start_spin = QDoubleSpinBox(alpha_box)
+        self.slope_start_spin.setRange(0.0, 85.0)
+        self.slope_start_spin.setSingleStep(2.0)
+        self.slope_start_spin.setDecimals(1)
+        self.slope_start_spin.setSuffix("°")
+        self.slope_start_spin.setValue(22.0)
+        self.slope_full_spin = QDoubleSpinBox(alpha_box)
+        self.slope_full_spin.setRange(1.0, 89.0)
+        self.slope_full_spin.setSingleStep(2.0)
+        self.slope_full_spin.setDecimals(1)
+        self.slope_full_spin.setSuffix("°")
+        self.slope_full_spin.setValue(42.0)
+        alpha_grid.addWidget(inspector_field_label(alpha_box, "Slope start", min_width=0), 0, 0)
+        alpha_grid.addWidget(self.slope_start_spin, 0, 1)
+        alpha_grid.addWidget(inspector_field_label(alpha_box, "Slope full", min_width=0), 0, 2)
+        alpha_grid.addWidget(self.slope_full_spin, 0, 3)
+        alpha_layout.addLayout(alpha_grid)
+        alpha_row = QHBoxLayout()
+        alpha_row.setContentsMargins(0, 0, 0, 0)
+        alpha_row.setSpacing(6)
+        self.slope_invert_cb = QCheckBox("Invert", alpha_box)
+        self.auto_slope_apply_btn = QPushButton("Apply Slope Blend", alpha_box)
+        self.auto_slope_apply_btn.setToolTip(
+            "Automatically paint displacement blend alpha from surface slope (Undoable)."
+        )
+        self.auto_slope_apply_btn.clicked.connect(
+            lambda: self.auto_slope_alpha_requested.emit(
+                float(self.slope_start_spin.value()),
+                float(self.slope_full_spin.value()),
+                bool(self.slope_invert_cb.isChecked()),
+            )
+        )
+        alpha_row.addWidget(self.slope_invert_cb)
+        alpha_row.addWidget(self.auto_slope_apply_btn, 1)
+        alpha_layout.addLayout(alpha_row)
+        root.addWidget(alpha_box)
 
         # 4) Procedural Polygon Zones (Wave 2)
         zone_hint = QLabel("Live 3D mesh", self)
@@ -329,6 +392,48 @@ class VmfInspectorPanel(QWidget):
 
     def active_catalog_entry(self):
         return self.catalog_combo.currentData()
+
+    def set_custom_catalog_model(
+        self,
+        model_path: str,
+        *,
+        skin: int = 0,
+        is_foliage: bool = False,
+        label: str | None = None,
+    ) -> None:
+        """Select (or insert) a custom Empires static prop model from the 3D Prop Picker."""
+        from source.vmf_scene.zone_catalog import PlaceableCatalogEntry
+
+        norm = str(model_path).strip().replace("\\", "/")
+        if not norm:
+            return
+        for idx in range(self.catalog_combo.count()):
+            data = self.catalog_combo.itemData(idx)
+            if isinstance(data, PlaceableCatalogEntry) and data.model.lower() == norm.lower():
+                existing_skin = dict(data.default_keyvalues).get("skin", "0")
+                if str(int(skin)) == existing_skin:
+                    self.catalog_combo.setCurrentIndex(idx)
+                    return
+        short = norm.rsplit("/", 1)[-1].replace(".mdl", "")
+        kvs: list[tuple[str, str]] = [("solid", "6")]
+        if int(skin) > 0:
+            kvs.append(("skin", str(int(skin))))
+        if is_foliage:
+            kvs.append(("disableselfshadowing", "1"))
+            kvs.append(("ignorenormals", "1"))
+        entry = PlaceableCatalogEntry(
+            entry_id=f"custom:{short}:{int(skin)}",
+            label=label or f"Custom 3D · {short}" + (f" (skin {int(skin)})" if int(skin) > 0 else ""),
+            category="Custom 3D Picker",
+            classname="prop_static",
+            kind="prop",
+            model=norm,
+            z_offset_hu=0.0,
+            footprint_radius_hu=64.0,
+            default_keyvalues=tuple(kvs),
+        )
+        self.catalog_combo.addItem(entry.label, entry)
+        self.catalog_combo.setCurrentIndex(self.catalog_combo.count() - 1)
 
     def active_zone_preset_id(self) -> str:
         val = self.zone_preset_combo.currentData()
@@ -506,9 +611,12 @@ class VmfInspectorPanel(QWidget):
                 self.save_sidecar_btn,
                 self.load_sidecar_btn,
                 self.export_btn,
+                self.compile_btn,
                 self.close_btn,
                 self.clear_sculpts_btn,
                 self.place_mode_btn,
+                self.browse_3d_models_btn,
+                self.auto_slope_apply_btn,
                 self.draw_zone_btn,
                 self.add_center_zone_btn,
             ):
@@ -519,12 +627,15 @@ class VmfInspectorPanel(QWidget):
             self.save_sidecar_btn,
             self.load_sidecar_btn,
             self.export_btn,
+            self.compile_btn,
             self.close_btn,
             self.place_mode_btn,
+            self.browse_3d_models_btn,
             self.draw_zone_btn,
             self.add_center_zone_btn,
         ):
             b.setEnabled(True)
+        self.auto_slope_apply_btn.setEnabled(bool(backend.base_data.stats.displacements > 0))
 
         base = backend.base_data
         st = base.stats
@@ -535,11 +646,12 @@ class VmfInspectorPanel(QWidget):
         self.clear_sculpts_btn.setEnabled(disp_ed_cnt > 0)
         dirty_mark = " *" if backend.history.is_dirty else ""
         powers_str = ", ".join(f"P{p}:{cnt}" for p, cnt in st.displacement_powers) or "none"
+        routes_txt = f" · <b>{len(ov.routes)}</b> routes" if ov.routes else ""
         self.summary_label.setText(
             f"<b>{base.scene_name}{dirty_mark}</b> (SHA-256: <code>{base.source_vmf_sha256[:12]}…</code>)<br>"
             f"Overlay: <b>{len(ov.entity_overrides)}</b> overrides · <b>{len(ov.added_entities)}</b> added · "
             f"<b>{len(ov.procedural_zones)}</b> zones ({proc_cnt} proc props) · "
-            f"<b>{disp_ed_cnt}</b> sculpted disps<br>"
+            f"<b>{disp_ed_cnt}</b> sculpted disps{routes_txt}<br>"
             f"Bounds: X [{b.min_x:.0f}, {b.max_x:.0f}], Y [{b.min_y:.0f}, {b.max_y:.0f}], Z [{b.min_z:.0f}, {b.max_z:.0f}] HU<br>"
             f"Brushes: {st.world_brushes}W/{st.detail_brushes}D · Disps: {st.displacements} ({powers_str}) · "
             f"Tris: {st.triangles:,} · Load: {st.load_time_ms:.0f} ms"

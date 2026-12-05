@@ -26,7 +26,7 @@ import time
 import numpy as np
 from shiboken6 import VoidPtr
 from PySide6.QtCore import QPointF, QRect, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QImage, QKeySequence, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QPainter, QShortcut, QSurfaceFormat, QVector3D
+from PySide6.QtGui import QColor, QCursor, QImage, QKeySequence, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QPainter, QShortcut, QSurfaceFormat, QVector2D, QVector3D
 from PySide6.QtOpenGL import (
     QOpenGLBuffer,
     QOpenGLFramebufferObject,
@@ -425,6 +425,10 @@ class _GLCanvas3D(QWidget):
         self._overlay_tex: QOpenGLTexture | None = None
         self._has_overlay_tex: bool = False
         self._pre_lit: bool = False
+        self.show_wireframe: bool = False
+        self._retained_appearance_rgb: np.ndarray | None = None
+        self._wireframe_grid_cells: tuple[float, float] = (64.0, 64.0)
+        self._wireframe_tile_cells: tuple[float, float] = (8.0, 8.0)
 
         # True-to-game GPU resources (D-158)
         self._game_dir: Path | None = find_empires_game_dir()
@@ -630,20 +634,30 @@ class _GLCanvas3D(QWidget):
                 self._model_lib = None
         return self._model_lib
 
-    def set_preview_heightfield(self, preview_field: HeightField) -> None:
-        """Live-update the 3D terrain mesh VBO while sculpting (keeps GPU textures + splat active)."""
+    def set_preview_heightfield(
+        self,
+        preview_field: HeightField,
+        *,
+        mark_shadows_dirty: bool = False,
+    ) -> None:
+        """Live-update the 3D terrain mesh VBO while sculpting (keeps GPU/retained textures active)."""
 
         self._pending_terrain_mesh = build_terrain_mesh(preview_field)
-        self._pending_base_rgb = np.ascontiguousarray(terrain_shade_rgb(preview_field.values))
         if not self._gpu_terrain_ready:
-            self._pre_lit = False
+            if self._retained_appearance_rgb is not None:
+                self._pending_base_rgb = self._retained_appearance_rgb
+                self._pre_lit = True
+            else:
+                self._pending_base_rgb = np.ascontiguousarray(terrain_shade_rgb(preview_field.values))
+                self._pre_lit = False
         hw = float(preview_field.world_width_hu) * 0.5
         hh = float(preview_field.world_height_hu) * 0.5
         self._shadow_bounds = (
             (-hw, -hh, float(preview_field.values.min())),
             (hw, hh, float(preview_field.values.max())),
         )
-        self._shadow_map.mark_dirty()
+        if mark_shadows_dirty:
+            self._shadow_map.mark_dirty()
         self.update()
 
     def update_splat_preview(self, splat_rgba: np.ndarray) -> None:
@@ -692,11 +706,17 @@ class _GLCanvas3D(QWidget):
         )
         self._pending_grass_mesh = None
         self._pending_grass_dirty = True
+        self._pending_horizon_mesh = HorizonTerrainMesh(np.zeros((0, 7), dtype=np.float32), 0)
+        self._horizon_vert_count = 0
+        self._pending_skybox_bounds_mesh = SkyboxBoundsMesh(np.zeros((0, 8), dtype=np.float32), 0)
+        self._pending_skybox_bounds_dirty = True
+        self._skybox_bounds_vert_count = 0
         self._shadow_map.mark_dirty()
         self._terrain_index_count = 0
         self._gpu_terrain_ready = False
         self._gameplay_instances_by_model = {}
         self._sky_tree_instances_by_model = {}
+        self._structure_prop_instances_by_model = {}
 
         # 1) Base geometry, materials, skybox, and water: compiled & uploaded ONCE per VMF load
         mesh_key = id(backend)
@@ -983,6 +1003,33 @@ class _GLCanvas3D(QWidget):
                         by0, by1 = min(p0y, p1y) - 10.0, max(p0y, p1y) + 10.0
                         self._append_aabb_box(chunks, (bx0, by0, gz + 4.0), (bx1, by1, gz + 44.0), rgb)
 
+        # 3) Non-destructive VMF overlay routes draped onto the 3D surface
+        if overlay is not None and getattr(overlay, "routes", ()):
+            route_rgb = (0.96, 0.64, 0.28)
+            for route in overlay.routes:
+                pts = route.points
+                if len(pts) < 2:
+                    continue
+                for i in range(len(pts) - 1):
+                    x0, y0 = pts[i]
+                    x1, y1 = pts[i + 1]
+                    seg_len = math.hypot(x1 - x0, y1 - y0)
+                    steps = max(2, min(20, int(math.ceil(seg_len / 224.0))))
+                    for s in range(steps):
+                        t0 = s / float(steps)
+                        t1 = (s + 1) / float(steps)
+                        mx = x0 + (x1 - x0) * 0.5 * (t0 + t1)
+                        my = y0 + (y1 - y0) * 0.5 * (t0 + t1)
+                        hit = backend.surface.sample_ground(mx, my)
+                        gz = hit.z if hit is not None else backend.surface.bounds.min_z
+                        p0x = x0 + (x1 - x0) * t0
+                        p0y = y0 + (y1 - y0) * t0
+                        p1x = x0 + (x1 - x0) * t1
+                        p1y = y0 + (y1 - y0) * t1
+                        bx0, bx1 = min(p0x, p1x) - 14.0, max(p0x, p1x) + 14.0
+                        by0, by1 = min(p0y, p1y) - 14.0, max(p0y, p1y) + 14.0
+                        self._append_aabb_box(chunks, (bx0, by0, gz + 6.0), (bx1, by1, gz + 34.0), route_rgb)
+
         if not chunks:
             return ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
         stacked = np.vstack(chunks)
@@ -1111,10 +1158,17 @@ class _GLCanvas3D(QWidget):
             state.textures,
             self._game_dir,
             water_mesh is None,
+            bool(getattr(state, "skybox_3d_enabled", True)),
+            round(float(getattr(state, "skybox_3d_ridge_scale", 1.0)), 3),
+            int(getattr(state, "skybox_3d_inner_power", 3)),
         )
         if horizon_key != self._cached_horizon_key:
             from core import BorderStyle
-            from core.terrain.skybox_ring import build_skybox_ring_preview_patches
+            from core.terrain.skybox_ring import (
+                DEFAULT_RIDGE_HEIGHT_HU,
+                SkyboxRingSettings,
+                build_skybox_ring_preview_patches,
+            )
             from source.empires_starter import starter_surface as _starter_surface
             from .mesh_3d import _vista_openings_for_state
 
@@ -1122,10 +1176,15 @@ class _GLCanvas3D(QWidget):
             self._cached_horizon_terrain_ref = terrain
             _border_surface = _starter_surface(state, field, profile)
             ring_patches = None
-            if state.border_style is not BorderStyle.FORTIFIED_WALL:
+            if state.border_style is not BorderStyle.FORTIFIED_WALL and bool(getattr(state, "skybox_3d_enabled", True)):
+                ring_cfg = SkyboxRingSettings(
+                    ridge_height_hu=DEFAULT_RIDGE_HEIGHT_HU * float(getattr(state, "skybox_3d_ridge_scale", 1.0)),
+                    inner_ring_power=int(getattr(state, "skybox_3d_inner_power", 3)),
+                )
                 ring_patches = build_skybox_ring_preview_patches(
                     field,
                     seed=state.seed,
+                    settings=ring_cfg,
                     openings=_vista_openings_for_state(state, field),
                     water_level_hu=terrain.water_level_hu,
                     open_water_edges=terrain.open_water_edges,
@@ -1251,9 +1310,16 @@ class _GLCanvas3D(QWidget):
         if terrain is None or terrain is not self._terrain_result:
             return
         if rgb is not None:
-            self._pending_base_rgb = np.ascontiguousarray(rgb)
+            arr = np.ascontiguousarray(rgb)
+            self._retained_appearance_rgb = arr
+            if self._scene_backend is not None:
+                return
+            self._pending_base_rgb = arr
             self._pre_lit = True
         else:
+            self._retained_appearance_rgb = None
+            if self._scene_backend is not None:
+                return
             self._pending_base_rgb = np.ascontiguousarray(terrain_shade_rgb(terrain.heightfield.values))
             self._pre_lit = False
         self.update()
@@ -1992,7 +2058,8 @@ class _GLCanvas3D(QWidget):
         gl.glUniform1f(tprog.uniformLocation("uZScale"), float(self.z_scale))
         a_pos = tprog.attributeLocation("aPos")
         if (
-            self._terrain_index_count > 0
+            self._scene_backend is None
+            and self._terrain_index_count > 0
             and self._terrain_vbo is not None
             and self._terrain_ibo is not None
         ):
@@ -2304,7 +2371,8 @@ class _GLCanvas3D(QWidget):
         # 2) Textured 3D-skybox mountain horizon ring (when GPU biome textures are available)
         used_textured_horizon = False
         if (
-            self.show_horizon
+            self._scene_backend is None
+            and self.show_horizon
             and self._horizon_prog is not None
             and self._horizon_vbo is not None
             and self._horizon_vert_count > 0
@@ -2393,7 +2461,8 @@ class _GLCanvas3D(QWidget):
 
         # 3) Main terrain heightfield mesh (high-res GPU world-space tiling or fallback base texture)
         if (
-            self._terrain_prog is not None
+            self._scene_backend is None
+            and self._terrain_prog is not None
             and self._terrain_index_count > 0
             and self._base_tex is not None
             and self._terrain_vbo is not None
@@ -2430,6 +2499,18 @@ class _GLCanvas3D(QWidget):
                 and self._gpu_track_tex is not None
             )
             gl.glUniform1i(tprog.uniformLocation("uUseGpuTerrain"), 1 if use_gpu else 0)
+            gl.glUniform1i(tprog.uniformLocation("uShowWireframe"), 1 if self.show_wireframe else 0)
+            if self._terrain_result is not None:
+                hf_wf = self._terrain_result.heightfield
+                gx_c = float(max(1, hf_wf.grid_width - 1))
+                gy_c = float(max(1, hf_wf.grid_height - 1))
+                tprog.setUniformValue("uGridCells", QVector2D(gx_c, gy_c))
+                tx_c = max(1.0, round(gx_c / 8.0))
+                ty_c = max(1.0, round(gy_c / 8.0))
+                tprog.setUniformValue("uTileCells", QVector2D(tx_c, ty_c))
+            else:
+                tprog.setUniformValue("uGridCells", QVector2D(*self._wireframe_grid_cells))
+                tprog.setUniformValue("uTileCells", QVector2D(*self._wireframe_tile_cells))
 
             self._base_tex.bind(0)
             gl.glUniform1i(tprog.uniformLocation("uBaseTex"), 0)
@@ -2528,6 +2609,7 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1i(vprog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
             gl.glUniform1f(vprog.uniformLocation("uFogStart"), float(dyn_fog_start))
             gl.glUniform1f(vprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
+            gl.glUniform1i(vprog.uniformLocation("uShowWireframe"), 1 if self.show_wireframe else 0)
             gl.glUniform1i(vprog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
             vprog.setUniformValue("uLightMVP", q_light_mvp)
             gl.glUniform1f(vprog.uniformLocation("uShadowTexelSize"), shadow_texel)
@@ -2607,7 +2689,7 @@ class _GLCanvas3D(QWidget):
                 dyn_fog_start,
                 dyn_fog_end,
             )
-        if self._gameplay_instances_by_model and (self.show_props or self.in_game_mode or self.show_markers):
+        if self._scene_backend is None and self._gameplay_instances_by_model and (self.show_props or self.in_game_mode or self.show_markers):
             self._draw_mdl_prop_groups(
                 gl,
                 self._gameplay_instances_by_model,
@@ -2629,7 +2711,7 @@ class _GLCanvas3D(QWidget):
                 dyn_fog_start,
                 dyn_fog_end,
             )
-        if self.show_horizon and self._sky_tree_instances_by_model:
+        if self._scene_backend is None and self.show_horizon and self._sky_tree_instances_by_model:
             self._draw_mdl_prop_groups(
                 gl,
                 self._sky_tree_instances_by_model,
@@ -2856,7 +2938,8 @@ class _GLCanvas3D(QWidget):
 
         # 7) Translucent architectural Skybox Bounds pass (sleek Fresnel glass + AA grid, never Hammer blocks)
         if (
-            self.show_skybox
+            self._scene_backend is None
+            and self.show_skybox
             and not self.in_game_mode
             and not self._playtest_active
             and self._skybox_bounds_prog is not None
@@ -3247,6 +3330,12 @@ class _GLCanvas3D(QWidget):
                     hit_xyz = self._pick_vmf_surface(event.position())
                     if hit_xyz is not None:
                         self.vmf_resource_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
+                        return
+                elif self._edit_tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
+                    hit_xyz = self._pick_vmf_surface(event.position())
+                    if hit_xyz is not None:
+                        self._claiming_left_drag = True
+                        self.terrain_pressed.emit(Point2D(hit_xyz[0], hit_xyz[1]), mods, None)
                         return
                 elif self._edit_tool is EditorTool.PROP and caps.supports_entity_kv_edit:
                     hit_xyz = self._pick_vmf_surface(event.position())
@@ -3711,6 +3800,7 @@ class TerrainViewport3D(QWidget):
     vmf_object_selected = Signal(object)
     vmf_object_moved = Signal(str, float, float, float, bool)
     vmf_place_requested = Signal(float, float, float)
+    vmf_route_finished = Signal(object)  # tuple[tuple[float, float], ...]
     vmf_object_delete_requested = Signal(str)
     vmf_sculpt_dab = Signal(str, float, float, float, float, object)
     vmf_sculpt_committed = Signal()
@@ -3731,6 +3821,7 @@ class TerrainViewport3D(QWidget):
 
     _SUN_SHADOWS_SETTINGS_KEY = "viewport3d/sun_shadows"
     _GRASS_PREVIEW_SETTINGS_KEY = "viewport3d/grass_preview"
+    _WIREFRAME_SETTINGS_KEY = "viewport3d/wireframe_overlay"
 
     def __init__(
         self,
@@ -3767,6 +3858,13 @@ class TerrainViewport3D(QWidget):
         # Active 3D editing gestures
         self._sculpt_points: list[Point2D] | None = None
         self._sculpt_target_h: float | None = None
+        self._sculpt_working_values: np.ndarray | None = None
+        self._sculpt_applied_count: int = 0
+        self._sculpt_last_preview_ts: float = 0.0
+        self._sculpt_preview_timer = QTimer(self)
+        self._sculpt_preview_timer.setSingleShot(True)
+        self._sculpt_preview_timer.setInterval(16)
+        self._sculpt_preview_timer.timeout.connect(self._flush_live_sculpt_preview_3d)
         self._paint_points: list[Point2D] | None = None
         self._live_paint_splat: np.ndarray | None = None
         self._playtest_idle_ticks: int = 0
@@ -3903,8 +4001,10 @@ class TerrainViewport3D(QWidget):
         self.toggle_buttons: dict[str, QToolButton] = {}
         init_shadows = self._load_bool_setting(self._SUN_SHADOWS_SETTINGS_KEY, True)
         init_grass = self._load_bool_setting(self._GRASS_PREVIEW_SETTINGS_KEY, True)
+        init_wireframe = self._load_bool_setting(self._WIREFRAME_SETTINGS_KEY, False)
         self.canvas.show_shadows = init_shadows
         self.canvas.show_grass = init_grass
+        self.canvas.show_wireframe = init_wireframe
         add_popover_section(self.overlays_menu, "SCENE VISIBILITY", first=True)
         for key, title, sub, tip, checked in (
             ("props", "Props (Trees & Rocks)", "3D vegetation and cover models", "Show 3D trees, rocks and bushes.", True),
@@ -3924,6 +4024,7 @@ class TerrainViewport3D(QWidget):
             ("slope", "Slope Heatmap", "Tank & infantry steepness angles", "Blend slope angle heatmap onto 3D terrain.", False),
             ("walkability", "Walkability Zones", "Playable vs blocked plateaus", "Blend walkability zones onto 3D terrain.", False),
             ("contours", "Contour Lines", "Elevation steps (256 / 1024 HU)", "Blend contour lines onto 3D terrain.", False),
+            ("wireframe", "Wireframe Mesh", "Displacement & triangle grid", "Overlay wireframe mesh and tile boundaries on 3D terrain.", init_wireframe),
         ):
             btn = add_popover_toggle_row(self.overlays_menu, title=title, subtitle=sub, tooltip=tip, checked=checked)
             btn.toggled.connect(self._on_toggle_changed)
@@ -4265,7 +4366,9 @@ class TerrainViewport3D(QWidget):
         zkind = self.tool_options_bar.prop_zone_kind
         density = self.tool_options_bar.prop_density
         existing_ids = [z.zone_id for z in self.controller.draft_state.prop_zones]
-        zones = build_prop_zones_symmetric(zkind, pts, density, self.symmetry_mode, existing_ids)
+        zones = build_prop_zones_symmetric(
+            zkind, pts, density, self.symmetry_mode, existing_ids, mix=self.tool_options_bar.prop_mix
+        )
         if self._try(lambda: self.controller.add_prop_zones(zones)):
             self.toggle_buttons["props"].setChecked(True)
             self._emit_status(f"Added {len(zones)} {zkind.value} prop zone{'s' if len(zones) != 1 else ''} in 3D. Ctrl+Z undoes.")
@@ -4610,7 +4713,8 @@ class TerrainViewport3D(QWidget):
                 SculptKind.SMOOTH: "smooth",
                 SculptKind.PLATEAU: "build a flat plateau on",
                 SculptKind.ROUGHEN: "add micro-relief to",
-            }[kind]
+                SculptKind.CLIFF: "carve a cliff escarpment along",
+            }.get(kind, "sculpt")
             r = self.tool_options_bar.sculpt_radius_hu
             return (tool, f"<b>Left-drag</b> to <b>{mode_verb}</b> terrain (size {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
         if tool is EditorTool.TEXTURE_PAINT:
@@ -4800,6 +4904,13 @@ class TerrainViewport3D(QWidget):
 
     # ------------------------------------------------------------ 3D hit testing
     def _limit_world(self, point: Point2D) -> Point2D:
+        be = self.canvas._scene_backend
+        if be is not None and not be.capabilities.supports_procedural_generation:
+            b = be.surface.bounds
+            return Point2D(
+                max(b.min_x, min(b.max_x, point.x)),
+                max(b.min_y, min(b.max_y, point.y)),
+            )
         state = self.controller.draft_state
         hw, hh = state.map_width_hu / 2.0, state.map_height_hu / 2.0
         return Point2D(max(-hw, min(hw, point.x)), max(-hh, min(hh, point.y)))
@@ -4863,6 +4974,9 @@ class TerrainViewport3D(QWidget):
         return None
 
     def _connection_at_world(self, pt: Point2D) -> tuple[RouteEndpoint | RouteAttachment, Point2D] | None:
+        be = self.canvas._scene_backend
+        if be is not None and not be.capabilities.supports_procedural_generation:
+            return None
         node = self._node_at_world(pt)
         if node is not None:
             sel, pos = node
@@ -5077,12 +5191,16 @@ class TerrainViewport3D(QWidget):
 
     def _on_terrain_released(self, pt: Point2D | None) -> None:
         if self._sculpt_points is not None:
+            self._sculpt_preview_timer.stop()
             points = self._sculpt_points
             target_h = self._sculpt_target_h
             self._sculpt_points = None
             self._sculpt_target_h = None
-            if self.tool_options_bar.sculpt_kind is SculptKind.RAMP and len(points) < 2:
-                self._emit_status("Drag from ramp start to end to grade a ramp.")
+            self._sculpt_working_values = None
+            self._sculpt_applied_count = 0
+            self.canvas._shadow_map.mark_dirty()
+            if self.tool_options_bar.sculpt_kind in (SculptKind.RAMP, SculptKind.CLIFF) and len(points) < 2:
+                self._emit_status("Drag along the desired line to shape a ramp or cliff.")
                 self._refresh_tool_overlay()
                 return
             strokes = self._build_sculpt_strokes(points, target_h)
@@ -5129,6 +5247,7 @@ class TerrainViewport3D(QWidget):
                 field=self._terrain.heightfield if self._terrain is not None else None,
                 water_level_hu=self._terrain.water_level_hu if self._terrain is not None else None,
                 state=state,
+                mix=self.tool_options_bar.prop_mix,
             )
             if created and self._try(lambda: self.controller.add_manual_props_batch(created)):
                 self.toggle_buttons["props"].setChecked(True)
@@ -5218,14 +5337,45 @@ class TerrainViewport3D(QWidget):
             )
         self._sculpt_points = [world]
         self._sculpt_target_h = target_h
-        self._apply_live_sculpt_preview_3d()
+        self._sculpt_working_values = self._terrain.heightfield.values.copy()
+        self._sculpt_applied_count = 0
+        self._sculpt_last_preview_ts = 0.0
+        if self.tool_options_bar.sculpt_kind not in (SculptKind.RAMP, SculptKind.CLIFF):
+            self._apply_live_sculpt_preview_3d()
 
     def _apply_live_sculpt_preview_3d(self) -> None:
         if self._terrain is None or not self._sculpt_points:
             return
+        now = time.monotonic()
+        if self._sculpt_last_preview_ts > 0.0 and (now - self._sculpt_last_preview_ts) < 0.015:
+            if not self._sculpt_preview_timer.isActive():
+                self._sculpt_preview_timer.start(16)
+            return
+        self._flush_live_sculpt_preview_3d()
+
+    def _flush_live_sculpt_preview_3d(self) -> None:
+        if self._terrain is None or not self._sculpt_points:
+            return
+        self._sculpt_last_preview_ts = time.monotonic()
         hf = self._terrain.heightfield
-        strokes = self._build_sculpt_strokes(self._sculpt_points, self._sculpt_target_h)
-        new_vals = apply_sculpt_strokes(hf.values, hf.world_width_hu, hf.world_height_hu, strokes)
+        kind = self.tool_options_bar.sculpt_kind
+        incremental = (
+            kind not in (SculptKind.RAMP,)
+            and getattr(kind, "value", None) != "CLIFF"
+            and self._sculpt_working_values is not None
+        )
+        if incremental:
+            new_pts = self._sculpt_points[self._sculpt_applied_count:]
+            if new_pts:
+                strokes = self._build_sculpt_strokes(new_pts, self._sculpt_target_h)
+                self._sculpt_working_values = apply_sculpt_strokes(
+                    self._sculpt_working_values, hf.world_width_hu, hf.world_height_hu, strokes
+                )
+                self._sculpt_applied_count = len(self._sculpt_points)
+            new_vals = self._sculpt_working_values
+        else:
+            strokes = self._build_sculpt_strokes(self._sculpt_points, self._sculpt_target_h)
+            new_vals = apply_sculpt_strokes(hf.values, hf.world_width_hu, hf.world_height_hu, strokes)
         preview_hf = HeightField(
             values=new_vals,
             world_width_hu=hf.world_width_hu,
@@ -5233,7 +5383,7 @@ class TerrainViewport3D(QWidget):
             grid_width=hf.grid_width,
             grid_height=hf.grid_height,
         )
-        self.canvas.set_preview_heightfield(preview_hf)
+        self.canvas.set_preview_heightfield(preview_hf, mark_shadows_dirty=False)
         self._refresh_tool_overlay(field_override=preview_hf)
 
     def _start_texture_paint_3d(self, world: Point2D) -> None:
@@ -5453,6 +5603,17 @@ class TerrainViewport3D(QWidget):
     ) -> None:
         if len(pts) < 2:
             return
+        if self.canvas._scene_backend is not None and not self.canvas._scene_backend.capabilities.supports_procedural_generation:
+            pts_xy = tuple((float(p.x), float(p.y)) for p in pts)
+            self._route_drawing = False
+            self._route_start = None
+            self._route_points.clear()
+            self._sync_prop_options()
+            self._position_floating()
+            self._refresh_tool_overlay()
+            self.context_changed.emit()
+            self.vmf_route_finished.emit(pts_xy)
+            return
         start = self._route_start
         rtype = RouteType.MAIN if self.current_tool is EditorTool.MAIN_ROUTE else RouteType.SIDE
         route = self._try_result(
@@ -5561,6 +5722,34 @@ class TerrainViewport3D(QWidget):
     def _refresh_tool_overlay(self, *, field_override: HeightField | None = None) -> None:
         be = self.canvas._scene_backend
         if be is not None and not be.capabilities.supports_procedural_generation:
+            if self._route_points and self.current_tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
+                pts = [(p.x, p.y) for p in self._route_points]
+                if self._hover_world is not None:
+                    pts.append((self._hover_world.x, self._hover_world.y))
+                rgb = (0.98, 0.68, 0.30) if self.current_tool is EditorTool.MAIN_ROUTE else (0.90, 0.82, 0.38)
+                chunks: list[np.ndarray] = []
+                for i in range(len(pts) - 1):
+                    x0, y0 = pts[i]
+                    x1, y1 = pts[i + 1]
+                    seg_len = math.hypot(x1 - x0, y1 - y0)
+                    steps = max(2, min(16, int(math.ceil(seg_len / 224.0))))
+                    for s in range(steps):
+                        t0, t1 = s / float(steps), (s + 1) / float(steps)
+                        mx = x0 + (x1 - x0) * 0.5 * (t0 + t1)
+                        my = y0 + (y1 - y0) * 0.5 * (t0 + t1)
+                        hit = be.surface.sample_ground(mx, my)
+                        gz = hit.z if hit is not None else be.surface.bounds.min_z
+                        p0x, p0y = x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0
+                        p1x, p1y = x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
+                        self.canvas._append_aabb_box(
+                            chunks,
+                            (min(p0x, p1x) - 14.0, min(p0y, p1y) - 14.0, gz + 8.0),
+                            (max(p0x, p1x) + 14.0, max(p0y, p1y) + 14.0, gz + 38.0),
+                            rgb,
+                        )
+                mesh = ColoredMesh(np.vstack(chunks), int(sum(c.shape[0] for c in chunks))) if chunks else None
+                self.canvas.set_tool_overlay_mesh(mesh)
+                return
             self.canvas._update_vmf_brush_overlay()
             return
         field = field_override or (self._terrain.heightfield if self._terrain is not None else None)
@@ -5780,7 +5969,8 @@ class TerrainViewport3D(QWidget):
                 SculptKind.PLATEAU: (0.72, 0.57, 1.0),
                 SculptKind.RAMP: (0.27, 0.83, 0.51),
                 SculptKind.ROUGHEN: (0.91, 0.72, 0.43),
-            }[kind]
+                SculptKind.CLIFF: (0.85, 0.47, 0.34),
+            }.get(kind, (0.96, 0.64, 0.30))
             rings = [(hover.x, hover.y, r, rgb)]
             if kind is SculptKind.PLATEAU:
                 rings.append((hover.x, hover.y, r * 0.62, (0.86, 0.76, 1.0)))
@@ -6238,6 +6428,10 @@ class TerrainViewport3D(QWidget):
         if show_grass != self.canvas.show_grass:
             self.canvas.show_grass = show_grass
             self._save_bool_setting(self._GRASS_PREVIEW_SETTINGS_KEY, show_grass)
+        show_wireframe = self.toggle_buttons["wireframe"].isChecked()
+        if show_wireframe != self.canvas.show_wireframe:
+            self.canvas.show_wireframe = show_wireframe
+            self._save_bool_setting(self._WIREFRAME_SETTINGS_KEY, show_wireframe)
         self.canvas.show_routes = self.toggle_buttons["routes"].isChecked()
         self.canvas.show_markers = self.toggle_buttons["markers"].isChecked()
         self.canvas.show_fog = self.toggle_buttons["fog"].isChecked()
@@ -6248,6 +6442,7 @@ class TerrainViewport3D(QWidget):
             walkability=self.toggle_buttons["walkability"].isChecked(),
             contours=self.toggle_buttons["contours"].isChecked(),
             skybox=self.toggle_buttons["skybox"].isChecked(),
+            wireframe=show_wireframe,
         )
         if new_flags != self._overlay_flags:
             self._overlay_flags = new_flags

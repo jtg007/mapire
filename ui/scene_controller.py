@@ -14,6 +14,7 @@ from core.scene import (
     SceneBackend,
     SceneCapabilities,
     SceneObject,
+    VmfOverlayRoute,
     VmfOverlaySceneBackend,
     default_sidecar_path,
     load_overlay_sidecar,
@@ -343,6 +344,47 @@ class SceneController:
         if ok:
             self._notify()
         return ok
+
+    def apply_vmf_auto_slope_alpha(
+        self,
+        *,
+        slope_start_deg: float = 22.0,
+        slope_full_deg: float = 42.0,
+        min_z_hu: float | None = None,
+        max_z_hu: float | None = None,
+        invert: bool = False,
+    ) -> int:
+        if self._vmf_backend is None:
+            return 0
+        count = self._vmf_backend.apply_auto_slope_alpha(
+            slope_start_deg=slope_start_deg,
+            slope_full_deg=slope_full_deg,
+            min_z_hu=min_z_hu,
+            max_z_hu=max_z_hu,
+            invert=invert,
+        )
+        if count > 0:
+            self._notify()
+        return count
+
+    def add_vmf_overlay_route(
+        self,
+        points: tuple[tuple[float, float], ...],
+        *,
+        width_hu: float = 512.0,
+        add_decal: bool = True,
+        paint_blend_alpha: bool = True,
+    ) -> VmfOverlayRoute | None:
+        if self._vmf_backend is None:
+            return None
+        route = self._vmf_backend.add_overlay_route(
+            points,
+            width_hu=width_hu,
+            add_decal=add_decal,
+            paint_blend_alpha=paint_blend_alpha,
+        )
+        self._notify()
+        return route
 
     def place_vmf_commander(
         self,

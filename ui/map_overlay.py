@@ -822,6 +822,7 @@ class MapLayersBar(_FloatingFrame):
             ("routes", "Routes & Waypoints", "Main and side lanes over terrain", "Show route lines and markers over the terrain.", True),
             ("footprints", "Base & Build Pads", "Building footprints, refineries & plots", "Base pads, building scale footprints, refineries and build plots.", True),
             ("skybox", "Skybox Bounds", "Playable skybox walls & ceiling", "Show where the map's skybox walls and ceiling enclose playable space.", False),
+            ("wireframe", "Wireframe / Tile Grid", "Displacement brush boundaries", "Overlay exact Source displacement tile boundaries on the map.", False),
         ):
             btn = add_popover_toggle_row(self.overlays_menu, title=label, subtitle=sub, tooltip=tip, checked=default)
             btn.toggled.connect(self._emit_flags)
@@ -904,7 +905,7 @@ class MapLayersBar(_FloatingFrame):
 
     def set_flags(self, flags: MapOverlayFlags) -> None:
         self._flags = flags
-        for key in ("contours", "slope", "walkability", "footprints", "routes", "props", "skybox"):
+        for key in ("contours", "slope", "walkability", "footprints", "routes", "props", "skybox", "wireframe"):
             btn = self.layer_buttons[key]
             btn.blockSignals(True)
             btn.setChecked(bool(getattr(flags, key)))
@@ -940,6 +941,7 @@ class MapLayersBar(_FloatingFrame):
             routes=self.layer_buttons["routes"].isChecked(),
             props=self.layer_buttons["props"].isChecked(),
             skybox=self.layer_buttons["skybox"].isChecked(),
+            wireframe=self.layer_buttons["wireframe"].isChecked(),
         )
         self._update_overlays_button_label()
         self.overlays_changed.emit(self._flags)
@@ -1034,6 +1036,11 @@ class MapToolOptionsBar(_FloatingFrame):
                 SculptKind.ROUGHEN,
                 "Roughen ≈",
                 "Add deterministic symmetric fBm micro-relief bumps & hollows under the brush.",
+            ),
+            (
+                SculptKind.CLIFF,
+                "Cliff ▙",
+                "Draw a directed line to carve a sharp emp_flat-style cliff escarpment (left side elevated, right side floor).",
             ),
         ):
             btn = QToolButton(self.sculpt_container)
@@ -1181,6 +1188,7 @@ class MapToolOptionsBar(_FloatingFrame):
         self._prop_yaw = 0.0
         self._prop_z_offset = 0.0
         self._prop_model_path: str | None = None
+        self._prop_mix: tuple = ()
 
         self.prop_mode_buttons: dict[PropToolMode, QToolButton] = {}
         pm_group = QButtonGroup(self)
@@ -1211,6 +1219,11 @@ class MapToolOptionsBar(_FloatingFrame):
         self.prop_picker_button = QPushButton("Pick 3D…", self.prop_container)
         self.prop_picker_button.setToolTip("Open searchable 3D VPK Prop Picker over all audited catalog models.")
         self.prop_picker_button.clicked.connect(self.prop_picker_requested)
+
+        self.prop_mix_button = QPushButton("Mix…", self.prop_container)
+        self.prop_mix_button.setToolTip("Configure weighted multi-model ratios for Spray clusters and Prop Zones.")
+        self.prop_mix_button.clicked.connect(self._open_prop_mix_dialog)
+        pr_layout.addWidget(self.prop_mix_button)
 
         self.prop_variant_button = QPushButton("Style #1", self.prop_container)
         self.prop_variant_button.setToolTip("Cycle verified Empires model variant for this prop kind.")
@@ -1579,6 +1592,14 @@ class MapToolOptionsBar(_FloatingFrame):
         self.alpha_lower_button.setVisible(self._vmf_mode)
         self.plot_faction_combo.setVisible(not self._vmf_mode)
         self.propose_plots_button.setVisible(not self._vmf_mode)
+        for proc_only in (SculptKind.RAMP, SculptKind.ROUGHEN, SculptKind.CLIFF):
+            btn = self.sculpt_buttons.get(proc_only)
+            if btn is not None:
+                btn.setVisible(not self._vmf_mode)
+        if self._vmf_mode and self._sculpt_kind in (SculptKind.RAMP, SculptKind.ROUGHEN, SculptKind.CLIFF):
+            self._sculpt_kind = SculptKind.RAISE
+            if self._vmf_alpha_mode is None:
+                self.sculpt_buttons[SculptKind.RAISE].setChecked(True)
         if not self._vmf_mode and self._vmf_alpha_mode is not None:
             self._vmf_alpha_mode = None
             self.sculpt_buttons[self._sculpt_kind].setChecked(True)
@@ -1639,6 +1660,19 @@ class MapToolOptionsBar(_FloatingFrame):
     def _on_texture_paint_option_changed(self, _val: int = 0) -> None:
         self._update_labels()
         self.texture_paint_changed.emit()
+
+    @property
+    def prop_mix(self) -> tuple:
+        return self._prop_mix
+
+    def _open_prop_mix_dialog(self) -> None:
+        from .prop_mix_dialog import PropMixDialog
+
+        dlg = PropMixDialog(self._prop_mix, parent=self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._prop_mix = dlg.mix_entries()
+            self.prop_mix_button.setText(f"Mix ({len(self._prop_mix)})…" if self._prop_mix else "Mix…")
+            self.options_changed.emit()
 
     @property
     def prop_tool_mode(self) -> PropToolMode:
@@ -2035,7 +2069,7 @@ class MapToolOptionsBar(_FloatingFrame):
         show_curve_controls = (not self._vmf_mode) and (
             tool is EditorTool.CURVE_ROUTE or (tool is EditorTool.SELECT and route_selected)
         )
-        show_finish = (not self._vmf_mode) and route_drawing and tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE)
+        show_finish = route_drawing and tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE)
         show_route = show_curve_controls or show_finish
         self.prop_kind_combo.setToolTip(
             "Replace the selected prop(s) with this model type." if tool is EditorTool.SELECT

@@ -470,6 +470,90 @@ def export_vmf_with_overlay(
                 if side_modified:
                     displacements_edited_count += 1
 
+        # 5) Emit non-destructive overlay road decals (info_overlay) for VMF overlay routes
+        if overlay.routes:
+            import math as _math
+
+            disp_boxes: list[tuple[int, float, float, float, float, float]] = []
+            for solid in list(vmf.brushes) + [s for e in vmf.entities for s in e.solids]:
+                for side in solid.sides:
+                    if not side.is_disp:
+                        continue
+                    try:
+                        sid = int(side.id)
+                    except (TypeError, ValueError):
+                        continue
+                    pts_xyz = [
+                        (float(v.x), float(v.y), float(v.z))
+                        for v in (side.planes or ())
+                    ]
+                    if not pts_xyz:
+                        continue
+                    xs = [p[0] for p in pts_xyz]
+                    ys = [p[1] for p in pts_xyz]
+                    zs = [p[2] for p in pts_xyz]
+                    disp_boxes.append((sid, min(xs), max(xs), min(ys), max(ys), sum(zs) / len(zs)))
+
+            for route in sorted(overlay.routes, key=lambda r: r.route_id):
+                if not route.add_decal or len(route.points) < 2 or not disp_boxes:
+                    continue
+                hw = max(16.0, float(route.width_hu) * 0.5)
+                pts = route.points
+                for seg_i in range(len(pts) - 1):
+                    x0, y0 = float(pts[seg_i][0]), float(pts[seg_i][1])
+                    x1, y1 = float(pts[seg_i + 1][0]), float(pts[seg_i + 1][1])
+                    dx = x1 - x0
+                    dy = y1 - y0
+                    total_len = _math.hypot(dx, dy)
+                    if total_len < 8.0:
+                        continue
+                    tx = dx / total_len
+                    ty = dy / total_len
+                    px = -ty
+                    py = tx
+                    n_chunks = max(1, int(_math.ceil(total_len / 512.0)))
+                    chunk_len = total_len / n_chunks
+                    hl = chunk_len * 0.5
+                    for c_i in range(n_chunks):
+                        t_mid = (c_i + 0.5) / n_chunks
+                        mx = x0 + dx * t_mid
+                        my = y0 + dy * t_mid
+                        pad = max(hl, hw) + 64.0
+                        matched = [
+                            (sid, avg_z)
+                            for sid, bx0, bx1, by0, by1, avg_z in disp_boxes
+                            if bx1 >= (mx - pad) and bx0 <= (mx + pad) and by1 >= (my - pad) and by0 <= (my + pad)
+                        ]
+                        if not matched:
+                            continue
+                        mz = sum(z for _, z in matched) / len(matched)
+                        side_ids = sorted({sid for sid, _ in matched})
+                        ov_ent = vmf.create_ent(
+                            classname="info_overlay",
+                            origin=_fmt_vec3((mx, my, mz)),
+                            angles="0 0 0",
+                        )
+                        ov_ent["material"] = "maps/emp_mvalley/road_overlay"
+                        ov_ent["sides"] = " ".join(str(sid) for sid in side_ids)
+                        ov_ent["BasisOrigin"] = _fmt_vec3((mx, my, mz))
+                        ov_ent["BasisNormal"] = "0 0 1"
+                        ov_ent["BasisU"] = _fmt_vec3((tx, ty, 0.0))
+                        ov_ent["BasisV"] = _fmt_vec3((px, py, 0.0))
+                        ov_ent["uv0"] = _fmt_vec3((-hl, -hw, 0.0))
+                        ov_ent["uv1"] = _fmt_vec3((-hl, hw, 0.0))
+                        ov_ent["uv2"] = _fmt_vec3((hl, hw, 0.0))
+                        ov_ent["uv3"] = _fmt_vec3((hl, -hw, 0.0))
+                        ov_ent["StartU"] = "0"
+                        ov_ent["EndU"] = f"{max(0.5, chunk_len / max(route.width_hu, 64.0)):.3f}"
+                        ov_ent["StartV"] = "0"
+                        ov_ent["EndV"] = "1"
+                        ov_ent["RenderOrder"] = "0"
+                        ov_ent["fademindist"] = "-1"
+                        ov_ent["fademaxdist"] = "0"
+                        if vg_edits is not None:
+                            ov_ent.visgroup_ids.add(vg_edits.id)
+                        added_count += 1
+
         exported_text = vmf.export(inc_version=False)
 
     out.parent.mkdir(parents=True, exist_ok=True)

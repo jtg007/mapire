@@ -1275,6 +1275,42 @@ class SetMinimapSettings:
 
 
 @dataclass(frozen=True)
+class SetExportGeometrySettings:
+    """Change Source displacement export power, tile size, and base brush thickness without invalidating terrain."""
+
+    export_disp_power: int | None
+    export_tile_width_hu: float
+    export_brush_depth_hu: float
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        return _replace_valid(
+            state,
+            export_disp_power=self.export_disp_power,
+            export_tile_width_hu=self.export_tile_width_hu,
+            export_brush_depth_hu=self.export_brush_depth_hu,
+        )
+
+
+@dataclass(frozen=True)
+class SetSkybox3DSettings:
+    """Change 3D skybox horizon ring options without invalidating generated terrain."""
+
+    enabled: bool
+    ridge_scale: float = 1.0
+    inner_power: int = 3
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        return _replace_valid(
+            state,
+            skybox_3d_enabled=bool(self.enabled),
+            skybox_3d_ridge_scale=float(self.ridge_scale),
+            skybox_3d_inner_power=int(self.inner_power),
+        )
+
+
+@dataclass(frozen=True)
 class AddRoute:
     route: Route
 

@@ -50,6 +50,7 @@ class MapOverlayFlags:
     routes: bool = True
     props: bool = True
     skybox: bool = False
+    wireframe: bool = False
 
 
 @dataclass(frozen=True)

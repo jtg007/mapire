@@ -11,11 +11,11 @@ from ..build_plots import resource_barracks_pads
 from ..errors import TerrainGenerationError
 from ..layout import EndpointKind, Faction, Point2D, Route, Route
 from ..project_state import ProjectState
-from ..terrain_settings import LAYOUT_SHAPED_STYLES, TerrainStyle, WalkabilityMode
+from ..terrain_settings import ACTIVE_LANDSCAPE_STYLES, LAYOUT_SHAPED_STYLES, TerrainStyle, WalkabilityMode
 from ..validation import ensure_valid
 from .canyon import generate_canyon
 from .coast import generate_coast
-from .custom_heightmap import generate_custom_heightmap
+from .custom_heightmap import generate_custom_heightmap, probe_heightmap_dimensions
 from .flat import generate_flat
 from .heightfield import GridSampling, HeightField
 from .highlands import generate_highlands
@@ -54,21 +54,28 @@ def _power_of_two_cells(extent_hu: float, spacing_hu: float) -> int:
 
 
 def route_resolving_sampling(state: ProjectState) -> GridSampling:
-    """Grid fine enough that every canyon route spans ``ROUTE_CELLS_PER_WIDTH`` cells.
+    """Grid fine enough for canyon routes and imported custom heightmaps within the displacement reserve.
 
-    Only canyon terrain is shaped by route widths; other styles and states
-    without routes keep the historical 65 x 65 grid.  Cell counts are powers
-    of two (grid = cells + 1) so the aligned Source export (D-096) can use
-    whole displacement tiles.  The grid is capped at 513 x 513; the terrain
-    analyzer reports any route the capped raster cannot resolve.
+    Cell counts are powers of two (grid = cells + 1) so the aligned Source export (D-096)
+    can use whole displacement tiles. The grid is capped at ``MAX_AUTO_GRID_CELL_COUNT``
+    (e.g. 257x257 square = 65,536 cells = 1024 Power-3 displacements).
     """
 
-    if state.terrain_settings.style not in LAYOUT_SHAPED_STYLES or not state.routes:
+    hm_dims = probe_heightmap_dimensions(state.terrain_settings.heightmap_path)
+    has_routes = state.terrain_settings.style in LAYOUT_SHAPED_STYLES and bool(state.routes)
+    if not has_routes and hm_dims is None:
         return GridSampling()
-    narrowest = min(float(route.width_hu) for route in state.routes)
-    spacing = narrowest / ROUTE_CELLS_PER_WIDTH
-    cells_x = _power_of_two_cells(state.map_width_hu, spacing)
-    cells_y = _power_of_two_cells(state.map_height_hu, spacing)
+    cells_x = MIN_AUTO_GRID_CELLS
+    cells_y = MIN_AUTO_GRID_CELLS
+    if has_routes:
+        narrowest = min(float(route.width_hu) for route in state.routes)
+        spacing = narrowest / ROUTE_CELLS_PER_WIDTH
+        cells_x = max(cells_x, _power_of_two_cells(state.map_width_hu, spacing))
+        cells_y = max(cells_y, _power_of_two_cells(state.map_height_hu, spacing))
+    if hm_dims is not None:
+        img_w, img_h = hm_dims
+        cells_x = max(cells_x, _power_of_two_cells(float(max(img_w - 1, 1)), 1.0))
+        cells_y = max(cells_y, _power_of_two_cells(float(max(img_h - 1, 1)), 1.0))
     while cells_x * cells_y > MAX_AUTO_GRID_CELL_COUNT:
         if cells_x >= cells_y:
             cells_x //= 2
@@ -315,6 +322,28 @@ def generate_terrain(
         raise TerrainGenerationError("unsupported_style", f"unsupported terrain style {settings.style!r}", "terrain_settings.style")
 
     values = np.asarray(values, dtype=np.float64)
+    if (
+        settings.style in ACTIVE_LANDSCAPE_STYLES
+        and (custom_heightmap is not None or settings.heightmap_path is not None)
+    ):
+        eff_min = settings.heightmap_min_hu if heightmap_min_hu is None else heightmap_min_hu
+        eff_max = settings.heightmap_max_hu if heightmap_max_hu is None else heightmap_max_hu
+        if eff_min is None or eff_max is None:
+            eff_min = 0.0
+            eff_max = float(settings.terrain_height_hu)
+        hm_values = generate_custom_heightmap(
+            settings,
+            resolved_sampling,
+            source=custom_heightmap,
+            min_height_hu=eff_min,
+            max_height_hu=eff_max,
+        )
+        blend = float(settings.heightmap_blend)
+        values = (1.0 - blend) * values + blend * hm_values
+
+    if settings.water_level_hu is not None:
+        water_level_hu = float(settings.water_level_hu)
+
     if values.shape != (resolved_sampling.grid_height, resolved_sampling.grid_width):
         raise TerrainGenerationError("invalid_generation_shape", "style returned an unexpected grid shape", "terrain")
     if not np.isfinite(values).all():
@@ -436,7 +465,10 @@ def generate_terrain(
             sampling=resolved_sampling,
         )
     walkability: WalkabilityResult | None = None
-    auto_walkability = settings.walkability_mode is WalkabilityMode.AUTO and settings.style is not TerrainStyle.FLAT
+    auto_walkability = settings.walkability_mode is WalkabilityMode.AUTO and (
+        settings.style not in (TerrainStyle.FLAT, TerrainStyle.CUSTOM_HEIGHTMAP)
+        or bool(settings.walkability_overrides)
+    )
     has_brush_strokes = bool(settings.walkability_brush_strokes)
     if auto_walkability or has_brush_strokes:
         values, walkability = enforce_walkability(

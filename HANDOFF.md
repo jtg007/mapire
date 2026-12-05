@@ -5,6 +5,23 @@
 
 ---
 
+## 0a. Community-Feedback Stufen 1–5 & Full End-to-End Flow Verification (2026-12-05)
+
+Alle 5 Community-Feedback-Ausbaustufen sowie eine vollständige End-to-End-Simulation des gesamten Programmablaufs wurden umgesetzt und verifiziert:
+
+- **Stufe 1 — Styled Terrain VMF, Custom VMTs & Kompakte Basis-Brushes:** `build_styled_terrain_vmf_document` exportiert volle Biom-Materialien/Blends/Texture-Paint, schreibt referenzierte VMTs (`install_custom_terrain_materials`), nutzt kompakte `16 HU`-Basis-Brushes mit `tools/toolsnodraw` auf Nicht-Displacement-Seiten, konfigurierbare Export-Geometrie (`export_disp_power`, `export_tile_width_hu`, `export_brush_depth_hu`) und einen Minimap-Marker-Toggle.
+- **Stufe 2 — Custom-Heightmap-Präzision & Archetyp-Blend:** Nord-oben-PNG-Ausrichtung, 16-Bit-Präzision & hochauflösendes `257×257`-Sampling, explizites `water_level_hu` sowie `heightmap_blend` in allen Landschafts-Archetypen.
+- **Stufe 3 — 3D-Sculpt-UX & Wireframe:** Inkrementelles 3D-Sculpting unter Erhalt der Spieltextur-Vorschau, 3D-Wireframe-Overlay (`uShowWireframe`, persistent in `QSettings`) und effektive Road-Overlay-Breite in HU im `TexturesPanel`.
+- **Stufe 4 — Gewichtete Prop-Cluster, VPK-Discovery & Klippen-Brush:** Gewichtete `PropMixEntry`-Verhältnisse (`PropMixDialog`, `PropZone.mix`, Spray-Brush), VPK-Static-Prop-Filter (`discover_vpk_static_props`) und dediziertes Klippen-Werkzeug (`SculptKind.CLIFF`, `core/terrain/cliff_escarpment.py`, `propose_cliff_face_rocks`).
+- **Stufe 5 — Konfigurierbare 3D-Skybox & VMF-Overlay-Ausbau:** Einstellbare 3D-Skybox-Berge (`skybox_3d_enabled`, `skybox_3d_ridge_scale`, `skybox_3d_inner_power` bis Power 4), VMF-Overlay Auto-Slope-Blend-Alpha, VMF-Overlay-Straßenrouten (`core/scene/vmf_routes.py`), 3D-VPK-Prop-Picker im VMF-Modus, 1-Klick-VMF-Overlay-Compile, saubere 3D-Horizont-Isolation sowie Live-3D-Sync-, Artefakt-Invalidierungs- und VMF-Route-Banner-Fixes in `ui/main_window.py`.
+- **End-to-End-Verifikation:**
+  - `tests/test_full_program_flow.py`: Kompletter prozeduraler Lebenszyklus (2D-Layout, Symmetrie, Generation, 3D-Viewport, Live-3D-Skybox/Export-Sync, Sculpt/Cliff/Ramp, Texture-Paint, Prop-Mix/Erase, Bridge-Prefab, Walk/Tank-Playtest, Save/Reload, Minimap/Terrain-VMF/Starter-VMF inkl. Source-Engine-Regeln) sowie VMF-Overlay-Lebenszyklus grün.
+  - CLI & Smoke: `./terrain.sh --version`, `./terrain.sh --doctor`, `python -m ui.app --smoke-check` (**PASS**), `tools/release_smoke.py` (**PASS**).
+  - Live Wine-Compile-Simulation (`tg_e2e_flow_sim` + `tg_e2e_overlay_mapire.vmf`): Real-VPK-Vorschau, `VBSP` (`rc=0`, 4,8 s), `VVIS+VRAD` (`FAST_DRAFT`, 13,1 s), `Pakfile` (`packed=8, missing=0`, 39,73 MB BSP), `resolve_empires_launch_plan` (`READY`), und VMF-Overlay-`VBSP` (`rc=0`, 4,7 s).
+  - Vollständige Test-Suite: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **1980 passed, 4 skipped, 0 failed** (`64,5 s`); `core/`-Reinheitsprüfung **0** Verstöße.
+
+---
+
 ## 0. High-End Polish Pass — Pakete 1–3 (Waves A–C, 2026-12-05)
 
 Alle kritischen Bugs, Paritätslücken und High-End-Verbesserungen aus dem Audit der Pakete 1–3 ([high_end_paket123_audit.md](file:///home/jakas/.gemini/antigravity/brain/05bc2bd7-3d0e-4be0-88ba-a860587306a7/high_end_paket123_audit.md)) wurden umgesetzt und verifiziert:
@@ -245,3 +262,5 @@ Alle 4 Bausteine sind modular (< 850 Zeilen je neuem Modul), cross-platform (Win
 ---
 
 **Status Next-Level-3-Paket-Ausbau:** Alle 3 Pakete (Paket 1, Welle 1, Paket 2 inkl. 32×32k-HDR-QA-Audit und Paket 3) sind abgeschlossen und vollständig getestet. Nächster optionaler Schritt: Paket 3 committen und nach Bedarf Ingame-Abnahme / Bot-Match (`check_nav`) durchführen.
+
+- **Offene Alternativen & Scope-Grenzen:** Siehe [TODO.md](TODO.md) für dokumentierte Engine-/Architektur-Grenzen und deren umsetzbare Alternativen.

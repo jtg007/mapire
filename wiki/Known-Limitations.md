@@ -37,4 +37,6 @@ Mapire is built for reliability and honest engineering boundaries. Below are the
 
 ---
 
+See also [TODO.md](../TODO.md) for planned feasible alternatives to out-of-scope or engine-blocked requests.
+
 **Next:** [Changelog](Changelog.md)

@@ -314,6 +314,49 @@ class VmfDisplacementEngine:
             self._recompute_patch_normals(touched_patches)
         return True
 
+    def apply_auto_slope_alpha(
+        self,
+        *,
+        slope_start_deg: float = 22.0,
+        slope_full_deg: float = 42.0,
+        min_z_hu: float | None = None,
+        max_z_hu: float | None = None,
+        invert: bool = False,
+    ) -> int:
+        """Compute displacement blend alpha from surface slope (and optional Z range).
+
+        Smoothsteps alpha from 0.0 at ``slope_start_deg`` to 1.0 at ``slope_full_deg``
+        (inverted when ``invert=True``), stitches matching-material seams, and returns
+        the number of updated displacement vertices.
+        """
+        if self._disp_vidx.size == 0:
+            return 0
+        lo = float(min(slope_start_deg, slope_full_deg))
+        hi = float(max(slope_start_deg, slope_full_deg))
+        span = max(hi - lo, 1e-3)
+
+        target_vidx = self._disp_vidx
+        if min_z_hu is not None or max_z_hu is not None:
+            zs = self._verts[target_vidx, 2]
+            mask = np.ones(zs.shape, dtype=bool)
+            if min_z_hu is not None:
+                mask &= zs >= float(min_z_hu)
+            if max_z_hu is not None:
+                mask &= zs <= float(max_z_hu)
+            if not np.any(mask):
+                return 0
+            target_vidx = target_vidx[mask]
+
+        nz = np.clip(np.abs(self._normals[target_vidx, 2].astype(np.float64)), 0.0, 1.0)
+        slope_deg = np.degrees(np.arccos(nz))
+        t = np.clip((slope_deg - lo) / span, 0.0, 1.0)
+        alpha = _smoothstep(t)
+        if invert:
+            alpha = 1.0 - alpha
+        self._alphas[target_vidx] = np.clip(alpha, 0.0, 1.0).astype(np.float32)
+        self._stitch_seams(target_vidx, stitch_z=False, stitch_alpha=True)
+        return int(target_vidx.size)
+
     def apply_stroke_points(
         self,
         mode: str,

@@ -18,6 +18,7 @@ class SculptKind(Enum):
     PLATEAU = "PLATEAU"
     RAMP = "RAMP"
     ROUGHEN = "ROUGHEN"
+    CLIFF = "CLIFF"
 
 
 @dataclass(frozen=True)
@@ -141,6 +142,10 @@ class TerrainSettings:
     heightmap_path: str | None = None
     heightmap_min_hu: float | None = None
     heightmap_max_hu: float | None = None
+    # Optional blend weight (0..1) when applying a custom heightmap inside an active landscape archetype.
+    heightmap_blend: float = 1.0
+    # Optional explicit water plane elevation (HU); enables water in CUSTOM_HEIGHTMAP or overrides archetype water.
+    water_level_hu: float | None = None
     # D-099: Canyon terrain flattens a disc of this radius (HU) around each
     # faction base so starter buildings and later construction fit without
     # blocking the route corridor.  ``None`` (projects saved before D-099)

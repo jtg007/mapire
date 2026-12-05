@@ -517,6 +517,45 @@ class SkyboxPanel(QWidget):
             spin.editingFinished.connect(self._export_options_changed)
         left.addWidget(light_group)
 
+        # 3D Skybox Terrain --------------------------------------------------
+        sky3d_hint = QLabel("1:16 mountain ring", body)
+        sky3d_hint.setObjectName("hintLabel")
+        sky3d_group, sky3d_box = inspector_section(body, "3D SKYBOX TERRAIN", sky3d_hint)
+        self._fixed_height(sky3d_group)
+        self.skybox_3d_enabled_check = QCheckBox("Enable 3D skybox mountains", sky3d_group)
+        self.skybox_3d_enabled_check.setChecked(True)
+        self.skybox_3d_enabled_check.setToolTip(
+            "Generate the surrounding 1:16 3D skybox mountain horizon ring in 3D preview and starter VMF export."
+        )
+        sky3d_box.addWidget(self.skybox_3d_enabled_check)
+        sky3d_form = inspector_form()
+        self.skybox_3d_ridge_spin = QDoubleSpinBox(sky3d_group)
+        self.skybox_3d_ridge_spin.setRange(0.25, 2.50)
+        self.skybox_3d_ridge_spin.setSingleStep(0.10)
+        self.skybox_3d_ridge_spin.setDecimals(2)
+        self.skybox_3d_ridge_spin.setSuffix("×")
+        self.skybox_3d_ridge_spin.setValue(1.0)
+        self.skybox_3d_ridge_spin.setToolTip("Scale factor applied to the 3D skybox mountain ridge height.")
+        sky3d_form.addRow(
+            inspector_field_label(sky3d_group, "Relief scale", min_width=86),
+            self.skybox_3d_ridge_spin,
+        )
+        self.skybox_3d_power_combo = QComboBox(sky3d_group)
+        self.skybox_3d_power_combo.addItem("Power 2 (5×5)", 2)
+        self.skybox_3d_power_combo.addItem("Power 3 (9×9 · Default)", 3)
+        self.skybox_3d_power_combo.addItem("Power 4 (17×17 · High seam precision)", 4)
+        self.skybox_3d_power_combo.setCurrentIndex(1)
+        self.skybox_3d_power_combo.setToolTip(
+            "Displacement power for the collision-free inner 3D-skybox seam ring (Ring 1, flags=14)."
+        )
+        sky3d_form.addRow(
+            inspector_field_label(sky3d_group, "Seam power", min_width=86),
+            self.skybox_3d_power_combo,
+        )
+        sky3d_box.addLayout(sky3d_form)
+        left.addWidget(sky3d_group)
+        self.skybox_3d_group = sky3d_group
+
         # 4 · Existing VMF (Expert) -----------------------------------------
         vmf_hint = QLabel("Optional", body)
         vmf_hint.setObjectName("hintLabel")
@@ -636,6 +675,9 @@ class SkyboxPanel(QWidget):
         self.skyname_edit.textChanged.connect(lambda _text: self._update_hints())
         self.face_size_combo.currentIndexChanged.connect(lambda _index: self._update_hints())
         self.format_combo.currentIndexChanged.connect(lambda _index: self._update_hints())
+        self.skybox_3d_enabled_check.toggled.connect(self._on_skybox_3d_changed)
+        self.skybox_3d_ridge_spin.valueChanged.connect(self._on_skybox_3d_changed)
+        self.skybox_3d_power_combo.currentIndexChanged.connect(self._on_skybox_3d_changed)
         self._sync_sliders_from_spins()
 
     def _sync_sliders_from_spins(self) -> None:
@@ -776,10 +818,38 @@ class SkyboxPanel(QWidget):
             return chosen
         return auto_face_size(self._panorama_width or 0, SKYBOX_FACE_SIZES_PX)
 
+    def _on_skybox_3d_changed(self, *_args) -> None:
+        if self._syncing:
+            return
+        enabled = bool(self.skybox_3d_enabled_check.isChecked())
+        ridge_scale = float(self.skybox_3d_ridge_spin.value())
+        inner_power = int(self.skybox_3d_power_combo.currentData() or 3)
+        self.skybox_3d_ridge_spin.setEnabled(enabled)
+        self.skybox_3d_power_combo.setEnabled(enabled)
+        state = self.controller.state
+        if (
+            state.skybox_3d_enabled == enabled
+            and abs(float(state.skybox_3d_ridge_scale) - ridge_scale) <= 1e-6
+            and int(state.skybox_3d_inner_power) == inner_power
+        ):
+            return
+        try:
+            self.controller.set_skybox_3d_settings(enabled, ridge_scale, inner_power)
+        except CoreError:
+            pass
+
     def refresh(self) -> None:
-        skybox = self.controller.state.skybox
+        state = self.controller.state
+        skybox = state.skybox
         self._syncing = True
         try:
+            self.skybox_3d_enabled_check.setChecked(bool(state.skybox_3d_enabled))
+            self.skybox_3d_ridge_spin.setValue(float(state.skybox_3d_ridge_scale))
+            p_idx = self.skybox_3d_power_combo.findData(int(state.skybox_3d_inner_power))
+            if p_idx >= 0:
+                self.skybox_3d_power_combo.setCurrentIndex(p_idx)
+            self.skybox_3d_ridge_spin.setEnabled(bool(state.skybox_3d_enabled))
+            self.skybox_3d_power_combo.setEnabled(bool(state.skybox_3d_enabled))
             if skybox is not None:
                 if not self.panorama_edit.text():
                     self._set_panorama_path(skybox.panorama_path)

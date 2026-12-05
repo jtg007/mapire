@@ -26,25 +26,27 @@ from .layout import (
     RouteType,
 )
 from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, TOPOLOGY_SCHEMA_VERSION, ProjectState
-from .prop_zones import DEFAULT_PROP_ZONE_DENSITY, FoliageEraseStroke, PropZone, PropZoneKind
-from .skybox_settings import SkyboxSettings
-from .structures import StructureKind, StructurePrefab, parse_structure_kind
+from .serialization_overlays import (
+    _SKYBOX_FIELDS,
+    _SKYBOX_REQUIRED,
+    _enum,
+    _foliage_erase_stroke_to_dict,
+    _list,
+    _mapping,
+    _parse_foliage_erase_stroke,
+    _parse_prop_zone,
+    _parse_skybox,
+    _parse_structure,
+    _parse_texture_paint_stroke,
+    _parse_textures,
+    _prop_zone_to_dict,
+    _required,
+    _skybox_to_dict,
+    _structure_to_dict,
+    _texture_paint_stroke_to_dict,
+    _textures_to_dict,
+)
 from .terrain_settings import SculptKind, SculptStroke, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WalkabilityMode, WallShape
-from .texture_paint import (
-    DEFAULT_TEXTURE_PAINT_HARDNESS,
-    TexturePaintMode,
-    TexturePaintStroke,
-    parse_texture_paint_mode,
-)
-from .texture_settings import (
-    TextureSettings,
-    _atmosphere_from_dict,
-    _atmosphere_to_dict,
-    _look_from_dict,
-    _look_to_dict,
-    _slots_from_dict,
-    _slots_to_dict,
-)
 from .terrain.results import TerrainMetadata, TerrainResult
 from .terrain.heightfield import HeightField
 from .terrain_settings import TerrainAnalysisSettings
@@ -93,125 +95,6 @@ def _terrain_to_dict(terrain: TerrainResult | None) -> dict[str, Any] | None:
     }
 
 
-_SKYBOX_FIELDS: tuple[str, ...] = (
-    "panorama_path",
-    "panorama_sha256",
-    "skyname",
-    "face_size_px",
-    "vtf_format",
-    "sun_pitch_degrees",
-    "sun_yaw_degrees",
-    "sun_light",
-    "ambient_light",
-    "env_sun_color",
-    "fog_color",
-    "exposure_ev",
-    "rotation_degrees",
-    "sun_brightness",
-    "ambient_brightness",
-    "match_atmosphere",
-    "env_sun_enabled",
-)
-_SKYBOX_REQUIRED: tuple[str, ...] = _SKYBOX_FIELDS[:11]
-
-
-def _skybox_to_dict(skybox: SkyboxSettings | None) -> dict[str, Any] | None:
-    if skybox is None:
-        return None
-    return {name: getattr(skybox, name) for name in _SKYBOX_FIELDS}
-
-
-def _parse_skybox(value: Any, path: str) -> SkyboxSettings | None:
-    if value is None:
-        return None
-    raw = _mapping(value, path)
-    unknown = sorted(set(raw) - set(_SKYBOX_FIELDS))
-    if unknown:
-        raise SerializationError("unknown_field", f"unknown skybox field {unknown[0]!r}", f"{path}.{unknown[0]}")
-    values = {name: _required(raw, name, path) for name in _SKYBOX_REQUIRED}
-    values.update({name: raw[name] for name in _SKYBOX_FIELDS[len(_SKYBOX_REQUIRED):] if name in raw})
-    return SkyboxSettings(**values)
-
-
-def _texture_paint_stroke_to_dict(stroke: TexturePaintStroke) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        "mode": stroke.mode.value,
-        "points": [{"x": pt.x, "y": pt.y} for pt in stroke.points],
-        "radius_hu": stroke.radius_hu,
-        "strength": stroke.strength,
-    }
-    if abs(float(stroke.hardness) - DEFAULT_TEXTURE_PAINT_HARDNESS) > 1e-9:
-        data["hardness"] = stroke.hardness
-    return data
-
-
-def _parse_texture_paint_stroke(value: Any, path: str) -> TexturePaintStroke:
-    raw = _mapping(value, path)
-    raw_mode = _required(raw, "mode", path)
-    mode = parse_texture_paint_mode(raw_mode)
-    if mode is None:
-        raise SerializationError("invalid_enum", f"unsupported paint mode {raw_mode!r}", f"{path}.mode")
-    pts_raw = _list(_required(raw, "points", path), f"{path}.points")
-    points = tuple(
-        Point2D(
-            x=_required(_mapping(pt, f"{path}.points[{idx}]"), "x", f"{path}.points[{idx}]"),
-            y=_required(_mapping(pt, f"{path}.points[{idx}]"), "y", f"{path}.points[{idx}]"),
-        )
-        for idx, pt in enumerate(pts_raw)
-    )
-    return TexturePaintStroke(
-        mode=mode,
-        points=points,
-        radius_hu=_required(raw, "radius_hu", path),
-        strength=raw.get("strength", 0.85),
-        hardness=raw.get("hardness", DEFAULT_TEXTURE_PAINT_HARDNESS),
-    )
-
-
-def _textures_to_dict(textures: TextureSettings | None) -> dict[str, Any] | None:
-    if textures is None or textures.is_empty():
-        return None
-    data: dict[str, Any] = {
-        "slots": _slots_to_dict(textures.slots),
-        "look": _look_to_dict(textures.look),
-        "atmosphere": _atmosphere_to_dict(textures.atmosphere),
-        "preset_key": textures.preset_key,
-    }
-    if textures.paint_strokes:
-        data["paint_strokes"] = [_texture_paint_stroke_to_dict(stroke) for stroke in textures.paint_strokes]
-    return data
-
-
-def _parse_textures(value: Any, path: str) -> TextureSettings | None:
-    if value is None:
-        return None
-    raw = _mapping(value, path)
-    slots_raw = _mapping(raw.get("slots", {}), f"{path}.slots")
-    slots = _slots_from_dict(slots_raw, f"{path}.slots")
-    look = _look_from_dict(raw.get("look"), f"{path}.look")
-    atmosphere = _atmosphere_from_dict(raw.get("atmosphere"), f"{path}.atmosphere")
-    preset_key = raw.get("preset_key")
-    if preset_key is not None and not isinstance(preset_key, str):
-        raise SerializationError("invalid_type", "preset_key must be a string or null", f"{path}.preset_key")
-    raw_strokes = raw.get("paint_strokes")
-    paint_strokes: tuple[TexturePaintStroke, ...] = ()
-    if raw_strokes is not None:
-        strokes_list = _list(raw_strokes, f"{path}.paint_strokes")
-        paint_strokes = tuple(
-            _parse_texture_paint_stroke(item, f"{path}.paint_strokes[{idx}]")
-            for idx, item in enumerate(strokes_list)
-        )
-    # Legacy tile_overrides key (if present in older files) is ignored cleanly.
-    parsed = TextureSettings(
-        slots=slots,
-        look=look,
-        atmosphere=atmosphere,
-        preset_key=preset_key,
-        paint_strokes=paint_strokes,
-    )
-    return None if parsed.is_empty() else parsed
-
-
 def _manual_prop_to_dict(prop: ManualProp) -> dict[str, Any]:
     data: dict[str, Any] = {
         "id": prop.prop_id,
@@ -224,69 +107,6 @@ def _manual_prop_to_dict(prop: ManualProp) -> dict[str, Any]:
     }
     if prop.model_path is not None:
         data["model_path"] = prop.model_path
-    return data
-
-
-def _prop_zone_to_dict(zone: PropZone) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        "id": zone.zone_id,
-        "kind": zone.kind.value,
-        "points": [{"x": pt.x, "y": pt.y} for pt in zone.points],
-    }
-    if abs(float(zone.density) - DEFAULT_PROP_ZONE_DENSITY) > 1e-9:
-        data["density"] = zone.density
-    if int(zone.seed_offset) != 0:
-        data["seed_offset"] = int(zone.seed_offset)
-    return data
-
-
-def _structure_to_dict(structure: StructurePrefab) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        "id": structure.structure_id,
-        "kind": structure.kind.value,
-        "x": structure.x,
-        "y": structure.y,
-        "yaw_degrees": structure.yaw_degrees,
-        "length_hu": structure.length_hu,
-        "width_hu": structure.width_hu,
-        "height_hu": structure.height_hu,
-    }
-    if abs(float(structure.z_offset_hu)) > 1e-9:
-        data["z_offset_hu"] = structure.z_offset_hu
-    if structure.faction is not None:
-        data["faction"] = structure.faction.value
-    return data
-
-
-def _parse_structure(value: Any, path: str) -> StructurePrefab:
-    raw = _mapping(value, path)
-    raw_kind = _required(raw, "kind", path)
-    kind = parse_structure_kind(raw_kind)
-    if kind is None:
-        raise SerializationError("invalid_enum", f"unsupported structure kind {raw_kind!r}", f"{path}.kind")
-    raw_faction = raw.get("faction")
-    faction = _enum(raw_faction, Faction, f"{path}.faction") if raw_faction is not None else None
-    return StructurePrefab(
-        structure_id=_required(raw, "id", path),
-        kind=kind,
-        x=_required(raw, "x", path),
-        y=_required(raw, "y", path),
-        yaw_degrees=raw.get("yaw_degrees", 0.0),
-        length_hu=raw.get("length_hu", 0.0),
-        width_hu=raw.get("width_hu", 0.0),
-        height_hu=raw.get("height_hu", 0.0),
-        z_offset_hu=raw.get("z_offset_hu", 0.0),
-        faction=faction,
-    )
-
-
-def _foliage_erase_stroke_to_dict(stroke: FoliageEraseStroke) -> dict[str, Any]:
-    data: dict[str, Any] = {
-        "points": [{"x": pt.x, "y": pt.y} for pt in stroke.points],
-        "radius_hu": stroke.radius_hu,
-    }
-    if stroke.kinds:
-        data["kinds"] = list(stroke.kinds)
     return data
 
 
@@ -304,6 +124,36 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
         "border_style": state.border_style.value,
         "starting_tickets": state.starting_tickets,
         "starting_resources": state.starting_resources,
+        **(
+            {"export_disp_power": state.export_disp_power}
+            if state.export_disp_power is not None
+            else {}
+        ),
+        **(
+            {"export_tile_width_hu": state.export_tile_width_hu}
+            if abs(float(state.export_tile_width_hu) - ProjectState.export_tile_width_hu) > 1e-9
+            else {}
+        ),
+        **(
+            {"export_brush_depth_hu": state.export_brush_depth_hu}
+            if abs(float(state.export_brush_depth_hu) - ProjectState.export_brush_depth_hu) > 1e-9
+            else {}
+        ),
+        **(
+            {"skybox_3d_enabled": state.skybox_3d_enabled}
+            if state.skybox_3d_enabled is not ProjectState.skybox_3d_enabled
+            else {}
+        ),
+        **(
+            {"skybox_3d_ridge_scale": state.skybox_3d_ridge_scale}
+            if abs(float(state.skybox_3d_ridge_scale) - ProjectState.skybox_3d_ridge_scale) > 1e-9
+            else {}
+        ),
+        **(
+            {"skybox_3d_inner_power": state.skybox_3d_inner_power}
+            if state.skybox_3d_inner_power != ProjectState.skybox_3d_inner_power
+            else {}
+        ),
         "skybox": _skybox_to_dict(state.skybox),
         "textures": _textures_to_dict(state.textures),
         "bases": {
@@ -421,6 +271,16 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             "heightmap_path": state.terrain_settings.heightmap_path,
             "heightmap_min_hu": state.terrain_settings.heightmap_min_hu,
             "heightmap_max_hu": state.terrain_settings.heightmap_max_hu,
+            **(
+                {"heightmap_blend": state.terrain_settings.heightmap_blend}
+                if abs(float(state.terrain_settings.heightmap_blend) - 1.0) > 1e-9
+                else {}
+            ),
+            **(
+                {"water_level_hu": state.terrain_settings.water_level_hu}
+                if state.terrain_settings.water_level_hu is not None
+                else {}
+            ),
             "base_pad_radius_hu": state.terrain_settings.base_pad_radius_hu,
             "resource_pad_radius_hu": state.terrain_settings.resource_pad_radius_hu,
             "resource_barracks_pad_radius_hu": state.terrain_settings.resource_barracks_pad_radius_hu,
@@ -498,33 +358,6 @@ def serialize_project(state: ProjectState) -> str:
     ) + "\n"
 
 
-def _required(mapping: dict[str, Any], key: str, path: str) -> Any:
-    if key not in mapping:
-        raise SerializationError("missing_field", f"required field {key!r} is missing", path)
-    return mapping[key]
-
-
-def _mapping(value: Any, path: str) -> dict[str, Any]:
-    if not isinstance(value, dict):
-        raise SerializationError("invalid_type", "expected an object", path)
-    return value
-
-
-def _list(value: Any, path: str) -> list[Any]:
-    if not isinstance(value, list):
-        raise SerializationError("invalid_type", "expected an array", path)
-    return value
-
-
-def _enum(value: Any, enum_type: type[Any], path: str) -> Any:
-    if not isinstance(value, str):
-        raise SerializationError("invalid_type", "expected an enum string", path)
-    try:
-        return enum_type(value)
-    except ValueError as error:
-        raise SerializationError("invalid_enum", f"unsupported value {value!r}", path) from error
-
-
 def _parse_base(value: Any, faction: Faction, path: str) -> Base | None:
     if value is None:
         return None
@@ -582,45 +415,6 @@ def _parse_manual_prop(value: Any, path: str) -> ManualProp:
         variant=raw.get("variant", 0),
         z_offset_hu=raw.get("z_offset_hu", 0.0),
         model_path=model_path,
-    )
-
-
-def _parse_prop_zone(value: Any, path: str) -> PropZone:
-    raw = _mapping(value, path)
-    pts_raw = _list(_required(raw, "points", path), f"{path}.points")
-    points = tuple(
-        Point2D(
-            x=_required(_mapping(pt, f"{path}.points[{idx}]"), "x", f"{path}.points[{idx}]"),
-            y=_required(_mapping(pt, f"{path}.points[{idx}]"), "y", f"{path}.points[{idx}]"),
-        )
-        for idx, pt in enumerate(pts_raw)
-    )
-    return PropZone(
-        zone_id=_required(raw, "id", path),
-        kind=_enum(_required(raw, "kind", path), PropZoneKind, f"{path}.kind"),
-        points=points,
-        density=raw.get("density", DEFAULT_PROP_ZONE_DENSITY),
-        seed_offset=raw.get("seed_offset", 0),
-    )
-
-
-def _parse_foliage_erase_stroke(value: Any, path: str) -> FoliageEraseStroke:
-    raw = _mapping(value, path)
-    pts_raw = _list(_required(raw, "points", path), f"{path}.points")
-    points = tuple(
-        Point2D(
-            x=_required(_mapping(pt, f"{path}.points[{idx}]"), "x", f"{path}.points[{idx}]"),
-            y=_required(_mapping(pt, f"{path}.points[{idx}]"), "y", f"{path}.points[{idx}]"),
-        )
-        for idx, pt in enumerate(pts_raw)
-    )
-    kinds_raw = _list(raw.get("kinds", []), f"{path}.kinds")
-    if not all(isinstance(k, str) for k in kinds_raw):
-        raise SerializationError("invalid_type", "kinds must contain strings", f"{path}.kinds")
-    return FoliageEraseStroke(
-        points=points,
-        radius_hu=_required(raw, "radius_hu", path),
-        kinds=tuple(kinds_raw),
     )
 
 
@@ -703,6 +497,8 @@ def _parse_terrain_settings(value: Any, path: str) -> TerrainSettings:
         heightmap_path=raw.get("heightmap_path"),
         heightmap_min_hu=raw.get("heightmap_min_hu"),
         heightmap_max_hu=raw.get("heightmap_max_hu"),
+        heightmap_blend=raw.get("heightmap_blend", 1.0),
+        water_level_hu=raw.get("water_level_hu"),
         base_pad_radius_hu=raw.get("base_pad_radius_hu"),
         resource_pad_radius_hu=raw.get("resource_pad_radius_hu"),
         resource_barracks_pad_radius_hu=raw.get("resource_barracks_pad_radius_hu"),
@@ -895,6 +691,12 @@ def project_from_dict(payload: object) -> ProjectState:
         seed=_required(raw, "seed", "project"),
         starting_tickets=raw.get("starting_tickets", ProjectState.starting_tickets),
         starting_resources=raw.get("starting_resources", ProjectState.starting_resources),
+        export_disp_power=raw.get("export_disp_power", ProjectState.export_disp_power),
+        export_tile_width_hu=raw.get("export_tile_width_hu", ProjectState.export_tile_width_hu),
+        export_brush_depth_hu=raw.get("export_brush_depth_hu", ProjectState.export_brush_depth_hu),
+        skybox_3d_enabled=raw.get("skybox_3d_enabled", ProjectState.skybox_3d_enabled),
+        skybox_3d_ridge_scale=raw.get("skybox_3d_ridge_scale", ProjectState.skybox_3d_ridge_scale),
+        skybox_3d_inner_power=raw.get("skybox_3d_inner_power", ProjectState.skybox_3d_inner_power),
         border_style=_enum(raw.get("border_style", BorderStyle.ROCK_EDGE.value), BorderStyle, "border_style"),
         be_base=_parse_base(_required(bases, "BE", "bases"), Faction.BE, "bases.BE"),
         nf_base=_parse_base(_required(bases, "NF", "bases"), Faction.NF, "bases.NF"),

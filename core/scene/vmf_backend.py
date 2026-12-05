@@ -44,6 +44,7 @@ from .overlay import (
 from .procedural_zones import ZoneModelResolver, evaluate_procedural_zone
 from .spatial_index import ObjectSpatialIndex
 from .vmf_displacements import VmfDisplacementEngine, VmfDisplacementPatch
+from .vmf_routes import VmfOverlayRoute
 
 VMF_WAVE1_CAPABILITIES = SceneCapabilities(
     supports_procedural_generation=False,
@@ -809,6 +810,60 @@ class VmfOverlaySceneBackend:
             return False
         self.apply_overlay(self.overlay.with_displacement_deltas(()), record_history=True)
         return True
+
+    def apply_auto_slope_alpha(
+        self,
+        *,
+        slope_start_deg: float = 22.0,
+        slope_full_deg: float = 42.0,
+        min_z_hu: float | None = None,
+        max_z_hu: float | None = None,
+        invert: bool = False,
+    ) -> int:
+        """Compute displacement blend alpha from slope/altitude and commit as one atomic Undo step."""
+        if not self._disp_engine.has_displacements:
+            return 0
+        updated = self._disp_engine.apply_auto_slope_alpha(
+            slope_start_deg=slope_start_deg,
+            slope_full_deg=slope_full_deg,
+            min_z_hu=min_z_hu,
+            max_z_hu=max_z_hu,
+            invert=invert,
+        )
+        if updated > 0:
+            self.commit_displacement_preview()
+        return updated
+
+    def add_overlay_route(
+        self,
+        points: tuple[tuple[float, float], ...],
+        *,
+        width_hu: float = 512.0,
+        add_decal: bool = True,
+        paint_blend_alpha: bool = True,
+    ) -> VmfOverlayRoute:
+        """Record a non-destructive route polyline (optionally painting blend alpha) as one Undo step."""
+        doc = self.overlay
+        route = VmfOverlayRoute(
+            route_id=doc.next_route_id(),
+            points=points,
+            width_hu=float(width_hu),
+            add_decal=bool(add_decal),
+            paint_blend_alpha=bool(paint_blend_alpha),
+        )
+        new_doc = doc.with_route(route)
+        if paint_blend_alpha and self._disp_engine.has_displacements:
+            changed = self._disp_engine.apply_stroke_points(
+                "alpha_raise",
+                route.points,
+                radius_hu=max(96.0, float(width_hu) * 0.5),
+                strength=80.0,
+            )
+            if changed:
+                deltas = self._disp_engine.to_overlay_deltas()
+                new_doc = new_doc.with_displacement_deltas(deltas)
+        self.apply_overlay(new_doc, record_history=True)
+        return route
 
     def place_faction_commander(
         self,

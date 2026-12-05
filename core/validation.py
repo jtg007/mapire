@@ -236,6 +236,22 @@ def _validate_prop_zones(zones: object, issues: list[ValidationIssue]) -> None:
             issues.append(ValidationIssue("invalid_prop_zone", f"{path}.density", f"must lie in [{lo_d}, {hi_d}]"))
         if isinstance(zone.seed_offset, bool) or not isinstance(zone.seed_offset, int):
             issues.append(ValidationIssue("invalid_type", f"{path}.seed_offset", "must be an integer"))
+        if zone.mix:
+            from .prop_zones import PropMixEntry
+
+            for m_idx, entry in enumerate(zone.mix):
+                m_path = f"{path}.mix[{m_idx}]"
+                if not isinstance(entry, PropMixEntry):
+                    issues.append(ValidationIssue("invalid_type", m_path, "expected a PropMixEntry"))
+                    continue
+                if entry.kind_id not in _ALLOWED_PROP_KINDS:
+                    issues.append(ValidationIssue("invalid_prop_kind", f"{m_path}.kind_id", f"unsupported prop kind {entry.kind_id!r}"))
+                if not _is_finite_number(entry.weight) or float(entry.weight) <= 0.0:
+                    issues.append(ValidationIssue("invalid_prop_mix", f"{m_path}.weight", "must be a finite number > 0"))
+                if entry.model_path is not None:
+                    norm_m = str(entry.model_path).strip().replace("\\", "/").lstrip("/").lower()
+                    if any(bad in norm_m for bad in _BANNED_MODEL_PATTERNS):
+                        issues.append(ValidationIssue("banned_prop_model", f"{m_path}.model_path", f"model {entry.model_path!r} is banned"))
 
 
 def _validate_structures(structures: object, issues: list[ValidationIssue]) -> None:
@@ -534,6 +550,31 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
             issues.append(
                 ValidationIssue("invalid_match_setting", name, f"must be an integer from {minimum} to {MAX_MATCH_VALUE}")
             )
+    if state.export_disp_power is not None:
+        if isinstance(state.export_disp_power, bool) or state.export_disp_power not in (2, 3):
+            issues.append(
+                ValidationIssue("invalid_export_setting", "export_disp_power", "must be None, 2, or 3 (Power 4 is unsafe on playable terrain)")
+            )
+    if not _is_finite_number(state.export_tile_width_hu) or not (256.0 <= float(state.export_tile_width_hu) <= 2000.0):
+        issues.append(
+            ValidationIssue("invalid_export_setting", "export_tile_width_hu", "must be a finite number in [256, 2000] HU")
+        )
+    if not _is_finite_number(state.export_brush_depth_hu) or not (1.0 <= float(state.export_brush_depth_hu) <= 4096.0):
+        issues.append(
+            ValidationIssue("invalid_export_setting", "export_brush_depth_hu", "must be a finite number in [1, 4096] HU")
+        )
+    if not isinstance(state.skybox_3d_enabled, bool):
+        issues.append(
+            ValidationIssue("invalid_skybox_3d_setting", "skybox_3d_enabled", "must be a bool")
+        )
+    if not _is_finite_number(state.skybox_3d_ridge_scale) or not (0.25 <= float(state.skybox_3d_ridge_scale) <= 2.5):
+        issues.append(
+            ValidationIssue("invalid_skybox_3d_setting", "skybox_3d_ridge_scale", "must be a finite number in [0.25, 2.5]")
+        )
+    if isinstance(state.skybox_3d_inner_power, bool) or state.skybox_3d_inner_power not in (2, 3, 4):
+        issues.append(
+            ValidationIssue("invalid_skybox_3d_setting", "skybox_3d_inner_power", "must be 2, 3, or 4")
+        )
     if state.skybox is not None:
         if not isinstance(state.skybox, SkyboxSettings):
             issues.append(ValidationIssue("invalid_type", "skybox", "expected SkyboxSettings or None"))
@@ -704,8 +745,8 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                     issues.append(ValidationIssue("invalid_enum", f"{s_path}.kind", "unsupported sculpt kind"))
                 if not isinstance(stroke.points, tuple) or not stroke.points:
                     issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.points", "must have at least one Point2D"))
-                elif stroke.kind is SculptKind.RAMP and len(stroke.points) < 2:
-                    issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.points", "ramp strokes require at least two endpoints (A -> B)"))
+                elif stroke.kind in (SculptKind.RAMP, SculptKind.CLIFF) and len(stroke.points) < 2:
+                    issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.points", f"{stroke.kind.value.lower()} strokes require at least two endpoints (A -> B)"))
                 else:
                     for p_index, pt in enumerate(stroke.points):
                         _validate_point(pt, f"{s_path}.points[{p_index}]", issues)
@@ -750,6 +791,22 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                         "heightmap_max_hu must be >= heightmap_min_hu",
                     )
                 )
+        if not _is_finite_number(settings.heightmap_blend) or not (0.0 <= float(settings.heightmap_blend) <= 1.0):
+            issues.append(
+                ValidationIssue(
+                    "invalid_heightmap_blend",
+                    "terrain_settings.heightmap_blend",
+                    "must be a finite number in [0, 1]",
+                )
+            )
+        if settings.water_level_hu is not None and not _is_finite_number(settings.water_level_hu):
+            issues.append(
+                ValidationIssue(
+                    "invalid_water_level",
+                    "terrain_settings.water_level_hu",
+                    "must be a finite number or None",
+                )
+            )
     analysis_settings = state.terrain_analysis_settings
     if not isinstance(analysis_settings, TerrainAnalysisSettings):
         issues.append(ValidationIssue("invalid_type", "terrain_analysis_settings", "expected TerrainAnalysisSettings"))

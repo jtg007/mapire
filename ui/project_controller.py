@@ -95,6 +95,8 @@ from core import (
     SetBase,
     UpdateBase,
     SetMapDimensions,
+    SetExportGeometrySettings,
+    SetSkybox3DSettings,
     SetMinimapSettings,
     SetSeed,
     SetTerrainAnalysisSettings,
@@ -1019,6 +1021,24 @@ class ProjectController:
 
     def set_minimap_settings(self, output_width_px: int, output_height_px: int) -> ProjectState:
         return self.execute(SetMinimapSettings(output_width_px, output_height_px))
+
+    def set_export_geometry_settings(
+        self,
+        export_disp_power: int | None,
+        export_tile_width_hu: float,
+        export_brush_depth_hu: float,
+    ) -> ProjectState:
+        return self.execute(
+            SetExportGeometrySettings(export_disp_power, export_tile_width_hu, export_brush_depth_hu)
+        )
+
+    def set_skybox_3d_settings(
+        self,
+        enabled: bool,
+        ridge_scale: float = 1.0,
+        inner_power: int = 3,
+    ) -> ProjectState:
+        return self.execute(SetSkybox3DSettings(enabled, ridge_scale, inner_power))
 
     def set_walkability_mode(self, mode: WalkabilityMode) -> ProjectState:
         return self.execute(SetWalkabilityModeCommand(mode))

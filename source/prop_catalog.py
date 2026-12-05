@@ -316,6 +316,102 @@ def _pretty_model_name(model_path: str, skin: int) -> str:
     return f"{title} (skin {skin})" if skin > 0 else title
 
 
+_VPK_DISCOVERY_CACHE: dict[str, tuple[AuditedPropEntry, ...]] = {}
+# StudioMDL v44..49 header: flags uint32 sits at byte offset 152 (STUDIOHDR_FLAGS_STATIC_PROP = 0x10).
+_STUDIOHDR_FLAGS_STATIC_PROP = 0x10
+
+
+def _infer_kind_for_vpk_model(norm_path: str) -> str:
+    low = norm_path.lower()
+    if "bush" in low or "shrub" in low or "fern" in low or "grass" in low:
+        return "bush"
+    if "cliff" in low:
+        return "cliff_rock"
+    if "rock" in low or "boulder" in low or "stone" in low:
+        return "rock_large" if ("large" in low or "big" in low) else "rock_medium"
+    if "tree" in low or "pine" in low or "fir" in low or "palm" in low or "poplar" in low or "foliage" in low:
+        return "tree"
+    return "rock_medium"
+
+
+def discover_vpk_static_props(game_dir) -> tuple[AuditedPropEntry, ...]:
+    """Discover verified ``$staticprop`` MDL files from an Empires game directory / VPKs.
+
+    Strictly excludes every audited broken model from ``AGENTS.md`` and caches per game_dir.
+    """
+
+    from pathlib import Path
+    import struct
+    from .material_catalog import MaterialCatalog, MaterialCatalogError
+
+    if game_dir is None:
+        return ()
+    root = Path(game_dir)
+    if not root.is_dir():
+        return ()
+    cache_key = str(root.resolve())
+    cached = _VPK_DISCOVERY_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    known = {(e.model_path.lower(), int(e.skin)) for e in audited_prop_catalog_entries()}
+    try:
+        catalog = MaterialCatalog(root)
+    except MaterialCatalogError:
+        return ()
+
+    discovered: list[AuditedPropEntry] = []
+    seen_paths: set[str] = set()
+    # Collect candidate MDL paths from loose models/ and mounted VPKs.
+    candidates: list[str] = []
+    models_dir = root / "models"
+    if models_dir.is_dir():
+        for p in models_dir.rglob("*.mdl"):
+            rel = p.relative_to(root).as_posix()
+            candidates.append(rel)
+    for vpk_index in getattr(catalog, "_vpks", ()):
+        for rel in getattr(vpk_index, "entries", ()):
+            if isinstance(rel, str) and rel.lower().startswith("models/") and rel.lower().endswith(".mdl"):
+                candidates.append(rel)
+
+    for rel in sorted(set(candidates)):
+        norm = rel.replace("\\", "/").lstrip("/")
+        low = norm.lower()
+        if low in seen_paths or "skybox" in low or "weapons/" in low or "player/" in low or "vehicles/" in low:
+            continue
+        skin = 2 if "rockcliff_cluster" in low else 0
+        if is_banned_prop_model(norm, skin) or (low, skin) in known:
+            continue
+        raw = catalog.read_file(norm)
+        if raw is None or len(raw) < 160 or raw[:4] != b"IDST":
+            continue
+        flags = struct.unpack_from("<I", raw, 152)[0]
+        if not (flags & _STUDIOHDR_FLAGS_STATIC_PROP):
+            continue
+        seen_paths.add(low)
+        kind_id = _infer_kind_for_vpk_model(low)
+        discovered.append(
+            AuditedPropEntry(
+                model_path=norm,
+                display_name=_pretty_model_name(norm, skin),
+                kind_id=kind_id,
+                ecologies=("vpk_extra",),
+                skin=skin,
+                z_offset_hu=-8.0 if kind_id != "bush" else 0.0,
+                fade_min_hu=-1.0,
+                fade_max_hu=-1.0,
+                no_shadow=False,
+                footprint_radius_hu=160.0,
+                collides=kind_id != "bush",
+                is_foliage=kind_id in FOLIAGE_KINDS,
+                kind_ids=(kind_id,),
+            )
+        )
+    result = tuple(discovered)
+    _VPK_DISCOVERY_CACHE[cache_key] = result
+    return result
+
+
 def audited_prop_catalog_entries() -> tuple[AuditedPropEntry, ...]:
     """Return every unique audited ``(model, skin)`` static-prop entry across all ecologies."""
 

@@ -322,7 +322,8 @@ def test_gui_read_only_vmf_mode_locks_generators_and_fast_static_pan_zoom(tmp_pa
     assert win.map_editor.current_tool is EditorTool.SELECT
     assert win.tool_rail.buttons[EditorTool.SELECT].isEnabled() is True
     assert win.tool_rail.buttons[EditorTool.MEASURE].isEnabled() is True
-    assert win.tool_rail.buttons[EditorTool.SIDE_ROUTE].isEnabled() is False
+    assert win.tool_rail.buttons[EditorTool.SIDE_ROUTE].isEnabled() is True
+    assert win.tool_rail.buttons[EditorTool.CURVE_ROUTE].isEnabled() is False
     assert win.vmf_inspector_panel.warnings_list.wordWrap() is True
     # 3D view button must be enabled and switching to 3D must succeed cleanly
     assert win.map_editor.view_switch.buttons[VIEW_3D].isEnabled() is True

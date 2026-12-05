@@ -70,11 +70,14 @@ class SkyboxRingSettings:
     ridge_height_hu: float = DEFAULT_RIDGE_HEIGHT_HU
     hidden_lip_drop_hu: float = DEFAULT_HIDDEN_LIP_DROP_HU
     hidden_lip_trough_hu: float = DEFAULT_HIDDEN_LIP_TROUGH_HU
+    inner_ring_power: int = SKYBOX_INNER_MID_POWER
 
     def __post_init__(self) -> None:
         for name, value in (("inner_segments_x", self.inner_segments_x), ("inner_segments_y", self.inner_segments_y)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 2:
                 raise ValueError(f"{name} must be an integer >= 2")
+        if isinstance(self.inner_ring_power, bool) or not isinstance(self.inner_ring_power, int) or self.inner_ring_power not in (2, 3, 4):
+            raise ValueError("inner_ring_power must be 2, 3, or 4")
         if not self.ring_widths_hu or len(self.ring_widths_hu) > 4:
             raise ValueError("ring_widths_hu must contain 1 to 4 positive ring widths")
         widths = tuple(float(w) for w in self.ring_widths_hu)
@@ -1395,7 +1398,12 @@ def _assemble_ring_result(
             dx_ring = max(inner_col_start - col, col - inner_col_stop + 1, 0)
             dy_ring = max(inner_row_start - row, row - inner_row_stop + 1, 0)
             ring_index = max(dx_ring, dy_ring)
-            tile_power = SKYBOX_INNER_MID_POWER if ring_index <= 2 else SKYBOX_OUTER_POWER
+            if ring_index == 1:
+                tile_power = int(settings.inner_ring_power)
+            elif ring_index == 2:
+                tile_power = SKYBOX_INNER_MID_POWER
+            else:
+                tile_power = SKYBOX_OUTER_POWER
             dim = (1 << tile_power) + 1
 
             x0, x1 = float(ctx.x_edges[col]), float(ctx.x_edges[col + 1])

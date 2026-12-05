@@ -710,3 +710,82 @@ def test_skybox_ocean_covers_every_submerged_tile_outside_the_map(open_edges) ->
         if max(abs(cx), abs(cy)) * SKYBOX_SCALE <= half:
             continue
         assert any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, x1, y0, y1 in boxes), (cx, cy)
+
+
+def test_skybox_3d_inner_ring_power4_no_collision_and_undivided_fog() -> None:
+    """Power-4 inner seam ring uses 17x17 vertices, flags=14 (no collision), and undivided sky_camera fog."""
+    from core import SetSkybox3DSettings
+    from source.skybox_assets import starter_profile_for_state
+
+    canyon_state, terrain = _canyon_project()
+    base = SetSkybox3DSettings(enabled=True, ridge_scale=1.25, inner_power=4).apply(canyon_state)
+    field = terrain.heightfield
+    ring_settings = SkyboxRingSettings(inner_ring_power=4)
+    geometry = build_skybox_3d(
+        field,
+        seed=base.seed,
+        ids=DeterministicIdAllocator(first_id=1),
+        material="common/terrain/blend_grass01a_rock01a",
+        visgroup_id=7,
+        fog_enabled=True,
+        fog_color="180 190 200",
+        fog_start_hu=6400.0,
+        fog_end_hu=32000.0,
+        ring_settings=ring_settings,
+        include_props=False,
+    )
+    ring1_tiles = [t for t in geometry.ring.tiles if t.ring_index == 1]
+    ring2_tiles = [t for t in geometry.ring.tiles if t.ring_index == 2]
+    assert ring1_tiles and all(t.power == 4 and t.heights_hu.shape == (17, 17) for t in ring1_tiles)
+    assert ring2_tiles and all(t.power == 3 and t.heights_hu.shape == (9, 9) for t in ring2_tiles)
+
+    disp_faces = [s for solid in geometry.solids for s in solid.sides if s.displacement is not None]
+    assert disp_faces
+    assert any(s.displacement.power == 4 for s in disp_faces)
+    assert all(s.displacement.flags == DISP_FLAGS_NO_COLLISION for s in disp_faces)
+
+    # Full starter export: sky_camera fog matches env_fog_controller undivided & farz >= 49152.
+    profile = starter_profile_for_state(base, prop_density=0.0)
+    assert profile.enable_3d_skybox is True
+    assert profile.skybox_3d_inner_power == 4
+    vmf = build_empires_starter_document(base, terrain, profile=profile).require_document()
+    fog_ent = next(e for e in vmf.entities if e.classname == "env_fog_controller")
+    sky_cam = next(e for e in vmf.entities if e.classname == "sky_camera")
+    fog_kv = dict(fog_ent.properties)
+    sky_kv = dict(sky_cam.properties)
+    assert fog_kv["fogenable"] == "1"
+    assert fog_kv["spawnflags"] == "1"
+    assert float(fog_kv["farz"]) >= 49152.0
+    assert sky_kv["fogstart"] == fog_kv["fogstart"]
+    assert sky_kv["fogend"] == fog_kv["fogend"]
+
+
+def test_skybox_3d_settings_command_serialization_and_disable() -> None:
+    from core import SetSkybox3DSettings, project_from_dict, project_to_dict
+    from source.skybox_assets import starter_profile_for_state
+
+    default_state, terrain = _canyon_project()
+    default_dict = project_to_dict(default_state)
+    assert "skybox_3d_enabled" not in default_dict
+    assert "skybox_3d_ridge_scale" not in default_dict
+    assert "skybox_3d_inner_power" not in default_dict
+
+    updated = SetSkybox3DSettings(enabled=False, ridge_scale=1.6, inner_power=4).apply(default_state)
+    payload = project_to_dict(updated)
+    assert payload["skybox_3d_enabled"] is False
+    assert payload["skybox_3d_ridge_scale"] == pytest.approx(1.6)
+    assert payload["skybox_3d_inner_power"] == 4
+    restored = project_from_dict(payload)
+    assert restored.skybox_3d_enabled is False
+    assert restored.skybox_3d_ridge_scale == pytest.approx(1.6)
+    assert restored.skybox_3d_inner_power == 4
+
+    profile = starter_profile_for_state(updated, prop_density=0.0)
+    assert profile.enable_3d_skybox is False
+    vmf = build_empires_starter_document(updated, terrain, profile=profile).require_document()
+    assert not any(e.classname == "sky_camera" for e in vmf.entities)
+    fog_ent = next(e for e in vmf.entities if e.classname == "env_fog_controller")
+    fog_kv = dict(fog_ent.properties)
+    assert fog_kv["fogenable"] == "1"
+    assert fog_kv["spawnflags"] == "1"
+    assert float(fog_kv["farz"]) >= 49152.0

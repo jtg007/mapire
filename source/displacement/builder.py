@@ -25,6 +25,8 @@ def _vertical_normals(dimension: int) -> tuple[tuple[Point3D, ...], ...]:
 BASE_TEXTURE_SCALE = 0.25
 SLOPE_COMPENSATION_MIN_SLOPE = 0.28
 SLOPE_COMPENSATION_MAX_STRETCH = 8.0
+DEFAULT_BASE_BRUSH_DEPTH_HU = 16.0
+NON_DISPLACEMENT_MATERIAL = "tools/toolsnodraw"
 
 
 def displacement_normal_diagnostics(tile: DisplacementTile) -> tuple[int, float]:
@@ -134,8 +136,9 @@ def build_terrain_solid(
     *,
     ids: DeterministicIdAllocator,
     material: str,
-    base_brush_depth_hu: float,
+    base_brush_depth_hu: float = DEFAULT_BASE_BRUSH_DEPTH_HU,
     compensate_slope_texture: bool = True,
+    non_displacement_material: str = NON_DISPLACEMENT_MATERIAL,
 ) -> Solid:
     """Create one Z=0 underlay and its absolute-height displacement top.
 
@@ -192,9 +195,10 @@ def build_terrain_solid(
             uaxis, vaxis = top_axes
         else:
             uaxis, vaxis = axis_aligned_texture_axes(plane, BASE_TEXTURE_SCALE)
+        side_material = material if attached_displacement is not None else non_displacement_material
         sides.append(
             Side(
-                vmf_id=ids.allocate(), plane=plane, material=material,
+                vmf_id=ids.allocate(), plane=plane, material=side_material,
                 uaxis=uaxis, vaxis=vaxis, displacement=attached_displacement,
             )
         )

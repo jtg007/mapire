@@ -63,7 +63,8 @@ def test_starter_ui_001_export_is_separate_and_warns_about_runtime_status(monkey
         staticmethod(lambda *args, **kwargs: (str(path), "VMF map (*.vmf)")),
     )
 
-    assert not window._actions["compile_starter"].isEnabled()
+    # Direct 1-click BSP compile is available as soon as terrain exists (auto-stages VMF if not exported yet).
+    assert window._actions["compile_starter"].isEnabled()
     window._export_starter_vmf()
     app.processEvents()
 

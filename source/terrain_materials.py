@@ -591,6 +591,7 @@ def _install_synthesized_textures(
     vmt_texts: list[str],
     *,
     cache_dir: Path | None = None,
+    source_game_dir: Path | None = None,
 ) -> list[Path]:
     """Generate the textures used by ``vmt_texts`` from the stock textures below ``root_dir``.
 
@@ -613,7 +614,7 @@ def _install_synthesized_textures(
         if not target.is_file():
             if catalog is None:
                 try:
-                    catalog = MaterialCatalog(root_dir)
+                    catalog = MaterialCatalog(source_game_dir if source_game_dir is not None else root_dir)
                 except MaterialCatalogError:
                     break
             recipe = SYNTHESIZED_TEXTURES[name]
@@ -651,6 +652,7 @@ def install_custom_terrain_materials(
     vmf_text: str | None = None,
     *,
     cache_dir: Path | None = None,
+    source_game_dir: Path | None = None,
 ) -> tuple[Path, ...]:
     """Write referenced custom terrain VMTs and their textures atomically under ``<root_dir>/materials/``.
 
@@ -670,7 +672,14 @@ def install_custom_terrain_materials(
             vtf_target = target.with_suffix(".vtf")
             _write_if_changed(vtf_target, vtf_provider(), "custom_terrain_vtf_write_failed")
             written.append(vtf_target)
-    written.extend(_install_synthesized_textures(Path(root_dir), [merged[name] for name in names], cache_dir=cache_dir))
+    written.extend(
+        _install_synthesized_textures(
+            Path(root_dir),
+            [merged[name] for name in names],
+            cache_dir=cache_dir,
+            source_game_dir=source_game_dir,
+        )
+    )
     return tuple(written)
 
 

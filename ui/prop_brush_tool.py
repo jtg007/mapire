@@ -15,6 +15,7 @@ from core.layout import ManualProp, Point2D
 from core.project_state import ProjectState
 from core.prop_zones import (
     FoliageEraseStroke,
+    PropMixEntry,
     PropZone,
     PropZoneKind,
     mirror_foliage_erase_strokes,
@@ -152,19 +153,26 @@ def build_sculpt_strokes_symmetric(
     partners = symmetric_polylines(pts, symmetry_mode)
     if not partners:
         return (primary,)
-    return (
-        primary,
-        *(
+    mirrored_strokes: list[SculptStroke] = []
+    for idx, mirrored in enumerate(partners):
+        # For asymmetric directed CLIFF escarpments, reflections (MIRROR_X, MIRROR_Y,
+        # and the two reflection quadrants of QUAD_XY) flip handedness, so reversing
+        # the polyline keeps the elevated cliff shelf on the matching symmetric side.
+        is_reflection = (
+            symmetry_mode in (SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y)
+            or (symmetry_mode is SymmetryMode.QUAD_XY and idx in (0, 1))
+        )
+        eff_pts = tuple(reversed(mirrored)) if (kind is SculptKind.CLIFF and is_reflection) else mirrored
+        mirrored_strokes.append(
             SculptStroke(
                 kind=kind,
-                points=mirrored,
+                points=eff_pts,
                 radius_hu=float(radius_hu),
                 strength=float(strength),
                 target_height_hu=target_height_hu,
             )
-            for mirrored in partners
-        ),
-    )
+        )
+    return (primary, *mirrored_strokes)
 
 
 def build_paint_strokes_symmetric(
@@ -208,6 +216,7 @@ def build_prop_zones_symmetric(
     existing_zone_ids: Sequence[str],
     *,
     seed_offset: int = 0,
+    mix: Sequence[PropMixEntry] = (),
 ) -> tuple[PropZone, ...]:
     """Build primary + mirrored V2 polygon prop zones with unique deterministic IDs."""
 
@@ -223,6 +232,7 @@ def build_prop_zones_symmetric(
         points=tuple(points),
         density=float(density),
         seed_offset=int(seed_offset),
+        mix=tuple(mix),
     )
     return mirror_prop_zone(primary, symmetry_mode, used)
 
@@ -266,6 +276,7 @@ def generate_spray_props(
     water_level_hu: float | None = None,
     structures: Sequence = (),
     state: ProjectState | None = None,
+    mix: Sequence[PropMixEntry] = (),
 ) -> tuple[ManualProp, ...]:
     """Deterministically generate organic, spaced ``ManualProp`` placements along a spray stroke.
 
@@ -351,6 +362,21 @@ def generate_spray_props(
     created: list[ManualProp] = []
     attempts_per_anchor = max(2, min(8, int(round(2.5 * eff_density))))
 
+    valid_mix = tuple(item for item in mix if float(item.weight) > 0.0)
+    mix_total_w = sum(float(item.weight) for item in valid_mix) if valid_mix else 0.0
+
+    def _pick_entry(u_val: float) -> tuple[str, str | None]:
+        if not valid_mix or mix_total_w <= 0.0:
+            return kind_id, model_path
+        target = u_val * mix_total_w
+        acc = 0.0
+        for item in valid_mix:
+            acc += float(item.weight)
+            if target <= acc:
+                return item.kind_id, item.model_path
+        last = valid_mix[-1]
+        return last.kind_id, last.model_path
+
     for a_idx, center in enumerate(anchors):
         if len(created) >= max_new_props:
             break
@@ -358,6 +384,7 @@ def generate_spray_props(
             if len(created) >= max_new_props:
                 break
             tag = f"spray|{seed}|{kind_id}|{a_idx}|{sub}|{center.x:.1f}|{center.y:.1f}"
+            chosen_kind, chosen_model = _pick_entry(_deterministic_u01(tag + "|m"))
             r_frac = math.sqrt(_deterministic_u01(tag + "|r"))
             ang = _deterministic_u01(tag + "|a") * math.tau
             px = float(center.x) + math.cos(ang) * float(radius_hu) * r_frac
@@ -373,13 +400,13 @@ def generate_spray_props(
                 break
             p_main = ManualProp(
                 prop_id=_next_prop_id(),
-                kind_id=kind_id,
+                kind_id=chosen_kind,
                 x=px,
                 y=py,
                 yaw_degrees=yaw,
                 variant=variant,
                 z_offset_hu=float(z_offset_hu),
-                model_path=model_path,
+                model_path=chosen_model,
             )
             created.append(p_main)
             occupied.append((px, py))
@@ -387,13 +414,13 @@ def generate_spray_props(
                 created.append(
                     ManualProp(
                         prop_id=_next_prop_id(),
-                        kind_id=kind_id,
+                        kind_id=chosen_kind,
                         x=float(m_pt.x),
                         y=float(m_pt.y),
                         yaw_degrees=float(m_yaw),
                         variant=variant,
                         z_offset_hu=float(z_offset_hu),
-                        model_path=model_path,
+                        model_path=chosen_model,
                     )
                 )
                 occupied.append((float(m_pt.x), float(m_pt.y)))

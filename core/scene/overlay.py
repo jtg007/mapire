@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .interfaces import SceneWarning
+from .vmf_routes import VmfOverlayRoute
 
 OVERLAY_SCHEMA_VERSION = 1
 
@@ -265,6 +266,7 @@ class VmfOverlayDocument:
     procedural_zones: tuple[ProceduralZone, ...] = ()
     # Preserved future-wave slots (Waves 3 & 4) so forward data is never silently dropped
     displacement_deltas: tuple[dict[str, Any], ...] = ()
+    routes: tuple[VmfOverlayRoute, ...] = ()
     brush_group_ops: tuple[dict[str, Any], ...] = ()
     prefab_instances: tuple[dict[str, Any], ...] = ()
     helper_volumes: tuple[dict[str, Any], ...] = ()
@@ -276,6 +278,7 @@ class VmfOverlayDocument:
             and not self.added_entities
             and not self.procedural_zones
             and not self.displacement_deltas
+            and not self.routes
             and not self.brush_group_ops
             and not self.prefab_instances
             and not self.helper_volumes
@@ -378,8 +381,27 @@ class VmfOverlayDocument:
     def with_displacement_deltas(self, deltas: tuple[dict[str, Any], ...]) -> "VmfOverlayDocument":
         return replace(self, displacement_deltas=tuple(deltas))
 
+    def next_route_id(self) -> str:
+        used = {r.route_id for r in self.routes}
+        idx = 1
+        while f"route_{idx:03d}" in used:
+            idx += 1
+        return f"route_{idx:03d}"
+
+    def with_route(self, route: VmfOverlayRoute) -> "VmfOverlayDocument":
+        kept = [r for r in self.routes if r.route_id != route.route_id]
+        kept.append(route)
+        return replace(self, routes=tuple(kept))
+
+    def without_route(self, route_id: str) -> "VmfOverlayDocument":
+        kept = tuple(r for r in self.routes if r.route_id != route_id)
+        return replace(self, routes=kept)
+
+    def with_routes(self, routes: tuple[VmfOverlayRoute, ...]) -> "VmfOverlayDocument":
+        return replace(self, routes=tuple(routes))
+
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "schema_version": int(self.schema_version),
             "source_vmf": self.source_vmf,
             "source_vmf_sha256": self.source_vmf_sha256,
@@ -391,6 +413,9 @@ class VmfOverlayDocument:
             "prefab_instances": list(self.prefab_instances),
             "helper_volumes": list(self.helper_volumes),
         }
+        if self.routes:
+            payload["routes"] = [r.to_dict() for r in self.routes]
+        return payload
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "VmfOverlayDocument":
@@ -407,6 +432,7 @@ class VmfOverlayDocument:
         added = tuple(AddedEntity.from_dict(item) for item in data.get("added_entities", ()))
         zones = tuple(ProceduralZone.from_dict(item) for item in data.get("procedural_zones", ()))
         disp_deltas = tuple(dict(x) for x in data.get("displacement_deltas", ()) if isinstance(x, dict))
+        routes = tuple(VmfOverlayRoute.from_dict(item) for item in data.get("routes", ()) if isinstance(item, dict))
         brush_ops = tuple(dict(x) for x in data.get("brush_group_ops", ()) if isinstance(x, dict))
         prefabs = tuple(dict(x) for x in data.get("prefab_instances", ()) if isinstance(x, dict))
         helpers = tuple(dict(x) for x in data.get("helper_volumes", ()) if isinstance(x, dict))
@@ -418,6 +444,7 @@ class VmfOverlayDocument:
             added_entities=added,
             procedural_zones=zones,
             displacement_deltas=disp_deltas,
+            routes=routes,
             brush_group_ops=brush_ops,
             prefab_instances=prefabs,
             helper_volumes=helpers,

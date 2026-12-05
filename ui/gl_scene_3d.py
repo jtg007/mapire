@@ -164,6 +164,11 @@ uniform mat4 uLightMVP;
 uniform int uShadowsEnabled;
 uniform float uShadowTexelSize;
 
+// Optional screen-space wireframe & displacement tile grid overlay
+uniform int uShowWireframe;
+uniform vec2 uGridCells;
+uniform vec2 uTileCells;
+
 """ + GLSL_SHADOW_SAMPLER + """
 
 vec3 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless, float dist) {
@@ -281,6 +286,24 @@ void main() {
     if (uUseOverlay == 1) {
         vec4 ov = texture(uOverlayTex, vUv);
         col = mix(col, ov.rgb, ov.a);
+    }
+
+    if (uShowWireframe == 1) {
+        vec2 g = vUv * max(uGridCells, vec2(1.0));
+        vec2 f = fract(g);
+        vec2 fw = max(fwidth(g), vec2(1e-4));
+        vec2 edge = min(f, 1.0 - f) / fw;
+        float diag = abs(f.x - f.y) / max(fwidth(f.x - f.y), 1e-4);
+        float cellLine = 1.0 - clamp(min(min(edge.x, edge.y), diag), 0.0, 1.0);
+
+        vec2 tg = vUv * max(uTileCells, vec2(1.0));
+        vec2 tf = fract(tg);
+        vec2 tfw = max(fwidth(tg), vec2(1e-4));
+        vec2 tedge = min(tf, 1.0 - tf) / (tfw * 1.6);
+        float tileLine = 1.0 - clamp(min(tedge.x, tedge.y), 0.0, 1.0);
+
+        col = mix(col, vec3(0.08, 0.14, 0.18), cellLine * 0.42);
+        col = mix(col, vec3(0.16, 0.92, 0.98), tileLine * 0.72);
     }
 
     if (uUseFog == 1) {
@@ -640,6 +663,7 @@ uniform sampler2D uShadowMap;
 uniform mat4 uLightMVP;
 uniform int uShadowsEnabled;
 uniform float uShadowTexelSize;
+uniform int uShowWireframe;
 
 """ + GLSL_SHADOW_SAMPLER + """
 
@@ -988,6 +1012,7 @@ out vec3 vRawPos;
 out vec3 vNormal;
 out vec2 vUv;
 out float vAlpha;
+out vec3 vBary;
 uniform mat4 uMVP;
 uniform float uZScale;
 void main() {
@@ -998,6 +1023,8 @@ void main() {
     vNormal = n;
     vUv = aUv;
     vAlpha = aAlpha;
+    int vid = gl_VertexID % 3;
+    vBary = vec3(float(vid == 0), float(vid == 1), float(vid == 2));
     gl_Position = uMVP * vec4(p, 1.0);
 }
 """
@@ -1009,6 +1036,7 @@ in vec3 vRawPos;
 in vec3 vNormal;
 in vec2 vUv;
 in float vAlpha;
+in vec3 vBary;
 out vec4 fragColor;
 
 uniform sampler2D uTex0;
@@ -1041,6 +1069,7 @@ uniform sampler2D uShadowMap;
 uniform mat4 uLightMVP;
 uniform int uShadowsEnabled;
 uniform float uShadowTexelSize;
+uniform int uShowWireframe;
 
 """ + GLSL_SHADOW_SAMPLER + """
 
@@ -1116,6 +1145,13 @@ void main() {
     float hemi = mix(0.72, 1.06, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
     vec3 light = uAmbientRgb * uAmbientGain * hemi + uSunRgb * uSunGain * ndl * rtShadow;
     vec3 col = softShoulder(albedo * light);
+
+    if (uShowWireframe == 1) {
+        vec3 d = max(fwidth(vBary), vec3(1e-4));
+        vec3 a3 = smoothstep(vec3(0.0), d * 1.25, vBary);
+        float edgeFactor = 1.0 - min(min(a3.x, a3.y), a3.z);
+        col = mix(col, vec3(0.16, 0.92, 0.98), edgeFactor * 0.58);
+    }
 
     if (uUseFog == 1) {
         if (uUseDirFog == 1) {

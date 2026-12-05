@@ -56,7 +56,7 @@ from core.props import PropSettings, all_prop_placements, propose_props, tree_ro
 from core.terrain.canyon import VistaOpening, canyon_vista_openings, vista_opening_mask
 from core.terrain.generator import endpoint_points
 from core.terrain.noise import smooth_value_noise
-from core.terrain.skybox_ring import SkyboxRingSettings
+from core.terrain.skybox_ring import DEFAULT_RIDGE_HEIGHT_HU, SkyboxRingSettings
 from .material_catalog import MaterialCatalog
 from .path_overlays import TRACK_MATERIAL, build_path_overlays
 from .prop_catalog import build_prop_entities
@@ -182,6 +182,8 @@ class EmpiresStarterProfile:
     # Dynamic fogstart/fogend place fogend behind the outermost 3D-skybox peaks with
     # fogmaxdensity capped in [0.68, 0.75] so distant mountains retain sunlight and rock detail.
     enable_3d_skybox: bool = True
+    skybox_3d_ridge_scale: float = 1.0
+    skybox_3d_inner_power: int = 3
     enable_vis_optimization: bool = True
     vis_optimization_settings: VisOptimizationSettings | None = None
     sky_fog_start_hu: float | None = None
@@ -207,6 +209,7 @@ class EmpiresStarterProfile:
     # Maximum tile width (D-098): lightmap-safe, fewest displacements.
     terrain_tile_target_width_hu: float = LIGHTMAP_SAFE_MAX_TILE_HU
     terrain_power: int = 2
+    base_brush_depth_hu: float = 16.0
     # Terrain displacement material (D-097): a verified Empires grass/rock
     # WorldVertexTransition blend.  ``DEV_TERRAIN_MATERIAL`` stays available.
     terrain_material: str = EMPIRES_TERRAIN_MATERIAL
@@ -292,6 +295,8 @@ class EmpiresStarterProfile:
     )
 
     def __post_init__(self) -> None:
+        if not math.isfinite(float(self.base_brush_depth_hu)) or float(self.base_brush_depth_hu) <= 0.0:
+            raise ValueError("base_brush_depth_hu must be a finite number > 0")
         if self.building_layout not in BUILDING_LAYOUTS:
             raise ValueError(f"building_layout must be one of {BUILDING_LAYOUTS}")
         if not isinstance(self.export_vehicle_factory, bool):
@@ -1415,7 +1420,7 @@ def build_empires_starter_document(
             power=budget.power,
             tiles_x=budget.tiles_x,
             tiles_y=budget.tiles_y,
-            base_brush_depth_hu=max(1.0, terrain_result.max_height_hu - terrain_result.min_height_hu + 1.0),
+            base_brush_depth_hu=float(profile.base_brush_depth_hu),
             material=surface.material,
             path_material=surface.path_material,
             path_max_slope_degrees=32.0 if (
@@ -1499,7 +1504,10 @@ def build_empires_starter_document(
             )
         )
     use_3d_skybox = include_world_hull and profile.enable_3d_skybox
-    sky_ring_settings = SkyboxRingSettings()
+    sky_ring_settings = SkyboxRingSettings(
+        ridge_height_hu=DEFAULT_RIDGE_HEIGHT_HU * float(profile.skybox_3d_ridge_scale),
+        inner_ring_power=int(profile.skybox_3d_inner_power),
+    )
     if use_3d_skybox:
         half_x_f = field.world_width_hu / 2.0
         half_y_f = field.world_height_hu / 2.0
@@ -2073,6 +2081,61 @@ def build_empires_starter_document(
     )
 
 
+def build_styled_terrain_vmf_document(
+    project_state: ProjectState,
+    terrain_result: TerrainResult,
+    profile: EmpiresStarterProfile | None = None,
+    *,
+    alpha_mask: HeightField | None = None,
+    catalog: MaterialCatalog | None = None,
+) -> VMFDocument:
+    """Build a terrain-only VMF carrying full biome materials, slope/path/seabed blends, and texture paint."""
+
+    ensure_valid(project_state)
+    active = DEFAULT_EMPIRES_STARTER_PROFILE if profile is None else profile
+    field = terrain_result.heightfield
+    budget_profile = MapSizeBudgetProfile(
+        name="styled_terrain",
+        tile_target_width_hu=active.terrain_tile_target_width_hu,
+        power=active.terrain_power,
+        minimum_tiles_x=active.terrain_tiles_x,
+        minimum_tiles_y=active.terrain_tiles_y,
+    )
+    if active.align_to_core_grid:
+        budget = calculate_aligned_map_size_budget(
+            project_state,
+            budget_profile,
+            (field.grid_width, field.grid_height),
+            active.terrain_power_candidates or (active.terrain_power,),
+        )
+    else:
+        budget = calculate_map_size_budget(project_state, budget_profile)
+    surface = starter_surface(project_state, field, active, alpha_mask=alpha_mask, catalog=catalog)
+    return build_vmf_document(
+        project_state,
+        terrain_result,
+        SourceExportSettings(
+            power=budget.power,
+            tiles_x=budget.tiles_x,
+            tiles_y=budget.tiles_y,
+            base_brush_depth_hu=float(active.base_brush_depth_hu),
+            material=surface.material,
+            path_material=surface.path_material,
+            path_max_slope_degrees=32.0 if (
+                surface.path_material is not None
+                and surface.water_level_hu is None
+                and float(project_state.terrain_settings.route_path_width_hu) <= 0.0
+            ) else None,
+            seabed_material=surface.seabed_material,
+            seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,
+            compensate_slope_texture=True,
+        ),
+        alpha_mask=surface.alpha_mask,
+        path_mask=surface.path_mask,
+        path_alpha_mask=surface.path_alpha_mask,
+    )
+
+
 def export_empires_starter_text(
     project_state: ProjectState,
     terrain_result: TerrainResult,
@@ -2112,6 +2175,7 @@ __all__ = [
     "StarterPlacement",
     "StarterResourceLink",
     "build_empires_starter_document",
+    "build_styled_terrain_vmf_document",
     "export_empires_starter_text",
     "write_empires_starter_file",
 ]

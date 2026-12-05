@@ -355,7 +355,8 @@ def test_mainwindow_wave2_overlay_editing_workflow(tmp_path: Path) -> None:
         assert win.tool_rail.buttons[EditorTool.PROP].isEnabled() is True
         assert win.tool_rail.buttons[EditorTool.DELETE].isEnabled() is True
         assert win.tool_rail.buttons[EditorTool.MEASURE].isEnabled() is True
-        assert win.tool_rail.buttons[EditorTool.SIDE_ROUTE].isEnabled() is False
+        assert win.tool_rail.buttons[EditorTool.SIDE_ROUTE].isEnabled() is True
+        assert win.tool_rail.buttons[EditorTool.CURVE_ROUTE].isEnabled() is False
 
         props = [o for o in sc.vmf_backend.objects.active_objects() if o.classname == "prop_static"]
         assert len(props) == 3

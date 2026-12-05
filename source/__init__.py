@@ -59,6 +59,7 @@ from .empires_starter import (
     StarterPlacement,
     StarterResourceLink,
     build_empires_starter_document,
+    build_styled_terrain_vmf_document,
     export_empires_starter_text,
     write_empires_starter_file,
 )
@@ -92,6 +93,7 @@ __all__ = [
     "calculate_map_size_budget",
     "build_vmf_document",
     "build_empires_starter_document",
+    "build_styled_terrain_vmf_document",
     "DEFAULT_EMPIRES_STARTER_PROFILE",
     "EmpiresStarterBuildResult",
     "EmpiresStarterProfile",

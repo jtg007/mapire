@@ -15,7 +15,7 @@ from core.terrain.heightfield import HeightField
 from core.terrain.results import TerrainResult
 from core.validation import ensure_valid
 
-from .displacement.builder import build_terrain_solid
+from .displacement.builder import DEFAULT_BASE_BRUSH_DEPTH_HU, build_terrain_solid
 from .displacement.sampler import sample_dimension_for_power, sample_heightfield
 from .errors import SourceExportError, VMFFileExportError
 from .size_budget import (
@@ -138,12 +138,11 @@ def resolve_gui_export_settings(
     active = profile if profile is not None else GUI_DEFAULT_BUDGET_PROFILE
     heightfield = _heightfield_from(terrain)
     budget = calculate_aligned_map_size_budget(state, active, core_grid_of(heightfield))
-    relief = float(heightfield.values.max() - heightfield.values.min())
     return SourceExportSettings(
         power=budget.power,
         tiles_x=budget.tiles_x,
         tiles_y=budget.tiles_y,
-        base_brush_depth_hu=max(1.0, relief + 1.0),
+        base_brush_depth_hu=float(getattr(state, "export_brush_depth_hu", DEFAULT_BASE_BRUSH_DEPTH_HU)),
         material=GUI_TERRAIN_MATERIAL,
     )
 

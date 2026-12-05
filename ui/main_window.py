@@ -50,10 +50,14 @@ from core import (
 )
 from source import (
     build_empires_starter_document,
+    build_styled_terrain_vmf_document,
     build_vmf_document,
     resolve_gui_export_settings,
     write_vmf_file,
 )
+from source.compiler.detail_vbsp import install_detail_vbsp
+from source.terrain_materials import install_custom_terrain_materials
+from source.vmf.writer import VMFWriter
 from source.game_paths import (
     find_empires_game_dir,
     find_lighting_executables,
@@ -106,10 +110,10 @@ from .inspector_ui import (
     ResourceInspector,
 )
 from .map_editor import MapEditor
-from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D
+from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D, VIEW_LAYOUT
 from .notifications import DesktopNotifier
 from .project_controller import ProjectController, new_project_state
-from .terrain_panel import TerrainAnalysisPanel, TerrainWorkflowPanel
+from .terrain_panel import MINIMAP_VIEW_TERRAIN, TerrainAnalysisPanel, TerrainWorkflowPanel
 from .seed_sweep_dialog import SeedSweepDialog
 from .simple_mode import MapCheckPanel, map_check_items
 from .skybox_panel import SkyboxPanel
@@ -599,12 +603,15 @@ class MainWindow(QMainWindow):
         self.vmf_inspector_panel.save_sidecar_requested.connect(self._save_vmf_sidecar_dialog)
         self.vmf_inspector_panel.load_sidecar_requested.connect(self._load_vmf_sidecar_dialog)
         self.vmf_inspector_panel.export_vmf_requested.connect(self._export_vmf_scene_dialog)
+        self.vmf_inspector_panel.compile_vmf_requested.connect(self._compile_vmf_scene)
         self.vmf_inspector_panel.close_vmf_requested.connect(self._close_vmf_scene)
         self.vmf_inspector_panel.entity_transform_applied.connect(self._on_vmf_entity_transform_applied)
         self.vmf_inspector_panel.entity_kv_applied.connect(self._on_vmf_entity_kv_applied)
         self.vmf_inspector_panel.entity_delete_requested.connect(self._on_vmf_object_delete)
         self.vmf_inspector_panel.entity_restore_requested.connect(self._on_vmf_object_restore)
         self.vmf_inspector_panel.place_catalog_mode_requested.connect(self._on_vmf_place_mode_requested)
+        self.vmf_inspector_panel.browse_3d_models_requested.connect(self._browse_vmf_3d_prop_model)
+        self.vmf_inspector_panel.auto_slope_alpha_requested.connect(self._on_vmf_auto_slope_alpha)
         self.vmf_inspector_panel.draw_zone_requested.connect(self._on_vmf_draw_zone_requested)
         self.vmf_inspector_panel.create_center_zone_requested.connect(self._on_vmf_create_center_zone)
         self.vmf_inspector_panel.zone_upserted.connect(self._on_vmf_zone_upserted)
@@ -619,6 +626,7 @@ class MainWindow(QMainWindow):
         self.map_editor.vmf_base_requested.connect(self._on_vmf_base_2d)
         self.map_editor.vmf_resource_requested.connect(self._on_vmf_resource_2d)
         self.map_editor.vmf_build_plot_requested.connect(self._on_vmf_build_plot_2d)
+        self.map_editor.vmf_route_finished.connect(self._on_vmf_route_finished)
         self.map_editor.vmf_clear_sculpts_requested.connect(self._on_vmf_clear_sculpts)
         self.imported_geometry_panel = ImportedMapGeometryPanel(self)
         self.skybox_panel = SkyboxPanel(self.controller, self)
@@ -799,19 +807,33 @@ class MainWindow(QMainWindow):
                 != self._generation_inputs(self._generation_worker.request.state)
             ):
                 self._cancel_active_generation()
+        export_geometry_changed = (
+            state.export_disp_power != self._last_state.export_disp_power
+            or state.export_tile_width_hu != self._last_state.export_tile_width_hu
+            or state.export_brush_depth_hu != self._last_state.export_brush_depth_hu
+        )
+        skybox_3d_changed = (
+            state.skybox_3d_enabled != self._last_state.skybox_3d_enabled
+            or state.skybox_3d_ridge_scale != self._last_state.skybox_3d_ridge_scale
+            or state.skybox_3d_inner_power != self._last_state.skybox_3d_inner_power
+        )
+        textures_changed = state.textures != self._last_state.textures
         border_changed = (
             state.border_style != self._last_state.border_style
             or state.skybox != self._last_state.skybox
-            or state.textures != self._last_state.textures
+            or textures_changed
+            or skybox_3d_changed
         )
         starter_only_changed = (
             state.manual_props != self._last_state.manual_props
             or state.generated_prop_overrides != self._last_state.generated_prop_overrides
             or state.prop_zones != self._last_state.prop_zones
             or state.foliage_erase_strokes != self._last_state.foliage_erase_strokes
+            or state.structures != self._last_state.structures
             or state.starting_tickets != self._last_state.starting_tickets
             or state.starting_resources != self._last_state.starting_resources
             or state.map_name != self._last_state.map_name
+            or export_geometry_changed
         )
         minimap_size_changed = (
             state.minimap_width_px != self._last_state.minimap_width_px
@@ -825,6 +847,16 @@ class MainWindow(QMainWindow):
             else:
                 if minimap_size_changed:
                     self._artifacts = replace(self._artifacts, minimap_path=None)
+                if export_geometry_changed or textures_changed:
+                    self._terrain_vmf_document = None
+                    self._artifacts = replace(
+                        self._artifacts,
+                        terrain_vmf_path=None,
+                        compile_input_vmf_path=None,
+                        bsp_path=None,
+                        compile_result=None,
+                        compile_target=None if self._artifacts.compile_target == "terrain" else self._artifacts.compile_target,
+                    )
                 if border_changed or starter_only_changed:
                     self._starter_vmf_document = None
                 if border_changed:
@@ -838,8 +870,11 @@ class MainWindow(QMainWindow):
                         starter_compile_result=None,
                         compile_target=None if self._artifacts.compile_target == "starter" else self._artifacts.compile_target,
                     )
-        elif border_changed or starter_only_changed:
-            self._starter_vmf_document = None
+        else:
+            if export_geometry_changed or textures_changed:
+                self._terrain_vmf_document = None
+            if border_changed or starter_only_changed:
+                self._starter_vmf_document = None
         self._last_state = state
         self._refresh()
         self._request_appearance()
@@ -876,6 +911,7 @@ class MainWindow(QMainWindow):
             vp.vmf_base_requested.connect(self._on_vmf_base_3d)
             vp.vmf_resource_requested.connect(self._on_vmf_resource_3d)
             vp.vmf_build_plot_requested.connect(self._on_vmf_build_plot_3d)
+            vp.vmf_route_finished.connect(self._on_vmf_route_finished)
             vp.vmf_clear_sculpts_requested.connect(self._on_vmf_clear_sculpts)
             vp.set_tool(self.map_editor.current_tool, emit=False)
             vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
@@ -910,6 +946,11 @@ class MainWindow(QMainWindow):
                 html = "<b>VMF NF Base (N):</b> Click in 2D or 3D to place/move <code>emp_nf_commander</code> snapped to the surface."
             elif tool is EditorTool.RESOURCE:
                 html = "<b>VMF Resource (R):</b> Click in 2D or 3D to add a linked <code>emp_resource_point</code> + prop pair."
+            elif tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
+                html = (
+                    "<b>VMF Overlay · Road Route:</b> Click waypoints on VMF terrain · "
+                    "<b>Double-click / Enter</b> to finish road overlay &amp; blend path · <b>Esc</b> cancel."
+                )
             elif tool is EditorTool.PROP:
                 html = "<b>VMF Overlay · Place Prop/Entity (G):</b> Click in 2D or 3D to place the selected Empires asset (ground-snapped)."
             elif tool is EditorTool.DELETE:
@@ -961,6 +1002,12 @@ class MainWindow(QMainWindow):
             None if terrain is None else _Identity(terrain),
             state.border_style,
             state.skybox,
+            state.skybox_3d_enabled,
+            state.skybox_3d_ridge_scale,
+            state.skybox_3d_inner_power,
+            state.export_disp_power,
+            state.export_tile_width_hu,
+            state.export_brush_depth_hu,
             state.textures,
             state.be_base,
             state.nf_base,
@@ -1254,16 +1301,11 @@ class MainWindow(QMainWindow):
             self._appearance_generation_id += 1
         self._appearance_request = request
         self._appearance_cancel_event = cancel_event
-        sculpt_changed = (
-            previous is not None
-            and state.terrain_settings.sculpt_strokes != previous.state.terrain_settings.sculpt_strokes
-        )
         hold_visual = (
             request is not None
             and previous is not None
             and previous.game_dir == game_dir
             and self._last_appearance_terrain is not None
-            and not sculpt_changed
         )
         self.map_editor.set_appearance_pending(hold_visual)
         self.terrain_workflow_panel.minimap_widget.set_appearance_pending(hold_visual)
@@ -1313,7 +1355,7 @@ class MainWindow(QMainWindow):
         self._last_appearance_px = max(result.image.rgb.shape[:2])
         self.terrain_workflow_panel.minimap_widget.set_appearance_pending(False)
         self._apply_2d_appearance_for_props(force=True)
-        if self._viewport_3d is not None:
+        if self._viewport_3d is not None and not self.scene_controller.is_external_scene_active:
             self._viewport_3d.set_appearance_rgb(self._last_3d_appearance_rgb, result.request.terrain)
         # Progressive 1024 -> 2048 px background upgrade once props are included.
         if (
@@ -1462,9 +1504,6 @@ class MainWindow(QMainWindow):
         starter_compile_available = (
             not self.controller.terrain_generation_pending
             and self.controller.terrain_result is not None
-            and self._starter_vmf_document is not None
-            and self._artifacts.starter_vmf_path is not None
-            and self._artifacts.starter_vmf_path.is_file()
             and (
                 self._artifacts.launch_resolution is None
                 or self._artifacts.launch_resolution.available
@@ -1546,6 +1585,8 @@ class MainWindow(QMainWindow):
                 EditorTool.BE_BASE,
                 EditorTool.NF_BASE,
                 EditorTool.RESOURCE,
+                EditorTool.MAIN_ROUTE,
+                EditorTool.SIDE_ROUTE,
                 EditorTool.BUILD_PLOT,
                 EditorTool.PROP,
                 EditorTool.WALKABILITY_ZONE,
@@ -1565,7 +1606,10 @@ class MainWindow(QMainWindow):
         self._actions["export_vmf"].setEnabled(
             proc_ok and not self._generation_running and not terrain_stale and self.controller.terrain_result is not None
         )
-        self._actions["compile_vmf"].setEnabled(proc_ok and not self._generation_running and compile_available)
+        self._actions["compile_vmf"].setEnabled(
+            (proc_ok and not self._generation_running and compile_available)
+            or (vmf_active and not self._compile_running)
+        )
         self._actions["export_starter_vmf"].setEnabled(
             proc_ok and not self._generation_running and not terrain_stale and self.controller.terrain_result is not None
         )
@@ -1596,6 +1640,8 @@ class MainWindow(QMainWindow):
         use_disk_cache: bool = True,
     ) -> None:
         """Load a Source/Empires VMF into read-only scene mode and lock procedural generators."""
+        if self._appearance_cancel_event is not None:
+            self._appearance_cancel_event.set()
         backend, report = self.scene_controller.open_vmf_scene(
             vmf_path,
             game_dir=self._game_dir,
@@ -1813,6 +1859,63 @@ class MainWindow(QMainWindow):
             self._viewport_3d.set_tool(EditorTool.PROP, emit=False)
         self._refresh_active_tool_banner()
 
+    def _browse_vmf_3d_prop_model(self) -> None:
+        from .prop_picker_dialog import PropPickerDialog
+
+        dlg = PropPickerDialog(game_dir=self._game_dir, parent=self)
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return
+        entry = dlg.selected_entry
+        if entry is None:
+            return
+        low = entry.model_path.lower()
+        is_foliage = (
+            entry.kind_id in ("tree", "tree_small", "bush")
+            or "foliage" in low
+            or "/trees/" in low
+        )
+        self.vmf_inspector_panel.set_custom_catalog_model(
+            entry.model_path,
+            skin=entry.skin,
+            is_foliage=is_foliage,
+        )
+        self._on_vmf_place_mode_requested()
+        self.statusBar().showMessage(f"Selected 3D prop model: {entry.model_path} (click in 2D/3D to place)")
+
+    def _on_vmf_auto_slope_alpha(self, slope_start: float, slope_full: float, invert: bool) -> None:
+        count = self.scene_controller.apply_vmf_auto_slope_alpha(
+            slope_start_deg=slope_start,
+            slope_full_deg=slope_full,
+            invert=invert,
+        )
+        if count > 0:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(
+                f"Applied slope blend alpha ({slope_start:.0f}°–{slope_full:.0f}°"
+                f"{', inverted' if invert else ''}) to {count:,} displacement vertices. Ctrl+Z undoes."
+            )
+        else:
+            self.statusBar().showMessage("No VMF displacement vertices available for slope blend alpha.")
+
+    def _on_vmf_route_finished(self, points_xy: tuple[tuple[float, float], ...]) -> None:
+        if len(points_xy) < 2:
+            return
+        from source.empires_starter import effective_track_options
+
+        track_w, _ = effective_track_options(self.controller.state)
+        eff_w = float(track_w) if track_w >= 64.0 else 384.0
+        route = self.scene_controller.add_vmf_overlay_route(
+            points_xy,
+            width_hu=eff_w,
+            add_decal=True,
+            paint_blend_alpha=True,
+        )
+        if route is not None:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(
+                f"Placed VMF overlay route {route.route_id} ({len(points_xy)} pts). Ctrl+Z undoes."
+            )
+
     def _on_vmf_place_2d(self, x: float, y: float) -> None:
         entry = self.vmf_inspector_panel.active_catalog_entry()
         if entry is None:
@@ -2005,6 +2108,8 @@ class MainWindow(QMainWindow):
         if self._viewport_3d is not None:
             self._viewport_3d_scene_key = None
             self._viewport_3d.set_scene_backend(None)
+            if self._last_3d_appearance_rgb is not None and self._last_appearance_terrain is self.controller.terrain_result:
+                self._viewport_3d.set_appearance_rgb(self._last_3d_appearance_rgb, self._last_appearance_terrain)
         self._refresh()
         self.statusBar().showMessage("Returned to procedural project mode.")
 
@@ -2307,18 +2412,27 @@ class MainWindow(QMainWindow):
     def _new_project(self) -> None:
         if not self._confirm_discard_if_dirty():
             return
+        if self.scene_controller.is_external_scene_active:
+            self._close_vmf_scene()
         self.controller.new_project(new_project_state())
         self._terrain_vmf_document = None
         self._starter_vmf_document = None
         self._artifacts = ArtifactState(project_path=None)
+        self._viewport_3d_scene_key = None
+        self.map_stack.setCurrentWidget(self.map_editor)
         self.map_editor.set_tool(EditorTool.SELECT)
         self.map_editor._set_selection(None)
+        self.map_editor.set_view_mode(VIEW_LAYOUT)
+        self.map_editor.fit_map()
+        self._refresh()
 
     def _open_qa_scenario(self, identifier: str) -> None:
         """Replace the current document with a configured QA map and generate terrain."""
 
         if self._generation_running or not self._confirm_discard_if_dirty():
             return
+        if self.scene_controller.is_external_scene_active:
+            self._close_vmf_scene()
         try:
             definition = load_qa_scenario(identifier)
             self.controller.new_project(definition.project_state)
@@ -2352,6 +2466,8 @@ class MainWindow(QMainWindow):
     def open_project_file(self, path: str | Path) -> bool:
         """Open a Mapire project JSON file directly without showing a file dialog."""
         try:
+            if self.scene_controller.is_external_scene_active:
+                self._close_vmf_scene()
             target = Path(path)
             self.controller.open(target)
             self._remember_project_dir(target)
@@ -2742,6 +2858,25 @@ class MainWindow(QMainWindow):
         if not self._closing and self.map_editor._appearance_pending:
             self._request_appearance()
 
+    def _install_exported_vmf_assets(self, vmf_path: Path, document, *, include_detail_vbsp: bool = False) -> None:
+        """Write custom terrain VMTs/synthesized VTFs (and detail_tg.vbsp) next to an exported VMF for Hammer."""
+
+        overview_root = overview_root_for_vmf(vmf_path, self._game_dir)
+        vmf_text = VMFWriter().to_text(document)
+        source_game_dir = self._game_dir if is_empires_game_dir(self._game_dir) else None
+        install_custom_terrain_materials(overview_root, vmf_text, source_game_dir=source_game_dir)
+        if include_detail_vbsp:
+            if (overview_root / "detail.vbsp").is_file():
+                install_detail_vbsp(overview_root, vmf_text=vmf_text)
+            elif source_game_dir is not None and (source_game_dir / "detail.vbsp").is_file():
+                detail_file = install_detail_vbsp(source_game_dir, vmf_text=vmf_text)
+                if detail_file is not None and overview_root.resolve() != source_game_dir.resolve():
+                    import shutil
+
+                    target_detail = overview_root / detail_file.name
+                    target_detail.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(detail_file, target_detail)
+
     def _export_minimap(self) -> None:
         if self.controller.terrain_generation_pending:
             self.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
@@ -2766,16 +2901,37 @@ class MainWindow(QMainWindow):
             return
         try:
             state = self.controller.state
-            starter_profile = gui_starter_profile(state)
-            written_path = export_minimap_image(
-                state,
-                terrain.heightfield,
-                path,
-                terrain=terrain,
-                appearance_rgb=None if is_empires_game_dir(self._game_dir) else self._cached_appearance_rgb_for(terrain),
-                texture_game_dir=self._game_dir,
-                profile=starter_profile,
-            )
+            mini_widget = self.terrain_workflow_panel.minimap_widget
+            view_mode = mini_widget.view_mode
+            include_markers = mini_widget.show_layout_overlay
+            if view_mode == MINIMAP_VIEW_TERRAIN:
+                starter_profile = gui_starter_profile(state)
+                written_path = export_minimap_image(
+                    state,
+                    terrain.heightfield,
+                    path,
+                    terrain=terrain,
+                    appearance_rgb=None if is_empires_game_dir(self._game_dir) else self._cached_appearance_rgb_for(terrain),
+                    texture_game_dir=self._game_dir,
+                    profile=starter_profile,
+                    size_px=max(1024, int(state.minimap_width_px), int(state.minimap_height_px)),
+                    include_overlays=include_markers,
+                )
+            else:
+                from PIL import Image as _PILImage
+
+                rendered = mini_widget.render_export_image(state.minimap_width_px, state.minimap_height_px)
+                if rendered is None:
+                    raise ValueError("Selected minimap mode could not be rendered.")
+                rgb_img = rendered.convertToFormat(rendered.Format.Format_RGB888)
+                ptr = rgb_img.constBits()
+                w, h, bpl = rgb_img.width(), rgb_img.height(), rgb_img.bytesPerLine()
+                raw = bytes(ptr[: h * bpl])
+                pil_img = _PILImage.frombytes("RGB", (w, h), raw, "raw", "RGB", bpl, 1)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fmt = "TGA" if path.suffix.lower() == ".tga" else "PNG"
+                pil_img.save(path, format=fmt)
+                written_path = path
         except (CoreError, OSError, ValueError) as error:
             QMessageBox.critical(self, "Minimap export failed", str(error))
             self._refresh()
@@ -2800,12 +2956,17 @@ class MainWindow(QMainWindow):
         if not self._confirm_overwrite(self, path):
             return
         try:
-            document = build_vmf_document(
-                self.controller.state,
+            state = self.controller.state
+            catalog, _thumb_cache = self.textures_panel.catalog_and_cache()
+            starter_profile = gui_starter_profile(state)
+            document = build_styled_terrain_vmf_document(
+                state,
                 terrain,
-                self._source_export_settings(self.controller.state, terrain),
+                starter_profile,
+                catalog=catalog,
             )
             write_vmf_file(document, path, overwrite=True)
+            self._install_exported_vmf_assets(path, document, include_detail_vbsp=False)
         except (CoreError, OSError, ValueError) as error:
             QMessageBox.critical(self, "Terrain VMF export failed", str(error))
             self._refresh()
@@ -2889,6 +3050,7 @@ class MainWindow(QMainWindow):
             )
             document = result.require_document()
             write_vmf_file(document, path, overwrite=True)
+            self._install_exported_vmf_assets(path, document, include_detail_vbsp=True)
             clean_map_name = sanitize_map_name(path.stem)
             overview_root = overview_root_for_vmf(path, self._game_dir)
             if state.skybox is not None:
@@ -2937,7 +3099,164 @@ class MainWindow(QMainWindow):
         self._refresh()
 
     def _compile_vmf(self) -> None:
+        if self.scene_controller.is_external_scene_active:
+            self._compile_vmf_scene()
+            return
         self._compile_target(False)
+
+    def _compile_vmf_scene(self) -> None:
+        """Non-destructively export a merged temporary VMF and compile it to BSP."""
+        if self._compile_running or self.scene_controller.vmf_backend is None:
+            return
+        backend = self.scene_controller.vmf_backend
+        resolved_paths = self._resolve_starter_compile_paths()
+        if resolved_paths is None:
+            return
+        compiler_path, game_path = resolved_paths
+        if not compiler_path.is_file():
+            resolution = resolve_vbsp_launcher(
+                compiler_path,
+                host_platform=self._compile_host_platform or platform.system(),
+                configured_launcher=self._configured_launcher,
+                wine_executable=self._wine_executable,
+            )
+            self._artifacts = replace(self._artifacts, launch_resolution=resolution)
+            self._refresh()
+            self._compile_setup_failed(
+                resolution.diagnostic_message or "Selected VBSP executable is unavailable.", refresh=False
+            )
+            return
+        if not game_path.is_dir():
+            self._set_compile_preflight_unavailable(
+                compiler_path, "game_path_missing", "selected game directory does not exist"
+            )
+            return
+        if not (game_path / "gameinfo.txt").is_file():
+            self._set_compile_preflight_unavailable(
+                compiler_path, "gameinfo_missing", "selected game directory must contain gameinfo.txt"
+            )
+            return
+        resolution = resolve_vbsp_launcher(
+            compiler_path,
+            host_platform=self._compile_host_platform or platform.system(),
+            configured_launcher=self._configured_launcher,
+            wine_executable=self._wine_executable,
+        )
+        self._artifacts = replace(self._artifacts, launch_resolution=resolution)
+        self._refresh()
+        if not resolution.available:
+            self._compile_setup_failed(
+                resolution.diagnostic_message or "Compiler launch is unavailable.", refresh=False
+            )
+            return
+        if self._settings is not None:
+            self._settings.setValue(COMPILER_PATH_KEY, str(compiler_path))
+
+        import tempfile
+
+        clean_map_name = sanitize_map_name(f"{backend.base_data.scene_name}_mapire")
+        staging_dir = Path(tempfile.gettempdir()) / "mapire_compile" / clean_map_name
+        staging_dir.mkdir(parents=True, exist_ok=True)
+        staged_vmf_path = staging_dir / f"{clean_map_name}.vmf"
+        try:
+            self.scene_controller.export_vmf_scene(staged_vmf_path)
+            install_custom_terrain_materials(
+                staging_dir,
+                source_game_dir=game_path if is_empires_game_dir(game_path) else None,
+            )
+            cleanup_compile_artifacts(staged_vmf_path, strict_bsp=True)
+            request = VBSPCompileRequest(
+                input_vmf_path=staged_vmf_path,
+                compiler_executable=compiler_path,
+                game_path=game_path,
+                launcher=resolution.launcher,
+                working_directory=staging_dir,
+                reject_leaks=False,
+            )
+        except (CoreError, OSError, ValueError, RuntimeError) as error:
+            QMessageBox.critical(self, "VMF compile setup failed", str(error))
+            return
+
+        if self._compile_error_dialog is not None:
+            self._compile_error_dialog.close()
+            self._compile_error_dialog = None
+        self._compile_run_id += 1
+        cancel_event = Event()
+        self._compile_cancel_event = cancel_event
+        self._compile_running = True
+        self._compile_target_kind = "starter"
+        self._compile_staged_in_temp = True
+        active_profile_spec = get_compile_profile_spec(self._compile_profile)
+        self._artifacts = replace(
+            self._artifacts,
+            starter_compile_input_vmf_path=staged_vmf_path,
+            starter_compile_result=None,
+            compile_target="starter",
+            compile_profile_label=active_profile_spec.short_label,
+        )
+        self._refresh()
+        lighting_request = None
+        lighting_warning = None
+        vvis, vrad = find_lighting_executables(compiler_path, game_path)
+        if vvis is not None and vrad is not None:
+            lighting_request = LightingCompileRequest.from_profile(
+                self._compile_profile,
+                bsp_path=request.output_bsp_path,
+                vvis_executable=vvis,
+                vrad_executable=vrad,
+                game_path=game_path,
+                launcher=resolution.launcher,
+                working_directory=staging_dir,
+            )
+        else:
+            lighting_warning = CompileDiagnostic(
+                "lighting_tools_missing",
+                "vvis.exe/vrad.exe not found beside VBSP or in the Empires bin folder; the BSP is not lit",
+                DiagnosticSeverity.WARNING,
+            )
+        pak_request = (
+            PakRequest(
+                request.output_bsp_path,
+                game_path,
+                search_roots=(staging_dir,),
+                map_name=clean_map_name,
+            )
+            if lighting_request is not None
+            else None
+        )
+        deploy_config = (game_path, clean_map_name, staging_dir)
+        self.statusBar().showMessage(
+            f"Compiling VMF overlay {staged_vmf_path.name} ({active_profile_spec.short_label})…"
+        )
+        worker = CompileWorker(
+            request,
+            VBSPCompileService(),
+            lighting_request,
+            lighting_warning=lighting_warning,
+            pak_request=pak_request,
+            deploy_config=deploy_config,
+            cancel_event=cancel_event,
+        )
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        self.terrain_workflow_panel.set_compile_progress(
+            starter=True,
+            active=True,
+            percent=8,
+            label="Preparing VMF compile…",
+        )
+        worker.progress.connect(
+            lambda pct, msg: self._on_compile_progress(True, pct, msg),
+            Qt.ConnectionType.QueuedConnection,
+        )
+        worker.succeeded.connect(self._compile_succeeded, Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(self._compile_failed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._compile_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._compile_worker = worker
+        self._compile_thread = thread
+        thread.start()
 
     def _compile_starter(self) -> None:
         self._compile_target(True)
@@ -2996,17 +3315,45 @@ class MainWindow(QMainWindow):
         vmf_path = self._artifacts.starter_vmf_path if starter else self._artifacts.terrain_vmf_path
         terrain = self.controller.terrain_result
         source_document = self._starter_vmf_document if starter else self._terrain_vmf_document
-        if (
-            vmf_path is None
-            or not vmf_path.is_file()
-            or terrain is None
-            or source_document is None
-        ):
-            self.statusBar().showMessage(
-                "Export an Empires starter candidate VMF before compiling."
-                if starter
-                else "Export a terrain VMF before compiling."
+        if terrain is None:
+            self.statusBar().showMessage("Generate terrain before compiling.")
+            return
+        if starter and (vmf_path is None or not vmf_path.is_file() or source_document is None):
+            # One-click direct BSP compile: auto-build & stage the Empires starter VMF in temp.
+            import tempfile
+
+            state = self.controller.state
+            catalog, _thumb_cache = self.textures_panel.catalog_and_cache()
+            profile_spec = get_compile_profile_spec(self._compile_profile)
+            starter_profile = replace(
+                gui_starter_profile(state),
+                terrain_lightmap_scale=int(profile_spec.terrain_lightmap_scale),
+                enable_vis_optimization=bool(profile_spec.enable_vis_optimization),
             )
+            starter_result = build_empires_starter_document(
+                state,
+                terrain,
+                starter_profile,
+                catalog=catalog,
+            )
+            if not starter_result.success or starter_result.document is None:
+                detail = "; ".join(f"{d.code}: {d.message}" for d in starter_result.diagnostics)
+                self._compile_setup_failed(detail or "Empires starter candidate could not be built.")
+                return
+            source_document = starter_result.document
+            raw_name = (state.map_name or "untitled").strip()
+            clean_name = sanitize_map_name(Path(raw_name).name.removesuffix(".vmf") or "untitled")
+            staging_dir = Path(tempfile.gettempdir()) / "mapire_compile" / clean_name
+            staging_dir.mkdir(parents=True, exist_ok=True)
+            vmf_path = staging_dir / f"{clean_name}.vmf"
+            try:
+                write_vmf_file(source_document, vmf_path, overwrite=True)
+                self._install_exported_vmf_assets(vmf_path, source_document, include_detail_vbsp=True)
+            except (CoreError, OSError, ValueError) as error:
+                self._compile_setup_failed(f"Starter VMF staging failed: {error}")
+                return
+        elif vmf_path is None or not vmf_path.is_file() or source_document is None:
+            self.statusBar().showMessage("Export a terrain VMF before compiling.")
             return
         if starter:
             resolved_paths = self._resolve_starter_compile_paths()
@@ -3586,6 +3933,8 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Save,
         )
         if answer == QMessageBox.StandardButton.Save:
+            if self.scene_controller.is_external_scene_active:
+                self._close_vmf_scene()
             return self._save_project()
         return answer == QMessageBox.StandardButton.Discard
 

@@ -547,14 +547,45 @@ class MinimapPreviewWidget(QFrame):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
         del event
         painter = QPainter(self)
+        self._paint_into(painter, self._map_rect(), include_viewport_box=True, draw_border=True)
+
+    def render_export_image(self, width_px: int, height_px: int) -> QImage | None:
+        """Render the currently selected analytical minimap view at ``(width_px, height_px)`` without viewport box."""
+
+        if self._project_state is None and self._terrain is None:
+            return None
+        w = max(2, int(width_px))
+        h = max(2, int(height_px))
+        img = QImage(w, h, QImage.Format.Format_RGB888)
+        img.fill(QColor(14, 16, 18))
+        painter = QPainter(img)
+        try:
+            state = self._project_state
+            if state is not None and state.map_width_hu > 0 and state.map_height_hu > 0:
+                fx, fy, fw, fh = fit_rect(w, h, max(2, round(state.map_width_hu)), max(2, round(state.map_height_hu)))
+                rect = QRectF(fx, fy, fw, fh)
+            else:
+                rect = QRectF(0.0, 0.0, float(w), float(h))
+            self._paint_into(painter, rect, include_viewport_box=False, draw_border=False)
+        finally:
+            painter.end()
+        return img
+
+    def _paint_into(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        *,
+        include_viewport_box: bool,
+        draw_border: bool,
+    ) -> None:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         bg = self._background_image()
         state = self._project_state
         if bg is None and state is None:
             painter.setPen(QColor(168, 176, 188))
-            painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "No terrain generated")
+            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "No terrain generated")
             return
-        rect = self._map_rect()
         if self._view_mode == MINIMAP_VIEW_LAYOUT:
             self._draw_tactical_grid(painter, rect, state)
         elif bg is not None:
@@ -647,7 +678,7 @@ class MinimapPreviewWidget(QFrame):
                     QPointF(pt.x() - r, pt.y()),
                 ]))
 
-        if state is not None and self._viewport_world is not None:
+        if include_viewport_box and state is not None and self._viewport_world is not None:
             min_x, min_y, max_x, max_y = self._viewport_world
             top_left = self._world_to_mini(rect, min_x, max_y)
             bottom_right = self._world_to_mini(rect, max_x, min_y)
@@ -666,9 +697,10 @@ class MinimapPreviewWidget(QFrame):
             painter.setPen(QColor("#a0a7b5"))
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "Generate terrain to preview this view")
 
-        painter.setPen(QPen(QColor("#3d414b"), 1.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRect(rect)
+        if draw_border:
+            painter.setPen(QPen(QColor("#3d414b"), 1.0))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(rect)
 
 
 # (TerrainSettings field, label, maximum, decimals, tooltip).  Every field changes the generated
@@ -770,14 +802,39 @@ class TerrainSettingsPanel(QFrame):
         self.minimap_width_spin.setRange(2, 16384)
         self.minimap_height_spin = QSpinBox(self)
         self.minimap_height_spin.setRange(2, 16384)
+        self.export_power_combo = QComboBox(self)
+        self.export_power_combo.addItem("Auto (Power 2 / 3)", None)
+        self.export_power_combo.addItem("Power 2 (5×5)", 2)
+        self.export_power_combo.addItem("Power 3 (9×9)", 3)
+        self.export_power_combo.setToolTip(
+            "Displacement power for exported playable terrain brushes (Power 4 is unsafe on Empires servers)."
+        )
+        self.export_tile_width_spin = _number_box(minimum=256.0, maximum=2000.0, decimals=0)
+        self.export_tile_width_spin.setSingleStep(128.0)
+        self.export_tile_width_spin.setToolTip("Maximum displacement brush width in HU (lightmap-safe up to 2000 HU).")
+        self.export_brush_depth_spin = _number_box(minimum=1.0, maximum=4096.0, decimals=0)
+        self.export_brush_depth_spin.setSingleStep(1.0)
+        self.export_brush_depth_spin.setToolTip("Thickness of exported displacement base brushes in HU (e.g. 1 or 16 HU).")
 
         self.heightmap_path_edit = QLineEdit(self)
         self.heightmap_path_edit.setReadOnly(True)
         self.heightmap_range_checkbox = QCheckBox("Use explicit HU range", self)
         self.heightmap_min_spin = _number_box(minimum=-1_000_000_000.0, maximum=1_000_000_000.0, decimals=2)
         self.heightmap_max_spin = _number_box(minimum=-1_000_000_000.0, maximum=1_000_000_000.0, decimals=2)
+        self.heightmap_blend_spin = _number_box(minimum=0.0, maximum=1.0, decimals=2)
+        self.heightmap_blend_spin.setSingleStep(0.1)
+        self.heightmap_blend_spin.setValue(1.0)
+        self.heightmap_blend_spin.setToolTip(
+            "Blend between procedural archetype terrain (0.0) and the imported heightmap (1.0 = full override)."
+        )
+        self.water_level_checkbox = QCheckBox("Custom water level (HU)", self)
+        self.water_level_checkbox.setToolTip("Enable or override the water plane elevation (including in Custom Heightmap mode).")
+        self.water_level_spin = _number_box(minimum=-4096.0, maximum=4096.0, decimals=1)
+        self.water_level_spin.setSingleStep(16.0)
         self.heightmap_browse_button = QPushButton("Browse…", self)
         self.heightmap_browse_button.clicked.connect(self._choose_heightmap)
+        self.heightmap_clear_button = QPushButton("Clear", self)
+        self.heightmap_clear_button.clicked.connect(self._clear_heightmap)
         # D-103 walkability switch.  Property: TerrainSettings.walkability_mode
         # (WalkabilityMode.AUTO closes raised zones, OFF keeps the raw heights),
         # changed through SetWalkabilityModeCommand, which clears the terrain
@@ -791,6 +848,7 @@ class TerrainSettingsPanel(QFrame):
         heightmap_row.setSpacing(6)
         heightmap_row.addWidget(self.heightmap_path_edit, 1)
         heightmap_row.addWidget(self.heightmap_browse_button)
+        heightmap_row.addWidget(self.heightmap_clear_button)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -841,9 +899,12 @@ class TerrainSettingsPanel(QFrame):
         self.wall_label = row(form, "Wall shape", self.wall_combo)
         self.variation_label = row(form, "Terrain variation", self.variation_combo)
         row(form, "Custom heightmap", heightmap_wrap)
+        self.heightmap_blend_label = row(form, "Heightmap blend", self.heightmap_blend_spin)
         form.addRow(self.heightmap_range_checkbox)
         self.heightmap_min_label = row(form, "Lowest elevation (HU)", self.heightmap_min_spin)
         self.heightmap_max_label = row(form, "Highest elevation (HU)", self.heightmap_max_spin)
+        form.addRow(self.water_level_checkbox)
+        self.water_level_label = row(form, "Water elevation (HU)", self.water_level_spin)
         self._heightmap_wrap = heightmap_wrap
 
         _frame, form, _outer = section("ROUTES & PADS")
@@ -864,6 +925,11 @@ class TerrainSettingsPanel(QFrame):
         row(form, "Minimap width (px)", self.minimap_width_spin)
         row(form, "Minimap height (px)", self.minimap_height_spin)
 
+        _frame, form, _outer = section("EXPORT GEOMETRY")
+        row(form, "Displacement power", self.export_power_combo)
+        row(form, "Max tile size (HU)", self.export_tile_width_spin)
+        row(form, "Brush thickness (HU)", self.export_brush_depth_spin)
+
         self._connect_controls()
 
     def _connect_controls(self) -> None:
@@ -880,11 +946,17 @@ class TerrainSettingsPanel(QFrame):
         self.heightmap_range_checkbox.toggled.connect(self._commit_terrain_settings)
         self.heightmap_min_spin.editingFinished.connect(self._commit_terrain_settings)
         self.heightmap_max_spin.editingFinished.connect(self._commit_terrain_settings)
+        self.heightmap_blend_spin.editingFinished.connect(self._commit_terrain_settings)
+        self.water_level_checkbox.toggled.connect(self._commit_terrain_settings)
+        self.water_level_spin.editingFinished.connect(self._commit_terrain_settings)
         self.analysis_slope_spin.editingFinished.connect(self._commit_analysis_settings)
         self.resource_barracks_pad_spin.editingFinished.connect(self._commit_terrain_settings)
         self.ramp_slope_spin.editingFinished.connect(self._commit_terrain_settings)
         self.minimap_width_spin.editingFinished.connect(self._commit_minimap_settings)
         self.minimap_height_spin.editingFinished.connect(self._commit_minimap_settings)
+        self.export_power_combo.currentIndexChanged.connect(self._commit_export_geometry)
+        self.export_tile_width_spin.editingFinished.connect(self._commit_export_geometry)
+        self.export_brush_depth_spin.editingFinished.connect(self._commit_export_geometry)
         self.walkability_checkbox.toggled.connect(self._commit_walkability_mode)
         for spin in self.landscape_spins.values():
             spin.editingFinished.connect(self._commit_terrain_settings)
@@ -979,14 +1051,18 @@ class TerrainSettingsPanel(QFrame):
         self.heightmap_path_edit.setText(settings.heightmap_path or "")
         self.heightmap_range_checkbox.blockSignals(True)
         self.heightmap_range_checkbox.setChecked(
-            settings.style is TerrainStyle.CUSTOM_HEIGHTMAP
-            and settings.heightmap_min_hu is not None
+            settings.heightmap_min_hu is not None
             and settings.heightmap_max_hu is not None
         )
         self.heightmap_range_checkbox.blockSignals(False)
+        self.water_level_checkbox.blockSignals(True)
+        self.water_level_checkbox.setChecked(settings.water_level_hu is not None)
+        self.water_level_checkbox.blockSignals(False)
         for widget, value in (
             (self.heightmap_min_spin, settings.heightmap_min_hu if settings.heightmap_min_hu is not None else 0.0),
             (self.heightmap_max_spin, settings.heightmap_max_hu if settings.heightmap_max_hu is not None else 1024.0),
+            (self.heightmap_blend_spin, float(settings.heightmap_blend)),
+            (self.water_level_spin, float(settings.water_level_hu) if settings.water_level_hu is not None else 0.0),
         ):
             widget.blockSignals(True)
             widget.setValue(value)
@@ -998,6 +1074,17 @@ class TerrainSettingsPanel(QFrame):
         self.walkability_checkbox.blockSignals(True)
         self.walkability_checkbox.setChecked(settings.walkability_mode is WalkabilityMode.AUTO)
         self.walkability_checkbox.blockSignals(False)
+        self.export_power_combo.blockSignals(True)
+        p_idx = self.export_power_combo.findData(state.export_disp_power)
+        self.export_power_combo.setCurrentIndex(p_idx if p_idx >= 0 else 0)
+        self.export_power_combo.blockSignals(False)
+        for widget, value in (
+            (self.export_tile_width_spin, float(state.export_tile_width_hu)),
+            (self.export_brush_depth_spin, float(state.export_brush_depth_hu)),
+        ):
+            widget.blockSignals(True)
+            widget.setValue(value)
+            widget.blockSignals(False)
         self._update_heightmap_controls(settings.style)
         return True
 
@@ -1007,7 +1094,19 @@ class TerrainSettingsPanel(QFrame):
     def _settings_from_controls(self) -> TerrainSettings:
         current = self.controller.draft_state.terrain_settings
         style = self._enum_from_combo(self.style_combo, TerrainStyle, "terrain style")
-        use_range = style is TerrainStyle.CUSTOM_HEIGHTMAP and self.heightmap_range_checkbox.isChecked()
+        hm_path = self.heightmap_path_edit.text() or None
+        hm_active = style is TerrainStyle.CUSTOM_HEIGHTMAP or hm_path is not None
+        use_explicit_range = hm_active and self.heightmap_range_checkbox.isChecked()
+        if use_explicit_range:
+            hm_min: float | None = self.heightmap_min_spin.value()
+            hm_max: float | None = self.heightmap_max_spin.value()
+        elif style is TerrainStyle.CUSTOM_HEIGHTMAP and hm_path is not None:
+            hm_min = 0.0
+            hm_max = self.terrain_height_spin.value()
+        else:
+            hm_min = None
+            hm_max = None
+        water_level = self.water_level_spin.value() if self.water_level_checkbox.isChecked() else None
         side_spin_val = self.side_route_width_spin.value()
         if abs(side_spin_val - current.effective_side_route_width_hu) < 1e-3:
             side_route_width_hu = current.side_route_width_hu
@@ -1037,9 +1136,11 @@ class TerrainSettingsPanel(QFrame):
             side_route_width_hu=side_route_width_hu,
             resource_barracks_pad_radius_hu=resource_barracks_pad_radius_hu,
             route_ramp_max_slope_deg=route_ramp_max_slope_deg,
-            heightmap_path=self.heightmap_path_edit.text() or None,
-            heightmap_min_hu=self.heightmap_min_spin.value() if use_range else None,
-            heightmap_max_hu=self.heightmap_max_spin.value() if use_range else None,
+            heightmap_path=hm_path,
+            heightmap_min_hu=hm_min,
+            heightmap_max_hu=hm_max,
+            heightmap_blend=self.heightmap_blend_spin.value(),
+            water_level_hu=water_level,
             # A spin box rounds to its decimals; keep the stored value unless the user changed it.
             **{
                 name: getattr(current, name)
@@ -1091,6 +1192,9 @@ class TerrainSettingsPanel(QFrame):
             ),
             minimap_width_px=self.minimap_width_spin.value(),
             minimap_height_px=self.minimap_height_spin.value(),
+            export_disp_power=self.export_power_combo.currentData(),
+            export_tile_width_hu=self.export_tile_width_spin.value(),
+            export_brush_depth_hu=self.export_brush_depth_spin.value(),
             terrain_result=None,
         )
         return ensure_valid(candidate)
@@ -1131,6 +1235,17 @@ class TerrainSettingsPanel(QFrame):
                 current.minimap_height_px,
             ):
                 self.controller.set_minimap_settings(target.minimap_width_px, target.minimap_height_px)
+            current = self.controller.draft_state
+            if (target.export_disp_power, target.export_tile_width_hu, target.export_brush_depth_hu) != (
+                current.export_disp_power,
+                current.export_tile_width_hu,
+                current.export_brush_depth_hu,
+            ):
+                self.controller.set_export_geometry_settings(
+                    target.export_disp_power,
+                    target.export_tile_width_hu,
+                    target.export_brush_depth_hu,
+                )
             self._update_heightmap_controls(target.terrain_settings.style)
             return True
         except (AttributeError, TypeError, ValueError) as error:
@@ -1141,14 +1256,25 @@ class TerrainSettingsPanel(QFrame):
     def _update_heightmap_controls(self, style: TerrainStyle | None = None) -> None:
         style = self.style_combo.currentData() if style is None else style
         custom = type(style) is TerrainStyle and style is TerrainStyle.CUSTOM_HEIGHTMAP
-        enabled = custom and self.heightmap_range_checkbox.isChecked()
-        self.heightmap_browse_button.setEnabled(custom)
-        self.heightmap_range_checkbox.setEnabled(custom)
+        archetype_hm = type(style) is TerrainStyle and style in ACTIVE_LANDSCAPE_STYLES
+        has_path = bool(self.heightmap_path_edit.text().strip())
+        show_hm_row = custom or archetype_hm
+        show_range_cb = custom or (archetype_hm and has_path)
+        enabled = show_range_cb and self.heightmap_range_checkbox.isChecked()
+        show_blend = archetype_hm and has_path
+        water_enabled = self.water_level_checkbox.isChecked()
+        self.heightmap_browse_button.setEnabled(show_hm_row)
+        self.heightmap_clear_button.setEnabled(show_hm_row and has_path)
+        self.heightmap_range_checkbox.setEnabled(show_range_cb)
+        self.heightmap_blend_spin.setEnabled(show_blend)
+        self.water_level_spin.setEnabled(water_enabled)
         for widget, visible in (
-            (self._heightmap_wrap, custom),
-            (self.heightmap_range_checkbox, custom),
+            (self._heightmap_wrap, show_hm_row),
+            (self.heightmap_blend_spin, show_blend),
+            (self.heightmap_range_checkbox, show_range_cb),
             (self.heightmap_min_spin, enabled),
             (self.heightmap_max_spin, enabled),
+            (self.water_level_spin, water_enabled),
         ):
             self._map_form.setRowVisible(widget, visible)
         self.heightmap_min_spin.setEnabled(enabled)
@@ -1198,6 +1324,9 @@ class TerrainSettingsPanel(QFrame):
     def _commit_minimap_settings(self) -> None:
         self.apply_controls_to_draft()
 
+    def _commit_export_geometry(self) -> None:
+        self.apply_controls_to_draft()
+
     def _commit_walkability_mode(self, checked: bool) -> None:
         mode = WalkabilityMode.AUTO if checked else WalkabilityMode.OFF
         try:
@@ -1212,6 +1341,15 @@ class TerrainSettingsPanel(QFrame):
             return
         try:
             self.heightmap_path_edit.setText(path)
+            self.apply_controls_to_draft()
+        except (ValueError, TypeError) as error:
+            self._report_binding_error(str(error))
+
+    def _clear_heightmap(self) -> None:
+        if not self.heightmap_path_edit.text():
+            return
+        try:
+            self.heightmap_path_edit.clear()
             self.apply_controls_to_draft()
         except (ValueError, TypeError) as error:
             self._report_binding_error(str(error))
