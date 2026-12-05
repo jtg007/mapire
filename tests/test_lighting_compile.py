@@ -202,7 +202,7 @@ def test_synced_atmosphere_fog_light_and_tonemap_entities(tmp_path):
     assert light_props["SunSpreadAngle"] == "3"
     assert fog_props["fogenable"] == "1"
     assert fog_props["spawnflags"] == "1"
-    assert fog_props["farz"] == "-1"
+    assert int(fog_props["farz"]) >= 49152
     assert fog_props["fogcolor"] == "208 192 174"
     assert fog_props["fogblend"] == "1"
     assert 0.68 <= float(fog_props["fogmaxdensity"]) <= 0.75
@@ -246,10 +246,9 @@ def test_dynamic_skybox_fog_and_valley_sun_angles():
     )
 
     fog_start, fog_end = compute_dynamic_skybox_fog_distances(28672.0, 20480.0, 36608.0, 32512.0)
-    map_diag = math.hypot(28672.0, 20480.0)
-    outer_radius = math.hypot(36608.0, 32512.0)
-    assert fog_start >= 3500.0
-    assert fog_end > 0.5 * map_diag + outer_radius
+    assert 3500.0 <= fog_start <= 4500.0
+    assert 16000.0 <= fog_end <= 26000.0
+    assert fog_end >= fog_start + 10000.0
 
     pitch, yaw = compute_valley_sun_angles(((-11000.0, 0.0), (11000.0, 0.0)))
     assert -52.0 <= pitch <= -42.0

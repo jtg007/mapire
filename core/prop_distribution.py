@@ -26,14 +26,14 @@ MIN_OBSTACLE_AREA_HU2 = 4.5e5       # smaller steep spots inside the field are b
 TREE_FRINGE_HU = 760.0              # depth of the tree line in front of a wall or shore
 ROADSIDE_WOOD_MIN_CLEARANCE_HU = 64.0   # minimum shoulder outside route corridor edge for roadside woods
 ROADSIDE_WOOD_MAX_DISTANCE_HU = 2800.0  # reach beside routes for playable woodland copses
-WOOD_WAVELENGTH_HU = 3000.0         # size of one wood / one clearing
-WOOD_NOISE_MIN = 0.30               # below: clearing along the wall/shore fringe
-ROADSIDE_WOOD_NOISE_MIN = 0.24      # below: open tactical clearing beside routes
-HILL_WOOD_NOISE_MIN = 0.58          # unreachable hilltops get light skyline groves so props focus on playable areas
-WOOD_LINK_HU = 950.0                # trees closer than this belong to the same wood
+WOOD_WAVELENGTH_HU = 2600.0         # size of one wood / one clearing
+WOOD_NOISE_MIN = 0.43               # below: clearing along the wall/shore fringe
+ROADSIDE_WOOD_NOISE_MIN = 0.45      # below: open tactical clearing beside routes
+HILL_WOOD_NOISE_MIN = 0.62          # unreachable hilltops get light skyline groves so props focus on playable areas
+WOOD_LINK_HU = 680.0                # trees closer than this belong to the same wood
 WOOD_MIN_TREES = 3                  # smaller leftovers are scattered single trees and are dropped
 
-FIELD_SPOT_AREA_HU2 = 1.4e6         # driving area per tree spot at amount 1
+FIELD_SPOT_AREA_HU2 = 3.0e6         # driving area per tree spot at amount 1
 FIELD_SPOT_RADIUS_HU = 300.0        # a spot holds one to three trees, never a wood
 FIELD_SPOT_PASSAGE_HU = 320.0       # free width between a spot and any wall
 FIELD_LANE_HALF_HU = 480.0          # kept free on both sides of every route centre line (tanks are ~250 HU wide)
@@ -43,8 +43,8 @@ FIELD_SPOT_GAP_HU = 820.0           # between spot centres
 # Calibrated so normal (amount 1) yields cohesive forested hills & edges while turning sliders up to maximum
 # (cover_density=4, tree_amount=2 -> amount 4) continuously scales up into dense woodland without re-rolling.
 _REMOVED_AT_NORMAL = {
-    "tree": 0.60,
-    "tree_small": 0.60,
+    "tree": 0.57,
+    "tree_small": 0.57,
     "bush": 0.65,
     "rock_medium": 0.30,
     "rock_large": 0.30,
@@ -227,7 +227,7 @@ def thin_placements(field: HeightField, noise: np.ndarray, placed: list, amounts
         col = int(round((prop.x / field.world_width_hu + 0.5) * cols))
         row = int(round((prop.y / field.world_height_hu + 0.5) * rows))
         value = noise[min(max(row, 0), rows), min(max(col, 0), cols)]
-        return float(value) + 0.22 * _jitter(float(prop.x), float(prop.y))
+        return float(value) + 0.04 * _jitter(float(prop.x), float(prop.y))
 
     pairs = [placed[index:index + 2] for index in range(0, len(placed) - 1, 2)]
     kept: set[int] = set()

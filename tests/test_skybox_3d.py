@@ -140,7 +140,8 @@ def test_skybox_3d_bounds_flags_lightmap_and_hull_separation() -> None:
 
     assert sky3d.chamber_brush_count == 6
     assert sky3d.displacement_count == 180
-    assert len(sky3d.solids) == 186
+    assert sky3d.underlay_brush_count == 1
+    assert len(sky3d.solids) == 187
 
     # Coordinate safety: strictly inside ±16384 HU and below main world hull.
     min_x, max_x, min_y, max_y, min_z, max_z = sky3d.chamber_bounds_hu
@@ -183,7 +184,7 @@ def test_canyon_starter_includes_3d_skybox_visgroup_and_respects_headroom() -> N
     names = {group.id: group.name for group in doc.visgroups}
     assert "3D-Skybox" in names.values()
     sky_solids = [solid for solid in doc.world.solids if names[solid.visgroup_id] == "3D-Skybox"]
-    assert len(sky_solids) == 186
+    assert len(sky_solids) == 187
 
     sky_cams = [entity for entity in doc.entities if entity.classname == "sky_camera"]
     fogs = [entity for entity in doc.entities if entity.classname == "env_fog_controller"]
@@ -197,7 +198,7 @@ def test_canyon_starter_includes_3d_skybox_visgroup_and_respects_headroom() -> N
     assert float(cam_props["fogend"]) == pytest.approx(float(fog_props["fogend"]))
     assert fog_props["fogenable"] == "1"
     assert fog_props["spawnflags"] == "1"
-    assert fog_props["farz"] == "-1"
+    assert int(fog_props["farz"]) >= 49152
 
     total_disps = sum(
         1 for solid in doc.world.solids for side in solid.sides if side.displacement is not None
@@ -264,7 +265,8 @@ def test_perimeter_seam_is_pure_rock_on_both_sides_and_fog_matches_world() -> No
     assert fog["fogblend"] == cam["fogblend"] == "1"
     assert fog["fogcolor2"] == cam["fogcolor2"] != fog["fogcolor"]
     assert float(fog["fogstart"]) >= profile.fog_start_hu
-    assert float(fog["fogend"]) > 0.5 * map_diag + sky_outer_radius
+    assert 16000.0 <= float(fog["fogend"]) <= 26000.0
+    assert float(fog["fogend"]) >= float(fog["fogstart"]) + 10000.0
     assert 0.68 <= float(fog["fogmaxdensity"]) <= 0.75
     assert float(cam["fogmaxdensity"]) == pytest.approx(float(fog["fogmaxdensity"]))
     assert float(cam["fogstart"]) == pytest.approx(float(fog["fogstart"]))

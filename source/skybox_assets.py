@@ -13,8 +13,10 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
+import tempfile
 
 from core.project_state import ProjectState
 from core.skybox_settings import SkyboxSettings
@@ -194,14 +196,24 @@ def ensure_skybox_files(settings: SkyboxSettings, cache_root: str | Path | None 
 
 
 def copy_skybox_files(files: tuple[Path, ...], target_dir: str | Path) -> tuple[Path, ...]:
-    """Copy skybox files into ``target_dir`` (created if needed); return the copies."""
+    """Atomically copy skybox files into ``target_dir`` (created if needed); return the copies."""
+
+    from .compiler.fs_utils import atomic_replace, safe_unlink
 
     target = Path(target_dir)
     target.mkdir(parents=True, exist_ok=True)
     copies: list[Path] = []
     for path in files:
         destination = target / path.name
-        shutil.copy2(path, destination)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{destination.name}.", suffix=".tmp", dir=target)
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "wb") as out_stream, path.open("rb") as in_stream:
+                shutil.copyfileobj(in_stream, out_stream, length=1024 * 1024)
+            atomic_replace(tmp, destination)
+        except BaseException:
+            safe_unlink(tmp, ignore_errors=True)
+            raise
         copies.append(destination)
     return tuple(copies)
 

@@ -98,8 +98,8 @@ ROADSIDE_GUIDE_MIN_GAP_HU = 680.0        # spaced woodland/bush guide accents al
 # Procedural Cliff & Talus Rock Dressing + Multi-Tiered Forest Cluster constants:
 CLIFF_NOSE_MIN_GAP_HU = 740.0
 TALUS_CLUSTER_MIN_GAP_HU = 680.0
-FOREST_GROVE_MIN_GAP_HU = 640.0          # cohesive woodland groves flowing across roadside valleys, alcoves, and rims
-FOREST_GROVE_RADIUS_RANGE_HU = (720.0, 1280.0)
+FOREST_GROVE_MIN_GAP_HU = 920.0          # distinct woodland islands with clear open meadows between groves
+FOREST_GROVE_RADIUS_RANGE_HU = (540.0, 920.0)
 FOREST_MAIN_ROUTE_EXTRA_CLEARANCE_HU = 64.0
 TREE_KINDS: frozenset[str] = frozenset({"tree", "tree_small"})
 ROCK_KINDS: frozenset[str] = frozenset({"cliff_rock", "rock_large", "rock_medium"})
@@ -968,6 +968,7 @@ def propose_props(
         near_wall=near_wall,
         drivable=drivable,
         tree_ground=tree_ground,
+        woods=woods,
         sample_z=fast_sample,
         field_low=field_low,
         field_span=field_span,
@@ -989,8 +990,8 @@ def propose_props(
                 # open floor/verge/rim so vegetation reads as cohesive natural clusters instead of dots.
                 if kind.kind_id == "bush" and zone in ("floor", "verge", "rim"):
                     effective_rate *= 0.25
-                elif kind.kind_id in ("tree", "tree_small") and zone == "rim":
-                    effective_rate *= 0.45
+                elif kind.kind_id in ("tree", "tree_small") and zone in ("verge", "plateau", "rim"):
+                    effective_rate *= 0.20
             target = int(round(effective_rate * settings.density * float(mask.sum()) * cell_area / 1e8))
             if target < 2:
                 continue
@@ -1149,7 +1150,7 @@ def propose_props(
                     if math.degrees(math.acos(cos_a)) >= 14.0:
                         bend_points.append((float(cur_p.x), float(cur_p.y)))
 
-        centres = np.argwhere(ground & (centre_distance >= COVER_LANE_HALF_HU + 120.0) & drivable)
+        centres = np.argwhere(ground & tree_ground & (centre_distance >= COVER_LANE_HALF_HU + 120.0) & drivable)
         near_bend_or_wall_idx: list[int] = []
         other_centre_idx: list[int] = []
         for idx_c, (r_c, c_c) in enumerate(centres):
@@ -1176,23 +1177,26 @@ def propose_props(
             cx = -field.world_width_hu / 2.0 + col * cell_w
             cy = -field.world_height_hu / 2.0 + row * cell_h
             if any(
-                min(math.hypot(cx - ox, cy - oy), math.hypot(-cx - ox, -cy - oy)) < 440.0
+                min(math.hypot(cx - ox, cy - oy), math.hypot(-cx - ox, -cy - oy)) < 720.0
                 for ox, oy in cluster_anchors
             ):
                 continue
-            # Cohesive roadside woodland copse recipe: 2 tall trees + 2-3 mid trees + 2-3 bushes (zero rocks on open meadow).
+            # Cohesive roadside woodland copse recipe: 3 tall trees + 3-4 mid trees + 3-4 bushes (zero rocks on open meadow).
             recipe: list[tuple[str, float, float]] = [
-                ("tree", 0.0, 120.0),
-                ("tree_small", 140.0, 280.0),
-                ("tree_small", 180.0, 340.0),
-                ("tree", 190.0, 360.0),
-                ("bush", 60.0, 180.0),
-                ("bush", 100.0, 250.0),
+                ("tree", 0.0, 110.0),
+                ("tree", 140.0, 260.0),
+                ("tree", 190.0, 340.0),
+                ("tree_small", 120.0, 260.0),
+                ("tree_small", 170.0, 320.0),
+                ("tree_small", 210.0, 370.0),
+                ("bush", 60.0, 170.0),
+                ("bush", 100.0, 240.0),
+                ("bush", 140.0, 300.0),
             ]
             if float(rng.random()) < 0.70:
-                recipe.append(("tree_small", 210.0, 380.0))
-            if float(rng.random()) < 0.60:
-                recipe.append(("bush", 140.0, 310.0))
+                recipe.append(("tree_small", 220.0, 380.0))
+            if float(rng.random()) < 0.65:
+                recipe.append(("bush", 160.0, 320.0))
             added_any = False
             for kind_id, r_min, r_max in recipe:
                 if len(placed) + 2 > CANDIDATE_POOL_CAP:
@@ -1221,7 +1225,7 @@ def propose_props(
             if added_any:
                 cluster_anchors.append((cx, cy))
 
-        # Punctual roadside woodland + bush guide accents along route curves (outside vehicle corridor).
+        # Punctual roadside woodland + bush guide clumps along route curves (strictly inside woodland zones).
         guide_anchors: list[tuple[float, float]] = []
         track_half = max(float(state.terrain_settings.route_track_width_hu), 384.0) / 2.0
         for bx, by in bend_points:
@@ -1236,20 +1240,44 @@ def propose_props(
                 ang = float(side_ang) * (math.pi / 4.0) + float(rng.random()) * 0.4
                 offset_d = track_half + SOLID_ROUTE_CLEARANCE_HU + 160.0
                 gx, gy = bx + offset_d * math.cos(ang), by + offset_d * math.sin(ang)
-                guide_k = kinds["tree_small"]
+                g_col = int(round((gx + half_w_el) / cell_w))
+                g_row = int(round((gy + half_h_el) / cell_h))
+                if not (0 <= g_row <= grid_h_m1 and 0 <= g_col <= grid_w_m1):
+                    continue
+                if not (tree_ground[g_row, g_col] and tree_ground[grid_h_m1 - g_row, grid_w_m1 - g_col]):
+                    continue
+                guide_k = kinds["tree"]
                 if math.hypot(2.0 * gx, 2.0 * gy) < 2.0 * guide_k.footprint_radius_hu:
                     continue
                 if not (eligible(gx, gy, guide_k) and eligible(-gx, -gy, guide_k)):
                     continue
-                if not (free(gx, gy, guide_k.footprint_radius_hu, True, "tree_small")
-                        and free(-gx, -gy, guide_k.footprint_radius_hu, True, "tree_small")):
+                g_rad = 0.56 * guide_k.footprint_radius_hu
+                if not (free(gx, gy, g_rad, True, "tree") and free(-gx, -gy, g_rad, True, "tree")):
                     continue
                 ryaw = float(rng.random() * 360.0)
                 rvar = int(rng.integers(0, 1 << 16))
-                placed.append(PropPlacement("tree_small", rvar, gx, gy, ryaw, "cover"))
-                placed.append(PropPlacement("tree_small", rvar, -gx, -gy, (ryaw + 180.0) % 360.0, "cover"))
-                claim(gx, gy, guide_k.footprint_radius_hu, "tree_small")
-                claim(-gx, -gy, guide_k.footprint_radius_hu, "tree_small")
+                placed.append(PropPlacement("tree", rvar, gx, gy, ryaw, "cover"))
+                placed.append(PropPlacement("tree", rvar, -gx, -gy, (ryaw + 180.0) % 360.0, "cover"))
+                claim(gx, gy, g_rad, "tree")
+                claim(-gx, -gy, g_rad, "tree")
+                sub_k = kinds["tree_small"]
+                sub_rad = 0.56 * sub_k.footprint_radius_hu
+                for s_i in range(2):
+                    if len(placed) + 2 > CANDIDATE_POOL_CAP:
+                        break
+                    sang = ang + (0.65 if s_i == 0 else -0.65) + float(rng.random() - 0.5) * 0.3
+                    sdist = 185.0 + float(rng.random()) * 90.0
+                    sx_g, sy_g = gx + sdist * math.cos(sang), gy + sdist * math.sin(sang)
+                    if not (eligible(sx_g, sy_g, sub_k) and eligible(-sx_g, -sy_g, sub_k)):
+                        continue
+                    if not (free(sx_g, sy_g, sub_rad, True, "tree_small") and free(-sx_g, -sy_g, sub_rad, True, "tree_small")):
+                        continue
+                    syaw = float(rng.random() * 360.0)
+                    svar = int(rng.integers(0, 1 << 16))
+                    placed.append(PropPlacement("tree_small", svar, sx_g, sy_g, syaw, "cover"))
+                    placed.append(PropPlacement("tree_small", svar, -sx_g, -sy_g, (syaw + 180.0) % 360.0, "cover"))
+                    claim(sx_g, sy_g, sub_rad, "tree_small")
+                    claim(-sx_g, -sy_g, sub_rad, "tree_small")
                 for b_i in range(3):
                     if len(placed) + 2 > CANDIDATE_POOL_CAP:
                         break
@@ -1560,6 +1588,7 @@ def _forest_cluster_props(
     near_wall: np.ndarray | None,
     drivable: np.ndarray,
     tree_ground: np.ndarray,
+    woods: np.ndarray,
     sample_z,
     field_low: float,
     field_span: float,
@@ -1597,10 +1626,8 @@ def _forest_cluster_props(
     grid_x, grid_y = np.meshgrid(xs, ys)
     to_edge = np.minimum(half_w - np.abs(grid_x), half_h - np.abs(grid_y))
 
-    # Point-symmetric multi-scale organic forest density mask (creates natural groves & clearings).
-    n_macro = smooth_value_noise(int(state.seed), 401, field.world_width_hu, field.world_height_hu, cols, rows, 3600.0)
-    n_edge = smooth_value_noise(int(state.seed), 409, field.world_width_hu, field.world_height_hu, cols, rows, 1350.0)
-    forest_noise = 0.68 * (0.5 * (n_macro + n_macro[::-1, ::-1])) + 0.32 * (0.5 * (n_edge + n_edge[::-1, ::-1]))
+    # Use the unified symmetric woodland field so grove cores align 1:1 with tree_ground and thin_placements.
+    forest_noise = woods
 
     # Keep main combat sightlines open by applying extra route clearance along MAIN routes.
     from .layout import RouteType
@@ -1653,25 +1680,25 @@ def _forest_cluster_props(
         & sightline_ok
     )
     eligible_grid &= eligible_grid[::-1, ::-1]
-    seed_mask = eligible_grid & ((forest_noise >= 0.34) | is_roadside | is_wall_foot | is_crest)
+    seed_mask = eligible_grid & (forest_noise >= 0.48)
     seed_cells = np.argwhere(seed_mask)
     if len(seed_cells) < 4:
         seed_cells = np.argwhere(eligible_grid)
     if len(seed_cells) == 0:
         return
 
-    # Score candidate grove centers: prioritize playable roadside woodland copses, valley alcoves,
-    # and wall-foot aprons while keeping unreachable hilltops lightly/moderately framed.
+    # Score candidate grove centers: prioritize strong woodland-noise peaks in playable roadside
+    # alcoves and wall-foot aprons while keeping unreachable hilltops lightly/moderately framed.
     sr = seed_cells[:, 0]
     sc = seed_cells[:, 1]
     scores = (
-        forest_noise[sr, sc] * 2.0
-        + np.where(is_roadside[sr, sc], 1.80, 0.0)
-        + np.where(is_wall_foot[sr, sc], 1.15, 0.0)
-        + np.where(is_valley_niche[sr, sc] & drivable[sr, sc], 0.85, 0.0)
-        + np.where(is_crest[sr, sc], 0.35, 0.0)
+        forest_noise[sr, sc] * 2.4
+        + np.where(is_roadside[sr, sc], 1.50, 0.0)
+        + np.where(is_wall_foot[sr, sc], 1.00, 0.0)
+        + np.where(is_valley_niche[sr, sc] & drivable[sr, sc], 0.70, 0.0)
+        + np.where(is_crest[sr, sc], 0.30, 0.0)
         - np.where(is_hill_wood[sr, sc], 0.45, 0.0)
-        + rng.random(len(seed_cells)) * 0.45
+        + rng.random(len(seed_cells)) * 0.25
     )
     order = np.argsort(-scores)
     target_groves = min(180, max(24, int(round(95.0 * density * len(seed_cells) * cell_area / 1e8 / 2.0))))
@@ -1771,7 +1798,7 @@ def _forest_cluster_props(
     ) -> None:
         kind = kinds[kind_id]
         if kind.collides:
-            rad = 0.72 * kind.footprint_radius_hu if (interlock_canopy and kind_id in TREE_KINDS) else kind.footprint_radius_hu
+            rad = 0.56 * kind.footprint_radius_hu if (interlock_canopy and kind_id in TREE_KINDS) else kind.footprint_radius_hu
         else:
             rad = 30.0
         made = 0
@@ -1805,10 +1832,10 @@ def _forest_cluster_props(
     for gx, gy, g_radius, _on_crest, ca, sa, elong, zone_name in grove_specs:
         if len(placed) + 2 > tree_budget:
             break
-        # Tier 1: Tall landmark canopy trees anchored in the woodland core.
-        _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "tree", int(rng.integers(5, 10)), 0.0, 0.72, 42, tree_budget)
+        # Tier 1: Tall landmark canopy trees anchored tightly in the woodland core.
+        _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "tree", int(rng.integers(6, 11)), 0.0, 0.68, 48, tree_budget)
         # Tier 2: Mid-tier sub-canopy trees stepping down around and between the tall trunks.
-        _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "tree_small", int(rng.integers(7, 13)), 0.16, 0.98, 48, tree_budget)
+        _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "tree_small", int(rng.integers(8, 14)), 0.14, 0.92, 54, tree_budget)
 
     # Pass 2: Lush shrub & fern understory carpeting valley/slope/hill woodland interiors and edges
     # (crest zone stays clean skyline conifers; zero isolated rocks on flat green woodland floors).
@@ -1816,7 +1843,7 @@ def _forest_cluster_props(
         if len(placed) + 2 > max_budget:
             break
         if not on_crest:
-            _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "bush", int(rng.integers(4, 9)), 0.14, 1.15, 28, max_budget)
+            _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "bush", int(rng.integers(6, 11)), 0.16, 1.08, 34, max_budget)
 
 
 def _coastal_fringe_props(

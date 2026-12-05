@@ -8,12 +8,15 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from threading import Event
 from time import monotonic
 from typing import Any, Sequence
 
 from ..terrain_materials import install_custom_terrain_materials
 from .detail_vbsp import DETAIL_VBSP_NAME, install_detail_vbsp
 from .errors import CompileRequestError
+from .fs_utils import atomic_replace
+from .process_runner import run_cancellable_process
 from .results import CompileDiagnostic, CompileResult, CompileStage, DiagnosticSeverity
 
 
@@ -233,7 +236,12 @@ def _tracked_output_paths(request: VBSPCompileRequest) -> tuple[Path, ...]:
 class VBSPCompileService:
     """Run only ``VMF → VBSP → BSP`` with structured, captured results."""
 
-    def compile(self, request: VBSPCompileRequest) -> CompileResult:
+    def compile(
+        self,
+        request: VBSPCompileRequest,
+        *,
+        cancel_event: Event | None = None,
+    ) -> CompileResult:
         """Run the supplied compiler without a shell or implicit global state."""
 
         started_at = monotonic()
@@ -247,6 +255,7 @@ class VBSPCompileService:
             stdout: str = "",
             stderr: str = "",
             diagnostics: Sequence[CompileDiagnostic] = (),
+            cancelled: bool = False,
         ) -> CompileResult:
             return CompileResult(
                 success=False,
@@ -258,6 +267,14 @@ class VBSPCompileService:
                 output_bsp_path=None,
                 duration_seconds=monotonic() - started_at,
                 diagnostics=(diagnostic, *diagnostics),
+                cancelled=cancelled,
+            )
+
+        if cancel_event is not None and cancel_event.is_set():
+            return failure(
+                CompileStage.VBSP,
+                CompileDiagnostic("compile_cancelled", "Compile cancelled by user", DiagnosticSeverity.WARNING),
+                cancelled=True,
             )
 
         if not request.input_vmf_path.is_file():
@@ -313,15 +330,45 @@ class VBSPCompileService:
         tracked_outputs = _tracked_output_paths(request)
         before_signatures = {path: _file_signature(path) for path in tracked_outputs}
 
+        run_kwargs = _compiler_subprocess_kwargs(
+            request.compiler_executable,
+            cwd=request.working_directory or request.input_vmf_path.parent,
+            timeout_seconds=request.timeout_seconds,
+        )
         try:
-            process = subprocess.run(
-                list(command),
-                **_compiler_subprocess_kwargs(
-                    request.compiler_executable,
-                    cwd=request.working_directory or request.input_vmf_path.parent,
+            if cancel_event is None:
+                process = subprocess.run(list(command), **run_kwargs)
+                return_code: int | None = process.returncode
+                stdout = _text(process.stdout)
+                stderr = _text(process.stderr)
+            else:
+                outcome = run_cancellable_process(
+                    command,
+                    cwd=Path(run_kwargs["cwd"]),
+                    env=run_kwargs.get("env"),
                     timeout_seconds=request.timeout_seconds,
-                ),
-            )
+                    cancel_event=cancel_event,
+                    creationflags=int(run_kwargs.get("creationflags", 0)),
+                )
+                if outcome.cancelled:
+                    return failure(
+                        CompileStage.VBSP,
+                        CompileDiagnostic("compile_cancelled", "Compile cancelled by user", DiagnosticSeverity.WARNING),
+                        return_code=outcome.returncode,
+                        stdout=outcome.stdout,
+                        stderr=outcome.stderr,
+                        cancelled=True,
+                    )
+                if outcome.timed_out:
+                    return failure(
+                        CompileStage.VBSP,
+                        CompileDiagnostic("timeout", "VBSP exceeded the configured timeout"),
+                        stdout=outcome.stdout,
+                        stderr=outcome.stderr,
+                    )
+                return_code = outcome.returncode
+                stdout = outcome.stdout
+                stderr = outcome.stderr
         except subprocess.TimeoutExpired as error:
             return failure(
                 CompileStage.VBSP,
@@ -340,8 +387,6 @@ class VBSPCompileService:
                 CompileDiagnostic("process_launch_failed", str(error)),
             )
 
-        stdout = _text(process.stdout)
-        stderr = _text(process.stderr)
         known_errors = _known_error_diagnostics(stdout, stderr)
         fresh_leak_sidecars = tuple(
             path
@@ -350,11 +395,11 @@ class VBSPCompileService:
             and (current := _file_signature(path)) is not None
             and current != before_signatures.get(path)
         )
-        if process.returncode != 0:
+        if return_code != 0:
             return failure(
                 CompileStage.VBSP,
                 CompileDiagnostic("vbsp_failed", "VBSP returned a non-zero exit code"),
-                return_code=process.returncode,
+                return_code=return_code,
                 stdout=stdout,
                 stderr=stderr,
                 diagnostics=known_errors,
@@ -363,7 +408,7 @@ class VBSPCompileService:
             return failure(
                 CompileStage.VBSP,
                 CompileDiagnostic("vbsp_reported_error", "VBSP output contained a fatal compile error"),
-                return_code=process.returncode,
+                return_code=return_code,
                 stdout=stdout,
                 stderr=stderr,
                 diagnostics=known_errors,
@@ -376,7 +421,7 @@ class VBSPCompileService:
                     "vbsp_leak_detected",
                     f"VBSP reported a verified leak signal{sidecar_text}; refusing to accept the starter BSP",
                 ),
-                return_code=process.returncode,
+                return_code=return_code,
                 stdout=stdout,
                 stderr=stderr,
             )
@@ -386,14 +431,14 @@ class VBSPCompileService:
                 return failure(
                     CompileStage.OUTPUT_VALIDATION,
                     CompileDiagnostic("output_bsp_empty", "VBSP created an empty BSP"),
-                    return_code=process.returncode,
+                    return_code=return_code,
                     stdout=stdout,
                     stderr=stderr,
                 )
             return CompileResult(
                 success=True,
                 stage=CompileStage.OUTPUT_VALIDATION,
-                return_code=process.returncode,
+                return_code=return_code,
                 command=command,
                 stdout=stdout,
                 stderr=stderr,
@@ -415,7 +460,7 @@ class VBSPCompileService:
                     "output_bsp_ambiguous",
                     "VBSP created multiple new same-stem output candidates; refusing to guess the BSP",
                 ),
-                return_code=process.returncode,
+                return_code=return_code,
                 stdout=stdout,
                 stderr=stderr,
             )
@@ -426,7 +471,7 @@ class VBSPCompileService:
                 return failure(
                     CompileStage.OUTPUT_VALIDATION,
                     CompileDiagnostic("output_bsp_missing", "VBSP returned success but did not create a recognized BSP output"),
-                    return_code=process.returncode,
+                    return_code=return_code,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -434,17 +479,17 @@ class VBSPCompileService:
                 return failure(
                     CompileStage.OUTPUT_VALIDATION,
                     CompileDiagnostic("output_bsp_empty", "VBSP created an empty BSP output"),
-                    return_code=process.returncode,
+                    return_code=return_code,
                     stdout=stdout,
                     stderr=stderr,
                 )
             try:
-                os.replace(extensionless_path, request.output_bsp_path)
+                atomic_replace(extensionless_path, request.output_bsp_path)
             except OSError as error:
                 return failure(
                     CompileStage.OUTPUT_VALIDATION,
                     CompileDiagnostic("output_bsp_normalization_failed", f"could not normalize VBSP output: {error}"),
-                    return_code=process.returncode,
+                    return_code=return_code,
                     stdout=stdout,
                     stderr=stderr,
                 )
@@ -453,14 +498,14 @@ class VBSPCompileService:
                 return failure(
                     CompileStage.OUTPUT_VALIDATION,
                     CompileDiagnostic("output_bsp_empty", "normalized BSP output is empty or unavailable"),
-                    return_code=process.returncode,
+                    return_code=return_code,
                     stdout=stdout,
                     stderr=stderr,
                 )
             return CompileResult(
                 success=True,
                 stage=CompileStage.OUTPUT_VALIDATION,
-                return_code=process.returncode,
+                return_code=return_code,
                 command=command,
                 stdout=stdout,
                 stderr=stderr,
@@ -475,7 +520,7 @@ class VBSPCompileService:
                     "output_bsp_unrecognized",
                     "VBSP created a new same-stem file, but its output name is not verified",
                 ),
-                return_code=process.returncode,
+                return_code=return_code,
                 stdout=stdout,
                 stderr=stderr,
             )
@@ -492,7 +537,7 @@ class VBSPCompileService:
         return failure(
             CompileStage.OUTPUT_VALIDATION,
             diagnostic,
-            return_code=process.returncode,
+            return_code=return_code,
             stdout=stdout,
             stderr=stderr,
         )

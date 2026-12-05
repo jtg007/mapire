@@ -378,9 +378,11 @@ def write_vmf_file(document: VMFDocument, path: str | Path, *, overwrite: bool =
             stream.write(rendered)
             stream.flush()
             os.fsync(stream.fileno())
+        from .compiler.fs_utils import atomic_replace, safe_unlink
+
         if target.exists() and not overwrite:
             raise VMFFileExportError("target_exists", "refusing to overwrite an existing file", str(target))
-        os.replace(temporary_path, target)
+        atomic_replace(temporary_path, target)
         temporary_path = None
     except VMFFileExportError:
         raise
@@ -388,5 +390,5 @@ def write_vmf_file(document: VMFDocument, path: str | Path, *, overwrite: bool =
         raise VMFFileExportError("write_failed", str(error), str(target)) from error
     finally:
         if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+            safe_unlink(temporary_path, ignore_errors=True)
     return target

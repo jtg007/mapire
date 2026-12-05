@@ -126,56 +126,55 @@ kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen)
 
 ---
 
-### Ingame- & Playtester-Feedback (vor/mit Paket 2 & 3 beheben)
+### Welle 1 — Ingame- & Playtester-Feedback (alle 6 Punkte) — ABGESCHLOSSEN (2026-12-05)
 
-Aus echten Ingame-Tests & Community-Playtester-Rückmeldungen (`emp_procedural_canyon` / `emp_procedural_smallcanyon` / `Xiam`, Windows) stammen **6 konkrete Punkte**:
+Alle 6 dokumentierten Punkte aus den echten Ingame-Tests & Windows-Playtester-Rückmeldungen (`emp_procedural_canyon` / `emp_procedural_smallcanyon`) wurden ursachenbasiert behoben und verifiziert:
 
-1. **Fehlender Nebel & schwarzer Far-Clip-Streifen am fernen Kartenrand („Fog is still missing it seems"):**
-   - Am hinteren Ende der spielbaren Canyon-Karte zeigt sich im Spiel ein **schwarzer abgeschnittener Streifen** vor den 3D-Skybox-Bergen, und im spielbaren Tal fehlt sichtbarer atmosphärischer Tiefennebel.
-   - **Prüfpunkte für Session 2:**
-     - Entity-Lump der exportierten/kompilierten `emp_procedural_canyon.bsp` prüfen (`env_fog_controller`: `fogenable "1"`, `spawnflags "1"` (Master), `farz "-1"`, `fogstart`/`fogend`/`fogmaxdensity`; `sky_camera`: ungeteilte Welt-Distanzen, `fogenable "1"`).
-     - Prüfen, ob in Empires `env_fog_controller` per `logic_auto` (`TurnOn`) aktiviert werden muss oder warum `fogstart`/`fogend` bzw. `farz` im Spiel nicht greifen (ggf. zu hohe `fogstart`/`fogend`-Werte durch `compute_dynamic_skybox_fog_distances`, sodass im spielbaren Tal kaum Nebel sichtbar ist, sowie Ursache des schwarzen Far-Cutoffs am Canyon-Ende: `farz`, `world_hull`/Skybox-Lücke oder VVIS-Leaf-Culling).
-2. **Waldverteilung wirkt noch wie einzeln verstreute Bäume statt kompakter Waldstücke („still feels like scattered trees instead of small patches of forest"):**
-   - Die Bäume im Tal stehen trotz höherer Anzahl relativ gleichmäßig verteilt statt in **klaren, dichten Baumgruppen/Wald-Inseln** mit freien Wiesen dazwischen.
-   - **Ansatz für Session 2 (passt direkt zu Paket 2 / `core/prop_distribution.py` + V2-Foliage-Zonen):**
-     - Stärkeres Cluster-/Grove-Gating (kompakte Wald-Patches mit dicht stehenden Leitbäumen + Mittelstufe + Büschen als Unterholz am Rand, und dazwischen deutlich offenere, baumfreie Wiesenkorridore).
-3. **Symmetrisches Löschen bei aktivem Symmetriemodus („I forgot symmetry doesn't delete stuff on both sides so there's a leftover build plot on the right side"):**
-   - Ist ein Symmetriemodus aktiv (`180°`, `X`, `Y`), muss das Löschen (`Delete` / `X`) von `BuildPlot`, `Resource`, `ManualProp`, `Junction` und `Route` in 2D **und** 3D auch das gespiegelte Gegenstück auf der anderen Kartenseite mitlöschen (analog zu Platzieren/Verschieben/Breitenänderung, als ein gemeinsamer Undo-Schritt!).
-4. **Bäume regenerieren nach dem Löschen von Build Plots nicht zuverlässig + direkter Wald-Radierer („I did manage to clear some areas by putting build plots and then deleting them, it doesn't always regenerate the trees"):**
-   - **Bug prüfen (Session 2):** Prüfen, warum das Löschen eines `BuildPlot` nicht immer die prozedurale Baum-/Prop-Verteilung neu berechnet (`ProjectController`, `generation_inputs`, `TerrainWorker` / Prop-Refresh-Pipeline).
-   - **UX-Lösung (Paket 2):** Ein direkter **Foliage-Erase-/Exclusion-Brush** (Sperrzonen / Bäume wegradieren mit Live-Symmetrie), damit Mapper keine Build-Plot-Workarounds mehr brauchen, um Lichtungen zu schaffen.
-5. **Laufenden Compile abbrechen können („a way to cancel compiling while it's running"):**
-   - Während VBSP / VVIS / VRAD läuft (`Compiling... XX%`), braucht die UI einen **Cancel-Compile-Button** (bzw. Klick auf den laufenden Progress-Button), der den aktiven Subprozess sauber plattformübergreifend (Windows native `vbsp.exe`/`vvis.exe`/`vrad.exe` und Linux Wine-Prozessbaum via `Popen` + `terminate()`/`kill()` ohne verwaiste Compiler-Prozesse) abbricht und die UI sauber zurücksetzt. (Kann direkt in Session 2 oder zusammen mit den Compile-Profilen in Paket 3 umgesetzt werden – hoher UX-Nutzen, klein & klar abgegrenzt in `source/compiler/service.py` + `ui/compile_worker.py`!)
-6. **Re-Compile-Fehler auf Windows nach Editieren (z. B. Build Plot löschen), der nach Mapire-Neustart sofort verschwindet („Huh, I only removed that plot and now it's failing to compile … Restarted mapire and now it works fine"):**
-   - **Beobachtung (Windows, `emp_procedural_smallcanyon_compile_starter.log`):** VBSP, VVIS und der erste VRAD-Durchlauf (`Ready to Finish` + Object-Table) liefen sauber durch; erst danach schlug der Compile-Schritt fehl (z. B. VRAD-HDR, Pakfile-Packing oder Kopieren/Überschreiben der `.bsp` / `.vmf` / `.log`). Nach einem Neustart von Mapire kompilierte exakt dasselbe Projekt fehlerfrei.
-   - **Prüfpunkte für Session 2:**
-     - Alle Datei-Handles im Compile-, Pakfile-, VPK- und Deploy-Pfad auf Windows-File-Locks prüfen (`source/compiler/service.py`, `source/compiler/pakfile.py`, `source/deployment/`, `ui/compile_worker.py`): bleiben geöffnete Handles, offene Subprocess-Pipes, temporäre `.bsp`/`.vmf`-Dateien oder `QSettings`/Cache-Referenzen nach einem vorherigen Compile in derselben Session offen (`WinError 32` / `PermissionError` beim Überschreiben)?
-     - Prüfen, ob das Löschen eines `BuildPlot` im laufenden Zustand veraltete Compile-/Export-Pfade oder -Caches in `MainWindow` / `CompileWorker` zurücklässt und ob die echte Fehlerursache/Exception aus den letzten Log-Zeilen nach VRAD klar im UI-Fehlerdialog angezeigt wird (statt abgeschnittenem Log).
+1. **Windows Re-Compile-Fehler & Fehler-Sichtbarkeit (`source/compiler/fs_utils.py`, `source/compiler/pakfile.py`, `source/compiler/detail_vbsp.py`, `source/minimap_overview.py`, `source/export.py`, `source/terrain_materials.py`, `source/skybox_assets.py`, `source/deployment/map_deploy.py`, `ui/main_window.py`):**
+   - Stale `*_compile_starter.bsp`/`.prt`/`.lin`/`.log` werden vor jedem Compile via `cleanup_compile_artifacts(..., strict_bsp=True)` entfernt (bisher blockierte eine stehengebliebene `.bsp` jeden 2. Compile in `VBSPCompileService` mit `output_bsp_exists`, während das alte `.log` mit VRAD-Abschluss liegen blieb).
+   - Zentrales Windows-Lock-sicheres `atomic_replace` / `safe_unlink` (bis ~4,5–5,5 s Backoff bei `WinError 5/32/33`) in allen Compile-, Pakfile-, VMF-, Material-, Skybox- und Deploy-Pfaden (inkl. Tempfile-Leak-Fix in `detail_vbsp.py`).
+   - Nicht-modaler Compile-Fehlerdialog mit Stage, Exit-Code, Diagnostics & Log-Tail (auch im Simple Mode sichtbar), kein stilles Verschlucken von Compile-Ergebnissen bei parallelen Edits, und korrektes `return_code=None` statt VBSPs `0` bei Pakfile-Fehlern.
+2. **Cross-Platform Cancel-Compile (`source/compiler/process_runner.py`, `source/compiler/service.py`, `source/compiler/lighting.py`, `source/compiler/pakfile.py`, `ui/compile_worker.py`, `ui/terrain_panel.py`, `ui/main_window.py`):**
+   - Kooperativer `cancel_event` über VBSP, VVIS, VRAD, Pakfile und Deploy inkl. Prozessbaum-Abbruch (`taskkill /T /F` auf Windows, `os.killpg` `SIGTERM -> SIGKILL` + Pipe-Close gegen hängenden `wineserver` auf Linux), automatischem Aufräumen partieller Artefakte, `Cancel Compile`-Button & Build-Menü-Eintrag, getrennter VVIS/VRAD-Fortschrittsanzeige sowie sicherem Abbruch in `MainWindow.closeEvent`.
+3. **Ingame-Fog & schwarzer Far-Clip-Streifen am Canyon-Ende (`source/compiler/lighting.py`, `source/empires_starter.py`, `source/vmf_skybox_patch.py`, `source/skybox_3d.py`, `ui/gl_scene_3d.py`, `AGENTS.md`):**
+   - Disassemblierung von Empires `client.dll` (`CViewRender::GetZFar()`) bestätigte: `farz <= 0` (inkl. `"-1"`) fällt auf `r_mapextents * sqrt(3) ≈ 28.378 HU` zurück und clippt große Karten direkt auf die tiefschwarze untere Hemisphäre von `sky20`. Alle Exporte/Patcher emittieren jetzt ein explizit positives `farz >= 49152` via `compute_safe_farz_hu` (> 3D-Diagonale + 8192 HU); `AGENTS.md` wurde entsprechend aktualisiert.
+   - `compute_dynamic_skybox_fog_distances` skaliert nun an der spielbaren Karte (Small `3500..16000`, Medium `3900..20892`, Large `4500..26000` HU statt `~60k–76k HU`), während `fogmaxdensity` (~0,70) die 3D-Skybox-Berge weiter vor flachem Grau schützt. Zusätzlich schließt ein abgesenkter 3D-Skybox-Boden-Underlay das hohle Zentrum als Defense-in-Depth, und `ui/gl_scene_3d.py` nutzt Source's exakte `min(clamp(...), maxDensity)`-Nebelkurve (`Preview = Export`).
+4. **Symmetrisches Löschen (`core/symmetry/geometry.py`, `ui/project_controller.py`, `ui/map_editor.py`, `ui/viewport_3d.py`):**
+   - Neue Multi-Mode-Helfer `symmetric_points` & `find_symmetric_routes` (inkl. 4-Way `QUAD_XY`-Fundament für Paket 2).
+   - `delete_selection` und `attached_routes_for_selection` respektieren aktives `symmetry_mode` in allen 2D- und 3D-Löschpfaden (`BuildPlot`, `Resource` inkl. gemeinsamer Brückenroute, `Junction`, `ManualProp`, `generated:*`-Prop, `Route`) als ein einziger atomarer `CompoundCommand`-Undo-Schritt inkl. sauberem Clear veralteter Selektionen.
+5. **Zuverlässige Prop-Regeneration nach BuildPlot-Löschung (`ui/main_window.py`):**
+   - Symmetrisches Löschen beseitigt stehengebliebene Partner-Plots (die über `[::-1, ::-1]` beide Seiten baumfrei hielten).
+   - UI-Stale-Lock im `AppearanceWorker` behoben (`_terrain_generation_finished` & `_appearance_finished`), Stage-B1-3D-Prop-Sync in `_terrain_props_ready` ergänzt, Auto-Regen nach `Undo`/`Redo` ergänzt und stilles Abbrechen von `auto=True`-Regens durch ungültige Experten-Formularfelder verhindert.
+6. **Kompakte Wald-Patches statt verstreuter Einzelbäume (`core/prop_distribution.py`, `core/props.py`):**
+   - Einheitliches `woods`-Feld über `tree_ground_mask`, `_forest_cluster_props` (unkorreliertes `forest_noise` entfernt) und `thin_placements` (`_jitter` `0.22 → 0.04`), schärfere Wald-/Wiesentrennung (`WOOD_WAVELENGTH_HU = 2600`, `WOOD_NOISE_MIN = 0.43`, `ROADSIDE_WOOD_NOISE_MIN = 0.45`, `HILL_WOOD_NOISE_MIN = 0.62`, `WOOD_LINK_HU = 680`, `FIELD_SPOT_AREA_HU2 = 3.0e6`), kompaktere dichtere Groves (`0.56 × footprint` bei `interlock_canopy`) und in `tree_ground` gegatete Roadside-Copses.
+- **Verifikation Welle 1:**
+  - Neue Domain-Tests: `tests/test_compile_cancel_and_recompile.py`, `tests/test_fog_and_farz.py`, `tests/test_symmetric_delete_and_regen.py` sowie Grove-Kompaktheitstest in `tests/test_prop_distribution.py`.
+  - Vollständige Test-Suite: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **1905 passed, 4 skipped** (0 failed).
 
 ---
 
-### NÄCHSTER SCHRITT → Paket 2 (Session 2): Ingame-Fog/Wald-Patches + Ramp-Brush, Texture-Alpha-Painting & V2-Foliage-Zonen / Prop-Picker
+### NÄCHSTER SCHRITT → Welle 2 — Paket 2 (Session 2): Ramp-Brush, Texture-Alpha-Painting & V2-Foliage-Zonen / Erase-Brush / Prop-Picker
 
-**Ziel:** Volle künstlerische Direktkontrolle im 2D- & 3D-V2-Editor unter strikter Wahrung von `Preview = Export`, Determinismus, Symmetrie (`180°`, `X`, `Y`, `4-way`), Cross-Platform (Windows & Linux) und der Monolith-Grenze (< ~1.000 Zeilen pro neuem Modul).
+**Ziel:** Volle künstlerische Direktkontrolle im 2D- & 3D-V2-Editor unter strikter Wahrung von `Preview = Export`, Determinismus, Symmetrie (`180°`, `X`, `Y`, `4-way` auf Basis von `core.symmetry.symmetric_points`), Cross-Platform (Windows & Linux) und der Monolith-Grenze (< ~1.000 Zeilen pro neuem Modul).
 
-**Konkrete Bausteine für Session 2:**
+**Konkrete Bausteine für Welle 2 (Paket 2):**
 1. **Panzertauglicher Ramp-Brush & Roughen-Sculpt (`core/terrain/grade_ramp.py` + `core/terrain/sculpt.py`):**
    - `SculptKind.RAMP` (Klick A → Ziehen B verbindet `z(A)` und `z(B)` mit einstellbarer Breite + C2-Böschungen; 2D/3D-Vorschau zeigt Live-Länge & Steigungswinkel farbcodiert grün ≤ 20° / gelb 20–28° / rot > 28°).
-   - `SculptKind.ROUGHEN` (deterministisches lokales fBm-Mikrorelief). Volle Symmetrie + Undo/Redo.
-2. **Nicht-destruktives 2D/3D Texture-Alpha-Painting (`core/texture_paint.py` + `core/texture_settings.py` + `core/serialization.py` + `source/displacement/alpha.py` + `source/preview_assets.py`):**
+   - `SculptKind.ROUGHEN` (deterministisches lokales fBm-Mikrorelief). Volle Symmetrie (`symmetric_points`) + Undo/Redo.
+2. **Nicht-destruktives 2D/3D Texture-Alpha-Painting (`core/texture_paint.py` + `core/texture_settings.py` + `core/serialization.py` + `source/empires_starter.py` + `source/displacement/alpha.py` + `source/preview_assets.py`):**
    - Serialisierbare `TexturePaintStroke`-Liste auf `TextureSettings.paint_strokes` (außerhalb von `generation_inputs`, sodass Malen weder Heightfield noch Props invalidiert!).
    - Pinselmodi: *Cliff/Rock malen*, *Grass/Floor wiederherstellen*, *Dirt/Gravel malen* und *Paint radieren*.
-   - Exakte `Preview = Export`-Parität: dieselbe Alpha-Auswertung speist GPU-Preview (`source/preview_assets.py`) und VMF-Displacement-Alpha (`source/displacement/alpha.py`).
-3. **V2-Polygon-Wald-/Geröllzonen, Prop-Spray-Brush & VPK-Prop-Browser (`core/prop_zones.py`, `ui/prop_brush_tool.py`, `ui/prop_picker_dialog.py`):**
-   - Polygon-Zonen (analog `core/scene/procedural_zones.py`) im nativen V2-`ProjectState` (Wald-, Busch-, Fels-, Sperrzonen inkl. Symmetrie & 3600-Static-Prop-Deckel).
+   - Exakte `Preview = Export`-Parität über `starter_surface()` (speist VMF-Displacement-Alpha, 3D-GPU-Splat mit schnellem `update_splat_preview`-Drag-Pfad und 2D-Game-Look-Preview).
+3. **V2-Polygon-Wald-/Geröll-/Sperrzonen, direkter Foliage-Erase- & Prop-Spray-Brush + VPK-Prop-Browser (`core/prop_zones.py`, `ui/prop_brush_tool.py`, `ui/prop_picker_dialog.py`):**
+   - Polygon-Zonen (`forest`, `bush`, `rock`, `exclusion`) & Foliage-Erase-Brush im nativen V2-`ProjectState` (außerhalb `generation_inputs`, inkl. Symmetrie & 3600-Static-Prop-Deckel) — ersetzt Build-Plot-Workarounds zum Freiräumen von Lichtungen endgültig.
    - Optionales explizites `model_path` auf `ManualProp` (`core/layout.py`) + durchsuchbarer 3D-Prop-Picker über alle auditierten Katalog-Modelle (`source/prop_catalog.py`) + Multi-Select-Verschieben/Drehen.
 4. **Tests & Session-Gate 2:**
    - Neue Domain-Tests: `tests/test_grade_ramp.py`, `tests/test_texture_paint.py`, `tests/test_prop_zones.py` (inkl. Serialisierungs-Roundtrip & `Preview = Export`-Alpha-Parität).
    - `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` komplett grün.
    - Danach **pausieren** und `HANDOFF.md` für **Paket 3** aktualisieren.
 
-**Copy-&-Paste-Startprompt für Session 2:**
-> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1 ist abgeschlossen. Behebe zuerst die 6 dokumentierten Ingame-/Playtester-Punkte (1. fehlender Nebel + schwarzer Far-Clip-Streifen am Canyon-Ende, 2. dichte Wald-Patches statt gleichmäßig verstreuter Bäume, 3. symmetrisches Löschen bei aktivem Symmetriemodus, 4. zuverlässige Prop-Regeneration nach Build-Plot-Löschung, 5. Cancel-Button zum sauberen Abbrechen laufender Compiles, 6. Windows-Re-Compile-Fehler nach Edit/Plot-Löschung, der erst nach Mapire-Neustart verschwindet — File-Handles/Locks & Compile-State prüfen) und setze danach ausschließlich **Paket 2** (Ramp-/Roughen-Brush, nicht-destruktives 2D/3D Texture-Alpha-Painting mit `Preview = Export` und V2-Foliage-Zonen / Erase-Brush / Prop-Picker) sauber modular um. Verifiziere mit neuen Domain-Tests und der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`), aktualisiere `HANDOFF.md` mit dem Übergabestand + Startprompt für Paket 3 und pausiere danach.
+**Copy-&-Paste-Startprompt für Welle 2 (Paket 2):**
+> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1 und Welle 1 (alle 6 Playtester-Punkte) sind abgeschlossen. Setze jetzt ausschließlich **Welle 2 — Paket 2** (1. Ramp-/Roughen-Brush mit farbcodierter Steigungsvorschau, 2. nicht-destruktives 2D/3D Texture-Alpha-Painting mit `Preview = Export` über `starter_surface()`, 3. V2-Polygon-Foliage-Zonen, direkter Foliage-Erase-/Prop-Spray-Brush, `ManualProp.model_path`, durchsuchbarer 3D-VPK-Prop-Picker & Multi-Select-Move/Rotate) sauber modular (< 1.000 Zeilen pro neuem Modul, volle `180°`/`X`/`Y`/`4-way`-Symmetrie) um. Verifiziere mit neuen Domain-Tests (`test_grade_ramp.py`, `test_texture_paint.py`, `test_prop_zones.py`) und der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`), aktualisiere `HANDOFF.md` mit dem Übergabestand + Startprompt für Paket 3 und pausiere danach.
 
 ---
 

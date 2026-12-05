@@ -33,6 +33,7 @@ from core.skybox_settings import (
     derive_secondary_fog_color,
     sun_fog_direction,
 )
+from .compiler.lighting import DEFAULT_SAFE_FARZ_HU
 from .skybox_2d import SkyboxAtmosphere
 from .vmf.writer import format_float
 from .vmf_import.model import RawVMFBlock, RawVMFProperty, SourcePosition, VMFParseError
@@ -125,7 +126,7 @@ def _atmosphere_values(atmosphere: SkyboxAtmosphere) -> dict[str, dict[str, str]
             "fogcolor2": fog_color2,
             "fogdir": fog_dir,
             "fogmaxdensity": fog_max_density,
-            "farz": "-1",
+            "farz": str(DEFAULT_SAFE_FARZ_HU),
         },
     }
 
@@ -219,6 +220,12 @@ def patch_vmf_skybox_text(
             if classname == "env_fog_controller":
                 raw_fs = _first_value(entity, "fogstart")
                 raw_fe = _first_value(entity, "fogend")
+                raw_farz = _first_value(entity, "farz")
+                try:
+                    if raw_farz is not None and float(raw_farz) >= float(DEFAULT_SAFE_FARZ_HU):
+                        entity_values["farz"] = raw_farz
+                except ValueError:
+                    pass
                 try:
                     if raw_fs is not None and fog_start_world is None:
                         fog_start_world = float(raw_fs)

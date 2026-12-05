@@ -108,7 +108,9 @@ def _stage_copy(source: Path, target: Path, expected_sha: str) -> Path:
         if temp.stat().st_size != source.stat().st_size or _sha256(temp) != expected_sha:
             raise OSError("staged copy does not match source")
     except BaseException:
-        temp.unlink(missing_ok=True)
+        from ..compiler.fs_utils import safe_unlink
+
+        safe_unlink(temp, ignore_errors=True)
         raise
     return temp
 
@@ -149,21 +151,23 @@ def deploy_map(request: DeployRequest) -> DeployResult:
             continue
         pending.append((source, target, expected_sha))
 
+    from ..compiler.fs_utils import atomic_replace, safe_unlink
+
     staged: list[tuple[Path, Path]] = []
     try:
         for source, target, expected_sha in pending:
             staged.append((_stage_copy(source, target, expected_sha), target))
     except OSError:
         for temp, _target in staged:
-            temp.unlink(missing_ok=True)
+            safe_unlink(temp, ignore_errors=True)
         return _failure(request, "copy_failed")
 
     try:
         for temp, target in staged:
-            os.replace(temp, target)
+            atomic_replace(temp, target)
     except OSError:
         for temp, _target in staged:
-            temp.unlink(missing_ok=True)
+            safe_unlink(temp, ignore_errors=True)
         return _failure(request, "copy_failed")
 
     nav_target = maps_dir / f"{request.map_name}.nav" if request.nav_path is not None else None

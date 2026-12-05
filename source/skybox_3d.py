@@ -116,6 +116,7 @@ class Skybox3DGeometry:
     chamber_bounds_hu: tuple[float, float, float, float, float, float]  # min_x, max_x, min_y, max_y, min_z, max_z
     ring: SkyboxRingResult
     prop_entities: tuple[VMFEntity, ...] = ()
+    underlay_brush_count: int = 0
 
 
 def _vertical_normals(dimension: int) -> tuple[tuple[Point3D, ...], ...]:
@@ -674,8 +675,48 @@ def build_skybox_3d(
             sides[0] = replace(sides[0], material=water_material, uaxis=uaxis, vaxis=vaxis, lightmapscale=lightmapscale)
             water_solids.append(replace(solid, sides=tuple(sides), visgroup_id=visgroup_id))
 
+    # Defense-in-depth interior floor underlay tucked beneath the playable map opening so even
+    # manual console r_farz overrides never expose sky20's pitch-black lower hemisphere.
+    underlay_solids: list[Solid] = []
+    map_hx_u = (field.world_width_hu / 2.0) / scale
+    map_hy_u = (field.world_height_hu / 2.0) / scale
+    tuck_u = min(2.0, map_hx_u * 0.25, map_hy_u * 0.25)
+    min_field_z = float(field.values.min())
+    min_playable_z = min_field_z
+    if water_level_hu is not None:
+        min_playable_z = min(min_playable_z, float(water_level_hu) - 256.0)
+    ceiling_limit = sky_z + min_field_z / scale - 4.0
+    underlay_top = max(inner_min_z + 16.0, sky_z + (min_playable_z - 512.0) / scale)
+    if ceiling_limit > inner_min_z + 8.0:
+        underlay_top = min(underlay_top, ceiling_limit)
+    underlay_bot = max(inner_min_z + 4.0, underlay_top - 16.0)
+    if underlay_top > underlay_bot + 1.0 and map_hx_u > tuck_u + 1.0 and map_hy_u > tuck_u + 1.0:
+        u_first_id = ids.allocate()
+        for _ in range(6):
+            ids.allocate()
+        u_solid = box_solid(
+            next_id=u_first_id,
+            min_x_hu=-map_hx_u + tuck_u,
+            max_x_hu=map_hx_u - tuck_u,
+            min_y_hu=-map_hy_u + tuck_u,
+            max_y_hu=map_hy_u - tuck_u,
+            min_z_hu=underlay_bot,
+            max_z_hu=underlay_top,
+            material=_NODRAW,
+        )
+        u_sides = list(u_solid.sides)
+        u_uaxis, u_vaxis = axis_aligned_texture_axes(u_sides[0].plane, texture_scale)
+        u_sides[0] = replace(
+            u_sides[0],
+            material=resolved_material,
+            uaxis=u_uaxis,
+            vaxis=u_vaxis,
+            lightmapscale=lightmapscale,
+        )
+        underlay_solids.append(replace(u_solid, sides=tuple(u_sides), visgroup_id=visgroup_id))
+
     return Skybox3DGeometry(
-        solids=chamber_solids + tuple(disp_solids) + tuple(water_solids),
+        solids=chamber_solids + tuple(disp_solids) + tuple(water_solids) + tuple(underlay_solids),
         sky_camera=sky_camera,
         displacement_count=len(disp_solids),
         chamber_brush_count=len(chamber_solids),
@@ -683,6 +724,7 @@ def build_skybox_3d(
         chamber_bounds_hu=outer_bounds,
         ring=ring,
         prop_entities=tuple(prop_entities),
+        underlay_brush_count=len(underlay_solids),
     )
 
 

@@ -289,7 +289,7 @@ void main() {
         vec3 viewRay = delta / max(dist, 1e-4);
         float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
         vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        float f = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0), clamp(uFogMaxDensity, 0.0, 0.95));
         col = mix(col, fogRgb, f);
     }
 
@@ -438,7 +438,7 @@ void main() {
         vec3 viewRay = delta / max(dist, 1e-4);
         float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
         vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        float f = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0), clamp(uFogMaxDensity, 0.0, 0.95));
         col = mix(col, fogRgb, f);
     }
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
@@ -564,7 +564,7 @@ void main() {
         vec3 viewRay = delta / max(dist, 1e-4);
         float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
         vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        float f = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0), clamp(uFogMaxDensity, 0.0, 0.95));
         col = mix(col, fogRgb, f);
     }
 
@@ -690,7 +690,7 @@ void main() {
         vec3 viewRay = delta / max(dist, 1e-4);
         float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
         vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        float f = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0), clamp(uFogMaxDensity, 0.0, 0.95));
         col = mix(col, fogRgb, f);
     }
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);

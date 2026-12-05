@@ -567,17 +567,20 @@ def referenced_custom_terrain_materials(vmf_text: str) -> tuple[str, ...]:
 def _write_if_changed(target: Path, content: bytes, error_code: str) -> None:
     """Atomically write ``content`` unless ``target`` already holds it."""
 
+    from .compiler.fs_utils import atomic_replace, safe_unlink
+
     try:
         if target.is_file() and target.read_bytes() == content:
             return
         target.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        temporary_path = Path(temporary)
         try:
             with os.fdopen(descriptor, "wb") as handle:
                 handle.write(content)
-            os.replace(temporary, target)
+            atomic_replace(temporary_path, target)
         except BaseException:
-            Path(temporary).unlink(missing_ok=True)
+            safe_unlink(temporary_path, ignore_errors=True)
             raise
     except OSError as error:
         raise CompileRequestError(error_code, f"cannot write {target}: {error}") from error

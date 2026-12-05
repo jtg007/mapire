@@ -14,8 +14,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from threading import Event
 from time import monotonic
-from typing import Sequence
+from typing import Callable, Sequence
 
 from core.skybox_settings import (
     DEFAULT_FOG_MAX_DENSITY,
@@ -37,13 +38,18 @@ DEFAULT_SUN_YAW_DEGREES = 142.0
 DEFAULT_SUN_SPREAD_ANGLE = 3.0
 DEFAULT_SUN_LIGHT = "255 236 196 550"
 DEFAULT_AMBIENT_LIGHT = "158 192 238 245"
+# Empires client.dll CViewRender::GetZFar() falls back to r_mapextents * sqrt(3) ≈ 28,378 HU when
+# farz <= 0, clipping large maps directly onto sky20's black lower hemisphere. Always emit a
+# positive farz strictly exceeding the playable 3D diagonal (+ margin).
+DEFAULT_SAFE_FARZ_HU = 49152
 
 from ..skybox_2d import SkyboxAtmosphere, resolve_skybox_horizon_color
 from ..vmf.document import VMFEntity
 from ..vmf.ids import DeterministicIdAllocator
 from ..vmf.writer import format_float
 from .errors import CompileRequestError
-from .results import CompileDiagnostic, CompileResult, CompileStage, LightingCompileResult
+from .process_runner import run_cancellable_process
+from .results import CompileDiagnostic, CompileResult, CompileStage, DiagnosticSeverity, LightingCompileResult
 from .service import _compiler_subprocess_kwargs, _file_signature, _known_error_diagnostics, _text
 
 # D-104: VRAD silently ignores unknown light keys, which renders the map black.
@@ -121,8 +127,22 @@ class LightingCompileRequest:
 class LightingCompileService:
     """Run VVIS, then VRAD, on one BSP with structured, captured results."""
 
-    def compile(self, request: LightingCompileRequest) -> LightingCompileResult:
+    def compile(
+        self,
+        request: LightingCompileRequest,
+        *,
+        cancel_event: Event | None = None,
+        stage_callback: Callable[[CompileStage], None] | None = None,
+    ) -> LightingCompileResult:
         started_at = monotonic()
+        if cancel_event is not None and cancel_event.is_set():
+            diag = CompileDiagnostic("compile_cancelled", "Compile cancelled by user", DiagnosticSeverity.WARNING)
+            cancelled_stage = CompileResult(
+                False, CompileStage.VVIS, None, (), "", "", None, monotonic() - started_at, (diag,), cancelled=True
+            )
+            return LightingCompileResult(
+                False, (cancelled_stage,), None, monotonic() - started_at, (diag,), cancelled=True
+            )
         failure = self._preflight(request)
         if failure is not None:
             return LightingCompileResult(False, (failure,), None, monotonic() - started_at, failure.diagnostics)
@@ -132,11 +152,27 @@ class LightingCompileService:
             (CompileStage.VVIS, request.vvis_executable),
             (CompileStage.VRAD, request.vrad_executable),
         ):
-            result = self._run_stage(request, stage, executable)
+            if cancel_event is not None and cancel_event.is_set():
+                diag = CompileDiagnostic("compile_cancelled", "Compile cancelled by user", DiagnosticSeverity.WARNING)
+                cancelled_stage = CompileResult(
+                    False, stage, None, request.command(executable), "", "", None, 0.0, (diag,), cancelled=True
+                )
+                stages.append(cancelled_stage)
+                return LightingCompileResult(
+                    False, tuple(stages), None, monotonic() - started_at, (diag,), cancelled=True
+                )
+            if stage_callback is not None:
+                stage_callback(stage)
+            result = self._run_stage(request, stage, executable, cancel_event=cancel_event)
             stages.append(result)
             if not result.success:
                 return LightingCompileResult(
-                    False, tuple(stages), None, monotonic() - started_at, result.diagnostics
+                    False,
+                    tuple(stages),
+                    None,
+                    monotonic() - started_at,
+                    result.diagnostics,
+                    cancelled=result.cancelled,
                 )
         return LightingCompileResult(
             True, tuple(stages), request.bsp_path, monotonic() - started_at, ()
@@ -163,26 +199,67 @@ class LightingCompileService:
         return None
 
     @staticmethod
-    def _run_stage(request: LightingCompileRequest, stage: CompileStage, executable: Path) -> CompileResult:
+    def _run_stage(
+        request: LightingCompileRequest,
+        stage: CompileStage,
+        executable: Path,
+        *,
+        cancel_event: Event | None = None,
+    ) -> CompileResult:
         started_at = monotonic()
         command = request.command(executable)
         before = _file_signature(request.bsp_path)
 
-        def failed(diagnostic: CompileDiagnostic, *, return_code=None, stdout="", stderr="", extra=()) -> CompileResult:
+        def failed(
+            diagnostic: CompileDiagnostic,
+            *,
+            return_code=None,
+            stdout="",
+            stderr="",
+            extra=(),
+            cancelled: bool = False,
+        ) -> CompileResult:
             return CompileResult(
                 False, stage, return_code, command, stdout, stderr, None,
                 monotonic() - started_at, (diagnostic, *extra),
+                cancelled=cancelled,
             )
 
+        run_kwargs = _compiler_subprocess_kwargs(
+            executable,
+            cwd=request.working_directory or request.bsp_path.parent,
+            timeout_seconds=request.timeout_seconds,
+        )
         try:
-            process = subprocess.run(
-                list(command),
-                **_compiler_subprocess_kwargs(
-                    executable,
-                    cwd=request.working_directory or request.bsp_path.parent,
+            if cancel_event is None:
+                process = subprocess.run(list(command), **run_kwargs)
+                return_code = process.returncode
+                stdout, stderr = _text(process.stdout), _text(process.stderr)
+            else:
+                outcome = run_cancellable_process(
+                    command,
+                    cwd=Path(run_kwargs["cwd"]),
+                    env=run_kwargs.get("env"),
                     timeout_seconds=request.timeout_seconds,
-                ),
-            )
+                    cancel_event=cancel_event,
+                    creationflags=int(run_kwargs.get("creationflags", 0)),
+                )
+                if outcome.cancelled:
+                    return failed(
+                        CompileDiagnostic("compile_cancelled", "Compile cancelled by user", DiagnosticSeverity.WARNING),
+                        return_code=outcome.returncode,
+                        stdout=outcome.stdout,
+                        stderr=outcome.stderr,
+                        cancelled=True,
+                    )
+                if outcome.timed_out:
+                    return failed(
+                        CompileDiagnostic("timeout", f"{stage.value} exceeded the configured timeout"),
+                        stdout=outcome.stdout,
+                        stderr=outcome.stderr,
+                    )
+                return_code = outcome.returncode
+                stdout, stderr = outcome.stdout, outcome.stderr
         except subprocess.TimeoutExpired as error:
             return failed(
                 CompileDiagnostic("timeout", f"{stage.value} exceeded the configured timeout"),
@@ -193,10 +270,9 @@ class LightingCompileService:
         except OSError as error:
             return failed(CompileDiagnostic("process_launch_failed", str(error)))
 
-        stdout, stderr = _text(process.stdout), _text(process.stderr)
         known = _known_error_diagnostics(stdout, stderr)
-        context = dict(return_code=process.returncode, stdout=stdout, stderr=stderr)
-        if process.returncode != 0:
+        context = dict(return_code=return_code, stdout=stdout, stderr=stderr)
+        if return_code != 0:
             return failed(
                 CompileDiagnostic(f"{stage.value}_failed", f"{stage.value} returned a non-zero exit code"),
                 extra=known, **context,
@@ -225,9 +301,26 @@ class LightingCompileService:
                 **context,
             )
         return CompileResult(
-            True, stage, process.returncode, command, stdout, stderr, request.bsp_path,
+            True, stage, return_code, command, stdout, stderr, request.bsp_path,
             monotonic() - started_at, (),
         )
+
+
+def compute_safe_farz_hu(
+    world_width_hu: float,
+    world_height_hu: float,
+    max_height_span_hu: float = 4096.0,
+) -> int:
+    """Return a positive ``env_fog_controller`` ``farz`` safely beyond the playable 3D diagonal.
+
+    In Empires (``client.dll`` ``CViewRender::GetZFar``), ``farz <= 0`` (including ``-1``) falls back
+    to ``r_mapextents * sqrt(3) ≈ 28,378 HU``, which clips large maps before their far edge.
+    The 1:16 3D skybox sits within ~3,100 HU of ``sky_camera``, so ``>= 49,152 HU`` never clips it.
+    """
+
+    diag_3d = math.hypot(float(world_width_hu), float(world_height_hu), max(float(max_height_span_hu), 0.0))
+    needed = max(float(DEFAULT_SAFE_FARZ_HU), diag_3d + 8192.0)
+    return int(math.ceil(needed / 1024.0)) * 1024
 
 
 def compute_dynamic_skybox_fog_distances(
@@ -239,18 +332,21 @@ def compute_dynamic_skybox_fog_distances(
     base_fog_start_hu: float = 3500.0,
     base_fog_end_hu: float = 16000.0,
 ) -> tuple[float, float]:
-    """Compute world-space ``(fogstart, fogend)`` so ``fogend`` always lies behind the outermost 3D-skybox peaks.
+    """Compute world-space ``(fogstart, fogend)`` scaled to the playable map size.
 
-    Uses map diagonal + full 3D-skybox outer radius so distant horizon massifs retain
-    atmospheric perspective, sunlight shading, and rock texture instead of drowning in 100% haze.
+    Scales fog across the playable valley (matching official Empires maps at ~16,000-26,000 HU)
+    rather than the outermost 3D-skybox ring; ``fogmaxdensity`` (clamped to ~0.70) automatically
+    keeps distant 3D-skybox mountains sunlit and detailed instead of washing them to flat grey.
     """
 
+    del skybox_outer_half_x_hu, skybox_outer_half_y_hu
     map_diag = math.hypot(float(world_width_hu), float(world_height_hu))
-    sky_outer_radius = math.hypot(float(skybox_outer_half_x_hu), float(skybox_outer_half_y_hu))
-    # Distance from a playable edge to the farthest outer skybox peak on the opposite side.
-    farthest_peak_dist = 0.5 * map_diag + sky_outer_radius
-    fog_start = max(float(base_fog_start_hu), min(0.20 * map_diag, 8000.0))
-    fog_end = max(float(base_fog_end_hu), farthest_peak_dist * 1.15, fog_start + 8192.0)
+    fog_start = max(float(base_fog_start_hu), min(0.14 * map_diag, 4500.0))
+    fog_end = max(
+        float(base_fog_end_hu),
+        min(max(0.75 * map_diag, 16000.0), 26000.0),
+        fog_start + 10000.0,
+    )
     return (round(fog_start, 2), round(fog_end, 2))
 
 
@@ -301,6 +397,7 @@ class AtmosphereLightingSetup:
     tonemap_bloom_saturation: float
     fog_max_density: float = DEFAULT_FOG_MAX_DENSITY
     sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE
+    farz_hu: int = DEFAULT_SAFE_FARZ_HU
 
     def tonemap_io_commands(self, targetname: str = "tonemap_global") -> tuple[tuple[str, str], ...]:
         """Return Source ``logic_auto`` ``OnMapSpawn`` I/O tuples configuring ``env_tonemap_controller``."""
@@ -426,6 +523,12 @@ def build_synced_atmosphere_setup(
     fog_blend = fog_color2 != resolved_fog
     tonemap = derive_tonemap_setup(pitch, sun_brightness=sun_brightness, ambient_brightness=amb_brightness)
 
+    eff_farz = (
+        compute_safe_farz_hu(world_width_hu, world_height_hu)
+        if world_width_hu is not None and world_height_hu is not None
+        else DEFAULT_SAFE_FARZ_HU
+    )
+
     return AtmosphereLightingSetup(
         skyname=active_skyname,
         horizon_fog_color=resolved_fog,
@@ -445,6 +548,7 @@ def build_synced_atmosphere_setup(
         tonemap_bloom_saturation=tonemap["bloom_saturation"],
         fog_max_density=eff_max_density,
         sun_spread_angle=float(sun_spread_angle),
+        farz_hu=eff_farz,
     )
 
 
@@ -491,7 +595,7 @@ def build_synced_lighting_entities(
             ("fogstart", format_float(setup.fog_start_hu)),
             ("fogend", format_float(setup.fog_end_hu)),
             ("fogmaxdensity", format_float(eff_density)),
-            ("farz", "-1"),
+            ("farz", str(max(DEFAULT_SAFE_FARZ_HU, int(setup.farz_hu)))),
         ),
         visgroup_id=visgroup_id,
     )

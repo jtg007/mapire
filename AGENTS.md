@@ -28,7 +28,7 @@ Mapire is actively developed and shipped for **both Windows and Linux**. Every c
 ## Hard Source Engine Rules
 
 - **`sky_camera` fog distances**: `fogstart` and `fogend` MUST carry the exact undivided world-unit distances from `env_fog_controller` — **never** divide by 16 (Source Engine divides by `scale` internally).
-- **`env_fog_controller` master & far-clip flags**: `env_fog_controller` MUST always carry `fogenable "1"`, `spawnflags "1"` (Master), and `farz "-1"` (disabled far-Z clip plane) so the distant horizon and 3D skybox never clip to black.
+- **`env_fog_controller` master & far-clip flags**: `env_fog_controller` MUST always carry `fogenable "1"`, `spawnflags "1"` (Master), and an explicit positive `farz >= 49152` (computed via `compute_safe_farz_hu` strictly beyond the playable 3D map diagonal + 8192 HU) — **never** `farz "-1"` (in Empires `client.dll` `CViewRender::GetZFar()`, `farz <= 0` falls back to `r_mapextents * sqrt(3) ≈ 28,378 HU` and hard-clips large maps to black).
 - **`source/texture_synthesis.py`**: bump the filename version suffix (`_v1` -> `_v2`) on every recipe or format change to invalidate cached VTFs. Never bake horizontal rock strata into synthesized textures (`$seamless_scale` rotates textures 90° between X- and Y-facing walls).
 - **VRAD `-StaticPropPolys` & prop catalog**: foliage (`FOLIAGE_KINDS`) MUST export `disableselfshadowing 1` and `ignorenormals 1`. Audited broken models (`lighttree04a/b/c`, non-`$staticprop` `palms/palm01..04.mdl`, and `$ssbump` `skin 0` on `rockcliff_cluster*`) remain banned.
 

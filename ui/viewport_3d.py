@@ -3755,7 +3755,8 @@ class TerrainViewport3D(QWidget):
         self.context_changed.emit()
 
     def _delete_selection_with_confirmation_3d(self, sel: Selection) -> bool:
-        attached = self.controller.attached_routes_for_selection(sel)
+        sym = self.symmetry_mode
+        attached = self.controller.attached_routes_for_selection(sel, symmetry_mode=sym)
         cascade = False
         if attached:
             from PySide6.QtWidgets import QMessageBox
@@ -3763,10 +3764,11 @@ class TerrainViewport3D(QWidget):
             kind_label = "resource" if sel.kind is SelectionKind.RESOURCE else "junction"
             count = len(attached)
             plural = "s" if count != 1 else ""
+            sym_note = " (including symmetric counterpart)" if sym is not SymmetryMode.OFF else ""
             answer = QMessageBox.question(
                 self,
                 f"Delete {kind_label} with attached routes?",
-                f"{sel.object_id} has {count} attached route{plural}.\n"
+                f"{sel.object_id}{sym_note} has {count} attached route{plural}.\n"
                 f"Delete the {kind_label} together with its attached route{plural}?\n\n"
                 "(You can undo this with Ctrl+Z.)",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
@@ -3776,12 +3778,17 @@ class TerrainViewport3D(QWidget):
                 self._emit_status("Deletion cancelled.")
                 return False
             cascade = True
-        if not self._try(lambda: self.controller.delete_selection(sel, cascade_routes=cascade)):
+        if not self._try(
+            lambda: self.controller.delete_selection(sel, cascade_routes=cascade, symmetry_mode=sym)
+        ):
             return False
         if cascade:
             count = len(attached)
             plural = "s" if count != 1 else ""
             self._emit_status(f"Deleted {sel.object_id} and {count} attached route{plural} in 3D. Ctrl+Z undoes.")
+        else:
+            label = "prop" if sel.kind is SelectionKind.PROP else sel.object_id
+            self._emit_status(f"Deleted {label} in 3D. Ctrl+Z undoes.")
         return True
 
     def _delete_selected_3d(self) -> None:
@@ -3797,9 +3804,6 @@ class TerrainViewport3D(QWidget):
         sel = self.selection
         if self._delete_selection_with_confirmation_3d(sel):
             self._set_selection_3d(None)
-            label = "prop" if sel.kind is SelectionKind.PROP else sel.object_id
-            if not self.controller.attached_routes_for_selection(sel):
-                self._emit_status(f"Deleted {label} in 3D. Ctrl+Z undoes.")
             if sel.kind is not SelectionKind.PROP:
                 self.layout_edited.emit()
 
@@ -4228,8 +4232,8 @@ class TerrainViewport3D(QWidget):
         if tool is EditorTool.DELETE:
             sel = selection or self._object_at_world(world)
             if sel is not None and self._delete_selection_with_confirmation_3d(sel):
-                label = "prop" if sel.kind is SelectionKind.PROP else sel.object_id
-                self._emit_status(f"Deleted {label} in 3D. Ctrl+Z undoes.")
+                if self.selection is not None and not self.controller.selection_exists(self.selection):
+                    self._set_selection_3d(None)
                 if sel.kind is not SelectionKind.PROP:
                     self.layout_edited.emit()
 

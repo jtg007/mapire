@@ -1316,6 +1316,7 @@ class TerrainWorkflowPanel(QFrame):
     export_starter_vmf_requested = Signal()
     compile_requested = Signal()
     compile_starter_requested = Signal()
+    cancel_compile_requested = Signal()
     # Grid vertex (x, y) clicked on the visible walkability overlay (D-103).
     walkability_zone_clicked = Signal(int, int)
 
@@ -1340,6 +1341,10 @@ class TerrainWorkflowPanel(QFrame):
         self.export_starter_vmf_button = QPushButton("Export Empires Starter VMF…", self)
         self.compile_button = ProgressButton("Compile Terrain VMF…", self)
         self.compile_starter_button = ProgressButton("Compile Starter Candidate", self)
+        self.cancel_compile_button = QPushButton("Cancel Compile", self)
+        self.cancel_compile_button.setObjectName("dangerButton")
+        self.cancel_compile_button.setToolTip("Stop the running VBSP / VVIS / VRAD compile process.")
+        self.cancel_compile_button.setVisible(False)
         self.status_label = QLabel("No terrain generated", self)
         self.status_label.setObjectName("hintLabel")
         self.compiler_execution_label = QLabel(
@@ -1361,6 +1366,7 @@ class TerrainWorkflowPanel(QFrame):
         self.export_starter_vmf_button.clicked.connect(self.export_starter_vmf_requested)
         self.compile_button.clicked.connect(self.compile_requested)
         self.compile_starter_button.clicked.connect(self.compile_starter_requested)
+        self.cancel_compile_button.clicked.connect(self.cancel_compile_requested)
 
         preview_group, preview_layout = inspector_section(self, "EXACT TERRAIN PREVIEW", divider=True)
         self.preview_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -1460,6 +1466,7 @@ class TerrainWorkflowPanel(QFrame):
         actions.addWidget(self.export_vmf_button, 2, 0)
         actions.addWidget(self.compile_button, 2, 1)
         actions.addWidget(self.export_minimap_button, 3, 0)
+        actions.addWidget(self.cancel_compile_button, 3, 1)
         footer_box.addLayout(actions)
         footer_box.addWidget(self.status_label)
         footer_box.addWidget(self.compiler_execution_label)
@@ -1642,6 +1649,7 @@ class TerrainWorkflowPanel(QFrame):
         percent: int = 0,
         label: str = "",
         success: bool = True,
+        cancelled: bool = False,
     ) -> None:
         """Update or finish the Compile button's integrated progress bar."""
 
@@ -1649,8 +1657,14 @@ class TerrainWorkflowPanel(QFrame):
         if active:
             creep_to = min(94, max(percent + 20, 45))
             btn.set_progress(percent, label, creep_to=creep_to)
+            self.cancel_compile_button.setVisible(True)
+            self.cancel_compile_button.setEnabled(True)
         else:
-            btn.finish_progress(success=success, done_label="Compiled")
+            self.cancel_compile_button.setVisible(False)
+            if cancelled:
+                btn.reset_progress()
+            else:
+                btn.finish_progress(success=success, done_label="Compiled")
 
 
 __all__ = [

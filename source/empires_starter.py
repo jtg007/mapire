@@ -47,6 +47,7 @@ from .compiler.lighting import (
     DEFAULT_SUN_SPREAD_ANGLE,
     DEFAULT_SUN_YAW_DEGREES,
     compute_dynamic_skybox_fog_distances,
+    compute_safe_farz_hu,
     compute_valley_sun_angles,
     synchronize_sky_camera_fog,
 )
@@ -1473,6 +1474,11 @@ def build_empires_starter_document(
     effective_fog_dir = sun_fog_direction(effective_sun_yaw)
     effective_fog_blend = effective_fog_color2 != effective_fog_color
     effective_fog_max_density = clamp_fog_max_density(DEFAULT_FOG_MAX_DENSITY)
+    effective_farz = compute_safe_farz_hu(
+        field.world_width_hu,
+        field.world_height_hu,
+        max(float(field.values.max()) - float(field.values.min()), 4096.0),
+    )
     fog_controller_entity: VMFEntity | None = None
     if profile.fog_enabled:
         fog_controller_entity = _entity(
@@ -1490,9 +1496,9 @@ def build_empires_starter_document(
                 ("fogstart", format_float(effective_fog_start)),
                 ("fogend", format_float(effective_fog_end)),
                 ("fogmaxdensity", format_float(effective_fog_max_density)),
-                # D-139: fogmaxdensity is capped below 1.0, so farz=-1 leaves clipping to
-                # the engine and avoids a hard black horizon cut on both main-map and 3D-skybox geometry.
-                ("farz", "-1"),
+                # Explicit positive farz strictly beyond the playable 3D diagonal (+ 8192 HU):
+                # Empires client.dll CViewRender::GetZFar() falls back to ~28,378 HU when farz <= 0.
+                ("farz", str(effective_farz)),
                 ("angles", "0 0 0"),
             ),
         )

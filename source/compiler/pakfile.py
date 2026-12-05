@@ -34,14 +34,15 @@ import io
 import os
 from pathlib import Path
 import sys
-import time
 import re
 import struct
 import tempfile
+from threading import Event
 from time import monotonic
 import zipfile
 
 from ..material_catalog import MaterialCatalogError, read_vpk_directory
+from .fs_utils import atomic_replace, safe_unlink
 from .results import CompileDiagnostic, DiagnosticSeverity
 
 BSP_IDENT = b"VBSP"
@@ -109,6 +110,7 @@ class PakResult:
     pakfile_bytes: int = 0
     duration_seconds: float = 0.0
     diagnostics: tuple[CompileDiagnostic, ...] = ()
+    cancelled: bool = False
 
     def log_text(self) -> str:
         lines = [
@@ -261,17 +263,9 @@ def _write_bsp_with_pakfile(path: Path, bsp: _BSP, pakfile: bytes) -> None:
             stream.write(pakfile)
         if sys.platform != "win32":
             os.chmod(temp_name, mode)
-        attempts = 6 if sys.platform == "win32" else 1
-        for attempt in range(attempts):
-            try:
-                os.replace(temp_name, path)
-                break
-            except PermissionError:
-                if attempt + 1 >= attempts:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
+        atomic_replace(Path(temp_name), path)
     except BaseException:
-        Path(temp_name).unlink(missing_ok=True)
+        safe_unlink(Path(temp_name), ignore_errors=True)
         raise
 
 
@@ -499,7 +493,7 @@ class _Collector:
             self.material(found or candidates[0])
 
 
-def pack_custom_assets(request: PakRequest) -> PakResult:
+def pack_custom_assets(request: PakRequest, *, cancel_event: Event | None = None) -> PakResult:
     """Embed the BSP's non-official references into its pakfile lump (see module docstring)."""
 
     started = monotonic()
@@ -510,6 +504,17 @@ def pack_custom_assets(request: PakRequest) -> PakResult:
             diagnostics=(CompileDiagnostic(code, message),),
         )
 
+    def cancelled() -> PakResult:
+        return PakResult(
+            False,
+            request.bsp_path,
+            duration_seconds=monotonic() - started,
+            diagnostics=(CompileDiagnostic("compile_cancelled", "Compile cancelled by user", DiagnosticSeverity.WARNING),),
+            cancelled=True,
+        )
+
+    if cancel_event is not None and cancel_event.is_set():
+        return cancelled()
     if not (request.game_path / "gameinfo.txt").is_file():
         return failed("game_path_invalid", "game path must be a directory containing gameinfo.txt")
     try:
@@ -546,10 +551,14 @@ def pack_custom_assets(request: PakRequest) -> PakResult:
         collector.file(f"resource/maps/{request.minimap_name}.txt", required=False)
 
         pakfile_bytes = bsp.lumps[LUMP_PAKFILE][1]
+        if cancel_event is not None and cancel_event.is_set():
+            return cancelled()
         if collector.packed:
             merged = dict(existing)
             merged.update(collector.packed)
             pakfile = build_pakfile(merged)
+            if cancel_event is not None and cancel_event.is_set():
+                return cancelled()
             _write_bsp_with_pakfile(request.bsp_path, bsp, pakfile)
             pakfile_bytes = len(pakfile)
     except PakfileError as error:

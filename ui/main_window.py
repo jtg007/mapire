@@ -78,6 +78,7 @@ from source.compiler import (
     VBSPCompileService,
     VBSPLaunchMode,
     VBSPLaunchResolution,
+    cleanup_compile_artifacts,
     resolve_vbsp_launcher,
 )
 from tools.release_info import load_release_info
@@ -302,6 +303,10 @@ class MainWindow(QMainWindow):
         self._auto_regen_timer.timeout.connect(self._run_auto_terrain_update)
         self._compile_running = False
         self._compile_target_kind = "terrain"
+        self._compile_run_id = 0
+        self._compile_cancel_event: Event | None = None
+        self._compile_error_dialog: QMessageBox | None = None
+        self._last_compile_error_details: str = ""
         self._compile_thread: QThread | None = None
         self._compile_worker: CompileWorker | None = None
         self._compile_host_platform = host_platform
@@ -421,6 +426,9 @@ class MainWindow(QMainWindow):
         self._actions["export_starter_vmf"].triggered.connect(self._export_starter_vmf)
         self._actions["compile_starter"] = QAction("Compile Starter Candidate…", self)
         self._actions["compile_starter"].triggered.connect(self._compile_starter)
+        self._actions["cancel_compile"] = QAction("Cancel Compile", self)
+        self._actions["cancel_compile"].setEnabled(False)
+        self._actions["cancel_compile"].triggered.connect(self._cancel_compile)
         self._actions["fit"] = QAction("Fit Map", self)
         self._actions["fit"].triggered.connect(self._fit_map)
         self._actions["props"] = QAction(ui_icon("props", 14), "Props", self)
@@ -485,6 +493,7 @@ class MainWindow(QMainWindow):
         build_menu = self.menuBar().addMenu("Build")
         build_menu.addAction(self._actions["export_starter_vmf"])
         build_menu.addAction(self._actions["compile_starter"])
+        build_menu.addAction(self._actions["cancel_compile"])
         # D-142: raw tools live in one menu that only expert mode shows (hidden QActions would be disabled).
         expert_menu = self.menuBar().addMenu("Expert")
         self._expert_menu_action = expert_menu.menuAction()
@@ -550,6 +559,7 @@ class MainWindow(QMainWindow):
         self.terrain_workflow_panel.export_starter_vmf_requested.connect(self._export_starter_vmf)
         self.terrain_workflow_panel.compile_requested.connect(self._compile_vmf)
         self.terrain_workflow_panel.compile_starter_requested.connect(self._compile_starter)
+        self.terrain_workflow_panel.cancel_compile_requested.connect(self._cancel_compile)
         self.terrain_workflow_panel.walkability_zone_clicked.connect(self._walkability_zone_clicked)
         self.terrain_workflow_panel.compare_variants_requested.connect(self._compare_seeds)
         self.terrain_workflow_panel.vegetation_changed.connect(self._schedule_auto_terrain_update)
@@ -765,29 +775,40 @@ class MainWindow(QMainWindow):
             or state.skybox != self._last_state.skybox
             or state.textures != self._last_state.textures
         )
+        starter_only_changed = (
+            state.manual_props != self._last_state.manual_props
+            or state.generated_prop_overrides != self._last_state.generated_prop_overrides
+            or state.starting_tickets != self._last_state.starting_tickets
+            or state.starting_resources != self._last_state.starting_resources
+            or state.map_name != self._last_state.map_name
+        )
         minimap_size_changed = (
             state.minimap_width_px != self._last_state.minimap_width_px
             or state.minimap_height_px != self._last_state.minimap_height_px
         )
-        if (terrain_changed and not self._generation_running) or state.terrain_result is None and not self._generation_running:
-            self._terrain_vmf_document = None
-            self._starter_vmf_document = None
-            self._artifacts = ArtifactState(project_path=self.controller.project_path)
-        else:
-            if minimap_size_changed:
-                self._artifacts = replace(self._artifacts, minimap_path=None)
-            if border_changed:
+        if not self._compile_running:
+            if (terrain_changed and not self._generation_running) or (state.terrain_result is None and not self._generation_running):
+                self._terrain_vmf_document = None
                 self._starter_vmf_document = None
-                self._artifacts = replace(
-                    self._artifacts,
-                    starter_vmf_path=None,
-                    starter_compile_input_vmf_path=None,
-                    starter_bsp_path=None,
-                    deployed_bsp_path=None,
-                    deployed_minimap_path=None,
-                    starter_compile_result=None,
-                    compile_target=None if self._artifacts.compile_target == "starter" else self._artifacts.compile_target,
-                )
+                self._artifacts = ArtifactState(project_path=self.controller.project_path)
+            else:
+                if minimap_size_changed:
+                    self._artifacts = replace(self._artifacts, minimap_path=None)
+                if border_changed or starter_only_changed:
+                    self._starter_vmf_document = None
+                if border_changed:
+                    self._artifacts = replace(
+                        self._artifacts,
+                        starter_vmf_path=None,
+                        starter_compile_input_vmf_path=None,
+                        starter_bsp_path=None,
+                        deployed_bsp_path=None,
+                        deployed_minimap_path=None,
+                        starter_compile_result=None,
+                        compile_target=None if self._artifacts.compile_target == "starter" else self._artifacts.compile_target,
+                    )
+        elif border_changed or starter_only_changed:
+            self._starter_vmf_document = None
         self._last_state = state
         self._refresh()
         self._request_appearance()
@@ -1307,6 +1328,8 @@ class MainWindow(QMainWindow):
         request = self._appearance_request
         if not self._closing and request is not None and worker is not None and request is not worker.request:
             self._start_appearance(request)
+        elif not self._closing and self._appearance_thread is None and self.map_editor._appearance_pending:
+            self._request_appearance()
 
     def wait_for_appearance(self) -> None:
         """Wait for the current render and any replacement queued by the UI."""
@@ -1458,6 +1481,7 @@ class MainWindow(QMainWindow):
             proc_ok and not self._generation_running and not terrain_stale and self.controller.terrain_result is not None
         )
         self._actions["compile_starter"].setEnabled(proc_ok and not self._generation_running and starter_compile_available)
+        self._actions["cancel_compile"].setEnabled(self._compile_running)
         self._update_route_inspector()
         if vmf_active and self.scene_controller.vmf_backend is not None:
             vmf_name = self.scene_controller.vmf_backend.scene_name
@@ -2335,6 +2359,8 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Undid VMF overlay edit")
             return
         self.controller.undo()
+        if self.controller.terrain_generation_pending:
+            self._schedule_auto_terrain_update()
 
     def _redo(self) -> None:
         self._commit_active_sculpt_before_history()
@@ -2344,6 +2370,8 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage("Redid VMF overlay edit")
             return
         self.controller.redo()
+        if self.controller.terrain_generation_pending:
+            self._schedule_auto_terrain_update()
 
     def _analyze(self) -> None:
         self.controller.recompute_analysis()
@@ -2414,8 +2442,9 @@ class MainWindow(QMainWindow):
         self._auto_regen_timer.stop()
         self._regenerate_again_after_finish = False
         if not self.terrain_workflow_panel.settings_panel.apply_controls_to_draft():
-            self.map_editor.set_terrain_updating(False)
-            return
+            if not auto:
+                self.map_editor.set_terrain_updating(False)
+                return
         self._generation_id += 1
         generation_id = self._generation_id
         cancel_event = Event()
@@ -2524,6 +2553,9 @@ class MainWindow(QMainWindow):
             return
         if self.controller.attach_base_props(props_ready.terrain, props_ready.base_props):
             self.map_editor.update()
+            if self._viewport_3d is not None:
+                self._viewport_3d_scene_key = None
+                self._sync_viewport_3d_scene()
             self._request_appearance()
 
     def _on_terrain_generation_progress(self, generation_id: int, percent: int, label: str) -> None:
@@ -2617,7 +2649,7 @@ class MainWindow(QMainWindow):
         self._regenerate_again_after_finish = False
         self.map_editor.set_terrain_updating(False)
         self._refresh()
-        if not self._closing and self._appearance_thread is None and self.map_editor._appearance_pending:
+        if not self._closing and self.map_editor._appearance_pending:
             self._request_appearance()
 
     def _export_minimap(self) -> None:
@@ -3004,6 +3036,15 @@ class MainWindow(QMainWindow):
                 self._compile_setup_failed(f"Minimap overview files could not be generated: {error}")
                 return
         try:
+            # Remove any stale intermediate BSP/sidecars from prior compiles so VBSP
+            # preflight never fails with output_bsp_exists on a re-compile.
+            try:
+                cleanup_compile_artifacts(wrapper_path, strict_bsp=True)
+            except OSError as lock_error:
+                self._compile_setup_failed(
+                    f"Previous compiled BSP is locked by another process (close Empires if the map is loaded): {lock_error}"
+                )
+                return
             wrapper = source_document if starter else add_smoke_enclosure(source_document, terrain.heightfield)
             write_vmf_file(wrapper, wrapper_path, overwrite=True)
             request = VBSPCompileRequest(
@@ -3017,6 +3058,12 @@ class MainWindow(QMainWindow):
         except (CoreError, OSError, ValueError) as error:
             QMessageBox.critical(self, "Compile setup failed", str(error))
             return
+        if self._compile_error_dialog is not None:
+            self._compile_error_dialog.close()
+            self._compile_error_dialog = None
+        self._compile_run_id += 1
+        cancel_event = Event()
+        self._compile_cancel_event = cancel_event
         self._compile_running = True
         self._compile_target_kind = "starter" if starter else "terrain"
         self._compile_staged_in_temp = bool(saving_in_game_maps)
@@ -3079,6 +3126,7 @@ class MainWindow(QMainWindow):
             lighting_warning=lighting_warning,
             pak_request=pak_request,
             deploy_config=deploy_config,
+            cancel_event=cancel_event,
         )
         thread = QThread(self)
         worker.moveToThread(thread)
@@ -3134,14 +3182,79 @@ class MainWindow(QMainWindow):
             label=label,
         )
 
+    def _cancel_compile(self) -> None:
+        """Cooperatively cancel the running VBSP/VVIS/VRAD/pakfile compile."""
+
+        if not self._compile_running:
+            return
+        if self._compile_cancel_event is not None:
+            self._compile_cancel_event.set()
+        if self._compile_worker is not None:
+            self._compile_worker.cancel()
+        self.terrain_workflow_panel.cancel_compile_button.setEnabled(False)
+        self._actions["cancel_compile"].setEnabled(False)
+        starter = self._compile_target_kind == "starter"
+        btn = (
+            self.terrain_workflow_panel.compile_starter_button
+            if starter
+            else self.terrain_workflow_panel.compile_button
+        )
+        if btn.is_progress_active:
+            btn.set_progress(max(btn.progress_percent, 10), "Cancelling compile…", creep_to=btn.progress_percent)
+        self.statusBar().showMessage("Cancelling compile…")
+
+    @staticmethod
+    def _format_compile_failure(result) -> tuple[str, str]:
+        """Return ``(headline, details_text)`` summarizing a failed ``CompileResult``."""
+
+        stage_label = result.stage.value
+        first_diag = result.diagnostics[0] if result.diagnostics else None
+        if first_diag is not None:
+            headline = f"Compile failed at {stage_label}: {first_diag.message}"
+        else:
+            headline = f"Compile failed at {stage_label} (exit code {result.return_code})"
+        lines = [
+            f"Stage: {stage_label}",
+            f"Exit code: {result.return_code}",
+        ]
+        if result.diagnostics:
+            lines.append("")
+            lines.append("Diagnostics:")
+            for diag in result.diagnostics:
+                lines.append(f"  [{diag.code}] {diag.message}")
+        tail_lines: list[str] = []
+        for label, text in (("stderr", result.stderr), ("stdout", result.stdout)):
+            non_empty = [ln.rstrip() for ln in (text or "").splitlines() if ln.strip()]
+            if non_empty:
+                tail_lines.append(f"--- {label} (last lines) ---")
+                tail_lines.extend(non_empty[-30:])
+        if tail_lines:
+            lines.append("")
+            lines.extend(tail_lines)
+        return headline, "\n".join(lines)
+
+    def _show_compile_failure_dialog(self, headline: str, details_text: str) -> None:
+        """Show a non-modal error dialog with expandable details (never blocks offscreen tests)."""
+
+        if self._compile_error_dialog is not None:
+            self._compile_error_dialog.close()
+            self._compile_error_dialog = None
+        dialog = QMessageBox(
+            QMessageBox.Icon.Critical,
+            "Map compile failed",
+            headline,
+            QMessageBox.StandardButton.Ok,
+            self,
+        )
+        dialog.setWindowModality(Qt.WindowModality.NonModal)
+        dialog.setDetailedText(details_text)
+        self._compile_error_dialog = dialog
+        if self.isVisible():
+            dialog.show()
+
     def _compile_succeeded(self, result) -> None:
         starter = self._compile_target_kind == "starter"
-        if starter and self._artifacts.starter_compile_input_vmf_path is None:
-            return
-        if not result.success:
-            # A normal VBSP invocation can fail while still returning a typed
-            # CompileResult. Preserve the last successful BSP and show the
-            # structured stage/return-code/log details in the artifact panel.
+        if getattr(result, "cancelled", False):
             if starter:
                 self._artifacts = replace(
                     self._artifacts,
@@ -3154,16 +3267,42 @@ class MainWindow(QMainWindow):
                     compile_result=result,
                     compile_target="terrain",
                 )
+            self.terrain_workflow_panel.set_compile_progress(
+                starter=starter,
+                active=False,
+                success=False,
+                cancelled=True,
+            )
+            self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
+            self.statusBar().showMessage("Compile cancelled.")
+            return
+        if not result.success:
+            # A normal VBSP/VVIS/VRAD/pakfile invocation can fail while still returning a typed
+            # CompileResult. Preserve the last successful BSP and show structured stage/diagnostic
+            # details both in the artifact panel and via a non-modal dialog (visible in Simple Mode).
+            if starter:
+                self._artifacts = replace(
+                    self._artifacts,
+                    starter_compile_result=result,
+                    compile_target="starter",
+                )
+            else:
+                self._artifacts = replace(
+                    self._artifacts,
+                    compile_result=result,
+                    compile_target="terrain",
+                )
+            headline, details_text = self._format_compile_failure(result)
+            self._last_compile_error_details = details_text
             self.terrain_workflow_panel.set_compile_progress(starter=starter, active=False, success=False)
             self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
-            self.statusBar().showMessage(
-                f"VBSP compile failed at {result.stage.value} (return code {result.return_code})"
-            )
+            self.statusBar().showMessage(headline)
             self._notifier.notify(
                 "Mapire — Map Compile Failed",
-                f"Failed at {result.stage.value} (exit code {result.return_code}).",
+                headline,
                 level="error",
             )
+            self._show_compile_failure_dialog(headline, details_text)
             return
         deployed = self._compile_worker.deployed_bundle if self._compile_worker is not None else None
         if starter:
@@ -3208,15 +3347,13 @@ class MainWindow(QMainWindow):
     def _compile_failed(self, failure: CompileWorkerFailure) -> None:
         starter = self._compile_target_kind == "starter"
         if starter:
-            if self._artifacts.starter_compile_input_vmf_path is None:
-                return
             self._artifacts = replace(self._artifacts, starter_compile_result=None, compile_target="starter")
         else:
             self._artifacts = replace(self._artifacts, compile_result=None, compile_target="terrain")
         self.terrain_workflow_panel.set_compile_progress(starter=starter, active=False, success=False)
         self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
         self._notifier.notify("Mapire — Map Compile Failed", failure.message, level="error")
-        QMessageBox.critical(self, "VBSP compile failed", failure.message)
+        QMessageBox.critical(self, "Map compile failed", failure.message)
         self.statusBar().showMessage(failure.message)
 
     def _compile_finished(self) -> None:
@@ -3228,7 +3365,9 @@ class MainWindow(QMainWindow):
         )
         if btn.is_progress_active:
             btn.reset_progress()
+        self.terrain_workflow_panel.cancel_compile_button.setVisible(False)
         self._compile_running = False
+        self._compile_cancel_event = None
         thread = self._compile_thread
         self._compile_worker = None
         self._compile_thread = None
@@ -3261,6 +3400,10 @@ class MainWindow(QMainWindow):
             self.map_editor.cleanup_scene_renderer()
             self._regenerate_again_after_finish = False
             self._cancel_active_generation()
+            self._cancel_compile()
+            if self._compile_error_dialog is not None:
+                self._compile_error_dialog.close()
+                self._compile_error_dialog = None
             if self._appearance_cancel_event is not None:
                 self._appearance_cancel_event.set()
             self.imported_geometry_panel.wait_for_analysis_shutdown()

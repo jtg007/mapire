@@ -41,6 +41,30 @@ def symmetric_point(point: Point2D, mode: SymmetryMode) -> Point2D | None:
     return None
 
 
+def symmetric_points(point: Point2D, mode: SymmetryMode, *, eps: float = 1e-3) -> tuple[Point2D, ...]:
+    """Return all distinct mirrored partners of ``point`` under ``mode`` (supports 4-way ``QUAD_XY``)."""
+
+    if mode is SymmetryMode.OFF:
+        return ()
+    if mode is SymmetryMode.QUAD_XY:
+        raw = (
+            Point2D(-point.x, point.y),
+            Point2D(point.x, -point.y),
+            Point2D(-point.x, -point.y),
+        )
+    else:
+        single = symmetric_point(point, mode)
+        raw = (single,) if single is not None else ()
+    result: list[Point2D] = []
+    for cand in raw:
+        if math.hypot(cand.x - point.x, cand.y - point.y) <= eps:
+            continue
+        if any(math.hypot(cand.x - prev.x, cand.y - prev.y) <= eps for prev in result):
+            continue
+        result.append(cand)
+    return tuple(result)
+
+
 def transform_point(point: Point2D, mode: SymmetryMode) -> Point2D:
     """Apply active symmetry transformation ``mode`` to ``point``."""
 
@@ -607,6 +631,32 @@ def find_symmetric_route(
             best_err = err
             best_route = other
     return best_route
+
+
+def find_symmetric_routes(
+    state: ProjectState,
+    route_id: str,
+    mode: SymmetryMode,
+    *,
+    tolerance_hu: float = 384.0,
+) -> tuple[Route, ...]:
+    """Return all distinct symmetric partner routes of ``route_id`` under ``mode`` (supports ``QUAD_XY``)."""
+
+    if mode is SymmetryMode.OFF:
+        return ()
+    sub_modes = (
+        (SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180)
+        if mode is SymmetryMode.QUAD_XY
+        else (mode,)
+    )
+    found: list[Route] = []
+    seen = {route_id}
+    for sub_mode in sub_modes:
+        partner = find_symmetric_route(state, route_id, sub_mode, tolerance_hu=tolerance_hu)
+        if partner is not None and partner.route_id not in seen:
+            seen.add(partner.route_id)
+            found.append(partner)
+    return tuple(found)
 
 
 def _closest_point_on_route(route: Route, point: Point2D) -> tuple[float, Point2D]:

@@ -214,23 +214,19 @@ class ClientDeployResult:
 
 
 def _atomic_replace(src: Path, dst: Path) -> None:
+    from .compiler.fs_utils import atomic_replace
+
     if sys.platform != "win32":
         try:
             os.chmod(src, 0o644)
         except OSError:
             pass
-    attempts = 6 if sys.platform == "win32" else 1
-    for attempt in range(attempts):
-        try:
-            os.replace(src, dst)
-            return
-        except PermissionError:
-            if attempt + 1 >= attempts:
-                raise
-            time.sleep(0.05 * (attempt + 1))
+    atomic_replace(src, dst)
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> Path:
+    from .compiler.fs_utils import safe_unlink
+
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     tmp = Path(tmp_name)
@@ -239,12 +235,14 @@ def _atomic_write_bytes(path: Path, data: bytes) -> Path:
             stream.write(data)
         _atomic_replace(tmp, path)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        safe_unlink(tmp, ignore_errors=True)
         raise
     return path
 
 
 def _atomic_copy_file(source: Path, target: Path) -> Path:
+    from .compiler.fs_utils import safe_unlink
+
     source_res = source.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() and target.resolve() == source_res:
@@ -256,7 +254,7 @@ def _atomic_copy_file(source: Path, target: Path) -> Path:
             shutil.copyfileobj(in_stream, out_stream, length=1024 * 1024)
         _atomic_replace(tmp, target)
     except BaseException:
-        tmp.unlink(missing_ok=True)
+        safe_unlink(tmp, ignore_errors=True)
         raise
     return target
 

@@ -4020,7 +4020,8 @@ class MapEditor(QWidget):
         super().keyPressEvent(event)
 
     def _delete_selection_with_confirmation(self, selection: Selection) -> bool:
-        attached = self.controller.attached_routes_for_selection(selection)
+        sym = self.symmetry_mode
+        attached = self.controller.attached_routes_for_selection(selection, symmetry_mode=sym)
         cascade = False
         if attached:
             from PySide6.QtWidgets import QMessageBox
@@ -4028,10 +4029,11 @@ class MapEditor(QWidget):
             kind_label = "resource" if selection.kind is SelectionKind.RESOURCE else "junction"
             count = len(attached)
             plural = "s" if count != 1 else ""
+            sym_note = " (including symmetric counterpart)" if sym is not SymmetryMode.OFF else ""
             answer = QMessageBox.question(
                 self,
                 f"Delete {kind_label} with attached routes?",
-                f"{selection.object_id} has {count} attached route{plural}.\n"
+                f"{selection.object_id}{sym_note} has {count} attached route{plural}.\n"
                 f"Delete the {kind_label} together with its attached route{plural}?\n\n"
                 "(You can undo this with Ctrl+Z.)",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
@@ -4041,7 +4043,9 @@ class MapEditor(QWidget):
                 self.message.emit("Deletion cancelled.")
                 return False
             cascade = True
-        if not self._try(lambda: self.controller.delete_selection(selection, cascade_routes=cascade)):
+        if not self._try(
+            lambda: self.controller.delete_selection(selection, cascade_routes=cascade, symmetry_mode=sym)
+        ):
             return False
         if cascade:
             count = len(attached)
@@ -4633,7 +4637,7 @@ class MapEditor(QWidget):
         if selection is None:
             return
         if self._delete_selection_with_confirmation(selection):
-            if self.selection == selection:
+            if self.selection is not None and not self.controller.selection_exists(self.selection):
                 self._set_selection(None)
             if selection.kind is not SelectionKind.PROP:
                 self.layout_edited.emit()

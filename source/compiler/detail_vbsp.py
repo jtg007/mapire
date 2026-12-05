@@ -19,6 +19,7 @@ import re
 import tempfile
 
 from .errors import CompileRequestError
+from .fs_utils import atomic_replace, safe_unlink
 
 DETAIL_VBSP_NAME = "detail_tg.vbsp"
 # %detailtype names referenced by generated grass/valley blend materials.
@@ -318,9 +319,15 @@ def install_detail_vbsp(
         if target.is_file() and target.read_text(encoding="utf-8", errors="replace") == content:
             return target
         descriptor, temporary = tempfile.mkstemp(prefix=f".{DETAIL_VBSP_NAME}.", dir=game_path)
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-        os.replace(temporary, target)
+        temporary_path = Path(temporary)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(content)
+            atomic_replace(temporary_path, target)
+            temporary_path = None
+        finally:
+            if temporary_path is not None:
+                safe_unlink(temporary_path, ignore_errors=True)
     except OSError as error:
         raise CompileRequestError("detail_vbsp_write_failed", f"cannot write {target}: {error}") from error
     return target

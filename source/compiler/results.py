@@ -52,6 +52,7 @@ class CompileResult:
     output_bsp_path: Path | None
     duration_seconds: float
     diagnostics: tuple[CompileDiagnostic, ...]
+    cancelled: bool = False
 
 
 @dataclass(frozen=True)
@@ -68,3 +69,4 @@ class LightingCompileResult:
     output_bsp_path: Path | None
     duration_seconds: float
     diagnostics: tuple[CompileDiagnostic, ...]
+    cancelled: bool = False

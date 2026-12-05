@@ -90,6 +90,19 @@ def test_trees_stand_in_woods_not_alone(world) -> None:
     assert float(np.mean(distance.min(axis=1) <= WOOD_LINK_HU)) >= 0.95
 
 
+def test_non_field_trees_form_compact_groves(world) -> None:
+    state, field, _drivable = world
+    if state.terrain_settings.style is TerrainStyle.MESA:
+        pytest.skip("single dead trees are the desert look")
+    trees = np.array([(p.x, p.y) for p in propose_props(state, field) if p.kind_id in TREE_KINDS and p.zone != "field"])
+    assert len(trees) >= 30
+    distance = np.hypot(*(trees[:, None] - trees[None]).transpose(2, 0, 1))
+    np.fill_diagonal(distance, np.inf)
+    sorted_d = np.sort(distance, axis=1)
+    assert float(np.median(sorted_d[:, 2])) <= 600.0
+    assert float(np.mean((distance <= 500.0).sum(axis=1))) >= 2.0
+
+
 def test_amounts_are_nested_per_kind_and_leave_rocks_alone(world) -> None:
     state, field, _drivable = world
     previous: set[str] = set()

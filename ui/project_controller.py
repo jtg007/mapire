@@ -1464,33 +1464,209 @@ class ProjectController:
             return self.execute(MoveRoute(selection.object_id, delta_x, delta_y))
         raise ValueError(f"unsupported selection kind: {selection.kind}")
 
-    def attached_routes_for_selection(self, selection: Selection) -> tuple[Route, ...]:
-        """Return all routes attached to a resource or junction selection."""
+    def selection_exists(self, selection: Selection) -> bool:
+        """Return True when the object referenced by ``selection`` still exists in the draft state."""
 
         if selection.kind is SelectionKind.RESOURCE:
-            endpoint = RouteEndpoint.resource(selection.object_id)
+            return any(r.resource_id == selection.object_id for r in self.draft_state.resources)
+        if selection.kind is SelectionKind.BUILD_PLOT:
+            return any(p.plot_id == selection.object_id for p in self.draft_state.build_plots)
+        if selection.kind is SelectionKind.JUNCTION:
+            return any(j.junction_id == selection.object_id for j in self.draft_state.junctions)
+        if selection.kind is SelectionKind.ROUTE:
+            return any(r.route_id == selection.object_id for r in self.draft_state.routes)
+        if selection.kind is SelectionKind.PROP:
+            return any(p.prop_id == selection.object_id for p in self.props_for_edit())
+        if selection.kind is SelectionKind.BASE:
+            if selection.object_id == Faction.BE.value:
+                return self.draft_state.be_base is not None
+            if selection.object_id == Faction.NF.value:
+                return self.draft_state.nf_base is not None
+        return False
+
+    def _symmetric_partner_ids(
+        self,
+        selection: Selection,
+        symmetry_mode: SymmetryMode,
+    ) -> tuple[str, ...]:
+        """Return distinct mirrored partner IDs for ``selection`` under ``symmetry_mode``."""
+
+        if symmetry_mode is SymmetryMode.OFF:
+            return ()
+        from core.symmetry import find_symmetric_routes, symmetric_points
+
+        if selection.kind is SelectionKind.ROUTE:
+            return tuple(
+                r.route_id
+                for r in find_symmetric_routes(self.draft_state, selection.object_id, symmetry_mode)
+            )
+
+        if selection.kind is SelectionKind.BUILD_PLOT:
+            primary = next((p for p in self.draft_state.build_plots if p.plot_id == selection.object_id), None)
+            if primary is None:
+                return ()
+            tol = max(256.0, 0.25 * float(primary.radius_hu))
+            tol_sq = tol * tol
+            used = {primary.plot_id}
+            partners: list[str] = []
+            for pt in symmetric_points(Point2D(primary.x, primary.y), symmetry_mode):
+                best = min(
+                    (
+                        p
+                        for p in self.draft_state.build_plots
+                        if p.plot_id not in used
+                        and ((p.x - pt.x) ** 2 + (p.y - pt.y) ** 2) <= tol_sq
+                    ),
+                    key=lambda p: (
+                        (p.x - pt.x) ** 2 + (p.y - pt.y) ** 2,
+                        0 if (primary.faction is not None and p.faction is not primary.faction) else 1,
+                    ),
+                    default=None,
+                )
+                if best is not None:
+                    used.add(best.plot_id)
+                    partners.append(best.plot_id)
+            return tuple(partners)
+
+        if selection.kind is SelectionKind.RESOURCE:
+            primary = next((r for r in self.draft_state.resources if r.resource_id == selection.object_id), None)
+            if primary is None:
+                return ()
+            tol_sq = 256.0 ** 2
+            used = {primary.resource_id}
+            partners = []
+            for pt in symmetric_points(Point2D(primary.x, primary.y), symmetry_mode):
+                best = min(
+                    (
+                        r
+                        for r in self.draft_state.resources
+                        if r.resource_id not in used
+                        and ((r.x - pt.x) ** 2 + (r.y - pt.y) ** 2) <= tol_sq
+                    ),
+                    key=lambda r: (r.x - pt.x) ** 2 + (r.y - pt.y) ** 2,
+                    default=None,
+                )
+                if best is not None:
+                    used.add(best.resource_id)
+                    partners.append(best.resource_id)
+            return tuple(partners)
+
+        if selection.kind is SelectionKind.JUNCTION:
+            primary = next((j for j in self.draft_state.junctions if j.junction_id == selection.object_id), None)
+            if primary is None:
+                return ()
+            tol_sq = 256.0 ** 2
+            used = {primary.junction_id}
+            partners = []
+            for pt in symmetric_points(Point2D(primary.x, primary.y), symmetry_mode):
+                best = min(
+                    (
+                        j
+                        for j in self.draft_state.junctions
+                        if j.junction_id not in used
+                        and ((j.x - pt.x) ** 2 + (j.y - pt.y) ** 2) <= tol_sq
+                    ),
+                    key=lambda j: (j.x - pt.x) ** 2 + (j.y - pt.y) ** 2,
+                    default=None,
+                )
+                if best is not None:
+                    used.add(best.junction_id)
+                    partners.append(best.junction_id)
+            return tuple(partners)
+
+        if selection.kind is SelectionKind.PROP:
+            is_manual = any(p.prop_id == selection.object_id for p in self.draft_state.manual_props)
+            pool = self.draft_state.manual_props if is_manual else self.props_for_edit()
+            primary = next((p for p in pool if p.prop_id == selection.object_id), None)
+            if primary is None:
+                return ()
+            tol_sq = 256.0 ** 2
+            used = {primary.prop_id}
+            partners = []
+            for pt in symmetric_points(Point2D(primary.x, primary.y), symmetry_mode):
+                best = min(
+                    (
+                        p
+                        for p in pool
+                        if p.prop_id not in used
+                        and ((p.x - pt.x) ** 2 + (p.y - pt.y) ** 2) <= tol_sq
+                        and (is_manual or p.prop_id.startswith("generated:"))
+                    ),
+                    key=lambda p: (
+                        0 if p.kind_id == primary.kind_id else 1,
+                        (p.x - pt.x) ** 2 + (p.y - pt.y) ** 2,
+                    ),
+                    default=None,
+                )
+                if best is not None:
+                    used.add(best.prop_id)
+                    partners.append(best.prop_id)
+            return tuple(partners)
+
+        return ()
+
+    def attached_routes_for_selection(
+        self,
+        selection: Selection,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> tuple[Route, ...]:
+        """Return all routes attached to a resource or junction selection (plus symmetric partners)."""
+
+        partner_ids = self._symmetric_partner_ids(selection, symmetry_mode)
+        all_ids = (selection.object_id, *partner_ids)
+        if selection.kind is SelectionKind.RESOURCE:
+            endpoints = {RouteEndpoint.resource(oid) for oid in all_ids}
         elif selection.kind is SelectionKind.JUNCTION:
-            endpoint = RouteEndpoint.junction(selection.object_id)
+            endpoints = {RouteEndpoint.junction(oid) for oid in all_ids}
         else:
             return ()
-        return tuple(
-            route
-            for route in self.draft_state.routes
-            if route.start_endpoint == endpoint or route.end_endpoint == endpoint
-        )
+        seen: set[str] = set()
+        result: list[Route] = []
+        for route in self.draft_state.routes:
+            if (route.start_endpoint in endpoints or route.end_endpoint in endpoints) and route.route_id not in seen:
+                seen.add(route.route_id)
+                result.append(route)
+        return tuple(result)
 
-    def delete_selection(self, selection: Selection, *, cascade_routes: bool = False) -> ProjectState:
+    def delete_selection(
+        self,
+        selection: Selection,
+        *,
+        cascade_routes: bool = False,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        partner_ids = self._symmetric_partner_ids(selection, symmetry_mode)
+        all_ids = (selection.object_id, *partner_ids)
         if selection.kind is SelectionKind.RESOURCE:
-            return self.remove_resource(selection.object_id, cascade_routes=cascade_routes)
-        if selection.kind is SelectionKind.BUILD_PLOT:
-            return self.remove_build_plot(selection.object_id)
-        if selection.kind is SelectionKind.PROP:
-            return self.remove_prop(selection.object_id)
-        if selection.kind is SelectionKind.JUNCTION:
-            return self.remove_junction(selection.object_id, cascade_routes=cascade_routes)
-        if selection.kind is SelectionKind.ROUTE:
-            return self.remove_route(selection.object_id)
-        raise ValueError("bases cannot be deleted in Phase 3")
+            commands: tuple[Command, ...] = tuple(
+                RemoveResource(rid, cascade_routes=cascade_routes) for rid in all_ids
+            )
+        elif selection.kind is SelectionKind.BUILD_PLOT:
+            commands = tuple(RemoveBuildPlot(pid) for pid in all_ids)
+        elif selection.kind is SelectionKind.PROP:
+            manual_ids = {item.prop_id for item in self.draft_state.manual_props}
+            cmd_list: list[Command] = []
+            for pid in all_ids:
+                if pid in manual_ids:
+                    cmd_list.append(RemoveManualProp(pid))
+                elif pid.startswith("generated:"):
+                    self.prop(pid)
+                    cmd_list.append(SetGeneratedPropOverride(pid, None))
+                else:
+                    cmd_list.append(RemoveManualProp(pid))
+            commands = tuple(cmd_list)
+        elif selection.kind is SelectionKind.JUNCTION:
+            commands = tuple(
+                RemoveJunction(jid, cascade_routes=cascade_routes) for jid in all_ids
+            )
+        elif selection.kind is SelectionKind.ROUTE:
+            commands = tuple(RemoveRoute(rid) for rid in all_ids)
+        else:
+            raise ValueError("bases cannot be deleted in Phase 3")
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(commands))
 
     def build_plot(self, plot_id: str) -> BuildPlot:
         return next(plot for plot in self.draft_state.build_plots if plot.plot_id == plot_id)
