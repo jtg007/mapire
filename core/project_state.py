@@ -7,6 +7,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from .layout import Base, BuildPlot, GeneratedPropOverride, Junction, ManualProp, Resource, Route
+from .prop_zones import FoliageEraseStroke, PropZone
 from .skybox_settings import SkyboxSettings
 from .terrain_settings import TerrainAnalysisSettings, TerrainSettings
 from .texture_settings import TextureSettings
@@ -65,6 +66,9 @@ class ProjectState:
     # Non-destructive texture slot overrides, presets & paint layer; None = profile defaults.
     textures: TextureSettings | None = None
     generated_prop_overrides: tuple[GeneratedPropOverride, ...] = field(default_factory=tuple)
+    # V2 polygon foliage/rock/exclusion zones and non-destructive foliage erase strokes (outside generation_inputs).
+    prop_zones: tuple[PropZone, ...] = field(default_factory=tuple)
+    foliage_erase_strokes: tuple[FoliageEraseStroke, ...] = field(default_factory=tuple)
     # What each team starts a match with (``emp_info_params``: reinforcements and resources); equal for both teams.
     starting_tickets: int = 400
     starting_resources: int = 1000
@@ -82,6 +86,10 @@ class ProjectState:
             object.__setattr__(self, "manual_props", tuple(self.manual_props))
         if isinstance(self.generated_prop_overrides, (list, tuple)):
             object.__setattr__(self, "generated_prop_overrides", tuple(self.generated_prop_overrides))
+        if isinstance(self.prop_zones, (list, tuple)):
+            object.__setattr__(self, "prop_zones", tuple(self.prop_zones))
+        if isinstance(self.foliage_erase_strokes, (list, tuple)):
+            object.__setattr__(self, "foliage_erase_strokes", tuple(self.foliage_erase_strokes))
 
     @property
     def terrain(self) -> "TerrainResult | None":

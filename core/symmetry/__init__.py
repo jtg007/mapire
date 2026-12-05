@@ -36,6 +36,8 @@ from .geometry import (
     resolve_symmetry_mode,
     symmetric_point,
     symmetric_points,
+    symmetric_polylines,
+    symmetric_transforms,
     symmetric_yaw,
     transform_point,
 )
@@ -77,6 +79,8 @@ __all__ = [
     "resolve_symmetry_mode",
     "symmetric_point",
     "symmetric_points",
+    "symmetric_polylines",
+    "symmetric_transforms",
     "symmetric_yaw",
     "transform_point",
 ]

@@ -22,10 +22,22 @@ from .layout import (
     RouteType,
 )
 from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, ProjectState
+from .prop_zones import (
+    FoliageEraseStroke,
+    PROP_ZONE_DENSITY_RANGE,
+    PropZone,
+    PropZoneKind,
+)
 from .skybox_settings import SkyboxSettings
 from .terrain.heightfield import HeightField
 from .terrain.results import TerrainResult
 from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WallShape
+from .texture_paint import (
+    TEXTURE_PAINT_HARDNESS_RANGE,
+    TEXTURE_PAINT_STRENGTH_RANGE,
+    TexturePaintMode,
+    TexturePaintStroke,
+)
 from .texture_settings import (
     ALTITUDE_BLEND_RANGE,
     GROUND_NOISE_RANGE,
@@ -136,7 +148,35 @@ def _validate_build_plots(plots: object, issues: list[ValidationIssue]) -> None:
             issues.append(ValidationIssue("invalid_faction", f"{path}.faction", "must be None or a Faction"))
 
 
-_ALLOWED_PROP_KINDS = frozenset({"tree", "tree_small", "rock_large", "rock_medium", "bush"})
+_ALLOWED_PROP_KINDS = frozenset({"tree", "tree_small", "rock_large", "rock_medium", "bush", "cliff_rock"})
+_BANNED_MODEL_PATTERNS: tuple[str, ...] = (
+    "lighttree04a.mdl",
+    "lighttree04b.mdl",
+    "lighttree04c.mdl",
+    "palms/palm01.mdl",
+    "palms/palm02.mdl",
+    "palms/palm03.mdl",
+    "palms/palm04.mdl",
+    "lake/spruce_",
+    "shrubs/bigbush1a.mdl",
+    "imp_crateammo.mdl",
+)
+
+
+def _is_valid_prop_model_path(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    if any(ch in value for ch in ('"', "\r", "\n", "\t", "\0")):
+        return False
+    clean = value.strip().replace("\\", "/").lstrip("/").lower()
+    if not clean or not clean.endswith(".mdl"):
+        return False
+    parts = clean.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    if any(bad in clean for bad in _BANNED_MODEL_PATTERNS):
+        return False
+    return True
 
 
 def _validate_manual_prop(prop: object, path: str, issues: list[ValidationIssue]) -> None:
@@ -152,6 +192,64 @@ def _validate_manual_prop(prop: object, path: str, issues: list[ValidationIssue]
             issues.append(ValidationIssue("non_finite_coordinate", f"{path}.{axis}", "expected a finite number"))
     if isinstance(prop.variant, bool) or not isinstance(prop.variant, int) or prop.variant < 0:
         issues.append(ValidationIssue("invalid_variant", f"{path}.variant", "must be an integer >= 0"))
+    if prop.model_path is not None and not _is_valid_prop_model_path(prop.model_path):
+        issues.append(
+            ValidationIssue(
+                "invalid_model_path",
+                f"{path}.model_path",
+                f"invalid or banned prop model path {prop.model_path!r}",
+            )
+        )
+
+
+def _validate_prop_zones(zones: object, issues: list[ValidationIssue]) -> None:
+    if not isinstance(zones, Sequence) or isinstance(zones, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "prop_zones", "expected a sequence of PropZone values"))
+        return
+    ids: set[str] = set()
+    lo_d, hi_d = PROP_ZONE_DENSITY_RANGE
+    for idx, zone in enumerate(zones):
+        path = f"prop_zones[{idx}]"
+        if not isinstance(zone, PropZone):
+            issues.append(ValidationIssue("invalid_type", path, "expected a PropZone"))
+            continue
+        if not _is_non_empty_string(zone.zone_id):
+            issues.append(ValidationIssue("invalid_id", f"{path}.zone_id", "must be a non-empty string"))
+        elif zone.zone_id in ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.zone_id", "prop zone ID is already in use"))
+        else:
+            ids.add(zone.zone_id)
+        if not isinstance(zone.kind, PropZoneKind):
+            issues.append(ValidationIssue("invalid_enum", f"{path}.kind", "unsupported prop zone kind"))
+        if not isinstance(zone.points, tuple) or len(zone.points) < 3:
+            issues.append(ValidationIssue("too_few_points", f"{path}.points", "prop zone polygon needs >= 3 points"))
+        else:
+            for p_idx, pt in enumerate(zone.points):
+                _validate_point(pt, f"{path}.points[{p_idx}]", issues)
+        if not _is_finite_number(zone.density) or not (lo_d <= float(zone.density) <= hi_d):
+            issues.append(ValidationIssue("invalid_prop_zone", f"{path}.density", f"must lie in [{lo_d}, {hi_d}]"))
+        if isinstance(zone.seed_offset, bool) or not isinstance(zone.seed_offset, int):
+            issues.append(ValidationIssue("invalid_type", f"{path}.seed_offset", "must be an integer"))
+
+
+def _validate_foliage_erase_strokes(strokes: object, issues: list[ValidationIssue]) -> None:
+    if not isinstance(strokes, Sequence) or isinstance(strokes, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "foliage_erase_strokes", "expected a sequence"))
+        return
+    for idx, stroke in enumerate(strokes):
+        path = f"foliage_erase_strokes[{idx}]"
+        if not isinstance(stroke, FoliageEraseStroke):
+            issues.append(ValidationIssue("invalid_type", path, "expected a FoliageEraseStroke"))
+            continue
+        if not isinstance(stroke.points, tuple) or not stroke.points:
+            issues.append(ValidationIssue("invalid_erase_stroke", f"{path}.points", "must have at least one Point2D"))
+        else:
+            for p_idx, pt in enumerate(stroke.points):
+                _validate_point(pt, f"{path}.points[{p_idx}]", issues)
+        if not _is_finite_number(stroke.radius_hu) or float(stroke.radius_hu) <= 0.0:
+            issues.append(ValidationIssue("invalid_radius", f"{path}.radius_hu", "must be a finite number > 0"))
+        if not isinstance(stroke.kinds, tuple) or not all(isinstance(k, str) and k in _ALLOWED_PROP_KINDS for k in stroke.kinds):
+            issues.append(ValidationIssue("invalid_prop_kind", f"{path}.kinds", "unsupported kind filter"))
 
 
 def _validate_manual_props(manual_props: object, issues: list[ValidationIssue]) -> None:
@@ -400,6 +498,8 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
     _validate_build_plots(state.build_plots, issues)
     _validate_manual_props(state.manual_props, issues)
     _validate_generated_prop_overrides(state.generated_prop_overrides, issues)
+    _validate_prop_zones(state.prop_zones, issues)
+    _validate_foliage_erase_strokes(state.foliage_erase_strokes, issues)
     used_ids = set(resource_ids)
     _validate_routes(
         state.routes,
@@ -553,6 +653,8 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                     issues.append(ValidationIssue("invalid_enum", f"{s_path}.kind", "unsupported sculpt kind"))
                 if not isinstance(stroke.points, tuple) or not stroke.points:
                     issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.points", "must have at least one Point2D"))
+                elif stroke.kind is SculptKind.RAMP and len(stroke.points) < 2:
+                    issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.points", "ramp strokes require at least two endpoints (A -> B)"))
                 else:
                     for p_index, pt in enumerate(stroke.points):
                         _validate_point(pt, f"{s_path}.points[{p_index}]", issues)
@@ -719,6 +821,30 @@ def _validate_textures(textures: object, issues: list[ValidationIssue]) -> None:
         else:
             for code, field_name, message in atmos.issues():
                 issues.append(ValidationIssue(code, f"textures.atmosphere.{field_name}", message))
+    paint_strokes = textures.paint_strokes
+    if not isinstance(paint_strokes, tuple):
+        issues.append(ValidationIssue("invalid_type", "textures.paint_strokes", "expected a tuple of TexturePaintStroke"))
+    else:
+        for idx, stroke in enumerate(paint_strokes):
+            sp = f"textures.paint_strokes[{idx}]"
+            if not isinstance(stroke, TexturePaintStroke):
+                issues.append(ValidationIssue("invalid_type", sp, "expected a TexturePaintStroke"))
+                continue
+            if not isinstance(stroke.mode, TexturePaintMode):
+                issues.append(ValidationIssue("invalid_enum", f"{sp}.mode", "unsupported texture paint mode"))
+            if not isinstance(stroke.points, tuple) or not stroke.points:
+                issues.append(ValidationIssue("invalid_paint_stroke", f"{sp}.points", "must have at least one Point2D"))
+            else:
+                for p_idx, pt in enumerate(stroke.points):
+                    _validate_point(pt, f"{sp}.points[{p_idx}]", issues)
+            if not _is_finite_number(stroke.radius_hu) or float(stroke.radius_hu) <= 0.0:
+                issues.append(ValidationIssue("invalid_radius", f"{sp}.radius_hu", "must be a finite number > 0"))
+            lo_s, hi_s = TEXTURE_PAINT_STRENGTH_RANGE
+            if not _is_finite_number(stroke.strength) or not (lo_s <= float(stroke.strength) <= hi_s):
+                issues.append(ValidationIssue("invalid_paint_stroke", f"{sp}.strength", f"must lie in [{lo_s}, {hi_s}]"))
+            lo_h, hi_h = TEXTURE_PAINT_HARDNESS_RANGE
+            if not _is_finite_number(stroke.hardness) or not (lo_h <= float(stroke.hardness) <= hi_h):
+                issues.append(ValidationIssue("invalid_paint_stroke", f"{sp}.hardness", f"must lie in [{lo_h}, {hi_h}]"))
 
 
 DEFAULT_RAMP_FEASIBILITY_MAX_SLOPE_DEG = 30.0

@@ -30,6 +30,7 @@ from .base_dressing import BaseDressingAnchor, build_base_dressing_entities, emb
 from .bsp_budget import estimate_generated_usage
 from .displacement.alpha import (
     altitude_alpha_mask,
+    apply_texture_paint_to_fields,
     base_apron_alpha_mask,
     beach_sand_alpha_mask,
     building_foundation_apron_alpha_mask,
@@ -958,6 +959,25 @@ def starter_surface(
         profile.path_material if path_mask is not None else dirt_material
     )
     resolved_main = surface_material if path_mask is None else profile.path_offroad_material
+    paint_strokes = project_state.textures.paint_strokes if project_state.textures is not None else ()
+    if paint_strokes:
+        effective_alpha, resolved_path_mask, path_alpha = apply_texture_paint_to_fields(
+            field,
+            effective_alpha,
+            resolved_path_mask,
+            path_alpha,
+            paint_strokes,
+        )
+        if resolved_path_mask is not None and resolved_path_material is None:
+            resolved_path_material = (
+                slots.path_material
+                if slots is not None and slots.path_material is not None
+                else (
+                    SEAMLESS_COAST_SAND_GRASS_MATERIAL
+                    if water_level_hu is not None
+                    else profile.ground_dirt_material
+                )
+            )
     if slots is not None:
         if slots.main_material is not None:
             resolved_main = resolve_seamless_material(
@@ -1926,6 +1946,11 @@ def build_empires_starter_document(
     )
     warnings.extend(limit_estimate.warnings())
     warnings.extend(factory_warnings)
+    if max(float(project_state.map_width_hu), float(project_state.map_height_hu)) > 32640.0:
+        warnings.append(
+            "Map dimension exceeds 32640 HU: Source VBSP's HashVec rejects brush/displacement vertices at ±16384 HU. "
+            "Use <= 32640 HU (recommended 32000 or 32512 HU) for reliable VBSP compiles."
+        )
     omitted = len(project_state.resources) - len(extra_resources)
     if omitted > 0:
         warnings.append(

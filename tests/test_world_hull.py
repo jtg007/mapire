@@ -181,3 +181,44 @@ def test_export_texture_frames_are_tangent_for_underlays_and_both_hulls() -> Non
                     assert u_scale == 0.25 and 0.25 / 8.0 - 1e-4 <= v_scale < 0.25
                     assert abs(np.linalg.norm(u) - 1.0) < 1e-3 and abs(np.linalg.norm(v) - 1.0) < 1e-3
                     assert abs(np.dot(u, v)) < 1e-3
+
+
+def test_large_map_world_hull_stays_strictly_below_vbsp_hashvec_limit() -> None:
+    from source.world_hull import SOURCE_MAX_COORD_HU
+
+    for size_hu in (32512.0, 32640.0, 32768.0):
+        field = HeightField(np.full((9, 9), 256.0, dtype=np.float64), size_hu, size_hu)
+        hull = build_world_hull(
+            field,
+            BorderStyle.ROCK_EDGE,
+            first_id=10,
+            visgroup_id=5,
+            tiles_x=4,
+            tiles_y=4,
+            seamless_skybox_rim=True,
+        )
+        assert hull
+        for solid in hull:
+            xs, ys, zs = _bounds(solid)
+            assert -SOURCE_MAX_COORD_HU <= xs[0] < xs[1] <= SOURCE_MAX_COORD_HU < 16384.0
+            assert -SOURCE_MAX_COORD_HU <= ys[0] < ys[1] <= SOURCE_MAX_COORD_HU < 16384.0
+            assert -SOURCE_MAX_COORD_HU <= zs[0] < zs[1] <= SOURCE_MAX_COORD_HU < 16384.0
+
+
+def test_starter_export_warns_when_dimension_exceeds_32640_hu() -> None:
+    from core import Base, Faction, ProjectState, TerrainSettings, TerrainStyle
+
+    state = ProjectState(
+        map_name="huge_32768_warn",
+        map_width_hu=32768.0,
+        map_height_hu=32768.0,
+        seed=11,
+        be_base=Base(Faction.BE, -10000.0, -6000.0),
+        nf_base=Base(Faction.NF, 10000.0, 6000.0),
+        terrain_settings=TerrainSettings(style=TerrainStyle.FLAT),
+    )
+    terrain = generate_terrain(state)
+    committed = replace(state, terrain_result=terrain)
+    result = build_empires_starter_document(committed, terrain, EmpiresStarterProfile(prop_density=0.0))
+    assert result.success
+    assert any("32640" in warning and "HashVec" in warning for warning in result.warnings)

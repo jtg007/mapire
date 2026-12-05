@@ -20,6 +20,7 @@ class EditorTool(str, Enum):
     CURVE_ROUTE = "CURVE ROUTE"
     WALKABILITY_ZONE = "WALKABILITY ZONE"
     SCULPT = "SCULPT"
+    TEXTURE_PAINT = "TEXTURE PAINT"
     MEASURE = "MEASURE"
     DELETE = "DELETE"
 
@@ -29,6 +30,7 @@ class SelectionKind(str, Enum):
     RESOURCE = "RESOURCE"
     BUILD_PLOT = "BUILD_PLOT"
     PROP = "PROP"
+    PROP_ZONE = "PROP_ZONE"
     JUNCTION = "JUNCTION"
     ROUTE = "ROUTE"
 
@@ -55,6 +57,10 @@ class Selection:
     @classmethod
     def prop(cls, prop_id: str) -> "Selection":
         return cls(SelectionKind.PROP, prop_id)
+
+    @classmethod
+    def prop_zone(cls, zone_id: str) -> "Selection":
+        return cls(SelectionKind.PROP_ZONE, zone_id)
 
     @classmethod
     def junction(cls, junction_id: str) -> "Selection":

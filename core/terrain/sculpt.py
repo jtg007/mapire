@@ -14,6 +14,7 @@ import numpy as np
 
 from ..layout import Point2D
 from ..terrain_settings import SculptKind, SculptStroke
+from .grade_ramp import apply_ramp_stroke, apply_roughen_stroke
 
 
 def _distance_to_polyline(
@@ -105,6 +106,11 @@ def apply_sculpt_stroke(
     stroke: SculptStroke,
 ) -> np.ndarray:
     """Return a new float64 height grid with one ``SculptStroke`` applied."""
+
+    if stroke.kind is SculptKind.RAMP:
+        return apply_ramp_stroke(values, world_width_hu, world_height_hu, stroke)
+    if stroke.kind is SculptKind.ROUGHEN:
+        return apply_roughen_stroke(values, world_width_hu, world_height_hu, stroke)
 
     result = np.array(values, dtype=np.float64, copy=True)
     if not stroke.points or stroke.radius_hu <= 0.0 or stroke.strength <= 0.0:

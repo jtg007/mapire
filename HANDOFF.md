@@ -153,34 +153,63 @@ Alle 6 dokumentierten Punkte aus den echten Ingame-Tests & Windows-Playtester-R�
 
 ---
 
-### NÄCHSTER SCHRITT → Welle 2 — Paket 2 (Session 2): Ramp-Brush, Texture-Alpha-Painting & V2-Foliage-Zonen / Erase-Brush / Prop-Picker
+### Welle 2 — Paket 2 (Session 2): Ramp-Brush, Texture-Alpha-Painting & V2-Foliage-Zonen / Erase-Brush / Prop-Picker — ABGESCHLOSSEN (2026-12-05)
 
-**Ziel:** Volle künstlerische Direktkontrolle im 2D- & 3D-V2-Editor unter strikter Wahrung von `Preview = Export`, Determinismus, Symmetrie (`180°`, `X`, `Y`, `4-way` auf Basis von `core.symmetry.symmetric_points`), Cross-Platform (Windows & Linux) und der Monolith-Grenze (< ~1.000 Zeilen pro neuem Modul).
+Alle 3 künstlerischen Direktkontroll-Bausteine sind modular (< 1.000 Zeilen je neuem Modul), cross-platform (Windows & Linux), mit voller Symmetrie (`180°`, `X`, `Y`, `4-way` `QUAD_XY`) und strikter `Preview = Export`-Parität umgesetzt:
 
-**Konkrete Bausteine für Welle 2 (Paket 2):**
-1. **Panzertauglicher Ramp-Brush & Roughen-Sculpt (`core/terrain/grade_ramp.py` + `core/terrain/sculpt.py`):**
-   - `SculptKind.RAMP` (Klick A → Ziehen B verbindet `z(A)` und `z(B)` mit einstellbarer Breite + C2-Böschungen; 2D/3D-Vorschau zeigt Live-Länge & Steigungswinkel farbcodiert grün ≤ 20° / gelb 20–28° / rot > 28°).
-   - `SculptKind.ROUGHEN` (deterministisches lokales fBm-Mikrorelief). Volle Symmetrie (`symmetric_points`) + Undo/Redo.
-2. **Nicht-destruktives 2D/3D Texture-Alpha-Painting (`core/texture_paint.py` + `core/texture_settings.py` + `core/serialization.py` + `source/empires_starter.py` + `source/displacement/alpha.py` + `source/preview_assets.py`):**
-   - Serialisierbare `TexturePaintStroke`-Liste auf `TextureSettings.paint_strokes` (außerhalb von `generation_inputs`, sodass Malen weder Heightfield noch Props invalidiert!).
-   - Pinselmodi: *Cliff/Rock malen*, *Grass/Floor wiederherstellen*, *Dirt/Gravel malen* und *Paint radieren*.
-   - Exakte `Preview = Export`-Parität über `starter_surface()` (speist VMF-Displacement-Alpha, 3D-GPU-Splat mit schnellem `update_splat_preview`-Drag-Pfad und 2D-Game-Look-Preview).
-3. **V2-Polygon-Wald-/Geröll-/Sperrzonen, direkter Foliage-Erase- & Prop-Spray-Brush + VPK-Prop-Browser (`core/prop_zones.py`, `ui/prop_brush_tool.py`, `ui/prop_picker_dialog.py`):**
-   - Polygon-Zonen (`forest`, `bush`, `rock`, `exclusion`) & Foliage-Erase-Brush im nativen V2-`ProjectState` (außerhalb `generation_inputs`, inkl. Symmetrie & 3600-Static-Prop-Deckel) — ersetzt Build-Plot-Workarounds zum Freiräumen von Lichtungen endgültig.
-   - Optionales explizites `model_path` auf `ManualProp` (`core/layout.py`) + durchsuchbarer 3D-Prop-Picker über alle auditierten Katalog-Modelle (`source/prop_catalog.py`) + Multi-Select-Verschieben/Drehen.
-4. **Tests & Session-Gate 2:**
-   - Neue Domain-Tests: `tests/test_grade_ramp.py`, `tests/test_texture_paint.py`, `tests/test_prop_zones.py` (inkl. Serialisierungs-Roundtrip & `Preview = Export`-Alpha-Parität).
-   - `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` komplett grün.
-   - Danach **pausieren** und `HANDOFF.md` für **Paket 3** aktualisieren.
-
-**Copy-&-Paste-Startprompt für Welle 2 (Paket 2):**
-> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1 und Welle 1 (alle 6 Playtester-Punkte) sind abgeschlossen. Setze jetzt ausschließlich **Welle 2 — Paket 2** (1. Ramp-/Roughen-Brush mit farbcodierter Steigungsvorschau, 2. nicht-destruktives 2D/3D Texture-Alpha-Painting mit `Preview = Export` über `starter_surface()`, 3. V2-Polygon-Foliage-Zonen, direkter Foliage-Erase-/Prop-Spray-Brush, `ManualProp.model_path`, durchsuchbarer 3D-VPK-Prop-Picker & Multi-Select-Move/Rotate) sauber modular (< 1.000 Zeilen pro neuem Modul, volle `180°`/`X`/`Y`/`4-way`-Symmetrie) um. Verifiziere mit neuen Domain-Tests (`test_grade_ramp.py`, `test_texture_paint.py`, `test_prop_zones.py`) und der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`), aktualisiere `HANDOFF.md` mit dem Übergabestand + Startprompt für Paket 3 und pausiere danach.
+1. **Panzertauglicher Ramp-Brush & Roughen-Sculpt (`core/terrain/grade_ramp.py`, `core/terrain_settings.py`, `core/terrain/sculpt.py`, `ui/map_overlay.py`, `ui/map_editor.py`, `ui/viewport_3d.py`):**
+   - `SculptKind.RAMP`: Klick A → Ziehen B verbindet `z(A)` und `z(B)` mit seitlich flachem Rampendeck (`RAMP_DECK_WIDTH_FRACTION = 0.56`), weichen C2-Quintic-Böschungen und Endübergängen; Live-2D/3D-Vorschau zeigt Länge, `ΔZ` und Steigungswinkel farbcodiert (grün ≤ 20° `Tank OK`, gelb 20–28° `Steep`, rot > 28° `Too steep!`). Validierung erzwingt ≥ 2 Endpunkte.
+   - `SculptKind.ROUGHEN`: Deterministisches D4-symmetrisches 3-Oktaven-fBm-Mikrorelief (bit-identisch über `180°`, `MIRROR_X`, `MIRROR_Y` und `QUAD_XY`).
+2. **Nicht-destruktives 2D/3D Texture-Alpha-Painting (`core/texture_paint.py`, `core/texture_settings.py`, `core/paint_and_zone_commands.py`, `core/serialization.py`, `source/displacement/alpha.py`, `source/empires_starter.py`, `source/preview_assets.py`, `ui/textures_panel.py`, `ui/map_editor.py`, `ui/viewport_3d.py`):**
+   - `TexturePaintStroke`-Liste auf `TextureSettings.paint_strokes` außerhalb von `generation_inputs` — Malen invalidiert weder Heightfield noch prozedurale Props. Legacy-Alias `BLEND_TO_SECOND` → `CLIFF_ROCK` bleibt abwärtskompatibel.
+   - Alle 4 Modi (`CLIFF_ROCK`, `GRASS_FLOOR`, `DIRT_GRAVEL`, `ERASE_PAINT`) fließen über `starter_surface()` 1:1 in den VMF-Displacement-Export, die 2D-Game-Look-Vorschau (`render_terrain_appearance`) und die 3D-GPU-Splat-Textur (inkl. schnellem Live-Drag-Pfad `_GLCanvas3D.update_splat_preview` + vorab geladenen Fallback-Path-Slots).
+   - Neues Werkzeug `EditorTool.TEXTURE_PAINT` (Shortcut `K`, eigener Einstieg im `TexturesPanel`, volle `180°`/`X`/`Y`/`4-way`-Symmetrie, atomares Undo/Redo).
+3. **V2-Polygon-Foliage-Zonen, Foliage-Erase- & Prop-Spray-Brush, `ManualProp.model_path`, 3D-VPK-Prop-Picker & Multi-Select (`core/prop_zones.py`, `core/layout.py`, `core/props.py`, `core/project_state.py`, `core/symmetry/geometry.py`, `source/prop_catalog.py`, `ui/prop_brush_tool.py`, `ui/prop_picker_dialog.py`, `ui/project_controller.py`, `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/main_window.py`):**
+   - Native Polygon-Zonen (`PropZoneKind`: `forest`, `bush`, `rock`, `exclusion`) und `FoliageEraseStroke` direkt auf `ProjectState` außerhalb von `generation_inputs` (deterministisch, wasser-/steigungsgeprüft, streng unter dem 3600-Static-Prop-Limit, exakte Parität zwischen `controller.prop_placements()` und `all_prop_placements()`).
+   - `ManualProp.model_path` (inkl. strikter Validierung gegen gebannte Broken-Modelle `lighttree04a/b/c`, `palms/palm01..04.mdl`, `lake/spruce_*`, `bigbush1a`, `imp_crateammo`, `$ssbump`-`skin 0` auf `rockcliff_cluster*`) mit 1:1 `Preview = Export`-Parität (`resolve_prop_instances` ↔ `build_prop_entities`, inkl. VRAD-Laubflags `disableselfshadowing 1` / `ignorenormals 1`).
+   - Durchsuchbarer 3D-VPK-Prop-Picker (`PropPickerDialog` + interaktive Turntable-`PropModelPreview3DWidget` über alle 38 auditierten Katalog-Modelle inkl. Multi-Kind-Filter `rock_large` / `cliff_rock`).
+   - Prop-Submodi `Place` / `Spray` / `Erase` / `Zone`, 2D-Marquee & 2D/3D-Shift-Multi-Select (`move_selections`, `rotate_prop_selections`, `update_prop_selections`, `delete_selections` jeweils als 1 atomarer Undo-Schritt).
+4. **Verifikation Paket 2 (Session-Gate 2 & Visuelle Vergleiche):**
+   - Neue Domain-Tests: `tests/test_grade_ramp.py` (5 Tests), `tests/test_texture_paint.py` (5 Tests), `tests/test_prop_zones.py` (6 Tests); `tests/test_wave2_props_speed.py` Digest für das neue optionale Feld `PropPlacement.model_path=None` aktualisiert (alle 600 prozeduralen Platzierungen bit-identisch verifiziert).
+   - Vollständige Test-Suite: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **1921 passed, 4 skipped** (0 failed).
+   - **Visuelle Vorher-/Nachher- & 2D/3D/Export-Vergleiche** mit echter Hardware-OpenGL-3.3-Vorschau + lokalen Empires-VPKs durchgeführt und pixelgenau geprüft:
+     1. **Ramp-Brush & Roughen:** Echte 71,2°-Canyon-Klippenwand auf 18,1° fahrbare Panzer-Rampe mit ebenem Deck & weichen C2-Böschungen geglättet + sichtbares D4-Mikrorelief.
+     2. **Texture-Alpha-Painting (`Preview = Export`):** `CLIFF_ROCK`, `ERASE_PAINT`-Aussparung, `DIRT_GRAVEL` und `GRASS_FLOOR` auf Felswand deckungsgleich in 3D-OpenGL, 2D-Game-Look und exportierter VMF-`starter_surface()`-Maske (ohne Heightfield-Rebuild).
+     3. **Prop-Zonen, Erase & explizite VPK-Modelle:** `EXCLUSION`-Lichtung, dichte `FOREST`-/`ROCK`-Polygonzonen (`600 → 608` Props) und explizit gepinnte StudioMDL-Props (`rappe_fir03.mdl`, `rockcliff_cluster02a.mdl` Skin 2) 1:1 in 3D & 2D.
+     4. **3D-VPK-Prop-Picker:** Live-Turntable-StudioMDL-Renderings, Hull-Maße, Filter & VRAD-Flags ohne Clipping/Scrollbars.
 
 ---
 
-### Danach geplant → Paket 3 (Session 3): Auto-VIS-Blocker, Compile-Profile, Rush-Timing-Analyse & Brücken/Bunker-Prefabs
+### In-Game 32×32k HDR-QA-Audit (Playtester-Check) — ABGESCHLOSSEN (2026-12-05)
 
-- `source/vis_optimization.py`: Automatische vergrabene `tools/toolsnodraw`-Kerne in Bergrücken (Weiterentwicklung von `tools/prepare_vis_blockers.py`) + sichere `func_viscluster` über offenen Talbecken.
-- `source/compiler/`: Compile-Profile `Fast Draft` (`vvis -fast` / `vrad -fast`) vs. `Final HDR Release` + expliziter 1-Klick-Button „Launch Map in Empires" (Windows & Linux).
-- `core/analysis/rush_timing.py`: Fahrzeit-/Rush-Asymmetrie-Analyse (Jeep / Heavy Tank / Infanterie BE vs. NF zu allen Resources).
-- `core/structures.py` + `source/structures_vmf.py`: Symmetriefähige Brücken-, Bunker- und Stützmauer-Prefabs (`func_detail` + verifizierte Props) inkl. 2D/3D-Vorschau und Starter-VMF-Export.
+Kritische Ingame-Abnahme in echtem **Empires DX9 HDR** (`tools/capture_map_views.py`, voller Wine-Compile `VBSP` + `VVIS` + `VRAD -both -StaticPropLighting -StaticPropPolys -textureshadows` + `Pakfile`) auf einer `32000×32000 HU` 3.5-Lane-Canyon-Karte (40–65 Spieler) ergab 4 echte High-End-Mängel, die alle behoben und im Vorher-/Nachher-Ingame-Vergleich verifiziert wurden:
+
+1. **Nebel & FarZ auf 32×32k (`source/compiler/lighting.py`):** Playtester nutzte noch `origin/main` vor Welle 1 (`fogend ~60–76k HU`, `farz "-1"`). Aktueller Stand emittiert synchronisierte `env_fog_controller` ↔ `sky_camera` (`fogstart=4200`, `fogend=24000`, `fogmaxdensity=0.7`, `farz=54272`) mit sauberem blauen Richtungsnebel bis in die 3D-Skybox ohne Far-Clip-Streifen.
+2. **Spielbare Tal-Wälder auf Großkarten > 600M HU² (`core/prop_distribution.py`, `core/props.py`):** Flächenskalierung `large_map_forest_scale`, reserviertes `cover`-Kandidatenbudget (≥ 800 Slots) und zonengewichtetes Ranking in `thin_placements` verhindern, dass unerreichbare Außenrand-`crest`-Bäume die spielbaren Tal-Copses verdrängen (Innenraum-Bäume `|x|,|y| ≤ 9000 HU` verdoppelt `120 → 262`, `cover`-Straßenrandwälder `0 → 110`).
+3. **Geerdete Canyon-Felsen statt „Stonehenge“-Platten & schneeweißem Stein (`source/prop_catalog.py`, `core/props.py`):** `temperate_canyon` `rock_large`/`rock_medium` nutzen nun 360°-gerundete `lake/rocklarge_*`/`rockmedium_var*`-Findlinge (ohne flachrückige `rockcliff_cluster02/03`-Platten mit `+60/+40/+20 HU` Z-Offset und ohne das in HDR schneeweiß leuchtende `misc/rock_large_000.mdl`); `CLIFF_BENCH_MAX_HEIGHT_FRACTION` auf `0.58` gesenkt, Steigungsschwellen verschärft (`>= 26°` Klippe, `>= 14°`/`>= 7°` Wandfuß) und `cliff_rock` hangabwärts ausgerichtet.
+4. **VBSP-Weltgrenze (`source/world_hull.py`, `source/empires_starter.py`):** Hull-Brushes strikt auf `±16352 HU` geklemmt (`< 16384 HU` VBSP-`HashVec`-Limit; realer VBSP-Compile bei `32640×32640 HU` mit `rc=0` verifiziert) inkl. expliziter Export-Warnung bei `> 32640 HU`.
+5. **Verifikation:** Neue Regressions-Tests in `tests/test_world_hull.py` und `tests/test_prop_distribution.py`, aktualisierter Referenz-Digest in `tests/test_wave2_props_speed.py`, volle Suite grün: **1924 passed, 4 skipped** (0 failed).
+
+---
+
+### NÄCHSTER SCHRITT → Paket 3 (Session 3): Auto-VIS-Blocker, Compile-Profile, Rush-Timing-Analyse & Brücken/Bunker-Prefabs
+
+**Ziel:** Professioneller Compile-/Performance-Workflow, Gameplay-Balance-Diagnostik und symmetrische Architektur-Prefabs — vollständig cross-platform (Windows & Linux), modular (< ~1.000 Zeilen pro neuem Modul), ohne Qt/Source-I/O in `core/` und unter Wahrung aller Hard-Source-Engine-Regeln (`AGENTS.md`).
+
+**Konkrete Bausteine für Paket 3:**
+1. **Automatische VIS-Optimierung (`source/vis_optimization.py`):**
+   - Vergrabene `tools/toolsnodraw`-Kerne in massiven Bergrücken/Klippen (Weiterentwicklung von `tools/prepare_vis_blockers.py`, integriert in die V2-Export-Pipeline) + sichere `func_viscluster`-Volumen über offenen Talbecken zur deutlichen Beschleunigung von `vvis` bei geringerer Ingame-Drawcall-Last.
+2. **Compile-Profile & „Launch Map in Empires" (`source/compiler/`, `ui/terrain_panel.py`, `ui/main_window.py`):**
+   - Auswahl zwischen `Fast Draft` (`vvis -fast` / `vrad -fast` für schnelle Iteration) und `Final HDR Release` (volle Beleuchtung/VIS).
+   - Expliziter 1-Klick-Button **„Launch Map in Empires"** (Windows & Linux sauber gekapselt, mit sicherer Validierung der gebauten/deployten BSP).
+3. **Rush-Timing- & Balance-Analyse (`core/analysis/rush_timing.py`, `ui/analysis_panel.py` / `ui/terrain_panel.py`):**
+   - Deterministische Fahr-/Laufzeit-Analyse für Jeep, Heavy Tank und Infanterie (BE vs. NF zu allen Resources und Mittelpunkten) inkl. Asymmetrie-Deltas und Warnungen.
+4. **Symmetriefähige Brücken-, Bunker- & Stützmauer-Prefabs (`core/structures.py`, `source/structures_vmf.py`, `ui/`):**
+   - Serialisierbare, symmetriefähige Prefab-Strukturen (`func_detail` + verifizierte Props) inkl. 2D/3D-Vorschau, Undo/Redo und sauberem Starter-VMF-Export (`Preview = Export`).
+5. **Tests & Session-Gate 3:**
+   - Neue Domain-Tests: `tests/test_vis_optimization.py`, `tests/test_compile_profiles.py`, `tests/test_rush_timing.py`, `tests/test_structures.py`.
+   - `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` komplett grün.
+   - Danach **pausieren** und `HANDOFF.md` abschließend aktualisieren.
+
+**Copy-&-Paste-Startprompt für Paket 3 (Session 3):**
+> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1, Welle 1 und Welle 2 (Paket 2 inkl. visueller 2D/3D/Export-Vergleiche) sind abgeschlossen. Setze jetzt ausschließlich **Paket 3 (Session 3)** (1. Auto-VIS-Blocker + `func_viscluster` in `source/vis_optimization.py`, 2. Compile-Profile `Fast Draft` vs. `Final HDR Release` + Cross-Platform-1-Klick-Button „Launch Map in Empires", 3. Rush-Timing-Analyse `core/analysis/rush_timing.py` für Jeep/Heavy Tank/Infanterie BE vs. NF, 4. symmetriefähige Brücken-/Bunker-/Stützmauer-Prefabs in `core/structures.py` & `source/structures_vmf.py` inkl. 2D/3D-Vorschau & Export) sauber modular (< 1.000 Zeilen pro neuem Modul, Windows & Linux kompatibel) um. Verifiziere mit neuen Domain-Tests, der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`) sowie visuellen Vergleichen und aktualisiere abschließend `HANDOFF.md`.

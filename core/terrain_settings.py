@@ -16,6 +16,8 @@ class SculptKind(Enum):
     FLATTEN = "FLATTEN"
     SMOOTH = "SMOOTH"
     PLATEAU = "PLATEAU"
+    RAMP = "RAMP"
+    ROUGHEN = "ROUGHEN"
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,10 @@ class SculptStroke:
       averaged terrain heights inside the brush radius.
     - ``PLATEAU``: creates a flat-topped plateau with a smooth outer ramp at
       ``target_height_hu`` (or ``ground(points[0]) + strength`` if ``None``).
+    - ``RAMP``: grades a laterally level tank-drivable ramp connecting ``z(points[0])``
+      to ``z(points[-1])`` (or ``target_height_hu``) with width ``radius_hu`` and C2 banks.
+    - ``ROUGHEN``: applies deterministic D4-symmetric local fBm micro-relief with peak
+      amplitude ``strength`` HU.
     """
 
     kind: SculptKind

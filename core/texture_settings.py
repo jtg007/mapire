@@ -19,6 +19,7 @@ from typing import Any
 
 from .app_paths import user_config_dir
 from .errors import CoreError, SerializationError
+from .texture_paint import TexturePaintMode, TexturePaintStroke
 
 SEAMLESS_REPEAT_HU_RANGE: tuple[float, float] = (64.0, 4096.0)
 DEFAULT_SEAMLESS_REPEAT_HU: float = 512.0
@@ -193,17 +194,20 @@ class TextureSlots:
 
 @dataclass(frozen=True)
 class TextureSettings:
-    """Complete non-destructive procedural texture, look, and optional biome atmosphere configuration."""
+    """Complete non-destructive procedural texture, look, paint, and optional biome atmosphere configuration."""
 
     slots: TextureSlots = field(default_factory=TextureSlots)
     look: TextureBlendLook = field(default_factory=TextureBlendLook)
     atmosphere: BiomeAtmosphere | None = None
     preset_key: str | None = None
+    paint_strokes: tuple[TexturePaintStroke, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         if isinstance(self.preset_key, str):
             stripped = self.preset_key.strip()
             object.__setattr__(self, "preset_key", stripped or None)
+        if isinstance(self.paint_strokes, (list, tuple)):
+            object.__setattr__(self, "paint_strokes", tuple(self.paint_strokes))
 
     def is_empty(self) -> bool:
         return (
@@ -211,6 +215,7 @@ class TextureSettings:
             and self.look.is_default()
             and self.atmosphere is None
             and self.preset_key is None
+            and not self.paint_strokes
         )
 
 

@@ -18,6 +18,10 @@ from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import format_float
 
 # The D-120 reference clearances and render heights are export-profile dimensions in HU.
+# VBSP's HashVec() indexes (coord + 16384) >> 3 in [0, 4095], so coord == +16384 triggers
+# "HashVec: point outside valid range". Keep all hull solids strictly inside ±16352 HU (32-HU grid).
+SOURCE_MAX_COORD_HU = 16352.0
+HULL_MIN_THICKNESS_HU = 16.0
 HULL_FLOOR_CLEARANCE_HU = 2048.0
 HULL_CEILING_CLEARANCE_HU = 8192.0
 HULL_THICKNESS_HU = 64.0
@@ -156,11 +160,16 @@ def build_world_hull(
 
     half_x = heightfield.world_width_hu / 2.0
     half_y = heightfield.world_height_hu / 2.0
-    outer_x = half_x + HULL_THICKNESS_HU
-    outer_y = half_y + HULL_THICKNESS_HU
+    # Clamp hull brushes strictly below Source VBSP's ±16384 HU HashVec limit so large maps up to
+    # 32640x32640 HU compile cleanly without "Brush bounds out of range" or "HashVec" errors.
+    # Maps <= 32576 HU keep the full 64 HU hull wall bit-identically.
+    outer_x = min(half_x + HULL_THICKNESS_HU, SOURCE_MAX_COORD_HU)
+    outer_y = min(half_y + HULL_THICKNESS_HU, SOURCE_MAX_COORD_HU)
+    inner_x = min(half_x, outer_x - HULL_MIN_THICKNESS_HU)
+    inner_y = min(half_y, outer_y - HULL_MIN_THICKNESS_HU)
     field = heightfield.values
-    floor = float(field.min()) - HULL_FLOOR_CLEARANCE_HU
-    ceiling = float(field.max()) + HULL_CEILING_CLEARANCE_HU
+    floor = max(float(field.min()) - HULL_FLOOR_CLEARANCE_HU, -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU)
+    ceiling = min(float(field.max()) + HULL_CEILING_CLEARANCE_HU, SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU)
     material, texture_scale = _BORDER_SURFACES[border_style]
     if border_material_override:
         material = border_material_override
@@ -181,10 +190,10 @@ def build_world_hull(
 
     if seamless_skybox_rim and border_style is BorderStyle.ROCK_EDGE:
         side_boxes = (
-            (-outer_x, outer_x, -outer_y, -half_y),
-            (-outer_x, outer_x, half_y, outer_y),
-            (-outer_x, -half_x, -half_y, half_y),
-            (half_x, outer_x, -half_y, half_y),
+            (-outer_x, outer_x, -outer_y, -inner_y),
+            (-outer_x, outer_x, inner_y, outer_y),
+            (-outer_x, -inner_x, -inner_y, inner_y),
+            (inner_x, outer_x, -inner_y, inner_y),
         )
         for x0, x1, y0, y1 in side_boxes:
             solid = box_solid(
@@ -243,8 +252,8 @@ def build_world_hull(
 
     edge_samples = (field[0, :], field[-1, :], field[:, 0], field[:, -1])
     if border_style is BorderStyle.ROCK_EDGE:
-        x = np.linspace(-half_x, half_x, tiles_x + 1)
-        y = np.linspace(-half_y, half_y, tiles_y + 1)
+        x = np.linspace(-inner_x, inner_x, tiles_x + 1)
+        y = np.linspace(-inner_y, inner_y, tiles_y + 1)
         south, north = (_rock_crest(edge, x) for edge in edge_samples[:2])
         west, east = (_rock_crest(edge, y) for edge in edge_samples[2:])
         south[0] = west[0] = max(south[0], west[0])
@@ -256,16 +265,16 @@ def build_world_hull(
         north = np.r_[north[0], north, north[-1]]
     else:
         height = max(float(edge.max()) for edge in edge_samples) + _FORTIFIED_REVEAL_HU
-        x, y = (-outer_x, outer_x), (-half_y, half_y)
+        x, y = (-outer_x, outer_x), (-inner_y, inner_y)
         south = north = west = east = (height, height)
 
     # The north and south runs fill the outer corners. Face order follows box_solid.
     open_set = set(open_water_edges)
     edges = (
-        ("south", True, -outer_y, -half_y, 4, x, south),
-        ("north", True, half_y, outer_y, 5, x, north),
-        ("west", False, -outer_x, -half_x, 3, y, west),
-        ("east", False, half_x, outer_x, 2, y, east),
+        ("south", True, -outer_y, -inner_y, 4, x, south),
+        ("north", True, inner_y, outer_y, 5, x, north),
+        ("west", False, -outer_x, -inner_x, 3, y, west),
+        ("east", False, inner_x, outer_x, 2, y, east),
     )
     opened_any_vista: set[int] = set()
     for edge_name, along_x, cross_start, cross_stop, inward, positions, crests in edges:
@@ -273,7 +282,7 @@ def build_world_hull(
             x0, x1, y0, y1 = (
                 (-outer_x, outer_x, cross_start, cross_stop)
                 if along_x
-                else (cross_start, cross_stop, -half_y, half_y)
+                else (cross_start, cross_stop, -inner_y, inner_y)
             )
             solid = box_solid(
                 next_id=first_id + 7 * len(hull),

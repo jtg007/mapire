@@ -18,6 +18,7 @@ from core.terrain.heightfield import GridSampling, HeightField
 from core.terrain.canyon import distance_to_routes
 from core.layout import EndpointKind, Point2D, Route
 from core.terrain.noise import smooth_value_noise
+from core.texture_paint import TexturePaintStroke, apply_texture_paint_strokes
 
 from ..errors import SourceExportError
 
@@ -69,6 +70,7 @@ def sample_alpha_tile(
 
 __all__ = [
     "altitude_alpha_mask",
+    "apply_texture_paint_to_fields",
     "base_apron_alpha_mask",
     "beach_sand_alpha_mask",
     "building_foundation_apron_alpha_mask",
@@ -524,3 +526,58 @@ def beach_sand_alpha_mask(
     submerged = values <= wl + 12.0
     slope_gate = np.where(submerged, 1.0, np.clip((float(max_slope_degrees) - slope_deg) / 7.0, 0.0, 1.0))
     return HeightField(np.clip(sand * slope_gate, 0.0, 1.0), heightfield.world_width_hu, heightfield.world_height_hu)
+
+
+def apply_texture_paint_to_fields(
+    heightfield: HeightField,
+    alpha_mask: HeightField | None,
+    path_mask: HeightField | None,
+    path_alpha_mask: HeightField | None,
+    strokes: tuple[TexturePaintStroke, ...],
+) -> tuple[HeightField, HeightField | None, HeightField | None]:
+    """Apply non-destructive ``TexturePaintStroke`` edits on ``heightfield``'s exact raster."""
+
+    rows, cols = heightfield.grid_height, heightfield.grid_width
+    w_hu, h_hu = heightfield.world_width_hu, heightfield.world_height_hu
+    if not strokes:
+        base_hf = (
+            alpha_mask
+            if alpha_mask is not None
+            else HeightField(np.zeros((rows, cols), dtype=np.float64), w_hu, h_hu)
+        )
+        return base_hf, path_mask, path_alpha_mask
+
+    def _to_grid(mask: HeightField | None) -> np.ndarray | None:
+        if mask is None:
+            return None
+        arr = np.asarray(mask.values, dtype=np.float64)
+        if mask.grid_width == cols and mask.grid_height == rows:
+            return arr
+        gx = np.linspace(0.0, float(mask.grid_width - 1), cols, dtype=np.float64)
+        gy = np.linspace(0.0, float(mask.grid_height - 1), rows, dtype=np.float64)
+        x0 = np.minimum(np.floor(gx).astype(np.intp), max(0, mask.grid_width - 2))
+        y0 = np.minimum(np.floor(gy).astype(np.intp), max(0, mask.grid_height - 2))
+        tx = gx - x0
+        ty = gy - y0
+        horiz = arr[:, x0] * (1.0 - tx) + arr[:, x0 + 1] * tx
+        return horiz[y0, :] * (1.0 - ty[:, None]) + horiz[y0 + 1, :] * ty[:, None]
+
+    base_alpha = _to_grid(alpha_mask)
+    if base_alpha is None:
+        base_alpha = np.zeros((rows, cols), dtype=np.float64)
+    base_path = _to_grid(path_mask)
+    base_path_alpha = _to_grid(path_alpha_mask) if path_alpha_mask is not None else base_path
+
+    out_alpha, out_path, out_path_alpha, _has_path = apply_texture_paint_strokes(
+        base_alpha,
+        base_path,
+        base_path_alpha,
+        w_hu,
+        h_hu,
+        strokes,
+    )
+    return (
+        HeightField(out_alpha, w_hu, h_hu),
+        HeightField(out_path, w_hu, h_hu) if out_path is not None else None,
+        HeightField(out_path_alpha, w_hu, h_hu) if out_path_alpha is not None else None,
+    )

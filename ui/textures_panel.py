@@ -142,6 +142,7 @@ class TexturesPanel(QWidget):
     """4th right-side workflow tab: biome presets (+ sky & light), 4 procedural Look sliders, slots & batch."""
 
     batch_requested = Signal()
+    paint_tool_requested = Signal()
     message = Signal(str)
 
     def __init__(
@@ -278,6 +279,25 @@ class TexturesPanel(QWidget):
         look_outer.addLayout(look_form)
         outer.addWidget(look_box)
 
+        # ---- 2b. Non-destructive 2D/3D Texture Paint Layer ----
+        self._paint_count_label = QLabel("0 strokes", self)
+        self._paint_count_label.setObjectName("hintLabel")
+        paint_box, paint_layout = inspector_section(self, "TEXTURE PAINT LAYER", self._paint_count_label, divider=True)
+        paint_row = QHBoxLayout()
+        paint_row.setContentsMargins(0, 0, 0, 0)
+        paint_row.setSpacing(6)
+        self.open_paint_brush_button = QPushButton("Paint Brush (K)", paint_box)
+        self.open_paint_brush_button.setObjectName("primaryButton")
+        self.open_paint_brush_button.setToolTip(
+            "Paint Cliff/Rock, Grass/Floor, Dirt/Gravel or Erase Paint directly in 2D & 3D without rebuilding terrain."
+        )
+        self.clear_paint_button = QPushButton("Clear paint", paint_box)
+        self.clear_paint_button.setToolTip("Remove all painted texture-alpha strokes (1 Undo step).")
+        paint_row.addWidget(self.open_paint_brush_button, 1)
+        paint_row.addWidget(self.clear_paint_button, 0)
+        paint_layout.addLayout(paint_row)
+        outer.addWidget(paint_box)
+
         # ---- 3. Standard Material Slots ----
         slots_box, s_layout = inspector_section(self, "MATERIAL SLOTS", divider=True)
         self.slot_rows: dict[str, _MaterialSlotRow] = {}
@@ -358,6 +378,8 @@ class TexturesPanel(QWidget):
         self.delete_preset_button.clicked.connect(self._delete_selected_preset)
         self.batch_button.clicked.connect(self.batch_requested)
         self.reset_all_button.clicked.connect(self._reset_all)
+        self.open_paint_brush_button.clicked.connect(self.paint_tool_requested)
+        self.clear_paint_button.clicked.connect(self._clear_paint_strokes)
         self.auto_seamless_check.toggled.connect(self._on_seamless_changed)
         self.seamless_repeat_spin.valueChanged.connect(self._on_seamless_changed)
         self.track_mode_combo.currentIndexChanged.connect(self._on_track_mode_changed)
@@ -567,6 +589,9 @@ class TexturesPanel(QWidget):
             eff_repeat = DEFAULT_SEAMLESS_REPEAT_HU if slots.seamless_repeat_hu is None else float(slots.seamless_repeat_hu)
             self.seamless_scale_label.setText(f"$seamless_scale = {1.0 / eff_repeat:.7f}")
             self.reset_all_button.setEnabled(textures is not None and not textures.is_empty())
+            paint_count = len(textures.paint_strokes) if textures is not None else 0
+            self._paint_count_label.setText(f"{paint_count} stroke{'s' if paint_count != 1 else ''}")
+            self.clear_paint_button.setEnabled(paint_count > 0)
             if self._expert_mode:
                 eff_main = slots.main_material or _DEFAULT_SLOT_MATERIALS["main_material"]
                 eff_path = slots.path_material or _DEFAULT_SLOT_MATERIALS["path_material"]
@@ -598,6 +623,7 @@ class TexturesPanel(QWidget):
             look=eff_look,
             atmosphere=eff_atmos,
             preset_key=preset_key,
+            paint_strokes=current.paint_strokes if current is not None else (),
         )
         try:
             self.controller.set_textures(
@@ -606,6 +632,10 @@ class TexturesPanel(QWidget):
             )
         except CoreError as error:
             QMessageBox.warning(self, "Invalid texture setting", str(error))
+
+    def _clear_paint_strokes(self) -> None:
+        self.controller.clear_texture_paint_strokes()
+        self.message.emit("Cleared all manual texture paint strokes. Ctrl+Z undoes.")
 
     def _on_track_mode_changed(self, _index: int) -> None:
         self._update_look_labels()

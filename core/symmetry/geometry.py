@@ -87,6 +87,66 @@ def symmetric_yaw(yaw_degrees: float, mode: SymmetryMode) -> float:
     return yaw
 
 
+def symmetric_transforms(
+    point: Point2D,
+    yaw_degrees: float,
+    mode: SymmetryMode,
+    *,
+    eps: float = 1e-3,
+) -> tuple[tuple[Point2D, float], ...]:
+    """Return all distinct ``(mirrored_point, mirrored_yaw)`` partners under ``mode`` (supports 4-way ``QUAD_XY``)."""
+
+    if mode is SymmetryMode.OFF:
+        return ()
+    submodes = (
+        (SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180)
+        if mode is SymmetryMode.QUAD_XY
+        else (mode,)
+    )
+    result: list[tuple[Point2D, float]] = []
+    for sub in submodes:
+        cand = symmetric_point(point, sub)
+        if cand is None:
+            continue
+        if math.hypot(cand.x - point.x, cand.y - point.y) <= eps:
+            continue
+        if any(math.hypot(cand.x - prev[0].x, cand.y - prev[0].y) <= eps for prev in result):
+            continue
+        result.append((cand, symmetric_yaw(yaw_degrees, sub)))
+    return tuple(result)
+
+
+def symmetric_polylines(
+    points: Sequence[Point2D],
+    mode: SymmetryMode,
+    *,
+    eps: float = 1e-3,
+) -> tuple[tuple[Point2D, ...], ...]:
+    """Return all distinct mirrored copies of polyline/polygon ``points`` under ``mode`` (supports ``QUAD_XY``)."""
+
+    if mode is SymmetryMode.OFF or not points:
+        return ()
+    submodes = (
+        (SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180)
+        if mode is SymmetryMode.QUAD_XY
+        else (mode,)
+    )
+    primary = tuple(points)
+
+    def _same_seq(a: tuple[Point2D, ...], b: tuple[Point2D, ...]) -> bool:
+        return len(a) == len(b) and all(math.hypot(pa.x - pb.x, pa.y - pb.y) <= eps for pa, pb in zip(a, b))
+
+    result: list[tuple[Point2D, ...]] = []
+    for sub in submodes:
+        mirrored = tuple(symmetric_point(p, sub) or p for p in primary)
+        if _same_seq(mirrored, primary):
+            continue
+        if any(_same_seq(mirrored, prev) for prev in result):
+            continue
+        result.append(mirrored)
+    return tuple(result)
+
+
 def average_symmetric_yaw(yaw_a: float, yaw_b: float, mode: SymmetryMode) -> tuple[float, float]:
     """Return ``(new_yaw_a, new_yaw_b)`` that are exact mirrors and minimize angular shift."""
 

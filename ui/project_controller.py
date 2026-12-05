@@ -14,23 +14,31 @@ from typing import Callable, Iterable, Sequence
 
 from core import (
     AddBuildPlot,
+    AddFoliageEraseStrokes,
     AddJunction,
     AddManualProp,
+    AddManualProps,
+    AddPropZones,
     AddRouteWithConnections,
     AddSymmetricRouteWithConnections,
     AddResource,
     AddRoute,
     AddSculptStrokes,
+    AddTexturePaintStrokes,
     AddWalkabilityBrushStrokes,
     Base,
     BuildPlot,
+    ClearFoliageEraseStrokes,
+    ClearPropZones,
     ClearSculptStrokes,
+    ClearTexturePaintStrokes,
     ClearWalkabilityEdits,
     Command,
     CompoundCommand,
     CoreError,
     Faction,
     FixSymmetry,
+    FoliageEraseStroke,
     History,
     Junction,
     LayoutAnalysisResult,
@@ -42,9 +50,11 @@ from core import (
     MoveRoute,
     Point2D,
     ProjectState,
+    PropZone,
     RemoveBuildPlot,
     RemoveJunction,
     RemoveManualProp,
+    RemovePropZone,
     RemoveResource,
     RemoveRoute,
     ReplaceBuildPlots,
@@ -60,10 +70,12 @@ from core import (
     SetWalkabilityModeCommand,
     SetSkybox,
     SetTextures,
+    TexturePaintStroke,
     TextureSettings,
     UpdateManualProp,
     WalkabilityBrushStroke,
     WalkabilityMode,
+    apply_prop_zones_and_erases,
     generation_inputs,
     ReplaceTerrainWorkflow,
     SetBase,
@@ -121,6 +133,7 @@ def _manual_to_placement(prop: ManualProp) -> PropPlacement:
         zone="manual",
         z_offset_hu=float(prop.z_offset_hu),
         placement_id=prop.prop_id,
+        model_path=prop.model_path,
     )
 
 
@@ -128,10 +141,12 @@ def _merge_prop_placements(
     base_placements: tuple[PropPlacement, ...],
     state: ProjectState,
 ) -> tuple[PropPlacement, ...]:
+    field = state.terrain_result.heightfield if state.terrain_result is not None else None
+    zoned = apply_prop_zones_and_erases(state, field, base_placements)
     overrides = {item.source_id: item.replacement for item in state.generated_prop_overrides}
     promoted = tuple(_manual_to_placement(prop) for prop in overrides.values() if prop is not None)
     return (
-        tuple(placement for placement in base_placements if placement.placement_id not in overrides)
+        tuple(placement for placement in zoned if placement.placement_id not in overrides)
         + promoted
         + manual_prop_placements(state)
     )
@@ -693,6 +708,60 @@ class ProjectController:
             return self.execute(CompoundCommand((SetSkybox(None), SetTextures(textures))))
         return self.execute(SetTextures(textures))
 
+    def add_texture_paint_strokes(self, strokes: Sequence[TexturePaintStroke]) -> ProjectState:
+        """Append non-destructive texture-alpha paint strokes without rebuilding terrain."""
+
+        return self.execute(AddTexturePaintStrokes(tuple(strokes)))
+
+    def clear_texture_paint_strokes(self) -> ProjectState:
+        """Clear all manual texture-alpha paint strokes."""
+
+        return self.execute(ClearTexturePaintStrokes())
+
+    def add_prop_zones(self, zones: Sequence[PropZone]) -> ProjectState:
+        """Append one or more V2 polygon prop zones (forest / bush / rock / exclusion)."""
+
+        return self.execute(AddPropZones(tuple(zones)))
+
+    def remove_prop_zone(self, zone_id: str) -> ProjectState:
+        return self.execute(RemovePropZone(zone_id))
+
+    def clear_prop_zones(self) -> ProjectState:
+        return self.execute(ClearPropZones())
+
+    def add_foliage_erase_strokes(
+        self,
+        strokes: Sequence[FoliageEraseStroke],
+        *,
+        remove_manual_prop_ids: Sequence[str] = (),
+    ) -> ProjectState:
+        """Erase generated props via strokes and optionally delete matching manual props in 1 Undo step."""
+
+        stroke_tuple = tuple(strokes)
+        cmds: list[Command] = []
+        if stroke_tuple:
+            cmds.append(AddFoliageEraseStrokes(stroke_tuple))
+        existing_manual = {p.prop_id for p in self.draft_state.manual_props}
+        for pid in remove_manual_prop_ids:
+            if pid in existing_manual:
+                cmds.append(RemoveManualProp(pid))
+        if not cmds:
+            return self.state
+        if len(cmds) == 1:
+            return self.execute(cmds[0])
+        return self.execute(CompoundCommand(tuple(cmds)))
+
+    def clear_foliage_erase_strokes(self) -> ProjectState:
+        return self.execute(ClearFoliageEraseStrokes())
+
+    def add_manual_props_batch(self, props: Sequence[ManualProp]) -> ProjectState:
+        """Commit sprayed or multi-symmetrized manual props in one atomic Undo step."""
+
+        prop_tuple = tuple(props)
+        if not prop_tuple:
+            return self.state
+        return self.execute(AddManualProps(prop_tuple))
+
     def set_seed(self, seed: int) -> ProjectState:
         return self.execute(SetSeed(seed))
 
@@ -1070,19 +1139,62 @@ class ProjectController:
         yaw_degrees: float = 0.0,
         variant: int = 0,
         z_offset_hu: float = 0.0,
+        model_path: str | None = None,
         prop_id: str | None = None,
         mirror: Point2D | None = None,
         mirror_yaw: float | None = None,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
     ) -> ManualProp:
+        from core.symmetry import symmetric_transforms
+
         used = {item.prop_id for item in self.draft_state.manual_props}
         first_id = prop_id or self._next_id("prop", used)
         used.add(first_id)
-        prop = ManualProp(first_id, kind_id, float(x), float(y), float(yaw_degrees) % 360.0, int(variant), float(z_offset_hu))
-        if mirror is not None and (abs(mirror.x - x) > 1e-3 or abs(mirror.y - y) > 1e-3):
+        prop = ManualProp(
+            first_id,
+            kind_id,
+            float(x),
+            float(y),
+            float(yaw_degrees) % 360.0,
+            int(variant),
+            float(z_offset_hu),
+            model_path=model_path,
+        )
+        partners: list[ManualProp] = []
+        if symmetry_mode is not SymmetryMode.OFF:
+            for m_pt, m_yaw in symmetric_transforms(Point2D(float(x), float(y)), float(yaw_degrees), symmetry_mode):
+                partner_id = self._next_id("prop", used)
+                used.add(partner_id)
+                partners.append(
+                    ManualProp(
+                        partner_id,
+                        kind_id,
+                        float(m_pt.x),
+                        float(m_pt.y),
+                        float(m_yaw) % 360.0,
+                        int(variant),
+                        float(z_offset_hu),
+                        model_path=model_path,
+                    )
+                )
+        elif mirror is not None and (abs(mirror.x - x) > 1e-3 or abs(mirror.y - y) > 1e-3):
             second_id = self._next_id("prop", used)
+            used.add(second_id)
             partner_yaw = (float(yaw_degrees) + 180.0) % 360.0 if mirror_yaw is None else float(mirror_yaw) % 360.0
-            partner = ManualProp(second_id, kind_id, float(mirror.x), float(mirror.y), partner_yaw, int(variant), float(z_offset_hu))
-            self.execute(CompoundCommand((AddManualProp(prop), AddManualProp(partner))))
+            partners.append(
+                ManualProp(
+                    second_id,
+                    kind_id,
+                    float(mirror.x),
+                    float(mirror.y),
+                    partner_yaw,
+                    int(variant),
+                    float(z_offset_hu),
+                    model_path=model_path,
+                )
+            )
+        if partners:
+            self.execute(AddManualProps((prop, *partners)))
             return prop
         self.execute(AddManualProp(prop))
         return prop
@@ -1154,14 +1266,18 @@ class ProjectController:
         state = self.state
         if not allow_compute and not self.has_cached_base_props():
             return tuple(
-                ManualProp(p.placement_id, p.kind_id, p.x, p.y, p.yaw_degrees, p.variant, p.z_offset_hu)
+                ManualProp(
+                    p.placement_id, p.kind_id, p.x, p.y, p.yaw_degrees, p.variant, p.z_offset_hu, model_path=p.model_path
+                )
                 for p in self.prop_placements(allow_compute=False)
             )
         cache = self._props_for_edit_cache
         if cache is not None and cache[0] is state:
             return cache[1]
         props = tuple(
-            ManualProp(p.placement_id, p.kind_id, p.x, p.y, p.yaw_degrees, p.variant, p.z_offset_hu)
+            ManualProp(
+                p.placement_id, p.kind_id, p.x, p.y, p.yaw_degrees, p.variant, p.z_offset_hu, model_path=p.model_path
+            )
             for p in self.prop_placements()
         )
         self._props_for_edit_cache = (state, props)
@@ -1442,27 +1558,186 @@ class ProjectController:
     def move_selection(self, selection: Selection, delta_x: float, delta_y: float) -> ProjectState:
         """Move one selected object with one atomic history entry."""
 
-        if selection.kind is SelectionKind.RESOURCE:
-            resource = self._resource(selection.object_id)
-            return self.move_resource(resource.resource_id, resource.x + delta_x, resource.y + delta_y)
-        if selection.kind is SelectionKind.BUILD_PLOT:
-            plot = self.build_plot(selection.object_id)
-            return self.move_build_plot(plot.plot_id, plot.x + delta_x, plot.y + delta_y)
-        if selection.kind is SelectionKind.PROP:
-            prop = self.prop(selection.object_id)
-            return self.move_prop(prop.prop_id, prop.x + delta_x, prop.y + delta_y)
-        if selection.kind is SelectionKind.JUNCTION:
-            junction = self._junction(selection.object_id)
-            return self.move_junction(junction.junction_id, junction.x + delta_x, junction.y + delta_y)
-        if selection.kind is SelectionKind.BASE:
-            faction = Faction(selection.object_id)
-            base = self.draft_state.be_base if faction is Faction.BE else self.draft_state.nf_base
-            if base is None:
-                raise ValueError(f"base {faction.value} is not configured")
-            return self.set_base(faction, base.x + delta_x, base.y + delta_y)
-        if selection.kind is SelectionKind.ROUTE:
-            return self.execute(MoveRoute(selection.object_id, delta_x, delta_y))
-        raise ValueError(f"unsupported selection kind: {selection.kind}")
+        return self.move_selections((selection,), delta_x, delta_y)
+
+    def move_selections(
+        self,
+        selections: Sequence[Selection],
+        delta_x: float,
+        delta_y: float,
+    ) -> ProjectState:
+        """Move one or more selected objects together in one atomic Undo step."""
+
+        dx, dy = float(delta_x), float(delta_y)
+        if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+            return self.state
+        seen: set[Selection] = set()
+        commands: list[Command] = []
+        manual_ids = {p.prop_id for p in self.draft_state.manual_props}
+        props_by_id = {p.prop_id: p for p in self.props_for_edit()}
+        for sel in selections:
+            if sel in seen:
+                continue
+            seen.add(sel)
+            if sel.kind is SelectionKind.RESOURCE:
+                resource = self._resource(sel.object_id)
+                commands.append(MoveResource(resource.resource_id, resource.x + dx, resource.y + dy))
+            elif sel.kind is SelectionKind.BUILD_PLOT:
+                plot = self.build_plot(sel.object_id)
+                commands.append(MoveBuildPlot(plot.plot_id, plot.x + dx, plot.y + dy))
+            elif sel.kind is SelectionKind.PROP:
+                prop = props_by_id.get(sel.object_id)
+                if prop is None:
+                    continue
+                moved = replace(prop, x=prop.x + dx, y=prop.y + dy)
+                if prop.prop_id in manual_ids:
+                    commands.append(UpdateManualProp(moved))
+                elif prop.prop_id.startswith("generated:"):
+                    commands.append(SetGeneratedPropOverride(prop.prop_id, moved))
+                else:
+                    commands.append(UpdateManualProp(moved))
+            elif sel.kind is SelectionKind.JUNCTION:
+                junction = self._junction(sel.object_id)
+                commands.append(MoveJunction(junction.junction_id, junction.x + dx, junction.y + dy))
+            elif sel.kind is SelectionKind.BASE:
+                faction = Faction(sel.object_id)
+                base = self.draft_state.be_base if faction is Faction.BE else self.draft_state.nf_base
+                if base is None:
+                    raise ValueError(f"base {faction.value} is not configured")
+                commands.append(SetBase(Base(faction, base.x + dx, base.y + dy, base.base_height)))
+            elif sel.kind is SelectionKind.ROUTE:
+                commands.append(MoveRoute(sel.object_id, dx, dy))
+            elif sel.kind is SelectionKind.PROP_ZONE:
+                zone = next((z for z in self.draft_state.prop_zones if z.zone_id == sel.object_id), None)
+                if zone is not None:
+                    shifted = replace(zone, points=tuple(Point2D(p.x + dx, p.y + dy) for p in zone.points))
+                    commands.append(RemovePropZone(zone.zone_id))
+                    commands.append(AddPropZones((shifted,)))
+        if not commands:
+            return self.state
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
+
+    def rotate_prop_selections(
+        self,
+        selections: Sequence[Selection],
+        delta_yaw_degrees: float,
+    ) -> ProjectState:
+        """Rotate all selected props by ``delta_yaw_degrees`` in one atomic Undo step."""
+
+        delta = float(delta_yaw_degrees)
+        if abs(delta) < 1e-9:
+            return self.state
+        manual_ids = {p.prop_id for p in self.draft_state.manual_props}
+        props_by_id = {p.prop_id: p for p in self.props_for_edit()}
+        commands: list[Command] = []
+        seen: set[str] = set()
+        for sel in selections:
+            if sel.kind is not SelectionKind.PROP or sel.object_id in seen:
+                continue
+            seen.add(sel.object_id)
+            prop = props_by_id.get(sel.object_id)
+            if prop is None:
+                continue
+            rotated = replace(prop, yaw_degrees=(prop.yaw_degrees + delta) % 360.0)
+            if prop.prop_id in manual_ids:
+                commands.append(UpdateManualProp(rotated))
+            elif prop.prop_id.startswith("generated:"):
+                commands.append(SetGeneratedPropOverride(prop.prop_id, rotated))
+        if not commands:
+            return self.state
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
+
+    def update_prop_selections(
+        self,
+        selections: Sequence[Selection],
+        *,
+        kind_id: str | None = None,
+        variant: int | None = None,
+        yaw_degrees: float | None = None,
+        z_offset_hu: float | None = None,
+        model_path: str | None = None,
+        update_model_path: bool = False,
+    ) -> ProjectState:
+        """Update attributes on one or more selected props in one atomic Undo step."""
+
+        manual_ids = {p.prop_id for p in self.draft_state.manual_props}
+        props_by_id = {p.prop_id: p for p in self.props_for_edit()}
+        commands: list[Command] = []
+        seen: set[str] = set()
+        for sel in selections:
+            if sel.kind is not SelectionKind.PROP or sel.object_id in seen:
+                continue
+            seen.add(sel.object_id)
+            prop = props_by_id.get(sel.object_id)
+            if prop is None:
+                continue
+            updated = replace(
+                prop,
+                kind_id=prop.kind_id if kind_id is None else str(kind_id),
+                variant=prop.variant if variant is None else int(variant),
+                yaw_degrees=prop.yaw_degrees if yaw_degrees is None else float(yaw_degrees) % 360.0,
+                z_offset_hu=prop.z_offset_hu if z_offset_hu is None else float(z_offset_hu),
+                model_path=model_path if update_model_path else prop.model_path,
+            )
+            if updated == prop:
+                continue
+            if prop.prop_id in manual_ids:
+                commands.append(UpdateManualProp(updated))
+            elif prop.prop_id.startswith("generated:"):
+                commands.append(SetGeneratedPropOverride(prop.prop_id, updated))
+        if not commands:
+            return self.state
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
+
+    def delete_selections(
+        self,
+        selections: Sequence[Selection],
+        *,
+        cascade_routes: bool = False,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Delete multiple selected objects (plus symmetric partners) in one atomic Undo step."""
+
+        commands: list[Command] = []
+        seen: set[tuple[SelectionKind, str]] = set()
+        manual_ids = {item.prop_id for item in self.draft_state.manual_props}
+        for selection in selections:
+            if selection.kind is SelectionKind.BASE:
+                continue
+            partner_ids = self._symmetric_partner_ids(selection, symmetry_mode)
+            for oid in (selection.object_id, *partner_ids):
+                key = (selection.kind, oid)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if selection.kind is SelectionKind.RESOURCE:
+                    commands.append(RemoveResource(oid, cascade_routes=cascade_routes))
+                elif selection.kind is SelectionKind.BUILD_PLOT:
+                    commands.append(RemoveBuildPlot(oid))
+                elif selection.kind is SelectionKind.PROP:
+                    if oid in manual_ids:
+                        commands.append(RemoveManualProp(oid))
+                    elif oid.startswith("generated:"):
+                        commands.append(SetGeneratedPropOverride(oid, None))
+                    else:
+                        commands.append(RemoveManualProp(oid))
+                elif selection.kind is SelectionKind.PROP_ZONE:
+                    commands.append(RemovePropZone(oid))
+                elif selection.kind is SelectionKind.JUNCTION:
+                    commands.append(RemoveJunction(oid, cascade_routes=cascade_routes))
+                elif selection.kind is SelectionKind.ROUTE:
+                    commands.append(RemoveRoute(oid))
+        if not commands:
+            return self.state
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
 
     def selection_exists(self, selection: Selection) -> bool:
         """Return True when the object referenced by ``selection`` still exists in the draft state."""
@@ -1477,6 +1752,8 @@ class ProjectController:
             return any(r.route_id == selection.object_id for r in self.draft_state.routes)
         if selection.kind is SelectionKind.PROP:
             return any(p.prop_id == selection.object_id for p in self.props_for_edit())
+        if selection.kind is SelectionKind.PROP_ZONE:
+            return any(z.zone_id == selection.object_id for z in self.draft_state.prop_zones)
         if selection.kind is SelectionKind.BASE:
             if selection.object_id == Faction.BE.value:
                 return self.draft_state.be_base is not None
@@ -1603,6 +1880,37 @@ class ProjectController:
                     partners.append(best.prop_id)
             return tuple(partners)
 
+        if selection.kind is SelectionKind.PROP_ZONE:
+            primary = next((z for z in self.draft_state.prop_zones if z.zone_id == selection.object_id), None)
+            if primary is None or not primary.points:
+                return ()
+            cx = sum(p.x for p in primary.points) / len(primary.points)
+            cy = sum(p.y for p in primary.points) / len(primary.points)
+            tol_sq = 512.0 ** 2
+            used = {primary.zone_id}
+            partners = []
+            for pt in symmetric_points(Point2D(cx, cy), symmetry_mode):
+                best = min(
+                    (
+                        z
+                        for z in self.draft_state.prop_zones
+                        if z.zone_id not in used
+                        and z.kind is primary.kind
+                        and z.points
+                        and ((sum(p.x for p in z.points) / len(z.points) - pt.x) ** 2
+                             + (sum(p.y for p in z.points) / len(z.points) - pt.y) ** 2) <= tol_sq
+                    ),
+                    key=lambda z: (
+                        (sum(p.x for p in z.points) / len(z.points) - pt.x) ** 2
+                        + (sum(p.y for p in z.points) / len(z.points) - pt.y) ** 2
+                    ),
+                    default=None,
+                )
+                if best is not None:
+                    used.add(best.zone_id)
+                    partners.append(best.zone_id)
+            return tuple(partners)
+
         return ()
 
     def attached_routes_for_selection(
@@ -1617,6 +1925,8 @@ class ProjectController:
         all_ids = (selection.object_id, *partner_ids)
         if selection.kind is SelectionKind.RESOURCE:
             endpoints = {RouteEndpoint.resource(oid) for oid in all_ids}
+        elif selection.kind is SelectionKind.PROP_ZONE:
+            commands = tuple(RemovePropZone(zid) for zid in all_ids)
         elif selection.kind is SelectionKind.JUNCTION:
             endpoints = {RouteEndpoint.junction(oid) for oid in all_ids}
         else:
@@ -1656,6 +1966,8 @@ class ProjectController:
                 else:
                     cmd_list.append(RemoveManualProp(pid))
             commands = tuple(cmd_list)
+        elif selection.kind is SelectionKind.PROP_ZONE:
+            commands = tuple(RemovePropZone(zid) for zid in all_ids)
         elif selection.kind is SelectionKind.JUNCTION:
             commands = tuple(
                 RemoveJunction(jid, cascade_routes=cascade_routes) for jid in all_ids

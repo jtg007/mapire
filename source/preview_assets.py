@@ -22,10 +22,12 @@ import numpy as np
 from core import HeightField, ManualProp, ProjectState, TerrainResult, landscape_profile
 from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placements
 from core.terrain.skybox_ring import generate_skybox_ring
+from core.texture_paint import TexturePaintStroke
 from core.track_geometry import meander_polyline, track_polylines
 
+from .displacement.alpha import apply_texture_paint_to_fields
 from .displacement.builder import BASE_TEXTURE_SCALE
-from .empires_starter import EmpiresStarterProfile, effective_track_options, starter_surface
+from .empires_starter import EmpiresStarterProfile, StarterSurface, effective_track_options, starter_surface
 from .material_catalog import MaterialCatalog, read_vpk_directory
 from .path_overlays import (
     TRACK_MATERIAL,
@@ -34,7 +36,7 @@ from .path_overlays import (
     TRACK_VISIBLE_WIDTH_FRACTION,
     track_v_range_for_material,
 )
-from .prop_catalog import prop_models_for_ecology
+from .prop_catalog import prop_models_for_ecology, resolve_prop_model
 from .skybox_3d import SKYBOX_CARD_MODELS, SKYBOX_SCALE, SKYBOX_TREE_MODELS, skybox_material_for
 from .skybox_assets import cache_dir_for
 from .terrain_appearance import (
@@ -428,6 +430,129 @@ def _render_prop_shadow_map(
     return vis
 
 
+def build_splat_rgba_from_surface(
+    field: HeightField,
+    surface: StarterSurface,
+    *,
+    has_path_slots: bool = True,
+    control_size_px: int = 1024,
+    extra_paint_strokes: tuple[TexturePaintStroke, ...] = (),
+    base_procedural_surface: StarterSurface | None = None,
+) -> np.ndarray:
+    """Pack ``StarterSurface`` alpha channels into a contiguous north-up uint8 RGBA GPU splat map.
+
+    When ``extra_paint_strokes`` is provided (live 3D paint drag preview), overlays those strokes
+    directly onto the surface masks in milliseconds without rebuilding terrain or reloading textures.
+    """
+
+    alpha_hf = surface.alpha_mask
+    path_hf = surface.path_mask
+    path_alpha_hf = surface.path_alpha_mask
+    if extra_paint_strokes:
+        if base_procedural_surface is not None:
+            # Erase strokes restore back toward the true procedural baseline cleanly.
+            from core.texture_paint import apply_texture_paint_strokes
+
+            rows_f, cols_f = field.grid_height, field.grid_width
+            b_alpha = (
+                np.asarray(base_procedural_surface.alpha_mask.values, dtype=np.float64)
+                if base_procedural_surface.alpha_mask is not None
+                else np.zeros((rows_f, cols_f), dtype=np.float64)
+            )
+            b_path = (
+                np.asarray(base_procedural_surface.path_mask.values, dtype=np.float64)
+                if base_procedural_surface.path_mask is not None
+                else None
+            )
+            b_palpha = (
+                np.asarray(base_procedural_surface.path_alpha_mask.values, dtype=np.float64)
+                if base_procedural_surface.path_alpha_mask is not None
+                else b_path
+            )
+            out_a, out_p, out_pa, _has_path = apply_texture_paint_strokes(
+                b_alpha, b_path, b_palpha, field.world_width_hu, field.world_height_hu, extra_paint_strokes
+            )
+            alpha_hf = HeightField(out_a, field.world_width_hu, field.world_height_hu)
+            path_hf = HeightField(out_p, field.world_width_hu, field.world_height_hu) if out_p is not None else None
+            path_alpha_hf = (
+                HeightField(out_pa, field.world_width_hu, field.world_height_hu) if out_pa is not None else None
+            )
+        else:
+            alpha_hf, path_hf, path_alpha_hf = apply_texture_paint_to_fields(
+                field, alpha_hf, path_hf, path_alpha_hf, extra_paint_strokes
+            )
+
+    width_hu, height_hu = field.world_width_hu, field.world_height_hu
+    px_hu = max(width_hu, height_hu) / float(control_size_px)
+    cols = max(16, int(round(width_hu / px_hu)))
+    rows = max(16, int(round(height_hu / px_hu)))
+    xs = (-width_hu / 2.0 + (np.arange(cols, dtype=np.float64) + 0.5) * px_hu).astype(np.float32)
+    ys = (height_hu / 2.0 - (np.arange(rows, dtype=np.float64) + 0.5) * px_hu).astype(np.float32)
+    gx_1d, gy_1d = _grid_coords(field, xs, ys)
+
+    alpha_main = (
+        _bilinear_separable(np.asarray(alpha_hf.values, dtype=np.float32), gx_1d, gy_1d)
+        if alpha_hf is not None
+        else np.zeros((rows, cols), dtype=np.float32)
+    )
+    if path_hf is not None and has_path_slots:
+        path_mask = _bilinear_separable(np.asarray(path_hf.values, dtype=np.float32), gx_1d, gy_1d)
+        path_mask = np.clip(path_mask, np.float32(0.0), np.float32(1.0))
+        alpha_path = (
+            _bilinear_separable(np.asarray(path_alpha_hf.values, dtype=np.float32), gx_1d, gy_1d)
+            if path_alpha_hf is not None
+            else alpha_main
+        )
+    else:
+        path_mask = np.zeros((rows, cols), dtype=np.float32)
+        alpha_path = alpha_main
+
+    water_depth_norm = np.zeros((rows, cols), dtype=np.float32)
+    if surface.water_level_hu is not None:
+        z_px = _bilinear_separable(np.asarray(field.values, dtype=np.float32), gx_1d, gy_1d)
+        depth = np.maximum(np.float32(surface.water_level_hu) - z_px, np.float32(0.0))
+        water_depth_norm = np.clip(depth / np.float32(512.0), np.float32(0.0), np.float32(1.0))
+
+    splat = np.empty((rows, cols, 4), dtype=np.uint8)
+    splat[..., 0] = np.clip(alpha_main * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    splat[..., 1] = np.clip(path_mask * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    splat[..., 2] = np.clip(alpha_path * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    splat[..., 3] = np.clip(water_depth_norm * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
+    return np.ascontiguousarray(splat)
+
+
+def build_splat_rgba(
+    state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+    *,
+    control_size_px: int = 1024,
+    extra_paint_strokes: tuple[TexturePaintStroke, ...] = (),
+) -> np.ndarray:
+    """Fast GPU splat-only rebuild from ``starter_surface()`` for live 3D texture painting."""
+
+    surface = starter_surface(state, field, profile)
+    if extra_paint_strokes:
+        from dataclasses import replace as _dc_replace
+
+        base_state = (
+            _dc_replace(state, textures=_dc_replace(state.textures, paint_strokes=()))
+            if state.textures is not None and state.textures.paint_strokes
+            else state
+        )
+        base_surface = starter_surface(base_state, field, profile)
+        combined = (state.textures.paint_strokes if state.textures is not None else ()) + tuple(extra_paint_strokes)
+        return build_splat_rgba_from_surface(
+            field,
+            surface,
+            has_path_slots=True,
+            control_size_px=control_size_px,
+            extra_paint_strokes=combined,
+            base_procedural_surface=base_surface,
+        )
+    return build_splat_rgba_from_surface(field, surface, has_path_slots=True, control_size_px=control_size_px)
+
+
 def build_terrain_gpu_assets(
     state: ProjectState,
     terrain: TerrainResult,
@@ -458,8 +583,18 @@ def build_terrain_gpu_assets(
 
     path_slot0: TerrainTextureSlot | None = None
     path_slot1: TerrainTextureSlot | None = None
-    if surface.path_material is not None:
-        path_pair = _load_blend_slots(textures, surface.path_material, max_size=max_texture_px)
+    fallback_path_material = surface.path_material
+    if fallback_path_material is None:
+        if state.textures is not None and state.textures.slots.path_material is not None:
+            fallback_path_material = state.textures.slots.path_material
+        elif surface.water_level_hu is not None:
+            from .terrain_materials import SEAMLESS_COAST_SAND_GRASS_MATERIAL
+
+            fallback_path_material = SEAMLESS_COAST_SAND_GRASS_MATERIAL
+        else:
+            fallback_path_material = profile.ground_dirt_material
+    if fallback_path_material is not None:
+        path_pair = _load_blend_slots(textures, fallback_path_material, max_size=max_texture_px)
         if path_pair is not None:
             path_slot0, path_slot1 = path_pair
 
@@ -498,34 +633,12 @@ def build_terrain_gpu_assets(
     ys = (height_hu / 2.0 - (np.arange(rows, dtype=np.float64) + 0.5) * px_hu).astype(np.float32)
     gx_1d, gy_1d = _grid_coords(field, xs, ys)
 
-    alpha_main = (
-        _bilinear_separable(np.asarray(surface.alpha_mask.values, dtype=np.float32), gx_1d, gy_1d)
-        if surface.alpha_mask is not None
-        else np.zeros((rows, cols), dtype=np.float32)
+    splat = build_splat_rgba_from_surface(
+        field,
+        surface,
+        has_path_slots=(path_slot0 is not None),
+        control_size_px=control_size_px,
     )
-    if surface.path_mask is not None and path_slot0 is not None:
-        path_mask = _bilinear_separable(np.asarray(surface.path_mask.values, dtype=np.float32), gx_1d, gy_1d)
-        path_mask = np.clip(path_mask, np.float32(0.0), np.float32(1.0))
-        alpha_path = (
-            _bilinear_separable(np.asarray(surface.path_alpha_mask.values, dtype=np.float32), gx_1d, gy_1d)
-            if surface.path_alpha_mask is not None
-            else alpha_main
-        )
-    else:
-        path_mask = np.zeros((rows, cols), dtype=np.float32)
-        alpha_path = alpha_main
-
-    water_depth_norm = np.zeros((rows, cols), dtype=np.float32)
-    if surface.water_level_hu is not None:
-        z_px = _bilinear_separable(np.asarray(field.values, dtype=np.float32), gx_1d, gy_1d)
-        depth = np.maximum(np.float32(surface.water_level_hu) - z_px, np.float32(0.0))
-        water_depth_norm = np.clip(depth / np.float32(512.0), np.float32(0.0), np.float32(1.0))
-
-    splat = np.empty((rows, cols, 4), dtype=np.uint8)
-    splat[..., 0] = np.clip(alpha_main * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
-    splat[..., 1] = np.clip(path_mask * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
-    splat[..., 2] = np.clip(alpha_path * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
-    splat[..., 3] = np.clip(water_depth_norm * 255.0 + 0.5, 0.0, 255.0).astype(np.uint8)
 
     _light_rgb, visible_grid, ao_grid, sun_rgb, sun_gain, ambient_rgb, ambient_gain = lighting_components(
         field, profile
@@ -595,10 +708,15 @@ def resolve_prop_instances(
     half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
     instances: list[PropInstance] = []
     for prop in placements:
-        models = catalog.get(prop.kind_id)
-        if not models:
+        explicit_model = getattr(prop, "model_path", None)
+        if not explicit_model and prop.kind_id not in catalog:
             continue
-        entry = models[prop.variant % len(models)]
+        entry = resolve_prop_model(
+            prop.kind_id,
+            prop.variant,
+            ecology=ecology,
+            model_path=explicit_model,
+        )
         ground = field.sample_world(prop.x, prop.y)
         x0, x1 = max(-half_w, prop.x - step), min(half_w, prop.x + step)
         y0, y1 = max(-half_h, prop.y - step), min(half_h, prop.y + step)
@@ -836,6 +954,8 @@ __all__ = [
     "SkyboxCubemap",
     "TerrainGPUAssets",
     "TerrainTextureSlot",
+    "build_splat_rgba",
+    "build_splat_rgba_from_surface",
     "build_terrain_gpu_assets",
     "load_skybox_cubemap",
     "resolve_ecology_key",

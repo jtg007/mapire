@@ -276,3 +276,37 @@ def test_roadside_woods_outnumber_unreachable_hill_trees_and_keep_routes_clear()
         else:
             assert route_edge[row, col] >= SOLID_ROUTE_CLEARANCE_HU - 140.0
         assert base_dist[row, col] >= 1550.0
+
+
+def test_large_32k_canyon_keeps_playable_interior_forests_and_grounded_boulders() -> None:
+    from source.prop_catalog import ECOLOGY_PROP_MODELS
+
+    canyon_models = ECOLOGY_PROP_MODELS["temperate_canyon"]
+    for rock_kind in ("rock_large", "rock_medium"):
+        paths = [entry.model for entry in canyon_models[rock_kind]]
+        assert all("rockcliff_cluster" not in path for path in paths)
+        assert all("misc/rock_large_000.mdl" not in path for path in paths)
+
+    base_state = new_project_state(seed=20261205)
+    state = replace(
+        base_state,
+        map_width_hu=32000.0,
+        map_height_hu=32000.0,
+        be_base=Base(Faction.BE, -10800.0, -7600.0),
+        nf_base=Base(Faction.NF, 10800.0, 7600.0),
+        routes=(
+            Route("r1", RouteType.MAIN, (Point2D(-10800.0, -7600.0), Point2D(0.0, 0.0), Point2D(10800.0, 7600.0)), 1536.0),
+            Route("r2", RouteType.SIDE, (Point2D(-6800.0, -4800.0), Point2D(-7600.0, 6200.0), Point2D(6800.0, 4800.0)), 1280.0),
+            Route("r3", RouteType.SIDE, (Point2D(6800.0, 4800.0), Point2D(7600.0, -6200.0), Point2D(-6800.0, -4800.0)), 1280.0),
+            Route("r4", RouteType.SIDE, (Point2D(-2600.0, 7400.0), Point2D(0.0, 0.0), Point2D(2600.0, -7400.0)), 1152.0),
+        ),
+    )
+    field = generate_terrain(state).heightfield
+    props = propose_props(state, field)
+    interior_trees = [
+        p for p in props
+        if p.kind_id in TREE_KINDS and abs(p.x) <= 9000.0 and abs(p.y) <= 9000.0
+    ]
+    roadside_cover_trees = [p for p in props if p.kind_id in TREE_KINDS and p.zone == "cover"]
+    assert len(interior_trees) >= 180
+    assert len(roadside_cover_trees) >= 50

@@ -33,11 +33,12 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from core import Faction, SculptKind, SymmetryFixOptions, SymmetryStrategy
+from core import Faction, PropZoneKind, SculptKind, SymmetryFixOptions, SymmetryStrategy, TexturePaintMode
 from source.prop_catalog import PROP_MODELS
 
 from .branding import BE_BLUE, NF_RED, RESOURCE_GREEN, ui_icon
 from .map_layers import MapOverlayFlags, SNAP_STEPS_HU, SymmetryMode
+from .prop_brush_tool import PropToolMode
 from .tools import EditorTool
 
 # (title, shortcut, how-to) per tool.
@@ -54,7 +55,7 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
     EditorTool.PROP: (
         "Place prop",
         "O",
-        "Click on the map to place a tree, rock or bush (snapped to ground). [ / ] rotates ±15°.",
+        "Place single props (with 3D VPK Picker), spray prop clusters, erase foliage or draw polygon forest/rock/exclusion zones.",
     ),
     EditorTool.MAIN_ROUTE: (
         "Main route",
@@ -79,7 +80,12 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
     EditorTool.SCULPT: (
         "Sculpt terrain",
         "T",
-        "Drag on land or water to raise, lower, flatten, smooth or build flat plateaus directly. [ / ] changes brush size.",
+        "Raise, lower, flatten, smooth, build plateaus, grade tank-drivable ramps (A→B) or add local roughen relief. [ / ] changes brush size.",
+    ),
+    EditorTool.TEXTURE_PAINT: (
+        "Paint textures",
+        "K",
+        "Paint Cliff/Rock, restore Grass/Floor, paint Dirt/Gravel or Erase Paint non-destructively (no terrain rebuild). [ / ] changes size.",
     ),
     EditorTool.MEASURE: (
         "Measure / sightline",
@@ -102,6 +108,7 @@ TOOL_SHORT_LABELS: dict[EditorTool, str] = {
     EditorTool.CURVE_ROUTE: "Curve Route",
     EditorTool.WALKABILITY_ZONE: "Block Zones",
     EditorTool.SCULPT: "Sculpt",
+    EditorTool.TEXTURE_PAINT: "Paint Tex",
     EditorTool.MEASURE: "Measure",
     EditorTool.DELETE: "Delete",
 }
@@ -206,6 +213,13 @@ def tool_icon(tool: EditorTool, size: int = 20) -> QIcon:
         painter.drawPath(ridge)
         painter.drawLine(QPointF(8.0, 2.2), QPointF(8.0, 5.4))
         painter.drawPolyline(QPolygonF([QPointF(6.2, 3.9), QPointF(8.0, 2.2), QPointF(9.8, 3.9)]))
+    elif tool is EditorTool.TEXTURE_PAINT:
+        painter.drawLine(QPointF(3.2, 12.8), QPointF(9.4, 6.6))
+        tip = QPainterPath(QPointF(9.0, 6.2))
+        tip.cubicTo(QPointF(10.8, 3.2), QPointF(13.2, 2.6), QPointF(13.4, 3.4))
+        tip.cubicTo(QPointF(13.8, 5.2), QPointF(11.8, 7.2), QPointF(9.6, 7.0))
+        painter.setBrush(QColor("#e0ad5c"))
+        painter.drawPath(tip)
     elif tool is EditorTool.MEASURE:
         painter.drawLine(QPointF(3.0, 13.0), QPointF(13.0, 3.0))
         painter.setBrush(_INK)
@@ -727,6 +741,7 @@ class MapLayersBar(_FloatingFrame):
         (SymmetryMode.POINT_180, "Sym: 180°", "Point symmetry (180° rotation) – standard for balanced Empires maps."),
         (SymmetryMode.MIRROR_X, "Sym: ↔ X", "Left-right mirror symmetry across the X = 0 axis."),
         (SymmetryMode.MIRROR_Y, "Sym: ↕ Y", "North-south mirror symmetry across the Y = 0 axis."),
+        (SymmetryMode.QUAD_XY, "Sym: 4-Way", "4-way dihedral symmetry (Mirror X + Mirror Y + 180°)."),
     )
 
     def __init__(self, parent: QWidget | None = None, *, docked: bool = False):
@@ -887,12 +902,19 @@ class MapToolOptionsBar(_FloatingFrame):
 
     sculpt_changed = Signal()
     clear_sculpts_requested = Signal()
+    texture_paint_changed = Signal()
+    clear_paint_requested = Signal()
     walkability_options_changed = Signal()
     walkability_auto_toggled = Signal(bool)
     clear_walkability_requested = Signal()
     propose_plots_requested = Signal()
     prop_options_changed = Signal()
     prop_display_changed = Signal()
+    prop_picker_requested = Signal()
+    prop_tool_mode_changed = Signal()
+    finish_prop_zone_requested = Signal()
+    clear_prop_zones_requested = Signal()
+    clear_foliage_erases_requested = Signal()
     simplify_route_requested = Signal()
     finish_route_requested = Signal()
     bend_radius_changed = Signal(float)
@@ -904,7 +926,15 @@ class MapToolOptionsBar(_FloatingFrame):
         ("tree_small", "Tree (small)"),
         ("rock_large", "Rock (large)"),
         ("rock_medium", "Rock (medium)"),
+        ("cliff_rock", "Cliff rock"),
         ("bush", "Bush"),
+    )
+
+    _PROP_ZONE_CHOICES: tuple[tuple[PropZoneKind, str], ...] = (
+        (PropZoneKind.FOREST, "Forest zone"),
+        (PropZoneKind.BUSH, "Bush zone"),
+        (PropZoneKind.ROCK, "Rock zone"),
+        (PropZoneKind.EXCLUSION, "Exclusion (clearing)"),
     )
 
     def __init__(self, parent: QWidget | None = None):
@@ -933,6 +963,16 @@ class MapToolOptionsBar(_FloatingFrame):
                 SculptKind.PLATEAU,
                 "Plateau",
                 "Build a flat-topped plateau with a smooth outer ramp (works on land and lifts cleanly above water).",
+            ),
+            (
+                SculptKind.RAMP,
+                "Ramp /",
+                "Click A and drag to B to grade a laterally level, tank-drivable ramp with C2 side embankments (green <= 20°, yellow 20-28°, red > 28°).",
+            ),
+            (
+                SculptKind.ROUGHEN,
+                "Roughen ≈",
+                "Add deterministic symmetric fBm micro-relief bumps & hollows under the brush.",
             ),
         ):
             btn = QToolButton(self.sculpt_container)
@@ -993,6 +1033,58 @@ class MapToolOptionsBar(_FloatingFrame):
         s_layout.addWidget(self.strength_slider)
         s_layout.addWidget(self.clear_sculpts_button)
 
+        # ---- Non-destructive Texture-Alpha-Painting controls ----
+        self.texture_paint_container = QWidget(self)
+        tp_layout = QHBoxLayout(self.texture_paint_container)
+        tp_layout.setContentsMargins(0, 0, 0, 0)
+        tp_layout.setSpacing(4)
+        self._texture_paint_mode = TexturePaintMode.CLIFF_ROCK
+        self.texture_paint_buttons: dict[TexturePaintMode, QToolButton] = {}
+        tp_group = QButtonGroup(self)
+        tp_group.setExclusive(True)
+        for pmode, title, tip in (
+            (TexturePaintMode.CLIFF_ROCK, "Cliff / Rock", "Paint cliff/rock blend texture onto terrain (no height rebuild)."),
+            (TexturePaintMode.GRASS_FLOOR, "Grass / Floor", "Restore grass/floor layer over cliff rock or dirt."),
+            (TexturePaintMode.DIRT_GRAVEL, "Dirt / Gravel", "Paint worn dirt/gravel/sand paths and aprons."),
+            (TexturePaintMode.ERASE_PAINT, "Erase Paint", "Restore underlying procedural surface blend where painted."),
+        ):
+            pbtn = QToolButton(self.texture_paint_container)
+            pbtn.setObjectName("mapSegmentButton")
+            pbtn.setText(title)
+            pbtn.setToolTip(tip)
+            pbtn.setCheckable(True)
+            pbtn.clicked.connect(lambda _c=False, m=pmode: self._set_texture_paint_mode(m))
+            tp_group.addButton(pbtn)
+            tp_layout.addWidget(pbtn)
+            self.texture_paint_buttons[pmode] = pbtn
+        self.texture_paint_buttons[TexturePaintMode.CLIFF_ROCK].setChecked(True)
+
+        self.paint_radius_label = QLabel("Size: 768", self.texture_paint_container)
+        self.paint_radius_slider = QSlider(Qt.Orientation.Horizontal, self.texture_paint_container)
+        self.paint_radius_slider.setRange(2, 24)  # * 128 HU -> 256..3072 HU
+        self.paint_radius_slider.setValue(6)
+        self.paint_radius_slider.setFixedWidth(74)
+        self.paint_radius_slider.setToolTip("Texture paint brush radius in Hammer units (shortcuts: [ and ]).")
+        self.paint_radius_slider.valueChanged.connect(self._on_texture_paint_option_changed)
+
+        self.paint_strength_label = QLabel("Strength: 85%", self.texture_paint_container)
+        self.paint_strength_slider = QSlider(Qt.Orientation.Horizontal, self.texture_paint_container)
+        self.paint_strength_slider.setRange(2, 20)  # * 5% -> 10%..100%
+        self.paint_strength_slider.setValue(17)
+        self.paint_strength_slider.setFixedWidth(68)
+        self.paint_strength_slider.setToolTip("Opacity / blend strength of each paint stroke.")
+        self.paint_strength_slider.valueChanged.connect(self._on_texture_paint_option_changed)
+
+        self.clear_paint_button = QPushButton("Reset", self.texture_paint_container)
+        self.clear_paint_button.setToolTip("Remove all manual texture paint strokes.")
+        self.clear_paint_button.clicked.connect(self.clear_paint_requested)
+
+        tp_layout.addWidget(self.paint_radius_label)
+        tp_layout.addWidget(self.paint_radius_slider)
+        tp_layout.addWidget(self.paint_strength_label)
+        tp_layout.addWidget(self.paint_strength_slider)
+        tp_layout.addWidget(self.clear_paint_button)
+
         # ---- Build plot controls ----
         self.plot_container = QWidget(self)
         p_layout = QHBoxLayout(self.plot_container)
@@ -1018,23 +1110,81 @@ class MapToolOptionsBar(_FloatingFrame):
         p_layout.addWidget(self.plot_radius_slider)
         p_layout.addWidget(self.propose_plots_button)
 
-        # ---- Prop placement & rotation controls ----
+        # ---- Prop placement, spray, erase & polygon-zone controls ----
         self.prop_container = QWidget(self)
         pr_layout = QHBoxLayout(self.prop_container)
         pr_layout.setContentsMargins(0, 0, 0, 0)
         pr_layout.setSpacing(5)
+        self._prop_tool_mode = PropToolMode.PLACE
         self._prop_variant = 0
         self._prop_yaw = 0.0
         self._prop_z_offset = 0.0
+        self._prop_model_path: str | None = None
+
+        self.prop_mode_buttons: dict[PropToolMode, QToolButton] = {}
+        pm_group = QButtonGroup(self)
+        pm_group.setExclusive(True)
+        for pmode, title, tip in (
+            (PropToolMode.PLACE, "Place", "Click to place one prop at exact yaw & Z offset."),
+            (PropToolMode.SPRAY, "Spray", "Drag to spray organically spaced prop clusters."),
+            (PropToolMode.ERASE, "Erase", "Drag to erase procedural & manual foliage/rocks in brush radius."),
+            (PropToolMode.ZONE, "Zone", "Click vertices to draw a polygon Forest, Bush, Rock or Exclusion zone."),
+        ):
+            mbtn = QToolButton(self.prop_container)
+            mbtn.setObjectName("mapSegmentButton")
+            mbtn.setText(title)
+            mbtn.setToolTip(tip)
+            mbtn.setCheckable(True)
+            mbtn.clicked.connect(lambda _c=False, m=pmode: self._set_prop_tool_mode(m))
+            pm_group.addButton(mbtn)
+            pr_layout.addWidget(mbtn)
+            self.prop_mode_buttons[pmode] = mbtn
+        self.prop_mode_buttons[PropToolMode.PLACE].setChecked(True)
+
         self.prop_kind_combo = QComboBox(self.prop_container)
-        self.prop_kind_combo.setToolTip("Choose which Empires 3D prop model to place.")
+        self.prop_kind_combo.setToolTip("Choose which Empires 3D prop family to place or spray.")
         for kind_id, title in self._PROP_CHOICES:
             self.prop_kind_combo.addItem(title, kind_id)
         self.prop_kind_combo.currentIndexChanged.connect(self._on_prop_kind_changed)
 
+        self.prop_picker_button = QPushButton("Pick 3D…", self.prop_container)
+        self.prop_picker_button.setToolTip("Open searchable 3D VPK Prop Picker over all audited catalog models.")
+        self.prop_picker_button.clicked.connect(self.prop_picker_requested)
+
         self.prop_variant_button = QPushButton("Style #1", self.prop_container)
         self.prop_variant_button.setToolTip("Cycle verified Empires model variant for this prop kind.")
         self.prop_variant_button.clicked.connect(self._cycle_prop_variant)
+
+        self.prop_brush_radius_label = QLabel("Brush: 768", self.prop_container)
+        self.prop_brush_radius_slider = QSlider(Qt.Orientation.Horizontal, self.prop_container)
+        self.prop_brush_radius_slider.setRange(2, 24)  # * 128 HU -> 256..3072 HU
+        self.prop_brush_radius_slider.setValue(6)
+        self.prop_brush_radius_slider.setFixedWidth(70)
+        self.prop_brush_radius_slider.setToolTip("Prop Spray / Foliage Erase brush radius in HU (shortcuts: [ and ]).")
+        self.prop_brush_radius_slider.valueChanged.connect(self._on_prop_brush_changed)
+
+        self.prop_zone_kind_combo = QComboBox(self.prop_container)
+        self.prop_zone_kind_combo.setToolTip("Select polygon zone type: Forest, Bush, Rock, or Exclusion clearing.")
+        for zkind, zlabel in self._PROP_ZONE_CHOICES:
+            self.prop_zone_kind_combo.addItem(zlabel, zkind)
+        self.prop_zone_kind_combo.currentIndexChanged.connect(self._on_prop_brush_changed)
+
+        self.prop_density_label = QLabel("Density: 1.0x", self.prop_container)
+        self.prop_density_slider = QSlider(Qt.Orientation.Horizontal, self.prop_container)
+        self.prop_density_slider.setRange(2, 30)  # * 0.1 -> 0.2x..3.0x
+        self.prop_density_slider.setValue(10)
+        self.prop_density_slider.setFixedWidth(64)
+        self.prop_density_slider.setToolTip("Prop density multiplier for Spray brush and additive Polygon Zones.")
+        self.prop_density_slider.valueChanged.connect(self._on_prop_brush_changed)
+
+        self.finish_prop_zone_button = QPushButton("Finish Zone (Enter)", self.prop_container)
+        self.finish_prop_zone_button.setObjectName("primaryButton")
+        self.finish_prop_zone_button.setToolTip("Close the current polygon prop zone (requires >= 3 points).")
+        self.finish_prop_zone_button.clicked.connect(self.finish_prop_zone_requested)
+
+        self.clear_prop_zones_button = QPushButton("Reset", self.prop_container)
+        self.clear_prop_zones_button.setToolTip("Clear polygon prop zones or foliage erase strokes.")
+        self.clear_prop_zones_button.clicked.connect(self._on_clear_prop_zones_or_erases)
 
         self.rot_m45 = QToolButton(self.prop_container)
         self.rot_m45.setObjectName("mapLayerButton")
@@ -1082,7 +1232,15 @@ class MapToolOptionsBar(_FloatingFrame):
 
         for w in (
             self.prop_kind_combo,
+            self.prop_picker_button,
             self.prop_variant_button,
+            self.prop_zone_kind_combo,
+            self.prop_brush_radius_label,
+            self.prop_brush_radius_slider,
+            self.prop_density_label,
+            self.prop_density_slider,
+            self.finish_prop_zone_button,
+            self.clear_prop_zones_button,
             self.rot_m45,
             self.rot_m15,
             self.prop_yaw_label,
@@ -1187,11 +1345,13 @@ class MapToolOptionsBar(_FloatingFrame):
         w_layout.addWidget(self.clear_walkability_button)
 
         self._outer.addWidget(self.sculpt_container)
+        self._outer.addWidget(self.texture_paint_container)
         self._outer.addWidget(self.walkability_container)
         self._outer.addWidget(self.plot_container)
         self._outer.addWidget(self.prop_container)
         self._outer.addWidget(self.route_container)
         self.setVisible(False)
+        self._update_prop_mode_visibility()
         self._update_labels()
 
     @property
@@ -1234,9 +1394,135 @@ class MapToolOptionsBar(_FloatingFrame):
 
     @property
     def sculpt_strength(self) -> float:
-        if self._sculpt_kind in (SculptKind.FLATTEN, SculptKind.SMOOTH):
+        if self._sculpt_kind in (SculptKind.FLATTEN, SculptKind.SMOOTH, SculptKind.RAMP):
             return min(1.0, self.strength_slider.value() * 0.05)
+        if self._sculpt_kind is SculptKind.ROUGHEN:
+            return float(self.strength_slider.value() * 16)
         return float(self.strength_slider.value() * 32)
+
+    @property
+    def texture_paint_mode(self) -> TexturePaintMode:
+        return self._texture_paint_mode
+
+    @property
+    def texture_paint_radius_hu(self) -> float:
+        return float(self.paint_radius_slider.value() * 128)
+
+    @property
+    def texture_paint_strength(self) -> float:
+        return min(1.0, max(0.05, self.paint_strength_slider.value() * 0.05))
+
+    def adjust_texture_paint_radius(self, delta_steps: int) -> None:
+        self.paint_radius_slider.setValue(
+            max(
+                self.paint_radius_slider.minimum(),
+                min(self.paint_radius_slider.maximum(), self.paint_radius_slider.value() + delta_steps),
+            )
+        )
+
+    def _set_texture_paint_mode(self, mode: TexturePaintMode) -> None:
+        self._texture_paint_mode = mode
+        if mode in self.texture_paint_buttons:
+            self.texture_paint_buttons[mode].setChecked(True)
+        self._update_labels()
+        self.texture_paint_changed.emit()
+
+    def _on_texture_paint_option_changed(self, _val: int = 0) -> None:
+        self._update_labels()
+        self.texture_paint_changed.emit()
+
+    @property
+    def prop_tool_mode(self) -> PropToolMode:
+        return self._prop_tool_mode
+
+    @property
+    def prop_model_path(self) -> str | None:
+        return self._prop_model_path
+
+    @property
+    def prop_brush_radius_hu(self) -> float:
+        return float(self.prop_brush_radius_slider.value() * 128)
+
+    @property
+    def prop_density(self) -> float:
+        return round(self.prop_density_slider.value() * 0.1, 2)
+
+    @property
+    def prop_zone_kind(self) -> PropZoneKind:
+        data = self.prop_zone_kind_combo.currentData()
+        return data if isinstance(data, PropZoneKind) else PropZoneKind.FOREST
+
+    def adjust_prop_brush_radius(self, delta_steps: int) -> None:
+        self.prop_brush_radius_slider.setValue(
+            max(
+                self.prop_brush_radius_slider.minimum(),
+                min(self.prop_brush_radius_slider.maximum(), self.prop_brush_radius_slider.value() + delta_steps),
+            )
+        )
+
+    def set_prop_model_path(self, model_path: str | None, *, kind_id: str | None = None, emit: bool = True) -> None:
+        self._prop_model_path = model_path.strip().replace("\\", "/").lstrip("/").lower() if model_path else None
+        if kind_id is not None:
+            idx = self.prop_kind_combo.findData(kind_id)
+            if idx >= 0:
+                was = self.prop_kind_combo.blockSignals(True)
+                self.prop_kind_combo.setCurrentIndex(idx)
+                self.prop_kind_combo.blockSignals(was)
+        self._update_labels()
+        if emit:
+            self.prop_options_changed.emit()
+
+    def _set_prop_tool_mode(self, mode: PropToolMode) -> None:
+        self._prop_tool_mode = mode
+        if mode in self.prop_mode_buttons:
+            self.prop_mode_buttons[mode].setChecked(True)
+        self._update_prop_mode_visibility()
+        self._update_labels()
+        self.prop_tool_mode_changed.emit()
+
+    def _on_prop_brush_changed(self, _val: int = 0) -> None:
+        self._update_prop_mode_visibility()
+        self._update_labels()
+        self.prop_tool_mode_changed.emit()
+
+    def _on_clear_prop_zones_or_erases(self) -> None:
+        if self._prop_tool_mode is PropToolMode.ERASE:
+            self.clear_foliage_erases_requested.emit()
+        else:
+            self.clear_prop_zones_requested.emit()
+
+    def _update_prop_mode_visibility(self, *, select_mode: bool = False, zone_drawing: bool = False) -> None:
+        mode = PropToolMode.PLACE if select_mode else self._prop_tool_mode
+        for btn in self.prop_mode_buttons.values():
+            btn.setVisible(not select_mode)
+        is_place = mode is PropToolMode.PLACE
+        is_spray = mode is PropToolMode.SPRAY
+        is_erase = mode is PropToolMode.ERASE
+        is_zone = mode is PropToolMode.ZONE
+        self.prop_kind_combo.setVisible(is_place or is_spray)
+        self.prop_picker_button.setVisible(is_place or is_spray)
+        self.prop_variant_button.setVisible(is_place)
+        self.prop_zone_kind_combo.setVisible(is_zone)
+        self.prop_brush_radius_label.setVisible(is_spray or is_erase)
+        self.prop_brush_radius_slider.setVisible(is_spray or is_erase)
+        show_density = is_spray or (is_zone and self.prop_zone_kind is not PropZoneKind.EXCLUSION)
+        self.prop_density_label.setVisible(show_density)
+        self.prop_density_slider.setVisible(show_density)
+        self.finish_prop_zone_button.setVisible(is_zone and zone_drawing)
+        self.clear_prop_zones_button.setVisible(is_zone or is_erase)
+        self.clear_prop_zones_button.setText("Reset Erases" if is_erase else "Reset Zones")
+        for w in (
+            self.rot_m45,
+            self.rot_m15,
+            self.prop_yaw_label,
+            self.prop_yaw_slider,
+            self.rot_p15,
+            self.rot_p45,
+            self.prop_z_label,
+            self.prop_z_slider,
+            self.prop_ground_button,
+        ):
+            w.setVisible(is_place)
 
     @property
     def plot_radius_hu(self) -> float:
@@ -1346,7 +1632,15 @@ class MapToolOptionsBar(_FloatingFrame):
         self._sync_prop_sliders()
         self.prop_options_changed.emit()
 
-    def set_prop_values(self, kind_id: str, variant: int, yaw_degrees: float, z_offset_hu: float) -> None:
+    def set_prop_values(
+        self,
+        kind_id: str,
+        variant: int,
+        yaw_degrees: float,
+        z_offset_hu: float,
+        *,
+        model_path: str | None = None,
+    ) -> None:
         """Load an existing selected prop's values without firing edit signals."""
 
         idx = self.prop_kind_combo.findData(kind_id)
@@ -1357,10 +1651,12 @@ class MapToolOptionsBar(_FloatingFrame):
         self._prop_variant = int(variant)
         self._prop_yaw = float(yaw_degrees) % 360.0
         self._prop_z_offset = float(z_offset_hu)
+        self._prop_model_path = model_path
         self._sync_prop_sliders()
         self.prop_display_changed.emit()
 
     def _cycle_prop_variant(self) -> None:
+        self._prop_model_path = None
         self._prop_variant = (self._prop_variant + 1) % len(PROP_MODELS[self.prop_kind_id])
         self._update_labels()
         self.prop_options_changed.emit()
@@ -1386,6 +1682,7 @@ class MapToolOptionsBar(_FloatingFrame):
         self.prop_options_changed.emit()
 
     def _on_prop_kind_changed(self) -> None:
+        self._prop_model_path = None
         self._update_labels()
         self.prop_options_changed.emit()
 
@@ -1406,7 +1703,7 @@ class MapToolOptionsBar(_FloatingFrame):
         self.sculpt_changed.emit()
 
     def sync_sculpt_options_from(self, other: "MapToolOptionsBar") -> None:
-        """Mirror sculpt brush mode, size, and strength from another view without emitting signals."""
+        """Mirror sculpt, texture-paint, walkability, and prop tool options from another view without signals."""
         self._sculpt_kind = other._sculpt_kind
         self._vmf_alpha_mode = other._vmf_alpha_mode
         if self._vmf_alpha_mode == "alpha_raise":
@@ -1415,11 +1712,29 @@ class MapToolOptionsBar(_FloatingFrame):
             self.alpha_lower_button.setChecked(True)
         else:
             self.sculpt_buttons[self._sculpt_kind].setChecked(True)
-        for dst, src in ((self.radius_slider, other.radius_slider), (self.strength_slider, other.strength_slider)):
+        for dst, src in (
+            (self.radius_slider, other.radius_slider),
+            (self.strength_slider, other.strength_slider),
+            (self.paint_radius_slider, other.paint_radius_slider),
+            (self.paint_strength_slider, other.paint_strength_slider),
+            (self.prop_brush_radius_slider, other.prop_brush_radius_slider),
+            (self.prop_density_slider, other.prop_density_slider),
+        ):
             blocked = dst.blockSignals(True)
             dst.setValue(src.value())
             dst.blockSignals(blocked)
+        self._texture_paint_mode = other._texture_paint_mode
+        if self._texture_paint_mode in self.texture_paint_buttons:
+            self.texture_paint_buttons[self._texture_paint_mode].setChecked(True)
+        self._prop_tool_mode = other._prop_tool_mode
+        if self._prop_tool_mode in self.prop_mode_buttons:
+            self.prop_mode_buttons[self._prop_tool_mode].setChecked(True)
+        self._prop_model_path = other._prop_model_path
+        z_blocked = self.prop_zone_kind_combo.blockSignals(True)
+        self.prop_zone_kind_combo.setCurrentIndex(other.prop_zone_kind_combo.currentIndex())
+        self.prop_zone_kind_combo.blockSignals(z_blocked)
         self.sync_walkability_options_from(other)
+        self._update_prop_mode_visibility()
         self._update_labels()
 
     def sync_walkability_options_from(self, other: "MapToolOptionsBar") -> None:
@@ -1443,12 +1758,27 @@ class MapToolOptionsBar(_FloatingFrame):
             self.strength_label.setText(f"Alpha: +{self.strength_slider.value() * 5}%")
         elif self._vmf_alpha_mode == "alpha_lower":
             self.strength_label.setText(f"Alpha: -{self.strength_slider.value() * 5}%")
-        elif self._sculpt_kind in (SculptKind.FLATTEN, SculptKind.SMOOTH):
+        elif self._sculpt_kind in (SculptKind.FLATTEN, SculptKind.SMOOTH, SculptKind.RAMP):
             self.strength_label.setText(f"Blend: {self.sculpt_strength:.0%}")
+        elif self._sculpt_kind is SculptKind.ROUGHEN:
+            self.strength_label.setText(f"Relief: ±{self.sculpt_strength:.0f}")
         elif self._sculpt_kind is SculptKind.LOWER:
             self.strength_label.setText(f"Depth: -{self.sculpt_strength:.0f}")
         else:
             self.strength_label.setText(f"Height: +{self.sculpt_strength:.0f}")
+        self.paint_radius_label.setText(f"Size: {self.texture_paint_radius_hu:.0f}")
+        self.paint_strength_label.setText(f"Strength: {self.texture_paint_strength:.0%}")
+        self.prop_brush_radius_label.setText(f"Brush: {self.prop_brush_radius_hu:.0f}")
+        self.prop_density_label.setText(f"Density: {self.prop_density:.1f}x")
+        if self._prop_model_path:
+            stem = self._prop_model_path.rsplit("/", 1)[-1]
+            if stem.endswith(".mdl"):
+                stem = stem[:-4]
+            self.prop_picker_button.setText(f"3D: {stem[:14]}…" if len(stem) > 15 else f"3D: {stem}")
+            self.prop_picker_button.setToolTip(f"Pinned audited model: {self._prop_model_path}\nClick to pick another or reset to Auto.")
+        else:
+            self.prop_picker_button.setText("Pick 3D…")
+            self.prop_picker_button.setToolTip("Open searchable 3D VPK Prop Picker over all audited catalog models.")
         self.plot_radius_label.setText(f"Size: {self.plot_radius_hu:.0f}")
         self.prop_yaw_label.setText(f"{self.prop_yaw_degrees:.0f}°")
         self.prop_z_label.setText(f"Z {self.prop_z_offset_hu:+.0f}")
@@ -1465,8 +1795,11 @@ class MapToolOptionsBar(_FloatingFrame):
         route_selected: bool = False,
         route_drawing: bool = False,
         can_finish_route: bool = True,
+        prop_zone_drawing: bool = False,
+        can_finish_prop_zone: bool = False,
     ) -> None:
         show_sculpt = tool is EditorTool.SCULPT or (self._vmf_mode and tool is EditorTool.WALKABILITY_ZONE)
+        show_paint = (not self._vmf_mode) and (tool is EditorTool.TEXTURE_PAINT)
         show_walkability = (not self._vmf_mode) and (tool is EditorTool.WALKABILITY_ZONE)
         show_plot = tool is EditorTool.BUILD_PLOT
         show_prop = (not self._vmf_mode) and (tool is EditorTool.PROP or (tool is EditorTool.SELECT and prop_selected))
@@ -1476,9 +1809,15 @@ class MapToolOptionsBar(_FloatingFrame):
         show_finish = (not self._vmf_mode) and route_drawing and tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE)
         show_route = show_curve_controls or show_finish
         self.prop_kind_combo.setToolTip(
-            "Replace the selected prop with this model type." if tool is EditorTool.SELECT
-            else "Choose the prop model type to place."
+            "Replace the selected prop(s) with this model type." if tool is EditorTool.SELECT
+            else "Choose the prop model type to place or spray."
         )
+        if show_prop:
+            self._update_prop_mode_visibility(
+                select_mode=(tool is EditorTool.SELECT),
+                zone_drawing=prop_zone_drawing,
+            )
+            self.finish_prop_zone_button.setEnabled(bool(can_finish_prop_zone))
         self.finish_route_button.setVisible(show_finish)
         self.finish_route_button.setEnabled(show_finish and bool(can_finish_route))
         self.route_width_label.setVisible(show_curve_controls and route_selected)
@@ -1488,11 +1827,12 @@ class MapToolOptionsBar(_FloatingFrame):
         self.simplify_route_button.setVisible(show_curve_controls)
         self.simplify_route_button.setEnabled(route_selected)
         self.sculpt_container.setVisible(show_sculpt)
+        self.texture_paint_container.setVisible(show_paint)
         self.walkability_container.setVisible(show_walkability)
         self.plot_container.setVisible(show_plot)
         self.prop_container.setVisible(show_prop)
         self.route_container.setVisible(show_route)
-        visible = show_sculpt or show_walkability or show_plot or show_prop or show_route
+        visible = show_sculpt or show_paint or show_walkability or show_plot or show_prop or show_route
         self.setVisible(visible)
         if visible:
             self.adjustSize()

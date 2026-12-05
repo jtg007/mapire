@@ -30,6 +30,16 @@ from .terrain.results import TerrainResult
 from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, WalkabilityBrushStroke, WalkabilityMode
 from .texture_settings import TextureSettings
 from .validation import ensure_valid
+from .paint_and_zone_commands import (
+    AddFoliageEraseStrokes,
+    AddManualProps,
+    AddPropZones,
+    AddTexturePaintStrokes,
+    ClearFoliageEraseStrokes,
+    ClearPropZones,
+    ClearTexturePaintStrokes,
+    RemovePropZone,
+)
 
 
 class Command(Protocol):

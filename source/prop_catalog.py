@@ -53,10 +53,10 @@ _FOLIAGE = "models/common/props_foliage/"
 #   biomes or skin=3 (``rockcliff02d``, neutral granite) on cool biomes.
 PROP_MODELS: dict[str, tuple[PropModel, ...]] = {
     "cliff_rock": (
-        PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -20.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -20.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -20.0, skin=2),
+        PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -24.0, skin=2),
+        PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -24.0, skin=2),
+        PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -24.0, skin=2),
+        PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -24.0, skin=2),
     ),
     "tree": (
         PropModel(_RAPPE + "rappe_fir01.mdl", -28.0, skin=0),
@@ -72,16 +72,16 @@ PROP_MODELS: dict[str, tuple[PropModel, ...]] = {
         PropModel(_FOLIAGE + "trees/poplar01a.mdl", -18.0, skin=0),
         PropModel(_RAPPE + "rappe_fir01.mdl", -24.0, skin=0),
     ),
-    # canyonrocks clusters are modelled around their centre (hull z ~ -250..+250); skin=2 matches warm canyon rock.
+    # 360-degree rounded boulders for wall-foot talus & outcrops (never flat-backed cliff slabs floating on grass).
     "rock_large": (
-        PropModel(_ROCKS + "rockcliff_cluster02a.mdl", 60.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster02b.mdl", 60.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster02c.mdl", 40.0, skin=2),
+        PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0),
+        PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0),
+        PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -22.0),
     ),
     "rock_medium": (
-        PropModel(_ROCKS + "rockcliff_cluster03a.mdl", 20.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster03b.mdl", 20.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster03c.mdl", 20.0, skin=2),
+        PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0),
+        PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0),
+        PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0),
     ),
     # D-133: fade like the official maps (static props in the emp_ BSPs: bigbush2a mostly 11000-12000 HU).
     # Only lush green foliage models (no ``grassclump01`` UnlitGeneric and no pale ``bigbush1a``).
@@ -265,6 +265,145 @@ def prop_model_names(ecology: str | None = None) -> tuple[str, ...]:
     )
 
 
+# Hard Source Engine rule (AGENTS.md): audited broken models remain permanently banned.
+BANNED_PROP_MODEL_SUBSTRINGS: tuple[str, ...] = (
+    "lighttree04a.mdl",
+    "lighttree04b.mdl",
+    "lighttree04c.mdl",
+    "palms/palm01.mdl",
+    "palms/palm02.mdl",
+    "palms/palm03.mdl",
+    "palms/palm04.mdl",
+    "lake/spruce_",
+    "shrubs/bigbush1a.mdl",
+    "imp_crateammo.mdl",
+)
+
+
+def is_banned_prop_model(model_path: str, skin: int = 0) -> bool:
+    """True when ``model_path`` (or ``skin``) violates the audited Empires VPK prop catalog rules."""
+
+    norm = model_path.strip().replace("\\", "/").lstrip("/").lower()
+    if any(bad in norm for bad in BANNED_PROP_MODEL_SUBSTRINGS):
+        return True
+    if "rockcliff_cluster" in norm and int(skin) == 0:
+        return True
+    return False
+
+
+@dataclass(frozen=True)
+class AuditedPropEntry:
+    """Searchable metadata for one audited Empires static prop model."""
+
+    model_path: str
+    display_name: str
+    kind_id: str
+    ecologies: tuple[str, ...]
+    skin: int
+    z_offset_hu: float
+    fade_min_hu: float
+    fade_max_hu: float
+    no_shadow: bool
+    footprint_radius_hu: float
+    collides: bool
+    is_foliage: bool
+    kind_ids: tuple[str, ...] = ()
+
+
+def _pretty_model_name(model_path: str, skin: int) -> str:
+    stem = model_path.rsplit("/", 1)[-1]
+    if stem.endswith(".mdl"):
+        stem = stem[:-4]
+    title = stem.replace("_", " ").strip().title()
+    return f"{title} (skin {skin})" if skin > 0 else title
+
+
+def audited_prop_catalog_entries() -> tuple[AuditedPropEntry, ...]:
+    """Return every unique audited static-prop model across all ecologies for the 3D Prop Picker."""
+
+    by_model: dict[str, dict[str, object]] = {}
+    for eco_key, table in ECOLOGY_PROP_MODELS.items():
+        for kind_id, entries in table.items():
+            for pm in entries:
+                norm = pm.model.strip().replace("\\", "/").lstrip("/").lower()
+                if is_banned_prop_model(norm, pm.skin):
+                    continue
+                rec = by_model.get(norm)
+                if rec is None:
+                    by_model[norm] = {
+                        "prop_model": pm,
+                        "kind_id": kind_id,
+                        "kind_ids": [kind_id],
+                        "ecologies": [eco_key],
+                    }
+                else:
+                    ecos = rec["ecologies"]
+                    assert isinstance(ecos, list)
+                    if eco_key not in ecos:
+                        ecos.append(eco_key)
+                    kids = rec["kind_ids"]
+                    assert isinstance(kids, list)
+                    if kind_id not in kids:
+                        kids.append(kind_id)
+    out: list[AuditedPropEntry] = []
+    for norm in sorted(by_model):
+        rec = by_model[norm]
+        pm = rec["prop_model"]
+        assert isinstance(pm, PropModel)
+        kind_id = str(rec["kind_id"])
+        kind_ids = tuple(rec["kind_ids"])  # type: ignore[arg-type]
+        ecos = tuple(rec["ecologies"])  # type: ignore[arg-type]
+        out.append(
+            AuditedPropEntry(
+                model_path=norm,
+                display_name=_pretty_model_name(norm, pm.skin),
+                kind_id=kind_id,
+                ecologies=ecos,
+                skin=int(pm.skin),
+                z_offset_hu=float(pm.z_offset_hu),
+                fade_min_hu=float(pm.fade_min_hu),
+                fade_max_hu=float(pm.fade_max_hu),
+                no_shadow=bool(pm.no_shadow),
+                footprint_radius_hu=float(_FOOTPRINT.get(kind_id, 140.0)),
+                collides=bool(_COLLIDES.get(kind_id, True)),
+                is_foliage=(kind_id in FOLIAGE_KINDS),
+                kind_ids=kind_ids,
+            )
+        )
+    return tuple(out)
+
+
+def resolve_prop_model(
+    kind_id: str,
+    variant: int,
+    *,
+    ecology: str = "temperate_canyon",
+    model_path: str | None = None,
+) -> PropModel:
+    """Resolve the exact :class:`PropModel` for preview and export (supports explicit ``model_path``)."""
+
+    catalog = prop_models_for_ecology(ecology)
+    if model_path:
+        norm = model_path.strip().replace("\\", "/").lstrip("/").lower()
+        # 1. Prefer an audited match in the active ecology (preserves biome-matched rock skin 2 vs 3).
+        for entries in catalog.values():
+            for entry in entries:
+                if entry.model.lower() == norm:
+                    return entry
+        # 2. Fall back to any audited ecology table entry so cross-biome manual picks keep verified skin/offsets.
+        for table in ECOLOGY_PROP_MODELS.values():
+            for entries in table.values():
+                for entry in entries:
+                    if entry.model.lower() == norm:
+                        return entry
+        # 3. Custom valid non-banned .mdl path: protect rockcliff_cluster against broken $ssbump skin=0.
+        if not is_banned_prop_model(norm, skin=2 if "rockcliff_cluster" in norm else 0):
+            safe_skin = 2 if "rockcliff_cluster" in norm else 0
+            return PropModel(model=norm, z_offset_hu=0.0, skin=safe_skin)
+    models = catalog.get(kind_id) or PROP_MODELS[kind_id]
+    return models[int(variant) % len(models)]
+
+
 _COLLIDES = {kind.kind_id: kind.collides for kind in PROP_KINDS}
 _FOOTPRINT = {kind.kind_id: kind.footprint_radius_hu for kind in PROP_KINDS}
 SOLID_VPHYSICS = "6"
@@ -330,11 +469,14 @@ def build_prop_entities(
 ) -> tuple[VMFEntity, ...]:
     """Emit ``prop_static`` entities plus sunlit ``info_lighting`` anchors for sunken/embedded props."""
 
-    catalog = prop_models_for_ecology(ecology)
     entities: list[VMFEntity] = []
     for placement in placements:
-        models = catalog[placement.kind_id]
-        entry = models[placement.variant % len(models)]
+        entry = resolve_prop_model(
+            placement.kind_id,
+            placement.variant,
+            ecology=ecology,
+            model_path=placement.model_path,
+        )
         ground = field.sample_world(placement.x, placement.y)
         gx, gy = _local_gradient(field, placement.x, placement.y)
         slope = math.hypot(gx, gy)

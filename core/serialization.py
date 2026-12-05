@@ -26,8 +26,15 @@ from .layout import (
     RouteType,
 )
 from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, TOPOLOGY_SCHEMA_VERSION, ProjectState
+from .prop_zones import DEFAULT_PROP_ZONE_DENSITY, FoliageEraseStroke, PropZone, PropZoneKind
 from .skybox_settings import SkyboxSettings
 from .terrain_settings import SculptKind, SculptStroke, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WalkabilityMode, WallShape
+from .texture_paint import (
+    DEFAULT_TEXTURE_PAINT_HARDNESS,
+    TexturePaintMode,
+    TexturePaintStroke,
+    parse_texture_paint_mode,
+)
 from .texture_settings import (
     TextureSettings,
     _atmosphere_from_dict,
@@ -125,15 +132,53 @@ def _parse_skybox(value: Any, path: str) -> SkyboxSettings | None:
     return SkyboxSettings(**values)
 
 
+def _texture_paint_stroke_to_dict(stroke: TexturePaintStroke) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "mode": stroke.mode.value,
+        "points": [{"x": pt.x, "y": pt.y} for pt in stroke.points],
+        "radius_hu": stroke.radius_hu,
+        "strength": stroke.strength,
+    }
+    if abs(float(stroke.hardness) - DEFAULT_TEXTURE_PAINT_HARDNESS) > 1e-9:
+        data["hardness"] = stroke.hardness
+    return data
+
+
+def _parse_texture_paint_stroke(value: Any, path: str) -> TexturePaintStroke:
+    raw = _mapping(value, path)
+    raw_mode = _required(raw, "mode", path)
+    mode = parse_texture_paint_mode(raw_mode)
+    if mode is None:
+        raise SerializationError("invalid_enum", f"unsupported paint mode {raw_mode!r}", f"{path}.mode")
+    pts_raw = _list(_required(raw, "points", path), f"{path}.points")
+    points = tuple(
+        Point2D(
+            x=_required(_mapping(pt, f"{path}.points[{idx}]"), "x", f"{path}.points[{idx}]"),
+            y=_required(_mapping(pt, f"{path}.points[{idx}]"), "y", f"{path}.points[{idx}]"),
+        )
+        for idx, pt in enumerate(pts_raw)
+    )
+    return TexturePaintStroke(
+        mode=mode,
+        points=points,
+        radius_hu=_required(raw, "radius_hu", path),
+        strength=raw.get("strength", 0.85),
+        hardness=raw.get("hardness", DEFAULT_TEXTURE_PAINT_HARDNESS),
+    )
+
+
 def _textures_to_dict(textures: TextureSettings | None) -> dict[str, Any] | None:
     if textures is None or textures.is_empty():
         return None
-    return {
+    data: dict[str, Any] = {
         "slots": _slots_to_dict(textures.slots),
         "look": _look_to_dict(textures.look),
         "atmosphere": _atmosphere_to_dict(textures.atmosphere),
         "preset_key": textures.preset_key,
     }
+    if textures.paint_strokes:
+        data["paint_strokes"] = [_texture_paint_stroke_to_dict(stroke) for stroke in textures.paint_strokes]
+    return data
 
 
 def _parse_textures(value: Any, path: str) -> TextureSettings | None:
@@ -147,18 +192,27 @@ def _parse_textures(value: Any, path: str) -> TextureSettings | None:
     preset_key = raw.get("preset_key")
     if preset_key is not None and not isinstance(preset_key, str):
         raise SerializationError("invalid_type", "preset_key must be a string or null", f"{path}.preset_key")
-    # Legacy paint_strokes / tile_overrides keys (if present in older files) are ignored cleanly.
+    raw_strokes = raw.get("paint_strokes")
+    paint_strokes: tuple[TexturePaintStroke, ...] = ()
+    if raw_strokes is not None:
+        strokes_list = _list(raw_strokes, f"{path}.paint_strokes")
+        paint_strokes = tuple(
+            _parse_texture_paint_stroke(item, f"{path}.paint_strokes[{idx}]")
+            for idx, item in enumerate(strokes_list)
+        )
+    # Legacy tile_overrides key (if present in older files) is ignored cleanly.
     parsed = TextureSettings(
         slots=slots,
         look=look,
         atmosphere=atmosphere,
         preset_key=preset_key,
+        paint_strokes=paint_strokes,
     )
     return None if parsed.is_empty() else parsed
 
 
 def _manual_prop_to_dict(prop: ManualProp) -> dict[str, Any]:
-    return {
+    data: dict[str, Any] = {
         "id": prop.prop_id,
         "kind_id": prop.kind_id,
         "x": prop.x,
@@ -167,6 +221,32 @@ def _manual_prop_to_dict(prop: ManualProp) -> dict[str, Any]:
         "variant": prop.variant,
         "z_offset_hu": prop.z_offset_hu,
     }
+    if prop.model_path is not None:
+        data["model_path"] = prop.model_path
+    return data
+
+
+def _prop_zone_to_dict(zone: PropZone) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": zone.zone_id,
+        "kind": zone.kind.value,
+        "points": [{"x": pt.x, "y": pt.y} for pt in zone.points],
+    }
+    if abs(float(zone.density) - DEFAULT_PROP_ZONE_DENSITY) > 1e-9:
+        data["density"] = zone.density
+    if int(zone.seed_offset) != 0:
+        data["seed_offset"] = int(zone.seed_offset)
+    return data
+
+
+def _foliage_erase_stroke_to_dict(stroke: FoliageEraseStroke) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "points": [{"x": pt.x, "y": pt.y} for pt in stroke.points],
+        "radius_hu": stroke.radius_hu,
+    }
+    if stroke.kinds:
+        data["kinds"] = list(stroke.kinds)
+    return data
 
 
 def project_to_dict(state: ProjectState) -> dict[str, Any]:
@@ -230,6 +310,16 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             }
             for item in state.generated_prop_overrides
         ],
+        **(
+            {"prop_zones": [_prop_zone_to_dict(zone) for zone in state.prop_zones]}
+            if state.prop_zones
+            else {}
+        ),
+        **(
+            {"foliage_erase_strokes": [_foliage_erase_stroke_to_dict(stroke) for stroke in state.foliage_erase_strokes]}
+            if state.foliage_erase_strokes
+            else {}
+        ),
         "junctions": [
             {
                 "id": junction.junction_id,
@@ -434,6 +524,9 @@ def _parse_build_plot(value: Any, path: str) -> BuildPlot:
 
 def _parse_manual_prop(value: Any, path: str) -> ManualProp:
     raw = _mapping(value, path)
+    model_path = raw.get("model_path")
+    if model_path is not None and not isinstance(model_path, str):
+        raise SerializationError("invalid_type", "model_path must be a string or null", f"{path}.model_path")
     return ManualProp(
         prop_id=_required(raw, "id", path),
         kind_id=_required(raw, "kind_id", path),
@@ -442,6 +535,46 @@ def _parse_manual_prop(value: Any, path: str) -> ManualProp:
         yaw_degrees=raw.get("yaw_degrees", 0.0),
         variant=raw.get("variant", 0),
         z_offset_hu=raw.get("z_offset_hu", 0.0),
+        model_path=model_path,
+    )
+
+
+def _parse_prop_zone(value: Any, path: str) -> PropZone:
+    raw = _mapping(value, path)
+    pts_raw = _list(_required(raw, "points", path), f"{path}.points")
+    points = tuple(
+        Point2D(
+            x=_required(_mapping(pt, f"{path}.points[{idx}]"), "x", f"{path}.points[{idx}]"),
+            y=_required(_mapping(pt, f"{path}.points[{idx}]"), "y", f"{path}.points[{idx}]"),
+        )
+        for idx, pt in enumerate(pts_raw)
+    )
+    return PropZone(
+        zone_id=_required(raw, "id", path),
+        kind=_enum(_required(raw, "kind", path), PropZoneKind, f"{path}.kind"),
+        points=points,
+        density=raw.get("density", DEFAULT_PROP_ZONE_DENSITY),
+        seed_offset=raw.get("seed_offset", 0),
+    )
+
+
+def _parse_foliage_erase_stroke(value: Any, path: str) -> FoliageEraseStroke:
+    raw = _mapping(value, path)
+    pts_raw = _list(_required(raw, "points", path), f"{path}.points")
+    points = tuple(
+        Point2D(
+            x=_required(_mapping(pt, f"{path}.points[{idx}]"), "x", f"{path}.points[{idx}]"),
+            y=_required(_mapping(pt, f"{path}.points[{idx}]"), "y", f"{path}.points[{idx}]"),
+        )
+        for idx, pt in enumerate(pts_raw)
+    )
+    kinds_raw = _list(raw.get("kinds", []), f"{path}.kinds")
+    if not all(isinstance(k, str) for k in kinds_raw):
+        raise SerializationError("invalid_type", "kinds must contain strings", f"{path}.kinds")
+    return FoliageEraseStroke(
+        points=points,
+        radius_hu=_required(raw, "radius_hu", path),
+        kinds=tuple(kinds_raw),
     )
 
 
@@ -732,6 +865,14 @@ def project_from_dict(payload: object) -> ProjectState:
         generated_prop_overrides=tuple(
             _parse_generated_prop_override(value, f"generated_prop_overrides[{index}]")
             for index, value in enumerate(_list(raw.get("generated_prop_overrides", []), "generated_prop_overrides"))
+        ),
+        prop_zones=tuple(
+            _parse_prop_zone(value, f"prop_zones[{index}]")
+            for index, value in enumerate(_list(raw.get("prop_zones", []), "prop_zones"))
+        ),
+        foliage_erase_strokes=tuple(
+            _parse_foliage_erase_stroke(value, f"foliage_erase_strokes[{index}]")
+            for index, value in enumerate(_list(raw.get("foliage_erase_strokes", []), "foliage_erase_strokes"))
         ),
         routes=routes,
         terrain_settings=_parse_terrain_settings(

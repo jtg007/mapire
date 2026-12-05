@@ -341,10 +341,10 @@ def compute_dynamic_skybox_fog_distances(
 
     del skybox_outer_half_x_hu, skybox_outer_half_y_hu
     map_diag = math.hypot(float(world_width_hu), float(world_height_hu))
-    fog_start = max(float(base_fog_start_hu), min(0.14 * map_diag, 4500.0))
+    fog_start = max(float(base_fog_start_hu), min(0.14 * map_diag, 4200.0))
     fog_end = max(
         float(base_fog_end_hu),
-        min(max(0.75 * map_diag, 16000.0), 26000.0),
+        min(max(0.70 * map_diag, 16000.0), 24000.0),
         fog_start + 10000.0,
     )
     return (round(fog_start, 2), round(fog_end, 2))
@@ -415,7 +415,7 @@ def build_synced_atmosphere_setup(
     skyname: str,
     *,
     fog_start_hu: float = 4000.0,
-    fog_end_hu: float = 26000.0,
+    fog_end_hu: float = 24000.0,
     skybox_settings: SkyboxSettings | None = None,
     atmosphere: SkyboxAtmosphere | None = None,
     faces: dict[str, object] | None = None,

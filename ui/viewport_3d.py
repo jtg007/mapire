@@ -47,6 +47,7 @@ from core import (
     ManualProp,
     Point2D,
     ProjectState,
+    PropZoneKind,
     Route,
     RouteAttachment,
     RouteEndpoint,
@@ -54,10 +55,17 @@ from core import (
     SculptKind,
     SculptStroke,
     TerrainResult,
+    TexturePaintMode,
     WalkabilityBrushStroke,
     WalkabilityMode,
     apply_sculpt_strokes,
+    apply_texture_paint_to_splat_rgba,
+    measure_ramp_metrics_on_field,
     plateau_target_height_hu,
+    point_in_polygon,
+    symmetric_points,
+    symmetric_polylines,
+    symmetric_transforms,
 )
 from core.playtest_sim import PlaytestMode, PlaytestWorld, find_playtest_spawn_point, get_vehicle_spec
 from core.props import PROP_KINDS
@@ -69,12 +77,27 @@ from source.preview_assets import (
     PropInstance,
     SkyboxCubemap,
     TerrainGPUAssets,
+    build_splat_rgba,
     build_terrain_gpu_assets,
     load_skybox_cubemap,
     resolve_gameplay_model_instances,
     resolve_prop_instances,
     resolve_skybox_tree_instances,
 )
+from .prop_brush_tool import (
+    PropToolMode,
+    build_erase_strokes_symmetric,
+    build_paint_strokes_symmetric,
+    build_prop_zones_symmetric,
+    build_sculpt_strokes_symmetric,
+    collect_erased_manual_prop_ids,
+    generate_spray_props,
+    prop_zone_rgb,
+    ramp_grade_label,
+    ramp_grade_rgb,
+    texture_paint_rgb,
+)
+from .prop_picker_dialog import PropPickerDialog
 from source.skybox_assets import gui_starter_profile
 from source.terrain_appearance import sun_vector
 from source.world_hull import HULL_CEILING_CLEARANCE_HU, HULL_FLOOR_CLEARANCE_HU
@@ -404,6 +427,9 @@ class _GLCanvas3D(QWidget):
         self._gpu_terrain_ready: bool = False
         self._pending_gpu_assets: TerrainGPUAssets | None = None
         self._pending_gpu_dirty: bool = False
+        self._pending_splat_preview_rgba: np.ndarray | None = None
+        self._cached_splat_rgba: np.ndarray | None = None
+        self._cached_procedural_splat_rgba: np.ndarray | None = None
         self._gpu_main_tex0: QOpenGLTexture | None = None
         self._gpu_main_tex1: QOpenGLTexture | None = None
         self._gpu_path_tex0: QOpenGLTexture | None = None
@@ -593,6 +619,12 @@ class _GLCanvas3D(QWidget):
             (hw, hh, float(preview_field.values.max())),
         )
         self._shadow_map.mark_dirty()
+        self.update()
+
+    def update_splat_preview(self, splat_rgba: np.ndarray) -> None:
+        """Fast GPU splat-only live update during 3D Texture-Alpha-Painting drag (zero scene rebuild)."""
+
+        self._pending_splat_preview_rgba = np.ascontiguousarray(splat_rgba, dtype=np.uint8)
         self.update()
 
     def set_scene_backend(
@@ -1020,6 +1052,9 @@ class _GLCanvas3D(QWidget):
         )
         self._pending_gpu_assets = gpu_assets
         self._pending_gpu_dirty = True
+        self._pending_splat_preview_rgba = None
+        self._cached_splat_rgba = gpu_assets.splat_rgba if gpu_assets is not None else None
+        self._cached_procedural_splat_rgba = None
 
         water_mesh = build_water_mesh(state, field)
         self._pending_water_mesh = water_mesh
@@ -1516,6 +1551,14 @@ class _GLCanvas3D(QWidget):
                 self._gpu_terrain_ready = True
             else:
                 self._gpu_terrain_ready = False
+
+        if self._pending_splat_preview_rgba is not None:
+            splat_arr = self._pending_splat_preview_rgba
+            self._pending_splat_preview_rgba = None
+            if self._gpu_terrain_ready:
+                self._gpu_splat_tex = upload_2d_texture(
+                    self._gpu_splat_tex, splat_arr, has_alpha=True, repeat=False, mipmaps=False
+                )
 
         if self._pending_horizon_mesh is not None:
             hmesh = self._pending_horizon_mesh
@@ -3167,8 +3210,11 @@ class _GLCanvas3D(QWidget):
             return
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             parent = self.parentWidget()
-            if isinstance(parent, TerrainViewport3D) and parent._route_drawing and len(parent._route_points) >= 2:
-                parent.finish_active_route_3d()
+            if isinstance(parent, TerrainViewport3D):
+                if len(parent._prop_zone_points) >= 3:
+                    parent.finish_active_prop_zone_3d()
+                elif parent._route_drawing and len(parent._route_points) >= 2:
+                    parent.finish_active_route_3d()
             return
         if key == Qt.Key.Key_Backspace:
             parent = self.parentWidget()
@@ -3310,6 +3356,7 @@ class TerrainViewport3D(QWidget):
         (SymmetryMode.POINT_180, "Sym: 180°"),
         (SymmetryMode.MIRROR_X, "Sym: ↔ X"),
         (SymmetryMode.MIRROR_Y, "Sym: ↕ Y"),
+        (SymmetryMode.QUAD_XY, "Sym: 4-Way"),
     )
 
     _SUN_SHADOWS_SETTINGS_KEY = "viewport3d/sun_shadows"
@@ -3350,6 +3397,11 @@ class TerrainViewport3D(QWidget):
         # Active 3D editing gestures
         self._sculpt_points: list[Point2D] | None = None
         self._sculpt_target_h: float | None = None
+        self._paint_points: list[Point2D] | None = None
+        self._prop_spray_points: list[Point2D] | None = None
+        self._prop_erase_points: list[Point2D] | None = None
+        self._prop_zone_points: list[Point2D] = []
+        self._multi_selection: list[Selection] = []
         self._walkability_brush_points: list[Point2D] | None = None
         self._walkability_brush_blocked: bool = True
         self._drag_selection: Selection | None = None
@@ -3540,6 +3592,8 @@ class TerrainViewport3D(QWidget):
         # Contextual tool options bar (Sculpt / Build Plot / Prop)
         self.tool_options_bar = MapToolOptionsBar(self)
         self.tool_options_bar.clear_sculpts_requested.connect(self._clear_sculpts)
+        self.tool_options_bar.texture_paint_changed.connect(self._on_texture_paint_options_changed_3d)
+        self.tool_options_bar.clear_paint_requested.connect(self._clear_texture_paint_3d)
         self.tool_options_bar.propose_plots_requested.connect(self._propose_plots)
         self.tool_options_bar.sculpt_changed.connect(self._refresh_tool_overlay)
         self.tool_options_bar.sculpt_changed.connect(self.context_changed.emit)
@@ -3550,6 +3604,11 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.plot_radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.prop_options_changed.connect(self._on_prop_options_changed)
         self.tool_options_bar.prop_display_changed.connect(self.context_changed.emit)
+        self.tool_options_bar.prop_picker_requested.connect(self._open_prop_picker_dialog_3d)
+        self.tool_options_bar.prop_tool_mode_changed.connect(self._on_prop_tool_mode_changed_3d)
+        self.tool_options_bar.finish_prop_zone_requested.connect(self.finish_active_prop_zone_3d)
+        self.tool_options_bar.clear_prop_zones_requested.connect(self._clear_prop_zones_3d)
+        self.tool_options_bar.clear_foliage_erases_requested.connect(self._clear_foliage_erases_3d)
         self.tool_options_bar.simplify_route_requested.connect(self._simplify_selected_route_3d)
         self.tool_options_bar.finish_route_requested.connect(self.finish_active_route_3d)
         self.tool_options_bar.bend_radius_changed.connect(lambda _r: (self._position_floating(), self.context_changed.emit()))
@@ -3677,6 +3736,10 @@ class TerrainViewport3D(QWidget):
             self.tool_options_bar.adjust_sculpt_radius(delta)
             self._position_floating()
             self._refresh_tool_overlay()
+        elif self.current_tool is EditorTool.TEXTURE_PAINT:
+            self.tool_options_bar.adjust_texture_paint_radius(delta)
+            self._position_floating()
+            self._refresh_tool_overlay()
         elif self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
             if self.tool_options_bar.walkability_brush_mode in ("block", "unblock"):
                 self.tool_options_bar.adjust_walkability_radius(delta)
@@ -3689,6 +3752,18 @@ class TerrainViewport3D(QWidget):
         ):
             self.tool_options_bar.adjust_bend_radius(delta)
             self._position_floating()
+            self._refresh_tool_overlay()
+        elif self.current_tool is EditorTool.PROP and self.tool_options_bar.prop_tool_mode in (
+            PropToolMode.SPRAY,
+            PropToolMode.ERASE,
+        ):
+            self.tool_options_bar.adjust_prop_brush_radius(delta)
+            self._position_floating()
+            self._refresh_tool_overlay()
+        elif self.current_tool is EditorTool.SELECT and self._selected_props_3d():
+            selected = self._selected_props_3d()
+            if self._try(lambda: self.controller.rotate_prop_selections(selected, delta * 15.0)):
+                self._emit_status(f"Rotated {len(selected)} prop{'s' if len(selected) != 1 else ''} by {delta * 15:+.0f}° in 3D.")
             self._refresh_tool_overlay()
         elif self.current_tool is EditorTool.PROP or (self.selection is not None and self.selection.kind is SelectionKind.PROP):
             self.tool_options_bar.rotate_prop_yaw(delta * 15.0)
@@ -3735,22 +3810,107 @@ class TerrainViewport3D(QWidget):
             self.layout_edited.emit()
         self._refresh_tool_overlay()
 
-    def _on_prop_options_changed(self) -> None:
-        if self.current_tool is EditorTool.SELECT and self.selection is not None and self.selection.kind is SelectionKind.PROP:
-            try:
-                prop = self.controller.prop(self.selection.object_id)
-            except StopIteration:
-                return
-            updated = replace(
-                prop,
-                kind_id=self.tool_options_bar.prop_kind_id,
-                variant=self.tool_options_bar.prop_variant,
-                yaw_degrees=self.tool_options_bar.prop_yaw_degrees,
-                z_offset_hu=self.tool_options_bar.prop_z_offset_hu,
+    def _selected_props_3d(self) -> tuple[Selection, ...]:
+        pool = tuple(self._multi_selection) if self._multi_selection else ((self.selection,) if self.selection is not None else ())
+        return tuple(s for s in pool if s.kind is SelectionKind.PROP)
+
+    def _open_prop_picker_dialog_3d(self) -> None:
+        dialog = PropPickerDialog(
+            current_model_path=self.tool_options_bar.prop_model_path,
+            current_kind_id=self.tool_options_bar.prop_kind_id,
+            game_dir=self.canvas._game_dir,
+            parent=self,
+        )
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        if dialog.cleared_to_auto:
+            self.tool_options_bar.set_prop_model_path(None, emit=True)
+            self._emit_status("Prop model reset to Auto (active biome catalog).")
+        elif dialog.selected_model_path is not None:
+            self.tool_options_bar.set_prop_model_path(
+                dialog.selected_model_path,
+                kind_id=dialog.selected_kind_id,
+                emit=True,
             )
-            if updated != prop:
-                if not self._try(lambda: self.controller.update_prop(updated)):
-                    self._sync_prop_options()
+            self._emit_status(f"Selected audited 3D model: {dialog.selected_model_path}")
+
+    def _on_texture_paint_options_changed_3d(self) -> None:
+        self._position_floating()
+        self._refresh_tool_overlay()
+        self.context_changed.emit()
+
+    def _clear_texture_paint_3d(self) -> None:
+        if self._try(self.controller.clear_texture_paint_strokes):
+            self._emit_status("All manual texture paint strokes cleared. Ctrl+Z undoes.")
+
+    def _on_prop_tool_mode_changed_3d(self) -> None:
+        self._prop_zone_points.clear()
+        self._prop_spray_points = None
+        self._prop_erase_points = None
+        self._sync_prop_options()
+        self._position_floating()
+        self._refresh_tool_overlay()
+        self.context_changed.emit()
+
+    def _clear_prop_zones_3d(self) -> None:
+        if self._try(self.controller.clear_prop_zones):
+            self._prop_zone_points.clear()
+            self._emit_status("Cleared all V2 polygon prop zones in 3D. Ctrl+Z undoes.")
+
+    def _clear_foliage_erases_3d(self) -> None:
+        if self._try(self.controller.clear_foliage_erase_strokes):
+            self._emit_status("Cleared all foliage erase strokes in 3D. Ctrl+Z undoes.")
+
+    def finish_active_prop_zone_3d(self) -> None:
+        if len(self._prop_zone_points) < 3:
+            self._prop_zone_points.clear()
+            self._refresh_tool_overlay()
+            return
+        pts = tuple(self._prop_zone_points)
+        self._prop_zone_points.clear()
+        zkind = self.tool_options_bar.prop_zone_kind
+        density = self.tool_options_bar.prop_density
+        existing_ids = [z.zone_id for z in self.controller.draft_state.prop_zones]
+        zones = build_prop_zones_symmetric(zkind, pts, density, self.symmetry_mode, existing_ids)
+        if self._try(lambda: self.controller.add_prop_zones(zones)):
+            self.toggle_buttons["props"].setChecked(True)
+            self._emit_status(f"Added {len(zones)} {zkind.value} prop zone{'s' if len(zones) != 1 else ''} in 3D. Ctrl+Z undoes.")
+        self._sync_prop_options()
+        self._position_floating()
+        self._refresh_tool_overlay()
+        self.context_changed.emit()
+
+    def _on_prop_options_changed(self) -> None:
+        selected_props = self._selected_props_3d()
+        if self.current_tool is EditorTool.SELECT and selected_props:
+            if len(selected_props) == 1:
+                try:
+                    prop = self.controller.prop(selected_props[0].object_id)
+                except StopIteration:
+                    return
+                updated = replace(
+                    prop,
+                    kind_id=self.tool_options_bar.prop_kind_id,
+                    variant=self.tool_options_bar.prop_variant,
+                    yaw_degrees=self.tool_options_bar.prop_yaw_degrees,
+                    z_offset_hu=self.tool_options_bar.prop_z_offset_hu,
+                    model_path=self.tool_options_bar.prop_model_path,
+                )
+                if updated != prop:
+                    if not self._try(lambda: self.controller.update_prop(updated)):
+                        self._sync_prop_options()
+            else:
+                self._try(
+                    lambda: self.controller.update_prop_selections(
+                        selected_props,
+                        kind_id=self.tool_options_bar.prop_kind_id,
+                        variant=self.tool_options_bar.prop_variant,
+                        yaw_degrees=self.tool_options_bar.prop_yaw_degrees,
+                        z_offset_hu=self.tool_options_bar.prop_z_offset_hu,
+                        model_path=self.tool_options_bar.prop_model_path,
+                        update_model_path=True,
+                    )
+                )
         self._refresh_tool_overlay()
         self.context_changed.emit()
 
@@ -3799,15 +3959,26 @@ class TerrainViewport3D(QWidget):
         ):
             self.vmf_object_delete_requested.emit(self.canvas._selected_scene_object_id)
             return
+        if len(self._multi_selection) > 1:
+            group = tuple(self._multi_selection)
+            sym = self.symmetry_mode
+            if self._try(lambda: self.controller.delete_selections(group, cascade_routes=True, symmetry_mode=sym)):
+                self._set_selection_3d(None)
+                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE) for s in group):
+                    self.layout_edited.emit()
+                self._emit_status(f"Deleted {len(group)} selected objects in 3D. Ctrl+Z undoes.")
+            return
         if self.selection is None:
             return
         sel = self.selection
         if self._delete_selection_with_confirmation_3d(sel):
             self._set_selection_3d(None)
-            if sel.kind is not SelectionKind.PROP:
+            if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE):
                 self.layout_edited.emit()
 
-    def _set_selection_3d(self, sel: Selection | None) -> None:
+    def _set_selection_3d(self, sel: Selection | None, *, preserve_multi: bool = False) -> None:
+        if not preserve_multi:
+            self._multi_selection = [sel] if sel is not None else []
         self.selection = sel
         self._sync_prop_options()
         self._position_floating()
@@ -3816,14 +3987,18 @@ class TerrainViewport3D(QWidget):
         self.context_changed.emit()
 
     def _sync_prop_options(self) -> None:
-        prop_sel = self.selection is not None and self.selection.kind is SelectionKind.PROP
+        selected_props = self._selected_props_3d()
+        prop_sel = bool(selected_props)
         route_sel = self.selection is not None and self.selection.kind is SelectionKind.ROUTE
         if prop_sel and self.current_tool is EditorTool.SELECT:
             try:
-                prop = self.controller.prop(self.selection.object_id)
-                self.tool_options_bar.set_prop_values(prop.kind_id, prop.variant, prop.yaw_degrees, prop.z_offset_hu)
+                prop = self.controller.prop(selected_props[0].object_id)
+                self.tool_options_bar.set_prop_values(
+                    prop.kind_id, prop.variant, prop.yaw_degrees, prop.z_offset_hu, model_path=prop.model_path
+                )
             except StopIteration:
                 self.selection = None
+                self._multi_selection.clear()
                 prop_sel = False
                 if self._drag_selection is not None:
                     self._cancel_active_gesture()
@@ -3838,13 +4013,18 @@ class TerrainViewport3D(QWidget):
             prop_selected=prop_sel,
             route_selected=route_sel,
             route_drawing=self._route_drawing and len(self._route_points) >= 2,
+            prop_zone_drawing=bool(self._prop_zone_points),
+            can_finish_prop_zone=len(self._prop_zone_points) >= 3,
         )
 
     def has_active_gesture(self) -> bool:
-        return self._route_drawing or bool(self._route_points) or any(
+        return self._route_drawing or bool(self._route_points) or bool(self._prop_zone_points) or any(
             x is not None
             for x in (
                 self._sculpt_points,
+                self._paint_points,
+                self._prop_spray_points,
+                self._prop_erase_points,
                 self._drag_selection,
                 self._route_start,
                 self._bend_3d,
@@ -3909,9 +4089,21 @@ class TerrainViewport3D(QWidget):
             r = self.tool_options_bar.plot_radius_hu
             return (tool, f"<b>Click</b> place Build Plot ({r:.0f}) · {cam_hint}", gesture)
         if tool is EditorTool.PROP:
+            pmode = self.tool_options_bar.prop_tool_mode
+            if pmode is PropToolMode.SPRAY:
+                r = self.tool_options_bar.prop_brush_radius_hu
+                return (tool, f"<b>Left-drag</b> spray {self.tool_options_bar.prop_kind_combo.currentText()} (brush {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
+            if pmode is PropToolMode.ERASE:
+                r = self.tool_options_bar.prop_brush_radius_hu
+                return (tool, f"<b>Left-drag</b> erase foliage &amp; props (brush {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
+            if pmode is PropToolMode.ZONE:
+                zname = self.tool_options_bar.prop_zone_kind.value.title()
+                if self._prop_zone_points:
+                    return (tool, f"<b>3D {zname} Zone ({len(self._prop_zone_points)} pts):</b> Click vertices · <b>Enter</b> finish · <b>Esc</b> cancel", True)
+                return (tool, f"<b>Click terrain</b> to trace polygon <b>{zname} Zone</b> · {cam_hint}", False)
             kind_title = self.tool_options_bar.prop_kind_combo.currentText()
             yaw = self.tool_options_bar.prop_yaw_degrees
-            return (tool, f"<b>Click</b> place <b>{kind_title}</b> ({yaw:.0f}°) · <b>[ / ]</b> rot · {cam_hint}", gesture)
+            return (tool, f"<b>Click</b> place <b>{kind_title}</b> ({yaw:.0f}°) · <b>Pick 3D…</b> VPK browser · <b>[ / ]</b> rot · {cam_hint}", gesture)
         if tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
             if self._route_drawing:
                 return (
@@ -3944,15 +4136,34 @@ class TerrainViewport3D(QWidget):
                 False,
             )
         if tool is EditorTool.SCULPT:
+            kind = self.tool_options_bar.sculpt_kind
+            if kind is SculptKind.RAMP:
+                if self._sculpt_points and len(self._sculpt_points) >= 2 and self._terrain is not None:
+                    metrics = measure_ramp_metrics_on_field(
+                        self._terrain.heightfield, self._sculpt_points[0], self._sculpt_points[-1]
+                    )
+                    return (tool, f"<b>3D Ramp A→B:</b> {ramp_grade_label(metrics)} · Release to grade · <b>Esc</b> cancel", True)
+                r = self.tool_options_bar.sculpt_radius_hu
+                return (tool, f"<b>Click A and drag to B</b> to grade a tank-drivable ramp (width {r * 2:.0f}) · Green ≤20°, Yellow 20–28°, Red &gt;28° · {cam_hint}", gesture)
             mode_verb = {
                 SculptKind.RAISE: "raise",
                 SculptKind.LOWER: "lower",
                 SculptKind.FLATTEN: "flatten",
                 SculptKind.SMOOTH: "smooth",
                 SculptKind.PLATEAU: "build a flat plateau on",
-            }[self.tool_options_bar.sculpt_kind]
+                SculptKind.ROUGHEN: "add micro-relief to",
+            }[kind]
             r = self.tool_options_bar.sculpt_radius_hu
             return (tool, f"<b>Left-drag</b> to <b>{mode_verb}</b> terrain (size {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
+        if tool is EditorTool.TEXTURE_PAINT:
+            mode_name = {
+                TexturePaintMode.CLIFF_ROCK: "Cliff / Rock",
+                TexturePaintMode.GRASS_FLOOR: "Grass / Floor",
+                TexturePaintMode.DIRT_GRAVEL: "Dirt / Gravel",
+                TexturePaintMode.ERASE_PAINT: "Erase Paint",
+            }[self.tool_options_bar.texture_paint_mode]
+            r = self.tool_options_bar.texture_paint_radius_hu
+            return (tool, f"<b>Left-drag</b> live GPU paint <b>{mode_name}</b> (size {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
         if tool is EditorTool.MEASURE:
             if self._measure_result is not None and self._measure_result.distance_hu > 1.0:
                 m = self._measure_result
@@ -4012,6 +4223,14 @@ class TerrainViewport3D(QWidget):
         self._sync_overlay_buttons(overlay_flags)
         self.view_switch.set_view(VIEW_3D, terrain is not None)
         self.tool_options_bar.clear_sculpts_button.setEnabled(bool(state.terrain_settings.sculpt_strokes))
+        self.tool_options_bar.clear_paint_button.setEnabled(
+            bool(state.textures is not None and state.textures.paint_strokes)
+        )
+        self.tool_options_bar.clear_prop_zones_button.setEnabled(
+            bool(state.foliage_erase_strokes)
+            if self.tool_options_bar.prop_tool_mode is PropToolMode.ERASE
+            else bool(state.prop_zones)
+        )
         self.tool_options_bar.set_walkability_auto_checked(
             state.terrain_settings.walkability_mode is WalkabilityMode.AUTO
         )
@@ -4111,7 +4330,13 @@ class TerrainViewport3D(QWidget):
         if best_plot is not None:
             return best_plot
         rhit = self._route_hit_at_world(pt)
-        return Selection.route(rhit[0].route_id) if rhit is not None else None
+        if rhit is not None:
+            return Selection.route(rhit[0].route_id)
+        if state.prop_zones and (self.canvas.show_props or self.current_tool in (EditorTool.PROP, EditorTool.DELETE)):
+            for zone in reversed(state.prop_zones):
+                if len(zone.points) >= 3 and point_in_polygon(pt.x, pt.y, zone.points):
+                    return Selection.prop_zone(zone.zone_id)
+        return None
 
     def _connection_at_world(self, pt: Point2D) -> tuple[RouteEndpoint | RouteAttachment, Point2D] | None:
         node = self._node_at_world(pt)
@@ -4145,28 +4370,38 @@ class TerrainViewport3D(QWidget):
             return None
 
     def _build_sculpt_strokes(self, points: list[Point2D], target_h: float | None) -> tuple[SculptStroke, ...]:
-        kind = self.tool_options_bar.sculpt_kind
-        radius = self.tool_options_bar.sculpt_radius_hu
-        strength = self.tool_options_bar.sculpt_strength
-        primary = SculptStroke(kind=kind, points=tuple(points), radius_hu=radius, strength=strength, target_height_hu=target_h)
-        if self.symmetry_mode is SymmetryMode.OFF:
-            return (primary,)
-        mirrored = tuple(symmetric_point(p, self.symmetry_mode) or p for p in points)
-        partner = SculptStroke(kind=kind, points=mirrored, radius_hu=radius, strength=strength, target_height_hu=target_h)
-        return (primary, partner)
+        return build_sculpt_strokes_symmetric(
+            self.tool_options_bar.sculpt_kind,
+            points,
+            self.tool_options_bar.sculpt_radius_hu,
+            self.tool_options_bar.sculpt_strength,
+            target_h,
+            self.symmetry_mode,
+        )
 
     def _on_terrain_hovered(self, pt: Point2D | None, selection: Selection | None) -> None:
         self._hover_world = self._limit_world(pt) if pt is not None else None
         self._hover_selection = selection
         self._refresh_tool_overlay()
 
-    def _on_terrain_pressed(self, pt: Point2D, _modifiers, selection: Selection | None = None) -> None:
+    def _on_terrain_pressed(self, pt: Point2D, modifiers, selection: Selection | None = None) -> None:
         world = self._limit_world(pt)
         tool = self.current_tool
         if tool is EditorTool.SELECT:
             sel = selection or self._object_at_world(world)
-            self._set_selection_3d(sel)
-            if sel is not None and sel.kind is not SelectionKind.ROUTE:
+            if (modifiers & Qt.KeyboardModifier.ShiftModifier) and sel is not None:
+                if sel in self._multi_selection:
+                    self._multi_selection.remove(sel)
+                    self._set_selection_3d(self._multi_selection[-1] if self._multi_selection else None, preserve_multi=True)
+                else:
+                    if self.selection is not None and self.selection not in self._multi_selection:
+                        self._multi_selection.append(self.selection)
+                    self._multi_selection.append(sel)
+                    self._set_selection_3d(sel, preserve_multi=True)
+                return
+            keep_group = sel is not None and len(self._multi_selection) > 1 and sel in self._multi_selection
+            self._set_selection_3d(sel, preserve_multi=keep_group)
+            if sel is not None and sel.kind not in (SelectionKind.ROUTE, SelectionKind.PROP_ZONE):
                 if sel.kind is SelectionKind.PROP:
                     prop = self.controller.prop(sel.object_id)
                     anchor = Point2D(prop.x, prop.y)
@@ -4180,6 +4415,9 @@ class TerrainViewport3D(QWidget):
             return
         if tool is EditorTool.SCULPT:
             self._start_sculpt_3d(world)
+            return
+        if tool is EditorTool.TEXTURE_PAINT:
+            self._start_texture_paint_3d(world)
             return
         if tool is EditorTool.BE_BASE:
             snapped = self._snap_world(world)
@@ -4207,7 +4445,7 @@ class TerrainViewport3D(QWidget):
             self._place_build_plot_3d(self._snap_world(world))
             return
         if tool is EditorTool.PROP:
-            self._place_manual_prop_3d(self._snap_world(world))
+            self._press_prop_tool_3d(world)
             return
         if tool is EditorTool.WALKABILITY_ZONE:
             self._click_walkability_3d(world)
@@ -4234,7 +4472,7 @@ class TerrainViewport3D(QWidget):
             if sel is not None and self._delete_selection_with_confirmation_3d(sel):
                 if self.selection is not None and not self.controller.selection_exists(self.selection):
                     self._set_selection_3d(None)
-                if sel.kind is not SelectionKind.PROP:
+                if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE):
                     self.layout_edited.emit()
 
     def _drag_destination(self, world: Point2D) -> Point2D:
@@ -4251,11 +4489,38 @@ class TerrainViewport3D(QWidget):
         world = self._limit_world(pt)
         self._hover_world = world
         if self._sculpt_points is not None:
+            if self.tool_options_bar.sculpt_kind is SculptKind.RAMP:
+                if len(self._sculpt_points) == 1:
+                    self._sculpt_points.append(world)
+                else:
+                    self._sculpt_points[1] = world
+                self._apply_live_sculpt_preview_3d()
+                self.context_changed.emit()
+                return
             last = self._sculpt_points[-1]
             min_step = max(40.0, self.tool_options_bar.sculpt_radius_hu * 0.14)
             if math.hypot(world.x - last.x, world.y - last.y) >= min_step:
                 self._sculpt_points.append(world)
                 self._apply_live_sculpt_preview_3d()
+            return
+        if self._paint_points is not None:
+            last = self._paint_points[-1]
+            min_step = max(36.0, self.tool_options_bar.texture_paint_radius_hu * 0.14)
+            if math.hypot(world.x - last.x, world.y - last.y) >= min_step:
+                self._paint_points.append(world)
+                self._apply_live_paint_preview_3d()
+            return
+        if self._prop_spray_points is not None:
+            last = self._prop_spray_points[-1]
+            if math.hypot(world.x - last.x, world.y - last.y) >= max(48.0, self.tool_options_bar.prop_brush_radius_hu * 0.20):
+                self._prop_spray_points.append(world)
+                self._refresh_tool_overlay()
+            return
+        if self._prop_erase_points is not None:
+            last = self._prop_erase_points[-1]
+            if math.hypot(world.x - last.x, world.y - last.y) >= max(36.0, self.tool_options_bar.prop_brush_radius_hu * 0.16):
+                self._prop_erase_points.append(world)
+                self._refresh_tool_overlay()
             return
         if self._walkability_brush_points is not None:
             last = self._walkability_brush_points[-1]
@@ -4286,11 +4551,64 @@ class TerrainViewport3D(QWidget):
             target_h = self._sculpt_target_h
             self._sculpt_points = None
             self._sculpt_target_h = None
+            if self.tool_options_bar.sculpt_kind is SculptKind.RAMP and len(points) < 2:
+                self._refresh_tool_overlay()
+                return
             strokes = self._build_sculpt_strokes(points, target_h)
             if self._try(lambda: self.controller.apply_sculpt_strokes(strokes)):
                 self._emit_status("Terrain sculpted in 3D (live & exported). Ctrl+Z undoes.")
                 if self.controller.terrain_generation_pending:
                     self.layout_edited.emit()
+            self._refresh_tool_overlay()
+            return
+        if self._paint_points is not None:
+            pts = self._paint_points
+            self._paint_points = None
+            strokes = build_paint_strokes_symmetric(
+                self.tool_options_bar.texture_paint_mode,
+                pts,
+                self.tool_options_bar.texture_paint_radius_hu,
+                self.tool_options_bar.texture_paint_strength,
+                0.35,
+                self.symmetry_mode,
+            )
+            if self._try(lambda: self.controller.add_texture_paint_strokes(strokes)):
+                self._emit_status("Painted surface texture in 3D (live GPU & export). Ctrl+Z undoes.")
+            self._refresh_tool_overlay()
+            return
+        if self._prop_spray_points is not None:
+            pts = self._prop_spray_points
+            self._prop_spray_points = None
+            state = self.controller.draft_state
+            existing_pos = tuple((p.x, p.y) for p in self.controller.props_for_edit())
+            created = generate_spray_props(
+                pts,
+                radius_hu=self.tool_options_bar.prop_brush_radius_hu,
+                density=self.tool_options_bar.prop_density,
+                kind_id=self.tool_options_bar.prop_kind_id,
+                model_path=self.tool_options_bar.prop_model_path,
+                z_offset_hu=self.tool_options_bar.prop_z_offset_hu,
+                symmetry_mode=self.symmetry_mode,
+                existing_prop_ids=[p.prop_id for p in state.manual_props],
+                existing_positions=existing_pos,
+                half_width_hu=state.map_width_hu / 2.0,
+                half_height_hu=state.map_height_hu / 2.0,
+                seed=state.seed + len(state.manual_props),
+            )
+            if created and self._try(lambda: self.controller.add_manual_props_batch(created)):
+                self.toggle_buttons["props"].setChecked(True)
+                self._emit_status(f"Sprayed {len(created)} prop{'s' if len(created) != 1 else ''} in 3D. Ctrl+Z undoes.")
+            self._refresh_tool_overlay()
+            return
+        if self._prop_erase_points is not None:
+            pts = self._prop_erase_points
+            self._prop_erase_points = None
+            strokes = build_erase_strokes_symmetric(
+                pts, self.tool_options_bar.prop_brush_radius_hu, self.symmetry_mode
+            )
+            manual_ids = collect_erased_manual_prop_ids(self.controller.draft_state, strokes)
+            if self._try(lambda: self.controller.add_foliage_erase_strokes(strokes, remove_manual_prop_ids=manual_ids)):
+                self._emit_status(f"Erased foliage in 3D ({len(manual_ids)} manual removed). Ctrl+Z undoes.")
             self._refresh_tool_overlay()
             return
         if self._walkability_brush_points is not None:
@@ -4317,15 +4635,16 @@ class TerrainViewport3D(QWidget):
             dx = end.x - origin.x
             dy = end.y - origin.y
             sel = self._drag_selection
+            group = tuple(self._multi_selection) if len(self._multi_selection) > 1 and sel in self._multi_selection else (sel,)
             self._drag_selection = None
             self._drag_start_world = None
             self._drag_origin_world = None
             self._drag_current_world = None
             if dx or dy:
-                if self._try(lambda: self.controller.move_selection(sel, dx, dy)):
-                    label = "prop" if sel.kind is SelectionKind.PROP else sel.object_id
+                if self._try(lambda: self.controller.move_selections(group, dx, dy)):
+                    label = f"{len(group)} objects" if len(group) > 1 else ("prop" if sel.kind is SelectionKind.PROP else sel.object_id)
                     self._emit_status(f"Moved {label} in 3D. Ctrl+Z undoes.")
-                    if sel.kind is not SelectionKind.PROP:
+                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE) for s in group):
                         self.layout_edited.emit()
             self._refresh_tool_overlay()
             return
@@ -4378,24 +4697,98 @@ class TerrainViewport3D(QWidget):
         self.canvas.set_preview_heightfield(preview_hf)
         self._refresh_tool_overlay(field_override=preview_hf)
 
+    def _start_texture_paint_3d(self, world: Point2D) -> None:
+        if self._terrain is None or self._state is None:
+            self._emit_status("Generate terrain first before painting textures.")
+            return
+        self._paint_points = [world]
+        self._apply_live_paint_preview_3d()
+
+    def _apply_live_paint_preview_3d(self) -> None:
+        if self._terrain is None or self._state is None or not self._paint_points:
+            return
+        hf = self._terrain.heightfield
+        strokes = build_paint_strokes_symmetric(
+            self.tool_options_bar.texture_paint_mode,
+            self._paint_points,
+            self.tool_options_bar.texture_paint_radius_hu,
+            self.tool_options_bar.texture_paint_strength,
+            0.35,
+            self.symmetry_mode,
+        )
+        base_splat = self.canvas._cached_splat_rgba
+        if base_splat is not None:
+            proc_splat = self.canvas._cached_procedural_splat_rgba
+            if (
+                self.tool_options_bar.texture_paint_mode is TexturePaintMode.ERASE_PAINT
+                and proc_splat is None
+                and self._state.textures is not None
+                and self._state.textures.paint_strokes
+            ):
+                base_state = replace(self._state, textures=replace(self._state.textures, paint_strokes=()))
+                proc_splat = build_splat_rgba(
+                    base_state, hf, gui_starter_profile(base_state), control_size_px=max(base_splat.shape[:2])
+                )
+                self.canvas._cached_procedural_splat_rgba = proc_splat
+            updated_splat = apply_texture_paint_to_splat_rgba(
+                base_splat,
+                proc_splat if proc_splat is not None else base_splat,
+                hf.world_width_hu,
+                hf.world_height_hu,
+                strokes,
+            )
+            self.canvas.update_splat_preview(updated_splat)
+        self._refresh_tool_overlay()
+
+    def _press_prop_tool_3d(self, world: Point2D) -> None:
+        pmode = self.tool_options_bar.prop_tool_mode
+        if pmode is PropToolMode.PLACE:
+            self._place_manual_prop_3d(self._snap_world(world))
+            return
+        if pmode is PropToolMode.SPRAY:
+            self._prop_spray_points = [world]
+            self._refresh_tool_overlay()
+            return
+        if pmode is PropToolMode.ERASE:
+            self._prop_erase_points = [world]
+            self._refresh_tool_overlay()
+            return
+        if pmode is PropToolMode.ZONE:
+            pt = self._snap_world(world)
+            if len(self._prop_zone_points) >= 3:
+                first = self._prop_zone_points[0]
+                if math.hypot(pt.x - first.x, pt.y - first.y) <= 220.0:
+                    self.finish_active_prop_zone_3d()
+                    return
+            self._prop_zone_points.append(pt)
+            self._sync_prop_options()
+            self._position_floating()
+            self._refresh_tool_overlay()
+            self.context_changed.emit()
+
     def _place_manual_prop_3d(self, world: Point2D) -> None:
         kind_id = self.tool_options_bar.prop_kind_id
         variant = self.tool_options_bar.prop_variant
         yaw = self.tool_options_bar.prop_yaw_degrees
         z_off = self.tool_options_bar.prop_z_offset_hu
-        mirror = symmetric_point(world, self.symmetry_mode)
-        if mirror is not None:
-            mirror = self._snap_world(mirror)
-        m_yaw = symmetric_yaw(yaw, self.symmetry_mode)
+        model_path = self.tool_options_bar.prop_model_path
         prop = self._try_result(
             lambda: self.controller.add_manual_prop(
-                kind_id, world.x, world.y, yaw_degrees=yaw, variant=variant, z_offset_hu=z_off, mirror=mirror, mirror_yaw=m_yaw
+                kind_id,
+                world.x,
+                world.y,
+                yaw_degrees=yaw,
+                variant=variant,
+                z_offset_hu=z_off,
+                model_path=model_path,
+                symmetry_mode=self.symmetry_mode,
             )
         )
         if prop is not None:
             self.toggle_buttons["props"].setChecked(True)
             self._set_selection_3d(Selection.prop(prop.prop_id))
-            self._emit_status(f"Placed {prop.prop_id} ({kind_id}, yaw {yaw:.0f}°) in 3D. [ / ] rotates ±15°.")
+            model_note = f" [{model_path.rsplit('/', 1)[-1]}]" if model_path else ""
+            self._emit_status(f"Placed {prop.prop_id} ({kind_id}{model_note}, yaw {yaw:.0f}°) in 3D. [ / ] rotates ±15°.")
 
     def _place_build_plot_3d(self, world: Point2D) -> None:
         faction = self.tool_options_bar.plot_faction
@@ -4563,8 +4956,13 @@ class TerrainViewport3D(QWidget):
 
     def _cancel_active_gesture(self) -> None:
         had_sculpt_preview = self._sculpt_points is not None
+        had_paint_preview = self._paint_points is not None
         self._sculpt_points = None
         self._sculpt_target_h = None
+        self._paint_points = None
+        self._prop_spray_points = None
+        self._prop_erase_points = None
+        self._prop_zone_points.clear()
         self._walkability_brush_points = None
         self._drag_selection = None
         self._drag_start_world = None
@@ -4578,6 +4976,8 @@ class TerrainViewport3D(QWidget):
         self._measure_result = None
         self._sync_prop_options()
         self._position_floating()
+        if had_paint_preview and self.canvas._cached_splat_rgba is not None:
+            self.canvas.update_splat_preview(self.canvas._cached_splat_rgba)
         if had_sculpt_preview and self._state is not None and self._terrain is not None:
             self.set_scene(self._state, self._terrain, self._overlay_flags)
             return
@@ -4694,16 +5094,33 @@ class TerrainViewport3D(QWidget):
             self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, (ring,)))
             return
 
-        if self.current_tool is EditorTool.SELECT and self.selection is not None and self.selection.kind is SelectionKind.PROP:
-            try:
-                sel_prop = self.controller.prop(self.selection.object_id)
-                r = max(180.0, self._PROP_RADIUS.get(sel_prop.kind_id, 140.0) * 1.2)
-                self.canvas.set_tool_overlay_mesh(
-                    build_brush_ring_mesh(field, ((sel_prop.x, sel_prop.y, r, (0.42, 0.94, 0.86), sel_prop.yaw_degrees),))
+        if self.current_tool is EditorTool.SELECT:
+            sel_props = self._selected_props_3d()
+            if sel_props:
+                rings = []
+                for psel in sel_props:
+                    try:
+                        sel_prop = self.controller.prop(psel.object_id)
+                        r = max(180.0, self._PROP_RADIUS.get(sel_prop.kind_id, 140.0) * 1.2)
+                        rings.append((sel_prop.x, sel_prop.y, r, (0.42, 0.94, 0.86), sel_prop.yaw_degrees))
+                    except StopIteration:
+                        continue
+                if rings:
+                    self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, tuple(rings)))
+                    return
+            if self.selection is not None and self.selection.kind is SelectionKind.PROP_ZONE:
+                zone = next(
+                    (z for z in self.controller.draft_state.prop_zones if z.zone_id == self.selection.object_id),
+                    None,
                 )
-                return
-            except StopIteration:
-                pass
+                if zone is not None and len(zone.points) >= 3:
+                    pts = tuple((p.x, p.y) for p in zone.points) + ((zone.points[0].x, zone.points[0].y),)
+                    self.canvas.set_tool_overlay_mesh(
+                        build_polyline_ribbon_mesh(
+                            field, pts, prop_zone_rgb(zone.kind), half_width_hu=42.0, z_offset_hu=30.0
+                        )
+                    )
+                    return
 
         # 5) Hover rings for Sculpt / Build Plot / Prop / Resource / Base tools
         hover = self._hover_world
@@ -4715,32 +5132,84 @@ class TerrainViewport3D(QWidget):
         if mirror is not None:
             mirror = self._snap_world(mirror)
         if self.current_tool is EditorTool.PROP:
+            pmode = self.tool_options_bar.prop_tool_mode
+            if pmode in (PropToolMode.SPRAY, PropToolMode.ERASE):
+                r = self.tool_options_bar.prop_brush_radius_hu
+                rgb = (0.36, 0.88, 0.48) if pmode is PropToolMode.SPRAY else (0.98, 0.36, 0.36)
+                dim = (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)
+                rings = [(hover.x, hover.y, r, rgb)]
+                for mp in symmetric_points(hover, self.symmetry_mode):
+                    rings.append((mp.x, mp.y, r, dim))
+                self.canvas.set_tool_overlay_mesh(
+                    build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu)
+                )
+                return
+            if pmode is PropToolMode.ZONE:
+                zrgb = prop_zone_rgb(self.tool_options_bar.prop_zone_kind)
+                pts = [(p.x, p.y) for p in self._prop_zone_points]
+                pts.append((hover.x, hover.y))
+                if len(pts) >= 3:
+                    pts.append(pts[0])
+                if len(pts) >= 2:
+                    self.canvas.set_tool_overlay_mesh(
+                        build_polyline_ribbon_mesh(field, tuple(pts), zrgb, half_width_hu=38.0, z_offset_hu=28.0)
+                    )
+                    return
+                self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, ((hover.x, hover.y, 128.0, zrgb),)))
+                return
             r = max(140.0, self._PROP_RADIUS.get(self.tool_options_bar.prop_kind_id, 140.0))
             yaw = self.tool_options_bar.prop_yaw_degrees
-            m_yaw = symmetric_yaw(yaw, self.symmetry_mode)
             rings = [(snapped.x, snapped.y, r, (0.36, 0.88, 0.48), yaw)]
-            if mirror is not None:
-                rings.append((mirror.x, mirror.y, r, (0.26, 0.68, 0.36), m_yaw))
+            for mp, m_yaw in symmetric_transforms(snapped, yaw, self.symmetry_mode):
+                rings.append((mp.x, mp.y, r, (0.26, 0.68, 0.36), m_yaw))
             self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, tuple(rings)))
+            return
+        if self.current_tool is EditorTool.TEXTURE_PAINT:
+            r = self.tool_options_bar.texture_paint_radius_hu
+            rgb = texture_paint_rgb(self.tool_options_bar.texture_paint_mode)
+            dim = (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)
+            rings = [(hover.x, hover.y, r, rgb)]
+            for mp in symmetric_points(hover, self.symmetry_mode):
+                rings.append((mp.x, mp.y, r, dim))
+            self.canvas.set_tool_overlay_mesh(
+                build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu)
+            )
             return
         if self.current_tool is EditorTool.SCULPT:
             r = self.tool_options_bar.sculpt_radius_hu
             kind = self.tool_options_bar.sculpt_kind
+            if kind is SculptKind.RAMP and self._sculpt_points and len(self._sculpt_points) >= 2 and self._terrain is not None:
+                a_pt, b_pt = self._sculpt_points[0], self._sculpt_points[-1]
+                metrics = measure_ramp_metrics_on_field(self._terrain.heightfield, a_pt, b_pt)
+                rgb = ramp_grade_rgb(metrics.grade_class)
+                self._show_hint_text(f"3D Ramp A→B: {ramp_grade_label(metrics)}")
+                self.canvas.set_tool_overlay_mesh(
+                    build_polyline_ribbon_mesh(
+                        field,
+                        ((a_pt.x, a_pt.y), (b_pt.x, b_pt.y)),
+                        rgb,
+                        half_width_hu=max(48.0, r * 0.56),
+                        z_offset_hu=26.0,
+                    )
+                )
+                return
             rgb = {
                 SculptKind.RAISE: (0.96, 0.64, 0.30),
                 SculptKind.LOWER: (1.0, 0.42, 0.42),
                 SculptKind.FLATTEN: (0.38, 0.78, 0.96),
                 SculptKind.SMOOTH: (0.56, 0.90, 0.48),
                 SculptKind.PLATEAU: (0.72, 0.57, 1.0),
+                SculptKind.RAMP: (0.27, 0.83, 0.51),
+                SculptKind.ROUGHEN: (0.91, 0.72, 0.43),
             }[kind]
             rings = [(hover.x, hover.y, r, rgb)]
             if kind is SculptKind.PLATEAU:
                 rings.append((hover.x, hover.y, r * 0.62, (0.86, 0.76, 1.0)))
-            if mirror is not None:
-                dim = (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)
-                rings.append((mirror.x, mirror.y, r, dim))
+            dim = (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)
+            for mp in symmetric_points(hover, self.symmetry_mode):
+                rings.append((mp.x, mp.y, r, dim))
                 if kind is SculptKind.PLATEAU:
-                    rings.append((mirror.x, mirror.y, r * 0.62, dim))
+                    rings.append((mp.x, mp.y, r * 0.62, dim))
             self.canvas.set_tool_overlay_mesh(
                 build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu)
             )

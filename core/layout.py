@@ -147,8 +147,10 @@ class ManualProp:
     """One user-placed decoration prop (D-147): sits on terrain, rotates & exports 1:1.
 
     ``kind_id`` matches ``core.props.PROP_KINDS`` (``tree``, ``tree_small``,
-    ``rock_large``, ``rock_medium``, ``bush``); ``yaw_degrees`` is Source Z-axis
-    rotation; ``z_offset_hu`` is an optional offset relative to ground snap (0 = flush).
+    ``rock_large``, ``rock_medium``, ``bush``, ``cliff_rock``); ``yaw_degrees`` is
+    Source Z-axis rotation; ``z_offset_hu`` is an optional offset relative to ground
+    snap (0 = flush); ``model_path`` optionally pins an explicit audited StudioMDL
+    path (``None`` uses the active biome ecology's catalog variant).
     """
 
     prop_id: str
@@ -158,6 +160,14 @@ class ManualProp:
     yaw_degrees: float = 0.0
     variant: int = 0
     z_offset_hu: float = 0.0
+    model_path: str | None = None
+
+    def __post_init__(self) -> None:
+        if isinstance(self.model_path, str):
+            clean = self.model_path.strip().replace("\\", "/").lstrip("/").lower()
+            while "//" in clean:
+                clean = clean.replace("//", "/")
+            object.__setattr__(self, "model_path", clean or None)
 
     @property
     def id(self) -> str:

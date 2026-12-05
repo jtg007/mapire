@@ -116,6 +116,17 @@ def drivable_ground(
     return drivable | ((~drivable) & (sizes[obstacles] * cell_area < MIN_OBSTACLE_AREA_HU2))
 
 
+def large_map_forest_scale(field: HeightField) -> float:
+    """Area multiplier (> 1.0 only for maps larger than 600M HU², e.g. 26k–32k maps).
+
+    Keeps Small/Medium/reference maps (<= 600M HU²) unchanged while preventing huge 32×32k maps
+    from starving for forest cover.
+    """
+
+    area_hu2 = float(field.world_width_hu) * float(field.world_height_hu)
+    return max(1.0, area_hu2 / 6.0e8)
+
+
 def tree_ground_mask(
     field: HeightField,
     noise: np.ndarray,
@@ -125,21 +136,28 @@ def tree_ground_mask(
     route_edge_clearance: np.ndarray | None = None,
     route_centre_distance: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Cells that may carry solid trees: playable roadside/fringe woods (with clearings) plus moderate hill woods."""
+    """Cells that may carry solid trees: playable roadside/fringe woods (with clearings) plus hill woods."""
 
     cell_w = field.world_width_hu / (field.grid_width - 1)
     cell_h = field.world_height_hu / (field.grid_height - 1)
+    scale = large_map_forest_scale(field)
+    # On huge maps (> 600M HU²), focus extra woodland density into PLAYABLE valley fringes and roadside
+    # flanking belts (keeping unreachable hilltops lighter so tactical playable woods always dominate).
+    fringe_reach = TREE_FRINGE_HU * math.sqrt(scale)
+    roadside_reach = ROADSIDE_WOOD_MAX_DISTANCE_HU * math.sqrt(scale)
+    fringe_noise_min = max(0.35, WOOD_NOISE_MIN - 0.11 * (scale - 1.0))
+    roadside_noise_min = max(0.36, ROADSIDE_WOOD_NOISE_MIN - 0.12 * (scale - 1.0))
     obstacles = ~drivable
     obstacles[[0, -1], :] = obstacles[:, [0, -1]] = True  # the map border stops vehicles like a wall does
-    fringe = drivable & _within(obstacles, TREE_FRINGE_HU, cell_w, cell_h) & (pad_clearance >= 0.0)
-    mask = ((~drivable) & (noise >= HILL_WOOD_NOISE_MIN)) | (fringe & (noise >= WOOD_NOISE_MIN))
+    fringe = drivable & _within(obstacles, fringe_reach, cell_w, cell_h) & (pad_clearance >= 0.0)
+    mask = ((~drivable) & (noise >= HILL_WOOD_NOISE_MIN)) | (fringe & (noise >= fringe_noise_min))
     if route_centre_distance is not None:
         roadside = (
             drivable
             & (pad_clearance >= 0.0)
             & (route_centre_distance >= 300.0)
-            & (route_centre_distance <= ROADSIDE_WOOD_MAX_DISTANCE_HU)
-            & (noise >= ROADSIDE_WOOD_NOISE_MIN)
+            & (route_centre_distance <= roadside_reach)
+            & (noise >= roadside_noise_min)
         )
         mask |= roadside
     elif route_edge_clearance is not None:
@@ -147,8 +165,8 @@ def tree_ground_mask(
             drivable
             & (pad_clearance >= 0.0)
             & (route_edge_clearance >= ROADSIDE_WOOD_MIN_CLEARANCE_HU)
-            & (route_edge_clearance <= ROADSIDE_WOOD_MAX_DISTANCE_HU)
-            & (noise >= ROADSIDE_WOOD_NOISE_MIN)
+            & (route_edge_clearance <= roadside_reach)
+            & (noise >= roadside_noise_min)
         )
         mask |= roadside
     return mask
@@ -222,12 +240,24 @@ def thin_placements(field: HeightField, noise: np.ndarray, placed: list, amounts
     """
 
     cols, rows = field.grid_width - 1, field.grid_height - 1
+    large_scale = large_map_forest_scale(field)
 
     def coherent(prop) -> float:
         col = int(round((prop.x / field.world_width_hu + 0.5) * cols))
         row = int(round((prop.y / field.world_height_hu + 0.5) * rows))
         value = noise[min(max(row, 0), rows), min(max(col, 0), cols)]
-        return float(value) + 0.04 * _jitter(float(prop.x), float(prop.y))
+        # Prioritize multi-tiered forest groves slightly over scattered single-pass trees, and on
+        # large maps (> 600M HU²) prioritize playable valley/roadside woodland copses over
+        # unreachable outer-rim crest trees (strictly monotonic across slider steps).
+        zone_bias = 0.0
+        if prop.zone == "forest":
+            zone_bias = 0.02
+        elif large_scale > 1.0:
+            if prop.zone == "cover":
+                zone_bias = 0.18
+            elif prop.zone == "crest":
+                zone_bias = -0.14
+        return float(value) + zone_bias + 0.04 * _jitter(float(prop.x), float(prop.y))
 
     pairs = [placed[index:index + 2] for index in range(0, len(placed) - 1, 2)]
     kept: set[int] = set()

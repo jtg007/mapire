@@ -549,6 +549,7 @@ class MainWindow(QMainWindow):
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
 
         self.map_editor = MapEditor(self.controller, self)
+        self.map_editor.set_game_dir_provider(lambda: self._game_dir)
         self.analysis_panel = AnalysisPanel(self)
         self.terrain_workflow_panel = TerrainWorkflowPanel(self.controller, self)
         self.terrain_analysis_panel = TerrainAnalysisPanel(self)
@@ -601,6 +602,7 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self.textures_panel.batch_requested.connect(self._open_batch_textures_dialog)
+        self.textures_panel.paint_tool_requested.connect(self._open_texture_paint_tool)
         self.textures_panel.message.connect(self.statusBar().showMessage)
         # D-141: a VMF chosen for geometry analysis is the natural default target for the sky patch.
         self.imported_geometry_panel.vmf_path_edit.textChanged.connect(
@@ -778,6 +780,8 @@ class MainWindow(QMainWindow):
         starter_only_changed = (
             state.manual_props != self._last_state.manual_props
             or state.generated_prop_overrides != self._last_state.generated_prop_overrides
+            or state.prop_zones != self._last_state.prop_zones
+            or state.foliage_erase_strokes != self._last_state.foliage_erase_strokes
             or state.starting_tickets != self._last_state.starting_tickets
             or state.starting_resources != self._last_state.starting_resources
             or state.map_name != self._last_state.map_name
@@ -849,6 +853,8 @@ class MainWindow(QMainWindow):
             vp.set_tool(self.map_editor.current_tool, emit=False)
             vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
             vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
+            if self._game_dir is not None:
+                vp.canvas._game_dir = self._game_dir
             self.map_stack.addWidget(vp)
             self._viewport_3d = vp
             if self._last_3d_appearance_rgb is not None and self._last_appearance_terrain is self.controller.terrain_result:
@@ -935,6 +941,8 @@ class MainWindow(QMainWindow):
             state.build_plots,
             state.manual_props,
             state.generated_prop_overrides,
+            state.prop_zones,
+            state.foliage_erase_strokes,
             state.junctions,
             state.routes,
             state.terrain_settings.cover_density,
@@ -1170,6 +1178,8 @@ class MainWindow(QMainWindow):
         if same_base and (
             state.manual_props == previous.state.manual_props
             and state.generated_prop_overrides == previous.state.generated_prop_overrides
+            and state.prop_zones == previous.state.prop_zones
+            and state.foliage_erase_strokes == previous.state.foliage_erase_strokes
             and includes_generated == previous.includes_generated_props
         ):
             return
@@ -1349,8 +1359,23 @@ class MainWindow(QMainWindow):
         self._game_dir = Path(chosen)
         if self._settings is not None:
             self._settings.setValue(GAME_DIR_KEY, chosen)
+        if self._viewport_3d is not None:
+            self._viewport_3d.canvas._game_dir = self._game_dir
+            self._viewport_3d_scene_key = None
+            self._sync_viewport_3d_scene()
         self.textures_panel.refresh_catalog()
         self._request_appearance()
+
+    def _open_texture_paint_tool(self) -> None:
+        if self.scene_controller.is_external_scene_active:
+            return
+        self.map_editor.set_tool(EditorTool.TEXTURE_PAINT)
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            self._viewport_3d.set_tool(EditorTool.TEXTURE_PAINT, emit=False)
+            self._viewport_3d.canvas.setFocus()
+        else:
+            self.map_editor.setFocus()
+        self._refresh_active_tool_banner()
 
     def _open_batch_textures_dialog(self) -> None:
         catalog, thumb_cache = self.textures_panel.catalog_and_cache()
