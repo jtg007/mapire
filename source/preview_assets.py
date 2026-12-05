@@ -767,6 +767,8 @@ def resolve_prop_instances(
 def resolve_skybox_tree_instances(
     state: ProjectState,
     field: HeightField,
+    *,
+    precomputed_ring=None,
 ) -> tuple[PropInstance, ...]:
     """Resolve world-scale 3D-skybox horizon tree instances matching :mod:`source.skybox_3d`."""
 
@@ -774,20 +776,23 @@ def resolve_skybox_tree_instances(
     from core.terrain.canyon import canyon_vista_openings
     from core.terrain_settings import TerrainStyle
 
-    terrain_res = state.terrain_result
-    water_level = terrain_res.water_level_hu if terrain_res is not None else None
-    open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
-    openings = ()
-    if state.terrain_settings.style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
-        base_pts = tuple(Point2D(b.x, b.y) for b in (state.be_base, state.nf_base) if b is not None)
-        openings = canyon_vista_openings(field.world_width_hu, field.world_height_hu, state.seed, base_points=base_pts)
-    ring = generate_skybox_ring(
-        field,
-        seed=state.seed,
-        openings=openings,
-        water_level_hu=water_level,
-        open_water_edges=open_edges,
-    )
+    if precomputed_ring is not None:
+        ring = precomputed_ring
+    else:
+        terrain_res = state.terrain_result
+        water_level = terrain_res.water_level_hu if terrain_res is not None else None
+        open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
+        openings = ()
+        if state.terrain_settings.style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+            base_pts = tuple(Point2D(b.x, b.y) for b in (state.be_base, state.nf_base) if b is not None)
+            openings = canyon_vista_openings(field.world_width_hu, field.world_height_hu, state.seed, base_points=base_pts)
+        ring = generate_skybox_ring(
+            field,
+            seed=state.seed,
+            openings=openings,
+            water_level_hu=water_level,
+            open_water_edges=open_edges,
+        )
     if not ring.props:
         return ()
     instances: list[PropInstance] = []

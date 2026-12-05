@@ -76,6 +76,9 @@ if manifest_file_env and Path(manifest_file_env).is_file():
 
 hiddenimports: list[str] = [
     *srctools_hiddenimports,
+    *collect_submodules("core"),
+    *collect_submodules("source"),
+    *collect_submodules("ui"),
     "PySide6.QtCore",
     "PySide6.QtGui",
     "PySide6.QtOpenGL",

@@ -1297,6 +1297,7 @@ def build_skybox_ring_preview_patches(
     water_level_hu: float | None = None,
     open_water_edges: tuple[str, ...] = (),
     border_alpha_field: HeightField | None = None,
+    include_props: bool = True,
 ) -> tuple[SkyboxRingResult, tuple[SkyboxPreviewPatch, ...]]:
     """Return ``(ring_result, preview_patches)`` evaluated from the exact same heightfield.
 
@@ -1315,7 +1316,14 @@ def build_skybox_ring_preview_patches(
         open_water_edges=open_water_edges,
         border_alpha_field=border_alpha_field,
     )
-    ring = _assemble_ring_result(ctx, field, seed=seed, settings=settings, water_level_hu=water_level_hu)
+    ring = _assemble_ring_result(
+        ctx,
+        field,
+        seed=seed,
+        settings=settings,
+        water_level_hu=water_level_hu,
+        include_props=include_props,
+    )
 
     cols_total = len(ctx.x_edges) - 1
     rows_total = len(ctx.y_edges) - 1
@@ -1369,6 +1377,7 @@ def _assemble_ring_result(
     seed: int,
     settings: SkyboxRingSettings,
     water_level_hu: float | None,
+    include_props: bool = True,
 ) -> SkyboxRingResult:
     tile_specs: list[tuple[int, int, int, int, float, float, float, float]] = []
     tile_grids: list[tuple[np.ndarray, np.ndarray]] = []
@@ -1508,6 +1517,8 @@ def _assemble_ring_result(
         max_z_hu=max_z,
         props=(),
     )
+    if not include_props:
+        return prelim_ring
     props = _generate_clustered_skybox_trees(
         ctx,
         prelim_ring,
@@ -1740,6 +1751,7 @@ def generate_skybox_ring(
     water_level_hu: float | None = None,
     open_water_edges: tuple[str, ...] = (),
     border_alpha_field: HeightField | None = None,
+    include_props: bool = True,
 ) -> SkyboxRingResult:
     """Build concentric horizon tiles anchored seamlessly to ``field``'s outer rim.
 
@@ -1757,7 +1769,14 @@ def generate_skybox_ring(
         open_water_edges=open_water_edges,
         border_alpha_field=border_alpha_field,
     )
-    return _assemble_ring_result(ctx, field, seed=seed, settings=settings, water_level_hu=water_level_hu)
+    return _assemble_ring_result(
+        ctx,
+        field,
+        seed=seed,
+        settings=settings,
+        water_level_hu=water_level_hu,
+        include_props=include_props,
+    )
 
 
 __all__ = [

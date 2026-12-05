@@ -557,6 +557,8 @@ class _GLCanvas3D(QWidget):
         self._grass_anchor_xy: tuple[float, float] | None = None
         self._grass_state_ref: ProjectState | None = None
         self._shadow_focus_cell: tuple[int, int, int] | None = None
+        self._cached_horizon_key: tuple | None = None
+        self._cached_horizon_terrain_ref: TerrainResult | None = None
 
         self._drag_mode: str | None = None
         self._last_pos: QPointF | None = None
@@ -1032,6 +1034,8 @@ class _GLCanvas3D(QWidget):
         self.show_props = bool(overlay_flags.props)
         if terrain is None:
             self._terrain_index_count = 0
+            self._cached_horizon_key = None
+            self._cached_horizon_terrain_ref = None
             self._prop_mesh = None
             self._prop_instances_by_model = {}
             self._gameplay_instances_by_model = {}
@@ -1097,16 +1101,56 @@ class _GLCanvas3D(QWidget):
         self._pending_skybox_bounds_dirty = True
         self.show_skybox = bool(overlay_flags.skybox)
 
-        from source.empires_starter import starter_surface as _starter_surface
+        horizon_key = (
+            id(terrain),
+            state.seed,
+            state.border_style,
+            state.terrain_settings.style,
+            (round(state.be_base.x, 1), round(state.be_base.y, 1)) if state.be_base is not None else None,
+            (round(state.nf_base.x, 1), round(state.nf_base.y, 1)) if state.nf_base is not None else None,
+            state.textures,
+            self._game_dir,
+            water_mesh is None,
+        )
+        if horizon_key != self._cached_horizon_key:
+            from core import BorderStyle
+            from core.terrain.skybox_ring import build_skybox_ring_preview_patches
+            from source.empires_starter import starter_surface as _starter_surface
+            from .mesh_3d import _vista_openings_for_state
 
-        _border_surface = _starter_surface(state, field, profile)
-        tex_horizon = build_textured_horizon_mesh(
-            state, field, border_alpha_field=_border_surface.alpha_mask
-        )
-        self._pending_horizon_mesh = tex_horizon
-        self._pending_colored["horizon"] = build_horizon_mesh(
-            state, field, include_water=(water_mesh is None)
-        )
+            self._cached_horizon_key = horizon_key
+            self._cached_horizon_terrain_ref = terrain
+            _border_surface = _starter_surface(state, field, profile)
+            ring_patches = None
+            if state.border_style is not BorderStyle.FORTIFIED_WALL:
+                ring_patches = build_skybox_ring_preview_patches(
+                    field,
+                    seed=state.seed,
+                    openings=_vista_openings_for_state(state, field),
+                    water_level_hu=terrain.water_level_hu,
+                    open_water_edges=terrain.open_water_edges,
+                    border_alpha_field=_border_surface.alpha_mask,
+                    include_props=(self._game_dir is not None),
+                )
+            tex_horizon = build_textured_horizon_mesh(
+                state,
+                field,
+                border_alpha_field=_border_surface.alpha_mask,
+                precomputed_ring_patches=ring_patches,
+            )
+            self._pending_horizon_mesh = tex_horizon
+            self._pending_colored["horizon"] = build_horizon_mesh(
+                state,
+                field,
+                include_water=(water_mesh is None),
+                precomputed_ring_patches=ring_patches,
+            )
+            grouped_sky: dict[str, list[PropInstance]] = {}
+            if self._game_dir is not None and tex_horizon.vertex_count > 0:
+                pre_ring = ring_patches[0] if ring_patches is not None else None
+                for inst in resolve_skybox_tree_instances(state, field, precomputed_ring=pre_ring):
+                    grouped_sky.setdefault(inst.model_path, []).append(inst)
+            self._sky_tree_instances_by_model = grouped_sky
         self._prop_mesh = build_prop_mesh(field, props)
         self._pending_colored["props"] = self._prop_mesh.mesh
         self._structures_by_id = {s.structure_id: s for s in state.structures}
@@ -1165,12 +1209,6 @@ class _GLCanvas3D(QWidget):
             state, field, include_scale_boxes=not bool(grouped_gameplay)
         )
         self._pending_colored["routes"] = build_routes_mesh(state, field)
-
-        grouped_sky: dict[str, list[PropInstance]] = {}
-        if self._game_dir is not None and tex_horizon.vertex_count > 0:
-            for inst in resolve_skybox_tree_instances(state, field):
-                grouped_sky.setdefault(inst.model_path, []).append(inst)
-        self._sky_tree_instances_by_model = grouped_sky
 
         if reset_camera:
             mean_z = float(np.median(field.values))

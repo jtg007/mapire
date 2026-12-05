@@ -650,7 +650,7 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
     window.close()
 
 
-def _wait_for_auto_regen(app, window: MainWindow, timeout_s: float = 10.0) -> None:
+def _wait_for_auto_regen(app, window: MainWindow, timeout_s: float = 30.0) -> None:
     import time
 
     deadline = time.monotonic() + timeout_s

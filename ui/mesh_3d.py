@@ -469,6 +469,7 @@ def build_horizon_mesh(
     field: HeightField,
     *,
     include_water: bool = True,
+    precomputed_ring_patches: tuple | None = None,
 ) -> ColoredMesh:
     """Build either the deterministic 3D-skybox mountain ring (ROCK_EDGE) or fortified border walls."""
 
@@ -489,14 +490,18 @@ def build_horizon_mesh(
     terrain_res = state.terrain_result
     water_level = terrain_res.water_level_hu if terrain_res is not None else None
     open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
-    openings = _vista_openings_for_state(state, field)
-    ring, preview_patches = build_skybox_ring_preview_patches(
-        field,
-        seed=state.seed,
-        openings=openings,
-        water_level_hu=water_level,
-        open_water_edges=open_edges,
-    )
+    if precomputed_ring_patches is not None:
+        ring, preview_patches = precomputed_ring_patches
+    else:
+        openings = _vista_openings_for_state(state, field)
+        ring, preview_patches = build_skybox_ring_preview_patches(
+            field,
+            seed=state.seed,
+            openings=openings,
+            water_level_hu=water_level,
+            open_water_edges=open_edges,
+            include_props=False,
+        )
     rows = []
     # Vertical perimeter rock skirt closing closed cliff edges (omitted along open-ocean edges).
     z_floor = min(float(field.values.min()), ring.min_z_hu) - 600.0
@@ -574,6 +579,7 @@ def build_textured_horizon_mesh(
     field: HeightField,
     *,
     border_alpha_field: HeightField | None = None,
+    precomputed_ring_patches: tuple | None = None,
 ) -> HorizonTerrainMesh:
     """Build the isotropic subdivided 3D-skybox mountain ring + cliff skirt with exact blend alpha (D-158)."""
 
@@ -583,15 +589,19 @@ def build_textured_horizon_mesh(
     terrain_res = state.terrain_result
     water_level = terrain_res.water_level_hu if terrain_res is not None else None
     open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
-    openings = _vista_openings_for_state(state, field)
-    ring, preview_patches = build_skybox_ring_preview_patches(
-        field,
-        seed=state.seed,
-        openings=openings,
-        water_level_hu=water_level,
-        open_water_edges=open_edges,
-        border_alpha_field=border_alpha_field,
-    )
+    if precomputed_ring_patches is not None:
+        ring, preview_patches = precomputed_ring_patches
+    else:
+        openings = _vista_openings_for_state(state, field)
+        ring, preview_patches = build_skybox_ring_preview_patches(
+            field,
+            seed=state.seed,
+            openings=openings,
+            water_level_hu=water_level,
+            open_water_edges=open_edges,
+            border_alpha_field=border_alpha_field,
+            include_props=False,
+        )
     chunks: list[np.ndarray] = []
     skirt_rows: list[tuple[float, float, float, float, float, float, float]] = []
     # Vertical perimeter skirt closing closed cliff edges (matches local rock alpha on open-sea/vista borders).
@@ -695,6 +705,7 @@ def build_water_mesh(state: ProjectState, field: HeightField) -> WaterMesh | Non
         openings=openings,
         water_level_hu=water_level,
         open_water_edges=open_edges,
+        include_props=False,
     )
     wl = float(water_level)
     tropical = state.terrain_settings.style.value in ("ISLANDS", "COAST")
