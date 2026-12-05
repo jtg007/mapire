@@ -332,20 +332,25 @@ def _tile_material(tile, settings: SourceExportSettings, path_mask: HeightField 
             return settings.seabed_material
     if path_mask is None or settings.path_material is None:
         return settings.material
-    touched = any(
-        path_mask.sample_world(float(x), float(y)) > 0.0
-        for y in np.linspace(tile.min_y_hu, tile.max_y_hu, tile.sample_dimension)
-        for x in np.linspace(tile.min_x_hu, tile.max_x_hu, tile.sample_dimension)
+    dim = int(tile.sample_dimension)
+    xs = np.linspace(tile.min_x_hu, tile.max_x_hu, dim)
+    ys = np.linspace(tile.min_y_hu, tile.max_y_hu, dim)
+    pvals = np.array(
+        [[float(path_mask.sample_world(float(x), float(y))) for x in xs] for y in ys],
+        dtype=np.float64,
     )
-    if not touched:
+    peak = float(pvals.max()) if pvals.size else 0.0
+    if peak < 0.08:
         return settings.material
-    if settings.path_max_slope_degrees is not None and tile.sample_dimension > 1:
+    if settings.path_max_slope_degrees is not None and dim > 1:
         heights = np.asarray(tile.absolute_z_hu, dtype=np.float64)
-        dx = (tile.max_x_hu - tile.min_x_hu) / (tile.sample_dimension - 1)
-        dy = (tile.max_y_hu - tile.min_y_hu) / (tile.sample_dimension - 1)
+        dx = (tile.max_x_hu - tile.min_x_hu) / (dim - 1)
+        dy = (tile.max_y_hu - tile.min_y_hu) / (dim - 1)
         gy, gx = np.gradient(heights, dy, dx)
-        max_slope = float(np.degrees(np.arctan(np.hypot(gx, gy))).max())
-        if max_slope > float(settings.path_max_slope_degrees):
+        slopes = np.degrees(np.arctan(np.hypot(gx, gy)))
+        active = pvals >= 0.10
+        check_slope = float(slopes[active].max()) if np.any(active) else float(slopes.max())
+        if check_slope > float(settings.path_max_slope_degrees):
             return settings.material
     return settings.path_material
 

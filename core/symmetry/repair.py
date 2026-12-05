@@ -1003,6 +1003,7 @@ def _fix_symmetry_single(
                             yaw_degrees=symmetric_yaw(pr.yaw_degrees, mode),
                             variant=pr.variant,
                             z_offset_hu=pr.z_offset_hu,
+                            model_path=pr.model_path,
                         )
                     )
                     props_mirrored += 1
@@ -1024,17 +1025,20 @@ def _fix_symmetry_single(
                     yaw_a, yaw_b = average_symmetric_yaw(pa.yaw_degrees, pb.yaw_degrees, mode)
                     avg_z = 0.5 * (pa.z_offset_hu + pb.z_offset_hu)
                     variant = pa.variant
+                    model_path = pa.model_path if pa.model_path is not None else pb.model_path
                     if (
                         _dist(p_a, avg_a) > _SYMMETRY_TOL_HU
                         or _dist(p_b, avg_b) > _SYMMETRY_TOL_HU
                         or abs(pa.z_offset_hu - avg_z) > _SYMMETRY_TOL_HU
                         or pb.variant != variant
+                        or pa.model_path != model_path
+                        or pb.model_path != model_path
                     ):
                         props_balanced += 2
                         track_shift(p_a, avg_a)
                         track_shift(p_b, avg_b)
-                    prop_list.append(ManualProp(pa.prop_id, pa.kind_id, avg_a.x, avg_a.y, yaw_a, variant, avg_z))
-                    prop_list.append(ManualProp(pb.prop_id, pb.kind_id, avg_b.x, avg_b.y, yaw_b, variant, avg_z))
+                    prop_list.append(ManualProp(pa.prop_id, pa.kind_id, avg_a.x, avg_a.y, yaw_a, variant, avg_z, model_path=model_path))
+                    prop_list.append(ManualProp(pb.prop_id, pb.kind_id, avg_b.x, avg_b.y, yaw_b, variant, avg_z, model_path=model_path))
                 for i in pm.axis_indices:
                     pr = kind_props[i]
                     pt = Point2D(pr.x, pr.y)
@@ -1057,6 +1061,7 @@ def _fix_symmetry_single(
                             yaw_degrees=symmetric_yaw(pr.yaw_degrees, mode),
                             variant=pr.variant,
                             z_offset_hu=pr.z_offset_hu,
+                            model_path=pr.model_path,
                         )
                     )
                     props_mirrored += 1
@@ -1184,6 +1189,70 @@ def _fix_symmetry_single(
         ov_out.sort(key=lambda item: (item[2], round(item[0], 3), round(item[1], 3)))
         new_overrides = tuple(ov_out)
 
+    # ------------------------------------------------------------------ 7b. Structures
+    new_structures = state.structures
+    if state.structures:
+        from ..structures import StructurePrefab, structure_symmetric_yaw
+
+        used_struct_ids = {s.structure_id for s in state.structures}
+        struct_out: list[StructurePrefab] = []
+        by_skind: dict[object, list[StructurePrefab]] = {}
+        for st in sorted(state.structures, key=lambda item: item.structure_id):
+            by_skind.setdefault(st.kind, []).append(st)
+        for kind_structs in by_skind.values():
+            sm = _match_points_involution(
+                [s.structure_id for s in kind_structs],
+                [Point2D(s.x, s.y) for s in kind_structs],
+                mode,
+                axis_tol=axis_tol,
+                pair_tol=pair_tol,
+                min_pair_sep=64.0,
+            )
+            for i, j in sm.pairs:
+                sa, sb = kind_structs[i], kind_structs[j]
+                pa_pt, pb_pt = Point2D(sa.x, sa.y), Point2D(sb.x, sb.y)
+                tb = transform_point(pb_pt, mode)
+                avg_a = clamp_symmetric(Point2D(0.5 * (pa_pt.x + tb.x), 0.5 * (pa_pt.y + tb.y)), half_w, half_h)
+                avg_b = clamp_symmetric(transform_point(avg_a, mode), half_w, half_h)
+                yaw_b = structure_symmetric_yaw(sa.kind, sa.yaw_degrees, mode)
+                fac_b = _mirror_faction_for_mode(sa.faction, mode, new_be, new_nf)
+                struct_out.append(replace(sa, x=avg_a.x, y=avg_a.y))
+                struct_out.append(
+                    replace(
+                        sb,
+                        x=avg_b.x,
+                        y=avg_b.y,
+                        yaw_degrees=yaw_b,
+                        length_hu=sa.length_hu,
+                        width_hu=sa.width_hu,
+                        height_hu=sa.height_hu,
+                        z_offset_hu=sa.z_offset_hu,
+                        faction=fac_b,
+                    )
+                )
+            for i in sm.axis_indices:
+                st = kind_structs[i]
+                proj = clamp_symmetric(project_to_axis(Point2D(st.x, st.y), mode), half_w, half_h)
+                struct_out.append(replace(st, x=proj.x, y=proj.y))
+            for i in sm.unmatched_indices:
+                st = kind_structs[i]
+                pt = clamp_symmetric(Point2D(st.x, st.y), half_w, half_h)
+                mpt = clamp_symmetric(transform_point(pt, mode), half_w, half_h)
+                struct_out.append(replace(st, x=pt.x, y=pt.y))
+                if _dist(pt, mpt) >= max(64.0, min(st.length_hu, st.width_hu) * 0.45):
+                    struct_out.append(
+                        replace(
+                            st,
+                            structure_id=_next_id("struct-sym", used_struct_ids),
+                            x=mpt.x,
+                            y=mpt.y,
+                            yaw_degrees=structure_symmetric_yaw(st.kind, st.yaw_degrees, mode),
+                            faction=_mirror_faction_for_mode(st.faction, mode, new_be, new_nf),
+                        )
+                    )
+        struct_out.sort(key=lambda item: item.structure_id)
+        new_structures = tuple(struct_out)
+
     # ------------------------------------------------------------------ 8. Assemble & validate
     new_terrain_settings = replace(
         state.terrain_settings,
@@ -1199,10 +1268,15 @@ def _fix_symmetry_single(
         routes=tuple(new_routes),
         build_plots=tuple(new_plots),
         manual_props=new_props,
+        structures=new_structures,
         terrain_settings=new_terrain_settings,
     )
     terrain_invalidated = generation_inputs(candidate_state) != generation_inputs(state)
-    changed = terrain_invalidated or (candidate_state.manual_props != state.manual_props)
+    changed = (
+        terrain_invalidated
+        or (candidate_state.manual_props != state.manual_props)
+        or (candidate_state.structures != state.structures)
+    )
 
     if not changed:
         final_state = state

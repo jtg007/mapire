@@ -49,7 +49,14 @@ from core import (
     ensure_valid,
 )
 from core.analysis.sightlines import SightlineResult
-from source.compiler import VBSPLaunchResolution
+from source.compiler import (
+    COMPILE_PROFILE_ORDER,
+    COMPILE_PROFILE_SPECS,
+    CompileProfile,
+    DEFAULT_COMPILE_PROFILE,
+    VBSPLaunchResolution,
+    parse_compile_profile,
+)
 
 from .branding import ui_icon
 from .inspector_ui import ProgressButton, inspector_field_label, inspector_section
@@ -1317,6 +1324,8 @@ class TerrainWorkflowPanel(QFrame):
     compile_requested = Signal()
     compile_starter_requested = Signal()
     cancel_compile_requested = Signal()
+    launch_empires_requested = Signal()
+    compile_profile_changed = Signal(str)
     # Grid vertex (x, y) clicked on the visible walkability overlay (D-103).
     walkability_zone_clicked = Signal(int, int)
 
@@ -1345,6 +1354,24 @@ class TerrainWorkflowPanel(QFrame):
         self.cancel_compile_button.setObjectName("dangerButton")
         self.cancel_compile_button.setToolTip("Stop the running VBSP / VVIS / VRAD compile process.")
         self.cancel_compile_button.setVisible(False)
+        self.compile_profile_label = QLabel("Compile profile", self)
+        self.compile_profile_label.setObjectName("hintLabel")
+        self.compile_profile_combo = QComboBox(self)
+        for prof in COMPILE_PROFILE_ORDER:
+            spec = COMPILE_PROFILE_SPECS[prof]
+            self.compile_profile_combo.addItem(spec.short_label, prof.value)
+            idx = self.compile_profile_combo.count() - 1
+            self.compile_profile_combo.setItemData(idx, spec.description, Qt.ItemDataRole.ToolTipRole)
+        self.compile_profile_combo.setToolTip(
+            "Fast Draft uses VVIS -fast & VRAD -fast for rapid testing; "
+            "Final HDR Release compiles full VVIS and full HDR+LDR lighting."
+        )
+        self.set_compile_profile(DEFAULT_COMPILE_PROFILE)
+        self.launch_empires_button = QPushButton("Launch Map in Empires", self)
+        self.launch_empires_button.setToolTip(
+            "Launch Empires directly into the compiled & deployed map (+map <name>)."
+        )
+        self.launch_empires_button.setEnabled(False)
         self.status_label = QLabel("No terrain generated", self)
         self.status_label.setObjectName("hintLabel")
         self.compiler_execution_label = QLabel(
@@ -1367,6 +1394,8 @@ class TerrainWorkflowPanel(QFrame):
         self.compile_button.clicked.connect(self.compile_requested)
         self.compile_starter_button.clicked.connect(self.compile_starter_requested)
         self.cancel_compile_button.clicked.connect(self.cancel_compile_requested)
+        self.launch_empires_button.clicked.connect(self.launch_empires_requested)
+        self.compile_profile_combo.currentIndexChanged.connect(self._on_compile_profile_combo_changed)
 
         preview_group, preview_layout = inspector_section(self, "EXACT TERRAIN PREVIEW", divider=True)
         self.preview_widget.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -1455,6 +1484,11 @@ class TerrainWorkflowPanel(QFrame):
         footer_box = QVBoxLayout(footer)
         footer_box.setContentsMargins(12, 8, 12, 8)
         footer_box.setSpacing(5)
+        profile_row = QHBoxLayout()
+        profile_row.setContentsMargins(0, 0, 0, 0)
+        profile_row.setSpacing(6)
+        profile_row.addWidget(self.compile_profile_label, 0)
+        profile_row.addWidget(self.compile_profile_combo, 1)
         actions = QGridLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setHorizontalSpacing(6)
@@ -1463,10 +1497,12 @@ class TerrainWorkflowPanel(QFrame):
         actions.addWidget(self.generate_button, 0, 0, 1, 2)
         actions.addWidget(self.export_starter_vmf_button, 1, 0)
         actions.addWidget(self.compile_starter_button, 1, 1)
-        actions.addWidget(self.export_vmf_button, 2, 0)
-        actions.addWidget(self.compile_button, 2, 1)
-        actions.addWidget(self.export_minimap_button, 3, 0)
-        actions.addWidget(self.cancel_compile_button, 3, 1)
+        actions.addWidget(self.launch_empires_button, 2, 0, 1, 2)
+        actions.addWidget(self.export_vmf_button, 3, 0)
+        actions.addWidget(self.compile_button, 3, 1)
+        actions.addWidget(self.export_minimap_button, 4, 0)
+        actions.addWidget(self.cancel_compile_button, 4, 1)
+        footer_box.addLayout(profile_row)
         footer_box.addLayout(actions)
         footer_box.addWidget(self.status_label)
         footer_box.addWidget(self.compiler_execution_label)
@@ -1586,6 +1622,21 @@ class TerrainWorkflowPanel(QFrame):
             text = f"Compiler execution unavailable — {resolution.diagnostic_message}"
         self.compiler_execution_label.setText(text)
 
+    @property
+    def compile_profile(self) -> CompileProfile:
+        return parse_compile_profile(self.compile_profile_combo.currentData())
+
+    def set_compile_profile(self, profile: CompileProfile | str) -> None:
+        normalized = parse_compile_profile(profile)
+        idx = self.compile_profile_combo.findData(normalized.value)
+        if idx >= 0 and idx != self.compile_profile_combo.currentIndex():
+            self.compile_profile_combo.blockSignals(True)
+            self.compile_profile_combo.setCurrentIndex(idx)
+            self.compile_profile_combo.blockSignals(False)
+
+    def _on_compile_profile_combo_changed(self, _index: int) -> None:
+        self.compile_profile_changed.emit(self.compile_profile.value)
+
     def refresh(
         self,
         state: ProjectState,
@@ -1597,6 +1648,8 @@ class TerrainWorkflowPanel(QFrame):
         draft_state: ProjectState | None = None,
         terrain_stale: bool = False,
         starter_compile_available: bool = False,
+        launch_empires_available: bool = False,
+        launch_empires_tooltip: str | None = None,
     ) -> None:
         self.settings_panel.set_state(draft_state or state)
         self.simple_panel.set_state(draft_state or state)
@@ -1629,6 +1682,10 @@ class TerrainWorkflowPanel(QFrame):
         self.export_starter_vmf_button.setEnabled(not busy and not terrain_stale and terrain is not None)
         self.compile_button.setEnabled(not busy and not terrain_stale and compile_available)
         self.compile_starter_button.setEnabled(not busy and not terrain_stale and starter_compile_available)
+        self.compile_profile_combo.setEnabled(not busy)
+        self.launch_empires_button.setEnabled(not busy and launch_empires_available)
+        if launch_empires_tooltip:
+            self.launch_empires_button.setToolTip(launch_empires_tooltip)
 
     def set_generation_progress(self, percent: int, label: str) -> None:
         """Update the Generate button's integrated progress bar."""

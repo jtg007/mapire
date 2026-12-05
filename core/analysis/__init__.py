@@ -8,6 +8,18 @@ from .seed_sweep import SeedMeasurement, SeedSweepResult, sweep_seeds
 from .track_profile import TrackProfile, measure_track_profile
 from .slope_band import SlopeBandResult, measure_slope_band
 from .footprints import FootprintFit, FootprintReport, measure_footprints
+from .rush_timing import (
+    CONTESTED_RELATIVE_BAND,
+    RUSH_UNIT_ORDER,
+    RUSH_UNIT_PROFILES,
+    RushBalanceWarning,
+    RushTargetTiming,
+    RushTimingResult,
+    RushUnitClass,
+    RushUnitProfile,
+    RushUnitTiming,
+    analyze_rush_timing,
+)
 from .scene_analysis import (
     SceneAnalysisReport,
     SceneCorridorSummary,
@@ -94,4 +106,14 @@ __all__ = [
     "analyze_scene",
     "analyze_sightlines_scene",
     "measure_build_areas_scene",
+    "CONTESTED_RELATIVE_BAND",
+    "RUSH_UNIT_ORDER",
+    "RUSH_UNIT_PROFILES",
+    "RushBalanceWarning",
+    "RushTargetTiming",
+    "RushTimingResult",
+    "RushUnitClass",
+    "RushUnitProfile",
+    "RushUnitTiming",
+    "analyze_rush_timing",
 ]

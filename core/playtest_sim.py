@@ -30,6 +30,7 @@ from .playtest_vehicles import (
     VehicleSpec,
     get_vehicle_spec,
 )
+from .structure_collision import StructureCollisionIndex
 from .terrain.heightfield import HeightField
 
 
@@ -188,6 +189,7 @@ class PlaytestWorld:
         obstacles: Sequence[tuple[float, float, float]] = (),
         border_margin_hu: float = DEFAULT_BORDER_MARGIN_HU,
         normal_step_hu: float = 48.0,
+        structure_collision: StructureCollisionIndex | None = None,
     ) -> None:
         self._sample_z = sample_z
         min_x, max_x, min_y, max_y = bounds_xy
@@ -203,6 +205,7 @@ class PlaytestWorld:
         max_margin_y = max(0.0, (self.max_y - self.min_y) * 0.25)
         self.border_margin_hu = min(max(0.0, float(border_margin_hu)), max_margin_x, max_margin_y)
         self.normal_step_hu = max(8.0, float(normal_step_hu))
+        self.structure_collision = structure_collision
 
     @classmethod
     def from_heightfield(
@@ -212,6 +215,7 @@ class PlaytestWorld:
         water_level_hu: float | None = None,
         obstacles: Sequence[tuple[float, float, float]] = (),
         border_margin_hu: float = DEFAULT_BORDER_MARGIN_HU,
+        structures: Sequence = (),
     ) -> "PlaytestWorld":
         half_w = float(field.world_width_hu) * 0.5
         half_h = float(field.world_height_hu) * 0.5
@@ -228,6 +232,11 @@ class PlaytestWorld:
                 float(field.world_width_hu) / max(1, field.grid_width - 1),
             ),
         )
+        struct_col = (
+            StructureCollisionIndex.from_structures(structures, field, water_level_hu=water_level_hu)
+            if structures
+            else None
+        )
         return cls(
             sample_z=_sampler,
             bounds_xy=(-half_w, half_w, -half_h, half_h),
@@ -235,24 +244,28 @@ class PlaytestWorld:
             obstacles=obstacles,
             border_margin_hu=border_margin_hu,
             normal_step_hu=step,
+            structure_collision=struct_col,
         )
 
-    def sample_z(self, x: float, y: float) -> float:
+    def sample_z(self, x: float, y: float, *, ref_z: float | None = None) -> float:
         cx = max(self.min_x, min(self.max_x, float(x)))
         cy = max(self.min_y, min(self.max_y, float(y)))
-        return float(self._sample_z(cx, cy))
+        tz = float(self._sample_z(cx, cy))
+        if self.structure_collision is not None and not self.structure_collision.empty:
+            tz, _on_struct = self.structure_collision.sample_surface_z(cx, cy, tz, ref_z=ref_z)
+        return tz
 
-    def sample_ground(self, x: float, y: float) -> GroundSample:
+    def sample_ground(self, x: float, y: float, *, ref_z: float | None = None) -> GroundSample:
         h = self.normal_step_hu
         cx = max(self.min_x, min(self.max_x, float(x)))
         cy = max(self.min_y, min(self.max_y, float(y)))
-        z = float(self._sample_z(cx, cy))
+        z = self.sample_z(cx, cy, ref_z=ref_z)
         x0 = max(self.min_x, cx - h)
         x1 = min(self.max_x, cx + h)
         y0 = max(self.min_y, cy - h)
         y1 = min(self.max_y, cy + h)
-        dzdx = (self._sample_z(x1, cy) - self._sample_z(x0, cy)) / max(x1 - x0, 1e-3)
-        dzdy = (self._sample_z(cx, y1) - self._sample_z(cx, y0)) / max(y1 - y0, 1e-3)
+        dzdx = (self.sample_z(x1, cy, ref_z=ref_z) - self.sample_z(x0, cy, ref_z=ref_z)) / max(x1 - x0, 1e-3)
+        dzdy = (self.sample_z(cx, y1, ref_z=ref_z) - self.sample_z(cx, y0, ref_z=ref_z)) / max(y1 - y0, 1e-3)
         nx, ny, nz = -dzdx, -dzdy, 1.0
         inv = 1.0 / math.sqrt(nx * nx + ny * ny + nz * nz)
         nx *= inv
@@ -276,29 +289,41 @@ class PlaytestWorld:
         hit = (abs(cx - x) > 1e-6) or (abs(cy - y) > 1e-6)
         return cx, cy, hit
 
-    def resolve_obstacles_xy(self, x: float, y: float, agent_radius_hu: float) -> tuple[float, float]:
-        if not self.obstacles:
-            return x, y
+    def resolve_obstacles_xy(
+        self,
+        x: float,
+        y: float,
+        agent_radius_hu: float,
+        *,
+        z: float | None = None,
+        agent_height_hu: float = 72.0,
+    ) -> tuple[float, float]:
         px, py = float(x), float(y)
         ar = max(0.0, float(agent_radius_hu))
-        for _ in range(2):
-            moved = False
-            for ox, oy, radius in self.obstacles:
-                min_dist = radius + ar
-                dx = px - ox
-                dy = py - oy
-                dist_sq = dx * dx + dy * dy
-                if dist_sq < min_dist * min_dist:
-                    dist = math.sqrt(dist_sq)
-                    if dist < 1e-6:
-                        px = ox + min_dist
-                    else:
-                        push = (min_dist - dist) / dist
-                        px += dx * push
-                        py += dy * push
-                    moved = True
-            if not moved:
-                break
+        if self.obstacles:
+            for _ in range(2):
+                moved = False
+                for ox, oy, radius in self.obstacles:
+                    min_dist = radius + ar
+                    dx = px - ox
+                    dy = py - oy
+                    dist_sq = dx * dx + dy * dy
+                    if dist_sq < min_dist * min_dist:
+                        dist = math.sqrt(dist_sq)
+                        if dist < 1e-6:
+                            px = ox + min_dist
+                        else:
+                            push = (min_dist - dist) / dist
+                            px += dx * push
+                            py += dy * push
+                        moved = True
+                if not moved:
+                    break
+        if self.structure_collision is not None and not self.structure_collision.empty:
+            ref_z = float(z) if z is not None else self.sample_z(px, py)
+            px, py = self.structure_collision.resolve_walls_xy(
+                px, py, ref_z, ar, agent_height_hu=agent_height_hu
+            )
         return px, py
 
 
@@ -484,9 +509,11 @@ def _step_walk(state: PlaytestState, world: PlaytestWorld, inp: PlaytestInput, d
 
     cand_x = state.x + vx * dt
     cand_y = state.y + vy * dt
-    cand_x, cand_y = world.resolve_obstacles_xy(cand_x, cand_y, INFANTRY_RADIUS_HU)
+    cand_x, cand_y = world.resolve_obstacles_xy(
+        cand_x, cand_y, INFANTRY_RADIUS_HU, z=state.z, agent_height_hu=72.0
+    )
     cand_x, cand_y, hit_border = world.clamp_world_xy(cand_x, cand_y, INFANTRY_RADIUS_HU)
-    ground_next = world.sample_ground(cand_x, cand_y)
+    ground_next = world.sample_ground(cand_x, cand_y, ref_z=state.z)
 
     # Prevent walking straight up a >45 deg cliff face higher than step height
     if (
@@ -649,7 +676,7 @@ def find_playtest_spawn_point(
     else:
         ax, ay = tx, ty
         base_yaw = _yaw_toward(ax, ay, 0.0, 0.0, 0.0)
-        radii = (0.0, 280.0, 560.0, 900.0, 1300.0)
+        radii = (0.0, 280.0, 560.0, 900.0, 1400.0, 2200.0, 3200.0)
         angle_offsets = (0.0, 45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0)
         min_clear = 0.0
 
@@ -790,12 +817,16 @@ def adjust_tank_follow_camera(state: PlaytestState, wheel_steps: float) -> Playt
         return state
     dist = state.follow_dist_hu / (1.16 ** wheel_steps)
     if dist < TANK_FOLLOW_DIST_MIN_HU:
-        rel_yaw = math.radians(state.turret_yaw_deg - state.yaw_deg)
-        hp_turret = state.hull_pitch_deg * math.cos(rel_yaw) - state.hull_roll_deg * math.sin(rel_yaw)
-        clamped_pitch = max(
-            -TANK_GUN_MAX_ELEVATION_DEG - hp_turret,
-            min(TANK_GUN_MAX_DEPRESSION_DEG - hp_turret, state.look_pitch_deg),
-        )
+        vspec = get_vehicle_spec(state.vehicle_id)
+        if not vspec.has_turret:
+            clamped_pitch = max(-35.0, min(25.0, state.look_pitch_deg))
+        else:
+            rel_yaw = math.radians(state.turret_yaw_deg - state.yaw_deg)
+            hp_turret = state.hull_pitch_deg * math.cos(rel_yaw) - state.hull_roll_deg * math.sin(rel_yaw)
+            clamped_pitch = max(
+                -vspec.gun_max_elevation_deg - hp_turret,
+                min(vspec.gun_max_depression_deg - hp_turret, state.look_pitch_deg),
+            )
         return replace(state, third_person=False, follow_dist_hu=TANK_FOLLOW_DIST_DEFAULT_HU, look_pitch_deg=clamped_pitch)
     return replace(state, follow_dist_hu=dist)
 
@@ -824,19 +855,32 @@ def playtest_camera_pose(
         if state.third_person:
             dist = float(state.follow_dist_hu)
             pivot = (state.x, state.y, anchor_z + 36.0 * zs)
-            eye_x = pivot[0] - fwd[0] * dist
-            eye_y = pivot[1] - fwd[1] * dist
-            eye_z = pivot[2] - fwd[2] * dist
-            # Keep chase camera safely above terrain surface
-            ground_at_eye = world.sample_z(eye_x, eye_y) * zs + 36.0
-            if eye_z < ground_at_eye:
-                eye_z = ground_at_eye
+            # Ray-march chase arm from pivot toward desired eye so the camera never clips
+            # behind cliffs, bunker roofs, or retaining walls AND stays exact for OrbitFlyCamera.
+            safe_dist = dist
+            min_arm = min(dist, 120.0)
+            for step_i in range(1, 11):
+                t = step_i / 10.0
+                cand_d = dist * t
+                sx = pivot[0] - fwd[0] * cand_d
+                sy = pivot[1] - fwd[1] * cand_d
+                sz = pivot[2] - fwd[2] * cand_d
+                surf_z = world.sample_z(sx, sy, ref_z=pivot[2] / max(zs, 0.1))
+                if world.structure_collision is not None and not world.structure_collision.empty:
+                    surf_z = world.structure_collision.camera_surface_z(sx, sy, surf_z)
+                min_z = surf_z * zs + 36.0
+                if sz < min_z:
+                    safe_dist = max(min_arm, dist * max(0.0, (step_i - 1) / 10.0))
+                    break
+            eye_x = pivot[0] - fwd[0] * safe_dist
+            eye_y = pivot[1] - fwd[1] * safe_dist
+            eye_z = pivot[2] - fwd[2] * safe_dist
             return CameraPose(
                 eye=(eye_x, eye_y, eye_z),
                 target=pivot,
                 yaw_deg=yaw,
                 pitch_deg=pitch,
-                distance_hu=math.dist((eye_x, eye_y, eye_z), pivot),
+                distance_hu=safe_dist,
                 fov_deg=65.0,
             )
         # 1st-person gunner sight

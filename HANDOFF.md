@@ -1,7 +1,31 @@
 # Handoff — High-End Visual & Export Overhaul (V2)
 
-**Stand:** 2026-12-04  
+**Stand:** 2026-12-05  
 **Branch:** `main`
+
+---
+
+## 0. High-End Polish Pass — Pakete 1–3 (Waves A–C, 2026-12-05)
+
+Alle kritischen Bugs, Paritätslücken und High-End-Verbesserungen aus dem Audit der Pakete 1–3 ([high_end_paket123_audit.md](file:///home/jakas/.gemini/antigravity/brain/05bc2bd7-3d0e-4be0-88ba-a860587306a7/high_end_paket123_audit.md)) wurden umgesetzt und verifiziert:
+
+- **Wave A — Korrektheit, Kollision & Symmetrie-Fundament:**
+  - `UnboundLocalError`-Crash beim GUI-Löschen von Strukturen/Prop-Zones in `ui/project_controller.py` behoben; `Preview = Export`-Parität für Auto-Props an Struktur-Footprints hergestellt.
+  - Neues Pure-Core-Modul `core/structure_collision.py` (`StructureCollisionIndex`) an `core/playtest_sim.py` (befahrbare Brücken über Wasser/Schluchten, Bunker-Innenboden ohne Dach-Snap, solide Wände, Hull-Down-Nahprüfung, 3rd-Person-Kamera-Raymarch, Artillerie-Kasematten-Yaw `±18°`) und `core/analysis/rush_timing.py` (Brücken über Wasser befahrbar, Stützmauern & `WalkabilityBrushStroke` blockieren Routen, 64-HU-Sampling, Heavy-Tank-bevorzugtes `mid:center`) angebunden.
+  - Symmetrie-Spiegelung für `RETAINING_WALL` (`structure_symmetric_yaw`), `QUAD_XY` 2×BE/2×NF-Fraktionsparität, 5-Punkt-Brückenrampen mit eingegrabener Lippe, `SetMapDimensions`-Skalierung/Clamping für alle V2-Layer, `core/symmetry/repair.py` für Strukturen & `ManualProp.model_path`, simultanes symmetrisches Ramp-Batching (`apply_ramp_strokes_batch`) + Prop-Freihaltung auf Rampen sowie Erhalt von `paint_strokes` im Simple Mode & `TexturesPanel._reset_all`.
+- **Wave B — Source-Engine- & Export-Härtung:**
+  - Matte, VPK-verifizierte Betonmaterialien (`common/stene/concretewall002`, `dirtyconcrete`) ohne ungebakene `$envmap`-Blendung + korrigierte Rampen-UV-Schwelle (`0.55`) in `source/structures_vmf.py`.
+  - `_tile_material` in `source/export.py` erhält `DIRT_GRAVEL` auf 12°-Rampen/Bänken; `core/prop_zones.py` & `ui/prop_brush_tool.py` schützen Strukturen/Basen/Wasser/Symmetriegruppen; 2D-Marquee wählt auch Strukturen.
+  - HDR-blendende Felsen (`rock_large_000.mdl`, schwebende Mesa-Slabs) entfernt, `cliff_rock`-Yaw-Snap bei manuellen Props behoben, `PropPickerDialog` um Multi-Token- & Skin-Suche erweitert.
+  - Minimap rendert Brücken/Bunker/Stützmauern (`source/minimap_overview.py`); `source/vis_optimization.py` klemmt vergrabene `toolsnodraw`-Blocker über `water_level_hu + 16` in Wasserzellen und hebt `func_viscluster` nur noch lokal über überlappenden Strukturen an.
+- **Wave C — 3D-Viewport, Editor-UX & Compile/Launch:**
+  - VPK-texturierte 3D-Strukturen + StudioMDL-Akzentprops + 3D-Picking/Gold-Highlight/Drag-Ghost (`ui/structure_tool.py`, `ui/viewport_3d.py`); fokussierter Sonnen-Schatten-Frustum für Playtest & Nahzoom, PCF-Schattenempfang auf Strukturen/Fahrzeugen, fokussiertes dichtes Nahkamera-Gras mit Splat-/Struktur-/Exclusion-/Erase-Filter, inkrementelles Live-Texture-Painting.
+  - Playtest-Härtung: Baumstamm- & Gebäude-Kollisionen, Wayland-Erkennung + 30%-Deadband-Mausfang, `Shift+F5`-Shortcut, `Alt`/`Tab`-Release-Guard, `z_scale`-Lock, Idle-Wind/Wasser-Animation, kompakter 2-Zeilen-HUD + Fadenkreuz für turmlose Fahrzeuge.
+  - Editor & Compile/Launch: Biom-spezifische Paint-Labels (`texture_paint_labels_for_style`), Ramp-Default-Stärke `1.0` + Single-Click-Guard, `[` / `]`-Strukturrotation, `analyze_rush_timing`-Memoisierung & synchronisierte Zellfarben in `AnalysisPanel`, `FAST_DRAFT` mit HDR (`-both`), `-hijack` + `game_path.name` in `game_launch.py`, sichtbare `client_deploy_failed`-Warnung & BSP-Wiedererkennung nach Neustart.
+- **Verifikation:**
+  - `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`: **1949 passed, 4 skipped, 0 failed** (~80 s).
+  - `.venv/bin/python tools/release_smoke.py`: **PASS** (inkl. Starter-Export mit `StructurePrefab` + Auto-VIS + Rush-Timing).
+  - `core/`-Reinheitsprüfung: **0** `PySide6`/`source`/`ui`-Imports.
 
 ---
 
@@ -192,24 +216,32 @@ Kritische Ingame-Abnahme in echtem **Empires DX9 HDR** (`tools/capture_map_views
 
 ---
 
-### NÄCHSTER SCHRITT → Paket 3 (Session 3): Auto-VIS-Blocker, Compile-Profile, Rush-Timing-Analyse & Brücken/Bunker-Prefabs
+### Paket 3 (Session 3): Auto-VIS-Blocker, Compile-Profile, Rush-Timing-Analyse & Brücken/Bunker-Prefabs — ABGESCHLOSSEN (2026-12-05)
 
-**Ziel:** Professioneller Compile-/Performance-Workflow, Gameplay-Balance-Diagnostik und symmetrische Architektur-Prefabs — vollständig cross-platform (Windows & Linux), modular (< ~1.000 Zeilen pro neuem Modul), ohne Qt/Source-I/O in `core/` und unter Wahrung aller Hard-Source-Engine-Regeln (`AGENTS.md`).
+Alle 4 Bausteine sind modular (< 850 Zeilen je neuem Modul), cross-platform (Windows & Linux), ohne Qt/Source-I/O in `core/` und unter strikter Wahrung von `Preview = Export` sowie allen Hard-Source-Engine-Regeln (`AGENTS.md`) umgesetzt:
 
-**Konkrete Bausteine für Paket 3:**
-1. **Automatische VIS-Optimierung (`source/vis_optimization.py`):**
-   - Vergrabene `tools/toolsnodraw`-Kerne in massiven Bergrücken/Klippen (Weiterentwicklung von `tools/prepare_vis_blockers.py`, integriert in die V2-Export-Pipeline) + sichere `func_viscluster`-Volumen über offenen Talbecken zur deutlichen Beschleunigung von `vvis` bei geringerer Ingame-Drawcall-Last.
-2. **Compile-Profile & „Launch Map in Empires" (`source/compiler/`, `ui/terrain_panel.py`, `ui/main_window.py`):**
-   - Auswahl zwischen `Fast Draft` (`vvis -fast` / `vrad -fast` für schnelle Iteration) und `Final HDR Release` (volle Beleuchtung/VIS).
-   - Expliziter 1-Klick-Button **„Launch Map in Empires"** (Windows & Linux sauber gekapselt, mit sicherer Validierung der gebauten/deployten BSP).
-3. **Rush-Timing- & Balance-Analyse (`core/analysis/rush_timing.py`, `ui/analysis_panel.py` / `ui/terrain_panel.py`):**
-   - Deterministische Fahr-/Laufzeit-Analyse für Jeep, Heavy Tank und Infanterie (BE vs. NF zu allen Resources und Mittelpunkten) inkl. Asymmetrie-Deltas und Warnungen.
-4. **Symmetriefähige Brücken-, Bunker- & Stützmauer-Prefabs (`core/structures.py`, `source/structures_vmf.py`, `ui/`):**
-   - Serialisierbare, symmetriefähige Prefab-Strukturen (`func_detail` + verifizierte Props) inkl. 2D/3D-Vorschau, Undo/Redo und sauberem Starter-VMF-Export (`Preview = Export`).
-5. **Tests & Session-Gate 3:**
-   - Neue Domain-Tests: `tests/test_vis_optimization.py`, `tests/test_compile_profiles.py`, `tests/test_rush_timing.py`, `tests/test_structures.py`.
-   - `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` komplett grün.
-   - Danach **pausieren** und `HANDOFF.md` abschließend aktualisieren.
+1. **Automatische VIS-Optimierung & Brush-Entity-VMF-Support (`source/vis_optimization.py`, `source/vmf/document.py`, `source/vmf/writer.py`, `source/empires_starter.py`):**
+   - `VMFEntity` und `VMFWriter` unterstützen jetzt nativ Brush-Entities (`solids: tuple[Solid, ...]`) inkl. global eindeutiger ID-Validierung und vollständigem `parse_vmf_text`-Roundtrip.
+   - `plan_vis_optimization` / `materialize_vis_optimization` liest die exakt emittierten Displacement-Vertices (ignoriert nicht-kollidierende 3D-Skybox-Displacements `flags != 0`), zerlegt massive Bergrücken mehrstufig in überlappungsfreie `tools/toolsnodraw`-Kerne (strikt `>= 128 HU` unter jedem überdeckten Tile-Minimum bis zum Hull-Boden, 64-HU-VIS-Raster, strikt innerhalb `±16352 HU`) und erzeugt gepolsterte `func_viscluster`-Volumen (`tools/toolstrigger`) über offenen Talbecken (1-Tile-Abstand zu Blockern, `>= 128 HU` über Terrain/Wasser/Strukturen, `>= 256 HU` unter Sky-Decke).
+   - Im Hammer-Visgroup `VIS-Optimization` integriert (`EmpiresStarterProfile.enable_vis_optimization = True`).
+2. **Compile-Profile (`Fast Draft` vs. `Final HDR Release`) & Cross-Platform-1-Klick-Button „Launch Map in Empires" (`source/compiler/profiles.py`, `source/compiler/game_launch.py`, `source/compiler/lighting.py`, `ui/compile_worker.py`, `ui/terrain_panel.py`, `ui/artifacts_panel.py`, `ui/main_window.py`):**
+   - `CompileProfile.FAST_DRAFT` (`vvis -fast` + `vrad -fast` LDR für schnelle Layout-/Gameplay-Iterationen) vs. `CompileProfile.FINAL_HDR` (volles VVIS + volles HDR/LDR VRAD `-both -StaticPropLighting -StaticPropPolys -textureshadows`), persistent in `QSettings` (`compile/profile`) und sowohl im Simple- als auch im Expert-Mode direkt neben dem Compile-Button wählbar.
+   - `resolve_empires_launch_plan` + `launch_map_in_empires`: validiert Kartenname (`^[a-z0-9_]+$`), Existenz sowie `VBSP`-Header der deployten `.bsp` in `<game>/maps/`, löst shell-frei (`shell=False`) die Plattform-Startmethode auf (Windows direkt `hl2.exe` + `SteamAppId=17740` / Steam-Fallback; Linux Steam CLI `-applaunch 17740` / Native / `xdg-open steam://` / Wine-Fallback) und startet Empires losgelöst über den 1-Klick-Button **„Launch Map in Empires"** (sowie `Build → Launch Map in Empires`).
+3. **Rush-Timing- & Balance-Analyse (`core/analysis/rush_timing.py`, `ui/analysis_panel.py`, `ui/main_window.py`):**
+   - Deterministische, 100 % Qt-freie gerichtete Dijkstra-Fahr-/Laufzeit-Analyse für **Jeep**, **Heavy Tank** und **Infanterie** (exakte Empires-VPK-Geschwindigkeiten, Steigungs-/Steilhang- und Wat-/Schwimm-Grenzen aus `core/playtest_vehicles.py` & `core/playtest_sim.py`, 3D-Höhenfeld-bewusst inkl. Bergauf-/Bergab-Asymmetrie sowie 2D-Layout-Fallback).
+   - Analysiert alle Resources (`Mid`, `BE`, `NF`), Mittelpunkte/Center-Chokes und `BE ↔ NF` Base-Rush inkl. gespiegeltem Natural-Expansion-Pairing, `unit_blocked`-Erkennung bei Steilhängen/Tiefwasser und strukturierter `balance_grade`-Bewertung (`Balanced`, `Minor Bias`, `Imbalanced`, `Incomplete`).
+   - Direkt im `AnalysisPanel` als abschneidungsfreie Tabelle (`Target | Role | Jeep (s) | Heavy (s) | Inf (s)`) mit Status-Badge, Hover-Tooltips (Distanz, Δ, max. Steigung) und Balance-Alerts integriert.
+4. **Symmetriefähige Brücken-, Bunker- & Stützmauer-Prefabs (`core/structures.py`, `source/structures_vmf.py`, `ui/structure_tool.py`, `ui/tools.py`, `ui/map_overlay.py`, `ui/project_controller.py`, `ui/map_editor.py`, `ui/viewport_3d.py`):**
+   - Drei architektonische Prefabs (`StructureKind.BRIDGE` mit Rampen/Geländern/geerdeten Pfeilern, `StructureKind.BUNKER` mit Fundament-Schürze/Schießscharten/Infanterie-Hintertür/Panzerschutzdach, `StructureKind.RETAINING_WALL` mit Tiefenfundament/Strebepfeilern/Brüstungskappe) als `ProjectState.structures` außerhalb von `generation_inputs` (keine Terrain-Invalidierung beim Platzieren/Verschieben/Drehen/Löschen), voll serialisierbar und mit `180°` / `X` / `Y` / `4-way` `QUAD_XY`-Symmetrie.
+   - Einzige gemeinsame 8-Ecken-Prismen-Wahrheit (`build_structure_geometry`) speist 1:1 den VMF-`func_detail`-Export (verifizierte Empires-`LightmappedGeneric`-Materialien + orthonormale Tangenten-UV-Achsen für beliebige Yaw-Winkel + verifizierte `prop_static` + sonnenbeleuchtete `info_lighting`-Anker), die 2D-Vorschau (oberhalb der Routen) und das 3D-OpenGL-Mesh inkl. Echtzeit-Sonnenschattenwurf und 3D-Ray-Picking (`EditorTool.STRUCTURE`, Shortcut `U`, `Q`/`E` bzw. `[`/`]` dreht 15°, atomares Undo/Redo). Prozedurale Props meiden platzierte Struktur-Footprints automatisch.
+5. **Verifikation Paket 3 (Session-Gate 3, realer Wine-VBSP/VVIS-Benchmark & visuelle Prüfungen):**
+   - Neue Domain-Tests: `tests/test_vis_optimization.py` (4 Tests), `tests/test_compile_profiles.py` (4 Tests), `tests/test_rush_timing.py` (4 Tests), `tests/test_structures.py` (4 Tests).
+   - Vollständige Test-Suite: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **1940 passed, 4 skipped** (0 failed).
+   - **Realer Wine-Compile-Benchmark (`examples/canyon_paths.project.json` + 5 symmetrische `func_detail`-Strukturen = 51 gedrehte Solids):**
+     - `VBSP`: `rc=0`, 0 Leaks, 0 Brush-/UV-Fehler; `empires.fgd`-Klassenprüfung (`func_detail`, `func_viscluster`): 0 unbekannte Klassen.
+     - Auto-VIS (`21` vergrabene `toolsnodraw`-Blocker mit min. `129,7 HU` Überdeckung + `20` `func_viscluster`): `portalclusters` reduziert `561 → 492`, vollständiges Final-HDR-VVIS (`-fast` aus) läuft in `1 s` Kernzeit (`5,47 s` inkl. Wine), Fast-Draft-VRAD in `15,4–17,5 s`.
+   - **Visuelle Prüfungen (Hardware-OpenGL 3.3 + Qt-UI):** Auto-VIS-Overlay, 2D/3D-Struktur-Vergleich (Tank Bridge, Bunker, Retaining Wall inkl. PCF-Sonnenschatten & korrigierter Floating-Optionsbar) sowie Balanced-vs.-Imbalanced-Rush-Timing-Panel & Compile-Profil/Launch-Footer visuell abgenommen.
 
-**Copy-&-Paste-Startprompt für Paket 3 (Session 3):**
-> Lies `AGENTS.md` und Abschnitt 5 von `HANDOFF.md`. Paket 1, Welle 1 und Welle 2 (Paket 2 inkl. visueller 2D/3D/Export-Vergleiche) sind abgeschlossen. Setze jetzt ausschließlich **Paket 3 (Session 3)** (1. Auto-VIS-Blocker + `func_viscluster` in `source/vis_optimization.py`, 2. Compile-Profile `Fast Draft` vs. `Final HDR Release` + Cross-Platform-1-Klick-Button „Launch Map in Empires", 3. Rush-Timing-Analyse `core/analysis/rush_timing.py` für Jeep/Heavy Tank/Infanterie BE vs. NF, 4. symmetriefähige Brücken-/Bunker-/Stützmauer-Prefabs in `core/structures.py` & `source/structures_vmf.py` inkl. 2D/3D-Vorschau & Export) sauber modular (< 1.000 Zeilen pro neuem Modul, Windows & Linux kompatibel) um. Verifiziere mit neuen Domain-Tests, der kompletten Pytest-Suite (`QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`) sowie visuellen Vergleichen und aktualisiere abschließend `HANDOFF.md`.
+---
+
+**Status Next-Level-3-Paket-Ausbau:** Alle 3 Pakete (Paket 1, Welle 1, Paket 2 inkl. 32×32k-HDR-QA-Audit und Paket 3) sind abgeschlossen und vollständig getestet. Nächster optionaler Schritt: Paket 3 committen und nach Bedarf Ingame-Abnahme / Bot-Match (`check_nav`) durchführen.

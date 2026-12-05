@@ -262,20 +262,38 @@ def generate_spray_props(
     half_height_hu: float = 16384.0,
     seed: int = 0,
     max_new_props: int = 120,
+    field=None,
+    water_level_hu: float | None = None,
+    structures: Sequence = (),
+    state: ProjectState | None = None,
 ) -> tuple[ManualProp, ...]:
     """Deterministically generate organic, spaced ``ManualProp`` placements along a spray stroke.
 
-    Honors ``180°`` / ``X`` / ``Y`` / ``4-way`` symmetry and respects minimum footprint spacing.
+    Honors ``180°`` / ``X`` / ``Y`` / ``4-way`` symmetry, minimum footprint spacing, water/slope
+    guards, and structure/base keep-clear margins without ever truncating a symmetry group mid-way.
     """
 
     if not points or radius_hu <= 0.0:
         return ()
+
+    from core.structures import STRUCTURE_KEEP_CLEAR_MARGIN_HU, point_inside_structure_footprint
 
     base_spacing = SPRAY_MIN_SPACING_HU.get(kind_id, 220.0)
     eff_density = max(0.25, min(3.0, float(density)))
     min_spacing = max(56.0, base_spacing / math.sqrt(eff_density))
     min_sq = min_spacing * min_spacing
     edge_margin = max(192.0, base_spacing * 0.6)
+    is_foliage = kind_id in ("tree", "tree_small", "bush")
+    eff_structures = tuple(structures) if structures else (state.structures if state is not None else ())
+    circle_clears: list[tuple[float, float, float]] = []
+    if state is not None:
+        for b in (state.be_base, state.nf_base):
+            if b is not None:
+                circle_clears.append((float(b.x), float(b.y), 900.0))
+        for r in state.resources:
+            circle_clears.append((float(r.x), float(r.y), 220.0))
+        for p in state.build_plots:
+            circle_clears.append((float(p.x), float(p.y), float(p.radius_hu) + 48.0))
 
     occupied: list[tuple[float, float]] = [(float(x), float(y)) for x, y in existing_positions]
     used_ids = set(existing_prop_ids)
@@ -291,6 +309,28 @@ def generate_spray_props(
     def _is_clear(x: float, y: float) -> bool:
         if abs(x) > half_width_hu - edge_margin or abs(y) > half_height_hu - edge_margin:
             return False
+        for cx, cy, rad in circle_clears:
+            if (x - cx) ** 2 + (y - cy) ** 2 < rad * rad:
+                return False
+        for struct in eff_structures:
+            if point_inside_structure_footprint(struct, x, y, margin_hu=STRUCTURE_KEEP_CLEAR_MARGIN_HU * 0.5):
+                return False
+        if field is not None:
+            fw_h = field.world_width_hu * 0.5
+            fh_h = field.world_height_hu * 0.5
+            sx = max(-fw_h, min(fw_h, x))
+            sy = max(-fh_h, min(fh_h, y))
+            z = float(field.sample_world(sx, sy))
+            if water_level_hu is not None and is_foliage and z < float(water_level_hu) + 28.0:
+                return False
+            if is_foliage:
+                step = 96.0
+                x0, x1 = max(-fw_h, sx - step), min(fw_h, sx + step)
+                y0, y1 = max(-fh_h, sy - step), min(fh_h, sy + step)
+                gx = (field.sample_world(x1, sy) - field.sample_world(x0, sy)) / max(x1 - x0, 1.0)
+                gy = (field.sample_world(sx, y1) - field.sample_world(sx, y0)) / max(y1 - y0, 1.0)
+                if math.degrees(math.atan(math.hypot(gx, gy))) > 34.0:
+                    return False
         for ox, oy in occupied:
             if (x - ox) ** 2 + (y - oy) ** 2 < min_sq:
                 return False
@@ -326,6 +366,11 @@ def generate_spray_props(
                 continue
             yaw = _deterministic_u01(tag + "|y") * 360.0
             variant = int(_deterministic_u01(tag + "|v") * 65536) % 65536
+            sym_partners = symmetric_transforms(Point2D(px, py), yaw, symmetry_mode)
+            valid_partners = [(m_pt, m_yaw) for m_pt, m_yaw in sym_partners if _is_clear(m_pt.x, m_pt.y)]
+            # Never drop a symmetry partner mid-group when approaching max_new_props.
+            if len(created) + 1 + len(valid_partners) > max_new_props:
+                break
             p_main = ManualProp(
                 prop_id=_next_prop_id(),
                 kind_id=kind_id,
@@ -338,12 +383,7 @@ def generate_spray_props(
             )
             created.append(p_main)
             occupied.append((px, py))
-
-            for m_pt, m_yaw in symmetric_transforms(Point2D(px, py), yaw, symmetry_mode):
-                if len(created) >= max_new_props:
-                    break
-                if not _is_clear(m_pt.x, m_pt.y):
-                    continue
+            for m_pt, m_yaw in valid_partners:
                 created.append(
                     ManualProp(
                         prop_id=_next_prop_id(),
@@ -396,6 +436,9 @@ def selections_in_world_box(
             cy = sum(p.y for p in zone.points) / len(zone.points)
             if lo_x <= cx <= hi_x and lo_y <= cy <= hi_y:
                 hits.append(Selection.prop_zone(zone.zone_id))
+    for struct in state.structures:
+        if lo_x <= struct.x <= hi_x and lo_y <= struct.y <= hi_y:
+            hits.append(Selection.structure(struct.structure_id))
     return tuple(hits)
 
 

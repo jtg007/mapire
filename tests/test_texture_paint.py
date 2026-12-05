@@ -286,3 +286,24 @@ def test_textures_panel_preserves_paint_strokes_and_emits_paint_tool(app):
     vp.set_tool(EditorTool.TEXTURE_PAINT, emit=False)
     vp.tool_options_bar.sync_sculpt_options_from(editor.tool_options_bar)
     assert vp.tool_options_bar.texture_paint_mode is TexturePaintMode.DIRT_GRAVEL
+
+
+def test_texture_paint_reset_preserves_strokes_and_biome_labels(app):
+    from core import TerrainStyle
+    from ui.map_overlay import texture_paint_labels_for_style
+
+    # Per-biome paint labels adapt cleanly
+    mesa_labels = texture_paint_labels_for_style(TerrainStyle.MESA)
+    coast_labels = texture_paint_labels_for_style(TerrainStyle.COAST)
+    assert "Sand" in mesa_labels[TexturePaintMode.GRASS_FLOOR][0]
+    assert "Beach" in coast_labels[TexturePaintMode.DIRT_GRAVEL][0]
+
+    # TexturesPanel._reset_all preserves existing paint_strokes
+    state = _canyon_state_with_terrain()
+    stroke = TexturePaintStroke(TexturePaintMode.DIRT_GRAVEL, (Point2D(0.0, 0.0),), radius_hu=512.0, strength=0.8)
+    state = replace(state, textures=TextureSettings(paint_strokes=(stroke,)))
+    controller = ProjectController(state)
+    panel = TexturesPanel(controller)
+    panel._reset_all()
+    assert controller.state.textures is not None
+    assert controller.state.textures.paint_strokes == (stroke,)

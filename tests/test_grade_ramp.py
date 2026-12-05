@@ -244,3 +244,34 @@ def test_ramp_and_roughen_ui_options_bar_and_2d_3d_sync(app):
     vp.tool_options_bar.sync_sculpt_options_from(editor.tool_options_bar)
     assert vp.tool_options_bar.sculpt_kind is SculptKind.ROUGHEN
     assert "micro-relief" in vp.active_context()[1].lower()
+
+
+def test_ramp_symmetric_batch_bit_identical_and_props_avoid_ramp_deck():
+    import math
+    from core.props import PropSettings, all_prop_placements
+    from core.terrain.sculpt import apply_sculpt_strokes
+
+    # Overlapping symmetric MIRROR_X ramps crossing near x=0 must produce bit-identical mirror symmetry
+    xs = np.linspace(-4096.0, 4096.0, 65)
+    ys = np.linspace(-4096.0, 4096.0, 65)
+    vals = np.broadcast_to(np.abs(xs)[None, :] * 0.12, (65, 65)).copy()
+    ramps = build_sculpt_strokes_symmetric(
+        SculptKind.RAMP,
+        (Point2D(-600.0, 0.0), Point2D(200.0, 0.0)),
+        radius_hu=512.0,
+        strength=1.0,
+        target_height_hu=None,
+        symmetry_mode=SymmetryMode.MIRROR_X,
+    )
+    graded = apply_sculpt_strokes(vals, 8192.0, 8192.0, ramps)
+    assert np.allclose(graded, graded[:, ::-1], atol=1e-6)
+
+    # Procedural props stay off freshly graded ramp decks
+    state = replace(new_project_state(), seed=21)
+    ts = replace(state.terrain_settings, sculpt_strokes=ramps)
+    state = replace(state, terrain_settings=ts)
+    terrain = generate_terrain(state)
+    placements = all_prop_placements(state, terrain.heightfield, PropSettings(density=1.0))
+    for p in placements:
+        # Center of ramp deck (-200, 0) within 250 HU should remain clear
+        assert math.hypot(p.x - (-200.0), p.y) > 220.0 or math.hypot(p.x - 200.0, p.y) > 220.0

@@ -106,6 +106,8 @@ class VMFWriter:
         self._entity_property(lines, 1, "classname", entity.classname)
         for key, value in entity.properties:
             self._entity_property(lines, 1, key, value)
+        for solid in entity.solids:
+            self._write_solid(lines, solid)
         if entity.connections:
             self._open(lines, 1, "connections")
             for output_name, target_spec in entity.connections:

@@ -24,14 +24,18 @@ from core import (
     RouteType,
     SculptKind,
     SculptStroke,
+    STRUCTURE_KIND_SPECS,
     TerrainStyle,
     TexturePaintMode,
     WalkabilityBrushStroke,
     WalkabilityMode,
     apply_sculpt_strokes,
+    create_structure,
     measure_ramp_metrics_on_field,
+    mirror_structures,
     plateau_target_height_hu,
     point_in_polygon,
+    point_inside_structure_footprint,
     symmetric_points,
     symmetric_polylines,
     symmetric_transforms,
@@ -58,6 +62,7 @@ from .prop_brush_tool import (
     texture_paint_hex,
 )
 from .prop_picker_dialog import PropPickerDialog
+from .structure_tool import draw_structures_2d
 
 from .lane_geometry import (
     bend_influence_span,
@@ -366,6 +371,7 @@ class MapEditor(QWidget):
         self.tool_options_bar.clear_paint_requested.connect(self._clear_texture_paint)
         self.tool_options_bar.propose_plots_requested.connect(self._propose_plots)
         self.tool_options_bar.prop_options_changed.connect(self._on_prop_options_changed)
+        self.tool_options_bar.structure_settings_changed.connect(self._on_structure_options_changed)
         self.tool_options_bar.prop_display_changed.connect(self.context_changed.emit)
         self.tool_options_bar.prop_picker_requested.connect(self._open_prop_picker_dialog)
         self.tool_options_bar.prop_tool_mode_changed.connect(self._on_prop_tool_mode_changed)
@@ -718,6 +724,55 @@ class MapEditor(QWidget):
         self._position_floating_controls()
         self.refresh()
 
+    def _on_structure_options_changed(self) -> None:
+        if self.current_tool is EditorTool.SELECT and self.selection is not None and self.selection.kind is SelectionKind.STRUCTURE:
+            try:
+                struct = self.controller.structure(self.selection.object_id)
+            except StopIteration:
+                return
+            updated = replace(
+                struct,
+                kind=self.tool_options_bar.structure_kind,
+                yaw_degrees=self.tool_options_bar.structure_yaw_degrees,
+                length_hu=self.tool_options_bar.structure_length_hu,
+                width_hu=self.tool_options_bar.structure_width_hu,
+                height_hu=self.tool_options_bar.structure_height_hu,
+            )
+            if updated != struct:
+                self._try(
+                    lambda: self.controller.update_structure(updated, symmetry_mode=self.symmetry_mode)
+                )
+                self.refresh()
+        self.context_changed.emit()
+        self.update()
+
+    def _place_structure(self, world: Point2D) -> None:
+        snapped = self._snap_world(self._limit_world(world))
+        kind = self.tool_options_bar.structure_kind
+        yaw = self.tool_options_bar.structure_yaw_degrees
+        length_hu = self.tool_options_bar.structure_length_hu
+        width_hu = self.tool_options_bar.structure_width_hu
+        height_hu = self.tool_options_bar.structure_height_hu
+        created = [None]
+
+        def _do():
+            created[0] = self.controller.add_structure(
+                kind,
+                snapped.x,
+                snapped.y,
+                yaw_degrees=yaw,
+                length_hu=length_hu,
+                width_hu=width_hu,
+                height_hu=height_hu,
+                symmetry_mode=self.symmetry_mode,
+            )
+
+        if self._try(_do) and created[0] is not None:
+            self.set_selection(Selection.structure(created[0].structure_id))
+            label = STRUCTURE_KIND_SPECS[kind].label
+            self.status_message.emit(f"Placed {label} ({yaw:.0f}°). Q/E rotates, Ctrl+Z undoes.")
+            self.refresh()
+
     def _on_prop_options_changed(self) -> None:
         selected_props = self._selected_props()
         if self.current_tool is EditorTool.SELECT and selected_props:
@@ -803,7 +858,15 @@ class MapEditor(QWidget):
         self._measure_start = None
         self._measure_result = None
         self.current_tool = tool
-        cross_tools = (*_ROUTE_TOOLS, EditorTool.BUILD_PLOT, EditorTool.PROP, EditorTool.SCULPT, EditorTool.TEXTURE_PAINT, EditorTool.MEASURE)
+        cross_tools = (
+            *_ROUTE_TOOLS,
+            EditorTool.BUILD_PLOT,
+            EditorTool.PROP,
+            EditorTool.STRUCTURE,
+            EditorTool.SCULPT,
+            EditorTool.TEXTURE_PAINT,
+            EditorTool.MEASURE,
+        )
         if tool in cross_tools:
             self.setCursor(Qt.CursorShape.CrossCursor)
         elif tool is EditorTool.WALKABILITY_ZONE:
@@ -1161,6 +1224,7 @@ class MapEditor(QWidget):
             self.view_mode = VIEW_LAYOUT
         self.view_switch.set_view(self.view_mode, has_terrain)
         self.layers_bar.set_terrain_available(has_terrain, has_walkability)
+        self.tool_options_bar.set_terrain_style(state.terrain_settings.style)
         self.tool_options_bar.clear_sculpts_button.setEnabled(bool(state.terrain_settings.sculpt_strokes))
         self.tool_options_bar.clear_paint_button.setEnabled(
             bool(state.textures is not None and state.textures.paint_strokes)
@@ -1225,7 +1289,7 @@ class MapEditor(QWidget):
         if self._embedded_palette_visible:
             self.tool_palette.move(12, header_h + 10)
         left_margin = (12 + self.tool_palette.width() + 10) if self._embedded_palette_visible else 12
-        if self.tool_options_bar.isVisible():
+        if not self.tool_options_bar.isHidden():
             self.tool_options_bar.adjustSize()
             # Sit neatly above the bottom cursor HUD / hint pill with zero overlap.
             cx = (self.width() - self.tool_options_bar.width()) // 2
@@ -1233,6 +1297,7 @@ class MapEditor(QWidget):
             bottom_y = self.height() - self.tool_options_bar.height() - bottom_pad
             max_x = max(left_margin, self.width() - self.tool_options_bar.width() - 12)
             self.tool_options_bar.move(min(max_x, max(left_margin, cx)), max(header_h + 10, bottom_y))
+            self.tool_options_bar.raise_()
         if not self._external_banner_active:
             self.hint.show_text(self.hint.text())
         else:
@@ -1269,6 +1334,7 @@ class MapEditor(QWidget):
             self._draw_route_draft(painter)
             self._draw_nodes(painter)
             self._draw_route_waypoints(painter)
+        self._draw_structures(painter)
         self._draw_route_guides(painter)
         if self.view_mode == VIEW_TOPO:
             self._draw_topo_hud(painter)
@@ -2627,6 +2693,43 @@ class MapEditor(QWidget):
                 painter.setPen(QPen(QColor("#121820"), 1.8))
                 painter.drawEllipse(handle, 6.0, 6.0)
 
+    def _draw_structures(self, painter: QPainter) -> None:
+        state = self.controller.draft_state
+        ghosts = ()
+        if self.current_tool is EditorTool.STRUCTURE and self._hover_world is not None:
+            snapped = self._snap_world(self._hover_world)
+            primary = create_structure(
+                "__preview__",
+                self.tool_options_bar.structure_kind,
+                snapped.x,
+                snapped.y,
+                yaw_degrees=self.tool_options_bar.structure_yaw_degrees,
+                length_hu=self.tool_options_bar.structure_length_hu,
+                width_hu=self.tool_options_bar.structure_width_hu,
+                height_hu=self.tool_options_bar.structure_height_hu,
+            )
+            ghosts = mirror_structures(primary, self.symmetry_mode)
+        if not state.structures and not ghosts:
+            return
+        selected_ids = {
+            s.object_id
+            for s in ((self.selection,) if self.selection is not None else ()) + tuple(self._multi_selection)
+            if s.kind is SelectionKind.STRUCTURE
+        }
+        hovered_id = (
+            self._hover_selection.object_id
+            if self._hover_selection is not None and self._hover_selection.kind is SelectionKind.STRUCTURE
+            else None
+        )
+        draw_structures_2d(
+            painter,
+            state.structures,
+            lambda x, y: QPointF(*((sc := self.transform.world_to_screen(Point2D(x, y))).x, sc.y)),
+            selected_ids=selected_ids,
+            hovered_id=hovered_id,
+            ghost_structures=ghosts,
+        )
+
     def _draw_prop_zones(self, painter: QPainter) -> None:
         zones = self.controller.draft_state.prop_zones
         if not zones:
@@ -3472,6 +3575,8 @@ class MapEditor(QWidget):
                 return (f"{sel.object_id} Base · Drag to move", QColor("#6cebd6"))
             if sel.kind is SelectionKind.PROP:
                 return ("Prop · Click to select · Drag to move", QColor("#6cebd6"))
+            if sel.kind is SelectionKind.STRUCTURE:
+                return ("Structure · Click to select · Drag to move · Q/E rotate", QColor("#6cebd6"))
             if sel.kind is SelectionKind.ROUTE:
                 if self.selection == sel:
                     return (f"{sel.object_id} · Drag line to bend · Shift+click: Add handle", QColor("#6cebd6"))
@@ -3489,6 +3594,10 @@ class MapEditor(QWidget):
             kind_title = self.tool_options_bar.prop_kind_combo.currentText()
             yaw = self.tool_options_bar.prop_yaw_degrees
             return (f"Click: Place {kind_title} ({yaw:.0f}°)", QColor("#5bc772"))
+        if tool is EditorTool.STRUCTURE:
+            spec = STRUCTURE_KIND_SPECS[self.tool_options_bar.structure_kind]
+            yaw = self.tool_options_bar.structure_yaw_degrees
+            return (f"Click: Place {spec.label} ({yaw:.0f}°) · Q/E rotates", QColor("#6cebd6"))
         if tool in _ROUTE_TOOLS:
             if self._route_drawing or self._stroke is not None:
                 ramp_hint = self._active_route_ramp_hint()
@@ -3811,6 +3920,10 @@ class MapEditor(QWidget):
         prop = self._prop_selection_at(screen)
         if prop is not None:
             return prop
+        world = self.transform.screen_to_world(screen)
+        for struct in reversed(self.controller.draft_state.structures):
+            if point_inside_structure_footprint(struct, world.x, world.y, margin_hu=24.0):
+                return Selection.structure(struct.structure_id)
         hit = self._route_hit_at(screen)
         if hit is not None:
             return Selection.route(hit.route.route_id)
@@ -3923,6 +4036,13 @@ class MapEditor(QWidget):
         selected_props = self._selected_props()
         prop_sel = bool(selected_props)
         route_sel = selection is not None and selection.kind is SelectionKind.ROUTE
+        structure_sel = selection is not None and selection.kind is SelectionKind.STRUCTURE
+        if structure_sel and self.current_tool is EditorTool.SELECT:
+            try:
+                struct = self.controller.structure(selection.object_id)
+                self.tool_options_bar.sync_from_structure(struct)
+            except StopIteration:
+                structure_sel = False
         if prop_sel and self.current_tool is EditorTool.SELECT:
             try:
                 prop = self.controller.prop(selected_props[0].object_id)
@@ -3940,6 +4060,7 @@ class MapEditor(QWidget):
         self.tool_options_bar.show_for_tool(
             self.current_tool,
             prop_selected=prop_sel,
+            structure_selected=structure_sel,
             route_selected=route_sel,
             route_drawing=self._route_drawing and len(self._route_points) >= 2,
             prop_zone_drawing=bool(self._prop_zone_points),
@@ -4155,6 +4276,9 @@ class MapEditor(QWidget):
             return
         if self.current_tool is EditorTool.PROP:
             self._press_prop_tool(world)
+            return
+        if self.current_tool is EditorTool.STRUCTURE:
+            self._place_structure(world)
             return
         if self.current_tool is EditorTool.WALKABILITY_ZONE:
             self._click_walkability_zone(world)
@@ -4412,15 +4536,23 @@ class MapEditor(QWidget):
             group = tuple(self._multi_selection) if len(self._multi_selection) > 1 and selection in self._multi_selection else (selection,)
             self._clear_drag()
             if len(group) > 1 and (delta_x != 0 or delta_y != 0):
-                if self._try(lambda: self.controller.move_selections(group, delta_x, delta_y)):
-                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE) for s in group):
+                if self._try(
+                    lambda: self.controller.move_selections(
+                        group, delta_x, delta_y, symmetry_mode=self.symmetry_mode
+                    )
+                ):
+                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in group):
                         self.layout_edited.emit()
                     self.message.emit(f"Moved {len(group)} selected objects. Ctrl+Z undoes.")
             elif selection.kind is SelectionKind.PROP and prop_dest is not None and (delta_x != 0 or delta_y != 0):
                 self._try(lambda: self.controller.move_prop(selection.object_id, prop_dest.x, prop_dest.y))
             elif delta_x != 0 or delta_y != 0:
-                if self._try(lambda: self.controller.move_selection(selection, delta_x, delta_y)):
-                    if selection.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE):
+                if self._try(
+                    lambda: self.controller.move_selection(
+                        selection, delta_x, delta_y, symmetry_mode=self.symmetry_mode
+                    )
+                ):
+                    if selection.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE):
                         self.layout_edited.emit()
             self.refresh()
 
@@ -4482,6 +4614,21 @@ class MapEditor(QWidget):
             if self._vmf_selected_object_id is not None:
                 self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
                 return
+        if event.key() in (Qt.Key.Key_Q, Qt.Key.Key_E, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
+            delta = -15.0 if event.key() in (Qt.Key.Key_Q, Qt.Key.Key_BracketLeft) else 15.0
+            if self.current_tool is EditorTool.STRUCTURE:
+                self.tool_options_bar.rotate_structure_yaw(delta)
+                self.update()
+                return
+            if self.selection is not None and self.selection.kind is SelectionKind.STRUCTURE:
+                self._try(
+                    lambda: self.controller.rotate_structure_selections(
+                        (self.selection,), delta, symmetry_mode=self.symmetry_mode
+                    )
+                )
+                self._sync_prop_options()
+                self.refresh()
+                return
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.selection is not None:
             self._delete_selection()
             return
@@ -4527,7 +4674,7 @@ class MapEditor(QWidget):
             sym = self.symmetry_mode
             if self._try(lambda: self.controller.delete_selections(group, cascade_routes=True, symmetry_mode=sym)):
                 self._set_selection(None)
-                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE) for s in group):
+                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in group):
                     self.layout_edited.emit()
                 self.message.emit(f"Deleted {len(group)} selected objects. Ctrl+Z undoes.")
             self.refresh()
@@ -4537,7 +4684,7 @@ class MapEditor(QWidget):
             return
         if self._delete_selection_with_confirmation(selection):
             self._set_selection(None)
-            if selection.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE):
+            if selection.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE):
                 self.layout_edited.emit()
         self.refresh()
 
@@ -4686,6 +4833,7 @@ class MapEditor(QWidget):
             return
         state = self.controller.draft_state
         existing_pos = tuple((p.x, p.y) for p in self.controller.props_for_edit())
+        terrain = self.controller.terrain_result
         created = generate_spray_props(
             pts,
             radius_hu=self.tool_options_bar.prop_brush_radius_hu,
@@ -4699,6 +4847,9 @@ class MapEditor(QWidget):
             half_width_hu=state.map_width_hu / 2.0,
             half_height_hu=state.map_height_hu / 2.0,
             seed=state.seed + len(state.manual_props),
+            field=terrain.heightfield if terrain is not None else None,
+            water_level_hu=terrain.water_level_hu if terrain is not None else None,
+            state=state,
         )
         if created and self._try(lambda: self.controller.add_manual_props_batch(created)):
             if not self.overlay_flags.props:
@@ -4770,6 +4921,10 @@ class MapEditor(QWidget):
         self._marquee_current_screen = None
         self._walkability_brush_points = None
         if drag is None or not drag.points:
+            self.update()
+            return
+        if self.tool_options_bar.sculpt_kind is SculptKind.RAMP and len(drag.points) < 2:
+            self.message.emit("Drag from ramp start to end to grade a ramp.")
             self.update()
             return
         strokes = self._build_sculpt_strokes(drag.points, drag.target_height_hu)

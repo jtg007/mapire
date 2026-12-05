@@ -79,6 +79,18 @@ from .terrain_materials import (
     SEAMLESS_DIRT_GRASS_MATERIAL,
     resolve_seamless_material,
 )
+from .structures_vmf import (
+    StructuresVMFPlan,
+    materialize_structures_vmf,
+    plan_structures_vmf,
+)
+from .vis_optimization import (
+    DEFAULT_VIS_OPTIMIZATION_SETTINGS,
+    VisOptimizationPlan,
+    VisOptimizationSettings,
+    materialize_vis_optimization,
+    plan_vis_optimization,
+)
 from .water import DEFAULT_WATER_MATERIAL, build_water_geometry
 from .world_hull import build_vista_clip_brushes, build_world_hull
 
@@ -119,8 +131,19 @@ _HULL_GROUP = Visgroup(5, "World-Hull", (112, 139, 175))
 _ENVIRONMENT_GROUP = Visgroup(6, "Environment", (153, 133, 168))
 _SKYBOX_3D_GROUP = Visgroup(7, "3D-Skybox", (130, 165, 200))
 _WATER_GROUP = Visgroup(8, "Water", (68, 152, 208))
+_VIS_OPT_GROUP = Visgroup(9, "VIS-Optimization", (180, 170, 82))
+_STRUCTURES_GROUP = Visgroup(10, "Structures", (166, 134, 108))
 _STARTER_VISGROUPS = (
-    _TERRAIN_GROUP, _TRACKS_GROUP, _PROPS_GROUP, _GAMEPLAY_GROUP, _HULL_GROUP, _ENVIRONMENT_GROUP, _SKYBOX_3D_GROUP, _WATER_GROUP,
+    _TERRAIN_GROUP,
+    _TRACKS_GROUP,
+    _PROPS_GROUP,
+    _GAMEPLAY_GROUP,
+    _HULL_GROUP,
+    _ENVIRONMENT_GROUP,
+    _SKYBOX_3D_GROUP,
+    _WATER_GROUP,
+    _VIS_OPT_GROUP,
+    _STRUCTURES_GROUP,
 )
 _SEABED_REEF_MATERIAL = "johnshandy/world/blendsandpebblesreef"
 _PRESET_BY_KEY = {preset.key: preset for preset in BUILTIN_TEXTURE_PRESETS}
@@ -159,6 +182,8 @@ class EmpiresStarterProfile:
     # Dynamic fogstart/fogend place fogend behind the outermost 3D-skybox peaks with
     # fogmaxdensity capped in [0.68, 0.75] so distant mountains retain sunlight and rock detail.
     enable_3d_skybox: bool = True
+    enable_vis_optimization: bool = True
+    vis_optimization_settings: VisOptimizationSettings | None = None
     sky_fog_start_hu: float | None = None
     sky_fog_end_hu: float | None = None
     # HDR tonemapping via env_tonemap_controller + logic_auto for crisp daylight contrast without sky blowout.
@@ -307,6 +332,12 @@ class EmpiresStarterProfile:
             raise ValueError("fog needs 0 <= fog_start_hu < fog_end_hu")
         if not isinstance(self.enable_3d_skybox, bool):
             raise ValueError("enable_3d_skybox must be a bool")
+        if not isinstance(self.enable_vis_optimization, bool):
+            raise ValueError("enable_vis_optimization must be a bool")
+        if self.vis_optimization_settings is not None and not isinstance(
+            self.vis_optimization_settings, VisOptimizationSettings
+        ):
+            raise ValueError("vis_optimization_settings must be a VisOptimizationSettings or None")
         for name in ("sky_fog_start_hu", "sky_fog_end_hu"):
             val = getattr(self, name)
             if val is not None and not math.isfinite(float(val)):
@@ -455,6 +486,7 @@ class EmpiresStarterBuildResult:
     extra_resources: tuple[StarterExtraResource, ...] = ()
     entity_inventory: tuple[tuple[str, int], ...] = ()
     map_size_budget: MapSizeBudget | None = None
+    vis_optimization_plan: VisOptimizationPlan | None = None
 
     @property
     def errors(self) -> tuple[StarterDiagnostic, ...]:
@@ -1019,7 +1051,11 @@ def _existing_max_id(document: VMFDocument) -> int:
     ids = [document.world.vmf_id]
     ids.extend(solid.vmf_id for solid in document.world.solids)
     ids.extend(side.vmf_id for solid in document.world.solids for side in solid.sides)
-    ids.extend(entity.entity_id for entity in document.entities)
+    for entity in document.entities:
+        ids.append(entity.entity_id)
+        for solid in entity.solids:
+            ids.append(solid.vmf_id)
+            ids.extend(side.vmf_id for side in solid.sides)
     return max(ids)
 
 
@@ -1257,6 +1293,10 @@ def _entity_visgroup(entity: VMFEntity) -> int:
         return _GAMEPLAY_GROUP.id
     if entity.classname == "sky_camera":
         return _SKYBOX_3D_GROUP.id
+    if entity.classname == "func_viscluster":
+        return _VIS_OPT_GROUP.id
+    if entity.classname == "func_detail":
+        return _STRUCTURES_GROUP.id
     return _ENVIRONMENT_GROUP.id
 
 
@@ -1845,6 +1885,22 @@ def build_empires_starter_document(
         prop_count += sum(1 for entity in dressing.entities if entity.classname == "prop_static")
     visgroups: tuple[Visgroup, ...] = ()
     skybox_disp_count = 0
+    vis_opt_plan: VisOptimizationPlan | None = None
+    vis_blocker_solids: tuple = ()
+    structures_plan: StructuresVMFPlan = plan_structures_vmf(
+        project_state.structures, field, water_level_hu=terrain_result.water_level_hu
+    )
+    if structures_plan.geometries:
+        remaining_struct_budget = max(0, MAX_EXPORT_STATIC_PROPS - prop_count)
+        struct_res = materialize_structures_vmf(
+            structures_plan,
+            ids=ids,
+            visgroup_id=_STRUCTURES_GROUP.id if include_world_hull else None,
+            prop_visgroup_id=_STRUCTURES_GROUP.id if include_world_hull else None,
+            max_prop_budget=remaining_struct_budget,
+        )
+        entities.extend(struct_res.entities)
+        prop_count += struct_res.prop_count
     water_solids: tuple = ()
     water_clip_solids: tuple = ()
     water_material = lprofile.default_water_material or DEFAULT_WATER_MATERIAL
@@ -1864,6 +1920,23 @@ def build_empires_starter_document(
     if include_world_hull:
         vista_openings = _canyon_openings_for_state(project_state, field)
         terrain_solids = tuple(replace(solid, visgroup_id=_TERRAIN_GROUP.id) for solid in world.solids)
+        # Plan VIS optimization up front and reserve func_viscluster entity IDs before skybox solids
+        # so entity IDs stay contiguous and deterministic while solid IDs allocate after skybox solids.
+        viscluster_entity_ids: tuple[int, ...] = ()
+        if profile.enable_vis_optimization:
+            vis_settings = profile.vis_optimization_settings or DEFAULT_VIS_OPTIMIZATION_SETTINGS
+            vis_opt_plan = plan_vis_optimization(
+                terrain_solids,
+                field,
+                settings=vis_settings,
+                water_level_hu=terrain_result.water_level_hu,
+                structure_max_z_hu=structures_plan.max_z_hu,
+                structure_bounds=tuple(
+                    (g.bounds_min[0], g.bounds_max[0], g.bounds_min[1], g.bounds_max[1], g.bounds_max[2])
+                    for g in structures_plan.geometries
+                ),
+            )
+            viscluster_entity_ids = tuple(ids.allocate() for _ in vis_opt_plan.visclusters)
         skybox_solids: tuple = ()
         if profile.enable_3d_skybox:
             skybox_material = (
@@ -1912,6 +1985,22 @@ def build_empires_starter_document(
                 skybox_props = skybox_3d.prop_entities[:remaining_static_budget]
                 entities.extend(skybox_props)
                 prop_count += len(skybox_props)
+        if vis_opt_plan is not None and (vis_opt_plan.blockers or vis_opt_plan.visclusters):
+            vis_opt_res = materialize_vis_optimization(
+                vis_opt_plan,
+                ids=ids,
+                visgroup_id=_VIS_OPT_GROUP.id,
+                viscluster_entity_ids=viscluster_entity_ids,
+            )
+            vis_blocker_solids = vis_opt_res.blocker_solids
+            if vis_opt_res.viscluster_entities:
+                # Insert before sky_camera so entity IDs stay in ascending order.
+                insert_idx = len(entities)
+                for idx, ent in enumerate(entities):
+                    if ent.classname == "sky_camera":
+                        insert_idx = idx
+                        break
+                entities[insert_idx:insert_idx] = list(vis_opt_res.viscluster_entities)
         vista_clips = build_vista_clip_brushes(
             field, vista_openings, ids=ids, visgroup_id=_HULL_GROUP.id
         )
@@ -1922,12 +2011,27 @@ def build_empires_starter_document(
             border_material_override=slots.border_material if slots is not None else None,
             open_water_edges=terrain_result.open_water_edges,
         )
-        world = replace(world, solids=terrain_solids + water_solids + skybox_solids + vista_clips + water_clip_solids + hull)
+        world = replace(
+            world,
+            solids=(
+                terrain_solids
+                + water_solids
+                + skybox_solids
+                + vis_blocker_solids
+                + vista_clips
+                + water_clip_solids
+                + hull
+            ),
+        )
         entities = [replace(entity, visgroup_id=_entity_visgroup(entity)) for entity in entities]
         used_groups = {
             _TERRAIN_GROUP.id,
             _HULL_GROUP.id,
-            *(solid.visgroup_id for solid in (water_solids + skybox_solids) if solid.visgroup_id is not None),
+            *(
+                solid.visgroup_id
+                for solid in (water_solids + skybox_solids + vis_blocker_solids)
+                if solid.visgroup_id is not None
+            ),
             *(entity.visgroup_id for entity in entities if entity.visgroup_id is not None),
         }
         visgroups = tuple(group for group in _STARTER_VISGROUPS if group.id in used_groups)
@@ -1965,6 +2069,7 @@ def build_empires_starter_document(
         extra_resources=extra_resources,
         entity_inventory=_inventory(document.entities),
         map_size_budget=budget,
+        vis_optimization_plan=vis_opt_plan,
     )
 
 

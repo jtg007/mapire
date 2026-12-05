@@ -541,20 +541,20 @@ def _paint_minimap_props(
 ) -> None:
     """Paint crisp, natural-scale overhead trees and rock cover (matching official Empires maps)."""
 
-    if profile is None or float(getattr(profile, "prop_density", 0.0)) <= 0.0:
+    has_manual_or_zones = bool(getattr(state, "manual_props", ()) or getattr(state, "prop_zones", ()))
+    if (profile is None or float(getattr(profile, "prop_density", 0.0)) <= 0.0) and not has_manual_or_zones:
         return
     try:
         from core.props import PROP_KINDS, PropSettings, all_prop_placements
     except Exception:
         return
 
+    density = float(getattr(profile, "prop_density", 0.0)) if profile is not None else 0.0
+    seed_offset = int(getattr(profile, "prop_seed_offset", 0)) if profile is not None else 0
     placements = all_prop_placements(
         state,
         field,
-        PropSettings(
-            density=float(profile.prop_density),
-            seed_offset=int(getattr(profile, "prop_seed_offset", 0)),
-        ),
+        PropSettings(density=density, seed_offset=seed_offset),
     )
     if not placements:
         return
@@ -630,6 +630,54 @@ def _paint_minimap_props(
         a = (mask * np.float32(0.78 if is_rock else 0.86))[..., None]
         block = rgb[r0:r1, c0:c1]
         block[:] = block * (np.float32(1.0) - a) + (base_col * shade[..., None]) * a
+
+
+def _paint_minimap_structures(
+    rgb: np.ndarray,
+    state,
+    field: HeightField,
+    *,
+    left: int,
+    top: int,
+    target_w: int,
+    target_h: int,
+    size_px: int,
+) -> None:
+    """Render placed ``StructurePrefab``s (bridges, bunkers, retaining walls) crisply onto the minimap."""
+
+    structures = tuple(getattr(state, "structures", ()) or ())
+    if not structures:
+        return
+    try:
+        from core.structures import StructureKind, structure_footprint_xy
+    except Exception:
+        return
+
+    layer = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer, "RGBA")
+    for item in structures:
+        corners = structure_footprint_xy(item)
+        pts = [
+            (world_to_pixel(field, x, y, size_px)[0] - left, world_to_pixel(field, x, y, size_px)[1] - top)
+            for x, y in corners
+        ]
+        # Subtle SE drop shadow for immediate tactical contrast over water & terrain
+        shadow_pts = [(px + 2.0, py + 2.0) for px, py in pts]
+        draw.polygon(shadow_pts, fill=(14, 16, 20, 120))
+        if item.kind is StructureKind.BRIDGE:
+            draw.polygon(pts, fill=(122, 126, 132, 245), outline=(218, 222, 226, 240))
+            # Center dashed road cue so commanders immediately spot tank crossings over rivers/oceans
+            p_w = (0.5 * (pts[0][0] + pts[3][0]), 0.5 * (pts[0][1] + pts[3][1]))
+            p_e = (0.5 * (pts[1][0] + pts[2][0]), 0.5 * (pts[1][1] + pts[2][1]))
+            draw.line([p_w, p_e], fill=(228, 214, 152, 220), width=1)
+        elif item.kind is StructureKind.BUNKER:
+            draw.polygon(pts, fill=(166, 156, 138, 245), outline=(56, 52, 46, 240))
+        else:
+            draw.polygon(pts, fill=(144, 134, 122, 245), outline=(52, 48, 44, 235))
+
+    arr = np.asarray(layer, dtype=np.float32) * np.float32(1.0 / 255.0)
+    alpha = arr[..., 3:4]
+    rgb[:] = rgb * (np.float32(1.0) - alpha) + arr[..., :3] * alpha
 
 
 def _draw_tactical_hud_overlays(
@@ -887,6 +935,18 @@ def render_tactical_overview_image(
         target_h=target_h,
         size_px=size_px,
         style_key=style_key,
+    )
+
+    # --- Architectural structures (bridges, bunkers, retaining walls) above roads & water ---
+    _paint_minimap_structures(
+        rgb,
+        state,
+        field,
+        left=left,
+        top=top,
+        target_w=target_w,
+        target_h=target_h,
+        size_px=size_px,
     )
 
     # --- Natural-scale overhead props (trees & rock cover) ---

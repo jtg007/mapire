@@ -726,6 +726,7 @@ class SimpleTerrainPanel(QFrame):
                         look=preset.look,
                         atmosphere=preset.atmosphere,
                         preset_key=preset.key,
+                        paint_strokes=cur_tex.paint_strokes if cur_tex is not None else (),
                     )
                 )
                 if target_tex != cur_tex:

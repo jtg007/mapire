@@ -129,7 +129,6 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
             PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0),
             PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0),
             PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0),
-            PropModel(_FOLIAGE + "misc/rock_large_000.mdl", -18.0),
         ),
         "bush": (
             PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 11000.0, 12000.0),
@@ -196,13 +195,12 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
         "rock_large": (
             PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0),
             PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0),
-            PropModel(_FOLIAGE + "misc/rock_large_000.mdl", -18.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0),
         ),
         "rock_medium": (
             PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0),
             PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0),
             PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0),
-            PropModel(_FOLIAGE + "misc/rock_large_000.mdl", -18.0),
         ),
         "bush": (
             PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 11000.0, 12000.0),
@@ -224,14 +222,14 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
             PropModel(_RAPPE + "rappe_pine_dead.mdl", -24.0, skin=0),
         ),
         "rock_large": (
-            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", 60.0, skin=2),
-            PropModel(_ROCKS + "rockcliff_cluster02b.mdl", 60.0, skin=2),
-            PropModel(_ROCKS + "rockcliff_cluster02c.mdl", 40.0, skin=2),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0),
         ),
         "rock_medium": (
-            PropModel(_ROCKS + "rockcliff_cluster03a.mdl", 20.0, skin=2),
-            PropModel(_ROCKS + "rockcliff_cluster03b.mdl", 20.0, skin=2),
-            PropModel(_ROCKS + "rockcliff_cluster03c.mdl", 20.0, skin=2),
+            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0),
         ),
         "bush": (
             PropModel(_FOLIAGE + "lake/bushb.mdl", -2.0, 11000.0, 12000.0),
@@ -319,18 +317,19 @@ def _pretty_model_name(model_path: str, skin: int) -> str:
 
 
 def audited_prop_catalog_entries() -> tuple[AuditedPropEntry, ...]:
-    """Return every unique audited static-prop model across all ecologies for the 3D Prop Picker."""
+    """Return every unique audited ``(model, skin)`` static-prop entry across all ecologies."""
 
-    by_model: dict[str, dict[str, object]] = {}
+    by_key: dict[tuple[str, int], dict[str, object]] = {}
     for eco_key, table in ECOLOGY_PROP_MODELS.items():
         for kind_id, entries in table.items():
             for pm in entries:
                 norm = pm.model.strip().replace("\\", "/").lstrip("/").lower()
                 if is_banned_prop_model(norm, pm.skin):
                     continue
-                rec = by_model.get(norm)
+                key = (norm, int(pm.skin))
+                rec = by_key.get(key)
                 if rec is None:
-                    by_model[norm] = {
+                    by_key[key] = {
                         "prop_model": pm,
                         "kind_id": kind_id,
                         "kind_ids": [kind_id],
@@ -346,8 +345,8 @@ def audited_prop_catalog_entries() -> tuple[AuditedPropEntry, ...]:
                     if kind_id not in kids:
                         kids.append(kind_id)
     out: list[AuditedPropEntry] = []
-    for norm in sorted(by_model):
-        rec = by_model[norm]
+    for norm, _skin in sorted(by_key):
+        rec = by_key[(norm, _skin)]
         pm = rec["prop_model"]
         assert isinstance(pm, PropModel)
         kind_id = str(rec["kind_id"])
@@ -477,21 +476,25 @@ def build_prop_entities(
             ecology=ecology,
             model_path=placement.model_path,
         )
-        ground = field.sample_world(placement.x, placement.y)
-        gx, gy = _local_gradient(field, placement.x, placement.y)
+        half_w = field.world_width_hu / 2.0
+        half_h = field.world_height_hu / 2.0
+        px_clamped = max(-half_w, min(half_w, float(placement.x)))
+        py_clamped = max(-half_h, min(half_h, float(placement.y)))
+        ground = field.sample_world(px_clamped, py_clamped)
+        gx, gy = _local_gradient(field, px_clamped, py_clamped)
         slope = math.hypot(gx, gy)
         yaw = float(placement.yaw_degrees)
         pitch = 0.0
         roll = 0.0
         if placement.kind_id == "cliff_rock" and slope > 1e-3:
-            # Align the broad cliff-cluster face with the contour line and embed deeply into the foot/bench
-            # so the downhill base never overhangs like a balcony.
-            contour_yaw = math.degrees(math.atan2(gy, gx)) + 90.0
-            jitter = ((placement.yaw_degrees % 44.0) - 22.0)
-            yaw = (contour_yaw + jitter) % 360.0
+            # Align procedural cliff-cluster face with the contour line; preserve exact user yaw on manual props.
+            if placement.zone != "manual":
+                contour_yaw = math.degrees(math.atan2(gy, gx)) + 90.0
+                jitter = ((placement.yaw_degrees % 44.0) - 22.0)
+                yaw = (contour_yaw + jitter) % 360.0
+                pitch = (((placement.variant % 9) - 4) * 1.0)
+                roll = ((((placement.variant >> 4) % 9) - 4) * 1.0)
             sink = max(14.0, min(145.0, 0.42 * _FOOTPRINT[placement.kind_id] * slope))
-            pitch = (((placement.variant % 9) - 4) * 1.0)
-            roll = ((((placement.variant >> 4) % 9) - 4) * 1.0)
         elif placement.kind_id in ("rock_large", "rock_medium"):
             # Sink boulders slightly deeper on slopes and add subtle natural tilt on non-manual slopes.
             sink = min(140.0, 0.56 * _FOOTPRINT[placement.kind_id] * slope + (6.0 if slope > 0.05 else 0.0))

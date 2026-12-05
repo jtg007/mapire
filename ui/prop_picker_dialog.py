@@ -391,8 +391,14 @@ class PropPickerDialog(QDialog):
             if eco_filter is not None and eco_filter not in entry.ecologies:
                 continue
             if needle:
-                hay = f"{entry.display_name} {entry.model_path} {' '.join(allowed_kinds)} {' '.join(entry.ecologies)}".lower()
-                if needle not in hay:
+                skin_tag = (
+                    "skin 2 sandstone"
+                    if entry.skin == 2
+                    else ("skin 3 granite" if entry.skin == 3 else f"skin {entry.skin}")
+                )
+                hay = f"{entry.display_name} {entry.model_path} {' '.join(allowed_kinds)} {' '.join(entry.ecologies)} {skin_tag}".lower()
+                tokens = [tok for tok in needle.split() if tok]
+                if any(tok not in hay for tok in tokens):
                     continue
             out.append(entry)
         return out

@@ -13,7 +13,7 @@ import time
 import numpy as np
 from PySide6.QtCore import QObject, QPointF, QRect, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QToolButton, QVBoxLayout, QWidget
 
 from core.playtest_sim import (
     CameraPose,
@@ -472,6 +472,13 @@ def draw_playtest_reticle(painter: QPainter, rect: QRect, state: PlaytestState |
         painter.setBrush(QColor(120, 230, 150, 235))
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawEllipse(QPointF(ix, iy), 4.0, 4.0)
+    else:
+        # Clean center driving sight for turretless Jeeps & Command Vehicles
+        painter.setPen(QPen(QColor(235, 245, 255, 195), 1.5))
+        painter.drawLine(QPointF(cx - 8.0, cy), QPointF(cx - 2.5, cy))
+        painter.drawLine(QPointF(cx + 2.5, cy), QPointF(cx + 8.0, cy))
+        painter.drawLine(QPointF(cx, cy - 8.0), QPointF(cx, cy - 2.5))
+        painter.drawLine(QPointF(cx, cy + 2.5), QPointF(cx, cy + 8.0))
 
     painter.restore()
 
@@ -493,44 +500,55 @@ class PlaytestTelemetryHud(QFrame):
             "QFrame#playtestTelemetryHud QLabel {"
             "  background: transparent;"
             "  color: #e6ebf2;"
-            "  font-family: monospace;"
+            "  font-family: Consolas, 'Cascadia Mono', 'DejaVu Sans Mono', monospace;"
             "  font-size: 9pt;"
             "}"
         )
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(12, 6, 12, 6)
-        layout.setSpacing(10)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(12, 5, 12, 5)
+        outer.setSpacing(2)
 
+        top_row = QHBoxLayout()
+        top_row.setContentsMargins(0, 0, 0, 0)
+        top_row.setSpacing(8)
         self._dot = QLabel("●", self)
         self._label = QLabel("", self)
-        self._hint = QLabel("WASD Drive · Drag Aim · Space Brake · Wheel/C 1st/3rd · Esc Exit", self)
-        self._hint.setStyleSheet("color: #9ba5b4; font-size: 8.5pt;")
-        layout.addWidget(self._dot, 0)
-        layout.addWidget(self._label, 0)
-        layout.addWidget(self._hint, 0)
+        top_row.addWidget(self._dot, 0)
+        top_row.addWidget(self._label, 1)
+        outer.addLayout(top_row)
+
+        self._hint = QLabel("WASD Drive · Mouse Aim · Space Brake · F/C/Wheel 1st/3rd · Esc Exit", self)
+        self._hint.setStyleSheet("color: #9ba5b4; font-size: 8.2pt;")
+        self._hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        outer.addWidget(self._hint, 0)
         self._last_text = ""
         self._last_accent = ""
+        self._last_mode: PlaytestMode | None = None
         self.setVisible(False)
 
     def update_state(self, state: PlaytestState | None) -> None:
         if state is None or state.mode is PlaytestMode.EDITOR:
             self._last_text = ""
             self._last_accent = ""
+            self._last_mode = None
             self.setVisible(False)
             return
         text, accent = format_playtest_telemetry(state)
         if accent != self._last_accent:
             self._last_accent = accent
             self._dot.setStyleSheet(f"color: {accent}; font-weight: bold;")
-        if text != self._last_text:
-            self._last_text = text
-            self._label.setText(text)
+        mode_changed = state.mode is not self._last_mode
+        if mode_changed:
+            self._last_mode = state.mode
             self._hint.setText(
                 "WASD Drive · Mouse Aim · Space Brake · F/C/Wheel 1st/3rd · [ ] Vehicle · R Unstuck · Alt Cursor · Esc Exit"
                 if state.mode is PlaytestMode.TANK
                 else "WASD Walk · Mouse Look · Shift Sprint · Space Jump · Ctrl Crouch · Alt Cursor · Esc Exit"
             )
-        if not self.isVisible():
+        if text != self._last_text:
+            self._last_text = text
+            self._label.setText(text)
+        if not self.isVisible() or mode_changed:
             self.adjustSize()
             self.setVisible(True)
 

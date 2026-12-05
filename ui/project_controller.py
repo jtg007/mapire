@@ -19,6 +19,7 @@ from core import (
     AddManualProp,
     AddManualProps,
     AddPropZones,
+    AddStructures,
     AddRouteWithConnections,
     AddSymmetricRouteWithConnections,
     AddResource,
@@ -30,6 +31,7 @@ from core import (
     BuildPlot,
     ClearFoliageEraseStrokes,
     ClearPropZones,
+    ClearStructures,
     ClearSculptStrokes,
     ClearTexturePaintStrokes,
     ClearWalkabilityEdits,
@@ -48,6 +50,7 @@ from core import (
     MoveManualProp,
     MoveResource,
     MoveRoute,
+    MoveStructure,
     Point2D,
     ProjectState,
     PropZone,
@@ -57,6 +60,7 @@ from core import (
     RemovePropZone,
     RemoveResource,
     RemoveRoute,
+    RemoveStructure,
     ReplaceBuildPlots,
     ReplaceLayout,
     ResizeBuildPlot,
@@ -72,7 +76,17 @@ from core import (
     SetTextures,
     TexturePaintStroke,
     TextureSettings,
+    StructureKind,
+    StructurePrefab,
+    STRUCTURE_KEEP_CLEAR_MARGIN_HU,
     UpdateManualProp,
+    UpdateStructure,
+    create_structure,
+    find_symmetric_structures,
+    mirror_structures,
+    point_inside_structure_footprint,
+    structure_symmetric_transforms,
+    structure_symmetric_yaw,
     WalkabilityBrushStroke,
     WalkabilityMode,
     apply_prop_zones_and_erases,
@@ -143,6 +157,17 @@ def _merge_prop_placements(
 ) -> tuple[PropPlacement, ...]:
     field = state.terrain_result.heightfield if state.terrain_result is not None else None
     zoned = apply_prop_zones_and_erases(state, field, base_placements)
+    if state.structures and zoned:
+        zoned = tuple(
+            placement
+            for placement in zoned
+            if not any(
+                point_inside_structure_footprint(
+                    structure, placement.x, placement.y, margin_hu=STRUCTURE_KEEP_CLEAR_MARGIN_HU
+                )
+                for structure in state.structures
+            )
+        )
     overrides = {item.source_id: item.replacement for item in state.generated_prop_overrides}
     promoted = tuple(_manual_to_placement(prop) for prop in overrides.values() if prop is not None)
     return (
@@ -722,6 +747,160 @@ class ProjectController:
         """Append one or more V2 polygon prop zones (forest / bush / rock / exclusion)."""
 
         return self.execute(AddPropZones(tuple(zones)))
+
+    def add_structure(
+        self,
+        kind: StructureKind,
+        x: float,
+        y: float,
+        *,
+        yaw_degrees: float = 0.0,
+        length_hu: float | None = None,
+        width_hu: float | None = None,
+        height_hu: float | None = None,
+        z_offset_hu: float = 0.0,
+        faction: Faction | None = None,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> StructurePrefab:
+        """Place one structure prefab (plus symmetric partners when active) in 1 atomic Undo step."""
+
+        existing_ids = {s.structure_id for s in self.draft_state.structures}
+        idx = 1
+        while f"struct-{idx}" in existing_ids:
+            idx += 1
+        primary = create_structure(
+            f"struct-{idx}",
+            kind,
+            x,
+            y,
+            yaw_degrees=yaw_degrees,
+            length_hu=length_hu,
+            width_hu=width_hu,
+            height_hu=height_hu,
+            z_offset_hu=z_offset_hu,
+            faction=faction,
+        )
+        placed = mirror_structures(
+            primary,
+            symmetry_mode,
+            existing_ids=tuple(existing_ids),
+            be_base=self.draft_state.be_base,
+            nf_base=self.draft_state.nf_base,
+        )
+        self.execute(AddStructures(placed))
+        return primary
+
+    def update_structure(
+        self,
+        structure: StructurePrefab,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Update one structure (and its symmetric partners if active) in 1 atomic Undo step."""
+
+        cmds: list[Command] = [UpdateStructure(structure)]
+        if symmetry_mode is not SymmetryMode.OFF:
+            partners = find_symmetric_structures(
+                self.draft_state.structures, structure.structure_id, symmetry_mode
+            )
+            targets = structure_symmetric_transforms(
+                structure.kind,
+                Point2D(structure.x, structure.y),
+                structure.yaw_degrees,
+                symmetry_mode,
+            )
+            for partner, (_pt, pyaw, _sub) in zip(partners, targets):
+                cmds.append(
+                    UpdateStructure(
+                        replace(
+                            partner,
+                            kind=structure.kind,
+                            yaw_degrees=float(pyaw) % 360.0,
+                            length_hu=structure.length_hu,
+                            width_hu=structure.width_hu,
+                            height_hu=structure.height_hu,
+                            z_offset_hu=structure.z_offset_hu,
+                        )
+                    )
+                )
+        if len(cmds) == 1:
+            return self.execute(cmds[0])
+        return self.execute(CompoundCommand(tuple(cmds)))
+
+    def move_structure(
+        self,
+        structure_id: str,
+        x: float,
+        y: float,
+        *,
+        yaw_degrees: float | None = None,
+        z_offset_hu: float | None = None,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Move/rotate a structure (and its symmetric partners if active) in 1 atomic Undo step."""
+
+        current = self.structure(structure_id)
+        new_yaw = current.yaw_degrees if yaw_degrees is None else float(yaw_degrees) % 360.0
+        new_z = current.z_offset_hu if z_offset_hu is None else float(z_offset_hu)
+        cmds: list[Command] = [MoveStructure(structure_id, float(x), float(y), new_yaw, new_z)]
+        if symmetry_mode is not SymmetryMode.OFF:
+            partners = find_symmetric_structures(self.draft_state.structures, structure_id, symmetry_mode)
+            targets = structure_symmetric_transforms(
+                current.kind, Point2D(float(x), float(y)), new_yaw, symmetry_mode
+            )
+            for partner, (pt, pyaw, _sub) in zip(partners, targets):
+                cmds.append(MoveStructure(partner.structure_id, float(pt.x), float(pt.y), float(pyaw), new_z))
+        if len(cmds) == 1:
+            return self.execute(cmds[0])
+        return self.execute(CompoundCommand(tuple(cmds)))
+
+    def rotate_structure_selections(
+        self,
+        selections: Sequence[Selection],
+        delta_yaw_degrees: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Rotate selected structures (and symmetric partners) by ``delta_yaw_degrees`` in 1 Undo step."""
+
+        delta = float(delta_yaw_degrees)
+        if abs(delta) < 1e-9:
+            return self.state
+        by_id = {s.structure_id: s for s in self.draft_state.structures}
+        cmds: list[Command] = []
+        seen: set[str] = set()
+        for sel in selections:
+            if sel.kind is not SelectionKind.STRUCTURE or sel.object_id in seen:
+                continue
+            item = by_id.get(sel.object_id)
+            if item is None:
+                continue
+            seen.add(item.structure_id)
+            new_yaw = (item.yaw_degrees + delta) % 360.0
+            cmds.append(MoveStructure(item.structure_id, item.x, item.y, new_yaw, item.z_offset_hu))
+            if symmetry_mode is not SymmetryMode.OFF:
+                partners = find_symmetric_structures(self.draft_state.structures, item.structure_id, symmetry_mode)
+                targets = structure_symmetric_transforms(
+                    item.kind, Point2D(item.x, item.y), new_yaw, symmetry_mode
+                )
+                for partner, (_pt, pyaw, _sub) in zip(partners, targets):
+                    if partner.structure_id in seen:
+                        continue
+                    seen.add(partner.structure_id)
+                    cmds.append(
+                        MoveStructure(partner.structure_id, partner.x, partner.y, float(pyaw), partner.z_offset_hu)
+                    )
+        if not cmds:
+            return self.state
+        if len(cmds) == 1:
+            return self.execute(cmds[0])
+        return self.execute(CompoundCommand(tuple(cmds)))
+
+    def structure(self, structure_id: str) -> StructurePrefab:
+        return next(item for item in self.draft_state.structures if item.structure_id == structure_id)
+
+    def clear_structures(self) -> ProjectState:
+        return self.execute(ClearStructures())
 
     def remove_prop_zone(self, zone_id: str) -> ProjectState:
         return self.execute(RemovePropZone(zone_id))
@@ -1555,16 +1734,25 @@ class ProjectController:
     def remove_route(self, route_id: str) -> ProjectState:
         return self.execute(RemoveRoute(route_id))
 
-    def move_selection(self, selection: Selection, delta_x: float, delta_y: float) -> ProjectState:
+    def move_selection(
+        self,
+        selection: Selection,
+        delta_x: float,
+        delta_y: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
         """Move one selected object with one atomic history entry."""
 
-        return self.move_selections((selection,), delta_x, delta_y)
+        return self.move_selections((selection,), delta_x, delta_y, symmetry_mode=symmetry_mode)
 
     def move_selections(
         self,
         selections: Sequence[Selection],
         delta_x: float,
         delta_y: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
     ) -> ProjectState:
         """Move one or more selected objects together in one atomic Undo step."""
 
@@ -1613,6 +1801,24 @@ class ProjectController:
                     shifted = replace(zone, points=tuple(Point2D(p.x + dx, p.y + dy) for p in zone.points))
                     commands.append(RemovePropZone(zone.zone_id))
                     commands.append(AddPropZones((shifted,)))
+            elif sel.kind is SelectionKind.STRUCTURE:
+                struct = next((s for s in self.draft_state.structures if s.structure_id == sel.object_id), None)
+                if struct is not None:
+                    nx, ny = struct.x + dx, struct.y + dy
+                    commands.append(MoveStructure(struct.structure_id, nx, ny))
+                    if symmetry_mode is not SymmetryMode.OFF:
+                        partners = find_symmetric_structures(
+                            self.draft_state.structures, struct.structure_id, symmetry_mode
+                        )
+                        targets = structure_symmetric_transforms(
+                            struct.kind, Point2D(nx, ny), struct.yaw_degrees, symmetry_mode
+                        )
+                        for partner, (pt, _pyaw, _sub) in zip(partners, targets):
+                            partner_sel = Selection.structure(partner.structure_id)
+                            if partner_sel in seen:
+                                continue
+                            seen.add(partner_sel)
+                            commands.append(MoveStructure(partner.structure_id, float(pt.x), float(pt.y)))
         if not commands:
             return self.state
         if len(commands) == 1:
@@ -1729,6 +1935,8 @@ class ProjectController:
                         commands.append(RemoveManualProp(oid))
                 elif selection.kind is SelectionKind.PROP_ZONE:
                     commands.append(RemovePropZone(oid))
+                elif selection.kind is SelectionKind.STRUCTURE:
+                    commands.append(RemoveStructure(oid))
                 elif selection.kind is SelectionKind.JUNCTION:
                     commands.append(RemoveJunction(oid, cascade_routes=cascade_routes))
                 elif selection.kind is SelectionKind.ROUTE:
@@ -1754,6 +1962,8 @@ class ProjectController:
             return any(p.prop_id == selection.object_id for p in self.props_for_edit())
         if selection.kind is SelectionKind.PROP_ZONE:
             return any(z.zone_id == selection.object_id for z in self.draft_state.prop_zones)
+        if selection.kind is SelectionKind.STRUCTURE:
+            return any(s.structure_id == selection.object_id for s in self.draft_state.structures)
         if selection.kind is SelectionKind.BASE:
             if selection.object_id == Faction.BE.value:
                 return self.draft_state.be_base is not None
@@ -1911,6 +2121,12 @@ class ProjectController:
                     partners.append(best.zone_id)
             return tuple(partners)
 
+        if selection.kind is SelectionKind.STRUCTURE:
+            partners = find_symmetric_structures(
+                self.draft_state.structures, selection.object_id, symmetry_mode
+            )
+            return tuple(item.structure_id for item in partners)
+
         return ()
 
     def attached_routes_for_selection(
@@ -1925,8 +2141,6 @@ class ProjectController:
         all_ids = (selection.object_id, *partner_ids)
         if selection.kind is SelectionKind.RESOURCE:
             endpoints = {RouteEndpoint.resource(oid) for oid in all_ids}
-        elif selection.kind is SelectionKind.PROP_ZONE:
-            commands = tuple(RemovePropZone(zid) for zid in all_ids)
         elif selection.kind is SelectionKind.JUNCTION:
             endpoints = {RouteEndpoint.junction(oid) for oid in all_ids}
         else:
@@ -1968,6 +2182,8 @@ class ProjectController:
             commands = tuple(cmd_list)
         elif selection.kind is SelectionKind.PROP_ZONE:
             commands = tuple(RemovePropZone(zid) for zid in all_ids)
+        elif selection.kind is SelectionKind.STRUCTURE:
+            commands = tuple(RemoveStructure(sid) for sid in all_ids)
         elif selection.kind is SelectionKind.JUNCTION:
             commands = tuple(
                 RemoveJunction(jid, cascade_routes=cascade_routes) for jid in all_ids

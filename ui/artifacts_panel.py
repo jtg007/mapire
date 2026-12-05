@@ -29,6 +29,7 @@ class ArtifactState:
     deployed_minimap_path: Path | None = None
     starter_compile_result: CompileResult | None = None
     compile_target: str | None = None
+    compile_profile_label: str | None = None
 
     def with_project_path(self, path: Path | None) -> "ArtifactState":
         return replace(self, project_path=path)
@@ -114,10 +115,16 @@ class ArtifactsPanel(QFrame):
         ) or "none"
         stdout = result.stdout[-12000:]
         stderr = result.stderr[-12000:]
+        profile_lines = (
+            (f"Compile profile: {state.compile_profile_label}",)
+            if state.compile_profile_label
+            else ()
+        )
         self._details.setPlainText(
             "\n".join(
                 (
                     f"Compile {'succeeded' if result.success else 'failed'} ({target_label})",
+                    *profile_lines,
                     f"Compiler execution: {_launch_resolution_text(state.launch_resolution)}",
                     f"Stage: {result.stage.value}",
                     f"Return code: {result.return_code}",

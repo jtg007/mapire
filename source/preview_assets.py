@@ -717,25 +717,28 @@ def resolve_prop_instances(
             ecology=ecology,
             model_path=explicit_model,
         )
-        ground = field.sample_world(prop.x, prop.y)
-        x0, x1 = max(-half_w, prop.x - step), min(half_w, prop.x + step)
-        y0, y1 = max(-half_h, prop.y - step), min(half_h, prop.y + step)
-        gx = (field.sample_world(x1, prop.y) - field.sample_world(x0, prop.y)) / max(x1 - x0, 1.0)
-        gy = (field.sample_world(prop.x, y1) - field.sample_world(prop.x, y0)) / max(y1 - y0, 1.0)
+        px_clamped = max(-half_w, min(half_w, float(prop.x)))
+        py_clamped = max(-half_h, min(half_h, float(prop.y)))
+        ground = field.sample_world(px_clamped, py_clamped)
+        x0, x1 = max(-half_w, px_clamped - step), min(half_w, px_clamped + step)
+        y0, y1 = max(-half_h, py_clamped - step), min(half_h, py_clamped + step)
+        gx = (field.sample_world(x1, py_clamped) - field.sample_world(x0, py_clamped)) / max(x1 - x0, 1.0)
+        gy = (field.sample_world(px_clamped, y1) - field.sample_world(px_clamped, y0)) / max(y1 - y0, 1.0)
         slope = math.hypot(gx, gy)
         yaw = float(prop.yaw_degrees)
         pitch = 0.0
         roll = 0.0
         footprint = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
+        is_manual = isinstance(prop, ManualProp) or getattr(prop, "zone", None) == "manual"
         if prop.kind_id == "cliff_rock" and slope > 1e-3:
-            contour_yaw = math.degrees(math.atan2(gy, gx)) + 90.0
-            jitter = ((prop.yaw_degrees % 44.0) - 22.0)
-            yaw = (contour_yaw + jitter) % 360.0
+            if not is_manual:
+                contour_yaw = math.degrees(math.atan2(gy, gx)) + 90.0
+                jitter = ((prop.yaw_degrees % 44.0) - 22.0)
+                yaw = (contour_yaw + jitter) % 360.0
+                pitch = (((prop.variant % 9) - 4) * 1.0)
+                roll = ((((prop.variant >> 4) % 9) - 4) * 1.0)
             sink = max(14.0, min(145.0, 0.42 * footprint * slope))
-            pitch = (((prop.variant % 9) - 4) * 1.0)
-            roll = ((((prop.variant >> 4) % 9) - 4) * 1.0)
         elif prop.kind_id in ("rock_large", "rock_medium"):
-            is_manual = isinstance(prop, ManualProp) or getattr(prop, "zone", None) == "manual"
             sink = min(140.0, 0.56 * footprint * slope + (6.0 if slope > 0.05 else 0.0))
             if slope > 0.05 and not is_manual:
                 pitch = (((prop.variant % 11) - 5) * 1.2)

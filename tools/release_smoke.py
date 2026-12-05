@@ -18,6 +18,9 @@ from core import (  # noqa: E402
     GridSampling,
     MinimapSettings,
     ProjectState,
+    StructureKind,
+    StructurePrefab,
+    analyze_rush_timing,
     analyze_terrain,
     generate_terrain,
     load_project,
@@ -27,7 +30,13 @@ from core.imported_map import (  # noqa: E402
     IMPORTED_MAP_GEOMETRY_DISPLACEMENTS_NOT_VALIDATED,
     build_imported_map_geometry_findings,
 )
-from source import SourceExportSettings, build_vmf_document, write_vmf_file  # noqa: E402
+from source import (  # noqa: E402
+    DEFAULT_EMPIRES_STARTER_PROFILE,
+    SourceExportSettings,
+    build_empires_starter_document,
+    build_vmf_document,
+    write_vmf_file,
+)
 from source.compiler import VBSPCompileRequest, VBSPCompileService  # noqa: E402
 from source.vmf_import import (  # noqa: E402
     ImportedSolidGeometryAnalysisConfig,
@@ -128,6 +137,35 @@ def _smoke_example(path: Path, temporary_root: Path) -> None:
     _assert(path.read_bytes() == before, f"example changed during smoke analysis: {path.name}")
 
 
+def _smoke_starter_structures_and_rush(root: Path) -> None:
+    """Exercise Empires starter export with a StructurePrefab + Auto-VIS + Rush-Timing analysis."""
+
+    canyon_example = root / "examples" / "canyon_paths.project.json"
+    state = load_project(canyon_example)
+    terrain = generate_terrain(state, sampling=GridSampling(grid_width=65, grid_height=65))
+    bridge = StructurePrefab(
+        structure_id="smoke_bridge",
+        kind=StructureKind.BRIDGE,
+        x=0.0,
+        y=0.0,
+        yaw_degrees=0.0,
+        length_hu=1024.0,
+        width_hu=384.0,
+        height_hu=256.0,
+    )
+    with_struct = replace(state, terrain_result=terrain, structures=(*state.structures, bridge))
+    starter_profile = replace(
+        DEFAULT_EMPIRES_STARTER_PROFILE,
+        enable_vis_optimization=True,
+        enable_3d_skybox=False,
+    )
+    starter_result = build_empires_starter_document(with_struct, terrain, starter_profile)
+    doc = starter_result.require_document()
+    _assert(len(doc.entities) > 0, "starter export with structure & Auto-VIS produced no entities")
+    rush = analyze_rush_timing(with_struct, terrain=terrain)
+    _assert(rush is not None and len(rush.targets) > 0, "rush-timing analysis returned no targets")
+
+
 def _run_controlled_compile(temporary_root: Path) -> None:
     game_path = temporary_root / "game"
     game_path.mkdir()
@@ -166,6 +204,7 @@ def run_release_smoke(root: Path = PROJECT_ROOT) -> int:
         )
         for path in example_paths:
             _smoke_example(path, temporary_root)
+        _smoke_starter_structures_and_rush(root)
         _run_controlled_compile(temporary_root)
 
     print(f"V2 release smoke: PASS ({len(example_paths)} examples)")

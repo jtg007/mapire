@@ -113,7 +113,7 @@ float sampleSunShadowPCF(
         return 1.0;
     }
     float ndl = max(dot(n, sunDir), 0.0);
-    float bias = clamp(0.00055 + 0.0018 * (1.0 - ndl), 0.00055, 0.0032);
+    float bias = clamp(0.00028 + 0.00095 * (1.0 - ndl), 0.00028, 0.0016);
     float vis = 0.0;
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
@@ -217,7 +217,7 @@ void main() {
         vec3 viewRay = delta / max(dist, 1e-4);
         float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
         vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0) * clamp(uFogMaxDensity, 0.0, 0.95);
+        float f = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0), clamp(uFogMaxDensity, 0.0, 0.95));
         col = mix(col, fogRgb, f);
     }
     fragColor = vec4(clamp(col, 0.0, 1.0), vFade);
@@ -258,12 +258,14 @@ def compute_sun_light_mvp(
     *,
     z_scale: float = 1.0,
     shadow_map_size: int = DEFAULT_SHADOW_MAP_SIZE,
+    focus_center_xy: tuple[float, float] | None = None,
+    focus_radius_hu: float | None = None,
 ) -> np.ndarray:
     """Compute a texel-snapped orthographic light-space MVP covering ``[bounds_min, bounds_max]``.
 
-    ``sun_dir`` points *toward* the sun (same convention as ``uSunDir`` in the viewport).
-    ``bounds_min`` / ``bounds_max`` are raw Source HU extents; ``z_scale`` scales the Z axis
-    identically to the terrain and prop vertex shaders.
+    When ``focus_center_xy`` and ``focus_radius_hu`` are provided (e.g. during Walk/Drive playtest
+    or close editor zoom), the XY shadow frustum focuses tightly on the camera region intersected
+    with map bounds, boosting shadow texel resolution 4x–6x while keeping world-space texel snapping.
     """
 
     sdir = np.asarray(sun_dir, dtype=np.float64)
@@ -274,8 +276,19 @@ def compute_sun_light_mvp(
     sdir = sdir / norm
 
     zs = max(0.1, float(z_scale))
-    bmin = np.array([float(bounds_min[0]), float(bounds_min[1]), float(bounds_min[2]) * zs], dtype=np.float64)
-    bmax = np.array([float(bounds_max[0]), float(bounds_max[1]), float(bounds_max[2]) * zs], dtype=np.float64)
+    bx0, by0 = float(bounds_min[0]), float(bounds_min[1])
+    bx1, by1 = float(bounds_max[0]), float(bounds_max[1])
+    if focus_center_xy is not None and focus_radius_hu is not None and float(focus_radius_hu) > 256.0:
+        fcx, fcy = float(focus_center_xy[0]), float(focus_center_xy[1])
+        fr = float(focus_radius_hu)
+        fx0 = max(bx0, fcx - fr)
+        fx1 = min(bx1, fcx + fr)
+        fy0 = max(by0, fcy - fr)
+        fy1 = min(by1, fcy + fr)
+        if fx1 - fx0 >= 512.0 and fy1 - fy0 >= 512.0:
+            bx0, bx1, by0, by1 = fx0, fx1, fy0, fy1
+    bmin = np.array([bx0, by0, float(bounds_min[2]) * zs], dtype=np.float64)
+    bmax = np.array([bx1, by1, float(bounds_max[2]) * zs], dtype=np.float64)
     # Pad Z upwards so tall trees / buildings on the highest ridge stay inside the shadow frustum
     bmax[2] += 1100.0 * zs
     bmin[2] -= 128.0 * zs
@@ -355,8 +368,19 @@ def build_grass_tuft_mesh(
     seed: int = 0,
     max_tufts: int = 3600,
     max_slope_deg: float = 24.0,
+    splat_rgba: np.ndarray | None = None,
+    structures: tuple = (),
+    exclusion_zones: tuple = (),
+    erase_strokes: tuple = (),
+    focus_center_xy: tuple[float, float] | None = None,
+    focus_radius_hu: float | None = None,
 ) -> GrassTuftMesh:
-    """Deterministically scatter crossed-quad grass tufts over flat, dry grassy terrain."""
+    """Deterministically scatter crossed-quad grass tufts over flat, dry grassy terrain.
+
+    Honors ``splat_rgba`` (matching ``detail.vbsp`` and Paket 2 ``TexturePaintStroke``s),
+    ``structures`` footprints, ``EXCLUSION`` zones, ``FoliageEraseStroke``s, and optional
+    camera-focused dense local patches for Walk/Drive & close ground-level inspection.
+    """
 
     root_rgb, tip_rgb = grass_palette_for_style(style)
     values = np.asarray(field.values, dtype=np.float64)
@@ -379,18 +403,39 @@ def build_grass_tuft_mesh(
     eligible[:, 0] = False
     eligible[:, -1] = False
 
+    half_w = float(field.world_width_hu) * 0.5
+    half_h = float(field.world_height_hu) * 0.5
+
+    focused = (
+        focus_center_xy is not None
+        and focus_radius_hu is not None
+        and float(focus_radius_hu) > 128.0
+    )
+    if focused:
+        fcx, fcy = float(focus_center_xy[0]), float(focus_center_xy[1])
+        fr = float(focus_radius_hu)
+        grid_x_1d = -half_w + np.arange(cols, dtype=np.float64) * dx
+        grid_y_1d = -half_h + np.arange(rows, dtype=np.float64) * dy
+        in_x = np.abs(grid_x_1d - fcx) <= fr
+        in_y = np.abs(grid_y_1d - fcy) <= fr
+        eligible &= in_y[:, None] & in_x[None, :]
+
     cand_r, cand_c = np.nonzero(eligible)
     if cand_r.size == 0:
         return GrassTuftMesh(np.zeros((0, 8), dtype=np.float32), 0, root_rgb, tip_rgb)
 
-    rng = np.random.default_rng((int(seed) ^ 0x5A17D3) & 0xFFFFFFFF)
-    target = min(int(max_tufts), int(cand_r.size * 2))
+    rng_seed = (int(seed) ^ 0x5A17D3) & 0xFFFFFFFF
+    if focused:
+        # Snap seed to 512-HU anchor cell so local patch is deterministic & stable.
+        ax = int(math.floor(float(focus_center_xy[0]) / 512.0)) & 0xFFFF
+        ay = int(math.floor(float(focus_center_xy[1]) / 512.0)) & 0xFFFF
+        rng_seed = (rng_seed ^ (ax * 0x9E37) ^ (ay * 0x85EB)) & 0xFFFFFFFF
+    rng = np.random.default_rng(rng_seed)
+    target = min(int(max_tufts), int(cand_r.size * (6 if focused else 2)))
     if style is TerrainStyle.MESA:
-        target = min(target, 900)
+        target = min(target, 1200 if focused else 900)
     chosen = rng.integers(0, cand_r.size, size=target)
 
-    half_w = float(field.world_width_hu) * 0.5
-    half_h = float(field.world_height_hu) * 0.5
     jitter_x = rng.uniform(-0.48 * dx, 0.48 * dx, size=target)
     jitter_y = rng.uniform(-0.48 * dy, 0.48 * dy, size=target)
     xs = np.clip(-half_w + cand_c[chosen] * dx + jitter_x, -half_w + 64.0, half_w - 64.0)
@@ -410,17 +455,56 @@ def build_grass_tuft_mesh(
         + values[y0 + 1, x0 + 1] * tx * ty
     )
 
-    # Filter out any jittered sample that ended up underwater
+    keep = np.ones(xs.size, dtype=bool)
+    # 1) Filter out any jittered sample that ended up underwater
     if water_level_hu is not None:
-        dry = zs >= (float(water_level_hu) + 28.0)
-        xs, ys, zs = xs[dry], ys[dry], zs[dry]
+        keep &= zs >= (float(water_level_hu) + 28.0)
+
+    # 2) Filter via splat_rgba (north-up uint8: R=alpha_main rock, G=path_mask dirt/road/sand)
+    if splat_rgba is not None and splat_rgba.ndim == 3 and splat_rgba.shape[2] >= 2 and np.any(keep):
+        sh, sw = splat_rgba.shape[0], splat_rgba.shape[1]
+        sc = np.clip(((xs + half_w) / max(field.world_width_hu, 1.0) * sw).astype(np.int32), 0, sw - 1)
+        sr = np.clip(((half_h - ys) / max(field.world_height_hu, 1.0) * sh).astype(np.int32), 0, sh - 1)
+        alpha_main = splat_rgba[sr, sc, 0]
+        path_mask = splat_rgba[sr, sc, 1]
+        # Match detail.vbsp thresholds: grass only grows on grassy floor (not rock/cliff/dirt/sand)
+        rock_thresh = 46 if style is TerrainStyle.MESA else 102  # ~0.18 / ~0.40 of 255
+        keep &= (alpha_main <= rock_thresh) & (path_mask <= 84)
+
+    # 3) Exclude Paket 3 structure footprints (bunker slabs, bridge ramps, retaining walls)
+    if structures and np.any(keep):
+        from core.structures import point_inside_structure_footprint
+
+        active_idx = np.flatnonzero(keep)
+        for s in structures:
+            for idx in active_idx:
+                if keep[idx] and point_inside_structure_footprint(s, float(xs[idx]), float(ys[idx]), margin_hu=16.0):
+                    keep[idx] = False
+
+    # 4) Exclude Paket 2 EXCLUSION polygon zones & FoliageEraseStrokes
+    if exclusion_zones and np.any(keep):
+        from core.prop_zones import points_in_polygon
+
+        for zone in exclusion_zones:
+            pts = getattr(zone, "points", ())
+            if len(pts) >= 3:
+                keep &= ~points_in_polygon(xs, ys, pts)
+    if erase_strokes and np.any(keep):
+        from core.prop_zones import point_in_erase_strokes
+
+        active_idx = np.flatnonzero(keep)
+        for idx in active_idx:
+            if keep[idx] and point_in_erase_strokes(float(xs[idx]), float(ys[idx]), "bush", erase_strokes):
+                keep[idx] = False
+
+    xs, ys, zs = xs[keep], ys[keep], zs[keep]
     n = int(xs.size)
     if n == 0:
         return GrassTuftMesh(np.zeros((0, 8), dtype=np.float32), 0, root_rgb, tip_rgb)
 
     angles = rng.uniform(0.0, math.pi * 2.0, size=n)
-    half_widths = rng.uniform(3.2, 6.0, size=n)
-    heights = rng.uniform(14.0, 26.0, size=n)
+    half_widths = rng.uniform(8.5, 15.0, size=n) if focused else rng.uniform(4.5, 8.5, size=n)
+    heights = rng.uniform(16.0, 29.0, size=n) if focused else rng.uniform(14.0, 26.0, size=n)
     if style is TerrainStyle.MESA:
         heights *= 0.72
     color_var = rng.uniform(0.0, 1.0, size=n)

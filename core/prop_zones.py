@@ -375,6 +375,36 @@ def apply_prop_zones_and_erases(
 
     for existing in kept:
         _claim(float(existing.x), float(existing.y), _KIND_FOOTPRINT_HU.get(existing.kind_id, 120.0), existing.kind_id)
+    for mprop in state.manual_props:
+        _claim(float(mprop.x), float(mprop.y), _KIND_FOOTPRINT_HU.get(mprop.kind_id, 120.0), mprop.kind_id)
+
+    from .structures import STRUCTURE_KEEP_CLEAR_MARGIN_HU, point_inside_structure_footprint
+
+    base_clears: tuple[tuple[float, float, float], ...] = tuple(
+        (float(b.x), float(b.y), 960.0) for b in (state.be_base, state.nf_base) if b is not None
+    )
+    res_clears: tuple[tuple[float, float, float], ...] = tuple(
+        (float(r.x), float(r.y), 240.0) for r in state.resources
+    )
+    plot_clears: tuple[tuple[float, float, float], ...] = tuple(
+        (float(p.x), float(p.y), float(p.radius_hu) + 64.0) for p in state.build_plots
+    )
+    all_circle_clears = base_clears + res_clears + plot_clears
+
+    def _hits_gameplay_or_structure(px: float, py: float) -> bool:
+        for cx, cy, rad in all_circle_clears:
+            if (px - cx) ** 2 + (py - cy) ** 2 < rad * rad:
+                return True
+        for struct in state.structures:
+            if point_inside_structure_footprint(struct, px, py, margin_hu=STRUCTURE_KEEP_CLEAR_MARGIN_HU):
+                return True
+        for route in state.routes:
+            if len(route.points) < 2:
+                continue
+            r_clear = float(route.width_hu) * 0.45 + 64.0
+            if _point_to_polyline_dist_sq(px, py, route.points) < r_clear * r_clear:
+                return True
+        return False
 
     half_w = field.world_width_hu / 2.0
     half_h = field.world_height_hu / 2.0
@@ -433,6 +463,8 @@ def apply_prop_zones_and_erases(
             py = float(in_ys[i])
             kind_id = mix_kinds[int(kind_choices[i])]
             if _is_excluded(px, py, kind_id):
+                continue
+            if _hits_gameplay_or_structure(px, py):
                 continue
             footprint = _KIND_FOOTPRINT_HU.get(kind_id, 120.0)
             edge_margin = max(320.0, footprint + 128.0)

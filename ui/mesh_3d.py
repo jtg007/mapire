@@ -334,8 +334,8 @@ def build_prop_mesh(field: HeightField, placements: tuple[ManualProp | PropPlace
             c_rad = rad * 1.15 * scale * jitter
             _append_cone(chunks, prop.x, prop.y, z + trunk_h * 0.55, c_rad, 240.0 * scale * jitter, 6, (0.16, 0.30, 0.12), yaw_degrees=yaw)
             _append_cone(chunks, prop.x, prop.y, z + trunk_h * 1.15, c_rad * 0.74, 210.0 * scale * jitter, 6, (0.21, 0.38, 0.15), yaw_degrees=yaw + 30.0)
-        elif prop.kind_id in ("rock_large", "rock_medium"):
-            scale = 1.0 if prop.kind_id == "rock_large" else 0.72
+        elif prop.kind_id in ("rock_large", "rock_medium", "cliff_rock"):
+            scale = 1.18 if prop.kind_id == "cliff_rock" else (1.0 if prop.kind_id == "rock_large" else 0.72)
             tone = 0.38 * jitter
             # Slight oblong aspect so yaw rotation is visibly legible on 3D rocks
             _append_cone(chunks, prop.x, prop.y, z - 12.0, rad * 1.05 * scale, rad * 0.85 * scale, 5, (tone, tone * 0.98, tone * 0.94), yaw_degrees=yaw, aspect_y=0.72)

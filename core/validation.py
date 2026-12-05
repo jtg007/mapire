@@ -28,6 +28,12 @@ from .prop_zones import (
     PropZone,
     PropZoneKind,
 )
+from .structures import (
+    MAX_STRUCTURE_DIM_HU,
+    MIN_STRUCTURE_DIM_HU,
+    StructureKind,
+    StructurePrefab,
+)
 from .skybox_settings import SkyboxSettings
 from .terrain.heightfield import HeightField
 from .terrain.results import TerrainResult
@@ -230,6 +236,50 @@ def _validate_prop_zones(zones: object, issues: list[ValidationIssue]) -> None:
             issues.append(ValidationIssue("invalid_prop_zone", f"{path}.density", f"must lie in [{lo_d}, {hi_d}]"))
         if isinstance(zone.seed_offset, bool) or not isinstance(zone.seed_offset, int):
             issues.append(ValidationIssue("invalid_type", f"{path}.seed_offset", "must be an integer"))
+
+
+def _validate_structures(structures: object, issues: list[ValidationIssue]) -> None:
+    if not isinstance(structures, Sequence) or isinstance(structures, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "structures", "expected a sequence of StructurePrefab values"))
+        return
+    ids: set[str] = set()
+    for idx, item in enumerate(structures):
+        path = f"structures[{idx}]"
+        if not isinstance(item, StructurePrefab):
+            issues.append(ValidationIssue("invalid_type", path, "expected a StructurePrefab"))
+            continue
+        if not _is_non_empty_string(item.structure_id):
+            issues.append(ValidationIssue("invalid_id", f"{path}.structure_id", "must be a non-empty string"))
+        elif item.structure_id in ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.structure_id", "structure ID is already in use"))
+        else:
+            ids.add(item.structure_id)
+        if not isinstance(item.kind, StructureKind):
+            issues.append(ValidationIssue("invalid_enum", f"{path}.kind", "unsupported structure kind"))
+        for coord_name in ("x", "y", "yaw_degrees", "z_offset_hu"):
+            val = getattr(item, coord_name)
+            if not _is_finite_number(val):
+                issues.append(ValidationIssue("invalid_coordinate", f"{path}.{coord_name}", "must be a finite number"))
+            elif coord_name in ("x", "y") and abs(float(val)) > 16288.0:
+                issues.append(
+                    ValidationIssue(
+                        "out_of_bounds",
+                        f"{path}.{coord_name}",
+                        "must lie within Source safe world coordinates [-16288, 16288] HU",
+                    )
+                )
+        for dim_name in ("length_hu", "width_hu", "height_hu"):
+            val = getattr(item, dim_name)
+            if not _is_finite_number(val) or not (MIN_STRUCTURE_DIM_HU <= float(val) <= MAX_STRUCTURE_DIM_HU):
+                issues.append(
+                    ValidationIssue(
+                        "invalid_dimension",
+                        f"{path}.{dim_name}",
+                        f"must lie in [{MIN_STRUCTURE_DIM_HU}, {MAX_STRUCTURE_DIM_HU}]",
+                    )
+                )
+        if item.faction is not None and not isinstance(item.faction, Faction):
+            issues.append(ValidationIssue("invalid_enum", f"{path}.faction", "expected Faction or None"))
 
 
 def _validate_foliage_erase_strokes(strokes: object, issues: list[ValidationIssue]) -> None:
@@ -500,6 +550,7 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
     _validate_generated_prop_overrides(state.generated_prop_overrides, issues)
     _validate_prop_zones(state.prop_zones, issues)
     _validate_foliage_erase_strokes(state.foliage_erase_strokes, issues)
+    _validate_structures(state.structures, issues)
     used_ids = set(resource_ids)
     _validate_routes(
         state.routes,

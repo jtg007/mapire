@@ -796,10 +796,13 @@ class TexturesPanel(QWidget):
         )
 
     def _reset_all(self) -> None:
-        if self.controller.state.textures is None:
+        current = self.controller.state.textures
+        if current is None:
             return
-        self.controller.set_textures(None)
-        self.message.emit("Reset all texture slots, look sliders & biome atmosphere to defaults (Ctrl+Z to undo).")
+        kept_paint = current.paint_strokes
+        next_tex = TextureSettings(paint_strokes=kept_paint) if kept_paint else None
+        self.controller.set_textures(next_tex)
+        self.message.emit("Reset all texture slots, look sliders & biome atmosphere to defaults (paint strokes kept; Ctrl+Z to undo).")
 
 
 _KEEP_ATMOSPHERE = object()

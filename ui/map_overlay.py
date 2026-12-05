@@ -33,13 +33,58 @@ from PySide6.QtWidgets import (
     QWidgetAction,
 )
 
-from core import Faction, PropZoneKind, SculptKind, SymmetryFixOptions, SymmetryStrategy, TexturePaintMode
+from core import (
+    Faction,
+    PropZoneKind,
+    SculptKind,
+    STRUCTURE_KIND_ORDER,
+    STRUCTURE_KIND_SPECS,
+    StructureKind,
+    StructurePrefab,
+    SymmetryFixOptions,
+    SymmetryStrategy,
+    TerrainStyle,
+    TexturePaintMode,
+    default_structure_dimensions,
+)
 from source.prop_catalog import PROP_MODELS
 
 from .branding import BE_BLUE, NF_RED, RESOURCE_GREEN, ui_icon
 from .map_layers import MapOverlayFlags, SNAP_STEPS_HU, SymmetryMode
 from .prop_brush_tool import PropToolMode
 from .tools import EditorTool
+
+def texture_paint_labels_for_style(style: TerrainStyle) -> dict[TexturePaintMode, tuple[str, str]]:
+    """Return biome-accurate button labels and tooltips for the 4 TexturePaintMode modes."""
+
+    if style is TerrainStyle.HIGHLANDS:
+        return {
+            TexturePaintMode.CLIFF_ROCK: ("Alpine Slate", "Paint dark alpine slate/rock onto slopes or ridges."),
+            TexturePaintMode.GRASS_FLOOR: ("Alpine Grass", "Restore highland grass/snow ground over rock or gravel."),
+            TexturePaintMode.DIRT_GRAVEL: ("Packed Gravel", "Paint packed alpine gravel paths and aprons."),
+            TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+        }
+    if style in (TerrainStyle.MESA, TerrainStyle.CANYON):
+        return {
+            TexturePaintMode.CLIFF_ROCK: ("Canyon Rock", "Paint canyon sandstone/cliff rock onto terrain."),
+            TexturePaintMode.GRASS_FLOOR: ("Desert Sand", "Restore desert sand/floor over canyon rock or dirt."),
+            TexturePaintMode.DIRT_GRAVEL: ("Worn Dirt", "Paint packed desert dirt/gravel tracks and aprons."),
+            TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+        }
+    if style in (TerrainStyle.COAST, TerrainStyle.ISLANDS):
+        return {
+            TexturePaintMode.CLIFF_ROCK: ("Coastal Rock", "Paint coastal basalt/cliff rock onto terrain."),
+            TexturePaintMode.GRASS_FLOOR: ("Lush Grass", "Restore lush coastal grass over rock or beach sand."),
+            TexturePaintMode.DIRT_GRAVEL: ("Beach Sand", "Paint beach sand / coastal gravel aprons and paths."),
+            TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+        }
+    return {
+        TexturePaintMode.CLIFF_ROCK: ("Cliff / Rock", "Paint cliff/rock blend texture onto terrain (no height rebuild)."),
+        TexturePaintMode.GRASS_FLOOR: ("Grass / Floor", "Restore grass/floor layer over cliff rock or dirt."),
+        TexturePaintMode.DIRT_GRAVEL: ("Dirt / Gravel", "Paint worn dirt/gravel/sand paths and aprons."),
+        TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+    }
+
 
 # (title, shortcut, how-to) per tool.
 TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
@@ -56,6 +101,11 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
         "Place prop",
         "O",
         "Place single props (with 3D VPK Picker), spray prop clusters, erase foliage or draw polygon forest/rock/exclusion zones.",
+    ),
+    EditorTool.STRUCTURE: (
+        "Structure prefab",
+        "U",
+        "Place symmetry-aware Tank Bridges, Fortified Bunkers, and Retaining Walls (func_detail + props). Q/E rotates 15°.",
     ),
     EditorTool.MAIN_ROUTE: (
         "Main route",
@@ -103,6 +153,7 @@ TOOL_SHORT_LABELS: dict[EditorTool, str] = {
     EditorTool.RESOURCE: "Resource",
     EditorTool.BUILD_PLOT: "Build Plot",
     EditorTool.PROP: "Place Prop",
+    EditorTool.STRUCTURE: "Structures",
     EditorTool.MAIN_ROUTE: "Main Route",
     EditorTool.SIDE_ROUTE: "Side Route",
     EditorTool.CURVE_ROUTE: "Curve Route",
@@ -186,6 +237,15 @@ def tool_icon(tool: EditorTool, size: int = 20) -> QIcon:
     elif tool is EditorTool.PROP:
         painter.drawPolygon(QPolygonF([QPointF(8.0, 2.2), QPointF(12.2, 7.8), QPointF(9.6, 7.8), QPointF(12.8, 11.8), QPointF(3.2, 11.8), QPointF(6.4, 7.8), QPointF(3.8, 7.8)]))
         painter.drawLine(QPointF(8.0, 11.8), QPointF(8.0, 14.0))
+    elif tool is EditorTool.STRUCTURE:
+        # Clean bridge/arch + deck silhouette
+        painter.drawLine(QPointF(2.0, 6.4), QPointF(14.0, 6.4))
+        painter.drawLine(QPointF(2.0, 4.4), QPointF(14.0, 4.4))
+        painter.drawLine(QPointF(4.2, 6.4), QPointF(4.2, 12.8))
+        painter.drawLine(QPointF(11.8, 6.4), QPointF(11.8, 12.8))
+        arch = QPainterPath(QPointF(4.2, 11.8))
+        arch.quadTo(QPointF(8.0, 6.8), QPointF(11.8, 11.8))
+        painter.drawPath(arch)
     elif tool is EditorTool.MAIN_ROUTE:
         path = QPainterPath(QPointF(2.4, 12.6))
         path.cubicTo(QPointF(5.6, 3.2), QPointF(10.4, 13.0), QPointF(13.6, 3.4))
@@ -912,6 +972,7 @@ class MapToolOptionsBar(_FloatingFrame):
     prop_display_changed = Signal()
     prop_picker_requested = Signal()
     prop_tool_mode_changed = Signal()
+    structure_settings_changed = Signal()
     finish_prop_zone_requested = Signal()
     clear_prop_zones_requested = Signal()
     clear_foliage_erases_requested = Signal()
@@ -1344,15 +1405,150 @@ class MapToolOptionsBar(_FloatingFrame):
         w_layout.addWidget(self.walkability_auto_button)
         w_layout.addWidget(self.clear_walkability_button)
 
+        # ---- Structure prefab controls (Bridge / Bunker / Retaining Wall) ----
+        self.structure_container = QWidget(self)
+        st_layout = QHBoxLayout(self.structure_container)
+        st_layout.setContentsMargins(0, 0, 0, 0)
+        st_layout.setSpacing(3)
+        self._structure_kind: StructureKind = StructureKind.BRIDGE
+        self.structure_kind_buttons: dict[StructureKind, QToolButton] = {}
+        st_group = QButtonGroup(self)
+        st_group.setExclusive(True)
+        for skind in STRUCTURE_KIND_ORDER:
+            spec = STRUCTURE_KIND_SPECS[skind]
+            sbtn = QToolButton(self.structure_container)
+            sbtn.setObjectName("mapSegmentButton")
+            sbtn.setText("Wall" if skind is StructureKind.RETAINING_WALL else spec.short_label)
+            sbtn.setToolTip(spec.description)
+            sbtn.setCheckable(True)
+            sbtn.clicked.connect(lambda _c=False, k=skind: self._set_structure_kind(k))
+            st_group.addButton(sbtn)
+            st_layout.addWidget(sbtn)
+            self.structure_kind_buttons[skind] = sbtn
+        self.structure_kind_buttons[StructureKind.BRIDGE].setChecked(True)
+
+        self.structure_rot_m15 = QToolButton(self.structure_container)
+        self.structure_rot_m15.setObjectName("mapLayerButton")
+        self.structure_rot_m15.setText("-15°")
+        self.structure_rot_m15.setToolTip("Rotate structure 15° counter-clockwise (Q).")
+        self.structure_rot_m15.clicked.connect(lambda: self.rotate_structure_yaw(-15.0))
+        self.structure_yaw_label = QLabel("0°", self.structure_container)
+        self.structure_yaw_slider = QSlider(Qt.Orientation.Horizontal, self.structure_container)
+        self.structure_yaw_slider.setRange(0, 23)  # * 15 deg -> 0..345
+        self.structure_yaw_slider.setValue(0)
+        self.structure_yaw_slider.setFixedWidth(44)
+        self.structure_yaw_slider.valueChanged.connect(self._on_structure_control_changed)
+        self.structure_rot_p15 = QToolButton(self.structure_container)
+        self.structure_rot_p15.setObjectName("mapLayerButton")
+        self.structure_rot_p15.setText("+15°")
+        self.structure_rot_p15.setToolTip("Rotate structure 15° clockwise (E).")
+        self.structure_rot_p15.clicked.connect(lambda: self.rotate_structure_yaw(15.0))
+
+        self.structure_length_label = QLabel("L768", self.structure_container)
+        self.structure_length_slider = QSlider(Qt.Orientation.Horizontal, self.structure_container)
+        self.structure_length_slider.setRange(2, 32)  # * 64 HU -> 128..2048
+        self.structure_length_slider.setValue(12)
+        self.structure_length_slider.setFixedWidth(44)
+        self.structure_length_slider.valueChanged.connect(self._on_structure_control_changed)
+
+        self.structure_width_label = QLabel("W448", self.structure_container)
+        self.structure_width_slider = QSlider(Qt.Orientation.Horizontal, self.structure_container)
+        self.structure_width_slider.setRange(2, 32)  # * 32 HU -> 64..1024
+        self.structure_width_slider.setValue(14)
+        self.structure_width_slider.setFixedWidth(42)
+        self.structure_width_slider.valueChanged.connect(self._on_structure_control_changed)
+
+        self.structure_height_label = QLabel("H160", self.structure_container)
+        self.structure_height_slider = QSlider(Qt.Orientation.Horizontal, self.structure_container)
+        self.structure_height_slider.setRange(4, 32)  # * 16 HU -> 64..512
+        self.structure_height_slider.setValue(10)
+        self.structure_height_slider.setFixedWidth(38)
+        self.structure_height_slider.valueChanged.connect(self._on_structure_control_changed)
+
+        for w in (
+            self.structure_rot_m15,
+            self.structure_yaw_label,
+            self.structure_yaw_slider,
+            self.structure_rot_p15,
+            self.structure_length_label,
+            self.structure_length_slider,
+            self.structure_width_label,
+            self.structure_width_slider,
+            self.structure_height_label,
+            self.structure_height_slider,
+        ):
+            st_layout.addWidget(w)
+
         self._outer.addWidget(self.sculpt_container)
         self._outer.addWidget(self.texture_paint_container)
         self._outer.addWidget(self.walkability_container)
         self._outer.addWidget(self.plot_container)
         self._outer.addWidget(self.prop_container)
+        self._outer.addWidget(self.structure_container)
         self._outer.addWidget(self.route_container)
         self.setVisible(False)
         self._update_prop_mode_visibility()
         self._update_labels()
+
+    @property
+    def structure_kind(self) -> StructureKind:
+        return self._structure_kind
+
+    @property
+    def structure_yaw_degrees(self) -> float:
+        return float(self.structure_yaw_slider.value() * 15) % 360.0
+
+    @property
+    def structure_length_hu(self) -> float:
+        return float(self.structure_length_slider.value() * 64)
+
+    @property
+    def structure_width_hu(self) -> float:
+        return float(self.structure_width_slider.value() * 32)
+
+    @property
+    def structure_height_hu(self) -> float:
+        return float(self.structure_height_slider.value() * 16)
+
+    def _set_structure_kind(self, kind: StructureKind) -> None:
+        self._structure_kind = kind
+        if kind in self.structure_kind_buttons:
+            self.structure_kind_buttons[kind].setChecked(True)
+        d_len, d_wid, d_hei = default_structure_dimensions(kind)
+        for slider, val in (
+            (self.structure_length_slider, int(round(d_len / 64.0))),
+            (self.structure_width_slider, int(round(d_wid / 32.0))),
+            (self.structure_height_slider, int(round(d_hei / 16.0))),
+        ):
+            blocked = slider.blockSignals(True)
+            slider.setValue(max(slider.minimum(), min(slider.maximum(), val)))
+            slider.blockSignals(blocked)
+        self._update_labels()
+        self.structure_settings_changed.emit()
+
+    def rotate_structure_yaw(self, delta_deg: float) -> None:
+        new_yaw = (self.structure_yaw_degrees + float(delta_deg)) % 360.0
+        step = int(round(new_yaw / 15.0)) % 24
+        self.structure_yaw_slider.setValue(step)
+
+    def sync_from_structure(self, structure: StructurePrefab) -> None:
+        self._structure_kind = structure.kind
+        if structure.kind in self.structure_kind_buttons:
+            self.structure_kind_buttons[structure.kind].setChecked(True)
+        for slider, val in (
+            (self.structure_yaw_slider, int(round((structure.yaw_degrees % 360.0) / 15.0)) % 24),
+            (self.structure_length_slider, int(round(structure.length_hu / 64.0))),
+            (self.structure_width_slider, int(round(structure.width_hu / 32.0))),
+            (self.structure_height_slider, int(round(structure.height_hu / 16.0))),
+        ):
+            blocked = slider.blockSignals(True)
+            slider.setValue(max(slider.minimum(), min(slider.maximum(), val)))
+            slider.blockSignals(blocked)
+        self._update_labels()
+
+    def _on_structure_control_changed(self, _value: int = 0) -> None:
+        self._update_labels()
+        self.structure_settings_changed.emit()
 
     @property
     def sculpt_kind(self) -> SculptKind:
@@ -1419,6 +1615,19 @@ class MapToolOptionsBar(_FloatingFrame):
                 min(self.paint_radius_slider.maximum(), self.paint_radius_slider.value() + delta_steps),
             )
         )
+
+    def set_terrain_style(self, style: TerrainStyle) -> None:
+        """Update texture-paint button labels & tooltips to match the active biome's VMTs."""
+
+        if getattr(self, "_active_terrain_style", None) is style:
+            return
+        self._active_terrain_style = style
+        labels = texture_paint_labels_for_style(style)
+        for pmode, (title, tip) in labels.items():
+            btn = self.texture_paint_buttons.get(pmode)
+            if btn is not None:
+                btn.setText(title)
+                btn.setToolTip(tip)
 
     def _set_texture_paint_mode(self, mode: TexturePaintMode) -> None:
         self._texture_paint_mode = mode
@@ -1694,6 +1903,11 @@ class MapToolOptionsBar(_FloatingFrame):
         self._vmf_alpha_mode = None
         self._sculpt_kind = kind
         self.sculpt_buttons[kind].setChecked(True)
+        if kind is SculptKind.RAMP:
+            # Default Ramp strength to 100% (1.0) so graded ramp slope matches the live slope badge.
+            self.strength_slider.blockSignals(True)
+            self.strength_slider.setValue(self.strength_slider.maximum())
+            self.strength_slider.blockSignals(False)
         self._update_labels()
         self.sculpt_changed.emit()
 
@@ -1719,10 +1933,17 @@ class MapToolOptionsBar(_FloatingFrame):
             (self.paint_strength_slider, other.paint_strength_slider),
             (self.prop_brush_radius_slider, other.prop_brush_radius_slider),
             (self.prop_density_slider, other.prop_density_slider),
+            (self.structure_yaw_slider, other.structure_yaw_slider),
+            (self.structure_length_slider, other.structure_length_slider),
+            (self.structure_width_slider, other.structure_width_slider),
+            (self.structure_height_slider, other.structure_height_slider),
         ):
             blocked = dst.blockSignals(True)
             dst.setValue(src.value())
             dst.blockSignals(blocked)
+        self._structure_kind = other._structure_kind
+        if self._structure_kind in self.structure_kind_buttons:
+            self.structure_kind_buttons[self._structure_kind].setChecked(True)
         self._texture_paint_mode = other._texture_paint_mode
         if self._texture_paint_mode in self.texture_paint_buttons:
             self.texture_paint_buttons[self._texture_paint_mode].setChecked(True)
@@ -1782,6 +2003,10 @@ class MapToolOptionsBar(_FloatingFrame):
         self.plot_radius_label.setText(f"Size: {self.plot_radius_hu:.0f}")
         self.prop_yaw_label.setText(f"{self.prop_yaw_degrees:.0f}°")
         self.prop_z_label.setText(f"Z {self.prop_z_offset_hu:+.0f}")
+        self.structure_yaw_label.setText(f"{self.structure_yaw_degrees:.0f}°")
+        self.structure_length_label.setText(f"L{self.structure_length_hu:.0f}")
+        self.structure_width_label.setText(f"W{self.structure_width_hu:.0f}")
+        self.structure_height_label.setText(f"H{self.structure_height_hu:.0f}")
         self.bend_radius_label.setText(f"Bend: {self.bend_radius_hu:.0f}")
         variant = self._prop_variant % len(PROP_MODELS[self.prop_kind_id])
         self.prop_variant_button.setText(f"Style #{variant + 1}")
@@ -1792,6 +2017,7 @@ class MapToolOptionsBar(_FloatingFrame):
         tool: EditorTool,
         *,
         prop_selected: bool = False,
+        structure_selected: bool = False,
         route_selected: bool = False,
         route_drawing: bool = False,
         can_finish_route: bool = True,
@@ -1803,6 +2029,9 @@ class MapToolOptionsBar(_FloatingFrame):
         show_walkability = (not self._vmf_mode) and (tool is EditorTool.WALKABILITY_ZONE)
         show_plot = tool is EditorTool.BUILD_PLOT
         show_prop = (not self._vmf_mode) and (tool is EditorTool.PROP or (tool is EditorTool.SELECT and prop_selected))
+        show_structure = (not self._vmf_mode) and (
+            tool is EditorTool.STRUCTURE or (tool is EditorTool.SELECT and structure_selected)
+        )
         show_curve_controls = (not self._vmf_mode) and (
             tool is EditorTool.CURVE_ROUTE or (tool is EditorTool.SELECT and route_selected)
         )
@@ -1831,8 +2060,11 @@ class MapToolOptionsBar(_FloatingFrame):
         self.walkability_container.setVisible(show_walkability)
         self.plot_container.setVisible(show_plot)
         self.prop_container.setVisible(show_prop)
+        self.structure_container.setVisible(show_structure)
         self.route_container.setVisible(show_route)
-        visible = show_sculpt or show_paint or show_walkability or show_plot or show_prop or show_route
+        visible = (
+            show_sculpt or show_paint or show_walkability or show_plot or show_prop or show_structure or show_route
+        )
         self.setVisible(visible)
         if visible:
             self.adjustSize()

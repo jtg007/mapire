@@ -730,12 +730,25 @@ uniform vec3 uFogColor;
 uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
+uniform sampler2D uShadowMap;
+uniform mat4 uLightMVP;
+uniform int uShadowsEnabled;
+uniform int uReceiveShadows;
+uniform float uShadowTexelSize;
+
+""" + GLSL_SHADOW_SAMPLER + """
+
 void main() {
     vec3 n = normalize(vNormal);
     vec3 l = normalize(uSunDir);
     float ndl = max(dot(n, l), 0.0);
     float hemi = 0.5 + 0.5 * n.z;
-    vec3 col = vColor * (0.34 + 0.24 * hemi + 0.62 * ndl);
+    float rtShadow = 1.0;
+    if (uReceiveShadows == 1 && uShadowsEnabled == 1) {
+        rtShadow = sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize);
+        rtShadow = mix(0.28, 1.0, rtShadow);
+    }
+    vec3 col = vColor * (0.34 + 0.24 * hemi + 0.62 * ndl * rtShadow);
     if (uUseFog == 1) {
         float dist = length(vWorldPos - uEyePos);
         float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.92);
@@ -1017,6 +1030,10 @@ uniform float uAmbientGain;
 
 uniform vec3 uEyePos;
 uniform vec3 uFogColor;
+uniform vec3 uFogColor2;
+uniform vec3 uFogDir;
+uniform float uFogMaxDensity;
+uniform int uUseDirFog;
 uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
@@ -1101,8 +1118,17 @@ void main() {
     vec3 col = softShoulder(albedo * light);
 
     if (uUseFog == 1) {
-        float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.85);
-        col = mix(col, uFogColor, f);
+        if (uUseDirFog == 1) {
+            vec3 delta = vWorldPos - uEyePos;
+            vec3 viewRay = delta / max(dist, 1e-4);
+            float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
+            vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
+            float f = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0), clamp(uFogMaxDensity, 0.0, 0.95));
+            col = mix(col, fogRgb, f);
+        } else {
+            float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.85);
+            col = mix(col, uFogColor, f);
+        }
     }
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

@@ -56,6 +56,8 @@ def probe_vehicle_ground(
     y: float,
     yaw_deg: float,
     spec: VehicleSpec | None = None,
+    *,
+    ref_z: float | None = None,
 ) -> VehicleGroundProbe:
     """Multi-axle suspension raycast + underbelly keel clearance + bumper approach probe."""
 
@@ -66,12 +68,12 @@ def probe_vehicle_ground(
     hw = vspec.half_width_hu
 
     # 6 wheel/track contact stations: front, mid, rear (left & right)
-    z_fl = world.sample_z(x + fx * hl - rx * hw, y + fy * hl - ry * hw)
-    z_fr = world.sample_z(x + fx * hl + rx * hw, y + fy * hl + ry * hw)
-    z_ml = world.sample_z(x - rx * hw, y - ry * hw)
-    z_mr = world.sample_z(x + rx * hw, y + ry * hw)
-    z_rl = world.sample_z(x - fx * hl - rx * hw, y - fy * hl - ry * hw)
-    z_rr = world.sample_z(x - fx * hl + rx * hw, y - fy * hl + ry * hw)
+    z_fl = world.sample_z(x + fx * hl - rx * hw, y + fy * hl - ry * hw, ref_z=ref_z)
+    z_fr = world.sample_z(x + fx * hl + rx * hw, y + fy * hl + ry * hw, ref_z=ref_z)
+    z_ml = world.sample_z(x - rx * hw, y - ry * hw, ref_z=ref_z)
+    z_mr = world.sample_z(x + rx * hw, y + ry * hw, ref_z=ref_z)
+    z_rl = world.sample_z(x - fx * hl - rx * hw, y - fy * hl - ry * hw, ref_z=ref_z)
+    z_rr = world.sample_z(x - fx * hl + rx * hw, y - fy * hl + ry * hw, ref_z=ref_z)
 
     z_front = 0.5 * (z_fl + z_fr)
     z_mid = 0.5 * (z_ml + z_mr)
@@ -92,9 +94,9 @@ def probe_vehicle_ground(
         z_wheel_sup = z_ends_center
 
     # Underbelly keel clearance against front/rear axle chord + ground clearance (sharp crests poke through)
-    z_b_c = world.sample_z(x, y)
-    z_b_f = world.sample_z(x + fx * (hl * 0.36), y + fy * (hl * 0.36))
-    z_b_r = world.sample_z(x - fx * (hl * 0.36), y - fy * (hl * 0.36))
+    z_b_c = world.sample_z(x, y, ref_z=ref_z)
+    z_b_f = world.sample_z(x + fx * (hl * 0.36), y + fy * (hl * 0.36), ref_z=ref_z)
+    z_b_r = world.sample_z(x - fx * (hl * 0.36), y - fy * (hl * 0.36), ref_z=ref_z)
     dz_f_plane = 0.36 * 0.5 * (z_front - z_rear)
     # Compare keel against the axle chord + clearance so rounded gentle hills never false-trigger,
     # while razor-sharp ridges spiking above wheel ends genuinely high-center the chassis.
@@ -142,9 +144,9 @@ def probe_vehicle_ground(
 
     # Corner-matched front & rear bumper approach probe (checks BOTH relative angle & absolute ahead slope)
     bumper_ahead = 32.0
-    z_fb_c = world.sample_z(x + fx * (hl + bumper_ahead), y + fy * (hl + bumper_ahead))
-    z_fb_l = world.sample_z(x + fx * (hl + bumper_ahead) - rx * hw, y + fy * (hl + bumper_ahead) - ry * hw)
-    z_fb_r = world.sample_z(x + fx * (hl + bumper_ahead) + rx * hw, y + fy * (hl + bumper_ahead) + ry * hw)
+    z_fb_c = world.sample_z(x + fx * (hl + bumper_ahead), y + fy * (hl + bumper_ahead), ref_z=ref_z)
+    z_fb_l = world.sample_z(x + fx * (hl + bumper_ahead) - rx * hw, y + fy * (hl + bumper_ahead) - ry * hw, ref_z=ref_z)
+    z_fb_r = world.sample_z(x + fx * (hl + bumper_ahead) + rx * hw, y + fy * (hl + bumper_ahead) + ry * hw, ref_z=ref_z)
     front_step = max(
         z_fb_c - (z_front + lift_from_belly),
         z_fb_l - (z_fl + lift_from_belly),
@@ -153,9 +155,9 @@ def probe_vehicle_ground(
     front_abs_slope_deg = math.degrees(math.atan2(front_step, bumper_ahead))
     front_approach_deg = front_abs_slope_deg - hull_pitch_deg
 
-    z_rb_c = world.sample_z(x - fx * (hl + bumper_ahead), y - fy * (hl + bumper_ahead))
-    z_rb_l = world.sample_z(x - fx * (hl + bumper_ahead) - rx * hw, y - fy * (hl + bumper_ahead) - ry * hw)
-    z_rb_r = world.sample_z(x - fx * (hl + bumper_ahead) + rx * hw, y - fy * (hl + bumper_ahead) + ry * hw)
+    z_rb_c = world.sample_z(x - fx * (hl + bumper_ahead), y - fy * (hl + bumper_ahead), ref_z=ref_z)
+    z_rb_l = world.sample_z(x - fx * (hl + bumper_ahead) - rx * hw, y - fy * (hl + bumper_ahead) - ry * hw, ref_z=ref_z)
+    z_rb_r = world.sample_z(x - fx * (hl + bumper_ahead) + rx * hw, y - fy * (hl + bumper_ahead) + ry * hw, ref_z=ref_z)
     rear_step = max(
         z_rb_c - (z_rear + lift_from_belly),
         z_rb_l - (z_rl + lift_from_belly),
@@ -164,7 +166,7 @@ def probe_vehicle_ground(
     rear_abs_slope_deg = math.degrees(math.atan2(rear_step, bumper_ahead))
     rear_approach_deg = rear_abs_slope_deg + hull_pitch_deg
 
-    ground_slope = world.sample_ground(x, y).slope_deg
+    ground_slope = world.sample_ground(x, y, ref_z=ref_z).slope_deg
     effective_slope = max(ground_slope, math.hypot(hull_pitch_deg, hull_roll_deg))
     return VehicleGroundProbe(
         z_support=z_support,
@@ -194,11 +196,16 @@ def _check_hull_down_clear(
     pitch_rad = math.radians(float(look_pitch_deg))
     cos_p = math.cos(pitch_rad)
     dz_per_hu = -math.sin(pitch_rad)
-    for dist in (200.0, 360.0, 540.0, 750.0):
+    for dist in (72.0, 130.0, 200.0, 360.0, 540.0, 750.0):
         sx = x + fx * (dist * cos_p)
         sy = y + fy * (dist * cos_p)
         ray_z = gun_z + dz_per_hu * dist
-        if world.sample_z(sx, sy) > ray_z - 8.0:
+        if world.sample_z(sx, sy, ref_z=gun_z) > ray_z - 8.0:
+            return False
+        if (
+            world.structure_collision is not None
+            and world.structure_collision.blocks_route_point(sx, sy, ray_z - 8.0, 8.0, unit_height_hu=16.0, step_height_hu=0.0)
+        ):
             return False
     return True
 
@@ -241,7 +248,7 @@ def step_vehicle_vphysics(
     v_lat = state.vx * rx_prev + state.vy * ry_prev
     vz = state.vz
 
-    probe_now = probe_vehicle_ground(world, state.x, state.y, state.yaw_deg, vspec)
+    probe_now = probe_vehicle_ground(world, state.x, state.y, state.yaw_deg, vspec, ref_z=state.z)
     grounded = state.grounded and (state.z <= probe_now.z_support + 12.0)
 
     # Speed-sensitive steering using Empires slowCarSpeed / fastCarSpeed / degreesSlow / degreesFast
@@ -266,11 +273,16 @@ def step_vehicle_vphysics(
     d_hull_yaw = steer_angle * steer_sign * eff_turn_rate * dt
     hull_yaw = _normalize_angle(state.yaw_deg + d_hull_yaw)
     turret_yaw = _normalize_angle(state.turret_yaw_deg + d_hull_yaw + inp.look_yaw_delta_deg)
+    # Fixed-casemate artillery (has_turret=True, turret_model=None) clamps cannon traverse to ±18 deg.
+    if vspec.has_turret and vspec.turret_model is None:
+        rel_deg = ((turret_yaw - hull_yaw + 180.0) % 360.0) - 180.0
+        rel_deg = max(-18.0, min(18.0, rel_deg))
+        turret_yaw = _normalize_angle(hull_yaw + rel_deg)
 
     fx, fy = _forward_xy(hull_yaw)
     rx, ry = _right_xy(hull_yaw)
 
-    probe_cur = probe_vehicle_ground(world, state.x, state.y, hull_yaw, vspec)
+    probe_cur = probe_vehicle_ground(world, state.x, state.y, hull_yaw, vspec, ref_z=state.z)
     hp_rad = math.radians(probe_cur.hull_pitch_deg)
     hr_rad = math.radians(probe_cur.hull_roll_deg)
     slope_rad = math.radians(probe_cur.effective_slope_deg)
@@ -391,10 +403,12 @@ def step_vehicle_vphysics(
     vy = fy * v_fwd + ry * v_lat
     cand_x = state.x + vx * dt
     cand_y = state.y + vy * dt
-    cand_x, cand_y = world.resolve_obstacles_xy(cand_x, cand_y, vspec.radius_hu)
+    cand_x, cand_y = world.resolve_obstacles_xy(
+        cand_x, cand_y, vspec.radius_hu, z=state.z, agent_height_hu=vspec.gunner_eye_z_hu + 24.0
+    )
     cand_x, cand_y, hit_border = world.clamp_world_xy(cand_x, cand_y, vspec.radius_hu)
 
-    probe_next = probe_vehicle_ground(world, cand_x, cand_y, hull_yaw, vspec)
+    probe_next = probe_vehicle_ground(world, cand_x, cand_y, hull_yaw, vspec, ref_z=state.z)
     z_next = probe_next.z_support
 
     # Hard cliff-wall block (> hard_wall_slope_deg climbing upward)
@@ -462,6 +476,8 @@ def step_vehicle_vphysics(
     max_look_pitch = vspec.gun_max_depression_deg - hull_pitch_along_turret
     if state.third_person:
         look_pitch = max(-45.0, min(65.0, state.look_pitch_deg + inp.look_pitch_delta_deg))
+    elif not vspec.has_turret:
+        look_pitch = max(-35.0, min(25.0, state.look_pitch_deg + inp.look_pitch_delta_deg))
     else:
         look_pitch = max(min_look_pitch, min(max_look_pitch, state.look_pitch_deg + inp.look_pitch_delta_deg))
 

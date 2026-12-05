@@ -14,7 +14,7 @@ import numpy as np
 
 from ..layout import Point2D
 from ..terrain_settings import SculptKind, SculptStroke
-from .grade_ramp import apply_ramp_stroke, apply_roughen_stroke
+from .grade_ramp import apply_ramp_stroke, apply_ramp_strokes_batch, apply_roughen_stroke
 
 
 def _distance_to_polyline(
@@ -184,17 +184,49 @@ def apply_sculpt_stroke(
     return result
 
 
+def _is_symmetric_ramp_partner(a: SculptStroke, b: SculptStroke, eps: float = 1e-2) -> bool:
+    if (
+        a.kind is not SculptKind.RAMP
+        or b.kind is not SculptKind.RAMP
+        or len(a.points) != len(b.points)
+        or abs(a.radius_hu - b.radius_hu) > 1e-6
+        or abs(a.strength - b.strength) > 1e-6
+        or a.target_height_hu != b.target_height_hu
+    ):
+        return False
+    for sx, sy in ((-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0)):
+        if all(
+            abs(pa.x * sx - pb.x) <= eps and abs(pa.y * sy - pb.y) <= eps
+            for pa, pb in zip(a.points, b.points)
+        ):
+            return True
+    return False
+
+
 def apply_sculpt_strokes(
     values: np.ndarray,
     world_width_hu: float,
     world_height_hu: float,
     strokes: Sequence[SculptStroke],
 ) -> np.ndarray:
-    """Apply a sequence of ``SculptStroke`` values in order."""
+    """Apply a sequence of ``SculptStroke`` values in order, batching simultaneous symmetric ramps."""
 
     result = np.array(values, dtype=np.float64, copy=True)
-    for stroke in strokes:
-        result = apply_sculpt_stroke(result, world_width_hu, world_height_hu, stroke)
+    i = 0
+    n = len(strokes)
+    while i < n:
+        stroke = strokes[i]
+        if stroke.kind is SculptKind.RAMP:
+            batch = [stroke]
+            j = i + 1
+            while j < n and len(batch) < 4 and _is_symmetric_ramp_partner(stroke, strokes[j]):
+                batch.append(strokes[j])
+                j += 1
+            result = apply_ramp_strokes_batch(result, world_width_hu, world_height_hu, batch)
+            i = j
+        else:
+            result = apply_sculpt_stroke(result, world_width_hu, world_height_hu, stroke)
+            i += 1
     return result
 
 

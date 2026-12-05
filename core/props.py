@@ -335,7 +335,45 @@ def all_prop_placements(
 
     resolved = settings if settings is not None else PropSettings()
     auto = propose_props(state, field, resolved) if field is not None and resolved.density > 0.0 else ()
+    # Keep procedural props off freshly graded tank ramps (SculptKind.RAMP) without altering zero-ramp maps.
+    ramp_strokes = tuple(
+        s for s in state.terrain_settings.sculpt_strokes if s.kind.value == "ramp" and len(s.points) >= 2
+    )
+    if ramp_strokes and auto:
+        from .terrain.grade_ramp import RAMP_DECK_WIDTH_FRACTION
+
+        def _on_ramp_deck(px: float, py: float) -> bool:
+            for stroke in ramp_strokes:
+                deck_r = max(48.0, float(stroke.radius_hu) * RAMP_DECK_WIDTH_FRACTION + 32.0)
+                r_sq = deck_r * deck_r
+                for a, b in zip(stroke.points, stroke.points[1:]):
+                    dx, dy = b.x - a.x, b.y - a.y
+                    lsq = dx * dx + dy * dy
+                    if lsq <= 1e-9:
+                        d_sq = (px - a.x) ** 2 + (py - a.y) ** 2
+                    else:
+                        t = max(0.0, min(1.0, ((px - a.x) * dx + (py - a.y) * dy) / lsq))
+                        qx, qy = a.x + t * dx, a.y + t * dy
+                        d_sq = (px - qx) ** 2 + (py - qy) ** 2
+                    if d_sq <= r_sq:
+                        return True
+            return False
+
+        auto = tuple(p for p in auto if not _on_ramp_deck(float(p.x), float(p.y)))
     auto = apply_prop_zones_and_erases(state, field, auto, max_total_props=MAX_PROPS)
+    if state.structures and auto:
+        from .structures import STRUCTURE_KEEP_CLEAR_MARGIN_HU, point_inside_structure_footprint
+
+        auto = tuple(
+            placement
+            for placement in auto
+            if not any(
+                point_inside_structure_footprint(
+                    structure, placement.x, placement.y, margin_hu=STRUCTURE_KEEP_CLEAR_MARGIN_HU
+                )
+                for structure in state.structures
+            )
+        )
     overrides = {item.source_id: item.replacement for item in state.generated_prop_overrides}
     promoted = tuple(_manual_placement(prop) for prop in overrides.values() if prop is not None)
     return (

@@ -130,7 +130,7 @@ def test_canyon_starter_assigns_all_solids_and_entities_and_matches_cli_export(t
     ).require_document()
     names = {group.id: group.name for group in document.visgroups}
     assert set(names.values()) == {
-        "Terrain", "Tracks/Overlays", "Props", "Bases/Gameplay", "World-Hull", "Environment", "3D-Skybox",
+        "Terrain", "Tracks/Overlays", "Props", "Bases/Gameplay", "World-Hull", "Environment", "3D-Skybox", "VIS-Optimization",
     }
     terrain_solids = [solid for solid in document.world.solids if names[solid.visgroup_id] == "Terrain"]
     hull_solids = [solid for solid in document.world.solids if names[solid.visgroup_id] == "World-Hull"]

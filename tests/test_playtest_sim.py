@@ -562,3 +562,40 @@ def test_base_adjacent_spawn_and_mode_bar_focus_policy() -> None:
     vp.set_playtest_mode(PlaytestMode.EDITOR)
     vp.close()
     app.processEvents()
+
+
+def test_playtest_structures_bridge_drive_bunker_floor_and_casemate_yaw() -> None:
+    from core import StructureKind, StructurePrefab
+    from core.playtest_sim import playtest_camera_pose
+
+    xs = np.linspace(-2048.0, 2048.0, 65)
+    river_profile = np.where(np.abs(xs) <= 320.0, -140.0, 64.0)
+    hf = HeightField(np.tile(river_profile, (65, 1)), 4096.0, 4096.0)
+    bridge = StructurePrefab(
+        "br-1", StructureKind.BRIDGE, 0.0, 0.0, yaw_degrees=0.0, length_hu=1280.0, width_hu=448.0, height_hu=256.0
+    )
+    bunker = StructurePrefab(
+        "bk-1", StructureKind.BUNKER, -1000.0, 800.0, yaw_degrees=0.0, length_hu=512.0, width_hu=512.0, height_hu=256.0
+    )
+    world = PlaytestWorld.from_heightfield(hf, water_level_hu=0.0, structures=(bridge, bunker))
+
+    # 1) Driving across bridge spans the water cleanly (never flooded)
+    st = create_playtest_state(world, PlaytestMode.TANK, -480.0, 0.0, yaw_deg=90.0, vehicle_id="be_heavy")
+    for _ in range(30):
+        st = step_playtest(st, world, PlaytestInput(forward=1.0), 0.05)
+    assert st.traction is not TractionState.FLOODED
+    assert st.z > 0.0
+
+    # 2) Walking inside bunker stays on interior floor (doesn't teleport onto roof)
+    walk = create_playtest_state(world, PlaytestMode.WALK, bunker.x, bunker.y, yaw_deg=0.0)
+    assert walk.z < 64.0 + bunker.height_hu * 0.75
+
+    # 3) Artillery casemate yaw clamps within +-18 degrees
+    arty = create_playtest_state(world, PlaytestMode.TANK, -1000.0, -800.0, yaw_deg=0.0, vehicle_id="be_artillery")
+    turned = step_playtest(arty, world, PlaytestInput(look_yaw_delta_deg=80.0), 0.05)
+    rel_yaw = abs(((turned.turret_yaw_deg - turned.yaw_deg + 180.0) % 360.0) - 180.0)
+    assert rel_yaw <= 18.0 + 1e-6
+
+    # 4) 3rd-person camera pose returns finite eye & positive distance_hu
+    pose = playtest_camera_pose(st, world, z_scale=1.0)
+    assert pose.distance_hu > 0.0 and all(math.isfinite(v) for v in pose.eye)

@@ -150,38 +150,28 @@ def _polyline_arc_lengths(points: Sequence[Point2D]) -> tuple[np.ndarray, float]
     return np.asarray(cum, dtype=np.float64), cum[-1]
 
 
-def apply_ramp_stroke(
-    values: np.ndarray,
+def _eval_ramp_patch(
+    base_values: np.ndarray,
     world_width_hu: float,
     world_height_hu: float,
     stroke: SculptStroke,
-) -> np.ndarray:
-    """Grade a smooth, laterally level, tank-drivable ramp connecting ``points[0]`` to ``points[-1]``.
+) -> tuple[int, int, int, int, np.ndarray, np.ndarray] | None:
+    """Evaluate one ramp stroke against ``base_values`` returning ``(r0, r1, c0, c1, weight, target_z)``."""
 
-    - ``stroke.radius_hu`` is the full outer half-width (flat deck half-width is
-      ``RAMP_DECK_WIDTH_FRACTION * radius_hu``, with C2 quintic side embankments out to ``radius_hu``).
-    - ``stroke.strength`` in ``(0, 1]`` blends from existing ground toward the graded ramp
-      (values > 1.0 are clamped to 1.0 for clean full grading).
-    - ``stroke.target_height_hu`` optionally overrides the end elevation ``z(B)``; ``None``
-      connects the actual sampled ground heights ``z(A)`` and ``z(B)``.
-    """
-
-    result = np.array(values, dtype=np.float64, copy=True)
     if len(stroke.points) < 2 or stroke.radius_hu <= 0.0 or stroke.strength <= 0.0:
-        return result
-    rows, cols = result.shape
+        return None
+    rows, cols = base_values.shape
     if rows < 2 or cols < 2:
-        return result
-
+        return None
     cum_len, total_len = _polyline_arc_lengths(stroke.points)
     if total_len <= 1e-3:
-        return result
+        return None
 
-    z_start = _sample_height_grid(result, world_width_hu, world_height_hu, stroke.points[0])
+    z_start = _sample_height_grid(base_values, world_width_hu, world_height_hu, stroke.points[0])
     z_end = (
         float(stroke.target_height_hu)
         if stroke.target_height_hu is not None
-        else _sample_height_grid(result, world_width_hu, world_height_hu, stroke.points[-1])
+        else _sample_height_grid(base_values, world_width_hu, world_height_hu, stroke.points[-1])
     )
 
     outer_half = float(stroke.radius_hu)
@@ -205,14 +195,13 @@ def apply_ramp_stroke(
     r0 = max(0, int(math.floor((min_y + half_h) / step_y)) - 1)
     r1 = min(rows, int(math.ceil((max_y + half_h) / step_y)) + 2)
     if c0 >= c1 or r0 >= r1:
-        return result
+        return None
 
     grid_x = -half_w + np.arange(c0, c1, dtype=np.float64) * step_x
     grid_y = -half_h + np.arange(r0, r1, dtype=np.float64) * step_y
     xx, yy = np.meshgrid(grid_x, grid_y)
 
     if len(stroke.points) == 2:
-        # Exact analytical projection onto straight ramp axis A -> B (supports clean longitudinal extension).
         ax, ay = float(stroke.points[0].x), float(stroke.points[0].y)
         bx, by = float(stroke.points[1].x), float(stroke.points[1].y)
         ux = (bx - ax) / total_len
@@ -222,7 +211,6 @@ def apply_ramp_stroke(
         s_along = rx * ux + ry * uy
         d_lat = np.abs(-rx * uy + ry * ux)
     else:
-        # Multi-segment polyline projection with signed extension past first/last segment.
         best_dist_sq = np.full(xx.shape, np.inf, dtype=np.float64)
         s_along = np.zeros(xx.shape, dtype=np.float64)
         d_lat = np.full(xx.shape, np.inf, dtype=np.float64)
@@ -255,11 +243,9 @@ def apply_ramp_stroke(
                 s_along = np.where(closer, s_cand, s_along)
                 d_lat = np.where(closer, lat, d_lat)
 
-    # C2 lateral embankment profile: 1.0 across flat tank deck, smooth fade out to outer_half.
     bank_u = np.clip((d_lat - deck_half) / bank_span, 0.0, 1.0)
     bank_weight = np.where(d_lat <= deck_half, 1.0, 1.0 - _quintic_fade(bank_u))
 
-    # C2 longitudinal end feathering past A and B so ramp junctions merge seamlessly into ground.
     d_beyond = np.where(s_along < 0.0, -s_along, np.where(s_along > total_len, s_along - total_len, 0.0))
     long_u = np.clip(d_beyond / max(end_fade, 1e-6), 0.0, 1.0)
     long_weight = np.where(d_beyond <= 0.0, 1.0, 1.0 - _quintic_fade(long_u))
@@ -267,14 +253,66 @@ def apply_ramp_stroke(
     blend_strength = min(1.0, float(stroke.strength))
     weight = np.clip(bank_weight * long_weight * blend_strength, 0.0, 1.0)
     if not np.any(weight > 0.0):
-        return result
-
+        return None
     t_elev = np.clip(s_along / total_len, 0.0, 1.0)
     target_z = z_start + (z_end - z_start) * t_elev
+    return (r0, r1, c0, c1, weight, target_z)
 
+
+def apply_ramp_stroke(
+    values: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    stroke: SculptStroke,
+) -> np.ndarray:
+    """Grade a smooth, laterally level, tank-drivable ramp connecting ``points[0]`` to ``points[-1]``."""
+
+    result = np.array(values, dtype=np.float64, copy=True)
+    evaluated = _eval_ramp_patch(result, world_width_hu, world_height_hu, stroke)
+    if evaluated is None:
+        return result
+    r0, r1, c0, c1, weight, target_z = evaluated
     patch = result[r0:r1, c0:c1]
     patch[:] = patch * (1.0 - weight) + target_z * weight
     return result
+
+
+def apply_ramp_strokes_batch(
+    values: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    strokes: Sequence[SculptStroke],
+) -> np.ndarray:
+    """Apply a symmetric batch of ramp strokes simultaneously against the pre-batch elevation grid.
+
+    Evaluating every stroke in the batch against ``values`` and combining overlapping regions via
+    order-independent weighted averaging (``sum(w_i * z_i) / sum(w_i)`` with ``max(w_i)`` blend)
+    guarantees bit-identical symmetry even when mirrored ramps overlap near the symmetry axis.
+    """
+
+    if not strokes:
+        return np.array(values, dtype=np.float64, copy=True)
+    if len(strokes) == 1:
+        return apply_ramp_stroke(values, world_width_hu, world_height_hu, strokes[0])
+    base = np.array(values, dtype=np.float64, copy=True)
+    w_sum = np.zeros(base.shape, dtype=np.float64)
+    wz_sum = np.zeros(base.shape, dtype=np.float64)
+    w_max = np.zeros(base.shape, dtype=np.float64)
+    touched = False
+    for stroke in strokes:
+        evaluated = _eval_ramp_patch(base, world_width_hu, world_height_hu, stroke)
+        if evaluated is None:
+            continue
+        r0, r1, c0, c1, weight, target_z = evaluated
+        w_sum[r0:r1, c0:c1] += weight
+        wz_sum[r0:r1, c0:c1] += weight * target_z
+        w_max[r0:r1, c0:c1] = np.maximum(w_max[r0:r1, c0:c1], weight)
+        touched = True
+    if not touched:
+        return base
+    active = w_sum > 1e-12
+    avg_target = np.divide(wz_sum, w_sum, out=base.copy(), where=active)
+    return np.where(active, base * (1.0 - w_max) + avg_target * w_max, base)
 
 
 def _hash_lattice_2d(ix: np.ndarray, iy: np.ndarray, seed: int) -> np.ndarray:

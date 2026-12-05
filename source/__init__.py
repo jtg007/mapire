@@ -28,6 +28,27 @@ from .export import (
     write_vmf_file,
 )
 from .size_budget import MEDIUM_CLASSIC_PROFILE, MapSizeBudget, MapSizeBudgetProfile, calculate_map_size_budget
+from .structures_vmf import (
+    DEFAULT_STRUCTURE_LIGHTMAP_SCALE,
+    STRUCTURE_MATERIALS,
+    StructuresVMFPlan,
+    StructuresVMFResult,
+    build_structures_vmf,
+    materialize_structures_vmf,
+    plan_structures_vmf,
+    prism_to_solid,
+)
+from .vis_optimization import (
+    DEFAULT_VIS_OPTIMIZATION_SETTINGS,
+    VisBoxSpec,
+    VisOptimizationPlan,
+    VisOptimizationResult,
+    VisOptimizationSettings,
+    build_vis_optimization,
+    extract_displacement_tile_grid,
+    materialize_vis_optimization,
+    plan_vis_optimization,
+)
 from .vmf import VMFEntity
 from .empires_starter import (
     DEFAULT_EMPIRES_STARTER_PROFILE,
@@ -80,6 +101,23 @@ __all__ = [
     "StarterExtraResource",
     "StarterPlacement",
     "StarterResourceLink",
+    "DEFAULT_STRUCTURE_LIGHTMAP_SCALE",
+    "STRUCTURE_MATERIALS",
+    "StructuresVMFPlan",
+    "StructuresVMFResult",
+    "build_structures_vmf",
+    "materialize_structures_vmf",
+    "plan_structures_vmf",
+    "prism_to_solid",
+    "DEFAULT_VIS_OPTIMIZATION_SETTINGS",
+    "VisBoxSpec",
+    "VisOptimizationPlan",
+    "VisOptimizationResult",
+    "VisOptimizationSettings",
+    "build_vis_optimization",
+    "extract_displacement_tile_grid",
+    "materialize_vis_optimization",
+    "plan_vis_optimization",
     "write_vmf_file",
     "write_empires_starter_file",
 ]

@@ -151,3 +151,49 @@ def test_shadow_and_grass_toggles_persist_in_qsettings(tmp_path: Path) -> None:
 
     vp2.close()
     app.processEvents()
+
+
+def test_focused_sun_frustum_and_grass_exclusions() -> None:
+    from core import FoliageEraseStroke, Point2D, PropZone, PropZoneKind, StructureKind, StructurePrefab, point_inside_structure_footprint
+
+    sun = np.array([0.4, 0.3, 0.85], dtype=np.float32)
+    full_mvp = compute_sun_light_mvp(sun, (-12000.0, -12000.0, 0.0), (12000.0, 12000.0, 1024.0))
+    focused_mvp = compute_sun_light_mvp(
+        sun,
+        (-12000.0, -12000.0, 0.0),
+        (12000.0, 12000.0, 1024.0),
+        focus_center_xy=(0.0, 0.0),
+        focus_radius_hu=4400.0,
+    )
+    # Focused frustum magnifies XY projection scale strictly above full-map frustum
+    assert float(np.linalg.norm(focused_mvp[0, :3])) > float(np.linalg.norm(full_mvp[0, :3])) * 2.0
+
+    # Grass tuft generator respects structures, exclusion zones, erase strokes & focused local patch
+    hf = HeightField(np.full((65, 65), 120.0, dtype=np.float64), 8192.0, 8192.0)
+    bunker = StructurePrefab(
+        "bk-g", StructureKind.BUNKER, 0.0, 0.0, yaw_degrees=0.0, length_hu=800.0, width_hu=800.0, height_hu=256.0
+    )
+    excl = PropZone(
+        "ex-1",
+        PropZoneKind.EXCLUSION,
+        (Point2D(1000.0, -400.0), Point2D(2000.0, -400.0), Point2D(2000.0, 400.0), Point2D(1000.0, 400.0)),
+    )
+    erase = FoliageEraseStroke(points=(Point2D(-1400.0, 0.0),), radius_hu=400.0)
+    mesh = build_grass_tuft_mesh(
+        hf,
+        style=TerrainStyle.HILLS,
+        seed=5,
+        structures=(bunker,),
+        exclusion_zones=(excl,),
+        erase_strokes=(erase,),
+        focus_center_xy=(0.0, 0.0),
+        focus_radius_hu=2400.0,
+        max_tufts=1200,
+    )
+    assert mesh.vertex_count > 0
+    xs = mesh.vertices[:, 0]
+    ys = mesh.vertices[:, 1]
+    # Every vertex must stay outside the bunker footprint and inside focus square (+ slight blade spread)
+    for x, y in zip(xs[::18], ys[::18]):
+        assert not point_inside_structure_footprint(bunker, float(x), float(y), margin_hu=-24.0)
+        assert max(abs(float(x)), abs(float(y))) <= 2460.0

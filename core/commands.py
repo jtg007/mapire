@@ -40,6 +40,13 @@ from .paint_and_zone_commands import (
     ClearTexturePaintStrokes,
     RemovePropZone,
 )
+from .structures import (
+    AddStructures,
+    ClearStructures,
+    MoveStructure,
+    RemoveStructure,
+    UpdateStructure,
+)
 
 
 class Command(Protocol):
@@ -997,6 +1004,35 @@ class SetMapDimensions:
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
         if not self.scale_layout:
+            new_w = float(self.width_hu) if (not isinstance(self.width_hu, bool) and isinstance(self.width_hu, (int, float)) and math.isfinite(self.width_hu) and self.width_hu > 0.0) else None
+            new_h = float(self.height_hu) if (not isinstance(self.height_hu, bool) and isinstance(self.height_hu, (int, float)) and math.isfinite(self.height_hu) and self.height_hu > 0.0) else None
+            if new_w is not None and new_h is not None:
+                half_w = new_w * 0.5
+                half_h = new_h * 0.5
+                clamped_props = tuple(
+                    replace(
+                        prop,
+                        x=max(-half_w, min(half_w, float(prop.x))),
+                        y=max(-half_h, min(half_h, float(prop.y))),
+                    )
+                    for prop in state.manual_props
+                )
+                clamped_structs = tuple(
+                    replace(
+                        s,
+                        x=max(-half_w, min(half_w, float(s.x))),
+                        y=max(-half_h, min(half_h, float(s.y))),
+                    )
+                    for s in state.structures
+                )
+                return _replace_valid(
+                    state,
+                    map_width_hu=self.width_hu,
+                    map_height_hu=self.height_hu,
+                    manual_props=clamped_props,
+                    structures=clamped_structs,
+                    terrain_result=None,
+                )
             return _replace_valid(
                 state,
                 map_width_hu=self.width_hu,
@@ -1068,17 +1104,72 @@ class SetMapDimensions:
             )
             for stroke in state.terrain_settings.walkability_brush_strokes
         )
+        sculpt_strokes = tuple(
+            replace(
+                stroke,
+                points=tuple(Point2D(pt.x * scale_x, pt.y * scale_y) for pt in stroke.points),
+                radius_hu=stroke.radius_hu * scale_r,
+            )
+            for stroke in state.terrain_settings.sculpt_strokes
+        )
         terrain_settings = (
             replace(
                 state.terrain_settings,
                 walkability_overrides=overrides,
                 walkability_brush_strokes=brush_strokes,
+                sculpt_strokes=sculpt_strokes,
             )
             if (
                 overrides != state.terrain_settings.walkability_overrides
                 or brush_strokes != state.terrain_settings.walkability_brush_strokes
+                or sculpt_strokes != state.terrain_settings.sculpt_strokes
             )
             else state.terrain_settings
+        )
+        textures = state.textures
+        if textures is not None and textures.paint_strokes:
+            scaled_paint = tuple(
+                replace(
+                    stroke,
+                    points=tuple(Point2D(pt.x * scale_x, pt.y * scale_y) for pt in stroke.points),
+                    radius_hu=stroke.radius_hu * scale_r,
+                )
+                for stroke in textures.paint_strokes
+            )
+            textures = replace(textures, paint_strokes=scaled_paint)
+        prop_zones = tuple(
+            replace(
+                zone,
+                points=tuple(Point2D(pt.x * scale_x, pt.y * scale_y) for pt in zone.points),
+            )
+            for zone in state.prop_zones
+        )
+        erase_strokes = tuple(
+            replace(
+                stroke,
+                points=tuple(Point2D(pt.x * scale_x, pt.y * scale_y) for pt in stroke.points),
+                radius_hu=stroke.radius_hu * scale_r,
+            )
+            for stroke in state.foliage_erase_strokes
+        )
+        manual_props = tuple(
+            replace(prop, x=prop.x * scale_x, y=prop.y * scale_y)
+            for prop in state.manual_props
+        )
+        gen_overrides = tuple(
+            replace(
+                ov,
+                replacement=(
+                    replace(ov.replacement, x=ov.replacement.x * scale_x, y=ov.replacement.y * scale_y)
+                    if ov.replacement is not None
+                    else None
+                ),
+            )
+            for ov in state.generated_prop_overrides
+        )
+        structures = tuple(
+            replace(s, x=s.x * scale_x, y=s.y * scale_y)
+            for s in state.structures
         )
         return _replace_valid(
             state,
@@ -1090,6 +1181,12 @@ class SetMapDimensions:
             junctions=junctions,
             routes=routes,
             build_plots=build_plots,
+            manual_props=manual_props,
+            generated_prop_overrides=gen_overrides,
+            prop_zones=prop_zones,
+            foliage_erase_strokes=erase_strokes,
+            structures=structures,
+            textures=textures,
             terrain_settings=terrain_settings,
             terrain_result=None,
         )

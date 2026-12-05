@@ -117,13 +117,20 @@ class CompileWorker(QObject):
                 return vbsp
             return replace(vbsp, diagnostics=(*vbsp.diagnostics, self.lighting_warning))
 
+        vvis_tag = "VVIS -fast" if self.lighting_request.fast else "VVIS full"
+        vrad_tag = (
+            "VRAD -fast"
+            if getattr(self.lighting_request, "vrad_fast", False)
+            else ("VRAD HDR+LDR" if self.lighting_request.hdr else "VRAD LDR")
+        )
+
         def _on_stage(stage: CompileStage) -> None:
             if stage is CompileStage.VVIS:
-                self.progress.emit(45, "Computing visibility (VVIS)…")
+                self.progress.emit(45, f"Computing visibility ({vvis_tag})…")
             elif stage is CompileStage.VRAD:
-                self.progress.emit(68, "Computing lighting (VRAD)…")
+                self.progress.emit(68, f"Computing lighting ({vrad_tag})…")
 
-        self.progress.emit(45, "Computing visibility (VVIS)…")
+        self.progress.emit(45, f"Computing visibility ({vvis_tag})…")
         light = _call_optional_kwargs(
             self.lighting_service.compile,
             self.lighting_request,

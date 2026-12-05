@@ -210,11 +210,13 @@ def _connections(value: object, name: str) -> tuple[tuple[str, str], ...]:
 
 @dataclass(frozen=True)
 class VMFEntity:
-    """A deterministic point entity with string-only Source keyvalues.
+    """A deterministic point or brush entity with string-only Source keyvalues.
 
     The model deliberately has no generic property editor or raw VMF escape
     hatch.  Source-specific profiles construct a fixed, evidence-backed set
-    of entities and the writer serializes the supplied property order.
+    of entities and the writer serializes the supplied property order.  Brush
+    entities (e.g. ``func_viscluster``, ``func_detail``) carry their convex
+    solids in ``solids``.
     """
 
     entity_id: int
@@ -222,6 +224,7 @@ class VMFEntity:
     properties: tuple[tuple[str, str], ...] = ()
     visgroup_id: int | None = None
     connections: tuple[tuple[str, str], ...] = ()
+    solids: tuple[Solid, ...] = ()
 
     def __post_init__(self) -> None:
         if isinstance(self.entity_id, bool) or not isinstance(self.entity_id, int) or self.entity_id < 1:
@@ -234,6 +237,10 @@ class VMFEntity:
         if self.visgroup_id is not None and (isinstance(self.visgroup_id, bool) or not isinstance(self.visgroup_id, int) or self.visgroup_id < 1):
             raise ValueError("visgroup_id must be a positive integer or None")
         object.__setattr__(self, "connections", _connections(self.connections, "entity.connections"))
+        solids = tuple(self.solids)
+        if any(not isinstance(solid, Solid) for solid in solids):
+            raise ValueError("entity.solids must contain Solid values")
+        object.__setattr__(self, "solids", solids)
 
 
 @dataclass(frozen=True)
@@ -260,11 +267,21 @@ class VMFDocument:
         known_visgroups = set(visgroup_ids)
         referenced_visgroups = [solid.visgroup_id for solid in self.world.solids if solid.visgroup_id is not None]
         referenced_visgroups.extend(entity.visgroup_id for entity in entities if entity.visgroup_id is not None)
+        referenced_visgroups.extend(
+            solid.visgroup_id
+            for entity in entities
+            for solid in entity.solids
+            if solid.visgroup_id is not None
+        )
         if any(visgroup_id not in known_visgroups for visgroup_id in referenced_visgroups):
             raise ValueError("solid and entity visgroup references must match a document visgroup")
         ids = [self.world.vmf_id]
         ids.extend(solid.vmf_id for solid in self.world.solids)
         ids.extend(side.vmf_id for solid in self.world.solids for side in solid.sides)
-        ids.extend(entity.entity_id for entity in entities)
+        for entity in entities:
+            ids.append(entity.entity_id)
+            for solid in entity.solids:
+                ids.append(solid.vmf_id)
+                ids.extend(side.vmf_id for side in solid.sides)
         if len(ids) != len(set(ids)):
             raise ValueError("VMF object ids must be globally unique")

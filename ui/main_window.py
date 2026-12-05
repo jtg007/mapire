@@ -42,6 +42,7 @@ from core import (
     SymmetryFixOptions,
     SymmetryMode,
     TerrainResult,
+    analyze_rush_timing,
     format_symmetry_report,
     resolve_symmetry_mode,
     validate_ramp_feasibility,
@@ -71,7 +72,10 @@ from source.skybox_assets import SKYBOX_GAME_SUBDIR, SkyboxAssetError, copy_skyb
 from source.qa_scenarios import list_qa_scenarios, load_qa_scenario
 from source.compiler import (
     CompileDiagnostic,
+    CompileProfile,
+    DEFAULT_COMPILE_PROFILE,
     DiagnosticSeverity,
+    GameLaunchPlan,
     LightingCompileRequest,
     PakRequest,
     VBSPCompileRequest,
@@ -79,6 +83,10 @@ from source.compiler import (
     VBSPLaunchMode,
     VBSPLaunchResolution,
     cleanup_compile_artifacts,
+    get_compile_profile_spec,
+    launch_map_in_empires,
+    parse_compile_profile,
+    resolve_empires_launch_plan,
     resolve_vbsp_launcher,
 )
 from tools.release_info import load_release_info
@@ -124,6 +132,7 @@ EXPERT_MODE_KEY = "ui/expert_mode"
 GAME_DIR_KEY = "paths/empires_game_dir"
 PROJECT_DIR_KEY = "paths/last_project_dir"
 COMPILER_PATH_KEY = "paths/vbsp_executable"
+COMPILE_PROFILE_KEY = "compile/profile"
 AUTO_REGEN_DEBOUNCE_MS = 110
 APPEARANCE_PREVIEW_PX = 1024
 APPEARANCE_FULL_PX = 2048
@@ -306,12 +315,22 @@ class MainWindow(QMainWindow):
         self._compile_run_id = 0
         self._compile_cancel_event: Event | None = None
         self._compile_error_dialog: QMessageBox | None = None
+        self._compile_warning_dialog: QMessageBox | None = None
         self._last_compile_error_details: str = ""
+        self._rush_cache_key: tuple[int, int] | None = None
+        self._rush_cache_refs: tuple[object, object] | None = None
+        self._rush_cache_result = None
         self._compile_thread: QThread | None = None
         self._compile_worker: CompileWorker | None = None
         self._compile_host_platform = host_platform
         self._configured_launcher = configured_launcher
         self._wine_executable = wine_executable
+        self._compile_profile: CompileProfile = (
+            parse_compile_profile(self._settings.value(COMPILE_PROFILE_KEY, DEFAULT_COMPILE_PROFILE.value, type=str))
+            if self._settings is not None
+            else DEFAULT_COMPILE_PROFILE
+        )
+        self._game_popen_fn = None
         self._terrain_vmf_document = None
         self._starter_vmf_document = None
         self._artifacts = ArtifactState()
@@ -429,6 +448,9 @@ class MainWindow(QMainWindow):
         self._actions["cancel_compile"] = QAction("Cancel Compile", self)
         self._actions["cancel_compile"].setEnabled(False)
         self._actions["cancel_compile"].triggered.connect(self._cancel_compile)
+        self._actions["launch_empires"] = QAction("Launch Map in Empires", self)
+        self._actions["launch_empires"].setEnabled(False)
+        self._actions["launch_empires"].triggered.connect(self._launch_map_in_empires)
         self._actions["fit"] = QAction("Fit Map", self)
         self._actions["fit"].triggered.connect(self._fit_map)
         self._actions["props"] = QAction(ui_icon("props", 14), "Props", self)
@@ -494,6 +516,8 @@ class MainWindow(QMainWindow):
         build_menu.addAction(self._actions["export_starter_vmf"])
         build_menu.addAction(self._actions["compile_starter"])
         build_menu.addAction(self._actions["cancel_compile"])
+        build_menu.addSeparator()
+        build_menu.addAction(self._actions["launch_empires"])
         # D-142: raw tools live in one menu that only expert mode shows (hidden QActions would be disabled).
         expert_menu = self.menuBar().addMenu("Expert")
         self._expert_menu_action = expert_menu.menuAction()
@@ -561,6 +585,9 @@ class MainWindow(QMainWindow):
         self.terrain_workflow_panel.compile_requested.connect(self._compile_vmf)
         self.terrain_workflow_panel.compile_starter_requested.connect(self._compile_starter)
         self.terrain_workflow_panel.cancel_compile_requested.connect(self._cancel_compile)
+        self.terrain_workflow_panel.launch_empires_requested.connect(self._launch_map_in_empires)
+        self.terrain_workflow_panel.compile_profile_changed.connect(self._on_compile_profile_changed)
+        self.terrain_workflow_panel.set_compile_profile(self._compile_profile)
         self.terrain_workflow_panel.walkability_zone_clicked.connect(self._walkability_zone_clicked)
         self.terrain_workflow_panel.compare_variants_requested.connect(self._compare_seeds)
         self.terrain_workflow_panel.vegetation_changed.connect(self._schedule_auto_terrain_update)
@@ -943,6 +970,7 @@ class MainWindow(QMainWindow):
             state.generated_prop_overrides,
             state.prop_zones,
             state.foliage_erase_strokes,
+            state.structures,
             state.junctions,
             state.routes,
             state.terrain_settings.cover_density,
@@ -1397,6 +1425,19 @@ class MainWindow(QMainWindow):
             else:
                 self._sync_viewport_3d_scene()
         self.analysis_panel.set_result(self.controller.analysis)
+        rush_key = (id(self.controller.state), id(self.controller.terrain_result))
+        if rush_key != self._rush_cache_key:
+            try:
+                rush_result = analyze_rush_timing(
+                    self.controller.state,
+                    terrain=self.controller.terrain_result,
+                )
+            except CoreError:
+                rush_result = None
+            self._rush_cache_key = rush_key
+            self._rush_cache_refs = (self.controller.state, self.controller.terrain_result)
+            self._rush_cache_result = rush_result
+        self.analysis_panel.set_rush_timing(self._rush_cache_result)
         self.map_check_panel.set_items(
             map_check_items(
                 self.controller.analysis,
@@ -1430,6 +1471,27 @@ class MainWindow(QMainWindow):
             )
             and not self._compile_running
         )
+        launch_plan = self._current_empires_launch_plan()
+        launch_available = (
+            not self._compile_running
+            and not self._generation_running
+            and launch_plan is not None
+            and launch_plan.available
+        )
+        stale_note = (
+            " (Project has uncompiled changes — recompile to test latest edits.)"
+            if (self.controller.terrain_generation_pending or self.controller.dirty)
+            else ""
+        )
+        launch_tip = (
+            f"Launch Empires directly into {launch_plan.map_name} ({launch_plan.display_text}).{stale_note}"
+            if launch_plan is not None and launch_plan.available
+            else (
+                launch_plan.diagnostic_message
+                if launch_plan is not None and launch_plan.diagnostic_message
+                else "Compile & deploy the map first to enable Launch Map in Empires."
+            )
+        )
         self.terrain_workflow_panel.refresh(
             self.controller.state,
             self.controller.terrain_result,
@@ -1439,6 +1501,8 @@ class MainWindow(QMainWindow):
             draft_state=self.controller.draft_state,
             terrain_stale=self.controller.terrain_generation_pending,
             starter_compile_available=starter_compile_available,
+            launch_empires_available=launch_available,
+            launch_empires_tooltip=launch_tip,
         )
         self.terrain_workflow_panel.set_compile_resolution(self._artifacts.launch_resolution)
         self.terrain_analysis_panel.set_result(
@@ -1507,6 +1571,7 @@ class MainWindow(QMainWindow):
         )
         self._actions["compile_starter"].setEnabled(proc_ok and not self._generation_running and starter_compile_available)
         self._actions["cancel_compile"].setEnabled(self._compile_running)
+        self._actions["launch_empires"].setEnabled(proc_ok and launch_available)
         self._update_route_inspector()
         if vmf_active and self.scene_controller.vmf_backend is not None:
             vmf_name = self.scene_controller.vmf_backend.scene_name
@@ -2810,7 +2875,11 @@ class MainWindow(QMainWindow):
         try:
             state = self.controller.state
             catalog, _thumb_cache = self.textures_panel.catalog_and_cache()
-            starter_profile = gui_starter_profile(state)
+            profile_spec = get_compile_profile_spec(self._compile_profile)
+            starter_profile = replace(
+                gui_starter_profile(state),
+                enable_vis_optimization=profile_spec.enable_vis_optimization,
+            )
             result = build_empires_starter_document(
                 state,
                 terrain,
@@ -3092,12 +3161,14 @@ class MainWindow(QMainWindow):
         self._compile_running = True
         self._compile_target_kind = "starter" if starter else "terrain"
         self._compile_staged_in_temp = bool(saving_in_game_maps)
+        active_profile_spec = get_compile_profile_spec(self._compile_profile)
         if starter:
             self._artifacts = replace(
                 self._artifacts,
                 starter_compile_input_vmf_path=wrapper_path,
                 starter_compile_result=None,
                 compile_target="starter",
+                compile_profile_label=active_profile_spec.short_label,
             )
         else:
             self._artifacts = replace(
@@ -3105,6 +3176,7 @@ class MainWindow(QMainWindow):
                 compile_input_vmf_path=wrapper_path,
                 compile_result=None,
                 compile_target="terrain",
+                compile_profile_label=None,
             )
         self._refresh()
         lighting_request = None
@@ -3112,7 +3184,8 @@ class MainWindow(QMainWindow):
         if starter:
             vvis, vrad = find_lighting_executables(compiler_path, game_path)
             if vvis is not None and vrad is not None:
-                lighting_request = LightingCompileRequest(
+                lighting_request = LightingCompileRequest.from_profile(
+                    self._compile_profile,
                     bsp_path=request.output_bsp_path,
                     vvis_executable=vvis,
                     vrad_executable=vrad,
@@ -3127,7 +3200,7 @@ class MainWindow(QMainWindow):
                     DiagnosticSeverity.WARNING,
                 )
         self.statusBar().showMessage(
-            f"Compiling & lighting {vmf_path.name} with {compiler_path}…"
+            f"Compiling & lighting ({active_profile_spec.short_label}) {vmf_path.name} with {compiler_path}…"
             if lighting_request is not None
             else f"Compiling {vmf_path.name} with {compiler_path}…"
         )
@@ -3206,6 +3279,70 @@ class MainWindow(QMainWindow):
             percent=percent,
             label=label,
         )
+
+    def _on_compile_profile_changed(self, value: str) -> None:
+        self._compile_profile = parse_compile_profile(value)
+        if self._settings is not None:
+            self._settings.setValue(COMPILE_PROFILE_KEY, self._compile_profile.value)
+        spec = get_compile_profile_spec(self._compile_profile)
+        self.statusBar().showMessage(f"Compile profile set to {spec.short_label}.")
+
+    def _current_empires_launch_plan(self) -> GameLaunchPlan | None:
+        if not is_empires_game_dir(self._game_dir):
+            return None
+        deployed = self._artifacts.deployed_bsp_path
+        if deployed is None:
+            # Recover an existing deployed BSP across sessions (e.g. after restarting Mapire or loading a project).
+            raw_stem = (
+                self._artifacts.starter_vmf_path.stem
+                if self._artifacts.starter_vmf_path is not None
+                else (
+                    self.controller.project_path.stem
+                    if self.controller.project_path is not None
+                    else self.controller.state.map_name
+                )
+            )
+            candidate_name = sanitize_map_name(raw_stem)
+            candidate_bsp = Path(self._game_dir) / "maps" / f"{candidate_name}.bsp"
+            if candidate_bsp.is_file():
+                deployed = candidate_bsp
+            else:
+                return None
+        return resolve_empires_launch_plan(
+            self._game_dir,
+            deployed.stem,
+            deployed_bsp_path=deployed,
+            host_platform=self._compile_host_platform or platform.system(),
+            wine_executable=self._wine_executable,
+        )
+
+    def _launch_map_in_empires(self) -> None:
+        """Launch Empires directly into the compiled & deployed BSP map."""
+
+        plan = self._current_empires_launch_plan()
+        if plan is None:
+            message = "Compile and deploy the map into the Empires folder first."
+            self.statusBar().showMessage(message)
+            if self.isVisible():
+                QMessageBox.information(self, "Launch Map in Empires", message)
+            return
+        if not plan.available:
+            message = plan.diagnostic_message or "Empires launch plan is unavailable."
+            self.statusBar().showMessage(message)
+            if self.isVisible():
+                QMessageBox.warning(self, "Launch Map in Empires", message)
+            return
+        if self._game_popen_fn is not None:
+            outcome = launch_map_in_empires(plan, popen_fn=self._game_popen_fn)
+        else:
+            outcome = launch_map_in_empires(plan)
+        if not outcome.launched:
+            message = outcome.error_message or "Could not start Empires."
+            self.statusBar().showMessage(message)
+            if self.isVisible():
+                QMessageBox.critical(self, "Launch Map in Empires", message)
+            return
+        self.statusBar().showMessage(f"Launched Empires with +map {plan.map_name} ({plan.display_text}).")
 
     def _cancel_compile(self) -> None:
         """Cooperatively cancel the running VBSP/VVIS/VRAD/pakfile compile."""
@@ -3351,7 +3488,36 @@ class MainWindow(QMainWindow):
             )
         self.terrain_workflow_panel.set_compile_progress(starter=starter, active=False, success=True)
         self.artifacts_panel.set_state(self._artifacts.with_project_path(self.controller.project_path))
-        if starter and deployed is not None:
+        deploy_warning = next(
+            (d for d in getattr(result, "diagnostics", ()) if d.code == "client_deploy_failed"),
+            None,
+        )
+        if starter and deploy_warning is not None:
+            warn_msg = (
+                f"BSP compiled to {result.output_bsp_path}, but copying to the Empires maps folder failed: "
+                f"{deploy_warning.message} (Close Empires if the .bsp file is locked, then recompile.)"
+            )
+            self.statusBar().showMessage(warn_msg)
+            self._notifier.notify(
+                "Mapire — Deploy to Empires Failed",
+                warn_msg,
+                level="warning",
+            )
+            if self._compile_warning_dialog is not None:
+                self._compile_warning_dialog.close()
+                self._compile_warning_dialog = None
+            wdlg = QMessageBox(
+                QMessageBox.Icon.Warning,
+                "Deploy to Empires failed",
+                warn_msg,
+                QMessageBox.StandardButton.Ok,
+                self,
+            )
+            wdlg.setWindowModality(Qt.WindowModality.NonModal)
+            self._compile_warning_dialog = wdlg
+            if self.isVisible():
+                wdlg.show()
+        elif starter and deployed is not None:
             self.statusBar().showMessage(
                 f"Compiled & installed {deployed.bsp_path.name} (+ minimap) into {deployed.bsp_path.parent}"
             )

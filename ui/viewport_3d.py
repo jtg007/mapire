@@ -54,15 +54,19 @@ from core import (
     RouteType,
     SculptKind,
     SculptStroke,
+    STRUCTURE_KIND_SPECS,
     TerrainResult,
     TexturePaintMode,
     WalkabilityBrushStroke,
     WalkabilityMode,
     apply_sculpt_strokes,
     apply_texture_paint_to_splat_rgba,
+    create_structure,
     measure_ramp_metrics_on_field,
+    mirror_structures,
     plateau_target_height_hu,
     point_in_polygon,
+    point_inside_structure_footprint,
     symmetric_points,
     symmetric_polylines,
     symmetric_transforms,
@@ -98,6 +102,13 @@ from .prop_brush_tool import (
     texture_paint_rgb,
 )
 from .prop_picker_dialog import PropPickerDialog
+from .structure_tool import (
+    StructureMeshBundle,
+    TexturedStructureBatch,
+    build_structure_ghost_mesh,
+    build_structures_mesh,
+    build_textured_structure_batches,
+)
 from source.skybox_assets import gui_starter_profile
 from source.terrain_appearance import sun_vector
 from source.world_hull import HULL_CEILING_CLEARANCE_HU, HULL_FLOOR_CLEARANCE_HU
@@ -536,6 +547,16 @@ class _GLCanvas3D(QWidget):
         self._object_at_world = None
         self._props: tuple[ManualProp, ...] = ()
         self._prop_mesh: PropMesh | None = None
+        self._structure_bundle: StructureMeshBundle | None = None
+        self._structures_by_id: dict[str, StructurePrefab] = {}
+        self._selected_structure_ids: frozenset[str] = frozenset()
+        self._structure_gl_batches: list[GLVmfMaterialBatch] = []
+        self._pending_structure_batches: tuple[TexturedStructureBatch, ...] | None = None
+        self._pending_structure_batches_dirty: bool = False
+        self._structure_prop_instances_by_model: dict[str, list[PropInstance]] = {}
+        self._grass_anchor_xy: tuple[float, float] | None = None
+        self._grass_state_ref: ProjectState | None = None
+        self._shadow_focus_cell: tuple[int, int, int] | None = None
 
         self._drag_mode: str | None = None
         self._last_pos: QPointF | None = None
@@ -584,6 +605,8 @@ class _GLCanvas3D(QWidget):
         if mesh is None:
             mesh = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
         self._pending_colored["playtest_vehicle"] = mesh
+        if self.show_shadows and (self._playtest_vehicle_mdl_groups or mesh.vertex_count > 0):
+            self._shadow_map.mark_dirty()
         self.update()
 
     def set_game_dir(self, game_dir: str | Path | None) -> None:
@@ -606,12 +629,12 @@ class _GLCanvas3D(QWidget):
         return self._model_lib
 
     def set_preview_heightfield(self, preview_field: HeightField) -> None:
-        """Live-update the 3D terrain mesh VBO while sculpting (instant 3D deformation)."""
+        """Live-update the 3D terrain mesh VBO while sculpting (keeps GPU textures + splat active)."""
 
         self._pending_terrain_mesh = build_terrain_mesh(preview_field)
         self._pending_base_rgb = np.ascontiguousarray(terrain_shade_rgb(preview_field.values))
-        self._pre_lit = False
-        self._gpu_terrain_ready = False
+        if not self._gpu_terrain_ready:
+            self._pre_lit = False
         hw = float(preview_field.world_width_hu) * 0.5
         hh = float(preview_field.world_height_hu) * 0.5
         self._shadow_bounds = (
@@ -1066,13 +1089,6 @@ class _GLCanvas3D(QWidget):
         max_z = float(field.values.max())
         self._shadow_bounds = ((-half_x, -half_y, min_z), (half_x, half_y, max_z))
         self._shadow_map.mark_dirty()
-        self._pending_grass_mesh = build_grass_tuft_mesh(
-            field,
-            style=state.terrain_settings.style,
-            water_level_hu=terrain.water_level_hu,
-            seed=state.seed,
-        )
-        self._pending_grass_dirty = True
         floor_z = min_z - HULL_FLOOR_CLEARANCE_HU
         ceil_z = max_z + HULL_CEILING_CLEARANCE_HU
         self._pending_skybox_bounds_mesh = build_skybox_bounds_mesh(
@@ -1093,6 +1109,46 @@ class _GLCanvas3D(QWidget):
         )
         self._prop_mesh = build_prop_mesh(field, props)
         self._pending_colored["props"] = self._prop_mesh.mesh
+        self._structures_by_id = {s.structure_id: s for s in state.structures}
+        valid_sel_ids = frozenset(sid for sid in self._selected_structure_ids if sid in self._structures_by_id)
+        self._selected_structure_ids = valid_sel_ids
+        self._structure_bundle = build_structures_mesh(
+            state.structures,
+            field,
+            selected_ids=valid_sel_ids,
+            water_level_hu=terrain.water_level_hu,
+        )
+        self._pending_colored["structures"] = self._structure_bundle.mesh
+        tex_batches, struct_props = build_textured_structure_batches(
+            state.structures,
+            field,
+            self._game_dir,
+            selected_ids=valid_sel_ids,
+            water_level_hu=terrain.water_level_hu,
+        )
+        self._pending_structure_batches = tex_batches
+        self._pending_structure_batches_dirty = True
+        self._structure_prop_instances_by_model = struct_props
+        if self._structure_bundle.bounds.size > 0:
+            s_max_z = float(self._structure_bundle.bounds[:, 1, 2].max())
+            if s_max_z > max_z:
+                max_z = s_max_z
+                self._shadow_bounds = ((-half_x, -half_y, min_z), (half_x, half_y, max_z))
+
+        self._grass_state_ref = state
+        self._grass_anchor_xy = None
+        excl_zones = tuple(z for z in state.prop_zones if z.kind.value == "exclusion")
+        self._pending_grass_mesh = build_grass_tuft_mesh(
+            field,
+            style=state.terrain_settings.style,
+            water_level_hu=terrain.water_level_hu,
+            seed=state.seed,
+            splat_rgba=self._cached_splat_rgba,
+            structures=state.structures,
+            exclusion_zones=excl_zones,
+            erase_strokes=state.foliage_erase_strokes,
+        )
+        self._pending_grass_dirty = True
 
         # Group exact StudioMDL prop instances, gameplay buildings/commanders/resources,
         # and distant skybox trees by model path for fast GPU drawing (feature parity with VMF mode).
@@ -1121,6 +1177,37 @@ class _GLCanvas3D(QWidget):
             self.camera.preset_overview(field.world_width_hu, field.world_height_hu, mean_z)
             self.camera_changed.emit()
         self.update()
+
+    def set_selected_structures(self, selected_ids: frozenset[str]) -> None:
+        """Update 3D golden selection highlight on placed structures without rebuilding terrain."""
+
+        norm = frozenset(selected_ids)
+        if norm == self._selected_structure_ids:
+            return
+        self._selected_structure_ids = norm
+        if self._terrain_result is None or self._grass_state_ref is None or self._scene_backend is not None:
+            return
+        state = self._grass_state_ref
+        field = self._terrain_result.heightfield
+        water_z = self._terrain_result.water_level_hu
+        self._structure_bundle = build_structures_mesh(
+            state.structures,
+            field,
+            selected_ids=norm,
+            water_level_hu=water_z,
+        )
+        self._pending_colored["structures"] = self._structure_bundle.mesh
+        tex_batches, struct_props = build_textured_structure_batches(
+            state.structures,
+            field,
+            self._game_dir,
+            selected_ids=norm,
+            water_level_hu=water_z,
+        )
+        self._pending_structure_batches = tex_batches
+        self._pending_structure_batches_dirty = True
+        self._structure_prop_instances_by_model = struct_props
+        self._mark_dirty_and_update()
 
     def set_appearance_rgb(self, rgb: np.ndarray | None, terrain: TerrainResult | None) -> None:
         if terrain is None or terrain is not self._terrain_result:
@@ -1424,6 +1511,7 @@ class _GLCanvas3D(QWidget):
                 self._has_overlay_tex = False
                 self._gpu_terrain_ready = False
                 self._prop_cache.clear()
+                self._destroy_structure_gl_batches()
                 self._destroy_vmf_gl_batches()
                 for vbo, _count in self._layer_vbos.values():
                     vbo.destroy()
@@ -1681,6 +1769,43 @@ class _GLCanvas3D(QWidget):
                 self._layer_vbos[name] = (vbo, mesh.vertex_count)
             self._pending_colored = {}
 
+        if self._pending_structure_batches_dirty:
+            self._pending_structure_batches_dirty = False
+            self._shadow_map.mark_dirty()
+            self._destroy_structure_gl_batches()
+            pending_s = self._pending_structure_batches or ()
+            self._pending_structure_batches = None
+            for batch in pending_s:
+                if batch.vertex_count <= 0:
+                    continue
+                vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+                vbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
+                if not vbo.create():
+                    continue
+                vbo.bind()
+                vbo.allocate(batch.vertices.tobytes(), batch.vertices.nbytes)
+                vbo.release()
+                tex0 = (
+                    upload_2d_texture(None, batch.texture_rgba, has_alpha=True, repeat=True, mipmaps=True)
+                    if batch.texture_rgba is not None
+                    else None
+                )
+                h0, w0 = (batch.texture_rgba.shape[0], batch.texture_rgba.shape[1]) if batch.texture_rgba is not None else (256, 256)
+                self._structure_gl_batches.append(
+                    GLVmfMaterialBatch(
+                        vbo=vbo,
+                        vertex_count=batch.vertex_count,
+                        tex0=tex0,
+                        tex1=None,
+                        tex0_inv_size=(1.0 / max(1, w0), 1.0 / max(1, h0)),
+                        tex1_inv_size=(1.0, 1.0),
+                        scale0=1.0,
+                        scale1=1.0,
+                        seamless_scale=0.0,
+                        tint_rgb=batch.tint_rgb,
+                    )
+                )
+
         if self._pending_vmf_batches_dirty:
             self._pending_vmf_batches_dirty = False
             self._shadow_map.mark_dirty()
@@ -1743,6 +1868,15 @@ class _GLCanvas3D(QWidget):
                     batch.vbo.write(0, buf.tobytes(), buf.nbytes)
                     batch.vbo.release()
 
+    def _destroy_structure_gl_batches(self) -> None:
+        for batch in self._structure_gl_batches:
+            batch.vbo.destroy()
+            if batch.tex0 is not None:
+                batch.tex0.destroy()
+            if batch.tex1 is not None:
+                batch.tex1.destroy()
+        self._structure_gl_batches.clear()
+
     def _destroy_vmf_gl_batches(self) -> None:
         for batch in self._vmf_gl_batches:
             batch.vbo.destroy()
@@ -1752,26 +1886,54 @@ class _GLCanvas3D(QWidget):
                 batch.tex1.destroy()
         self._vmf_gl_batches.clear()
 
+    def _desired_shadow_focus(self) -> tuple[tuple[float, float] | None, float | None, tuple[int, int, int] | None]:
+        """Compute snapped local shadow frustum for Playtest & close zoom (sharper texel density)."""
+
+        if self._playtest_active:
+            eye = self.camera.eye_position()
+            cx = round(float(eye[0]) / 512.0) * 512.0
+            cy = round(float(eye[1]) / 512.0) * 512.0
+            r = 4400.0
+            return (cx, cy), r, (int(cx), int(cy), int(r))
+        cam_dist = float(self.camera.distance_hu)
+        if cam_dist < 7500.0 and self._world_size_hu[0] > 0.0:
+            map_half_diag = math.hypot(self._world_size_hu[0], self._world_size_hu[1]) * 0.5
+            r = max(4400.0, min(cam_dist * 1.45, map_half_diag))
+            if r < map_half_diag * 0.88:
+                cx = round(float(self.camera.target_x) / 512.0) * 512.0
+                cy = round(float(self.camera.target_y) / 512.0) * 512.0
+                r_snap = round(r / 512.0) * 512.0
+                return (cx, cy), r_snap, (int(cx), int(cy), int(r_snap))
+        return None, None, None
+
     def _prepare_gl_frame(self) -> None:
         gl = self._gl_funcs
         if gl is None or self._vao is None:
             return
         self._vao.bind()
         self._flush_uploads()
-        if self.show_shadows and self._shadow_map.available and self._shadow_map.dirty:
-            self._render_shadow_map(gl)
+        if self.show_shadows and self._shadow_map.available:
+            _fc, _fr, focus_cell = self._desired_shadow_focus()
+            if focus_cell != self._shadow_focus_cell:
+                self._shadow_map.mark_dirty()
+            if self._shadow_map.dirty:
+                self._render_shadow_map(gl)
         self._vao.release()
 
     def _render_shadow_map(self, gl) -> None:
         sm = self._shadow_map
         if not sm.available or sm.fbo is None or sm.terrain_prog is None or sm.prop_prog is None:
             return
+        focus_center_xy, focus_radius_hu, focus_cell = self._desired_shadow_focus()
+        self._shadow_focus_cell = focus_cell
         sm.light_mvp = compute_sun_light_mvp(
             self._sun_dir,
             self._shadow_bounds[0],
             self._shadow_bounds[1],
             z_scale=self.z_scale,
             shadow_map_size=sm.size,
+            focus_center_xy=focus_center_xy,
+            focus_radius_hu=focus_radius_hu,
         )
         q_light_mvp = _qmat4(sm.light_mvp)
         sm.fbo.bind()
@@ -1784,7 +1946,7 @@ class _GLCanvas3D(QWidget):
         gl.glDisable(GL_BLEND)
         gl.glDisable(GL_CULL_FACE)
         gl.glEnable(GL_POLYGON_OFFSET_FILL)
-        gl.glPolygonOffset(2.0, 4.0)
+        gl.glPolygonOffset(1.1, 2.0)
 
         # 1) Terrain heightfield shadow caster
         tprog = sm.terrain_prog
@@ -1815,6 +1977,37 @@ class _GLCanvas3D(QWidget):
                 gl.glDrawArrays(GL_TRIANGLES, 0, batch.vertex_count)
                 tprog.disableAttributeArray(a_pos)
                 batch.vbo.release()
+        # 2b) Placed architectural structure prefabs (textured VBOs or fallback colored mesh)
+        if self._scene_backend is None:
+            if self._structure_gl_batches:
+                for batch in self._structure_gl_batches:
+                    batch.vbo.bind()
+                    tprog.enableAttributeArray(a_pos)
+                    tprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, 9 * 4)
+                    gl.glDrawArrays(GL_TRIANGLES, 0, batch.vertex_count)
+                    tprog.disableAttributeArray(a_pos)
+                    batch.vbo.release()
+            else:
+                struct_entry = self._layer_vbos.get("structures")
+                if struct_entry and struct_entry[1] > 0:
+                    svbo, scount = struct_entry
+                    svbo.bind()
+                    tprog.enableAttributeArray(a_pos)
+                    tprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, 9 * 4)
+                    gl.glDrawArrays(GL_TRIANGLES, 0, scount)
+                    tprog.disableAttributeArray(a_pos)
+                    svbo.release()
+        # 2c) Fallback playtest vehicle box shadow caster when no real MDL is loaded
+        if self._playtest_active and not self._playtest_vehicle_mdl_groups:
+            veh_entry = self._layer_vbos.get("playtest_vehicle")
+            if veh_entry and veh_entry[1] > 0:
+                vvbo, vcount = veh_entry
+                vvbo.bind()
+                tprog.enableAttributeArray(a_pos)
+                tprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, 9 * 4)
+                gl.glDrawArrays(GL_TRIANGLES, 0, vcount)
+                tprog.disableAttributeArray(a_pos)
+                vvbo.release()
         tprog.release()
 
         # 3) Real StudioMDL props & buildings (including alpha-tested foliage silhouettes)
@@ -1838,6 +2031,10 @@ class _GLCanvas3D(QWidget):
                 caster_groups.append(self._prop_instances_by_model)
             if self._gameplay_instances_by_model and (self.show_props or self.in_game_mode or self._playtest_active or self.show_markers):
                 caster_groups.append(self._gameplay_instances_by_model)
+            if self._scene_backend is None and self._structure_prop_instances_by_model:
+                caster_groups.append(self._structure_prop_instances_by_model)
+            if self._playtest_active and self._playtest_vehicle_mdl_groups:
+                caster_groups.append(self._playtest_vehicle_mdl_groups)
             for groups in caster_groups:
                 for model_path, instances in groups.items():
                     by_skin: dict[int, list[PropInstance]] = {}
@@ -2269,8 +2466,13 @@ class _GLCanvas3D(QWidget):
             self._base_tex.release(0)
             tprog.release()
 
-        # 3b) True-to-Game VMF textured material batches (displacements with alpha blend + brushes)
-        if self._vmf_mat_prog is not None and self._vmf_gl_batches and self._scene_backend is not None:
+        # 3b) True-to-Game VMF textured material batches OR procedural textured Structure Prefabs
+        active_mat_batches = (
+            self._vmf_gl_batches
+            if (self._scene_backend is not None and self._vmf_gl_batches)
+            else (self._structure_gl_batches if (self._scene_backend is None and self._structure_gl_batches) else [])
+        )
+        if self._vmf_mat_prog is not None and active_mat_batches:
             vprog = self._vmf_mat_prog
             vprog.bind()
             vprog.setUniformValue("uMVP", q_mvp)
@@ -2282,6 +2484,10 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1f(vprog.uniformLocation("uAmbientGain"), float(self._gpu_ambient_gain))
             vprog.setUniformValue("uEyePos", eye_vec)
             vprog.setUniformValue("uFogColor", fog_vec)
+            vprog.setUniformValue("uFogColor2", fog2_vec)
+            vprog.setUniformValue("uFogDir", fog_dir_vec)
+            gl.glUniform1f(vprog.uniformLocation("uFogMaxDensity"), fog_max_d)
+            gl.glUniform1i(vprog.uniformLocation("uUseDirFog"), 1)
             gl.glUniform1i(vprog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
             gl.glUniform1f(vprog.uniformLocation("uFogStart"), float(dyn_fog_start))
             gl.glUniform1f(vprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
@@ -2308,7 +2514,7 @@ class _GLCanvas3D(QWidget):
             loc_tint = vprog.uniformLocation("uTintRgb")
             v_stride = 9 * 4
 
-            for batch in self._vmf_gl_batches:
+            for batch in active_mat_batches:
                 if batch.tex0 is not None:
                     batch.tex0.bind(0)
                     gl.glUniform1i(loc_t0, 0)
@@ -2375,6 +2581,17 @@ class _GLCanvas3D(QWidget):
                 dyn_fog_start,
                 dyn_fog_end,
             )
+        if self._scene_backend is None and self._structure_prop_instances_by_model:
+            self._draw_mdl_prop_groups(
+                gl,
+                self._structure_prop_instances_by_model,
+                q_mvp,
+                sun_vec,
+                eye_vec,
+                fog_vec,
+                dyn_fog_start,
+                dyn_fog_end,
+            )
         if self.show_horizon and self._sky_tree_instances_by_model:
             self._draw_mdl_prop_groups(
                 gl,
@@ -2400,14 +2617,20 @@ class _GLCanvas3D(QWidget):
                 dyn_fog_end,
             )
 
-        # 4b) Near-camera animated detail grass tufts (fades cleanly at 2250 HU like Source cl_detaildist)
+        # 4b) Near-camera animated detail grass tufts (focused dense patch near ground + cl_detaildist fade)
+        eye_x, eye_y = float(eye_vec.x()), float(eye_vec.y())
+        eye_agl = float(cam_dist)
+        if self._terrain_result is not None and self._scene_backend is None:
+            gz_eye = float(self._terrain_result.heightfield.sample_world(eye_x, eye_y))
+            eye_agl = max(0.0, float(eye_vec.z()) / max(0.05, float(self.z_scale)) - gz_eye)
+            self._maybe_refresh_local_grass(eye_x, eye_y, eye_agl)
         if (
             self.show_grass
             and self._grass_prog is not None
             and self._grass_vbo is not None
             and self._grass_vert_count > 0
             and self._scene_backend is None
-            and (self._playtest_active or cam_dist < 4200.0)
+            and (self._playtest_active or cam_dist < 4200.0 or eye_agl < 2400.0)
         ):
             gl.glEnable(GL_BLEND)
             gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
@@ -2476,6 +2699,8 @@ class _GLCanvas3D(QWidget):
                 layers_to_draw.append("horizon")
             if self.show_props and not used_real_props:
                 layers_to_draw.append("props")
+            if not self._structure_gl_batches:
+                layers_to_draw.append("structures")
             if self.show_markers and not clean_view:
                 layers_to_draw.append("markers")
             if self.show_routes and not clean_view:
@@ -2495,6 +2720,13 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1i(self._color_prog.uniformLocation("uUseFog"), 1 if self.show_fog else 0)
             gl.glUniform1f(self._color_prog.uniformLocation("uFogStart"), float(dyn_fog_start))
             gl.glUniform1f(self._color_prog.uniformLocation("uFogEnd"), float(dyn_fog_end * 1.25))
+            gl.glUniform1i(self._color_prog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
+            self._color_prog.setUniformValue("uLightMVP", q_light_mvp)
+            gl.glUniform1f(self._color_prog.uniformLocation("uShadowTexelSize"), shadow_texel)
+            loc_recv_shadow = self._color_prog.uniformLocation("uReceiveShadows")
+            if shadows_on:
+                self._shadow_map.bind_texture(gl, 0)
+                gl.glUniform1i(self._color_prog.uniformLocation("uShadowMap"), 0)
 
             a_pos = self._color_prog.attributeLocation("aPos")
             a_nrm = self._color_prog.attributeLocation("aNormal")
@@ -2504,6 +2736,7 @@ class _GLCanvas3D(QWidget):
                 entry = self._layer_vbos.get(name)
                 if not entry or entry[1] <= 0:
                     continue
+                gl.glUniform1i(loc_recv_shadow, 1 if name in ("structures", "playtest_vehicle") else 0)
                 vbo, count = entry
                 vbo.bind()
                 self._color_prog.enableAttributeArray(a_pos)
@@ -2517,6 +2750,8 @@ class _GLCanvas3D(QWidget):
                 self._color_prog.disableAttributeArray(a_nrm)
                 self._color_prog.disableAttributeArray(a_col)
                 vbo.release()
+            if shadows_on:
+                self._shadow_map.release_texture(gl, 0)
             self._color_prog.release()
 
         # 6) Reflective translucent 3D ocean surface pass (drawn last over submerged sand & rocks)
@@ -2618,6 +2853,49 @@ class _GLCanvas3D(QWidget):
 
         self._vao.release()
 
+    def _maybe_refresh_local_grass(self, eye_x: float, eye_y: float, eye_agl: float) -> None:
+        """Stream a dense near-camera grass patch in Playtest or close low-altitude flythrough."""
+
+        if not self.show_grass or self._terrain_result is None or self._grass_state_ref is None:
+            return
+        if not (self._playtest_active or eye_agl < 2600.0):
+            return
+        if self._grass_anchor_xy is not None:
+            ax, ay = self._grass_anchor_xy
+            if math.hypot(eye_x - ax, eye_y - ay) <= 900.0:
+                return
+        snapped = (round(eye_x / 512.0) * 512.0, round(eye_y / 512.0) * 512.0)
+        self._grass_anchor_xy = snapped
+        st = self._grass_state_ref
+        excl_zones = tuple(z for z in st.prop_zones if z.kind.value == "exclusion")
+        gmesh = build_grass_tuft_mesh(
+            self._terrain_result.heightfield,
+            style=st.terrain_settings.style,
+            water_level_hu=self._terrain_result.water_level_hu,
+            seed=st.seed,
+            splat_rgba=self._cached_splat_rgba,
+            structures=st.structures,
+            exclusion_zones=excl_zones,
+            erase_strokes=st.foliage_erase_strokes,
+            focus_center_xy=snapped,
+            focus_radius_hu=2400.0,
+            max_tufts=4200,
+        )
+        if gmesh.vertex_count > 0:
+            if self._grass_vbo is None:
+                gvbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+                gvbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
+                gvbo.create()
+                self._grass_vbo = gvbo
+            self._grass_vbo.bind()
+            self._grass_vbo.allocate(gmesh.vertices.tobytes(), gmesh.vertices.nbytes)
+            self._grass_vbo.release()
+            self._grass_vert_count = gmesh.vertex_count
+            self._grass_root_rgb = gmesh.root_rgb
+            self._grass_tip_rgb = gmesh.tip_rgb
+        else:
+            self._grass_vert_count = 0
+
     # ------------------------------------------------------------ interactive pointer routing
     def pick_terrain(self, pos: QPointF) -> tuple[Point2D, float] | None:
         return self._pick_pointer(pos, pick_props=False)[0]
@@ -2639,9 +2917,27 @@ class _GLCanvas3D(QWidget):
         index = self._prop_mesh.pick(origin / scale, direction / scale, max_distance)
         return hit, self._props[index] if index is not None else None
 
-    def _pointer_selection(self, world: Point2D | None, prop: ManualProp | None) -> Selection | None:
+    def _pick_structure_3d(self, pos: QPointF, terrain_hit: tuple[Point2D, float] | None) -> str | None:
+        if self._structure_bundle is None or self.width() <= 1 or self.height() <= 1:
+            return None
+        origin, direction = self.camera.ray_from_screen(pos.x(), pos.y(), self.width(), self.height())
+        max_distance = math.inf
+        if terrain_hit is not None:
+            ground, z = terrain_hit
+            max_distance = float((np.array([ground.x, ground.y, z * self.z_scale]) - origin) @ direction) + 64.0
+        scale = np.array([1.0, 1.0, max(0.05, self.z_scale)])
+        return self._structure_bundle.pick(origin / scale, direction / scale, max_distance)
+
+    def _pointer_selection(
+        self,
+        world: Point2D | None,
+        prop: ManualProp | None,
+        structure_id: str | None = None,
+    ) -> Selection | None:
         if prop is not None:
             return Selection.prop(prop.prop_id)
+        if structure_id is not None:
+            return Selection.structure(structure_id)
         if world is not None and self._object_at_world is not None:
             return self._object_at_world(world)
         return None
@@ -2810,7 +3106,7 @@ class _GLCanvas3D(QWidget):
         if app is None:
             return False
         plat = app.platformName().lower()
-        return plat not in ("wayland", "offscreen", "minimal")
+        return (not plat.startswith("wayland")) and plat not in ("offscreen", "minimal")
 
     def set_playtest_mouselook(self, active: bool, *, unlocked: bool = False) -> None:
         self._playtest_active = bool(active)
@@ -2924,8 +3220,21 @@ class _GLCanvas3D(QWidget):
                 return
             selects = self._edit_tool in (EditorTool.SELECT, EditorTool.DELETE)
             hit, prop = self._pick_pointer(event.position(), pick_props=selects)
-            world = hit[0] if hit is not None else Point2D(prop.x, prop.y) if prop is not None else None
-            selection = self._pointer_selection(world, prop) if selects else None
+            struct_id = self._pick_structure_3d(event.position(), hit) if (selects and prop is None) else None
+            world = (
+                hit[0]
+                if hit is not None
+                else (
+                    Point2D(prop.x, prop.y)
+                    if prop is not None
+                    else (
+                        Point2D(self._structures_by_id[struct_id].x, self._structures_by_id[struct_id].y)
+                        if struct_id is not None and struct_id in self._structures_by_id
+                        else None
+                    )
+                )
+            )
+            selection = self._pointer_selection(world, prop, struct_id) if selects else None
             if world is not None and (selection is not None or self._edit_tool is not EditorTool.SELECT):
                 self._claiming_left_drag = True
                 self.terrain_pressed.emit(world, mods, selection)
@@ -3021,10 +3330,12 @@ class _GLCanvas3D(QWidget):
             if self._playtest_mouselook_unlocked:
                 self._playtest_last_mouse = pos
                 return
+            cx, cy = self.width() * 0.5, self.height() * 0.5
             if self._playtest_ignore_warp:
                 self._playtest_ignore_warp = False
-                self._playtest_last_mouse = pos
-                return
+                if math.hypot(pos.x() - cx, pos.y() - cy) <= 2.5:
+                    self._playtest_last_mouse = pos
+                    return
             if self._playtest_last_mouse is None:
                 self._playtest_last_mouse = pos
                 return
@@ -3035,7 +3346,9 @@ class _GLCanvas3D(QWidget):
                 parent = self.parentWidget()
                 if isinstance(parent, TerrainViewport3D):
                     parent._handle_playtest_look(dx, dy)
-                if self._supports_cursor_warp():
+                if self._supports_cursor_warp() and (
+                    abs(pos.x() - cx) > self.width() * 0.15 or abs(pos.y() - cy) > self.height() * 0.15
+                ):
                     self._warp_cursor_to_center()
             return
         if self._claiming_left_drag:
@@ -3079,10 +3392,14 @@ class _GLCanvas3D(QWidget):
             return
         selects = self._edit_tool in (EditorTool.SELECT, EditorTool.DELETE)
         hit, prop = self._pick_pointer(pos, pick_props=selects)
+        struct_id = self._pick_structure_3d(pos, hit) if (selects and prop is None) else None
         world = hit[0] if hit is not None else None
-        selection = self._pointer_selection(world, prop) if selects else None
+        selection = self._pointer_selection(world, prop, struct_id) if selects else None
         if prop is not None:
             world = Point2D(prop.x, prop.y)
+        elif world is None and struct_id is not None and struct_id in self._structures_by_id:
+            st_obj = self._structures_by_id[struct_id]
+            world = Point2D(st_obj.x, st_obj.y)
         self.terrain_hovered.emit(world, selection)
         self.hovered.emit(probe_terrain_at(self._terrain_result, world.x, world.y) if world is not None else None)
 
@@ -3241,6 +3558,9 @@ class _GLCanvas3D(QWidget):
             parent = self.parentWidget()
             if isinstance(parent, TerrainViewport3D):
                 key = event.key()
+                if key in (Qt.Key.Key_Alt, Qt.Key.Key_Tab):
+                    event.accept()
+                    return
                 if key == Qt.Key.Key_Space:
                     parent._playtest.set_action_pressed("jump", False)
                 elif key == Qt.Key.Key_Control:
@@ -3398,6 +3718,8 @@ class TerrainViewport3D(QWidget):
         self._sculpt_points: list[Point2D] | None = None
         self._sculpt_target_h: float | None = None
         self._paint_points: list[Point2D] | None = None
+        self._live_paint_splat: np.ndarray | None = None
+        self._playtest_idle_ticks: int = 0
         self._prop_spray_points: list[Point2D] | None = None
         self._prop_erase_points: list[Point2D] | None = None
         self._prop_zone_points: list[Point2D] = []
@@ -3603,6 +3925,7 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.plot_radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.prop_options_changed.connect(self._on_prop_options_changed)
+        self.tool_options_bar.structure_settings_changed.connect(self._on_structure_options_changed_3d)
         self.tool_options_bar.prop_display_changed.connect(self.context_changed.emit)
         self.tool_options_bar.prop_picker_requested.connect(self._open_prop_picker_dialog_3d)
         self.tool_options_bar.prop_tool_mode_changed.connect(self._on_prop_tool_mode_changed_3d)
@@ -3645,6 +3968,15 @@ class TerrainViewport3D(QWidget):
         playtest_shortcut.activated.connect(
             lambda: self.set_playtest_mode(
                 PlaytestMode.EDITOR if self._playtest.active else PlaytestMode.WALK
+            )
+        )
+        drive_shortcut = QShortcut(QKeySequence("Shift+F5"), self)
+        drive_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        drive_shortcut.activated.connect(
+            lambda: self.set_playtest_mode(
+                PlaytestMode.EDITOR
+                if (self._playtest.active and self._playtest.mode is PlaytestMode.TANK)
+                else PlaytestMode.TANK
             )
         )
 
@@ -3768,6 +4100,18 @@ class TerrainViewport3D(QWidget):
         elif self.current_tool is EditorTool.PROP or (self.selection is not None and self.selection.kind is SelectionKind.PROP):
             self.tool_options_bar.rotate_prop_yaw(delta * 15.0)
             self._refresh_tool_overlay()
+        elif self.current_tool is EditorTool.STRUCTURE:
+            self.tool_options_bar.rotate_structure_yaw(delta * 15.0)
+            self._refresh_tool_overlay()
+        elif self.current_tool is EditorTool.SELECT and self.selection is not None and self.selection.kind is SelectionKind.STRUCTURE:
+            if self._try(
+                lambda: self.controller.rotate_structure_selections(
+                    (self.selection,), delta * 15.0, symmetry_mode=self.symmetry_mode
+                )
+            ):
+                self._emit_status(f"Rotated structure by {delta * 15:+.0f}° in 3D.")
+            self._sync_prop_options_3d()
+            self._refresh_tool_overlay()
 
     def _simplify_selected_route_3d(self) -> None:
         if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
@@ -3880,6 +4224,55 @@ class TerrainViewport3D(QWidget):
         self._refresh_tool_overlay()
         self.context_changed.emit()
 
+    def _on_structure_options_changed_3d(self) -> None:
+        if (
+            self.current_tool is EditorTool.SELECT
+            and self.selection is not None
+            and self.selection.kind is SelectionKind.STRUCTURE
+        ):
+            try:
+                struct = self.controller.structure(self.selection.object_id)
+            except StopIteration:
+                return
+            updated = replace(
+                struct,
+                kind=self.tool_options_bar.structure_kind,
+                yaw_degrees=self.tool_options_bar.structure_yaw_degrees,
+                length_hu=self.tool_options_bar.structure_length_hu,
+                width_hu=self.tool_options_bar.structure_width_hu,
+                height_hu=self.tool_options_bar.structure_height_hu,
+            )
+            if updated != struct:
+                self._try(
+                    lambda: self.controller.update_structure(updated, symmetry_mode=self.symmetry_mode)
+                )
+        self._refresh_tool_overlay()
+
+    def _place_structure_3d(self, world: Point2D) -> None:
+        snapped = self._snap_world(world)
+        kind = self.tool_options_bar.structure_kind
+        yaw = self.tool_options_bar.structure_yaw_degrees
+        length_hu = self.tool_options_bar.structure_length_hu
+        width_hu = self.tool_options_bar.structure_width_hu
+        height_hu = self.tool_options_bar.structure_height_hu
+        created = self._try_result(
+            lambda: self.controller.add_structure(
+                kind,
+                snapped.x,
+                snapped.y,
+                yaw_degrees=yaw,
+                length_hu=length_hu,
+                width_hu=width_hu,
+                height_hu=height_hu,
+                symmetry_mode=self.symmetry_mode,
+            )
+        )
+        if created is not None:
+            self._set_selection_3d(Selection.structure(created.structure_id))
+            label = STRUCTURE_KIND_SPECS[kind].label
+            self._emit_status(f"Placed {label} ({yaw:.0f}°) in 3D. [ / ] rotates, Ctrl+Z undoes.")
+            self._refresh_tool_overlay()
+
     def _on_prop_options_changed(self) -> None:
         selected_props = self._selected_props_3d()
         if self.current_tool is EditorTool.SELECT and selected_props:
@@ -3964,7 +4357,7 @@ class TerrainViewport3D(QWidget):
             sym = self.symmetry_mode
             if self._try(lambda: self.controller.delete_selections(group, cascade_routes=True, symmetry_mode=sym)):
                 self._set_selection_3d(None)
-                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE) for s in group):
+                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in group):
                     self.layout_edited.emit()
                 self._emit_status(f"Deleted {len(group)} selected objects in 3D. Ctrl+Z undoes.")
             return
@@ -3973,13 +4366,19 @@ class TerrainViewport3D(QWidget):
         sel = self.selection
         if self._delete_selection_with_confirmation_3d(sel):
             self._set_selection_3d(None)
-            if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE):
+            if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE):
                 self.layout_edited.emit()
 
     def _set_selection_3d(self, sel: Selection | None, *, preserve_multi: bool = False) -> None:
         if not preserve_multi:
             self._multi_selection = [sel] if sel is not None else []
         self.selection = sel
+        sel_struct_ids = frozenset(
+            s.object_id
+            for s in (self._multi_selection if self._multi_selection else ([sel] if sel is not None else []))
+            if s.kind is SelectionKind.STRUCTURE
+        )
+        self.canvas.set_selected_structures(sel_struct_ids)
         self._sync_prop_options()
         self._position_floating()
         self._refresh_tool_overlay()
@@ -4002,6 +4401,14 @@ class TerrainViewport3D(QWidget):
                 prop_sel = False
                 if self._drag_selection is not None:
                     self._cancel_active_gesture()
+        structure_sel = self.selection is not None and self.selection.kind is SelectionKind.STRUCTURE
+        if structure_sel and self.current_tool is EditorTool.SELECT:
+            try:
+                struct = self.controller.structure(self.selection.object_id)
+                self.tool_options_bar.sync_from_structure(struct)
+            except StopIteration:
+                self.selection = None
+                structure_sel = False
         if route_sel:
             try:
                 route = self.controller.route(self.selection.object_id)
@@ -4011,6 +4418,7 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.show_for_tool(
             self.current_tool,
             prop_selected=prop_sel,
+            structure_selected=structure_sel,
             route_selected=route_sel,
             route_drawing=self._route_drawing and len(self._route_points) >= 2,
             prop_zone_drawing=bool(self._prop_zone_points),
@@ -4240,6 +4648,38 @@ class TerrainViewport3D(QWidget):
         reset_cam = terrain is not None and self._camera_initialized_for is None
         if reset_cam:
             self._camera_initialized_for = terrain
+            self._multi_selection.clear()
+        else:
+            valid_prop_ids = {p.prop_id for p in self.controller.props_for_edit()}
+            valid_struct_ids = {s.structure_id for s in state.structures}
+            valid_zone_ids = {z.zone_id for z in state.prop_zones}
+            valid_res_ids = {r.resource_id for r in state.resources}
+            valid_plot_ids = {p.plot_id for p in state.build_plots}
+            valid_junc_ids = {j.junction_id for j in state.junctions}
+            valid_route_ids = {r.route_id for r in state.routes}
+
+            def _sel_exists(s: Selection) -> bool:
+                if s.kind is SelectionKind.PROP:
+                    return s.object_id in valid_prop_ids
+                if s.kind is SelectionKind.STRUCTURE:
+                    return s.object_id in valid_struct_ids
+                if s.kind is SelectionKind.PROP_ZONE:
+                    return s.object_id in valid_zone_ids
+                if s.kind is SelectionKind.RESOURCE:
+                    return s.object_id in valid_res_ids
+                if s.kind is SelectionKind.BUILD_PLOT:
+                    return s.object_id in valid_plot_ids
+                if s.kind is SelectionKind.JUNCTION:
+                    return s.object_id in valid_junc_ids
+                if s.kind is SelectionKind.ROUTE:
+                    return s.object_id in valid_route_ids
+                return True
+
+            self._multi_selection = [s for s in self._multi_selection if _sel_exists(s)]
+            if self.selection is not None and not _sel_exists(self.selection):
+                self.selection = self._multi_selection[-1] if self._multi_selection else None
+        if hasattr(self.tool_options_bar, "set_terrain_style"):
+            self.tool_options_bar.set_terrain_style(state.terrain_settings.style)
         app_rgb = self._appearance_rgb if self._appearance_source is terrain else None
         self.canvas.set_scene(state, terrain, app_rgb, overlay_flags, self.controller.props_for_edit(), reset_camera=reset_cam)
         if self.selection is not None and self.selection.kind is SelectionKind.PROP:
@@ -4251,6 +4691,37 @@ class TerrainViewport3D(QWidget):
             if self._playtest_world is None:
                 self.set_playtest_mode(PlaytestMode.EDITOR)
         self._emit_minimap_box()
+
+    def set_selected_structures(self, selected_ids: frozenset[str]) -> None:
+        """Update 3D golden selection highlight on placed structures without rebuilding terrain."""
+
+        norm = frozenset(selected_ids)
+        if norm == self._selected_structure_ids:
+            return
+        self._selected_structure_ids = norm
+        if self._terrain_result is None or self._grass_state_ref is None or self._scene_backend is not None:
+            return
+        state = self._grass_state_ref
+        field = self._terrain_result.heightfield
+        water_z = self._terrain_result.water_level_hu
+        self._structure_bundle = build_structures_mesh(
+            state.structures,
+            field,
+            selected_ids=norm,
+            water_level_hu=water_z,
+        )
+        self._pending_colored["structures"] = self._structure_bundle.mesh
+        tex_batches, struct_props = build_textured_structure_batches(
+            state.structures,
+            field,
+            self._game_dir,
+            selected_ids=norm,
+            water_level_hu=water_z,
+        )
+        self._pending_structure_batches = tex_batches
+        self._pending_structure_batches_dirty = True
+        self._structure_prop_instances_by_model = struct_props
+        self._mark_dirty_and_update()
 
     def set_appearance_rgb(self, rgb: np.ndarray | None, terrain: TerrainResult | None) -> None:
         self._appearance_rgb = rgb
@@ -4329,6 +4800,9 @@ class TerrainViewport3D(QWidget):
                 best_dist = d
         if best_plot is not None:
             return best_plot
+        for struct in reversed(state.structures):
+            if point_inside_structure_footprint(struct, pt.x, pt.y, margin_hu=24.0):
+                return Selection.structure(struct.structure_id)
         rhit = self._route_hit_at_world(pt)
         if rhit is not None:
             return Selection.route(rhit[0].route_id)
@@ -4405,6 +4879,9 @@ class TerrainViewport3D(QWidget):
                 if sel.kind is SelectionKind.PROP:
                     prop = self.controller.prop(sel.object_id)
                     anchor = Point2D(prop.x, prop.y)
+                elif sel.kind is SelectionKind.STRUCTURE:
+                    struct = self.controller.structure(sel.object_id)
+                    anchor = Point2D(struct.x, struct.y)
                 else:
                     anchor = self._snap_world(world)
                 self._drag_selection = sel
@@ -4447,6 +4924,9 @@ class TerrainViewport3D(QWidget):
         if tool is EditorTool.PROP:
             self._press_prop_tool_3d(world)
             return
+        if tool is EditorTool.STRUCTURE:
+            self._place_structure_3d(world)
+            return
         if tool is EditorTool.WALKABILITY_ZONE:
             self._click_walkability_3d(world)
             return
@@ -4472,7 +4952,7 @@ class TerrainViewport3D(QWidget):
             if sel is not None and self._delete_selection_with_confirmation_3d(sel):
                 if self.selection is not None and not self.controller.selection_exists(self.selection):
                     self._set_selection_3d(None)
-                if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE):
+                if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE):
                     self.layout_edited.emit()
 
     def _drag_destination(self, world: Point2D) -> Point2D:
@@ -4552,6 +5032,7 @@ class TerrainViewport3D(QWidget):
             self._sculpt_points = None
             self._sculpt_target_h = None
             if self.tool_options_bar.sculpt_kind is SculptKind.RAMP and len(points) < 2:
+                self._emit_status("Drag from ramp start to end to grade a ramp.")
                 self._refresh_tool_overlay()
                 return
             strokes = self._build_sculpt_strokes(points, target_h)
@@ -4564,6 +5045,7 @@ class TerrainViewport3D(QWidget):
         if self._paint_points is not None:
             pts = self._paint_points
             self._paint_points = None
+            self._live_paint_splat = None
             strokes = build_paint_strokes_symmetric(
                 self.tool_options_bar.texture_paint_mode,
                 pts,
@@ -4594,6 +5076,9 @@ class TerrainViewport3D(QWidget):
                 half_width_hu=state.map_width_hu / 2.0,
                 half_height_hu=state.map_height_hu / 2.0,
                 seed=state.seed + len(state.manual_props),
+                field=self._terrain.heightfield if self._terrain is not None else None,
+                water_level_hu=self._terrain.water_level_hu if self._terrain is not None else None,
+                state=state,
             )
             if created and self._try(lambda: self.controller.add_manual_props_batch(created)):
                 self.toggle_buttons["props"].setChecked(True)
@@ -4641,10 +5126,14 @@ class TerrainViewport3D(QWidget):
             self._drag_origin_world = None
             self._drag_current_world = None
             if dx or dy:
-                if self._try(lambda: self.controller.move_selections(group, dx, dy)):
+                if self._try(
+                    lambda: self.controller.move_selections(
+                        group, dx, dy, symmetry_mode=self.symmetry_mode
+                    )
+                ):
                     label = f"{len(group)} objects" if len(group) > 1 else ("prop" if sel.kind is SelectionKind.PROP else sel.object_id)
                     self._emit_status(f"Moved {label} in 3D. Ctrl+Z undoes.")
-                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE) for s in group):
+                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in group):
                         self.layout_edited.emit()
             self._refresh_tool_overlay()
             return
@@ -4702,22 +5191,25 @@ class TerrainViewport3D(QWidget):
             self._emit_status("Generate terrain first before painting textures.")
             return
         self._paint_points = [world]
+        base_splat = self.canvas._cached_splat_rgba
+        self._live_paint_splat = base_splat.copy() if base_splat is not None else None
         self._apply_live_paint_preview_3d()
 
     def _apply_live_paint_preview_3d(self) -> None:
         if self._terrain is None or self._state is None or not self._paint_points:
             return
         hf = self._terrain.heightfield
+        seg_pts = self._paint_points[-2:] if len(self._paint_points) >= 2 else self._paint_points[-1:]
         strokes = build_paint_strokes_symmetric(
             self.tool_options_bar.texture_paint_mode,
-            self._paint_points,
+            seg_pts,
             self.tool_options_bar.texture_paint_radius_hu,
             self.tool_options_bar.texture_paint_strength,
             0.35,
             self.symmetry_mode,
         )
-        base_splat = self.canvas._cached_splat_rgba
-        if base_splat is not None:
+        cur_splat = self._live_paint_splat if self._live_paint_splat is not None else self.canvas._cached_splat_rgba
+        if cur_splat is not None:
             proc_splat = self.canvas._cached_procedural_splat_rgba
             if (
                 self.tool_options_bar.texture_paint_mode is TexturePaintMode.ERASE_PAINT
@@ -4727,16 +5219,17 @@ class TerrainViewport3D(QWidget):
             ):
                 base_state = replace(self._state, textures=replace(self._state.textures, paint_strokes=()))
                 proc_splat = build_splat_rgba(
-                    base_state, hf, gui_starter_profile(base_state), control_size_px=max(base_splat.shape[:2])
+                    base_state, hf, gui_starter_profile(base_state), control_size_px=max(cur_splat.shape[:2])
                 )
                 self.canvas._cached_procedural_splat_rgba = proc_splat
             updated_splat = apply_texture_paint_to_splat_rgba(
-                base_splat,
-                proc_splat if proc_splat is not None else base_splat,
+                cur_splat,
+                proc_splat if proc_splat is not None else cur_splat,
                 hf.world_width_hu,
                 hf.world_height_hu,
                 strokes,
             )
+            self._live_paint_splat = updated_splat
             self.canvas.update_splat_preview(updated_splat)
         self._refresh_tool_overlay()
 
@@ -4960,6 +5453,7 @@ class TerrainViewport3D(QWidget):
         self._sculpt_points = None
         self._sculpt_target_h = None
         self._paint_points = None
+        self._live_paint_splat = None
         self._prop_spray_points = None
         self._prop_erase_points = None
         self._prop_zone_points.clear()
@@ -5089,6 +5583,25 @@ class TerrainViewport3D(QWidget):
                         break
                 r = max(128.0, junc_r)
                 ring = (p.x, p.y, r, (0.72, 0.48, 0.92))
+            elif sel.kind is SelectionKind.STRUCTURE:
+                try:
+                    st_item = self.controller.structure(sel.object_id)
+                except StopIteration:
+                    st_item = None
+                if st_item is not None:
+                    moved = replace(st_item, x=p.x, y=p.y)
+                    state = self.controller.draft_state
+                    ghosts = mirror_structures(
+                        moved,
+                        self.symmetry_mode,
+                        be_base=state.be_base,
+                        nf_base=state.nf_base,
+                    )
+                    self.canvas.set_tool_overlay_mesh(
+                        build_structure_ghost_mesh(ghosts, field, water_level_hu=self._terrain.water_level_hu)
+                    )
+                    return
+                ring = (p.x, p.y, 460.0, (0.42, 0.92, 0.84))
             else:
                 ring = (p.x, p.y, 460.0, (0.42, 0.92, 0.84))
             self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, (ring,)))
@@ -5163,6 +5676,22 @@ class TerrainViewport3D(QWidget):
             for mp, m_yaw in symmetric_transforms(snapped, yaw, self.symmetry_mode):
                 rings.append((mp.x, mp.y, r, (0.26, 0.68, 0.36), m_yaw))
             self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, tuple(rings)))
+            return
+        if self.current_tool is EditorTool.STRUCTURE:
+            primary = create_structure(
+                "__preview__",
+                self.tool_options_bar.structure_kind,
+                snapped.x,
+                snapped.y,
+                yaw_degrees=self.tool_options_bar.structure_yaw_degrees,
+                length_hu=self.tool_options_bar.structure_length_hu,
+                width_hu=self.tool_options_bar.structure_width_hu,
+                height_hu=self.tool_options_bar.structure_height_hu,
+            )
+            ghosts = mirror_structures(primary, self.symmetry_mode)
+            self.canvas.set_tool_overlay_mesh(
+                build_structure_ghost_mesh(ghosts, field, water_level_hu=self._terrain.water_level_hu)
+            )
             return
         if self.current_tool is EditorTool.TEXTURE_PAINT:
             r = self.tool_options_bar.texture_paint_radius_hu
@@ -5247,6 +5776,22 @@ class TerrainViewport3D(QWidget):
             if mirror is not None:
                 rings.append((mirror.x, mirror.y, 380.0, (0.28, 0.68, 0.46)))
             self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, tuple(rings)))
+            return
+        if self.current_tool is EditorTool.STRUCTURE:
+            primary = create_structure(
+                "__preview__",
+                self.tool_options_bar.structure_kind,
+                snapped.x,
+                snapped.y,
+                yaw_degrees=self.tool_options_bar.structure_yaw_degrees,
+                length_hu=self.tool_options_bar.structure_length_hu,
+                width_hu=self.tool_options_bar.structure_width_hu,
+                height_hu=self.tool_options_bar.structure_height_hu,
+            )
+            ghosts = mirror_structures(primary, self.symmetry_mode)
+            self.canvas.set_tool_overlay_mesh(
+                build_structure_ghost_mesh(ghosts, field, water_level_hu=self._terrain.water_level_hu)
+            )
             return
         if self.current_tool in (EditorTool.BE_BASE, EditorTool.NF_BASE):
             rgb = (0.30, 0.64, 1.0) if self.current_tool is EditorTool.BE_BASE else (1.0, 0.38, 0.38)
@@ -5379,27 +5924,59 @@ class TerrainViewport3D(QWidget):
             hf = be.surface.primary_heightfield
             fallback_z = float(np.median(hf.values)) if hf.values.size > 0 else float(b.center_z)
 
-            def _vmf_sample(x: float, y: float) -> float:
-                hit = be.surface.sample_ground(x, y)
+            def _vmf_sample(x: float, y: float, ref_z: float | None = None) -> float:
+                hit = be.surface.sample_ground(x, y, ref_z=ref_z)
                 return float(hit.z) if hit is not None else fallback_z
 
+            water_z = getattr(be.surface, "water_level_hu", None)
             return PlaytestWorld(
                 sample_z=_vmf_sample,
                 bounds_xy=(float(b.min_x), float(b.max_x), float(b.min_y), float(b.max_y)),
-                water_level_hu=None,
+                water_level_hu=float(water_z) if water_z is not None else None,
                 border_margin_hu=128.0,
             )
         if self._terrain is None:
             return None
         obstacles: list[tuple[float, float, float]] = []
         for p in self.canvas._props:
+            mp = (p.model_path or "").lower()
+            if mp:
+                if any(tok in mp for tok in ("grass", "bush", "fern", "shrub", "weed", "flower", "reed")):
+                    continue
+                if any(tok in mp for tok in ("tree", "pine", "oak", "palm", "spruce")):
+                    obstacles.append((float(p.x), float(p.y), 28.0))
+                    continue
+                if any(tok in mp for tok in ("rock", "boulder", "cliff", "stone")):
+                    r = self._PROP_RADIUS.get(p.kind_id, 96.0)
+                    obstacles.append((float(p.x), float(p.y), max(36.0, float(r) * 0.52)))
+                    continue
+                if any(tok in mp for tok in ("barrel", "crate", "barrier", "sandbag", "hedgehog", "wall", "bunker")):
+                    obstacles.append((float(p.x), float(p.y), 32.0))
+                    continue
             r = self._PROP_RADIUS.get(p.kind_id, 0.0)
-            if p.kind_id in ("rock_large", "rock_medium", "tree") and r > 0.0:
-                obstacles.append((float(p.x), float(p.y), float(r) * 0.65))
+            if p.kind_id == "tree":
+                obstacles.append((float(p.x), float(p.y), 30.0))
+            elif p.kind_id == "tree_small":
+                obstacles.append((float(p.x), float(p.y), 20.0))
+            elif p.kind_id == "rock_large" and r > 0.0:
+                obstacles.append((float(p.x), float(p.y), float(r) * 0.62))
+            elif p.kind_id == "rock_medium" and r > 0.0:
+                obstacles.append((float(p.x), float(p.y), float(r) * 0.55))
+            elif p.kind_id == "cliff_rock" and r > 0.0:
+                obstacles.append((float(p.x), float(p.y), float(r) * 0.48))
+        # Include solid starter buildings (barracks, factories, refineries) excluding Command Vehicle spawn pads
+        for model_path, instances in self.canvas._gameplay_instances_by_model.items():
+            low = model_path.lower()
+            if any(tok in low for tok in ("command", "/cv", "cv_", "flag", "capture", "spawn")):
+                continue
+            for inst in instances:
+                br = max(48.0, min(220.0, float(inst.footprint_radius_hu) * 0.55))
+                obstacles.append((float(inst.x), float(inst.y), br))
         return PlaytestWorld.from_heightfield(
             self._terrain.heightfield,
             water_level_hu=self._terrain.water_level_hu,
             obstacles=obstacles,
+            structures=self._state.structures if self._state is not None else (),
         )
 
     def _restore_playtest_focus(self) -> None:
@@ -5572,8 +6149,13 @@ class TerrainViewport3D(QWidget):
         prev = self._playtest.state
         nxt = self._playtest.tick(self._playtest_world, self.canvas.camera, z_scale=self.canvas.z_scale)
         if nxt is not None and nxt != prev:
+            self._playtest_idle_ticks = 0
             self.canvas.camera_changed.emit()
             self.canvas._mark_dirty_and_update()
+        elif self.canvas.show_grass or self.canvas._water_vert_count > 0:
+            self._playtest_idle_ticks += 1
+            if self._playtest_idle_ticks % 2 == 0:
+                self.canvas.update()
 
     def _on_playtest_state_updated(self, state) -> None:
         self.playtest_hud.update_state(state)
@@ -5670,7 +6252,7 @@ class TerrainViewport3D(QWidget):
             self.canvas.in_game_mode = False
             saved = self._saved_editor_state or {}
             self._saved_editor_state = None
-            self.canvas.z_scale = float(saved.get("z_scale", 1.0))
+            self.canvas.z_scale = 1.0 if self._playtest.active else float(saved.get("z_scale", 1.0))
             self.z_scale_button.setText(f"Height {self.canvas.z_scale:g}×")
             self.canvas.camera.fov_deg = float(saved.get("fov_deg", 55.0))
             for key in ("props", "fog", "routes", "markers", "slope", "walkability", "contours", "skybox"):
@@ -5684,6 +6266,8 @@ class TerrainViewport3D(QWidget):
         self._position_floating()
 
     def _cycle_z_scale(self) -> None:
+        if self._playtest.active:
+            return
         scales = (1.0, 1.5, 2.0)
         idx = next((i for i, s in enumerate(scales) if abs(s - self.canvas.z_scale) < 0.05), 0)
         nxt = scales[(idx + 1) % len(scales)]
@@ -5724,12 +6308,13 @@ class TerrainViewport3D(QWidget):
         if self._embedded_palette_visible:
             self.tool_palette.move(12, header_h + 10)
         left_x = (12 + self.tool_palette.width() + 8) if self._embedded_palette_visible else 12
-        if self.tool_options_bar.isVisible():
+        if not self.tool_options_bar.isHidden():
             self.tool_options_bar.adjustSize()
             cx = (self.width() - self.tool_options_bar.width()) // 2
             bottom_pad = 44 if self._external_banner_active else 52
             max_x = max(left_x, self.width() - self.tool_options_bar.width() - 12)
             self.tool_options_bar.move(min(max_x, max(left_x, cx)), max(header_h + 10, self.height() - self.tool_options_bar.height() - bottom_pad))
+            self.tool_options_bar.raise_()
         if not self._external_banner_active:
             self.hint.show_text(self.hint.text())
         else:

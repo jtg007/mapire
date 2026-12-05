@@ -331,3 +331,43 @@ def test_multi_select_move_rotate_delete_single_undo():
     controller.undo()
     assert controller.selection_exists(Selection.prop(p1.prop_id))
     assert controller.selection_exists(Selection.prop(p2.prop_id))
+
+
+def test_prop_zone_and_spray_respect_structures_water_and_symmetry_cap():
+    from core import StructureKind, StructurePrefab, point_inside_structure_footprint
+
+    state = _canyon_state_with_terrain()
+    hf = state.terrain_result.heightfield
+    bunker = StructurePrefab(
+        "bk-zone", StructureKind.BUNKER, 0.0, 0.0, yaw_degrees=0.0, length_hu=640.0, width_hu=640.0, height_hu=256.0
+    )
+    zone = PropZone(
+        zone_id="pz-over-bunker",
+        kind=PropZoneKind.FOREST,
+        points=(Point2D(-900.0, -900.0), Point2D(900.0, -900.0), Point2D(900.0, 900.0), Point2D(-900.0, 900.0)),
+        density=1.5,
+    )
+    with_both = replace(state, structures=(bunker,), prop_zones=(zone,))
+    placements = all_prop_placements(with_both, hf, _prop_settings_for(with_both))
+    for p in placements:
+        assert not point_inside_structure_footprint(bunker, p.x, p.y, margin_hu=0.0)
+
+    # Spray with QUAD_XY never truncates mid-symmetry-group (count always divisible by 4 when away from axes)
+    sprayed = generate_spray_props(
+        (Point2D(1600.0, 1200.0), Point2D(2800.0, 2200.0)),
+        radius_hu=640.0,
+        density=2.0,
+        kind_id="tree_small",
+        model_path=None,
+        z_offset_hu=0.0,
+        symmetry_mode=SymmetryMode.QUAD_XY,
+        existing_prop_ids=(),
+        max_new_props=10,
+        seed=17,
+        field=hf,
+        water_level_hu=state.terrain_result.water_level_hu,
+        state=with_both,
+    )
+    assert len(sprayed) % 4 == 0
+    for p in sprayed:
+        assert not point_inside_structure_footprint(bunker, p.x, p.y, margin_hu=0.0)

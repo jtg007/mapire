@@ -49,6 +49,7 @@ from ..vmf.ids import DeterministicIdAllocator
 from ..vmf.writer import format_float
 from .errors import CompileRequestError
 from .process_runner import run_cancellable_process
+from .profiles import CompileProfile, get_compile_profile_spec, parse_compile_profile
 from .results import CompileDiagnostic, CompileResult, CompileStage, DiagnosticSeverity, LightingCompileResult
 from .service import _compiler_subprocess_kwargs, _file_signature, _known_error_diagnostics, _text
 
@@ -65,15 +66,17 @@ class LightingCompileRequest:
     vrad_executable: Path
     game_path: Path
     launcher: tuple[str, ...] = ()
-    # D-115: ``fast`` applies to VVIS only.  VRAD ``-fast`` leaves dark seam lines along every displacement
-    # tile edge (measured, 12 s vs 21 s on the 1024-tile medium map), so VRAD always runs the full pass.
+    # D-115: ``fast`` applies to VVIS only by default; ``vrad_fast`` explicitly opts into
+    # VRAD ``-fast`` (used by the ``Fast Draft`` compile profile for quick layout iterations).
     fast: bool = True
+    vrad_fast: bool = False
     # Compile both LDR and HDR lighting lumps (``-both``, matching official Empires BSPs) so
     # ``env_tonemap_controller`` works in-game while preserving LDR compatibility.
     hdr: bool = True
     # Per-vertex static prop lighting + accurate polygon shadows so embedded cliff/boulder props
     # are lit across their visible surface instead of turning pitch black when their origin sits inside terrain.
     static_prop_lighting: bool = True
+    compile_profile: CompileProfile | None = None
     timeout_seconds: float | None = 1800.0
     working_directory: Path | None = None
 
@@ -94,10 +97,45 @@ class LightingCompileRequest:
             raise CompileRequestError("invalid_timeout", "timeout_seconds must be greater than zero or None")
         if not isinstance(self.fast, bool):
             raise CompileRequestError("invalid_fast_flag", "fast must be a boolean")
+        if not isinstance(self.vrad_fast, bool):
+            raise CompileRequestError("invalid_vrad_fast_flag", "vrad_fast must be a boolean")
         if not isinstance(self.hdr, bool):
             raise CompileRequestError("invalid_hdr_flag", "hdr must be a boolean")
         if not isinstance(self.static_prop_lighting, bool):
             raise CompileRequestError("invalid_static_prop_lighting_flag", "static_prop_lighting must be a boolean")
+        if self.compile_profile is not None and not isinstance(self.compile_profile, CompileProfile):
+            object.__setattr__(self, "compile_profile", parse_compile_profile(self.compile_profile))
+
+    @classmethod
+    def from_profile(
+        cls,
+        profile: CompileProfile | str,
+        *,
+        bsp_path: Path,
+        vvis_executable: Path,
+        vrad_executable: Path,
+        game_path: Path,
+        launcher: tuple[str, ...] = (),
+        timeout_seconds: float | None = 1800.0,
+        working_directory: Path | None = None,
+    ) -> "LightingCompileRequest":
+        """Construct a ``LightingCompileRequest`` from a named ``CompileProfile``."""
+
+        spec = get_compile_profile_spec(profile)
+        return cls(
+            bsp_path=bsp_path,
+            vvis_executable=vvis_executable,
+            vrad_executable=vrad_executable,
+            game_path=game_path,
+            launcher=launcher,
+            fast=spec.vvis_fast,
+            vrad_fast=spec.vrad_fast,
+            hdr=spec.hdr,
+            static_prop_lighting=spec.static_prop_lighting,
+            compile_profile=spec.profile,
+            timeout_seconds=timeout_seconds,
+            working_directory=working_directory,
+        )
 
     @property
     def map_argument(self) -> str:
@@ -107,9 +145,12 @@ class LightingCompileRequest:
 
     def command(self, executable: Path) -> tuple[str, ...]:
         extra: list[str] = []
-        if self.fast and executable == self.vvis_executable:
-            extra.append("-fast")
+        if executable == self.vvis_executable:
+            if self.fast:
+                extra.append("-fast")
         elif executable == self.vrad_executable:
+            if self.vrad_fast:
+                extra.append("-fast")
             if self.hdr:
                 extra.append("-both")
             if self.static_prop_lighting:

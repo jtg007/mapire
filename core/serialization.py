@@ -28,6 +28,7 @@ from .layout import (
 from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, TOPOLOGY_SCHEMA_VERSION, ProjectState
 from .prop_zones import DEFAULT_PROP_ZONE_DENSITY, FoliageEraseStroke, PropZone, PropZoneKind
 from .skybox_settings import SkyboxSettings
+from .structures import StructureKind, StructurePrefab, parse_structure_kind
 from .terrain_settings import SculptKind, SculptStroke, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WalkabilityMode, WallShape
 from .texture_paint import (
     DEFAULT_TEXTURE_PAINT_HARDNESS,
@@ -239,6 +240,46 @@ def _prop_zone_to_dict(zone: PropZone) -> dict[str, Any]:
     return data
 
 
+def _structure_to_dict(structure: StructurePrefab) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": structure.structure_id,
+        "kind": structure.kind.value,
+        "x": structure.x,
+        "y": structure.y,
+        "yaw_degrees": structure.yaw_degrees,
+        "length_hu": structure.length_hu,
+        "width_hu": structure.width_hu,
+        "height_hu": structure.height_hu,
+    }
+    if abs(float(structure.z_offset_hu)) > 1e-9:
+        data["z_offset_hu"] = structure.z_offset_hu
+    if structure.faction is not None:
+        data["faction"] = structure.faction.value
+    return data
+
+
+def _parse_structure(value: Any, path: str) -> StructurePrefab:
+    raw = _mapping(value, path)
+    raw_kind = _required(raw, "kind", path)
+    kind = parse_structure_kind(raw_kind)
+    if kind is None:
+        raise SerializationError("invalid_enum", f"unsupported structure kind {raw_kind!r}", f"{path}.kind")
+    raw_faction = raw.get("faction")
+    faction = _enum(raw_faction, Faction, f"{path}.faction") if raw_faction is not None else None
+    return StructurePrefab(
+        structure_id=_required(raw, "id", path),
+        kind=kind,
+        x=_required(raw, "x", path),
+        y=_required(raw, "y", path),
+        yaw_degrees=raw.get("yaw_degrees", 0.0),
+        length_hu=raw.get("length_hu", 0.0),
+        width_hu=raw.get("width_hu", 0.0),
+        height_hu=raw.get("height_hu", 0.0),
+        z_offset_hu=raw.get("z_offset_hu", 0.0),
+        faction=faction,
+    )
+
+
 def _foliage_erase_stroke_to_dict(stroke: FoliageEraseStroke) -> dict[str, Any]:
     data: dict[str, Any] = {
         "points": [{"x": pt.x, "y": pt.y} for pt in stroke.points],
@@ -318,6 +359,11 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
         **(
             {"foliage_erase_strokes": [_foliage_erase_stroke_to_dict(stroke) for stroke in state.foliage_erase_strokes]}
             if state.foliage_erase_strokes
+            else {}
+        ),
+        **(
+            {"structures": [_structure_to_dict(item) for item in state.structures]}
+            if state.structures
             else {}
         ),
         "junctions": [
@@ -873,6 +919,10 @@ def project_from_dict(payload: object) -> ProjectState:
         foliage_erase_strokes=tuple(
             _parse_foliage_erase_stroke(value, f"foliage_erase_strokes[{index}]")
             for index, value in enumerate(_list(raw.get("foliage_erase_strokes", []), "foliage_erase_strokes"))
+        ),
+        structures=tuple(
+            _parse_structure(value, f"structures[{index}]")
+            for index, value in enumerate(_list(raw.get("structures", []), "structures"))
         ),
         routes=routes,
         terrain_settings=_parse_terrain_settings(
