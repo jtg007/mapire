@@ -215,6 +215,7 @@ class TexturedStructureBatch:
     vertex_count: int
     texture_rgba: np.ndarray | None  # (H, W, 4) uint8
     tint_rgb: tuple[float, float, float]
+    tex_inv_size: tuple[float, float] = (1.0 / 512.0, 1.0 / 512.0)
 
 
 def _append_prism_textured_triangles(
@@ -267,7 +268,7 @@ def build_textured_structure_batches(
     if not structures or field is None or game_dir is None:
         return (), {}
 
-    from source.preview_assets import PropInstance, load_material_textures
+    from source.preview_assets import PropInstance, game_texture_source
     from source.structures_vmf import STRUCTURE_MATERIALS, _resolve_prop_model
 
     selected = set(selected_ids)
@@ -298,7 +299,8 @@ def build_textured_structure_batches(
                 )
             )
 
-    tex_cache: dict[str, np.ndarray | None] = {}
+    tex_source = game_texture_source(game_dir)
+    tex_cache: dict[str, tuple[np.ndarray | None, tuple[float, float]]] = {}
     batches: list[TexturedStructureBatch] = []
     for (role, is_sel), chunks in buckets.items():
         if not chunks:
@@ -306,10 +308,20 @@ def build_textured_structure_batches(
         mat_name, _scale = STRUCTURE_MATERIALS.get(role, STRUCTURE_MATERIALS["concrete_wall"])
         if mat_name not in tex_cache:
             try:
-                loaded = load_material_textures(game_dir, mat_name, max_px=512)
-                tex_cache[mat_name] = loaded[0] if loaded is not None else None
+                mat = tex_source.material(mat_name)
+                base_name = mat.base if mat is not None else mat_name
+                tex = tex_source.texture(base_name, 512)
+                if tex is not None:
+                    rgba_u8 = np.ascontiguousarray(
+                        np.clip(tex.rgba * np.float32(255.0) + np.float32(0.5), 0.0, 255.0).astype(np.uint8)
+                    )
+                    inv_size = (1.0 / max(1, int(tex.full_width)), 1.0 / max(1, int(tex.full_height)))
+                    tex_cache[mat_name] = (rgba_u8, inv_size)
+                else:
+                    tex_cache[mat_name] = (None, (1.0 / 512.0, 1.0 / 512.0))
             except Exception:
-                tex_cache[mat_name] = None
+                tex_cache[mat_name] = (None, (1.0 / 512.0, 1.0 / 512.0))
+        rgba_u8, inv_size = tex_cache[mat_name]
         merged = np.ascontiguousarray(np.concatenate(chunks, axis=0), dtype=np.float32)
         tint = (1.18, 1.04, 0.68) if is_sel else (1.0, 1.0, 1.0)
         batches.append(
@@ -318,8 +330,9 @@ def build_textured_structure_batches(
                 material_name=mat_name,
                 vertices=merged,
                 vertex_count=int(merged.shape[0]),
-                texture_rgba=tex_cache[mat_name],
+                texture_rgba=rgba_u8,
                 tint_rgb=tint,
+                tex_inv_size=inv_size,
             )
         )
     return tuple(batches), prop_groups

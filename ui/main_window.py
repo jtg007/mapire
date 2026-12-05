@@ -3589,6 +3589,9 @@ class MainWindow(QMainWindow):
             self._auto_regen_timer.stop()
             self.map_editor._stop_appearance_fade()
             self.map_editor.cleanup_scene_renderer()
+            if self._viewport_3d is not None:
+                self._viewport_3d._playtest_timer.stop()
+                self._viewport_3d.canvas._cleanup_gl()
             self._regenerate_again_after_finish = False
             self._cancel_active_generation()
             self._cancel_compile()

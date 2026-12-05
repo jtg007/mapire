@@ -1828,14 +1828,13 @@ class _GLCanvas3D(QWidget):
                     if batch.texture_rgba is not None
                     else None
                 )
-                h0, w0 = (batch.texture_rgba.shape[0], batch.texture_rgba.shape[1]) if batch.texture_rgba is not None else (256, 256)
                 self._structure_gl_batches.append(
                     GLVmfMaterialBatch(
                         vbo=vbo,
                         vertex_count=batch.vertex_count,
                         tex0=tex0,
                         tex1=None,
-                        tex0_inv_size=(1.0 / max(1, w0), 1.0 / max(1, h0)),
+                        tex0_inv_size=batch.tex_inv_size,
                         tex1_inv_size=(1.0, 1.0),
                         scale0=1.0,
                         scale1=1.0,
@@ -1928,7 +1927,7 @@ class _GLCanvas3D(QWidget):
         """Compute snapped local shadow frustum for Playtest & close zoom (sharper texel density)."""
 
         if self._playtest_active:
-            eye = self.camera.eye_position()
+            eye = self.camera.eye()
             cx = round(float(eye[0]) / 512.0) * 512.0
             cy = round(float(eye[1]) / 512.0) * 512.0
             r = 4400.0
@@ -2659,7 +2658,12 @@ class _GLCanvas3D(QWidget):
         eye_x, eye_y = float(eye_vec.x()), float(eye_vec.y())
         eye_agl = float(cam_dist)
         if self._terrain_result is not None and self._scene_backend is None:
-            gz_eye = float(self._terrain_result.heightfield.sample_world(eye_x, eye_y))
+            hf = self._terrain_result.heightfield
+            hx = float(hf.world_width_hu) * 0.5
+            hy = float(hf.world_height_hu) * 0.5
+            cx_eye = max(-hx, min(hx, eye_x))
+            cy_eye = max(-hy, min(hy, eye_y))
+            gz_eye = float(hf.sample_world(cx_eye, cy_eye))
             eye_agl = max(0.0, float(eye_vec.z()) / max(0.05, float(self.z_scale)) - gz_eye)
             self._maybe_refresh_local_grass(eye_x, eye_y, eye_agl)
         if (
@@ -2898,11 +2902,19 @@ class _GLCanvas3D(QWidget):
             return
         if not (self._playtest_active or eye_agl < 2600.0):
             return
+        hf = self._terrain_result.heightfield
+        hx = float(hf.world_width_hu) * 0.5
+        hy = float(hf.world_height_hu) * 0.5
+        if abs(eye_x) > hx + 2400.0 or abs(eye_y) > hy + 2400.0:
+            return
         if self._grass_anchor_xy is not None:
             ax, ay = self._grass_anchor_xy
             if math.hypot(eye_x - ax, eye_y - ay) <= 900.0:
                 return
-        snapped = (round(eye_x / 512.0) * 512.0, round(eye_y / 512.0) * 512.0)
+        snapped = (
+            max(-hx, min(hx, round(eye_x / 512.0) * 512.0)),
+            max(-hy, min(hy, round(eye_y / 512.0) * 512.0)),
+        )
         self._grass_anchor_xy = snapped
         st = self._grass_state_ref
         excl_zones = tuple(z for z in st.prop_zones if z.kind.value == "exclusion")

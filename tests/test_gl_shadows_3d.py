@@ -197,3 +197,39 @@ def test_focused_sun_frustum_and_grass_exclusions() -> None:
     for x, y in zip(xs[::18], ys[::18]):
         assert not point_inside_structure_footprint(bunker, float(x), float(y), margin_hu=-24.0)
         assert max(abs(float(x)), abs(float(y))) <= 2460.0
+
+
+def test_desired_shadow_focus_and_textured_structure_batches(tmp_path: Path) -> None:
+    from ui.structure_tool import build_textured_structure_batches
+    from core import StructureKind, StructurePrefab
+
+    app = QApplication.instance() or QApplication([])
+    state = new_project_state()
+    terrain = generate_terrain(state, grid_width=49, grid_height=49)
+    controller = ProjectController(state)
+    vp = TerrainViewport3D(controller)
+    vp.set_scene(state, terrain, MapOverlayFlags())
+    try:
+        # Overview camera (outside map bounds): no local focus cell
+        fc, fr, cell = vp.canvas._desired_shadow_focus()
+        assert fc is None and fr is None and cell is None
+        # Close zoom: valid snapped focus cell
+        vp.canvas.camera.distance_hu = 3200.0
+        fc_z, fr_z, cell_z = vp.canvas._desired_shadow_focus()
+        assert fc_z is not None and fr_z is not None and cell_z is not None
+        # Playtest active: uses camera.eye() without AttributeError
+        vp.canvas._playtest_active = True
+        fc_p, fr_p, cell_p = vp.canvas._desired_shadow_focus()
+        assert fc_p is not None and fr_p == 4400.0 and cell_p is not None
+    finally:
+        vp.close()
+        app.processEvents()
+
+    # build_textured_structure_batches works cleanly with a game_dir (never raises ImportError)
+    fake_game = tmp_path / "empires"
+    fake_game.mkdir()
+    (fake_game / "gameinfo.txt").write_text("gameinfo\n", encoding="utf-8")
+    bridge = StructurePrefab("b1", StructureKind.BRIDGE, 0.0, 0.0, 0.0, 1024.0, 384.0, 256.0)
+    batches, prop_groups = build_textured_structure_batches((bridge,), terrain.heightfield, fake_game)
+    assert len(batches) > 0
+    assert all(len(b.tex_inv_size) == 2 and b.tex_inv_size[0] > 0.0 for b in batches)
