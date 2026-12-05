@@ -27,7 +27,7 @@ Dieses Dokument hält die 4 Punkte aus dem Community-Feedback (Gazyi & Стал�
 * **Warum nicht direkt umsetzbar:** Kollisionsaktive Power-4-Displacements auf dem Spielfeld verursachen in Empires 2.39.4 reproduzierbare `vphysics`/`qhull`-Server-Abstürze beim Laden der Map (`D-101`).
 * **Machbare Alternativen (TODO):**
   * [x] Einstellbare Displacement-Power (`2` / `3`), Ziel-Tilegröße und flache Basis-Brushes (`1–16 HU` statt `1870 HU`, `tools/toolsnodraw` auf Nicht-Displacement-Seiten) fürs Haupt-Terrain *(Stufe 1)*.
-  * [x] Einstellbare Power `2` / `3` / `4` gezielt auf dem kollisionsfreien inneren 3D-Skybox-Naht-Ring (`DISP_FLAGS_NO_COLLISION = 14`) für präzises Naht-Sewing *(Stufe 5)*.
+  * [x] Einstellbare Power `2` / `3` auf dem kollisionsfreien inneren 3D-Skybox-Naht-Ring (`DISP_FLAGS_NO_COLLISION = 14`); Power 4 ist auch dort bewusst gesperrt, weil VBSP beim Vorhandensein eines einzigen Power-4-Displacements global die `LUMP_PHYSDISP`-Kompression abschaltet (`physics 140.2% VERY FULL!`) *(Stufe 5 + DX9-HDR-Audit)*.
   * [ ] Lokale hochauflösende Deko-Displacements ohne Physik-Kollision (`flags = 14`) kombiniert mit darunterliegenden `toolsplayerclip`-Brushes als spätere Option evaluieren.
 
 ---

@@ -138,6 +138,28 @@ def slope_alpha_mask(
     slope_degrees = np.degrees(np.arctan(np.hypot(gradient_x, gradient_y)))
     strength = float(np.clip(fractal_noise_strength, 0.0, 1.5))
     if strength > 0.0:
+        # Bridge single-vertex horizontal walkability stair notches on steep diagonal cliffs
+        # so isolated 1-cell ledges surrounded by >= 4 steep cliff neighbors stay rocky instead
+        # of sprouting sawtooth green triangles mid-cliff. Wide plateaus & floors stay untouched.
+        if slope_degrees.shape[0] >= 3 and slope_degrees.shape[1] >= 3:
+            p_s = np.pad(slope_degrees, 1, mode="edge")
+            nb_stack = np.stack(
+                (
+                    p_s[:-2, :-2],
+                    p_s[:-2, 1:-1],
+                    p_s[:-2, 2:],
+                    p_s[1:-1, :-2],
+                    p_s[1:-1, 2:],
+                    p_s[2:, :-2],
+                    p_s[2:, 1:-1],
+                    p_s[2:, 2:],
+                ),
+                axis=0,
+            )
+            steep_nb_count = np.sum(nb_stack >= 30.0, axis=0)
+            top4_mean = np.mean(np.partition(nb_stack, 4, axis=0)[4:], axis=0)
+            notch_mask = (steep_nb_count >= 4) & (top4_mean >= 32.0)
+            slope_degrees = np.where(notch_mask, np.maximum(slope_degrees, 0.78 * top4_mean), slope_degrees)
         s = int(seed or 0)
         cols, rows = heightfield.grid_width, heightfield.grid_height
         fbm = np.zeros((rows, cols), dtype=np.float64)

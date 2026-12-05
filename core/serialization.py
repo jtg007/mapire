@@ -684,6 +684,9 @@ def project_from_dict(payload: object) -> ProjectState:
         else TerrainAnalysisSettings(max_slope_degrees=45.0)
     )
     minimap_raw = _mapping(raw.get("minimap_settings", {}), "minimap_settings")
+    raw_sky3d_power = raw.get("skybox_3d_inner_power", ProjectState.skybox_3d_inner_power)
+    if isinstance(raw_sky3d_power, int) and not isinstance(raw_sky3d_power, bool) and raw_sky3d_power == 4:
+        raw_sky3d_power = 3
     state = ProjectState(
         map_name=_required(raw, "map_name", "project"),
         map_width_hu=_required(raw, "map_width_hu", "project"),
@@ -696,7 +699,7 @@ def project_from_dict(payload: object) -> ProjectState:
         export_brush_depth_hu=raw.get("export_brush_depth_hu", ProjectState.export_brush_depth_hu),
         skybox_3d_enabled=raw.get("skybox_3d_enabled", ProjectState.skybox_3d_enabled),
         skybox_3d_ridge_scale=raw.get("skybox_3d_ridge_scale", ProjectState.skybox_3d_ridge_scale),
-        skybox_3d_inner_power=raw.get("skybox_3d_inner_power", ProjectState.skybox_3d_inner_power),
+        skybox_3d_inner_power=raw_sky3d_power,
         border_style=_enum(raw.get("border_style", BorderStyle.ROCK_EDGE.value), BorderStyle, "border_style"),
         be_base=_parse_base(_required(bases, "BE", "bases"), Faction.BE, "bases.BE"),
         nf_base=_parse_base(_required(bases, "NF", "bases"), Faction.NF, "bases.NF"),

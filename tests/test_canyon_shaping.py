@@ -92,10 +92,39 @@ def _top_materials(state):
 
 
 def test_path_width_selects_blends_and_paints_alpha(state):
+    from source.terrain_materials import SEAMLESS_DIRT_GRASS_MATERIAL
+
+    assert PROFILE.path_material == SEAMLESS_DIRT_GRASS_MATERIAL
     state = _settings(state, route_path_width_hu=240.0, ground_patch_strength=0.0, route_track_width_hu=0.0)
     materials, tops = _top_materials(state)
     assert materials == {PROFILE.path_material, PROFILE.path_offroad_material}
     assert any(max(map(max, side.displacement.alphas)) == 255 for side in tops)
+    # Shared edges between path_material and path_offroad_material tiles must stitch at alpha=0.
+    by_tile: dict[tuple[int, int], tuple[str, tuple[tuple[int, ...], ...]]] = {}
+    for side in tops:
+        xs = [p.x for p in side.plane]
+        ys = [p.y for p in side.plane]
+        key = (int(round(min(xs))), int(round(min(ys))))
+        by_tile[key] = (side.material, side.displacement.alphas)
+    checked_seams = 0
+    xs_sorted = sorted({k[0] for k in by_tile})
+    ys_sorted = sorted({k[1] for k in by_tile})
+    for xi, x0 in enumerate(xs_sorted):
+        for yi, y0 in enumerate(ys_sorted):
+            mat_a, alphas_a = by_tile[(x0, y0)]
+            if xi + 1 < len(xs_sorted):
+                mat_b, alphas_b = by_tile[(xs_sorted[xi + 1], y0)]
+                if mat_a != mat_b:
+                    assert all(row[-1] == 0 for row in alphas_a)
+                    assert all(row[0] == 0 for row in alphas_b)
+                    checked_seams += 1
+            if yi + 1 < len(ys_sorted):
+                mat_b, alphas_b = by_tile[(x0, ys_sorted[yi + 1])]
+                if mat_a != mat_b:
+                    assert all(v == 0 for v in alphas_a[-1])
+                    assert all(v == 0 for v in alphas_b[0])
+                    checked_seams += 1
+    assert checked_seams > 0
     materials, _ = _top_materials(_settings(state, route_path_width_hu=0.0))
     assert materials == {PROFILE.terrain_material}
 
@@ -302,7 +331,11 @@ def test_outer_wall_behind_bases_has_softer_profile_without_encroaching_on_base_
     wall_rock = behind_be & (z > 100.0) & (to_edge > 400.0)
     assert float((alpha[wall_rock] < 0.92).mean()) >= 0.10
     assert float(alpha[(slope >= 32.0) & wall_rock].min()) >= 0.51
-    assert float(alpha[:, 0].min()) == pytest.approx(1.0, abs=1e-6)
+    # Steep west-rim border vertices keep full rock alpha (moss pockets never break the cliff seam),
+    # while flat green rim segments stay naturally grassy instead of forming a rectangular brown frame.
+    steep_west_border = slope[:, 0] >= 30.0
+    assert np.any(steep_west_border)
+    assert float(alpha[steep_west_border, 0].min()) == pytest.approx(1.0, abs=1e-6)
     # Protected base pads stay flat (<= 1 HU) and all base building footprints continue to fit.
     pad_r = float(state.terrain_settings.base_pad_radius_hu)
     for base in (state.be_base, state.nf_base):

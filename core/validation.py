@@ -571,9 +571,13 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
         issues.append(
             ValidationIssue("invalid_skybox_3d_setting", "skybox_3d_ridge_scale", "must be a finite number in [0.25, 2.5]")
         )
-    if isinstance(state.skybox_3d_inner_power, bool) or state.skybox_3d_inner_power not in (2, 3, 4):
+    if isinstance(state.skybox_3d_inner_power, bool) or state.skybox_3d_inner_power not in (2, 3):
         issues.append(
-            ValidationIssue("invalid_skybox_3d_setting", "skybox_3d_inner_power", "must be 2, 3, or 4")
+            ValidationIssue(
+                "invalid_skybox_3d_setting",
+                "skybox_3d_inner_power",
+                "must be 2 or 3 (Power 4 globally disables VBSP terrain physics compression)",
+            )
         )
     if state.skybox is not None:
         if not isinstance(state.skybox, SkyboxSettings):

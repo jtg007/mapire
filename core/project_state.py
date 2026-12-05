@@ -82,7 +82,7 @@ class ProjectState:
     # Optional 3D skybox horizon ring settings (outside generation_inputs).
     skybox_3d_enabled: bool = True
     skybox_3d_ridge_scale: float = 1.0
-    skybox_3d_inner_power: int = 3  # 2, 3, or 4 (collision-free skybox seam ring)
+    skybox_3d_inner_power: int = 3  # 2 or 3 (Power 4 globally disables VBSP LUMP_PHYSDISP compression)
 
     def __post_init__(self) -> None:
         if isinstance(self.resources, (list, tuple)):

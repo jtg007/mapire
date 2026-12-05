@@ -127,16 +127,16 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
 
         win.skybox_panel.skybox_3d_enabled_check.setChecked(True)
         win.skybox_panel.skybox_3d_ridge_spin.setValue(1.35)
-        p4_idx = win.skybox_panel.skybox_3d_power_combo.findData(4)
-        assert p4_idx >= 0
-        win.skybox_panel.skybox_3d_power_combo.setCurrentIndex(p4_idx)
+        p2_idx = win.skybox_panel.skybox_3d_power_combo.findData(2)
+        assert p2_idx >= 0
+        win.skybox_panel.skybox_3d_power_combo.setCurrentIndex(p2_idx)
         app.processEvents()
         assert ctrl.state.skybox_3d_enabled is True
         assert abs(ctrl.state.skybox_3d_ridge_scale - 1.35) < 1e-6
-        assert ctrl.state.skybox_3d_inner_power == 4
+        assert ctrl.state.skybox_3d_inner_power == 2
         assert win.viewport_3d.canvas._cached_horizon_key[9] is True
         assert abs(win.viewport_3d.canvas._cached_horizon_key[10] - 1.35) < 1e-3
-        assert win.viewport_3d.canvas._cached_horizon_key[11] == 4
+        assert win.viewport_3d.canvas._cached_horizon_key[11] == 2
 
         # Set custom export geometry (outside generation_inputs -> no terrain invalidation)
         ctrl.set_export_geometry_settings(3, 1024.0, 8.0)

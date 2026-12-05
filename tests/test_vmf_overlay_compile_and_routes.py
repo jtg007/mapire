@@ -222,3 +222,34 @@ def test_vmf_2d_route_drawing_via_clicks_and_render(tmp_path: Path) -> None:
         assert not pix.isNull()
     finally:
         win.close()
+
+
+def test_vmf_auto_slope_alpha_preserves_dirt_road_blend_tiles(tmp_path: Path) -> None:
+    """Auto-slope alpha updates rock/cliff blend tiles while leaving flat dirt-road blend tiles intact."""
+    vmf_path = _write_two_tile_disp_vmf(tmp_path / "mixed_road_rock.vmf")
+    # Make tile 1 a dirt-road blend with pre-painted road alpha=255 and tile 2 a rock/grass blend.
+    text = vmf_path.read_text(encoding="utf-8")
+    text = text.replace('"material" "NATURE/BLENDGRASSGRAVEL001A"', '"material" "generic/l01/blend_dirt01grass_01"', 1)
+    text = text.replace('"material" "NATURE/BLENDGRASSGRAVEL001A"', '"material" "terrain_generator/blend_rocklayered01grass_01_seamless"', 1)
+    vmf_path.write_text(text, encoding="utf-8")
+
+    backend = load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False)
+    # Paint road alpha on tile 1 (left, x < 0) and sculpt a steep hill on tile 2 (right, x > 0).
+    assert backend.apply_displacement_stroke("alpha_raise", ((-512.0, 0.0),), radius_hu=420.0, strength=120.0)
+    assert backend.apply_displacement_stroke("raise", ((512.0, 0.0),), radius_hu=380.0, strength=550.0)
+
+    road_patch = next(p for p in backend._disp_engine._patches if "blend_dirt01grass_01" in p.material_name)
+    rock_patch = next(p for p in backend._disp_engine._patches if "rocklayered" in p.material_name)
+    _, _, alphas_before = backend._disp_engine.current_channels_readonly()
+    road_before = alphas_before[road_patch.vertex_start : road_patch.vertex_start + road_patch.vertex_count].copy()
+    assert float(road_before.max()) > 0.20
+
+    updated = backend.apply_auto_slope_alpha(slope_start_deg=8.0, slope_full_deg=22.0, invert=False)
+    assert updated == rock_patch.vertex_count
+
+    _, _, alphas_after = backend._disp_engine.current_channels_readonly()
+    road_after = alphas_after[road_patch.vertex_start : road_patch.vertex_start + road_patch.vertex_count]
+    rock_after = alphas_after[rock_patch.vertex_start : rock_patch.vertex_start + rock_patch.vertex_count]
+    # Road tile dirt alpha is preserved; rock tile steep hill received slope alpha.
+    assert float(road_after.max()) >= float(road_before.max()) - 1e-4
+    assert float(rock_after.max()) > 0.6

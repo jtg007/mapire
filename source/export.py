@@ -349,7 +349,9 @@ def _tile_material(tile, settings: SourceExportSettings, path_mask: HeightField 
         slopes = np.degrees(np.arctan(np.hypot(gx, gy)))
         active = pvals >= 0.10
         check_slope = float(slopes[active].max()) if np.any(active) else float(slopes.max())
-        if check_slope > float(settings.path_max_slope_degrees):
+        steep_frac = float((slopes >= 34.0).mean())
+        road_frac = float((pvals >= 0.35).mean())
+        if check_slope > float(settings.path_max_slope_degrees) or steep_frac > max(road_frac, 0.30):
             return settings.material
     return settings.path_material
 

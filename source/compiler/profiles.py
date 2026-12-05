@@ -31,15 +31,15 @@ class CompileProfileSpec:
 COMPILE_PROFILE_SPECS: dict[CompileProfile, CompileProfileSpec] = {
     CompileProfile.FAST_DRAFT: CompileProfileSpec(
         profile=CompileProfile.FAST_DRAFT,
-        label="Fast Draft (VVIS/VRAD -fast)",
+        label="Fast Draft (VVIS -fast, Seamless HDR)",
         short_label="Fast Draft",
         description=(
-            "Fast iteration preset: runs VVIS -fast and VRAD -fast -both (HDR+LDR) without "
-            "per-vertex static-prop polygon lighting so layout/gameplay changes compile quickly "
-            "with accurate HDR lighting."
+            "Fast iteration preset: runs VVIS -fast and seamless VRAD -both (HDR+LDR) without "
+            "-StaticPropPolys so layout/gameplay changes compile quickly without VRAD -fast "
+            "displacement border seams."
         ),
         vvis_fast=True,
-        vrad_fast=True,
+        vrad_fast=False,
         hdr=True,
         static_prop_lighting=False,
         enable_vis_optimization=True,

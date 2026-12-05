@@ -5,6 +5,26 @@
 
 ---
 
+## 00. Real Empires DX9 HDR In-Game Audit & Seam Continuity Fixes (2026-12-05)
+
+Eine reale Headless-DX9-HDR-Verifikation in Empires (`tools/capture_map_views.py` via `gamescope` + `wine`) auf prozeduralen Karten (`tg_crit_proc`, `tg_crit_canyon_preset`) und einer VMF-Overlay-Karte (`tg_crit_ov_mapire`) deckte vier Compiler-/In-Game-Fehler sowie vier Naht-Artefakte auf, die alle behoben und per DX9-HDR-Screenshots verifiziert wurden:
+
+- **Compiler, Physik & Assets:**
+  - `CompileProfile.FAST_DRAFT` (`source/compiler/profiles.py`): `vrad_fast=False` gesetzt (hält `vvis_fast=True` und ohne `-StaticPropPolys`). Verhindert schwarze Displacement-Randluxel (`49.477` -> `1.899` zero HDR quads; `0` auf dem Canyon-Preset).
+  - `skybox_3d_inner_power` (`core/project_state.py`, `core/validation.py`, `core/terrain/skybox_ring.py`, `core/serialization.py`, `ui/skybox_panel.py`): Auf `(2, 3)` begrenzt (Legacy-JSON `4` wird beim Laden sauber auf `3` geklemmt). Power-4-Displacements in der 3D-Skybox deaktivierten global `LUMP_PHYSDISP` in VBSP und ließen `LUMP_PHYSICS` auf `140,2%` (`5,88 MB`) überlaufen; mit Power 3 sinkt `LUMP_PHYSICS` auf `0,3–0,5%` (`11–19 KB`) bei aktivem `LUMP_PHYSDISP`.
+  - VMF-Overlay `apply_auto_slope_alpha` (`core/scene/vmf_displacements.py`): Überspringt Pfad-/Seabed-Blends (`_is_path_or_seabed_only_material`), sobald Fels-/Klippen-Patches existieren, damit gemalte Feldwege nicht gelöscht werden.
+  - Klippenfelsen (`core/terrain/cliff_escarpment.py`): `CLIFF_FACE_ROCK_MODELS` auf 360°-rundum geschlossene `lake/rocklarge_a/b/c.mdl` umgestellt (keine flachrückigen 500–800-HU-Platten).
+- **Spielwelt- & 3D-Skybox-Naht:**
+  - `EmpiresStarterProfile.path_material` (`source/empires_starter.py`): Von altem Stock-`generic/l01/blend_dirt01grass_01` auf `SEAMLESS_DIRT_GRASS_MATERIAL` umgestellt, mit separater `path_alpha`-Spur, Dual-Blend-Randnaht-Stitching (`alpha=0`), erdigen Steilufer-Bänken sowie Flächenbalance gegen steile Felswände in `source/export.py:_tile_material`.
+  - `_perimeter_rock_alpha_mask` (`source/empires_starter.py`) & `core/terrain/skybox_ring.py`: Bei aktiver 3D-Skybox hangneigungs-gegatet; `shoulder_rock` und `tuck_inside` überschreiben flache grüne Randplateaus nicht mehr zu einem rechteckigen braunen Rahmen (`1:1`-Übernahme von `border_alpha_field` an `dist_out == 0`).
+  - `core/terrain/skybox_ring.py`: Glatte $C^1$-Randneigungs-Fortsetzung (`border_slope_lift`) an steilen Randklippen sowie Vista-Opening-Ausschluss im Makro-Randprofil (`_fill_low_gaps_periodic` & `_safe_border_z`) verhindern horizontale Knicke und Gräben hinter Vista-Flanken.
+  - `source/displacement/alpha.py`: 3×3-Nachbarschafts-Überbrückung in `slope_alpha_mask` entfernt einzelne grüne Sägezahn-Dreiecke auf diagonalen Klippenstufen.
+- **Verifikation:**
+  - `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **1982 passed, 4 skipped, 0 failed**; `core/`-Reinheitsprüfung **0** Verstöße.
+  - Reale Empires-DX9-HDR-Captures (`FINAL_HDR` + `FAST_DRAFT`, `0` VBSP/VVIS/VRAD-Warnungen, `<game>/maps/` sauber).
+
+---
+
 ## 0a. Community-Feedback Stufen 1–5 & Full End-to-End Flow Verification (2026-12-05)
 
 Alle 5 Community-Feedback-Ausbaustufen sowie eine vollständige End-to-End-Simulation des gesamten Programmablaufs wurden umgesetzt und verifiziert:
@@ -13,7 +33,7 @@ Alle 5 Community-Feedback-Ausbaustufen sowie eine vollständige End-to-End-Simul
 - **Stufe 2 — Custom-Heightmap-Präzision & Archetyp-Blend:** Nord-oben-PNG-Ausrichtung, 16-Bit-Präzision & hochauflösendes `257×257`-Sampling, explizites `water_level_hu` sowie `heightmap_blend` in allen Landschafts-Archetypen.
 - **Stufe 3 — 3D-Sculpt-UX & Wireframe:** Inkrementelles 3D-Sculpting unter Erhalt der Spieltextur-Vorschau, 3D-Wireframe-Overlay (`uShowWireframe`, persistent in `QSettings`) und effektive Road-Overlay-Breite in HU im `TexturesPanel`.
 - **Stufe 4 — Gewichtete Prop-Cluster, VPK-Discovery & Klippen-Brush:** Gewichtete `PropMixEntry`-Verhältnisse (`PropMixDialog`, `PropZone.mix`, Spray-Brush), VPK-Static-Prop-Filter (`discover_vpk_static_props`) und dediziertes Klippen-Werkzeug (`SculptKind.CLIFF`, `core/terrain/cliff_escarpment.py`, `propose_cliff_face_rocks`).
-- **Stufe 5 — Konfigurierbare 3D-Skybox & VMF-Overlay-Ausbau:** Einstellbare 3D-Skybox-Berge (`skybox_3d_enabled`, `skybox_3d_ridge_scale`, `skybox_3d_inner_power` bis Power 4), VMF-Overlay Auto-Slope-Blend-Alpha, VMF-Overlay-Straßenrouten (`core/scene/vmf_routes.py`), 3D-VPK-Prop-Picker im VMF-Modus, 1-Klick-VMF-Overlay-Compile, saubere 3D-Horizont-Isolation sowie Live-3D-Sync-, Artefakt-Invalidierungs- und VMF-Route-Banner-Fixes in `ui/main_window.py`.
+- **Stufe 5 — Konfigurierbare 3D-Skybox & VMF-Overlay-Ausbau:** Einstellbare 3D-Skybox-Berge (`skybox_3d_enabled`, `skybox_3d_ridge_scale`, `skybox_3d_inner_power` Power 2–3), VMF-Overlay Auto-Slope-Blend-Alpha, VMF-Overlay-Straßenrouten (`core/scene/vmf_routes.py`), 3D-VPK-Prop-Picker im VMF-Modus, 1-Klick-VMF-Overlay-Compile, saubere 3D-Horizont-Isolation sowie Live-3D-Sync-, Artefakt-Invalidierungs- und VMF-Route-Banner-Fixes in `ui/main_window.py`.
 - **End-to-End-Verifikation:**
   - `tests/test_full_program_flow.py`: Kompletter prozeduraler Lebenszyklus (2D-Layout, Symmetrie, Generation, 3D-Viewport, Live-3D-Skybox/Export-Sync, Sculpt/Cliff/Ramp, Texture-Paint, Prop-Mix/Erase, Bridge-Prefab, Walk/Tank-Playtest, Save/Reload, Minimap/Terrain-VMF/Starter-VMF inkl. Source-Engine-Regeln) sowie VMF-Overlay-Lebenszyklus grün.
   - CLI & Smoke: `./terrain.sh --version`, `./terrain.sh --doctor`, `python -m ui.app --smoke-check` (**PASS**), `tools/release_smoke.py` (**PASS**).

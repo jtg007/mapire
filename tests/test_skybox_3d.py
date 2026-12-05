@@ -249,16 +249,43 @@ def test_perimeter_seam_is_pure_rock_on_both_sides_and_fog_matches_world() -> No
     )
     open_edge = openings[0].edge if openings else None
     edge_map = {"south": alpha[0, :], "north": alpha[-1, :], "west": alpha[:, 0], "east": alpha[:, -1]}
-    # Closed outer borders are 100% rock; the open vista valley blends cleanly to grass.
+    # Steep closed borders reach full rock while open vista valleys blend cleanly to grass.
     for name, edge in edge_map.items():
-        if name != open_edge:
-            assert np.allclose(edge, 1.0, atol=1e-6)
-        else:
-            assert float(edge.min()) < 0.25 and float(edge.max()) == pytest.approx(1.0, abs=1e-6)
+        assert float(edge.max()) == pytest.approx(1.0, abs=1e-6)
+        if name == open_edge:
+            assert float(edge.min()) < 0.25
     doc = build_empires_starter_document(state, terrain, profile).require_document()
     fog = dict(next(e for e in doc.entities if e.classname == "env_fog_controller").properties)
     cam = dict(next(e for e in doc.entities if e.classname == "sky_camera").properties)
-    ring = generate_skybox_ring(terrain.heightfield, seed=state.seed)
+    ring = generate_skybox_ring(
+        terrain.heightfield,
+        seed=state.seed,
+        openings=openings,
+        border_alpha_field=surface.alpha_mask,
+    )
+    # Across every Ring-1 vertex landing on dist_out == 0 (±half_x / ±half_y), 3D-skybox alpha
+    # matches the main-map alpha seamlessly (zero rectangular rock/grass color jump).
+    hx = terrain.heightfield.world_width_hu / 2.0
+    hy = terrain.heightfield.world_height_hu / 2.0
+    max_border_alpha_diff = 0.0
+    checked_border_verts = 0
+    for tile in ring.tiles:
+        if tile.ring_index != 1:
+            continue
+        dim = tile.alpha_0_255.shape[0]
+        xs = np.linspace(tile.min_x_hu, tile.max_x_hu, dim)
+        ys = np.linspace(tile.min_y_hu, tile.max_y_hu, dim)
+        for iy, yv in enumerate(ys):
+            for ix, xv in enumerate(xs):
+                on_x = abs(abs(xv) - hx) < 1e-3 and abs(yv) <= hy + 1e-3
+                on_y = abs(abs(yv) - hy) < 1e-3 and abs(xv) <= hx + 1e-3
+                if on_x or on_y:
+                    main_a = float(surface.alpha_mask.sample_world(float(np.clip(xv, -hx, hx)), float(np.clip(yv, -hy, hy))))
+                    sky_a = float(tile.alpha_0_255[iy, ix]) / 255.0
+                    max_border_alpha_diff = max(max_border_alpha_diff, abs(sky_a - main_a))
+                    checked_border_verts += 1
+    assert checked_border_verts >= 100
+    assert max_border_alpha_diff <= 0.08
     map_diag = float(np.hypot(terrain.heightfield.world_width_hu, terrain.heightfield.world_height_hu))
     sky_outer_radius = float(np.hypot(ring.outer_half_x_hu, ring.outer_half_y_hu))
     assert cam["fogcolor"] == fog["fogcolor"] == profile.fog_color
@@ -712,15 +739,20 @@ def test_skybox_ocean_covers_every_submerged_tile_outside_the_map(open_edges) ->
         assert any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, x1, y0, y1 in boxes), (cx, cy)
 
 
-def test_skybox_3d_inner_ring_power4_no_collision_and_undivided_fog() -> None:
-    """Power-4 inner seam ring uses 17x17 vertices, flags=14 (no collision), and undivided sky_camera fog."""
-    from core import SetSkybox3DSettings
+def test_skybox_3d_inner_ring_power_options_reject_power4_and_undivided_fog() -> None:
+    """Inner seam ring allows Power 2/3 with flags=14 (no collision), rejects Power 4 (disables VBSP PHYSDISP), and keeps undivided sky_camera fog."""
+    from core import CoreError, SetSkybox3DSettings
     from source.skybox_assets import starter_profile_for_state
 
     canyon_state, terrain = _canyon_project()
-    base = SetSkybox3DSettings(enabled=True, ridge_scale=1.25, inner_power=4).apply(canyon_state)
+    with pytest.raises(CoreError):
+        SetSkybox3DSettings(enabled=True, ridge_scale=1.25, inner_power=4).apply(canyon_state)
+    with pytest.raises(ValueError):
+        SkyboxRingSettings(inner_ring_power=4)
+
+    base = SetSkybox3DSettings(enabled=True, ridge_scale=1.25, inner_power=2).apply(canyon_state)
     field = terrain.heightfield
-    ring_settings = SkyboxRingSettings(inner_ring_power=4)
+    ring_settings = SkyboxRingSettings(inner_ring_power=2)
     geometry = build_skybox_3d(
         field,
         seed=base.seed,
@@ -736,18 +768,18 @@ def test_skybox_3d_inner_ring_power4_no_collision_and_undivided_fog() -> None:
     )
     ring1_tiles = [t for t in geometry.ring.tiles if t.ring_index == 1]
     ring2_tiles = [t for t in geometry.ring.tiles if t.ring_index == 2]
-    assert ring1_tiles and all(t.power == 4 and t.heights_hu.shape == (17, 17) for t in ring1_tiles)
+    assert ring1_tiles and all(t.power == 2 and t.heights_hu.shape == (5, 5) for t in ring1_tiles)
     assert ring2_tiles and all(t.power == 3 and t.heights_hu.shape == (9, 9) for t in ring2_tiles)
 
     disp_faces = [s for solid in geometry.solids for s in solid.sides if s.displacement is not None]
     assert disp_faces
-    assert any(s.displacement.power == 4 for s in disp_faces)
+    assert all(s.displacement.power in (2, 3) for s in disp_faces)
     assert all(s.displacement.flags == DISP_FLAGS_NO_COLLISION for s in disp_faces)
 
     # Full starter export: sky_camera fog matches env_fog_controller undivided & farz >= 49152.
     profile = starter_profile_for_state(base, prop_density=0.0)
     assert profile.enable_3d_skybox is True
-    assert profile.skybox_3d_inner_power == 4
+    assert profile.skybox_3d_inner_power == 2
     vmf = build_empires_starter_document(base, terrain, profile=profile).require_document()
     fog_ent = next(e for e in vmf.entities if e.classname == "env_fog_controller")
     sky_cam = next(e for e in vmf.entities if e.classname == "sky_camera")
@@ -770,15 +802,20 @@ def test_skybox_3d_settings_command_serialization_and_disable() -> None:
     assert "skybox_3d_ridge_scale" not in default_dict
     assert "skybox_3d_inner_power" not in default_dict
 
-    updated = SetSkybox3DSettings(enabled=False, ridge_scale=1.6, inner_power=4).apply(default_state)
+    updated = SetSkybox3DSettings(enabled=False, ridge_scale=1.6, inner_power=2).apply(default_state)
     payload = project_to_dict(updated)
     assert payload["skybox_3d_enabled"] is False
     assert payload["skybox_3d_ridge_scale"] == pytest.approx(1.6)
-    assert payload["skybox_3d_inner_power"] == 4
+    assert payload["skybox_3d_inner_power"] == 2
     restored = project_from_dict(payload)
     assert restored.skybox_3d_enabled is False
     assert restored.skybox_3d_ridge_scale == pytest.approx(1.6)
-    assert restored.skybox_3d_inner_power == 4
+    assert restored.skybox_3d_inner_power == 2
+
+    # Legacy saved projects with inner_power=4 gracefully clamp to 3 on load.
+    legacy_payload = dict(payload)
+    legacy_payload["skybox_3d_inner_power"] = 4
+    assert project_from_dict(legacy_payload).skybox_3d_inner_power == 3
 
     profile = starter_profile_for_state(updated, prop_density=0.0)
     assert profile.enable_3d_skybox is False
@@ -789,3 +826,113 @@ def test_skybox_3d_settings_command_serialization_and_disable() -> None:
     assert fog_kv["fogenable"] == "1"
     assert fog_kv["spawnflags"] == "1"
     assert float(fog_kv["farz"]) >= 49152.0
+
+
+def test_skybox_seam_c1_slope_and_green_plateau_alpha_continuity() -> None:
+    """Verify: (1) flat green rim plateaus stay grassy across dist_out == 0 with zero brown frame,
+    (2) steep walls hitting the border continue climbing with C1 slope continuity (no 0-deg shelf),
+    and (3) high plateaus flanking a VistaOpening weld flush with no downward border trench."""
+    from dataclasses import replace
+    from core import (
+        Base,
+        EndpointKind,
+        Faction,
+        Point2D,
+        ProjectState,
+        Resource,
+        Route,
+        RouteEndpoint,
+        RouteType,
+        TerrainSettings,
+        TerrainStyle,
+    )
+    from source.empires_starter import _canyon_openings_for_state, starter_surface
+
+    be = Base(Faction.BE, -4096.0, 0.0)
+    nf = Base(Faction.NF, 4096.0, 0.0)
+    res_be = Resource("res_be", -1536.0, -1536.0)
+    res_nf = Resource("res_nf", 1536.0, 1536.0)
+    main_route = Route(
+        "r_main",
+        RouteType.MAIN,
+        (Point2D(-4096.0, 0.0), Point2D(0.0, 384.0), Point2D(4096.0, 0.0)),
+        1024.0,
+        start_endpoint=RouteEndpoint(EndpointKind.BASE, Faction.BE.value),
+        end_endpoint=RouteEndpoint(EndpointKind.BASE, Faction.NF.value),
+    )
+    side_be = Route(
+        "r_side_be",
+        RouteType.SIDE,
+        (Point2D(-4096.0, 0.0), Point2D(-1536.0, -1536.0)),
+        768.0,
+        start_endpoint=RouteEndpoint(EndpointKind.BASE, Faction.BE.value),
+        end_endpoint=RouteEndpoint(EndpointKind.RESOURCE, "res_be"),
+    )
+    side_nf = Route(
+        "r_side_nf",
+        RouteType.SIDE,
+        (Point2D(4096.0, 0.0), Point2D(1536.0, 1536.0)),
+        768.0,
+        start_endpoint=RouteEndpoint(EndpointKind.BASE, Faction.NF.value),
+        end_endpoint=RouteEndpoint(EndpointKind.RESOURCE, "res_nf"),
+    )
+    st = ProjectState(
+        map_name="seam_c1_check",
+        map_width_hu=12288.0,
+        map_height_hu=8192.0,
+        seed=42,
+        be_base=be,
+        nf_base=nf,
+        resources=(res_be, res_nf),
+        routes=(main_route, side_be, side_nf),
+        terrain_settings=TerrainSettings(
+            style=TerrainStyle.CANYON,
+            terrain_height_hu=1024.0,
+            route_path_width_hu=512.0,
+        ),
+    )
+    terrain = generate_terrain(st)
+    st = replace(st, terrain_result=terrain)
+    field = terrain.heightfield
+    profile = EmpiresStarterProfile(prop_density=0.0, enable_3d_skybox=True)
+    surface = starter_surface(st, field, profile)
+    assert surface.alpha_mask is not None
+    openings = _canyon_openings_for_state(st, field)
+    ring = generate_skybox_ring(
+        field,
+        seed=st.seed,
+        settings=SkyboxRingSettings(inner_ring_power=3),
+        openings=openings,
+        border_alpha_field=surface.alpha_mask,
+    )
+    hx = field.world_width_hu / 2.0
+    hy = field.world_height_hu / 2.0
+
+    # 1. Flat green rim plateau at East y=-2500 stays grassy (< 0.15) on BOTH sides of x = +hx.
+    main_plateau_a = float(surface.alpha_mask.sample_world(hx, -2500.0))
+    assert main_plateau_a < 0.15
+    east_plateau_tile = next(
+        t
+        for t in ring.tiles
+        if t.ring_index == 1 and t.min_x_hu <= hx <= t.max_x_hu and t.min_y_hu <= -2500.0 <= t.max_y_hu
+    )
+    dim = east_plateau_tile.alpha_0_255.shape[0]
+    border_col = (dim - 1) // 4
+    xs = np.linspace(east_plateau_tile.min_x_hu, east_plateau_tile.max_x_hu, dim)
+    assert xs[border_col] == pytest.approx(hx, abs=1e-4)
+    ys = np.linspace(east_plateau_tile.min_y_hu, east_plateau_tile.max_y_hu, dim)
+    iy = int(np.argmin(np.abs(ys - (-2500.0))))
+    assert float(east_plateau_tile.alpha_0_255[iy, border_col]) / 255.0 < 0.15
+
+    # 2. Steep cliff wall hitting East border at y=0 continues climbing across dist_out == 0 (C1 continuity).
+    z_edge = float(field.sample_world(hx, 0.0))
+    z_out_256 = float(ring.sample_heights(np.array([hx + 256.0]), np.array([0.0]))[0])
+    assert z_out_256 > z_edge + 120.0
+
+    # 3. High plateau at North border flanking the vista opening (x=2000, y=+hy) welds flush
+    #    and does not drop into a trench behind the rim.
+    z_north_rim = float(field.sample_world(2000.0, hy))
+    z_north_sky_0 = float(ring.sample_heights(np.array([2000.0]), np.array([hy]))[0])
+    z_north_sky_512 = float(ring.sample_heights(np.array([2000.0]), np.array([hy + 512.0]))[0])
+    assert abs(z_north_sky_0 - z_north_rim) <= 2.0
+    assert z_north_sky_512 >= z_north_rim - 40.0

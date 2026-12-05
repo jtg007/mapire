@@ -543,10 +543,11 @@ class SkyboxPanel(QWidget):
         self.skybox_3d_power_combo = QComboBox(sky3d_group)
         self.skybox_3d_power_combo.addItem("Power 2 (5×5)", 2)
         self.skybox_3d_power_combo.addItem("Power 3 (9×9 · Default)", 3)
-        self.skybox_3d_power_combo.addItem("Power 4 (17×17 · High seam precision)", 4)
         self.skybox_3d_power_combo.setCurrentIndex(1)
         self.skybox_3d_power_combo.setToolTip(
-            "Displacement power for the collision-free inner 3D-skybox seam ring (Ring 1, flags=14)."
+            "Displacement power for the collision-free inner 3D-skybox seam ring (Ring 1, flags=14). "
+            "Power 4 is excluded because VBSP globally disables map-wide terrain physics compression (LUMP_PHYSDISP) "
+            "whenever any Power-4 displacement exists in the map."
         )
         sky3d_form.addRow(
             inspector_field_label(sky3d_group, "Seam power", min_width=86),

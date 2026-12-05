@@ -61,13 +61,13 @@ def test_compile_profiles_001_fast_draft_vs_final_hdr_flags(tmp_path: Path) -> N
     )
     assert draft.compile_profile is CompileProfile.FAST_DRAFT
     assert draft.fast is True
-    assert draft.vrad_fast is True
+    assert draft.vrad_fast is False
     assert draft.hdr is True
     assert draft.static_prop_lighting is False
     draft_vvis = draft.command(vvis)
     draft_vrad = draft.command(vrad)
     assert "-fast" in draft_vvis
-    assert "-fast" in draft_vrad
+    assert "-fast" not in draft_vrad
     assert "-both" in draft_vrad
     assert "-StaticPropPolys" not in draft_vrad
 

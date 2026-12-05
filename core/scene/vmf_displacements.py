@@ -45,6 +45,14 @@ def _smoothstep(t: np.ndarray) -> np.ndarray:
     return c * c * (3.0 - 2.0 * c)
 
 
+def _is_path_or_seabed_only_material(material_name: str) -> bool:
+    """Return True for road/path/seabed blend materials whose alpha encodes flat roads/beaches rather than cliff rock."""
+    low = material_name.lower()
+    if "rock" in low or "cliff" in low:
+        return False
+    return any(tok in low for tok in ("dirt", "road", "track", "sand", "mud", "gravel", "beach"))
+
+
 class VmfDisplacementEngine:
     """Fast pure-NumPy displacement sculpting, alpha painting & seam-stitching engine."""
 
@@ -336,6 +344,14 @@ class VmfDisplacementEngine:
         span = max(hi - lo, 1e-3)
 
         target_vidx = self._disp_vidx
+        eligible_patch_ids = {
+            i for i, p in enumerate(self._patches) if not _is_path_or_seabed_only_material(p.material_name)
+        }
+        if eligible_patch_ids and len(eligible_patch_ids) < len(self._patches):
+            p_ids = self._vert_to_patch[target_vidx]
+            keep = np.isin(p_ids, list(eligible_patch_ids))
+            if np.any(keep):
+                target_vidx = target_vidx[keep]
         if min_z_hu is not None or max_z_hu is not None:
             zs = self._verts[target_vidx, 2]
             mask = np.ones(zs.shape, dtype=bool)

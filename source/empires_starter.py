@@ -221,7 +221,7 @@ class EmpiresStarterProfile:
     # visible paths (``route_path_width_hu`` > 0) or tracks (``route_track_width_hu`` > 0).
     # Custom ``$seamless_scale`` VMT wraps the stock ``blend_rocklayered01grass_01`` VTFs without
     # vertical cliff stretching and is packed into the BSP pakfile (D-152).
-    path_material: str = "generic/l01/blend_dirt01grass_01"
+    path_material: str = SEAMLESS_DIRT_GRASS_MATERIAL
     path_offroad_material: str = SEAMLESS_CLIFF_GRASS_MATERIAL
     ground_dirt_material: str = SEAMLESS_DIRT_GRASS_MATERIAL
     # Classic maps can spawn directly at the faction Barracks.  A positive
@@ -689,18 +689,65 @@ class StarterSurface:
 def _perimeter_rock_alpha_mask(
     field: HeightField,
     openings: tuple[VistaOpening, ...] = (),
+    *,
+    seamless_3d_skybox: bool = False,
 ) -> HeightField:
-    """Blend the outer closed canyon crest strip to cliff rock while keeping open vista valleys grassy."""
+    """Blend the outer closed canyon crest strip to cliff rock while keeping open vista valleys grassy.
+
+    When ``seamless_3d_skybox`` is True, the perimeter boost is gated by actual border terrain slope
+    (local or 256-HU inward outward-climbing slope) so flat green rim plateaus remain lush grass across
+    the map boundary instead of forming a rectangular brown rock frame, while steep cliffs stay rock.
+    """
 
     xs = np.linspace(-field.world_width_hu / 2.0, field.world_width_hu / 2.0, field.grid_width)
     ys = np.linspace(-field.world_height_hu / 2.0, field.world_height_hu / 2.0, field.grid_height)
     grid_x, grid_y = np.meshgrid(xs, ys)
-    to_edge = np.minimum(field.world_width_hu / 2.0 - np.abs(grid_x), field.world_height_hu / 2.0 - np.abs(grid_y))
+    hx = field.world_width_hu / 2.0
+    hy = field.world_height_hu / 2.0
+    to_edge = np.minimum(hx - np.abs(grid_x), hy - np.abs(grid_y))
     min_dim = min(field.world_width_hu, field.world_height_hu)
     crest = min(256.0, 0.03 * min_dim)
     fade = min(384.0, 0.045 * min_dim)
     t = np.clip(1.0 - (to_edge - crest) / max(fade, 1.0), 0.0, 1.0)
     values = t * t * (3.0 - 2.0 * t)
+    if seamless_3d_skybox:
+        arr = np.asarray(field.values, dtype=np.float64)
+        rows, cols = arr.shape
+        gy, gx = np.gradient(
+            arr,
+            field.world_height_hu / max(rows - 1, 1),
+            field.world_width_hu / max(cols - 1, 1),
+        )
+        slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+        # Smooth outward normal near the 4 borders to measure inward-to-border climbing slope over 256 HU.
+        def _ss(v: np.ndarray) -> np.ndarray:
+            c = np.clip(v, 0.0, 1.0)
+            return c * c * (3.0 - 2.0 * c)
+
+        ox = _ss((grid_x - (hx - 512.0)) / 512.0) - _ss(((-hx + 512.0) - grid_x) / 512.0)
+        oy = _ss((grid_y - (hy - 512.0)) / 512.0) - _ss(((-hy + 512.0) - grid_y) / 512.0)
+        onorm = np.maximum(np.hypot(ox, oy), 1e-6)
+        ux = ox / onorm
+        uy = oy / onorm
+        probe_hu = 256.0
+        in_x = grid_x - ux * probe_hu
+        in_y = grid_y - uy * probe_hu
+        fx = np.clip((in_x + hx) / max(field.world_width_hu, 1.0) * (cols - 1), 0.0, float(cols - 1))
+        fy = np.clip((in_y + hy) / max(field.world_height_hu, 1.0) * (rows - 1), 0.0, float(rows - 1))
+        x0 = np.minimum(np.floor(fx).astype(np.int64), max(cols - 2, 0))
+        y0 = np.minimum(np.floor(fy).astype(np.int64), max(rows - 2, 0))
+        x1 = np.minimum(x0 + 1, cols - 1)
+        y1 = np.minimum(y0 + 1, rows - 1)
+        tx = fx - x0
+        ty = fy - y0
+        z_in = (
+            (arr[y0, x0] * (1.0 - tx) + arr[y0, x1] * tx) * (1.0 - ty)
+            + (arr[y1, x0] * (1.0 - tx) + arr[y1, x1] * tx) * ty
+        )
+        inward_slope_deg = np.degrees(np.arctan(np.maximum(arr - z_in, 0.0) / probe_hu))
+        eff_slope = np.maximum(slope_deg, inward_slope_deg)
+        slope_gate = _ss((eff_slope - 18.0) / 12.0)
+        values = values * slope_gate
     if openings:
         cut = vista_opening_mask(grid_x, grid_y, field.world_width_hu, field.world_height_hu, openings)
         values = values * (1.0 - cut)
@@ -840,16 +887,39 @@ def starter_surface(
         alpha_mask = patches if alpha_mask is None else combine_alpha_masks(patches, alpha_mask)
     path_width = float(project_state.terrain_settings.route_path_width_hu)
     path_mask = None
+    initial_path_alpha: HeightField | None = None
     if path_width > 0.0 and (look is None or look.track_overlay_mode != "none"):
-        path_mask = route_alpha_mask(
+        raw_path_mask = route_alpha_mask(
             field, project_state.routes, core_width_hu=path_width,
             fade_width_hu=path_width * PATH_FADE_PER_WIDTH, endpoint_points=endpoint_points(project_state),
             jitter_hu=float(project_state.terrain_settings.route_path_jitter_hu), seed=project_state.seed,
         )
-        alpha_mask = path_mask if alpha_mask is None else combine_alpha_masks(path_mask, alpha_mask)
+        p_gy, p_gx = np.gradient(
+            np.asarray(field.values, dtype=np.float64),
+            field.world_height_hu / max(field.grid_height - 1, 1),
+            field.world_width_hu / max(field.grid_width - 1, 1),
+        )
+        p_slope_deg = np.degrees(np.arctan(np.hypot(p_gx, p_gy)))
+        p_flat_gate = np.clip((26.0 - p_slope_deg) / 8.0, 0.0, 1.0)
+        flat_road_vals = np.asarray(raw_path_mask.values, dtype=np.float64) * p_flat_gate
+        path_mask = HeightField(
+            flat_road_vals,
+            field.world_width_hu,
+            field.world_height_hu,
+        )
+        p_steep_earth = 0.88 * np.clip((p_slope_deg - 28.0) / 14.0, 0.0, 1.0)
+        initial_path_alpha = HeightField(
+            np.maximum(flat_road_vals, p_steep_earth),
+            field.world_width_hu,
+            field.world_height_hu,
+        )
     perimeter_rock: HeightField | None = None
     if style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
-        perimeter_rock = _perimeter_rock_alpha_mask(field, _canyon_openings_for_state(project_state, field))
+        perimeter_rock = _perimeter_rock_alpha_mask(
+            field,
+            _canyon_openings_for_state(project_state, field),
+            seamless_3d_skybox=bool(profile.enable_3d_skybox),
+        )
         alpha_mask = perimeter_rock if alpha_mask is None else combine_alpha_masks(alpha_mask, perimeter_rock)
     beach_sand_mask: HeightField | None = None
     if water_level_hu is not None:
@@ -867,7 +937,7 @@ def starter_surface(
     surface_material = profile.terrain_material if track_width <= 0.0 else profile.path_offroad_material
     dirt_mask: HeightField | None = None
     dirt_material: str | None = None
-    path_alpha: HeightField | None = None
+    path_alpha: HeightField | None = initial_path_alpha
     wear_scale = float(look.route_base_wear) if look is not None else 1.0
     if water_level_hu is not None and path_mask is None:
         # On Coast/Islands, beach/submerged tiles use ``blend_coast_sand_grass_seamless`` with their OWN
@@ -1015,6 +1085,13 @@ def starter_surface(
                     else profile.ground_dirt_material
                 )
             )
+    if (
+        resolved_path_mask is not None
+        and slots is None
+        and resolved_main == profile.terrain_material
+        and resolved_path_material == profile.ground_dirt_material
+    ):
+        resolved_main = profile.path_offroad_material
     if slots is not None:
         if slots.main_material is not None:
             resolved_main = resolve_seamless_material(
@@ -1426,7 +1503,6 @@ def build_empires_starter_document(
             path_max_slope_degrees=32.0 if (
                 surface.path_material is not None
                 and surface.water_level_hu is None
-                and float(project_state.terrain_settings.route_path_width_hu) <= 0.0
             ) else None,
             seabed_material=surface.seabed_material,
             seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,
@@ -2124,7 +2200,6 @@ def build_styled_terrain_vmf_document(
             path_max_slope_degrees=32.0 if (
                 surface.path_material is not None
                 and surface.water_level_hu is None
-                and float(project_state.terrain_settings.route_path_width_hu) <= 0.0
             ) else None,
             seabed_material=surface.seabed_material,
             seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,

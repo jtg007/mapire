@@ -76,8 +76,8 @@ class SkyboxRingSettings:
         for name, value in (("inner_segments_x", self.inner_segments_x), ("inner_segments_y", self.inner_segments_y)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 2:
                 raise ValueError(f"{name} must be an integer >= 2")
-        if isinstance(self.inner_ring_power, bool) or not isinstance(self.inner_ring_power, int) or self.inner_ring_power not in (2, 3, 4):
-            raise ValueError("inner_ring_power must be 2, 3, or 4")
+        if isinstance(self.inner_ring_power, bool) or not isinstance(self.inner_ring_power, int) or self.inner_ring_power not in (2, 3):
+            raise ValueError("inner_ring_power must be 2 or 3 (Power 4 globally disables VBSP terrain physics compression)")
         if not self.ring_widths_hu or len(self.ring_widths_hu) > 4:
             raise ValueError("ring_widths_hu must contain 1 to 4 positive ring widths")
         widths = tuple(float(w) for w in self.ring_widths_hu)
@@ -485,9 +485,22 @@ def _build_ring_eval_context(
         macro_perim_ring = _circular_gaussian_1d(raw_perim_z, sigma_bins=11.0)
         ultra_perim_ring = _circular_gaussian_1d(raw_perim_z, sigma_bins=28.0)
     else:
-        # Exclude deep vista-pass notches from the high-cliff macro envelope so cliffs flanking
-        # a vista opening stay elevated instead of dropping into a step right behind the border.
-        high_mask = raw_perim_z > (floor_ref_z + 240.0)
+        # Exclude deep vista-pass notches (including mid-height pass shoulders and opening transition
+        # bands) from the high-cliff macro envelope so cliffs/plateaus flanking a vista opening stay
+        # elevated instead of dropping into a step/trench right behind the border.
+        in_open_perim = np.zeros(n_perim, dtype=bool)
+        for op in openings:
+            span = op.half_width_hu + 0.85 * op.transition_hu
+            if op.edge == "north":
+                in_open_perim |= (perim_y >= half_y - 1.0) & (np.abs(perim_x - op.center_hu) <= span)
+            elif op.edge == "south":
+                in_open_perim |= (perim_y <= -half_y + 1.0) & (np.abs(perim_x - op.center_hu) <= span)
+            elif op.edge == "east":
+                in_open_perim |= (perim_x >= half_x - 1.0) & (np.abs(perim_y - op.center_hu) <= span)
+            else:
+                in_open_perim |= (perim_x <= -half_x + 1.0) & (np.abs(perim_y - op.center_hu) <= span)
+        high_thresh = max(floor_ref_z + 240.0, floor_ref_z + 0.62 * max(anchor_border_z - floor_ref_z, 0.0))
+        high_mask = (raw_perim_z > high_thresh) & (~in_open_perim)
         filled_perim = _fill_low_gaps_periodic(raw_perim_z, high_mask) if openings else raw_perim_z
         macro_perim_ring = _circular_gaussian_1d(filled_perim, sigma_bins=11.0)
         ultra_perim_ring = _circular_gaussian_1d(filled_perim, sigma_bins=28.0)
@@ -661,7 +674,7 @@ def _build_ring_eval_context(
                 dist_out_edge = np.maximum(0.0, wy - half_y)
                 in_side = wy >= half_y - overlap - 64.0
                 bend = (
-                    2600.0 * np.sin(dist_out_edge / 4200.0)
+                    2600.0 * np.sin(dist_out_edge / 4200.0) * _smoothstep(dist_out_edge / 1800.0)
                     + 1900.0 * (n_meander - 0.5) * _smoothstep(dist_out_edge / 2600.0)
                 )
                 along = np.abs(wx - (opening.center_hu + bend))
@@ -669,7 +682,7 @@ def _build_ring_eval_context(
                 dist_out_edge = np.maximum(0.0, -wy - half_y)
                 in_side = wy <= -half_y + overlap + 64.0
                 bend = (
-                    2600.0 * np.sin(dist_out_edge / 4200.0)
+                    2600.0 * np.sin(dist_out_edge / 4200.0) * _smoothstep(dist_out_edge / 1800.0)
                     + 1900.0 * (n_meander - 0.5) * _smoothstep(dist_out_edge / 2600.0)
                 )
                 along = np.abs(wx - (opening.center_hu - bend))
@@ -677,7 +690,7 @@ def _build_ring_eval_context(
                 dist_out_edge = np.maximum(0.0, wx - half_x)
                 in_side = wx >= half_x - overlap - 64.0
                 bend = (
-                    2600.0 * np.sin(dist_out_edge / 4200.0)
+                    2600.0 * np.sin(dist_out_edge / 4200.0) * _smoothstep(dist_out_edge / 1800.0)
                     + 1900.0 * (n_meander - 0.5) * _smoothstep(dist_out_edge / 2600.0)
                 )
                 along = np.abs(wy - (opening.center_hu + bend))
@@ -685,19 +698,20 @@ def _build_ring_eval_context(
                 dist_out_edge = np.maximum(0.0, -wx - half_x)
                 in_side = wx <= -half_x + overlap + 64.0
                 bend = (
-                    2600.0 * np.sin(dist_out_edge / 4200.0)
+                    2600.0 * np.sin(dist_out_edge / 4200.0) * _smoothstep(dist_out_edge / 1800.0)
                     + 1900.0 * (n_meander - 0.5) * _smoothstep(dist_out_edge / 2600.0)
                 )
                 along = np.abs(wy - (opening.center_hu - bend))
 
-            jag_ramp = _smoothstep((dist_out_edge - 128.0) / 1100.0)
+            jag_ramp = _smoothstep((dist_out_edge - 128.0) / 1200.0)
             width_here = np.maximum(
-                opening.half_width_hu * 0.95 + 0.18 * np.minimum(dist_out_edge, 12000.0) + gorge_crag * jag_ramp,
+                opening.half_width_hu + (0.18 * np.minimum(dist_out_edge, 12000.0) + gorge_crag) * jag_ramp,
                 320.0,
             )
+            trans_mod = (1.0 - jag_ramp) + (0.65 + 0.70 * n_gorge_mid) * jag_ramp
             trans_here = np.maximum(
-                (opening.transition_hu * 1.15 + 0.24 * np.minimum(dist_out_edge, 13000.0))
-                * (0.65 + 0.70 * n_gorge_mid),
+                (opening.transition_hu + (opening.transition_hu * 0.15 + 0.24 * np.minimum(dist_out_edge, 13000.0)) * jag_ramp)
+                * trans_mod,
                 384.0,
             )
             tw = np.clip((along - width_here) / trans_here, 0.0, 1.0)
@@ -720,7 +734,8 @@ def _build_ring_eval_context(
         z_min = z_center
         for dx, dy in ((-320.0, 0.0), (320.0, 0.0), (0.0, -320.0), (0.0, 320.0)):
             z_min = np.minimum(z_min, _sample_field_vectorized(field, wx + dx, wy + dy))
-        valley = _vista_valley_weight(wx, wy) * out_t
+        high_center_lock = _smoothstep(((z_center - floor_ref_z) - 320.0) / 340.0)
+        valley = _vista_valley_weight(wx, wy) * out_t * (1.0 - high_center_lock)
         return z_center * (1.0 - valley) + z_min * valley
 
     def _eval_raw_elevation(
@@ -819,7 +834,12 @@ def _build_ring_eval_context(
         # floor (Canyon rims, Coast inland cliffs, Highlands/Mesa rims); 0 in low flat vista valleys,
         # low coastal beaches/meadows, open sea, and flat synthetic heightfields.
         cliff_above_floor = edge_z - floor_ref_z
-        high_cliff_w = _smoothstep((cliff_above_floor - 320.0) / 340.0) * (1.0 - valley) * (1.0 - sea_w)
+        high_cliff_raw = _smoothstep((cliff_above_floor - 320.0) / 340.0) * (1.0 - sea_w)
+        # Never let a vista-pass lateral feather or meander drag down an adjacent high plateau/cliff rim
+        # near the map border into a vertical step or trench.
+        near_border_cliff_lock = high_cliff_raw * (1.0 - _smoothstep((dist_out - 900.0) / 2000.0))
+        valley = valley * (1.0 - near_border_cliff_lock)
+        high_cliff_w = high_cliff_raw * (1.0 - valley)
 
         # Hidden Lip ("Verdeckte Horizont-Naht"):
         # Applied ONLY locally in low flat vista openings / low coastal meadows (high_cliff_w == 0)
@@ -924,6 +944,27 @@ def _build_ring_eval_context(
             * ((260.0 if open_sea_set else 320.0) + (1250.0 if open_sea_set else 1550.0) * (0.34 + 0.66 * spur_advance) * near_spur_form)
         )
 
+        # Smooth C1 outward border slope continuation: where a steep playable cliff climbs right up
+        # to the map border, continue its slope smoothly across dist_out == 0 into organic mountain
+        # spurs instead of snapping to a 0-deg flat sunlit shelf. Flat/gentle plateaus (<= 12.4 deg)
+        # receive strictly 0.0 lift so they remain completely level across the seam.
+        bx = np.clip(wx, -half_x, half_x)
+        by = np.clip(wy, -half_y, half_y)
+        ox_n = _smoothstep((wx - (half_x - 512.0)) / 512.0) - _smoothstep(((-half_x + 512.0) - wx) / 512.0)
+        oy_n = _smoothstep((wy - (half_y - 512.0)) / 512.0) - _smoothstep(((-half_y + 512.0) - wy) / 512.0)
+        onorm = np.maximum(np.hypot(ox_n, oy_n), 1e-6)
+        ux_n = ox_n / onorm
+        uy_n = oy_n / onorm
+        probe_hu = 160.0
+        z_b0 = _sample_field_vectorized(field, bx, by)
+        z_b_in = _sample_field_vectorized(field, bx - ux_n * probe_hu, by - uy_n * probe_hu)
+        raw_out_slope = (z_b0 - z_b_in) / probe_hu
+        slope_cont_gate = _smoothstep((raw_out_slope - 0.22) / 0.28)
+        s_eff = np.minimum(np.maximum(raw_out_slope, 0.0), 1.25) * slope_cont_gate * high_cliff_w * (1.0 - sea_w)
+        cont_span = 360.0 + 480.0 * near_spur_form + 220.0 * (n_ridge - 0.5)
+        d_pos = np.maximum(dist_out, 0.0)
+        border_slope_lift = s_eff * cont_span * (1.0 - np.exp(-d_pos / cont_span)) * radial_taper
+
         # Vista valley floor continues seamlessly from the pass saddle without a vertical step at the border.
         valley_floor_z = np.minimum(macro_near, floor_ref_z + 320.0) - 70.0 + 150.0 * (n_macro - 0.5)
         valley_drop = -110.0 * valley * _smoothstep((dist_out - 256.0) / 3600.0) * (1.0 - 0.40 * n_detail)
@@ -960,7 +1001,7 @@ def _build_ring_eval_context(
                 * silhouette
                 * (1.0 - 0.72 * valley)
             )
-            z = base_z + cliff_massif_lift * inland_mtn_t + mountains
+            z = base_z + (cliff_massif_lift + border_slope_lift) * inland_mtn_t + mountains
         else:
             col_relief = -220.0 * _smoothstep((org_dist - 3800.0) / 4400.0) * (1.0 - chain_mask) * (1.0 - spur_advance)
             target_anchor_z = (macro_ref_z + col_relief) * (1.0 - valley) + valley_floor_z * valley
@@ -973,7 +1014,7 @@ def _build_ring_eval_context(
                 * silhouette
                 * (1.0 - 0.72 * valley)
             )
-            z = base_z + cliff_massif_lift + mountains
+            z = base_z + cliff_massif_lift + border_slope_lift + mountains
 
         # Anti-moat guarantee behind high rims: never let a high cliff border plunge into a trench
         # right outside the playable boundary (0 < dist_out <= 3200 HU).
@@ -1165,12 +1206,6 @@ def _build_ring_eval_context(
             else:
                 rock_factor = base_rock
         else:
-            # Exact alpha=1.0 ONLY on the tucked hidden under-skirt strictly inside the map
-            # (inward_depth >= 0.75 * overlap, beneath the playable terrain) so the visible map
-            # border (dist_out == 0) blends organically with zero rectangular rock frame!
-            inward_depth = np.maximum(0.0, np.minimum(half_x - np.abs(wx), half_y - np.abs(wy)))
-            tuck_thresh = max(overlap * 0.75, 1.0)
-            tuck_inside = (inward_depth >= tuck_thresh).astype(np.float64) * (1.0 - valley)
             terrain_rock = np.clip(
                 0.04
                 + 0.94 * slope_rock
@@ -1182,20 +1217,27 @@ def _build_ring_eval_context(
                 1.0,
             )
             if border_alpha_field is not None:
-                # Match the exact exported main-map alpha at dist_out == 0, dissolving organically
-                # over 0..1400 HU into the 3D-skybox mountain rock/grass blend. On high rocky closed
-                # borders keep a subtle rocky continuity across the upper shoulder so Highlands/Canyon
-                # never show an artificial bright white/green ribbon between cliff rim and peaks.
+                # Match the exact exported main-map alpha 1:1 at dist_out == 0 (and on tucked
+                # interior vertices), dissolving organically over 0..1400 HU into the 3D-skybox
+                # slope-driven rock/grass blend. Never override flat green rim plateaus to brown rock!
+                tuck_inside = np.zeros_like(dist_out)
                 main_border_alpha = np.clip(_sample_field_vectorized(border_alpha_field, wx, wy), 0.0, 1.0)
                 t_alpha_out = _smoothstep(dist_out / 1400.0)
                 terrain_rock = main_border_alpha * (1.0 - t_alpha_out) + terrain_rock * t_alpha_out
                 shoulder_rock = (
-                    np.maximum(_smoothstep((main_border_alpha - 0.50) / 0.35), high_cliff_w * 0.85)
+                    _smoothstep((main_border_alpha - 0.55) / 0.35)
+                    * _smoothstep((slope_deg - 14.0) / 14.0)
                     * (1.0 - _smoothstep((dist_out - 700.0) / 2400.0))
                     * (1.0 - valley)
                     * 0.72
                 )
                 terrain_rock = np.maximum(terrain_rock, shoulder_rock)
+            else:
+                # Standalone calls without border_alpha_field keep rock alpha=1.0 strictly on the
+                # hidden tucked under-skirt inside the map while keeping visible dist_out >= 0 organic.
+                inward_depth = np.maximum(0.0, np.minimum(half_x - np.abs(wx), half_y - np.abs(wy)))
+                tuck_thresh = max(overlap * 0.75, 1.0)
+                tuck_inside = (inward_depth >= tuck_thresh).astype(np.float64) * (1.0 - valley)
             rock_factor = np.maximum(tuck_inside, terrain_rock)
         alpha = np.round(np.clip(rock_factor, 0.0, 1.0) * 255.0).astype(np.uint8)
         return z, alpha, normals

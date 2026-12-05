@@ -16,11 +16,11 @@ from ..symmetry.types import SymmetryMode
 from ..terrain_settings import SculptStroke
 from .heightfield import HeightField
 
-# Safe cliff-rock models (skin 2/3 via catalog; never skin 0 or banned models).
+# Safe 360-degree rounded boulder models (never flat-backed cliff slabs towering over sculpted ledges).
 CLIFF_FACE_ROCK_MODELS: tuple[str, ...] = (
-    "models/canyonrocks/rockcliff_cluster02a.mdl",
-    "models/canyonrocks/rockcliff_cluster02b.mdl",
-    "models/canyonrocks/rockcliff_cluster02c.mdl",
+    "models/common/props_foliage/lake/rocklarge_a.mdl",
+    "models/common/props_foliage/lake/rocklarge_b.mdl",
+    "models/common/props_foliage/lake/rocklarge_c.mdl",
 )
 
 
@@ -177,8 +177,8 @@ def propose_cliff_face_rocks(
         pos = accum
         while pos <= seg_len:
             t = pos / seg_len
-            px = float(a.x) + dx * t + nx * min(48.0, radius_hu * 0.08)
-            py = float(a.y) + dy * t + ny * min(48.0, radius_hu * 0.08)
+            px = float(a.x) + dx * t + nx * min(72.0, radius_hu * 0.12)
+            py = float(a.y) + dy * t + ny * min(72.0, radius_hu * 0.12)
             if abs(px) <= half_w and abs(py) <= half_h:
                 digest = hashlib.sha256(f"cliff|{seed}|{idx}|{px:.1f}|{py:.1f}".encode("utf-8")).digest()
                 h_int = int.from_bytes(digest[:4], "little")
@@ -193,7 +193,7 @@ def propose_cliff_face_rocks(
                         y=py,
                         yaw_degrees=yaw,
                         variant=h_int % 16,
-                        z_offset_hu=-16.0,
+                        z_offset_hu=-24.0,
                         model_path=model_path,
                     )
                 )
@@ -208,7 +208,7 @@ def propose_cliff_face_rocks(
                                 y=my,
                                 yaw_degrees=myaw % 360.0,
                                 variant=h_int % 16,
-                                z_offset_hu=-16.0,
+                                z_offset_hu=-24.0,
                                 model_path=model_path,
                             )
                         )
