@@ -467,3 +467,62 @@ def test_starter_ui_009_compile_from_empires_maps_dir_stays_clean(monkeypatch, t
         window.hide()
         window.deleteLater()
         app.processEvents()
+
+
+def test_compile_starter_in_custom_folder_places_bsp_in_local_maps_without_wrapper_clutter(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from source.compiler import CompileResult, CompileStage
+
+    app, window, _unused = _prepared(monkeypatch, tmp_path)
+    empires_root = tmp_path / "Empires"
+    game = empires_root / "empires"
+    custom_dir = game / "custom" / "emp_procedural_smallcanyon"
+    bin_dir = empires_root / "bin"
+    custom_dir.mkdir(parents=True)
+    bin_dir.mkdir(parents=True)
+    (game / "gameinfo.txt").write_text('"GameInfo"\n{\n}\n', encoding="utf-8")
+    (bin_dir / "vbsp.exe").write_bytes(b"native")
+    vmf_in_custom = custom_dir / "emp_procedural_smallcanyon.vmf"
+
+    monkeypatch.setattr(
+        "ui.main_window.QFileDialog.getSaveFileName",
+        staticmethod(lambda *a, **k: (str(vmf_in_custom), "Valve Map (*.vmf)")),
+    )
+    monkeypatch.setattr(
+        "ui.main_window.QFileDialog.getExistingDirectory",
+        staticmethod(lambda *a, **k: str(game)),
+    )
+
+    requests = []
+
+    class VbspService:
+        def compile(self, request):
+            requests.append(request)
+            request.output_bsp_path.write_bytes(b"VBSP" + b"\x00" * 32)
+            return CompileResult(
+                True, CompileStage.OUTPUT_VALIDATION, 0, request.command, "vbsp log", "",
+                request.output_bsp_path, 0.0, (),
+            )
+
+    monkeypatch.setattr("ui.main_window.VBSPCompileService", VbspService)
+    try:
+        window._export_starter_vmf()
+        assert vmf_in_custom.is_file()
+        assert (custom_dir / "maps" / "emp_procedural_smallcanyon.res").is_file()
+
+        window._compile_starter()
+        _wait(app, window)
+        assert len(requests) == 1
+        # Intermediate *_compile_starter.* must be staged outside <game>/custom/
+        assert not list(custom_dir.glob("*_compile_starter*"))
+        # Clean <map>.bsp lands directly in <save_folder>/maps/ beside <map>.res AND in <game>/maps/
+        assert (custom_dir / "maps" / "emp_procedural_smallcanyon.bsp").is_file()
+        assert (custom_dir / "maps" / "emp_procedural_smallcanyon.res").is_file()
+        assert (game / "maps" / "emp_procedural_smallcanyon.bsp").is_file()
+        assert window._artifacts.starter_bsp_path == custom_dir / "maps" / "emp_procedural_smallcanyon.bsp"
+        assert window._artifacts.deployed_bsp_path == game / "maps" / "emp_procedural_smallcanyon.bsp"
+    finally:
+        window.hide()
+        window.deleteLater()
+        app.processEvents()

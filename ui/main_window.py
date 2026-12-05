@@ -3089,22 +3089,27 @@ class MainWindow(QMainWindow):
                 return
         clean_map_name = sanitize_map_name(vmf_path.stem)
         saving_in_game_maps = False
+        saving_in_game_custom = False
         if starter:
             try:
-                saving_in_game_maps = vmf_path.parent.resolve() == (game_path / "maps").resolve()
+                resolved_vmf_parent = vmf_path.parent.resolve()
+                saving_in_game_maps = resolved_vmf_parent == (game_path / "maps").resolve()
+                custom_root = (game_path / "custom").resolve()
+                saving_in_game_custom = resolved_vmf_parent == custom_root or custom_root in resolved_vmf_parent.parents
             except OSError:
                 saving_in_game_maps = False
+                saving_in_game_custom = False
             # VVIS and VRAD interpret dots in the map name as extension separators.
             wrapper_name = f"{vmf_path.stem.replace('.', '_')}_compile_starter.vmf"
-            if saving_in_game_maps:
-                # Stage intermediate compile files outside <game>/maps/ so Empires never sees a stray
-                # *_compile_starter.bsp (whose stem would not match resource/maps/<map>.txt) or maps/materials/.
+            if saving_in_game_maps or saving_in_game_custom:
+                # Stage intermediate compile files outside <game>/maps/ and <game>/custom/ so Empires never mounts
+                # a stray *_compile_starter.bsp (whose stem would not match resource/maps/<map>.txt).
                 import tempfile
 
                 staging_dir = Path(tempfile.gettempdir()) / "mapire_compile" / clean_map_name
                 staging_dir.mkdir(parents=True, exist_ok=True)
                 wrapper_path = staging_dir / wrapper_name
-                overview_root = game_path
+                overview_root = game_path if saving_in_game_maps else overview_root_for_vmf(vmf_path, game_path)
             else:
                 wrapper_path = vmf_path.with_name(wrapper_name)
                 overview_root = overview_root_for_vmf(wrapper_path, game_path)
@@ -3160,7 +3165,7 @@ class MainWindow(QMainWindow):
         self._compile_cancel_event = cancel_event
         self._compile_running = True
         self._compile_target_kind = "starter" if starter else "terrain"
-        self._compile_staged_in_temp = bool(saving_in_game_maps)
+        self._compile_staged_in_temp = bool(saving_in_game_maps or saving_in_game_custom)
         active_profile_spec = get_compile_profile_spec(self._compile_profile)
         if starter:
             self._artifacts = replace(
@@ -3472,7 +3477,9 @@ class MainWindow(QMainWindow):
             self._artifacts = replace(
                 self._artifacts,
                 starter_bsp_path=(
-                    deployed.bsp_path if (staged_in_temp and deployed is not None) else result.output_bsp_path
+                    (deployed.local_bsp_path or deployed.bsp_path)
+                    if (staged_in_temp and deployed is not None)
+                    else result.output_bsp_path
                 ),
                 deployed_bsp_path=deployed.bsp_path if deployed is not None else None,
                 deployed_minimap_path=(deployed.txt_path if deployed is not None else self._artifacts.deployed_minimap_path),

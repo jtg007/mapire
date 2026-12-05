@@ -156,11 +156,20 @@ def test_deploy_client_map_bundle_copies_bsp_and_minimap_to_empires_folders(tmp_
     deployed = deploy_client_map_bundle(bsp, game, "my_map", overview_source_root=work)
     assert deployed.bsp_path == game / "maps" / "my_map.bsp"
     assert deployed.bsp_path.read_bytes() == b"BSPDATA"
+    assert deployed.local_bsp_path == work / "maps" / "my_map.bsp"
+    assert deployed.local_bsp_path.read_bytes() == b"BSPDATA"
+    assert deployed.local_res_path == work / "maps" / "my_map.res"
+    assert deployed.local_res_path.is_file()
     assert deployed.res_path == game / "maps" / "my_map.res"
     assert deployed.vtf_path == game / "materials" / "maps" / "my_map.vtf"
     assert deployed.vmt_path == game / "materials" / "maps" / "my_map.vmt"
     assert deployed.txt_path == game / "resource" / "maps" / "my_map.txt"
     assert all(p.is_file() for p in deployed.all_paths)
+
+    from source.minimap_overview import overview_root_for_vmf
+    (game / "gameinfo.txt").write_text("gameinfo\n", encoding="utf-8")
+    custom_addon = game / "custom" / "my_addon"
+    assert overview_root_for_vmf(custom_addon / "maps" / "my_map.vmf", game) == custom_addon
     res_text = deployed.res_path.read_text(encoding="utf-8")
     assert res_text == (
         '"Resources"\n'

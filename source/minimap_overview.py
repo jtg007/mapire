@@ -134,8 +134,14 @@ def overview_root_for_vmf(vmf_path: Path, game_dir: Path | None = None) -> Path:
     """
 
     parent = Path(vmf_path).parent
-    if parent.name.lower() == "maps" and (parent.parent / "gameinfo.txt").is_file():
-        return parent.parent
+    if parent.name.lower() == "maps":
+        if (parent.parent / "gameinfo.txt").is_file():
+            return parent.parent
+        if (
+            parent.parent.parent.name.lower() == "custom"
+            and (parent.parent.parent.parent / "gameinfo.txt").is_file()
+        ):
+            return parent.parent
     if game_dir is not None:
         try:
             if parent.resolve() == (Path(game_dir) / "maps").resolve():
@@ -207,10 +213,26 @@ class ClientDeployResult:
     vmt_path: Path | None = None
     txt_path: Path | None = None
     res_path: Path | None = None
+    local_bsp_path: Path | None = None
+    local_res_path: Path | None = None
 
     @property
     def all_paths(self) -> tuple[Path, ...]:
-        return tuple(p for p in (self.bsp_path, self.res_path, self.vtf_path, self.vmt_path, self.txt_path) if p is not None)
+        paths: list[Path] = []
+        seen: set[Path] = set()
+        for p in (
+            self.bsp_path,
+            self.res_path,
+            self.vtf_path,
+            self.vmt_path,
+            self.txt_path,
+            self.local_bsp_path,
+            self.local_res_path,
+        ):
+            if p is not None and p not in seen:
+                seen.add(p)
+                paths.append(p)
+        return tuple(paths)
 
 
 def _atomic_replace(src: Path, dst: Path) -> None:
@@ -1352,6 +1374,29 @@ def deploy_client_map_bundle(
 
     clean_name = sanitize_map_name(map_name)
     root = Path(game_dir)
+    local_bsp: Path | None = None
+    local_res: Path | None = None
+    distinct_local_root = False
+    if overview_source_root is not None:
+        src_root = Path(overview_source_root)
+        try:
+            distinct_local_root = src_root.resolve() != root.resolve()
+        except OSError:
+            distinct_local_root = src_root != root
+        if distinct_local_root:
+            # Place clean <map>.bsp + <map>.res directly in <save_folder>/maps/ before copying to <game>/maps/
+            # so self-contained map/custom folders are always complete even if <game>/maps/<map>.bsp is locked.
+            local_bsp = _atomic_copy_file(Path(bsp_path), src_root / "maps" / f"{clean_name}.bsp")
+            local_extras: list[str] = []
+            for rel_str in (
+                f"materials/maps/{clean_name}.vmt",
+                f"materials/maps/{clean_name}.vtf",
+                f"resource/maps/{clean_name}.txt",
+            ):
+                if (src_root / Path(rel_str)).is_file():
+                    local_extras.append(rel_str)
+            local_res = write_map_res_file(clean_name, src_root, include_overview=False, extra_files=local_extras)
+
     deployed_bsp = _atomic_copy_file(Path(bsp_path), root / "maps" / f"{clean_name}.bsp")
     vtf_out: Path | None = None
     vmt_out: Path | None = None
@@ -1386,6 +1431,8 @@ def deploy_client_map_bundle(
         vmt_path=vmt_out,
         txt_path=txt_out,
         res_path=res_out,
+        local_bsp_path=local_bsp,
+        local_res_path=local_res,
     )
 
 
