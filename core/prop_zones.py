@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 PROP_ZONE_DENSITY_RANGE: tuple[float, float] = (0.1, 3.0)
 DEFAULT_PROP_ZONE_DENSITY: float = 1.0
 MAX_ZONE_GENERATED_PROPS_PER_ZONE: int = 800
+_POLYGON_BOUNDARY_EPS_HU: float = 1e-6
+_POLYGON_BOUNDARY_EPS_SQ: float = _POLYGON_BOUNDARY_EPS_HU * _POLYGON_BOUNDARY_EPS_HU
 
 # Base prop rate (placements per 1e6 HU² of polygon area at density = 1.0) per zone kind.
 _ZONE_RATES_PER_1E6: dict[str, float] = {
@@ -193,44 +195,170 @@ def polygon_area_hu2(points: Sequence[Point2D]) -> float:
 
 
 def point_in_polygon(x: float, y: float, polygon: Sequence[Point2D]) -> bool:
-    """Deterministic ray-casting point-in-polygon test."""
+    """Deterministic boundary-inclusive ray-casting point-in-polygon test (CW & CCW invariant)."""
 
     n = len(polygon)
     if n < 3:
         return False
+    fx = float(x)
+    fy = float(y)
     inside = False
     j = n - 1
     for i in range(n):
         xi, yi = float(polygon[i].x), float(polygon[i].y)
         xj, yj = float(polygon[j].x), float(polygon[j].y)
-        if (yi > y) != (yj > y):
+        dx = xj - xi
+        dy = yj - yi
+        len_sq = dx * dx + dy * dy
+        if len_sq <= 1e-12:
+            if (fx - xi) ** 2 + (fy - yi) ** 2 <= _POLYGON_BOUNDARY_EPS_SQ:
+                return True
+        else:
+            t = max(0.0, min(1.0, ((fx - xi) * dx + (fy - yi) * dy) / len_sq))
+            px = xi + t * dx
+            py = yi + t * dy
+            if (fx - px) ** 2 + (fy - py) ** 2 <= _POLYGON_BOUNDARY_EPS_SQ:
+                return True
+        if (yi > fy) != (yj > fy):
             denom = yj - yi
             if abs(denom) > 1e-12:
-                x_int = xi + (y - yi) * (xj - xi) / denom
-                if x < x_int:
+                x_int = xi + (fy - yi) * (xj - xi) / denom
+                if fx < x_int:
                     inside = not inside
         j = i
     return inside
 
 
 def points_in_polygon(xs: np.ndarray, ys: np.ndarray, polygon: Sequence[Point2D]) -> np.ndarray:
-    """Vectorized ray-casting point-in-polygon test over 1D/ND coordinate arrays."""
+    """Vectorized boundary-inclusive ray-casting point-in-polygon test over 1D/ND coordinate arrays."""
 
+    xs_arr = np.asarray(xs, dtype=np.float64)
+    ys_arr = np.asarray(ys, dtype=np.float64)
     n = len(polygon)
-    inside = np.zeros(xs.shape, dtype=bool)
+    inside = np.zeros(xs_arr.shape, dtype=bool)
     if n < 3:
         return inside
+    on_edge = np.zeros(xs_arr.shape, dtype=bool)
     j = n - 1
     for i in range(n):
         xi, yi = float(polygon[i].x), float(polygon[i].y)
         xj, yj = float(polygon[j].x), float(polygon[j].y)
-        cond = (yi > ys) != (yj > ys)
+        dx = xj - xi
+        dy = yj - yi
+        len_sq = dx * dx + dy * dy
+        if len_sq <= 1e-12:
+            on_edge |= ((xs_arr - xi) ** 2 + (ys_arr - yi) ** 2) <= _POLYGON_BOUNDARY_EPS_SQ
+        else:
+            t = np.clip(((xs_arr - xi) * dx + (ys_arr - yi) * dy) / len_sq, 0.0, 1.0)
+            px = xi + t * dx
+            py = yi + t * dy
+            on_edge |= ((xs_arr - px) ** 2 + (ys_arr - py) ** 2) <= _POLYGON_BOUNDARY_EPS_SQ
+        cond = (yi > ys_arr) != (yj > ys_arr)
         denom = yj - yi
         if abs(denom) > 1e-12:
-            x_int = xi + (ys - yi) * (xj - xi) / denom
-            inside ^= cond & (xs < x_int)
+            x_int = xi + (ys_arr - yi) * (xj - xi) / denom
+            inside ^= cond & (xs_arr < x_int)
         j = i
-    return inside
+    return inside | on_edge
+
+
+def _exclusion_boxes(zones: Sequence[PropZone]) -> tuple[tuple[float, float, float, float, tuple[Point2D, ...]], ...]:
+    boxes: list[tuple[float, float, float, float, tuple[Point2D, ...]]] = []
+    for z in zones:
+        if z.kind == PropZoneKind.EXCLUSION and len(z.points) >= 3:
+            boxes.append(
+                (
+                    min(float(p.x) for p in z.points) - _POLYGON_BOUNDARY_EPS_HU,
+                    max(float(p.x) for p in z.points) + _POLYGON_BOUNDARY_EPS_HU,
+                    min(float(p.y) for p in z.points) - _POLYGON_BOUNDARY_EPS_HU,
+                    max(float(p.y) for p in z.points) + _POLYGON_BOUNDARY_EPS_HU,
+                    z.points,
+                )
+            )
+    return tuple(boxes)
+
+
+def point_in_exclusion_zones(x: float, y: float, zones: Sequence[PropZone]) -> bool:
+    """True when ``(x, y)`` lies inside or on the boundary of any ``PropZoneKind.EXCLUSION`` zone."""
+
+    if not zones:
+        return False
+    fx = float(x)
+    fy = float(y)
+    for min_x, max_x, min_y, max_y, poly in _exclusion_boxes(zones):
+        if min_x <= fx <= max_x and min_y <= fy <= max_y and point_in_polygon(fx, fy, poly):
+            return True
+    return False
+
+
+def collect_excluded_manual_prop_ids(
+    state: "ProjectState",
+    zones: Sequence[PropZone],
+) -> tuple[str, ...]:
+    """Return IDs of ``state.manual_props`` falling inside any ``PropZoneKind.EXCLUSION`` in ``zones``."""
+
+    boxes = _exclusion_boxes(zones)
+    if not boxes or not state.manual_props:
+        return ()
+    ids: list[str] = []
+    for prop in state.manual_props:
+        fx, fy = float(prop.x), float(prop.y)
+        if any(
+            min_x <= fx <= max_x and min_y <= fy <= max_y and point_in_polygon(fx, fy, poly)
+            for min_x, max_x, min_y, max_y, poly in boxes
+        ):
+            ids.append(prop.prop_id)
+    return tuple(ids)
+
+
+def collect_excluded_override_source_ids(
+    state: "ProjectState",
+    zones: Sequence[PropZone],
+) -> tuple[str, ...]:
+    """Return ``source_id``s of promoted ``generated_prop_overrides`` inside any exclusion zone in ``zones``."""
+
+    boxes = _exclusion_boxes(zones)
+    if not boxes or not state.generated_prop_overrides:
+        return ()
+    ids: list[str] = []
+    for override in state.generated_prop_overrides:
+        rep = override.replacement
+        if rep is None:
+            continue
+        fx, fy = float(rep.x), float(rep.y)
+        if any(
+            min_x <= fx <= max_x and min_y <= fy <= max_y and point_in_polygon(fx, fy, poly)
+            for min_x, max_x, min_y, max_y, poly in boxes
+        ):
+            ids.append(override.source_id)
+    return tuple(ids)
+
+
+def filter_prop_placements_by_exclusions(
+    state: "ProjectState",
+    placements: Sequence["PropPlacement"],
+) -> tuple["PropPlacement", ...]:
+    """Drop placements suppressed by ``PropZoneKind.EXCLUSION`` zones or ``foliage_erase_strokes``."""
+
+    placements_tuple = tuple(placements)
+    if not placements_tuple:
+        return ()
+    excl_boxes = _exclusion_boxes(state.prop_zones)
+    erases = state.foliage_erase_strokes
+    if not excl_boxes and not erases:
+        return placements_tuple
+
+    def _suppressed(x: float, y: float, kind_id: str) -> bool:
+        for min_x, max_x, min_y, max_y, poly in excl_boxes:
+            if min_x <= x <= max_x and min_y <= y <= max_y and point_in_polygon(x, y, poly):
+                return True
+        if erases and point_in_erase_strokes(x, y, kind_id, erases):
+            return True
+        return False
+
+    return tuple(
+        p for p in placements_tuple if not _suppressed(float(p.x), float(p.y), p.kind_id)
+    )
 
 
 def _point_to_polyline_dist_sq(x: float, y: float, points: Sequence[Point2D]) -> float:
@@ -327,20 +455,11 @@ def apply_prop_zones_and_erases(
 
     from .props import PropPlacement
 
-    exclusions = tuple(z for z in zones if z.kind is PropZoneKind.EXCLUSION and len(z.points) >= 3)
-    additives = tuple(z for z in zones if z.kind is not PropZoneKind.EXCLUSION and len(z.points) >= 3)
+    exclusions = tuple(z for z in zones if z.kind == PropZoneKind.EXCLUSION and len(z.points) >= 3)
+    additives = tuple(z for z in zones if z.kind != PropZoneKind.EXCLUSION and len(z.points) >= 3)
 
-    # Precompute exclusion bounding boxes for fast rejection.
-    excl_boxes = tuple(
-        (
-            min(float(p.x) for p in z.points),
-            max(float(p.x) for p in z.points),
-            min(float(p.y) for p in z.points),
-            max(float(p.y) for p in z.points),
-            z.points,
-        )
-        for z in exclusions
-    )
+    # Precompute exclusion bounding boxes (boundary-padded) for fast rejection.
+    excl_boxes = _exclusion_boxes(exclusions)
 
     def _is_excluded(x: float, y: float, kind_id: str) -> bool:
         for min_x, max_x, min_y, max_y, poly in excl_boxes:
@@ -535,9 +654,13 @@ __all__ = [
     "PropZone",
     "PropZoneKind",
     "apply_prop_zones_and_erases",
+    "collect_excluded_manual_prop_ids",
+    "collect_excluded_override_source_ids",
+    "filter_prop_placements_by_exclusions",
     "mirror_foliage_erase_strokes",
     "mirror_prop_zone",
     "point_in_erase_strokes",
+    "point_in_exclusion_zones",
     "point_in_polygon",
     "points_in_polygon",
     "polygon_area_hu2",

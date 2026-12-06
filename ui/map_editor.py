@@ -12,18 +12,22 @@ from PySide6.QtGui import QBrush, QColor, QFont, QImage, QKeySequence, QPainter,
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
 
 from core import (
+    AddPropZones,
     BuildPlot,
+    CompoundCommand,
     CoreError,
     Faction,
     HeightField,
     Point2D,
     PropZoneKind,
+    RemoveManualProp,
     Route,
     RouteAttachment,
     RouteEndpoint,
     RouteType,
     SculptKind,
     SculptStroke,
+    SetGeneratedPropOverride,
     STRUCTURE_KIND_SPECS,
     TerrainStyle,
     TexturePaintMode,
@@ -39,6 +43,10 @@ from core import (
     symmetric_points,
     symmetric_polylines,
     symmetric_transforms,
+)
+from core.prop_zones import (
+    collect_excluded_manual_prop_ids,
+    collect_excluded_override_source_ids,
 )
 from core.props import PROP_KINDS
 from core.scene import SceneBackend
@@ -705,24 +713,57 @@ class MapEditor(QWidget):
             self.refresh()
 
     def finish_active_prop_zone(self) -> None:
-        if len(self._prop_zone_points) < 3:
-            self._prop_zone_points.clear()
+        cleaned: list[Point2D] = []
+        for pt in self._prop_zone_points:
+            if not cleaned or math.hypot(pt.x - cleaned[-1].x, pt.y - cleaned[-1].y) >= 1.0:
+                cleaned.append(pt)
+        if len(cleaned) >= 2 and math.hypot(cleaned[0].x - cleaned[-1].x, cleaned[0].y - cleaned[-1].y) < 1.0:
+            cleaned.pop()
+        self._prop_zone_points.clear()
+        if len(cleaned) < 3:
+            self._sync_prop_options()
+            self._position_floating_controls()
+            self.context_changed.emit()
             self.update()
             return
-        pts = tuple(self._prop_zone_points)
-        self._prop_zone_points.clear()
+        pts = tuple(cleaned)
         zkind = self.tool_options_bar.prop_zone_kind
+        if not isinstance(zkind, PropZoneKind):
+            try:
+                zkind = PropZoneKind(str(zkind))
+            except ValueError:
+                zkind = PropZoneKind.FOREST
         density = self.tool_options_bar.prop_density
+        mix = () if zkind is PropZoneKind.EXCLUSION else self.tool_options_bar.prop_mix
         existing_ids = [z.zone_id for z in self.controller.draft_state.prop_zones]
         zones = build_prop_zones_symmetric(
-            zkind, pts, density, self.symmetry_mode, existing_ids, mix=self.tool_options_bar.prop_mix
+            zkind, pts, density, self.symmetry_mode, existing_ids, mix=mix
         )
-        if self._try(lambda: self.controller.add_prop_zones(zones)):
-            if not self.overlay_flags.props:
-                self.set_overlay_flags(replace(self.overlay_flags, props=True))
-            self.message.emit(
-                f"Added {len(zones)} {zkind.value} prop zone{'s' if len(zones) != 1 else ''}. Ctrl+Z undoes."
-            )
+        if zkind is PropZoneKind.EXCLUSION:
+            state_now = self.controller.draft_state
+            manual_ids = collect_excluded_manual_prop_ids(state_now, zones)
+            override_ids = collect_excluded_override_source_ids(state_now, zones)
+            cmds = [AddPropZones(zones)]
+            cmds.extend(RemoveManualProp(pid) for pid in manual_ids)
+            cmds.extend(SetGeneratedPropOverride(sid, None) for sid in override_ids)
+            cmd = cmds[0] if len(cmds) == 1 else CompoundCommand(tuple(cmds))
+            if self._try(lambda: self.controller.execute(cmd)):
+                cleared_extra = len(manual_ids) + len(override_ids)
+                extra_txt = (
+                    f" ({cleared_extra} manual/edited prop{'s' if cleared_extra != 1 else ''} cleared)"
+                    if cleared_extra
+                    else ""
+                )
+                self.message.emit(
+                    f"Added {len(zones)} exclusion clearing zone{'s' if len(zones) != 1 else ''}{extra_txt}. Ctrl+Z undoes."
+                )
+        else:
+            if self._try(lambda: self.controller.add_prop_zones(zones)):
+                if not self.overlay_flags.props:
+                    self.set_overlay_flags(replace(self.overlay_flags, props=True))
+                self.message.emit(
+                    f"Added {len(zones)} {zkind.value} prop zone{'s' if len(zones) != 1 else ''}. Ctrl+Z undoes."
+                )
         self._sync_prop_options()
         self._position_floating_controls()
         self.refresh()
@@ -2804,30 +2845,81 @@ class MapEditor(QWidget):
             ghost_structures=ghosts,
         )
 
+    @staticmethod
+    def _draw_world_pill_badge(painter: QPainter, center: QPointF, text: str, accent: QColor) -> None:
+        """Draw a compact pill label centered at ``center`` with an accent border."""
+
+        painter.save()
+        font = QFont("Sans", 8)
+        font.setBold(True)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        w = float(metrics.horizontalAdvance(text)) + 14.0
+        h = float(metrics.height()) + 6.0
+        box = QRectF(center.x() - w * 0.5, center.y() - h * 0.5, w, h)
+        border = QColor(accent)
+        border.setAlpha(210)
+        painter.setPen(QPen(border, 1.2))
+        painter.setBrush(QColor(18, 22, 26, 205))
+        painter.drawRoundedRect(box, 4.0, 4.0)
+        painter.setPen(QColor("#eef3f7"))
+        painter.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+        painter.restore()
+
     def _draw_prop_zones(self, painter: QPainter) -> None:
         zones = self.controller.draft_state.prop_zones
         if not zones:
             return
-        if not self.overlay_flags.props and self.current_tool is not EditorTool.PROP:
+        if not self.overlay_flags.props and self.current_tool not in (EditorTool.PROP, EditorTool.DELETE):
             return
+        is_terrain_view = self.view_mode == VIEW_TERRAIN
+        editing_zones = (
+            self.current_tool is EditorTool.PROP
+            and self.tool_options_bar.prop_tool_mode is PropToolMode.ZONE
+        ) or self.current_tool is EditorTool.DELETE
+        painter.save()
         for zone in zones:
             if len(zone.points) < 3:
                 continue
             qpoly = QPolygonF([QPointF(s.x, s.y) for s in (self.transform.world_to_screen(p) for p in zone.points)])
-            selected = self.selection == Selection.prop_zone(zone.zone_id) or Selection.prop_zone(zone.zone_id) in self._multi_selection
+            zone_sel = Selection.prop_zone(zone.zone_id)
+            selected = self.selection == zone_sel or zone_sel in self._multi_selection
+            hovered = self._hover_selection == zone_sel
             col = QColor(prop_zone_hex(zone.kind))
-            fc = QColor(col)
-            fc.setAlpha(62 if selected else 32)
+            is_exclusion = zone.kind == PropZoneKind.EXCLUSION
+            if is_terrain_view:
+                # Keep the 'Terrain' view ground pixels/materials completely clean: outline only for
+                # unselected exclusion zones and unselected zones when not actively editing zones.
+                if selected:
+                    fc = QColor(col)
+                    fc.setAlpha(30)
+                    painter.setBrush(QBrush(fc))
+                elif editing_zones and not is_exclusion:
+                    fc = QColor(col)
+                    fc.setAlpha(14)
+                    painter.setBrush(QBrush(fc))
+                else:
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+            else:
+                fc = QColor(col)
+                fc.setAlpha(56 if selected else (28 if not is_exclusion else 20))
+                painter.setBrush(QBrush(fc))
             pc = QColor("#ffffff" if selected else col)
-            pc.setAlpha(235 if selected else 185)
-            painter.setBrush(QBrush(fc))
-            painter.setPen(QPen(pc, 2.2 if selected else 1.5, Qt.PenStyle.SolidLine if selected else Qt.PenStyle.DashLine))
+            pc.setAlpha(235 if selected else (200 if (editing_zones or hovered or not is_terrain_view) else 140))
+            pen_w = 2.2 if selected else (1.6 if (editing_zones or hovered or not is_terrain_view) else 1.25)
+            painter.setPen(QPen(pc, pen_w, Qt.PenStyle.SolidLine if selected else Qt.PenStyle.DashLine))
             painter.drawPolygon(qpoly)
-            cx = sum(p.x for p in zone.points) / len(zone.points)
-            cy = sum(p.y for p in zone.points) / len(zone.points)
-            sc = self.transform.world_to_screen(Point2D(cx, cy))
-            label = f"{zone.kind.value.upper()} {zone.density:.1f}x" if zone.kind is not PropZoneKind.EXCLUSION else "CLEARING"
-            draw_map_badge(painter, QPointF(sc.x, sc.y), label, col)
+            if not is_terrain_view or selected or hovered or editing_zones:
+                cx = sum(p.x for p in zone.points) / len(zone.points)
+                cy = sum(p.y for p in zone.points) / len(zone.points)
+                sc = self.transform.world_to_screen(Point2D(cx, cy))
+                label = (
+                    f"{zone.kind.value.upper()} {zone.density:.1f}x"
+                    if not is_exclusion
+                    else "CLEARING"
+                )
+                self._draw_world_pill_badge(painter, QPointF(sc.x, sc.y), label, col)
+        painter.restore()
 
     def _draw_props(self, painter: QPainter) -> None:
         if not self.overlay_flags.props:
@@ -3322,7 +3414,7 @@ class MapEditor(QWidget):
                     painter.drawLine(QPointF(sa.x, sa.y), QPointF(sb.x, sb.y))
                 if metrics is not None:
                     mid = self.transform.world_to_screen(Point2D(0.5 * (a_pt.x + b_pt.x), 0.5 * (a_pt.y + b_pt.y)))
-                    draw_map_badge(painter, QPointF(mid.x, mid.y - 16.0), ramp_grade_label(metrics), rcol)
+                    self._draw_world_pill_badge(painter, QPointF(mid.x, mid.y - 16.0), ramp_grade_label(metrics), rcol)
             else:
                 mirrors = () if is_vmf else symmetric_points(hover, self.symmetry_mode)
                 for idx_m, pt in enumerate((hover, *mirrors)):
@@ -3453,13 +3545,15 @@ class MapEditor(QWidget):
                     painter.setPen(QPen(pc, 2.0, Qt.PenStyle.SolidLine if idx_m == 0 else Qt.PenStyle.DashLine))
                     painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
             elif pmode is PropToolMode.ZONE:
-                zcol = QColor(prop_zone_hex(self.tool_options_bar.prop_zone_kind))
+                zkind = self.tool_options_bar.prop_zone_kind
+                zcol = QColor(prop_zone_hex(zkind))
                 draft_pts = (*self._prop_zone_points, hover) if self._prop_zone_points else ()
                 if draft_pts:
+                    is_excl_draft = zkind == PropZoneKind.EXCLUSION
                     for idx_z, poly_pts in enumerate((draft_pts,) + symmetric_polylines(draft_pts, self.symmetry_mode)):
                         qpoly = QPolygonF([QPointF(s.x, s.y) for s in (self.transform.world_to_screen(p) for p in poly_pts)])
                         fc = QColor(zcol)
-                        fc.setAlpha(44 if idx_z == 0 else 24)
+                        fc.setAlpha((16 if is_excl_draft else 36) if idx_z == 0 else (10 if is_excl_draft else 20))
                         pc = QColor(zcol)
                         pc.setAlpha(220 if idx_z == 0 else 120)
                         painter.setBrush(QBrush(fc) if len(poly_pts) >= 3 else Qt.BrushStyle.NoBrush)
@@ -4887,14 +4981,15 @@ class MapEditor(QWidget):
             self.update()
             return
         if pmode is PropToolMode.ZONE:
-            pt = self._snap_world(world)
+            pt = self._snap_world(self._limit_world(world))
             if len(self._prop_zone_points) >= 3:
                 first_sc = self.transform.world_to_screen(self._prop_zone_points[0])
                 cur_sc = self.transform.world_to_screen(pt)
                 if math.hypot(cur_sc.x - first_sc.x, cur_sc.y - first_sc.y) <= 14.0:
                     self.finish_active_prop_zone()
                     return
-            self._prop_zone_points.append(pt)
+            if not self._prop_zone_points or math.hypot(pt.x - self._prop_zone_points[-1].x, pt.y - self._prop_zone_points[-1].y) >= 1.0:
+                self._prop_zone_points.append(pt)
             self._sync_prop_options()
             self._position_floating_controls()
             self.context_changed.emit()

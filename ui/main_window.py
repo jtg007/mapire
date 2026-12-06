@@ -96,7 +96,13 @@ from source.compiler import (
 from tools.release_info import load_release_info
 
 from .analysis_panel import AnalysisPanel
-from .appearance_worker import AppearanceRequest, AppearanceResult, AppearanceWorker
+from .appearance_worker import (
+    AppearanceRequest,
+    AppearanceResult,
+    AppearanceWorker,
+    appearance_base_inputs,
+    appearance_prop_key,
+)
 from .artifacts_panel import ArtifactState, ArtifactsPanel
 from .batch_textures_dialog import BatchTexturesDialog
 from .branding import mapire_icon, mapire_pixmap, ui_icon
@@ -351,6 +357,7 @@ class MainWindow(QMainWindow):
         self._last_2d_appearance_props_shown: bool | None = None
         self._last_3d_appearance_rgb = None
         self._last_appearance_terrain = None
+        self._last_appearance_prop_key: tuple[object, ...] | None = None
         self._viewport_3d: TerrainViewport3D | None = None
         self._viewport_3d_scene_key: tuple | None = None
         self._closing = False
@@ -1105,6 +1112,14 @@ class MainWindow(QMainWindow):
         show_props = bool(self.map_editor.overlay_flags.props)
         if not force and self._last_2d_appearance_props_shown == show_props:
             return
+        if (
+            not force
+            and show_props
+            and self._appearance_thread is not None
+            and self._appearance_request is not None
+            and self._last_appearance_prop_key != self._appearance_request.prop_key
+        ):
+            return
         if show_props or self._last_3d_appearance_rgb is None:
             rgb = self._last_2d_appearance_rgb
             if rgb is None:
@@ -1246,17 +1261,10 @@ class MainWindow(QMainWindow):
         same_base = (
             previous is not None
             and terrain is previous.terrain
-            and state.skybox == previous.state.skybox
-            and state.textures == previous.state.textures
-            and game_dir == previous.game_dir
+            and appearance_base_inputs(state, game_dir) == previous.base_inputs
         )
-        if same_base and (
-            state.manual_props == previous.state.manual_props
-            and state.generated_prop_overrides == previous.state.generated_prop_overrides
-            and state.prop_zones == previous.state.prop_zones
-            and state.foliage_erase_strokes == previous.state.foliage_erase_strokes
-            and includes_generated == previous.includes_generated_props
-        ):
+        prop_key = appearance_prop_key(state, includes_generated_props=includes_generated)
+        if same_base and prop_key == previous.prop_key:
             return
         reuse_base_rgb = (
             self._last_3d_appearance_rgb
@@ -1315,6 +1323,7 @@ class MainWindow(QMainWindow):
             self._last_2d_appearance_props_shown = None
             self._last_3d_appearance_rgb = None
             self._last_appearance_terrain = None
+            self._last_appearance_prop_key = None
             self._last_appearance_px = 0
             if self._viewport_3d is not None and not hold_visual:
                 self._viewport_3d.set_appearance_rgb(None, terrain)
@@ -1352,6 +1361,7 @@ class MainWindow(QMainWindow):
         self._last_2d_appearance_qimage = result.qimage
         self._last_3d_appearance_rgb = result.image.rgb_without_props
         self._last_appearance_terrain = result.request.terrain
+        self._last_appearance_prop_key = result.request.prop_key
         self._last_appearance_px = max(result.image.rgb.shape[:2])
         self.terrain_workflow_panel.minimap_widget.set_appearance_pending(False)
         self._apply_2d_appearance_for_props(force=True)
@@ -1391,6 +1401,7 @@ class MainWindow(QMainWindow):
         self._last_2d_appearance_rgb = None
         self._last_2d_appearance_qimage = None
         self._last_2d_appearance_props_shown = None
+        self._last_appearance_prop_key = None
         self.map_editor.set_appearance_pending(False)
         self.terrain_workflow_panel.minimap_widget.set_appearance_pending(False)
         self.terrain_workflow_panel.minimap_widget.set_appearance_image(None, None)

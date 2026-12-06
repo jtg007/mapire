@@ -1693,7 +1693,14 @@ class MapToolOptionsBar(_FloatingFrame):
     @property
     def prop_zone_kind(self) -> PropZoneKind:
         data = self.prop_zone_kind_combo.currentData()
-        return data if isinstance(data, PropZoneKind) else PropZoneKind.FOREST
+        if isinstance(data, PropZoneKind):
+            return data
+        if isinstance(data, str):
+            try:
+                return PropZoneKind(data)
+            except ValueError:
+                pass
+        return PropZoneKind.FOREST
 
     def adjust_prop_brush_radius(self, delta_steps: int) -> None:
         self.prop_brush_radius_slider.setValue(
@@ -1749,6 +1756,7 @@ class MapToolOptionsBar(_FloatingFrame):
         self.prop_brush_radius_label.setVisible(is_spray or is_erase)
         self.prop_brush_radius_slider.setVisible(is_spray or is_erase)
         show_density = is_spray or (is_zone and self.prop_zone_kind is not PropZoneKind.EXCLUSION)
+        self.prop_mix_button.setVisible(show_density)
         self.prop_density_label.setVisible(show_density)
         self.prop_density_slider.setVisible(show_density)
         self.finish_prop_zone_button.setVisible(is_zone and zone_drawing)

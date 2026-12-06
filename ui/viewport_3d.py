@@ -41,6 +41,8 @@ from PySide6.QtOpenGL import (
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QMenu, QSizePolicy, QToolButton, QVBoxLayout, QWidget, QWidgetAction
 
 from core import (
+    AddPropZones,
+    CompoundCommand,
     CoreError,
     Faction,
     HeightField,
@@ -48,12 +50,14 @@ from core import (
     Point2D,
     ProjectState,
     PropZoneKind,
+    RemoveManualProp,
     Route,
     RouteAttachment,
     RouteEndpoint,
     RouteType,
     SculptKind,
     SculptStroke,
+    SetGeneratedPropOverride,
     STRUCTURE_KIND_SPECS,
     TerrainResult,
     TexturePaintMode,
@@ -70,6 +74,10 @@ from core import (
     symmetric_points,
     symmetric_polylines,
     symmetric_transforms,
+)
+from core.prop_zones import (
+    collect_excluded_manual_prop_ids,
+    collect_excluded_override_source_ids,
 )
 from core.playtest_sim import PlaytestMode, PlaytestWorld, find_playtest_spawn_point, get_vehicle_spec
 from core.props import PROP_KINDS
@@ -1240,7 +1248,7 @@ class _GLCanvas3D(QWidget):
 
         self._grass_state_ref = state
         self._grass_anchor_xy = None
-        excl_zones = tuple(z for z in state.prop_zones if z.kind.value == "exclusion")
+        excl_zones = tuple(z for z in state.prop_zones if z.kind == PropZoneKind.EXCLUSION)
         self._pending_grass_mesh = build_grass_tuft_mesh(
             field,
             style=state.terrain_settings.style,
@@ -3000,7 +3008,7 @@ class _GLCanvas3D(QWidget):
         )
         self._grass_anchor_xy = snapped
         st = self._grass_state_ref
-        excl_zones = tuple(z for z in st.prop_zones if z.kind.value == "exclusion")
+        excl_zones = tuple(z for z in st.prop_zones if z.kind == PropZoneKind.EXCLUSION)
         gmesh = build_grass_tuft_mesh(
             self._terrain_result.heightfield,
             style=st.terrain_settings.style,
@@ -3383,6 +3391,16 @@ class _GLCanvas3D(QWidget):
                 self._empty_select_click = True
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.button() == Qt.MouseButton.LeftButton and self._edit_tool is EditorTool.PROP:
+            parent = self.parentWidget()
+            if (
+                isinstance(parent, TerrainViewport3D)
+                and parent.tool_options_bar.prop_tool_mode is PropToolMode.ZONE
+                and len(parent._prop_zone_points) >= 3
+            ):
+                parent.finish_active_prop_zone_3d()
+                event.accept()
+                return
         if event.button() == Qt.MouseButton.LeftButton and self._edit_tool in (
             EditorTool.MAIN_ROUTE,
             EditorTool.SIDE_ROUTE,
@@ -4357,21 +4375,54 @@ class TerrainViewport3D(QWidget):
             self._emit_status("Cleared all foliage erase strokes in 3D. Ctrl+Z undoes.")
 
     def finish_active_prop_zone_3d(self) -> None:
-        if len(self._prop_zone_points) < 3:
-            self._prop_zone_points.clear()
-            self._refresh_tool_overlay()
-            return
-        pts = tuple(self._prop_zone_points)
+        cleaned: list[Point2D] = []
+        for pt in self._prop_zone_points:
+            if not cleaned or math.hypot(pt.x - cleaned[-1].x, pt.y - cleaned[-1].y) >= 1.0:
+                cleaned.append(pt)
+        if len(cleaned) >= 2 and math.hypot(cleaned[0].x - cleaned[-1].x, cleaned[0].y - cleaned[-1].y) < 1.0:
+            cleaned.pop()
         self._prop_zone_points.clear()
+        if len(cleaned) < 3:
+            self._sync_prop_options()
+            self._position_floating()
+            self._refresh_tool_overlay()
+            self.context_changed.emit()
+            return
+        pts = tuple(cleaned)
         zkind = self.tool_options_bar.prop_zone_kind
+        if not isinstance(zkind, PropZoneKind):
+            try:
+                zkind = PropZoneKind(str(zkind))
+            except ValueError:
+                zkind = PropZoneKind.FOREST
         density = self.tool_options_bar.prop_density
+        mix = () if zkind is PropZoneKind.EXCLUSION else self.tool_options_bar.prop_mix
         existing_ids = [z.zone_id for z in self.controller.draft_state.prop_zones]
         zones = build_prop_zones_symmetric(
-            zkind, pts, density, self.symmetry_mode, existing_ids, mix=self.tool_options_bar.prop_mix
+            zkind, pts, density, self.symmetry_mode, existing_ids, mix=mix
         )
-        if self._try(lambda: self.controller.add_prop_zones(zones)):
-            self.toggle_buttons["props"].setChecked(True)
-            self._emit_status(f"Added {len(zones)} {zkind.value} prop zone{'s' if len(zones) != 1 else ''} in 3D. Ctrl+Z undoes.")
+        if zkind is PropZoneKind.EXCLUSION:
+            state_now = self.controller.draft_state
+            manual_ids = collect_excluded_manual_prop_ids(state_now, zones)
+            override_ids = collect_excluded_override_source_ids(state_now, zones)
+            cmds = [AddPropZones(zones)]
+            cmds.extend(RemoveManualProp(pid) for pid in manual_ids)
+            cmds.extend(SetGeneratedPropOverride(sid, None) for sid in override_ids)
+            cmd = cmds[0] if len(cmds) == 1 else CompoundCommand(tuple(cmds))
+            if self._try(lambda: self.controller.execute(cmd)):
+                cleared_extra = len(manual_ids) + len(override_ids)
+                extra_txt = (
+                    f" ({cleared_extra} manual/edited prop{'s' if cleared_extra != 1 else ''} cleared)"
+                    if cleared_extra
+                    else ""
+                )
+                self._emit_status(
+                    f"Added {len(zones)} exclusion clearing zone{'s' if len(zones) != 1 else ''} in 3D{extra_txt}. Ctrl+Z undoes."
+                )
+        else:
+            if self._try(lambda: self.controller.add_prop_zones(zones)):
+                self.toggle_buttons["props"].setChecked(True)
+                self._emit_status(f"Added {len(zones)} {zkind.value} prop zone{'s' if len(zones) != 1 else ''} in 3D. Ctrl+Z undoes.")
         self._sync_prop_options()
         self._position_floating()
         self._refresh_tool_overlay()
@@ -5453,7 +5504,8 @@ class TerrainViewport3D(QWidget):
                 if math.hypot(pt.x - first.x, pt.y - first.y) <= 220.0:
                     self.finish_active_prop_zone_3d()
                     return
-            self._prop_zone_points.append(pt)
+            if not self._prop_zone_points or math.hypot(pt.x - self._prop_zone_points[-1].x, pt.y - self._prop_zone_points[-1].y) >= 1.0:
+                self._prop_zone_points.append(pt)
             self._sync_prop_options()
             self._position_floating()
             self._refresh_tool_overlay()
@@ -5898,14 +5950,40 @@ class TerrainViewport3D(QWidget):
                 return
             if pmode is PropToolMode.ZONE:
                 zrgb = prop_zone_rgb(self.tool_options_bar.prop_zone_kind)
-                pts = [(p.x, p.y) for p in self._prop_zone_points]
-                pts.append((hover.x, hover.y))
-                if len(pts) >= 3:
-                    pts.append(pts[0])
-                if len(pts) >= 2:
-                    self.canvas.set_tool_overlay_mesh(
-                        build_polyline_ribbon_mesh(field, tuple(pts), zrgb, half_width_hu=38.0, z_offset_hu=28.0)
-                    )
+                dim_zrgb = (zrgb[0] * 0.72, zrgb[1] * 0.72, zrgb[2] * 0.72)
+                ribbon_chunks: list[np.ndarray] = []
+                for zone in self.controller.draft_state.prop_zones:
+                    if len(zone.points) >= 3:
+                        z_pts = tuple((p.x, p.y) for p in zone.points) + ((zone.points[0].x, zone.points[0].y),)
+                        z_col = prop_zone_rgb(zone.kind)
+                        zm = build_polyline_ribbon_mesh(
+                            field,
+                            z_pts,
+                            (z_col[0] * 0.85, z_col[1] * 0.85, z_col[2] * 0.85),
+                            half_width_hu=28.0,
+                            z_offset_hu=24.0,
+                        )
+                        if zm.vertex_count > 0:
+                            ribbon_chunks.append(zm.vertices)
+                draft_pts = (*self._prop_zone_points, hover) if self._prop_zone_points else ()
+                if draft_pts:
+                    for idx_z, poly_pts in enumerate((draft_pts,) + symmetric_polylines(draft_pts, self.symmetry_mode)):
+                        pts_xy = [(p.x, p.y) for p in poly_pts]
+                        if len(pts_xy) >= 3:
+                            pts_xy.append(pts_xy[0])
+                        if len(pts_xy) >= 2:
+                            dm = build_polyline_ribbon_mesh(
+                                field,
+                                tuple(pts_xy),
+                                zrgb if idx_z == 0 else dim_zrgb,
+                                half_width_hu=38.0 if idx_z == 0 else 28.0,
+                                z_offset_hu=28.0,
+                            )
+                            if dm.vertex_count > 0:
+                                ribbon_chunks.append(dm.vertices)
+                if ribbon_chunks:
+                    verts = np.vstack(ribbon_chunks)
+                    self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])))
                     return
                 self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, ((hover.x, hover.y, 128.0, zrgb),)))
                 return

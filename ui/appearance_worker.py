@@ -22,6 +22,33 @@ from source.terrain_appearance import (
 )
 
 
+def appearance_base_inputs(state: ProjectState, game_dir: Path | None) -> tuple[object, ...]:
+    """Snapshot of non-prop inputs governing the clean base terrain appearance image."""
+
+    return (
+        state.skybox,
+        state.textures,
+        game_dir,
+    )
+
+
+def appearance_prop_key(
+    state: ProjectState,
+    *,
+    includes_generated_props: bool = True,
+) -> tuple[object, ...]:
+    """Snapshot of all prop-affecting state fields governing 2D canopy compositing."""
+
+    return (
+        state.manual_props,
+        state.generated_prop_overrides,
+        state.prop_zones,
+        state.foliage_erase_strokes,
+        state.structures,
+        bool(includes_generated_props),
+    )
+
+
 @dataclass(frozen=True)
 class AppearanceRequest:
     state: ProjectState
@@ -33,6 +60,14 @@ class AppearanceRequest:
     generation_id: int = 0
     cancel_event: Event | None = field(default=None, compare=False, repr=False)
     includes_generated_props: bool = True
+
+    @property
+    def base_inputs(self) -> tuple[object, ...]:
+        return appearance_base_inputs(self.state, self.game_dir)
+
+    @property
+    def prop_key(self) -> tuple[object, ...]:
+        return appearance_prop_key(self.state, includes_generated_props=self.includes_generated_props)
 
 
 @dataclass(frozen=True)
@@ -133,4 +168,10 @@ class AppearanceWorker(QObject):
             self.finished.emit()
 
 
-__all__ = ["AppearanceRequest", "AppearanceResult", "AppearanceWorker"]
+__all__ = [
+    "AppearanceRequest",
+    "AppearanceResult",
+    "AppearanceWorker",
+    "appearance_base_inputs",
+    "appearance_prop_key",
+]
