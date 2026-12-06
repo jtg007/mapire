@@ -51,25 +51,26 @@ def default_views(project_path: Path) -> list[View]:
 
     state = load_project(project_path)
     field = (state.terrain_result or generate_terrain(state)).heightfield
+    z_offset = float(getattr(state, "export_z_offset_hu", 0.0))
     half_x, half_y = field.world_width_hu / 2.0, field.world_height_hu / 2.0
-    top = float(field.values.max())
+    top = float(field.values.max()) + z_offset
     x, y = -0.62 * half_x, -0.64 * half_y
     views: list[View] = [("overview", x, y, top + 850.0, 12.0, math.degrees(math.atan2(0.86 * half_y, 0.80 * half_x)))]
     if state.routes:
         route = max(state.routes, key=lambda item: item.width_hu)
         first, second = route.points[0], route.points[1]
         x, y = 0.5 * (first.x + second.x), 0.5 * (first.y + second.y)
-        ground = float(field.sample_world(x, y))
+        ground = float(field.sample_world(x, y)) + z_offset
         yaw = math.degrees(math.atan2(second.y - first.y, second.x - first.x)) + 28.0
         views.append(("eye_level", x, y, ground + EYE_HEIGHT_HU, 3.0, yaw))
         views.append(("grass", x, y, ground + EYE_HEIGHT_HU - 14.0, 18.0, yaw))
     if state.be_base is not None:
         base = state.be_base
         outward = math.degrees(math.atan2(base.y, base.x))
-        ground = float(field.sample_world(base.x, base.y))
+        ground = float(field.sample_world(base.x, base.y)) + z_offset
         x = base.x - 900.0 * math.cos(math.radians(outward))
         y = base.y - 900.0 * math.sin(math.radians(outward))
-        views.append(("base", x, y, float(field.sample_world(x, y)) + EYE_HEIGHT_HU, 2.0, outward))
+        views.append(("base", x, y, float(field.sample_world(x, y)) + z_offset + EYE_HEIGHT_HU, 2.0, outward))
         views.append(("border", base.x, base.y, ground + 500.0, -4.0, outward - 30.0))
     return views
 
