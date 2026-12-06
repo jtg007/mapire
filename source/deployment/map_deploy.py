@@ -15,6 +15,8 @@ import re
 import shutil
 import tempfile
 
+from ..map_config import normalize_map_config_text
+
 ORIGINAL_SERVER_MARKER = "empires-dedicated-server"
 MAP_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
@@ -50,6 +52,8 @@ class DeployRequest:
     server_root: Path
     map_name: str
     nav_path: Path | None = None
+    map_config_text: str = ""
+    local_output_root: Path | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.map_name, str) or not MAP_NAME_PATTERN.match(self.map_name):
@@ -58,6 +62,10 @@ class DeployRequest:
         object.__setattr__(self, "server_root", Path(self.server_root))
         if self.nav_path is not None:
             object.__setattr__(self, "nav_path", Path(self.nav_path))
+        normalized_cfg = normalize_map_config_text(self.map_config_text, ensure_trailing_newline=True)
+        object.__setattr__(self, "map_config_text", normalized_cfg)
+        if self.local_output_root is not None:
+            object.__setattr__(self, "local_output_root", Path(self.local_output_root))
 
 
 @dataclass(frozen=True)
@@ -70,6 +78,14 @@ class DeployResult:
     bsp_sha256: str | None
     deployed_nav_path: Path | None
     diagnostics: tuple[str, ...] = ()
+    map_cfg_path: Path | None = None
+    local_map_cfg_path: Path | None = None
+
+    @property
+    def deployed_cfg_path(self) -> Path | None:
+        """Alias for ``map_cfg_path`` matching ``deployed_bsp_path`` / ``deployed_nav_path``."""
+
+        return self.map_cfg_path
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -78,6 +94,8 @@ class DeployResult:
             "deployed_bsp_path": None if self.deployed_bsp_path is None else str(self.deployed_bsp_path),
             "bsp_sha256": self.bsp_sha256,
             "deployed_nav_path": None if self.deployed_nav_path is None else str(self.deployed_nav_path),
+            "map_cfg_path": None if self.map_cfg_path is None else str(self.map_cfg_path),
+            "local_map_cfg_path": None if self.local_map_cfg_path is None else str(self.local_map_cfg_path),
             "diagnostics": list(self.diagnostics),
         }
 
@@ -90,7 +108,32 @@ def _failure(request: DeployRequest, *codes: str) -> DeployResult:
         bsp_sha256=None,
         deployed_nav_path=None,
         diagnostics=codes,
+        map_cfg_path=None,
+        local_map_cfg_path=None,
     )
+
+
+def _stage_bytes(payload: bytes, target: Path, expected_sha: str) -> Path:
+    """Write ``payload`` to a temp file beside ``target`` and verify size and sha256."""
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile(
+        dir=target.parent, prefix=f".{target.name}.", suffix=".tmp", delete=False
+    )
+    temp = Path(handle.name)
+    try:
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if temp.stat().st_size != len(payload) or _sha256(temp) != expected_sha:
+            raise OSError("staged config does not match source")
+    except BaseException:
+        from ..compiler.fs_utils import safe_unlink
+
+        safe_unlink(temp, ignore_errors=True)
+        raise
+    return temp
 
 
 def _stage_copy(source: Path, target: Path, expected_sha: str) -> Path:
@@ -115,12 +158,19 @@ def _stage_copy(source: Path, target: Path, expected_sha: str) -> Path:
     return temp
 
 
+def _same_root(a: Path, b: Path) -> bool:
+    try:
+        return a.expanduser().resolve() == b.expanduser().resolve()
+    except OSError:
+        return a == b
+
+
 def deploy_map(request: DeployRequest) -> DeployResult:
-    """Deploy the BSP (and NAV if given) into ``<server_root>/empires/maps``.
+    """Deploy the BSP (plus optional NAV and ``cfg/maps/<mapname>.cfg``) into ``<server_root>/empires``.
 
     Identical content already present is a successful no-op. Differing content at the
-    target is a conflict and nothing is written. Both files are staged and verified
-    before either is moved into place.
+    target is a conflict and nothing is written. All files are staged and verified
+    before any target is moved into place.
     """
 
     if not request.bsp_path.is_file() or request.bsp_path.stat().st_size == 0:
@@ -128,15 +178,19 @@ def deploy_map(request: DeployRequest) -> DeployResult:
     if request.nav_path is not None and (not request.nav_path.is_file() or request.nav_path.stat().st_size == 0):
         return _failure(request, "nav_missing")
 
-    maps_dir = request.server_root / "empires" / "maps"
+    game_root = request.server_root / "empires"
+    maps_dir = game_root / "maps"
     if not request.server_root.is_dir() or not maps_dir.is_dir():
         return _failure(request, "server_maps_dir_missing")
     try:
         assert_not_original_server(request.server_root)
+        if request.local_output_root is not None:
+            assert_not_original_server(request.local_output_root)
     except ValueError:
         return _failure(request, "original_server_forbidden")
 
-    pending: list[tuple[Path, Path, str]] = []
+    pending_files: list[tuple[Path, Path, str]] = []
+    pending_bytes: list[tuple[bytes, Path, str]] = []
     bsp_sha = _sha256(request.bsp_path)
     targets = [(request.bsp_path, maps_dir / f"{request.map_name}.bsp", bsp_sha)]
     if request.nav_path is not None:
@@ -149,14 +203,37 @@ def deploy_map(request: DeployRequest) -> DeployResult:
             if _sha256(target) != expected_sha:
                 return _failure(request, "target_exists_different")
             continue
-        pending.append((source, target, expected_sha))
+        pending_files.append((source, target, expected_sha))
+
+    cfg_target: Path | None = None
+    local_cfg_target: Path | None = None
+    if request.map_config_text:
+        cfg_bytes = request.map_config_text.encode("utf-8")
+        cfg_sha = hashlib.sha256(cfg_bytes).hexdigest()
+        cfg_target = game_root / "cfg" / "maps" / f"{request.map_name}.cfg"
+        if cfg_target.is_symlink() or (cfg_target.exists() and not cfg_target.is_file()):
+            return _failure(request, "target_exists_different")
+        if cfg_target.exists():
+            if _sha256(cfg_target) != cfg_sha:
+                return _failure(request, "target_exists_different")
+        else:
+            pending_bytes.append((cfg_bytes, cfg_target, cfg_sha))
+
+        if request.local_output_root is not None and not _same_root(request.local_output_root, game_root):
+            local_cfg_target = request.local_output_root / "cfg" / "maps" / f"{request.map_name}.cfg"
+            if local_cfg_target.is_symlink() or (local_cfg_target.exists() and not local_cfg_target.is_file()):
+                return _failure(request, "target_exists_different")
+            if not local_cfg_target.exists() or _sha256(local_cfg_target) != cfg_sha:
+                pending_bytes.append((cfg_bytes, local_cfg_target, cfg_sha))
 
     from ..compiler.fs_utils import atomic_replace, safe_unlink
 
     staged: list[tuple[Path, Path]] = []
     try:
-        for source, target, expected_sha in pending:
+        for source, target, expected_sha in pending_files:
             staged.append((_stage_copy(source, target, expected_sha), target))
+        for payload, target, expected_sha in pending_bytes:
+            staged.append((_stage_bytes(payload, target, expected_sha), target))
     except OSError:
         for temp, _target in staged:
             safe_unlink(temp, ignore_errors=True)
@@ -178,4 +255,6 @@ def deploy_map(request: DeployRequest) -> DeployResult:
         bsp_sha256=bsp_sha,
         deployed_nav_path=nav_target,
         diagnostics=(),
+        map_cfg_path=cfg_target,
+        local_map_cfg_path=local_cfg_target,
     )

@@ -16,6 +16,9 @@ from typing import Mapping, Sequence
 from core import ProjectState
 from tools import runtime_smoke
 
+from ..map_config import deploy_map_config, is_map_config_blank, normalize_map_config_text
+from .map_deploy import assert_not_original_server
+
 
 @dataclass(frozen=True)
 class DeploymentGateRequest:
@@ -31,6 +34,7 @@ class DeploymentGateRequest:
     run_id: str | None = None
     dry_run: bool = False
     keep_artifacts: bool = False
+    map_config_text: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.project_state, ProjectState):
@@ -49,6 +53,9 @@ class DeploymentGateRequest:
         if any(not argument for argument in normalized_launcher):
             raise ValueError("launcher arguments must be non-empty")
         object.__setattr__(self, "launcher", normalized_launcher)
+        if self.map_config_text is not None:
+            normalized_cfg = normalize_map_config_text(self.map_config_text, ensure_trailing_newline=True)
+            object.__setattr__(self, "map_config_text", normalized_cfg)
 
 
 @dataclass(frozen=True)
@@ -68,6 +75,8 @@ class DeploymentGateResult:
     entity_verification: Mapping[str, object]
     cleanup_result: Mapping[str, object]
     failure_reason: str | None
+    map_cfg_path: Path | None = None
+    local_map_cfg_path: Path | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Return JSON-compatible data without leaking the live result object."""
@@ -86,6 +95,8 @@ class DeploymentGateResult:
             "entity_verification": dict(self.entity_verification),
             "cleanup_result": dict(self.cleanup_result),
             "failure_reason": self.failure_reason,
+            "map_cfg_path": None if self.map_cfg_path is None else str(self.map_cfg_path),
+            "local_map_cfg_path": None if self.local_map_cfg_path is None else str(self.local_map_cfg_path),
         }
 
 
@@ -190,11 +201,65 @@ def _cleanup_result(result: runtime_smoke.RuntimeSmokeResult) -> dict[str, objec
     }
 
 
-def _result(request: DeploymentGateRequest, result: runtime_smoke.RuntimeSmokeResult) -> DeploymentGateResult:
+def _safe_target_dir(candidate: Path | None, *, require_existing: bool = False) -> Path | None:
+    if candidate is None:
+        return None
+    if require_existing and not candidate.is_dir():
+        return None
+    try:
+        assert_not_original_server(candidate)
+    except ValueError:
+        return None
+    return candidate
+
+
+def _write_gate_map_config(
+    request: DeploymentGateRequest,
+    runtime_result: runtime_smoke.RuntimeSmokeResult,
+) -> tuple[Path | None, Path | None, str | None]:
+    """Write ``cfg/maps/<mapname>.cfg`` after a successful non-dry-run deployment gate."""
+
+    effective_cfg = (
+        request.project_state.map_config_text
+        if request.map_config_text is None
+        else request.map_config_text
+    )
+    if request.dry_run or not runtime_result.success or is_map_config_blank(effective_cfg):
+        return None, None, None
+
+    game_dir = _safe_target_dir(request.game, require_existing=True)
+    if game_dir is None and request.server is not None:
+        game_dir = _safe_target_dir(request.server / "empires", require_existing=True)
+    local_dir = _safe_target_dir(request.output, require_existing=False)
+    if game_dir is None and local_dir is None:
+        return None, None, None
+
+    try:
+        cfg_result = deploy_map_config(
+            runtime_result.map_name,
+            effective_cfg,
+            game_dir=game_dir,
+            local_output_root=local_dir,
+            overwrite=True,
+        )
+    except (OSError, ValueError) as error:
+        return None, None, f"map_config_write_failed: {error}"
+    return cfg_result.primary_path, cfg_result.local_cfg_path, None
+
+
+def _result(
+    request: DeploymentGateRequest,
+    result: runtime_smoke.RuntimeSmokeResult,
+    *,
+    map_cfg_path: Path | None = None,
+    local_map_cfg_path: Path | None = None,
+    cfg_error: str | None = None,
+) -> DeploymentGateResult:
     deployment_location = str(result.deployed_bsp_path) if result.deployed_bsp_path else None
     run_id = request.run_id or f"generated:{result.map_name}"
+    failure = _first_failure(result) or cfg_error
     return DeploymentGateResult(
-        success=result.success,
+        success=bool(result.success and cfg_error is None),
         run_id=run_id,
         project_seed=request.project_state.seed,
         vmf_hash=_digest_for(result, "starter_compile_wrapper.vmf"),
@@ -206,7 +271,9 @@ def _result(request: DeploymentGateRequest, result: runtime_smoke.RuntimeSmokeRe
         map_load_result=_map_load_result(result),
         entity_verification=_entity_verification(result),
         cleanup_result=_cleanup_result(result),
-        failure_reason=_first_failure(result),
+        failure_reason=failure,
+        map_cfg_path=map_cfg_path,
+        local_map_cfg_path=local_map_cfg_path,
     )
 
 
@@ -225,7 +292,14 @@ def run_deployment_gate(request: DeploymentGateRequest) -> DeploymentGateResult:
         run_id=request.run_id,
         project_state=request.project_state,
     )
-    return _result(request, runtime_result)
+    map_cfg_path, local_map_cfg_path, cfg_error = _write_gate_map_config(request, runtime_result)
+    return _result(
+        request,
+        runtime_result,
+        map_cfg_path=map_cfg_path,
+        local_map_cfg_path=local_map_cfg_path,
+        cfg_error=cfg_error,
+    )
 
 
 __all__ = ["DeploymentGateRequest", "DeploymentGateResult", "run_deployment_gate"]

@@ -10,8 +10,10 @@ and wraps the active Empires Water VMT to reference it directly (packed into the
 from __future__ import annotations
 
 from functools import lru_cache
+import math
 import re
 import struct
+from typing import Sequence
 
 import numpy as np
 
@@ -24,6 +26,7 @@ _VTF_FMT_DXT1 = 13
 _VTF_FMT_NONE = -1
 # CLAMPS (0x0004) | CLAMPT (0x0008) | ENVMAP (0x4000) — matches gm_fork/cubemap_generic.vtf (0x400c).
 _VTF_CUBEMAP_FLAGS = 0x0004 | 0x0008 | 0x4000
+_UNSAFE_MAP_CHARS = re.compile(r"[^a-z0-9_]+")
 
 
 def water_cubemap_texture_name(fog_color: str) -> str:
@@ -161,16 +164,17 @@ def _sky_gradient_face(
     return np.broadcast_to(col, (n, n, 3)).copy()
 
 
-@lru_cache(maxsize=32)
-def generate_water_cubemap_vtf_bytes(r: int, g: int, b: int, size: int = 32) -> bytes:
-    """Encode a Source VTF v7.2 7-face DXT1 sky cubemap (exact binary match to ``cubemap_generic.vtf``)."""
+def _encode_cubemap_vtf_bytes(
+    horizon: np.ndarray,
+    zenith: np.ndarray,
+    nadir: np.ndarray,
+    size: int = 32,
+) -> bytes:
+    """Encode a Source VTF v7.2 7-face DXT1 cubemap from horizon/zenith/nadir RGB triples."""
 
     n = int(size)
     if n < 4 or (n & (n - 1)) != 0:
         raise ValueError(f"cubemap size must be a power of two >= 4, got {n}")
-    horizon = np.array([float(r), float(g), float(b)], dtype=np.float32)
-    zenith = np.clip(horizon * np.array([0.62, 0.78, 1.04], dtype=np.float32) + np.array([10.0, 18.0, 32.0], dtype=np.float32), 0.0, 255.0)
-    nadir = np.clip(horizon * np.array([0.24, 0.32, 0.36], dtype=np.float32), 8.0, 90.0)
 
     faces_mip0 = [_sky_gradient_face(n, idx, horizon, zenith, nadir) for idx in range(7)]
     # Build mip chain from full-res down to 1x1; VTF stores smallest mip first, all 7 faces per mip.
@@ -190,7 +194,7 @@ def generate_water_cubemap_vtf_bytes(r: int, g: int, b: int, size: int = 32) -> 
             for f in cur_faces
         ]
 
-    refl = horizon / 255.0
+    refl = np.clip(horizon / 255.0, 0.0, 1.0)
     hdr = bytearray(_VTF_HEADER_SIZE)
     struct.pack_into("<4sIIIHHIHH", hdr, 0, b"VTF\x00", 7, 2, _VTF_HEADER_SIZE, n, n, _VTF_CUBEMAP_FLAGS, 1, 0)
     struct.pack_into("<3f", hdr, 32, float(refl[0]), float(refl[1]), float(refl[2]))
@@ -203,8 +207,118 @@ def generate_water_cubemap_vtf_bytes(r: int, g: int, b: int, size: int = 32) -> 
     return b"".join(payload)
 
 
+@lru_cache(maxsize=32)
+def generate_water_cubemap_vtf_bytes(r: int, g: int, b: int, size: int = 32) -> bytes:
+    """Encode a Source VTF v7.2 7-face DXT1 sky cubemap (exact binary match to ``cubemap_generic.vtf``)."""
+
+    horizon = np.array([float(r), float(g), float(b)], dtype=np.float32)
+    zenith = np.clip(horizon * np.array([0.62, 0.78, 1.04], dtype=np.float32) + np.array([10.0, 18.0, 32.0], dtype=np.float32), 0.0, 255.0)
+    nadir = np.clip(horizon * np.array([0.24, 0.32, 0.36], dtype=np.float32), 8.0, 90.0)
+    return _encode_cubemap_vtf_bytes(horizon, zenith, nadir, size=size)
+
+
+def fallback_cubemap_texture_name(fog_color: str, *, ground_color: str | None = None) -> str:
+    """Return deterministic general sky/ground fallback cubemap VTF path."""
+
+    r, g, b = parse_rgb(fog_color)
+    if ground_color is not None and str(ground_color).strip():
+        gr, gg, gb = parse_rgb(ground_color)
+        return f"terrain_generator/sky_cubemap_{r:02x}{g:02x}{b:02x}_{gr:02x}{gg:02x}{gb:02x}"
+    return f"terrain_generator/sky_cubemap_{r:02x}{g:02x}{b:02x}"
+
+
+@lru_cache(maxsize=64)
+def generate_fallback_cubemap_vtf_bytes(
+    r: int,
+    g: int,
+    b: int,
+    *,
+    ground_rgb: tuple[int, int, int] | None = None,
+    size: int = 32,
+    exposure_scale: float = 0.82,
+) -> bytes:
+    """Encode a glare-free outdoor sky+horizon+ground VTF v7.2 7-face DXT1 fallback cubemap.
+
+    Unlike bright unbaked cubemaps that blow out specular props/vehicles in DX9 HDR, this
+    attenuates the sky hemisphere smoothly via *exposure_scale* and pairs it with a natural
+    earthy nadir hemisphere so unbaked maps never show glare or purple-black checkerboards.
+    """
+
+    scale = float(exposure_scale)
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ValueError(f"exposure_scale must be finite and > 0, got {exposure_scale!r}")
+    clamped_scale = min(1.0, max(0.1, scale))
+
+    base_horizon = np.array([float(r), float(g), float(b)], dtype=np.float32)
+    horizon = np.clip(base_horizon * clamped_scale, 12.0, 224.0)
+    zenith = np.clip(
+        (base_horizon * np.array([0.60, 0.76, 1.02], dtype=np.float32) + np.array([8.0, 14.0, 26.0], dtype=np.float32))
+        * clamped_scale,
+        12.0,
+        228.0,
+    )
+    if ground_rgb is not None:
+        gr, gg, gb = ground_rgb
+        nadir = np.clip(np.array([float(gr), float(gg), float(gb)], dtype=np.float32) * clamped_scale, 10.0, 140.0)
+    else:
+        nadir = np.clip(base_horizon * np.array([0.34, 0.35, 0.31], dtype=np.float32) * clamped_scale, 14.0, 108.0)
+    return _encode_cubemap_vtf_bytes(horizon, zenith, nadir, size=size)
+
+
+def build_cubemap_pakfile_entries(
+    map_name: str,
+    origins: Sequence[tuple[int, int, int]],
+    *,
+    fog_color: str = "180 200 220",
+    ground_color: str | None = None,
+    include_hdr: bool = True,
+    include_default: bool = True,
+    size: int = 32,
+    exposure_scale: float = 0.82,
+) -> dict[str, bytes]:
+    """Return deterministic BSP pakfile paths -> fallback cubemap VTF bytes for *map_name*.
+
+    Generates ``materials/maps/<mapname>/c<x>_<y>_<z>.vtf`` (plus ``.hdr.vtf`` when *include_hdr*
+    is True) for each integer origin, plus ``cubemapdefault.vtf`` / ``cubemapdefault.hdr.vtf``.
+    """
+
+    clean_map = _UNSAFE_MAP_CHARS.sub("_", str(map_name or "").strip().lower()).strip("_")
+    if not clean_map:
+        raise ValueError("map_name must contain at least one alphanumeric or underscore character")
+    r, g, b = parse_rgb(fog_color)
+    ground_rgb = parse_rgb(ground_color) if ground_color is not None and str(ground_color).strip() else None
+    vtf = generate_fallback_cubemap_vtf_bytes(
+        r,
+        g,
+        b,
+        ground_rgb=ground_rgb,
+        size=size,
+        exposure_scale=exposure_scale,
+    )
+    prefix = f"materials/maps/{clean_map}"
+    entries: dict[str, bytes] = {}
+    if include_default:
+        entries[f"{prefix}/cubemapdefault.vtf"] = vtf
+        if include_hdr:
+            entries[f"{prefix}/cubemapdefault.hdr.vtf"] = vtf
+    seen: set[tuple[int, int, int]] = set()
+    for ox, oy, oz in origins:
+        key = (int(round(ox)), int(round(oy)), int(round(oz)))
+        if key in seen:
+            continue
+        seen.add(key)
+        stem = f"{prefix}/c{key[0]}_{key[1]}_{key[2]}"
+        entries[f"{stem}.vtf"] = vtf
+        if include_hdr:
+            entries[f"{stem}.hdr.vtf"] = vtf
+    return entries
+
+
 __all__ = [
+    "build_cubemap_pakfile_entries",
     "build_wrapped_water_vmt_text",
+    "fallback_cubemap_texture_name",
+    "generate_fallback_cubemap_vtf_bytes",
     "generate_water_cubemap_vtf_bytes",
     "water_cubemap_texture_name",
     "water_material_name_for",
