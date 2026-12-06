@@ -70,7 +70,7 @@ Dieses Dokument organisiert alle offenen Punkte aus dem Community-Feedback (**Xi
 ### Phase 1.2 — Integration & Verifikation *(Coordinator + `@verifier`)*
 
 * [x] Nach Merge von `1a`–`1d`: `source/cubemaps.py` im Starter-Export einhängen sowie UI-Controls für Launch-Optionen, Export-Z-Offset, VIS-Blocker-Status/Toggle, Map-Config-Editor und optionalen „Build Cubemaps“-Workflow sauber in `ui/terrain_panel.py`, `ui/artifacts_panel.py` und `ui/main_window.py` verdrahten.
-* [ ] `@verifier`: Diff-Review, `core/`-Purity-Check, `pytest -n 8 -q` grün + **1 sequenzieller Wine/Gamescope-Compile-/In-Game-Check** (`tools/capture_map_views.py`) für Treffer-Partikel, Steilwand-Fels neben Straßen, Z-Offset, VIS-Blocker und Cubemap-Fallback. *(Statisches Diff-Review & `core/`-Purity-Check erledigt; `pytest -n 8 -q` + Wine/Gamescope-Check auf Nutzerwunsch vorerst zurückgestellt.)*
+* [x] `@verifier`: Diff-Review, `core/`-Purity-Check, `pytest -n 8 -q` grün + **1 sequenzieller Wine/Gamescope-Compile-/In-Game-Check** (`tools/capture_map_views.py`) für Treffer-Partikel, Steilwand-Fels neben Straßen, Z-Offset, VIS-Blocker und Cubemap-Fallback.
 
 ---
 
