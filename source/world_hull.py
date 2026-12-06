@@ -12,6 +12,7 @@ from core.terrain.canyon import VistaOpening
 from core.terrain.heightfield import HeightField
 from core.terrain.skybox_ring import procedural_vista_openings
 
+from .errors import SourceExportError
 from .vmf.brush import axis_aligned_texture_axes, box_solid
 from .vmf.document import Point3D, Solid
 from .vmf.ids import DeterministicIdAllocator
@@ -144,6 +145,7 @@ def build_world_hull(
     seed: int | None = None,
     procedural_vistas: bool = True,
     include_vista_clips: bool | None = None,
+    z_offset_hu: float = 0.0,
 ) -> tuple[Solid, ...]:
     """Seal the perimeter with an opaque lower rim and sky above it.
 
@@ -158,6 +160,10 @@ def build_world_hull(
     ring continues the canyon rim seamlessly without a dark vertical rock fence.
     """
 
+    z_offset = float(z_offset_hu)
+    if not math.isfinite(z_offset):
+        raise SourceExportError("invalid_z_offset", "z_offset_hu must be finite", "z_offset_hu")
+
     half_x = heightfield.world_width_hu / 2.0
     half_y = heightfield.world_height_hu / 2.0
     # Clamp hull brushes strictly below Source VBSP's ±16384 HU HashVec limit so large maps up to
@@ -168,8 +174,19 @@ def build_world_hull(
     inner_x = min(half_x, outer_x - HULL_MIN_THICKNESS_HU)
     inner_y = min(half_y, outer_y - HULL_MIN_THICKNESS_HU)
     field = heightfield.values
-    floor = max(float(field.min()) - HULL_FLOOR_CLEARANCE_HU, -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU)
-    ceiling = min(float(field.max()) + HULL_CEILING_CLEARANCE_HU, SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU)
+    field_min = float(field.min()) + z_offset
+    field_max = float(field.max()) + z_offset
+    if field_min < -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU + 64.0 or field_max > SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU - 128.0:
+        raise SourceExportError(
+            "z_offset_out_of_bounds",
+            (
+                f"Shifted terrain Z [{field_min:.1f}, {field_max:.1f}] HU leaves insufficient hull clearance "
+                f"inside Source VBSP safe bounds ±{SOURCE_MAX_COORD_HU:g} HU (z_offset_hu={z_offset:g})"
+            ),
+            "z_offset_hu",
+        )
+    floor = max(field_min - HULL_FLOOR_CLEARANCE_HU, -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU)
+    ceiling = min(field_max + HULL_CEILING_CLEARANCE_HU, SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU)
     material, texture_scale = _BORDER_SURFACES[border_style]
     if border_material_override:
         material = border_material_override
@@ -218,7 +235,7 @@ def build_world_hull(
                     existing_openings=openings,
                 )
             )
-            clip_floor = float(field.min()) - 256.0
+            clip_floor = max(field_min - 256.0, floor)
             for opening in effective_openings:
                 cx0, cx1, cy0, cy1, cz0, cz1 = _vista_clip_box_for_opening(
                     opening, half_x=half_x, half_y=half_y, floor=clip_floor, ceiling=ceiling
@@ -250,7 +267,7 @@ def build_world_hull(
         else:
             effective_openings = openings
 
-    edge_samples = (field[0, :], field[-1, :], field[:, 0], field[:, -1])
+    edge_samples = (field[0, :] + z_offset, field[-1, :] + z_offset, field[:, 0] + z_offset, field[:, -1] + z_offset)
     if border_style is BorderStyle.ROCK_EDGE:
         x = np.linspace(-inner_x, inner_x, tiles_x + 1)
         y = np.linspace(-inner_y, inner_y, tiles_y + 1)
@@ -323,7 +340,7 @@ def build_world_hull(
                 hull.append(replace(solid, sides=tuple(sides), visgroup_id=visgroup_id))
 
     if effective_openings and (include_vista_clips is not False):
-        clip_floor = float(field.min()) - 256.0
+        clip_floor = max(field_min - 256.0, floor)
         for opening in effective_openings:
             cx0, cx1, cy0, cy1, cz0, cz1 = _vista_clip_box_for_opening(
                 opening, half_x=half_x, half_y=half_y, floor=clip_floor, ceiling=ceiling
@@ -348,6 +365,7 @@ def build_vista_clip_brushes(
     *,
     ids: DeterministicIdAllocator,
     visgroup_id: int | None,
+    z_offset_hu: float = 0.0,
 ) -> tuple[Solid, ...]:
     """Place invisible ``tools/toolsclip`` barriers across open canyon exits behind the rock blockade.
 
@@ -357,10 +375,13 @@ def build_vista_clip_brushes(
 
     if not openings:
         return ()
+    z_offset = float(z_offset_hu)
+    if not math.isfinite(z_offset):
+        raise SourceExportError("invalid_z_offset", "z_offset_hu must be finite", "z_offset_hu")
     half_x = heightfield.world_width_hu / 2.0
     half_y = heightfield.world_height_hu / 2.0
-    floor = float(heightfield.values.min()) - 256.0
-    ceiling = float(heightfield.values.max()) + HULL_CEILING_CLEARANCE_HU
+    floor = max(float(heightfield.values.min()) + z_offset - 256.0, -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU)
+    ceiling = min(float(heightfield.values.max()) + z_offset + HULL_CEILING_CLEARANCE_HU, SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU)
     solids: list[Solid] = []
     for opening in openings:
         x0, x1, y0, y1, cz0, cz1 = _vista_clip_box_for_opening(

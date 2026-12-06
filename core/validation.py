@@ -1143,10 +1143,218 @@ def validate_water_clearance(state: ProjectState) -> tuple[ValidationIssue, ...]
     return tuple(warnings)
 
 
-def validate_project_warnings(state: ProjectState) -> tuple[ValidationIssue, ...]:
-    """Return all non-blocking validation warnings for ``state`` (e.g. infeasible ramp grades, submerged nodes)."""
+ORIGIN_AMMO_BOX_XY_RADIUS_HU = 256.0
+ORIGIN_AMMO_BOX_Z_TOLERANCE_HU = 128.0
 
-    return (*validate_ramp_feasibility(state), *validate_water_clearance(state))
+
+def _distance_origin_to_segment_2d(
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+) -> tuple[float, float, float, float]:
+    """Return ``(distance, t, closest_x, closest_y)`` from XY ``(0, 0)`` to segment ``a -> b``."""
+
+    dx = bx - ax
+    dy = by - ay
+    len_sq = dx * dx + dy * dy
+    if len_sq <= 1e-12:
+        return (math.hypot(ax, ay), 0.0, ax, ay)
+    t = max(0.0, min(1.0, -(ax * dx + ay * dy) / len_sq))
+    cx = ax + t * dx
+    cy = ay + t * dy
+    return (math.hypot(cx, cy), t, cx, cy)
+
+
+def _sample_field_world_safe(field: HeightField | None, x: float, y: float) -> float | None:
+    if field is None:
+        return None
+    half_w = field.world_width_hu / 2.0
+    half_h = field.world_height_hu / 2.0
+    if -half_w <= x <= half_w and -half_h <= y <= half_h:
+        try:
+            return float(field.sample_world(x, y))
+        except ValueError:
+            return None
+    return None
+
+
+def validate_origin_clearance(
+    state: ProjectState,
+    *,
+    xy_radius_hu: float = ORIGIN_AMMO_BOX_XY_RADIUS_HU,
+    z_tolerance_hu: float = ORIGIN_AMMO_BOX_Z_TOLERANCE_HU,
+) -> tuple[ValidationIssue, ...]:
+    """Return a non-blocking warning if exported terrain or layout passes near world ``(0, 0, 0)``.
+
+    In Empires (Source Engine), dropped ammo boxes / crates with uninitialized origins can spawn
+    at ``(0, 0, 0)`` and block vehicles or infantry if playable geometry crosses that coordinate.
+    Applying a non-zero ``ProjectState.export_z_offset_hu`` (default ``+1024 HU``) lifts the
+    entire exported map safely away from ``(0, 0, 0)``.
+    """
+
+    if not isinstance(state, ProjectState):
+        return ()
+    if not _is_finite_number(state.export_z_offset_hu):
+        return ()
+    z_offset = float(state.export_z_offset_hu)
+    xy_radius = max(0.0, float(xy_radius_hu))
+    z_tol = max(0.0, float(z_tolerance_hu))
+
+    field: HeightField | None = (
+        state.terrain_result.heightfield
+        if state.terrain_result is not None and isinstance(state.terrain_result.heightfield, HeightField)
+        else None
+    )
+
+    hazards: list[str] = []
+    closest_abs_z: float | None = None
+
+    def _record(label: str, shifted_z: float) -> None:
+        nonlocal closest_abs_z
+        hazards.append(label)
+        az = abs(shifted_z)
+        if closest_abs_z is None or az < closest_abs_z:
+            closest_abs_z = az
+
+    # 1. Committed playable heightfield in a neighborhood around XY (0, 0)
+    if field is not None:
+        rx = min(xy_radius, field.world_width_hu / 2.0)
+        ry = min(xy_radius, field.world_height_hu / 2.0)
+        sample_xs = (-rx, -0.5 * rx, 0.0, 0.5 * rx, rx)
+        sample_ys = (-ry, -0.5 * ry, 0.0, 0.5 * ry, ry)
+        shifted_zs: list[float] = []
+        for sx in sample_xs:
+            for sy in sample_ys:
+                val = _sample_field_world_safe(field, sx, sy)
+                if val is not None:
+                    shifted_zs.append(val + z_offset)
+        if shifted_zs:
+            z_min = min(shifted_zs)
+            z_max = max(shifted_zs)
+            if z_min <= z_tol and z_max >= -z_tol:
+                if z_min <= 0.0 <= z_max:
+                    _record("playable terrain near (0, 0)", 0.0)
+                else:
+                    nearest = z_min if abs(z_min) < abs(z_max) else z_max
+                    _record(f"playable terrain near (0, 0) at Z={nearest:+.0f} HU", nearest)
+
+    # 2. Bases
+    for label, base in (("BE base", state.be_base), ("NF base", state.nf_base)):
+        if base is None or not (_is_finite_number(base.x) and _is_finite_number(base.y)):
+            continue
+        bx, by = float(base.x), float(base.y)
+        if math.hypot(bx, by) <= max(xy_radius, 512.0):
+            sampled = _sample_field_world_safe(field, bx, by)
+            base_z = sampled if sampled is not None else (float(base.base_height) if _is_finite_number(base.base_height) else 0.0)
+            shifted_z = base_z + z_offset
+            if abs(shifted_z) <= z_tol:
+                _record(f"{label} (Z={shifted_z:+.0f} HU)", shifted_z)
+
+    # 3. Resources
+    resource_heights: dict[str, float] = {}
+    for resource in state.resources:
+        if _is_finite_number(resource.base_height):
+            resource_heights[resource.resource_id] = float(resource.base_height)
+        if not (_is_finite_number(resource.x) and _is_finite_number(resource.y)):
+            continue
+        rx_pt, ry_pt = float(resource.x), float(resource.y)
+        if math.hypot(rx_pt, ry_pt) <= xy_radius:
+            sampled = _sample_field_world_safe(field, rx_pt, ry_pt)
+            res_z = sampled if sampled is not None else resource_heights.get(resource.resource_id, 0.0)
+            shifted_z = res_z + z_offset
+            if abs(shifted_z) <= z_tol:
+                _record(f"resource '{resource.resource_id}' (Z={shifted_z:+.0f} HU)", shifted_z)
+
+    # 4. Junctions
+    junction_heights: dict[str, float] = {}
+    for junction in state.junctions:
+        if _is_finite_number(junction.base_height):
+            junction_heights[junction.junction_id] = float(junction.base_height)
+        if not (_is_finite_number(junction.x) and _is_finite_number(junction.y)):
+            continue
+        jx, jy = float(junction.x), float(junction.y)
+        j_radius = float(junction.radius) if junction.radius is not None and _is_finite_number(junction.radius) else 0.0
+        if math.hypot(jx, jy) <= max(xy_radius, j_radius):
+            sampled = _sample_field_world_safe(field, jx, jy)
+            j_z = sampled if sampled is not None else junction_heights.get(junction.junction_id, 0.0)
+            shifted_z = j_z + z_offset
+            if abs(shifted_z) <= z_tol:
+                _record(f"junction '{junction.junction_id}' (Z={shifted_z:+.0f} HU)", shifted_z)
+
+    # 5. Routes
+    for route in state.routes:
+        if not isinstance(route, Route) or len(route.points) < 2:
+            continue
+        route_radius = max(
+            xy_radius,
+            0.5 * float(route.width_hu) if _is_finite_number(route.width_hu) else 0.0,
+        )
+        z0 = _endpoint_elevation_hu(state, route.start_endpoint, resource_heights, junction_heights)
+        z1 = _endpoint_elevation_hu(state, route.end_endpoint, resource_heights, junction_heights)
+        start_z = 0.0 if z0 is None else z0
+        end_z = start_z if z1 is None else z1
+        total_len = _route_polyline_length_hu(route)
+        traveled = 0.0
+        hit = False
+        for p_a, p_b in zip(route.points, route.points[1:]):
+            if not (
+                isinstance(p_a, Point2D)
+                and isinstance(p_b, Point2D)
+                and _is_finite_number(p_a.x)
+                and _is_finite_number(p_a.y)
+                and _is_finite_number(p_b.x)
+                and _is_finite_number(p_b.y)
+            ):
+                continue
+            ax, ay = float(p_a.x), float(p_a.y)
+            bx, by = float(p_b.x), float(p_b.y)
+            seg_len = math.hypot(bx - ax, by - ay)
+            dist, t, cx, cy = _distance_origin_to_segment_2d(ax, ay, bx, by)
+            if dist <= route_radius:
+                sampled = _sample_field_world_safe(field, cx, cy)
+                if sampled is not None:
+                    shifted_z = sampled + z_offset
+                else:
+                    frac = (traveled + t * seg_len) / total_len if total_len > 1e-6 else 0.0
+                    shifted_z = (start_z + frac * (end_z - start_z)) + z_offset
+                if abs(shifted_z) <= z_tol:
+                    _record(f"route '{route.route_id}' (Z={shifted_z:+.0f} HU)", shifted_z)
+                    hit = True
+                    break
+            traveled += seg_len
+        if hit:
+            continue
+
+    if not hazards:
+        return ()
+
+    preview_items = ", ".join(hazards[:3])
+    if len(hazards) > 3:
+        preview_items = f"{preview_items} (+{len(hazards) - 3} more)"
+    return (
+        ValidationIssue(
+            code="origin_ammo_box_hazard",
+            path="export_z_offset_hu",
+            message=(
+                f"Exported playable geometry passes within ±{z_tol:.0f} HU of world origin (0, 0, 0) "
+                f"({preview_items}; export_z_offset_hu={z_offset:+.0f} HU). "
+                "Empires can spawn blocking ammo boxes at (0, 0, 0); keep export_z_offset_hu non-zero "
+                "(e.g. +1024 HU) to stay clear."
+            ),
+            severity="warning",
+        ),
+    )
+
+
+def validate_project_warnings(state: ProjectState) -> tuple[ValidationIssue, ...]:
+    """Return all non-blocking validation warnings for ``state`` (e.g. infeasible ramp grades, submerged nodes, origin clearance)."""
+
+    return (
+        *validate_ramp_feasibility(state),
+        *validate_water_clearance(state),
+        *validate_origin_clearance(state),
+    )
 
 
 def ensure_valid(state: ProjectState) -> ProjectState:

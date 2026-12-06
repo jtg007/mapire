@@ -525,6 +525,8 @@ def _apply_masked_material(
     world_width_hu: float,
     world_height_hu: float,
     tile_cache: _TiledLayerCache | None,
+    *,
+    blend_weight: np.ndarray | None = None,
 ) -> None:
     material = textures.material(name)
     if material is None:
@@ -543,23 +545,28 @@ def _apply_masked_material(
         seamless_scale=material.seamless_scale,
     )
     if material.base2 is None:
-        colour[mask] = first[mask]
-        return
-    second = _layer_cached(
-        textures,
-        name,
-        material.base2,
-        material.scale2,
-        px_hu,
-        xs,
-        ys,
-        world_width_hu,
-        world_height_hu,
-        tile_cache,
-        seamless_scale=material.seamless_scale,
-    )
-    first_m = first[mask]
-    colour[mask] = first_m + (second[mask] - first_m) * alpha[mask, None]
+        blended = first[mask]
+    else:
+        second = _layer_cached(
+            textures,
+            name,
+            material.base2,
+            material.scale2,
+            px_hu,
+            xs,
+            ys,
+            world_width_hu,
+            world_height_hu,
+            tile_cache,
+            seamless_scale=material.seamless_scale,
+        )
+        first_m = first[mask]
+        blended = first_m + (second[mask] - first_m) * alpha[mask, None]
+    if blend_weight is None:
+        colour[mask] = blended
+    else:
+        w = blend_weight[mask, None]
+        colour[mask] = colour[mask] * (np.float32(1.0) - w) + blended * w
 
 
 # ---------------------------------------------------------------- light
@@ -1011,7 +1018,27 @@ def _render_terrain_appearance_impl(
     )
     notes: list[str] = []
     if surface.path_mask is not None and surface.path_material is not None:
-        path = _bilinear_separable(np.asarray(surface.path_mask.values, dtype=np.float32), gx_1d, gy_1d) > np.float32(0.0)
+        path_val = np.clip(
+            _bilinear_separable(np.asarray(surface.path_mask.values, dtype=np.float32), gx_1d, gy_1d),
+            np.float32(0.0),
+            np.float32(1.0),
+        )
+        # Match 3D GPU shader & VMF export cliff protection: smooth path/dirt blending that
+        # never replaces steep rock cliff walls (>= 32 deg or high rock alpha) with grass/dirt.
+        t_path = np.clip((path_val - np.float32(0.02)) / np.float32(0.26), np.float32(0.0), np.float32(1.0))
+        t_path = t_path * t_path * (np.float32(3.0) - np.float32(2.0) * t_path)
+        t_rock = np.clip((alpha - np.float32(0.42)) / np.float32(0.30), np.float32(0.0), np.float32(1.0))
+        rock_protect = np.float32(1.0) - t_rock * t_rock * (np.float32(3.0) - np.float32(2.0) * t_rock)
+        gy_f, gx_f = np.gradient(
+            np.asarray(field.values, dtype=np.float64),
+            field.world_height_hu / max(field.grid_height - 1, 1),
+            field.world_width_hu / max(field.grid_width - 1, 1),
+        )
+        slope_grid = np.degrees(np.arctan(np.hypot(gx_f, gy_f))).astype(np.float32)
+        slope_px = _bilinear_separable(slope_grid, gx_1d, gy_1d)
+        slope_protect = np.clip((np.float32(32.0) - slope_px) / np.float32(8.0), np.float32(0.0), np.float32(1.0))
+        path_blend = t_path * rock_protect * slope_protect
+        path = path_blend > np.float32(1e-4)
         if path.any():
             path_alpha = (
                 _bilinear_separable(np.asarray(surface.path_alpha_mask.values, dtype=np.float32), gx_1d, gy_1d)
@@ -1019,7 +1046,18 @@ def _render_terrain_appearance_impl(
                 else alpha
             )
             _apply_masked_material(
-                colour, path, textures, surface.path_material, path_alpha, px_hu, xs, ys, width_hu, height_hu, tile_cache
+                colour,
+                path,
+                textures,
+                surface.path_material,
+                path_alpha,
+                px_hu,
+                xs,
+                ys,
+                width_hu,
+                height_hu,
+                tile_cache,
+                blend_weight=path_blend,
             )
             notes.append("dirt-path tiles approximated per pixel (export switches whole displacement tiles)")
 

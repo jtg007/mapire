@@ -24,6 +24,7 @@ from core.skybox_settings import (
     sun_fog_direction,
 )
 from core.texture_settings import BUILTIN_TEXTURE_PRESETS, SLOPE_BLEND_BAND_DEG
+from core.validation import validate_origin_clearance
 
 from .errors import SourceExportError
 from .base_dressing import BaseDressingAnchor, build_base_dressing_entities, embed_starter_building_z
@@ -66,7 +67,13 @@ from .environment_dressing import (
 from .material_catalog import MaterialCatalog
 from .path_overlays import MAX_OVERLAYS, TRACK_MATERIAL, build_path_overlays
 from .prop_catalog import build_prop_entities
-from .export import EMPIRES_TERRAIN_MATERIAL, SourceExportSettings, build_vmf_document, write_vmf_file
+from .export import (
+    EMPIRES_TERRAIN_MATERIAL,
+    SourceExportSettings,
+    build_vmf_document,
+    validate_z_offset_bounds,
+    write_vmf_file,
+)
 from .shoreline_overlays import build_shoreline_wave_overlays
 from .size_budget import (
     LIGHTMAP_SAFE_MAX_TILE_HU,
@@ -104,11 +111,13 @@ from .vis_optimization import (
     DEFAULT_VIS_OPTIMIZATION_SETTINGS,
     VisOptimizationPlan,
     VisOptimizationSettings,
+    VisOptimizationSummary,
     materialize_vis_optimization,
     plan_vis_optimization,
+    summarize_vis_optimization,
 )
 from .water import DEFAULT_WATER_MATERIAL, build_water_geometry
-from .world_hull import build_vista_clip_brushes, build_world_hull
+from .world_hull import SOURCE_MAX_COORD_HU, build_vista_clip_brushes, build_world_hull
 
 
 BE = Faction.BE
@@ -312,6 +321,8 @@ class EmpiresStarterProfile:
         (0.0, 512.0),
         (0.0, -512.0),
     )
+    # Explicit vertical export Z-offset override in HU; None inherits ProjectState.export_z_offset_hu.
+    z_offset_hu: float | None = None
 
     def __post_init__(self) -> None:
         if not math.isfinite(float(self.base_brush_depth_hu)) or float(self.base_brush_depth_hu) <= 0.0:
@@ -433,6 +444,13 @@ class EmpiresStarterProfile:
         for offset in self.candidate_anchor_offsets_hu:
             if len(offset) != 2 or not all(math.isfinite(float(value)) for value in offset):
                 raise ValueError("candidate anchor offsets must be finite x/y pairs")
+        if self.z_offset_hu is not None:
+            if isinstance(self.z_offset_hu, bool) or not math.isfinite(float(self.z_offset_hu)):
+                raise ValueError("z_offset_hu must be finite or None")
+            if abs(float(self.z_offset_hu)) > SOURCE_MAX_COORD_HU:
+                raise ValueError(
+                    f"z_offset_hu must lie in [-{SOURCE_MAX_COORD_HU:g}, {SOURCE_MAX_COORD_HU:g}] HU"
+                )
 
 
     def with_skybox_atmosphere(self, skyname: str, atmosphere: SkyboxAtmosphere) -> EmpiresStarterProfile:
@@ -511,6 +529,16 @@ class EmpiresStarterBuildResult:
     entity_inventory: tuple[tuple[str, int], ...] = ()
     map_size_budget: MapSizeBudget | None = None
     vis_optimization_plan: VisOptimizationPlan | None = None
+    z_offset_hu: float = 0.0
+
+    @property
+    def vis_optimization_summary(self) -> VisOptimizationSummary:
+        """UI-ready buried VIS blocker and func_viscluster status summary."""
+
+        return summarize_vis_optimization(
+            self.vis_optimization_plan,
+            enabled=self.vis_optimization_plan is not None,
+        )
 
     @property
     def errors(self) -> tuple[StarterDiagnostic, ...]:
@@ -534,6 +562,51 @@ def _failure(code: str, message: str) -> EmpiresStarterBuildResult:
 
 def _point_text(point: tuple[float, float, float]) -> str:
     return " ".join(format_float(value) for value in point)
+
+
+def _resolve_export_z_offset(project_state: ProjectState, profile: EmpiresStarterProfile) -> float:
+    """Resolve the active vertical export Z-offset (profile override > ProjectState)."""
+
+    if profile.z_offset_hu is not None:
+        return float(profile.z_offset_hu)
+    return float(getattr(project_state, "export_z_offset_hu", 0.0))
+
+
+def _shift_heightfield(field: HeightField, z_offset_hu: float) -> HeightField:
+    """Return a Z-shifted copy of ``field`` for absolute world-space entity placement."""
+
+    if abs(z_offset_hu) <= 1e-12:
+        return field
+    return HeightField(
+        values=np.asarray(field.values, dtype=np.float64) + float(z_offset_hu),
+        world_width_hu=field.world_width_hu,
+        world_height_hu=field.world_height_hu,
+        grid_width=field.grid_width,
+        grid_height=field.grid_height,
+    )
+
+
+def _shift_point_text(value: str, z_offset_hu: float) -> str:
+    parts = value.split()
+    if len(parts) != 3:
+        return value
+    try:
+        x, y, z = float(parts[0]), float(parts[1]), float(parts[2])
+    except ValueError:
+        return value
+    return _point_text((x, y, z + z_offset_hu))
+
+
+def _shift_entity_z(entity: VMFEntity, z_offset_hu: float) -> VMFEntity:
+    """Shift an entity's world-space ``origin`` and ``BasisOrigin`` Z coordinates by ``z_offset_hu``."""
+
+    if abs(z_offset_hu) <= 1e-12:
+        return entity
+    shifted_props = tuple(
+        (key, _shift_point_text(val, z_offset_hu) if key in ("origin", "BasisOrigin") else val)
+        for key, val in entity.properties
+    )
+    return replace(entity, properties=shifted_props)
 
 
 def _angles(yaw_degrees: float) -> str:
@@ -926,12 +999,8 @@ def starter_surface(
             field.world_width_hu,
             field.world_height_hu,
         )
-        p_steep_earth = 0.88 * np.clip((p_slope_deg - 28.0) / 14.0, 0.0, 1.0)
-        initial_path_alpha = HeightField(
-            np.maximum(flat_road_vals, p_steep_earth),
-            field.world_width_hu,
-            field.world_height_hu,
-        )
+        # Keep path alpha strictly on flat road beds so steep canyon walls never receive dirt alpha.
+        initial_path_alpha = path_mask
     perimeter_rock: HeightField | None = None
     if style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
         perimeter_rock = _perimeter_rock_alpha_mask(
@@ -1040,19 +1109,21 @@ def starter_surface(
                     double_track_wear=0.64,
                     meander_hu=215.0,
                 )
-                gy, gx = np.gradient(
-                    np.asarray(field.values, dtype=np.float64),
-                    field.world_height_hu / max(field.grid_height - 1, 1),
-                    field.world_width_hu / max(field.grid_width - 1, 1),
-                )
-                slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
-                flat_gate = np.clip((22.0 - slope_deg) / 6.0, 0.0, 1.0)
-                track_bed = HeightField(
-                    np.asarray(track_bed.values, dtype=np.float64) * flat_gate,
-                    field.world_width_hu,
-                    field.world_height_hu,
-                )
                 dirt_mask = track_bed if dirt_mask is None else combine_alpha_masks(dirt_mask, track_bed)
+        if dirt_mask is not None:
+            # Slope-gate ALL yard/foundation/track dirt masks so dirt never creeps up steep canyon walls.
+            gy, gx = np.gradient(
+                np.asarray(field.values, dtype=np.float64),
+                field.world_height_hu / max(field.grid_height - 1, 1),
+                field.world_width_hu / max(field.grid_width - 1, 1),
+            )
+            slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+            flat_gate = np.clip((22.0 - slope_deg) / 6.0, 0.0, 1.0)
+            dirt_mask = HeightField(
+                np.asarray(dirt_mask.values, dtype=np.float64) * flat_gate,
+                field.world_width_hu,
+                field.world_height_hu,
+            )
         if dirt_mask is not None and float(np.asarray(dirt_mask.values).max()) > 0.0:
             # Keep road/yard earth strictly on its dedicated path_alpha_mask (identical grass at alpha=0)
             # instead of polluting cliff-rock alpha_mask with pale cliff rock along valley roads!
@@ -1446,6 +1517,17 @@ def build_empires_starter_document(
     for resource in project_state.resources:
         if not _inside(field, resource.x, resource.y, 0.0):
             return _failure("resource_out_of_bounds", f"resource {resource.resource_id!r} lies outside the committed map")
+    z_offset = _resolve_export_z_offset(project_state, profile)
+    validate_z_offset_bounds(
+        field,
+        z_offset,
+        base_brush_depth_hu=float(profile.base_brush_depth_hu),
+        include_hull_margin=include_world_hull,
+    )
+    shifted_field = _shift_heightfield(field, z_offset)
+    shifted_water_level = (
+        None if terrain_result.water_level_hu is None else float(terrain_result.water_level_hu) + z_offset
+    )
     try:
         budget_profile = MapSizeBudgetProfile(
             name="empires_starter",
@@ -1466,12 +1548,12 @@ def build_empires_starter_document(
     except (SourceExportError, ValueError) as error:
         return _failure("invalid_terrain_budget", str(error))
     extra_resources = _extra_resources(
-        field, tuple(project_state.resources), be_base, nf_base, profile
+        shifted_field, tuple(project_state.resources), be_base, nf_base, profile
     )
     if isinstance(extra_resources, StarterDiagnostic):
         return EmpiresStarterBuildResult(success=False, diagnostics=(extra_resources,))
-    be_placement = _placement(field, be_base, nf_base, profile)
-    nf_placement = _placement(field, nf_base, be_base, profile)
+    be_placement = _placement(shifted_field, be_base, nf_base, profile)
+    nf_placement = _placement(shifted_field, nf_base, be_base, profile)
     placement_errors = tuple(item for item in (be_placement, nf_placement) if isinstance(item, StarterDiagnostic))
     if placement_errors:
         return EmpiresStarterBuildResult(success=False, diagnostics=placement_errors)
@@ -1519,15 +1601,13 @@ def build_empires_starter_document(
             base_brush_depth_hu=float(profile.base_brush_depth_hu),
             material=surface.material,
             path_material=surface.path_material,
-            path_max_slope_degrees=32.0 if (
-                surface.path_material is not None
-                and surface.water_level_hu is None
-            ) else None,
+            path_max_slope_degrees=32.0 if surface.path_material is not None else None,
             seabed_material=surface.seabed_material,
             seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,
             # Wall-aligned UV axes on steep cliff tiles eliminate vertical texture stretching,
             # while flat/gentle tiles keep canonical [1 0 0 0] / [0 -1 0 0] world projection.
             compensate_slope_texture=True,
+            z_offset_hu=z_offset,
         ),
         alpha_mask=surface.alpha_mask,
         path_mask=surface.path_mask,
@@ -1561,7 +1641,7 @@ def build_empires_starter_document(
             "light_environment",
             (
                 ("spawnflags", "0"),
-                ("origin", "0 0 0"),
+                ("origin", _point_text((0.0, 0.0, z_offset))),
                 ("pitch", format_float(effective_sun_pitch)),
                 ("angles", f"{format_float(effective_sun_pitch)} {format_float(effective_sun_yaw)} 0"),
                 # Canonical VRAD keys as in official Empires maps (emp_crossroads,
@@ -1585,7 +1665,7 @@ def build_empires_starter_document(
                 ids,
                 "env_sun",
                 (
-                    ("origin", "0 0 320"),
+                    ("origin", _point_text((0.0, 0.0, 320.0 + z_offset))),
                     ("use_angles", "1"),
                     ("pitch", format_float(effective_sun_pitch)),
                     ("angles", f"{format_float(effective_sun_pitch)} {format_float(effective_sun_yaw)} 0"),
@@ -1650,7 +1730,7 @@ def build_empires_starter_document(
             "env_fog_controller",
             (
                 ("targetname", "fog_controller"),
-                ("origin", "0 0 256"),
+                ("origin", _point_text((0.0, 0.0, 256.0 + z_offset))),
                 ("spawnflags", "1"),
                 ("fogenable", "1"),
                 ("fogblend", "1" if effective_fog_blend else "0"),
@@ -1674,7 +1754,7 @@ def build_empires_starter_document(
                 "env_tonemap_controller",
                 (
                     ("targetname", "tg_tonemap"),
-                    ("origin", "0 0 288"),
+                    ("origin", _point_text((0.0, 0.0, 288.0 + z_offset))),
                 ),
             )
         )
@@ -1683,7 +1763,7 @@ def build_empires_starter_document(
                 ids,
                 "logic_auto",
                 (
-                    ("origin", "0 0 304"),
+                    ("origin", _point_text((0.0, 0.0, 304.0 + z_offset))),
                     ("spawnflags", "1"),
                 ),
                 connections=(
@@ -1703,7 +1783,7 @@ def build_empires_starter_document(
             "shadow_control",
             (
                 ("targetname", "shadow_control"),
-                ("origin", "0 0 192"),
+                ("origin", _point_text((0.0, 0.0, 192.0 + z_offset))),
                 ("angles", f"{format_float(shadow_pitch)} {format_float(effective_sun_yaw)} 0"),
                 ("color", profile.shadow_color),
                 ("distance", format_float(profile.shadow_distance_hu)),
@@ -1715,7 +1795,7 @@ def build_empires_starter_document(
             _entity(
                 ids,
                 "env_soundscape",
-                (("origin", "0 0 128"), ("soundscape", profile.soundscape), ("radius", "-1")),
+                (("origin", _point_text((0.0, 0.0, 128.0 + z_offset))), ("soundscape", profile.soundscape), ("radius", "-1")),
             )
         )
     entities.append(
@@ -1730,11 +1810,11 @@ def build_empires_starter_document(
                 ("ImpRes", str(project_state.starting_resources)),
                 ("NFReinf", str(project_state.starting_tickets)),
                 ("ImpReinf", str(project_state.starting_tickets)),
-                ("origin", "0 0 0"),
+                ("origin", _point_text((0.0, 0.0, z_offset))),
             ),
         )
     )
-    overview_z = max(float(field.values.max()) + profile.overview_height_offset_hu, 1.0)
+    overview_z = max(float(field.values.max()) + profile.overview_height_offset_hu, 1.0) + z_offset
     entities.append(
         _entity(
             ids,
@@ -1749,7 +1829,7 @@ def build_empires_starter_document(
         base_placements = (be_placement, nf_placement)
         for placement in base_placements:
             origin = _vehicle_factory_origin(
-                field,
+                shifted_field,
                 placement,
                 base_placements,
                 tuple(item for item in factory_origins if item is not None),
@@ -1835,7 +1915,7 @@ def build_empires_starter_document(
             offset_x, offset_y = spawn_offsets[index % len(spawn_offsets)]
             spawn_x = placement.barracks_origin[0] + offset_x
             spawn_y = placement.barracks_origin[1] + offset_y
-            spawn_z = field.sample_world(spawn_x, spawn_y)
+            spawn_z = shifted_field.sample_world(spawn_x, spawn_y)
             spawn_class = "emp_info_player_imp" if placement.faction is BE else "emp_info_player_nf"
             entities.append(
                 _entity(
@@ -1936,7 +2016,8 @@ def build_empires_starter_document(
         )
         try:
             entities.extend(
-                build_path_overlays(
+                _shift_entity_z(entity, z_offset)
+                for entity in build_path_overlays(
                     project_state, world.solids, track_width, ids, material=track_mat, main_only=track_main_only
                 )
             )
@@ -1958,7 +2039,7 @@ def build_empires_starter_document(
                 )
             )
             placements_props = placements_props + filtered
-    prop_entities = build_prop_entities(placements_props, field, ids, ecology=lprofile.ecology)
+    prop_entities = build_prop_entities(placements_props, shifted_field, ids, ecology=lprofile.ecology)
     prop_count = sum(1 for entity in prop_entities if entity.classname == "prop_static")
     entities.extend(prop_entities)
     if float(profile.prop_density) > 0.0:
@@ -1979,7 +2060,7 @@ def build_empires_starter_document(
         )
         dressing = build_base_dressing_entities(
             project_state,
-            field,
+            shifted_field,
             dressing_anchors,
             placements_props,
             ids,
@@ -2000,7 +2081,7 @@ def build_empires_starter_document(
                 ids,
                 max_overlays=min(64, overlay_headroom),
             )
-            entities.extend(shore_overlays)
+            entities.extend(_shift_entity_z(entity, z_offset) for entity in shore_overlays)
             overlay_headroom -= len(shore_overlays)
         if overlay_headroom > 0:
             cliff_overlays = build_cliff_overlays(
@@ -2012,18 +2093,18 @@ def build_empires_starter_document(
                 water_level_hu=terrain_result.water_level_hu,
                 max_overlays=min(84, overlay_headroom),
             )
-            entities.extend(cliff_overlays)
+            entities.extend(_shift_entity_z(entity, z_offset) for entity in cliff_overlays)
 
         # Subtle woodland fallen logs & scenic outer roadside wooden fences (respecting MAX_EXPORT_STATIC_PROPS).
         accent_budget = min(32, max(0, (MAX_EXPORT_STATIC_PROPS - 400) - prop_count))
         if accent_budget > 0:
             accents = build_woodland_and_roadside_accents(
                 project_state,
-                field,
+                shifted_field,
                 placements_props,
                 ids,
                 ecology=lprofile.ecology,
-                water_level_hu=terrain_result.water_level_hu,
+                water_level_hu=shifted_water_level,
                 max_accents=accent_budget,
             )
             entities.extend(accents)
@@ -2031,10 +2112,10 @@ def build_empires_starter_document(
 
         # Spatial zone soundscapes (high-altitude wind, shoreline surf, forest birds) complementing global fallback.
         zone_soundscapes = build_zone_soundscape_entities(
-            field,
+            shifted_field,
             ids=ids,
             ecology=lprofile.ecology,
-            water_level_hu=terrain_result.water_level_hu,
+            water_level_hu=shifted_water_level,
             tree_placements=placements_props,
             base_soundscape=None,  # global fallback already emitted above
         )
@@ -2044,7 +2125,10 @@ def build_empires_starter_document(
     vis_opt_plan: VisOptimizationPlan | None = None
     vis_blocker_solids: tuple = ()
     structures_plan: StructuresVMFPlan = plan_structures_vmf(
-        project_state.structures, field, water_level_hu=terrain_result.water_level_hu
+        project_state.structures,
+        field,
+        water_level_hu=terrain_result.water_level_hu,
+        z_offset_hu=z_offset,
     )
     if structures_plan.geometries:
         remaining_struct_budget = max(0, MAX_EXPORT_STATIC_PROPS - prop_count)
@@ -2085,6 +2169,7 @@ def build_empires_starter_document(
             ids=ids,
             visgroup_id=_WATER_GROUP.id if include_world_hull else None,
             clip_visgroup_id=_HULL_GROUP.id if include_world_hull else None,
+            z_offset_hu=z_offset,
         )
         water_solids = water_geo.water_solids
         water_clip_solids = water_geo.clip_solids
@@ -2107,6 +2192,7 @@ def build_empires_starter_document(
                     (g.bounds_min[0], g.bounds_max[0], g.bounds_min[1], g.bounds_max[1], g.bounds_max[2])
                     for g in structures_plan.geometries
                 ),
+                z_offset_hu=z_offset,
             )
             viscluster_entity_ids = tuple(ids.allocate() for _ in vis_opt_plan.visclusters)
         skybox_solids: tuple = ()
@@ -2142,8 +2228,11 @@ def build_empires_starter_document(
                     sun_yaw_degrees=effective_sun_yaw,
                     skyname=profile.skyname,
                     border_alpha_field=surface.alpha_mask,
+                    z_offset_hu=z_offset,
                 )
             except SourceExportError as error:
+                if error.code == "z_offset_out_of_bounds":
+                    raise
                 return _failure(error.code, error.message)
             skybox_solids = skybox_3d.solids
             skybox_disp_count = skybox_3d.displacement_count
@@ -2177,7 +2266,7 @@ def build_empires_starter_document(
                         break
                 entities[insert_idx:insert_idx] = list(vis_opt_res.viscluster_entities)
         vista_clips = build_vista_clip_brushes(
-            field, vista_openings, ids=ids, visgroup_id=_HULL_GROUP.id
+            field, vista_openings, ids=ids, visgroup_id=_HULL_GROUP.id, z_offset_hu=z_offset
         )
         hull = build_world_hull(
             field, project_state.border_style, first_id=ids.allocate(), visgroup_id=_HULL_GROUP.id,
@@ -2185,6 +2274,7 @@ def build_empires_starter_document(
             seamless_skybox_rim=profile.enable_3d_skybox,
             border_material_override=slots.border_material if slots is not None else None,
             open_water_edges=terrain_result.open_water_edges,
+            z_offset_hu=z_offset,
         )
         world = replace(
             world,
@@ -2225,6 +2315,8 @@ def build_empires_starter_document(
     )
     warnings.extend(limit_estimate.warnings())
     warnings.extend(factory_warnings)
+    for origin_issue in validate_origin_clearance(replace(project_state, export_z_offset_hu=z_offset)):
+        warnings.append(f"{origin_issue.code}: {origin_issue.message}")
     if max(float(project_state.map_width_hu), float(project_state.map_height_hu)) > 32640.0:
         warnings.append(
             "Map dimension exceeds 32640 HU: Source VBSP's HashVec rejects brush/displacement vertices at ±16384 HU. "
@@ -2245,6 +2337,7 @@ def build_empires_starter_document(
         entity_inventory=_inventory(document.entities),
         map_size_budget=budget,
         vis_optimization_plan=vis_opt_plan,
+        z_offset_hu=z_offset,
     )
 
 
@@ -2261,6 +2354,7 @@ def build_styled_terrain_vmf_document(
     ensure_valid(project_state)
     active = DEFAULT_EMPIRES_STARTER_PROFILE if profile is None else profile
     field = terrain_result.heightfield
+    z_offset = _resolve_export_z_offset(project_state, active)
     budget_profile = MapSizeBudgetProfile(
         name="styled_terrain",
         tile_target_width_hu=active.terrain_tile_target_width_hu,
@@ -2288,13 +2382,13 @@ def build_styled_terrain_vmf_document(
             base_brush_depth_hu=float(active.base_brush_depth_hu),
             material=surface.material,
             path_material=surface.path_material,
-            path_max_slope_degrees=32.0 if (
-                surface.path_material is not None
-                and surface.water_level_hu is None
-            ) else None,
+            path_max_slope_degrees=32.0 if surface.path_material is not None else None,
             seabed_material=surface.seabed_material,
             seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,
             compensate_slope_texture=True,
+            z_offset_hu=z_offset,
+            enable_vis_blockers=bool(getattr(project_state, "enable_terrain_vis_blockers", False)),
+            vis_optimization_settings=active.vis_optimization_settings,
         ),
         alpha_mask=surface.alpha_mask,
         path_mask=surface.path_mask,

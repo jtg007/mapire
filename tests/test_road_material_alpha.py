@@ -209,3 +209,121 @@ def test_fractal_cliff_blend_organic_double_track_and_building_apron() -> None:
     apron = building_foundation_apron_alpha_mask(flat, ((0.0, 0.0, 220.0),), peak_strength=0.9, fade_extra_hu=320.0, seed=9)
     assert apron.sample_world(0.0, 0.0) > 0.72
     assert apron.sample_world(1200.0, 0.0) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_steep_cliff_tile_beside_road_keeps_rock_material_and_alpha() -> None:
+    """Tiles touching steep cliff walls keep rock blend and never get clobbered to grass at seams."""
+
+    from source.displacement.alpha import slope_alpha_mask
+    from source.export import _tile_vertex_slopes
+
+    width, height = 4096.0, 4096.0
+    xs = np.linspace(-width / 2.0, width / 2.0, 33)
+    ys = np.linspace(-height / 2.0, height / 2.0, 33)
+    _xx, yy = np.meshgrid(xs, ys)
+    # Flat valley floor for y <= 0, steep ~63 deg canyon wall rising from y=0 to y=384, plateau above.
+    z = np.clip(yy * 2.0, 0.0, 640.0)
+    field = HeightField(z, width, height)
+    alpha_mask = slope_alpha_mask(field, start_degrees=20.0, full_degrees=40.0)
+    # Road runs along the canyon floor right up to the foot of the cliff (y in [-1400, -64]).
+    road_vals = np.clip(1.0 - np.abs(yy + 700.0) / 700.0, 0.0, 1.0)
+    road_vals = np.where(yy > 0.0, 0.0, road_vals)
+    path_mask = HeightField(road_vals, width, height)
+
+    state = phase7_state()
+    state = state.__class__(**{**state.__dict__, "map_width_hu": width, "map_height_hu": height})
+    settings = SourceExportSettings(
+        power=3,
+        tiles_x=4,
+        tiles_y=4,
+        base_brush_depth_hu=16.0,
+        material="tg/rock_grass",
+        path_material="tg/dirt_grass",
+        path_max_slope_degrees=32.0,
+    )
+    doc = build_vmf_document(
+        state,
+        field,
+        settings,
+        alpha_mask=alpha_mask,
+        path_mask=path_mask,
+        path_alpha_mask=path_mask,
+    )
+    tiles = sample_heightfield(field, tiles_x=4, tiles_y=4, power=3, alpha_mask=alpha_mask)
+    assert len(doc.world.solids) == len(tiles)
+
+    rock_tiles = 0
+    dirt_tiles = 0
+    checked_steep_vertices = 0
+    for solid, tile in zip(doc.world.solids, tiles, strict=True):
+        top = next(side for side in solid.sides if side.displacement is not None)
+        slopes = _tile_vertex_slopes(tile)
+        if float(slopes.max()) > 32.0:
+            assert top.material == "tg/rock_grass", "steep cliff tile beside road must stay on rock blend"
+            rock_tiles += 1
+            alphas = np.asarray(top.displacement.alphas, dtype=np.int64)
+            steep_mask = (slopes >= 34.0) & (tile.alpha_0_255 >= 128)
+            if np.any(steep_mask):
+                checked_steep_vertices += int(np.count_nonzero(steep_mask))
+                assert int(alphas[steep_mask].min()) >= 64, "steep cliff vertices must never be forced to alpha=0"
+        elif top.material == "tg/dirt_grass":
+            dirt_tiles += 1
+
+    assert rock_tiles > 0
+    assert dirt_tiles > 0
+    assert checked_steep_vertices > 0
+
+
+def test_canyon_example_starter_export_preserves_cliff_rock_beside_roads() -> None:
+    """Canyon starter export keeps rock blend on every steep wall next to both track beds and dirt paths."""
+
+    from dataclasses import replace
+
+    from core import generate_terrain, load_project
+    from source.empires_starter import (
+        DEFAULT_EMPIRES_STARTER_PROFILE,
+        build_empires_starter_document,
+        starter_surface,
+    )
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "canyon_paths.project.json"
+    base_state = load_project(example)
+    terrain = generate_terrain(base_state)
+    committed = replace(base_state, terrain_result=terrain)
+
+    for route_path_width in (0.0, 384.0):
+        st = replace(
+            committed,
+            terrain_settings=replace(committed.terrain_settings, route_path_width_hu=route_path_width),
+        )
+        surf = starter_surface(st, terrain.heightfield, DEFAULT_EMPIRES_STARTER_PROFILE)
+        res = build_empires_starter_document(st, terrain, DEFAULT_EMPIRES_STARTER_PROFILE)
+        assert res.success and res.document is not None and res.map_size_budget is not None
+        nx, ny = res.map_size_budget.tiles_x, res.map_size_budget.tiles_y
+        raw_tiles = sample_heightfield(
+            terrain.heightfield,
+            tiles_x=nx,
+            tiles_y=ny,
+            power=res.map_size_budget.power,
+            alpha_mask=surf.alpha_mask,
+        )
+        disp_solids = [
+            s for s in res.document.world.solids if any(side.displacement is not None for side in s.sides)
+        ][: nx * ny]
+        for solid, raw_tile in zip(disp_solids, raw_tiles, strict=True):
+            top = next(side for side in solid.sides if side.displacement is not None)
+            disp = top.displacement
+            assert disp is not None
+            pts = np.array([[p.x, p.y] for side in solid.sides for p in side.plane], dtype=np.float64)
+            dx = (float(pts[:, 0].max()) - float(pts[:, 0].min())) / float((1 << int(disp.power)))
+            dy = (float(pts[:, 1].max()) - float(pts[:, 1].min())) / float((1 << int(disp.power)))
+            heights = np.asarray(disp.distances, dtype=np.float64)
+            gy, gx = np.gradient(heights, dy, dx)
+            slopes = np.degrees(np.arctan(np.hypot(gx, gy)))
+            if float(slopes.max()) > 35.0:
+                assert "dirt" not in top.material.lower(), f"steep wall tile switched to dirt: {top.material}"
+                alphas = np.asarray(disp.alphas, dtype=np.int64)
+                raw_alphas = raw_tile.alpha_0_255
+                assert raw_alphas is not None
+                clobbered = (slopes >= 34.0) & (raw_alphas >= 64) & (alphas == 0)
+                assert not np.any(clobbered), "steep cliff rock vertex was clobbered to grass alpha=0"

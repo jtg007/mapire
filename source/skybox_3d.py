@@ -52,7 +52,12 @@ from .vmf.brush import axis_aligned_texture_axes, box_solid
 from .vmf.document import DisplacementInfo, Point3D, Side, Solid, VMFEntity
 from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import format_float
-from .world_hull import HULL_FLOOR_CLEARANCE_HU, HULL_THICKNESS_HU
+from .world_hull import (
+    HULL_CEILING_CLEARANCE_HU,
+    HULL_FLOOR_CLEARANCE_HU,
+    HULL_THICKNESS_HU,
+    SOURCE_MAX_COORD_HU,
+)
 
 SKYBOX_SCALE = 16.0
 # Source dispinfo collision-disable bitmask:
@@ -471,8 +476,24 @@ def build_skybox_3d(
     auto_vista_openings: bool = False,
     border_alpha_field: HeightField | None = None,
     include_horizon_fade: bool = True,
+    z_offset_hu: float = 0.0,
 ) -> Skybox3DGeometry:
     """Build the 1:16 3D-skybox ring, sealed chamber, ``sky_camera``, optional ocean plane, and skybox vegetation."""
+
+    z_off = float(z_offset_hu)
+    if not math.isfinite(z_off):
+        raise SourceExportError("invalid_z_offset", "z_offset_hu must be finite", "z_offset_hu")
+    shifted_min_z = float(field.values.min()) + z_off
+    shifted_max_z = float(field.values.max()) + z_off
+    if shifted_min_z < -SOURCE_MAX_COORD_HU or shifted_max_z > SOURCE_MAX_COORD_HU:
+        raise SourceExportError(
+            "z_offset_out_of_bounds",
+            (
+                f"Shifted terrain Z [{shifted_min_z:.1f}, {shifted_max_z:.1f}] HU exceeds Source VBSP "
+                f"safe bounds ±{SOURCE_MAX_COORD_HU:g} HU (z_offset_hu={z_off:g})"
+            ),
+            "z_offset_hu",
+        )
 
     effective_openings = openings
     if auto_vista_openings and not open_water_edges and len(openings) < 2:
@@ -494,10 +515,39 @@ def build_skybox_3d(
     )
     resolved_material = skybox_material_for(material, catalog=catalog)
     scale = SKYBOX_SCALE
+    sky_z_shift = z_off / scale
 
-    main_hull_bottom = float(field.values.min()) - HULL_FLOOR_CLEARANCE_HU - HULL_THICKNESS_HU
-    max_rel_z = max(0.0, ring.max_z_hu / scale)
-    min_rel_z = min(-SKYBOX_BASE_BRUSH_DEPTH_HU, ring.min_z_hu / scale)
+    main_hull_floor = max(
+        float(field.values.min()) + z_off - HULL_FLOOR_CLEARANCE_HU,
+        -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU,
+    )
+    main_hull_bottom = main_hull_floor - HULL_THICKNESS_HU
+    main_hull_ceiling = min(
+        float(field.values.max()) + z_off + HULL_CEILING_CLEARANCE_HU,
+        SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU,
+    )
+    main_hull_top = main_hull_ceiling + HULL_THICKNESS_HU
+
+    # Relative to sky_camera (0, 0, sky_z): keep sky_camera itself (0.0), shifted displacement base
+    # brushes (sky_z_shift - SKYBOX_BASE_BRUSH_DEPTH_HU), and all displaced skybox peaks inside the chamber.
+    max_rel_z = max(0.0, sky_z_shift, (ring.max_z_hu + z_off) / scale)
+    min_rel_z = min(0.0, sky_z_shift - SKYBOX_BASE_BRUSH_DEPTH_HU, (ring.min_z_hu + z_off) / scale)
+
+    inner_min_x = -ring.outer_half_x_hu / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_max_x = ring.outer_half_x_hu / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_min_y = -ring.outer_half_y_hu / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_max_y = ring.outer_half_y_hu / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
+    t = SKYBOX_CHAMBER_WALL_THICKNESS_HU
+    limit = WORLD_BOUND_HU - WORLD_BOUND_MARGIN_HU
+
+    def _chamber_for_sky_z(candidate_z: float) -> tuple[float, float, tuple[float, float, float, float, float, float]]:
+        lo_z = math.floor((candidate_z + min_rel_z - SKYBOX_CHAMBER_FLOOR_MARGIN_HU) / 64.0) * 64.0
+        hi_z = math.ceil((candidate_z + max_rel_z + SKYBOX_CHAMBER_CEILING_MARGIN_HU) / 64.0) * 64.0
+        return (
+            lo_z,
+            hi_z,
+            (inner_min_x - t, inner_max_x + t, inner_min_y - t, inner_max_y + t, lo_z - t, hi_z + t),
+        )
 
     # Place sky_camera safely below the main hull, snapped to a 64-HU grid.
     highest_safe_sky_z = (
@@ -522,32 +572,48 @@ def build_skybox_3d(
     if sky_z < min_allowed_sky_z:
         sky_z = math.ceil(min_allowed_sky_z / 64.0) * 64.0
 
-    inner_min_x = -ring.outer_half_x_hu / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
-    inner_max_x = ring.outer_half_x_hu / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
-    inner_min_y = -ring.outer_half_y_hu / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
-    inner_max_y = ring.outer_half_y_hu / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
-    inner_min_z = math.floor((sky_z + min_rel_z - SKYBOX_CHAMBER_FLOOR_MARGIN_HU) / 64.0) * 64.0
-    inner_max_z = math.ceil((sky_z + max_rel_z + SKYBOX_CHAMBER_CEILING_MARGIN_HU) / 64.0) * 64.0
+    inner_min_z, inner_max_z, outer_bounds = _chamber_for_sky_z(sky_z)
 
-    t = SKYBOX_CHAMBER_WALL_THICKNESS_HU
-    outer_bounds = (
-        inner_min_x - t,
-        inner_max_x + t,
-        inner_min_y - t,
-        inner_max_y + t,
-        inner_min_z - t,
-        inner_max_z + t,
-    )
-    limit = WORLD_BOUND_HU - WORLD_BOUND_MARGIN_HU
+    # When a large negative Z-offset pushes the main hull near the world floor, place the
+    # 3D-skybox chamber strictly above the main hull ceiling if space permits.
+    if outer_bounds[5] >= main_hull_bottom - HULL_SEPARATION_MARGIN_HU:
+        lowest_above_sky_z = (
+            main_hull_top
+            + HULL_SEPARATION_MARGIN_HU
+            + SKYBOX_CHAMBER_WALL_THICKNESS_HU
+            + SKYBOX_CHAMBER_FLOOR_MARGIN_HU
+            - min_rel_z
+            + 1024.0
+        )
+        alt_sky_z = math.ceil(max(8192.0, lowest_above_sky_z) / 64.0) * 64.0
+        max_allowed_sky_z = (
+            WORLD_BOUND_HU
+            - WORLD_BOUND_MARGIN_HU
+            - SKYBOX_CHAMBER_WALL_THICKNESS_HU
+            - SKYBOX_CHAMBER_CEILING_MARGIN_HU
+            - max_rel_z
+        )
+        if alt_sky_z > max_allowed_sky_z:
+            alt_sky_z = math.floor(max_allowed_sky_z / 64.0) * 64.0
+        alt_lo, alt_hi, alt_bounds = _chamber_for_sky_z(alt_sky_z)
+        if (
+            all(abs(coord) <= limit for coord in alt_bounds)
+            and alt_bounds[4] > main_hull_top + HULL_SEPARATION_MARGIN_HU
+        ):
+            sky_z = alt_sky_z
+            inner_min_z, inner_max_z, outer_bounds = alt_lo, alt_hi, alt_bounds
+
     if any(abs(coord) > limit for coord in outer_bounds):
         raise SourceExportError(
             "skybox_3d_out_of_bounds",
             f"3D skybox chamber bounds {outer_bounds} exceed safe ±{limit} HU world limits",
         )
-    if outer_bounds[5] >= main_hull_bottom - HULL_SEPARATION_MARGIN_HU:
+    separated_below = outer_bounds[5] < main_hull_bottom - HULL_SEPARATION_MARGIN_HU
+    separated_above = outer_bounds[4] > main_hull_top + HULL_SEPARATION_MARGIN_HU
+    if not (separated_below or separated_above):
         raise SourceExportError(
             "skybox_3d_hull_overlap",
-            f"3D skybox chamber top {outer_bounds[5]} HU is too close to main world hull bottom {main_hull_bottom} HU",
+            f"3D skybox chamber Z [{outer_bounds[4]}, {outer_bounds[5]}] HU is too close to main world hull Z [{main_hull_bottom}, {main_hull_top}] HU",
         )
 
     sky_camera_id = ids.allocate()
@@ -570,6 +636,7 @@ def build_skybox_3d(
         float(field.values.max()) + 700.0,
         ring_floor_z + 0.64 * max(float(ring.max_z_hu) - ring_floor_z, 0.0),
     )
+    disp_base_z = sky_z + sky_z_shift
     disp_solids: list[Solid] = []
     for tile in ring.tiles:
         distances = tuple(
@@ -591,7 +658,7 @@ def build_skybox_3d(
                 tile.max_x_hu / scale,
                 tile.min_y_hu / scale,
                 tile.max_y_hu / scale,
-                sky_z,
+                disp_base_z,
                 distances,
                 alphas,
                 ids=ids,
@@ -663,7 +730,7 @@ def build_skybox_3d(
             model = models[prop.variant % len(models)]
             ox = prop.x_hu / scale
             oy = prop.y_hu / scale
-            oz = sky_z + prop.z_hu / scale - 2.0  # slight sink in 1:16 space so trunks never float
+            oz = sky_z + (prop.z_hu + z_off) / scale - 2.0  # slight sink in 1:16 space so trunks never float
             prop_entities.append(
                 VMFEntity(
                     entity_id=ids.allocate(),
@@ -684,10 +751,10 @@ def build_skybox_3d(
                 )
             )
 
-    # Optional 1:16 3D-skybox ocean strips along open-water edges, docked seamlessly at water_level_hu / 16.
+    # Optional 1:16 3D-skybox ocean strips along open-water edges, docked seamlessly at (water_level_hu + z_off) / 16.
     water_solids: list[Solid] = []
     if water_level_hu is not None and open_water_edges and water_material:
-        sky_wl = sky_z + float(water_level_hu) / scale
+        sky_wl = sky_z + (float(water_level_hu) + z_off) / scale
         sky_w_bot = max(inner_min_z + 8.0, sky_wl - 32.0)
         map_hx = (field.world_width_hu / 2.0) / scale
         map_hy = (field.world_height_hu / 2.0) / scale
@@ -735,10 +802,10 @@ def build_skybox_3d(
     map_hx_u = (field.world_width_hu / 2.0) / scale
     map_hy_u = (field.world_height_hu / 2.0) / scale
     tuck_u = min(2.0, map_hx_u * 0.25, map_hy_u * 0.25)
-    min_field_z = float(field.values.min())
+    min_field_z = float(field.values.min()) + z_off
     min_playable_z = min_field_z
     if water_level_hu is not None:
-        min_playable_z = min(min_playable_z, float(water_level_hu) - 256.0)
+        min_playable_z = min(min_playable_z, float(water_level_hu) + z_off - 256.0)
     ceiling_limit = sky_z + min_field_z / scale - 4.0
     underlay_top = max(inner_min_z + 16.0, sky_z + (min_playable_z - 512.0) / scale)
     if ceiling_limit > inner_min_z + 8.0:
@@ -784,7 +851,7 @@ def build_skybox_3d(
                 outer_solids,
                 outer_half_x_sky=ring.outer_half_x_hu / scale,
                 outer_half_y_sky=ring.outer_half_y_hu / scale,
-                sky_z=sky_z,
+                sky_z=disp_base_z,
                 fog_color=effective_fog_color,
                 ids=ids,
                 visgroup_id=visgroup_id,

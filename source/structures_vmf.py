@@ -11,7 +11,7 @@ sunlit ``info_lighting`` anchors for clean VRAD lighting).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import Sequence
 
@@ -132,10 +132,12 @@ def prism_to_solid(
     ids: DeterministicIdAllocator,
     *,
     lightmap_scale: int = DEFAULT_STRUCTURE_LIGHTMAP_SCALE,
+    z_offset_hu: float = 0.0,
 ) -> Solid:
     """Convert one 8-corner ``StructurePrism`` into an inward-wound 6-sided VMF ``Solid``."""
 
-    c = tuple(_clamp_point(pt) for pt in prism.corners)
+    z_off = float(z_offset_hu)
+    c = tuple(_clamp_point((pt[0], pt[1], float(pt[2]) + z_off)) for pt in prism.corners)
     material, scale = STRUCTURE_MATERIALS.get(prism.material_role, STRUCTURE_MATERIALS["concrete_wall"])
     # Same face order and inward winding as ``source.vmf.brush.box_solid``:
     # 0=top (+Z), 1=bottom (-Z), 2=west (-X), 3=east (+X), 4=north (+Y), 5=south (-Y).
@@ -178,18 +180,49 @@ def _resolve_prop_model(anchor: StructurePropAnchor) -> str:
     return CONCRETE_BARRIER_MODEL
 
 
+def _shift_structure_geometry(geom: StructureGeometry, z_offset_hu: float) -> StructureGeometry:
+    z_off = float(z_offset_hu)
+    if z_off == 0.0:
+        return geom
+    shifted_prisms = tuple(
+        replace(
+            prism,
+            corners=tuple((float(x), float(y), float(z) + z_off) for x, y, z in prism.corners),
+        )
+        for prism in geom.prisms
+    )
+    shifted_anchors = tuple(
+        replace(anchor, z=float(anchor.z) + z_off) for anchor in geom.prop_anchors
+    )
+    bmin = (float(geom.bounds_min[0]), float(geom.bounds_min[1]), float(geom.bounds_min[2]) + z_off)
+    bmax = (float(geom.bounds_max[0]), float(geom.bounds_max[1]), float(geom.bounds_max[2]) + z_off)
+    return replace(
+        geom,
+        prisms=shifted_prisms,
+        prop_anchors=shifted_anchors,
+        anchor_z_hu=float(geom.anchor_z_hu) + z_off,
+        bounds_min=bmin,
+        bounds_max=bmax,
+    )
+
+
 def plan_structures_vmf(
     structures: Sequence[StructurePrefab],
     field: HeightField,
     *,
     water_level_hu: float | None = None,
+    z_offset_hu: float = 0.0,
 ) -> StructuresVMFPlan:
     """Evaluate all ``StructurePrefab`` geometries prior to VMF ID allocation."""
 
     if not structures:
         return StructuresVMFPlan((), None)
+    z_off = float(z_offset_hu)
     geoms = tuple(
-        build_structure_geometry(item, field, water_level_hu=water_level_hu)
+        _shift_structure_geometry(
+            build_structure_geometry(item, field, water_level_hu=water_level_hu),
+            z_off,
+        )
         for item in sorted(structures, key=lambda s: s.structure_id)
     )
     max_z = max(g.bounds_max[2] for g in geoms)
@@ -204,6 +237,7 @@ def materialize_structures_vmf(
     prop_visgroup_id: int | None = None,
     max_prop_budget: int | None = None,
     detail_entity_ids: Sequence[int] | None = None,
+    z_offset_hu: float = 0.0,
 ) -> StructuresVMFResult:
     """Build ``func_detail``, ``prop_static``, and sunlit ``info_lighting`` entities."""
 
@@ -212,6 +246,7 @@ def materialize_structures_vmf(
     if detail_entity_ids is not None and len(detail_entity_ids) != len(plan.geometries):
         raise ValueError("detail_entity_ids length must match plan.geometries")
 
+    z_off = float(z_offset_hu)
     entities: list[VMFEntity] = []
     solid_count = 0
     prop_count = 0
@@ -219,7 +254,7 @@ def materialize_structures_vmf(
 
     for idx, geom in enumerate(plan.geometries):
         ent_id = int(detail_entity_ids[idx]) if detail_entity_ids is not None else ids.allocate()
-        solids = tuple(prism_to_solid(prism, ids) for prism in geom.prisms)
+        solids = tuple(prism_to_solid(prism, ids, z_offset_hu=z_off) for prism in geom.prisms)
         solid_count += len(solids)
         entities.append(
             VMFEntity(
@@ -236,7 +271,8 @@ def materialize_structures_vmf(
             if remaining_props is not None and remaining_props <= 0:
                 break
             light_name = f"tg_struct_lt_{idx + 1:02d}_{p_idx + 1:02d}"
-            light_z = anchor.z + 96.0
+            anchor_z = float(anchor.z) + z_off
+            light_z = anchor_z + 96.0
             entities.append(
                 VMFEntity(
                     entity_id=ids.allocate(),
@@ -254,7 +290,7 @@ def materialize_structures_vmf(
                     classname="prop_static",
                     properties=(
                         ("model", _resolve_prop_model(anchor)),
-                        ("origin", f"{format_float(anchor.x)} {format_float(anchor.y)} {format_float(anchor.z)}"),
+                        ("origin", f"{format_float(anchor.x)} {format_float(anchor.y)} {format_float(anchor_z)}"),
                         ("angles", f"0 {format_float(anchor.yaw_degrees % 360.0)} 0"),
                         ("skin", "0"),
                         ("solid", "6"),
@@ -268,12 +304,13 @@ def materialize_structures_vmf(
             if remaining_props is not None:
                 remaining_props -= 1
 
+    out_max_z = None if plan.max_z_hu is None else float(plan.max_z_hu) + z_off
     return StructuresVMFResult(
         entities=tuple(entities),
         detail_entity_count=len(plan.geometries),
         solid_count=solid_count,
         prop_count=prop_count,
-        max_z_hu=plan.max_z_hu,
+        max_z_hu=out_max_z,
     )
 
 
@@ -286,10 +323,11 @@ def build_structures_vmf(
     visgroup_id: int | None = None,
     prop_visgroup_id: int | None = None,
     max_prop_budget: int | None = None,
+    z_offset_hu: float = 0.0,
 ) -> StructuresVMFResult:
     """Plan and materialize all structure prefabs into VMF ``func_detail`` + prop entities."""
 
-    plan = plan_structures_vmf(structures, field, water_level_hu=water_level_hu)
+    plan = plan_structures_vmf(structures, field, water_level_hu=water_level_hu, z_offset_hu=z_offset_hu)
     return materialize_structures_vmf(
         plan,
         ids=ids,

@@ -56,12 +56,13 @@ class VisOptimizationSettings:
 
     enabled: bool = True
     blocker_enabled: bool = True
-    blocker_min_relief_hu: float = 320.0
-    blocker_clearance_hu: float = 128.0
-    blocker_min_tiles: int = 2
-    blocker_max_solids: int = 36
-    blocker_height_tiers: tuple[float, ...] = (0.65, 0.35)
+    blocker_min_relief_hu: float = 192.0
+    blocker_clearance_hu: float = 64.0
+    blocker_min_tiles: int = 1
+    blocker_max_solids: int = 64
+    blocker_height_tiers: tuple[float, ...] = (0.70, 0.42, 0.20)
     blocker_interior_only: bool = False
+    blocker_subdivisions: int = 2
     viscluster_enabled: bool = True
     viscluster_min_open_tiles: int = 4
     viscluster_max_span_hu: float = 4096.0
@@ -81,6 +82,8 @@ class VisOptimizationSettings:
             raise ValueError("viscluster_enabled must be a bool")
         if not isinstance(self.blocker_interior_only, bool):
             raise ValueError("blocker_interior_only must be a bool")
+        if isinstance(self.blocker_subdivisions, bool) or self.blocker_subdivisions not in (1, 2):
+            raise ValueError("blocker_subdivisions must be 1 or 2")
         for name in (
             "blocker_min_relief_hu",
             "blocker_clearance_hu",
@@ -116,12 +119,21 @@ DEFAULT_VIS_OPTIMIZATION_SETTINGS = VisOptimizationSettings()
 
 @dataclass(frozen=True)
 class DisplacementTileGrid:
-    """Exact tile-boundary coordinates and per-tile vertex Z bounds from emitted displacements."""
+    """Exact tile-boundary coordinates and per-tile vertex Z bounds from emitted displacements.
+
+    Heights are stored in true Source world Z (``start_position.z + distance``) so any export
+    Z-offset is automatically reflected in both tile and 2x2 sub-tile bounds.
+    """
 
     xs: tuple[float, ...]
     ys: tuple[float, ...]
     tile_min_z: np.ndarray  # shape (rows, cols)
     tile_max_z: np.ndarray  # shape (rows, cols)
+    base_z_hu: float = 0.0
+    sub_xs: tuple[float, ...] = ()
+    sub_ys: tuple[float, ...] = ()
+    sub_tile_min_z: np.ndarray | None = None  # shape (2*rows, 2*cols)
+    sub_tile_max_z: np.ndarray | None = None  # shape (2*rows, 2*cols)
 
     @property
     def rows(self) -> int:
@@ -147,6 +159,25 @@ class VisBoxSpec:
 
 
 @dataclass(frozen=True)
+class VisOptimizationSummary:
+    """UI-ready status and coverage statistics for buried VIS blockers and ``func_viscluster`` volumes."""
+
+    enabled: bool
+    blocker_count: int
+    viscluster_count: int
+    total_tiles: int
+    blocker_tiles_covered: int
+    viscluster_tiles_covered: int
+    blocker_tile_ratio: float
+    viscluster_tile_ratio: float
+    blocker_area_hu2: float
+    viscluster_area_hu2: float
+    total_map_area_hu2: float
+    min_blocker_clearance_hu: float | None
+    status_text: str
+
+
+@dataclass(frozen=True)
 class VisOptimizationPlan:
     """ID-free deterministic plan of buried blockers and ``func_viscluster`` air boxes."""
 
@@ -156,6 +187,109 @@ class VisOptimizationPlan:
     viscluster_tiles_covered: int
     min_blocker_clearance_hu: float | None
     warnings: tuple[str, ...] = ()
+    total_tiles: int = 0
+    blocker_area_hu2: float = 0.0
+    viscluster_area_hu2: float = 0.0
+    total_map_area_hu2: float = 0.0
+
+    def summary(self, *, enabled: bool = True) -> VisOptimizationSummary:
+        """Build a UI-ready :class:`VisOptimizationSummary` from this plan."""
+
+        return summarize_vis_optimization(self, enabled=enabled)
+
+
+def summarize_vis_optimization(
+    plan: VisOptimizationPlan | None,
+    *,
+    enabled: bool = True,
+) -> VisOptimizationSummary:
+    """Return UI-ready status/statistics metadata for one VIS optimization plan (or disabled state)."""
+
+    if not enabled or plan is None:
+        return VisOptimizationSummary(
+            enabled=False,
+            blocker_count=0,
+            viscluster_count=0,
+            total_tiles=0,
+            blocker_tiles_covered=0,
+            viscluster_tiles_covered=0,
+            blocker_tile_ratio=0.0,
+            viscluster_tile_ratio=0.0,
+            blocker_area_hu2=0.0,
+            viscluster_area_hu2=0.0,
+            total_map_area_hu2=0.0,
+            min_blocker_clearance_hu=None,
+            status_text="VIS optimization disabled",
+        )
+
+    b_count = len(plan.blockers)
+    v_count = len(plan.visclusters)
+    b_area = float(plan.blocker_area_hu2)
+    if b_area <= 0.0 and plan.blockers:
+        b_area = sum(
+            max(0.0, float(spec.max_x_hu) - float(spec.min_x_hu))
+            * max(0.0, float(spec.max_y_hu) - float(spec.min_y_hu))
+            for spec in plan.blockers
+        )
+    v_area = float(plan.viscluster_area_hu2)
+    if v_area <= 0.0 and plan.visclusters:
+        v_area = sum(
+            max(0.0, float(spec.max_x_hu) - float(spec.min_x_hu))
+            * max(0.0, float(spec.max_y_hu) - float(spec.min_y_hu))
+            for spec in plan.visclusters
+        )
+    total_area = float(plan.total_map_area_hu2)
+    total_tiles = int(plan.total_tiles)
+    if total_area > 0.0:
+        b_ratio = min(1.0, max(0.0, b_area / total_area))
+        v_ratio = min(1.0, max(0.0, v_area / total_area))
+    elif total_tiles > 0:
+        b_ratio = min(1.0, max(0.0, float(plan.blocker_tiles_covered) / float(total_tiles)))
+        v_ratio = min(1.0, max(0.0, float(plan.viscluster_tiles_covered) / float(total_tiles)))
+    else:
+        b_ratio = 0.0
+        v_ratio = 0.0
+
+    b_pct = int(round(b_ratio * 100.0))
+    v_pct = int(round(v_ratio * 100.0))
+    clr_note = (
+        f", >={int(round(plan.min_blocker_clearance_hu))} HU clearance"
+        if plan.min_blocker_clearance_hu is not None
+        else ""
+    )
+    if b_count > 0 and v_count > 0:
+        status = (
+            f"VIS active: {b_count} buried blocker{'s' if b_count != 1 else ''} "
+            f"({b_pct}% terrain{clr_note}), {v_count} viscluster{'s' if v_count != 1 else ''} ({v_pct}% open sky)"
+        )
+    elif b_count > 0:
+        status = (
+            f"VIS blockers active: {b_count} buried nodraw core{'s' if b_count != 1 else ''} "
+            f"({b_pct}% terrain{clr_note})"
+        )
+    elif v_count > 0:
+        status = (
+            f"VIS active: 0 blockers (low terrain relief), "
+            f"{v_count} viscluster{'s' if v_count != 1 else ''} ({v_pct}% open sky)"
+        )
+    else:
+        status = "VIS active: 0 blockers (terrain relief below threshold)"
+
+    return VisOptimizationSummary(
+        enabled=True,
+        blocker_count=b_count,
+        viscluster_count=v_count,
+        total_tiles=total_tiles,
+        blocker_tiles_covered=int(plan.blocker_tiles_covered),
+        viscluster_tiles_covered=int(plan.viscluster_tiles_covered),
+        blocker_tile_ratio=b_ratio,
+        viscluster_tile_ratio=v_ratio,
+        blocker_area_hu2=b_area,
+        viscluster_area_hu2=v_area,
+        total_map_area_hu2=total_area,
+        min_blocker_clearance_hu=plan.min_blocker_clearance_hu,
+        status_text=status,
+    )
 
 
 @dataclass(frozen=True)
@@ -176,14 +310,14 @@ class VisOptimizationResult:
 
 
 def extract_displacement_tile_grid(solids: Sequence[Solid]) -> DisplacementTileGrid | None:
-    """Extract exact displacement tile coordinates and vertex min/max Z from playable terrain solids.
+    """Extract exact displacement tile coordinates and vertex min/max world Z from playable terrain solids.
 
     3D-skybox displacements carry non-zero collision-disable flags (``DISP_FLAGS_NO_COLLISION = 14``)
     and are ignored so callers may safely pass either ``terrain_solids`` or the full ``world.solids``.
     """
 
-    min_heights: dict[tuple[float, float], float] = {}
-    max_heights: dict[tuple[float, float], float] = {}
+    tile_arrays: dict[tuple[float, float], np.ndarray] = {}
+    base_zs: list[float] = []
     xs_set: set[float] = set()
     ys_set: set[float] = set()
     for solid in solids:
@@ -194,12 +328,12 @@ def extract_displacement_tile_grid(solids: Sequence[Solid]) -> DisplacementTileG
             xs_set.update(float(pt.x) for pt in side.plane)
             ys_set.update(float(pt.y) for pt in side.plane)
             key = (float(disp.start_position.x), float(disp.start_position.y))
-            low = min(min(row) for row in disp.distances)
-            high = max(max(row) for row in disp.distances)
-            min_heights[key] = float(low)
-            max_heights[key] = float(high)
+            base_z = float(disp.start_position.z)
+            base_zs.append(base_z)
+            world_z = np.asarray(disp.distances, dtype=np.float64) + base_z
+            tile_arrays[key] = world_z
 
-    if not min_heights:
+    if not tile_arrays:
         return None
     xs = tuple(sorted(xs_set))
     ys = tuple(sorted(ys_set))
@@ -210,14 +344,66 @@ def extract_displacement_tile_grid(solids: Sequence[Solid]) -> DisplacementTileG
     cols = len(xs) - 1
     tile_min = np.empty((rows, cols), dtype=np.float64)
     tile_max = np.empty((rows, cols), dtype=np.float64)
+    can_subdivide = True
     for row, south in enumerate(ys[:-1]):
         for col, west in enumerate(xs[:-1]):
             key = (west, south)
-            if key not in min_heights:
+            if key not in tile_arrays:
                 return None
-            tile_min[row, col] = min_heights[key]
-            tile_max[row, col] = max_heights[key]
-    return DisplacementTileGrid(xs=xs, ys=ys, tile_min_z=tile_min, tile_max_z=tile_max)
+            arr = tile_arrays[key]
+            tile_min[row, col] = float(arr.min())
+            tile_max[row, col] = float(arr.max())
+            if arr.ndim != 2 or arr.shape[0] != arr.shape[1] or arr.shape[0] < 3 or (arr.shape[0] - 1) % 2 != 0:
+                can_subdivide = False
+
+    sub_xs: tuple[float, ...] = ()
+    sub_ys: tuple[float, ...] = ()
+    sub_min: np.ndarray | None = None
+    sub_max: np.ndarray | None = None
+    if can_subdivide:
+        sxs: list[float] = []
+        for idx in range(cols):
+            sxs.append(xs[idx])
+            sxs.append(0.5 * (xs[idx] + xs[idx + 1]))
+        sxs.append(xs[-1])
+        sys_: list[float] = []
+        for idx in range(rows):
+            sys_.append(ys[idx])
+            sys_.append(0.5 * (ys[idx] + ys[idx + 1]))
+        sys_.append(ys[-1])
+        sub_xs = tuple(sxs)
+        sub_ys = tuple(sys_)
+        sub_min = np.empty((rows * 2, cols * 2), dtype=np.float64)
+        sub_max = np.empty((rows * 2, cols * 2), dtype=np.float64)
+        for row, south in enumerate(ys[:-1]):
+            for col, west in enumerate(xs[:-1]):
+                arr = tile_arrays[(west, south)]
+                mid = (arr.shape[0] - 1) // 2
+                q00 = arr[: mid + 1, : mid + 1]
+                q01 = arr[: mid + 1, mid:]
+                q10 = arr[mid:, : mid + 1]
+                q11 = arr[mid:, mid:]
+                sub_min[2 * row, 2 * col] = float(q00.min())
+                sub_min[2 * row, 2 * col + 1] = float(q01.min())
+                sub_min[2 * row + 1, 2 * col] = float(q10.min())
+                sub_min[2 * row + 1, 2 * col + 1] = float(q11.min())
+                sub_max[2 * row, 2 * col] = float(q00.max())
+                sub_max[2 * row, 2 * col + 1] = float(q01.max())
+                sub_max[2 * row + 1, 2 * col] = float(q10.max())
+                sub_max[2 * row + 1, 2 * col + 1] = float(q11.max())
+
+    base_z_hu = float(base_zs[0]) if base_zs else 0.0
+    return DisplacementTileGrid(
+        xs=xs,
+        ys=ys,
+        tile_min_z=tile_min,
+        tile_max_z=tile_max,
+        base_z_hu=base_z_hu,
+        sub_xs=sub_xs,
+        sub_ys=sub_ys,
+        sub_tile_min_z=sub_min,
+        sub_tile_max_z=sub_max,
+    )
 
 
 def _interior_ridges(tiles: np.ndarray) -> np.ndarray:
@@ -326,12 +512,13 @@ def _snap_up(value: float, grid: float = VIS_GRID_SNAP_HU) -> float:
     return math.ceil(float(value) / grid) * grid
 
 
-def _world_hull_z_bounds(heightfield: HeightField) -> tuple[float, float]:
+def _world_hull_z_bounds(heightfield: HeightField, *, z_offset_hu: float = 0.0) -> tuple[float, float]:
     """Match ``source/world_hull.py`` exact interior floor and ceiling Z coordinates."""
 
     values = heightfield.values
-    floor_z = max(float(values.min()) - HULL_FLOOR_CLEARANCE_HU, -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU)
-    ceiling_z = min(float(values.max()) + HULL_CEILING_CLEARANCE_HU, SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU)
+    z_off = float(z_offset_hu)
+    floor_z = max(float(values.min()) + z_off - HULL_FLOOR_CLEARANCE_HU, -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU)
+    ceiling_z = min(float(values.max()) + z_off + HULL_CEILING_CLEARANCE_HU, SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU)
     return floor_z, ceiling_z
 
 
@@ -386,29 +573,55 @@ def plan_vis_optimization(
     water_level_hu: float | None = None,
     structure_max_z_hu: float | None = None,
     structure_bounds: Sequence[tuple[float, float, float, float, float]] = (),
+    z_offset_hu: float | None = None,
+    blocker_floor_z_hu: float | None = None,
 ) -> VisOptimizationPlan:
     """Compute a deterministic VIS optimization plan from emitted displacement solids."""
 
+    total_map_area = float(heightfield.world_width_hu) * float(heightfield.world_height_hu)
     if not settings.enabled:
-        return VisOptimizationPlan((), (), 0, 0, None)
+        return VisOptimizationPlan((), (), 0, 0, None, total_tiles=0, total_map_area_hu2=total_map_area)
 
     grid = extract_displacement_tile_grid(terrain_solids)
     if grid is None:
         return VisOptimizationPlan(
             (), (), 0, 0, None,
             warnings=("vis_optimization_skipped: no contiguous displacement tile grid found",),
+            total_tiles=0,
+            total_map_area_hu2=total_map_area,
         )
 
-    floor_z, ceiling_z = _world_hull_z_bounds(heightfield)
+    effective_z_offset = float(grid.base_z_hu) if z_offset_hu is None else float(z_offset_hu)
+    floor_z, ceiling_z = _world_hull_z_bounds(heightfield, z_offset_hu=effective_z_offset)
+    effective_blocker_floor = (
+        max(float(blocker_floor_z_hu), -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU)
+        if blocker_floor_z_hu is not None
+        else floor_z
+    )
     inner_x, inner_y = _world_hull_xy_inner_bounds(heightfield)
     warnings: list[str] = []
 
     tile_min = grid.tile_min_z
     tile_max = grid.tile_max_z
-    valley_baseline = float(np.percentile(tile_min, 25))
-    if water_level_hu is not None:
-        valley_baseline = max(valley_baseline, float(water_level_hu) + 64.0)
-    peak_min_z = float(np.max(tile_min))
+    total_tiles = int(grid.rows * grid.cols)
+    world_water_z = None if water_level_hu is None else float(water_level_hu) + effective_z_offset
+
+    use_sub = (
+        int(settings.blocker_subdivisions) == 2
+        and grid.sub_tile_min_z is not None
+        and len(grid.sub_xs) == grid.cols * 2 + 1
+        and len(grid.sub_ys) == grid.rows * 2 + 1
+    )
+    sub = 2 if use_sub else 1
+    b_min = grid.sub_tile_min_z if use_sub else tile_min
+    assert b_min is not None
+    b_xs = grid.sub_xs if use_sub else grid.xs
+    b_ys = grid.sub_ys if use_sub else grid.ys
+
+    valley_baseline = float(np.percentile(b_min, 25))
+    if world_water_z is not None:
+        valley_baseline = max(valley_baseline, world_water_z + 64.0)
+    peak_min_z = float(np.max(b_min))
     relief = peak_min_z - valley_baseline
 
     water_boxes = (
@@ -418,70 +631,98 @@ def plan_vis_optimization(
     )
 
     blockers: list[VisBoxSpec] = []
-    blocker_mask = np.zeros((grid.rows, grid.cols), dtype=bool)
+    sub_blocker_mask = np.zeros(b_min.shape, dtype=bool)
+    blocker_tile_mask = np.zeros((grid.rows, grid.cols), dtype=bool)
     min_clearance: float | None = None
 
     if settings.blocker_enabled and relief >= settings.blocker_min_relief_hu:
         tiers = sorted(set(settings.blocker_height_tiers), reverse=True)
-        for tier_frac in tiers:
-            remaining_budget = settings.blocker_max_solids - len(blockers)
-            if remaining_budget <= 0:
-                break
-            tier_z = _snap_down(valley_baseline + tier_frac * relief)
-            if tier_z - floor_z < VIS_GRID_SNAP_HU:
-                continue
-            eligible = (tile_min >= tier_z + settings.blocker_clearance_hu) & (~blocker_mask)
-            if water_level_hu is not None:
-                eligible &= tile_min >= float(water_level_hu) + 64.0
-            if settings.blocker_interior_only:
-                eligible = _interior_ridges(eligible)
-            rects = _decompose_rectangles(
-                eligible,
-                min_tiles=settings.blocker_min_tiles,
-                max_count=remaining_budget,
-            )
-            for rect in rects:
-                south, north, west, east = rect
-                rect_tile_min = float(tile_min[south:north, west:east].min())
-                # Raise each rectangle's cap as high as safely permitted on the 64-HU VIS grid.
-                safe_top_z = _snap_down(rect_tile_min - settings.blocker_clearance_hu)
-                x0 = max(-inner_x, float(grid.xs[west]))
-                x1 = min(inner_x, float(grid.xs[east]))
-                y0 = max(-inner_y, float(grid.ys[south]))
-                y1 = min(inner_y, float(grid.ys[north]))
-                if x1 - x0 < VIS_GRID_SNAP_HU or y1 - y0 < VIS_GRID_SNAP_HU:
+        # Decompose large multi-cell blocks across all height tiers first so brush budget goes to
+        # major canyon walls/hills before filling narrower 1-cell ridges and small hills.
+        if use_sub:
+            min_sub_req = max(1, int(settings.blocker_min_tiles))
+            size_stages = tuple(s for s in (4, 2, 1) if s >= min_sub_req) or (min_sub_req,)
+        else:
+            min_tile_req = max(1, int(settings.blocker_min_tiles))
+            size_stages = tuple(s for s in (2, 1) if s >= min_tile_req) or (min_tile_req,)
+
+        min_useful_top_z = _snap_down(valley_baseline) + VIS_GRID_SNAP_HU
+        for stage_min_cells in size_stages:
+            for tier_frac in tiers:
+                remaining_budget = settings.blocker_max_solids - len(blockers)
+                if remaining_budget <= 0:
+                    break
+                tier_z = _snap_down(valley_baseline + tier_frac * relief)
+                if tier_z < min_useful_top_z or tier_z - effective_blocker_floor < VIS_GRID_SNAP_HU:
                     continue
-                # Never let a CONTENTS_SOLID buried blocker intersect a CONTENTS_WATER world brush.
-                blocker_min_z = floor_z
-                if water_level_hu is not None and water_boxes:
-                    if any(x0 < wx1 and x1 > wx0 and y0 < wy1 and y1 > wy0 for wx0, wx1, wy0, wy1 in water_boxes):
-                        blocker_min_z = max(blocker_min_z, _snap_up(float(water_level_hu) + 16.0))
-                if safe_top_z - blocker_min_z < VIS_GRID_SNAP_HU:
-                    continue
-                clearance = rect_tile_min - safe_top_z
-                if clearance < settings.blocker_clearance_hu - 1e-6:
-                    continue
-                blockers.append(
-                    VisBoxSpec(
-                        rectangle=rect,
-                        min_x_hu=x0,
-                        max_x_hu=x1,
-                        min_y_hu=y0,
-                        max_y_hu=y1,
-                        min_z_hu=blocker_min_z,
-                        max_z_hu=safe_top_z,
-                        clearance_hu=clearance,
-                    )
+                eligible = (b_min >= tier_z + settings.blocker_clearance_hu) & (~sub_blocker_mask)
+                if world_water_z is not None:
+                    eligible &= b_min >= world_water_z + 64.0
+                if settings.blocker_interior_only:
+                    if b_min.shape[0] <= 2 * sub or b_min.shape[1] <= 2 * sub:
+                        eligible[:, :] = False
+                    else:
+                        eligible[:sub, :] = False
+                        eligible[-sub:, :] = False
+                        eligible[:, :sub] = False
+                        eligible[:, -sub:] = False
+                        eligible = _interior_ridges(eligible)
+                rects = _decompose_rectangles(
+                    eligible,
+                    min_tiles=stage_min_cells,
+                    max_count=remaining_budget,
                 )
-                blocker_mask[south:north, west:east] = True
-                min_clearance = clearance if min_clearance is None else min(min_clearance, clearance)
+                for rect in rects:
+                    south, north, west, east = rect
+                    rect_cell_min = float(b_min[south:north, west:east].min())
+                    # Raise each rectangle's cap as high as safely permitted on the 64-HU VIS grid.
+                    safe_top_z = _snap_down(rect_cell_min - settings.blocker_clearance_hu)
+                    if safe_top_z <= valley_baseline:
+                        continue
+                    x0 = max(-inner_x, float(b_xs[west]))
+                    x1 = min(inner_x, float(b_xs[east]))
+                    y0 = max(-inner_y, float(b_ys[south]))
+                    y1 = min(inner_y, float(b_ys[north]))
+                    if x1 - x0 < VIS_GRID_SNAP_HU or y1 - y0 < VIS_GRID_SNAP_HU:
+                        continue
+                    # Never let a CONTENTS_SOLID buried blocker intersect a CONTENTS_WATER world brush.
+                    blocker_min_z = effective_blocker_floor
+                    if world_water_z is not None and water_boxes:
+                        if any(x0 < wx1 and x1 > wx0 and y0 < wy1 and y1 > wy0 for wx0, wx1, wy0, wy1 in water_boxes):
+                            blocker_min_z = max(blocker_min_z, _snap_up(world_water_z + 16.0))
+                    if safe_top_z - blocker_min_z < VIS_GRID_SNAP_HU:
+                        continue
+                    clearance = rect_cell_min - safe_top_z
+                    if clearance < settings.blocker_clearance_hu - 1e-6:
+                        continue
+                    tile_rect = (
+                        south // sub,
+                        (north + sub - 1) // sub,
+                        west // sub,
+                        (east + sub - 1) // sub,
+                    )
+                    blockers.append(
+                        VisBoxSpec(
+                            rectangle=tile_rect,
+                            min_x_hu=x0,
+                            max_x_hu=x1,
+                            min_y_hu=y0,
+                            max_y_hu=y1,
+                            min_z_hu=blocker_min_z,
+                            max_z_hu=safe_top_z,
+                            clearance_hu=clearance,
+                        )
+                    )
+                    sub_blocker_mask[south:north, west:east] = True
+                    blocker_tile_mask[tile_rect[0] : tile_rect[1], tile_rect[2] : tile_rect[3]] = True
+                    min_clearance = clearance if min_clearance is None else min(min_clearance, clearance)
 
     visclusters: list[VisBoxSpec] = []
     viscluster_tiles = 0
     map_extent = max(float(heightfield.world_width_hu), float(heightfield.world_height_hu))
     if settings.viscluster_enabled and map_extent >= settings.viscluster_min_map_extent_hu:
         # Never let a func_viscluster straddle or touch a buried ridge blocker.
-        padded_blockers = _dilate_mask(blocker_mask, radius=1)
+        padded_blockers = _dilate_mask(blocker_tile_mask, radius=1)
         valley_cap_z = valley_baseline + max(384.0, 0.35 * max(relief, 0.0))
         open_valley = (~padded_blockers) & (tile_max <= valley_cap_z)
         tile_w_hu = max(1.0, float(heightfield.world_width_hu) / max(1, grid.cols))
@@ -507,8 +748,8 @@ def plan_vis_optimization(
             if x1 - x0 < VIS_GRID_SNAP_HU or y1 - y0 < VIS_GRID_SNAP_HU:
                 continue
             local_high = float(tile_max[south:north, west:east].max())
-            if water_level_hu is not None:
-                local_high = max(local_high, float(water_level_hu))
+            if world_water_z is not None:
+                local_high = max(local_high, world_water_z)
             if structure_bounds:
                 pad = 128.0
                 for smin_x, smax_x, smin_y, smax_y, smax_z in structure_bounds:
@@ -533,7 +774,15 @@ def plan_vis_optimization(
             )
             viscluster_tiles += (north - south) * (east - west)
 
-    blocker_tiles = int(np.count_nonzero(blocker_mask))
+    blocker_tiles = int(np.count_nonzero(blocker_tile_mask))
+    blocker_area = sum(
+        max(0.0, spec.max_x_hu - spec.min_x_hu) * max(0.0, spec.max_y_hu - spec.min_y_hu)
+        for spec in blockers
+    )
+    viscluster_area = sum(
+        max(0.0, spec.max_x_hu - spec.min_x_hu) * max(0.0, spec.max_y_hu - spec.min_y_hu)
+        for spec in visclusters
+    )
     return VisOptimizationPlan(
         blockers=tuple(blockers),
         visclusters=tuple(visclusters),
@@ -541,6 +790,10 @@ def plan_vis_optimization(
         viscluster_tiles_covered=viscluster_tiles,
         min_blocker_clearance_hu=min_clearance,
         warnings=tuple(warnings),
+        total_tiles=total_tiles,
+        blocker_area_hu2=blocker_area,
+        viscluster_area_hu2=viscluster_area,
+        total_map_area_hu2=total_map_area,
     )
 
 
@@ -612,6 +865,8 @@ def build_vis_optimization(
     visgroup_id: int | None = None,
     water_level_hu: float | None = None,
     structure_max_z_hu: float | None = None,
+    z_offset_hu: float | None = None,
+    blocker_floor_z_hu: float | None = None,
 ) -> VisOptimizationResult:
     """Plan and materialize buried ``toolsnodraw`` blockers and ``func_viscluster`` entities."""
 
@@ -621,6 +876,8 @@ def build_vis_optimization(
         settings=settings,
         water_level_hu=water_level_hu,
         structure_max_z_hu=structure_max_z_hu,
+        z_offset_hu=z_offset_hu,
+        blocker_floor_z_hu=blocker_floor_z_hu,
     )
     return materialize_vis_optimization(plan, ids=ids, visgroup_id=visgroup_id)
 
@@ -636,8 +893,10 @@ __all__ = [
     "VisOptimizationPlan",
     "VisOptimizationResult",
     "VisOptimizationSettings",
+    "VisOptimizationSummary",
     "build_vis_optimization",
     "extract_displacement_tile_grid",
     "materialize_vis_optimization",
     "plan_vis_optimization",
+    "summarize_vis_optimization",
 ]

@@ -23,7 +23,7 @@ from .vmf.brush import axis_aligned_texture_axes, box_solid
 from .vmf.document import Solid, VMFEntity
 from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import format_float
-from .world_hull import HULL_CEILING_CLEARANCE_HU
+from .world_hull import HULL_CEILING_CLEARANCE_HU, HULL_THICKNESS_HU, SOURCE_MAX_COORD_HU
 
 DEFAULT_WATER_MATERIAL = "nature/water/water_oceana"
 TROPICAL_WATER_MATERIAL = "common/nature/water/emp_water_tropical"
@@ -104,6 +104,7 @@ def build_water_geometry(
     cheap_start_hu: float = 3000.0,
     cheap_end_hu: float = 6000.0,
     include_cubemaps: bool = False,
+    z_offset_hu: float = 0.0,
 ) -> WaterGeometry:
     """Build coplanar water brushes over submerged terrain cells, LOD control, and offshore clips.
 
@@ -114,17 +115,27 @@ def build_water_geometry(
     to the map's 2D skybox reflection with zero missing pakfile assets.
     """
 
-    wl = float(water_level_hu)
-    if not math.isfinite(wl):
+    raw_wl = float(water_level_hu)
+    if not math.isfinite(raw_wl):
         raise SourceExportError("invalid_water_level", "water_level_hu must be finite", "water_level_hu")
+    z_offset = float(z_offset_hu)
+    if not math.isfinite(z_offset):
+        raise SourceExportError("invalid_z_offset", "z_offset_hu must be finite", "z_offset_hu")
     if not isinstance(water_material, str) or not water_material.strip() or any(c in water_material for c in '"\r\n'):
         raise SourceExportError("invalid_water_material", "water_material must be a non-empty VMF-safe string", "water_material")
 
+    wl = raw_wl + z_offset
     half_x = field.world_width_hu / 2.0
     half_y = field.world_height_hu / 2.0
     values = np.asarray(field.values, dtype=np.float64)
     rows, cols = values.shape
-    min_z = min(float(values.min()), wl) - WATER_BRUSH_BOTTOM_MARGIN_HU
+    min_z = min(float(values.min()) + z_offset, wl) - WATER_BRUSH_BOTTOM_MARGIN_HU
+    if min_z < -SOURCE_MAX_COORD_HU or wl > SOURCE_MAX_COORD_HU:
+        raise SourceExportError(
+            "z_offset_out_of_bounds",
+            f"Shifted water Z [{min_z:.1f}, {wl:.1f}] HU exceeds Source VBSP safe bounds ±{SOURCE_MAX_COORD_HU:g} HU",
+            "z_offset_hu",
+        )
 
     # Subdivide into coarse ~4096-HU cells and emit water brushes ONLY where terrain dips
     # below water_level_hu (+16 HU margin so shoreline edges always seal cleanly under the beach).
@@ -144,7 +155,7 @@ def build_water_geometry(
             c0 = max(0, int(math.floor((x0 + half_x) / field.world_width_hu * (cols - 1))))
             c1 = min(cols - 1, int(math.ceil((x1 + half_x) / field.world_width_hu * (cols - 1))))
             cell_min = float(values[r0 : r1 + 1, c0 : c1 + 1].min())
-            if cell_min < wl + 16.0:
+            if cell_min < raw_wl + 16.0:
                 water_solids.append(
                     _water_box_solid(
                         ids=ids,
@@ -178,7 +189,7 @@ def build_water_geometry(
             # Cap cubemap probes cleanly (every water tile center, thinning if very large map)
             step = max(1, len(cubemap_points) // 16)
             for cx, cy in cubemap_points[::step]:
-                ground = field.sample_world(cx, cy)
+                ground = field.sample_world(cx, cy) + z_offset
                 z_probe = max(wl, ground) + CUBEMAP_HEIGHT_OFFSET_HU
                 entities.append(
                     VMFEntity(
@@ -196,8 +207,8 @@ def build_water_geometry(
     # the playable map while leaving the ocean horizon 100% unobstructed.
     clip_solids: list[Solid] = []
     if open_water_edges:
-        floor_z = min_z - 128.0
-        ceil_z = float(values.max()) + HULL_CEILING_CLEARANCE_HU
+        floor_z = max(min_z - 128.0, -SOURCE_MAX_COORD_HU + HULL_THICKNESS_HU)
+        ceil_z = min(float(values.max()) + z_offset + HULL_CEILING_CLEARANCE_HU, SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU)
         inset = min(OFFSHORE_CLIP_INSET_HU, min(half_x, half_y) * 0.15)
         t = OFFSHORE_CLIP_THICKNESS_HU
         edge_boxes = {

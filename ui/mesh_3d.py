@@ -629,12 +629,18 @@ def build_textured_horizon_mesh(
     slope_b = np.degrees(np.arctan(np.hypot(gx_b, gy_b)))
     if open_set:
         skirt_alpha_grid = np.clip((slope_b - 18.0) / 18.0, 0.0, 1.0)
-        if water_level is not None:
-            skirt_alpha_grid = np.where(h_vals <= float(water_level) + 56.0, 0.0, skirt_alpha_grid)
     else:
         floor_z = float(np.percentile(h_vals, 20.0))
         high_edge = np.clip((h_vals - (floor_z + 320.0)) / 360.0, 0.0, 1.0)
         skirt_alpha_grid = np.maximum(high_edge, np.clip((slope_b - 18.0) / 18.0, 0.0, 1.0))
+    if border_alpha_field is not None and border_alpha_field.values.shape == h_vals.shape:
+        # Preserve exact exported cliff rock alpha along the perimeter skirt (Preview = Export).
+        skirt_alpha_grid = np.maximum(
+            skirt_alpha_grid,
+            np.clip(np.asarray(border_alpha_field.values, dtype=np.float64), 0.0, 1.0),
+        )
+    if open_set and water_level is not None:
+        skirt_alpha_grid = np.where(h_vals <= float(water_level) + 56.0, 0.0, skirt_alpha_grid)
 
     def _add_skirt(
         x_arr: np.ndarray,

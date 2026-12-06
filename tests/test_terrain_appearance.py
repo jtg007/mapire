@@ -212,3 +212,89 @@ def test_game_folder_found_through_steam_library_manifest(tmp_path, monkeypatch)
     assert find_empires_game_dir([root]) == game
     monkeypatch.setenv(ENV_VAR, str(tmp_path / "nope"))
     assert find_empires_game_dir([tmp_path / "empty"]) is None
+
+
+def test_steep_cliff_beside_road_stays_rock_in_preview_and_starter_surface(example):
+    """Preview = Export: steep canyon walls adjacent to roads/bases keep rock rather than grass/dirt."""
+
+    from source.empires_starter import starter_surface
+
+    state, terrain = example
+    field = terrain.heightfield
+    gy, gx = np.gradient(
+        np.asarray(field.values, dtype=np.float64),
+        field.world_height_hu / max(field.grid_height - 1, 1),
+        field.world_width_hu / max(field.grid_width - 1, 1),
+    )
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+    steep = slope_deg >= 32.0
+    assert np.any(steep)
+
+    # Verify starter_surface keeps path/dirt masks clear on steep cliffs for both track-bed and path modes.
+    for path_w in (0.0, 384.0):
+        st = replace(
+            state,
+            terrain_settings=replace(
+                state.terrain_settings,
+                route_path_width_hu=path_w,
+                route_track_width_hu=256.0,
+                cover_density=0.0,
+            ),
+        )
+        surface = starter_surface(st, field, DEFAULT_EMPIRES_STARTER_PROFILE)
+        if surface.path_mask is not None:
+            assert float(np.asarray(surface.path_mask.values)[steep].max()) <= 1e-6
+        if surface.path_alpha_mask is not None:
+            assert float(np.asarray(surface.path_alpha_mask.values)[steep].max()) <= 1e-6
+
+    # Distinct solid colours for Grass (green), Rock (grey), Dirt (red) so cliff pixels can be verified directly.
+    class _DistinctPathTextures:
+        def material(self, name):
+            return BlendMaterial(f"{name}/a", f"{name}/b", 1.0, 1.0)
+
+        def texture(self, name, max_size):
+            if name.endswith("/a"):
+                rgb = (0.15, 0.70, 0.12)  # grass
+            elif "dirt" in name.lower():
+                rgb = (0.80, 0.20, 0.10)  # dirt
+            else:
+                rgb = (0.52, 0.52, 0.54)  # rock
+            rgba = np.ones((8, 8, 4), dtype=np.float32)
+            rgba[..., :3] = rgb
+            return Texture(rgba, 1024, 1024)
+
+    with_road = replace(
+        state,
+        terrain_settings=replace(
+            state.terrain_settings,
+            route_path_width_hu=384.0,
+            route_track_width_hu=0.0,
+            cover_density=0.0,
+            ground_patch_strength=0.0,
+        ),
+    )
+    img = render_terrain_appearance(
+        with_road,
+        terrain,
+        _DistinctPathTextures(),
+        DEFAULT_EMPIRES_STARTER_PROFILE,
+        longest_side_px=256,
+        include_tracks=False,
+        include_props=False,
+    ).rgb.astype(np.float64)
+    # Resample steep mask to image resolution (north-up) and verify steep pixels render neutral rock,
+    # neither vivid green grass (G >> R) nor vivid red dirt (R >> B).
+    rows_img, cols_img = img.shape[:2]
+    ys_idx = np.round(np.linspace(field.grid_height - 1, 0, rows_img)).astype(int)
+    xs_idx = np.round(np.linspace(0, field.grid_width - 1, cols_img)).astype(int)
+    steep_img = slope_deg[np.ix_(ys_idx, xs_idx)] >= 40.0
+    assert np.any(steep_img)
+    steep_rgb = img[steep_img]
+    lit = steep_rgb.mean(axis=1) > 10.0
+    assert np.any(lit)
+    lit_rgb = steep_rgb[lit]
+    # Neutral rock has R ≈ G ≈ B; grass has G/R > 2.5 and dirt has R/B > 3.0.
+    g_over_r = lit_rgb[:, 1] / np.maximum(lit_rgb[:, 0], 1.0)
+    r_over_b = lit_rgb[:, 0] / np.maximum(lit_rgb[:, 2], 1.0)
+    assert float(np.median(g_over_r)) < 1.35
+    assert float(np.median(r_over_b)) < 1.50

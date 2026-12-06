@@ -139,15 +139,17 @@ def build_terrain_solid(
     base_brush_depth_hu: float = DEFAULT_BASE_BRUSH_DEPTH_HU,
     compensate_slope_texture: bool = True,
     non_displacement_material: str = NON_DISPLACEMENT_MATERIAL,
+    z_offset_hu: float = 0.0,
 ) -> Solid:
-    """Create one Z=0 underlay and its absolute-height displacement top.
+    """Create one Z=``z_offset_hu`` underlay and its heightfield displacement top.
 
     The six planes use the inward-facing Source brush winding verified by the
     local Empires VBSP against the successful V1 ``flat_test`` fixture.  The
-    displacement's ``startposition`` remains its SW point and sampled rows run
-    south → north.  The height distances therefore reconstruct directly to the
-    original absolute World-HU values with the tested vertical normal
-    ``(0, 0, 1)``.
+    displacement's ``startposition`` remains its SW top corner at
+    ``Z = z_offset_hu`` and sampled rows run south → north.  With the vertical
+    normal ``(0, 0, 1)``, Source Engine reconstructs every vertex at
+    ``world_z = start_position.z + distance = z_offset_hu + heightfield_z``
+    while keeping ``displacement.distances`` equal to ``tile.absolute_z_hu``.
 
     ``base_brush_depth_hu`` is an explicit caller-controlled geometric depth,
     not a claimed Source/Empires engine limit.
@@ -156,8 +158,10 @@ def build_terrain_solid(
     depth = float(base_brush_depth_hu)
     if depth <= 0.0:
         raise ValueError("base_brush_depth_hu must be > 0")
-    top_z = 0.0
-    bottom_z = -depth
+    top_z = float(z_offset_hu)
+    if not math.isfinite(top_z):
+        raise ValueError("z_offset_hu must be finite")
+    bottom_z = top_z - depth
     southwest_top = Point3D(tile.min_x_hu, tile.min_y_hu, top_z)
     southeast_top = Point3D(tile.max_x_hu, tile.min_y_hu, top_z)
     northeast_top = Point3D(tile.max_x_hu, tile.max_y_hu, top_z)
