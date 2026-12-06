@@ -357,3 +357,129 @@ def test_highlands_mesa_and_islands_1280hu_parity_and_detailtypes() -> None:
     assert '"%detailtype" "tropicvendetta_grass01"' in (custom_terrain_vmt_text(SEAMLESS_COAST_ROCK_GRASS_MATERIAL) or "").lower()
     assert custom_terrain_vmt_text(SEAMLESS_ALPINE_SNOW_ROAD_MATERIAL) == seamless_alpine_snow_road_vmt_text()
     assert custom_terrain_vmt_text(SEAMLESS_MESA_DIRT_ROAD_MATERIAL) == seamless_mesa_dirt_road_vmt_text()
+
+
+def test_synthesized_vtf_embeds_lowres_thumbnail_ssbump_flag_and_v3_suffix(tmp_path: Path, monkeypatch) -> None:
+    """Regression: VTFs MUST embed a 16x16 DXT1 low-res thumbnail so Empires GetColorForSurface
+    never leaves baseColor as raw trace->endpos world coordinates (which corrupted bullet impact
+    dust/debris particles to neon purple/black), and SSBump VTFs MUST set TEXTUREFLAGS_SSBUMP."""
+
+    from dataclasses import replace
+
+    from source.texture_synthesis import (
+        SYNTHESIZED_TEXTURES,
+        VTF_FLAG_SSBUMP,
+        encode_vtf_dxt1_mipmapped,
+        synthesized_cache_filename,
+    )
+    from source.vtf_read import FORMAT_DXT1, decode_dxt, read_header, read_vtf_mip
+
+    # Every synthesized texture must have bumped past _v2 -> _v3 to invalidate old no-lowres VTF caches.
+    for tex_name in SYNTHESIZED_TEXTURES:
+        assert tex_name.endswith("_v3"), f"expected _v3 suffix on {tex_name}"
+
+    # 64x64 reddish-brown earth tile -> 16x16 DXT1 low-res thumbnail embedded right after 80-byte header.
+    earth = np.full((64, 64, 3), [140, 100, 60], dtype=np.uint8)
+    vtf = encode_vtf_dxt1_mipmapped(earth)
+    hdr = read_header(vtf)
+    assert hdr.version == (7, 2)
+    assert hdr.header_size == 80
+    assert hdr.width == 64 and hdr.height == 64
+    assert hdr.image_format == FORMAT_DXT1
+    assert hdr.mip_count == 7
+    assert hdr.low_format == FORMAT_DXT1
+    assert hdr.low_width == 16 and hdr.low_height == 16
+    assert (hdr.flags & VTF_FLAG_SSBUMP) == 0
+
+    # Decode the 128-byte low-res DXT1 thumbnail directly from byte 80 and verify accurate color sample.
+    low_rgba = decode_dxt(vtf[80 : 80 + 128], FORMAT_DXT1, 16, 16)
+    assert low_rgba.shape == (16, 16, 4)
+    assert abs(float(low_rgba[..., 0].mean()) - 140.0) < 10.0
+    assert abs(float(low_rgba[..., 1].mean()) - 100.0) < 10.0
+    assert abs(float(low_rgba[..., 2].mean()) - 60.0) < 10.0
+    # High-res mip still decodes cleanly after skipping the 128-byte low-res thumbnail.
+    hi_rgba = read_vtf_mip(vtf, max_size=64)
+    assert hi_rgba.shape == (64, 64, 4)
+    assert abs(float(hi_rgba[..., 0].mean()) - 140.0) < 10.0
+
+    # Small 8x8 texture clamps low-res thumbnail to 8x8 cleanly.
+    small_vtf = encode_vtf_dxt1_mipmapped(np.full((8, 8, 3), [80, 120, 40], dtype=np.uint8))
+    small_hdr = read_header(small_vtf)
+    assert small_hdr.low_format == FORMAT_DXT1
+    assert small_hdr.low_width == 8 and small_hdr.low_height == 8
+
+    # Installed SSBump VTF carries TEXTUREFLAGS_SSBUMP + 16x16 low-res thumbnail, and corrupt files regenerate.
+    game = tmp_path / "empires"
+    _write(game / "gameinfo.txt", GAMEINFO)
+    for name in (GRASS_TEXTURE, CANYON_ROCK_TEXTURE):
+        recipe = replace(SYNTHESIZED_TEXTURES[name], size=64)
+        monkeypatch.setitem(SYNTHESIZED_TEXTURES, name, recipe)
+        for src in filter(None, (recipe.source, recipe.detail_source)):
+            _write(game / "materials" / f"{src}.vtf", vtf)
+    cache_dir = tmp_path / "cache"
+    # Pre-seed a corrupt truncated target VTF on disk to verify automatic repair.
+    corrupt_target = game / "materials" / f"{GRASS_TEXTURE}_ssbump.vtf"
+    _write(corrupt_target, b"BROKEN")
+    install_custom_terrain_materials(game, f'"material" "{SEAMLESS_CLIFF_GRASS_MATERIAL}"', cache_dir=cache_dir)
+
+    albedo_hdr = read_header((game / "materials" / f"{GRASS_TEXTURE}.vtf").read_bytes())
+    ssbump_hdr = read_header(corrupt_target.read_bytes())
+    assert albedo_hdr.low_format == FORMAT_DXT1 and albedo_hdr.low_width == 16 and albedo_hdr.low_height == 16
+    assert (albedo_hdr.flags & VTF_FLAG_SSBUMP) == 0
+    assert ssbump_hdr.low_format == FORMAT_DXT1 and ssbump_hdr.low_width == 16 and ssbump_hdr.low_height == 16
+    assert (ssbump_hdr.flags & VTF_FLAG_SSBUMP) == VTF_FLAG_SSBUMP
+
+    # Cache filename includes format tag and stays deterministic.
+    rec = SYNTHESIZED_TEXTURES[GRASS_TEXTURE]
+    assert synthesized_cache_filename(GRASS_TEXTURE, rec, vtf) == synthesized_cache_filename(GRASS_TEXTURE, rec, vtf)
+
+
+def test_all_custom_materials_and_wrappers_use_valid_empires_surfaceprops_and_canonical_paths() -> None:
+    from source.material_catalog import vmt_parameters
+    from source.terrain_materials import (
+        CUSTOM_TERRAIN_MATERIALS,
+        EMPIRES_VALID_SURFACEPROPS,
+        build_seamless_wrapper_vmt,
+        build_skybox_3d_wrapper_vmt,
+        sanitize_surfaceprop,
+    )
+
+    for mat_name, vmt_text in CUSTOM_TERRAIN_MATERIALS.items():
+        params = vmt_parameters(vmt_text)
+        if "$surfaceprop" in params:
+            assert params["$surfaceprop"].strip().lower() in EMPIRES_VALID_SURFACEPROPS, mat_name
+        if "$surfaceprop2" in params:
+            assert params["$surfaceprop2"].strip().lower() in EMPIRES_VALID_SURFACEPROPS, mat_name
+
+    # Wrappers sanitize missing/invalid surfaceprops and normalize Windows backslashes & casing.
+    messy_vmt = (
+        '"WorldVertexTransition"\n'
+        "{\n"
+        '\t"$basetexture" "Custom\\Snow_Floor01.VTF"\n'
+        '\t"$basetexture2" "Materials\\Custom\\Stone_Cliff02"\n'
+        '\t"$surfaceprop" "invalid_prop_xyz"\n'
+        '\t"$surfaceprop2" "stone"\n'
+        '\t"%tooltexture" "Custom\\Tool_Preview"\n'
+        "}\n"
+    )
+    wrapped = build_seamless_wrapper_vmt(messy_vmt, repeat_hu=640.0)
+    w_params = vmt_parameters(wrapped)
+    assert w_params["$basetexture"] == "custom/snow_floor01"
+    assert w_params["$basetexture2"] == "custom/stone_cliff02"
+    assert w_params["%tooltexture"] == "custom/tool_preview"
+    assert w_params["$surfaceprop"] == "snow"
+    assert w_params["$surfaceprop2"] == "rock"
+    assert w_params["$surfaceprop"] in EMPIRES_VALID_SURFACEPROPS
+    assert w_params["$surfaceprop2"] in EMPIRES_VALID_SURFACEPROPS
+
+    sky_wrapped = build_skybox_3d_wrapper_vmt(messy_vmt)
+    s_params = vmt_parameters(sky_wrapped)
+    assert s_params["$basetexture"] == "custom/snow_floor01"
+    assert s_params["$surfaceprop"] == "snow"
+    assert s_params["$surfaceprop2"] == "rock"
+
+    # Missing surfaceprops fall back cleanly to valid Empires surfaceprops.
+    assert sanitize_surfaceprop(None, texture_hint="nature/beach_sand01") == "sand"
+    assert sanitize_surfaceprop("cliff") == "boulder"
+    assert sanitize_surfaceprop("unknown_junk") == "dirt"
+

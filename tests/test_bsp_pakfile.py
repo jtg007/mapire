@@ -299,3 +299,44 @@ def test_compile_worker_appends_pakfile_stage(install: Path, tmp_path: Path) -> 
     _write(bsp, b"garbage")
     failed = worker._with_pakfile(base)
     assert not failed.success and failed.stage == CompileStage.PAKFILE and failed.output_bsp_path is None
+
+
+def test_pakfile_canonicalizes_mixed_case_and_backslash_assets_and_blend_refs(install: Path, tmp_path: Path) -> None:
+    staging = tmp_path / "stage"
+    # Mixed-case directory & file names on disk with Windows backslashes inside VMT.
+    _write(
+        staging / "materials" / "Terrain_Generator" / "Custom_Blend.vmt",
+        '"WorldVertexTransition"\n'
+        "{\n"
+        '\t"$basetexture" "Terrain_Generator\\Base_One"\n'
+        '\t"$basetexture2" "Terrain_Generator\\Base_Two"\n'
+        '\t"$bumpmap" "Terrain_Generator\\Base_One_SSBump"\n'
+        '\t"$bumpmap2" "Terrain_Generator\\Base_Two_SSBump"\n'
+        '\t"$blendmodulatetexture" "Terrain_Generator\\Mod_Mask"\n'
+        '\t"$detail" "Terrain_Generator\\Micro_Detail"\n'
+        "}\n",
+    )
+    for stem in ("Base_One", "Base_Two", "Base_One_SSBump", "Base_Two_SSBump", "Mod_Mask", "Micro_Detail"):
+        _write(staging / "materials" / "Terrain_Generator" / f"{stem}.vtf", b"VTF" + stem.encode())
+
+    bsp = _write(
+        tmp_path / "out" / "tg_case_test.bsp",
+        _bsp(_entities(), ["TERRAIN_GENERATOR\\CUSTOM_BLEND"]),
+    )
+    result = pack_custom_assets(PakRequest(bsp, install, (staging,)))
+    assert result.success
+    assert result.missing == ()
+    pak = _pak(bsp.read_bytes())
+    expected = {
+        "materials/terrain_generator/custom_blend.vmt",
+        "materials/terrain_generator/base_one.vtf",
+        "materials/terrain_generator/base_two.vtf",
+        "materials/terrain_generator/base_one_ssbump.vtf",
+        "materials/terrain_generator/base_two_ssbump.vtf",
+        "materials/terrain_generator/mod_mask.vtf",
+        "materials/terrain_generator/micro_detail.vtf",
+    }
+    assert expected <= set(pak)
+    # Every pakfile entry must be canonical lowercase forward-slash.
+    assert all(name == name.lower() and "\\" not in name for name in pak)
+

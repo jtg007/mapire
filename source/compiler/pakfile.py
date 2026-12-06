@@ -60,11 +60,15 @@ MATERIAL_ENTITY_KEYS = ("material", "overlaymaterial", "detailmaterial")
 # VMT keys whose value is a texture (``materials/<value>.vtf``).
 TEXTURE_KEYS = frozenset({
     "$basetexture", "$basetexture2", "$bumpmap", "$bumpmap2", "$normalmap", "$normalmap2",
-    "$detail", "$detail2", "$envmap", "$envmapmask", "$blendmodulatetexture", "$dudvmap",
-    "$selfillummask", "$phongexponenttexture", "$lightwarptexture", "$ambientoccltexture",
+    "$detail", "$detail2", "$detailtexture", "$envmap", "$envmapmask", "$blendmodulatetexture",
+    "$dudvmap", "$selfillummask", "$phongexponenttexture", "$lightwarptexture", "$ambientoccltexture",
     "$hdrbasetexture", "$hdrcompressedtexture", "$iris", "$corneatexture", "$texture2",
+    "$refracttinttexture", "$flowmap", "$flow_noise_texture",
 })
-MATERIAL_VALUE_KEYS = frozenset({"include", "$fallbackmaterial", "$bottommaterial", "$underwateroverlay"})
+MATERIAL_VALUE_KEYS = frozenset({
+    "include", "$fallbackmaterial", "$bottommaterial", "$underwateroverlay",
+    "$crackmaterial", "$material", "$modelmaterial",
+})
 _VMT_TOKEN = re.compile(r'"([^"]*)"|([{}])|([^\s{}"]+)')
 
 
@@ -227,16 +231,17 @@ def _read_pakfile(bsp: _BSP) -> dict[str, bytes]:
 
 
 def build_pakfile(entries: dict[str, bytes]) -> bytes:
-    """Deterministic uncompressed ZIP of ``entries`` (sorted names, fixed timestamp)."""
+    """Deterministic uncompressed ZIP of ``entries`` (canonical lowercase forward-slash sorted names, fixed timestamp)."""
 
+    normalized = {_norm(name): payload for name, payload in entries.items() if _norm(name)}
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
-        for name in sorted(entries):
+        for name in sorted(normalized):
             info = zipfile.ZipInfo(name, date_time=ZIP_TIMESTAMP)
             info.compress_type = zipfile.ZIP_STORED
             info.create_system = 0
             info.external_attr = 0
-            archive.writestr(info, entries[name])
+            archive.writestr(info, normalized[name])
     return buffer.getvalue()
 
 
@@ -401,6 +406,33 @@ class OfficialContent:
 
 
 
+def _resolve_existing_file(root: Path, relative: str) -> Path | None:
+    """Find ``root / relative`` directly, falling back to case-insensitive lookup on POSIX filesystems."""
+
+    candidate = root / relative
+    if candidate.is_file():
+        return candidate
+    if sys.platform == "win32" or not root.is_dir():
+        return None
+    current = root
+    for part in relative.split("/"):
+        if not part:
+            continue
+        direct = current / part
+        if direct.exists():
+            current = direct
+            continue
+        target_cf = part.casefold()
+        try:
+            match = next((child for child in current.iterdir() if child.name.casefold() == target_cf), None)
+        except OSError:
+            return None
+        if match is None:
+            return None
+        current = match
+    return current if current.is_file() else None
+
+
 @dataclass
 class _Collector:
     official_content: OfficialContent
@@ -418,13 +450,13 @@ class _Collector:
         if relative in self.existing:
             return "in_bsp", None
         for root in self.roots:
-            candidate = root / relative
-            if candidate.is_file():
+            candidate = _resolve_existing_file(root, relative)
+            if candidate is not None:
                 return "pack", candidate
         if self.official_content.contains(relative):
             return "official", None
-        candidate = self.game_path / relative
-        if candidate.is_file():
+        candidate = _resolve_existing_file(self.game_path, relative)
+        if candidate is not None:
             return "pack", candidate
         return "missing", None
 
@@ -524,9 +556,9 @@ def pack_custom_assets(request: PakRequest, *, cancel_event: Event | None = None
         for material in _texdata_materials(bsp):
             collector.material(material)
         for entity in _entities(bsp):
-            values = dict(entity)
+            values = {k.lower(): v for k, v in entity}
             sky = values.get("skyname", "").strip()
-            if values.get("classname") == "worldspawn":
+            if values.get("classname", "").strip().lower() == "worldspawn":
                 if sky:
                     for suffix in SKY_SUFFIXES:
                         collector.material(f"skybox/{sky}{suffix}")

@@ -341,3 +341,46 @@ def test_compile_017_launcher_and_paths_with_spaces_keep_exact_argument_order(mo
         str(input_vmf),
     )
     assert captured[0][1]["shell"] is False
+
+
+def test_compile_018_stages_referenced_local_terrain_generator_materials_into_game_dir(monkeypatch, tmp_path: Path) -> None:
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    input_vmf = staging / "dynamic_wrap.vmf"
+    input_vmf.write_text(
+        'world\n{\n\tside { "material" "TERRAIN_GENERATOR/S_DEADBEEF" }\n}\n',
+        encoding="utf-8",
+    )
+    staged_vmt = staging / "materials" / "terrain_generator" / "s_deadbeef.vmt"
+    staged_vtf = staging / "materials" / "terrain_generator" / "custom_albedo.vtf"
+    staged_vmt.parent.mkdir(parents=True, exist_ok=True)
+    staged_vmt.write_text(
+        '"WorldVertexTransition"\n{\n\t"$basetexture" "terrain_generator/custom_albedo"\n\t"$surfaceprop" "dirt"\n}\n',
+        encoding="utf-8",
+    )
+    staged_vtf.write_bytes(b"VTF\x00" + b"\x00" * 80)
+
+    compiler = tmp_path / "fake-vbsp.exe"
+    compiler.write_text("fake", encoding="utf-8")
+    game_path = tmp_path / "empires"
+    game_path.mkdir()
+    (game_path / "gameinfo.txt").write_text('"GameInfo" {}', encoding="utf-8")
+
+    request = VBSPCompileRequest(
+        input_vmf_path=input_vmf,
+        compiler_executable=compiler,
+        game_path=game_path,
+        working_directory=staging,
+    )
+
+    def fake_run(arguments, **kwargs):
+        # Verify both VMT and VTF were staged into game_path BEFORE VBSP runs.
+        assert (game_path / "materials" / "terrain_generator" / "s_deadbeef.vmt").is_file()
+        assert (game_path / "materials" / "terrain_generator" / "custom_albedo.vtf").is_file()
+        request.output_bsp_path.write_bytes(b"BSP\x00")
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    monkeypatch.setattr("source.compiler.service.subprocess.run", fake_run)
+    result = VBSPCompileService().compile(request)
+    assert result.success
+

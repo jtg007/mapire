@@ -15,7 +15,8 @@ from typing import Any, Sequence
 from ..terrain_materials import install_custom_terrain_materials
 from .detail_vbsp import DETAIL_VBSP_NAME, install_detail_vbsp
 from .errors import CompileRequestError
-from .fs_utils import atomic_replace
+from .fs_utils import atomic_replace, safe_unlink
+from .pakfile import vmt_references
 from .process_runner import run_cancellable_process
 from .results import CompileDiagnostic, CompileResult, CompileStage, DiagnosticSeverity
 
@@ -56,6 +57,92 @@ def _compiler_subprocess_kwargs(
             env["PATH"] = f"{bin_dir}{os.pathsep}{existing_path}" if existing_path else bin_dir
         kwargs["env"] = env
     return kwargs
+
+
+_TERRAIN_GEN_MAT_RE = re.compile(r"terrain_generator/([a-z0-9_/-]+)")
+
+
+def _copy_if_changed(source: Path, target: Path, error_code: str) -> None:
+    import tempfile
+
+    try:
+        content = source.read_bytes()
+        if target.is_file() and target.read_bytes() == content:
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
+        temporary_path = Path(temporary)
+        try:
+            with os.fdopen(descriptor, "wb") as handle:
+                handle.write(content)
+            atomic_replace(temporary_path, target)
+        except BaseException:
+            safe_unlink(temporary_path, ignore_errors=True)
+            raise
+    except OSError as error:
+        raise CompileRequestError(error_code, f"cannot stage {target}: {error}") from error
+
+
+def _stage_referenced_local_materials(request: VBSPCompileRequest, vmf_text: str) -> None:
+    """Sync staged ``materials/terrain_generator/*`` VMTs/VTFs into ``request.game_path`` before VBSP.
+
+    Dynamic wrappers (``terrain_generator/s_*``, ``terrain_generator/k_*``) may exist in the
+    compile working directory or project output root without being registered in the current
+    process's in-memory registry.  Copying any referenced local files into ``game_path/materials``
+    ensures VBSP resolves ``$surfaceprop``/``$surfaceprop2`` and base textures cleanly.
+    """
+
+    if not vmf_text:
+        return
+    lowered = vmf_text.replace("\\", "/").lower()
+    referenced = sorted(set(_TERRAIN_GEN_MAT_RE.findall(lowered)))
+    if not referenced:
+        return
+
+    candidate_roots: list[Path] = []
+    for root in (
+        request.working_directory,
+        request.input_vmf_path.parent,
+        request.input_vmf_path.parent.parent if request.input_vmf_path.parent.name.lower() == "maps" else None,
+    ):
+        if root is None or not root.is_dir():
+            continue
+        try:
+            if root.resolve() == request.game_path.resolve():
+                continue
+        except OSError:
+            pass
+        if root not in candidate_roots:
+            candidate_roots.append(root)
+    if not candidate_roots:
+        return
+
+    for mat_leaf in referenced:
+        mat_rel = f"terrain_generator/{mat_leaf.removesuffix('.vmt')}"
+        dst_vmt = request.game_path / "materials" / f"{mat_rel}.vmt"
+        staged_vmt_text: str | None = None
+        for root in candidate_roots:
+            src_vmt = root / "materials" / f"{mat_rel}.vmt"
+            if src_vmt.is_file():
+                if not dst_vmt.is_file():
+                    _copy_if_changed(src_vmt, dst_vmt, "staged_terrain_vmt_copy_failed")
+                try:
+                    staged_vmt_text = src_vmt.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    staged_vmt_text = None
+                break
+        if staged_vmt_text is None:
+            continue
+        textures, _submats = vmt_references(staged_vmt_text)
+        for tex in textures:
+            dst_vtf = request.game_path / "materials" / f"{tex}.vtf"
+            if dst_vtf.is_file():
+                continue
+            for root in candidate_roots:
+                src_vtf = root / "materials" / f"{tex}.vtf"
+                if src_vtf.is_file():
+                    _copy_if_changed(src_vtf, dst_vtf, "staged_terrain_vtf_copy_failed")
+                    break
 
 
 def _read_vmf_text(vmf_path: Path) -> str:
@@ -324,6 +411,7 @@ class VBSPCompileService:
                 return failure(CompileStage.PREFLIGHT, CompileDiagnostic(error.code, error.message))
         try:
             install_custom_terrain_materials(request.game_path, vmf_text)
+            _stage_referenced_local_materials(request, vmf_text)
         except CompileRequestError as error:
             return failure(CompileStage.PREFLIGHT, CompileDiagnostic(error.code, error.message))
 

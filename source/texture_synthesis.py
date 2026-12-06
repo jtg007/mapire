@@ -25,8 +25,13 @@ from .skybox_2d import encode_dxt1
 from .vtf_read import read_header, read_vtf_mip
 
 _VTF_FMT_DXT1 = 13
-# TRILINEAR | ANISOTROPIC
+# TRILINEAR (0x0002) | ANISOTROPIC (0x0010)
 _VTF_FLAGS = 0x0002 | 0x0010
+# Source SDK 2013 TEXTUREFLAGS_SSBUMP (matches 100% of Empires stock *_ssbump.vtf assets)
+VTF_FLAG_SSBUMP = 0x08000000
+VTF_SSBUMP_FLAGS = _VTF_FLAGS | VTF_FLAG_SSBUMP
+_VTF_LOWRES_MAX_DIM = 16
+_VTF_CACHE_FORMAT_TAG = "vtf72_lowres16_ssbump"
 _LUT_SIZE = 1024
 
 
@@ -249,28 +254,40 @@ def compute_ssbump_from_albedo(
     return np.round(np.clip(out, 0.0, 255.0)).astype(np.uint8)
 
 
-def encode_vtf_dxt1_mipmapped(rgb: np.ndarray) -> bytes:
-    """Encode a square power-of-two RGB image as VTF 7.2 DXT1 with a complete mip chain."""
+def encode_vtf_dxt1_mipmapped(rgb: np.ndarray, *, flags: int = _VTF_FLAGS) -> bytes:
+    """Encode a square power-of-two RGB image as VTF 7.2 DXT1 with a 16x16 low-res thumbnail and full mip chain.
+
+    Embedding the DXT1 low-resolution thumbnail (matching Valve's ``vtex`` and Empires' stock terrain VTFs) is
+    critical for Source Engine runtime impact effects: ``client.dll``'s ``GetColorForSurface`` calls
+    ``engine->TraceLineMaterialAndLighting`` -> ``CTexture::GetLowResColorSample``, which leaves ``baseColor``
+    untouched as raw ``trace->endpos`` world coordinates when ``lowResImageWidth == 0``, producing neon purple /
+    black / corrupted bullet impact dust and debris particles.
+    """
 
     image = np.clip(np.asarray(rgb, dtype=np.float32), 0.0, 255.0)
     size = image.shape[0]
     if image.shape != (size, size, 3) or size < 4 or size & (size - 1):
         raise ValueError(f"expected a square power-of-two RGB image, got {image.shape}")
     reflectivity = image.reshape(-1, 3).mean(axis=0, dtype=np.float64) / 255.0
+    low_size = min(_VTF_LOWRES_MAX_DIM, size)
+    low_res_bytes = b""
     mips: list[bytes] = []
     while True:
         edge = image.shape[0]
         block = image if edge >= 4 else np.pad(image, ((0, 4 - edge), (0, 4 - edge), (0, 0)), mode="edge")
-        mips.append(encode_dxt1(np.round(block).astype(np.uint8)))
+        encoded = encode_dxt1(np.round(block).astype(np.uint8))
+        mips.append(encoded)
+        if edge == low_size:
+            low_res_bytes = encoded
         if edge == 1:
             break
         image = 0.25 * (image[0::2, 0::2] + image[1::2, 0::2] + image[0::2, 1::2] + image[1::2, 1::2])
     header = bytearray(80)
-    struct.pack_into("<4sIIIHHIHH", header, 0, b"VTF\x00", 7, 2, 80, size, size, _VTF_FLAGS, 1, 0)
+    struct.pack_into("<4sIIIHHIHH", header, 0, b"VTF\x00", 7, 2, 80, size, size, int(flags), 1, 0)
     struct.pack_into("<3f", header, 32, *(float(value) for value in reflectivity))
     struct.pack_into("<fiB", header, 48, 1.0, _VTF_FMT_DXT1, len(mips))
-    struct.pack_into("<iBBH", header, 57, -1, 0, 0, 1)
-    return bytes(header) + b"".join(reversed(mips))
+    struct.pack_into("<iBBH", header, 57, _VTF_FMT_DXT1, low_size, low_size, 1)
+    return bytes(header) + low_res_bytes + b"".join(reversed(mips))
 
 
 @dataclass(frozen=True)
@@ -291,17 +308,17 @@ class SynthesizedTexture:
     ssbump_strength: float = 2.0
 
 
-GRASS_TEXTURE = "terrain_generator/meadow_grass_v2"
-CANYON_ROCK_TEXTURE = "terrain_generator/canyon_rock_v2"
-EARTH_TEXTURE = "terrain_generator/earth_v2"
-COAST_ROCK_TEXTURE = "terrain_generator/coast_rock_v2"
-COAST_SAND_TEXTURE = "terrain_generator/coast_sand_v2"
-ALPINE_SNOW_TEXTURE = "terrain_generator/alpine_snow_v2"
-ALPINE_ROCK_TEXTURE = "terrain_generator/alpine_rock_v2"
-ALPINE_ROAD_TEXTURE = "terrain_generator/alpine_road_v2"
-MESA_FLOOR_TEXTURE = "terrain_generator/mesa_floor_v2"
-MESA_CLIFF_TEXTURE = "terrain_generator/mesa_cliff_v2"
-MESA_ROAD_TEXTURE = "terrain_generator/mesa_road_v2"
+GRASS_TEXTURE = "terrain_generator/meadow_grass_v3"
+CANYON_ROCK_TEXTURE = "terrain_generator/canyon_rock_v3"
+EARTH_TEXTURE = "terrain_generator/earth_v3"
+COAST_ROCK_TEXTURE = "terrain_generator/coast_rock_v3"
+COAST_SAND_TEXTURE = "terrain_generator/coast_sand_v3"
+ALPINE_SNOW_TEXTURE = "terrain_generator/alpine_snow_v3"
+ALPINE_ROCK_TEXTURE = "terrain_generator/alpine_rock_v3"
+ALPINE_ROAD_TEXTURE = "terrain_generator/alpine_road_v3"
+MESA_FLOOR_TEXTURE = "terrain_generator/mesa_floor_v3"
+MESA_CLIFF_TEXTURE = "terrain_generator/mesa_cliff_v3"
+MESA_ROAD_TEXTURE = "terrain_generator/mesa_road_v3"
 
 
 def ssbump_texture_name(albedo_name: str) -> str:
@@ -402,9 +419,9 @@ def synthesized_cache_filename(
     hasher = hashlib.sha256()
     hasher.update(
         (
-            f"{name}|{recipe.source}|{recipe.size}|{recipe.cells}|{recipe.sharpness:.4f}|{recipe.seed}|{recipe.magnify}"
-            f"|{recipe.tint}|{recipe.macro_luma_amp:.4f}|{recipe.macro_hue_amp:.4f}|{recipe.micro_contrast:.4f}"
-            f"|{recipe.ssbump_strength:.4f}"
+            f"{_VTF_CACHE_FORMAT_TAG}|{name}|{recipe.source}|{recipe.size}|{recipe.cells}|{recipe.sharpness:.4f}"
+            f"|{recipe.seed}|{recipe.magnify}|{recipe.tint}|{recipe.macro_luma_amp:.4f}|{recipe.macro_hue_amp:.4f}"
+            f"|{recipe.micro_contrast:.4f}|{recipe.ssbump_strength:.4f}"
         ).encode("utf-8")
     )
     hasher.update(struct.pack("<Q", len(source_bytes)))
@@ -506,6 +523,8 @@ __all__ = [
     "SYNTHESIZED_SSBUMP_TO_ALBEDO",
     "SYNTHESIZED_TEXTURES",
     "SynthesizedTexture",
+    "VTF_FLAG_SSBUMP",
+    "VTF_SSBUMP_FLAGS",
     "compute_ssbump_from_albedo",
     "encode_vtf_dxt1_mipmapped",
     "grade_canyon_rock",
