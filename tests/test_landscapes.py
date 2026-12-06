@@ -93,7 +93,8 @@ def test_coast_has_open_sea_dry_gameplay_and_water_vmf() -> None:
     assert doc is not None
     classes = {e.classname for e in doc.entities}
     assert "water_lod_control" in classes
-    assert "env_cubemap" not in classes  # avoid unbaked missing c*.vtf checkerboards in cheap water
+    assert "env_cubemap" in classes  # auto-placed with procedural HDR/LDR fallback cubemaps
+    assert built.cubemap_fallback is not None
     assert "sky_camera" in classes
     water_faces = [
         side

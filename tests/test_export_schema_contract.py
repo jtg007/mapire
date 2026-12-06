@@ -127,3 +127,84 @@ def test_phase10_rejects_invalid_types_and_bounds() -> None:
     with pytest.raises(SerializationError) as err:
         deserialize_project(json.dumps(payload))
     assert err.value.code == "invalid_project_state"
+
+
+def test_phase12_compile_worker_deploys_map_config_cleanly(tmp_path) -> None:
+    from pathlib import Path
+
+    from source.compiler import CompileResult, CompileStage, VBSPCompileRequest
+    from ui.compile_worker import CompileWorker
+
+    game_dir = tmp_path / "empires"
+    (game_dir / "maps").mkdir(parents=True)
+    (game_dir / "gameinfo.txt").write_text('"GameInfo" {}\n', encoding="utf-8")
+    bsp = tmp_path / "work" / "emp_cfg_test.bsp"
+    bsp.parent.mkdir(parents=True)
+    bsp.write_bytes(b"VBSP" + b"\x00" * 64)
+    vmf = tmp_path / "work" / "emp_cfg_test.vmf"
+    vmf.write_text("", encoding="utf-8")
+    compiler = tmp_path / "vbsp.exe"
+    compiler.write_bytes(b"MZ")
+
+    worker = CompileWorker(
+        VBSPCompileRequest(vmf, compiler, game_dir),
+        deploy_config=(game_dir, "emp_cfg_test", tmp_path / "local_out"),
+        map_config_text="ef_baseswap 0\nemp_sv_refinery_multiplier 1.5\n",
+    )
+    ok_res = CompileResult(
+        success=True,
+        stage=CompileStage.OUTPUT_VALIDATION,
+        return_code=0,
+        command=(),
+        stdout="",
+        stderr="",
+        output_bsp_path=bsp,
+        duration_seconds=0.1,
+    )
+    deployed = worker._with_deploy(ok_res)
+    assert deployed.success
+    assert worker.deployed_map_cfg_path == game_dir / "cfg" / "maps" / "emp_cfg_test.cfg"
+    assert worker.deployed_map_cfg_path.is_file()
+    assert (tmp_path / "local_out" / "cfg" / "maps" / "emp_cfg_test.cfg").is_file()
+    assert "emp_cfg_test.cfg" in deployed.stdout
+
+
+def test_phase12_main_window_cubemap_build_completed_handlers(qapp) -> None:
+    from pathlib import Path
+
+    from source.compiler import CubemapBuildMode, CubemapBuildPlan, CubemapBuildResult
+    from ui.main_window import MainWindow
+    from ui.project_controller import ProjectController
+
+    del qapp
+    controller = ProjectController(phase1_project())
+    win = MainWindow(controller)
+    try:
+        plan = CubemapBuildPlan(
+            mode=CubemapBuildMode.WINDOWS_DIRECT,
+            map_name="emp_test",
+            game_dir=Path("."),
+            bsp_path=Path("emp_test.bsp"),
+            display_text="test",
+        )
+        ok_result = CubemapBuildResult(
+            success=True,
+            plan=plan,
+            hdr_cubemaps_packed=12,
+            ldr_cubemaps_packed=12,
+            duration_seconds=4.5,
+        )
+        win._on_cubemap_build_completed(ok_result)
+        assert "12 HDR, 12 LDR" in (win._artifacts.cubemap_status_text or "")
+
+        fail_result = CubemapBuildResult(
+            success=False,
+            plan=plan,
+            diagnostic_code="client_missing",
+            diagnostic_message="Empires DX9 client unavailable",
+        )
+        win._on_cubemap_build_completed(fail_result)
+        assert "Empires DX9 client unavailable" in (win._artifacts.cubemap_status_text or "")
+    finally:
+        win.close()
+

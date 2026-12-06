@@ -175,7 +175,10 @@ def test_starter_008_serialized_candidate_is_parseable_as_top_level_entity_block
     state, terrain = _fixture_state()
     parsed = parse_vmf_text(export_empires_starter_text(state, terrain))
     assert sum(block.name == "world" for block in parsed.blocks) == 1
-    assert sum(block.name == "entity" for block in parsed.blocks) == 24  # + 2 dedicated base resource pairs, fog, shadow_control, soundscape, sky_camera, env_sun, tonemap, logic_auto
+    # 24 base foundation/environment entities + 6 auto-placed env_cubemap probes.
+    assert sum(block.name == "entity" for block in parsed.blocks) == 30
+    no_cubes = parse_vmf_text(export_empires_starter_text(replace(state, auto_cubemaps_enabled=False), terrain))
+    assert sum(block.name == "entity" for block in no_cubes.blocks) == 24
 
 
 def test_starter_009_profile_can_change_spawn_count_without_generic_team_numbers() -> None:

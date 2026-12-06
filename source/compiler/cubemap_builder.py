@@ -215,7 +215,7 @@ def _resolve_tool(explicit: str | Path | None, auto_names: tuple[str, ...]) -> s
 
 
 def _find_windows_steam_exe() -> Path | None:
-    which = shutil.which("steam.exe") or shutil.which("steam")
+    which = shutil.which("steam.exe")
     if which:
         return Path(which)
     for root in steam_library_paths():

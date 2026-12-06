@@ -2037,11 +2037,7 @@ def build_empires_starter_document(
     if include_world_hull and float(profile.prop_density) > 0.0:
         blockade = vista_blockade_placements(project_state, field)
         if blockade:
-            blockade = filter_prop_placements_by_exclusions(
-                blockade,
-                project_state.prop_zones,
-                project_state.foliage_erase_strokes,
-            )
+            blockade = filter_prop_placements_by_exclusions(project_state, blockade)
         if blockade:
             filtered = tuple(
                 rock

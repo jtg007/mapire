@@ -79,7 +79,7 @@ def test_factories_present_with_evidence_backed_keys(tmp_path: Path) -> None:
     inventory = report["computed_geometry"]["entity_inventory"]
     assert inventory["emp_building_imp_vehiclefactory"] == 1
     assert inventory["emp_building_nf_vehiclefactory"] == 1
-    assert report["computed_geometry"]["entity_count"] == 25  # + 2 dedicated main-base resource pairs, fog, shadow_control, soundscape, env_sun, tonemap, logic_auto
+    assert report["computed_geometry"]["entity_count"] == 31  # 25 base entities + 6 auto-placed env_cubemaps
     text = (tmp_path / "candidate" / f"{MAP_NAME}.vmf").read_text(encoding="utf-8")
     for faction, classname in (("be", "emp_building_imp_vehiclefactory"), ("nf", "emp_building_nf_vehiclefactory")):
         assert classname in text
@@ -102,7 +102,7 @@ def test_starter_defaults_unchanged() -> None:
     classic = build_empires_starter_document(committed, shaped_result, DEFAULT_EMPIRES_STARTER_PROFILE)
     assert classic.success
     inventory = dict(classic.entity_inventory)
-    assert sum(inventory.values()) == 24  # + 2 dedicated main-base resource pairs, fog, shadow_control, soundscape, sky_camera, env_sun, tonemap, logic_auto
+    assert sum(inventory.values()) == 30  # 24 base entities + 6 auto-placed env_cubemaps
     assert "emp_building_imp_vehiclefactory" not in inventory
     assert "emp_building_nf_vehiclefactory" not in inventory
     assert DEFAULT_EMPIRES_STARTER_PROFILE.terrain_tiles_x == 4

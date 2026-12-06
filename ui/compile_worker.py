@@ -257,9 +257,10 @@ class CompileWorker(QObject):
                     remove_if_blank=False,
                     overwrite=True,
                 )
-                self.deployed_map_cfg_path = cfg_res.game_cfg_path or cfg_res.local_cfg_path
-                for cfg_path in cfg_res.written_paths:
-                    lines.append(f"  deployed {cfg_path}")
+                self.deployed_map_cfg_path = cfg_res.primary_path
+                for cfg_path in (cfg_res.game_cfg_path, cfg_res.local_cfg_path):
+                    if cfg_path is not None:
+                        lines.append(f"  deployed {cfg_path}")
             except (OSError, ValueError) as error:
                 extra_diagnostics.append(
                     CompileDiagnostic(

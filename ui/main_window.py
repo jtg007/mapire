@@ -3920,14 +3920,14 @@ class MainWindow(QMainWindow):
 
     def _on_cubemap_build_completed(self, result: CubemapBuildResult) -> None:
         if result.success:
-            hdr_n = len(result.hdr_cubemaps_packed)
-            ldr_n = len(result.ldr_cubemaps_packed)
+            hdr_n = int(result.hdr_cubemaps_packed)
+            ldr_n = int(result.ldr_cubemaps_packed)
             status = f"Cubemaps: baked via Empires DX9 ({hdr_n} HDR, {ldr_n} LDR in {result.duration_seconds:.1f}s)."
             self._artifacts = replace(self._artifacts, cubemap_status_text=status)
             self.statusBar().showMessage(status)
             self._notifier.notify("Mapire — Cubemaps Baked", status, level="info", flash_taskbar=False)
         else:
-            msg = result.error_message or (
+            msg = result.diagnostic_message or (
                 "Cubemap build cancelled." if result.cancelled else "Empires DX9 cubemap build failed."
             )
             self._artifacts = replace(self._artifacts, cubemap_status_text=f"Cubemaps: {msg}")
