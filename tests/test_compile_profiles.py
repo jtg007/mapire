@@ -108,8 +108,24 @@ def test_compile_profiles_002_launch_plan_windows_and_linux_resolution(tmp_path:
     fake_wine = tmp_path / "fake_wine"
     fake_wine.write_text("#!/bin/sh\n", encoding="utf-8")
 
-    # Windows direct hl2.exe launch (includes -hijack for fast re-launch)
-    win_plan = resolve_empires_launch_plan(game_dir, "emp_canyon_qa", host_platform="Windows")
+    # Windows Steam-first launch when Steam CLI is available
+    from source.compiler import GameLaunchOptions
+
+    win_steam_plan = resolve_empires_launch_plan(
+        game_dir, "emp_canyon_qa", host_platform="Windows", steam_executable=fake_steam
+    )
+    assert win_steam_plan.available
+    assert win_steam_plan.mode is GameLaunchMode.STEAM_CLI
+    assert "-applaunch" in win_steam_plan.command
+    assert win_steam_plan.command[-2:] == ("+map", "emp_canyon_qa")
+
+    # Windows direct hl2.exe opt-in launch (includes -hijack for fast re-launch)
+    win_plan = resolve_empires_launch_plan(
+        game_dir,
+        "emp_canyon_qa",
+        host_platform="Windows",
+        options=GameLaunchOptions(prefer_steam=False),
+    )
     assert win_plan.available
     assert win_plan.mode is GameLaunchMode.WINDOWS_DIRECT
     assert win_plan.command[0].endswith("hl2.exe")

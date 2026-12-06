@@ -73,6 +73,7 @@ def test_compact_base_brushes_and_nodraw_non_displacement_sides() -> None:
 
     doc = build_styled_terrain_vmf_document(state, terrain, gui_starter_profile(state))
     assert doc.world.solids
+    z_off = float(state.export_z_offset_hu)
     for solid in doc.world.solids:
         disp_sides = [s for s in solid.sides if s.displacement is not None]
         other_sides = [s for s in solid.sides if s.displacement is None]
@@ -80,10 +81,10 @@ def test_compact_base_brushes_and_nodraw_non_displacement_sides() -> None:
         assert len(other_sides) == 5
         assert all(s.material == NON_DISPLACEMENT_MATERIAL for s in other_sides)
         z_vals = [pt.z for side in solid.sides for pt in side.plane]
-        assert max(z_vals) == 0.0
-        assert min(z_vals) == -16.0
+        assert max(z_vals) == z_off
+        assert min(z_vals) == z_off - 16.0
 
-    # Exact height fidelity is preserved (top_z == 0.0).
+    # Exact height fidelity is preserved (displacement distances match heightfield at top_z == export_z_offset_hu).
     assert compare_heightfield_to_export(terrain.heightfield, doc).core_points.max_abs_dev_hu < 1e-9
 
 
@@ -118,7 +119,7 @@ def test_export_geometry_settings_roundtrip_and_apply_to_profile() -> None:
 
     doc = build_styled_terrain_vmf_document(custom, terrain, profile)
     z_vals = [pt.z for side in doc.world.solids[0].sides for pt in side.plane]
-    assert min(z_vals) == -1.0
+    assert min(z_vals) == float(custom.export_z_offset_hu) - 1.0
     assert all(
         s.displacement.power == 3
         for solid in doc.world.solids

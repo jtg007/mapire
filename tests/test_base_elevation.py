@@ -251,6 +251,7 @@ def test_elevated_base_plateau_route_rim_and_starter_entities_preview_equals_exp
         "emp_info_player_imp",
         "emp_info_player_nf",
     )
+    z_off = float(state.export_z_offset_hu)
     for cls in checked_classes:
         ents = by_class.get(cls, [])
         assert ents, f"Missing expected starter entity class {cls}"
@@ -258,17 +259,17 @@ def test_elevated_base_plateau_route_rim_and_starter_entities_preview_equals_exp
             ex, ey, ez = _entity_origin(ent)
             ground_z = field.sample_world(ex, ey)
             assert ground_z == pytest.approx(384.0, abs=24.0), f"{cls} not on elevated plateau (ground={ground_z:.1f})"
-            assert ez >= ground_z - 16.0, f"{cls} sunk below plateau: z={ez:.1f}, ground={ground_z:.1f}"
-            assert ez <= ground_z + 160.0, f"{cls} floating too high: z={ez:.1f}, ground={ground_z:.1f}"
+            assert ez >= ground_z + z_off - 16.0, f"{cls} sunk below plateau: z={ez:.1f}, ground={ground_z + z_off:.1f}"
+            assert ez <= ground_z + z_off + 160.0, f"{cls} floating too high: z={ez:.1f}, ground={ground_z + z_off:.1f}"
 
     for vf_cls in ("emp_building_imp_vehiclefactory", "emp_building_nf_vehiclefactory"):
         for ent in by_class.get(vf_cls, []):
             ex, ey, ez = _entity_origin(ent)
             ground_z = field.sample_world(ex, ey)
             assert ground_z == pytest.approx(384.0, abs=24.0)
-            assert abs(ez - ground_z) <= 20.0
+            assert abs(ez - (ground_z + z_off)) <= 20.0
 
-    # Base resource points (tg_be_resource_01 / tg_nf_resource_01) must sit on +384 HU.
+    # Base resource points (tg_be_resource_01 / tg_nf_resource_01) must sit on +384 HU (+ export_z_offset_hu).
     base_res_ents = [
         ent for ent in by_class.get("emp_resource_point", [])
         if dict(ent.properties).get("targetname") in ("tg_be_resource_01", "tg_nf_resource_01")
@@ -276,7 +277,7 @@ def test_elevated_base_plateau_route_rim_and_starter_entities_preview_equals_exp
     assert len(base_res_ents) == 2
     for ent in base_res_ents:
         ex, ey, ez = _entity_origin(ent)
-        assert ez == pytest.approx(384.0, abs=24.0)
+        assert ez == pytest.approx(384.0 + z_off, abs=24.0)
 
     # 4. Preview = Export: 3D preview gameplay instances match the elevated plateau Z!
     preview_instances = resolve_gameplay_model_instances(state, field, DEFAULT_EMPIRES_STARTER_PROFILE)

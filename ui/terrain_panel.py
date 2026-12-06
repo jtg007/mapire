@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from core import (
     ACTIVE_LANDSCAPE_STYLES,
     BorderStyle,
+    EXPORT_Z_OFFSET_RANGE_HU,
     Faction,
     LAYOUT_SHAPED_STYLES,
     LEGACY_TERRAIN_STYLES,
@@ -815,6 +816,26 @@ class TerrainSettingsPanel(QFrame):
         self.export_brush_depth_spin = _number_box(minimum=1.0, maximum=4096.0, decimals=0)
         self.export_brush_depth_spin.setSingleStep(1.0)
         self.export_brush_depth_spin.setToolTip("Thickness of exported displacement base brushes in HU (e.g. 1 or 16 HU).")
+        z_lo, z_hi = EXPORT_Z_OFFSET_RANGE_HU
+        self.export_z_offset_spin = _number_box(minimum=z_lo, maximum=z_hi, decimals=0)
+        self.export_z_offset_spin.setSingleStep(128.0)
+        self.export_z_offset_spin.setToolTip(
+            "Vertical Z shift (HU) applied on VMF export (default +1024 HU) so playable roads never intersect "
+            "world origin (0, 0, 0) where Empires spawns stray ammo boxes."
+        )
+        self.enable_terrain_vis_blockers_check = QCheckBox("Bury toolsnodraw VIS blockers in Terrain VMF", self)
+        self.enable_terrain_vis_blockers_check.setToolTip(
+            "Also bury tools/toolsnodraw VIS blockers inside hills and canyon walls for raw Terrain VMF export "
+            "(Starter VMF export already enables VIS blockers automatically)."
+        )
+        self.vis_blocker_status_label = QLabel("VIS blockers: generate terrain to inspect coverage.", self)
+        self.vis_blocker_status_label.setObjectName("hintLabel")
+        self.vis_blocker_status_label.setWordWrap(True)
+        self.auto_cubemaps_check = QCheckBox("Auto-place env_cubemaps && HDR fallback", self)
+        self.auto_cubemaps_check.setToolTip(
+            "Automatically place landmark env_cubemap entities (bases, water, corridors) and pack offline "
+            "HDR/LDR fallback cubemaps so compiled maps never show glare or checkerboard reflections."
+        )
 
         self.heightmap_path_edit = QLineEdit(self)
         self.heightmap_path_edit.setReadOnly(True)
@@ -929,6 +950,10 @@ class TerrainSettingsPanel(QFrame):
         row(form, "Displacement power", self.export_power_combo)
         row(form, "Max tile size (HU)", self.export_tile_width_spin)
         row(form, "Brush thickness (HU)", self.export_brush_depth_spin)
+        row(form, "Export Z offset (HU)", self.export_z_offset_spin)
+        form.addRow(self.enable_terrain_vis_blockers_check)
+        form.addRow(self.vis_blocker_status_label)
+        form.addRow(self.auto_cubemaps_check)
 
         self._connect_controls()
 
@@ -957,6 +982,9 @@ class TerrainSettingsPanel(QFrame):
         self.export_power_combo.currentIndexChanged.connect(self._commit_export_geometry)
         self.export_tile_width_spin.editingFinished.connect(self._commit_export_geometry)
         self.export_brush_depth_spin.editingFinished.connect(self._commit_export_geometry)
+        self.export_z_offset_spin.editingFinished.connect(self._commit_export_geometry)
+        self.enable_terrain_vis_blockers_check.toggled.connect(self._commit_export_geometry)
+        self.auto_cubemaps_check.toggled.connect(self._commit_auto_cubemaps)
         self.walkability_checkbox.toggled.connect(self._commit_walkability_mode)
         for spin in self.landscape_spins.values():
             spin.editingFinished.connect(self._commit_terrain_settings)
@@ -1081,12 +1109,22 @@ class TerrainSettingsPanel(QFrame):
         for widget, value in (
             (self.export_tile_width_spin, float(state.export_tile_width_hu)),
             (self.export_brush_depth_spin, float(state.export_brush_depth_hu)),
+            (self.export_z_offset_spin, float(state.export_z_offset_hu)),
         ):
             widget.blockSignals(True)
             widget.setValue(value)
             widget.blockSignals(False)
+        self.enable_terrain_vis_blockers_check.blockSignals(True)
+        self.enable_terrain_vis_blockers_check.setChecked(bool(state.enable_terrain_vis_blockers))
+        self.enable_terrain_vis_blockers_check.blockSignals(False)
+        self.auto_cubemaps_check.blockSignals(True)
+        self.auto_cubemaps_check.setChecked(bool(state.auto_cubemaps_enabled))
+        self.auto_cubemaps_check.blockSignals(False)
         self._update_heightmap_controls(settings.style)
         return True
+
+    def set_vis_blocker_status(self, text: str) -> None:
+        self.vis_blocker_status_label.setText(text)
 
     def set_busy(self, busy: bool) -> None:
         self.setEnabled(not busy)
@@ -1195,6 +1233,9 @@ class TerrainSettingsPanel(QFrame):
             export_disp_power=self.export_power_combo.currentData(),
             export_tile_width_hu=self.export_tile_width_spin.value(),
             export_brush_depth_hu=self.export_brush_depth_spin.value(),
+            export_z_offset_hu=self.export_z_offset_spin.value(),
+            enable_terrain_vis_blockers=self.enable_terrain_vis_blockers_check.isChecked(),
+            auto_cubemaps_enabled=self.auto_cubemaps_check.isChecked(),
             terrain_result=None,
         )
         return ensure_valid(candidate)
@@ -1236,16 +1277,29 @@ class TerrainSettingsPanel(QFrame):
             ):
                 self.controller.set_minimap_settings(target.minimap_width_px, target.minimap_height_px)
             current = self.controller.draft_state
-            if (target.export_disp_power, target.export_tile_width_hu, target.export_brush_depth_hu) != (
+            if (
+                target.export_disp_power,
+                target.export_tile_width_hu,
+                target.export_brush_depth_hu,
+                target.export_z_offset_hu,
+                target.enable_terrain_vis_blockers,
+            ) != (
                 current.export_disp_power,
                 current.export_tile_width_hu,
                 current.export_brush_depth_hu,
+                current.export_z_offset_hu,
+                current.enable_terrain_vis_blockers,
             ):
                 self.controller.set_export_geometry_settings(
                     target.export_disp_power,
                     target.export_tile_width_hu,
                     target.export_brush_depth_hu,
+                    export_z_offset_hu=target.export_z_offset_hu,
+                    enable_terrain_vis_blockers=target.enable_terrain_vis_blockers,
                 )
+            current = self.controller.draft_state
+            if target.auto_cubemaps_enabled != current.auto_cubemaps_enabled:
+                self.controller.set_auto_cubemaps(target.auto_cubemaps_enabled)
             self._update_heightmap_controls(target.terrain_settings.style)
             return True
         except (AttributeError, TypeError, ValueError) as error:
@@ -1325,6 +1379,9 @@ class TerrainSettingsPanel(QFrame):
         self.apply_controls_to_draft()
 
     def _commit_export_geometry(self) -> None:
+        self.apply_controls_to_draft()
+
+    def _commit_auto_cubemaps(self, _checked: bool = False) -> None:
         self.apply_controls_to_draft()
 
     def _commit_walkability_mode(self, checked: bool) -> None:
@@ -1463,6 +1520,8 @@ class TerrainWorkflowPanel(QFrame):
     compile_starter_requested = Signal()
     cancel_compile_requested = Signal()
     launch_empires_requested = Signal()
+    launch_options_requested = Signal()
+    build_cubemaps_requested = Signal()
     compile_profile_changed = Signal(str)
     # Grid vertex (x, y) clicked on the visible walkability overlay (D-103).
     walkability_zone_clicked = Signal(int, int)
@@ -1510,6 +1569,15 @@ class TerrainWorkflowPanel(QFrame):
             "Launch Empires directly into the compiled & deployed map (+map <name>)."
         )
         self.launch_empires_button.setEnabled(False)
+        self.launch_options_button = QPushButton("Options…", self)
+        self.launch_options_button.setToolTip(
+            "Configure Empires launch options (Steam vs direct, Windowed/Borderless/Fullscreen, resolution, extra flags)."
+        )
+        self.build_cubemaps_button = QPushButton("Build Cubemaps (DX9)…", self)
+        self.build_cubemaps_button.setToolTip(
+            "Run Empires DX9 client post-compile to bake real HDR+LDR env_cubemap reflections into the deployed BSP."
+        )
+        self.build_cubemaps_button.setEnabled(False)
         self.status_label = QLabel("No terrain generated", self)
         self.status_label.setObjectName("hintLabel")
         self.compiler_execution_label = QLabel(
@@ -1533,6 +1601,8 @@ class TerrainWorkflowPanel(QFrame):
         self.compile_starter_button.clicked.connect(self.compile_starter_requested)
         self.cancel_compile_button.clicked.connect(self.cancel_compile_requested)
         self.launch_empires_button.clicked.connect(self.launch_empires_requested)
+        self.launch_options_button.clicked.connect(self.launch_options_requested)
+        self.build_cubemaps_button.clicked.connect(self.build_cubemaps_requested)
         self.compile_profile_combo.currentIndexChanged.connect(self._on_compile_profile_combo_changed)
 
         preview_group, preview_layout = inspector_section(self, "EXACT TERRAIN PREVIEW", divider=True)
@@ -1635,11 +1705,17 @@ class TerrainWorkflowPanel(QFrame):
         actions.addWidget(self.generate_button, 0, 0, 1, 2)
         actions.addWidget(self.export_starter_vmf_button, 1, 0)
         actions.addWidget(self.compile_starter_button, 1, 1)
-        actions.addWidget(self.launch_empires_button, 2, 0, 1, 2)
+        launch_row = QHBoxLayout()
+        launch_row.setContentsMargins(0, 0, 0, 0)
+        launch_row.setSpacing(6)
+        launch_row.addWidget(self.launch_empires_button, 1)
+        launch_row.addWidget(self.launch_options_button, 0)
+        actions.addLayout(launch_row, 2, 0, 1, 2)
         actions.addWidget(self.export_vmf_button, 3, 0)
         actions.addWidget(self.compile_button, 3, 1)
         actions.addWidget(self.export_minimap_button, 4, 0)
         actions.addWidget(self.cancel_compile_button, 4, 1)
+        actions.addWidget(self.build_cubemaps_button, 5, 0, 1, 2)
         footer_box.addLayout(profile_row)
         footer_box.addLayout(actions)
         footer_box.addWidget(self.status_label)
@@ -1736,6 +1812,7 @@ class TerrainWorkflowPanel(QFrame):
             self.export_minimap_button,
             self.export_vmf_button,
             self.compile_button,
+            self.build_cubemaps_button,
             self.compiler_execution_label,
             self.limitations_label,
         ):
@@ -1788,8 +1865,13 @@ class TerrainWorkflowPanel(QFrame):
         starter_compile_available: bool = False,
         launch_empires_available: bool = False,
         launch_empires_tooltip: str | None = None,
+        build_cubemaps_available: bool = False,
+        build_cubemaps_tooltip: str | None = None,
+        vis_status_text: str | None = None,
     ) -> None:
         self.settings_panel.set_state(draft_state or state)
+        if vis_status_text is not None:
+            self.settings_panel.set_vis_blocker_status(vis_status_text)
         self.simple_panel.set_state(draft_state or state)
         self.simple_panel.setEnabled(not busy)
         self.preview_widget.set_terrain(terrain)
@@ -1824,6 +1906,9 @@ class TerrainWorkflowPanel(QFrame):
         self.launch_empires_button.setEnabled(not busy and launch_empires_available)
         if launch_empires_tooltip:
             self.launch_empires_button.setToolTip(launch_empires_tooltip)
+        self.build_cubemaps_button.setEnabled(not busy and build_cubemaps_available)
+        if build_cubemaps_tooltip:
+            self.build_cubemaps_button.setToolTip(build_cubemaps_tooltip)
 
     def set_generation_progress(self, percent: int, label: str) -> None:
         """Update the Generate button's integrated progress bar."""

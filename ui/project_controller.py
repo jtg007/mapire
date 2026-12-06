@@ -94,9 +94,13 @@ from core import (
     ReplaceTerrainWorkflow,
     SetBase,
     UpdateBase,
+    SetAutoCubemaps,
+    SetMapConfig,
     SetMapDimensions,
     SetExportGeometrySettings,
+    SetExportZOffset,
     SetSkybox3DSettings,
+    SetTerrainVisBlockers,
     SetMinimapSettings,
     SetSeed,
     SetTerrainAnalysisSettings,
@@ -1027,10 +1031,31 @@ class ProjectController:
         export_disp_power: int | None,
         export_tile_width_hu: float,
         export_brush_depth_hu: float,
+        *,
+        export_z_offset_hu: float | None = None,
+        enable_terrain_vis_blockers: bool | None = None,
     ) -> ProjectState:
         return self.execute(
-            SetExportGeometrySettings(export_disp_power, export_tile_width_hu, export_brush_depth_hu)
+            SetExportGeometrySettings(
+                export_disp_power,
+                export_tile_width_hu,
+                export_brush_depth_hu,
+                export_z_offset_hu=export_z_offset_hu,
+                enable_terrain_vis_blockers=enable_terrain_vis_blockers,
+            )
         )
+
+    def set_export_z_offset(self, export_z_offset_hu: float) -> ProjectState:
+        return self.execute(SetExportZOffset(export_z_offset_hu))
+
+    def set_terrain_vis_blockers(self, enabled: bool) -> ProjectState:
+        return self.execute(SetTerrainVisBlockers(enabled))
+
+    def set_map_config(self, map_config_text: str) -> ProjectState:
+        return self.execute(SetMapConfig(map_config_text))
+
+    def set_auto_cubemaps(self, enabled: bool) -> ProjectState:
+        return self.execute(SetAutoCubemaps(enabled))
 
     def set_skybox_3d_settings(
         self,

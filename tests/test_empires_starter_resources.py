@@ -96,9 +96,9 @@ def test_full_profile_exports_all_six_resources() -> None:
         "tg_nf_resource_03",
         "tg_nf_resource_04",
     ]
-    # Extra points sit on the committed terrain, not at zero height.
+    # Extra points sit on the committed terrain shifted by export_z_offset_hu.
     for extra in result.extra_resources:
-        assert extra.resource_origin[2] == 0.0
+        assert extra.resource_origin[2] == pytest.approx(float(state.export_z_offset_hu))
 
 
 def test_extra_resource_entities_follow_deterministic_ids() -> None:

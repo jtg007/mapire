@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import platform
 from pathlib import Path
 from threading import Event
@@ -49,10 +50,14 @@ from core import (
     validate_water_clearance,
 )
 from source import (
+    SourceExportError,
     build_empires_starter_document,
     build_styled_terrain_vmf_document,
     build_vmf_document,
     resolve_gui_export_settings,
+    stage_fallback_cubemaps,
+    summarize_terrain_vis_blockers,
+    write_map_config,
     write_vmf_file,
 )
 from source.compiler.detail_vbsp import install_detail_vbsp
@@ -77,8 +82,11 @@ from source.qa_scenarios import list_qa_scenarios, load_qa_scenario
 from source.compiler import (
     CompileDiagnostic,
     CompileProfile,
+    CubemapBuildPlan,
+    CubemapBuildResult,
     DEFAULT_COMPILE_PROFILE,
     DiagnosticSeverity,
+    GameLaunchOptions,
     GameLaunchPlan,
     LightingCompileRequest,
     PakRequest,
@@ -90,6 +98,7 @@ from source.compiler import (
     get_compile_profile_spec,
     launch_map_in_empires,
     parse_compile_profile,
+    plan_cubemap_build,
     resolve_empires_launch_plan,
     resolve_vbsp_launcher,
 )
@@ -107,7 +116,9 @@ from .artifacts_panel import ArtifactState, ArtifactsPanel
 from .batch_textures_dialog import BatchTexturesDialog
 from .branding import mapire_icon, mapire_pixmap, ui_icon
 from .compile_worker import CompileWorker, CompileWorkerFailure
+from .cubemap_worker import CubemapBuildWorker
 from .imported_geometry_panel import ImportedMapGeometryPanel
+from .launch_options_dialog import LaunchOptionsDialog
 from .inspector_ui import (
     BaseInspector,
     HEIGHT_VARIATION_MAX_HU,
@@ -143,6 +154,7 @@ GAME_DIR_KEY = "paths/empires_game_dir"
 PROJECT_DIR_KEY = "paths/last_project_dir"
 COMPILER_PATH_KEY = "paths/vbsp_executable"
 COMPILE_PROFILE_KEY = "compile/profile"
+LAUNCH_OPTIONS_KEY = "launch/empires_options_json"
 AUTO_REGEN_DEBOUNCE_MS = 110
 APPEARANCE_PREVIEW_PX = 1024
 APPEARANCE_FULL_PX = 2048
@@ -340,6 +352,18 @@ class MainWindow(QMainWindow):
             if self._settings is not None
             else DEFAULT_COMPILE_PROFILE
         )
+        self._launch_options: GameLaunchOptions = self._load_launch_options()
+        self._cubemap_running = False
+        self._cubemap_thread: QThread | None = None
+        self._cubemap_worker: CubemapBuildWorker | None = None
+        self._cubemap_cancel_event: Event | None = None
+        self._pending_map_config_text: str | None = None
+        self._map_config_timer = QTimer(self)
+        self._map_config_timer.setSingleShot(True)
+        self._map_config_timer.setInterval(350)
+        self._map_config_timer.timeout.connect(self._flush_pending_map_config)
+        self._vis_status_cache_key: tuple[object, ...] | None = None
+        self._vis_status_text: str = "VIS blockers: generate terrain to inspect coverage."
         self._game_popen_fn = None
         self._terrain_vmf_document = None
         self._starter_vmf_document = None
@@ -462,6 +486,17 @@ class MainWindow(QMainWindow):
         self._actions["launch_empires"] = QAction("Launch Map in Empires", self)
         self._actions["launch_empires"].setEnabled(False)
         self._actions["launch_empires"].triggered.connect(self._launch_map_in_empires)
+        self._actions["launch_options"] = QAction("Empires Launch Options…", self)
+        self._actions["launch_options"].setToolTip(
+            "Configure how Empires launches (Steam vs direct, Windowed/Borderless/Fullscreen, resolution, extra flags)."
+        )
+        self._actions["launch_options"].triggered.connect(self._open_launch_options_dialog)
+        self._actions["build_cubemaps"] = QAction("Build Cubemaps (DX9)…", self)
+        self._actions["build_cubemaps"].setEnabled(False)
+        self._actions["build_cubemaps"].setToolTip(
+            "Optional post-compile pass: runs Empires DX9 client to bake real HDR+LDR env_cubemap reflections."
+        )
+        self._actions["build_cubemaps"].triggered.connect(self._build_cubemaps_via_empires)
         self._actions["fit"] = QAction("Fit Map", self)
         self._actions["fit"].triggered.connect(self._fit_map)
         self._actions["props"] = QAction(ui_icon("props", 14), "Props", self)
@@ -529,6 +564,8 @@ class MainWindow(QMainWindow):
         build_menu.addAction(self._actions["cancel_compile"])
         build_menu.addSeparator()
         build_menu.addAction(self._actions["launch_empires"])
+        build_menu.addAction(self._actions["launch_options"])
+        build_menu.addAction(self._actions["build_cubemaps"])
         # D-142: raw tools live in one menu that only expert mode shows (hidden QActions would be disabled).
         expert_menu = self.menuBar().addMenu("Expert")
         self._expert_menu_action = expert_menu.menuAction()
@@ -597,7 +634,12 @@ class MainWindow(QMainWindow):
         self.terrain_workflow_panel.compile_starter_requested.connect(self._compile_starter)
         self.terrain_workflow_panel.cancel_compile_requested.connect(self._cancel_compile)
         self.terrain_workflow_panel.launch_empires_requested.connect(self._launch_map_in_empires)
+        self.terrain_workflow_panel.launch_options_requested.connect(self._open_launch_options_dialog)
+        self.terrain_workflow_panel.build_cubemaps_requested.connect(self._build_cubemaps_via_empires)
         self.terrain_workflow_panel.compile_profile_changed.connect(self._on_compile_profile_changed)
+        self.artifacts_panel.map_config_changed.connect(self._on_map_config_edited)
+        self.artifacts_panel.launch_options_requested.connect(self._open_launch_options_dialog)
+        self.artifacts_panel.build_cubemaps_requested.connect(self._build_cubemaps_via_empires)
         self.terrain_workflow_panel.set_compile_profile(self._compile_profile)
         self.terrain_workflow_panel.walkability_zone_clicked.connect(self._walkability_zone_clicked)
         self.terrain_workflow_panel.compare_variants_requested.connect(self._compare_seeds)
@@ -818,6 +860,8 @@ class MainWindow(QMainWindow):
             state.export_disp_power != self._last_state.export_disp_power
             or state.export_tile_width_hu != self._last_state.export_tile_width_hu
             or state.export_brush_depth_hu != self._last_state.export_brush_depth_hu
+            or state.export_z_offset_hu != self._last_state.export_z_offset_hu
+            or state.enable_terrain_vis_blockers != self._last_state.enable_terrain_vis_blockers
         )
         skybox_3d_changed = (
             state.skybox_3d_enabled != self._last_state.skybox_3d_enabled
@@ -840,6 +884,8 @@ class MainWindow(QMainWindow):
             or state.starting_tickets != self._last_state.starting_tickets
             or state.starting_resources != self._last_state.starting_resources
             or state.map_name != self._last_state.map_name
+            or state.auto_cubemaps_enabled != self._last_state.auto_cubemaps_enabled
+            or state.map_config_text != self._last_state.map_config_text
             or export_geometry_changed
         )
         minimap_size_changed = (
@@ -1542,6 +1588,24 @@ class MainWindow(QMainWindow):
                 else "Compile & deploy the map first to enable Launch Map in Empires."
             )
         )
+        cubemap_plan = self._current_cubemap_build_plan()
+        cubemap_available = (
+            not self._compile_running
+            and not self._generation_running
+            and not self._cubemap_running
+            and cubemap_plan is not None
+            and cubemap_plan.available
+        )
+        cubemap_tip = (
+            f"Run Empires DX9 client to bake real HDR+LDR cubemaps for {cubemap_plan.map_name} ({cubemap_plan.display_text})."
+            if cubemap_plan is not None and cubemap_plan.available
+            else (
+                cubemap_plan.diagnostic_message
+                if cubemap_plan is not None and cubemap_plan.diagnostic_message
+                else "Compile & deploy the map first to enable optional DX9 cubemap baking."
+            )
+        )
+        vis_status = self._cached_vis_status_text(self.controller.draft_state, self.controller.terrain_result)
         self.terrain_workflow_panel.refresh(
             self.controller.state,
             self.controller.terrain_result,
@@ -1553,6 +1617,9 @@ class MainWindow(QMainWindow):
             starter_compile_available=starter_compile_available,
             launch_empires_available=launch_available,
             launch_empires_tooltip=launch_tip,
+            build_cubemaps_available=cubemap_available,
+            build_cubemaps_tooltip=cubemap_tip,
+            vis_status_text=vis_status,
         )
         self.terrain_workflow_panel.set_compile_resolution(self._artifacts.launch_resolution)
         self.terrain_analysis_panel.set_result(
@@ -1561,6 +1628,19 @@ class MainWindow(QMainWindow):
             self.controller.terrain_analysis_error,
             sightlines=self.controller.sightlines,
             sightlines_error=self.controller.sightlines_error,
+        )
+        if self._pending_map_config_text is None:
+            self.artifacts_panel.set_map_config(
+                self.controller.draft_state.map_name,
+                self.controller.draft_state.map_config_text,
+            )
+        else:
+            self.artifacts_panel.map_config_widget.set_map_name(self.controller.draft_state.map_name)
+        self.artifacts_panel.set_cubemap_action_state(
+            cubemap_available,
+            cubemap_tip,
+            busy=self._cubemap_running,
+            status_text=self._artifacts.cubemap_status_text,
         )
         self.artifacts_panel.set_state(
             self._artifacts.with_project_path(self.controller.project_path),
@@ -1627,6 +1707,7 @@ class MainWindow(QMainWindow):
         self._actions["compile_starter"].setEnabled(proc_ok and not self._generation_running and starter_compile_available)
         self._actions["cancel_compile"].setEnabled(self._compile_running)
         self._actions["launch_empires"].setEnabled(proc_ok and launch_available)
+        self._actions["build_cubemaps"].setEnabled(proc_ok and cubemap_available)
         self._update_route_inspector()
         if vmf_active and self.scene_controller.vmf_backend is not None:
             vmf_name = self.scene_controller.vmf_backend.scene_name
@@ -2518,6 +2599,7 @@ class MainWindow(QMainWindow):
                 return False
         if self.controller.project_path is None:
             return self._save_project_as()
+        self._flush_pending_map_config()
         try:
             self.controller.save()
         except (CoreError, OSError, ValueError) as error:
@@ -2530,6 +2612,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _save_project_as(self) -> bool:
+        self._flush_pending_map_config()
         start_dir = self._project_dialog_dir()
         if self.controller.project_path is not None:
             suggested_name = self.controller.project_path.name
@@ -2978,6 +3061,7 @@ class MainWindow(QMainWindow):
             )
             write_vmf_file(document, path, overwrite=True)
             self._install_exported_vmf_assets(path, document, include_detail_vbsp=False)
+            vis_summary = summarize_terrain_vis_blockers(state, terrain)
         except (CoreError, OSError, ValueError) as error:
             QMessageBox.critical(self, "Terrain VMF export failed", str(error))
             self._refresh()
@@ -2989,9 +3073,10 @@ class MainWindow(QMainWindow):
             compile_input_vmf_path=None,
             compile_result=None,
             launch_resolution=None,
+            vis_summary_text=vis_summary.status_text,
         )
         self.statusBar().showMessage(
-            f"Terrain VMF exported to {path}. It is terrain/world geometry for Hammer, not a complete playable Empires map."
+            f"Terrain VMF exported to {path} ({vis_summary.status_text})."
         )
         self._notifier.notify(
             "Mapire — VMF Export Complete",
@@ -3045,6 +3130,7 @@ class MainWindow(QMainWindow):
         if not self._confirm_overwrite(self, path):
             return
         try:
+            self._flush_pending_map_config()
             state = self.controller.state
             catalog, _thumb_cache = self.textures_panel.catalog_and_cache()
             profile_spec = get_compile_profile_spec(self._compile_profile)
@@ -3064,6 +3150,15 @@ class MainWindow(QMainWindow):
             self._install_exported_vmf_assets(path, document, include_detail_vbsp=True)
             clean_map_name = sanitize_map_name(path.stem)
             overview_root = overview_root_for_vmf(path, self._game_dir)
+            if result.cubemap_fallback is not None:
+                stage_fallback_cubemaps(overview_root, result.cubemap_fallback)
+            deployed_cfg = write_map_config(
+                clean_map_name,
+                state.map_config_text,
+                overview_root,
+                remove_if_blank=False,
+                overwrite=True,
+            )
             if state.skybox is not None:
                 # Ship the 12 sky files in game layout (materials/skybox/).
                 QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -3083,6 +3178,12 @@ class MainWindow(QMainWindow):
                 profile=starter_profile,
             )
             write_map_res_file(clean_map_name, overview_root)
+            cubemap_count = result.cubemap_plan.count if result.cubemap_plan is not None else 0
+            cubemap_status = (
+                f"Cubemaps: {cubemap_count} env_cubemaps placed (offline HDR/LDR fallback staged)."
+                if cubemap_count > 0
+                else "Cubemaps: automatic placement disabled."
+            )
         except (CoreError, OSError, ValueError, SkyboxAssetError) as error:
             QMessageBox.critical(self, "Empires starter export failed", str(error))
             self._refresh()
@@ -3095,6 +3196,9 @@ class MainWindow(QMainWindow):
             starter_bsp_path=None,
             deployed_bsp_path=None,
             deployed_minimap_path=overview_txt,
+            deployed_map_cfg_path=deployed_cfg,
+            vis_summary_text=result.vis_optimization_summary.status_text,
+            cubemap_status_text=cubemap_status,
             starter_compile_result=None,
             compile_target=None,
         )
@@ -3319,6 +3423,7 @@ class MainWindow(QMainWindow):
     def _compile_target(self, starter: bool) -> None:
         if self._compile_running:
             return
+        self._flush_pending_map_config()
         if self.controller.terrain_generation_pending:
             self.statusBar().showMessage("Terrain settings changed — generate again before compiling.")
             self._refresh()
@@ -3580,6 +3685,11 @@ class MainWindow(QMainWindow):
             else None
         )
         deploy_config = (game_path, clean_map_name, overview_root) if starter else None
+        cubemap_fog = (
+            gui_starter_profile(self.controller.state).fog_color
+            if starter and self.controller.state.auto_cubemaps_enabled
+            else None
+        )
         worker = CompileWorker(
             request,
             VBSPCompileService(),
@@ -3588,6 +3698,8 @@ class MainWindow(QMainWindow):
             pak_request=pak_request,
             deploy_config=deploy_config,
             cancel_event=cancel_event,
+            map_config_text=self.controller.state.map_config_text if starter else "",
+            cubemap_fallback_fog_color=cubemap_fog,
         )
         thread = QThread(self)
         worker.moveToThread(thread)
@@ -3677,7 +3789,173 @@ class MainWindow(QMainWindow):
             deployed_bsp_path=deployed,
             host_platform=self._compile_host_platform or platform.system(),
             wine_executable=self._wine_executable,
+            options=self._launch_options,
         )
+
+    def _load_launch_options(self) -> GameLaunchOptions:
+        if self._settings is None:
+            return GameLaunchOptions()
+        raw = self._settings.value(LAUNCH_OPTIONS_KEY, "", type=str)
+        if not raw:
+            return GameLaunchOptions()
+        try:
+            payload = json.loads(raw)
+            if isinstance(payload, dict):
+                return GameLaunchOptions.from_dict(payload)
+        except (ValueError, TypeError):
+            pass
+        return GameLaunchOptions()
+
+    def _save_launch_options(self, options: GameLaunchOptions) -> None:
+        self._launch_options = options
+        if self._settings is not None:
+            self._settings.setValue(LAUNCH_OPTIONS_KEY, json.dumps(options.to_dict(), sort_keys=True))
+
+    def _open_launch_options_dialog(self) -> None:
+        plan = self._current_empires_launch_plan()
+        map_name = plan.map_name if plan is not None else sanitize_map_name(self.controller.state.map_name or "emp_map")
+        dialog = LaunchOptionsDialog(
+            self._launch_options,
+            map_name=map_name,
+            game_dir=self._game_dir,
+            host_platform=self._compile_host_platform or platform.system(),
+            parent=self,
+        )
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._save_launch_options(dialog.options())
+            self.statusBar().showMessage("Updated Empires launch options.")
+            self._refresh()
+
+    def _on_map_config_edited(self, text: str) -> None:
+        self._pending_map_config_text = text
+        self._map_config_timer.start()
+
+    def _flush_pending_map_config(self) -> None:
+        if self._map_config_timer.isActive():
+            self._map_config_timer.stop()
+        pending = self._pending_map_config_text
+        self._pending_map_config_text = None
+        if pending is None:
+            return
+        normalized = pending.replace("\r\n", "\n").replace("\r", "\n")
+        if normalized == self.controller.draft_state.map_config_text:
+            return
+        try:
+            self.controller.set_map_config(normalized)
+        except (CoreError, ValueError) as error:
+            self.statusBar().showMessage(f"Map config invalid: {error}")
+
+    def _cached_vis_status_text(self, state, terrain: TerrainResult | None) -> str:
+        if terrain is None:
+            return "VIS blockers: generate terrain to inspect coverage."
+        key = (
+            id(terrain),
+            state.export_disp_power,
+            float(state.export_tile_width_hu),
+            float(state.export_brush_depth_hu),
+            float(state.export_z_offset_hu),
+            bool(state.enable_terrain_vis_blockers),
+        )
+        if key == self._vis_status_cache_key:
+            return self._vis_status_text
+        try:
+            summary = summarize_terrain_vis_blockers(state, terrain.heightfield)
+            text = summary.status_text
+        except (CoreError, SourceExportError, ValueError):
+            text = "VIS blockers: status unavailable for current terrain."
+        self._vis_status_cache_key = key
+        self._vis_status_text = text
+        return text
+
+    def _current_cubemap_build_plan(self) -> CubemapBuildPlan | None:
+        if not is_empires_game_dir(self._game_dir):
+            return None
+        launch_plan = self._current_empires_launch_plan()
+        if launch_plan is None or launch_plan.bsp_path is None:
+            return None
+        return plan_cubemap_build(
+            self._game_dir,
+            launch_plan.map_name,
+            deployed_bsp_path=launch_plan.bsp_path,
+            host_platform=self._compile_host_platform or platform.system(),
+            wine_executable=self._wine_executable,
+        )
+
+    def _build_cubemaps_via_empires(self) -> None:
+        if self._cubemap_running or self._compile_running:
+            return
+        plan = self._current_cubemap_build_plan()
+        if plan is None:
+            message = "Compile and deploy the map into the Empires folder before baking cubemaps."
+            self.statusBar().showMessage(message)
+            if self.isVisible():
+                QMessageBox.information(self, "Build Cubemaps (DX9)", message)
+            return
+        if not plan.available:
+            message = plan.diagnostic_message or "Empires DX9 cubemap builder is unavailable on this system."
+            self.statusBar().showMessage(message)
+            if self.isVisible():
+                QMessageBox.warning(self, "Build Cubemaps (DX9)", message)
+            return
+        cancel_event = Event()
+        self._cubemap_cancel_event = cancel_event
+        self._cubemap_running = True
+        worker = CubemapBuildWorker(plan, cancel_event=cancel_event)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        worker.completed.connect(self._on_cubemap_build_completed, Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(self._on_cubemap_build_failed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._on_cubemap_build_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._cubemap_worker = worker
+        self._cubemap_thread = thread
+        self._artifacts = replace(
+            self._artifacts,
+            cubemap_status_text=f"Cubemaps: baking HDR+LDR reflections via Empires DX9 ({plan.map_name})…",
+        )
+        self.statusBar().showMessage(f"Building DX9 cubemaps for {plan.map_name} via Empires…")
+        self._refresh()
+        thread.start()
+
+    def _on_cubemap_build_completed(self, result: CubemapBuildResult) -> None:
+        if result.success:
+            hdr_n = len(result.hdr_cubemaps_packed)
+            ldr_n = len(result.ldr_cubemaps_packed)
+            status = f"Cubemaps: baked via Empires DX9 ({hdr_n} HDR, {ldr_n} LDR in {result.duration_seconds:.1f}s)."
+            self._artifacts = replace(self._artifacts, cubemap_status_text=status)
+            self.statusBar().showMessage(status)
+            self._notifier.notify("Mapire — Cubemaps Baked", status, level="info", flash_taskbar=False)
+        else:
+            msg = result.error_message or (
+                "Cubemap build cancelled." if result.cancelled else "Empires DX9 cubemap build failed."
+            )
+            self._artifacts = replace(self._artifacts, cubemap_status_text=f"Cubemaps: {msg}")
+            self.statusBar().showMessage(msg)
+            if self.isVisible() and not result.cancelled:
+                QMessageBox.warning(self, "Build Cubemaps (DX9)", msg)
+
+    def _on_cubemap_build_failed(self, message: str) -> None:
+        self._artifacts = replace(self._artifacts, cubemap_status_text=f"Cubemaps: {message}")
+        self.statusBar().showMessage(message)
+        if self.isVisible():
+            QMessageBox.critical(self, "Build Cubemaps (DX9)", message)
+
+    def _on_cubemap_build_finished(self) -> None:
+        self._cubemap_running = False
+        self._cubemap_cancel_event = None
+        thread = self._cubemap_thread
+        self._cubemap_worker = None
+        self._cubemap_thread = None
+        if thread is not None:
+            thread.deleteLater()
+        self._refresh()
+
+    def _cancel_cubemap_build(self) -> None:
+        if self._cubemap_cancel_event is not None:
+            self._cubemap_cancel_event.set()
+        if self._cubemap_worker is not None:
+            self._cubemap_worker.cancel()
 
     def _launch_map_in_empires(self) -> None:
         """Launch Empires directly into the compiled & deployed BSP map."""
@@ -3830,8 +4108,15 @@ class MainWindow(QMainWindow):
             self._show_compile_failure_dialog(headline, details_text)
             return
         deployed = self._compile_worker.deployed_bundle if self._compile_worker is not None else None
+        deployed_cfg = self._compile_worker.deployed_map_cfg_path if self._compile_worker is not None else None
+        fallback_added = len(self._compile_worker.fallback_cubemaps_added) if self._compile_worker is not None else 0
         if starter:
             staged_in_temp = getattr(self, "_compile_staged_in_temp", False)
+            cubemap_status = (
+                f"Cubemaps: seeded {fallback_added} offline HDR/LDR fallback entries (optional DX9 bake available)."
+                if fallback_added > 0
+                else self._artifacts.cubemap_status_text
+            )
             self._artifacts = replace(
                 self._artifacts,
                 starter_bsp_path=(
@@ -3841,6 +4126,8 @@ class MainWindow(QMainWindow):
                 ),
                 deployed_bsp_path=deployed.bsp_path if deployed is not None else None,
                 deployed_minimap_path=(deployed.txt_path if deployed is not None else self._artifacts.deployed_minimap_path),
+                deployed_map_cfg_path=(deployed_cfg if deployed_cfg is not None else self._artifacts.deployed_map_cfg_path),
+                cubemap_status_text=cubemap_status,
                 starter_compile_result=result,
                 compile_target="starter",
             )
@@ -3954,6 +4241,7 @@ class MainWindow(QMainWindow):
             self._closing = True
             self._notifier.shutdown()
             self._auto_regen_timer.stop()
+            self._map_config_timer.stop()
             self.map_editor._stop_appearance_fade()
             self.map_editor.cleanup_scene_renderer()
             if self._viewport_3d is not None:
@@ -3962,6 +4250,7 @@ class MainWindow(QMainWindow):
             self._regenerate_again_after_finish = False
             self._cancel_active_generation()
             self._cancel_compile()
+            self._cancel_cubemap_build()
             if self._compile_error_dialog is not None:
                 self._compile_error_dialog.close()
                 self._compile_error_dialog = None
@@ -3972,6 +4261,8 @@ class MainWindow(QMainWindow):
                 self._generation_thread.wait()
             if self._compile_thread is not None and self._compile_thread.isRunning():
                 self._compile_thread.wait()
+            if self._cubemap_thread is not None and self._cubemap_thread.isRunning():
+                self._cubemap_thread.wait()
             if self._appearance_thread is not None and self._appearance_thread.isRunning():
                 self._appearance_thread.wait()
             event.accept()

@@ -13,6 +13,17 @@ from .compiler import (
     current_host_platform,
     resolve_vbsp_launcher,
 )
+from .cubemaps import (
+    AutoCubemapBundle,
+    CubemapFallbackAssets,
+    CubemapPlan,
+    CubemapPlacement,
+    build_auto_cubemaps_bundle,
+    build_cubemap_entities,
+    inject_fallback_cubemaps_into_bsp,
+    plan_auto_cubemaps,
+    stage_fallback_cubemaps,
+)
 from .errors import SourceExportError, VMFFileExportError
 from .export import (
     GUI_DEFAULT_BUDGET_PROFILE,
@@ -20,12 +31,21 @@ from .export import (
     EMPIRES_TERRAIN_MATERIAL,
     GUI_TERRAIN_MATERIAL,
     SourceExportSettings,
+    TerrainVMFExportResult,
     build_vmf_document,
+    build_vmf_export,
     export_vmf_text,
     gui_export_budget,
     gui_legacy_single_tile_settings,
     resolve_gui_export_settings,
+    summarize_terrain_vis_blockers,
     write_vmf_file,
+)
+from .map_config import (
+    COMMON_EMPIRES_CVARS,
+    default_map_config_template,
+    deploy_map_config,
+    write_map_config,
 )
 from .size_budget import MEDIUM_CLASSIC_PROFILE, MapSizeBudget, MapSizeBudgetProfile, calculate_map_size_budget
 from .structures_vmf import (
@@ -44,10 +64,12 @@ from .vis_optimization import (
     VisOptimizationPlan,
     VisOptimizationResult,
     VisOptimizationSettings,
+    VisOptimizationSummary,
     build_vis_optimization,
     extract_displacement_tile_grid,
     materialize_vis_optimization,
     plan_vis_optimization,
+    summarize_vis_optimization,
 )
 from .vmf import VMFEntity
 from .empires_starter import (
@@ -65,15 +87,21 @@ from .empires_starter import (
 )
 
 __all__ = [
+    "AutoCubemapBundle",
+    "COMMON_EMPIRES_CVARS",
     "CompileDiagnostic",
     "CompileRequestError",
     "CompileResult",
     "CompileStage",
+    "CubemapFallbackAssets",
+    "CubemapPlan",
+    "CubemapPlacement",
     "DiagnosticSeverity",
     "VBSPLaunchMode",
     "VBSPLaunchResolution",
     "SourceExportError",
     "SourceExportSettings",
+    "TerrainVMFExportResult",
     "GUI_DEFAULT_BUDGET_PROFILE",
     "DEV_TERRAIN_MATERIAL",
     "EMPIRES_TERRAIN_MATERIAL",
@@ -92,8 +120,19 @@ __all__ = [
     "MapSizeBudgetProfile",
     "calculate_map_size_budget",
     "build_vmf_document",
+    "build_vmf_export",
+    "build_auto_cubemaps_bundle",
+    "build_cubemap_entities",
     "build_empires_starter_document",
     "build_styled_terrain_vmf_document",
+    "default_map_config_template",
+    "deploy_map_config",
+    "inject_fallback_cubemaps_into_bsp",
+    "plan_auto_cubemaps",
+    "stage_fallback_cubemaps",
+    "summarize_terrain_vis_blockers",
+    "summarize_vis_optimization",
+    "write_map_config",
     "DEFAULT_EMPIRES_STARTER_PROFILE",
     "EmpiresStarterBuildResult",
     "EmpiresStarterProfile",
@@ -116,6 +155,7 @@ __all__ = [
     "VisOptimizationPlan",
     "VisOptimizationResult",
     "VisOptimizationSettings",
+    "VisOptimizationSummary",
     "build_vis_optimization",
     "extract_displacement_tile_grid",
     "materialize_vis_optimization",

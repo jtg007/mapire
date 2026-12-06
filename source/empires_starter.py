@@ -54,11 +54,17 @@ from .compiler.lighting import (
     synchronize_sky_camera_fog,
 )
 from core.props import PropSettings, all_prop_placements, propose_props, tree_rock_min_distance_hu, vista_blockade_placements
+from core.prop_zones import filter_prop_placements_by_exclusions
 from core.terrain.canyon import VistaOpening, canyon_vista_openings, vista_opening_mask
 from core.terrain.generator import endpoint_points
 from core.terrain.noise import smooth_value_noise
 from core.terrain.skybox_ring import DEFAULT_RIDGE_HEIGHT_HU, SkyboxRingSettings
 from .cliff_overlays import build_cliff_overlays
+from .cubemaps import (
+    CubemapFallbackAssets,
+    CubemapPlan,
+    build_auto_cubemaps_bundle,
+)
 from .environment_dressing import (
     SOUNDSCAPE_GENERIC_OUTDOOR,
     build_woodland_and_roadside_accents,
@@ -530,6 +536,8 @@ class EmpiresStarterBuildResult:
     map_size_budget: MapSizeBudget | None = None
     vis_optimization_plan: VisOptimizationPlan | None = None
     z_offset_hu: float = 0.0
+    cubemap_plan: CubemapPlan | None = None
+    cubemap_fallback: CubemapFallbackAssets | None = None
 
     @property
     def vis_optimization_summary(self) -> VisOptimizationSummary:
@@ -2029,6 +2037,12 @@ def build_empires_starter_document(
     if include_world_hull and float(profile.prop_density) > 0.0:
         blockade = vista_blockade_placements(project_state, field)
         if blockade:
+            blockade = filter_prop_placements_by_exclusions(
+                blockade,
+                project_state.prop_zones,
+                project_state.foliage_erase_strokes,
+            )
+        if blockade:
             filtered = tuple(
                 rock
                 for rock in blockade
@@ -2120,6 +2134,26 @@ def build_empires_starter_document(
             base_soundscape=None,  # global fallback already emitted above
         )
         entities.extend(zone_soundscapes)
+    # Automatic landmark env_cubemap probes + offline procedural DX9 HDR fallback cubemap.
+    # Allocated before structures/water/skybox/hull solids so entity IDs stay contiguous after terrain solids.
+    cubemap_bundle = build_auto_cubemaps_bundle(
+        project_state,
+        field,
+        ids=ids,
+        map_name=project_state.map_name,
+        fog_color=effective_fog_color,
+        z_offset_hu=z_offset,
+        water_level_hu=terrain_result.water_level_hu,
+        visgroup_id=_ENVIRONMENT_GROUP.id if include_world_hull else None,
+    )
+    if cubemap_bundle.entities:
+        entities.extend(cubemap_bundle.entities)
+    if cubemap_bundle.fallback is not None:
+        fallback_bytes = cubemap_bundle.fallback.vtf_bytes
+        register_dynamic_terrain_vtf(
+            cubemap_bundle.fallback.texture_name,
+            lambda _payload=fallback_bytes: _payload,
+        )
     visgroups: tuple[Visgroup, ...] = ()
     skybox_disp_count = 0
     vis_opt_plan: VisOptimizationPlan | None = None
@@ -2338,6 +2372,8 @@ def build_empires_starter_document(
         map_size_budget=budget,
         vis_optimization_plan=vis_opt_plan,
         z_offset_hu=z_offset,
+        cubemap_plan=cubemap_bundle.plan,
+        cubemap_fallback=cubemap_bundle.fallback,
     )
 
 

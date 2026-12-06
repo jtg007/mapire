@@ -23,6 +23,8 @@ from source.compiler import (
     cleanup_compile_artifacts,
     pack_custom_assets,
 )
+from source.cubemaps import inject_fallback_cubemaps_into_bsp
+from source.map_config import deploy_map_config, is_map_config_blank
 from source.minimap_overview import ClientDeployResult, deploy_client_map_bundle
 
 
@@ -61,6 +63,8 @@ class CompileWorker(QObject):
         pak_request: PakRequest | None = None,
         deploy_config: tuple[Path, str, Path] | None = None,
         cancel_event: Event | None = None,
+        map_config_text: str = "",
+        cubemap_fallback_fog_color: str | None = None,
     ):
         super().__init__()
         self.request = request
@@ -70,8 +74,12 @@ class CompileWorker(QObject):
         self.lighting_warning = lighting_warning
         self.pak_request = pak_request
         self.deploy_config = deploy_config
+        self.map_config_text = str(map_config_text or "")
+        self.cubemap_fallback_fog_color = cubemap_fallback_fog_color
         self._cancel_event = cancel_event if cancel_event is not None else Event()
         self.deployed_bundle: ClientDeployResult | None = None
+        self.deployed_map_cfg_path: Path | None = None
+        self.fallback_cubemaps_added: tuple[str, ...] = ()
 
     @property
     def cancel_event(self) -> Event:
@@ -183,11 +191,32 @@ class CompileWorker(QObject):
                 output_bsp_path=None,
                 diagnostics=(*result.diagnostics, *pak.diagnostics),
             )
+        extra_diagnostics = list(pak.diagnostics)
+        cubemap_log = ""
+        if self.cubemap_fallback_fog_color is not None and result.output_bsp_path is not None:
+            try:
+                added = inject_fallback_cubemaps_into_bsp(
+                    result.output_bsp_path,
+                    map_name=self.pak_request.map_name,
+                    fog_color=self.cubemap_fallback_fog_color,
+                    overwrite_existing=False,
+                )
+                self.fallback_cubemaps_added = added
+                if added:
+                    cubemap_log = f"Seeded {len(added)} offline HDR/LDR fallback cubemap VTF entries.\n"
+            except (OSError, ValueError) as error:
+                extra_diagnostics.append(
+                    CompileDiagnostic(
+                        "cubemap_fallback_failed",
+                        f"Could not seed fallback cubemaps into BSP: {error}",
+                        DiagnosticSeverity.WARNING,
+                    )
+                )
         return replace(
             result,
-            stdout=result.stdout + log,
+            stdout=result.stdout + log + cubemap_log,
             duration_seconds=result.duration_seconds + pak.duration_seconds,
-            diagnostics=(*result.diagnostics, *pak.diagnostics),
+            diagnostics=(*result.diagnostics, *extra_diagnostics),
         )
 
     def _with_deploy(self, result: CompileResult) -> CompileResult:
@@ -216,7 +245,34 @@ class CompileWorker(QObject):
         self.deployed_bundle = bundle
         lines = ["\n--- deploy ---", f"map name: {bundle.map_name}"]
         lines.extend(f"  deployed {path}" for path in bundle.all_paths)
-        return replace(result, stdout=result.stdout + "\n".join(lines) + "\n")
+        extra_diagnostics: list[CompileDiagnostic] = []
+        if not is_map_config_blank(self.map_config_text):
+            try:
+                local_root = overview_root if overview_root != game_dir else None
+                cfg_res = deploy_map_config(
+                    map_name,
+                    self.map_config_text,
+                    game_dir=game_dir,
+                    local_output_root=local_root,
+                    remove_if_blank=False,
+                    overwrite=True,
+                )
+                self.deployed_map_cfg_path = cfg_res.game_cfg_path or cfg_res.local_cfg_path
+                for cfg_path in cfg_res.written_paths:
+                    lines.append(f"  deployed {cfg_path}")
+            except (OSError, ValueError) as error:
+                extra_diagnostics.append(
+                    CompileDiagnostic(
+                        "map_config_deploy_failed",
+                        f"Could not write cfg/maps/{map_name}.cfg: {error}",
+                        DiagnosticSeverity.WARNING,
+                    )
+                )
+        return replace(
+            result,
+            stdout=result.stdout + "\n".join(lines) + "\n",
+            diagnostics=(*result.diagnostics, *extra_diagnostics),
+        )
 
     @Slot()
     def run(self) -> None:
