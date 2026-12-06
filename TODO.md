@@ -26,7 +26,7 @@ Dieses Dokument organisiert alle offenen Punkte aus dem Community-Feedback (**Xi
 
 ### Phase 1.0 — Schema-Vertrag *(Coordinator vor Fan-out)*
 
-* [ ] Rückwärtskompatible Felder & Commands in `core/project_state.py`, `core/terrain_settings.py`, `core/serialization.py` und `core/commands.py` ergänzen:
+* [x] Rückwärtskompatible Felder & Commands in `core/project_state.py`, `core/terrain_settings.py`, `core/serialization.py` und `core/commands.py` ergänzen:
   * Export-Z-Offset (`export_z_offset_hu`, z. B. Default `+1024.0` / konfigurierbar innerhalb der VBSP-Grenze `±16352 HU`)
   * VIS-Blocker-Option für regulären Terrain-VMF-Export (`enable_terrain_vis_blockers`)
   * Map-Config-Text (`map_config_text: str = ""`)
@@ -38,39 +38,39 @@ Dieses Dokument organisiert alle offenen Punkte aus dem Community-Feedback (**Xi
 * **Owned Files:** `source/terrain_materials.py`, `source/texture_synthesis.py`, `source/compiler/service.py`, `source/compiler/pakfile.py`, `source/compiler/game_launch.py`, `ui/launch_options_dialog.py` *(neu, eigenständig)*, zugehörige Tests (`tests/test_terrain_materials.py`, `tests/test_game_launch.py`).
 * **Nicht anfassen:** `source/export.py`, `source/empires_starter.py`, `ui/main_window.py`, `ui/terrain_panel.py`.
 * **Aufgaben:**
-  * [ ] **Fehlende Treffer-Partikel-Texturen auf generierten/custom Terrain-Materialien beheben:** Reproduzieren und fixen, warum Einschlag-/Treffer-Partikel auf Mapire-Terrain-Texturen fehlende Texturen (Checkerboard) zeigen (`source/terrain_materials.py`, `source/texture_synthesis.py`, `source/compiler/service.py`, `source/compiler/pakfile.py` — u. a. VMT/VTF-Staging während VBSP, `$surfaceprop`/`$surfaceprop2`, VTF-Header/Flags und Pakfile-Einbettung prüfen; bei Rezept-/Formatänderung Versionssuffix `_v*` in `texture_synthesis.py` erhöhen).
-  * [ ] **„Launch Map in Empires“ Startmodus & Auflösung korrigieren:** Verhindern, dass Empires unter Windows im 640×480-Fullscreen startet (`source/compiler/game_launch.py` bevorzugt unter Windows derzeit direktes `hl2.exe` an Steam vorbei). Bevorzugt über Steam (`-applaunch 17740`, damit Steam-Startoptionen & Grafik-Settings greifen) starten sowie optionale Launch-Parameter (Windowed/Borderless, Auflösung, eigene Flags) konfigurierbar machen (inkl. eigenständigem Settings-Modell/Dialog für Phase 1.2).
+  * [x] **Fehlende Treffer-Partikel-Texturen auf generierten/custom Terrain-Materialien beheben:** Reproduzieren und fixen, warum Einschlag-/Treffer-Partikel auf Mapire-Terrain-Texturen fehlende Texturen (Checkerboard) zeigen (`source/terrain_materials.py`, `source/texture_synthesis.py`, `source/compiler/service.py`, `source/compiler/pakfile.py` — u. a. VMT/VTF-Staging während VBSP, `$surfaceprop`/`$surfaceprop2`, VTF-Header/Flags und Pakfile-Einbettung prüfen; bei Rezept-/Formatänderung Versionssuffix `_v*` in `texture_synthesis.py` erhöhen).
+  * [x] **„Launch Map in Empires“ Startmodus & Auflösung korrigieren:** Verhindern, dass Empires unter Windows im 640×480-Fullscreen startet (`source/compiler/game_launch.py` bevorzugt unter Windows derzeit direktes `hl2.exe` an Steam vorbei). Bevorzugt über Steam (`-applaunch 17740`, damit Steam-Startoptionen & Grafik-Settings greifen) starten sowie optionale Launch-Parameter (Windowed/Borderless, Auflösung, eigene Flags) konfigurierbar machen (inkl. eigenständigem Settings-Modell/Dialog für Phase 1.2).
 
 #### Track `1b-export-zoffset-vis` — Steilwand-Fels, `(0, 0, 0)`-Z-Offset & VIS-Blocker
 * **Owned Files:** `source/export.py`, `source/empires_starter.py`, `source/vis_optimization.py`, `source/skybox_3d.py`, `source/world_hull.py`, `source/water.py`, `source/terrain_appearance.py`, `ui/mesh_3d.py`, `core/validation.py`, zugehörige Tests (`tests/test_vis_optimization.py`, `tests/test_export_z_offset.py`, `tests/test_world_hull.py`, `tests/test_skybox_3d.py`, `tests/test_empires_starter.py`).
 * **Nicht anfassen:** `source/terrain_materials.py`, `source/texture_synthesis.py`, `source/deployment/`, `ui/main_window.py`, `ui/terrain_panel.py`.
 * **Aufgaben:**
-  * [ ] **Steilwand-Felstextur neben Straßen/Pfaden reparieren (`Preview = Export`):** Verhindern, dass steile Canyon-Wände neben einer Straße im Spiel plötzlich gestrecktes Gras statt Fels zeigen (`source/export.py`: `_tile_material` / `path_max_slope_degrees` darf Tiles mit steilen Klippenwänden nicht von Grass/Rock auf `path_material` Grass/Dirt umschalten, und `_stitch_dual_blend_seams` darf Klippenkanten nicht hart auf Alpha 0 = Gras setzen; 3D-Vorschau in `ui/mesh_3d.py` / `source/terrain_appearance.py` 1:1 angleichen).
-  * [ ] **Empires-`(0, 0, 0)`-Ammo-Box-Kollisionsbug absichern:**
-    * [ ] Konfigurierbaren Export-Z-Offset konsistent für Displacements, Entities, Props, Wasser, Strukturen, VIS-Blocker, Hull und 3D-Skybox innerhalb der VBSP-Grenze `±16352 HU` anwenden, damit spielbare Fahrbahnen nie durch `(0, 0, 0)` verlaufen.
-    * [ ] Automatische Validierungs-/Export-Warnung in `core/validation.py` einbauen, sobald spielbares Terrain oder Routen nahe Weltkoordinate `(0, 0, 0)` liegen.
-  * [ ] **Vergrabene `tools/toolsnodraw`-VIS-Blocker in Hügeln/Canyon-Wänden ausbauen:** `source/vis_optimization.py` (im Starter-Export bereits aktiv) auch für den regulären Terrain-VMF-Export (`source/export.py`) optional verfügbar machen, Schwellenwerte/Deckung für kleinere und schmalere Hügel/Wände (`blocker_min_relief_hu`, `blocker_min_tiles`, `blocker_clearance_hu`) verbessern sowie Status-/Statistik-Metadaten für das Export-UI liefern.
+  * [x] **Steilwand-Felstextur neben Straßen/Pfaden reparieren (`Preview = Export`):** Verhindern, dass steile Canyon-Wände neben einer Straße im Spiel plötzlich gestrecktes Gras statt Fels zeigen (`source/export.py`: `_tile_material` / `path_max_slope_degrees` darf Tiles mit steilen Klippenwänden nicht von Grass/Rock auf `path_material` Grass/Dirt umschalten, und `_stitch_dual_blend_seams` darf Klippenkanten nicht hart auf Alpha 0 = Gras setzen; 3D-Vorschau in `ui/mesh_3d.py` / `source/terrain_appearance.py` 1:1 angleichen).
+  * [x] **Empires-`(0, 0, 0)`-Ammo-Box-Kollisionsbug absichern:**
+    * [x] Konfigurierbaren Export-Z-Offset konsistent für Displacements, Entities, Props, Wasser, Strukturen, VIS-Blocker, Hull und 3D-Skybox innerhalb der VBSP-Grenze `±16352 HU` anwenden, damit spielbare Fahrbahnen nie durch `(0, 0, 0)` verlaufen.
+    * [x] Automatische Validierungs-/Export-Warnung in `core/validation.py` einbauen, sobald spielbares Terrain oder Routen nahe Weltkoordinate `(0, 0, 0)` liegen.
+  * [x] **Vergrabene `tools/toolsnodraw`-VIS-Blocker in Hügeln/Canyon-Wänden ausbauen:** `source/vis_optimization.py` (im Starter-Export bereits aktiv) auch für den regulären Terrain-VMF-Export (`source/export.py`) optional verfügbar machen, Schwellenwerte/Deckung für kleinere und schmalere Hügel/Wände (`blocker_min_relief_hu`, `blocker_min_tiles`, `blocker_clearance_hu`) verbessern sowie Status-/Statistik-Metadaten für das Export-UI liefern.
 
 #### Track `1c-config-cubemaps` — Map-Config `.cfg` & Automatisches Cubemap-Handling
 * **Owned Files:** `source/map_config.py` *(neu)*, `source/cubemaps.py` *(neu)*, `source/compiler/cubemap_builder.py` *(neu)*, `source/water_cubemap.py`, `source/deployment/map_deploy.py`, `source/deployment/service.py`, `ui/map_config_widget.py` *(neu, eigenständig)*, zugehörige Tests (`tests/test_map_config.py`, `tests/test_cubemaps.py`).
 * **Nicht anfassen:** `source/export.py`, `source/empires_starter.py`, `ui/main_window.py`, `ui/terrain_panel.py`.
 * **Aufgaben:**
-  * [ ] **Map-Config `cfg/maps/<mapname>.cfg` unterstützen:** Config-Editor-Widget inkl. Vorlage für gängige Empires-ConVars (`ef_baseswap`, `emp_sv_refinery_multiplier`, `emp_sv_reinforcement_multiplier_be/nf`, `emp_sv_resource_multiplier_be/nf`, `emp_sv_vote_commander_time`), das beim Export/Deploy automatisch unter `cfg/maps/<mapname>.cfg` mitgeschrieben wird.
-  * [ ] **Automatisches Cubemap-Handling *(mit Source-Engine-Einschränkung)*:**
+  * [x] **Map-Config `cfg/maps/<mapname>.cfg` unterstützen:** Config-Editor-Widget inkl. Vorlage für gängige Empires-ConVars (`ef_baseswap`, `emp_sv_refinery_multiplier`, `emp_sv_reinforcement_multiplier_be/nf`, `emp_sv_resource_multiplier_be/nf`, `emp_sv_vote_commander_time`), das beim Export/Deploy automatisch unter `cfg/maps/<mapname>.cfg` mitgeschrieben wird.
+  * [x] **Automatisches Cubemap-Handling *(mit Source-Engine-Einschränkung)*:**
     * *Hinweis:* Source Engine bietet kein Headless-CLI-Tool für `buildcubemaps` — echte Reflexions-Cubemaps kann nur der laufende DX9-Empires-Client rendern.
-    * [ ] Optionale automatische Platzierung von `env_cubemap`-Entities (Basen, Wasserflächen, zentrale Korridore) als sauberes Generator-Modul (`source/cubemaps.py`), abgesichert mit der prozeduralen Offline-Fallback-Cubemap (`source/water_cubemap.py`-Ansatz), damit ungebackene Maps in DX9 HDR keine Glare-/Checkerboard-Fehler zeigen.
-    * [ ] Optionalen Post-Compile-Workflow („Build Cubemaps via Empires“) in `source/compiler/cubemap_builder.py` evaluieren/umsetzen, der Empires automatisiert für HDR + LDR `buildcubemaps` startet und anschließend sauber beendet (Windows & Linux/Proton).
+    * [x] Optionale automatische Platzierung von `env_cubemap`-Entities (Basen, Wasserflächen, zentrale Korridore) als sauberes Generator-Modul (`source/cubemaps.py`), abgesichert mit der prozeduralen Offline-Fallback-Cubemap (`source/water_cubemap.py`-Ansatz), damit ungebackene Maps in DX9 HDR keine Glare-/Checkerboard-Fehler zeigen.
+    * [x] Optionalen Post-Compile-Workflow („Build Cubemaps via Empires“) in `source/compiler/cubemap_builder.py` evaluieren/umsetzen, der Empires automatisiert für HDR + LDR `buildcubemaps` startet und anschließend sauber beendet (Windows & Linux/Proton).
 
 #### Track `1d-exclusion-zone` — Exclusion-Zone-Bug End-to-End
 * **Owned Files:** `core/prop_zones.py`, `ui/map_editor.py`, `ui/appearance_worker.py`, `ui/viewport_3d.py`, `ui/gl_scene_3d.py`, `ui/main_window.py` *(in Welle 1 exklusiv für Exclusion-Sync)*, zugehörige Tests (`tests/test_exclusion_zones.py` / `tests/test_prop_zones.py`).
 * **Nicht anfassen:** `source/export.py`, `source/terrain_materials.py`, `ui/terrain_panel.py`.
 * **Aufgaben:**
-  * [ ] **Exclusion-Zone-Bug beheben:** Sicherstellen, dass `PropZoneKind.EXCLUSION` alle Bäume/Props innerhalb der Zone zuverlässig entfernt (2D, 3D, Appearance-Map und Export) und das Zeichnen einer Exclusion Zone das Aussehen der `'Terrain'`-Ansicht nicht unerwartet verändert.
+  * [x] **Exclusion-Zone-Bug beheben:** Sicherstellen, dass `PropZoneKind.EXCLUSION` alle Bäume/Props innerhalb der Zone zuverlässig entfernt (2D, 3D, Appearance-Map und Export) und das Zeichnen einer Exclusion Zone das Aussehen der `'Terrain'`-Ansicht nicht unerwartet verändert.
 
 ### Phase 1.2 — Integration & Verifikation *(Coordinator + `@verifier`)*
 
-* [ ] Nach Merge von `1a`–`1d`: `source/cubemaps.py` im Starter-Export einhängen sowie UI-Controls für Launch-Optionen, Export-Z-Offset, VIS-Blocker-Status/Toggle, Map-Config-Editor und optionalen „Build Cubemaps“-Workflow sauber in `ui/terrain_panel.py`, `ui/artifacts_panel.py` und `ui/main_window.py` verdrahten.
-* [ ] `@verifier`: Diff-Review, `core/`-Purity-Check, `pytest -n 8 -q` grün + **1 sequenzieller Wine/Gamescope-Compile-/In-Game-Check** (`tools/capture_map_views.py`) für Treffer-Partikel, Steilwand-Fels neben Straßen, Z-Offset, VIS-Blocker und Cubemap-Fallback.
+* [x] Nach Merge von `1a`–`1d`: `source/cubemaps.py` im Starter-Export einhängen sowie UI-Controls für Launch-Optionen, Export-Z-Offset, VIS-Blocker-Status/Toggle, Map-Config-Editor und optionalen „Build Cubemaps“-Workflow sauber in `ui/terrain_panel.py`, `ui/artifacts_panel.py` und `ui/main_window.py` verdrahten.
+* [ ] `@verifier`: Diff-Review, `core/`-Purity-Check, `pytest -n 8 -q` grün + **1 sequenzieller Wine/Gamescope-Compile-/In-Game-Check** (`tools/capture_map_views.py`) für Treffer-Partikel, Steilwand-Fels neben Straßen, Z-Offset, VIS-Blocker und Cubemap-Fallback. *(Statisches Diff-Review & `core/`-Purity-Check erledigt; `pytest -n 8 -q` + Wine/Gamescope-Check auf Nutzerwunsch vorerst zurückgestellt.)*
 
 ---
 
