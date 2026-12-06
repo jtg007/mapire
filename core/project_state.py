@@ -21,6 +21,13 @@ CURRENT_SCHEMA_VERSION = 3
 LEGACY_SCHEMA_VERSION = 1
 TOPOLOGY_SCHEMA_VERSION = 2
 
+# Default positive Z shift applied on Source VMF export so playable roads never
+# intersect world origin (0, 0, 0) where Empires spawns stray ammo boxes.
+DEFAULT_EXPORT_Z_OFFSET_HU: float = 1024.0
+# Safe VBSP HashVec world coordinate envelope (±16352 HU on 32-HU grid).
+EXPORT_Z_OFFSET_RANGE_HU: tuple[float, float] = (-16352.0, 16352.0)
+MAX_MAP_CONFIG_CHARS: int = 65536
+
 
 class BorderStyle(Enum):
     """Surface treatment for the map perimeter."""
@@ -79,6 +86,12 @@ class ProjectState:
     export_disp_power: int | None = None  # None = Auto (2/3), or explicit 2 / 3
     export_tile_width_hu: float = 2000.0
     export_brush_depth_hu: float = 16.0
+    export_z_offset_hu: float = DEFAULT_EXPORT_Z_OFFSET_HU
+    enable_terrain_vis_blockers: bool = False
+    # Optional custom Empires map config written to ``cfg/maps/<mapname>.cfg`` (outside generation_inputs).
+    map_config_text: str = ""
+    # Automatic ``env_cubemap`` placement + offline procedural fallback cubemap (outside generation_inputs).
+    auto_cubemaps_enabled: bool = True
     # Optional 3D skybox horizon ring settings (outside generation_inputs).
     skybox_3d_enabled: bool = True
     skybox_3d_ridge_scale: float = 1.0

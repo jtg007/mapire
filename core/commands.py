@@ -30,6 +30,12 @@ from .terrain.results import TerrainResult
 from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, WalkabilityBrushStroke, WalkabilityMode
 from .texture_settings import TextureSettings
 from .validation import ensure_valid
+from .export_commands import (
+    SetAutoCubemaps,
+    SetExportZOffset,
+    SetMapConfig,
+    SetTerrainVisBlockers,
+)
 from .paint_and_zone_commands import (
     AddFoliageEraseStrokes,
     AddManualProps,
@@ -1276,20 +1282,26 @@ class SetMinimapSettings:
 
 @dataclass(frozen=True)
 class SetExportGeometrySettings:
-    """Change Source displacement export power, tile size, and base brush thickness without invalidating terrain."""
+    """Change Source displacement export geometry options without invalidating terrain."""
 
     export_disp_power: int | None
     export_tile_width_hu: float
     export_brush_depth_hu: float
+    export_z_offset_hu: float | None = None
+    enable_terrain_vis_blockers: bool | None = None
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
-        return _replace_valid(
-            state,
-            export_disp_power=self.export_disp_power,
-            export_tile_width_hu=self.export_tile_width_hu,
-            export_brush_depth_hu=self.export_brush_depth_hu,
-        )
+        changes: dict[str, object] = {
+            "export_disp_power": self.export_disp_power,
+            "export_tile_width_hu": self.export_tile_width_hu,
+            "export_brush_depth_hu": self.export_brush_depth_hu,
+        }
+        if self.export_z_offset_hu is not None:
+            changes["export_z_offset_hu"] = self.export_z_offset_hu
+        if self.enable_terrain_vis_blockers is not None:
+            changes["enable_terrain_vis_blockers"] = self.enable_terrain_vis_blockers
+        return _replace_valid(state, **changes)
 
 
 @dataclass(frozen=True)

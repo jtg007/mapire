@@ -21,7 +21,13 @@ from .layout import (
     RouteEndpoint,
     RouteType,
 )
-from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, ProjectState
+from .project_state import (
+    BorderStyle,
+    CURRENT_SCHEMA_VERSION,
+    EXPORT_Z_OFFSET_RANGE_HU,
+    MAX_MAP_CONFIG_CHARS,
+    ProjectState,
+)
 from .prop_zones import (
     FoliageEraseStroke,
     PROP_ZONE_DENSITY_RANGE,
@@ -562,6 +568,39 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
     if not _is_finite_number(state.export_brush_depth_hu) or not (1.0 <= float(state.export_brush_depth_hu) <= 4096.0):
         issues.append(
             ValidationIssue("invalid_export_setting", "export_brush_depth_hu", "must be a finite number in [1, 4096] HU")
+        )
+    z_lo, z_hi = EXPORT_Z_OFFSET_RANGE_HU
+    if not _is_finite_number(state.export_z_offset_hu) or not (z_lo <= float(state.export_z_offset_hu) <= z_hi):
+        issues.append(
+            ValidationIssue(
+                "invalid_export_setting",
+                "export_z_offset_hu",
+                f"must be a finite number in [{z_lo:g}, {z_hi:g}] HU",
+            )
+        )
+    if not isinstance(state.enable_terrain_vis_blockers, bool):
+        issues.append(
+            ValidationIssue("invalid_export_setting", "enable_terrain_vis_blockers", "must be a bool")
+        )
+    if not isinstance(state.map_config_text, str):
+        issues.append(
+            ValidationIssue("invalid_map_config", "map_config_text", "must be a string")
+        )
+    elif "\0" in state.map_config_text:
+        issues.append(
+            ValidationIssue("invalid_map_config", "map_config_text", "must not contain NUL bytes")
+        )
+    elif len(state.map_config_text) > MAX_MAP_CONFIG_CHARS:
+        issues.append(
+            ValidationIssue(
+                "invalid_map_config",
+                "map_config_text",
+                f"must not exceed {MAX_MAP_CONFIG_CHARS} characters",
+            )
+        )
+    if not isinstance(state.auto_cubemaps_enabled, bool):
+        issues.append(
+            ValidationIssue("invalid_export_setting", "auto_cubemaps_enabled", "must be a bool")
         )
     if not isinstance(state.skybox_3d_enabled, bool):
         issues.append(

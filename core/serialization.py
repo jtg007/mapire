@@ -140,6 +140,26 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             else {}
         ),
         **(
+            {"export_z_offset_hu": float(state.export_z_offset_hu)}
+            if abs(float(state.export_z_offset_hu) - ProjectState.export_z_offset_hu) > 1e-9
+            else {}
+        ),
+        **(
+            {"enable_terrain_vis_blockers": state.enable_terrain_vis_blockers}
+            if state.enable_terrain_vis_blockers is not ProjectState.enable_terrain_vis_blockers
+            else {}
+        ),
+        **(
+            {"map_config_text": state.map_config_text}
+            if state.map_config_text != ProjectState.map_config_text
+            else {}
+        ),
+        **(
+            {"auto_cubemaps_enabled": state.auto_cubemaps_enabled}
+            if state.auto_cubemaps_enabled is not ProjectState.auto_cubemaps_enabled
+            else {}
+        ),
+        **(
             {"skybox_3d_enabled": state.skybox_3d_enabled}
             if state.skybox_3d_enabled is not ProjectState.skybox_3d_enabled
             else {}
@@ -697,6 +717,10 @@ def project_from_dict(payload: object) -> ProjectState:
         export_disp_power=raw.get("export_disp_power", ProjectState.export_disp_power),
         export_tile_width_hu=raw.get("export_tile_width_hu", ProjectState.export_tile_width_hu),
         export_brush_depth_hu=raw.get("export_brush_depth_hu", ProjectState.export_brush_depth_hu),
+        export_z_offset_hu=raw.get("export_z_offset_hu", ProjectState.export_z_offset_hu),
+        enable_terrain_vis_blockers=raw.get("enable_terrain_vis_blockers", ProjectState.enable_terrain_vis_blockers),
+        map_config_text=raw.get("map_config_text", ProjectState.map_config_text),
+        auto_cubemaps_enabled=raw.get("auto_cubemaps_enabled", ProjectState.auto_cubemaps_enabled),
         skybox_3d_enabled=raw.get("skybox_3d_enabled", ProjectState.skybox_3d_enabled),
         skybox_3d_ridge_scale=raw.get("skybox_3d_ridge_scale", ProjectState.skybox_3d_ridge_scale),
         skybox_3d_inner_power=raw_sky3d_power,
