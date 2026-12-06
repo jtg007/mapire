@@ -121,7 +121,7 @@ def test_solid_props_stand_on_gentle_ground(world) -> None:
 
 
 def test_prop_static_export_uses_catalog_models_solidity_and_ground_height(world) -> None:
-    from source.prop_catalog import PROP_MODELS, SOLID_NONE, SOLID_VPHYSICS, build_prop_entities
+    from source.prop_catalog import PROP_MODELS, SOLID_NONE, SOLID_VPHYSICS, build_prop_entities, prop_model_names
     from source.vmf.ids import DeterministicIdAllocator
 
     state, field = world
@@ -131,7 +131,7 @@ def test_prop_static_export_uses_catalog_models_solidity_and_ground_height(world
     light_anchors = {dict(e.properties)["targetname"]: e for e in entities if e.classname == "info_lighting"}
     assert len(prop_entities) == len(props)
     assert set(PROP_MODELS) == set(KINDS)
-    allowed = {m.model for models in PROP_MODELS.values() for m in models}
+    allowed = set(prop_model_names("temperate_canyon"))
     for placement, entity in zip(props, prop_entities, strict=True):
         values = dict(entity.properties)
         assert values["model"] in allowed
@@ -184,10 +184,19 @@ def test_starter_profile_places_props_only_when_enabled_and_keeps_entity_budget(
     off = build_empires_starter_document(committed, terrain, EmpiresStarterProfile()).require_document()
     on = build_empires_starter_document(committed, terrain, EmpiresStarterProfile(prop_density=1.0)).require_document()
     assert not any(e.classname == "prop_static" for e in off.entities)
-    decoration_classes = {"prop_static", "info_lighting", "light_spot", "env_sprite", "infodecal"}
-    extra = [e for e in on.entities if e.classname in decoration_classes]
+    decoration_classes = {
+        "prop_static",
+        "info_lighting",
+        "light_spot",
+        "env_sprite",
+        "infodecal",
+        "info_overlay",
+        "env_soundscape",
+    }
+    extra_on = [e for e in on.entities if e.classname in decoration_classes]
+    extra_off = [e for e in off.entities if e.classname in decoration_classes]
     extra_props = [e for e in on.entities if e.classname == "prop_static"]
-    assert extra_props and len(on.entities) == len(off.entities) + len(extra)
+    assert extra_props and len(on.entities) == len(off.entities) + (len(extra_on) - len(extra_off))
 
     from core import ManualProp, SetGeneratedPropOverride
     from core.props import propose_props

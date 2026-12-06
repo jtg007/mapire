@@ -141,10 +141,112 @@ def grade_canyon_rock(rock: np.ndarray, detail: np.ndarray, *, seed: int) -> np.
     luma = rock @ weights
     mean = float(luma.mean(dtype=np.float64))
     relief = luma - _periodic_blur(luma, max(2, size // 40))
-    blotch = _fbm_periodic(size, size, ((7, 7, 0.5), (15, 15, 0.3), (31, 31, 0.2)), seed) - 0.5
-    shade = 1.0 + 0.11 * grain + 0.38 * relief / mean + 0.10 * blotch
-    warm = np.array([0.99, 0.94, 0.87], dtype=np.float32)
-    return rock * warm * np.clip(shade, 0.35, 1.7)[..., None]
+    blotch = _fbm_periodic(size, size, ((3, 3, 0.45), (7, 7, 0.30), (15, 15, 0.15), (31, 31, 0.10)), seed) - 0.5
+    shade = 1.0 + 0.13 * grain + 0.42 * relief / max(mean, 1.0) + 0.24 * blotch
+    warm = np.array([0.84, 0.80, 0.76], dtype=np.float32)
+    return rock * warm * np.clip(shade, 0.32, 1.65)[..., None]
+
+
+def grade_terrain_albedo(
+    rgb: np.ndarray,
+    *,
+    seed: int,
+    tint: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    macro_luma_amp: float = 0.20,
+    macro_hue_amp: float = 0.06,
+    micro_contrast: float = 0.12,
+) -> np.ndarray:
+    """Apply natural outdoor albedo grounding and isotropic multi-scale macro variation.
+
+    Breaks up mid-distance waffle/checkerboard repetition on large open valleys and distant
+    3D-skybox slopes while keeping every texture strictly periodic and direction-invariant.
+    """
+
+    size = rgb.shape[0]
+    image = np.asarray(rgb, dtype=np.float32)
+    weights = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    luma = image @ weights
+    mean_luma = max(float(luma.mean(dtype=np.float64)), 1.0)
+
+    # Low-frequency isotropic organic blotches (2..11 cycles per 1280 HU tile -> ~115..640 HU patches).
+    macro_luma = _fbm_periodic(size, size, ((2, 2, 0.46), (5, 5, 0.34), (11, 11, 0.20)), seed + 17) - 0.5
+    macro_warm = _fbm_periodic(size, size, ((3, 3, 0.58), (7, 7, 0.42)), seed + 43) - 0.5
+    # Gentle local relief enhancement without inventing directional stripes.
+    detail_relief = (luma - _periodic_blur(luma, max(2, size // 64))) / mean_luma
+
+    shade = 1.0 + float(macro_luma_amp) * 2.0 * macro_luma + float(micro_contrast) * detail_relief
+    tint_vec = np.array(tint, dtype=np.float32)
+    # Subtle warm/cool mineral or dry-grass/moss shift along the independent macro_warm field.
+    hue_shift = np.stack(
+        (
+            1.0 + float(macro_hue_amp) * macro_warm,
+            1.0 + float(macro_hue_amp) * 0.25 * macro_warm,
+            1.0 - float(macro_hue_amp) * macro_warm,
+        ),
+        axis=-1,
+    )
+    return np.clip(image * tint_vec * hue_shift * np.clip(shade, 0.55, 1.45)[..., None], 0.0, 255.0)
+
+
+def compute_ssbump_from_albedo(
+    rgb: np.ndarray,
+    *,
+    strength: float = 2.4,
+    ao_strength: float = 0.22,
+    out_size: int = 1024,
+) -> np.ndarray:
+    """Synthesize a Source-2013 energy-conserving HL2 3-basis ``$ssbump 1`` map from a periodic albedo.
+
+    Uses only high/mid-frequency luminance detail (filtering out macro color blotches so large
+    tonal patches never warp surface normals) and projects unit normals onto Valve's orthonormal
+    radiosity basis ``B0..B2``, storing ``(N·B_i)^2 * AO`` so flat surfaces sum to ``~0.92``
+    (matching Empires' official ``silk_*_ssbump.vtf`` maps with zero brightness inflation).
+    """
+
+    image = np.asarray(rgb, dtype=np.float32)[..., :3]
+    # Box-downsample cleanly to out_size (power of two) for crisp yet compact SSBump VTFs.
+    while image.shape[0] > max(64, int(out_size)):
+        image = 0.25 * (image[0::2, 0::2] + image[1::2, 0::2] + image[0::2, 1::2] + image[1::2, 1::2])
+    size = image.shape[0]
+    weights = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+    luma = image @ weights
+    # Strip low-frequency color blotches so normals capture physical rock/soil micro-relief only.
+    fine = luma - _periodic_blur(luma, max(2, size // 64))
+    mid = _periodic_blur(luma, max(1, size // 256)) - _periodic_blur(luma, max(4, size // 24))
+    height = 0.65 * fine + 0.35 * mid
+    std = max(float(height.std(dtype=np.float64)), 1e-3)
+    height = np.clip(height / std, -3.5, 3.5)
+
+    # Periodic central differences (Sobel-like smooth gradient).
+    gx = 0.5 * (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1))
+    gy = 0.5 * (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0))
+    nx = -gx * float(strength)
+    ny = -gy * float(strength)
+    nz = np.ones_like(nx, dtype=np.float32)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    nx *= inv_len
+    ny *= inv_len
+    nz *= inv_len
+
+    # Valve Source HL2 orthonormal 3-basis radiosity vectors (utils/height2ssbump).
+    b0x, b0y, b0z = 0.81649658, 0.0, 0.57735027
+    b1x, b1y, b1z = -0.40824829, 0.70710678, 0.57735027
+    b2x, b2y, b2z = -0.40824829, -0.70710678, 0.57735027
+
+    w0 = np.maximum(0.0, nx * b0x + ny * b0y + nz * b0z) ** 2
+    w1 = np.maximum(0.0, nx * b1x + ny * b1y + nz * b1z) ** 2
+    w2 = np.maximum(0.0, nx * b2x + ny * b2y + nz * b2z) ** 2
+    wsum = np.maximum(w0 + w1 + w2, 1e-6)
+    w0 /= wsum
+    w1 /= wsum
+    w2 /= wsum
+
+    # Subtle crevice self-occlusion: recessed cracks darken slightly, ridges stay ~0.96.
+    crevice = np.clip(-height * 0.25, 0.0, 1.0)
+    ao = np.clip(0.95 - float(ao_strength) * crevice, 0.62, 0.98)
+
+    out = np.stack((w0 * ao, w1 * ao, w2 * ao), axis=-1) * 255.0
+    return np.round(np.clip(out, 0.0, 255.0)).astype(np.uint8)
 
 
 def encode_vtf_dxt1_mipmapped(rgb: np.ndarray) -> bytes:
@@ -173,7 +275,7 @@ def encode_vtf_dxt1_mipmapped(rgb: np.ndarray) -> bytes:
 
 @dataclass(frozen=True)
 class SynthesizedTexture:
-    """Recipe for one generated texture; bump the ``_v1`` suffix of its name whenever the pixels change."""
+    """Recipe for one generated texture; bump the ``_vN`` suffix of its name whenever the pixels change."""
 
     source: str
     size: int
@@ -182,35 +284,97 @@ class SynthesizedTexture:
     seed: int
     detail_source: str | None = None  # second stock texture whose fine grain ``grade_canyon_rock`` adds
     magnify: int = 1  # enlarge a low-resolution source to the output's texel density
+    tint: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    macro_luma_amp: float = 0.20
+    macro_hue_amp: float = 0.06
+    micro_contrast: float = 0.12
+    ssbump_strength: float = 2.0
 
 
-GRASS_TEXTURE = "terrain_generator/meadow_grass_v1"
-CANYON_ROCK_TEXTURE = "terrain_generator/canyon_rock_v1"
-EARTH_TEXTURE = "terrain_generator/earth_v1"
-COAST_ROCK_TEXTURE = "terrain_generator/coast_rock_v1"
-COAST_SAND_TEXTURE = "terrain_generator/coast_sand_v1"
-ALPINE_SNOW_TEXTURE = "terrain_generator/alpine_snow_v1"
-ALPINE_ROCK_TEXTURE = "terrain_generator/alpine_rock_v1"
-ALPINE_ROAD_TEXTURE = "terrain_generator/alpine_road_v1"
-MESA_FLOOR_TEXTURE = "terrain_generator/mesa_floor_v1"
-MESA_CLIFF_TEXTURE = "terrain_generator/mesa_cliff_v1"
-MESA_ROAD_TEXTURE = "terrain_generator/mesa_road_v1"
+GRASS_TEXTURE = "terrain_generator/meadow_grass_v2"
+CANYON_ROCK_TEXTURE = "terrain_generator/canyon_rock_v2"
+EARTH_TEXTURE = "terrain_generator/earth_v2"
+COAST_ROCK_TEXTURE = "terrain_generator/coast_rock_v2"
+COAST_SAND_TEXTURE = "terrain_generator/coast_sand_v2"
+ALPINE_SNOW_TEXTURE = "terrain_generator/alpine_snow_v2"
+ALPINE_ROCK_TEXTURE = "terrain_generator/alpine_rock_v2"
+ALPINE_ROAD_TEXTURE = "terrain_generator/alpine_road_v2"
+MESA_FLOOR_TEXTURE = "terrain_generator/mesa_floor_v2"
+MESA_CLIFF_TEXTURE = "terrain_generator/mesa_cliff_v2"
+MESA_ROAD_TEXTURE = "terrain_generator/mesa_road_v2"
+
+
+def ssbump_texture_name(albedo_name: str) -> str:
+    """Return the companion Source-2013 ``$ssbump 1`` texture path for a synthesized albedo."""
+
+    return f"{albedo_name}_ssbump"
+
+
+GRASS_SSBUMP = ssbump_texture_name(GRASS_TEXTURE)
+CANYON_ROCK_SSBUMP = ssbump_texture_name(CANYON_ROCK_TEXTURE)
+EARTH_SSBUMP = ssbump_texture_name(EARTH_TEXTURE)
+COAST_ROCK_SSBUMP = ssbump_texture_name(COAST_ROCK_TEXTURE)
+COAST_SAND_SSBUMP = ssbump_texture_name(COAST_SAND_TEXTURE)
+ALPINE_SNOW_SSBUMP = ssbump_texture_name(ALPINE_SNOW_TEXTURE)
+ALPINE_ROCK_SSBUMP = ssbump_texture_name(ALPINE_ROCK_TEXTURE)
+ALPINE_ROAD_SSBUMP = ssbump_texture_name(ALPINE_ROAD_TEXTURE)
+MESA_FLOOR_SSBUMP = ssbump_texture_name(MESA_FLOOR_TEXTURE)
+MESA_CLIFF_SSBUMP = ssbump_texture_name(MESA_CLIFF_TEXTURE)
+MESA_ROAD_SSBUMP = ssbump_texture_name(MESA_ROAD_TEXTURE)
 
 # ``size`` keeps the texel density of the stock texture at twice its repeat distance (1280 HU vs 640 HU).
+# Natural outdoor albedos & isotropic macro patches are calibrated against gm_fork's dark rich
+# forest-floor/granite baseline so HDR daylight stays grounded and free of mid-distance grid tiling.
 SYNTHESIZED_TEXTURES: dict[str, SynthesizedTexture] = {
-    GRASS_TEXTURE: SynthesizedTexture("johnshandy/world/isle_hilltopgrass01", 4096, 5, 3.0, 7),
-    CANYON_ROCK_TEXTURE: SynthesizedTexture(
-        "generic/l04/l04_cliff_a01", 4096, 5, 7.0, 3, detail_source="silk/silk_rock_04a", magnify=2
+    GRASS_TEXTURE: SynthesizedTexture(
+        "johnshandy/world/isle_hilltopgrass01", 4096, 5, 3.0, 7,
+        tint=(0.82, 0.85, 0.90), macro_luma_amp=0.22, macro_hue_amp=0.10, micro_contrast=0.14, ssbump_strength=1.5,
     ),
-    EARTH_TEXTURE: SynthesizedTexture("generic/l01/l01_earth_01", 2048, 5, 3.0, 13),
-    COAST_ROCK_TEXTURE: SynthesizedTexture("johnshandy/world/keefrock07", 2048, 4, 6.0, 17),
-    COAST_SAND_TEXTURE: SynthesizedTexture("johnshandy/world/keefsand01", 2048, 5, 3.0, 19),
-    ALPINE_SNOW_TEXTURE: SynthesizedTexture("common/emp_snow/snowfloor003b", 1024, 5, 3.0, 29),
-    ALPINE_ROCK_TEXTURE: SynthesizedTexture("maps/emp_chain/silk_rock9bb", 4096, 4, 6.0, 31),
-    ALPINE_ROAD_TEXTURE: SynthesizedTexture("common/road/roadfloor06", 2048, 5, 3.5, 37),
-    MESA_FLOOR_TEXTURE: SynthesizedTexture("nature/ground/ground_dirt_pebbles", 4096, 5, 3.5, 41),
-    MESA_CLIFF_TEXTURE: SynthesizedTexture("nature/cliff/stone_cliff_colorado", 4096, 4, 6.0, 43),
-    MESA_ROAD_TEXTURE: SynthesizedTexture("silk/silk_ground_06b", 4096, 5, 3.0, 47),
+    CANYON_ROCK_TEXTURE: SynthesizedTexture(
+        "generic/l04/l04_cliff_a01", 4096, 5, 7.0, 3,
+        detail_source="silk/silk_rock_04a", magnify=2,
+        tint=(1.0, 1.0, 1.0), macro_luma_amp=0.0, macro_hue_amp=0.0, micro_contrast=0.0, ssbump_strength=2.8,
+    ),
+    EARTH_TEXTURE: SynthesizedTexture(
+        "generic/l01/l01_earth_01", 2048, 5, 3.0, 13,
+        tint=(0.96, 0.94, 0.90), macro_luma_amp=0.20, macro_hue_amp=0.07, micro_contrast=0.15, ssbump_strength=2.0,
+    ),
+    COAST_ROCK_TEXTURE: SynthesizedTexture(
+        "johnshandy/world/keefrock07", 2048, 4, 6.0, 17,
+        tint=(0.76, 0.78, 0.80), macro_luma_amp=0.24, macro_hue_amp=0.06, micro_contrast=0.20, ssbump_strength=2.8,
+    ),
+    COAST_SAND_TEXTURE: SynthesizedTexture(
+        "johnshandy/world/keefsand01", 2048, 5, 3.0, 19,
+        tint=(0.82, 0.81, 0.79), macro_luma_amp=0.16, macro_hue_amp=0.05, micro_contrast=0.10, ssbump_strength=1.3,
+    ),
+    ALPINE_SNOW_TEXTURE: SynthesizedTexture(
+        "common/emp_snow/snowfloor003b", 1024, 5, 3.0, 29,
+        tint=(0.93, 0.95, 0.98), macro_luma_amp=0.14, macro_hue_amp=0.03, micro_contrast=0.08, ssbump_strength=1.2,
+    ),
+    ALPINE_ROCK_TEXTURE: SynthesizedTexture(
+        "maps/emp_chain/silk_rock9bb", 4096, 4, 6.0, 31,
+        tint=(0.82, 0.84, 0.87), macro_luma_amp=0.24, macro_hue_amp=0.05, micro_contrast=0.22, ssbump_strength=2.8,
+    ),
+    ALPINE_ROAD_TEXTURE: SynthesizedTexture(
+        "common/road/roadfloor06", 2048, 5, 3.5, 37,
+        tint=(0.92, 0.93, 0.95), macro_luma_amp=0.18, macro_hue_amp=0.04, micro_contrast=0.14, ssbump_strength=1.8,
+    ),
+    MESA_FLOOR_TEXTURE: SynthesizedTexture(
+        "nature/ground/ground_dirt_pebbles", 4096, 5, 3.5, 41,
+        tint=(0.84, 0.81, 0.78), macro_luma_amp=0.26, macro_hue_amp=0.11, micro_contrast=0.16, ssbump_strength=1.9,
+    ),
+    MESA_CLIFF_TEXTURE: SynthesizedTexture(
+        "nature/cliff/stone_cliff_colorado", 4096, 4, 6.0, 43,
+        tint=(0.86, 0.81, 0.77), macro_luma_amp=0.24, macro_hue_amp=0.08, micro_contrast=0.20, ssbump_strength=2.8,
+    ),
+    MESA_ROAD_TEXTURE: SynthesizedTexture(
+        "silk/silk_ground_06b", 4096, 5, 3.0, 47,
+        tint=(0.88, 0.86, 0.83), macro_luma_amp=0.20, macro_hue_amp=0.07, micro_contrast=0.14, ssbump_strength=1.9,
+    ),
+}
+
+SYNTHESIZED_SSBUMP_TO_ALBEDO: dict[str, str] = {
+    ssbump_texture_name(name): name for name in SYNTHESIZED_TEXTURES
 }
 
 ReadFile = Callable[[str], bytes | None]
@@ -237,9 +401,11 @@ def synthesized_cache_filename(
 
     hasher = hashlib.sha256()
     hasher.update(
-        f"{name}|{recipe.source}|{recipe.size}|{recipe.cells}|{recipe.sharpness:.4f}|{recipe.seed}|{recipe.magnify}".encode(
-            "utf-8"
-        )
+        (
+            f"{name}|{recipe.source}|{recipe.size}|{recipe.cells}|{recipe.sharpness:.4f}|{recipe.seed}|{recipe.magnify}"
+            f"|{recipe.tint}|{recipe.macro_luma_amp:.4f}|{recipe.macro_hue_amp:.4f}|{recipe.micro_contrast:.4f}"
+            f"|{recipe.ssbump_strength:.4f}"
+        ).encode("utf-8")
     )
     hasher.update(struct.pack("<Q", len(source_bytes)))
     hasher.update(source_bytes)
@@ -281,25 +447,71 @@ def synthesize_texture_rgb(name: str, read_file: ReadFile, *, max_size: int | No
         if detail is None:
             return None
         rgb = grade_canyon_rock(rgb, detail, seed=recipe.seed + 101)
+    elif recipe.tint != (1.0, 1.0, 1.0) or recipe.macro_luma_amp > 0.0 or recipe.micro_contrast > 0.0:
+        rgb = grade_terrain_albedo(
+            rgb,
+            seed=recipe.seed + 101,
+            tint=recipe.tint,
+            macro_luma_amp=recipe.macro_luma_amp,
+            macro_hue_amp=recipe.macro_hue_amp,
+            micro_contrast=recipe.micro_contrast,
+        )
     return np.round(np.clip(rgb, 0.0, 255.0)).astype(np.uint8)
 
 
+def synthesize_ssbump_rgb(
+    ssbump_name: str,
+    read_file: ReadFile,
+    *,
+    albedo_rgb: np.ndarray | None = None,
+    out_size: int = 1024,
+) -> np.ndarray | None:
+    """Return uint8 Source-2013 ``$ssbump 1`` RGB pixels for ``ssbump_name``."""
+
+    albedo_name = SYNTHESIZED_SSBUMP_TO_ALBEDO.get(ssbump_name)
+    if albedo_name is None:
+        return None
+    recipe = SYNTHESIZED_TEXTURES[albedo_name]
+    source_rgb = albedo_rgb
+    if source_rgb is None:
+        source_rgb = synthesize_texture_rgb(albedo_name, read_file, max_size=max(out_size, 1024))
+    if source_rgb is None:
+        return None
+    return compute_ssbump_from_albedo(source_rgb, strength=recipe.ssbump_strength, out_size=out_size)
+
+
 __all__ = [
+    "ALPINE_ROAD_SSBUMP",
     "ALPINE_ROAD_TEXTURE",
+    "ALPINE_ROCK_SSBUMP",
     "ALPINE_ROCK_TEXTURE",
+    "ALPINE_SNOW_SSBUMP",
     "ALPINE_SNOW_TEXTURE",
+    "CANYON_ROCK_SSBUMP",
     "CANYON_ROCK_TEXTURE",
+    "COAST_ROCK_SSBUMP",
     "COAST_ROCK_TEXTURE",
+    "COAST_SAND_SSBUMP",
     "COAST_SAND_TEXTURE",
+    "EARTH_SSBUMP",
     "EARTH_TEXTURE",
+    "GRASS_SSBUMP",
     "GRASS_TEXTURE",
+    "MESA_CLIFF_SSBUMP",
     "MESA_CLIFF_TEXTURE",
+    "MESA_FLOOR_SSBUMP",
     "MESA_FLOOR_TEXTURE",
+    "MESA_ROAD_SSBUMP",
     "MESA_ROAD_TEXTURE",
+    "SYNTHESIZED_SSBUMP_TO_ALBEDO",
     "SYNTHESIZED_TEXTURES",
     "SynthesizedTexture",
+    "compute_ssbump_from_albedo",
     "encode_vtf_dxt1_mipmapped",
     "grade_canyon_rock",
+    "grade_terrain_albedo",
+    "ssbump_texture_name",
+    "synthesize_ssbump_rgb",
     "synthesize_texture_rgb",
     "synthesize_tile",
     "synthesized_cache_filename",

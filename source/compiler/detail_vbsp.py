@@ -20,15 +20,17 @@ import tempfile
 
 from .errors import CompileRequestError
 from .fs_utils import atomic_replace, safe_unlink
+from ..skybox_detailsprites import SKYBOX_TREES_DETAIL_TYPE, SKYBOX_TREE_SPRITE_SLOTS
 
 DETAIL_VBSP_NAME = "detail_tg.vbsp"
 # %detailtype names referenced by generated grass/valley blend materials.
 DETAIL_TYPE_NAMES = ("grass02c", "tropicvendetta_grass01", "auto_grass_profile")
 # VBSP places area * density * 1e-6 samples per face and aborts at 65,535 props (64K max!).
 # 120 targets lush meadow grass & wildflowers while leaving generous headroom on standard maps;
-# larger grass expanses are automatically scaled down to stay within DETAIL_PROP_SAFE_BUDGET.
+# larger grass expanses (and 3D-skybox forest slopes) are scaled down to stay under budget.
 DETAIL_DENSITY = 120
-DETAIL_PROP_SAFE_BUDGET = 45_000
+DETAIL_PROP_SAFE_BUDGET = 48_000
+SKYBOX_TREES_DENSITY = 1400
 DETAIL_SPRITE_SIZE_HU = (48, 24)
 # Verified sprite entries on the official Empires 1024x1024 detail/detailsprites sheet (512px ref):
 # (x, y, w_px, h_px, world_w_hu, world_h_hu, rand_scale, amount, orientation)
@@ -86,6 +88,8 @@ _ROW_RE = re.compile(r'"row\d+"\s+"([^"]*)"')
 _GRASS_GROUP1_WEIGHT = sum(spec[7] for spec in DETAIL_MEADOW_MODELS)
 _GRASS_GROUP2_WEIGHT = sum(spec[7] for spec in DETAIL_EDGE_MODELS)
 _MESA_GROUP1_WEIGHT = sum(spec[7] for spec in DETAIL_MESA_SCRUB_MODELS)
+_SKYBOX_TREE_GROUP1_WEIGHT = sum(spec[7] for spec in SKYBOX_TREE_SPRITE_SLOTS)
+_SKYBOX_TREE_GROUP2_WEIGHT = _SKYBOX_TREE_GROUP1_WEIGHT * 0.45
 
 
 def _quad_area_from_plane(plane_match: re.Match[str]) -> float:
@@ -127,17 +131,29 @@ def _detail_weight_from_alphas(alpha_values: list[float], *, is_mesa: bool) -> f
     return total / len(alpha_values)
 
 
+def _skybox_tree_weight_from_alphas(alpha_values: list[float]) -> float:
+    """Estimate VBSP's emitted-sprite fraction for ``tg_skybox_trees`` on 3D-skybox slopes."""
+
+    if not alpha_values:
+        return _SKYBOX_TREE_GROUP1_WEIGHT
+    total = 0.0
+    for raw in alpha_values:
+        a = raw / 255.0
+        if a < 0.175:
+            total += _SKYBOX_TREE_GROUP1_WEIGHT
+        elif a < 0.475:
+            total += _SKYBOX_TREE_GROUP2_WEIGHT
+    return total / len(alpha_values)
+
+
 def estimate_vmf_detail_props(
     vmf_text: str,
     *,
     grass_density: float = DETAIL_DENSITY,
     mesa_density: float = MESA_SCRUB_DENSITY,
+    skybox_tree_density: float = SKYBOX_TREES_DENSITY,
 ) -> float:
-    """Estimate total detail sprites VBSP will emit on playable displacements in ``vmf_text``.
-
-    Excludes 3D-skybox displacements (``_skybox3d`` / ``skybox`` materials or no-collision
-    skybox displacement flags ``14``) and non-terrain tool materials.
-    """
+    """Estimate total detail sprites VBSP will emit across playable AND 3D-skybox displacements."""
 
     if not vmf_text or "dispinfo" not in vmf_text:
         return 0.0
@@ -175,15 +191,15 @@ def estimate_vmf_detail_props(
         if mat_match is None:
             continue
         mat_lower = mat_match.group(1).strip().lower()
-        if (
-            "skybox" in mat_lower
-            or mat_lower.startswith("tools/")
-            or "water" in mat_lower
-        ):
+        if mat_lower.startswith("tools/") or "water" in mat_lower:
+            continue
+
+        is_skybox_forest = "skybox3d_forest" in mat_lower
+        if "skybox" in mat_lower and not is_skybox_forest:
             continue
 
         flags_match = _FLAGS_RE.search(disp_block[:512])
-        if flags_match is not None and (int(flags_match.group(1)) & 14) == 14:
+        if not is_skybox_forest and flags_match is not None and (int(flags_match.group(1)) & 14) == 14:
             continue
 
         plane_match = _PLANE_RE.search(header)
@@ -206,10 +222,14 @@ def estimate_vmf_detail_props(
                         except ValueError:
                             continue
 
-        is_mesa = "mesa" in mat_lower
-        weight = _detail_weight_from_alphas(alpha_values, is_mesa=is_mesa)
-        density = float(mesa_density if is_mesa else grass_density)
-        expected += area * weight * density * 1e-6
+        if is_skybox_forest:
+            weight = _skybox_tree_weight_from_alphas(alpha_values)
+            expected += area * weight * float(skybox_tree_density) * 1e-6
+        else:
+            is_mesa = "mesa" in mat_lower
+            weight = _detail_weight_from_alphas(alpha_values, is_mesa=is_mesa)
+            density = float(mesa_density if is_mesa else grass_density)
+            expected += area * weight * density * 1e-6
 
     return expected
 
@@ -270,6 +290,36 @@ def mesa_scrub_block(name: str = MESA_SCRUB_DETAIL_TYPE, *, density_scale: float
     )
 
 
+def _format_skybox_tree_models(amount_scale: float = 1.0) -> str:
+    return "".join(
+        f'\t\t\tModel{number}\n\t\t\t{{\n'
+        f'\t\t\t\t"sprite" "{x} {y} {sw} {sh} 512"\n'
+        f'\t\t\t\t"spritesize" "0.5 0.08 {ww} {wh}"\n'
+        f'\t\t\t\t"spriterandomscale" "{rscale:.2f}"\n'
+        f'\t\t\t\t"detailOrientation" "2"\n'
+        f'\t\t\t\t"amount" "{amount * amount_scale:.3f}"\n'
+        f'\t\t\t\t"upright" "1"\n'
+        f'\t\t\t\t"minangle" "0"\n'
+        f'\t\t\t\t"maxangle" "45"\n'
+        f'\t\t\t}}\n'
+        for number, (x, y, sw, sh, ww, wh, rscale, amount) in enumerate(SKYBOX_TREE_SPRITE_SLOTS, start=1)
+    )
+
+
+def skybox_trees_block(name: str = SKYBOX_TREES_DETAIL_TYPE, *, density_scale: float = 1.0) -> str:
+    """1:16 conifer silhouettes across forested 3D-skybox mountain slopes (``gm_fork`` technique)."""
+
+    dense_models = _format_skybox_tree_models(1.0)
+    timberline_models = _format_skybox_tree_models(0.45)
+    density_str = _format_density(SKYBOX_TREES_DENSITY, density_scale)
+    return (
+        f'\t{name}\n\t{{\n\t\t"density" "{density_str}"\n'
+        f'\t\tGroup1\n\t\t{{\n\t\t\t"alpha" "0.0"\n{dense_models}\t\t}}\n'
+        f'\t\tGroup2\n\t\t{{\n\t\t\t"alpha" "0.35"\n{timberline_models}\t\t}}\n'
+        f'\t\tGroup3\n\t\t{{\n\t\t\t"alpha" "0.60"\n\t\t}}\n\t}}\n'
+    )
+
+
 def build_detail_vbsp(base_text: str, *, density_scale: float = 1.0) -> str:
     """Base table plus our blocks, inserted before the final closing brace."""
 
@@ -280,6 +330,7 @@ def build_detail_vbsp(base_text: str, *, density_scale: float = 1.0) -> str:
     blocks = (
         "".join(grass_block(name, density_scale=scale) for name in DETAIL_TYPE_NAMES)
         + mesa_scrub_block(MESA_SCRUB_DETAIL_TYPE, density_scale=scale)
+        + skybox_trees_block(SKYBOX_TREES_DETAIL_TYPE, density_scale=scale)
     )
     return base_text[:end] + "\n" + blocks + base_text[end:]
 

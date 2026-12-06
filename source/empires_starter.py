@@ -57,10 +57,17 @@ from core.terrain.canyon import VistaOpening, canyon_vista_openings, vista_openi
 from core.terrain.generator import endpoint_points
 from core.terrain.noise import smooth_value_noise
 from core.terrain.skybox_ring import DEFAULT_RIDGE_HEIGHT_HU, SkyboxRingSettings
+from .cliff_overlays import build_cliff_overlays
+from .environment_dressing import (
+    SOUNDSCAPE_GENERIC_OUTDOOR,
+    build_woodland_and_roadside_accents,
+    build_zone_soundscape_entities,
+)
 from .material_catalog import MaterialCatalog
-from .path_overlays import TRACK_MATERIAL, build_path_overlays
+from .path_overlays import MAX_OVERLAYS, TRACK_MATERIAL, build_path_overlays
 from .prop_catalog import build_prop_entities
 from .export import EMPIRES_TERRAIN_MATERIAL, SourceExportSettings, build_vmf_document, write_vmf_file
+from .shoreline_overlays import build_shoreline_wave_overlays
 from .size_budget import (
     LIGHTMAP_SAFE_MAX_TILE_HU,
     MapSizeBudget,
@@ -73,11 +80,20 @@ from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import VMFWriter, format_float
 from .skybox_2d import SkyboxAtmosphere, resolve_skybox_horizon_color
 from .skybox_3d import build_skybox_3d
+from .skybox_detailsprites import COMBINED_DETAIL_MATERIAL
 from .terrain_materials import (
     SEAMLESS_CLIFF_GRASS_MATERIAL,
     SEAMLESS_COAST_SAND_GRASS_MATERIAL,
     SEAMLESS_DIRT_GRASS_MATERIAL,
+    register_dynamic_terrain_material,
+    register_dynamic_terrain_vtf,
     resolve_seamless_material,
+)
+from .water_cubemap import (
+    build_wrapped_water_vmt_text,
+    generate_water_cubemap_vtf_bytes,
+    water_cubemap_texture_name,
+    water_material_name_for,
 )
 from .structures_vmf import (
     StructuresVMFPlan,
@@ -170,14 +186,16 @@ class EmpiresStarterProfile:
     ambient_light: str = DEFAULT_AMBIENT_LIGHT
     sun_pitch_degrees: float = DEFAULT_SUN_PITCH_DEGREES
     sun_yaw_degrees: float = DEFAULT_SUN_YAW_DEGREES
-    # D-140: env_sun sprite aligned with light_environment (emp_arid/emp_canyon keys).
+    # D-140: env_sun sprite + soft atmospheric glow overlay aligned with light_environment (gm_fork-inspired).
     env_sun_enabled: bool = True
-    env_sun_color: str = "255 242 198"
-    env_sun_size: int = 12
+    env_sun_color: str = "244 214 166"
+    env_sun_size: int = 20
+    env_sun_overlay_size: int = 68
+    env_sun_overlay_color: str = "96 84 68"
     fog_enabled: bool = True
     fog_color: str = "174 202 230"
-    fog_start_hu: float = 3500.0
-    fog_end_hu: float = 16000.0
+    fog_start_hu: float = 1200.0
+    fog_end_hu: float = 20000.0
     # D-139: 1:16 3D-skybox mountain/horizon ring around the map perimeter.
     # Dynamic fogstart/fogend place fogend behind the outermost 3D-skybox peaks with
     # fogmaxdensity capped in [0.68, 0.75] so distant mountains retain sunlight and rock detail.
@@ -191,11 +209,12 @@ class EmpiresStarterProfile:
     # HDR tonemapping via env_tonemap_controller + logic_auto for crisp daylight contrast without sky blowout.
     tonemap_enabled: bool = True
     tonemap_min_exposure: float = 0.78
-    tonemap_max_exposure: float = 1.16
-    tonemap_bloom_scale: float = 0.18
+    tonemap_max_exposure: float = 1.08
+    tonemap_bloom_scale: float = 0.20
     tonemap_rate: float = 0.25
-    shadow_distance_hu: float = 512.0
-    soundscape: str | None = "d1_canals.util_windgusts"
+    shadow_distance_hu: float = 128.0
+    shadow_color: str = "58 84 102"
+    soundscape: str | None = SOUNDSCAPE_GENERIC_OUTDOOR
     # D-117: decoration (trees, rocks, bushes as prop_static).  0 = none (default, entity counts of existing
     # exports unchanged); 1 = the measured baseline density of core/props.py.  ``prop_seed_offset`` re-rolls the layout.
     # D-120: the NF commander vehicle is a tall body with a central origin; official maps set it 59-152 HU (median ~86,
@@ -1520,7 +1539,7 @@ def build_empires_starter_document(
         solids=terrain_document.world.solids,
         classname=terrain_document.world.classname,
         mapversion=terrain_document.world.mapversion,
-        properties=(("skyname", profile.skyname), ("detailvbsp", DETAIL_VBSP_NAME), ("detailmaterial", "detail/detailsprites")),
+        properties=(("skyname", profile.skyname), ("detailvbsp", DETAIL_VBSP_NAME), ("detailmaterial", COMBINED_DETAIL_MATERIAL)),
     )
     # Choose valley-axis-oblique sun angles automatically when using default lighting so
     # both bases and valley floors receive warm sunlight while cliffs stay sculpted in relief.
@@ -1571,11 +1590,12 @@ def build_empires_starter_document(
                     ("pitch", format_float(effective_sun_pitch)),
                     ("angles", f"{format_float(effective_sun_pitch)} {format_float(effective_sun_yaw)} 0"),
                     ("rendercolor", profile.env_sun_color),
+                    ("HDRColorScale", "1.0"),
                     ("size", str(profile.env_sun_size)),
                     ("material", "sprites/light_glow02_add_noz.spr"),
                     ("overlaymaterial", "sprites/light_glow02_add_noz.spr"),
-                    ("overlaysize", "-1"),
-                    ("overlaycolor", "0 0 0"),
+                    ("overlaysize", str(profile.env_sun_overlay_size)),
+                    ("overlaycolor", profile.env_sun_overlay_color),
                 ),
             )
         )
@@ -1685,7 +1705,7 @@ def build_empires_starter_document(
                 ("targetname", "shadow_control"),
                 ("origin", "0 0 192"),
                 ("angles", f"{format_float(shadow_pitch)} {format_float(effective_sun_yaw)} 0"),
-                ("color", "118 128 142"),
+                ("color", profile.shadow_color),
                 ("distance", format_float(profile.shadow_distance_hu)),
             ),
         )
@@ -1967,6 +1987,58 @@ def build_empires_starter_document(
         )
         entities.extend(dressing.entities)
         prop_count += sum(1 for entity in dressing.entities if entity.classname == "prop_static")
+
+        # Cliff weathering overlays & animated surf wave overlays (strictly within Source's 512 overlay cap,
+        # leaving headroom for skyboxfade horizon vignette overlays).
+        overlay_count = sum(1 for entity in entities if entity.classname == "info_overlay")
+        overlay_headroom = max(0, (MAX_OVERLAYS - 16) - overlay_count)
+        if terrain_result.water_level_hu is not None and overlay_headroom > 0:
+            shore_overlays = build_shoreline_wave_overlays(
+                field,
+                terrain_result.water_level_hu,
+                world.solids,
+                ids,
+                max_overlays=min(64, overlay_headroom),
+            )
+            entities.extend(shore_overlays)
+            overlay_headroom -= len(shore_overlays)
+        if overlay_headroom > 0:
+            cliff_overlays = build_cliff_overlays(
+                project_state,
+                field,
+                world.solids,
+                ids,
+                ecology=lprofile.ecology,
+                water_level_hu=terrain_result.water_level_hu,
+                max_overlays=min(84, overlay_headroom),
+            )
+            entities.extend(cliff_overlays)
+
+        # Subtle woodland fallen logs & scenic outer roadside wooden fences (respecting MAX_EXPORT_STATIC_PROPS).
+        accent_budget = min(32, max(0, (MAX_EXPORT_STATIC_PROPS - 400) - prop_count))
+        if accent_budget > 0:
+            accents = build_woodland_and_roadside_accents(
+                project_state,
+                field,
+                placements_props,
+                ids,
+                ecology=lprofile.ecology,
+                water_level_hu=terrain_result.water_level_hu,
+                max_accents=accent_budget,
+            )
+            entities.extend(accents)
+            prop_count += sum(1 for entity in accents if entity.classname == "prop_static")
+
+        # Spatial zone soundscapes (high-altitude wind, shoreline surf, forest birds) complementing global fallback.
+        zone_soundscapes = build_zone_soundscape_entities(
+            field,
+            ids=ids,
+            ecology=lprofile.ecology,
+            water_level_hu=terrain_result.water_level_hu,
+            tree_placements=placements_props,
+            base_soundscape=None,  # global fallback already emitted above
+        )
+        entities.extend(zone_soundscapes)
     visgroups: tuple[Visgroup, ...] = ()
     skybox_disp_count = 0
     vis_opt_plan: VisOptimizationPlan | None = None
@@ -1987,8 +2059,24 @@ def build_empires_starter_document(
         prop_count += struct_res.prop_count
     water_solids: tuple = ()
     water_clip_solids: tuple = ()
-    water_material = lprofile.default_water_material or DEFAULT_WATER_MATERIAL
+    base_water_material = lprofile.default_water_material or DEFAULT_WATER_MATERIAL
+    water_material = base_water_material
     if terrain_result.water_level_hu is not None:
+        # Wrap water with a packed sky-tinted generic cubemap VTF (gm_fork water.vmt technique)
+        # so both expensive and distant cheap water reflect the sky cleanly with zero buildcubemaps.
+        from core.skybox_settings import parse_rgb as _parse_water_rgb
+
+        water_material = water_material_name_for(base_water_material, effective_fog_color)
+        cubemap_name = water_cubemap_texture_name(effective_fog_color)
+        wr, wg, wb = _parse_water_rgb(effective_fog_color)
+        register_dynamic_terrain_material(
+            water_material,
+            build_wrapped_water_vmt_text(base_water_material, effective_fog_color),
+        )
+        register_dynamic_terrain_vtf(
+            cubemap_name,
+            lambda _r=wr, _g=wg, _b=wb: generate_water_cubemap_vtf_bytes(_r, _g, _b),
+        )
         water_geo = build_water_geometry(
             field,
             terrain_result.water_level_hu,
@@ -2042,6 +2130,7 @@ def build_empires_starter_document(
                     ring_settings=sky_ring_settings,
                     openings=vista_openings,
                     include_props=float(profile.prop_density) > 0.0 and lprofile.ecology != "arid_mesa",
+                    include_horizon_fade=float(profile.prop_density) > 0.0,
                     catalog=catalog,
                     water_level_hu=terrain_result.water_level_hu,
                     open_water_edges=terrain_result.open_water_edges,
@@ -2064,6 +2153,8 @@ def build_empires_starter_document(
                 else skybox_3d.sky_camera
             )
             entities.append(synced_sky_camera)
+            if skybox_3d.fade_overlays:
+                entities.extend(skybox_3d.fade_overlays)
             if skybox_3d.prop_entities:
                 remaining_static_budget = max(0, MAX_EXPORT_STATIC_PROPS - prop_count)
                 skybox_props = skybox_3d.prop_entities[:remaining_static_budget]

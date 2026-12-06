@@ -29,19 +29,33 @@ from typing import TYPE_CHECKING
 from .compiler.errors import CompileRequestError
 from .material_catalog import vmt_parameters, vmt_shader
 from .texture_synthesis import (
+    ALPINE_ROAD_SSBUMP,
     ALPINE_ROAD_TEXTURE,
+    ALPINE_ROCK_SSBUMP,
     ALPINE_ROCK_TEXTURE,
+    ALPINE_SNOW_SSBUMP,
     ALPINE_SNOW_TEXTURE,
+    CANYON_ROCK_SSBUMP,
     CANYON_ROCK_TEXTURE,
+    COAST_ROCK_SSBUMP,
     COAST_ROCK_TEXTURE,
+    COAST_SAND_SSBUMP,
     COAST_SAND_TEXTURE,
+    EARTH_SSBUMP,
     EARTH_TEXTURE,
+    GRASS_SSBUMP,
     GRASS_TEXTURE,
+    MESA_CLIFF_SSBUMP,
     MESA_CLIFF_TEXTURE,
+    MESA_FLOOR_SSBUMP,
     MESA_FLOOR_TEXTURE,
+    MESA_ROAD_SSBUMP,
     MESA_ROAD_TEXTURE,
+    SYNTHESIZED_SSBUMP_TO_ALBEDO,
     SYNTHESIZED_TEXTURES,
+    compute_ssbump_from_albedo,
     encode_vtf_dxt1_mipmapped,
+    synthesize_ssbump_rgb,
     synthesize_texture_rgb,
     synthesized_cache_filename,
     synthesized_texture_cache_dir,
@@ -51,6 +65,16 @@ from .procedural_textures import (
     country_dirt_track_vmt_text,
     country_dirt_track_vtf_bytes,
 )
+from .skybox_detailsprites import (
+    COMBINED_DETAIL_MATERIAL,
+    SKYBOX_TREES_DETAIL_TYPE,
+    build_combined_detail_sprites_vtf_bytes,
+    combined_detail_vmt_text,
+)
+
+# Verified Empires VPK blend-modulation masks for crisp organic rock/grass/dirt/snow transition edges.
+DEFAULT_BLEND_MODULATE_TEXTURE = "nature/terrain/blend_dirt_rock_genericmodulate"
+SNOW_BLEND_MODULATE_TEXTURE = "common/emp_snow/snowblendtexture"
 
 if TYPE_CHECKING:
     from .material_catalog import MaterialCatalog
@@ -59,12 +83,15 @@ ORIGINAL_CLIFF_GRASS_MATERIAL = "generic/l01/blend_rocklayered01grass_01"
 LEGACY_STOCK_SKYBOX_MATERIAL = "generic/l01/blend_rocklayered01grass_01skybox"
 SEAMLESS_CLIFF_GRASS_MATERIAL = "terrain_generator/blend_rocklayered01grass_01_seamless"
 SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL = "terrain_generator/blend_rocklayered01grass_01_skybox3d"
+SEAMLESS_CLIFF_GRASS_SKYBOX_FOREST_MATERIAL = "terrain_generator/blend_rocklayered01grass_01_skybox3d_forest"
 SEAMLESS_DIRT_GRASS_MATERIAL = "terrain_generator/blend_dirt01grass_01_seamless"
 SEAMLESS_COAST_ROCK_GRASS_MATERIAL = "terrain_generator/blend_coast_rock_grass_seamless"
 SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL = "terrain_generator/blend_coast_rock_grass_skybox3d"
+SEAMLESS_COAST_ROCK_GRASS_SKYBOX_FOREST_MATERIAL = "terrain_generator/blend_coast_rock_grass_skybox3d_forest"
 SEAMLESS_COAST_SAND_GRASS_MATERIAL = "terrain_generator/blend_coast_sand_grass_seamless"
 SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL = "terrain_generator/blend_alpine_snow_rock_seamless"
 SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL = "terrain_generator/blend_alpine_snow_rock_skybox3d"
+SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_FOREST_MATERIAL = "terrain_generator/blend_alpine_snow_rock_skybox3d_forest"
 SEAMLESS_ALPINE_SNOW_ROAD_MATERIAL = "terrain_generator/blend_alpine_snow_road_seamless"
 SEAMLESS_MESA_CLIFF_DIRT_MATERIAL = "terrain_generator/blend_mesa_cliff_dirt_seamless"
 SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL = "terrain_generator/blend_mesa_cliff_dirt_skybox3d"
@@ -97,13 +124,17 @@ SEAMLESS_SKYBOX_3D_SCALE = SEAMLESS_CLIFF_GRASS_SCALE * SKYBOX_3D_TEXTURE_SCALE
 
 
 def seamless_cliff_grass_vmt_text() -> str:
-    """Return the Source-2013-safe ``$seamless_scale`` WorldVertexTransition VMT."""
+    """Return the Source-2013-safe ``$seamless_scale`` + ``$ssbump 1`` WorldVertexTransition VMT."""
 
     return (
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$bumpmap" "{GRASS_SSBUMP}"\n'
         f'\t"$basetexture2" "{CANYON_ROCK_TEXTURE}"\n'
+        f'\t"$bumpmap2" "{CANYON_ROCK_SSBUMP}"\n'
+        f'\t"$blendmodulatetexture" "{DEFAULT_BLEND_MODULATE_TEXTURE}"\n'
+        '\t"$ssbump" "1"\n'
         f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "tropicvendetta_grass01"\n'
         '\t"$surfaceprop" "grass"\n'
@@ -115,17 +146,21 @@ def seamless_cliff_grass_vmt_text() -> str:
 
 
 def seamless_dirt_grass_vmt_text() -> str:
-    """Return a shader-matched ``$seamless_scale`` grass/dirt VMT for base aprons & road beds.
+    """Return a shader-matched ``$seamless_scale`` + ``$ssbump 1`` grass/dirt VMT for base aprons & road beds.
 
-    Shares the exact ``$basetexture``, ``$seamless_scale``, and shader flags (no ``$bumpmap``/``$detail``)
-    with ``seamless_cliff_grass_vmt_text()`` so flat grass tile boundaries have zero lighting seam.
+    Shares the exact ``$basetexture``, ``$bumpmap``, ``$ssbump``, ``$blendmodulatetexture``, and
+    ``$seamless_scale`` with ``seamless_cliff_grass_vmt_text()`` so flat grass tile boundaries have zero seam.
     """
 
     return (
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$bumpmap" "{GRASS_SSBUMP}"\n'
         f'\t"$basetexture2" "{EARTH_TEXTURE}"\n'
+        f'\t"$bumpmap2" "{EARTH_SSBUMP}"\n'
+        f'\t"$blendmodulatetexture" "{DEFAULT_BLEND_MODULATE_TEXTURE}"\n'
+        '\t"$ssbump" "1"\n'
         f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "tropicvendetta_grass01"\n'
         '\t"$surfaceprop" "grass"\n'
@@ -137,13 +172,17 @@ def seamless_dirt_grass_vmt_text() -> str:
 
 
 def seamless_coast_rock_grass_vmt_text() -> str:
-    """Seamless coastal lush-grass (alpha 0) to grey coastal cliff rock (alpha 1) blend."""
+    """Seamless coastal lush-grass (alpha 0) to grey coastal cliff rock (alpha 1) blend with SSBump."""
 
     return (
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$bumpmap" "{GRASS_SSBUMP}"\n'
         f'\t"$basetexture2" "{COAST_ROCK_TEXTURE}"\n'
+        f'\t"$bumpmap2" "{COAST_ROCK_SSBUMP}"\n'
+        f'\t"$blendmodulatetexture" "{DEFAULT_BLEND_MODULATE_TEXTURE}"\n'
+        '\t"$ssbump" "1"\n'
         f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "tropicvendetta_grass01"\n'
         '\t"$surfaceprop" "grass"\n'
@@ -155,9 +194,9 @@ def seamless_coast_rock_grass_vmt_text() -> str:
 
 
 def seamless_coast_sand_grass_vmt_text() -> str:
-    """Seamless coastal lush-grass (alpha 0) to golden beach sand (alpha 1) blend.
+    """Seamless coastal lush-grass (alpha 0) to golden beach sand (alpha 1) blend with SSBump.
 
-    Shares the exact ``$basetexture`` (``isle_hilltopgrass01``) and ``$seamless_scale``
+    Shares the exact ``$basetexture``, ``$bumpmap``, ``$ssbump``, and ``$seamless_scale``
     with :func:`seamless_coast_rock_grass_vmt_text` so beach tiles blend invisibly into
     inland hills with zero hard tile edges.
     """
@@ -166,7 +205,11 @@ def seamless_coast_sand_grass_vmt_text() -> str:
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
+        f'\t"$bumpmap" "{GRASS_SSBUMP}"\n'
         f'\t"$basetexture2" "{COAST_SAND_TEXTURE}"\n'
+        f'\t"$bumpmap2" "{COAST_SAND_SSBUMP}"\n'
+        f'\t"$blendmodulatetexture" "{DEFAULT_BLEND_MODULATE_TEXTURE}"\n'
+        '\t"$ssbump" "1"\n'
         f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "tropicvendetta_grass01"\n'
         '\t"$surfaceprop" "grass"\n'
@@ -178,13 +221,17 @@ def seamless_coast_sand_grass_vmt_text() -> str:
 
 
 def seamless_alpine_snow_rock_vmt_text() -> str:
-    """Seamless alpine snow (alpha 0) to dark alpine granite rock (alpha 1) blend."""
+    """Seamless alpine snow (alpha 0) to dark alpine granite rock (alpha 1) blend with SSBump."""
 
     return (
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{ALPINE_SNOW_TEXTURE}"\n'
+        f'\t"$bumpmap" "{ALPINE_SNOW_SSBUMP}"\n'
         f'\t"$basetexture2" "{ALPINE_ROCK_TEXTURE}"\n'
+        f'\t"$bumpmap2" "{ALPINE_ROCK_SSBUMP}"\n'
+        f'\t"$blendmodulatetexture" "{SNOW_BLEND_MODULATE_TEXTURE}"\n'
+        '\t"$ssbump" "1"\n'
         f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "auto_grass_profile"\n'
         '\t"$surfaceprop" "snow"\n'
@@ -201,7 +248,11 @@ def seamless_alpine_snow_road_vmt_text() -> str:
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{ALPINE_SNOW_TEXTURE}"\n'
+        f'\t"$bumpmap" "{ALPINE_SNOW_SSBUMP}"\n'
         f'\t"$basetexture2" "{ALPINE_ROAD_TEXTURE}"\n'
+        f'\t"$bumpmap2" "{ALPINE_ROAD_SSBUMP}"\n'
+        f'\t"$blendmodulatetexture" "{SNOW_BLEND_MODULATE_TEXTURE}"\n'
+        '\t"$ssbump" "1"\n'
         f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "auto_grass_profile"\n'
         '\t"$surfaceprop" "snow"\n'
@@ -218,7 +269,11 @@ def seamless_mesa_cliff_dirt_vmt_text() -> str:
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{MESA_FLOOR_TEXTURE}"\n'
+        f'\t"$bumpmap" "{MESA_FLOOR_SSBUMP}"\n'
         f'\t"$basetexture2" "{MESA_CLIFF_TEXTURE}"\n'
+        f'\t"$bumpmap2" "{MESA_CLIFF_SSBUMP}"\n'
+        f'\t"$blendmodulatetexture" "{DEFAULT_BLEND_MODULATE_TEXTURE}"\n'
+        '\t"$ssbump" "1"\n'
         f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "auto_mesa_scrub"\n'
         '\t"$surfaceprop" "dirt"\n'
@@ -235,7 +290,11 @@ def seamless_mesa_dirt_road_vmt_text() -> str:
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{MESA_FLOOR_TEXTURE}"\n'
+        f'\t"$bumpmap" "{MESA_FLOOR_SSBUMP}"\n'
         f'\t"$basetexture2" "{MESA_ROAD_TEXTURE}"\n'
+        f'\t"$bumpmap2" "{MESA_ROAD_SSBUMP}"\n'
+        f'\t"$blendmodulatetexture" "{DEFAULT_BLEND_MODULATE_TEXTURE}"\n'
+        '\t"$ssbump" "1"\n'
         f'\t"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"\n'
         '\t"%detailtype" "auto_mesa_scrub"\n'
         '\t"$surfaceprop" "dirt"\n'
@@ -245,21 +304,22 @@ def seamless_mesa_dirt_road_vmt_text() -> str:
     )
 
 
-def seamless_cliff_grass_skybox_vmt_text() -> str:
+def seamless_cliff_grass_skybox_vmt_text(*, with_forest_detail: bool = False) -> str:
     """Shader-identical 1:16 3D-skybox twin of :func:`seamless_cliff_grass_vmt_text`.
 
-    Uses the exact same ``$basetexture``, ``$basetexture2``, and Source-2013 ``$seamless_scale``
-    triplanar shader (scaled by 16x for 1:16 skybox coordinates) without ``%detailtype``,
-    ``$bumpmap``, or ``WorldVertexTransition_HDR_DX9`` ``detail/detailhdr`` wash-out, so the
-    3D skybox mountains match the main canyon walls seamlessly in color, scale, and lighting.
+    Ring 1 (close to bases) and submerged ocean tiles omit ``%detailtype`` so real 3D skybox models
+    stay crisp and ocean floors never spawn trees; dry Ring 2/3 mountain flanks opt into
+    ``with_forest_detail=True`` for distant pine-forest silhouettes (``gm_fork`` technique).
     """
 
+    detail_line = f'\t"%detailtype" "{SKYBOX_TREES_DETAIL_TYPE}"\n' if with_forest_detail else ""
     return (
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
         f'\t"$basetexture2" "{CANYON_ROCK_TEXTURE}"\n'
         f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
+        f"{detail_line}"
         '\t"$surfaceprop" "grass"\n'
         '\t"$surfaceprop2" "boulder"\n'
         '\t"%tooltexture" "Generic/L01/L01_grass_01"\n'
@@ -268,15 +328,17 @@ def seamless_cliff_grass_skybox_vmt_text() -> str:
     )
 
 
-def seamless_coast_rock_grass_skybox_vmt_text() -> str:
+def seamless_coast_rock_grass_skybox_vmt_text(*, with_forest_detail: bool = False) -> str:
     """Shader-identical 1:16 3D-skybox twin of :func:`seamless_coast_rock_grass_vmt_text`."""
 
+    detail_line = f'\t"%detailtype" "{SKYBOX_TREES_DETAIL_TYPE}"\n' if with_forest_detail else ""
     return (
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{GRASS_TEXTURE}"\n'
         f'\t"$basetexture2" "{COAST_ROCK_TEXTURE}"\n'
         f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
+        f"{detail_line}"
         '\t"$surfaceprop" "grass"\n'
         '\t"$surfaceprop2" "boulder"\n'
         '\t"%tooltexture" "Generic/L01/L01_grass_01"\n'
@@ -285,15 +347,17 @@ def seamless_coast_rock_grass_skybox_vmt_text() -> str:
     )
 
 
-def seamless_alpine_snow_rock_skybox_vmt_text() -> str:
+def seamless_alpine_snow_rock_skybox_vmt_text(*, with_forest_detail: bool = False) -> str:
     """Shader-identical 1:16 3D-skybox twin of :func:`seamless_alpine_snow_rock_vmt_text`."""
 
+    detail_line = f'\t"%detailtype" "{SKYBOX_TREES_DETAIL_TYPE}"\n' if with_forest_detail else ""
     return (
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{ALPINE_SNOW_TEXTURE}"\n'
         f'\t"$basetexture2" "{ALPINE_ROCK_TEXTURE}"\n'
         f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
+        f"{detail_line}"
         '\t"$surfaceprop" "snow"\n'
         '\t"$surfaceprop2" "boulder"\n'
         '\t"%keywords" "empires"\n'
@@ -319,19 +383,35 @@ def seamless_mesa_cliff_dirt_skybox_vmt_text() -> str:
 
 CUSTOM_TERRAIN_MATERIALS: dict[str, str] = {
     SEAMLESS_CLIFF_GRASS_MATERIAL: seamless_cliff_grass_vmt_text(),
-    SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL: seamless_cliff_grass_skybox_vmt_text(),
+    SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL: seamless_cliff_grass_skybox_vmt_text(with_forest_detail=False),
+    SEAMLESS_CLIFF_GRASS_SKYBOX_FOREST_MATERIAL: seamless_cliff_grass_skybox_vmt_text(with_forest_detail=True),
     SEAMLESS_DIRT_GRASS_MATERIAL: seamless_dirt_grass_vmt_text(),
     SEAMLESS_COAST_ROCK_GRASS_MATERIAL: seamless_coast_rock_grass_vmt_text(),
-    SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL: seamless_coast_rock_grass_skybox_vmt_text(),
+    SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL: seamless_coast_rock_grass_skybox_vmt_text(with_forest_detail=False),
+    SEAMLESS_COAST_ROCK_GRASS_SKYBOX_FOREST_MATERIAL: seamless_coast_rock_grass_skybox_vmt_text(with_forest_detail=True),
     SEAMLESS_COAST_SAND_GRASS_MATERIAL: seamless_coast_sand_grass_vmt_text(),
     SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL: seamless_alpine_snow_rock_vmt_text(),
-    SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL: seamless_alpine_snow_rock_skybox_vmt_text(),
+    SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL: seamless_alpine_snow_rock_skybox_vmt_text(with_forest_detail=False),
+    SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_FOREST_MATERIAL: seamless_alpine_snow_rock_skybox_vmt_text(with_forest_detail=True),
     SEAMLESS_ALPINE_SNOW_ROAD_MATERIAL: seamless_alpine_snow_road_vmt_text(),
     SEAMLESS_MESA_CLIFF_DIRT_MATERIAL: seamless_mesa_cliff_dirt_vmt_text(),
     SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL: seamless_mesa_cliff_dirt_skybox_vmt_text(),
     SEAMLESS_MESA_DIRT_ROAD_MATERIAL: seamless_mesa_dirt_road_vmt_text(),
     COUNTRY_DIRT_TRACK_MATERIAL: country_dirt_track_vmt_text(),
+    COMBINED_DETAIL_MATERIAL: combined_detail_vmt_text(),
 }
+
+_SKYBOX_FOREST_TWINS: dict[str, str] = {
+    SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL: SEAMLESS_CLIFF_GRASS_SKYBOX_FOREST_MATERIAL,
+    SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL: SEAMLESS_COAST_ROCK_GRASS_SKYBOX_FOREST_MATERIAL,
+    SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL: SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_FOREST_MATERIAL,
+}
+
+
+def skybox_forest_material_for(skybox_material: str) -> str | None:
+    """Return the Ring 2/3 forested ``%detailtype`` twin for a 3D-skybox material, or ``None`` for arid/custom."""
+
+    return _SKYBOX_FOREST_TWINS.get(_normalize_material(skybox_material))
 
 _CUSTOM_TERRAIN_VTFS = {
     COUNTRY_DIRT_TRACK_MATERIAL: country_dirt_track_vtf_bytes,
@@ -350,9 +430,20 @@ _STATIC_SKYBOX_3D_TWINS: dict[str, str] = {
     SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL: SEAMLESS_MESA_CLIFF_DIRT_SKYBOX_MATERIAL,
 }
 
-# Deterministic runtime-registered wrapper VMTs for arbitrary user-selected materials.
+# Deterministic runtime-registered wrapper VMTs and procedural VTF providers.
 _DYNAMIC_TERRAIN_MATERIALS: dict[str, str] = {}
 _DYNAMIC_SOURCE_ORIGIN: dict[str, str] = {}
+_DYNAMIC_TERRAIN_VTFS: dict[str, object] = {}
+
+
+def register_dynamic_terrain_vtf(texture_name: str, provider) -> str:
+    """Register a callable returning VTF bytes (or ``bytes``) for a dynamically created material."""
+
+    key = _normalize_material(texture_name)
+    if key.endswith(".vtf"):
+        key = key[:-4]
+    _DYNAMIC_TERRAIN_VTFS[key] = provider
+    return key
 
 
 def _all_custom_materials() -> dict[str, str]:
@@ -552,13 +643,53 @@ def custom_terrain_vtf_bytes(texture_name: str) -> bytes | None:
     key = _normalize_material(texture_name)
     if key.endswith(".vtf"):
         key = key[:-4]
-    provider = _CUSTOM_TERRAIN_VTFS.get(key)
-    return None if provider is None else provider()
+    provider = _CUSTOM_TERRAIN_VTFS.get(key) or _DYNAMIC_TERRAIN_VTFS.get(key)
+    if provider is None:
+        return None
+    return provider if isinstance(provider, (bytes, bytearray)) else provider()
+
+
+_SKYBOX_FADE_RE = re.compile(r"terrain_generator/skyboxfade_([0-9a-f]{6})")
+_WATER_WRAPPED_RE = re.compile(r"terrain_generator/water_(tropical|lake|ocean)_([0-9a-f]{6})")
+
+
+def _auto_register_stateless_materials(vmf_text: str) -> None:
+    """Register deterministic color-encoded procedural materials (``skyboxfade`` & wrapped ``water``) from VMF text."""
+
+    lowered = vmf_text.replace("\\", "/").lower()
+    for hex_rgb in sorted(set(_SKYBOX_FADE_RE.findall(lowered))):
+        r = int(hex_rgb[0:2], 16)
+        g = int(hex_rgb[2:4], 16)
+        b = int(hex_rgb[4:6], 16)
+        mat_name = f"terrain_generator/skyboxfade_{hex_rgb}"
+        if mat_name not in _DYNAMIC_TERRAIN_MATERIALS:
+            from .skybox_fade import generate_skybox_fade_vtf_bytes, skybox_fade_vmt_text
+
+            register_dynamic_terrain_material(mat_name, skybox_fade_vmt_text(f"{r} {g} {b}"))
+            register_dynamic_terrain_vtf(
+                mat_name,
+                lambda _r=r, _g=g, _b=b: generate_skybox_fade_vtf_bytes(_r, _g, _b),
+            )
+    for style, hex_rgb in sorted(set(_WATER_WRAPPED_RE.findall(lowered))):
+        r = int(hex_rgb[0:2], 16)
+        g = int(hex_rgb[2:4], 16)
+        b = int(hex_rgb[4:6], 16)
+        mat_name = f"terrain_generator/water_{style}_{hex_rgb}"
+        cubemap_name = f"terrain_generator/water_cubemap_{hex_rgb}"
+        if mat_name not in _DYNAMIC_TERRAIN_MATERIALS:
+            from .water_cubemap import build_wrapped_water_vmt_text, generate_water_cubemap_vtf_bytes
+
+            register_dynamic_terrain_material(mat_name, build_wrapped_water_vmt_text(style, f"{r} {g} {b}"))
+            register_dynamic_terrain_vtf(
+                cubemap_name,
+                lambda _r=r, _g=g, _b=b: generate_water_cubemap_vtf_bytes(_r, _g, _b),
+            )
 
 
 def referenced_custom_terrain_materials(vmf_text: str) -> tuple[str, ...]:
     """Return sorted custom terrain material names referenced inside ``vmf_text``."""
 
+    _auto_register_stateless_materials(vmf_text)
     lowered = vmf_text.replace("\\", "/").lower()
     merged = _all_custom_materials()
     return tuple(name for name in sorted(merged) if name in lowered)
@@ -605,25 +736,45 @@ def _install_synthesized_textures(
 
     from .material_catalog import MaterialCatalog, MaterialCatalogError
 
-    used = {params.get(key, "") for text in vmt_texts for params in (vmt_parameters(text),) for key in ("$basetexture", "$basetexture2")}
+    used_albedos = {
+        params.get(key, "")
+        for text in vmt_texts
+        for params in (vmt_parameters(text),)
+        for key in ("$basetexture", "$basetexture2")
+    }
+    used_ssbumps = {
+        params.get(key, "")
+        for text in vmt_texts
+        for params in (vmt_parameters(text),)
+        for key in ("$bumpmap", "$bumpmap2")
+    }
     written: list[Path] = []
     catalog: MaterialCatalog | None = None
     cache_root = synthesized_texture_cache_dir() if cache_dir is None else Path(cache_dir)
-    for name in sorted(used & set(SYNTHESIZED_TEXTURES)):
+    computed_albedo_rgb: dict[str, object] = {}
+
+    def _ensure_catalog() -> MaterialCatalog | None:
+        nonlocal catalog
+        if catalog is None:
+            try:
+                catalog = MaterialCatalog(source_game_dir if source_game_dir is not None else root_dir)
+            except MaterialCatalogError:
+                return None
+        return catalog
+
+    for name in sorted(used_albedos & set(SYNTHESIZED_TEXTURES)):
         target = root_dir / "materials" / f"{name}.vtf"
         if not target.is_file():
-            if catalog is None:
-                try:
-                    catalog = MaterialCatalog(source_game_dir if source_game_dir is not None else root_dir)
-                except MaterialCatalogError:
-                    break
+            cat = _ensure_catalog()
+            if cat is None:
+                break
             recipe = SYNTHESIZED_TEXTURES[name]
-            source_bytes = catalog.read_file(f"materials/{recipe.source}.vtf")
+            source_bytes = cat.read_file(f"materials/{recipe.source}.vtf")
             if source_bytes is None:
                 continue
             detail_bytes: bytes | None = None
             if recipe.detail_source is not None:
-                detail_bytes = catalog.read_file(f"materials/{recipe.detail_source}.vtf")
+                detail_bytes = cat.read_file(f"materials/{recipe.detail_source}.vtf")
                 if detail_bytes is None:
                     continue
             cache_file = cache_root / synthesized_cache_filename(name, recipe, source_bytes, detail_bytes)
@@ -634,10 +785,50 @@ def _install_synthesized_textures(
                 except OSError:
                     vtf_bytes = None
             if vtf_bytes is None:
-                rgb = synthesize_texture_rgb(name, catalog.read_file)
+                rgb = synthesize_texture_rgb(name, cat.read_file)
                 if rgb is None:
                     continue
+                computed_albedo_rgb[name] = rgb
                 vtf_bytes = encode_vtf_dxt1_mipmapped(rgb)
+                try:
+                    _write_if_changed(cache_file, vtf_bytes, "synthesized_vtf_cache_write_failed")
+                except CompileRequestError:
+                    pass
+            _write_if_changed(target, vtf_bytes, "custom_terrain_vtf_write_failed")
+        written.append(target)
+
+    for ssbump_name in sorted(used_ssbumps & set(SYNTHESIZED_SSBUMP_TO_ALBEDO)):
+        target = root_dir / "materials" / f"{ssbump_name}.vtf"
+        if not target.is_file():
+            cat = _ensure_catalog()
+            if cat is None:
+                break
+            albedo_name = SYNTHESIZED_SSBUMP_TO_ALBEDO[ssbump_name]
+            recipe = SYNTHESIZED_TEXTURES[albedo_name]
+            source_bytes = cat.read_file(f"materials/{recipe.source}.vtf")
+            if source_bytes is None:
+                continue
+            detail_bytes = None
+            if recipe.detail_source is not None:
+                detail_bytes = cat.read_file(f"materials/{recipe.detail_source}.vtf")
+                if detail_bytes is None:
+                    continue
+            cache_file = cache_root / synthesized_cache_filename(ssbump_name, recipe, source_bytes, detail_bytes)
+            vtf_bytes = None
+            if cache_file.is_file():
+                try:
+                    vtf_bytes = cache_file.read_bytes()
+                except OSError:
+                    vtf_bytes = None
+            if vtf_bytes is None:
+                cached_rgb = computed_albedo_rgb.get(albedo_name)
+                if cached_rgb is not None:
+                    ss_rgb = compute_ssbump_from_albedo(cached_rgb, strength=recipe.ssbump_strength)
+                else:
+                    ss_rgb = synthesize_ssbump_rgb(ssbump_name, cat.read_file)
+                if ss_rgb is None:
+                    continue
+                vtf_bytes = encode_vtf_dxt1_mipmapped(ss_rgb)
                 try:
                     _write_if_changed(cache_file, vtf_bytes, "synthesized_vtf_cache_write_failed")
                 except CompileRequestError:
@@ -660,18 +851,52 @@ def install_custom_terrain_materials(
     Existing files with identical content are left untouched.
     """
 
-    merged = _all_custom_materials()
-    names = sorted(merged) if vmf_text is None else referenced_custom_terrain_materials(vmf_text)
+    if vmf_text is None:
+        merged = _all_custom_materials()
+        names = sorted(merged)
+    else:
+        names = referenced_custom_terrain_materials(vmf_text)
+        merged = _all_custom_materials()
     written: list[Path] = []
     for name in names:
         target = Path(root_dir) / "materials" / f"{name}.vmt"
         _write_if_changed(target, merged[name].encode("utf-8"), "custom_terrain_vmt_write_failed")
         written.append(target)
-        vtf_provider = _CUSTOM_TERRAIN_VTFS.get(name)
-        if vtf_provider is not None:
+        if name == COMBINED_DETAIL_MATERIAL:
             vtf_target = target.with_suffix(".vtf")
-            _write_if_changed(vtf_target, vtf_provider(), "custom_terrain_vtf_write_failed")
+            stock_bytes: bytes | None = None
+            try:
+                from .material_catalog import MaterialCatalog, MaterialCatalogError
+
+                cat = MaterialCatalog(source_game_dir if source_game_dir is not None else Path(root_dir))
+                stock_bytes = cat.read_file("materials/detail/detailsprites.vtf")
+            except MaterialCatalogError:
+                stock_bytes = None
+            if stock_bytes is not None:
+                if not vtf_target.is_file():
+                    vtf_bytes = build_combined_detail_sprites_vtf_bytes(stock_bytes)
+                    _write_if_changed(vtf_target, vtf_bytes, "custom_terrain_vtf_write_failed")
+                written.append(vtf_target)
+            continue
+        vtf_data = custom_terrain_vtf_bytes(name)
+        if vtf_data is not None:
+            vtf_target = target.with_suffix(".vtf")
+            _write_if_changed(vtf_target, vtf_data, "custom_terrain_vtf_write_failed")
             written.append(vtf_target)
+        # Also write any dynamically registered texture referenced via $basetexture or $envmap.
+        params = vmt_parameters(merged[name])
+        for key in ("$basetexture", "$envmap"):
+            tex_ref = params.get(key)
+            if not tex_ref:
+                continue
+            norm_ref = _normalize_material(tex_ref)
+            if norm_ref == name:
+                continue
+            ref_data = custom_terrain_vtf_bytes(norm_ref)
+            if ref_data is not None:
+                ref_target = Path(root_dir) / "materials" / f"{norm_ref}.vtf"
+                _write_if_changed(ref_target, ref_data, "custom_terrain_vtf_write_failed")
+                written.append(ref_target)
     written.extend(
         _install_synthesized_textures(
             Path(root_dir),
@@ -690,12 +915,14 @@ __all__ = [
     "CLIFF_BASETEXTURE2_SIZE_PX",
     "COUNTRY_DIRT_TRACK_MATERIAL",
     "CUSTOM_TERRAIN_MATERIALS",
+    "DEFAULT_BLEND_MODULATE_TEXTURE",
     "DIRT_BASETEXTURE",
     "DIRT_BASETEXTURE2",
     "GRASS_FAMILY_REPEAT_HU",
     "GRASS_FAMILY_SCALE",
     "LEGACY_STOCK_SKYBOX_MATERIAL",
     "ORIGINAL_CLIFF_GRASS_MATERIAL",
+    "SNOW_BLEND_MODULATE_TEXTURE",
     "SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL",
     "SEAMLESS_ALPINE_SNOW_ROCK_SKYBOX_MATERIAL",
     "SEAMLESS_CLIFF_GRASS_MATERIAL",
@@ -716,6 +943,7 @@ __all__ = [
     "install_custom_terrain_materials",
     "referenced_custom_terrain_materials",
     "register_dynamic_terrain_material",
+    "register_dynamic_terrain_vtf",
     "resolve_seamless_material",
     "resolve_skybox_3d_material",
     "seamless_alpine_snow_rock_skybox_vmt_text",

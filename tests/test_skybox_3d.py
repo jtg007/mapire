@@ -22,8 +22,10 @@ from core.terrain.skybox_ring import (
 from source.empires_starter import EmpiresStarterProfile, build_empires_starter_document
 from source.skybox_3d import (
     DISP_FLAGS_NO_COLLISION,
+    SKYBOX_INNER_LIGHTMAP_SCALE,
     SKYBOX_INNER_TEXTURE_SCALE,
     SKYBOX_LIGHTMAP_SCALE,
+    SKYBOX_MID_LIGHTMAP_SCALE,
     SKYBOX_MID_TEXTURE_SCALE,
     SKYBOX_SCALE,
     SKYBOX_TEXTURE_SCALE,
@@ -163,12 +165,13 @@ def test_skybox_3d_bounds_flags_lightmap_and_hull_separation() -> None:
     disp_sides = [side for solid in sky3d.solids for side in solid.sides if side.displacement is not None]
     assert len(disp_sides) == 180
     expected_scales = {1: SKYBOX_INNER_TEXTURE_SCALE, 2: SKYBOX_MID_TEXTURE_SCALE, 3: SKYBOX_TEXTURE_SCALE}
+    expected_lightmaps = {1: SKYBOX_INNER_LIGHTMAP_SCALE, 2: SKYBOX_MID_LIGHTMAP_SCALE, 3: SKYBOX_LIGHTMAP_SCALE}
     for tile, side in zip(sky3d.ring.tiles, disp_sides, strict=True):
         assert side.displacement is not None
         expected_power = SKYBOX_INNER_MID_POWER if tile.ring_index <= 2 else SKYBOX_OUTER_POWER
         assert side.displacement.power == expected_power
         assert side.displacement.flags == DISP_FLAGS_NO_COLLISION
-        assert side.lightmapscale == SKYBOX_LIGHTMAP_SCALE
+        assert side.lightmapscale == expected_lightmaps[tile.ring_index]
         expected_scale = expected_scales[tile.ring_index]
         assert side.uaxis.endswith(f" {expected_scale}")
         assert side.vaxis.endswith(f" {expected_scale}")
@@ -292,18 +295,19 @@ def test_perimeter_seam_is_pure_rock_on_both_sides_and_fog_matches_world() -> No
     assert fog["fogblend"] == cam["fogblend"] == "1"
     assert fog["fogcolor2"] == cam["fogcolor2"] != fog["fogcolor"]
     assert float(fog["fogstart"]) >= profile.fog_start_hu
-    assert 16000.0 <= float(fog["fogend"]) <= 26000.0
+    assert 16000.0 <= float(fog["fogend"]) <= 28000.0
     assert float(fog["fogend"]) >= float(fog["fogstart"]) + 10000.0
-    assert 0.68 <= float(fog["fogmaxdensity"]) <= 0.75
+    assert 0.75 <= float(fog["fogmaxdensity"]) <= 0.88
     assert float(cam["fogmaxdensity"]) == pytest.approx(float(fog["fogmaxdensity"]))
     assert float(cam["fogstart"]) == pytest.approx(float(fog["fogstart"]))
     assert float(cam["fogend"]) == pytest.approx(float(fog["fogend"]))
     # 3D skybox uses shader-matched skybox blend material and emits skybox conifers/tree-cards + tools/toolsclip.
     from source.skybox_3d import SKYBOX_TERRAIN_MATERIAL
+    from source.terrain_materials import SEAMLESS_CLIFF_GRASS_SKYBOX_FOREST_MATERIAL
 
     sky_solids = [s for s in doc.world.solids if s.visgroup_id == 7]
     sky_mats = {side.material for s in sky_solids for side in s.sides if side.displacement is not None}
-    assert sky_mats == {SKYBOX_TERRAIN_MATERIAL}
+    assert sky_mats == {SKYBOX_TERRAIN_MATERIAL, SEAMLESS_CLIFF_GRASS_SKYBOX_FOREST_MATERIAL}
     sky_props = [e for e in doc.entities if e.classname == "prop_static" and e.visgroup_id == 7]
     assert sky_props
     assert any("skybox_cheap.mdl" in dict(e.properties)["model"] for e in sky_props)

@@ -455,10 +455,10 @@ def test_atmosphere_entities_follow_the_official_map_pattern() -> None:
     state, terrain = _fixture_state()
     entities = {entity.classname: entity for entity in _entities(build_empires_starter_document(state, terrain))}
     fog = dict(entities["env_fog_controller"].properties)
-    assert fog["fogenable"] == "1" and fog["spawnflags"] == "1" and fog["fogstart"] == "3500"
+    assert fog["fogenable"] == "1" and fog["spawnflags"] == "1" and fog["fogstart"] == "1200"
     assert int(fog["farz"]) >= 49152
-    # Dynamic fog distances stay in playable Empires range (16k-26k HU) while fogmaxdensity caps skybox haze.
-    assert 16000.0 <= float(fog["fogend"]) <= 26000.0
+    # Dynamic fog distances stay in playable Empires range (16k-28k HU) while fogmaxdensity caps skybox haze.
+    assert 16000.0 <= float(fog["fogend"]) <= 28000.0
     assert {"env_tonemap_controller", "logic_auto", "env_sun"} <= set(entities)
     tonemap_inputs = {str(target).split(",")[1] for _output, target in entities["logic_auto"].connections}
     assert {"SetAutoExposureMin", "SetAutoExposureMax", "SetBloomScale"} <= tonemap_inputs
@@ -467,7 +467,7 @@ def test_atmosphere_entities_follow_the_official_map_pattern() -> None:
         for entity in _entities(build_empires_starter_document(state, terrain, EmpiresStarterProfile(enable_3d_skybox=False)))
     }
     no_3d_fog = dict(no_3d["env_fog_controller"].properties)
-    assert no_3d_fog["spawnflags"] == "1" and int(no_3d_fog["farz"]) >= 49152 and no_3d_fog["fogend"] == "16000"
+    assert no_3d_fog["spawnflags"] == "1" and int(no_3d_fog["farz"]) >= 49152 and no_3d_fog["fogend"] == "20000"
     assert float(fog["fogstart"]) < float(fog["fogend"])
     assert {"shadow_control", "env_soundscape"} <= set(entities)
     assert EmpiresStarterProfile().skyname == "sky20"

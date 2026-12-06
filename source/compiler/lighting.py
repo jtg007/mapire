@@ -30,14 +30,14 @@ from core.skybox_settings import (
     sun_fog_direction,
 )
 
-# High-end daylight defaults: sculptural sun pitch (-46 deg), oblique valley azimuth,
-# warm golden sunlight (~550) balanced against cool-blue sky shadow ambient (~245) for rich
-# cliff relief & luminous blue shadows while sunlit info_lighting anchors keep embedded rocks out of void.
+# High-end daylight defaults inspired by gm_fork: sculptural sun pitch (-46 deg), warm golden sun
+# (~450, crisp relief without specular blowout) paired with luminous cool-blue sky ambient (~220)
+# for atmospheric shadow fill and rich outdoor contrast.
 DEFAULT_SUN_PITCH_DEGREES = -46.0
 DEFAULT_SUN_YAW_DEGREES = 142.0
 DEFAULT_SUN_SPREAD_ANGLE = 3.0
-DEFAULT_SUN_LIGHT = "255 236 196 550"
-DEFAULT_AMBIENT_LIGHT = "158 192 238 245"
+DEFAULT_SUN_LIGHT = "255 222 170 450"
+DEFAULT_AMBIENT_LIGHT = "142 174 210 220"
 # Empires client.dll CViewRender::GetZFar() falls back to r_mapextents * sqrt(3) ≈ 28,378 HU when
 # farz <= 0, clipping large maps directly onto sky20's black lower hemisphere. Always emit a
 # positive farz strictly exceeding the playable 3D diagonal (+ margin).
@@ -48,6 +48,7 @@ from ..vmf.document import VMFEntity
 from ..vmf.ids import DeterministicIdAllocator
 from ..vmf.writer import format_float
 from .errors import CompileRequestError
+from .foliage_rad import FOLIAGE_RAD_NAME, install_foliage_rad
 from .process_runner import run_cancellable_process
 from .profiles import CompileProfile, get_compile_profile_spec, parse_compile_profile
 from .results import CompileDiagnostic, CompileResult, CompileStage, DiagnosticSeverity, LightingCompileResult
@@ -155,6 +156,8 @@ class LightingCompileRequest:
                 extra.append("-both")
             if self.static_prop_lighting:
                 extra.extend(("-StaticPropLighting", "-StaticPropPolys", "-textureshadows"))
+                if (self.game_path / FOLIAGE_RAD_NAME).is_file():
+                    extra.extend(("-lights", FOLIAGE_RAD_NAME))
         return (
             *self.launcher,
             os.fspath(executable),
@@ -187,6 +190,18 @@ class LightingCompileService:
         failure = self._preflight(request)
         if failure is not None:
             return LightingCompileResult(False, (failure,), None, monotonic() - started_at, failure.diagnostics)
+
+        if request.static_prop_lighting:
+            try:
+                install_foliage_rad(request.game_path)
+            except CompileRequestError as error:
+                diag = CompileDiagnostic(error.code, error.message)
+                preflight_fail = CompileResult(
+                    False, CompileStage.PREFLIGHT, None, (), "", "", None, monotonic() - started_at, (diag,)
+                )
+                return LightingCompileResult(
+                    False, (preflight_fail,), None, monotonic() - started_at, (diag,)
+                )
 
         stages: list[CompileResult] = []
         for stage, executable in (
@@ -370,23 +385,23 @@ def compute_dynamic_skybox_fog_distances(
     skybox_outer_half_x_hu: float,
     skybox_outer_half_y_hu: float,
     *,
-    base_fog_start_hu: float = 3500.0,
-    base_fog_end_hu: float = 16000.0,
+    base_fog_start_hu: float = 1200.0,
+    base_fog_end_hu: float = 20000.0,
 ) -> tuple[float, float]:
     """Compute world-space ``(fogstart, fogend)`` scaled to the playable map size.
 
-    Scales fog across the playable valley (matching official Empires maps at ~16,000-26,000 HU)
-    rather than the outermost 3D-skybox ring; ``fogmaxdensity`` (clamped to ~0.70) automatically
-    keeps distant 3D-skybox mountains sunlit and detailed instead of washing them to flat grey.
+    Starts gentle aerial perspective near the foreground (~1200-2200 HU, inspired by ``gm_fork``'s
+    immediate atmospheric depth separation) and extends across the playable valley into the distant
+    3D-skybox mountain rings (~18,000-28,000 HU).
     """
 
     del skybox_outer_half_x_hu, skybox_outer_half_y_hu
     map_diag = math.hypot(float(world_width_hu), float(world_height_hu))
-    fog_start = max(float(base_fog_start_hu), min(0.14 * map_diag, 4200.0))
+    fog_start = max(float(base_fog_start_hu), min(0.065 * map_diag, 2400.0))
     fog_end = max(
         float(base_fog_end_hu),
-        min(max(0.70 * map_diag, 16000.0), 24000.0),
-        fog_start + 10000.0,
+        min(max(0.80 * map_diag, 18000.0), 28000.0),
+        fog_start + 12000.0,
     )
     return (round(fog_start, 2), round(fog_end, 2))
 

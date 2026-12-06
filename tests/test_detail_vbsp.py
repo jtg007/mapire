@@ -16,11 +16,14 @@ from source.compiler.detail_vbsp import (
     DETAIL_VBSP_NAME,
     MESA_SCRUB_DENSITY,
     MESA_SCRUB_DETAIL_TYPE,
+    SKYBOX_TREES_DENSITY,
+    SKYBOX_TREES_DETAIL_TYPE,
     build_detail_vbsp,
     compute_detail_density_scale,
     estimate_vmf_detail_props,
     install_detail_vbsp,
 )
+from source.skybox_detailsprites import SKYBOX_TREE_SPRITE_SLOTS
 from source.compiler.errors import CompileRequestError
 
 BASE = 'detail\n{\n\tgrass02\n\t{\n\t\t"density" "600.0"\n\t\tGroup1\n\t\t{\n\t\t\t"alpha" "1"\n\t\t}\n\t}\n\n\trocks1\n\t{\n\t\t"density" "1.0"\n\t}\n}\n'
@@ -34,8 +37,12 @@ def test_grass_block_is_added_and_the_base_table_is_kept() -> None:
     assert text.count('"density" "600.0"') == 1
     assert text.count(f'"density" "{DETAIL_DENSITY}.0"') == len(DETAIL_TYPE_NAMES)
     assert text.count(f'"density" "{MESA_SCRUB_DENSITY}.0"') == 1
-    expected_models = (len(DETAIL_MEADOW_MODELS) + len(DETAIL_EDGE_MODELS)) * len(DETAIL_TYPE_NAMES) + len(
-        DETAIL_MESA_SCRUB_MODELS
+    assert f"\t{SKYBOX_TREES_DETAIL_TYPE}\n" in text
+    assert text.count(f'"density" "{SKYBOX_TREES_DENSITY}.0"') == 1
+    expected_models = (
+        (len(DETAIL_MEADOW_MODELS) + len(DETAIL_EDGE_MODELS)) * len(DETAIL_TYPE_NAMES)
+        + len(DETAIL_MESA_SCRUB_MODELS)
+        + 2 * len(SKYBOX_TREE_SPRITE_SLOTS)
     )
     assert text.count('"spritesize"') == expected_models
     ours = text[text.index(DETAIL_TYPE_NAMES[0]):]
@@ -155,9 +162,10 @@ def test_huge_grass_map_scales_density_below_64k_budget(tmp_path: Path) -> None:
 def test_skybox_3d_displacements_and_rock_alpha_are_excluded_from_detail_budget() -> None:
     vmf = (
         "world\n{\n"
-        # Huge 3D-skybox displacements must never count toward playable detail props.
-        + (_make_disp_side(8192.0, 8192.0, material="terrain_generator/blend_rocklayered01grass_01_skybox3d", flags=14) * 40)
-        # Pure rock displacements (alpha=255) emit zero grass sprites.
+        # Arid Mesa 3D-skybox tiles emit no forest sprites; pure-rock forested skybox tiles (alpha=255) emit 0.
+        + (_make_disp_side(512.0, 512.0, material="terrain_generator/blend_mesa_cliff_dirt_skybox3d", flags=14) * 40)
+        + (_make_disp_side(512.0, 512.0, material="terrain_generator/blend_rocklayered01grass_01_skybox3d", alpha_value=255, flags=14) * 40)
+        # Pure rock playable displacements (alpha=255) emit zero grass sprites.
         + (_make_disp_side(4096.0, 4096.0, alpha_value=255) * 40)
         # One modest playable grass tile (4096x4096 = 16.78M HU^2 -> ~2013 sprites at density 120).
         + _make_disp_side(4096.0, 4096.0, alpha_value=0)
@@ -166,3 +174,12 @@ def test_skybox_3d_displacements_and_rock_alpha_are_excluded_from_detail_budget(
     estimated = estimate_vmf_detail_props(vmf)
     assert 1500.0 < estimated < 3000.0
     assert compute_detail_density_scale(vmf) == 1.0
+
+    # Real 1:16 forested Ring 2/3 skybox tiles (e.g. 256x256 HU at alpha=0) DO count toward the shared 64K budget.
+    skybox_forest_vmf = (
+        "world\n{\n"
+        + (_make_disp_side(256.0, 256.0, material="terrain_generator/blend_rocklayered01grass_01_skybox3d_forest", alpha_value=0, flags=14) * 20)
+        + "}\n"
+    )
+    sky_est = estimate_vmf_detail_props(skybox_forest_vmf)
+    assert 1000.0 < sky_est < 3000.0

@@ -139,7 +139,7 @@ def test_canyon_starter_assigns_all_solids_and_entities_and_matches_cli_export(t
     groups_by_class: dict[str, set[str]] = {}
     for entity in document.entities:
         groups_by_class.setdefault(entity.classname, set()).add(names[entity.visgroup_id])
-    assert groups_by_class["info_overlay"] == {"Tracks/Overlays"}
+    assert groups_by_class["info_overlay"] == {"Tracks/Overlays", "3D-Skybox"}
     assert groups_by_class["prop_static"] == {"Props", "3D-Skybox"}
     assert groups_by_class["emp_imp_commander"] == {"Bases/Gameplay"}
     assert groups_by_class["light_environment"] == {"Environment"}

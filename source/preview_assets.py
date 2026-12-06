@@ -36,7 +36,7 @@ from .path_overlays import (
     TRACK_VISIBLE_WIDTH_FRACTION,
     track_v_range_for_material,
 )
-from .prop_catalog import prop_models_for_ecology, resolve_prop_model
+from .prop_catalog import maybe_promote_tree_cluster, prop_models_for_ecology, resolve_prop_model
 from .skybox_3d import SKYBOX_CARD_MODELS, SKYBOX_SCALE, SKYBOX_TREE_MODELS, skybox_material_for
 from .skybox_assets import cache_dir_for
 from .terrain_appearance import (
@@ -205,6 +205,22 @@ def load_skybox_cubemap(
     )
 
 
+def _ssbump_to_tangent_normal_rgb(ssbump_f32: np.ndarray) -> np.ndarray:
+    """Decode Source Engine HL2 3-basis ``$ssbump`` RGB ``[0..1]`` into tangent-space normal uint8 RGB."""
+
+    r = np.sqrt(np.clip(ssbump_f32[..., :3], np.float32(0.0), np.float32(1.0)))
+    r0, r1, r2 = r[..., 0], r[..., 1], r[..., 2]
+    nx = np.float32(math.sqrt(2.0 / 3.0)) * r0 - np.float32(math.sqrt(1.0 / 6.0)) * (r1 + r2)
+    ny = np.float32(math.sqrt(0.5)) * (r1 - r2)
+    nz = np.maximum(np.float32(0.05), np.float32(math.sqrt(1.0 / 3.0)) * (r0 + r1 + r2))
+    inv_len = np.float32(1.0) / np.sqrt(nx * nx + ny * ny + nz * nz + np.float32(1e-8))
+    out = np.empty((*ssbump_f32.shape[:2], 3), dtype=np.uint8)
+    out[..., 0] = np.clip((nx * inv_len * np.float32(0.5) + np.float32(0.5)) * np.float32(255.0) + np.float32(0.5), 0.0, 255.0).astype(np.uint8)
+    out[..., 1] = np.clip((ny * inv_len * np.float32(0.5) + np.float32(0.5)) * np.float32(255.0) + np.float32(0.5), 0.0, 255.0).astype(np.uint8)
+    out[..., 2] = np.clip((nz * inv_len * np.float32(0.5) + np.float32(0.5)) * np.float32(255.0) + np.float32(0.5), 0.0, 255.0).astype(np.uint8)
+    return np.ascontiguousarray(out)
+
+
 def _load_texture_slot(
     textures: TextureSource,
     tex_name: str,
@@ -212,6 +228,7 @@ def _load_texture_slot(
     transform_scale: float,
     seamless_scale: float | None,
     bumpmap_name: str | None,
+    ssbump: bool = False,
     max_size: int = 1024,
 ) -> TerrainTextureSlot | None:
     tex = textures.texture(tex_name, max_size)
@@ -231,9 +248,12 @@ def _load_texture_slot(
     if bumpmap_name:
         bump = textures.texture(bumpmap_name, min(max_size, 512))
         if bump is not None:
-            normal_rgb = np.ascontiguousarray(
-                np.clip(bump.rgba[..., :3] * np.float32(255.0) + np.float32(0.5), 0.0, 255.0).astype(np.uint8)
-            )
+            if ssbump:
+                normal_rgb = _ssbump_to_tangent_normal_rgb(bump.rgba)
+            else:
+                normal_rgb = np.ascontiguousarray(
+                    np.clip(bump.rgba[..., :3] * np.float32(255.0) + np.float32(0.5), 0.0, 255.0).astype(np.uint8)
+                )
     return TerrainTextureSlot(rgb=rgb, uv_per_hu=uv_per_hu, seamless=seamless, normal_rgb=normal_rgb)
 
 
@@ -252,6 +272,7 @@ def _load_blend_slots(
         transform_scale=mat.scale,
         seamless_scale=mat.seamless_scale,
         bumpmap_name=mat.bumpmap,
+        ssbump=mat.ssbump,
         max_size=max_size,
     )
     if slot0 is None:
@@ -263,6 +284,7 @@ def _load_blend_slots(
             transform_scale=mat.scale2,
             seamless_scale=mat.seamless_scale,
             bumpmap_name=mat.bumpmap2,
+            ssbump=mat.ssbump,
             max_size=max_size,
         )
     else:
@@ -725,6 +747,19 @@ def resolve_prop_instances(
         gx = (field.sample_world(x1, py_clamped) - field.sample_world(x0, py_clamped)) / max(x1 - x0, 1.0)
         gy = (field.sample_world(px_clamped, y1) - field.sample_world(px_clamped, y0)) / max(y1 - y0, 1.0)
         slope = math.hypot(gx, gy)
+        entry = maybe_promote_tree_cluster(
+            entry,
+            kind_id=prop.kind_id,
+            zone=getattr(prop, "zone", None),
+            variant=prop.variant,
+            slope=slope,
+            px_clamped=px_clamped,
+            py_clamped=py_clamped,
+            half_w=half_w,
+            half_h=half_h,
+            ecology=ecology,
+            explicit_model=explicit_model,
+        )
         yaw = float(prop.yaw_degrees)
         pitch = 0.0
         roll = 0.0

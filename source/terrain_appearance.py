@@ -46,7 +46,12 @@ from .path_overlays import (
     track_v_range_for_material,
 )
 from .terrain_materials import custom_terrain_vmt_text, custom_terrain_vtf_bytes
-from .texture_synthesis import SYNTHESIZED_TEXTURES, synthesize_texture_rgb
+from .texture_synthesis import (
+    SYNTHESIZED_SSBUMP_TO_ALBEDO,
+    SYNTHESIZED_TEXTURES,
+    synthesize_ssbump_rgb,
+    synthesize_texture_rgb,
+)
 from .vtf_read import VTFError, read_header, read_vtf_mip
 
 # Calibrated on the in-game overhead (see module docstring): gain per brightness unit.
@@ -125,6 +130,7 @@ class BlendMaterial:
     seamless_scale: float | None = None
     bumpmap: str | None = None
     bumpmap2: str | None = None
+    ssbump: bool = False
 
 
 @dataclass(frozen=True)
@@ -171,6 +177,8 @@ def parse_blend_material(vmt_text: str) -> BlendMaterial:
                 seamless_scale = parsed_s
         except ValueError:
             seamless_scale = None
+    ssbump_raw = values.get("$ssbump", "").strip().lower()
+    is_ssbump = ssbump_raw in ("1", "true", "yes")
     return BlendMaterial(
         base=base.replace("\\", "/").lower(),
         base2=values.get("$basetexture2", "").replace("\\", "/").lower() or None,
@@ -179,6 +187,7 @@ def parse_blend_material(vmt_text: str) -> BlendMaterial:
         seamless_scale=seamless_scale,
         bumpmap=values.get("$bumpmap", "").replace("\\", "/").lower() or None,
         bumpmap2=values.get("$bumpmap2", "").replace("\\", "/").lower() or None,
+        ssbump=is_ssbump,
     )
 
 
@@ -230,6 +239,14 @@ class GameTextureSource:
                 rgba = np.ones((*rgb.shape[:2], 4), dtype=np.float32)
                 rgba[..., :3] = rgb.astype(np.float32) * np.float32(1.0 / 255.0)
                 loaded = Texture(rgba, full, full)
+            elif key[0] in SYNTHESIZED_SSBUMP_TO_ALBEDO:
+                ssbump_rgb = synthesize_ssbump_rgb(key[0], self._catalog.read_file, out_size=min(int(max_size), 1024))
+                if ssbump_rgb is not None:
+                    albedo_key = SYNTHESIZED_SSBUMP_TO_ALBEDO[key[0]]
+                    full = SYNTHESIZED_TEXTURES[albedo_key].size
+                    rgba = np.ones((*ssbump_rgb.shape[:2], 4), dtype=np.float32)
+                    rgba[..., :3] = ssbump_rgb.astype(np.float32) * np.float32(1.0 / 255.0)
+                    loaded = Texture(rgba, full, full)
         else:
             try:
                 header = read_header(raw)

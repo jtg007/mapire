@@ -53,45 +53,63 @@ _FOLIAGE = "models/common/props_foliage/"
 #   biomes or skin=3 (``rockcliff02d``, neutral granite) on cool biomes.
 PROP_MODELS: dict[str, tuple[PropModel, ...]] = {
     "cliff_rock": (
-        PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -24.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -24.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -24.0, skin=2),
-        PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -24.0, skin=2),
+        PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -24.0, 24000.0, 27500.0, skin=2),
+        PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -24.0, 24000.0, 27500.0, skin=2),
+        PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -24.0, 24000.0, 27500.0, skin=2),
+        PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -24.0, 24000.0, 27500.0, skin=2),
     ),
     "tree": (
-        PropModel(_RAPPE + "rappe_fir01.mdl", -28.0, skin=0),
-        PropModel(_RAPPE + "rappe_fir03.mdl", -30.0, skin=0),
-        PropModel(_RAPPE + "rappe_pine01.mdl", -30.0, skin=0),
-        PropModel(_RAPPE + "rappe_pine02.mdl", -28.0, skin=0),
-        PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, skin=0),
-        PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, skin=1),
+        PropModel(_RAPPE + "rappe_fir01.mdl", -28.0, 18500.0, 21500.0, skin=0),
+        PropModel(_RAPPE + "rappe_fir03.mdl", -30.0, 18500.0, 21500.0, skin=0),
+        PropModel(_RAPPE + "rappe_pine01.mdl", -30.0, 18500.0, 21500.0, skin=0),
+        PropModel(_RAPPE + "rappe_pine02.mdl", -28.0, 18500.0, 21500.0, skin=0),
+        PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, 18500.0, 21500.0, skin=0),
+        PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, 18500.0, 21500.0, skin=1),
     ),
     "tree_small": (
-        PropModel(_RAPPE + "rappe_fir02.mdl", -18.0, skin=0),
-        PropModel(_RAPPE + "rappe_fir04.mdl", -20.0, skin=0),
-        PropModel(_FOLIAGE + "trees/poplar01a.mdl", -18.0, skin=0),
-        PropModel(_RAPPE + "rappe_fir01.mdl", -24.0, skin=0),
+        PropModel(_RAPPE + "rappe_fir02.mdl", -18.0, 14000.0, 16500.0, skin=0),
+        PropModel(_RAPPE + "rappe_fir04.mdl", -20.0, 14000.0, 16500.0, skin=0),
+        PropModel(_FOLIAGE + "trees/poplar01a.mdl", -18.0, 14000.0, 16500.0, skin=0),
+        PropModel(_RAPPE + "rappe_fir01.mdl", -24.0, 14000.0, 16500.0, skin=0),
+        PropModel(_RAPPE + "rappe_pine_dead.mdl", -22.0, 14000.0, 16500.0, skin=0),
     ),
     # 360-degree rounded boulders for wall-foot talus & outcrops (never flat-backed cliff slabs floating on grass).
     "rock_large": (
-        PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0),
-        PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0),
-        PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -22.0),
+        PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0, 18500.0, 21500.0),
+        PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0, 18500.0, 21500.0),
+        PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -22.0, 18500.0, 21500.0),
     ),
     "rock_medium": (
-        PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0),
-        PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0),
-        PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0),
+        PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0, 11500.0, 13500.0),
+        PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0, 11500.0, 13500.0),
+        PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0, 11500.0, 13500.0),
     ),
-    # D-133: fade like the official maps (static props in the emp_ BSPs: bigbush2a mostly 11000-12000 HU).
+    # Tiered fade distances (>= 10000 HU so baked VRAD shadows never outlive props) free GPU budget.
     # Only lush green foliage models (no ``grassclump01`` UnlitGeneric and no pale ``bigbush1a``).
     "bush": (
-        PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 11000.0, 12000.0, skin=0),
-        PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 11000.0, 12000.0, skin=0),
-        PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 11000.0, 12000.0, skin=0),
-        PropModel(_FOLIAGE + "lake/bushc.mdl", -1.0, 11000.0, 12000.0, skin=0),
-        PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 11000.0, 12000.0, skin=0),
-        PropModel(_FOLIAGE + "lake/fernb.mdl", 0.0, 11000.0, 12000.0, skin=0),
+        PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 10500.0, 12000.0, skin=0),
+        PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 10500.0, 12000.0, skin=0),
+        PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 10500.0, 12000.0, skin=0),
+        PropModel(_FOLIAGE + "lake/bushc.mdl", -1.0, 10500.0, 12000.0, skin=0),
+        PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 10500.0, 12000.0, skin=0),
+        PropModel(_FOLIAGE + "lake/fernb.mdl", 0.0, 10500.0, 12000.0, skin=0),
+    ),
+}
+
+# Verified multi-tree $staticprop cluster models (100% clean VertexLitGeneric, zero oak01b black leaves)
+# promoted on gentle non-drivable plateau/crest forest anchors to multiply canopy mass at zero extra slots.
+ECOLOGY_TREE_CLUSTER_MODELS: dict[str, tuple[PropModel, ...]] = {
+    "temperate_canyon": (
+        PropModel(_FOLIAGE + "trees/orexcluster2a_static.mdl", -42.0, 24000.0, 27500.0, skin=0),
+    ),
+    "maritime_coast": (
+        PropModel(_FOLIAGE + "trees/orexcluster2a_static.mdl", -42.0, 24000.0, 27500.0, skin=0),
+    ),
+    "tropical_archipelago": (
+        PropModel(_FOLIAGE + "wraybies/big_jungle_tree_cluster.mdl", -36.0, 24000.0, 27500.0, skin=0),
+    ),
+    "alpine_highlands": (
+        PropModel(_FOLIAGE + "trees/orexcluster2a_static.mdl", -42.0, 24000.0, 27500.0, skin=0),
     ),
 }
 
@@ -102,138 +120,140 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
     "temperate_canyon": PROP_MODELS,
     "maritime_coast": {
         "cliff_rock": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0),
-            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, skin=3),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0, 24000.0, 27500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0, 24000.0, 27500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 24000.0, 27500.0),
+            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, 24000.0, 27500.0, skin=3),
         ),
         "tree": (
-            PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, skin=0),
-            PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, skin=1),
-            PropModel(_RAPPE + "rappe_pine01.mdl", -30.0, skin=0),
-            PropModel(_RAPPE + "rappe_pine02.mdl", -28.0, skin=0),
+            PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, 18500.0, 21500.0, skin=0),
+            PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, 18500.0, 21500.0, skin=1),
+            PropModel(_RAPPE + "rappe_pine01.mdl", -30.0, 18500.0, 21500.0, skin=0),
+            PropModel(_RAPPE + "rappe_pine02.mdl", -28.0, 18500.0, 21500.0, skin=0),
         ),
         "tree_small": (
-            PropModel(_FOLIAGE + "trees/palm02a.mdl", -10.0),
-            PropModel(_FOLIAGE + "trees/palm02b.mdl", -10.0),
-            PropModel(_RAPPE + "rappe_fir02.mdl", -20.0, skin=0),
-            PropModel(_RAPPE + "rappe_fir04.mdl", -20.0, skin=0),
-            PropModel(_FOLIAGE + "trees/poplar01a.mdl", -18.0),
+            PropModel(_FOLIAGE + "trees/palm02a.mdl", -10.0, 14000.0, 16500.0),
+            PropModel(_FOLIAGE + "trees/palm02b.mdl", -10.0, 14000.0, 16500.0),
+            PropModel(_RAPPE + "rappe_fir02.mdl", -20.0, 14000.0, 16500.0, skin=0),
+            PropModel(_RAPPE + "rappe_fir04.mdl", -20.0, 14000.0, 16500.0, skin=0),
+            PropModel(_FOLIAGE + "trees/poplar01a.mdl", -18.0, 14000.0, 16500.0),
         ),
         "rock_large": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -20.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -18.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -20.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -18.0, 18500.0, 21500.0),
         ),
         "rock_medium": (
-            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0, 11500.0, 13500.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0, 11500.0, 13500.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0, 11500.0, 13500.0),
         ),
         "bush": (
-            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 11000.0, 12000.0),
-            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 11000.0, 12000.0),
-            PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 11000.0, 12000.0),
-            PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 11000.0, 12000.0),
+            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 10500.0, 12000.0),
+            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 10500.0, 12000.0),
+            PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 10500.0, 12000.0),
+            PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 10500.0, 12000.0),
         ),
     },
     "tropical_archipelago": {
         "cliff_rock": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0, 24000.0, 27500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0, 24000.0, 27500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 24000.0, 27500.0),
         ),
         "tree": (
-            PropModel(_FOLIAGE + "trees/palm01a.mdl", -10.0),
-            PropModel(_FOLIAGE + "trees/palm01b.mdl", -10.0),
-            PropModel(_FOLIAGE + "trees/palm01c.mdl", -10.0),
-            PropModel(_FOLIAGE + "trees/palm02a.mdl", -10.0),
-            PropModel(_FOLIAGE + "wraybies/big_jungle_tree.mdl", -28.0),
+            PropModel(_FOLIAGE + "trees/palm01a.mdl", -10.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "trees/palm01b.mdl", -10.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "trees/palm01c.mdl", -10.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "trees/palm02a.mdl", -10.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "wraybies/big_jungle_tree.mdl", -28.0, 18500.0, 21500.0),
         ),
         "tree_small": (
-            PropModel(_FOLIAGE + "trees/palm02a.mdl", -8.0),
-            PropModel(_FOLIAGE + "trees/palm02b.mdl", -8.0),
-            PropModel(_FOLIAGE + "trees/palm02c.mdl", -8.0),
-            PropModel(_FOLIAGE + "wraybies/small_jungle_tree.mdl", -14.0),
+            PropModel(_FOLIAGE + "trees/palm02a.mdl", -8.0, 14000.0, 16500.0),
+            PropModel(_FOLIAGE + "trees/palm02b.mdl", -8.0, 14000.0, 16500.0),
+            PropModel(_FOLIAGE + "trees/palm02c.mdl", -8.0, 14000.0, 16500.0),
+            PropModel(_FOLIAGE + "wraybies/small_jungle_tree.mdl", -14.0, 14000.0, 16500.0),
+            PropModel(_FOLIAGE + "wraybies/small_jungle_tree_cluster.mdl", -16.0, 14000.0, 16500.0),
         ),
         "rock_large": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -20.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -18.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -20.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -18.0, 18500.0, 21500.0),
         ),
         "rock_medium": (
-            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0, 11500.0, 13500.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0, 11500.0, 13500.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0, 11500.0, 13500.0),
         ),
         "bush": (
-            PropModel(_FOLIAGE + "wraybies/fern.mdl", -2.0, 11000.0, 12000.0),
-            PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 11000.0, 12000.0),
-            PropModel(_FOLIAGE + "lake/fernb.mdl", 0.0, 11000.0, 12000.0),
-            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 11000.0, 12000.0),
+            PropModel(_FOLIAGE + "wraybies/fern.mdl", -2.0, 10500.0, 12000.0),
+            PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 10500.0, 12000.0),
+            PropModel(_FOLIAGE + "lake/fernb.mdl", 0.0, 10500.0, 12000.0),
+            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 10500.0, 12000.0),
         ),
     },
     "alpine_highlands": {
         "cliff_rock": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -26.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0),
-            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, skin=3),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -26.0, 24000.0, 27500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0, 24000.0, 27500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 24000.0, 27500.0),
+            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, 24000.0, 27500.0, skin=3),
         ),
         "tree": (
-            PropModel(_RAPPE + "rappe_fir01.mdl", -28.0, skin=0),
-            PropModel(_RAPPE + "rappe_fir03.mdl", -30.0, skin=0),
-            PropModel(_RAPPE + "rappe_pine01.mdl", -30.0, skin=0),
-            PropModel(_RAPPE + "rappe_pine02.mdl", -28.0, skin=0),
-            PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, skin=1),
+            PropModel(_RAPPE + "rappe_fir01.mdl", -28.0, 18500.0, 21500.0, skin=0),
+            PropModel(_RAPPE + "rappe_fir03.mdl", -30.0, 18500.0, 21500.0, skin=0),
+            PropModel(_RAPPE + "rappe_pine01.mdl", -30.0, 18500.0, 21500.0, skin=0),
+            PropModel(_RAPPE + "rappe_pine02.mdl", -28.0, 18500.0, 21500.0, skin=0),
+            PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, 18500.0, 21500.0, skin=1),
         ),
         "tree_small": (
-            PropModel(_RAPPE + "rappe_fir02.mdl", -18.0, skin=0),
-            PropModel(_RAPPE + "rappe_fir04.mdl", -20.0, skin=0),
-            PropModel(_RAPPE + "rappe_fir01.mdl", -24.0, skin=0),
+            PropModel(_RAPPE + "rappe_fir02.mdl", -18.0, 14000.0, 16500.0, skin=0),
+            PropModel(_RAPPE + "rappe_fir04.mdl", -20.0, 14000.0, 16500.0, skin=0),
+            PropModel(_RAPPE + "rappe_fir01.mdl", -24.0, 14000.0, 16500.0, skin=0),
+            PropModel(_RAPPE + "rappe_pine_dead.mdl", -22.0, 14000.0, 16500.0, skin=0),
         ),
         "rock_large": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 18500.0, 21500.0),
         ),
         "rock_medium": (
-            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0, 11500.0, 13500.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0, 11500.0, 13500.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0, 11500.0, 13500.0),
         ),
         "bush": (
-            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 11000.0, 12000.0),
-            PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 11000.0, 12000.0),
-            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 11000.0, 12000.0),
+            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 10500.0, 12000.0),
+            PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 10500.0, 12000.0),
+            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 10500.0, 12000.0),
         ),
     },
     "arid_mesa": {
         "cliff_rock": (
-            PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -20.0, skin=2),
-            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, skin=2),
-            PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -20.0, skin=2),
-            PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -20.0, skin=2),
+            PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -20.0, 24000.0, 27500.0, skin=2),
+            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, 24000.0, 27500.0, skin=2),
+            PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -20.0, 24000.0, 27500.0, skin=2),
+            PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -20.0, 24000.0, 27500.0, skin=2),
         ),
         "tree": (
-            PropModel(_RAPPE + "rappe_pine_dead.mdl", -20.0, skin=0),
+            PropModel(_RAPPE + "rappe_pine_dead.mdl", -20.0, 16000.0, 19000.0, skin=0),
         ),
         "tree_small": (
-            PropModel(_RAPPE + "rappe_pine_dead.mdl", -24.0, skin=0),
+            PropModel(_RAPPE + "rappe_pine_dead.mdl", -24.0, 14000.0, 16500.0, skin=0),
         ),
         "rock_large": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -24.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0, 18500.0, 21500.0),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 18500.0, 21500.0),
         ),
         "rock_medium": (
-            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0, 11500.0, 13500.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0, 11500.0, 13500.0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0, 11500.0, 13500.0),
         ),
         "bush": (
-            PropModel(_FOLIAGE + "lake/bushb.mdl", -2.0, 11000.0, 12000.0),
-            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", -4.0, 11000.0, 12000.0),
+            PropModel(_FOLIAGE + "lake/bushb.mdl", -2.0, 10500.0, 12000.0),
+            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", -4.0, 10500.0, 12000.0),
         ),
     },
 }
@@ -250,17 +270,17 @@ def prop_model_names(ecology: str | None = None) -> tuple[str, ...]:
 
     if ecology is not None:
         table = prop_models_for_ecology(ecology)
-        return tuple(sorted({entry.model for entries in table.values() for entry in entries}))
-    return tuple(
-        sorted(
-            {
-                entry.model
-                for table in ECOLOGY_PROP_MODELS.values()
-                for entries in table.values()
-                for entry in entries
-            }
-        )
-    )
+        names = {entry.model for entries in table.values() for entry in entries}
+        names.update(entry.model for entry in ECOLOGY_TREE_CLUSTER_MODELS.get(ecology, ()))
+        return tuple(sorted(names))
+    names = {
+        entry.model
+        for table in ECOLOGY_PROP_MODELS.values()
+        for entries in table.values()
+        for entry in entries
+    }
+    names.update(entry.model for entries in ECOLOGY_TREE_CLUSTER_MODELS.values() for entry in entries)
+    return tuple(sorted(names))
 
 
 # Hard Source Engine rule (AGENTS.md): audited broken models remain permanently banned.
@@ -554,6 +574,41 @@ def _safe_lighting_origin(
     return lx, ly, lz
 
 
+def maybe_promote_tree_cluster(
+    entry: PropModel,
+    *,
+    kind_id: str,
+    zone: str | None,
+    variant: int,
+    slope: float,
+    px_clamped: float,
+    py_clamped: float,
+    half_w: float,
+    half_h: float,
+    ecology: str,
+    explicit_model: str | None = None,
+) -> PropModel:
+    """Promote ~25% of gentle plateau/crest backdrop trees to verified multi-tree clusters.
+
+    Shared by VMF export (:func:`build_prop_entities`) and the 3D viewport
+    (:func:`source.preview_assets.resolve_prop_instances`) to guarantee ``Preview = Export``.
+    """
+
+    if (
+        explicit_model is None
+        and kind_id == "tree"
+        and zone in ("plateau", "crest")
+        and slope <= 0.20
+        and abs(px_clamped) <= half_w - 640.0
+        and abs(py_clamped) <= half_h - 640.0
+        and (int(variant) % 4 == 0)
+    ):
+        clusters = ECOLOGY_TREE_CLUSTER_MODELS.get(ecology)
+        if clusters:
+            return clusters[(int(variant) // 4) % len(clusters)]
+    return entry
+
+
 def build_prop_entities(
     placements: Iterable[PropPlacement],
     field: HeightField,
@@ -566,12 +621,6 @@ def build_prop_entities(
 
     entities: list[VMFEntity] = []
     for placement in placements:
-        entry = resolve_prop_model(
-            placement.kind_id,
-            placement.variant,
-            ecology=ecology,
-            model_path=placement.model_path,
-        )
         half_w = field.world_width_hu / 2.0
         half_h = field.world_height_hu / 2.0
         px_clamped = max(-half_w, min(half_w, float(placement.x)))
@@ -579,6 +628,25 @@ def build_prop_entities(
         ground = field.sample_world(px_clamped, py_clamped)
         gx, gy = _local_gradient(field, px_clamped, py_clamped)
         slope = math.hypot(gx, gy)
+        entry = resolve_prop_model(
+            placement.kind_id,
+            placement.variant,
+            ecology=ecology,
+            model_path=placement.model_path,
+        )
+        entry = maybe_promote_tree_cluster(
+            entry,
+            kind_id=placement.kind_id,
+            zone=placement.zone,
+            variant=placement.variant,
+            slope=slope,
+            px_clamped=px_clamped,
+            py_clamped=py_clamped,
+            half_w=half_w,
+            half_h=half_h,
+            ecology=ecology,
+            explicit_model=placement.model_path,
+        )
         yaw = float(placement.yaw_degrees)
         pitch = 0.0
         roll = 0.0

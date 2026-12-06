@@ -99,7 +99,8 @@ def test_coast_has_open_sea_dry_gameplay_and_water_vmf() -> None:
         side
         for solid in doc.world.solids
         for side in solid.sides
-        if side.material == "common/nature/water/emp_water_tropical"
+        if side.material.startswith("terrain_generator/water_tropical_")
+        or side.material == "common/nature/water/emp_water_tropical"
     ]
     assert len(water_faces) >= 2  # main map + 3D skybox ocean strip
     # No land trees placed underwater!
@@ -142,7 +143,8 @@ def test_islands_has_360_ocean_dry_causeways_and_tropical_palms() -> None:
         side
         for solid in doc.world.solids
         for side in solid.sides
-        if side.material == "common/nature/water/emp_water_tropical"
+        if side.material.startswith("terrain_generator/water_tropical_")
+        or side.material == "common/nature/water/emp_water_tropical"
     ]
     assert len(water_faces) >= 5  # main ocean + 4-side 3D skybox strips
     prop_models = {

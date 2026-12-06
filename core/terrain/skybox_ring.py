@@ -47,7 +47,7 @@ DEFAULT_INNER_OVERLAP_HU = 256.0
 DEFAULT_INNER_OFFSET_HU = -48.0
 DEFAULT_HIDDEN_LIP_DROP_HU = 32.0
 DEFAULT_HIDDEN_LIP_TROUGH_HU = 640.0
-DEFAULT_RIDGE_HEIGHT_HU = 4800.0
+DEFAULT_RIDGE_HEIGHT_HU = 6200.0
 # Inner & mid 3D-skybox rings use power 3 (9x9) for smooth sculpted mountain silhouettes;
 # outer Ring 3 uses power 2 (5x5) with resolution-matched peak rounding to avoid sawtooth spikes.
 SKYBOX_INNER_MID_POWER = 3

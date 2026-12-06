@@ -1,6 +1,7 @@
 """Headless Phase-8 VMF-to-BSP compile service."""
 
 from .errors import CompileRequestError
+from .foliage_rad import FOLIAGE_RAD_NAME, install_foliage_rad
 from .fs_utils import atomic_replace, cleanup_compile_artifacts, safe_unlink
 from .game_launch import (
     BSP_HEADER_MAGIC,
@@ -41,6 +42,7 @@ __all__ = [
     "DEFAULT_SAFE_FARZ_HU",
     "DiagnosticSeverity",
     "EMPIRES_STEAM_APP_ID",
+    "FOLIAGE_RAD_NAME",
     "GameLaunchMode",
     "GameLaunchPlan",
     "GameLaunchResult",
@@ -58,6 +60,7 @@ __all__ = [
     "compute_safe_farz_hu",
     "current_host_platform",
     "get_compile_profile_spec",
+    "install_foliage_rad",
     "launch_map_in_empires",
     "pack_custom_assets",
     "parse_compile_profile",

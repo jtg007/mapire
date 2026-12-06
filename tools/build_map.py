@@ -198,7 +198,11 @@ def main(argv: list[str] | None = None) -> int:
         # D-152: a shared BSP must be self-contained.  Stage the project's own sky and minimap in game
         # layout beside the BSP, then embed every non-official reference into the pakfile lump.
         asset_root = light.output_bsp_path.parent
-        install_custom_terrain_materials(asset_root, vmf.read_text(encoding="utf-8", errors="replace"))
+        install_custom_terrain_materials(
+            asset_root,
+            vmf.read_text(encoding="utf-8", errors="replace"),
+            source_game_dir=game,
+        )
         if sky_sources:
             copy_skybox_files(sky_sources, asset_root / SKYBOX_GAME_SUBDIR)
         if exported:

@@ -205,7 +205,7 @@ def test_synced_atmosphere_fog_light_and_tonemap_entities(tmp_path):
     assert int(fog_props["farz"]) >= 49152
     assert fog_props["fogcolor"] == "208 192 174"
     assert fog_props["fogblend"] == "1"
-    assert 0.68 <= float(fog_props["fogmaxdensity"]) <= 0.75
+    assert 0.75 <= float(fog_props["fogmaxdensity"]) <= 0.88
     assert float(fog_props["fogstart"]) == pytest.approx(4800.0)
     assert float(fog_props["fogend"]) == pytest.approx(32000.0)
 
@@ -246,8 +246,8 @@ def test_dynamic_skybox_fog_and_valley_sun_angles():
     )
 
     fog_start, fog_end = compute_dynamic_skybox_fog_distances(28672.0, 20480.0, 36608.0, 32512.0)
-    assert 3500.0 <= fog_start <= 4500.0
-    assert 16000.0 <= fog_end <= 26000.0
+    assert 1200.0 <= fog_start <= 2500.0
+    assert 16000.0 <= fog_end <= 28000.0
     assert fog_end >= fog_start + 10000.0
 
     pitch, yaw = compute_valley_sun_angles(((-11000.0, 0.0), (11000.0, 0.0)))
@@ -264,7 +264,7 @@ def test_dynamic_skybox_fog_and_valley_sun_angles():
         base_points=((-11000.0, 0.0), (11000.0, 0.0)),
     )
     assert -52.0 <= setup.sun_pitch_degrees <= -42.0
-    assert 0.68 <= setup.fog_max_density <= 0.75
+    assert 0.75 <= setup.fog_max_density <= 0.88
     assert setup.fog_end_hu == pytest.approx(fog_end)
     amb_parts = [int(v) for v in setup.light_environment_ambient.split()]
-    assert amb_parts[2] > amb_parts[0] and amb_parts[3] >= 240
+    assert amb_parts[2] > amb_parts[0] and amb_parts[3] >= 200

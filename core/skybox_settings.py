@@ -19,10 +19,11 @@ SKYBOX_FORMATS: tuple[str, ...] = ("bgr888", "dxt1")
 SKYBOX_EXPOSURE_RANGE_EV: tuple[float, float] = (-3.0, 3.0)
 # Brightness value range accepted for light_environment _light/_ambient (4th component).
 SKYBOX_BRIGHTNESS_RANGE: tuple[int, int] = (1, 5000)
-# Never drown distant 3D-skybox peaks in 100% opaque fog: keep ~28-35% sunlight & rock detail visible.
+# Atmospheric depth haze inspired by gm_fork (0.90): keep distant 3D-skybox silhouettes blended
+# smoothly into the horizon without drowning sunlit foreground/midground peaks in flat grey.
 MIN_FOG_MAX_DENSITY: float = 0.65
-MAX_FOG_MAX_DENSITY: float = 0.72
-DEFAULT_FOG_MAX_DENSITY: float = 0.70
+MAX_FOG_MAX_DENSITY: float = 0.88
+DEFAULT_FOG_MAX_DENSITY: float = 0.82
 _SKYNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]+$")
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
@@ -69,7 +70,7 @@ def sun_fog_direction(sun_yaw_degrees: float) -> str:
 
 
 def clamp_fog_max_density(value: float | None = None) -> float:
-    """Clamp ``fogmaxdensity`` into ``[0.68, 0.75]`` so distant peaks keep sunlight and texture."""
+    """Clamp ``fogmaxdensity`` into ``[MIN_FOG_MAX_DENSITY, MAX_FOG_MAX_DENSITY]``."""
 
     if value is None or not math.isfinite(float(value)):
         return DEFAULT_FOG_MAX_DENSITY
@@ -133,8 +134,8 @@ def derive_tonemap_setup(
     low_sun_t = max(0.0, min(1.0, (46.0 - elev) / 36.0))
     bright_ratio = max(0.5, min(2.0, float(sun_brightness) / max(float(ambient_brightness), 1.0) / 2.2))
     auto_min = round(0.78 - 0.04 * low_sun_t, 3)
-    auto_max = round(min(1.30, 1.16 + 0.08 * low_sun_t + 0.03 * (bright_ratio - 1.0)), 3)
-    bloom_scale = round(0.18 + 0.05 * low_sun_t, 3)
+    auto_max = round(min(1.18, 1.08 + 0.05 * low_sun_t + 0.03 * (bright_ratio - 1.0)), 3)
+    bloom_scale = round(0.20 + 0.05 * low_sun_t, 3)
     return {
         "auto_exposure_min": auto_min,
         "auto_exposure_max": auto_max,

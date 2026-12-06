@@ -71,8 +71,12 @@ def test_seamless_cliff_vmt_is_source2013_compatible_and_references_synthesized_
     assert '"$surfaceprop" "grass"' in lowered
     assert '"$surfaceprop2" "boulder"' in lowered
 
-    # Strict Source 2013 compatibility: no normal $bumpmap (original has no $ssbump) and no $detail.
-    assert "$bumpmap" not in lowered
+    # Source 2013 WorldVertexTransition high-end setup: synthesized $ssbump 1 maps + blend modulation,
+    # while keeping $detail/$detailscale/$bumptransform/HDR-override blocks absent.
+    assert '"$ssbump" "1"' in lowered
+    assert f'"$bumpmap" "{GRASS_TEXTURE}_ssbump"' in lowered
+    assert f'"$bumpmap2" "{CANYON_ROCK_TEXTURE}_ssbump"' in lowered
+    assert '"$blendmodulatetexture"' in lowered
     assert "$bumptransform" not in lowered
     assert "$detail" not in lowered
     assert "$detailscale" not in lowered
@@ -81,13 +85,14 @@ def test_seamless_cliff_vmt_is_source2013_compatible_and_references_synthesized_
     parsed = parse_blend_material(vmt)
     assert parsed.base == GRASS_TEXTURE
     assert parsed.base2 == CANYON_ROCK_TEXTURE
+    assert parsed.ssbump is True
 
     dirt_vmt = seamless_dirt_grass_vmt_text()
     dirt_low = dirt_vmt.lower()
     assert f'"$basetexture" "{GRASS_TEXTURE}"' in dirt_low
     assert f'"$basetexture2" "{EARTH_TEXTURE}"' in dirt_low
     assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in dirt_low
-    assert "$bumpmap" not in dirt_low and "$detail" not in dirt_low
+    assert '"$ssbump" "1"' in dirt_low and "$detail" not in dirt_low
     assert custom_terrain_vmt_text(SEAMLESS_DIRT_GRASS_MATERIAL) == dirt_vmt
 
 
@@ -129,7 +134,13 @@ def test_pakfile_packs_seamless_vmt_with_its_synthesized_textures(tmp_path: Path
 
     staging = tmp_path / "stage"
     install_custom_terrain_materials(staging)  # a staging folder has no stock textures to generate from
-    for texture in (GRASS_TEXTURE, CANYON_ROCK_TEXTURE):  # generated once, below the game folder
+    _write(game / "materials" / "nature" / "terrain" / "blend_dirt_rock_genericmodulate.vtf", b"VTF")
+    for texture in (
+        GRASS_TEXTURE,
+        CANYON_ROCK_TEXTURE,
+        f"{GRASS_TEXTURE}_ssbump",
+        f"{CANYON_ROCK_TEXTURE}_ssbump",
+    ):  # generated once, below the game folder
         assert not (staging / "materials" / f"{texture}.vtf").exists()
         _write(game / "materials" / f"{texture}.vtf", b"VTF")
 
@@ -144,6 +155,8 @@ def test_pakfile_packs_seamless_vmt_with_its_synthesized_textures(tmp_path: Path
     assert vmt_rel in result.packed
     assert f"materials/{GRASS_TEXTURE}.vtf" in result.packed
     assert f"materials/{CANYON_ROCK_TEXTURE}.vtf" in result.packed
+    assert f"materials/{GRASS_TEXTURE}_ssbump.vtf" in result.packed
+    assert f"materials/{CANYON_ROCK_TEXTURE}_ssbump.vtf" in result.packed
 
     pak = _pak(bsp.read_bytes())
     assert pak[vmt_rel].decode("utf-8") == seamless_cliff_grass_vmt_text()
@@ -256,7 +269,13 @@ def test_synthesized_textures_are_periodic_deterministic_and_installed_from_the_
     reference = f'"material" "{SEAMLESS_CLIFF_GRASS_MATERIAL}"'
     cache_dir = tmp_path / "vtf_cache"
     written = install_custom_terrain_materials(game, reference, cache_dir=cache_dir)
-    assert {path.name for path in written} >= {"meadow_grass_v1.vtf", "canyon_rock_v1.vtf"}
+    expected_vtf_names = {
+        f"{Path(GRASS_TEXTURE).name}.vtf",
+        f"{Path(CANYON_ROCK_TEXTURE).name}.vtf",
+        f"{Path(GRASS_TEXTURE).name}_ssbump.vtf",
+        f"{Path(CANYON_ROCK_TEXTURE).name}_ssbump.vtf",
+    }
+    assert {path.name for path in written} >= expected_vtf_names
     target = game / "materials" / f"{CANYON_ROCK_TEXTURE}.vtf"
     assert read_header(target.read_bytes()).width == 128
     stamp = target.stat().st_mtime_ns
@@ -274,7 +293,7 @@ def test_synthesized_textures_are_periodic_deterministic_and_installed_from_the_
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should hit user VTF cache")),
     )
     written2 = install_custom_terrain_materials(game2, reference, cache_dir=cache_dir)
-    assert {path.name for path in written2} >= {"meadow_grass_v1.vtf", "canyon_rock_v1.vtf"}
+    assert {path.name for path in written2} >= expected_vtf_names
     assert (game2 / "materials" / f"{CANYON_ROCK_TEXTURE}.vtf").read_bytes() == target.read_bytes()
     # The editor preview works before the first export and for small sizes.
     target.unlink()
@@ -297,7 +316,7 @@ def test_highlands_mesa_and_islands_1280hu_parity_and_detailtypes() -> None:
     assert f'"$basetexture2" "{ALPINE_ROCK_TEXTURE}"' in alpine_main
     assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in alpine_main
     assert '"%detailtype" "auto_grass_profile"' in alpine_main
-    assert "$bumpmap" not in alpine_main and "$detail" not in alpine_main
+    assert '"$ssbump" "1"' in alpine_main and "$detail" not in alpine_main
     assert f'"$basetexture" "{ALPINE_SNOW_TEXTURE}"' in alpine_road
     assert f'"$basetexture2" "{ALPINE_ROAD_TEXTURE}"' in alpine_road
     assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in alpine_road
@@ -307,6 +326,8 @@ def test_highlands_mesa_and_islands_1280hu_parity_and_detailtypes() -> None:
     assert f'"$basetexture2" "{ALPINE_ROCK_TEXTURE}"' in alpine_sky
     assert f'"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"' in alpine_sky
     assert "%detailtype" not in alpine_sky
+    alpine_sky_forest = seamless_alpine_snow_rock_skybox_vmt_text(with_forest_detail=True).lower()
+    assert '"%detailtype" "tg_skybox_trees"' in alpine_sky_forest
 
     # Mesa uses 1280-HU synthesized textures + sparse arid auto_mesa_scrub tufts.
     mesa_main = seamless_mesa_cliff_dirt_vmt_text().lower()
@@ -316,7 +337,7 @@ def test_highlands_mesa_and_islands_1280hu_parity_and_detailtypes() -> None:
     assert f'"$basetexture2" "{MESA_CLIFF_TEXTURE}"' in mesa_main
     assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in mesa_main
     assert '"%detailtype" "auto_mesa_scrub"' in mesa_main
-    assert "$bumpmap" not in mesa_main and "$detail" not in mesa_main
+    assert '"$ssbump" "1"' in mesa_main and "$detail" not in mesa_main
     assert f'"$basetexture" "{MESA_FLOOR_TEXTURE}"' in mesa_road
     assert f'"$basetexture2" "{MESA_ROAD_TEXTURE}"' in mesa_road
     assert f'"$seamless_scale" "{GRASS_FAMILY_SCALE:.8f}"' in mesa_road

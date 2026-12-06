@@ -26,9 +26,9 @@ from tests.test_skybox_project import ATMOSPHERE, HAMMER_VMF, _values
 @pytest.mark.parametrize(
     ("w", "h", "exp_start_min", "exp_start_max", "exp_end_min", "exp_end_max"),
     [
-        (16384.0, 12288.0, 3500.0, 3500.0, 16000.0, 16000.0),
-        (22528.0, 16384.0, 3500.0, 4200.0, 18000.0, 22000.0),
-        (28672.0, 20480.0, 4000.0, 4500.0, 24000.0, 26000.0),
+        (16384.0, 12288.0, 1200.0, 1800.0, 16000.0, 21000.0),
+        (22528.0, 16384.0, 1200.0, 2200.0, 18000.0, 25000.0),
+        (28672.0, 20480.0, 1500.0, 2500.0, 22000.0, 28000.0),
     ],
 )
 def test_dynamic_fog_distances_stay_in_playable_empires_range(
@@ -79,8 +79,8 @@ def test_starter_export_emits_positive_farz_and_undivided_sky_camera() -> None:
     assert fog["spawnflags"] == "1"
     assert int(fog["farz"]) >= DEFAULT_SAFE_FARZ_HU
     assert int(fog["farz"]) > diag_3d + 8192.0
-    assert 3500.0 <= float(fog["fogstart"]) <= 4500.0
-    assert 16000.0 <= float(fog["fogend"]) <= 26000.0
+    assert 1200.0 <= float(fog["fogstart"]) <= 2500.0
+    assert 16000.0 <= float(fog["fogend"]) <= 28000.0
 
     # sky_camera carries exact undivided world distances and never farz/spawnflags.
     assert cam["fogstart"] == fog["fogstart"]
