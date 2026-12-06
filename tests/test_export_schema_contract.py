@@ -160,6 +160,7 @@ def test_phase12_compile_worker_deploys_map_config_cleanly(tmp_path) -> None:
         stderr="",
         output_bsp_path=bsp,
         duration_seconds=0.1,
+        diagnostics=(),
     )
     deployed = worker._with_deploy(ok_res)
     assert deployed.success
@@ -169,22 +170,27 @@ def test_phase12_compile_worker_deploys_map_config_cleanly(tmp_path) -> None:
     assert "emp_cfg_test.cfg" in deployed.stdout
 
 
-def test_phase12_main_window_cubemap_build_completed_handlers(qapp) -> None:
+def test_phase12_main_window_cubemap_build_completed_handlers() -> None:
     from pathlib import Path
+
+    from PySide6.QtWidgets import QApplication
 
     from source.compiler import CubemapBuildMode, CubemapBuildPlan, CubemapBuildResult
     from ui.main_window import MainWindow
     from ui.project_controller import ProjectController
 
-    del qapp
+    _app = QApplication.instance() or QApplication([])
     controller = ProjectController(phase1_project())
-    win = MainWindow(controller)
+    win = MainWindow(controller, game_dir=None)
     try:
         plan = CubemapBuildPlan(
             mode=CubemapBuildMode.WINDOWS_DIRECT,
             map_name="emp_test",
             game_dir=Path("."),
             bsp_path=Path("emp_test.bsp"),
+            passes=(),
+            timeout_seconds=60.0,
+            window_size=(640, 480),
             display_text="test",
         )
         ok_result = CubemapBuildResult(
