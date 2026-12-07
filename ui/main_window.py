@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import logging
 import platform
 from pathlib import Path
 from threading import Event
@@ -910,6 +911,7 @@ class MainWindow(QMainWindow):
             vp.vmf_object_delete_requested.connect(self._on_vmf_object_delete)
             vp.vmf_sculpt_dab.connect(self._on_vmf_sculpt_dab_3d)
             vp.vmf_sculpt_committed.connect(self._on_vmf_sculpt_committed_3d)
+            vp.vmf_sculpt_cancelled.connect(self._on_vmf_sculpt_cancelled_3d)
             vp.vmf_base_requested.connect(self._on_vmf_base_3d)
             vp.vmf_resource_requested.connect(self._on_vmf_resource_3d)
             vp.vmf_build_plot_requested.connect(self._on_vmf_build_plot_3d)
@@ -1777,11 +1779,18 @@ class MainWindow(QMainWindow):
         )
         # Build true-to-game VTF/VMT/StudioMDL preview package once and share between 2D & 3D (D-163).
         pkg = None
+        preview_error: str | None = None
         try:
             from source.vmf_scene.vmf_preview_assets import build_vmf_preview_package
 
             pkg = build_vmf_preview_package(backend, game_dir=self._game_dir, max_texture_px=512)
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).warning(
+                "Failed to build VMF preview asset package for '%s': %s",
+                backend.scene_name,
+                exc,
+            )
+            preview_error = f"{type(exc).__name__}: {exc}"
             pkg = None
         self._vmf_preview_package = pkg
         self.map_editor.set_tool(EditorTool.SELECT)
@@ -1797,10 +1806,13 @@ class MainWindow(QMainWindow):
             self._viewport_3d_scene_key = None
             self._sync_viewport_3d_scene()
         self._refresh()
-        self.statusBar().showMessage(
+        status_message = (
             f"Loaded VMF scene '{backend.scene_name}' ({backend.base_data.stats.triangles:,} tris, "
             f"{backend.base_data.stats.load_time_ms:.0f} ms)"
         )
+        if preview_error is not None:
+            status_message += f" — Warning: VMF preview assets unavailable ({preview_error})"
+        self.statusBar().showMessage(status_message)
 
     def _open_vmf_scene_dialog(self) -> None:
         start_dir = str(self._project_dir) if self._project_dir is not None else ""
@@ -2102,6 +2114,11 @@ class MainWindow(QMainWindow):
             be = self.scene_controller.vmf_backend
             cnt = len(be.overlay.displacement_deltas) if be is not None else 0
             self.statusBar().showMessage(f"Sculpted VMF terrain ({cnt} displacement(s) modified · Ctrl+Z to undo)")
+
+    def _on_vmf_sculpt_cancelled_3d(self) -> None:
+        self.scene_controller.cancel_vmf_displacement_preview()
+        self._sync_vmf_overlay_views(refresh_panel=False)
+        self.statusBar().showMessage("Cancelled VMF sculpt stroke")
 
     def _on_vmf_sculpt_stroke_2d(
         self,

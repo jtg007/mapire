@@ -274,24 +274,25 @@ def _write_bsp_with_pakfile(path: Path, bsp: _BSP, pakfile: bytes) -> None:
         raise
 
 
+from core.source_paths import (
+    normalize_material_name,
+    normalize_source_relpath,
+    normalize_texture_name,
+)
+
 # --------------------------------------------------------------------------- reference parsing
 
 
 def _norm(path: str) -> str:
-    return re.sub(r"/+", "/", path.strip().replace("\\", "/").lower()).lstrip("/")
+    return normalize_source_relpath(path)
 
 
 def _material_name(value: str) -> str:
-    name = _norm(value).removeprefix("materials/")
-    for extension in (".vmt", ".spr"):
-        if name.endswith(extension):
-            name = name[: -len(extension)]
-    return name
+    return normalize_material_name(value, extra_extensions=(".spr",))
 
 
 def _texture_name(value: str) -> str:
-    name = _norm(value).removeprefix("materials/")
-    return name[:-4] if name.endswith(".vtf") else name
+    return normalize_texture_name(value)
 
 
 def _vmt_tokens(vmt_text: str) -> list[str | None]:

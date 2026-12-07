@@ -388,6 +388,7 @@ class _GLCanvas3D(QWidget):
     vmf_object_delete_requested = Signal(str)                  # object_id
     vmf_sculpt_dab = Signal(str, float, float, float, float, object)  # (mode, x, y, radius, strength, target_z)
     vmf_sculpt_committed = Signal()
+    vmf_sculpt_cancelled = Signal()
     vmf_base_requested = Signal(str, float, float, float)      # (faction, x, y, z)
     vmf_resource_requested = Signal(float, float, float)       # (x, y, z)
     vmf_build_plot_requested = Signal(float, float, float, float)  # (x, y, z, radius_hu)
@@ -4093,6 +4094,12 @@ class _GLCanvas3D(QWidget):
     def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API name
         self._keys_down.clear()
         self._fly_timer.stop()
+        if self._vmf_sculpt_active:
+            self._vmf_sculpt_active = False
+            self._vmf_sculpt_last_xy = None
+            self._vmf_sculpt_target_z = None
+            self._last_pos = None
+            self.vmf_sculpt_cancelled.emit()
         parent = self.parentWidget()
         if isinstance(parent, TerrainViewport3D):
             parent._playtest.clear_keys()
@@ -4173,6 +4180,7 @@ class TerrainViewport3D(QWidget):
     vmf_object_delete_requested = Signal(str)
     vmf_sculpt_dab = Signal(str, float, float, float, float, object)
     vmf_sculpt_committed = Signal()
+    vmf_sculpt_cancelled = Signal()
     vmf_base_requested = Signal(str, float, float, float)
     vmf_resource_requested = Signal(float, float, float)
     vmf_build_plot_requested = Signal(float, float, float, float)
@@ -4506,6 +4514,7 @@ class TerrainViewport3D(QWidget):
         self.canvas.vmf_object_delete_requested.connect(self.vmf_object_delete_requested.emit)
         self.canvas.vmf_sculpt_dab.connect(self.vmf_sculpt_dab.emit)
         self.canvas.vmf_sculpt_committed.connect(self.vmf_sculpt_committed.emit)
+        self.canvas.vmf_sculpt_cancelled.connect(self.vmf_sculpt_cancelled.emit)
         self.canvas.vmf_base_requested.connect(self.vmf_base_requested.emit)
         self.canvas.vmf_resource_requested.connect(self.vmf_resource_requested.emit)
         self.canvas.vmf_build_plot_requested.connect(self.vmf_build_plot_requested.emit)
@@ -5451,20 +5460,26 @@ class TerrainViewport3D(QWidget):
         )
 
     def has_active_gesture(self) -> bool:
-        return self._route_drawing or bool(self._route_points) or bool(self._prop_zone_points) or any(
-            x is not None
-            for x in (
-                self._sculpt_points,
-                self._paint_points,
-                self._prop_spray_points,
-                self._prop_erase_points,
-                self._walkability_brush_points,
-                self.canvas._vmf_block_box_start_xyz,
-                self._drag_selection,
-                self._route_start,
-                self._bend_3d,
-                self._measure_start,
-                self._measure_result,
+        return (
+            self._route_drawing
+            or self.canvas._vmf_sculpt_active
+            or bool(self._route_points)
+            or bool(self._prop_zone_points)
+            or any(
+                x is not None
+                for x in (
+                    self._sculpt_points,
+                    self._paint_points,
+                    self._prop_spray_points,
+                    self._prop_erase_points,
+                    self._walkability_brush_points,
+                    self.canvas._vmf_block_box_start_xyz,
+                    self._drag_selection,
+                    self._route_start,
+                    self._bend_3d,
+                    self._measure_start,
+                    self._measure_result,
+                )
             )
         )
 
@@ -6550,8 +6565,14 @@ class TerrainViewport3D(QWidget):
         return backend is not None and not backend.capabilities.supports_procedural_generation
 
     def _cancel_active_gesture(self) -> None:
+        had_vmf_sculpt = self.canvas._vmf_sculpt_active
         had_sculpt_preview = self._sculpt_points is not None
         had_paint_preview = self._paint_points is not None
+        if had_vmf_sculpt:
+            self.canvas._vmf_sculpt_active = False
+            self.canvas._vmf_sculpt_last_xy = None
+            self.canvas._vmf_sculpt_target_z = None
+            self.canvas._last_pos = None
         self._sculpt_points = None
         self._sculpt_target_h = None
         self._paint_points = None
@@ -6574,6 +6595,8 @@ class TerrainViewport3D(QWidget):
         self._measure_result = None
         self._sync_prop_options()
         self._position_floating()
+        if had_vmf_sculpt:
+            self.vmf_sculpt_cancelled.emit()
         if had_paint_preview and self.canvas._cached_splat_rgba is not None:
             self.canvas.update_splat_preview(self.canvas._cached_splat_rgba)
         if had_sculpt_preview and self._state is not None and self._terrain is not None:

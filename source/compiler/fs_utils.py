@@ -8,78 +8,20 @@ both Windows and Linux.
 
 from __future__ import annotations
 
-import os
+import os  # kept as module attribute for monkeypatch compatibility in compiler tests
 from pathlib import Path
-import sys
-import time
+import sys  # kept as module attribute for monkeypatch compatibility in compiler tests
+import time  # kept as module attribute for monkeypatch compatibility in compiler tests
 
-_RETRYABLE_WINERRORS = frozenset({5, 32, 33})
+from core.atomic_io import (
+    atomic_replace,
+    atomic_write_bytes,
+    atomic_write_text,
+    is_retryable_windows_lock,
+    safe_unlink,
+)
+
 _INTERMEDIATE_SUFFIXES = (".bsp", ".prt", ".lin", ".log")
-
-
-def is_retryable_windows_lock(error: OSError) -> bool:
-    """Return True when *error* looks like a transient Windows file-sharing lock."""
-
-    if sys.platform != "win32":
-        return False
-    if isinstance(error, PermissionError):
-        return True
-    return getattr(error, "winerror", None) in _RETRYABLE_WINERRORS
-
-
-def atomic_replace(
-    src: Path,
-    dst: Path,
-    *,
-    retries: int = 20,
-    base_delay_s: float = 0.05,
-    max_delay_s: float = 0.35,
-) -> None:
-    """Atomically replace *dst* with *src*, retrying transient Windows file locks."""
-
-    attempts = max(1, int(retries))
-    last_error: OSError | None = None
-    for attempt in range(attempts):
-        try:
-            os.replace(src, dst)
-            return
-        except OSError as error:
-            last_error = error
-            if attempt + 1 >= attempts or not is_retryable_windows_lock(error):
-                raise
-            delay = min(max_delay_s, base_delay_s * (attempt + 1))
-            time.sleep(delay)
-    if last_error is not None:  # pragma: no cover - defensive
-        raise last_error
-
-
-def safe_unlink(
-    path: Path,
-    *,
-    retries: int = 12,
-    base_delay_s: float = 0.05,
-    max_delay_s: float = 0.25,
-    ignore_errors: bool = False,
-) -> bool:
-    """Remove *path* if it exists, retrying transient Windows file locks.
-
-    Returns True if the file is absent afterwards (deleted or already missing),
-    or False if *ignore_errors* is True and removal still failed.
-    """
-
-    attempts = max(1, int(retries))
-    for attempt in range(attempts):
-        try:
-            path.unlink(missing_ok=True)
-            return True
-        except OSError as error:
-            if attempt + 1 >= attempts or not is_retryable_windows_lock(error):
-                if ignore_errors:
-                    return False
-                raise
-            delay = min(max_delay_s, base_delay_s * (attempt + 1))
-            time.sleep(delay)
-    return not path.exists()
 
 
 def cleanup_compile_artifacts(vmf_path: Path, *, strict_bsp: bool = False) -> None:
@@ -103,6 +45,8 @@ def cleanup_compile_artifacts(vmf_path: Path, *, strict_bsp: bool = False) -> No
 
 __all__ = [
     "atomic_replace",
+    "atomic_write_bytes",
+    "atomic_write_text",
     "cleanup_compile_artifacts",
     "is_retryable_windows_lock",
     "safe_unlink",

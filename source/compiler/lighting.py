@@ -466,17 +466,48 @@ class AtmosphereLightingSetup:
     fog_max_density: float = DEFAULT_FOG_MAX_DENSITY
     sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE
     farz_hu: int = DEFAULT_SAFE_FARZ_HU
+    tonemap_rate: float | None = None
 
     def tonemap_io_commands(self, targetname: str = "tonemap_global") -> tuple[tuple[str, str], ...]:
         """Return Source ``logic_auto`` ``OnMapSpawn`` I/O tuples configuring ``env_tonemap_controller``."""
 
-        return (
+        commands = [
             ("OnMapSpawn", f"{targetname},SetAutoExposureMin,{format_float(self.tonemap_auto_exposure_min)},0,-1"),
             ("OnMapSpawn", f"{targetname},SetAutoExposureMax,{format_float(self.tonemap_auto_exposure_max)},0,-1"),
             ("OnMapSpawn", f"{targetname},SetBloomScale,{format_float(self.tonemap_bloom_scale)},0,-1"),
             ("OnMapSpawn", f"{targetname},SetBloomExponent,{format_float(self.tonemap_bloom_exponent)},0,-1"),
             ("OnMapSpawn", f"{targetname},SetBloomSaturation,{format_float(self.tonemap_bloom_saturation)},0,-1"),
-        )
+        ]
+        if self.tonemap_rate is not None:
+            commands.append(("OnMapSpawn", f"{targetname},SetTonemapRate,{format_float(self.tonemap_rate)},0,-1"))
+        return tuple(commands)
+
+
+def derive_synced_fog_keyvalues(
+    fog_color: str,
+    *,
+    sun_light: str,
+    sun_yaw_degrees: float,
+    fog_max_density: float = DEFAULT_FOG_MAX_DENSITY,
+    farz_hu: int = DEFAULT_SAFE_FARZ_HU,
+) -> dict[str, str]:
+    """Derive canonical ``env_fog_controller`` keyvalues obeying all Hard Source Engine fog/farz rules."""
+
+    fog_color2 = derive_secondary_fog_color(fog_color, sun_light=sun_light)
+    fog_dir = sun_fog_direction(float(sun_yaw_degrees))
+    fog_blend = "1" if fog_color2 != fog_color else "0"
+    eff_density = clamp_fog_max_density(fog_max_density)
+    safe_farz = max(DEFAULT_SAFE_FARZ_HU, int(farz_hu))
+    return {
+        "spawnflags": "1",
+        "fogenable": "1",
+        "fogblend": fog_blend,
+        "fogcolor": fog_color,
+        "fogcolor2": fog_color2,
+        "fogdir": fog_dir,
+        "fogmaxdensity": format_float(eff_density),
+        "farz": str(safe_farz),
+    }
 
 
 def build_synced_atmosphere_setup(
@@ -493,13 +524,24 @@ def build_synced_atmosphere_setup(
     sun_light: str | None = None,
     ambient_light: str | None = None,
     fog_color: str | None = None,
+    fallback_fog_color: str | None = None,
     fog_max_density: float = DEFAULT_FOG_MAX_DENSITY,
     sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE,
+    balance_colors: bool = True,
     world_width_hu: float | None = None,
     world_height_hu: float | None = None,
+    max_height_span_hu: float = 4096.0,
     skybox_outer_half_x_hu: float | None = None,
     skybox_outer_half_y_hu: float | None = None,
+    sky_fog_start_hu: float | None = None,
+    sky_fog_end_hu: float | None = None,
     base_points: Sequence[tuple[float, float]] = (),
+    tonemap_min_exposure: float | None = None,
+    tonemap_max_exposure: float | None = None,
+    tonemap_bloom_scale: float | None = None,
+    tonemap_bloom_exponent: float | None = None,
+    tonemap_bloom_saturation: float | None = None,
+    tonemap_rate: float | None = None,
 ) -> AtmosphereLightingSetup:
     """Automatically resolve the active 2D skybox's horizon color and synchronize fog, light & tonemap."""
 
@@ -514,7 +556,7 @@ def build_synced_atmosphere_setup(
             fallback=(
                 atmosphere.fog_color
                 if atmosphere is not None
-                else (skybox_settings.fog_color if skybox_settings is not None else None)
+                else (skybox_settings.fog_color if skybox_settings is not None else fallback_fog_color)
             ),
         )
     elif atmosphere is not None:
@@ -522,7 +564,7 @@ def build_synced_atmosphere_setup(
     elif skybox_settings is not None and skybox_settings.match_atmosphere:
         resolved_fog = skybox_settings.fog_color
     else:
-        resolved_fog = resolve_skybox_horizon_color(active_skyname)
+        resolved_fog = resolve_skybox_horizon_color(active_skyname, fallback=fallback_fog_color)
 
     default_pitch, default_yaw = compute_valley_sun_angles(base_points)
     pitch = (
@@ -562,9 +604,12 @@ def build_synced_atmosphere_setup(
             else (skybox_settings.ambient_light if skybox_settings is not None else DEFAULT_AMBIENT_LIGHT)
         )
     )
-    balanced_sun, balanced_amb = balance_sun_and_ambient(raw_sun, raw_amb)
-    sun_parts = balanced_sun.split()
-    amb_parts = balanced_amb.split()
+    if balance_colors:
+        eff_sun, eff_amb = balance_sun_and_ambient(raw_sun, raw_amb)
+    else:
+        eff_sun, eff_amb = raw_sun, raw_amb
+    sun_parts = eff_sun.split()
+    amb_parts = eff_amb.split()
     sun_brightness = int(sun_parts[3]) if len(sun_parts) >= 4 else 520
     amb_brightness = int(amb_parts[3]) if len(amb_parts) >= 4 else 265
 
@@ -584,15 +629,19 @@ def build_synced_atmosphere_setup(
             base_fog_start_hu=eff_fog_start,
             base_fog_end_hu=eff_fog_end,
         )
+    if sky_fog_start_hu is not None:
+        eff_fog_start = float(sky_fog_start_hu)
+    if sky_fog_end_hu is not None:
+        eff_fog_end = float(sky_fog_end_hu)
 
     eff_max_density = clamp_fog_max_density(fog_max_density)
-    fog_color2 = derive_secondary_fog_color(resolved_fog, sun_light=balanced_sun)
+    fog_color2 = derive_secondary_fog_color(resolved_fog, sun_light=eff_sun)
     fog_dir = sun_fog_direction(yaw)
     fog_blend = fog_color2 != resolved_fog
     tonemap = derive_tonemap_setup(pitch, sun_brightness=sun_brightness, ambient_brightness=amb_brightness)
 
     eff_farz = (
-        compute_safe_farz_hu(world_width_hu, world_height_hu)
+        compute_safe_farz_hu(world_width_hu, world_height_hu, max_height_span_hu)
         if world_width_hu is not None and world_height_hu is not None
         else DEFAULT_SAFE_FARZ_HU
     )
@@ -607,53 +656,115 @@ def build_synced_atmosphere_setup(
         fog_end_hu=eff_fog_end,
         sun_pitch_degrees=pitch,
         sun_yaw_degrees=yaw,
-        light_environment_light=balanced_sun,
-        light_environment_ambient=balanced_amb,
-        tonemap_auto_exposure_min=tonemap["auto_exposure_min"],
-        tonemap_auto_exposure_max=tonemap["auto_exposure_max"],
-        tonemap_bloom_scale=tonemap["bloom_scale"],
-        tonemap_bloom_exponent=tonemap["bloom_exponent"],
-        tonemap_bloom_saturation=tonemap["bloom_saturation"],
+        light_environment_light=eff_sun,
+        light_environment_ambient=eff_amb,
+        tonemap_auto_exposure_min=(
+            float(tonemap_min_exposure) if tonemap_min_exposure is not None else tonemap["auto_exposure_min"]
+        ),
+        tonemap_auto_exposure_max=(
+            float(tonemap_max_exposure) if tonemap_max_exposure is not None else tonemap["auto_exposure_max"]
+        ),
+        tonemap_bloom_scale=(
+            float(tonemap_bloom_scale) if tonemap_bloom_scale is not None else tonemap["bloom_scale"]
+        ),
+        tonemap_bloom_exponent=(
+            float(tonemap_bloom_exponent) if tonemap_bloom_exponent is not None else tonemap["bloom_exponent"]
+        ),
+        tonemap_bloom_saturation=(
+            float(tonemap_bloom_saturation)
+            if tonemap_bloom_saturation is not None
+            else tonemap["bloom_saturation"]
+        ),
         fog_max_density=eff_max_density,
         sun_spread_angle=float(sun_spread_angle),
         farz_hu=eff_farz,
+        tonemap_rate=float(tonemap_rate) if tonemap_rate is not None else None,
     )
 
 
-def build_synced_lighting_entities(
+def build_light_environment_entity(
     setup: AtmosphereLightingSetup,
     *,
     ids: DeterministicIdAllocator,
-    visgroup_id: int | None = None,
     origin: str = "0 0 512",
-    tonemap_targetname: str = "tonemap_global",
-) -> tuple[VMFEntity, ...]:
-    """Emit synchronized ``light_environment``, ``env_fog_controller``, and ``env_tonemap_controller`` entities."""
+    visgroup_id: int | None = None,
+) -> VMFEntity:
+    """Emit canonical VRAD ``light_environment`` matching official Empires maps (D-104/D-114)."""
 
-    light_env = VMFEntity(
+    pitch_str = format_float(setup.sun_pitch_degrees)
+    yaw_str = format_float(setup.sun_yaw_degrees)
+    return VMFEntity(
         entity_id=ids.allocate(),
         classname="light_environment",
         properties=(
+            ("spawnflags", "0"),
             ("origin", origin),
-            ("angles", f"0 {format_float(setup.sun_yaw_degrees)} 0"),
-            ("pitch", format_float(setup.sun_pitch_degrees)),
+            ("pitch", pitch_str),
+            ("angles", f"{pitch_str} {yaw_str} 0"),
             ("_light", setup.light_environment_light),
             ("_ambient", setup.light_environment_ambient),
             ("_lightHDR", "-1 -1 -1 1"),
             ("_ambientHDR", "-1 -1 -1 1"),
             ("_lightscaleHDR", "1"),
-            ("_ambientscaleHDR", "1"),
+            ("_AmbientScaleHDR", "1"),
             ("SunSpreadAngle", format_float(setup.sun_spread_angle)),
         ),
         visgroup_id=visgroup_id,
     )
+
+
+def build_env_sun_entity(
+    setup: AtmosphereLightingSetup,
+    *,
+    ids: DeterministicIdAllocator,
+    origin: str = "0 0 320",
+    render_color: str = "244 214 166",
+    size: int = 20,
+    overlay_size: int = 68,
+    overlay_color: str = "96 84 68",
+    visgroup_id: int | None = None,
+) -> VMFEntity:
+    """Emit ``env_sun`` sprite aligned with ``setup``'s sun pitch and yaw (D-140)."""
+
+    pitch_str = format_float(setup.sun_pitch_degrees)
+    yaw_str = format_float(setup.sun_yaw_degrees)
+    return VMFEntity(
+        entity_id=ids.allocate(),
+        classname="env_sun",
+        properties=(
+            ("origin", origin),
+            ("use_angles", "1"),
+            ("pitch", pitch_str),
+            ("angles", f"{pitch_str} {yaw_str} 0"),
+            ("rendercolor", render_color),
+            ("HDRColorScale", "1.0"),
+            ("size", str(size)),
+            ("material", "sprites/light_glow02_add_noz.spr"),
+            ("overlaymaterial", "sprites/light_glow02_add_noz.spr"),
+            ("overlaysize", str(overlay_size)),
+            ("overlaycolor", overlay_color),
+        ),
+        visgroup_id=visgroup_id,
+    )
+
+
+def build_fog_controller_entity(
+    setup: AtmosphereLightingSetup,
+    *,
+    ids: DeterministicIdAllocator,
+    origin: str = "0 0 512",
+    targetname: str = "fog_controller",
+    visgroup_id: int | None = None,
+) -> VMFEntity:
+    """Emit master ``env_fog_controller`` with safe positive ``farz >= 49152``."""
+
     eff_density = clamp_fog_max_density(setup.fog_max_density)
-    fog_controller = VMFEntity(
+    return VMFEntity(
         entity_id=ids.allocate(),
         classname="env_fog_controller",
         properties=(
+            ("targetname", targetname),
             ("origin", origin),
-            ("targetname", "fog_global"),
             ("spawnflags", "1"),
             ("fogenable", "1"),
             ("fogblend", "1" if setup.fog_blend else "0"),
@@ -664,16 +775,73 @@ def build_synced_lighting_entities(
             ("fogend", format_float(setup.fog_end_hu)),
             ("fogmaxdensity", format_float(eff_density)),
             ("farz", str(max(DEFAULT_SAFE_FARZ_HU, int(setup.farz_hu)))),
+            ("angles", "0 0 0"),
         ),
         visgroup_id=visgroup_id,
     )
+
+
+def build_tonemap_entities(
+    setup: AtmosphereLightingSetup,
+    *,
+    ids: DeterministicIdAllocator,
+    origin: str = "0 0 512",
+    logic_origin: str | None = None,
+    targetname: str = "tg_tonemap",
+    include_logic_auto: bool = False,
+    visgroup_id: int | None = None,
+) -> tuple[VMFEntity, ...]:
+    """Emit ``env_tonemap_controller`` and optional ``logic_auto`` ``OnMapSpawn`` driver."""
+
     tonemap_controller = VMFEntity(
         entity_id=ids.allocate(),
         classname="env_tonemap_controller",
         properties=(
+            ("targetname", targetname),
             ("origin", origin),
-            ("targetname", tonemap_targetname),
         ),
+        visgroup_id=visgroup_id,
+    )
+    if not include_logic_auto:
+        return (tonemap_controller,)
+    logic_auto = VMFEntity(
+        entity_id=ids.allocate(),
+        classname="logic_auto",
+        properties=(
+            ("origin", logic_origin if logic_origin is not None else origin),
+            ("spawnflags", "1"),
+        ),
+        connections=setup.tonemap_io_commands(targetname),
+        visgroup_id=visgroup_id,
+    )
+    return (tonemap_controller, logic_auto)
+
+
+def build_synced_lighting_entities(
+    setup: AtmosphereLightingSetup,
+    *,
+    ids: DeterministicIdAllocator,
+    visgroup_id: int | None = None,
+    origin: str = "0 0 512",
+    tonemap_targetname: str = "tonemap_global",
+    fog_targetname: str = "fog_controller",
+) -> tuple[VMFEntity, ...]:
+    """Emit synchronized ``light_environment``, ``env_fog_controller``, and ``env_tonemap_controller`` entities."""
+
+    light_env = build_light_environment_entity(setup, ids=ids, origin=origin, visgroup_id=visgroup_id)
+    fog_controller = build_fog_controller_entity(
+        setup,
+        ids=ids,
+        origin=origin,
+        targetname=fog_targetname,
+        visgroup_id=visgroup_id,
+    )
+    (tonemap_controller,) = build_tonemap_entities(
+        setup,
+        ids=ids,
+        origin=origin,
+        targetname=tonemap_targetname,
+        include_logic_auto=False,
         visgroup_id=visgroup_id,
     )
     return (light_env, fog_controller, tonemap_controller)

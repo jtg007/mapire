@@ -31,7 +31,10 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from core.atomic_io import atomic_replace, atomic_write_bytes, safe_unlink
 from core.terrain.heightfield import HeightField
+
+from .map_config import sanitize_map_name
 
 OVERVIEW_SIZE_PX = 1024
 OVERVIEW_PADDING_RGB = (14, 16, 18)
@@ -40,8 +43,6 @@ OVERVIEW_PADDING_RGB = (14, 16, 18)
 # CLAMPS (0x0004) | CLAMPT (0x0008) | NOMIP (0x0100) | NOLOD (0x0200) = 0x030C (780).
 # Matches emp_canyon / emp_arid / emp_bush / emp_coast / emp_mvalley / emp_isle.
 VTF_OVERVIEW_FLAGS = 0x0004 | 0x0008 | 0x0100 | 0x0200
-
-_UNSAFE_MAP_CHARS = re.compile(r"[^a-z0-9_]+")
 
 # Natural biome terrain palettes (low, mid, high, cliff, road) for fallback / tinting.
 _BIOME_PALETTES: dict[str, tuple[tuple[int, int, int], ...]] = {
@@ -116,13 +117,6 @@ _PROP_MINIMAP_PALETTES: dict[str, dict[str, tuple[int, int, int]]] = {
 }
 
 _ROCK_KINDS = frozenset({"rock_large", "rock_medium", "cliff_rock"})
-
-
-def sanitize_map_name(raw_name: str) -> str:
-    """Normalize a VMF/map stem into a Source-safe lowercase map name."""
-
-    cleaned = _UNSAFE_MAP_CHARS.sub("_", str(raw_name).strip().lower()).strip("_")
-    return cleaned or "mapire_map"
 
 
 def overview_root_for_vmf(vmf_path: Path, game_dir: Path | None = None) -> Path:
@@ -235,36 +229,11 @@ class ClientDeployResult:
         return tuple(paths)
 
 
-def _atomic_replace(src: Path, dst: Path) -> None:
-    from .compiler.fs_utils import atomic_replace
-
-    if sys.platform != "win32":
-        try:
-            os.chmod(src, 0o644)
-        except OSError:
-            pass
-    atomic_replace(src, dst)
-
-
 def _atomic_write_bytes(path: Path, data: bytes) -> Path:
-    from .compiler.fs_utils import safe_unlink
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-        _atomic_replace(tmp, path)
-    except BaseException:
-        safe_unlink(tmp, ignore_errors=True)
-        raise
-    return path
+    return atomic_write_bytes(path, data)
 
 
 def _atomic_copy_file(source: Path, target: Path) -> Path:
-    from .compiler.fs_utils import safe_unlink
-
     source_res = source.resolve()
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists() and target.resolve() == source_res:
@@ -274,7 +243,9 @@ def _atomic_copy_file(source: Path, target: Path) -> Path:
     try:
         with os.fdopen(fd, "wb") as out_stream, source.open("rb") as in_stream:
             shutil.copyfileobj(in_stream, out_stream, length=1024 * 1024)
-        _atomic_replace(tmp, target)
+            out_stream.flush()
+            os.fsync(out_stream.fileno())
+        atomic_replace(tmp, target)
     except BaseException:
         safe_unlink(tmp, ignore_errors=True)
         raise

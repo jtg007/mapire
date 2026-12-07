@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from core.app_paths import user_cache_dir
+from core.source_paths import normalize_material_name, normalize_texture_name
 
 from .material_catalog import MaterialCatalog, vmt_parameters
 from .terrain_materials import custom_terrain_vmt_text
@@ -31,15 +32,6 @@ def default_thumbnail_cache_root() -> Path:
     """Default per-user disk cache directory for decoded VPK material thumbnails."""
 
     return user_cache_dir("terrain_generator") / "material_thumbnails"
-
-
-def _normalize(name: str) -> str:
-    clean = name.strip().replace("\\", "/").lower().lstrip("/")
-    if clean.startswith("materials/"):
-        clean = clean[len("materials/") :]
-    if clean.endswith(".vmt"):
-        clean = clean[:-4]
-    return clean
 
 
 class MaterialThumbnailCache:
@@ -61,7 +53,7 @@ class MaterialThumbnailCache:
     def thumbnail_path(self, material_name: str) -> Path:
         """Deterministic disk cache path for ``material_name``."""
 
-        key = _normalize(material_name)
+        key = normalize_material_name(material_name)
         digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:20]
         return self.cache_dir / f"{digest}.png"
 
@@ -72,7 +64,7 @@ class MaterialThumbnailCache:
         return custom_terrain_vmt_text(key)
 
     def _decode_vtf_rgb(self, texture_name: str) -> np.ndarray | None:
-        tex_key = _normalize(texture_name)
+        tex_key = normalize_texture_name(texture_name)
         raw = self.catalog.read_file(f"materials/{tex_key}.vtf")
         if raw is None:
             generated = synthesize_texture_rgb(tex_key, self.catalog.read_file, max_size=max(64, self.size_px * 2))
@@ -117,7 +109,7 @@ class MaterialThumbnailCache:
     def get_thumbnail_path(self, material_name: str) -> Path | None:
         """Return cached PNG path for ``material_name``, generating lazily on first miss."""
 
-        key = _normalize(material_name)
+        key = normalize_material_name(material_name)
         if not key:
             return None
         if key in self._memory_paths:

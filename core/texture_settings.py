@@ -19,6 +19,7 @@ from typing import Any
 
 from .app_paths import user_config_dir
 from .errors import CoreError, SerializationError
+from .source_paths import normalize_material_name
 from .texture_paint import TexturePaintMode, TexturePaintStroke
 
 SEAMLESS_REPEAT_HU_RANGE: tuple[float, float] = (64.0, 4096.0)
@@ -33,19 +34,6 @@ TRACK_OVERLAY_MODES: tuple[str, ...] = ("all", "main", "none")
 TRACK_WIDTH_SCALE_RANGE: tuple[float, float] = (0.0, 1.5)
 
 _SKYNAME_RE = re.compile(r"^[a-zA-Z0-9_/]+$")
-
-
-def normalize_material_name(name: str) -> str:
-    """Canonical lowercase Source material name without ``materials/`` prefix or ``.vmt``."""
-
-    clean = name.strip().replace("\\", "/").lower().lstrip("/")
-    if clean.startswith("materials/"):
-        clean = clean[len("materials/") :]
-    if clean.endswith(".vmt"):
-        clean = clean[:-4]
-    while "//" in clean:
-        clean = clean.replace("//", "/")
-    return clean.strip("/")
 
 
 def is_valid_material_name(name: object) -> bool:

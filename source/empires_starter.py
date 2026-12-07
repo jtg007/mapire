@@ -19,12 +19,7 @@ from typing import Iterable
 import numpy as np
 
 from core import Base, CoreError, EndpointKind, Faction, HeightField, Point2D, ProjectState, Resource, RouteType, TerrainResult, TerrainStyle, ensure_valid, landscape_profile
-from core.skybox_settings import (
-    DEFAULT_FOG_MAX_DENSITY,
-    clamp_fog_max_density,
-    derive_secondary_fog_color,
-    sun_fog_direction,
-)
+from core.skybox_settings import DEFAULT_FOG_MAX_DENSITY
 from core.texture_settings import BUILTIN_TEXTURE_PRESETS, SLOPE_BLEND_BAND_DEG, implicit_biome_preset
 from core.validation import validate_origin_clearance
 
@@ -51,9 +46,11 @@ from .compiler.lighting import (
     DEFAULT_SUN_PITCH_DEGREES,
     DEFAULT_SUN_SPREAD_ANGLE,
     DEFAULT_SUN_YAW_DEGREES,
-    compute_dynamic_skybox_fog_distances,
-    compute_safe_farz_hu,
-    compute_valley_sun_angles,
+    build_env_sun_entity,
+    build_fog_controller_entity,
+    build_light_environment_entity,
+    build_synced_atmosphere_setup,
+    build_tonemap_entities,
     synchronize_sky_camera_fog,
 )
 from core.props import PropSettings, all_prop_placements, propose_props, tree_rock_min_distance_hu, vista_blockade_placements
@@ -100,7 +97,7 @@ from .size_budget import (
 from .vmf.document import VMFDocument, VMFEntity, VersionInfo, Visgroup, World
 from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import VMFWriter, format_float
-from .skybox_2d import SkyboxAtmosphere, resolve_skybox_horizon_color
+from .skybox_2d import SkyboxAtmosphere
 from .skybox_3d import build_skybox_3d
 from .skybox_detailsprites import COMBINED_DETAIL_MATERIAL
 from .terrain_materials import (
@@ -1695,157 +1692,100 @@ def build_empires_starter_document(
     )
     # Choose valley-axis-oblique sun angles automatically when using default lighting so
     # both bases and valley floors receive warm sunlight while cliffs stay sculpted in relief.
-    if (
+    use_auto_sun_angles = (
         math.isclose(float(profile.sun_pitch_degrees), DEFAULT_EMPIRES_STARTER_PROFILE.sun_pitch_degrees, abs_tol=1e-6)
         and math.isclose(float(profile.sun_yaw_degrees), DEFAULT_EMPIRES_STARTER_PROFILE.sun_yaw_degrees, abs_tol=1e-6)
-    ):
-        effective_sun_pitch, effective_sun_yaw = compute_valley_sun_angles(
-            ((float(be_base.x), float(be_base.y)), (float(nf_base.x), float(nf_base.y)))
-        )
-    else:
-        effective_sun_pitch = float(profile.sun_pitch_degrees)
-        effective_sun_yaw = float(profile.sun_yaw_degrees)
-
-    entities: list[VMFEntity] = []
-    entities.append(
-        _entity(
-            ids,
-            "light_environment",
-            (
-                ("spawnflags", "0"),
-                ("origin", _point_text((0.0, 0.0, z_offset))),
-                ("pitch", format_float(effective_sun_pitch)),
-                ("angles", f"{format_float(effective_sun_pitch)} {format_float(effective_sun_yaw)} 0"),
-                # Canonical VRAD keys as in official Empires maps (emp_crossroads,
-                # emp_canyon).  The former ``brightnessHDR``/``ambientHDR`` are
-                # unknown to VRAD ("unknown light specifier type"): the LDR
-                # compile had no sun and the terrain rendered black in-game.
-                ("_light", profile.sun_light),
-                ("_ambient", profile.ambient_light),
-                ("_lightHDR", "-1 -1 -1 1"),
-                ("_ambientHDR", "-1 -1 -1 1"),
-                ("_lightscaleHDR", "1"),
-                ("_AmbientScaleHDR", "1"),
-                ("SunSpreadAngle", format_float(DEFAULT_SUN_SPREAD_ANGLE)),
-            ),
-        )
     )
-    # Atmosphere entities as in the official maps (D-114/D-140).  Origins are inert; shadow direction follows the sun.
-    if profile.env_sun_enabled:
-        entities.append(
-            _entity(
-                ids,
-                "env_sun",
-                (
-                    ("origin", _point_text((0.0, 0.0, 320.0 + z_offset))),
-                    ("use_angles", "1"),
-                    ("pitch", format_float(effective_sun_pitch)),
-                    ("angles", f"{format_float(effective_sun_pitch)} {format_float(effective_sun_yaw)} 0"),
-                    ("rendercolor", profile.env_sun_color),
-                    ("HDRColorScale", "1.0"),
-                    ("size", str(profile.env_sun_size)),
-                    ("material", "sprites/light_glow02_add_noz.spr"),
-                    ("overlaymaterial", "sprites/light_glow02_add_noz.spr"),
-                    ("overlaysize", str(profile.env_sun_overlay_size)),
-                    ("overlaycolor", profile.env_sun_overlay_color),
-                ),
-            )
-        )
     use_3d_skybox = include_world_hull and profile.enable_3d_skybox
     sky_ring_settings = SkyboxRingSettings(
         ridge_height_hu=DEFAULT_RIDGE_HEIGHT_HU * float(profile.skybox_3d_ridge_scale),
         inner_ring_power=int(profile.skybox_3d_inner_power),
     )
+    outer_hx: float | None = None
+    outer_hy: float | None = None
     if use_3d_skybox:
         half_x_f = field.world_width_hu / 2.0
         half_y_f = field.world_height_hu / 2.0
         overlap_f = min(float(sky_ring_settings.inner_overlap_hu), half_x_f * 0.25, half_y_f * 0.25)
         outer_hx = (half_x_f - overlap_f) + sky_ring_settings.total_reach_hu
         outer_hy = (half_y_f - overlap_f) + sky_ring_settings.total_reach_hu
-        dyn_fog_start, dyn_fog_end = compute_dynamic_skybox_fog_distances(
-            field.world_width_hu,
-            field.world_height_hu,
-            outer_hx,
-            outer_hy,
-            base_fog_start_hu=float(profile.fog_start_hu),
-            base_fog_end_hu=float(profile.fog_end_hu),
-        )
-        effective_fog_start = (
-            float(profile.sky_fog_start_hu) if profile.sky_fog_start_hu is not None else dyn_fog_start
-        )
-        effective_fog_end = (
-            float(profile.sky_fog_end_hu) if profile.sky_fog_end_hu is not None else dyn_fog_end
-        )
-    else:
-        effective_fog_start = float(profile.fog_start_hu)
-        effective_fog_end = float(profile.fog_end_hu)
 
-    # Harmonize fogcolor & fogcolor2 (fogblend=1) with the active 2D skybox's lower atmosphere
-    # and cap fogmaxdensity in [0.68, 0.75] so distant 3D-skybox mountains keep sunlight & texture.
-    if profile.fog_color == DEFAULT_EMPIRES_STARTER_PROFILE.fog_color:
-        effective_fog_color = resolve_skybox_horizon_color(profile.skyname, fallback=profile.fog_color)
-    else:
-        effective_fog_color = profile.fog_color
-    effective_fog_color2 = derive_secondary_fog_color(effective_fog_color, sun_light=profile.sun_light)
-    effective_fog_dir = sun_fog_direction(effective_sun_yaw)
-    effective_fog_blend = effective_fog_color2 != effective_fog_color
-    effective_fog_max_density = clamp_fog_max_density(DEFAULT_FOG_MAX_DENSITY)
-    effective_farz = compute_safe_farz_hu(
-        field.world_width_hu,
-        field.world_height_hu,
-        max(float(field.values.max()) - float(field.values.min()), 4096.0),
+    atmosphere_setup = build_synced_atmosphere_setup(
+        profile.skyname,
+        fog_start_hu=float(profile.fog_start_hu),
+        fog_end_hu=float(profile.fog_end_hu),
+        sun_pitch_degrees=None if use_auto_sun_angles else float(profile.sun_pitch_degrees),
+        sun_yaw_degrees=None if use_auto_sun_angles else float(profile.sun_yaw_degrees),
+        sun_light=profile.sun_light,
+        ambient_light=profile.ambient_light,
+        fog_color=None if profile.fog_color == DEFAULT_EMPIRES_STARTER_PROFILE.fog_color else profile.fog_color,
+        fallback_fog_color=profile.fog_color,
+        fog_max_density=DEFAULT_FOG_MAX_DENSITY,
+        sun_spread_angle=DEFAULT_SUN_SPREAD_ANGLE,
+        balance_colors=False,
+        world_width_hu=field.world_width_hu,
+        world_height_hu=field.world_height_hu,
+        max_height_span_hu=max(float(field.values.max()) - float(field.values.min()), 4096.0),
+        skybox_outer_half_x_hu=outer_hx,
+        skybox_outer_half_y_hu=outer_hy,
+        sky_fog_start_hu=profile.sky_fog_start_hu if use_3d_skybox else None,
+        sky_fog_end_hu=profile.sky_fog_end_hu if use_3d_skybox else None,
+        base_points=((float(be_base.x), float(be_base.y)), (float(nf_base.x), float(nf_base.y))),
+        tonemap_min_exposure=float(profile.tonemap_min_exposure),
+        tonemap_max_exposure=float(profile.tonemap_max_exposure),
+        tonemap_bloom_scale=float(profile.tonemap_bloom_scale),
+        tonemap_bloom_exponent=2.6,
+        tonemap_bloom_saturation=0.9,
+        tonemap_rate=float(profile.tonemap_rate),
     )
+    effective_sun_pitch = atmosphere_setup.sun_pitch_degrees
+    effective_sun_yaw = atmosphere_setup.sun_yaw_degrees
+    effective_fog_color = atmosphere_setup.horizon_fog_color
+    effective_fog_color2 = atmosphere_setup.horizon_fog_color2
+    effective_fog_dir = atmosphere_setup.fog_dir
+    effective_fog_blend = atmosphere_setup.fog_blend
+    effective_fog_max_density = atmosphere_setup.fog_max_density
+    effective_fog_start = atmosphere_setup.fog_start_hu
+    effective_fog_end = atmosphere_setup.fog_end_hu
+
+    entities: list[VMFEntity] = [
+        build_light_environment_entity(
+            atmosphere_setup,
+            ids=ids,
+            origin=_point_text((0.0, 0.0, z_offset)),
+        )
+    ]
+    # Atmosphere entities as in the official maps (D-114/D-140).  Origins are inert; shadow direction follows the sun.
+    if profile.env_sun_enabled:
+        entities.append(
+            build_env_sun_entity(
+                atmosphere_setup,
+                ids=ids,
+                origin=_point_text((0.0, 0.0, 320.0 + z_offset)),
+                render_color=profile.env_sun_color,
+                size=profile.env_sun_size,
+                overlay_size=profile.env_sun_overlay_size,
+                overlay_color=profile.env_sun_overlay_color,
+            )
+        )
     fog_controller_entity: VMFEntity | None = None
     if profile.fog_enabled:
-        fog_controller_entity = _entity(
-            ids,
-            "env_fog_controller",
-            (
-                ("targetname", "fog_controller"),
-                ("origin", _point_text((0.0, 0.0, 256.0 + z_offset))),
-                ("spawnflags", "1"),
-                ("fogenable", "1"),
-                ("fogblend", "1" if effective_fog_blend else "0"),
-                ("fogcolor", effective_fog_color),
-                ("fogcolor2", effective_fog_color2),
-                ("fogdir", effective_fog_dir),
-                ("fogstart", format_float(effective_fog_start)),
-                ("fogend", format_float(effective_fog_end)),
-                ("fogmaxdensity", format_float(effective_fog_max_density)),
-                # Explicit positive farz strictly beyond the playable 3D diagonal (+ 8192 HU):
-                # Empires client.dll CViewRender::GetZFar() falls back to ~28,378 HU when farz <= 0.
-                ("farz", str(effective_farz)),
-                ("angles", "0 0 0"),
-            ),
+        fog_controller_entity = build_fog_controller_entity(
+            atmosphere_setup,
+            ids=ids,
+            origin=_point_text((0.0, 0.0, 256.0 + z_offset)),
+            targetname="fog_controller",
         )
         entities.append(fog_controller_entity)
     if profile.tonemap_enabled:
-        entities.append(
-            _entity(
-                ids,
-                "env_tonemap_controller",
-                (
-                    ("targetname", "tg_tonemap"),
-                    ("origin", _point_text((0.0, 0.0, 288.0 + z_offset))),
-                ),
-            )
-        )
-        entities.append(
-            _entity(
-                ids,
-                "logic_auto",
-                (
-                    ("origin", _point_text((0.0, 0.0, 304.0 + z_offset))),
-                    ("spawnflags", "1"),
-                ),
-                connections=(
-                    ("OnMapSpawn", f"tg_tonemap,SetAutoExposureMin,{format_float(profile.tonemap_min_exposure)},0,-1"),
-                    ("OnMapSpawn", f"tg_tonemap,SetAutoExposureMax,{format_float(profile.tonemap_max_exposure)},0,-1"),
-                    ("OnMapSpawn", f"tg_tonemap,SetBloomScale,{format_float(profile.tonemap_bloom_scale)},0,-1"),
-                    ("OnMapSpawn", "tg_tonemap,SetBloomExponent,2.6,0,-1"),
-                    ("OnMapSpawn", "tg_tonemap,SetBloomSaturation,0.9,0,-1"),
-                    ("OnMapSpawn", f"tg_tonemap,SetTonemapRate,{format_float(profile.tonemap_rate)},0,-1"),
-                ),
+        entities.extend(
+            build_tonemap_entities(
+                atmosphere_setup,
+                ids=ids,
+                origin=_point_text((0.0, 0.0, 288.0 + z_offset)),
+                logic_origin=_point_text((0.0, 0.0, 304.0 + z_offset)),
+                targetname="tg_tonemap",
+                include_logic_auto=True,
             )
         )
     shadow_pitch = max(15.0, min(85.0, abs(float(effective_sun_pitch))))

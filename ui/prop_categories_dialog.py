@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.layout import PROP_CATEGORY_KEYS, PropCategoryModels
+from core.source_paths import normalize_model_path
 from source.mdl_read import GameModelLibrary, ParsedModel, game_model_library
 from source.prop_catalog import (
     AuditedPropEntry,
@@ -62,13 +63,6 @@ def summarize_prop_category_models(models: PropCategoryModels) -> str:
         count = len(getattr(models, active))
         return f"{PROP_CATEGORY_META[active][0]}: {count} custom"
     return f"{custom_count}/5 categories custom"
-
-
-def _normalize_model_path(path: str) -> str:
-    clean = path.strip().replace("\\", "/").lstrip("/").lower()
-    while "//" in clean:
-        clean = clean.replace("//", "/")
-    return clean
 
 
 class PropCategoriesDialog(QDialog):
@@ -242,7 +236,7 @@ class PropCategoriesDialog(QDialog):
         target = self._lists[category]
         added = 0
         for raw in model_paths:
-            norm = _normalize_model_path(str(raw))
+            norm = normalize_model_path(str(raw))
             if not norm or not norm.endswith(".mdl"):
                 continue
             safe_skin = 2 if "rockcliff_cluster" in norm else 0

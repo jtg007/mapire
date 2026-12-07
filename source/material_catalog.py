@@ -19,6 +19,12 @@ from pathlib import Path
 import re
 import struct
 
+from core.source_paths import (
+    normalize_material_name,
+    normalize_source_relpath,
+    normalize_texture_name,
+)
+
 VPK_SIGNATURE = 0x55AA1234
 _EMBEDDED_ARCHIVE = 0x7FFF
 _TEXTURE_KEYS = ("$basetexture", "$basetexture2", "$bumpmap", "$bumpmap2", "$detail")
@@ -125,12 +131,20 @@ def read_vpk_directory(path: str | Path) -> _VPKDirectory:
     return _VPKDirectory(target, tree_start + tree_size, entries)
 
 
-def _normalize(name: str) -> str:
-    return name.strip().replace("\\", "/").lower().removeprefix("materials/")
+def _strip_vmt_comment(raw_line: str) -> str:
+    """Strip ``//`` line comments that lie outside double-quoted VMT tokens."""
 
-
-def _normalize_path(relative: str) -> str:
-    return relative.replace("\\", "/").lower().lstrip("/")
+    in_quotes = False
+    idx = 0
+    limit = len(raw_line)
+    while idx < limit:
+        ch = raw_line[idx]
+        if ch == '"':
+            in_quotes = not in_quotes
+        elif ch == "/" and not in_quotes and idx + 1 < limit and raw_line[idx + 1] == "/":
+            return raw_line[:idx]
+        idx += 1
+    return raw_line
 
 
 def vmt_texture_references(vmt_text: str) -> tuple[str, ...]:
@@ -138,10 +152,10 @@ def vmt_texture_references(vmt_text: str) -> tuple[str, ...]:
 
     found: list[str] = []
     for raw_line in vmt_text.splitlines():
-        line = raw_line.split("//", 1)[0]
+        line = _strip_vmt_comment(raw_line)
         match = re.match(r'\s*"?(\$[A-Za-z0-9_]+)"?\s+"?([^"\s]+)"?', line)
         if match and match.group(1).lower() in _TEXTURE_KEYS:
-            found.append(_normalize(match.group(2)))
+            found.append(normalize_texture_name(match.group(2)))
     return tuple(found)
 
 
@@ -149,7 +163,7 @@ def vmt_shader(vmt_text: str) -> str | None:
     """Return the shader name on the first non-comment line, if any."""
 
     for raw_line in vmt_text.splitlines():
-        line = raw_line.split("//", 1)[0].strip()
+        line = _strip_vmt_comment(raw_line).strip()
         if line:
             return line.strip('"').split()[0].strip('"')
     return None
@@ -160,7 +174,7 @@ def vmt_parameters(vmt_text: str) -> dict[str, str]:
 
     params: dict[str, str] = {}
     for raw_line in vmt_text.splitlines():
-        line = raw_line.split("//", 1)[0].strip()
+        line = _strip_vmt_comment(raw_line).strip()
         if not line:
             continue
         match = _VMT_KV_RE.match(line)
@@ -235,7 +249,7 @@ class MaterialCatalog:
     def read_file(self, relative: str) -> bytes | None:
         """Bytes of a loose or VPK file such as ``materials/x.vtf`` (lower-case path), or ``None``."""
 
-        return self._read(_normalize_path(relative))
+        return self._read(normalize_source_relpath(relative))
 
     def _exists(self, relative: str) -> bool:
         if self._loose(relative) is not None:
@@ -243,7 +257,7 @@ class MaterialCatalog:
         return any(relative in directory.entries for directory in self._directories)
 
     def check(self, material: str) -> MaterialCheck:
-        name = _normalize(material)
+        name = normalize_material_name(material)
         raw = self._read(f"materials/{name}.vmt")
         if raw is None:
             return MaterialCheck(name, False, None, (), ())
@@ -308,8 +322,8 @@ class MaterialCatalog:
             params = vmt_parameters(text)
             base1_raw = params.get("$basetexture")
             base2_raw = params.get("$basetexture2")
-            base1 = _normalize(base1_raw) if base1_raw else None
-            base2 = _normalize(base2_raw) if base2_raw else None
+            base1 = normalize_texture_name(base1_raw) if base1_raw else None
+            base2 = normalize_texture_name(base2_raw) if base2_raw else None
             if base1 is None:
                 continue
             base1_ok = self._exists(f"materials/{base1}.vtf")

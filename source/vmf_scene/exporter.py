@@ -15,14 +15,23 @@ from typing import Iterable
 
 from srctools import Keyvalues, Output, VMF, Vec
 
+from core.atomic_io import atomic_write_text
 from core.scene.interfaces import SceneObject
 from core.scene.overlay import VmfOverlayDocument
+from core.source_paths import normalize_material_name
 
 from ._locale import c_numeric_locale
+from .srctools_adapter import (
+    apply_displacement_deltas_to_side,
+    export_vmf_text,
+    find_or_create_visgroup,
+    index_displacement_sides,
+)
 
 VISGROUP_MAPIRE_EDITS = "mapire_edits"
 VISGROUP_MAPIRE_PROCEDURAL = "mapire_procedural"
 VISGROUP_MAPIRE_BLOCK_ZONES = "mapire_block_zones"
+DEFAULT_VMF_ROUTE_OVERLAY_MATERIAL = "maps/emp_mvalley/road_overlay"
 
 
 def _fmt_num(val: float) -> str:
@@ -36,13 +45,6 @@ def _fmt_num(val: float) -> str:
 
 def _fmt_vec3(v: tuple[float, float, float]) -> str:
     return f"{_fmt_num(v[0])} {_fmt_num(v[1])} {_fmt_num(v[2])}"
-
-
-def _find_or_create_visgroup(vmf: VMF, name: str, color_rgb: tuple[int, int, int]):
-    for vg in vmf.vis_tree:
-        if vg.name.lower() == name.lower():
-            return vg
-    return vmf.create_visgroup(name, color=Vec(color_rgb[0], color_rgb[1], color_rgb[2]))
 
 
 @dataclass(frozen=True)
@@ -237,66 +239,8 @@ def export_vmf_readonly_roundtrip(
 
     with c_numeric_locale():
         vmf = parse_vmf_file(src)
-        exported_text = vmf.export(inc_version=False)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".vmf.tmp")
-    tmp.write_text(exported_text, encoding="utf-8", newline="\n")
-    tmp.replace(out)
-    return out
-
-
-def _attach_world_solid_visgroup(vmf_text: str, solid_ids: set[int], visgroup_id: int) -> str:
-    """Work around srctools ``Entity.export`` omitting ``visgroupid`` on worldspawn solids.
-
-    Only touches ``editor`` blocks belonging to the newly added Mapire block-zone solid IDs.
-    """
-    if not solid_ids:
-        return vmf_text
-    target_id_lines = {f'"id" "{sid}"' for sid in solid_ids}
-    lines = vmf_text.splitlines(keepends=True)
-    out: list[str] = []
-    in_world = False
-    depth = 0
-    in_target_solid = False
-    solid_depth = 0
-    in_editor = False
-    inserted_for_solid = False
-    prev_stripped = ""
-    for line in lines:
-        s = line.strip()
-        if s == "{":
-            if depth == 0 and prev_stripped == "world":
-                in_world = True
-            elif in_world and depth == 1 and prev_stripped == "solid":
-                in_target_solid = False
-                solid_depth = depth + 1
-                inserted_for_solid = False
-            elif in_target_solid and depth == solid_depth and prev_stripped == "editor":
-                in_editor = True
-            depth += 1
-            out.append(line)
-            prev_stripped = s
-            continue
-        if s == "}":
-            depth -= 1
-            if in_editor and depth == solid_depth:
-                in_editor = False
-            if in_target_solid and depth < solid_depth:
-                in_target_solid = False
-            if in_world and depth == 0:
-                in_world = False
-            out.append(line)
-            prev_stripped = s
-            continue
-        if in_world and depth == solid_depth and s in target_id_lines:
-            in_target_solid = True
-        out.append(line)
-        if in_editor and not inserted_for_solid and s.startswith('"color"'):
-            indent = line[: len(line) - len(line.lstrip())]
-            out.append(f'{indent}"visgroupid" "{visgroup_id}"\n')
-            inserted_for_solid = True
-        prev_stripped = s
-    return "".join(out)
+        exported_text = export_vmf_text(vmf, inc_version=False)
+    return atomic_write_text(out, exported_text, encoding="utf-8", newline="\n")
 
 
 def export_vmf_with_overlay(
@@ -305,6 +249,7 @@ def export_vmf_with_overlay(
     *,
     procedural_objects: Iterable[SceneObject] = (),
     output_vmf_path: str | Path | None = None,
+    road_overlay_material: str = DEFAULT_VMF_ROUTE_OVERLAY_MATERIAL,
 ) -> VmfMergeExportReport:
     """Deterministically merge ``overlay`` + ``procedural_objects`` onto read-only ``source_vmf_path``.
 
@@ -360,13 +305,13 @@ def export_vmf_with_overlay(
         vg_proc = None
         vg_blocks = None
         if has_valid_edits:
-            vg_edits = _find_or_create_visgroup(vmf, VISGROUP_MAPIRE_EDITS, (82, 184, 255))
+            vg_edits = find_or_create_visgroup(vmf, VISGROUP_MAPIRE_EDITS, (82, 184, 255))
             visgroups_written.append(vg_edits.name)
         if has_proc:
-            vg_proc = _find_or_create_visgroup(vmf, VISGROUP_MAPIRE_PROCEDURAL, (108, 224, 132))
+            vg_proc = find_or_create_visgroup(vmf, VISGROUP_MAPIRE_PROCEDURAL, (108, 224, 132))
             visgroups_written.append(vg_proc.name)
         if block_vols:
-            vg_blocks = _find_or_create_visgroup(vmf, VISGROUP_MAPIRE_BLOCK_ZONES, (220, 75, 110))
+            vg_blocks = find_or_create_visgroup(vmf, VISGROUP_MAPIRE_BLOCK_ZONES, (220, 75, 110))
             visgroups_written.append(vg_blocks.name)
 
         # 1) Apply entity_overrides deterministically (sorted by hammer_id, then op)
@@ -464,23 +409,7 @@ def export_vmf_with_overlay(
 
         # 4) Apply non-destructive displacement Z & blend-alpha deltas (Wave 3, sorted by side_id)
         if overlay.displacement_deltas:
-            disp_sides_by_id: dict[int, object] = {}
-            for solid in vmf.brushes:
-                for side in solid.sides:
-                    if side.is_disp and side._disp_verts:
-                        try:
-                            disp_sides_by_id[int(side.id)] = side
-                        except (TypeError, ValueError):
-                            pass
-            for ent in vmf.entities:
-                for solid in ent.solids:
-                    for side in solid.sides:
-                        if side.is_disp and side._disp_verts:
-                            try:
-                                disp_sides_by_id[int(side.id)] = side
-                            except (TypeError, ValueError):
-                                pass
-
+            disp_sides_by_id = index_displacement_sides(vmf)
             sorted_deltas = sorted(
                 (d for d in overlay.displacement_deltas if isinstance(d, dict) and "side_id" in d),
                 key=lambda item: int(item["side_id"]),
@@ -490,46 +419,13 @@ def export_vmf_with_overlay(
                 side = disp_sides_by_id.get(sid)
                 if side is None:
                     continue
-                verts_list = side._disp_verts
-                if not verts_list:
-                    continue
-                vcnt = len(verts_list)
-                side_modified = False
-
-                raw_dz = delta_entry.get("dz")
-                if isinstance(raw_dz, dict):
-                    for k_str in sorted(raw_dz.keys(), key=lambda s: int(s)):
-                        try:
-                            li = int(k_str)
-                            dz = float(raw_dz[k_str])
-                        except (TypeError, ValueError):
-                            continue
-                        if 0 <= li < vcnt and abs(dz) >= 1e-6:
-                            dv = verts_list[li]
-                            vec = dv.normal * float(dv.distance) + Vec(0.0, 0.0, dz)
-                            mag = float(vec.mag())
-                            if mag > 1e-6:
-                                dv.normal = vec / mag
-                                dv.distance = mag
-                            else:
-                                dv.normal = Vec(0.0, 0.0, 1.0)
-                                dv.distance = 0.0
-                            side_modified = True
-
-                raw_da = delta_entry.get("d_alpha")
-                if isinstance(raw_da, dict):
-                    for k_str in sorted(raw_da.keys(), key=lambda s: int(s)):
-                        try:
-                            li = int(k_str)
-                            da = float(raw_da[k_str])
-                        except (TypeError, ValueError):
-                            continue
-                        if 0 <= li < vcnt and abs(da) >= 1e-6:
-                            dv = verts_list[li]
-                            dv.alpha = max(0.0, min(255.0, float(dv.alpha) + da * 255.0))
-                            side_modified = True
-
-                if side_modified:
+                if apply_displacement_deltas_to_side(
+                    side,
+                    dz_by_index=delta_entry.get("dz") if isinstance(delta_entry.get("dz"), dict) else None,
+                    d_alpha_by_index=(
+                        delta_entry.get("d_alpha") if isinstance(delta_entry.get("d_alpha"), dict) else None
+                    ),
+                ):
                     displacements_edited_count += 1
 
         # 5) Emit non-destructive overlay road decals (info_overlay) for VMF overlay routes
@@ -595,7 +491,9 @@ def export_vmf_with_overlay(
                             origin=_fmt_vec3((mx, my, mz)),
                             angles="0 0 0",
                         )
-                        ov_ent["material"] = "maps/emp_mvalley/road_overlay"
+                        ov_ent["material"] = (
+                            normalize_material_name(road_overlay_material) or DEFAULT_VMF_ROUTE_OVERLAY_MATERIAL
+                        )
                         ov_ent["sides"] = " ".join(str(sid) for sid in side_ids)
                         ov_ent["BasisOrigin"] = _fmt_vec3((mx, my, mz))
                         ov_ent["BasisNormal"] = "0 0 1"
@@ -632,16 +530,18 @@ def export_vmf_with_overlay(
             added_block_solid_ids.add(int(prism.solid.id))
             block_volumes_added_count += 1
 
-        exported_text = vmf.export(inc_version=False)
-        if vg_blocks is not None and added_block_solid_ids:
-            exported_text = _attach_world_solid_visgroup(
-                exported_text, added_block_solid_ids, int(vg_blocks.id)
-            )
+        world_solid_visgroups = (
+            {sid: (int(vg_blocks.id),) for sid in sorted(added_block_solid_ids)}
+            if vg_blocks is not None and added_block_solid_ids
+            else None
+        )
+        exported_text = export_vmf_text(
+            vmf,
+            world_solid_visgroups=world_solid_visgroups,
+            inc_version=False,
+        )
 
-    out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_suffix(".vmf.tmp")
-    tmp.write_text(exported_text, encoding="utf-8", newline="\n")
-    tmp.replace(out)
+    atomic_write_text(out, exported_text, encoding="utf-8", newline="\n")
 
     return VmfMergeExportReport(
         output_path=out,

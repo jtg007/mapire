@@ -150,7 +150,7 @@ MAP_CONFIG_PRESETS: tuple[MapConfigPreset, ...] = (
 _PRESETS_BY_ID: dict[str, MapConfigPreset] = {preset.preset_id: preset for preset in MAP_CONFIG_PRESETS}
 
 
-def sanitize_map_name(raw_name: str, *, fallback: str = DEFAULT_FALLBACK_MAP_NAME) -> str:
+def sanitize_map_name(raw_name: str | Path | None, *, fallback: str = DEFAULT_FALLBACK_MAP_NAME) -> str:
     """Normalize any display or VMF map stem into a Source-safe lowercase ``[a-z0-9_]+`` name."""
 
     cleaned = _UNSAFE_MAP_CHARS.sub("_", str(raw_name or "").strip().lower()).strip("_")

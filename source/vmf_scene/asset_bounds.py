@@ -24,6 +24,8 @@ import zipfile
 
 from srctools.bsp import BSP
 
+from core.source_paths import normalize_model_path
+
 from ..game_paths import find_empires_game_dir
 from ..mdl_read import GameModelLibrary, MDLError, _parse_vvd_lod0, game_model_library
 
@@ -111,10 +113,7 @@ def _vvd_vertex_bounds(vvd_bytes: bytes | None) -> tuple[tuple[float, float, flo
 
 
 def _normalize_model_path(model_path: str) -> str:
-    norm = model_path.strip().replace("\\", "/").lstrip("/").lower()
-    if norm and not norm.endswith(".mdl"):
-        norm += ".mdl"
-    return norm
+    return normalize_model_path(model_path, ensure_mdl_suffix=True)
 
 
 def _default_cache_path() -> Path:

@@ -210,15 +210,14 @@ PROP_CATEGORY_KEYS: tuple[str, ...] = (
 
 
 def _normalize_prop_model_list(values: object) -> tuple[object, ...]:
+    from .source_paths import normalize_model_path
+
     if not isinstance(values, (list, tuple)):
         return values  # type: ignore[return-value]
     normalized: list[object] = []
     for item in values:
         if isinstance(item, str):
-            clean = item.strip().replace("\\", "/").lstrip("/").lower()
-            while "//" in clean:
-                clean = clean.replace("//", "/")
-            normalized.append(clean)
+            normalized.append(normalize_model_path(item))
         else:
             normalized.append(item)
     return tuple(normalized)

@@ -509,13 +509,11 @@ def default_sidecar_path(source_vmf_path: str | Path) -> Path:
 
 def save_overlay_sidecar(overlay: VmfOverlayDocument, path: str | Path) -> Path:
     """Atomically write ``overlay`` as formatted deterministic JSON."""
+    from ..atomic_io import atomic_write_text
+
     out = Path(path)
-    out.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps(overlay.to_dict(), indent=2, ensure_ascii=False) + "\n"
-    tmp = out.with_suffix(out.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    tmp.replace(out)
-    return out
+    return atomic_write_text(out, text, encoding="utf-8", newline="\n")
 
 
 def load_overlay_sidecar(path: str | Path) -> VmfOverlayDocument:

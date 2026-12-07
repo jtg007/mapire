@@ -48,6 +48,7 @@ from core.scene import (
 from .asset_bounds import ModelBoundsResolver
 from .fgd_mapping import EmpiresEntityMapping
 from ._locale import c_numeric_locale
+from .srctools_adapter import get_displacement_vertices
 
 # Normalized tool-material basenames (matched regardless of folder prefix, e.g. common/tools/toolsskybox).
 _SKYBOX_TOKENS = frozenset({"toolsskybox", "toolsskybox2d"})
@@ -349,7 +350,8 @@ def _displacement_triangles(
     side: Side, face_poly_ccw: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None:
     """Build exact SDK-2013 displacement mesh: ``(verts, indices, smooth_normals, uvs, alphas)``."""
-    if not side.is_disp or side._disp_verts is None:
+    verts_list = get_displacement_vertices(side)
+    if verts_list is None:
         return None
     if face_poly_ccw.shape[0] != 4:
         if face_poly_ccw.shape[0] < 4:
@@ -376,7 +378,7 @@ def _displacement_triangles(
     c = np.roll(poly_cw, -idx0, axis=0)
 
     size = int(side.disp_size)
-    if size < 3 or len(side._disp_verts) != size * size:
+    if size < 3 or len(verts_list) != size * size:
         return None
 
     n_in = np.array([float(side.normal().x), float(side.normal().y), float(side.normal().z)], dtype=np.float64)
@@ -393,7 +395,6 @@ def _displacement_triangles(
     base = left * (1.0 - fx) + right * fx  # (size, size, 3)
 
     # Extract per-vertex displacement normal*distance + offset AND blend alpha (0..255 -> 0..1)
-    verts_list = side._disp_verts
     disp_offsets = np.empty((size * size, 3), dtype=np.float64)
     alphas = np.empty((size * size,), dtype=np.float32)
     for idx_v, dv in enumerate(verts_list):

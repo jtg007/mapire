@@ -26,6 +26,8 @@ import re
 import tempfile
 from typing import TYPE_CHECKING
 
+from core.source_paths import normalize_material_name, normalize_texture_name
+
 from .compiler.errors import CompileRequestError
 from .material_catalog import vmt_parameters, vmt_shader
 from .texture_synthesis import (
@@ -380,7 +382,7 @@ _SKYBOX_FOREST_TWINS: dict[str, str] = {
 def skybox_forest_material_for(skybox_material: str) -> str | None:
     """Return the Ring 2/3 forested ``%detailtype`` twin for a 3D-skybox material, or ``None`` for arid/custom."""
 
-    return _SKYBOX_FOREST_TWINS.get(_normalize_material(skybox_material))
+    return _SKYBOX_FOREST_TWINS.get(normalize_material_name(skybox_material))
 
 _CUSTOM_TERRAIN_VTFS = {
     COUNTRY_DIRT_TRACK_MATERIAL: country_dirt_track_vtf_bytes,
@@ -408,9 +410,7 @@ _DYNAMIC_TERRAIN_VTFS: dict[str, object] = {}
 def register_dynamic_terrain_vtf(texture_name: str, provider) -> str:
     """Register a callable returning VTF bytes (or ``bytes``) for a dynamically created material."""
 
-    key = _normalize_material(texture_name)
-    if key.endswith(".vtf"):
-        key = key[:-4]
+    key = normalize_texture_name(texture_name)
     _DYNAMIC_TERRAIN_VTFS[key] = provider
     return key
 
@@ -419,11 +419,6 @@ def _all_custom_materials() -> dict[str, str]:
     merged = dict(CUSTOM_TERRAIN_MATERIALS)
     merged.update(_DYNAMIC_TERRAIN_MATERIALS)
     return merged
-
-
-def _normalize_texture_ref(name: str) -> str:
-    clean = _normalize_material(name)
-    return clean[:-4] if clean.endswith(".vtf") else clean
 
 
 def build_seamless_wrapper_vmt(source_vmt_text: str, *, repeat_hu: float = SEAMLESS_CLIFF_REPEAT_HU) -> str:
@@ -437,8 +432,8 @@ def build_seamless_wrapper_vmt(source_vmt_text: str, *, repeat_hu: float = SEAML
     raw_base1 = params.get("$basetexture")
     if not raw_base1:
         raise ValueError("source VMT has no $basetexture")
-    base1 = _normalize_texture_ref(raw_base1)
-    base2 = _normalize_texture_ref(params["$basetexture2"]) if "$basetexture2" in params else None
+    base1 = normalize_texture_name(raw_base1)
+    base2 = normalize_texture_name(params["$basetexture2"]) if "$basetexture2" in params else None
     scale = 1.0 / repeat
     lines = [f'"{shader}"', "{", f'\t"$basetexture" "{base1}"']
     if base2:
@@ -453,7 +448,7 @@ def build_seamless_wrapper_vmt(source_vmt_text: str, *, repeat_hu: float = SEAML
         sp2 = sanitize_surfaceprop(params.get("$surfaceprop2"), texture_hint=base2 or "", fallback=sp1)
         lines.append(f'\t"$surfaceprop2" "{sp2}"')
     if "%tooltexture" in params:
-        lines.append(f'\t"%tooltexture" "{_normalize_texture_ref(params["%tooltexture"])}"')
+        lines.append(f'\t"%tooltexture" "{normalize_texture_name(params["%tooltexture"])}"')
     if not has_detail and sp1 == "grass":
         lines.append('\t"%detailtype" "tropicvendetta_grass01"')
     lines.append(f'\t"%keywords" "{params.get("%keywords", "empires")}"')
@@ -480,8 +475,8 @@ def build_skybox_3d_wrapper_vmt(
     raw_base1 = params.get("$basetexture")
     if not raw_base1:
         raise ValueError("source VMT has no $basetexture")
-    base1 = _normalize_texture_ref(raw_base1)
-    base2 = _normalize_texture_ref(params["$basetexture2"]) if "$basetexture2" in params else None
+    base1 = normalize_texture_name(raw_base1)
+    base2 = normalize_texture_name(params["$basetexture2"]) if "$basetexture2" in params else None
     if main_repeat_hu is not None and math.isfinite(float(main_repeat_hu)) and float(main_repeat_hu) > 0.0:
         main_scale = 1.0 / float(main_repeat_hu)
     else:
@@ -502,7 +497,7 @@ def build_skybox_3d_wrapper_vmt(
         sp2 = sanitize_surfaceprop(params.get("$surfaceprop2"), texture_hint=base2 or "", fallback=sp1)
         lines.append(f'\t"$surfaceprop2" "{sp2}"')
     if "%tooltexture" in params:
-        lines.append(f'\t"%tooltexture" "{_normalize_texture_ref(params["%tooltexture"])}"')
+        lines.append(f'\t"%tooltexture" "{normalize_texture_name(params["%tooltexture"])}"')
     lines.append(f'\t"%keywords" "{params.get("%keywords", "empires")}"')
     lines.append("}")
     return "\n".join(lines) + "\n"
@@ -511,7 +506,7 @@ def build_skybox_3d_wrapper_vmt(
 def register_dynamic_terrain_material(material_name: str, vmt_text: str) -> str:
     """Register a generated wrapper VMT so preview, compile, and pakfile packing find it."""
 
-    key = _normalize_material(material_name)
+    key = normalize_material_name(material_name)
     _DYNAMIC_TERRAIN_MATERIALS[key] = vmt_text
     return key
 
@@ -536,7 +531,7 @@ def resolve_seamless_material(
 ) -> str:
     """Return a Source-2013-safe ``$seamless_scale`` material for ``material`` when needed."""
 
-    key = _normalize_material(material)
+    key = normalize_material_name(material)
     if not key:
         return key
     if not auto_seamless and repeat_hu is None:
@@ -578,7 +573,7 @@ def resolve_skybox_3d_material(
 ) -> str:
     """Return a shader-matched, ``%detailtype``-free 1:16 3D-skybox material for ``material``."""
 
-    raw_key = _normalize_material(material)
+    raw_key = normalize_material_name(material)
     if not raw_key:
         return raw_key
     # Keep custom repeat scale if caller passed a dynamic seamless wrapper (`terrain_generator/s_*`).
@@ -602,27 +597,16 @@ def resolve_skybox_3d_material(
     return register_dynamic_terrain_material(out_name, wrapped)
 
 
-def _normalize_material(name: str) -> str:
-    clean = name.strip().replace("\\", "/").lower().lstrip("/")
-    if clean.startswith("materials/"):
-        clean = clean[len("materials/") :]
-    if clean.endswith(".vmt"):
-        clean = clean[:-4]
-    return clean
-
-
 def custom_terrain_vmt_text(material_name: str) -> str | None:
     """Return generated VMT contents for ``material_name``, or ``None`` if not a custom terrain material."""
 
-    return _all_custom_materials().get(_normalize_material(material_name))
+    return _all_custom_materials().get(normalize_material_name(material_name))
 
 
 def custom_terrain_vtf_bytes(texture_name: str) -> bytes | None:
     """Return generated VTF bytes for a procedural custom texture, or ``None``."""
 
-    key = _normalize_material(texture_name)
-    if key.endswith(".vtf"):
-        key = key[:-4]
+    key = normalize_texture_name(texture_name)
     provider = _CUSTOM_TERRAIN_VTFS.get(key) or _DYNAMIC_TERRAIN_VTFS.get(key)
     if provider is None:
         return None
@@ -744,14 +728,14 @@ def _install_synthesized_textures(
     from .material_catalog import MaterialCatalog, MaterialCatalogError
 
     used_albedos = {
-        _normalize_texture_ref(params.get(key, ""))
+        normalize_texture_name(params.get(key, ""))
         for text in vmt_texts
         for params in (vmt_parameters(text),)
         for key in ("$basetexture", "$basetexture2")
         if params.get(key)
     }
     used_ssbumps = {
-        _normalize_texture_ref(params.get(key, ""))
+        normalize_texture_name(params.get(key, ""))
         for text in vmt_texts
         for params in (vmt_parameters(text),)
         for key in ("$bumpmap", "$bumpmap2")
@@ -960,7 +944,7 @@ def install_custom_terrain_materials(
             tex_ref = params.get(key)
             if not tex_ref:
                 continue
-            norm_ref = _normalize_texture_ref(tex_ref)
+            norm_ref = normalize_texture_name(tex_ref)
             if not norm_ref or norm_ref == name or norm_ref == "env_cubemap":
                 continue
             ref_data = custom_terrain_vtf_bytes(norm_ref)

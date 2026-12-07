@@ -1445,6 +1445,7 @@ class MapEditor(QWidget):
                 self._route_start_connection,
                 self._bend,
                 self._sculpt_drag,
+                self._vmf_sculpt_points,
                 self._paint_drag_points,
                 self._prop_spray_points,
                 self._prop_erase_points,
@@ -1464,8 +1465,11 @@ class MapEditor(QWidget):
         """Cancel active gesture first; on a clean Escape return safely to Select."""
 
         if self.has_active_gesture():
+            had_vmf_sculpt = self._vmf_sculpt_points is not None
             self.cancel_route()
             self._clear_drag()
+            if had_vmf_sculpt and hasattr(self._scene_backend, "cancel_displacement_preview"):
+                self._scene_backend.cancel_displacement_preview()  # type: ignore[union-attr]
             self._measure_start = None
             self._measure_result = None
             self._show_tool_hint()
@@ -5456,6 +5460,15 @@ class MapEditor(QWidget):
             return
         super().mouseDoubleClickEvent(event)
 
+    def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._vmf_sculpt_points is not None:
+            self._vmf_sculpt_points = None
+            self._vmf_sculpt_target_z = None
+            if hasattr(self._scene_backend, "cancel_displacement_preview"):
+                self._scene_backend.cancel_displacement_preview()  # type: ignore[union-attr]
+            self.update()
+        super().focusOutEvent(event)
+
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if event.key() == Qt.Key.Key_Escape:
             self.handle_escape()
@@ -5803,6 +5816,8 @@ class MapEditor(QWidget):
         drag = self._sculpt_drag
         self._sculpt_drag = None
         self._sculpt_preview_image = None
+        self._vmf_sculpt_points = None
+        self._vmf_sculpt_target_z = None
         self._paint_drag_points = None
         self._prop_spray_points = None
         self._prop_erase_points = None
@@ -6355,6 +6370,8 @@ class MapEditor(QWidget):
         self._plot_resize = None
         self._sculpt_drag = None
         self._sculpt_preview_image = None
+        self._vmf_sculpt_points = None
+        self._vmf_sculpt_target_z = None
         self._paint_drag_points = None
         self._prop_spray_points = None
         self._prop_erase_points = None

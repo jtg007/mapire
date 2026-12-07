@@ -22,18 +22,16 @@ reported, because fog distances depend on the map scale.
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import re
-import tempfile
 
-from core.skybox_settings import (
-    DEFAULT_FOG_MAX_DENSITY,
-    clamp_fog_max_density,
-    derive_secondary_fog_color,
-    sun_fog_direction,
+from core.atomic_io import atomic_write_text
+
+from .compiler.lighting import (
+    DEFAULT_SAFE_FARZ_HU,
+    DEFAULT_SUN_SPREAD_ANGLE,
+    derive_synced_fog_keyvalues,
 )
-from .compiler.lighting import DEFAULT_SAFE_FARZ_HU
 from .skybox_2d import SkyboxAtmosphere
 from .vmf.writer import format_float
 from .vmf_import.model import RawVMFBlock, RawVMFProperty, SourcePosition, VMFParseError
@@ -101,10 +99,6 @@ def _atmosphere_values(atmosphere: SkyboxAtmosphere) -> dict[str, dict[str, str]
     pitch = format_float(float(atmosphere.sun_pitch_degrees))
     yaw = format_float(float(atmosphere.sun_yaw_degrees))
     angles = f"{pitch} {yaw} 0"
-    fog_color2 = derive_secondary_fog_color(atmosphere.fog_color, sun_light=atmosphere.sun_light)
-    fog_dir = sun_fog_direction(float(atmosphere.sun_yaw_degrees))
-    fog_blend = "1" if fog_color2 != atmosphere.fog_color else "0"
-    fog_max_density = format_float(clamp_fog_max_density(DEFAULT_FOG_MAX_DENSITY))
     return {
         "light_environment": {
             "pitch": pitch,
@@ -118,16 +112,12 @@ def _atmosphere_values(atmosphere: SkyboxAtmosphere) -> dict[str, dict[str, str]
             "angles": angles,
             "rendercolor": atmosphere.env_sun_color,
         },
-        "env_fog_controller": {
-            "spawnflags": "1",
-            "fogenable": "1",
-            "fogblend": fog_blend,
-            "fogcolor": atmosphere.fog_color,
-            "fogcolor2": fog_color2,
-            "fogdir": fog_dir,
-            "fogmaxdensity": fog_max_density,
-            "farz": str(DEFAULT_SAFE_FARZ_HU),
-        },
+        "env_fog_controller": derive_synced_fog_keyvalues(
+            atmosphere.fog_color,
+            sun_light=atmosphere.sun_light,
+            sun_yaw_degrees=float(atmosphere.sun_yaw_degrees),
+            farz_hu=DEFAULT_SAFE_FARZ_HU,
+        ),
     }
 
 
@@ -291,8 +281,13 @@ def patch_vmf_skybox_text(
                 max_id += 1
                 keys = [("id", str(max_id)), ("classname", classname), *targets[classname].items()]
                 if classname == "light_environment":
-                    keys += [("_lightHDR", "-1 -1 -1 1"), ("_ambientHDR", "-1 -1 -1 1"), ("_lightscaleHDR", "1"),
-                             ("_AmbientScaleHDR", "1"), ("SunSpreadAngle", "5")]
+                    keys += [
+                        ("_lightHDR", "-1 -1 -1 1"),
+                        ("_ambientHDR", "-1 -1 -1 1"),
+                        ("_lightscaleHDR", "1"),
+                        ("_AmbientScaleHDR", "1"),
+                        ("SunSpreadAngle", format_float(DEFAULT_SUN_SPREAD_ANGLE)),
+                    ]
                 else:
                     keys += [("size", "16"), ("material", "sprites/light_glow02_add_noz.spr"),
                              ("overlaymaterial", "sprites/light_glow02_add_noz.spr"), ("overlaysize", "-1"),
@@ -356,15 +351,7 @@ def patch_vmf_skybox_file(
         backup = backup_path_for(source)
         if not backup.exists():
             backup.write_bytes(source.read_bytes())
-    target.parent.mkdir(parents=True, exist_ok=True)
-    handle, temp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
-    try:
-        with os.fdopen(handle, "w", encoding=encoding, newline="") as stream:
-            stream.write(result.text)
-        os.replace(temp_name, target)
-    except BaseException:
-        Path(temp_name).unlink(missing_ok=True)
-        raise
+    atomic_write_text(target, result.text, encoding=encoding, newline="")
     return VMFSkyboxPatchResult(
         text=result.text,
         changes=result.changes,

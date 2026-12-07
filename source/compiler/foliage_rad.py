@@ -18,6 +18,8 @@ from pathlib import Path
 import tempfile
 from typing import Iterable
 
+from core.source_paths import normalize_model_path
+
 from .errors import CompileRequestError
 from .fs_utils import atomic_replace, safe_unlink
 
@@ -27,14 +29,15 @@ FOLIAGE_RAD_NAME = "mapire_foliage.rad"
 def _normalize_rad_model_path(model_path: str) -> str | None:
     """Normalize a Source model path to VRAD's ``models/``-relative POSIX form."""
 
-    cleaned = model_path.strip().replace("\\", "/").lstrip("/")
-    if not cleaned:
-        return None
-    if cleaned.lower().startswith("models/"):
-        cleaned = cleaned[len("models/") :]
-    if not cleaned.lower().endswith(".mdl"):
-        return None
-    return cleaned
+    return (
+        normalize_model_path(
+            model_path,
+            strip_models_prefix=True,
+            require_mdl_suffix=True,
+            lowercase=False,
+        )
+        or None
+    )
 
 
 def catalog_foliage_model_paths() -> tuple[str, ...]:

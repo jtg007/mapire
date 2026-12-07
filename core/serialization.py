@@ -891,6 +891,8 @@ def deserialize_project(data: str) -> ProjectState:
 def save_project(state: ProjectState, path: str | os.PathLike[str]) -> None:
     """Atomically write a project file, preserving a valid existing target on failure."""
 
+    from .atomic_io import atomic_replace
+
     serialized = serialize_project(state)
     target = Path(path)
     temporary_path: str | None = None
@@ -902,7 +904,7 @@ def save_project(state: ProjectState, path: str | os.PathLike[str]) -> None:
             handle.write(serialized)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary_path, target)
+        atomic_replace(temporary_path, target)
         temporary_path = None
     except OSError as error:
         if temporary_path is not None:
