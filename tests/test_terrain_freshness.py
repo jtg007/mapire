@@ -299,11 +299,13 @@ def test_controller_draft_keeps_snapshot_until_commit() -> None:
     route = next(r for r in controller.state.routes if r.route_id == "route-main")
     controller.update_route(replace(route, width_hu=route.width_hu + 256.0))
 
-    # Committed snapshot stays visible; the edit lives in the draft.
-    assert controller.state.terrain_result == terrain
+    # Single-stack history updates state immediately (clearing state.terrain_result)
+    # while retaining the last generated snapshot for viewport preview until commit.
+    assert controller.state.terrain_result is None
+    assert controller.terrain_result == terrain
     assert controller.terrain_generation_pending
     with pytest.raises(SourceExportError, match="stale_terrain_result"):
-        build_vmf_document(controller.generation_state, terrain, _settings())
+        build_vmf_document(controller.state, terrain, _settings())
 
     controller.undo()  # discards the draft
     assert not controller.terrain_generation_pending

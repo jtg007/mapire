@@ -113,19 +113,26 @@ def test_match_start_is_saved_undoable_and_keeps_the_terrain(app):
     assert (state.starting_tickets, state.starting_resources) == (400, 1000)  # projects saved before the option
     terrain = generate_terrain(state)
     controller, panel = _panel(app, replace(state, terrain_result=terrain))
-    # A pending terrain edit must not swallow or lose the match settings.
-    panel.settings_panel.landscape_spins["floor_hills_hu"].setValue(100.0)
-    panel.settings_panel.apply_controls_to_draft()
+    # Match settings alone are outside generation_inputs and preserve committed terrain for export.
     panel.simple_panel.tickets_spin.setValue(250)
     panel.simple_panel.start_resources_spin.setValue(0)
-    for current in (controller.state, controller.draft_state, controller.generation_state):
-        assert (current.starting_tickets, current.starting_resources) == (250, 0)
     assert controller.state.terrain_result is terrain
-    saved = project_from_dict(project_to_dict(controller.draft_state))
-    assert (saved.starting_tickets, saved.starting_resources) == (250, 0)
+    assert not controller.terrain_generation_pending
     document = build_empires_starter_document(controller.state, terrain).require_document()
     params = dict(next(e for e in document.entities if e.classname == "emp_info_params").properties)
     assert [params[key] for key in ("ImpReinf", "NFReinf", "ImpRes", "NFRes")] == ["250", "250", "0", "0"]
+    # Interleaving a pending terrain edit and match settings preserves both on the single state timeline.
+    panel.settings_panel.landscape_spins["floor_hills_hu"].setValue(100.0)
+    panel.settings_panel.apply_controls_to_draft()
+    panel.simple_panel.tickets_spin.setValue(300)
+    for current in (controller.state, controller.draft_state, controller.generation_state):
+        assert (current.starting_tickets, current.starting_resources) == (300, 0)
+        assert current.terrain_settings.floor_hills_hu == 100.0
+    assert controller.state.terrain_result is None
+    assert controller.terrain_result is terrain
+    assert controller.terrain_generation_pending
+    saved = project_from_dict(project_to_dict(controller.state))
+    assert (saved.starting_tickets, saved.starting_resources) == (300, 0)
     controller, panel = _panel(app, state)
     panel.simple_panel.tickets_spin.setValue(250)
     controller.undo()
@@ -283,10 +290,10 @@ def test_layout_edits_after_generation_are_visible_to_the_editor(app):
     QTest.mouseMove(editor, QPoint(int(start.x) + 30, int(start.y)))
     QTest.mouseRelease(editor, _Qt.MouseButton.LeftButton, _Qt.KeyboardModifier.NoModifier, QPoint(int(start.x) + 30, int(start.y)))
     app.processEvents()
-    moved = controller.draft_state.be_base
+    moved = controller.state.be_base
     assert moved.x > be.x and controller.terrain_generation_pending
-    # The committed snapshot (and its terrain) stays until the next generation; the editor shows the draft.
-    assert controller.state.be_base == be and controller.terrain_result is not None
+    # Single-stack state updates immediately; the last generated terrain remains retained for display.
+    assert controller.state.terrain_result is None and controller.terrain_result is not None
     assert editor._node_selection_at(editor.transform.world_to_screen(Point2D(moved.x, moved.y))) == Selection.base("BE")
     editor.close()
 

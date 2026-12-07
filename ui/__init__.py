@@ -5,6 +5,7 @@ Widgets render the controller's current state and submit core commands; they
 do not own an authoritative copy of layout data.
 """
 
+from .derived_view_cache import DerivedViewCache
 from .project_controller import ProjectController, new_project_state
 from .tools import EditorTool, Selection, SelectionKind
 from .transforms import ScreenPoint, WorldScreenTransform
@@ -27,6 +28,7 @@ from .terrain_worker import (
 )
 
 __all__ = [
+    "DerivedViewCache",
     "EditorTool",
     "ProjectController",
     "ScreenPoint",

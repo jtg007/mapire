@@ -86,7 +86,14 @@ from .commands import (
     UpdateResource,
     UpdateRoute,
 )
-from .history import History, HistoryEntry
+from .history import (
+    DEFAULT_MAX_HISTORY_DEPTH,
+    History,
+    HistoryEntry,
+    ProjectHistory,
+    ProjectHistoryEntry,
+    ProjectHistorySnapshot,
+)
 from .analysis import (
     AnalysisWarning,
     ConnectivityResult,
@@ -457,9 +464,13 @@ __all__ = [
     "EndpointKind",
     "Faction",
     "FORMAT_NAME",
+    "DEFAULT_MAX_HISTORY_DEPTH",
     "HistoryError",
     "History",
     "HistoryEntry",
+    "ProjectHistory",
+    "ProjectHistoryEntry",
+    "ProjectHistorySnapshot",
     "Junction",
     "GraphComponentResult",
     "LayoutAnalysisResult",

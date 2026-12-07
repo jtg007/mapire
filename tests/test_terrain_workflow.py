@@ -86,15 +86,18 @@ def test_generation_input_edit_keeps_last_committed_snapshot_visible_as_stale() 
     before_dirty = controller.dirty
 
     controller.set_seed(controller.state.seed + 1)
-    assert controller.state == before
+    edited = controller.state
+    assert edited.seed == before.seed + 1
+    assert edited.terrain_result is None
     assert controller.terrain_result == terrain
-    assert controller.draft_state.seed == before.seed + 1
     assert controller.terrain_generation_pending
     assert controller.dirty is before_dirty
     assert controller.undo() == before
     assert controller.terrain_result == terrain
     assert not controller.terrain_generation_pending
-    assert controller.redo() == before
+    assert controller.redo() == edited
+    assert controller.terrain_result == terrain
+    assert controller.terrain_generation_pending
 
 
 def test_terrain_regeneration_commits_inputs_and_result_as_one_undoable_operation() -> None:
@@ -116,18 +119,24 @@ def test_terrain_regeneration_commits_inputs_and_result_as_one_undoable_operatio
     )
     controller.set_map_dimensions(9000.0, 4500.0)
     generation_state_b = controller.generation_state
+    depth_before_commit = controller.history.undo_depth
     terrain_b = generate_terrain(generation_state_b, sampling=GridSampling(9, 5))
     controller.commit_terrain_workflow(generation_state_b, terrain_b)
     state_b = controller.state
     analysis_b = controller.terrain_analysis
     minimap_b = controller.minimap_result
 
+    assert controller.history.undo_depth == depth_before_commit == 3
     assert state_b.seed == state_a.seed + 1
     assert state_b.terrain_result == terrain_b
+    controller.undo()
+    controller.undo()
     assert controller.undo() == state_a
     assert controller.terrain_result == terrain_a
     assert controller.terrain_analysis == analysis_a
     assert np.array_equal(controller.minimap_result.image, minimap_a.image)
+    controller.redo()
+    controller.redo()
     assert controller.redo() == state_b
     assert controller.terrain_result == terrain_b
     assert controller.terrain_analysis == analysis_b
@@ -138,8 +147,9 @@ def test_generation_failure_preserves_committed_terrain_and_draft(monkeypatch) -
     controller = ProjectController(_workflow_state())
     terrain_a = generate_terrain(controller.state, sampling=GridSampling(9, 5))
     controller.replace_terrain(terrain_a)
-    controller.set_seed(controller.state.seed + 1)
     committed = controller.state
+    controller.set_seed(committed.seed + 1)
+    edited = controller.state
     request = TerrainWorkflowRequest(controller.generation_state, GridSampling(9, 5))
     failures = []
     worker = TerrainWorkflowWorker(request)
@@ -152,9 +162,10 @@ def test_generation_failure_preserves_committed_terrain_and_draft(monkeypatch) -
     worker.run()
 
     assert len(failures) == 1
-    assert controller.state == committed
+    assert controller.state == edited
+    assert controller.state.seed == committed.seed + 1
+    assert controller.state.terrain_result is None
     assert controller.terrain_result == terrain_a
-    assert controller.draft_state.seed == committed.seed + 1
     assert controller.terrain_generation_pending
 
 

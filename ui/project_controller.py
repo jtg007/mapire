@@ -37,11 +37,10 @@ from core import (
     ClearWalkabilityEdits,
     Command,
     CompoundCommand,
-    CoreError,
+    DEFAULT_MAX_HISTORY_DEPTH,
     Faction,
     FixSymmetry,
     FoliageEraseStroke,
-    History,
     Junction,
     LayoutAnalysisResult,
     ManualProp,
@@ -52,6 +51,7 @@ from core import (
     MoveRoute,
     MoveStructure,
     Point2D,
+    ProjectHistory,
     ProjectState,
     PropCategoryModels,
     PropMixEntry,
@@ -81,20 +81,17 @@ from core import (
     TextureSettings,
     StructureKind,
     StructurePrefab,
-    STRUCTURE_KEEP_CLEAR_MARGIN_HU,
     UpdateManualProp,
     UpdateStructure,
     create_structure,
     find_symmetric_structures,
     mirror_structures,
-    point_inside_structure_footprint,
     structure_symmetric_transforms,
     structure_symmetric_yaw,
     WalkabilityBrushStroke,
     WalkabilityMode,
-    apply_prop_zones_and_erases,
     generation_inputs,
-    ReplaceTerrainWorkflow,
+    ReplaceTerrain,
     SetBase,
     UpdateBase,
     SetAutoCubemaps,
@@ -135,13 +132,12 @@ from core import (
     propose_build_plots,
     save_project,
     MinimapResult,
-    MinimapSettings,
     render_minimap,
 )
 from core.analysis.sightlines import SightlineResult, analyze_sightlines
-from core.props import PropPlacement, PropSettings, manual_prop_placements, propose_props
-from source.skybox_assets import gui_starter_profile
+from core.props import PropPlacement, propose_props
 
+from .derived_view_cache import DerivedViewCache
 from .tools import Selection, SelectionKind
 from .walkability_view import zone_override_after_click
 
@@ -160,73 +156,6 @@ class MirrorSelectionResult:
     @property
     def changed(self) -> bool:
         return (self.created + self.synced) > 0
-
-
-def _manual_to_placement(prop: ManualProp) -> PropPlacement:
-    return PropPlacement(
-        kind_id=prop.kind_id,
-        variant=int(prop.variant),
-        x=float(prop.x),
-        y=float(prop.y),
-        yaw_degrees=float(prop.yaw_degrees) % 360.0,
-        zone="manual",
-        z_offset_hu=float(prop.z_offset_hu),
-        placement_id=prop.prop_id,
-        model_path=prop.model_path,
-    )
-
-
-def _merge_prop_placements(
-    base_placements: tuple[PropPlacement, ...],
-    state: ProjectState,
-) -> tuple[PropPlacement, ...]:
-    field = state.terrain_result.heightfield if state.terrain_result is not None else None
-    zoned = apply_prop_zones_and_erases(state, field, base_placements)
-    if state.structures and zoned:
-        zoned = tuple(
-            placement
-            for placement in zoned
-            if not any(
-                point_inside_structure_footprint(
-                    structure, placement.x, placement.y, margin_hu=STRUCTURE_KEEP_CLEAR_MARGIN_HU
-                )
-                for structure in state.structures
-            )
-        )
-    overrides = {item.source_id: item.replacement for item in state.generated_prop_overrides}
-    promoted = tuple(_manual_to_placement(prop) for prop in overrides.values() if prop is not None)
-    return (
-        tuple(placement for placement in zoned if placement.placement_id not in overrides)
-        + promoted
-        + manual_prop_placements(state)
-    )
-
-
-@dataclass(frozen=True)
-class _TerrainAwareCommand:
-    """Keep input edits and invalidation of stale terrain in one history step.
-
-    Freshness itself is enforced centrally by the core command layer
-    (``core.commands`` clears retained terrain whenever generation inputs
-    change).  This wrapper only preserves the controller's draft policy on
-    top: an idempotent edit that leaves all generation inputs unchanged must
-    not destroy the retained result, even if a legacy command clears it
-    unconditionally.  The input tuple is the single core definition.
-    """
-
-    command: Command
-
-    @staticmethod
-    def _generation_inputs(state: ProjectState) -> tuple[object, ...]:
-        return generation_inputs(state)
-
-    def apply(self, state: ProjectState) -> ProjectState:
-        candidate = self.command.apply(state)
-        if self._generation_inputs(candidate) != self._generation_inputs(state):
-            candidate = replace(candidate, terrain_result=None)
-        else:
-            candidate = replace(candidate, terrain_result=state.terrain_result)
-        return ensure_valid(candidate)
 
 
 DEFAULT_NEW_TERRAIN_SETTINGS = TerrainSettings(
@@ -279,108 +208,64 @@ def new_project_state(
 
 
 class ProjectController:
-    """Coordinate core commands, persistence, history, and analysis."""
+    """Coordinate core commands, persistence, single-stack history, and derived view caches."""
 
-    def __init__(self, initial_state: ProjectState):
-        self._history = History(ensure_valid(initial_state))
-        self._draft_state: ProjectState | None = None
-        # Draft edits have their own history until a matching terrain is committed.
-        self._draft_history: list[ProjectState | None] = []
-        self._draft_redo: list[ProjectState] = []
-        self._draft_redo_base: ProjectState | None = None
+    def __init__(
+        self,
+        initial_state: ProjectState,
+        *,
+        max_history_depth: int | None = DEFAULT_MAX_HISTORY_DEPTH,
+    ):
+        self._history = ProjectHistory(ensure_valid(initial_state), max_depth=max_history_depth)
+        self._view_cache = DerivedViewCache()
         self._saved_state = self._history.state
         self._project_path: Path | None = None
         self._document_revision: int = 0
-        self._analysis = analyze_layout(self._history.state)
-        self._terrain_analysis: TerrainAnalysisResult | None = None
-        self._terrain_analysis_error: str | None = None
-        self._terrain_analysis_key: tuple | None = None
-        self._terrain_analysis_terrain = None
-        self._minimap_result: MinimapResult | None = None
-        self._minimap_error: str | None = None
-        self._minimap_key: tuple | None = None
-        self._minimap_terrain = None
-        self._sightlines: SightlineResult | None = None
-        self._sightlines_error: str | None = None
-        self._sightlines_key: tuple | None = None
-        self._sightlines_terrain = None
-        self._base_props_cache: tuple[object, tuple[object, ...], tuple[PropPlacement, ...]] | None = None
-        self._prop_placements_cache: tuple[ProjectState, tuple[PropPlacement, ...]] | None = None
-        self._props_for_edit_cache: tuple[ProjectState, tuple[ManualProp, ...]] | None = None
-        self._terrain_views_pending: bool = False
-        self._refresh_terrain_views()
         self._listeners: list[StateListener] = []
+        self._sync_views()
+
+    @property
+    def history(self) -> ProjectHistory:
+        return self._history
+
+    @property
+    def view_cache(self) -> DerivedViewCache:
+        return self._view_cache
 
     @property
     def state(self) -> ProjectState:
         return self._history.state
 
-    @staticmethod
-    def _generation_inputs(state: ProjectState) -> tuple[object, ...]:
-        return _TerrainAwareCommand._generation_inputs(state)
+    @property
+    def state_revision(self) -> int:
+        return self._history.state_revision
 
-    @staticmethod
-    def _with_generation_inputs(base: ProjectState, source: ProjectState) -> ProjectState:
-        """Overlay draftable generation fields while retaining current views."""
-
-        candidate = replace(
-            base,
-            map_width_hu=source.map_width_hu,
-            map_height_hu=source.map_height_hu,
-            seed=source.seed,
-            be_base=source.be_base,
-            nf_base=source.nf_base,
-            resources=source.resources,
-            routes=source.routes,
-            terrain_settings=source.terrain_settings,
-            junctions=source.junctions,
-            build_plots=source.build_plots,
-            terrain_result=None,
-        )
-        return ensure_valid(candidate)
+    @property
+    def generation_revision(self) -> int:
+        return self._history.generation_revision
 
     @property
     def draft_state(self) -> ProjectState:
-        """Current generation draft, or the committed state when no draft exists."""
+        """Compatibility alias returning the single authoritative :attr:`state`."""
 
-        if self._draft_state is None:
-            return self.state
-        # Cached: the map editor reads the draft many times per paint (D-142 fix).
-        key = (self.state, self._draft_state)
-        cached = getattr(self, "_draft_cache", None)
-        if cached is None or cached[0][0] is not key[0] or cached[0][1] is not key[1]:
-            cached = (key, self._with_generation_inputs(self.state, self._draft_state))
-            self._draft_cache = cached
-        return cached[1]
+        return self.state
 
     @property
     def generation_state(self) -> ProjectState:
-        """Validated immutable snapshot that a generation worker must consume."""
+        """Validated immutable snapshot (without bulky ``terrain_result``) for generation workers."""
 
-        return self._with_generation_inputs(self.state, self.draft_state)
+        current = self.state
+        return current if current.terrain_result is None else replace(current, terrain_result=None)
 
     @property
     def terrain_generation_pending(self) -> bool:
-        """Whether visible generation controls describe terrain not yet committed."""
+        """Whether prior generated terrain is retained while newer generation inputs await regeneration."""
 
-        return (
-            self.state.terrain_result is not None
-            and self._draft_state is not None
-            and self._generation_inputs(self.draft_state) != self._generation_inputs(self.state)
-        )
+        return self._view_cache.is_terrain_generation_pending(self.state)
 
     @property
     def analysis(self) -> LayoutAnalysisResult:
-        """Layout measurements of what the user edits: the draft while one exists (D-142 fix)."""
-
-        if self._draft_state is None:
-            return self._analysis
-        draft = self.draft_state
-        cached = getattr(self, "_draft_analysis", None)
-        if cached is None or cached[0] is not draft:
-            cached = (draft, analyze_layout(draft))
-            self._draft_analysis = cached
-        return cached[1]
+        return self._view_cache.layout_analysis
 
     @property
     def project_path(self) -> Path | None:
@@ -394,9 +279,9 @@ class ProjectController:
 
     @property
     def document_state(self) -> ProjectState:
-        """What the user sees and Save writes: the pending draft (without stale terrain) or the committed state."""
+        """Exact authoritative state persisted by Save."""
 
-        return self.draft_state if self.terrain_generation_pending else self.state
+        return self.state
 
     @property
     def dirty(self) -> bool:
@@ -404,56 +289,52 @@ class ProjectController:
 
     @property
     def can_undo(self) -> bool:
-        return self.terrain_generation_pending or self._history.can_undo
+        return self._history.can_undo
 
     @property
     def can_redo(self) -> bool:
-        return self._can_redo_draft or (not self.terrain_generation_pending and self._history.can_redo)
-
-    @property
-    def _can_redo_draft(self) -> bool:
-        return bool(self._draft_redo) and self._draft_redo_base is self.state
+        return self._history.can_redo
 
     @property
     def terrain_result(self):
-        return self.state.terrain_result
+        return self._view_cache.effective_terrain(self.state)
 
     @property
     def terrain_analysis(self) -> TerrainAnalysisResult | None:
-        return self._terrain_analysis
+        return self._view_cache.terrain_analysis
 
     @property
     def terrain_analysis_error(self) -> str | None:
-        return self._terrain_analysis_error
+        return self._view_cache.terrain_analysis_error
 
     @property
     def minimap_result(self) -> MinimapResult | None:
-        return self._minimap_result
+        return self._view_cache.minimap_result
 
     @property
     def sightlines(self) -> SightlineResult | None:
-        """Line-of-sight measurements of the committed terrain (D-128)."""
+        """Line-of-sight measurements of the active terrain snapshot (D-128)."""
 
-        return self._sightlines
+        return self._view_cache.sightlines
 
     @property
     def sightlines_error(self) -> str | None:
-        return self._sightlines_error
+        return self._view_cache.sightlines_error
 
     @property
     def minimap_error(self) -> str | None:
-        return self._minimap_error
+        return self._view_cache.minimap_error
 
     @property
     def terrain_views_pending(self) -> bool:
         """Whether Stage A committed terrain and Stage B derived views are still computing."""
 
-        return self._terrain_views_pending and self.state.terrain_result is not None
+        return self._view_cache.is_terrain_views_pending(self.state)
 
     def clear_terrain_views_pending(self) -> None:
         """Clear the Stage-B pending flag (for example when Stage B is cancelled or fails)."""
 
-        self._terrain_views_pending = False
+        self._view_cache.clear_views_pending()
 
     def subscribe(self, listener: StateListener) -> None:
         if listener not in self._listeners:
@@ -467,68 +348,7 @@ class ProjectController:
         for listener in tuple(self._listeners):
             listener(self.state, self.analysis)
 
-    def _terrain_analysis_inputs(self) -> tuple:
-        state = self.state
-        return (
-            state.map_width_hu,
-            state.map_height_hu,
-            state.terrain_analysis_settings,
-            state.be_base,
-            state.nf_base,
-            state.resources,
-            state.routes,
-        )
-
-    def _minimap_inputs(self) -> tuple:
-        state = self.state
-        return (
-            state.map_width_hu,
-            state.map_height_hu,
-            state.minimap_width_px,
-            state.minimap_height_px,
-            state.be_base,
-            state.nf_base,
-            state.resources,
-            state.junctions,
-            state.routes,
-        )
-
-    @staticmethod
-    def _base_prop_inputs(state: ProjectState) -> tuple[object, ...]:
-        profile = gui_starter_profile(state)
-        return (
-            state.map_width_hu,
-            state.map_height_hu,
-            state.seed,
-            state.terrain_settings,
-            float(profile.prop_density),
-            int(profile.prop_seed_offset),
-            state.be_base,
-            state.nf_base,
-            state.resources,
-            state.routes,
-            state.build_plots,
-            state.junctions,
-        )
-
-    def _clear_terrain_views(self) -> None:
-        self._terrain_analysis = None
-        self._terrain_analysis_error = None
-        self._terrain_analysis_key = None
-        self._terrain_analysis_terrain = None
-        self._minimap_result = None
-        self._minimap_error = None
-        self._minimap_key = None
-        self._minimap_terrain = None
-        self._sightlines = None
-        self._sightlines_error = None
-        self._sightlines_key = None
-        self._sightlines_terrain = None
-        self._base_props_cache = None
-        self._prop_placements_cache = None
-        self._props_for_edit_cache = None
-
-    def _refresh_terrain_views(
+    def _sync_views(
         self,
         *,
         terrain_analysis: TerrainAnalysisResult | None = None,
@@ -536,192 +356,89 @@ class ProjectController:
         analysis_error: str | None = None,
         minimap_error: str | None = None,
         sightlines: SightlineResult | None = None,
+        base_props: tuple[PropPlacement, ...] | None = None,
+        source_state: ProjectState | None = None,
+        defer_views: bool = False,
         force: bool = False,
     ) -> None:
-        terrain = self.state.terrain_result
-        if terrain is None:
-            self._terrain_views_pending = False
-            self._refresh_sightlines(sightlines)
-            self._terrain_analysis = None
-            self._terrain_analysis_error = None
-            self._terrain_analysis_key = None
-            self._terrain_analysis_terrain = None
-            self._minimap_result = None
-            self._minimap_error = None
-            self._minimap_key = None
-            self._minimap_terrain = None
-            return
-        if force:
-            self._terrain_views_pending = False
-        defer_compute = self._terrain_views_pending and not force
-        if not defer_compute or sightlines is not None:
-            self._refresh_sightlines(sightlines)
-
-        analysis_key = self._terrain_analysis_inputs()
-        if terrain_analysis is not None or analysis_error is not None:
-            self._terrain_analysis = terrain_analysis
-            self._terrain_analysis_error = analysis_error
-            if analysis_error is None:
-                self._terrain_analysis_key = analysis_key
-                self._terrain_analysis_terrain = terrain
-            else:
-                self._terrain_analysis_key = None
-                self._terrain_analysis_terrain = None
-        elif not defer_compute and (
-            force or analysis_key != self._terrain_analysis_key or terrain is not self._terrain_analysis_terrain
-        ):
-            self._terrain_analysis = None
-            self._terrain_analysis_error = None
-            try:
-                self._terrain_analysis = analyze_terrain(
-                    self.state,
-                    terrain,
-                    settings=self.state.terrain_analysis_settings,
-                )
-                self._terrain_analysis_key = analysis_key
-                self._terrain_analysis_terrain = terrain
-            except (CoreError, ValueError) as error:
-                self._terrain_analysis_error = str(error)
-                self._terrain_analysis_key = None
-                self._terrain_analysis_terrain = None
-
-        minimap_key = self._minimap_inputs()
-        if minimap_result is not None or minimap_error is not None:
-            self._minimap_result = minimap_result
-            self._minimap_error = minimap_error
-            if minimap_error is None:
-                self._minimap_key = minimap_key
-                self._minimap_terrain = terrain
-            else:
-                self._minimap_key = None
-                self._minimap_terrain = None
-        elif not defer_compute and (
-            force or minimap_key != self._minimap_key or terrain is not self._minimap_terrain
-        ):
-            self._minimap_result = None
-            self._minimap_error = None
-            try:
-                self._minimap_result = render_minimap(
-                    self.state,
-                    terrain,
-                    MinimapSettings(self.state.minimap_width_px, self.state.minimap_height_px),
-                )
-                self._minimap_key = minimap_key
-                self._minimap_terrain = terrain
-            except (CoreError, ValueError) as error:
-                self._minimap_error = str(error)
-                self._minimap_key = None
-                self._minimap_terrain = None
+        self._view_cache.sync(
+            self.state,
+            state_revision=self.state_revision,
+            generation_revision=self.generation_revision,
+            terrain_analysis=terrain_analysis,
+            minimap_result=minimap_result,
+            analysis_error=analysis_error,
+            minimap_error=minimap_error,
+            sightlines=sightlines,
+            base_props=base_props,
+            source_state=source_state,
+            defer_views=defer_views,
+            force=force,
+            analyze_layout_fn=analyze_layout,
+            analyze_terrain_fn=analyze_terrain,
+            render_minimap_fn=render_minimap,
+            analyze_sightlines_fn=analyze_sightlines,
+        )
 
     def _set_history(self, state: ProjectState, *, path: Path | None, saved: ProjectState) -> None:
-        self._history = History(state)
-        self._reset_draft()
-        self._terrain_views_pending = False
+        self._history = ProjectHistory(state, max_depth=self._history.max_depth)
         self._saved_state = saved
         self._project_path = path
         self._document_revision += 1
-        self._analysis = analyze_layout(state)
-        self._refresh_terrain_views()
+        self._view_cache.reset(
+            self.state,
+            state_revision=self.state_revision,
+            generation_revision=self.generation_revision,
+            analyze_layout_fn=analyze_layout,
+            analyze_terrain_fn=analyze_terrain,
+            render_minimap_fn=render_minimap,
+            analyze_sightlines_fn=analyze_sightlines,
+        )
         self._notify()
 
-    def _clear_draft_redo(self) -> None:
-        self._draft_redo.clear()
-        self._draft_redo_base = None
-
-    def _reset_draft(self) -> None:
-        self._draft_state = None
-        self._draft_history.clear()
-        self._clear_draft_redo()
-
     def execute(self, command: Command) -> ProjectState:
-        """Execute one core command and synchronously refresh analysis."""
+        """Execute one core command on the single history stack and refresh derived views."""
 
-        wrapped = _TerrainAwareCommand(command)
-        if self._draft_state is not None:
-            draft = self.draft_state
-            candidate = wrapped.apply(draft)
-            draft_inputs = self._generation_inputs(draft)
-            candidate_inputs = self._generation_inputs(candidate)
-            committed_inputs = self._generation_inputs(self.state)
-            if candidate_inputs != draft_inputs:
-                self._clear_draft_redo()
-                self._draft_history.append(self._draft_state)
-                if candidate_inputs == committed_inputs:
-                    self._draft_state = None
-                    self._draft_history = []
-                else:
-                    self._draft_state = replace(candidate, terrain_result=None)
-                self._notify()
-                return self.state
-            # This command changes only a non-generation property.  Apply it
-            # to the committed state and keep the generation draft alongside
-            # that history entry.
-            state = self._history.execute(wrapped)
-            self._clear_draft_redo()
-            self._analysis = analyze_layout(state)
-            self._refresh_terrain_views()
-            self._notify()
-            return state
-        elif self.state.terrain_result is not None:
-            candidate = wrapped.apply(self.state)
-            if self._generation_inputs(candidate) != self._generation_inputs(self.state):
-                self._clear_draft_redo()
-                self._draft_history = [None]
-                self._draft_state = replace(candidate, terrain_result=None)
-                self._notify()
-                return self.state
-
-        state = self._history.execute(wrapped)
-        self._clear_draft_redo()
-        self._analysis = analyze_layout(state)
-        self._refresh_terrain_views()
+        state = self._history.execute(command)
+        if isinstance(command, ReplaceTerrain) and command.terrain_result is None:
+            self._view_cache.clear_retained_terrain()
+        self._sync_views()
         self._notify()
         return state
 
     def undo(self) -> ProjectState:
-        if self._draft_state is not None and self.terrain_generation_pending:
-            self._draft_redo_base = self.state
-            self._draft_redo.append(self._draft_state)
-            self._draft_state = self._draft_history.pop() if self._draft_history else None
-            if self._draft_state is None:
-                self._draft_history.clear()
-            self._notify()
+        if not self._history.can_undo:
             return self.state
         state = self._history.undo()
-        self._terrain_views_pending = False
-        self._analysis = analyze_layout(state)
-        self._refresh_terrain_views()
+        self._view_cache.clear_views_pending()
+        self._sync_views()
         self._notify()
         return state
 
     def redo(self) -> ProjectState:
-        if self._can_redo_draft:
-            self._draft_history.append(self._draft_state)
-            self._draft_state = self._draft_redo.pop()
-            if not self._draft_redo:
-                self._clear_draft_redo()
-            self._notify()
-            return self.state
-        if self.terrain_generation_pending:
+        if not self._history.can_redo:
             return self.state
         state = self._history.redo()
-        self._terrain_views_pending = False
-        self._analysis = analyze_layout(state)
-        self._refresh_terrain_views()
+        self._view_cache.clear_views_pending()
+        self._sync_views()
         self._notify()
         return state
 
     def recompute_analysis(self) -> LayoutAnalysisResult:
-        self._analysis = analyze_layout(self.state)
+        result = self._view_cache.recompute_layout_analysis(
+            self.state,
+            state_revision=self.state_revision,
+            analyze_layout_fn=analyze_layout,
+        )
         self._notify()
-        return self._analysis
+        return result
 
     def recompute_terrain_analysis(self) -> TerrainAnalysisResult | None:
         """Recompute views from the retained result without generating terrain."""
 
-        self._refresh_terrain_views(force=True)
+        self._sync_views(force=True)
         self._notify()
-        return self._terrain_analysis
+        return self.terrain_analysis
 
     def new_project(self, state: ProjectState) -> ProjectState:
         """Replace the current document with a valid, clean project state."""
@@ -734,7 +451,6 @@ class ProjectController:
         target = Path(path) if path is not None else self._project_path
         if target is None:
             raise ValueError("a project path is required for Save")
-        # A pending layout/terrain draft is saved as it is shown, without the outdated terrain.
         document = self.document_state
         save_project(document, target)
         self._project_path = target
@@ -747,17 +463,8 @@ class ProjectController:
 
         target = Path(path)
         state = load_project(target)
-        analysis = analyze_layout(state)
-        self._history = History(state)
-        self._reset_draft()
-        self._terrain_views_pending = False
-        self._saved_state = state
-        self._project_path = target
-        self._document_revision += 1
-        self._analysis = analysis
-        self._refresh_terrain_views()
-        self._notify()
-        return state
+        self._set_history(state, path=target, saved=state)
+        return self.state
 
     def set_terrain_settings(self, settings: TerrainSettings) -> ProjectState:
         return self.execute(SetTerrainSettings(settings))
@@ -798,7 +505,7 @@ class ProjectController:
     ) -> StructurePrefab:
         """Place one structure prefab (plus symmetric partners when active) in 1 atomic Undo step."""
 
-        existing_ids = {s.structure_id for s in self.draft_state.structures}
+        existing_ids = {s.structure_id for s in self.state.structures}
         idx = 1
         while f"struct-{idx}" in existing_ids:
             idx += 1
@@ -818,8 +525,8 @@ class ProjectController:
             primary,
             symmetry_mode,
             existing_ids=tuple(existing_ids),
-            be_base=self.draft_state.be_base,
-            nf_base=self.draft_state.nf_base,
+            be_base=self.state.be_base,
+            nf_base=self.state.nf_base,
         )
         self.execute(AddStructures(placed))
         return primary
@@ -835,7 +542,7 @@ class ProjectController:
         cmds: list[Command] = [UpdateStructure(structure)]
         if symmetry_mode is not SymmetryMode.OFF:
             partners = find_symmetric_structures(
-                self.draft_state.structures, structure.structure_id, symmetry_mode
+                self.state.structures, structure.structure_id, symmetry_mode
             )
             targets = structure_symmetric_transforms(
                 structure.kind,
@@ -873,7 +580,7 @@ class ProjectController:
         delta = float(delta_yaw_degrees)
         if abs(delta) < 1e-9:
             return self.state
-        by_id = {s.structure_id: s for s in self.draft_state.structures}
+        by_id = {s.structure_id: s for s in self.state.structures}
         cmds: list[Command] = []
         seen: set[str] = set()
         for sel in selections:
@@ -886,7 +593,7 @@ class ProjectController:
             new_yaw = (item.yaw_degrees + delta) % 360.0
             cmds.append(MoveStructure(item.structure_id, item.x, item.y, new_yaw, item.z_offset_hu))
             if symmetry_mode is not SymmetryMode.OFF:
-                partners = find_symmetric_structures(self.draft_state.structures, item.structure_id, symmetry_mode)
+                partners = find_symmetric_structures(self.state.structures, item.structure_id, symmetry_mode)
                 targets = structure_symmetric_transforms(
                     item.kind, Point2D(item.x, item.y), new_yaw, symmetry_mode
                 )
@@ -904,10 +611,10 @@ class ProjectController:
         return self.execute(CompoundCommand(tuple(cmds)))
 
     def structure(self, structure_id: str) -> StructurePrefab:
-        return next(item for item in self.draft_state.structures if item.structure_id == structure_id)
+        return next(item for item in self.state.structures if item.structure_id == structure_id)
 
     def prop_zone(self, zone_id: str) -> PropZone:
-        return next(item for item in self.draft_state.prop_zones if item.zone_id == zone_id)
+        return next(item for item in self.state.prop_zones if item.zone_id == zone_id)
 
     def update_prop_zone(
         self,
@@ -967,7 +674,7 @@ class ProjectController:
         cmds: list[Command] = []
         if stroke_tuple:
             cmds.append(AddFoliageEraseStrokes(stroke_tuple))
-        existing_manual = {p.prop_id for p in self.draft_state.manual_props}
+        existing_manual = {p.prop_id for p in self.state.manual_props}
         for pid in remove_manual_prop_ids:
             if pid in existing_manual:
                 cmds.append(RemoveManualProp(pid))
@@ -1029,38 +736,15 @@ class ProjectController:
     ) -> SymmetryMeasurement:
         """Read-only symmetry measurement of the current draft state."""
 
-        resolved = resolve_symmetry_mode(self.draft_state, mode)
-        return _measure_symmetry_core(self.draft_state, resolved, options=options)
+        resolved = resolve_symmetry_mode(self.state, mode)
+        return _measure_symmetry_core(self.state, resolved, options=options)
 
     def fix_symmetry(self, options: SymmetryFixOptions | None = None) -> SymmetryFixResult:
         """Atomically symmetrize the map in one undoable step; no-op if already symmetric."""
 
         opts = options or SymmetryFixOptions()
-        preview = _fix_symmetry_core(self.draft_state, opts)
+        preview = _fix_symmetry_core(self.state, opts)
         if not preview.changed:
-            return preview
-        if (
-            self.state.terrain_result is not None
-            and preview.terrain_invalidated
-            and preview.state.manual_props != self.draft_state.manual_props
-        ):
-            # Both layout (generation inputs) and manual_props changed while terrain is committed:
-            # commit atomically to history so ReplaceTerrainWorkflow cannot drop manual_props.
-            if self._draft_state is not None:
-                target_state = preview.state
-
-                class _ApplySymmetrySnapshot:
-                    def apply(self, _current: ProjectState) -> ProjectState:
-                        return target_state
-
-                state = self._history.execute(_ApplySymmetrySnapshot())
-            else:
-                state = self._history.execute(FixSymmetry(opts))
-            self._reset_draft()
-            self._terrain_views_pending = False
-            self._analysis = analyze_layout(state)
-            self._refresh_terrain_views()
-            self._notify()
             return preview
         self.execute(FixSymmetry(opts))
         return preview
@@ -1114,23 +798,9 @@ class ProjectController:
     ) -> ProjectState:
         """Apply one height variation (HU) across all existing routes/junctions."""
 
-        value = float(height_variation_hu)
-        if update_default and self.state.terrain_result is not None:
-            # Commit default_height_variation_hu directly onto the retained state first, because
-            # _with_generation_inputs() overlays only generation fields from draft_state.
-            if abs(float(self.state.default_height_variation_hu) - value) > 1e-9:
-                self.execute(SetDefaultHeightVariation(value))
-            return self.execute(
-                ApplyHeightVariationToAll(
-                    value,
-                    include_routes=include_routes,
-                    include_junctions=include_junctions,
-                    update_default=False,
-                )
-            )
         return self.execute(
             ApplyHeightVariationToAll(
-                value,
+                float(height_variation_hu),
                 include_routes=include_routes,
                 include_junctions=include_junctions,
                 update_default=update_default,
@@ -1202,20 +872,53 @@ class ProjectController:
         """Commit one or more deterministic sculpt strokes (live on fresh terrain)."""
 
         stroke_tuple = tuple(strokes)
-        if self.state.terrain_result is not None and not self.terrain_generation_pending:
-            state = self._history.execute(AddSculptStrokes(stroke_tuple, update_terrain=True))
-            self._reset_draft()
-            self._terrain_views_pending = False
-            self._analysis = analyze_layout(state)
-            self._refresh_terrain_views()
-            self._notify()
-            return state
-        return self.execute(AddSculptStrokes(stroke_tuple, update_terrain=False))
+        update_live = self.state.terrain_result is not None
+        return self.execute(AddSculptStrokes(stroke_tuple, update_terrain=update_live))
 
     def clear_sculpt_strokes(self) -> ProjectState:
         """Remove all manual sculpt strokes from terrain settings."""
 
         return self.execute(ClearSculptStrokes())
+
+    def attach_terrain_result(
+        self,
+        terrain_result,
+        *,
+        generation_revision: int | None = None,
+        generation_state: ProjectState | None = None,
+        terrain_analysis: TerrainAnalysisResult | None = None,
+        minimap_result: MinimapResult | None = None,
+        sightlines: SightlineResult | None = None,
+        base_props: tuple[PropPlacement, ...] | None = None,
+        defer_views: bool = False,
+    ) -> bool:
+        """Bind an asynchronous ``TerrainResult`` if and only if its ``generation_inputs`` revision matches.
+
+        Does not create an artificial undo step.  Outdated worker results are
+        silently discarded (returning ``False``) without mutating ``state`` or
+        invalidating newer user edits.
+        """
+
+        expected_inputs = (
+            generation_inputs(generation_state) if generation_state is not None else None
+        )
+        committed = self._history.attach_terrain_result(
+            terrain_result,
+            generation_revision=generation_revision,
+            expected_generation_inputs=expected_inputs,
+        )
+        if not committed:
+            return False
+        self._sync_views(
+            terrain_analysis=terrain_analysis,
+            minimap_result=minimap_result,
+            sightlines=sightlines,
+            base_props=base_props,
+            source_state=generation_state,
+            defer_views=defer_views,
+        )
+        self._notify()
+        return True
 
     def replace_terrain(
         self,
@@ -1225,58 +928,33 @@ class ProjectController:
         minimap_result: MinimapResult | None = None,
         base_props: tuple[PropPlacement, ...] | None = None,
     ) -> ProjectState:
-        """Accept one successful generation snapshot as one history operation."""
+        """Bind a terrain snapshot matching the current ``generation_inputs`` revision."""
 
-        return self.commit_terrain_workflow(
-            self.generation_state,
+        self.attach_terrain_result(
             terrain_result,
+            generation_revision=self.generation_revision,
+            generation_state=self.generation_state,
             terrain_analysis=terrain_analysis,
             minimap_result=minimap_result,
             base_props=base_props,
         )
-
-    def _sightline_inputs(self) -> tuple:
-        state = self.state
-        return (
-            state.map_width_hu,
-            state.map_height_hu,
-            state.be_base,
-            state.nf_base,
-            state.resources,
-            state.routes,
-        )
-
-    def _refresh_sightlines(self, sightlines: SightlineResult | None) -> None:
-        """Recompute only when the terrain or an observer position changed (edits elsewhere keep the cache)."""
-
-        terrain = self.state.terrain_result
-        key = self._sightline_inputs()
-        if terrain is None:
-            self._sightlines, self._sightlines_error, self._sightlines_key = None, None, None
-            self._sightlines_terrain = None
-            return
-        if sightlines is not None:
-            self._sightlines, self._sightlines_error, self._sightlines_key = sightlines, None, key
-            self._sightlines_terrain = terrain
-            return
-        if key == self._sightlines_key and terrain is self._sightlines_terrain:
-            return
-        self._sightlines_key, self._sightlines_terrain = key, terrain
-        try:
-            self._sightlines = analyze_sightlines(self.state, terrain)
-            self._sightlines_error = None
-        except (CoreError, ValueError) as error:
-            self._sightlines = None
-            self._sightlines_error = str(error)
+        return self.state
 
     def commit_terrain_stage_a(
         self,
         generation_state: ProjectState,
         terrain_result,
-    ) -> ProjectState:
+        *,
+        generation_revision: int | None = None,
+    ) -> bool:
         """Commit Stage A terrain immediately without synchronously computing Stage B views."""
 
-        return self.commit_terrain_workflow(generation_state, terrain_result, defer_views=True)
+        return self.attach_terrain_result(
+            terrain_result,
+            generation_revision=generation_revision,
+            generation_state=generation_state,
+            defer_views=True,
+        )
 
     def attach_base_props(
         self,
@@ -1285,12 +963,12 @@ class ProjectController:
     ) -> bool:
         """Cache precomputed procedural props onto the committed terrain as soon as ready."""
 
-        if self.state.terrain_result is not terrain_result:
-            return False
-        self._base_props_cache = (terrain_result, self._base_prop_inputs(self.state), tuple(base_props))
-        self._prop_placements_cache = None
-        self._props_for_edit_cache = None
-        return True
+        return self._view_cache.attach_base_props(
+            self.state,
+            generation_revision=self.generation_revision,
+            terrain_result=terrain_result,
+            base_props=base_props,
+        )
 
     def attach_terrain_views(
         self,
@@ -1300,20 +978,19 @@ class ProjectController:
         minimap_result: MinimapResult | None = None,
         sightlines: SightlineResult | None = None,
         base_props: tuple[PropPlacement, ...] | None = None,
+        source_state: ProjectState | None = None,
     ) -> bool:
         """Attach Stage B derived views onto the already-committed terrain without adding a history step."""
 
         if self.state.terrain_result is not terrain_result:
             return False
-        self._terrain_views_pending = False
-        if base_props is not None:
-            self._base_props_cache = (terrain_result, self._base_prop_inputs(self.state), tuple(base_props))
-            self._prop_placements_cache = None
-            self._props_for_edit_cache = None
-        self._refresh_terrain_views(
+        self._view_cache.clear_views_pending()
+        self._sync_views(
             terrain_analysis=terrain_analysis,
             minimap_result=minimap_result,
             sightlines=sightlines,
+            base_props=base_props,
+            source_state=source_state,
         )
         self._notify()
         return True
@@ -1323,41 +1000,29 @@ class ProjectController:
         generation_state: ProjectState,
         terrain_result,
         *,
+        generation_revision: int | None = None,
         terrain_analysis: TerrainAnalysisResult | None = None,
         minimap_result: MinimapResult | None = None,
         sightlines: SightlineResult | None = None,
         base_props: tuple[PropPlacement, ...] | None = None,
         defer_views: bool = False,
     ) -> ProjectState:
-        """Commit one worker snapshot and its request inputs as one history step."""
+        """Bind a worker terrain snapshot when its ``generation_inputs`` revision still matches."""
 
-        expected = self.generation_state
-        if self._generation_inputs(generation_state) != self._generation_inputs(expected):
-            raise ValueError("terrain generation result belongs to an older project draft")
-        state = self._history.execute(ReplaceTerrainWorkflow(generation_state, terrain_result))
-        self._reset_draft()
-        if defer_views:
-            self._clear_terrain_views()
-            self._terrain_views_pending = True
-            self._analysis = analyze_layout(state)
-            self._notify()
-            return state
-        self._terrain_views_pending = False
-        if base_props is not None:
-            self._base_props_cache = (state.terrain_result, self._base_prop_inputs(state), tuple(base_props))
-            self._prop_placements_cache = None
-            self._props_for_edit_cache = None
-        self._analysis = analyze_layout(state)
-        self._refresh_terrain_views(
+        self.attach_terrain_result(
+            terrain_result,
+            generation_revision=generation_revision,
+            generation_state=generation_state,
             terrain_analysis=terrain_analysis,
             minimap_result=minimap_result,
             sightlines=sightlines,
+            base_props=base_props,
+            defer_views=defer_views,
         )
-        self._notify()
-        return state
+        return self.state
 
     def set_base(self, faction: Faction, x: float, y: float, *, base_height: float | None = None) -> ProjectState:
-        existing = self.draft_state.be_base if faction is Faction.BE else self.draft_state.nf_base
+        existing = self.state.be_base if faction is Faction.BE else self.state.nf_base
         eff_height = (
             float(base_height)
             if base_height is not None
@@ -1367,7 +1032,7 @@ class ProjectController:
 
     def base(self, faction: Faction | str) -> Base | None:
         resolved = faction if isinstance(faction, Faction) else Faction(faction)
-        return self.draft_state.be_base if resolved is Faction.BE else self.draft_state.nf_base
+        return self.state.be_base if resolved is Faction.BE else self.state.nf_base
 
     def update_base(
         self,
@@ -1381,7 +1046,7 @@ class ProjectController:
         commands: list[Command] = [UpdateBase(faction, base_height=base_height)]
         if symmetry_mode is not SymmetryMode.OFF:
             other_faction = Faction.NF if faction is Faction.BE else Faction.BE
-            other_base = self.draft_state.nf_base if other_faction is Faction.NF else self.draft_state.be_base
+            other_base = self.state.nf_base if other_faction is Faction.NF else self.state.be_base
             if other_base is not None:
                 commands.append(UpdateBase(other_faction, base_height=base_height))
         if len(commands) == 1:
@@ -1389,7 +1054,7 @@ class ProjectController:
         return self.execute(CompoundCommand(tuple(commands)))
 
     def add_resource(self, x: float, y: float, resource_id: str | None = None, *, mirror: Point2D | None = None) -> Resource:
-        used = {item.resource_id for item in self.draft_state.resources}
+        used = {item.resource_id for item in self.state.resources}
         first_id = resource_id or self._next_id("resource", used)
         used.add(first_id)
         resource = Resource(first_id, x, y)
@@ -1410,7 +1075,7 @@ class ProjectController:
         plot_id: str | None = None,
         mirror: Point2D | None = None,
     ) -> BuildPlot:
-        used = {item.plot_id for item in self.draft_state.build_plots}
+        used = {item.plot_id for item in self.state.build_plots}
         first_id = plot_id or self._next_id("plot", used)
         used.add(first_id)
         plot = BuildPlot(first_id, x, y, float(radius_hu), faction)
@@ -1452,7 +1117,7 @@ class ProjectController:
                 else (symmetry_mode,)
             )
             p_pt = Point2D(primary.x, primary.y)
-            by_id = {p.plot_id: p for p in self.draft_state.build_plots}
+            by_id = {p.plot_id: p for p in self.state.build_plots}
             for pid in self._symmetric_partner_ids(Selection.build_plot(plot_id), symmetry_mode):
                 partner = by_id.get(pid)
                 if partner is None:
@@ -1468,7 +1133,7 @@ class ProjectController:
                     None
                     if (clear_faction or faction is None)
                     else _mirror_faction_for_mode(
-                        faction, best_sub, self.draft_state.be_base, self.draft_state.nf_base
+                        faction, best_sub, self.state.be_base, self.state.nf_base
                     )
                 )
                 commands.append(
@@ -1484,7 +1149,7 @@ class ProjectController:
         return self.execute(CompoundCommand(tuple(commands)))
 
     def propose_fair_build_plots(self, *, per_faction: int = 2, radius_hu: float = 1536.0) -> tuple[BuildPlot, ...]:
-        plots = propose_build_plots(self.draft_state, per_faction=per_faction, radius_hu=radius_hu)
+        plots = propose_build_plots(self.state, per_faction=per_faction, radius_hu=radius_hu)
         self.execute(ReplaceBuildPlots(plots))
         return plots
 
@@ -1505,7 +1170,7 @@ class ProjectController:
     ) -> ManualProp:
         from core.symmetry import symmetric_transforms
 
-        used = {item.prop_id for item in self.draft_state.manual_props}
+        used = {item.prop_id for item in self.state.manual_props}
         first_id = prop_id or self._next_id("prop", used)
         used.add(first_id)
         prop = ManualProp(
@@ -1571,81 +1236,43 @@ class ProjectController:
         return self.execute(RemoveManualProp(prop_id))
 
     def manual_prop(self, prop_id: str) -> ManualProp:
-        return next(prop for prop in self.draft_state.manual_props if prop.prop_id == prop_id)
+        return next(prop for prop in self.state.manual_props if prop.prop_id == prop_id)
 
     def has_cached_base_props(self) -> bool:
-        """Whether base procedural prop placements are already cached for the current committed state."""
+        """Whether base procedural prop placements are already cached for the active terrain snapshot."""
 
-        state = self.state
-        cache = self._base_props_cache
-        return (
-            cache is not None
-            and cache[0] is state.terrain_result
-            and cache[1] == self._base_prop_inputs(state)
+        return self._view_cache.has_cached_base_props(
+            self.state,
+            generation_revision=self.generation_revision,
         )
-
-    def _base_prop_placements(self) -> tuple[PropPlacement, ...]:
-        state = self.state
-        terrain = state.terrain_result
-        key = self._base_prop_inputs(state)
-        cache = self._base_props_cache
-        if cache is not None and cache[0] is terrain and cache[1] == key:
-            return cache[2]
-        profile = gui_starter_profile(state)
-        density = float(profile.prop_density)
-        base = (
-            propose_props(
-                state,
-                terrain.heightfield,
-                PropSettings(density=density, seed_offset=int(profile.prop_seed_offset)),
-            )
-            if terrain is not None and density > 0.0
-            else ()
-        )
-        self._base_props_cache = (terrain, key, base)
-        return base
 
     def prop_placements(self, *, allow_compute: bool = True) -> tuple[PropPlacement, ...]:
-        """Resolved manual and generated prop placements from the current committed terrain snapshot."""
+        """Resolved manual and generated prop placements from the active terrain snapshot."""
 
-        state = self.state
-        if not allow_compute and not self.has_cached_base_props():
-            return _merge_prop_placements((), state)
-        cache = self._prop_placements_cache
-        if cache is not None and cache[0] is state:
-            return cache[1]
-        placements = _merge_prop_placements(self._base_prop_placements(), state)
-        self._prop_placements_cache = (state, placements)
-        return placements
+        return self._view_cache.prop_placements(
+            self.state,
+            state_revision=self.state_revision,
+            generation_revision=self.generation_revision,
+            allow_compute=allow_compute,
+            propose_props_fn=propose_props,
+        )
 
     def props_for_edit(self, *, allow_compute: bool = True) -> tuple[ManualProp, ...]:
-        """Editable manual and generated props from the current committed terrain snapshot."""
+        """Editable manual and generated props from the active terrain snapshot."""
 
-        state = self.state
-        if not allow_compute and not self.has_cached_base_props():
-            return tuple(
-                ManualProp(
-                    p.placement_id, p.kind_id, p.x, p.y, p.yaw_degrees, p.variant, p.z_offset_hu, model_path=p.model_path
-                )
-                for p in self.prop_placements(allow_compute=False)
-            )
-        cache = self._props_for_edit_cache
-        if cache is not None and cache[0] is state:
-            return cache[1]
-        props = tuple(
-            ManualProp(
-                p.placement_id, p.kind_id, p.x, p.y, p.yaw_degrees, p.variant, p.z_offset_hu, model_path=p.model_path
-            )
-            for p in self.prop_placements()
+        return self._view_cache.props_for_edit(
+            self.state,
+            state_revision=self.state_revision,
+            generation_revision=self.generation_revision,
+            allow_compute=allow_compute,
+            propose_props_fn=propose_props,
         )
-        self._props_for_edit_cache = (state, props)
-        return props
 
     def prop(self, prop_id: str) -> ManualProp:
         return next(prop for prop in self.props_for_edit() if prop.prop_id == prop_id)
 
     def update_prop(self, prop: ManualProp) -> ProjectState:
-        if any(item.prop_id == prop.prop_id for item in self.draft_state.manual_props):
+        if any(item.prop_id == prop.prop_id for item in self.state.manual_props):
             return self.update_manual_prop(prop)
         if prop.prop_id.startswith("generated:"):
             self.prop(prop.prop_id)
@@ -1661,10 +1288,10 @@ class ProjectController:
         return self.execute(MoveResource(resource_id, x, y))
 
     def resource(self, resource_id: str) -> Resource:
-        return next(item for item in self.draft_state.resources if item.resource_id == resource_id)
+        return next(item for item in self.state.resources if item.resource_id == resource_id)
 
     def junction(self, junction_id: str) -> Junction:
-        return next(item for item in self.draft_state.junctions if item.junction_id == junction_id)
+        return next(item for item in self.state.junctions if item.junction_id == junction_id)
 
     def update_resource(
         self,
@@ -1693,7 +1320,7 @@ class ProjectController:
             partner = min(
                 (
                     r
-                    for r in self.draft_state.resources
+                    for r in self.state.resources
                     if r.resource_id != resource_id
                     and ((r.x - mirror.x) ** 2 + (r.y - mirror.y) ** 2) <= 256.0 ** 2
                 ),
@@ -1704,7 +1331,7 @@ class ProjectController:
                 partner_ids.append(partner.resource_id)
         elif symmetry_mode is not SymmetryMode.OFF:
             partner_ids.extend(self._symmetric_partner_ids(Selection.resource(resource_id), symmetry_mode))
-        by_id = {r.resource_id: r for r in self.draft_state.resources}
+        by_id = {r.resource_id: r for r in self.state.resources}
         for pid in partner_ids:
             partner = by_id.get(pid)
             if partner is not None:
@@ -1729,12 +1356,12 @@ class ProjectController:
         height_variation: float | None = None,
     ) -> Junction:
         eff_var = (
-            float(self.draft_state.default_height_variation_hu)
+            float(self.state.default_height_variation_hu)
             if height_variation is None
             else float(height_variation)
         )
         junction = Junction(
-            junction_id or self._next_id("junction", (item.junction_id for item in self.draft_state.junctions)),
+            junction_id or self._next_id("junction", (item.junction_id for item in self.state.junctions)),
             x,
             y,
             height_variation=eff_var,
@@ -1812,15 +1439,15 @@ class ProjectController:
         height_variation: float | None = None,
     ) -> Route:
         eff_var = (
-            float(self.draft_state.default_height_variation_hu)
+            float(self.state.default_height_variation_hu)
             if height_variation is None
             else float(height_variation)
         )
         route = Route(
-            route_id or self._next_id("route", (item.route_id for item in self.draft_state.routes)),
+            route_id or self._next_id("route", (item.route_id for item in self.state.routes)),
             route_type,
             tuple(points),
-            self.draft_state.terrain_settings.route_width_for_type(route_type) if width_hu is None else width_hu,
+            self.state.terrain_settings.route_width_for_type(route_type) if width_hu is None else width_hu,
             start_endpoint,
             end_endpoint,
             height_variation=eff_var,
@@ -1842,15 +1469,15 @@ class ProjectController:
     ) -> Route:
         """Add a route, optionally creating explicit route-attachment junctions (and symmetric mirror)."""
 
-        existing_ids = {item.route_id for item in self.draft_state.routes}
+        existing_ids = {item.route_id for item in self.state.routes}
         identifier = route_id or self._next_id("route", existing_ids)
         effective_width = (
-            self.draft_state.terrain_settings.route_width_for_type(route_type)
+            self.state.terrain_settings.route_width_for_type(route_type)
             if width_hu is None
             else width_hu
         )
         eff_var = (
-            float(self.draft_state.default_height_variation_hu)
+            float(self.state.default_height_variation_hu)
             if height_variation is None
             else float(height_variation)
         )
@@ -1878,7 +1505,7 @@ class ProjectController:
                 height_variation=eff_var,
             )
         self.execute(command)
-        return next(route for route in self.draft_state.routes if route.route_id == identifier)
+        return next(route for route in self.state.routes if route.route_id == identifier)
 
     def set_route_width(
         self,
@@ -1895,7 +1522,7 @@ class ProjectController:
         route = self.route(route_id)
         updated_primary = replace(route, width_hu=width)
         partner = (
-            find_symmetric_route(self.draft_state, route_id, symmetry_mode)
+            find_symmetric_route(self.state, route_id, symmetry_mode)
             if symmetry_mode is not SymmetryMode.OFF
             else None
         )
@@ -1921,7 +1548,7 @@ class ProjectController:
         route = self.route(route_id)
         updated_primary = replace(route, height_variation=variation)
         partner = (
-            find_symmetric_route(self.draft_state, route_id, symmetry_mode)
+            find_symmetric_route(self.state, route_id, symmetry_mode)
             if symmetry_mode is not SymmetryMode.OFF
             else None
         )
@@ -1969,7 +1596,7 @@ class ProjectController:
         route = self.route(route_id)
         updated_primary = _apply_to(route)
         partner = (
-            find_symmetric_route(self.draft_state, route_id, symmetry_mode)
+            find_symmetric_route(self.state, route_id, symmetry_mode)
             if symmetry_mode is not SymmetryMode.OFF
             else None
         )
@@ -2013,7 +1640,7 @@ class ProjectController:
             return self.state
         seen: set[Selection] = set()
         commands: list[Command] = []
-        manual_ids = {p.prop_id for p in self.draft_state.manual_props}
+        manual_ids = {p.prop_id for p in self.state.manual_props}
         props_by_id = {p.prop_id: p for p in self.props_for_edit()}
         for sel in selections:
             if sel in seen:
@@ -2041,26 +1668,26 @@ class ProjectController:
                 commands.append(MoveJunction(junction.junction_id, junction.x + dx, junction.y + dy))
             elif sel.kind is SelectionKind.BASE:
                 faction = Faction(sel.object_id)
-                base = self.draft_state.be_base if faction is Faction.BE else self.draft_state.nf_base
+                base = self.state.be_base if faction is Faction.BE else self.state.nf_base
                 if base is None:
                     raise ValueError(f"base {faction.value} is not configured")
                 commands.append(SetBase(Base(faction, base.x + dx, base.y + dy, base.base_height)))
             elif sel.kind is SelectionKind.ROUTE:
                 commands.append(MoveRoute(sel.object_id, dx, dy))
             elif sel.kind is SelectionKind.PROP_ZONE:
-                zone = next((z for z in self.draft_state.prop_zones if z.zone_id == sel.object_id), None)
+                zone = next((z for z in self.state.prop_zones if z.zone_id == sel.object_id), None)
                 if zone is not None:
                     shifted = replace(zone, points=tuple(Point2D(p.x + dx, p.y + dy) for p in zone.points))
                     commands.append(RemovePropZone(zone.zone_id))
                     commands.append(AddPropZones((shifted,)))
             elif sel.kind is SelectionKind.STRUCTURE:
-                struct = next((s for s in self.draft_state.structures if s.structure_id == sel.object_id), None)
+                struct = next((s for s in self.state.structures if s.structure_id == sel.object_id), None)
                 if struct is not None:
                     nx, ny = struct.x + dx, struct.y + dy
                     commands.append(MoveStructure(struct.structure_id, nx, ny))
                     if symmetry_mode is not SymmetryMode.OFF:
                         partners = find_symmetric_structures(
-                            self.draft_state.structures, struct.structure_id, symmetry_mode
+                            self.state.structures, struct.structure_id, symmetry_mode
                         )
                         targets = structure_symmetric_transforms(
                             struct.kind, Point2D(nx, ny), struct.yaw_degrees, symmetry_mode
@@ -2087,7 +1714,7 @@ class ProjectController:
         delta = float(delta_yaw_degrees)
         if abs(delta) < 1e-9:
             return self.state
-        manual_ids = {p.prop_id for p in self.draft_state.manual_props}
+        manual_ids = {p.prop_id for p in self.state.manual_props}
         props_by_id = {p.prop_id: p for p in self.props_for_edit()}
         commands: list[Command] = []
         seen: set[str] = set()
@@ -2122,7 +1749,7 @@ class ProjectController:
     ) -> ProjectState:
         """Update attributes on one or more selected props in one atomic Undo step."""
 
-        manual_ids = {p.prop_id for p in self.draft_state.manual_props}
+        manual_ids = {p.prop_id for p in self.state.manual_props}
         props_by_id = {p.prop_id: p for p in self.props_for_edit()}
         commands: list[Command] = []
         seen: set[str] = set()
@@ -2164,7 +1791,7 @@ class ProjectController:
 
         commands: list[Command] = []
         seen: set[tuple[SelectionKind, str]] = set()
-        manual_ids = {item.prop_id for item in self.draft_state.manual_props}
+        manual_ids = {item.prop_id for item in self.state.manual_props}
         for selection in selections:
             if selection.kind is SelectionKind.BASE:
                 continue
@@ -2203,24 +1830,24 @@ class ProjectController:
         """Return True when the object referenced by ``selection`` still exists in the draft state."""
 
         if selection.kind is SelectionKind.RESOURCE:
-            return any(r.resource_id == selection.object_id for r in self.draft_state.resources)
+            return any(r.resource_id == selection.object_id for r in self.state.resources)
         if selection.kind is SelectionKind.BUILD_PLOT:
-            return any(p.plot_id == selection.object_id for p in self.draft_state.build_plots)
+            return any(p.plot_id == selection.object_id for p in self.state.build_plots)
         if selection.kind is SelectionKind.JUNCTION:
-            return any(j.junction_id == selection.object_id for j in self.draft_state.junctions)
+            return any(j.junction_id == selection.object_id for j in self.state.junctions)
         if selection.kind is SelectionKind.ROUTE:
-            return any(r.route_id == selection.object_id for r in self.draft_state.routes)
+            return any(r.route_id == selection.object_id for r in self.state.routes)
         if selection.kind is SelectionKind.PROP:
             return any(p.prop_id == selection.object_id for p in self.props_for_edit())
         if selection.kind is SelectionKind.PROP_ZONE:
-            return any(z.zone_id == selection.object_id for z in self.draft_state.prop_zones)
+            return any(z.zone_id == selection.object_id for z in self.state.prop_zones)
         if selection.kind is SelectionKind.STRUCTURE:
-            return any(s.structure_id == selection.object_id for s in self.draft_state.structures)
+            return any(s.structure_id == selection.object_id for s in self.state.structures)
         if selection.kind is SelectionKind.BASE:
             if selection.object_id == Faction.BE.value:
-                return self.draft_state.be_base is not None
+                return self.state.be_base is not None
             if selection.object_id == Faction.NF.value:
-                return self.draft_state.nf_base is not None
+                return self.state.nf_base is not None
         return False
 
     def _symmetric_partner_ids(
@@ -2237,11 +1864,11 @@ class ProjectController:
         if selection.kind is SelectionKind.ROUTE:
             return tuple(
                 r.route_id
-                for r in find_symmetric_routes(self.draft_state, selection.object_id, symmetry_mode)
+                for r in find_symmetric_routes(self.state, selection.object_id, symmetry_mode)
             )
 
         if selection.kind is SelectionKind.BUILD_PLOT:
-            primary = next((p for p in self.draft_state.build_plots if p.plot_id == selection.object_id), None)
+            primary = next((p for p in self.state.build_plots if p.plot_id == selection.object_id), None)
             if primary is None:
                 return ()
             tol = max(256.0, 0.25 * float(primary.radius_hu))
@@ -2252,7 +1879,7 @@ class ProjectController:
                 best = min(
                     (
                         p
-                        for p in self.draft_state.build_plots
+                        for p in self.state.build_plots
                         if p.plot_id not in used
                         and ((p.x - pt.x) ** 2 + (p.y - pt.y) ** 2) <= tol_sq
                     ),
@@ -2268,7 +1895,7 @@ class ProjectController:
             return tuple(partners)
 
         if selection.kind is SelectionKind.RESOURCE:
-            primary = next((r for r in self.draft_state.resources if r.resource_id == selection.object_id), None)
+            primary = next((r for r in self.state.resources if r.resource_id == selection.object_id), None)
             if primary is None:
                 return ()
             tol_sq = 256.0 ** 2
@@ -2278,7 +1905,7 @@ class ProjectController:
                 best = min(
                     (
                         r
-                        for r in self.draft_state.resources
+                        for r in self.state.resources
                         if r.resource_id not in used
                         and ((r.x - pt.x) ** 2 + (r.y - pt.y) ** 2) <= tol_sq
                     ),
@@ -2291,7 +1918,7 @@ class ProjectController:
             return tuple(partners)
 
         if selection.kind is SelectionKind.JUNCTION:
-            primary = next((j for j in self.draft_state.junctions if j.junction_id == selection.object_id), None)
+            primary = next((j for j in self.state.junctions if j.junction_id == selection.object_id), None)
             if primary is None:
                 return ()
             tol_sq = 256.0 ** 2
@@ -2301,7 +1928,7 @@ class ProjectController:
                 best = min(
                     (
                         j
-                        for j in self.draft_state.junctions
+                        for j in self.state.junctions
                         if j.junction_id not in used
                         and ((j.x - pt.x) ** 2 + (j.y - pt.y) ** 2) <= tol_sq
                     ),
@@ -2314,8 +1941,8 @@ class ProjectController:
             return tuple(partners)
 
         if selection.kind is SelectionKind.PROP:
-            is_manual = any(p.prop_id == selection.object_id for p in self.draft_state.manual_props)
-            pool = self.draft_state.manual_props if is_manual else self.props_for_edit()
+            is_manual = any(p.prop_id == selection.object_id for p in self.state.manual_props)
+            pool = self.state.manual_props if is_manual else self.props_for_edit()
             primary = next((p for p in pool if p.prop_id == selection.object_id), None)
             if primary is None:
                 return ()
@@ -2343,7 +1970,7 @@ class ProjectController:
             return tuple(partners)
 
         if selection.kind is SelectionKind.PROP_ZONE:
-            primary = next((z for z in self.draft_state.prop_zones if z.zone_id == selection.object_id), None)
+            primary = next((z for z in self.state.prop_zones if z.zone_id == selection.object_id), None)
             if primary is None or not primary.points:
                 return ()
             cx = sum(p.x for p in primary.points) / len(primary.points)
@@ -2355,7 +1982,7 @@ class ProjectController:
                 best = min(
                     (
                         z
-                        for z in self.draft_state.prop_zones
+                        for z in self.state.prop_zones
                         if z.zone_id not in used
                         and z.kind is primary.kind
                         and z.points
@@ -2375,7 +2002,7 @@ class ProjectController:
 
         if selection.kind is SelectionKind.STRUCTURE:
             partners = find_symmetric_structures(
-                self.draft_state.structures, selection.object_id, symmetry_mode
+                self.state.structures, selection.object_id, symmetry_mode
             )
             return tuple(item.structure_id for item in partners)
 
@@ -2399,20 +2026,20 @@ class ProjectController:
             return ()
         seen: set[str] = set()
         result: list[Route] = []
-        for route in self.draft_state.routes:
+        for route in self.state.routes:
             if (route.start_endpoint in endpoints or route.end_endpoint in endpoints) and route.route_id not in seen:
                 seen.add(route.route_id)
                 result.append(route)
         return tuple(result)
 
     def _clamp_world_xy(self, x: float, y: float) -> tuple[float, float]:
-        half_w = self.draft_state.map_width_hu / 2.0 - 64.0
-        half_h = self.draft_state.map_height_hu / 2.0 - 64.0
+        half_w = self.state.map_width_hu / 2.0 - 64.0
+        half_h = self.state.map_height_hu / 2.0 - 64.0
         return (max(-half_w, min(half_w, float(x))), max(-half_h, min(half_h, float(y))))
 
     def _offset_clone_xy(self, x: float, y: float, step_hu: float) -> tuple[float, float]:
-        half_w = self.draft_state.map_width_hu / 2.0 - 64.0
-        half_h = self.draft_state.map_height_hu / 2.0 - 64.0
+        half_w = self.state.map_width_hu / 2.0 - 64.0
+        half_h = self.state.map_height_hu / 2.0 - 64.0
         nx = x + step_hu if (x + step_hu) <= half_w else (x - step_hu)
         ny = y - step_hu if (y - step_hu) >= -half_h else (y + step_hu)
         return self._clamp_world_xy(nx, ny)
@@ -2428,7 +2055,7 @@ class ProjectController:
         from core.symmetry import symmetric_points, symmetric_polylines, symmetric_transforms
         from core.symmetry.geometry import _mirror_faction_for_mode, transform_point
 
-        state = self.draft_state
+        state = self.state
         commands: list[Command] = []
         created_sels: list[Selection] = []
         used_res = {r.resource_id for r in state.resources}
@@ -2594,7 +2221,7 @@ class ProjectController:
         from core.symmetry import find_symmetric_routes, symmetric_polylines, symmetric_transforms
         from core.symmetry.geometry import _mirror_faction_for_mode, transform_point
 
-        state = self.draft_state
+        state = self.state
         mode = symmetry_mode if symmetry_mode is not SymmetryMode.OFF else resolve_symmetry_mode(state, SymmetryMode.OFF)
         sub_modes = (
             (SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180)
@@ -2927,7 +2554,7 @@ class ProjectController:
         elif selection.kind is SelectionKind.BUILD_PLOT:
             commands = tuple(RemoveBuildPlot(pid) for pid in all_ids)
         elif selection.kind is SelectionKind.PROP:
-            manual_ids = {item.prop_id for item in self.draft_state.manual_props}
+            manual_ids = {item.prop_id for item in self.state.manual_props}
             cmd_list: list[Command] = []
             for pid in all_ids:
                 if pid in manual_ids:
@@ -2955,16 +2582,16 @@ class ProjectController:
         return self.execute(CompoundCommand(commands))
 
     def build_plot(self, plot_id: str) -> BuildPlot:
-        return next(plot for plot in self.draft_state.build_plots if plot.plot_id == plot_id)
+        return next(plot for plot in self.state.build_plots if plot.plot_id == plot_id)
 
     def route(self, route_id: str) -> Route:
-        return next(route for route in self.draft_state.routes if route.route_id == route_id)
+        return next(route for route in self.state.routes if route.route_id == route_id)
 
     def _resource(self, resource_id: str) -> Resource:
-        return next(resource for resource in self.draft_state.resources if resource.resource_id == resource_id)
+        return next(resource for resource in self.state.resources if resource.resource_id == resource_id)
 
     def _junction(self, junction_id: str) -> Junction:
-        return next(junction for junction in self.draft_state.junctions if junction.junction_id == junction_id)
+        return next(junction for junction in self.state.junctions if junction.junction_id == junction_id)
 
     @staticmethod
     def _next_id(prefix: str, existing_ids: Iterable[str]) -> str:

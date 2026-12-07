@@ -46,6 +46,7 @@ from core import (
     TerrainResult,
     analyze_rush_timing,
     format_symmetry_report,
+    generation_inputs,
     resolve_symmetry_mode,
 )
 from source import (
@@ -256,7 +257,7 @@ class MainWindow(QMainWindow):
         self._terrain_vmf_document = None
         self._starter_vmf_document = None
         self._artifacts = ArtifactState()
-        self._last_state = self.controller.state
+        self._last_state = replace(self.controller.state, terrain_result=self.controller.terrain_result)
         # D-144: in-game terrain look (background render from the local Empires files).
         self._appearance_thread: QThread | None = None
         self._appearance_worker: AppearanceWorker | None = None
@@ -796,14 +797,17 @@ class MainWindow(QMainWindow):
 
     def _on_controller_changed(self, state, analysis) -> None:
         del analysis
-        terrain_changed = state.terrain_result is not self._last_state.terrain_result
+        effective_terrain = self.controller.terrain_result
+        terrain_changed = effective_terrain is not self._last_state.terrain_result
         if self._generation_running and not self._committing_stage_a:
             if terrain_changed:
                 self._cancel_active_generation()
-            elif (
-                self._generation_worker is not None
-                and self._generation_inputs(self.controller.generation_state)
-                != self._generation_inputs(self._generation_worker.request.state)
+            elif self._generation_worker is not None and (
+                (
+                    self._generation_worker.request.generation_revision is not None
+                    and self.controller.generation_revision != self._generation_worker.request.generation_revision
+                )
+                or generation_inputs(self.controller.state) != generation_inputs(self._generation_worker.request.state)
             ):
                 self._cancel_active_generation()
         export_geometry_changed = (
@@ -843,7 +847,7 @@ class MainWindow(QMainWindow):
             or state.minimap_height_px != self._last_state.minimap_height_px
         )
         if not self._compile_running:
-            if (terrain_changed and not self._generation_running) or (state.terrain_result is None and not self._generation_running):
+            if (terrain_changed and not self._generation_running) or (effective_terrain is None and not self._generation_running):
                 self._terrain_vmf_document = None
                 self._starter_vmf_document = None
                 self._artifacts = ArtifactState(project_path=self.controller.project_path)
@@ -878,7 +882,7 @@ class MainWindow(QMainWindow):
                 self._terrain_vmf_document = None
             if border_changed or starter_only_changed:
                 self._starter_vmf_document = None
-        self._last_state = state
+        self._last_state = replace(state, terrain_result=effective_terrain)
         self._refresh()
         self._request_appearance()
 
@@ -1300,7 +1304,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ in-game look (D-144)
     def _request_appearance(self) -> None:
-        if self._closing:
+        if self._closing or self.controller.terrain_generation_pending:
             return
         state = self.controller.state
         terrain = state.terrain_result
@@ -1543,17 +1547,18 @@ class MainWindow(QMainWindow):
             else:
                 self._sync_viewport_3d_scene()
         self.analysis_panel.set_result(self.controller.analysis)
-        rush_key = (id(self.controller.state), id(self.controller.terrain_result))
+        rush_terrain = self.controller.state.terrain_result
+        rush_key = (id(self.controller.state), id(rush_terrain))
         if rush_key != self._rush_cache_key:
             try:
                 rush_result = analyze_rush_timing(
                     self.controller.state,
-                    terrain=self.controller.terrain_result,
+                    terrain=rush_terrain,
                 )
-            except CoreError:
+            except (CoreError, ValueError):
                 rush_result = None
             self._rush_cache_key = rush_key
-            self._rush_cache_refs = (self.controller.state, self.controller.terrain_result)
+            self._rush_cache_refs = (self.controller.state, rush_terrain)
             self._rush_cache_result = rush_result
         self.analysis_panel.set_rush_timing(self._rush_cache_result)
         self.map_check_panel.set_items(
@@ -2593,6 +2598,7 @@ class MainWindow(QMainWindow):
         request = TerrainWorkflowRequest(
             self.controller.generation_state,
             generation_id=generation_id,
+            generation_revision=self.controller.generation_revision,
             cancel_event=cancel_event,
         )
         self._generation_running = True
@@ -2644,21 +2650,6 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Seed set to {dialog.selected_seed}; generate terrain to apply it.")
         return dialog.selected_seed
 
-    @staticmethod
-    def _generation_inputs(state):
-        return (
-            state.map_width_hu,
-            state.map_height_hu,
-            state.seed,
-            state.be_base,
-            state.nf_base,
-            state.resources,
-            state.build_plots,
-            state.routes,
-            state.terrain_settings,
-            state.junctions,
-        )
-
     def _terrain_stage_a_ready(self, stage_a: TerrainStageAResult) -> None:
         if (
             self._closing
@@ -2666,16 +2657,20 @@ class MainWindow(QMainWindow):
             or stage_a.request.generation_id != self._generation_id
         ):
             return
-        if self._generation_inputs(self.controller.generation_state) != self._generation_inputs(stage_a.request.state):
+        self._committing_stage_a = True
+        try:
+            committed = self.controller.commit_terrain_stage_a(
+                stage_a.request.state,
+                stage_a.terrain,
+                generation_revision=stage_a.request.generation_revision,
+            )
+        finally:
+            self._committing_stage_a = False
+        if not committed:
             self._cancel_active_generation()
             self._regenerate_again_after_finish = True
             self.statusBar().showMessage("Terrain generation finished for an older project snapshot; updating…")
             return
-        self._committing_stage_a = True
-        try:
-            self.controller.commit_terrain_stage_a(stage_a.request.state, stage_a.terrain)
-        finally:
-            self._committing_stage_a = False
         self._stage_a_committed_generation_id = stage_a.request.generation_id
         self._terrain_vmf_document = None
         self._starter_vmf_document = None
@@ -2732,7 +2727,7 @@ class MainWindow(QMainWindow):
             return
         if (
             self._stage_a_committed_generation_id == result.request.generation_id
-            and self.controller.terrain_result is result.terrain
+            and self.controller.state.terrain_result is result.terrain
         ):
             self.controller.attach_terrain_views(
                 result.terrain,
@@ -2740,23 +2735,25 @@ class MainWindow(QMainWindow):
                 minimap_result=result.minimap,
                 sightlines=result.sightlines,
                 base_props=result.base_props,
+                source_state=result.request.state,
             )
             self.terrain_workflow_panel.finish_generation_progress(success=True)
             self._notify_manual_terrain_ready()
             self.statusBar().showMessage("Terrain generated; preview, analysis, and minimap updated.")
             return
-        if self._generation_inputs(self.controller.generation_state) != self._generation_inputs(result.request.state):
-            self._regenerate_again_after_finish = True
-            self.statusBar().showMessage("Terrain generation finished for an older project snapshot; updating…")
-            return
-        self.controller.commit_terrain_workflow(
-            result.request.state,
+        committed = self.controller.attach_terrain_result(
             result.terrain,
+            generation_revision=result.request.generation_revision,
+            generation_state=result.request.state,
             terrain_analysis=result.analysis,
             minimap_result=result.minimap,
             sightlines=result.sightlines,
             base_props=result.base_props,
         )
+        if not committed:
+            self._regenerate_again_after_finish = True
+            self.statusBar().showMessage("Terrain generation finished for an older project snapshot; updating…")
+            return
         self._terrain_vmf_document = None
         self._starter_vmf_document = None
         self._artifacts = ArtifactState(project_path=self.controller.project_path)

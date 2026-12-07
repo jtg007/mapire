@@ -809,17 +809,7 @@ class SimpleTerrainPanel(QFrame):
         if len(commands) == 1:
             controller.execute(commands[0])
         elif len(commands) > 1:
-            if controller.state.terrain_result is not None:
-                # Commit SetTextures directly onto the retained state before drafting terrain_settings,
-                # because ProjectController._with_generation_inputs() overlays only generation fields.
-                for cmd in commands:
-                    if isinstance(cmd, SetTextures):
-                        controller.execute(cmd)
-                for cmd in commands:
-                    if not isinstance(cmd, SetTextures):
-                        controller.execute(cmd)
-            else:
-                controller.execute(CompoundCommand(tuple(commands)))
+            controller.execute(CompoundCommand(tuple(commands)))
         panel._update_heightmap_controls(target.terrain_settings.style)
         return True
 

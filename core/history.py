@@ -2,14 +2,23 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from .commands import Command
-from .project_state import ProjectState
+from .commands import Command, ReplaceTerrain
+from .project_state import ProjectState, generation_inputs
+from .terrain.results import TerrainResult
 from .validation import ensure_valid
 
 
 DEFAULT_MAX_HISTORY_DEPTH = 200
+
+
+def _validate_max_depth(max_depth: int | None) -> int | None:
+    if max_depth is not None and (
+        isinstance(max_depth, bool) or not isinstance(max_depth, int) or max_depth < 1
+    ):
+        raise ValueError("max_depth must be a positive integer or None")
+    return max_depth
 
 
 @dataclass(frozen=True)
@@ -28,10 +37,8 @@ class History:
         *,
         max_depth: int | None = DEFAULT_MAX_HISTORY_DEPTH,
     ):
-        if max_depth is not None and (isinstance(max_depth, bool) or not isinstance(max_depth, int) or max_depth < 1):
-            raise ValueError("max_depth must be a positive integer or None")
+        self._max_depth = _validate_max_depth(max_depth)
         self._state = ensure_valid(initial_state)
-        self._max_depth = max_depth
         self._undo_stack: list[HistoryEntry] = []
         self._redo_stack: list[HistoryEntry] = []
 
@@ -79,3 +86,239 @@ class History:
         self._state = entry.after
         self._undo_stack.append(entry)
         return self._state
+
+
+@dataclass(frozen=True)
+class ProjectHistorySnapshot:
+    """One immutable node on the authoritative single-stack project timeline."""
+
+    state: ProjectState
+    state_revision: int
+    generation_revision: int
+
+
+@dataclass(frozen=True)
+class ProjectHistoryEntry:
+    """One atomic command transition on :class:`ProjectHistory`."""
+
+    command: Command
+    before: ProjectHistorySnapshot
+    after: ProjectHistorySnapshot
+
+
+class ProjectHistory:
+    """Single-stack undo/redo timeline with explicit ``generation_inputs`` revisions.
+
+    All user commands—both terrain-generating and non-generating—operate on one
+    authoritative :class:`ProjectState` stack.  ``generation_revision`` advances
+    only when :func:`generation_inputs` actually change, allowing asynchronous
+    :class:`TerrainResult` deliveries to bind onto the current state (and any
+    contiguous snapshots sharing the same ``generation_revision``) without
+    creating an extra undo step, while silently discarding stale worker results.
+    """
+
+    def __init__(
+        self,
+        initial_state: ProjectState,
+        *,
+        max_depth: int | None = DEFAULT_MAX_HISTORY_DEPTH,
+    ):
+        self._max_depth = _validate_max_depth(max_depth)
+        valid = ensure_valid(initial_state)
+        self._state_rev_seq = 0
+        self._gen_rev_seq = 0
+        self._current = ProjectHistorySnapshot(
+            state=valid,
+            state_revision=0,
+            generation_revision=0,
+        )
+        self._undo_stack: list[ProjectHistoryEntry] = []
+        self._redo_stack: list[ProjectHistoryEntry] = []
+
+    @property
+    def max_depth(self) -> int | None:
+        return self._max_depth
+
+    @property
+    def snapshot(self) -> ProjectHistorySnapshot:
+        return self._current
+
+    @property
+    def state(self) -> ProjectState:
+        return self._current.state
+
+    @property
+    def state_revision(self) -> int:
+        return self._current.state_revision
+
+    @property
+    def generation_revision(self) -> int:
+        return self._current.generation_revision
+
+    @property
+    def current_generation_inputs(self) -> tuple[object, ...]:
+        return generation_inputs(self._current.state)
+
+    @property
+    def undo_depth(self) -> int:
+        return len(self._undo_stack)
+
+    @property
+    def redo_depth(self) -> int:
+        return len(self._redo_stack)
+
+    @property
+    def can_undo(self) -> bool:
+        return bool(self._undo_stack)
+
+    @property
+    def can_redo(self) -> bool:
+        return bool(self._redo_stack)
+
+    def execute(self, command: Command) -> ProjectState:
+        """Apply one command on the single timeline and update state/generation revisions."""
+
+        before = self._current
+        candidate = command.apply(before.state)
+        inputs_changed = generation_inputs(candidate) != generation_inputs(before.state)
+        if inputs_changed:
+            if (
+                candidate.terrain_result is not None
+                and candidate.terrain_result is before.state.terrain_result
+            ):
+                candidate = replace(candidate, terrain_result=None)
+        elif (
+            not isinstance(command, ReplaceTerrain)
+            and candidate.terrain_result is None
+            and before.state.terrain_result is not None
+        ):
+            candidate = replace(candidate, terrain_result=before.state.terrain_result)
+        after_state = ensure_valid(candidate)
+
+        self._state_rev_seq += 1
+        next_state_rev = self._state_rev_seq
+        if inputs_changed:
+            self._gen_rev_seq += 1
+            next_gen_rev = self._gen_rev_seq
+        else:
+            next_gen_rev = before.generation_revision
+
+        after = ProjectHistorySnapshot(
+            state=after_state,
+            state_revision=next_state_rev,
+            generation_revision=next_gen_rev,
+        )
+        self._undo_stack.append(
+            ProjectHistoryEntry(command=command, before=before, after=after)
+        )
+        if self._max_depth is not None and len(self._undo_stack) > self._max_depth:
+            del self._undo_stack[: -self._max_depth]
+        self._redo_stack.clear()
+        self._current = after
+        return self._current.state
+
+    def undo(self) -> ProjectState:
+        if not self._undo_stack:
+            return self._current.state
+        entry = self._undo_stack.pop()
+        self._current = entry.before
+        self._redo_stack.append(entry)
+        return self._current.state
+
+    def redo(self) -> ProjectState:
+        if not self._redo_stack:
+            return self._current.state
+        entry = self._redo_stack.pop()
+        self._current = entry.after
+        self._undo_stack.append(entry)
+        return self._current.state
+
+    def attach_terrain_result(
+        self,
+        terrain_result: TerrainResult,
+        *,
+        generation_revision: int | None = None,
+        expected_generation_inputs: tuple[object, ...] | None = None,
+    ) -> bool:
+        """Bind an asynchronous :class:`TerrainResult` without adding an undo step.
+
+        Returns ``True`` when the result matches the current ``generation_revision``
+        (and/or ``expected_generation_inputs``) and was bound onto the timeline.
+        Returns ``False`` without mutating history when the result belongs to an
+        outdated generation revision.
+        """
+
+        if generation_revision is None and expected_generation_inputs is None:
+            raise ValueError(
+                "generation_revision or expected_generation_inputs is required to attach terrain"
+            )
+        if not isinstance(terrain_result, TerrainResult):
+            ReplaceTerrain(terrain_result).apply(self._current.state)
+
+        current_gen_rev = self._current.generation_revision
+        current_inputs = generation_inputs(self._current.state)
+        if generation_revision is not None and generation_revision != current_gen_rev:
+            return False
+        if expected_generation_inputs is not None and expected_generation_inputs != current_inputs:
+            return False
+
+        # Validate every affected snapshot before mutating timeline state so a
+        # malformed TerrainResult leaves history untouched.
+        candidates_by_state_rev: dict[int, ProjectState] = {}
+
+        def _stage(snap: ProjectHistorySnapshot) -> None:
+            if snap.generation_revision != current_gen_rev:
+                return
+            if snap.state_revision in candidates_by_state_rev:
+                return
+            if generation_inputs(snap.state) != current_inputs:
+                return
+            candidates_by_state_rev[snap.state_revision] = ensure_valid(
+                replace(snap.state, terrain_result=terrain_result)
+            )
+
+        _stage(self._current)
+        for entry in self._undo_stack:
+            _stage(entry.before)
+            _stage(entry.after)
+        for entry in self._redo_stack:
+            _stage(entry.before)
+            _stage(entry.after)
+
+        remapped: dict[int, ProjectHistorySnapshot] = {}
+        for old_state_rev, updated_state in candidates_by_state_rev.items():
+            self._state_rev_seq += 1
+            remapped[old_state_rev] = ProjectHistorySnapshot(
+                state=updated_state,
+                state_revision=self._state_rev_seq,
+                generation_revision=current_gen_rev,
+            )
+
+        self._current = remapped.get(self._current.state_revision, self._current)
+        self._undo_stack = [
+            ProjectHistoryEntry(
+                command=entry.command,
+                before=remapped.get(entry.before.state_revision, entry.before),
+                after=remapped.get(entry.after.state_revision, entry.after),
+            )
+            for entry in self._undo_stack
+        ]
+        self._redo_stack = [
+            ProjectHistoryEntry(
+                command=entry.command,
+                before=remapped.get(entry.before.state_revision, entry.before),
+                after=remapped.get(entry.after.state_revision, entry.after),
+            )
+            for entry in self._redo_stack
+        ]
+        return True
+
+
+__all__ = [
+    "DEFAULT_MAX_HISTORY_DEPTH",
+    "History",
+    "HistoryEntry",
+    "ProjectHistory",
+    "ProjectHistoryEntry",
+    "ProjectHistorySnapshot",
+]

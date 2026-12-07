@@ -32,6 +32,7 @@ class TerrainWorkflowRequest:
     # default the headless generator and the export use.
     sampling: GridSampling | None = None
     generation_id: int = 0
+    generation_revision: int | None = None
     cancel_event: Event | None = field(default=None, compare=False, repr=False)
 
 

@@ -224,6 +224,7 @@ def test_gui_generation_undo_redo_restores_settings_controls_and_terrain(monkeyp
         _wait_for_generation(app, window)
         state_a = controller.state
         terrain_a = state_a.terrain_result
+        depth_at_a = controller.history.undo_depth
 
         _select(panel.style_combo, TerrainStyle.CANYON)
         _select(panel.wall_combo, WallShape.GENTLE)
@@ -236,10 +237,14 @@ def test_gui_generation_undo_redo_restores_settings_controls_and_terrain(monkeyp
         assert panel.apply_controls_to_draft()
         assert controller.terrain_generation_pending
         assert controller.terrain_result is terrain_a
+        depth_before_gen_b = controller.history.undo_depth
+        steps_a_to_b = depth_before_gen_b - depth_at_a
+        assert steps_a_to_b > 0
         window._generate_terrain()
         _wait_for_generation(app, window)
         state_b = controller.state
         terrain_b = state_b.terrain_result
+        assert controller.history.undo_depth == depth_before_gen_b
 
         assert len(requests) == 2
         assert state_a.terrain_settings.style is TerrainStyle.HILLS
@@ -247,7 +252,10 @@ def test_gui_generation_undo_redo_restores_settings_controls_and_terrain(monkeyp
         assert terrain_a is not terrain_b
         assert not np.array_equal(terrain_a.heightfield.values, terrain_b.heightfield.values)
 
-        assert controller.undo() == state_a
+        undone = controller.state
+        for _ in range(steps_a_to_b):
+            undone = controller.undo()
+        assert undone == state_a
         app.processEvents()
         assert panel.style_combo.currentData() is TerrainStyle.HILLS
         assert panel.wall_combo.currentData() is WallShape.CLIFF
@@ -257,7 +265,10 @@ def test_gui_generation_undo_redo_restores_settings_controls_and_terrain(monkeyp
         assert panel.map_height_spin.value() == 4096.0
         assert controller.terrain_result is state_a.terrain_result
 
-        assert controller.redo() == state_b
+        redone = controller.state
+        for _ in range(steps_a_to_b):
+            redone = controller.redo()
+        assert redone == state_b
         app.processEvents()
         assert panel.style_combo.currentData() is TerrainStyle.CANYON
         assert panel.wall_combo.currentData() is WallShape.GENTLE
