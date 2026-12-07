@@ -108,7 +108,7 @@ class WorkspaceCoordinator:
         vmf_io_service: VmfSceneIoService | None = None,
         game_dir: str | Path | None = None,
         project_dir: str | Path | None = None,
-        compile_profile: CompileProfile = DEFAULT_COMPILE_PROFILE,
+        compile_profile: CompileProfile | str | None = None,
         launch_options: GameLaunchOptions | None = None,
         host_platform: str | None = None,
         configured_launcher: tuple[str, ...] | None = None,
@@ -124,6 +124,15 @@ class WorkspaceCoordinator:
         if game_dir is not None and self._export_svc.is_empires_game_dir(game_dir):
             resolved_game_dir = Path(game_dir)
 
+        resolved_profile = (
+            DEFAULT_COMPILE_PROFILE
+            if compile_profile is None or compile_profile == ""
+            else (
+                compile_profile
+                if isinstance(compile_profile, CompileProfile)
+                else self._export_svc.parse_compile_profile(str(compile_profile))
+            )
+        )
         if session is not None:
             self._session = session
             if game_dir is not None:
@@ -140,7 +149,7 @@ class WorkspaceCoordinator:
                 scene_ctrl,
                 game_dir=resolved_game_dir,
                 project_dir=Path(project_dir) if project_dir is not None else None,
-                compile_profile=compile_profile,
+                compile_profile=resolved_profile,
                 launch_options=launch_options,
                 host_platform=host_platform,
                 configured_launcher=configured_launcher,

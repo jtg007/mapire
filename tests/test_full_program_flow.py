@@ -117,11 +117,11 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
         assert win.viewport_3d.canvas.show_wireframe is True
 
         # Toggle 3D skybox mountains off -> on and adjust relief & seam power via SkyboxPanel
-        key_before = win._viewport_3d_scene_key
+        key_before = win.session.last_synced_viewport_3d_key
         win.skybox_panel.skybox_3d_enabled_check.setChecked(False)
         app.processEvents()
         assert ctrl.state.skybox_3d_enabled is False
-        assert win._viewport_3d_scene_key != key_before
+        assert win.session.last_synced_viewport_3d_key != key_before
         assert win.viewport_3d.canvas._cached_horizon_key is not None
         assert win.viewport_3d.canvas._cached_horizon_key[9] is False
 
@@ -280,8 +280,8 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
         )
         win._export_terrain_vmf()
         assert terrain_vmf.is_file()
-        assert win._terrain_vmf_document is not None
-        t_doc = win._terrain_vmf_document
+        assert win.session.terrain_vmf_document is not None
+        t_doc = win.session.terrain_vmf_document
         z_off = float(win.controller.state.export_z_offset_hu)
         for solid in t_doc.world.solids:
             disp_sides = [s for s in solid.sides if s.displacement is not None]
@@ -300,7 +300,7 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
         )
         win._export_starter_vmf()
         assert starter_vmf.is_file()
-        assert win._starter_vmf_document is not None
+        assert win.session.starter_vmf_document is not None
         assert (tmp_path / "materials" / "maps" / "emp_e2e_flow.vtf").is_file()
         assert (tmp_path / "materials" / "maps" / "emp_e2e_flow.vmt").is_file()
         assert (tmp_path / "resource" / "maps" / "emp_e2e_flow.txt").is_file()
@@ -341,12 +341,12 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
 
         # Verify post-export cache invalidation on structure & export-geometry edits
         ctrl.add_structure(StructureKind.BUNKER, -2048.0, 0.0, yaw_degrees=90.0)
-        assert win._starter_vmf_document is None
-        assert win._terrain_vmf_document is not None
+        assert win.session.starter_vmf_document is None
+        assert win.session.terrain_vmf_document is not None
 
         ctrl.set_export_geometry_settings(2, 1536.0, 16.0)
-        assert win._terrain_vmf_document is None
-        assert win._artifacts.terrain_vmf_path is None
+        assert win.session.terrain_vmf_document is None
+        assert win.session.artifacts.terrain_vmf_path is None
     finally:
         win.close()
 

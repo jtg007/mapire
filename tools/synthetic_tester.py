@@ -492,7 +492,7 @@ def _lifecycle_snapshot(window: Any) -> dict[str, object]:
         "active_qthreads": sum(1 for thread in all_threads if thread.isRunning()),
         "busy_flags": {
             "generation": bool(window._generation_running),
-            "compile": bool(window._compile_running),
+            "compile": bool(window.session.compile_state.running),
             "imported_analysis": bool(panel.analysis_running),
         },
         "visible_modal_dialogs": sum(
@@ -503,11 +503,11 @@ def _lifecycle_snapshot(window: Any) -> dict[str, object]:
         "artifact_row_count": sum(
             1
             for value in (
-                window._artifacts.project_path,
-                window._artifacts.minimap_path,
-                window._artifacts.terrain_vmf_path,
-                window._artifacts.compile_input_vmf_path,
-                window._artifacts.bsp_path,
+                window.session.artifacts.project_path,
+                window.session.artifacts.minimap_path,
+                window.session.artifacts.terrain_vmf_path,
+                window.session.artifacts.compile_input_vmf_path,
+                window.session.artifacts.bsp_path,
             )
             if value is not None
         ),
@@ -1058,13 +1058,13 @@ def _run_gui_workflow(
         worker.finished.connect(lambda: signal_count.append(1))
         _wait_until(
             app,
-            lambda: not window._compile_running and window._compile_worker is None,
+            lambda: not window.session.compile_state.running and window._compile_worker is None,
             "compile worker cleanup",
         )
-        result = window._artifacts.compile_result
+        result = window.session.artifacts.compile_result
         if result is None:
             raise AssertionError("compile worker did not return a structured result")
-        wrapper = window._artifacts.compile_input_vmf_path
+        wrapper = window.session.artifacts.compile_input_vmf_path
         if path.read_bytes() != raw_before:
             raise AssertionError("compile modified the raw VMF")
         if expected_success:
@@ -1076,7 +1076,7 @@ def _run_gui_workflow(
             message = "controlled compiler completed through the public asynchronous Compile action"
             expected_artifacts = 2
         else:
-            if result.success or window._artifacts.bsp_path is not None:
+            if result.success or window.session.artifacts.bsp_path is not None:
                 raise AssertionError("failed compiler was reported as a successful BSP")
             evidence = (wrapper,) if wrapper is not None and wrapper.is_file() else ()
             message = "controlled compiler failure returned a structured non-success result"
@@ -1560,9 +1560,10 @@ def _run_failure_matrix(
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
     from core.minimap.results import MinimapResult
+    from source import export_and_compile_service as export_service_module
     from source.compiler import VBSPCompileService
     from ui import ProjectController, new_project_state
-    from ui import main_window as main_window_module
+    from ui import compile_worker as compile_worker_module
     from ui import terrain_worker as terrain_worker_module
     from ui import imported_geometry_worker as imported_worker_module
     from ui.main_window import MainWindow
@@ -1739,7 +1740,7 @@ def _run_failure_matrix(
                     and window.controller.minimap_result is minimap_a
                     and window.controller.terrain_generation_pending
                 ),
-                artifact_preserved=window._artifacts.bsp_path is None and window._artifacts.terrain_vmf_path is None,
+                artifact_preserved=window.session.artifacts.bsp_path is None and window.session.artifacts.terrain_vmf_path is None,
                 worker_clean=_no_active_workers(after),
                 busy_cleared=not any(dict(after["busy_flags"]).values()),
                 injection_restored=injection_restored,
@@ -1760,9 +1761,9 @@ def _run_failure_matrix(
         if not prior_path.is_file():
             cleanup_window(window, case_root)
             raise AssertionError(f"{failure_id}: could not create prior artifact")
-        original = getattr(MinimapResult, target) if target else getattr(main_window_module, "write_vmf_file")
+        original = getattr(MinimapResult, target) if target else getattr(export_service_module, "write_vmf_file")
         replacement = lambda *args, **kwargs: (_ for _ in ()).throw(OSError(f"controlled {boundary} failure"))
-        module = MinimapResult if target else main_window_module
+        module = MinimapResult if target else export_service_module
         name = target or "write_vmf_file"
         before = snapshot(window)
         try:
@@ -1773,7 +1774,7 @@ def _run_failure_matrix(
             after = snapshot(window)
             if failed_path.exists():
                 raise AssertionError("failed exporter left a partial output")
-            current_prior = window._artifacts.minimap_path if kind == "png" else window._artifacts.terrain_vmf_path
+            current_prior = window.session.artifacts.minimap_path if kind == "png" else window.session.artifacts.terrain_vmf_path
             record_case(
                 failure_id,
                 boundary,
@@ -1793,7 +1794,6 @@ def _run_failure_matrix(
     def compile_fault(failure_id: str, *, timeout: bool) -> None:
         started = time.monotonic()
         window, _terrain_a, digest_b, case_root = prepare_window(failure_id, commit_draft=True)
-        from ui import main_window as window_module
         success_compiler = case_root / "success-vbsp"
         _controlled_compiler(success_compiler)
         game_path = case_root / "game"
@@ -1805,8 +1805,8 @@ def _run_failure_matrix(
             _action(window, "Export Terrain VMF…").trigger()
         with _dialog_answers(open_paths=(success_compiler,), directories=(game_path,)):
             _action(window, "Compile Terrain VMF…").trigger()
-        _wait_until(app, lambda: not window._compile_running and window._compile_worker is None, f"{failure_id} prior compile")
-        prior_bsp = window._artifacts.bsp_path
+        _wait_until(app, lambda: not window.session.compile_state.running and window._compile_worker is None, f"{failure_id} prior compile")
+        prior_bsp = window.session.artifacts.bsp_path
         if prior_bsp is None or not prior_bsp.is_file():
             cleanup_window(window, case_root)
             raise AssertionError(f"{failure_id}: could not create prior BSP")
@@ -1825,34 +1825,34 @@ def _run_failure_matrix(
             compiler = case_root / "failing-vbsp"
             _failing_compiler(compiler)
             replacement_service = VBSPCompileService
-        original_service = window_module.VBSPCompileService
+        original_service = compile_worker_module.VBSPCompileService
         before = snapshot(window)
         message_start = len(qt_messages)
         try:
-            with _temporary_patch(window_module, "VBSPCompileService", replacement_service):
+            with _temporary_patch(compile_worker_module, "VBSPCompileService", replacement_service):
                 with _dialog_answers(open_paths=(compiler,), directories=(game_path,)):
                     _action(window, "Compile Terrain VMF…").trigger()
                 worker = window._compile_worker
                 if worker is None:
                     raise AssertionError("public compile did not start injected compiler worker")
-                _wait_until(app, lambda: not window._compile_running and window._compile_worker is None, f"{failure_id} cleanup")
+                _wait_until(app, lambda: not window.session.compile_state.running and window._compile_worker is None, f"{failure_id} cleanup")
             after = snapshot(window)
-            result = window._artifacts.compile_result
-            injection_restored = window_module.VBSPCompileService is original_service
+            result = window.session.artifacts.compile_result
+            injection_restored = compile_worker_module.VBSPCompileService is original_service
             record_case(
                 failure_id,
                 "compiler timeout" if timeout else "compiler process failure",
                 started,
                 case_root,
                 state_preserved=_stable_state_digest(window.controller.state) == digest_b,
-                artifact_preserved=window._artifacts.bsp_path == prior_bsp and prior_bsp.is_file() and result is not None and not result.success,
+                artifact_preserved=window.session.artifacts.bsp_path == prior_bsp and prior_bsp.is_file() and result is not None and not result.success,
                 worker_clean=_no_active_workers(after),
                 busy_cleared=not any(dict(after["busy_flags"]).values()),
                 injection_restored=injection_restored,
             )
             lifecycle.append(_record_lifecycle(failure_id, before, after, relevant_messages(message_start), expected_artifact_delta=1, signal_invocations=1))
         except Exception as error:
-            record_case(failure_id, "compiler timeout" if timeout else "compiler process failure", started, case_root, state_preserved=False, artifact_preserved=False, worker_clean=False, busy_cleared=False, injection_restored=window_module.VBSPCompileService is original_service, error=str(error))
+            record_case(failure_id, "compiler timeout" if timeout else "compiler process failure", started, case_root, state_preserved=False, artifact_preserved=False, worker_clean=False, busy_cleared=False, injection_restored=compile_worker_module.VBSPCompileService is original_service, error=str(error))
         finally:
             cleanup_window(window, case_root)
 
@@ -2105,8 +2105,8 @@ def _run_real_vbsp_scenario(
             _action(window, "Compile Terrain VMF…").trigger()
         if window._compile_worker is None:
             raise AssertionError("real VBSP public compile did not start")
-        _wait_until(app, lambda: not window._compile_running and window._compile_worker is None, "real VBSP compile", timeout=max(timeout_seconds + 5.0, 20.0))
-        compile_result = window._artifacts.compile_result
+        _wait_until(app, lambda: not window.session.compile_state.running and window._compile_worker is None, "real VBSP compile", timeout=max(timeout_seconds + 5.0, 20.0))
+        compile_result = window.session.artifacts.compile_result
         if compile_result is None:
             raise AssertionError("real VBSP did not return a structured result")
         if not compile_result.success or compile_result.output_bsp_path is None or not compile_result.output_bsp_path.is_file():

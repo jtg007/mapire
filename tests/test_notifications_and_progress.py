@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -90,8 +91,12 @@ def test_desktop_notifier_fires_on_compile_success_failure_and_export(tmp_path: 
     try:
         # 1. Compile success
         bsp_path = tmp_path / "emp_canyon.bsp"
-        win._artifacts = win._artifacts.__class__(starter_compile_input_vmf_path=tmp_path / "emp_canyon.vmf")
-        win._compile_target_kind = "starter"
+        win.session.update_artifacts(
+            replace(win.session.artifacts, starter_compile_input_vmf_path=tmp_path / "emp_canyon.vmf")
+        )
+        win.session.set_compile_state(
+            replace(win.session.compile_state, target_kind="starter", artifact_target="starter")
+        )
         win._compile_succeeded(
             CompileResult(
                 success=True,

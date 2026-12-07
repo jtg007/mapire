@@ -149,10 +149,13 @@ def test_props_toggle_swaps_2d_terrain_appearance_rgb(qapp: QApplication) -> Non
             rgb_with.data, 16, 16, rgb_with.strides[0], QImage.Format.Format_RGB888
         ).convertToFormat(QImage.Format.Format_RGB32)
 
-        window._last_appearance_terrain = terrain
-        window._last_2d_appearance_rgb = rgb_with
-        window._last_2d_appearance_qimage = qimg_with
-        window._last_3d_appearance_rgb = rgb_without
+        window.session.bind_appearance_cache(
+            rgb_2d=rgb_with,
+            rgb_3d=rgb_without,
+            terrain=terrain,
+            longest_side_px=16,
+        )
+        window.map_editor.stage_appearance_qimage(rgb_with, qimg_with)
         window._apply_2d_appearance_for_props(force=True)
 
         assert window.map_editor.appearance_qimage is not None

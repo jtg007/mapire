@@ -388,8 +388,8 @@ def test_map_editor_drawing_exclusion_zone_no_paint_crash_and_preserves_terrain_
 
         assert win.map_editor.view_mode == VIEW_TERRAIN
         assert win.map_editor.showing_game_look is True
-        assert win._last_2d_appearance_rgb is not None
-        assert win._last_3d_appearance_rgb is not None
+        assert win.session.appearance_cache.rgb_2d is not None
+        assert win.session.appearance_cache.rgb_3d is not None
 
         props_initial = ctrl.prop_placements()
         target = next(p for p in props_initial if p.kind_id in ("tree", "tree_small"))
@@ -414,8 +414,8 @@ def test_map_editor_drawing_exclusion_zone_no_paint_crash_and_preserves_terrain_
         in_before = [p for p in props_before if point_in_polygon(p.x, p.y, poly)]
         assert len(in_before) >= 5
 
-        rgb2d_before = win._last_2d_appearance_rgb.copy()
-        rgb3d_before = win._last_3d_appearance_rgb.copy()
+        rgb2d_before = win.session.appearance_cache.rgb_2d.copy()
+        rgb3d_before = win.session.appearance_cache.rgb_3d.copy()
 
         # Draw Exclusion Zone through the real 2D UI controls (including a duplicate closing vertex)
         win.map_editor.set_tool(EditorTool.PROP)
@@ -454,10 +454,10 @@ def test_map_editor_drawing_exclusion_zone_no_paint_crash_and_preserves_terrain_
         # 'Terrain' view mode and clean base terrain RGB stay completely intact
         assert win.map_editor.view_mode == VIEW_TERRAIN
         assert win.map_editor.showing_game_look is True
-        assert np.array_equal(win._last_3d_appearance_rgb, rgb3d_before)
+        assert np.array_equal(win.session.appearance_cache.rgb_3d, rgb3d_before)
 
         # Appearance image pixels: untouched outside exclusion zone, cleared back to bare terrain inside
-        rgb2d_after = win._last_2d_appearance_rgb
+        rgb2d_after = win.session.appearance_cache.rgb_2d
         hf = ctrl.terrain_result.heightfield
         rows, cols = rgb2d_after.shape[:2]
         px_hu = max(hf.world_width_hu, hf.world_height_hu) / float(max(rows, cols))

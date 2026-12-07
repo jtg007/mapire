@@ -256,12 +256,12 @@ def test_prop_categories_dialog_and_terrain_panel_workflow() -> None:
     try:
         win._ensure_viewport_3d()
         win._sync_viewport_3d_scene()
-        key_before = win._viewport_3d_scene_key
+        key_before = win.session.last_synced_viewport_3d_key
         win.controller.set_prop_category_models(
             PropCategoryModels(bush=("models/common/props_foliage/lake/ferna.mdl",))
         )
         win._sync_viewport_3d_scene()
-        assert win._viewport_3d_scene_key != key_before
+        assert win.session.last_synced_viewport_3d_key != key_before
     finally:
         win._confirm_discard_if_dirty = lambda: True  # type: ignore[method-assign]
         win.close()

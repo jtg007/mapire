@@ -255,8 +255,22 @@ class VmfSceneIoService:
         """Build a VTF/VMT/StudioMDL preview package, capturing failures as explicit diagnostics."""
 
         vmf_scene = _import_vmf_scene_module()
+        from .vmf_scene import vmf_preview_assets as preview_mod
+
+        def _is_canonical_preview_builder(fn: object) -> bool:
+            return (
+                getattr(fn, "__module__", None) == "source.vmf_scene.vmf_preview_assets"
+                and getattr(fn, "__qualname__", None) == "build_vmf_preview_package"
+            )
+
+        if not _is_canonical_preview_builder(preview_mod.build_vmf_preview_package):
+            build_fn = preview_mod.build_vmf_preview_package
+        elif not _is_canonical_preview_builder(vmf_scene.build_vmf_preview_package):
+            build_fn = vmf_scene.build_vmf_preview_package
+        else:
+            build_fn = preview_mod.build_vmf_preview_package
         try:
-            pkg = vmf_scene.build_vmf_preview_package(
+            pkg = build_fn(
                 request.backend,
                 game_dir=request.game_dir,
                 max_texture_px=request.max_texture_px,

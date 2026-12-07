@@ -227,7 +227,7 @@ def test_recompile_same_starter_vmf_succeeds_with_real_vbsp_preflight(monkeypatc
         "ui.main_window.QFileDialog.getExistingDirectory",
         staticmethod(lambda *a, **k: str(game)),
     )
-    monkeypatch.setattr("ui.main_window.find_lighting_executables", lambda *_a, **_k: (None, None))
+    monkeypatch.setattr("source.export_and_compile_service.find_lighting_executables", lambda *_a, **_k: (None, None))
 
     run_count = {"n": 0}
 
@@ -244,14 +244,14 @@ def test_recompile_same_starter_vmf_succeeds_with_real_vbsp_preflight(monkeypatc
     try:
         window._compile_starter()
         _wait(app, window)
-        first = window._artifacts.starter_compile_result
+        first = window.session.artifacts.starter_compile_result
         assert first is not None and first.success is True
         assert first.output_bsp_path is not None and first.output_bsp_path.is_file()
 
         # Re-compile the exact same map without restarting Mapire.
         window._compile_starter()
         _wait(app, window)
-        second = window._artifacts.starter_compile_result
+        second = window.session.artifacts.starter_compile_result
         assert second is not None and second.success is True
         assert run_count["n"] == 2
         assert second.output_bsp_path.read_bytes() == b"VBSP-run-2"
@@ -262,6 +262,7 @@ def test_recompile_same_starter_vmf_succeeds_with_real_vbsp_preflight(monkeypatc
 
 
 def test_compile_failure_surfaces_stage_diagnostics_and_log_tail_nonblocking(tmp_path: Path) -> None:
+    from dataclasses import replace
     from ui.project_controller import ProjectController, new_project_state
 
     app = _app()
@@ -270,7 +271,9 @@ def test_compile_failure_surfaces_stage_diagnostics_and_log_tail_nonblocking(tmp
         settings=QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat),
     )
     try:
-        win._compile_target_kind = "starter"
+        win.session.set_compile_state(
+            replace(win.session.compile_state, target_kind="starter", artifact_target="starter")
+        )
         failed = CompileResult(
             success=False,
             stage=CompileStage.PAKFILE,
@@ -285,8 +288,8 @@ def test_compile_failure_surfaces_stage_diagnostics_and_log_tail_nonblocking(tmp
         win._compile_succeeded(failed)
         assert "pakfile" in win.statusBar().currentMessage().lower()
         assert "could not rewrite map.bsp" in win.statusBar().currentMessage()
-        assert "pakfile_write_failed" in win._last_compile_error_details
-        assert "WinError 32" in win._last_compile_error_details
+        assert "pakfile_write_failed" in win.session.compile_state.last_error_details
+        assert "WinError 32" in win.session.compile_state.last_error_details
         assert win._compile_error_dialog is not None
     finally:
         win._notifier.shutdown()

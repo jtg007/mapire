@@ -43,11 +43,11 @@ def _prepared(monkeypatch, tmp_path, *, settings=None, export_name="starter.vmf"
 
 def _wait(app, window) -> None:
     deadline = time.monotonic() + 10.0
-    while window._compile_running and time.monotonic() < deadline:
+    while window.session.compile_state.running and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.01)
     app.processEvents()
-    assert not window._compile_running
+    assert not window.session.compile_state.running
 
 
 def test_starter_ui_001_export_is_separate_and_warns_about_runtime_status(monkeypatch, tmp_path) -> None:
@@ -73,7 +73,7 @@ def test_starter_ui_001_export_is_separate_and_warns_about_runtime_status(monkey
     assert (tmp_path / "materials" / "maps" / "starter.vtf").is_file()
     assert (tmp_path / "materials" / "maps" / "starter.vmt").is_file()
     assert (tmp_path / "resource" / "maps" / "starter.txt").is_file()
-    assert window._artifacts.starter_vmf_path == path
+    assert window.session.artifacts.starter_vmf_path == path
     assert window._actions["compile_starter"].isEnabled()
     assert window.terrain_workflow_panel.compile_starter_button.isEnabled()
     assert "Not verified in a running Empires match" in window.statusBar().currentMessage()
@@ -112,7 +112,7 @@ def test_starter_ui_002_compile_uses_starter_wrapper_and_leak_policy(monkeypatch
                 diagnostics=(),
             )
 
-    monkeypatch.setattr("ui.main_window.VBSPCompileService", ControlledService)
+    monkeypatch.setattr("ui.compile_worker.VBSPCompileService", ControlledService)
 
     def choose_compiler(parent, title, start, file_filter):
         compiler_starts.append(start)
@@ -137,8 +137,8 @@ def test_starter_ui_002_compile_uses_starter_wrapper_and_leak_policy(monkeypatch
         assert requests[0].reject_leaks is True
         assert requests[0].input_vmf_path.name == "starter_v2_compile_starter.vmf"
         assert export_path.is_file()
-        assert window._artifacts.starter_bsp_path == requests[0].output_bsp_path
-        assert window._artifacts.bsp_path is None
+        assert window.session.artifacts.starter_bsp_path == requests[0].output_bsp_path
+        assert window.session.artifacts.bsp_path is None
         assert "Compile succeeded (Starter candidate)" in window.artifacts_panel.details_text
 
         assert settings.value(COMPILER_PATH_KEY) == str(compiler)
@@ -171,7 +171,7 @@ def _starter_compile_setup(monkeypatch, tmp_path, *, with_lighting_tools: bool):
             return CompileResult(True, CompileStage.OUTPUT_VALIDATION, 0, request.command, "vbsp log", "",
                                  request.output_bsp_path, 0.0, ())
 
-    monkeypatch.setattr("ui.main_window.VBSPCompileService", VbspService)
+    monkeypatch.setattr("ui.compile_worker.VBSPCompileService", VbspService)
     monkeypatch.setattr("ui.main_window.QFileDialog.getOpenFileName",
                         staticmethod(lambda *a, **k: (str(compiler), "Executables (*.exe)")))
     monkeypatch.setattr("ui.main_window.QFileDialog.getExistingDirectory", staticmethod(lambda *a, **k: str(game)))
@@ -204,7 +204,7 @@ def test_starter_ui_003_lighting_runs_after_vbsp(monkeypatch, tmp_path) -> None:
         window._compile_starter()
         _wait(app, window)
         assert len(calls) == 1 and calls[0].vvis_executable.name == "vvis.exe"
-        result = window._artifacts.starter_compile_result
+        result = window.session.artifacts.starter_compile_result
         assert result.success and "vvis log" in result.stdout and "vrad log" in result.stdout
         # D-152: the lit BSP gets its custom assets & minimap embedded, searched beside the exported VMF first.
         assert len(pak_requests) == 1 and pak_requests[0].bsp_path == calls[0].bsp_path
@@ -218,7 +218,7 @@ def test_starter_ui_003_lighting_runs_after_vbsp(monkeypatch, tmp_path) -> None:
         assert (game_dir / "materials" / "maps" / "starter.vtf").is_file()
         assert (game_dir / "materials" / "maps" / "starter.vmt").is_file()
         assert (game_dir / "resource" / "maps" / "starter.txt").is_file()
-        assert window._artifacts.deployed_bsp_path == game_dir / "maps" / "starter.bsp"
+        assert window.session.artifacts.deployed_bsp_path == game_dir / "maps" / "starter.bsp"
     finally:
         window.hide(); window.deleteLater(); app.processEvents()
 
@@ -236,9 +236,9 @@ def test_starter_ui_004_lighting_failure_is_reported_not_hidden(monkeypatch, tmp
     try:
         window._compile_starter()
         _wait(app, window)
-        result = window._artifacts.starter_compile_result
+        result = window.session.artifacts.starter_compile_result
         assert not result.success and result.stage is CompileStage.VRAD
-        assert window._artifacts.starter_bsp_path is None
+        assert window.session.artifacts.starter_bsp_path is None
     finally:
         window.hide(); window.deleteLater(); app.processEvents()
 
@@ -248,7 +248,7 @@ def test_starter_ui_005_missing_lighting_tools_warn(monkeypatch, tmp_path) -> No
     try:
         window._compile_starter()
         _wait(app, window)
-        result = window._artifacts.starter_compile_result
+        result = window.session.artifacts.starter_compile_result
         assert result.success
         assert [d.code for d in result.diagnostics] == ["lighting_tools_missing"]
     finally:
@@ -294,7 +294,7 @@ def test_starter_ui_006_auto_discovers_tools_in_empires_bin_without_dialogs(monk
     def fail_dialog(*args, **kwargs):
         raise AssertionError("No file dialog should open when Empires game dir and bin tools are present")
 
-    monkeypatch.setattr("ui.main_window.VBSPCompileService", VbspService)
+    monkeypatch.setattr("ui.compile_worker.VBSPCompileService", VbspService)
     monkeypatch.setattr("ui.compile_worker.LightingCompileService", LightingService)
     pak_requests = []
 
@@ -317,7 +317,7 @@ def test_starter_ui_006_auto_discovers_tools_in_empires_bin_without_dialogs(monk
         assert lighting_requests[0].vrad_executable == vrad
         assert lighting_requests[0].game_path == game
         assert len(pak_requests) == 1 and pak_requests[0].game_path == game
-        assert window._artifacts.starter_compile_result.success
+        assert window.session.artifacts.starter_compile_result.success
     finally:
         window.wait_for_appearance()
         window.hide(); window.deleteLater(); app.processEvents()
@@ -351,7 +351,7 @@ def test_starter_ui_007_picking_game_dir_auto_discovers_empires_bin_tools(monkey
     def fail_vbsp_dialog(*args, **kwargs):
         raise AssertionError("VBSP dialog should not open when Empires/bin/vbsp.exe exists")
 
-    monkeypatch.setattr("ui.main_window.VBSPCompileService", VbspService)
+    monkeypatch.setattr("ui.compile_worker.VBSPCompileService", VbspService)
     monkeypatch.setattr("ui.main_window.QFileDialog.getExistingDirectory", staticmethod(choose_game))
     monkeypatch.setattr("ui.main_window.QFileDialog.getOpenFileName", staticmethod(fail_vbsp_dialog))
     try:
@@ -437,7 +437,7 @@ def test_starter_ui_009_compile_from_empires_maps_dir_stays_clean(monkeypatch, t
                 request.output_bsp_path, 0.0, (),
             )
 
-    monkeypatch.setattr("ui.main_window.VBSPCompileService", VbspService)
+    monkeypatch.setattr("ui.compile_worker.VBSPCompileService", VbspService)
     try:
         window._export_starter_vmf()
         assert vmf_in_maps.is_file()
@@ -462,8 +462,8 @@ def test_starter_ui_009_compile_from_empires_maps_dir_stays_clean(monkeypatch, t
         assert not list(maps_dir.glob("*_compile_starter*"))
         assert (maps_dir / "my_battle.bsp").is_file()
         assert (maps_dir / "my_battle.res").is_file()
-        assert window._artifacts.starter_bsp_path == maps_dir / "my_battle.bsp"
-        assert window._artifacts.deployed_bsp_path == maps_dir / "my_battle.bsp"
+        assert window.session.artifacts.starter_bsp_path == maps_dir / "my_battle.bsp"
+        assert window.session.artifacts.deployed_bsp_path == maps_dir / "my_battle.bsp"
     finally:
         window.hide()
         window.deleteLater()
@@ -506,7 +506,7 @@ def test_compile_starter_in_custom_folder_places_bsp_in_local_maps_without_wrapp
                 request.output_bsp_path, 0.0, (),
             )
 
-    monkeypatch.setattr("ui.main_window.VBSPCompileService", VbspService)
+    monkeypatch.setattr("ui.compile_worker.VBSPCompileService", VbspService)
     try:
         window._export_starter_vmf()
         assert vmf_in_custom.is_file()
@@ -521,8 +521,8 @@ def test_compile_starter_in_custom_folder_places_bsp_in_local_maps_without_wrapp
         assert (custom_dir / "maps" / "emp_procedural_smallcanyon.bsp").is_file()
         assert (custom_dir / "maps" / "emp_procedural_smallcanyon.res").is_file()
         assert (game / "maps" / "emp_procedural_smallcanyon.bsp").is_file()
-        assert window._artifacts.starter_bsp_path == custom_dir / "maps" / "emp_procedural_smallcanyon.bsp"
-        assert window._artifacts.deployed_bsp_path == game / "maps" / "emp_procedural_smallcanyon.bsp"
+        assert window.session.artifacts.starter_bsp_path == custom_dir / "maps" / "emp_procedural_smallcanyon.bsp"
+        assert window.session.artifacts.deployed_bsp_path == game / "maps" / "emp_procedural_smallcanyon.bsp"
     finally:
         window.hide()
         window.deleteLater()
@@ -564,17 +564,17 @@ def test_one_click_direct_compile_stages_starter_vmf_without_prior_export(tmp_pa
                 request.output_bsp_path, 0.0, (),
             )
 
-    monkeypatch.setattr("ui.main_window.VBSPCompileService", VbspService)
+    monkeypatch.setattr("ui.compile_worker.VBSPCompileService", VbspService)
     try:
-        assert window._artifacts.starter_vmf_path is None
+        assert window.session.artifacts.starter_vmf_path is None
         window._compile_starter()
         _wait(app, window)
         assert len(requests) == 1
         assert requests[0].input_vmf_path.is_file()
-        assert window._artifacts.starter_bsp_path is not None
-        assert window._artifacts.starter_bsp_path.is_file()
-        assert window._artifacts.deployed_bsp_path is not None
-        assert window._artifacts.deployed_bsp_path.is_file()
+        assert window.session.artifacts.starter_bsp_path is not None
+        assert window.session.artifacts.starter_bsp_path.is_file()
+        assert window.session.artifacts.deployed_bsp_path is not None
+        assert window.session.artifacts.deployed_bsp_path.is_file()
     finally:
         window.hide()
         window.deleteLater()

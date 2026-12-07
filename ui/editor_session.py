@@ -167,7 +167,8 @@ def _appearance_base_key(
 ) -> tuple[object, ...] | None:
     if terrain is None:
         return None
-    return (id(terrain), str(game_dir) if game_dir is not None else None, state.textures, state.border_style)
+    gd = str(game_dir) if game_dir is not None else None
+    return (id(terrain), gd, state.skybox, state.textures, state.border_style)
 
 
 class EditorSession:
@@ -268,11 +269,7 @@ class EditorSession:
 
     @property
     def mode(self) -> EditorMode:
-        return (
-            EditorMode.VMF_OVERLAY
-            if self._scene_controller.is_external_scene_active
-            else EditorMode.PROCEDURAL
-        )
+        return EditorMode.VMF_OVERLAY if self._scene_controller.is_external_scene_active else EditorMode.PROCEDURAL
 
     @property
     def is_procedural_mode(self) -> bool:
@@ -329,15 +326,11 @@ class EditorSession:
 
     @property
     def active_document_path(self) -> Path | None:
-        if self.is_vmf_overlay_mode:
-            return self.vmf_source_path
-        return self.project_path
+        return self.vmf_source_path if self.is_vmf_overlay_mode else self.project_path
 
     @property
     def active_save_target_path(self) -> Path | None:
-        if self.is_vmf_overlay_mode:
-            return self.vmf_sidecar_path
-        return self.project_path
+        return self.vmf_sidecar_path if self.is_vmf_overlay_mode else self.project_path
 
     @property
     def is_procedural_dirty(self) -> bool:
@@ -355,9 +348,7 @@ class EditorSession:
     @property
     def is_dirty(self) -> bool:
         """Dirty flag for the currently active mode."""
-        if self.is_vmf_overlay_mode:
-            return self.is_vmf_overlay_dirty
-        return self.is_procedural_dirty
+        return self.is_vmf_overlay_dirty if self.is_vmf_overlay_mode else self.is_procedural_dirty
 
     @property
     def has_any_unsaved_changes(self) -> bool:
@@ -366,15 +357,11 @@ class EditorSession:
 
     @property
     def can_undo(self) -> bool:
-        if self.is_vmf_overlay_mode:
-            return self._scene_controller.can_undo_overlay
-        return self._project_controller.can_undo
+        return self._scene_controller.can_undo_overlay if self.is_vmf_overlay_mode else self._project_controller.can_undo
 
     @property
     def can_redo(self) -> bool:
-        if self.is_vmf_overlay_mode:
-            return self._scene_controller.can_redo_overlay
-        return self._project_controller.can_redo
+        return self._scene_controller.can_redo_overlay if self.is_vmf_overlay_mode else self._project_controller.can_redo
 
     # ------------------------------------------------------------------ Environment & Preferences
 
@@ -569,6 +556,13 @@ class EditorSession:
 
     @property
     def artifacts(self) -> ArtifactState:
+        if self._project_controller.terrain_generation_pending and not self._compile_state.running:
+            return ArtifactState(project_path=self._project_controller.project_path)
+        return self._artifacts.with_project_path(self._project_controller.project_path)
+
+    @property
+    def display_artifacts(self) -> ArtifactState:
+        """Return retained artifact paths for UI presentation (paired with ``terrain_stale`` badges)."""
         return self._artifacts.with_project_path(self._project_controller.project_path)
 
     def update_artifacts(self, artifacts: ArtifactState) -> ArtifactState:
@@ -580,7 +574,9 @@ class EditorSession:
         if self._terrain_vmf_cache is None:
             return None
         cur_key = self._current_terrain_export_key()
-        if cur_key is None or self._terrain_vmf_cache[0] != cur_key:
+        if cur_key is None:
+            return None
+        if self._terrain_vmf_cache[0] != cur_key:
             self._terrain_vmf_cache = None
             return None
         return self._terrain_vmf_cache[1]
@@ -607,7 +603,9 @@ class EditorSession:
         if self._starter_vmf_cache is None:
             return None
         cur_key = self._current_starter_export_key()
-        if cur_key is None or self._starter_vmf_cache[0] != cur_key:
+        if cur_key is None:
+            return None
+        if self._starter_vmf_cache[0] != cur_key:
             self._starter_vmf_cache = None
             return None
         return self._starter_vmf_cache[1]
@@ -883,10 +881,8 @@ class EditorSession:
 
         if (
             doc_rev != self._last_doc_rev
-            or gen_rev != self._last_gen_rev
             or terrain_id != self._last_terrain_id
             or terrain is None
-            or pending
         ):
             self._terrain_vmf_cache = None
             self._starter_vmf_cache = None
@@ -899,20 +895,33 @@ class EditorSession:
                 self._pending_map_config_text = None
             if not self._compile_state.running:
                 self._artifacts = ArtifactState(project_path=self._project_controller.project_path)
+        elif pending:
+            self.clear_appearance_cache()
+            self._vis_status_cache = None
+            self._artifacts = self._artifacts.with_project_path(self._project_controller.project_path)
         else:
             if cur_appearance_key != self._last_appearance_base_key:
                 self.clear_appearance_cache()
-            if cur_terrain_key != self._last_terrain_export_key or (
-                self._terrain_artifact_key is not None and cur_terrain_key != self._terrain_artifact_key
-            ):
+            terrain_stale_key = (
+                cur_terrain_key != self._terrain_artifact_key
+                if self._terrain_artifact_key is not None
+                else cur_terrain_key != self._last_terrain_export_key
+            )
+            if terrain_stale_key:
                 self._invalidate_terrain_artifacts()
-            if cur_starter_key != self._last_starter_export_key or (
-                self._starter_artifact_key is not None and cur_starter_key != self._starter_artifact_key
-            ):
+            starter_stale_key = (
+                cur_starter_key != self._starter_artifact_key
+                if self._starter_artifact_key is not None
+                else cur_starter_key != self._last_starter_export_key
+            )
+            if starter_stale_key:
                 self._invalidate_starter_artifacts()
-            if cur_minimap_key != self._last_minimap_export_key or (
-                self._minimap_artifact_key is not None and cur_minimap_key != self._minimap_artifact_key
-            ):
+            minimap_stale_key = (
+                cur_minimap_key != self._minimap_artifact_key
+                if self._minimap_artifact_key is not None
+                else cur_minimap_key != self._last_minimap_export_key
+            )
+            if minimap_stale_key:
                 self._invalidate_minimap_artifact()
             self._artifacts = self._artifacts.with_project_path(self._project_controller.project_path)
 

@@ -81,6 +81,9 @@ UI_WIDGET_FORBIDDEN_TOKENS = (
     "dialog",
     "widget",
     "worker",
+    "presenter",
+    "chrome",
+    "bridge",
     "inspector_ui",
     "map_overlay",
     "selection_context_bar",
@@ -89,6 +92,59 @@ UI_WIDGET_FORBIDDEN_TOKENS = (
     "notifications",
     "branding",
     "theme",
+)
+
+MAIN_WINDOW_MODULE = "ui/main_window.py"
+MAIN_WINDOW_MAX_LINES = 1500
+UI_VIEW_HELPER_MAX_LINES = 1000
+
+STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
+    "ui/appearance_view_bridge.py",
+    "ui/export_compile_presenter.py",
+    "ui/main_window_chrome.py",
+    "ui/terrain_generation_bridge.py",
+    "ui/vmf_overlay_presenter.py",
+)
+
+FORBIDDEN_MAIN_WINDOW_CACHE_ATTRS = frozenset(
+    {
+        "_artifacts",
+        "_terrain_vmf_document",
+        "_starter_vmf_document",
+        "_vmf_preview_package",
+        "_last_state",
+        "_draft_state",
+        "_draft_history",
+        "_draft_redo",
+        "_draft_redo_base",
+        "_rush_cache_key",
+        "_rush_cache_refs",
+        "_rush_cache_result",
+        "_vis_status_cache_key",
+        "_vis_status_text",
+        "_last_appearance_px",
+        "_last_2d_appearance_rgb",
+        "_last_2d_appearance_qimage",
+        "_last_2d_appearance_props_shown",
+        "_last_3d_appearance_rgb",
+        "_last_appearance_terrain",
+        "_last_appearance_prop_key",
+        "_compile_running",
+        "_compile_target_kind",
+        "_compile_run_id",
+        "_compile_staged_in_temp",
+        "_last_compile_error_details",
+        "_compile_profile",
+        "_launch_options",
+        "_pending_map_config_text",
+        "_game_dir",
+        "_project_dir",
+        "_last_synced_symmetry_key",
+        "_viewport_3d_scene_key",
+        "_compile_host_platform",
+        "_configured_launcher",
+        "_wine_executable",
+    }
 )
 
 
@@ -229,4 +285,100 @@ def test_editor_session_and_workspace_coordinator_have_no_qt_or_widget_imports()
                     violations.append((rel_path, target))
     assert not violations, (
         f"Headless EditorSession/WorkspaceCoordinator layer coupled to Qt or UI widgets: {violations}"
+    )
+
+
+def _collect_self_assigned_and_defined_attrs(source_path: Path) -> set[tuple[str, int]]:
+    """Collect every ``self.<attr> = ...``, ``setattr(self, '<attr>', ...)``, and method/property name."""
+
+    tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
+    found: set[tuple[str, int]] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "self"
+                ):
+                    found.add((target.attr, node.lineno))
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            target = node.target
+            if (
+                isinstance(target, ast.Attribute)
+                and isinstance(target.value, ast.Name)
+                and target.value.id == "self"
+            ):
+                found.add((target.attr, node.lineno))
+        elif isinstance(node, ast.Call):
+            if (
+                isinstance(node.func, ast.Name)
+                and node.func.id == "setattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == "self"
+                and isinstance(node.args[1], ast.Constant)
+                and isinstance(node.args[1].value, str)
+            ):
+                found.add((node.args[1].value, node.lineno))
+        elif isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, ast.FunctionDef):
+                    found.add((item.name, item.lineno))
+    return found
+
+
+def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports() -> None:
+    """MainWindow and extracted Qt view helpers must route all Source I/O via WorkspaceCoordinator."""
+
+    forbidden_roots = {"source", "tools", "srctools"}
+    violations: list[tuple[str, str]] = []
+    for rel_path in (MAIN_WINDOW_MODULE, *STAGE_6C_UI_VIEW_HELPERS):
+        path = REPO_ROOT / rel_path
+        assert path.is_file(), f"Missing expected Stage 6c UI view module: {rel_path}"
+        for target in sorted(_resolve_all_imports_in_file(path)):
+            if _import_root(target) in forbidden_roots:
+                violations.append((rel_path, target))
+    assert not violations, (
+        f"MainWindow / Stage 6c UI view helpers import forbidden source/tools modules: {violations}"
+    )
+
+
+def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
+    """Enforce MainWindow < 1,500 lines and all Stage 6b/6c modules < 1,000 lines."""
+
+    mw_path = REPO_ROOT / MAIN_WINDOW_MODULE
+    mw_lines = len(mw_path.read_text(encoding="utf-8").splitlines())
+    assert mw_lines < MAIN_WINDOW_MAX_LINES, (
+        f"{MAIN_WINDOW_MODULE} has {mw_lines} lines (must stay < {MAIN_WINDOW_MAX_LINES})"
+    )
+
+    oversized: list[tuple[str, int]] = []
+    bounded_modules = (
+        *STAGE_6C_UI_VIEW_HELPERS,
+        "ui/editor_session.py",
+        "ui/workspace_coordinator.py",
+        *SOURCE_SERVICE_MODULES.keys(),
+    )
+    for rel_path in bounded_modules:
+        path = REPO_ROOT / rel_path
+        line_count = len(path.read_text(encoding="utf-8").splitlines())
+        if line_count >= UI_VIEW_HELPER_MAX_LINES:
+            oversized.append((rel_path, line_count))
+    assert not oversized, (
+        f"Stage 6 modules must stay strictly < {UI_VIEW_HELPER_MAX_LINES} lines: {oversized}"
+    )
+
+
+def test_main_window_and_view_helpers_hold_no_removed_side_caches() -> None:
+    """Removed session/artifact/compile/appearance side caches must never reappear on MainWindow or view helpers."""
+
+    reintroduced: list[tuple[str, str, int]] = []
+    for rel_path in (MAIN_WINDOW_MODULE, *STAGE_6C_UI_VIEW_HELPERS):
+        path = REPO_ROOT / rel_path
+        for attr, lineno in sorted(_collect_self_assigned_and_defined_attrs(path)):
+            if attr in FORBIDDEN_MAIN_WINDOW_CACHE_ATTRS:
+                reintroduced.append((rel_path, attr, lineno))
+    assert not reintroduced, (
+        f"Forbidden side-cache attributes reintroduced onto MainWindow / view helpers: {reintroduced}"
     )

@@ -134,7 +134,7 @@ def test_successful_terrain_export_refreshes_compile_action_immediately(monkeypa
     app.processEvents()
 
     assert export_path.is_file()
-    assert window._artifacts.terrain_vmf_path == export_path
+    assert window.session.artifacts.terrain_vmf_path == export_path
     assert window._actions["compile_vmf"].isEnabled()
     assert window.terrain_workflow_panel.compile_button.isEnabled()
     assert str(export_path) in window.artifacts_panel.paths_text
@@ -199,14 +199,14 @@ def test_failed_terrain_export_keeps_compile_unavailable_and_registers_no_path(m
     def fail_write(*args, **kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr("ui.main_window.write_vmf_file", fail_write)
+    monkeypatch.setattr("source.export_and_compile_service.write_vmf_file", fail_write)
     monkeypatch.setattr(QMessageBox, "critical", staticmethod(lambda *args, **kwargs: None))
 
     window._export_terrain_vmf()
     app.processEvents()
 
     assert not export_path.exists()
-    assert window._artifacts.terrain_vmf_path is None
+    assert window.session.artifacts.terrain_vmf_path is None
     assert not window._actions["compile_vmf"].isEnabled()
     assert not window.terrain_workflow_panel.compile_button.isEnabled()
 
@@ -241,11 +241,11 @@ def _wait_for_compile(app, window) -> None:
     import time
 
     deadline = time.monotonic() + 10.0
-    while window._compile_running and time.monotonic() < deadline:
+    while window.session.compile_state.running and time.monotonic() < deadline:
         app.processEvents()
         time.sleep(0.01)
     app.processEvents()
-    assert not window._compile_running
+    assert not window.session.compile_state.running
 
 
 def test_public_gui_linux_windows_vbsp_snapshots_wine_into_worker_request(monkeypatch, tmp_path) -> None:
@@ -279,7 +279,7 @@ def test_public_gui_linux_windows_vbsp_snapshots_wine_into_worker_request(monkey
                 diagnostics=(),
             )
 
-    monkeypatch.setattr("ui.main_window.VBSPCompileService", ControlledService)
+    monkeypatch.setattr("ui.compile_worker.VBSPCompileService", ControlledService)
     monkeypatch.setattr(
         "ui.main_window.QFileDialog.getOpenFileName",
         staticmethod(lambda *args, **kwargs: (str(compiler), "Executables (*.exe)")),
@@ -292,7 +292,7 @@ def test_public_gui_linux_windows_vbsp_snapshots_wine_into_worker_request(monkey
 
     try:
         window._compile_vmf()
-        assert window._compile_running
+        assert window.session.compile_state.running
         assert window.terrain_workflow_panel.compiler_execution_label.text() == f"Compiler execution: Wine — {wine}"
         _wait_for_compile(app, window)
 
@@ -306,12 +306,12 @@ def test_public_gui_linux_windows_vbsp_snapshots_wine_into_worker_request(monkey
             str(game),
             str(request.input_vmf_path),
         )
-        assert window._artifacts.bsp_path == request.output_bsp_path
-        assert window._artifacts.compile_result.output_bsp_path == request.output_bsp_path
+        assert window.session.artifacts.bsp_path == request.output_bsp_path
+        assert window.session.artifacts.compile_result.output_bsp_path == request.output_bsp_path
         assert window.artifacts_panel.details_text.startswith("Compile succeeded")
         assert f"Compiler execution: Wine — {wine}" in window.artifacts_panel.details_text
         assert export_path.read_bytes() == raw_bytes
-        assert request.input_vmf_path.read_bytes() == window._artifacts.compile_input_vmf_path.read_bytes()
+        assert request.input_vmf_path.read_bytes() == window.session.artifacts.compile_input_vmf_path.read_bytes()
     finally:
         window.hide()
         window.deleteLater()
@@ -343,7 +343,7 @@ def test_public_gui_native_compiler_on_linux_snapshots_empty_launcher(monkeypatc
                 diagnostics=(),
             )
 
-    monkeypatch.setattr("ui.main_window.VBSPCompileService", ControlledService)
+    monkeypatch.setattr("ui.compile_worker.VBSPCompileService", ControlledService)
     monkeypatch.setattr("ui.main_window.QFileDialog.getOpenFileName", staticmethod(lambda *args, **kwargs: (str(compiler), "")))
     monkeypatch.setattr("ui.main_window.QFileDialog.getExistingDirectory", staticmethod(lambda *args, **kwargs: str(game)))
     try:
@@ -375,7 +375,7 @@ def test_public_gui_missing_wine_blocks_worker_and_shows_actionable_preflight(mo
         app.processEvents()
         assert started == []
         assert window._compile_thread is None
-        assert not window._compile_running
+        assert not window.session.compile_state.running
         assert not window._actions["compile_vmf"].isEnabled()
         assert not window.terrain_workflow_panel.compile_button.isEnabled()
         assert "Compiler execution unavailable" in window.terrain_workflow_panel.compiler_execution_label.text()

@@ -239,13 +239,13 @@ def test_compile_profiles_004_main_window_profile_persistence_and_launch_button(
         idx = win.terrain_workflow_panel.compile_profile_combo.findData(CompileProfile.FAST_DRAFT.value)
         assert idx >= 0
         win.terrain_workflow_panel.compile_profile_combo.setCurrentIndex(idx)
-        assert win._compile_profile is CompileProfile.FAST_DRAFT
+        assert win.session.compile_profile is CompileProfile.FAST_DRAFT
         assert settings.value("compile/profile", "", type=str) == CompileProfile.FAST_DRAFT.value
 
         # Once a valid deployed BSP exists, Launch Map in Empires enables and invokes popen_fn safely
         launched_cmds: list[list[str]] = []
         win._game_popen_fn = lambda cmd, **kwargs: (launched_cmds.append(list(cmd)), SimpleNamespace(pid=999))[1]
-        win._artifacts = replace(win._artifacts, deployed_bsp_path=bsp)
+        win.session.update_artifacts(replace(win.session.artifacts, deployed_bsp_path=bsp))
         win._refresh()
         assert win.terrain_workflow_panel.launch_empires_button.isEnabled() is True
         assert win._actions["launch_empires"].isEnabled() is True
@@ -269,7 +269,7 @@ def test_compile_profiles_005_session_restart_bsp_discovery_and_deploy_warning(t
     win = MainWindow(ProjectController(state), settings=settings, game_dir=game_dir, host_platform="Windows")
     try:
         # Even with deployed_bsp_path=None (fresh session), MainWindow discovers existing deployed BSP
-        assert win._artifacts.deployed_bsp_path is None
+        assert win.session.artifacts.deployed_bsp_path is None
         plan = win._current_empires_launch_plan()
         assert plan is not None and plan.available
         assert plan.map_name == "emp_restart_test"
@@ -292,7 +292,9 @@ def test_compile_profiles_005_session_restart_bsp_discovery_and_deploy_warning(t
                 ),
             ),
         )
-        win._compile_target_kind = "starter"
+        win.session.set_compile_state(
+            replace(win.session.compile_state, target_kind="starter", artifact_target="starter")
+        )
         win._compile_succeeded(fake_res)
         assert win._compile_warning_dialog is not None
         assert "failed" in win.statusBar().currentMessage().lower()

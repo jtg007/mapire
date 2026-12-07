@@ -201,7 +201,7 @@ def test_phase12_main_window_cubemap_build_completed_handlers() -> None:
             duration_seconds=4.5,
         )
         win._on_cubemap_build_completed(ok_result)
-        assert "12 HDR, 12 LDR" in (win._artifacts.cubemap_status_text or "")
+        assert "12 HDR, 12 LDR" in (win.session.artifacts.cubemap_status_text or "")
 
         fail_result = CubemapBuildResult(
             success=False,
@@ -210,7 +210,7 @@ def test_phase12_main_window_cubemap_build_completed_handlers() -> None:
             diagnostic_message="Empires DX9 client unavailable",
         )
         win._on_cubemap_build_completed(fail_result)
-        assert "Empires DX9 client unavailable" in (win._artifacts.cubemap_status_text or "")
+        assert "Empires DX9 client unavailable" in (win.session.artifacts.cubemap_status_text or "")
     finally:
         win.close()
 

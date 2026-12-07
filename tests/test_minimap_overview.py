@@ -340,7 +340,7 @@ def test_main_window_export_minimap_uses_colored_overview_renderer(tmp_path: Pat
         )
         win._export_minimap()
         assert out_png.is_file()
-        assert win._artifacts.minimap_path == out_png
+        assert win.session.artifacts.minimap_path == out_png
         arr = np.asarray(Image.open(out_png).convert("RGB"), dtype=np.uint8)
         assert arr.shape == (1024, 1024, 3)
         chroma = np.max(arr, axis=2) - np.min(arr, axis=2)
