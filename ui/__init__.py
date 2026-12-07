@@ -6,9 +6,23 @@ do not own an authoritative copy of layout data.
 """
 
 from .derived_view_cache import DerivedViewCache
+from .editor_session import (
+    ActiveCompileState,
+    ArtifactState,
+    EditorMode,
+    EditorSession,
+    SessionAppearanceCache,
+)
 from .project_controller import ProjectController, new_project_state
+from .scene_controller import SceneController
 from .tools import EditorTool, Selection, SelectionKind
 from .transforms import ScreenPoint, WorldScreenTransform
+from .workspace_coordinator import (
+    CompileOutcomeSummary,
+    WorkspaceActionState,
+    WorkspaceCoordinator,
+    WorkspaceSaveResult,
+)
 from .minimap_dock import (
     MinimapDockController,
     MinimapPanel,
@@ -28,12 +42,22 @@ from .terrain_worker import (
 )
 
 __all__ = [
+    "ActiveCompileState",
+    "ArtifactState",
+    "CompileOutcomeSummary",
     "DerivedViewCache",
+    "EditorMode",
+    "EditorSession",
     "EditorTool",
     "ProjectController",
+    "SceneController",
     "ScreenPoint",
     "Selection",
     "SelectionKind",
+    "SessionAppearanceCache",
+    "WorkspaceActionState",
+    "WorkspaceCoordinator",
+    "WorkspaceSaveResult",
     "WorldScreenTransform",
     "new_project_state",
     "MinimapDockController",

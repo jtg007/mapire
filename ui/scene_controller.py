@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Callable
 
 from core.analysis import SceneAnalysisReport, analyze_scene
+from core.props import PropPlacement
 from core.scene import (
     PROCEDURAL_CAPABILITIES,
     OverlayReconciliation,
@@ -14,11 +15,18 @@ from core.scene import (
     SceneBackend,
     SceneCapabilities,
     SceneObject,
+    VmfOverlayDocument,
     VmfOverlayRoute,
     VmfOverlaySceneBackend,
     default_sidecar_path,
-    load_overlay_sidecar,
-    save_overlay_sidecar,
+)
+from core.terrain.results import TerrainResult
+from source.vmf_scene_io_service import (
+    VmfSceneExportResult,
+    VmfSceneIoService,
+    VmfSceneLoadRequest,
+    VmfSceneLoadResult,
+    VmfSidecarSaveRequest,
 )
 
 from .project_controller import ProjectController
@@ -29,15 +37,29 @@ SceneListener = Callable[[SceneBackend | None], None]
 class SceneController:
     """Owns the active external ``SceneBackend`` (if any) and coordinates with ``ProjectController``."""
 
-    def __init__(self, project_controller: ProjectController) -> None:
+    def __init__(
+        self,
+        project_controller: ProjectController,
+        *,
+        vmf_io_service: VmfSceneIoService | None = None,
+    ) -> None:
         self._project_controller = project_controller
+        self._vmf_io_service = vmf_io_service if vmf_io_service is not None else VmfSceneIoService()
         self._vmf_backend: VmfOverlaySceneBackend | None = None
+        self._procedural_backend_cache: tuple[
+            tuple[int, int, int, tuple[PropPlacement, ...]],
+            ProceduralSceneBackend,
+        ] | None = None
         self._analysis_report: SceneAnalysisReport | None = None
         self._enabled_inspection_layers: frozenset[str] = frozenset()
         self._selected_object_id: str | None = None
         self._sidecar_path: Path | None = None
         self._last_export_report = None
         self._listeners: list[SceneListener] = []
+
+    @property
+    def vmf_io_service(self) -> VmfSceneIoService:
+        return self._vmf_io_service
 
     @property
     def project_controller(self) -> ProjectController:
@@ -96,17 +118,34 @@ class SceneController:
         return self._vmf_backend is not None and self._vmf_backend.history.is_dirty
 
     def active_backend(self) -> SceneBackend | None:
-        """Return the active ``SceneBackend`` (VMF backend or procedural adapter if terrain exists)."""
+        """Return the active ``SceneBackend`` (VMF backend or revision-cached procedural adapter)."""
         if self._vmf_backend is not None:
             return self._vmf_backend
-        terrain = self._project_controller.terrain_result()
+        terrain: TerrainResult | None = self._project_controller.terrain_result
         if terrain is None:
+            self._procedural_backend_cache = None
             return None
-        return ProceduralSceneBackend(
+        placements = self._project_controller.prop_placements()
+        cache_key = (
+            self._project_controller.document_revision,
+            self._project_controller.state_revision,
+            id(terrain),
+            placements,
+        )
+        if self._procedural_backend_cache is not None and self._procedural_backend_cache[0] == cache_key:
+            return self._procedural_backend_cache[1]
+        backend = ProceduralSceneBackend(
             self._project_controller.state,
             terrain,
-            self._project_controller.prop_placements(),
+            placements,
+            revision=self._project_controller.state_revision,
         )
+        self._procedural_backend_cache = (cache_key, backend)
+        return backend
+
+    def invalidate_procedural_backend(self) -> None:
+        """Drop any cached procedural ``SceneBackend`` snapshot immediately."""
+        self._procedural_backend_cache = None
 
     def subscribe(self, listener: SceneListener) -> None:
         if listener not in self._listeners:
@@ -120,7 +159,46 @@ class SceneController:
         for listener in tuple(self._listeners):
             listener(self._vmf_backend)
 
+    def _notify_overlay_mutated(self) -> None:
+        """Invalidate export report on overlay changes and notify listeners."""
+        self._last_export_report = None
+        self._notify()
+
     # ------------------------------------------------------------------ Lifecycle
+
+    def open_vmf_scene_with_preview(
+        self,
+        vmf_path: str | Path,
+        *,
+        game_dir: str | Path | None = None,
+        fgd_path: str | Path | None = None,
+        bsp_path: str | Path | None = None,
+        use_disk_cache: bool = True,
+        load_sidecar: bool = True,
+        build_preview_package: bool = True,
+        max_preview_texture_px: int = 512,
+    ) -> VmfSceneLoadResult:
+        """Load a read-only VMF via :class:`VmfSceneIoService`, analyze it, and optionally build previews."""
+        loaded = self._vmf_io_service.load_scene(
+            VmfSceneLoadRequest(
+                vmf_path=Path(vmf_path),
+                game_dir=Path(game_dir) if game_dir is not None else None,
+                fgd_path=Path(fgd_path) if fgd_path is not None else None,
+                bsp_path=Path(bsp_path) if bsp_path is not None else None,
+                use_disk_cache=use_disk_cache,
+                load_sidecar=load_sidecar,
+                build_preview_package=build_preview_package,
+                max_preview_texture_px=max_preview_texture_px,
+            )
+        )
+        self._vmf_backend = loaded.backend
+        self._analysis_report = loaded.analysis_report
+        self._enabled_inspection_layers = frozenset()
+        self._selected_object_id = None
+        self._last_export_report = None
+        self._sidecar_path = loaded.sidecar_path
+        self._notify()
+        return loaded
 
     def open_vmf_scene(
         self,
@@ -133,29 +211,16 @@ class SceneController:
         load_sidecar: bool = True,
     ) -> tuple[VmfOverlaySceneBackend, SceneAnalysisReport]:
         """Load a read-only VMF via ``srctools``, auto-load sibling ``*.mapire.json`` if present, and analyze."""
-        try:
-            from source.vmf_scene import load_vmf_scene
-        except ModuleNotFoundError as exc:
-            raise RuntimeError(
-                "VMF scene mode requires 'srctools'. Run './terrain.sh --repair-v2' or install requirements.txt into .venv."
-            ) from exc
-        backend = load_vmf_scene(
+        loaded = self.open_vmf_scene_with_preview(
             vmf_path,
             game_dir=game_dir,
             fgd_path=fgd_path,
             bsp_path=bsp_path,
             use_disk_cache=use_disk_cache,
             load_sidecar=load_sidecar,
+            build_preview_package=False,
         )
-        report = analyze_scene(backend)
-        self._vmf_backend = backend
-        self._analysis_report = report
-        self._enabled_inspection_layers = frozenset()
-        self._selected_object_id = None
-        self._last_export_report = None
-        self._sidecar_path = default_sidecar_path(backend.base_data.source_vmf_path)
-        self._notify()
-        return backend, report
+        return loaded.backend, loaded.analysis_report
 
     def close_vmf_scene(self) -> None:
         """Return cleanly to procedural ``.project.json`` mode."""
@@ -207,7 +272,7 @@ class SceneController:
             record_history=record_history,
         )
         if updated is not None:
-            self._notify()
+            self._notify_overlay_mutated()
         return updated
 
     def set_object_kv(self, object_id: str, values: dict[str, str]) -> SceneObject | None:
@@ -215,7 +280,7 @@ class SceneController:
             return None
         updated = self._vmf_backend.set_object_kv(object_id, values, record_history=True)
         if updated is not None:
-            self._notify()
+            self._notify_overlay_mutated()
         return updated
 
     def delete_object(self, object_id: str) -> bool:
@@ -225,7 +290,7 @@ class SceneController:
         if ok:
             if self._selected_object_id == object_id:
                 self._selected_object_id = None
-            self._notify()
+            self._notify_overlay_mutated()
         return ok
 
     def restore_base_object(self, hammer_id: int) -> bool:
@@ -233,7 +298,7 @@ class SceneController:
             return False
         ok = self._vmf_backend.restore_base_object(hammer_id)
         if ok:
-            self._notify()
+            self._notify_overlay_mutated()
         return ok
 
     def add_entity(
@@ -261,14 +326,14 @@ class SceneController:
             z_offset_hu=z_offset_hu,
         )
         self._selected_object_id = created.object_id
-        self._notify()
+        self._notify_overlay_mutated()
         return created
 
     def upsert_procedural_zone(self, zone: ProceduralZone) -> tuple[SceneObject, ...]:
         if self._vmf_backend is None:
             return ()
         objs = self._vmf_backend.upsert_procedural_zone(zone)
-        self._notify()
+        self._notify_overlay_mutated()
         return objs
 
     def delete_procedural_zone(self, zone_id: str) -> bool:
@@ -276,7 +341,7 @@ class SceneController:
             return False
         ok = self._vmf_backend.delete_procedural_zone(zone_id)
         if ok:
-            self._notify()
+            self._notify_overlay_mutated()
         return ok
 
     # ------------------------------------------------------------------ Wave-3 Displacement & Gameplay Tools
@@ -307,7 +372,7 @@ class SceneController:
             return False
         ok = self._vmf_backend.commit_displacement_preview()
         if ok:
-            self._notify()
+            self._notify_overlay_mutated()
         return ok
 
     def cancel_vmf_displacement_preview(self) -> None:
@@ -333,7 +398,7 @@ class SceneController:
             target_z=target_z,
         )
         if ok:
-            self._notify()
+            self._notify_overlay_mutated()
         return ok
 
     def clear_vmf_displacement_deltas(self) -> bool:
@@ -341,7 +406,7 @@ class SceneController:
             return False
         ok = self._vmf_backend.clear_displacement_deltas()
         if ok:
-            self._notify()
+            self._notify_overlay_mutated()
         return ok
 
     def add_vmf_block_volume_box(
@@ -370,7 +435,7 @@ class SceneController:
             height_hu=height_hu,
             label=label,
         )
-        self._notify()
+        self._notify_overlay_mutated()
         return created
 
     def add_vmf_block_volumes(
@@ -381,7 +446,7 @@ class SceneController:
             return ()
         created = self._vmf_backend.add_block_volumes(specs)
         if created:
-            self._notify()
+            self._notify_overlay_mutated()
         return created
 
     def remove_vmf_block_volumes_at(
@@ -396,7 +461,7 @@ class SceneController:
             return 0
         removed = self._vmf_backend.remove_block_volumes_at(x, y, radius_hu=radius_hu, z=z)
         if removed > 0:
-            self._notify()
+            self._notify_overlay_mutated()
         return removed
 
     def clear_vmf_block_volumes(self) -> int:
@@ -404,7 +469,7 @@ class SceneController:
             return 0
         removed = self._vmf_backend.clear_block_volumes()
         if removed > 0:
-            self._notify()
+            self._notify_overlay_mutated()
         return removed
 
     def apply_vmf_auto_slope_alpha(
@@ -426,7 +491,7 @@ class SceneController:
             invert=invert,
         )
         if count > 0:
-            self._notify()
+            self._notify_overlay_mutated()
         return count
 
     def add_vmf_overlay_route(
@@ -445,7 +510,7 @@ class SceneController:
             add_decal=add_decal,
             paint_blend_alpha=paint_blend_alpha,
         )
-        self._notify()
+        self._notify_overlay_mutated()
         return route
 
     def place_vmf_commander(
@@ -460,7 +525,7 @@ class SceneController:
             return None
         obj = self._vmf_backend.place_faction_commander(faction, x, y, z=z)
         self._selected_object_id = obj.object_id
-        self._notify()
+        self._notify_overlay_mutated()
         return obj
 
     def add_vmf_resource_node(
@@ -474,7 +539,7 @@ class SceneController:
             return None
         pair = self._vmf_backend.add_resource_node(x, y, z=z)
         self._selected_object_id = pair[1].object_id
-        self._notify()
+        self._notify_overlay_mutated()
         return pair
 
     def undo_overlay(self) -> bool:
@@ -484,7 +549,7 @@ class SceneController:
         if ok:
             if self._selected_object_id is not None and self._vmf_backend.objects.get(self._selected_object_id) is None:
                 self._selected_object_id = None
-            self._notify()
+            self._notify_overlay_mutated()
         return ok
 
     def redo_overlay(self) -> bool:
@@ -494,8 +559,22 @@ class SceneController:
         if ok:
             if self._selected_object_id is not None and self._vmf_backend.objects.get(self._selected_object_id) is None:
                 self._selected_object_id = None
-            self._notify()
+            self._notify_overlay_mutated()
         return ok
+
+    def reset_overlay(self) -> OverlayReconciliation | None:
+        """Reset all overlay edits back to the untouched base VMF with a clean history stack."""
+        if self._vmf_backend is None:
+            return None
+        base = self._vmf_backend.base_data
+        clean_doc = VmfOverlayDocument(
+            source_vmf=Path(base.source_vmf_path).name,
+            source_vmf_sha256=base.source_vmf_sha256,
+        )
+        recon = self._vmf_backend.replace_overlay(clean_doc, reset_history=True)
+        self._selected_object_id = None
+        self._notify_overlay_mutated()
+        return recon
 
     # ------------------------------------------------------------------ Sidecar & Merge Export
 
@@ -505,40 +584,38 @@ class SceneController:
         target = Path(path) if path is not None else (
             self._sidecar_path or default_sidecar_path(self._vmf_backend.base_data.source_vmf_path)
         )
-        saved = save_overlay_sidecar(self._vmf_backend.overlay, target)
-        self._sidecar_path = saved
+        res = self._vmf_io_service.save_sidecar(
+            VmfSidecarSaveRequest(
+                overlay=self._vmf_backend.overlay,
+                source_vmf_path=Path(self._vmf_backend.base_data.source_vmf_path),
+                target_path=target,
+            )
+        )
+        self._sidecar_path = res.saved_path
         self._vmf_backend.history.mark_saved()
         self._notify()
-        return saved
+        return res.saved_path
 
     def load_sidecar(self, path: str | Path) -> OverlayReconciliation:
         if self._vmf_backend is None:
             raise ValueError("No VMF scene is currently open")
-        doc = load_overlay_sidecar(path)
-        recon = self._vmf_backend.replace_overlay(doc, reset_history=True)
-        self._sidecar_path = Path(path)
+        applied = self._vmf_io_service.apply_sidecar(self._vmf_backend, path, reset_history=True)
+        self._sidecar_path = applied.sidecar_path
         self._selected_object_id = None
-        self._notify()
-        return recon
+        self._notify_overlay_mutated()
+        return applied.reconciliation
+
+    def export_vmf_scene_result(self, output_path: str | Path | None = None) -> VmfSceneExportResult:
+        """Deterministically merge overlay + procedural zones and return the typed export result DTO."""
+        if self._vmf_backend is None:
+            raise ValueError("No VMF scene is currently open")
+        result = self._vmf_io_service.export_backend(self._vmf_backend, output_path)
+        self._last_export_report = result.report
+        return result
 
     def export_vmf_scene(self, output_path: str | Path | None = None) -> Path:
         """Deterministically merge overlay + procedural zones and export to a new VMF file."""
-        if self._vmf_backend is None:
-            raise ValueError("No VMF scene is currently open")
-        try:
-            from source.vmf_scene import export_vmf_with_overlay
-        except ModuleNotFoundError as exc:
-            raise RuntimeError(
-                "VMF scene export requires 'srctools'. Run './terrain.sh --repair-v2' or install requirements.txt into .venv."
-            ) from exc
-        report = export_vmf_with_overlay(
-            self._vmf_backend.base_data.source_vmf_path,
-            self._vmf_backend.overlay,
-            procedural_objects=self._vmf_backend.evaluated_procedural_objects(),
-            output_vmf_path=output_path,
-        )
-        self._last_export_report = report
-        return report.output_path
+        return self.export_vmf_scene_result(output_path).output_path
 
 
 __all__ = ["SceneController"]

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -16,35 +16,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from source.compiler import CompileResult, VBSPLaunchResolution
-
+from .editor_session import ArtifactState
 from .inspector_ui import inspector_section
 from .map_config_widget import MapConfigWidget
 
-
-@dataclass(frozen=True)
-class ArtifactState:
-    project_path: Path | None = None
-    minimap_path: Path | None = None
-    terrain_vmf_path: Path | None = None
-    compile_input_vmf_path: Path | None = None
-    bsp_path: Path | None = None
-    compile_result: CompileResult | None = None
-    launch_resolution: VBSPLaunchResolution | None = None
-    starter_vmf_path: Path | None = None
-    starter_compile_input_vmf_path: Path | None = None
-    starter_bsp_path: Path | None = None
-    deployed_bsp_path: Path | None = None
-    deployed_minimap_path: Path | None = None
-    starter_compile_result: CompileResult | None = None
-    compile_target: str | None = None
-    compile_profile_label: str | None = None
-    deployed_map_cfg_path: Path | None = None
-    vis_summary_text: str | None = None
-    cubemap_status_text: str | None = None
-
-    def with_project_path(self, path: Path | None) -> "ArtifactState":
-        return replace(self, project_path=path)
+if TYPE_CHECKING:
+    from source.compiler import VBSPLaunchResolution
 
 
 def _path_line(label: str, path: Path | None, *, stale: bool = False) -> str:

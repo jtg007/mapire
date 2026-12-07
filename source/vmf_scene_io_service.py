@@ -1,0 +1,483 @@
+"""Qt-free application service for non-destructive VMF scene I/O, previews, sidecars, and skybox patching.
+
+Encapsulates all ``source.vmf_scene``, ``source.vmf_skybox_patch``, and related
+``source.*`` operations behind immutable, thread-safe request/result DTOs so
+both synchronous UI coordinators (Stage 6c) and background ``QThread`` workers
+(Stage 7a) execute the exact same headless domain pipeline without coupling Qt
+widgets to ``source.*``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from core.analysis import SceneAnalysisReport, analyze_scene
+from core.project_state import ProjectState
+from core.scene import (
+    OverlayReconciliation,
+    SceneObject,
+    VmfOverlayDocument,
+    VmfOverlaySceneBackend,
+    default_sidecar_path,
+    load_overlay_sidecar,
+    save_overlay_sidecar,
+)
+from core.skybox_settings import SkyboxSettings
+
+from .empires_starter import effective_track_options
+from .minimap_overview import overview_root_for_vmf
+from .skybox_assets import (
+    SKYBOX_GAME_SUBDIR,
+    atmosphere_from_settings,
+    copy_skybox_files,
+    ensure_skybox_files,
+)
+from .vmf_skybox_patch import VMFSkyboxPatchResult, patch_vmf_skybox_file
+
+if TYPE_CHECKING:
+    from .vmf_scene import VmfMergeExportReport, VmfPreviewPackage
+
+_LOGGER = logging.getLogger(__name__)
+
+_SRCTOOLS_INSTALL_HINT = (
+    "VMF scene mode requires 'srctools'. "
+    "Run './terrain.sh --repair-v2' or install requirements.txt into .venv."
+)
+
+
+def _import_vmf_scene_module():
+    try:
+        from . import vmf_scene
+    except ModuleNotFoundError as exc:
+        if exc.name and exc.name.split(".", 1)[0] == "srctools":
+            raise RuntimeError(_SRCTOOLS_INSTALL_HINT) from exc
+        raise
+    return vmf_scene
+
+
+@dataclass(frozen=True)
+class VmfPreviewBuildRequest:
+    """Immutable request to decode a VTF/VMT/StudioMDL preview package for a loaded VMF scene."""
+
+    backend: VmfOverlaySceneBackend
+    game_dir: Path | None = None
+    max_texture_px: int = 512
+
+    def __post_init__(self) -> None:
+        if self.game_dir is not None:
+            object.__setattr__(self, "game_dir", Path(self.game_dir))
+        object.__setattr__(self, "max_texture_px", max(32, int(self.max_texture_px)))
+
+
+@dataclass(frozen=True)
+class VmfPreviewBuildResult:
+    """Immutable outcome of building a VMF preview package (never silently swallows errors)."""
+
+    preview_package: VmfPreviewPackage | None
+    error_message: str | None = None
+
+    @property
+    def available(self) -> bool:
+        return self.preview_package is not None and self.error_message is None
+
+
+@dataclass(frozen=True)
+class VmfSceneLoadRequest:
+    """Immutable request to load, analyze, and optionally build preview assets for a Source VMF."""
+
+    vmf_path: Path
+    game_dir: Path | None = None
+    fgd_path: Path | None = None
+    bsp_path: Path | None = None
+    use_disk_cache: bool = True
+    load_sidecar: bool = True
+    build_preview_package: bool = True
+    max_preview_texture_px: int = 512
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "vmf_path", Path(self.vmf_path))
+        if self.game_dir is not None:
+            object.__setattr__(self, "game_dir", Path(self.game_dir))
+        if self.fgd_path is not None:
+            object.__setattr__(self, "fgd_path", Path(self.fgd_path))
+        if self.bsp_path is not None:
+            object.__setattr__(self, "bsp_path", Path(self.bsp_path))
+        object.__setattr__(self, "max_preview_texture_px", max(32, int(self.max_preview_texture_px)))
+
+
+@dataclass(frozen=True)
+class VmfSceneLoadResult:
+    """Complete immutable snapshot produced when opening a non-destructive VMF scene."""
+
+    backend: VmfOverlaySceneBackend
+    analysis_report: SceneAnalysisReport
+    sidecar_path: Path
+    preview_package: VmfPreviewPackage | None = None
+    preview_error: str | None = None
+    status_message: str = ""
+
+
+@dataclass(frozen=True)
+class VmfSidecarSaveRequest:
+    """Immutable request to write a non-destructive ``*.mapire.json`` overlay sidecar."""
+
+    overlay: VmfOverlayDocument
+    source_vmf_path: Path
+    target_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "source_vmf_path", Path(self.source_vmf_path))
+        if self.target_path is not None:
+            object.__setattr__(self, "target_path", Path(self.target_path))
+
+
+@dataclass(frozen=True)
+class VmfSidecarSaveResult:
+    """Immutable result of saving an overlay sidecar."""
+
+    saved_path: Path
+    status_message: str
+
+
+@dataclass(frozen=True)
+class VmfSidecarLoadRequest:
+    """Immutable request to read a ``*.mapire.json`` overlay sidecar from disk."""
+
+    sidecar_path: Path
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "sidecar_path", Path(self.sidecar_path))
+
+
+@dataclass(frozen=True)
+class VmfSidecarLoadResult:
+    """Immutable parsed overlay document loaded from a sidecar file."""
+
+    sidecar_path: Path
+    overlay: VmfOverlayDocument
+
+
+@dataclass(frozen=True)
+class VmfSidecarApplyResult:
+    """Immutable result of loading and reconciling a sidecar onto an open VMF backend."""
+
+    sidecar_path: Path
+    overlay: VmfOverlayDocument
+    reconciliation: OverlayReconciliation
+    status_message: str
+
+
+@dataclass(frozen=True)
+class VmfSceneExportRequest:
+    """Immutable request to merge an overlay non-destructively into a new ``*_mapire.vmf``."""
+
+    source_vmf_path: Path
+    overlay: VmfOverlayDocument
+    procedural_objects: tuple[SceneObject, ...] = ()
+    output_vmf_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "source_vmf_path", Path(self.source_vmf_path))
+        object.__setattr__(self, "procedural_objects", tuple(self.procedural_objects))
+        if self.output_vmf_path is not None:
+            object.__setattr__(self, "output_vmf_path", Path(self.output_vmf_path))
+
+
+@dataclass(frozen=True)
+class VmfSceneExportResult:
+    """Immutable outcome of a non-destructive VMF overlay merge export."""
+
+    output_path: Path
+    report: VmfMergeExportReport
+    status_message: str
+
+
+@dataclass(frozen=True)
+class VmfSkyboxPatchRequest:
+    """Immutable request to patch 2D skybox & synced atmosphere into an existing VMF."""
+
+    vmf_path: Path
+    skybox: SkyboxSettings
+    output_path: Path | None = None
+    game_dir: Path | None = None
+    deploy_skybox_files: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "vmf_path", Path(self.vmf_path))
+        if self.output_path is not None:
+            object.__setattr__(self, "output_path", Path(self.output_path))
+        if self.game_dir is not None:
+            object.__setattr__(self, "game_dir", Path(self.game_dir))
+
+
+@dataclass(frozen=True)
+class VmfSkyboxPatchServiceResult:
+    """Immutable result of patching an existing VMF with custom skybox & lighting."""
+
+    patch_result: VMFSkyboxPatchResult
+    deployed_skybox_files: tuple[Path, ...] = ()
+
+
+def format_sidecar_reconciliation_status(
+    sidecar_path: Path,
+    reconciliation: OverlayReconciliation,
+) -> str:
+    """Format a user-visible summary string for sidecar load reconciliation."""
+
+    msg = f"Loaded overlay {Path(sidecar_path).name} ({reconciliation.applied_override_count} overrides"
+    if reconciliation.conflicts:
+        msg += f", {len(reconciliation.conflicts)} orphaned Hammer-ID conflicts"
+    if not reconciliation.sha256_matches:
+        msg += ", SHA-256 mismatch!"
+    msg += ")"
+    return msg
+
+
+def format_vmf_export_status(report: VmfMergeExportReport) -> str:
+    """Format a user-visible summary string for a non-destructive VMF export."""
+
+    return (
+        f"Exported VMF to {report.output_path} "
+        f"(moved {report.moved_count}, kv {report.kv_edited_count}, deleted {report.deleted_count}, "
+        f"added {report.added_count}, procedural {report.procedural_count}, "
+        f"sculpted disps {report.displacements_edited_count}, "
+        f"block clips {report.block_volumes_added_count})"
+    )
+
+
+class VmfSceneIoService:
+    """Stateless, Qt-free service facade for non-destructive VMF scene operations."""
+
+    def build_preview_package(self, request: VmfPreviewBuildRequest) -> VmfPreviewBuildResult:
+        """Build a VTF/VMT/StudioMDL preview package, capturing failures as explicit diagnostics."""
+
+        vmf_scene = _import_vmf_scene_module()
+        try:
+            pkg = vmf_scene.build_vmf_preview_package(
+                request.backend,
+                game_dir=request.game_dir,
+                max_texture_px=request.max_texture_px,
+            )
+            return VmfPreviewBuildResult(preview_package=pkg, error_message=None)
+        except Exception as exc:
+            _LOGGER.warning(
+                "Failed to build VMF preview asset package for '%s': %s",
+                request.backend.scene_name,
+                exc,
+            )
+            return VmfPreviewBuildResult(
+                preview_package=None,
+                error_message=f"{type(exc).__name__}: {exc}",
+            )
+
+    def refresh_preview_prop_overlay(
+        self,
+        backend: VmfOverlaySceneBackend,
+        preview_package: VmfPreviewPackage,
+        *,
+        game_dir: str | Path | None = None,
+    ) -> VmfPreviewPackage:
+        """Rebuild only the O(active_objects) prop overlay inside an existing preview package."""
+
+        vmf_scene = _import_vmf_scene_module()
+        prop_groups, fallback_objects, resolved_count = vmf_scene.build_vmf_prop_overlay(
+            backend,
+            game_dir=Path(game_dir) if game_dir is not None else None,
+            model_library=preview_package.model_library,
+        )
+        return replace(
+            preview_package,
+            prop_groups=prop_groups,
+            fallback_objects=fallback_objects,
+            resolved_prop_count=resolved_count,
+        )
+
+    def load_scene(self, request: VmfSceneLoadRequest) -> VmfSceneLoadResult:
+        """Load a read-only VMF via ``srctools``, analyze it, and optionally build preview assets."""
+
+        vmf_scene = _import_vmf_scene_module()
+        backend = vmf_scene.load_vmf_scene(
+            request.vmf_path,
+            game_dir=request.game_dir,
+            fgd_path=request.fgd_path,
+            bsp_path=request.bsp_path,
+            use_disk_cache=request.use_disk_cache,
+            load_sidecar=request.load_sidecar,
+        )
+        report = analyze_scene(backend)
+        sidecar_path = default_sidecar_path(backend.base_data.source_vmf_path)
+
+        preview_pkg = None
+        preview_err: str | None = None
+        if request.build_preview_package:
+            preview_res = self.build_preview_package(
+                VmfPreviewBuildRequest(
+                    backend=backend,
+                    game_dir=request.game_dir,
+                    max_texture_px=request.max_preview_texture_px,
+                )
+            )
+            preview_pkg = preview_res.preview_package
+            preview_err = preview_res.error_message
+
+        status = (
+            f"Loaded VMF scene '{backend.scene_name}' "
+            f"({backend.base_data.stats.triangles:,} tris, "
+            f"{backend.base_data.stats.load_time_ms:.0f} ms)"
+        )
+        if preview_err is not None:
+            status += f" — Warning: VMF preview assets unavailable ({preview_err})"
+
+        return VmfSceneLoadResult(
+            backend=backend,
+            analysis_report=report,
+            sidecar_path=sidecar_path,
+            preview_package=preview_pkg,
+            preview_error=preview_err,
+            status_message=status,
+        )
+
+    def default_sidecar_path(self, source_vmf_path: str | Path) -> Path:
+        """Return the canonical ``<map>.mapire.json`` sidecar path for *source_vmf_path*."""
+
+        return default_sidecar_path(source_vmf_path)
+
+    def default_export_path(self, source_vmf_path: str | Path) -> Path:
+        """Return the canonical non-destructive ``<map>_mapire.vmf`` export path."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.default_mapire_export_path(source_vmf_path)
+
+    def save_sidecar(self, request: VmfSidecarSaveRequest) -> VmfSidecarSaveResult:
+        """Atomically persist an overlay document to ``*.mapire.json``."""
+
+        target = (
+            request.target_path
+            if request.target_path is not None
+            else default_sidecar_path(request.source_vmf_path)
+        )
+        saved = save_overlay_sidecar(request.overlay, target)
+        return VmfSidecarSaveResult(
+            saved_path=saved,
+            status_message=f"Saved VMF overlay sidecar to {saved}",
+        )
+
+    def load_sidecar(self, request: VmfSidecarLoadRequest) -> VmfSidecarLoadResult:
+        """Load and validate an immutable :class:`VmfOverlayDocument` from disk."""
+
+        overlay = load_overlay_sidecar(request.sidecar_path)
+        return VmfSidecarLoadResult(
+            sidecar_path=request.sidecar_path,
+            overlay=overlay,
+        )
+
+    def apply_sidecar(
+        self,
+        backend: VmfOverlaySceneBackend,
+        sidecar_path: str | Path,
+        *,
+        reset_history: bool = True,
+    ) -> VmfSidecarApplyResult:
+        """Load a sidecar file and reconcile it onto an active :class:`VmfOverlaySceneBackend`."""
+
+        loaded = self.load_sidecar(VmfSidecarLoadRequest(Path(sidecar_path)))
+        recon = backend.replace_overlay(loaded.overlay, reset_history=reset_history)
+        return VmfSidecarApplyResult(
+            sidecar_path=loaded.sidecar_path,
+            overlay=loaded.overlay,
+            reconciliation=recon,
+            status_message=format_sidecar_reconciliation_status(loaded.sidecar_path, recon),
+        )
+
+    def export_scene(self, request: VmfSceneExportRequest) -> VmfSceneExportResult:
+        """Deterministically merge overlay edits + procedural zones into a new VMF file."""
+
+        vmf_scene = _import_vmf_scene_module()
+        report = vmf_scene.export_vmf_with_overlay(
+            request.source_vmf_path,
+            request.overlay,
+            procedural_objects=request.procedural_objects,
+            output_vmf_path=request.output_vmf_path,
+        )
+        return VmfSceneExportResult(
+            output_path=report.output_path,
+            report=report,
+            status_message=format_vmf_export_status(report),
+        )
+
+    def export_backend(
+        self,
+        backend: VmfOverlaySceneBackend,
+        output_vmf_path: str | Path | None = None,
+    ) -> VmfSceneExportResult:
+        """Export an active :class:`VmfOverlaySceneBackend` to *output_vmf_path* (or default ``*_mapire.vmf``)."""
+
+        return self.export_scene(
+            VmfSceneExportRequest(
+                source_vmf_path=Path(backend.base_data.source_vmf_path),
+                overlay=backend.overlay,
+                procedural_objects=backend.evaluated_procedural_objects(),
+                output_vmf_path=Path(output_vmf_path) if output_vmf_path is not None else None,
+            )
+        )
+
+    def resolve_overlay_route_width(
+        self,
+        state: ProjectState,
+        *,
+        minimum_width_hu: float = 64.0,
+        fallback_width_hu: float = 384.0,
+    ) -> float:
+        """Resolve effective road/track width for VMF overlay route drawing from *state*."""
+
+        track_w, _enabled = effective_track_options(state)
+        return float(track_w) if float(track_w) >= float(minimum_width_hu) else float(fallback_width_hu)
+
+    def patch_vmf_skybox(self, request: VmfSkyboxPatchRequest) -> VmfSkyboxPatchServiceResult:
+        """Patch custom 2D skybox & synced atmosphere into an existing VMF and optionally deploy sky VTFs."""
+
+        atmosphere = atmosphere_from_settings(request.skybox)
+        patch_result = patch_vmf_skybox_file(
+            request.vmf_path,
+            request.skybox.skyname,
+            atmosphere,
+            output_path=request.output_path,
+            apply_atmosphere=bool(request.skybox.match_atmosphere),
+            include_env_sun=bool(request.skybox.env_sun_enabled),
+        )
+        deployed: tuple[Path, ...] = ()
+        if request.deploy_skybox_files:
+            target_vmf = patch_result.output_path or request.vmf_path
+            overview_root = overview_root_for_vmf(target_vmf, request.game_dir)
+            copied = copy_skybox_files(
+                ensure_skybox_files(request.skybox),
+                overview_root / SKYBOX_GAME_SUBDIR,
+            )
+            deployed = tuple(copied)
+        return VmfSkyboxPatchServiceResult(
+            patch_result=patch_result,
+            deployed_skybox_files=deployed,
+        )
+
+
+__all__ = [
+    "VmfPreviewBuildRequest",
+    "VmfPreviewBuildResult",
+    "VmfSceneExportRequest",
+    "VmfSceneExportResult",
+    "VmfSceneIoService",
+    "VmfSceneLoadRequest",
+    "VmfSceneLoadResult",
+    "VmfSidecarApplyResult",
+    "VmfSidecarLoadRequest",
+    "VmfSidecarLoadResult",
+    "VmfSidecarSaveRequest",
+    "VmfSidecarSaveResult",
+    "VmfSkyboxPatchRequest",
+    "VmfSkyboxPatchServiceResult",
+    "format_sidecar_reconciliation_status",
+    "format_vmf_export_status",
+]
