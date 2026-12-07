@@ -14,7 +14,7 @@ Die aktive V2-Architektur (`core/`, `source/`, `ui/`, `tools/`) sowie das komple
   - Pro-Route-/Junction-Feintuning, Kategorie-Prop-Picker (5 Kategorien), `rock_amount` bis `4.0×`, Structure Prefabs (`U`), Texture Paint (`K`), Building Visualizer (`H`), Artillery Range Finder (`Y`) sowie 3D-Playtest Walk/Drive (`F5`/`Shift+F5`, alle 14 BE/NF-Empires-Fahrzeuge).
   - Einziger, autoritativer nicht-destruktiver VMF-Overlay-Editor (`source/vmf_scene/` + `core/scene/` + `VmfSceneIoService`) mit `.mapire.json`-Sidecar, BVH-Analyse, Displacement-Sculpting, Procedural Zones, Block Zones und `*_mapire.vmf`-Export (Legacy-`vmf_import`-Stack in Etappe 7c vollständig abgelöst).
   - Cross-Platform VBSP/VVIS/VRAD-Pipeline (`source.compiler`, GUI & CLI `./terrain.sh --compile` / `python -m source.compiler`, `CompileProfile.FAST_DRAFT` mit `vrad_fast=False` & HDR `-both`, `FINAL_HDR`, Cancel-Compile, BSP-Pakfile, Offline-Fallback-Cubemaps + optionales `buildcubemaps`, Steam `-applaunch 17740`-Launch).
-- **Verifizierte Abschluss-Baseline (nach Etappe 7c):** `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 4 -q` (**1.651 passed, 12 skipped, 0 failed**), `.venv/bin/python -m tools.release_smoke` **PASS (< 2 s)**, `python -m ui --smoke-check` **PASS**, `./terrain.sh --doctor` **Healthy**, `0` Schichtverstöße, `0` Import-Zyklen.
+- **Verifizierte Abschluss-Baseline (nach AP 9):** `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 4 -q` (**1.660 passed, 12 skipped, 0 failed**), `.venv/bin/python -m tools.release_smoke` **PASS (< 2 s)**, `python -m ui --smoke-check` **PASS**, `./terrain.sh --doctor` **Healthy**, `ui/viewport_3d.py` auf `7.449` Z. reduziert (fallende Ratsche `<= 7.455`), `0` Schichtverstöße, `0` Import-Zyklen.
 
 ---
 
@@ -43,19 +43,16 @@ Die aktive V2-Architektur (`core/`, `source/`, `ui/`, `tools/`) sowie das komple
 Nach Abschluss der Architektur-Stabilisierung steht als nächster Haupttrack das priorisierte **Editor-UX-, 3D-Qualitäts- & Empires-Regeltreue-Backlog (AP 9–14)** aus [`TODO.md`](TODO.md) bereit:
 
 **Empfohlene Umsetzungs-Reihenfolge:**
-`AP 9` → `AP 10 (10a+10c → 10b → 10d)` → `AP 11` → `AP 12` → `AP 13` → `AP 14`
+~~`AP 9`~~ *(erledigt)* → **`AP 10 (10a+10c → 10b → 10d)`** → `AP 11` → `AP 12` → `AP 13` → `AP 14`
 
-> **Verbindliche Architektur-Leitplanke für AP 9, 10, 11 & 13 (Gott-Klassen-Bremse für `ui/viewport_3d.py`):**
-> `ui/viewport_3d.py` (~7.700+ Zeilen) darf **netto NICHT wachsen** (**Zeilen-Ratsche nach unten** in `tests/test_core_boundaries.py` absichern). Neue 3D-Logik (inkrementeller Sculpt-Updater, 3D-Gizmos/Radius-Handles, gemeinsame 3D-Ghost-/Gizmo-Schicht & StudioMDL-Ghost-Renderer, Header-/Overlay-Logik) **muss** in fokussierte `ui/`-Teilmodule (`< 1.000` Zeilen) ausgelagert werden. Alle bestehenden Etappe-1–7c-Grenzen (`tests/test_core_boundaries.py`, 0 `source.*`-Imports in UI-Views, 0 Main-Thread-Disk-I/O, Struktur- vs. Verhaltensänderungen in getrennten Commits) gelten unverändert.
+> **Verbindliche Architektur-Leitplanke für AP 10, 11 & 13 (Gott-Klassen-Bremse für `ui/viewport_3d.py`):**
+> `ui/viewport_3d.py` (aktuell `7.449` Zeilen, Ratsche `<= 7.455` in `tests/test_core_boundaries.py`) darf **netto NICHT wachsen** (**Zeilen-Ratsche nach unten** in `tests/test_core_boundaries.py` mit jedem AP weiter absenken). Neue 3D-Logik (3D-Gizmos/Radius-Handles, gemeinsame 3D-Ghost-/Gizmo-Schicht & StudioMDL-Ghost-Renderer, Header-/Overlay-Logik) **muss** in fokussierte `ui/`-Teilmodule (`< 1.000` Zeilen) ausgelagert werden. Alle bestehenden Etappe-1–7c-Grenzen (`tests/test_core_boundaries.py`, 0 `source.*`-Imports in UI-Views, 0 Main-Thread-Disk-I/O, Struktur- vs. Verhaltensänderungen in getrennten Commits) gelten unverändert.
 >
 > **Workflow-Hinweis (`graphify` sinnvoll nutzen, wenn erforderlich):** Bei vorhandenem `graphify-out/graph.json` vor größeren Eingriffen oder Modul-Extraktionen (insb. rund um `ui/viewport_3d.py`, `core/props.py`, `core/empires_build_rules.py` und schichtübergreifende AP-Schnitte) gezielt `graphify` (`callers`, `callees`, `importers`, `affected`, `tests`, `outline`, `query`) sowie `graphify-out/GRAPH_REPORT.md` für Blast-Radius- und Abhängigkeits-Checks nutzen — für gezielte String-/Keyvalue-/Config-Suchen bleibt `rg` das direkte Mittel. Nach Abschluss von Code-Änderungen den Graph mit `graphify update .` (nach Doku-Änderungen mit `/graphify . --update`) aktuell halten.
 
 ### Priorisierte Arbeitspakete & Etappen-Schnitte (AP 9–14)
 
-1. **AP 9 — 3D-Sculpt (Vorschau-Parität, Prop-Schutz & Performance):**
-   - Vorschau- vs. Commit-Höhenparität (`Preview = Export`) inkl. geprüfter 3D-Raycast-/Sculpt-Vorschau-Konsistenz bei aktivem `Elevation Scale > 1×`.
-   - Manuelle Props (`user_props` / `ProjectState.manual_props`) werden beim Sculpten **niemals gelöscht**, sondern inkl. `z_offset_hu` live re-grounded; gecachte prozedurale Basis-Props werden nicht map-weit über `propose_props()` neu ausgewürfelt, sondern nur lokal innerhalb der betroffenen Pinsel-AABB auf neue Z-Höhe und Steigung aktualisiert.
-   - Vom UI-Thread abgekoppelte Analysen/Minimaps laufen entprellt (debounced) im Hintergrund und werden vor jedem Export/Compile zwingend synchronisiert (**0 Risiko für veraltete Exporte**).
+1. ~~**AP 9 — 3D-Sculpt (Vorschau-Parität, Prop-Schutz & Performance)**~~ *(ERLEDIGT — `0da290a`, `11a1837`, `7571b63`; `ui/sculpt_controller_3d.py` + `ui/post_sculpt_worker.py` + `ui/viewport_3d.py` auf 7.449 Z. abgesenkt)*
 2. **AP 10 — Basen, Pads & Starter-Gebäude (3 getrennte Git-Checkpoints):**
    - **Checkpoint 1 (`10a + 10c`):** Base-Höhe standardmäßig `auto` / terrain-adaptiv (dynamisch aus Roh-Terrain am Base-Zentrum ermittelt, bei aktiver Symmetrie für NF/BE gemittelt → keine neuen Krater/Türme bei späteren Seed-Wechseln; optionaler manueller Offset) + Undo/Redo-fähiges `RemoveBase` in 2D & 3D.
    - **Checkpoint 2 (`10b`):** Zwei konzentrische Ringe in 2D & 3D (innen durchgezogen = 100 % flaches Bau-Pad; außen gestrichelt = realer harmonischer Glättungs-Auslauf `reach_scale`) + interaktive 2D/3D-Drag-Handles (Live-Preview beim Ziehen, Generator-Commit erst bei Mouse-Release).
