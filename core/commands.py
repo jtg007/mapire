@@ -36,6 +36,13 @@ from .export_commands import (
     SetMapConfig,
     SetTerrainVisBlockers,
 )
+from .layout_tuning_commands import (
+    ApplyHeightVariationToAll,
+    SetDefaultHeightVariation,
+    SetPropCategoryModels,
+    SetSymmetryMode,
+    UpdateBuildPlot,
+)
 from .paint_and_zone_commands import (
     AddFoliageEraseStrokes,
     AddManualProps,
@@ -45,6 +52,7 @@ from .paint_and_zone_commands import (
     ClearPropZones,
     ClearTexturePaintStrokes,
     RemovePropZone,
+    UpdatePropZone,
 )
 from .structures import (
     AddStructures,
@@ -199,6 +207,10 @@ def _split_route(
                 start_endpoint,
                 end_endpoint,
                 height_variation=route.height_variation,
+                prop_tree_multiplier=route.prop_tree_multiplier,
+                prop_rock_multiplier=route.prop_rock_multiplier,
+                prop_bush_multiplier=route.prop_bush_multiplier,
+                floor_undulation_hu=route.floor_undulation_hu,
             )
         )
     return tuple(result)
@@ -609,13 +621,18 @@ class MoveJunction:
 
 @dataclass(frozen=True)
 class UpdateJunction:
-    """Update elevation, individual basin radius, and floor variation of one junction."""
+    """Update elevation, basin radius, floor variation, prop multipliers, and local undulation of one junction."""
 
     junction_id: str
     base_height: float | None = None
     radius: float | None = None
     height_variation: float | None = None
     clear_radius: bool = False
+    prop_tree_multiplier: float | None = None
+    prop_rock_multiplier: float | None = None
+    prop_bush_multiplier: float | None = None
+    floor_undulation_hu: float | None = None
+    clear_floor_undulation: bool = False
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
@@ -628,6 +645,30 @@ class UpdateJunction:
                 radius=None if self.clear_radius else (junction.radius if self.radius is None else self.radius),
                 height_variation=(
                     junction.height_variation if self.height_variation is None else self.height_variation
+                ),
+                prop_tree_multiplier=(
+                    junction.prop_tree_multiplier
+                    if self.prop_tree_multiplier is None
+                    else self.prop_tree_multiplier
+                ),
+                prop_rock_multiplier=(
+                    junction.prop_rock_multiplier
+                    if self.prop_rock_multiplier is None
+                    else self.prop_rock_multiplier
+                ),
+                prop_bush_multiplier=(
+                    junction.prop_bush_multiplier
+                    if self.prop_bush_multiplier is None
+                    else self.prop_bush_multiplier
+                ),
+                floor_undulation_hu=(
+                    None
+                    if self.clear_floor_undulation
+                    else (
+                        junction.floor_undulation_hu
+                        if self.floor_undulation_hu is None
+                        else self.floor_undulation_hu
+                    )
                 ),
             )
             if junction.junction_id == self.junction_id
@@ -1348,6 +1389,10 @@ class AddRouteWithConnections:
     start_connection: RouteEndpoint | RouteAttachment | None
     end_connection: RouteEndpoint | RouteAttachment | None
     height_variation: float = 0.0
+    prop_tree_multiplier: float = 1.0
+    prop_rock_multiplier: float = 1.0
+    prop_bush_multiplier: float = 1.0
+    floor_undulation_hu: float | None = None
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
@@ -1394,6 +1439,10 @@ class AddRouteWithConnections:
                     resolved_endpoints[0],
                     resolved_endpoints[1],
                     height_variation=self.height_variation,
+                    prop_tree_multiplier=self.prop_tree_multiplier,
+                    prop_rock_multiplier=self.prop_rock_multiplier,
+                    prop_bush_multiplier=self.prop_bush_multiplier,
+                    floor_undulation_hu=self.floor_undulation_hu,
                 )
             ).apply(state)
 
@@ -1455,6 +1504,10 @@ class AddRouteWithConnections:
             resolved_endpoints[0],
             resolved_endpoints[1],
             height_variation=self.height_variation,
+            prop_tree_multiplier=self.prop_tree_multiplier,
+            prop_rock_multiplier=self.prop_rock_multiplier,
+            prop_bush_multiplier=self.prop_bush_multiplier,
+            floor_undulation_hu=self.floor_undulation_hu,
         )
 
         routes: list[Route] = []
@@ -1481,6 +1534,10 @@ class AddSymmetricRouteWithConnections:
     end_connection: RouteEndpoint | RouteAttachment | None
     symmetry_mode: SymmetryMode
     height_variation: float = 0.0
+    prop_tree_multiplier: float = 1.0
+    prop_rock_multiplier: float = 1.0
+    prop_bush_multiplier: float = 1.0
+    floor_undulation_hu: float | None = None
 
     def apply(self, state: ProjectState) -> ProjectState:
         primary = AddRouteWithConnections(
@@ -1491,6 +1548,10 @@ class AddSymmetricRouteWithConnections:
             self.start_connection,
             self.end_connection,
             height_variation=self.height_variation,
+            prop_tree_multiplier=self.prop_tree_multiplier,
+            prop_rock_multiplier=self.prop_rock_multiplier,
+            prop_bush_multiplier=self.prop_bush_multiplier,
+            floor_undulation_hu=self.floor_undulation_hu,
         )
         mid_state = primary.apply(state)
         if self.symmetry_mode is SymmetryMode.OFF:
@@ -1521,6 +1582,10 @@ class AddSymmetricRouteWithConnections:
             m_start_conn,
             m_end_conn,
             height_variation=self.height_variation,
+            prop_tree_multiplier=self.prop_tree_multiplier,
+            prop_rock_multiplier=self.prop_rock_multiplier,
+            prop_bush_multiplier=self.prop_bush_multiplier,
+            floor_undulation_hu=self.floor_undulation_hu,
         )
         try:
             return mirror_cmd.apply(mid_state)

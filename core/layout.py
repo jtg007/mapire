@@ -24,6 +24,16 @@ class EndpointKind(str, Enum):
     JUNCTION = "JUNCTION"
 
 
+class SymmetryMode(str, Enum):
+    """Symmetry transformation around world origin ``(0, 0)``."""
+
+    OFF = "OFF"
+    POINT_180 = "POINT_180"
+    MIRROR_X = "MIRROR_X"
+    MIRROR_Y = "MIRROR_Y"
+    QUAD_XY = "QUAD_XY"  # 4-way dihedral symmetry (Mirror X + Mirror Y + 180°)
+
+
 @dataclass(frozen=True)
 class Point2D:
     """A World-Space point in Hammer Units (HU)."""
@@ -81,6 +91,10 @@ class Junction:
     this individual junction (``None`` inherits the global setting).
     ``height_variation`` adds deterministic, drivable floor undulation in HU
     inside this junction (0.0 = strictly level).
+    ``prop_tree_multiplier`` / ``prop_rock_multiplier`` / ``prop_bush_multiplier``
+    scale local procedural prop density around this junction (1.0 = default).
+    ``floor_undulation_hu`` optionally overrides the global ``floor_relief_hu``
+    amplitude inside this junction (``None`` inherits global setting).
     """
 
     junction_id: str
@@ -89,6 +103,10 @@ class Junction:
     base_height: float = 0.0
     radius: float | None = None
     height_variation: float = 0.0
+    prop_tree_multiplier: float = 1.0
+    prop_rock_multiplier: float = 1.0
+    prop_bush_multiplier: float = 1.0
+    floor_undulation_hu: float | None = None
 
     @property
     def id(self) -> str:
@@ -182,6 +200,67 @@ class GeneratedPropOverride:
     replacement: ManualProp | None = None
 
 
+PROP_CATEGORY_KEYS: tuple[str, ...] = (
+    "tree_small",
+    "tree",
+    "rock_medium",
+    "rock_large",
+    "bush",
+)
+
+
+def _normalize_prop_model_list(values: object) -> tuple[object, ...]:
+    if not isinstance(values, (list, tuple)):
+        return values  # type: ignore[return-value]
+    normalized: list[object] = []
+    for item in values:
+        if isinstance(item, str):
+            clean = item.strip().replace("\\", "/").lstrip("/").lower()
+            while "//" in clean:
+                clean = clean.replace("//", "/")
+            normalized.append(clean)
+        else:
+            normalized.append(item)
+    return tuple(normalized)
+
+
+@dataclass(frozen=True)
+class PropCategoryModels:
+    """Optional project-wide model lists per automatic prop category.
+
+    Empty tuples inherit the active biome ecology's audited catalog defaults.
+    ``rock_large`` also governs ``cliff_rock`` category overrides unless empty.
+    """
+
+    tree_small: tuple[str, ...] = ()
+    tree: tuple[str, ...] = ()
+    rock_medium: tuple[str, ...] = ()
+    rock_large: tuple[str, ...] = ()
+    bush: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        for key in PROP_CATEGORY_KEYS:
+            value = getattr(self, key)
+            if isinstance(value, (list, tuple)):
+                object.__setattr__(self, key, _normalize_prop_model_list(value))
+
+    def is_empty(self) -> bool:
+        return not any(getattr(self, key) for key in PROP_CATEGORY_KEYS)
+
+    def models_for_kind(self, kind_id: str) -> tuple[str, ...]:
+        resolved = "rock_large" if kind_id == "cliff_rock" else kind_id
+        if resolved in PROP_CATEGORY_KEYS:
+            return getattr(self, resolved)
+        return ()
+
+    def to_dict(self) -> dict[str, list[str]]:
+        return {
+            key: list(getattr(self, key))
+            for key in PROP_CATEGORY_KEYS
+            if getattr(self, key)
+        }
+
+
 @dataclass(frozen=True)
 class Route:
     """A free-form ordered World-Space route geometry."""
@@ -194,6 +273,10 @@ class Route:
     end_endpoint: RouteEndpoint | None = None
     control_points: tuple[Point2D, ...] | None = None
     height_variation: float = 0.0
+    prop_tree_multiplier: float = 1.0
+    prop_rock_multiplier: float = 1.0
+    prop_bush_multiplier: float = 1.0
+    floor_undulation_hu: float | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.points, (list, tuple)):

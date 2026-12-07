@@ -28,7 +28,7 @@ from core.symmetry import (
     symmetric_transforms,
 )
 from core.terrain.grade_ramp import RampMetrics
-from core.terrain_settings import SculptKind, SculptStroke
+from core.terrain_settings import SculptFalloff, SculptKind, SculptStroke
 from core.texture_paint import (
     TexturePaintMode,
     TexturePaintStroke,
@@ -139,6 +139,7 @@ def build_sculpt_strokes_symmetric(
     strength: float,
     target_height_hu: float | None,
     symmetry_mode: SymmetryMode,
+    falloff: SculptFalloff = SculptFalloff.SOFT,
 ) -> tuple[SculptStroke, ...]:
     """Build primary + all mirrored sculpt strokes under ``180°``/``X``/``Y``/``4-way`` symmetry."""
 
@@ -149,6 +150,7 @@ def build_sculpt_strokes_symmetric(
         radius_hu=float(radius_hu),
         strength=float(strength),
         target_height_hu=target_height_hu,
+        falloff=falloff,
     )
     partners = symmetric_polylines(pts, symmetry_mode)
     if not partners:
@@ -170,6 +172,7 @@ def build_sculpt_strokes_symmetric(
                 radius_hu=float(radius_hu),
                 strength=float(strength),
                 target_height_hu=target_height_hu,
+                falloff=falloff,
             )
         )
     return (primary, *mirrored_strokes)

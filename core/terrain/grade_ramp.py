@@ -385,7 +385,7 @@ def apply_roughen_stroke(
     can optionally act as a deterministic integer seed bias (``None`` = default seed 0).
     """
 
-    from .sculpt import _distance_to_polyline
+    from .sculpt import _distance_to_polyline, sculpt_falloff_weights
 
     result = np.array(values, dtype=np.float64, copy=True)
     if not stroke.points or stroke.radius_hu <= 0.0 or stroke.strength <= 0.0:
@@ -418,7 +418,7 @@ def apply_roughen_stroke(
 
     dist = _distance_to_polyline(xx, yy, stroke.points)
     norm = np.clip(dist / radius, 0.0, 1.0)
-    falloff = (1.0 - norm * norm) ** 2
+    falloff = sculpt_falloff_weights(norm, stroke.falloff)
     if not np.any(falloff > 0.0):
         return result
 

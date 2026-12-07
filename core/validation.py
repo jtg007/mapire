@@ -15,11 +15,14 @@ from .layout import (
     GeneratedPropOverride,
     Junction,
     ManualProp,
+    PROP_CATEGORY_KEYS,
     Point2D,
+    PropCategoryModels,
     Resource,
     Route,
     RouteEndpoint,
     RouteType,
+    SymmetryMode,
 )
 from .project_state import (
     BorderStyle,
@@ -43,7 +46,7 @@ from .structures import (
 from .skybox_settings import SkyboxSettings
 from .terrain.heightfield import HeightField
 from .terrain.results import TerrainResult
-from .terrain_settings import SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WallShape
+from .terrain_settings import SculptFalloff, SculptKind, SculptStroke, TerrainAnalysisSettings, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WallShape
 from .texture_paint import (
     TEXTURE_PAINT_HARDNESS_RANGE,
     TEXTURE_PAINT_STRENGTH_RANGE,
@@ -361,6 +364,27 @@ def _validate_generated_prop_overrides(values: object, issues: list[ValidationIs
                 issues.append(ValidationIssue("invalid_id", f"{path}.replacement.prop_id", "must match the source ID"))
 
 
+def _validate_prop_category_models(models: object, issues: list[ValidationIssue]) -> None:
+    if not isinstance(models, PropCategoryModels):
+        issues.append(ValidationIssue("invalid_type", "prop_category_models", "expected PropCategoryModels"))
+        return
+    for key in PROP_CATEGORY_KEYS:
+        entries = getattr(models, key)
+        path = f"prop_category_models.{key}"
+        if not isinstance(entries, tuple):
+            issues.append(ValidationIssue("invalid_type", path, "expected a tuple of model path strings"))
+            continue
+        for idx, model_path in enumerate(entries):
+            if not _is_valid_prop_model_path(model_path):
+                issues.append(
+                    ValidationIssue(
+                        "invalid_model_path",
+                        f"{path}[{idx}]",
+                        f"invalid or banned prop model path {model_path!r}",
+                    )
+                )
+
+
 def _validate_junctions(junctions: object, issues: list[ValidationIssue]) -> set[str]:
     ids: set[str] = set()
     if not isinstance(junctions, Sequence) or isinstance(junctions, (str, bytes)):
@@ -388,6 +412,18 @@ def _validate_junctions(junctions: object, issues: list[ValidationIssue]) -> set
         if not _is_finite_number(junction.height_variation) or float(junction.height_variation) < 0.0:
             issues.append(
                 ValidationIssue("invalid_height_variation", f"{path}.height_variation", "must be a finite number >= 0")
+            )
+        for mult_field in ("prop_tree_multiplier", "prop_rock_multiplier", "prop_bush_multiplier"):
+            mult_val = getattr(junction, mult_field)
+            if not _is_finite_number(mult_val) or float(mult_val) < 0.0:
+                issues.append(
+                    ValidationIssue("invalid_prop_multiplier", f"{path}.{mult_field}", "must be a finite number >= 0")
+                )
+        if junction.floor_undulation_hu is not None and (
+            not _is_finite_number(junction.floor_undulation_hu) or float(junction.floor_undulation_hu) < 0.0
+        ):
+            issues.append(
+                ValidationIssue("invalid_relief", f"{path}.floor_undulation_hu", "must be None or a finite number >= 0")
             )
     return ids
 
@@ -508,6 +544,18 @@ def _validate_routes(
             issues.append(
                 ValidationIssue("invalid_height_variation", f"{path}.height_variation", "must be a finite number >= 0")
             )
+        for mult_field in ("prop_tree_multiplier", "prop_rock_multiplier", "prop_bush_multiplier"):
+            mult_val = getattr(route, mult_field)
+            if not _is_finite_number(mult_val) or float(mult_val) < 0.0:
+                issues.append(
+                    ValidationIssue("invalid_prop_multiplier", f"{path}.{mult_field}", "must be a finite number >= 0")
+                )
+        if route.floor_undulation_hu is not None and (
+            not _is_finite_number(route.floor_undulation_hu) or float(route.floor_undulation_hu) < 0.0
+        ):
+            issues.append(
+                ValidationIssue("invalid_relief", f"{path}.floor_undulation_hu", "must be None or a finite number >= 0")
+            )
         if route.start_endpoint is not None:
             _validate_endpoint(
                 route.start_endpoint,
@@ -618,6 +666,17 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                 "must be 2 or 3 (Power 4 globally disables VBSP terrain physics compression)",
             )
         )
+    if not isinstance(state.symmetry_mode, SymmetryMode):
+        issues.append(ValidationIssue("invalid_enum", "symmetry_mode", "unsupported symmetry mode"))
+    if not _is_finite_number(state.default_height_variation_hu) or float(state.default_height_variation_hu) < 0.0:
+        issues.append(
+            ValidationIssue(
+                "invalid_height_variation",
+                "default_height_variation_hu",
+                "must be a finite number >= 0",
+            )
+        )
+    _validate_prop_category_models(state.prop_category_models, issues)
     if state.skybox is not None:
         if not isinstance(state.skybox, SkyboxSettings):
             issues.append(ValidationIssue("invalid_type", "skybox", "expected SkyboxSettings or None"))
@@ -803,6 +862,8 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                     issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.strength", "must be a finite number > 0"))
                 if stroke.target_height_hu is not None and not _is_finite_number(stroke.target_height_hu):
                     issues.append(ValidationIssue("invalid_height", f"{s_path}.target_height_hu", "must be a finite number or None"))
+                if not isinstance(stroke.falloff, SculptFalloff):
+                    issues.append(ValidationIssue("invalid_enum", f"{s_path}.falloff", "unsupported sculpt falloff"))
         if settings.heightmap_path is not None and not _is_non_empty_string(settings.heightmap_path):
             issues.append(
                 ValidationIssue(

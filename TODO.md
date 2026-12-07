@@ -74,117 +74,115 @@ Dieses Dokument organisiert alle offenen Punkte aus dem Community-Feedback (**Xi
 
 ---
 
-## Welle 2 — Terrain-, Layout-, Prop-Anpassung, Coast House & Symmetrie-Persistenz
+## Neu sortierte Arbeitspakete (Graphify-basiert, Stand 2026-12-07)
 
-*Ziel: Vollständige Umsetzung von Abschnitt C plus Symmetrie-Persistenz aus Abschnitt D (Xiam-Feedback).*
+*Neuordnung nach `graphify-out/graph.json` (`11.522 Nodes · 43.412 Edges · 0 Import Cycles`): verhindert UI-Doppelarbeit zwischen den alten oberen Inspectoren und der neuen Studio-Kontextleiste, bündelt alle God-Node-Schemaänderungen in einem einzigen Vertrag (AP 1) und schützt große Host-Dateien (`ui/viewport_3d.py`, `ui/map_editor.py`, `ui/main_window.py`, `core/props.py`, `ui/terrain_panel.py`, `ui/tool_options_bar.py`) durch neue schlanke Zielmodule.*
 
-### Phase 2.0 — Schema-Vertrag *(Coordinator vor Fan-out)*
+---
 
-* [ ] Rückwärtskompatible Datenmodell-, Serialization- & Command-Erweiterungen in `core/layout.py`, `core/terrain_settings.py`, `core/project_state.py`, `core/serialization.py` und `core/commands.py`:
-  * [ ] **Symmetrie-Status beim Speichern von Maps/Projekten mitpersistieren:** Aktiven `SymmetryMode` rückwärtskompatibel im `ProjectState` (`core/serialization.py`) speichern.
-  * [ ] Konfigurierbaren Projekt-Default für `Variation` (`height_variation`, z. B. `32 HU`) bei neu angelegten Routen und Junctions/Pads (inkl. Command für „Auf alle anwenden“).
-  * [ ] Pro-Route- & Pro-Junction-Felder für Prop-Multiplikatoren (**Trees**, **Rocks**, **Bushes**) sowie lokale **Floor-Undulation**.
-  * [ ] Projekt-Konfiguration für Prop-Modell-Listen der 5 Kategorien (`tree_small`, `tree`, `rock_medium`, `rock_large`/`cliff_rock`, `bush`) + Sicherstellung der vollen Serialization/Commands für `TerrainSettings.resource_pad_radius_hu`.
+### AP 0 — Baseline-Hygiene *(ABGESCHLOSSEN)*
 
-### Parallele Worker-Tracks (Welle 2)
+* [x] 19 lokale Commits (`0c493b4`) auf `origin/main` pushen.
+* [x] Knowledge Graph via `graphify update .` synchronisieren.
 
-#### Track `2a-props-terrain-core` — Prop-Verteilung, Fels-Skalierung, Pad-Radius & Pro-Route-Core
-* **Owned Files:** `core/props.py`, `core/prop_distribution.py`, `core/prop_zones.py`, `core/terrain/*` (Pad-Radius & lokale Route-/Junction-Floor-Undulation), zugehörige Tests (`tests/test_props.py`, `tests/test_route_tuning.py`).
-* **Nicht anfassen:** `core/structures.py`, `source/prop_catalog.py`, `ui/*`.
+---
+
+### AP 1 — Einheitlicher Schema- & Command-Vertrag *(ABGESCHLOSSEN — Fundament für AP 2 & AP 4)*
+
+* **Owned Files:** `core/project_state.py`, `core/layout.py`, `core/terrain_settings.py`, `core/serialization.py`, `core/commands.py`, `core/layout_tuning_commands.py` *(neu)*, `core/paint_and_zone_commands.py`, `core/validation.py`, `core/terrain/sculpt.py`, `core/terrain/grade_ramp.py`, `core/symmetry/repair.py`, `core/symmetry/quad.py`, `core/__init__.py`, `ui/prop_brush_tool.py`, `tests/test_schema_and_tuning_commands.py`.
 * **Aufgaben:**
-  * [ ] **Clearing-/Pad-Radius von Resource Nodes im Core abstimmen:** `TerrainSettings.resource_pad_radius_hu` (aktuell `512 HU` Max/Default bis ca. `2/3` ≈ `340 HU` als kompaktes Minimum) durchgängig mit Prop-Clearing in `core/props.py` / `core/prop_zones.py` und den Terrain-Generatoren abstimmen.
-  * [ ] **Pro-Route- & Pro-Intersection-Feintuning (Core):** Individuelle Prop-Multiplikatoren (**Trees**, **Rocks**, **Bushes**) in der Prop-Verteilung (`core/props.py`) sowie lokale **Floor-Undulation** pro Route/Junction in `core/terrain/` umsetzen.
-  * [ ] **Fels-Multiplikator (`rock_amount`) hochskalieren (Core):** Dichte-Skalierung für Felsen (`core/props.py`) analog zur früheren Baum-Skalierung anheben, sodass hohe Multiplikatoren spürbar mehr Felsen erzeugen (deterministisch innerhalb des Static-Prop-Budgets).
+  * [x] **Symmetrie-Status beim Speichern von Projekten mitpersistieren:** `ProjectState.symmetry_mode: SymmetryMode = SymmetryMode.OFF` (`SymmetryMode` zyklusfrei in `core/layout.py`, re-exportiert über `core/symmetry/types.py`), rückwärtskompatible Serialization (Default weggelassen) & Command `SetSymmetryMode` außerhalb `generation_inputs`.
+  * [x] **Projekt-Default für `Variation` (`default_height_variation_hu`):** Konfigurierbarer Default (`0.0` rückwärtskompatibel) auf `ProjectState` außerhalb `generation_inputs` inkl. `SetDefaultHeightVariation` & `ApplyHeightVariationToAll` („Auf alle Routen/Junctions anwenden“).
+  * [x] **Pro-Route- & Pro-Junction-Feintuning-Felder:** Rückwärtskompatible Felder auf `Route` & `Junction` (`prop_tree_multiplier`, `prop_rock_multiplier`, `prop_bush_multiplier`, `floor_undulation_hu: float | None = None`) inkl. Validierung, Serialization, `UpdateJunction`, Route-Split (`_split_route`), `AddRouteWithConnections`, `AddSymmetricRouteWithConnections` sowie Symmetrie-Repair (`repair.py`, `quad.py`).
+  * [x] **Prop-Modell-Listen pro Kategorie (5 Kategorien):** `PropCategoryModels` (`PROP_CATEGORY_KEYS`: `tree_small`, `tree`, `rock_medium`, `rock_large` inkl. `cliff_rock`-Auflösung, `bush`) auf `ProjectState` außerhalb `generation_inputs` + Serialization + Validierung gegen `_BANNED_MODEL_PATTERNS` + Command `SetPropCategoryModels`.
+  * [x] **In-Place-Commands für Studio-Inline-Edits:**
+    * `UpdateBuildPlot` in `core/layout_tuning_commands.py` (Radius + Fraktion `faction: Faction | None` inkl. `clear_faction` in einem Undo-Schritt).
+    * `UpdatePropZone` in `core/paint_and_zone_commands.py` (`kind`, `density`, `mix`/`clear_mix`, `points`, `seed_offset` außerhalb `generation_inputs`).
+  * [x] **Sculpt-Pinsel-Falloff-Presets (`SculptFalloff`):** Rückwärtskompatibles Feld `falloff: SculptFalloff = SculptFalloff.SOFT` (`SOFT` | `LINEAR` | `SHARP`) auf `SculptStroke` inkl. deterministischem `sculpt_falloff_weights` in `core/terrain/sculpt.py` & `grade_ramp.py`, Serialization, Validierung, `fix_symmetry` und `build_sculpt_strokes_symmetric`.
+  * [x] **Verifikation:** `Resource.value_multiplier` & `TerrainSettings.resource_pad_radius_hu` Roundtrip-Parität abgesichert; `core/`-Purity-Check 0 Verstöße; `pytest -n 8 -q` → **2109 passed, 4 skipped, 0 failed**.
 
-#### Track `2b-prop-category-picker` — Prop-Modell-Auswahl pro Kategorie
-* **Owned Files:** `source/prop_catalog.py`, `ui/prop_picker_dialog.py`, `ui/prop_categories_dialog.py` *(neu, eigenständig)*, zugehörige Tests (`tests/test_prop_categories.py`).
-* **Nicht anfassen:** `core/props.py`, `core/structures.py`, `ui/terrain_panel.py`, `ui/inspector_ui.py`, `ui/main_window.py`.
+---
+
+### AP 2 — Einheitliche Studio-Kontextleiste & Auswahl-UX *(nach AP 1 — verhindert UI-Doppelarbeit vor AP 4)*
+
+* **Owned Files:** `ui/selection_context_bar.py` *(neu, < 800 Z.)*, `ui/tool_options_bar.py` *(entschlacken)*, `ui/inspector_ui.py`, `ui/project_controller.py`, `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/main_window.py`, zugehörige Tests (`tests/test_selection_context_bar.py`, bestehende Inspector-/Tool-Bar-Tests).
 * **Aufgaben:**
-  * [ ] **Prop-Modell-Auswahl pro Kategorie (analog zur Texturauswahl):** Konfigurierbare Modell-Listen (via 3D-VPK-Picker + Reset auf Biom-Default) für die automatische Bestückung der 5 Kategorien **Small Trees** (`tree_small`), **Large Trees** (`tree`), **Small Rocks** (`rock_medium`), **Large Rocks** (`rock_large` / `cliff_rock`) und **Bushes** (`bush`) umsetzen — unter strikter Beibehaltung der Sperrliste für kaputte VPK-Modelle (`BANNED_PROP_MODEL_SUBSTRINGS` / `$ssbump` Skin 0).
+  * [ ] **Obere & untere Auswahl-Leisten komplett vereinen:** Auswahl-Sektion aus `ui/tool_options_bar.py` in eigenes Modul `ui/selection_context_bar.py` extrahieren und alle 4 oberen Inspectoren (`RouteInspector`, `JunctionInspector`, `ResourceInspector`, `BaseInspector`) vollständig in die untere angedockte Studio-Kontextleiste integrieren (kein Viewport-Springen oben mehr).
+  * [ ] **`Resource.value_multiplier` im UI editierbar machen:** Direkt in der Auswahlleiste für 2D & 3D inkl. Symmetrie und Undo/Redo zugänglich machen.
+  * [ ] **Inline-Edit für ausgewählte `BuildPlot`s & `PropZone`s:** Bei `BuildPlot` direkt neben `Delete` einen `Radius`-Scrubber + Fraktions-Switch (`Auto | BE | NF`); bei `PropZone` direkt Zonen-Typ (`Forest | Bush | Rock | Exclusion`), `Mix…` und `Density`-Scrubber editierbar machen.
+  * [ ] **Kontext-Quick-Actions neben `Delete`:** Kompakte Studio-Buttons für ausgewählte Objekte: **`Duplicate`**, **`Mirror / Sync Sym`** und **`Focus Camera (F)`** (in 3D zum ausgewählten Objekt fliegen).
+  * [ ] **Sculpt-Falloff-Presets im UI:** Segment-Toggle (`Soft | Linear | Sharp`) neben `Size`/`Height` in der Sculpt-Sektion verdrahten.
+  * [ ] **Symmetrie-Status beim Laden automatisch wiederherstellen:** Persistierten `ProjectState.symmetry_mode` beim Öffnen im 2D- und 3D-Editor automatisch aktivieren & bei Änderung mitpersistieren.
 
-#### Track `2c-coast-house` — „Coast House“-Prefab / Hütten-Set
-* **Owned Files:** `core/structures.py`, `core/structure_collision.py`, `source/structures_vmf.py`, `source/minimap_overview.py`, `ui/structure_tool.py`, zugehörige Tests (`tests/test_coast_house.py`).
-* **Nicht anfassen:** `core/props.py`, `ui/inspector_ui.py`, `ui/terrain_panel.py`, `ui/main_window.py`.
+---
+
+### AP 3 — Gepinntes, skalierbares Minimap-Panel rechts *(sofort parallel zu AP 1 / AP 5 / AP 6 — nur 1 Aufrufer)*
+
+* **Owned Files:** `ui/minimap_dock.py` *(neu)*, `ui/terrain_panel.py` *(Widget-Auslagerung)*, `ui/main_window.py` *(Dock/Splitter-Layout — nicht parallel mit AP 2 bearbeiten)*, zugehörige Tests (`tests/test_minimap_dock.py`).
+* **Aufgaben:**
+  * [ ] `MinimapPreviewWidget` aus dem scrollbaren Terrain-Tab lösen und als eigenes, dauerhaft sichtbares, frei skalierbares Panel rechts (z. B. `QSplitter` / `QDockWidget`) umsetzen — gepinnt beim Scrollen durch Parameter, inkl. Expert-Modus und sauberer Windows-/Linux-DPI-Skalierung.
+
+---
+
+### AP 4 — Terrain-, Route- & Prop-Feintuning *(nach AP 1 & AP 2; ideal auch nach AP 3)*
+
+#### Track `4a-props-terrain-tuning` — Pad-Radius, Default-Variation, Pro-Route-Core/UI & Fels-Skalierung
+* **Owned Files:** `core/prop_tuning.py` *(neu, hält `core/props.py` schlank)*, `core/props.py`, `core/prop_distribution.py`, `core/prop_zones.py`, `core/terrain/road.py`, `ui/selection_context_bar.py`, `ui/terrain_panel.py`, `ui/simple_mode.py`, `ui/project_controller.py`, zugehörige Tests (`tests/test_route_tuning.py`, `tests/test_props.py`).
+* **Aufgaben:**
+  * [ ] **Clearing-/Pad-Radius von Resource Nodes (`resource_pad_radius_hu`):** `340–512 HU` konsistent in `core/prop_zones.py` abstimmen (alle 5 Generatoren & `core/props.py` nutzen es bereits) und als Parameter in `ui/terrain_panel.py` / `ui/simple_mode.py` freischalten.
+  * [ ] **Projekt-Default für `Variation` (`default_height_variation_hu`):** Im Terrain-/Layout-UI konfigurierbar machen, automatisch auf neu angelegte Routen & Junctions anwenden + Button „Auf alle anwenden“.
+  * [ ] **Pro-Route- & Pro-Junction-Feintuning (Core + Auswahlleiste):** Individuelle Prop-Multiplikatoren (**Trees**, **Rocks**, **Bushes**) in `core/prop_tuning.py` / `core/props.py` sowie lokale **Floor-Undulation** entlang Routen/Junctions in `core/terrain/road.py` umsetzen und kompakt in `ui/selection_context_bar.py` (mit klarer Abgrenzung zu globaler `Floor undulation` vs. lokaler `Variation`) anbieten.
+  * [ ] **Fels-Multiplikator (`rock_amount`) hochskalieren (Core + UI):** Dichte-Skalierung in `core/props.py` sowie Slider-Obergrenze in `ui/terrain_panel.py` und `ui/simple_mode.py` analog zu Bäumen anheben (deterministisch unter dem Static-Prop-Limit).
+
+#### Track `4b-prop-category-picker` — Prop-Modell-Auswahl pro Kategorie *(parallel zu 4a)*
+* **Owned Files:** `source/prop_catalog.py`, `ui/prop_picker_dialog.py`, `ui/prop_categories_dialog.py` *(neu, eigenständig)*, Verdrahtung in `source/empires_starter.py`, `source/preview_assets.py` & `ui/terrain_panel.py`, zugehörige Tests (`tests/test_prop_categories.py`).
+* **Aufgaben:**
+  * [ ] **Prop-Modell-Auswahl pro Kategorie (analog zur Texturauswahl):** Konfigurierbare Modell-Listen (via 3D-VPK-Picker + Reset auf Biom-Default) für **Small Trees** (`tree_small`), **Large Trees** (`tree`), **Small Rocks** (`rock_medium`), **Large Rocks** (`rock_large` / `cliff_rock`) und **Bushes** (`bush`) — unter strikter Beibehaltung der Sperrliste (`BANNED_PROP_MODEL_SUBSTRINGS` / `$ssbump` Skin 0) und voller `Preview = Export`-Parität.
+
+---
+
+### AP 5 — Interaktive Taktik- & Analyse-Overlays 2D/3D *(unabhängig von AP 1–4; 2 parallele Tracks)*
+
+#### Track `5a-building-visualizer` — Interaktiver „Building Visualizer“ (2D & 3D)
+* **Owned Files:** `core/analysis/building_visualizer.py` *(neu, pure Core auf Basis `core/analysis/footprints.py`)*, `ui/building_visualizer_tool.py` *(neu, 2D-/3D-Overlay-Renderer + Auswahl-/Rotations-Steuerung)*, dünne Hooks in `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/main_window.py`, zugehörige Tests (`tests/test_building_visualizer.py`).
+* **Aufgaben:**
+  * [ ] Visuelles Platzierungs-Vorschau-Werkzeug für Empires-Gebäude (Vehicle Factory, Barracks, Refinery, Radar, Armory, Repair Pad, Turrets für BE & NF auf Basis der realen VPK-Kollisionshüllen in `core/analysis/footprints.py` + `scripts/buildings.txt`): drehbarer Maus-Ghost mit Live-Feedback (Grün/Rot) für Hangneigung, Clearance, Routen, Wasser und Hindernisse.
+
+#### Track `5b-artillery-range-finder` — Artillery Range Finder (2D & 3D)
+* **Owned Files:** `core/analysis/artillery_range.py` *(neu, pure Core-Ballistik)*, `ui/artillery_range_tool.py` *(neu, 2D-/3D-Kreis-/Label-Renderer + Pin-/Toggle-State)*, dünne Hooks in `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/main_window.py`, zugehörige Tests (`tests/test_artillery_range.py`).
+* **Aufgaben:**
+  * [ ] Interaktives Overlay-Tool, das am Mauszeiger (und optional fixierbar) 4 beschriftete Reichweitenkreise für alle 4 Empires-Artilleriegeschütze einblendet — berechnet aus realen Empires-VPK-Werten (`scripts/vehicle_weapons.txt`: Small `Speed 2200 / Gravity 0.8`, Medium `2400 / 0.7`, HE `2600 / 0.7`, Ranged `2800 / 0.6`; **vor Implementierung `sv_gravity` und maximalen Rohrwinkel aus `*_artillerytank.txt` gegenprüfen**).
+
+---
+
+### AP 6 — „Coast House“-Prefab / Hütten-Set *(unabhängig von AP 1–5)*
+
+* **Owned Files:** `core/structures_buildings.py` *(neu, da `core/structures.py` bereits 922 Z. hat)*, `core/structures.py`, `core/structure_collision.py`, `source/structures_vmf.py`, `source/minimap_overview.py`, `ui/structure_tool.py`, zugehörige Tests (`tests/test_coast_house.py`).
 * **Aufgaben:**
   * [ ] **„Coast House“ als Option fürs Canyon-/Coast-Biom *(Asset-Hinweis)*:**
     * *Befund aus den Empires-VPKs & `emp_coast.bsp`:* Es existiert kein einzelnes fertiges `coast_house.mdl`; die Küstenhäuser auf `emp_coast` bestehen aus Brush-Geometrie + einzelnen HL2-Fensterprops (`woodwall030b_window03a.mdl` u. a.), während `models_dir.vpk` modulare Holzhütten-Teile (`models/common/props_foliage/lake/cabin_*` + `roof_*`) enthält.
-    * [ ] Als machbare Umsetzung ein parametrisches `func_detail`-**Coast-House-Prefab** im `emp_coast`-Stil (`core/structures.py` / `source/structures_vmf.py`) und/oder ein zusammengesetztes `lake/cabin_*`-Hütten-Set als platzierbare Option ergänzen (inkl. Kollision, 3D-Vorschau & Minimap).
-
-#### Track `2d-inspector-terrain-ui` — Inspector-, Terrain- & Simple-Mode-UI + Symmetrie-Restore
-* **Owned Files:** `ui/inspector_ui.py`, `ui/terrain_panel.py`, `ui/simple_mode.py`, `ui/project_controller.py`, `ui/main_window.py`, zugehörige Tests (`tests/test_inspector_and_terrain_ui.py`).
-* **Nicht anfassen:** `core/props.py`, `core/structures.py`, `source/prop_catalog.py`, `ui/prop_picker_dialog.py`.
-* **Aufgaben:**
-  * [ ] **Resource-Node-Wert im UI editierbar machen:** `Resource.value_multiplier` (bzw. resultierendes `ResourcesSecond`, bereits in `core/layout.py`, `core/serialization.py`, `ui/project_controller.py` und `source/empires_starter.py` vorhanden) im `ResourceInspector` (`ui/inspector_ui.py`) für 2D & 3D inkl. Symmetrie und Undo/Redo zugänglich machen.
-  * [ ] **Clearing-/Pad-Radius von Resource Nodes als Parameter im UI freischalten:** `TerrainSettings.resource_pad_radius_hu` (`512 HU` Max/Default bis ca. `340 HU` Minimum) im Terrain-UI anbieten.
-  * [ ] **Standardwert für `Variation` (`height_variation`) im UI & Controller verdrahten:** Einstellbaren Projekt-Default (z. B. `32 HU`) für neu angelegte Routen & Junctions/Pads + optional „Auf alle anwenden“ umsetzen.
-  * [ ] **Pro-Route- & Pro-Intersection-UI ergänzen:** Individuelle Prop-Multiplikatoren (**Trees**, **Rocks**, **Bushes**) und lokale **Floor-Undulation** in den Inspectoren ergänzen — inkl. klarer Benennung/Tooltip zur Abgrenzung von globaler `Floor undulation` und lokaler `Variation`.
-  * [ ] **Fels-Multiplikator (`rock_amount`) im UI hochskalieren:** Obergrenze/Slider in `ui/terrain_panel.py` und `ui/simple_mode.py` analog zur Baum-Skalierung anheben.
-  * [ ] **Symmetrie-Status beim Laden wiederherstellen:** Persistierten `SymmetryMode` beim Öffnen im 2D- und 3D-Editor automatisch wiederherstellen.
-
-### Phase 2.2 — Integration & Verifikation *(Coordinator + `@verifier`)*
-
-* [ ] Nach Merge von `2a`–`2d`: Prop-Kategorien-Dialog (`2b`) im Terrain-/Prop-UI verdrahten und in `core/props.py` / `source/empires_starter.py` anbinden; Coast-House-Option (`2c`) im Struktur-Menü prüfen.
-* [ ] `@verifier`: Diff-Review, `core/`-Purity-Check, `pytest -n 8 -q` grün, `ui.app --smoke-check` & `tools/release_smoke.py` prüfen.
+    * [ ] Parametrisches `func_detail`-**Coast-House-Prefab** im `emp_coast`-Stil und/oder zusammengesetztes `lake/cabin_*`-Hütten-Set als platzierbare Option ergänzen (inkl. Playtest-/Rush-Kollision, 3D-Vorschau, Minimap & VMF-Export).
 
 ---
 
-## Welle 3 — Editor-UX & Interaktive Analyse-Werkzeuge
+### AP 7 — Gebündeltes Ingame-QA-Gate (DX9 HDR) *(nach AP 4 & AP 6)*
 
-*Ziel: Die 3 unabhängigen UX-/Overlay-Werkzeuge aus Abschnitt D (Xiam-Feedback) — nahezu 100 % parallelisierbar.*
-
-### Parallele Worker-Tracks (Welle 3)
-
-#### Track `3a-minimap-panel` — Gepinntes, skalierbares Minimap-Panel rechts
-* **Owned Files:** `ui/minimap_dock.py` *(neu)*, `ui/terrain_panel.py` *(Widget-Auslagerung)*, `ui/main_window.py` *(in Welle 3 exklusiv für Dock/Splitter-Layout)*, zugehörige Tests (`tests/test_minimap_dock.py`).
-* **Nicht anfassen:** `core/analysis/*`, `ui/map_editor.py`, `ui/viewport_3d.py`.
 * **Aufgaben:**
-  * [ ] **Minimap als eigenes, gepinntes & skalierbares Panel rechts:** `MinimapPreviewWidget` aus dem scrollbaren Terrain-Tab lösen und als eigenes, dauerhaft sichtbares Panel (z. B. `QSplitter` / `QDockWidget` rechts) umsetzen, das beim Scrollen durch Parameter gepinnt bleibt und frei in der Größe veränderbar ist (inkl. Expert-Modus, sauber bei Windows- & Linux-DPI-Skalierung).
-
-#### Track `3b-building-visualizer` — Interaktiver „Building Visualizer“ (2D & 3D)
-* **Owned Files:** `core/analysis/building_visualizer.py` *(neu, pure Core auf Basis `core/analysis/footprints.py`)*, `ui/building_visualizer_tool.py` *(neu, eigenständige 2D-/3D-Overlay-Renderer + Auswahl-/Rotations-Steuerung)*, zugehörige Tests (`tests/test_building_visualizer.py`).
-* **Nicht anfassen:** `ui/main_window.py`, `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/terrain_panel.py`.
-* **Aufgaben:**
-  * [ ] **Interaktiver „Building Visualizer“ (2D & 3D):** Visuelles Platzierungs-Vorschau-Werkzeug zur Passformprüfung von Empires-Gebäuden (Vehicle Factory, Barracks, Refinery, Radar, Armory, Repair Pad, Turrets für BE & NF auf Basis der realen VPK-Kollisionshüllen in `core/analysis/footprints.py` + `scripts/buildings.txt`): drehbarer Maus-Ghost mit Live-Feedback (Grün/Rot) für Hangneigung, Clearance, Routen, Wasser und Hindernisse — mit sauberem Hook-Interface für Phase 3.2.
-
-#### Track `3c-artillery-range-finder` — Artillery Range Finder (2D & 3D)
-* **Owned Files:** `core/analysis/artillery_range.py` *(neu, pure Core-Ballistik)*, `ui/artillery_range_tool.py` *(neu, eigenständige 2D-/3D-Kreis-/Label-Renderer + Pin-/Toggle-State)*, zugehörige Tests (`tests/test_artillery_range.py`).
-* **Nicht anfassen:** `ui/main_window.py`, `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/terrain_panel.py`.
-* **Aufgaben:**
-  * [ ] **Artillery Range Finder (2D & 3D):** Interaktives Overlay-Tool, das am Mauszeiger (und optional fixierbar) 4 beschriftete Reichweitenkreise für alle 4 Empires-Artilleriegeschütze einblendet — berechnet aus den realen Empires-VPK-Werten (`scripts/vehicle_weapons.txt`: Small `Speed 2200 / Gravity 0.8`, Medium `2400 / 0.7`, HE `2600 / 0.7`, Ranged `2800 / 0.6`; **vor Implementierung `sv_gravity` und maximalen Rohrwinkel aus `*_artillerytank.txt` gegenprüfen**) — mit sauberem Hook-Interface für Phase 3.2.
-
-### Phase 3.2 — Integration & Verifikation *(Coordinator + `@verifier`)*
-
-* [ ] Nach Merge von `3a`–`3c`: `building_visualizer_tool` und `artillery_range_tool` minimal-invasiv in `ui/map_editor.py`, `ui/viewport_3d.py` und `ui/main_window.py` einhängen (Toolbar/Menü-Toggles, Maus-Events, 2D- & 3D-Paint-Hooks).
-* [ ] `@verifier`: Diff-Review, `core/`-Purity-Check, `pytest -n 8 -q` grün, `ui.app --smoke-check` & 2D/3D-Smoke-Checks.
+  * [ ] **Ein** sequenzieller Wine/Gamescope-Compile- & In-Game-Check (`tools/capture_map_views.py`):
+    * Expertenmodus im Spiel prüfen (offener Punkt aus `HANDOFF.md` Abschnitt 4).
+    * Coast House, Kategorie-Props, hochskaliertes `rock_amount` und Pro-Route-Tuning in Empires DX9 HDR visuell abnehmen.
+  * [ ] Optional auf dem finalen Stand: Bot-Match / `check_nav` ausführen.
 
 ---
 
-## Welle 4 (Optional) — Machbare Alternativen zu Architektur-Grenzen (Gazyi & Сталь)
+### AP 8 (Optional) — Erweiterungs-Backlog / Machbare Alternativen (Gazyi & Сталь)
 
-*Ziel: Die 5 verbliebenen optionalen Ausbaustufen aus dem früheren Community-Feedback, ebenfalls in konfliktfreie Tracks aufgeteilt.*
+*Alle 4 Tracks sind einzeln ziehbar und untereinander konfliktfrei:*
 
-### Parallele Worker-Tracks (Welle 4)
-
-#### Track `4a-structures-and-cliff-blocks` — Weitere `func_detail`-Prefabs & Klippen-Überhänge
-* **Owned Files:** `core/structures.py`, `core/structure_collision.py`, `source/structures_vmf.py`, `ui/structure_tool.py`, zugehörige Tests.
-* **Aufgaben:**
-  * [ ] Weitere parametrische `func_detail`-Struktur-Prefabs ergänzen (z. B. Treppen-/Rampen-Plattformen, Deckungsmauern-Varianten, Wachtürme und Sandsack-Stellungen ergänzend zu `Bridge`, `Bunker`, `Retaining Wall`).
-  * [ ] Optionale, in die Klippenwand eingebettete `func_detail`-Felsblöcke / Stützmauer-Segmente für lokale Überhänge ohne Aufbrechen des genähten Terrain-Heightfields.
-
-#### Track `4b-func-instance-workflow` — Hammer++-Arbeitsteilung via `func_instance`
-* **Owned Files:** `source/vmf_instance.py` *(neu)*, `source/vmf_scene/*`, `core/scene/*`, zugehörige Tests.
-* **Aufgaben:**
-  * [ ] Optionalen `func_instance`-Sub-VMF-Export/-Import-Workflow für saubere Arbeitsteilung zwischen Mapire und Hammer++ ausbauen.
-
-#### Track `4c-multi-heightmap-stack` — Formularbasierter Multi-Heightmap-Layer-Stack
-* **Owned Files:** `core/terrain/heightmap_layers.py` *(neu)*, `core/terrain/custom_heightmap.py`, `core/terrain/generator.py`, `core/terrain_settings.py`, `core/serialization.py`, zugehörige Tests.
-* **Aufgaben:**
-  * [ ] Schlanken, formularbasierten Multi-Heightmap-Layer-Stack (`Add` / `Multiply` / `Max` / `Mask`-Blend einer zweiten Detail-Heightmap ohne Node-Graph-UI) ergänzen.
-
-#### Track `4d-deco-disp-evaluation` — Research-Spike: Kollisionsfreie Deko-Displacements
-* **Owned Files:** Read-only Spike + dokumentierte Bewertung / Prototyp-Test (`tests/test_deco_displacement_spike.py`), kein Eingriff in den Standard-Export ohne Freigabe.
-* **Aufgaben:**
-  * [ ] Lokale hochauflösende Deko-Displacements ohne Physik-Kollision (`flags = 14`) kombiniert mit darunterliegenden `toolsplayerclip`-Brushes als spätere Option evaluieren (inkl. VBSP-`LUMP_PHYSDISP`-Verifikation).
+* **Track `8a-structures-and-cliff-blocks` *(nach AP 6)*:** Weitere parametrische `func_detail`-Struktur-Prefabs (Treppen-/Rampen-Plattformen, Deckungsmauern-Varianten, Wachtürme, Sandsack-Stellungen) sowie optionale in die Klippenwand eingebettete `func_detail`-Felsblöcke / Stützmauer-Segmente für lokale Überhänge (`core/structures_buildings.py`, `core/structure_collision.py`, `source/structures_vmf.py`, `ui/structure_tool.py`).
+* **Track `8b-func-instance-workflow`:** Optionaler `func_instance`-Sub-VMF-Export/-Import-Workflow für saubere Arbeitsteilung zwischen Mapire und Hammer++ (`source/vmf_instance.py`, `source/vmf_scene/*`, `core/scene/*`).
+* **Track `8c-multi-heightmap-stack`:** Schlanker, formularbasierter Multi-Heightmap-Layer-Stack (`Add` / `Multiply` / `Max` / `Mask`-Blend einer zweiten Detail-Heightmap ohne Node-Graph-UI: `core/terrain/heightmap_layers.py`, `core/terrain/custom_heightmap.py`, `core/terrain/generator.py`).
+* **Track `8d-deco-disp-evaluation`:** Read-only Research-Spike zu lokalen hochauflösenden Deko-Displacements ohne Physik-Kollision (`flags = 14`) kombiniert mit `toolsplayerclip`-Brushes inkl. VBSP-`LUMP_PHYSDISP`-Verifikation (`tests/test_deco_displacement_spike.py`).
 
 ---
 

@@ -13,9 +13,26 @@ from typing import Sequence
 import numpy as np
 
 from ..layout import Point2D
-from ..terrain_settings import SculptKind, SculptStroke
+from ..terrain_settings import SculptFalloff, SculptKind, SculptStroke
 from .cliff_escarpment import apply_cliff_stroke
 from .grade_ramp import apply_ramp_stroke, apply_ramp_strokes_batch, apply_roughen_stroke
+
+
+def sculpt_falloff_weights(norm: np.ndarray, falloff: SculptFalloff = SculptFalloff.SOFT) -> np.ndarray:
+    """Compute radial brush weights in ``[0, 1]`` for normalized distance ``norm`` in ``[0, 1]``.
+
+    - ``SOFT``: smooth C1 bell ``(1 - r^2)^2`` (bit-identical to legacy sculpt falloff).
+    - ``LINEAR``: straight cone ``1 - r``.
+    - ``SHARP``: full-strength core up to ``0.70 * R`` with C1 smoothstep rim drop to 0 at ``R``.
+    """
+
+    clamped = np.clip(norm, 0.0, 1.0)
+    if falloff is SculptFalloff.LINEAR:
+        return 1.0 - clamped
+    if falloff is SculptFalloff.SHARP:
+        t = np.clip((1.0 - clamped) / 0.30, 0.0, 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    return (1.0 - clamped * clamped) ** 2
 
 
 def _distance_to_polyline(
@@ -145,8 +162,7 @@ def apply_sculpt_stroke(
 
     dist = _distance_to_polyline(xx, yy, stroke.points)
     norm = np.clip(dist / radius, 0.0, 1.0)
-    # Smooth C1 radial falloff: 1 at center, 0 at radius, flat derivative at both ends.
-    falloff = (1.0 - norm * norm) ** 2
+    falloff = sculpt_falloff_weights(norm, stroke.falloff)
     if not np.any(falloff > 0.0):
         return result
 
@@ -170,13 +186,22 @@ def apply_sculpt_stroke(
     elif stroke.kind is SculptKind.CLIFF:
         return apply_cliff_stroke(result, world_width_hu, world_height_hu, stroke)
     elif stroke.kind is SculptKind.PLATEAU:
-        inner_radius = radius * 0.62
+        if stroke.falloff is SculptFalloff.SHARP:
+            inner_radius = radius * 0.84
+        elif stroke.falloff is SculptFalloff.LINEAR:
+            inner_radius = radius * 0.72
+        else:
+            inner_radius = radius * 0.62
         ramp_width = max(radius - inner_radius, 1e-6)
         ramp_t = np.clip(1.0 - (dist - inner_radius) / ramp_width, 0.0, 1.0)
+        if stroke.falloff is SculptFalloff.LINEAR:
+            outer_curve = ramp_t
+        else:
+            outer_curve = ramp_t * ramp_t * ramp_t * (ramp_t * (6.0 * ramp_t - 15.0) + 10.0)
         plat_falloff = np.where(
             dist <= inner_radius,
             1.0,
-            ramp_t * ramp_t * ramp_t * (ramp_t * (6.0 * ramp_t - 15.0) + 10.0),
+            outer_curve,
         )
         target = (
             float(stroke.target_height_hu)
@@ -195,6 +220,7 @@ def _is_symmetric_ramp_partner(a: SculptStroke, b: SculptStroke, eps: float = 1e
         or abs(a.radius_hu - b.radius_hu) > 1e-6
         or abs(a.strength - b.strength) > 1e-6
         or a.target_height_hu != b.target_height_hu
+        or a.falloff is not b.falloff
     ):
         return False
     for sx, sy in ((-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0)):
@@ -234,9 +260,11 @@ def apply_sculpt_strokes(
 
 
 __all__ = [
+    "SculptFalloff",
     "SculptKind",
     "SculptStroke",
     "apply_sculpt_stroke",
     "apply_sculpt_strokes",
     "plateau_target_height_hu",
+    "sculpt_falloff_weights",
 ]

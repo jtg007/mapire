@@ -396,33 +396,82 @@ def _fix_symmetry_single(
             return partner_orig.value_multiplier, partner_orig.barracks_spot, float(partner_orig.base_height)
         return 1.0, None, 0.0
 
-    def _junction_meta(jid: str, pt: Point2D) -> tuple[float, float | None, float]:
+    def _avg_optional(a: float | None, b: float | None) -> float | None:
+        if a is not None and b is not None:
+            return 0.5 * (float(a) + float(b))
+        if a is not None:
+            return float(a)
+        if b is not None:
+            return float(b)
+        return None
+
+    def _junction_meta(
+        jid: str, pt: Point2D
+    ) -> tuple[float, float | None, float, float, float, float, float | None]:
         orig = orig_junc_by_id.get(jid)
         partner_key = node_partner.get((EndpointKind.JUNCTION, jid))
         partner_orig = orig_junc_by_id.get(partner_key[1]) if partner_key is not None else None
         if is_mirror_one:
             side = _side_sign(pt, mode, source_base, target_base, source_faction, axis_tol)
             if side >= 0 and orig is not None:
-                return float(orig.base_height), orig.radius, float(orig.height_variation)
+                return (
+                    float(orig.base_height),
+                    orig.radius,
+                    float(orig.height_variation),
+                    float(orig.prop_tree_multiplier),
+                    float(orig.prop_rock_multiplier),
+                    float(orig.prop_bush_multiplier),
+                    orig.floor_undulation_hu,
+                )
             if side < 0 and partner_orig is not None:
-                return float(partner_orig.base_height), partner_orig.radius, float(partner_orig.height_variation)
+                return (
+                    float(partner_orig.base_height),
+                    partner_orig.radius,
+                    float(partner_orig.height_variation),
+                    float(partner_orig.prop_tree_multiplier),
+                    float(partner_orig.prop_rock_multiplier),
+                    float(partner_orig.prop_bush_multiplier),
+                    partner_orig.floor_undulation_hu,
+                )
         if orig is not None and partner_orig is not None and partner_orig.junction_id != orig.junction_id:
-            avg_bh = 0.5 * (float(orig.base_height) + float(partner_orig.base_height))
-            avg_hv = 0.5 * (float(orig.height_variation) + float(partner_orig.height_variation))
-            if orig.radius is not None and partner_orig.radius is not None:
-                avg_r: float | None = 0.5 * (float(orig.radius) + float(partner_orig.radius))
-            elif orig.radius is not None:
-                avg_r = float(orig.radius)
-            elif partner_orig.radius is not None:
-                avg_r = float(partner_orig.radius)
-            else:
-                avg_r = None
-            return avg_bh, avg_r, avg_hv
+            return (
+                0.5 * (float(orig.base_height) + float(partner_orig.base_height)),
+                _avg_optional(orig.radius, partner_orig.radius),
+                0.5 * (float(orig.height_variation) + float(partner_orig.height_variation)),
+                0.5 * (float(orig.prop_tree_multiplier) + float(partner_orig.prop_tree_multiplier)),
+                0.5 * (float(orig.prop_rock_multiplier) + float(partner_orig.prop_rock_multiplier)),
+                0.5 * (float(orig.prop_bush_multiplier) + float(partner_orig.prop_bush_multiplier)),
+                _avg_optional(orig.floor_undulation_hu, partner_orig.floor_undulation_hu),
+            )
         if orig is not None:
-            return float(orig.base_height), orig.radius, float(orig.height_variation)
+            return (
+                float(orig.base_height),
+                orig.radius,
+                float(orig.height_variation),
+                float(orig.prop_tree_multiplier),
+                float(orig.prop_rock_multiplier),
+                float(orig.prop_bush_multiplier),
+                orig.floor_undulation_hu,
+            )
         if partner_orig is not None:
-            return float(partner_orig.base_height), partner_orig.radius, float(partner_orig.height_variation)
-        return 0.0, None, 0.0
+            return (
+                float(partner_orig.base_height),
+                partner_orig.radius,
+                float(partner_orig.height_variation),
+                float(partner_orig.prop_tree_multiplier),
+                float(partner_orig.prop_rock_multiplier),
+                float(partner_orig.prop_bush_multiplier),
+                partner_orig.floor_undulation_hu,
+            )
+        return 0.0, None, 0.0, 1.0, 1.0, 1.0, None
+
+    def _route_tuning(route: Route) -> dict[str, object]:
+        return {
+            "prop_tree_multiplier": route.prop_tree_multiplier,
+            "prop_rock_multiplier": route.prop_rock_multiplier,
+            "prop_bush_multiplier": route.prop_bush_multiplier,
+            "floor_undulation_hu": route.floor_undulation_hu,
+        }
 
     new_resources = tuple(
         Resource(
@@ -444,6 +493,10 @@ def _fix_symmetry_single(
             base_height=meta[0],
             radius=meta[1],
             height_variation=meta[2],
+            prop_tree_multiplier=meta[3],
+            prop_rock_multiplier=meta[4],
+            prop_bush_multiplier=meta[5],
+            floor_undulation_hu=meta[6],
         )
         for jid, pt in sorted(junc_nodes, key=lambda x: x[0])
         for meta in (_junction_meta(jid, pt),)
@@ -485,6 +538,7 @@ def _fix_symmetry_single(
                             r.end_endpoint,
                             None,
                             height_variation=r.height_variation,
+                            **_route_tuning(r),
                         )
                     )
                     routes_self_sym += 1
@@ -505,6 +559,7 @@ def _fix_symmetry_single(
                             r.end_endpoint,
                             cp,
                             height_variation=r.height_variation,
+                            **_route_tuning(r),
                         )
                     )
                     ps = node_partner.get(s_key) if s_key else None
@@ -525,6 +580,7 @@ def _fix_symmetry_single(
                                 mir_end,
                                 mir_cp,
                                 height_variation=r.height_variation,
+                                **_route_tuning(r),
                             )
                         )
                         routes_mirrored += 1
@@ -556,6 +612,7 @@ def _fix_symmetry_single(
                             r.end_endpoint,
                             None,
                             height_variation=r.height_variation,
+                            **_route_tuning(r),
                         )
                     )
                     routes_self_sym += 1
@@ -576,6 +633,7 @@ def _fix_symmetry_single(
                                 r.end_endpoint,
                                 cp_a,
                                 height_variation=r.height_variation,
+                                **_route_tuning(r),
                             )
                         )
                         mir_id = _next_id("route-sym", used_node_route_ids)
@@ -591,6 +649,7 @@ def _fix_symmetry_single(
                                 r.end_endpoint,
                                 mir_cp,
                                 height_variation=r.height_variation,
+                                **_route_tuning(r),
                             )
                         )
                         routes_mirrored += 1
@@ -623,6 +682,7 @@ def _fix_symmetry_single(
                         r.end_endpoint,
                         cp_a,
                         height_variation=r.height_variation,
+                        **_route_tuning(r),
                     )
                 )
                 mir_id = _next_id("route-sym", used_node_route_ids)
@@ -638,6 +698,7 @@ def _fix_symmetry_single(
                         RouteEndpoint(pe_key[0], pe_key[1]),
                         mir_cp,
                         height_variation=r.height_variation,
+                        **_route_tuning(r),
                     )
                 )
                 routes_mirrored += 1
@@ -671,6 +732,7 @@ def _fix_symmetry_single(
                             RouteEndpoint(partner_key[0], partner_key[1]),
                             None,
                             height_variation=r.height_variation,
+                            **_route_tuning(r),
                         )
                     )
                     routes_self_sym += 1
@@ -718,6 +780,7 @@ def _fix_symmetry_single(
                     r.end_endpoint,
                     new_cp,
                     height_variation=r.height_variation,
+                    **_route_tuning(r),
                 )
             )
 
@@ -745,6 +808,10 @@ def _fix_symmetry_single(
             )
             avg_width = 0.5 * (float(ra.width_hu) + float(rb.width_hu))
             avg_hv = 0.5 * (float(ra.height_variation) + float(rb.height_variation))
+            avg_tree_m = 0.5 * (float(ra.prop_tree_multiplier) + float(rb.prop_tree_multiplier))
+            avg_rock_m = 0.5 * (float(ra.prop_rock_multiplier) + float(rb.prop_rock_multiplier))
+            avg_bush_m = 0.5 * (float(ra.prop_bush_multiplier) + float(rb.prop_bush_multiplier))
+            avg_undul = _avg_optional(ra.floor_undulation_hu, rb.floor_undulation_hu)
             unified_type = RouteType.MAIN if (ra.route_type is RouteType.MAIN or rb.route_type is RouteType.MAIN) else RouteType.SIDE
 
             shift_a = _curve_max_distance(ra.points, new_pts_a)
@@ -754,6 +821,11 @@ def _fix_symmetry_single(
                 or shift_b > _SYMMETRY_TOL_HU
                 or abs(ra.width_hu - avg_width) > _SYMMETRY_TOL_HU
                 or abs(ra.height_variation - avg_hv) > _SYMMETRY_TOL_HU
+                or abs(ra.prop_tree_multiplier - avg_tree_m) > _SYMMETRY_TOL_HU
+                or abs(ra.prop_rock_multiplier - avg_rock_m) > _SYMMETRY_TOL_HU
+                or abs(ra.prop_bush_multiplier - avg_bush_m) > _SYMMETRY_TOL_HU
+                or ra.floor_undulation_hu != avg_undul
+                or rb.floor_undulation_hu != avg_undul
                 or ra.route_type is not unified_type
                 or rb.route_type is not unified_type
             ):
@@ -770,6 +842,10 @@ def _fix_symmetry_single(
                     ra.end_endpoint,
                     new_cp_a,
                     height_variation=avg_hv,
+                    prop_tree_multiplier=avg_tree_m,
+                    prop_rock_multiplier=avg_rock_m,
+                    prop_bush_multiplier=avg_bush_m,
+                    floor_undulation_hu=avg_undul,
                 )
             )
             new_routes.append(
@@ -782,6 +858,10 @@ def _fix_symmetry_single(
                     rb.end_endpoint,
                     new_cp_b,
                     height_variation=avg_hv,
+                    prop_tree_multiplier=avg_tree_m,
+                    prop_rock_multiplier=avg_rock_m,
+                    prop_bush_multiplier=avg_bush_m,
+                    floor_undulation_hu=avg_undul,
                 )
             )
 
@@ -815,6 +895,7 @@ def _fix_symmetry_single(
                     r.end_endpoint,
                     adj_cp,
                     height_variation=r.height_variation,
+                    **_route_tuning(r),
                 )
             )
 
@@ -837,6 +918,7 @@ def _fix_symmetry_single(
                         mir_end,
                         mir_cp,
                         height_variation=r.height_variation,
+                        **_route_tuning(r),
                     )
                 )
                 routes_mirrored += 1
@@ -1115,8 +1197,8 @@ def _fix_symmetry_single(
                 if shift > _SYMMETRY_TOL_HU or abs(sa.radius_hu - avg_r) > _SYMMETRY_TOL_HU or abs(sa.strength - avg_s) > _SYMMETRY_TOL_HU:
                     sculpts_balanced += 2
                     max_shift = max(max_shift, shift)
-                out_strokes.append(SculptStroke(sa.kind, pa_new, avg_r, avg_s, avg_th))
-                out_strokes.append(SculptStroke(sb.kind, pb_new, avg_r, avg_s, avg_th))
+                out_strokes.append(SculptStroke(sa.kind, pa_new, avg_r, avg_s, avg_th, falloff=sa.falloff))
+                out_strokes.append(SculptStroke(sb.kind, pb_new, avg_r, avg_s, avg_th, falloff=sa.falloff))
             for i, kind in ss:
                 st = strokes[i]
                 if kind == "axis":

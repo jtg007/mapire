@@ -19,11 +19,14 @@ from .layout import (
     Junction,
     ManualProp,
     GeneratedPropOverride,
+    PROP_CATEGORY_KEYS,
     Point2D,
+    PropCategoryModels,
     Resource,
     Route,
     RouteEndpoint,
     RouteType,
+    SymmetryMode,
 )
 from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, TOPOLOGY_SCHEMA_VERSION, ProjectState
 from .serialization_overlays import (
@@ -46,7 +49,7 @@ from .serialization_overlays import (
     _texture_paint_stroke_to_dict,
     _textures_to_dict,
 )
-from .terrain_settings import SculptKind, SculptStroke, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WalkabilityMode, WallShape
+from .terrain_settings import SculptFalloff, SculptKind, SculptStroke, TerrainSettings, TerrainStyle, TerrainVariation, WalkabilityBrushStroke, WalkabilityMode, WallShape
 from .terrain.results import TerrainMetadata, TerrainResult
 from .terrain.heightfield import HeightField
 from .terrain_settings import TerrainAnalysisSettings
@@ -174,6 +177,21 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             if state.skybox_3d_inner_power != ProjectState.skybox_3d_inner_power
             else {}
         ),
+        **(
+            {"symmetry_mode": state.symmetry_mode.value}
+            if state.symmetry_mode is not SymmetryMode.OFF
+            else {}
+        ),
+        **(
+            {"default_height_variation_hu": float(state.default_height_variation_hu)}
+            if abs(float(state.default_height_variation_hu)) > 1e-9
+            else {}
+        ),
+        **(
+            {"prop_category_models": state.prop_category_models.to_dict()}
+            if not state.prop_category_models.is_empty()
+            else {}
+        ),
         "skybox": _skybox_to_dict(state.skybox),
         "textures": _textures_to_dict(state.textures),
         "bases": {
@@ -256,6 +274,26 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
                     if junction.height_variation != 0.0
                     else {}
                 ),
+                **(
+                    {"prop_tree_multiplier": junction.prop_tree_multiplier}
+                    if abs(float(junction.prop_tree_multiplier) - 1.0) > 1e-9
+                    else {}
+                ),
+                **(
+                    {"prop_rock_multiplier": junction.prop_rock_multiplier}
+                    if abs(float(junction.prop_rock_multiplier) - 1.0) > 1e-9
+                    else {}
+                ),
+                **(
+                    {"prop_bush_multiplier": junction.prop_bush_multiplier}
+                    if abs(float(junction.prop_bush_multiplier) - 1.0) > 1e-9
+                    else {}
+                ),
+                **(
+                    {"floor_undulation_hu": junction.floor_undulation_hu}
+                    if junction.floor_undulation_hu is not None
+                    else {}
+                ),
             }
             for junction in state.junctions
         ],
@@ -275,6 +313,26 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
                 **(
                     {"height_variation": route.height_variation}
                     if route.height_variation != 0.0
+                    else {}
+                ),
+                **(
+                    {"prop_tree_multiplier": route.prop_tree_multiplier}
+                    if abs(float(route.prop_tree_multiplier) - 1.0) > 1e-9
+                    else {}
+                ),
+                **(
+                    {"prop_rock_multiplier": route.prop_rock_multiplier}
+                    if abs(float(route.prop_rock_multiplier) - 1.0) > 1e-9
+                    else {}
+                ),
+                **(
+                    {"prop_bush_multiplier": route.prop_bush_multiplier}
+                    if abs(float(route.prop_bush_multiplier) - 1.0) > 1e-9
+                    else {}
+                ),
+                **(
+                    {"floor_undulation_hu": route.floor_undulation_hu}
+                    if route.floor_undulation_hu is not None
                     else {}
                 ),
             }
@@ -351,6 +409,11 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
                     "radius_hu": stroke.radius_hu,
                     "strength": stroke.strength,
                     "target_height_hu": stroke.target_height_hu,
+                    **(
+                        {"falloff": stroke.falloff.value}
+                        if stroke.falloff is not SculptFalloff.SOFT
+                        else {}
+                    ),
                 }
                 for stroke in state.terrain_settings.sculpt_strokes
             ],
@@ -455,7 +518,31 @@ def _parse_junction(value: Any, path: str) -> Junction:
         base_height=raw.get("base_height", 0.0),
         radius=raw.get("radius"),
         height_variation=raw.get("height_variation", 0.0),
+        prop_tree_multiplier=raw.get("prop_tree_multiplier", 1.0),
+        prop_rock_multiplier=raw.get("prop_rock_multiplier", 1.0),
+        prop_bush_multiplier=raw.get("prop_bush_multiplier", 1.0),
+        floor_undulation_hu=raw.get("floor_undulation_hu"),
     )
+
+
+def _parse_prop_category_models(value: Any, path: str) -> PropCategoryModels:
+    if value is None:
+        return PropCategoryModels()
+    raw = _mapping(value, path)
+    unknown = sorted(set(raw.keys()) - set(PROP_CATEGORY_KEYS))
+    if unknown:
+        raise SerializationError("unknown_prop_category", f"unsupported prop category {unknown[0]!r}", f"{path}.{unknown[0]}")
+    parsed: dict[str, tuple[str, ...]] = {}
+    for key in PROP_CATEGORY_KEYS:
+        if key not in raw or raw[key] is None:
+            parsed[key] = ()
+            continue
+        items = _list(raw[key], f"{path}.{key}")
+        for idx, item in enumerate(items):
+            if not isinstance(item, str):
+                raise SerializationError("invalid_type", "model path must be a string", f"{path}.{key}[{idx}]")
+        parsed[key] = tuple(items)
+    return PropCategoryModels(**parsed)
 
 
 def _parse_endpoint(value: Any, path: str) -> RouteEndpoint | None:
@@ -502,6 +589,10 @@ def _parse_route(value: Any, path: str, *, endpoints_required: bool) -> Route:
         ),
         control_points=control_points,
         height_variation=raw.get("height_variation", 0.0),
+        prop_tree_multiplier=raw.get("prop_tree_multiplier", 1.0),
+        prop_rock_multiplier=raw.get("prop_rock_multiplier", 1.0),
+        prop_bush_multiplier=raw.get("prop_bush_multiplier", 1.0),
+        floor_undulation_hu=raw.get("floor_undulation_hu"),
     )
 
 
@@ -578,6 +669,7 @@ def _parse_sculpt_stroke(value: Any, path: str) -> SculptStroke:
         radius_hu=_required(raw, "radius_hu", path),
         strength=_required(raw, "strength", path),
         target_height_hu=raw.get("target_height_hu"),
+        falloff=_enum(raw.get("falloff", SculptFalloff.SOFT.value), SculptFalloff, f"{path}.falloff"),
     )
 
 
@@ -729,6 +821,9 @@ def project_from_dict(payload: object) -> ProjectState:
         skybox_3d_enabled=raw.get("skybox_3d_enabled", ProjectState.skybox_3d_enabled),
         skybox_3d_ridge_scale=raw.get("skybox_3d_ridge_scale", ProjectState.skybox_3d_ridge_scale),
         skybox_3d_inner_power=raw_sky3d_power,
+        symmetry_mode=_enum(raw.get("symmetry_mode", SymmetryMode.OFF.value), SymmetryMode, "symmetry_mode"),
+        default_height_variation_hu=raw.get("default_height_variation_hu", ProjectState.default_height_variation_hu),
+        prop_category_models=_parse_prop_category_models(raw.get("prop_category_models"), "prop_category_models"),
         border_style=_enum(raw.get("border_style", BorderStyle.ROCK_EDGE.value), BorderStyle, "border_style"),
         be_base=_parse_base(_required(bases, "BE", "bases"), Faction.BE, "bases.BE"),
         nf_base=_parse_base(_required(bases, "NF", "bases"), Faction.NF, "bases.NF"),

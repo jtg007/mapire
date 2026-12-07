@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from .layout import Base, BuildPlot, GeneratedPropOverride, Junction, ManualProp, Resource, Route
+from .layout import Base, BuildPlot, GeneratedPropOverride, Junction, ManualProp, PropCategoryModels, Resource, Route, SymmetryMode
 from .prop_zones import FoliageEraseStroke, PropZone
 from .skybox_settings import SkyboxSettings
 from .structures import StructurePrefab
@@ -96,6 +96,12 @@ class ProjectState:
     skybox_3d_enabled: bool = True
     skybox_3d_ridge_scale: float = 1.0
     skybox_3d_inner_power: int = 3  # 2 or 3 (Power 4 globally disables VBSP LUMP_PHYSDISP compression)
+    # Persisted active editor symmetry mode (outside generation_inputs so toggling never invalidates terrain).
+    symmetry_mode: SymmetryMode = SymmetryMode.OFF
+    # Project default height variation (HU) applied to newly created routes/junctions (outside generation_inputs).
+    default_height_variation_hu: float = 0.0
+    # Optional per-category automatic prop model overrides (outside generation_inputs).
+    prop_category_models: PropCategoryModels = field(default_factory=PropCategoryModels)
 
     def __post_init__(self) -> None:
         if isinstance(self.resources, (list, tuple)):

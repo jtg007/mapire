@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
+from ..layout import SymmetryMode
+
 _EPS = 1e-7
 _SYMMETRY_TOL_HU = 1e-3
 _CATMULL_ROM_ALPHA = 0.5
@@ -16,16 +18,6 @@ _MIN_JUNCTION_SEPARATION_HU = 128.0
 _MIN_PLOT_SEPARATION_HU = 384.0
 _MIN_PROP_SEPARATION_HU = 64.0
 _MIN_OVERRIDE_SEPARATION_HU = 128.0
-
-
-class SymmetryMode(str, Enum):
-    """Symmetry transformation around world origin ``(0, 0)``."""
-
-    OFF = "OFF"
-    POINT_180 = "POINT_180"
-    MIRROR_X = "MIRROR_X"
-    MIRROR_Y = "MIRROR_Y"
-    QUAD_XY = "QUAD_XY"  # 4-way dihedral symmetry (Mirror X + Mirror Y + 180°)
 
 
 class SymmetryStrategy(str, Enum):

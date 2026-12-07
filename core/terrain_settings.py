@@ -21,6 +21,14 @@ class SculptKind(Enum):
     CLIFF = "CLIFF"
 
 
+class SculptFalloff(str, Enum):
+    """Radial brush falloff profile for local terrain sculpting strokes."""
+
+    SOFT = "SOFT"
+    LINEAR = "LINEAR"
+    SHARP = "SHARP"
+
+
 @dataclass(frozen=True)
 class SculptStroke:
     """One deterministic brush stroke along ``points`` in world HU coordinates (D-146).
@@ -36,6 +44,8 @@ class SculptStroke:
       to ``z(points[-1])`` (or ``target_height_hu``) with width ``radius_hu`` and C2 banks.
     - ``ROUGHEN``: applies deterministic D4-symmetric local fBm micro-relief with peak
       amplitude ``strength`` HU.
+    - ``falloff`` controls the radial brush curve (``SOFT`` = legacy C1 bell,
+      ``LINEAR`` = straight cone, ``SHARP`` = flat-topped core with crisp beveled rim).
     """
 
     kind: SculptKind
@@ -43,6 +53,7 @@ class SculptStroke:
     radius_hu: float
     strength: float
     target_height_hu: float | None = None
+    falloff: SculptFalloff = SculptFalloff.SOFT
 
     def __post_init__(self) -> None:
         if isinstance(self.points, (list, tuple)):

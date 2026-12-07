@@ -399,6 +399,10 @@ def _fix_symmetry_quad_xy(
                 r.end_endpoint,
                 adj_cp,
                 height_variation=r.height_variation,
+                prop_tree_multiplier=r.prop_tree_multiplier,
+                prop_rock_multiplier=r.prop_rock_multiplier,
+                prop_bush_multiplier=r.prop_bush_multiplier,
+                floor_undulation_hu=r.floor_undulation_hu,
             )
         )
 
@@ -428,6 +432,10 @@ def _fix_symmetry_quad_xy(
                     base_height=orig_junc_by_id[jid].base_height if jid in orig_junc_by_id else 0.0,
                     radius=orig_junc_by_id[jid].radius if jid in orig_junc_by_id else None,
                     height_variation=orig_junc_by_id[jid].height_variation if jid in orig_junc_by_id else 0.0,
+                    prop_tree_multiplier=orig_junc_by_id[jid].prop_tree_multiplier if jid in orig_junc_by_id else 1.0,
+                    prop_rock_multiplier=orig_junc_by_id[jid].prop_rock_multiplier if jid in orig_junc_by_id else 1.0,
+                    prop_bush_multiplier=orig_junc_by_id[jid].prop_bush_multiplier if jid in orig_junc_by_id else 1.0,
+                    floor_undulation_hu=orig_junc_by_id[jid].floor_undulation_hu if jid in orig_junc_by_id else None,
                 )
                 for jid, pt in sorted(junc_nodes, key=lambda x: x[0])
             ),

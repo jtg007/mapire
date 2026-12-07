@@ -10,9 +10,9 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from .errors import StateValidationError, ValidationIssue
-from .layout import ManualProp
+from .layout import ManualProp, Point2D
 from .project_state import ProjectState
-from .prop_zones import FoliageEraseStroke, PropZone
+from .prop_zones import FoliageEraseStroke, PropMixEntry, PropZone, PropZoneKind
 from .texture_paint import TexturePaintStroke
 from .texture_settings import TextureSettings
 from .validation import ensure_valid
@@ -54,6 +54,44 @@ class RemovePropZone:
             raise _missing("prop_zone", f"prop_zones[{self.zone_id}]")
         kept = tuple(z for z in state.prop_zones if z.zone_id != self.zone_id)
         return ensure_valid(replace(state, prop_zones=kept))
+
+
+@dataclass(frozen=True)
+class UpdatePropZone:
+    """Update kind, density, custom mix, polygon points, or seed of one V2 PropZone in place."""
+
+    zone_id: str
+    kind: PropZoneKind | None = None
+    density: float | None = None
+    mix: tuple[PropMixEntry, ...] | None = None
+    clear_mix: bool = False
+    points: tuple[Point2D, ...] | None = None
+    seed_offset: int | None = None
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not any(z.zone_id == self.zone_id for z in state.prop_zones):
+            raise _missing("prop_zone", f"prop_zones[{self.zone_id}]")
+        if self.mix is not None and not isinstance(self.mix, (list, tuple)):
+            raise _invalid(f"prop_zones[{self.zone_id}].mix", "invalid_type", "expected a sequence of PropMixEntry")
+        if self.points is not None and not isinstance(self.points, (list, tuple)):
+            raise _invalid(f"prop_zones[{self.zone_id}].points", "invalid_type", "expected a sequence of Point2D")
+        updated = tuple(
+            replace(
+                zone,
+                kind=zone.kind if self.kind is None else self.kind,
+                density=zone.density if self.density is None else self.density,
+                mix=() if self.clear_mix else (zone.mix if self.mix is None else tuple(self.mix)),
+                points=zone.points if self.points is None else tuple(self.points),
+                seed_offset=zone.seed_offset if self.seed_offset is None else self.seed_offset,
+            )
+            if zone.zone_id == self.zone_id
+            else zone
+            for zone in state.prop_zones
+        )
+        if updated == state.prop_zones:
+            return state
+        return ensure_valid(replace(state, prop_zones=updated))
 
 
 @dataclass(frozen=True)
@@ -151,4 +189,5 @@ __all__ = [
     "ClearPropZones",
     "ClearTexturePaintStrokes",
     "RemovePropZone",
+    "UpdatePropZone",
 ]
