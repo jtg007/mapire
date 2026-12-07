@@ -1828,6 +1828,15 @@ def _forest_cluster_props(
     half_h = field.world_height_hu / 2.0
     kinds = _KIND_BY_ID
     vals = np.asarray(field.values, dtype=np.float64)
+    water_level = _water_level_hu(state)
+    is_coast = style is TerrainStyle.COAST
+    if water_level is not None:
+        dry_here = vals >= water_level + 32.0
+        # Coast has open ocean along the southern edge (mirror-X symmetry), so allow symmetric pairs
+        # whose dry northern side sits on land while Islands require both point-symmetric halves dry.
+        dry_land = (dry_here | dry_here[::-1, ::-1]) if is_coast else dry_here
+    else:
+        dry_land = np.ones((rows, cols), dtype=bool)
 
     xs = np.linspace(-half_w, half_w, cols)
     ys = np.linspace(-half_h, half_h, rows)
@@ -1881,6 +1890,7 @@ def _forest_cluster_props(
     habitat = is_roadside | is_wall_foot | is_valley_niche | is_crest | is_plateau | is_mesa_top | is_hill_wood
     eligible_grid = (
         habitat
+        & dry_land
         & tree_ground
         & (slope_grid <= 24.0)
         & (pad_all >= PAD_CLEARANCE_HU)
@@ -1930,6 +1940,11 @@ def _forest_cluster_props(
         sym_r, sym_c = rows - 1 - rr, cols - 1 - cc
         if not (pad_all[rr, cc] >= PAD_CLEARANCE_HU and pad_all[sym_r, sym_c] >= PAD_CLEARANCE_HU):
             return False
+        if water_level is not None:
+            z_a = float(sample_z(px, py))
+            z_b = float(sample_z(-px, -py))
+            if (max(z_a, z_b) if is_coast else min(z_a, z_b)) < water_level + 32.0:
+                return False
         if min(base_dist_all[rr, cc], base_dist_all[sym_r, sym_c]) < BASE_RIM_INNER_HU:
             return False
         if kind.collides:

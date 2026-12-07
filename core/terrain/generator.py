@@ -372,11 +372,15 @@ def generate_terrain(
 
     # For non-Canyon layout styles, ensure narrow routes (<= 512 HU) or routes joining custom-height nodes
     # also get the protected post-smoothing carve & symmetric shoulder treatment.
+    # On Islands, standard causeways (>= 384 HU with default elevations) are sculpted organically as low
+    # golden sandy spits by ``generate_islands`` — only invoke the post-carve pass for explicit custom node
+    # elevations or ultra-narrow infantry trails (< 384 HU), using a gentler coastal shoulder slope.
+    narrow_post_carve_limit_hu = 383.9 if settings.style is TerrainStyle.ISLANDS else 512.0
     if (
         settings.style in LAYOUT_SHAPED_STYLES
         and settings.style is not TerrainStyle.CANYON
         and state.routes
-        and (has_custom_node_heights or any(float(r.width_hu) <= 512.0 for r in state.routes))
+        and (has_custom_node_heights or any(float(r.width_hu) <= narrow_post_carve_limit_hu for r in state.routes))
     ):
         non_canyon_ep_heights: dict[tuple[EndpointKind, str], float] | None = None
         if has_custom_node_heights:
@@ -401,8 +405,9 @@ def generate_terrain(
             endpoint_radii=ep_radii,
             protected_pads=tuple(flat_protected_pads),
             water_level_hu=water_level_hu,
+            narrow_width_threshold_hu=narrow_post_carve_limit_hu,
             max_longitudinal_slope_deg=float(settings.route_ramp_max_slope_deg or DEFAULT_RAMP_MAX_SLOPE_DEG),
-            shoulder_slope_deg=34.0,
+            shoulder_slope_deg=16.0 if settings.style is TerrainStyle.ISLANDS else 34.0,
             preserve_gentle_wide_floor=True,
         )
         if intent_mask is not None and bool(protected_route_mask.any()):

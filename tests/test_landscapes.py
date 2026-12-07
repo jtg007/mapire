@@ -569,3 +569,132 @@ def test_canyon_near_border_pads_and_prop_clearances_are_non_circular() -> None:
     assert float(pad_clr[ring_be].max() - pad_clr[ring_be].min()) > 350.0
 
 
+def test_islands_shorelines_are_gentle_beaches_not_sheer_perimeter_cliffs() -> None:
+    """Islands coastlines must form gentle beaches and shallow coral shelves, not 40°+ perimeter cliff walls."""
+
+    from collections import deque
+    from core import pick_random_variant
+    from ui.project_controller import new_project_state
+    from ui.simple_mode import LOOKS
+
+    look = next(item for item in LOOKS if item.key == "islands")
+    base = new_project_state(map_width_hu=22528.0, map_height_hu=16384.0)
+    ts = replace(
+        base.terrain_settings,
+        style=look.style,
+        wall_shape=look.wall_shape,
+        variation=look.variation,
+        terrain_height_hu=look.default_height_hu,
+        **dict(look.shaping),
+        **dict(look.extra_settings),
+    )
+    empty = replace(base, terrain_settings=ts, terrain_result=None)
+    random_state = pick_random_variant(empty, start_seed=515151).state
+
+    def _shore_ring(heights: np.ndarray, wl: float) -> tuple[np.ndarray, np.ndarray]:
+        above = heights > wl
+        rows, cols = heights.shape
+        dist = np.full((rows, cols), 999, dtype=np.int32)
+        q: deque[tuple[int, int]] = deque()
+        for r, c in np.argwhere(~above):
+            dist[int(r), int(c)] = 0
+            q.append((int(r), int(c)))
+        while q:
+            r, c = q.popleft()
+            nd = dist[r, c] + 1
+            if nd > 2:
+                continue
+            for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                nr, nc = r + dr, c + dc
+                if 0 <= nr < rows and 0 <= nc < cols and dist[nr, nc] > nd:
+                    dist[nr, nc] = nd
+                    q.append((nr, nc))
+        return above, above & (dist == 1)
+
+    for label, state, min_beach_depth in (("empty", empty, 1.0), ("random_layout", random_state, 4.0)):
+        terrain = generate_terrain(state)
+        assert terrain.water_level_hu is not None
+        wl = float(terrain.water_level_hu)
+        h = terrain.heightfield.values
+        rows, cols = h.shape
+        sx = state.map_width_hu / max(cols - 1, 1)
+        sy = state.map_height_hu / max(rows - 1, 1)
+        gy, gx = np.gradient(h, sy, sx)
+        slope = np.degrees(np.arctan(np.hypot(gx, gy)))
+        above, d1 = _shore_ring(h, wl)
+        assert int(d1.sum()) >= 50, f"{label}: expected real shoreline ring"
+        assert float(np.median(slope[d1])) <= 14.0, f"{label}: shoreline median slope too steep"
+        assert float(np.percentile(slope[d1], 90)) <= 24.0, f"{label}: shoreline p90 slope too steep"
+        assert float((slope[d1] > 35.0).mean()) <= 0.05, f"{label}: sheer cliff walls on shoreline"
+        beach = above & (h <= wl + 75.0) & (slope < 18.0)
+        assert float(beach.sum()) / float(d1.sum()) >= min_beach_depth, f"{label}: insufficient sandy beach apron"
+        if label == "empty":
+            assert np.allclose(h, h[::-1, ::-1], atol=1e-6), "empty Islands must be exact point-symmetric"
+
+
+def test_islands_flank_causeways_stay_low_sandy_spits_not_34_deg_dikes() -> None:
+    """Standard 512 HU Islands flank routes crossing open water must form gentle golden sandbars."""
+
+    from core import pick_random_variant
+    from ui.project_controller import new_project_state
+    from ui.simple_mode import LOOKS
+
+    look = next(item for item in LOOKS if item.key == "islands")
+    base = new_project_state(map_width_hu=22528.0, map_height_hu=16384.0)
+    ts = replace(
+        base.terrain_settings,
+        style=look.style,
+        wall_shape=look.wall_shape,
+        variation=look.variation,
+        terrain_height_hu=look.default_height_hu,
+        **dict(look.shaping),
+        **dict(look.extra_settings),
+    )
+    state = pick_random_variant(replace(base, terrain_settings=ts, terrain_result=None), start_seed=515151).state
+    flank_routes = [r for r in state.routes if float(r.width_hu) <= 512.0]
+    assert flank_routes, "expected 512 HU flank routes on Medium Islands random layout"
+
+    terrain = generate_terrain(state)
+    assert terrain.water_level_hu is not None
+    wl = float(terrain.water_level_hu)
+    field = terrain.heightfield
+    # Sample all waypoints along 512 HU flank routes: every point stays strictly dry while inter-island
+    # ocean crossings dip naturally into low golden sandy spits (~328-345 HU) instead of being forced
+    # to a flat ~418 HU elevated highway dike.
+    flank_zs = [field.sample_world(pt.x, pt.y) for r in flank_routes for pt in r.points]
+    assert min(flank_zs) >= wl + 32.0
+    assert min(flank_zs) <= wl + 70.0, f"flank causeways stayed elevated like dikes: min={min(flank_zs):.1f}"
+
+
+def test_islands_outer_ocean_border_matches_skybox_pelagic_depth() -> None:
+    """Islands outer borders must reach deep pelagic seabed so no rectangular color box frames the map."""
+
+    from core import pick_random_variant
+    from ui.project_controller import new_project_state
+    from ui.simple_mode import LOOKS
+
+    look = next(item for item in LOOKS if item.key == "islands")
+    base = new_project_state(map_width_hu=22528.0, map_height_hu=16384.0)
+    ts = replace(
+        base.terrain_settings,
+        style=look.style,
+        wall_shape=look.wall_shape,
+        variation=look.variation,
+        terrain_height_hu=look.default_height_hu,
+        **dict(look.shaping),
+        **dict(look.extra_settings),
+    )
+    state = pick_random_variant(replace(base, terrain_settings=ts, terrain_result=None), start_seed=886242).state
+    terrain = generate_terrain(state)
+    assert terrain.water_level_hu is not None
+    wl = float(terrain.water_level_hu)
+    h = terrain.heightfield.values
+    border = np.concatenate((h[0, :], h[-1, :], h[:, 0], h[:, -1]))
+    # 3D skybox deep seabed sits at wl - 234 HU; main map perimeter must stay deep pelagic (<= wl - 200 HU)
+    # rather than hovering shallow at wl - 115 HU (which creates a glaring rectangular turquoise border seam).
+    assert float(np.median(border)) <= wl - 200.0, f"border seabed too shallow: median={float(np.median(border)):.1f}"
+    assert float(np.percentile(border, 90)) <= wl - 180.0
+
+
+
+
