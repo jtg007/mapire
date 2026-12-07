@@ -125,6 +125,7 @@ from .inspector_ui import (
     HEIGHT_VARIATION_STEP_HU,
     JunctionInspector,
     ResourceInspector,
+    ScrubSlider,
 )
 from .map_editor import MapEditor
 from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D, VIEW_LAYOUT
@@ -175,21 +176,29 @@ class RouteInspector(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.type_combo = QComboBox(self)
+        self.type_combo.setObjectName("toolOptionCombo")
+        self.type_combo.setFixedHeight(26)
         self.type_combo.addItem("Main route", RouteType.MAIN.value)
         self.type_combo.addItem("Side route", RouteType.SIDE.value)
         self.width_edit = QLineEdit(self)
+        self.width_edit.setFixedHeight(26)
         self.width_edit.setPlaceholderText("positive number")
         self.width_edit.setToolTip("Route width in Hammer units (a tank is roughly 200 wide)")
-        self.width_edit.setMaximumWidth(92)
-        self.width_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.width_edit.setMaximumWidth(78)
+        self.width_slider = ScrubSlider(self)
         self.width_slider.setRange(4, 64)  # * 64 HU -> 256..4096 HU
         self.width_slider.setValue(32)
-        self.width_slider.setFixedWidth(110)
-        self.width_slider.setToolTip("Drag to adjust this route's corridor width (256–4096 HU).")
+        self.width_slider.setFixedWidth(124)
+        self.width_slider.set_emphasize_value(True)
+        self.width_slider.set_wheel_scrub(True)
+        self.width_slider.set_default_value(32)
+        self.width_slider.set_display_text("Width", "2048")
+        self.width_slider.setToolTip("Drag or scroll to adjust this route's corridor width (256–4096 HU).")
         self.width_slider.valueChanged.connect(self._on_slider_changed)
         self.width_slider.sliderReleased.connect(self._on_slider_released)
         self.preset_buttons: dict[int, QToolButton] = {}
         self.variation_spin = QDoubleSpinBox(self)
+        self.variation_spin.setFixedHeight(26)
         self.variation_spin.setRange(0.0, HEIGHT_VARIATION_MAX_HU)
         self.variation_spin.setSingleStep(HEIGHT_VARIATION_STEP_HU)
         self.variation_spin.setDecimals(0)
@@ -199,25 +208,31 @@ class RouteInspector(QFrame):
             lambda: self.height_variation_committed.emit(float(self.variation_spin.value()))
         )
         self.bend_button = QPushButton("Bend on map", self)
+        self.bend_button.setObjectName("toolOptionAction")
+        self.bend_button.setFixedHeight(26)
         self.bend_button.setToolTip("Switch to the curve tool (C) and pull the route sideways.")
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 3, 6, 3)
-        layout.setSpacing(5)
-        layout.addWidget(QLabel("Selected route:"))
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(6)
+        title_badge = QLabel("Selected route:", self)
+        title_badge.setObjectName("inspectorContextBadge")
+        layout.addWidget(title_badge)
         layout.addWidget(self.type_combo)
-        layout.addWidget(QLabel("Width (units):"))
-        layout.addWidget(self.width_edit)
         layout.addWidget(self.width_slider)
+        layout.addWidget(self.width_edit)
         for preset in self._WIDTH_PRESETS_HU:
             btn = QToolButton(self)
-            btn.setObjectName("mapLayerButton")
+            btn.setObjectName("toolOptionChip")
+            btn.setFixedHeight(26)
             btn.setText(str(preset))
             btn.setCheckable(True)
             btn.setToolTip(f"Set this route's width to {preset} HU.")
             btn.clicked.connect(lambda _c=False, w=float(preset): self._apply_preset(w))
             layout.addWidget(btn)
             self.preset_buttons[preset] = btn
-        layout.addWidget(QLabel("Variation:"))
+        var_lbl = QLabel("Var:", self)
+        var_lbl.setObjectName("inspectorFieldLabel")
+        layout.addWidget(var_lbl)
         layout.addWidget(self.variation_spin)
         layout.addWidget(self.bend_button)
         layout.addStretch(1)
@@ -231,6 +246,7 @@ class RouteInspector(QFrame):
         self.width_slider.blockSignals(True)
         self.width_slider.setValue(step)
         self.width_slider.blockSignals(False)
+        self.width_slider.set_display_text("Width", f"{float(width_hu):g}")
         for preset, btn in self.preset_buttons.items():
             btn.blockSignals(True)
             btn.setChecked(abs(float(width_hu) - float(preset)) < 0.5)
@@ -241,6 +257,7 @@ class RouteInspector(QFrame):
         self.width_edit.blockSignals(True)
         self.width_edit.setText(f"{width:g}")
         self.width_edit.blockSignals(False)
+        self.width_slider.set_display_text("Width", f"{width:g}")
         for preset, btn in self.preset_buttons.items():
             btn.blockSignals(True)
             btn.setChecked(abs(width - float(preset)) < 0.5)
@@ -252,6 +269,7 @@ class RouteInspector(QFrame):
 
     def _on_slider_released(self) -> None:
         width = float(self.width_slider.value() * 64)
+        self.width_slider.set_display_text("Width", f"{width:g}")
         self.width_committed.emit(width)
 
     def _apply_preset(self, width_hu: float) -> None:
@@ -546,11 +564,10 @@ class MainWindow(QMainWindow):
         edit_menu.addAction(self._actions["redo"])
         edit_menu.addSeparator()
         edit_menu.addAction(self._actions["fix_symmetry"])
+        # Keep Ctrl+Shift+P / Ctrl+Shift+B active on the window while removing duplicates from View menu
+        self.addAction(self._actions["props"])
+        self.addAction(self._actions["skybox"])
         view_menu = self.menuBar().addMenu("View")
-        view_menu.addAction(self._actions["fit"])
-        view_menu.addAction(self._actions["props"])
-        view_menu.addAction(self._actions["skybox"])
-        view_menu.addSeparator()
         view_menu.addAction(self._actions["game_dir"])
         view_menu.addAction(self._actions["expert_mode"])
         terrain_menu = self.menuBar().addMenu("Terrain")
@@ -1700,7 +1717,6 @@ class MainWindow(QMainWindow):
                 EditorTool.PROP,
                 EditorTool.WALKABILITY_ZONE,
                 EditorTool.SCULPT,
-                EditorTool.DELETE,
                 EditorTool.MEASURE,
             })
         elif caps.supports_entity_kv_edit:
@@ -1713,7 +1729,6 @@ class MainWindow(QMainWindow):
                 EditorTool.SIDE_ROUTE,
                 EditorTool.PROP,
                 EditorTool.WALKABILITY_ZONE,
-                EditorTool.DELETE,
                 EditorTool.MEASURE,
             })
         else:

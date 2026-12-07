@@ -107,6 +107,7 @@ from .topo_painter import (
     draw_topo_sector_grid,
 )
 from .map_overlay import (
+    SIDEBAR_TOOLS,
     TOOL_INFO,
     VIEW_3D,
     VIEW_LAYOUT,
@@ -121,6 +122,7 @@ from .map_overlay import (
     draw_map_badge,
     terrain_shade_rgb,
 )
+from .tool_option_icons import describe_selection_context
 from .project_controller import ProjectController
 from .tools import EditorTool, Selection, SelectionKind
 from .transforms import ScreenPoint, WorldScreenTransform
@@ -410,11 +412,13 @@ class MapEditor(QWidget):
         self.tool_options_bar.bend_radius_changed.connect(self._on_bend_radius_changed)
         self.tool_options_bar.route_width_previewed.connect(self._on_route_width_previewed)
         self.tool_options_bar.route_width_committed.connect(self._on_route_width_committed)
+        self.tool_options_bar.delete_selection_requested.connect(self._delete_selection)
         self.hint = MapHint(self)
         self.cursor_hud = MapCursorHud(self)
         self.message.connect(self._show_hint_text)
 
-        for tool, (_title, key, _how) in TOOL_INFO.items():
+        for tool in SIDEBAR_TOOLS:
+            _title, key, _how = TOOL_INFO[tool]
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
             shortcut.activated.connect(lambda chosen=tool: self.set_tool(chosen))
@@ -1274,6 +1278,8 @@ class MapEditor(QWidget):
             )
             self.view_switch.set_view(self.view_mode, True)
             self.layers_bar.set_terrain_available(True, True)
+            self._sync_prop_options()
+            self._position_floating_controls()
             self._emit_viewport_bounds()
             self.context_changed.emit()
             self.update()
@@ -1281,8 +1287,8 @@ class MapEditor(QWidget):
         state = self.controller.draft_state
         self.transform.set_map_dimensions(state.map_width_hu, state.map_height_hu)
         self._discard_missing_selection()
-        if self.selection is not None and self.selection.kind in (SelectionKind.PROP, SelectionKind.ROUTE):
-            self._sync_prop_options()
+        self._sync_prop_options()
+        self._position_floating_controls()
         terrain = self.controller.terrain_result
         has_terrain = terrain is not None
         has_walkability = has_terrain
@@ -1357,22 +1363,20 @@ class MapEditor(QWidget):
         self.header_bar.raise_()
         if self._embedded_palette_visible:
             self.tool_palette.move(12, header_h + 10)
-        left_margin = (12 + self.tool_palette.width() + 10) if self._embedded_palette_visible else 12
+        bar_h = 0
         if not self.tool_options_bar.isHidden():
-            self.tool_options_bar.adjustSize()
-            # Sit neatly above the bottom cursor HUD / hint pill with zero overlap.
-            cx = (self.width() - self.tool_options_bar.width()) // 2
-            bottom_pad = 44 if self._external_banner_active else 52
-            bottom_y = self.height() - self.tool_options_bar.height() - bottom_pad
-            max_x = max(left_margin, self.width() - self.tool_options_bar.width() - 12)
-            self.tool_options_bar.move(min(max_x, max(left_margin, cx)), max(header_h + 10, bottom_y))
+            bar_h = self.tool_options_bar.height()
+            self.tool_options_bar.setGeometry(0, max(header_h, self.height() - bar_h), self.width(), bar_h)
             self.tool_options_bar.raise_()
+        hud_bottom = (bar_h + 10) if bar_h > 0 else 12
         if not self._external_banner_active:
-            self.hint.show_text(self.hint.text())
+            self.hint.show_text(self.hint.text(), bottom_offset=hud_bottom)
         else:
             self.hint.setVisible(False)
         if self.cursor_hud.isVisible():
-            self.cursor_hud.show_text(self.cursor_hud.text())
+            self.cursor_hud.show_text(self.cursor_hud.text(), bottom_offset=hud_bottom)
+        else:
+            self.cursor_hud._bottom_offset = hud_bottom
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API name
         self._apply_viewport()
@@ -4291,6 +4295,12 @@ class MapEditor(QWidget):
                 self.tool_options_bar.set_route_width(route.width_hu)
             except StopIteration:
                 route_sel = False
+        sel_label, sel_accent, sel_count, can_delete = describe_selection_context(
+            self.controller,
+            self.active_selections,
+            vmf_backend=self._scene_backend if self._is_vmf_mode() else None,
+            vmf_selected_object_id=self._vmf_selected_object_id if self._is_vmf_mode() else None,
+        )
         self.tool_options_bar.show_for_tool(
             self.current_tool,
             prop_selected=prop_sel,
@@ -4299,6 +4309,10 @@ class MapEditor(QWidget):
             route_drawing=self._route_drawing and len(self._route_points) >= 2,
             prop_zone_drawing=bool(self._prop_zone_points),
             can_finish_prop_zone=len(self._prop_zone_points) >= 3,
+            selection_label=sel_label,
+            selection_accent=sel_accent,
+            selection_count=sel_count,
+            can_delete=can_delete,
         )
 
     def _screen_point(self, event) -> ScreenPoint:
@@ -4355,6 +4369,8 @@ class MapEditor(QWidget):
     def set_vmf_selected_object(self, object_id: str | None) -> None:
         if self._vmf_selected_object_id != object_id:
             self._vmf_selected_object_id = object_id
+            self._sync_prop_options()
+            self._position_floating_controls()
             self.update()
 
     def start_vmf_zone_draw(self) -> None:
@@ -4880,11 +4896,14 @@ class MapEditor(QWidget):
             elif self._stroke is None and len(self._route_points) <= 1:
                 self.cancel_route()
             return
-        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and (
+        is_delete_key = event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) or (
+            event.key() == Qt.Key.Key_X and self.current_tool is EditorTool.SELECT
+        )
+        if is_delete_key and (
             self._stroke is not None or self._route_drawing or self._bend is not None
         ):
             return
-        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self._is_vmf_mode():
+        if is_delete_key and self._is_vmf_mode():
             if self._vmf_selected_object_id is not None:
                 self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
                 return
@@ -4903,7 +4922,7 @@ class MapEditor(QWidget):
                 self._sync_prop_options()
                 self.refresh()
                 return
-        if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.selection is not None:
+        if is_delete_key and self.selection is not None:
             self._delete_selection()
             return
         super().keyPressEvent(event)
@@ -4943,8 +4962,14 @@ class MapEditor(QWidget):
         return True
 
     def _delete_selection(self) -> None:
+        if self._is_vmf_mode():
+            if self._vmf_selected_object_id is not None:
+                self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
+            return
         if len(self._multi_selection) > 1:
-            group = tuple(self._multi_selection)
+            group = tuple(s for s in self._multi_selection if s.kind is not SelectionKind.BASE)
+            if not group:
+                return
             sym = self.symmetry_mode
             if self._try(lambda: self.controller.delete_selections(group, cascade_routes=True, symmetry_mode=sym)):
                 self._set_selection(None)

@@ -350,10 +350,10 @@ def test_mainwindow_wave2_overlay_editing_workflow(tmp_path: Path) -> None:
     try:
         sc = win.scene_controller
         assert sc.is_external_scene_active
-        # Wave-2 tools enabled declaratively via SceneCapabilities
+        # Wave-2 tools enabled declaratively via SceneCapabilities (Delete lives contextually in selection bar)
         assert win.tool_rail.buttons[EditorTool.SELECT].isEnabled() is True
         assert win.tool_rail.buttons[EditorTool.PROP].isEnabled() is True
-        assert win.tool_rail.buttons[EditorTool.DELETE].isEnabled() is True
+        assert EditorTool.DELETE not in win.tool_rail.buttons
         assert win.tool_rail.buttons[EditorTool.MEASURE].isEnabled() is True
         assert win.tool_rail.buttons[EditorTool.SIDE_ROUTE].isEnabled() is True
         assert win.tool_rail.buttons[EditorTool.CURVE_ROUTE].isEnabled() is False
@@ -362,6 +362,7 @@ def test_mainwindow_wave2_overlay_editing_workflow(tmp_path: Path) -> None:
         assert len(props) == 3
         win._on_vmf_object_selected(props[0].object_id)
         assert sc.selected_object_id == props[0].object_id
+        assert win.map_editor.tool_options_bar.delete_selection_button.isVisibleTo(win.map_editor.tool_options_bar)
         win._on_vmf_object_moved_2d(props[0].object_id, 200.0, -100.0, True)
         win._on_vmf_entity_kv_applied(props[0].object_id, {"disableshadows": "1"})
         win._on_vmf_place_2d(-200.0, 150.0)

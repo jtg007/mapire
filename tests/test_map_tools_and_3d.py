@@ -614,14 +614,20 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
     hover_info = window.map_editor._hover_action_text()
     assert hover_info is not None and "Lower" in hover_info[0]
 
-    window.tool_rail.buttons[EditorTool.DELETE].click()
+    # Delete tool is no longer in the left tool rail; selecting an object shows contextual Delete in the bar
+    assert EditorTool.DELETE not in window.tool_rail.buttons
     res0 = controller.draft_state.resources[0]
-    window.map_editor._hover_world = Point2D(res0.x, res0.y)
-    window.map_editor._hover_selection = Selection.resource(res0.resource_id)
-    del_info = window.map_editor._hover_action_text()
-    assert del_info is not None and res0.resource_id in del_info[0]
+    window.tool_rail.buttons[EditorTool.SELECT].click()
+    app.processEvents()
+    window.map_editor._set_selection(Selection.resource(res0.resource_id))
+    app.processEvents()
+    assert window.map_editor.tool_options_bar.isVisible()
+    assert window.map_editor.tool_options_bar.delete_selection_button.isVisible()
+    assert res0.resource_id in window.map_editor.tool_options_bar.selection_label.text()
 
     # Smart Escape (and Done button): returns cleanly to Select
+    window.tool_rail.buttons[EditorTool.SCULPT].click()
+    app.processEvents()
     window.active_tool_banner.done_button.click()
     app.processEvents()
     assert window.map_editor.current_tool is EditorTool.SELECT

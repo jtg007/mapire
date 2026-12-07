@@ -254,10 +254,19 @@ QFrame#inspectorFooter {{
     border-top: 1px solid {BORDER};
 }}
 QFrame#routeInspectorBar {{
-    background: {SURFACE};
+    background: #1d1f24;
     border: none;
     border-bottom: 1px solid {BORDER};
     border-radius: 0px;
+}}
+QLabel#inspectorContextBadge {{
+    background: {BACKGROUND};
+    border: 1px solid #30343d;
+    border-radius: 4px;
+    padding: 2px 9px;
+    color: {TEXT};
+    font-weight: 600;
+    font-size: 8.6pt;
 }}
 
 /* Buttons — clear primary vs. secondary hierarchy */
@@ -729,9 +738,193 @@ QLabel#popoverRowSub {{
     padding: 0 8px 3px 8px;
 }}
 
+/* Docked studio contextual tool-options & selection action bar */
+QFrame#toolContextBar {{
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #202228, stop:1 #1b1d22);
+    border: none;
+    border-top: 1px solid #323640;
+    border-radius: 0px;
+}}
+QScrollArea#toolOptionScroll,
+QScrollArea#toolOptionScroll > QWidget > QWidget,
+QWidget#toolContextStrip {{
+    background: transparent;
+    border: none;
+}}
+QScrollArea#toolOptionScroll QScrollBar:horizontal {{
+    height: 4px;
+    margin: 0px;
+    background: transparent;
+}}
+QScrollArea#toolOptionScroll QScrollBar::handle:horizontal {{
+    background: #3d424e;
+    border-radius: 2px;
+    min-width: 28px;
+}}
+QFrame#toolOptionSegGroup {{
+    background: #141519;
+    border: 1px solid #2b2f38;
+    border-radius: 5px;
+}}
+QToolButton#toolOptionSegment {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3.5px;
+    padding: 0px 6px;
+    min-width: 0px;
+    color: #9ba2b0;
+    font-size: 8.5pt;
+    font-weight: 500;
+}}
+QToolButton#toolOptionSegment:hover {{
+    color: #eef1f6;
+    background: #252831;
+}}
+QToolButton#toolOptionSegment:checked {{
+    background: {ACCENT};
+    border-color: #72acef;
+    color: {ACCENT_TEXT};
+    font-weight: 600;
+}}
+QToolButton#toolOptionSegment:disabled {{
+    color: {TEXT_SUBTLE};
+}}
+QFrame#toolOptionDivider {{
+    background: #2f333d;
+    border: none;
+}}
+QToolButton#toolOptionStepper {{
+    background: #23262d;
+    border: 1px solid #30343e;
+    border-radius: 4px;
+    padding: 0px 5px;
+    min-width: 0px;
+    color: #b4bcc9;
+    font-family: monospace;
+    font-size: 8pt;
+}}
+QToolButton#toolOptionStepper:hover {{
+    background: #2d313b;
+    border-color: #444a58;
+    color: #ffffff;
+}}
+QToolButton#toolOptionStepper:pressed {{
+    background: #1b1d23;
+}}
+QToolButton#toolOptionChip,
+QPushButton#toolOptionAction {{
+    background: #23262d;
+    border: 1px solid #30343e;
+    border-radius: 4.5px;
+    padding: 0px 8px;
+    min-width: 0px;
+    color: #cfd5df;
+    font-size: 8.5pt;
+    font-weight: 500;
+}}
+QToolButton#toolOptionChip:hover,
+QPushButton#toolOptionAction:hover {{
+    background: #2c303a;
+    border-color: #444a58;
+    color: #ffffff;
+}}
+QToolButton#toolOptionChip:checked {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+    color: #ffffff;
+    font-weight: 600;
+}}
+QToolButton#toolOptionChip:disabled,
+QPushButton#toolOptionAction:disabled {{
+    color: {TEXT_SUBTLE};
+    background: #1b1d22;
+    border-color: #272a32;
+}}
+QPushButton#toolOptionGhost {{
+    background: transparent;
+    border: 1px solid #2e323c;
+    border-radius: 4.5px;
+    padding: 0px 8px;
+    min-width: 0px;
+    color: #9ba2b0;
+    font-size: 8.5pt;
+    font-weight: 500;
+}}
+QPushButton#toolOptionGhost:hover {{
+    background: #282b34;
+    border-color: #444a58;
+    color: #eef1f6;
+}}
+QPushButton#toolOptionGhost:disabled {{
+    color: #4d525e;
+    border-color: #24272f;
+}}
+QPushButton#toolOptionPrimary {{
+    background: {ACCENT};
+    border: 1px solid #72acef;
+    border-radius: 4.5px;
+    padding: 0px 10px;
+    color: {ACCENT_TEXT};
+    font-size: 8.7pt;
+    font-weight: 600;
+}}
+QPushButton#toolOptionPrimary:hover {{
+    background: {ACCENT_HOVER};
+}}
+QPushButton#toolOptionPrimary:disabled {{
+    background: #23262d;
+    border-color: #2d3039;
+    color: {TEXT_SUBTLE};
+}}
+QPushButton#toolOptionDanger {{
+    background: rgba(220, 87, 92, 26);
+    border: 1px solid rgba(220, 87, 92, 118);
+    border-radius: 4.5px;
+    padding: 0px 11px;
+    color: #f4a4a8;
+    font-size: 8.7pt;
+    font-weight: 600;
+}}
+QPushButton#toolOptionDanger:hover {{
+    background: #c9454b;
+    border-color: #e4666b;
+    color: #ffffff;
+}}
+QPushButton#toolOptionDanger:pressed {{
+    background: #a8373d;
+    border-color: #c9454b;
+    color: #ffffff;
+}}
+QComboBox#toolOptionCombo {{
+    background: #141519;
+    border: 1px solid #2e323c;
+    border-radius: 4.5px;
+    padding: 0px 8px;
+    min-height: 24px;
+    color: {TEXT};
+    font-size: 8.7pt;
+}}
+QComboBox#toolOptionCombo:hover {{
+    border-color: #444a58;
+}}
+QComboBox#toolOptionCombo:focus {{
+    border-color: {ACCENT};
+}}
+QFrame#selectionIdentityChip {{
+    background: #141519;
+    border: 1px solid #30343e;
+    border-radius: 4.5px;
+}}
+QLabel#selectionIdentityLabel {{
+    color: #e8ecf2;
+    font-weight: 600;
+    font-size: 8.7pt;
+    background: transparent;
+}}
+
 /* Bottom Blender-style active tool context strip */
 QFrame#activeToolBanner {{
-    background: {SURFACE};
+    background: #17181c;
     border: none;
     border-top: 1px solid {BORDER};
     border-radius: 0px;

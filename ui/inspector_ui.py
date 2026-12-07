@@ -30,7 +30,11 @@ class ScrubSlider(QSlider):
         self._left_text = ""
         self._right_text = ""
         self._swatch_color: QColor | None = None
+        self._accent_color = QColor("#5c9ce6")
         self._bipolar = False
+        self._emphasize_value = False
+        self._wheel_scrub = False
+        self._default_value: int | None = None
         self._hovered = False
         self.setFixedHeight(26)
         self.setCursor(Qt.CursorShape.SizeHorCursor)
@@ -52,6 +56,28 @@ class ScrubSlider(QSlider):
 
         self._swatch_color = color
         self.update()
+
+    def set_accent_color(self, color: QColor | str | None) -> None:
+        """Set the fill and active border accent colour (defaults to Brenodi steel-blue)."""
+
+        self._accent_color = QColor(color) if color is not None else QColor("#5c9ce6")
+        self.update()
+
+    def set_emphasize_value(self, emphasize: bool) -> None:
+        """Highlight the right-hand numeric readout over a calmer left-hand label (tool bar style)."""
+
+        self._emphasize_value = bool(emphasize)
+        self.update()
+
+    def set_wheel_scrub(self, enabled: bool) -> None:
+        """Allow mouse-wheel nudging by one step when hovered (off by default for scrollable panels)."""
+
+        self._wheel_scrub = bool(enabled)
+
+    def set_default_value(self, value: int | None) -> None:
+        """Set an optional value restored on double-click."""
+
+        self._default_value = value
 
     def _value_for_x(self, x: float) -> int:
         span = max(1, self.maximum() - self.minimum())
@@ -77,6 +103,14 @@ class ScrubSlider(QSlider):
             return
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled() and self._default_value is not None:
+            self.setSliderDown(False)
+            self.setValue(max(self.minimum(), min(self.maximum(), self._default_value)))
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if self.isSliderDown() and self.isEnabled():
             self.setValue(self._value_for_x(event.position().x()))
@@ -92,16 +126,30 @@ class ScrubSlider(QSlider):
             return
         super().mouseReleaseEvent(event)
 
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._wheel_scrub and self.isEnabled():
+            delta = event.angleDelta().y() or event.angleDelta().x()
+            if delta != 0:
+                step = self.singleStep() * (1 if delta > 0 else -1)
+                self.setValue(max(self.minimum(), min(self.maximum(), self.value() + step)))
+                event.accept()
+                return
+        super().wheelEvent(event)
+
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         rect = QRectF(0.5, 0.5, max(1.0, self.width() - 1.0), max(1.0, self.height() - 1.0))
         path = QPainterPath()
-        path.addRoundedRect(rect, 4.0, 4.0)
+        path.addRoundedRect(rect, 4.5, 4.5)
 
         enabled = self.isEnabled()
-        painter.fillPath(path, QColor("#151618" if enabled else "#191a1d"))
+        painter.fillPath(path, QColor("#141518" if enabled else "#191a1d"))
+
+        accent = QColor(self._accent_color)
+        fill_lo = QColor(accent.red(), accent.green(), accent.blue(), 26 if enabled else 14)
+        fill_hi = QColor(accent.red(), accent.green(), accent.blue(), 60 if enabled else 22)
 
         span = max(1, self.maximum() - self.minimum())
         frac = max(0.0, min(1.0, (self.value() - self.minimum()) / float(span)))
@@ -111,52 +159,76 @@ class ScrubSlider(QSlider):
             zero_frac = (0 - self.minimum()) / float(span)
             zero_x = rect.left() + rect.width() * zero_frac
             val_x = rect.left() + rect.width() * frac
-            # Subtle center zero reference tick
-            painter.fillRect(QRectF(zero_x - 0.5, rect.top() + 3.0, 1.0, rect.height() - 6.0), QColor(255, 255, 255, 36))
+            # Subtle bottom-edge zero reference tick (never cuts through label/value text)
+            painter.fillRect(QRectF(zero_x - 0.5, rect.bottom() - 5.0, 1.0, 5.0), QColor(255, 255, 255, 65))
             x0, x1 = min(zero_x, val_x), max(zero_x, val_x)
             if x1 - x0 > 0.5:
-                painter.fillRect(QRectF(x0, rect.top(), x1 - x0, rect.height()), QColor(92, 156, 230, 44 if enabled else 18))
-            if enabled:
-                painter.fillRect(QRectF(max(rect.left(), val_x - 1.0), rect.top(), 2.0, rect.height()), QColor("#5c9ce6"))
+                grad = QLinearGradient(zero_x, 0.0, val_x, 0.0)
+                grad.setColorAt(0.0, fill_lo)
+                grad.setColorAt(1.0, fill_hi)
+                painter.fillRect(QRectF(x0, rect.top(), x1 - x0, rect.height()), grad)
+                if enabled:
+                    painter.fillRect(QRectF(x0, rect.bottom() - 2.0, x1 - x0, 2.0), accent)
         else:
             fill_w = rect.width() * frac
             if fill_w > 0.5:
                 fill_rect = QRectF(rect.left(), rect.top(), fill_w, rect.height())
-                painter.fillRect(fill_rect, QColor(92, 156, 230, 44 if enabled else 18))
+                grad = QLinearGradient(fill_rect.left(), 0.0, fill_rect.right(), 0.0)
+                grad.setColorAt(0.0, fill_lo)
+                grad.setColorAt(1.0, fill_hi)
+                painter.fillRect(fill_rect, grad)
                 if enabled:
-                    painter.fillRect(
-                        QRectF(rect.left() + max(0.0, fill_w - 2.0), rect.top(), 2.0, rect.height()),
-                        QColor("#5c9ce6"),
-                    )
+                    painter.fillRect(QRectF(rect.left(), rect.bottom() - 2.0, fill_w, 2.0), accent)
         painter.restore()
 
-        border_hex = "#5c9ce6" if self.isSliderDown() else ("#3d414b" if self._hovered and enabled else "#2c2f36")
-        painter.setPen(QPen(QColor(border_hex), 1.0))
+        if self.isSliderDown():
+            border_color = accent
+        elif self._hovered and enabled:
+            border_color = QColor("#434855")
+        else:
+            border_color = QColor("#2c2f36")
+        painter.setPen(QPen(border_color, 1.0))
         painter.drawPath(path)
 
-        left_pad = 8.0
+        left_pad = 7.5
         if self._swatch_color is not None:
-            dot_d = 9.0
-            dot_rect = QRectF(rect.left() + 8.0, rect.center().y() - dot_d * 0.5, dot_d, dot_d)
+            dot_d = 8.5
+            dot_rect = QRectF(rect.left() + 7.5, rect.center().y() - dot_d * 0.5, dot_d, dot_d)
             sw = QColor(self._swatch_color)
             if not enabled:
                 sw.setAlpha(100)
             painter.setPen(QPen(QColor(255, 255, 255, 75 if enabled else 30), 1.0))
             painter.setBrush(sw)
             painter.drawEllipse(dot_rect)
-            left_pad = 23.0
+            left_pad = 21.5
 
-        text_rect = rect.adjusted(left_pad, 0.0, -8.0, 0.0)
-        painter.setPen(QColor("#e5e7eb" if enabled else "#666c78"))
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._left_text)
+        text_rect = rect.adjusted(left_pad, 0.0, -7.5, 0.0)
+        if self._emphasize_value:
+            lbl_font = QFont(painter.font())
+            lbl_font.setPointSizeF(max(8.0, lbl_font.pointSizeF() - 0.6))
+            painter.setFont(lbl_font)
+            painter.setPen(QColor("#9299a7" if enabled else "#5c626e"))
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._left_text)
 
-        if self._right_text:
-            mono = QFont(painter.font())
-            mono.setStyleHint(QFont.StyleHint.Monospace)
-            mono.setPointSizeF(max(8.0, mono.pointSizeF() - 0.7))
-            painter.setFont(mono)
-            painter.setPen(QColor("#848a96" if enabled else "#525763"))
-            painter.drawText(text_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._right_text)
+            if self._right_text:
+                val_font = QFont(self.font())
+                val_font.setStyleHint(QFont.StyleHint.Monospace)
+                val_font.setPointSizeF(max(8.0, val_font.pointSizeF() - 0.5))
+                val_font.setWeight(QFont.Weight.DemiBold)
+                painter.setFont(val_font)
+                painter.setPen(QColor("#f0f3f8" if enabled else "#5c626e"))
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._right_text)
+        else:
+            painter.setPen(QColor("#e5e7eb" if enabled else "#666c78"))
+            painter.drawText(text_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self._left_text)
+
+            if self._right_text:
+                mono = QFont(painter.font())
+                mono.setStyleHint(QFont.StyleHint.Monospace)
+                mono.setPointSizeF(max(8.0, mono.pointSizeF() - 0.7))
+                painter.setFont(mono)
+                painter.setPen(QColor("#848a96" if enabled else "#525763"))
+                painter.drawText(text_rect, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, self._right_text)
         painter.end()
 
 
@@ -424,24 +496,31 @@ class JunctionInspector(QFrame):
         self._default_radius_hu = 1800.0
 
         self.title_label = QLabel("Selected junction:", self)
+        self.title_label.setObjectName("inspectorContextBadge")
         self.height_spin = QDoubleSpinBox(self)
         self.height_spin.setRange(NODE_HEIGHT_MIN_HU, self._max_height_hu)
         self.height_spin.setSingleStep(NODE_HEIGHT_STEP_HU)
         self.height_spin.setDecimals(0)
         self.height_spin.setSuffix(" HU")
+        self.height_spin.setFixedHeight(26)
         self.height_spin.setToolTip(
             "Target base height of this junction in Hammer units (negative values carve depressions/craters)."
         )
         self.height_spin.editingFinished.connect(self._on_height_spin_finished)
 
-        self.height_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.height_slider = ScrubSlider(self)
         self.height_slider.setRange(
             int(NODE_HEIGHT_MIN_HU // NODE_HEIGHT_STEP_HU),
             int(self._max_height_hu // NODE_HEIGHT_STEP_HU),
         )
         self.height_slider.setValue(0)
-        self.height_slider.setFixedWidth(96)
-        self.height_slider.setToolTip("Adjust this junction's base height in 16 HU steps.")
+        self.height_slider.setFixedWidth(116)
+        self.height_slider.set_bipolar(True)
+        self.height_slider.set_emphasize_value(True)
+        self.height_slider.set_wheel_scrub(True)
+        self.height_slider.set_default_value(0)
+        self.height_slider.set_display_text("Height", "0")
+        self.height_slider.setToolTip("Drag or scroll to adjust this junction's base height in 16 HU steps (double-click resets to 0).")
         self.height_slider.valueChanged.connect(self._on_height_slider_changed)
         self.height_slider.sliderReleased.connect(self._on_height_slider_released)
 
@@ -450,22 +529,27 @@ class JunctionInspector(QFrame):
         self.radius_spin.setSingleStep(JUNCTION_RADIUS_STEP_HU)
         self.radius_spin.setDecimals(0)
         self.radius_spin.setSuffix(" HU")
+        self.radius_spin.setFixedHeight(26)
         self.radius_spin.setToolTip("Individual basin radius of this junction in Hammer units.")
         self.radius_spin.editingFinished.connect(self._on_radius_spin_finished)
 
-        self.radius_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.radius_slider = ScrubSlider(self)
         self.radius_slider.setRange(
             int(JUNCTION_RADIUS_MIN_HU // JUNCTION_RADIUS_STEP_HU),
             int(JUNCTION_RADIUS_MAX_HU // JUNCTION_RADIUS_STEP_HU),
         )
         self.radius_slider.setValue(int(self._default_radius_hu // JUNCTION_RADIUS_STEP_HU))
-        self.radius_slider.setFixedWidth(96)
+        self.radius_slider.setFixedWidth(116)
+        self.radius_slider.set_emphasize_value(True)
+        self.radius_slider.set_wheel_scrub(True)
+        self.radius_slider.set_display_text("Radius", f"{self._default_radius_hu:.0f}")
         self.radius_slider.setToolTip("Drag to preview and adjust this junction's radius on the map.")
         self.radius_slider.valueChanged.connect(self._on_radius_slider_changed)
         self.radius_slider.sliderReleased.connect(self._on_radius_slider_released)
 
         self.radius_auto_button = QToolButton(self)
-        self.radius_auto_button.setObjectName("mapLayerButton")
+        self.radius_auto_button.setObjectName("toolOptionChip")
+        self.radius_auto_button.setFixedHeight(26)
         self.radius_auto_button.setText("Auto")
         self.radius_auto_button.setToolTip("Reset this junction's radius to the global terrain setting.")
         self.radius_auto_button.clicked.connect(self.radius_reset_requested)
@@ -475,6 +559,7 @@ class JunctionInspector(QFrame):
         self.variation_spin.setSingleStep(HEIGHT_VARIATION_STEP_HU)
         self.variation_spin.setDecimals(0)
         self.variation_spin.setSuffix(" HU")
+        self.variation_spin.setFixedHeight(26)
         self.variation_spin.setToolTip("Floor height variation inside this junction (0 = completely flat).")
         self.variation_spin.editingFinished.connect(
             lambda: self.height_variation_committed.emit(float(self.variation_spin.value()))
@@ -485,17 +570,17 @@ class JunctionInspector(QFrame):
         self.warning_label.setVisible(False)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 3, 6, 3)
-        layout.setSpacing(5)
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(6)
         layout.addWidget(self.title_label)
-        layout.addWidget(QLabel("Height:"))
-        layout.addWidget(self.height_spin)
         layout.addWidget(self.height_slider)
-        layout.addWidget(QLabel("Radius:"))
-        layout.addWidget(self.radius_spin)
+        layout.addWidget(self.height_spin)
         layout.addWidget(self.radius_slider)
+        layout.addWidget(self.radius_spin)
         layout.addWidget(self.radius_auto_button)
-        layout.addWidget(QLabel("Variation:"))
+        var_lbl = QLabel("Var:", self)
+        var_lbl.setObjectName("inspectorFieldLabel")
+        layout.addWidget(var_lbl)
         layout.addWidget(self.variation_spin)
         layout.addWidget(self.warning_label)
         layout.addStretch(1)
@@ -507,6 +592,7 @@ class JunctionInspector(QFrame):
         self.height_slider.blockSignals(True)
         self.height_slider.setValue(step)
         self.height_slider.blockSignals(False)
+        self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         self.height_committed.emit(val)
 
     def _on_height_slider_changed(self, step: int) -> None:
@@ -514,11 +600,13 @@ class JunctionInspector(QFrame):
         self.height_spin.blockSignals(True)
         self.height_spin.setValue(val)
         self.height_spin.blockSignals(False)
+        self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         if not self.height_slider.isSliderDown():
             self.height_committed.emit(val)
 
     def _on_height_slider_released(self) -> None:
         val = float(self.height_slider.value()) * NODE_HEIGHT_STEP_HU
+        self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         self.height_committed.emit(val)
 
     def _on_radius_spin_finished(self) -> None:
@@ -527,6 +615,7 @@ class JunctionInspector(QFrame):
         self.radius_slider.blockSignals(True)
         self.radius_slider.setValue(step)
         self.radius_slider.blockSignals(False)
+        self.radius_slider.set_display_text("Radius", f"{val:.0f}")
         self.radius_committed.emit(val)
 
     def _on_radius_slider_changed(self, step: int) -> None:
@@ -534,6 +623,7 @@ class JunctionInspector(QFrame):
         self.radius_spin.blockSignals(True)
         self.radius_spin.setValue(val)
         self.radius_spin.blockSignals(False)
+        self.radius_slider.set_display_text("Radius", f"{val:.0f}")
         if self.radius_slider.isSliderDown():
             self.radius_previewed.emit(val)
         else:
@@ -541,6 +631,7 @@ class JunctionInspector(QFrame):
 
     def _on_radius_slider_released(self) -> None:
         val = float(self.radius_slider.value()) * JUNCTION_RADIUS_STEP_HU
+        self.radius_slider.set_display_text("Radius", f"{val:.0f}")
         self.radius_committed.emit(val)
 
     def set_warning(self, message: str) -> None:
@@ -579,6 +670,7 @@ class JunctionInspector(QFrame):
         )
         self.height_spin.blockSignals(False)
         self.height_slider.blockSignals(False)
+        self.height_slider.set_display_text("Height", f"{bh:+.0f}" if bh else "0")
 
         eff_r = float(junction.radius) if junction.radius is not None else self._default_radius_hu
         self.radius_spin.blockSignals(True)
@@ -589,6 +681,7 @@ class JunctionInspector(QFrame):
         )
         self.radius_spin.blockSignals(False)
         self.radius_slider.blockSignals(False)
+        self.radius_slider.set_display_text("Radius", f"{eff_r:.0f}")
         self.radius_auto_button.setEnabled(junction.radius is not None)
 
         self.variation_spin.blockSignals(True)
@@ -610,29 +703,37 @@ class ResourceInspector(QFrame):
 
         self._max_height_hu = 2048.0
         self.title_label = QLabel("Selected resource:", self)
+        self.title_label.setObjectName("inspectorContextBadge")
         self.height_spin = QDoubleSpinBox(self)
         self.height_spin.setRange(NODE_HEIGHT_MIN_HU, self._max_height_hu)
         self.height_spin.setSingleStep(NODE_HEIGHT_STEP_HU)
         self.height_spin.setDecimals(0)
         self.height_spin.setSuffix(" HU")
+        self.height_spin.setFixedHeight(26)
         self.height_spin.setToolTip(
             "Target base height of this resource node in Hammer units (negative values carve depressions/craters)."
         )
         self.height_spin.editingFinished.connect(self._on_height_spin_finished)
 
-        self.height_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.height_slider = ScrubSlider(self)
         self.height_slider.setRange(
             int(NODE_HEIGHT_MIN_HU // NODE_HEIGHT_STEP_HU),
             int(self._max_height_hu // NODE_HEIGHT_STEP_HU),
         )
         self.height_slider.setValue(0)
-        self.height_slider.setFixedWidth(110)
-        self.height_slider.setToolTip("Adjust this resource node's base height in 16 HU steps.")
+        self.height_slider.setFixedWidth(128)
+        self.height_slider.set_bipolar(True)
+        self.height_slider.set_emphasize_value(True)
+        self.height_slider.set_wheel_scrub(True)
+        self.height_slider.set_default_value(0)
+        self.height_slider.set_display_text("Height", "0")
+        self.height_slider.setToolTip("Adjust this resource node's base height in 16 HU steps (double-click resets to 0).")
         self.height_slider.valueChanged.connect(self._on_height_slider_changed)
         self.height_slider.sliderReleased.connect(self._on_height_slider_released)
 
         self.reset_button = QToolButton(self)
-        self.reset_button.setObjectName("mapLayerButton")
+        self.reset_button.setObjectName("toolOptionChip")
+        self.reset_button.setFixedHeight(26)
         self.reset_button.setText("0 HU")
         self.reset_button.setToolTip("Reset this resource node's base height to 0 HU.")
         self.reset_button.clicked.connect(lambda: self._commit_height(0.0))
@@ -642,12 +743,11 @@ class ResourceInspector(QFrame):
         self.warning_label.setVisible(False)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 3, 6, 3)
-        layout.setSpacing(5)
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(6)
         layout.addWidget(self.title_label)
-        layout.addWidget(QLabel("Height:"))
-        layout.addWidget(self.height_spin)
         layout.addWidget(self.height_slider)
+        layout.addWidget(self.height_spin)
         layout.addWidget(self.reset_button)
         layout.addWidget(self.warning_label)
         layout.addStretch(1)
@@ -662,6 +762,7 @@ class ResourceInspector(QFrame):
         )
         self.height_spin.blockSignals(False)
         self.height_slider.blockSignals(False)
+        self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         self.height_committed.emit(val)
 
     def _on_height_spin_finished(self) -> None:
@@ -672,11 +773,13 @@ class ResourceInspector(QFrame):
         self.height_spin.blockSignals(True)
         self.height_spin.setValue(val)
         self.height_spin.blockSignals(False)
+        self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         if not self.height_slider.isSliderDown():
             self.height_committed.emit(val)
 
     def _on_height_slider_released(self) -> None:
         val = float(self.height_slider.value()) * NODE_HEIGHT_STEP_HU
+        self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         self.height_committed.emit(val)
 
     def set_warning(self, message: str) -> None:
@@ -712,6 +815,7 @@ class ResourceInspector(QFrame):
         )
         self.height_spin.blockSignals(False)
         self.height_slider.blockSignals(False)
+        self.height_slider.set_display_text("Height", f"{bh:+.0f}" if bh else "0")
         self.set_warning(warning_text)
 
 
@@ -728,29 +832,37 @@ class BaseInspector(QFrame):
 
         self._max_height_hu = 2048.0
         self.title_label = QLabel("Selected base:", self)
+        self.title_label.setObjectName("inspectorContextBadge")
         self.height_spin = QDoubleSpinBox(self)
         self.height_spin.setRange(NODE_HEIGHT_MIN_HU, self._max_height_hu)
         self.height_spin.setSingleStep(NODE_HEIGHT_STEP_HU)
         self.height_spin.setDecimals(0)
         self.height_spin.setSuffix(" HU")
+        self.height_spin.setFixedHeight(26)
         self.height_spin.setToolTip(
             "Target base height of this faction base plateau in Hammer units (negative values lower the plateau)."
         )
         self.height_spin.editingFinished.connect(self._on_height_spin_finished)
 
-        self.height_slider = QSlider(Qt.Orientation.Horizontal, self)
+        self.height_slider = ScrubSlider(self)
         self.height_slider.setRange(
             int(NODE_HEIGHT_MIN_HU // NODE_HEIGHT_STEP_HU),
             int(self._max_height_hu // NODE_HEIGHT_STEP_HU),
         )
         self.height_slider.setValue(0)
-        self.height_slider.setFixedWidth(110)
-        self.height_slider.setToolTip("Adjust this faction base's height in 16 HU steps.")
+        self.height_slider.setFixedWidth(128)
+        self.height_slider.set_bipolar(True)
+        self.height_slider.set_emphasize_value(True)
+        self.height_slider.set_wheel_scrub(True)
+        self.height_slider.set_default_value(0)
+        self.height_slider.set_display_text("Height", "0")
+        self.height_slider.setToolTip("Adjust this faction base's height in 16 HU steps (double-click resets to 0).")
         self.height_slider.valueChanged.connect(self._on_height_slider_changed)
         self.height_slider.sliderReleased.connect(self._on_height_slider_released)
 
         self.reset_button = QToolButton(self)
-        self.reset_button.setObjectName("mapLayerButton")
+        self.reset_button.setObjectName("toolOptionChip")
+        self.reset_button.setFixedHeight(26)
         self.reset_button.setText("0 HU")
         self.reset_button.setToolTip("Reset this faction base's height to 0 HU.")
         self.reset_button.clicked.connect(lambda: self._commit_height(0.0))
@@ -760,12 +872,11 @@ class BaseInspector(QFrame):
         self.warning_label.setVisible(False)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(6, 3, 6, 3)
-        layout.setSpacing(5)
+        layout.setContentsMargins(10, 5, 10, 5)
+        layout.setSpacing(6)
         layout.addWidget(self.title_label)
-        layout.addWidget(QLabel("Height:"))
-        layout.addWidget(self.height_spin)
         layout.addWidget(self.height_slider)
+        layout.addWidget(self.height_spin)
         layout.addWidget(self.reset_button)
         layout.addWidget(self.warning_label)
         layout.addStretch(1)
@@ -780,6 +891,7 @@ class BaseInspector(QFrame):
         )
         self.height_spin.blockSignals(False)
         self.height_slider.blockSignals(False)
+        self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         self.height_committed.emit(val)
 
     def _on_height_spin_finished(self) -> None:
@@ -790,11 +902,13 @@ class BaseInspector(QFrame):
         self.height_spin.blockSignals(True)
         self.height_spin.setValue(val)
         self.height_spin.blockSignals(False)
+        self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         if not self.height_slider.isSliderDown():
             self.height_committed.emit(val)
 
     def _on_height_slider_released(self) -> None:
         val = float(self.height_slider.value()) * NODE_HEIGHT_STEP_HU
+        self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         self.height_committed.emit(val)
 
     def set_warning(self, message: str) -> None:
@@ -830,6 +944,7 @@ class BaseInspector(QFrame):
         )
         self.height_spin.blockSignals(False)
         self.height_slider.blockSignals(False)
+        self.height_slider.set_display_text("Height", f"{bh:+.0f}" if bh else "0")
         self.set_warning(warning_text)
 
 

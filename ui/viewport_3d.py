@@ -212,6 +212,7 @@ from .map_overlay import (
     add_popover_toggle_row,
     terrain_shade_rgb,
 )
+from .tool_option_icons import describe_selection_context
 from .mesh_3d import (
     ColoredMesh,
     HorizonTerrainMesh,
@@ -4425,6 +4426,8 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.finish_route_requested.connect(self.finish_active_route_3d)
         self.tool_options_bar.bend_radius_changed.connect(lambda _r: (self._position_floating(), self.context_changed.emit()))
         self.tool_options_bar.route_width_committed.connect(self._on_route_width_committed_3d)
+        self.tool_options_bar.delete_selection_requested.connect(self._delete_selected_3d)
+        layout.addWidget(self.tool_options_bar, 0)
 
         self.hint = MapHint(self)
         self.cursor_hud = MapCursorHud(self)
@@ -4454,6 +4457,13 @@ class TerrainViewport3D(QWidget):
         delete_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Delete), self)
         delete_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         delete_shortcut.activated.connect(self._delete_selected_3d)
+        delete_x_shortcut = QShortcut(QKeySequence(Qt.Key.Key_X), self.canvas)
+        delete_x_shortcut.setContext(Qt.ShortcutContext.WidgetShortcut)
+        delete_x_shortcut.activated.connect(
+            lambda: self._delete_selected_3d()
+            if (self.current_tool is EditorTool.SELECT and not self._playtest.active)
+            else None
+        )
         playtest_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F5), self)
         playtest_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         playtest_shortcut.activated.connect(
@@ -4881,7 +4891,9 @@ class TerrainViewport3D(QWidget):
             self.vmf_object_delete_requested.emit(self.canvas._selected_scene_object_id)
             return
         if len(self._multi_selection) > 1:
-            group = tuple(self._multi_selection)
+            group = tuple(s for s in self._multi_selection if s.kind is not SelectionKind.BASE)
+            if not group:
+                return
             sym = self.symmetry_mode
             if self._try(lambda: self.controller.delete_selections(group, cascade_routes=True, symmetry_mode=sym)):
                 self._set_selection_3d(None)
@@ -4943,6 +4955,21 @@ class TerrainViewport3D(QWidget):
                 self.tool_options_bar.set_route_width(route.width_hu)
             except StopIteration:
                 route_sel = False
+        is_vmf = (
+            self.canvas._scene_backend is not None
+            and not self.canvas._scene_backend.capabilities.supports_procedural_generation
+        )
+        active_sels = (
+            tuple(self._multi_selection)
+            if self._multi_selection
+            else ((self.selection,) if self.selection is not None else ())
+        )
+        sel_label, sel_accent, sel_count, can_delete = describe_selection_context(
+            self.controller,
+            active_sels,
+            vmf_backend=self.canvas._scene_backend if is_vmf else None,
+            vmf_selected_object_id=self.canvas._selected_scene_object_id if is_vmf else None,
+        )
         self.tool_options_bar.show_for_tool(
             self.current_tool,
             prop_selected=prop_sel,
@@ -4951,6 +4978,10 @@ class TerrainViewport3D(QWidget):
             route_drawing=self._route_drawing and len(self._route_points) >= 2,
             prop_zone_drawing=bool(self._prop_zone_points),
             can_finish_prop_zone=len(self._prop_zone_points) >= 3,
+            selection_label=sel_label,
+            selection_accent=sel_accent,
+            selection_count=sel_count,
+            can_delete=can_delete,
         )
 
     def has_active_gesture(self) -> bool:
@@ -5149,7 +5180,7 @@ class TerrainViewport3D(QWidget):
             selected_object_id=selected_object_id,
             preview_package=preview_package,
         )
-        self.tool_options_bar.show_for_tool(self.current_tool)
+        self._sync_prop_options()
         if self._playtest.active:
             self._playtest_world = self._build_playtest_world()
             if self._playtest_world is None:
@@ -5214,9 +5245,8 @@ class TerrainViewport3D(QWidget):
             self.tool_options_bar.set_terrain_style(state.terrain_settings.style, state.textures)
         app_rgb = self._appearance_rgb if self._appearance_source is terrain else None
         self.canvas.set_scene(state, terrain, app_rgb, overlay_flags, self.controller.props_for_edit(), reset_camera=reset_cam)
-        if self.selection is not None and self.selection.kind is SelectionKind.PROP:
-            self._sync_prop_options()
-            self._position_floating()
+        self._sync_prop_options()
+        self._position_floating()
         self._refresh_tool_overlay()
         if self._playtest.active:
             self._playtest_world = self._build_playtest_world()
@@ -6971,24 +7001,20 @@ class TerrainViewport3D(QWidget):
         header_h = self.header_bar.height()
         if self._embedded_palette_visible:
             self.tool_palette.move(12, header_h + 10)
-        left_x = (12 + self.tool_palette.width() + 8) if self._embedded_palette_visible else 12
-        if not self.tool_options_bar.isHidden():
-            self.tool_options_bar.adjustSize()
-            cx = (self.width() - self.tool_options_bar.width()) // 2
-            bottom_pad = 44 if self._external_banner_active else 52
-            max_x = max(left_x, self.width() - self.tool_options_bar.width() - 12)
-            self.tool_options_bar.move(min(max_x, max(left_x, cx)), max(header_h + 10, self.height() - self.tool_options_bar.height() - bottom_pad))
-            self.tool_options_bar.raise_()
+        bar_h = self.tool_options_bar.height() if not self.tool_options_bar.isHidden() else 0
+        hud_bottom = (bar_h + 10) if bar_h > 0 else 12
         if not self._external_banner_active:
-            self.hint.show_text(self.hint.text())
+            self.hint.show_text(self.hint.text(), bottom_offset=hud_bottom)
         else:
             self.hint.setVisible(False)
         if self.cursor_hud.isVisible():
-            self.cursor_hud.show_text(self.cursor_hud.text())
+            self.cursor_hud.show_text(self.cursor_hud.text(), bottom_offset=hud_bottom)
+        else:
+            self.cursor_hud._bottom_offset = hud_bottom
         if self.playtest_hud.isVisible():
             self.playtest_hud.adjustSize()
             px = max(12, (self.width() - self.playtest_hud.width()) // 2)
-            py = max(header_h + 10, self.height() - self.playtest_hud.height() - 14)
+            py = max(header_h + 10, self.height() - self.playtest_hud.height() - hud_bottom - 2)
             if self.playtest_hud.pos().x() != px or self.playtest_hud.pos().y() != py:
                 self.playtest_hud.move(px, py)
             self.playtest_hud.raise_()

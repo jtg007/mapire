@@ -1,7 +1,35 @@
 # Handoff — High-End Visual & Export Overhaul (V2)
 
-**Stand:** 2026-12-05  
+**Stand:** 2026-12-07  
 **Branch:** `main`
+
+---
+
+## 000. Docked Studio Context Bar, Contextual Delete & View Menu Cleanup (2026-12-07)
+
+Die kontextabhängige Werkzeug- und Auswahlleiste wurde als vollwertige, überlappungsfreie Studio-Leiste neu aufgebaut, das Delete-Werkzeug kontextuell in die Auswahlleiste verlagert und das `View`-Menü von Duplikaten bereinigt:
+
+- **Angedockte 40-px-Studio-Kontextleiste (`ui/tool_options_bar.py`, `ui/tool_option_icons.py`, `ui/theme.py`, `ui/inspector_ui.py`, `ui/map_editor.py`, `ui/viewport_3d.py`):**
+  - Ersetzt die schwebende Box über der Kartenkante durch eine bündige, vollbreite Studio-Leiste direkt über dem `ActiveToolBanner` (in 2D und 3D) — ohne Überlappung mit Map-Canvas, `22k × 16k`-Badge oder `MapCursorHud`.
+  - 2×-oversampelte Dual-State-Vektor-Icons (automatischer Kontrastwechsel auf aktivem Brenodi-Blau) für alle Sculpt-, Prop-, Struktur-, Block-Zones- und Aktions-Buttons; Biom-Farb-Swatches für alle Texture-Paint-Modi.
+  - Einheitliche 26-px-Höhe, eingelassene Segment-Kapseln, 1-px-Trennstriche sowie `ScrubSlider` (mit unterer Akzentlinie, Tabular-Monospace-Werten, Mausrad-Nudging und Doppelklick-Reset) statt klassischer `QLabel + QSlider`-Paare — auch in `RouteInspector`, `JunctionInspector`, `ResourceInspector` und `BaseInspector`.
+  - Responsive Dichte: dichte Segmentgruppen wechseln bei schmalen Viewports automatisch in kompakte Icon-Pills; ein rahmenloser Horizontal-Scroll-Container verhindert jegliches Abschneiden.
+- **Kontextuelles Löschen statt Seitenleisten-Werkzeug (`ui/map_overlay.py`, `ui/tool_options_bar.py`, `ui/map_editor.py`, `ui/viewport_3d.py`):**
+  - `EditorTool.DELETE` aus der linken Tool-Rail (`MapToolPalette`) und der Tool-Liste im Guide entfernt.
+  - Bei Auswahl löschbarer Objekte im Select-Modus (Resource, Build Plot, Prop, Prop-Zone, Structure, Junction, Route, Mehrfachauswahl, VMF-Entity — 2D & 3D) erscheinen links der **Selection-Identity-Chip** mit semantischem Statuspunkt und rechts fest angepinnt der rote **`Delete`**-Button (inkl. Zähler `Delete (N)` bei Mehrfachauswahl; nicht löschbare Bases blenden `Delete` aus).
+  - Tastenkürzel `Del`, `Backspace` sowie `X` (im Select-Modus) löschen die Auswahl direkt (undo-fähig mit `Ctrl+Z`).
+- **View-Menü bereinigt (`ui/main_window.py`):**
+  - Doppelte Einträge `Fit Map`, `Props` und `Skybox` aus dem `View`-Menü entfernt (verbleiben: `Empires Game Folder…`, `Expert mode`); globale Shortcuts `F`, `Ctrl+Shift+P` und `Ctrl+Shift+B` bleiben am Fenster aktiv und zwischen 2D/3D/Overlays synchron.
+- **Verifikation:**
+  - Neue Tests in `tests/test_tool_options_and_view_menu.py` sowie angepasste Tests in `tests/test_map_tools_and_3d.py`, `tests/test_vmf_overlay_wave2.py` und `tests/test_vmf_sculpt_wave3.py`.
+  - `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **2101 passed, 4 skipped, 0 failed**.
+
+### Nächste High-End-UX-Ideen (Backlog)
+
+1. **Obere & untere Auswahl-Leisten komplett vereinen:** Aktuell erscheinen bei Auswahl einer Route sowohl oben der `RouteInspector` (Type, Width, Presets, Variation) als auch unten die Studio-Kontextleiste (Width, Bend, Smooth & simplify, Delete). Alle Auswahl-Inspectors (`Route`, `Resource`, `Junction`, `Base`, `Build Plot`) lassen sich vollständig in die untere Studio-Kontextleiste integrieren, sodass der Viewport beim Anklicken von Objekten oben gar nicht mehr springt und es eine einzige zentrale Kontextleiste gibt.
+2. **Inline-Edit für ausgewählte Build Plots & Prop-Zonen:** Bei Auswahl eines `Build Plot` direkt neben `Delete` einen `Radius`-Scrubber und Fraktions-Switch (`Auto | BE | NF`) anzeigen; bei Auswahl einer `Prop Zone` direkt Zonen-Typ (`Forest | Bush | Rock | Exclusion`), `Mix…` und `Density`-Scrubber editierbar machen, statt löschen und neu platzieren zu müssen.
+3. **Kontext-Quick-Actions neben `Delete`:** Kompakte Studio-Buttons links neben `Delete` für ausgewählte Objekte: **`Duplicate`** (Objekt klonen), **`Mirror / Sync Sym`** (einzelnes Objekt gezielt auf die symmetrische Gegenseite spiegeln) und **`Focus Camera (F)`** (in 3D direkt zum ausgewählten Objekt fliegen).
+4. **Sculpt-Pinsel-Falloff-Presets:** Kompaktes Segment-Toggle (`Soft | Linear | Sharp`) neben `Size` / `Height` in der Sculpt-Leiste für präzisere Kanten- und Übergangskontrolle.
 
 ---
 
