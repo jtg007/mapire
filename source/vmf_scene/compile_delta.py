@@ -10,8 +10,12 @@ areaportal regressions introduced by Mapire).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import inspect
 from pathlib import Path
 import re
+import shutil
+import tempfile
+from threading import Event
 
 from ..compiler import CompileDiagnostic, CompileResult, DiagnosticSeverity, VBSPCompileRequest, VBSPCompileService
 
@@ -37,6 +41,16 @@ class CompileDeltaReport:
             and not self.new_areaportal_errors
             and (not self.baseline.success or self.exported.success)
         )
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "no_regressions": self.no_regressions,
+            "baseline_success": self.baseline.success,
+            "exported_success": self.exported.success,
+            "new_error_codes": list(self.new_error_codes),
+            "new_leak": self.new_leak,
+            "new_areaportal_errors": list(self.new_areaportal_errors),
+        }
 
 
 def _error_codes(result: CompileResult) -> set[str]:
@@ -74,6 +88,75 @@ def compare_vbsp_results(baseline: CompileResult, exported: CompileResult) -> Co
     )
 
 
+def _invoke_vbsp(
+    service: VBSPCompileService,
+    request: VBSPCompileRequest,
+    *,
+    cancel_event: Event | None = None,
+) -> CompileResult:
+    if cancel_event is not None:
+        try:
+            params = inspect.signature(service.compile).parameters
+        except (TypeError, ValueError):
+            params = {}
+        if "cancel_event" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return service.compile(request, cancel_event=cancel_event)
+    return service.compile(request)
+
+
+def run_vbsp_delta_against_baseline(
+    baseline_vmf: str | Path,
+    exported_result: CompileResult,
+    *,
+    compiler_executable: str | Path,
+    game_path: str | Path,
+    launcher: tuple[str, ...] = (),
+    timeout_seconds: float | None = 180.0,
+    vbsp_service: VBSPCompileService | None = None,
+    cancel_event: Event | None = None,
+) -> CompileDeltaReport:
+    """Compile an isolated copy of ``baseline_vmf`` and compare against ``exported_result``.
+
+    Staging the baseline VMF into a temporary directory keeps the original baseline folder
+    untouched (no stray ``.bsp``/``.prt``/``.lin`` sidecars and no ``output_bsp_exists`` conflict).
+    """
+
+    service = vbsp_service or VBSPCompileService()
+    baseline_path = Path(baseline_vmf)
+    if not baseline_path.is_file():
+        base_res = _invoke_vbsp(
+            service,
+            VBSPCompileRequest(
+                input_vmf_path=baseline_path,
+                compiler_executable=Path(compiler_executable),
+                game_path=Path(game_path),
+                launcher=launcher,
+                timeout_seconds=timeout_seconds,
+                reject_leaks=False,
+            ),
+            cancel_event=cancel_event,
+        )
+        return compare_vbsp_results(base_res, exported_result)
+
+    with tempfile.TemporaryDirectory(prefix="mapire_vbsp_delta_") as tmp_dir:
+        staged_baseline = Path(tmp_dir) / baseline_path.name
+        shutil.copy2(baseline_path, staged_baseline)
+        base_res = _invoke_vbsp(
+            service,
+            VBSPCompileRequest(
+                input_vmf_path=staged_baseline,
+                compiler_executable=Path(compiler_executable),
+                game_path=Path(game_path),
+                launcher=launcher,
+                timeout_seconds=timeout_seconds,
+                working_directory=staged_baseline.parent,
+                reject_leaks=False,
+            ),
+            cancel_event=cancel_event,
+        )
+    return compare_vbsp_results(base_res, exported_result)
+
+
 def run_vbsp_delta_check(
     baseline_vmf: str | Path,
     exported_vmf: str | Path,
@@ -82,19 +165,10 @@ def run_vbsp_delta_check(
     game_path: str | Path,
     launcher: tuple[str, ...] = (),
     timeout_seconds: float = 180.0,
+    vbsp_service: VBSPCompileService | None = None,
 ) -> CompileDeltaReport:
     """Run ``VBSPCompileService`` on both VMFs and return the regression delta."""
-    service = VBSPCompileService()
-    base_res = service.compile(
-        VBSPCompileRequest(
-            input_vmf_path=Path(baseline_vmf),
-            compiler_executable=Path(compiler_executable),
-            game_path=Path(game_path),
-            launcher=launcher,
-            timeout_seconds=timeout_seconds,
-            reject_leaks=False,
-        )
-    )
+    service = vbsp_service or VBSPCompileService()
     exp_res = service.compile(
         VBSPCompileRequest(
             input_vmf_path=Path(exported_vmf),
@@ -105,11 +179,20 @@ def run_vbsp_delta_check(
             reject_leaks=False,
         )
     )
-    return compare_vbsp_results(base_res, exp_res)
+    return run_vbsp_delta_against_baseline(
+        baseline_vmf,
+        exp_res,
+        compiler_executable=compiler_executable,
+        game_path=game_path,
+        launcher=launcher,
+        timeout_seconds=timeout_seconds,
+        vbsp_service=service,
+    )
 
 
 __all__ = [
     "CompileDeltaReport",
     "compare_vbsp_results",
+    "run_vbsp_delta_against_baseline",
     "run_vbsp_delta_check",
 ]

@@ -27,23 +27,39 @@ Mapire exports clean, **Hammer-canonical VMF** files (`dispinfo` blocks formatte
 
 ## Automatic BSP Asset Packing
 
-Custom assets generated or referenced by Mapire — including seamless dual-blend `.vmt` files, custom 360° skybox `.vtf`/`.vmt` sets, fallback cubemaps, and generated map overview files — are automatically embedded into the compiled `.bsp` pakfile lump (`source/compiler/pakfile.py` / `tools/pack_bsp.py`). This ensures players and dedicated servers load your map with zero missing pink-and-black checkerboards.
+Custom assets generated or referenced by Mapire — including seamless dual-blend `.vmt` files, managed detail tables (`detail_tg.vbsp` and legacy `auto_detail.vbsp` profiles generated from `source/compiler/detail_vbsp.py`), custom 360° skybox `.vtf`/`.vmt` sets, fallback cubemaps, and generated map overview files — are automatically embedded into the compiled `.bsp` pakfile lump (`source/compiler/pakfile.py` / `tools/pack_bsp.py`). This ensures players and dedicated servers load your map with zero missing pink-and-black checkerboards.
 
 ---
 
 ## Useful CLI Build Tools
 
-For automated or headless pipelines, Mapire provides CLI scripts under `tools/`:
+For automated or headless pipelines, both platform launchers and direct Python invocation share the authoritative `source.compiler` pipeline (`python -m source.compiler`):
 
 ```bash
-# Build and compile a project file from the command line
-python3 tools/build_map.py path/to/project.tgv2.json --help
+# Inspect all headless compiler options (VMF, .tgv2.json/.project.json, profiles, pakfile, delta QA)
+./terrain.sh --compile --help
+
+# Compile a VMF or project via the Linux launcher (auto-resolves Wine on Linux)
+./terrain.sh --compile path/to/map.vmf --profile fast_draft --copy-to-game
+
+# Verify a non-destructive VMF export introduces zero new leaks/areaportal errors vs. baseline
+./terrain.sh --compile path/to/map_mapire.vmf --baseline-vmf path/to/map.vmf --vbsp-only
+
+# Direct cross-platform module invocation (Windows & Linux)
+python -m source.compiler path/to/project.tgv2.json --profile final_hdr --json
 
 # Pack custom assets into an existing compiled BSP
 python3 tools/pack_bsp.py path/to/map.bsp --help
 
-# Compile a VMF directly via the launcher
-./terrain.sh --compile path/to/map.vmf
+# Full QA build + isolated test-server deploy helper
+python3 tools/build_map.py path/to/project.tgv2.json --help
+```
+
+On Windows PowerShell, use the matching launcher switch:
+
+```powershell
+.\terrain.ps1 -Compile --help
+.\terrain.ps1 -Compile path\to\map.vmf --profile fast_draft --copy-to-game
 ```
 
 ---

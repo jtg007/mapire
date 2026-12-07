@@ -1,7 +1,12 @@
 """srctools-backed non-destructive VMF scene loader, FGD mapping, MDL bounds & exporter (D-160, D-161)."""
 
 from .asset_bounds import ModelBoundsResolver, ModelBoundsResult, read_mdl_header_bounds
-from .compile_delta import CompileDeltaReport, compare_vbsp_results, run_vbsp_delta_check
+from .compile_delta import (
+    CompileDeltaReport,
+    compare_vbsp_results,
+    run_vbsp_delta_against_baseline,
+    run_vbsp_delta_check,
+)
 from .exporter import (
     VISGROUP_MAPIRE_BLOCK_ZONES,
     VISGROUP_MAPIRE_EDITS,
@@ -62,6 +67,7 @@ __all__ = [
     "parse_vmf_file",
     "read_mdl_header_bounds",
     "resolve_empires_zone_models",
+    "run_vbsp_delta_against_baseline",
     "run_vbsp_delta_check",
     "summarize_vmf_structure",
 ]

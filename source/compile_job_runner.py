@@ -30,6 +30,7 @@ from .compiler import (
     LightingCompileRequest,
     LightingCompileService,
     PakRequest,
+    PakResult,
     VBSPCompileRequest,
     VBSPCompileService,
     VBSPLaunchResolution,
@@ -40,6 +41,7 @@ from .cubemaps import inject_fallback_cubemaps_into_bsp
 from .map_config import deploy_map_config, is_map_config_blank
 from .minimap_overview import ClientDeployResult, deploy_client_map_bundle
 from .vmf.document import VMFDocument
+from .vmf_scene.compile_delta import CompileDeltaReport, run_vbsp_delta_against_baseline
 from .vmf_scene_io_service import VmfSceneExportResult
 
 if TYPE_CHECKING:
@@ -173,6 +175,8 @@ class PreparedCompileJob:
     staged_starter_document: VMFDocument | None = None
     vmf_export_result: VmfSceneExportResult | None = None
     status_message: str = ""
+    delta_baseline_vmf_path: Path | None = None
+    fail_on_delta_regression: bool = False
 
 
 @dataclass(frozen=True)
@@ -200,6 +204,8 @@ class ExecutedCompileJobResult:
     deployed_bundle: ClientDeployResult | None = None
     deployed_map_cfg_path: Path | None = None
     fallback_cubemaps_added: tuple[str, ...] = ()
+    compile_delta_report: CompileDeltaReport | None = None
+    pak_result: PakResult | None = None
 
 
 @dataclass(frozen=True)
@@ -286,6 +292,54 @@ def execute_prepared_compile_job(
     emit(15, "Compiling geometry (VBSP)…")
     result: CompileResult = _call_optional_kwargs(vbsp_svc.compile, job.vbsp_request, cancel_event=cancel)
 
+    compile_delta_report: CompileDeltaReport | None = None
+    if job.delta_baseline_vmf_path is not None and not result.cancelled and not cancel.is_set():
+        emit(32, "Comparing VBSP output against baseline VMF…")
+        compile_delta_report = run_vbsp_delta_against_baseline(
+            job.delta_baseline_vmf_path,
+            result,
+            compiler_executable=job.vbsp_request.compiler_executable,
+            game_path=job.vbsp_request.game_path,
+            launcher=job.vbsp_request.launcher,
+            timeout_seconds=job.vbsp_request.timeout_seconds,
+            vbsp_service=vbsp_svc,
+            cancel_event=cancel,
+        )
+        delta_lines = [
+            "\n--- vbsp-delta ---",
+            f"baseline: {job.delta_baseline_vmf_path}",
+            f"no_regressions: {compile_delta_report.no_regressions}",
+        ]
+        if compile_delta_report.new_error_codes:
+            delta_lines.append("new_error_codes: " + ", ".join(compile_delta_report.new_error_codes))
+        if compile_delta_report.new_leak:
+            delta_lines.append("new_leak: true")
+        if compile_delta_report.new_areaportal_errors:
+            delta_lines.append("new_areaportal_errors: " + "; ".join(compile_delta_report.new_areaportal_errors))
+        result = replace(result, stdout=result.stdout + "\n".join(delta_lines) + "\n")
+        if not compile_delta_report.no_regressions:
+            reasons: list[str] = []
+            if compile_delta_report.new_leak:
+                reasons.append("new leak introduced")
+            if compile_delta_report.new_areaportal_errors:
+                reasons.append(f"{len(compile_delta_report.new_areaportal_errors)} new areaportal error(s)")
+            if compile_delta_report.new_error_codes:
+                reasons.append("new error code(s): " + ", ".join(compile_delta_report.new_error_codes))
+            if not reasons:
+                reasons.append("exported VMF failed VBSP where baseline succeeded")
+            severity = DiagnosticSeverity.ERROR if job.fail_on_delta_regression else DiagnosticSeverity.WARNING
+            delta_diag = CompileDiagnostic(
+                "vbsp_delta_regression",
+                "VBSP baseline regression detected: " + "; ".join(reasons),
+                severity,
+            )
+            result = replace(
+                result,
+                diagnostics=(*result.diagnostics, delta_diag),
+                success=False if job.fail_on_delta_regression else result.success,
+                output_bsp_path=None if job.fail_on_delta_regression else result.output_bsp_path,
+            )
+
     if result.success and not result.cancelled:
         if cancel.is_set():
             result = _cancelled(result, CompileStage.VVIS)
@@ -335,12 +389,14 @@ def execute_prepared_compile_job(
                 )
 
     fallback_added: tuple[str, ...] = ()
+    pak_result: PakResult | None = None
     if result.success and not result.cancelled and job.pak_request is not None:
         if cancel.is_set():
             result = _cancelled(result, CompileStage.PAKFILE)
         else:
             emit(88, "Packing custom assets…")
             pak = _call_optional_kwargs(pack_custom_assets, job.pak_request, cancel_event=cancel)
+            pak_result = pak
             log = f"\n--- {CompileStage.PAKFILE.value} ---\n{pak.log_text()}"
             if getattr(pak, "cancelled", False) or cancel.is_set():
                 result = _cancelled(
@@ -453,6 +509,8 @@ def execute_prepared_compile_job(
         deployed_bundle=deployed_bundle,
         deployed_map_cfg_path=deployed_cfg_path,
         fallback_cubemaps_added=fallback_added,
+        compile_delta_report=compile_delta_report,
+        pak_result=pak_result,
     )
 
 

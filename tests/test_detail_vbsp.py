@@ -14,15 +14,20 @@ from source.compiler.detail_vbsp import (
     DETAIL_PROP_SAFE_BUDGET,
     DETAIL_TYPE_NAMES,
     DETAIL_VBSP_NAME,
+    LEGACY_DETAIL_VBSP_NAMES,
     MESA_SCRUB_DENSITY,
     MESA_SCRUB_DETAIL_TYPE,
     SKYBOX_TREES_DENSITY,
     SKYBOX_TREES_DETAIL_TYPE,
     build_detail_vbsp,
+    build_standalone_detail_vbsp,
     compute_detail_density_scale,
     estimate_vmf_detail_props,
+    extract_worldspawn_detailvbsp,
     install_detail_vbsp,
+    resolve_requested_detail_vbsp,
 )
+from source.compiler.service import VBSPCompileRequest, VBSPCompileService
 from source.skybox_detailsprites import SKYBOX_TREE_SPRITE_SLOTS
 from source.compiler.errors import CompileRequestError
 
@@ -54,12 +59,131 @@ def test_grass_block_is_added_and_the_base_table_is_kept() -> None:
     assert text.rstrip().endswith("}")
 
 
-def test_repo_auto_detail_vbsp_defines_highlands_and_mesa_profiles() -> None:
+def test_authoritative_detail_vbsp_defines_highlands_and_mesa_profiles_without_repo_duplicates() -> None:
+    """Stage 7b: source.compiler.detail_vbsp is the single source of truth (no static materials/vmf_generator_assets copy)."""
+
     repo_root = Path(__file__).resolve().parents[1]
-    auto_detail = (repo_root / "materials" / "vmf_generator_assets" / "auto_detail.vbsp").read_text(encoding="utf-8")
-    assert "auto_grass_profile" in auto_detail
-    assert MESA_SCRUB_DETAIL_TYPE in auto_detail
-    assert auto_detail.count("{") == auto_detail.count("}")
+    assert not (repo_root / "materials" / "vmf_generator_assets" / "auto_detail.vbsp").exists()
+    assert not (repo_root / "tools" / "compile_vmf.py").exists()
+
+    standalone = build_standalone_detail_vbsp()
+    assert "auto_grass_profile" in standalone
+    assert MESA_SCRUB_DETAIL_TYPE in standalone
+    assert SKYBOX_TREES_DETAIL_TYPE in standalone
+    assert standalone.count("{") == standalone.count("}")
+    assert standalone.rstrip().endswith("}")
+
+
+@pytest.mark.parametrize(
+    ("raw_value", "expected"),
+    [
+        (DETAIL_VBSP_NAME, DETAIL_VBSP_NAME),
+        ("auto_detail.vbsp", "auto_detail.vbsp"),
+        ("AUTO_DETAIL.VBSP", "auto_detail.vbsp"),
+        ("materials/vmf_generator_assets/auto_detail.vbsp", "materials/vmf_generator_assets/auto_detail.vbsp"),
+        (r"materials\vmf_generator_assets\auto_detail.vbsp", "materials/vmf_generator_assets/auto_detail.vbsp"),
+        ("./auto_detail.vbsp", "auto_detail.vbsp"),
+        ("detail.vbsp", None),
+        ("custom_other.vbsp", None),
+    ],
+)
+def test_resolve_requested_detail_vbsp_covers_modern_and_legacy_auto_detail(
+    raw_value: str, expected: str | None
+) -> None:
+    vmf_text = f'world\n{{\n\t"id" "1"\n\t"classname" "worldspawn"\n\t"detailvbsp" "{raw_value}"\n}}\n'
+    assert extract_worldspawn_detailvbsp(vmf_text) == raw_value.replace("\\", "/").removeprefix("./")
+    assert resolve_requested_detail_vbsp(vmf_text) == expected
+
+
+@pytest.mark.parametrize("legacy_relpath", LEGACY_DETAIL_VBSP_NAMES)
+def test_install_legacy_auto_detail_vbsp_stages_with_and_without_stock_table(
+    tmp_path: Path, legacy_relpath: str
+) -> None:
+    # 1) Minimal game dir without stock detail.vbsp still gets standalone auto_detail profiles.
+    minimal_game = tmp_path / "minimal"
+    minimal_game.mkdir()
+    staged = install_detail_vbsp(minimal_game, target_relative_path=legacy_relpath)
+    assert staged is not None and staged.is_file()
+    assert staged == minimal_game / Path(legacy_relpath)
+    standalone_text = staged.read_text(encoding="utf-8")
+    assert "auto_grass_profile" in standalone_text
+    assert MESA_SCRUB_DETAIL_TYPE in standalone_text
+    assert standalone_text.count("{") == standalone_text.count("}")
+
+    # 2) Game dir with stock detail.vbsp merges stock entries + managed profiles without modifying detail.vbsp.
+    full_game = tmp_path / "full"
+    full_game.mkdir()
+    (full_game / "detail.vbsp").write_text(BASE, encoding="utf-8")
+    merged = install_detail_vbsp(full_game, target_relative_path=legacy_relpath)
+    assert merged is not None and merged.is_file()
+    merged_text = merged.read_text(encoding="utf-8")
+    assert "\tgrass02\n" in merged_text
+    assert "auto_grass_profile" in merged_text
+    assert MESA_SCRUB_DETAIL_TYPE in merged_text
+    assert (full_game / "detail.vbsp").read_text(encoding="utf-8") == BASE
+
+
+@pytest.mark.parametrize("bad_path", ["", "/etc/auto_detail.vbsp", "../auto_detail.vbsp", "a/../../auto_detail.vbsp", r"C:\auto_detail.vbsp"])
+def test_install_detail_vbsp_rejects_non_relative_or_traversal_paths(tmp_path: Path, bad_path: str) -> None:
+    with pytest.raises(CompileRequestError) as error:
+        install_detail_vbsp(tmp_path, target_relative_path=bad_path)
+    assert error.value.code == "detail_vbsp_invalid_path"
+
+
+@pytest.mark.parametrize("detail_ref", (DETAIL_VBSP_NAME, *LEGACY_DETAIL_VBSP_NAMES))
+def test_vbsp_service_and_pakfile_stage_and_embed_detail_table(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, detail_ref: str
+) -> None:
+    import struct
+    import subprocess
+    from source.compiler.pakfile import BSP_IDENT, HEADER_LUMPS, LUMP_ENTITIES, PakRequest, pack_custom_assets
+
+    game = tmp_path / "game"
+    game.mkdir()
+    (game / "gameinfo.txt").write_text('"GameInfo"\n{\n}\n', encoding="utf-8")
+    (game / "detail.vbsp").write_text(BASE, encoding="utf-8")
+
+    vmf_path = tmp_path / "legacy_detail_map.vmf"
+    vmf_path.write_text(
+        f'world\n{{\n\t"id" "1"\n\t"classname" "worldspawn"\n\t"detailvbsp" "{detail_ref}"\n}}\n',
+        encoding="utf-8",
+    )
+    compiler = tmp_path / "vbsp"
+    compiler.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    staged_before_vbsp: list[bool] = []
+    expected_staged = game / Path(detail_ref)
+
+    def fake_run(arguments, **kwargs):
+        staged_before_vbsp.append(expected_staged.is_file())
+        ent_bytes = f'{{\n"classname" "worldspawn"\n"detailvbsp" "{detail_ref}"\n}}\n\x00'.encode("latin-1")
+        header = bytearray(8 + HEADER_LUMPS * 16 + 4)
+        header[:4] = BSP_IDENT
+        struct.pack_into("<i", header, 4, 20)
+        struct.pack_into("<iiii", header, 8 + LUMP_ENTITIES * 16, len(header), len(ent_bytes), 0, 0)
+        vmf_path.with_suffix(".bsp").write_bytes(bytes(header) + ent_bytes)
+        return subprocess.CompletedProcess(arguments, 0, "vbsp ok\n", "")
+
+    monkeypatch.setattr("source.compiler.service.subprocess.run", fake_run)
+
+    compile_result = VBSPCompileService().compile(
+        VBSPCompileRequest(
+            input_vmf_path=vmf_path,
+            compiler_executable=compiler,
+            game_path=game,
+            working_directory=tmp_path,
+        )
+    )
+    assert compile_result.success
+    assert staged_before_vbsp == [True]
+    assert expected_staged.is_file()
+    staged_text = expected_staged.read_text(encoding="utf-8")
+    assert "auto_grass_profile" in staged_text
+    assert MESA_SCRUB_DETAIL_TYPE in staged_text
+
+    pak_result = pack_custom_assets(PakRequest(bsp_path=compile_result.output_bsp_path, game_path=game))
+    assert pak_result.success
+    assert detail_ref in pak_result.packed
 
 
 def test_pakfile_embeds_custom_detail_vbsp_from_worldspawn(tmp_path) -> None:

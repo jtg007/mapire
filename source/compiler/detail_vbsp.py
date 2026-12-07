@@ -23,6 +23,15 @@ from .fs_utils import atomic_replace, safe_unlink
 from ..skybox_detailsprites import SKYBOX_TREES_DETAIL_TYPE, SKYBOX_TREE_SPRITE_SLOTS
 
 DETAIL_VBSP_NAME = "detail_tg.vbsp"
+LEGACY_DETAIL_VBSP_NAMES: tuple[str, ...] = (
+    "auto_detail.vbsp",
+    "materials/vmf_generator_assets/auto_detail.vbsp",
+)
+_SUPPORTED_DETAIL_VBSP_LOOKUP: dict[str, str] = {
+    DETAIL_VBSP_NAME.casefold(): DETAIL_VBSP_NAME,
+    **{name.casefold(): name for name in LEGACY_DETAIL_VBSP_NAMES},
+}
+_DETAILVBSP_KV_RE = re.compile(r'"detailvbsp"\s+"([^"]+)"', re.IGNORECASE)
 # %detailtype names referenced by generated grass/valley blend materials.
 DETAIL_TYPE_NAMES = ("grass02c", "tropicvendetta_grass01", "auto_grass_profile")
 # VBSP places area * density * 1e-6 samples per face and aborts at 65,535 props (64K max!).
@@ -335,41 +344,104 @@ def build_detail_vbsp(base_text: str, *, density_scale: float = 1.0) -> str:
     return base_text[:end] + "\n" + blocks + base_text[end:]
 
 
+def build_standalone_detail_vbsp(*, density_scale: float = 1.0) -> str:
+    """Build a standalone detail table defining Mapire's managed grass, scrub, and skybox profiles."""
+
+    return build_detail_vbsp("detail\n{\n}\n", density_scale=density_scale)
+
+
+def _validate_target_relative_path(raw: str | Path) -> Path:
+    raw_text = os.fspath(raw).strip()
+    if not raw_text:
+        raise CompileRequestError("detail_vbsp_invalid_path", "detail.vbsp target path must not be empty")
+    normalized = raw_text.replace("\\", "/")
+    if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+        raise CompileRequestError(
+            "detail_vbsp_invalid_path",
+            f"detail.vbsp target path must be relative to game_path: {raw_text!r}",
+        )
+    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        raise CompileRequestError(
+            "detail_vbsp_invalid_path",
+            f"detail.vbsp target path must stay inside game_path: {raw_text!r}",
+        )
+    return Path(*parts)
+
+
+def extract_worldspawn_detailvbsp(vmf_text: str) -> str | None:
+    """Return the normalized ``worldspawn`` ``detailvbsp`` value from the VMF header, if present."""
+
+    if not vmf_text:
+        return None
+    head = vmf_text[:16384]
+    match = _DETAILVBSP_KV_RE.search(head)
+    if match is None:
+        return None
+    cleaned = match.group(1).strip().replace("\\", "/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    return cleaned or None
+
+
+def resolve_requested_detail_vbsp(vmf_text: str) -> str | None:
+    """Return the canonical game-relative detail table path when the VMF requests a managed table.
+
+    Recognizes both modern ``detail_tg.vbsp`` and legacy ``auto_detail.vbsp`` /
+    ``materials/vmf_generator_assets/auto_detail.vbsp`` references so older VMFs stage and
+    embed detail profiles through ``source.compiler`` without static repository duplicates.
+    """
+
+    requested = extract_worldspawn_detailvbsp(vmf_text)
+    if not requested:
+        return None
+    return _SUPPORTED_DETAIL_VBSP_LOOKUP.get(requested.casefold())
+
+
 def install_detail_vbsp(
     game_path: Path,
     *,
     vmf_text: str | None = None,
     density_scale: float | None = None,
     budget: int = DETAIL_PROP_SAFE_BUDGET,
+    target_relative_path: str | Path = DETAIL_VBSP_NAME,
 ) -> Path | None:
-    """Write ``detail_tg.vbsp`` next to the game's ``detail.vbsp``; return its path.
+    """Write ``detail_tg.vbsp`` (or a legacy ``auto_detail.vbsp`` path) inside ``game_path``.
 
     When ``vmf_text`` is provided, estimates the map's playable detail-sprite count and
-    proportionally scales down ``density`` whenever it would exceed ``budget`` (default 45,000),
+    proportionally scales down ``density`` whenever it would exceed ``budget`` (default 48,000),
     preventing VBSP's 64K detail-prop abort on maps with large flat grass expanses.
 
-    Returns ``None`` when the game directory has no ``detail.vbsp`` (VBSP itself then reports the
-    missing file and places no detail props); an unreadable or unwritable file is an error.
+    For the default ``detail_tg.vbsp`` target, returns ``None`` when ``game_path`` has no
+    ``detail.vbsp`` (VBSP itself then reports the missing file and places no detail props).
+    For legacy ``auto_detail.vbsp`` targets, merges ``detail.vbsp`` when present or writes a
+    standalone managed table otherwise.  Never modifies the game's ``detail.vbsp``.
     """
 
+    rel_path = _validate_target_relative_path(target_relative_path)
+    is_legacy_auto = rel_path.as_posix().casefold() in {name.casefold() for name in LEGACY_DETAIL_VBSP_NAMES}
     base = game_path / "detail.vbsp"
-    if not base.exists():
-        return None
-    try:
-        base_text = base.read_text(encoding="utf-8", errors="replace")
-    except OSError as error:
-        raise CompileRequestError("detail_vbsp_unreadable", f"cannot read {base}: {error}") from error
     resolved_scale = (
         float(density_scale)
         if density_scale is not None
         else compute_detail_density_scale(vmf_text, budget=budget)
     )
-    content = build_detail_vbsp(base_text, density_scale=resolved_scale)
-    target = game_path / DETAIL_VBSP_NAME
+    if base.exists():
+        try:
+            base_text = base.read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            raise CompileRequestError("detail_vbsp_unreadable", f"cannot read {base}: {error}") from error
+        content = build_detail_vbsp(base_text, density_scale=resolved_scale)
+    elif is_legacy_auto:
+        content = build_standalone_detail_vbsp(density_scale=resolved_scale)
+    else:
+        return None
+    target = game_path / rel_path
     try:
         if target.is_file() and target.read_text(encoding="utf-8", errors="replace") == content:
             return target
-        descriptor, temporary = tempfile.mkstemp(prefix=f".{DETAIL_VBSP_NAME}.", dir=game_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=f".{target.name}.", dir=target.parent)
         temporary_path = Path(temporary)
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:

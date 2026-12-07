@@ -115,6 +115,13 @@ STAGE_7A_UI_WORKERS: tuple[str, ...] = (
     "ui/vpk_asset_worker.py",
 )
 
+STAGE_7B_SOURCE_MODULES: tuple[str, ...] = (
+    "source/compiler/cli.py",
+    "source/compiler/__main__.py",
+    "source/compiler/detail_vbsp.py",
+    "source/vmf_scene/compile_delta.py",
+)
+
 FORBIDDEN_MAIN_WINDOW_CACHE_ATTRS = frozenset(
     {
         "_artifacts",
@@ -366,6 +373,7 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
     bounded_modules = (
         *STAGE_6C_UI_VIEW_HELPERS,
         *STAGE_7A_UI_WORKERS,
+        *STAGE_7B_SOURCE_MODULES,
         "ui/editor_session.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",

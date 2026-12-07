@@ -130,18 +130,35 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "pip" ]; then
     exit 0
 fi
 
-if { [ "${1:-}" = "-m" ] && [ "${2:-}" = "ui" ]; } ||
-   case "${1:-}" in
-       *tools/compile_vmf.py) true ;;
-       *) false ;;
-   esac
-then
+if [ "${1:-}" = "-m" ] && [ "${2:-}" = "ui" ]; then
     {
         printf 'run'
         for argument in "$@"; do printf ' <%s>' "$argument"; done
         printf '\n'
     } >> "$event_log"
     exit "$(state_value gui_exit)"
+fi
+
+if { [ "${1:-}" = "-B" ] && [ "${2:-}" = "-m" ] && [ "${3:-}" = "source.compiler" ]; } ||
+   { [ "${1:-}" = "-m" ] && [ "${2:-}" = "source.compiler" ]; }; then
+    {
+        printf 'run'
+        for argument in "$@"; do printf ' <%s>' "$argument"; done
+        printf '\n'
+    } >> "$event_log"
+    for argument in "$@"; do
+        if [ "$argument" = "--help" ] || [ "$argument" = "-h" ]; then
+            printf 'usage: python -m source.compiler [OPTIONS] target\n'
+            exit 0
+        fi
+    done
+    for argument in "$@"; do
+        if [ "$argument" = "--json" ]; then
+            printf '{"success": true}\n'
+            exit "$(state_value compile_exit)"
+        fi
+    done
+    exit "$(state_value compile_exit)"
 fi
 
 printf 'unexpected fake-python invocation:'
@@ -187,6 +204,7 @@ def _context(tmp_path: Path, *, values: Mapping[str, str], with_venv: bool = Fal
             "installer": "ok",
             "after_install": "",
             "gui_exit": "0",
+            "compile_exit": "0",
             **values,
         },
     )
@@ -497,13 +515,67 @@ def test_runtime_dependency_source_contains_only_actual_v2_packages() -> None:
     assert set(RUNTIME_IMPORTS) == {"PySide6", "PIL", "numpy", "srctools", "ui"}
 
 
+def test_compile_forwards_help_arguments_and_json_cleanly_to_source_compiler(tmp_path: Path) -> None:
+    help_ctx = _context(tmp_path / "help", values={}, with_venv=True)
+    help_res = _run(help_ctx, "--compile", "--help")
+    assert help_res.returncode == 0
+    assert "usage: python -m source.compiler" in help_res.stdout
+    assert "run <-B> <-m> <source.compiler> <--help>" in _events(help_ctx)
+
+    args_ctx = _context(tmp_path / "args", values={}, with_venv=True)
+    args_res = _run(
+        args_ctx,
+        "--compile",
+        "maps with spaces/my map.vmf",
+        "--vbsp-only",
+        "--profile",
+        "fast_draft",
+        "--baseline-vmf",
+        "maps with spaces/base map.vmf",
+    )
+    assert args_res.returncode == 0
+    assert (
+        "run <-B> <-m> <source.compiler> <maps with spaces/my map.vmf> "
+        "<--vbsp-only> <--profile> <fast_draft> <--baseline-vmf> <maps with spaces/base map.vmf>"
+    ) in _events(args_ctx)
+
+    json_ctx = _context(tmp_path / "json", values={}, with_venv=True)
+    json_res = _run(json_ctx, "--compile", "maps/sample.vmf", "--json")
+    assert json_res.returncode == 0
+    assert "Selected interpreter:" not in json_res.stdout
+    assert json_res.stdout.strip() == '{"success": true}'
+
+
+def test_compile_propagates_exit_codes_and_blocks_unhealthy_environment(tmp_path: Path) -> None:
+    fail_ctx = _context(tmp_path / "fail", values={"compile_exit": "2"}, with_venv=True)
+    fail_res = _run(fail_ctx, "--compile", "missing.vmf")
+    assert fail_res.returncode == 2
+    assert "run <-B> <-m> <source.compiler> <missing.vmf>" in _events(fail_ctx)
+
+    unhealthy_ctx = _context(
+        tmp_path / "unhealthy",
+        values={"health": "missing", "missing": "srctools"},
+        with_venv=True,
+    )
+    blocked_res = _run(unhealthy_ctx, "--compile", "--help")
+    assert blocked_res.returncode != 0
+    assert "V2 launch blocked" in blocked_res.stdout
+    assert "srctools: MISSING" in blocked_res.stdout
+    assert _events(unhealthy_ctx) == ""
+
+
 def test_documented_v2_entrypoints_are_explicit() -> None:
     root_readme = (REPOSITORY_ROOT / "README.md").read_text(encoding="utf-8")
     launcher_text = LAUNCHER.read_text(encoding="utf-8")
+    ps1_text = (REPOSITORY_ROOT / "terrain.ps1").read_text(encoding="utf-8")
     assert "python -m ui" in root_readme
     assert "./terrain.sh --doctor" in root_readme
     assert "./terrain.sh --setup-v2" in root_readme
     assert "./terrain.sh --repair-v2" in root_readme
-    assert "tools/compile_vmf.py" in launcher_text
+    assert "-m source.compiler" in launcher_text
+    assert "tools/compile_vmf.py" not in launcher_text
     assert "tools/terrain_generator.py" not in launcher_text
     assert "tools/generate_organic_vmf.py" not in launcher_text
+    assert "[switch]$Compile" in ps1_text
+    assert "-m source.compiler" in ps1_text
+    assert "tools/compile_vmf.py" not in ps1_text

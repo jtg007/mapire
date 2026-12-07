@@ -13,7 +13,7 @@ from time import monotonic
 from typing import Any, Sequence
 
 from ..terrain_materials import install_custom_terrain_materials
-from .detail_vbsp import DETAIL_VBSP_NAME, install_detail_vbsp
+from .detail_vbsp import install_detail_vbsp, resolve_requested_detail_vbsp
 from .errors import CompileRequestError
 from .fs_utils import atomic_replace, safe_unlink
 from .pakfile import vmt_references
@@ -152,15 +152,15 @@ def _read_vmf_text(vmf_path: Path) -> str:
         return ""
 
 
-def _references_detail_table(vmf_path: Path) -> bool:
-    """True when the worldspawn (near the file start) asks for the installed detail table (D-110)."""
+def _requested_detail_table(vmf_path: Path) -> str | None:
+    """Return the managed detail-table relative path requested by worldspawn, if any (D-110)."""
 
     try:
         with vmf_path.open("rb") as stream:
-            head = stream.read(16384)
+            head = stream.read(16384).decode("utf-8", errors="replace")
     except OSError:
-        return False
-    return f'"detailvbsp" "{DETAIL_VBSP_NAME}"'.encode() in head
+        return None
+    return resolve_requested_detail_vbsp(head)
 
 
 @dataclass(frozen=True)
@@ -404,9 +404,14 @@ class VBSPCompileService:
             )
 
         vmf_text = _read_vmf_text(request.input_vmf_path)
-        if _references_detail_table(request.input_vmf_path):
+        requested_detail = _requested_detail_table(request.input_vmf_path)
+        if requested_detail is not None:
             try:
-                install_detail_vbsp(request.game_path, vmf_text=vmf_text)
+                install_detail_vbsp(
+                    request.game_path,
+                    vmf_text=vmf_text,
+                    target_relative_path=requested_detail,
+                )
             except CompileRequestError as error:
                 return failure(CompileStage.PREFLIGHT, CompileDiagnostic(error.code, error.message))
         try:

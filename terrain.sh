@@ -23,8 +23,6 @@ V2_REQUIREMENTS_FILE="$SCRIPT_DIR/config/requirements.txt"
 RELEASE_METADATA_FILE="$SCRIPT_DIR/config/release.json"
 RELEASE_MANIFEST_FILE="$SCRIPT_DIR/release/manifest.json"
 V2_PROBE_MODULE="tools.v2_environment"
-OUTPUT_DIR="output"
-LAST_VMF="$OUTPUT_DIR/terrain.vmf"
 
 # ═══════════════════════════════════════════════════════════════════════════
 # TERMINAL STYLING
@@ -69,7 +67,6 @@ BOX_V='│'
 # GLOBAL STATE
 # ═══════════════════════════════════════════════════════════════════════════
 
-PROTON_PATH=""
 V2_HEALTHY=0
 V2_PROJECT_ENV_STATE="missing"
 V2_SELECTED_PYTHON="$VENV_PYTHON"
@@ -149,34 +146,6 @@ print_header() {
     echo ""
     echo -e "${DIM}Empires Mod displacement terrain VMF generator${NC}"
     echo ""
-}
-
-ask_question() {
-    local prompt="$1"
-    local default="$2"
-    echo -ne "${CYAN}${prompt}${NC}"
-    if [ -n "$default" ]; then
-        echo -ne " ${DIM}[$default]${NC}"
-    fi
-    echo -n ": "
-    read -r answer
-    echo "$answer"
-}
-
-ask_yes_no() {
-    local prompt="$1"
-    local default="${2:-n}"
-    local yn=""
-    while true; do
-        echo -ne "${CYAN}${prompt}${NC} ${DIM}[${default,,}/${default^^}]${NC}: " >&2
-        read -r yn
-        yn="${yn:-$default}"
-        case "$yn" in
-            [Yy]*) echo "yes"; return 0 ;;
-            [Nn]*) echo "no"; return 0 ;;
-        esac
-        echo -e "${YELLOW}Please answer yes or no${NC}" >&2
-    done
 }
 
 wait_enter() {
@@ -549,272 +518,6 @@ recreate_v2() {
     setup_v2
 }
 
-check_project_python() {
-    local state
-    state="$(project_environment_state)"
-    if [ "$state" = "runnable" ]; then
-        V2_SELECTED_PYTHON="$VENV_PYTHON"
-        return 0
-    fi
-    printf 'Project environment is not runnable.\n'
-    printf 'Use ./terrain.sh --setup-v2 before this compile path.\n'
-    return 1
-}
-
-# ═══════════════════════════════════════════════════════════════════════════
-# SYSTEM PROBE
-# ═══════════════════════════════════════════════════════════════════════════
-
-check_python3() {
-    if command -v python3 &>/dev/null; then
-        local version
-        version=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")') || return 1
-        echo "✓ Python 3 found (v$version)"
-        return 0
-    else
-        echo "✗ Python 3 not found"
-        return 1
-    fi
-}
-
-check_display() {
-    if [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; then
-        echo "✓ Display available (GUI supported)"
-        return 0
-    else
-        echo "⚠ No display detected (GUI disabled)"
-        return 1
-    fi
-}
-
-find_proton_installations() {
-    local proton_paths=()
-    
-    _find_steam_libraries() {
-        local steam_base="$1"
-        local libraries=("$steam_base")
-        
-        local vdf_file="$steam_base/steamapps/libraryfolders.vdf"
-        if [ -f "$vdf_file" ]; then
-            while IFS= read -r line; do
-                if [[ "$line" == *'"path"'* ]]; then
-                    local lib_path
-                    # Extract the path using bash regex
-                    if [[ "$line" =~ \"path\"[[:space:]]*\"([^\"]*)\" ]]; then
-                        lib_path="${BASH_REMATCH[1]}"
-                        lib_path="${lib_path/~/$HOME}"
-                        if [ -d "$lib_path" ]; then
-                            libraries+=("$lib_path")
-                        fi
-                    fi
-                fi
-            done < "$vdf_file"
-        fi
-        
-        printf '%s\n' "${libraries[@]}"
-    }
-    
-    _check_proton_in_library() {
-        local library_path="$1"
-        local proton_dir=""
-        local proton_name=""
-        
-        if [ -d "$library_path/steamapps/common" ]; then
-            for proton_dir in "$library_path/steamapps/common"/Proton* \
-                              "$library_path/steamapps/common"/proton*; do
-                if [ -d "$proton_dir" ] && [ -f "$proton_dir/proton" ]; then
-                    proton_name=$(basename "$proton_dir")
-                    proton_paths+=("$proton_name|$proton_dir|$proton_dir/proton")
-                fi
-            done
-        fi
-        
-        if [ -d "$library_path/steamapps/compatibilitytools.d" ]; then
-            for proton_dir in "$library_path/steamapps/compatibilitytools.d"/*; do
-                if [ -d "$proton_dir" ] && [ -f "$proton_dir/proton" ]; then
-                    proton_name=$(basename "$proton_dir")
-                    if [[ ! " ${proton_paths[*]} " =~ \ ${proton_name}\| ]]; then
-                        proton_paths+=("$proton_name|$proton_dir|$proton_dir/proton")
-                    fi
-                fi
-            done
-        fi
-        
-        if [ -d "$library_path/steamapps/compatibility" ]; then
-            for proton_dir in "$library_path/steamapps/compatibility"/proton*; do
-                if [ -d "$proton_dir" ] && [ -f "$proton_dir/proton" ]; then
-                    proton_name=$(basename "$proton_dir" | sed 's/_/ /g')
-                    if [[ ! " ${proton_paths[*]} " =~ \ ${proton_name}\| ]]; then
-                        proton_paths+=("$proton_name|$proton_dir|$proton_dir/proton")
-                    fi
-                fi
-            done
-        fi
-    }
-    
-    _check_system_proton() {
-        local system_paths=(
-            "/usr/share/steam/compatibilitytools.d"
-            "/usr/local/share/steam/compatibilitytools.d"
-            "/opt/steam/compatibilitytools.d"
-            "$HOME/.local/share/steam/compatibilitytools.d"
-            "/usr/share/proton"
-            "/usr/local/share/proton"
-            "/opt/proton"
-        )
-        
-        for sys_path in "${system_paths[@]}"; do
-            if [ -d "$sys_path" ]; then
-                for subdir in "$sys_path"/*; do
-                    if [ -d "$subdir" ] && [ -f "$subdir/proton" ]; then
-                        local proton_name
-                        proton_name=$(basename "$subdir")
-                        if [[ ! " ${proton_paths[*]} " =~ \ ${proton_name}\| ]]; then
-                            proton_paths+=("System: $proton_name|$subdir|$subdir/proton")
-                        fi
-                    fi
-                done
-            fi
-        done
-    }
-    
-    local steam_base_paths=(
-        "$HOME/.steam/steam"
-        "$HOME/.steam/steam/steamapps"
-        "$HOME/.local/share/Steam"
-        "$HOME/.local/share/Steam/steamapps"
-        "$HOME/.steam/debian-installation"
-        "$HOME/.steam/debian-installation/steamapps"
-    )
-    
-    local all_libraries=()
-    for steam_base in "${steam_base_paths[@]}"; do
-        if [ -d "$steam_base" ]; then
-            local library_root
-            library_root=$(dirname "$steam_base") || continue
-            if [[ ! " ${all_libraries[*]} " =~ \ ${library_root}\  ]]; then
-                all_libraries+=("$library_root")
-                while IFS= read -r lib; do
-                    if [ -n "$lib" ] && [[ ! " ${all_libraries[*]} " =~ \ ${lib}\  ]]; then
-                        all_libraries+=("$lib")
-                    fi
-                done < <(_find_steam_libraries "$library_root")
-            fi
-        fi
-    done
-    
-    for library in "${all_libraries[@]}"; do
-        _check_proton_in_library "$library"
-    done
-    
-    _check_system_proton
-    
-    if [ ${#proton_paths[@]} -gt 0 ]; then
-        printf '%s\n' "${proton_paths[@]}" | sort -u
-    fi
-}
-
-check_wine_proton() {
-    local proton_list
-    proton_list=$(find_proton_installations)
-    
-    if [ -n "$proton_list" ]; then
-        echo "✓ Found Proton installations:"
-        echo "$proton_list" | while IFS='|' read -r name path bin; do
-            echo "  • $name"
-        done
-        return 0
-    else
-        echo "⚠ No Proton found (compile disabled)"
-        return 1
-    fi
-}
-
-select_proton() {
-    local proton_list
-    proton_list=$(find_proton_installations)
-    local options=()
-    local index=1
-    
-    while IFS='|' read -r name path bin; do
-        if [ -n "$name" ]; then
-            options+=("$name|$path|$bin")
-            echo "  [$index] $name"
-            ((index++))
-        fi
-    done <<< "$proton_list"
-    
-    if [ ${#options[@]} -eq 0 ]; then
-        print_error "No Proton installations found!"
-        return 1
-    fi
-    
-    echo ""
-    local choice
-    choice=$(ask_question "Select Proton version" "1")
-    
-    if [ -z "$choice" ]; then
-        choice=1
-    fi
-    
-    local selected_index=$((choice - 1))
-    if [ "$selected_index" -ge 0 ] && [ "$selected_index" -lt ${#options[@]} ]; then
-        local selected="${options[$selected_index]}"
-        PROTON_PATH=$(echo "$selected" | cut -d'|' -f3)
-        print_success "Selected: $(echo "$selected" | cut -d'|' -f1)"
-        return 0
-    else
-        print_error "Invalid selection"
-        return 1
-    fi
-}
-
-ensure_proton() {
-    if [ -n "$PROTON_PATH" ] && [ -f "$PROTON_PATH" ]; then
-        return 0
-    fi
-    
-    local proton_list
-    proton_list=$(find_proton_installations)
-    if [ -z "$proton_list" ]; then
-        print_error "No Proton installations found!"
-        print_info "Install Proton via Steam (Settings > Compatibility > Tools)"
-        return 1
-    fi
-    
-    echo ""
-    print_info "Select Proton version for VBSP compilation:"
-    echo ""
-    select_proton
-    return $?
-}
-
-probe_system() {
-    echo -e "${DIM}Checking system...${NC}"
-    echo ""
-
-    local bootstrap_python
-    bootstrap_python=$(resolve_bootstrap_python)
-    local python_ok=0
-    if [ -n "$bootstrap_python" ] && python_is_runnable "$bootstrap_python"; then
-        echo "✓ Bootstrap Python found: $bootstrap_python"
-    else
-        echo "✗ Bootstrap Python not found"
-        python_ok=1
-    fi
-
-    check_display || true
-    check_wine_proton || true
-    echo ""
-
-    if [ $python_ok -ne 0 ]; then
-        print_error "Python 3 is required but not found!"
-        print_info "Install Python 3 and its venv module, or set TERRAIN_PYTHON to an explicit interpreter."
-        return 1
-    fi
-    return 0
-}
-
 # ═══════════════════════════════════════════════════════════════════════════
 # HELP FUNCTIONS
 # ═══════════════════════════════════════════════════════════════════════════
@@ -832,7 +535,7 @@ show_help() {
     echo -e "${BOLD}Options:${NC}"
     echo -e "  ${WHITE}--version${NC}              Show V2 release identity and source commit"
     echo -e "  ${WHITE}--gui${NC}                 Launch the V2 desktop application"
-    echo -e "  ${WHITE}--compile [VMF]${NC}        Compile VMF to BSP"
+    echo -e "  ${WHITE}--compile [ARGS]${NC}       Compile VMF or project via source.compiler (use --compile --help)"
     echo -e "  ${WHITE}--doctor${NC}               Read-only V2 environment diagnosis"
     echo -e "  ${WHITE}--setup-v2${NC}             Create or repair the V2 environment"
     echo -e "  ${WHITE}--repair-v2${NC}            Repair the existing V2 environment in place"
@@ -854,6 +557,8 @@ show_help() {
     echo -e "  ${WHITE}--with-real-vbsp${NC}       Opt in to configured real Wine/VBSP"
     echo -e "  ${WHITE}--scenario quick|full${NC}  Select synthetic scenario set"
     echo -e "  ${WHITE}--output PATH${NC}          External report/artifact directory"
+    echo -e "  ${WHITE}Compile args:${NC}            <TARGET.vmf|PROJECT.json> --profile quick_hdr|fast_draft|final_hdr"
+    echo -e "                           --vbsp-only --game PATH --compiler PATH --baseline-vmf PATH --json"
     echo -e "  ${WHITE}Runtime smoke args:${NC}      --dry-run --output PATH --timeout SEC"
     echo -e "                           --keep-artifacts --server PATH --game PATH"
     echo -e "                           --compiler PATH --launcher ARG --run-id ID"
@@ -915,64 +620,27 @@ run_v2_gui() {
 }
 
 run_compile() {
-    echo -e "${DIM}Compiling VMF to BSP${NC}"
-    echo ""
-    
-    if ! check_project_python; then
-        return 1
-    fi
-    
-    # Select Proton
-    if ! ensure_proton; then
-        print_info "Compile requires Proton. Install via Steam."
-        wait_enter
-        return 1
-    fi
-    
-    # Find VMF to compile
-    local vmf_file="$LAST_VMF"
-    
-    if [ ! -f "$vmf_file" ]; then
-        echo -ne "${YELLOW}No default VMF found. Enter path: ${NC}"
-        read -r vmf_file
+    local wants_json=0
+    local arg
+    for arg in "$@"; do
+        if [ "$arg" = "--json" ]; then
+            wants_json=1
+            break
+        fi
+    done
+
+    if [ "$wants_json" -eq 1 ]; then
+        if ! collect_v2_probe; then
+            require_v2_environment >&2 || true
+            return 1
+        fi
     else
-        echo -e "Found last VMF: ${WHITE}$vmf_file${NC}"
-        local use_default
-        use_default=$(ask_yes_no "Use this file?" "Y")
-        if [ "$use_default" != "yes" ]; then
-            echo -ne "${CYAN}Enter VMF path: ${NC}"
-            read -r vmf_file
+        if ! require_v2_environment; then
+            return 1
         fi
     fi
-    
-    if [ ! -f "$vmf_file" ]; then
-        print_error "VMF file not found: $vmf_file"
-        wait_enter
-        return 1
-    fi
-    
-    echo ""
-    echo -e "${GREEN}Compiling ${WHITE}$vmf_file${NC}${GREEN} with Proton...${NC}"
-    echo ""
-    
-    # Set environment for Proton
-    export PROTON_PATH
-    export STEAM_COMPAT_DATA_PATH="${HOME}/.steam/steam"
-    
-    local exit_code=0
-    if "$V2_SELECTED_PYTHON" tools/compile_vmf.py "$vmf_file"; then
-        exit_code=0
-    else
-        exit_code=$?
-    fi
-    echo ""
-    if [ $exit_code -eq 0 ]; then
-        print_success "Compilation successful!"
-    else
-        print_error "Compilation failed with code $exit_code"
-    fi
-    
-    return $exit_code
+
+    PYTHONDONTWRITEBYTECODE=1 "$V2_SELECTED_PYTHON" -B -m source.compiler "$@"
 }
 
 run_setup() {
@@ -1041,10 +709,7 @@ parse_args() {
                 ;;
             --compile)
                 shift
-                if [ $# -gt 0 ]; then
-                    LAST_VMF="$1"
-                fi
-                run_compile
+                run_compile "$@"
                 exit $?
                 ;;
             --doctor)

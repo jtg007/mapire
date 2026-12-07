@@ -30,7 +30,9 @@ from source.compiler import (  # noqa: E402
     PakRequest,
     VBSPCompileRequest,
     VBSPCompileService,
+    current_host_platform,
     pack_custom_assets,
+    resolve_vbsp_launcher,
 )
 from core import ReplaceTerrain, generate_terrain, load_project  # noqa: E402
 from source import EmpiresStarterProfile, build_empires_starter_document, write_vmf_file  # noqa: E402
@@ -40,7 +42,7 @@ from source.material_catalog import MaterialCatalog  # noqa: E402
 from source.minimap_overview import write_overview_assets  # noqa: E402
 from source.skybox_2d import auto_face_size, convert_skybox_panorama, panorama_dimensions  # noqa: E402
 from source.skybox_assets import SKYBOX_GAME_SUBDIR, copy_skybox_files, ensure_skybox_files, starter_profile_for_state  # noqa: E402
-from source.game_paths import find_empires_game_dir  # noqa: E402
+from source.game_paths import find_empires_game_dir, find_lighting_executables, find_vbsp_executable  # noqa: E402
 from source.terrain_materials import install_custom_terrain_materials  # noqa: E402
 
 
@@ -173,13 +175,22 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         vmf = found[0]
     bin_dir = game.parent / "bin"
-    launcher = ("wine",)
+    vbsp_exe = find_vbsp_executable(game) or (bin_dir / "vbsp.exe")
+    vvis_exe, vrad_exe = find_lighting_executables(vbsp_exe, game)
+    vvis_exe = vvis_exe or (vbsp_exe.parent / "vvis.exe")
+    vrad_exe = vrad_exe or (vbsp_exe.parent / "vrad.exe")
+    launch_resolution = resolve_vbsp_launcher(vbsp_exe, host_platform=current_host_platform())
     summary: dict[str, object] = {"vmf": str(vmf), "stages": []}
     if skybox_info is not None:
         summary["skybox"] = skybox_info
+    if not launch_resolution.available:
+        summary["error_code"] = launch_resolution.diagnostic_code or "launcher_unavailable"
+        summary["error"] = launch_resolution.diagnostic_message or "Compiler launch is unavailable"
+        return _finish(summary, False, 2)
+    launcher = launch_resolution.launcher
 
     vbsp = VBSPCompileService().compile(VBSPCompileRequest(
-        input_vmf_path=vmf, compiler_executable=bin_dir / "vbsp.exe", game_path=game, launcher=launcher,
+        input_vmf_path=vmf, compiler_executable=vbsp_exe, game_path=game, launcher=launcher,
         timeout_seconds=900, working_directory=vmf.parent, reject_leaks=True,
     ))
     summary["stages"].append(_stage_dict(vbsp))
@@ -187,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
         return _finish(summary, False, 1)
 
     light = LightingCompileService().compile(LightingCompileRequest(
-        bsp_path=vbsp.output_bsp_path, vvis_executable=bin_dir / "vvis.exe", vrad_executable=bin_dir / "vrad.exe",
+        bsp_path=vbsp.output_bsp_path, vvis_executable=vvis_exe, vrad_executable=vrad_exe,
         game_path=game, launcher=launcher, fast=not args.no_fast, working_directory=vmf.parent,
     ))
     summary["stages"].extend(_stage_dict(stage) for stage in light.stages)

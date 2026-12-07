@@ -49,6 +49,7 @@ Useful maintenance and verification commands:
 ./terrain.sh --repair-v2     # Reinstall missing packages in place
 ./terrain.sh --recreate-v2   # Recreate the local virtual environment from scratch
 ./terrain.sh --gui           # Explicitly launch the desktop GUI
+./terrain.sh --compile --help # Headless VMF/project compile CLI (source.compiler)
 ./terrain.sh --smoke-v2      # Run offline release smoke check in a temp directory
 ```
 
@@ -66,6 +67,7 @@ If you prefer running from a Git checkout on Windows (Python 3.11+):
 .\terrain.ps1 -Doctor        # Print Python & release diagnostics
 .\terrain.ps1 -Setup         # Create .venv and install dependencies
 .\terrain.ps1                # Launch Mapire desktop GUI (or double-click mapire.bat)
+.\terrain.ps1 -Compile --help # Headless VMF/project compile CLI (source.compiler)
 .\terrain.ps1 -Smoke         # Run offline release smoke check
 .\terrain.ps1 -BuildExe      # Build standalone Mapire.exe + Portable ZIP
 ```

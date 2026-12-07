@@ -7,6 +7,7 @@
     .\terrain.ps1 -Setup         # Create .venv and install runtime dependencies
     .\terrain.ps1 -Doctor        # Print read-only Python & environment diagnostics
     .\terrain.ps1 -Smoke         # Run bounded offline release smoke check
+    .\terrain.ps1 -Compile map.vmf --help # Compile VMF or project via source.compiler
     .\terrain.ps1 -Version       # Print Mapire version metadata
 #>
 [CmdletBinding()]
@@ -16,6 +17,7 @@ param(
     [switch]$Doctor,
     [switch]$Version,
     [switch]$Smoke,
+    [switch]$Compile,
     [switch]$BuildExe,
     [Parameter(ValueFromRemainingArguments = $true)]
     [string[]]$GuiArgs
@@ -107,6 +109,11 @@ try {
     if ($Smoke) {
         $env:QT_QPA_PLATFORM = "offscreen"
         & $VenvPython -m tools.release_smoke
+        exit $LASTEXITCODE
+    }
+
+    if ($Compile) {
+        & $VenvPython -B -m source.compiler @GuiArgs
         exit $LASTEXITCODE
     }
 

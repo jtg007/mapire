@@ -160,6 +160,7 @@ Double-click **`mapire.bat`**, or run in PowerShell:
 ./terrain.sh --doctor        # Read-only environment diagnostics
 ./terrain.sh --repair-v2     # Reinstall missing packages in place
 ./terrain.sh --version       # Show Mapire version and git commit
+./terrain.sh --compile --help # Headless VMF/project compile CLI (source.compiler)
 ./terrain.sh --smoke-v2      # Run offline release smoke check
 ```
 
@@ -167,6 +168,7 @@ Double-click **`mapire.bat`**, or run in PowerShell:
 
 ```powershell
 .\terrain.ps1 -Doctor        # Read-only Python & release diagnostics
+.\terrain.ps1 -Compile --help # Headless VMF/project compile CLI (source.compiler)
 .\terrain.ps1 -Smoke         # Run offline release smoke check
 .\terrain.ps1 -BuildExe      # Build standalone dist\Mapire\Mapire.exe + Portable ZIP
 ```
