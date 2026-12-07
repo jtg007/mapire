@@ -97,10 +97,10 @@ def test_gate_forwards_project_state_and_returns_structured_identity(monkeypatch
     assert result.to_dict()["map_name"] == result.map_name
 
 
-def test_deployment_service_raises_clear_error_when_runtime_smoke_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_deployment_service_works_without_tools_package(monkeypatch: pytest.MonkeyPatch) -> None:
     import builtins
+    import importlib
 
-    monkeypatch.setattr(deployment, "runtime_smoke", None)
     real_import = builtins.__import__
 
     def _block_tools(name, globals=None, locals=None, fromlist=(), level=0):
@@ -109,5 +109,5 @@ def test_deployment_service_raises_clear_error_when_runtime_smoke_missing(monkey
         return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", _block_tools)
-    with pytest.raises(RuntimeError, match="tools.runtime_smoke"):
-        deployment._require_runtime_smoke()
+    reloaded = importlib.reload(deployment)
+    assert reloaded.runtime_smoke.__name__ == "source.deployment.runtime_smoke"

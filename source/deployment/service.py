@@ -1,8 +1,8 @@
-"""The V2 deployment gate, built on the existing runtime-smoke service.
+"""The V2 deployment gate, built on the deployment runtime-smoke service.
 
 This module owns no compiler or server process logic. It validates the
-deployment input boundary, supplies committed V2 state to the existing
-``tools.runtime_smoke`` orchestration, and exposes the result in a small,
+deployment input boundary, supplies committed V2 state to
+``source.deployment.runtime_smoke``, and exposes the result in a small,
 stable machine-readable shape for CLI and future UI callers.
 """
 
@@ -15,26 +15,8 @@ from typing import Mapping, Sequence
 
 from core import ProjectState
 
-try:
-    from tools import runtime_smoke
-except ModuleNotFoundError:  # pragma: no cover - optional headless QA tool absent in frozen builds
-    runtime_smoke = None  # type: ignore[assignment]
-
-
-def _require_runtime_smoke():
-    global runtime_smoke
-    if runtime_smoke is None:
-        try:
-            from tools import runtime_smoke as _mod
-        except ModuleNotFoundError as exc:
-            raise RuntimeError(
-                "Deployment gate requires the optional headless QA module 'tools.runtime_smoke', "
-                "which is not bundled in standalone desktop builds."
-            ) from exc
-        runtime_smoke = _mod
-    return runtime_smoke
-
 from ..map_config import deploy_map_config, is_map_config_blank, normalize_map_config_text
+from . import runtime_smoke
 from .map_deploy import assert_not_original_server
 
 
@@ -176,12 +158,11 @@ def _map_load_result(result: runtime_smoke.RuntimeSmokeResult) -> dict[str, obje
     reported_map = None
     if process is not None and process.console_status is not None:
         reported_map = process.console_status.map_name
-    rs = _require_runtime_smoke()
-    verified = result.level >= rs.RuntimeLevel.MAP_LOADED and reported_map in (None, result.map_name)
+    verified = result.level >= runtime_smoke.RuntimeLevel.MAP_LOADED and reported_map in (None, result.map_name)
     return {
         "status": "verified" if verified else "not_verified",
         "runtime_level": int(result.level),
-        "runtime_level_label": rs.LEVEL_LABELS[result.level],
+        "runtime_level_label": runtime_smoke.LEVEL_LABELS[result.level],
         "expected_map": result.map_name,
         "reported_map": reported_map,
         "identity_source": "console_status" if reported_map else "captured_runtime_log",
@@ -199,11 +180,10 @@ def _entity_verification(result: runtime_smoke.RuntimeSmokeResult) -> dict[str, 
     verified = inspection is not None and inspection.valid and not any(
         item.code == "missing_mandatory_entity" for item in result.diagnostics
     )
-    rs = _require_runtime_smoke()
     return {
         "status": "verified" if verified else "not_verified",
         "source": "bsp_entity_lump",
-        "expected_counts": dict(evidence.expected_counts) if evidence else dict(rs.REQUIRED_ENTITY_COUNTS),
+        "expected_counts": dict(evidence.expected_counts) if evidence else dict(runtime_smoke.REQUIRED_ENTITY_COUNTS),
         "observed_counts": dict(inspection.entity_counts) if inspection else {},
         "runtime_status": evidence.verification if evidence else "not_observed",
     }
@@ -300,8 +280,7 @@ def _result(
 def run_deployment_gate(request: DeploymentGateRequest) -> DeploymentGateResult:
     """Run the existing safe runtime smoke with the supplied committed state."""
 
-    rs = _require_runtime_smoke()
-    runtime_result = rs.run_runtime_smoke(
+    runtime_result = runtime_smoke.run_runtime_smoke(
         output=request.output,
         timeout_seconds=request.timeout_seconds,
         dry_run=request.dry_run,

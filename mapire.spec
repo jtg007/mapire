@@ -87,7 +87,6 @@ hiddenimports: list[str] = [
     "PIL.Image",
     "PIL.ImageDraw",
     "PIL.ImageFilter",
-    "tools.release_info",
 ]
 
 # Exclude unused heavy packages and unneeded Qt6 modules to keep the Windows

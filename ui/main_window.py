@@ -99,7 +99,7 @@ from source.compiler import (
     resolve_empires_launch_plan,
     resolve_vbsp_launcher,
 )
-from tools.release_info import load_release_info
+from core.release_info import load_release_info
 
 from .analysis_panel import AnalysisPanel
 from .appearance_worker import (

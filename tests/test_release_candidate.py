@@ -69,6 +69,7 @@ def test_release_identity_is_not_manually_duplicated_in_runtime_sources() -> Non
     info = load_release_info(REPO_ROOT)
     source_files = (
         REPO_ROOT / "terrain.sh",
+        REPO_ROOT / "core" / "release_info.py",
         REPO_ROOT / "tools" / "release_info.py",
         REPO_ROOT / "tools" / "release_manifest.py",
         REPO_ROOT / "tools" / "prepare_release.py",

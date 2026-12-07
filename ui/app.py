@@ -10,7 +10,7 @@ from typing import Sequence
 from PySide6.QtCore import QCoreApplication, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
-from tools.release_info import load_release_info, version_text
+from core.release_info import load_release_info, version_text
 
 from .branding import mapire_icon
 from .main_window import MainWindow

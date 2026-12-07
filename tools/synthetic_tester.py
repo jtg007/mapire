@@ -28,7 +28,7 @@ import time
 from typing import Any, Callable, Iterator, Sequence
 
 from .prepare_release import prepare_archive
-from .release_info import load_release_info, source_commit
+from core.release_info import load_release_info, source_commit
 
 
 REPORT_FORMAT = "terrain-generator-v2-synthetic-tester-report"

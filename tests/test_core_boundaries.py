@@ -1,14 +1,10 @@
 """Four-layer architecture AST boundary tests (core / source / ui / tools).
 
-Enforces the layer guardrails documented in ``AGENTS.md``:
+Enforces the layer guardrails documented in ``AGENTS.md`` with zero exceptions:
 - ``core/`` must stay completely free of Qt, OpenGL, ``srctools``, ``source/``,
   ``ui/``, ``tools/``, and legacy V1 modules.
 - ``source/`` must never import ``ui/``, Qt/OpenGL, or ``tools/``.
 - ``ui/`` must never import ``tools/``.
-
-For the 3 pre-existing ``tools`` imports scheduled for removal in Stage 4
-(``AUDIT_REPORT.md``), an explicit temporary ratchet allowlist permits ONLY
-those exact edges and fails immediately on any new violation or stale entry.
 """
 
 from __future__ import annotations
@@ -37,31 +33,18 @@ FORBIDDEN_IMPORT_ROOTS = {
     "deployment",
 }
 
-SOURCE_STRICT_FORBIDDEN_ROOTS = frozenset(
+SOURCE_FORBIDDEN_ROOTS = frozenset(
     {
         "PySide6",
         "Qt",
         "OpenGL",
         "qt_widgets",
         "ui",
+        "tools",
     }
 )
 
-# Temporary Stage-2 ratchet allowlist for pre-existing cross-layer `tools`
-# imports. Zero new violations are permitted; Stage 4 eliminates these 3 legacy
-# edges and removes this allowlist entirely (see AUDIT_REPORT.md Stage 2 & 4).
-LEGACY_SOURCE_TOOLS_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("source/deployment/service.py", "tools.runtime_smoke"),
-    }
-)
-
-LEGACY_UI_TOOLS_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("ui/app.py", "tools.release_info"),
-        ("ui/main_window.py", "tools.release_info"),
-    }
-)
+UI_FORBIDDEN_ROOTS = frozenset({"tools"})
 
 
 def _import_root(module_name: str) -> str:
@@ -100,25 +83,11 @@ def test_core_has_no_forbidden_framework_or_v1_imports() -> None:
     assert not violations, f"core/ imports forbidden modules: {sorted(violations)}"
 
 
-def test_source_has_no_ui_qt_or_new_tools_imports() -> None:
-    strict_violations = _collect_forbidden_imports(REPO_ROOT / "source", SOURCE_STRICT_FORBIDDEN_ROOTS)
-    assert not strict_violations, f"source/ imports forbidden UI/Qt/GL modules: {sorted(strict_violations)}"
-
-    tools_imports = _collect_forbidden_imports(REPO_ROOT / "source", frozenset({"tools"}))
-    unexpected = tools_imports - LEGACY_SOURCE_TOOLS_ALLOWLIST
-    assert not unexpected, f"source/ introduced forbidden tools imports: {sorted(unexpected)}"
-    stale = LEGACY_SOURCE_TOOLS_ALLOWLIST - tools_imports
-    assert not stale, f"Remove resolved entries from LEGACY_SOURCE_TOOLS_ALLOWLIST: {sorted(stale)}"
+def test_source_has_no_ui_qt_or_tools_imports() -> None:
+    violations = _collect_forbidden_imports(REPO_ROOT / "source", SOURCE_FORBIDDEN_ROOTS)
+    assert not violations, f"source/ imports forbidden UI/Qt/GL/tools modules: {sorted(violations)}"
 
 
-def test_ui_has_no_new_tools_imports() -> None:
-    tools_imports = _collect_forbidden_imports(REPO_ROOT / "ui", frozenset({"tools"}))
-    unexpected = tools_imports - LEGACY_UI_TOOLS_ALLOWLIST
-    assert not unexpected, f"ui/ introduced forbidden tools imports: {sorted(unexpected)}"
-    stale = LEGACY_UI_TOOLS_ALLOWLIST - tools_imports
-    assert not stale, f"Remove resolved entries from LEGACY_UI_TOOLS_ALLOWLIST: {sorted(stale)}"
-
-
-def test_stage4_boundary_ratchet_is_capped_to_three_legacy_edges() -> None:
-    total_legacy = LEGACY_SOURCE_TOOLS_ALLOWLIST | LEGACY_UI_TOOLS_ALLOWLIST
-    assert len(total_legacy) == 3
+def test_ui_has_no_tools_imports() -> None:
+    violations = _collect_forbidden_imports(REPO_ROOT / "ui", UI_FORBIDDEN_ROOTS)
+    assert not violations, f"ui/ imports forbidden tools modules: {sorted(violations)}"

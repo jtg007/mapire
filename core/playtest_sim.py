@@ -22,6 +22,9 @@ import numpy as np
 from .block_zones import ClipBox, resolve_clip_boxes_xy
 from .playtest_vehicle_physics import (
     VehicleGroundProbe as _VehicleGroundProbe,
+    _forward_xy,
+    _normalize_angle,
+    _right_xy,
     probe_vehicle_ground as _probe_vehicle_ground,
     step_vehicle_vphysics as _step_tank,
 )
@@ -336,20 +339,6 @@ class PlaytestWorld:
             ref_z = float(z) if z is not None else self.sample_z(px, py)
             px, py = resolve_clip_boxes_xy(px, py, ref_z, ar, agent_height_hu, self.clip_boxes)
         return px, py
-
-
-def _forward_xy(yaw_deg: float) -> tuple[float, float]:
-    rad = math.radians(float(yaw_deg))
-    return (math.sin(rad), math.cos(rad))
-
-
-def _right_xy(yaw_deg: float) -> tuple[float, float]:
-    rad = math.radians(float(yaw_deg))
-    return (math.cos(rad), -math.sin(rad))
-
-
-def _normalize_angle(deg: float) -> float:
-    return float(deg) % 360.0
 
 
 def _check_hull_down_clear(

@@ -10,7 +10,7 @@ import sys
 import tempfile
 from typing import Mapping, Sequence, TextIO
 
-from .release_info import load_release_info, source_commit
+from core.release_info import load_release_info, source_commit
 
 
 CHECK_NAMES: tuple[str, ...] = (

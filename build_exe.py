@@ -28,7 +28,7 @@ STAGING_DIR = PROJECT_ROOT / "build" / "packaging"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from tools.release_info import ReleaseInfo, load_release_info  # noqa: E402
+from core.release_info import ReleaseInfo, load_release_info  # noqa: E402
 from tools.release_manifest import build_manifest, manifest_json  # noqa: E402
 
 

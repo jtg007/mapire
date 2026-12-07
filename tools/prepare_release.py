@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 from typing import Sequence
 
-from .release_info import load_release_info
+from core.release_info import load_release_info
 from .release_manifest import build_manifest, manifest_json, parse_checks
 
 
