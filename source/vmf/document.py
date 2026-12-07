@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import re
+
+_CTRL_RE = re.compile(r"[\x00-\x08\x0a-\x1f]")
 
 
 def _safe_text(value: object, name: str, *, allow_quotes: bool = False) -> str:
     text = value if isinstance(value, str) else str(value)
     if not text or (not allow_quotes and '"' in text) or "\n" in text or "\r" in text:
         raise ValueError(f"{name} must be a non-empty VMF-safe string")
-    if any(ord(character) < 32 and character not in "\t" for character in text):
+    if _CTRL_RE.search(text) is not None:
         raise ValueError(f"{name} must not contain control characters")
     return text
 
@@ -99,16 +102,19 @@ class DisplacementInfo:
             raise ValueError("normals must match the displacement power dimension")
         if len(self.distances) != dimension or any(len(row) != dimension for row in self.distances):
             raise ValueError("distances must match the displacement power dimension")
+        isfinite = math.isfinite
         for row in self.distances:
             for distance in row:
-                _finite(distance, "distance")
+                if not isfinite(distance):
+                    raise ValueError("distance must be finite")
         if self.alphas is not None:
             if len(self.alphas) != dimension or any(len(row) != dimension for row in self.alphas):
                 raise ValueError("alphas must match the displacement power dimension")
             for row in self.alphas:
                 for alpha in row:
-                    if isinstance(alpha, bool) or not isinstance(alpha, int) or alpha < 0 or alpha > 255:
-                        raise ValueError("alphas must contain integers in [0, 255]")
+                    if type(alpha) is not int or alpha < 0 or alpha > 255:
+                        if isinstance(alpha, bool) or not isinstance(alpha, int) or alpha < 0 or alpha > 255:
+                            raise ValueError("alphas must contain integers in [0, 255]")
         object.__setattr__(self, "elevation", _finite(self.elevation, "elevation"))
 
 

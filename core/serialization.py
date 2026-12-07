@@ -336,6 +336,7 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
                             "blocked": stroke.blocked,
                             "points": [{"x": pt.x, "y": pt.y} for pt in stroke.points],
                             "radius_hu": stroke.radius_hu,
+                            **({"raise_terrain": True} if stroke.raise_terrain else {}),
                         }
                         for stroke in state.terrain_settings.walkability_brush_strokes
                     ]
@@ -593,10 +594,14 @@ def _parse_walkability_brush_stroke(value: Any, path: str) -> WalkabilityBrushSt
         )
         for idx, pt in enumerate(pts_raw)
     )
+    raise_terrain = raw.get("raise_terrain", False)
+    if not isinstance(raise_terrain, bool):
+        raise SerializationError("invalid_type", "raise_terrain must be a boolean", f"{path}.raise_terrain")
     return WalkabilityBrushStroke(
         blocked=blocked,
         points=points,
         radius_hu=_required(raw, "radius_hu", path),
+        raise_terrain=raise_terrain,
     )
 
 

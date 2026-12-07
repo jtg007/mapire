@@ -153,6 +153,37 @@ class HeightField:
         bottom = self.values[y0 + 1, x0] * (1.0 - tx) + self.values[y0 + 1, x0 + 1] * tx
         return float(top * (1.0 - ty) + bottom * ty)
 
+    def sample_world_grid(self, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
+        """Vectorized bilinear sampling on an orthogonal ``(len(ys), len(xs))`` world grid.
+
+        Matches :meth:`sample_world` floating-point algebra identically while avoiding
+        per-sample Python loop overhead during displacement/alpha resampling.
+        """
+
+        x_arr = np.asarray(xs, dtype=np.float64)
+        y_arr = np.asarray(ys, dtype=np.float64)
+        if not (np.isfinite(x_arr).all() and np.isfinite(y_arr).all()):
+            raise ValueError("world coordinates must be finite")
+        max_gx = self.grid_width - 1
+        max_gy = self.grid_height - 1
+        gx = (x_arr - self.min_x_hu) / self.world_width_hu * max_gx
+        gy = (y_arr - self.min_y_hu) / self.world_height_hu * max_gy
+        if (gx.size and (gx.min() < 0.0 or gx.max() > max_gx)) or (
+            gy.size and (gy.min() < 0.0 or gy.max() > max_gy)
+        ):
+            raise ValueError("world coordinate lies outside the HeightField bounds")
+        x0 = np.minimum(np.floor(gx).astype(np.intp), self.grid_width - 2)
+        y0 = np.minimum(np.floor(gy).astype(np.intp), self.grid_height - 2)
+        tx = gx - x0
+        ty = gy - y0
+        vals = self.values
+        rows_y0 = vals[y0]
+        rows_y1 = vals[y0 + 1]
+        one_minus_tx = 1.0 - tx
+        top = rows_y0[:, x0] * one_minus_tx + rows_y0[:, x0 + 1] * tx
+        bottom = rows_y1[:, x0] * one_minus_tx + rows_y1[:, x0 + 1] * tx
+        return top * (1.0 - ty[:, None]) + bottom * ty[:, None]
+
     def __eq__(self, other: object) -> bool:
         """Compare immutable height data by value, including its world grid."""
 

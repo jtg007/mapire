@@ -110,53 +110,77 @@ _NEIGHBORS_8 = ((-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1
 
 def _label_components(values: np.ndarray, spacing_x: float, spacing_y: float, max_grade: float) -> tuple[np.ndarray, int]:
     rows, columns = values.shape
-    ok_x = np.abs(np.diff(values, axis=1)) / spacing_x <= max_grade  # edge (y, x)-(y, x+1)
-    ok_y = np.abs(np.diff(values, axis=0)) / spacing_y <= max_grade  # edge (y, x)-(y+1, x)
-    labels = np.full((rows, columns), -1, dtype=np.int32)
+    n_cells = rows * columns
+    ok_x_flat = (np.abs(np.diff(values, axis=1)) / spacing_x <= max_grade).ravel().tolist()
+    ok_y_flat = (np.abs(np.diff(values, axis=0)) / spacing_y <= max_grade).ravel().tolist()
+    labels_flat = [-1] * n_cells
+    cols_m1 = columns - 1
+    last_row_off = (rows - 1) * columns
     count = 0
-    for start_y in range(rows):
-        for start_x in range(columns):
-            if labels[start_y, start_x] >= 0:
-                continue
-            labels[start_y, start_x] = count
-            queue = deque(((start_y, start_x),))
-            while queue:
-                y, x = queue.popleft()
-                if x + 1 < columns and ok_x[y, x] and labels[y, x + 1] < 0:
-                    labels[y, x + 1] = count
-                    queue.append((y, x + 1))
-                if x > 0 and ok_x[y, x - 1] and labels[y, x - 1] < 0:
-                    labels[y, x - 1] = count
-                    queue.append((y, x - 1))
-                if y + 1 < rows and ok_y[y, x] and labels[y + 1, x] < 0:
-                    labels[y + 1, x] = count
-                    queue.append((y + 1, x))
-                if y > 0 and ok_y[y - 1, x] and labels[y - 1, x] < 0:
-                    labels[y - 1, x] = count
-                    queue.append((y - 1, x))
-            count += 1
-    return labels, count
+    for start_idx in range(n_cells):
+        if labels_flat[start_idx] >= 0:
+            continue
+        labels_flat[start_idx] = count
+        queue: deque[int] = deque((start_idx,))
+        while queue:
+            idx = queue.popleft()
+            y, x = divmod(idx, columns)
+            if x < cols_m1 and ok_x_flat[y * cols_m1 + x] and labels_flat[idx + 1] < 0:
+                labels_flat[idx + 1] = count
+                queue.append(idx + 1)
+            if x > 0 and ok_x_flat[y * cols_m1 + x - 1] and labels_flat[idx - 1] < 0:
+                labels_flat[idx - 1] = count
+                queue.append(idx - 1)
+            if idx < last_row_off and ok_y_flat[idx] and labels_flat[idx + columns] < 0:
+                labels_flat[idx + columns] = count
+                queue.append(idx + columns)
+            if idx >= columns and ok_y_flat[idx - columns] and labels_flat[idx - columns] < 0:
+                labels_flat[idx - columns] = count
+                queue.append(idx - columns)
+        count += 1
+    return np.array(labels_flat, dtype=np.int32).reshape(rows, columns), count
 
 
 def _label_mask(mask: np.ndarray) -> tuple[np.ndarray, int]:
     """4-connected components of ``mask``; vertices outside get -1."""
 
     rows, columns = mask.shape
-    labels = np.full((rows, columns), -1, dtype=np.int32)
+    n_cells = rows * columns
+    mask_flat = np.asarray(mask, dtype=bool).ravel().tolist()
+    labels_flat = [-1] * n_cells
+    cols_m1 = columns - 1
+    last_row_off = (rows - 1) * columns
     count = 0
-    for start_y, start_x in zip(*np.nonzero(mask)):
-        if labels[start_y, start_x] >= 0:
+    for start_idx in np.flatnonzero(mask).tolist():
+        if labels_flat[start_idx] >= 0:
             continue
-        labels[start_y, start_x] = count
-        queue = deque(((int(start_y), int(start_x)),))
+        labels_flat[start_idx] = count
+        queue: deque[int] = deque((start_idx,))
         while queue:
-            y, x = queue.popleft()
-            for ny, nx in ((y, x + 1), (y, x - 1), (y + 1, x), (y - 1, x)):
-                if 0 <= ny < rows and 0 <= nx < columns and mask[ny, nx] and labels[ny, nx] < 0:
-                    labels[ny, nx] = count
-                    queue.append((ny, nx))
+            idx = queue.popleft()
+            x = idx % columns
+            if x < cols_m1:
+                nb = idx + 1
+                if mask_flat[nb] and labels_flat[nb] < 0:
+                    labels_flat[nb] = count
+                    queue.append(nb)
+            if x > 0:
+                nb = idx - 1
+                if mask_flat[nb] and labels_flat[nb] < 0:
+                    labels_flat[nb] = count
+                    queue.append(nb)
+            if idx < last_row_off:
+                nb = idx + columns
+                if mask_flat[nb] and labels_flat[nb] < 0:
+                    labels_flat[nb] = count
+                    queue.append(nb)
+            if idx >= columns:
+                nb = idx - columns
+                if mask_flat[nb] and labels_flat[nb] < 0:
+                    labels_flat[nb] = count
+                    queue.append(nb)
         count += 1
-    return labels, count
+    return np.array(labels_flat, dtype=np.int32).reshape(rows, columns), count
 
 
 def _has_core(component_mask: np.ndarray, min_core: int) -> bool:
@@ -542,22 +566,36 @@ def enforce_walkability(
         unwalkable_mask &= ~route_corridor_mask
 
     # Apply free-paint blocked/unblocked brush strokes deterministically in order.
+    # Default Block + strokes (raise_terrain=False) mark flat invisible tools/toolsclip zones
+    # without elevating the terrain; only auto rims, overrides, and raise_terrain=True strokes
+    # lift terrain escarpments.
+    raised_unwalkable_mask = unwalkable_mask.copy()
+    clip_blocked_mask = np.zeros((rows, columns), dtype=bool)
     brush_solid_mask: np.ndarray | None = None
     if brush_strokes:
         brush_added = np.zeros((rows, columns), dtype=bool)
+        brush_raised = np.zeros((rows, columns), dtype=bool)
         for stroke in brush_strokes:
             smask = _rasterize_brush_stroke(rows, columns, world_width_hu, world_height_hu, stroke)
             if submerged is not None:
                 smask &= ~submerged
             if stroke.blocked:
-                unwalkable_mask |= smask
                 walkable_zone_mask &= ~smask
                 brush_added |= smask
+                if stroke.raise_terrain:
+                    raised_unwalkable_mask |= smask
+                    clip_blocked_mask &= ~smask
+                    brush_raised |= smask
+                else:
+                    clip_blocked_mask |= smask
             else:
-                unwalkable_mask &= ~smask
+                raised_unwalkable_mask &= ~smask
+                clip_blocked_mask &= ~smask
                 brush_added &= ~smask
-        if brush_added.any():
-            brush_solid_mask = brush_added
+                brush_raised &= ~smask
+        unwalkable_mask = raised_unwalkable_mask | clip_blocked_mask
+        if brush_raised.any():
+            brush_solid_mask = brush_raised
 
         # Rebuild zone_labels and metadata from the final edited masks so overlays & Toggle stay exact.
         new_labels = np.full((rows, columns), -1, dtype=np.int32)
@@ -574,7 +612,7 @@ def enforce_walkability(
                     continue
                 new_labels[cmask] = next_id
                 new_walkable.append(False)
-                new_elevated.append(True)
+                new_elevated.append(bool(np.any(raised_unwalkable_mask & cmask)))
                 if np.any(brush_added & cmask):
                     new_sources.append("brush")
                 elif np.any(override_mask & cmask):
@@ -604,13 +642,13 @@ def enforce_walkability(
     else:
         num_zones = len(zone_components)
 
-    # Enforcement: raise unwalkable zones as solid natural escarpments (no thin 1-vertex wall).
+    # Enforcement: raise ONLY escarpment-marked unwalkable zones (never flat clip brush strokes).
     raised = np.zeros(num_zones, dtype=np.int64)
     max_raise = np.zeros(num_zones, dtype=np.float64)
-    if unwalkable_mask.any():
+    if raised_unwalkable_mask.any():
         heights, lift = _enforce_unwalkable_escarpment(
             heights,
-            unwalkable_mask,
+            raised_unwalkable_mask,
             spacing_x,
             spacing_y,
             profile,

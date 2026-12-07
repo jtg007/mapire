@@ -345,6 +345,69 @@ class SceneController:
             self._notify()
         return ok
 
+    def add_vmf_block_volume_box(
+        self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        *,
+        ref_z: float | None = None,
+        full_height: bool = False,
+        material: str = "tools/toolsclip",
+        height_hu: float | None = None,
+        label: str | None = None,
+    ):
+        if self._vmf_backend is None:
+            return None
+        created = self._vmf_backend.add_block_volume_box(
+            x0,
+            y0,
+            x1,
+            y1,
+            ref_z=ref_z,
+            full_height=full_height,
+            material=material,
+            height_hu=height_hu,
+            label=label,
+        )
+        self._notify()
+        return created
+
+    def add_vmf_block_volumes(
+        self,
+        specs: tuple[tuple[tuple[float, float, float], tuple[float, float, float], str, str], ...],
+    ):
+        if self._vmf_backend is None or not specs:
+            return ()
+        created = self._vmf_backend.add_block_volumes(specs)
+        if created:
+            self._notify()
+        return created
+
+    def remove_vmf_block_volumes_at(
+        self,
+        x: float,
+        y: float,
+        *,
+        radius_hu: float = 0.0,
+        z: float | None = None,
+    ) -> int:
+        if self._vmf_backend is None:
+            return 0
+        removed = self._vmf_backend.remove_block_volumes_at(x, y, radius_hu=radius_hu, z=z)
+        if removed > 0:
+            self._notify()
+        return removed
+
+    def clear_vmf_block_volumes(self) -> int:
+        if self._vmf_backend is None:
+            return 0
+        removed = self._vmf_backend.clear_block_volumes()
+        if removed > 0:
+            self._notify()
+        return removed
+
     def apply_vmf_auto_slope_alpha(
         self,
         *,

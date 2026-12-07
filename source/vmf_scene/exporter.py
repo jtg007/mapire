@@ -22,6 +22,7 @@ from ._locale import c_numeric_locale
 
 VISGROUP_MAPIRE_EDITS = "mapire_edits"
 VISGROUP_MAPIRE_PROCEDURAL = "mapire_procedural"
+VISGROUP_MAPIRE_BLOCK_ZONES = "mapire_block_zones"
 
 
 def _fmt_num(val: float) -> str:
@@ -57,6 +58,7 @@ class VmfMergeExportReport:
     skipped_orphaned_ids: tuple[int, ...]
     visgroups_written: tuple[str, ...]
     displacements_edited_count: int = 0
+    block_volumes_added_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -243,6 +245,60 @@ def export_vmf_readonly_roundtrip(
     return out
 
 
+def _attach_world_solid_visgroup(vmf_text: str, solid_ids: set[int], visgroup_id: int) -> str:
+    """Work around srctools ``Entity.export`` omitting ``visgroupid`` on worldspawn solids.
+
+    Only touches ``editor`` blocks belonging to the newly added Mapire block-zone solid IDs.
+    """
+    if not solid_ids:
+        return vmf_text
+    target_id_lines = {f'"id" "{sid}"' for sid in solid_ids}
+    lines = vmf_text.splitlines(keepends=True)
+    out: list[str] = []
+    in_world = False
+    depth = 0
+    in_target_solid = False
+    solid_depth = 0
+    in_editor = False
+    inserted_for_solid = False
+    prev_stripped = ""
+    for line in lines:
+        s = line.strip()
+        if s == "{":
+            if depth == 0 and prev_stripped == "world":
+                in_world = True
+            elif in_world and depth == 1 and prev_stripped == "solid":
+                in_target_solid = False
+                solid_depth = depth + 1
+                inserted_for_solid = False
+            elif in_target_solid and depth == solid_depth and prev_stripped == "editor":
+                in_editor = True
+            depth += 1
+            out.append(line)
+            prev_stripped = s
+            continue
+        if s == "}":
+            depth -= 1
+            if in_editor and depth == solid_depth:
+                in_editor = False
+            if in_target_solid and depth < solid_depth:
+                in_target_solid = False
+            if in_world and depth == 0:
+                in_world = False
+            out.append(line)
+            prev_stripped = s
+            continue
+        if in_world and depth == solid_depth and s in target_id_lines:
+            in_target_solid = True
+        out.append(line)
+        if in_editor and not inserted_for_solid and s.startswith('"color"'):
+            indent = line[: len(line) - len(line.lstrip())]
+            out.append(f'{indent}"visgroupid" "{visgroup_id}"\n')
+            inserted_for_solid = True
+        prev_stripped = s
+    return "".join(out)
+
+
 def export_vmf_with_overlay(
     source_vmf_path: str | Path,
     overlay: VmfOverlayDocument,
@@ -277,6 +333,7 @@ def export_vmf_with_overlay(
     added_count = 0
     procedural_count = 0
     displacements_edited_count = 0
+    block_volumes_added_count = 0
     skipped_orphans: list[int] = []
     visgroups_written: list[str] = []
 
@@ -297,15 +354,20 @@ def export_vmf_with_overlay(
             for ov in overlay.entity_overrides
         ) or bool(overlay.added_entities)
         has_proc = bool(proc_list)
+        block_vols = sorted(overlay.block_volumes(), key=lambda v: v.volume_id)
 
         vg_edits = None
         vg_proc = None
+        vg_blocks = None
         if has_valid_edits:
             vg_edits = _find_or_create_visgroup(vmf, VISGROUP_MAPIRE_EDITS, (82, 184, 255))
             visgroups_written.append(vg_edits.name)
         if has_proc:
             vg_proc = _find_or_create_visgroup(vmf, VISGROUP_MAPIRE_PROCEDURAL, (108, 224, 132))
             visgroups_written.append(vg_proc.name)
+        if block_vols:
+            vg_blocks = _find_or_create_visgroup(vmf, VISGROUP_MAPIRE_BLOCK_ZONES, (220, 75, 110))
+            visgroups_written.append(vg_blocks.name)
 
         # 1) Apply entity_overrides deterministically (sorted by hammer_id, then op)
         # Group overrides per hammer_id so move + set_kv compose cleanly and delete wins.
@@ -554,7 +616,27 @@ def export_vmf_with_overlay(
                             ov_ent.visgroup_ids.add(vg_edits.id)
                         added_count += 1
 
+        # 6) Emit non-destructive invisible clip brushes (tools/toolsclip / tools/toolsplayerclip)
+        #    for Mapire Block Zones (roof/building/area blockers, sorted deterministically by ID).
+        added_block_solid_ids: set[int] = set()
+        for bvol in block_vols:
+            prism = vmf.make_prism(
+                Vec(bvol.bounds_min[0], bvol.bounds_min[1], bvol.bounds_min[2]),
+                Vec(bvol.bounds_max[0], bvol.bounds_max[1], bvol.bounds_max[2]),
+                mat=bvol.material,
+            )
+            prism.solid.editor_color = Vec(220, 75, 110)
+            if vg_blocks is not None:
+                prism.solid.visgroup_ids.add(vg_blocks.id)
+            vmf.add_brush(prism.solid)
+            added_block_solid_ids.add(int(prism.solid.id))
+            block_volumes_added_count += 1
+
         exported_text = vmf.export(inc_version=False)
+        if vg_blocks is not None and added_block_solid_ids:
+            exported_text = _attach_world_solid_visgroup(
+                exported_text, added_block_solid_ids, int(vg_blocks.id)
+            )
 
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".vmf.tmp")
@@ -571,10 +653,12 @@ def export_vmf_with_overlay(
         skipped_orphaned_ids=tuple(skipped_orphans),
         visgroups_written=tuple(visgroups_written),
         displacements_edited_count=displacements_edited_count,
+        block_volumes_added_count=block_volumes_added_count,
     )
 
 
 __all__ = [
+    "VISGROUP_MAPIRE_BLOCK_ZONES",
     "VISGROUP_MAPIRE_EDITS",
     "VISGROUP_MAPIRE_PROCEDURAL",
     "VmfMergeExportReport",

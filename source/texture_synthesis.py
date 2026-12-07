@@ -44,6 +44,25 @@ def _gaussian_quantiles(count: int) -> np.ndarray:
     return np.array([normal.inv_cdf((index + 0.5) / count) for index in range(count)], dtype=np.float32)
 
 
+def _fast_power(base: np.ndarray, exponent: float) -> np.ndarray:
+    """Fast exact-or-equivalent float32 power avoiding transcendental powf for common exponents."""
+
+    if exponent == 3.0:
+        return base * base * base
+    if exponent == 4.0:
+        b2 = base * base
+        return b2 * b2
+    if exponent == 6.0:
+        b2 = base * base
+        return b2 * b2 * b2
+    if exponent == 7.0:
+        b2 = base * base
+        return b2 * b2 * b2 * base
+    if exponent == 3.5:
+        return base * base * base * np.sqrt(base)
+    return base ** np.float32(exponent)
+
+
 def synthesize_tile(exemplar: np.ndarray, size: int, *, cells: int, seed: int, sharpness: float = 4.0) -> np.ndarray:
     """Return a periodic ``(size, size, 3)`` float32 texture that looks like ``exemplar`` without repeating it.
 
@@ -68,51 +87,74 @@ def synthesize_tile(exemplar: np.ndarray, size: int, *, cells: int, seed: int, s
 
     rng = np.random.default_rng(seed)
     # Relative shifts: a small preview shows the same crops as the full texture.
-    shift_y = (rng.random((cells, cells)) * height).astype(np.int64)
-    shift_x = (rng.random((cells, cells)) * width).astype(np.int64)
-    position = (np.arange(size, dtype=np.float32) + 0.5) * cells / size
+    shift_y = (rng.random((cells, cells)) * height).astype(np.int32)
+    shift_x = (rng.random((cells, cells)) * width).astype(np.int32)
+    position = (np.arange(size, dtype=np.float32) + np.float32(0.5)) * np.float32(cells / size)
     # Wobble the lattice so that blend zones are not straight lines.
-    wobble_x = (_fbm_periodic(size, size, ((2 * cells, 2 * cells, 0.6), (5 * cells, 5 * cells, 0.4)), seed + 11) - 0.5) * 0.9
-    wobble_y = (_fbm_periodic(size, size, ((2 * cells, 2 * cells, 0.6), (5 * cells, 5 * cells, 0.4)), seed + 23) - 0.5) * 0.9
+    wobble_x = (_fbm_periodic(size, size, ((2 * cells, 2 * cells, 0.6), (5 * cells, 5 * cells, 0.4)), seed + 11) - np.float32(0.5)) * np.float32(0.9)
+    wobble_y = (_fbm_periodic(size, size, ((2 * cells, 2 * cells, 0.6), (5 * cells, 5 * cells, 0.4)), seed + 23) - np.float32(0.5)) * np.float32(0.9)
     out = np.empty((size, size, 3), dtype=np.float32)
-    columns = np.arange(size)
+    columns = np.arange(size, dtype=np.int32)
     band = max(64, size // 16)
+    axes_t = axes.T
     for start in range(0, size, band):
-        rows = np.arange(start, min(start + band, size))
+        rows = np.arange(start, min(start + band, size), dtype=np.int32)
         u = position[None, :] + wobble_x[rows]
         v = position[rows][:, None] + wobble_y[rows]
-        cell_x, cell_y = np.floor(u).astype(np.int64), np.floor(v).astype(np.int64)
-        fx, fy = u - cell_x, v - cell_y
+        cell_x = np.floor(u).astype(np.int32)
+        cell_y = np.floor(v).astype(np.int32)
+        fx = u - cell_x
+        fy = v - cell_y
+        wx = (_fast_power(np.float32(1.0) - fx, sharpness), _fast_power(fx, sharpness))
+        wy = (_fast_power(np.float32(1.0) - fy, sharpness), _fast_power(fy, sharpness))
+        ix_pair = (cell_x % cells, (cell_x + 1) % cells)
+        iy_pair = (cell_y % cells, (cell_y + 1) % cells)
         total = np.zeros((rows.size, size, 3), dtype=np.float32)
         energy = np.zeros((rows.size, size), dtype=np.float32)
         for dy in (0, 1):
+            iy = iy_pair[dy]
+            wy_d = wy[dy]
             for dx in (0, 1):
-                weight = ((fx if dx else 1.0 - fx) * (fy if dy else 1.0 - fy)) ** sharpness
-                ix, iy = (cell_x + dx) % cells, (cell_y + dy) % cells
+                weight = wx[dx] * wy_d
+                ix = ix_pair[dx]
                 sample = gaussian[(rows[:, None] + shift_y[iy, ix]) % height, (columns[None, :] + shift_x[iy, ix]) % width]
                 total += weight[..., None] * sample
                 energy += weight * weight
-        total /= np.sqrt(np.maximum(energy, 1e-20))[..., None]
+        inv_norm = np.float32(1.0) / np.sqrt(np.maximum(energy, np.float32(1e-20)))
+        total *= inv_norm[..., None]
         for channel in range(3):
             total[..., channel] = np.interp(total[..., channel], quantiles, luts[channel])
-        out[rows] = total @ axes.T + mean
+        out[rows] = total @ axes_t + mean
     return out
 
 
 def _periodic_blur(image: np.ndarray, radius: int) -> np.ndarray:
     """Three wrapped box passes per axis (close to a Gaussian), so tiles stay seamless."""
 
-    out = image
+    out = np.asarray(image, dtype=np.float32)
     width = 2 * radius + 1
-    for axis in (0, 1):
+    inv_width = 1.0 / width
+    if out.ndim == 2:
         for _ in range(3):
-            padded = np.concatenate(
-                (out.take(range(-radius - 1, 0), axis=axis, mode="wrap"), out, out.take(range(radius), axis=axis)), axis=axis
-            )
+            padded = np.pad(out, ((radius + 1, radius), (0, 0)), mode="wrap")
+            total = np.cumsum(padded, axis=0, dtype=np.float64)
+            out = ((total[width:] - total[:-width]) * inv_width).astype(np.float32)
+        for _ in range(3):
+            padded = np.pad(out, ((0, 0), (radius + 1, radius)), mode="wrap")
+            total = np.cumsum(padded, axis=1, dtype=np.float64)
+            out = ((total[:, width:] - total[:, :-width]) * inv_width).astype(np.float32)
+        return out
+    for axis in (0, 1):
+        pad_spec = [(0, 0)] * out.ndim
+        pad_spec[axis] = (radius + 1, radius)
+        for _ in range(3):
+            padded = np.pad(out, pad_spec, mode="wrap")
             total = np.cumsum(padded, axis=axis, dtype=np.float64)
-            upper = total.take(range(width, total.shape[axis]), axis=axis)
-            lower = total.take(range(0, total.shape[axis] - width), axis=axis)
-            out = ((upper - lower) / width).astype(np.float32)
+            hi = [slice(None)] * out.ndim
+            lo = [slice(None)] * out.ndim
+            hi[axis] = slice(width, None)
+            lo[axis] = slice(None, -width)
+            out = ((total[tuple(hi)] - total[tuple(lo)]) * inv_width).astype(np.float32)
     return out
 
 

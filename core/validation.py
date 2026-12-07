@@ -770,6 +770,10 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                     issues.append(
                         ValidationIssue("invalid_radius", f"{b_path}.radius_hu", "must be a finite number > 0")
                     )
+                if not isinstance(stroke.raise_terrain, bool):
+                    issues.append(
+                        ValidationIssue("invalid_walkability_brush_stroke", f"{b_path}.raise_terrain", "must be a bool")
+                    )
         if not isinstance(settings.sculpt_strokes, tuple):
             issues.append(
                 ValidationIssue(

@@ -15,10 +15,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Sequence
 
 import numpy as np
 
 from ..analysis.terrain_analyzer import _slope_field
+from ..block_zones import (
+    CLIP_DEFAULT_HEADROOM_HU,
+    CLIP_FLOOR_EMBED_HU,
+    CLIP_MATERIAL_ALL,
+    CLIP_MIN_XY_SPAN_HU,
+    CLIP_MIN_Z_SPAN_HU,
+    CLIP_ROOF_EMBED_HU,
+    VmfBlockVolume,
+    normalize_clip_material,
+)
 from ..terrain.heightfield import HeightField
 from .bvh import TriangleBVH
 from .interfaces import (
@@ -440,8 +451,25 @@ class VmfOverlaySceneBackend:
             comm_restrictions=self._base.anchors.comm_restrictions,
         )
 
+    def overlay_block_volumes(self) -> tuple[VmfBlockVolume, ...]:
+        """Return all non-destructive Mapire Block-Zone clip volumes in the active overlay."""
+        return self.overlay.block_volumes()
+
     def inspection_volumes(self) -> tuple[InspectionVolume, ...]:
-        return self._base.inspection_volumes
+        overlay_vols = tuple(
+            InspectionVolume(
+                volume_id=vol.volume_id,
+                category=vol.category,
+                classname="worldspawn",
+                bounds_min=vol.bounds_min,
+                bounds_max=vol.bounds_max,
+                label=vol.label,
+            )
+            for vol in self.overlay.block_volumes()
+        )
+        if not overlay_vols:
+            return self._base.inspection_volumes
+        return self._base.inspection_volumes + overlay_vols
 
     def load_warnings(self) -> tuple[SceneWarning, ...]:
         return self._base.warnings + self._reconciliation.warnings
@@ -975,6 +1003,150 @@ class VmfOverlaySceneBackend:
         prop_obj = self._objects.get(prop_id)
         assert pt_obj is not None and prop_obj is not None
         return pt_obj, prop_obj
+
+    def add_block_volume_box(
+        self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        *,
+        ref_z: float | None = None,
+        full_height: bool = False,
+        material: str = CLIP_MATERIAL_ALL,
+        height_hu: float | None = None,
+        label: str | None = None,
+    ) -> VmfBlockVolume:
+        """Add one non-destructive ``tools/toolsclip`` box over a building, roof, or area (1 Undo step).
+
+        - ``full_height=False`` (default, *Surface → Sky*): starts ``16 HU`` below the clicked/sampled
+          roof or floor surface up to the map ceiling so blocking a roof leaves interiors beneath walkable.
+        - ``full_height=True`` (*Full Height*): seals from the map floor to the map ceiling.
+        """
+
+        lo_x, hi_x = min(float(x0), float(x1)), max(float(x0), float(x1))
+        lo_y, hi_y = min(float(y0), float(y1)), max(float(y0), float(y1))
+        if (hi_x - lo_x) < CLIP_MIN_XY_SPAN_HU:
+            cx = 0.5 * (lo_x + hi_x)
+            lo_x, hi_x = cx - CLIP_MIN_XY_SPAN_HU * 0.5, cx + CLIP_MIN_XY_SPAN_HU * 0.5
+        if (hi_y - lo_y) < CLIP_MIN_XY_SPAN_HU:
+            cy = 0.5 * (lo_y + hi_y)
+            lo_y, hi_y = cy - CLIP_MIN_XY_SPAN_HU * 0.5, cy + CLIP_MIN_XY_SPAN_HU * 0.5
+
+        b = self._surface.bounds
+        if full_height:
+            min_z = round(float(b.min_z) - CLIP_FLOOR_EMBED_HU)
+            max_z = round(max(float(b.max_z) + 256.0, min_z + CLIP_DEFAULT_HEADROOM_HU))
+            default_label = "Block Zone (Full)"
+        else:
+            sampled_zs: list[float] = []
+            if ref_z is not None:
+                sampled_zs.append(float(ref_z))
+            else:
+                cx, cy = 0.5 * (lo_x + hi_x), 0.5 * (lo_y + hi_y)
+                for sx, sy in (
+                    (cx, cy),
+                    (lo_x + (hi_x - lo_x) * 0.25, lo_y + (hi_y - lo_y) * 0.25),
+                    (lo_x + (hi_x - lo_x) * 0.75, lo_y + (hi_y - lo_y) * 0.25),
+                    (lo_x + (hi_x - lo_x) * 0.25, lo_y + (hi_y - lo_y) * 0.75),
+                    (lo_x + (hi_x - lo_x) * 0.75, lo_y + (hi_y - lo_y) * 0.75),
+                ):
+                    hit = self._surface.sample_ground(sx, sy)
+                    if hit is not None:
+                        sampled_zs.append(float(hit.z))
+            if sampled_zs:
+                med_z = float(np.median(sampled_zs))
+                near_surface = [z for z in sampled_zs if z >= med_z - 96.0]
+                base_z = min(near_surface) if near_surface else med_z
+            else:
+                base_z = float(b.min_z)
+            min_z = round(base_z - CLIP_ROOF_EMBED_HU)
+            if height_hu is not None and float(height_hu) >= CLIP_MIN_Z_SPAN_HU:
+                max_z = round(base_z + float(height_hu))
+            else:
+                max_z = round(max(float(b.max_z) + 256.0, base_z + CLIP_DEFAULT_HEADROOM_HU))
+            default_label = "Block Zone (Roof/Surface)"
+
+        if max_z <= min_z + CLIP_MIN_Z_SPAN_HU:
+            max_z = min_z + CLIP_MIN_Z_SPAN_HU
+
+        created = self.add_block_volumes(
+            (
+                (
+                    (round(lo_x), round(lo_y), float(min_z)),
+                    (round(hi_x), round(hi_y), float(max_z)),
+                    normalize_clip_material(material),
+                    label or default_label,
+                ),
+            )
+        )
+        return created[0]
+
+    def add_block_volumes(
+        self,
+        specs: Sequence[tuple[tuple[float, float, float], tuple[float, float, float], str, str]],
+    ) -> tuple[VmfBlockVolume, ...]:
+        """Add one or more non-destructive invisible clip block volumes as a single Undo step."""
+        if not specs:
+            return ()
+        doc = self.overlay
+        used = {v.volume_id for v in doc.block_volumes()}
+        idx = 1
+        created: list[VmfBlockVolume] = []
+        for bmin, bmax, material, label in specs:
+            while f"block_{idx:03d}" in used:
+                idx += 1
+            vid = f"block_{idx:03d}"
+            used.add(vid)
+            created.append(
+                VmfBlockVolume(
+                    volume_id=vid,
+                    bounds_min=bmin,
+                    bounds_max=bmax,
+                    material=material or CLIP_MATERIAL_ALL,
+                    label=label or "Block Zone",
+                )
+            )
+        self.apply_overlay(doc.with_block_volumes(created), record_history=True)
+        return tuple(created)
+
+    def remove_block_volumes_at(
+        self,
+        x: float,
+        y: float,
+        *,
+        radius_hu: float = 0.0,
+        z: float | None = None,
+    ) -> int:
+        """Remove Mapire-created block volumes intersecting ``(x, y)`` (optionally filtered by ``z``)."""
+        vols = self.overlay.block_volumes()
+        if not vols:
+            return 0
+        margin = max(0.0, float(radius_hu))
+        hits: list[str] = []
+        for vol in vols:
+            if not vol.contains_xy(x, y, margin_hu=margin):
+                continue
+            if z is not None:
+                zf = float(z)
+                if zf < (vol.bounds_min[2] - 64.0) or zf > (vol.bounds_max[2] + 64.0):
+                    continue
+            hits.append(vol.volume_id)
+        if not hits and z is not None:
+            # Fallback to XY match so clicking a roof/ground under a tall clip still erases it cleanly.
+            hits = [vol.volume_id for vol in vols if vol.contains_xy(x, y, margin_hu=margin)]
+        if not hits:
+            return 0
+        self.apply_overlay(self.overlay.without_block_volumes(hits), record_history=True)
+        return len(hits)
+
+    def clear_block_volumes(self) -> int:
+        """Remove all Mapire-created block volumes in one Undo step."""
+        count = len(self.overlay.block_volumes())
+        if count == 0:
+            return 0
+        self.apply_overlay(self.overlay.without_all_block_volumes(), record_history=True)
+        return count
 
     def undo(self) -> bool:
         prev = self._history.undo()

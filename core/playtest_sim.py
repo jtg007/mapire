@@ -19,6 +19,7 @@ from typing import Callable, Sequence
 
 import numpy as np
 
+from .block_zones import ClipBox, resolve_clip_boxes_xy
 from .playtest_vehicle_physics import (
     VehicleGroundProbe as _VehicleGroundProbe,
     probe_vehicle_ground as _probe_vehicle_ground,
@@ -190,6 +191,7 @@ class PlaytestWorld:
         border_margin_hu: float = DEFAULT_BORDER_MARGIN_HU,
         normal_step_hu: float = 48.0,
         structure_collision: StructureCollisionIndex | None = None,
+        clip_boxes: Sequence[ClipBox] = (),
     ) -> None:
         self._sample_z = sample_z
         min_x, max_x, min_y, max_y = bounds_xy
@@ -206,6 +208,10 @@ class PlaytestWorld:
         self.border_margin_hu = min(max(0.0, float(border_margin_hu)), max_margin_x, max_margin_y)
         self.normal_step_hu = max(8.0, float(normal_step_hu))
         self.structure_collision = structure_collision
+        self.clip_boxes: tuple[ClipBox, ...] = tuple(
+            (float(b[0]), float(b[1]), float(b[2]), float(b[3]), float(b[4]), float(b[5]))
+            for b in clip_boxes
+        )
 
     @classmethod
     def from_heightfield(
@@ -216,6 +222,7 @@ class PlaytestWorld:
         obstacles: Sequence[tuple[float, float, float]] = (),
         border_margin_hu: float = DEFAULT_BORDER_MARGIN_HU,
         structures: Sequence = (),
+        clip_boxes: Sequence[ClipBox] = (),
     ) -> "PlaytestWorld":
         half_w = float(field.world_width_hu) * 0.5
         half_h = float(field.world_height_hu) * 0.5
@@ -245,6 +252,7 @@ class PlaytestWorld:
             border_margin_hu=border_margin_hu,
             normal_step_hu=step,
             structure_collision=struct_col,
+            clip_boxes=clip_boxes,
         )
 
     def sample_z(self, x: float, y: float, *, ref_z: float | None = None) -> float:
@@ -324,6 +332,9 @@ class PlaytestWorld:
             px, py = self.structure_collision.resolve_walls_xy(
                 px, py, ref_z, ar, agent_height_hu=agent_height_hu
             )
+        if self.clip_boxes:
+            ref_z = float(z) if z is not None else self.sample_z(px, py)
+            px, py = resolve_clip_boxes_xy(px, py, ref_z, ar, agent_height_hu, self.clip_boxes)
         return px, py
 
 

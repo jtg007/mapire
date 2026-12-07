@@ -9,9 +9,11 @@ remain separate acceptance stages.
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 import math
 from pathlib import Path
+from threading import Lock
 from typing import Iterable
 
 import numpy as np
@@ -23,11 +25,12 @@ from core.skybox_settings import (
     derive_secondary_fog_color,
     sun_fog_direction,
 )
-from core.texture_settings import BUILTIN_TEXTURE_PRESETS, SLOPE_BLEND_BAND_DEG
+from core.texture_settings import BUILTIN_TEXTURE_PRESETS, SLOPE_BLEND_BAND_DEG, implicit_biome_preset
 from core.validation import validate_origin_clearance
 
 from .errors import SourceExportError
 from .base_dressing import BaseDressingAnchor, build_base_dressing_entities, embed_starter_building_z
+from .block_zones import build_procedural_block_zone_brushes
 from .bsp_budget import estimate_generated_usage
 from .displacement.alpha import (
     altitude_alpha_mask,
@@ -164,6 +167,7 @@ _SKYBOX_3D_GROUP = Visgroup(7, "3D-Skybox", (130, 165, 200))
 _WATER_GROUP = Visgroup(8, "Water", (68, 152, 208))
 _VIS_OPT_GROUP = Visgroup(9, "VIS-Optimization", (180, 170, 82))
 _STRUCTURES_GROUP = Visgroup(10, "Structures", (166, 134, 108))
+_BLOCK_ZONES_GROUP = Visgroup(11, "Block-Zones", (220, 75, 110))
 _STARTER_VISGROUPS = (
     _TERRAIN_GROUP,
     _TRACKS_GROUP,
@@ -175,6 +179,7 @@ _STARTER_VISGROUPS = (
     _WATER_GROUP,
     _VIS_OPT_GROUP,
     _STRUCTURES_GROUP,
+    _BLOCK_ZONES_GROUP,
 )
 _SEABED_REEF_MATERIAL = "johnshandy/world/blendsandpebblesreef"
 _PRESET_BY_KEY = {preset.key: preset for preset in BUILTIN_TEXTURE_PRESETS}
@@ -925,11 +930,11 @@ def effective_track_options(project_state: ProjectState) -> tuple[float, bool]:
     if base_width <= 0.0:
         return (0.0, False)
     style = project_state.terrain_settings.style
-    lprofile = landscape_profile(style)
-    if project_state.textures is not None:
+    implicit_preset = implicit_biome_preset(style, project_state.textures)
+    if project_state.textures is not None and project_state.textures.has_surface_overrides():
         look = project_state.textures.look
-    elif style in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA) and lprofile.default_texture_preset in _PRESET_BY_KEY:
-        look = _PRESET_BY_KEY[lprofile.default_texture_preset].look
+    elif implicit_preset is not None:
+        look = implicit_preset.look
     else:
         look = None
     if look is None:
@@ -943,6 +948,39 @@ def effective_track_options(project_state: ProjectState) -> tuple[float, bool]:
     return (base_width * scale, mode == "main")
 
 
+_STARTER_SURFACE_CACHE_LOCK = Lock()
+_STARTER_SURFACE_CACHE: OrderedDict[tuple[object, ...], tuple[object, object, object, StarterSurface]] = OrderedDict()
+_STARTER_SURFACE_CACHE_MAX = 4
+
+
+def _starter_surface_cache_key(
+    project_state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+    alpha_mask: HeightField | None,
+    catalog: MaterialCatalog | None,
+) -> tuple[object, ...]:
+    tr = project_state.terrain_result
+    tr_key = (tr.style, tr.water_level_hu) if tr is not None else None
+    return (
+        id(field),
+        project_state.seed,
+        project_state.map_width_hu,
+        project_state.map_height_hu,
+        project_state.be_base,
+        project_state.nf_base,
+        project_state.resources,
+        project_state.junctions,
+        project_state.routes,
+        project_state.terrain_settings,
+        project_state.textures,
+        tr_key,
+        profile,
+        id(alpha_mask),
+        id(catalog),
+    )
+
+
 def starter_surface(
     project_state: ProjectState,
     field: HeightField,
@@ -953,23 +991,42 @@ def starter_surface(
 ) -> StarterSurface:
     """Single source of the exported terrain blend; the GUI appearance preview reads the same values."""
 
+    cache_key = _starter_surface_cache_key(project_state, field, profile, alpha_mask, catalog)
+    with _STARTER_SURFACE_CACHE_LOCK:
+        hit = _STARTER_SURFACE_CACHE.get(cache_key)
+        if hit is not None and hit[0] is field and hit[1] is alpha_mask and hit[2] is catalog:
+            _STARTER_SURFACE_CACHE.move_to_end(cache_key)
+            return hit[3]
+    result = _compute_starter_surface(project_state, field, profile, alpha_mask=alpha_mask, catalog=catalog)
+    with _STARTER_SURFACE_CACHE_LOCK:
+        _STARTER_SURFACE_CACHE[cache_key] = (field, alpha_mask, catalog, result)
+        _STARTER_SURFACE_CACHE.move_to_end(cache_key)
+        while len(_STARTER_SURFACE_CACHE) > _STARTER_SURFACE_CACHE_MAX:
+            _STARTER_SURFACE_CACHE.popitem(last=False)
+    return result
+
+
+def _compute_starter_surface(
+    project_state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+    *,
+    alpha_mask: HeightField | None = None,
+    catalog: MaterialCatalog | None = None,
+) -> StarterSurface:
+
     style = project_state.terrain_settings.style
     lprofile = landscape_profile(style)
-    implicit_preset = (
-        _PRESET_BY_KEY.get(lprofile.default_texture_preset)
-        if project_state.textures is None
-        and style in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA)
-        and lprofile.default_texture_preset
-        else None
-    )
+    implicit_preset = implicit_biome_preset(style, project_state.textures)
+    has_overrides = project_state.textures is not None and project_state.textures.has_surface_overrides()
     slots = (
         project_state.textures.slots
-        if project_state.textures is not None
+        if has_overrides
         else (implicit_preset.slots if implicit_preset is not None else None)
     )
     look = (
         project_state.textures.look
-        if project_state.textures is not None
+        if has_overrides
         else (implicit_preset.look if implicit_preset is not None else None)
     )
     water_level_hu: float | None = (
@@ -1571,14 +1628,9 @@ def build_empires_starter_document(
         return _failure("base_placement_overlap", "the selected BE and NF starter patches overlap")
 
     lprofile = landscape_profile(project_state.terrain_settings.style)
-    if (
-        project_state.textures is None
-        and project_state.skybox is None
-        and project_state.terrain_settings.style in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA)
-        and lprofile.default_texture_preset
-    ):
-        implicit_preset = _PRESET_BY_KEY.get(lprofile.default_texture_preset)
-        if implicit_preset is not None and implicit_preset.atmosphere is not None:
+    implicit_preset = implicit_biome_preset(project_state.terrain_settings.style, project_state.textures)
+    if implicit_preset is not None and project_state.skybox is None:
+        if implicit_preset.atmosphere is not None:
             atm = implicit_preset.atmosphere
             if profile.skyname == DEFAULT_EMPIRES_STARTER_PROFILE.skyname:
                 profile = replace(
@@ -2011,10 +2063,8 @@ def build_empires_starter_document(
     track_width, track_main_only = effective_track_options(project_state)
     if track_width > 0.0:
         implicit_preset_track = (
-            _PRESET_BY_KEY[lprofile.default_texture_preset].slots.track_overlay_material
-            if project_state.textures is None
-            and project_state.terrain_settings.style in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA)
-            and lprofile.default_texture_preset in _PRESET_BY_KEY
+            implicit_preset.slots.track_overlay_material
+            if implicit_preset is not None
             else None
         )
         track_mat = (
@@ -2298,6 +2348,14 @@ def build_empires_starter_document(
         vista_clips = build_vista_clip_brushes(
             field, vista_openings, ids=ids, visgroup_id=_HULL_GROUP.id, z_offset_hu=z_offset
         )
+        block_zone_clips = build_procedural_block_zone_brushes(
+            field,
+            project_state.terrain_settings.walkability_brush_strokes,
+            ids=ids,
+            visgroup_id=_BLOCK_ZONES_GROUP.id,
+            water_level_hu=terrain_result.water_level_hu,
+            z_offset_hu=z_offset,
+        )
         hull = build_world_hull(
             field, project_state.border_style, first_id=ids.allocate(), visgroup_id=_HULL_GROUP.id,
             tiles_x=budget.tiles_x, tiles_y=budget.tiles_y,
@@ -2314,6 +2372,7 @@ def build_empires_starter_document(
                 + skybox_solids
                 + vis_blocker_solids
                 + vista_clips
+                + block_zone_clips
                 + water_clip_solids
                 + hull
             ),
@@ -2324,14 +2383,24 @@ def build_empires_starter_document(
             _HULL_GROUP.id,
             *(
                 solid.visgroup_id
-                for solid in (water_solids + skybox_solids + vis_blocker_solids)
+                for solid in (water_solids + skybox_solids + vis_blocker_solids + block_zone_clips)
                 if solid.visgroup_id is not None
             ),
             *(entity.visgroup_id for entity in entities if entity.visgroup_id is not None),
         }
         visgroups = tuple(group for group in _STARTER_VISGROUPS if group.id in used_groups)
-    elif water_solids:
-        world = replace(world, solids=world.solids + water_solids)
+    else:
+        block_zone_clips = build_procedural_block_zone_brushes(
+            field,
+            project_state.terrain_settings.walkability_brush_strokes,
+            ids=ids,
+            visgroup_id=None,
+            water_level_hu=terrain_result.water_level_hu,
+            z_offset_hu=z_offset,
+        )
+        extra_solids = water_solids + block_zone_clips
+        if extra_solids:
+            world = replace(world, solids=world.solids + extra_solids)
     document = VMFDocument(versioninfo=VersionInfo(), world=world, entities=tuple(entities), visgroups=visgroups)
     warnings = [
         "Starter candidate contains only the fixed BE/NF runtime foundation; capture, vehicles, nav, VVIS, VRAD, and game launch are deferred.",

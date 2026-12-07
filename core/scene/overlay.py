@@ -8,8 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import json
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Iterable, Literal, Sequence
 
+from ..block_zones import VmfBlockVolume
 from .interfaces import SceneWarning
 from .vmf_routes import VmfOverlayRoute
 
@@ -399,6 +400,55 @@ class VmfOverlayDocument:
 
     def with_routes(self, routes: tuple[VmfOverlayRoute, ...]) -> "VmfOverlayDocument":
         return replace(self, routes=tuple(routes))
+
+    def block_volumes(self) -> tuple[VmfBlockVolume, ...]:
+        """Return all typed ``VmfBlockVolume`` entries stored inside ``helper_volumes``."""
+        out: list[VmfBlockVolume] = []
+        for item in self.helper_volumes:
+            parsed = VmfBlockVolume.from_helper_dict(item)
+            if parsed is not None:
+                out.append(parsed)
+        return tuple(out)
+
+    def next_block_volume_id(self) -> str:
+        used = {v.volume_id for v in self.block_volumes()}
+        idx = 1
+        while f"block_{idx:03d}" in used:
+            idx += 1
+        return f"block_{idx:03d}"
+
+    def with_block_volumes(self, volumes: Sequence[VmfBlockVolume]) -> "VmfOverlayDocument":
+        if not volumes:
+            return self
+        incoming_ids = {v.volume_id for v in volumes}
+        kept: list[dict[str, Any]] = []
+        for item in self.helper_volumes:
+            parsed = VmfBlockVolume.from_helper_dict(item)
+            if parsed is not None and parsed.volume_id in incoming_ids:
+                continue
+            kept.append(item)
+        for vol in volumes:
+            kept.append(vol.to_helper_dict())
+        return replace(self, helper_volumes=tuple(kept))
+
+    def without_block_volumes(self, volume_ids: Iterable[str]) -> "VmfOverlayDocument":
+        drop = frozenset(str(v) for v in volume_ids)
+        if not drop:
+            return self
+        kept = tuple(
+            item
+            for item in self.helper_volumes
+            if (parsed := VmfBlockVolume.from_helper_dict(item)) is None or parsed.volume_id not in drop
+        )
+        if len(kept) == len(self.helper_volumes):
+            return self
+        return replace(self, helper_volumes=kept)
+
+    def without_all_block_volumes(self) -> "VmfOverlayDocument":
+        kept = tuple(item for item in self.helper_volumes if VmfBlockVolume.from_helper_dict(item) is None)
+        if len(kept) == len(self.helper_volumes):
+            return self
+        return replace(self, helper_volumes=kept)
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {

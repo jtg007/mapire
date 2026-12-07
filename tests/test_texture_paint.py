@@ -289,21 +289,143 @@ def test_textures_panel_preserves_paint_strokes_and_emits_paint_tool(app):
 
 
 def test_texture_paint_reset_preserves_strokes_and_biome_labels(app):
-    from core import TerrainStyle
+    from core import BUILTIN_TEXTURE_PRESETS, TerrainStyle, TextureSlots
     from ui.map_overlay import texture_paint_labels_for_style
 
-    # Per-biome paint labels adapt cleanly
+    # Per-biome paint labels adapt cleanly and never mislabel Canyon grass as Desert Sand
+    canyon_labels = texture_paint_labels_for_style(TerrainStyle.CANYON)
     mesa_labels = texture_paint_labels_for_style(TerrainStyle.MESA)
+    highlands_labels = texture_paint_labels_for_style(TerrainStyle.HIGHLANDS)
     coast_labels = texture_paint_labels_for_style(TerrainStyle.COAST)
+    assert "Grass" in canyon_labels[TexturePaintMode.GRASS_FLOOR][0]
+    assert "Sand" not in canyon_labels[TexturePaintMode.GRASS_FLOOR][0]
     assert "Sand" in mesa_labels[TexturePaintMode.GRASS_FLOOR][0]
+    assert "Snow" in highlands_labels[TexturePaintMode.GRASS_FLOOR][0]
     assert "Beach" in coast_labels[TexturePaintMode.DIRT_GRAVEL][0]
 
-    # TexturesPanel._reset_all preserves existing paint_strokes
+    # Active texture presets & custom materials override style defaults accurately
+    presets = {p.key: p for p in BUILTIN_TEXTURE_PRESETS}
+    arid = presets["arid_sand_rock"]
+    arid_tex = TextureSettings(slots=arid.slots, look=arid.look, atmosphere=arid.atmosphere, preset_key=arid.key)
+    canyon_p = presets["canyon_grass"]
+    canyon_tex = TextureSettings(
+        slots=canyon_p.slots, look=canyon_p.look, atmosphere=canyon_p.atmosphere, preset_key=canyon_p.key
+    )
+    assert texture_paint_labels_for_style(TerrainStyle.CANYON, arid_tex)[TexturePaintMode.GRASS_FLOOR][0] == "Desert Sand"
+    assert texture_paint_labels_for_style(TerrainStyle.MESA, canyon_tex)[TexturePaintMode.GRASS_FLOOR][0] == "Meadow Grass"
+    custom_sand = TextureSettings(slots=TextureSlots(main_material="common/terrain/blend_sand02a_rock01a"))
+    assert texture_paint_labels_for_style(TerrainStyle.CANYON, custom_sand)[TexturePaintMode.GRASS_FLOOR][0] == "Desert Sand"
+
+    # 2D & 3D toolbars update button labels live when switching texture presets on Canyon
     state = _canyon_state_with_terrain()
-    stroke = TexturePaintStroke(TexturePaintMode.DIRT_GRAVEL, (Point2D(0.0, 0.0),), radius_hu=512.0, strength=0.8)
-    state = replace(state, textures=TextureSettings(paint_strokes=(stroke,)))
     controller = ProjectController(state)
-    panel = TexturesPanel(controller)
+    editor = MapEditor(controller)
+    vp = TerrainViewport3D(controller)
+    assert editor.tool_options_bar.texture_paint_buttons[TexturePaintMode.GRASS_FLOOR].text() == "Meadow Grass"
+    controller.set_textures(arid_tex)
+    editor.refresh()
+    vp.set_scene(controller.state, controller.terrain_result, editor.overlay_flags)
+    assert editor.tool_options_bar.texture_paint_buttons[TexturePaintMode.GRASS_FLOOR].text() == "Desert Sand"
+    assert vp.tool_options_bar.texture_paint_buttons[TexturePaintMode.GRASS_FLOOR].text() == "Desert Sand"
+
+    # TexturesPanel._reset_all preserves existing paint_strokes
+    stroke = TexturePaintStroke(TexturePaintMode.DIRT_GRAVEL, (Point2D(0.0, 0.0),), radius_hu=512.0, strength=0.8)
+    state_p = replace(state, textures=TextureSettings(paint_strokes=(stroke,)))
+    controller_p = ProjectController(state_p)
+    panel = TexturesPanel(controller_p)
     panel._reset_all()
-    assert controller.state.textures is not None
-    assert controller.state.textures.paint_strokes == (stroke,)
+    assert controller_p.state.textures is not None
+    assert controller_p.state.textures.paint_strokes == (stroke,)
+
+
+def test_painting_on_implicit_biomes_preserves_material_path_and_sky():
+    from core import TerrainStyle
+    from core.paint_and_zone_commands import AddTexturePaintStrokes
+    from source.empires_starter import effective_track_options
+
+    expected = {
+        TerrainStyle.MESA: (
+            "terrain_generator/blend_mesa_cliff_dirt_seamless",
+            "terrain_generator/blend_mesa_dirt_road_seamless",
+            "empsky_sunset1",
+        ),
+        TerrainStyle.HIGHLANDS: (
+            "terrain_generator/blend_alpine_snow_rock_seamless",
+            "terrain_generator/blend_alpine_snow_road_seamless",
+            "empsky_overcast1",
+        ),
+        TerrainStyle.COAST: (
+            "terrain_generator/blend_coast_rock_grass_seamless",
+            "terrain_generator/blend_coast_sand_grass_seamless",
+            "empsky_day2",
+        ),
+        TerrainStyle.ISLANDS: (
+            "terrain_generator/blend_coast_rock_grass_seamless",
+            "terrain_generator/blend_coast_sand_grass_seamless",
+            "empsky_day2",
+        ),
+    }
+
+    base = _canyon_state_with_terrain()
+    for style, (exp_main, exp_path, exp_sky) in expected.items():
+        st = replace(
+            base,
+            terrain_settings=replace(base.terrain_settings, style=style),
+            textures=None,
+            terrain_result=None,
+        )
+        st = replace(st, terrain_result=generate_terrain(st))
+        hf = st.terrain_result.heightfield
+        prof_before = gui_starter_profile(st)
+        surf_before = starter_surface(st, hf, prof_before)
+        tracks_before = effective_track_options(st)
+        assert surf_before.material == exp_main
+        assert prof_before.skyname == exp_sky
+
+        # Painting Desert Sand / Floor + Worn Dirt on an implicit-preset biome must NOT revert to Canyon grass!
+        strokes = (
+            TexturePaintStroke(TexturePaintMode.GRASS_FLOOR, (Point2D(0.0, 0.0),), radius_hu=768.0, strength=1.0),
+            TexturePaintStroke(TexturePaintMode.DIRT_GRAVEL, (Point2D(1024.0, 0.0),), radius_hu=768.0, strength=1.0),
+        )
+        painted = AddTexturePaintStrokes(strokes).apply(st)
+        prof_after = gui_starter_profile(painted)
+        surf_after = starter_surface(painted, hf, prof_after)
+        assert surf_after.material == exp_main
+        assert surf_after.path_material == exp_path
+        assert prof_after.skyname == exp_sky
+        assert effective_track_options(painted) == tracks_before
+
+
+def test_simple_mode_switches_biome_after_paint_only_strokes_and_grass_tufts_respect_sand(app):
+    from core import BUILTIN_TEXTURE_PRESETS, TerrainStyle
+    from ui.gl_shadows_3d import build_grass_tuft_mesh, grass_palette_for_style
+    from ui.simple_mode import SimpleTerrainPanel
+    from ui.terrain_panel import TerrainSettingsPanel
+
+    state = _canyon_state_with_terrain()
+    stroke = TexturePaintStroke(TexturePaintMode.GRASS_FLOOR, (Point2D(0.0, 0.0),), radius_hu=512.0, strength=0.9)
+    controller = ProjectController(replace(state, textures=TextureSettings(paint_strokes=(stroke,))))
+    tpanel = TerrainSettingsPanel(controller)
+    simple = SimpleTerrainPanel(tpanel)
+    try:
+        assert simple.apply_look("mesa") is True
+        assert controller.draft_state.textures is not None
+        assert controller.draft_state.textures.preset_key == "colorado_cliff"
+        assert controller.draft_state.textures.slots.main_material == "terrain_generator/blend_mesa_cliff_dirt_seamless"
+        assert controller.draft_state.textures.paint_strokes == (stroke,)
+    finally:
+        simple.close()
+        tpanel.close()
+
+    # 3D grass tufts never sprout lush green grass on arid_sand_rock and match Mesa scrub on colorado_cliff
+    presets = {p.key: p for p in BUILTIN_TEXTURE_PRESETS}
+    arid = presets["arid_sand_rock"]
+    arid_tex = TextureSettings(slots=arid.slots, look=arid.look, atmosphere=arid.atmosphere, preset_key=arid.key)
+    mesa = presets["colorado_cliff"]
+    mesa_tex = TextureSettings(slots=mesa.slots, look=mesa.look, atmosphere=mesa.atmosphere, preset_key=mesa.key)
+    hf = state.terrain_result.heightfield
+
+    arid_grass = build_grass_tuft_mesh(hf, style=TerrainStyle.CANYON, seed=7, max_tufts=400, textures=arid_tex)
+    assert arid_grass.vertex_count == 0
+    mesa_grass = build_grass_tuft_mesh(hf, style=TerrainStyle.CANYON, seed=7, max_tufts=400, textures=mesa_tex)
+    assert (mesa_grass.root_rgb, mesa_grass.tip_rgb) == grass_palette_for_style(TerrainStyle.MESA)

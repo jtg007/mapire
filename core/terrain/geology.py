@@ -626,20 +626,19 @@ def _d8_drainage_area(heights: np.ndarray) -> np.ndarray:
         best_dc = np.where(better, dc, best_dc)
 
     order = np.argsort(heights, axis=None)[::-1]
-    area = np.ones(rows * cols, dtype=np.float64)
-    flat_dr = best_dr.ravel()
-    flat_dc = best_dc.ravel()
-    flat_slope = best_slope.ravel()
-    for idx in order:
-        if flat_slope[idx] <= 0.0:
-            continue
-        r = idx // cols
-        c = idx - r * cols
-        nr = r + int(flat_dr[idx])
-        nc = c + int(flat_dc[idx])
-        if 0 <= nr < rows and 0 <= nc < cols:
-            area[nr * cols + nc] += area[idx]
-    logged = np.log1p(area).reshape(rows, cols)
+    n_cells = rows * cols
+    rr = np.repeat(np.arange(rows, dtype=np.intp), cols)
+    cc = np.tile(np.arange(cols, dtype=np.intp), rows)
+    nr = rr + best_dr.ravel().astype(np.intp)
+    nc = cc + best_dc.ravel().astype(np.intp)
+    valid = (best_slope.ravel() > 0.0) & (nr >= 0) & (nr < rows) & (nc >= 0) & (nc < cols)
+    dst_flat = nr * cols + nc
+    active_order = order[valid[order]].tolist()
+    dst_list = dst_flat.tolist()
+    area_list = [1.0] * n_cells
+    for idx in active_order:
+        area_list[dst_list[idx]] += area_list[idx]
+    logged = np.log1p(np.array(area_list, dtype=np.float64)).reshape(rows, cols)
     top = float(logged.max())
     return logged / top if top > 0.0 else logged
 
@@ -842,41 +841,57 @@ def shape_inner_islands_as_mesas(
     dy_cell = float(world_height_hu) / max(rows - 1, 1)
     cell_step = 0.5 * (dx_cell + dy_cell)
 
-    # 1. Classify connected land components outside routes/pads:
-    #    components touching the map border form the outer canyon rim; strictly enclosed
-    #    components are interior valley islands.
+    # 1. Classify connected land components outside routes/pads using flat Python-list BFS
+    #    (avoids 2D NumPy scalar indexing overhead while remaining 100% bit-exact).
     land = clear > 1.0
-    rim_connected = np.zeros((rows, cols), dtype=bool)
-    queue: deque[tuple[int, int]] = deque()
+    n_cells = rows * cols
+    land_flat = land.ravel().tolist()
+    rim_flat = [False] * n_cells
+    queue: deque[int] = deque()
+    last_row_off = (rows - 1) * cols
     for c in range(cols):
-        if land[0, c]:
-            rim_connected[0, c] = True
-            queue.append((0, c))
-        if land[rows - 1, c] and not rim_connected[rows - 1, c]:
-            rim_connected[rows - 1, c] = True
-            queue.append((rows - 1, c))
+        if land_flat[c]:
+            rim_flat[c] = True
+            queue.append(c)
+        b_idx = last_row_off + c
+        if land_flat[b_idx] and not rim_flat[b_idx]:
+            rim_flat[b_idx] = True
+            queue.append(b_idx)
     for r in range(1, rows - 1):
-        if land[r, 0] and not rim_connected[r, 0]:
-            rim_connected[r, 0] = True
-            queue.append((r, 0))
-        if land[r, cols - 1] and not rim_connected[r, cols - 1]:
-            rim_connected[r, cols - 1] = True
-            queue.append((r, cols - 1))
+        l_idx = r * cols
+        if land_flat[l_idx] and not rim_flat[l_idx]:
+            rim_flat[l_idx] = True
+            queue.append(l_idx)
+        r_idx = l_idx + cols - 1
+        if land_flat[r_idx] and not rim_flat[r_idx]:
+            rim_flat[r_idx] = True
+            queue.append(r_idx)
+    last_col = cols - 1
     while queue:
-        r, c = queue.popleft()
-        if r > 0 and land[r - 1, c] and not rim_connected[r - 1, c]:
-            rim_connected[r - 1, c] = True
-            queue.append((r - 1, c))
-        if r + 1 < rows and land[r + 1, c] and not rim_connected[r + 1, c]:
-            rim_connected[r + 1, c] = True
-            queue.append((r + 1, c))
-        if c > 0 and land[r, c - 1] and not rim_connected[r, c - 1]:
-            rim_connected[r, c - 1] = True
-            queue.append((r, c - 1))
-        if c + 1 < cols and land[r, c + 1] and not rim_connected[r, c + 1]:
-            rim_connected[r, c + 1] = True
-            queue.append((r, c + 1))
+        idx = queue.popleft()
+        if idx >= cols:
+            up = idx - cols
+            if land_flat[up] and not rim_flat[up]:
+                rim_flat[up] = True
+                queue.append(up)
+        if idx < last_row_off:
+            dn = idx + cols
+            if land_flat[dn] and not rim_flat[dn]:
+                rim_flat[dn] = True
+                queue.append(dn)
+        col = idx % cols
+        if col > 0:
+            lt = idx - 1
+            if land_flat[lt] and not rim_flat[lt]:
+                rim_flat[lt] = True
+                queue.append(lt)
+        if col < last_col:
+            rt = idx + 1
+            if land_flat[rt] and not rim_flat[rt]:
+                rim_flat[rt] = True
+                queue.append(rt)
 
+    rim_connected = np.array(rim_flat, dtype=bool).reshape(rows, cols)
     enclosed = land & (~rim_connected)
 
     # Measure local landform half-width R_local by propagating local peaks of `clear`
@@ -893,29 +908,59 @@ def shape_inner_islands_as_mesas(
 
     # Also measure each strictly enclosed island's maximum inscribed radius so thin flanks
     # reflect true landform scale while tapering cleanly at narrow tips.
-    comp_max_r = np.zeros((rows, cols), dtype=np.float64)
-    visited = np.zeros((rows, cols), dtype=bool)
-    enc_coords = np.argwhere(enclosed)
-    for start_r, start_c in enc_coords:
-        sr, sc = int(start_r), int(start_c)
-        if visited[sr, sc]:
+    enc_flat = enclosed.ravel().tolist()
+    clear_flat = clear.ravel().tolist()
+    visited_flat = [False] * n_cells
+    comp_max_flat = [0.0] * n_cells
+    for start_idx in np.flatnonzero(enclosed).tolist():
+        if visited_flat[start_idx]:
             continue
-        visited[sr, sc] = True
-        q: deque[tuple[int, int]] = deque([(sr, sc)])
-        members: list[tuple[int, int]] = [(sr, sc)]
-        peak_r = float(clear[sr, sc])
+        visited_flat[start_idx] = True
+        q: deque[int] = deque([start_idx])
+        members: list[int] = [start_idx]
+        peak_r = clear_flat[start_idx]
         while q:
-            cr, cc = q.popleft()
-            for nr, nc in ((cr - 1, cc), (cr + 1, cc), (cr, cc - 1), (cr, cc + 1)):
-                if 0 <= nr < rows and 0 <= nc < cols and enclosed[nr, nc] and not visited[nr, nc]:
-                    visited[nr, nc] = True
-                    q.append((nr, nc))
-                    members.append((nr, nc))
-                    val = float(clear[nr, nc])
-                    if val > peak_r:
-                        peak_r = val
-        for mr, mc in members:
-            comp_max_r[mr, mc] = peak_r
+            idx = q.popleft()
+            if idx >= cols:
+                nb = idx - cols
+                if enc_flat[nb] and not visited_flat[nb]:
+                    visited_flat[nb] = True
+                    q.append(nb)
+                    members.append(nb)
+                    v = clear_flat[nb]
+                    if v > peak_r:
+                        peak_r = v
+            if idx < last_row_off:
+                nb = idx + cols
+                if enc_flat[nb] and not visited_flat[nb]:
+                    visited_flat[nb] = True
+                    q.append(nb)
+                    members.append(nb)
+                    v = clear_flat[nb]
+                    if v > peak_r:
+                        peak_r = v
+            col = idx % cols
+            if col > 0:
+                nb = idx - 1
+                if enc_flat[nb] and not visited_flat[nb]:
+                    visited_flat[nb] = True
+                    q.append(nb)
+                    members.append(nb)
+                    v = clear_flat[nb]
+                    if v > peak_r:
+                        peak_r = v
+            if col < last_col:
+                nb = idx + 1
+                if enc_flat[nb] and not visited_flat[nb]:
+                    visited_flat[nb] = True
+                    q.append(nb)
+                    members.append(nb)
+                    v = clear_flat[nb]
+                    if v > peak_r:
+                        peak_r = v
+        for m_idx in members:
+            comp_max_flat[m_idx] = peak_r
+    comp_max_r = np.array(comp_max_flat, dtype=np.float64).reshape(rows, cols)
 
     # Smooth interior mask: 1.0 on strictly enclosed islands, plus smooth coverage on narrow
     # interior rock fingers protruding between routes well away from the outer perimeter cliff.

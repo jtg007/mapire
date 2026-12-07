@@ -1244,16 +1244,34 @@ def propose_props(
         centre_order = list(rng.permutation(near_bend_or_wall_idx)) + list(rng.permutation(other_centre_idx))
         target = int(round(COVER_GROUPS_PER_1E8 * cover * len(centres) * cell_area / 1e8 / 2.0))
         cluster_anchors: list[tuple[float, float]] = []
+        anchor_buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
+        anchor_cell = 720.0
         for index in centre_order:
             if len(cluster_anchors) >= target or len(placed) + 2 > CANDIDATE_POOL_CAP:
                 break
             row, col = centres[index]
             cx = -field.world_width_hu / 2.0 + col * cell_w
             cy = -field.world_height_hu / 2.0 + row * cell_h
-            if any(
-                min(math.hypot(cx - ox, cy - oy), math.hypot(-cx - ox, -cy - oy)) < 720.0
-                for ox, oy in cluster_anchors
-            ):
+            too_close = False
+            for qx, qy in ((cx, cy), (-cx, -cy)):
+                bx = int(math.floor(qx / anchor_cell))
+                by = int(math.floor(qy / anchor_cell))
+                for dx_b in (-1, 0, 1):
+                    for dy_b in (-1, 0, 1):
+                        anchor_list = anchor_buckets.get((bx + dx_b, by + dy_b))
+                        if not anchor_list:
+                            continue
+                        for ox, oy in anchor_list:
+                            if hypot(qx - ox, qy - oy) < 720.0:
+                                too_close = True
+                                break
+                        if too_close:
+                            break
+                    if too_close:
+                        break
+                if too_close:
+                    break
+            if too_close:
                 continue
             # Cohesive roadside woodland copse recipe: 3 tall trees + 3-4 mid trees + 3-4 bushes (zero rocks on open meadow).
             recipe: list[tuple[str, float, float]] = [
@@ -1298,6 +1316,10 @@ def propose_props(
                 added_any = True
             if added_any:
                 cluster_anchors.append((cx, cy))
+                anchor_buckets.setdefault(
+                    (int(math.floor(cx / anchor_cell)), int(math.floor(cy / anchor_cell))),
+                    [],
+                ).append((cx, cy))
 
         # Punctual roadside woodland + bush guide clumps along route curves (strictly inside woodland zones).
         guide_anchors: list[tuple[float, float]] = []

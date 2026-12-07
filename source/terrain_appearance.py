@@ -687,16 +687,10 @@ def _lighting(field: HeightField, profile: EmpiresStarterProfile) -> tuple[np.nd
 def _paint_tracks(colour, state, textures, px_hu, xs, ys, width_hu, *, main_only: bool = False) -> None:
     """Track decals as the export lays them: lower stamp (V 0.5..1) across, U pieces 0→0.75↔0.25…→1 along."""
 
-    from core import BUILTIN_TEXTURE_PRESETS, TerrainStyle, landscape_profile
+    from core import implicit_biome_preset
 
-    implicit_track = None
-    if state.textures is None and state.terrain_settings.style in (
-        TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA
-    ):
-        lprof = landscape_profile(state.terrain_settings.style)
-        preset = next((p for p in BUILTIN_TEXTURE_PRESETS if p.key == lprof.default_texture_preset), None)
-        if preset is not None:
-            implicit_track = preset.slots.track_overlay_material
+    implicit_preset = implicit_biome_preset(state.terrain_settings.style, state.textures)
+    implicit_track = implicit_preset.slots.track_overlay_material if implicit_preset is not None else None
     track_material = (
         state.textures.slots.track_overlay_material
         if state.textures is not None and state.textures.slots.track_overlay_material

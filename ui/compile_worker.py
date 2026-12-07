@@ -129,7 +129,11 @@ class CompileWorker(QObject):
         vrad_tag = (
             "VRAD -fast"
             if getattr(self.lighting_request, "vrad_fast", False)
-            else ("VRAD HDR+LDR" if self.lighting_request.hdr else "VRAD LDR")
+            else (
+                "VRAD -hdr"
+                if (self.lighting_request.hdr and getattr(self.lighting_request, "hdr_only", False))
+                else ("VRAD HDR+LDR" if self.lighting_request.hdr else "VRAD LDR")
+            )
         )
 
         def _on_stage(stage: CompileStage) -> None:

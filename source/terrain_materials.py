@@ -743,6 +743,10 @@ def _install_synthesized_textures(
     the game's copy.
     """
 
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+    from threading import Lock
+
     from .material_catalog import MaterialCatalog, MaterialCatalogError
 
     used_albedos = {
@@ -761,6 +765,7 @@ def _install_synthesized_textures(
     }
     written: list[Path] = []
     catalog: MaterialCatalog | None = None
+    catalog_lock = Lock()
     cache_root = synthesized_texture_cache_dir() if cache_dir is None else Path(cache_dir)
     computed_albedo_rgb: dict[str, object] = {}
 
@@ -773,82 +778,140 @@ def _install_synthesized_textures(
                 return None
         return catalog
 
-    def _read_recipe_sources(recipe) -> tuple[bytes, bytes | None] | None:
+    def _thread_safe_read_file(path: str) -> bytes | None:
         cat = _ensure_catalog()
         if cat is None:
             return None
-        src = cat.read_file(f"materials/{recipe.source}.vtf")
+        with catalog_lock:
+            return cat.read_file(path)
+
+    def _read_recipe_sources(recipe) -> tuple[bytes, bytes | None] | None:
+        src = _thread_safe_read_file(f"materials/{recipe.source}.vtf")
         if src is None:
             return None
-        det = cat.read_file(f"materials/{recipe.detail_source}.vtf") if recipe.detail_source else None
+        det = _thread_safe_read_file(f"materials/{recipe.detail_source}.vtf") if recipe.detail_source else None
         if recipe.detail_source is not None and det is None:
             return None
         return src, det
 
-    def _load_or_build(name: str, recipe, build_fn) -> bytes | None:
+    def _resolve_cache_or_miss(name: str, recipe) -> tuple[Path | None, bytes | None]:
         loaded = _read_recipe_sources(recipe)
         if loaded is None:
-            return None
+            return None, None
         source_bytes, detail_bytes = loaded
         cache_file = cache_root / synthesized_cache_filename(name, recipe, source_bytes, detail_bytes)
         if cache_file.is_file():
             try:
                 cached = cache_file.read_bytes()
                 if _is_valid_vtf_bytes(cached):
-                    return cached
+                    return cache_file, cached
             except OSError:
                 pass
-        vtf_bytes = build_fn(_ensure_catalog())
-        if vtf_bytes is None:
-            return None
+        return cache_file, None
+
+    def _save_cache_best_effort(cache_file: Path, vtf_bytes: bytes) -> None:
         try:
             _write_if_changed(cache_file, vtf_bytes, "synthesized_vtf_cache_write_failed")
         except CompileRequestError:
             pass
-        return vtf_bytes
 
-    for name in sorted(used_albedos & set(SYNTHESIZED_TEXTURES)):
+    albedo_names = sorted(used_albedos & set(SYNTHESIZED_TEXTURES))
+    albedo_pending: list[tuple[str, Path, Path]] = []
+    albedo_ready: dict[str, Path] = {}
+    for name in albedo_names:
         target = root_dir / "materials" / f"{name}.vtf"
-        if not _is_valid_vtf_file(target):
-            if _ensure_catalog() is None:
-                break
-            recipe = SYNTHESIZED_TEXTURES[name]
+        if _is_valid_vtf_file(target):
+            albedo_ready[name] = target
+            continue
+        if _ensure_catalog() is None:
+            break
+        recipe = SYNTHESIZED_TEXTURES[name]
+        cache_file, cached = _resolve_cache_or_miss(name, recipe)
+        if cache_file is None:
+            continue
+        if cached is not None:
+            _write_if_changed(target, cached, "custom_terrain_vtf_write_failed")
+            albedo_ready[name] = target
+        else:
+            albedo_pending.append((name, target, cache_file))
 
-            def _build_albedo(cat, _name=name) -> bytes | None:
-                rgb = synthesize_texture_rgb(_name, cat.read_file)
-                if rgb is None:
-                    return None
-                computed_albedo_rgb[_name] = rgb
-                return encode_vtf_dxt1_mipmapped(rgb)
+    def _build_one_albedo(item: tuple[str, Path, Path]) -> tuple[str, Path, Path, bytes | None]:
+        _name, _target, _cache_file = item
+        rgb = synthesize_texture_rgb(_name, _thread_safe_read_file)
+        if rgb is None:
+            return _name, _target, _cache_file, None
+        computed_albedo_rgb[_name] = rgb
+        return _name, _target, _cache_file, encode_vtf_dxt1_mipmapped(rgb)
 
-            vtf_bytes = _load_or_build(name, recipe, _build_albedo)
-            if vtf_bytes is None:
-                continue
-            _write_if_changed(target, vtf_bytes, "custom_terrain_vtf_write_failed")
-        written.append(target)
+    if len(albedo_pending) >= 2:
+        workers = min(4, len(albedo_pending), os.cpu_count() or 1)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            albedo_results = list(pool.map(_build_one_albedo, albedo_pending))
+    else:
+        albedo_results = [_build_one_albedo(item) for item in albedo_pending]
 
-    for ssbump_name in sorted(used_ssbumps & set(SYNTHESIZED_SSBUMP_TO_ALBEDO)):
+    for name, target, cache_file, vtf_bytes in albedo_results:
+        if vtf_bytes is None:
+            continue
+        _save_cache_best_effort(cache_file, vtf_bytes)
+        _write_if_changed(target, vtf_bytes, "custom_terrain_vtf_write_failed")
+        albedo_ready[name] = target
+
+    for name in albedo_names:
+        if name in albedo_ready:
+            written.append(albedo_ready[name])
+
+    ssbump_names = sorted(used_ssbumps & set(SYNTHESIZED_SSBUMP_TO_ALBEDO))
+    ssbump_pending: list[tuple[str, str, SynthesizedTexture, Path, Path]] = []
+    ssbump_ready: dict[str, Path] = {}
+    for ssbump_name in ssbump_names:
         target = root_dir / "materials" / f"{ssbump_name}.vtf"
-        if not _is_valid_vtf_file(target):
-            if _ensure_catalog() is None:
-                break
-            albedo_name = SYNTHESIZED_SSBUMP_TO_ALBEDO[ssbump_name]
-            recipe = SYNTHESIZED_TEXTURES[albedo_name]
+        if _is_valid_vtf_file(target):
+            ssbump_ready[ssbump_name] = target
+            continue
+        if _ensure_catalog() is None:
+            break
+        albedo_name = SYNTHESIZED_SSBUMP_TO_ALBEDO[ssbump_name]
+        recipe = SYNTHESIZED_TEXTURES[albedo_name]
+        cache_file, cached = _resolve_cache_or_miss(ssbump_name, recipe)
+        if cache_file is None:
+            continue
+        if cached is not None:
+            _write_if_changed(target, cached, "custom_terrain_vtf_write_failed")
+            ssbump_ready[ssbump_name] = target
+        else:
+            ssbump_pending.append((ssbump_name, albedo_name, recipe, target, cache_file))
 
-            def _build_ssbump(cat, _ss=ssbump_name, _alb=albedo_name, _rec=recipe) -> bytes | None:
-                cached_rgb = computed_albedo_rgb.get(_alb)
-                ss_rgb = (
-                    compute_ssbump_from_albedo(cached_rgb, strength=_rec.ssbump_strength)
-                    if cached_rgb is not None
-                    else synthesize_ssbump_rgb(_ss, cat.read_file)
-                )
-                return None if ss_rgb is None else encode_vtf_dxt1_mipmapped(ss_rgb, flags=VTF_SSBUMP_FLAGS)
+    def _build_one_ssbump(
+        item: tuple[str, str, SynthesizedTexture, Path, Path],
+    ) -> tuple[str, Path, Path, bytes | None]:
+        _ss, _alb, _rec, _target, _cache_file = item
+        cached_rgb = computed_albedo_rgb.get(_alb)
+        ss_rgb = (
+            compute_ssbump_from_albedo(cached_rgb, strength=_rec.ssbump_strength)
+            if cached_rgb is not None
+            else synthesize_ssbump_rgb(_ss, _thread_safe_read_file)
+        )
+        vtf = None if ss_rgb is None else encode_vtf_dxt1_mipmapped(ss_rgb, flags=VTF_SSBUMP_FLAGS)
+        return _ss, _target, _cache_file, vtf
 
-            vtf_bytes = _load_or_build(ssbump_name, recipe, _build_ssbump)
-            if vtf_bytes is None:
-                continue
-            _write_if_changed(target, vtf_bytes, "custom_terrain_vtf_write_failed")
-        written.append(target)
+    if len(ssbump_pending) >= 2:
+        workers = min(4, len(ssbump_pending), os.cpu_count() or 1)
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            ssbump_results = list(pool.map(_build_one_ssbump, ssbump_pending))
+    else:
+        ssbump_results = [_build_one_ssbump(item) for item in ssbump_pending]
+
+    for ssbump_name, target, cache_file, vtf_bytes in ssbump_results:
+        if vtf_bytes is None:
+            continue
+        _save_cache_best_effort(cache_file, vtf_bytes)
+        _write_if_changed(target, vtf_bytes, "custom_terrain_vtf_write_failed")
+        ssbump_ready[ssbump_name] = target
+
+    for ssbump_name in ssbump_names:
+        if ssbump_name in ssbump_ready:
+            written.append(ssbump_ready[ssbump_name])
     return written
 
 

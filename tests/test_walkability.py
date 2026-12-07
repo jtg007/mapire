@@ -211,7 +211,12 @@ def test_unwalkable_escarpment_raises_solid_bluff_without_thin_razor_wall() -> N
     from core import WalkabilityBrushStroke
 
     heights = np.zeros((N, N), dtype=np.float64)
-    stroke = WalkabilityBrushStroke(blocked=True, points=(Point2D(0.0, 0.0),), radius_hu=320.0)
+    stroke = WalkabilityBrushStroke(
+        blocked=True,
+        points=(Point2D(0.0, 0.0),),
+        radius_hu=320.0,
+        raise_terrain=True,
+    )
     enforced, result = enforce_walkability(
         heights,
         WIDTH,

@@ -6,6 +6,7 @@ resources degrade gracefully when no Empires game directory is present.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 
@@ -602,6 +603,10 @@ PROP_VERT = """
 in vec3 aPos;
 in vec3 aNormal;
 in vec2 aUv;
+in vec4 aInstPosScale;
+in vec3 aInstRot0;
+in vec3 aInstRot1;
+in vec3 aInstRot2;
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUv;
@@ -612,15 +617,19 @@ uniform mat3 uRotMat;   // Source AngleMatrix(pitch, yaw, roll)
 uniform float uScale;
 uniform float uZScale;
 uniform vec2 uWorldSize;
+uniform int uUseInstancing;
 void main() {
-    vec3 lp = aPos * uScale;
-    vec3 rp = uRotMat * lp;
+    vec3 instPos = (uUseInstancing == 1) ? aInstPosScale.xyz : uPos;
+    float instScale = (uUseInstancing == 1) ? aInstPosScale.w : uScale;
+    mat3 rotMat = (uUseInstancing == 1) ? mat3(aInstRot0, aInstRot1, aInstRot2) : uRotMat;
+    vec3 lp = aPos * instScale;
+    vec3 rp = rotMat * lp;
     vec3 wp = vec3(
-        uPos.x + rp.x,
-        uPos.y + rp.y,
-        (uPos.z + rp.z) * uZScale
+        instPos.x + rp.x,
+        instPos.y + rp.y,
+        (instPos.z + rp.z) * uZScale
     );
-    vec3 wn = normalize(uRotMat * aNormal);
+    vec3 wn = normalize(rotMat * aNormal);
     vWorldPos = wp;
     vNormal = wn;
     vUv = aUv;
@@ -910,6 +919,101 @@ def source_angle_matrix_rows(
 def source_angle_matrix_qmat3(pitch_deg: float, yaw_deg: float, roll_deg: float) -> QMatrix3x3:
     """Return a ``QMatrix3x3`` matching Valve SDK ``AngleMatrix(pitch, yaw, roll)``."""
     return QMatrix3x3(list(source_angle_matrix_rows(pitch_deg, yaw_deg, roll_deg)))
+
+
+PROP_INSTANCE_FLOATS = 13
+PROP_INSTANCE_STRIDE = PROP_INSTANCE_FLOATS * 4
+
+
+def pack_prop_instance_buffer(instances: Sequence[object]) -> np.ndarray:
+    """Pack prop transforms into a contiguous ``(N, 13)`` float32 buffer for GL instancing.
+
+    Layout per instance (52 bytes):
+      ``[x, y, z, scale, rot_col0(3), rot_col1(3), rot_col2(3)]``
+    matching ``mat3(aInstRot0, aInstRot1, aInstRot2) == uRotMat`` identically.
+    """
+
+    n = len(instances)
+    if n == 0:
+        return np.empty((0, PROP_INSTANCE_FLOATS), dtype=np.float32)
+    xs = np.fromiter((float(inst.x) for inst in instances), dtype=np.float64, count=n)
+    ys = np.fromiter((float(inst.y) for inst in instances), dtype=np.float64, count=n)
+    zs = np.fromiter((float(inst.z) for inst in instances), dtype=np.float64, count=n)
+    scales = np.fromiter((float(inst.scale) for inst in instances), dtype=np.float64, count=n)
+    pitch = np.radians(np.fromiter((float(inst.pitch_degrees) for inst in instances), dtype=np.float64, count=n))
+    yaw = np.radians(np.fromiter((float(inst.yaw_degrees) for inst in instances), dtype=np.float64, count=n))
+    roll = np.radians(np.fromiter((float(inst.roll_degrees) for inst in instances), dtype=np.float64, count=n))
+
+    sp, cp = np.sin(pitch), np.cos(pitch)
+    sy, cy = np.sin(yaw), np.cos(yaw)
+    sr, cr = np.sin(roll), np.cos(roll)
+
+    out = np.empty((n, PROP_INSTANCE_FLOATS), dtype=np.float32)
+    out[:, 0] = xs
+    out[:, 1] = ys
+    out[:, 2] = zs
+    out[:, 3] = scales
+    # Column 0 of Valve AngleMatrix(pitch, yaw, roll)
+    out[:, 4] = cp * cy
+    out[:, 5] = cp * sy
+    out[:, 6] = -sp
+    # Column 1
+    out[:, 7] = sr * sp * cy - cr * sy
+    out[:, 8] = sr * sp * sy + cr * cy
+    out[:, 9] = sr * cp
+    # Column 2
+    out[:, 10] = cr * sp * cy + sr * sy
+    out[:, 11] = cr * sp * sy - sr * cy
+    out[:, 12] = cr * cp
+    return np.ascontiguousarray(out)
+
+
+class GLPropInstanceCache:
+    """Caches GPU instance VBOs for ``(groups_dict, model_path, skin)`` across frames."""
+
+    def __init__(self, max_entries: int = 256) -> None:
+        self._max_entries = max(32, int(max_entries))
+        # key -> (groups_ref, signature, vbo, instance_count)
+        self._entries: dict[tuple[int, str, int], tuple[object, tuple[int, object, object], QOpenGLBuffer, int]] = {}
+
+    def get_or_upload(
+        self,
+        groups_ref: object,
+        model_path: str,
+        skin_idx: int,
+        instances: Sequence[object],
+    ) -> tuple[QOpenGLBuffer, int] | None:
+        n = len(instances)
+        if n == 0:
+            return None
+        key = (id(groups_ref), model_path, int(skin_idx))
+        sig = (n, instances[0], instances[-1])
+        cached = self._entries.get(key)
+        if cached is not None and cached[0] is groups_ref and cached[1] == sig:
+            return cached[2], cached[3]
+
+        buf = pack_prop_instance_buffer(instances)
+        if cached is not None:
+            vbo = cached[2]
+        else:
+            if len(self._entries) >= self._max_entries:
+                oldest_key = next(iter(self._entries))
+                _, _, old_vbo, _ = self._entries.pop(oldest_key)
+                old_vbo.destroy()
+            vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+            vbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
+            if not vbo.create():
+                return None
+        vbo.bind()
+        vbo.allocate(buf.tobytes(), buf.nbytes)
+        vbo.release()
+        self._entries[key] = (groups_ref, sig, vbo, n)
+        return vbo, n
+
+    def clear(self) -> None:
+        for _gref, _sig, vbo, _n in self._entries.values():
+            vbo.destroy()
+        self._entries.clear()
 
 
 class GLPropCache:
@@ -1281,6 +1385,7 @@ __all__ = [
     "COLOR_FRAG",
     "COLOR_VERT",
     "GLPropCache",
+    "GLPropInstanceCache",
     "GLPropModel",
     "GLPropSubmesh",
     "GLVmfMaterialBatch",
@@ -1300,6 +1405,8 @@ __all__ = [
     "HORIZON_FRAG",
     "HORIZON_VERT",
     "PROP_FRAG",
+    "PROP_INSTANCE_FLOATS",
+    "PROP_INSTANCE_STRIDE",
     "PROP_VERT",
     "SKYBOX_BOUNDS_FRAG",
     "SKYBOX_BOUNDS_VERT",
@@ -1311,6 +1418,7 @@ __all__ = [
     "VMF_MAT_VERT",
     "WATER_FRAG",
     "WATER_VERT",
+    "pack_prop_instance_buffer",
     "upload_2d_texture",
     "upload_skybox_cubemap",
 ]

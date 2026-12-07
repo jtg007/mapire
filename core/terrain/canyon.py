@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import math
 
 import numpy as np
@@ -197,6 +198,24 @@ def _canyon_coordinate_warp(
     return np.tanh((wx / std_x) * 0.90) * amp, np.tanh((wy / std_y) * 0.90) * amp
 
 
+@lru_cache(maxsize=32)
+def _canyon_micro_crag_field(
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    grid_width: int,
+    grid_height: int,
+) -> np.ndarray:
+    micro_raw = smooth_value_noise(
+        seed, 887, world_width_hu, world_height_hu, grid_width, grid_height, 540.0
+    )
+    micro_sym = 0.5 * (micro_raw + micro_raw[::-1, ::-1])
+    micro_std = max(float(np.std(micro_sym)), 0.08)
+    arr = np.clip(0.5 + 0.5 * np.tanh(((micro_sym - float(np.mean(micro_sym))) / micro_std) * 1.10), 0.0, 1.0)
+    arr.setflags(write=False)
+    return arr
+
+
 def _canyon_organic_pad_factor(
     points: tuple[Point2D, ...],
     radius_hu: float,
@@ -226,8 +245,6 @@ def _canyon_organic_pad_factor(
     phi_b = float(rng.uniform(0.0, math.pi))
     strike_angle = float(rng.uniform(0.0, math.pi))
     aspect = float(rng.uniform(1.26, 1.44))
-    ca = math.cos(strike_angle)
-    sa = math.sin(strike_angle)
     is_small = radius_hu <= 800.0
     is_medium = 800.0 < radius_hu <= 1650.0
     small_boost = 1.60 if is_small else (1.40 if is_medium else 1.20)
@@ -235,83 +252,110 @@ def _canyon_organic_pad_factor(
     lobe_w = 0.30 if is_small else (0.36 if is_medium else 0.42)
     ang_w = 1.0 - lobe_w
 
-    micro_raw = smooth_value_noise(
-        seed, 887, world_width_hu, world_height_hu, sampling.grid_width, sampling.grid_height, 540.0
+    micro_crag = _canyon_micro_crag_field(
+        int(seed), float(world_width_hu), float(world_height_hu), sampling.grid_width, sampling.grid_height
     )
-    micro_sym = 0.5 * (micro_raw + micro_raw[::-1, ::-1])
-    micro_std = max(float(np.std(micro_sym)), 0.08)
-    micro_crag = np.clip(0.5 + 0.5 * np.tanh(((micro_sym - float(np.mean(micro_sym))) / micro_std) * 1.10), 0.0, 1.0)
+    local_crag_full = (0.50 * crag + 0.50 * micro_crag) if is_small else (0.62 * crag + 0.38 * micro_crag)
 
     factor = np.zeros(grid_x.shape, dtype=np.float64)
-    lobe_shaped = np.power(lobe, 1.45)
+    lobe_shaped_full = np.power(lobe, 1.45)
+
+    # Exact conservative upper bound beyond which effective_r >= local_flat_r + local_rim
+    # guarantees contribution == 0.0 identically, allowing bit-exact per-pad bounding-box slicing.
+    min_scale = 0.76 if is_small else 0.91
+    if sharp:
+        max_reach_hu = (
+            radius_hu * (1.0 + (1.0 - PAD_RIM_FRACTION) / 2.0 + 0.72 * small_boost + PAD_RIM_FRACTION * 1.40) + 96.0
+        ) / min_scale + 16.0
+    else:
+        max_reach_hu = (radius_hu * (1.0 + 0.58 * small_boost + 1.34) + 128.0) / min_scale + 16.0
+    rows, cols = grid_x.shape
+    half_w = world_width_hu / 2.0
+    half_h = world_height_hu / 2.0
+    inv_dx = (cols - 1) / world_width_hu
+    inv_dy = (rows - 1) / world_height_hu
+
     for point in points:
-        dx = grid_x - float(point.x)
-        dy = grid_y - float(point.y)
+        px = float(point.x)
+        py = float(point.y)
+        c0 = max(0, int(math.floor((px - max_reach_hu + half_w) * inv_dx)))
+        c1 = min(cols, int(math.ceil((px + max_reach_hu + half_w) * inv_dx)) + 1)
+        r0 = max(0, int(math.floor((py - max_reach_hu + half_h) * inv_dy)))
+        r1 = min(rows, int(math.ceil((py + max_reach_hu + half_h) * inv_dy)) + 1)
+        if c0 >= c1 or r0 >= r1:
+            continue
+
+        sl = (slice(r0, r1), slice(c0, c1))
+        dx = grid_x[sl] - px
+        dy = grid_y[sl] - py
         raw_r = np.hypot(dx, dy)
 
         # Symmetric per-pad angle variation so bases, junctions, resources & plots look distinct.
-        pt_phase = math.sin(abs(float(point.x)) * 0.00037 + abs(float(point.y)) * 0.00053) * 0.85
+        pt_phase = math.sin(abs(px) * 0.00037 + abs(py) * 0.00053) * 0.85
         pt_ang = strike_angle + pt_phase
         pt_ca, pt_sa = math.cos(pt_ang), math.sin(pt_ang)
 
         warp_t = np.clip(raw_r / max(radius_hu * 1.10, 420.0), 0.0, 1.0)
         warp_ramp = warp_t * warp_t * (3.0 - 2.0 * warp_t)
-        if outward_damp is not None:
-            warp_ramp = warp_ramp * outward_damp
-        w_dx = dx + warp_gain * warp_dx * warp_ramp
-        w_dy = dy + warp_gain * warp_dy * warp_ramp
+        od = outward_damp[sl] if outward_damp is not None else None
+        if od is not None:
+            warp_ramp = warp_ramp * od
+        w_dx = dx + warp_gain * warp_dx[sl] * warp_ramp
+        w_dy = dy + warp_gain * warp_dy[sl] * warp_ramp
         along = w_dx * pt_ca + w_dy * pt_sa
         across = -w_dx * pt_sa + w_dy * pt_ca
         pad_aspect = (aspect * 1.15) if is_small else (1.0 + (aspect - 1.0) * (0.58 if is_medium else 0.65))
         stretched_r = np.hypot(along / pad_aspect, across)
-        min_eff = raw_r * (0.76 if is_small else 0.91)
+        min_eff = raw_r * min_scale
         effective_r = np.where(raw_r <= radius_hu, raw_r, np.maximum(np.minimum(stretched_r, raw_r * 1.06), min_eff))
-        if outward_damp is not None:
-            effective_r = raw_r + (effective_r - raw_r) * outward_damp
+        if od is not None:
+            effective_r = raw_r + (effective_r - raw_r) * od
 
         ang_01 = asymmetric_pad_angle_factor(
             dx, dy, point, symmetry="point", phi_a=phi_a, phi_b=phi_b, pt_phase=pt_phase, is_small_pad=is_small
         )
         ang_shaped = np.power(ang_01, 1.35)
-        local_crag = (0.50 * crag + 0.50 * micro_crag) if is_small else (0.62 * crag + 0.38 * micro_crag)
-        alcove = np.power(np.clip(lobe_w * lobe + ang_w * ang_01, 0.0, 1.0), 1.80)
+        lobe_sl = lobe[sl]
+        lobe_shaped_sl = lobe_shaped_full[sl]
+        local_crag = local_crag_full[sl]
+        alcove = np.power(np.clip(lobe_w * lobe_sl + ang_w * ang_01, 0.0, 1.0), 1.80)
         if sharp:
             # Off-route rocky wall edge: strictly >= D-132 flat envelope (1.25*R), extending
             # organically outward into high-contrast asymmetric canyon alcoves & tight rock spurs.
             base_start = radius_hu * (1.0 + (1.0 - PAD_RIM_FRACTION) / 2.0)
             if is_small:
-                delta = radius_hu * (0.50 * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + 0.22 * small_boost * local_crag)
+                delta = radius_hu * (0.50 * small_boost * (lobe_w * lobe_shaped_sl + ang_w * ang_shaped) + 0.22 * small_boost * local_crag)
             elif is_medium:
                 delta = radius_hu * (0.34 * alcove + 0.11 * local_crag * (0.25 + 0.75 * alcove))
             else:
                 delta = radius_hu * (0.32 * alcove + 0.10 * local_crag * (0.25 + 0.75 * alcove))
-            if outward_damp is not None:
-                delta = delta * outward_damp
+            if od is not None:
+                delta = delta * od
             local_flat_r = base_start + delta
             rim_mod = 0.62 + 0.78 * local_crag
-            if outward_damp is not None:
-                rim_mod = 1.0 + (rim_mod - 1.0) * outward_damp
+            if od is not None:
+                rim_mod = 1.0 + (rim_mod - 1.0) * od
             local_rim = np.maximum(radius_hu * PAD_RIM_FRACTION * rim_mod, 96.0)
         else:
             # Gentle wide ramp (used along routes and pre-wall factor): tight rock spurs on low-alcove
             # sides and deep organic coves on high-alcove sides break circularity without bloating pads.
             if is_small:
-                outward = radius_hu * (0.40 * small_boost * (lobe_w * lobe_shaped + ang_w * ang_shaped) + 0.18 * small_boost * local_crag)
-                rim_mod = 0.64 + 0.50 * lobe + 0.20 * local_crag
+                outward = radius_hu * (0.40 * small_boost * (lobe_w * lobe_shaped_sl + ang_w * ang_shaped) + 0.18 * small_boost * local_crag)
+                rim_mod = 0.64 + 0.50 * lobe_sl + 0.20 * local_crag
             elif is_medium:
                 outward = radius_hu * (0.22 * alcove + 0.08 * local_crag * (0.20 + 0.80 * alcove))
                 rim_mod = 0.42 + 0.46 * alcove + 0.16 * local_crag
             else:
                 outward = radius_hu * (0.26 * alcove + 0.08 * local_crag * (0.20 + 0.80 * alcove))
                 rim_mod = 0.62 + 0.42 * alcove + 0.16 * local_crag
-            if outward_damp is not None:
-                outward = outward * outward_damp
+            if od is not None:
+                outward = outward * od
             local_flat_r = radius_hu + outward
-            if outward_damp is not None:
-                rim_mod = 1.0 + (rim_mod - 1.0) * outward_damp
+            if od is not None:
+                rim_mod = 1.0 + (rim_mod - 1.0) * od
             local_rim = np.maximum(radius_hu * rim_mod, 128.0)
         t = np.clip((effective_r - local_flat_r) / local_rim, 0.0, 1.0)
-        factor = np.maximum(factor, 1.0 - t * t * (3.0 - 2.0 * t))
+        factor[sl] = np.maximum(factor[sl], 1.0 - t * t * (3.0 - 2.0 * t))
     return factor
 
 

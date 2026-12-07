@@ -37,8 +37,19 @@ _UNCOMPRESSED = {
     FORMAT_BGRX8888: (4, (2, 1, 0, None)),
 }
 _BLOCK_BYTES = {FORMAT_DXT1: 8, FORMAT_DXT1_ONEBITALPHA: 8, FORMAT_DXT3: 16, FORMAT_DXT5: 16}
+_PIL_BCN_MODE = {FORMAT_DXT1: 1, FORMAT_DXT1_ONEBITALPHA: 1, FORMAT_DXT3: 2, FORMAT_DXT5: 3}
 _FLAG_ENVMAP = 0x4000
 _RES_TAG_HIGHRES = b"\x30\x00\x00"
+
+try:
+    from PIL import Image as _PIL_Image
+
+    # Verify Pillow's compiled C BCN decoder is present on this platform/build.
+    _PIL_Image.frombytes("RGBA", (4, 4), b"\x00" * 8, "bcn", (1,))
+    _HAS_PIL_BCN = True
+except Exception:  # pragma: no cover - fallback for stripped Pillow builds
+    _PIL_Image = None  # type: ignore[assignment]
+    _HAS_PIL_BCN = False
 
 
 class VTFError(ValueError):
@@ -141,8 +152,8 @@ def _dxt5_alpha(blocks: np.ndarray) -> np.ndarray:
     return np.take_along_axis(palette, indices.astype(np.int64), axis=1)
 
 
-def decode_dxt(payload: bytes, image_format: int, width: int, height: int) -> np.ndarray:
-    """Decode one DXT1/DXT3/DXT5 image to RGBA uint8 ``(height, width, 4)``."""
+def _decode_dxt_numpy(payload: bytes, image_format: int, width: int, height: int) -> np.ndarray:
+    """Pure-NumPy fallback DXT1/DXT3/DXT5 decoder returning RGBA uint8 ``(height, width, 4)``."""
 
     block_bytes = _BLOCK_BYTES[image_format]
     bw, bh = max(1, (width + 3) // 4), max(1, (height + 3) // 4)
@@ -159,6 +170,26 @@ def decode_dxt(payload: bytes, image_format: int, width: int, height: int) -> np
     rgba = np.concatenate([rgb, alpha[..., None]], axis=-1).astype(np.uint8)
     image = rgba.reshape(bh, bw, 4, 4, 4).transpose(0, 2, 1, 3, 4).reshape(bh * 4, bw * 4, 4)
     return np.ascontiguousarray(image[:height, :width])
+
+
+def decode_dxt(payload: bytes, image_format: int, width: int, height: int) -> np.ndarray:
+    """Decode one DXT1/DXT3/DXT5 image to RGBA uint8 ``(height, width, 4)``."""
+
+    block_bytes = _BLOCK_BYTES[image_format]
+    bw, bh = max(1, (width + 3) // 4), max(1, (height + 3) // 4)
+    needed = bw * bh * block_bytes
+    if len(payload) < needed:
+        raise ValueError(f"DXT payload too short: need {needed} bytes, got {len(payload)}")
+    if _HAS_PIL_BCN and _PIL_Image is not None:
+        bcn_mode = _PIL_BCN_MODE.get(image_format)
+        if bcn_mode is not None:
+            buf = payload if len(payload) == needed else memoryview(payload)[:needed]
+            decoded = _PIL_Image.frombytes("RGBA", (bw * 4, bh * 4), buf, "bcn", (bcn_mode,))
+            arr = np.array(decoded, dtype=np.uint8, copy=True)
+            if arr.shape[0] == height and arr.shape[1] == width:
+                return arr
+            return np.ascontiguousarray(arr[:height, :width])
+    return _decode_dxt_numpy(payload, image_format, width, height)
 
 
 def read_vtf_mip(data: bytes, *, min_size: int = 1, max_size: int | None = None) -> np.ndarray:

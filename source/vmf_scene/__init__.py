@@ -3,6 +3,7 @@
 from .asset_bounds import ModelBoundsResolver, ModelBoundsResult, read_mdl_header_bounds
 from .compile_delta import CompileDeltaReport, compare_vbsp_results, run_vbsp_delta_check
 from .exporter import (
+    VISGROUP_MAPIRE_BLOCK_ZONES,
     VISGROUP_MAPIRE_EDITS,
     VISGROUP_MAPIRE_PROCEDURAL,
     VmfMergeExportReport,
@@ -38,6 +39,7 @@ __all__ = [
     "ModelBoundsResolver",
     "ModelBoundsResult",
     "PlaceableCatalogEntry",
+    "VISGROUP_MAPIRE_BLOCK_ZONES",
     "VISGROUP_MAPIRE_EDITS",
     "VISGROUP_MAPIRE_PROCEDURAL",
     "VmfAtmosphere",

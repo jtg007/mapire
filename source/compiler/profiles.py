@@ -9,6 +9,7 @@ from enum import Enum
 class CompileProfile(str, Enum):
     """Supported VVIS + VRAD build quality presets."""
 
+    QUICK_HDR = "quick_hdr"
     FAST_DRAFT = "fast_draft"
     FINAL_HDR = "final_hdr"
 
@@ -26,12 +27,28 @@ class CompileProfileSpec:
     hdr: bool
     static_prop_lighting: bool
     enable_vis_optimization: bool
+    hdr_only: bool = False
 
 
 COMPILE_PROFILE_SPECS: dict[CompileProfile, CompileProfileSpec] = {
+    CompileProfile.QUICK_HDR: CompileProfileSpec(
+        profile=CompileProfile.QUICK_HDR,
+        label="Quick HDR Test (VVIS -fast, VRAD -hdr only)",
+        short_label="Quick HDR",
+        description=(
+            "Fastest iteration preset (~2x faster VRAD): runs VVIS -fast and seamless VRAD -hdr "
+            "(skips redundant LDR pass and -StaticPropPolys) for rapid DX9 HDR playtesting."
+        ),
+        vvis_fast=True,
+        vrad_fast=False,
+        hdr=True,
+        static_prop_lighting=False,
+        enable_vis_optimization=True,
+        hdr_only=True,
+    ),
     CompileProfile.FAST_DRAFT: CompileProfileSpec(
         profile=CompileProfile.FAST_DRAFT,
-        label="Fast Draft (VVIS -fast, Seamless HDR)",
+        label="Fast Draft (VVIS -fast, Seamless HDR+LDR)",
         short_label="Fast Draft",
         description=(
             "Fast iteration preset: runs VVIS -fast and seamless VRAD -both (HDR+LDR) without "
@@ -43,6 +60,7 @@ COMPILE_PROFILE_SPECS: dict[CompileProfile, CompileProfileSpec] = {
         hdr=True,
         static_prop_lighting=False,
         enable_vis_optimization=True,
+        hdr_only=False,
     ),
     CompileProfile.FINAL_HDR: CompileProfileSpec(
         profile=CompileProfile.FINAL_HDR,
@@ -57,10 +75,12 @@ COMPILE_PROFILE_SPECS: dict[CompileProfile, CompileProfileSpec] = {
         hdr=True,
         static_prop_lighting=True,
         enable_vis_optimization=True,
+        hdr_only=False,
     ),
 }
 
 COMPILE_PROFILE_ORDER: tuple[CompileProfile, ...] = (
+    CompileProfile.QUICK_HDR,
     CompileProfile.FAST_DRAFT,
     CompileProfile.FINAL_HDR,
 )

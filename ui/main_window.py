@@ -677,6 +677,9 @@ class MainWindow(QMainWindow):
         self.map_editor.vmf_build_plot_requested.connect(self._on_vmf_build_plot_2d)
         self.map_editor.vmf_route_finished.connect(self._on_vmf_route_finished)
         self.map_editor.vmf_clear_sculpts_requested.connect(self._on_vmf_clear_sculpts)
+        self.map_editor.vmf_block_zone_box_requested.connect(self._on_vmf_block_zone_box)
+        self.map_editor.vmf_block_zone_erase_requested.connect(self._on_vmf_block_zone_erase)
+        self.map_editor.vmf_clear_block_zones_requested.connect(self._on_vmf_clear_block_zones)
         self.imported_geometry_panel = ImportedMapGeometryPanel(self)
         self.skybox_panel = SkyboxPanel(self.controller, self)
         self.skybox_panel.message.connect(self.statusBar().showMessage)
@@ -966,6 +969,9 @@ class MainWindow(QMainWindow):
             vp.vmf_build_plot_requested.connect(self._on_vmf_build_plot_3d)
             vp.vmf_route_finished.connect(self._on_vmf_route_finished)
             vp.vmf_clear_sculpts_requested.connect(self._on_vmf_clear_sculpts)
+            vp.vmf_block_zone_box_requested.connect(self._on_vmf_block_zone_box)
+            vp.vmf_block_zone_erase_requested.connect(self._on_vmf_block_zone_erase)
+            vp.vmf_clear_block_zones_requested.connect(self._on_vmf_clear_block_zones)
             vp.set_tool(self.map_editor.current_tool, emit=False)
             vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
             vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
@@ -990,7 +996,19 @@ class MainWindow(QMainWindow):
                     f"(size {bar.sculpt_radius_hu:.0f}, auto seam-stitching · <b>[ / ]</b> size · <b>Alt+drag</b> orbit · <b>Ctrl+Z</b> undo)."
                 )
             elif tool is EditorTool.WALKABILITY_ZONE:
-                html = "<b>VMF Plateaus:</b> Click/drag on VMF displacements to raise a flat-topped plateau with smooth outer ramp (Ctrl+Z undoes)."
+                bar = self._viewport_3d.tool_options_bar if (is_3d and self._viewport_3d is not None) else self.map_editor.tool_options_bar
+                z_label = "Full Height" if bar.walkability_vmf_full_height else "Roof → Sky"
+                if bar.walkability_brush_mode == "unblock":
+                    html = (
+                        f"<b>VMF Block Zones (Unblock -):</b> Click any pink/red Mapire clip box to remove it "
+                        f"(radius {bar.walkability_radius_hu:.0f} · <b>[ / ]</b> size · <b>Ctrl+Z</b> undo)."
+                    )
+                else:
+                    html = (
+                        f"<b>VMF Block Zones ({z_label}, tools/toolsclip):</b> Left-drag a box (or click) over any "
+                        "building, roof, or street to make it unwalkable without raising terrain · "
+                        "<b>Roof → Sky</b> keeps rooms below walkable · <b>Ctrl+Z</b> undo."
+                    )
             elif tool is EditorTool.BUILD_PLOT:
                 html = "<b>VMF Build Plot:</b> Click on VMF displacements to flatten a smooth circular build pad at ground height."
             elif tool is EditorTool.BE_BASE:
@@ -1686,7 +1704,18 @@ class MainWindow(QMainWindow):
                 EditorTool.MEASURE,
             })
         elif caps.supports_entity_kv_edit:
-            allowed_tools = frozenset({EditorTool.SELECT, EditorTool.PROP, EditorTool.DELETE, EditorTool.MEASURE})
+            allowed_tools = frozenset({
+                EditorTool.SELECT,
+                EditorTool.BE_BASE,
+                EditorTool.NF_BASE,
+                EditorTool.RESOURCE,
+                EditorTool.MAIN_ROUTE,
+                EditorTool.SIDE_ROUTE,
+                EditorTool.PROP,
+                EditorTool.WALKABILITY_ZONE,
+                EditorTool.DELETE,
+                EditorTool.MEASURE,
+            })
         else:
             allowed_tools = frozenset({EditorTool.SELECT, EditorTool.MEASURE})
         self.tool_rail.set_enabled_tools(allowed_tools)
@@ -1804,7 +1833,8 @@ class MainWindow(QMainWindow):
                     f"Exported VMF to {exported} "
                     f"(moved {rep.moved_count}, kv {rep.kv_edited_count}, deleted {rep.deleted_count}, "
                     f"added {rep.added_count}, procedural {rep.procedural_count}, "
-                    f"sculpted disps {rep.displacements_edited_count})"
+                    f"sculpted disps {rep.displacements_edited_count}, "
+                    f"block clips {rep.block_volumes_added_count})"
                 )
             else:
                 self.statusBar().showMessage(f"Exported VMF cleanly to {exported}")
@@ -1881,6 +1911,9 @@ class MainWindow(QMainWindow):
         if refresh_panel:
             self.map_editor.tool_options_bar.clear_sculpts_button.setEnabled(
                 bool(backend.overlay.displacement_deltas)
+            )
+            self.map_editor.tool_options_bar.clear_walkability_button.setEnabled(
+                bool(backend.overlay.block_volumes())
             )
             self.vmf_inspector_panel.set_scene(
                 backend,
@@ -2083,6 +2116,59 @@ class MainWindow(QMainWindow):
         if self.scene_controller.clear_vmf_displacement_deltas():
             self._sync_vmf_overlay_views(refresh_panel=True)
             self.statusBar().showMessage("Reverted all VMF displacement sculpt & blend-alpha edits (Ctrl+Z to redo)")
+
+    def _on_vmf_block_zone_box(
+        self,
+        x0: float,
+        y0: float,
+        x1: float,
+        y1: float,
+        ref_z: object,
+        full_height: bool,
+    ) -> None:
+        rz = float(ref_z) if isinstance(ref_z, (int, float)) else None
+        vol = self.scene_controller.add_vmf_block_volume_box(
+            x0,
+            y0,
+            x1,
+            y1,
+            ref_z=rz,
+            full_height=bool(full_height),
+        )
+        if vol is None:
+            return
+        self._sync_vmf_overlay_views(refresh_panel=True)
+        w = vol.bounds_max[0] - vol.bounds_min[0]
+        h = vol.bounds_max[1] - vol.bounds_min[1]
+        z_desc = "Full Height" if full_height else f"Z={vol.bounds_min[2]:.0f}→{vol.bounds_max[2]:.0f}"
+        self.statusBar().showMessage(
+            f"Added VMF Block Zone clip ({vol.volume_id}: {w:.0f}×{h:.0f} HU, {z_desc} · Ctrl+Z to undo)"
+        )
+
+    def _on_vmf_block_zone_erase(
+        self,
+        x: float,
+        y: float,
+        radius_hu: float,
+        ref_z: object,
+    ) -> None:
+        rz = float(ref_z) if isinstance(ref_z, (int, float)) else None
+        removed = self.scene_controller.remove_vmf_block_volumes_at(x, y, radius_hu=radius_hu, z=rz)
+        if removed > 0:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(
+                f"Removed {removed} VMF Block Zone clip{'s' if removed != 1 else ''} (Ctrl+Z to undo)"
+            )
+        else:
+            self.statusBar().showMessage("No Mapire Block Zone clip found at click position.")
+
+    def _on_vmf_clear_block_zones(self) -> None:
+        removed = self.scene_controller.clear_vmf_block_volumes()
+        if removed > 0:
+            self._sync_vmf_overlay_views(refresh_panel=True)
+            self.statusBar().showMessage(
+                f"Cleared {removed} VMF Block Zone clip{'s' if removed != 1 else ''} (Ctrl+Z to undo)"
+            )
 
     def _on_vmf_build_plot_2d(self, x: float, y: float, radius_hu: float) -> None:
         be = self.scene_controller.vmf_backend
@@ -2854,8 +2940,15 @@ class MainWindow(QMainWindow):
         if self.controller.attach_base_props(props_ready.terrain, props_ready.base_props):
             self.map_editor.update()
             if self._viewport_3d is not None:
-                self._viewport_3d_scene_key = None
-                self._sync_viewport_3d_scene()
+                if (
+                    self.map_stack.currentWidget() is self._viewport_3d
+                    and self._viewport_3d._terrain is props_ready.terrain
+                    and self._viewport_3d.canvas._scene_backend is None
+                ):
+                    self._viewport_3d.update_props_only(self.controller.state, props_ready.terrain)
+                else:
+                    self._viewport_3d_scene_key = None
+                    self._sync_viewport_3d_scene()
             self._request_appearance()
 
     def _on_terrain_generation_progress(self, generation_id: int, percent: int, label: str) -> None:

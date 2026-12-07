@@ -118,17 +118,18 @@ class SightlineResult:
 def _bilinear(field: HeightField, xs: np.ndarray, ys: np.ndarray) -> np.ndarray:
     """Vectorised ``HeightField.sample_world`` for points already clipped to the map."""
 
-    gx = (xs + field.world_width_hu / 2.0) / field.world_width_hu * (field.grid_width - 1)
-    gy = (ys + field.world_height_hu / 2.0) / field.world_height_hu * (field.grid_height - 1)
-    gx = np.clip(gx, 0.0, field.grid_width - 1.0)
-    gy = np.clip(gy, 0.0, field.grid_height - 1.0)
-    x0 = np.minimum(np.floor(gx).astype(np.int64), field.grid_width - 2)
-    y0 = np.minimum(np.floor(gy).astype(np.int64), field.grid_height - 2)
+    gx = (xs + field.world_width_hu * 0.5) * ((field.grid_width - 1) / field.world_width_hu)
+    gy = (ys + field.world_height_hu * 0.5) * ((field.grid_height - 1) / field.world_height_hu)
+    np.clip(gx, 0.0, field.grid_width - 1.0, out=gx)
+    np.clip(gy, 0.0, field.grid_height - 1.0, out=gy)
+    x0 = np.minimum(np.floor(gx).astype(np.int32), field.grid_width - 2)
+    y0 = np.minimum(np.floor(gy).astype(np.int32), field.grid_height - 2)
     tx = gx - x0
     ty = gy - y0
     v = field.values
-    top = v[y0, x0] * (1.0 - tx) + v[y0, x0 + 1] * tx
-    bottom = v[y0 + 1, x0] * (1.0 - tx) + v[y0 + 1, x0 + 1] * tx
+    one_m_tx = 1.0 - tx
+    top = v[y0, x0] * one_m_tx + v[y0, x0 + 1] * tx
+    bottom = v[y0 + 1, x0] * one_m_tx + v[y0 + 1, x0 + 1] * tx
     return top * (1.0 - ty) + bottom * ty
 
 
@@ -179,26 +180,31 @@ class _Rays:
         self.angles = np.arange(settings.ray_count, dtype=np.float64) * (2.0 * math.pi / settings.ray_count)
         self.cos = np.cos(self.angles)[:, None]
         self.sin = np.sin(self.angles)[:, None]
+        self.dx = self.cos * self.distances[None, :]
+        self.dy = self.sin * self.distances[None, :]
+        self.inv_d = 1.0 / self.distances[None, :]
         # Area of the annulus sector each sample stands for.
         self.weights = self.distances[None, :] * spacing * (2.0 * math.pi / settings.ray_count)
+        self.neg_inf_col = np.full((settings.ray_count, 1), -np.inf, dtype=np.float64)
+        self.false_col = np.zeros((settings.ray_count, 1), dtype=bool)
 
 
 def _cast(field: HeightField, rays: _Rays, settings: SightlineSettings, x: float, y: float):
     """Visible mask and sample coordinates for one observer (rays × samples), plus the eye height."""
 
-    half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
-    xs = x + rays.cos * rays.distances[None, :]
-    ys = y + rays.sin * rays.distances[None, :]
+    half_w, half_h = field.world_width_hu * 0.5, field.world_height_hu * 0.5
+    xs = x + rays.dx
+    ys = y + rays.dy
     inside = (np.abs(xs) <= half_w) & (np.abs(ys) <= half_h)
     # A ray that left the map never re-enters (the map is convex).
-    inside = np.cumprod(inside, axis=1).astype(bool)
+    inside = np.logical_and.accumulate(inside, axis=1)
     ground = _bilinear(field, np.clip(xs, -half_w, half_w), np.clip(ys, -half_h, half_h))
-    eye_z = float(_bilinear(field, np.array([x]), np.array([y]))[0]) + settings.eye_height_hu
-    d = rays.distances[None, :]
-    ground_slope = (ground - eye_z) / d
-    target_slope = (ground + settings.target_height_hu - eye_z) / d
+    eye_z = field.sample_world(x, y) + settings.eye_height_hu
+    inv_d = rays.inv_d
+    ground_slope = (ground - eye_z) * inv_d
+    target_slope = (ground + (settings.target_height_hu - eye_z)) * inv_d
     horizon = np.maximum.accumulate(ground_slope, axis=1)
-    blocking = np.concatenate([np.full((horizon.shape[0], 1), -np.inf), horizon[:, :-1]], axis=1)
+    blocking = np.concatenate((rays.neg_inf_col, horizon[:, :-1]), axis=1)
     visible = (target_slope >= blocking) & inside
     return visible, xs, ys, eye_z
 
@@ -217,16 +223,21 @@ def analyze_sightlines(
     rays = _Rays(field, settings)
     map_area = field.world_width_hu * field.world_height_hu
     exposure = np.zeros((field.grid_height, field.grid_width), dtype=np.int32)
+    exposure_flat = exposure.ravel()
+    seen = np.zeros(exposure_flat.size, dtype=bool)
+    scale_x = (field.grid_width - 1) / field.world_width_hu
+    scale_y = (field.grid_height - 1) / field.world_height_hu
+    gw = field.grid_width
     observers: list[SightlineObserver] = []
     max_clear = 0.0
-    half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
+    half_w, half_h = field.world_width_hu * 0.5, field.world_height_hu * 0.5
     for observer_id, kind, x, y in _observers(state, settings.observer_spacing_hu):
         if abs(x) > half_w or abs(y) > half_h:
             raise TerrainAnalysisError("sample_outside_map", f"observer {observer_id} lies outside the map", "sightlines")
         visible, xs, ys, eye_z = _cast(field, rays, settings, x, y)
         area = float(np.sum(rays.weights * visible))
         # Clear distance: up to the last sample before the first hidden (or off-map) sample.
-        padded = np.concatenate([visible, np.zeros((visible.shape[0], 1), dtype=bool)], axis=1)
+        padded = np.concatenate((visible, rays.false_col), axis=1)
         first_hidden = np.argmin(padded, axis=1)
         clear = np.where(first_hidden > 0, rays.distances[np.maximum(first_hidden - 1, 0)], 0.0)
         best = int(np.argmax(clear))
@@ -254,9 +265,11 @@ def analyze_sightlines(
                 float(np.median(clear)),
             )
         )
-        gx = np.rint((xs[visible] + half_w) / field.world_width_hu * (field.grid_width - 1)).astype(np.int64)
-        gy = np.rint((ys[visible] + half_h) / field.world_height_hu * (field.grid_height - 1)).astype(np.int64)
-        exposure.flat[np.unique(gy * field.grid_width + gx)] += 1
+        gx = np.rint((xs[visible] + half_w) * scale_x).astype(np.int32)
+        gy = np.rint((ys[visible] + half_h) * scale_y).astype(np.int32)
+        seen.fill(False)
+        seen[gy * gw + gx] = True
+        exposure_flat += seen
 
     bases_see = None
     if state.be_base is not None and state.nf_base is not None:

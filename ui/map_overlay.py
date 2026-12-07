@@ -45,6 +45,7 @@ from core import (
     SymmetryStrategy,
     TerrainStyle,
     TexturePaintMode,
+    TextureSettings,
     default_structure_dimensions,
 )
 from source.prop_catalog import PROP_MODELS
@@ -54,30 +55,104 @@ from .map_layers import MapOverlayFlags, SNAP_STEPS_HU, SymmetryMode
 from .prop_brush_tool import PropToolMode
 from .tools import EditorTool
 
-def texture_paint_labels_for_style(style: TerrainStyle) -> dict[TexturePaintMode, tuple[str, str]]:
-    """Return biome-accurate button labels and tooltips for the 4 TexturePaintMode modes."""
+_PAINT_LABELS_BY_PRESET: dict[str, dict[TexturePaintMode, tuple[str, str]]] = {
+    "canyon_grass": {
+        TexturePaintMode.CLIFF_ROCK: ("Canyon Rock", "Paint layered canyon cliff rock onto terrain."),
+        TexturePaintMode.GRASS_FLOOR: ("Meadow Grass", "Restore lush canyon grass floor over rock or dirt."),
+        TexturePaintMode.DIRT_GRAVEL: ("Worn Dirt", "Paint worn dirt/earth tracks and base aprons."),
+        TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+    },
+    "colorado_cliff": {
+        TexturePaintMode.CLIFF_ROCK: ("Mesa Rock", "Paint red sandstone mesa/cliff rock onto terrain."),
+        TexturePaintMode.GRASS_FLOOR: ("Desert Sand", "Restore warm desert sand/floor over mesa rock or dirt."),
+        TexturePaintMode.DIRT_GRAVEL: ("Worn Dirt", "Paint packed desert dirt/gravel tracks and aprons."),
+        TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+    },
+    "arid_sand_rock": {
+        TexturePaintMode.CLIFF_ROCK: ("Desert Rock", "Paint arid desert rock/cliff onto terrain."),
+        TexturePaintMode.GRASS_FLOOR: ("Desert Sand", "Restore dry desert sand over rock or dirt."),
+        TexturePaintMode.DIRT_GRAVEL: ("Worn Dirt", "Paint packed desert dirt/gravel tracks and aprons."),
+        TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+    },
+    "alpine_snow": {
+        TexturePaintMode.CLIFF_ROCK: ("Alpine Slate", "Paint dark alpine slate/rock onto slopes or ridges."),
+        TexturePaintMode.GRASS_FLOOR: ("Alpine Snow", "Restore alpine snowfield ground over rock or gravel."),
+        TexturePaintMode.DIRT_GRAVEL: ("Packed Gravel", "Paint packed alpine gravel paths and aprons."),
+        TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+    },
+    "coastal_sand_grass": {
+        TexturePaintMode.CLIFF_ROCK: ("Coastal Rock", "Paint coastal basalt/cliff rock onto terrain."),
+        TexturePaintMode.GRASS_FLOOR: ("Lush Grass", "Restore lush coastal grass over rock or beach sand."),
+        TexturePaintMode.DIRT_GRAVEL: ("Beach Sand", "Paint beach sand / coastal gravel aprons and paths."),
+        TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+    },
+    "tropical_archipelago": {
+        TexturePaintMode.CLIFF_ROCK: ("Coastal Rock", "Paint coastal basalt/cliff rock onto terrain."),
+        TexturePaintMode.GRASS_FLOOR: ("Lush Grass", "Restore lush tropical grass over rock or beach sand."),
+        TexturePaintMode.DIRT_GRAVEL: ("Beach Sand", "Paint golden beach sand aprons and shorelines."),
+        TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+    },
+}
+
+
+def texture_paint_labels_for_style(
+    style: TerrainStyle,
+    textures: TextureSettings | None = None,
+) -> dict[TexturePaintMode, tuple[str, str]]:
+    """Return biome- and material-accurate button labels and tooltips for the 4 TexturePaintMode modes."""
+
+    if textures is not None and textures.has_surface_overrides():
+        if textures.preset_key in _PAINT_LABELS_BY_PRESET:
+            return dict(_PAINT_LABELS_BY_PRESET[textures.preset_key])
+        main_mat = (textures.slots.main_material or "").lower()
+        path_mat = (textures.slots.path_material or "").lower()
+        if main_mat:
+            if "blend_mesa" in main_mat:
+                return dict(_PAINT_LABELS_BY_PRESET["colorado_cliff"])
+            if "snow" in main_mat or "ice" in main_mat:
+                return dict(_PAINT_LABELS_BY_PRESET["alpine_snow"])
+            if ("sand" in main_mat or "desert" in main_mat) and (
+                "grass" not in main_mat or main_mat.find("sand") < main_mat.find("grass")
+            ):
+                cliff_lbl = (
+                    ("Grass", "Paint grass blend texture onto terrain.")
+                    if "grass" in main_mat
+                    else ("Desert Rock", "Paint arid desert rock/cliff onto terrain.")
+                )
+                dirt_lbl = (
+                    ("Beach Sand", "Paint beach sand aprons and paths.")
+                    if ("sand" in path_mat and "grass" in path_mat)
+                    else ("Worn Dirt", "Paint packed desert dirt/gravel tracks and aprons.")
+                )
+                return {
+                    TexturePaintMode.CLIFF_ROCK: cliff_lbl,
+                    TexturePaintMode.GRASS_FLOOR: ("Desert Sand", "Restore desert sand/floor over rock or dirt."),
+                    TexturePaintMode.DIRT_GRAVEL: dirt_lbl,
+                    TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+                }
+            if "coast" in main_mat or ("sand" in path_mat and "grass" in path_mat):
+                return dict(_PAINT_LABELS_BY_PRESET["coastal_sand_grass"])
+            if "grass" in main_mat or "meadow" in main_mat:
+                dirt_lbl = (
+                    ("Beach Sand", "Paint beach sand aprons and paths.")
+                    if "sand" in path_mat
+                    else ("Worn Dirt", "Paint worn dirt/earth tracks and base aprons.")
+                )
+                return {
+                    TexturePaintMode.CLIFF_ROCK: ("Canyon Rock", "Paint layered canyon cliff rock onto terrain."),
+                    TexturePaintMode.GRASS_FLOOR: ("Meadow Grass", "Restore lush grass floor over rock or dirt."),
+                    TexturePaintMode.DIRT_GRAVEL: dirt_lbl,
+                    TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
+                }
 
     if style is TerrainStyle.HIGHLANDS:
-        return {
-            TexturePaintMode.CLIFF_ROCK: ("Alpine Slate", "Paint dark alpine slate/rock onto slopes or ridges."),
-            TexturePaintMode.GRASS_FLOOR: ("Alpine Grass", "Restore highland grass/snow ground over rock or gravel."),
-            TexturePaintMode.DIRT_GRAVEL: ("Packed Gravel", "Paint packed alpine gravel paths and aprons."),
-            TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
-        }
-    if style in (TerrainStyle.MESA, TerrainStyle.CANYON):
-        return {
-            TexturePaintMode.CLIFF_ROCK: ("Canyon Rock", "Paint canyon sandstone/cliff rock onto terrain."),
-            TexturePaintMode.GRASS_FLOOR: ("Desert Sand", "Restore desert sand/floor over canyon rock or dirt."),
-            TexturePaintMode.DIRT_GRAVEL: ("Worn Dirt", "Paint packed desert dirt/gravel tracks and aprons."),
-            TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
-        }
+        return dict(_PAINT_LABELS_BY_PRESET["alpine_snow"])
+    if style is TerrainStyle.MESA:
+        return dict(_PAINT_LABELS_BY_PRESET["colorado_cliff"])
+    if style is TerrainStyle.CANYON:
+        return dict(_PAINT_LABELS_BY_PRESET["canyon_grass"])
     if style in (TerrainStyle.COAST, TerrainStyle.ISLANDS):
-        return {
-            TexturePaintMode.CLIFF_ROCK: ("Coastal Rock", "Paint coastal basalt/cliff rock onto terrain."),
-            TexturePaintMode.GRASS_FLOOR: ("Lush Grass", "Restore lush coastal grass over rock or beach sand."),
-            TexturePaintMode.DIRT_GRAVEL: ("Beach Sand", "Paint beach sand / coastal gravel aprons and paths."),
-            TexturePaintMode.ERASE_PAINT: ("Erase Paint", "Restore underlying procedural surface blend where painted."),
-        }
+        return dict(_PAINT_LABELS_BY_PRESET["coastal_sand_grass"])
     return {
         TexturePaintMode.CLIFF_ROCK: ("Cliff / Rock", "Paint cliff/rock blend texture onto terrain (no height rebuild)."),
         TexturePaintMode.GRASS_FLOOR: ("Grass / Floor", "Restore grass/floor layer over cliff rock or dirt."),
@@ -125,7 +200,7 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
     EditorTool.WALKABILITY_ZONE: (
         "Block zones",
         "Z",
-        "Paint blocked zones freely (Block + / Unblock -), toggle Auto rim, or click any coloured zone to flip it.",
+        "Paint invisible tools/toolsclip block zones without raising terrain (or drag boxes over buildings & roofs on loaded VMF/city maps).",
     ),
     EditorTool.SCULPT: (
         "Sculpt terrain",
@@ -1376,8 +1451,16 @@ class MapToolOptionsBar(_FloatingFrame):
         w_group = QButtonGroup(self)
         w_group.setExclusive(True)
         for mode_key, title, tip in (
-            ("block", "Block +", "Paint blocked cliff zones freely anywhere on dry terrain."),
-            ("unblock", "Unblock -", "Erase or carve openings out of any automatic or painted blocked zone."),
+            (
+                "block",
+                "Block +",
+                "Paint invisible tools/toolsclip blocked zones (blocks infantry & vehicles without raising terrain; in VMF mode drag a box or click on a building/roof).",
+            ),
+            (
+                "unblock",
+                "Unblock -",
+                "Erase painted block zones (or carve openings out of Auto rim on procedural maps).",
+            ),
             ("toggle", "Toggle", "Click any coloured zone to flip it between Blocked (red) and Walkable (blue)."),
         ):
             w_btn = QToolButton(self.walkability_container)
@@ -1409,6 +1492,18 @@ class MapToolOptionsBar(_FloatingFrame):
         )
         self.walkability_auto_button.clicked.connect(self.walkability_auto_toggled)
 
+        self.walkability_full_height_button = QToolButton(self.walkability_container)
+        self.walkability_full_height_button.setObjectName("mapLayerButton")
+        self.walkability_full_height_button.setText("Roof → Sky")
+        self.walkability_full_height_button.setCheckable(True)
+        self.walkability_full_height_button.setChecked(False)
+        self.walkability_full_height_button.setToolTip(
+            "VMF clip vertical range: 'Roof → Sky' blocks from the clicked roof/surface upward (rooms below stay walkable); "
+            "'Full Height' seals from map floor to sky ceiling."
+        )
+        self.walkability_full_height_button.toggled.connect(self._on_walkability_full_height_toggled)
+        self.walkability_full_height_button.setVisible(False)
+
         self.clear_walkability_button = QPushButton("Reset", self.walkability_container)
         self.clear_walkability_button.setToolTip("Remove all manual blocked-zone paints and overrides.")
         self.clear_walkability_button.clicked.connect(self.clear_walkability_requested)
@@ -1416,6 +1511,7 @@ class MapToolOptionsBar(_FloatingFrame):
         w_layout.addWidget(self.walkability_radius_label)
         w_layout.addWidget(self.walkability_radius_slider)
         w_layout.addWidget(self.walkability_auto_button)
+        w_layout.addWidget(self.walkability_full_height_button)
         w_layout.addWidget(self.clear_walkability_button)
 
         # ---- Structure prefab controls (Bridge / Bunker / Retaining Wall) ----
@@ -1603,6 +1699,14 @@ class MapToolOptionsBar(_FloatingFrame):
         if not self._vmf_mode and self._vmf_alpha_mode is not None:
             self._vmf_alpha_mode = None
             self.sculpt_buttons[self._sculpt_kind].setChecked(True)
+        self.walkability_buttons["toggle"].setVisible(not self._vmf_mode)
+        self.walkability_auto_button.setVisible(not self._vmf_mode)
+        self.walkability_full_height_button.setVisible(self._vmf_mode)
+        if self._vmf_mode and self._walkability_mode == "toggle":
+            self._walkability_mode = "block"
+            self.walkability_buttons["block"].setChecked(True)
+            self.walkability_radius_label.setVisible(True)
+            self.walkability_radius_slider.setVisible(True)
         self._update_labels()
 
     @property
@@ -1637,18 +1741,32 @@ class MapToolOptionsBar(_FloatingFrame):
             )
         )
 
-    def set_terrain_style(self, style: TerrainStyle) -> None:
-        """Update texture-paint button labels & tooltips to match the active biome's VMTs."""
+    def set_terrain_style(
+        self,
+        style: TerrainStyle,
+        textures: TextureSettings | None = None,
+    ) -> None:
+        """Update texture-paint button labels & tooltips to match the active biome & material preset."""
 
-        if getattr(self, "_active_terrain_style", None) is style:
+        has_ov = bool(textures is not None and textures.has_surface_overrides())
+        key = (
+            style,
+            textures.preset_key if has_ov else None,
+            textures.slots.main_material if has_ov else None,
+            textures.slots.path_material if has_ov else None,
+        )
+        if getattr(self, "_active_paint_label_key", None) == key:
             return
+        self._active_paint_label_key = key
         self._active_terrain_style = style
-        labels = texture_paint_labels_for_style(style)
+        labels = texture_paint_labels_for_style(style, textures)
         for pmode, (title, tip) in labels.items():
             btn = self.texture_paint_buttons.get(pmode)
             if btn is not None:
                 btn.setText(title)
                 btn.setToolTip(tip)
+        if self.isVisible():
+            self.adjustSize()
 
     def _set_texture_paint_mode(self, mode: TexturePaintMode) -> None:
         self._texture_paint_mode = mode
@@ -1866,6 +1984,15 @@ class MapToolOptionsBar(_FloatingFrame):
         self._update_labels()
         self.walkability_options_changed.emit()
 
+    @property
+    def walkability_vmf_full_height(self) -> bool:
+        return bool(self.walkability_full_height_button.isChecked())
+
+    def _on_walkability_full_height_toggled(self, checked: bool) -> None:
+        self.walkability_full_height_button.setText("Full Height" if checked else "Roof → Sky")
+        self._update_labels()
+        self.walkability_options_changed.emit()
+
     def _on_walkability_radius_changed(self, _value: int) -> None:
         self._update_labels()
         self.walkability_options_changed.emit()
@@ -2008,6 +2135,11 @@ class MapToolOptionsBar(_FloatingFrame):
         is_brush = self._walkability_mode in ("block", "unblock")
         self.walkability_radius_label.setVisible(is_brush)
         self.walkability_radius_slider.setVisible(is_brush)
+        fh_blocked = self.walkability_full_height_button.blockSignals(True)
+        fh_checked = other.walkability_full_height_button.isChecked()
+        self.walkability_full_height_button.setChecked(fh_checked)
+        self.walkability_full_height_button.setText("Full Height" if fh_checked else "Roof → Sky")
+        self.walkability_full_height_button.blockSignals(fh_blocked)
         blocked = self.walkability_radius_slider.blockSignals(True)
         self.walkability_radius_slider.setValue(other.walkability_radius_slider.value())
         self.walkability_radius_slider.blockSignals(blocked)
@@ -2066,9 +2198,9 @@ class MapToolOptionsBar(_FloatingFrame):
         prop_zone_drawing: bool = False,
         can_finish_prop_zone: bool = False,
     ) -> None:
-        show_sculpt = tool is EditorTool.SCULPT or (self._vmf_mode and tool is EditorTool.WALKABILITY_ZONE)
+        show_sculpt = tool is EditorTool.SCULPT
         show_paint = (not self._vmf_mode) and (tool is EditorTool.TEXTURE_PAINT)
-        show_walkability = (not self._vmf_mode) and (tool is EditorTool.WALKABILITY_ZONE)
+        show_walkability = tool is EditorTool.WALKABILITY_ZONE
         show_plot = tool is EditorTool.BUILD_PLOT
         show_prop = (not self._vmf_mode) and (tool is EditorTool.PROP or (tool is EditorTool.SELECT and prop_selected))
         show_structure = (not self._vmf_mode) and (

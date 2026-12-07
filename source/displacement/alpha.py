@@ -58,11 +58,7 @@ def sample_alpha_tile(
 ) -> np.ndarray:
     """Sample the mask at explicit world coordinates, quantized to 0..255 ints."""
 
-    dimension = len(sample_xs)
-    values = np.empty((dimension, dimension), dtype=np.float64)
-    for row, y in enumerate(sample_ys):
-        for column, x in enumerate(sample_xs):
-            values[row, column] = mask.sample_world(float(x), float(y))
+    values = mask.sample_world_grid(sample_xs, sample_ys)
     quantized = np.rint(np.clip(values, 0.0, 1.0) * 255.0).astype(np.int64)
     quantized.setflags(write=False)
     return quantized

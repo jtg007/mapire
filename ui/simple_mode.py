@@ -712,6 +712,7 @@ class SimpleTerrainPanel(QFrame):
         cur_tex = cur.textures
         is_auto_or_builtin = (
             cur_tex is None
+            or not cur_tex.has_surface_overrides()
             or (cur_tex.preset_key is not None and cur_tex.preset_key in _BUILTIN_PRESETS_BY_KEY)
         )
         if is_auto_or_builtin:
@@ -734,7 +735,17 @@ class SimpleTerrainPanel(QFrame):
         if len(commands) == 1:
             controller.execute(commands[0])
         elif len(commands) > 1:
-            controller.execute(CompoundCommand(tuple(commands)))
+            if controller.state.terrain_result is not None:
+                # Commit SetTextures directly onto the retained state before drafting terrain_settings,
+                # because ProjectController._with_generation_inputs() overlays only generation fields.
+                for cmd in commands:
+                    if isinstance(cmd, SetTextures):
+                        controller.execute(cmd)
+                for cmd in commands:
+                    if not isinstance(cmd, SetTextures):
+                        controller.execute(cmd)
+            else:
+                controller.execute(CompoundCommand(tuple(commands)))
         panel._update_heightmap_controls(target.terrain_settings.style)
         return True
 

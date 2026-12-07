@@ -53,14 +53,16 @@ class SculptStroke:
 class WalkabilityBrushStroke:
     """One deterministic free-paint brush stroke adding or clearing blocked zones.
 
-    - ``blocked=True`` paints an unwalkable/blocked zone (enforced as a smooth,
-      steep natural escarpment on dry terrain).
+    - ``blocked=True`` with ``raise_terrain=False`` (default) paints a flat invisible
+      ``tools/toolsclip`` blocked zone (blocks infantry & vehicles without raising terrain).
+    - ``blocked=True`` with ``raise_terrain=True`` enforces an unwalkable escarpment cliff.
     - ``blocked=False`` clears/unblocks terrain back into playable ground.
     """
 
     blocked: bool
     points: tuple[Point2D, ...]
     radius_hu: float
+    raise_terrain: bool = False
 
     def __post_init__(self) -> None:
         if isinstance(self.points, (list, tuple)):

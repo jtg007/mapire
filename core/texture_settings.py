@@ -218,6 +218,16 @@ class TextureSettings:
             and not self.paint_strokes
         )
 
+    def has_surface_overrides(self) -> bool:
+        """True when slots, look, atmosphere, or preset_key override biome defaults (ignoring paint_strokes)."""
+
+        return not (
+            self.slots.is_default()
+            and self.look.is_default()
+            and self.atmosphere is None
+            and self.preset_key is None
+        )
+
 
 @dataclass(frozen=True)
 class TexturePreset:
@@ -448,6 +458,28 @@ BUILTIN_TEXTURE_PRESETS: tuple[TexturePreset, ...] = (
 )
 
 _BUILTIN_PRESET_KEYS = frozenset(preset.key for preset in BUILTIN_TEXTURE_PRESETS)
+_BUILTIN_PRESETS_BY_KEY: dict[str, TexturePreset] = {preset.key: preset for preset in BUILTIN_TEXTURE_PRESETS}
+
+
+def implicit_biome_preset(style: Any, textures: TextureSettings | None) -> TexturePreset | None:
+    """Return the active implicit biome preset when ``textures`` has no explicit surface overrides.
+
+    Non-Canyon V2 landscape styles (Coast, Islands, Highlands, Mesa) inherit their
+    ``LandscapeProfile.default_texture_preset`` whenever ``textures`` is ``None`` or
+    carries only non-destructive ``paint_strokes``.
+    """
+
+    if textures is not None and textures.has_surface_overrides():
+        return None
+    from .terrain.archetypes import landscape_profile
+    from .terrain_settings import TerrainStyle
+
+    if style not in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+        return None
+    lprofile = landscape_profile(style)
+    if not lprofile.default_texture_preset:
+        return None
+    return _BUILTIN_PRESETS_BY_KEY.get(lprofile.default_texture_preset)
 
 
 def default_custom_presets_path() -> Path:
@@ -750,6 +782,7 @@ __all__ = [
     "all_texture_presets",
     "default_custom_presets_path",
     "delete_custom_preset",
+    "implicit_biome_preset",
     "is_valid_material_name",
     "load_custom_presets",
     "normalize_material_name",

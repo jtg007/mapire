@@ -73,11 +73,14 @@ class LightingCompileRequest:
     vrad_fast: bool = False
     # Compile both LDR and HDR lighting lumps (``-both``, matching official Empires BSPs) so
     # ``env_tonemap_controller`` works in-game while preserving LDR compatibility.
+    # Set ``hdr_only=True`` to emit ``-hdr`` (~2x faster VRAD for DX9 HDR playtesting).
     hdr: bool = True
+    hdr_only: bool = False
     # Per-vertex static prop lighting + accurate polygon shadows so embedded cliff/boulder props
     # are lit across their visible surface instead of turning pitch black when their origin sits inside terrain.
     static_prop_lighting: bool = True
     compile_profile: CompileProfile | None = None
+    threads: int | None = None
     timeout_seconds: float | None = 1800.0
     working_directory: Path | None = None
 
@@ -102,8 +105,12 @@ class LightingCompileRequest:
             raise CompileRequestError("invalid_vrad_fast_flag", "vrad_fast must be a boolean")
         if not isinstance(self.hdr, bool):
             raise CompileRequestError("invalid_hdr_flag", "hdr must be a boolean")
+        if not isinstance(self.hdr_only, bool):
+            raise CompileRequestError("invalid_hdr_only_flag", "hdr_only must be a boolean")
         if not isinstance(self.static_prop_lighting, bool):
             raise CompileRequestError("invalid_static_prop_lighting_flag", "static_prop_lighting must be a boolean")
+        if self.threads is not None and (isinstance(self.threads, bool) or not isinstance(self.threads, int) or self.threads < 1):
+            raise CompileRequestError("invalid_threads", "threads must be a positive integer or None")
         if self.compile_profile is not None and not isinstance(self.compile_profile, CompileProfile):
             object.__setattr__(self, "compile_profile", parse_compile_profile(self.compile_profile))
 
@@ -117,6 +124,7 @@ class LightingCompileRequest:
         vrad_executable: Path,
         game_path: Path,
         launcher: tuple[str, ...] = (),
+        threads: int | None = None,
         timeout_seconds: float | None = 1800.0,
         working_directory: Path | None = None,
     ) -> "LightingCompileRequest":
@@ -132,8 +140,10 @@ class LightingCompileRequest:
             fast=spec.vvis_fast,
             vrad_fast=spec.vrad_fast,
             hdr=spec.hdr,
+            hdr_only=spec.hdr_only,
             static_prop_lighting=spec.static_prop_lighting,
             compile_profile=spec.profile,
+            threads=threads,
             timeout_seconds=timeout_seconds,
             working_directory=working_directory,
         )
@@ -146,6 +156,8 @@ class LightingCompileRequest:
 
     def command(self, executable: Path) -> tuple[str, ...]:
         extra: list[str] = []
+        if self.threads is not None:
+            extra.extend(("-threads", str(self.threads)))
         if executable == self.vvis_executable:
             if self.fast:
                 extra.append("-fast")
@@ -153,7 +165,7 @@ class LightingCompileRequest:
             if self.vrad_fast:
                 extra.append("-fast")
             if self.hdr:
-                extra.append("-both")
+                extra.append("-hdr" if self.hdr_only else "-both")
             if self.static_prop_lighting:
                 extra.extend(("-StaticPropLighting", "-StaticPropPolys", "-textureshadows"))
                 if (self.game_path / FOLIAGE_RAD_NAME).is_file():

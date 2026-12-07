@@ -211,6 +211,9 @@ class MapEditor(QWidget):
     vmf_build_plot_requested = Signal(float, float, float)   # (x, y, radius_hu)
     vmf_route_finished = Signal(object)                      # tuple[tuple[float, float], ...]
     vmf_clear_sculpts_requested = Signal()
+    vmf_block_zone_box_requested = Signal(float, float, float, float, object, bool)  # (x0, y0, x1, y1, ref_z, full_height)
+    vmf_block_zone_erase_requested = Signal(float, float, float, object)             # (x, y, radius_hu, ref_z)
+    vmf_clear_block_zones_requested = Signal()
 
     def __init__(self, controller: ProjectController, parent: QWidget | None = None):
         super().__init__(parent)
@@ -251,6 +254,8 @@ class MapEditor(QWidget):
         self._vmf_drag_object_id: str | None = None
         self._vmf_drag_last_xy: tuple[float, float] | None = None
         self._vmf_sculpt_points: list[tuple[float, float]] | None = None
+        self._vmf_block_box_start: Point2D | None = None
+        self._vmf_block_box_current: Point2D | None = None
         self._vmf_sculpt_mode: str = "raise"
         self._vmf_sculpt_target_z: float | None = None
         self._vmf_zone_drawing: bool = False
@@ -375,6 +380,10 @@ class MapEditor(QWidget):
         hdr_layout.addStretch(1)
         hdr_layout.addWidget(self.layers_bar, 0)
         self.tool_options_bar = MapToolOptionsBar(self)
+        self.tool_options_bar.set_terrain_style(
+            self.controller.draft_state.terrain_settings.style,
+            self.controller.draft_state.textures,
+        )
         self.tool_options_bar.clear_sculpts_requested.connect(self._clear_sculpts)
         self.tool_options_bar.texture_paint_changed.connect(self._on_texture_paint_options_changed)
         self.tool_options_bar.clear_paint_requested.connect(self._clear_texture_paint)
@@ -435,7 +444,7 @@ class MapEditor(QWidget):
             self.tool_options_bar.adjust_texture_paint_radius(delta)
             self._position_floating_controls()
             self.update()
-        elif self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
+        elif self.current_tool is EditorTool.WALKABILITY_ZONE:
             if self.tool_options_bar.walkability_brush_mode in ("block", "unblock"):
                 self.tool_options_bar.adjust_walkability_radius(delta)
                 self._position_floating_controls()
@@ -917,7 +926,7 @@ class MapEditor(QWidget):
             mode = self.tool_options_bar.walkability_brush_mode
             self.setCursor(
                 Qt.CursorShape.CrossCursor
-                if (not self._is_vmf_mode() and mode in ("block", "unblock"))
+                if (self._is_vmf_mode() or mode in ("block", "unblock"))
                 else Qt.CursorShape.PointingHandCursor
             )
         else:
@@ -957,6 +966,7 @@ class MapEditor(QWidget):
                 self._prop_zone_points or None,
                 self._marquee_start_screen,
                 self._walkability_brush_points,
+                self._vmf_block_box_start,
                 self._drag_selection,
                 self._waypoint_drag,
                 self._plot_resize,
@@ -1084,7 +1094,7 @@ class MapEditor(QWidget):
             if mode == "block":
                 return (
                     tool,
-                    f"<b>Left-drag</b> to <b>paint blocked zones</b> freely (size {r:.0f}) · <b>[ / ]</b> brush size · <b>Unblock -</b> carves openings",
+                    f"<b>Left-drag</b> to <b>paint flat clip block zones</b> (no terrain lift · size {r:.0f}) · <b>[ / ]</b> brush size · <b>Unblock -</b> erases",
                     gesture,
                 )
             if mode == "unblock":
@@ -1212,11 +1222,14 @@ class MapEditor(QWidget):
         self._measure_start = None
         self._measure_result = None
         self._vmf_sculpt_points = None
+        self._vmf_block_box_start = None
+        self._vmf_block_box_current = None
         self._vmf_hover_object_id = None
         self._vmf_selected_object_id = None
         if backend is not None:
             ov = getattr(backend, "overlay", None)
             self.tool_options_bar.clear_sculpts_button.setEnabled(bool(ov and ov.displacement_deltas))
+            self.tool_options_bar.clear_walkability_button.setEnabled(bool(ov and ov.block_volumes()))
             b = backend.surface.bounds
             self.transform.set_map_dimensions(
                 b.width_hu,
@@ -1249,6 +1262,9 @@ class MapEditor(QWidget):
 
     def refresh(self) -> None:
         if self._is_vmf_mode() and self._scene_backend is not None:
+            ov = getattr(self._scene_backend, "overlay", None)
+            self.tool_options_bar.clear_sculpts_button.setEnabled(bool(ov and ov.displacement_deltas))
+            self.tool_options_bar.clear_walkability_button.setEnabled(bool(ov and ov.block_volumes()))
             b = self._scene_backend.surface.bounds
             self.transform.set_map_dimensions(
                 b.width_hu,
@@ -1277,7 +1293,7 @@ class MapEditor(QWidget):
             self.view_mode = VIEW_LAYOUT
         self.view_switch.set_view(self.view_mode, has_terrain)
         self.layers_bar.set_terrain_available(has_terrain, has_walkability)
-        self.tool_options_bar.set_terrain_style(state.terrain_settings.style)
+        self.tool_options_bar.set_terrain_style(state.terrain_settings.style, state.textures)
         self.tool_options_bar.clear_sculpts_button.setEnabled(bool(state.terrain_settings.sculpt_strokes))
         self.tool_options_bar.clear_paint_button.setEnabled(
             bool(state.textures is not None and state.textures.paint_strokes)
@@ -1585,6 +1601,8 @@ class MapEditor(QWidget):
             for vol in backend.inspection_volumes():
                 if vol.category not in self._inspection_layers:
                     continue
+                if vol.volume_id.startswith("block_"):
+                    continue
                 tl = self.transform.world_to_screen(Point2D(vol.bounds_min[0], vol.bounds_max[1]))
                 br = self.transform.world_to_screen(Point2D(vol.bounds_max[0], vol.bounds_min[1]))
                 col = cat_colors.get(vol.category, QColor(200, 200, 200, 80))
@@ -1592,8 +1610,27 @@ class MapEditor(QWidget):
                 painter.setBrush(QBrush(col))
                 painter.drawRect(QRectF(tl.x, tl.y, max(3.0, br.x - tl.x), max(3.0, br.y - tl.y)))
 
-        # Procedural polygon zones + active draft polygon (Wave 2, D-161)
+        # Non-destructive Mapire VMF Block Zones (invisible tools/toolsclip boxes over buildings/roofs)
         overlay = getattr(backend, "overlay", None)
+        block_vols = overlay.block_volumes() if overlay is not None else ()
+        if block_vols:
+            painter.save()
+            for bvol in block_vols:
+                tl = self.transform.world_to_screen(Point2D(bvol.bounds_min[0], bvol.bounds_max[1]))
+                br = self.transform.world_to_screen(Point2D(bvol.bounds_max[0], bvol.bounds_min[1]))
+                rect = QRectF(tl.x, tl.y, max(4.0, br.x - tl.x), max(4.0, br.y - tl.y))
+                painter.setPen(QPen(QColor(255, 110, 145, 230), 1.8))
+                painter.setBrush(QBrush(QColor(230, 56, 102, 78), Qt.BrushStyle.BDiagPattern))
+                painter.drawRect(rect)
+                painter.setBrush(QBrush(QColor(230, 56, 102, 42)))
+                painter.drawRect(rect)
+                if rect.width() >= 34.0 and rect.height() >= 16.0:
+                    painter.setPen(QPen(QColor(255, 232, 238, 235), 1.0))
+                    painter.setFont(self._prop_label_font)
+                    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "CLIP")
+            painter.restore()
+
+        # Procedural polygon zones + active draft polygon (Wave 2, D-161)
         if overlay is not None and getattr(overlay, "procedural_zones", ()):
             for zone in overlay.procedural_zones:
                 if len(zone.polygon) < 3:
@@ -3463,11 +3500,34 @@ class MapEditor(QWidget):
                 painter.setPen(QPen(pc, 2.0, Qt.PenStyle.SolidLine if idx_m == 0 else Qt.PenStyle.DashLine))
                 painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
         elif is_vmf and self.current_tool is EditorTool.WALKABILITY_ZONE:
-            r_px = max(6.0, self.tool_options_bar.sculpt_radius_hu * scale)
-            sc = self.transform.world_to_screen(hover)
-            painter.setBrush(QBrush(QColor(143, 227, 122, 30)))
-            painter.setPen(QPen(QColor("#8fe37a"), 2.0, Qt.PenStyle.DashLine))
-            painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+            mode = self.tool_options_bar.walkability_brush_mode
+            if mode == "unblock":
+                r_px = max(6.0, self.tool_options_bar.walkability_radius_hu * scale)
+                sc = self.transform.world_to_screen(hover)
+                painter.setBrush(QBrush(QColor(76, 201, 240, 34)))
+                painter.setPen(QPen(QColor("#4cc9f0"), 2.0, Qt.PenStyle.DashLine))
+                painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+            elif self._vmf_block_box_start is not None:
+                p0 = self._vmf_block_box_start
+                p1 = self._vmf_block_box_current or hover
+                tl = self.transform.world_to_screen(Point2D(min(p0.x, p1.x), max(p0.y, p1.y)))
+                br = self.transform.world_to_screen(Point2D(max(p0.x, p1.x), min(p0.y, p1.y)))
+                rect = QRectF(tl.x, tl.y, max(4.0, br.x - tl.x), max(4.0, br.y - tl.y))
+                painter.setBrush(QBrush(QColor(240, 72, 118, 60)))
+                painter.setPen(QPen(QColor("#ff6b93"), 2.2, Qt.PenStyle.DashLine))
+                painter.drawRect(rect)
+                w_hu = abs(p1.x - p0.x)
+                h_hu = abs(p1.y - p0.y)
+                if rect.width() >= 48.0 and rect.height() >= 18.0:
+                    painter.setPen(QPen(QColor("#fff0f5"), 1.0))
+                    painter.setFont(self._prop_label_font)
+                    painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, f"{w_hu:.0f}×{h_hu:.0f}")
+            else:
+                r_px = max(8.0, self.tool_options_bar.walkability_radius_hu * scale)
+                sc = self.transform.world_to_screen(hover)
+                painter.setBrush(QBrush(QColor(240, 72, 118, 34)))
+                painter.setPen(QPen(QColor("#ff6b93"), 2.0, Qt.PenStyle.DashLine))
+                painter.drawRect(QRectF(sc.x - r_px, sc.y - r_px, r_px * 2.0, r_px * 2.0))
         elif (not is_vmf) and self.current_tool is EditorTool.WALKABILITY_ZONE:
             mode = self.tool_options_bar.walkability_brush_mode
             if mode in ("block", "unblock"):
@@ -4374,13 +4434,26 @@ class MapEditor(QWidget):
             elif self.current_tool in _ROUTE_TOOLS:
                 self._press_route(screen)
                 return
+            elif self.current_tool is EditorTool.WALKABILITY_ZONE:
+                clamped = self._limit_world(world)
+                if self.tool_options_bar.walkability_brush_mode == "unblock":
+                    self.vmf_block_zone_erase_requested.emit(
+                        float(clamped.x),
+                        float(clamped.y),
+                        float(self.tool_options_bar.walkability_radius_hu),
+                        None,
+                    )
+                else:
+                    self._vmf_block_box_start = clamped
+                    self._vmf_block_box_current = clamped
+                self.update()
             elif (
-                self.current_tool in (EditorTool.SCULPT, EditorTool.WALKABILITY_ZONE)
+                self.current_tool is EditorTool.SCULPT
                 and self._scene_backend.capabilities.supports_displacement_deltas
             ):
                 clamped = self._limit_world(world)
                 hit = self._scene_backend.surface.sample_ground(float(clamped.x), float(clamped.y))
-                if self.current_tool is EditorTool.WALKABILITY_ZONE or self.tool_options_bar.vmf_sculpt_mode == "plateau":
+                if self.tool_options_bar.vmf_sculpt_mode == "plateau":
                     self._vmf_sculpt_mode = "plateau"
                     base_z = float(hit.z) if hit is not None else 0.0
                     self._vmf_sculpt_target_z = base_z + max(48.0, self.tool_options_bar.vmf_sculpt_strength * 1.5)
@@ -4510,6 +4583,10 @@ class MapEditor(QWidget):
             self._hover_control_index = None
             self._hover_midpoint_index = None
 
+        if self._vmf_block_box_start is not None:
+            self._vmf_block_box_current = self._limit_world(world)
+            self.update()
+            return
         if self._vmf_sculpt_points is not None:
             clamped = self._limit_world(world)
             self._vmf_sculpt_points.append((float(clamped.x), float(clamped.y)))
@@ -4612,6 +4689,26 @@ class MapEditor(QWidget):
             self._panning = False
             return
         if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self._vmf_block_box_start is not None:
+            p0 = self._vmf_block_box_start
+            p1 = self._vmf_block_box_current or p0
+            self._vmf_block_box_start = None
+            self._vmf_block_box_current = None
+            if abs(p1.x - p0.x) < 16.0 and abs(p1.y - p0.y) < 16.0:
+                r = float(self.tool_options_bar.walkability_radius_hu)
+                x0, y0, x1, y1 = p0.x - r, p0.y - r, p0.x + r, p0.y + r
+            else:
+                x0, y0, x1, y1 = p0.x, p0.y, p1.x, p1.y
+            self.vmf_block_zone_box_requested.emit(
+                float(x0),
+                float(y0),
+                float(x1),
+                float(y1),
+                None,
+                bool(self.tool_options_bar.walkability_vmf_full_height),
+            )
+            self.update()
             return
         if self._vmf_sculpt_points is not None:
             pts = tuple(self._vmf_sculpt_points)
@@ -4962,8 +5059,11 @@ class MapEditor(QWidget):
             self.symmetry_mode,
         )
         if self._try(lambda: self.controller.add_texture_paint_strokes(strokes)):
+            pmode = self.tool_options_bar.texture_paint_mode
+            pbtn = self.tool_options_bar.texture_paint_buttons.get(pmode)
+            mode_label = pbtn.text() if pbtn is not None else pmode.value.replace("_", " ").title()
             self.message.emit(
-                f"Painted {self.tool_options_bar.texture_paint_mode.value.replace('_', ' ').title()} ({len(strokes)} stroke{'s' if len(strokes) != 1 else ''}). Ctrl+Z undoes."
+                f"Painted {mode_label} ({len(strokes)} stroke{'s' if len(strokes) != 1 else ''}). Ctrl+Z undoes."
             )
         self.refresh()
 
@@ -5099,6 +5199,8 @@ class MapEditor(QWidget):
         self._marquee_start_screen = None
         self._marquee_current_screen = None
         self._walkability_brush_points = None
+        self._vmf_block_box_start = None
+        self._vmf_block_box_current = None
         if drag is None or not drag.points:
             self.update()
             return
@@ -5179,10 +5281,12 @@ class MapEditor(QWidget):
             self.refresh()
 
     def _on_walkability_options_changed(self) -> None:
-        if self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
+        if self.current_tool is EditorTool.WALKABILITY_ZONE:
             mode = self.tool_options_bar.walkability_brush_mode
             self.setCursor(
-                Qt.CursorShape.CrossCursor if mode in ("block", "unblock") else Qt.CursorShape.PointingHandCursor
+                Qt.CursorShape.CrossCursor
+                if (self._is_vmf_mode() or mode in ("block", "unblock"))
+                else Qt.CursorShape.PointingHandCursor
             )
         self._position_floating_controls()
         self.context_changed.emit()
@@ -5200,6 +5304,9 @@ class MapEditor(QWidget):
             self.refresh()
 
     def _clear_walkability_edits(self) -> None:
+        if self._is_vmf_mode():
+            self.vmf_clear_block_zones_requested.emit()
+            return
         if self._try(lambda: self.controller.clear_walkability_edits()):
             self.message.emit("Cleared all manual block-zone paints and overrides.")
             self.layout_edited.emit()
@@ -5230,6 +5337,8 @@ class MapEditor(QWidget):
         pts = self._walkability_brush_points
         blocked = self._walkability_brush_blocked
         self._walkability_brush_points = None
+        self._vmf_block_box_start = None
+        self._vmf_block_box_current = None
         if not pts:
             self.update()
             return
@@ -5642,6 +5751,8 @@ class MapEditor(QWidget):
         self._marquee_start_screen = None
         self._marquee_current_screen = None
         self._walkability_brush_points = None
+        self._vmf_block_box_start = None
+        self._vmf_block_box_current = None
         self._bend = None
         self._bend_hover = None
         if self.current_tool is EditorTool.CURVE_ROUTE:

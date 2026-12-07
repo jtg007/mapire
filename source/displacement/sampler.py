@@ -125,19 +125,17 @@ def sample_heightfield(
 
     x_edges = np.linspace(-heightfield.world_width_hu / 2.0, heightfield.world_width_hu / 2.0, column_count + 1)
     y_edges = np.linspace(-heightfield.world_height_hu / 2.0, heightfield.world_height_hu / 2.0, row_count + 1)
+    tile_xs_list = [
+        (float(x_edges[tile_x]), float(x_edges[tile_x + 1]), np.linspace(float(x_edges[tile_x]), float(x_edges[tile_x + 1]), dimension))
+        for tile_x in range(column_count)
+    ]
     tiles: list[DisplacementTile] = []
     for tile_y in range(row_count):
         min_y = float(y_edges[tile_y])
         max_y = float(y_edges[tile_y + 1])
         sample_ys = np.linspace(min_y, max_y, dimension)
-        for tile_x in range(column_count):
-            min_x = float(x_edges[tile_x])
-            max_x = float(x_edges[tile_x + 1])
-            sample_xs = np.linspace(min_x, max_x, dimension)
-            values = np.empty((dimension, dimension), dtype=np.float64)
-            for row, y in enumerate(sample_ys):
-                for column, x in enumerate(sample_xs):
-                    values[row, column] = heightfield.sample_world(float(x), float(y))
+        for tile_x, (min_x, max_x, sample_xs) in enumerate(tile_xs_list):
+            values = heightfield.sample_world_grid(sample_xs, sample_ys)
             alphas = sample_alpha_tile(alpha_mask, sample_xs, sample_ys) if alpha_mask is not None else None
             tiles.append(
                 DisplacementTile(

@@ -55,15 +55,23 @@ SHADOW_PROP_VERT = """
 #version 330 core
 in vec3 aPos;
 in vec2 aUv;
+in vec4 aInstPosScale;
+in vec3 aInstRot0;
+in vec3 aInstRot1;
+in vec3 aInstRot2;
 out vec2 vUv;
 uniform mat4 uLightMVP;
 uniform vec3 uPos;
 uniform mat3 uRotMat;
 uniform float uScale;
 uniform float uZScale;
+uniform int uUseInstancing;
 void main() {
-    vec3 rp = uRotMat * (aPos * uScale);
-    vec3 wp = vec3(uPos.x + rp.x, uPos.y + rp.y, (uPos.z + rp.z) * uZScale);
+    vec3 instPos = (uUseInstancing == 1) ? aInstPosScale.xyz : uPos;
+    float instScale = (uUseInstancing == 1) ? aInstPosScale.w : uScale;
+    mat3 rotMat = (uUseInstancing == 1) ? mat3(aInstRot0, aInstRot1, aInstRot2) : uRotMat;
+    vec3 rp = rotMat * (aPos * instScale);
+    vec3 wp = vec3(instPos.x + rp.x, instPos.y + rp.y, (instPos.z + rp.z) * uZScale);
     vUv = aUv;
     gl_Position = uLightMVP * vec4(wp, 1.0);
 }
@@ -360,6 +368,41 @@ def grass_palette_for_style(style: TerrainStyle | None) -> tuple[tuple[float, fl
     return ((0.13, 0.21, 0.10), (0.28, 0.37, 0.16))
 
 
+def _effective_grass_style(
+    style: TerrainStyle | None,
+    textures: object | None,
+) -> tuple[TerrainStyle | None, bool]:
+    """Return ``(effective_style, suppressed)`` so desert-sand presets never sprout green 3D grass tufts."""
+
+    if textures is None or not getattr(textures, "has_surface_overrides", lambda: False)():
+        return style, False
+    preset_key = getattr(textures, "preset_key", None)
+    if preset_key == "arid_sand_rock":
+        return TerrainStyle.MESA, True
+    if preset_key == "colorado_cliff":
+        return TerrainStyle.MESA, False
+    if preset_key == "alpine_snow":
+        return TerrainStyle.HIGHLANDS, False
+    if preset_key in ("coastal_sand_grass", "tropical_archipelago"):
+        return TerrainStyle.COAST, False
+    if preset_key == "canyon_grass":
+        return TerrainStyle.CANYON, False
+    slots = getattr(textures, "slots", None)
+    main_mat = (getattr(slots, "main_material", None) or "").lower()
+    if main_mat:
+        if "blend_mesa" in main_mat:
+            return TerrainStyle.MESA, False
+        if ("sand" in main_mat or "desert" in main_mat) and "grass" not in main_mat:
+            return TerrainStyle.MESA, True
+        if "snow" in main_mat or "ice" in main_mat:
+            return TerrainStyle.HIGHLANDS, False
+        if "coast" in main_mat:
+            return TerrainStyle.COAST, False
+        if "grass" in main_mat or "meadow" in main_mat:
+            return TerrainStyle.CANYON, False
+    return style, False
+
+
 def build_grass_tuft_mesh(
     field: HeightField,
     *,
@@ -374,15 +417,20 @@ def build_grass_tuft_mesh(
     erase_strokes: tuple = (),
     focus_center_xy: tuple[float, float] | None = None,
     focus_radius_hu: float | None = None,
+    textures: object | None = None,
 ) -> GrassTuftMesh:
     """Deterministically scatter crossed-quad grass tufts over flat, dry grassy terrain.
 
     Honors ``splat_rgba`` (matching ``detail.vbsp`` and Paket 2 ``TexturePaintStroke``s),
-    ``structures`` footprints, ``EXCLUSION`` zones, ``FoliageEraseStroke``s, and optional
-    camera-focused dense local patches for Walk/Drive & close ground-level inspection.
+    ``structures`` footprints, ``EXCLUSION`` zones, ``FoliageEraseStroke``s, active
+    ``textures`` preset/material overrides, and optional camera-focused dense local
+    patches for Walk/Drive & close ground-level inspection.
     """
 
+    style, suppressed = _effective_grass_style(style, textures)
     root_rgb, tip_rgb = grass_palette_for_style(style)
+    if suppressed:
+        return GrassTuftMesh(np.zeros((0, 8), dtype=np.float32), 0, root_rgb, tip_rgb)
     values = np.asarray(field.values, dtype=np.float64)
     rows, cols = values.shape
     if rows < 3 or cols < 3 or max_tufts <= 0:

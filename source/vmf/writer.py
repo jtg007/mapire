@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
+import re
 
 from .document import DisplacementInfo, Point3D, Side, Solid, VMFDocument, VMFEntity, VersionInfo, Visgroup, World
+
+_CTRL_RE = re.compile(r"[\x00-\x08\x0a-\x1f]")
+_INDENTS: tuple[str, ...] = tuple("    " * i for i in range(12))
+_ALLOWED_VERTS_10 = " ".join("-1" for _ in range(10))
+_ROW_KEYS: tuple[str, ...] = tuple(f"row{i}" for i in range(65))
 
 
 def format_float(value: float) -> str:
@@ -16,30 +23,57 @@ def format_float(value: float) -> str:
     source sampling always retains Float64 absolute heights before writing.
     """
 
-    number = float(value)
+    number = value if type(value) is float else float(value)
     if not math.isfinite(number):
         raise ValueError("VMF floats must be finite")
-    if abs(number) < 0.0000005:
+    if -0.0000005 < number < 0.0000005:
         return "0"
+    if number.is_integer() and -1e15 < number < 1e15:
+        return str(int(number))
     rendered = f"{number:.6f}".rstrip("0").rstrip(".")
     return "0" if rendered == "-0" else rendered
 
 
 def _quote(value: object) -> str:
-    text = str(value)
+    text = value if type(value) is str else str(value)
     if '"' in text or "\n" in text or "\r" in text:
         raise ValueError("VMF property values may not contain quotes or newlines")
     return f'"{text}"'
 
 
 def _quote_entity(value: object) -> str:
-    text = str(value)
-    if any(ord(character) < 32 and character not in "\t" for character in text):
-        raise ValueError("VMF entity property values may not contain control characters")
+    text = value if type(value) is str else str(value)
     if "\n" in text or "\r" in text:
         raise ValueError("VMF entity property values may not contain newlines")
-    escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+    if _CTRL_RE.search(text) is not None:
+        raise ValueError("VMF entity property values may not contain control characters")
+    if "\\" in text or '"' in text:
+        text = text.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{text}"'
+
+
+@lru_cache(maxsize=32)
+def _cached_constant_rows(dimension: int, vertex_value: str) -> tuple[str, ...]:
+    row = " ".join((vertex_value,) * dimension)
+    return (row,) * dimension
+
+
+@lru_cache(maxsize=16)
+def _cached_triangle_tag_rows(power: int) -> tuple[str, ...]:
+    cells = 2**power
+    row = " ".join(("0",) * (2 * cells))
+    return (row,) * cells
+
+
+@lru_cache(maxsize=16)
+def _cached_zero_alpha_rows(dimension: int) -> tuple[str, ...]:
+    row = " ".join(("0",) * dimension)
+    return (row,) * dimension
+
+
+@lru_cache(maxsize=16)
+def _cached_unit_z_normal_row(dimension: int) -> str:
+    return " ".join(("0 0 1",) * dimension)
 
 
 class VMFWriter:
@@ -59,19 +93,21 @@ class VMFWriter:
 
     @staticmethod
     def _open(lines: list[str], indent: int, name: str) -> None:
-        lines.extend(("    " * indent + name, "    " * indent + "{"))
+        pad = _INDENTS[indent]
+        lines.append(f"{pad}{name}")
+        lines.append(f"{pad}{{")
 
     @staticmethod
     def _close(lines: list[str], indent: int) -> None:
-        lines.append("    " * indent + "}")
+        lines.append(f"{_INDENTS[indent]}}}")
 
     @staticmethod
     def _property(lines: list[str], indent: int, key: str, value: object) -> None:
-        lines.append("    " * indent + f"{_quote(key)} {_quote(value)}")
+        lines.append(f"{_INDENTS[indent]}{_quote(key)} {_quote(value)}")
 
     @staticmethod
     def _entity_property(lines: list[str], indent: int, key: str, value: object) -> None:
-        lines.append("    " * indent + f"{_quote_entity(key)} {_quote_entity(value)}")
+        lines.append(f"{_INDENTS[indent]}{_quote_entity(key)} {_quote_entity(value)}")
 
     def _write_versioninfo(self, lines: list[str], versioninfo: VersionInfo) -> None:
         self._open(lines, 0, "versioninfo")
@@ -166,25 +202,41 @@ class VMFWriter:
         self._write_rows(lines, "alphas", self._alpha_rows(displacement), 4)
         self._write_rows(lines, "triangle_tags", self._triangle_tag_rows(displacement.power), 4)
         self._open(lines, 4, "allowed_verts")
-        self._property(lines, 5, "10", " ".join("-1" for _ in range(10)))
+        lines.append(f'{_INDENTS[5]}"10" "{_ALLOWED_VERTS_10}"')
         self._close(lines, 4)
         self._close(lines, 3)
 
     def _write_rows(self, lines: list[str], name: str, rows: tuple[str, ...], indent: int) -> None:
-        self._open(lines, indent, name)
+        pad = _INDENTS[indent]
+        row_pad = _INDENTS[indent + 1]
+        lines.append(f"{pad}{name}")
+        lines.append(f"{pad}{{")
         for index, row in enumerate(rows):
-            self._property(lines, indent + 1, f"row{index}", row)
-        self._close(lines, indent)
+            rk = _ROW_KEYS[index] if index < len(_ROW_KEYS) else f"row{index}"
+            lines.append(f'{row_pad}"{rk}" "{row}"')
+        lines.append(f"{pad}}}")
 
     @staticmethod
     def _normal_rows(displacement: DisplacementInfo) -> tuple[str, ...]:
-        return tuple(
-            " ".join(
-                " ".join((format_float(normal.x), format_float(normal.y), format_float(normal.z)))
-                for normal in row
-            )
-            for row in displacement.normals
-        )
+        normals = displacement.normals
+        dim = len(normals)
+        if all(n.x == 0.0 and n.y == 0.0 and n.z == 1.0 for row in normals for n in row):
+            row_str = _cached_unit_z_normal_row(dim)
+            return (row_str,) * dim
+        out: list[str] = []
+        for row in normals:
+            if all(n.x == 0.0 and n.y == 0.0 and n.z == 1.0 for n in row):
+                out.append(_cached_unit_z_normal_row(len(row)))
+            else:
+                out.append(
+                    " ".join(
+                        "0 0 1"
+                        if (n.x == 0.0 and n.y == 0.0 and n.z == 1.0)
+                        else f"{format_float(n.x)} {format_float(n.y)} {format_float(n.z)}"
+                        for n in row
+                    )
+                )
+        return tuple(out)
 
     @staticmethod
     def _distance_rows(displacement: DisplacementInfo) -> tuple[str, ...]:
@@ -192,7 +244,7 @@ class VMFWriter:
 
     @staticmethod
     def _constant_rows(dimension: int, vertex_value: str) -> tuple[str, ...]:
-        return tuple(" ".join(vertex_value for _ in range(dimension)) for _ in range(dimension))
+        return _cached_constant_rows(dimension, vertex_value)
 
     @staticmethod
     def _alpha_rows(displacement: DisplacementInfo) -> tuple[str, ...]:
@@ -200,8 +252,8 @@ class VMFWriter:
 
         if displacement.alphas is None:
             dimension = 2**displacement.power + 1
-            return tuple(" ".join("0" for _ in range(dimension)) for _ in range(dimension))
-        return tuple(" ".join(str(alpha) for alpha in row) for row in displacement.alphas)
+            return _cached_zero_alpha_rows(dimension)
+        return tuple(" ".join(map(str, row)) for row in displacement.alphas)
 
     @staticmethod
     def _triangle_tag_rows(power: int) -> tuple[str, ...]:
@@ -212,8 +264,7 @@ class VMFWriter:
         ``2 * 2**p`` values.
         """
 
-        cells = 2**power
-        return tuple(" ".join("0" for _ in range(2 * cells)) for _ in range(cells))
+        return _cached_triangle_tag_rows(power)
 
     @staticmethod
     def _format_point(point: Point3D) -> str:

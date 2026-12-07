@@ -256,16 +256,13 @@ def starter_profile_for_state(state: ProjectState, prop_density: float) -> Empir
             profile = replace(profile, skyname=skybox.skyname)
         return replace(profile, env_sun_enabled=skybox.env_sun_enabled)
     atmos = state.textures.atmosphere if state.textures is not None else None
-    if atmos is None and state.textures is None:
-        from core import BUILTIN_TEXTURE_PRESETS, TerrainStyle, landscape_profile
+    if atmos is None:
+        from core import implicit_biome_preset, landscape_profile
 
-        style = state.terrain_settings.style
-        if style in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
-            lprof = landscape_profile(style)
-            preset = next((p for p in BUILTIN_TEXTURE_PRESETS if p.key == lprof.default_texture_preset), None)
-            if preset is not None:
-                atmos = preset.atmosphere
-                profile = replace(profile, soundscape=lprof.default_soundscape)
+        preset = implicit_biome_preset(state.terrain_settings.style, state.textures)
+        if preset is not None:
+            atmos = preset.atmosphere
+            profile = replace(profile, soundscape=landscape_profile(state.terrain_settings.style).default_soundscape)
     if atmos is not None:
         profile = replace(
             profile,

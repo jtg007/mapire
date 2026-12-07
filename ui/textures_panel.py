@@ -44,6 +44,7 @@ from core import (
     TextureSlots,
     all_texture_presets,
     delete_custom_preset,
+    implicit_biome_preset,
     save_custom_preset,
 )
 from source.empires_starter import DEFAULT_EMPIRES_STARTER_PROFILE
@@ -540,21 +541,12 @@ class TexturesPanel(QWidget):
     def refresh(self) -> None:
         state = self.controller.state
         textures = state.textures
-        implicit_preset = None
-        if textures is None:
-            from core import BUILTIN_TEXTURE_PRESETS, TerrainStyle, landscape_profile
-
-            if state.terrain_settings.style in (
-                TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA
-            ):
-                lprof = landscape_profile(state.terrain_settings.style)
-                implicit_preset = next(
-                    (p for p in BUILTIN_TEXTURE_PRESETS if p.key == lprof.default_texture_preset), None
-                )
-        slots = textures.slots if textures is not None else TextureSlots()
+        implicit_preset = implicit_biome_preset(state.terrain_settings.style, textures)
+        has_overrides = textures is not None and textures.has_surface_overrides()
+        slots = textures.slots if has_overrides else TextureSlots()
         look = (
             textures.look
-            if textures is not None
+            if has_overrides
             else (implicit_preset.look if implicit_preset is not None else TextureBlendLook())
         )
         catalog, thumb_cache = self._ensure_catalog()
@@ -615,10 +607,32 @@ class TexturesPanel(QWidget):
         clear_custom_skybox: bool = False,
     ) -> None:
         current = self.controller.state.textures
-        eff_slots = slots if slots is not None else (current.slots if current is not None else TextureSlots())
-        eff_look = look if look is not None else (current.look if current is not None else TextureBlendLook())
+        implicit = implicit_biome_preset(self.controller.state.terrain_settings.style, current)
+        has_overrides = current is not None and current.has_surface_overrides()
+        eff_slots = (
+            slots
+            if slots is not None
+            else (
+                current.slots
+                if has_overrides
+                else (implicit.slots if implicit is not None else TextureSlots())
+            )
+        )
+        eff_look = (
+            look
+            if look is not None
+            else (
+                current.look
+                if has_overrides
+                else (implicit.look if implicit is not None else TextureBlendLook())
+            )
+        )
         if keep_atmosphere or atmosphere is _KEEP_ATMOSPHERE:
-            eff_atmos = current.atmosphere if current is not None else None
+            eff_atmos = (
+                current.atmosphere
+                if has_overrides
+                else (implicit.atmosphere if implicit is not None else None)
+            )
         else:
             eff_atmos = atmosphere
         next_textures = TextureSettings(
@@ -673,20 +687,16 @@ class TexturesPanel(QWidget):
             track_width_scale=float(self.track_width_slider.value()) / 100.0,
         )
         current = self.controller.state.textures
-        cur_look = current.look if current is not None else TextureBlendLook()
-        if new_look == cur_look and current is not None:
+        implicit = implicit_biome_preset(self.controller.state.terrain_settings.style, current)
+        has_overrides = current is not None and current.has_surface_overrides()
+        cur_look = (
+            current.look
+            if has_overrides
+            else (implicit.look if implicit is not None else TextureBlendLook())
+        )
+        if new_look == cur_look and has_overrides:
             return
-        base_slots = None
-        if current is None:
-            from core import BUILTIN_TEXTURE_PRESETS, TerrainStyle, landscape_profile
-
-            if self.controller.state.terrain_settings.style in (
-                TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA
-            ):
-                lprof = landscape_profile(self.controller.state.terrain_settings.style)
-                implicit = next((p for p in BUILTIN_TEXTURE_PRESETS if p.key == lprof.default_texture_preset), None)
-                if implicit is not None:
-                    base_slots = implicit.slots
+        base_slots = implicit.slots if implicit is not None else None
         self._commit_textures(slots=base_slots, look=new_look, atmosphere=_KEEP_ATMOSPHERE, preset_key=None)
 
     def _apply_selected_preset(self) -> None:
@@ -748,7 +758,13 @@ class TexturesPanel(QWidget):
     def _pick_slot_material(self, slot_key: str) -> None:
         catalog, thumb_cache = self._ensure_catalog()
         entries = self.usable_entries()
-        current_slots = self.controller.state.textures.slots if self.controller.state.textures is not None else TextureSlots()
+        current = self.controller.state.textures
+        implicit = implicit_biome_preset(self.controller.state.terrain_settings.style, current)
+        current_slots = (
+            current.slots
+            if current is not None and current.has_surface_overrides()
+            else (implicit.slots if implicit is not None else TextureSlots())
+        )
         current_val = getattr(current_slots, slot_key)
         prefer_blends = slot_key in ("main_material", "path_material", "skybox_3d_material")
         dialog = MaterialPickerDialog(
@@ -786,7 +802,13 @@ class TexturesPanel(QWidget):
     def _on_seamless_changed(self) -> None:
         if self._syncing:
             return
-        current_slots = self.controller.state.textures.slots if self.controller.state.textures is not None else TextureSlots()
+        current = self.controller.state.textures
+        implicit = implicit_biome_preset(self.controller.state.terrain_settings.style, current)
+        current_slots = (
+            current.slots
+            if current is not None and current.has_surface_overrides()
+            else (implicit.slots if implicit is not None else TextureSlots())
+        )
         auto_seamless = self.auto_seamless_check.isChecked()
         raw_repeat = float(self.seamless_repeat_spin.value())
         repeat_hu = None if raw_repeat < SEAMLESS_REPEAT_HU_RANGE[0] else raw_repeat

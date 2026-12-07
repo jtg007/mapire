@@ -171,7 +171,18 @@ class SkyboxRingResult:
         out = np.full(qx.shape, fill, dtype=np.float64)
         if not self.tiles or qx.size == 0:
             return out
+        qx_min = float(qx.min())
+        qx_max = float(qx.max())
+        qy_min = float(qy.min())
+        qy_max = float(qy.max())
         for tile in self.tiles:
+            if (
+                tile.max_x_hu + 1e-6 < qx_min
+                or tile.min_x_hu - 1e-6 > qx_max
+                or tile.max_y_hu + 1e-6 < qy_min
+                or tile.min_y_hu - 1e-6 > qy_max
+            ):
+                continue
             in_tile = (
                 (qx >= tile.min_x_hu - 1e-6)
                 & (qx <= tile.max_x_hu + 1e-6)
@@ -408,6 +419,8 @@ class _RingEvalContext:
     eval_slope_degrees: Callable[[np.ndarray, np.ndarray], np.ndarray]
     eval_convexity_hu: Callable[..., np.ndarray]
     eval_elevation_alpha_and_normals: Callable[..., tuple[np.ndarray, np.ndarray, np.ndarray]]
+    eval_tree_site_metrics: Callable[..., tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]]
+    eval_convexity_pair: Callable[..., tuple[np.ndarray, np.ndarray]]
 
 
 def _build_ring_eval_context(
@@ -739,8 +752,13 @@ def _build_ring_eval_context(
         return z_center * (1.0 - valley) + z_min * valley
 
     def _eval_raw_elevation(
-        wx: np.ndarray, wy: np.ndarray, *, include_tuck: bool = True, apply_strata: bool = True
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        wx: np.ndarray,
+        wy: np.ndarray,
+        *,
+        include_tuck: bool = True,
+        apply_strata: bool = True,
+        return_unstratified: bool = False,
+    ) -> tuple[np.ndarray, ...]:
         dx_out = np.maximum(0.0, np.abs(wx) - half_x)
         dy_out = np.maximum(0.0, np.abs(wy) - half_y)
         dist_out = np.hypot(dx_out, dy_out)
@@ -810,8 +828,23 @@ def _build_ring_eval_context(
         ridged_detail = np.clip((1.05 - np.sqrt(raw_d * raw_d + 0.08)) / (1.05 - math.sqrt(0.08)), 0.0, 1.0)
 
         # Sample raw border ONLY where dist_out < 512 HU (t_edge < 1.0); past 512 HU weight is strictly 0.0!
-        edge_z_raw = _sample_field_vectorized(field, wx, wy)
-        base_edge = _safe_border_z(wx, wy, dist_out) if openings else edge_z_raw
+        near_border = t_edge < 1.0
+        if np.all(near_border):
+            edge_z_raw = _sample_field_vectorized(field, wx, wy)
+            base_edge = _safe_border_z(wx, wy, dist_out) if openings else edge_z_raw
+        elif np.any(near_border):
+            edge_z_raw = np.zeros_like(wx, dtype=np.float64)
+            wx_nb = wx[near_border]
+            wy_nb = wy[near_border]
+            edge_z_raw[near_border] = _sample_field_vectorized(field, wx_nb, wy_nb)
+            if openings:
+                base_edge = np.zeros_like(wx, dtype=np.float64)
+                base_edge[near_border] = _safe_border_z(wx_nb, wy_nb, dist_out[near_border])
+            else:
+                base_edge = edge_z_raw
+        else:
+            edge_z_raw = np.zeros_like(wx, dtype=np.float64)
+            base_edge = edge_z_raw
 
         # Smooth isotropic polar macro perimeter height (zero 1D rectangle clamping!).
         macro_near = _sample_periodic(macro_dry_ring if open_sea_set else macro_perim_ring, wx, wy)
@@ -1025,6 +1058,7 @@ def _build_ring_eval_context(
 
         # Unified geological rock stratification & crag/erosion flutes (concentrated in power-3 Ring 1-2;
         # fades cleanly to zero before coarse Ring 3 so distant silhouettes stay smooth and massive).
+        z_unstrat = z if return_unstratified else None
         if apply_strata:
             organic_onset = 950.0 + 700.0 * (1.0 - spur_advance)
             strata_dist_w = _smoothstep((dist_out - 128.0) / organic_onset) * (1.0 - _smoothstep((dist_out - 5200.0) / 5200.0))
@@ -1076,9 +1110,15 @@ def _build_ring_eval_context(
                 deep_seabed = wl - 228.0
                 ocean_z = near_seabed_z * (1.0 - t_edge) + deep_seabed * t_edge
             z = z * (1.0 - sea_w) + ocean_z * sea_w
+            if z_unstrat is not None:
+                z_unstrat = z_unstrat * (1.0 - sea_w) + ocean_z * sea_w
             if not all_ocean:
                 z = np.where(sea_w >= 0.90, np.minimum(z, wl - 12.0), z)
+                if z_unstrat is not None:
+                    z_unstrat = np.where(sea_w >= 0.90, np.minimum(z_unstrat, wl - 12.0), z_unstrat)
 
+        if return_unstratified:
+            return z, z_unstrat, rise, ridged_mf, ridged_crag, valley, n_detail, sea_w, high_cliff_w
         return z, rise, ridged_mf, ridged_crag, valley, n_detail, sea_w, high_cliff_w
 
     def _peak_round_radius(wx: np.ndarray, wy: np.ndarray) -> np.ndarray:
@@ -1102,25 +1142,32 @@ def _build_ring_eval_context(
         filt_r = _peak_round_radius(wx, wy)
         if open_sea_set and water_level_hu is not None:
             filt_r = filt_r * (1.0 - sea_w)
-        if np.any(filt_r > 8.0):
+        need_filt = filt_r > 8.0
+        if np.any(need_filt):
             # Continuous 9-point isotropic Gaussian low-pass filter keyed strictly by (wx, wy),
-            # eliminating sawtooth ridge-crest aliasing while keeping all shared tile seams bit-exact.
-            diag_r = filt_r * 0.7071067811865476
-            z_e = _eval_raw_elevation(wx + filt_r, wy, include_tuck=include_tuck, apply_strata=apply_strata)[0]
-            z_w = _eval_raw_elevation(wx - filt_r, wy, include_tuck=include_tuck, apply_strata=apply_strata)[0]
-            z_n = _eval_raw_elevation(wx, wy + filt_r, include_tuck=include_tuck, apply_strata=apply_strata)[0]
-            z_s = _eval_raw_elevation(wx, wy - filt_r, include_tuck=include_tuck, apply_strata=apply_strata)[0]
-            z_ne = _eval_raw_elevation(wx + diag_r, wy + diag_r, include_tuck=include_tuck, apply_strata=apply_strata)[0]
-            z_nw = _eval_raw_elevation(wx - diag_r, wy + diag_r, include_tuck=include_tuck, apply_strata=apply_strata)[0]
-            z_se = _eval_raw_elevation(wx + diag_r, wy - diag_r, include_tuck=include_tuck, apply_strata=apply_strata)[0]
-            z_sw = _eval_raw_elevation(wx - diag_r, wy - diag_r, include_tuck=include_tuck, apply_strata=apply_strata)[0]
-            z_smooth = (
-                0.24 * z
-                + 0.125 * (z_e + z_w + z_n + z_s)
-                + 0.065 * (z_ne + z_nw + z_se + z_sw)
+            # batched in one vectorized evaluation over active vertices only so seams stay bit-exact.
+            wx_f = wx[need_filt]
+            wy_f = wy[need_filt]
+            fr = filt_r[need_filt]
+            diag_r = fr * 0.7071067811865476
+            nb_x = np.stack(
+                (wx_f + fr, wx_f - fr, wx_f, wx_f, wx_f + diag_r, wx_f - diag_r, wx_f + diag_r, wx_f - diag_r),
+                axis=0,
             )
-            blend = _smoothstep((filt_r - 8.0) / 140.0)
-            z = z * (1.0 - blend) + z_smooth * blend
+            nb_y = np.stack(
+                (wy_f, wy_f, wy_f + fr, wy_f - fr, wy_f + diag_r, wy_f + diag_r, wy_f - diag_r, wy_f - diag_r),
+                axis=0,
+            )
+            z_nb = _eval_raw_elevation(nb_x, nb_y, include_tuck=include_tuck, apply_strata=apply_strata)[0]
+            z_f = z[need_filt]
+            z_smooth = (
+                0.24 * z_f
+                + 0.125 * (z_nb[0] + z_nb[1] + z_nb[2] + z_nb[3])
+                + 0.065 * (z_nb[4] + z_nb[5] + z_nb[6] + z_nb[7])
+            )
+            blend = _smoothstep((fr - 8.0) / 140.0)
+            z = z.copy()
+            z[need_filt] = z_f * (1.0 - blend) + z_smooth * blend
             if open_sea_set and water_level_hu is not None and len(open_sea_set) < 4:
                 z = np.where(sea_w >= 0.90, np.minimum(z, float(water_level_hu) - 12.0), z)
         return z, rise, ridged_mf, ridged_crag, valley, n_detail, sea_w, high_cliff_w
@@ -1129,11 +1176,10 @@ def _build_ring_eval_context(
         wx: np.ndarray, wy: np.ndarray, *, step: float = 224.0, apply_strata: bool = True
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         eff_step = np.maximum(float(step), _peak_round_radius(wx, wy) * 0.65)
-        zc = _eval_raw_elevation(wx, wy, include_tuck=False, apply_strata=apply_strata)[0]
-        zx1 = _eval_raw_elevation(wx + eff_step, wy, include_tuck=False, apply_strata=apply_strata)[0]
-        zx0 = _eval_raw_elevation(wx - eff_step, wy, include_tuck=False, apply_strata=apply_strata)[0]
-        zy1 = _eval_raw_elevation(wx, wy + eff_step, include_tuck=False, apply_strata=apply_strata)[0]
-        zy0 = _eval_raw_elevation(wx, wy - eff_step, include_tuck=False, apply_strata=apply_strata)[0]
+        st_x = np.stack((wx, wx + eff_step, wx - eff_step, wx, wx), axis=0)
+        st_y = np.stack((wy, wy, wy, wy + eff_step, wy - eff_step), axis=0)
+        z_st = _eval_raw_elevation(st_x, st_y, include_tuck=False, apply_strata=apply_strata)[0]
+        zc, zx1, zx0, zy1, zy0 = z_st[0], z_st[1], z_st[2], z_st[3], z_st[4]
         gx = (zx1 - zx0) / (2.0 * eff_step)
         gy = (zy1 - zy0) / (2.0 * eff_step)
         laplacian = (zx1 + zx0 + zy1 + zy0 - 4.0 * zc) / (eff_step * eff_step)
@@ -1146,21 +1192,68 @@ def _build_ring_eval_context(
     def eval_convexity_hu(wx: np.ndarray, wy: np.ndarray, *, step: float) -> np.ndarray:
         """Positive = convex ridge crest / peak above neighbors; negative = concave basin/valley."""
 
-        zc = eval_elevation(wx, wy, include_tuck=False)[0]
-        zx1 = eval_elevation(wx + step, wy, include_tuck=False)[0]
-        zx0 = eval_elevation(wx - step, wy, include_tuck=False)[0]
-        zy1 = eval_elevation(wx, wy + step, include_tuck=False)[0]
-        zy0 = eval_elevation(wx, wy - step, include_tuck=False)[0]
-        return zc - 0.25 * (zx1 + zx0 + zy1 + zy0)
+        st_x = np.stack((wx, wx + step, wx - step, wx, wx), axis=0)
+        st_y = np.stack((wy, wy, wy, wy + step, wy - step), axis=0)
+        z_st = eval_elevation(st_x, st_y, include_tuck=False)[0]
+        return z_st[0] - 0.25 * (z_st[1] + z_st[2] + z_st[3] + z_st[4])
 
-    def eval_elevation_alpha_and_normals(
+    def eval_convexity_pair(
+        wx: np.ndarray, wy: np.ndarray, *, step1: float, step2: float
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Evaluate two convexity radii in a single batched ``eval_elevation`` pass."""
+
+        st_x = np.stack(
+            (wx, wx + step1, wx - step1, wx, wx, wx + step2, wx - step2, wx, wx),
+            axis=0,
+        )
+        st_y = np.stack(
+            (wy, wy, wy, wy + step1, wy - step1, wy, wy, wy + step2, wy - step2),
+            axis=0,
+        )
+        z_st = eval_elevation(st_x, st_y, include_tuck=False)[0]
+        zc = z_st[0]
+        c1 = zc - 0.25 * (z_st[1] + z_st[2] + z_st[3] + z_st[4])
+        c2 = zc - 0.25 * (z_st[5] + z_st[6] + z_st[7] + z_st[8])
+        return c1, c2
+
+    def _eval_surface_bundle(
         wx: np.ndarray, wy: np.ndarray, *, grad_step: float = 224.0
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         z, _rise, ridged, ridged_crag, valley, n_detail, sea_w, high_cliff_w = eval_elevation(wx, wy)
-        gx, gy, laplacian = eval_gradient_and_curvature(wx, wy, step=grad_step, apply_strata=True)
-        # Also evaluate un-stratified macro slope so sedimentary terrace ledges keep crisp 3D
-        # lighting normals WITHOUT painting horizontal green grass zebra stripes on every ledge!
-        gx_m, gy_m, lap_m = eval_gradient_and_curvature(wx, wy, step=max(grad_step, 320.0), apply_strata=False)
+        # Share the expensive multi-octave noise evaluation between stratified detail gradient
+        # and un-stratified macro gradient wherever their effective stencil steps coincide (~75%+ of ring).
+        r_round_65 = _peak_round_radius(wx, wy) * 0.65
+        eff_d = np.maximum(float(grad_step), r_round_65)
+        macro_floor = max(float(grad_step), 320.0)
+        eff_m = np.maximum(macro_floor, r_round_65)
+
+        st_x = np.stack((wx, wx + eff_d, wx - eff_d, wx, wx), axis=0)
+        st_y = np.stack((wy, wy, wy, wy + eff_d, wy - eff_d), axis=0)
+        raw_both = _eval_raw_elevation(st_x, st_y, include_tuck=False, apply_strata=True, return_unstratified=True)
+        z_st = raw_both[0]
+        z_un = raw_both[1]
+        gx = (z_st[1] - z_st[2]) / (2.0 * eff_d)
+        gy = (z_st[3] - z_st[4]) / (2.0 * eff_d)
+        laplacian = (z_st[1] + z_st[2] + z_st[3] + z_st[4] - 4.0 * z_st[0]) / (eff_d * eff_d)
+
+        gx_m = (z_un[1] - z_un[2]) / (2.0 * eff_d)
+        gy_m = (z_un[3] - z_un[4]) / (2.0 * eff_d)
+        lap_m = (z_un[1] + z_un[2] + z_un[3] + z_un[4] - 4.0 * z_un[0]) / (eff_d * eff_d)
+        diff_step = eff_m > eff_d
+        if np.any(diff_step):
+            wx_m = wx[diff_step]
+            wy_m = wy[diff_step]
+            em = eff_m[diff_step]
+            st_xm = np.stack((wx_m + em, wx_m - em, wx_m, wx_m), axis=0)
+            st_ym = np.stack((wy_m, wy_m, wy_m + em, wy_m - em), axis=0)
+            zm_nb = _eval_raw_elevation(st_xm, st_ym, include_tuck=False, apply_strata=False)[0]
+            zc_m = z_un[0][diff_step]
+            gx_m = gx_m.copy()
+            gy_m = gy_m.copy()
+            lap_m = lap_m.copy()
+            gx_m[diff_step] = (zm_nb[0] - zm_nb[1]) / (2.0 * em)
+            gy_m[diff_step] = (zm_nb[2] - zm_nb[3]) / (2.0 * em)
+            lap_m[diff_step] = (zm_nb[0] + zm_nb[1] + zm_nb[2] + zm_nb[3] - 4.0 * zc_m) / (em * em)
         slope_deg_detail = np.degrees(np.arctan(np.hypot(gx, gy)))
         slope_deg_macro = np.degrees(np.arctan(np.hypot(gx_m, gy_m)))
         slope_deg = np.maximum(slope_deg_macro, 0.72 * slope_deg_detail)
@@ -1240,7 +1333,19 @@ def _build_ring_eval_context(
                 tuck_inside = (inward_depth >= tuck_thresh).astype(np.float64) * (1.0 - valley)
             rock_factor = np.maximum(tuck_inside, terrain_rock)
         alpha = np.round(np.clip(rock_factor, 0.0, 1.0) * 255.0).astype(np.uint8)
+        return z, alpha, normals, valley, sea_w, slope_deg_detail
+
+    def eval_elevation_alpha_and_normals(
+        wx: np.ndarray, wy: np.ndarray, *, grad_step: float = 224.0
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        z, alpha, normals, _valley, _sea_w, _slope_deg_detail = _eval_surface_bundle(wx, wy, grad_step=grad_step)
         return z, alpha, normals
+
+    def eval_tree_site_metrics(
+        wx: np.ndarray, wy: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        z, alpha, _normals, valley, sea_w, slope_deg_detail = _eval_surface_bundle(wx, wy, grad_step=224.0)
+        return z, valley, sea_w, alpha, slope_deg_detail
 
     return _RingEvalContext(
         half_x=half_x,
@@ -1260,6 +1365,8 @@ def _build_ring_eval_context(
         eval_slope_degrees=eval_slope_degrees,
         eval_convexity_hu=eval_convexity_hu,
         eval_elevation_alpha_and_normals=eval_elevation_alpha_and_normals,
+        eval_tree_site_metrics=eval_tree_site_metrics,
+        eval_convexity_pair=eval_convexity_pair,
     )
 
 
@@ -1627,11 +1734,8 @@ def _generate_clustered_skybox_trees(
 
     sx = np.array([p[0] for p in seed_xy], dtype=np.float64)
     sy = np.array([p[1] for p in seed_xy], dtype=np.float64)
-    sz, _rise, _rmf, _rcrag, sval, _ndet, ssea, _shc = ctx.eval_elevation(sx, sy)
-    _sz2, salpha, _snorm = ctx.eval_elevation_alpha_and_normals(sx, sy)
-    sslope = ctx.eval_slope_degrees(sx, sy)
-    sconv = ctx.eval_convexity_hu(sx, sy, step=384.0)
-    sconv_mid = ctx.eval_convexity_hu(sx, sy, step=768.0)
+    sz, sval, ssea, salpha, sslope = ctx.eval_tree_site_metrics(sx, sy)
+    sconv, sconv_mid = ctx.eval_convexity_pair(sx, sy, step1=384.0, step2=768.0)
 
     # Prefer sheltered valley pockets, vista margins, and concave woodland foothills (NOT open flat lawns or peaks).
     # Forest-edge affinity peaks around gentle-to-moderate slopes (5..16 deg) or inside concave hollows/valleys.
@@ -1712,24 +1816,19 @@ def _generate_clustered_skybox_trees(
 
     cx = np.array(cand_x, dtype=np.float64)
     cy = np.array(cand_y, dtype=np.float64)
-    cz, _r, _rmf, _rcr, _val, _nd, csea, _hc = ctx.eval_elevation(cx, cy)
-    _cz2, calpha, _cnorm = ctx.eval_elevation_alpha_and_normals(cx, cy)
-    cslope = ctx.eval_slope_degrees(cx, cy)
-    cconv_near = ctx.eval_convexity_hu(cx, cy, step=384.0)
-    cconv_mid = ctx.eval_convexity_hu(cx, cy, step=768.0)
+    cz, _cval, csea, calpha, cslope = ctx.eval_tree_site_metrics(cx, cy)
+    cconv_near, cconv_mid = ctx.eval_convexity_pair(cx, cy, step1=384.0, step2=768.0)
 
-    # Also verify against the discrete 5x5 tile surface so 100% of placed trees pass filter_skybox_props.
+    # Also verify against the discrete 5x5 tile surface in a single batched lookup so 100% of placed trees pass filter_skybox_props.
     h1 = 384.0
     h2 = 768.0
-    dz_c = ring_geom.sample_heights(cx, cy)
-    dz_xp1 = ring_geom.sample_heights(cx + h1, cy)
-    dz_xm1 = ring_geom.sample_heights(cx - h1, cy)
-    dz_yp1 = ring_geom.sample_heights(cx, cy + h1)
-    dz_ym1 = ring_geom.sample_heights(cx, cy - h1)
-    dz_xp2 = ring_geom.sample_heights(cx + h2, cy)
-    dz_xm2 = ring_geom.sample_heights(cx - h2, cy)
-    dz_yp2 = ring_geom.sample_heights(cx, cy + h2)
-    dz_ym2 = ring_geom.sample_heights(cx, cy - h2)
+    dz_all = ring_geom.sample_heights(
+        np.stack((cx, cx + h1, cx - h1, cx, cx, cx + h2, cx - h2, cx, cx), axis=0),
+        np.stack((cy, cy, cy, cy + h1, cy - h1, cy, cy, cy + h2, cy - h2), axis=0),
+    )
+    dz_c, dz_xp1, dz_xm1, dz_yp1, dz_ym1, dz_xp2, dz_xm2, dz_yp2, dz_ym2 = (
+        dz_all[0], dz_all[1], dz_all[2], dz_all[3], dz_all[4], dz_all[5], dz_all[6], dz_all[7], dz_all[8]
+    )
     disc_gx = (dz_xp1 - dz_xm1) / (2.0 * h1)
     disc_gy = (dz_yp1 - dz_ym1) / (2.0 * h1)
     disc_slope = np.degrees(np.arctan(np.hypot(disc_gx, disc_gy)))
@@ -1738,10 +1837,11 @@ def _generate_clustered_skybox_trees(
 
     if wl is not None:
         # Strict shoreline clearance: center AND all 4 surrounding probes strictly dry above water!
-        nbr_min_z = np.minimum(
-            np.minimum(ctx.eval_elevation(cx + 256.0, cy)[0], ctx.eval_elevation(cx - 256.0, cy)[0]),
-            np.minimum(ctx.eval_elevation(cx, cy + 256.0)[0], ctx.eval_elevation(cx, cy - 256.0)[0]),
-        )
+        probe_z = ctx.eval_elevation(
+            np.stack((cx + 256.0, cx - 256.0, cx, cx), axis=0),
+            np.stack((cy, cy, cy + 256.0, cy - 256.0), axis=0),
+        )[0]
+        nbr_min_z = np.minimum(np.minimum(probe_z[0], probe_z[1]), np.minimum(probe_z[2], probe_z[3]))
     else:
         nbr_min_z = cz
 

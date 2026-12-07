@@ -13,9 +13,11 @@ Supplies everything the OpenGL 3.3 Core viewport needs to look like the compiled
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 import math
 from pathlib import Path
+from threading import Lock
 
 import numpy as np
 
@@ -257,6 +259,18 @@ def _load_texture_slot(
     return TerrainTextureSlot(rgb=rgb, uv_per_hu=uv_per_hu, seamless=seamless, normal_rgb=normal_rgb)
 
 
+_BLEND_SLOTS_CACHE_LOCK = Lock()
+_BLEND_SLOTS_CACHE: OrderedDict[
+    tuple[object, ...],
+    tuple[TextureSource, tuple[TerrainTextureSlot, TerrainTextureSlot] | None],
+] = OrderedDict()
+_BLEND_SLOTS_CACHE_MAX = 32
+
+_TRACK_OVERLAY_CACHE_LOCK = Lock()
+_TRACK_OVERLAY_CACHE: OrderedDict[tuple[object, ...], tuple[TextureSource, np.ndarray]] = OrderedDict()
+_TRACK_OVERLAY_CACHE_MAX = 4
+
+
 def _load_blend_slots(
     textures: TextureSource,
     material_name: str,
@@ -266,6 +280,12 @@ def _load_blend_slots(
     mat: BlendMaterial | None = textures.material(material_name)
     if mat is None:
         return None
+    cache_key = (id(textures), mat, int(max_size))
+    with _BLEND_SLOTS_CACHE_LOCK:
+        hit = _BLEND_SLOTS_CACHE.get(cache_key)
+        if hit is not None and hit[0] is textures:
+            _BLEND_SLOTS_CACHE.move_to_end(cache_key)
+            return hit[1]
     slot0 = _load_texture_slot(
         textures,
         mat.base,
@@ -276,20 +296,27 @@ def _load_blend_slots(
         max_size=max_size,
     )
     if slot0 is None:
-        return None
-    if mat.base2:
-        slot1 = _load_texture_slot(
-            textures,
-            mat.base2,
-            transform_scale=mat.scale2,
-            seamless_scale=mat.seamless_scale,
-            bumpmap_name=mat.bumpmap2,
-            ssbump=mat.ssbump,
-            max_size=max_size,
-        )
+        result = None
     else:
-        slot1 = slot0
-    return slot0, (slot1 if slot1 is not None else slot0)
+        if mat.base2:
+            slot1 = _load_texture_slot(
+                textures,
+                mat.base2,
+                transform_scale=mat.scale2,
+                seamless_scale=mat.seamless_scale,
+                bumpmap_name=mat.bumpmap2,
+                ssbump=mat.ssbump,
+                max_size=max_size,
+            )
+        else:
+            slot1 = slot0
+        result = (slot0, (slot1 if slot1 is not None else slot0))
+    with _BLEND_SLOTS_CACHE_LOCK:
+        _BLEND_SLOTS_CACHE[cache_key] = (textures, result)
+        _BLEND_SLOTS_CACHE.move_to_end(cache_key)
+        while len(_BLEND_SLOTS_CACHE) > _BLEND_SLOTS_CACHE_MAX:
+            _BLEND_SLOTS_CACHE.popitem(last=False)
+    return result
 
 
 def _render_track_overlay_rgba(
@@ -302,24 +329,53 @@ def _render_track_overlay_rgba(
 ) -> np.ndarray:
     """Render road track decals into a transparent north-up RGBA uint8 texture."""
 
+    track_key = (
+        id(textures),
+        int(rows),
+        int(cols),
+        float(field.world_width_hu),
+        float(field.world_height_hu),
+        state.seed,
+        state.be_base,
+        state.nf_base,
+        state.resources,
+        state.junctions,
+        state.routes,
+        state.terrain_settings.style,
+        state.terrain_settings.route_track_width_hu,
+        state.textures,
+    )
+    with _TRACK_OVERLAY_CACHE_LOCK:
+        hit = _TRACK_OVERLAY_CACHE.get(track_key)
+        if hit is not None and hit[0] is textures:
+            _TRACK_OVERLAY_CACHE.move_to_end(track_key)
+            return hit[1]
+    out = _compute_track_overlay_rgba(state, field, textures, rows=rows, cols=cols)
+    with _TRACK_OVERLAY_CACHE_LOCK:
+        _TRACK_OVERLAY_CACHE[track_key] = (textures, out)
+        _TRACK_OVERLAY_CACHE.move_to_end(track_key)
+        while len(_TRACK_OVERLAY_CACHE) > _TRACK_OVERLAY_CACHE_MAX:
+            _TRACK_OVERLAY_CACHE.popitem(last=False)
+    return out
+
+
+def _compute_track_overlay_rgba(
+    state: ProjectState,
+    field: HeightField,
+    textures: TextureSource,
+    *,
+    rows: int,
+    cols: int,
+) -> np.ndarray:
     out = np.zeros((rows, cols, 4), dtype=np.uint8)
     track_width, track_main_only = effective_track_options(state)
     if track_width <= 0.0:
         return out
 
-    from core import BUILTIN_TEXTURE_PRESETS, TerrainStyle
+    from core import implicit_biome_preset
 
-    implicit_track = None
-    if state.textures is None and state.terrain_settings.style in (
-        TerrainStyle.COAST,
-        TerrainStyle.ISLANDS,
-        TerrainStyle.HIGHLANDS,
-        TerrainStyle.MESA,
-    ):
-        lprof = landscape_profile(state.terrain_settings.style)
-        preset = next((p for p in BUILTIN_TEXTURE_PRESETS if p.key == lprof.default_texture_preset), None)
-        if preset is not None:
-            implicit_track = preset.slots.track_overlay_material
+    implicit_preset = implicit_biome_preset(state.terrain_settings.style, state.textures)
+    implicit_track = implicit_preset.slots.track_overlay_material if implicit_preset is not None else None
     track_material = (
         state.textures.slots.track_overlay_material
         if state.textures is not None and state.textures.slots.track_overlay_material
@@ -557,11 +613,11 @@ def build_splat_rgba(
     if extra_paint_strokes:
         from dataclasses import replace as _dc_replace
 
-        base_state = (
-            _dc_replace(state, textures=_dc_replace(state.textures, paint_strokes=()))
-            if state.textures is not None and state.textures.paint_strokes
-            else state
-        )
+        if state.textures is not None and state.textures.paint_strokes:
+            stripped = _dc_replace(state.textures, paint_strokes=())
+            base_state = _dc_replace(state, textures=None if stripped.is_empty() else stripped)
+        else:
+            base_state = state
         base_surface = starter_surface(base_state, field, profile)
         combined = (state.textures.paint_strokes if state.textures is not None else ()) + tuple(extra_paint_strokes)
         return build_splat_rgba_from_surface(
@@ -607,8 +663,13 @@ def build_terrain_gpu_assets(
     path_slot1: TerrainTextureSlot | None = None
     fallback_path_material = surface.path_material
     if fallback_path_material is None:
+        from core import implicit_biome_preset
+
+        implicit_preset = implicit_biome_preset(state.terrain_settings.style, state.textures)
         if state.textures is not None and state.textures.slots.path_material is not None:
             fallback_path_material = state.textures.slots.path_material
+        elif implicit_preset is not None and implicit_preset.slots.path_material is not None:
+            fallback_path_material = implicit_preset.slots.path_material
         elif surface.water_level_hu is not None:
             from .terrain_materials import SEAMLESS_COAST_SAND_GRASS_MATERIAL
 
