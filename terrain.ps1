@@ -81,7 +81,7 @@ try {
         Write-Host "Venv exists: $(Test-Path $VenvPython)"
         Invoke-Py -PyCmd $py -Arguments @("--version")
         Invoke-Py -PyCmd $py -Arguments @("-m", "tools.release_info")
-        Invoke-Py -PyCmd $py -Arguments @("-c", "import importlib, sys; mods=('PySide6','PIL','numpy','srctools','ui'); bad=[]; [bad.append(m) for m in mods if importlib.util.find_spec(m) is None]; print('Runtime modules:', 'OK' if not bad else 'MISSING: ' + ', '.join(bad)); sys.exit(0 if not bad else 1)")
+        Invoke-Py -PyCmd $py -Arguments @("-c", "import sys; from tools.v2_environment import collect_report; r = collect_report(); bad = [m['name'] + ':' + m['status'].upper() for m in r['imports'] if m['status'] != 'ok']; print('Python policy:', 'OK (>=' + r['minimum_python'] + ')' if r['python_compatible'] else 'INCOMPATIBLE (requires >=' + r['minimum_python'] + ')'); print('Runtime modules:', 'OK' if not bad else ', '.join(bad)); sys.exit(0 if r['healthy'] else 1)")
         exit 0
     }
 

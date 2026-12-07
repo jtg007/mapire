@@ -14,12 +14,12 @@ import sys
 from typing import Dict, Iterable, List, Optional, Tuple
 
 
-MIN_PYTHON: Tuple[int, int] = (3, 10)
+MIN_PYTHON: Tuple[int, int] = (3, 11)
 
 # These are the actual imports checked by the V2 health contract.  The
 # dependency declaration remains the source of truth for the complete package
 # set; only the one non-identical import/package name is mapped here.
-RUNTIME_IMPORTS: Tuple[str, ...] = ("PySide6", "PIL", "numpy", "ui")
+RUNTIME_IMPORTS: Tuple[str, ...] = ("PySide6", "PIL", "numpy", "srctools", "ui")
 IMPORT_PACKAGE_OVERRIDES = {"PIL": "Pillow"}
 
 

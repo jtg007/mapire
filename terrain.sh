@@ -75,6 +75,7 @@ V2_PROJECT_ENV_STATE="missing"
 V2_SELECTED_PYTHON="$VENV_PYTHON"
 V2_PYTHON_VERSION="unavailable"
 V2_PYTHON_COMPATIBLE="unknown"
+V2_MINIMUM_PYTHON="3.11"
 V2_PROBE_ERROR=""
 V2_MISSING_MODULES=()
 V2_BROKEN_MODULES=()
@@ -232,6 +233,7 @@ reset_v2_probe_state() {
     V2_SELECTED_PYTHON="$VENV_PYTHON"
     V2_PYTHON_VERSION="unavailable"
     V2_PYTHON_COMPATIBLE="unknown"
+    V2_MINIMUM_PYTHON="3.11"
     V2_PROBE_ERROR=""
     V2_MISSING_MODULES=()
     V2_BROKEN_MODULES=()
@@ -264,6 +266,9 @@ collect_v2_probe() {
                 ;;
             python_compatible)
                 V2_PYTHON_COMPATIBLE="$field_one"
+                ;;
+            minimum_python)
+                V2_MINIMUM_PYTHON="$field_one"
                 ;;
             import)
                 V2_IMPORT_STATUS["$field_one"]="$field_four"
@@ -362,11 +367,11 @@ print_v2_environment_report() {
         fi
     fi
     if [ "$V2_PYTHON_COMPATIBLE" = "no" ]; then
-        printf '  compatibility: incompatible (the repository uses Python 3.10+ syntax)\n'
+        printf '  compatibility: incompatible (the repository requires Python %s+)\n' "$V2_MINIMUM_PYTHON"
     elif [ "$V2_PYTHON_COMPATIBLE" = "yes" ]; then
-        printf '  compatibility: compatible; policy is Python 3.10+ syntax\n'
+        printf '  compatibility: compatible; policy is Python %s+ syntax\n' "$V2_MINIMUM_PYTHON"
     else
-        printf '  compatibility policy: Python 3.10+ syntax; current baseline verified on Python 3.14.7\n'
+        printf '  compatibility policy: Python %s+ syntax; current baseline verified on Python 3.14\n' "$V2_MINIMUM_PYTHON"
     fi
     printf '\n'
 
@@ -374,6 +379,7 @@ print_v2_environment_report() {
     print_import_status "PySide6"
     print_import_status "PIL"
     print_import_status "numpy"
+    print_import_status "srctools"
     printf '\nV2 import:\n'
     print_import_status "ui"
     if [ -n "$V2_PROBE_ERROR" ]; then
@@ -388,6 +394,8 @@ print_v2_environment_report() {
         printf '  Project environment is missing.\n'
     elif [ "$environment_state" = "unusable" ]; then
         printf '  Project environment Python is unusable.\n'
+    elif [ "$V2_PYTHON_COMPATIBLE" = "no" ]; then
+        printf '  Project environment Python is too old (requires Python %s+).\n' "$V2_MINIMUM_PYTHON"
     elif [ ${#V2_MISSING_MODULES[@]} -gt 0 ]; then
         printf '  Environment requires repair.\n'
     elif [ ${#V2_BROKEN_MODULES[@]} -gt 0 ] || [ -n "$V2_PROBE_ERROR" ]; then
@@ -401,7 +409,7 @@ print_v2_environment_report() {
         printf '  ./terrain.sh --gui\n'
     elif [ "$environment_state" = "missing" ]; then
         printf '  ./terrain.sh --setup-v2\n'
-    elif [ "$environment_state" = "unusable" ]; then
+    elif [ "$environment_state" = "unusable" ] || [ "$V2_PYTHON_COMPATIBLE" = "no" ]; then
         printf '  ./terrain.sh --recreate-v2  (explicit replacement)\n'
     else
         printf '  ./terrain.sh --repair-v2\n'
@@ -908,8 +916,8 @@ show_help() {
     
     echo -e "${BOLD}Requirements:${NC}"
     echo -e "  ${DIM}• $(release_metadata_value product_name)${NC}"
-    echo -e "  ${DIM}• Python 3.10+ syntax; Python 3.14.7 is verified for the current baseline${NC}"
-    echo -e "  ${DIM}• V2 runtime: PySide6, Pillow, NumPy (installed by --setup-v2)${NC}"
+    echo -e "  ${DIM}• Python 3.11+ syntax; Python 3.14 is verified for the current baseline${NC}"
+    echo -e "  ${DIM}• V2 runtime: PySide6, Pillow, NumPy, srctools (installed by --setup-v2)${NC}"
     echo -e "  ${DIM}• Wine/Proton and VBSP are optional and only needed for compile workflows${NC}"
     echo -e "  ${DIM}• X11/Wayland display server (for GUI)${NC}"
     echo ""

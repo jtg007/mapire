@@ -56,7 +56,7 @@ emit_import() {
     elif state_has "$label"; then
         status="missing"
         detail="No module named '$import_name'"
-    elif [ "$label" = "ui" ] && { state_has PySide6 || state_has PIL || state_has numpy; }; then
+    elif [ "$label" = "ui" ] && { state_has PySide6 || state_has PIL || state_has numpy || state_has srctools; }; then
         status="broken"
         detail="nested V2 dependency import failed"
     elif [ "$package_name" != "project module" ]; then
@@ -85,10 +85,11 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "tools.v2_environment" ]; then
     else
         printf 'python_compatible\tyes\n'
     fi
-    printf 'minimum_python\t3.10\n'
+    printf 'minimum_python\t3.11\n'
     emit_import PySide6 PySide6 PySide6
     emit_import PIL PIL Pillow
     emit_import numpy numpy numpy
+    emit_import srctools srctools srctools
     emit_import ui ui 'project module'
     if [ "$(state_value health)" = "healthy" ]; then
         printf 'healthy\tyes\n'
@@ -251,9 +252,11 @@ def test_doctor_healthy_environment_reports_interpreter_imports_and_is_read_only
     assert result.returncode == 0
     assert str(Path(context["venv"]) / "bin" / "python") in result.stdout
     assert "Python 3.14.7" in result.stdout
+    assert "Python 3.11+" in result.stdout
     assert "PySide6: OK" in result.stdout
     assert "PIL: OK (package: Pillow" in result.stdout
     assert "numpy: OK" in result.stdout
+    assert "srctools: OK (package: srctools" in result.stdout
     assert "ui: OK" in result.stdout
     assert "Environment is healthy" in result.stdout
     assert _events(context) == ""
@@ -267,6 +270,7 @@ def test_doctor_healthy_environment_reports_interpreter_imports_and_is_read_only
         ("PySide6", "PySide6: MISSING (package: PySide6"),
         ("PIL", "PIL: MISSING (package: Pillow"),
         ("numpy", "numpy: MISSING (package: numpy"),
+        ("srctools", "srctools: MISSING (package: srctools"),
     ],
 )
 def test_doctor_reports_exact_missing_runtime_modules(tmp_path: Path, missing: str, expected: str) -> None:
@@ -302,6 +306,23 @@ def test_doctor_lists_several_missing_modules_and_broken_imports_separately(tmp_
     assert "PIL: BROKEN" in broken_result.stdout
     assert "import failed: shared library or ABI failure" in broken_result.stdout
     assert "PIL: MISSING" not in broken_result.stdout
+
+
+def test_doctor_reports_incompatible_python_below_3_11(tmp_path: Path) -> None:
+    context = _context(
+        tmp_path,
+        values={"version": "3.10.14", "compatible": "no", "health": "unhealthy"},
+        with_venv=True,
+    )
+
+    result = _run(context, "--doctor")
+
+    assert result.returncode != 0
+    assert "Python 3.10.14" in result.stdout
+    assert "incompatible (the repository requires Python 3.11+)" in result.stdout
+    assert "requires Python 3.11+" in result.stdout
+    assert "./terrain.sh --recreate-v2" in result.stdout
+    assert _events(context) == ""
 
 
 def test_missing_environment_is_reported_without_mutation_or_hidden_global_fallback(tmp_path: Path) -> None:
@@ -470,6 +491,10 @@ def test_runtime_dependency_source_contains_only_actual_v2_packages() -> None:
     assert "vmflib" not in V2_REQUIREMENTS.read_text(encoding="utf-8")
     assert "pyqtgraph" not in V2_REQUIREMENTS.read_text(encoding="utf-8")
     assert "RUNTIME_IMPORTS" in V2_PROBE.read_text(encoding="utf-8")
+    from tools.v2_environment import MIN_PYTHON, RUNTIME_IMPORTS
+
+    assert MIN_PYTHON == (3, 11)
+    assert set(RUNTIME_IMPORTS) == {"PySide6", "PIL", "numpy", "srctools", "ui"}
 
 
 def test_documented_v2_entrypoints_are_explicit() -> None:

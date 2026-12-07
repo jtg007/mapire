@@ -661,10 +661,11 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "tools.v2_environment" ]; then
     printf 'interpreter\t%s\n' "$0"
     printf 'python_version\t%s\n' "$(state_value version)"
     printf 'python_compatible\tyes\n'
-    printf 'minimum_python\t3.10\n'
+    printf 'minimum_python\t3.11\n'
     emit_import PySide6 PySide6 PySide6
     emit_import PIL PIL Pillow
     emit_import numpy numpy numpy
+    emit_import srctools srctools srctools
     emit_import ui ui 'project module'
     if [ "$(state_value health)" = "healthy" ]; then
         printf 'healthy\tyes\n'
