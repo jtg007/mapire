@@ -40,8 +40,38 @@ Die aktive V2-Architektur (`core/`, `source/`, `ui/`, `tools/`) sowie das komple
 
 ## Nächster Schwerpunkt: Offenes Feature-Backlog
 
-Nach Abschluss der Architektur-Stabilisierung steht das offene Feature-Backlog aus [`TODO.md`](TODO.md) bereit:
+Nach Abschluss der Architektur-Stabilisierung steht als nächster Haupttrack das priorisierte **Editor-UX-, 3D-Qualitäts- & Empires-Regeltreue-Backlog (AP 9–14)** aus [`TODO.md`](TODO.md) bereit:
 
-1. **Mapire ↔ Blender Bridge + Blender MCP:** Cross-Platform-Pipeline (`.blend` → `.smd`/`.vtf`/`.vmt`/`.qc` → `studiomdl.exe` → `.mdl`) ohne externe Tools wie Crowbar/VTFEdit, über ein schlankes Service-Modul (`source/blender_bridge.py`), dünne CLI (`tools/compile_blender_prefab.py`) und Prefab-Dialog (`ui/blender_prefabs_dialog.py`).
-2. **AP 6 — `Coast House`-Prefab / Hütten-Set:** Platzierbares Gebäude-Prefab (vorzugsweise als erstes echtes Blender-`.mdl`-Prefab) inkl. Kollision, 3D-Vorschau, Minimap, VMF-Export und DX9-HDR-Prüfung.
-3. **Abschluss-QA & optionale Erweiterungen (AP 8):** Bot-Match / `check_nav` auf dem finalen Kartenstand sowie einzeln ziehbare Tracks `8a`–`8d` gemäß [`TODO.md`](TODO.md).
+**Empfohlene Umsetzungs-Reihenfolge:**
+`AP 9` → `AP 10 (10a+10c → 10b → 10d)` → `AP 11` → `AP 12` → `AP 13` → `AP 14`
+
+> **Verbindliche Architektur-Leitplanke für AP 9, 10, 11 & 13 (Gott-Klassen-Bremse für `ui/viewport_3d.py`):**
+> `ui/viewport_3d.py` (~7.700+ Zeilen) darf **netto NICHT wachsen** (**Zeilen-Ratsche nach unten** in `tests/test_core_boundaries.py` absichern). Neue 3D-Logik (inkrementeller Sculpt-Updater, 3D-Gizmos/Radius-Handles, gemeinsame 3D-Ghost-/Gizmo-Schicht & StudioMDL-Ghost-Renderer, Header-/Overlay-Logik) **muss** in fokussierte `ui/`-Teilmodule (`< 1.000` Zeilen) ausgelagert werden. Alle bestehenden Etappe-1–7c-Grenzen (`tests/test_core_boundaries.py`, 0 `source.*`-Imports in UI-Views, 0 Main-Thread-Disk-I/O, Struktur- vs. Verhaltensänderungen in getrennten Commits) gelten unverändert.
+>
+> **Workflow-Hinweis (`graphify` sinnvoll nutzen, wenn erforderlich):** Bei vorhandenem `graphify-out/graph.json` vor größeren Eingriffen oder Modul-Extraktionen (insb. rund um `ui/viewport_3d.py`, `core/props.py`, `core/empires_build_rules.py` und schichtübergreifende AP-Schnitte) gezielt `graphify` (`callers`, `callees`, `importers`, `affected`, `tests`, `outline`, `query`) sowie `graphify-out/GRAPH_REPORT.md` für Blast-Radius- und Abhängigkeits-Checks nutzen — für gezielte String-/Keyvalue-/Config-Suchen bleibt `rg` das direkte Mittel. Nach Abschluss von Code-Änderungen den Graph mit `graphify update .` (nach Doku-Änderungen mit `/graphify . --update`) aktuell halten.
+
+### Priorisierte Arbeitspakete & Etappen-Schnitte (AP 9–14)
+
+1. **AP 9 — 3D-Sculpt (Vorschau-Parität, Prop-Schutz & Performance):**
+   - Vorschau- vs. Commit-Höhenparität (`Preview = Export`) inkl. geprüfter 3D-Raycast-/Sculpt-Vorschau-Konsistenz bei aktivem `Elevation Scale > 1×`.
+   - Manuelle Props (`user_props` / `ProjectState.manual_props`) werden beim Sculpten **niemals gelöscht**, sondern inkl. `z_offset_hu` live re-grounded; gecachte prozedurale Basis-Props werden nicht map-weit über `propose_props()` neu ausgewürfelt, sondern nur lokal innerhalb der betroffenen Pinsel-AABB auf neue Z-Höhe und Steigung aktualisiert.
+   - Vom UI-Thread abgekoppelte Analysen/Minimaps laufen entprellt (debounced) im Hintergrund und werden vor jedem Export/Compile zwingend synchronisiert (**0 Risiko für veraltete Exporte**).
+2. **AP 10 — Basen, Pads & Starter-Gebäude (3 getrennte Git-Checkpoints):**
+   - **Checkpoint 1 (`10a + 10c`):** Base-Höhe standardmäßig `auto` / terrain-adaptiv (dynamisch aus Roh-Terrain am Base-Zentrum ermittelt, bei aktiver Symmetrie für NF/BE gemittelt → keine neuen Krater/Türme bei späteren Seed-Wechseln; optionaler manueller Offset) + Undo/Redo-fähiges `RemoveBase` in 2D & 3D.
+   - **Checkpoint 2 (`10b`):** Zwei konzentrische Ringe in 2D & 3D (innen durchgezogen = 100 % flaches Bau-Pad; außen gestrichelt = realer harmonischer Glättungs-Auslauf `reach_scale`) + interaktive 2D/3D-Drag-Handles (Live-Preview beim Ziehen, Generator-Commit erst bei Mouse-Release).
+   - **Checkpoint 3 (`10d`):** Starter-Gebäude inkl. Command Vehicle (`emp_*_commander`) als einzeln selektierbare, bewegbare, drehbare und löschbare Einträge/Overrides in `ProjectState` (überleben Terrain-Regenerationen, respektieren aktive Symmetrie; gelöschter Commander erzeugt sauberen CV-losen Team-Export plus dezente Asymmetrie-Warnung bei einseitigem CV).
+3. **AP 11 — 3D-Prop-Placement mit echten StudioMDL-Ghosts (verzahnt mit `10d`):**
+   - Gemeinsame, schlanke 3D-Ghost-/Gizmo-Schicht (`< 1.000` Z.) für Gebäude-Manipulation (`10d`) und StudioMDL-Prop-Placement (AP 11).
+   - **0 VPK-/MDL-Disk-I/O in `mouseMoveEvent`:** Vorgeladener GPU-Ghost-Mesh-Cache über den bestehenden Async-Worker (`ui/vpk_asset_worker.py`), sofortige Wireframe-BBox während Nachladen und pro Frame ausschließlich Matrix-Updates inkl. Symmetrie-Ghosts.
+4. **AP 12 — Building Visualizer & Build-Areas (Konsolidierte Empires-Regeln):**
+   - Eine einzige Qt-freie Regel-Quelle `core/empires_build_rules.py` sowohl für `core/analysis/building_visualizer.py` als auch `core/analysis/build_areas.py` — inkl. Wasser-, Gebäude-/Prop-Kollision im prozeduralen Modus, 3D-BVH im VMF-Overlay-Modus und klarer Hinweis-Meldung für Refineries außerhalb von `emp_resource_point`.
+5. **AP 13 — Einheitliche Top-Leiste (2D & 3D) & ruhige Studio-Tokens:**
+   - Strenge, ruhige Studio-Design-Tokens (einheitliche Control-Höhe, ein einziger Button-/Segment-Stil für die gesamte Top-Leiste in 2D & 3D, keine Farbverläufe/Animationen/Übertreibung); `Overview ▾` entschlackt, `Elevation Scale` in `Overlays ▾` und aktive `Elevation Scale > 1×`-Warnpille setzt per Klick direkt auf `1×` zurück.
+6. **AP 14 — Minimap: Zoom & Pan (gepinnt & detached):**
+   - Interaktiver Mausrad-Zoom (`1.0×–8.0×`) & Ausschnitt-Pan in `MinimapPreviewWidget` (gepinnt & abgedockt) inkl. präziser Viewport-Navigation.
+
+### Weiteres Backlog (nach bzw. unabhängig von AP 9–14)
+
+- **Mapire ↔ Blender Bridge + Blender MCP:** Cross-Platform-Pipeline (`.blend` → `.smd`/`.vtf`/`.vmt`/`.qc` → `studiomdl.exe` → `.mdl`) ohne externe Tools wie Crowbar/VTFEdit, über ein schlankes Service-Modul (`source/blender_bridge.py`), dünne CLI (`tools/compile_blender_prefab.py`) und Prefab-Dialog (`ui/blender_prefabs_dialog.py`).
+- **AP 6 — `Coast House`-Prefab / Hütten-Set:** Platzierbares Gebäude-Prefab (vorzugsweise als erstes echtes Blender-`.mdl`-Prefab) inkl. Kollision, 3D-Vorschau, Minimap, VMF-Export und DX9-HDR-Prüfung.
+- **Abschluss-QA & optionale Erweiterungen (AP 7 / AP 8):** Bot-Match / `check_nav` auf dem finalen Kartenstand sowie einzeln ziehbare Tracks `8a`–`8d` gemäß [`TODO.md`](TODO.md).
