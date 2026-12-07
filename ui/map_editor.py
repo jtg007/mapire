@@ -78,6 +78,8 @@ from .prop_brush_tool import (
     selections_in_world_box,
     texture_paint_hex,
 )
+from .artillery_range_tool import ArtilleryRangeState, draw_artillery_range_2d
+from .building_visualizer_tool import BuildingVisualizerState, draw_building_visualizer_2d
 from .prop_picker_dialog import PropPickerDialog
 from .structure_tool import draw_structures_2d
 
@@ -203,6 +205,7 @@ class MapEditor(QWidget):
     """Render the controller state and turn mouse actions into core commands."""
 
     tool_changed = Signal(str)
+    tactical_overlays_changed = Signal()
     selection_changed = Signal(object)
     message = Signal(str)
     view_mode_changed = Signal(str)
@@ -402,6 +405,8 @@ class MapEditor(QWidget):
         self.tool_options_bar.propose_plots_requested.connect(self._propose_plots)
         self.tool_options_bar.prop_options_changed.connect(self._on_prop_options_changed)
         self.tool_options_bar.structure_settings_changed.connect(self._on_structure_options_changed)
+        self.tool_options_bar.building_visualizer_changed.connect(self._on_tactical_overlay_changed)
+        self.tool_options_bar.artillery_range_changed.connect(self._on_tactical_overlay_changed)
         self.tool_options_bar.prop_display_changed.connect(self.context_changed.emit)
         self.tool_options_bar.prop_picker_requested.connect(self._open_prop_picker_dialog)
         self.tool_options_bar.prop_tool_mode_changed.connect(self._on_prop_tool_mode_changed)
@@ -505,6 +510,65 @@ class MapEditor(QWidget):
         elif self.current_tool is EditorTool.PROP or (self.selection is not None and self.selection.kind is SelectionKind.PROP):
             self.tool_options_bar.rotate_prop_yaw(delta * 15.0)
             self.update()
+        elif self.current_tool is EditorTool.BUILDING_VISUALIZER:
+            self.tool_options_bar.building_visualizer_widget.rotate_yaw(delta * 15.0)
+            self.update()
+
+    @property
+    def building_visualizer_state(self) -> BuildingVisualizerState:
+        return self.tool_options_bar.building_visualizer_widget.state
+
+    @property
+    def artillery_range_state(self) -> ArtilleryRangeState:
+        return self.tool_options_bar.artillery_range_widget.state
+
+    def set_tactical_overlay_states(
+        self,
+        building_state: BuildingVisualizerState,
+        artillery_state: ArtilleryRangeState,
+    ) -> None:
+        self.tool_options_bar.building_visualizer_widget.set_state(building_state)
+        self.tool_options_bar.artillery_range_widget.set_state(artillery_state)
+        self.update()
+
+    def sync_tactical_overlay_widgets(self) -> None:
+        self.tool_options_bar.building_visualizer_widget.sync_from_state()
+        self.tool_options_bar.artillery_range_widget.sync_from_state()
+        self.update()
+
+    def _on_tactical_overlay_changed(self) -> None:
+        self.tactical_overlays_changed.emit()
+        self.context_changed.emit()
+        self.update()
+
+    def _press_building_visualizer(self, world: Point2D) -> None:
+        snapped = self._snap_world(self._limit_world(world))
+        bstate = self.building_visualizer_state
+        removed = bstate.unpin_near(snapped.x, snapped.y, max_dist_hu=240.0)
+        if removed is not None:
+            self.message.emit(f"Unpinned #{removed.pin_id} ({removed.faction.value} {removed.kind.value}).")
+        else:
+            pin = bstate.pin_at(snapped.x, snapped.y)
+            spec = bstate.current_spec
+            self.message.emit(
+                f"Pinned #{pin.pin_id} {spec.display_title} ({pin.yaw_degrees:.0f}°). Click near pin to remove."
+            )
+        self.tool_options_bar.building_visualizer_widget.sync_from_state()
+        self._on_tactical_overlay_changed()
+
+    def _press_artillery_range(self, world: Point2D) -> None:
+        pt = self._limit_world(world)
+        astate = self.artillery_range_state
+        removed = astate.unpin_near(pt.x, pt.y, max_dist_hu=340.0)
+        if removed is not None:
+            self.message.emit(f"Unpinned Artillery #{removed[0]}.")
+        else:
+            pin = astate.pin_at(pt.x, pt.y)
+            self.message.emit(
+                f"Pinned Artillery #{pin[0]} at ({pin[1]:.0f}, {pin[2]:.0f}). Click near pin to remove."
+            )
+        self.tool_options_bar.artillery_range_widget.sync_from_state()
+        self._on_tactical_overlay_changed()
 
     def _on_bend_radius_changed(self, _radius_hu: float) -> None:
         self._position_floating_controls()
@@ -1338,6 +1402,8 @@ class MapEditor(QWidget):
             EditorTool.SCULPT,
             EditorTool.TEXTURE_PAINT,
             EditorTool.MEASURE,
+            EditorTool.BUILDING_VISUALIZER,
+            EditorTool.ARTILLERY_RANGE,
         )
         if tool in cross_tools:
             self.setCursor(Qt.CursorShape.CrossCursor)
@@ -1570,6 +1636,28 @@ class MapEditor(QWidget):
                 extra = f" · {los}" if los else ""
                 return (tool, f"<b>Measured {m.distance_hu:,.0f} HU</b>{extra} · Drag again to re-measure · <b>Esc</b> clear".replace(",", " "), True)
             return (tool, "<b>Left-drag between 2 points</b> to measure distance, height change, slope &amp; line of sight", gesture)
+        if tool is EditorTool.BUILDING_VISUALIZER:
+            bstate = self.building_visualizer_state
+            spec = bstate.current_spec
+            ev = bstate.last_live_evaluation
+            fit_part = f" · <b>{ev.summary_text}</b>" if ev is not None else ""
+            pins_part = f" · {len(bstate.pinned_ghosts)} pinned" if bstate.pinned_ghosts else ""
+            return (
+                tool,
+                f"<b>{spec.display_title}</b> ({spec.length_hu:.0f}×{spec.width_hu:.0f} HU, {bstate.yaw_degrees:.0f}°){fit_part}{pins_part} · "
+                "<b>Q / E</b> rotate 15° · <b>Click</b> pin/unpin ghost",
+                bool(bstate.pinned_ghosts),
+            )
+        if tool is EditorTool.ARTILLERY_RANGE:
+            astate = self.artillery_range_state
+            mode = "Terrain ΔZ" if astate.terrain_adjusted else "Flat nominal"
+            pins_part = f" · <b>{len(astate.pinned_origins)} pinned</b>" if astate.pinned_origins else ""
+            return (
+                tool,
+                f"<b>Artillery Range ({mode})</b> · Small 7.6k · Med 10.3k · HE 12.1k · Ranged 16.3k HU{pins_part} · "
+                "<b>Click</b> pin/unpin position",
+                bool(astate.pinned_origins),
+            )
         if tool is EditorTool.DELETE:
             return (tool, "<b>Click any resource, build plot, prop, junction or route</b> to delete it · <b>Ctrl+Z</b> undoes", False)
         return (tool, TOOL_INFO[tool][2], gesture)
@@ -1810,6 +1898,7 @@ class MapEditor(QWidget):
             self._draw_scene_backend(painter, self._scene_backend)
             self._draw_route_draft(painter)
             self._draw_tool_previews(painter)
+            self._draw_tactical_overlays(painter)
             self._draw_measurement(painter)
             painter.end()
             return
@@ -1828,8 +1917,66 @@ class MapEditor(QWidget):
         if self.view_mode == VIEW_TOPO:
             self._draw_topo_hud(painter)
         self._draw_tool_previews(painter)
+        self._draw_tactical_overlays(painter)
         self._draw_measurement(painter)
         painter.end()
+
+    def _draw_tactical_overlays(self, painter: QPainter) -> None:
+        bstate = self.building_visualizer_state
+        astate = self.artillery_range_state
+        b_active = self.current_tool is EditorTool.BUILDING_VISUALIZER
+        a_active = self.current_tool is EditorTool.ARTILLERY_RANGE
+        show_b_pins = bool(bstate.pinned_ghosts) and (b_active or bstate.keep_pins_visible)
+        show_a_pins = bool(astate.pinned_origins) and (a_active or astate.keep_pins_visible)
+        if not (b_active or show_b_pins or a_active or show_a_pins):
+            return
+
+        w2s = lambda x, y: QPointF(*((sc := self.transform.world_to_screen(Point2D(x, y))).x, sc.y))
+        px_per_hu = float(self.transform.scale_px_per_hu)
+        terrain = None if self._is_vmf_mode() else self.controller.terrain_result
+        field = terrain.heightfield if terrain is not None else None
+
+        # 1) Building Visualizer (live ghost when active + pinned ghosts when kept visible)
+        if b_active or show_b_pins:
+            hover_xy = None
+            if b_active and self._hover_world is not None:
+                snapped = self._snap_world(self._hover_world)
+                hover_xy = (snapped.x, snapped.y)
+            live_ev, pin_evals = bstate.evaluate_all(
+                self.controller.draft_state,
+                terrain,
+                hover_xy,
+                revision=self.controller.document_revision,
+                include_live=b_active,
+            )
+            if b_active:
+                self.tool_options_bar.building_visualizer_widget.update_live_status(live_ev)
+            draw_building_visualizer_2d(
+                painter,
+                w2s,
+                px_per_hu,
+                live_ev if b_active else None,
+                pin_evals if show_b_pins else (),
+                show_trace_ring=bstate.show_trace_ring,
+                show_clearance=bstate.show_clearance,
+            )
+
+        # 2) Artillery Range Finder (live circles when active + pinned origins when kept visible)
+        if a_active or show_a_pins:
+            hover_xy = (self._hover_world.x, self._hover_world.y) if (a_active and self._hover_world is not None) else None
+            live_rings, pin_sets = astate.compute_all(
+                field,
+                hover_xy,
+                include_live=a_active,
+            )
+            draw_artillery_range_2d(
+                painter,
+                w2s,
+                px_per_hu,
+                live_rings if a_active else (),
+                pin_sets if show_a_pins else (),
+                show_min_range=astate.show_min_range,
+            )
 
     def _ensure_scene_bg_pixmap(self, backend: SceneBackend) -> QPixmap:
         """Build & cache the true-to-game orthographic top-down 2D map image for a loaded VMF (D-163)."""
@@ -4208,6 +4355,11 @@ class MapEditor(QWidget):
                 return ("Click: Place VMF prop / entity", QColor("#5bc772"))
             if tool is EditorTool.MEASURE:
                 return None if self._measure_start is not None else ("Drag: Measure 3D distance & sightline", QColor("#6cebd6"))
+            if tool is EditorTool.BUILDING_VISUALIZER:
+                spec = self.building_visualizer_state.current_spec
+                return (f"Click: Pin {spec.display_title} ({self.building_visualizer_state.yaw_degrees:.0f}°) · Q/E rotates", QColor("#35d07f"))
+            if tool is EditorTool.ARTILLERY_RANGE:
+                return ("Click: Pin/unpin Artillery range rings", QColor("#f59f45"))
             return None
         if tool is EditorTool.SELECT:
             if self.has_active_gesture():
@@ -4294,6 +4446,10 @@ class MapEditor(QWidget):
             if self._measure_start is not None:
                 return None  # live ruler label already drawn on the line
             return ("Drag: Measure distance & sightline", QColor("#6cebd6"))
+        if tool is EditorTool.BUILDING_VISUALIZER:
+            return None  # live Green/Red building pill badge already drawn on ghost
+        if tool is EditorTool.ARTILLERY_RANGE:
+            return ("Click: Pin/unpin Artillery range rings", QColor("#f59f45"))
         if tool is EditorTool.DELETE:
             if self._hover_selection is not None:
                 label = "prop" if self._hover_selection.kind is SelectionKind.PROP else self._hover_selection.object_id
@@ -4860,6 +5016,12 @@ class MapEditor(QWidget):
                     self._scene_backend.surface, self._measure_start, self._measure_start
                 )
                 self.update()
+            elif self.current_tool is EditorTool.BUILDING_VISUALIZER:
+                self._press_building_visualizer(world)
+                return
+            elif self.current_tool is EditorTool.ARTILLERY_RANGE:
+                self._press_artillery_range(world)
+                return
             elif self.current_tool in _ROUTE_TOOLS:
                 self._press_route(screen)
                 return
@@ -4973,6 +5135,12 @@ class MapEditor(QWidget):
             field = self.controller.terrain_result.heightfield if self.controller.terrain_result is not None else None
             self._measure_result = measure_line_of_sight(field, self._measure_start, self._measure_start)
             self.update()
+            return
+        if self.current_tool is EditorTool.BUILDING_VISUALIZER:
+            self._press_building_visualizer(world)
+            return
+        if self.current_tool is EditorTool.ARTILLERY_RANGE:
+            self._press_artillery_range(world)
             return
         if self.current_tool is EditorTool.DELETE:
             self._delete_at(screen)
@@ -5324,6 +5492,10 @@ class MapEditor(QWidget):
             delta = -15.0 if event.key() in (Qt.Key.Key_Q, Qt.Key.Key_BracketLeft) else 15.0
             if self.current_tool is EditorTool.STRUCTURE:
                 self.tool_options_bar.rotate_structure_yaw(delta)
+                self.update()
+                return
+            if self.current_tool is EditorTool.BUILDING_VISUALIZER:
+                self.tool_options_bar.building_visualizer_widget.rotate_yaw(delta)
                 self.update()
                 return
             if self.selection is not None and self.selection.kind is SelectionKind.STRUCTURE:

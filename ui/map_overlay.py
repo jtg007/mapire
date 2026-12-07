@@ -98,6 +98,16 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
         "L",
         "Drag between two points to measure distance, height change, max slope and line of sight.",
     ),
+    EditorTool.BUILDING_VISUALIZER: (
+        "Building visualizer",
+        "H",
+        "Preview real Empires 2.39 BE/NF building collision hulls with live Green/Red fit checks (slope, clearance, routes, water, obstacles). Q/E rotates 15°; click pins a ghost.",
+    ),
+    EditorTool.ARTILLERY_RANGE: (
+        "Artillery range",
+        "Y",
+        "Display all 4 Empires artillery cannon range rings (Small, Med, HE, Ranged; sv_gravity 800, 15°–85°). Click to pin firing positions; toggle Terrain ΔZ for elevation-compensated reach.",
+    ),
     EditorTool.DELETE: ("Delete", "X", "Click any resource, build plot, prop, junction or route to delete it."),
 }
 
@@ -117,6 +127,8 @@ TOOL_SHORT_LABELS: dict[EditorTool, str] = {
     EditorTool.SCULPT: "Sculpt",
     EditorTool.TEXTURE_PAINT: "Paint Tex",
     EditorTool.MEASURE: "Measure",
+    EditorTool.BUILDING_VISUALIZER: "Buildings",
+    EditorTool.ARTILLERY_RANGE: "Artillery",
     EditorTool.DELETE: "Delete",
 }
 
@@ -241,6 +253,24 @@ def tool_icon(tool: EditorTool, size: int = 20) -> QIcon:
         painter.setBrush(_INK)
         painter.drawEllipse(QPointF(3.3, 12.7), 1.5, 1.5)
         painter.drawEllipse(QPointF(12.7, 3.3), 1.5, 1.5)
+    elif tool is EditorTool.BUILDING_VISUALIZER:
+        # Rotated blueprint building hull with subtle green fit corner pip
+        painter.setPen(QPen(_INK_MUTED, 1.15, Qt.PenStyle.DashLine))
+        painter.drawRoundedRect(QRectF(2.0, 3.2, 12.0, 9.6), 1.4, 1.4)
+        painter.setPen(stroke)
+        painter.drawRect(QRectF(4.0, 5.2, 8.0, 5.6))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#35d07f"))
+        painter.drawEllipse(QPointF(12.4, 4.0), 1.9, 1.9)
+    elif tool is EditorTool.ARTILLERY_RANGE:
+        # Concentric ballistic range rings + center crosshair pip
+        painter.setPen(QPen(QColor("#f25c66"), 1.25))
+        painter.drawEllipse(QPointF(8.0, 8.0), 6.1, 6.1)
+        painter.setPen(QPen(QColor("#56a8f5"), 1.25))
+        painter.drawEllipse(QPointF(8.0, 8.0), 3.7, 3.7)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#f59f45"))
+        painter.drawEllipse(QPointF(8.0, 8.0), 1.5, 1.5)
     elif tool is EditorTool.DELETE:
         painter.setPen(QPen(_NF, 1.75, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawLine(QPointF(4.2, 4.2), QPointF(11.8, 11.8))

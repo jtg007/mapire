@@ -111,8 +111,10 @@ from .appearance_worker import (
     appearance_prop_key,
 )
 from .artifacts_panel import ArtifactState, ArtifactsPanel
+from .artillery_range_tool import ArtilleryRangeState
 from .batch_textures_dialog import BatchTexturesDialog
 from .branding import mapire_icon, mapire_pixmap, ui_icon
+from .building_visualizer_tool import BuildingVisualizerState
 from .compile_worker import CompileWorker, CompileWorkerFailure
 from .cubemap_worker import CubemapBuildWorker
 from .imported_geometry_panel import ImportedMapGeometryPanel
@@ -270,6 +272,8 @@ class MainWindow(QMainWindow):
         self._last_appearance_prop_key: tuple[object, ...] | None = None
         self._viewport_3d: TerrainViewport3D | None = None
         self._viewport_3d_scene_key: tuple | None = None
+        self._building_visualizer_state = BuildingVisualizerState()
+        self._artillery_range_state = ArtilleryRangeState()
         self._last_synced_symmetry_key: tuple[int, SymmetryMode] = (
             self.controller.document_revision,
             self.controller.state.symmetry_mode,
@@ -531,6 +535,11 @@ class MainWindow(QMainWindow):
 
         self.map_editor = MapEditor(self.controller, self)
         self.map_editor.set_game_dir_provider(lambda: self._game_dir)
+        self.map_editor.set_tactical_overlay_states(
+            self._building_visualizer_state,
+            self._artillery_range_state,
+        )
+        self.map_editor.tactical_overlays_changed.connect(self._on_2d_tactical_overlays_changed)
         self.analysis_panel = AnalysisPanel(self)
         self.terrain_workflow_panel = TerrainWorkflowPanel(
             self.controller,
@@ -913,6 +922,11 @@ class MainWindow(QMainWindow):
             vp.set_tool(self.map_editor.current_tool, emit=False)
             vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
             vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
+            vp.set_tactical_overlay_states(
+                self._building_visualizer_state,
+                self._artillery_range_state,
+            )
+            vp.tactical_overlays_changed.connect(self._on_3d_tactical_overlays_changed)
             if self._game_dir is not None:
                 vp.canvas._game_dir = self._game_dir
             self.map_stack.addWidget(vp)
@@ -927,6 +941,17 @@ class MainWindow(QMainWindow):
             tool = self.map_editor.current_tool
             if tool is EditorTool.MEASURE:
                 html = "<b>VMF Overlay · Measure (L):</b> Drag across the map for 3D BVH distance, slope &amp; sightline check."
+            elif tool is EditorTool.BUILDING_VISUALIZER:
+                spec = self._building_visualizer_state.current_spec
+                html = (
+                    f"<b>VMF Overlay · Building Visualizer (H):</b> Preview {spec.display_title} "
+                    f"({spec.length_hu:.0f}×{spec.width_hu:.0f} HU) · <b>Q / E</b> rotate · <b>Click</b> pin/unpin."
+                )
+            elif tool is EditorTool.ARTILLERY_RANGE:
+                html = (
+                    "<b>VMF Overlay · Artillery Range (Y):</b> Small 7.6k · Med 10.3k · HE 12.1k · Ranged 16.3k HU · "
+                    "<b>Click</b> pin/unpin."
+                )
             elif tool is EditorTool.SCULPT:
                 bar = self._viewport_3d.tool_options_bar if (is_3d and self._viewport_3d is not None) else self.map_editor.tool_options_bar
                 html = (
@@ -1147,6 +1172,22 @@ class MainWindow(QMainWindow):
         self.tool_rail.set_current(tool)
         self.map_editor.set_tool(tool)
         self._refresh_active_tool_banner()
+
+    def _on_2d_tactical_overlays_changed(self) -> None:
+        if self._viewport_3d is not None:
+            self._viewport_3d.sync_tactical_overlay_widgets()
+
+    def _on_3d_tactical_overlays_changed(self) -> None:
+        self.map_editor.sync_tactical_overlay_widgets()
+
+    def _clear_tactical_overlay_pins(self) -> None:
+        self._building_visualizer_state.clear_pins()
+        self._building_visualizer_state.invalidate_cache()
+        self._artillery_range_state.clear_pins()
+        self._artillery_range_state.invalidate_cache()
+        self.map_editor.sync_tactical_overlay_widgets()
+        if self._viewport_3d is not None:
+            self._viewport_3d.sync_tactical_overlay_widgets()
 
     def _sync_symmetry_from_state(self, *, force: bool = False) -> None:
         """Restore persisted ProjectState.symmetry_mode into 2D & 3D editors when loaded or undone."""
@@ -1661,6 +1702,8 @@ class MainWindow(QMainWindow):
                 EditorTool.WALKABILITY_ZONE,
                 EditorTool.SCULPT,
                 EditorTool.MEASURE,
+                EditorTool.BUILDING_VISUALIZER,
+                EditorTool.ARTILLERY_RANGE,
             })
         elif caps.supports_entity_kv_edit:
             allowed_tools = frozenset({
@@ -1673,9 +1716,16 @@ class MainWindow(QMainWindow):
                 EditorTool.PROP,
                 EditorTool.WALKABILITY_ZONE,
                 EditorTool.MEASURE,
+                EditorTool.BUILDING_VISUALIZER,
+                EditorTool.ARTILLERY_RANGE,
             })
         else:
-            allowed_tools = frozenset({EditorTool.SELECT, EditorTool.MEASURE})
+            allowed_tools = frozenset({
+                EditorTool.SELECT,
+                EditorTool.MEASURE,
+                EditorTool.BUILDING_VISUALIZER,
+                EditorTool.ARTILLERY_RANGE,
+            })
         self.tool_rail.set_enabled_tools(allowed_tools)
         terrain_stale = self.controller.terrain_generation_pending
         self._actions["export_minimap"].setEnabled(
@@ -2294,6 +2344,7 @@ class MainWindow(QMainWindow):
         self.map_stack.setCurrentWidget(self.map_editor)
         self.map_editor.set_tool(EditorTool.SELECT)
         self.map_editor._set_selection(None)
+        self._clear_tactical_overlay_pins()
         self._sync_symmetry_from_state(force=True)
         self.map_editor.set_view_mode(VIEW_LAYOUT)
         self.map_editor.fit_map()
@@ -2350,6 +2401,7 @@ class MainWindow(QMainWindow):
             self._artifacts = ArtifactState(project_path=target)
             self.map_editor.set_tool(EditorTool.SELECT)
             self.map_editor._set_selection(None)
+            self._clear_tactical_overlay_pins()
             self._sync_symmetry_from_state(force=True)
             return True
         except (CoreError, OSError, ValueError) as error:

@@ -111,6 +111,16 @@ from .prop_brush_tool import (
     ramp_grade_rgb,
     texture_paint_rgb,
 )
+from .artillery_range_tool import (
+    ArtilleryRangeState,
+    build_artillery_range_mesh_3d,
+    draw_artillery_range_hud_3d,
+)
+from .building_visualizer_tool import (
+    BuildingVisualizerState,
+    build_building_visualizer_mesh_3d,
+    draw_building_visualizer_hud_3d,
+)
 from .prop_picker_dialog import PropPickerDialog
 from .structure_tool import (
     StructureMeshBundle,
@@ -621,6 +631,14 @@ class _GLCanvas3D(QWidget):
         if mesh is None:
             mesh = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
         self._pending_colored["tool_overlay"] = mesh
+        self.update()
+
+    def set_tactical_overlay_mesh(self, mesh: ColoredMesh | None) -> None:
+        """Upload/clear persistent 3D Building Visualizer and Artillery Range overlays."""
+
+        if mesh is None:
+            mesh = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
+        self._pending_colored["tactical_overlay"] = mesh
         self.update()
 
     def set_playtest_vehicle_mesh(
@@ -1700,10 +1718,12 @@ class _GLCanvas3D(QWidget):
         painter = QPainter(self)
         if self._last_frame is not None:
             painter.drawImage(QRect(0, 0, self.width(), self.height()), self._last_frame)
-            if self._playtest_active:
-                parent = self.parentWidget()
-                if isinstance(parent, TerrainViewport3D):
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D):
+                if self._playtest_active:
                     draw_playtest_reticle(painter, self.rect(), parent._playtest.state)
+                elif not self.in_game_mode:
+                    parent._draw_tactical_hud_3d(painter, self.width(), self.height())
         else:
             painter.fillRect(self.rect(), QColor("#151618"))
             painter.setPen(QColor("#848a96"))
@@ -3038,6 +3058,7 @@ class _GLCanvas3D(QWidget):
                     layers_to_draw.append("scene_zones")
                 layers_to_draw.append("scene_volumes")
                 layers_to_draw.append("tool_overlay")
+                layers_to_draw.append("tactical_overlay")
         else:
             if self.show_horizon and not used_textured_horizon:
                 layers_to_draw.append("horizon")
@@ -3051,6 +3072,7 @@ class _GLCanvas3D(QWidget):
                 layers_to_draw.append("routes")
             if not clean_view:
                 layers_to_draw.append("tool_overlay")
+                layers_to_draw.append("tactical_overlay")
         if self._playtest_active and not used_real_vehicle:
             layers_to_draw.append("playtest_vehicle")
 
@@ -3634,7 +3656,12 @@ class _GLCanvas3D(QWidget):
                     if hit_xyz is not None:
                         self.vmf_resource_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
                         return
-                elif self._edit_tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
+                elif self._edit_tool in (
+                    EditorTool.MAIN_ROUTE,
+                    EditorTool.SIDE_ROUTE,
+                    EditorTool.BUILDING_VISUALIZER,
+                    EditorTool.ARTILLERY_RANGE,
+                ):
                     hit_xyz = self._pick_vmf_surface(event.position())
                     if hit_xyz is not None:
                         self._claiming_left_drag = True
@@ -4131,6 +4158,7 @@ class TerrainViewport3D(QWidget):
     overlays_changed = Signal(object)
     viewport_changed = Signal(object)
     tool_changed = Signal(object)       # EditorTool
+    tactical_overlays_changed = Signal()
     selection_changed = Signal(object)  # Selection | None
     symmetry_changed = Signal(object)   # SymmetryMode
     fix_symmetry_requested = Signal(object)  # SymmetryFixOptions
@@ -4421,6 +4449,9 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.plot_radius_slider.valueChanged.connect(lambda _v: self.context_changed.emit())
         self.tool_options_bar.prop_options_changed.connect(self._on_prop_options_changed)
         self.tool_options_bar.structure_settings_changed.connect(self._on_structure_options_changed_3d)
+        self.tool_options_bar.building_visualizer_changed.connect(self._on_tactical_overlay_changed_3d)
+        self.tool_options_bar.artillery_range_changed.connect(self._on_tactical_overlay_changed_3d)
+        self._tactical_hud_cache: tuple = (None, (), (), ())
         self.tool_options_bar.prop_display_changed.connect(self.context_changed.emit)
         self.tool_options_bar.prop_picker_requested.connect(self._open_prop_picker_dialog_3d)
         self.tool_options_bar.prop_tool_mode_changed.connect(self._on_prop_tool_mode_changed_3d)
@@ -4637,6 +4668,9 @@ class TerrainViewport3D(QWidget):
             self._refresh_tool_overlay()
         elif self.current_tool is EditorTool.STRUCTURE:
             self.tool_options_bar.rotate_structure_yaw(delta * 15.0)
+            self._refresh_tool_overlay()
+        elif self.current_tool is EditorTool.BUILDING_VISUALIZER:
+            self.tool_options_bar.building_visualizer_widget.rotate_yaw(delta * 15.0)
             self._refresh_tool_overlay()
         elif self.current_tool is EditorTool.SELECT and self.selection is not None and self.selection.kind is SelectionKind.STRUCTURE:
             if self._try(
@@ -5573,6 +5607,28 @@ class TerrainViewport3D(QWidget):
                 extra = f" · {los}" if los else ""
                 return (tool, f"<b>Measured {m.distance_hu:,.0f} HU</b>{extra} · Drag again · <b>Esc</b> clear".replace(",", " "), True)
             return (tool, f"<b>Left-drag 2 points</b> to measure distance, slope &amp; sightline · {cam_hint}", gesture)
+        if tool is EditorTool.BUILDING_VISUALIZER:
+            bstate = self.building_visualizer_state
+            spec = bstate.current_spec
+            ev = bstate.last_live_evaluation
+            fit_part = f" · <b>{ev.summary_text}</b>" if ev is not None else ""
+            pins_part = f" · {len(bstate.pinned_ghosts)} pinned" if bstate.pinned_ghosts else ""
+            return (
+                tool,
+                f"<b>3D {spec.display_title}</b> ({spec.length_hu:.0f}×{spec.width_hu:.0f} HU, {bstate.yaw_degrees:.0f}°){fit_part}{pins_part} · "
+                f"<b>[ / ]</b> rotate 15° · <b>Click</b> pin/unpin · {cam_hint}",
+                bool(bstate.pinned_ghosts),
+            )
+        if tool is EditorTool.ARTILLERY_RANGE:
+            astate = self.artillery_range_state
+            mode = "Terrain ΔZ" if astate.terrain_adjusted else "Flat nominal"
+            pins_part = f" · <b>{len(astate.pinned_origins)} pinned</b>" if astate.pinned_origins else ""
+            return (
+                tool,
+                f"<b>3D Artillery Range ({mode})</b> · Small 7.6k · Med 10.3k · HE 12.1k · Ranged 16.3k HU{pins_part} · "
+                f"<b>Click</b> pin/unpin · {cam_hint}",
+                bool(astate.pinned_origins),
+            )
         if tool is EditorTool.DELETE:
             return (tool, f"<b>Click any object</b> to delete it · <b>Ctrl+Z</b> undoes · {cam_hint}", False)
         return (tool, f"{TOOL_INFO[tool][2]} · {cam_hint}", gesture)
@@ -5932,6 +5988,12 @@ class TerrainViewport3D(QWidget):
             field = self._terrain.heightfield if self._terrain is not None else None
             self._measure_result = measure_line_of_sight(field, world, world)
             self._refresh_tool_overlay()
+            return
+        if tool is EditorTool.BUILDING_VISUALIZER:
+            self._press_building_visualizer_3d(world)
+            return
+        if tool is EditorTool.ARTILLERY_RANGE:
+            self._press_artillery_range_3d(world)
             return
         if tool is EditorTool.DELETE:
             sel = selection or self._object_at_world(world)
@@ -6550,9 +6612,178 @@ class TerrainViewport3D(QWidget):
         self._show_hint_text("  ·  ".join(parts))
         self.context_changed.emit()
 
+    @property
+    def building_visualizer_state(self) -> BuildingVisualizerState:
+        return self.tool_options_bar.building_visualizer_widget.state
+
+    @property
+    def artillery_range_state(self) -> ArtilleryRangeState:
+        return self.tool_options_bar.artillery_range_widget.state
+
+    def set_tactical_overlay_states(
+        self,
+        building_state: BuildingVisualizerState,
+        artillery_state: ArtilleryRangeState,
+    ) -> None:
+        self.tool_options_bar.building_visualizer_widget.set_state(building_state)
+        self.tool_options_bar.artillery_range_widget.set_state(artillery_state)
+        self._refresh_tool_overlay()
+
+    def sync_tactical_overlay_widgets(self) -> None:
+        self.tool_options_bar.building_visualizer_widget.sync_from_state()
+        self.tool_options_bar.artillery_range_widget.sync_from_state()
+        self._refresh_tool_overlay()
+
+    def _on_tactical_overlay_changed_3d(self) -> None:
+        self.tactical_overlays_changed.emit()
+        self._refresh_tool_overlay()
+        self.context_changed.emit()
+
+    def _press_building_visualizer_3d(self, world: Point2D) -> None:
+        snapped = self._snap_world(self._limit_world(world))
+        bstate = self.building_visualizer_state
+        removed = bstate.unpin_near(snapped.x, snapped.y, max_dist_hu=240.0)
+        if removed is not None:
+            self._emit_status(f"Unpinned #{removed.pin_id} in 3D.")
+        else:
+            pin = bstate.pin_at(snapped.x, snapped.y)
+            spec = bstate.current_spec
+            self._emit_status(f"Pinned #{pin.pin_id} {spec.display_title} ({pin.yaw_degrees:.0f}°) in 3D.")
+        self.tool_options_bar.building_visualizer_widget.sync_from_state()
+        self._on_tactical_overlay_changed_3d()
+
+    def _press_artillery_range_3d(self, world: Point2D) -> None:
+        pt = self._limit_world(world)
+        astate = self.artillery_range_state
+        removed = astate.unpin_near(pt.x, pt.y, max_dist_hu=340.0)
+        if removed is not None:
+            self._emit_status(f"Unpinned Artillery #{removed[0]} in 3D.")
+        else:
+            pin = astate.pin_at(pt.x, pt.y)
+            self._emit_status(f"Pinned Artillery #{pin[0]} at ({pin[1]:.0f}, {pin[2]:.0f}) in 3D.")
+        self.tool_options_bar.artillery_range_widget.sync_from_state()
+        self._on_tactical_overlay_changed_3d()
+
+    def _refresh_tactical_overlay_3d(self, field: HeightField | None) -> None:
+        bstate = self.building_visualizer_state
+        astate = self.artillery_range_state
+        b_active = self.current_tool is EditorTool.BUILDING_VISUALIZER
+        a_active = self.current_tool is EditorTool.ARTILLERY_RANGE
+        show_b_pins = bool(bstate.pinned_ghosts) and (b_active or bstate.keep_pins_visible)
+        show_a_pins = bool(astate.pinned_origins) and (a_active or astate.keep_pins_visible)
+        if not (b_active or show_b_pins or a_active or show_a_pins):
+            self._tactical_hud_cache = (None, (), (), ())
+            self.canvas.set_tactical_overlay_mesh(None)
+            return
+
+        terrain = None if self._is_vmf_mode() else self._terrain
+        water_z = (
+            float(terrain.water_level_hu)
+            if (terrain is not None and terrain.water_level_hu is not None)
+            else None
+        )
+        live_b_ev = None
+        pin_b_evals = ()
+        if b_active or show_b_pins:
+            hover_xy = None
+            if b_active and self._hover_world is not None:
+                snapped = self._snap_world(self._hover_world)
+                hover_xy = (snapped.x, snapped.y)
+            live_b_ev, pin_b_evals = bstate.evaluate_all(
+                self.controller.draft_state,
+                terrain,
+                hover_xy,
+                revision=self.controller.document_revision,
+                include_live=b_active,
+            )
+            if b_active:
+                self.tool_options_bar.building_visualizer_widget.update_live_status(live_b_ev)
+
+        live_a_rings = ()
+        pin_a_sets = ()
+        if a_active or show_a_pins:
+            hover_xy = (self._hover_world.x, self._hover_world.y) if (a_active and self._hover_world is not None) else None
+            live_a_rings, pin_a_sets = astate.compute_all(
+                field,
+                hover_xy,
+                include_live=a_active,
+            )
+
+        self._tactical_hud_cache = (
+            live_b_ev if b_active else None,
+            pin_b_evals if show_b_pins else (),
+            live_a_rings if a_active else (),
+            pin_a_sets if show_a_pins else (),
+        )
+
+        if field is None:
+            self.canvas.set_tactical_overlay_mesh(None)
+            self.canvas.update()
+            return
+
+        chunks: list[np.ndarray] = []
+        if (b_active and live_b_ev is not None) or show_b_pins:
+            b_mesh = build_building_visualizer_mesh_3d(
+                field,
+                live_b_ev if b_active else None,
+                pin_b_evals if show_b_pins else (),
+                show_trace_ring=bstate.show_trace_ring,
+                show_clearance=bstate.show_clearance,
+                water_level_hu=water_z,
+            )
+            if b_mesh.vertex_count > 0:
+                chunks.append(b_mesh.vertices)
+        if (a_active and live_a_rings) or show_a_pins:
+            a_mesh = build_artillery_range_mesh_3d(
+                field,
+                live_a_rings if a_active else (),
+                pin_a_sets if show_a_pins else (),
+                show_min_range=astate.show_min_range,
+                water_level_hu=water_z,
+            )
+            if a_mesh.vertex_count > 0:
+                chunks.append(a_mesh.vertices)
+
+        if chunks:
+            stacked = np.ascontiguousarray(np.vstack(chunks).astype(np.float32))
+            self.canvas.set_tactical_overlay_mesh(ColoredMesh(stacked, int(stacked.shape[0])))
+        else:
+            self.canvas.set_tactical_overlay_mesh(None)
+
+    def _draw_tactical_hud_3d(self, painter: QPainter, width: int, height: int) -> None:
+        live_b_ev, pin_b_evals, live_a_rings, pin_a_sets = self._tactical_hud_cache
+        if live_b_ev is None and not pin_b_evals and not live_a_rings and not pin_a_sets:
+            return
+        w = max(float(width), 1.0)
+        h = max(float(height), 1.0)
+        mvp = self.canvas.camera.mvp_matrix(w / h).astype(np.float64)
+        if self.canvas.z_scale != 1.0:
+            mvp[:, 2] *= float(self.canvas.z_scale)
+        field = self._terrain.heightfield if self._terrain is not None else None
+        water_z = (
+            float(self._terrain.water_level_hu)
+            if (self._terrain is not None and self._terrain.water_level_hu is not None)
+            else None
+        )
+        draw_building_visualizer_hud_3d(painter, w, h, mvp, live_b_ev, pin_b_evals)
+        draw_artillery_range_hud_3d(
+            painter,
+            w,
+            h,
+            mvp,
+            field,
+            live_a_rings,
+            pin_a_sets,
+            water_level_hu=water_z,
+        )
+
     def _refresh_tool_overlay(self, *, field_override: HeightField | None = None) -> None:
         be = self.canvas._scene_backend
         if be is not None and not be.capabilities.supports_procedural_generation:
+            self._refresh_tactical_overlay_3d(None)
+            if self.current_tool in (EditorTool.BUILDING_VISUALIZER, EditorTool.ARTILLERY_RANGE):
+                self.canvas.set_tool_overlay_mesh(None)
+                return
             if self._route_points and self.current_tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
                 pts = [(p.x, p.y) for p in self._route_points]
                 if self._hover_world is not None:
@@ -6584,7 +6815,11 @@ class TerrainViewport3D(QWidget):
             self.canvas._update_vmf_brush_overlay()
             return
         field = field_override or (self._terrain.heightfield if self._terrain is not None else None)
+        self._refresh_tactical_overlay_3d(field)
         if field is None:
+            self.canvas.set_tool_overlay_mesh(None)
+            return
+        if self.current_tool in (EditorTool.BUILDING_VISUALIZER, EditorTool.ARTILLERY_RANGE):
             self.canvas.set_tool_overlay_mesh(None)
             return
 

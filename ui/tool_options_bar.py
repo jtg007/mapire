@@ -39,6 +39,8 @@ from core import (
 from source.prop_catalog import PROP_MODELS
 
 from .branding import BE_BLUE
+from .artillery_range_tool import ArtilleryRangeOptionsWidget
+from .building_visualizer_tool import BuildingVisualizerOptionsWidget
 from .prop_brush_tool import PropToolMode
 from .selection_context_bar import SelectionContextBar, selection_bar_icon
 from .tool_option_icons import (
@@ -71,6 +73,8 @@ class MapToolOptionsBar(QFrame):
     prop_picker_requested = Signal()
     prop_tool_mode_changed = Signal()
     structure_settings_changed = Signal()
+    building_visualizer_changed = Signal()
+    artillery_range_changed = Signal()
     finish_prop_zone_requested = Signal()
     clear_prop_zones_requested = Signal()
     clear_foliage_erases_requested = Signal()
@@ -141,6 +145,10 @@ class MapToolOptionsBar(QFrame):
         self._build_route_section()
         self._build_walkability_section()
         self._build_structure_section()
+        self.building_visualizer_widget = BuildingVisualizerOptionsWidget(self._strip)
+        self.building_visualizer_widget.settings_changed.connect(self.building_visualizer_changed)
+        self.artillery_range_widget = ArtilleryRangeOptionsWidget(self._strip)
+        self.artillery_range_widget.settings_changed.connect(self.artillery_range_changed)
 
         for container in (
             self.sculpt_container,
@@ -150,6 +158,8 @@ class MapToolOptionsBar(QFrame):
             self.prop_container,
             self.structure_container,
             self.route_container,
+            self.building_visualizer_widget,
+            self.artillery_range_widget,
         ):
             self._strip_layout.addWidget(container, 0, Qt.AlignmentFlag.AlignVCenter)
         self._strip_layout.addStretch(1)
@@ -1362,9 +1372,19 @@ class MapToolOptionsBar(QFrame):
         )
         show_finish = route_drawing and tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE)
         show_route = show_curve_controls or show_finish
+        show_building_visualizer = tool is EditorTool.BUILDING_VISUALIZER
+        show_artillery_range = tool is EditorTool.ARTILLERY_RANGE
 
         has_tool_controls = (
-            show_sculpt or show_paint or show_walkability or show_plot or show_prop or show_structure or show_route
+            show_sculpt
+            or show_paint
+            or show_walkability
+            or show_plot
+            or show_prop
+            or show_structure
+            or show_route
+            or show_building_visualizer
+            or show_artillery_range
         )
         if controller is not None:
             self.selection_bar.sync_selection(
@@ -1414,6 +1434,8 @@ class MapToolOptionsBar(QFrame):
         self.prop_container.setVisible(show_prop)
         self.structure_container.setVisible(show_structure)
         self.route_container.setVisible(show_route)
+        self.building_visualizer_widget.setVisible(show_building_visualizer)
+        self.artillery_range_widget.setVisible(show_artillery_range)
 
         self.setVisible(has_tool_controls or self.selection_bar.has_any_visible())
         self._apply_responsive_density()

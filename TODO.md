@@ -141,17 +141,17 @@ Dieses Dokument organisiert alle offenen Punkte aus dem Community-Feedback (**Xi
 
 ---
 
-### AP 5 — Interaktive Taktik- & Analyse-Overlays 2D/3D *(unabhängig von AP 1–4; 2 parallele Tracks)*
+### AP 5 — Interaktive Taktik- & Analyse-Overlays 2D/3D *(ABGESCHLOSSEN — 2151 passed, 4 skipped)*
 
 #### Track `5a-building-visualizer` — Interaktiver „Building Visualizer“ (2D & 3D)
-* **Owned Files:** `core/analysis/building_visualizer.py` *(neu, pure Core auf Basis `core/analysis/footprints.py`)*, `ui/building_visualizer_tool.py` *(neu, 2D-/3D-Overlay-Renderer + Auswahl-/Rotations-Steuerung)*, dünne Hooks in `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/main_window.py`, zugehörige Tests (`tests/test_building_visualizer.py`).
+* **Owned Files:** `core/analysis/building_visualizer.py` *(neu, pure Core auf Basis `core/analysis/footprints.py`)*, `ui/building_visualizer_tool.py` *(neu, 2D-/3D-Overlay-Renderer + Auswahl-/Rotations-Steuerung)*, dünne Hooks in `ui/tools.py`, `ui/map_overlay.py`, `ui/tool_options_bar.py`, `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/main_window.py`, zugehörige Tests (`tests/test_building_visualizer.py`).
 * **Aufgaben:**
-  * [ ] Visuelles Platzierungs-Vorschau-Werkzeug für Empires-Gebäude (Vehicle Factory, Barracks, Refinery, Radar, Armory, Repair Pad, Turrets für BE & NF auf Basis der realen VPK-Kollisionshüllen in `core/analysis/footprints.py` + `scripts/buildings.txt`): drehbarer Maus-Ghost mit Live-Feedback (Grün/Rot) für Hangneigung, Clearance, Routen, Wasser und Hindernisse.
+  * [x] Visuelles Platzierungs-Vorschau-Werkzeug für Empires-Gebäude (Vehicle Factory, Barracks, Refinery, Radar, Armory, Repair Pad, MG/ML Turrets für BE & NF auf Basis der realen VPK-Kollisionshüllen in `core/analysis/footprints.py` + `scripts/buildings.txt`): drehbarer Maus-Ghost (`H`, `Q`/`E`, `[`/`]`, Pin/Unpin inkl. 2D↔3D-Sync) mit Live-Feedback (Grün/Rot) für Hangneigung, Clearance, Routen, Wasser, Block-Zones und Hindernisse (Props, Strukturen, CV-Spawn, Resource-Nodes, angepinnte Ghosts).
 
 #### Track `5b-artillery-range-finder` — Artillery Range Finder (2D & 3D)
-* **Owned Files:** `core/analysis/artillery_range.py` *(neu, pure Core-Ballistik)*, `ui/artillery_range_tool.py` *(neu, 2D-/3D-Kreis-/Label-Renderer + Pin-/Toggle-State)*, dünne Hooks in `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/main_window.py`, zugehörige Tests (`tests/test_artillery_range.py`).
+* **Owned Files:** `core/analysis/artillery_range.py` *(neu, pure Core-Ballistik)*, `ui/artillery_range_tool.py` *(neu, 2D-/3D-Kreis-/Label-Renderer + Pin-/Toggle-State)*, dünne Hooks in `ui/tools.py`, `ui/map_overlay.py`, `ui/tool_options_bar.py`, `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/main_window.py`, zugehörige Tests (`tests/test_artillery_range.py`).
 * **Aufgaben:**
-  * [ ] Interaktives Overlay-Tool, das am Mauszeiger (und optional fixierbar) 4 beschriftete Reichweitenkreise für alle 4 Empires-Artilleriegeschütze einblendet — berechnet aus realen Empires-VPK-Werten (`scripts/vehicle_weapons.txt`: Small `Speed 2200 / Gravity 0.8`, Medium `2400 / 0.7`, HE `2600 / 0.7`, Ranged `2800 / 0.6`; **vor Implementierung `sv_gravity` und maximalen Rohrwinkel aus `*_artillerytank.txt` gegenprüfen**).
+  * [x] Interaktives Overlay-Tool (`Y`), das am Mauszeiger (und optional mehrfach fixierbar inkl. 2D↔3D-Sync & Keep-Pins) 4 beschriftete Reichweitenkreise für alle 4 Empires-Artilleriegeschütze einblendet — berechnet aus empirisch gegengeprüften Empires-2.39-Werten (`empires/bin/server.dll` & `client.dll`: `sv_gravity = 800 HU/s²`; `vehicle_imp_arty_tank.txt` & `vehicle_nf_arty_tank.txt`: Rohrwinkel `15°–85°`; `scripts/vehicle_weapons.txt`: Small `7 563 HU`, Medium `10 286 HU`, HE `12 071 HU`, Ranged `16 333 HU`) plus optionaler `Terrain ΔZ`-Höhenkompensation und `Min 85°`-Totzonenanzeige.
 
 ---
 
