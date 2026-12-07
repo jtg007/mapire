@@ -328,6 +328,13 @@ class VmfTopDownRenderer:
                 return False
             self._vmf_mat_prog = self._compile_program(VMF_MAT_VERT, VMF_MAT_FRAG)
             self._water_prog = self._compile_program(WATER_VERT, _TOPDOWN_WATER_FRAG)
+            if self._water_prog is not None:
+                # Assign distinct texture units to samplerCube (uSkyCube) and sampler2D (uDepthTex)
+                # so OpenGL 3.3 Core never raises GL_INVALID_OPERATION when uDepthTex is absent.
+                self._water_prog.bind()
+                funcs.glUniform1i(self._water_prog.uniformLocation("uSkyCube"), 0)
+                funcs.glUniform1i(self._water_prog.uniformLocation("uDepthTex"), 1)
+                self._water_prog.release()
             self._prop_prog = self._compile_program(PROP_VERT, PROP_FRAG)
             if not (self._vmf_mat_prog and self._water_prog and self._prop_prog):
                 return False
@@ -765,14 +772,14 @@ class VmfTopDownRenderer:
                 gl.glUniform1f(wprog.uniformLocation("uZScale"), 1.0)
                 has_cube = self._sky_cube_tex is not None
                 gl.glUniform1i(wprog.uniformLocation("uHasSkyCube"), 1 if has_cube else 0)
+                gl.glUniform1i(wprog.uniformLocation("uSkyCube"), 0)
                 if has_cube and self._sky_cube_tex is not None:
                     self._sky_cube_tex.bind(0)
-                    gl.glUniform1i(wprog.uniformLocation("uSkyCube"), 0)
                 has_depth = self._water_depth_tex is not None
                 gl.glUniform1i(wprog.uniformLocation("uHasDepthTex"), 1 if has_depth else 0)
+                gl.glUniform1i(wprog.uniformLocation("uDepthTex"), 1)
                 if has_depth and self._water_depth_tex is not None:
                     self._water_depth_tex.bind(1)
-                    gl.glUniform1i(wprog.uniformLocation("uDepthTex"), 1)
                 gl.glUniform2f(wprog.uniformLocation("uBoundsMin"), float(bounds.min_x), float(bounds.min_y))
                 gl.glUniform2f(
                     wprog.uniformLocation("uBoundsInvSize"),

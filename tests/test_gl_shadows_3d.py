@@ -233,3 +233,123 @@ def test_desired_shadow_focus_and_textured_structure_batches(tmp_path: Path) -> 
     batches, prop_groups = build_textured_structure_batches((bridge,), terrain.heightfield, fake_game)
     assert len(batches) > 0
     assert all(len(b.tex_inv_size) == 2 and b.tex_inv_size[0] > 0.0 for b in batches)
+
+
+def test_water_pass_assigns_distinct_sampler_units_when_shadows_disabled() -> None:
+    """OpenGL 3.3 Core rejects glDrawArrays with GL_INVALID_OPERATION if samplerCube & sampler2D share unit 0."""
+
+    import ast
+    from ui import viewport_3d, vmf_topdown_renderer
+
+    # 1) Runtime check on _GLCanvas3D._draw_gl_scene with shadows disabled and no sky cubemap:
+    #    both uSkyCube (samplerCube) and uShadowMap (sampler2D) MUST receive distinct texture units.
+    app = QApplication.instance() or QApplication([])
+    state = new_project_state()
+    controller = ProjectController(state)
+    vp = TerrainViewport3D(controller)
+    canvas = vp.canvas
+    try:
+        recorded_uniforms: dict[int, int] = {}
+        loc_map = {
+            "uSkyCube": 101,
+            "uShadowMap": 102,
+            "uHasSkyCube": 103,
+            "uShadowsEnabled": 104,
+        }
+
+        class _DummyProg:
+            def bind(self) -> bool:
+                return True
+
+            def release(self) -> None:
+                return None
+
+            def setUniformValue(self, *_args) -> None:
+                return None
+
+            def uniformLocation(self, name: str) -> int:
+                return loc_map.get(name, 200)
+
+            def attributeLocation(self, name: str) -> int:
+                return 0 if name == "aPos" else 1
+
+            def enableAttributeArray(self, _loc: int) -> None:
+                return None
+
+            def disableAttributeArray(self, _loc: int) -> None:
+                return None
+
+            def setAttributeBuffer(self, *_args) -> None:
+                return None
+
+        class _DummyBuf:
+            def bind(self) -> bool:
+                return True
+
+            def release(self) -> None:
+                return None
+
+        class _DummyGL:
+            def __getattr__(self, _name: str):
+                return lambda *_a, **_kw: None
+
+            def glUniform1i(self, loc: int, val: int) -> None:
+                recorded_uniforms[int(loc)] = int(val)
+
+        canvas._gl_funcs = _DummyGL()
+        canvas._vao = _DummyBuf()
+        canvas._sky_prog = None
+        canvas._horizon_prog = None
+        canvas._terrain_prog = None
+        canvas._vmf_mat_prog = None
+        canvas._prop_prog = None
+        canvas._grass_prog = None
+        canvas._color_prog = None
+        canvas._skybox_bounds_prog = None
+        canvas._water_prog = _DummyProg()
+        canvas._water_vbo = _DummyBuf()
+        canvas._water_vert_count = 6
+        canvas._sky_cube_tex = None
+        canvas.show_shadows = False
+
+        canvas._draw_gl_scene(640, 360)
+        assert recorded_uniforms.get(loc_map["uSkyCube"]) == 0
+        assert recorded_uniforms.get(loc_map["uShadowMap"]) == 1
+        assert recorded_uniforms[loc_map["uSkyCube"]] != recorded_uniforms[loc_map["uShadowMap"]]
+        assert recorded_uniforms.get(loc_map["uHasSkyCube"]) == 0
+        assert recorded_uniforms.get(loc_map["uShadowsEnabled"]) == 0
+    finally:
+        # Clear dummy handles before Qt teardown so _cleanup_gl skips fake GL objects
+        canvas._gl_funcs = None
+        canvas._vao = None
+        canvas._water_prog = None
+        canvas._water_vbo = None
+        canvas._water_vert_count = 0
+        vp.close()
+        app.processEvents()
+
+    # 2) Verify vmf_topdown_renderer also binds uSkyCube (0) and uDepthTex (1) unconditionally
+    #    at shader compile time and in its water draw pass.
+    topdown_src = Path(vmf_topdown_renderer.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(topdown_src)
+    unconditional_units: list[tuple[str, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "glUniform1i":
+            if (
+                len(node.args) == 2
+                and isinstance(node.args[0], ast.Call)
+                and isinstance(node.args[0].func, ast.Attribute)
+                and node.args[0].func.attr == "uniformLocation"
+                and node.args[0].args
+                and isinstance(node.args[0].args[0], ast.Constant)
+                and isinstance(node.args[1], ast.Constant)
+            ):
+                uname = str(node.args[0].args[0].value)
+                if uname in ("uSkyCube", "uDepthTex"):
+                    unconditional_units.append((uname, int(node.args[1].value)))
+    assert ("uSkyCube", 0) in unconditional_units
+    assert ("uDepthTex", 1) in unconditional_units
+    # Ensure WATER_FRAG clamps ndv to [0, 1] so pow(1 - ndv, 4.2) never receives a negative base
+    assert "clamp(dot(n, viewDir), 0.0, 1.0)" in WATER_FRAG
+    assert Path(viewport_3d.__file__).is_file()
+

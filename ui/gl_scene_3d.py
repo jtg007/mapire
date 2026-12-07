@@ -523,7 +523,7 @@ vec3 sampleSky(vec3 dir) {
         return texture(uSkyCube, vec3(dir.x, dir.z, dir.y)).rgb;
     }
     float h = clamp(dir.z, 0.0, 1.0);
-    return mix(uFogColor, uZenithColor, pow(h, 0.52));
+    return mix(uFogColor, uZenithColor, pow(max(h, 1e-4), 0.52));
 }
 
 void main() {
@@ -555,8 +555,8 @@ void main() {
     vec3 skyRefl = sampleSky(reflDir);
 
     // Schlick Fresnel (grazing angles reflect the skybox strongly like Source DX9 reflective water)
-    float ndv = max(dot(n, viewDir), 0.0);
-    float fresnel = clamp(0.06 + 0.82 * pow(1.0 - ndv, 4.2), 0.06, 0.88);
+    float ndv = clamp(dot(n, viewDir), 0.0, 1.0);
+    float fresnel = clamp(0.06 + 0.82 * pow(max(1.0 - ndv, 1e-4), 4.2), 0.06, 0.88);
 
     // Depth-dependent absorption tint
     vec3 shallowCol = (uTropical == 1) ? vec3(0.16, 0.58, 0.62) : vec3(0.12, 0.40, 0.50);
@@ -570,7 +570,8 @@ void main() {
         : 1.0;
     vec3 col = mix(waterBody * mix(0.74, 1.0, rtShadow), skyRefl, fresnel);
     vec3 halfVec = normalize(sunDir + viewDir);
-    float spec = pow(max(dot(n, halfVec), 0.0), 160.0) * 1.15 + pow(max(dot(n, halfVec), 0.0), 28.0) * 0.18;
+    float ndh = max(dot(n, halfVec), 0.0);
+    float spec = (ndh > 1e-4) ? (pow(ndh, 160.0) * 1.15 + pow(ndh, 28.0) * 0.18) : 0.0;
     col += uSunColor * spec * rtShadow;
 
     // Soft foamy surf along the beach edge (0..18 HU depth)
@@ -580,7 +581,7 @@ void main() {
     col = mix(col, vec3(0.95, 0.97, 0.98), foam);
 
     // Smooth shoreline alpha: transparent right at the wet beach edge, opaque in deep water
-    float alpha = clamp(0.28 + 0.68 * pow(depthT, 0.65) + fresnel * 0.24 + foam * 0.35, 0.0, 0.96);
+    float alpha = clamp(0.28 + 0.68 * pow(max(depthT, 1e-4), 0.65) + fresnel * 0.24 + foam * 0.35, 0.0, 0.96);
     alpha *= smoothstep(0.0, 4.5, d);
 
     if (uUseFog == 1) {

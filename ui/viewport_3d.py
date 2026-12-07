@@ -1608,6 +1608,13 @@ class _GLCanvas3D(QWidget):
             self._terrain_prog = self._compile_program(TERRAIN_VERT, TERRAIN_FRAG)
             self._horizon_prog = self._compile_program(HORIZON_VERT, HORIZON_FRAG)
             self._water_prog = self._compile_program(WATER_VERT, WATER_FRAG)
+            if self._water_prog is not None:
+                # OpenGL 3.3 Core forbids samplerCube (uSkyCube) and sampler2D (uShadowMap) sharing
+                # default texture unit 0 (causes GL_INVALID_OPERATION when shadows or skybox are off).
+                self._water_prog.bind()
+                funcs.glUniform1i(self._water_prog.uniformLocation("uSkyCube"), 0)
+                funcs.glUniform1i(self._water_prog.uniformLocation("uShadowMap"), 1)
+                self._water_prog.release()
             self._prop_prog = self._compile_program(PROP_VERT, PROP_FRAG)
             self._color_prog = self._compile_program(COLOR_VERT, COLOR_FRAG)
             self._vmf_mat_prog = self._compile_program(VMF_MAT_VERT, VMF_MAT_FRAG)
@@ -3136,9 +3143,9 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1f(wprog.uniformLocation("uZScale"), float(self.z_scale))
             has_cube = self._sky_cube_tex is not None
             gl.glUniform1i(wprog.uniformLocation("uHasSkyCube"), 1 if has_cube else 0)
+            gl.glUniform1i(wprog.uniformLocation("uSkyCube"), 0)
             if has_cube and self._sky_cube_tex is not None:
                 self._sky_cube_tex.bind(0)
-                gl.glUniform1i(wprog.uniformLocation("uSkyCube"), 0)
             wprog.setUniformValue("uSunDir", sun_vec)
             wprog.setUniformValue("uSunColor", QVector3D(*self._sun_color))
             wprog.setUniformValue("uFogColor", fog_vec)
@@ -3155,9 +3162,9 @@ class _GLCanvas3D(QWidget):
             gl.glUniform1i(wprog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
             wprog.setUniformValue("uLightMVP", q_light_mvp)
             gl.glUniform1f(wprog.uniformLocation("uShadowTexelSize"), shadow_texel)
+            gl.glUniform1i(wprog.uniformLocation("uShadowMap"), 1)
             if shadows_on:
                 self._shadow_map.bind_texture(gl, 1)
-                gl.glUniform1i(wprog.uniformLocation("uShadowMap"), 1)
 
             self._water_vbo.bind()
             a_pos = wprog.attributeLocation("aPos")
