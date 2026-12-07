@@ -24,7 +24,7 @@ from .islands import generate_islands
 from .mesa import generate_mesa
 from .ramps import DEFAULT_RAMP_MAX_SLOPE_DEG, carve_route_ramps
 from .results import TerrainMetadata, TerrainResult
-from .road import apply_element_height_variation, carve_protected_routes
+from .road import apply_element_floor_undulation, apply_element_height_variation, carve_protected_routes
 from .sculpt import apply_sculpt_strokes
 from .track_bench import level_track_bench
 from .walkability import WalkabilityOverride, WalkabilityResult, enforce_walkability
@@ -432,6 +432,34 @@ def generate_terrain(
             )
             if intent_mask is not None and bool(ramp_intent.any()):
                 intent_mask = np.asarray(intent_mask, dtype=bool) | ramp_intent
+
+    if settings.style is not TerrainStyle.FLAT and (
+        any(r.floor_undulation_hu is not None for r in state.routes)
+        or any(j.floor_undulation_hu is not None for j in state.junctions)
+    ):
+        _relief_scales = {
+            TerrainStyle.CANYON: 1.0,
+            TerrainStyle.HIGHLANDS: 0.45,
+            TerrainStyle.MESA: 0.40,
+            TerrainStyle.COAST: 0.35,
+            TerrainStyle.ISLANDS: 0.30,
+        }
+        values = apply_element_floor_undulation(
+            values,
+            state.routes,
+            state.junctions,
+            global_floor_relief_hu=float(settings.floor_relief_hu),
+            wavelength_hu=float(settings.floor_relief_wavelength_hu),
+            default_junction_radius_hu=float(settings.junction_basin_radius_hu),
+            seed=state.seed,
+            world_width_hu=state.map_width_hu,
+            world_height_hu=state.map_height_hu,
+            sampling=resolved_sampling,
+            endpoint_points=endpoint_points(state),
+            flat_protected_pads=tuple(flat_protected_pads),
+            style_relief_scale=_relief_scales.get(settings.style, 0.0),
+            symmetry="mirror_x" if settings.style is TerrainStyle.COAST else "point",
+        )
 
     if settings.style is not TerrainStyle.FLAT and (
         any(float(r.height_variation) > 0.0 for r in state.routes)

@@ -14,6 +14,7 @@ import numpy as np
 from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -265,15 +266,20 @@ class PropPickerDialog(QDialog):
         current_kind_id: str | None = None,
         game_dir: str | Path | None = None,
         entries: tuple[AuditedPropEntry, ...] | None = None,
+        multi_select: bool = False,
+        allow_auto_button: bool = True,
+        include_cliff_with_large_rock: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Choose Audited 3D Prop Model")
+        self.setWindowTitle("Choose Audited 3D Prop Model" + ("s" if multi_select else ""))
         self.resize(760, 500)
         self._base_entries = entries if entries is not None else audited_prop_catalog_entries()
         self._entries = self._base_entries
         self._vpk_extra_entries: tuple[AuditedPropEntry, ...] | None = None
         self._game_dir = Path(game_dir) if game_dir is not None else None
+        self._multi_select = bool(multi_select)
+        self._include_cliff_with_large_rock = bool(include_cliff_with_large_rock)
         self._model_lib: GameModelLibrary | None = None
         if self._game_dir is not None:
             try:
@@ -281,6 +287,7 @@ class PropPickerDialog(QDialog):
             except Exception:
                 self._model_lib = None
         self._selected_entry: AuditedPropEntry | None = None
+        self._selected_entries: tuple[AuditedPropEntry, ...] = ()
         self._use_auto_default: bool = False
         self._initial_model = (
             current_model_path.strip().replace("\\", "/").lstrip("/").lower() if current_model_path else None
@@ -329,6 +336,8 @@ class PropPickerDialog(QDialog):
         self.list_widget.setSpacing(2)
         self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list_widget.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        if self._multi_select:
+            self.list_widget.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
 
         preview_panel = QWidget(splitter)
         p_layout = QVBoxLayout(preview_panel)
@@ -349,6 +358,7 @@ class PropPickerDialog(QDialog):
         self.auto_button = QPushButton("Use Auto (Biome Default)", self)
         self.auto_button.setToolTip("Clear explicit model pin so props automatically follow the active biome catalog.")
         self.auto_button.clicked.connect(self._accept_auto)
+        self.auto_button.setVisible(bool(allow_auto_button))
         footer.addWidget(self.auto_button, 0)
         footer.addStretch(1)
         self.buttons = QDialogButtonBox(
@@ -382,8 +392,24 @@ class PropPickerDialog(QDialog):
         return None if self._use_auto_default else self._selected_entry
 
     @property
+    def selected_entries(self) -> tuple[AuditedPropEntry, ...]:
+        if self._use_auto_default:
+            return ()
+        if self._selected_entries:
+            return self._selected_entries
+        return (self._selected_entry,) if self._selected_entry is not None else ()
+
+    @property
     def selected_model_path(self) -> str | None:
         return None if self._use_auto_default or self._selected_entry is None else self._selected_entry.model_path
+
+    @property
+    def selected_model_paths(self) -> tuple[str, ...]:
+        out: list[str] = []
+        for entry in self.selected_entries:
+            if entry.model_path not in out:
+                out.append(entry.model_path)
+        return tuple(out)
 
     @property
     def selected_kind_id(self) -> str | None:
@@ -406,8 +432,14 @@ class PropPickerDialog(QDialog):
         out: list[AuditedPropEntry] = []
         for entry in self._entries:
             allowed_kinds = entry.kind_ids or (entry.kind_id,)
-            if kind_filter is not None and kind_filter not in allowed_kinds:
-                continue
+            if kind_filter is not None:
+                matches_kind = kind_filter in allowed_kinds or (
+                    self._include_cliff_with_large_rock
+                    and kind_filter == "rock_large"
+                    and "cliff_rock" in allowed_kinds
+                )
+                if not matches_kind:
+                    continue
             if eco_filter is not None and eco_filter not in entry.ecologies:
                 continue
             if needle:
@@ -483,11 +515,28 @@ class PropPickerDialog(QDialog):
 
     def _accept_auto(self) -> None:
         self._use_auto_default = True
+        self._selected_entries = ()
         self.accept()
 
     def _accept_current(self) -> None:
+        if self._multi_select:
+            picked: list[AuditedPropEntry] = []
+            for item in self.list_widget.selectedItems():
+                entry = item.data(Qt.ItemDataRole.UserRole)
+                if isinstance(entry, AuditedPropEntry):
+                    picked.append(entry)
+            if not picked and self._selected_entry is not None:
+                picked.append(self._selected_entry)
+            if not picked:
+                return
+            self._selected_entries = tuple(picked)
+            self._selected_entry = picked[0]
+            self._use_auto_default = False
+            self.accept()
+            return
         if self._selected_entry is None:
             return
+        self._selected_entries = (self._selected_entry,)
         self._use_auto_default = False
         self.accept()
 

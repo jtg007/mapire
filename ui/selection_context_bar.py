@@ -16,14 +16,19 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QDialog,
+    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QToolButton,
+    QVBoxLayout,
     QWidget,
+    QWidgetAction,
 )
 
 from core import (
@@ -458,6 +463,216 @@ class PropZoneInlineEditor(QFrame):
         self.density_slider.set_display_text("Density", f"{float(zone.density):.1f}×")
 
 
+_TUNING_MULT_STEP = 0.1
+_TUNING_MULT_MAX_STEP = 30  # 3.0×
+_FLOOR_UNDULATION_MAX_HU = 1000.0
+
+
+class ElementTuningButton(QToolButton):
+    """Compact popover button for per-route / per-junction local floor undulation & prop multipliers."""
+
+    tuning_committed = Signal(dict)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("toolOptionChip")
+        self.setCheckable(False)
+        self.setFixedHeight(26)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setText("Tuning ▾")
+        self._syncing = False
+        self._global_floor_hu = 0.0
+        self._element_kind = "route"
+
+        self.menu_popup = QMenu(self)
+        panel = QFrame(self.menu_popup)
+        panel.setObjectName("selectionTuningPopover")
+        outer = QVBoxLayout(panel)
+        outer.setContentsMargins(10, 8, 10, 8)
+        outer.setSpacing(6)
+
+        self.header_label = QLabel("Route Tuning", panel)
+        self.header_label.setStyleSheet("font-weight: 600;")
+        outer.addWidget(self.header_label)
+
+        hint = QLabel(
+            "Local Floor undulation overrides global long-wavelength swells (distinct from fine Var bumps). "
+            "Prop sliders scale local density around this element.",
+            panel,
+        )
+        hint.setObjectName("hintLabel")
+        hint.setWordWrap(True)
+        hint.setMaximumWidth(270)
+        outer.addWidget(hint)
+
+        self.floor_override_check = QCheckBox("Override global floor undulation", panel)
+        self.floor_override_check.setToolTip(
+            "Unchecked: inherits the map's global Floor undulation (HU). Checked: uses a custom swell amplitude here."
+        )
+        outer.addWidget(self.floor_override_check)
+
+        floor_row = QHBoxLayout()
+        floor_row.setContentsMargins(0, 0, 0, 0)
+        floor_row.setSpacing(6)
+        self.floor_spin = QDoubleSpinBox(panel)
+        self.floor_spin.setRange(0.0, _FLOOR_UNDULATION_MAX_HU)
+        self.floor_spin.setSingleStep(16.0)
+        self.floor_spin.setDecimals(0)
+        self.floor_spin.setSuffix(" HU")
+        self.floor_spin.setToolTip("Local floor undulation amplitude in HU (0 = smooth out global floor swells here).")
+        self.floor_auto_button = QPushButton("Auto", panel)
+        self.floor_auto_button.setToolTip("Reset to inherit the map's global Floor undulation.")
+        floor_row.addWidget(self.floor_spin, 1)
+        floor_row.addWidget(self.floor_auto_button, 0)
+        outer.addLayout(floor_row)
+
+        self.global_floor_hint = QLabel("Global floor undulation: 0 HU", panel)
+        self.global_floor_hint.setObjectName("hintLabel")
+        outer.addWidget(self.global_floor_hint)
+
+        self.tree_slider = make_scrub_slider(
+            panel, minimum=0, maximum=_TUNING_MULT_MAX_STEP, value=10, width=248,
+            tooltip="Local tree density multiplier (0.0× clears trees here, 1.0× default, up to 3.0×; double-click resets).",
+            default_value=10,
+        )
+        self.rock_slider = make_scrub_slider(
+            panel, minimum=0, maximum=_TUNING_MULT_MAX_STEP, value=10, width=248,
+            tooltip="Local rock density multiplier (0.0× clears rocks here, 1.0× default, up to 3.0×; double-click resets).",
+            default_value=10,
+        )
+        self.bush_slider = make_scrub_slider(
+            panel, minimum=0, maximum=_TUNING_MULT_MAX_STEP, value=10, width=248,
+            tooltip="Local bush density multiplier (0.0× clears bushes here, 1.0× default, up to 3.0×; double-click resets).",
+            default_value=10,
+        )
+        for lbl, slider in (("Trees", self.tree_slider), ("Rocks", self.rock_slider), ("Bushes", self.bush_slider)):
+            slider.set_display_text(lbl, "1.0×")
+            outer.addWidget(slider)
+
+        self.reset_button = QPushButton("Reset Local Tuning", panel)
+        self.reset_button.setToolTip("Restore Auto floor undulation and 1.0× prop multipliers on this element.")
+        outer.addWidget(self.reset_button)
+
+        action = QWidgetAction(self.menu_popup)
+        action.setDefaultWidget(panel)
+        self.menu_popup.addAction(action)
+        self.setMenu(self.menu_popup)
+
+        self.floor_override_check.toggled.connect(self._on_floor_override_toggled)
+        self.floor_spin.editingFinished.connect(self._emit_current)
+        self.floor_auto_button.clicked.connect(self._reset_floor_to_auto)
+        for lbl, slider in (("Trees", self.tree_slider), ("Rocks", self.rock_slider), ("Bushes", self.bush_slider)):
+            slider.valueChanged.connect(lambda v, s=slider, t=lbl: self._on_mult_changed(s, t, v))
+            slider.sliderReleased.connect(self._emit_current)
+        self.reset_button.clicked.connect(self._reset_all)
+        self.setVisible(False)
+
+    def _on_floor_override_toggled(self, checked: bool) -> None:
+        self.floor_spin.setEnabled(checked)
+        self.floor_auto_button.setEnabled(checked)
+        if not self._syncing:
+            self._emit_current()
+
+    def _reset_floor_to_auto(self) -> None:
+        if self.floor_override_check.isChecked():
+            self.floor_override_check.setChecked(False)
+        else:
+            self._emit_current()
+
+    def _on_mult_changed(self, slider, label: str, step: int) -> None:
+        slider.set_display_text(label, f"{step * _TUNING_MULT_STEP:.1f}×")
+        if not self._syncing and not slider.isSliderDown():
+            self._emit_current()
+
+    def _reset_all(self) -> None:
+        self._syncing = True
+        try:
+            self.floor_override_check.setChecked(False)
+            self.floor_spin.setEnabled(False)
+            self.floor_auto_button.setEnabled(False)
+            self.floor_spin.setValue(self._global_floor_hu)
+            for lbl, slider in (("Trees", self.tree_slider), ("Rocks", self.rock_slider), ("Bushes", self.bush_slider)):
+                slider.setValue(10)
+                slider.set_display_text(lbl, "1.0×")
+        finally:
+            self._syncing = False
+        self._emit_current()
+
+    def payload(self) -> dict[str, object]:
+        override_floor = self.floor_override_check.isChecked()
+        return {
+            "prop_tree_multiplier": round(self.tree_slider.value() * _TUNING_MULT_STEP, 2),
+            "prop_rock_multiplier": round(self.rock_slider.value() * _TUNING_MULT_STEP, 2),
+            "prop_bush_multiplier": round(self.bush_slider.value() * _TUNING_MULT_STEP, 2),
+            "floor_undulation_hu": float(self.floor_spin.value()) if override_floor else None,
+            "clear_floor_undulation": not override_floor,
+        }
+
+    def _emit_current(self) -> None:
+        if self._syncing:
+            return
+        data = self.payload()
+        self._update_button_summary(
+            float(data["prop_tree_multiplier"]),
+            float(data["prop_rock_multiplier"]),
+            float(data["prop_bush_multiplier"]),
+            data["floor_undulation_hu"],  # type: ignore[arg-type]
+        )
+        self.tuning_committed.emit(data)
+
+    def _update_button_summary(
+        self, tree_m: float, rock_m: float, bush_m: float, floor_u: float | None
+    ) -> None:
+        tags: list[str] = []
+        if abs(tree_m - 1.0) > 1e-4:
+            tags.append(f"T{tree_m:g}×")
+        if abs(rock_m - 1.0) > 1e-4:
+            tags.append(f"R{rock_m:g}×")
+        if abs(bush_m - 1.0) > 1e-4:
+            tags.append(f"B{bush_m:g}×")
+        if floor_u is not None:
+            tags.append(f"F{floor_u:.0f}")
+        self.setText(f"Tuning · {' '.join(tags)} ▾" if tags else "Tuning ▾")
+        floor_txt = f"{floor_u:.0f} HU (local)" if floor_u is not None else f"Auto ({self._global_floor_hu:.0f} HU global)"
+        self.setToolTip(
+            f"{self._element_kind.title()} tuning — Trees {tree_m:.1f}× · Rocks {rock_m:.1f}× · "
+            f"Bushes {bush_m:.1f}× · Floor undulation: {floor_txt}"
+        )
+
+    def set_element(self, element, *, element_kind: str, global_floor_relief_hu: float = 0.0) -> None:
+        visible = element is not None
+        self.setVisible(visible)
+        if not visible:
+            return
+        self._element_kind = element_kind
+        self._global_floor_hu = max(0.0, float(global_floor_relief_hu))
+        self.header_label.setText(f"{element_kind.title()} Tuning")
+        self.global_floor_hint.setText(f"Global floor undulation: {self._global_floor_hu:.0f} HU")
+        tree_m = max(0.0, float(element.prop_tree_multiplier))
+        rock_m = max(0.0, float(element.prop_rock_multiplier))
+        bush_m = max(0.0, float(element.prop_bush_multiplier))
+        floor_u = element.floor_undulation_hu
+        self._syncing = True
+        try:
+            has_floor = floor_u is not None
+            self.floor_override_check.setChecked(has_floor)
+            self.floor_spin.setEnabled(has_floor)
+            self.floor_auto_button.setEnabled(has_floor)
+            self.floor_spin.setValue(float(floor_u) if has_floor else self._global_floor_hu)
+            for lbl, slider, val in (
+                ("Trees", self.tree_slider, tree_m),
+                ("Rocks", self.rock_slider, rock_m),
+                ("Bushes", self.bush_slider, bush_m),
+            ):
+                step = max(0, min(_TUNING_MULT_MAX_STEP, round(val / _TUNING_MULT_STEP)))
+                slider.setValue(step)
+                slider.set_display_text(lbl, f"{val:.1f}×")
+        finally:
+            self._syncing = False
+        self._update_button_summary(tree_m, rock_m, bush_m, floor_u)
+
+
 class SelectionContextBar(QWidget):
     """Owns the selection identity chip, all inline object editors, and right-pinned quick actions."""
 
@@ -465,6 +680,7 @@ class SelectionContextBar(QWidget):
     route_width_previewed = Signal(float)
     route_width_committed = Signal(float)
     route_variation_committed = Signal(float)
+    route_tuning_committed = Signal(dict)
     route_bend_requested = Signal()
 
     junction_height_committed = Signal(float)
@@ -472,6 +688,7 @@ class SelectionContextBar(QWidget):
     junction_radius_committed = Signal(float)
     junction_radius_reset_requested = Signal()
     junction_variation_committed = Signal(float)
+    junction_tuning_committed = Signal(dict)
 
     resource_height_committed = Signal(float)
     resource_value_committed = Signal(float)
@@ -519,16 +736,18 @@ class SelectionContextBar(QWidget):
 
         self.route_inspector = RouteInspector(self.inline_container, embedded=True)
         self.junction_inspector = JunctionInspector(self.inline_container, embedded=True)
+        self.element_tuning_button = ElementTuningButton(self.inline_container)
         self.resource_inspector = ResourceInspector(self.inline_container, embedded=True)
         self.base_inspector = BaseInspector(self.inline_container, embedded=True)
         self.build_plot_editor = BuildPlotInlineEditor(self.inline_container)
         self.prop_zone_editor = PropZoneInlineEditor(self.inline_container)
         for ed in (
-            self.route_inspector, self.junction_inspector, self.resource_inspector,
-            self.base_inspector, self.build_plot_editor, self.prop_zone_editor,
+            self.route_inspector, self.junction_inspector, self.element_tuning_button,
+            self.resource_inspector, self.base_inspector, self.build_plot_editor, self.prop_zone_editor,
         ):
             inline_l.addWidget(ed, 0, Qt.AlignmentFlag.AlignVCenter)
         self.inline_container.setVisible(False)
+        self._tuning_target_kind: str | None = None
 
         self.route_inspector.route_type_changed.connect(self.route_type_changed)
         self.route_inspector.width_previewed.connect(self.route_width_previewed)
@@ -540,6 +759,7 @@ class SelectionContextBar(QWidget):
         self.junction_inspector.radius_committed.connect(self.junction_radius_committed)
         self.junction_inspector.radius_reset_requested.connect(self.junction_radius_reset_requested)
         self.junction_inspector.height_variation_committed.connect(self.junction_variation_committed)
+        self.element_tuning_button.tuning_committed.connect(self._on_element_tuning_committed)
         self.resource_inspector.height_committed.connect(self.resource_height_committed)
         self.resource_inspector.value_multiplier_committed.connect(self.resource_value_committed)
         self.base_inspector.height_committed.connect(self.base_height_committed)
@@ -655,6 +875,16 @@ class SelectionContextBar(QWidget):
             max_height_hu=max_h,
             warning_text=node_ramp_warning(state, "JUNCTION", junction.junction_id) if junction is not None else "",
         )
+        global_floor_hu = float(state.terrain_settings.floor_relief_hu or 0.0)
+        if route is not None:
+            self._tuning_target_kind = "route"
+            self.element_tuning_button.set_element(route, element_kind="route", global_floor_relief_hu=global_floor_hu)
+        elif junction is not None:
+            self._tuning_target_kind = "junction"
+            self.element_tuning_button.set_element(junction, element_kind="junction", global_floor_relief_hu=global_floor_hu)
+        else:
+            self._tuning_target_kind = None
+            self.element_tuning_button.set_element(None, element_kind="route", global_floor_relief_hu=global_floor_hu)
         self.resource_inspector.set_resource(
             resource, max_height_hu=max_h,
             warning_text=node_ramp_warning(state, "RESOURCE", resource.resource_id) if resource is not None else "",
@@ -733,6 +963,12 @@ class SelectionContextBar(QWidget):
         self.actions_container.setVisible(show_del)
         self.actions_divider.setVisible(show_del and (has_extra_tool_controls or show_chip))
 
+    def _on_element_tuning_committed(self, payload: dict) -> None:
+        if self._tuning_target_kind == "route":
+            self.route_tuning_committed.emit(payload)
+        elif self._tuning_target_kind == "junction":
+            self.junction_tuning_committed.emit(payload)
+
     def set_compact_actions(self, compact: bool) -> None:
         compact = bool(compact)
         if compact == self._compact_actions:
@@ -754,6 +990,7 @@ __all__ = [
     "BUILD_PLOT_RADIUS_STEP_HU",
     "BaseInspector",
     "BuildPlotInlineEditor",
+    "ElementTuningButton",
     "JunctionInspector",
     "PropZoneInlineEditor",
     "ResourceInspector",

@@ -429,12 +429,14 @@ class MapEditor(QWidget):
         sel_bar = self.tool_options_bar.selection_bar
         sel_bar.route_type_changed.connect(self._on_route_type_changed)
         sel_bar.route_variation_committed.connect(self._on_route_variation_committed)
+        sel_bar.route_tuning_committed.connect(self._on_route_tuning_committed)
         sel_bar.route_bend_requested.connect(lambda: self.set_tool(EditorTool.CURVE_ROUTE))
         sel_bar.junction_height_committed.connect(self._on_junction_height_committed)
         sel_bar.junction_radius_previewed.connect(self._on_junction_radius_previewed)
         sel_bar.junction_radius_committed.connect(self._on_junction_radius_committed)
         sel_bar.junction_radius_reset_requested.connect(self._on_junction_radius_reset)
         sel_bar.junction_variation_committed.connect(self._on_junction_variation_committed)
+        sel_bar.junction_tuning_committed.connect(self._on_junction_tuning_committed)
         sel_bar.resource_height_committed.connect(self._on_resource_height_committed)
         sel_bar.resource_value_committed.connect(self._on_resource_value_committed)
         sel_bar.base_height_committed.connect(self._on_base_height_committed)
@@ -594,6 +596,27 @@ class MapEditor(QWidget):
             self.layout_edited.emit()
         self.refresh()
 
+    def _on_route_tuning_committed(self, payload: dict) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            route = self.controller.route(self.selection.object_id)
+        except StopIteration:
+            return
+        if self._try(
+            lambda: self.controller.update_route_tuning(
+                route.route_id,
+                prop_tree_multiplier=payload.get("prop_tree_multiplier"),
+                prop_rock_multiplier=payload.get("prop_rock_multiplier"),
+                prop_bush_multiplier=payload.get("prop_bush_multiplier"),
+                floor_undulation_hu=payload.get("floor_undulation_hu"),
+                clear_floor_undulation=bool(payload.get("clear_floor_undulation", False)),
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            self.layout_edited.emit()
+        self.refresh()
+
     def _on_junction_height_committed(self, base_height: float) -> None:
         if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
             return
@@ -667,6 +690,27 @@ class MapEditor(QWidget):
         if self._try(
             lambda: self.controller.update_junction(
                 j.junction_id, height_variation=float(height_variation), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_junction_tuning_committed(self, payload: dict) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        try:
+            j = self.controller.junction(self.selection.object_id)
+        except StopIteration:
+            return
+        if self._try(
+            lambda: self.controller.update_junction(
+                j.junction_id,
+                prop_tree_multiplier=payload.get("prop_tree_multiplier"),
+                prop_rock_multiplier=payload.get("prop_rock_multiplier"),
+                prop_bush_multiplier=payload.get("prop_bush_multiplier"),
+                floor_undulation_hu=payload.get("floor_undulation_hu"),
+                clear_floor_undulation=bool(payload.get("clear_floor_undulation", False)),
+                symmetry_mode=self.symmetry_mode,
             )
         ):
             self.layout_edited.emit()

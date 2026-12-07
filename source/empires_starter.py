@@ -2099,7 +2099,13 @@ def build_empires_starter_document(
                 )
             )
             placements_props = placements_props + filtered
-    prop_entities = build_prop_entities(placements_props, shifted_field, ids, ecology=lprofile.ecology)
+    prop_entities = build_prop_entities(
+        placements_props,
+        shifted_field,
+        ids,
+        ecology=lprofile.ecology,
+        category_models=project_state.prop_category_models,
+    )
     prop_count = sum(1 for entity in prop_entities if entity.classname == "prop_static")
     entities.extend(prop_entities)
     if float(profile.prop_density) > 0.0:

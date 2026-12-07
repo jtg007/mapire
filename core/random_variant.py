@@ -1113,6 +1113,10 @@ def generate_random_layout(
             style=style,
             rng=rng,
         )
+    default_var = float(state.default_height_variation_hu)
+    if default_var > 0.0:
+        junctions = tuple(replace(j, height_variation=default_var) for j in junctions)
+        routes = tuple(replace(r, height_variation=default_var) for r in routes)
     candidate = replace(
         state,
         seed=int(seed),

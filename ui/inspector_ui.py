@@ -671,7 +671,7 @@ class JunctionInspector(_NodeHeightStrip):
         self.variation_spin = _make_strip_spin(
             self, minimum=0.0, maximum=HEIGHT_VARIATION_MAX_HU,
             step=HEIGHT_VARIATION_STEP_HU, decimals=0, suffix=" HU", max_width=72,
-            tooltip="Floor height variation inside this junction (0 = completely flat).",
+            tooltip="Local fine height variation inside this junction (short bumps/dips, 0 = flat). For long rolling swells, use Tuning → Local floor undulation.",
         )
         self.variation_spin.editingFinished.connect(
             lambda: self.height_variation_committed.emit(float(self.variation_spin.value()))
@@ -886,7 +886,7 @@ class RouteInspector(QFrame):
         self.variation_spin = _make_strip_spin(
             self, minimum=0.0, maximum=HEIGHT_VARIATION_MAX_HU,
             step=HEIGHT_VARIATION_STEP_HU, decimals=0, suffix=" HU", max_width=72,
-            tooltip="Floor height variation along this route (0 = completely flat).",
+            tooltip="Local fine height variation along this route (short bumps/dips, 0 = flat). For long rolling swells, use Tuning → Local floor undulation.",
         )
         self.variation_spin.editingFinished.connect(
             lambda: self.height_variation_committed.emit(float(self.variation_spin.value()))

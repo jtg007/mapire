@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QCheckBox,
+    QDialog,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
@@ -45,6 +46,7 @@ from core import (
     WalkabilityMode,
     WallShape,
     ensure_valid,
+    landscape_profile,
 )
 from core.analysis.sightlines import SightlineResult
 from source.compiler import (
@@ -69,6 +71,7 @@ from .minimap_dock import (
     MinimapPreviewWidget,
 )
 from .project_controller import ProjectController
+from .prop_categories_dialog import PropCategoriesDialog, summarize_prop_category_models
 from .walkability_view import (
     fit_rect,
     grid_point_at,
@@ -230,7 +233,7 @@ LANDSCAPE_FIELDS: tuple[tuple[str, str, float, int, str], ...] = (
     ("cover_density", "All props", 4.0, 1, "Overall amount of trees, bushes and rocks (0 = no props at all, 2 = normal, 4 = dense)."),
     ("tree_amount", "Trees", 2.0, 2, "Trees relative to the overall amount (1 = normal). Woods stand on plateaus, rims and along walls."),
     ("bush_amount", "Bushes", 2.0, 2, "Bushes relative to the overall amount (1 = normal). Vehicles drive through them."),
-    ("rock_amount", "Rocks", 2.0, 2, "Rocks at cliff faces and wall feet relative to the overall amount (1 = normal)."),
+    ("rock_amount", "Rocks", 4.0, 2, "Rocks at cliff faces and wall feet relative to the overall amount (1 = normal, up to 4 = heavy rock cover)."),
     ("field_tree_amount", "Trees in open field", 1.0, 2, "Single trees and pairs spread over the driving area (0.5 = normal, 0 = none). Routes and pads stay free."),
     ("floor_detail_hu", "Small terrain bumps (HU)", 300.0, 0, "Fine rolling height differences across routes and playable ground (pads stay flat; survives smoothing)."),
     ("floor_relief_hu", "Floor undulation (HU)", 1000.0, 0, "Smooth elevation swells across routes and playable ground (pads stay flat)."),
@@ -281,10 +284,19 @@ class TerrainSettingsPanel(QFrame):
     binding_error = Signal(str)
     vegetation_changed = Signal()
 
-    def __init__(self, controller: ProjectController, parent: QWidget | None = None):
+    def __init__(
+        self,
+        controller: ProjectController,
+        parent: QWidget | None = None,
+        *,
+        game_dir_provider=None,
+    ):
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.controller = controller
+        self._game_dir_provider = game_dir_provider
+        self._resource_pad_stored: float | None = 512.0
+        self._resource_pad_displayed: float = 512.0
         self.style_combo = QComboBox(self)
         for style in (*ACTIVE_LANDSCAPE_STYLES, TerrainStyle.CUSTOM_HEIGHTMAP):
             self.style_combo.addItem(style.value, style)
@@ -300,6 +312,26 @@ class TerrainSettingsPanel(QFrame):
         self.route_width_spin.setToolTip("Default corridor width for newly placed Main Routes.")
         self.side_route_width_spin = _number_box(minimum=64.0, maximum=1_000_000_000.0, decimals=2)
         self.side_route_width_spin.setToolTip("Default corridor width for newly placed Side Routes (defaults to half of Main route width).")
+        self.default_height_variation_spin = _number_box(minimum=0.0, maximum=256.0, decimals=0)
+        self.default_height_variation_spin.setSingleStep(8.0)
+        self.default_height_variation_spin.setSuffix(" HU")
+        self.default_height_variation_spin.setToolTip(
+            "Default local height variation (HU) applied automatically to newly created routes and junctions (0 = flat)."
+        )
+        self.apply_variation_all_button = QPushButton("Apply to all", self)
+        self.apply_variation_all_button.setToolTip(
+            "Save this default variation and apply it to every existing route and junction in one undo step."
+        )
+        self._default_variation_wrap = QWidget(self)
+        var_def_row = QHBoxLayout(self._default_variation_wrap)
+        var_def_row.setContentsMargins(0, 0, 0, 0)
+        var_def_row.setSpacing(6)
+        var_def_row.addWidget(self.default_height_variation_spin, 1)
+        var_def_row.addWidget(self.apply_variation_all_button, 0)
+        self.prop_categories_button = QPushButton("Prop Models… (Biome defaults)", self)
+        self.prop_categories_button.setToolTip(
+            "Configure automatic static-prop model lists per category (Small Trees, Large Trees, Small Rocks, Large Rocks, Bushes)."
+        )
         self.wall_combo = QComboBox(self)
         for value in WallShape:
             self.wall_combo.addItem(value.value, value)
@@ -307,6 +339,11 @@ class TerrainSettingsPanel(QFrame):
         for value in TerrainVariation:
             self.variation_combo.addItem(value.value, value)
         self.analysis_slope_spin = _number_box(minimum=0.0, maximum=180.0, decimals=2)
+        self.resource_pad_spin = _number_box(minimum=340.0, maximum=512.0, decimals=0)
+        self.resource_pad_spin.setSingleStep(16.0)
+        self.resource_pad_spin.setToolTip(
+            "Clearing & flat build pad radius around each resource node (340–512 HU; keeps terrain & props clear for Refineries)."
+        )
         self.resource_barracks_pad_spin = _number_box(minimum=0.0, maximum=4096.0, decimals=0)
         self.resource_barracks_pad_spin.setSingleStep(64.0)
         self.resource_barracks_pad_spin.setSpecialValueText("Off")
@@ -428,6 +465,7 @@ class TerrainSettingsPanel(QFrame):
 
         _frame, vegetation, _outer = section("VEGETATION & PROPS")
         landscape_rows(vegetation, VEGETATION_FIELDS)
+        row(vegetation, "Prop models", self.prop_categories_button)
 
         _frame, form, _outer = section("MAP & HEIGHT")
         self._map_form = form
@@ -451,7 +489,9 @@ class TerrainSettingsPanel(QFrame):
         _frame, form, _outer = section("ROUTES & PADS")
         row(form, "Main route width (HU)", self.route_width_spin)
         row(form, "Side route width (HU)", self.side_route_width_spin)
+        row(form, "Default variation", self._default_variation_wrap)
         row(form, "Max. ramp slope (°)", self.ramp_slope_spin)
+        row(form, "Resource pad (HU)", self.resource_pad_spin)
         row(form, "Barracks pad (HU)", self.resource_barracks_pad_spin)
         landscape_rows(form, _ROUTE_FIELDS)
 
@@ -495,7 +535,11 @@ class TerrainSettingsPanel(QFrame):
         self.water_level_checkbox.toggled.connect(self._commit_terrain_settings)
         self.water_level_spin.editingFinished.connect(self._commit_terrain_settings)
         self.analysis_slope_spin.editingFinished.connect(self._commit_analysis_settings)
+        self.resource_pad_spin.editingFinished.connect(self._commit_terrain_settings)
         self.resource_barracks_pad_spin.editingFinished.connect(self._commit_terrain_settings)
+        self.default_height_variation_spin.editingFinished.connect(self._commit_default_height_variation)
+        self.apply_variation_all_button.clicked.connect(self._apply_default_variation_to_all)
+        self.prop_categories_button.clicked.connect(self.open_prop_categories_dialog)
         self.ramp_slope_spin.editingFinished.connect(self._commit_terrain_settings)
         self.minimap_width_spin.editingFinished.connect(self._commit_minimap_settings)
         self.minimap_height_spin.editingFinished.connect(self._commit_minimap_settings)
@@ -580,6 +624,13 @@ class TerrainSettingsPanel(QFrame):
             combo.blockSignals(True)
             combo.setCurrentIndex(index)
             combo.blockSignals(False)
+        self._resource_pad_stored = settings.resource_pad_radius_hu
+        displayed_res_pad = (
+            min(512.0, max(340.0, float(settings.resource_pad_radius_hu)))
+            if settings.resource_pad_radius_hu is not None
+            else 512.0
+        )
+        self._resource_pad_displayed = displayed_res_pad
         for widget, value in (
             (self.seed_spin, state.seed),
             (self.map_width_spin, state.map_width_hu),
@@ -587,6 +638,8 @@ class TerrainSettingsPanel(QFrame):
             (self.terrain_height_spin, settings.terrain_height_hu),
             (self.route_width_spin, settings.default_route_width_hu),
             (self.side_route_width_spin, settings.effective_side_route_width_hu),
+            (self.default_height_variation_spin, float(state.default_height_variation_hu)),
+            (self.resource_pad_spin, displayed_res_pad),
             (self.resource_barracks_pad_spin, float(settings.resource_barracks_pad_radius_hu or 0.0)),
             (self.ramp_slope_spin, float(settings.route_ramp_max_slope_deg or 0.0)),
             (self.analysis_slope_spin, state.terrain_analysis_settings.max_slope_degrees or 0.0),
@@ -596,6 +649,9 @@ class TerrainSettingsPanel(QFrame):
             widget.blockSignals(True)
             widget.setValue(value)
             widget.blockSignals(False)
+        self.prop_categories_button.setText(
+            f"Prop Models… ({summarize_prop_category_models(state.prop_category_models)})"
+        )
         self.heightmap_path_edit.setText(settings.heightmap_path or "")
         self.heightmap_range_checkbox.blockSignals(True)
         self.heightmap_range_checkbox.setChecked(
@@ -670,6 +726,11 @@ class TerrainSettingsPanel(QFrame):
             side_route_width_hu = current.side_route_width_hu
         else:
             side_route_width_hu = side_spin_val
+        res_pad_val = self.resource_pad_spin.value()
+        if abs(res_pad_val - self._resource_pad_displayed) < 1e-3:
+            resource_pad_radius_hu = self._resource_pad_stored
+        else:
+            resource_pad_radius_hu = res_pad_val
         bks_spin_val = self.resource_barracks_pad_spin.value()
         if bks_spin_val <= 0.0:
             resource_barracks_pad_radius_hu = None
@@ -692,6 +753,7 @@ class TerrainSettingsPanel(QFrame):
             variation=self._enum_from_combo(self.variation_combo, TerrainVariation, "terrain variation"),
             default_route_width_hu=self.route_width_spin.value(),
             side_route_width_hu=side_route_width_hu,
+            resource_pad_radius_hu=resource_pad_radius_hu,
             resource_barracks_pad_radius_hu=resource_barracks_pad_radius_hu,
             route_ramp_max_slope_deg=route_ramp_max_slope_deg,
             heightmap_path=hm_path,
@@ -912,6 +974,49 @@ class TerrainSettingsPanel(QFrame):
             self._restore_controls_after_error(self.controller.draft_state)
             self._report_binding_error(str(error))
 
+    def _commit_default_height_variation(self) -> None:
+        try:
+            val = float(self.default_height_variation_spin.value())
+            self.controller.set_default_height_variation(val)
+        except (AttributeError, TypeError, ValueError) as error:
+            self._restore_controls_after_error(self.controller.draft_state)
+            self._report_binding_error(str(error))
+
+    def _apply_default_variation_to_all(self) -> None:
+        try:
+            val = float(self.default_height_variation_spin.value())
+            self.controller.apply_height_variation_to_all(val)
+        except (AttributeError, TypeError, ValueError) as error:
+            self._restore_controls_after_error(self.controller.draft_state)
+            self._report_binding_error(str(error))
+
+    def set_game_dir_provider(self, provider) -> None:
+        self._game_dir_provider = provider
+
+    def open_prop_categories_dialog(self) -> bool:
+        """Open the per-category automatic prop model dialog and commit via controller."""
+
+        state = self.controller.draft_state
+        ecology = str(landscape_profile(state.terrain_settings.style).ecology)
+        game_dir = self._game_dir_provider() if callable(self._game_dir_provider) else None
+        dialog = PropCategoriesDialog(
+            state.prop_category_models,
+            ecology=ecology,
+            game_dir=game_dir,
+            parent=self,
+        )
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        updated = dialog.result_models()
+        if updated == state.prop_category_models:
+            return False
+        try:
+            self.controller.set_prop_category_models(updated)
+            return True
+        except (AttributeError, TypeError, ValueError) as error:
+            self._report_binding_error(str(error))
+            return False
+
     def _choose_heightmap(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Choose heightmap", "", "Images (*.png *.jpg *.jpeg *.bmp);;All files (*)")
         if not path:
@@ -1052,10 +1157,11 @@ class TerrainWorkflowPanel(QFrame):
         parent: QWidget | None = None,
         *,
         minimap_panel: MinimapPanel | None = None,
+        game_dir_provider=None,
     ):
         super().__init__(parent)
         self.controller = controller
-        self.settings_panel = TerrainSettingsPanel(controller, self)
+        self.settings_panel = TerrainSettingsPanel(controller, self, game_dir_provider=game_dir_provider)
         self.preview_widget = TerrainPreviewWidget(self)
         # Display-only toggle: which overlay the preview draws and accepts clicks on.
         self.walkability_overlay_checkbox = QCheckBox("Show walkability zones", self)

@@ -1476,6 +1476,7 @@ class AddRouteWithConnections:
                 _next_id("junction", used_junction_ids),
                 location.point.x,
                 location.point.y,
+                height_variation=float(state.default_height_variation_hu),
             )
             created_junctions.append(junction)
             split_markers.setdefault(connection.route_id, []).append((location, junction))

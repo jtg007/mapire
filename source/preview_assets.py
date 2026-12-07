@@ -787,18 +787,20 @@ def resolve_prop_instances(
         return ()
     ecology = resolve_ecology_key(state, profile)
     catalog = prop_models_for_ecology(ecology)
+    category_models = state.prop_category_models
     step = 96.0
     half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
     instances: list[PropInstance] = []
     for prop in placements:
         explicit_model = getattr(prop, "model_path", None)
-        if not explicit_model and prop.kind_id not in catalog:
+        if not explicit_model and prop.kind_id not in catalog and not category_models.models_for_kind(prop.kind_id):
             continue
         entry = resolve_prop_model(
             prop.kind_id,
             prop.variant,
             ecology=ecology,
             model_path=explicit_model,
+            category_models=category_models,
         )
         px_clamped = max(-half_w, min(half_w, float(prop.x)))
         py_clamped = max(-half_h, min(half_h, float(prop.y)))
@@ -820,6 +822,7 @@ def resolve_prop_instances(
             half_h=half_h,
             ecology=ecology,
             explicit_model=explicit_model,
+            category_models=category_models,
         )
         yaw = float(prop.yaw_degrees)
         pitch = 0.0

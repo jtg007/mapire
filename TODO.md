@@ -124,20 +124,20 @@ Dieses Dokument organisiert alle offenen Punkte aus dem Community-Feedback (**Xi
 
 ---
 
-### AP 4 — Terrain-, Route- & Prop-Feintuning *(nach AP 1 & AP 2; ideal auch nach AP 3)*
+### AP 4 — Terrain-, Route- & Prop-Feintuning *(ABGESCHLOSSEN — 2133 passed, 4 skipped)*
 
 #### Track `4a-props-terrain-tuning` — Pad-Radius, Default-Variation, Pro-Route-Core/UI & Fels-Skalierung
-* **Owned Files:** `core/prop_tuning.py` *(neu, hält `core/props.py` schlank)*, `core/props.py`, `core/prop_distribution.py`, `core/prop_zones.py`, `core/terrain/road.py`, `ui/selection_context_bar.py`, `ui/terrain_panel.py`, `ui/simple_mode.py`, `ui/project_controller.py`, zugehörige Tests (`tests/test_route_tuning.py`, `tests/test_props.py`).
+* **Owned Files:** `core/prop_tuning.py` *(neu, hält `core/props.py` schlank)*, `core/props.py`, `core/prop_distribution.py`, `core/prop_zones.py`, `core/terrain/road.py`, `core/terrain/generator.py`, `core/commands.py`, `core/random_variant.py`, `ui/selection_context_bar.py`, `ui/inspector_ui.py`, `ui/terrain_panel.py`, `ui/simple_mode.py`, `ui/project_controller.py`, `ui/map_editor.py`, `ui/viewport_3d.py`, zugehörige Tests (`tests/test_route_tuning.py`, `tests/test_props.py`).
 * **Aufgaben:**
-  * [ ] **Clearing-/Pad-Radius von Resource Nodes (`resource_pad_radius_hu`):** `340–512 HU` konsistent in `core/prop_zones.py` abstimmen (alle 5 Generatoren & `core/props.py` nutzen es bereits) und als Parameter in `ui/terrain_panel.py` / `ui/simple_mode.py` freischalten.
-  * [ ] **Projekt-Default für `Variation` (`default_height_variation_hu`):** Im Terrain-/Layout-UI konfigurierbar machen, automatisch auf neu angelegte Routen & Junctions anwenden + Button „Auf alle anwenden“.
-  * [ ] **Pro-Route- & Pro-Junction-Feintuning (Core + Auswahlleiste):** Individuelle Prop-Multiplikatoren (**Trees**, **Rocks**, **Bushes**) in `core/prop_tuning.py` / `core/props.py` sowie lokale **Floor-Undulation** entlang Routen/Junctions in `core/terrain/road.py` umsetzen und kompakt in `ui/selection_context_bar.py` (mit klarer Abgrenzung zu globaler `Floor undulation` vs. lokaler `Variation`) anbieten.
-  * [ ] **Fels-Multiplikator (`rock_amount`) hochskalieren (Core + UI):** Dichte-Skalierung in `core/props.py` sowie Slider-Obergrenze in `ui/terrain_panel.py` und `ui/simple_mode.py` analog zu Bäumen anheben (deterministisch unter dem Static-Prop-Limit).
+  * [x] **Clearing-/Pad-Radius von Resource Nodes (`resource_pad_radius_hu`):** `340–512 HU` konsistent in `core/prop_zones.py` abstimmen (alle 5 Generatoren & `core/props.py` nutzen es bereits) und als Parameter in `ui/terrain_panel.py` / `ui/simple_mode.py` freischalten.
+  * [x] **Projekt-Default für `Variation` (`default_height_variation_hu`):** Im Terrain-/Layout-UI konfigurierbar machen, automatisch auf neu angelegte Routen & Junctions anwenden + Button „Auf alle anwenden“.
+  * [x] **Pro-Route- & Pro-Junction-Feintuning (Core + Auswahlleiste):** Individuelle Prop-Multiplikatoren (**Trees**, **Rocks**, **Bushes**) in `core/prop_tuning.py` / `core/props.py` sowie lokale **Floor-Undulation** entlang Routen/Junctions in `core/terrain/road.py` umsetzen und kompakt in `ui/selection_context_bar.py` (mit klarer Abgrenzung zu globaler `Floor undulation` vs. lokaler `Variation`) anbieten.
+  * [x] **Fels-Multiplikator (`rock_amount`) hochskalieren (Core + UI):** Dichte-Skalierung in `core/props.py` / `core/prop_tuning.py` sowie Slider-Obergrenze in `ui/terrain_panel.py` und `ui/simple_mode.py` auf `4.0×` analog zu Bäumen anheben (deterministisch, monoton geschachtelt und sicher unter dem Static-Prop-Limit).
 
 #### Track `4b-prop-category-picker` — Prop-Modell-Auswahl pro Kategorie *(parallel zu 4a)*
-* **Owned Files:** `source/prop_catalog.py`, `ui/prop_picker_dialog.py`, `ui/prop_categories_dialog.py` *(neu, eigenständig)*, Verdrahtung in `source/empires_starter.py`, `source/preview_assets.py` & `ui/terrain_panel.py`, zugehörige Tests (`tests/test_prop_categories.py`).
+* **Owned Files:** `source/prop_catalog.py`, `ui/prop_picker_dialog.py`, `ui/prop_categories_dialog.py` *(neu, eigenständig)*, Verdrahtung in `source/empires_starter.py`, `source/preview_assets.py`, `ui/terrain_panel.py`, `ui/simple_mode.py` & `ui/main_window.py`, zugehörige Tests (`tests/test_prop_categories.py`).
 * **Aufgaben:**
-  * [ ] **Prop-Modell-Auswahl pro Kategorie (analog zur Texturauswahl):** Konfigurierbare Modell-Listen (via 3D-VPK-Picker + Reset auf Biom-Default) für **Small Trees** (`tree_small`), **Large Trees** (`tree`), **Small Rocks** (`rock_medium`), **Large Rocks** (`rock_large` / `cliff_rock`) und **Bushes** (`bush`) — unter strikter Beibehaltung der Sperrliste (`BANNED_PROP_MODEL_SUBSTRINGS` / `$ssbump` Skin 0) und voller `Preview = Export`-Parität.
+  * [x] **Prop-Modell-Auswahl pro Kategorie (analog zur Texturauswahl):** Konfigurierbare Modell-Listen (via 3D-VPK-Picker + Reset auf Biom-Default) für **Small Trees** (`tree_small`), **Large Trees** (`tree`), **Small Rocks** (`rock_medium`), **Large Rocks** (`rock_large` / `cliff_rock`) und **Bushes** (`bush`) — unter strikter Beibehaltung der Sperrliste (`BANNED_PROP_MODEL_SUBSTRINGS` / `$ssbump` Skin 0) und voller `Preview = Export`-Parität.
 
 ---
 

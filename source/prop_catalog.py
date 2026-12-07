@@ -12,6 +12,7 @@ import math
 from typing import Iterable
 
 from core import HeightField
+from core.layout import PROP_CATEGORY_KEYS, PropCategoryModels
 from core.props import PROP_KINDS, PropPlacement
 
 from .vmf.document import VMFEntity
@@ -488,33 +489,91 @@ def audited_prop_catalog_entries() -> tuple[AuditedPropEntry, ...]:
     return tuple(out)
 
 
+def default_category_models_for_ecology(ecology: str = "temperate_canyon") -> dict[str, tuple[str, ...]]:
+    """Return deduplicated biome-default model paths for all 5 UI prop categories."""
+
+    table = prop_models_for_ecology(ecology)
+    result: dict[str, tuple[str, ...]] = {}
+    for key in PROP_CATEGORY_KEYS:
+        seen: list[str] = []
+        source_kinds = ("rock_large", "cliff_rock") if key == "rock_large" else (key,)
+        for kind_id in source_kinds:
+            for entry in table.get(kind_id, ()):
+                norm = entry.model.strip().replace("\\", "/").lstrip("/").lower()
+                if norm not in seen and not is_banned_prop_model(norm, entry.skin):
+                    seen.append(norm)
+        result[key] = tuple(seen)
+    return result
+
+
+def _resolve_model_entry_by_path(
+    model_path: str,
+    catalog: dict[str, tuple[PropModel, ...]],
+    *,
+    kind_id: str | None = None,
+) -> PropModel | None:
+    """Resolve one explicit model path while enforcing banned-model & rockcliff skin rules."""
+
+    norm = model_path.strip().replace("\\", "/").lstrip("/").lower()
+    if not norm:
+        return None
+    safe_skin = 2 if "rockcliff_cluster" in norm else 0
+    if is_banned_prop_model(norm, skin=safe_skin):
+        return None
+    # 1. Prefer an audited match in the active ecology (same kind first, then any kind) to keep biome skin 2 vs 3.
+    if kind_id is not None and kind_id in catalog:
+        for entry in catalog[kind_id]:
+            if entry.model.lower() == norm and not is_banned_prop_model(entry.model, entry.skin):
+                return entry
+    for entries in catalog.values():
+        for entry in entries:
+            if entry.model.lower() == norm and not is_banned_prop_model(entry.model, entry.skin):
+                return entry
+    # 2. Fall back to any audited ecology table or verified cluster table entry.
+    for table in ECOLOGY_PROP_MODELS.values():
+        for entries in table.values():
+            for entry in entries:
+                if entry.model.lower() == norm and not is_banned_prop_model(entry.model, entry.skin):
+                    return entry
+    for entries in ECOLOGY_TREE_CLUSTER_MODELS.values():
+        for entry in entries:
+            if entry.model.lower() == norm and not is_banned_prop_model(entry.model, entry.skin):
+                return entry
+    # 3. Custom valid non-banned .mdl path: protect rockcliff_cluster against broken $ssbump skin=0.
+    return PropModel(model=norm, z_offset_hu=0.0, skin=safe_skin)
+
+
 def resolve_prop_model(
     kind_id: str,
     variant: int,
     *,
     ecology: str = "temperate_canyon",
     model_path: str | None = None,
+    category_models: PropCategoryModels | None = None,
 ) -> PropModel:
-    """Resolve the exact :class:`PropModel` for preview and export (supports explicit ``model_path``)."""
+    """Resolve the exact :class:`PropModel` for preview and export.
+
+    Resolution priority:
+    1. Explicit per-placement ``model_path`` (manual props / prop-zone mix).
+    2. Project-wide per-category list ``category_models`` (``cliff_rock`` maps to ``rock_large``).
+    3. Active biome ecology's audited default catalog.
+    """
 
     catalog = prop_models_for_ecology(ecology)
     if model_path:
-        norm = model_path.strip().replace("\\", "/").lstrip("/").lower()
-        # 1. Prefer an audited match in the active ecology (preserves biome-matched rock skin 2 vs 3).
-        for entries in catalog.values():
-            for entry in entries:
-                if entry.model.lower() == norm:
-                    return entry
-        # 2. Fall back to any audited ecology table entry so cross-biome manual picks keep verified skin/offsets.
-        for table in ECOLOGY_PROP_MODELS.values():
-            for entries in table.values():
-                for entry in entries:
-                    if entry.model.lower() == norm:
-                        return entry
-        # 3. Custom valid non-banned .mdl path: protect rockcliff_cluster against broken $ssbump skin=0.
-        if not is_banned_prop_model(norm, skin=2 if "rockcliff_cluster" in norm else 0):
-            safe_skin = 2 if "rockcliff_cluster" in norm else 0
-            return PropModel(model=norm, z_offset_hu=0.0, skin=safe_skin)
+        resolved = _resolve_model_entry_by_path(model_path, catalog, kind_id=kind_id)
+        if resolved is not None:
+            return resolved
+    if category_models is not None:
+        raw_list = category_models.models_for_kind(kind_id)
+        if raw_list:
+            resolved_entries = [
+                entry
+                for candidate in raw_list
+                if (entry := _resolve_model_entry_by_path(candidate, catalog, kind_id=kind_id)) is not None
+            ]
+            if resolved_entries:
+                return resolved_entries[int(variant) % len(resolved_entries)]
     models = catalog.get(kind_id) or PROP_MODELS[kind_id]
     return models[int(variant) % len(models)]
 
@@ -587,15 +646,19 @@ def maybe_promote_tree_cluster(
     half_h: float,
     ecology: str,
     explicit_model: str | None = None,
+    category_models: PropCategoryModels | None = None,
 ) -> PropModel:
     """Promote ~25% of gentle plateau/crest backdrop trees to verified multi-tree clusters.
 
     Shared by VMF export (:func:`build_prop_entities`) and the 3D viewport
     (:func:`source.preview_assets.resolve_prop_instances`) to guarantee ``Preview = Export``.
+    Skipped whenever the user pins an explicit model or custom category list for ``kind_id``.
     """
 
+    has_category_override = category_models is not None and bool(category_models.models_for_kind(kind_id))
     if (
         explicit_model is None
+        and not has_category_override
         and kind_id == "tree"
         and zone in ("plateau", "crest")
         and slope <= 0.20
@@ -616,6 +679,7 @@ def build_prop_entities(
     *,
     ecology: str = "temperate_canyon",
     include_lighting_origins: bool = True,
+    category_models: PropCategoryModels | None = None,
 ) -> tuple[VMFEntity, ...]:
     """Emit ``prop_static`` entities plus sunlit ``info_lighting`` anchors for sunken/embedded props."""
 
@@ -633,6 +697,7 @@ def build_prop_entities(
             placement.variant,
             ecology=ecology,
             model_path=placement.model_path,
+            category_models=category_models,
         )
         entry = maybe_promote_tree_cluster(
             entry,
@@ -646,6 +711,7 @@ def build_prop_entities(
             half_h=half_h,
             ecology=ecology,
             explicit_model=placement.model_path,
+            category_models=category_models,
         )
         yaw = float(placement.yaw_degrees)
         pitch = 0.0

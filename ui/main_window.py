@@ -536,6 +536,7 @@ class MainWindow(QMainWindow):
             self.controller,
             self,
             minimap_panel=self.minimap_panel,
+            game_dir_provider=lambda: self._game_dir,
         )
         self.terrain_analysis_panel = TerrainAnalysisPanel(self)
         self.artifacts_panel = ArtifactsPanel(self)
@@ -1023,6 +1024,7 @@ class MainWindow(QMainWindow):
             state.build_plots,
             state.manual_props,
             state.generated_prop_overrides,
+            state.prop_category_models,
             state.prop_zones,
             state.foliage_erase_strokes,
             state.structures,

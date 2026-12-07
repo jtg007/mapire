@@ -892,10 +892,189 @@ def apply_element_height_variation(
     return out
 
 
+def apply_element_floor_undulation(
+    heights: np.ndarray,
+    routes: tuple[Route, ...],
+    junctions: tuple[Junction, ...],
+    *,
+    global_floor_relief_hu: float,
+    wavelength_hu: float,
+    default_junction_radius_hu: float,
+    seed: int,
+    world_width_hu: float,
+    world_height_hu: float,
+    sampling: GridSampling,
+    endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
+    flat_protected_pads: tuple[tuple[Point2D, float], ...] = (),
+    style_relief_scale: float = 1.0,
+    symmetry: str = "point",
+) -> np.ndarray:
+    """Apply per-route and per-junction local ``floor_undulation_hu`` overrides.
+
+    Unlike ``height_variation`` (additive medium/fine surface bumps), ``floor_undulation_hu``
+    overrides the long-wavelength ``floor_relief_hu`` swell amplitude along specific routes or
+    junctions (``None`` inherits global ``floor_relief_hu``; ``0.0`` calms global swells locally).
+    Protected pads stay strictly flat.
+    """
+
+    active_routes = tuple(r for r in routes if r.floor_undulation_hu is not None)
+    active_junctions = tuple(j for j in junctions if j.floor_undulation_hu is not None)
+    if not active_routes and not active_junctions:
+        return heights
+
+    from .primitives import grade_clamp_along_mask, playable_floor_swells
+
+    out = np.array(heights, dtype=np.float64, copy=True)
+    rows, cols = out.shape
+    xs_1d = np.linspace(-world_width_hu / 2.0, world_width_hu / 2.0, cols)
+    ys_1d = np.linspace(-world_height_hu / 2.0, world_height_hu / 2.0, rows)
+    grid_x, grid_y = np.meshgrid(xs_1d, ys_1d)
+
+    swells = playable_floor_swells(
+        seed, world_width_hu, world_height_hu, sampling, max(float(wavelength_hu), 256.0), symmetry=symmetry
+    )
+    swell_wave = swells - 0.5  # zero-mean [-0.5, +0.5], peak-to-peak 1.0
+
+    scale = max(0.0, float(style_relief_scale))
+    target_scale = scale if scale > 0.0 else 1.0
+    existing_route_amp = scale * max(0.0, float(global_floor_relief_hu))
+
+    flat_lock = np.zeros((rows, cols), dtype=np.float64)
+    if flat_protected_pads:
+        for pt, radius in flat_protected_pads:
+            r = float(radius)
+            if r <= 0.0:
+                continue
+            d_pad = np.hypot(grid_x - float(pt.x), grid_y - float(pt.y))
+            lock = 1.0 - _quintic_smoothstep((d_pad - r * 1.04) / max(r * 0.20, 160.0))
+            flat_lock = np.maximum(flat_lock, lock)
+
+    # Pass 1 (Calm mode): where desired local undulation < existing global undulation,
+    # smoothly flatten existing floor swells toward an endpoint-clamped longitudinal/local baseline
+    # (never creating inverted trenches or negative dips on already-flat corridor segments).
+    calm_target_sum = np.zeros((rows, cols), dtype=np.float64)
+    calm_weight_sum = np.zeros((rows, cols), dtype=np.float64)
+    calm_max_mask = np.zeros((rows, cols), dtype=np.float64)
+
+    # Pass 2 (Boost mode): where desired local undulation > existing global undulation,
+    # add smooth long-wavelength swells matching ``playable_floor_swells``.
+    boost_sum = np.zeros((rows, cols), dtype=np.float64)
+    boost_weight_sum = np.zeros((rows, cols), dtype=np.float64)
+    boost_max_mask = np.zeros((rows, cols), dtype=np.float64)
+
+    smooth_sigma_hu = max(float(wavelength_hu) * 0.65, 1024.0)
+
+    for route in sorted(active_routes, key=lambda item: item.route_id):
+        pts = _route_polyline_with_endpoints(route, endpoint_points)
+        if len(pts) < 2:
+            continue
+        px = np.array([float(p.x) for p in pts], dtype=np.float64)
+        py = np.array([float(p.y) for p in pts], dtype=np.float64)
+        dist, station, total_len = _distance_and_station(grid_x, grid_y, px, py)
+        half_w = max(float(route.width_hu) * 0.5, 64.0)
+        fade = max(half_w * 0.45, 96.0)
+        mask = 1.0 - _quintic_smoothstep((dist - half_w) / fade)
+        if not bool((mask > 1e-6).any()):
+            continue
+        desired = target_scale * max(0.0, float(route.floor_undulation_hu))
+        w = mask * mask
+        if desired < existing_route_amp - 1e-6 and existing_route_amp > 1e-6 and total_len > 1.0:
+            calm_ratio = 1.0 - (desired / existing_route_amp)
+            # Sample centerline heights along arc length and smooth toward endpoint-preserving curve.
+            sample_step = max(min(world_width_hu / max(cols - 1, 1), world_height_hu / max(rows - 1, 1)) * 0.5, 64.0)
+            n_samples = max(16, int(math.ceil(total_len / sample_step)) + 1)
+            s_axis = np.linspace(0.0, total_len, n_samples)
+            seg_d = np.hypot(np.diff(px), np.diff(py))
+            cum = np.concatenate(([0.0], np.cumsum(seg_d)))
+            cx = np.interp(s_axis, cum, px)
+            cy = np.interp(s_axis, cum, py)
+            cz = _sample_grid_bilinear(out, cx, cy, world_width_hu, world_height_hu)
+            ds = total_len / max(n_samples - 1, 1)
+            smooth_cz = _smooth_1d_clamped(cz, sigma_samples=smooth_sigma_hu / max(ds, 1.0))
+            baseline = np.interp(station, s_axis, smooth_cz)
+            eff_mask = mask * calm_ratio
+            cw = eff_mask * eff_mask
+            calm_target_sum += cw * baseline
+            calm_weight_sum += cw
+            calm_max_mask = np.maximum(calm_max_mask, eff_mask)
+        elif desired > existing_route_amp + 1e-6:
+            boost_amp = desired - existing_route_amp
+            boost_sum += w * boost_amp
+            boost_weight_sum += w
+            boost_max_mask = np.maximum(boost_max_mask, mask)
+
+    for junction in sorted(active_junctions, key=lambda item: item.junction_id):
+        rad = float(junction.radius) if junction.radius is not None else max(float(default_junction_radius_hu), 384.0)
+        d = np.hypot(grid_x - float(junction.x), grid_y - float(junction.y))
+        fade = max(rad * 0.30, 128.0)
+        mask = 1.0 - _quintic_smoothstep((d - rad * 0.88) / fade)
+        if not bool((mask > 1e-6).any()):
+            continue
+        basin_flattened = junction.radius is not None or float(default_junction_radius_hu) > 0.0
+        existing_j_amp = 0.0 if basin_flattened else existing_route_amp
+        desired = target_scale * max(0.0, float(junction.floor_undulation_hu))
+        w = mask * mask
+        if desired < existing_j_amp - 1e-6 and existing_j_amp > 1e-6:
+            calm_ratio = 1.0 - (desired / existing_j_amp)
+            core = d <= rad
+            mean_z = float(out[core].mean()) if bool(core.any()) else float(
+                _sample_grid_bilinear(
+                    out,
+                    np.array([float(junction.x)]),
+                    np.array([float(junction.y)]),
+                    world_width_hu,
+                    world_height_hu,
+                )[0]
+            )
+            eff_mask = mask * calm_ratio
+            cw = eff_mask * eff_mask
+            calm_target_sum += cw * mean_z
+            calm_weight_sum += cw
+            calm_max_mask = np.maximum(calm_max_mask, eff_mask)
+        elif desired > existing_j_amp + 1e-6:
+            boost_amp = desired - existing_j_amp
+            boost_sum += w * boost_amp
+            boost_weight_sum += w
+            boost_max_mask = np.maximum(boost_max_mask, mask)
+
+    modified = False
+    clamp_mask = np.zeros((rows, cols), dtype=np.float64)
+
+    calm_active = calm_weight_sum > 1e-12
+    if bool(calm_active.any()):
+        calm_blend = calm_max_mask * (1.0 - flat_lock)
+        calm_target = np.where(calm_active, calm_target_sum / np.where(calm_active, calm_weight_sum, 1.0), out)
+        out = out * (1.0 - calm_blend) + calm_target * calm_blend
+        clamp_mask = np.maximum(clamp_mask, calm_blend)
+        modified = True
+
+    boost_active = boost_weight_sum > 1e-12
+    if bool(boost_active.any()):
+        eff_boost = (
+            np.where(boost_active, boost_sum / np.where(boost_active, boost_weight_sum, 1.0), 0.0)
+            * boost_max_mask
+            * (1.0 - flat_lock)
+        )
+        max_boost = float(eff_boost.max())
+        if max_boost > 1e-9:
+            out = out + eff_boost * swell_wave
+            clamp_mask = np.maximum(clamp_mask, np.clip(eff_boost / max(max_boost, 1.0), 0.0, 1.0))
+            modified = True
+
+    if not modified:
+        return out
+
+    if flat_protected_pads:
+        clamp_mask = clamp_mask * (1.0 - flat_lock)
+    out = grade_clamp_along_mask(out, world_width_hu, world_height_hu, clamp_mask, max_slope_degrees=20.0, iterations=8)
+    return out
+
+
 __all__ = [
     "GradeViolation",
     "RoadError",
     "RoadProfile",
+    "apply_element_floor_undulation",
     "apply_element_height_variation",
     "apply_road",
     "carve_protected_routes",

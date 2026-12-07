@@ -27,6 +27,7 @@ from core import (
     AddSculptStrokes,
     AddTexturePaintStrokes,
     AddWalkabilityBrushStrokes,
+    ApplyHeightVariationToAll,
     Base,
     BuildPlot,
     ClearFoliageEraseStrokes,
@@ -53,6 +54,7 @@ from core import (
     MoveStructure,
     Point2D,
     ProjectState,
+    PropCategoryModels,
     PropMixEntry,
     PropZone,
     PropZoneKind,
@@ -97,10 +99,12 @@ from core import (
     SetBase,
     UpdateBase,
     SetAutoCubemaps,
+    SetDefaultHeightVariation,
     SetMapConfig,
     SetMapDimensions,
     SetExportGeometrySettings,
     SetExportZOffset,
+    SetPropCategoryModels,
     SetSkybox3DSettings,
     SetTerrainVisBlockers,
     SetMinimapSettings,
@@ -1137,6 +1141,49 @@ class ProjectController:
     def set_auto_cubemaps(self, enabled: bool) -> ProjectState:
         return self.execute(SetAutoCubemaps(enabled))
 
+    def set_default_height_variation(self, height_variation_hu: float) -> ProjectState:
+        """Persist project-default height variation (HU) for newly created routes/junctions."""
+
+        return self.execute(SetDefaultHeightVariation(float(height_variation_hu)))
+
+    def apply_height_variation_to_all(
+        self,
+        height_variation_hu: float,
+        *,
+        include_routes: bool = True,
+        include_junctions: bool = True,
+        update_default: bool = True,
+    ) -> ProjectState:
+        """Apply one height variation (HU) across all existing routes/junctions."""
+
+        value = float(height_variation_hu)
+        if update_default and self.state.terrain_result is not None:
+            # Commit default_height_variation_hu directly onto the retained state first, because
+            # _with_generation_inputs() overlays only generation fields from draft_state.
+            if abs(float(self.state.default_height_variation_hu) - value) > 1e-9:
+                self.execute(SetDefaultHeightVariation(value))
+            return self.execute(
+                ApplyHeightVariationToAll(
+                    value,
+                    include_routes=include_routes,
+                    include_junctions=include_junctions,
+                    update_default=False,
+                )
+            )
+        return self.execute(
+            ApplyHeightVariationToAll(
+                value,
+                include_routes=include_routes,
+                include_junctions=include_junctions,
+                update_default=update_default,
+            )
+        )
+
+    def set_prop_category_models(self, models: PropCategoryModels) -> ProjectState:
+        """Persist per-category automatic prop model overrides without invalidating terrain."""
+
+        return self.execute(SetPropCategoryModels(models))
+
     def set_skybox_3d_settings(
         self,
         enabled: bool,
@@ -1732,8 +1779,25 @@ class ProjectController:
     def remove_resource(self, resource_id: str, *, cascade_routes: bool = False) -> ProjectState:
         return self.execute(RemoveResource(resource_id, cascade_routes=cascade_routes))
 
-    def add_junction(self, x: float, y: float, junction_id: str | None = None) -> Junction:
-        junction = Junction(junction_id or self._next_id("junction", (item.junction_id for item in self.draft_state.junctions)), x, y)
+    def add_junction(
+        self,
+        x: float,
+        y: float,
+        junction_id: str | None = None,
+        *,
+        height_variation: float | None = None,
+    ) -> Junction:
+        eff_var = (
+            float(self.draft_state.default_height_variation_hu)
+            if height_variation is None
+            else float(height_variation)
+        )
+        junction = Junction(
+            junction_id or self._next_id("junction", (item.junction_id for item in self.draft_state.junctions)),
+            x,
+            y,
+            height_variation=eff_var,
+        )
         self.execute(AddJunction(junction))
         return junction
 
@@ -1747,10 +1811,15 @@ class ProjectController:
         base_height: float | None = None,
         radius: float | None = None,
         height_variation: float | None = None,
+        prop_tree_multiplier: float | None = None,
+        prop_rock_multiplier: float | None = None,
+        prop_bush_multiplier: float | None = None,
+        floor_undulation_hu: float | None = None,
         clear_radius: bool = False,
+        clear_floor_undulation: bool = False,
         symmetry_mode: SymmetryMode = SymmetryMode.OFF,
     ) -> ProjectState:
-        """Update one junction's elevation, radius or variation, mirroring to its symmetric partner when active."""
+        """Update one junction's elevation, radius, variation, or local tuning (mirrored when active)."""
 
         existing = self.junction(junction_id)
         commands: list[Command] = [
@@ -1759,7 +1828,12 @@ class ProjectController:
                 base_height=base_height,
                 radius=radius,
                 height_variation=height_variation,
+                prop_tree_multiplier=prop_tree_multiplier,
+                prop_rock_multiplier=prop_rock_multiplier,
+                prop_bush_multiplier=prop_bush_multiplier,
+                floor_undulation_hu=floor_undulation_hu,
                 clear_radius=clear_radius,
+                clear_floor_undulation=clear_floor_undulation,
             )
         ]
         if symmetry_mode is not SymmetryMode.OFF:
@@ -1770,7 +1844,12 @@ class ProjectController:
                         base_height=base_height,
                         radius=radius,
                         height_variation=height_variation,
+                        prop_tree_multiplier=prop_tree_multiplier,
+                        prop_rock_multiplier=prop_rock_multiplier,
+                        prop_bush_multiplier=prop_bush_multiplier,
+                        floor_undulation_hu=floor_undulation_hu,
                         clear_radius=clear_radius,
+                        clear_floor_undulation=clear_floor_undulation,
                     )
                 )
         if len(commands) == 1:
@@ -1789,7 +1868,13 @@ class ProjectController:
         *,
         width_hu: float | None = None,
         route_id: str | None = None,
+        height_variation: float | None = None,
     ) -> Route:
+        eff_var = (
+            float(self.draft_state.default_height_variation_hu)
+            if height_variation is None
+            else float(height_variation)
+        )
         route = Route(
             route_id or self._next_id("route", (item.route_id for item in self.draft_state.routes)),
             route_type,
@@ -1797,6 +1882,7 @@ class ProjectController:
             self.draft_state.terrain_settings.route_width_for_type(route_type) if width_hu is None else width_hu,
             start_endpoint,
             end_endpoint,
+            height_variation=eff_var,
         )
         self.execute(AddRoute(route))
         return route
@@ -1811,6 +1897,7 @@ class ProjectController:
         width_hu: float | None = None,
         route_id: str | None = None,
         symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+        height_variation: float | None = None,
     ) -> Route:
         """Add a route, optionally creating explicit route-attachment junctions (and symmetric mirror)."""
 
@@ -1820,6 +1907,11 @@ class ProjectController:
             self.draft_state.terrain_settings.route_width_for_type(route_type)
             if width_hu is None
             else width_hu
+        )
+        eff_var = (
+            float(self.draft_state.default_height_variation_hu)
+            if height_variation is None
+            else float(height_variation)
         )
         if symmetry_mode is not SymmetryMode.OFF:
             mirror_id = self._next_id("route", existing_ids | {identifier})
@@ -1832,6 +1924,7 @@ class ProjectController:
                 start_connection,
                 end_connection,
                 symmetry_mode,
+                height_variation=eff_var,
             )
         else:
             command = AddRouteWithConnections(
@@ -1841,6 +1934,7 @@ class ProjectController:
                 effective_width,
                 start_connection,
                 end_connection,
+                height_variation=eff_var,
             )
         self.execute(command)
         return next(route for route in self.draft_state.routes if route.route_id == identifier)
@@ -1894,6 +1988,57 @@ class ProjectController:
             updated_partner = replace(partner, height_variation=variation)
             self.execute(CompoundCommand((UpdateRoute(updated_primary), UpdateRoute(updated_partner))))
             return (updated_primary, updated_partner)
+        self.execute(UpdateRoute(updated_primary))
+        return (updated_primary,)
+
+    def update_route_tuning(
+        self,
+        route_id: str,
+        *,
+        prop_tree_multiplier: float | None = None,
+        prop_rock_multiplier: float | None = None,
+        prop_bush_multiplier: float | None = None,
+        floor_undulation_hu: float | None = None,
+        clear_floor_undulation: bool = False,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> tuple[Route, ...]:
+        """Update one route's local prop multipliers & floor undulation override (mirrored when active)."""
+
+        from core.symmetry import find_symmetric_route
+
+        def _apply_to(target: Route) -> Route:
+            return replace(
+                target,
+                prop_tree_multiplier=(
+                    target.prop_tree_multiplier if prop_tree_multiplier is None else float(prop_tree_multiplier)
+                ),
+                prop_rock_multiplier=(
+                    target.prop_rock_multiplier if prop_rock_multiplier is None else float(prop_rock_multiplier)
+                ),
+                prop_bush_multiplier=(
+                    target.prop_bush_multiplier if prop_bush_multiplier is None else float(prop_bush_multiplier)
+                ),
+                floor_undulation_hu=(
+                    None
+                    if clear_floor_undulation
+                    else (target.floor_undulation_hu if floor_undulation_hu is None else float(floor_undulation_hu))
+                ),
+            )
+
+        route = self.route(route_id)
+        updated_primary = _apply_to(route)
+        partner = (
+            find_symmetric_route(self.draft_state, route_id, symmetry_mode)
+            if symmetry_mode is not SymmetryMode.OFF
+            else None
+        )
+        if partner is not None:
+            updated_partner = _apply_to(partner)
+            if updated_partner != partner:
+                self.execute(CompoundCommand((UpdateRoute(updated_primary), UpdateRoute(updated_partner))))
+                return (updated_primary, updated_partner)
+        if updated_primary == route:
+            return (route,)
         self.execute(UpdateRoute(updated_primary))
         return (updated_primary,)
 

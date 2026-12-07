@@ -61,6 +61,7 @@ from core.terrain_settings import TerrainSettings, TerrainVariation, WallShape
 
 from .branding import ui_icon
 from .inspector_ui import ScrubSlider, inspector_section as _inspector_section
+from .prop_categories_dialog import summarize_prop_category_models
 from .terrain_panel import TerrainSettingsPanel
 
 
@@ -211,16 +212,22 @@ HEIGHT_STEP_HU = 128.0
 HEIGHT_MAX_HU = 3072.0
 BUMPS_STEP_HU = 16.0
 BUMPS_MAX_HU = 240.0
+RESOURCE_PAD_MIN_HU = 340.0
+RESOURCE_PAD_MAX_HU = 512.0
+RESOURCE_PAD_STEP_HU = 4.0
+DEFAULT_VARIATION_STEP_HU = 8.0
+DEFAULT_VARIATION_MAX_HU = 256.0
 DECORATION_STEP = 0.5
 DECORATION_MAX = 4.0
 AMOUNT_STEP = 0.25
 AMOUNT_MAX = 2.0
+ROCK_AMOUNT_MAX = 4.0
 # (TerrainSettings field, label, maximum, tooltip) of the per-kind sliders below "All props".
 AMOUNT_SLIDERS: tuple[tuple[str, str, float, str], ...] = (
     ("tree_amount", "Trees", AMOUNT_MAX,
      "How many trees grow. Woods stand on plateaus, map edges and along walls."),
     ("bush_amount", "Bushes", AMOUNT_MAX, "How many bushes grow. Vehicles drive through them."),
-    ("rock_amount", "Rocks", AMOUNT_MAX, "How many rocks lie at cliffs and wall feet."),
+    ("rock_amount", "Rocks", ROCK_AMOUNT_MAX, "How many rocks lie at cliffs and wall feet (up to 400%)."),
     ("field_tree_amount", "Field trees", 1.0,
      "Single trees and pairs spread over the driving area. Routes and build pads stay free."),
 )
@@ -272,7 +279,11 @@ def amount_words(amount: float, *, field_trees: bool = False) -> str:
         return "Less"
     if amount == 1.0:
         return "Normal"
-    return "More" if amount <= 1.5 else "Many"
+    if amount <= 1.5:
+        return "More"
+    if amount <= 2.0:
+        return "Many"
+    return "Abundant"
 
 
 def bumps_words(bumps_hu: float) -> str:
@@ -354,6 +365,40 @@ class SimpleTerrainPanel(QFrame):
             "Small rolling height differences across routes and playable ground (base and resource pads stay flat)."
         )
 
+        self.resource_pad_slider = ScrubSlider(self)
+        self.resource_pad_slider.setRange(
+            round(RESOURCE_PAD_MIN_HU / RESOURCE_PAD_STEP_HU),
+            round(RESOURCE_PAD_MAX_HU / RESOURCE_PAD_STEP_HU),
+        )
+        self.resource_pad_slider.setPageStep(4)
+        self.resource_pad_slider.set_default_value(round(RESOURCE_PAD_MAX_HU / RESOURCE_PAD_STEP_HU))
+        self.resource_pad_slider.setToolTip(
+            "Clearing & flat build pad radius around each resource node (340–512 HU)."
+        )
+
+        self.default_variation_slider = ScrubSlider(self)
+        self.default_variation_slider.setRange(0, round(DEFAULT_VARIATION_MAX_HU / DEFAULT_VARIATION_STEP_HU))
+        self.default_variation_slider.setPageStep(2)
+        self.default_variation_slider.set_default_value(0)
+        self.default_variation_slider.setToolTip(
+            "Default local height variation (HU) applied automatically to newly created routes & junctions."
+        )
+        self.apply_variation_all_button = QPushButton("Apply all", self)
+        self.apply_variation_all_button.setToolTip(
+            "Save default variation and apply it to all existing routes and junctions (one undo step)."
+        )
+        default_var_wrap = QWidget(self)
+        default_var_row = QHBoxLayout(default_var_wrap)
+        default_var_row.setContentsMargins(0, 0, 0, 0)
+        default_var_row.setSpacing(6)
+        default_var_row.addWidget(self.default_variation_slider, 1)
+        default_var_row.addWidget(self.apply_variation_all_button, 0)
+
+        self.prop_categories_button = QPushButton("Prop Models… (Biome defaults)", self)
+        self.prop_categories_button.setToolTip(
+            "Choose custom audited 3D prop models per category (Small Trees, Large Trees, Small Rocks, Large Rocks, Bushes)."
+        )
+
         self.decoration_slider = ScrubSlider(self)
         self.decoration_slider.setRange(0, int(DECORATION_MAX / DECORATION_STEP))
         self.decoration_slider.setPageStep(2)
@@ -389,6 +434,8 @@ class SimpleTerrainPanel(QFrame):
         for text, field in (
             ("Height", self.height_slider),
             ("Ground bumps", self.bumps_slider),
+            ("Resource pad", self.resource_pad_slider),
+            ("Default var", default_var_wrap),
             ("Map size", self.size_combo),
             ("Map border", self.border_combo),
         ):
@@ -410,6 +457,7 @@ class SimpleTerrainPanel(QFrame):
         for text, field in (
             ("All props", self.decoration_slider),
             *((label, self.amount_sliders[name]) for name, label, _maximum, _tip in AMOUNT_SLIDERS),
+            ("Prop models", self.prop_categories_button),
         ):
             lbl = QLabel(text, sec_props)
             lbl.setObjectName("inspectorFieldLabel")
@@ -561,6 +609,12 @@ class SimpleTerrainPanel(QFrame):
         self.height_slider.sliderReleased.connect(self._commit_height)
         self.bumps_slider.valueChanged.connect(self._bumps_moved)
         self.bumps_slider.sliderReleased.connect(self._commit_bumps)
+        self.resource_pad_slider.valueChanged.connect(self._resource_pad_moved)
+        self.resource_pad_slider.sliderReleased.connect(self._commit_resource_pad)
+        self.default_variation_slider.valueChanged.connect(self._default_variation_moved)
+        self.default_variation_slider.sliderReleased.connect(self._commit_default_variation)
+        self.apply_variation_all_button.clicked.connect(self._apply_default_variation_all)
+        self.prop_categories_button.clicked.connect(self.settings_panel.open_prop_categories_dialog)
         self.decoration_slider.valueChanged.connect(self._decoration_moved)
         self.decoration_slider.sliderReleased.connect(self._commit_decoration)
         for name, slider in self.amount_sliders.items():
@@ -600,6 +654,19 @@ class SimpleTerrainPanel(QFrame):
             self.bumps_slider.setValue(round(settings.floor_detail_hu / BUMPS_STEP_HU))
             self.bumps_slider.setEnabled(shaped)
             self._show_bumps(settings.floor_detail_hu if shaped else 0.0, shaped)
+            pad_r = (
+                min(RESOURCE_PAD_MAX_HU, max(RESOURCE_PAD_MIN_HU, float(settings.resource_pad_radius_hu)))
+                if settings.resource_pad_radius_hu is not None
+                else RESOURCE_PAD_MAX_HU
+            )
+            self.resource_pad_slider.setValue(round(pad_r / RESOURCE_PAD_STEP_HU))
+            self._show_resource_pad(pad_r)
+            def_var = min(DEFAULT_VARIATION_MAX_HU, max(0.0, float(state.default_height_variation_hu)))
+            self.default_variation_slider.setValue(round(def_var / DEFAULT_VARIATION_STEP_HU))
+            self._show_default_variation(def_var)
+            self.prop_categories_button.setText(
+                f"Prop Models… ({summarize_prop_category_models(state.prop_category_models)})"
+            )
             self.decoration_slider.setValue(round(settings.cover_density / DECORATION_STEP))
             self.decoration_slider.setEnabled(shaped)
             self._show_decoration(settings.cover_density if shaped else 0.0, shaped)
@@ -649,6 +716,13 @@ class SimpleTerrainPanel(QFrame):
         word = bumps_words(bumps_hu) if available else "Unavailable"
         self.bumps_value.setText(f"{word}  ·  {bumps_hu:g}" if available else word)
         self.bumps_slider.set_display_text(word, f"{bumps_hu:g} HU" if available else "")
+
+    def _show_resource_pad(self, radius_hu: float) -> None:
+        self.resource_pad_slider.set_display_text("Clearing", f"{radius_hu:.0f} HU")
+
+    def _show_default_variation(self, variation_hu: float) -> None:
+        word = "Flat" if variation_hu <= 0.0 else "Varied"
+        self.default_variation_slider.set_display_text(word, f"{variation_hu:.0f} HU")
 
     def _show_high_value_chance(self, steps: int) -> None:
         pct = max(0, min(100, int(steps) * 5))
@@ -777,6 +851,36 @@ class SimpleTerrainPanel(QFrame):
             return
         self.settings_panel.landscape_spins["floor_detail_hu"].setValue(self.bumps_slider.value() * BUMPS_STEP_HU)
         self._apply()
+
+    def _resource_pad_moved(self, value: int) -> None:
+        self._show_resource_pad(value * RESOURCE_PAD_STEP_HU)
+        if not self._syncing and not self.resource_pad_slider.isSliderDown():
+            self._commit_resource_pad()
+
+    def _commit_resource_pad(self) -> None:
+        if self._syncing:
+            return
+        self.settings_panel.resource_pad_spin.setValue(self.resource_pad_slider.value() * RESOURCE_PAD_STEP_HU)
+        self._apply()
+
+    def _default_variation_moved(self, value: int) -> None:
+        self._show_default_variation(value * DEFAULT_VARIATION_STEP_HU)
+        if not self._syncing and not self.default_variation_slider.isSliderDown():
+            self._commit_default_variation()
+
+    def _commit_default_variation(self) -> None:
+        if self._syncing:
+            return
+        val = float(self.default_variation_slider.value() * DEFAULT_VARIATION_STEP_HU)
+        self.settings_panel.default_height_variation_spin.setValue(val)
+        self.settings_panel._commit_default_height_variation()
+
+    def _apply_default_variation_all(self) -> None:
+        if self._syncing:
+            return
+        val = float(self.default_variation_slider.value() * DEFAULT_VARIATION_STEP_HU)
+        self.settings_panel.default_height_variation_spin.setValue(val)
+        self.settings_panel._apply_default_variation_to_all()
 
     def _decoration_moved(self, value: int) -> None:
         self._show_decoration(value * DECORATION_STEP)

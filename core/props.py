@@ -27,6 +27,13 @@ from .prop_distribution import (
     tree_ground_mask,
     wood_noise,
 )
+from .prop_tuning import (
+    LocalPropMultiplierField,
+    boost_local_route_props,
+    extra_rock_dressing,
+    has_local_prop_multipliers,
+    thin_placements_with_local_multipliers,
+)
 from .project_state import ProjectState
 from .terrain.archetypes import landscape_profile
 from .terrain.canyon import canyon_vista_openings, distance_to_routes
@@ -1407,9 +1414,44 @@ def propose_props(
             k: (v * veg_boost if k in ("tree", "tree_small", "bush") else v)
             for k, v in amounts.items()
         }
-    placed = thin_placements(field, woods, placed, amounts)
+    local_tuning = has_local_prop_multipliers(state)
+    mult_field = LocalPropMultiplierField(state) if local_tuning else None
+    pre_thin_occupied = occupied if float(amounts["rock_large"]) > 1.0 else None
+    if mult_field is not None:
+        placed = thin_placements_with_local_multipliers(field, woods, placed, amounts, mult_field)
+    else:
+        placed = thin_placements(field, woods, placed, amounts)
     if landscape_profile(state.terrain_settings.style).ecology != "arid_mesa":  # lone dead trees belong to a desert
         placed = drop_scattered_trees(placed, TREE_KINDS)
+    if pre_thin_occupied is not None and len(placed) + 2 <= MAX_PROPS:
+        extra_rocks = extra_rock_dressing(
+            state,
+            field,
+            effective_rock_amount=float(amounts["rock_large"]),
+            seed_offset=int(settings.seed_offset),
+            occupied_snapshot=pre_thin_occupied,
+            bucket=bucket,
+            tree_rock_gap=_TREE_ROCK_GAP,
+            kinds=kinds,
+            pad_all=pad_all,
+            base_dist_all=base_dist_all,
+            route_edge_all=route_edge_all,
+            slope_grid=slope_grid,
+            near_wall=near_wall,
+            woods=woods,
+            sample_z=fast_sample,
+            cliff_contact_fn=lambda fld, px, py, lo, sp: _cliff_rock_has_ground_contact(
+                fld, px, py, lo, sp, _sample=fast_sample
+            ),
+            edge_margin_fn=_edge_margin_for_kind,
+            placement_cls=PropPlacement,
+            field_low=field_low,
+            field_span=field_span,
+            max_add=MAX_PROPS - len(placed),
+            mult_field=mult_field,
+        )
+        if extra_rocks:
+            placed.extend(extra_rocks)
     # Loose field trees only keep clear of rocks and each other, so the amounts of other kinds never move them.
     occupied.clear()
     for prop in placed:
@@ -1422,17 +1464,58 @@ def propose_props(
         amounts["tree"] * float(state.terrain_settings.field_tree_amount),
         mirror_y=mirror_y, water_level_hu=_water_level_hu(state),
     )
+    before_field_count = len(placed)
     _field_trees(state, spots, placed, unoccupied, claim, mirror_y=mirror_y, undergrowth=amounts["bush"] > 0.0)
+    if mult_field is not None and len(placed) > before_field_count:
+        head = placed[:before_field_count]
+        tail = [
+            p for p in placed[before_field_count:]
+            if mult_field.multiplier_at(float(p.x), float(p.y), p.kind_id) > 1e-6
+        ]
+        placed = head + tail
     for prop in placed:
         if prop.kind_id not in ROCK_KINDS and prop.zone != "field":
             claim(prop.x, prop.y, kinds[prop.kind_id].footprint_radius_hu, prop.kind_id)
+    if mult_field is not None and len(placed) < MAX_PROPS:
+        boost_local_route_props(
+            state,
+            field,
+            placed,
+            mult_field,
+            amounts=amounts,
+            seed_offset=int(settings.seed_offset),
+            free=free,
+            unoccupied=unoccupied,
+            claim=claim,
+            kinds=kinds,
+            pad_all=pad_all,
+            other_pad_all=other_pad_all,
+            base_dist_all=base_dist_all,
+            route_edge_all=route_edge_all,
+            centre_distance=centre_distance,
+            slope_grid=slope_grid,
+            tree_ground=tree_ground,
+            woods=woods,
+            sample_z=fast_sample,
+            edge_margin_fn=_edge_margin_for_kind,
+            placement_cls=PropPlacement,
+            field_low=field_low,
+            field_span=field_span,
+            max_props=MAX_PROPS,
+        )
     if state.be_base is not None and state.nf_base is not None and state.routes:
         from .analysis.footprints import FootprintContext
 
         fp_ctx = FootprintContext(state, field)
-        placed = _clear_footprints(state, field, placed, fp_ctx=fp_ctx)
+        placed = _clear_footprints(state, field, placed, fp_ctx=fp_ctx, preserve_unpaired=local_tuning)
         if cover > 0.0 and amounts["bush"] > 0.0:
+            before_bowl_count = len(placed)
             _bowl_cover(state, field, placed, free, claim, rng, fp_ctx=fp_ctx, slope=slope_grid)
+            if mult_field is not None and len(placed) > before_bowl_count:
+                placed = placed[:before_bowl_count] + [
+                    p for p in placed[before_bowl_count:]
+                    if mult_field.multiplier_at(float(p.x), float(p.y), p.kind_id) > 1e-6
+                ]
     placed = _apply_ecology_filters(state, field, placed, sample_z=fast_sample)
     return tuple(
         replace(p, placement_id=_placement_id(p.kind_id, p.variant, p.x, p.y, p.yaw_degrees, p.zone))
@@ -2163,10 +2246,14 @@ def vista_blockade_placements(state: ProjectState, field: HeightField) -> tuple[
     return tuple(rocks)
 
 
-def _clear_footprints(state, field, placed: list[PropPlacement], *, fp_ctx=None) -> list[PropPlacement]:
+def _clear_footprints(
+    state, field, placed: list[PropPlacement], *, fp_ctx=None, preserve_unpaired: bool = False
+) -> list[PropPlacement]:
     """Drop solid prop pairs standing on a measured factory/barracks rectangle of a base or plot (D-133).
 
-    Placements come in (point, mirror) pairs, so both members go together and the symmetry holds.
+    Placements normally come in (point, mirror) pairs, so both members go together and symmetry holds.
+    When ``preserve_unpaired`` is True (asymmetric per-route tuning), symmetric pairs still drop
+    together while unpaired placements are checked individually.
     """
 
     from .analysis.footprints import CLEARANCE_HU, FootprintContext
@@ -2191,10 +2278,32 @@ def _clear_footprints(state, field, placed: list[PropPlacement], *, fp_ctx=None)
         return False
 
     kept: list[PropPlacement] = []
-    for index in range(0, len(placed) - 1, 2):
-        pair = placed[index:index + 2]
-        if not any(on_footprint(prop) for prop in pair):
-            kept.extend(pair)
+    if not preserve_unpaired:
+        for index in range(0, len(placed) - 1, 2):
+            pair = placed[index:index + 2]
+            if not any(on_footprint(prop) for prop in pair):
+                kept.extend(pair)
+        return kept
+
+    index = 0
+    total = len(placed)
+    while index < total:
+        a = placed[index]
+        if index + 1 < total:
+            b = placed[index + 1]
+            if (
+                a.kind_id == b.kind_id
+                and abs(float(a.x) + float(b.x)) < 1e-2
+                and abs(float(a.y) + float(b.y)) < 1e-2
+            ):
+                if not (on_footprint(a) or on_footprint(b)):
+                    kept.append(a)
+                    kept.append(b)
+                index += 2
+                continue
+        if not on_footprint(a):
+            kept.append(a)
+        index += 1
     return kept
 
 
