@@ -103,16 +103,16 @@ Dieses Dokument organisiert alle offenen Punkte aus dem Community-Feedback (**Xi
 
 ---
 
-### AP 2 — Einheitliche Studio-Kontextleiste & Auswahl-UX *(nach AP 1 — verhindert UI-Doppelarbeit vor AP 4)*
+### AP 2 — Einheitliche Studio-Kontextleiste & Auswahl-UX *(ABGESCHLOSSEN — nach AP 1 — verhindert UI-Doppelarbeit vor AP 4)*
 
 * **Owned Files:** `ui/selection_context_bar.py` *(neu, < 800 Z.)*, `ui/tool_options_bar.py` *(entschlacken)*, `ui/inspector_ui.py`, `ui/project_controller.py`, `ui/map_editor.py`, `ui/viewport_3d.py`, `ui/main_window.py`, zugehörige Tests (`tests/test_selection_context_bar.py`, bestehende Inspector-/Tool-Bar-Tests).
 * **Aufgaben:**
-  * [ ] **Obere & untere Auswahl-Leisten komplett vereinen:** Auswahl-Sektion aus `ui/tool_options_bar.py` in eigenes Modul `ui/selection_context_bar.py` extrahieren und alle 4 oberen Inspectoren (`RouteInspector`, `JunctionInspector`, `ResourceInspector`, `BaseInspector`) vollständig in die untere angedockte Studio-Kontextleiste integrieren (kein Viewport-Springen oben mehr).
-  * [ ] **`Resource.value_multiplier` im UI editierbar machen:** Direkt in der Auswahlleiste für 2D & 3D inkl. Symmetrie und Undo/Redo zugänglich machen.
-  * [ ] **Inline-Edit für ausgewählte `BuildPlot`s & `PropZone`s:** Bei `BuildPlot` direkt neben `Delete` einen `Radius`-Scrubber + Fraktions-Switch (`Auto | BE | NF`); bei `PropZone` direkt Zonen-Typ (`Forest | Bush | Rock | Exclusion`), `Mix…` und `Density`-Scrubber editierbar machen.
-  * [ ] **Kontext-Quick-Actions neben `Delete`:** Kompakte Studio-Buttons für ausgewählte Objekte: **`Duplicate`**, **`Mirror / Sync Sym`** und **`Focus Camera (F)`** (in 3D zum ausgewählten Objekt fliegen).
-  * [ ] **Sculpt-Falloff-Presets im UI:** Segment-Toggle (`Soft | Linear | Sharp`) neben `Size`/`Height` in der Sculpt-Sektion verdrahten.
-  * [ ] **Symmetrie-Status beim Laden automatisch wiederherstellen:** Persistierten `ProjectState.symmetry_mode` beim Öffnen im 2D- und 3D-Editor automatisch aktivieren & bei Änderung mitpersistieren.
+  * [x] **Obere & untere Auswahl-Leisten komplett vereinen:** Auswahl-Sektion aus `ui/tool_options_bar.py` in eigenes Modul `ui/selection_context_bar.py` extrahieren und alle 4 oberen Inspectoren (`RouteInspector`, `JunctionInspector`, `ResourceInspector`, `BaseInspector`) vollständig in die untere angedockte Studio-Kontextleiste integrieren (kein Viewport-Springen oben mehr).
+  * [x] **`Resource.value_multiplier` im UI editierbar machen:** Direkt in der Auswahlleiste für 2D & 3D inkl. Symmetrie und Undo/Redo zugänglich machen.
+  * [x] **Inline-Edit für ausgewählte `BuildPlot`s & `PropZone`s:** Bei `BuildPlot` direkt neben `Delete` einen `Radius`-Scrubber + Fraktions-Switch (`Auto | BE | NF`); bei `PropZone` direkt Zonen-Typ (`Forest | Bush | Rock | Exclusion`), `Mix…` und `Density`-Scrubber editierbar machen.
+  * [x] **Kontext-Quick-Actions neben `Delete`:** Kompakte Studio-Buttons für ausgewählte Objekte: **`Duplicate`**, **`Mirror / Sync Sym`** und **`Focus Camera (F)`** (in 3D zum ausgewählten Objekt fliegen).
+  * [x] **Sculpt-Falloff-Presets im UI:** Segment-Toggle (`Soft | Linear | Sharp`) neben `Size`/`Height` in der Sculpt-Sektion verdrahten.
+  * [x] **Symmetrie-Status beim Laden automatisch wiederherstellen:** Persistierten `ProjectState.symmetry_mode` beim Öffnen im 2D- und 3D-Editor automatisch aktivieren & bei Änderung mitpersistieren.
 
 ---
 

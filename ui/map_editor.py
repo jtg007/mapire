@@ -9,7 +9,16 @@ import time
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QAbstractSpinBox,
+    QApplication,
+    QFrame,
+    QHBoxLayout,
+    QLineEdit,
+    QPlainTextEdit,
+    QTextEdit,
+    QWidget,
+)
 
 from core import (
     AddPropZones,
@@ -122,7 +131,7 @@ from .map_overlay import (
     draw_map_badge,
     terrain_shade_rgb,
 )
-from .tool_option_icons import describe_selection_context
+from .selection_context_bar import describe_unified_selection_context, node_ramp_warning
 from .project_controller import ProjectController
 from .tools import EditorTool, Selection, SelectionKind
 from .transforms import ScreenPoint, WorldScreenTransform
@@ -290,7 +299,7 @@ class MapEditor(QWidget):
         self.view_mode = VIEW_LAYOUT
         self._user_chose_view = False
         self.overlay_flags = MapOverlayFlags()
-        self.symmetry_mode = SymmetryMode.OFF
+        self.symmetry_mode = self.controller.state.symmetry_mode
         self.snap_grid_hu = 0.0
         self._terrain_image: QImage | None = None
         self._terrain_image_source: object | None = None
@@ -375,6 +384,7 @@ class MapEditor(QWidget):
         self.view_switch.view_selected.connect(lambda view: self.set_view_mode(view, user=True))
         self.view_switch.fit_requested.connect(self.fit_map)
         self.layers_bar = MapLayersBar(self.header_bar, docked=True)
+        self.layers_bar.set_symmetry(self.symmetry_mode)
         self.layers_bar.overlays_changed.connect(self._on_overlays_changed)
         self.layers_bar.symmetry_changed.connect(self._on_symmetry_changed)
         self.layers_bar.snap_changed.connect(self._on_snap_changed)
@@ -412,7 +422,27 @@ class MapEditor(QWidget):
         self.tool_options_bar.bend_radius_changed.connect(self._on_bend_radius_changed)
         self.tool_options_bar.route_width_previewed.connect(self._on_route_width_previewed)
         self.tool_options_bar.route_width_committed.connect(self._on_route_width_committed)
+        self.tool_options_bar.duplicate_selection_requested.connect(self._duplicate_selection)
+        self.tool_options_bar.mirror_selection_requested.connect(self._mirror_selection)
+        self.tool_options_bar.focus_selection_requested.connect(self.focus_selection_camera)
         self.tool_options_bar.delete_selection_requested.connect(self._delete_selection)
+        sel_bar = self.tool_options_bar.selection_bar
+        sel_bar.route_type_changed.connect(self._on_route_type_changed)
+        sel_bar.route_variation_committed.connect(self._on_route_variation_committed)
+        sel_bar.route_bend_requested.connect(lambda: self.set_tool(EditorTool.CURVE_ROUTE))
+        sel_bar.junction_height_committed.connect(self._on_junction_height_committed)
+        sel_bar.junction_radius_previewed.connect(self._on_junction_radius_previewed)
+        sel_bar.junction_radius_committed.connect(self._on_junction_radius_committed)
+        sel_bar.junction_radius_reset_requested.connect(self._on_junction_radius_reset)
+        sel_bar.junction_variation_committed.connect(self._on_junction_variation_committed)
+        sel_bar.resource_height_committed.connect(self._on_resource_height_committed)
+        sel_bar.resource_value_committed.connect(self._on_resource_value_committed)
+        sel_bar.base_height_committed.connect(self._on_base_height_committed)
+        sel_bar.build_plot_radius_committed.connect(self._on_build_plot_radius_committed)
+        sel_bar.build_plot_faction_committed.connect(self._on_build_plot_faction_committed)
+        sel_bar.prop_zone_kind_committed.connect(self._on_prop_zone_kind_committed)
+        sel_bar.prop_zone_density_committed.connect(self._on_prop_zone_density_committed)
+        sel_bar.prop_zone_mix_committed.connect(self._on_prop_zone_mix_committed)
         self.hint = MapHint(self)
         self.cursor_hud = MapCursorHud(self)
         self.message.connect(self._show_hint_text)
@@ -423,8 +453,8 @@ class MapEditor(QWidget):
             shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
             shortcut.activated.connect(lambda chosen=tool: self.set_tool(chosen))
         fit_shortcut = QShortcut(QKeySequence("F"), self)
-        fit_shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-        fit_shortcut.activated.connect(self.fit_map)
+        fit_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        fit_shortcut.activated.connect(self._on_focus_or_fit_shortcut)
         for key, mode in (("1", VIEW_LAYOUT), ("2", VIEW_TERRAIN), ("3", VIEW_TOPO), ("4", VIEW_3D)):
             sc = QShortcut(QKeySequence(key), self)
             sc.setContext(Qt.ShortcutContext.WindowShortcut)
@@ -531,6 +561,345 @@ class MapEditor(QWidget):
                 self.message.emit(f"Set {route.route_id} width to {width:.0f} HU. Ctrl+Z undoes.")
             self.layout_edited.emit()
         self.refresh()
+
+    # ------------------------------------------------------------ Unified bottom selection handlers
+    def _on_route_type_changed(self, value: str) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            route = self.controller.route(self.selection.object_id)
+            new_type = RouteType(value)
+        except (StopIteration, ValueError):
+            return
+        if route.route_type is new_type:
+            return
+        if self._try(lambda: self.controller.update_route(replace(route, route_type=new_type))):
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_route_variation_committed(self, height_variation: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            route = self.controller.route(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(route.height_variation) - float(height_variation)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.set_route_height_variation(
+                route.route_id, float(height_variation), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_junction_height_committed(self, base_height: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        try:
+            j = self.controller.junction(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(j.base_height) - float(base_height)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_junction(
+                j.junction_id, base_height=float(base_height), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            warn = node_ramp_warning(self.controller.draft_state, "JUNCTION", j.junction_id)
+            if warn:
+                self.message.emit(warn)
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_junction_radius_previewed(self, radius: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        self.set_junction_radius_preview(self.selection.object_id, radius)
+
+    def _on_junction_radius_committed(self, radius: float) -> None:
+        self.set_junction_radius_preview(None, None)
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        try:
+            j = self.controller.junction(self.selection.object_id)
+        except StopIteration:
+            return
+        if j.radius is not None and abs(float(j.radius) - float(radius)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_junction(
+                j.junction_id, radius=float(radius), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_junction_radius_reset(self) -> None:
+        self.set_junction_radius_preview(None, None)
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        try:
+            j = self.controller.junction(self.selection.object_id)
+        except StopIteration:
+            return
+        if j.radius is None:
+            return
+        if self._try(
+            lambda: self.controller.update_junction(
+                j.junction_id, clear_radius=True, symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_junction_variation_committed(self, height_variation: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        try:
+            j = self.controller.junction(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(j.height_variation) - float(height_variation)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_junction(
+                j.junction_id, height_variation=float(height_variation), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_resource_height_committed(self, base_height: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.RESOURCE:
+            return
+        try:
+            res = self.controller.resource(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(res.base_height) - float(base_height)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_resource(
+                res.resource_id,
+                base_height=float(base_height),
+                keep_barracks_spot=True,
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            warn = node_ramp_warning(self.controller.draft_state, "RESOURCE", res.resource_id)
+            if warn:
+                self.message.emit(warn)
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_resource_value_committed(self, value_multiplier: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.RESOURCE:
+            return
+        try:
+            res = self.controller.resource(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(res.value_multiplier) - float(value_multiplier)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_resource(
+                res.resource_id,
+                value_multiplier=float(value_multiplier),
+                keep_barracks_spot=True,
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            self.message.emit(f"Set {res.resource_id} income multiplier to {value_multiplier:.2f}×. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_base_height_committed(self, base_height: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BASE:
+            return
+        try:
+            base = self.controller.base(self.selection.object_id)
+        except ValueError:
+            return
+        if base is None or abs(float(base.base_height) - float(base_height)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_base(
+                base.faction, base_height=float(base_height), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            warn = node_ramp_warning(self.controller.draft_state, "BASE", base.faction.value)
+            if warn:
+                self.message.emit(warn)
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_build_plot_radius_committed(self, radius_hu: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
+            return
+        try:
+            plot = self.controller.build_plot(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(plot.radius_hu) - float(radius_hu)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_build_plot(
+                plot.plot_id, radius_hu=float(radius_hu), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.message.emit(f"Set {plot.plot_id} radius to {radius_hu:.0f} HU. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_build_plot_faction_committed(self, faction: Faction | None) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
+            return
+        try:
+            plot = self.controller.build_plot(self.selection.object_id)
+        except StopIteration:
+            return
+        if plot.faction is faction:
+            return
+        if self._try(
+            lambda: self.controller.update_build_plot(
+                plot.plot_id,
+                faction=faction,
+                clear_faction=(faction is None),
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            label = "Auto" if faction is None else faction.value
+            self.message.emit(f"Assigned {plot.plot_id} to {label}. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_prop_zone_kind_committed(self, kind: PropZoneKind) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.PROP_ZONE:
+            return
+        try:
+            zone = self.controller.prop_zone(self.selection.object_id)
+        except StopIteration:
+            return
+        if zone.kind is kind:
+            return
+        if self._try(
+            lambda: self.controller.update_prop_zone(
+                zone.zone_id, kind=kind, symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.message.emit(f"Changed {zone.zone_id} to {kind.value.title()} zone. Ctrl+Z undoes.")
+        self.refresh()
+
+    def _on_prop_zone_density_committed(self, density: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.PROP_ZONE:
+            return
+        try:
+            zone = self.controller.prop_zone(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(zone.density) - float(density)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_prop_zone(
+                zone.zone_id, density=float(density), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.message.emit(f"Set {zone.zone_id} density to {density:.1f}×. Ctrl+Z undoes.")
+        self.refresh()
+
+    def _on_prop_zone_mix_committed(self, mix: tuple) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.PROP_ZONE:
+            return
+        try:
+            zone = self.controller.prop_zone(self.selection.object_id)
+        except StopIteration:
+            return
+        if tuple(zone.mix) == tuple(mix):
+            return
+        if self._try(
+            lambda: self.controller.update_prop_zone(
+                zone.zone_id,
+                mix=mix if mix else None,
+                clear_mix=(not mix),
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            self.message.emit(
+                f"Updated {zone.zone_id} mix ({len(mix)} entries). Ctrl+Z undoes."
+                if mix
+                else f"Reset {zone.zone_id} mix to biome default. Ctrl+Z undoes."
+            )
+        self.refresh()
+
+    def _duplicate_selection(self) -> None:
+        if self._is_vmf_mode():
+            return
+        sels = self.active_selections
+        if not sels:
+            return
+        created = self._try_result(
+            lambda: self.controller.duplicate_selections(sels, symmetry_mode=self.symmetry_mode)
+        )
+        if not created:
+            return
+        self._multi_selection = list(created)
+        self._set_selection(created[0], preserve_multi=True)
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in created):
+            self.layout_edited.emit()
+        self.message.emit(
+            f"Duplicated {len(created)} object{'s' if len(created) != 1 else ''}. Drag to reposition · Ctrl+Z undoes."
+        )
+        self.refresh()
+
+    def _mirror_selection(self) -> None:
+        if self._is_vmf_mode():
+            return
+        sels = self.active_selections
+        if not sels:
+            return
+        result = self._try_result(
+            lambda: self.controller.mirror_selections(sels, symmetry_mode=self.symmetry_mode)
+        )
+        if result is None:
+            return
+        if not result.changed:
+            self.message.emit("Selected object(s) lie on the symmetry axis — nothing to mirror.")
+            return
+        parts = []
+        if result.created:
+            parts.append(f"{result.created} created")
+        if result.synced:
+            parts.append(f"{result.synced} synced")
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in sels):
+            self.layout_edited.emit()
+        self.message.emit(f"Mirror / Sync ({result.mode.value}): {', '.join(parts)}. Ctrl+Z undoes.")
+        self.refresh()
+
+    def focus_selection_camera(self) -> bool:
+        """Center the 2D viewport directly on the currently selected object(s)."""
+
+        info = describe_unified_selection_context(
+            self.controller,
+            self.active_selections,
+            vmf_backend=self._scene_backend if self._is_vmf_mode() else None,
+            vmf_selected_object_id=self._vmf_selected_object_id if self._is_vmf_mode() else None,
+        )
+        if info.focus_target is None:
+            return False
+        wx, wy, _span = info.focus_target
+        self.pan_to_world(wx, wy)
+        return True
+
+    def _on_focus_or_fit_shortcut(self) -> None:
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
+            return
+        if self.current_tool is EditorTool.SELECT and self.focus_selection_camera():
+            return
+        self.fit_map()
 
     @staticmethod
     def _route_curve_step_hu(route: Route) -> float:
@@ -882,6 +1251,7 @@ class MapEditor(QWidget):
 
     def _on_symmetry_changed(self, mode: SymmetryMode) -> None:
         self.symmetry_mode = mode
+        self._sync_prop_options()
         self._position_floating_controls()
         label = {
             SymmetryMode.OFF: "Symmetry off.",
@@ -904,6 +1274,7 @@ class MapEditor(QWidget):
     def set_symmetry_mode(self, mode: SymmetryMode) -> None:
         self.symmetry_mode = mode
         self.layers_bar.set_symmetry(mode)
+        self._sync_prop_options()
         self._position_floating_controls()
         self.update()
 
@@ -4295,12 +4666,9 @@ class MapEditor(QWidget):
                 self.tool_options_bar.set_route_width(route.width_hu)
             except StopIteration:
                 route_sel = False
-        sel_label, sel_accent, sel_count, can_delete = describe_selection_context(
-            self.controller,
-            self.active_selections,
-            vmf_backend=self._scene_backend if self._is_vmf_mode() else None,
-            vmf_selected_object_id=self._vmf_selected_object_id if self._is_vmf_mode() else None,
-        )
+        if selection is None or selection.kind is not SelectionKind.JUNCTION:
+            self.set_junction_radius_preview(None, None)
+        is_vmf = self._is_vmf_mode()
         self.tool_options_bar.show_for_tool(
             self.current_tool,
             prop_selected=prop_sel,
@@ -4309,10 +4677,11 @@ class MapEditor(QWidget):
             route_drawing=self._route_drawing and len(self._route_points) >= 2,
             prop_zone_drawing=bool(self._prop_zone_points),
             can_finish_prop_zone=len(self._prop_zone_points) >= 3,
-            selection_label=sel_label,
-            selection_accent=sel_accent,
-            selection_count=sel_count,
-            can_delete=can_delete,
+            controller=self.controller,
+            selections=self.active_selections,
+            symmetry_mode=self.symmetry_mode,
+            vmf_backend=self._scene_backend if is_vmf else None,
+            vmf_selected_object_id=self._vmf_selected_object_id if is_vmf else None,
         )
 
     def _screen_point(self, event) -> ScreenPoint:
@@ -5008,6 +5377,7 @@ class MapEditor(QWidget):
             self.tool_options_bar.sculpt_strength,
             target_height_hu,
             self.symmetry_mode,
+            falloff=self.tool_options_bar.sculpt_falloff,
         )
 
     def _press_sculpt(self, world: Point2D) -> None:

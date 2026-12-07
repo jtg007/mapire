@@ -46,8 +46,6 @@ from core import (
     analyze_rush_timing,
     format_symmetry_report,
     resolve_symmetry_mode,
-    validate_ramp_feasibility,
-    validate_water_clearance,
 )
 from source import (
     SourceExportError,
@@ -121,16 +119,15 @@ from .imported_geometry_panel import ImportedMapGeometryPanel
 from .launch_options_dialog import LaunchOptionsDialog
 from .inspector_ui import (
     BaseInspector,
-    HEIGHT_VARIATION_MAX_HU,
-    HEIGHT_VARIATION_STEP_HU,
     JunctionInspector,
     ResourceInspector,
-    ScrubSlider,
+    RouteInspector,
 )
 from .map_editor import MapEditor
 from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D, VIEW_LAYOUT
 from .notifications import DesktopNotifier
 from .project_controller import ProjectController, new_project_state
+from .selection_context_bar import BuildPlotInlineEditor, PropZoneInlineEditor, SelectionContextBar
 from .terrain_panel import MINIMAP_VIEW_TERRAIN, TerrainAnalysisPanel, TerrainWorkflowPanel
 from .seed_sweep_dialog import SeedSweepDialog
 from .simple_mode import MapCheckPanel, map_check_items
@@ -159,141 +156,6 @@ LAUNCH_OPTIONS_KEY = "launch/empires_options_json"
 AUTO_REGEN_DEBOUNCE_MS = 110
 APPEARANCE_PREVIEW_PX = 1024
 APPEARANCE_FULL_PX = 2048
-
-
-class RouteInspector(QFrame):
-    """Compact editor for the selected route's type and width."""
-
-    width_previewed = Signal(float)
-    width_committed = Signal(float)
-    height_variation_committed = Signal(float)
-
-    _WIDTH_PRESETS_HU: tuple[int, ...] = (512, 1024, 1536, 2048, 3072)
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setObjectName("routeInspectorBar")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFrameShape(QFrame.Shape.NoFrame)
-        self.type_combo = QComboBox(self)
-        self.type_combo.setObjectName("toolOptionCombo")
-        self.type_combo.setFixedHeight(26)
-        self.type_combo.addItem("Main route", RouteType.MAIN.value)
-        self.type_combo.addItem("Side route", RouteType.SIDE.value)
-        self.width_edit = QLineEdit(self)
-        self.width_edit.setFixedHeight(26)
-        self.width_edit.setPlaceholderText("positive number")
-        self.width_edit.setToolTip("Route width in Hammer units (a tank is roughly 200 wide)")
-        self.width_edit.setMaximumWidth(78)
-        self.width_slider = ScrubSlider(self)
-        self.width_slider.setRange(4, 64)  # * 64 HU -> 256..4096 HU
-        self.width_slider.setValue(32)
-        self.width_slider.setFixedWidth(124)
-        self.width_slider.set_emphasize_value(True)
-        self.width_slider.set_wheel_scrub(True)
-        self.width_slider.set_default_value(32)
-        self.width_slider.set_display_text("Width", "2048")
-        self.width_slider.setToolTip("Drag or scroll to adjust this route's corridor width (256–4096 HU).")
-        self.width_slider.valueChanged.connect(self._on_slider_changed)
-        self.width_slider.sliderReleased.connect(self._on_slider_released)
-        self.preset_buttons: dict[int, QToolButton] = {}
-        self.variation_spin = QDoubleSpinBox(self)
-        self.variation_spin.setFixedHeight(26)
-        self.variation_spin.setRange(0.0, HEIGHT_VARIATION_MAX_HU)
-        self.variation_spin.setSingleStep(HEIGHT_VARIATION_STEP_HU)
-        self.variation_spin.setDecimals(0)
-        self.variation_spin.setSuffix(" HU")
-        self.variation_spin.setToolTip("Floor height variation along this route (0 = completely flat).")
-        self.variation_spin.editingFinished.connect(
-            lambda: self.height_variation_committed.emit(float(self.variation_spin.value()))
-        )
-        self.bend_button = QPushButton("Bend on map", self)
-        self.bend_button.setObjectName("toolOptionAction")
-        self.bend_button.setFixedHeight(26)
-        self.bend_button.setToolTip("Switch to the curve tool (C) and pull the route sideways.")
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 5, 10, 5)
-        layout.setSpacing(6)
-        title_badge = QLabel("Selected route:", self)
-        title_badge.setObjectName("inspectorContextBadge")
-        layout.addWidget(title_badge)
-        layout.addWidget(self.type_combo)
-        layout.addWidget(self.width_slider)
-        layout.addWidget(self.width_edit)
-        for preset in self._WIDTH_PRESETS_HU:
-            btn = QToolButton(self)
-            btn.setObjectName("toolOptionChip")
-            btn.setFixedHeight(26)
-            btn.setText(str(preset))
-            btn.setCheckable(True)
-            btn.setToolTip(f"Set this route's width to {preset} HU.")
-            btn.clicked.connect(lambda _c=False, w=float(preset): self._apply_preset(w))
-            layout.addWidget(btn)
-            self.preset_buttons[preset] = btn
-        var_lbl = QLabel("Var:", self)
-        var_lbl.setObjectName("inspectorFieldLabel")
-        layout.addWidget(var_lbl)
-        layout.addWidget(self.variation_spin)
-        layout.addWidget(self.bend_button)
-        layout.addStretch(1)
-        self.setVisible(False)
-
-    def _sync_slider_and_presets(self, width_hu: float) -> None:
-        step = max(
-            self.width_slider.minimum(),
-            min(self.width_slider.maximum(), round(float(width_hu) / 64.0)),
-        )
-        self.width_slider.blockSignals(True)
-        self.width_slider.setValue(step)
-        self.width_slider.blockSignals(False)
-        self.width_slider.set_display_text("Width", f"{float(width_hu):g}")
-        for preset, btn in self.preset_buttons.items():
-            btn.blockSignals(True)
-            btn.setChecked(abs(float(width_hu) - float(preset)) < 0.5)
-            btn.blockSignals(False)
-
-    def _on_slider_changed(self, value: int) -> None:
-        width = float(value * 64)
-        self.width_edit.blockSignals(True)
-        self.width_edit.setText(f"{width:g}")
-        self.width_edit.blockSignals(False)
-        self.width_slider.set_display_text("Width", f"{width:g}")
-        for preset, btn in self.preset_buttons.items():
-            btn.blockSignals(True)
-            btn.setChecked(abs(width - float(preset)) < 0.5)
-            btn.blockSignals(False)
-        if self.width_slider.isSliderDown():
-            self.width_previewed.emit(width)
-        else:
-            self.width_committed.emit(width)
-
-    def _on_slider_released(self) -> None:
-        width = float(self.width_slider.value() * 64)
-        self.width_slider.set_display_text("Width", f"{width:g}")
-        self.width_committed.emit(width)
-
-    def _apply_preset(self, width_hu: float) -> None:
-        self.width_edit.blockSignals(True)
-        self.width_edit.setText(f"{width_hu:g}")
-        self.width_edit.blockSignals(False)
-        self._sync_slider_and_presets(width_hu)
-        self.width_committed.emit(width_hu)
-
-    def set_route(self, route) -> None:
-        visible = route is not None
-        self.setVisible(visible)
-        if not visible:
-            return
-        self.type_combo.blockSignals(True)
-        self.width_edit.blockSignals(True)
-        self.type_combo.setCurrentIndex(self.type_combo.findData(route.route_type.value))
-        self.width_edit.setText(f"{route.width_hu:g}")
-        self.type_combo.blockSignals(False)
-        self.width_edit.blockSignals(False)
-        self.variation_spin.blockSignals(True)
-        self.variation_spin.setValue(float(route.height_variation))
-        self.variation_spin.blockSignals(False)
-        self._sync_slider_and_presets(route.width_hu)
 
 
 class _Identity:
@@ -402,6 +264,10 @@ class MainWindow(QMainWindow):
         self._last_appearance_prop_key: tuple[object, ...] | None = None
         self._viewport_3d: TerrainViewport3D | None = None
         self._viewport_3d_scene_key: tuple | None = None
+        self._last_synced_symmetry_key: tuple[int, SymmetryMode] = (
+            self.controller.document_revision,
+            self.controller.state.symmetry_mode,
+        )
         self._closing = False
         if self._settings is not None:
             stored_project_dir = self._settings.value(PROJECT_DIR_KEY, "", type=str)
@@ -420,6 +286,7 @@ class MainWindow(QMainWindow):
             self._game_dir = None
         self._build_actions()
         self._build_ui()
+        self._sync_symmetry_from_state(force=True)
         self.controller.subscribe(self._on_controller_changed)
         if expert_mode is None:
             expert_mode = bool(settings.value(EXPERT_MODE_KEY, False, type=bool)) if settings is not None else False
@@ -721,10 +588,6 @@ class MainWindow(QMainWindow):
                 self.imported_geometry_panel.wait_for_analysis_shutdown
             )
             application.aboutToQuit.connect(self.skybox_panel.wait_for_shutdown)
-        self.route_inspector = RouteInspector(self)
-        self.junction_inspector = JunctionInspector(self)
-        self.resource_inspector = ResourceInspector(self)
-        self.base_inspector = BaseInspector(self)
         self.active_tool_banner = ActiveToolBanner(self)
         self.active_tool_banner.exit_tool_requested.connect(self._exit_active_tool)
         self.active_tool_banner.guide_requested.connect(self._show_controls_guide)
@@ -769,10 +632,6 @@ class MainWindow(QMainWindow):
         viewport_layout = QVBoxLayout(viewport_column)
         viewport_layout.setContentsMargins(0, 0, 0, 0)
         viewport_layout.setSpacing(0)
-        viewport_layout.addWidget(self.route_inspector)
-        viewport_layout.addWidget(self.junction_inspector)
-        viewport_layout.addWidget(self.resource_inspector)
-        viewport_layout.addWidget(self.base_inspector)
         viewport_layout.addWidget(self.map_stack, 1)
         viewport_layout.addWidget(self.active_tool_banner)
 
@@ -802,23 +661,39 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central)
         self.statusBar().showMessage(f"Ready — {self._release_info.product_name}")
         self.terrain_workflow_panel.settings_panel.binding_error.connect(self.statusBar().showMessage)
-
-        self.route_inspector.type_combo.currentIndexChanged.connect(
-            lambda _index: self._route_type_changed(self.route_inspector.type_combo.currentData())
-        )
-        self.route_inspector.width_edit.editingFinished.connect(self._route_width_changed)
-        self.route_inspector.width_previewed.connect(self._route_width_previewed)
-        self.route_inspector.width_committed.connect(self._apply_selected_route_width)
-        self.route_inspector.height_variation_committed.connect(self._apply_selected_route_variation)
-        self.route_inspector.bend_button.clicked.connect(lambda: self.map_editor.set_tool(EditorTool.CURVE_ROUTE))
-        self.junction_inspector.height_committed.connect(self._apply_selected_junction_height)
-        self.junction_inspector.radius_previewed.connect(self._junction_radius_previewed)
-        self.junction_inspector.radius_committed.connect(self._apply_selected_junction_radius)
-        self.junction_inspector.radius_reset_requested.connect(self._reset_selected_junction_radius)
-        self.junction_inspector.height_variation_committed.connect(self._apply_selected_junction_variation)
-        self.resource_inspector.height_committed.connect(self._apply_selected_resource_height)
-        self.base_inspector.height_committed.connect(self._apply_selected_base_height)
         self._refresh_active_tool_banner()
+
+    @property
+    def active_selection_bar(self) -> SelectionContextBar:
+        """Docked bottom studio selection bar for whichever viewport (2D or 3D) is currently active."""
+
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            return self._viewport_3d.tool_options_bar.selection_bar
+        return self.map_editor.tool_options_bar.selection_bar
+
+    @property
+    def route_inspector(self) -> RouteInspector:
+        return self.active_selection_bar.route_inspector
+
+    @property
+    def junction_inspector(self) -> JunctionInspector:
+        return self.active_selection_bar.junction_inspector
+
+    @property
+    def resource_inspector(self) -> ResourceInspector:
+        return self.active_selection_bar.resource_inspector
+
+    @property
+    def base_inspector(self) -> BaseInspector:
+        return self.active_selection_bar.base_inspector
+
+    @property
+    def build_plot_editor(self) -> BuildPlotInlineEditor:
+        return self.active_selection_bar.build_plot_editor
+
+    @property
+    def prop_zone_editor(self) -> PropZoneInlineEditor:
+        return self.active_selection_bar.prop_zone_editor
 
     @property
     def expert_mode(self) -> bool:
@@ -1226,12 +1101,31 @@ class MainWindow(QMainWindow):
         self.map_editor.set_tool(tool)
         self._refresh_active_tool_banner()
 
-    def _on_2d_symmetry_changed(self, mode) -> None:
-        if self._viewport_3d is not None:
+    def _sync_symmetry_from_state(self, *, force: bool = False) -> None:
+        """Restore persisted ProjectState.symmetry_mode into 2D & 3D editors when loaded or undone."""
+
+        key = (self.controller.document_revision, self.controller.state.symmetry_mode)
+        if not force and key == self._last_synced_symmetry_key:
+            return
+        self._last_synced_symmetry_key = key
+        mode = self.controller.state.symmetry_mode
+        if self.map_editor.symmetry_mode is not mode:
+            self.map_editor.set_symmetry_mode(mode)
+        if self._viewport_3d is not None and self._viewport_3d.symmetry_mode is not mode:
             self._viewport_3d.set_symmetry_mode(mode, emit=False)
 
-    def _on_3d_symmetry_changed(self, mode) -> None:
+    def _on_2d_symmetry_changed(self, mode: SymmetryMode) -> None:
+        if self._viewport_3d is not None:
+            self._viewport_3d.set_symmetry_mode(mode, emit=False)
+        if not self.scene_controller.is_external_scene_active:
+            self.controller.set_symmetry_mode(mode)
+            self._last_synced_symmetry_key = (self.controller.document_revision, self.controller.state.symmetry_mode)
+
+    def _on_3d_symmetry_changed(self, mode: SymmetryMode) -> None:
         self.map_editor.set_symmetry_mode(mode)
+        if not self.scene_controller.is_external_scene_active:
+            self.controller.set_symmetry_mode(mode)
+            self._last_synced_symmetry_key = (self.controller.document_revision, self.controller.state.symmetry_mode)
 
     def _effective_symmetry_mode(self, requested: SymmetryMode) -> SymmetryMode:
         if requested is not SymmetryMode.OFF:
@@ -1552,6 +1446,7 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def _refresh(self) -> None:
+        self._sync_symmetry_from_state()
         self.map_editor.refresh()
         if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
             if self.controller.terrain_result is None and not self.scene_controller.is_external_scene_active:
@@ -2323,284 +2218,20 @@ class MainWindow(QMainWindow):
         return self.map_editor.selection
 
     def _selection_changed(self, selection: Selection | None) -> None:
-        self._update_route_inspector(selection)
-
-    def _ramp_warning_for_node(self, kind_name: str, node_id: str) -> str:
-        state = self.controller.draft_state
-        water_warnings = validate_water_clearance(state)
-        for warn in water_warnings:
-            if kind_name == "BASE" and warn.path == f"{node_id.lower()}_base.base_height":
-                return f"Warning: {warn.message}"
-            if kind_name in ("JUNCTION", "RESOURCE") and f"'{node_id}'" in warn.message:
-                return f"Warning: {warn.message}"
-        warnings = validate_ramp_feasibility(state)
-        if not warnings:
-            return ""
-        attached_route_ids = {
-            r.route_id
-            for r in state.routes
-            if (r.start_endpoint is not None and r.start_endpoint.kind.value == kind_name and r.start_endpoint.node_id == node_id)
-            or (r.end_endpoint is not None and r.end_endpoint.kind.value == kind_name and r.end_endpoint.node_id == node_id)
-        }
-        for warn in warnings:
-            if any(f"'{rid}'" in warn.message for rid in attached_route_ids):
-                return f"Warning: {warn.message}"
-        return ""
+        del selection
+        self._refresh_active_tool_banner()
 
     def _update_route_inspector(self, selection: Selection | None = None) -> None:
-        selection = self._active_route_selection() if selection is None else selection
-        state = self.controller.draft_state
-        max_height = max(512.0, float(state.terrain_settings.terrain_height_hu or 2048.0))
-        route = None
-        junction = None
-        resource = None
-        base = None
-        if selection is not None:
-            if selection.kind is SelectionKind.ROUTE:
-                try:
-                    route = self.controller.route(selection.object_id)
-                except StopIteration:
-                    route = None
-            elif selection.kind is SelectionKind.JUNCTION:
-                try:
-                    junction = self.controller.junction(selection.object_id)
-                except StopIteration:
-                    junction = None
-            elif selection.kind is SelectionKind.RESOURCE:
-                try:
-                    resource = self.controller.resource(selection.object_id)
-                except StopIteration:
-                    resource = None
-            elif selection.kind is SelectionKind.BASE:
-                try:
-                    base = self.controller.base(selection.object_id)
-                except ValueError:
-                    base = None
-        self.route_inspector.set_route(route)
-        self.junction_inspector.set_junction(
-            junction,
-            default_radius_hu=float(state.terrain_settings.junction_basin_radius_hu or 640.0),
-            max_height_hu=max_height,
-            warning_text=self._ramp_warning_for_node("JUNCTION", junction.junction_id) if junction is not None else "",
-        )
-        self.resource_inspector.set_resource(
-            resource,
-            max_height_hu=max_height,
-            warning_text=self._ramp_warning_for_node("RESOURCE", resource.resource_id) if resource is not None else "",
-        )
-        self.base_inspector.set_base(
-            base,
-            max_height_hu=max_height,
-            warning_text=self._ramp_warning_for_node("BASE", base.faction.value) if base is not None else "",
-        )
-        if junction is None:
-            self.map_editor.set_junction_radius_preview(None, None)
-
-    def _apply_selected_route_variation(self, height_variation: float) -> None:
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.ROUTE:
-            return
-        try:
-            route = self.controller.route(selection.object_id)
-            if abs(float(route.height_variation) - float(height_variation)) < 1e-6:
-                return
-            self.controller.set_route_height_variation(
-                route.route_id,
-                float(height_variation),
-                symmetry_mode=self.map_editor.symmetry_mode,
-            )
-            self._schedule_auto_terrain_update()
-        except (CoreError, ValueError, StopIteration) as error:
-            self.statusBar().showMessage(str(error))
-            self._update_route_inspector()
-
-    def _apply_selected_junction_height(self, base_height: float) -> None:
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.JUNCTION:
-            return
-        try:
-            junction = self.controller.junction(selection.object_id)
-            if abs(float(junction.base_height) - float(base_height)) < 1e-6:
-                return
-            self.controller.update_junction(
-                junction.junction_id,
-                base_height=float(base_height),
-                symmetry_mode=self.map_editor.symmetry_mode,
-            )
-            warning = self._ramp_warning_for_node("JUNCTION", junction.junction_id)
-            if warning:
-                self.statusBar().showMessage(warning)
-            self._update_route_inspector(selection)
-            self._schedule_auto_terrain_update()
-        except (CoreError, ValueError, StopIteration) as error:
-            self.statusBar().showMessage(str(error))
-            self._update_route_inspector()
-
-    def _junction_radius_previewed(self, radius: float) -> None:
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.JUNCTION:
-            return
-        self.map_editor.set_junction_radius_preview(selection.object_id, radius)
-
-    def _apply_selected_junction_radius(self, radius: float) -> None:
-        self.map_editor.set_junction_radius_preview(None, None)
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.JUNCTION:
-            return
-        try:
-            junction = self.controller.junction(selection.object_id)
-            if junction.radius is not None and abs(float(junction.radius) - float(radius)) < 1e-6:
-                return
-            self.controller.update_junction(
-                junction.junction_id,
-                radius=float(radius),
-                symmetry_mode=self.map_editor.symmetry_mode,
-            )
-            self._update_route_inspector(selection)
-            self._schedule_auto_terrain_update()
-        except (CoreError, ValueError, StopIteration) as error:
-            self.statusBar().showMessage(str(error))
-            self._update_route_inspector()
-
-    def _reset_selected_junction_radius(self) -> None:
-        self.map_editor.set_junction_radius_preview(None, None)
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.JUNCTION:
-            return
-        try:
-            junction = self.controller.junction(selection.object_id)
-            if junction.radius is None:
-                return
-            self.controller.update_junction(
-                junction.junction_id,
-                clear_radius=True,
-                symmetry_mode=self.map_editor.symmetry_mode,
-            )
-            self._update_route_inspector(selection)
-            self._schedule_auto_terrain_update()
-        except (CoreError, ValueError, StopIteration) as error:
-            self.statusBar().showMessage(str(error))
-            self._update_route_inspector()
-
-    def _apply_selected_junction_variation(self, height_variation: float) -> None:
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.JUNCTION:
-            return
-        try:
-            junction = self.controller.junction(selection.object_id)
-            if abs(float(junction.height_variation) - float(height_variation)) < 1e-6:
-                return
-            self.controller.update_junction(
-                junction.junction_id,
-                height_variation=float(height_variation),
-                symmetry_mode=self.map_editor.symmetry_mode,
-            )
-            self._update_route_inspector(selection)
-            self._schedule_auto_terrain_update()
-        except (CoreError, ValueError, StopIteration) as error:
-            self.statusBar().showMessage(str(error))
-            self._update_route_inspector()
-
-    def _apply_selected_resource_height(self, base_height: float) -> None:
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.RESOURCE:
-            return
-        try:
-            resource = self.controller.resource(selection.object_id)
-            if abs(float(resource.base_height) - float(base_height)) < 1e-6:
-                return
-            self.controller.update_resource(
-                resource.resource_id,
-                base_height=float(base_height),
-                keep_barracks_spot=True,
-                symmetry_mode=self.map_editor.symmetry_mode,
-            )
-            warning = self._ramp_warning_for_node("RESOURCE", resource.resource_id)
-            if warning:
-                self.statusBar().showMessage(warning)
-            self._update_route_inspector(selection)
-            self._schedule_auto_terrain_update()
-        except (CoreError, ValueError, StopIteration) as error:
-            self.statusBar().showMessage(str(error))
-            self._update_route_inspector()
-
-    def _apply_selected_base_height(self, base_height: float) -> None:
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.BASE:
-            return
-        try:
-            base = self.controller.base(selection.object_id)
-            if base is None:
-                return
-            if abs(float(base.base_height) - float(base_height)) < 1e-6:
-                return
-            self.controller.update_base(
-                base.faction,
-                base_height=float(base_height),
-                symmetry_mode=self.map_editor.symmetry_mode,
-            )
-            warning = self._ramp_warning_for_node("BASE", base.faction.value)
-            if warning:
-                self.statusBar().showMessage(warning)
-            self._update_route_inspector(selection)
-            self._schedule_auto_terrain_update()
-        except (CoreError, ValueError, StopIteration) as error:
-            self.statusBar().showMessage(str(error))
-            self._update_route_inspector()
-
-    def _route_type_changed(self, value: str) -> None:
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.ROUTE:
-            return
-        try:
-            route = self.controller.route(selection.object_id)
-            self.controller.update_route(replace(route, route_type=RouteType(value)))
-            self._schedule_auto_terrain_update()
-        except (CoreError, ValueError, StopIteration) as error:
-            self.statusBar().showMessage(str(error))
-
-    def _route_width_previewed(self, width: float) -> None:
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.ROUTE:
-            return
-        self.map_editor.set_route_width_preview(selection.object_id, width)
-
-    def _apply_selected_route_width(self, width: float) -> None:
-        self.map_editor.set_route_width_preview(None, None)
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.ROUTE:
-            return
-        try:
-            if width <= 0:
-                raise ValueError("route width must be > 0 HU")
-            route = self.controller.route(selection.object_id)
-            if abs(float(route.width_hu) - float(width)) < 1e-6:
-                self._update_route_inspector(selection)
-                return
-            self.controller.set_route_width(
-                route.route_id,
-                float(width),
-                symmetry_mode=self.map_editor.symmetry_mode,
-            )
-            self.map_editor.tool_options_bar.set_route_width(float(width))
-            if self._viewport_3d is not None:
-                self._viewport_3d.tool_options_bar.set_route_width(float(width))
-            self._schedule_auto_terrain_update()
-        except (CoreError, ValueError, StopIteration) as error:
-            self.statusBar().showMessage(str(error))
-            self._update_route_inspector()
+        del selection
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            self._viewport_3d._sync_prop_options()
+            self._viewport_3d._position_floating()
+        else:
+            self.map_editor._sync_prop_options()
+            self.map_editor._position_floating_controls()
 
     def _route_width_changed(self) -> None:
-        selection = self._active_route_selection()
-        if selection is None or selection.kind is not SelectionKind.ROUTE:
-            return
-        try:
-            width = float(self.route_inspector.width_edit.text())
-        except ValueError as error:
-            self.statusBar().showMessage(str(error))
-            self._update_route_inspector()
-            return
-        self._apply_selected_route_width(width)
+        self.route_inspector._on_width_edit_finished()
 
     def _new_project(self) -> None:
         if not self._confirm_discard_if_dirty():
@@ -2615,6 +2246,7 @@ class MainWindow(QMainWindow):
         self.map_stack.setCurrentWidget(self.map_editor)
         self.map_editor.set_tool(EditorTool.SELECT)
         self.map_editor._set_selection(None)
+        self._sync_symmetry_from_state(force=True)
         self.map_editor.set_view_mode(VIEW_LAYOUT)
         self.map_editor.fit_map()
         self._refresh()
@@ -2637,6 +2269,7 @@ class MainWindow(QMainWindow):
         self._artifacts = ArtifactState(project_path=None)
         self.map_editor.set_tool(EditorTool.SELECT)
         self.map_editor._set_selection(None)
+        self._sync_symmetry_from_state(force=True)
         self.statusBar().showMessage(
             f"Loaded {identifier} from data configuration; generating its flat terrain. "
             "Build regions remain candidates until Empires accepts native placement."
@@ -2669,6 +2302,7 @@ class MainWindow(QMainWindow):
             self._artifacts = ArtifactState(project_path=target)
             self.map_editor.set_tool(EditorTool.SELECT)
             self.map_editor._set_selection(None)
+            self._sync_symmetry_from_state(force=True)
             return True
         except (CoreError, OSError, ValueError) as error:
             QMessageBox.critical(self, "Open failed", str(error))

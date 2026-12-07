@@ -24,11 +24,13 @@ from PySide6.QtWidgets import (
 from core import (
     Faction,
     PropZoneKind,
+    SculptFalloff,
     SculptKind,
     STRUCTURE_KIND_ORDER,
     STRUCTURE_KIND_SPECS,
     StructureKind,
     StructurePrefab,
+    SymmetryMode,
     TerrainStyle,
     TexturePaintMode,
     TextureSettings,
@@ -38,13 +40,11 @@ from source.prop_catalog import PROP_MODELS
 
 from .branding import BE_BLUE
 from .prop_brush_tool import PropToolMode
+from .selection_context_bar import SelectionContextBar, selection_bar_icon
 from .tool_option_icons import (
     BarScrollArea,
     INK_ACTIVE,
-    INK_DANGER,
-    INK_DANGER_ACTIVE,
     PAINT_SWATCHES_BY_LABEL,
-    SelectionDot,
     bar_divider,
     make_scrub_slider,
     option_bar_icon,
@@ -79,6 +79,9 @@ class MapToolOptionsBar(QFrame):
     bend_radius_changed = Signal(float)
     route_width_previewed = Signal(float)
     route_width_committed = Signal(float)
+    duplicate_selection_requested = Signal()
+    mirror_selection_requested = Signal()
+    focus_selection_requested = Signal()
     delete_selection_requested = Signal()
 
     BAR_HEIGHT = 40
@@ -118,7 +121,19 @@ class MapToolOptionsBar(QFrame):
         self._compact_sculpt = False
         self._compact_prop_modes = False
 
-        self._build_selection_chip()
+        self.selection_bar = SelectionContextBar(self, strip_parent=self._strip, actions_parent=self)
+        self.selection_bar.duplicate_selection_requested.connect(self.duplicate_selection_requested)
+        self.selection_bar.mirror_selection_requested.connect(self.mirror_selection_requested)
+        self.selection_bar.focus_selection_requested.connect(self.focus_selection_requested)
+        self.selection_bar.delete_selection_requested.connect(self.delete_selection_requested)
+        self.selection_bar.route_width_previewed.connect(self.route_width_previewed)
+        self.selection_bar.route_width_committed.connect(self.route_width_committed)
+        self.selection_bar.route_width_previewed.connect(self.route_width_previewed)
+        self.selection_bar.route_width_committed.connect(self.route_width_committed)
+        self._strip_layout.addWidget(self.selection_bar.selection_chip, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._strip_layout.addWidget(self.selection_bar.selection_divider, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._strip_layout.addWidget(self.selection_bar.inline_container, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self._build_sculpt_section()
         self._build_texture_paint_section()
         self._build_plot_section()
@@ -142,26 +157,40 @@ class MapToolOptionsBar(QFrame):
         self._scroll.setWidget(self._strip)
         self._outer.addWidget(self._scroll, 1, Qt.AlignmentFlag.AlignVCenter)
 
-        self._delete_divider = bar_divider(self)
-        self._delete_divider.setVisible(False)
-        self._outer.addWidget(self._delete_divider, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.delete_selection_button = QPushButton("Delete", self)
-        self.delete_selection_button.setObjectName("toolOptionDanger")
-        self.delete_selection_button.setIcon(
-            option_bar_icon("trash", 14, normal_color=INK_DANGER, active_color=INK_DANGER_ACTIVE)
-        )
-        self.delete_selection_button.setIconSize(QSize(14, 14))
-        self.delete_selection_button.setFixedHeight(26)
-        self.delete_selection_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.delete_selection_button.setToolTip("Delete selected object(s) (Del / X) · Ctrl+Z undoes.")
-        self.delete_selection_button.clicked.connect(self.delete_selection_requested)
-        self.delete_selection_button.setVisible(False)
-        self._outer.addWidget(self.delete_selection_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._outer.addWidget(self.selection_bar.actions_divider, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._outer.addWidget(self.selection_bar.actions_container, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._update_prop_mode_visibility()
         self._update_labels()
         self.setVisible(False)
+
+    @property
+    def selection_chip(self) -> QFrame:
+        return self.selection_bar.selection_chip
+
+    @property
+    def selection_dot(self):
+        return self.selection_bar.selection_dot
+
+    @property
+    def selection_label(self) -> QLabel:
+        return self.selection_bar.selection_label
+
+    @property
+    def duplicate_selection_button(self) -> QToolButton:
+        return self.selection_bar.duplicate_button
+
+    @property
+    def mirror_selection_button(self) -> QToolButton:
+        return self.selection_bar.mirror_button
+
+    @property
+    def focus_selection_button(self) -> QToolButton:
+        return self.selection_bar.focus_button
+
+    @property
+    def delete_selection_button(self) -> QPushButton:
+        return self.selection_bar.delete_selection_button
 
     # ------------------------------------------------------------ Section builders
     def _make_segment_btn(
@@ -199,36 +228,17 @@ class MapToolOptionsBar(QFrame):
         btn.setToolTip(tip)
         return btn
 
-    def _build_selection_chip(self) -> None:
-        self.selection_chip = QFrame(self._strip)
-        self.selection_chip.setObjectName("selectionIdentityChip")
-        self.selection_chip.setFixedHeight(26)
-        self.selection_chip.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
-        chip_layout = QHBoxLayout(self.selection_chip)
-        chip_layout.setContentsMargins(8, 0, 9, 0)
-        chip_layout.setSpacing(6)
-        self.selection_dot = SelectionDot(self.selection_chip)
-        self.selection_label = QLabel("", self.selection_chip)
-        self.selection_label.setObjectName("selectionIdentityLabel")
-        self.selection_label.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Preferred)
-        chip_layout.addWidget(self.selection_dot)
-        chip_layout.addWidget(self.selection_label)
-        self.selection_chip.setVisible(False)
-        self._strip_layout.addWidget(self.selection_chip, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self._selection_divider = bar_divider(self._strip)
-        self._selection_divider.setVisible(False)
-        self._strip_layout.addWidget(self._selection_divider, 0, Qt.AlignmentFlag.AlignVCenter)
-
     def _build_sculpt_section(self) -> None:
         self.sculpt_container = QWidget(self._strip)
         layout = QHBoxLayout(self.sculpt_container)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(7)
+        layout.setSpacing(6)
         self._sculpt_kind = SculptKind.RAISE
+        self._sculpt_falloff = SculptFalloff.SOFT
         self._vmf_mode = False
         self._vmf_alpha_mode: str | None = None
         self.sculpt_buttons: dict[SculptKind, QToolButton] = {}
+        self.sculpt_falloff_buttons: dict[SculptFalloff, QToolButton] = {}
 
         seg, seg_l = segment_group_frame(self.sculpt_container)
         self._sculpt_seg = seg
@@ -280,10 +290,38 @@ class MapToolOptionsBar(QFrame):
         )
         self.strength_slider.valueChanged.connect(self._update_labels)
 
+        self._falloff_divider = bar_divider(self.sculpt_container)
+        self._falloff_seg, falloff_l = segment_group_frame(self.sculpt_container)
+        falloff_group = QButtonGroup(self)
+        falloff_group.setExclusive(True)
+        for falloff, title, icon_name, tip in (
+            (SculptFalloff.SOFT, "Soft", "falloff_soft", "Soft cosine-bell falloff for rolling hills and smooth edges."),
+            (SculptFalloff.LINEAR, "Linear", "falloff_linear", "Linear cone falloff for straight, even slopes."),
+            (SculptFalloff.SHARP, "Sharp", "falloff_sharp", "Sharp plateau-like falloff with crisp shoulders and edges."),
+        ):
+            fbtn = QToolButton(self._falloff_seg)
+            fbtn.setObjectName("toolOptionSegment")
+            fbtn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            fbtn.setIcon(selection_bar_icon(icon_name, 13))
+            fbtn.setIconSize(QSize(13, 13))
+            fbtn.setText(title)
+            fbtn.setToolTip(tip)
+            fbtn.setCheckable(True)
+            fbtn.setFixedHeight(24)
+            fbtn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            fbtn.clicked.connect(lambda _c=False, f=falloff: self.set_sculpt_falloff(f))
+            falloff_group.addButton(fbtn)
+            falloff_l.addWidget(fbtn)
+            self.sculpt_falloff_buttons[falloff] = fbtn
+        self.sculpt_falloff_buttons[SculptFalloff.SOFT].setChecked(True)
+
         self.clear_sculpts_button = self._make_reset_btn(self.sculpt_container, "Remove all manual sculpt strokes.")
         self.clear_sculpts_button.clicked.connect(self.clear_sculpts_requested)
 
-        for w in (seg, bar_divider(self.sculpt_container), self.radius_slider, self.strength_slider, bar_divider(self.sculpt_container), self.clear_sculpts_button):
+        for w in (
+            seg, bar_divider(self.sculpt_container), self.radius_slider, self.strength_slider,
+            self._falloff_divider, self._falloff_seg, bar_divider(self.sculpt_container), self.clear_sculpts_button,
+        ):
             layout.addWidget(w)
 
     def _build_texture_paint_section(self) -> None:
@@ -524,12 +562,12 @@ class MapToolOptionsBar(QFrame):
         )
         self.finish_route_button.clicked.connect(self.finish_route_requested)
 
-        self.route_width_slider = make_scrub_slider(
+        self._curve_route_width_slider = make_scrub_slider(
             self.route_container, minimum=4, maximum=64, value=32, width=126,
             tooltip="Corridor width of the selected route in Hammer units (drag or scroll).", default_value=32,
         )
-        self.route_width_slider.valueChanged.connect(self._on_route_width_slider_changed)
-        self.route_width_slider.sliderReleased.connect(self._on_route_width_slider_released)
+        self._curve_route_width_slider.valueChanged.connect(self._on_route_width_slider_changed)
+        self._curve_route_width_slider.sliderReleased.connect(self._on_route_width_slider_released)
 
         self.bend_radius_slider = make_scrub_slider(
             self.route_container, minimum=2, maximum=16, value=6, width=118,
@@ -545,7 +583,7 @@ class MapToolOptionsBar(QFrame):
         self.simplify_route_button.setToolTip("Reduce dense or jagged route points into a few clean smooth curve handles.")
         self.simplify_route_button.clicked.connect(self.simplify_route_requested)
 
-        for w in (self.finish_route_button, self.route_width_slider, self.bend_radius_slider, self.simplify_route_button):
+        for w in (self.finish_route_button, self._curve_route_width_slider, self.bend_radius_slider, self.simplify_route_button):
             layout.addWidget(w)
 
     def _build_walkability_section(self) -> None:
@@ -756,6 +794,20 @@ class MapToolOptionsBar(QFrame):
         return self._sculpt_kind
 
     @property
+    def sculpt_falloff(self) -> SculptFalloff:
+        return self._sculpt_falloff
+
+    def set_sculpt_falloff(self, falloff: SculptFalloff, *, emit: bool = True) -> None:
+        self._sculpt_falloff = falloff
+        btn = self.sculpt_falloff_buttons.get(falloff)
+        if btn is not None:
+            was = btn.blockSignals(True)
+            btn.setChecked(True)
+            btn.blockSignals(was)
+        if emit:
+            self.sculpt_changed.emit()
+
+    @property
     def vmf_sculpt_mode(self) -> str:
         if self._vmf_alpha_mode is not None:
             return self._vmf_alpha_mode
@@ -778,6 +830,8 @@ class MapToolOptionsBar(QFrame):
         self._vmf_mode = bool(enabled)
         self.alpha_raise_button.setVisible(self._vmf_mode)
         self.alpha_lower_button.setVisible(self._vmf_mode)
+        self._falloff_divider.setVisible(not self._vmf_mode)
+        self._falloff_seg.setVisible(not self._vmf_mode)
         self.plot_faction_combo.setVisible(not self._vmf_mode)
         self.propose_plots_button.setVisible(not self._vmf_mode)
         self._plot_divider.setVisible(not self._vmf_mode)
@@ -998,6 +1052,12 @@ class MapToolOptionsBar(QFrame):
 
     # ------------------------------------------------------------ Route accessors
     @property
+    def route_width_slider(self):
+        if not self.selection_bar.route_inspector.isHidden():
+            return self.selection_bar.route_inspector.width_slider
+        return self._curve_route_width_slider
+
+    @property
     def bend_radius_hu(self) -> float:
         return float(self.bend_radius_slider.value() * 256)
 
@@ -1007,23 +1067,28 @@ class MapToolOptionsBar(QFrame):
 
     def set_route_width(self, width_hu: float) -> None:
         self._route_width_hu = max(1.0, float(width_hu))
-        step = max(self.route_width_slider.minimum(), min(self.route_width_slider.maximum(), round(self._route_width_hu / 64.0)))
-        was_blocked = self.route_width_slider.blockSignals(True)
-        self.route_width_slider.setValue(step)
-        self.route_width_slider.blockSignals(was_blocked)
-        self.route_width_slider.set_display_text("Width", f"{self._route_width_hu:g}")
+        step = max(
+            self._curve_route_width_slider.minimum(),
+            min(self._curve_route_width_slider.maximum(), round(self._route_width_hu / 64.0)),
+        )
+        was_blocked = self._curve_route_width_slider.blockSignals(True)
+        self._curve_route_width_slider.setValue(step)
+        self._curve_route_width_slider.blockSignals(was_blocked)
+        self._curve_route_width_slider.set_display_text("Width", f"{self._route_width_hu:g}")
+        if not self.selection_bar.route_inspector.isHidden():
+            self.selection_bar.route_inspector.set_width_display(self._route_width_hu)
 
     def _on_route_width_slider_changed(self, value: int) -> None:
         self._route_width_hu = float(value * 64)
-        self.route_width_slider.set_display_text("Width", f"{self._route_width_hu:.0f}")
-        if self.route_width_slider.isSliderDown():
+        self._curve_route_width_slider.set_display_text("Width", f"{self._route_width_hu:.0f}")
+        if self._curve_route_width_slider.isSliderDown():
             self.route_width_previewed.emit(self._route_width_hu)
         else:
             self.route_width_committed.emit(self._route_width_hu)
 
     def _on_route_width_slider_released(self) -> None:
-        self._route_width_hu = float(self.route_width_slider.value() * 64)
-        self.route_width_slider.set_display_text("Width", f"{self._route_width_hu:.0f}")
+        self._route_width_hu = float(self._curve_route_width_slider.value() * 64)
+        self._curve_route_width_slider.set_display_text("Width", f"{self._route_width_hu:.0f}")
         self.route_width_committed.emit(self._route_width_hu)
 
     # ------------------------------------------------------------ Walkability accessors
@@ -1158,6 +1223,7 @@ class MapToolOptionsBar(QFrame):
         """Mirror sculpt, texture-paint, walkability, and prop tool options from another view without signals."""
 
         self._sculpt_kind = other._sculpt_kind
+        self.set_sculpt_falloff(other._sculpt_falloff, emit=False)
         self._vmf_alpha_mode = other._vmf_alpha_mode
         if self._vmf_alpha_mode == "alpha_raise":
             self.alpha_raise_button.setChecked(True)
@@ -1256,7 +1322,7 @@ class MapToolOptionsBar(QFrame):
         self.structure_length_slider.set_display_text("Len", f"{self.structure_length_hu:.0f}")
         self.structure_width_slider.set_display_text("Wid", f"{self.structure_width_hu:.0f}")
         self.structure_height_slider.set_display_text("Hgt", f"{self.structure_height_hu:.0f}")
-        self.route_width_slider.set_display_text("Width", f"{self._route_width_hu:g}")
+        self._curve_route_width_slider.set_display_text("Width", f"{self._route_width_hu:g}")
         self.bend_radius_slider.set_display_text("Bend", f"{self.bend_radius_hu:.0f}")
         variant = self._prop_variant % len(PROP_MODELS[self.prop_kind_id])
         self.prop_variant_button.setText(f"Style #{variant + 1}")
@@ -1276,6 +1342,12 @@ class MapToolOptionsBar(QFrame):
         selection_accent: str = "",
         selection_count: int = 0,
         can_delete: bool = False,
+        selection_synced: bool = False,
+        controller=None,
+        selections: tuple = (),
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+        vmf_backend=None,
+        vmf_selected_object_id: str | None = None,
     ) -> None:
         show_sculpt = tool is EditorTool.SCULPT
         show_paint = (not self._vmf_mode) and (tool is EditorTool.TEXTURE_PAINT)
@@ -1291,28 +1363,28 @@ class MapToolOptionsBar(QFrame):
         show_finish = route_drawing and tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE)
         show_route = show_curve_controls or show_finish
 
-        show_delete = (tool is EditorTool.SELECT) and bool(can_delete)
-        show_chip = (tool is EditorTool.SELECT) and bool(selection_label) and (
-            show_delete or show_prop or show_structure or show_route
-        )
         has_tool_controls = (
             show_sculpt or show_paint or show_walkability or show_plot or show_prop or show_structure or show_route
         )
-
-        self.selection_chip.setVisible(show_chip)
-        self._selection_divider.setVisible(show_chip and has_tool_controls)
-        if show_chip:
-            self.selection_dot.set_color(selection_accent or BE_BLUE)
-            self.selection_label.setText(selection_label)
-            self.selection_label.adjustSize()
-            self.selection_chip.adjustSize()
-            self.selection_chip.updateGeometry()
-
-        self._delete_divider.setVisible(show_delete and (has_tool_controls or show_chip))
-        self.delete_selection_button.setVisible(show_delete)
-        if show_delete:
-            label = f"Delete ({selection_count})" if selection_count > 1 else "Delete"
-            self.delete_selection_button.setText(label)
+        if controller is not None:
+            self.selection_bar.sync_selection(
+                tool,
+                controller,
+                selections,
+                symmetry_mode=symmetry_mode,
+                vmf_backend=vmf_backend,
+                vmf_selected_object_id=vmf_selected_object_id,
+                has_extra_tool_controls=has_tool_controls,
+            )
+        elif not selection_synced:
+            self.selection_bar.sync_legacy_selection(
+                tool,
+                selection_label=selection_label,
+                selection_accent=selection_accent,
+                selection_count=selection_count,
+                can_delete=can_delete,
+                has_extra_tool_controls=has_tool_controls,
+            )
 
         self.prop_kind_combo.setToolTip(
             "Replace the selected prop(s) with this model type."
@@ -1327,8 +1399,11 @@ class MapToolOptionsBar(QFrame):
             self.finish_prop_zone_button.setEnabled(bool(can_finish_prop_zone))
         self.finish_route_button.setVisible(show_finish)
         self.finish_route_button.setEnabled(show_finish and bool(can_finish_route))
-        self.route_width_slider.setVisible(show_curve_controls and route_selected)
-        self.bend_radius_slider.setVisible(show_curve_controls)
+        inline_route_visible = not self.selection_bar.route_inspector.isHidden()
+        self._curve_route_width_slider.setVisible(
+            show_curve_controls and route_selected and not inline_route_visible
+        )
+        self.bend_radius_slider.setVisible(show_curve_controls and (tool is EditorTool.CURVE_ROUTE))
         self.simplify_route_button.setVisible(show_curve_controls)
         self.simplify_route_button.setEnabled(route_selected)
 
@@ -1340,7 +1415,7 @@ class MapToolOptionsBar(QFrame):
         self.structure_container.setVisible(show_structure)
         self.route_container.setVisible(show_route)
 
-        self.setVisible(has_tool_controls or show_delete or show_chip)
+        self.setVisible(has_tool_controls or self.selection_bar.has_any_visible())
         self._apply_responsive_density()
         self._strip.updateGeometry()
 
@@ -1351,6 +1426,7 @@ class MapToolOptionsBar(QFrame):
         w = parent.width() if (parent is not None and parent.width() > 0) else self.width()
         if w <= 0:
             return
+        self.selection_bar.set_compact_actions(w < 1040)
         compact_sculpt = w < 900
         if compact_sculpt != self._compact_sculpt:
             self._compact_sculpt = compact_sculpt
@@ -1361,15 +1437,25 @@ class MapToolOptionsBar(QFrame):
             )
             for btn in self.sculpt_buttons.values():
                 btn.setToolButtonStyle(style)
-                if compact_sculpt:
-                    btn.setMinimumWidth(28)
-                    btn.setMaximumWidth(28)
-                else:
-                    btn.setMinimumWidth(0)
-                    btn.setMaximumWidth(16777215)
+                btn.setMinimumWidth(26 if compact_sculpt else 0)
+                btn.setMaximumWidth(26 if compact_sculpt else 16777215)
                 btn.updateGeometry()
+            for fbtn in self.sculpt_falloff_buttons.values():
+                fbtn.setToolButtonStyle(style)
+                fbtn.setMinimumWidth(24 if compact_sculpt else 0)
+                fbtn.setMaximumWidth(24 if compact_sculpt else 16777215)
+                fbtn.updateGeometry()
+            self.radius_slider.setFixedWidth(72 if compact_sculpt else 96)
+            self.strength_slider.setFixedWidth(78 if compact_sculpt else 104)
+            self.sculpt_container.layout().setSpacing(4 if compact_sculpt else 6)
+            self.clear_sculpts_button.setText("" if compact_sculpt else "Reset")
+            self.clear_sculpts_button.setMinimumWidth(28 if compact_sculpt else 0)
+            self.clear_sculpts_button.setMaximumWidth(28 if compact_sculpt else 16777215)
+            self.clear_sculpts_button.updateGeometry()
             self._sculpt_seg.layout().invalidate()
             self._sculpt_seg.adjustSize()
+            self._falloff_seg.layout().invalidate()
+            self._falloff_seg.adjustSize()
             self.sculpt_container.layout().invalidate()
             self.sculpt_container.adjustSize()
             self._strip_layout.invalidate()
@@ -1385,12 +1471,8 @@ class MapToolOptionsBar(QFrame):
             )
             for btn in self.prop_mode_buttons.values():
                 btn.setToolButtonStyle(pstyle)
-                if compact_prop:
-                    btn.setMinimumWidth(28)
-                    btn.setMaximumWidth(28)
-                else:
-                    btn.setMinimumWidth(0)
-                    btn.setMaximumWidth(16777215)
+                btn.setMinimumWidth(28 if compact_prop else 0)
+                btn.setMaximumWidth(28 if compact_prop else 16777215)
                 btn.updateGeometry()
             self._prop_mode_seg.layout().invalidate()
             self._prop_mode_seg.adjustSize()

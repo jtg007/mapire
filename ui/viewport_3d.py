@@ -212,7 +212,7 @@ from .map_overlay import (
     add_popover_toggle_row,
     terrain_shade_rgb,
 )
-from .tool_option_icons import describe_selection_context
+from .selection_context_bar import describe_unified_selection_context, node_ramp_warning
 from .mesh_3d import (
     ColoredMesh,
     HorizonTerrainMesh,
@@ -3995,6 +3995,11 @@ class _GLCanvas3D(QWidget):
         if key == Qt.Key.Key_G:
             self.snap_to_ground()
             return
+        if key == Qt.Key.Key_F:
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D):
+                parent._on_focus_or_overview_shortcut_3d()
+            return
         if key == Qt.Key.Key_Escape:
             parent = self.parentWidget()
             if isinstance(parent, TerrainViewport3D):
@@ -4186,7 +4191,7 @@ class TerrainViewport3D(QWidget):
         self._camera_initialized_for: object | None = None
 
         self.current_tool = EditorTool.SELECT
-        self.symmetry_mode = SymmetryMode.OFF
+        self.symmetry_mode = self.controller.state.symmetry_mode
         self.snap_grid_hu = 0.0
         self.selection: Selection | None = None
         self._hover_world: Point2D | None = None
@@ -4426,7 +4431,26 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.finish_route_requested.connect(self.finish_active_route_3d)
         self.tool_options_bar.bend_radius_changed.connect(lambda _r: (self._position_floating(), self.context_changed.emit()))
         self.tool_options_bar.route_width_committed.connect(self._on_route_width_committed_3d)
+        self.tool_options_bar.duplicate_selection_requested.connect(self._duplicate_selected_3d)
+        self.tool_options_bar.mirror_selection_requested.connect(self._mirror_selected_3d)
+        self.tool_options_bar.focus_selection_requested.connect(self.focus_selection_camera)
         self.tool_options_bar.delete_selection_requested.connect(self._delete_selected_3d)
+        sel_bar = self.tool_options_bar.selection_bar
+        sel_bar.route_type_changed.connect(self._on_route_type_changed_3d)
+        sel_bar.route_variation_committed.connect(self._on_route_variation_committed_3d)
+        sel_bar.route_bend_requested.connect(lambda: self.set_tool(EditorTool.CURVE_ROUTE, emit=True))
+        sel_bar.junction_height_committed.connect(self._on_junction_height_committed_3d)
+        sel_bar.junction_radius_committed.connect(self._on_junction_radius_committed_3d)
+        sel_bar.junction_radius_reset_requested.connect(self._on_junction_radius_reset_3d)
+        sel_bar.junction_variation_committed.connect(self._on_junction_variation_committed_3d)
+        sel_bar.resource_height_committed.connect(self._on_resource_height_committed_3d)
+        sel_bar.resource_value_committed.connect(self._on_resource_value_committed_3d)
+        sel_bar.base_height_committed.connect(self._on_base_height_committed_3d)
+        sel_bar.build_plot_radius_committed.connect(self._on_build_plot_radius_committed_3d)
+        sel_bar.build_plot_faction_committed.connect(self._on_build_plot_faction_committed_3d)
+        sel_bar.prop_zone_kind_committed.connect(self._on_prop_zone_kind_committed_3d)
+        sel_bar.prop_zone_density_committed.connect(self._on_prop_zone_density_committed_3d)
+        sel_bar.prop_zone_mix_committed.connect(self._on_prop_zone_mix_committed_3d)
         layout.addWidget(self.tool_options_bar, 0)
 
         self.hint = MapHint(self)
@@ -4464,6 +4488,9 @@ class TerrainViewport3D(QWidget):
             if (self.current_tool is EditorTool.SELECT and not self._playtest.active)
             else None
         )
+        self._focus_shortcut = QShortcut(QKeySequence("F"), self)
+        self._focus_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._focus_shortcut.activated.connect(self._on_focus_or_overview_shortcut_3d)
         playtest_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F5), self)
         playtest_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         playtest_shortcut.activated.connect(
@@ -4482,6 +4509,7 @@ class TerrainViewport3D(QWidget):
         )
 
         self._show_tool_hint()
+        self.set_symmetry_mode(self.symmetry_mode, emit=False)
 
     @property
     def camera(self) -> OrbitFlyCamera:
@@ -4534,6 +4562,7 @@ class TerrainViewport3D(QWidget):
                 self.symmetry_button.blockSignals(False)
                 break
         self.controls_bar.adjustSize()
+        self._sync_prop_options()
         self._position_floating()
         self._refresh_tool_overlay()
         if emit:
@@ -4551,6 +4580,7 @@ class TerrainViewport3D(QWidget):
         self.snap_button.setChecked(self.snap_grid_hu > 0.0)
         self.snap_button.blockSignals(False)
         self.controls_bar.adjustSize()
+        self._sync_prop_options()
         self._position_floating()
         self._refresh_tool_overlay()
         if emit:
@@ -4655,7 +4685,377 @@ class TerrainViewport3D(QWidget):
             else:
                 self._emit_status(f"Set {route.route_id} width to {width:.0f} HU. Ctrl+Z undoes.")
             self.layout_edited.emit()
+        self._sync_prop_options()
         self._refresh_tool_overlay()
+
+    # ------------------------------------------------------------ Unified bottom selection handlers (3D)
+    def _active_selections_3d(self) -> tuple[Selection, ...]:
+        if self._multi_selection:
+            return tuple(self._multi_selection)
+        return (self.selection,) if self.selection is not None else ()
+
+    def _is_vmf_backend_3d(self) -> bool:
+        return (
+            self.canvas._scene_backend is not None
+            and not self.canvas._scene_backend.capabilities.supports_procedural_generation
+        )
+
+    def _on_route_type_changed_3d(self, value: str) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            route = self.controller.route(self.selection.object_id)
+            new_type = RouteType(value)
+        except (StopIteration, ValueError):
+            return
+        if route.route_type is new_type:
+            return
+        if self._try(lambda: self.controller.update_route(replace(route, route_type=new_type))):
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_route_variation_committed_3d(self, height_variation: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
+            return
+        try:
+            route = self.controller.route(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(route.height_variation) - float(height_variation)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.set_route_height_variation(
+                route.route_id, float(height_variation), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_junction_height_committed_3d(self, base_height: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        try:
+            j = self.controller.junction(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(j.base_height) - float(base_height)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_junction(
+                j.junction_id, base_height=float(base_height), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            warn = node_ramp_warning(self.controller.draft_state, "JUNCTION", j.junction_id)
+            if warn:
+                self._emit_status(warn)
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_junction_radius_committed_3d(self, radius: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        try:
+            j = self.controller.junction(self.selection.object_id)
+        except StopIteration:
+            return
+        if j.radius is not None and abs(float(j.radius) - float(radius)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_junction(
+                j.junction_id, radius=float(radius), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_junction_radius_reset_3d(self) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        try:
+            j = self.controller.junction(self.selection.object_id)
+        except StopIteration:
+            return
+        if j.radius is None:
+            return
+        if self._try(
+            lambda: self.controller.update_junction(
+                j.junction_id, clear_radius=True, symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_junction_variation_committed_3d(self, height_variation: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
+            return
+        try:
+            j = self.controller.junction(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(j.height_variation) - float(height_variation)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_junction(
+                j.junction_id, height_variation=float(height_variation), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_resource_height_committed_3d(self, base_height: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.RESOURCE:
+            return
+        try:
+            res = self.controller.resource(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(res.base_height) - float(base_height)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_resource(
+                res.resource_id,
+                base_height=float(base_height),
+                keep_barracks_spot=True,
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            warn = node_ramp_warning(self.controller.draft_state, "RESOURCE", res.resource_id)
+            if warn:
+                self._emit_status(warn)
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_resource_value_committed_3d(self, value_multiplier: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.RESOURCE:
+            return
+        try:
+            res = self.controller.resource(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(res.value_multiplier) - float(value_multiplier)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_resource(
+                res.resource_id,
+                value_multiplier=float(value_multiplier),
+                keep_barracks_spot=True,
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            self._emit_status(f"Set {res.resource_id} income multiplier to {value_multiplier:.2f}×. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_base_height_committed_3d(self, base_height: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BASE:
+            return
+        try:
+            base = self.controller.base(self.selection.object_id)
+        except ValueError:
+            return
+        if base is None or abs(float(base.base_height) - float(base_height)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_base(
+                base.faction, base_height=float(base_height), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            warn = node_ramp_warning(self.controller.draft_state, "BASE", base.faction.value)
+            if warn:
+                self._emit_status(warn)
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_build_plot_radius_committed_3d(self, radius_hu: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
+            return
+        try:
+            plot = self.controller.build_plot(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(plot.radius_hu) - float(radius_hu)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_build_plot(
+                plot.plot_id, radius_hu=float(radius_hu), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self._emit_status(f"Set {plot.plot_id} radius to {radius_hu:.0f} HU. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_build_plot_faction_committed_3d(self, faction: Faction | None) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
+            return
+        try:
+            plot = self.controller.build_plot(self.selection.object_id)
+        except StopIteration:
+            return
+        if plot.faction is faction:
+            return
+        if self._try(
+            lambda: self.controller.update_build_plot(
+                plot.plot_id,
+                faction=faction,
+                clear_faction=(faction is None),
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            label = "Auto" if faction is None else faction.value
+            self._emit_status(f"Assigned {plot.plot_id} to {label}. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self._sync_prop_options()
+
+    def _on_prop_zone_kind_committed_3d(self, kind: PropZoneKind) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.PROP_ZONE:
+            return
+        try:
+            zone = self.controller.prop_zone(self.selection.object_id)
+        except StopIteration:
+            return
+        if zone.kind is kind:
+            return
+        if self._try(
+            lambda: self.controller.update_prop_zone(
+                zone.zone_id, kind=kind, symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self._emit_status(f"Changed {zone.zone_id} to {kind.value.title()} zone. Ctrl+Z undoes.")
+        self._sync_prop_options()
+
+    def _on_prop_zone_density_committed_3d(self, density: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.PROP_ZONE:
+            return
+        try:
+            zone = self.controller.prop_zone(self.selection.object_id)
+        except StopIteration:
+            return
+        if abs(float(zone.density) - float(density)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_prop_zone(
+                zone.zone_id, density=float(density), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self._emit_status(f"Set {zone.zone_id} density to {density:.1f}×. Ctrl+Z undoes.")
+        self._sync_prop_options()
+
+    def _on_prop_zone_mix_committed_3d(self, mix: tuple) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.PROP_ZONE:
+            return
+        try:
+            zone = self.controller.prop_zone(self.selection.object_id)
+        except StopIteration:
+            return
+        if tuple(zone.mix) == tuple(mix):
+            return
+        if self._try(
+            lambda: self.controller.update_prop_zone(
+                zone.zone_id,
+                mix=mix if mix else None,
+                clear_mix=(not mix),
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            self._emit_status(
+                f"Updated {zone.zone_id} mix ({len(mix)} entries). Ctrl+Z undoes."
+                if mix
+                else f"Reset {zone.zone_id} mix to biome default. Ctrl+Z undoes."
+            )
+        self._sync_prop_options()
+
+    def _duplicate_selected_3d(self) -> None:
+        if self._is_vmf_backend_3d():
+            return
+        sels = self._active_selections_3d()
+        if not sels:
+            return
+        created = self._try_result(
+            lambda: self.controller.duplicate_selections(sels, symmetry_mode=self.symmetry_mode)
+        )
+        if not created:
+            return
+        self._multi_selection = list(created)
+        self._set_selection_3d(created[0], preserve_multi=True)
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in created):
+            self.layout_edited.emit()
+        self._emit_status(
+            f"Duplicated {len(created)} object{'s' if len(created) != 1 else ''} in 3D. Ctrl+Z undoes."
+        )
+
+    def _mirror_selected_3d(self) -> None:
+        if self._is_vmf_backend_3d():
+            return
+        sels = self._active_selections_3d()
+        if not sels:
+            return
+        result = self._try_result(
+            lambda: self.controller.mirror_selections(sels, symmetry_mode=self.symmetry_mode)
+        )
+        if result is None:
+            return
+        if not result.changed:
+            self._emit_status("Selected object(s) lie on the symmetry axis — nothing to mirror.")
+            return
+        parts = []
+        if result.created:
+            parts.append(f"{result.created} created")
+        if result.synced:
+            parts.append(f"{result.synced} synced")
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in sels):
+            self.layout_edited.emit()
+        self._emit_status(f"Mirror / Sync ({result.mode.value}): {', '.join(parts)}. Ctrl+Z undoes.")
+        self._sync_prop_options()
+
+    def focus_selection_camera(self) -> bool:
+        """Fly the 3D camera directly to frame the currently selected object(s)."""
+
+        is_vmf = self._is_vmf_backend_3d()
+        info = describe_unified_selection_context(
+            self.controller,
+            self._active_selections_3d(),
+            vmf_backend=self.canvas._scene_backend if is_vmf else None,
+            vmf_selected_object_id=self.canvas._selected_scene_object_id if is_vmf else None,
+        )
+        if info.focus_target is None:
+            return False
+        wx, wy, span = info.focus_target
+        dist = max(1400.0, min(6400.0, float(span) * 2.4))
+        pitch = min(42.0, max(24.0, float(self.canvas.camera.pitch_deg)))
+        yaw = float(self.canvas.camera.yaw_deg)
+        if is_vmf and self.canvas._scene_backend is not None:
+            be = self.canvas._scene_backend
+            hit = be.surface.sample_ground(wx, wy)
+            if hit is not None:
+                z = float(hit.z)
+            else:
+                hf = be.surface.primary_heightfield
+                z = float(np.median(hf.values)) if hf.values.size > 0 else float(be.surface.bounds.center_z)
+            self.canvas.camera.preset_focus(wx, wy, z * self.canvas.z_scale, yaw_deg=yaw, pitch_deg=pitch, distance_hu=dist)
+            self._emit_minimap_box()
+            self.canvas._mark_dirty_and_update()
+            return True
+        if self._terrain is not None:
+            probe = probe_terrain_at(self._terrain, wx, wy)
+            z = float(probe.z_hu) if probe is not None else float(np.median(self._terrain.heightfield.values))
+        else:
+            z = 0.0
+        self.canvas.camera.preset_focus(wx, wy, z * self.canvas.z_scale, yaw_deg=yaw, pitch_deg=pitch, distance_hu=dist)
+        self._emit_minimap_box()
+        self.canvas.update()
+        return True
+
+    def _on_focus_or_overview_shortcut_3d(self) -> None:
+        if self._playtest.active:
+            return
+        from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
+            return
+        if self.current_tool is EditorTool.SELECT and self.focus_selection_camera():
+            return
+        self.reset_overview()
 
     def _selected_props_3d(self) -> tuple[Selection, ...]:
         pool = tuple(self._multi_selection) if self._multi_selection else ((self.selection,) if self.selection is not None else ())
@@ -4955,21 +5355,8 @@ class TerrainViewport3D(QWidget):
                 self.tool_options_bar.set_route_width(route.width_hu)
             except StopIteration:
                 route_sel = False
-        is_vmf = (
-            self.canvas._scene_backend is not None
-            and not self.canvas._scene_backend.capabilities.supports_procedural_generation
-        )
-        active_sels = (
-            tuple(self._multi_selection)
-            if self._multi_selection
-            else ((self.selection,) if self.selection is not None else ())
-        )
-        sel_label, sel_accent, sel_count, can_delete = describe_selection_context(
-            self.controller,
-            active_sels,
-            vmf_backend=self.canvas._scene_backend if is_vmf else None,
-            vmf_selected_object_id=self.canvas._selected_scene_object_id if is_vmf else None,
-        )
+        is_vmf = self._is_vmf_backend_3d()
+        active_sels = self._active_selections_3d()
         self.tool_options_bar.show_for_tool(
             self.current_tool,
             prop_selected=prop_sel,
@@ -4978,10 +5365,11 @@ class TerrainViewport3D(QWidget):
             route_drawing=self._route_drawing and len(self._route_points) >= 2,
             prop_zone_drawing=bool(self._prop_zone_points),
             can_finish_prop_zone=len(self._prop_zone_points) >= 3,
-            selection_label=sel_label,
-            selection_accent=sel_accent,
-            selection_count=sel_count,
-            can_delete=can_delete,
+            controller=self.controller,
+            selections=active_sels,
+            symmetry_mode=self.symmetry_mode,
+            vmf_backend=self.canvas._scene_backend if is_vmf else None,
+            vmf_selected_object_id=self.canvas._selected_scene_object_id if is_vmf else None,
         )
 
     def has_active_gesture(self) -> bool:
@@ -5404,6 +5792,7 @@ class TerrainViewport3D(QWidget):
             self.tool_options_bar.sculpt_strength,
             target_h,
             self.symmetry_mode,
+            falloff=self.tool_options_bar.sculpt_falloff,
         )
 
     def _on_terrain_hovered(self, pt: Point2D | None, selection: Selection | None) -> None:
@@ -6720,6 +7109,7 @@ class TerrainViewport3D(QWidget):
         """Switch between 3D Editor, Infantry Walk (64 HU), and Heavy Tank Drive modes."""
 
         if mode is PlaytestMode.EDITOR:
+            self._focus_shortcut.setEnabled(True)
             self._playtest_timer.stop()
             was_active = self._playtest.stop(self.canvas.camera)
             self._playtest_world = None
@@ -6754,6 +7144,7 @@ class TerrainViewport3D(QWidget):
             sx, sy, spawn_yaw_deg = self._default_playtest_spawn(world, mode, self._playtest.vehicle_id)
             spawn_xy = (sx, sy)
 
+        self._focus_shortcut.setEnabled(False)
         self._playtest_world = world
         self.canvas.set_playtest_mouselook(True, unlocked=False)
         self.cursor_hud.setVisible(False)

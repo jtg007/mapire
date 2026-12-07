@@ -53,7 +53,9 @@ from core import (
     MoveStructure,
     Point2D,
     ProjectState,
+    PropMixEntry,
     PropZone,
+    PropZoneKind,
     RemoveBuildPlot,
     RemoveJunction,
     RemoveManualProp,
@@ -103,6 +105,7 @@ from core import (
     SetTerrainVisBlockers,
     SetMinimapSettings,
     SetSeed,
+    SetSymmetryMode,
     SetTerrainAnalysisSettings,
     SetTerrainSettings,
     SetGeneratedPropOverride,
@@ -118,7 +121,9 @@ from core import (
     TerrainSettings,
     TerrainStyle,
     TerrainVariation,
+    UpdateBuildPlot,
     UpdateJunction,
+    UpdatePropZone,
     UpdateResource,
     UpdateRoute,
     WallShape,
@@ -141,6 +146,19 @@ from .walkability_view import zone_override_after_click
 
 
 StateListener = Callable[[ProjectState, LayoutAnalysisResult], None]
+
+
+@dataclass(frozen=True)
+class MirrorSelectionResult:
+    """Summary returned by :meth:`ProjectController.mirror_selections`."""
+
+    mode: SymmetryMode
+    created: int = 0
+    synced: int = 0
+
+    @property
+    def changed(self) -> bool:
+        return (self.created + self.synced) > 0
 
 
 def _manual_to_placement(prop: ManualProp) -> PropPlacement:
@@ -271,6 +289,7 @@ class ProjectController:
         self._draft_redo_base: ProjectState | None = None
         self._saved_state = self._history.state
         self._project_path: Path | None = None
+        self._document_revision: int = 0
         self._analysis = analyze_layout(self._history.state)
         self._terrain_analysis: TerrainAnalysisResult | None = None
         self._terrain_analysis_error: str | None = None
@@ -365,6 +384,12 @@ class ProjectController:
     @property
     def project_path(self) -> Path | None:
         return self._project_path
+
+    @property
+    def document_revision(self) -> int:
+        """Monotonic counter bumped whenever a project is opened or replaced via New Project."""
+
+        return self._document_revision
 
     @property
     def document_state(self) -> ProjectState:
@@ -593,6 +618,7 @@ class ProjectController:
         self._terrain_views_pending = False
         self._saved_state = saved
         self._project_path = path
+        self._document_revision += 1
         self._analysis = analyze_layout(state)
         self._refresh_terrain_views()
         self._notify()
@@ -726,6 +752,7 @@ class ProjectController:
         self._terrain_views_pending = False
         self._saved_state = state
         self._project_path = target
+        self._document_revision += 1
         self._analysis = analysis
         self._refresh_terrain_views()
         self._notify()
@@ -908,6 +935,52 @@ class ProjectController:
     def clear_structures(self) -> ProjectState:
         return self.execute(ClearStructures())
 
+    def prop_zone(self, zone_id: str) -> PropZone:
+        return next(item for item in self.draft_state.prop_zones if item.zone_id == zone_id)
+
+    def update_prop_zone(
+        self,
+        zone_id: str,
+        *,
+        kind: PropZoneKind | None = None,
+        density: float | None = None,
+        mix: Sequence[PropMixEntry] | None = None,
+        clear_mix: bool = False,
+        points: Sequence[Point2D] | None = None,
+        seed_offset: int | None = None,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Update one PropZone (and its symmetric counterparts when active) in 1 atomic Undo step."""
+
+        mix_tuple = None if mix is None else tuple(mix)
+        pts_tuple = None if points is None else tuple(points)
+        partner_ids = self._symmetric_partner_ids(Selection.prop_zone(zone_id), symmetry_mode)
+        commands: list[Command] = [
+            UpdatePropZone(
+                zone_id,
+                kind=kind,
+                density=density,
+                mix=mix_tuple,
+                clear_mix=clear_mix,
+                points=pts_tuple,
+                seed_offset=seed_offset,
+            )
+        ]
+        for pid in partner_ids:
+            commands.append(
+                UpdatePropZone(
+                    pid,
+                    kind=kind,
+                    density=density,
+                    mix=mix_tuple,
+                    clear_mix=clear_mix,
+                    seed_offset=seed_offset,
+                )
+            )
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
+
     def remove_prop_zone(self, zone_id: str) -> ProjectState:
         return self.execute(RemovePropZone(zone_id))
 
@@ -972,6 +1045,13 @@ class ProjectController:
                 seed=seed,
             )
         )
+
+    def set_symmetry_mode(self, mode: SymmetryMode) -> ProjectState:
+        """Persist editor symmetry mode in ProjectState without invalidating generated terrain."""
+
+        if self.state.symmetry_mode is mode:
+            return self.state
+        return self.execute(SetSymmetryMode(mode))
 
     def measure_symmetry(
         self,
@@ -1346,6 +1426,61 @@ class ProjectController:
     def resize_build_plot(self, plot_id: str, radius_hu: float) -> ProjectState:
         return self.execute(ResizeBuildPlot(plot_id, float(radius_hu)))
 
+    def update_build_plot(
+        self,
+        plot_id: str,
+        *,
+        radius_hu: float | None = None,
+        faction: Faction | None = None,
+        clear_faction: bool = False,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Update one build plot's radius and/or faction (plus symmetric partners) in 1 Undo step."""
+
+        from core.symmetry.geometry import _mirror_faction_for_mode, transform_point
+
+        primary = self.build_plot(plot_id)
+        commands: list[Command] = [
+            UpdateBuildPlot(plot_id, radius_hu=radius_hu, faction=faction, clear_faction=clear_faction)
+        ]
+        if symmetry_mode is not SymmetryMode.OFF:
+            sub_modes = (
+                (SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180)
+                if symmetry_mode is SymmetryMode.QUAD_XY
+                else (symmetry_mode,)
+            )
+            p_pt = Point2D(primary.x, primary.y)
+            by_id = {p.plot_id: p for p in self.draft_state.build_plots}
+            for pid in self._symmetric_partner_ids(Selection.build_plot(plot_id), symmetry_mode):
+                partner = by_id.get(pid)
+                if partner is None:
+                    continue
+                best_sub = min(
+                    sub_modes,
+                    key=lambda sm: (
+                        (partner.x - transform_point(p_pt, sm).x) ** 2
+                        + (partner.y - transform_point(p_pt, sm).y) ** 2
+                    ),
+                )
+                partner_fac = (
+                    None
+                    if (clear_faction or faction is None)
+                    else _mirror_faction_for_mode(
+                        faction, best_sub, self.draft_state.be_base, self.draft_state.nf_base
+                    )
+                )
+                commands.append(
+                    UpdateBuildPlot(
+                        pid,
+                        radius_hu=radius_hu,
+                        faction=partner_fac,
+                        clear_faction=clear_faction,
+                    )
+                )
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
+
     def remove_build_plot(self, plot_id: str) -> ProjectState:
         return self.execute(RemoveBuildPlot(plot_id))
 
@@ -1562,22 +1697,25 @@ class ProjectController:
                 base_height=base_height,
             )
         ]
-        partner_pt = mirror
-        if partner_pt is None and symmetry_mode is not SymmetryMode.OFF:
-            from core.symmetry import symmetric_point
-
-            partner_pt = symmetric_point(Point2D(existing.x, existing.y), symmetry_mode)
-        if partner_pt is not None:
+        partner_ids: list[str] = []
+        if mirror is not None:
             partner = min(
                 (
                     r
                     for r in self.draft_state.resources
                     if r.resource_id != resource_id
-                    and ((r.x - partner_pt.x) ** 2 + (r.y - partner_pt.y) ** 2) <= 256.0 ** 2
+                    and ((r.x - mirror.x) ** 2 + (r.y - mirror.y) ** 2) <= 256.0 ** 2
                 ),
-                key=lambda r: (r.x - partner_pt.x) ** 2 + (r.y - partner_pt.y) ** 2,
+                key=lambda r: (r.x - mirror.x) ** 2 + (r.y - mirror.y) ** 2,
                 default=None,
             )
+            if partner is not None:
+                partner_ids.append(partner.resource_id)
+        elif symmetry_mode is not SymmetryMode.OFF:
+            partner_ids.extend(self._symmetric_partner_ids(Selection.resource(resource_id), symmetry_mode))
+        by_id = {r.resource_id: r for r in self.draft_state.resources}
+        for pid in partner_ids:
+            partner = by_id.get(pid)
             if partner is not None:
                 commands.append(
                     UpdateResource(
@@ -1625,30 +1763,16 @@ class ProjectController:
             )
         ]
         if symmetry_mode is not SymmetryMode.OFF:
-            from core.symmetry import symmetric_point
-
-            partner_pt = symmetric_point(Point2D(existing.x, existing.y), symmetry_mode)
-            if partner_pt is not None:
-                partner = min(
-                    (
-                        j
-                        for j in self.draft_state.junctions
-                        if j.junction_id != junction_id
-                        and ((j.x - partner_pt.x) ** 2 + (j.y - partner_pt.y) ** 2) <= 256.0 ** 2
-                    ),
-                    key=lambda j: (j.x - partner_pt.x) ** 2 + (j.y - partner_pt.y) ** 2,
-                    default=None,
-                )
-                if partner is not None:
-                    commands.append(
-                        UpdateJunction(
-                            partner.junction_id,
-                            base_height=base_height,
-                            radius=radius,
-                            height_variation=height_variation,
-                            clear_radius=clear_radius,
-                        )
+            for pid in self._symmetric_partner_ids(Selection.junction(junction_id), symmetry_mode):
+                commands.append(
+                    UpdateJunction(
+                        pid,
+                        base_height=base_height,
+                        radius=radius,
+                        height_variation=height_variation,
+                        clear_radius=clear_radius,
                     )
+                )
         if len(commands) == 1:
             return self.execute(commands[0])
         return self.execute(CompoundCommand(tuple(commands)))
@@ -2197,6 +2321,512 @@ class ProjectController:
                 seen.add(route.route_id)
                 result.append(route)
         return tuple(result)
+
+    def _clamp_world_xy(self, x: float, y: float) -> tuple[float, float]:
+        half_w = self.draft_state.map_width_hu / 2.0 - 64.0
+        half_h = self.draft_state.map_height_hu / 2.0 - 64.0
+        return (max(-half_w, min(half_w, float(x))), max(-half_h, min(half_h, float(y))))
+
+    def _offset_clone_xy(self, x: float, y: float, step_hu: float) -> tuple[float, float]:
+        half_w = self.draft_state.map_width_hu / 2.0 - 64.0
+        half_h = self.draft_state.map_height_hu / 2.0 - 64.0
+        nx = x + step_hu if (x + step_hu) <= half_w else (x - step_hu)
+        ny = y - step_hu if (y - step_hu) >= -half_h else (y + step_hu)
+        return self._clamp_world_xy(nx, ny)
+
+    def duplicate_selections(
+        self,
+        selections: Sequence[Selection],
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> tuple[Selection, ...]:
+        """Duplicate selected object(s) (and symmetric partners when active) in 1 atomic Undo step."""
+
+        from core.symmetry import symmetric_points, symmetric_polylines, symmetric_transforms
+        from core.symmetry.geometry import _mirror_faction_for_mode, transform_point
+
+        state = self.draft_state
+        commands: list[Command] = []
+        created_sels: list[Selection] = []
+        used_res = {r.resource_id for r in state.resources}
+        used_junc = {j.junction_id for j in state.junctions}
+        used_plot = {p.plot_id for p in state.build_plots}
+        used_prop = {p.prop_id for p in state.manual_props}
+        used_zone = {z.zone_id for z in state.prop_zones}
+        used_struct = {s.structure_id for s in state.structures}
+        used_route = {r.route_id for r in state.routes}
+        props_by_id = {p.prop_id: p for p in self.props_for_edit()}
+        seen: set[Selection] = set()
+        sub_modes = (
+            (SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180)
+            if symmetry_mode is SymmetryMode.QUAD_XY
+            else (() if symmetry_mode is SymmetryMode.OFF else (symmetry_mode,))
+        )
+
+        for sel in selections:
+            if sel in seen or sel.kind is SelectionKind.BASE:
+                continue
+            seen.add(sel)
+            if sel.kind is SelectionKind.RESOURCE:
+                src = next((r for r in state.resources if r.resource_id == sel.object_id), None)
+                if src is None:
+                    continue
+                nx, ny = self._offset_clone_xy(src.x, src.y, 384.0)
+                rid = self._next_id("resource", used_res)
+                used_res.add(rid)
+                commands.append(AddResource(replace(src, resource_id=rid, x=nx, y=ny)))
+                created_sels.append(Selection.resource(rid))
+                for mp in symmetric_points(Point2D(nx, ny), symmetry_mode):
+                    mx, my = self._clamp_world_xy(mp.x, mp.y)
+                    mid = self._next_id("resource", used_res)
+                    used_res.add(mid)
+                    commands.append(AddResource(replace(src, resource_id=mid, x=mx, y=my)))
+            elif sel.kind is SelectionKind.JUNCTION:
+                src = next((j for j in state.junctions if j.junction_id == sel.object_id), None)
+                if src is None:
+                    continue
+                nx, ny = self._offset_clone_xy(src.x, src.y, 384.0)
+                jid = self._next_id("junction", used_junc)
+                used_junc.add(jid)
+                commands.append(AddJunction(replace(src, junction_id=jid, x=nx, y=ny)))
+                created_sels.append(Selection.junction(jid))
+                for mp in symmetric_points(Point2D(nx, ny), symmetry_mode):
+                    mx, my = self._clamp_world_xy(mp.x, mp.y)
+                    mid = self._next_id("junction", used_junc)
+                    used_junc.add(mid)
+                    commands.append(AddJunction(replace(src, junction_id=mid, x=mx, y=my)))
+            elif sel.kind is SelectionKind.BUILD_PLOT:
+                src = next((p for p in state.build_plots if p.plot_id == sel.object_id), None)
+                if src is None:
+                    continue
+                nx, ny = self._offset_clone_xy(src.x, src.y, 512.0)
+                pid = self._next_id("plot", used_plot)
+                used_plot.add(pid)
+                commands.append(AddBuildPlot(replace(src, plot_id=pid, x=nx, y=ny)))
+                created_sels.append(Selection.build_plot(pid))
+                for sm in sub_modes:
+                    tp = transform_point(Point2D(nx, ny), sm)
+                    if (tp.x - nx) ** 2 + (tp.y - ny) ** 2 <= 64.0 ** 2:
+                        continue
+                    mx, my = self._clamp_world_xy(tp.x, tp.y)
+                    mpid = self._next_id("plot", used_plot)
+                    used_plot.add(mpid)
+                    mfac = _mirror_faction_for_mode(src.faction, sm, state.be_base, state.nf_base)
+                    commands.append(AddBuildPlot(replace(src, plot_id=mpid, x=mx, y=my, faction=mfac)))
+            elif sel.kind is SelectionKind.PROP:
+                src = props_by_id.get(sel.object_id)
+                if src is None:
+                    continue
+                nx, ny = self._offset_clone_xy(src.x, src.y, 256.0)
+                pid = self._next_id("prop", used_prop)
+                used_prop.add(pid)
+                batch = [replace(src, prop_id=pid, x=nx, y=ny)]
+                created_sels.append(Selection.prop(pid))
+                for mp, myaw in symmetric_transforms(Point2D(nx, ny), src.yaw_degrees, symmetry_mode):
+                    mx, my = self._clamp_world_xy(mp.x, mp.y)
+                    mpid = self._next_id("prop", used_prop)
+                    used_prop.add(mpid)
+                    batch.append(replace(src, prop_id=mpid, x=mx, y=my, yaw_degrees=float(myaw) % 360.0))
+                commands.append(AddManualProps(tuple(batch)))
+            elif sel.kind is SelectionKind.PROP_ZONE:
+                src = next((z for z in state.prop_zones if z.zone_id == sel.object_id), None)
+                if src is None or len(src.points) < 3:
+                    continue
+                cx = sum(p.x for p in src.points) / len(src.points)
+                cy = sum(p.y for p in src.points) / len(src.points)
+                tx, ty = self._offset_clone_xy(cx, cy, 384.0)
+                dx, dy = tx - cx, ty - cy
+                pts = tuple(Point2D(*self._clamp_world_xy(p.x + dx, p.y + dy)) for p in src.points)
+                zid = self._next_id("zone", used_zone)
+                used_zone.add(zid)
+                zbatch = [replace(src, zone_id=zid, points=pts, seed_offset=int(src.seed_offset) + 1)]
+                created_sels.append(Selection.prop_zone(zid))
+                for idx_m, mpoly in enumerate(symmetric_polylines(pts, symmetry_mode), start=1):
+                    mpts = tuple(Point2D(*self._clamp_world_xy(p.x, p.y)) for p in mpoly)
+                    mzid = self._next_id("zone", used_zone)
+                    used_zone.add(mzid)
+                    zbatch.append(replace(src, zone_id=mzid, points=mpts, seed_offset=int(src.seed_offset) + 1 + idx_m))
+                commands.append(AddPropZones(tuple(zbatch)))
+            elif sel.kind is SelectionKind.STRUCTURE:
+                src = next((s for s in state.structures if s.structure_id == sel.object_id), None)
+                if src is None:
+                    continue
+                nx, ny = self._offset_clone_xy(src.x, src.y, 384.0)
+                sid = self._next_id("struct", used_struct)
+                primary = replace(src, structure_id=sid, x=nx, y=ny)
+                placed = mirror_structures(
+                    primary,
+                    symmetry_mode,
+                    existing_ids=tuple(used_struct),
+                    be_base=state.be_base,
+                    nf_base=state.nf_base,
+                )
+                for item in placed:
+                    used_struct.add(item.structure_id)
+                commands.append(AddStructures(placed))
+                created_sels.append(Selection.structure(sid))
+            elif sel.kind is SelectionKind.ROUTE:
+                src = next((r for r in state.routes if r.route_id == sel.object_id), None)
+                if src is None or len(src.points) < 2:
+                    continue
+                cx = sum(p.x for p in src.points) / len(src.points)
+                cy = sum(p.y for p in src.points) / len(src.points)
+                tx, ty = self._offset_clone_xy(cx, cy, 384.0)
+                dx, dy = tx - cx, ty - cy
+                pts = tuple(Point2D(*self._clamp_world_xy(p.x + dx, p.y + dy)) for p in src.points)
+                cps = (
+                    tuple(Point2D(*self._clamp_world_xy(p.x + dx, p.y + dy)) for p in src.control_points)
+                    if src.control_points is not None
+                    else None
+                )
+                rid = self._next_id("route", used_route)
+                used_route.add(rid)
+                commands.append(
+                    AddRoute(
+                        replace(
+                            src,
+                            route_id=rid,
+                            points=pts,
+                            control_points=cps,
+                            start_endpoint=None,
+                            end_endpoint=None,
+                        )
+                    )
+                )
+                created_sels.append(Selection.route(rid))
+
+        if not commands:
+            return ()
+        self.execute(commands[0] if len(commands) == 1 else CompoundCommand(tuple(commands)))
+        return tuple(created_sels)
+
+    def mirror_selections(
+        self,
+        selections: Sequence[Selection],
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> MirrorSelectionResult:
+        """Mirror or sync selected object(s) onto their symmetric counterpart(s) in 1 atomic Undo step."""
+
+        from core.symmetry import find_symmetric_routes, symmetric_polylines, symmetric_transforms
+        from core.symmetry.geometry import _mirror_faction_for_mode, transform_point
+
+        state = self.draft_state
+        mode = symmetry_mode if symmetry_mode is not SymmetryMode.OFF else resolve_symmetry_mode(state, SymmetryMode.OFF)
+        sub_modes = (
+            (SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180)
+            if mode is SymmetryMode.QUAD_XY
+            else (mode,)
+        )
+        commands: list[Command] = []
+        created = 0
+        synced = 0
+        used_res = {r.resource_id for r in state.resources}
+        used_junc = {j.junction_id for j in state.junctions}
+        used_plot = {p.plot_id for p in state.build_plots}
+        used_prop = {p.prop_id for p in state.manual_props}
+        used_zone = {z.zone_id for z in state.prop_zones}
+        used_struct = {s.structure_id for s in state.structures}
+        used_route = {r.route_id for r in state.routes}
+        props_by_id = {p.prop_id: p for p in self.props_for_edit()}
+        seen: set[Selection] = set()
+
+        for sel in selections:
+            if sel in seen:
+                continue
+            seen.add(sel)
+            if sel.kind is SelectionKind.BASE:
+                fac = Faction(sel.object_id)
+                src = state.be_base if fac is Faction.BE else state.nf_base
+                if src is None:
+                    continue
+                other_fac = Faction.NF if fac is Faction.BE else Faction.BE
+                other = state.nf_base if other_fac is Faction.NF else state.be_base
+                base_mode = SymmetryMode.POINT_180 if mode is SymmetryMode.QUAD_XY else mode
+                tp = transform_point(Point2D(src.x, src.y), base_mode)
+                mx, my = self._clamp_world_xy(tp.x, tp.y)
+                if other is None or abs(other.x - mx) > 1.0 or abs(other.y - my) > 1.0 or abs(other.base_height - src.base_height) > 1e-3:
+                    commands.append(SetBase(Base(other_fac, mx, my, base_height=src.base_height)))
+                    created += 1 if other is None else 0
+                    synced += 0 if other is None else 1
+            elif sel.kind is SelectionKind.RESOURCE:
+                src = next((r for r in state.resources if r.resource_id == sel.object_id), None)
+                if src is None:
+                    continue
+                matched = {src.resource_id}
+                for sm in sub_modes:
+                    tp = transform_point(Point2D(src.x, src.y), sm)
+                    if (tp.x - src.x) ** 2 + (tp.y - src.y) ** 2 <= 64.0 ** 2:
+                        continue
+                    mx, my = self._clamp_world_xy(tp.x, tp.y)
+                    partner = min(
+                        (r for r in state.resources if r.resource_id not in matched and ((r.x - mx) ** 2 + (r.y - my) ** 2) <= 384.0 ** 2),
+                        key=lambda r: (r.x - mx) ** 2 + (r.y - my) ** 2,
+                        default=None,
+                    )
+                    if partner is not None:
+                        matched.add(partner.resource_id)
+                        commands.append(MoveResource(partner.resource_id, mx, my))
+                        commands.append(
+                            UpdateResource(
+                                partner.resource_id,
+                                value_multiplier=src.value_multiplier,
+                                barracks_spot=src.barracks_spot,
+                                base_height=src.base_height,
+                            )
+                        )
+                        synced += 1
+                    else:
+                        rid = self._next_id("resource", used_res)
+                        used_res.add(rid)
+                        commands.append(AddResource(replace(src, resource_id=rid, x=mx, y=my)))
+                        created += 1
+            elif sel.kind is SelectionKind.JUNCTION:
+                src = next((j for j in state.junctions if j.junction_id == sel.object_id), None)
+                if src is None:
+                    continue
+                matched = {src.junction_id}
+                for sm in sub_modes:
+                    tp = transform_point(Point2D(src.x, src.y), sm)
+                    if (tp.x - src.x) ** 2 + (tp.y - src.y) ** 2 <= 64.0 ** 2:
+                        continue
+                    mx, my = self._clamp_world_xy(tp.x, tp.y)
+                    partner = min(
+                        (j for j in state.junctions if j.junction_id not in matched and ((j.x - mx) ** 2 + (j.y - my) ** 2) <= 384.0 ** 2),
+                        key=lambda j: (j.x - mx) ** 2 + (j.y - my) ** 2,
+                        default=None,
+                    )
+                    if partner is not None:
+                        matched.add(partner.junction_id)
+                        commands.append(MoveJunction(partner.junction_id, mx, my))
+                        commands.append(
+                            UpdateJunction(
+                                partner.junction_id,
+                                base_height=src.base_height,
+                                radius=src.radius,
+                                clear_radius=(src.radius is None),
+                                height_variation=src.height_variation,
+                                prop_tree_multiplier=src.prop_tree_multiplier,
+                                prop_rock_multiplier=src.prop_rock_multiplier,
+                                prop_bush_multiplier=src.prop_bush_multiplier,
+                                floor_undulation_hu=src.floor_undulation_hu,
+                                clear_floor_undulation=(src.floor_undulation_hu is None),
+                            )
+                        )
+                        synced += 1
+                    else:
+                        jid = self._next_id("junction", used_junc)
+                        used_junc.add(jid)
+                        commands.append(AddJunction(replace(src, junction_id=jid, x=mx, y=my)))
+                        created += 1
+            elif sel.kind is SelectionKind.BUILD_PLOT:
+                src = next((p for p in state.build_plots if p.plot_id == sel.object_id), None)
+                if src is None:
+                    continue
+                matched = {src.plot_id}
+                tol_sq = max(384.0, 0.35 * float(src.radius_hu)) ** 2
+                for sm in sub_modes:
+                    tp = transform_point(Point2D(src.x, src.y), sm)
+                    if (tp.x - src.x) ** 2 + (tp.y - src.y) ** 2 <= 64.0 ** 2:
+                        continue
+                    mx, my = self._clamp_world_xy(tp.x, tp.y)
+                    mfac = _mirror_faction_for_mode(src.faction, sm, state.be_base, state.nf_base)
+                    partner = min(
+                        (p for p in state.build_plots if p.plot_id not in matched and ((p.x - mx) ** 2 + (p.y - my) ** 2) <= tol_sq),
+                        key=lambda p: (p.x - mx) ** 2 + (p.y - my) ** 2,
+                        default=None,
+                    )
+                    if partner is not None:
+                        matched.add(partner.plot_id)
+                        commands.append(MoveBuildPlot(partner.plot_id, mx, my))
+                        commands.append(
+                            UpdateBuildPlot(
+                                partner.plot_id,
+                                radius_hu=src.radius_hu,
+                                faction=mfac,
+                                clear_faction=(mfac is None),
+                            )
+                        )
+                        synced += 1
+                    else:
+                        pid = self._next_id("plot", used_plot)
+                        used_plot.add(pid)
+                        commands.append(AddBuildPlot(BuildPlot(pid, mx, my, src.radius_hu, mfac)))
+                        created += 1
+            elif sel.kind is SelectionKind.PROP:
+                src = props_by_id.get(sel.object_id)
+                if src is None:
+                    continue
+                matched = {src.prop_id}
+                add_batch: list[ManualProp] = []
+                for mp, myaw in symmetric_transforms(Point2D(src.x, src.y), src.yaw_degrees, mode):
+                    mx, my = self._clamp_world_xy(mp.x, mp.y)
+                    partner = min(
+                        (p for p in state.manual_props if p.prop_id not in matched and ((p.x - mx) ** 2 + (p.y - my) ** 2) <= 256.0 ** 2),
+                        key=lambda p: (p.x - mx) ** 2 + (p.y - my) ** 2,
+                        default=None,
+                    )
+                    if partner is not None:
+                        matched.add(partner.prop_id)
+                        commands.append(
+                            UpdateManualProp(
+                                replace(
+                                    src,
+                                    prop_id=partner.prop_id,
+                                    x=mx,
+                                    y=my,
+                                    yaw_degrees=float(myaw) % 360.0,
+                                )
+                            )
+                        )
+                        synced += 1
+                    else:
+                        pid = self._next_id("prop", used_prop)
+                        used_prop.add(pid)
+                        add_batch.append(replace(src, prop_id=pid, x=mx, y=my, yaw_degrees=float(myaw) % 360.0))
+                        created += 1
+                if add_batch:
+                    commands.append(AddManualProps(tuple(add_batch)))
+            elif sel.kind is SelectionKind.PROP_ZONE:
+                src = next((z for z in state.prop_zones if z.zone_id == sel.object_id), None)
+                if src is None or len(src.points) < 3:
+                    continue
+                matched = {src.zone_id}
+                add_zones: list[PropZone] = []
+                for idx_m, mpoly in enumerate(symmetric_polylines(src.points, mode), start=1):
+                    mpts = tuple(Point2D(*self._clamp_world_xy(p.x, p.y)) for p in mpoly)
+                    mcx = sum(p.x for p in mpts) / len(mpts)
+                    mcy = sum(p.y for p in mpts) / len(mpts)
+                    partner = min(
+                        (
+                            z
+                            for z in state.prop_zones
+                            if z.zone_id not in matched
+                            and z.points
+                            and ((sum(p.x for p in z.points) / len(z.points) - mcx) ** 2 + (sum(p.y for p in z.points) / len(z.points) - mcy) ** 2) <= 512.0 ** 2
+                        ),
+                        key=lambda z: (sum(p.x for p in z.points) / len(z.points) - mcx) ** 2 + (sum(p.y for p in z.points) / len(z.points) - mcy) ** 2,
+                        default=None,
+                    )
+                    if partner is not None:
+                        matched.add(partner.zone_id)
+                        commands.append(
+                            UpdatePropZone(
+                                partner.zone_id,
+                                kind=src.kind,
+                                density=src.density,
+                                mix=src.mix,
+                                clear_mix=(not src.mix),
+                                points=mpts,
+                            )
+                        )
+                        synced += 1
+                    else:
+                        zid = self._next_id("zone", used_zone)
+                        used_zone.add(zid)
+                        add_zones.append(replace(src, zone_id=zid, points=mpts, seed_offset=int(src.seed_offset) + idx_m))
+                        created += 1
+                if add_zones:
+                    commands.append(AddPropZones(tuple(add_zones)))
+            elif sel.kind is SelectionKind.STRUCTURE:
+                src = next((s for s in state.structures if s.structure_id == sel.object_id), None)
+                if src is None:
+                    continue
+                matched = {src.structure_id}
+                add_structs: list[StructurePrefab] = []
+                for pt, pyaw, sub in structure_symmetric_transforms(src.kind, Point2D(src.x, src.y), src.yaw_degrees, mode):
+                    mx, my = self._clamp_world_xy(pt.x, pt.y)
+                    mfac = _mirror_faction_for_mode(src.faction, sub, state.be_base, state.nf_base)
+                    partner = min(
+                        (
+                            s
+                            for s in state.structures
+                            if s.structure_id not in matched
+                            and s.kind is src.kind
+                            and ((s.x - mx) ** 2 + (s.y - my) ** 2) <= 512.0 ** 2
+                        ),
+                        key=lambda s: (s.x - mx) ** 2 + (s.y - my) ** 2,
+                        default=None,
+                    )
+                    if partner is not None:
+                        matched.add(partner.structure_id)
+                        commands.append(
+                            UpdateStructure(
+                                replace(
+                                    src,
+                                    structure_id=partner.structure_id,
+                                    x=mx,
+                                    y=my,
+                                    yaw_degrees=float(pyaw) % 360.0,
+                                    faction=mfac,
+                                )
+                            )
+                        )
+                        synced += 1
+                    else:
+                        sid = self._next_id("struct", used_struct)
+                        used_struct.add(sid)
+                        add_structs.append(
+                            replace(src, structure_id=sid, x=mx, y=my, yaw_degrees=float(pyaw) % 360.0, faction=mfac)
+                        )
+                        created += 1
+                if add_structs:
+                    commands.append(AddStructures(tuple(add_structs)))
+            elif sel.kind is SelectionKind.ROUTE:
+                src = next((r for r in state.routes if r.route_id == sel.object_id), None)
+                if src is None or len(src.points) < 2:
+                    continue
+                partners = list(find_symmetric_routes(state, src.route_id, mode))
+                mirrored_polys = symmetric_polylines(src.points, mode)
+                mirrored_cps = (
+                    symmetric_polylines(src.control_points, mode)
+                    if src.control_points is not None
+                    else (None,) * len(mirrored_polys)
+                )
+                for idx_m, mpoly in enumerate(mirrored_polys):
+                    mpts = tuple(Point2D(*self._clamp_world_xy(p.x, p.y)) for p in mpoly)
+                    mcps = (
+                        tuple(Point2D(*self._clamp_world_xy(p.x, p.y)) for p in mirrored_cps[idx_m])
+                        if idx_m < len(mirrored_cps) and mirrored_cps[idx_m] is not None
+                        else None
+                    )
+                    if idx_m < len(partners):
+                        partner = partners[idx_m]
+                        commands.append(
+                            UpdateRoute(
+                                replace(
+                                    partner,
+                                    route_type=src.route_type,
+                                    width_hu=src.width_hu,
+                                    height_variation=src.height_variation,
+                                    prop_tree_multiplier=src.prop_tree_multiplier,
+                                    prop_rock_multiplier=src.prop_rock_multiplier,
+                                    prop_bush_multiplier=src.prop_bush_multiplier,
+                                    floor_undulation_hu=src.floor_undulation_hu,
+                                )
+                            )
+                        )
+                        synced += 1
+                    else:
+                        rid = self._next_id("route", used_route)
+                        used_route.add(rid)
+                        commands.append(
+                            AddRoute(
+                                replace(
+                                    src,
+                                    route_id=rid,
+                                    points=mpts,
+                                    control_points=mcps,
+                                    start_endpoint=None,
+                                    end_endpoint=None,
+                                )
+                            )
+                        )
+                        created += 1
+
+        if commands:
+            self.execute(commands[0] if len(commands) == 1 else CompoundCommand(tuple(commands)))
+        return MirrorSelectionResult(mode=mode, created=created, synced=synced)
 
     def delete_selection(
         self,
