@@ -8,8 +8,12 @@ do not own an authoritative copy of layout data.
 from .project_controller import ProjectController, new_project_state
 from .tools import EditorTool, Selection, SelectionKind
 from .transforms import ScreenPoint, WorldScreenTransform
-from .terrain_panel import (
+from .minimap_dock import (
+    MinimapDockController,
+    MinimapPanel,
     MinimapPreviewWidget,
+)
+from .terrain_panel import (
     TerrainAnalysisPanel,
     TerrainPreviewWidget,
     TerrainSettingsPanel,
@@ -30,6 +34,8 @@ __all__ = [
     "SelectionKind",
     "WorldScreenTransform",
     "new_project_state",
+    "MinimapDockController",
+    "MinimapPanel",
     "MinimapPreviewWidget",
     "TerrainAnalysisPanel",
     "TerrainPreviewWidget",

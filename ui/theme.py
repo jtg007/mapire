@@ -226,6 +226,11 @@ QFrame#inspectorMinimapSection {{
     background: transparent;
     border: none;
 }}
+QFrame#inspectorMinimapSection[pinned="true"] {{
+    background: {SURFACE};
+    border: none;
+    border-top: 1px solid {BORDER};
+}}
 QPlainTextEdit#inspectorReadout {{
     background: {SURFACE};
     border: 1px solid {BORDER};
@@ -421,6 +426,17 @@ QSplitter::handle:vertical {{
 }}
 QSplitter::handle:horizontal {{
     width: 1px;
+}}
+QSplitter#minimapRightSplitter::handle:vertical {{
+    background: {BACKGROUND};
+    border-top: 1px solid {BORDER};
+    border-bottom: 1px solid {BORDER};
+    height: 5px;
+}}
+QSplitter#minimapRightSplitter::handle:vertical:hover {{
+    background: {ACCENT_SOFT};
+    border-top: 1px solid {ACCENT};
+    border-bottom: 1px solid {ACCENT};
 }}
 QScrollBar:vertical {{
     background: transparent;
@@ -646,6 +662,23 @@ QToolButton#minimapOverlayToggle:disabled {{
     color: {TEXT_SUBTLE};
     background: {SURFACE};
     border-color: {BORDER};
+}}
+QToolButton#minimapHeaderButton {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 2px;
+    color: {TEXT_MUTED};
+}}
+QToolButton#minimapHeaderButton:hover {{
+    background: {SURFACE_HOVER};
+    border-color: {BORDER_STRONG};
+    color: {TEXT};
+}}
+QToolButton#minimapHeaderButton:checked {{
+    background: {ACCENT_SOFT};
+    border-color: {ACCENT};
+    color: {TEXT};
 }}
 QToolButton#mapLayerButton {{
     background: {SURFACE_RAISED};

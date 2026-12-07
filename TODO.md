@@ -116,11 +116,11 @@ Dieses Dokument organisiert alle offenen Punkte aus dem Community-Feedback (**Xi
 
 ---
 
-### AP 3 — Gepinntes, skalierbares Minimap-Panel rechts *(sofort parallel zu AP 1 / AP 5 / AP 6 — nur 1 Aufrufer)*
+### AP 3 — Gepinntes, skalierbares Minimap-Panel rechts *(ABGESCHLOSSEN)*
 
-* **Owned Files:** `ui/minimap_dock.py` *(neu)*, `ui/terrain_panel.py` *(Widget-Auslagerung)*, `ui/main_window.py` *(Dock/Splitter-Layout — nicht parallel mit AP 2 bearbeiten)*, zugehörige Tests (`tests/test_minimap_dock.py`).
+* **Owned Files:** `ui/minimap_preview.py` *(neu)*, `ui/minimap_dock.py` *(neu)*, `ui/terrain_panel.py` *(Widget-Auslagerung)*, `ui/main_window.py` *(Dock/Splitter-Layout)*, `ui/theme.py`, `ui/__init__.py`, zugehörige Tests (`tests/test_minimap_dock.py`).
 * **Aufgaben:**
-  * [ ] `MinimapPreviewWidget` aus dem scrollbaren Terrain-Tab lösen und als eigenes, dauerhaft sichtbares, frei skalierbares Panel rechts (z. B. `QSplitter` / `QDockWidget`) umsetzen — gepinnt beim Scrollen durch Parameter, inkl. Expert-Modus und sauberer Windows-/Linux-DPI-Skalierung.
+  * [x] `MinimapPreviewWidget` aus dem scrollbaren Terrain-Tab lösen und als eigenes, dauerhaft sichtbares, frei skalierbares Panel rechts (vertikaler `QSplitter` unterhalb der scrollbaren Inspector-Tabs + einklappbarer Header, `View → Minimap Panel` / `Ctrl+M`, optionales Abdocken/Float-Fenster mit Auto-Redock und `QSettings`-Persistenz) umsetzen — gepinnt beim Scrollen durch Parameter & über alle Tabs, inkl. Expert-Modus und sauberer Windows-/Linux-DPI-Skalierung (**2122 passed, 4 skipped**).
 
 ---
 

@@ -125,10 +125,16 @@ from .inspector_ui import (
 )
 from .map_editor import MapEditor
 from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D, VIEW_LAYOUT
+from .minimap_dock import (
+    MINIMAP_VIEW_TERRAIN,
+    MinimapDockController,
+    MinimapPanel,
+    MinimapPreviewWidget,
+)
 from .notifications import DesktopNotifier
 from .project_controller import ProjectController, new_project_state
 from .selection_context_bar import BuildPlotInlineEditor, PropZoneInlineEditor, SelectionContextBar
-from .terrain_panel import MINIMAP_VIEW_TERRAIN, TerrainAnalysisPanel, TerrainWorkflowPanel
+from .terrain_panel import TerrainAnalysisPanel, TerrainWorkflowPanel
 from .seed_sweep_dialog import SeedSweepDialog
 from .simple_mode import MapCheckPanel, map_check_items
 from .skybox_panel import SkyboxPanel
@@ -407,6 +413,14 @@ class MainWindow(QMainWindow):
             "Show every raw setting (Hammer units, minimap pixels, terrain-only export, analysis dumps)."
         )
         self._actions["expert_mode"].toggled.connect(self.set_expert_mode)
+        self._actions["minimap_panel"] = QAction("Minimap Panel", self)
+        self._actions["minimap_panel"].setCheckable(True)
+        self._actions["minimap_panel"].setChecked(True)
+        self._actions["minimap_panel"].setShortcut(QKeySequence("Ctrl+M"))
+        self._actions["minimap_panel"].setToolTip(
+            "Show or hide the pinned right-side minimap panel (Ctrl+M)."
+        )
+        self._actions["minimap_panel"].toggled.connect(self._on_minimap_panel_action_toggled)
         self._actions["compare_seeds"].setText("Compare Variants…")
         self._actions["game_dir"] = QAction("Empires Game Folder…", self)
         self._actions["game_dir"].setToolTip("Folder with Empires' gameinfo.txt; its textures give the terrain view the in-game look.")
@@ -435,6 +449,8 @@ class MainWindow(QMainWindow):
         self.addAction(self._actions["props"])
         self.addAction(self._actions["skybox"])
         view_menu = self.menuBar().addMenu("View")
+        view_menu.addAction(self._actions["minimap_panel"])
+        view_menu.addSeparator()
         view_menu.addAction(self._actions["game_dir"])
         view_menu.addAction(self._actions["expert_mode"])
         terrain_menu = self.menuBar().addMenu("Terrain")
@@ -504,10 +520,23 @@ class MainWindow(QMainWindow):
             expert_button.setObjectName("expertToggle")
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
 
+        workflow_tabs = QTabWidget(self)
+        workflow_tabs.setDocumentMode(True)
+        self.workflow_tabs = workflow_tabs
+        self.minimap_dock = MinimapDockController(workflow_tabs, self, settings=self._settings)
+        self.minimap_panel: MinimapPanel = self.minimap_dock.panel
+        self.right_splitter = self.minimap_dock.splitter
+        self._sync_minimap_panel_action(self.minimap_dock.is_panel_visible)
+        self.minimap_dock.visibility_changed.connect(self._sync_minimap_panel_action)
+
         self.map_editor = MapEditor(self.controller, self)
         self.map_editor.set_game_dir_provider(lambda: self._game_dir)
         self.analysis_panel = AnalysisPanel(self)
-        self.terrain_workflow_panel = TerrainWorkflowPanel(self.controller, self)
+        self.terrain_workflow_panel = TerrainWorkflowPanel(
+            self.controller,
+            self,
+            minimap_panel=self.minimap_panel,
+        )
         self.terrain_analysis_panel = TerrainAnalysisPanel(self)
         self.artifacts_panel = ArtifactsPanel(self)
         self.terrain_workflow_panel.generate_requested.connect(self._generate_terrain)
@@ -607,12 +636,9 @@ class MainWindow(QMainWindow):
         self.map_editor.layers_bar.fix_symmetry_requested.connect(self._on_fix_symmetry_requested)
         self.map_editor.layers_bar.set_symmetry_status_provider(self._symmetry_status_summary)
         self.map_editor.layers_bar.snap_changed.connect(self._on_2d_snap_changed)
-        self.map_editor.viewport_changed.connect(self.terrain_workflow_panel.minimap_widget.set_viewport_bounds)
-        self.terrain_workflow_panel.minimap_widget.pan_requested.connect(self._on_minimap_pan)
+        self.map_editor.viewport_changed.connect(self.minimap_widget.set_viewport_bounds)
+        self.minimap_widget.pan_requested.connect(self._on_minimap_pan)
 
-        workflow_tabs = QTabWidget(self)
-        workflow_tabs.setDocumentMode(True)
-        self.workflow_tabs = workflow_tabs
         # Scroll areas keep every control at its natural height instead of squeezing it (D-141 UI pass).
         workflow_tabs.addTab(self._scrollable(self.terrain_workflow_panel), "Terrain")
         workflow_tabs.addTab(self._scrollable(self.map_check_panel), "Map check")
@@ -624,7 +650,8 @@ class MainWindow(QMainWindow):
         # D-142: raw dumps and terrain-only export are expert tabs.
         self._expert_tab_indices = (2, 3, 6)
 
-        # D-164: flush docked 3-pane workspace — full-height left tool rail, clean viewport + bottom context bar, right inspector.
+        # D-164 / AP-3: flush docked 3-pane workspace — full-height left tool rail, clean viewport +
+        # bottom context bar, and right vertical splitter with scrollable inspector tabs + pinned minimap.
         self.map_stack = QStackedWidget(self)
         self.map_stack.addWidget(self.map_editor)
 
@@ -647,7 +674,7 @@ class MainWindow(QMainWindow):
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.setHandleWidth(1)
         splitter.addWidget(workspace_row)
-        splitter.addWidget(workflow_tabs)
+        splitter.addWidget(self.right_splitter)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
         splitter.setChildrenCollapsible(False)
@@ -696,8 +723,25 @@ class MainWindow(QMainWindow):
         return self.active_selection_bar.prop_zone_editor
 
     @property
+    def minimap_widget(self) -> MinimapPreviewWidget:
+        return self.minimap_panel.minimap_widget
+
+    @property
     def expert_mode(self) -> bool:
         return self._actions["expert_mode"].isChecked()
+
+    def _sync_minimap_panel_action(self, visible: bool) -> None:
+        action = self._actions.get("minimap_panel")
+        if action is None:
+            return
+        flag = bool(visible)
+        if action.isChecked() != flag:
+            action.blockSignals(True)
+            action.setChecked(flag)
+            action.blockSignals(False)
+
+    def _on_minimap_panel_action_toggled(self, checked: bool) -> None:
+        self.minimap_dock.set_panel_visible(bool(checked))
 
     def set_expert_mode(self, expert: bool) -> None:
         """D-142: simple mode hides raw Source settings; expert mode shows everything (UI preference only)."""
@@ -718,6 +762,7 @@ class MainWindow(QMainWindow):
         total = max(self.main_splitter.width(), self.width() - 12, 900)
         column = 700 if expert else 470
         self.main_splitter.setSizes([total - column, column])
+        self.minimap_dock.set_expert_mode(expert)
         if self._settings is not None:
             self._settings.setValue(EXPERT_MODE_KEY, expert)
         self.statusBar().showMessage(
@@ -849,7 +894,7 @@ class MainWindow(QMainWindow):
             vp.message.connect(self.active_tool_banner.show_feedback)
             vp.context_changed.connect(self._refresh_active_tool_banner)
             vp.layout_edited.connect(self._schedule_auto_terrain_update)
-            vp.viewport_changed.connect(self.terrain_workflow_panel.minimap_widget.set_viewport_bounds)
+            vp.viewport_changed.connect(self.minimap_widget.set_viewport_bounds)
             vp.vmf_object_selected.connect(self._on_vmf_object_selected)
             vp.vmf_object_moved.connect(self._on_vmf_object_moved_3d)
             vp.vmf_place_requested.connect(self._on_vmf_place_3d)
@@ -1086,7 +1131,7 @@ class MainWindow(QMainWindow):
             rgb = self._last_3d_appearance_rgb
         self._last_2d_appearance_props_shown = show_props
         self.map_editor.set_terrain_appearance(rgb, terrain)
-        self.terrain_workflow_panel.minimap_widget.set_appearance_image(
+        self.minimap_widget.set_appearance_image(
             self.map_editor.appearance_qimage, terrain
         )
 
@@ -1231,7 +1276,7 @@ class MainWindow(QMainWindow):
             and float(state.terrain_settings.cover_density) > 0.0
         ):
             self.map_editor.set_appearance_pending(True)
-            self.terrain_workflow_panel.minimap_widget.set_appearance_pending(True)
+            self.minimap_widget.set_appearance_pending(True)
             return
         same_base = (
             previous is not None
@@ -1291,7 +1336,7 @@ class MainWindow(QMainWindow):
             and self._last_appearance_terrain is not None
         )
         self.map_editor.set_appearance_pending(hold_visual)
-        self.terrain_workflow_panel.minimap_widget.set_appearance_pending(hold_visual)
+        self.minimap_widget.set_appearance_pending(hold_visual)
         if not same_base:
             self._last_2d_appearance_rgb = None
             self._last_2d_appearance_qimage = None
@@ -1304,7 +1349,7 @@ class MainWindow(QMainWindow):
                 self._viewport_3d.set_appearance_rgb(None, terrain)
         if not same_base or reuse_base_rgb is None:
             self.map_editor.set_terrain_appearance(self._last_3d_appearance_rgb, self._last_appearance_terrain)
-            self.terrain_workflow_panel.minimap_widget.set_appearance_image(
+            self.minimap_widget.set_appearance_image(
                 self.map_editor.appearance_qimage, self._last_appearance_terrain
             )
         if request is not None and self._appearance_thread is None:
@@ -1338,7 +1383,7 @@ class MainWindow(QMainWindow):
         self._last_appearance_terrain = result.request.terrain
         self._last_appearance_prop_key = result.request.prop_key
         self._last_appearance_px = max(result.image.rgb.shape[:2])
-        self.terrain_workflow_panel.minimap_widget.set_appearance_pending(False)
+        self.minimap_widget.set_appearance_pending(False)
         self._apply_2d_appearance_for_props(force=True)
         if self._viewport_3d is not None and not self.scene_controller.is_external_scene_active:
             self._viewport_3d.set_appearance_rgb(self._last_3d_appearance_rgb, result.request.terrain)
@@ -1378,8 +1423,8 @@ class MainWindow(QMainWindow):
         self._last_2d_appearance_props_shown = None
         self._last_appearance_prop_key = None
         self.map_editor.set_appearance_pending(False)
-        self.terrain_workflow_panel.minimap_widget.set_appearance_pending(False)
-        self.terrain_workflow_panel.minimap_widget.set_appearance_image(None, None)
+        self.minimap_widget.set_appearance_pending(False)
+        self.minimap_widget.set_appearance_image(None, None)
         if self._viewport_3d is not None:
             self._viewport_3d.set_appearance_rgb(None, self.controller.terrain_result)
         self.map_editor.hint.show_text(f"In-game look unavailable: {message} – showing relief shading.")
@@ -1596,6 +1641,7 @@ class MainWindow(QMainWindow):
         self._actions["export_vmf_scene"].setEnabled(vmf_active)
         self._actions["close_vmf_scene"].setEnabled(vmf_active)
         self.terrain_workflow_panel.setEnabled(proc_ok)
+        self.minimap_panel.setEnabled(proc_ok)
         self.skybox_panel.setEnabled(proc_ok)
         self.textures_panel.setEnabled(proc_ok)
         if proc_ok:
@@ -2737,7 +2783,7 @@ class MainWindow(QMainWindow):
             return
         try:
             state = self.controller.state
-            mini_widget = self.terrain_workflow_panel.minimap_widget
+            mini_widget = self.minimap_widget
             view_mode = mini_widget.view_mode
             include_markers = mini_widget.show_layout_overlay
             if view_mode == MINIMAP_VIEW_TERRAIN:
@@ -3980,6 +4026,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if self._confirm_discard_if_dirty():
             self._closing = True
+            self.minimap_dock.shutdown()
             self._notifier.shutdown()
             self._auto_regen_timer.stop()
             self._map_config_timer.stop()
