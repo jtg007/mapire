@@ -641,7 +641,7 @@ def _zone_masks_from_fields(
     return result
 
 
-def _filter_props_after_sculpt(
+def filter_props_after_sculpt(
     state: ProjectState,
     base_field: HeightField,
     sculpted_field: HeightField,
@@ -654,19 +654,42 @@ def _filter_props_after_sculpt(
     delta = np.abs(sculpted_field.values - base_field.values)
     if float(delta.max()) <= 1e-6:
         return placements
+    changed_rows, changed_cols = np.nonzero(delta > 1e-6)
+    if changed_rows.size == 0:
+        return placements
     half_w = sculpted_field.world_width_hu / 2.0
     half_h = sculpted_field.world_height_hu / 2.0
-    sample_base = _make_fast_sampler(base_field)
-    sample_sculpt = _make_fast_sampler(sculpted_field)
-    field_low, field_high = float(sculpted_field.values.min()), float(sculpted_field.values.max())
-    if state.terrain_settings.edge_ridge_hu > 0.0:
-        field_high = min(field_high, field_low + float(state.terrain_settings.terrain_height_hu))
-    field_span = field_high - field_low
+    cell_x = sculpted_field.world_width_hu / (sculpted_field.grid_width - 1)
+    cell_y = sculpted_field.world_height_hu / (sculpted_field.grid_height - 1)
     s_step = 112.0
+    pad = s_step + max(cell_x, cell_y) + 1.0
+    min_x = -half_w + float(changed_cols.min()) * cell_x - pad
+    max_x = -half_w + float(changed_cols.max()) * cell_x + pad
+    min_y = -half_h + float(changed_rows.min()) * cell_y - pad
+    max_y = -half_h + float(changed_rows.max()) * cell_y + pad
+    sample_base = None
+    sample_sculpt = None
+    field_low = 0.0
+    field_span = 0.0
     kept: list[PropPlacement] = []
     for prop in placements:
+        if prop.zone == "manual":
+            kept.append(prop)
+            continue
         px = max(-half_w, min(half_w, float(prop.x)))
         py = max(-half_h, min(half_h, float(prop.y)))
+        if px < min_x or px > max_x or py < min_y or py > max_y:
+            kept.append(prop)
+            continue
+        if sample_base is None:
+            sample_base = _make_fast_sampler(base_field)
+            sample_sculpt = _make_fast_sampler(sculpted_field)
+            field_low = float(sculpted_field.values.min())
+            field_high = float(sculpted_field.values.max())
+            if state.terrain_settings.edge_ridge_hu > 0.0:
+                field_high = min(field_high, field_low + float(state.terrain_settings.terrain_height_hu))
+            field_span = field_high - field_low
+        assert sample_sculpt is not None
         # Only re-validate props whose local neighborhood was modified by sculpt strokes.
         changed = abs(sample_sculpt(px, py) - sample_base(px, py)) > 1e-3
         if not changed:
@@ -696,6 +719,9 @@ def _filter_props_after_sculpt(
     return tuple(kept)
 
 
+_filter_props_after_sculpt = filter_props_after_sculpt
+
+
 def propose_props(
     state: ProjectState,
     field: HeightField,
@@ -708,7 +734,7 @@ def propose_props(
     if field.unsculpted_values is not None:
         base_field = field.unsculpted_field
         base_props = propose_props(state, base_field, settings)
-        return _filter_props_after_sculpt(state, base_field, field, base_props)
+        return filter_props_after_sculpt(state, base_field, field, base_props)
     protected = _protected_distance(state, field.values.shape, field)
     pad_all, other_pad_all, base_dist_all, _ratio_all, route_edge_all = protected
     slope_grid = _slope_degrees(field)

@@ -310,6 +310,32 @@ def build_props_mesh(
     return build_prop_mesh(field, placements).mesh
 
 
+def _build_single_prop_vertices(prop: ManualProp | PropPlacement, z_ground: float) -> np.ndarray:
+    chunks: list[np.ndarray] = []
+    z = float(z_ground) + float(prop.z_offset_hu)
+    rad = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
+    style_count = len(PROP_MODELS[prop.kind_id])
+    style = prop.variant % style_count
+    jitter = 0.88 + 0.24 * style / max(1, style_count - 1)
+    yaw = float(prop.yaw_degrees)
+    if prop.kind_id in ("tree", "tree_small"):
+        scale = 1.0 if prop.kind_id == "tree" else 0.72
+        trunk_h = 150.0 * scale * jitter
+        trunk_w = max(18.0, rad * 0.22)
+        _append_box(chunks, prop.x, prop.y, z - 8.0, trunk_w, trunk_w, trunk_h, (0.34, 0.24, 0.16))
+        c_rad = rad * 1.15 * scale * jitter
+        _append_cone(chunks, prop.x, prop.y, z + trunk_h * 0.55, c_rad, 240.0 * scale * jitter, 6, (0.16, 0.30, 0.12), yaw_degrees=yaw)
+        _append_cone(chunks, prop.x, prop.y, z + trunk_h * 1.15, c_rad * 0.74, 210.0 * scale * jitter, 6, (0.21, 0.38, 0.15), yaw_degrees=yaw + 30.0)
+    elif prop.kind_id in ("rock_large", "rock_medium", "cliff_rock"):
+        scale = 1.18 if prop.kind_id == "cliff_rock" else (1.0 if prop.kind_id == "rock_large" else 0.72)
+        tone = 0.38 * jitter
+        # Slight oblong aspect so yaw rotation is visibly legible on 3D rocks
+        _append_cone(chunks, prop.x, prop.y, z - 12.0, rad * 1.05 * scale, rad * 0.85 * scale, 5, (tone, tone * 0.98, tone * 0.94), yaw_degrees=yaw, aspect_y=0.72)
+    else:  # bush
+        _append_cone(chunks, prop.x, prop.y, z - 4.0, rad * 0.85, rad * 0.65, 5, (0.24, 0.36, 0.14), yaw_degrees=yaw, aspect_y=0.85)
+    return np.concatenate(chunks).astype(np.float32, copy=False)
+
+
 def build_prop_mesh(field: HeightField, placements: tuple[ManualProp | PropPlacement, ...]) -> PropMesh:
     xs = np.array([p.x for p in placements], dtype=np.float64)
     ys = np.array([p.y for p in placements], dtype=np.float64)
@@ -319,33 +345,59 @@ def build_prop_mesh(field: HeightField, placements: tuple[ManualProp | PropPlace
     bounds = []
     offsets = [0]
     for prop, z_ground in zip(placements, zs):
-        chunks: list[np.ndarray] = []
-        z = float(z_ground) + float(prop.z_offset_hu)
-        rad = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
-        style_count = len(PROP_MODELS[prop.kind_id])
-        style = prop.variant % style_count
-        jitter = 0.88 + 0.24 * style / max(1, style_count - 1)
-        yaw = float(prop.yaw_degrees)
-        if prop.kind_id in ("tree", "tree_small"):
-            scale = 1.0 if prop.kind_id == "tree" else 0.72
-            trunk_h = 150.0 * scale * jitter
-            trunk_w = max(18.0, rad * 0.22)
-            _append_box(chunks, prop.x, prop.y, z - 8.0, trunk_w, trunk_w, trunk_h, (0.34, 0.24, 0.16))
-            c_rad = rad * 1.15 * scale * jitter
-            _append_cone(chunks, prop.x, prop.y, z + trunk_h * 0.55, c_rad, 240.0 * scale * jitter, 6, (0.16, 0.30, 0.12), yaw_degrees=yaw)
-            _append_cone(chunks, prop.x, prop.y, z + trunk_h * 1.15, c_rad * 0.74, 210.0 * scale * jitter, 6, (0.21, 0.38, 0.15), yaw_degrees=yaw + 30.0)
-        elif prop.kind_id in ("rock_large", "rock_medium", "cliff_rock"):
-            scale = 1.18 if prop.kind_id == "cliff_rock" else (1.0 if prop.kind_id == "rock_large" else 0.72)
-            tone = 0.38 * jitter
-            # Slight oblong aspect so yaw rotation is visibly legible on 3D rocks
-            _append_cone(chunks, prop.x, prop.y, z - 12.0, rad * 1.05 * scale, rad * 0.85 * scale, 5, (tone, tone * 0.98, tone * 0.94), yaw_degrees=yaw, aspect_y=0.72)
-        else:  # bush
-            _append_cone(chunks, prop.x, prop.y, z - 4.0, rad * 0.85, rad * 0.65, 5, (0.24, 0.36, 0.14), yaw_degrees=yaw, aspect_y=0.85)
-        vertices = np.concatenate(chunks)
+        vertices = _build_single_prop_vertices(prop, float(z_ground))
         meshes.append(vertices)
         bounds.append((vertices[:, :3].min(axis=0), vertices[:, :3].max(axis=0)))
         offsets.append(offsets[-1] + len(vertices))
     return PropMesh(_concat_colored(meshes), np.asarray(bounds), tuple(offsets))
+
+
+def reground_prop_mesh_in_aabb(
+    prop_mesh: PropMesh | None,
+    field: HeightField,
+    placements: tuple[ManualProp | PropPlacement, ...],
+    affected_aabb: tuple[float, float, float, float] | None = None,
+) -> PropMesh | None:
+    """Fast local Z re-grounding for fallback/picking ``PropMesh`` inside ``affected_aabb``."""
+
+    if (
+        prop_mesh is None
+        or affected_aabb is None
+        or len(placements) != len(prop_mesh.bounds)
+        or len(prop_mesh.vertex_offsets) != len(placements) + 1
+    ):
+        return build_prop_mesh(field, placements)
+    if not placements:
+        return prop_mesh
+    pad = 128.0
+    x0 = min(float(affected_aabb[0]), float(affected_aabb[2])) - pad
+    y0 = min(float(affected_aabb[1]), float(affected_aabb[3])) - pad
+    x1 = max(float(affected_aabb[0]), float(affected_aabb[2])) + pad
+    y1 = max(float(affected_aabb[1]), float(affected_aabb[3])) + pad
+    affected = [
+        i for i, p in enumerate(placements)
+        if x0 <= float(p.x) <= x1 and y0 <= float(p.y) <= y1
+    ]
+    if not affected:
+        return prop_mesh
+    xs = np.array([placements[i].x for i in affected], dtype=np.float64)
+    ys = np.array([placements[i].y for i in affected], dtype=np.float64)
+    zs = _sample_z_array(field, xs, ys)
+    verts = prop_mesh.mesh.vertices.copy()
+    bounds = prop_mesh.bounds.copy()
+    for i, z_ground in zip(affected, zs):
+        start, end = prop_mesh.vertex_offsets[i], prop_mesh.vertex_offsets[i + 1]
+        pv = _build_single_prop_vertices(placements[i], float(z_ground))
+        if len(pv) != (end - start):
+            return build_prop_mesh(field, placements)
+        verts[start:end] = pv
+        bounds[i, 0] = pv[:, :3].min(axis=0)
+        bounds[i, 1] = pv[:, :3].max(axis=0)
+    return PropMesh(
+        ColoredMesh(np.ascontiguousarray(verts, dtype=np.float32), int(verts.shape[0])),
+        bounds,
+        prop_mesh.vertex_offsets,
+    )
 
 
 def build_gameplay_markers_mesh(
@@ -793,19 +845,21 @@ def build_brush_ring_mesh(
     rings: tuple[tuple, ...],
     *,
     min_z_hu: float | None = None,
+    z_scale: float = 1.0,
 ) -> ColoredMesh:
     """Build 3D terrain-hugging cursor/brush rings ``(cx, cy, radius_hu, rgb[, yaw_deg])``."""
 
+    inv_z = 1.0 / max(1.0, float(z_scale))
     chunks: list[np.ndarray] = []
     for item in rings:
         cx, cy, radius, rgb = item[0], item[1], item[2], item[3]
         yaw_deg = item[4] if len(item) >= 5 else None
         thickness = max(24.0, min(96.0, radius * 0.08))
-        _append_disc_ring(chunks, field, cx, cy, max(48.0, radius), thickness, 26.0, rgb, sides=40, min_z_hu=min_z_hu)
+        _append_disc_ring(chunks, field, cx, cy, max(48.0, radius), thickness, 26.0 * inv_z, rgb, sides=40, min_z_hu=min_z_hu)
         z = _sample_z_scalar(field, cx, cy)
         if min_z_hu is not None:
             z = max(z, float(min_z_hu))
-        _append_cone(chunks, cx, cy, z + 10.0, max(24.0, thickness * 0.65), max(72.0, thickness * 1.8), 4, rgb)
+        _append_cone(chunks, cx, cy, z + 10.0 * inv_z, max(24.0, thickness * 0.65), max(72.0, thickness * 1.8) * inv_z, 4, rgb)
         if yaw_deg is not None:
             # Ground-hugging facing arrow showing exact prop yaw rotation
             rad_y = math.radians(float(yaw_deg))
@@ -814,13 +868,14 @@ def build_brush_ring_mesh(
             tip_x, tip_y = cx + dx * tip_dist, cy + dy * tip_dist
             tz = _sample_z_scalar(field, tip_x, tip_y)
             arrow_rgb = (1.0, 0.92, 0.40)
-            _append_cone(chunks, tip_x, tip_y, tz + 14.0, max(36.0, thickness * 1.1), max(110.0, thickness * 2.4), 4, arrow_rgb)
+            _append_cone(chunks, tip_x, tip_y, tz + 14.0 * inv_z, max(36.0, thickness * 1.1), max(110.0, thickness * 2.4) * inv_z, 4, arrow_rgb)
             # Shaft from center to tip
             nx, ny = -dy * 16.0, dx * 16.0
-            a0 = (cx - nx, cy - ny, z + 30.0)
-            a1 = (cx + nx, cy + ny, z + 30.0)
-            b1 = (tip_x + nx, tip_y + ny, tz + 30.0)
-            b0 = (tip_x - nx, tip_y - ny, tz + 30.0)
+            shaft_z_off = 30.0 * inv_z
+            a0 = (cx - nx, cy - ny, z + shaft_z_off)
+            a1 = (cx + nx, cy + ny, z + shaft_z_off)
+            b1 = (tip_x + nx, tip_y + ny, tz + shaft_z_off)
+            b0 = (tip_x - nx, tip_y - ny, tz + shaft_z_off)
             r, g, b = arrow_rgb
             shaft = [
                 (*p, 0.0, 0.0, 1.0, r, g, b)
@@ -997,4 +1052,5 @@ __all__ = [
     "build_terrain_mesh",
     "build_textured_horizon_mesh",
     "build_water_mesh",
+    "reground_prop_mesh_in_aabb",
 ]

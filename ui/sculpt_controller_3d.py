@@ -11,6 +11,7 @@ Imports zero ``source.*`` or ``tools.*`` modules.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import math
 import time
 from typing import Any, Callable
@@ -64,6 +65,33 @@ _SCULPT_MODE_VERBS: dict[SculptKind, str] = {
 }
 
 
+def compute_strokes_aabb(
+    strokes: Sequence[SculptStroke],
+    *,
+    pad_hu: float = 128.0,
+) -> tuple[float, float, float, float] | None:
+    """Return ``(min_x, min_y, max_x, max_y)`` covering every stroke expanded by ``radius_hu + pad_hu``."""
+
+    min_x = math.inf
+    min_y = math.inf
+    max_x = -math.inf
+    max_y = -math.inf
+    extra = float(pad_hu)
+    for stroke in strokes:
+        if not stroke.points:
+            continue
+        expand = max(0.0, float(stroke.radius_hu)) + extra
+        xs = [float(p.x) for p in stroke.points]
+        ys = [float(p.y) for p in stroke.points]
+        min_x = min(min_x, min(xs) - expand)
+        min_y = min(min_y, min(ys) - expand)
+        max_x = max(max_x, max(xs) + expand)
+        max_y = max(max_y, max(ys) + expand)
+    if not math.isfinite(min_x):
+        return None
+    return (min_x, min_y, max_x, max_y)
+
+
 class SculptController3D(QObject):
     """Procedural 3D terrain sculpt gesture controller and live preview updater."""
 
@@ -86,6 +114,9 @@ class SculptController3D(QObject):
         self.target_height_hu: float | None = None
         self.working_values: np.ndarray | None = None
         self.applied_count: int = 0
+        self.preview_heightfield: HeightField | None = None
+        self.last_affected_aabb: tuple[float, float, float, float] | None = None
+        self.needs_overlay_refresh: bool = False
         self._last_preview_ts: float = 0.0
         self.preview_timer = QTimer(self)
         self.preview_timer.setSingleShot(True)
@@ -131,10 +162,14 @@ class SculptController3D(QObject):
                 opts.sculpt_strength,
                 water_level_hu=terrain.water_level_hu,
             )
+        self.preview_timer.stop()
         self.points = [world]
         self.target_height_hu = target_h
-        self.working_values = terrain.heightfield.values.copy()
+        self.working_values = None
         self.applied_count = 0
+        self.preview_heightfield = None
+        self.last_affected_aabb = None
+        self.needs_overlay_refresh = False
         self._last_preview_ts = 0.0
         if opts.sculpt_kind not in (SculptKind.RAMP, SculptKind.CLIFF):
             self.schedule_preview()
@@ -147,7 +182,9 @@ class SculptController3D(QObject):
         """
 
         if self.points is None:
+            self.needs_overlay_refresh = False
             return (False, False)
+        self.needs_overlay_refresh = True
         opts = self._get_options()
         if opts.sculpt_kind is SculptKind.RAMP:
             if len(self.points) == 1:
@@ -180,31 +217,31 @@ class SculptController3D(QObject):
             return None
         self._last_preview_ts = time.monotonic()
         hf = terrain.heightfield
-        kind = self._get_options().sculpt_kind
-        incremental = (
-            kind not in (SculptKind.RAMP,)
-            and getattr(kind, "value", None) != "CLIFF"
-            and self.working_values is not None
-        )
-        if incremental:
-            new_pts = self.points[self.applied_count :]
-            if new_pts:
-                strokes = self.build_strokes(new_pts, self.target_height_hu)
-                self.working_values = apply_sculpt_strokes(
-                    self.working_values, hf.world_width_hu, hf.world_height_hu, strokes
-                )
-                self.applied_count = len(self.points)
-            new_vals = self.working_values
-        else:
-            strokes = self.build_strokes(self.points, self.target_height_hu)
-            new_vals = apply_sculpt_strokes(hf.values, hf.world_width_hu, hf.world_height_hu, strokes)
+        strokes = self.build_strokes(self.points, self.target_height_hu)
+        new_vals = apply_sculpt_strokes(hf.values, hf.world_width_hu, hf.world_height_hu, strokes)
+        cur_aabb = compute_strokes_aabb(strokes)
+        prev_aabb = self.last_affected_aabb
+        if cur_aabb is not None and prev_aabb is not None:
+            self.last_affected_aabb = (
+                min(prev_aabb[0], cur_aabb[0]),
+                min(prev_aabb[1], cur_aabb[1]),
+                max(prev_aabb[2], cur_aabb[2]),
+                max(prev_aabb[3], cur_aabb[3]),
+            )
+        elif cur_aabb is not None:
+            self.last_affected_aabb = cur_aabb
         preview_hf = HeightField(
             values=new_vals,
             world_width_hu=hf.world_width_hu,
             world_height_hu=hf.world_height_hu,
             grid_width=hf.grid_width,
             grid_height=hf.grid_height,
+            origin_x_hu=hf.origin_x_hu,
+            origin_y_hu=hf.origin_y_hu,
+            unsculpted_values=hf.unsculpted_values,
         )
+        self.preview_heightfield = preview_hf
+        self.needs_overlay_refresh = False
         self.preview_ready.emit(preview_hf)
         return preview_hf
 
@@ -224,6 +261,9 @@ class SculptController3D(QObject):
         self.target_height_hu = None
         self.working_values = None
         self.applied_count = 0
+        self.preview_heightfield = None
+        self.last_affected_aabb = None
+        self.needs_overlay_refresh = False
         opts = self._get_options()
         if opts.sculpt_kind in (SculptKind.RAMP, SculptKind.CLIFF) and len(points) < 2:
             return ((), "Drag along the desired line to shape a ramp or cliff.")
@@ -232,9 +272,15 @@ class SculptController3D(QObject):
     def cancel(self) -> bool:
         """Cancel an active procedural sculpt gesture. Returns True if one was active."""
 
-        had_preview = self.points is not None
+        self.preview_timer.stop()
+        had_preview = self.points is not None or self.preview_heightfield is not None
         self.points = None
         self.target_height_hu = None
+        self.working_values = None
+        self.applied_count = 0
+        self.preview_heightfield = None
+        self.last_affected_aabb = None
+        self.needs_overlay_refresh = False
         return had_preview
 
 
@@ -282,10 +328,11 @@ def build_sculpt_overlay_mesh_3d(
     points: list[Point2D] | None,
     terrain: TerrainResult | None,
     falloff: SculptFalloff = SculptFalloff.SOFT,
+    z_scale: float = 1.0,
 ) -> tuple[ColoredMesh, str | None]:
     """Build the 3D sculpt brush ring or ramp ribbon mesh plus optional HUD hint text."""
 
-    _ = falloff
+    inv_z = 1.0 / max(1.0, float(z_scale))
     if kind is SculptKind.RAMP and points and len(points) >= 2 and terrain is not None:
         a_pt, b_pt = points[0], points[-1]
         metrics = measure_ramp_metrics_on_field(terrain.heightfield, a_pt, b_pt)
@@ -295,19 +342,25 @@ def build_sculpt_overlay_mesh_3d(
             ((a_pt.x, a_pt.y), (b_pt.x, b_pt.y)),
             rgb,
             half_width_hu=max(48.0, radius_hu * 0.56),
-            z_offset_hu=26.0,
+            z_offset_hu=26.0 * inv_z,
         )
         return (mesh, f"3D Ramp A→B: {ramp_grade_label(metrics)}")
     rgb = SCULPT_BRUSH_COLORS_RGB.get(kind, (0.96, 0.64, 0.30))
+    if falloff is SculptFalloff.SHARP:
+        plateau_cap_frac = 0.84
+    elif falloff is SculptFalloff.LINEAR:
+        plateau_cap_frac = 0.72
+    else:
+        plateau_cap_frac = 0.62
     rings: list[tuple[float, float, float, tuple[float, float, float]]] = [(hover.x, hover.y, radius_hu, rgb)]
     if kind is SculptKind.PLATEAU:
-        rings.append((hover.x, hover.y, radius_hu * 0.62, (0.86, 0.76, 1.0)))
+        rings.append((hover.x, hover.y, radius_hu * plateau_cap_frac, (0.86, 0.76, 1.0)))
     dim = (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)
     for mp in symmetric_points(hover, symmetry_mode):
         rings.append((mp.x, mp.y, radius_hu, dim))
         if kind is SculptKind.PLATEAU:
-            rings.append((mp.x, mp.y, radius_hu * 0.62, dim))
-    return (build_brush_ring_mesh(field, tuple(rings), min_z_hu=water_level_hu), None)
+            rings.append((mp.x, mp.y, radius_hu * plateau_cap_frac, dim))
+    return (build_brush_ring_mesh(field, tuple(rings), min_z_hu=water_level_hu, z_scale=z_scale), None)
 
 
 class VmfSculptSession3D:
@@ -510,5 +563,6 @@ __all__ = [
     "VmfSculptSession3D",
     "build_sculpt_overlay_mesh_3d",
     "build_vmf_brush_overlay_mesh",
+    "compute_strokes_aabb",
     "format_sculpt_context_html",
 ]

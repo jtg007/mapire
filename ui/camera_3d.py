@@ -286,7 +286,7 @@ def intersect_heightfield(
     span = t_exit - t_enter
     if span <= 0.0:
         return None
-    steps = 160
+    steps = max(160, int(round(160 * max(1.0, float(z_scale)))))
     dt = span / steps
     prev_t = t_enter
     prev_p = origin + direction * prev_t

@@ -694,6 +694,63 @@ def maybe_promote_tree_cluster(
     return entry
 
 
+def compute_prop_grounding_transform(
+    kind_id: str,
+    variant: int,
+    yaw_degrees: float,
+    z_offset_hu: float,
+    entry_z_offset_hu: float,
+    ground_hu: float,
+    gx: float,
+    gy: float,
+    *,
+    is_manual: bool,
+    footprint_hu: float | None = None,
+) -> tuple[float, float, float, float, float]:
+    """Compute grounded ``(z, yaw, pitch, roll, sink)`` for one prop (shared by Preview and VMF Export)."""
+
+    footprint = float(_FOOTPRINT.get(kind_id, 100.0)) if footprint_hu is None else float(footprint_hu)
+    slope = math.hypot(gx, gy)
+    yaw = float(yaw_degrees)
+    pitch = 0.0
+    roll = 0.0
+    if is_manual:
+        if kind_id == "cliff_rock":
+            sink = min(36.0, 0.14 * footprint * slope)
+        elif kind_id in ("rock_large", "rock_medium"):
+            sink = min(32.0, 0.16 * footprint * slope)
+        else:
+            sink = min(18.0, 0.12 * min(footprint, 120.0) * slope)
+    elif kind_id == "cliff_rock":
+        if slope > 1e-3:
+            contour_yaw = math.degrees(math.atan2(gy, gx)) + 90.0
+            jitter = (yaw % 44.0) - 22.0
+            yaw = (contour_yaw + jitter) % 360.0
+            pitch = ((int(variant) % 9) - 4) * 1.0
+            roll = (((int(variant) >> 4) % 9) - 4) * 1.0
+            sink = max(14.0, min(145.0, 0.42 * footprint * slope))
+        else:
+            sink = 0.0
+    elif kind_id == "rock_large":
+        sink = min(140.0, 0.56 * footprint * slope + (6.0 if slope > 0.05 else 0.0))
+        if slope > 0.05:
+            pitch = ((int(variant) % 11) - 5) * 1.2
+            roll = (((int(variant) >> 4) % 11) - 5) * 1.2
+    elif kind_id == "rock_medium":
+        sink = min(56.0, 0.32 * footprint * slope + (4.0 if slope > 0.05 else 0.0))
+        if slope > 0.05:
+            pitch = ((int(variant) % 11) - 5) * 1.2
+            roll = (((int(variant) >> 4) % 11) - 5) * 1.2
+    else:
+        base_radius = min(
+            footprint,
+            88.0 if kind_id == "tree" else (64.0 if kind_id == "tree_small" else footprint),
+        )
+        sink = min(36.0, 0.35 * base_radius * slope)
+    z = float(ground_hu) + float(entry_z_offset_hu) - float(sink) + float(z_offset_hu)
+    return (z, yaw, pitch, roll, sink)
+
+
 def build_prop_entities(
     placements: Iterable[PropPlacement],
     field: HeightField,
@@ -735,28 +792,17 @@ def build_prop_entities(
             explicit_model=placement.model_path,
             category_models=category_models,
         )
-        yaw = float(placement.yaw_degrees)
-        pitch = 0.0
-        roll = 0.0
-        if placement.kind_id == "cliff_rock" and slope > 1e-3:
-            # Align procedural cliff-cluster face with the contour line; preserve exact user yaw on manual props.
-            if placement.zone != "manual":
-                contour_yaw = math.degrees(math.atan2(gy, gx)) + 90.0
-                jitter = ((placement.yaw_degrees % 44.0) - 22.0)
-                yaw = (contour_yaw + jitter) % 360.0
-                pitch = (((placement.variant % 9) - 4) * 1.0)
-                roll = ((((placement.variant >> 4) % 9) - 4) * 1.0)
-            sink = max(14.0, min(145.0, 0.42 * _FOOTPRINT[placement.kind_id] * slope))
-        elif placement.kind_id in ("rock_large", "rock_medium"):
-            # Sink boulders slightly deeper on slopes and add subtle natural tilt on non-manual slopes.
-            sink = min(140.0, 0.56 * _FOOTPRINT[placement.kind_id] * slope + (6.0 if slope > 0.05 else 0.0))
-            if slope > 0.05 and placement.zone != "manual":
-                pitch = (((placement.variant % 11) - 5) * 1.2)
-                roll = ((((placement.variant >> 4) % 11) - 5) * 1.2)
-        else:
-            # On a slope the downhill side of the footprint would float: sink by half the rise across the footprint.
-            sink = min(120.0, 0.5 * _FOOTPRINT[placement.kind_id] * slope)
-        z = ground + entry.z_offset_hu - sink + float(placement.z_offset_hu)
+        z, yaw, pitch, roll, _sink = compute_prop_grounding_transform(
+            placement.kind_id,
+            placement.variant,
+            placement.yaw_degrees,
+            placement.z_offset_hu,
+            entry.z_offset_hu,
+            ground,
+            gx,
+            gy,
+            is_manual=(placement.zone == "manual"),
+        )
         prop_id = ids.allocate()
         properties = [
             ("model", entry.model),

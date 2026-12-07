@@ -185,6 +185,7 @@ from .symmetry import (
     symmetric_yaw,
     transform_point,
 )
+from .props import filter_props_after_sculpt
 from .prop_zones import (
     DEFAULT_PROP_ZONE_DENSITY,
     FoliageEraseStroke,
@@ -685,6 +686,7 @@ __all__ = [
     "apply_prop_zones_and_erases",
     "collect_excluded_manual_prop_ids",
     "collect_excluded_override_source_ids",
+    "filter_props_after_sculpt",
     "filter_prop_placements_by_exclusions",
     "point_in_exclusion_zones",
     "AddStructures",

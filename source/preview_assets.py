@@ -39,7 +39,12 @@ from .path_overlays import (
     TRACK_VISIBLE_WIDTH_FRACTION,
     track_v_range_for_material,
 )
-from .prop_catalog import maybe_promote_tree_cluster, prop_models_for_ecology, resolve_prop_model
+from .prop_catalog import (
+    compute_prop_grounding_transform,
+    maybe_promote_tree_cluster,
+    prop_models_for_ecology,
+    resolve_prop_model,
+)
 from .skybox_3d import SKYBOX_CARD_MODELS, SKYBOX_SCALE, SKYBOX_TREE_MODELS, skybox_material_for
 from .skybox_assets import cache_dir_for
 from .terrain_appearance import (
@@ -825,27 +830,20 @@ def resolve_prop_instances(
             explicit_model=explicit_model,
             category_models=category_models,
         )
-        yaw = float(prop.yaw_degrees)
-        pitch = 0.0
-        roll = 0.0
         footprint = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
         is_manual = isinstance(prop, ManualProp) or getattr(prop, "zone", None) == "manual"
-        if prop.kind_id == "cliff_rock" and slope > 1e-3:
-            if not is_manual:
-                contour_yaw = math.degrees(math.atan2(gy, gx)) + 90.0
-                jitter = ((prop.yaw_degrees % 44.0) - 22.0)
-                yaw = (contour_yaw + jitter) % 360.0
-                pitch = (((prop.variant % 9) - 4) * 1.0)
-                roll = ((((prop.variant >> 4) % 9) - 4) * 1.0)
-            sink = max(14.0, min(145.0, 0.42 * footprint * slope))
-        elif prop.kind_id in ("rock_large", "rock_medium"):
-            sink = min(140.0, 0.56 * footprint * slope + (6.0 if slope > 0.05 else 0.0))
-            if slope > 0.05 and not is_manual:
-                pitch = (((prop.variant % 11) - 5) * 1.2)
-                roll = ((((prop.variant >> 4) % 11) - 5) * 1.2)
-        else:
-            sink = min(120.0, 0.5 * footprint * slope)
-        z = ground + entry.z_offset_hu - sink + float(prop.z_offset_hu)
+        z, yaw, pitch, roll, _sink = compute_prop_grounding_transform(
+            prop.kind_id,
+            prop.variant,
+            prop.yaw_degrees,
+            prop.z_offset_hu,
+            entry.z_offset_hu,
+            ground,
+            gx,
+            gy,
+            is_manual=is_manual,
+            footprint_hu=footprint,
+        )
         instances.append(
             PropInstance(
                 model_path=entry.model,
@@ -862,6 +860,65 @@ def resolve_prop_instances(
             )
         )
     return tuple(instances)
+
+
+def reground_prop_instances_in_aabb(
+    state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+    placements: tuple[ManualProp | PropPlacement, ...],
+    existing_by_model: dict[str, list[PropInstance]],
+    affected_aabb: tuple[float, float, float, float] | None = None,
+) -> tuple[dict[str, list[PropInstance]], frozenset[str]]:
+    """Re-ground only props inside ``affected_aabb`` (padded by 128 HU), leaving all others untouched."""
+
+    if affected_aabb is None:
+        grouped: dict[str, list[PropInstance]] = {}
+        for inst in resolve_prop_instances(state, field, profile, placements):
+            grouped.setdefault(inst.model_path, []).append(inst)
+        return grouped, frozenset(grouped.keys()) | frozenset(existing_by_model.keys())
+
+    min_x, min_y, max_x, max_y = affected_aabb
+    pad = 128.0
+    x0 = float(min_x) - pad
+    y0 = float(min_y) - pad
+    x1 = float(max_x) + pad
+    y1 = float(max_y) + pad
+
+    affected_placements = tuple(
+        p for p in placements if x0 <= float(p.x) <= x1 and y0 <= float(p.y) <= y1
+    )
+    models_with_existing_in_aabb = [
+        mpath
+        for mpath, inst_list in existing_by_model.items()
+        if any(x0 <= float(inst.x) <= x1 and y0 <= float(inst.y) <= y1 for inst in inst_list)
+    ]
+    if not affected_placements and not models_with_existing_in_aabb:
+        return existing_by_model, frozenset()
+
+    updated: dict[str, list[PropInstance]] = dict(existing_by_model)
+    changed_models: set[str] = set()
+    for mpath in models_with_existing_in_aabb:
+        updated[mpath] = [
+            inst
+            for inst in existing_by_model[mpath]
+            if not (x0 <= float(inst.x) <= x1 and y0 <= float(inst.y) <= y1)
+        ]
+        changed_models.add(mpath)
+
+    new_local = resolve_prop_instances(state, field, profile, affected_placements)
+    for inst in new_local:
+        mpath = inst.model_path
+        if mpath not in changed_models:
+            updated[mpath] = list(updated.get(mpath, ()))
+            changed_models.add(mpath)
+        updated[mpath].append(inst)
+
+    for mpath in list(updated.keys()):
+        if not updated[mpath]:
+            del updated[mpath]
+
+    return updated, frozenset(changed_models)
 
 
 def resolve_skybox_tree_instances(
@@ -1076,6 +1133,7 @@ __all__ = [
     "build_splat_rgba_from_surface",
     "build_terrain_gpu_assets",
     "load_skybox_cubemap",
+    "reground_prop_instances_in_aabb",
     "resolve_ecology_key",
     "resolve_gameplay_model_instances",
     "resolve_prop_instances",

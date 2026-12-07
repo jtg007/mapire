@@ -6,13 +6,13 @@ resources degrade gracefully when no Empires game directory is present.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 import math
 
 import numpy as np
 from shiboken6 import VoidPtr
-from PySide6.QtGui import QImage, QMatrix3x3
+from PySide6.QtGui import QImage, QMatrix3x3, QOpenGLContext
 from PySide6.QtOpenGL import QOpenGLBuffer, QOpenGLTexture
 
 from source.mdl_read import GameModelLibrary, ParsedModel, ScopedModelLibrary
@@ -976,6 +976,14 @@ class GLPropInstanceCache:
         self._max_entries = max(32, int(max_entries))
         # key -> (groups_ref, signature, vbo, instance_count)
         self._entries: dict[tuple[int, str, int], tuple[object, tuple[int, object, object], QOpenGLBuffer, int]] = {}
+        self._deferred_destroy: list[QOpenGLBuffer] = []
+
+    def _drain_deferred_destroy(self) -> None:
+        if not self._deferred_destroy:
+            return
+        for vbo in self._deferred_destroy:
+            vbo.destroy()
+        self._deferred_destroy.clear()
 
     def get_or_upload(
         self,
@@ -984,6 +992,7 @@ class GLPropInstanceCache:
         skin_idx: int,
         instances: Sequence[object],
     ) -> tuple[QOpenGLBuffer, int] | None:
+        self._drain_deferred_destroy()
         n = len(instances)
         if n == 0:
             return None
@@ -1011,7 +1020,22 @@ class GLPropInstanceCache:
         self._entries[key] = (groups_ref, sig, vbo, n)
         return vbo, n
 
+    def invalidate_models(self, model_paths: Iterable[str]) -> None:
+        """Destroy and remove cached VBOs only for keys whose ``model_path`` is in ``model_paths``."""
+
+        targets = set(model_paths)
+        if not targets:
+            return
+        has_ctx = QOpenGLContext.currentContext() is not None
+        for key in [k for k in self._entries if k[1] in targets]:
+            _gref, _sig, vbo, _n = self._entries.pop(key)
+            if has_ctx or not isinstance(vbo, QOpenGLBuffer) or not vbo.isCreated():
+                vbo.destroy()
+            else:
+                self._deferred_destroy.append(vbo)
+
     def clear(self) -> None:
+        self._drain_deferred_destroy()
         for _gref, _sig, vbo, _n in self._entries.values():
             vbo.destroy()
         self._entries.clear()
