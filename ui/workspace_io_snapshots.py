@@ -565,6 +565,7 @@ class WorkspaceAsyncIoGateway:
                 return CompileStagingPreflight(False, error_code="vmf_scene_missing", error_message="No VMF scene is currently open.")
         else:
             workspace.flush_pending_map_config()
+            workspace.project_controller.flush_pending_terrain_views()
             if workspace.project_controller.terrain_generation_pending:
                 return CompileStagingPreflight(
                     False,

@@ -10,6 +10,7 @@ undo/redo never serves stale derived data.
 from __future__ import annotations
 
 from collections import OrderedDict
+from dataclasses import replace
 from typing import Callable, TypeVar
 
 from core import (
@@ -29,7 +30,13 @@ from core import (
     render_minimap,
 )
 from core.analysis.sightlines import SightlineResult, analyze_sightlines
-from core.props import PropPlacement, PropSettings, manual_prop_placements, propose_props
+from core.props import (
+    PropPlacement,
+    PropSettings,
+    filter_props_after_sculpt,
+    manual_prop_placements,
+    propose_props,
+)
 from source.skybox_assets import gui_starter_profile
 
 
@@ -125,6 +132,9 @@ class DerivedViewCache:
         self._base_props_entries: OrderedDict[
             tuple[object, ...], tuple[TerrainResult, tuple[PropPlacement, ...]]
         ] = OrderedDict()
+        self._unsculpted_base_props_entries: OrderedDict[
+            tuple[object, ...], tuple[object, tuple[PropPlacement, ...]]
+        ] = OrderedDict()
         self._prop_placements_entries: OrderedDict[
             tuple[object, ...],
             tuple[ProjectState, TerrainResult | None, tuple[PropPlacement, ...], tuple[PropPlacement, ...]],
@@ -142,6 +152,7 @@ class DerivedViewCache:
         self._sightlines: SightlineResult | None = None
         self._sightlines_error: str | None = None
         self._views_pending: bool = False
+        self._views_pending_reason: str | None = None
 
         # Retained preview terrain keeps 2D/3D viewports alive while a newer
         # generation_inputs revision is waiting for background regeneration.
@@ -205,6 +216,44 @@ class DerivedViewCache:
             state.junctions,
         )
 
+    @staticmethod
+    def unsculpted_base_prop_inputs(state: ProjectState) -> tuple[object, ...]:
+        profile = gui_starter_profile(state)
+        return (
+            state.map_width_hu,
+            state.map_height_hu,
+            state.seed,
+            replace(state.terrain_settings, sculpt_strokes=()),
+            float(profile.prop_density),
+            int(profile.prop_seed_offset),
+            state.be_base,
+            state.nf_base,
+            state.resources,
+            state.routes,
+            state.build_plots,
+            state.junctions,
+        )
+
+    @staticmethod
+    def _unsculpted_prop_cache_key(
+        state: ProjectState,
+        terrain: TerrainResult,
+    ) -> tuple[object, tuple[object, ...]]:
+        hf = terrain.heightfield
+        base_arr = hf.unsculpted_values if hf.unsculpted_values is not None else hf.values
+        u_key = (
+            id(base_arr),
+            hf.world_width_hu,
+            hf.world_height_hu,
+            hf.grid_width,
+            hf.grid_height,
+            hf.origin_x_hu,
+            hf.origin_y_hu,
+            terrain.water_level_hu,
+            DerivedViewCache.unsculpted_base_prop_inputs(state),
+        )
+        return base_arr, u_key
+
     # ------------------------------------------------------------------ properties
     @property
     def layout_analysis(self) -> LayoutAnalysisResult:
@@ -249,8 +298,16 @@ class DerivedViewCache:
     def is_terrain_views_pending(self, state: ProjectState) -> bool:
         return self._views_pending and state.terrain_result is not None
 
+    def is_sculpt_views_pending(self, state: ProjectState) -> bool:
+        return (
+            self._views_pending
+            and self._views_pending_reason == "sculpt"
+            and state.terrain_result is not None
+        )
+
     def clear_views_pending(self) -> None:
         self._views_pending = False
+        self._views_pending_reason = None
 
     def clear_retained_terrain(self) -> None:
         self._retained_terrain = None
@@ -264,6 +321,7 @@ class DerivedViewCache:
         self._minimap_entries.clear()
         self._sightlines_entries.clear()
         self._base_props_entries.clear()
+        self._unsculpted_base_props_entries.clear()
         self._prop_placements_entries.clear()
         self._props_for_edit_entries.clear()
         self._terrain_analysis = None
@@ -290,6 +348,7 @@ class DerivedViewCache:
         self.clear_derived_entries()
         self.clear_retained_terrain()
         self._views_pending = False
+        self._views_pending_reason = None
         self.sync(
             state,
             state_revision=state_revision,
@@ -332,6 +391,7 @@ class DerivedViewCache:
         base_props: tuple[PropPlacement, ...] | None = None,
         source_state: ProjectState | None = None,
         defer_views: bool = False,
+        retain_previous_views: bool = False,
         force: bool = False,
         analyze_layout_fn: Callable[[ProjectState], LayoutAnalysisResult] = analyze_layout,
         analyze_terrain_fn: Callable[..., TerrainAnalysisResult] = analyze_terrain,
@@ -353,6 +413,7 @@ class DerivedViewCache:
         terrain = state.terrain_result
         if terrain is None:
             self._views_pending = False
+            self._views_pending_reason = None
             if self._retained_terrain is None:
                 self._terrain_analysis = None
                 self._terrain_analysis_error = None
@@ -368,27 +429,32 @@ class DerivedViewCache:
 
         if defer_views:
             self._views_pending = True
-            self._terrain_analysis = None
-            self._terrain_analysis_error = None
-            self._minimap_result = None
-            self._minimap_error = None
-            self._sightlines = None
-            self._sightlines_error = None
+            self._views_pending_reason = "sculpt" if retain_previous_views else "generation"
+            if not retain_previous_views:
+                self._terrain_analysis = None
+                self._terrain_analysis_error = None
+                self._minimap_result = None
+                self._minimap_error = None
+                self._sightlines = None
+                self._sightlines_error = None
             return
 
         if force:
             self._views_pending = False
+            self._views_pending_reason = None
         defer_compute = self._views_pending and not force
         seed_state = source_state if source_state is not None else state
 
         if base_props is not None:
+            base_tuple = tuple(base_props)
             b_key = (generation_revision, id(terrain), self.base_prop_inputs(seed_state))
             _lru_put(
                 self._base_props_entries,
                 b_key,
-                (terrain, tuple(base_props)),
+                (terrain, base_tuple),
                 max_entries=_MAX_TERRAIN_CACHE_ENTRIES,
             )
+            self._seed_unsculpted_base_props(seed_state, terrain, base_tuple)
             self._prop_placements_entries.clear()
             self._props_for_edit_entries.clear()
 
@@ -501,6 +567,22 @@ class DerivedViewCache:
                     self._minimap_entries.pop(m_key, None)
 
     # ------------------------------------------------------------------ props
+    def _seed_unsculpted_base_props(
+        self,
+        state: ProjectState,
+        terrain: TerrainResult,
+        base_props: tuple[PropPlacement, ...],
+    ) -> None:
+        if terrain.heightfield.unsculpted_values is not None:
+            return
+        base_arr, u_key = self._unsculpted_prop_cache_key(state, terrain)
+        _lru_put(
+            self._unsculpted_base_props_entries,
+            u_key,
+            (base_arr, tuple(base_props)),
+            max_entries=_MAX_TERRAIN_CACHE_ENTRIES,
+        )
+
     def attach_base_props(
         self,
         state: ProjectState,
@@ -513,14 +595,16 @@ class DerivedViewCache:
 
         if state.terrain_result is not terrain_result:
             return False
+        base_tuple = tuple(base_props)
         prop_inputs = self.base_prop_inputs(state)
         b_key = (generation_revision, id(terrain_result), prop_inputs)
         _lru_put(
             self._base_props_entries,
             b_key,
-            (terrain_result, tuple(base_props)),
+            (terrain_result, base_tuple),
             max_entries=_MAX_TERRAIN_CACHE_ENTRIES,
         )
+        self._seed_unsculpted_base_props(state, terrain_result, base_tuple)
         self._retained_terrain = terrain_result
         self._retained_generation_revision = generation_revision
         self._retained_base_prop_inputs = prop_inputs
@@ -538,7 +622,13 @@ class DerivedViewCache:
         if terrain is not None:
             b_key = (generation_revision, id(terrain), self.base_prop_inputs(state))
             cached = self._base_props_entries.get(b_key)
-            return cached is not None and cached[0] is terrain
+            if cached is not None and cached[0] is terrain:
+                return True
+            if terrain.heightfield.unsculpted_values is not None:
+                base_arr, u_key = self._unsculpted_prop_cache_key(state, terrain)
+                cached_u = self._unsculpted_base_props_entries.get(u_key)
+                return cached_u is not None and cached_u[0] is base_arr
+            return False
         if self._retained_terrain is not None and self._retained_base_prop_inputs is not None:
             b_key = (
                 self._retained_generation_revision,
@@ -576,15 +666,50 @@ class DerivedViewCache:
 
         profile = gui_starter_profile(state)
         density = float(profile.prop_density)
-        base = (
-            propose_props_fn(
-                state,
-                terrain.heightfield,
-                PropSettings(density=density, seed_offset=int(profile.prop_seed_offset)),
+        if density <= 0.0:
+            _lru_put(
+                self._base_props_entries,
+                b_key,
+                (terrain, ()),
+                max_entries=_MAX_TERRAIN_CACHE_ENTRIES,
             )
-            if density > 0.0
-            else ()
-        )
+            return ()
+
+        base_arr, u_key = self._unsculpted_prop_cache_key(state, terrain)
+        cached_u = _lru_get(self._unsculpted_base_props_entries, u_key)
+        if terrain.heightfield.unsculpted_values is not None:
+            unsculpted_field = terrain.heightfield.unsculpted_field
+            if cached_u is not None and cached_u[0] is base_arr:
+                unsculpted_props = cached_u[1]
+            else:
+                unsculpted_props = propose_props_fn(
+                    state,
+                    unsculpted_field,
+                    PropSettings(density=density, seed_offset=int(profile.prop_seed_offset)),
+                )
+                _lru_put(
+                    self._unsculpted_base_props_entries,
+                    u_key,
+                    (base_arr, unsculpted_props),
+                    max_entries=_MAX_TERRAIN_CACHE_ENTRIES,
+                )
+            base = filter_props_after_sculpt(state, unsculpted_field, terrain.heightfield, unsculpted_props)
+        else:
+            if cached_u is not None and cached_u[0] is base_arr:
+                base = cached_u[1]
+            else:
+                base = propose_props_fn(
+                    state,
+                    terrain.heightfield,
+                    PropSettings(density=density, seed_offset=int(profile.prop_seed_offset)),
+                )
+                _lru_put(
+                    self._unsculpted_base_props_entries,
+                    u_key,
+                    (base_arr, base),
+                    max_entries=_MAX_TERRAIN_CACHE_ENTRIES,
+                )
+
         _lru_put(
             self._base_props_entries,
             b_key,

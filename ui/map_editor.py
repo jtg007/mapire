@@ -261,6 +261,7 @@ class MapEditor(QWidget):
         self._plot_resize: _PlotResize | None = None
         self._sculpt_drag: _SculptDrag | None = None
         self._sculpt_preview_image: QImage | None = None
+        self._defer_sculpt_views: bool = False
         self._measure_start: Point2D | None = None
         self._measure_result: RulerMeasurement | None = None
         self._vmf_selected_object_id: str | None = None
@@ -5812,6 +5813,11 @@ class MapEditor(QWidget):
         ).copy()
         self.update()
 
+    def set_defer_sculpt_views(self, enabled: bool) -> None:
+        """Enable/disable deferred terrain analysis/minimap/sightlines after live sculpt strokes."""
+
+        self._defer_sculpt_views = bool(enabled)
+
     def _release_sculpt(self) -> None:
         drag = self._sculpt_drag
         self._sculpt_drag = None
@@ -5835,7 +5841,9 @@ class MapEditor(QWidget):
             self.update()
             return
         strokes = self._build_sculpt_strokes(drag.points, drag.target_height_hu)
-        if self._try(lambda: self.controller.apply_sculpt_strokes(strokes)):
+        if self._try(
+            lambda: self.controller.apply_sculpt_strokes(strokes, defer_views=self._defer_sculpt_views)
+        ):
             self.message.emit("Terrain sculpted (applied to preview & export). Ctrl+Z undoes.")
             if self.controller.terrain_generation_pending:
                 self.layout_edited.emit()

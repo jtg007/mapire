@@ -331,10 +331,26 @@ class ProjectController:
 
         return self._view_cache.is_terrain_views_pending(self.state)
 
+    @property
+    def sculpt_views_pending(self) -> bool:
+        """Whether live sculpt strokes deferred terrain analysis, minimap, and sightlines."""
+
+        return self._view_cache.is_sculpt_views_pending(self.state)
+
     def clear_terrain_views_pending(self) -> None:
         """Clear the Stage-B pending flag (for example when Stage B is cancelled or fails)."""
 
         self._view_cache.clear_views_pending()
+
+    def flush_pending_terrain_views(self) -> bool:
+        """Synchronously compute and bind any deferred terrain analysis/minimap/sightlines."""
+
+        if not self.terrain_views_pending:
+            return False
+        self._view_cache.clear_views_pending()
+        self._sync_views()
+        self._notify()
+        return True
 
     def subscribe(self, listener: StateListener) -> None:
         if listener not in self._listeners:
@@ -359,6 +375,7 @@ class ProjectController:
         base_props: tuple[PropPlacement, ...] | None = None,
         source_state: ProjectState | None = None,
         defer_views: bool = False,
+        retain_previous_views: bool = False,
         force: bool = False,
     ) -> None:
         self._view_cache.sync(
@@ -373,6 +390,7 @@ class ProjectController:
             base_props=base_props,
             source_state=source_state,
             defer_views=defer_views,
+            retain_previous_views=retain_previous_views,
             force=force,
             analyze_layout_fn=analyze_layout,
             analyze_terrain_fn=analyze_terrain,
@@ -396,13 +414,22 @@ class ProjectController:
         )
         self._notify()
 
-    def execute(self, command: Command) -> ProjectState:
+    def execute(
+        self,
+        command: Command,
+        *,
+        defer_views: bool = False,
+        retain_previous_views: bool = False,
+    ) -> ProjectState:
         """Execute one core command on the single history stack and refresh derived views."""
 
         state = self._history.execute(command)
         if isinstance(command, ReplaceTerrain) and command.terrain_result is None:
             self._view_cache.clear_retained_terrain()
-        self._sync_views()
+        self._sync_views(
+            defer_views=defer_views,
+            retain_previous_views=retain_previous_views,
+        )
         self._notify()
         return state
 
@@ -868,12 +895,22 @@ class ProjectController:
 
         return self.execute(ClearWalkabilityEdits())
 
-    def apply_sculpt_strokes(self, strokes: Sequence[SculptStroke]) -> ProjectState:
+    def apply_sculpt_strokes(
+        self,
+        strokes: Sequence[SculptStroke],
+        *,
+        defer_views: bool = False,
+    ) -> ProjectState:
         """Commit one or more deterministic sculpt strokes (live on fresh terrain)."""
 
         stroke_tuple = tuple(strokes)
         update_live = self.state.terrain_result is not None
-        return self.execute(AddSculptStrokes(stroke_tuple, update_terrain=update_live))
+        should_defer = bool(defer_views and update_live)
+        return self.execute(
+            AddSculptStrokes(stroke_tuple, update_terrain=update_live),
+            defer_views=should_defer,
+            retain_previous_views=should_defer,
+        )
 
     def clear_sculpt_strokes(self) -> ProjectState:
         """Remove all manual sculpt strokes from terrain settings."""

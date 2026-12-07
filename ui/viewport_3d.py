@@ -109,9 +109,17 @@ from .prop_brush_tool import (
 from .sculpt_controller_3d import (
     SculptController3D,
     VmfSculptSession3D,
+    append_aabb_box,
+    border_heights_changed,
+    build_prop_zone_overlay_mesh,
     build_sculpt_overlay_mesh_3d,
     build_vmf_brush_overlay_mesh,
+    build_vmf_route_draft_mesh,
+    build_vmf_zones_and_selection_mesh,
+    can_use_sculpt_fast_path,
+    compute_heightfield_diff_aabb,
     format_sculpt_context_html,
+    prune_viewport_selections,
 )
 from .artillery_range_tool import (
     ArtilleryRangeState,
@@ -469,6 +477,7 @@ class _GLCanvas3D(QWidget):
         self._gpu_terrain_ready: bool = False
         self._pending_gpu_assets: TerrainGPUAssets | None = None
         self._pending_gpu_dirty: bool = False
+        self._deferred_gpu_grass_terrain: TerrainResult | None = None
         self._pending_splat_preview_rgba: np.ndarray | None = None
         self._cached_splat_rgba: np.ndarray | None = None
         self._cached_procedural_splat_rgba: np.ndarray | None = None
@@ -731,6 +740,7 @@ class _GLCanvas3D(QWidget):
     ) -> None:
         """Upload a ``SceneBackend`` 3D scene once to GPU; overlay edits update props/zones only."""
         self._scene_backend = backend
+        self._deferred_gpu_grass_terrain = None
         self._scene_inspection_layers = frozenset(inspection_layers)
         self._selected_scene_object_id = selected_object_id
         if backend is None:
@@ -931,33 +941,7 @@ class _GLCanvas3D(QWidget):
         out[2::3, 6:9] = cols
         return ColoredMesh(out, int(out.shape[0]))
 
-    @staticmethod
-    def _append_aabb_box(
-        chunks: list[np.ndarray],
-        bmin: tuple[float, float, float],
-        bmax: tuple[float, float, float],
-        rgb: tuple[float, float, float],
-    ) -> None:
-        x0, y0, z0 = bmin
-        x1, y1, z1 = bmax
-        faces = (
-            ((0, 0, 1), ((x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1))),
-            ((0, 0, -1), ((x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0))),
-            ((0, -1, 0), ((x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1))),
-            ((0, 1, 0), ((x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1))),
-            ((-1, 0, 0), ((x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1))),
-            ((1, 0, 0), ((x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1))),
-        )
-        rows = np.empty((36, 9), dtype=np.float32)
-        k = 0
-        for nrm, (p0, p1, p2, p3) in faces:
-            for tri in ((p0, p1, p2), (p0, p2, p3)):
-                for pt in tri:
-                    rows[k, 0:3] = pt
-                    rows[k, 3:6] = nrm
-                    rows[k, 6:9] = rgb
-                    k += 1
-        chunks.append(rows)
+    _append_aabb_box = staticmethod(append_aabb_box)
 
     def _scene_objects_to_colored(self, objects) -> ColoredMesh:
         chunks: list[np.ndarray] = []
@@ -991,108 +975,9 @@ class _GLCanvas3D(QWidget):
         return self._scene_objects_to_colored(backend.objects.active_objects())
 
     def _scene_zones_and_selection_to_colored(
-        self,
-        backend: SceneBackend,
-        selected_object_id: str | None,
+        self, backend: SceneBackend, selected_object_id: str | None,
     ) -> ColoredMesh:
-        """Build lightweight 3D visual guides for procedural zone polygons and the selected VMF entity."""
-        chunks: list[np.ndarray] = []
-
-        # 1) Selected object bright yellow beacon + bounding frame
-        if selected_object_id is not None:
-            sel = backend.objects.get(selected_object_id)
-            if sel is not None:
-                ox, oy, oz = sel.origin
-                r = max(24.0, min(180.0, sel.footprint_radius_hu))
-                z_top = oz + (
-                    max(64.0, float(sel.bounds_max[2]))
-                    if sel.bounds_max is not None
-                    else 128.0
-                )
-                # Selection ring pillars at 4 corners + top beacon bar
-                hl = (1.0, 0.92, 0.22)
-                t = max(6.0, r * 0.08)
-                for sx in (-1.0, 1.0):
-                    for sy in (-1.0, 1.0):
-                        px = ox + sx * r
-                        py = oy + sy * r
-                        self._append_aabb_box(
-                            chunks,
-                            (px - t, py - t, oz - 8.0),
-                            (px + t, py + t, z_top + 24.0),
-                            hl,
-                        )
-                # Yaw direction arrow bar pointing along angles[1]
-                yaw_rad = math.radians(float(sel.angles[1]))
-                ax = ox + math.cos(yaw_rad) * (r + 48.0)
-                ay = oy + math.sin(yaw_rad) * (r + 48.0)
-                self._append_aabb_box(
-                    chunks,
-                    (ax - 10.0, ay - 10.0, oz + 8.0),
-                    (ax + 10.0, ay + 10.0, oz + 36.0),
-                    (0.25, 0.95, 1.0),
-                )
-
-        # 2) Procedural zone polygon ribbons draped onto the 3D surface
-        overlay = getattr(backend, "overlay", None)
-        if overlay is not None and getattr(overlay, "procedural_zones", ()):
-            for zone in overlay.procedural_zones:
-                poly = zone.polygon
-                if len(poly) < 3:
-                    continue
-                rgb = (0.28, 0.92, 0.45) if zone.enabled else (0.58, 0.62, 0.60)
-                n_pts = len(poly)
-                for i in range(n_pts):
-                    x0, y0 = poly[i]
-                    x1, y1 = poly[(i + 1) % n_pts]
-                    seg_len = math.hypot(x1 - x0, y1 - y0)
-                    steps = max(2, min(16, int(math.ceil(seg_len / 256.0))))
-                    for s in range(steps):
-                        t0 = s / float(steps)
-                        t1 = (s + 1) / float(steps)
-                        mx = x0 + (x1 - x0) * 0.5 * (t0 + t1)
-                        my = y0 + (y1 - y0) * 0.5 * (t0 + t1)
-                        hit = backend.surface.sample_ground(mx, my)
-                        gz = hit.z if hit is not None else backend.surface.bounds.min_z
-                        p0x = x0 + (x1 - x0) * t0
-                        p0y = y0 + (y1 - y0) * t0
-                        p1x = x0 + (x1 - x0) * t1
-                        p1y = y0 + (y1 - y0) * t1
-                        bx0, bx1 = min(p0x, p1x) - 10.0, max(p0x, p1x) + 10.0
-                        by0, by1 = min(p0y, p1y) - 10.0, max(p0y, p1y) + 10.0
-                        self._append_aabb_box(chunks, (bx0, by0, gz + 4.0), (bx1, by1, gz + 44.0), rgb)
-
-        # 3) Non-destructive VMF overlay routes draped onto the 3D surface
-        if overlay is not None and getattr(overlay, "routes", ()):
-            route_rgb = (0.96, 0.64, 0.28)
-            for route in overlay.routes:
-                pts = route.points
-                if len(pts) < 2:
-                    continue
-                for i in range(len(pts) - 1):
-                    x0, y0 = pts[i]
-                    x1, y1 = pts[i + 1]
-                    seg_len = math.hypot(x1 - x0, y1 - y0)
-                    steps = max(2, min(20, int(math.ceil(seg_len / 224.0))))
-                    for s in range(steps):
-                        t0 = s / float(steps)
-                        t1 = (s + 1) / float(steps)
-                        mx = x0 + (x1 - x0) * 0.5 * (t0 + t1)
-                        my = y0 + (y1 - y0) * 0.5 * (t0 + t1)
-                        hit = backend.surface.sample_ground(mx, my)
-                        gz = hit.z if hit is not None else backend.surface.bounds.min_z
-                        p0x = x0 + (x1 - x0) * t0
-                        p0y = y0 + (y1 - y0) * t0
-                        p1x = x0 + (x1 - x0) * t1
-                        p1y = y0 + (y1 - y0) * t1
-                        bx0, bx1 = min(p0x, p1x) - 14.0, max(p0x, p1x) + 14.0
-                        by0, by1 = min(p0y, p1y) - 14.0, max(p0y, p1y) + 14.0
-                        self._append_aabb_box(chunks, (bx0, by0, gz + 6.0), (bx1, by1, gz + 34.0), route_rgb)
-
-        if not chunks:
-            return ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
-        stacked = np.vstack(chunks)
-        return ColoredMesh(stacked, int(stacked.shape[0]))
+        return build_vmf_zones_and_selection_mesh(backend, selected_object_id)
 
     def _scene_volumes_to_colored(
         self,
@@ -1128,11 +1013,32 @@ class _GLCanvas3D(QWidget):
         stacked = np.vstack(chunks)
         return ColoredMesh(stacked, int(stacked.shape[0]))
 
+    def _make_horizon_key(
+        self, state: ProjectState, terrain: TerrainResult, profile, *, include_water: bool
+    ) -> tuple[object, ...]:
+        return (
+            id(terrain),
+            state.seed,
+            state.border_style,
+            state.terrain_settings.style,
+            (round(state.be_base.x, 1), round(state.be_base.y, 1)) if state.be_base is not None else None,
+            (round(state.nf_base.x, 1), round(state.nf_base.y, 1)) if state.nf_base is not None else None,
+            state.textures,
+            self._game_dir,
+            bool(include_water),
+            bool(getattr(state, "skybox_3d_enabled", True)),
+            round(float(getattr(state, "skybox_3d_ridge_scale", 1.0)), 3),
+            int(getattr(state, "skybox_3d_inner_power", 3)),
+            round(float(profile.prop_density), 3),
+            resolve_ecology_key(state, profile),
+        )
+
     def set_scene(
         self, state: ProjectState, terrain: TerrainResult | None, appearance_rgb: np.ndarray | None,
         overlay_flags: MapOverlayFlags, props: tuple[ManualProp, ...], *,
         reset_camera: bool = False, prop_placements: tuple[object, ...] | None = None,
     ) -> None:
+        self._deferred_gpu_grass_terrain = None
         self._terrain_result = terrain
         self._props = props
         placements = tuple(prop_placements) if prop_placements is not None else tuple(props)
@@ -1207,22 +1113,7 @@ class _GLCanvas3D(QWidget):
         self._pending_skybox_bounds_dirty = True
         self.show_skybox = bool(overlay_flags.skybox)
 
-        horizon_key = (
-            id(terrain),
-            state.seed,
-            state.border_style,
-            state.terrain_settings.style,
-            (round(state.be_base.x, 1), round(state.be_base.y, 1)) if state.be_base is not None else None,
-            (round(state.nf_base.x, 1), round(state.nf_base.y, 1)) if state.nf_base is not None else None,
-            state.textures,
-            self._game_dir,
-            water_mesh is None,
-            bool(getattr(state, "skybox_3d_enabled", True)),
-            round(float(getattr(state, "skybox_3d_ridge_scale", 1.0)), 3),
-            int(getattr(state, "skybox_3d_inner_power", 3)),
-            round(float(profile.prop_density), 3),
-            resolve_ecology_key(state, profile),
-        )
+        horizon_key = self._make_horizon_key(state, terrain, profile, include_water=(water_mesh is None))
         if horizon_key != self._cached_horizon_key:
             self._cached_horizon_key = horizon_key
             self._cached_horizon_terrain_ref = terrain
@@ -1281,6 +1172,94 @@ class _GLCanvas3D(QWidget):
             mean_z = float(np.median(field.values))
             self.camera.preset_overview(field.world_width_hu, field.world_height_hu, mean_z * self.z_scale)
             self.camera_changed.emit()
+        self.update()
+
+    def apply_sculpt_fast_update(
+        self, state: ProjectState, terrain: TerrainResult, overlay_flags: MapOverlayFlags,
+        props: tuple[ManualProp, ...], prop_placements: tuple[object, ...] | None = None,
+        *, affected_aabb: tuple[float, float, float, float] | None, border_changed: bool,
+    ) -> None:
+        """Incremental post-sculpt 3D refresh: updates mesh/local props now, defers 1024px GPU splat & grass."""
+        if state.terrain_result is not terrain:
+            state = replace(state, terrain_result=terrain)
+        field = terrain.heightfield
+        placements = tuple(prop_placements) if prop_placements is not None else tuple(props)
+        profile = gui_starter_profile(state)
+        self._terrain_result = terrain
+        self._scene_state = state
+        self._grass_state_ref = state
+        self._props = props
+        self._prop_placements = placements
+        self.show_skybox = bool(overlay_flags.skybox)
+        self.show_props = bool(overlay_flags.props)
+        self._pending_terrain_mesh = build_terrain_mesh(field)
+        self._pending_terrain_mark_shadows_dirty = True
+        if not self._gpu_terrain_ready:
+            if self._retained_appearance_rgb is not None:
+                self._pending_base_rgb, self._pre_lit = self._retained_appearance_rgb, True
+            else:
+                self._pending_base_rgb, self._pre_lit = np.ascontiguousarray(terrain_shade_rgb(field.values)), False
+        half_x, half_y = float(field.world_width_hu) * 0.5, float(field.world_height_hu) * 0.5
+        min_z, max_z = float(field.values.min()), float(field.values.max())
+        if self._structure_bundle is not None and self._structure_bundle.bounds.size > 0:
+            max_z = max(max_z, float(self._structure_bundle.bounds[:, 1, 2].max()))
+        self._shadow_bounds = ((-half_x, -half_y, min_z), (half_x, half_y, max_z))
+        self._shadow_map.mark_dirty()
+        count_changed = self._prop_mesh is None or len(placements) != len(self._prop_mesh.bounds)
+        if count_changed:
+            self._prop_mesh = build_prop_mesh(field, placements)
+        elif affected_aabb is not None:
+            self._prop_mesh = reground_prop_mesh_in_aabb(self._prop_mesh, field, placements, affected_aabb)
+        if self._prop_mesh is not None:
+            self._pending_colored["props"] = self._prop_mesh.mesh
+        if self._game_dir is not None and (count_changed or affected_aabb is not None):
+            updated_groups, changed_models = reground_prop_instances_in_aabb(
+                state, field, profile, placements, self._prop_instances_by_model,
+                None if count_changed else affected_aabb,
+            )
+            if updated_groups is not self._prop_instances_by_model:
+                self._prop_instances_by_model = updated_groups
+            if changed_models:
+                self._prop_instance_cache.invalidate_models(changed_models)
+        water_mesh = build_water_mesh(state, field) if terrain.water_level_hu is not None else None
+        if terrain.water_level_hu is not None:
+            self._pending_water_mesh = water_mesh
+            self._pending_water_dirty = True
+        if border_changed:
+            hkey = self._make_horizon_key(state, terrain, profile, include_water=(water_mesh is None))
+            self._cached_horizon_key = hkey
+            self._cached_horizon_terrain_ref = terrain
+            self._start_horizon_build(
+                horizon_key=hkey, state=state, terrain=terrain, profile=profile, include_water=(water_mesh is None),
+            )
+        else:
+            self._cached_horizon_terrain_ref = terrain
+            if self._cached_horizon_key is not None:
+                self._cached_horizon_key = (id(terrain), *self._cached_horizon_key[1:])
+        self._pending_overlay_rgba = _composite_overlays(terrain, overlay_flags)
+        self._pending_overlay_dirty = True
+        self._pending_colored["markers"] = build_gameplay_markers_mesh(
+            state, field, include_scale_boxes=not bool(self._gameplay_instances_by_model)
+        )
+        self._pending_colored["routes"] = build_routes_mesh(state, field)
+        self._deferred_gpu_grass_terrain = terrain
+        self.update()
+
+    def apply_deferred_gpu_and_grass(
+        self, terrain: TerrainResult, gpu_assets: TerrainGPUAssets | None, grass_mesh: GrassTuftMesh | None,
+    ) -> None:
+        """Apply background-computed GPU splat/textures and grass tufts if still displaying ``terrain``."""
+        if self._scene_backend is not None or self._terrain_result is not terrain:
+            return
+        self._pending_gpu_assets = gpu_assets
+        self._pending_gpu_dirty = True
+        self._pending_splat_preview_rgba = None
+        self._cached_splat_rgba = gpu_assets.splat_rgba if gpu_assets is not None else None
+        self._cached_procedural_splat_rgba = None
+        self._pending_grass_mesh = grass_mesh
+        self._pending_grass_dirty = True
+        self._grass_anchor_xy = None
+        self._deferred_gpu_grass_terrain = None
         self.update()
 
     def _start_horizon_build(
@@ -4099,6 +4078,7 @@ class TerrainViewport3D(QWidget):
         self._appearance_source: object | None = None
         self._overlay_flags = MapOverlayFlags()
         self._camera_initialized_for: object | None = None
+        self._defer_sculpt_views: bool = False
 
         self.current_tool = EditorTool.SELECT
         self.symmetry_mode = self.controller.state.symmetry_mode
@@ -5551,7 +5531,34 @@ class TerrainViewport3D(QWidget):
                 self.set_playtest_mode(PlaytestMode.EDITOR)
         self._position_floating()
 
+    def set_defer_sculpt_views(self, enabled: bool) -> None:
+        """Enable/disable deferred post-sculpt derived views and incremental 3D sculpt fast-path."""
+        self._defer_sculpt_views = bool(enabled)
+
+    def apply_deferred_gpu_and_grass(
+        self, terrain: TerrainResult, gpu_assets: TerrainGPUAssets | None, grass_mesh: GrassTuftMesh | None,
+    ) -> None:
+        """Forward background-computed GPU terrain splat/textures and grass tufts to the GL canvas."""
+        self.canvas.apply_deferred_gpu_and_grass(terrain, gpu_assets, grass_mesh)
+
+    def has_deferred_gpu_grass(self) -> bool:
+        """Return True when the active sculpted terrain still awaits deferred GPU splat/grass rebuild."""
+        return self._terrain is not None and self.canvas._deferred_gpu_grass_terrain is self._terrain
+
+    def flush_deferred_gpu_and_grass_sync(self) -> bool:
+        """Synchronously rebuild deferred GPU terrain textures & grass tufts when forced before export/save."""
+        if not self.has_deferred_gpu_grass() or self._state is None or self._terrain is None:
+            return False
+        app_rgb = self._appearance_rgb if self._appearance_source is self._terrain else None
+        self.canvas.set_scene(
+            self._state, self._terrain, app_rgb, self._overlay_flags,
+            self.controller.props_for_edit(), reset_camera=False,
+            prop_placements=self.controller.prop_placements(),
+        )
+        return True
+
     def set_scene(self, state: ProjectState, terrain: TerrainResult | None, overlay_flags: MapOverlayFlags) -> None:
+        prev_state, prev_terrain, prev_flags = self._state, self._terrain, self._overlay_flags
         self._state = state
         self._terrain = terrain
         self._overlay_flags = overlay_flags
@@ -5573,45 +5580,36 @@ class TerrainViewport3D(QWidget):
             bool(state.terrain_settings.walkability_overrides or state.terrain_settings.walkability_brush_strokes)
         )
         reset_cam = terrain is not None and self._camera_initialized_for is None
+        props_edit = self.controller.props_for_edit()
         if reset_cam:
             self._camera_initialized_for = terrain
             self._multi_selection.clear()
         else:
-            valid_prop_ids = {p.prop_id for p in self.controller.props_for_edit()}
-            valid_struct_ids = {s.structure_id for s in state.structures}
-            valid_zone_ids = {z.zone_id for z in state.prop_zones}
-            valid_res_ids = {r.resource_id for r in state.resources}
-            valid_plot_ids = {p.plot_id for p in state.build_plots}
-            valid_junc_ids = {j.junction_id for j in state.junctions}
-            valid_route_ids = {r.route_id for r in state.routes}
-
-            def _sel_exists(s: Selection) -> bool:
-                if s.kind is SelectionKind.PROP:
-                    return s.object_id in valid_prop_ids
-                if s.kind is SelectionKind.STRUCTURE:
-                    return s.object_id in valid_struct_ids
-                if s.kind is SelectionKind.PROP_ZONE:
-                    return s.object_id in valid_zone_ids
-                if s.kind is SelectionKind.RESOURCE:
-                    return s.object_id in valid_res_ids
-                if s.kind is SelectionKind.BUILD_PLOT:
-                    return s.object_id in valid_plot_ids
-                if s.kind is SelectionKind.JUNCTION:
-                    return s.object_id in valid_junc_ids
-                if s.kind is SelectionKind.ROUTE:
-                    return s.object_id in valid_route_ids
-                return True
-
-            self._multi_selection = [s for s in self._multi_selection if _sel_exists(s)]
-            if self.selection is not None and not _sel_exists(self.selection):
-                self.selection = self._multi_selection[-1] if self._multi_selection else None
+            self._multi_selection, self.selection = prune_viewport_selections(
+                state, props_edit, self._multi_selection, self.selection
+            )
         if hasattr(self.tool_options_bar, "set_terrain_style"):
             self.tool_options_bar.set_terrain_style(state.terrain_settings.style, state.textures)
-        app_rgb = self._appearance_rgb if self._appearance_source is terrain else None
-        self.canvas.set_scene(
-            state, terrain, app_rgb, overlay_flags, self.controller.props_for_edit(),
-            reset_camera=reset_cam, prop_placements=self.controller.prop_placements(),
-        )
+        placements = self.controller.prop_placements()
+        if (
+            not reset_cam
+            and self._defer_sculpt_views
+            and prev_terrain is not None
+            and terrain is not None
+            and self.canvas._terrain_result is prev_terrain
+            and can_use_sculpt_fast_path(prev_state, prev_terrain, state, terrain, prev_flags, overlay_flags)
+        ):
+            self.canvas.apply_sculpt_fast_update(
+                state, terrain, overlay_flags, props_edit, placements,
+                affected_aabb=compute_heightfield_diff_aabb(prev_terrain.heightfield, terrain.heightfield),
+                border_changed=border_heights_changed(prev_terrain.heightfield, terrain.heightfield),
+            )
+        else:
+            app_rgb = self._appearance_rgb if self._appearance_source is terrain else None
+            self.canvas.set_scene(
+                state, terrain, app_rgb, overlay_flags, props_edit,
+                reset_camera=reset_cam, prop_placements=placements,
+            )
         self._sync_prop_options()
         self._position_floating()
         self._refresh_tool_overlay()
@@ -5960,7 +5958,9 @@ class TerrainViewport3D(QWidget):
                 self._emit_status(err)
                 self._refresh_tool_overlay()
                 return
-            if strokes and self._try(lambda: self.controller.apply_sculpt_strokes(strokes)):
+            if strokes and self._try(
+                lambda: self.controller.apply_sculpt_strokes(strokes, defer_views=self._defer_sculpt_views)
+            ):
                 self._emit_status("Terrain sculpted in 3D (live & exported). Ctrl+Z undoes.")
                 if self.controller.terrain_generation_pending:
                     self.layout_edited.emit()
@@ -6604,31 +6604,10 @@ class TerrainViewport3D(QWidget):
                 self.canvas.set_tool_overlay_mesh(None)
                 return
             if self._route_points and self.current_tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):
-                pts = [(p.x, p.y) for p in self._route_points]
-                if self._hover_world is not None:
-                    pts.append((self._hover_world.x, self._hover_world.y))
-                rgb = (0.98, 0.68, 0.30) if self.current_tool is EditorTool.MAIN_ROUTE else (0.90, 0.82, 0.38)
-                chunks: list[np.ndarray] = []
-                for i in range(len(pts) - 1):
-                    x0, y0 = pts[i]
-                    x1, y1 = pts[i + 1]
-                    seg_len = math.hypot(x1 - x0, y1 - y0)
-                    steps = max(2, min(16, int(math.ceil(seg_len / 224.0))))
-                    for s in range(steps):
-                        t0, t1 = s / float(steps), (s + 1) / float(steps)
-                        mx = x0 + (x1 - x0) * 0.5 * (t0 + t1)
-                        my = y0 + (y1 - y0) * 0.5 * (t0 + t1)
-                        hit = be.surface.sample_ground(mx, my)
-                        gz = hit.z if hit is not None else be.surface.bounds.min_z
-                        p0x, p0y = x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0
-                        p1x, p1y = x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
-                        self.canvas._append_aabb_box(
-                            chunks,
-                            (min(p0x, p1x) - 14.0, min(p0y, p1y) - 14.0, gz + 8.0),
-                            (max(p0x, p1x) + 14.0, max(p0y, p1y) + 14.0, gz + 38.0),
-                            rgb,
-                        )
-                mesh = ColoredMesh(np.vstack(chunks), int(sum(c.shape[0] for c in chunks))) if chunks else None
+                mesh = build_vmf_route_draft_mesh(
+                    be, self._route_points, self._hover_world,
+                    is_main_route=(self.current_tool is EditorTool.MAIN_ROUTE),
+                )
                 self.canvas.set_tool_overlay_mesh(mesh)
                 return
             self.canvas._update_vmf_brush_overlay()
@@ -6782,43 +6761,14 @@ class TerrainViewport3D(QWidget):
                 )
                 return
             if pmode is PropToolMode.ZONE:
-                zrgb = prop_zone_rgb(self.tool_options_bar.prop_zone_kind)
-                dim_zrgb = (zrgb[0] * 0.72, zrgb[1] * 0.72, zrgb[2] * 0.72)
-                ribbon_chunks: list[np.ndarray] = []
-                for zone in self.controller.draft_state.prop_zones:
-                    if len(zone.points) >= 3:
-                        z_pts = tuple((p.x, p.y) for p in zone.points) + ((zone.points[0].x, zone.points[0].y),)
-                        z_col = prop_zone_rgb(zone.kind)
-                        zm = build_polyline_ribbon_mesh(
-                            field,
-                            z_pts,
-                            (z_col[0] * 0.85, z_col[1] * 0.85, z_col[2] * 0.85),
-                            half_width_hu=28.0,
-                            z_offset_hu=24.0,
-                        )
-                        if zm.vertex_count > 0:
-                            ribbon_chunks.append(zm.vertices)
-                draft_pts = (*self._prop_zone_points, hover) if self._prop_zone_points else ()
-                if draft_pts:
-                    for idx_z, poly_pts in enumerate((draft_pts,) + symmetric_polylines(draft_pts, self.symmetry_mode)):
-                        pts_xy = [(p.x, p.y) for p in poly_pts]
-                        if len(pts_xy) >= 3:
-                            pts_xy.append(pts_xy[0])
-                        if len(pts_xy) >= 2:
-                            dm = build_polyline_ribbon_mesh(
-                                field,
-                                tuple(pts_xy),
-                                zrgb if idx_z == 0 else dim_zrgb,
-                                half_width_hu=38.0 if idx_z == 0 else 28.0,
-                                z_offset_hu=28.0,
-                            )
-                            if dm.vertex_count > 0:
-                                ribbon_chunks.append(dm.vertices)
-                if ribbon_chunks:
-                    verts = np.vstack(ribbon_chunks)
-                    self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])))
-                    return
-                self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, ((hover.x, hover.y, 128.0, zrgb),), z_scale=self.canvas.z_scale))
+                self.canvas.set_tool_overlay_mesh(
+                    build_prop_zone_overlay_mesh(
+                        field, prop_zones=self.controller.draft_state.prop_zones,
+                        draft_points=self._prop_zone_points, hover=hover,
+                        zone_kind=self.tool_options_bar.prop_zone_kind,
+                        symmetry_mode=self.symmetry_mode, z_scale=self.canvas.z_scale,
+                    )
+                )
                 return
             r = max(140.0, self._PROP_RADIUS.get(self.tool_options_bar.prop_kind_id, 140.0))
             yaw = self.tool_options_bar.prop_yaw_degrees

@@ -477,6 +477,7 @@ class WorkspaceCoordinator:
         terrain = self.project_controller.terrain_result
         if terrain is None:
             raise ValueError("No terrain generated.")
+        self.project_controller.flush_pending_terrain_views()
         return terrain
 
     def export_terrain_vmf(
@@ -615,6 +616,7 @@ class WorkspaceCoordinator:
             )
         else:
             self.flush_pending_map_config()
+            self.project_controller.flush_pending_terrain_views()
             if self.project_controller.terrain_generation_pending:
                 return CompilePreparationResult(
                     False,

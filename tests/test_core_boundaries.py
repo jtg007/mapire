@@ -100,7 +100,7 @@ MAIN_WINDOW_MODULE = "ui/main_window.py"
 MAIN_WINDOW_MAX_LINES = 1500
 UI_VIEW_HELPER_MAX_LINES = 1000
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
-VIEWPORT_3D_MAX_LINES = 7505
+VIEWPORT_3D_MAX_LINES = 7455
 
 STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/appearance_view_bridge.py",
@@ -112,6 +112,7 @@ STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
 
 STAGE_7A_UI_WORKERS: tuple[str, ...] = (
     "ui/export_io_worker.py",
+    "ui/post_sculpt_worker.py",
     "ui/rush_timing_worker.py",
     "ui/vmf_io_worker.py",
     "ui/vpk_asset_worker.py",

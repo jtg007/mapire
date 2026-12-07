@@ -12,6 +12,7 @@ Imports zero ``source.*`` or ``tools.*`` modules.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import replace
 import math
 import time
 from typing import Any, Callable
@@ -22,6 +23,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from core import (
     HeightField,
     Point2D,
+    ProjectState,
     SculptFalloff,
     SculptKind,
     SculptStroke,
@@ -30,17 +32,19 @@ from core import (
     measure_ramp_metrics_on_field,
     plateau_target_height_hu,
     symmetric_points,
+    symmetric_polylines,
 )
 from core.scene import SceneBackend
 
-from .map_layers import SymmetryMode, probe_terrain_at
+from .map_layers import MapOverlayFlags, SymmetryMode, probe_terrain_at
 from .mesh_3d import ColoredMesh, build_brush_ring_mesh, build_polyline_ribbon_mesh
 from .prop_brush_tool import (
     build_sculpt_strokes_symmetric,
+    prop_zone_rgb,
     ramp_grade_label,
     ramp_grade_rgb,
 )
-from .tools import EditorTool
+from .tools import EditorTool, Selection, SelectionKind
 
 
 SCULPT_BRUSH_COLORS_RGB: dict[SculptKind, tuple[float, float, float]] = {
@@ -90,6 +94,351 @@ def compute_strokes_aabb(
     if not math.isfinite(min_x):
         return None
     return (min_x, min_y, max_x, max_y)
+
+
+def border_heights_changed(
+    prev_field: HeightField,
+    new_field: HeightField,
+    *,
+    tol: float = 1e-3,
+) -> bool:
+    """Return True if shapes differ or any perimeter height sample changed beyond ``tol`` HU."""
+
+    a = prev_field.values
+    b = new_field.values
+    if a.shape != b.shape:
+        return True
+    threshold = float(tol)
+    if float(np.max(np.abs(a[0, :] - b[0, :]))) > threshold:
+        return True
+    if float(np.max(np.abs(a[-1, :] - b[-1, :]))) > threshold:
+        return True
+    if float(np.max(np.abs(a[:, 0] - b[:, 0]))) > threshold:
+        return True
+    if float(np.max(np.abs(a[:, -1] - b[:, -1]))) > threshold:
+        return True
+    return False
+
+
+def compute_heightfield_diff_aabb(
+    prev_field: HeightField,
+    new_field: HeightField,
+    *,
+    tol: float = 1e-6,
+    pad_hu: float = 128.0,
+) -> tuple[float, float, float, float] | None:
+    """Compute padded world-space ``(min_x, min_y, max_x, max_y)`` of all cells modified beyond ``tol``."""
+
+    a = prev_field.values
+    b = new_field.values
+    if a.shape != b.shape:
+        return None
+    diff_mask = np.abs(b - a) > float(tol)
+    if not bool(np.any(diff_mask)):
+        return None
+    ys, xs = np.nonzero(diff_mask)
+    min_gx, max_gx = int(xs.min()), int(xs.max())
+    min_gy, max_gy = int(ys.min()), int(ys.max())
+    x0, y0 = new_field.grid_to_world(min_gx, min_gy)
+    x1, y1 = new_field.grid_to_world(max_gx, max_gy)
+    rows, cols = b.shape
+    cell_size = max(
+        float(new_field.world_width_hu) / max(1, cols - 1),
+        float(new_field.world_height_hu) / max(1, rows - 1),
+    )
+    pad = max(0.0, float(pad_hu)) + cell_size
+    return (
+        min(x0, x1) - pad,
+        min(y0, y1) - pad,
+        max(x0, x1) + pad,
+        max(y0, y1) + pad,
+    )
+
+
+def can_use_sculpt_fast_path(
+    prev_state: ProjectState | None,
+    prev_terrain: TerrainResult | None,
+    new_state: ProjectState,
+    new_terrain: TerrainResult | None,
+    prev_flags: MapOverlayFlags,
+    new_flags: MapOverlayFlags,
+) -> bool:
+    """Return True iff the transition from ``prev_terrain`` to ``new_terrain`` is a pure sculpt update."""
+
+    if prev_state is None or prev_terrain is None or new_terrain is None:
+        return False
+    if prev_terrain is new_terrain:
+        return False
+    prev_hf = prev_terrain.heightfield
+    new_hf = new_terrain.heightfield
+    prev_base = prev_hf.unsculpted_values if prev_hf.unsculpted_values is not None else prev_hf.values
+    new_base = new_hf.unsculpted_values if new_hf.unsculpted_values is not None else new_hf.values
+    if prev_base is not new_base:
+        return False
+    if (
+        prev_hf.grid_width != new_hf.grid_width
+        or prev_hf.grid_height != new_hf.grid_height
+        or prev_hf.world_width_hu != new_hf.world_width_hu
+        or prev_hf.world_height_hu != new_hf.world_height_hu
+        or prev_hf.origin_x_hu != new_hf.origin_x_hu
+        or prev_hf.origin_y_hu != new_hf.origin_y_hu
+        or prev_terrain.water_level_hu != new_terrain.water_level_hu
+        or prev_terrain.open_water_edges != new_terrain.open_water_edges
+        or prev_terrain.style != new_terrain.style
+    ):
+        return False
+    if prev_flags != new_flags:
+        return False
+    if (
+        prev_state.seed != new_state.seed
+        or prev_state.border_style != new_state.border_style
+        or prev_state.textures != new_state.textures
+        or prev_state.skybox != new_state.skybox
+        or prev_state.skybox_3d_enabled != new_state.skybox_3d_enabled
+        or prev_state.skybox_3d_ridge_scale != new_state.skybox_3d_ridge_scale
+        or prev_state.skybox_3d_inner_power != new_state.skybox_3d_inner_power
+        or prev_state.be_base != new_state.be_base
+        or prev_state.nf_base != new_state.nf_base
+        or prev_state.resources != new_state.resources
+        or prev_state.routes != new_state.routes
+        or prev_state.build_plots != new_state.build_plots
+        or prev_state.junctions != new_state.junctions
+        or prev_state.structures != new_state.structures
+        or prev_state.prop_zones != new_state.prop_zones
+        or prev_state.foliage_erase_strokes != new_state.foliage_erase_strokes
+        or prev_state.manual_props != new_state.manual_props
+        or prev_state.generated_prop_overrides != new_state.generated_prop_overrides
+        or prev_state.prop_category_models != new_state.prop_category_models
+    ):
+        return False
+    return replace(prev_state.terrain_settings, sculpt_strokes=()) == replace(
+        new_state.terrain_settings, sculpt_strokes=()
+    )
+
+
+def prune_viewport_selections(
+    state: ProjectState,
+    props_for_edit: Sequence[Any],
+    multi_selection: Sequence[Selection],
+    selection: Selection | None,
+) -> tuple[list[Selection], Selection | None]:
+    """Drop stale selection references after a scene state update."""
+
+    valid_by_kind: dict[SelectionKind, set[str]] = {
+        SelectionKind.PROP: {p.prop_id for p in props_for_edit},
+        SelectionKind.STRUCTURE: {s.structure_id for s in state.structures},
+        SelectionKind.PROP_ZONE: {z.zone_id for z in state.prop_zones},
+        SelectionKind.RESOURCE: {r.resource_id for r in state.resources},
+        SelectionKind.BUILD_PLOT: {p.plot_id for p in state.build_plots},
+        SelectionKind.JUNCTION: {j.junction_id for j in state.junctions},
+        SelectionKind.ROUTE: {r.route_id for r in state.routes},
+    }
+
+    def _exists(sel: Selection) -> bool:
+        valid = valid_by_kind.get(sel.kind)
+        return True if valid is None else sel.object_id in valid
+
+    pruned_multi = [sel for sel in multi_selection if _exists(sel)]
+    if selection is not None and not _exists(selection):
+        selection = pruned_multi[-1] if pruned_multi else None
+    return pruned_multi, selection
+
+
+def append_aabb_box(
+    chunks: list[np.ndarray],
+    bmin: tuple[float, float, float],
+    bmax: tuple[float, float, float],
+    rgb: tuple[float, float, float],
+) -> None:
+    """Append an axis-aligned 12-triangle solid box to ``chunks`` in ``(x,y,z,nx,ny,nz,r,g,b)`` format."""
+
+    x0, y0, z0 = bmin
+    x1, y1, z1 = bmax
+    faces = (
+        ((0, 0, 1), ((x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1))),
+        ((0, 0, -1), ((x0, y1, z0), (x1, y1, z0), (x1, y0, z0), (x0, y0, z0))),
+        ((0, -1, 0), ((x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1))),
+        ((0, 1, 0), ((x1, y1, z0), (x0, y1, z0), (x0, y1, z1), (x1, y1, z1))),
+        ((-1, 0, 0), ((x0, y1, z0), (x0, y0, z0), (x0, y0, z1), (x0, y1, z1))),
+        ((1, 0, 0), ((x1, y0, z0), (x1, y1, z0), (x1, y1, z1), (x1, y0, z1))),
+    )
+    rows = np.empty((36, 9), dtype=np.float32)
+    k = 0
+    for nrm, (p0, p1, p2, p3) in faces:
+        for tri in ((p0, p1, p2), (p0, p2, p3)):
+            for pt in tri:
+                rows[k, 0:3] = pt
+                rows[k, 3:6] = nrm
+                rows[k, 6:9] = rgb
+                k += 1
+    chunks.append(rows)
+
+
+def build_vmf_route_draft_mesh(
+    backend: SceneBackend,
+    route_points: Sequence[Point2D],
+    hover_world: Point2D | None,
+    *,
+    is_main_route: bool,
+) -> ColoredMesh | None:
+    """Build the 3D draft route ribbon over an external VMF surface."""
+
+    pts = [(p.x, p.y) for p in route_points]
+    if hover_world is not None:
+        pts.append((hover_world.x, hover_world.y))
+    rgb = (0.98, 0.68, 0.30) if is_main_route else (0.90, 0.82, 0.38)
+    chunks: list[np.ndarray] = []
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        seg_len = math.hypot(x1 - x0, y1 - y0)
+        steps = max(2, min(16, int(math.ceil(seg_len / 224.0))))
+        for s in range(steps):
+            t0, t1 = s / float(steps), (s + 1) / float(steps)
+            mx = x0 + (x1 - x0) * 0.5 * (t0 + t1)
+            my = y0 + (y1 - y0) * 0.5 * (t0 + t1)
+            hit = backend.surface.sample_ground(mx, my)
+            gz = hit.z if hit is not None else backend.surface.bounds.min_z
+            p0x, p0y = x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0
+            p1x, p1y = x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
+            append_aabb_box(
+                chunks,
+                (min(p0x, p1x) - 14.0, min(p0y, p1y) - 14.0, gz + 8.0),
+                (max(p0x, p1x) + 14.0, max(p0y, p1y) + 14.0, gz + 38.0),
+                rgb,
+            )
+    if not chunks:
+        return None
+    return ColoredMesh(np.vstack(chunks), int(sum(c.shape[0] for c in chunks)))
+
+
+def build_vmf_zones_and_selection_mesh(
+    backend: SceneBackend,
+    selected_object_id: str | None,
+) -> ColoredMesh:
+    """Build 3D visual guides for VMF overlay zone polygons, routes, and the selected entity."""
+
+    chunks: list[np.ndarray] = []
+    if selected_object_id is not None:
+        sel = backend.objects.get(selected_object_id)
+        if sel is not None:
+            ox, oy, oz = sel.origin
+            r = max(24.0, min(180.0, sel.footprint_radius_hu))
+            z_top = oz + (max(64.0, float(sel.bounds_max[2])) if sel.bounds_max is not None else 128.0)
+            hl = (1.0, 0.92, 0.22)
+            t = max(6.0, r * 0.08)
+            for sx in (-1.0, 1.0):
+                for sy in (-1.0, 1.0):
+                    px, py = ox + sx * r, oy + sy * r
+                    append_aabb_box(chunks, (px - t, py - t, oz - 8.0), (px + t, py + t, z_top + 24.0), hl)
+            yaw_rad = math.radians(float(sel.angles[1]))
+            ax, ay = ox + math.cos(yaw_rad) * (r + 48.0), oy + math.sin(yaw_rad) * (r + 48.0)
+            append_aabb_box(chunks, (ax - 10.0, ay - 10.0, oz + 8.0), (ax + 10.0, ay + 10.0, oz + 36.0), (0.25, 0.95, 1.0))
+
+    overlay = getattr(backend, "overlay", None)
+    if overlay is not None and getattr(overlay, "procedural_zones", ()):
+        for zone in overlay.procedural_zones:
+            poly = zone.polygon
+            if len(poly) < 3:
+                continue
+            rgb = (0.28, 0.92, 0.45) if zone.enabled else (0.58, 0.62, 0.60)
+            n_pts = len(poly)
+            for i in range(n_pts):
+                x0, y0 = poly[i]
+                x1, y1 = poly[(i + 1) % n_pts]
+                steps = max(2, min(16, int(math.ceil(math.hypot(x1 - x0, y1 - y0) / 256.0))))
+                for s in range(steps):
+                    t0, t1 = s / float(steps), (s + 1) / float(steps)
+                    mx, my = x0 + (x1 - x0) * 0.5 * (t0 + t1), y0 + (y1 - y0) * 0.5 * (t0 + t1)
+                    hit = backend.surface.sample_ground(mx, my)
+                    gz = hit.z if hit is not None else backend.surface.bounds.min_z
+                    p0x, p0y = x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0
+                    p1x, p1y = x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
+                    append_aabb_box(
+                        chunks,
+                        (min(p0x, p1x) - 10.0, min(p0y, p1y) - 10.0, gz + 4.0),
+                        (max(p0x, p1x) + 10.0, max(p0y, p1y) + 10.0, gz + 44.0),
+                        rgb,
+                    )
+
+    if overlay is not None and getattr(overlay, "routes", ()):
+        route_rgb = (0.96, 0.64, 0.28)
+        for route in overlay.routes:
+            pts = route.points
+            if len(pts) < 2:
+                continue
+            for i in range(len(pts) - 1):
+                x0, y0 = pts[i]
+                x1, y1 = pts[i + 1]
+                steps = max(2, min(20, int(math.ceil(math.hypot(x1 - x0, y1 - y0) / 224.0))))
+                for s in range(steps):
+                    t0, t1 = s / float(steps), (s + 1) / float(steps)
+                    mx, my = x0 + (x1 - x0) * 0.5 * (t0 + t1), y0 + (y1 - y0) * 0.5 * (t0 + t1)
+                    hit = backend.surface.sample_ground(mx, my)
+                    gz = hit.z if hit is not None else backend.surface.bounds.min_z
+                    p0x, p0y = x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0
+                    p1x, p1y = x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
+                    append_aabb_box(
+                        chunks,
+                        (min(p0x, p1x) - 14.0, min(p0y, p1y) - 14.0, gz + 6.0),
+                        (max(p0x, p1x) + 14.0, max(p0y, p1y) + 14.0, gz + 34.0),
+                        route_rgb,
+                    )
+
+    if not chunks:
+        return ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
+    stacked = np.vstack(chunks)
+    return ColoredMesh(stacked, int(stacked.shape[0]))
+
+
+def build_prop_zone_overlay_mesh(
+    field: HeightField,
+    *,
+    prop_zones: Sequence[Any],
+    draft_points: Sequence[Point2D],
+    hover: Point2D,
+    zone_kind: Any,
+    symmetry_mode: SymmetryMode,
+    z_scale: float = 1.0,
+) -> ColoredMesh:
+    """Build the 3D prop-zone polygon ribbons + active draft outline or hover ring."""
+
+    zrgb = prop_zone_rgb(zone_kind)
+    dim_zrgb = (zrgb[0] * 0.72, zrgb[1] * 0.72, zrgb[2] * 0.72)
+    ribbon_chunks: list[np.ndarray] = []
+    for zone in prop_zones:
+        if len(zone.points) >= 3:
+            z_pts = tuple((p.x, p.y) for p in zone.points) + ((zone.points[0].x, zone.points[0].y),)
+            z_col = prop_zone_rgb(zone.kind)
+            zm = build_polyline_ribbon_mesh(
+                field,
+                z_pts,
+                (z_col[0] * 0.85, z_col[1] * 0.85, z_col[2] * 0.85),
+                half_width_hu=28.0,
+                z_offset_hu=24.0,
+            )
+            if zm.vertex_count > 0:
+                ribbon_chunks.append(zm.vertices)
+    active_pts = (*draft_points, hover) if draft_points else ()
+    if active_pts:
+        for idx_z, poly_pts in enumerate((active_pts,) + symmetric_polylines(active_pts, symmetry_mode)):
+            pts_xy = [(p.x, p.y) for p in poly_pts]
+            if len(pts_xy) >= 3:
+                pts_xy.append(pts_xy[0])
+            if len(pts_xy) >= 2:
+                dm = build_polyline_ribbon_mesh(
+                    field,
+                    tuple(pts_xy),
+                    zrgb if idx_z == 0 else dim_zrgb,
+                    half_width_hu=38.0 if idx_z == 0 else 28.0,
+                    z_offset_hu=28.0,
+                )
+                if dm.vertex_count > 0:
+                    ribbon_chunks.append(dm.vertices)
+    if ribbon_chunks:
+        verts = np.vstack(ribbon_chunks)
+        return ColoredMesh(verts, int(verts.shape[0]))
+    return build_brush_ring_mesh(field, ((hover.x, hover.y, 128.0, zrgb),), z_scale=z_scale)
 
 
 class SculptController3D(QObject):
@@ -561,8 +910,16 @@ __all__ = [
     "SCULPT_BRUSH_COLORS_RGB",
     "SculptController3D",
     "VmfSculptSession3D",
+    "append_aabb_box",
+    "border_heights_changed",
+    "build_prop_zone_overlay_mesh",
     "build_sculpt_overlay_mesh_3d",
     "build_vmf_brush_overlay_mesh",
+    "build_vmf_route_draft_mesh",
+    "build_vmf_zones_and_selection_mesh",
+    "can_use_sculpt_fast_path",
+    "compute_heightfield_diff_aabb",
     "compute_strokes_aabb",
     "format_sculpt_context_html",
+    "prune_viewport_selections",
 ]

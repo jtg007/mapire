@@ -61,6 +61,7 @@ class ExportCompilePresenter(QObject):
         is_closing: Callable[[], bool],
         refresh_window: Callable[[], None],
         compile_worker_factory: Callable[..., Any] | None = None,
+        before_export_or_compile: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(window)
         self._window = window
@@ -79,6 +80,7 @@ class ExportCompilePresenter(QObject):
         self._is_closing = is_closing
         self._refresh_window = refresh_window
         self._compile_worker_factory = compile_worker_factory or CompileWorker
+        self._before_export_or_compile = before_export_or_compile
 
         self._export_job_id: int = 0
         self._export_thread: QThread | None = None
@@ -185,6 +187,8 @@ class ExportCompilePresenter(QObject):
     def export_minimap(self) -> None:
         if self._is_closing() or self.export_running or self._workspace.session.compile_state.running:
             return
+        if self._before_export_or_compile is not None:
+            self._before_export_or_compile()
         ctrl = self._workspace.project_controller
         if ctrl.terrain_generation_pending:
             self._window.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
@@ -239,6 +243,8 @@ class ExportCompilePresenter(QObject):
     def export_terrain_vmf(self) -> None:
         if self._is_closing() or self.export_running or self._workspace.session.compile_state.running:
             return
+        if self._before_export_or_compile is not None:
+            self._before_export_or_compile()
         ctrl = self._workspace.project_controller
         if ctrl.terrain_generation_pending:
             self._window.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
@@ -274,6 +280,8 @@ class ExportCompilePresenter(QObject):
     def export_starter_vmf(self) -> None:
         if self._is_closing() or self.export_running or self._workspace.session.compile_state.running:
             return
+        if self._before_export_or_compile is not None:
+            self._before_export_or_compile()
         ctrl = self._workspace.project_controller
         if ctrl.terrain_generation_pending:
             self._window.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
@@ -368,6 +376,8 @@ class ExportCompilePresenter(QObject):
         session = self._workspace.session
         if session.compile_state.running or self.export_running or self._workspace.scene_controller.vmf_backend is None:
             return
+        if self._before_export_or_compile is not None:
+            self._before_export_or_compile()
         resolved = self._resolve_starter_compile_paths()
         if resolved is None:
             return
@@ -397,6 +407,8 @@ class ExportCompilePresenter(QObject):
         ctrl = self._workspace.project_controller
         if session.compile_state.running or self.export_running:
             return
+        if self._before_export_or_compile is not None:
+            self._before_export_or_compile()
         err = self._workspace.flush_pending_map_config()
         if err is not None:
             self._window.statusBar().showMessage(err)

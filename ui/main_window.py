@@ -66,6 +66,7 @@ from .map_editor import MapEditor
 from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D, VIEW_LAYOUT
 from .minimap_dock import MinimapDockController, MinimapPanel, MinimapPreviewWidget
 from .notifications import DesktopNotifier
+from .post_sculpt_worker import PostSculptRefreshBridge
 from .project_controller import ProjectController, new_project_state
 from .rush_timing_worker import RushTimingViewBridge
 from .scene_controller import SceneController
@@ -297,11 +298,19 @@ class MainWindow(QMainWindow):
         return self._vmf_presenter.io_running or self._export_presenter.export_running
 
     def wait_for_pending_io(self) -> None:
-        """Deterministically drain background VMF, export, rush-timing, and VPK catalog workers."""
+        """Deterministically drain background post-sculpt, VMF, export, rush-timing, and VPK workers."""
+        self._post_sculpt_bridge.wait_for_refresh()
         self._vmf_presenter.wait_for_io()
         self._export_presenter.wait_for_export()
         self._rush_bridge.wait_for_rush_timing()
         self.textures_panel.wait_for_catalog()
+
+    def flush_pending_post_sculpt_sync(self) -> None:
+        """Commit any active sculpt drag and synchronously materialize deferred post-sculpt views & GPU assets."""
+        self._commit_active_sculpt_before_history()
+        flushed = self._post_sculpt_bridge.flush_sync()
+        if flushed and not self._closing:
+            self._refresh()
 
     # ------------------------------------------------------------------ UI Assembly
 
@@ -324,6 +333,7 @@ class MainWindow(QMainWindow):
         self.minimap_dock.visibility_changed.connect(self._sync_minimap_panel_action)
 
         self.map_editor = MapEditor(self.project_controller, self)
+        self.map_editor.set_defer_sculpt_views(True)
         self.map_editor.set_game_dir_provider(lambda: self.session.game_dir)
         self.map_editor.set_tactical_overlay_states(
             self._building_visualizer_state,
@@ -395,6 +405,12 @@ class MainWindow(QMainWindow):
             analysis_panel=self.analysis_panel,
             is_closing=lambda: self._closing,
         )
+        self._post_sculpt_bridge = PostSculptRefreshBridge(
+            self,
+            self._workspace,
+            get_viewport_3d=lambda: self._viewport_3d,
+            is_closing=lambda: self._closing,
+        )
         self._export_presenter = ExportCompilePresenter(
             self,
             self._workspace,
@@ -412,6 +428,7 @@ class MainWindow(QMainWindow):
             is_closing=lambda: self._closing,
             refresh_window=self._refresh,
             compile_worker_factory=lambda *args, **kwargs: CompileWorker(*args, **kwargs),
+            before_export_or_compile=self.flush_pending_post_sculpt_sync,
         )
         self._vmf_presenter = VmfOverlayViewPresenter(
             self,
@@ -575,12 +592,37 @@ class MainWindow(QMainWindow):
     def _on_controller_changed(self, state, analysis) -> None:
         del state, analysis
         self._terrain_bridge.on_project_changed()
+        ctrl = self.project_controller
+        if ctrl.sculpt_views_pending and not self._terrain_bridge.running:
+            self._refresh()
+            vp = self._viewport_3d
+            is_3d_deferred = (
+                vp is not None
+                and self.map_stack.currentWidget() is vp
+                and vp.has_deferred_gpu_grass()
+            )
+            self._post_sculpt_bridge.schedule_refresh(include_3d_gpu=is_3d_deferred)
+            return
+        if self._post_sculpt_bridge.is_obsolete_for(ctrl.terrain_result) or self._terrain_bridge.running:
+            self._post_sculpt_bridge.cancel_active()
         self._refresh()
+        vp = self._viewport_3d
+        needs_3d_gpu = (
+            not self._terrain_bridge.running
+            and vp is not None
+            and self.map_stack.currentWidget() is vp
+            and vp.has_deferred_gpu_grass()
+        )
+        if needs_3d_gpu:
+            self._post_sculpt_bridge.schedule_refresh(include_3d_gpu=True)
+        elif self._post_sculpt_bridge.has_pending_work:
+            self._post_sculpt_bridge.cancel_active()
         self._request_appearance()
 
     def _ensure_viewport_3d(self) -> TerrainViewport3D:
         if self._viewport_3d is None:
             vp = TerrainViewport3D(self.project_controller, self)
+            vp.set_defer_sculpt_views(True)
             vp.set_embedded_palette_visible(False)
             vp.set_external_banner_active(True)
             vp.view_selected.connect(lambda view: self.map_editor.set_view_mode(view, user=True))
@@ -693,6 +735,8 @@ class MainWindow(QMainWindow):
             vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
             vp.set_overlay_flags(self.map_editor.overlay_flags)
             self._sync_viewport_3d_scene()
+            if vp.has_deferred_gpu_grass() and not self._terrain_bridge.running:
+                self._post_sculpt_bridge.schedule_refresh(include_3d_gpu=True)
             self.map_stack.setCurrentWidget(vp)
             vp.view_switch.set_view(VIEW_3D, True)
             vp.canvas.setFocus()
@@ -912,8 +956,10 @@ class MainWindow(QMainWindow):
             else:
                 self._sync_viewport_3d_scene()
 
+        sculpt_pending = ctrl.sculpt_views_pending
         self.analysis_panel.set_result(ctrl.analysis)
-        self._rush_bridge.sync_or_request()
+        if not sculpt_pending:
+            self._rush_bridge.sync_or_request()
         self.map_check_panel.set_items(
             map_check_items(
                 ctrl.analysis,
@@ -946,7 +992,9 @@ class MainWindow(QMainWindow):
             launch_empires_tooltip=act.launch_empires_tooltip,
             build_cubemaps_available=act.build_cubemaps_available,
             build_cubemaps_tooltip=act.build_cubemaps_tooltip,
-            vis_status_text=self._workspace.vis_status_text(),
+            vis_status_text=(
+                "Updating VIS summary…" if sculpt_pending else self._workspace.vis_status_text()
+            ),
         )
         self.terrain_workflow_panel.set_compile_resolution(display_art.launch_resolution)
         self.terrain_analysis_panel.set_result(
@@ -1006,6 +1054,7 @@ class MainWindow(QMainWindow):
         self._vmf_presenter.open_vmf_scene_dialog()
 
     def _export_vmf_scene_dialog(self) -> None:
+        self.flush_pending_post_sculpt_sync()
         self._vmf_presenter.export_vmf_scene_dialog()
 
     def _close_vmf_scene(self) -> None:
@@ -1161,6 +1210,7 @@ class MainWindow(QMainWindow):
             return
         self._vmf_presenter.cancel_active_io()
         self._export_presenter.cancel_active_export()
+        self._post_sculpt_bridge.cancel_active()
         self._rush_bridge.cancel_active()
         if self.session.is_vmf_overlay_mode:
             self._vmf_presenter.close_vmf_scene()
@@ -1179,6 +1229,7 @@ class MainWindow(QMainWindow):
             return
         self._vmf_presenter.cancel_active_io()
         self._export_presenter.cancel_active_export()
+        self._post_sculpt_bridge.cancel_active()
         self._rush_bridge.cancel_active()
         if self.session.is_vmf_overlay_mode:
             self._vmf_presenter.close_vmf_scene()
@@ -1200,6 +1251,7 @@ class MainWindow(QMainWindow):
         try:
             self._vmf_presenter.cancel_active_io()
             self._export_presenter.cancel_active_export()
+            self._post_sculpt_bridge.cancel_active()
             self._rush_bridge.cancel_active()
             if self.session.is_vmf_overlay_mode:
                 self._vmf_presenter.close_vmf_scene()
@@ -1229,6 +1281,7 @@ class MainWindow(QMainWindow):
             self.open_project_file(path)
 
     def _save_project(self) -> bool:
+        self.flush_pending_post_sculpt_sync()
         if self.session.is_vmf_overlay_mode:
             try:
                 saved = self._workspace.save()
@@ -1252,6 +1305,7 @@ class MainWindow(QMainWindow):
         return True
 
     def _save_project_as(self) -> bool:
+        self.flush_pending_post_sculpt_sync()
         self._flush_pending_map_config()
         proj_dir = self.session.project_dir
         suggested_name = self._workspace.suggested_project_filename()
@@ -1361,6 +1415,7 @@ class MainWindow(QMainWindow):
         self._vmf_presenter.shutdown()
         self._export_presenter.shutdown()
         self._appearance_bridge.shutdown()
+        self._post_sculpt_bridge.shutdown()
         self._rush_bridge.shutdown()
         self.skybox_panel.wait_for_shutdown()
         self.textures_panel.wait_for_shutdown()
