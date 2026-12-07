@@ -1,4 +1,4 @@
-from source.vmf_import import parse_vmf_text
+from source.vmf import parse_vmf_text
 from core import MinimapSettings, MinimapTransform
 from tools.map_visual_probe import parse_vmf_point_entities, world_to_image
 

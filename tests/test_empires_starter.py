@@ -19,7 +19,7 @@ from source import (
 )
 from source.empires_starter import VEHICLE_FACTORY_CLASSNAMES
 from source.smoke import add_smoke_enclosure
-from source.vmf_import import parse_vmf_text
+from source.vmf import parse_vmf_text
 from source.vmf import VMFDocument, VMFEntity, VersionInfo, VMFWriter, World
 
 

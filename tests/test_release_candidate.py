@@ -16,16 +16,15 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from dataclasses import replace
 
-from core import MinimapSettings, analyze_terrain, load_project, render_minimap
-from core.imported_map import (
-    IMPORTED_MAP_GEOMETRY_DISPLACEMENTS_NOT_VALIDATED,
-    build_imported_map_geometry_findings,
-)
+from core import CLIP_MATERIAL_ALL, MinimapSettings, analyze_terrain, load_project, render_minimap
 from source import SourceExportSettings, build_vmf_document, write_vmf_file
-from source.vmf_import import (
-    ImportedSolidGeometryAnalysisConfig,
-    analyze_imported_map_geometry,
-    read_imported_map_file,
+from source.vmf_scene import compare_vmf_structure
+from source.vmf_scene_io_service import (
+    VmfSceneExportRequest,
+    VmfSceneIoService,
+    VmfSceneLoadRequest,
+    VmfSidecarLoadRequest,
+    VmfSidecarSaveRequest,
 )
 from tools.prepare_release import prepare_archive
 from tools.release_info import load_release_info, source_commit
@@ -40,13 +39,6 @@ VERSION_COMMAND = (
     else ["bash", str(REPO_ROOT / "terrain.sh"), "--version"]
 )
 SMOKE_COMMAND = [sys.executable, "-m", "tools.release_smoke"]
-GEOMETRY_CONFIG = ImportedSolidGeometryAnalysisConfig(
-    determinant_epsilon=0.0,
-    classification_epsilon=1.0e-9,
-    position_epsilon=1.0e-9,
-    polygon_epsilon=1.0e-9,
-    volume_epsilon=1.0e-9,
-)
 
 
 def test_authoritative_release_identifier_and_version_command_are_consistent() -> None:
@@ -130,6 +122,7 @@ def test_generated_example_restores_exact_terrain_snapshot() -> None:
 
 
 def test_examples_render_analyze_export_and_reimport_without_mutation(tmp_path: Path) -> None:
+    vmf_service = VmfSceneIoService()
     for path in sorted(EXAMPLE_ROOT.glob("*.tgv2.json")):
         before = path.read_bytes()
         state = load_project(path)
@@ -154,7 +147,7 @@ def test_examples_render_analyze_export_and_reimport_without_mutation(tmp_path: 
             terrain,
             SourceExportSettings(
                 power=2,
-                tiles_x=1,
+                tiles_x=2,
                 tiles_y=1,
                 base_brush_depth_hu=max(1.0, terrain.max_height_hu - terrain.min_height_hu + 1.0),
                 material="dev/dev_measuregeneric01",
@@ -162,26 +155,68 @@ def test_examples_render_analyze_export_and_reimport_without_mutation(tmp_path: 
         )
         vmf_path = tmp_path / f"{path.stem}.vmf"
         write_vmf_file(document, vmf_path)
-        imported = read_imported_map_file(vmf_path)
-        assert imported.scene is not None
-        analysis = analyze_imported_map_geometry(imported.scene, config=GEOMETRY_CONFIG)
-        findings = build_imported_map_geometry_findings(analysis)
-        assert findings.error_count == 0
-        assert IMPORTED_MAP_GEOMETRY_DISPLACEMENTS_NOT_VALIDATED in {
-            finding.code for finding in findings.map_findings
-        }
+        vmf_before = vmf_path.read_bytes()
+
+        loaded = vmf_service.load_scene(
+            VmfSceneLoadRequest(
+                vmf_path=vmf_path,
+                use_disk_cache=False,
+                load_sidecar=False,
+                build_preview_package=False,
+            )
+        )
+        backend = loaded.backend
+        assert backend.displacement_engine.patch_count == 2
+        assert loaded.analysis_report is not None
+
+        bounds = backend.surface.bounds
+        cx = 0.5 * (bounds.min_x + bounds.max_x)
+        cy = 0.5 * (bounds.min_y + bounds.max_y)
+        backend.add_block_volume_box(cx - 128.0, cy - 128.0, cx + 128.0, cy + 128.0, full_height=True, material=CLIP_MATERIAL_ALL)
+        sidecar = vmf_service.save_sidecar(
+            VmfSidecarSaveRequest(
+                overlay=backend.overlay,
+                source_vmf_path=vmf_path,
+                target_path=tmp_path / f"{path.stem}.mapire.json",
+            )
+        )
+        reloaded_overlay = vmf_service.load_sidecar(VmfSidecarLoadRequest(sidecar.saved_path)).overlay
+        assert reloaded_overlay.to_dict() == backend.overlay.to_dict()
+
+        merged_path = tmp_path / f"{path.stem}_mapire.vmf"
+        exported = vmf_service.export_scene(
+            VmfSceneExportRequest(
+                source_vmf_path=vmf_path,
+                overlay=reloaded_overlay,
+                output_vmf_path=merged_path,
+            )
+        )
+        assert exported.report.block_volumes_added_count == 1
+        assert compare_vmf_structure(vmf_path, merged_path).is_lossless
+        assert vmf_path.read_bytes() == vmf_before
         assert path.read_bytes() == before
 
 
 def test_release_smoke_is_offline_bounded_and_nonfatal_without_real_vbsp() -> None:
+    import time
+
+    started = time.monotonic()
     first = subprocess.run(SMOKE_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    elapsed_first = time.monotonic() - started
     second = subprocess.run(SMOKE_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
     assert first.returncode == second.returncode == 0
     assert first.stdout == second.stdout
     assert first.stderr == second.stderr == ""
+    assert elapsed_first < 10.0, f"release_smoke exceeded 10s budget ({elapsed_first:.2f}s)"
     assert "V2 release smoke: PASS" in first.stdout
+    assert "Non-destructive VMF overlay: PASS" in first.stdout
     assert "network: not used" in first.stdout
     assert "Real Wine/VBSP: optional and not required" in first.stdout
+    smoke_source = (REPO_ROOT / "tools" / "release_smoke.py").read_text(encoding="utf-8")
+    assert "vmf_import" not in smoke_source
+    assert "imported_map" not in smoke_source
+    assert "VmfSceneIoService" in smoke_source
+    assert "compare_vmf_structure" in smoke_source
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX terrain.sh launcher help check")

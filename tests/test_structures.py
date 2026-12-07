@@ -41,7 +41,7 @@ from core.props import PropSettings, all_prop_placements
 from source import EmpiresStarterProfile, build_empires_starter_document, build_structures_vmf
 from source.vmf import VMFWriter
 from source.vmf.ids import DeterministicIdAllocator
-from source.vmf_import import parse_vmf_text
+from source.vmf import parse_vmf_text
 from ui.project_controller import ProjectController
 from ui.structure_tool import build_structures_mesh
 from ui.tools import Selection

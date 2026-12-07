@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from source.vmf_import import (
+from source.vmf import (
     RawVMFBlock,
     RawVMFProperty,
     SourcePosition,

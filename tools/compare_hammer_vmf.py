@@ -12,7 +12,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from source.vmf_import import RawVMFBlock, RawVMFDocument, parse_vmf_text
+from source.vmf import RawVMFBlock, RawVMFDocument, parse_vmf_text
 
 
 _SEPARATE_BLOCKS = {"solid", "dispinfo", "editor", "visgroup", "cameras", "cordons", "viewsettings", "hidden"}

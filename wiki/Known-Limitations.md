@@ -26,7 +26,6 @@ Mapire is built for reliability and honest engineering boundaries. Below are the
 
 - **External `func_instance` files:** Detected and flagged as informational markers rather than recursively expanded into editable brushes.
 - **Missing custom models:** If an opened VMF references `.mdl` files absent from your map folder, companion `.bsp`, or Empires VPKs, Mapire renders a labeled fallback bounding box and reports a warning rather than failing to load.
-- **Read-only legacy VMF geometry validator:** The standalone VMF geometry diagnostic under **Expert → Analyze VMF Geometry** is read-only and counts imported displacements without validating their seam topology.
 
 ---
 

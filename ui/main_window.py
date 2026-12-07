@@ -48,7 +48,6 @@ from .building_visualizer_tool import BuildingVisualizerState
 from .compile_worker import CompileWorker
 from .editor_session import EditorSession
 from .export_compile_presenter import ExportCompilePresenter
-from .imported_geometry_panel import ImportedMapGeometryPanel
 from .inspector_ui import (
     BaseInspector,
     JunctionInspector,
@@ -343,7 +342,6 @@ class MainWindow(QMainWindow):
         self.map_check_panel = MapCheckPanel(self)
         self.vmf_inspector_panel = VmfInspectorPanel(self)
         self.vmf_inspector_panel.hide()
-        self.imported_geometry_panel = ImportedMapGeometryPanel(self)
         self.skybox_panel = SkyboxPanel(self.project_controller, self)
         self.skybox_panel.message.connect(self.statusBar().showMessage)
         self.textures_panel = TexturesPanel(
@@ -461,14 +459,6 @@ class MainWindow(QMainWindow):
             self._terrain_bridge.on_random_variant_applied
         )
 
-        self.imported_geometry_panel.vmf_path_edit.textChanged.connect(
-            lambda text: self.skybox_panel.set_vmf_path(text)
-            if text and not self.skybox_panel.vmf_edit.text()
-            else None
-        )
-        self.imported_geometry_panel.busy_changed.connect(
-            lambda busy: self._actions["analyze_vmf_geometry"].setEnabled(not busy)
-        )
         application = QApplication.instance()
         if application is not None:
             application.aboutToQuit.connect(self._shutdown_background_workers)
@@ -1338,9 +1328,6 @@ class MainWindow(QMainWindow):
         self.project_controller.recompute_analysis()
         self.statusBar().showMessage("Analysis updated")
 
-    def _show_imported_geometry_panel(self) -> None:
-        self.imported_geometry_panel.focus_workflow()
-
     def _fit_map(self) -> None:
         if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
             self._viewport_3d.reset_overview()
@@ -1377,7 +1364,6 @@ class MainWindow(QMainWindow):
         self._rush_bridge.shutdown()
         self.skybox_panel.wait_for_shutdown()
         self.textures_panel.wait_for_shutdown()
-        self.imported_geometry_panel.wait_for_analysis_shutdown()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if self._confirm_discard_if_dirty():

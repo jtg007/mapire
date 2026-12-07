@@ -477,7 +477,6 @@ def _history_length(controller: Any) -> int:
 def _lifecycle_snapshot(window: Any) -> dict[str, object]:
     """Collect diagnostics only; this does not drive or mutate product state."""
 
-    panel = window.imported_geometry_panel
     # QThread is imported lazily so this helper remains harmless in report-only tests.
     from PySide6.QtCore import QThread
     from PySide6.QtWidgets import QWidget
@@ -491,15 +490,12 @@ def _lifecycle_snapshot(window: Any) -> dict[str, object]:
         "vmf_io_thread_running": bool(window._vmf_presenter.io_thread and window._vmf_presenter.io_thread.isRunning()),
         "compile_worker_active": window._compile_worker is not None,
         "compile_thread_running": bool(window._compile_thread and window._compile_thread.isRunning()),
-        "imported_analysis_worker_active": panel._analysis_worker is not None,
-        "imported_analysis_thread_running": bool(panel._analysis_thread and panel._analysis_thread.isRunning()),
         "active_qthreads": sum(1 for thread in all_threads if thread.isRunning()),
         "busy_flags": {
             "generation": bool(window._generation_running),
             "export": bool(window._export_presenter.export_running),
             "vmf_io": bool(window._vmf_presenter.io_running),
             "compile": bool(window.session.compile_state.running),
-            "imported_analysis": bool(panel.analysis_running),
         },
         "visible_modal_dialogs": sum(
             1
@@ -533,8 +529,6 @@ def _no_active_workers(snapshot: dict[str, object]) -> bool:
             "vmf_io_thread_running",
             "compile_worker_active",
             "compile_thread_running",
-            "imported_analysis_worker_active",
-            "imported_analysis_thread_running",
             "active_qthreads",
         )
     )
@@ -942,12 +936,7 @@ def _run_gui_workflow(
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
     from core import TerrainStyle, TerrainVariation, WallShape, load_project
-    from core.imported_map import (
-        IMPORTED_MAP_GEOMETRY_DISPLACEMENTS_NOT_VALIDATED,
-        ImportedSolidGeometryAnalysisConfig,
-        build_imported_map_geometry_findings,
-    )
-    from source.vmf_import import analyze_imported_map_geometry, read_imported_map_file
+    from source.vmf_scene_io_service import VmfSceneIoService, VmfSceneLoadRequest
     from ui import ProjectController, new_project_state
     from ui.main_window import MainWindow
 
@@ -1110,47 +1099,40 @@ def _run_gui_workflow(
         )
         return message, evidence
 
-    def imported_public(path: Path, screenshot_name: str | None = None) -> tuple[str, tuple[Path, ...]]:
-        imported = read_imported_map_file(path)
-        if imported.scene is None:
-            raise AssertionError("exported VMF did not re-import")
-        findings = build_imported_map_geometry_findings(
-            analyze_imported_map_geometry(
-                imported.scene,
-                config=ImportedSolidGeometryAnalysisConfig(1e-9, 1e-8, 1e-8, 1e-8, 1e-8),
+    def vmf_scene_public(path: Path, screenshot_name: str | None = None) -> tuple[str, tuple[Path, ...]]:
+        source_before = path.read_bytes()
+        loaded = VmfSceneIoService().load_scene(
+            VmfSceneLoadRequest(
+                vmf_path=path,
+                use_disk_cache=False,
+                load_sidecar=False,
+                build_preview_package=False,
             )
         )
-        if findings.error_count:
-            raise AssertionError("unexpected imported base-brush geometry error")
-        if IMPORTED_MAP_GEOMETRY_DISPLACEMENTS_NOT_VALIDATED not in {
-            item.code for item in findings.map_findings
-        }:
-            raise AssertionError("expected displacement coverage warning missing")
-        panel = window.imported_geometry_panel
-        panel.set_vmf_path(path)
-        for edit in panel.tolerance_edits.values():
-            edit.setText("0.00000001")
+        if loaded.backend.displacement_engine.patch_count < 1 or loaded.analysis_report is None:
+            raise AssertionError("exported VMF did not load cleanly via VmfSceneIoService")
         before = snapshot()
         message_start = len(qt_messages)
-        signal_count: list[int] = []
-        panel.analysis_finished.connect(lambda: signal_count.append(1))
-        if not panel.analyze_selected_file():
-            raise AssertionError("GUI imported findings panel refused exported VMF")
-        _wait_until(app, lambda: not panel.analysis_running and panel._analysis_thread is None, "imported analysis cleanup")
-        if panel.state is None or panel.state.findings.error_count:
-            raise AssertionError("GUI imported findings did not preserve successful QA")
+        window.open_vmf_scene(path, use_disk_cache=False)
+        _wait_until(app, lambda: not window._vmf_presenter.io_running, "VMF scene open cleanup")
+        if not window.scene_controller.is_external_scene_active or window.scene_controller.vmf_backend is None:
+            raise AssertionError("GUI non-destructive VMF scene open did not activate scene backend")
+        evidence = ((_screenshot(window, screenshots / screenshot_name),) if screenshot_name else ())
+        window._close_vmf_scene()
+        app.processEvents()
+        if path.read_bytes() != source_before:
+            raise AssertionError("non-destructive VMF scene inspection modified source VMF")
         after = snapshot()
         lifecycle.append(
             _record_lifecycle(
-                "imported-analysis",
+                "vmf-scene-open",
                 before,
                 after,
                 relevant_messages(message_start),
-                signal_invocations=len(signal_count),
+                signal_invocations=1,
             )
         )
-        evidence = (( _screenshot(panel, screenshots / screenshot_name),) if screenshot_name else ())
-        return "headless and asynchronous GUI imported QA reported expected coverage limitation", evidence
+        return "headless and asynchronous GUI non-destructive VMF scene open/close succeeded", evidence
 
     try:
         steps.append(_step("version", lambda: ("archive version command completed", (version_log,))))
@@ -1189,9 +1171,8 @@ def _run_gui_workflow(
         steps.append(_step("controlled_compile", lambda: compile_public(vmf_path)))
         steps.append(
             _step(
-                "imported_vmf_qa",
-                lambda: imported_public(vmf_path, "imported-findings.png"),
-                success_classification=SyntheticIssueClassification.EXPECTED_LIMITATION,
+                "vmf_scene_qa",
+                lambda: vmf_scene_public(vmf_path, "vmf-scene-open.png"),
             )
         )
 
@@ -1239,9 +1220,8 @@ def _run_gui_workflow(
             steps.append(_step(f"repeat_{repeat_index + 1:02d}_compile", lambda path=repeat_vmf: compile_public(path)))
             steps.append(
                 _step(
-                    f"repeat_{repeat_index + 1:02d}_import",
-                    lambda path=repeat_vmf: imported_public(path),
-                    success_classification=SyntheticIssueClassification.EXPECTED_LIMITATION,
+                    f"repeat_{repeat_index + 1:02d}_vmf_scene",
+                    lambda path=repeat_vmf: vmf_scene_public(path),
                 )
             )
         steps.append(_step("bounded_repetition", lambda: (f"{repeats} full generation/analysis/export/compile/import cycles completed", (artifact_root,))))
@@ -1285,12 +1265,7 @@ def _run_random_gui_cases(
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMessageBox
     from core import TerrainStyle, TerrainVariation, WallShape, load_project
-    from core.imported_map import (
-        IMPORTED_MAP_GEOMETRY_DISPLACEMENTS_NOT_VALIDATED,
-        ImportedSolidGeometryAnalysisConfig,
-        build_imported_map_geometry_findings,
-    )
-    from source.vmf_import import analyze_imported_map_geometry, read_imported_map_file
+    from source.vmf_scene_io_service import VmfSceneIoService, VmfSceneLoadRequest
     from ui import ProjectController, new_project_state
     from ui.main_window import MainWindow
 
@@ -1440,42 +1415,32 @@ def _run_random_gui_cases(
                 if not minimap_path.is_file() or not vmf_path.is_file():
                     raise AssertionError("random public export did not create both artifacts")
                 case_evidence.extend((minimap_path, vmf_path))
-                imported = read_imported_map_file(vmf_path)
-                if imported.scene is None:
-                    raise AssertionError("random exported VMF did not re-import")
-                findings = build_imported_map_geometry_findings(
-                    analyze_imported_map_geometry(
-                        imported.scene,
-                        config=ImportedSolidGeometryAnalysisConfig(1e-9, 1e-8, 1e-8, 1e-8, 1e-8),
+                loaded_scene = VmfSceneIoService().load_scene(
+                    VmfSceneLoadRequest(
+                        vmf_path=vmf_path,
+                        use_disk_cache=False,
+                        load_sidecar=False,
+                        build_preview_package=False,
                     )
                 )
-                if findings.error_count:
-                    raise AssertionError("random exported VMF contained an unexpected imported geometry error")
-                if IMPORTED_MAP_GEOMETRY_DISPLACEMENTS_NOT_VALIDATED not in {
-                    item.code for item in findings.map_findings
-                }:
-                    raise AssertionError("random exported VMF did not report the expected displacement limitation")
-                panel = window.imported_geometry_panel
-                panel.set_vmf_path(vmf_path)
-                for edit in panel.tolerance_edits.values():
-                    edit.setText("0.00000001")
+                if loaded_scene.backend.displacement_engine.patch_count < 1 or loaded_scene.analysis_report is None:
+                    raise AssertionError("random exported VMF did not load cleanly via VmfSceneIoService")
                 before = snapshot()
                 message_start = len(qt_messages)
-                imported_signal_count: list[int] = []
-                panel.analysis_finished.connect(lambda: imported_signal_count.append(1))
-                if not panel.analyze_selected_file():
-                    raise AssertionError("random GUI imported analysis rejected a valid VMF")
-                _wait_until(app, lambda: not panel.analysis_running and panel._analysis_thread is None, f"random case {index} imported analysis")
-                if panel.state is None or panel.state.findings.error_count:
-                    raise AssertionError("random GUI imported analysis returned an unexpected error")
+                window.open_vmf_scene(vmf_path, use_disk_cache=False)
+                _wait_until(app, lambda: not window._vmf_presenter.io_running, f"random case {index} VMF scene open")
+                if not window.scene_controller.is_external_scene_active:
+                    raise AssertionError("random GUI non-destructive VMF scene open failed")
+                window._close_vmf_scene()
+                app.processEvents()
                 after = snapshot()
                 lifecycle.append(
                     _record_lifecycle(
-                        f"random-case-{index:03d}:imported-analysis",
+                        f"random-case-{index:03d}:vmf-scene-open",
                         before,
                         after,
                         relevant_messages(message_start),
-                        signal_invocations=len(imported_signal_count),
+                        signal_invocations=1,
                     )
                 )
                 screenshot = _screenshot(window, screenshots / f"case-{index:03d}.png")
@@ -1579,10 +1544,10 @@ def _run_failure_matrix(
     from core.minimap.results import MinimapResult
     from source import export_and_compile_service as export_service_module
     from source.compiler import VBSPCompileService
+    from source.vmf_scene_io_service import VmfSceneIoService
     from ui import ProjectController, new_project_state
     from ui import compile_worker as compile_worker_module
     from ui import terrain_worker as terrain_worker_module
-    from ui import imported_geometry_worker as imported_worker_module
     from ui.main_window import MainWindow
 
     artifact_root = config.run_root / "artifacts" / "controlled-failures"
@@ -1878,41 +1843,56 @@ def _run_failure_matrix(
         finally:
             cleanup_window(window, case_root)
 
-    def imported_fault() -> None:
-        failure_id = "imported-analysis-failure"
+    def vmf_scene_load_fault() -> None:
+        failure_id = "vmf-scene-load-failure"
         started = time.monotonic()
         window, _terrain_a, digest_b, case_root = prepare_window(failure_id, commit_draft=True)
         vmf_path = case_root / "source.vmf"
         with _dialog_answers(save_paths=(vmf_path,)):
             _action(window, "Export Terrain VMF…").trigger()
+        _wait_until(app, lambda: not window._export_presenter.export_running, f"{failure_id} vmf export")
         source_before = vmf_path.read_bytes()
-        panel = window.imported_geometry_panel
-        panel.set_vmf_path(vmf_path)
-        for edit in panel.tolerance_edits.values():
-            edit.setText("0.00000001")
         before = snapshot(window)
         message_start = len(qt_messages)
-        original = imported_worker_module.analyze_imported_map_geometry
+        original = VmfSceneIoService.load_scene
         try:
-            with _temporary_patch(imported_worker_module, "analyze_imported_map_geometry", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("controlled imported analysis failure"))):
-                if not panel.analyze_selected_file():
-                    raise AssertionError("public imported analysis refused injected request")
-                _wait_until(app, lambda: not panel.analysis_running and panel._analysis_thread is None, "imported failure cleanup")
+            with _temporary_patch(
+                VmfSceneIoService,
+                "load_scene",
+                lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("controlled VMF scene load failure")),
+            ):
+                window.open_vmf_scene(vmf_path, use_disk_cache=False)
+                _wait_until(app, lambda: not window._vmf_presenter.io_running, "vmf scene failure cleanup")
             after = snapshot(window)
             record_case(
                 failure_id,
-                "imported VMF analysis",
+                "non-destructive VMF scene load",
                 started,
                 case_root,
-                state_preserved=_stable_state_digest(window.controller.state) == digest_b and vmf_path.read_bytes() == source_before,
+                state_preserved=(
+                    _stable_state_digest(window.controller.state) == digest_b
+                    and not window.scene_controller.is_external_scene_active
+                    and vmf_path.read_bytes() == source_before
+                ),
                 artifact_preserved=True,
                 worker_clean=_no_active_workers(after),
                 busy_cleared=not any(dict(after["busy_flags"]).values()),
-                injection_restored=imported_worker_module.analyze_imported_map_geometry is original,
+                injection_restored=VmfSceneIoService.load_scene is original,
             )
             lifecycle.append(_record_lifecycle(failure_id, before, after, relevant_messages(message_start), signal_invocations=1))
         except Exception as error:
-            record_case(failure_id, "imported VMF analysis", started, case_root, state_preserved=False, artifact_preserved=False, worker_clean=False, busy_cleared=False, injection_restored=imported_worker_module.analyze_imported_map_geometry is original, error=str(error))
+            record_case(
+                failure_id,
+                "non-destructive VMF scene load",
+                started,
+                case_root,
+                state_preserved=False,
+                artifact_preserved=False,
+                worker_clean=False,
+                busy_cleared=False,
+                injection_restored=VmfSceneIoService.load_scene is original,
+                error=str(error),
+            )
         finally:
             cleanup_window(window, case_root)
 
@@ -1927,7 +1907,7 @@ def _run_failure_matrix(
         export_fault("vmf-export-failure", "VMF export", "", "vmf")
         compile_fault("compiler-process-failure", timeout=False)
         compile_fault("compiler-timeout", timeout=True)
-        imported_fault()
+        vmf_scene_load_fault()
     finally:
         QMessageBox.critical = old_critical
         qInstallMessageHandler(old_qt_handler)

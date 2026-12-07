@@ -10,7 +10,7 @@ Mapire is structured into four strictly separated layers so domain logic stays f
 core/       Pure-Python domain model — zero Qt, zero OpenGL, zero Steam/Wine/Empires paths, zero VMF strings, zero tools imports
 source/     Source Engine translation layer — VMF I/O, displacements, water, VTF/MDL readers, compiler, pakfile (no ui/ or tools/ imports)
 ui/         PySide6 desktop adapter — mutates core via atomic commands; no tools/ imports and no new direct source.* calls in widgets
-tools/      Standalone CLI & verification scripts — never imported by core/, source/, or ui/ (3 legacy imports tracked for removal in AUDIT_REPORT.md Stage 4)
+tools/      Standalone CLI & verification scripts — never imported by core/, source/, or ui/ (enforced by AST boundary tests with zero exceptions)
 ```
 
 ### Key Subpackages
@@ -21,10 +21,11 @@ tools/      Standalone CLI & verification scripts — never imported by core/, s
 - **`core/symmetry/`:** modular deterministic symmetry measurement, geometry helpers, 4-way support, and structure-preserving `fix_symmetry` repair engine.
 - **`core/playtest_sim.py` &amp; `core/structures.py`:** Qt-free walk/drive vehicle playtest physics (14 Empires vehicles) and structure prefabs/collision (`core/structure_collision.py`).
 - **`source/displacement/`:** Hammer-canonical `dispinfo` writing and zero-seam dual-blend alpha stitching.
-- **`source/vmf_scene/`:** `srctools`-backed VMF loader, merged exporter, Empires FGD mapping, model bounds resolver, and preview asset extraction.
+- **`source/vmf/` &amp; `source/vmf_scene/`:** Hammer-canonical VMF writer + span-preserving raw syntax parser (`source/vmf/raw_parser.py`), `srctools`-backed non-destructive VMF scene loader/exporter (`VmfSceneIoService`), Empires FGD mapping, model bounds resolver, VBSP compile-delta regression check, and preview asset extraction.
+- **`source/export_and_compile_service.py` &amp; `source/vmf_scene_io_service.py`:** Qt-free Source I/O facades decoupling UI presenters and background `QThread` workers from low-level `source.*` modules.
 - **`source/vtf_read.py`, `source/mdl_read.py`, `source/preview_assets.py`:** native Source `.vtf` (7.3–7.5) and `.mdl` readers powering the OpenGL 3.3 True-to-Game viewport.
-- **`source/compiler/` &amp; `source/compiler/pakfile.py`:** unified VBSP/VVIS/VRAD compile service, cross-platform process cancellation, Steam launch planner, and BSP pakfile packer shared by GUI and CLI.
-- **`ui/gl_scene_3d.py`, `ui/viewport_3d.py`, `ui/map_editor.py`, `ui/selection_context_bar.py`, `ui/minimap_dock.py`, `ui/vmf_topdown_renderer.py`:** OpenGL 3.3 renderer (with sun shadows, grass, and playtest mode), 2D canvas, unified studio context bar, pinned minimap dock, and top-down VMF renderer.
+- **`source/compiler/` &amp; `source/compiler/pakfile.py`:** unified VBSP/VVIS/VRAD compile service, cross-platform CLI (`python -m source.compiler` / `./terrain.sh --compile`), process cancellation, Steam launch planner, and BSP pakfile packer shared by GUI and CLI.
+- **`ui/editor_session.py`, `ui/workspace_coordinator.py`, `ui/main_window.py` &amp; viewports:** headless session/coordinator layer, thin `MainWindow` view shell (`< 1,500` lines, zero `source.*`/`tools` imports), cancellable `QThread` I/O workers, OpenGL 3.3 renderer (`ui/gl_scene_3d.py`, `ui/viewport_3d.py`), 2D canvas (`ui/map_editor.py`), unified studio context bar, pinned minimap dock, and top-down VMF renderer.
 
 ---
 

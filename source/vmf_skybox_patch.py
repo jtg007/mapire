@@ -2,7 +2,7 @@
 
 The patch changes only key values (or inserts single key lines / point
 entities) through source spans of the read-only raw parser in
-``source/vmf_import``.  Every byte outside those edits stays identical,
+``source/vmf/raw_parser.py``.  Every byte outside those edits stays identical,
 including comments-free layout, CRLF line endings, key order and unknown
 blocks.  Touched keys:
 
@@ -33,9 +33,14 @@ from .compiler.lighting import (
     derive_synced_fog_keyvalues,
 )
 from .skybox_2d import SkyboxAtmosphere
+from .vmf.raw_parser import (
+    RawVMFBlock,
+    RawVMFProperty,
+    SourcePosition,
+    VMFParseError,
+    parse_vmf_text,
+)
 from .vmf.writer import format_float
-from .vmf_import.model import RawVMFBlock, RawVMFProperty, SourcePosition, VMFParseError
-from .vmf_import.parser import parse_vmf_text
 
 _SKYNAME_PATTERN = re.compile(r"^[a-zA-Z0-9_]+$")
 _BACKUP_SUFFIX = ".pre-skybox.vmf"

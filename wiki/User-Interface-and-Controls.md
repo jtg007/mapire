@@ -101,7 +101,7 @@ If an existing layout has drifted or was edited asymmetrically, **Fix Sym** meas
 ## Simple Mode vs. Expert Mode (`Ctrl+E`)
 
 - **Simple Mode (default):** landscape preset, size and height, vegetation, layout generator, sky, textures, export and compile.
-- **Expert Mode (`Ctrl+E`):** keeps the preset and the layout generator (plus the Barracks-spot and +50% income options) and replaces the sliders with every raw setting, grouped by vegetation, map, routes, ground, walls and checks. Settings the chosen landscape does not use are hidden. It also unlocks the **Expert** menu: terrain-only VMF export, VMF geometry diagnostics, minimap export, QA scenarios and VBSP-only compiles.
+- **Expert Mode (`Ctrl+E`):** keeps the preset and the layout generator (plus the Barracks-spot and +50% income options) and replaces the sliders with every raw setting, grouped by vegetation, map, routes, ground, walls and checks. Settings the chosen landscape does not use are hidden. It also unlocks the **Expert** menu: layout/terrain analysis, terrain-only VMF export, minimap export, QA scenarios and VBSP-only compiles.
 
 ### Match start
 

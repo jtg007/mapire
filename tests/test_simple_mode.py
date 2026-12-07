@@ -213,7 +213,8 @@ def test_expert_toggle_hides_raw_settings_and_is_remembered(app, tmp_path):
         assert workflow.export_vmf_button.isVisible() and expert_menu.isVisible()
         assert all(window.workflow_tabs.isTabVisible(i) for i in range(window.workflow_tabs.count()))
         # Raw actions stay enabled in both modes (they are only hidden from the menu bar).
-        assert window._actions["analyze_vmf_geometry"].isEnabled()
+        assert window._actions["analyze"].isEnabled()
+        assert "analyze_vmf_geometry" not in window._actions
     finally:
         window.close()
     reopened = MainWindow(ProjectController(new_project_state()), settings=settings)

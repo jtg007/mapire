@@ -35,7 +35,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from core import MinimapSettings, load_project, render_minimap
 from core.minimap.transform import MinimapTransform
-from source.vmf_import import RawVMFProperty, parse_vmf_text
+from source.vmf import RawVMFProperty, parse_vmf_text
 
 
 CANVAS_SIZE = (1800, 1000)
@@ -634,7 +634,7 @@ def create_visual_probe(
                 "label": "layout intent; not observed bot movement",
             },
             "vmf_entities": {
-                "source": "read-only source.vmf_import parser and entity origin keyvalues",
+                "source": "read-only source.vmf raw parser and entity origin keyvalues",
                 "point_entity_count": len(vmf_entities),
                 "classname_counts": dict(sorted(entity_counts.items())),
                 "marker_semantics": "entity origins only; not model or building footprints",

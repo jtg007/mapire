@@ -303,10 +303,10 @@ def test_gui_read_only_vmf_mode_locks_generators_and_fast_static_pan_zoom(tmp_pa
         pt = mb.mapTo(win, mb.actionGeometry(menu_action).center())
         assert win.childAt(pt) is mb, f"Menu '{menu_action.text()}' obscured by {win.childAt(pt)}"
 
-    # Distinct menu actions: File -> open_vmf_scene vs Expert -> analyze_vmf_geometry (legacy)
-    assert win._actions["open_vmf_scene"].text() != win._actions["analyze_vmf_geometry"].text()
+    # Single authoritative VMF entry point: File -> open_vmf_scene (legacy analyze_vmf_geometry removed)
+    assert "analyze_vmf_geometry" not in win._actions
+    assert not hasattr(win, "imported_geometry_panel")
     assert "Overlay" in win._actions["open_vmf_scene"].text()
-    assert "Legacy" in win._actions["analyze_vmf_geometry"].toolTip()
 
     # Open read-only VMF scene (also proves srctools parsing is immune to Qt LC_NUMERIC!)
     from ui.map_overlay import VIEW_3D, VIEW_TERRAIN

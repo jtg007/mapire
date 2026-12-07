@@ -207,8 +207,9 @@ def test_gui_vmf_scene_mode_locks_procedural_and_renders_fast(tmp_path: Path):
     win = MainWindow(ProjectController(new_project_state()))
     win.resize(1024, 720)
     try:
-        # Distinct menu actions from legacy shell inspector
-        assert win._actions["open_vmf_scene"].text() != win._actions["analyze_vmf_geometry"].text()
+        # Single authoritative VMF workflow (legacy analyze_vmf_geometry removed)
+        assert "open_vmf_scene" in win._actions
+        assert "analyze_vmf_geometry" not in win._actions
         assert win._actions["generate_terrain"].isEnabled()
 
         win.open_vmf_scene(src, use_disk_cache=False)

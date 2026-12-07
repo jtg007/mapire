@@ -122,6 +122,25 @@ STAGE_7B_SOURCE_MODULES: tuple[str, ...] = (
     "source/vmf_scene/compile_delta.py",
 )
 
+STAGE_7C_BOUNDED_MODULES: tuple[str, ...] = (
+    "source/vmf/raw_parser.py",
+    "tools/release_smoke.py",
+)
+
+REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
+    "source/vmf_import",
+    "core/imported_map",
+    "ui/imported_geometry_panel.py",
+    "ui/imported_geometry_worker.py",
+)
+
+REMOVED_LEGACY_VMF_IMPORT_MODULES: tuple[str, ...] = (
+    "source.vmf_import",
+    "core.imported_map",
+    "ui.imported_geometry_panel",
+    "ui.imported_geometry_worker",
+)
+
 FORBIDDEN_MAIN_WINDOW_CACHE_ATTRS = frozenset(
     {
         "_artifacts",
@@ -374,6 +393,7 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *STAGE_6C_UI_VIEW_HELPERS,
         *STAGE_7A_UI_WORKERS,
         *STAGE_7B_SOURCE_MODULES,
+        *STAGE_7C_BOUNDED_MODULES,
         "ui/editor_session.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",
@@ -401,3 +421,22 @@ def test_main_window_and_view_helpers_hold_no_removed_side_caches() -> None:
     assert not reintroduced, (
         f"Forbidden side-cache attributes reintroduced onto MainWindow / view helpers: {reintroduced}"
     )
+
+
+def test_legacy_vmf_import_stack_is_completely_removed() -> None:
+    """Enforce Stage 7c retirement: legacy vmf_import / imported_map / imported_geometry modules stay gone."""
+
+    remaining = [rel for rel in REMOVED_LEGACY_VMF_IMPORT_PATHS if (REPO_ROOT / rel).exists()]
+    assert not remaining, f"Retired legacy vmf_import paths still exist: {remaining}"
+
+    lingering_imports: list[tuple[str, str]] = []
+    for layer in ("core", "source", "ui", "tools"):
+        for source_path in sorted((REPO_ROOT / layer).rglob("*.py")):
+            rel_path = source_path.relative_to(REPO_ROOT).as_posix()
+            for target in sorted(_resolve_all_imports_in_file(source_path)):
+                if any(
+                    target == retired or target.startswith(f"{retired}.")
+                    for retired in REMOVED_LEGACY_VMF_IMPORT_MODULES
+                ):
+                    lingering_imports.append((rel_path, target))
+    assert not lingering_imports, f"Retired legacy vmf_import imports remain: {lingering_imports}"

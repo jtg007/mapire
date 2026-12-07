@@ -1,9 +1,11 @@
-"""Bounded offline smoke workflow for the V2 limited-tester release."""
+"""Bounded offline smoke workflow for the V2 release (non-destructive VMF overlay & Hard Source Engine checks)."""
 
 from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+import hashlib
+import math
 from pathlib import Path
 import stat
 import sys
@@ -15,6 +17,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core import (  # noqa: E402
+    CLIP_MATERIAL_ALL,
     GridSampling,
     MinimapSettings,
     ProjectState,
@@ -26,10 +29,6 @@ from core import (  # noqa: E402
     load_project,
     render_minimap,
 )
-from core.imported_map import (  # noqa: E402
-    IMPORTED_MAP_GEOMETRY_DISPLACEMENTS_NOT_VALIDATED,
-    build_imported_map_geometry_findings,
-)
 from source import (  # noqa: E402
     DEFAULT_EMPIRES_STARTER_PROFILE,
     SourceExportSettings,
@@ -38,25 +37,32 @@ from source import (  # noqa: E402
     write_vmf_file,
 )
 from source.compiler import VBSPCompileRequest, VBSPCompileService  # noqa: E402
-from source.vmf_import import (  # noqa: E402
-    ImportedSolidGeometryAnalysisConfig,
-    analyze_imported_map_geometry,
-    read_imported_map_file,
+from source.compiler.lighting import DEFAULT_SAFE_FARZ_HU, compute_safe_farz_hu  # noqa: E402
+from source.prop_catalog import (  # noqa: E402
+    ECOLOGY_PROP_MODELS,
+    ECOLOGY_TREE_CLUSTER_MODELS,
+    FOLIAGE_KINDS,
+    is_banned_prop_model,
+)
+from source.vmf_scene import (  # noqa: E402
+    VISGROUP_MAPIRE_BLOCK_ZONES,
+    VISGROUP_MAPIRE_EDITS,
+    compare_vmf_structure,
+)
+from source.vmf_scene_io_service import (  # noqa: E402
+    VmfSceneExportRequest,
+    VmfSceneIoService,
+    VmfSceneLoadRequest,
+    VmfSidecarLoadRequest,
+    VmfSidecarSaveRequest,
 )
 from tools.v2_environment import collect_report  # noqa: E402
 
 
 SMOKE_GRID = GridSampling(grid_width=9, grid_height=7)
-SMOKE_CONFIG = ImportedSolidGeometryAnalysisConfig(
-    determinant_epsilon=0.0,
-    classification_epsilon=1.0e-9,
-    position_epsilon=1.0e-9,
-    polygon_epsilon=1.0e-9,
-    volume_epsilon=1.0e-9,
-)
 SMOKE_EXPORT = SourceExportSettings(
     power=2,
-    tiles_x=1,
+    tiles_x=2,
     tiles_y=1,
     base_brush_depth_hu=512.0,
     material="dev/dev_measuregeneric01",
@@ -92,7 +98,7 @@ def _controlled_compiler(path: Path) -> None:
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
 
 
-def _smoke_example(path: Path, temporary_root: Path) -> None:
+def _smoke_example(path: Path, temporary_root: Path, vmf_service: VmfSceneIoService) -> Path:
     before = path.read_bytes()
     state = load_project(path)
     _assert(path.read_bytes() == before, f"example changed while loading: {path.name}")
@@ -124,21 +130,173 @@ def _smoke_example(path: Path, temporary_root: Path) -> None:
     vmf_path = artifact_root / "terrain.vmf"
     write_vmf_file(document, vmf_path)
 
-    imported = read_imported_map_file(vmf_path)
-    _assert(imported.scene is not None, f"exported example VMF did not re-import: {path.name}")
-    imported_analysis = analyze_imported_map_geometry(imported.scene, config=SMOKE_CONFIG)
-    findings = build_imported_map_geometry_findings(imported_analysis)
-    _assert(findings.error_count == 0, f"unexpected imported geometry error: {path.name}")
-    warning_codes = {finding.code for finding in findings.map_findings}
+    loaded = vmf_service.load_scene(
+        VmfSceneLoadRequest(
+            vmf_path=vmf_path,
+            use_disk_cache=False,
+            load_sidecar=False,
+            build_preview_package=False,
+        )
+    )
     _assert(
-        IMPORTED_MAP_GEOMETRY_DISPLACEMENTS_NOT_VALIDATED in warning_codes,
-        f"expected displacement warning missing: {path.name}",
+        loaded.backend.displacement_engine.patch_count == SMOKE_EXPORT.tiles_x * SMOKE_EXPORT.tiles_y,
+        f"exported example VMF displacement count mismatch: {path.name}",
+    )
+    _assert(
+        loaded.backend.base_data.stats.triangles > 0,
+        f"exported example VMF produced zero BVH triangles: {path.name}",
+    )
+    _assert(
+        loaded.analysis_report is not None,
+        f"VMF scene analysis did not return a report: {path.name}",
     )
     _assert(path.read_bytes() == before, f"example changed during smoke analysis: {path.name}")
+    return vmf_path
+
+
+def _smoke_vmf_overlay_roundtrip(source_vmf: Path, temporary_root: Path, vmf_service: VmfSceneIoService) -> None:
+    """Exercise the authoritative non-destructive VMF scene/overlay lifecycle offline."""
+
+    orig_sha = hashlib.sha256(source_vmf.read_bytes()).hexdigest()
+    loaded = vmf_service.load_scene(
+        VmfSceneLoadRequest(
+            vmf_path=source_vmf,
+            use_disk_cache=False,
+            load_sidecar=False,
+            build_preview_package=False,
+        )
+    )
+    backend = loaded.backend
+    _assert(backend.displacement_engine.patch_count >= 2, "overlay smoke requires >= 2 displacement patches")
+    _assert(backend.displacement_engine.seam_group_count > 0, "overlay smoke requires stitched displacement seams")
+
+    bounds = backend.surface.bounds
+    cx = 0.5 * (bounds.min_x + bounds.max_x)
+    cy = 0.5 * (bounds.min_y + bounds.max_y)
+    before_hit = backend.surface.sample_ground(cx, cy)
+    _assert(before_hit is not None, "overlay smoke could not sample ground center")
+
+    # 1) Non-destructive overlay edits: add entity, sculpt across seam, paint alpha, add clip block zone.
+    added = backend.add_entity(
+        "prop_static",
+        (cx + 128.0, cy, before_hit.z + 32.0),
+        angles=(0.0, 90.0, 0.0),
+        model="models/canyonrocks/rockcliff_cluster03b.mdl",
+        keyvalues=(("skin", "2"), ("solid", "6")),
+        ground_snap=True,
+    )
+    _assert(added.origin_layer == "added", "overlay smoke failed to add prop_static entity")
+
+    sculpted = backend.apply_displacement_stroke("raise", ((cx, cy),), radius_hu=512.0, strength=96.0)
+    painted = backend.apply_displacement_stroke("alpha_raise", ((cx, cy),), radius_hu=512.0, strength=80.0)
+    _assert(sculpted and painted, "overlay smoke displacement sculpt/alpha stroke did not apply")
+    _assert(len(backend.overlay.displacement_deltas) >= 1, "overlay smoke produced no displacement deltas")
+
+    after_hit = backend.surface.sample_ground(cx, cy)
+    _assert(after_hit is not None and after_hit.z > before_hit.z + 10.0, "overlay sculpt did not raise center ground")
+
+    block_vol = backend.add_block_volume_box(
+        cx - 192.0,
+        cy - 192.0,
+        cx - 64.0,
+        cy - 64.0,
+        full_height=True,
+        material=CLIP_MATERIAL_ALL,
+    )
+    _assert(block_vol.material == CLIP_MATERIAL_ALL, "overlay smoke block volume material mismatch")
+    _assert(len(backend.overlay.block_volumes()) == 1, "overlay smoke did not record block volume")
+
+    # 2) Sidecar JSON save/load/reconcile roundtrip.
+    sidecar_target = temporary_root / "overlay_smoke" / f"{source_vmf.stem}.mapire.json"
+    sidecar_target.parent.mkdir(parents=True, exist_ok=True)
+    saved_sidecar = vmf_service.save_sidecar(
+        VmfSidecarSaveRequest(
+            overlay=backend.overlay,
+            source_vmf_path=source_vmf,
+            target_path=sidecar_target,
+        )
+    )
+    reloaded_sidecar = vmf_service.load_sidecar(VmfSidecarLoadRequest(saved_sidecar.saved_path))
+    _assert(
+        reloaded_sidecar.overlay.to_dict() == backend.overlay.to_dict(),
+        "overlay sidecar roundtrip drifted",
+    )
+    applied = vmf_service.apply_sidecar(backend, saved_sidecar.saved_path)
+    _assert(applied.reconciliation.sha256_matches, "overlay sidecar SHA-256 reconciliation failed")
+    _assert(not applied.reconciliation.conflicts, "overlay sidecar reconciliation reported unexpected conflicts")
+
+    # 3) Hard non-destructive guard: exporting onto the original source VMF must fail.
+    overwrite_blocked = False
+    try:
+        vmf_service.export_scene(
+            VmfSceneExportRequest(
+                source_vmf_path=source_vmf,
+                overlay=reloaded_sidecar.overlay,
+                output_vmf_path=source_vmf,
+            )
+        )
+    except ValueError:
+        overwrite_blocked = True
+    _assert(overwrite_blocked, "non-destructive exporter failed to block overwriting source VMF")
+
+    # 4) Deterministic double merge export + original immutability + structural lossless diff.
+    out_a = sidecar_target.parent / f"{source_vmf.stem}_mapire_a.vmf"
+    out_b = sidecar_target.parent / f"{source_vmf.stem}_mapire_b.vmf"
+    res_a = vmf_service.export_scene(
+        VmfSceneExportRequest(
+            source_vmf_path=source_vmf,
+            overlay=reloaded_sidecar.overlay,
+            output_vmf_path=out_a,
+        )
+    )
+    res_b = vmf_service.export_scene(
+        VmfSceneExportRequest(
+            source_vmf_path=source_vmf,
+            overlay=reloaded_sidecar.overlay,
+            output_vmf_path=out_b,
+        )
+    )
+    _assert(out_a.read_bytes() == out_b.read_bytes(), "non-destructive VMF merge export is not deterministic")
+    _assert(
+        hashlib.sha256(source_vmf.read_bytes()).hexdigest() == orig_sha,
+        "source VMF bytes changed during overlay export",
+    )
+    _assert(res_a.report.added_count == 1, "merged VMF did not write added entity")
+    _assert(res_a.report.displacements_edited_count >= 1, "merged VMF did not write sculpted displacements")
+    _assert(res_a.report.block_volumes_added_count == 1, "merged VMF did not write clip block volume")
+    _assert(VISGROUP_MAPIRE_EDITS in res_a.report.visgroups_written, "missing Mapire_Edits visgroup")
+    _assert(VISGROUP_MAPIRE_BLOCK_ZONES in res_a.report.visgroups_written, "missing Mapire_BlockZones visgroup")
+    _assert(res_a.report.visgroups_written == res_b.report.visgroups_written, "visgroups differed across exports")
+
+    diff = compare_vmf_structure(source_vmf, out_a)
+    _assert(diff.is_lossless, f"non-destructive VMF overlay export failed structural diff: {diff}")
+
+    # 5) Re-open merged VMF through VmfSceneIoService and verify edits persisted cleanly.
+    reloaded = vmf_service.load_scene(
+        VmfSceneLoadRequest(
+            vmf_path=out_a,
+            use_disk_cache=False,
+            load_sidecar=False,
+            build_preview_package=False,
+        )
+    )
+    reloaded_hit = reloaded.backend.surface.sample_ground(cx, cy)
+    _assert(
+        reloaded_hit is not None and math.isclose(reloaded_hit.z, after_hit.z, abs_tol=0.5),
+        "sculpted ground elevation did not persist across merged VMF reload",
+    )
+    _assert(
+        any(vol.category == "clip" for vol in reloaded.backend.inspection_volumes()),
+        "clip block volume missing after merged VMF reload",
+    )
+    _assert(
+        any(obj.classname == "prop_static" for obj in reloaded.backend.objects.active_objects()),
+        "added prop_static missing after merged VMF reload",
+    )
 
 
 def _smoke_starter_structures_and_rush(root: Path) -> None:
-    """Exercise Empires starter export with a StructurePrefab + Auto-VIS + Rush-Timing analysis."""
+    """Exercise Empires starter export with 3D skybox, Hard Source rules, StructurePrefab, Auto-VIS & Rush-Timing."""
 
     canyon_example = root / "examples" / "canyon_paths.project.json"
     state = load_project(canyon_example)
@@ -157,11 +315,44 @@ def _smoke_starter_structures_and_rush(root: Path) -> None:
     starter_profile = replace(
         DEFAULT_EMPIRES_STARTER_PROFILE,
         enable_vis_optimization=True,
-        enable_3d_skybox=False,
+        enable_3d_skybox=True,
     )
     starter_result = build_empires_starter_document(with_struct, terrain, starter_profile)
     doc = starter_result.require_document()
     _assert(len(doc.entities) > 0, "starter export with structure & Auto-VIS produced no entities")
+
+    # Verify Hard Source Engine Rules #1 (undivided sky_camera fog) & #2 (master fog + safe farz >= 49152).
+    fog = dict(next(e for e in doc.entities if e.classname == "env_fog_controller").properties)
+    cam = dict(next(e for e in doc.entities if e.classname == "sky_camera").properties)
+    min_farz = compute_safe_farz_hu(with_struct.map_width_hu, with_struct.map_height_hu, 4096.0)
+    _assert(fog.get("fogenable") == "1" and fog.get("spawnflags") == "1", "env_fog_controller missing master/enable")
+    _assert(fog.get("farz") != "-1" and int(fog["farz"]) >= max(DEFAULT_SAFE_FARZ_HU, min_farz), "unsafe fog farz")
+    _assert(cam.get("scale") == "16" and cam.get("fogenable") == "1", "sky_camera missing scale=16 or fogenable=1")
+    _assert(cam.get("fogstart") == fog.get("fogstart") and cam.get("fogend") == fog.get("fogend"), "sky_camera fog mismatch")
+
+    # Verify Hard Source Engine Rule #4 (no banned props & foliage VRAD flags).
+    foliage_models = {
+        entry.model.lower()
+        for table in ECOLOGY_PROP_MODELS.values()
+        for kind_id, entries in table.items()
+        if kind_id in FOLIAGE_KINDS
+        for entry in entries
+    } | {
+        entry.model.lower()
+        for entries in ECOLOGY_TREE_CLUSTER_MODELS.values()
+        for entry in entries
+    }
+    for ent in doc.entities:
+        if ent.classname != "prop_static":
+            continue
+        props = dict(ent.properties)
+        model = props.get("model", "")
+        skin = int(props.get("skin", "0"))
+        _assert(not is_banned_prop_model(model, skin=skin), f"banned prop exported: {model} skin={skin}")
+        if model.lower() in foliage_models:
+            _assert(props.get("disableselfshadowing") == "1", f"foliage missing disableselfshadowing=1: {model}")
+            _assert(props.get("ignorenormals") == "1", f"foliage missing ignorenormals=1: {model}")
+
     rush = analyze_rush_timing(with_struct, terrain=terrain)
     _assert(rush is not None and len(rush.targets) > 0, "rush-timing analysis returned no targets")
 
@@ -195,6 +386,7 @@ def run_release_smoke(root: Path = PROJECT_ROOT) -> int:
     import core, source, ui  # noqa: F401
 
     example_paths = _example_paths(root)
+    vmf_service = VmfSceneIoService()
     root_resolved = root.resolve()
     with tempfile.TemporaryDirectory(prefix="terrain-generator-v2-release-smoke-") as temporary_name:
         temporary_root = Path(temporary_name).resolve()
@@ -202,12 +394,13 @@ def run_release_smoke(root: Path = PROJECT_ROOT) -> int:
             temporary_root != root_resolved and root_resolved not in temporary_root.parents,
             "release smoke temporary directory must be outside the repository",
         )
-        for path in example_paths:
-            _smoke_example(path, temporary_root)
+        exported_vmfs = [_smoke_example(path, temporary_root, vmf_service) for path in example_paths]
+        _smoke_vmf_overlay_roundtrip(exported_vmfs[0], temporary_root, vmf_service)
         _smoke_starter_structures_and_rush(root)
         _run_controlled_compile(temporary_root)
 
     print(f"V2 release smoke: PASS ({len(example_paths)} examples)")
+    print("Non-destructive VMF overlay: PASS (load -> sidecar -> deterministic merge -> structural diff)")
     print("Offline: yes; network: not used")
     print("Real Wine/VBSP: optional and not required (use tools/vbsp_smoke.py separately)")
     print("Repository examples: unchanged")

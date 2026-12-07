@@ -171,7 +171,8 @@ def test_pending_generation_keeps_terrain_and_marks_derived_artifacts_stale(monk
     assert not window.terrain_workflow_panel.compile_button.isEnabled()
     assert not window._actions["compile_vmf"].isEnabled()
     assert "stale — generate again" in window.artifacts_panel.paths_text
-    assert window._actions["analyze_vmf_geometry"].isEnabled()
+    assert window._actions["open_vmf_scene"].isEnabled()
+    assert "analyze_vmf_geometry" not in window._actions
 
     controller.undo()
     app.processEvents()

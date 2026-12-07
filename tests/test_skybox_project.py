@@ -41,7 +41,7 @@ from source.skybox_assets import (
     skybox_file_names,
     starter_profile_for_state,
 )
-from source.vmf_import.parser import parse_vmf_text
+from source.vmf import parse_vmf_text
 from source.vmf_skybox_patch import (
     VMFSkyboxPatchError,
     backup_path_for,

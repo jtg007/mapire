@@ -85,11 +85,6 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
 
     actions["analyze"] = QAction("Analyze", window)
     actions["analyze"].triggered.connect(window._analyze)
-    actions["analyze_vmf_geometry"] = QAction("Analyze VMF Geometry…", window)
-    actions["analyze_vmf_geometry"].setToolTip(
-        "Legacy raw VMF brush-shell & plane validator (separate from File → Open VMF Scene)."
-    )
-    actions["analyze_vmf_geometry"].triggered.connect(window._show_imported_geometry_panel)
 
     actions["generate_terrain"] = QAction("Generate Terrain", window)
     actions["generate_terrain"].triggered.connect(window._generate_terrain)
@@ -234,7 +229,6 @@ def populate_menus_and_toolbar(
     expert_menu = window.menuBar().addMenu("Expert")
     expert_menu_action = expert_menu.menuAction()
     expert_menu.addAction(actions["analyze"])
-    expert_menu.addAction(actions["analyze_vmf_geometry"])
     expert_menu.addSeparator()
     expert_menu.addAction(actions["export_minimap"])
     expert_menu.addAction(actions["export_vmf"])

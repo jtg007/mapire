@@ -43,7 +43,7 @@ from source.vis_optimization import (
 )
 from source.vmf import VMFWriter
 from source.vmf.ids import DeterministicIdAllocator
-from source.vmf_import import parse_vmf_text
+from source.vmf import parse_vmf_text
 from source.world_hull import SOURCE_MAX_COORD_HU
 
 
