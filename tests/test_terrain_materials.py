@@ -374,9 +374,12 @@ def test_synthesized_vtf_embeds_lowres_thumbnail_ssbump_flag_and_v3_suffix(tmp_p
     )
     from source.vtf_read import FORMAT_DXT1, decode_dxt, read_header, read_vtf_mip
 
-    # Every synthesized texture must have bumped past _v2 -> _v3 to invalidate old no-lowres VTF caches.
+    import re
+
+    # Every synthesized texture must have bumped past _v2 (>= _v3) to invalidate old no-lowres VTF caches.
     for tex_name in SYNTHESIZED_TEXTURES:
-        assert tex_name.endswith("_v3"), f"expected _v3 suffix on {tex_name}"
+        match = re.search(r"_v(\d+)$", tex_name)
+        assert match is not None and int(match.group(1)) >= 3, f"expected >= _v3 suffix on {tex_name}"
 
     # 64x64 reddish-brown earth tile -> 16x16 DXT1 low-res thumbnail embedded right after 80-byte header.
     earth = np.full((64, 64, 3), [140, 100, 60], dtype=np.uint8)

@@ -227,8 +227,14 @@ def test_cliff_shoreline_overlays_and_environment_dressing_emit_valid_entities()
         visgroup_id=3,
     )
     assert all(e.classname in ("prop_static", "info_lighting") for e in accents)
-    accent_models = {dict(e.properties)["model"] for e in accents if e.classname == "prop_static"}
+    accent_props = [dict(e.properties) for e in accents if e.classname == "prop_static"]
+    accent_models = {p["model"] for p in accent_props}
     assert accent_models <= {FALLEN_LOG_MODEL, WOOD_FENCE_MODEL}
+    for prop in accent_props:
+        if prop["model"] == WOOD_FENCE_MODEL:
+            assert prop["solid"] == "0"
+        elif prop["model"] == FALLEN_LOG_MODEL:
+            assert prop["solid"] == "6"
 
     # Coast map emits shoreline surf waves + shoreline soundscape.
     coast_state = replace(base_state, terrain_settings=replace(base_state.terrain_settings, style=TerrainStyle.COAST))

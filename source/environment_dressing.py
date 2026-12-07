@@ -250,6 +250,10 @@ def build_woodland_and_roadside_accents(
                 visgroup_id=visgroup_id,
             )
         )
+        # Decorative wooden trail fences ship without a .phy VPhysics collision mesh in Empires
+        # VPKs; emit non-solid ("0") so Source never logs "SOLID_VPHYSICS static prop with no
+        # vphysics model!" and vehicles never snag on a rotated AABB beside the road shoulder.
+        solid_mode = "0" if model == WOOD_FENCE_MODEL else "6"
         entities.append(
             VMFEntity(
                 entity_id=prop_id,
@@ -259,7 +263,7 @@ def build_woodland_and_roadside_accents(
                     ("origin", f"{format_float(x)} {format_float(y)} {format_float(z)}"),
                     ("angles", f"0 {format_float(yaw % 360.0)} 0"),
                     ("skin", "0"),
-                    ("solid", "6"),
+                    ("solid", solid_mode),
                     ("disablevertexlighting", "0"),
                     ("lightingorigin", light_name),
                     ("fademindist", "9500"),

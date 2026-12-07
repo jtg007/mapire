@@ -74,7 +74,13 @@ from .environment_dressing import (
     build_zone_soundscape_entities,
 )
 from .material_catalog import MaterialCatalog
-from .path_overlays import MAX_OVERLAYS, TRACK_MATERIAL, build_path_overlays
+from .path_overlays import (
+    MAX_OVERLAYS,
+    TRACK_MATERIAL,
+    TRACK_OVERLAY_MEANDER_HU,
+    TRACK_VISIBLE_WIDTH_FRACTION,
+    build_path_overlays,
+)
 from .prop_catalog import build_prop_entities
 from .export import (
     EMPIRES_TERRAIN_MATERIAL,
@@ -1042,14 +1048,34 @@ def _compute_starter_surface(
     if patch_strength > 0.0:
         patches = patch_alpha_mask(field, strength=patch_strength, seed=project_state.seed)
         alpha_mask = patches if alpha_mask is None else combine_alpha_masks(patches, alpha_mask)
+    track_width = float(project_state.terrain_settings.route_track_width_hu)
+    eff_track_width, track_main_only = effective_track_options(project_state)
     path_width = float(project_state.terrain_settings.route_path_width_hu)
     path_mask = None
     initial_path_alpha: HeightField | None = None
     if path_width > 0.0 and (look is None or look.track_overlay_mode != "none"):
+        # When both info_overlay wheel tracks and an explicit displacement dirt path are active
+        # (Expert Mode), lock the dirt blend to the EXACT same meandered track polylines so the
+        # two road layers never drift laterally apart.
+        sync_polylines = None
+        sync_meander = 0.0
+        if eff_track_width > 0.0 and project_state.routes:
+            from core.track_geometry import track_polylines
+
+            sync_polylines = track_polylines(
+                project_state,
+                clearance_hu=eff_track_width * 0.4,
+                main_only=track_main_only,
+            )
+            half_decal = (eff_track_width / TRACK_VISIBLE_WIDTH_FRACTION) / 2.0
+            sync_meander = min(TRACK_OVERLAY_MEANDER_HU, half_decal * 0.65)
         raw_path_mask = route_alpha_mask(
             field, project_state.routes, core_width_hu=path_width,
             fade_width_hu=path_width * PATH_FADE_PER_WIDTH, endpoint_points=endpoint_points(project_state),
             jitter_hu=float(project_state.terrain_settings.route_path_jitter_hu), seed=project_state.seed,
+            strength=0.72 if eff_track_width > 0.0 else 1.0,
+            meander_hu=sync_meander,
+            explicit_polylines=sync_polylines,
         )
         p_gy, p_gx = np.gradient(
             np.asarray(field.values, dtype=np.float64),
@@ -1084,7 +1110,6 @@ def _compute_starter_surface(
             max_slope_degrees=21.0,
             seed=project_state.seed,
         )
-    track_width = float(project_state.terrain_settings.route_track_width_hu)
     # D-125: the track look uses the blend with the large cliff texture; the default blend tiles its rock
     # four times smaller and reads as gravel on high walls (seen in-game).
     surface_material = profile.terrain_material if track_width <= 0.0 else profile.path_offroad_material
@@ -1092,20 +1117,31 @@ def _compute_starter_surface(
     dirt_material: str | None = None
     path_alpha: HeightField | None = initial_path_alpha
     wear_scale = float(look.route_base_wear) if look is not None else 1.0
-    if water_level_hu is not None and path_mask is None:
+    if water_level_hu is not None:
         # On Coast/Islands, beach/submerged tiles use ``blend_coast_sand_grass_seamless`` with their OWN
-        # dedicated ``beach_sand_mask`` (1 = golden sand near water -> 0 = identical lush grass inland),
-        # while inland/cliff tiles use ``blend_coast_rock_grass_seamless`` with slope alpha (0 = identical
-        # lush grass -> 1 = coastal cliff rock).  Every tile edge meets at alpha=0 lush grass -> ZERO seams!
-        dirt_mask = beach_sand_mask
-        path_alpha = beach_sand_mask
+        # dedicated ``beach_sand_mask`` (1 = golden sand near water -> 0 = identical lush grass inland).
+        # Preserve beaches even when Expert Mode also enables ``route_path_width_hu > 0``.
+        combined_water_path = (
+            beach_sand_mask
+            if path_mask is None
+            else (
+                path_mask
+                if beach_sand_mask is None
+                else combine_alpha_masks(beach_sand_mask, path_mask)
+            )
+        )
+        dirt_mask = combined_water_path
+        path_alpha = combined_water_path
+        if path_mask is not None:
+            path_mask = combined_water_path
         dirt_material = (
             slots.path_material if slots is not None and slots.path_material is not None
             else SEAMLESS_COAST_SAND_GRASS_MATERIAL
         )
     elif path_mask is None and track_width > 0.0 and wear_scale > 0.0:
-        # Ground base yards with worn dirt/earth and give track routes a subtle, defined dirt bed
-        # on flat floor tiles (steep wall tiles keep the cliff rock blend via path_max_slope_degrees).
+        # Ground flat base yards & building foundations with worn dirt/earth (roads themselves
+        # are drawn seamlessly across every tile by ``info_overlay`` tracks without dual-blend
+        # tile-boundary cutoffs next to steep canyon cliffs).
         base_centers = tuple(
             (float(base.x), float(base.y))
             for base in (project_state.be_base, project_state.nf_base)
@@ -1151,32 +1187,8 @@ def _compute_starter_surface(
                     seed=project_state.seed,
                 )
                 dirt_mask = combine_alpha_masks(dirt_mask, bldg_apron)
-        eff_track_width, track_main_only = effective_track_options(project_state)
-        if project_state.routes and eff_track_width > 0.0:
-            bed_routes = project_state.routes
-            if track_main_only:
-                mains = tuple(r for r in bed_routes if r.route_type is RouteType.MAIN)
-                bed_routes = mains if mains else tuple(
-                    r for r in bed_routes
-                    if (r.start_endpoint is None or r.start_endpoint.kind is not EndpointKind.RESOURCE)
-                    and (r.end_endpoint is None or r.end_endpoint.kind is not EndpointKind.RESOURCE)
-                )
-            if bed_routes:
-                track_bed = route_alpha_mask(
-                    field,
-                    bed_routes,
-                    core_width_hu=max(76.0, eff_track_width * 0.42),
-                    fade_width_hu=max(160.0, eff_track_width * 0.90),
-                    endpoint_points=endpoint_points(project_state),
-                    jitter_hu=195.0,
-                    seed=project_state.seed,
-                    strength=min(1.0, 0.56 * wear_scale),
-                    double_track_wear=0.64,
-                    meander_hu=215.0,
-                )
-                dirt_mask = track_bed if dirt_mask is None else combine_alpha_masks(dirt_mask, track_bed)
         if dirt_mask is not None:
-            # Slope-gate ALL yard/foundation/track dirt masks so dirt never creeps up steep canyon walls.
+            # Slope-gate ALL yard/foundation dirt masks so dirt never creeps up steep canyon walls.
             gy, gx = np.gradient(
                 np.asarray(field.values, dtype=np.float64),
                 field.world_height_hu / max(field.grid_height - 1, 1),
@@ -1190,8 +1202,8 @@ def _compute_starter_surface(
                 field.world_height_hu,
             )
         if dirt_mask is not None and float(np.asarray(dirt_mask.values).max()) > 0.0:
-            # Keep road/yard earth strictly on its dedicated path_alpha_mask (identical grass at alpha=0)
-            # instead of polluting cliff-rock alpha_mask with pale cliff rock along valley roads!
+            # Keep yard earth strictly on its dedicated path_alpha_mask (identical grass at alpha=0)
+            # instead of polluting cliff-rock alpha_mask with pale cliff rock in base yards!
             path_alpha = dirt_mask
             dirt_material = profile.ground_dirt_material
     effective_profile = profile
@@ -1203,7 +1215,7 @@ def _compute_starter_surface(
     if look is not None and float(look.altitude_blend_strength) > 0.0:
         alt_mask = altitude_alpha_mask(field, strength=float(look.altitude_blend_strength))
         effective_alpha = alt_mask if effective_alpha is None else combine_alpha_masks(effective_alpha, alt_mask)
-    if beach_sand_mask is not None and effective_alpha is not None and path_mask is None:
+    if beach_sand_mask is not None and effective_alpha is not None:
         # Suppress rock blend smoothly wherever beach sand is active so sand_grass <-> rock_grass tile
         # edges always meet at alpha=0 lush grass (100% seamless with zero tile boundaries).
         no_sand_gate = np.clip(1.0 - np.asarray(beach_sand_mask.values, dtype=np.float64) * 4.0, 0.0, 1.0)

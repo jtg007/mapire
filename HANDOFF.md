@@ -5,10 +5,10 @@
 
 ---
 
-## 0000. AP 1–5 Abgeschlossen & Nächster Fokus: Blender ↔ Mapire Bridge + Blender MCP (2026-12-07)
+## 0000. AP 1–5 + Vorgezogenes AP 7 (DX9-HDR-QA) Abgeschlossen & Nächster Fokus: Blender ↔ Mapire Bridge + Blender MCP (2026-12-07)
 
-### Aktueller Stand (`main`, AP 1–5 abgeschlossen)
-Alle fünf graphify-priorisierten Arbeitspakete aus `TODO.md` wurden umgesetzt, vollständig getestet und eingecheckt:
+### Aktueller Stand (`main`, AP 1–5 + AP 7 Baseline-QA abgeschlossen)
+Alle fünf graphify-priorisierten Arbeitspakete sowie das vorgezogene gebündelte DX9-HDR-Ingame-QA-Gate (AP 7, vor der Blender-Integration) aus `TODO.md` wurden umgesetzt, real in Empires DX9 HDR geprüft und vollständig getestet:
 - **AP 1 (`9a0e96c`):** Einheitlicher Schema- & Command-Vertrag (`symmetry_mode`, `default_height_variation_hu`, Pro-Route/Junction-Multiplikatoren & Floor-Undulation, `PropCategoryModels`, `UpdateBuildPlot`, `UpdatePropZone`, `SculptFalloff`).
 - **AP 2 (`11737fe`):** Vereinte untere Studio-Kontextleiste (`ui/selection_context_bar.py`), Inline-Editoren für `BuildPlot`, `PropZone`, `Resource.value_multiplier`, Quick Actions (`Duplicate`, `Mirror/Sync Sym`, `Focus Camera`), Sculpt-Falloff-Toggle und Symmetrie-Persistenz.
 - **AP 3 (`e393662`):** Gepinntes, skalierbares, einklappbares und abdockbares Minimap-Panel rechts (`ui/minimap_preview.py`, `ui/minimap_dock.py`, `Ctrl+M`).
@@ -16,7 +16,15 @@ Alle fünf graphify-priorisierten Arbeitspakete aus `TODO.md` wurden umgesetzt, 
 - **AP 5 (`6e92e4f`):** Interaktive 2D/3D-Taktik-Overlays:
   - **Building Visualizer (`H`):** `core/analysis/building_visualizer.py` + `ui/building_visualizer_tool.py` — alle 16 BE/NF-Gebäude aus `footprints.py` (`HULLS_HU`) & `scripts/buildings.txt` (`CollisionRadius`/`Height`/`Cost`), drehbarer Grün/Rot-Ghost (`Q`/`E`, `[`/`]`), Pin/Unpin + `Keep Pins` über 2D/3D-Wechsel.
   - **Artillery Range Finder (`Y`):** `core/analysis/artillery_range.py` + `ui/artillery_range_tool.py` — empirisch verifizierte Empires-2.39-Werte (`sv_gravity = 800 HU/s²` aus `empires/bin/server.dll` & `client.dll`; Rohrwinkel `15°–85°` aus `vehicle_*_arty_tank.txt`; 4 Geschütze aus `scripts/vehicle_weapons.txt`: Small `7 563 HU`, Med `10 286 HU`, HE `12 071 HU`, Ranged `16 333 HU`), optionale `Terrain ΔZ`-Höhenkompensation, `Min 85°`-Totzonen, Mehrfach-Pinning & 3D-HUD-Labels.
-- **Verifikation:** `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **2151 passed, 4 skipped, 0 failed**; `core/`-Purity **0 Verstöße**; `graphify-out/graph.json` synchron. *(Hinweis: Lokale Commits sind aktuell ahead of `origin/main` — noch nicht gepusht.)*
+- **AP 7 — Vorgezogenes gebündeltes DX9-HDR-Ingame-QA-Gate (vor Blender):**
+  - Reale `FINAL_HDR`-Kompilierung (`VBSP` + volles `VVIS` + `VRAD -both -StaticPropLighting -StaticPropPolys -textureshadows` + Pakfile + Offline-Fallback-Cubemaps) & Gamescope/Wine-DX9-HDR-Screenshots für zwei 22k×16k-Expertenmodus-Testkarten (`tg_ap7_canyon_expert` mit `rock_amount=3.5`, Lush-Main- vs. Rocky-Flank-Route, `resource_pad_radius_hu=440`, Custom-5-Kategorien inkl. `rockcliff_cluster02a` `skin=2`, `SculptFalloff`; `tg_ap7_coast_maxrock` mit `rock_amount=4.0`, `resource_pad_radius_hu=360`, Custom-Palmen/Farnen/Granitfelsen, Wasser/Cubemaps).
+  - **Ergebnis nach Fixes:** `Preview = Export` **0 Abweichungen**; `0.0%` / `0.002%` Zero-HDR-Samples; `physics 0.7%–0.8%` bei aktivem `LUMP_PHYSDISP`; `fog_sync=True`, `farz=49152`, `pak_missing=0`; `client-console.log` **0** `SOLID_VPHYSICS`-Fehler, **0** `Couldn't get HDR` / `defaultcubemap`-Meldungen (`24` / `32` Offline-Fallback-Cubemaps eingepackt), **0** Map-/Material-Fehler; Expertenmodus-UI (`FIELDS_WITHOUT_EFFECT`) verifiziert; `<game>/maps/` sauber.
+  - **Behobene QA-Befunde:**
+    - `source/prop_catalog.py` & `source/environment_dressing.py`: VPK-`.phy`-Audit aller 60 Katalog-/Akzentmodelle — `rockmedium_varc.mdl` exportiert `SOLID_BBOX` (`"2"`) für echte Kollision, `lake/fence.mdl` `SOLID_NONE` (`"0"`) ohne Engine-Fehler-Spam.
+    - `core/props.py` (`_cliff_and_talus_rock_dressing`) & `core/prop_tuning.py` (`extra_rock_dressing`, `boost_local_route_props`): korrekte Coast-X-Spiegelung (`[:, ::-1]` / `(-x, +y)`) + Wasser-Guard (`water_level_hu + 24 HU`, Coast-Felsen bei `rock_amount=4.0` von `20` → `115` trockene Küstenfelsen), und geboostete Büsche bleiben strikt abseits der Fahrbahn (`route_edge_all >= 24 + jitter_margin`, `84 HU` Abstand).
+    - `tools/build_map.py`: `inject_fallback_cubemaps_into_bsp` analog zu `ui/compile_worker.py` ergänzt.
+    - **Straßen- & Dual-Blend-Qualität (`source/path_overlays.py`, `source/displacement/alpha.py`, `source/empires_starter.py`, `source/export.py`, `source/texture_synthesis.py`, `source/preview_assets.py`, `source/terrain_appearance.py`):** einheitlicher `TRACK_OVERLAY_MEANDER_HU = 120 HU` + 1:1-`explicit_polylines`-Sync zwischen `info_overlay` und optionalem `route_path_width_hu` (0 Versatz, inkl. 2D/3D-`Preview = Export`), kein redundantes Displacement-`track_bed` im Standard-Overlay-Modus, weiches Multi-Ring-Ausblenden in `_stitch_dual_blend_seams` (`d=0/1/2`), Erhalt der `Coast`-Strände bei `route_path_width_hu > 0` sowie Farbabgleich `earth_v3` → `earth_v4` (warmes Lehmbraun passend zu `country_dirt_track`).
+- **Verifikation:** `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **2153 passed, 4 skipped, 0 failed**; `core/`-Purity **0 Verstöße**; `graphify-out/graph.json` synchron. *(Hinweis: Lokale Commits sind aktuell ahead of `origin/main` — noch nicht gepusht.)*
 
 ---
 
@@ -49,7 +57,7 @@ Alle fünf graphify-priorisierten Arbeitspakete aus `TODO.md` wurden umgesetzt, 
 5. **Verifikation:**
    - Neue Tests (`tests/test_blender_bridge.py` — SMD/QC/VMT/VTF-Generierung, Path-Sanitizing, Windows/Linux-Arg-Building, Mock- & ggf. Live-Blender-Smoke), `core/`-Purity `0`, `pytest -n 8 -q` grün, `graphify update .`.
 
-*(Danach weiter gemäß `TODO.md`: AP 6 Coast House — ggf. direkt als echtes Blender-Prefab — und AP 7 gebündeltes DX9-HDR-Ingame-QA-Gate.)*
+*(Danach weiter gemäß `TODO.md`: AP 6 Coast House — direkt als echtes Blender-Prefab — inkl. gezielter Prefab-DX9-HDR-Nachprüfung und optionalem Bot-Match/`check_nav`.)*
 
 ---
 
@@ -229,12 +237,12 @@ kein Dedicated Server und kein Steam-Login nötig, Empires darf parallel laufen)
 - Alte Projekte übernehmen die neue Verteilung: früher verschobene Props bleiben stehen, früher gelöschte passen nicht mehr zu
   den neuen Platzierungen.
 - Expertenmodus: Preset + Generator bleiben sichtbar, Rohwerte in Gruppen, wirkungslose Felder je Landschaft ausgeblendet
-  (`FIELDS_WITHOUT_EFFECT`). Noch nicht im Spiel geprüft.
+  (`FIELDS_WITHOUT_EFFECT`). In AP 7 im Spiel (DX9 HDR) verifiziert.
 
 ## 4. Offen
 
 - Kein Bot-Match / `check_nav` auf dem neuen Stand (laut Absprache erst, wenn die Karten fertig sind).
-- Expertenmodus noch nicht im Spiel geprüft.
+- ~~Expertenmodus noch nicht im Spiel geprüft.~~ *(In AP 7 am 2026-12-07 in Empires DX9 HDR geprüft & abgenommen.)*
 
 ---
 

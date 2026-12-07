@@ -352,7 +352,7 @@ class SynthesizedTexture:
 
 GRASS_TEXTURE = "terrain_generator/meadow_grass_v3"
 CANYON_ROCK_TEXTURE = "terrain_generator/canyon_rock_v3"
-EARTH_TEXTURE = "terrain_generator/earth_v3"
+EARTH_TEXTURE = "terrain_generator/earth_v4"
 COAST_ROCK_TEXTURE = "terrain_generator/coast_rock_v3"
 COAST_SAND_TEXTURE = "terrain_generator/coast_sand_v3"
 ALPINE_SNOW_TEXTURE = "terrain_generator/alpine_snow_v3"
@@ -396,7 +396,9 @@ SYNTHESIZED_TEXTURES: dict[str, SynthesizedTexture] = {
     ),
     EARTH_TEXTURE: SynthesizedTexture(
         "generic/l01/l01_earth_01", 2048, 5, 3.0, 13,
-        tint=(0.96, 0.94, 0.90), macro_luma_amp=0.20, macro_hue_amp=0.07, micro_contrast=0.15, ssbump_strength=2.0,
+        # Stock l01_earth_01 is very dark wet mud (~RGB [40,33,16]); lift to warm loamy earth
+        # (~RGB [68,57,33]) harmonized with country_dirt_track (~[71,62,40]) & meadow_grass_v3.
+        tint=(1.68, 1.76, 2.05), macro_luma_amp=0.18, macro_hue_amp=0.06, micro_contrast=0.14, ssbump_strength=1.9,
     ),
     COAST_ROCK_TEXTURE: SynthesizedTexture(
         "johnshandy/world/keefrock07", 2048, 4, 6.0, 17,

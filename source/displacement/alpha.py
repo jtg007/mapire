@@ -239,6 +239,7 @@ def route_alpha_mask(
     jitter_hu: float = 0.0, seed: int = 0, strength: float = 1.0,
     double_track_wear: float = 0.0,
     meander_hu: float = 0.0,
+    explicit_polylines: tuple[tuple[tuple[float, float], ...], ...] | None = None,
 ) -> HeightField:
     """Make an organic earth/gravel mask along explicit routes and endpoint connectors.
 
@@ -249,6 +250,9 @@ def route_alpha_mask(
     (pinned to 0 at endpoints and strictly clamped for narrow 256 HU paths), and
     ``double_track_wear`` (> 0) modulates a realistic two-rut vehicle wear profile
     with organic longitudinal width breathing and soft feathered shoulders.
+    When ``explicit_polylines`` is supplied (e.g. ``track_polylines(...)``), distances
+    follow those exact polylines (meandered identically with ``meander_hu``) so a
+    displacement dirt bed stays 1:1 locked to ``info_overlay`` tracks.
     """
     core_width = float(core_width_hu)
     fade_width = float(fade_width_hu)
@@ -256,7 +260,30 @@ def route_alpha_mask(
         raise SourceExportError("invalid_route_blend", "route core and fade widths must be finite and positive", "route_blend")
     sampling = GridSampling(grid_width=heightfield.grid_width, grid_height=heightfield.grid_height)
     effective_routes = routes
-    if float(meander_hu) > 0.0 and routes:
+    use_endpoint_connectors = endpoint_points
+    if explicit_polylines is not None:
+        from core.layout import Route as _Route, RouteType as _RouteType
+        from core.track_geometry import meander_polyline
+
+        synthetic: list[Route] = []
+        amp = max(0.0, float(meander_hu))
+        for idx, raw_line in enumerate(explicit_polylines):
+            if len(raw_line) < 2:
+                continue
+            pts_xy = meander_polyline(raw_line, amplitude_hu=amp, seed=int(seed)) if amp > 0.0 else raw_line
+            if len(pts_xy) < 2:
+                continue
+            synthetic.append(
+                _Route(
+                    route_id=f"_track_{idx}",
+                    route_type=_RouteType.MAIN,
+                    points=tuple(Point2D(float(x), float(y)) for x, y in pts_xy),
+                    width_hu=max(256.0, core_width),
+                )
+            )
+        effective_routes = tuple(synthetic)
+        use_endpoint_connectors = None
+    elif float(meander_hu) > 0.0 and routes:
         from dataclasses import replace as _dc_replace
         from core.track_geometry import meander_polyline
 
@@ -281,9 +308,10 @@ def route_alpha_mask(
             )
             curved.append(_dc_replace(route, points=tuple(Point2D(x, y) for x, y in bent)))
         effective_routes = tuple(curved)
+        use_endpoint_connectors = None
     raw_distance = distance_to_routes(
         effective_routes, heightfield.world_width_hu, heightfield.world_height_hu, sampling,
-        None if effective_routes is not routes else endpoint_points,
+        use_endpoint_connectors,
     )
     distance = raw_distance
     cols, rows = sampling.grid_width, sampling.grid_height

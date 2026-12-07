@@ -17,6 +17,7 @@ from .project_state import ProjectState
 from .prop_distribution import _jitter, keep_fraction, large_map_forest_scale
 from .terrain.heightfield import HeightField
 from .terrain.noise import _rng
+from .terrain_settings import TerrainStyle
 
 ROUTE_PROP_CORE_BAND_HU = 1100.0
 ROUTE_PROP_FEATHER_HU = 450.0
@@ -26,6 +27,8 @@ JUNCTION_PROP_FEATHER_HU = 400.0
 EXTRA_ROCK_POOL_MAX_PAIRS = 260
 EXTRA_ROCK_DECAY = 0.62
 LOCAL_BOOST_MAX_PAIRS_PER_FAMILY = 220
+LOCAL_BOOST_MAX_BUSH_PAIRS = 96
+LOCAL_BOOST_BUSH_RADIUS_HU = 84.0
 
 _TREE_KINDS = frozenset({"tree", "tree_small"})
 _ROCK_KINDS = frozenset({"cliff_rock", "rock_large", "rock_medium"})
@@ -375,6 +378,7 @@ def extra_rock_dressing(
     field_span: float,
     max_add: int,
     mult_field: LocalPropMultiplierField | None = None,
+    water_level_hu: float | None = None,
 ) -> list:
     """Deterministic, monotonically nested extra rock dressing for ``effective_rock_amount > 1.0``.
 
@@ -393,6 +397,11 @@ def extra_rock_dressing(
     half_w = field.world_width_hu / 2.0
     half_h = field.world_height_hu / 2.0
     vals = np.asarray(field.values, dtype=np.float64)
+    is_coast = state.terrain_settings.style is TerrainStyle.COAST
+    mirror_y = 1.0 if is_coast else -1.0
+    dry_low = max(field_low, float(water_level_hu)) if water_level_hu is not None else field_low
+    dry_span = max(1.0, (field_low + field_span) - dry_low) if water_level_hu is not None else field_span
+    dry_mask = (vals >= float(water_level_hu) + 24.0) if water_level_hu is not None else None
 
     # Copy occupancy buckets so extra rock checks never mutate baseline occupancy.
     occ: dict[int, list[tuple[float, float, float, str]]] = {
@@ -454,13 +463,15 @@ def extra_rock_dressing(
     cliff_mask = (
         (slope_grid >= 24.0)
         & (slope_grid <= 42.0)
-        & (vals >= field_low + 0.03 * field_span)
-        & (vals <= field_low + 0.58 * field_span)
+        & (vals >= dry_low + 0.03 * dry_span)
+        & (vals <= dry_low + 0.58 * dry_span)
         & (pad_all >= 384.0 + 240.0)
         & (base_dist_all >= 1700.0)
         & route_ok_cliff
     )
-    cliff_mask &= cliff_mask[::-1, ::-1]
+    if dry_mask is not None:
+        cliff_mask &= dry_mask
+    cliff_mask &= cliff_mask[:, ::-1] if is_coast else cliff_mask[::-1, ::-1]
     cliff_cells = np.argwhere(cliff_mask)
     if len(cliff_cells) > 0:
         ck = kinds["cliff_rock"]
@@ -474,18 +485,21 @@ def extra_rock_dressing(
             r, c = cliff_cells[int(idx)]
             px = -half_w + (c + float(rng.random()) - 0.5) * cell_w
             py = -half_h + (r + float(rng.random()) - 0.5) * cell_h
+            mx, my = -px, mirror_y * py
             if abs(px) > half_w - c_edge or abs(py) > half_h - c_edge:
                 continue
-            if hypot(2.0 * px, 2.0 * py) < 2.0 * float(ck.footprint_radius_hu):
+            if hypot(px - mx, py - my) < 2.0 * float(ck.footprint_radius_hu):
+                continue
+            if water_level_hu is not None and min(sample_z(px, py), sample_z(mx, my)) < float(water_level_hu) + 24.0:
                 continue
             if not (
-                cliff_contact_fn(field, px, py, field_low, field_span)
-                and cliff_contact_fn(field, -px, -py, field_low, field_span)
+                cliff_contact_fn(field, px, py, dry_low, dry_span)
+                and cliff_contact_fn(field, mx, my, dry_low, dry_span)
             ):
                 continue
-            if min(_local_slope(px, py), _local_slope(-px, -py)) < 22.0:
+            if min(_local_slope(px, py), _local_slope(mx, my)) < 22.0:
                 continue
-            if not (_free_rock(px, py, c_rad, "cliff_rock") and _free_rock(-px, -py, c_rad, "cliff_rock")):
+            if not (_free_rock(px, py, c_rad, "cliff_rock") and _free_rock(mx, my, c_rad, "cliff_rock")):
                 continue
             gx_c = (sample_z(min(px + 112.0, half_w), py) - sample_z(max(px - 112.0, -half_w), py)) / 224.0
             gy_c = (sample_z(px, min(py + 112.0, half_h)) - sample_z(px, max(py - 112.0, -half_h))) / 224.0
@@ -494,16 +508,17 @@ def extra_rock_dressing(
                 if hypot(gx_c, gy_c) > 1e-4
                 else float(rng.random() * 360.0)
             )
+            myaw = (180.0 - yaw) % 360.0 if is_coast else (yaw + 180.0) % 360.0
             var = int(rng.integers(0, 1 << 16))
             z_off = -float(rng.uniform(8.0, 22.0))
             pool_pairs.append(
                 (
                     placement_cls("cliff_rock", var, px, py, yaw, "cliff", z_offset_hu=z_off),
-                    placement_cls("cliff_rock", var, -px, -py, (yaw + 180.0) % 360.0, "cliff", z_offset_hu=z_off),
+                    placement_cls("cliff_rock", var, mx, my, myaw, "cliff", z_offset_hu=z_off),
                 )
             )
             _claim_rock(px, py, c_rad, "cliff_rock")
-            _claim_rock(-px, -py, c_rad, "cliff_rock")
+            _claim_rock(mx, my, c_rad, "cliff_rock")
             c_made += 1
 
     # 2. Steep wall-foot & talus boulders (rock_large & rock_medium) — never flat green meadows.
@@ -511,12 +526,14 @@ def extra_rock_dressing(
         (wall_prox | (slope_grid >= 15.0))
         & (slope_grid >= 9.0)
         & (slope_grid <= 32.0)
-        & (vals >= field_low + 0.015 * field_span)
-        & (vals <= field_low + 0.42 * field_span)
+        & (vals >= dry_low + 0.015 * dry_span)
+        & (vals <= dry_low + 0.42 * dry_span)
         & pad_ok
         & route_ok_boulder
     )
-    talus_mask &= talus_mask[::-1, ::-1]
+    if dry_mask is not None:
+        talus_mask &= dry_mask
+    talus_mask &= talus_mask[:, ::-1] if is_coast else talus_mask[::-1, ::-1]
     talus_cells = np.argwhere(talus_mask)
     if len(talus_cells) > 0:
         for idx in rng.permutation(len(talus_cells)):
@@ -525,30 +542,34 @@ def extra_rock_dressing(
             r, c = talus_cells[int(idx)]
             px = -half_w + (c + float(rng.random()) - 0.5) * cell_w
             py = -half_h + (r + float(rng.random()) - 0.5) * cell_h
+            mx, my = -px, mirror_y * py
             kind_id = "rock_large" if (len(pool_pairs) % 3 == 0) else "rock_medium"
             rk = kinds[kind_id]
             r_edge = edge_margin_fn(rk)
             if abs(px) > half_w - r_edge or abs(py) > half_h - r_edge:
                 continue
-            if hypot(2.0 * px, 2.0 * py) < 2.0 * float(rk.footprint_radius_hu):
+            if hypot(px - mx, py - my) < 2.0 * float(rk.footprint_radius_hu):
                 continue
-            s1, s2 = _local_slope(px, py), _local_slope(-px, -py)
+            if water_level_hu is not None and min(sample_z(px, py), sample_z(mx, my)) < float(water_level_hu) + 24.0:
+                continue
+            s1, s2 = _local_slope(px, py), _local_slope(mx, my)
             if min(s1, s2) < 8.5 or max(s1, s2) > float(rk.max_slope_degrees):
                 continue
             rad = float(rk.footprint_radius_hu) * (0.62 if kind_id == "rock_large" else 0.70)
-            if not (_free_rock(px, py, rad, kind_id) and _free_rock(-px, -py, rad, kind_id)):
+            if not (_free_rock(px, py, rad, kind_id) and _free_rock(mx, my, rad, kind_id)):
                 continue
             yaw = float(rng.random() * 360.0)
+            myaw = (180.0 - yaw) % 360.0 if is_coast else (yaw + 180.0) % 360.0
             var = int(rng.integers(0, 1 << 16))
             z_off = -float(rng.uniform(14.0, 32.0)) if kind_id == "rock_large" else -float(rng.uniform(6.0, 16.0))
             pool_pairs.append(
                 (
                     placement_cls(kind_id, var, px, py, yaw, "talus", z_offset_hu=z_off),
-                    placement_cls(kind_id, var, -px, -py, (yaw + 180.0) % 360.0, "talus", z_offset_hu=z_off),
+                    placement_cls(kind_id, var, mx, my, myaw, "talus", z_offset_hu=z_off),
                 )
             )
             _claim_rock(px, py, rad, kind_id)
-            _claim_rock(-px, -py, rad, kind_id)
+            _claim_rock(mx, my, rad, kind_id)
 
     if not pool_pairs:
         return []
@@ -614,6 +635,7 @@ def boost_local_route_props(
     field_low: float,
     field_span: float,
     max_props: int,
+    water_level_hu: float | None = None,
 ) -> None:
     """Add deterministic extra props around routes/junctions whose local multiplier exceeds 1.0."""
 
@@ -625,6 +647,11 @@ def boost_local_route_props(
     half_w = field.world_width_hu / 2.0
     half_h = field.world_height_hu / 2.0
     vals = np.asarray(field.values, dtype=np.float64)
+    is_coast = state.terrain_settings.style is TerrainStyle.COAST
+    mirror_y = 1.0 if is_coast else -1.0
+    dry_low = max(field_low, float(water_level_hu)) if water_level_hu is not None else field_low
+    dry_span = max(1.0, (field_low + field_span) - dry_low) if water_level_hu is not None else field_span
+    dry_mask = (vals >= float(water_level_hu) + 24.0) if water_level_hu is not None else None
     rng = _rng(int(state.seed) + int(seed_offset) * 7919, 983)
     hypot = math.hypot
 
@@ -666,60 +693,73 @@ def boost_local_route_props(
                 & (base_dist_all >= 1700.0)
                 & (route_edge_all >= 320.0 + 64.0)
             )
-            if field_span > 1.0:
-                eligible &= vals <= field_low + 0.50 * field_span
+            if dry_span > 1.0:
+                eligible &= vals <= dry_low + 0.50 * dry_span
+            if dry_mask is not None:
+                eligible &= dry_mask
         else:
+            # Keep boosted bushes strictly off drivable roadways (including cell-jitter margin) and above water.
+            jitter_margin = 0.5 * hypot(cell_w, cell_h)
             eligible = (
                 boosted
                 & (slope_grid <= 26.0)
                 & (other_pad_all >= 384.0)
                 & (base_dist_all >= 1700.0)
+                & (route_edge_all >= 24.0 + jitter_margin)
             )
             if centre_distance is not None:
-                eligible &= centre_distance >= 220.0
+                eligible &= centre_distance >= 320.0 + jitter_margin
+            if dry_mask is not None:
+                eligible &= dry_mask
 
-        # Symmetric pairs first so symmetric route/junction boosts produce exact point-symmetric props.
-        sym_mask = eligible & eligible[::-1, ::-1]
+        max_pool = LOCAL_BOOST_MAX_BUSH_PAIRS if family == "bush" else LOCAL_BOOST_MAX_PAIRS_PER_FAMILY
+
+        # Symmetric pairs first so symmetric route/junction boosts produce exact symmetric props.
+        sym_mask = eligible & (eligible[:, ::-1] if is_coast else eligible[::-1, ::-1])
         asym_mask = eligible & ~sym_mask
 
         sym_cells = np.argwhere(sym_mask)
         if len(sym_cells) > 0:
             pair_pool: list[tuple[object, object, float]] = []
             for idx in rng.permutation(len(sym_cells)):
-                if len(pair_pool) >= LOCAL_BOOST_MAX_PAIRS_PER_FAMILY:
+                if len(pair_pool) >= max_pool:
                     break
                 r, c = sym_cells[int(idx)]
                 px = -half_w + (c + float(rng.random()) - 0.5) * cell_w
                 py = -half_h + (r + float(rng.random()) - 0.5) * cell_h
+                mx, my = -px, mirror_y * py
                 kind_id = kind_cycle[len(pair_pool) % len(kind_cycle)]
                 k = kinds[kind_id]
                 e_m = edge_margin_fn(k)
                 if abs(px) > half_w - e_m or abs(py) > half_h - e_m:
                     continue
-                if hypot(2.0 * px, 2.0 * py) < 2.0 * float(k.footprint_radius_hu):
+                if hypot(px - mx, py - my) < 2.0 * float(k.footprint_radius_hu):
                     continue
-                s1, s2 = _local_slope(px, py), _local_slope(-px, -py)
+                if water_level_hu is not None and min(sample_z(px, py), sample_z(mx, my)) < float(water_level_hu) + 24.0:
+                    continue
+                s1, s2 = _local_slope(px, py), _local_slope(mx, my)
                 if max(s1, s2) > float(k.max_slope_degrees):
                     continue
                 if family == "rock" and min(s1, s2) < 8.5:
                     continue
-                rad = (0.58 * float(k.footprint_radius_hu)) if k.collides else 26.0
+                rad = (0.58 * float(k.footprint_radius_hu)) if k.collides else LOCAL_BOOST_BUSH_RADIUS_HU
                 check = free if family == "tree" else unoccupied
-                if not (check(px, py, rad, k.collides, kind_id) and check(-px, -py, rad, k.collides, kind_id)):
+                if not (check(px, py, rad, k.collides, kind_id) and check(mx, my, rad, k.collides, kind_id)):
                     continue
                 m_here = min(
                     mult_field.multiplier_at_family(px, py, family),
-                    mult_field.multiplier_at_family(-px, -py, family),
+                    mult_field.multiplier_at_family(mx, my, family),
                 )
                 if m_here <= 1.0 + 1e-6:
                     continue
                 yaw = float(rng.random() * 360.0)
+                myaw = (180.0 - yaw) % 360.0 if is_coast else (yaw + 180.0) % 360.0
                 var = int(rng.integers(0, 1 << 16))
                 z_off = -12.0 if family == "rock" else 0.0
                 pair_pool.append(
                     (
                         placement_cls(kind_id, var, px, py, yaw, "cover", z_offset_hu=z_off),
-                        placement_cls(kind_id, var, -px, -py, (yaw + 180.0) % 360.0, "cover", z_offset_hu=z_off),
+                        placement_cls(kind_id, var, mx, my, myaw, "cover", z_offset_hu=z_off),
                         m_here,
                     )
                 )
@@ -741,7 +781,7 @@ def boost_local_route_props(
                     frac = 1.0 - (0.55 ** max(0.0, m_here - 1.0))
                     if (pos + 0.5) / total < frac:
                         k = kinds[a.kind_id]
-                        rad = (0.58 * float(k.footprint_radius_hu)) if k.collides else 26.0
+                        rad = (0.58 * float(k.footprint_radius_hu)) if k.collides else LOCAL_BOOST_BUSH_RADIUS_HU
                         if unoccupied(a.x, a.y, rad, k.collides, a.kind_id) and unoccupied(
                             b.x, b.y, rad, k.collides, b.kind_id
                         ):
@@ -756,7 +796,7 @@ def boost_local_route_props(
             rng_asym = _rng(int(state.seed) + int(seed_offset) * 7919, 989)
             single_pool: list[tuple[object, float]] = []
             for idx in rng_asym.permutation(len(asym_cells)):
-                if len(single_pool) >= LOCAL_BOOST_MAX_PAIRS_PER_FAMILY:
+                if len(single_pool) >= max_pool:
                     break
                 r, c = asym_cells[int(idx)]
                 px = -half_w + (c + float(rng_asym.random()) - 0.5) * cell_w
@@ -766,10 +806,12 @@ def boost_local_route_props(
                 e_m = edge_margin_fn(k)
                 if abs(px) > half_w - e_m or abs(py) > half_h - e_m:
                     continue
+                if water_level_hu is not None and sample_z(px, py) < float(water_level_hu) + 24.0:
+                    continue
                 s1 = _local_slope(px, py)
                 if s1 > float(k.max_slope_degrees) or (family == "rock" and s1 < 8.5):
                     continue
-                rad = (0.58 * float(k.footprint_radius_hu)) if k.collides else 26.0
+                rad = (0.58 * float(k.footprint_radius_hu)) if k.collides else LOCAL_BOOST_BUSH_RADIUS_HU
                 check = free if family == "tree" else unoccupied
                 if not check(px, py, rad, k.collides, kind_id):
                     continue
@@ -798,7 +840,7 @@ def boost_local_route_props(
                     frac = 1.0 - (0.55 ** max(0.0, m_here - 1.0))
                     if (pos + 0.5) / total < frac:
                         k = kinds[p.kind_id]
-                        rad = (0.58 * float(k.footprint_radius_hu)) if k.collides else 26.0
+                        rad = (0.58 * float(k.footprint_radius_hu)) if k.collides else LOCAL_BOOST_BUSH_RADIUS_HU
                         if unoccupied(p.x, p.y, rad, k.collides, p.kind_id):
                             placed.append(p)
                             claim(p.x, p.y, rad, p.kind_id)

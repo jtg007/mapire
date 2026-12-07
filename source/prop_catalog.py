@@ -581,7 +581,29 @@ def resolve_prop_model(
 _COLLIDES = {kind.kind_id: kind.collides for kind in PROP_KINDS}
 _FOOTPRINT = {kind.kind_id: kind.footprint_radius_hu for kind in PROP_KINDS}
 SOLID_VPHYSICS = "6"
+SOLID_BBOX = "2"
 SOLID_NONE = "0"
+
+# Audited Empires VPK models that intentionally ship without a ``.phy`` VPhysics collision mesh.
+# Emitting ``solid "6"`` (SOLID_VPHYSICS) causes Source Engine console spam
+# ("SOLID_VPHYSICS static prop with no vphysics model!") and silently makes the prop non-solid.
+NO_VPHYSICS_PROP_MODELS: frozenset[str] = frozenset(
+    {
+        "models/common/props_foliage/lake/rockmedium_varc.mdl",
+        "models/common/props_foliage/lake/fence.mdl",
+    }
+)
+
+
+def solid_for_prop_model(model: str, collides: bool) -> str:
+    """Return the valid Source ``prop_static`` ``solid`` mode for ``model``."""
+
+    if not collides:
+        return SOLID_NONE
+    norm = model.strip().replace("\\", "/").lstrip("/").lower()
+    if norm in NO_VPHYSICS_PROP_MODELS:
+        return SOLID_BBOX
+    return SOLID_VPHYSICS
 
 
 def _local_gradient(field: HeightField, x: float, y: float) -> tuple[float, float]:
@@ -741,7 +763,7 @@ def build_prop_entities(
             ("origin", f"{format_float(placement.x)} {format_float(placement.y)} {format_float(z)}"),
             ("angles", f"{format_float(pitch)} {format_float(yaw)} {format_float(roll)}"),
             ("skin", str(int(entry.skin))),
-            ("solid", SOLID_VPHYSICS if _COLLIDES[placement.kind_id] else SOLID_NONE),
+            ("solid", solid_for_prop_model(entry.model, _COLLIDES[placement.kind_id])),
             ("disablevertexlighting", "0"),
         ]
         # Attach a compile-only info_lighting anchor (stripped at runtime, zero edict cost) for

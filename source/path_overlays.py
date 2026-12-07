@@ -23,6 +23,10 @@ TRACK_MATERIAL = COUNTRY_DIRT_TRACK_MATERIAL
 TRACK_V_RANGE = (0.5, 1.0)
 TRACK_REPEAT_U = (0.25, 0.75)
 TRACK_VISIBLE_WIDTH_FRACTION = 0.52  # median width at alpha >= 128 in the middle of the stamp
+# Shared organic road meander amplitude (HU) used identically by info_overlay tracks,
+# 2D/3D previews, and synchronized dirt-blend paths so roads stay inside narrow corridors
+# and never drift laterally from their underlying terrain blend.
+TRACK_OVERLAY_MEANDER_HU = 120.0
 MAX_OVERLAYS = 512
 OVERLAY_RESERVE = 32
 MAX_FACES_PER_OVERLAY = 64
@@ -215,7 +219,7 @@ def build_path_overlays(
     for line, line_lengths, line_counts in zip(lines, lengths, counts):
         sections = _cross_sections(
             line, line_lengths, line_counts, decal_width / 2.0,
-            seed=int(state.seed), meander_hu=215.0,
+            seed=int(state.seed), meander_hu=TRACK_OVERLAY_MEANDER_HU,
         )
         us = [0.0] + [TRACK_REPEAT_U[i % 2] for i in range(1, len(sections) - 1)] + [1.0]
         for (right0, left0), (right1, left1), start_u, end_u in zip(sections, sections[1:], us, us[1:]):

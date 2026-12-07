@@ -417,3 +417,87 @@ def test_ui_resource_pad_default_variation_rock_4x_and_selection_tuning() -> Non
     t3d.floor_spin.editingFinished.emit()
     assert ctrl.junction(j.junction_id).floor_undulation_hu == 240.0
     vp.close()
+
+
+def test_coast_rock_scaling_uses_x_mirror_and_boosted_bushes_stay_off_roadways() -> None:
+    """AP 7 DX9-HDR QA regressions: Coast rock_amount scales X-symmetrically above water,
+    and per-route bush boosts never spill onto drivable roadways or underwater."""
+
+    from core import ProjectState, TerrainVariation, UpdateRoute
+    from core.props import _water_level_hu
+
+    base_coast = ProjectState(
+        map_name="coast_qa_reg",
+        seed=20260702,
+        map_width_hu=22528.0,
+        map_height_hu=16384.0,
+        terrain_settings=TerrainSettings(
+            style=TerrainStyle.COAST,
+            terrain_height_hu=2100.0,
+            wall_shape=WallShape.CLIFF,
+            variation=TerrainVariation.ROUGH,
+            default_route_width_hu=920.0,
+            cover_density=2.4,
+            rock_amount=1.0,
+            floor_relief_hu=256.0,
+            floor_relief_wavelength_hu=4096.0,
+            smoothing_sigma_hu=140.0,
+            wall_erosion_hu=190.0,
+            wall_terrace_hu=260.0,
+        ),
+    )
+    coast_r1 = generate_random_layout(base_coast, seed=20260702)
+    terrain = generate_terrain(coast_r1)
+    field = terrain.heightfield
+    wl = _water_level_hu(coast_r1)
+    assert wl is not None
+
+    props_r1 = propose_props(coast_r1, field, PropSettings(density=1.0))
+    coast_r4 = replace(coast_r1, terrain_settings=replace(coast_r1.terrain_settings, rock_amount=4.0))
+    props_r4 = propose_props(coast_r4, field, PropSettings(density=1.0))
+
+    rocks_r1 = [p for p in props_r1 if p.kind_id in ROCK_KINDS]
+    rocks_r4 = [p for p in props_r4 if p.kind_id in ROCK_KINDS]
+    # Coast inland cliffs must now populate meaningfully at 1.0x and scale strongly at 4.0x.
+    assert len(rocks_r1) >= 16
+    assert len(rocks_r4) > len(rocks_r1) + 40
+    # Every Coast rock must sit dry above water.
+    for rock in rocks_r4:
+        assert field.sample_world(rock.x, rock.y) >= wl + 16.0
+
+    # Boost bushes + rocks on the first Coast route: added bushes must stay off the roadway & dry.
+    boosted_route = coast_r4.routes[0]
+    coast_boosted = UpdateRoute(
+        replace(boosted_route, prop_bush_multiplier=2.5, prop_rock_multiplier=2.5)
+    ).apply(coast_r4)
+    props_boosted = propose_props(coast_boosted, field, PropSettings(density=1.0))
+
+    base_keys = {(p.kind_id, round(p.x, 1), round(p.y, 1)) for p in props_r4}
+    added_bushes = [
+        p for p in props_boosted
+        if p.kind_id == "bush" and (p.kind_id, round(p.x, 1), round(p.y, 1)) not in base_keys
+    ]
+    assert added_bushes
+
+    def _dist_route(px: float, py: float, route: Route) -> float:
+        best = float("inf")
+        for a, b in zip(route.points, route.points[1:]):
+            dx, dy = b.x - a.x, b.y - a.y
+            seg2 = dx * dx + dy * dy
+            t = 0.0 if seg2 <= 1e-9 else max(0.0, min(1.0, ((px - a.x) * dx + (py - a.y) * dy) / seg2))
+            best = min(best, math.hypot(px - (a.x + t * dx), py - (a.y + t * dy)))
+        return best
+
+    # Every boosted bush must stay strictly dry and clear of the central tank lane,
+    # and the total count of cover bushes overlapping any route shoulder must stay tiny
+    # (before the AP 7 fix, boost_local_route_props dumped ~39 bushes directly onto Coast roads).
+    cover_on_shoulder = 0
+    for bush in added_bushes:
+        assert field.sample_world(bush.x, bush.y) >= wl + 16.0
+        if bush.zone == "cover":
+            min_edge = min(_dist_route(bush.x, bush.y, r) - r.width_hu * 0.5 for r in coast_boosted.routes)
+            min_centre = min(_dist_route(bush.x, bush.y, r) for r in coast_boosted.routes)
+            assert min_centre >= 256.0
+            if min_edge < 0.0:
+                cover_on_shoulder += 1
+    assert cover_on_shoulder <= 2

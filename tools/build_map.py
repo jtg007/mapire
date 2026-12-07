@@ -34,6 +34,7 @@ from source.compiler import (  # noqa: E402
 )
 from core import ReplaceTerrain, generate_terrain, load_project  # noqa: E402
 from source import EmpiresStarterProfile, build_empires_starter_document, write_vmf_file  # noqa: E402
+from source.cubemaps import inject_fallback_cubemaps_into_bsp  # noqa: E402
 from source.deployment import DeployRequest, deploy_map  # noqa: E402
 from source.material_catalog import MaterialCatalog  # noqa: E402
 from source.minimap_overview import write_overview_assets  # noqa: E402
@@ -219,6 +220,19 @@ def main(argv: list[str] | None = None) -> int:
         summary["pakfile"] = pak.to_dict()
         if not pak.success:
             return _finish(summary, False, 1)
+        if exported and getattr(exported[0], "auto_cubemaps_enabled", True):
+            resolved_profile = (
+                profile_override
+                if profile_override is not None
+                else starter_profile_for_state(exported[0], args.props)
+            )
+            seeded = inject_fallback_cubemaps_into_bsp(
+                light.output_bsp_path,
+                map_name=args.map_name,
+                fog_color=resolved_profile.fog_color,
+                overwrite_existing=False,
+            )
+            summary["fallback_cubemaps_seeded"] = len(seeded)
 
     if not args.no_deploy:
         if args.server is None:

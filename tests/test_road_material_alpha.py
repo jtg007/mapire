@@ -327,3 +327,87 @@ def test_canyon_example_starter_export_preserves_cliff_rock_beside_roads() -> No
                 assert raw_alphas is not None
                 clobbered = (slopes >= 34.0) & (raw_alphas >= 64) & (alphas == 0)
                 assert not np.any(clobbered), "steep cliff rock vertex was clobbered to grass alpha=0"
+
+
+def test_dual_blend_path_seam_feathers_smoothly_and_tracks_lock_to_meander() -> None:
+    """AP 7 road-quality regressions:
+    1) _stitch_dual_blend_seams feathers path tiles across rings d=0,1,2 (no ruler-straight cutoff).
+    2) Default track-overlay mode keeps dirt aprons at bases without breaking roads across tiles.
+    3) Expert mode route_path_width_hu > 0 locks 1:1 to track_polylines meander and preserves Coast beaches.
+    """
+
+    from dataclasses import replace
+
+    from core import TerrainSettings, TerrainStyle, generate_terrain, load_project
+    from core.track_geometry import meander_polyline, track_polylines
+    from source.displacement.builder import DisplacementTile
+    from source.empires_starter import DEFAULT_EMPIRES_STARTER_PROFILE, starter_surface
+    from source.export import _stitch_dual_blend_seams
+    from source.path_overlays import TRACK_OVERLAY_MEANDER_HU, TRACK_VISIBLE_WIDTH_FRACTION
+
+    # 1) Multi-ring smooth feathering on a power-3 (9x9) path tile bordering a rock tile on its west edge.
+    flat_z = np.zeros((9, 9), dtype=np.float64)
+    full_alpha = np.full((9, 9), 200, dtype=np.int32)
+    rock_tile = DisplacementTile(0, 0, 0.0, 1024.0, 0.0, 1024.0, 3, flat_z, np.zeros((9, 9), dtype=np.int32))
+    path_tile = DisplacementTile(1, 0, 1024.0, 2048.0, 0.0, 1024.0, 3, flat_z, full_alpha)
+    stitched = _stitch_dual_blend_seams(
+        [rock_tile, path_tile],
+        ["tg/rock_grass", "tg/dirt_grass"],
+        path_material="tg/dirt_grass",
+    )
+    pa = np.asarray(stitched[1].alpha_0_255)
+    assert int(pa[4, 0]) == 0
+    assert 50 <= int(pa[4, 1]) <= 90
+    assert 120 <= int(pa[4, 2]) <= 165
+    assert int(pa[4, 3]) == 200
+
+    # 2) Default Canyon (route_path_width_hu=0, route_track_width_hu>0): base aprons active, no road tile breaks.
+    example = Path(__file__).resolve().parents[1] / "examples" / "canyon_paths.project.json"
+    base_state = load_project(example)
+    terrain = generate_terrain(base_state)
+    committed = replace(base_state, terrain_result=terrain)
+    surf_default = starter_surface(committed, terrain.heightfield, DEFAULT_EMPIRES_STARTER_PROFILE)
+    assert surf_default.path_alpha_mask is not None
+    assert committed.be_base is not None
+    assert surf_default.path_alpha_mask.sample_world(committed.be_base.x, committed.be_base.y) >= 0.55
+    # Map center far from bases has zero displacement dirt bed when route_path_width_hu == 0.
+    assert surf_default.path_alpha_mask.sample_world(0.0, 0.0) <= 0.05
+
+    # 3) Expert Mode route_path_width_hu > 0 locks its centerline to the meandered overlay polyline.
+    expert_state = replace(
+        committed,
+        terrain_settings=replace(committed.terrain_settings, route_path_width_hu=384.0, route_track_width_hu=384.0),
+    )
+    surf_expert = starter_surface(expert_state, terrain.heightfield, DEFAULT_EMPIRES_STARTER_PROFILE)
+    assert surf_expert.path_alpha_mask is not None
+    half_decal = (384.0 / TRACK_VISIBLE_WIDTH_FRACTION) / 2.0
+    amp = min(TRACK_OVERLAY_MEANDER_HU, half_decal * 0.65)
+    lines = track_polylines(expert_state, clearance_hu=384.0 * 0.4)
+    checked = 0
+    for line in lines:
+        bent = meander_polyline(line, amplitude_hu=amp, seed=int(expert_state.seed))
+        for px, py in bent[1:-1]:
+            if abs(px) < terrain.heightfield.world_width_hu * 0.45 and abs(py) < terrain.heightfield.world_height_hu * 0.45:
+                val = surf_expert.path_alpha_mask.sample_world(px, py)
+                assert val >= 0.35, f"meandered overlay point ({px:.0f},{py:.0f}) missed dirt blend ({val:.2f})"
+                checked += 1
+    assert checked > 0
+
+    # 4) Coast with Expert Mode route_path_width_hu > 0 preserves shoreline beaches too.
+    coast_state = replace(
+        committed,
+        terrain_result=None,
+        terrain_settings=replace(
+            committed.terrain_settings,
+            style=TerrainStyle.COAST,
+            route_path_width_hu=384.0,
+        ),
+    )
+    coast_terrain = generate_terrain(coast_state)
+    coast_surf = starter_surface(replace(coast_state, terrain_result=coast_terrain), coast_terrain.heightfield, DEFAULT_EMPIRES_STARTER_PROFILE)
+    assert coast_surf.path_alpha_mask is not None and coast_terrain.water_level_hu is not None
+    vals = np.asarray(coast_terrain.heightfield.values, dtype=np.float64)
+    wl = float(coast_terrain.water_level_hu)
+    beach_cells = (vals >= wl - 16.0) & (vals <= wl + 28.0)
+    assert np.any(beach_cells)
+    assert float(np.asarray(coast_surf.path_alpha_mask.values)[beach_cells].max()) >= 0.40

@@ -595,15 +595,44 @@ def _stitch_dual_blend_seams(
         # Preserve steep rock cliff vertices on non-path (rock-blend) tiles so canyon walls
         # bordering a road/path tile never get forced to alpha=0 (stretched green grass).
         is_path_tile = path_material is not None and mat == path_material
-        if not is_path_tile:
+        if is_path_tile:
+            # Smoothly feather path-tile alpha away from any differing neighbor edge/corner
+            # (d=0 -> 0.0, d=1 -> *0.35, d=2 -> *0.72 on power >= 3) so dual-blend tile
+            # transitions never produce a ruler-straight cutoff line across roads or beaches.
+            rows_n, cols_n = arr.shape
+            dist = np.full((rows_n, cols_n), 99, dtype=np.int32)
+            rr = np.arange(rows_n, dtype=np.int32)[:, None]
+            cc = np.arange(cols_n, dtype=np.int32)[None, :]
+            if diff_w:
+                dist = np.minimum(dist, cc)
+            if diff_e:
+                dist = np.minimum(dist, (cols_n - 1) - cc)
+            if diff_s:
+                dist = np.minimum(dist, rr)
+            if diff_n:
+                dist = np.minimum(dist, (rows_n - 1) - rr)
+            if diff_sw:
+                dist = np.minimum(dist, np.maximum(rr, cc))
+            if diff_se:
+                dist = np.minimum(dist, np.maximum(rr, (cols_n - 1) - cc))
+            if diff_nw:
+                dist = np.minimum(dist, np.maximum((rows_n - 1) - rr, cc))
+            if diff_ne:
+                dist = np.minimum(dist, np.maximum((rows_n - 1) - rr, (cols_n - 1) - cc))
+            scale = np.ones((rows_n, cols_n), dtype=np.float64)
+            scale[dist == 0] = 0.0
+            scale[dist == 1] = 0.35
+            if min(rows_n, cols_n) >= 9:
+                scale[dist == 2] = 0.72
+            arr = np.rint(arr.astype(np.float64) * scale).astype(arr.dtype)
+        else:
             # When path_material is explicitly known, guard any rock boundary vertex whose shared
             # or local slope is a steep cliff; in bare 2-arg calls, guard tiles whose own slope
             # at that vertex is a steep cliff so flat neighbor path tiles still stitch to 0.
             check_slopes = slopes_by_xy[(tx, ty)] if path_material is not None else own_slopes_by_xy[(tx, ty)]
             steep_rock = (check_slopes >= cliff_thresh) & (arr >= 64)
             boundary &= ~steep_rock
-
-        arr[boundary] = 0
+            arr[boundary] = 0
         stitched.append(replace(tile, alpha_0_255=arr))
     return stitched
 

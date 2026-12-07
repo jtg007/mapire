@@ -121,7 +121,15 @@ def test_solid_props_stand_on_gentle_ground(world) -> None:
 
 
 def test_prop_static_export_uses_catalog_models_solidity_and_ground_height(world) -> None:
-    from source.prop_catalog import PROP_MODELS, SOLID_NONE, SOLID_VPHYSICS, build_prop_entities, prop_model_names
+    from source.prop_catalog import (
+        PROP_MODELS,
+        SOLID_BBOX,
+        SOLID_NONE,
+        SOLID_VPHYSICS,
+        build_prop_entities,
+        prop_model_names,
+        solid_for_prop_model,
+    )
     from source.vmf.ids import DeterministicIdAllocator
 
     state, field = world
@@ -135,7 +143,13 @@ def test_prop_static_export_uses_catalog_models_solidity_and_ground_height(world
     for placement, entity in zip(props, prop_entities, strict=True):
         values = dict(entity.properties)
         assert values["model"] in allowed
-        assert values["solid"] == (SOLID_VPHYSICS if KINDS[placement.kind_id].collides else SOLID_NONE)
+        assert values["solid"] == solid_for_prop_model(values["model"], KINDS[placement.kind_id].collides)
+        if values["model"].lower().endswith("rockmedium_varc.mdl"):
+            assert values["solid"] == SOLID_BBOX
+        elif KINDS[placement.kind_id].collides:
+            assert values["solid"] == SOLID_VPHYSICS
+        else:
+            assert values["solid"] == SOLID_NONE
         z = float(values["origin"].split()[2])
         ground = field.sample_world(placement.x, placement.y)
         assert abs(z - ground) < 200.0  # offsets and slope sink are small

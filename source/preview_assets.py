@@ -33,6 +33,7 @@ from .empires_starter import EmpiresStarterProfile, StarterSurface, effective_tr
 from .material_catalog import MaterialCatalog, read_vpk_directory
 from .path_overlays import (
     TRACK_MATERIAL,
+    TRACK_OVERLAY_MEANDER_HU,
     TRACK_REPEAT_U,
     TRACK_V_RANGE,
     TRACK_VISIBLE_WIDTH_FRACTION,
@@ -390,7 +391,7 @@ def _compute_track_overlay_rgba(
     if not raw_lines:
         return out
     lines = tuple(
-        meander_polyline(line, amplitude_hu=min(215.0, half * 0.65), seed=int(state.seed))
+        meander_polyline(line, amplitude_hu=min(TRACK_OVERLAY_MEANDER_HU, half * 0.65), seed=int(state.seed))
         for line in raw_lines
     )
 

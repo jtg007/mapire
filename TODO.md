@@ -155,23 +155,27 @@ Dieses Dokument organisiert alle offenen Punkte aus dem Community-Feedback (**Xi
 
 ---
 
-### AP 6 — „Coast House“-Prefab / Hütten-Set *(unabhängig von AP 1–5)*
+### AP 7 — Gebündeltes Ingame-QA-Gate (DX9 HDR) *(vorgezogen vor Blender & AP 6 — ABGESCHLOSSEN, 2152 passed, 4 skipped)*
+
+* **Aufgaben:**
+  * [x] **Sequenzieller Wine/Gamescope-`FINAL_HDR`-Compile- & In-Game-Check (`tools/capture_map_views.py`):**
+    * **Expertenmodus** (UI-`FIELDS_WITHOUT_EFFECT`-Ausblendung + reale `FINAL_HDR`-Kompilierung auf `tg_ap7_canyon_expert` & `tg_ap7_coast_maxrock`), **Kategorie-Props** (alle 5 Kategorien inkl. `rockcliff_cluster02a` mit sicherem `skin=2`, Palmen/Farne/Granit auf Coast), **hochskaliertes `rock_amount` bis `4.0×`**, **Pro-Route-/Junction-Tuning** (begrünte Hauptroute vs. baumfreie Felsflanke), **`resource_pad_radius_hu`** (`440 HU` / `360 HU`), **`SculptFalloff`** und **`Preview = Export`** (0 Abweichungen) in Empires DX9 HDR visuell abgenommen (`0.0%` / `0.002%` Zero-HDR-Samples, `physics 0.7%–0.8%`, `LUMP_PHYSDISP` aktiv, `fog_sync=True`, `farz=49152`, `pak_missing=0`).
+    * **Im realen Ingame-Audit gefundene & behobene Bugs:**
+      * `source/prop_catalog.py` (`SOLID_BBOX`, `NO_VPHYSICS_PROP_MODELS`, `solid_for_prop_model`) & `source/environment_dressing.py`: `rockmedium_varc.mdl` exportiert `SOLID_BBOX` (`"2"`) und `lake/fence.mdl` `SOLID_NONE` (`"0"`) statt `SOLID_VPHYSICS` ohne `.phy` → **0** `SOLID_VPHYSICS`-Engine-Fehler im Client-Log.
+      * `core/props.py` (`_cliff_and_talus_rock_dressing`) & `core/prop_tuning.py` (`extra_rock_dressing`, `boost_local_route_props`): X-Spiegelung (`[:, ::-1]` / `(-x, +y)`) + Wasser-Guard (`water_level_hu + 24 HU`) auf `Coast` (`1.0× → 4.0×` skaliert jetzt von `31` auf `101–115` trockene Küstenfelsen), und geboostete Büsche halten Abstand von Fahrbahnen (`route_edge_all >= 24 + jitter_margin`, `84 HU` Abstand).
+      * `tools/build_map.py`: `inject_fallback_cubemaps_into_bsp` analog zu `ui/compile_worker.py` ergänzt → **0** `Couldn't get HDR` / `defaultcubemap`-Meldungen im Client-Log (`24` / `32` Offline-Fallback-Cubemaps eingepackt).
+      * **Straßen- & Dual-Blend-Qualität (`source/path_overlays.py`, `source/displacement/alpha.py`, `source/empires_starter.py`, `source/export.py`, `source/texture_synthesis.py`, `source/preview_assets.py`, `source/terrain_appearance.py`):** gemeinsamer `TRACK_OVERLAY_MEANDER_HU = 120 HU` + 1:1-`explicit_polylines`-Sperre zwischen Overlay und optionalem `route_path_width_hu` (kein seitlicher Versatz), kein redundantes Displacement-`track_bed` mehr im Standard-Overlay-Modus (keine Kachel-Abbrüche an Felswänden), Multi-Ring-Kachel-Ausblenden in `_stitch_dual_blend_seams` (`d=0/1/2`), Erhalt der `Coast`-Strände (`beach_sand_mask`) bei `route_path_width_hu > 0` sowie Farbabgleich `earth_v3` → `earth_v4` (`tint=(1.68, 1.76, 2.05)`, warmes Lehmbraun passend zu `country_dirt_track`).
+  * [ ] Optional auf dem finalen Stand (nach Blender-Prefabs & AP 6 Coast House): Bot-Match / `check_nav` sowie gezielte Prefab-DX9-HDR-Nachprüfung ausführen.
+
+---
+
+### AP 6 — „Coast House“-Prefab / Hütten-Set *(nach Blender ↔ Mapire Bridge + Blender MCP)*
 
 * **Owned Files:** `core/structures_buildings.py` *(neu, da `core/structures.py` bereits 922 Z. hat)*, `core/structures.py`, `core/structure_collision.py`, `source/structures_vmf.py`, `source/minimap_overview.py`, `ui/structure_tool.py`, zugehörige Tests (`tests/test_coast_house.py`).
 * **Aufgaben:**
   * [ ] **„Coast House“ als Option fürs Canyon-/Coast-Biom *(Asset-Hinweis)*:**
-    * *Befund aus den Empires-VPKs & `emp_coast.bsp`:* Es existiert kein einzelnes fertiges `coast_house.mdl`; die Küstenhäuser auf `emp_coast` bestehen aus Brush-Geometrie + einzelnen HL2-Fensterprops (`woodwall030b_window03a.mdl` u. a.), während `models_dir.vpk` modulare Holzhütten-Teile (`models/common/props_foliage/lake/cabin_*` + `roof_*`) enthält.
-    * [ ] Parametrisches `func_detail`-**Coast-House-Prefab** im `emp_coast`-Stil und/oder zusammengesetztes `lake/cabin_*`-Hütten-Set als platzierbare Option ergänzen (inkl. Playtest-/Rush-Kollision, 3D-Vorschau, Minimap & VMF-Export).
-
----
-
-### AP 7 — Gebündeltes Ingame-QA-Gate (DX9 HDR) *(nach AP 4 & AP 6)*
-
-* **Aufgaben:**
-  * [ ] **Ein** sequenzieller Wine/Gamescope-Compile- & In-Game-Check (`tools/capture_map_views.py`):
-    * Expertenmodus im Spiel prüfen (offener Punkt aus `HANDOFF.md` Abschnitt 4).
-    * Coast House, Kategorie-Props, hochskaliertes `rock_amount` und Pro-Route-Tuning in Empires DX9 HDR visuell abnehmen.
-  * [ ] Optional auf dem finalen Stand: Bot-Match / `check_nav` ausführen.
+    * *Befund aus den Empires-VPKs & `emp_coast.bsp`:* Es existiert kein einzelnes fertiges `coast_house.mdl`; die Küstenhäuser auf `emp_coast` bestehen aus Brush-Geometrie + einzelnen HL2-Fensterprops (`woodwall030b_window03a.mdl` u. a.), während `models_dir.vpk` modulare Holzhütten-Teile (`models/common/props_foliage/lake/cabin_*` + `roof_*`) enthält — ideal als erstes echtes Blender-MCP-Prefab nach Aufbau der Blender-Bridge.
+    * [ ] Echtes Blender-`.mdl`-**Coast-House-Prefab** (und/oder parametrisches `func_detail`-/`lake/cabin_*`-Hütten-Set) als platzierbare Option ergänzen (inkl. Playtest-/Rush-Kollision, 3D-Vorschau, Minimap, VMF-Export & DX9-HDR-Abnahme).
 
 ---
 

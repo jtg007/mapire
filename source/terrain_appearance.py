@@ -40,6 +40,7 @@ from .empires_starter import DEFAULT_EMPIRES_STARTER_PROFILE, EmpiresStarterProf
 from .material_catalog import MaterialCatalog, MaterialCatalogError
 from .path_overlays import (
     TRACK_MATERIAL,
+    TRACK_OVERLAY_MEANDER_HU,
     TRACK_REPEAT_U,
     TRACK_V_RANGE,
     TRACK_VISIBLE_WIDTH_FRACTION,
@@ -705,7 +706,7 @@ def _paint_tracks(colour, state, textures, px_hu, xs, ys, width_hu, *, main_only
     if not raw_lines:
         return
     lines = tuple(
-        meander_polyline(line, amplitude_hu=min(215.0, half * 0.65), seed=int(state.seed))
+        meander_polyline(line, amplitude_hu=min(TRACK_OVERLAY_MEANDER_HU, half * 0.65), seed=int(state.seed))
         for line in raw_lines
     )
     texture = textures.texture(track_material, _mip_budget(texture_probe.full_width, decal_width / px_hu))

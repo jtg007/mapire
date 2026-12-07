@@ -1449,6 +1449,7 @@ def propose_props(
             field_span=field_span,
             max_add=MAX_PROPS - len(placed),
             mult_field=mult_field,
+            water_level_hu=_water_level_hu(state),
         )
         if extra_rocks:
             placed.extend(extra_rocks)
@@ -1502,6 +1503,7 @@ def propose_props(
             field_low=field_low,
             field_span=field_span,
             max_props=MAX_PROPS,
+            water_level_hu=_water_level_hu(state),
         )
     if state.be_base is not None and state.nf_base is not None and state.routes:
         from .analysis.footprints import FootprintContext
@@ -1560,6 +1562,12 @@ def _cliff_and_talus_rock_dressing(
     half_h = field.world_height_hu / 2.0
     kinds = _KIND_BY_ID
     vals = np.asarray(field.values, dtype=np.float64)
+    is_coast = state.terrain_settings.style is TerrainStyle.COAST
+    mirror_y = 1.0 if is_coast else -1.0
+    water_level_hu = _water_level_hu(state)
+    dry_low = max(field_low, float(water_level_hu)) if water_level_hu is not None else field_low
+    dry_span = max(1.0, (field_low + field_span) - dry_low) if water_level_hu is not None else field_span
+    dry_mask = (vals >= float(water_level_hu) + 24.0) if water_level_hu is not None else None
 
     xs = np.linspace(-half_w, half_w, cols)
     ys = np.linspace(-half_h, half_h, rows)
@@ -1585,13 +1593,15 @@ def _cliff_and_talus_rock_dressing(
     cliff_nose_mask = (
         (slope_grid >= max(CLIFF_MIN_SLOPE_DEGREES + 2.0, 26.0))
         & (slope_grid <= CLIFF_MAX_SLOPE_DEGREES)
-        & (vals >= field_low + 0.03 * field_span)
-        & (vals <= field_low + CLIFF_BENCH_MAX_HEIGHT_FRACTION * field_span)
+        & (vals >= dry_low + 0.03 * dry_span)
+        & (vals <= dry_low + CLIFF_BENCH_MAX_HEIGHT_FRACTION * dry_span)
         & (pad_all >= PAD_CLEARANCE_HU + CLIFF_ROCK_WALL_DEPTH_HU)
         & (base_dist_all >= BASE_RIM_INNER_HU)
         & route_ok_cliff
     )
-    cliff_nose_mask &= cliff_nose_mask[::-1, ::-1]
+    if dry_mask is not None:
+        cliff_nose_mask &= dry_mask
+    cliff_nose_mask &= cliff_nose_mask[:, ::-1] if is_coast else cliff_nose_mask[::-1, ::-1]
     nose_cells = np.argwhere(cliff_nose_mask)
     if len(nose_cells) > 0:
         # Prioritize outward-protruding cliff noses (higher convexity + rocky mid-flank slope).
@@ -1611,23 +1621,26 @@ def _cliff_and_talus_rock_dressing(
             r, c = nose_cells[int(idx)]
             px = -half_w + c * cell_w
             py = -half_h + r * cell_h
+            mx, my = -px, mirror_y * py
             if abs(px) > half_w - cliff_edge_m or abs(py) > half_h - cliff_edge_m:
                 continue
-            if math.hypot(2.0 * px, 2.0 * py) < 2.0 * cliff_kind.footprint_radius_hu:
+            if math.hypot(px - mx, py - my) < 2.0 * cliff_kind.footprint_radius_hu:
+                continue
+            if water_level_hu is not None and min(sample_z(px, py), sample_z(mx, my)) < float(water_level_hu) + 24.0:
                 continue
             if any(
-                min(math.hypot(px - ox, py - oy), math.hypot(-px - ox, -py - oy)) < CLIFF_NOSE_MIN_GAP_HU
+                min(math.hypot(px - ox, py - oy), math.hypot(mx - ox, my - oy)) < CLIFF_NOSE_MIN_GAP_HU
                 for ox, oy in nose_anchors
             ):
                 continue
             if not (
-                _cliff_rock_has_ground_contact(field, px, py, field_low, field_span, _sample=sample_z)
-                and _cliff_rock_has_ground_contact(field, -px, -py, field_low, field_span, _sample=sample_z)
+                _cliff_rock_has_ground_contact(field, px, py, dry_low, dry_span, _sample=sample_z)
+                and _cliff_rock_has_ground_contact(field, mx, my, dry_low, dry_span, _sample=sample_z)
             ):
                 continue
             if not (
                 free(px, py, cliff_kind.footprint_radius_hu, True, "cliff_rock")
-                and free(-px, -py, cliff_kind.footprint_radius_hu, True, "cliff_rock")
+                and free(mx, my, cliff_kind.footprint_radius_hu, True, "cliff_rock")
             ):
                 continue
             gx_n = (sample_z(min(px + 112.0, half_w), py) - sample_z(max(px - 112.0, -half_w), py)) / 224.0
@@ -1636,12 +1649,13 @@ def _cliff_and_talus_rock_dressing(
                 yaw = (math.degrees(math.atan2(-gy_n, -gx_n)) + float(rng.uniform(-24.0, 24.0))) % 360.0
             else:
                 yaw = float(rng.random() * 360.0)
+            myaw = (180.0 - yaw) % 360.0 if is_coast else (yaw + 180.0) % 360.0
             variant = int(rng.integers(0, 1 << 16))
             z_sink = -float(rng.uniform(8.0, 20.0))
             placed.append(PropPlacement("cliff_rock", variant, px, py, yaw, "cliff", z_offset_hu=z_sink))
-            placed.append(PropPlacement("cliff_rock", variant, -px, -py, (yaw + 180.0) % 360.0, "cliff", z_offset_hu=z_sink))
+            placed.append(PropPlacement("cliff_rock", variant, mx, my, myaw, "cliff", z_offset_hu=z_sink))
             claim(px, py, cliff_kind.footprint_radius_hu, "cliff_rock")
-            claim(-px, -py, cliff_kind.footprint_radius_hu, "cliff_rock")
+            claim(mx, my, cliff_kind.footprint_radius_hu, "cliff_rock")
             nose_anchors.append((px, py))
 
     # 2. Grounded talus & scree boulder clusters STRICTLY along immediate steep cliff wall feet
@@ -1658,13 +1672,15 @@ def _cliff_and_talus_rock_dressing(
 
     talus_foot = (
         wall_proximity
-        & (vals >= field_low + 0.015 * field_span)
-        & (vals <= field_low + 0.28 * field_span)
+        & (vals >= dry_low + 0.015 * dry_span)
+        & (vals <= dry_low + 0.28 * dry_span)
         & (slope_grid >= 10.0)
         & (slope_grid <= 30.0)
     )
+    if dry_mask is not None:
+        talus_foot &= dry_mask
     talus_mask = talus_foot & pad_ok & route_ok_rock
-    talus_mask &= talus_mask[::-1, ::-1]
+    talus_mask &= talus_mask[:, ::-1] if is_coast else talus_mask[::-1, ::-1]
     talus_cells = np.argwhere(talus_mask)
     if len(talus_cells) == 0 or len(placed) + 2 > max_budget:
         return
@@ -1691,17 +1707,21 @@ def _cliff_and_talus_rock_dressing(
         rr = int(round((py + half_h) / cell_h))
         if not (0 <= rr < rows and 0 <= cc < cols):
             return False
-        sym_r, sym_c = rows - 1 - rr, cols - 1 - cc
+        sym_r = rr if is_coast else rows - 1 - rr
+        sym_c = cols - 1 - cc
+        mx, my = -px, mirror_y * py
+        if water_level_hu is not None and min(sample_z(px, py), sample_z(mx, my)) < float(water_level_hu) + 24.0:
+            return False
         if not (pad_ok[rr, cc] and pad_ok[sym_r, sym_c]):
             return False
         if kind.kind_id in ROCK_KINDS:
             if not (wall_proximity[rr, cc] and wall_proximity[sym_r, sym_c]):
                 return False
-            if min(_local_slope(px, py), _local_slope(-px, -py)) < 8.5:
+            if min(_local_slope(px, py), _local_slope(mx, my)) < 8.5:
                 return False
         if kind.collides and min(route_edge_all[rr, cc], route_edge_all[sym_r, sym_c]) < SOLID_ROUTE_CLEARANCE_HU + 48.0:
             return False
-        return max(_local_slope(px, py), _local_slope(-px, -py)) <= kind.max_slope_degrees
+        return max(_local_slope(px, py), _local_slope(mx, my)) <= kind.max_slope_degrees
 
     for idx in talus_order:
         if len(talus_anchors) >= talus_target or len(placed) + 2 > max_budget:
@@ -1709,28 +1729,30 @@ def _cliff_and_talus_rock_dressing(
         r, c = talus_cells[int(idx)]
         ax = -half_w + c * cell_w
         ay = -half_h + r * cell_h
+        max_x, max_y = -ax, mirror_y * ay
         if any(
-            min(math.hypot(ax - ox, ay - oy), math.hypot(-ax - ox, -ay - oy)) < TALUS_CLUSTER_MIN_GAP_HU
+            min(math.hypot(ax - ox, ay - oy), math.hypot(max_x - ox, max_y - oy)) < TALUS_CLUSTER_MIN_GAP_HU
             for ox, oy in talus_anchors
         ):
             continue
         anchor_k = kinds["rock_large"]
-        if math.hypot(2.0 * ax, 2.0 * ay) < 2.0 * anchor_k.footprint_radius_hu:
+        if math.hypot(ax - max_x, ay - max_y) < 2.0 * anchor_k.footprint_radius_hu:
             continue
         if not _talus_site_ok(ax, ay, anchor_k):
             continue
         if not (
             free(ax, ay, anchor_k.footprint_radius_hu, True, "rock_large")
-            and free(-ax, -ay, anchor_k.footprint_radius_hu, True, "rock_large")
+            and free(max_x, max_y, anchor_k.footprint_radius_hu, True, "rock_large")
         ):
             continue
         yaw = float(rng.random() * 360.0)
+        myaw = (180.0 - yaw) % 360.0 if is_coast else (yaw + 180.0) % 360.0
         variant = int(rng.integers(0, 1 << 16))
         z_off = -float(rng.uniform(22.0, 42.0))
         placed.append(PropPlacement("rock_large", variant, ax, ay, yaw, "talus", z_offset_hu=z_off))
-        placed.append(PropPlacement("rock_large", variant, -ax, -ay, (yaw + 180.0) % 360.0, "talus", z_offset_hu=z_off))
+        placed.append(PropPlacement("rock_large", variant, max_x, max_y, myaw, "talus", z_offset_hu=z_off))
         claim(ax, ay, anchor_k.footprint_radius_hu, "rock_large")
-        claim(-ax, -ay, anchor_k.footprint_radius_hu, "rock_large")
+        claim(max_x, max_y, anchor_k.footprint_radius_hu, "rock_large")
         talus_anchors.append((ax, ay))
 
         # Satellite scree boulders & hardy scrub around the talus anchor (full solid footprint clearance).
@@ -1749,20 +1771,22 @@ def _cliff_and_talus_rock_dressing(
             dist = float(rng.uniform(r_lo, r_hi))
             sx = ax + dist * math.cos(ang)
             sy = ay + dist * math.sin(ang)
-            if math.hypot(2.0 * sx, 2.0 * sy) < 2.0 * sk.footprint_radius_hu:
+            msx, msy = -sx, mirror_y * sy
+            if math.hypot(sx - msx, sy - msy) < 2.0 * sk.footprint_radius_hu:
                 continue
             if not _talus_site_ok(sx, sy, sk):
                 continue
             rad = sk.footprint_radius_hu if sk.collides else 30.0
-            if not (free(sx, sy, rad, sk.collides, s_kind_id) and free(-sx, -sy, rad, sk.collides, s_kind_id)):
+            if not (free(sx, sy, rad, sk.collides, s_kind_id) and free(msx, msy, rad, sk.collides, s_kind_id)):
                 continue
             syaw = float(rng.random() * 360.0)
+            msyaw = (180.0 - syaw) % 360.0 if is_coast else (syaw + 180.0) % 360.0
             svar = int(rng.integers(0, 1 << 16))
             sz_off = -float(rng.uniform(10.0, 24.0)) if s_kind_id == "rock_medium" else 0.0
             placed.append(PropPlacement(s_kind_id, svar, sx, sy, syaw, "talus", z_offset_hu=sz_off))
-            placed.append(PropPlacement(s_kind_id, svar, -sx, -sy, (syaw + 180.0) % 360.0, "talus", z_offset_hu=sz_off))
+            placed.append(PropPlacement(s_kind_id, svar, msx, msy, msyaw, "talus", z_offset_hu=sz_off))
             claim(sx, sy, rad, s_kind_id)
-            claim(-sx, -sy, rad, s_kind_id)
+            claim(msx, msy, rad, s_kind_id)
 
 
 def _forest_cluster_props(
