@@ -7,23 +7,24 @@ Mapire is structured into four strictly separated layers so domain logic stays f
 ## Layer Architecture
 
 ```text
-core/       Pure-Python domain model — zero Qt, zero Steam/Wine/Empires paths, zero VMF strings
-source/     Source Engine translation layer — VMF I/O, displacements, water, VTF/MDL readers, compiler, pakfile
-ui/         PySide6 desktop adapter — mutates core exclusively via atomic commands; no hidden widget state
-tools/      Standalone CLI & verification scripts — never imported by core/, source/, or ui/
+core/       Pure-Python domain model — zero Qt, zero OpenGL, zero Steam/Wine/Empires paths, zero VMF strings, zero tools imports
+source/     Source Engine translation layer — VMF I/O, displacements, water, VTF/MDL readers, compiler, pakfile (no ui/ or tools/ imports)
+ui/         PySide6 desktop adapter — mutates core via atomic commands; no tools/ imports and no new direct source.* calls in widgets
+tools/      Standalone CLI & verification scripts — never imported by core/, source/, or ui/ (3 legacy imports tracked for removal in AUDIT_REPORT.md Stage 4)
 ```
 
 ### Key Subpackages
 
-- **`core/terrain/`:** heightfield generation for all 5 archetypes (`canyon.py`, `coast.py`, `islands.py`, `highlands.py`, `mesa.py`), organic pad primitives, walkability zones, sculpting, and 3D skybox ring elevation.
-- **`core/analysis/`:** layout graph reachability, vehicle slope bands, buildable footprints, sightlines, track profiles, and seed sweeps.
+- **`core/terrain/`:** heightfield generation for all 5 archetypes (`canyon.py`, `coast.py`, `islands.py`, `highlands.py`, `mesa.py`), organic pad primitives, walkability zones, sculpting/cliffs/ramps, and 3D skybox ring elevation.
+- **`core/analysis/`:** layout graph reachability, vehicle slope bands, buildable footprints, rush timing (`rush_timing.py`), building placement visualizer (`building_visualizer.py`), artillery ballistics (`artillery_range.py`), sightlines, track profiles, and seed sweeps.
 - **`core/scene/`:** unified scene abstraction (`SceneBackend`), BVH raycasting (`bvh.py`), non-destructive VMF overlay sidecars (`overlay.py`), displacement deltas (`vmf_displacements.py`), and procedural foliage zones (`procedural_zones.py`).
-- **`core/symmetry.py`:** deterministic symmetry measurement and structure-preserving `fix_symmetry` repair engine.
+- **`core/symmetry/`:** modular deterministic symmetry measurement, geometry helpers, 4-way support, and structure-preserving `fix_symmetry` repair engine.
+- **`core/playtest_sim.py` &amp; `core/structures.py`:** Qt-free walk/drive vehicle playtest physics (14 Empires vehicles) and structure prefabs/collision (`core/structure_collision.py`).
 - **`source/displacement/`:** Hammer-canonical `dispinfo` writing and zero-seam dual-blend alpha stitching.
 - **`source/vmf_scene/`:** `srctools`-backed VMF loader, merged exporter, Empires FGD mapping, model bounds resolver, and preview asset extraction.
 - **`source/vtf_read.py`, `source/mdl_read.py`, `source/preview_assets.py`:** native Source `.vtf` (7.3–7.5) and `.mdl` readers powering the OpenGL 3.3 True-to-Game viewport.
-- **`source/compiler/` &amp; `source/pakfile.py`:** unified VBSP/VVIS/VRAD compile service and BSP pakfile packer shared by GUI and CLI.
-- **`ui/gl_scene_3d.py`, `ui/viewport_3d.py`, `ui/map_editor.py`, `ui/vmf_topdown_renderer.py`:** OpenGL 3.3 renderer, 2D canvas, and top-down VMF renderer.
+- **`source/compiler/` &amp; `source/compiler/pakfile.py`:** unified VBSP/VVIS/VRAD compile service, cross-platform process cancellation, Steam launch planner, and BSP pakfile packer shared by GUI and CLI.
+- **`ui/gl_scene_3d.py`, `ui/viewport_3d.py`, `ui/map_editor.py`, `ui/selection_context_bar.py`, `ui/minimap_dock.py`, `ui/vmf_topdown_renderer.py`:** OpenGL 3.3 renderer (with sun shadows, grass, and playtest mode), 2D canvas, unified studio context bar, pinned minimap dock, and top-down VMF renderer.
 
 ---
 

@@ -23,7 +23,7 @@
     <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white" alt="Python 3.11+" />
     <img src="https://img.shields.io/badge/UI-PySide6%20%2B%20OpenGL%203.3-41CD52?style=flat-square&amp;logo=qt&amp;logoColor=white" alt="PySide6 + OpenGL 3.3" />
     <img src="https://img.shields.io/badge/Engine-Source%20SDK%202013%20(Empires)-5C9CE6?style=flat-square" alt="Source SDK 2013 Empires" />
-    <img src="https://img.shields.io/badge/OS-Windows%20%7C%20Linux%20%7C%20macOS-555555?style=flat-square" alt="Windows, Linux, macOS" />
+    <img src="https://img.shields.io/badge/OS-Windows%20%7C%20Linux-555555?style=flat-square" alt="Windows and Linux" />
     <img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" />
   </p>
 
@@ -102,18 +102,18 @@ Go from an empty canvas to a compiled, playable Empires map in four steps:
       <strong>Canyon</strong>, <strong>Coast</strong>, <strong>Islands</strong>, <strong>Highlands</strong>, and <strong>Mesa</strong> — each with tuned geomorphology, biome textures, atmosphere, reflective Source water, and 3D mountain/ocean skyboxes.
     </td>
     <td width="50%" valign="top">
-      <h3>True-to-Game 3D Viewport</h3>
-      OpenGL 3.3 viewport reading native Empires <code>.vtf</code> textures, skybox cubemaps, triplanar terrain blends, water reflections, and <code>.mdl</code> props directly from your game install.
+      <h3>True-to-Game 3D Viewport &amp; Playtest</h3>
+      OpenGL 3.3 viewport with real-time sun shadows, near-camera grass, native Empires <code>.vtf</code> textures, reflective water, <code>.mdl</code> props, and built-in <strong>Walk / Drive Playtest</strong> (<code>F5</code> / <code>Shift+F5</code>, all 14 BE &amp; NF Empires vehicles).
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>2D Layout, Symmetry &amp; Sculpting</h3>
-      Place bases, resources, build plots, curved spline routes, props, and walkability plateaus. Use live symmetry modes, 1-click <strong>Fix Sym</strong> (180°, X/Y, or 4-way), and 3D sculpt brushes with shared Undo/Redo.
+      <h3>2D/3D Layout, Structures &amp; Sculpting</h3>
+      Place bases, resources, build plots, curved spline routes, structure prefabs (<code>U</code>), texture paint (<code>K</code>), weighted prop zones, and 3D sculpt/cliff/ramp brushes with live symmetry, 1-click <strong>Fix Sym</strong>, and shared Undo/Redo.
     </td>
     <td width="50%" valign="top">
-      <h3>Smart Randomizer &amp; Analysis</h3>
-      Separate <strong>Reroll Terrain</strong> and <strong>Layout + Terrain</strong> generators, side-by-side seed comparisons, and a 5-mode analytical minimap (<code>Terrain</code>, <code>Topo</code>, <code>Slope</code>, <code>Walkable</code>, <code>Layout</code>) with slope bands and sightlines.
+      <h3>Smart Randomizer &amp; Tactical Overlays</h3>
+      Separate <strong>Reroll Terrain</strong> and <strong>Layout + Terrain</strong> generators, pinned 5-mode minimap dock (<code>Ctrl+M</code>), <strong>Building Visualizer</strong> (<code>H</code>), <strong>Artillery Range Finder</strong> (<code>Y</code>), rush timing, slope bands, and sightlines.
     </td>
   </tr>
   <tr>
@@ -132,9 +132,9 @@ Go from an empty canvas to a compiled, playable Empires map in four steps:
 
 ## Run from Source
 
-Requires **Python 3.11+**. An **Empires** Steam installation is optional (needed only for True-to-Game textures/props and compiling; runs natively on Windows and via Wine on Linux/macOS).
+Requires **Python 3.11+** on **Windows** or **Linux**. An **Empires** Steam installation is optional (needed only for True-to-Game textures/props and compiling; runs natively on Windows and via Wine on Linux).
 
-### Linux / macOS
+### Linux
 
 ```bash
 ./terrain.sh --setup-v2      # Creates a local .venv and installs dependencies
@@ -154,7 +154,7 @@ Double-click **`mapire.bat`**, or run in PowerShell:
 <summary>All launcher commands, direct Python launch &amp; Windows EXE build</summary>
 <br />
 
-**Linux / macOS maintenance:**
+**Linux maintenance:**
 
 ```bash
 ./terrain.sh --doctor        # Read-only environment diagnostics
@@ -171,7 +171,7 @@ Double-click **`mapire.bat`**, or run in PowerShell:
 .\terrain.ps1 -BuildExe      # Build standalone dist\Mapire\Mapire.exe + Portable ZIP
 ```
 
-**Direct Python launch (any OS):**
+**Direct Python launch (Windows / Linux):**
 
 ```bash
 pip install -r requirements.txt
@@ -219,7 +219,7 @@ tools/      CLI utilities (map builds, navmesh checks, release packaging, smoke 
 Install dev tools (`pip install pytest pytest-xdist`) and run the headless test suite:
 
 ```bash
-# Linux / macOS
+# Linux
 QT_QPA_PLATFORM=offscreen python3 -m pytest tests -q -n 4
 
 # Windows (PowerShell)

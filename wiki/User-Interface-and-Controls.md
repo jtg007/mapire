@@ -3,8 +3,8 @@
 Mapire uses a streamlined 3-column desktop layout designed for fast, distraction-free map authoring:
 
 - **Left Tool Rail:** monochrome vector icons with clear text labels and shortcut badges (collapsible to icon-only mode).
-- **Center Viewport:** single docked 36 px header bar for view switching (`Layout`, `Terrain`, `3D`), camera presets, overlays, snap, symmetry, and `Fix Sym`, plus a quiet Blender-style live tool hint bar at the bottom.
-- **Right Inspector:** flat-sectioned controls for Landscape, Textures, Skybox, Analysis, and Build/Export — or VMF Inspector when working in Non-Destructive VMF mode.
+- **Center Viewport:** single docked 36 px header bar for view switching (`Layout`, `Terrain`, `3D`), camera presets, overlays, snap, symmetry, and `Fix Sym`, plus a docked bottom **Studio Context Bar** (`ui/selection_context_bar.py` + `ui/tool_options_bar.py` — showing tool options or inline selection inspectors + `Duplicate`, `Mirror / Sync Sym`, `Focus Camera`, and contextual `Delete`) directly above the live tool hint bar.
+- **Right Inspector &amp; Pinned Minimap Dock:** flat-sectioned controls for Landscape, Textures, Skybox, Analysis, and Build/Export (or VMF Inspector in Non-Destructive VMF mode) above a permanently visible, resizable, collapsible/undockable **Minimap Panel** (`Ctrl+M`).
 
 ---
 
@@ -19,16 +19,17 @@ Switch between views using the header buttons or number keys:
 | `3` | **3D View** | Hardware-accelerated OpenGL 3.3 preview with **In-Game** mode (VTF terrain, skybox cubemap, reflective water, 3D horizon, and StudioMDL props) and direct 3D editing |
 | `F` | **Fit View** | Frame the entire map in the active viewport |
 
-### 3D Camera Controls
+### 3D Camera Controls &amp; Playtest Mode
 
 - **Orbit / Look:** Left-drag ground (in Select tool) or `Alt` + Left-drag (in any tool); Right-drag + `WASD` / `Q` / `E` to fly (`Shift` fast)
 - **Pan:** Middle-drag or `Shift` + Left-drag
 - **Zoom &amp; Ground Snap:** Mouse wheel to zoom; press `G` to snap to ground/tank eye height
-- **Camera Presets (`Overview ▾`):** jump directly to **Overview**, **BE Base**, **NF Base**, or adjust vertical exaggeration (`Height 1×`)
+- **Camera Presets (`Overview ▾`):** jump directly to **Overview**, **BE Base**, **NF Base**, or adjust vertical exaggeration (`Height 1×`); toggle **Sun Shadows**, **Grass Preview**, and **Wireframe** in the 3D Overlays popover
+- **Walk / Drive Playtest (`F5` / `Shift+F5`):** switch into live infantry walking (`F5`) or test-drive all 14 official BE &amp; NF Empires vehicles (`Shift+F5`, swap vehicles via the 3D header dropdown or `[` / `]`, `R` to unstuck, `Esc` to restore your editor camera)
 
-### Interactive 5-Mode Minimap
+### Pinned Interactive 5-Mode Minimap (`Ctrl+M`)
 
-The inspector minimap tracks your active viewport rectangle (click or drag to pan instantly) and switches live between 5 analytical views — **Terrain**, **Topo** (256/1024 HU contours + water depth), **Slope** (`≤12°`, `12–25°`, `25–40°`, `>40°`), **Walkable**, and **Layout** — with an independent layout-marker toggle.
+The pinned right-hand minimap dock (`View → Minimap Panel` or `Ctrl+M`, collapsible and optionally floatable) tracks your active viewport rectangle (click or drag to pan instantly) and switches live between 5 analytical views — **Terrain**, **Topo** (256/1024 HU contours + water depth), **Slope** (`≤12°`, `12–25°`, `25–40°`, `>40°`), **Walkable**, and **Layout** — with an independent layout-marker toggle.
 
 ---
 
@@ -36,32 +37,38 @@ The inspector minimap tracks your active viewport rectangle (click or drag to pa
 
 | Key | Tool | Action |
 | :---: | :--- | :--- |
-| `V` | **Select / Move** | Click to select, drag to move. For selected props, swap model or press `Del` to remove. |
+| `V` | **Select / Move** | Click or marquee-drag to select and move. Selected items open inline editors (Routes, Junctions, Resources, Bases, Build Plots, Prop Zones) plus quick actions (`Duplicate`, `Mirror / Sync Sym`, `Focus Camera`) and contextual **`Delete`** (`Del`, `Backspace`, or `X`) in the bottom context bar. |
 | `B` | **BE Base** | Click to place or move the Brenodi Empire command base. |
 | `N` | **NF Base** | Click to place or move the Northern Faction command base. |
 | `R` | **Resource** | Click to place a resource node (refinery spot). |
 | `P` | **Build Plot** | Click to place a flat build pad for barracks, vehicle factories, or outposts. |
-| `O` | **Place Prop** | Click to place a tree, rock, or bush snapped to terrain. Use `[` / `]` to rotate ±15°. |
-| `M` | **Main Route** | Click a base, resource, or route to start, then click waypoints or drag freehand. |
-| `S` | **Side Route** | Same as Main Route, for narrower flanking corridors. |
+| `O` | **Place Prop** | Place single props (3D VPK Picker), spray prop clusters, erase foliage, or draw polygon forest/rock/exclusion zones. Use `[` / `]` to rotate ±15°. |
+| `U` | **Structure Prefab** | Place symmetry-aware Tank Bridges, Fortified Bunkers, and Retaining Walls (`func_detail` + accent props). `Q`/`E` or `[` / `]` rotates 15°. |
+| `M` | **Main Route** | Click a base, resource, route, or open ground to draw a main lane or ramp (double-click or `Enter` to finish). |
+| `S` | **Side Route** | Same as Main Route, for narrower flanking corridors and plateau ramps. |
 | `C` | **Curve Route** | Drag any route segment to bend it smoothly with sparse spline handles. `[` / `]` adjusts bend radius. |
-| `Z` | **Walkability Zone** | Click a colored raised plateau to toggle between **Walkable (green)** and **Blocked (red)**. |
-| `T` | **Sculpt Terrain** | Drag directly on the terrain to raise, lower, flatten, or smooth. `[` / `]` adjusts brush size. |
+| `Z` | **Block Zones** | Paint invisible `tools/toolsclip` block zones or toggle raised plateau walkability (also supports box drags over roofs/buildings in VMF mode). |
+| `T` | **Sculpt Terrain** | Raise, lower, flatten, smooth, build plateaus, carve cliffs, grade tank ramps (`A→B`), or roughen relief with `Soft | Linear | Sharp` falloff. `[` / `]` adjusts brush size. |
+| `K` | **Paint Textures** | Non-destructively paint Cliff/Rock, restore Grass/Floor, paint Dirt/Gravel, or erase texture paint (no terrain rebuild). `[` / `]` adjusts brush size. |
 | `L` | **Measure / Sightline** | Drag between two points to measure distance, elevation delta, max slope, and line-of-sight occlusion. |
-| `X` | **Delete** | Click any resource, build plot, prop, junction, or route to delete it. |
-| `Esc` | **Cancel / Reset** | Cancels an in-progress stroke or returns to **Select**. |
+| `H` | **Building Visualizer** | Preview real Empires 2.39 BE/NF building collision hulls with live Green/Red fit checks (slope, clearance, routes, water, obstacles). `Q`/`E` or `[` / `]` rotates 15°; click pins a ghost across 2D/3D. |
+| `Y` | **Artillery Range** | Display all 4 Empires artillery range rings (Small, Med, HE, Ranged; `sv_gravity = 800`, `15°–85°`), optional `Terrain ΔZ` compensation, and `Min 85°` deadzones. Click pins firing positions across 2D/3D. |
+| `Esc` | **Cancel / Reset** | Cancels an in-progress stroke, exits Playtest mode, or returns to **Select**. |
 
 ### Global Shortcuts
 
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` / `Ctrl+Shift+S` | New / Open / Save / Save As |
-| `Ctrl+Z` | Undo (all layout, sculpt, randomizer, and symmetry actions are atomic) |
+| `Ctrl+Z` | Undo (all layout, sculpt, paint, randomizer, and symmetry actions are atomic) |
 | `Ctrl+Shift+Z` or `Ctrl+Y` | Redo |
+| `Del` / `Backspace` / `X` *(in Select)* | Contextually delete the selected object(s) |
 | `Ctrl+Shift+M` | **Fix Symmetry** |
 | `Ctrl+Shift+P` | Toggle Props visibility |
 | `Ctrl+Shift+B` | Toggle 3D Skybox overlay visibility |
+| `Ctrl+M` | Toggle pinned **Minimap Panel** |
 | `Ctrl+E` | Toggle **Expert Mode** |
+| `F5` / `Shift+F5` | Enter 3D **Walk** / **Drive** Playtest mode |
 | `F1` | Open the built-in **Help → Controls &amp; Tools Guide…** |
 
 ---

@@ -1,9 +1,7 @@
 # Generated graphify outputs
 graphify-out/
 
-# Large data files & static JSON fixtures (map_rules.json is 2.28 MB and banned from full reads)
-map_rules.json
-building_offsets.json
+# Large static JSON fixtures
 examples/
 source/qa_scenarios/*.json
 config/*.json

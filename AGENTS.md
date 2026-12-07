@@ -2,29 +2,31 @@
 
 ## Target Platforms: Windows & Linux
 
-Mapire is actively developed and shipped for **both Windows and Linux**. Every code, UI, tooling, and packaging change must remain compatible with both platforms:
+Mapire is actively developed and shipped for **both Windows and Linux** (not macOS). Every code, UI, tooling, and packaging change must remain compatible with both platforms:
 
-- **Paths & filesystem**: Use `pathlib.Path` (never hardcode `/` or `\` separators or assume POSIX-only paths). Treat filenames case-sensitively (Linux) while respecting Windows path restrictions (no reserved characters like `<>:"|?*`, handle drive letters / UNC paths cleanly).
+- **Paths & filesystem**: Use `pathlib.Path` (never hardcode `/` or `\` separators or assume POSIX-only paths). Treat filenames case-sensitively (Linux) while respecting Windows path restrictions (no reserved characters like `<>:"|?*`, handle drive letters / UNC paths cleanly). Write critical files atomically with cross-platform Windows lock handling.
 - **Encoding & line endings**: Always specify `encoding="utf-8"` explicitly when reading or writing text files (Windows defaults to locale codepages like `cp1252`).
 - **Processes & compiler execution**: Never assume POSIX-only shells, signals, `os.fork()`, or Unix tools in Python code. Use `subprocess` with list arguments (avoid `shell=True` unless guarded per-OS) and preserve both native Windows (`vbsp.exe` / `vvis.exe` / `vrad.exe`) and Linux (Wine/Proton) compiler launch paths.
 - **Qt / PySide6 & OpenGL UI**: Keep layouts, fonts, DPI scaling, and stylesheets portable across Windows and Linux. Avoid relying on OS-specific system fonts or fixed pixel sizes that clip on Windows DPI scaling or Linux font metrics.
 - **Packaging & entrypoints**: Keep Windows (`mapire.bat`, `terrain.ps1`, `build_exe.py`, `mapire.spec`, `packaging/`) and Linux (`terrain.sh`) entrypoints and dependencies aligned. `mapire.bat` / `terrain.ps1` provide GUI launch and basic venv/smoke/build commands on Windows; `terrain.sh` provides the Linux equivalents plus additional Linux-specific dev/QA workflows. Avoid adding OS-specific runtime dependencies without conditional markers or clean fallbacks.
 - **Core invariants**: Preserve determinism (`same state + seed = same output`), `Preview = Export` (UI views read the exact retained `HeightField` / `TerrainResult`), and non-destructive VMF editing.
 
-## V2 Architecture
+## V2 Architecture & Guardrails
 
-- **`core/`**: Pure domain logic (heightfields, terrain generation, layout, props, analysis). Must remain free of Qt (`PySide6`) and Source Engine I/O.
-- **`source/`**: Source Engine integration (VMF/BSP, pakfile, VTF/VMT/MDL, texture synthesis, VBSP/VVIS/VRAD compiler runners).
-- **`ui/`**: PySide6 desktop application and OpenGL 3.3 viewport.
-- **`tools/`**: CLI utilities and QA harnesses. Note that `tools/capture_map_views.py` is explicitly a Linux/Wine/Gamescope QA tool, not a cross-platform runtime module.
+- **`core/`**: Pure domain logic (heightfields, terrain generation, layout, props, analysis, scene models). Must remain completely free of Qt (`PySide6`), OpenGL, `source/`, `ui/`, and `tools/`.
+- **`source/`**: Source Engine integration (VMF/BSP, pakfile, VTF/VMT/MDL, texture synthesis, VBSP/VVIS/VRAD compiler runners). Must not import `ui/` or `tools/`.
+- **`ui/`**: PySide6 desktop application and OpenGL 3.3 viewport. Must not import `tools/`.
+- **`tools/`**: Standalone CLI utilities and QA harnesses. Never imported by `core/`, `source/`, or `ui/`. Note that `tools/capture_map_views.py` is explicitly a Linux/Wine/Gamescope QA tool, not a cross-platform runtime module.
+- **Strict anti-bandaid rule**: Do **not** add new ad-hoc side caches, shadow Undo/Redo stacks, or loose worker/lifecycle flags onto `MainWindow` or `ProjectController`. Avoid creating or growing modules past ~1,000 lines; extract dedicated services/coordinators along the target cut in `AUDIT_REPORT.md`.
+- **No new direct `source.*` calls in UI widgets**: Route Source I/O, VMF load/export, asset staging, and compile preparation through focused application/service facades instead of coupling Qt widgets directly to `source.*`.
+- **Main-thread I/O rule**: Never introduce new synchronous VPK, VMF, preview-asset, or compile/export disk I/O on the Qt main thread. Offload blocking I/O to cancellable background `QThread` workers and surface errors visibly (never silently swallow exceptions).
 
-## Context, File & Testing Rules
+## Mandatory Agent Workflow & Testing Rules
 
-- **Never read `map_rules.json` (~2.28 MB) in full**: inspect only targeted keys/lines if ever needed.
-- **No new monoliths**: avoid creating or growing new modules past ~1,000 lines; split by responsibility.
-- **Domain-named tests**: name new test files after their domain (e.g. `test_props.py`, `test_skybox_3d.py`), not after historical waves (`wave1`/`wave2`).
-- **Standard test command**: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`.
-- **Knowledge graph (`graphify-out/graph.json`)**: When `graphify-out/graph.json` is present, prefer `graphify` structural commands (`graphify def`, `callers`, `callees`, `chain`, `importers`, `tests`, `outline`, `query`, `path`, `explain`) and `graphify-out/GRAPH_REPORT.md` to navigate architecture and blast radius before broad file searches. Run `graphify update .` (automatic via post-commit hook) after code changes, and `/graphify . --update` after documentation changes; use `rg` for literal strings, VMF keyvalues, and config keys.
+- **Pre-change blast-radius check (`graphify`)**: Whenever `graphify-out/graph.json` is present, inspect dependencies and impact **before** editing code using `graphify` (`callers`, `callees`, `importers`, `affected`, `tests`, `def`, `chain`, `outline`, `query`, `path`, `explain`) and `graphify-out/GRAPH_REPORT.md`. Use `rg` for literal strings, VMF keyvalues, and config keys.
+- **Separate structure from behavior**: Never mix structural refactoring (dead-code removal, layer decoupling, module splits) with behavioral changes (bug fixes, VMF/CLI output changes, concurrency rewrites) in the same Git stage or commit. Follow the 7-stage roadmap in `AUDIT_REPORT.md`.
+- **Domain-named tests**: Name new test files after their domain (e.g. `test_props.py`, `test_skybox_3d.py`), not after historical waves (`wave1`/`wave2`).
+- **Standard test & graph verification**: Run `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 4 -q` (aligned with CI `-n 4` to avoid overwhelming offscreen Qt) and update the graph (`graphify update .` after code changes; `/graphify . --update` after documentation changes) before concluding work.
 
 ## Hard Source Engine Rules
 

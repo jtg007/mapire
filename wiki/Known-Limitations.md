@@ -32,8 +32,8 @@ Mapire is built for reliability and honest engineering boundaries. Below are the
 
 ## Platform &amp; Environment
 
-- **Wine/Proton on Linux &amp; macOS:** Mapire runs Windows Source compilers (`vbsp.exe`, `vvis.exe`, `vrad.exe`) natively on Windows and uses the first available `wine` or `wine64` on Linux/macOS. It does not auto-configure Steam Proton prefixes.
-- **No automatic Hammer or Empires launch:** Exporting and compiling never launch Hammer, launch the Empires game client, or modify your game installation automatically (except optional user-triggered custom skybox/detail writes when configured).
+- **Windows &amp; Linux (Wine on Linux):** Mapire targets **Windows** and **Linux**. It runs Windows Source compilers (`vbsp.exe`, `vvis.exe`, `vrad.exe`) natively on Windows and uses the first available `wine` or `wine64` on Linux (Steam Proton prefixes are not auto-configured).
+- **Explicit user-triggered game launch &amp; cubemaps:** Exporting and compiling never launch Hammer automatically. Launching the Empires client (**Launch Map in Empires**) or running automated DX9 `buildcubemaps` only happens when explicitly triggered by the user.
 
 ---
 

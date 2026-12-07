@@ -32,4 +32,4 @@ Major milestones in **Mapire**'s development, newest first.
 
 ## Legacy V1 (Historical Predecessor)
 
-The original single-script prototype (`tools/terrain_generator.py`, retained via `./terrain.sh --legacy-gui`) introduced early canyon heightmap generation, basic VMF displacement export, and `pyqtgraph` 3D preview before the full modular rewrite into Mapire.
+The original single-script V1 prototype (removed during the V2 modular rewrite) introduced early canyon heightmap generation, basic VMF displacement export, and `pyqtgraph` 3D preview before the full modular architecture in Mapire V2.

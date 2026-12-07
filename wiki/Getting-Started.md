@@ -6,16 +6,16 @@ This guide walks you through installing Mapire, configuring your local Empires g
 
 ## Requirements
 
-- **Operating system:** Linux, Windows, or macOS (desktop display server required for the GUI)
+- **Operating system:** Windows or Linux (desktop display server required for the GUI)
 - **Python:** 3.11 or newer (verified on Python 3.14)
 - **Python dependencies** (`config/requirements.txt`):
-  - `PySide6 >= 6.5.0` (Qt desktop UI & OpenGL 3.3 viewport)
-  - `numpy >= 1.24` (terrain generation, heightfields, analysis, BVH)
+  - `PySide6 >= 6.6` (Qt desktop UI & OpenGL 3.3 viewport)
+  - `numpy >= 1.26` (terrain generation, heightfields, analysis, BVH)
   - `Pillow >= 10.0` (minimaps, textures, skybox conversion)
   - `srctools >= 2.7.0` (VMF/VPK/BSP reading & packing)
 - **Optional (recommended):**
   - A local **Empires** Steam installation (`.../SteamLibrary/steamapps/common/Empires/empires`) for real VTF textures, StudioMDL 3D props, and compiling
-  - Source SDK 2013 compilers (`vbsp.exe`, `vvis.exe`, `vrad.exe`) — run natively on Windows or via `wine` / `wine64` on Linux/macOS
+  - Source SDK 2013 compilers (`vbsp.exe`, `vvis.exe`, `vrad.exe`) — run natively on Windows or via `wine` / `wine64` on Linux
 
 ---
 
@@ -32,7 +32,7 @@ No Python installation is needed. Download the latest Windows x64 release from [
 
 On Windows, Mapire automatically detects Steam's **Empires** directory via the Windows Registry (`HKCU\Software\Valve\Steam` / `HKLM\Software\WOW6432Node\Valve\Steam`), runs `vbsp.exe`/`vvis.exe`/`vrad.exe` natively without console pop-ups, and stores caches/presets cleanly under `%APPDATA%\Mapire` and `%LOCALAPPDATA%\Mapire\Cache`.
 
-### Recommended on Linux / macOS: Launcher Script (`terrain.sh`)
+### Recommended on Linux: Launcher Script (`terrain.sh`)
 
 Run all commands from the repository root. Mapire manages an isolated project-local virtual environment and never installs packages globally.
 
@@ -70,7 +70,7 @@ If you prefer running from a Git checkout on Windows (Python 3.11+):
 .\terrain.ps1 -BuildExe      # Build standalone Mapire.exe + Portable ZIP
 ```
 
-### Direct Python Setup (Any OS / Manual)
+### Direct Python Setup (Windows / Linux Manual)
 
 ```bash
 python -m venv .venv
