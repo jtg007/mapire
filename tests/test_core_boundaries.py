@@ -99,6 +99,8 @@ UI_WIDGET_FORBIDDEN_TOKENS = (
 MAIN_WINDOW_MODULE = "ui/main_window.py"
 MAIN_WINDOW_MAX_LINES = 1500
 UI_VIEW_HELPER_MAX_LINES = 1000
+VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
+VIEWPORT_3D_MAX_LINES = 7505
 
 STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/appearance_view_bridge.py",
@@ -125,6 +127,10 @@ STAGE_7B_SOURCE_MODULES: tuple[str, ...] = (
 STAGE_7C_BOUNDED_MODULES: tuple[str, ...] = (
     "source/vmf/raw_parser.py",
     "tools/release_smoke.py",
+)
+
+AP9_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/sculpt_controller_3d.py",
 )
 
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
@@ -368,9 +374,9 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
 
     forbidden_roots = {"source", "tools", "srctools"}
     violations: list[tuple[str, str]] = []
-    for rel_path in (MAIN_WINDOW_MODULE, *STAGE_6C_UI_VIEW_HELPERS):
+    for rel_path in (MAIN_WINDOW_MODULE, *STAGE_6C_UI_VIEW_HELPERS, *AP9_UI_VIEW_MODULES):
         path = REPO_ROOT / rel_path
-        assert path.is_file(), f"Missing expected Stage 6c UI view module: {rel_path}"
+        assert path.is_file(), f"Missing expected Stage 6c / AP 9 UI view module: {rel_path}"
         for target in sorted(_resolve_all_imports_in_file(path)):
             if _import_root(target) in forbidden_roots:
                 violations.append((rel_path, target))
@@ -388,12 +394,20 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         f"{MAIN_WINDOW_MODULE} has {mw_lines} lines (must stay < {MAIN_WINDOW_MAX_LINES})"
     )
 
+    vp3d_path = REPO_ROOT / VIEWPORT_3D_MODULE
+    vp3d_lines = len(vp3d_path.read_text(encoding="utf-8").splitlines())
+    assert vp3d_lines <= VIEWPORT_3D_MAX_LINES, (
+        f"{VIEWPORT_3D_MODULE} has {vp3d_lines} lines (must stay <= {VIEWPORT_3D_MAX_LINES}; "
+        f"extract new 3D logic into focused <1,000-line ui/ submodules)"
+    )
+
     oversized: list[tuple[str, int]] = []
     bounded_modules = (
         *STAGE_6C_UI_VIEW_HELPERS,
         *STAGE_7A_UI_WORKERS,
         *STAGE_7B_SOURCE_MODULES,
         *STAGE_7C_BOUNDED_MODULES,
+        *AP9_UI_VIEW_MODULES,
         "ui/editor_session.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",

@@ -64,12 +64,9 @@ from core import (
     TexturePaintMode,
     WalkabilityBrushStroke,
     WalkabilityMode,
-    apply_sculpt_strokes,
     apply_texture_paint_to_splat_rgba,
     create_structure,
-    measure_ramp_metrics_on_field,
     mirror_structures,
-    plateau_target_height_hu,
     point_in_polygon,
     point_inside_structure_footprint,
     symmetric_points,
@@ -103,13 +100,17 @@ from .prop_brush_tool import (
     build_erase_strokes_symmetric,
     build_paint_strokes_symmetric,
     build_prop_zones_symmetric,
-    build_sculpt_strokes_symmetric,
     collect_erased_manual_prop_ids,
     generate_spray_props,
     prop_zone_rgb,
-    ramp_grade_label,
-    ramp_grade_rgb,
     texture_paint_rgb,
+)
+from .sculpt_controller_3d import (
+    SculptController3D,
+    VmfSculptSession3D,
+    build_sculpt_overlay_mesh_3d,
+    build_vmf_brush_overlay_mesh,
+    format_sculpt_context_html,
 )
 from .artillery_range_tool import (
     ArtilleryRangeState,
@@ -434,12 +435,7 @@ class _GLCanvas3D(QWidget):
         self._vmf_has_textured_base: bool = False
         self._vmf_drag_object_id: str | None = None
         self._vmf_drag_last_xyz: tuple[float, float, float] | None = None
-        self._vmf_sculpt_active: bool = False
-        self._vmf_sculpt_mode: str = "raise"
-        self._vmf_sculpt_radius: float = 1024.0
-        self._vmf_sculpt_strength: float = 96.0
-        self._vmf_sculpt_target_z: float | None = None
-        self._vmf_sculpt_last_xy: tuple[float, float] | None = None
+        self._vmf_sculpt = VmfSculptSession3D()
         self._vmf_block_box_start_xyz: tuple[float, float, float] | None = None
         self._vmf_block_box_curr_xyz: tuple[float, float, float] | None = None
         self._vmf_hover_xyz: tuple[float, float, float] | None = None
@@ -3439,125 +3435,34 @@ class _GLCanvas3D(QWidget):
             )
         return ("block", 768.0, False)
 
+    @property
+    def _vmf_sculpt_active(self) -> bool:
+        return self._vmf_sculpt.active
+
+    @_vmf_sculpt_active.setter
+    def _vmf_sculpt_active(self, value: bool) -> None:
+        self._vmf_sculpt.active = bool(value)
+
+    @property
+    def _vmf_sculpt_last_xy(self) -> tuple[float, float] | None:
+        return self._vmf_sculpt.last_xy
+
+    @_vmf_sculpt_last_xy.setter
+    def _vmf_sculpt_last_xy(self, value: tuple[float, float] | None) -> None:
+        self._vmf_sculpt.last_xy = value
+
     def _update_vmf_brush_overlay(self) -> None:
-        be = self._scene_backend
-        if be is None or be.capabilities.supports_procedural_generation:
-            self.set_tool_overlay_mesh(None)
-            return
-        if self._edit_tool is EditorTool.WALKABILITY_ZONE and self._vmf_block_box_start_xyz is not None:
-            p0 = self._vmf_block_box_start_xyz
-            p1 = self._vmf_block_box_curr_xyz or p0
-            _wmode, _wrad, full_h = self._vmf_walkability_params()
-            b = be.surface.bounds
-            lo_x, hi_x = min(p0[0], p1[0]), max(p0[0], p1[0])
-            lo_y, hi_y = min(p0[1], p1[1]), max(p0[1], p1[1])
-            if (hi_x - lo_x) < 16.0:
-                cx = 0.5 * (lo_x + hi_x)
-                lo_x, hi_x = cx - 8.0, cx + 8.0
-            if (hi_y - lo_y) < 16.0:
-                cy = 0.5 * (lo_y + hi_y)
-                lo_y, hi_y = cy - 8.0, cy + 8.0
-            z0 = float(b.min_z) - 32.0 if full_h else (float(p0[2]) - 16.0)
-            z1 = max(float(b.max_z) + 128.0, float(p0[2]) + 512.0)
-            chunks: list[np.ndarray] = []
-            self._append_aabb_box(chunks, (lo_x, lo_y, z0), (hi_x, hi_y, z1), (0.98, 0.36, 0.58))
-            stacked = np.vstack(chunks)
-            self.set_tool_overlay_mesh(ColoredMesh(stacked, int(stacked.shape[0])))
-            return
-        xyz = self._vmf_hover_xyz
-        if (
-            xyz is None
-            or self._edit_tool
-            not in (
-                EditorTool.SCULPT,
-                EditorTool.WALKABILITY_ZONE,
-                EditorTool.BUILD_PLOT,
-                EditorTool.BE_BASE,
-                EditorTool.NF_BASE,
-                EditorTool.RESOURCE,
-            )
-        ):
-            self.set_tool_overlay_mesh(None)
-            return
-        mode, radius, _strength, plot_r = self._vmf_brush_params()
-        if self._edit_tool is EditorTool.WALKABILITY_ZONE:
-            wmode, wrad, _full_h = self._vmf_walkability_params()
-            cx, cy, cz = xyz
-            if wmode == "block":
-                # Crisp square clip-box preview on the hovered roof/building surface
-                band = max(14.0, wrad * 0.05)
-                z_ring = cz + 18.0
-                cr, cg, cb = (0.96, 0.34, 0.56)
-                outer = ((cx - wrad, cy - wrad), (cx + wrad, cy - wrad), (cx + wrad, cy + wrad), (cx - wrad, cy + wrad))
-                ri = max(8.0, wrad - band)
-                inner = ((cx - ri, cy - ri), (cx + ri, cy - ri), (cx + ri, cy + ri), (cx - ri, cy + ri))
-                rows_sq: list[tuple[float, ...]] = []
-                for i in range(4):
-                    j = (i + 1) % 4
-                    a0 = (inner[i][0], inner[i][1], z_ring)
-                    a1 = (outer[i][0], outer[i][1], z_ring)
-                    b1 = (outer[j][0], outer[j][1], z_ring)
-                    b0 = (inner[j][0], inner[j][1], z_ring)
-                    for tri in ((a0, a1, b1), (a0, b1, b0)):
-                        for pt in tri:
-                            rows_sq.append((pt[0], pt[1], pt[2], 0.0, 0.0, 1.0, cr, cg, cb))
-                arr = np.asarray(rows_sq, dtype=np.float32)
-                self.set_tool_overlay_mesh(ColoredMesh(arr, int(arr.shape[0])))
-                return
-            r = wrad
-            rgb = (0.30, 0.79, 0.94)
-        elif self._edit_tool is EditorTool.SCULPT:
-            r = radius
-            rgb = (
-                (0.95, 0.56, 0.24)
-                if mode == "raise"
-                else (0.36, 0.66, 0.98)
-                if mode == "lower"
-                else (0.46, 0.90, 0.64)
-                if mode == "flatten"
-                else (0.86, 0.80, 0.42)
-                if mode == "smooth"
-                else (0.88, 0.54, 0.96)
-            )
-        elif self._edit_tool is EditorTool.BUILD_PLOT:
-            r = plot_r
-            rgb = (0.36, 0.84, 0.96)
-        elif self._edit_tool is EditorTool.BE_BASE:
-            r = 420.0
-            rgb = (0.30, 0.64, 1.0)
-        elif self._edit_tool is EditorTool.NF_BASE:
-            r = 420.0
-            rgb = (1.0, 0.38, 0.38)
-        else:
-            r = 220.0
-            rgb = (0.38, 0.88, 0.60)
-        # Build lightweight ring around xyz directly on the 3D VMF surface
-        cx, cy, cz = xyz
-        segs = 32
-        band = max(14.0, r * 0.045)
-        r_in = max(8.0, r - band)
-        r_out = r + band
-        rows: list[tuple[float, ...]] = []
-        pts_in: list[tuple[float, float, float]] = []
-        pts_out: list[tuple[float, float, float]] = []
-        for i in range(segs):
-            ang = 2.0 * math.pi * i / segs
-            ca, sa = math.cos(ang), math.sin(ang)
-            ix, iy = cx + ca * r_in, cy + sa * r_in
-            ox, oy = cx + ca * r_out, cy + sa * r_out
-            hi = be.surface.sample_ground(ox, oy, ref_z=cz)
-            z_ring = (float(hi.z) if hi is not None else cz) + 20.0
-            pts_in.append((ix, iy, z_ring))
-            pts_out.append((ox, oy, z_ring))
-        cr, cg, cb = rgb
-        for i in range(segs):
-            j = (i + 1) % segs
-            a0, a1, b1, b0 = pts_in[i], pts_out[i], pts_out[j], pts_in[j]
-            for tri in ((a0, a1, b1), (a0, b1, b0)):
-                for p in tri:
-                    rows.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, cr, cg, cb))
-        arr = np.asarray(rows, dtype=np.float32)
-        self.set_tool_overlay_mesh(ColoredMesh(arr, int(arr.shape[0])))
+        mesh = build_vmf_brush_overlay_mesh(
+            self._scene_backend,
+            edit_tool=self._edit_tool,
+            hover_xyz=self._vmf_hover_xyz,
+            block_box_start_xyz=self._vmf_block_box_start_xyz,
+            block_box_curr_xyz=self._vmf_block_box_curr_xyz,
+            brush_params=self._vmf_brush_params(),
+            walkability_params=self._vmf_walkability_params(),
+            append_aabb_box=self._append_aabb_box,
+        )
+        self.set_tool_overlay_mesh(mesh)
 
     def _supports_cursor_warp(self) -> bool:
         app = QApplication.instance()
@@ -3631,21 +3536,9 @@ class _GLCanvas3D(QWidget):
                     hit_xyz = self._pick_vmf_surface(event.position())
                     if hit_xyz is not None:
                         mode, radius, strength, _plot_r = self._vmf_brush_params()
-                        if mode == "plateau":
-                            target_z = float(hit_xyz[2] + max(48.0, strength * 1.5))
-                        elif mode == "flatten":
-                            target_z = float(hit_xyz[2])
-                        else:
-                            target_z = None
-                        self._vmf_sculpt_active = True
-                        self._vmf_sculpt_mode = mode
-                        self._vmf_sculpt_radius = radius
-                        self._vmf_sculpt_strength = strength
-                        self._vmf_sculpt_target_z = target_z
-                        self._vmf_sculpt_last_xy = (hit_xyz[0], hit_xyz[1])
+                        dab = self._vmf_sculpt.begin(hit_xyz, mode=mode, radius=radius, strength=strength)
                         self._vmf_hover_xyz = hit_xyz
-                        dab_str = strength * 0.45 if mode in ("raise", "lower", "alpha_raise", "alpha_lower") else strength
-                        self.vmf_sculpt_dab.emit(mode, hit_xyz[0], hit_xyz[1], radius, dab_str, target_z)
+                        self.vmf_sculpt_dab.emit(*dab)
                         return
                 elif self._edit_tool is EditorTool.BUILD_PLOT and caps.supports_displacement_deltas:
                     hit_xyz = self._pick_vmf_surface(event.position())
@@ -3771,28 +3664,14 @@ class _GLCanvas3D(QWidget):
                 self._vmf_hover_xyz = self._vmf_block_box_curr_xyz
                 self._update_vmf_brush_overlay()
             return
-        if self._vmf_sculpt_active:
+        if self._vmf_sculpt.active:
             hit_xyz = self._pick_vmf_surface(pos)
             if hit_xyz is not None:
                 self._vmf_hover_xyz = hit_xyz
                 self._update_vmf_brush_overlay()
-                step = max(24.0, self._vmf_sculpt_radius * 0.22)
-                lx, ly = self._vmf_sculpt_last_xy or (hit_xyz[0] + step * 2.0, hit_xyz[1])
-                if math.hypot(hit_xyz[0] - lx, hit_xyz[1] - ly) >= step:
-                    self._vmf_sculpt_last_xy = (hit_xyz[0], hit_xyz[1])
-                    dab_str = (
-                        self._vmf_sculpt_strength * 0.35
-                        if self._vmf_sculpt_mode in ("raise", "lower", "alpha_raise", "alpha_lower")
-                        else self._vmf_sculpt_strength
-                    )
-                    self.vmf_sculpt_dab.emit(
-                        self._vmf_sculpt_mode,
-                        hit_xyz[0],
-                        hit_xyz[1],
-                        self._vmf_sculpt_radius,
-                        dab_str,
-                        self._vmf_sculpt_target_z,
-                    )
+                dab = self._vmf_sculpt.drag(hit_xyz)
+                if dab is not None:
+                    self.vmf_sculpt_dab.emit(*dab)
             return
         if self._vmf_drag_object_id is not None:
             hit_xyz = self._pick_vmf_surface(pos)
@@ -3914,10 +3793,7 @@ class _GLCanvas3D(QWidget):
             self._update_vmf_brush_overlay()
             self.vmf_block_zone_box_requested.emit(float(x0), float(y0), float(x1), float(y1), float(p0[2]), bool(full_h))
             return
-        if event.button() == Qt.MouseButton.LeftButton and self._vmf_sculpt_active:
-            self._vmf_sculpt_active = False
-            self._vmf_sculpt_last_xy = None
-            self._vmf_sculpt_target_z = None
+        if event.button() == Qt.MouseButton.LeftButton and self._vmf_sculpt.reset():
             self._last_pos = None
             self.vmf_sculpt_committed.emit()
             return
@@ -4101,10 +3977,7 @@ class _GLCanvas3D(QWidget):
     def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API name
         self._keys_down.clear()
         self._fly_timer.stop()
-        if self._vmf_sculpt_active:
-            self._vmf_sculpt_active = False
-            self._vmf_sculpt_last_xy = None
-            self._vmf_sculpt_target_z = None
+        if self._vmf_sculpt.reset():
             self._last_pos = None
             self.vmf_sculpt_cancelled.emit()
         parent = self.parentWidget()
@@ -4243,15 +4116,13 @@ class TerrainViewport3D(QWidget):
         self._external_banner_active = False
 
         # Active 3D editing gestures
-        self._sculpt_points: list[Point2D] | None = None
-        self._sculpt_target_h: float | None = None
-        self._sculpt_working_values: np.ndarray | None = None
-        self._sculpt_applied_count: int = 0
-        self._sculpt_last_preview_ts: float = 0.0
-        self._sculpt_preview_timer = QTimer(self)
-        self._sculpt_preview_timer.setSingleShot(True)
-        self._sculpt_preview_timer.setInterval(16)
-        self._sculpt_preview_timer.timeout.connect(self._flush_live_sculpt_preview_3d)
+        self._sculpt_3d = SculptController3D(
+            self,
+            get_terrain=lambda: self._terrain,
+            get_options=lambda: self.tool_options_bar,
+            get_symmetry_mode=lambda: self.symmetry_mode,
+        )
+        self._sculpt_3d.preview_ready.connect(self._on_sculpt_preview_ready_3d)
         self._paint_points: list[Point2D] | None = None
         self._live_paint_splat: np.ndarray | None = None
         self._playtest_idle_ticks: int = 0
@@ -5593,26 +5464,15 @@ class TerrainViewport3D(QWidget):
                 False,
             )
         if tool is EditorTool.SCULPT:
-            kind = self.tool_options_bar.sculpt_kind
-            if kind is SculptKind.RAMP:
-                if self._sculpt_points and len(self._sculpt_points) >= 2 and self._terrain is not None:
-                    metrics = measure_ramp_metrics_on_field(
-                        self._terrain.heightfield, self._sculpt_points[0], self._sculpt_points[-1]
-                    )
-                    return (tool, f"<b>3D Ramp A→B:</b> {ramp_grade_label(metrics)} · Release to grade · <b>Esc</b> cancel", True)
-                r = self.tool_options_bar.sculpt_radius_hu
-                return (tool, f"<b>Click A and drag to B</b> to grade a tank-drivable ramp (width {r * 2:.0f}) · Green ≤20°, Yellow 20–28°, Red &gt;28° · {cam_hint}", gesture)
-            mode_verb = {
-                SculptKind.RAISE: "raise",
-                SculptKind.LOWER: "lower",
-                SculptKind.FLATTEN: "flatten",
-                SculptKind.SMOOTH: "smooth",
-                SculptKind.PLATEAU: "build a flat plateau on",
-                SculptKind.ROUGHEN: "add micro-relief to",
-                SculptKind.CLIFF: "carve a cliff escarpment along",
-            }.get(kind, "sculpt")
-            r = self.tool_options_bar.sculpt_radius_hu
-            return (tool, f"<b>Left-drag</b> to <b>{mode_verb}</b> terrain (size {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
+            return format_sculpt_context_html(
+                tool,
+                self.tool_options_bar.sculpt_kind,
+                self.tool_options_bar.sculpt_radius_hu,
+                points=self._sculpt_3d.points,
+                terrain=self._terrain,
+                cam_hint=cam_hint,
+                gesture=gesture,
+            )
         if tool is EditorTool.TEXTURE_PAINT:
             mode_name = {
                 TexturePaintMode.CLIFF_ROCK: "Cliff / Rock",
@@ -5906,16 +5766,24 @@ class TerrainViewport3D(QWidget):
             self._emit_status(str(error))
             return None
 
+    @property
+    def _sculpt_points(self) -> list[Point2D] | None:
+        return self._sculpt_3d.points
+
+    @_sculpt_points.setter
+    def _sculpt_points(self, value: list[Point2D] | None) -> None:
+        self._sculpt_3d.points = value
+
+    @property
+    def _sculpt_target_h(self) -> float | None:
+        return self._sculpt_3d.target_height_hu
+
+    @_sculpt_target_h.setter
+    def _sculpt_target_h(self, value: float | None) -> None:
+        self._sculpt_3d.target_height_hu = value
+
     def _build_sculpt_strokes(self, points: list[Point2D], target_h: float | None) -> tuple[SculptStroke, ...]:
-        return build_sculpt_strokes_symmetric(
-            self.tool_options_bar.sculpt_kind,
-            points,
-            self.tool_options_bar.sculpt_radius_hu,
-            self.tool_options_bar.sculpt_strength,
-            target_h,
-            self.symmetry_mode,
-            falloff=self.tool_options_bar.sculpt_falloff,
-        )
+        return self._sculpt_3d.build_strokes(points, target_h)
 
     def _on_terrain_hovered(self, pt: Point2D | None, selection: Selection | None) -> None:
         self._hover_world = self._limit_world(pt) if pt is not None else None
@@ -6038,20 +5906,10 @@ class TerrainViewport3D(QWidget):
     def _on_terrain_dragged(self, pt: Point2D) -> None:
         world = self._limit_world(pt)
         self._hover_world = world
-        if self._sculpt_points is not None:
-            if self.tool_options_bar.sculpt_kind is SculptKind.RAMP:
-                if len(self._sculpt_points) == 1:
-                    self._sculpt_points.append(world)
-                else:
-                    self._sculpt_points[1] = world
-                self._apply_live_sculpt_preview_3d()
+        handled, emit_ctx = self._sculpt_3d.update_stroke(world)
+        if handled:
+            if emit_ctx:
                 self.context_changed.emit()
-                return
-            last = self._sculpt_points[-1]
-            min_step = max(40.0, self.tool_options_bar.sculpt_radius_hu * 0.14)
-            if math.hypot(world.x - last.x, world.y - last.y) >= min_step:
-                self._sculpt_points.append(world)
-                self._apply_live_sculpt_preview_3d()
             return
         if self._paint_points is not None:
             last = self._paint_points[-1]
@@ -6096,21 +5954,14 @@ class TerrainViewport3D(QWidget):
             self._refresh_tool_overlay()
 
     def _on_terrain_released(self, pt: Point2D | None) -> None:
-        if self._sculpt_points is not None:
-            self._sculpt_preview_timer.stop()
-            points = self._sculpt_points
-            target_h = self._sculpt_target_h
-            self._sculpt_points = None
-            self._sculpt_target_h = None
-            self._sculpt_working_values = None
-            self._sculpt_applied_count = 0
+        if self._sculpt_3d.is_active:
+            strokes, err = self._sculpt_3d.finish_stroke()
             self.canvas._shadow_map.mark_dirty()
-            if self.tool_options_bar.sculpt_kind in (SculptKind.RAMP, SculptKind.CLIFF) and len(points) < 2:
-                self._emit_status("Drag along the desired line to shape a ramp or cliff.")
+            if err is not None:
+                self._emit_status(err)
                 self._refresh_tool_overlay()
                 return
-            strokes = self._build_sculpt_strokes(points, target_h)
-            if self._try(lambda: self.controller.apply_sculpt_strokes(strokes)):
+            if strokes and self._try(lambda: self.controller.apply_sculpt_strokes(strokes)):
                 self._emit_status("Terrain sculpted in 3D (live & exported). Ctrl+Z undoes.")
                 if self.controller.terrain_generation_pending:
                     self.layout_edited.emit()
@@ -6226,71 +6077,18 @@ class TerrainViewport3D(QWidget):
             self._show_measure_hint()
 
     def _start_sculpt_3d(self, world: Point2D) -> None:
-        if self._terrain is None:
+        if not self._sculpt_3d.begin_stroke(world):
             self._emit_status("Generate terrain first before sculpting.")
-            return
-        target_h: float | None = None
-        if self.tool_options_bar.sculpt_kind is SculptKind.FLATTEN:
-            probe = probe_terrain_at(self._terrain, world.x, world.y)
-            target_h = probe.z_hu if probe is not None else 0.0
-        elif self.tool_options_bar.sculpt_kind is SculptKind.PLATEAU:
-            probe = probe_terrain_at(self._terrain, world.x, world.y)
-            ground_z = probe.z_hu if probe is not None else 0.0
-            target_h = plateau_target_height_hu(
-                ground_z,
-                self.tool_options_bar.sculpt_strength,
-                water_level_hu=self._terrain.water_level_hu,
-            )
-        self._sculpt_points = [world]
-        self._sculpt_target_h = target_h
-        self._sculpt_working_values = self._terrain.heightfield.values.copy()
-        self._sculpt_applied_count = 0
-        self._sculpt_last_preview_ts = 0.0
-        if self.tool_options_bar.sculpt_kind not in (SculptKind.RAMP, SculptKind.CLIFF):
-            self._apply_live_sculpt_preview_3d()
 
-    def _apply_live_sculpt_preview_3d(self) -> None:
-        if self._terrain is None or not self._sculpt_points:
-            return
-        now = time.monotonic()
-        if self._sculpt_last_preview_ts > 0.0 and (now - self._sculpt_last_preview_ts) < 0.015:
-            if not self._sculpt_preview_timer.isActive():
-                self._sculpt_preview_timer.start(16)
-            return
-        self._flush_live_sculpt_preview_3d()
-
-    def _flush_live_sculpt_preview_3d(self) -> None:
-        if self._terrain is None or not self._sculpt_points:
-            return
-        self._sculpt_last_preview_ts = time.monotonic()
-        hf = self._terrain.heightfield
-        kind = self.tool_options_bar.sculpt_kind
-        incremental = (
-            kind not in (SculptKind.RAMP,)
-            and getattr(kind, "value", None) != "CLIFF"
-            and self._sculpt_working_values is not None
-        )
-        if incremental:
-            new_pts = self._sculpt_points[self._sculpt_applied_count:]
-            if new_pts:
-                strokes = self._build_sculpt_strokes(new_pts, self._sculpt_target_h)
-                self._sculpt_working_values = apply_sculpt_strokes(
-                    self._sculpt_working_values, hf.world_width_hu, hf.world_height_hu, strokes
-                )
-                self._sculpt_applied_count = len(self._sculpt_points)
-            new_vals = self._sculpt_working_values
-        else:
-            strokes = self._build_sculpt_strokes(self._sculpt_points, self._sculpt_target_h)
-            new_vals = apply_sculpt_strokes(hf.values, hf.world_width_hu, hf.world_height_hu, strokes)
-        preview_hf = HeightField(
-            values=new_vals,
-            world_width_hu=hf.world_width_hu,
-            world_height_hu=hf.world_height_hu,
-            grid_width=hf.grid_width,
-            grid_height=hf.grid_height,
-        )
+    def _on_sculpt_preview_ready_3d(self, preview_hf: HeightField) -> None:
         self.canvas.set_preview_heightfield(preview_hf, mark_shadows_dirty=False)
         self._refresh_tool_overlay(field_override=preview_hf)
+
+    def _apply_live_sculpt_preview_3d(self) -> None:
+        self._sculpt_3d.schedule_preview()
+
+    def _flush_live_sculpt_preview_3d(self) -> None:
+        self._sculpt_3d.flush_preview()
 
     def _start_texture_paint_3d(self, world: Point2D) -> None:
         if self._terrain is None or self._state is None:
@@ -6558,13 +6356,10 @@ class TerrainViewport3D(QWidget):
 
     def commit_active_sculpt(self) -> None:
         """Commit any in-progress 3D sculpt drag before switching back to 2D/Topo/Layout."""
-        if self.canvas._vmf_sculpt_active:
-            self.canvas._vmf_sculpt_active = False
-            self.canvas._vmf_sculpt_last_xy = None
-            self.canvas._vmf_sculpt_target_z = None
+        if self.canvas._vmf_sculpt.reset():
             self.canvas._last_pos = None
             self.vmf_sculpt_committed.emit()
-        if self._sculpt_points is not None:
+        if self._sculpt_3d.is_active:
             self._on_terrain_released(None)
 
     def _is_vmf_mode(self) -> bool:
@@ -6572,16 +6367,11 @@ class TerrainViewport3D(QWidget):
         return backend is not None and not backend.capabilities.supports_procedural_generation
 
     def _cancel_active_gesture(self) -> None:
-        had_vmf_sculpt = self.canvas._vmf_sculpt_active
-        had_sculpt_preview = self._sculpt_points is not None
+        had_vmf_sculpt = self.canvas._vmf_sculpt.reset()
+        had_sculpt_preview = self._sculpt_3d.cancel()
         had_paint_preview = self._paint_points is not None
         if had_vmf_sculpt:
-            self.canvas._vmf_sculpt_active = False
-            self.canvas._vmf_sculpt_last_xy = None
-            self.canvas._vmf_sculpt_target_z = None
             self.canvas._last_pos = None
-        self._sculpt_points = None
-        self._sculpt_target_h = None
         self._paint_points = None
         self._live_paint_splat = None
         self._prop_spray_points = None
@@ -7066,44 +6856,20 @@ class TerrainViewport3D(QWidget):
             )
             return
         if self.current_tool is EditorTool.SCULPT:
-            r = self.tool_options_bar.sculpt_radius_hu
-            kind = self.tool_options_bar.sculpt_kind
-            if kind is SculptKind.RAMP and self._sculpt_points and len(self._sculpt_points) >= 2 and self._terrain is not None:
-                a_pt, b_pt = self._sculpt_points[0], self._sculpt_points[-1]
-                metrics = measure_ramp_metrics_on_field(self._terrain.heightfield, a_pt, b_pt)
-                rgb = ramp_grade_rgb(metrics.grade_class)
-                self._show_hint_text(f"3D Ramp A→B: {ramp_grade_label(metrics)}")
-                self.canvas.set_tool_overlay_mesh(
-                    build_polyline_ribbon_mesh(
-                        field,
-                        ((a_pt.x, a_pt.y), (b_pt.x, b_pt.y)),
-                        rgb,
-                        half_width_hu=max(48.0, r * 0.56),
-                        z_offset_hu=26.0,
-                    )
-                )
-                return
-            rgb = {
-                SculptKind.RAISE: (0.96, 0.64, 0.30),
-                SculptKind.LOWER: (1.0, 0.42, 0.42),
-                SculptKind.FLATTEN: (0.38, 0.78, 0.96),
-                SculptKind.SMOOTH: (0.56, 0.90, 0.48),
-                SculptKind.PLATEAU: (0.72, 0.57, 1.0),
-                SculptKind.RAMP: (0.27, 0.83, 0.51),
-                SculptKind.ROUGHEN: (0.91, 0.72, 0.43),
-                SculptKind.CLIFF: (0.85, 0.47, 0.34),
-            }.get(kind, (0.96, 0.64, 0.30))
-            rings = [(hover.x, hover.y, r, rgb)]
-            if kind is SculptKind.PLATEAU:
-                rings.append((hover.x, hover.y, r * 0.62, (0.86, 0.76, 1.0)))
-            dim = (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)
-            for mp in symmetric_points(hover, self.symmetry_mode):
-                rings.append((mp.x, mp.y, r, dim))
-                if kind is SculptKind.PLATEAU:
-                    rings.append((mp.x, mp.y, r * 0.62, dim))
-            self.canvas.set_tool_overlay_mesh(
-                build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu)
+            mesh, hint_text = build_sculpt_overlay_mesh_3d(
+                field,
+                hover=hover,
+                radius_hu=self.tool_options_bar.sculpt_radius_hu,
+                kind=self.tool_options_bar.sculpt_kind,
+                symmetry_mode=self.symmetry_mode,
+                water_level_hu=self._terrain.water_level_hu if self._terrain is not None else None,
+                points=self._sculpt_3d.points,
+                terrain=self._terrain,
+                falloff=self.tool_options_bar.sculpt_falloff,
             )
+            if hint_text is not None:
+                self._show_hint_text(hint_text)
+            self.canvas.set_tool_overlay_mesh(mesh)
             return
         if self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
             mode = self.tool_options_bar.walkability_brush_mode
