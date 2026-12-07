@@ -5,6 +5,54 @@
 
 ---
 
+## 0000. AP 1–5 Abgeschlossen & Nächster Fokus: Blender ↔ Mapire Bridge + Blender MCP (2026-12-07)
+
+### Aktueller Stand (`main`, AP 1–5 abgeschlossen)
+Alle fünf graphify-priorisierten Arbeitspakete aus `TODO.md` wurden umgesetzt, vollständig getestet und eingecheckt:
+- **AP 1 (`9a0e96c`):** Einheitlicher Schema- & Command-Vertrag (`symmetry_mode`, `default_height_variation_hu`, Pro-Route/Junction-Multiplikatoren & Floor-Undulation, `PropCategoryModels`, `UpdateBuildPlot`, `UpdatePropZone`, `SculptFalloff`).
+- **AP 2 (`11737fe`):** Vereinte untere Studio-Kontextleiste (`ui/selection_context_bar.py`), Inline-Editoren für `BuildPlot`, `PropZone`, `Resource.value_multiplier`, Quick Actions (`Duplicate`, `Mirror/Sync Sym`, `Focus Camera`), Sculpt-Falloff-Toggle und Symmetrie-Persistenz.
+- **AP 3 (`e393662`):** Gepinntes, skalierbares, einklappbares und abdockbares Minimap-Panel rechts (`ui/minimap_preview.py`, `ui/minimap_dock.py`, `Ctrl+M`).
+- **AP 4 (`28f4e67`):** Clearing-Radius `resource_pad_radius_hu`, Projekt-Default `Variation`, Pro-Route/Junction-Feintuning (`core/prop_tuning.py`), `rock_amount` bis `4.0×` und Kategorie-Prop-Picker (`ui/prop_categories_dialog.py`).
+- **AP 5 (`6e92e4f`):** Interaktive 2D/3D-Taktik-Overlays:
+  - **Building Visualizer (`H`):** `core/analysis/building_visualizer.py` + `ui/building_visualizer_tool.py` — alle 16 BE/NF-Gebäude aus `footprints.py` (`HULLS_HU`) & `scripts/buildings.txt` (`CollisionRadius`/`Height`/`Cost`), drehbarer Grün/Rot-Ghost (`Q`/`E`, `[`/`]`), Pin/Unpin + `Keep Pins` über 2D/3D-Wechsel.
+  - **Artillery Range Finder (`Y`):** `core/analysis/artillery_range.py` + `ui/artillery_range_tool.py` — empirisch verifizierte Empires-2.39-Werte (`sv_gravity = 800 HU/s²` aus `empires/bin/server.dll` & `client.dll`; Rohrwinkel `15°–85°` aus `vehicle_*_arty_tank.txt`; 4 Geschütze aus `scripts/vehicle_weapons.txt`: Small `7 563 HU`, Med `10 286 HU`, HE `12 071 HU`, Ranged `16 333 HU`), optionale `Terrain ΔZ`-Höhenkompensation, `Min 85°`-Totzonen, Mehrfach-Pinning & 3D-HUD-Labels.
+- **Verifikation:** `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q` → **2151 passed, 4 skipped, 0 failed**; `core/`-Purity **0 Verstöße**; `graphify-out/graph.json` synchron. *(Hinweis: Lokale Commits sind aktuell ahead of `origin/main` — noch nicht gepusht.)*
+
+---
+
+### Nächster genehmigter Arbeitsblock (Startpunkt nach Pause): Mapire ↔ Blender Bridge + Blender MCP (Komplettpaket)
+
+**Ziel des Users:** Eigene hochwertige Map-Prefabs (statt Platzhalter-Brushes) mit **Blender + Blender MCP** bauen lassen und Blender sinnvoll direkt mit Mapire verbinden.
+
+#### System-Bestandsaufnahme (bereits vorhanden & verifiziert)
+- **Blender 5.3.0** (`/usr/bin/blender`) und **`uvx`** (`/home/jakas/.local/bin/uvx`) sind installiert.
+- **`Empires/bin/studiomdl.exe`** liegt direkt neben `vbsp.exe` im Empires-Installationsverzeichnis.
+- **Mapire-Bestand:** nativer Python-VTF-7.2-Writer (`source/skybox_2d.py`, `source/texture_synthesis.py`), Windows/Wine-Prozess-Launcher (`source/compiler/launcher.py`, `process_runner.py`), 3D-StudioMDL-Renderer (`source/mdl_read.py`), automatische Erkennung loser `$staticprop`-MDLs unter `empires/models/` (`source/prop_catalog.py:discover_vpk_static_props`) und automatischer BSP-Auto-Packer inkl. `.vvd`/`.dx90.vtx`/`.phy` & `.vmt`/`.vtf` (`source/compiler/pakfile.py:pack_custom_assets`).
+- **Architekturvorteil:** Es werden **weder Crowbar noch VTFEdit noch externe Blender-Source-Tools** benötigt — die gesamte `.blend → .smd/.vtf/.vmt/.qc → studiomdl.exe → .mdl`-Pipeline läuft plattformübergreifend (Windows & Linux) direkt über Mapire.
+
+#### Umsetzungsplan für die nächste Session (4 saubere Bausteine, alle neuen Module < 1.000 Zeilen)
+1. **Core/Source-Bridge (`source/blender_bridge.py`, neu):**
+   - Cross-Platform-Erkennung von `blender` (PATH, Standardpfade Windows/Linux, konfigurierbarer Pfad) und `studiomdl.exe` (`<empires_root>/bin/studiomdl.exe`, nativ auf Windows / Wine/Proton auf Linux).
+   - **Mapire → Blender Maßstabs-Template:** generiert/öffnet per `blender --background --python ...` eine `.blend`-Vorlage im exakten Empires-Maßstab (`1 BU = 1 HU`) mit Referenz-Soldat (`72 HU`), Panzer (`220×130 HU`), Fahrspur (`384 HU`) und sauber getrennten Collections `Visual` + `Collision` (optional plus aktuellem Map-Terrain-Ausschnitt als Referenz-`.obj`).
+   - **Headless Blender → Source-`.mdl`-Pipeline:**
+     - Embedded Blender-Exportskript (`blender --background <file.blend> --python ...`): schreibt `Visual` als Source `.smd` (Normals, UVs, Materialnamen), `Collision` (oder automatische konvexe Sub-Hüllen) als `*_phys.smd` und exportiert/backt Texturen (ImageTexture / Principled BSDF) als PNG.
+     - Native Konvertierung der PNGs zu mipmapped Source-`.vtf` + `.vmt` (`VertexLitGeneric`) über Mapires Python-VTF-Writer.
+     - Automatische `.qc`-Generierung (`$staticprop`, `$surfaceprop`, `$cdmaterials`, `$collisionmodel` mit `$concave` & `$maxconvexpieces`) + `studiomdl.exe`-Ausführung nach `empires/models/mapire_custom/<name>/` & `empires/materials/models/mapire_custom/<name>/`.
+     - Post-Compile-Verifikation über `source/mdl_read.py` (`$staticprop`-Flag, Bounds, Begleitdateien & Materialien) + gezielte Cache-Invalidierung in `prop_catalog` und `mdl_read`.
+2. **Agent-/CLI-Brücke (`tools/compile_blender_prefab.py`, neu):**
+   - Dünne CLI um `source/blender_bridge.py`, damit der Agent nach dem Modellieren in Blender (via Blender MCP) sofort kompilieren, prüfen und Fehler/Diagnostics auswerten kann.
+3. **Editor-UI & Live-Hot-Reload (`ui/blender_prefabs_dialog.py`, neu + dünne Hooks in `ui/main_window.py`, `ui/prop_picker_dialog.py`):**
+   - Prefab-Bibliothek (`prefabs/*.blend` + kompilierte `models/mapire_custom/*.mdl`) mit 3D-Vorschau (`PropModelPreview3DWidget`), Buttons **„New in Blender (Empires Scale)“**, **„Send Terrain Slice to Blender“**, **„Compile / Recompile .mdl“** und optionalem **Live-Hot-Reload** (`QFileSystemWatcher` auf `.blend` → automatisches Recompile & Live-Refresh im 2D/3D-Viewport und Prop-Picker).
+   - Optional (2. Schritt): Platzhalter-Strukturen (`Bridge`, `Bunker`, `Retaining Wall`, AP 6 `Coast House`) um wählbare Blender-MDL-Assets erweitern.
+4. **Blender-MCP-Setup für Antigravity:**
+   - `blender-mcp` (`uvx blender-mcp`) in der Antigravity-MCP-Konfiguration einrichten und das Blender-Add-on für Blender 5.3 aktivieren/testen, um direkt im laufenden Blender-Fenster erste echte Empires-Prefabs zu bauen (z. B. Coast House, Bunker, Brücke, Deckung).
+5. **Verifikation:**
+   - Neue Tests (`tests/test_blender_bridge.py` — SMD/QC/VMT/VTF-Generierung, Path-Sanitizing, Windows/Linux-Arg-Building, Mock- & ggf. Live-Blender-Smoke), `core/`-Purity `0`, `pytest -n 8 -q` grün, `graphify update .`.
+
+*(Danach weiter gemäß `TODO.md`: AP 6 Coast House — ggf. direkt als echtes Blender-Prefab — und AP 7 gebündeltes DX9-HDR-Ingame-QA-Gate.)*
+
+---
+
 ## 000. Docked Studio Context Bar, Contextual Delete & View Menu Cleanup (2026-12-07)
 
 Die kontextabhängige Werkzeug- und Auswahlleiste wurde als vollwertige, überlappungsfreie Studio-Leiste neu aufgebaut, das Delete-Werkzeug kontextuell in die Auswahlleiste verlagert und das `View`-Menü von Duplikaten bereinigt:
