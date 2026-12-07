@@ -442,7 +442,11 @@ def _fix_symmetry_quad_xy(
     final_candidate = pass_y.state
 
     terrain_invalidated = generation_inputs(final_candidate) != generation_inputs(state)
-    changed = terrain_invalidated or (final_candidate.manual_props != state.manual_props)
+    changed = (
+        terrain_invalidated
+        or (final_candidate.manual_props != state.manual_props)
+        or (final_candidate.structures != state.structures)
+    )
     final_state = (
         state
         if not changed
@@ -473,6 +477,9 @@ def _fix_symmetry_quad_xy(
         sculpts_self_symmetrized=pass_x.report.sculpts_self_symmetrized + pass_y.report.sculpts_self_symmetrized,
         sculpts_mirrored=pass_x.report.sculpts_mirrored + pass_y.report.sculpts_mirrored,
         walkability_overrides_fixed=pass_x.report.walkability_overrides_fixed + pass_y.report.walkability_overrides_fixed,
+        structures_balanced=pass_x.report.structures_balanced + pass_y.report.structures_balanced,
+        structures_snapped_axis=pass_x.report.structures_snapped_axis + pass_y.report.structures_snapped_axis,
+        structures_mirrored=pass_x.report.structures_mirrored + pass_y.report.structures_mirrored,
         max_shift_hu=max(max_shift, pass_x.report.max_shift_hu, pass_y.report.max_shift_hu),
         warnings=tuple(dict.fromkeys((*pass_x.report.warnings, *pass_y.report.warnings))),
     )

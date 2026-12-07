@@ -61,8 +61,8 @@ def main(argv: list[str] | None = None) -> int:
 
     state = load_project(args.project)
     mods = modules(state)
-    log = (args.run / "server.log").read_text(errors="replace")
-    summary = (args.run / "summary.txt").read_text(errors="replace")
+    log = (args.run / "server.log").read_text(encoding="utf-8", errors="replace")
+    summary = (args.run / "summary.txt").read_text(encoding="utf-8", errors="replace")
     lines: list[tuple[str, str]] = []
 
     if args.nav and args.bsp:

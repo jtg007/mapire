@@ -29,7 +29,7 @@ PORT = 49925
 
 
 def read_log(path: Path) -> str:
-    return path.read_text(errors="replace") if path.is_file() else ""
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
 
 
 def close_team_panel(display: str) -> None:
@@ -122,7 +122,7 @@ def capture_maps(capture, names: list[str], output: Path, scratch: Path, timeout
     capture.clone_client(capture.DEFAULT_CLIENT, client, names[0])
     for name in names[1:]:
         shutil.copy2(capture.DEFAULT_CLIENT / "empires/maps" / f"{name}.bsp", client / "empires/maps")
-    (client / "empires/cfg/visual.cfg").write_text(f'connect {HOST}:{PORT}\nbind F10 "quit"\n')
+    (client / "empires/cfg/visual.cfg").write_text(f'connect {HOST}:{PORT}\nbind F10 "quit"\n', encoding="utf-8")
     client_log = client / "empires/console.log"
     server_log = output / "server.log"
     command = [
@@ -138,7 +138,7 @@ def capture_maps(capture, names: list[str], output: Path, scratch: Path, timeout
                     deadline = time.monotonic() + timeout
                     display_info = scratch / "display-env.json"
                     capture.wait_for(display_info.is_file, deadline, "private display", compositor)
-                    display = json.loads(display_info.read_text())["DISPLAY"]
+                    display = json.loads(display_info.read_text(encoding="utf-8"))["DISPLAY"]
                     if not display or display == os.environ.get("DISPLAY"):
                         raise RuntimeError("Expected a separate Gamescope display")
                     capture.wait_for(lambda: "Connected to" in read_log(client_log),

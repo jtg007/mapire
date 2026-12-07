@@ -26,6 +26,7 @@ from .geometry import (
     _dist,
     _ensure_valid_polyline,
     _mirror_faction,
+    _mirror_faction_for_mode,
     _mode_swaps_factions,
     _next_id,
     _propagate_endpoint_deltas,
@@ -1191,6 +1192,9 @@ def _fix_symmetry_single(
 
     # ------------------------------------------------------------------ 7b. Structures
     new_structures = state.structures
+    structures_balanced = 0
+    structures_snapped_axis = 0
+    structures_mirrored = 0
     if state.structures:
         from ..structures import StructurePrefab, structure_symmetric_yaw
 
@@ -1216,30 +1220,38 @@ def _fix_symmetry_single(
                 avg_b = clamp_symmetric(transform_point(avg_a, mode), half_w, half_h)
                 yaw_b = structure_symmetric_yaw(sa.kind, sa.yaw_degrees, mode)
                 fac_b = _mirror_faction_for_mode(sa.faction, mode, new_be, new_nf)
-                struct_out.append(replace(sa, x=avg_a.x, y=avg_a.y))
-                struct_out.append(
-                    replace(
-                        sb,
-                        x=avg_b.x,
-                        y=avg_b.y,
-                        yaw_degrees=yaw_b,
-                        length_hu=sa.length_hu,
-                        width_hu=sa.width_hu,
-                        height_hu=sa.height_hu,
-                        z_offset_hu=sa.z_offset_hu,
-                        faction=fac_b,
-                    )
+                new_sa = replace(sa, x=avg_a.x, y=avg_a.y)
+                new_sb = replace(
+                    sb,
+                    x=avg_b.x,
+                    y=avg_b.y,
+                    yaw_degrees=yaw_b,
+                    length_hu=sa.length_hu,
+                    width_hu=sa.width_hu,
+                    height_hu=sa.height_hu,
+                    z_offset_hu=sa.z_offset_hu,
+                    faction=fac_b,
                 )
+                if new_sa != sa or new_sb != sb:
+                    structures_balanced += 2
+                    track_shift(pa_pt, avg_a)
+                    track_shift(pb_pt, avg_b)
+                struct_out.append(new_sa)
+                struct_out.append(new_sb)
             for i in sm.axis_indices:
                 st = kind_structs[i]
-                proj = clamp_symmetric(project_to_axis(Point2D(st.x, st.y), mode), half_w, half_h)
+                pt = Point2D(st.x, st.y)
+                proj = clamp_symmetric(project_to_axis(pt, mode), half_w, half_h)
+                if _dist(pt, proj) > _SYMMETRY_TOL_HU:
+                    structures_snapped_axis += 1
+                    track_shift(pt, proj)
                 struct_out.append(replace(st, x=proj.x, y=proj.y))
             for i in sm.unmatched_indices:
                 st = kind_structs[i]
                 pt = clamp_symmetric(Point2D(st.x, st.y), half_w, half_h)
                 mpt = clamp_symmetric(transform_point(pt, mode), half_w, half_h)
-                struct_out.append(replace(st, x=pt.x, y=pt.y))
                 if _dist(pt, mpt) >= max(64.0, min(st.length_hu, st.width_hu) * 0.45):
+                    struct_out.append(replace(st, x=pt.x, y=pt.y))
                     struct_out.append(
                         replace(
                             st,
@@ -1250,6 +1262,12 @@ def _fix_symmetry_single(
                             faction=_mirror_faction_for_mode(st.faction, mode, new_be, new_nf),
                         )
                     )
+                    structures_mirrored += 1
+                else:
+                    proj = clamp_symmetric(project_to_axis(pt, mode), half_w, half_h)
+                    structures_snapped_axis += 1
+                    track_shift(pt, proj)
+                    struct_out.append(replace(st, x=proj.x, y=proj.y))
         struct_out.sort(key=lambda item: item.structure_id)
         new_structures = tuple(struct_out)
 
@@ -1310,6 +1328,9 @@ def _fix_symmetry_single(
         sculpts_self_symmetrized=sculpts_self_sym,
         sculpts_mirrored=sculpts_mirrored,
         walkability_overrides_fixed=overrides_fixed,
+        structures_balanced=structures_balanced,
+        structures_snapped_axis=structures_snapped_axis,
+        structures_mirrored=structures_mirrored,
         max_shift_hu=max_shift,
         warnings=tuple(warnings),
     )

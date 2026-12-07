@@ -174,3 +174,34 @@ def test_cliff_sculpt_2d_hover_banner_and_drag_no_keyerror() -> None:
         assert not pix.isNull()
     finally:
         editor.close()
+
+
+def test_prop_mix_dialog_accept_emits_prop_options_changed(monkeypatch) -> None:
+    from PySide6.QtWidgets import QApplication, QDialog
+
+    from ui.map_overlay import MapToolOptionsBar
+    import ui.prop_mix_dialog as mix_mod
+
+    _app = QApplication.instance() or QApplication([])
+    bar = MapToolOptionsBar()
+    emitted: list[bool] = []
+    bar.prop_options_changed.connect(lambda: emitted.append(True))
+
+    class _FakeDialog:
+        def __init__(self, current, parent=None) -> None:
+            self._current = current
+
+        def exec(self) -> int:
+            return int(QDialog.DialogCode.Accepted)
+
+        def mix_entries(self) -> tuple:
+            return (("tree", 0.7), ("bush", 0.3))
+
+    monkeypatch.setattr(mix_mod, "PropMixDialog", _FakeDialog)
+    try:
+        bar._open_prop_mix_dialog()
+        assert bar.prop_mix == (("tree", 0.7), ("bush", 0.3))
+        assert len(emitted) == 1
+        assert "Mix (2)" in bar.prop_mix_button.text()
+    finally:
+        bar.close()

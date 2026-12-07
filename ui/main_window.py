@@ -3136,7 +3136,7 @@ class MainWindow(QMainWindow):
             profile_spec = get_compile_profile_spec(self._compile_profile)
             starter_profile = replace(
                 gui_starter_profile(state),
-                enable_vis_optimization=profile_spec.enable_vis_optimization,
+                enable_vis_optimization=bool(profile_spec.enable_vis_optimization),
             )
             result = build_empires_starter_document(
                 state,
@@ -3443,7 +3443,6 @@ class MainWindow(QMainWindow):
             profile_spec = get_compile_profile_spec(self._compile_profile)
             starter_profile = replace(
                 gui_starter_profile(state),
-                terrain_lightmap_scale=int(profile_spec.terrain_lightmap_scale),
                 enable_vis_optimization=bool(profile_spec.enable_vis_optimization),
             )
             starter_result = build_empires_starter_document(

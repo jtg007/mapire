@@ -324,3 +324,48 @@ def test_structures_005_polish_regression_symmetry_collision_bounds_and_minimap(
     img_no_s = render_minimap_overview_image(state, terrain.heightfield, size_px=128, terrain=terrain)
     img_with_s = render_minimap_overview_image(with_b, terrain.heightfield, size_px=128, terrain=terrain)
     assert not np.array_equal(np.asarray(img_no_s), np.asarray(img_with_s))
+
+
+def test_structure_2d_placement_and_3d_rotation_and_selection_no_crash() -> None:
+    from PySide6.QtWidgets import QApplication
+
+    from core import Point2D
+    from ui.map_editor import MapEditor
+    from ui.map_layers import MapOverlayFlags
+    from ui.project_controller import ProjectController
+    from ui.tools import EditorTool, Selection, SelectionKind
+    from ui.viewport_3d import TerrainViewport3D
+
+    _app = QApplication.instance() or QApplication([])
+    state, terrain = _sloped_ravine_state()
+    controller = ProjectController(state)
+
+    editor = MapEditor(controller)
+    messages: list[str] = []
+    editor.message.connect(messages.append)
+    try:
+        editor.set_tool(EditorTool.STRUCTURE)
+        editor._place_structure(Point2D(800.0, 400.0))
+        assert len(controller.state.structures) == 1
+        assert editor.selection is not None
+        assert editor.selection.kind is SelectionKind.STRUCTURE
+        assert messages and "Placed" in messages[-1]
+    finally:
+        editor.close()
+
+    struct_id = controller.state.structures[0].structure_id
+    vp = TerrainViewport3D(controller)
+    try:
+        vp.canvas.set_game_dir(None)
+        vp.set_scene(controller.state, terrain, MapOverlayFlags())
+        vp.set_selected_structures(frozenset({struct_id}))
+        assert vp.canvas._selected_structure_ids == frozenset({struct_id})
+
+        vp.set_tool(EditorTool.SELECT)
+        vp._set_selection_3d(Selection.structure(struct_id))
+        yaw_before = controller.structure(struct_id).yaw_degrees
+        vp._nudge_brush(1)
+        yaw_after = controller.structure(struct_id).yaw_degrees
+        assert math.isclose((yaw_after - yaw_before) % 360.0, 15.0, abs_tol=1e-3)
+    finally:
+        vp.close()

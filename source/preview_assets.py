@@ -803,13 +803,18 @@ def resolve_skybox_tree_instances(
     state: ProjectState,
     field: HeightField,
     *,
+    profile: EmpiresStarterProfile | None = None,
     precomputed_ring=None,
 ) -> tuple[PropInstance, ...]:
     """Resolve world-scale 3D-skybox horizon tree instances matching :mod:`source.skybox_3d`."""
 
     from core.layout import Point2D
     from core.terrain.canyon import canyon_vista_openings
+    from core.terrain.skybox_ring import DEFAULT_RIDGE_HEIGHT_HU, SkyboxRingSettings
     from core.terrain_settings import TerrainStyle
+
+    if (profile is not None and float(profile.prop_density) <= 0.0) or resolve_ecology_key(state, profile) == "arid_mesa":
+        return ()
 
     if precomputed_ring is not None:
         ring = precomputed_ring
@@ -821,9 +826,14 @@ def resolve_skybox_tree_instances(
         if state.terrain_settings.style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
             base_pts = tuple(Point2D(b.x, b.y) for b in (state.be_base, state.nf_base) if b is not None)
             openings = canyon_vista_openings(field.world_width_hu, field.world_height_hu, state.seed, base_points=base_pts)
+        ring_cfg = SkyboxRingSettings(
+            ridge_height_hu=DEFAULT_RIDGE_HEIGHT_HU * float(getattr(state, "skybox_3d_ridge_scale", 1.0)),
+            inner_ring_power=int(getattr(state, "skybox_3d_inner_power", 3)),
+        )
         ring = generate_skybox_ring(
             field,
             seed=state.seed,
+            settings=ring_cfg,
             openings=openings,
             water_level_hu=water_level,
             open_water_edges=open_edges,

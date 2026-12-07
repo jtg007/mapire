@@ -160,3 +160,27 @@ def test_viewport_3d_in_game_toggle_hides_and_restores_editor_helpers():
     assert vp.toggle_buttons["slope"].isChecked() is True
     assert vp.canvas.camera.fov_deg == pytest.approx(55.0)
     vp.close()
+
+
+def test_resolve_skybox_tree_instances_matches_export_density_mesa_and_ridge_scale():
+    from dataclasses import replace
+
+    # 1) Mesa (arid_mesa ecology) suppresses 3D-skybox trees, matching source.empires_starter
+    mesa_state, mesa_tr = _sample_state(TerrainStyle.MESA)
+    mesa_prof = gui_starter_profile(mesa_state)
+    assert resolve_skybox_tree_instances(mesa_state, mesa_tr.heightfield, profile=mesa_prof) == ()
+
+    # 2) Zero prop density on export profile suppresses 3D-skybox trees, matching source.empires_starter
+    coast_state, coast_tr = _sample_state(TerrainStyle.COAST)
+    zero_prof = replace(gui_starter_profile(coast_state), prop_density=0.0)
+    assert resolve_skybox_tree_instances(coast_state, coast_tr.heightfield, profile=zero_prof) == ()
+    nonzero_prof = replace(gui_starter_profile(coast_state), prop_density=1.0)
+    assert len(resolve_skybox_tree_instances(coast_state, coast_tr.heightfield, profile=nonzero_prof)) > 0
+
+    # 3) Ridge scale propagates into standalone resolve_skybox_tree_instances
+    low_state = replace(coast_state, skybox_3d_ridge_scale=0.5)
+    high_state = replace(coast_state, skybox_3d_ridge_scale=2.0)
+    low_trees = resolve_skybox_tree_instances(low_state, coast_tr.heightfield, profile=nonzero_prof)
+    high_trees = resolve_skybox_tree_instances(high_state, coast_tr.heightfield, profile=nonzero_prof)
+    assert len(low_trees) > 0 and len(high_trees) > 0
+    assert max(t.z for t in high_trees) > max(t.z for t in low_trees)

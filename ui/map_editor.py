@@ -812,9 +812,9 @@ class MapEditor(QWidget):
             )
 
         if self._try(_do) and created[0] is not None:
-            self.set_selection(Selection.structure(created[0].structure_id))
+            self._set_selection(Selection.structure(created[0].structure_id))
             label = STRUCTURE_KIND_SPECS[kind].label
-            self.status_message.emit(f"Placed {label} ({yaw:.0f}°). Q/E rotates, Ctrl+Z undoes.")
+            self.message.emit(f"Placed {label} ({yaw:.0f}°). Q/E rotates, Ctrl+Z undoes.")
             self.refresh()
 
     def _on_prop_options_changed(self) -> None:

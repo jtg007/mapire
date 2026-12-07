@@ -1672,7 +1672,7 @@ class MapToolOptionsBar(_FloatingFrame):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._prop_mix = dlg.mix_entries()
             self.prop_mix_button.setText(f"Mix ({len(self._prop_mix)})…" if self._prop_mix else "Mix…")
-            self.options_changed.emit()
+            self.prop_options_changed.emit()
 
     @property
     def prop_tool_mode(self) -> PropToolMode:

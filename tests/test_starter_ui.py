@@ -527,3 +527,55 @@ def test_compile_starter_in_custom_folder_places_bsp_in_local_maps_without_wrapp
         window.hide()
         window.deleteLater()
         app.processEvents()
+
+
+def test_one_click_direct_compile_stages_starter_vmf_without_prior_export(tmp_path, monkeypatch) -> None:
+    """Clicking Compile BSP directly after terrain generation (without prior VMF export) must not crash."""
+
+    app = QApplication.instance() or QApplication([])
+    empires_root = tmp_path / "Empires"
+    game = empires_root / "empires"
+    bin_dir = empires_root / "bin"
+    game.mkdir(parents=True)
+    bin_dir.mkdir(parents=True)
+    (game / "gameinfo.txt").write_text('"GameInfo"\n{\n}\n', encoding="utf-8")
+    (bin_dir / "vbsp.exe").write_bytes(b"native")
+
+    settings = QSettings(str(tmp_path / "ui_direct.ini"), QSettings.Format.IniFormat)
+    settings.setValue(GAME_DIR_KEY, str(game))
+    settings.setValue(COMPILER_PATH_KEY, str(bin_dir / "vbsp.exe"))
+
+    controller = ProjectController(phase1_project())
+    controller.replace_terrain(generate_terrain(controller.state, sampling=GridSampling(9, 5)))
+    wine = tmp_path / "fake-wine"
+    wine.write_text("#!/bin/sh\n", encoding="utf-8")
+    window = MainWindow(controller, settings=settings, wine_executable=wine)
+    window.show()
+    app.processEvents()
+
+    requests = []
+
+    class VbspService:
+        def compile(self, request):
+            requests.append(request)
+            request.output_bsp_path.write_bytes(b"VBSP" + b"\x00" * 32)
+            return CompileResult(
+                True, CompileStage.OUTPUT_VALIDATION, 0, request.command, "vbsp log", "",
+                request.output_bsp_path, 0.0, (),
+            )
+
+    monkeypatch.setattr("ui.main_window.VBSPCompileService", VbspService)
+    try:
+        assert window._artifacts.starter_vmf_path is None
+        window._compile_starter()
+        _wait(app, window)
+        assert len(requests) == 1
+        assert requests[0].input_vmf_path.is_file()
+        assert window._artifacts.starter_bsp_path is not None
+        assert window._artifacts.starter_bsp_path.is_file()
+        assert window._artifacts.deployed_bsp_path is not None
+        assert window._artifacts.deployed_bsp_path.is_file()
+    finally:
+        window.hide()
+        window.deleteLater()
+        app.processEvents()

@@ -764,3 +764,43 @@ def test_fix_symmetry_balances_and_mirrors_node_heights_radius_and_variation() -
     ctrl.set_route_height_variation("r-a", 56.0, symmetry_mode=SymmetryMode.POINT_180)
     assert ctrl.route("r-a").height_variation == pytest.approx(56.0)
     assert ctrl.route("r-b").height_variation == pytest.approx(56.0)
+
+
+def test_fix_symmetry_mirrors_and_measures_structures_across_modes() -> None:
+    from dataclasses import replace
+
+    from core.structures import StructureKind, StructurePrefab
+
+    base_state = ProjectState(
+        map_name="struct_sym_test",
+        map_width_hu=8192.0,
+        map_height_hu=8192.0,
+        be_base=Base(Faction.BE, -2500.0, 0.0),
+        nf_base=Base(Faction.NF, 2500.0, 0.0),
+    )
+    bunker = StructurePrefab(
+        structure_id="bunker-1",
+        kind=StructureKind.BUNKER,
+        x=-1400.0,
+        y=900.0,
+        yaw_degrees=30.0,
+        faction=Faction.BE,
+    )
+    asym = replace(base_state, structures=(bunker,))
+
+    for mode, expected_count in (
+        (SymmetryMode.POINT_180, 2),
+        (SymmetryMode.MIRROR_X, 2),
+        (SymmetryMode.QUAD_XY, 4),
+    ):
+        before = measure_symmetry(asym, mode)
+        assert before.unmatched_structures == 1
+        assert not before.is_symmetric
+
+        res = fix_symmetry(asym, SymmetryFixOptions(mode=mode))
+        assert res.changed is True
+        assert len(res.state.structures) == expected_count
+        assert res.after.is_symmetric is True
+        assert res.after.unmatched_structures == 0
+        factions = [s.faction for s in res.state.structures]
+        assert Faction.BE in factions and Faction.NF in factions

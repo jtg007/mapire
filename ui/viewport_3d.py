@@ -92,6 +92,7 @@ from source.preview_assets import (
     build_splat_rgba,
     build_terrain_gpu_assets,
     load_skybox_cubemap,
+    resolve_ecology_key,
     resolve_gameplay_model_instances,
     resolve_prop_instances,
     resolve_skybox_tree_instances,
@@ -1169,6 +1170,8 @@ class _GLCanvas3D(QWidget):
             bool(getattr(state, "skybox_3d_enabled", True)),
             round(float(getattr(state, "skybox_3d_ridge_scale", 1.0)), 3),
             int(getattr(state, "skybox_3d_inner_power", 3)),
+            round(float(profile.prop_density), 3),
+            resolve_ecology_key(state, profile),
         )
         if horizon_key != self._cached_horizon_key:
             from core import BorderStyle
@@ -1183,6 +1186,11 @@ class _GLCanvas3D(QWidget):
             self._cached_horizon_key = horizon_key
             self._cached_horizon_terrain_ref = terrain
             _border_surface = _starter_surface(state, field, profile)
+            want_skybox_trees = (
+                self._game_dir is not None
+                and float(profile.prop_density) > 0.0
+                and resolve_ecology_key(state, profile) != "arid_mesa"
+            )
             ring_patches = None
             if state.border_style is not BorderStyle.FORTIFIED_WALL and bool(getattr(state, "skybox_3d_enabled", True)):
                 ring_cfg = SkyboxRingSettings(
@@ -1197,7 +1205,7 @@ class _GLCanvas3D(QWidget):
                     water_level_hu=terrain.water_level_hu,
                     open_water_edges=terrain.open_water_edges,
                     border_alpha_field=_border_surface.alpha_mask,
-                    include_props=(self._game_dir is not None),
+                    include_props=want_skybox_trees,
                 )
             tex_horizon = build_textured_horizon_mesh(
                 state,
@@ -1213,9 +1221,9 @@ class _GLCanvas3D(QWidget):
                 precomputed_ring_patches=ring_patches,
             )
             grouped_sky: dict[str, list[PropInstance]] = {}
-            if self._game_dir is not None and tex_horizon.vertex_count > 0:
+            if want_skybox_trees and tex_horizon.vertex_count > 0:
                 pre_ring = ring_patches[0] if ring_patches is not None else None
-                for inst in resolve_skybox_tree_instances(state, field, precomputed_ring=pre_ring):
+                for inst in resolve_skybox_tree_instances(state, field, profile=profile, precomputed_ring=pre_ring):
                     grouped_sky.setdefault(inst.model_path, []).append(inst)
             self._sky_tree_instances_by_model = grouped_sky
         self._prop_mesh = build_prop_mesh(field, props)
@@ -4279,7 +4287,7 @@ class TerrainViewport3D(QWidget):
                 )
             ):
                 self._emit_status(f"Rotated structure by {delta * 15:+.0f}° in 3D.")
-            self._sync_prop_options_3d()
+            self._sync_prop_options()
             self._refresh_tool_overlay()
 
     def _simplify_selected_route_3d(self) -> None:
@@ -4900,33 +4908,7 @@ class TerrainViewport3D(QWidget):
     def set_selected_structures(self, selected_ids: frozenset[str]) -> None:
         """Update 3D golden selection highlight on placed structures without rebuilding terrain."""
 
-        norm = frozenset(selected_ids)
-        if norm == self._selected_structure_ids:
-            return
-        self._selected_structure_ids = norm
-        if self._terrain_result is None or self._grass_state_ref is None or self._scene_backend is not None:
-            return
-        state = self._grass_state_ref
-        field = self._terrain_result.heightfield
-        water_z = self._terrain_result.water_level_hu
-        self._structure_bundle = build_structures_mesh(
-            state.structures,
-            field,
-            selected_ids=norm,
-            water_level_hu=water_z,
-        )
-        self._pending_colored["structures"] = self._structure_bundle.mesh
-        tex_batches, struct_props = build_textured_structure_batches(
-            state.structures,
-            field,
-            self._game_dir,
-            selected_ids=norm,
-            water_level_hu=water_z,
-        )
-        self._pending_structure_batches = tex_batches
-        self._pending_structure_batches_dirty = True
-        self._structure_prop_instances_by_model = struct_props
-        self._mark_dirty_and_update()
+        self.canvas.set_selected_structures(selected_ids)
 
     def set_appearance_rgb(self, rgb: np.ndarray | None, terrain: TerrainResult | None) -> None:
         self._appearance_rgb = rgb

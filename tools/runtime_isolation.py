@@ -39,7 +39,7 @@ def process_group_members(group: int) -> tuple[int, ...]:
         if not path.name.isdecimal():
             continue
         try:
-            fields = (path / "stat").read_text().rsplit(")", 1)[1].split()
+            fields = (path / "stat").read_text(encoding="utf-8", errors="replace").rsplit(")", 1)[1].split()
             if int(fields[2]) == group and fields[0] != "Z":
                 found.append(int(path.name))
         except (FileNotFoundError, ProcessLookupError):
@@ -74,7 +74,7 @@ def owned_listeners(group: int) -> tuple[Listener, ...]:
                 except FileNotFoundError:
                     continue
             for protocol in ("udp", "udp6", "tcp", "tcp6"):
-                for line in (root / "net" / protocol).read_text().splitlines()[1:]:
+                for line in (root / "net" / protocol).read_text(encoding="utf-8", errors="replace").splitlines()[1:]:
                     fields = line.split()
                     if fields[9] not in inodes or (protocol.startswith("tcp") and fields[3] != "0A"):
                         continue

@@ -72,6 +72,9 @@ class SymmetryMeasurement:
     unmatched_props: int
     unmatched_sculpts: int
     unmatched_walkability_overrides: int
+    max_structure_error_hu: float = 0.0
+    max_structure_yaw_error_deg: float = 0.0
+    unmatched_structures: int = 0
 
     @property
     def max_position_error_hu(self) -> float:
@@ -83,6 +86,7 @@ class SymmetryMeasurement:
             self.max_prop_error_hu,
             self.max_sculpt_error_hu,
             self.max_walkability_override_error_hu,
+            self.max_structure_error_hu,
         ]
         if self.base_error_hu is not None:
             values.append(self.base_error_hu)
@@ -99,6 +103,7 @@ class SymmetryMeasurement:
             + self.unmatched_props
             + self.unmatched_sculpts
             + self.unmatched_walkability_overrides
+            + self.unmatched_structures
         )
 
     @property
@@ -107,6 +112,7 @@ class SymmetryMeasurement:
             self.max_position_error_hu <= _SYMMETRY_TOL_HU
             and self.max_route_width_error_hu <= _SYMMETRY_TOL_HU
             and self.max_prop_yaw_error_deg <= _SYMMETRY_TOL_HU
+            and self.max_structure_yaw_error_deg <= _SYMMETRY_TOL_HU
             and self.total_unmatched == 0
         )
 
@@ -138,6 +144,9 @@ class SymmetryFixReport:
     sculpts_self_symmetrized: int = 0
     sculpts_mirrored: int = 0
     walkability_overrides_fixed: int = 0
+    structures_balanced: int = 0
+    structures_snapped_axis: int = 0
+    structures_mirrored: int = 0
     max_shift_hu: float = 0.0
     warnings: tuple[str, ...] = ()
 

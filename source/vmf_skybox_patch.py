@@ -237,7 +237,9 @@ def patch_vmf_skybox_text(
 
     # Synchronize every sky_camera mathematically with env_fog_controller (exact colors, blend, dir,
     # density, and distances in world units; the engine applies the skybox scale) so 3D-skybox horizons never show a color or haze break.
-    if apply_atmosphere and "env_fog_controller" in targets:
+    # Only patch sky_camera fog when an env_fog_controller is actually present in the map; otherwise
+    # enabling fog on sky_camera alone creates a fogged 3D skybox against an unfogged playable world.
+    if apply_atmosphere and "env_fog_controller" in targets and by_class.get("env_fog_controller"):
         base_fog = {
             key: value
             for key, value in targets["env_fog_controller"].items()

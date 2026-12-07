@@ -94,7 +94,7 @@ def ensure_client_map(demo: Path) -> None:
 def find_event(log: Path, pattern: str, lo: int, hi: int) -> tuple[int, str | None, str]:
     regex = re.compile(pattern)
     skipped = 0
-    for line in log.read_text(errors="replace").splitlines():
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
         clean = ANSI.sub("", line)
         if not regex.search(clean):
             continue
@@ -185,7 +185,7 @@ def main() -> int:
     result = subprocess.run(cmd, cwd=CAPTURE_TOOL.parent)
     capture_json = scratch / "capture.json"
     png = scratch / "bot-scene.png"
-    info = json.loads(capture_json.read_text()) if capture_json.is_file() else {}
+    info = json.loads(capture_json.read_text(encoding="utf-8")) if capture_json.is_file() else {}
     if result.returncode != 0 or not png.is_file():
         print(f"capture FAILED (exit {result.returncode}): {info.get('error', 'no error recorded')}", file=sys.stderr)
         print(f"scratch kept for diagnosis: {scratch}", file=sys.stderr)

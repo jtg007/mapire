@@ -11,6 +11,7 @@ from .geometry import (
     _curve_max_distance,
     _default_tolerances,
     _dist,
+    _mirror_faction_for_mode,
     _mode_swaps_factions,
     axis_distance,
     resolve_symmetry_mode,
@@ -84,6 +85,9 @@ def measure_symmetry(
             unmatched_props=max(mx.unmatched_props, my.unmatched_props),
             unmatched_sculpts=max(mx.unmatched_sculpts, my.unmatched_sculpts),
             unmatched_walkability_overrides=max(mx.unmatched_walkability_overrides, my.unmatched_walkability_overrides),
+            max_structure_error_hu=max(mx.max_structure_error_hu, my.max_structure_error_hu),
+            max_structure_yaw_error_deg=max(mx.max_structure_yaw_error_deg, my.max_structure_yaw_error_deg),
+            unmatched_structures=max(mx.unmatched_structures, my.unmatched_structures),
         )
     axis_tol, pair_tol = _default_tolerances(state, opts)
     degree, base_adj = _node_topology_signature(state)
@@ -287,6 +291,46 @@ def measure_symmetry(
                 max_override_err = max(max_override_err, axis_distance(pts_o[i], resolved))
             unmatched_overrides += len(om.unmatched_indices)
 
+    # Structures
+    max_struct_err = 0.0
+    max_struct_yaw_err = 0.0
+    unmatched_structs = 0
+    if state.structures:
+        from ..structures import structure_symmetric_yaw
+
+        by_skind: dict[object, list] = {}
+        for st in sorted(state.structures, key=lambda item: item.structure_id):
+            by_skind.setdefault(st.kind, []).append(st)
+        for kind_structs in by_skind.values():
+            sm = _match_points_involution(
+                [s.structure_id for s in kind_structs],
+                [Point2D(s.x, s.y) for s in kind_structs],
+                resolved,
+                axis_tol=axis_tol,
+                pair_tol=pair_tol,
+                min_pair_sep=64.0,
+            )
+            for i, j in sm.pairs:
+                sa, sb = kind_structs[i], kind_structs[j]
+                max_struct_err = max(
+                    max_struct_err,
+                    0.5 * _dist(Point2D(sa.x, sa.y), transform_point(Point2D(sb.x, sb.y), resolved)),
+                    0.5 * abs(sa.length_hu - sb.length_hu),
+                    0.5 * abs(sa.width_hu - sb.width_hu),
+                    0.5 * abs(sa.height_hu - sb.height_hu),
+                    0.5 * abs(sa.z_offset_hu - sb.z_offset_hu),
+                )
+                expected_yaw_b = structure_symmetric_yaw(sa.kind, sa.yaw_degrees, resolved)
+                diff_yaw = abs((float(sb.yaw_degrees) - expected_yaw_b + 180.0) % 360.0 - 180.0)
+                max_struct_yaw_err = max(max_struct_yaw_err, 0.5 * diff_yaw)
+                expected_fac_b = _mirror_faction_for_mode(sa.faction, resolved, state.be_base, state.nf_base)
+                if sb.faction is not expected_fac_b:
+                    max_struct_yaw_err = max(max_struct_yaw_err, 1.0)
+            for i in sm.axis_indices:
+                st = kind_structs[i]
+                max_struct_err = max(max_struct_err, axis_distance(Point2D(st.x, st.y), resolved))
+            unmatched_structs += len(sm.unmatched_indices)
+
     return SymmetryMeasurement(
         mode=resolved,
         base_error_hu=base_error_hu,
@@ -307,6 +351,9 @@ def measure_symmetry(
         unmatched_props=unmatched_props,
         unmatched_sculpts=unmatched_sculpts,
         unmatched_walkability_overrides=unmatched_overrides,
+        max_structure_error_hu=max_struct_err,
+        max_structure_yaw_error_deg=max_struct_yaw_err,
+        unmatched_structures=unmatched_structs,
     )
 
 
@@ -334,6 +381,7 @@ def format_symmetry_report(report: SymmetryFixReport) -> str:
         ("routes", report.routes_balanced, report.routes_self_symmetrized, report.routes_mirrored),
         ("plots", report.plots_balanced, report.plots_snapped_axis, report.plots_mirrored),
         ("props", report.props_balanced, report.props_snapped_axis, report.props_mirrored),
+        ("structures", report.structures_balanced, report.structures_snapped_axis, report.structures_mirrored),
         ("sculpts", report.sculpts_balanced, report.sculpts_self_symmetrized, report.sculpts_mirrored),
     ):
         sub = []

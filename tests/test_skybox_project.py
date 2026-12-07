@@ -474,3 +474,15 @@ def test_patch_upgrades_legacy_fog_farz_and_master_flag_without_dividing_sky_cam
     assert cam["fogend"] == "32000"
     assert "farz" not in cam
     assert "spawnflags" not in cam
+
+
+def test_patch_does_not_enable_sky_camera_fog_without_env_fog_controller() -> None:
+    no_fog_vmf = (
+        'world\n{\n\t"id" "1"\n\t"classname" "worldspawn"\n\t"skyname" "sky_day01_01"\n}\n'
+        'entity\n{\n\t"id" "2"\n\t"classname" "sky_camera"\n\t"scale" "16"\n\t"fogenable" "0"\n\t"origin" "0 0 -1000"\n}\n'
+    )
+    result = patch_vmf_skybox_text(no_fog_vmf, "tg_unit_sky", ATMOSPHERE, apply_atmosphere=True, include_env_sun=False)
+    cam = _values(result.text, "sky_camera")
+    assert cam["fogenable"] == "0"
+    assert "fogcolor" not in cam
+    assert any("no env_fog_controller" in w for w in result.warnings)

@@ -193,7 +193,7 @@ def compile_vmf(
                         packlist_lines.append(abs_external)
 
                 if packlist_lines:
-                    packlist_path.write_text("\n".join(packlist_lines) + "\n")
+                    packlist_path.write_text("\n".join(packlist_lines) + "\n", encoding="utf-8")
 
                     bspzip_cmd = [bspzip_exe, "-addlist", generated_bsp, str(packlist_path), generated_bsp]
                     if not is_windows():
