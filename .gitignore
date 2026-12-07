@@ -46,3 +46,6 @@ config/config.json
 # Local generated candidates, compile outputs and release bundles
 temp/
 tmp/
+
+# Local knowledge graph cache and outputs
+graphify-out/

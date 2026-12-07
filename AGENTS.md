@@ -24,6 +24,7 @@ Mapire is actively developed and shipped for **both Windows and Linux**. Every c
 - **No new monoliths**: avoid creating or growing new modules past ~1,000 lines; split by responsibility.
 - **Domain-named tests**: name new test files after their domain (e.g. `test_props.py`, `test_skybox_3d.py`), not after historical waves (`wave1`/`wave2`).
 - **Standard test command**: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 8 -q`.
+- **Knowledge graph (`graphify-out/graph.json`)**: When `graphify-out/graph.json` is present, prefer `graphify` structural commands (`graphify def`, `callers`, `callees`, `chain`, `importers`, `tests`, `outline`, `query`, `path`, `explain`) and `graphify-out/GRAPH_REPORT.md` to navigate architecture and blast radius before broad file searches. Run `graphify update .` (automatic via post-commit hook) after code changes, and `/graphify . --update` after documentation changes; use `rg` for literal strings, VMF keyvalues, and config keys.
 
 ## Hard Source Engine Rules
 
