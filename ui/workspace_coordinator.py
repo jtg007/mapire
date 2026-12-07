@@ -216,12 +216,7 @@ class WorkspaceCoordinator:
     def detect_game_dir(self) -> Path | None:
         return self._export_svc.find_empires_game_dir()
 
-    def set_game_dir(
-        self,
-        path: str | Path | None,
-        *,
-        fallback_to_autodetect: bool = False,
-    ) -> Path | None:
+    def set_game_dir(self, path: str | Path | None, *, fallback_to_autodetect: bool = False) -> Path | None:
         resolved: Path | None = None
         if path is not None and self._export_svc.is_empires_game_dir(path):
             resolved = Path(path)
@@ -231,18 +226,13 @@ class WorkspaceCoordinator:
         return resolved
 
     def find_vbsp_executable(self, game_dir: str | Path | None = None) -> Path | None:
-        target = Path(game_dir) if game_dir is not None else self._session.game_dir
-        return self._export_svc.find_vbsp_executable(target)
+        return self._export_svc.find_vbsp_executable(Path(game_dir) if game_dir is not None else self._session.game_dir)
 
     def sanitize_map_name(self, raw_name: str) -> str:
         return self._export_svc.sanitize_map_name(raw_name)
 
     def set_compile_profile(self, profile: CompileProfile | str) -> CompileProfileSpec:
-        parsed = (
-            profile
-            if isinstance(profile, CompileProfile)
-            else self._export_svc.parse_compile_profile(str(profile))
-        )
+        parsed = profile if isinstance(profile, CompileProfile) else self._export_svc.parse_compile_profile(str(profile))
         self._session.set_compile_profile(parsed)
         return self._export_svc.get_compile_profile_spec(parsed)
 
@@ -270,13 +260,11 @@ class WorkspaceCoordinator:
         if self.project_controller.project_path is not None:
             return self.project_controller.project_path.name
         raw_name = (self.project_controller.state.map_name or "untitled").strip()
-        stem = Path(raw_name).name.removesuffix(".json") or "untitled"
-        return f"{stem}.json"
+        return f"{Path(raw_name).name.removesuffix('.json') or 'untitled'}.json"
 
     def starter_export_default_path(self, *, auto_detect_game_dir: bool = False) -> Path:
         suggested, detected = self._export_svc.default_starter_export_path(
-            self.project_controller.state,
-            game_dir=self._session.game_dir,
+            self.project_controller.state, game_dir=self._session.game_dir,
             previous_starter_vmf_path=self._session.artifacts.starter_vmf_path,
             auto_detect_game_dir=auto_detect_game_dir,
         )
@@ -898,6 +886,9 @@ class WorkspaceCoordinator:
             replace(self._session.artifacts, cubemap_status_text=f"Cubemaps: {message}")
         )
 
+    def cached_rush_timing(self) -> tuple[bool, RushTimingResult | None]:
+        return self._session.cached_rush_timing()
+
     def rush_timing(self) -> RushTimingResult | None:
         return self._session.rush_timing()
 
@@ -912,6 +903,7 @@ class WorkspaceCoordinator:
         *,
         generation_running: bool = False,
         cubemap_running: bool = False,
+        io_running: bool = False,
         product_name: str = "Mapire",
     ) -> WorkspaceActionState:
         """Compute declarative UI action availability and tooltips without touching Qt widgets."""
@@ -925,12 +917,15 @@ class WorkspaceCoordinator:
 
         resolution_ok = art.launch_resolution is None or art.launch_resolution.available
         compile_terrain_ok = (
-            proc_ok and not terrain_stale and terrain is not None
+            proc_ok and not terrain_stale and terrain is not None and not io_running
             and self._session.terrain_vmf_document is not None
             and art.terrain_vmf_path is not None and art.terrain_vmf_path.is_file()
             and resolution_ok and not compile_running
         )
-        compile_starter_ok = proc_ok and not terrain_stale and terrain is not None and resolution_ok and not compile_running
+        compile_starter_ok = (
+            proc_ok and not terrain_stale and terrain is not None
+            and resolution_ok and not compile_running and not io_running
+        )
 
         launch_plan = self.current_empires_launch_plan()
         launch_ok = (
@@ -967,15 +962,17 @@ class WorkspaceCoordinator:
             )
         )
 
-        fresh_proc_export_ok = proc_ok and not generation_running and not terrain_stale and terrain is not None
+        fresh_proc_export_ok = (
+            proc_ok and not generation_running and not io_running and not terrain_stale and terrain is not None
+        )
         return WorkspaceActionState(
             mode=self._session.mode, procedural_active=proc_ok, vmf_overlay_active=vmf_active,
-            can_save=((proc_ok and (self._session.is_procedural_dirty or self._session.project_path is not None)) or vmf_active),
-            can_undo=self._session.can_undo, can_redo=self._session.can_redo,
+            can_save=(not io_running) and ((proc_ok and (self._session.is_procedural_dirty or self._session.project_path is not None)) or vmf_active),
+            can_undo=self._session.can_undo and not io_running, can_redo=self._session.can_redo and not io_running,
             can_export_minimap=fresh_proc_export_ok, can_export_terrain_vmf=fresh_proc_export_ok,
-            can_export_starter_vmf=fresh_proc_export_ok, can_export_vmf_scene=vmf_active,
+            can_export_starter_vmf=fresh_proc_export_ok, can_export_vmf_scene=vmf_active and not io_running,
             compile_terrain_available=compile_terrain_ok, compile_starter_available=compile_starter_ok,
-            compile_vmf_action_enabled=((proc_ok and not generation_running and compile_terrain_ok) or (vmf_active and not compile_running)),
+            compile_vmf_action_enabled=((proc_ok and not generation_running and compile_terrain_ok) or (vmf_active and not compile_running and not io_running)),
             cancel_compile_enabled=compile_running,
             launch_empires_available=launch_ok, launch_empires_tooltip=launch_tip, launch_plan=launch_plan,
             build_cubemaps_available=cubemap_ok, build_cubemaps_tooltip=cubemap_tip, cubemap_plan=cubemap_plan,

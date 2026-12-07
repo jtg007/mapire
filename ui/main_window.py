@@ -68,6 +68,7 @@ from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, 
 from .minimap_dock import MinimapDockController, MinimapPanel, MinimapPreviewWidget
 from .notifications import DesktopNotifier
 from .project_controller import ProjectController, new_project_state
+from .rush_timing_worker import RushTimingViewBridge
 from .scene_controller import SceneController
 from .seed_sweep_dialog import SeedSweepDialog
 from .selection_context_bar import BuildPlotInlineEditor, PropZoneInlineEditor, SelectionContextBar
@@ -292,6 +293,17 @@ class MainWindow(QMainWindow):
     def _game_popen_fn(self, fn: Callable[..., Any] | None) -> None:
         self._export_presenter.game_popen_fn = fn
 
+    @property
+    def io_busy(self) -> bool:
+        return self._vmf_presenter.io_running or self._export_presenter.export_running
+
+    def wait_for_pending_io(self) -> None:
+        """Deterministically drain background VMF, export, rush-timing, and VPK catalog workers."""
+        self._vmf_presenter.wait_for_io()
+        self._export_presenter.wait_for_export()
+        self._rush_bridge.wait_for_rush_timing()
+        self.textures_panel.wait_for_catalog()
+
     # ------------------------------------------------------------------ UI Assembly
 
     def _build_ui(self) -> None:
@@ -379,6 +391,12 @@ class MainWindow(QMainWindow):
             is_generation_running=lambda: self._terrain_bridge.running,
             request_appearance_callback=lambda: self._request_appearance(),
         )
+        self._rush_bridge = RushTimingViewBridge(
+            self,
+            self._workspace,
+            analysis_panel=self.analysis_panel,
+            is_closing=lambda: self._closing,
+        )
         self._export_presenter = ExportCompilePresenter(
             self,
             self._workspace,
@@ -412,6 +430,8 @@ class MainWindow(QMainWindow):
             refresh_tool_banner=self._refresh_active_tool_banner,
             cancel_appearance=self._appearance_bridge.cancel_active,
             compile_vmf_scene=self._export_presenter.compile_vmf_scene,
+            cancel_terrain_generation=self._terrain_bridge.cancel_active,
+            is_closing=lambda: self._closing,
         )
         self._vmf_presenter.connect_signals()
 
@@ -451,8 +471,12 @@ class MainWindow(QMainWindow):
         )
         application = QApplication.instance()
         if application is not None:
-            application.aboutToQuit.connect(self.imported_geometry_panel.wait_for_analysis_shutdown)
-            application.aboutToQuit.connect(self.skybox_panel.wait_for_shutdown)
+            application.aboutToQuit.connect(self._shutdown_background_workers)
+
+        def _on_window_destroyed(*_args: object, win: MainWindow = self) -> None:
+            win._shutdown_background_workers()
+
+        self.destroyed.connect(_on_window_destroyed, Qt.ConnectionType.DirectConnection)
 
         self.map_editor.set_embedded_palette_visible(False)
         self.map_editor.set_external_banner_active(True)
@@ -880,6 +904,7 @@ class MainWindow(QMainWindow):
             catalog=catalog,
             thumbnail_cache=thumb_cache,
             entries=self.textures_panel.usable_entries(),
+            game_dir=self.session.game_dir,
             parent=self,
         ).exec()
 
@@ -898,7 +923,7 @@ class MainWindow(QMainWindow):
                 self._sync_viewport_3d_scene()
 
         self.analysis_panel.set_result(ctrl.analysis)
-        self.analysis_panel.set_rush_timing(self._workspace.rush_timing())
+        self._rush_bridge.sync_or_request()
         self.map_check_panel.set_items(
             map_check_items(
                 ctrl.analysis,
@@ -909,9 +934,11 @@ class MainWindow(QMainWindow):
             )
         )
 
+        io_running = self.io_busy
         act = self._workspace.action_state(
             generation_running=gen_running,
             cubemap_running=self._export_presenter.cubemap_running,
+            io_running=io_running,
             product_name=self._release_info.product_name,
         )
         display_art = session.display_artifacts
@@ -958,8 +985,9 @@ class MainWindow(QMainWindow):
         self._actions["compare_seeds"].setEnabled(act.procedural_active and not gen_running)
         self._actions["batch_textures"].setEnabled(act.procedural_active)
         self._actions["fix_symmetry"].setEnabled(act.procedural_active)
+        self._actions["open_vmf_scene"].setEnabled(not io_running and not session.compile_state.running)
         self._actions["export_vmf_scene"].setEnabled(act.can_export_vmf_scene)
-        self._actions["close_vmf_scene"].setEnabled(act.vmf_overlay_active)
+        self._actions["close_vmf_scene"].setEnabled(act.vmf_overlay_active and not io_running)
         self._actions["export_minimap"].setEnabled(act.can_export_minimap)
         self._actions["export_vmf"].setEnabled(act.can_export_terrain_vmf)
         self._actions["compile_vmf"].setEnabled(act.compile_vmf_action_enabled)
@@ -981,8 +1009,8 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ VMF Overlay Presenter Forwarding
 
-    def open_vmf_scene(self, vmf_path: str | Path, *, use_disk_cache: bool = True) -> None:
-        self._vmf_presenter.open_vmf_scene(vmf_path, use_disk_cache=use_disk_cache)
+    def open_vmf_scene(self, vmf_path: str | Path, *, use_disk_cache: bool = True) -> bool:
+        return self._vmf_presenter.open_vmf_scene(vmf_path, use_disk_cache=use_disk_cache)
 
     def _open_vmf_scene_dialog(self) -> None:
         self._vmf_presenter.open_vmf_scene_dialog()
@@ -1141,6 +1169,9 @@ class MainWindow(QMainWindow):
     def _new_project(self) -> None:
         if not self._confirm_discard_if_dirty():
             return
+        self._vmf_presenter.cancel_active_io()
+        self._export_presenter.cancel_active_export()
+        self._rush_bridge.cancel_active()
         if self.session.is_vmf_overlay_mode:
             self._vmf_presenter.close_vmf_scene()
         self._workspace.new_project(new_project_state())
@@ -1154,8 +1185,11 @@ class MainWindow(QMainWindow):
         self._refresh()
 
     def _open_qa_scenario(self, identifier: str) -> None:
-        if self._terrain_bridge.running or not self._confirm_discard_if_dirty():
+        if self._terrain_bridge.running or self.io_busy or not self._confirm_discard_if_dirty():
             return
+        self._vmf_presenter.cancel_active_io()
+        self._export_presenter.cancel_active_export()
+        self._rush_bridge.cancel_active()
         if self.session.is_vmf_overlay_mode:
             self._vmf_presenter.close_vmf_scene()
         try:
@@ -1174,6 +1208,9 @@ class MainWindow(QMainWindow):
 
     def open_project_file(self, path: str | Path) -> bool:
         try:
+            self._vmf_presenter.cancel_active_io()
+            self._export_presenter.cancel_active_export()
+            self._rush_bridge.cancel_active()
             if self.session.is_vmf_overlay_mode:
                 self._vmf_presenter.close_vmf_scene()
             self._workspace.open_project(path)
@@ -1330,6 +1367,18 @@ class MainWindow(QMainWindow):
             return self._save_project()
         return answer == QMessageBox.StandardButton.Discard
 
+    def _shutdown_background_workers(self) -> None:
+        self._closing = True
+        self._map_config_timer.stop()
+        self._terrain_bridge.shutdown()
+        self._vmf_presenter.shutdown()
+        self._export_presenter.shutdown()
+        self._appearance_bridge.shutdown()
+        self._rush_bridge.shutdown()
+        self.skybox_panel.wait_for_shutdown()
+        self.textures_panel.wait_for_shutdown()
+        self.imported_geometry_panel.wait_for_analysis_shutdown()
+
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if self._confirm_discard_if_dirty():
             self._closing = True
@@ -1341,10 +1390,7 @@ class MainWindow(QMainWindow):
             if self._viewport_3d is not None:
                 self._viewport_3d._playtest_timer.stop()
                 self._viewport_3d.canvas._cleanup_gl()
-            self._terrain_bridge.shutdown()
-            self._export_presenter.shutdown()
-            self._appearance_bridge.shutdown()
-            self.imported_geometry_panel.wait_for_analysis_shutdown()
+            self._shutdown_background_workers()
             self.project_controller.unsubscribe(self._on_controller_changed)
             self._workspace.dispose()
             event.accept()

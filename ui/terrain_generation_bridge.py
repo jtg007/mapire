@@ -28,6 +28,7 @@ from .terrain_worker import (
     TerrainWorkflowWorker,
 )
 from .workspace_coordinator import WorkspaceCoordinator
+from .workspace_io_snapshots import rush_timing_key
 
 if TYPE_CHECKING:
     from .map_editor import MapEditor
@@ -297,10 +298,14 @@ class TerrainGenerationViewBridge(QObject):
         if self._is_closing() or self._thread is None or result.request.generation_id != self._generation_id:
             return
         ctrl = self._workspace.project_controller
+        session = self._workspace.session
+        expected_rush_key = rush_timing_key(ctrl.document_revision, result.request.state, result.terrain)
         if (
             self._stage_a_committed_id == result.request.generation_id
             and ctrl.state.terrain_result is result.terrain
         ):
+            if session.current_rush_timing_key() == expected_rush_key:
+                session.bind_rush_timing(expected_rush_key, ctrl.state, result.terrain, result.rush_timing)
             ctrl.attach_terrain_views(
                 result.terrain,
                 terrain_analysis=result.analysis,
@@ -328,6 +333,9 @@ class TerrainGenerationViewBridge(QObject):
                 "Terrain generation finished for an older project snapshot; updating…"
             )
             return
+        if session.current_rush_timing_key() == expected_rush_key:
+            session.bind_rush_timing(expected_rush_key, ctrl.state, result.terrain, result.rush_timing)
+            self._refresh_window()
         self._terrain_panel.finish_generation_progress(success=True)
         self._notify_manual_terrain_ready()
         self._window.statusBar().showMessage("Terrain generated; preview, analysis, and minimap updated.")

@@ -262,6 +262,7 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
             staticmethod(lambda *a, **k: (str(mini_with), "PNG image (*.png)")),
         )
         win._export_minimap()
+        win.wait_for_pending_io()
         assert mini_with.is_file() and mini_with.stat().st_size > 0
 
         win.terrain_workflow_panel.minimap_widget.set_show_layout_overlay(False)
@@ -270,6 +271,7 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
             staticmethod(lambda *a, **k: (str(mini_without), "PNG image (*.png)")),
         )
         win._export_minimap()
+        win.wait_for_pending_io()
         assert mini_without.is_file() and mini_without.read_bytes() != mini_with.read_bytes()
 
         # Export Styled Terrain VMF -> verify power=3, brush depth=8, nodraw sides, VMTs written
@@ -279,6 +281,7 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
             staticmethod(lambda *a, **k: (str(terrain_vmf), "VMF map (*.vmf)")),
         )
         win._export_terrain_vmf()
+        win.wait_for_pending_io()
         assert terrain_vmf.is_file()
         assert win.session.terrain_vmf_document is not None
         t_doc = win.session.terrain_vmf_document
@@ -299,6 +302,7 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
             staticmethod(lambda *a, **k: (str(starter_vmf), "VMF map (*.vmf)")),
         )
         win._export_starter_vmf()
+        win.wait_for_pending_io()
         assert starter_vmf.is_file()
         assert win.session.starter_vmf_document is not None
         assert (tmp_path / "materials" / "maps" / "emp_e2e_flow.vtf").is_file()
@@ -362,6 +366,7 @@ def test_full_vmf_overlay_lifecycle(monkeypatch, tmp_path: Path) -> None:
     win.resize(1000, 680)
     try:
         win.open_vmf_scene(vmf_path, use_disk_cache=False)
+        win.wait_for_pending_io()
         app.processEvents()
         assert win.scene_controller.is_external_scene_active is True
         backend = win.scene_controller.vmf_backend

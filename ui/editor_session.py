@@ -33,6 +33,14 @@ from source.vmf_scene_io_service import VmfSceneExportResult
 from .project_controller import ProjectController
 from .scene_controller import SceneController
 from .tools import EditorTool
+from .workspace_io_snapshots import (
+    ObjectIdentity as _ObjectIdentity,
+    appearance_base_key as _appearance_base_key,
+    minimap_export_key as _minimap_export_key,
+    rush_timing_key as _rush_timing_key,
+    starter_export_key as _starter_export_key,
+    terrain_export_key as _terrain_export_key,
+)
 
 if TYPE_CHECKING:
     from source.vmf.document import VMFDocument
@@ -100,77 +108,6 @@ class ActiveCompileState:
 SessionListener = Callable[["EditorSession"], None]
 
 
-def _terrain_export_key(
-    doc_rev: int, gen_rev: int, state: ProjectState, terrain: TerrainResult | None
-) -> tuple[object, ...] | None:
-    if terrain is None:
-        return None
-    return (
-        doc_rev, gen_rev, id(terrain), state.export_disp_power,
-        float(state.export_tile_width_hu), float(state.export_brush_depth_hu),
-        float(state.export_z_offset_hu), bool(state.enable_terrain_vis_blockers), state.textures,
-    )
-
-
-class _ObjectIdentity:
-    """Retains *target* alive and compares strictly by object identity inside cache keys."""
-
-    __slots__ = ("target",)
-
-    def __init__(self, target: object) -> None:
-        self.target = target
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, _ObjectIdentity) and other.target is self.target
-
-    __hash__ = None
-
-
-def _starter_export_key(
-    doc_rev: int,
-    gen_rev: int,
-    state: ProjectState,
-    terrain: TerrainResult | None,
-    *,
-    enable_vis_optimization: bool = True,
-) -> tuple[object, ...] | None:
-    terrain_key = _terrain_export_key(doc_rev, gen_rev, state, terrain)
-    if terrain_key is None:
-        return None
-    return (
-        terrain_key, bool(enable_vis_optimization), state.border_style, state.skybox,
-        bool(state.skybox_3d_enabled), float(state.skybox_3d_ridge_scale), int(state.skybox_3d_inner_power),
-        state.bases, state.resources, state.build_plots, state.routes, state.junctions,
-        state.manual_props, state.generated_prop_overrides, state.prop_category_models,
-        state.prop_zones, state.foliage_erase_strokes, state.structures,
-        int(state.starting_tickets), int(state.starting_resources), state.map_name,
-        bool(state.auto_cubemaps_enabled), state.map_config_text,
-    )
-
-
-def _minimap_export_key(
-    doc_rev: int, gen_rev: int, state: ProjectState, terrain: TerrainResult | None
-) -> tuple[object, ...] | None:
-    terrain_key = _terrain_export_key(doc_rev, gen_rev, state, terrain)
-    if terrain_key is None:
-        return None
-    return (
-        terrain_key, int(state.minimap_width_px), int(state.minimap_height_px),
-        state.border_style, state.bases, state.resources, state.build_plots,
-        state.routes, state.junctions, state.manual_props, state.generated_prop_overrides,
-        state.prop_zones, state.foliage_erase_strokes, state.structures,
-    )
-
-
-def _appearance_base_key(
-    state: ProjectState, terrain: TerrainResult | None, game_dir: Path | None
-) -> tuple[object, ...] | None:
-    if terrain is None:
-        return None
-    gd = str(game_dir) if game_dir is not None else None
-    return (id(terrain), gd, state.skybox, state.textures, state.border_style)
-
-
 class EditorSession:
     """Single source of truth for active editor mode, controllers, and revision-bound session caches."""
 
@@ -211,7 +148,7 @@ class EditorSession:
 
         self._appearance_cache = SessionAppearanceCache()
         self._appearance_key: tuple[object, ...] | None = None
-        self._rush_cache: tuple[tuple[int, int, int], tuple[object, object], RushTimingResult | None] | None = None
+        self._rush_cache: tuple[tuple[object, ...], tuple[object, object], RushTimingResult | None] | None = None
         self._vis_status_cache: tuple[tuple[object, ...], str] | None = None
         self._scene_analysis_cache: tuple[tuple[object, ...], SceneAnalysisReport | None] | None = None
 
@@ -504,6 +441,19 @@ class EditorSession:
 
     # ------------------------------------------------------------------ Revision Keys & Guards
 
+    def current_terrain_export_key(self) -> tuple[object, ...] | None:
+        return self._current_terrain_export_key()
+
+    def current_starter_export_key(self) -> tuple[object, ...] | None:
+        return self._current_starter_export_key()
+
+    def current_minimap_export_key(self) -> tuple[object, ...] | None:
+        return self._current_minimap_export_key()
+
+    def current_rush_timing_key(self) -> tuple[object, ...]:
+        state = self._project_controller.state
+        return _rush_timing_key(self._project_controller.document_revision, state, state.terrain_result)
+
     def _current_terrain_export_key(self) -> tuple[object, ...] | None:
         if self._project_controller.terrain_generation_pending:
             return None
@@ -727,19 +677,32 @@ class EditorSession:
             return cache.rgb_2d
         return None
 
+    def cached_rush_timing(self) -> tuple[bool, RushTimingResult | None]:
+        """Return ``(hit, report)`` without computing when the current rush-timing key is cached."""
+        if self.is_vmf_overlay_mode:
+            return True, None
+        key = self.current_rush_timing_key()
+        if self._rush_cache is not None and self._rush_cache[0] == key:
+            return True, self._rush_cache[2]
+        return False, None
+
+    def bind_rush_timing(
+        self,
+        key: tuple[object, ...],
+        state: ProjectState,
+        terrain: TerrainResult | None,
+        report: RushTimingResult | None,
+    ) -> None:
+        self._rush_cache = (key, (state, terrain), report)
+
     def rush_timing(self) -> RushTimingResult | None:
         """Return revision-cached rush-timing analysis for the procedural project."""
-        if self.is_vmf_overlay_mode:
-            return None
+        hit, cached = self.cached_rush_timing()
+        if hit:
+            return cached
         state = self._project_controller.state
         terrain = state.terrain_result
-        key = (
-            self._project_controller.document_revision,
-            self._project_controller.state_revision,
-            id(terrain) if terrain is not None else 0,
-        )
-        if self._rush_cache is not None and self._rush_cache[0] == key:
-            return self._rush_cache[2]
+        key = self.current_rush_timing_key()
         try:
             report = analyze_rush_timing(state, terrain=terrain)
         except (CoreError, ValueError):
@@ -876,7 +839,8 @@ class EditorSession:
         cur_appearance_key = self._current_appearance_base_key()
 
         self._scene_controller.invalidate_procedural_backend()
-        self._rush_cache = None
+        if self._rush_cache is not None and self._rush_cache[0] != self.current_rush_timing_key():
+            self._rush_cache = None
         self._scene_analysis_cache = None
 
         if (

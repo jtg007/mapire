@@ -132,6 +132,7 @@ def test_main_window_vmf_mode_enables_routes_and_compile(tmp_path: Path) -> None
     win = MainWindow(ProjectController(new_project_state()), game_dir=None)
     try:
         win.open_vmf_scene(vmf_path, use_disk_cache=False)
+        win.wait_for_pending_io()
         assert win._actions["compile_vmf"].isEnabled() is True
         assert win.tool_rail.buttons[EditorTool.MAIN_ROUTE].isEnabled() is True
         assert win.tool_rail.buttons[EditorTool.SIDE_ROUTE].isEnabled() is True
@@ -163,6 +164,7 @@ def test_vmf_3d_clears_procedural_horizon_and_new_project_exits_vmf_mode(monkeyp
 
         # Open VMF scene while in 3D: procedural horizon & terrain must be cleared/disabled.
         win.open_vmf_scene(vmf_path, use_disk_cache=False)
+        win.wait_for_pending_io()
         app.processEvents()
         assert win.scene_controller.is_external_scene_active is True
         assert win._viewport_3d.canvas._scene_backend is not None
@@ -198,6 +200,7 @@ def test_vmf_2d_route_drawing_via_clicks_and_render(tmp_path: Path) -> None:
     win.show()
     try:
         win.open_vmf_scene(vmf_path, use_disk_cache=False)
+        win.wait_for_pending_io()
         app.processEvents()
         editor = win.map_editor
         editor.set_tool(EditorTool.MAIN_ROUTE)

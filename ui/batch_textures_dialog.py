@@ -62,6 +62,7 @@ class BatchTexturesDialog(QDialog):
         catalog: MaterialCatalog | None = None,
         thumbnail_cache: MaterialThumbnailCache | None = None,
         entries: tuple[MaterialCatalogEntry, ...] = (),
+        game_dir: str | Path | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -69,6 +70,7 @@ class BatchTexturesDialog(QDialog):
         self._catalog = catalog
         self._thumb_cache = thumbnail_cache
         self._entries = entries
+        self._game_dir = Path(game_dir) if game_dir is not None else (catalog.game_dir if catalog is not None else None)
         self._project_files: list[Path] = []
         self._last_preview: tuple[ProjectBatchPreview, ...] = ()
         self._preview_valid = False
@@ -231,7 +233,8 @@ class BatchTexturesDialog(QDialog):
             current_material=None if target_edit.text().strip() in ("", "*") else target_edit.text().strip(),
             catalog=self._catalog,
             thumbnail_cache=self._thumb_cache,
-            entries=self._entries,
+            entries=self._entries if self._entries else None,
+            game_dir=self._game_dir,
             prefer_blends=self._current_zone()
             in (TextureBatchZone.MAIN_TERRAIN, TextureBatchZone.PATHS_AND_BASES, TextureBatchZone.SKYBOX_3D),
             parent=self,

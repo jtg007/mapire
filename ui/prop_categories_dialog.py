@@ -15,9 +15,11 @@ Banned/broken models and ``rockcliff_cluster*`` skin 0 are strictly rejected.
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Slot
 from PySide6.QtWidgets import (
+    QApplication,
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
@@ -32,7 +34,6 @@ from PySide6.QtWidgets import (
 
 from core.layout import PROP_CATEGORY_KEYS, PropCategoryModels
 from core.source_paths import normalize_model_path
-from source.mdl_read import GameModelLibrary, ParsedModel, game_model_library
 from source.prop_catalog import (
     AuditedPropEntry,
     audited_prop_catalog_entries,
@@ -42,6 +43,11 @@ from source.prop_catalog import (
 )
 
 from .prop_picker_dialog import PropModelPreview3DWidget, PropPickerDialog
+from .vpk_asset_worker import (
+    VpkModelPreviewRequest,
+    VpkModelPreviewResult,
+    VpkModelPreviewWorker,
+)
 
 PROP_CATEGORY_META: dict[str, tuple[str, str]] = {
     "tree_small": ("Small Trees", "Mid-height / understory conifers, poplars & palms."),
@@ -92,12 +98,12 @@ class PropCategoriesDialog(QDialog):
             key: list(getattr(models, key)) for key in PROP_CATEGORY_KEYS
         }
         self._active_category: str = PROP_CATEGORY_KEYS[0]
-        self._model_lib: GameModelLibrary | None = None
-        if self._game_dir is not None:
-            try:
-                self._model_lib = game_model_library(self._game_dir, max_texture_px=256)
-            except Exception:
-                self._model_lib = None
+        self._closing: bool = False
+        self._preview_job_id: int = 0
+        self._preview_entry: AuditedPropEntry | None = None
+        self._preview_thread: QThread | None = None
+        self._preview_worker: VpkModelPreviewWorker | None = None
+        self._pending_preview_request: VpkModelPreviewRequest | None = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 12, 12, 10)
@@ -219,6 +225,40 @@ class PropCategoriesDialog(QDialog):
         self._refresh_category_labels()
         self.category_list.setCurrentRow(0)
 
+        def _on_destroyed(*_args: object, dlg: PropCategoriesDialog = self) -> None:
+            dlg.shutdown_workers()
+
+        self.destroyed.connect(_on_destroyed, Qt.ConnectionType.DirectConnection)
+
+    @property
+    def preview_loading(self) -> bool:
+        return self._preview_thread is not None
+
+    def wait_for_workers(self) -> None:
+        while self._preview_thread is not None or self._pending_preview_request is not None:
+            if isinstance(self._preview_thread, QThread):
+                self._preview_thread.wait()
+            QApplication.processEvents()
+
+    def shutdown_workers(self) -> None:
+        self._closing = True
+        self.preview_3d._turntable.stop()
+        self._pending_preview_request = None
+        self._preview_job_id += 1
+        if self._preview_worker is not None:
+            self._preview_worker.cancel()
+        if self._preview_thread is not None and self._preview_thread.isRunning():
+            self._preview_thread.quit()
+            self._preview_thread.wait()
+
+    def done(self, result: int) -> None:  # noqa: N802 - Qt API
+        self.shutdown_workers()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.shutdown_workers()
+        super().closeEvent(event)
+
     def result_models(self) -> PropCategoryModels:
         return PropCategoryModels(
             tree_small=tuple(self._lists["tree_small"]),
@@ -319,6 +359,9 @@ class PropCategoriesDialog(QDialog):
 
     def _update_preview_for_path(self, model_path: str | None) -> None:
         if not model_path:
+            self._preview_job_id += 1
+            self._pending_preview_request = None
+            self._preview_entry = None
             self.preview_3d.set_model(None, None)
             self.details_label.setText("No model selected.")
             return
@@ -345,18 +388,62 @@ class PropCategoriesDialog(QDialog):
                 is_foliage=self._active_category in ("tree", "tree_small", "bush"),
                 kind_ids=(self._active_category,),
             )
-        parsed: ParsedModel | None = None
-        if self._model_lib is not None:
-            try:
-                parsed = self._model_lib.load_model(resolved.model, skin=int(resolved.skin))
-            except Exception:
-                parsed = None
-        self.preview_3d.set_model(entry, parsed)
+        self._preview_entry = entry
+        self.preview_3d.set_model(entry, None)
         self.details_label.setText(
             f"<b>{entry.display_name}</b><br>"
             f"<code>{resolved.model}</code><br>"
             f"Category: {PROP_CATEGORY_META[self._active_category][0]} · Skin: {resolved.skin}"
         )
+        if self._closing or self._game_dir is None:
+            return
+        self._preview_job_id += 1
+        req = VpkModelPreviewRequest(
+            job_id=self._preview_job_id,
+            game_dir=self._game_dir,
+            model_path=resolved.model,
+            skin=int(resolved.skin),
+            max_texture_px=256,
+            cancel_event=Event(),
+        )
+        if self._preview_thread is not None:
+            if self._preview_worker is not None:
+                self._preview_worker.cancel()
+            self._pending_preview_request = req
+            return
+        self._start_preview_worker(req)
+
+    def _start_preview_worker(self, req: VpkModelPreviewRequest) -> None:
+        worker = VpkModelPreviewWorker(req)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        worker.completed.connect(self._on_preview_completed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._on_preview_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._preview_worker = worker
+        self._preview_thread = thread
+        thread.start()
+
+    @Slot(object)
+    def _on_preview_completed(self, result: VpkModelPreviewResult) -> None:
+        if self._closing or result.request.job_id != self._preview_job_id:
+            return
+        if self._preview_entry is None:
+            return
+        self.preview_3d.set_model(self._preview_entry, result.parsed_model)
+
+    @Slot()
+    def _on_preview_finished(self) -> None:
+        thread = self._preview_thread
+        self._preview_worker = None
+        self._preview_thread = None
+        if thread is not None and isinstance(thread, QThread):
+            thread.deleteLater()
+        next_req = self._pending_preview_request
+        self._pending_preview_request = None
+        if not self._closing and next_req is not None and next_req.job_id == self._preview_job_id:
+            self._start_preview_worker(next_req)
 
     def _on_add_clicked(self) -> None:
         picker = PropPickerDialog(

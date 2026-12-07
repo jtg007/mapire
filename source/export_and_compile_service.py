@@ -78,6 +78,7 @@ from .game_paths import (
     is_empires_game_dir,
 )
 from .map_config import sanitize_map_name, write_map_config
+from .material_catalog import MaterialCatalog, MaterialCatalogError
 from .minimap_overview import (
     export_minimap_image,
     overview_root_for_vmf,
@@ -98,6 +99,7 @@ from .vis_optimization import VisOptimizationSummary
 from .vmf.document import VMFDocument
 from .vmf.writer import VMFWriter
 from .vmf_scene_io_service import (
+    VmfSceneExportRequest,
     VmfSceneIoService,
     VmfSkyboxPatchRequest,
     VmfSkyboxPatchServiceResult,
@@ -286,6 +288,15 @@ class ExportAndCompileService:
 
     # ------------------------------------------------------------------ Asset Staging & Exports
 
+    @staticmethod
+    def _resolve_catalog(catalog: object | None, game_dir: Path | None) -> object | None:
+        if catalog is not None or not is_empires_game_dir(game_dir):
+            return catalog
+        try:
+            return MaterialCatalog(Path(game_dir))  # type: ignore[arg-type]
+        except (MaterialCatalogError, OSError):
+            return None
+
     def install_exported_vmf_assets(
         self,
         vmf_path: str | Path,
@@ -322,8 +333,9 @@ class ExportAndCompileService:
 
     def export_terrain_vmf(self, request: TerrainVmfExportRequest) -> TerrainVmfExportResult:
         starter_profile = gui_starter_profile(request.state)
+        catalog = self._resolve_catalog(request.catalog, request.game_dir)
         document = build_styled_terrain_vmf_document(
-            request.state, request.terrain, starter_profile, catalog=request.catalog
+            request.state, request.terrain, starter_profile, catalog=catalog
         )
         write_vmf_file(document, request.output_path, overwrite=request.overwrite)
         assets = self.install_exported_vmf_assets(
@@ -347,7 +359,10 @@ class ExportAndCompileService:
             enable_vis_optimization=bool(profile_spec.enable_vis_optimization),
         )
         build_res = build_empires_starter_document(
-            request.state, request.terrain, starter_profile, catalog=request.catalog
+            request.state,
+            request.terrain,
+            starter_profile,
+            catalog=self._resolve_catalog(request.catalog, request.game_dir),
         )
         document = build_res.require_document()
         write_vmf_file(document, request.output_path, overwrite=request.overwrite)
@@ -619,7 +634,10 @@ class ExportAndCompileService:
                 enable_vis_optimization=bool(profile_spec.enable_vis_optimization),
             )
             starter_res = build_empires_starter_document(
-                request.state, request.terrain, starter_profile, catalog=request.catalog
+                request.state,
+                request.terrain,
+                starter_profile,
+                catalog=self._resolve_catalog(request.catalog, request.game_dir),
             )
             if not starter_res.success or starter_res.document is None:
                 detail = "; ".join(f"{d.code}: {d.message}" for d in starter_res.diagnostics)
@@ -789,12 +807,20 @@ class ExportAndCompileService:
                 False, launch_resolution=resolution, error_code=err_code, error_message=err_msg
             )
         temp_base = request.staging_base_dir or (Path(tempfile.gettempdir()) / "mapire_compile")
-        clean_map_name = sanitize_map_name(f"{request.backend.base_data.scene_name}_mapire")
+        assert request.scene_name is not None and request.source_vmf_path is not None and request.overlay is not None
+        clean_map_name = sanitize_map_name(f"{request.scene_name}_mapire")
         staging_dir = temp_base / clean_map_name
         staging_dir.mkdir(parents=True, exist_ok=True)
         staged_vmf_path = staging_dir / f"{clean_map_name}.vmf"
         try:
-            vmf_export = self._vmf_io.export_backend(request.backend, staged_vmf_path)
+            vmf_export = self._vmf_io.export_scene(
+                VmfSceneExportRequest(
+                    source_vmf_path=request.source_vmf_path,
+                    overlay=request.overlay,
+                    procedural_objects=request.procedural_objects or (),
+                    output_vmf_path=staged_vmf_path,
+                )
+            )
             install_custom_terrain_materials(
                 staging_dir,
                 source_game_dir=request.game_dir if is_empires_game_dir(request.game_dir) else None,
@@ -829,7 +855,7 @@ class ExportAndCompileService:
         job = PreparedCompileJob(
             target_kind="vmf_scene",
             artifact_compile_target="starter",
-            source_vmf_path=Path(request.backend.base_data.source_vmf_path),
+            source_vmf_path=Path(request.source_vmf_path),
             compile_input_vmf_path=staged_vmf_path,
             clean_map_name=clean_map_name,
             overview_root=staging_dir,

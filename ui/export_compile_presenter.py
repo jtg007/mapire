@@ -24,6 +24,7 @@ from core import CoreError
 from .artifacts_panel import ArtifactsPanel
 from .compile_worker import CompileWorker, CompileWorkerFailure
 from .cubemap_worker import CubemapBuildWorker
+from .export_io_worker import ExportIoWorker, ExportIoWorkerFailure, ExportIoWorkerOutcome
 from .launch_options_dialog import LaunchOptionsDialog
 from .main_window_chrome import confirm_overwrite_dialog
 from .minimap_dock import MINIMAP_VIEW_TERRAIN, MinimapPreviewWidget
@@ -31,6 +32,11 @@ from .notifications import DesktopNotifier
 from .terrain_panel import TerrainWorkflowPanel
 from .textures_panel import TexturesPanel
 from .workspace_coordinator import WorkspaceCoordinator
+from .workspace_io_snapshots import (
+    CompileJobStagingSnapshot,
+    ExportJobSnapshot,
+    WorkspaceAsyncIoGateway,
+)
 
 
 class ExportCompilePresenter(QObject):
@@ -74,9 +80,15 @@ class ExportCompilePresenter(QObject):
         self._refresh_window = refresh_window
         self._compile_worker_factory = compile_worker_factory or CompileWorker
 
+        self._export_job_id: int = 0
+        self._export_thread: QThread | None = None
+        self._export_worker: ExportIoWorker | None = None
+        self._export_cancel_event: Event | None = None
+
         self._compile_thread: QThread | None = None
         self._compile_worker: CompileWorker | None = None
         self._compile_cancel_event: Event | None = None
+        self._active_compile_snapshot: CompileJobStagingSnapshot | None = None
         self._compile_error_dialog: QMessageBox | None = None
         self._compile_warning_dialog: QMessageBox | None = None
 
@@ -85,6 +97,18 @@ class ExportCompilePresenter(QObject):
         self._cubemap_worker: CubemapBuildWorker | None = None
         self._cubemap_cancel_event: Event | None = None
         self.game_popen_fn: Callable[..., Any] | None = None
+
+    @property
+    def export_running(self) -> bool:
+        return self._export_thread is not None
+
+    @property
+    def export_thread(self) -> QThread | None:
+        return self._export_thread
+
+    @property
+    def export_worker(self) -> ExportIoWorker | None:
+        return self._export_worker
 
     @property
     def compile_thread(self) -> QThread | None:
@@ -106,9 +130,24 @@ class ExportCompilePresenter(QObject):
     def cubemap_running(self) -> bool:
         return self._cubemap_running
 
-    def shutdown(self) -> None:
-        """Cancel and join any running compile or DX9 cubemap worker threads cleanly."""
+    def cancel_active_export(self) -> None:
+        self._export_job_id += 1
+        if self._export_cancel_event is not None:
+            self._export_cancel_event.set()
+        if self._export_worker is not None:
+            self._export_worker.cancel()
 
+    def wait_for_export(self) -> None:
+        """Deterministically drain any active background export worker without sleeping."""
+        while self._export_thread is not None:
+            if isinstance(self._export_thread, QThread):
+                self._export_thread.wait()
+            QApplication.processEvents()
+
+    def shutdown(self) -> None:
+        """Cancel and join any running export, compile, or DX9 cubemap worker threads cleanly."""
+
+        self.cancel_active_export()
         self.cancel_compile()
         self.cancel_cubemap_build()
         if self._compile_error_dialog is not None:
@@ -117,14 +156,35 @@ class ExportCompilePresenter(QObject):
         if self._compile_warning_dialog is not None:
             self._compile_warning_dialog.close()
             self._compile_warning_dialog = None
+        if self._export_thread is not None and self._export_thread.isRunning():
+            self._export_thread.quit()
+            self._export_thread.wait()
         if self._compile_thread is not None and self._compile_thread.isRunning():
             self._compile_thread.wait()
         if self._cubemap_thread is not None and self._cubemap_thread.isRunning():
             self._cubemap_thread.wait()
 
-    # ------------------------------------------------------------------ Synchronous Exports (Stage 6c)
+    # ------------------------------------------------------------------ Asynchronous 3-Phase Exports (Stage 7a)
+
+    def _start_export_worker(self, snapshot: ExportJobSnapshot, *, status_message: str) -> None:
+        worker = ExportIoWorker(snapshot)
+        thread = QThread(self._window)
+        worker.moveToThread(thread)
+        worker.succeeded.connect(self._on_export_succeeded, Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(self._on_export_failed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._on_export_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._export_cancel_event = snapshot.cancel_event
+        self._export_worker = worker
+        self._export_thread = thread
+        self._window.statusBar().showMessage(status_message)
+        self._refresh_window()
+        thread.start()
 
     def export_minimap(self) -> None:
+        if self._is_closing() or self.export_running or self._workspace.session.compile_state.running:
+            return
         ctrl = self._workspace.project_controller
         if ctrl.terrain_generation_pending:
             self._window.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
@@ -139,7 +199,7 @@ class ExportCompilePresenter(QObject):
             "",
             "PNG image (*.png);;TGA image (*.tga);;All files (*)",
         )
-        if not path_text:
+        if not path_text or self._is_closing() or self.export_running:
             return
         path = Path(path_text)
         if path.suffix.lower() not in (".png", ".tga"):
@@ -150,9 +210,8 @@ class ExportCompilePresenter(QObject):
             state = ctrl.state
             view_mode = self._minimap_widget.view_mode
             include_markers = self._minimap_widget.show_layout_overlay
-            if view_mode == MINIMAP_VIEW_TERRAIN:
-                res = self._workspace.export_minimap(path, include_overlays=include_markers)
-            else:
+            rgb_arr: np.ndarray | None = None
+            if view_mode != MINIMAP_VIEW_TERRAIN:
                 rendered = self._minimap_widget.render_export_image(
                     state.minimap_width_px, state.minimap_height_px
                 )
@@ -162,15 +221,24 @@ class ExportCompilePresenter(QObject):
                 w, h, bpl = rgb_img.width(), rgb_img.height(), rgb_img.bytesPerLine()
                 raw = np.frombuffer(bytes(rgb_img.constBits()[: h * bpl]), dtype=np.uint8).reshape(h, bpl)
                 rgb_arr = np.ascontiguousarray(raw[:, : w * 3].reshape(h, w, 3))
-                res = self._workspace.export_minimap(path, rendered_rgb_override=rgb_arr)
+            self._export_job_id += 1
+            snapshot = WorkspaceAsyncIoGateway.capture_minimap_export(
+                self._workspace,
+                path,
+                job_id=self._export_job_id,
+                include_overlays=include_markers,
+                rendered_rgb_override=rgb_arr,
+                cancel_event=Event(),
+            )
         except (CoreError, OSError, ValueError, RuntimeError) as error:
             QMessageBox.critical(self._window, "Minimap export failed", str(error))
             self._refresh_window()
             return
-        self._window.statusBar().showMessage(res.status_message)
-        self._refresh_window()
+        self._start_export_worker(snapshot, status_message=f"Exporting minimap to {path.name}…")
 
     def export_terrain_vmf(self) -> None:
+        if self._is_closing() or self.export_running or self._workspace.session.compile_state.running:
+            return
         ctrl = self._workspace.project_controller
         if ctrl.terrain_generation_pending:
             self._window.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
@@ -182,28 +250,30 @@ class ExportCompilePresenter(QObject):
         path_text, _ = QFileDialog.getSaveFileName(
             self._window, "Export Terrain VMF", "", "VMF map (*.vmf);;All files (*)"
         )
-        if not path_text:
+        if not path_text or self._is_closing() or self.export_running:
             return
         path = Path(path_text)
         if not confirm_overwrite_dialog(self._window, path):
             return
         try:
-            catalog, _thumb_cache = self._textures_panel.catalog_and_cache()
-            res = self._workspace.export_terrain_vmf(path, catalog=catalog, overwrite=True)
+            self._export_job_id += 1
+            snapshot = WorkspaceAsyncIoGateway.capture_terrain_vmf_export(
+                self._workspace,
+                path,
+                job_id=self._export_job_id,
+                catalog=self._textures_panel.loaded_catalog(),
+                overwrite=True,
+                cancel_event=Event(),
+            )
         except (CoreError, OSError, ValueError, RuntimeError) as error:
             QMessageBox.critical(self._window, "Terrain VMF export failed", str(error))
             self._refresh_window()
             return
-        self._window.statusBar().showMessage(res.status_message)
-        self._get_notifier().notify(
-            "Mapire — VMF Export Complete",
-            f"Exported {path.name}.",
-            level="info",
-            flash_taskbar=False,
-        )
-        self._refresh_window()
+        self._start_export_worker(snapshot, status_message=f"Exporting terrain VMF to {path.name}…")
 
     def export_starter_vmf(self) -> None:
+        if self._is_closing() or self.export_running or self._workspace.session.compile_state.running:
+            return
         ctrl = self._workspace.project_controller
         if ctrl.terrain_generation_pending:
             self._window.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
@@ -221,33 +291,67 @@ class ExportCompilePresenter(QObject):
             str(default_path),
             "VMF map (*.vmf);;All files (*)",
         )
-        if not path_text:
+        if not path_text or self._is_closing() or self.export_running:
             return
         path = Path(path_text)
         if not confirm_overwrite_dialog(self._window, path):
             return
-        has_skybox = ctrl.state.skybox is not None
         try:
-            catalog, _thumb_cache = self._textures_panel.catalog_and_cache()
-            if has_skybox:
-                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-            try:
-                res = self._workspace.export_starter_vmf(path, catalog=catalog, overwrite=True)
-            finally:
-                if has_skybox:
-                    QApplication.restoreOverrideCursor()
+            self._export_job_id += 1
+            snapshot = WorkspaceAsyncIoGateway.capture_starter_vmf_export(
+                self._workspace,
+                path,
+                job_id=self._export_job_id,
+                catalog=self._textures_panel.loaded_catalog(),
+                overwrite=True,
+                cancel_event=Event(),
+            )
         except (CoreError, OSError, ValueError, RuntimeError) as error:
             QMessageBox.critical(self._window, "Empires starter export failed", str(error))
             self._refresh_window()
             return
+        self._start_export_worker(snapshot, status_message=f"Exporting Empires starter VMF to {path.name}…")
+
+    @Slot(object)
+    def _on_export_succeeded(self, outcome: ExportIoWorkerOutcome) -> None:
+        if self._is_closing() or outcome.snapshot.job_id != self._export_job_id:
+            return
+        res: Any = outcome.result
+        if not WorkspaceAsyncIoGateway.commit_export(self._workspace, outcome.snapshot, res):
+            return
         self._window.statusBar().showMessage(res.status_message)
-        self._get_notifier().notify(
-            "Mapire — VMF Export Complete",
-            f"Exported {path.name}.",
-            level="info",
-            flash_taskbar=False,
-        )
+        if outcome.snapshot.kind in ("terrain_vmf", "starter_vmf"):
+            self._get_notifier().notify(
+                "Mapire — VMF Export Complete",
+                f"Exported {outcome.snapshot.output_path.name}.",
+                level="info",
+                flash_taskbar=False,
+            )
         self._refresh_window()
+
+    @Slot(object)
+    def _on_export_failed(self, failure: ExportIoWorkerFailure) -> None:
+        if self._is_closing() or failure.snapshot.job_id != self._export_job_id:
+            return
+        titles = {
+            "minimap": "Minimap export failed",
+            "terrain_vmf": "Terrain VMF export failed",
+            "starter_vmf": "Empires starter export failed",
+        }
+        title = titles.get(failure.snapshot.kind, "Export failed")
+        self._window.statusBar().showMessage(f"{title}: {failure.message}")
+        QMessageBox.critical(self._window, title, failure.message)
+
+    @Slot()
+    def _on_export_finished(self) -> None:
+        thread = self._export_thread
+        self._export_worker = None
+        self._export_thread = None
+        self._export_cancel_event = None
+        if thread is not None and isinstance(thread, QThread):
+            thread.deleteLater()
+        if not self._is_closing():
+            self._refresh_window()
 
     # ------------------------------------------------------------------ Compile Preflight & Worker Bridge
 
@@ -262,21 +366,23 @@ class ExportCompilePresenter(QObject):
 
     def compile_vmf_scene(self) -> None:
         session = self._workspace.session
-        if session.compile_state.running or self._workspace.scene_controller.vmf_backend is None:
+        if session.compile_state.running or self.export_running or self._workspace.scene_controller.vmf_backend is None:
             return
         resolved = self._resolve_starter_compile_paths()
         if resolved is None:
             return
         compiler_path, game_path = resolved
-        prep = self._workspace.prepare_compile(
+        preflight = WorkspaceAsyncIoGateway.preflight_and_capture_compile(
+            self._workspace,
             starter=True,
             compiler_executable=compiler_path,
             game_dir=game_path,
+            cancel_event=Event(),
         )
         self._refresh_window()
-        if not prep.success or prep.job is None:
-            msg = prep.error_message or "Compiler launch is unavailable."
-            if prep.error_code == "compile_setup_failed":
+        if not preflight.ok or preflight.snapshot is None:
+            msg = preflight.error_message or "Compiler launch is unavailable."
+            if preflight.error_code == "compile_setup_failed":
                 QMessageBox.critical(self._window, "VMF compile setup failed", msg)
             else:
                 self._window.statusBar().showMessage(msg)
@@ -284,12 +390,12 @@ class ExportCompilePresenter(QObject):
             return
         if self._settings is not None:
             self._settings.setValue(self._compiler_path_key, str(compiler_path))
-        self._launch_compile_worker(prep.job, progress_label="Preparing VMF compile…")
+        self._launch_staged_compile_worker(preflight.snapshot, progress_label="Staging VMF compile…")
 
     def _compile_procedural_target(self, *, starter: bool) -> None:
         session = self._workspace.session
         ctrl = self._workspace.project_controller
-        if session.compile_state.running:
+        if session.compile_state.running or self.export_running:
             return
         err = self._workspace.flush_pending_map_config()
         if err is not None:
@@ -313,31 +419,24 @@ class ExportCompilePresenter(QObject):
             return
         compiler_path, game_path = resolved
 
-        catalog, _thumb_cache = self._textures_panel.catalog_and_cache()
-        wait_cursor = starter and ctrl.state.skybox is not None
-        if wait_cursor:
-            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            prep = self._workspace.prepare_compile(
-                starter=starter,
-                compiler_executable=compiler_path,
-                game_dir=game_path,
-                catalog=catalog,
-            )
-        finally:
-            if wait_cursor:
-                QApplication.restoreOverrideCursor()
-
+        preflight = WorkspaceAsyncIoGateway.preflight_and_capture_compile(
+            self._workspace,
+            starter=starter,
+            compiler_executable=compiler_path,
+            game_dir=game_path,
+            catalog=self._textures_panel.loaded_catalog(),
+            cancel_event=Event(),
+        )
         self._refresh_window()
-        if not prep.success or prep.job is None:
-            msg = prep.error_message or "Compiler launch is unavailable."
-            if prep.error_code != "compile_setup_failed":
+        if not preflight.ok or preflight.snapshot is None:
+            msg = preflight.error_message or "Compiler launch is unavailable."
+            if preflight.error_code != "compile_setup_failed":
                 self._window.statusBar().showMessage(msg)
             QMessageBox.critical(self._window, "Compile setup failed", msg)
             return
         if self._settings is not None:
             self._settings.setValue(self._compiler_path_key, str(compiler_path))
-        self._launch_compile_worker(prep.job, progress_label="Preparing compile…")
+        self._launch_staged_compile_worker(preflight.snapshot, progress_label="Staging compile…")
 
     def _prompt_terrain_compile_paths(self) -> tuple[Path, Path] | None:
         session = self._workspace.session
@@ -412,44 +511,60 @@ class ExportCompilePresenter(QObject):
             compiler_path = Path(compiler_text)
         return compiler_path, game_path
 
-    def _launch_compile_worker(self, job: Any, *, progress_label: str) -> None:
+    def _launch_staged_compile_worker(
+        self,
+        snapshot: CompileJobStagingSnapshot,
+        *,
+        progress_label: str,
+    ) -> None:
         if self._compile_error_dialog is not None:
             self._compile_error_dialog.close()
             self._compile_error_dialog = None
-        cancel_event = Event()
-        self._compile_cancel_event = cancel_event
-        self._workspace.record_compile_started(job)
+        self._active_compile_snapshot = snapshot
+        self._compile_cancel_event = snapshot.cancel_event
         self._refresh_window()
-        self._window.statusBar().showMessage(job.status_message)
+        self._window.statusBar().showMessage(f"Staging {snapshot.source_label} for compile…")
 
-        is_starter = job.artifact_compile_target == "starter"
+        is_starter = snapshot.artifact_target == "starter"
         worker = self._compile_worker_factory(
-            job.vbsp_request,
-            lighting_request=job.lighting_request,
-            lighting_warning=job.lighting_warning,
-            pak_request=job.pak_request,
-            deploy_config=job.deploy_config,
-            cancel_event=cancel_event,
-            map_config_text=job.map_config_text,
-            cubemap_fallback_fog_color=job.cubemap_fallback_fog_color,
+            None,
+            cancel_event=snapshot.cancel_event,
+            prep_callable=snapshot.prepare,
         )
+        if not isinstance(worker, QObject):
+            self._workspace.record_compile_finished()
+            self._active_compile_snapshot = None
+            self._compile_cancel_event = None
+            self._refresh_window()
+            return
         thread = QThread(self._window)
         worker.moveToThread(thread)
         self._terrain_panel.set_compile_progress(
             starter=is_starter,
             active=True,
-            percent=8,
+            percent=6,
             label=progress_label,
         )
+        worker.job_prepared.connect(self._on_compile_job_prepared, Qt.ConnectionType.QueuedConnection)
         worker.progress.connect(self._on_worker_compile_progress, Qt.ConnectionType.QueuedConnection)
         worker.succeeded.connect(self.on_compile_succeeded, Qt.ConnectionType.QueuedConnection)
         worker.failed.connect(self.on_compile_failed, Qt.ConnectionType.QueuedConnection)
         worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
         thread.finished.connect(self.on_compile_finished, Qt.ConnectionType.QueuedConnection)
         thread.started.connect(worker.run)
-        self._compile_worker = worker
+        self._compile_worker = worker  # type: ignore[assignment]
         self._compile_thread = thread
         thread.start()
+
+    @Slot(object)
+    def _on_compile_job_prepared(self, job: Any) -> None:
+        if self._is_closing() or self._active_compile_snapshot is None:
+            return
+        if WorkspaceAsyncIoGateway.commit_prepared_compile_job(
+            self._workspace, self._active_compile_snapshot, job
+        ):
+            self._window.statusBar().showMessage(job.status_message)
+            self._refresh_window()
 
     @Slot(int, str)
     def _on_worker_compile_progress(self, percent: int, label: str) -> None:
@@ -484,15 +599,30 @@ class ExportCompilePresenter(QObject):
 
     @Slot(object)
     def on_compile_succeeded(self, result: Any) -> None:
+        if self._is_closing():
+            return
         deployed = self._compile_worker.deployed_bundle if self._compile_worker is not None else None
         deployed_cfg = self._compile_worker.deployed_map_cfg_path if self._compile_worker is not None else None
         fallback_added = self._compile_worker.fallback_cubemaps_added if self._compile_worker is not None else ()
-        summary = self._workspace.record_compile_outcome(
-            result,
-            deployed_bundle=deployed,
-            deployed_map_cfg_path=deployed_cfg,
-            fallback_cubemaps_added=fallback_added,
-        )
+        if self._active_compile_snapshot is not None:
+            maybe_summary = WorkspaceAsyncIoGateway.commit_compile_outcome(
+                self._workspace,
+                self._active_compile_snapshot,
+                result,
+                deployed_bundle=deployed,
+                deployed_map_cfg_path=deployed_cfg,
+                fallback_cubemaps_added=fallback_added,
+            )
+            if maybe_summary is None:
+                return
+            summary = maybe_summary
+        else:
+            summary = self._workspace.record_compile_outcome(
+                result,
+                deployed_bundle=deployed,
+                deployed_map_cfg_path=deployed_cfg,
+                fallback_cubemaps_added=fallback_added,
+            )
         if summary.cancelled:
             self._terrain_panel.set_compile_progress(
                 starter=summary.starter, active=False, success=False, cancelled=True
@@ -547,10 +677,24 @@ class ExportCompilePresenter(QObject):
 
     @Slot(object)
     def on_compile_failed(self, failure: CompileWorkerFailure) -> None:
+        if self._is_closing():
+            return
+        snap = self._active_compile_snapshot
+        if snap is not None and not WorkspaceAsyncIoGateway.is_compile_snapshot_valid(self._workspace, snap):
+            return
         starter = self._workspace.session.compile_state.artifact_target == "starter"
         updated = self._workspace.record_compile_worker_failure(failure.message)
         self._terrain_panel.set_compile_progress(starter=starter, active=False, success=False)
         self._artifacts_panel.set_state(updated)
+        if failure.error_code is not None:
+            is_vmf_setup = (
+                snap is not None and snap.target_kind == "vmf_scene" and failure.error_code == "compile_setup_failed"
+            )
+            title = "VMF compile setup failed" if is_vmf_setup else "Compile setup failed"
+            if failure.error_code != "compile_setup_failed":
+                self._window.statusBar().showMessage(failure.message)
+            QMessageBox.critical(self._window, title, failure.message)
+            return
         self._get_notifier().notify("Mapire — Map Compile Failed", failure.message, level="error")
         QMessageBox.critical(self._window, "Map compile failed", failure.message)
         self._window.statusBar().showMessage(failure.message)
@@ -564,12 +708,14 @@ class ExportCompilePresenter(QObject):
         self._terrain_panel.cancel_compile_button.setVisible(False)
         self._workspace.record_compile_finished()
         self._compile_cancel_event = None
+        self._active_compile_snapshot = None
         thread = self._compile_thread
         self._compile_worker = None
         self._compile_thread = None
         if thread is not None:
             thread.deleteLater()
-        self._refresh_window()
+        if not self._is_closing():
+            self._refresh_window()
 
     def _show_compile_failure_dialog(self, headline: str, details_text: str) -> None:
         if self._compile_error_dialog is not None:

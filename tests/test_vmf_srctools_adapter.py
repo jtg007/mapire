@@ -227,6 +227,7 @@ def test_open_vmf_scene_surfaces_visible_warning_on_preview_package_failure(
     try:
         with caplog.at_level("WARNING"):
             win.open_vmf_scene(vmf_path, use_disk_cache=False)
+            win.wait_for_pending_io()
         status_text = win.statusBar().currentMessage()
         assert "Warning" in status_text or "warning" in status_text.lower()
         assert "corrupt VPK header" in status_text
@@ -243,6 +244,7 @@ def test_vmf_sculpt_escape_and_focus_loss_cancel_uncommitted_preview(tmp_path: P
     win = MainWindow(ProjectController(ProjectState(map_name="preview_fail", map_width_hu=8192.0, map_height_hu=8192.0)))
     try:
         win.open_vmf_scene(vmf_path, use_disk_cache=False)
+        win.wait_for_pending_io()
         backend = win.scene_controller.vmf_backend
         assert backend is not None
 

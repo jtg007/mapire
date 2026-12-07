@@ -485,6 +485,10 @@ def _lifecycle_snapshot(window: Any) -> dict[str, object]:
     return {
         "generation_worker_active": window._generation_worker is not None,
         "generation_thread_running": bool(window._generation_thread and window._generation_thread.isRunning()),
+        "export_worker_active": window._export_presenter.export_worker is not None,
+        "export_thread_running": bool(window._export_presenter.export_thread and window._export_presenter.export_thread.isRunning()),
+        "vmf_io_worker_active": window._vmf_presenter.io_running,
+        "vmf_io_thread_running": bool(window._vmf_presenter.io_thread and window._vmf_presenter.io_thread.isRunning()),
         "compile_worker_active": window._compile_worker is not None,
         "compile_thread_running": bool(window._compile_thread and window._compile_thread.isRunning()),
         "imported_analysis_worker_active": panel._analysis_worker is not None,
@@ -492,6 +496,8 @@ def _lifecycle_snapshot(window: Any) -> dict[str, object]:
         "active_qthreads": sum(1 for thread in all_threads if thread.isRunning()),
         "busy_flags": {
             "generation": bool(window._generation_running),
+            "export": bool(window._export_presenter.export_running),
+            "vmf_io": bool(window._vmf_presenter.io_running),
             "compile": bool(window.session.compile_state.running),
             "imported_analysis": bool(panel.analysis_running),
         },
@@ -521,6 +527,10 @@ def _no_active_workers(snapshot: dict[str, object]) -> bool:
         for key in (
             "generation_worker_active",
             "generation_thread_running",
+            "export_worker_active",
+            "export_thread_running",
+            "vmf_io_worker_active",
+            "vmf_io_thread_running",
             "compile_worker_active",
             "compile_thread_running",
             "imported_analysis_worker_active",
@@ -984,6 +994,7 @@ def _run_gui_workflow(
     )
 
     def snapshot() -> dict[str, object]:
+        window._rush_bridge.wait_for_rush_timing()
         value = _lifecycle_snapshot(window)
         value["rss_kb"] = _rss_kb()
         return value
@@ -1041,6 +1052,11 @@ def _run_gui_workflow(
         action_name = "Export Minimap…" if kind == "minimap" else "Export Terrain VMF…"
         with _dialog_answers(save_paths=(path,)):
             _action(window, action_name).trigger()
+        _wait_until(
+            app,
+            lambda: not window._export_presenter.export_running,
+            f"{kind} export worker cleanup",
+        )
         if not path.is_file():
             raise AssertionError(f"public {kind} export did not create {path.name}")
         return f"public {kind} export completed", (path,)
@@ -1304,6 +1320,7 @@ def _run_random_gui_cases(
     )
 
     def snapshot() -> dict[str, object]:
+        window._rush_bridge.wait_for_rush_timing()
         value = _lifecycle_snapshot(window)
         value["rss_kb"] = _rss_kb()
         return value
@@ -1586,6 +1603,7 @@ def _run_failure_matrix(
     )
 
     def snapshot(window: MainWindow) -> dict[str, object]:
+        window._rush_bridge.wait_for_rush_timing()
         value = _lifecycle_snapshot(window)
         value["rss_kb"] = _rss_kb()
         return value
@@ -1758,6 +1776,7 @@ def _run_failure_matrix(
         failed_path = case_root / f"failed.{kind}"
         with _dialog_answers(save_paths=(prior_path,)):
             _action(window, "Export Minimap…" if kind == "png" else "Export Terrain VMF…").trigger()
+        _wait_until(app, lambda: not window._export_presenter.export_running, f"{failure_id} prior export")
         if not prior_path.is_file():
             cleanup_window(window, case_root)
             raise AssertionError(f"{failure_id}: could not create prior artifact")
@@ -1770,6 +1789,7 @@ def _run_failure_matrix(
             with _temporary_patch(module, name, replacement):
                 with _dialog_answers(save_paths=(failed_path,)):
                     _action(window, "Export Minimap…" if kind == "png" else "Export Terrain VMF…").trigger()
+                _wait_until(app, lambda: not window._export_presenter.export_running, f"{failure_id} failed export")
             injection_restored = getattr(module, name) is original
             after = snapshot(window)
             if failed_path.exists():
@@ -1803,6 +1823,7 @@ def _run_failure_matrix(
         failed_vmf = case_root / "failed.vmf"
         with _dialog_answers(save_paths=(prior_vmf,)):
             _action(window, "Export Terrain VMF…").trigger()
+        _wait_until(app, lambda: not window._export_presenter.export_running, f"{failure_id} prior vmf export")
         with _dialog_answers(open_paths=(success_compiler,), directories=(game_path,)):
             _action(window, "Compile Terrain VMF…").trigger()
         _wait_until(app, lambda: not window.session.compile_state.running and window._compile_worker is None, f"{failure_id} prior compile")
@@ -1812,6 +1833,7 @@ def _run_failure_matrix(
             raise AssertionError(f"{failure_id}: could not create prior BSP")
         with _dialog_answers(save_paths=(failed_vmf,)):
             _action(window, "Export Terrain VMF…").trigger()
+        _wait_until(app, lambda: not window._export_presenter.export_running, f"{failure_id} second vmf export")
         if timeout:
             compiler = case_root / "timeout-vbsp"
             _timeout_compiler(compiler)

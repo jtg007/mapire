@@ -55,6 +55,7 @@ SOURCE_SERVICE_MODULES: dict[str, str] = {
 UI_APPLICATION_MODULES: dict[str, str] = {
     "ui/editor_session.py": "EditorSession",
     "ui/workspace_coordinator.py": "WorkspaceCoordinator",
+    "ui/workspace_io_snapshots.py": "WorkspaceAsyncIoGateway",
     "ui/project_controller.py": "ProjectController",
     "ui/scene_controller.py": "SceneController",
     "ui/derived_view_cache.py": "DerivedViewCache",
@@ -69,6 +70,7 @@ ALLOWED_HEADLESS_UI_MODULES = frozenset(
         "ui.tools",
         "ui.walkability_view",
         "ui.workspace_coordinator",
+        "ui.workspace_io_snapshots",
     }
 )
 
@@ -104,6 +106,13 @@ STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/main_window_chrome.py",
     "ui/terrain_generation_bridge.py",
     "ui/vmf_overlay_presenter.py",
+)
+
+STAGE_7A_UI_WORKERS: tuple[str, ...] = (
+    "ui/export_io_worker.py",
+    "ui/rush_timing_worker.py",
+    "ui/vmf_io_worker.py",
+    "ui/vpk_asset_worker.py",
 )
 
 FORBIDDEN_MAIN_WINDOW_CACHE_ATTRS = frozenset(
@@ -356,8 +365,10 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
     oversized: list[tuple[str, int]] = []
     bounded_modules = (
         *STAGE_6C_UI_VIEW_HELPERS,
+        *STAGE_7A_UI_WORKERS,
         "ui/editor_session.py",
         "ui/workspace_coordinator.py",
+        "ui/workspace_io_snapshots.py",
         *SOURCE_SERVICE_MODULES.keys(),
     )
     for rel_path in bounded_modules:

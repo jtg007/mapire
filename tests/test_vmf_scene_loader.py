@@ -314,6 +314,7 @@ def test_gui_read_only_vmf_mode_locks_generators_and_fast_static_pan_zoom(tmp_pa
 
     win.map_editor.set_tool(EditorTool.SIDE_ROUTE)
     win.open_vmf_scene(target_vmf, use_disk_cache=False)
+    win.wait_for_pending_io()
     assert win.scene_controller.is_external_scene_active is True
     assert win.scene_controller.vmf_backend is not None
     assert win.scene_controller.vmf_backend.base_data.stats.skybox_solids_filtered > 0

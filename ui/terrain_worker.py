@@ -8,12 +8,15 @@ from threading import Event
 from PySide6.QtCore import QObject, Signal, Slot
 
 from core import (
+    CoreError,
     GridSampling,
     MinimapResult,
     MinimapSettings,
     ProjectState,
+    RushTimingResult,
     TerrainAnalysisResult,
     TerrainResult,
+    analyze_rush_timing,
     analyze_terrain,
     generate_terrain,
     render_minimap,
@@ -63,6 +66,7 @@ class TerrainWorkflowResult:
     minimap: MinimapResult
     sightlines: SightlineResult | None = None
     base_props: tuple[PropPlacement, ...] | None = None
+    rush_timing: RushTimingResult | None = None
 
 
 @dataclass(frozen=True)
@@ -156,12 +160,23 @@ class TerrainWorkflowWorker(QObject):
                 sightlines = analyze_sightlines(self._request.state, terrain)
                 if self._is_cancelled():
                     return
+                self.progress.emit(97, "Evaluating rush timings…")
+                try:
+                    rush_timing = analyze_rush_timing(self._request.state, terrain=terrain)
+                except (CoreError, ValueError):
+                    rush_timing = None
+                if self._is_cancelled():
+                    return
                 self.progress.emit(100, "Terrain ready")
             except Exception as error:
                 if not self._is_cancelled():
                     self.failed.emit(TerrainWorkflowFailure(self._request, self._message(error)))
                 return
-            self.succeeded.emit(TerrainWorkflowResult(self._request, terrain, analysis, minimap, sightlines, base_props))
+            self.succeeded.emit(
+                TerrainWorkflowResult(
+                    self._request, terrain, analysis, minimap, sightlines, base_props, rush_timing
+                )
+            )
         finally:
             self.finished.emit()
 

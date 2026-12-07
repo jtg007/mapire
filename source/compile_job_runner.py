@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 import numpy as np
 
 from core import ProjectState, TerrainResult
-from core.scene import VmfOverlaySceneBackend
+from core.scene import SceneObject, VmfOverlayDocument, VmfOverlaySceneBackend
 
 from .compiler import (
     CompileDiagnostic,
@@ -113,20 +113,40 @@ class StarterCompilePrepRequest:
 class VmfSceneCompilePrepRequest:
     """Immutable request to stage and prepare a non-destructive VMF overlay BSP compile."""
 
-    backend: VmfOverlaySceneBackend
-    compiler_executable: Path
-    game_dir: Path
+    backend: VmfOverlaySceneBackend | None = None
+    compiler_executable: Path = Path()
+    game_dir: Path = Path()
     compile_profile: CompileProfile = DEFAULT_COMPILE_PROFILE
     staging_base_dir: Path | None = None
     host_platform: str | None = None
     configured_launcher: tuple[str, ...] | None = None
     wine_executable: Path | str | None = None
+    scene_name: str | None = None
+    source_vmf_path: Path | None = None
+    overlay: VmfOverlayDocument | None = None
+    procedural_objects: tuple[SceneObject, ...] | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "compiler_executable", Path(self.compiler_executable))
         object.__setattr__(self, "game_dir", Path(self.game_dir))
         if self.staging_base_dir is not None:
             object.__setattr__(self, "staging_base_dir", Path(self.staging_base_dir))
+        if self.backend is not None:
+            if self.scene_name is None:
+                object.__setattr__(self, "scene_name", self.backend.base_data.scene_name)
+            if self.source_vmf_path is None:
+                object.__setattr__(self, "source_vmf_path", Path(self.backend.base_data.source_vmf_path))
+            if self.overlay is None:
+                object.__setattr__(self, "overlay", self.backend.overlay)
+            if self.procedural_objects is None:
+                object.__setattr__(self, "procedural_objects", tuple(self.backend.evaluated_procedural_objects()))
+        else:
+            if self.source_vmf_path is None or self.overlay is None or not self.scene_name:
+                raise ValueError(
+                    "VmfSceneCompilePrepRequest requires either backend or (scene_name, source_vmf_path, overlay)"
+                )
+            object.__setattr__(self, "source_vmf_path", Path(self.source_vmf_path))
+            object.__setattr__(self, "procedural_objects", tuple(self.procedural_objects or ()))
 
 
 @dataclass(frozen=True)

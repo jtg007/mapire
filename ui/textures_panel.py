@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from typing import Callable
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QThread, Signal, Slot
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -55,8 +57,13 @@ from source.skybox_3d import SKYBOX_TERRAIN_MATERIAL
 from source.terrain_materials import custom_terrain_vmt_text
 
 from .inspector_ui import ScrubSlider, inspector_field_label, inspector_footer, inspector_form, inspector_section
-from .material_picker_dialog import MaterialPickerDialog, load_catalog_and_cache
+from .material_picker_dialog import MaterialPickerDialog
 from .project_controller import ProjectController
+from .vpk_asset_worker import (
+    MaterialCatalogLoadRequest,
+    MaterialCatalogLoadResult,
+    MaterialCatalogWorker,
+)
 
 _DEFAULT_SLOT_MATERIALS: dict[str, str] = {
     "main_material": DEFAULT_EMPIRES_STARTER_PROFILE.path_offroad_material,
@@ -126,8 +133,8 @@ class _MaterialSlotRow(QFrame):
         pix = QPixmap(38, 38)
         pix.fill(QColor("#24262b"))
         if thumb_cache is not None:
-            png_path = thumb_cache.get_thumbnail_path(effective_material)
-            if png_path is not None and png_path.is_file():
+            png_path = thumb_cache.thumbnail_path(effective_material)
+            if png_path.is_file():
                 loaded = QPixmap(str(png_path))
                 if not loaded.isNull():
                     pix = loaded.scaled(
@@ -163,7 +170,14 @@ class TexturesPanel(QWidget):
         self._catalog: MaterialCatalog | None = None
         self._thumb_cache: MaterialThumbnailCache | None = None
         self._catalog_game_dir: Path | None = None
+        self._requested_game_dir: Path | None = None
         self._entries_cache: tuple[MaterialCatalogEntry, ...] | None = None
+        self._attempted_thumbs: set[str] = set()
+        self._catalog_job_id: int = 0
+        self._catalog_thread: QThread | None = None
+        self._catalog_worker: MaterialCatalogWorker | None = None
+        self._pending_warm_materials: tuple[str, ...] = ()
+        self._closing: bool = False
         self._presets: tuple[TexturePreset, ...] = ()
         self._syncing = False
         self._expert_mode = False
@@ -395,37 +409,195 @@ class TexturesPanel(QWidget):
             slider.sliderReleased.connect(self._commit_look_sliders)
 
         self.controller.subscribe(self._on_controller_changed)
+
+        def _on_destroyed(*_args: object, panel: TexturesPanel = self) -> None:
+            panel.wait_for_shutdown()
+
+        self.destroyed.connect(_on_destroyed, Qt.ConnectionType.DirectConnection)
         self._reload_presets()
         self.refresh()
 
-    # ------------------------------------------------------------------ catalog & thumbnails
-    def _ensure_catalog(self) -> tuple[MaterialCatalog | None, MaterialThumbnailCache | None]:
-        game_dir = self._game_dir_provider() if self._game_dir_provider is not None else None
-        if game_dir != self._catalog_game_dir:
-            self._catalog_game_dir = game_dir
-            self._catalog, self._thumb_cache = load_catalog_and_cache(
-                game_dir, cache_root=self._thumbnail_cache_root
+    # ------------------------------------------------------------------ asynchronous catalog & thumbnails
+    @property
+    def catalog_loading(self) -> bool:
+        return self._catalog_thread is not None
+
+    def _current_game_dir(self) -> Path | None:
+        raw = self._game_dir_provider() if self._game_dir_provider is not None else None
+        return Path(raw) if raw is not None else None
+
+    def loaded_catalog(self) -> MaterialCatalog | None:
+        """Return the active VPK ``MaterialCatalog`` if already loaded (never blocks the main thread)."""
+        gd = self._current_game_dir()
+        if gd is None or self._catalog_game_dir != gd:
+            return None
+        return self._catalog
+
+    def _cancel_catalog_worker(self) -> None:
+        self._catalog_job_id += 1
+        self._pending_warm_materials = ()
+        if self._catalog_worker is not None:
+            self._catalog_worker.cancel()
+
+    def wait_for_catalog(self) -> None:
+        """Deterministically drain any active background VPK catalog/thumbnail worker without sleeping."""
+        while self._catalog_thread is not None:
+            if isinstance(self._catalog_thread, QThread):
+                self._catalog_thread.wait()
+            QApplication.processEvents()
+
+    def wait_for_shutdown(self) -> None:
+        self._closing = True
+        self._cancel_catalog_worker()
+        if self._catalog_thread is not None and self._catalog_thread.isRunning():
+            self._catalog_thread.quit()
+            self._catalog_thread.wait()
+
+    def _schedule_catalog_worker(
+        self,
+        game_dir: Path,
+        *,
+        include_entries: bool,
+        warm_materials: tuple[str, ...],
+        existing_catalog: MaterialCatalog | None = None,
+        existing_thumb_cache: MaterialThumbnailCache | None = None,
+    ) -> None:
+        if self._closing:
+            return
+        if self._catalog_thread is not None:
+            if self._requested_game_dir == game_dir and not include_entries:
+                merged = list(self._pending_warm_materials)
+                for m in warm_materials:
+                    if m not in merged:
+                        merged.append(m)
+                self._pending_warm_materials = tuple(merged)
+                return
+            self._cancel_catalog_worker()
+            self._requested_game_dir = game_dir
+            self._pending_warm_materials = warm_materials
+            return
+        self._catalog_job_id += 1
+        self._requested_game_dir = game_dir
+        req = MaterialCatalogLoadRequest(
+            job_id=self._catalog_job_id,
+            game_dir=game_dir,
+            cache_root=self._thumbnail_cache_root,
+            warm_materials=warm_materials,
+            include_entries=include_entries,
+            existing_catalog=existing_catalog,
+            existing_thumb_cache=existing_thumb_cache,
+            cancel_event=Event(),
+        )
+        worker = MaterialCatalogWorker(req)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        worker.completed.connect(self._on_catalog_worker_completed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._on_catalog_worker_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._catalog_worker = worker
+        self._catalog_thread = thread
+        thread.start()
+
+    @Slot(object)
+    def _on_catalog_worker_completed(self, result: MaterialCatalogLoadResult) -> None:
+        if self._closing or result.request.job_id != self._catalog_job_id:
+            return
+        cur_gd = self._current_game_dir()
+        if cur_gd != result.request.game_dir:
+            return
+        self._catalog_game_dir = result.request.game_dir
+        self._catalog = result.catalog
+        self._thumb_cache = result.thumb_cache
+        if result.request.include_entries:
+            self._entries_cache = result.entries
+        for mat in result.request.warm_materials:
+            self._attempted_thumbs.add(mat)
+        self.refresh()
+
+    @Slot()
+    def _on_catalog_worker_finished(self) -> None:
+        thread = self._catalog_thread
+        self._catalog_worker = None
+        self._catalog_thread = None
+        if thread is not None and isinstance(thread, QThread):
+            thread.deleteLater()
+        if self._closing:
+            return
+        cur_gd = self._current_game_dir()
+        if cur_gd is None:
+            return
+        if self._catalog_game_dir != cur_gd:
+            pending = self._pending_warm_materials
+            self._pending_warm_materials = ()
+            self._schedule_catalog_worker(cur_gd, include_entries=True, warm_materials=pending)
+        elif self._pending_warm_materials and self._thumb_cache is not None:
+            pending = self._pending_warm_materials
+            self._pending_warm_materials = ()
+            self._schedule_catalog_worker(
+                cur_gd,
+                include_entries=False,
+                warm_materials=pending,
+                existing_catalog=self._catalog,
+                existing_thumb_cache=self._thumb_cache,
             )
+
+    def _ensure_catalog(
+        self,
+        *,
+        warm_materials: tuple[str, ...] = (),
+    ) -> tuple[MaterialCatalog | None, MaterialThumbnailCache | None]:
+        game_dir = self._current_game_dir()
+        if game_dir is None:
+            if self._catalog_thread is not None:
+                self._cancel_catalog_worker()
+            self._catalog_game_dir = None
+            self._requested_game_dir = None
+            self._catalog = None
+            self._thumb_cache = None
             self._entries_cache = None
+            self._attempted_thumbs.clear()
+            return None, None
+        if game_dir != self._catalog_game_dir:
+            self._catalog = None
+            self._thumb_cache = None
+            self._entries_cache = None
+            self._attempted_thumbs.clear()
+            if self._catalog_thread is None or self._requested_game_dir != game_dir:
+                self._schedule_catalog_worker(game_dir, include_entries=True, warm_materials=warm_materials)
+            return None, None
+        if self._thumb_cache is not None and warm_materials:
+            missing = tuple(
+                m
+                for m in dict.fromkeys(warm_materials)
+                if m not in self._attempted_thumbs and not self._thumb_cache.thumbnail_path(m).is_file()
+            )
+            if missing:
+                self._schedule_catalog_worker(
+                    game_dir,
+                    include_entries=False,
+                    warm_materials=missing,
+                    existing_catalog=self._catalog,
+                    existing_thumb_cache=self._thumb_cache,
+                )
         return self._catalog, self._thumb_cache
 
     def refresh_catalog(self) -> None:
+        self._cancel_catalog_worker()
         self._catalog_game_dir = None
+        self._requested_game_dir = None
         self._catalog = None
         self._thumb_cache = None
         self._entries_cache = None
+        self._attempted_thumbs.clear()
         self.refresh()
 
     def catalog_and_cache(self) -> tuple[MaterialCatalog | None, MaterialThumbnailCache | None]:
         return self._ensure_catalog()
 
     def usable_entries(self) -> tuple[MaterialCatalogEntry, ...]:
-        catalog, _cache = self._ensure_catalog()
-        if catalog is None:
-            return ()
-        if self._entries_cache is None:
-            self._entries_cache = catalog.list_usable_materials()
-        return self._entries_cache
+        self._ensure_catalog()
+        return self._entries_cache or ()
 
     # ------------------------------------------------------------------ expert mode & refresh
     def set_expert_mode(self, expert: bool) -> None:
@@ -549,7 +721,14 @@ class TexturesPanel(QWidget):
             if has_overrides
             else (implicit_preset.look if implicit_preset is not None else TextureBlendLook())
         )
-        catalog, thumb_cache = self._ensure_catalog()
+        effective_slot_mats: list[str] = []
+        for key in self.slot_rows:
+            override_val = getattr(slots, key)
+            eff = override_val if override_val is not None else _DEFAULT_SLOT_MATERIALS[key]
+            if key == "skybox_3d_material" and override_val is None and slots.main_material is not None:
+                eff = slots.main_material
+            effective_slot_mats.append(eff)
+        catalog, thumb_cache = self._ensure_catalog(warm_materials=tuple(effective_slot_mats))
 
         self._syncing = True
         try:
@@ -756,8 +935,9 @@ class TexturesPanel(QWidget):
             self.message.emit(f"Deleted custom preset '{preset.title}'.")
 
     def _pick_slot_material(self, slot_key: str) -> None:
+        game_dir = self._current_game_dir()
         catalog, thumb_cache = self._ensure_catalog()
-        entries = self.usable_entries()
+        entries = self._entries_cache if self._catalog_game_dir == game_dir else None
         current = self.controller.state.textures
         implicit = implicit_biome_preset(self.controller.state.terrain_settings.style, current)
         current_slots = (
@@ -772,6 +952,8 @@ class TexturesPanel(QWidget):
             catalog=catalog,
             thumbnail_cache=thumb_cache,
             entries=entries,
+            game_dir=game_dir,
+            thumbnail_cache_root=self._thumbnail_cache_root,
             prefer_blends=prefer_blends,
             title=f"Pick material — {slot_key.replace('_', ' ')}",
             parent=self,

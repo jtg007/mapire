@@ -9,10 +9,13 @@ caches or importing ``source.*`` directly.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from threading import Event
+from typing import TYPE_CHECKING, Any, Callable
 
+from PySide6.QtCore import QObject, Qt, QThread, Slot
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
+    QApplication,
     QFileDialog,
     QFrame,
     QMainWindow,
@@ -27,7 +30,13 @@ from core.scene import ZONE_RULE_PRESETS, ProceduralZone
 
 from .prop_picker_dialog import PropPickerDialog
 from .tools import EditorTool
+from .vmf_io_worker import VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker
 from .workspace_coordinator import WorkspaceCoordinator
+from .workspace_io_snapshots import (
+    VmfSceneExportSnapshot,
+    VmfSceneLoadSnapshot,
+    WorkspaceAsyncIoGateway,
+)
 
 if TYPE_CHECKING:
     from .map_editor import MapEditor
@@ -35,7 +44,7 @@ if TYPE_CHECKING:
     from .vmf_inspector_panel import VmfInspectorPanel
 
 
-class VmfOverlayViewPresenter:
+class VmfOverlayViewPresenter(QObject):
     """Stateless Qt view coordinator binding VMF overlay UI controls to ``WorkspaceCoordinator``."""
 
     def __init__(
@@ -55,7 +64,10 @@ class VmfOverlayViewPresenter:
         refresh_tool_banner: Callable[[], None],
         cancel_appearance: Callable[[], None],
         compile_vmf_scene: Callable[[], None],
+        cancel_terrain_generation: Callable[[], None] = lambda: None,
+        is_closing: Callable[[], bool] = lambda: False,
     ) -> None:
+        super().__init__(window)
         self._window = window
         self._workspace = workspace
         self._product_name = product_name
@@ -70,7 +82,15 @@ class VmfOverlayViewPresenter:
         self._refresh_tool_banner = refresh_tool_banner
         self._cancel_appearance = cancel_appearance
         self._compile_vmf_scene = compile_vmf_scene
+        self._cancel_terrain_generation = cancel_terrain_generation
+        self._is_closing = is_closing
         self._vmf_tab_widget: QWidget | None = None
+
+        self._io_job_id: int = 0
+        self._io_busy_kind: str | None = None
+        self._io_thread: QThread | None = None
+        self._io_worker: VmfSceneIoWorker | None = None
+        self._io_cancel_event: Event | None = None
 
     def connect_signals(self) -> None:
         """Wire ``VmfInspectorPanel`` and 2D ``MapEditor`` VMF signals."""
@@ -130,15 +150,161 @@ class VmfOverlayViewPresenter:
         vp.vmf_block_zone_erase_requested.connect(self.on_block_zone_erase)
         vp.vmf_clear_block_zones_requested.connect(self.on_clear_block_zones)
 
-    # ------------------------------------------------------------------ Lifecycle & File Dialogs
+    # ------------------------------------------------------------------ Async I/O Lifecycle & File Dialogs
 
-    def open_vmf_scene(self, vmf_path: str | Path, *, use_disk_cache: bool = True) -> None:
+    @property
+    def io_running(self) -> bool:
+        return self._io_thread is not None
+
+    @property
+    def io_busy_kind(self) -> str | None:
+        return self._io_busy_kind
+
+    @property
+    def io_thread(self) -> QThread | None:
+        return self._io_thread
+
+    def cancel_active_io(self) -> None:
+        self._io_job_id += 1
+        if self._io_cancel_event is not None:
+            self._io_cancel_event.set()
+        if self._io_worker is not None:
+            self._io_worker.cancel()
+
+    def wait_for_io(self) -> None:
+        """Deterministically drain any active VMF load/export worker without sleeping."""
+        while self._io_thread is not None:
+            if isinstance(self._io_thread, QThread):
+                self._io_thread.wait()
+            QApplication.processEvents()
+
+    def shutdown(self) -> None:
+        self.cancel_active_io()
+        if self._io_thread is not None and isinstance(self._io_thread, QThread) and self._io_thread.isRunning():
+            self._io_thread.quit()
+            self._io_thread.wait()
+
+    def _start_io_worker(
+        self,
+        snapshot: VmfSceneLoadSnapshot | VmfSceneExportSnapshot,
+        *,
+        busy_kind: str,
+        status_message: str,
+    ) -> None:
+        worker = VmfSceneIoWorker(snapshot)
+        thread = QThread(self._window)
+        worker.moveToThread(thread)
+        worker.succeeded.connect(self._on_io_succeeded, Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(self._on_io_failed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._on_io_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._io_busy_kind = busy_kind
+        self._io_cancel_event = snapshot.cancel_event
+        self._io_worker = worker
+        self._io_thread = thread
+        self._inspector.setEnabled(False)
+        self._window.statusBar().showMessage(status_message)
+        self._refresh_window()
+        thread.start()
+
+    def open_vmf_scene(self, vmf_path: str | Path, *, use_disk_cache: bool = True) -> bool:
+        if self._is_closing() or self.io_running or self._workspace.session.compile_state.running:
+            return False
         self._cancel_appearance()
-        loaded = self._workspace.open_vmf_scene(vmf_path, use_disk_cache=use_disk_cache)
+        self._cancel_terrain_generation()
+        self._io_job_id += 1
+        target = Path(vmf_path)
+        snapshot = WorkspaceAsyncIoGateway.capture_vmf_load(
+            self._workspace,
+            target,
+            job_id=self._io_job_id,
+            use_disk_cache=use_disk_cache,
+            cancel_event=Event(),
+        )
+        self._start_io_worker(
+            snapshot,
+            busy_kind="load",
+            status_message=f"Loading VMF scene '{target.name}'…",
+        )
+        return True
+
+    def open_vmf_scene_dialog(self) -> None:
+        if self.io_running or self._workspace.session.compile_state.running:
+            return
+        proj_dir = self._workspace.session.project_dir
+        start_dir = str(proj_dir) if proj_dir is not None and proj_dir.is_dir() else ""
+        selected, _ = QFileDialog.getOpenFileName(
+            self._window,
+            "Open Source VMF Scene (Non-Destructive Overlay)",
+            start_dir,
+            "Valve Map Files (*.vmf);;All Files (*)",
+        )
+        if not selected:
+            return
+        self.open_vmf_scene(selected)
+
+    def export_vmf_scene(self, output_path: str | Path) -> bool:
+        if (
+            self._is_closing()
+            or self.io_running
+            or self._workspace.session.compile_state.running
+            or not self._workspace.session.is_vmf_overlay_mode
+        ):
+            return False
+        self._io_job_id += 1
+        target = Path(output_path)
+        snapshot = WorkspaceAsyncIoGateway.capture_vmf_export(
+            self._workspace,
+            target,
+            job_id=self._io_job_id,
+            cancel_event=Event(),
+        )
+        self._start_io_worker(
+            snapshot,
+            busy_kind="export",
+            status_message=f"Exporting VMF scene to {target.name}…",
+        )
+        return True
+
+    def export_vmf_scene_dialog(self) -> None:
+        if self.io_running or self._workspace.session.compile_state.running:
+            return
+        default_out = self._workspace.vmf_scene_export_default_path()
+        if default_out is None:
+            return
+        selected, _ = QFileDialog.getSaveFileName(
+            self._window,
+            "Export VMF Scene (Non-Destructive)",
+            str(default_out),
+            "Valve Map Files (*.vmf)",
+        )
+        if not selected:
+            return
+        self.export_vmf_scene(selected)
+
+    @Slot(object)
+    def _on_io_succeeded(self, outcome: VmfIoWorkerOutcome) -> None:
+        if self._is_closing() or outcome.snapshot.job_id != self._io_job_id:
+            return
+        if isinstance(outcome.snapshot, VmfSceneLoadSnapshot):
+            loaded: Any = outcome.result
+            if not WorkspaceAsyncIoGateway.commit_vmf_load(self._workspace, outcome.snapshot, loaded):
+                return
+            self._apply_loaded_vmf_views(loaded)
+            return
+        if isinstance(outcome.snapshot, VmfSceneExportSnapshot):
+            exported: Any = outcome.result
+            WorkspaceAsyncIoGateway.commit_vmf_export(self._workspace, outcome.snapshot, exported)
+            if self._workspace.session.is_vmf_overlay_mode:
+                self._window.statusBar().showMessage(exported.status_message)
+
+    def _apply_loaded_vmf_views(self, loaded: Any) -> None:
         self._map_editor.set_tool(EditorTool.SELECT)
         self._map_editor.set_scene_backend(loaded.backend, preview_package=loaded.preview_package)
         self._map_editor.view_switch.set_view(self._map_editor.view_mode, True)
         self._inspector.set_scene(loaded.backend, loaded.analysis_report)
+        self._inspector.setEnabled(True)
         self._inspector.show()
         if self._vmf_tab_widget is None:
             area = QScrollArea(self._window)
@@ -154,41 +320,31 @@ class VmfOverlayViewPresenter:
         self._refresh_window()
         self._window.statusBar().showMessage(loaded.status_message)
 
-    def open_vmf_scene_dialog(self) -> None:
-        proj_dir = self._workspace.session.project_dir
-        start_dir = str(proj_dir) if proj_dir is not None and proj_dir.is_dir() else ""
-        selected, _ = QFileDialog.getOpenFileName(
-            self._window,
-            "Open Source VMF Scene (Non-Destructive Overlay)",
-            start_dir,
-            "Valve Map Files (*.vmf);;All Files (*)",
-        )
-        if not selected:
+    @Slot(object)
+    def _on_io_failed(self, failure: VmfIoWorkerFailure) -> None:
+        if self._is_closing() or failure.snapshot.job_id != self._io_job_id:
             return
-        try:
-            self.open_vmf_scene(selected)
-        except Exception as error:
-            QMessageBox.critical(self._window, "Failed to load VMF scene", str(error))
+        is_load = isinstance(failure.snapshot, VmfSceneLoadSnapshot)
+        title = "Failed to load VMF scene" if is_load else "VMF export failed"
+        self._window.statusBar().showMessage(f"{title}: {failure.message}")
+        QMessageBox.critical(self._window, title, failure.message)
 
-    def export_vmf_scene_dialog(self) -> None:
-        default_out = self._workspace.vmf_scene_export_default_path()
-        if default_out is None:
-            return
-        selected, _ = QFileDialog.getSaveFileName(
-            self._window,
-            "Export VMF Scene (Non-Destructive)",
-            str(default_out),
-            "Valve Map Files (*.vmf)",
-        )
-        if not selected:
-            return
-        try:
-            result = self._workspace.export_vmf_scene(selected)
-            self._window.statusBar().showMessage(result.status_message)
-        except Exception as error:
-            QMessageBox.critical(self._window, "VMF export failed", str(error))
+    @Slot()
+    def _on_io_finished(self) -> None:
+        thread = self._io_thread
+        self._io_worker = None
+        self._io_thread = None
+        self._io_cancel_event = None
+        self._io_busy_kind = None
+        if thread is not None and isinstance(thread, QThread):
+            thread.deleteLater()
+        if not self._is_closing():
+            self._inspector.setEnabled(self._workspace.session.is_vmf_overlay_mode)
+            self._refresh_window()
 
     def save_sidecar_dialog(self) -> bool:
+        if self.io_running:
+            return False
         default_sc = self._workspace.vmf_sidecar_default_path()
         if default_sc is None:
             return False
@@ -210,6 +366,8 @@ class VmfOverlayViewPresenter:
             return False
 
     def load_sidecar_dialog(self) -> None:
+        if self.io_running:
+            return
         vmf_src = self._workspace.session.vmf_source_path
         if vmf_src is None:
             return
@@ -229,6 +387,7 @@ class VmfOverlayViewPresenter:
             QMessageBox.critical(self._window, "Overlay load failed", str(error))
 
     def close_vmf_scene(self) -> None:
+        self.cancel_active_io()
         if not self._workspace.session.is_vmf_overlay_mode:
             return
         self._workspace.close_vmf_scene()

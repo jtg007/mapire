@@ -131,7 +131,7 @@ def test_successful_terrain_export_refreshes_compile_action_immediately(monkeypa
     assert not window._actions["compile_vmf"].isEnabled()
     assert not window.terrain_workflow_panel.compile_button.isEnabled()
     window._export_terrain_vmf()
-    app.processEvents()
+    window.wait_for_pending_io()
 
     assert export_path.is_file()
     assert window.session.artifacts.terrain_vmf_path == export_path
@@ -158,7 +158,7 @@ def test_pending_generation_keeps_terrain_and_marks_derived_artifacts_stale(monk
         staticmethod(lambda *args, **kwargs: (str(export_path), "VMF map (*.vmf)")),
     )
     window._export_terrain_vmf()
-    app.processEvents()
+    window.wait_for_pending_io()
     retained = controller.terrain_result
 
     controller.set_seed(controller.state.seed + 1)
@@ -203,7 +203,7 @@ def test_failed_terrain_export_keeps_compile_unavailable_and_registers_no_path(m
     monkeypatch.setattr(QMessageBox, "critical", staticmethod(lambda *args, **kwargs: None))
 
     window._export_terrain_vmf()
-    app.processEvents()
+    window.wait_for_pending_io()
 
     assert not export_path.exists()
     assert window.session.artifacts.terrain_vmf_path is None
@@ -232,7 +232,7 @@ def _prepare_exported_window(monkeypatch, tmp_path, *, host_platform="Linux", wi
         staticmethod(lambda *args, **kwargs: (str(export_path), "VMF map (*.vmf)")),
     )
     window._export_terrain_vmf()
-    app.processEvents()
+    window.wait_for_pending_io()
     assert export_path.is_file()
     return app, window, export_path
 

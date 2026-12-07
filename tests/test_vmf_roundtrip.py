@@ -212,6 +212,7 @@ def test_gui_vmf_scene_mode_locks_procedural_and_renders_fast(tmp_path: Path):
         assert win._actions["generate_terrain"].isEnabled()
 
         win.open_vmf_scene(src, use_disk_cache=False)
+        win.wait_for_pending_io()
         assert win.scene_controller.is_external_scene_active
         assert not win._actions["generate_terrain"].isEnabled()
         assert not win._actions["compare_seeds"].isEnabled()

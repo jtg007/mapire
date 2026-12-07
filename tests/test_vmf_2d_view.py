@@ -276,6 +276,7 @@ def test_vmf_2d_view_layout_vs_terrain_walkability_and_hover_delete(tmp_path: Pa
     app.processEvents()
     try:
         win.open_vmf_scene(vmf_path, use_disk_cache=False)
+        win.wait_for_pending_io()
         app.processEvents()
 
         editor = win.map_editor

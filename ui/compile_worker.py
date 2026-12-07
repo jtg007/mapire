@@ -43,19 +43,21 @@ def _call_optional_kwargs(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> 
 
 @dataclass(frozen=True)
 class CompileWorkerFailure:
-    request: VBSPCompileRequest
+    request: VBSPCompileRequest | None
     message: str
+    error_code: str | None = None
 
 
 class CompileWorker(QObject):
     progress = Signal(int, str)
+    job_prepared = Signal(object)
     succeeded = Signal(object)
     failed = Signal(object)
     finished = Signal()
 
     def __init__(
         self,
-        request: VBSPCompileRequest,
+        request: VBSPCompileRequest | None = None,
         service: VBSPCompileService | None = None,
         lighting_request: LightingCompileRequest | None = None,
         lighting_service: LightingCompileService | None = None,
@@ -65,9 +67,12 @@ class CompileWorker(QObject):
         cancel_event: Event | None = None,
         map_config_text: str = "",
         cubemap_fallback_fog_color: str | None = None,
+        *,
+        prep_callable: Callable[[], Any] | None = None,
     ):
         super().__init__()
         self.request = request
+        self._prep_callable = prep_callable
         self.service = service or VBSPCompileService()
         self.lighting_request = lighting_request
         self.lighting_service = lighting_service or LightingCompileService()
@@ -95,7 +100,7 @@ class CompileWorker(QObject):
                 success=False,
                 stage=stage,
                 return_code=None,
-                command=self.request.command,
+                command=self.request.command if self.request is not None else (),
                 stdout="",
                 stderr="",
                 output_bsp_path=None,
@@ -279,6 +284,15 @@ class CompileWorker(QObject):
             diagnostics=(*result.diagnostics, *extra_diagnostics),
         )
 
+    def _apply_prepared_job(self, job: Any) -> None:
+        self.request = job.vbsp_request
+        self.lighting_request = job.lighting_request
+        self.lighting_warning = job.lighting_warning
+        self.pak_request = job.pak_request
+        self.deploy_config = job.deploy_config
+        self.map_config_text = str(job.map_config_text or "")
+        self.cubemap_fallback_fog_color = job.cubemap_fallback_fog_color
+
     @Slot()
     def run(self) -> None:
         try:
@@ -286,19 +300,42 @@ class CompileWorker(QObject):
                 if self._cancel_event.is_set():
                     result = self._cancelled_result(None, CompileStage.VBSP)
                 else:
-                    self.progress.emit(15, "Compiling geometry (VBSP)…")
-                    vbsp = _call_optional_kwargs(
-                        self.service.compile,
-                        self.request,
-                        cancel_event=self._cancel_event,
-                    )
-                    result = self._with_deploy(self._with_pakfile(self._with_lighting(vbsp)))
+                    if self._prep_callable is not None:
+                        self.progress.emit(8, "Staging VMF & custom assets…")
+                        prep = self._prep_callable()
+                        if self._cancel_event.is_set():
+                            if getattr(prep, "job", None) is not None:
+                                cleanup_compile_artifacts(prep.job.vbsp_request.input_vmf_path, strict_bsp=False)
+                            result = self._cancelled_result(None, CompileStage.VBSP)
+                            self.succeeded.emit(result)
+                            return
+                        if not getattr(prep, "success", False) or getattr(prep, "job", None) is None:
+                            err_msg = getattr(prep, "error_message", None) or "Compiler launch is unavailable."
+                            err_code = getattr(prep, "error_code", None)
+                            self.failed.emit(CompileWorkerFailure(self.request, err_msg, error_code=err_code))
+                            return
+                        self._apply_prepared_job(prep.job)
+                        self.job_prepared.emit(prep.job)
+                    if self.request is None:
+                        self.failed.emit(CompileWorkerFailure(None, "Compile application error: missing VBSP request"))
+                        return
+                    if self._cancel_event.is_set():
+                        result = self._cancelled_result(None, CompileStage.VBSP)
+                    else:
+                        self.progress.emit(15, "Compiling geometry (VBSP)…")
+                        vbsp = _call_optional_kwargs(
+                            self.service.compile,
+                            self.request,
+                            cancel_event=self._cancel_event,
+                        )
+                        result = self._with_deploy(self._with_pakfile(self._with_lighting(vbsp)))
             except Exception as error:
                 message = str(error).strip() or error.__class__.__name__
                 self.failed.emit(CompileWorkerFailure(self.request, f"Compile application error: {message}"))
                 return
             if result.cancelled or self._cancel_event.is_set():
-                cleanup_compile_artifacts(self.request.input_vmf_path, strict_bsp=False)
+                if self.request is not None:
+                    cleanup_compile_artifacts(self.request.input_vmf_path, strict_bsp=False)
                 result = self._cancelled_result(result, result.stage)
             elif result.success:
                 self.progress.emit(100, "Compile complete")

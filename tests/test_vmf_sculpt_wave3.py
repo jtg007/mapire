@@ -319,6 +319,7 @@ def test_gui_wave3_vmf_tools_unlocked_and_interactive(tmp_path: Path) -> None:
     win = MainWindow(ProjectController(ProjectState(map_name="gui_wave3", map_width_hu=8192.0, map_height_hu=8192.0)))
     try:
         win.open_vmf_scene(src, use_disk_cache=False)
+        win.wait_for_pending_io()
         assert EditorTool.DELETE not in win.tool_rail.buttons
         for tool in (
             EditorTool.SELECT,

@@ -347,6 +347,7 @@ def test_mainwindow_wave2_overlay_editing_workflow(tmp_path: Path) -> None:
     win = MainWindow(ProjectController(new_project_state()), game_dir=None)
     win.resize(1200, 800)
     win.open_vmf_scene(src, use_disk_cache=False)
+    win.wait_for_pending_io()
     try:
         sc = win.scene_controller
         assert sc.is_external_scene_active

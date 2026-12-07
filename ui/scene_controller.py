@@ -166,6 +166,21 @@ class SceneController:
 
     # ------------------------------------------------------------------ Lifecycle
 
+    def commit_loaded_vmf_scene(self, loaded: VmfSceneLoadResult) -> VmfSceneLoadResult:
+        """Atomically bind a freshly loaded :class:`VmfSceneLoadResult` onto this controller."""
+        self._vmf_backend = loaded.backend
+        self._analysis_report = loaded.analysis_report
+        self._enabled_inspection_layers = frozenset()
+        self._selected_object_id = None
+        self._last_export_report = None
+        self._sidecar_path = loaded.sidecar_path
+        self._notify()
+        return loaded
+
+    def record_export_report(self, report) -> None:
+        """Store the latest non-destructive merge export report on this controller."""
+        self._last_export_report = report
+
     def open_vmf_scene_with_preview(
         self,
         vmf_path: str | Path,
@@ -191,14 +206,7 @@ class SceneController:
                 max_preview_texture_px=max_preview_texture_px,
             )
         )
-        self._vmf_backend = loaded.backend
-        self._analysis_report = loaded.analysis_report
-        self._enabled_inspection_layers = frozenset()
-        self._selected_object_id = None
-        self._last_export_report = None
-        self._sidecar_path = loaded.sidecar_path
-        self._notify()
-        return loaded
+        return self.commit_loaded_vmf_scene(loaded)
 
     def open_vmf_scene(
         self,

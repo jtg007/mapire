@@ -284,6 +284,7 @@ def test_city_map_block_zones_ui_2d_and_3d_workflow(tmp_path: Path) -> None:
     try:
         # Load pure-brush city VMF (zero displacements)
         win.open_vmf_scene(vmf_path, use_disk_cache=False)
+        win.wait_for_pending_io()
         be = win.scene_controller.vmf_backend
         assert be is not None
         assert be.displacement_engine.patch_count == 0

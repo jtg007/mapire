@@ -339,6 +339,7 @@ def test_main_window_export_minimap_uses_colored_overview_renderer(tmp_path: Pat
             staticmethod(lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError(f"Unexpected error dialog: {args}"))),
         )
         win._export_minimap()
+        win.wait_for_pending_io()
         assert out_png.is_file()
         assert win.session.artifacts.minimap_path == out_png
         arr = np.asarray(Image.open(out_png).convert("RGB"), dtype=np.uint8)
@@ -346,4 +347,5 @@ def test_main_window_export_minimap_uses_colored_overview_renderer(tmp_path: Pat
         chroma = np.max(arr, axis=2) - np.min(arr, axis=2)
         assert int((chroma >= 12).sum()) > 10_000
     finally:
+        win._shutdown_background_workers()
         win.deleteLater()

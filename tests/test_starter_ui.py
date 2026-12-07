@@ -37,7 +37,7 @@ def _prepared(monkeypatch, tmp_path, *, settings=None, export_name="starter.vmf"
         staticmethod(lambda *args, **kwargs: (str(path), "VMF map (*.vmf)")),
     )
     window._export_starter_vmf()
-    app.processEvents()
+    window.wait_for_pending_io()
     return app, window, path
 
 
@@ -66,7 +66,7 @@ def test_starter_ui_001_export_is_separate_and_warns_about_runtime_status(monkey
     # Direct 1-click BSP compile is available as soon as terrain exists (auto-stages VMF if not exported yet).
     assert window._actions["compile_starter"].isEnabled()
     window._export_starter_vmf()
-    app.processEvents()
+    window.wait_for_pending_io()
 
     assert path.is_file()
     # Exporting a starter VMF also generates the Empires overview minimap files in game layout.
@@ -440,6 +440,7 @@ def test_starter_ui_009_compile_from_empires_maps_dir_stays_clean(monkeypatch, t
     monkeypatch.setattr("ui.compile_worker.VBSPCompileService", VbspService)
     try:
         window._export_starter_vmf()
+        window.wait_for_pending_io()
         assert vmf_in_maps.is_file()
         # Exporting inside <game>/maps/ writes overview assets into <game>/materials/maps and <game>/resource/maps,
         # NOT into <game>/maps/materials/.
@@ -509,6 +510,7 @@ def test_compile_starter_in_custom_folder_places_bsp_in_local_maps_without_wrapp
     monkeypatch.setattr("ui.compile_worker.VBSPCompileService", VbspService)
     try:
         window._export_starter_vmf()
+        window.wait_for_pending_io()
         assert vmf_in_custom.is_file()
         assert (custom_dir / "maps" / "emp_procedural_smallcanyon.res").is_file()
 

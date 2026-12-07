@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+from threading import Event
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt, QTimer
+from PySide6.QtCore import QPointF, Qt, QThread, QTimer, Slot
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -30,8 +32,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from source.mdl_read import GameModelLibrary, ParsedModel, game_model_library
-from source.prop_catalog import AuditedPropEntry, audited_prop_catalog_entries, discover_vpk_static_props
+from source.mdl_read import ParsedModel
+from source.prop_catalog import AuditedPropEntry, audited_prop_catalog_entries
+
+from .vpk_asset_worker import (
+    VpkModelPreviewRequest,
+    VpkModelPreviewResult,
+    VpkModelPreviewWorker,
+    VpkStaticPropScanRequest,
+    VpkStaticPropScanResult,
+    VpkStaticPropScanWorker,
+)
 
 _KIND_LABELS: dict[str, str] = {
     "tree": "Tree (large)",
@@ -280,12 +291,17 @@ class PropPickerDialog(QDialog):
         self._game_dir = Path(game_dir) if game_dir is not None else None
         self._multi_select = bool(multi_select)
         self._include_cliff_with_large_rock = bool(include_cliff_with_large_rock)
-        self._model_lib: GameModelLibrary | None = None
-        if self._game_dir is not None:
-            try:
-                self._model_lib = game_model_library(self._game_dir, max_texture_px=256)
-            except Exception:
-                self._model_lib = None
+        self._closing: bool = False
+
+        self._preview_job_id: int = 0
+        self._preview_thread: QThread | None = None
+        self._preview_worker: VpkModelPreviewWorker | None = None
+        self._pending_preview_request: VpkModelPreviewRequest | None = None
+
+        self._scan_job_id: int = 0
+        self._scan_thread: QThread | None = None
+        self._scan_worker: VpkStaticPropScanWorker | None = None
+
         self._selected_entry: AuditedPropEntry | None = None
         self._selected_entries: tuple[AuditedPropEntry, ...] = ()
         self._use_auto_default: bool = False
@@ -378,14 +394,107 @@ class PropPickerDialog(QDialog):
 
         self._rebuild_list()
 
+        def _on_destroyed(*_args: object, dlg: PropPickerDialog = self) -> None:
+            dlg.shutdown_workers()
+
+        self.destroyed.connect(_on_destroyed, Qt.ConnectionType.DirectConnection)
+
+    @property
+    def vpk_scan_running(self) -> bool:
+        return self._scan_thread is not None
+
+    @property
+    def preview_loading(self) -> bool:
+        return self._preview_thread is not None
+
+    def wait_for_workers(self) -> None:
+        """Deterministically drain any active VPK scan or 3D StudioMDL preview worker."""
+        while self._scan_thread is not None or self._preview_thread is not None or self._pending_preview_request is not None:
+            if isinstance(self._scan_thread, QThread):
+                self._scan_thread.wait()
+            if isinstance(self._preview_thread, QThread):
+                self._preview_thread.wait()
+            QApplication.processEvents()
+
+    def shutdown_workers(self) -> None:
+        self._closing = True
+        self.preview_3d._turntable.stop()
+        self._pending_preview_request = None
+        self._preview_job_id += 1
+        self._scan_job_id += 1
+        if self._preview_worker is not None:
+            self._preview_worker.cancel()
+        if self._scan_worker is not None:
+            self._scan_worker.cancel()
+        if self._preview_thread is not None and self._preview_thread.isRunning():
+            self._preview_thread.quit()
+            self._preview_thread.wait()
+        if self._scan_thread is not None and self._scan_thread.isRunning():
+            self._scan_thread.quit()
+            self._scan_thread.wait()
+
+    def done(self, result: int) -> None:  # noqa: N802 - Qt API
+        self.shutdown_workers()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.shutdown_workers()
+        super().closeEvent(event)
+
     def _on_vpk_scan_toggled(self, checked: bool) -> None:
         if checked and self._game_dir is not None:
-            if self._vpk_extra_entries is None:
-                self._vpk_extra_entries = discover_vpk_static_props(self._game_dir)
-            self._entries = self._base_entries + self._vpk_extra_entries
-        else:
-            self._entries = self._base_entries
+            if self._vpk_extra_entries is not None:
+                self._entries = self._base_entries + self._vpk_extra_entries
+                self._rebuild_list()
+                return
+            if self._scan_thread is not None:
+                return
+            self._scan_job_id += 1
+            req = VpkStaticPropScanRequest(
+                job_id=self._scan_job_id,
+                game_dir=self._game_dir,
+                cancel_event=Event(),
+            )
+            worker = VpkStaticPropScanWorker(req)
+            thread = QThread(self)
+            worker.moveToThread(thread)
+            worker.completed.connect(self._on_vpk_scan_completed, Qt.ConnectionType.QueuedConnection)
+            worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+            thread.finished.connect(self._on_vpk_scan_finished, Qt.ConnectionType.QueuedConnection)
+            thread.started.connect(worker.run)
+            self._scan_worker = worker
+            self._scan_thread = thread
+            self.vpk_all_checkbox.setEnabled(False)
+            self.status_label.setText("Scanning Empires VPKs for verified $staticprop models…")
+            thread.start()
+            return
+        self._scan_job_id += 1
+        if self._scan_worker is not None:
+            self._scan_worker.cancel()
+        self._entries = self._base_entries
         self._rebuild_list()
+
+    @Slot(object)
+    def _on_vpk_scan_completed(self, result: VpkStaticPropScanResult) -> None:
+        if self._closing or result.request.job_id != self._scan_job_id:
+            return
+        if result.error_message is not None:
+            self.status_label.setText(f"VPK static-prop scan failed: {result.error_message}")
+            return
+        self._vpk_extra_entries = result.entries
+        if self.vpk_all_checkbox.isChecked():
+            self._entries = self._base_entries + self._vpk_extra_entries
+            self._rebuild_list()
+
+    @Slot()
+    def _on_vpk_scan_finished(self) -> None:
+        thread = self._scan_thread
+        self._scan_worker = None
+        self._scan_thread = None
+        if thread is not None and isinstance(thread, QThread):
+            thread.deleteLater()
+        if not self._closing:
+            self.vpk_all_checkbox.setEnabled(self._game_dir is not None)
 
     @property
     def selected_entry(self) -> AuditedPropEntry | None:
@@ -479,9 +588,81 @@ class PropPickerDialog(QDialog):
             self.preview_3d.set_model(None, None)
             self.details_label.setText("No matching audited models.")
 
+    def _format_entry_details(self, entry: AuditedPropEntry, parsed: ParsedModel | None) -> str:
+        size_str = ""
+        if parsed is not None:
+            dx = parsed.bounds_max[0] - parsed.bounds_min[0]
+            dy = parsed.bounds_max[1] - parsed.bounds_min[1]
+            dz = parsed.bounds_max[2] - parsed.bounds_min[2]
+            size_str = f"<br>Hull: {dx:.0f} × {dy:.0f} × {dz:.0f} HU"
+        solid_str = "Solid (VPhysics)" if entry.collides else "Non-solid (pass-through)"
+        foliage_str = " · Foliage VRAD-safe" if entry.is_foliage else ""
+        return (
+            f"<b>{entry.display_name}</b><br>"
+            f"<code>{entry.model_path}</code><br>"
+            f"Kind: {_KIND_LABELS.get(entry.kind_id, entry.kind_id)} · Skin: {entry.skin} · "
+            f"Footprint: {entry.footprint_radius_hu:.0f} HU<br>"
+            f"{solid_str}{foliage_str}{size_str}"
+        )
+
+    def _request_model_preview(self, entry: AuditedPropEntry) -> None:
+        if self._closing or self._game_dir is None:
+            return
+        self._preview_job_id += 1
+        req = VpkModelPreviewRequest(
+            job_id=self._preview_job_id,
+            game_dir=self._game_dir,
+            model_path=entry.model_path,
+            skin=entry.skin,
+            max_texture_px=256,
+            cancel_event=Event(),
+        )
+        if self._preview_thread is not None:
+            if self._preview_worker is not None:
+                self._preview_worker.cancel()
+            self._pending_preview_request = req
+            return
+        self._start_preview_worker(req)
+
+    def _start_preview_worker(self, req: VpkModelPreviewRequest) -> None:
+        worker = VpkModelPreviewWorker(req)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        worker.completed.connect(self._on_preview_completed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._on_preview_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._preview_worker = worker
+        self._preview_thread = thread
+        thread.start()
+
+    @Slot(object)
+    def _on_preview_completed(self, result: VpkModelPreviewResult) -> None:
+        if self._closing or result.request.job_id != self._preview_job_id:
+            return
+        entry = self._selected_entry
+        if entry is None or entry.model_path != result.request.model_path or entry.skin != result.request.skin:
+            return
+        self.preview_3d.set_model(entry, result.parsed_model)
+        self.details_label.setText(self._format_entry_details(entry, result.parsed_model))
+
+    @Slot()
+    def _on_preview_finished(self) -> None:
+        thread = self._preview_thread
+        self._preview_worker = None
+        self._preview_thread = None
+        if thread is not None and isinstance(thread, QThread):
+            thread.deleteLater()
+        next_req = self._pending_preview_request
+        self._pending_preview_request = None
+        if not self._closing and next_req is not None and next_req.job_id == self._preview_job_id:
+            self._start_preview_worker(next_req)
+
     def _on_current_changed(self, current: QListWidgetItem | None, _prev: QListWidgetItem | None) -> None:
         if current is None:
             self._selected_entry = None
+            self._preview_job_id += 1
+            self._pending_preview_request = None
             self.preview_3d.set_model(None, None)
             self.details_label.setText("")
             return
@@ -489,29 +670,9 @@ class PropPickerDialog(QDialog):
         if not isinstance(entry, AuditedPropEntry):
             return
         self._selected_entry = entry
-        parsed: ParsedModel | None = None
-        if self._model_lib is not None:
-            try:
-                parsed = self._model_lib.load_model(entry.model_path, skin=entry.skin)
-            except Exception:
-                parsed = None
-        self.preview_3d.set_model(entry, parsed)
-
-        size_str = ""
-        if parsed is not None:
-            dx = parsed.bounds_max[0] - parsed.bounds_min[0]
-            dy = parsed.bounds_max[1] - parsed.bounds_min[1]
-            dz = parsed.bounds_max[2] - parsed.bounds_min[2]
-            size_str = f"\nHull: {dx:.0f} × {dy:.0f} × {dz:.0f} HU"
-        solid_str = "Solid (VPhysics)" if entry.collides else "Non-solid (pass-through)"
-        foliage_str = " · Foliage VRAD-safe" if entry.is_foliage else ""
-        self.details_label.setText(
-            f"<b>{entry.display_name}</b><br>"
-            f"<code>{entry.model_path}</code><br>"
-            f"Kind: {_KIND_LABELS.get(entry.kind_id, entry.kind_id)} · Skin: {entry.skin} · "
-            f"Footprint: {entry.footprint_radius_hu:.0f} HU<br>"
-            f"{solid_str}{foliage_str}{size_str.replace(chr(10), '<br>')}"
-        )
+        self.preview_3d.set_model(entry, None)
+        self.details_label.setText(self._format_entry_details(entry, None))
+        self._request_model_preview(entry)
 
     def _accept_auto(self) -> None:
         self._use_auto_default = True

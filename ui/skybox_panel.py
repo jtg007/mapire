@@ -343,11 +343,21 @@ class SkyboxPanel(QWidget):
         self.controller = controller
         self._thread: QThread | None = None
         self._task: _BackgroundTask | None = None
+        self._task_job_id: int = 0
+        self._active_task_job_id: int = 0
+        self._task_on_success: Callable[[object], None] | None = None
+        self._task_expected_doc_rev: int = controller.document_revision
+        self._closing: bool = False
         self._preview_key: str | None = None
         self._panorama_width: int | None = None
         self._syncing = False
         self._build_ui()
         self.controller.subscribe(self._on_state_changed)
+
+        def _on_destroyed(*_args: object, panel: SkyboxPanel = self) -> None:
+            panel.wait_for_shutdown()
+
+        self.destroyed.connect(_on_destroyed, Qt.ConnectionType.DirectConnection)
         self.refresh()
 
     # ------------------------------------------------------------------ UI
@@ -1084,6 +1094,8 @@ class SkyboxPanel(QWidget):
         )
 
     def _conversion_done(self, conversion: SkyboxConversion) -> None:
+        if self._closing or self.controller.document_revision != self._task_expected_doc_rev:
+            return
         settings = conversion.settings
         if conversion.result.faces is not None:
             faces = {suffix: _thumbnail(face) for suffix, face in conversion.result.faces.items()}
@@ -1141,6 +1153,8 @@ class SkyboxPanel(QWidget):
         return self._start(job, self._vmf_done, f"Patching {vmf.name} …")
 
     def _vmf_done(self, payload: tuple[VMFSkyboxPatchResult, list[Path]]) -> None:
+        if self._closing:
+            return
         result, targets = payload
         lines = [f"{result.output_path.name}: {len(result.changes)} value(s) changed."]
         if result.added_entities:
@@ -1153,12 +1167,16 @@ class SkyboxPanel(QWidget):
 
     # --------------------------------------------------------- threading
     def _start(self, job: Callable[[], object], on_success: Callable[[object], None], text: str) -> bool:
-        if self.running:
+        if self.running or self._closing:
             return False
+        self._task_job_id += 1
+        self._active_task_job_id = self._task_job_id
+        self._task_on_success = on_success
+        self._task_expected_doc_rev = self.controller.document_revision
         task = _BackgroundTask(job)
         thread = QThread(self)
         task.moveToThread(thread)
-        task.succeeded.connect(on_success, Qt.ConnectionType.QueuedConnection)
+        task.succeeded.connect(self._on_task_succeeded, Qt.ConnectionType.QueuedConnection)
         task.failed.connect(self._task_failed, Qt.ConnectionType.QueuedConnection)
         task.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
         # No task.deleteLater: Python owns the task; dropping the reference in the
@@ -1174,21 +1192,32 @@ class SkyboxPanel(QWidget):
         thread.start()
         return True
 
+    @Slot(object)
+    def _on_task_succeeded(self, payload: object) -> None:
+        if self._closing or self._active_task_job_id != self._task_job_id or self._task_on_success is None:
+            return
+        self._task_on_success(payload)
+
     def _task_failed(self, failure: _TaskFailure) -> None:
-        self._report(failure.message, error=True)
+        if not self._closing:
+            self._report(failure.message, error=True)
 
     def _finished(self) -> None:
         thread = self._thread
         self._thread = None
         self._task = None
+        self._task_on_success = None
         if thread is not None:
             thread.deleteLater()
-        self.progress.hide()
-        self.busy_changed.emit(False)
-        self._update_hints()
+        if not self._closing:
+            self.progress.hide()
+            self.busy_changed.emit(False)
+            self._update_hints()
 
     def wait_for_shutdown(self) -> None:
-        if self._thread is not None:
+        self._closing = True
+        self._task_job_id += 1
+        if self._thread is not None and self._thread.isRunning():
             self._thread.quit()
             self._thread.wait()
 
