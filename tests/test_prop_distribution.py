@@ -26,7 +26,7 @@ from ui.project_controller import new_project_state
 from ui.simple_mode import LOOKS
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "canyon_paths.project.json"
-MAX_NORMAL_PROPS = 873  # the most static props on any official Empires map (tools/measure_official_props.py)
+MAX_NORMAL_PROPS = 873  # the most static props on any official Empires map (tools/research/measure_official_props.py)
 
 
 def _with(state, **changes):

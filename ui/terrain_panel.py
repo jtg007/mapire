@@ -1317,15 +1317,6 @@ class TerrainWorkflowPanel(QFrame):
         self._minimap_panel.update_hint(self.minimap_widget.view_mode)
         self.set_expert_mode(False)
 
-    def _on_minimap_view_selected(self, mode: str) -> None:
-        self._minimap_panel.set_view_mode(mode)
-
-    def _sync_minimap_view_controls(self, mode: str) -> None:
-        self._minimap_panel._sync_view_controls(mode)
-
-    def _update_minimap_hint(self, mode: str) -> None:
-        self._minimap_panel.update_hint(mode)
-
     @property
     def expert_mode(self) -> bool:
         return self._expert_mode

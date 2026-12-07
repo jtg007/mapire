@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Measure potentially visible clusters in one or more compiled Source BSPs.
 
-Usage: python3 tools/measure_bsp_visibility.py [--project <map.project.json>] <map.bsp> [<comparison.bsp> ...]
+Usage: python3 tools/research/measure_bsp_visibility.py [--project <map.project.json>] <map.bsp> [<comparison.bsp> ...]
 
 Reads SDK 2013 LUMP_VISIBILITY (4). Its header stores PVS and PAS row
 offsets. Only the PVS rows enter the visibility statistics. The compressed
@@ -149,7 +149,7 @@ def locate_samples(lumps: BspLumps, points: list[WorldPoint], cluster_count: int
 
 
 def sample_project(path: Path) -> tuple[list[WorldPoint], float]:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from core import generate_terrain, load_project
     from core.analysis.sightlines import SDK2013_VIEW_HEIGHT_HU
 

@@ -1,7 +1,7 @@
 """Model catalog and ``prop_static`` export for the core's abstract decoration kinds (D-117).
 
 Every model below ships in the client's Empires VPKs (``models_dir.vpk`` / ``models_legacy_dir.vpk``), checked with
-``tools/measure_model_bounds.py``; HL2 ``props_wasteland`` rocks are *not* in the Empires VPKs and are not used.
+``tools/research/measure_model_bounds.py``; HL2 ``props_wasteland`` rocks are *not* in the Empires VPKs and are not used.
 The kind's footprint radius in ``core/props.py`` is the largest horizontal hull radius among its models.
 """
 

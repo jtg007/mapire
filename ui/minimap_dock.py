@@ -441,7 +441,6 @@ class MinimapDockController(QObject):
     """
 
     visibility_changed = Signal(bool)
-    floating_changed = Signal(bool)
     collapsed_changed = Signal(bool)
 
     def __init__(
@@ -651,7 +650,6 @@ class MinimapDockController(QObject):
             self.panel.setVisible(self._visible)
             if self._visible:
                 self._apply_docked_sizes()
-        self.floating_changed.emit(self._floating)
 
     def _on_panel_collapsed_changed(self, collapsed: bool) -> None:
         if collapsed:

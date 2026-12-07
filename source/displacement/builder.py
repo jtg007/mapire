@@ -29,50 +29,6 @@ DEFAULT_BASE_BRUSH_DEPTH_HU = 16.0
 NON_DISPLACEMENT_MATERIAL = "tools/toolsnodraw"
 
 
-def displacement_normal_diagnostics(tile: DisplacementTile) -> tuple[int, float]:
-    """Return ``(degenerate_triangle_count, min_triangle_normal_z)`` for one displacement tile.
-
-    Checks both diagonal splits of every sub-quad so folded, zero-area, or inverted-normal
-    triangles that cause pitch-black VRAD lightmap holes are detected deterministically.
-    """
-
-    z = np.asarray(tile.absolute_z_hu, dtype=np.float64)
-    dim = int(z.shape[0])
-    if dim < 2:
-        return (0, 1.0)
-    dx = (float(tile.max_x_hu) - float(tile.min_x_hu)) / float(dim - 1)
-    dy = (float(tile.max_y_hu) - float(tile.min_y_hu)) / float(dim - 1)
-    if dx <= 0.0 or dy <= 0.0:
-        return ((dim - 1) * (dim - 1) * 2, 0.0)
-
-    z00 = z[:-1, :-1]
-    z10 = z[:-1, 1:]
-    z01 = z[1:, :-1]
-    z11 = z[1:, 1:]
-
-    # Four triangles covering both possible VBSP diagonals (all wound CCW looking from +Z):
-    #   (00, 10, 11): e1=(dx, 0, z10-z00), e2=(dx, dy, z11-z00) -> n = (-dy*(z10-z00), -dx*(z11-z10), dx*dy)
-    #   (00, 11, 01): e1=(dx, dy, z11-z00), e2=(0, dy, z01-z00) -> n = (-dy*(z11-z01), -dx*(z01-z00), dx*dy)
-    #   (00, 10, 01): e1=(dx, 0, z10-z00), e2=(0, dy, z01-z00)  -> n = (-dy*(z10-z00), -dx*(z01-z00), dx*dy)
-    #   (10, 11, 01): e1=(0, dy, z11-z10), e2=(-dx, dy, z01-z10)-> n = (-dy*(z11-z01), -dx*(z11-z10), dx*dy)
-    nz_raw = dx * dy
-    degenerate = 0
-    min_nz = 1.0
-    for nx, ny in (
-        (-dy * (z10 - z00), -dx * (z11 - z10)),
-        (-dy * (z11 - z01), -dx * (z01 - z00)),
-        (-dy * (z10 - z00), -dx * (z01 - z00)),
-        (-dy * (z11 - z01), -dx * (z11 - z10)),
-    ):
-        mag = np.sqrt(nx * nx + ny * ny + nz_raw * nz_raw)
-        valid = np.isfinite(mag) & (mag > 1e-6)
-        nz = np.where(valid, nz_raw / np.maximum(mag, 1e-6), 0.0)
-        degenerate += int(np.count_nonzero(~valid | (nz <= 1e-4)))
-        if nz.size:
-            min_nz = min(min_nz, float(nz.min()))
-    return (degenerate, min_nz)
-
-
 def slope_texture_axes(tile: DisplacementTile) -> tuple[str, str]:
     """Wall-aligned ``(uaxis, vaxis)`` for steep cliff tiles; canonical axes for flat/gentle tiles.
 

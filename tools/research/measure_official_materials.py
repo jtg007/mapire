@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ground materials of official Empires BSPs: which textures paint roads, tracks and paths (D-119 measurement).
 
-Usage: tools/measure_official_materials.py [--maps DIR] [--grep REGEX] [--top N] emp_crossroads ...
+Usage: tools/research/measure_official_materials.py [--maps DIR] [--grep REGEX] [--top N] emp_crossroads ...
 Per map: face area by material (displacement faces use their flat base face, brush faces their polygon), and the
 decals/overlays (``infodecal`` texture keys, overlay lump texinfo).  ``--grep`` filters material names
 (default: road|track|path|dirt|mud|sand|street|asphalt|tire|trail|gravel|concrete).  Read-only; never imported by the product.

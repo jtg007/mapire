@@ -7,7 +7,7 @@ for the next one.  Placements closest to the anchor win; the factory's best posi
 until the barracks fits too.  From the factory a straight lane (``EXIT_WIDTH_HU``)
 runs to the nearest point of the drawn tracks; its steepest grade and cross slope are reported.
 
-Measured: the collision hulls of the four models in the client VPKs (``tools/measure_model_bounds.py``).
+Measured: the collision hulls of the four models in the client VPKs (``tools/research/measure_model_bounds.py``).
 Hypotheses (AGENTS 5.3): the 3 deg build slope, the clearance around a hull, the exclusion disc around the base
 centre for the starter buildings (D-100 envelope), the exit lane width.  Measurement only: no placement is
 written anywhere and no building-fit or driving claim is made beyond these numbers.
@@ -94,74 +94,6 @@ def _flat_sampler(field: HeightField, max_slope_degrees: float):
         return out
 
     return flat
-
-
-def _candidates(flat, blocked, x0: float, y0: float, radius: float, length: float, width: float, pitch: float):
-    """Closest placement per angle of a rotated ``length`` x ``width`` rectangle whose centre lies within
-    ``radius``, nearest first: (distance, angle, centre x, centre y)."""
-
-    found = []
-    half_extent = radius + math.hypot(length, width) / 2.0
-    count = int(math.ceil(half_extent / pitch))
-    offsets = np.arange(-count, count + 1) * pitch
-    u, v = np.meshgrid(offsets, offsets)
-    cells_l = max(1, int(math.ceil(length / pitch)))
-    cells_w = max(1, int(math.ceil(width / pitch)))
-    for step in range(int(round(180.0 / ANGLE_STEP_DEGREES))):
-        angle = math.radians(step * ANGLE_STEP_DEGREES)
-        cos, sin = math.cos(angle), math.sin(angle)
-        xs, ys = x0 + u * cos - v * sin, y0 + u * sin + v * cos
-        ok = flat(xs, ys) & ~blocked(xs, ys)
-        integral = np.pad(ok.astype(np.int32).cumsum(0).cumsum(1), ((1, 0), (1, 0)))
-        n = ok.shape[0]
-        # Window [r, r + cells_w) x [c, c + cells_l): u along the length, v along the width.
-        rows = n - cells_w + 1
-        cols = n - cells_l + 1
-        if rows <= 0 or cols <= 0:
-            continue
-        total = (
-            integral[cells_w:cells_w + rows, cells_l:cells_l + cols]
-            - integral[0:rows, cells_l:cells_l + cols]
-            - integral[cells_w:cells_w + rows, 0:cols]
-            + integral[0:rows, 0:cols]
-        )
-        full = total == cells_w * cells_l
-        if not full.any():
-            continue
-        rr, cc = np.nonzero(full)
-        cu = offsets[cc] + (cells_l - 1) * pitch / 2.0
-        cv = offsets[rr] + (cells_w - 1) * pitch / 2.0
-        distance = np.hypot(cu, cv)
-        within = distance <= radius
-        if not within.any():
-            continue
-        index = int(np.argmin(np.where(within, distance, np.inf)))
-        found.append((float(distance[index]), step * ANGLE_STEP_DEGREES,
-                      x0 + cu[index] * cos - cv[index] * sin, y0 + cu[index] * sin + cv[index] * cos))
-    return sorted(found)
-
-
-def _near_track(xs: np.ndarray, ys: np.ndarray, segments, distance_hu: float) -> np.ndarray:
-    """Samples closer than ``distance_hu`` to a drawn track: nobody builds on the road."""
-
-    out = np.zeros(xs.shape, dtype=bool)
-    if xs.size == 0 or not segments:
-        return out
-    x_min = float(xs.min())
-    x_max = float(xs.max())
-    y_min = float(ys.min())
-    y_max = float(ys.max())
-    for (ax, ay), (bx, by) in segments:
-        if (min(ax, bx) - distance_hu > x_max or max(ax, bx) + distance_hu < x_min
-                or min(ay, by) - distance_hu > y_max or max(ay, by) + distance_hu < y_min):
-            continue
-        dx, dy = bx - ax, by - ay
-        length_sq = dx * dx + dy * dy
-        if length_sq <= 0.0:
-            continue
-        t = np.clip(((xs - ax) * dx + (ys - ay) * dy) / length_sq, 0.0, 1.0)
-        out |= np.hypot(xs - ax - t * dx, ys - ay - t * dy) < distance_hu
-    return out
 
 
 def _inside_rectangle(xs, ys, cx, cy, angle_degrees, length, width):

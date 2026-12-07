@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ground slope under painted paths of official maps (D-119 measurement).
 
-Usage: tools/measure_official_paths.py [--maps DIR] emp_crossroads emp_coast ...
+Usage: tools/research/measure_official_paths.py [--maps DIR] emp_crossroads emp_coast ...
 Official maps mark where vehicles and infantry travel with texture: (a) displacement blend alpha (dirt vs grass,
 ``blend_dirt01grass_01``, ``blendgrass1dirt1`` ...) and (b) ``overlays/sandtrack*`` decals.  For (a) this reads every
 displacement's vertices and alphas, splits the displaced quads into *path* (blend weight of the dirt/sand/mud/road

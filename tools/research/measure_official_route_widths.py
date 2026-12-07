@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Corridor width along the shortest commander-to-commander path of official Empires maps (D-109).
 
-Usage: EMPIRES_MAPS=<client>/empires/maps/ tools/measure_official_route_widths.py emp_coast emp_crossroads ...
+Usage: EMPIRES_MAPS=<client>/empires/maps/ tools/research/measure_official_route_widths.py emp_coast emp_crossroads ...
 Method: nav areas rasterised at 32 HU, Euclidean distance transform (SciPy, tool only, never imported by the
 product), shortest path over area centres, width = 2 x maximum edge distance within 192 HU of each 64 HU sample.
 """
 import heapq, math, os, sys
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
 import numpy as np
 from scipy.ndimage import distance_transform_edt
 from source.navmesh import read_nav, nearest_area

@@ -21,7 +21,7 @@ from core import (
     RouteType,
     SetBase,
 )
-from ui.lane_geometry import evaluate_catmull_rom
+from core.lane_geometry import evaluate_catmull_rom
 from ui.main_window import MainWindow
 from ui.map_editor import MapEditor
 from ui.project_controller import ProjectController, new_project_state

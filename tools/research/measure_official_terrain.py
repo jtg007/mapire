@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Walkable-ground statistics of official Empires maps from their ``.nav`` meshes (D-118 measurement).
 
-Usage: EMPIRES_MAPS=<dir with .nav> tools/measure_official_terrain.py [map ...]
+Usage: EMPIRES_MAPS=<dir with .nav> tools/research/measure_official_terrain.py [map ...]
 Per map (area-weighted unless noted): walkable area, extent, ground slope percentiles and shares above 5/10/20/30
 degrees (steepest area diagonal), elevation spread (p5..p95 of area-centre z, HU), share of the walkable area within
 +-128 HU of the most common 64-HU level, and area-link height steps (|dz| between the centres of linked areas).
@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import numpy as np  # noqa: E402
 

@@ -133,7 +133,7 @@ class PropKind:
 
     ``rates`` are placements per 1e8 HU² of eligible area, per zone, at density 1.0.  ``footprint_radius_hu`` is the
     largest horizontal hull radius of the models the Source layer maps to this kind (measured with
-    ``tools/measure_model_bounds.py``); ``max_slope_degrees`` limits the ground under the kind.
+    ``tools/research/measure_model_bounds.py``); ``max_slope_degrees`` limits the ground under the kind.
     """
 
     kind_id: str
@@ -639,14 +639,6 @@ def _zone_masks_from_fields(
             by_zone[zone] = mask
         result[kind.kind_id] = by_zone
     return result
-
-
-def zone_masks(state: ProjectState, field: HeightField) -> dict[str, dict[str, np.ndarray]]:
-    """Eligibility per ``(kind, zone)`` as boolean grids matching the height field."""
-
-    protected = _protected_distance(state, field.values.shape, field)
-    slope = _slope_degrees(field)
-    return _zone_masks_from_fields(state, field, protected, slope)
 
 
 def _filter_props_after_sculpt(

@@ -816,58 +816,8 @@ probe_system() {
 }
 
 # ═══════════════════════════════════════════════════════════════════════════
-# MENU FUNCTIONS
+# HELP FUNCTIONS
 # ═══════════════════════════════════════════════════════════════════════════
-
-show_main_menu() {
-    echo -e "${CYAN}╔══════════════════════════════════════════════════════════╗${NC}"
-    echo -e "${CYAN}║${NC}              ${BOLD}${CYAN}TERRAIN GENERATOR${NC}                           ${CYAN}║${NC}"
-    echo -e "${CYAN}╚══════════════════════════════════════════════════════════╝${NC}"
-    echo ""
-    
-    local display_ok=0
-    if [ -n "$DISPLAY" ] || [ -n "$WAYLAND_DISPLAY" ]; then
-        display_ok=1
-    fi
-    
-    echo -e "  ${WHITE}[1]${NC}  ${BOLD}V2 GUI${NC}           Current terrain workflow application"
-    [ $display_ok -eq 0 ] && echo -e "                      ${DIM}(display required)${NC}"
-    echo -e "  ${WHITE}[2]${NC}  ${BOLD}Compile VMF${NC}      Standalone compile helper"
-    echo ""
-    echo -e "  ${WHITE}[3]${NC}  ${BOLD}Setup/Repair${NC}    Create or repair the V2 environment"
-    echo -e "  ${WHITE}[4]${NC}  ${BOLD}Help${NC}            Usage information"
-    echo ""
-    echo -e "  ${WHITE}[Q]${NC}  ${BOLD}Quit${NC}"
-    echo ""
-    
-    echo -ne "${CYAN}Select option${NC}: "
-    read -r choice
-    echo ""
-    
-    case "$choice" in
-        1) 
-            if [ $display_ok -eq 0 ]; then
-                print_error "GUI requires a display. Start a desktop session or use X forwarding."
-                wait_enter
-                return 0
-            fi
-            run_v2_gui
-            ;;
-        2) run_compile ;;
-        3) run_setup ;;
-        4) show_help ;;
-        Q|q) 
-            echo -e "${DIM}Goodbye!${NC}"
-            exit 0
-            ;;
-        *) 
-            print_error "Invalid option: $choice"
-            wait_enter
-            ;;
-    esac
-    
-    return 0
-}
 
 show_help() {
     echo -e "${CYAN}╔══════════════════════════════════════════════════════════╗${NC}"
@@ -904,11 +854,6 @@ show_help() {
     echo -e "  ${WHITE}--with-real-vbsp${NC}       Opt in to configured real Wine/VBSP"
     echo -e "  ${WHITE}--scenario quick|full${NC}  Select synthetic scenario set"
     echo -e "  ${WHITE}--output PATH${NC}          External report/artifact directory"
-    echo -e "  ${WHITE}--seed N${NC}               Random seed for noise"
-    echo -e "  ${WHITE}--tiles-x N${NC}            Tiles in X direction"
-    echo -e "  ${WHITE}--tiles-y N${NC}            Tiles in Y direction"
-    echo -e "  ${WHITE}--skip-erosion${NC}         Skip hydraulic erosion"
-    echo -e "  ${WHITE}--export-heightmap${NC}      Save heightmap PNG"
     echo -e "  ${WHITE}Runtime smoke args:${NC}      --dry-run --output PATH --timeout SEC"
     echo -e "                           --keep-artifacts --server PATH --game PATH"
     echo -e "                           --compiler PATH --launcher ARG --run-id ID"

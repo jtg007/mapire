@@ -212,7 +212,6 @@ class BuildingVisualizerOptionsWidget(QWidget):
     """Compact studio bottom-bar controls for the Empires Building Visualizer."""
 
     settings_changed = Signal()
-    clear_pins_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None, state: BuildingVisualizerState | None = None):
         super().__init__(parent)
@@ -434,7 +433,6 @@ class BuildingVisualizerOptionsWidget(QWidget):
     def _on_clear_pins_clicked(self) -> None:
         self._state.clear_pins()
         self.sync_from_state()
-        self.clear_pins_requested.emit()
         self.settings_changed.emit()
 
 

@@ -32,7 +32,6 @@ from core import (
     BuildPlot,
     ClearFoliageEraseStrokes,
     ClearPropZones,
-    ClearStructures,
     ClearSculptStrokes,
     ClearTexturePaintStrokes,
     ClearWalkabilityEdits,
@@ -103,10 +102,8 @@ from core import (
     SetMapConfig,
     SetMapDimensions,
     SetExportGeometrySettings,
-    SetExportZOffset,
     SetPropCategoryModels,
     SetSkybox3DSettings,
-    SetTerrainVisBlockers,
     SetMinimapSettings,
     SetSeed,
     SetSymmetryMode,
@@ -864,33 +861,6 @@ class ProjectController:
             return self.execute(cmds[0])
         return self.execute(CompoundCommand(tuple(cmds)))
 
-    def move_structure(
-        self,
-        structure_id: str,
-        x: float,
-        y: float,
-        *,
-        yaw_degrees: float | None = None,
-        z_offset_hu: float | None = None,
-        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
-    ) -> ProjectState:
-        """Move/rotate a structure (and its symmetric partners if active) in 1 atomic Undo step."""
-
-        current = self.structure(structure_id)
-        new_yaw = current.yaw_degrees if yaw_degrees is None else float(yaw_degrees) % 360.0
-        new_z = current.z_offset_hu if z_offset_hu is None else float(z_offset_hu)
-        cmds: list[Command] = [MoveStructure(structure_id, float(x), float(y), new_yaw, new_z)]
-        if symmetry_mode is not SymmetryMode.OFF:
-            partners = find_symmetric_structures(self.draft_state.structures, structure_id, symmetry_mode)
-            targets = structure_symmetric_transforms(
-                current.kind, Point2D(float(x), float(y)), new_yaw, symmetry_mode
-            )
-            for partner, (pt, pyaw, _sub) in zip(partners, targets):
-                cmds.append(MoveStructure(partner.structure_id, float(pt.x), float(pt.y), float(pyaw), new_z))
-        if len(cmds) == 1:
-            return self.execute(cmds[0])
-        return self.execute(CompoundCommand(tuple(cmds)))
-
     def rotate_structure_selections(
         self,
         selections: Sequence[Selection],
@@ -935,9 +905,6 @@ class ProjectController:
 
     def structure(self, structure_id: str) -> StructurePrefab:
         return next(item for item in self.draft_state.structures if item.structure_id == structure_id)
-
-    def clear_structures(self) -> ProjectState:
-        return self.execute(ClearStructures())
 
     def prop_zone(self, zone_id: str) -> PropZone:
         return next(item for item in self.draft_state.prop_zones if item.zone_id == zone_id)
@@ -984,9 +951,6 @@ class ProjectController:
         if len(commands) == 1:
             return self.execute(commands[0])
         return self.execute(CompoundCommand(tuple(commands)))
-
-    def remove_prop_zone(self, zone_id: str) -> ProjectState:
-        return self.execute(RemovePropZone(zone_id))
 
     def clear_prop_zones(self) -> ProjectState:
         return self.execute(ClearPropZones())
@@ -1128,12 +1092,6 @@ class ProjectController:
                 enable_terrain_vis_blockers=enable_terrain_vis_blockers,
             )
         )
-
-    def set_export_z_offset(self, export_z_offset_hu: float) -> ProjectState:
-        return self.execute(SetExportZOffset(export_z_offset_hu))
-
-    def set_terrain_vis_blockers(self, enabled: bool) -> ProjectState:
-        return self.execute(SetTerrainVisBlockers(enabled))
 
     def set_map_config(self, map_config_text: str) -> ProjectState:
         return self.execute(SetMapConfig(map_config_text))
@@ -1467,9 +1425,6 @@ class ProjectController:
         self.execute(AddBuildPlot(plot))
         return plot
 
-    def move_build_plot(self, plot_id: str, x: float, y: float) -> ProjectState:
-        return self.execute(MoveBuildPlot(plot_id, x, y))
-
     def resize_build_plot(self, plot_id: str, radius_hu: float) -> ProjectState:
         return self.execute(ResizeBuildPlot(plot_id, float(radius_hu)))
 
@@ -1527,9 +1482,6 @@ class ProjectController:
         if len(commands) == 1:
             return self.execute(commands[0])
         return self.execute(CompoundCommand(tuple(commands)))
-
-    def remove_build_plot(self, plot_id: str) -> ProjectState:
-        return self.execute(RemoveBuildPlot(plot_id))
 
     def propose_fair_build_plots(self, *, per_faction: int = 2, radius_hu: float = 1536.0) -> tuple[BuildPlot, ...]:
         plots = propose_build_plots(self.draft_state, per_faction=per_faction, radius_hu=radius_hu)
@@ -1700,14 +1652,6 @@ class ProjectController:
             return self.execute(SetGeneratedPropOverride(prop.prop_id, prop))
         return self.update_manual_prop(prop)
 
-    def remove_prop(self, prop_id: str) -> ProjectState:
-        if any(item.prop_id == prop_id for item in self.draft_state.manual_props):
-            return self.remove_manual_prop(prop_id)
-        if prop_id.startswith("generated:"):
-            self.prop(prop_id)
-            return self.execute(SetGeneratedPropOverride(prop_id, None))
-        return self.remove_manual_prop(prop_id)
-
     def move_prop(self, prop_id: str, x: float, y: float, z_offset_hu: float | None = None) -> ProjectState:
         prop = self.prop(prop_id)
         return self.update_prop(replace(prop, x=float(x), y=float(y),
@@ -1775,9 +1719,6 @@ class ProjectController:
         if len(commands) == 1:
             return self.execute(commands[0])
         return self.execute(CompoundCommand(tuple(commands)))
-
-    def remove_resource(self, resource_id: str, *, cascade_routes: bool = False) -> ProjectState:
-        return self.execute(RemoveResource(resource_id, cascade_routes=cascade_routes))
 
     def add_junction(
         self,
@@ -2044,9 +1985,6 @@ class ProjectController:
 
     def update_route(self, route: Route) -> ProjectState:
         return self.execute(UpdateRoute(route))
-
-    def remove_route(self, route_id: str) -> ProjectState:
-        return self.execute(RemoveRoute(route_id))
 
     def move_selection(
         self,

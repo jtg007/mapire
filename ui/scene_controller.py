@@ -153,8 +153,7 @@ class SceneController:
         self._enabled_inspection_layers = frozenset()
         self._selected_object_id = None
         self._last_export_report = None
-        sc = default_sidecar_path(backend.base_data.source_vmf_path)
-        self._sidecar_path = sc if sc.is_file() else sc
+        self._sidecar_path = default_sidecar_path(backend.base_data.source_vmf_path)
         self._notify()
         return backend, report
 

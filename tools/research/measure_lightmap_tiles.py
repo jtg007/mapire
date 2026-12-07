@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Baked lightmap brightness of the displacement tiles in a BSP (D-133 measurement, read-only).
 
-Usage: tools/measure_lightmap_tiles.py <map.bsp> [--png <out.png>] [--hdr]
+Usage: tools/research/measure_lightmap_tiles.py <map.bsp> [--png <out.png>] [--hdr]
 
 Reads faces, dispinfo, vertices/edges and the lighting lump (LDR 8, or HDR 53 with --hdr) of a Source 2013 BSP
 (version 20).  A displacement's lightmap follows its own vertex grid from the start corner: luxel (s, t) lies at

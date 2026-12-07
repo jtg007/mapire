@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Existence and bounding boxes of Source models inside the client VPKs (D-117 measurement, read-only).
 
-Usage: tools/measure_model_bounds.py [--game <client>/Empires/empires] models/x/y.mdl ...
+Usage: tools/research/measure_model_bounds.py [--game <client>/Empires/empires] models/x/y.mdl ...
 Prints hull (collision hull from the studio header) and view bounding box in HU, and whether a .phy exists.
 """
 
@@ -13,7 +13,7 @@ from pathlib import Path
 import struct
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from source.game_paths import find_empires_game_dir  # noqa: E402
 from source.material_catalog import read_vpk_directory  # noqa: E402
 

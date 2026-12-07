@@ -83,7 +83,7 @@ from .building_visualizer_tool import BuildingVisualizerState, draw_building_vis
 from .prop_picker_dialog import PropPickerDialog
 from .structure_tool import draw_structures_2d
 
-from .lane_geometry import (
+from core.lane_geometry import (
     bend_influence_span,
     bend_lane,
     evaluate_catmull_rom,

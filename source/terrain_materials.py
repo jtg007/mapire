@@ -421,12 +421,6 @@ def _all_custom_materials() -> dict[str, str]:
     return merged
 
 
-def _slug(name: str) -> str:
-    leaf = name.rsplit("/", 1)[-1]
-    clean = re.sub(r"[^a-z0-9_]+", "_", leaf.lower()).strip("_")
-    return clean[:28] or "mat"
-
-
 def _normalize_texture_ref(name: str) -> str:
     clean = _normalize_material(name)
     return clean[:-4] if clean.endswith(".vtf") else clean

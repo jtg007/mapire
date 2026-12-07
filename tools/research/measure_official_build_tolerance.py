@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ground slope and height spread around pre-built buildings of official maps (D-112 stage 1).
 
-Usage: EMPIRES_MAPS=<client>/empires/maps/ tools/measure_official_build_tolerance.py [map ...]
+Usage: EMPIRES_MAPS=<client>/empires/maps/ tools/research/measure_official_build_tolerance.py [map ...]
 Per building class (commander, barracks, refinery) the nav areas within RADIUS HU of the building
 origin give: area-weighted slope (degrees, steepest of the two area diagonals) and height spread
 (max - min of area-corner z).  Nav areas approximate the walkable ground; maps without a ``.nav``
@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import numpy as np  # noqa: E402
 

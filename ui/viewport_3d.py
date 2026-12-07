@@ -194,7 +194,7 @@ from .playtest_mode_3d import (
     build_vehicle_mdl_instances,
     draw_playtest_reticle,
 )
-from .lane_geometry import bend_lane, simplify_route
+from core.lane_geometry import bend_lane, simplify_route
 from .map_layers import (
     MapOverlayFlags,
     RulerMeasurement,

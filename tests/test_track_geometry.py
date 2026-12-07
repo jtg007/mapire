@@ -181,7 +181,7 @@ def test_example_reachable_slope_band_is_measured_and_narrowed():
 
 
 def test_smooth_spline_routes_do_not_double_vertices_in_fillet():
-    from ui.lane_geometry import evaluate_catmull_rom
+    from core.lane_geometry import evaluate_catmull_rom
 
     controls = (
         Point2D(-6000.0, 0.0),
@@ -202,7 +202,7 @@ def test_many_curved_routes_exceeding_overlay_budget_simplify_cleanly_for_export
     from core import ReplaceTerrain, generate_terrain
     from source.empires_starter import EmpiresStarterProfile, build_empires_starter_document
     from source.path_overlays import OVERLAY_RESERVE
-    from ui.lane_geometry import evaluate_catmull_rom
+    from core.lane_geometry import evaluate_catmull_rom
 
     base_state = load_project(EXAMPLE)
     # Build > 700 total route segments across all routes (well above the 480 overlay budget).

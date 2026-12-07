@@ -4,23 +4,6 @@ import math
 import re
 
 
-def graph_components(graph: dict) -> list[list[int]]:
-    """Return deterministic weakly connected node groups for diagnostics."""
-    adjacency={i:set() for i in range(len(graph['nodes']))}
-    for edge in graph['edges']:
-        a,b=edge['from'],edge['to']
-        adjacency[a].add(b);adjacency[b].add(a)
-    unseen=set(adjacency);components=[]
-    while unseen:
-        start=min(unseen);pending=[start];component={start};unseen.remove(start)
-        while pending:
-            for other in adjacency[pending.pop()]:
-                if other in unseen:
-                    unseen.remove(other);component.add(other);pending.append(other)
-        components.append(sorted(component))
-    return components
-
-
 def validate_graph(graph: dict, *, max_nodes: int = 2048, require_connected: bool = True) -> None:
     if graph.get('schema_version') != 1 or not re.fullmatch(r'[a-zA-Z0-9_]+', graph.get('map','')):
         raise ValueError('invalid navigation schema/map')

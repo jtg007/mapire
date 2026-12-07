@@ -24,7 +24,7 @@ class SmokeEnclosureSettings:
     """Explicit fixture geometry, not a Source limit or gameplay profile."""
 
     horizontal_margin_hu: float = 64.0
-    # D-120: as in the official maps (tools/measure_official_terrain.py + world bounds, 11 maps): the world floor lies
+    # D-120: as in the official maps (tools/research/measure_official_terrain.py + world bounds, 11 maps): the world floor lies
     # 620-14700 HU below the lowest walkable ground and the sky ceiling 7000-13000 HU above the highest.  The former
     # 256/256 hull put a plate 256 HU under the terrain, where the NF commander entry trace hit it (bot TODO 5.19).
     floor_clearance_hu: float = HULL_FLOOR_CLEARANCE_HU

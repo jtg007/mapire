@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Ground slope under path/road/track overlays of official maps (D-119 measurement).
 
-Usage: tools/measure_overlay_paths.py [--maps DIR] [--grep REGEX] emp_coast emp_mvalley emp_bush emp_dmz_b1 ...
+Usage: tools/research/measure_overlay_paths.py [--maps DIR] [--grep REGEX] emp_coast emp_mvalley emp_bush emp_dmz_b1 ...
 Overlays (``sandtrack``, ``road_overlay``, ``pathway``, ``trail``, ``road01a`` ...) are the decals designers lay along
 the routes vehicles and infantry use.  For every matching overlay this takes the displaced ground quads whose centre
 lies within HALF_WIDTH of the overlay origin (xy) and reports area-weighted quad slopes, the overlay's own size, and the

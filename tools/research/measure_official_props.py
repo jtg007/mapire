@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Count static props in official Empires BSPs (D-117 measurement; read-only, never imported by the product).
 
-Usage: tools/measure_official_props.py [--maps DIR] [--top N] emp_crossroads emp_canyon ...
+Usage: tools/research/measure_official_props.py [--maps DIR] [--top N] emp_crossroads emp_canyon ...
 Reads the 'sprp' game lump (model dictionary + prop entries) and the entity lump (prop_dynamic/physics counts).
 Prints per map: prop count, density per km^2 of playfield (bounding box of the displacement/world extents is not
 available, so the count is per map only), solid-type split, and the most used models overall.

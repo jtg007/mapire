@@ -326,20 +326,6 @@ def track_polylines(
     return tuple(result)
 
 
-def track_segments(state: ProjectState, **kwargs) -> tuple[tuple[XY, XY], ...]:
-    """Straight pieces of :func:`track_polylines`; a piece shared by two lines is kept once."""
-
-    seen: set[frozenset] = set()
-    segments: list[tuple[XY, XY]] = []
-    for line in track_polylines(state, **kwargs):
-        for first, second in zip(line, line[1:]):
-            key = frozenset(((round(first[0]), round(first[1])), (round(second[0]), round(second[1]))))
-            if len(key) == 2 and key not in seen:
-                seen.add(key)
-                segments.append((first, second))
-    return tuple(segments)
-
-
 def meander_lateral_offset(
     px: float,
     py: float,

@@ -4,7 +4,7 @@ Reachable: height samples connected to a base through samples no steeper than th
 (``nav_slope_limit`` 0.7, ~45.6 deg, SDK 2013, ``core/terrain/walkability.py``).  On that ground the band
 [``lower_degrees``, nav limit) is neither clearly drivable nor clearly closed: players and bots can walk it,
 vehicles probably not.  ``lower_degrees`` (22) is a profile hypothesis, not a measured vehicle limit (D-119).
-Reference (``tools/measure_official_terrain.py`` on the 17 official emp_ navmeshes, walkable area steeper than
+Reference (``tools/research/measure_official_terrain.py`` on the 17 official emp_ navmeshes, walkable area steeper than
 20 / 30 deg): 0-34 % / 0-20 %, median ~7 % / ~2 %.  Measurement only.
 """
 

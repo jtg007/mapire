@@ -52,7 +52,6 @@ from source import (
     build_empires_starter_document,
     build_styled_terrain_vmf_document,
     build_vmf_document,
-    resolve_gui_export_settings,
     stage_fallback_cubemaps,
     summarize_terrain_vis_blockers,
     write_map_config,
@@ -2310,11 +2309,6 @@ class MainWindow(QMainWindow):
                 preview_package=self._vmf_preview_package,
             )
 
-    def _active_route_selection(self) -> Selection | None:
-        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
-            return self._viewport_3d.selection
-        return self.map_editor.selection
-
     def _selection_changed(self, selection: Selection | None) -> None:
         del selection
         self._refresh_active_tool_banner()
@@ -2520,12 +2514,6 @@ class MainWindow(QMainWindow):
             self._viewport_3d.reset_overview()
         else:
             self.map_editor.fit_map()
-
-    @staticmethod
-    def _source_export_settings(state, terrain: TerrainResult):
-        """Derive terrain tiling from the actual ProjectState via the GUI budget profile."""
-
-        return resolve_gui_export_settings(state, terrain)
 
     @staticmethod
     def _confirm_overwrite(parent: QWidget, path: Path) -> bool:
