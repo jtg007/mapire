@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 
 from core.analysis.building_visualizer import (
     BUILDING_KIND_ORDER,
+    BuildRuleProfile,
     BuildingKind,
     BuildingPlacementContext,
     BuildingPlacementEvaluation,
@@ -89,12 +90,13 @@ class BuildingVisualizerState:
         self.faction: Faction = Faction.BE
         self.kind: BuildingKind = BuildingKind.VEHICLE_FACTORY
         self.yaw_degrees: float = 0.0
+        self.rule_profile: BuildRuleProfile = BuildRuleProfile.EMPIRES_INGAME
         self.show_trace_ring: bool = True
         self.show_clearance: bool = True
         self.keep_pins_visible: bool = True
         self.pinned_ghosts: list[PinnedBuildingGhost] = []
         self._next_pin_id: int = 1
-        self._ctx_key: tuple[int, int, int] | None = None
+        self._ctx_key: tuple[int, int, int, int, int, int] | None = None
         self._ctx: BuildingPlacementContext | None = None
         self.last_live_evaluation: BuildingPlacementEvaluation | None = None
 
@@ -146,9 +148,13 @@ class BuildingVisualizerState:
         terrain_result,
         *,
         revision: int = 0,
+        scene_backend=None,
     ) -> BuildingPlacementContext:
         field: HeightField | None = terrain_result.heightfield if terrain_result is not None else None
-        key = (int(revision), id(state), id(terrain_result) if terrain_result is not None else 0)
+        sb_id = id(scene_backend) if scene_backend is not None else 0
+        sb_trev = int(scene_backend.surface.terrain_revision) if scene_backend is not None else 0
+        sb_orev = int(scene_backend.objects.overlay_revision) if scene_backend is not None else 0
+        key = (int(revision), id(state), id(terrain_result) if terrain_result is not None else 0, sb_id, sb_trev, sb_orev)
         if self._ctx is not None and self._ctx_key == key:
             return self._ctx
         water_level = getattr(terrain_result, "water_level_hu", None) if terrain_result is not None else None
@@ -158,6 +164,7 @@ class BuildingVisualizerState:
             field,
             water_level_hu=water_level,
             walkability=walkability,
+            scene_backend=scene_backend,
         )
         self._ctx_key = key
         return self._ctx
@@ -170,12 +177,13 @@ class BuildingVisualizerState:
         *,
         revision: int = 0,
         include_live: bool = True,
+        scene_backend=None,
     ) -> tuple[BuildingPlacementEvaluation | None, tuple[tuple[PinnedBuildingGhost, BuildingPlacementEvaluation], ...]]:
         """Evaluate the live cursor ghost (if active) and all pinned reference ghosts."""
         if not include_live and not self.pinned_ghosts:
             self.last_live_evaluation = None
             return None, ()
-        ctx = self.get_context(state, terrain_result, revision=revision)
+        ctx = self.get_context(state, terrain_result, revision=revision, scene_backend=scene_backend)
         pinned_evals: list[tuple[PinnedBuildingGhost, BuildingPlacementEvaluation]] = []
         for idx, pin in enumerate(self.pinned_ghosts):
             others = tuple(p for j, p in enumerate(self.pinned_ghosts) if j != idx)
@@ -186,6 +194,7 @@ class BuildingVisualizerState:
                 pin.x_hu,
                 pin.y_hu,
                 pin.yaw_degrees,
+                profile=self.rule_profile,
                 pinned_ghosts=others,
             )
             pinned_evals.append((pin, ev))
@@ -199,6 +208,7 @@ class BuildingVisualizerState:
                 hover_xy[0],
                 hover_xy[1],
                 self.yaw_degrees,
+                profile=self.rule_profile,
                 pinned_ghosts=self.pinned_ghosts,
             )
         self.last_live_evaluation = live_eval
@@ -280,7 +290,36 @@ class BuildingVisualizerOptionsWidget(QWidget):
         self.rot_p15_btn.setToolTip("Rotate building ghost 15° clockwise (E / ]).")
         self.rot_p15_btn.clicked.connect(lambda: self.rotate_yaw(15.0))
 
-        # 4) Display toggles (Trace Ring | Keep Pins)
+        # 4) Rule profile toggle (Empires (In-Game) | Strict (Map-Design))
+        prof_frame, prof_layout = segment_group_frame(self)
+        self._profile_group = QButtonGroup(self)
+        self._profile_group.setExclusive(True)
+        self.profile_buttons: dict[BuildRuleProfile, QToolButton] = {}
+        for prof, lbl, tip in (
+            (
+                BuildRuleProfile.EMPIRES_INGAME,
+                "Empires (In-Game)",
+                "Real Empires 2.39 placement rules: CollisionRadius AABB (+10/+14 HU lift), 8-point ring drop/rise, type-specific normalZ, roads allowed, mask 0x4600402b (ignores playerclip).",
+            ),
+            (
+                BuildRuleProfile.STRICT_MAP_DESIGN,
+                "Strict (Map-Design)",
+                "Conservative map-design check: <=3.0° comfort slope, roads kept clear, +64 HU design clearance around full visual MDL hull.",
+            ),
+        ):
+            pbtn = QToolButton(prof_frame)
+            pbtn.setObjectName("toolOptionSegment")
+            pbtn.setText(lbl)
+            pbtn.setToolTip(tip)
+            pbtn.setCheckable(True)
+            pbtn.setFixedHeight(24)
+            pbtn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+            pbtn.clicked.connect(lambda _c=False, p=prof: self._set_rule_profile(p))
+            self._profile_group.addButton(pbtn)
+            prof_layout.addWidget(pbtn)
+            self.profile_buttons[prof] = pbtn
+
+        # 5) Display toggles (Trace Ring | Keep Pins)
         opt_frame, opt_layout = segment_group_frame(self)
         self.trace_ring_btn = QToolButton(opt_frame)
         self.trace_ring_btn.setObjectName("toolOptionSegment")
@@ -321,6 +360,8 @@ class BuildingVisualizerOptionsWidget(QWidget):
             fac_frame,
             self.building_combo,
             bar_divider(self),
+            prof_frame,
+            bar_divider(self),
             self.rot_m15_btn,
             self.yaw_slider,
             self.rot_p15_btn,
@@ -352,6 +393,8 @@ class BuildingVisualizerOptionsWidget(QWidget):
         try:
             for fac, btn in self.faction_buttons.items():
                 btn.setChecked(fac is self._state.faction)
+            for prof, pbtn in self.profile_buttons.items():
+                pbtn.setChecked(prof is self._state.rule_profile)
             self._refresh_combo_labels()
             idx = BUILDING_KIND_ORDER.index(self._state.kind)
             self.building_combo.setCurrentIndex(idx)
@@ -370,12 +413,15 @@ class BuildingVisualizerOptionsWidget(QWidget):
     def update_live_status(self, evaluation: BuildingPlacementEvaluation | None) -> None:
         if evaluation is None:
             self.status_badge.setText("Hover map to check fit")
+            self.status_badge.setToolTip("")
             self.status_badge.setStyleSheet(
                 "QLabel { color: #9ea6b2; background: rgba(255,255,255,0.05); "
                 "border: 1px solid rgba(255,255,255,0.10); border-radius: 4px; "
                 "padding: 0 8px; font-size: 8.5pt; font-weight: 600; }"
             )
             return
+        details = "\n".join(f"• {i.label}: {i.detail}" for i in evaluation.issues)
+        self.status_badge.setToolTip(details or evaluation.summary_text)
         if evaluation.fits:
             self.status_badge.setText(f"✓ {evaluation.summary_text}")
             self.status_badge.setStyleSheet(
@@ -390,6 +436,13 @@ class BuildingVisualizerOptionsWidget(QWidget):
                 "border: 1px solid rgba(255,77,87,0.55); border-radius: 4px; "
                 "padding: 0 8px; font-size: 8.5pt; font-weight: 600; }"
             )
+
+    def _set_rule_profile(self, profile: BuildRuleProfile) -> None:
+        if self._syncing:
+            return
+        self._state.rule_profile = profile
+        self.sync_from_state()
+        self.settings_changed.emit()
 
     def rotate_yaw(self, delta_deg: float) -> None:
         self._state.rotate_yaw(delta_deg)
@@ -488,7 +541,7 @@ def _draw_single_building_2d(
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(tc, r_px, r_px)
 
-    # 2) Outer clearance envelope (+64 HU)
+    # 2) Outer clearance envelope (+64 HU in Strict) or active CollisionRadius AABB (Empires In-Game)
     if show_clearance and evaluation.clearance_hu > 0.0:
         clr_poly = QPolygonF([world_to_screen(x, y) for x, y in evaluation.clearance_corners_xy])
         clr_pen_col = QColor(accent)
@@ -496,15 +549,26 @@ def _draw_single_building_2d(
         painter.setPen(QPen(clr_pen_col, 1.2, Qt.PenStyle.DotLine))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawPolygon(clr_poly)
+    elif evaluation.collision_aabb_corners_xy:
+        aabb_poly = QPolygonF([world_to_screen(x, y) for x, y in evaluation.collision_aabb_corners_xy])
+        aabb_fill = QColor(accent)
+        aabb_fill.setAlpha(58 if pin_id is None else 36)
+        aabb_pen = QColor(accent)
+        aabb_pen.setAlpha(240 if pin_id is None else 195)
+        painter.setBrush(QBrush(aabb_fill))
+        painter.setPen(QPen(aabb_pen, 2.2 if pin_id is None else 1.7, Qt.PenStyle.SolidLine if pin_id is None else Qt.PenStyle.DashLine))
+        painter.drawPolygon(aabb_poly)
 
-    # 3) Rotated real VPK collision hull polygon
+    # 3) Rotated visual MDL hull polygon (solid in Strict; subtle non-blocking orientation outline in In-Game)
     hull_poly = QPolygonF([world_to_screen(x, y) for x, y in evaluation.hull_corners_xy])
+    is_ingame_aabb = evaluation.profile is BuildRuleProfile.EMPIRES_INGAME and bool(evaluation.collision_aabb_corners_xy)
     fill = QColor(accent)
-    fill.setAlpha(68 if pin_id is None else 44)
+    fill.setAlpha(18 if is_ingame_aabb else (68 if pin_id is None else 44))
     outline = QColor(accent)
-    outline.setAlpha(240 if pin_id is None else 200)
+    outline.setAlpha(135 if is_ingame_aabb else (240 if pin_id is None else 200))
     painter.setBrush(QBrush(fill))
-    painter.setPen(QPen(outline, 2.2 if pin_id is None else 1.7, Qt.PenStyle.SolidLine if pin_id is None else Qt.PenStyle.DashLine))
+    pen_style = Qt.PenStyle.DashLine if (is_ingame_aabb or pin_id is not None) else Qt.PenStyle.SolidLine
+    painter.setPen(QPen(outline, 1.3 if is_ingame_aabb else (2.2 if pin_id is None else 1.7), pen_style))
     painter.drawPolygon(hull_poly)
 
     # 4) Origin pip (entity placement pivot) & directional front/exit arrow
@@ -690,7 +754,7 @@ def _append_building_ghost_3d(
         min_z_hu=water_level_hu,
     )
 
-    # 2) Clearance outer outline
+    # 2) Clearance outer outline (Strict) or CollisionRadius AABB footprint (Empires In-Game)
     if show_clearance and evaluation.clearance_hu > 0.0:
         _append_ground_quad_outline(
             chunks,
@@ -699,6 +763,16 @@ def _append_building_ghost_3d(
             clr_rgb,
             half_width=max(8.0, beam_w * 0.45),
             z_offset=20.0,
+            min_z_hu=water_level_hu,
+        )
+    elif evaluation.collision_aabb_corners_xy:
+        _append_ground_quad_outline(
+            chunks,
+            field,
+            evaluation.collision_aabb_corners_xy,
+            rgb,
+            half_width=max(12.0, beam_w * 0.85),
+            z_offset=32.0,
             min_z_hu=water_level_hu,
         )
 

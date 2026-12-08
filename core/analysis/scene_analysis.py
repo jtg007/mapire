@@ -13,6 +13,15 @@ import math
 
 import numpy as np
 
+from ..empires_build_rules import (
+    BuildRuleProfile,
+    BuildingKind,
+    DEFAULT_STRICT_BUILD_SLOPE_DEGREES,
+    EmpiresBuildContext,
+    compute_buildable_cell_mask,
+    get_building_spec,
+)
+from ..layout import Faction
 from ..scene.interfaces import RestrictionZone2D, SceneBackend, SurfaceQuery
 from ..terrain.heightfield import HeightField
 from .build_areas import (
@@ -128,30 +137,56 @@ def _measure_build_square(
 def measure_build_areas_scene(
     backend: SceneBackend,
     *,
-    max_slope_degrees: float = DEFAULT_BUILD_SLOPE_DEGREES,
+    max_slope_degrees: float | None = None,
     base_radius_hu: float = BASE_SEARCH_RADIUS_HU,
     resource_radius_hu: float = RESOURCE_SEARCH_RADIUS_HU,
+    profile: BuildRuleProfile = BuildRuleProfile.EMPIRES_INGAME,
+    reference_kind: BuildingKind = BuildingKind.ARMORY,
 ) -> tuple[BuildAreaReport, int]:
-    """Measure buildable flat squares on ``backend``, excluding ``emp_comm_restrict`` zones."""
-    if not (0.0 < max_slope_degrees < 90.0):
+    """Measure buildable squares on ``backend`` via :mod:`core.empires_build_rules`."""
+    if max_slope_degrees is not None and not (0.0 < max_slope_degrees < 90.0):
         raise ValueError("max_slope_degrees must be in (0, 90)")
     field = backend.surface.primary_heightfield
     anchors = backend.analysis_anchors()
-    slope = _slope_field(field)
-    sample = slope.angle_degrees <= max_slope_degrees
-    cells = sample[:-1, :-1] & sample[1:, :-1] & sample[:-1, 1:] & sample[1:, 1:]
-
     restricted = _grid_cell_mask_for_restrictions(field, anchors.comm_restrictions)
     restricted_count = int(np.count_nonzero(restricted))
-    if restricted_count > 0:
+
+    ctx = EmpiresBuildContext(None, field, prop_obstacles=(), scene_backend=backend)
+    cells = compute_buildable_cell_mask(
+        ctx,
+        faction=Faction.BE,
+        kind=reference_kind,
+        profile=profile,
+        max_slope_degrees=max_slope_degrees,
+        include_obstacles=True,
+    )
+    if restricted_count > 0 and cells.shape == restricted.shape:
         cells = cells & ~restricted
+
+    res_cells = compute_buildable_cell_mask(
+        ctx,
+        faction=Faction.BE,
+        kind=BuildingKind.REFINERY,
+        profile=profile,
+        max_slope_degrees=max_slope_degrees,
+        include_obstacles=True,
+    )
+    if restricted_count > 0 and res_cells.shape == restricted.shape:
+        res_cells = res_cells & ~restricted
+
+    if max_slope_degrees is not None:
+        reported_slope = float(max_slope_degrees)
+    elif profile is BuildRuleProfile.STRICT_MAP_DESIGN:
+        reported_slope = DEFAULT_STRICT_BUILD_SLOPE_DEGREES
+    else:
+        reported_slope = get_building_spec(Faction.BE, reference_kind).max_slope_degrees
 
     bases = tuple(
         _measure_build_square(field, cells, a.anchor_id, a.x, a.y, base_radius_hu)
         for a in anchors.bases
     )
     resources = tuple(
-        _measure_build_square(field, cells, a.anchor_id, a.x, a.y, resource_radius_hu)
+        _measure_build_square(field, res_cells, a.anchor_id, a.x, a.y, resource_radius_hu)
         for a in anchors.resources
     )
     plots = tuple(
@@ -159,7 +194,7 @@ def measure_build_areas_scene(
         for a in anchors.build_plots
     )
     owners = tuple(a.faction or "" for a in anchors.build_plots)
-    return BuildAreaReport(max_slope_degrees, bases, resources, plots, owners), restricted_count
+    return BuildAreaReport(reported_slope, bases, resources, plots, owners, profile=profile), restricted_count
 
 
 def _connected_components_mask(mask: np.ndarray) -> tuple[np.ndarray, list[int]]:
@@ -474,7 +509,7 @@ def analyze_scene(
     backend: SceneBackend,
     *,
     max_slope_degrees: float = 35.0,
-    build_slope_degrees: float = DEFAULT_BUILD_SLOPE_DEGREES,
+    build_slope_degrees: float | None = None,
     sightline_settings: SightlineSettings | None = None,
 ) -> SceneAnalysisReport:
     """Run all Wave-1 scene analyses (relief, slope, corridors, build areas, 3D sightlines)."""

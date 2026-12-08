@@ -515,6 +515,133 @@ class TriangleBVH:
             ignore_water=True,
         )
 
+    def query_aabb_obstructions(
+        self,
+        min_x: float,
+        min_y: float,
+        min_z: float,
+        max_x: float,
+        max_y: float,
+        max_z: float,
+        *,
+        ground_z: float = 0.0,
+        ground_gx: float = 0.0,
+        ground_gy: float = 0.0,
+        origin_x: float = 0.0,
+        origin_y: float = 0.0,
+        ground_lift_hu: float = 10.0,
+        min_floor_normal_z: float = 0.70,
+        water_z_floor_margin_hu: float = 50.0,
+    ) -> tuple[bool, bool]:
+        """Fast 3D BVH AABB obstruction query returning ``(solid_blocked, water_blocked)``.
+
+        Traverses BVH nodes overlapping ``[min_x..max_x, min_y..max_y, z_lo..max_z]``.
+        Upward-facing floor triangles lying entirely below the local ground tangent plane
+        plus ``ground_lift_hu`` are treated as the supporting surface rather than solid
+        obstructions; walls, ceilings, roofs, pillars, overhangs, and raised brush steps
+        entering ``[min_z, max_z]`` report ``solid_blocked=True``.
+        """
+        if not self._nodes:
+            return False, False
+
+        q_min_x, q_max_x = float(min_x), float(max_x)
+        q_min_y, q_max_y = float(min_y), float(max_y)
+        q_min_z, q_max_z = float(min_z), float(max_z)
+        water_min_z = float(ground_z) - float(water_z_floor_margin_hu)
+        z_search_min = min(q_min_z, water_min_z)
+
+        solid_blocked = False
+        water_blocked = False
+        nodes = self._nodes
+        stack: list[int] = [0]
+        eps = 1e-3
+
+        while stack:
+            node = nodes[stack.pop()]
+            if (
+                node.bmax_x < q_min_x
+                or node.bmin_x > q_max_x
+                or node.bmax_y < q_min_y
+                or node.bmin_y > q_max_y
+                or node.bmax_z < z_search_min
+                or node.bmin_z > q_max_z
+            ):
+                continue
+
+            if node.count > 0:
+                s = node.start
+                e = s + node.count
+                v0 = self._v0[s:e]
+                v1 = v0 + self._e1[s:e]
+                v2 = v0 + self._e2[s:e]
+                tmin_x = np.minimum(np.minimum(v0[:, 0], v1[:, 0]), v2[:, 0])
+                tmax_x = np.maximum(np.maximum(v0[:, 0], v1[:, 0]), v2[:, 0])
+                tmin_y = np.minimum(np.minimum(v0[:, 1], v1[:, 1]), v2[:, 1])
+                tmax_y = np.maximum(np.maximum(v0[:, 1], v1[:, 1]), v2[:, 1])
+                tmin_z = np.minimum(np.minimum(v0[:, 2], v1[:, 2]), v2[:, 2])
+                tmax_z = np.maximum(np.maximum(v0[:, 2], v1[:, 2]), v2[:, 2])
+
+                xy_ov = (
+                    (tmax_x >= q_min_x + eps)
+                    & (tmin_x <= q_max_x - eps)
+                    & (tmax_y >= q_min_y + eps)
+                    & (tmin_y <= q_max_y - eps)
+                )
+                if not np.any(xy_ov):
+                    continue
+
+                kinds = self._kinds[s:e]
+                if not water_blocked:
+                    w_mask = (
+                        xy_ov
+                        & (kinds == TriangleMeshData.KIND_WATER)
+                        & (tmax_z >= water_min_z)
+                        & (tmin_z <= q_max_z)
+                    )
+                    if np.any(w_mask):
+                        water_blocked = True
+
+                if not solid_blocked:
+                    s_mask = (
+                        xy_ov
+                        & (kinds != TriangleMeshData.KIND_WATER)
+                        & (tmax_z > q_min_z + eps)
+                        & (tmin_z < q_max_z - eps)
+                    )
+                    if np.any(s_mask):
+                        sub_idx = np.nonzero(s_mask)[0]
+                        sv0 = v0[sub_idx]
+                        sv1 = v1[sub_idx]
+                        sv2 = v2[sub_idx]
+                        snz = self._normals[s + sub_idx, 2]
+                        skinds = kinds[sub_idx]
+                        # Upward-facing supporting floor triangles lying below the local
+                        # tangent plane + ground_lift_hu are NOT solid obstructions.
+                        p0 = ground_z + ground_gx * (sv0[:, 0] - origin_x) + ground_gy * (sv0[:, 1] - origin_y)
+                        p1 = ground_z + ground_gx * (sv1[:, 0] - origin_x) + ground_gy * (sv1[:, 1] - origin_y)
+                        p2 = ground_z + ground_gx * (sv2[:, 0] - origin_x) + ground_gy * (sv2[:, 1] - origin_y)
+                        below_plane = (
+                            (sv0[:, 2] <= p0 + ground_lift_hu + eps)
+                            & (sv1[:, 2] <= p1 + ground_lift_hu + eps)
+                            & (sv2[:, 2] <= p2 + ground_lift_hu + eps)
+                        )
+                        is_disp = skinds == TriangleMeshData.KIND_DISPLACEMENT
+                        is_floor = below_plane & (
+                            (snz >= min_floor_normal_z) | (is_disp & (np.abs(snz) >= min_floor_normal_z))
+                        )
+                        if not np.all(is_floor):
+                            solid_blocked = True
+
+                if solid_blocked and water_blocked:
+                    return True, True
+            else:
+                if node.right >= 0:
+                    stack.append(node.right)
+                if node.left >= 0:
+                    stack.append(node.left)
+
+        return solid_blocked, water_blocked
+
     def derive_primary_heightfield(
         self,
         bounds: SceneBounds | None = None,

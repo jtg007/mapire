@@ -14,6 +14,7 @@ from core.analysis.build_areas import DEFAULT_BUILD_SLOPE_DEGREES
 from core.analysis.building_visualizer import (
     BUILDING_KIND_ORDER,
     BUILDING_SPECS,
+    BuildRuleProfile,
     BuildingIssueKind,
     BuildingKind,
     BuildingPlacementContext,
@@ -161,9 +162,16 @@ def test_steep_slope_blocks_building_and_reports_fail_points() -> None:
     ev = check_building_placement(state, field, Faction.NF, BuildingKind.RADAR, 0.0, 0.0, 0.0)
     assert ev.fits is False
     kinds = {issue.kind for issue in ev.blocking_issues}
-    assert BuildingIssueKind.SLOPE in kinds
+    assert BuildingIssueKind.RING_DROP in kinds
     assert ev.max_slope_degrees > DEFAULT_BUILD_SLOPE_DEGREES
     assert len(ev.fail_points_xy) > 0
+
+    # Strict Map-Design profile also reports SLOPE on the 18° ramp
+    ev_strict = check_building_placement(
+        state, field, Faction.NF, BuildingKind.RADAR, 0.0, 0.0, 0.0, profile=BuildRuleProfile.STRICT_MAP_DESIGN
+    )
+    assert ev_strict.fits is False
+    assert any(i.kind is BuildingIssueKind.SLOPE for i in ev_strict.blocking_issues)
 
 
 def test_water_blocks_only_when_water_level_present() -> None:
@@ -203,10 +211,15 @@ def test_out_of_bounds_route_prop_structure_base_and_resource_obstacles() -> Non
     assert not ev_oob.fits
     assert any(i.kind is BuildingIssueKind.OUT_OF_BOUNDS for i in ev_oob.blocking_issues)
 
-    # Overlapping route at y=0
+    # Overlapping route at y=0: allowed (info-only) in EMPIRES_INGAME, blocked in STRICT_MAP_DESIGN
     ev_route = evaluate_building_placement(ctx, Faction.BE, BuildingKind.BARRACKS, 0.0, 100.0, 0.0)
-    assert not ev_route.fits
-    assert any(i.kind is BuildingIssueKind.ROUTE for i in ev_route.blocking_issues)
+    assert ev_route.fits is True
+    assert any(i.kind is BuildingIssueKind.ROUTE and not i.blocking for i in ev_route.issues)
+    ev_route_strict = evaluate_building_placement(
+        ctx, Faction.BE, BuildingKind.BARRACKS, 0.0, 100.0, 0.0, profile=BuildRuleProfile.STRICT_MAP_DESIGN
+    )
+    assert not ev_route_strict.fits
+    assert any(i.kind is BuildingIssueKind.ROUTE for i in ev_route_strict.blocking_issues)
 
     # Overlapping solid prop at (0, -1500)
     ev_prop = evaluate_building_placement(ctx, Faction.BE, BuildingKind.MG_TURRET, 0.0, -1500.0, 0.0)
@@ -274,6 +287,12 @@ def test_building_visualizer_ui_widget_2d_paint_and_3d_mesh_hud() -> None:
     widget = BuildingVisualizerOptionsWidget(None, state=bstate)
 
     assert bstate.faction is Faction.BE
+    assert bstate.rule_profile is BuildRuleProfile.EMPIRES_INGAME
+    assert widget.profile_buttons[BuildRuleProfile.EMPIRES_INGAME].isChecked()
+    widget.profile_buttons[BuildRuleProfile.STRICT_MAP_DESIGN].click()
+    assert bstate.rule_profile is BuildRuleProfile.STRICT_MAP_DESIGN
+    widget.profile_buttons[BuildRuleProfile.EMPIRES_INGAME].click()
+    assert bstate.rule_profile is BuildRuleProfile.EMPIRES_INGAME
     widget.faction_buttons[Faction.NF].click()
     assert bstate.faction is Faction.NF
     assert "1334×1656" in widget.building_combo.itemText(0)

@@ -6535,25 +6535,16 @@ class TerrainViewport3D(QWidget):
             self.canvas.set_tactical_overlay_mesh(None)
             return
 
-        terrain = None if self._is_vmf_mode() else self._terrain
-        water_z = (
-            float(terrain.water_level_hu)
-            if (terrain is not None and terrain.water_level_hu is not None)
-            else None
-        )
-        live_b_ev = None
-        pin_b_evals = ()
+        is_vmf = self._is_vmf_mode()
+        terrain = None if is_vmf else self._terrain
+        water_z = float(terrain.water_level_hu) if (terrain is not None and terrain.water_level_hu is not None) else None
+        live_b_ev, pin_b_evals = None, ()
         if b_active or show_b_pins:
-            hover_xy = None
-            if b_active and self._hover_world is not None:
-                snapped = self._snap_world(self._hover_world)
-                hover_xy = (snapped.x, snapped.y)
+            hover_xy = (snapped.x, snapped.y) if (b_active and self._hover_world is not None and (snapped := self._snap_world(self._hover_world))) else None
             live_b_ev, pin_b_evals = bstate.evaluate_all(
-                self.controller.draft_state,
-                terrain,
-                hover_xy,
-                revision=self.controller.document_revision,
-                include_live=b_active,
+                self.controller.draft_state, terrain, hover_xy,
+                revision=self.controller.document_revision, include_live=b_active,
+                scene_backend=self.canvas._scene_backend if is_vmf else None,
             )
             if b_active:
                 self.tool_options_bar.building_visualizer_widget.update_live_status(live_b_ev)
@@ -6640,7 +6631,7 @@ class TerrainViewport3D(QWidget):
         self._ghost_gizmo_3d.clear_ghosts()
         be = self.canvas._scene_backend
         if be is not None and not be.capabilities.supports_procedural_generation:
-            self._refresh_tactical_overlay_3d(None)
+            self._refresh_tactical_overlay_3d(be.surface.primary_heightfield)
             if self.current_tool in (EditorTool.BUILDING_VISUALIZER, EditorTool.ARTILLERY_RANGE):
                 self.canvas.set_tool_overlay_mesh(None)
                 return

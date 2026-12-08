@@ -2099,6 +2099,7 @@ class MapEditor(QWidget):
                 hover_xy,
                 revision=self.controller.document_revision,
                 include_live=b_active,
+                scene_backend=self._scene_backend if self._is_vmf_mode() else None,
             )
             if b_active:
                 self.tool_options_bar.building_visualizer_widget.update_live_status(live_ev)

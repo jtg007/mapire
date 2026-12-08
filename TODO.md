@@ -30,17 +30,23 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
 
 ## 3. Offenes Feature-Backlog (nach Architektur-Stabilisierung)
 
-### Editor-UX, 3D-Qualität & Empires-Regeltreue (AP 9–14 — Priorisierte Arbeitspakete)
+### Editor-UX, 3D-Qualität & Empires-Regeltreue (AP 9–15 — Priorisierte Arbeitspakete)
 
 **Empfohlene Umsetzungs-Reihenfolge:**
-`AP 9` → `AP 10 (10a+10c → 10b → 10d)` → `AP 11` → `AP 12` → `AP 13` → `AP 14`
+`AP 9` → `AP 10 (10a+10c → 10b → 10d)` → `AP 11` → `AP 12` → `AP 15 (15a → 15b)` → `AP 13` → `AP 14`
 
-*Begründung der Reihenfolge: `AP 9` stabilisiert zuerst den 3D-Sculpt-Kern und das lokale Prop-Re-Grounding; `AP 10` liefert anschließend Base-Höhen, Doppelring-Handles und die in `10d` eingeführte 3D-Ghost-/Gizmo-Schicht, auf der `AP 11` direkt aufbaut. `AP 12` und `AP 14` sind fachlich eigenständig. Struktur-Refactorings (z. B. Extraktionen aus `ui/viewport_3d.py`) und Verhaltensänderungen werden dabei gemäß `AGENTS.md` stets in getrennten Git-Commits gehalten.*
+*Begründung der Reihenfolge: `AP 9`–`AP 11` sind bereits abgeschlossen (3D-Sculpt-Kern, lokales Prop-Re-Grounding, Base-Höhen, Doppelring-Handles, Starter-Building-Editing und gemeinsame 3D-Ghost-/Gizmo-Schicht). Als Nächstes konsolidiert `AP 12` die Empires-Bauplatzregeln in einer Qt-freien Regel-Quelle; anschließend räumt `AP 15 (15a → 15b)` **bewusst vor `AP 13`** den `Textures`-Tab und die linke Werkzeugleiste auf 8 logische Kern-Werkzeuge auf, sodass das einheitliche Studio-Design-System in `AP 13` direkt die bereits aufgeräumte 8-Tools-Leiste und Top-Leiste poliert. `AP 14` schließt den Block mit Zoom & Pan in der Minimap ab. Struktur-Refactorings (z. B. Extraktionen aus `ui/viewport_3d.py`) und Verhaltensänderungen werden dabei gemäß `AGENTS.md` stets in getrennten Git-Commits gehalten.*
 
-> **Übergreifende Architektur-Leitplanke für AP 9, 10, 11 und 13 — Harte Gott-Klassen-Bremse für `ui/viewport_3d.py` (~7.700+ Zeilen):**
-> - **Kein Netto-Wachstum (`Zeilen-Ratsche nach unten`):** `ui/viewport_3d.py` darf in keinem AP netto wachsen; die bestehende Zeilenzahl wird als fallende Ratsche in `tests/test_core_boundaries.py` abgesichert und mit jedem Extraktionsschritt nach unten korrigiert.
-> - **Auslagerung in fokussierte `ui/`-Teilmodule (`< 1.000` Zeilen):** Jede neue 3D-Logik — insbesondere **inkrementeller Sculpt-Updater** (AP 9), **3D-Gizmos / Radius-Handles** (AP 10b), **gemeinsame 3D-Ghost-/Gizmo-Schicht & StudioMDL-Ghost-Renderer** (AP 10d & AP 11) sowie **Header-/Overlay-Logik** (AP 13) — **muss** in eigenständige, fokussierte `ui/`-Teilmodule (`< 1.000` Zeilen) ausgelagert werden; `ui/viewport_3d.py` delegiert nur noch und schrumpft sukzessive.
-> - **Unveränderte Etappe-1–7c-Grenzen:** Alle bestehenden Guardrails aus `tests/test_core_boundaries.py` bleiben verbindlich — insbesondere `ui/main_window.py < 1.500` Zeilen, fokussierte Helper `< 1.000` Zeilen, **0 `source.*`-Imports in UI-Views/Widgets** (Routing ausschließlich über fokussierte Service-/Adapter-Fassaden bzw. Worker) und **0 Main-Thread-Disk-I/O** (VPK/MDL/VMF/Export/Compile nur über abbrechbare `QThread`-Worker).
+> **Übergreifende Architektur-Leitplanken für AP 9–15 (verbindlich für Umsetzung & Regression-Schutz):**
+> - **Gott-Klassen-Bremse (`ui/viewport_3d.py` & `ui/main_window.py`):**
+>   - `ui/viewport_3d.py` (~7.000+ Zeilen; nach AP 11 bei `7.362` Z.) darf in keinem AP netto wachsen; die Zeilenzahl bleibt als fallende Ratsche in `tests/test_core_boundaries.py` abgesichert. Neue 3D-Logik — Sculpt-Updater (`ui/sculpt_controller_3d.py`), 3D-Gizmos/Radius-Handles (`ui/pad_gizmo_3d.py`), gemeinsame 3D-Ghost-/Gizmo-Schicht & StudioMDL-Ghost (`ui/ghost_gizmo_3d.py`) sowie Header-/Overlay-Logik — gehört in fokussierte `ui/`-Module `< 1.000` Zeilen.
+>   - `ui/main_window.py` bleibt strikt `< 1.500` Zeilen; Kontextleisten- und Toolgruppen-Logik (insb. für AP 15) gehört in `ui/main_window_chrome.py` oder ein kleines fokussiertes Helper-Modul `< 1.000` Zeilen.
+>   - Alle bestehenden AST-Grenzen aus `tests/test_core_boundaries.py` gelten unverändert (`core/` frei von Qt/OpenGL/`source/`/`ui/`/`tools/`, `0` neue direkte `source.*`-Imports in UI-Widgets, `0` Main-Thread-Disk-I/O für VPK/MDL/VMF/Export/Compile).
+> - **AP 9 (erledigt — dauerhafte Invarianten):** Manuelle Props beim Sculpten **niemals löschen** (live re-grounden inkl. `z_offset_hu`); gecachte prozedurale Basis-Props nur lokal in der Pinsel-AABB aktualisieren statt map-weitem `propose_props`; abgekoppelte Analysen/Minimap entprellt bzw. zwingend vor Export nachziehen; 3D-Raycast-Parität bei `Elevation Scale > 1×` sichern.
+> - **AP 10 (erledigt in 3 Git-Checkpoints — dauerhafte Invarianten):** `10a+10c` adaptive/symmetriegemittelte `auto`-Base-Höhe (seed-stabil, optionaler Offset) + `RemoveBase` in 2D/3D; `10b` zwei konzentrische Clearance-Ringe (flaches Pad vs. `reach_scale`-Auslauf) + 2D/3D-Drag-Handles (Commit erst bei Mouse-Release); `10d` Starter-Gebäude inkl. Commander (`emp_*_commander`) einzeln in `ProjectState` beweg-/dreh-/löschbar (sauberer CV-loser Export + dezente Warnung bei einseitiger CV-Asymmetrie).
+> - **AP 11 & AP 12:** Gemeinsame 3D-Ghost-/Gizmo-Schicht (`< 1.000` Z.) mit vorgeladenem Async-GPU-Mesh-Cache (`0` VPK-/MDL-I/O in `mouseMoveEvent`); eine einzige Qt-freie Regel-Quelle `core/empires_build_rules.py` für `building_visualizer.py` und `build_areas.py`.
+> - **AP 15 (vor AP 13):** Zweistufiger UI-Cleanup (`15a` `Textures`-Tab → `15b` 8-Tools-Rail) unter Beibehaltung aller Direkt-Shortcuts und sauberer `WorkspaceActionState`-Freigabe für Prozedural- vs. VMF-Overlay-Modus.
+> - **AP 13:** Ruhige Studio-Design-Tokens ohne Übertreibung (keine Farbverläufe/Animationen); klickbare `Elevation Scale > 1×`-Reset-Pille; baut direkt auf der bereinigten 8-Tools-Leiste aus AP 15 auf.
 
 #### AP 9 — 3D-Sculpt: Vorschau-Parität, Prop-Schutz & Performance *(ERLEDIGT — Commits `0da290a`, `11a1837`, `7571b63`)*
 
@@ -86,21 +92,40 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
   - Sofortige **3D-Wireframe-BBox** während des Nachladens und als Fallback ohne gesetztes Empires-`game_dir`; bei geladenem/gestagtem Mesh erfolgen pro Frame **ausschließlich Matrix-/Uniform-Updates** (0 Wireframe-/VBO-Rebuilds, 0 Instance-VBO-Churn).
 - [x] **Tests:** `tests/test_prop_placement_preview.py` (`Preview = Export`-Grounding-Parität über alle Symmetrie-Modi, gemeinsame `10d`/AP-11-Ghost-/Gizmo-Schicht, Wireframe-BBox-Fallback ohne `game_dir` & während deterministischem Async-Load, 0 synchrones Disk-I/O & reine Matrix-Updates im Move-/Drag-Pfad, Coalescing & Shutdown).
 
-#### AP 12 — Building Visualizer & Build-Areas: Konsolidierte Empires-Regeln *(Priorität: Mittel-Hoch)*
+#### AP 12 — Building Visualizer & Build-Areas: Konsolidierte Empires-Regeln *(ERLEDIGT)*
 
-- [ ] **Eine einzige Qt-freie Regel-Quelle `core/empires_build_rules.py` für `core/analysis/building_visualizer.py` & `core/analysis/build_areas.py` (inkl. `ui/building_visualizer_tool.py`):**
-  - Sämtliche Bauplatzregeln werden an **einer einzigen Qt-freien Stelle (`core/empires_build_rules.py`)** konsolidiert und speisen sowohl den interaktiven **Building Visualizer** (`core/analysis/building_visualizer.py`) als auch die **Build-Area-Analyse** (`core/analysis/build_areas.py`).
-  - Referenz aus `rcbot2-legacy` (`bot_empires_placement_fallback.{h,cpp}` & `reverse-engineering/notes/buildings.md` für `EmpBuildingPlacementRules::GetAllObstructions` `0x387ed0` / `GetBuildingHullTrace` `0x387b30` / `ForUnevenCylinderTraces`):
-    - Starres `3.0°`-Steigungslimit (`DEFAULT_BUILD_SLOPE_DEGREES`) und überdimensionierte visuelle MDL-Box + `64 HU` Zwangs-Clearance je Seite durch die echte **achsenparallele 3D-Hull-Box** aus `scripts/buildings.txt` (`origin + CollisionOffset ± CollisionRadius`, `Z = groundZ + offsetZ .. + CollisionHeight` mit `+10 HU` Gebäude- / `+14 HU` Turret-Lift) + **8-Punkt-Kreisring** (`ForCircle(8, CollisionRadius)`, `maxRingDrop ≈ 46–50 HU`, `maxRingRise ≈ 24–32 HU`, gebäudetyp-spezifisches `normalZ`: Turret `0.86` / `~30°`, Armory/Ref `0.90` / `~26°`, Barracks/Radar `0.92` / `~23°`, Repair `0.93` / `~21°`, VF `0.94` / `~20°`) ersetzen.
-    - **Straßen/Routen (`ROUTE`)** nicht mehr rot/hard-blocking werten (in Empires normal bebaubares Terrain) → stattdessen optional als gelbe Design-Warnung (`blocking=False`).
-    - **Vollständige Kollisionsprüfung in beiden Modi:**
-      - **Prozeduraler Modus:** Terrain/World in der 3D-Hull-Box, **Wasser**, Sky/Nodraw sowie **Gebäude- und solide Prop-Kollisionen** nach Maske `0x4600402b` (`MASK_SHOT | CONTENTS_GRATE | CONTENTS_WATER`: `SOLID_BBOX`/`SOLID_VPHYSICS`, nicht `SOLID_NONE`-Büsche; keine `toolsplayerclip`-Walkability-Zonen als Hard-Blocker).
-      - **VMF-Overlay-Modus:** Echte **3D-BVH-Abfrage** gegen importierte VMF-World-Brushes/Strukturen, Wasser und solide Entities/Props.
-    - **Eigener Refinery-Check inkl. klarer Hinweis-Meldung:** Analog `emp_build 0` Snap auf `emp_resource_point` + 50-HU-Abwärts-Hull-Prüfung ohne allgemeinen 8-Punkt-Steigungsring — inkl. **klarer Hinweis-Meldung für Refineries außerhalb von `emp_resource_point`**.
-  - **UI-Modus-Umschalter:** Standardmäßig **`In-Game (Empires)`**; optionaler **`Strict (Map-Design)`**-Modus für optionale Exit-Clearance-/Straßen-/Flachheits-Prüfung.
-- [ ] **Tests:** `tests/test_building_visualizer.py` & `build_areas`-Tests erweitern (gemeinsame Qt-freie Regel-Quelle `core/empires_build_rules.py`, Parität zu `bot_empires_placement_fallback_test.cpp`: sanfte Hänge 6–15°, `-50 HU` Klippen-Drop, Wasser-/Gebäude-/Prop-Kollision im prozeduralen Modus, 3D-BVH im VMF-Overlay-Modus, Straße nur Warnung, `SOLID_NONE`-Props ignoriert, Refinery-Pfad inkl. klarer Hinweis-Meldung außerhalb von `emp_resource_point`).
+- [x] **Eine einzige Qt-freie Regel-Quelle `core/empires_build_rules.py` (mit `core/empires_build_catalog.py`) für `core/analysis/building_visualizer.py`, `core/analysis/build_areas.py` & `core/analysis/scene_analysis.py` (inkl. `ui/building_visualizer_tool.py`):**
+  - Sämtliche Bauplatzregeln sind an **einer einzigen Qt-freien Stelle (`core/empires_build_rules.py`, `< 1.000` Z.)** konsolidiert und speisen sowohl den interaktiven **Building Visualizer** (`core/analysis/building_visualizer.py`) als auch die **Build-Area-Analyse** (`core/analysis/build_areas.py`, `core/analysis/scene_analysis.py`) über zwei regelgleiche Pfade (Einzelpunkt + NumPy-vektorisiertes Grid ohne Python-Zellschleifen).
+  - Reale Empires-2.39-Regeln im neuen Standardprofil **`EMPIRES_INGAME`**: kompakte `CollisionRadius`-AABB ab `ground_z + 10 HU` (`+14 HU` Turrets) ohne `+64 HU`-Rand, 8-Punkt-Kreisring (`ForCircle(8, CollisionRadius)`, `maxRingDrop 46–50 HU`, `maxRingRise 24–32 HU`), gebäudespezifisches `min_normal_z` (`0.86` Turrets bis `0.94` VF), nicht-blockierende Straßen/Routen (`On road/route`), Kollisionsmaske `0x4600402B` (`tools/toolsplayerclip` & nicht-solide Props ignoriert; Terrain-Durchdringung, Wasser, `tools/toolsclip`/`emp_comm_restrict`/`blockbullets`, Strukturen, Starter-Gebäude/CV & solide Props blockierend inkl. 3D-BVH-AABB-Check `TriangleBVH.query_aabb_obstructions()` im VMF-Overlay-Modus) sowie eigene Refinery-Sonderregel (`emp_build 0`: unbesetzter `emp_resource_point` + 50-HU-Abwärts-Check, klare Gründe `"Requires unoccupied Resource Point"` / `"Resource Point occupied"`).
+  - **UI-Modus-Umschalter:** Kompakter Umschalter **`Empires (In-Game)`** (Default) vs. **`Strict (Map-Design)`** in `ui/building_visualizer_tool.py` (`ui/viewport_3d.py` auf `7.353` Z. reduziert, Ratsche `<= 7.353`).
+- [x] **Tests:** `tests/test_empires_build_rules.py`, `tests/test_building_visualizer.py`, `tests/test_build_areas.py` & `tests/test_core_boundaries.py` (moderate Hänge > 3°, > 50-HU-Klippen, Straßen-Vertrag In-Game vs. Strict, `CollisionRadius`-AABB vs. `MDL + 64 HU`, Maske `0x4600402B` / `toolsplayerclip` vs. `toolsclip` / Starter-CV / Wasser / 3D-BVH, Refinery-Vertrag sowie 1:1-Einzelpunkt-/Grid-Parität & Performance `< 0,5 s`).
 
-#### AP 13 — Einheitliche Top-Leiste (2D & 3D), Overview-/Elevation-Scale-Bereinigung & Ruhige Studio-Tokens *(Priorität: Mittel)*
+#### AP 15 — Linke Werkzeugleiste bündeln & rechten `Textures`-Tab entschlacken *(Priorität: Mittel-Hoch · Umsetzung vor AP 13)*
+
+- [ ] **Git-Checkpoint 1 (`15a`) — Rechten `Textures`-Tab (`ui/textures_panel.py`) auf 100 % Textur-Aufgaben fokussieren:**
+  - **Redundanten `TEXTURE PAINT LAYER`-Block entfernen:** Den doppelten Block samt großem `Paint Brush (K)`-Button aus dem `Textures`-Tab streichen (das Paint-Werkzeug sitzt in der linken Werkzeugleiste; `Reset` / `Clear paint` bleibt in der unteren Paint-Kontextleiste).
+  - **Routen-Optionen ins `Routes`-Werkzeug verschieben:** `Road tracks` und `Road overlay width` aus `ui/textures_panel.py` herauslösen und in die Optionen/Kontextleiste des `Routes`-Werkzeugs (`ui/tool_options_bar.py`) überführen.
+  - **Sky-/Light-Seiteneffekte aus Textur-Presets entkoppeln:** `Apply matching sky & light` aus dem `Textures`-Tab entfernen — im `Textures`-Tab liegen reine Surface-/Texture-Presets (nur Material-Slots + Auto-Blend-Regeln); kein Überschreiben von `Sky & light` aus dem `Textures`-Tab heraus.
+  - **Panel-Reihenfolge ohne Abschneiden optimieren:**
+    1. `Material Slots` (`Main terrain`, `Paths & bases`, `3D Skybox`) + `Batch / Replace` & `Reset`,
+    2. `Auto-Blend Rules` (`Cliff / slope`, `Altitude layer`, `Ground noise`, `Path & base dirt`),
+    3. kompakte `Texture Presets`.
+  - **Tests (`15a`):** `TexturesPanel`- & `Routes`-Kontextleisten-Tests anpassen/erweitern (kein `TEXTURE PAINT LAYER`-Block/`Paint Brush (K)`-Button, reine Surface-Presets ohne `Sky & light`-Seiteneffekt, verschobene `Road tracks`/`Road overlay width` mit Undo/Redo-Parität).
+- [ ] **Git-Checkpoint 2 (`15b`) — Linke Werkzeugleiste (`TOOLS`) von 16 Einzel-Buttons auf 8 logische Kern-Werkzeuge bündeln (`ui/map_overlay.py`, `ui/tool_options_bar.py`, `ui/main_window_chrome.py` / kleines Helper-Modul `< 1.000` Z., `ui/main_window.py` bleibt strikt `< 1.500` Z.):**
+  - **8 logische Kern-Werkzeuge in der linken Rail:**
+    1. `Select (V)`
+    2. `Bases & Buildings` (bündelt `BE Base`, `NF Base`, `Structures`, `Resource`, `Build Plot` über Team-Schalter `[BE | NF | Neutral]` und Sub-Modus in der unteren Kontextleiste)
+    3. `Routes (M)` (bündelt `Main Route`, `Side Route`, `Curve Route` + umgezogene `Road tracks` / `Road overlay width` in der Kontextleiste)
+    4. `Props (P)` (Umgebungs-Props)
+    5. `Sculpt`
+    6. `Paint Tex (K)`
+    7. `Zones (Z)` (`Block Zones`)
+    8. `Inspect` (bündelt `Measure`, `Build Check` *[bisher verwirrend `Buildings` genannt]* und `Artillery`)
+  - **Direkt-Shortcuts erhalten:** Alle bestehenden Tastenkürzel (`B`, `N`, `R`, `U`, `M`, `C`, `K` etc.) bleiben als Direkt-Shortcuts in den jeweiligen Sub-Modus erhalten.
+  - **Saubere Modus-Freigabe:** `WorkspaceActionState` steuert die Freigabe im Prozedural- vs. VMF-Overlay-Modus sauber pro Gruppe und Sub-Modus (inkl. konsistenter Fallback-Auswahl, wenn ein Sub-Modus im VMF-Overlay-Modus gesperrt ist).
+  - **Tests (`15b`):** Werkzeugleisten- & Kontextleisten-Tests (8 Kern-Werkzeuge, Team-/Sub-Modus-Umschaltung, Direkt-Shortcuts in Sub-Modi, `WorkspaceActionState` für Prozedural vs. VMF-Overlay, `tests/test_core_boundaries.py` mit `ui/main_window.py < 1.500` Z. & Helper `< 1.000` Z.).
+
+#### AP 13 — Einheitliche Top-Leiste (2D & 3D), Overview-/Elevation-Scale-Bereinigung & Ruhige Studio-Tokens *(Priorität: Mittel · nach AP 15)*
 
 - [ ] **13a · Strenge, ruhige Studio-Design-Tokens & einheitliche Top-Leiste (2D & 3D) (`ui/theme.py`, `ui/map_overlay.py`, `ui/playtest_mode_3d.py`, `ui/map_editor.py` + ggf. fokussiertes Header-Helper-Modul `< 1.000` Z. statt Wachstum in `ui/viewport_3d.py`):**
   - Alle Controls der oberen Leiste (`Layout | Terrain | Topo | 3D`, `Fit`, `Editor | Walk | Drive`, Fahrzeug-Picker, `In-Game`, `Overlays`, `Sym`, `Fix Sym`, `Snap`) auf **strenge, ruhige Studio-Design-Tokens** vereinheitlichen: **exakt eine einheitliche Control-Höhe** und **ein einziger Button-/Segment-Stil für die gesamte Top-Leiste in 2D & 3D**, einheitliche Eckenradien und Padding-/Border-Tokens, identischer Active-/Checked-Look für alle Segmented-Controls (kein Stilbruch mehr zwischen hellblau gefülltem `3D` und umrandetem `Editor`), saubere vertikale Trennlinien und einheitliche SVG-Dropdown-Chevrons statt gemischter Unicode-`▾`-Zeichen.
@@ -110,7 +135,7 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
   - Redundantes `Overview ▾`-Menü aus der Top-Leiste entfernen bzw. entschlacken (`Overview F` ist bereits über `Fit` + `F` abgedeckt, `Ground Level G` über `G` + `Walk`; schnelle Base-Sprünge ins `View`-Menü / Klick auf Base-Marker in der Minimap).
   - **`Elevation Scale` (`Height 1× / 1.5× / 2×`)** in die 3D-Darstellungs-/Overlay-Optionen (`Overlays ▾`) verschieben **und** bei aktivem Wert `> 1×` als dezente, klar lesbare **Warnpille** in der Leiste anzeigen — **Klick auf die Warnpille setzt `Elevation Scale` direkt auf `1×` zurück** (verhindert versehentliches Sculpten bei `2×` Überhöhung).
 - [ ] **13c · Zurückhaltendes visuelles Studio-Polish — streng innerhalb der ruhigen Tokens (`ui/theme.py`, `ui/mesh_3d.py`, `ui/selection_context_bar.py`):**
-  - Ruhige, hochwertige Tonwert-Hierarchie für Flächen/Kanten/Text, feine Abstände und scharfe SVG-Icons (ohne Farbverläufe, Animationen oder Effekt-Overload).
+  - Ruhige, hochwertige Tonwert-Hierarchie für Flächen/Kanten/Text, feine Abstände und scharfe SVG-Icons (ohne Farbverläufe, Animationen oder Effekt-Overload) — poliert direkt die bereits bereinigte 8-Tools-Leiste und den entschlackten `Textures`-Tab aus AP 15.
   - Verfeinerte 3D-Overlays in `ui/mesh_3d.py`: glattere hochaufgelöste Kreise (statt grober 24/40-Segmente), dezente Linienbreiten, harmonisch gedämpfte Farbpalette und klarer Doppelring aus AP 10b (durchgezogener Pad-Kern + gestrichelter Glättungsrand) statt klobiger Ringe/Kegel.
 - [ ] **Tests:** `tests/test_camera_3d_controls.py` & UI-Header-Konsistenztests (einheitliche Control-Höhen & einheitlicher Button-/Segment-Stil in 2D/3D, `Elevation Scale`-Platzierung, Klick auf `Elevation Scale > 1×`-Warnpille setzt direkt auf `1×` zurück).
 

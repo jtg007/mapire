@@ -148,7 +148,7 @@ def test_floor_relief_is_bounded_deterministic_point_symmetric_and_keeps_pads_fl
     without = measure_build_areas(flat, base)
     assert [x.side_hu for x in with_relief.bases] == [x.side_hu for x in without.bases]
     assert all(
-        x.side_hu >= y.side_hu - 128.0 and x.side_hu >= 768.0
+        x.side_hu >= y.side_hu - 128.0 and x.side_hu >= 640.0
         for x, y in zip(with_relief.resources, without.resources)
     )
     # old projects (no key) load with flat floors and the new keys round-trip

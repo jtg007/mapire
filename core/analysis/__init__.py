@@ -11,6 +11,7 @@ from .footprints import FootprintFit, FootprintReport, measure_footprints
 from .building_visualizer import (
     BUILDING_KIND_ORDER,
     BUILDING_SPECS,
+    BuildRuleProfile,
     BuildingIssueKind,
     BuildingKind,
     BuildingPlacementContext,
@@ -98,6 +99,7 @@ __all__ = [
     "measure_footprints",
     "BUILDING_KIND_ORDER",
     "BUILDING_SPECS",
+    "BuildRuleProfile",
     "BuildingIssueKind",
     "BuildingKind",
     "BuildingPlacementContext",

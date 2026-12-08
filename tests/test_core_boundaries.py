@@ -100,7 +100,7 @@ MAIN_WINDOW_MODULE = "ui/main_window.py"
 MAIN_WINDOW_MAX_LINES = 1500
 UI_VIEW_HELPER_MAX_LINES = 1000
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
-VIEWPORT_3D_MAX_LINES = 7367
+VIEWPORT_3D_MAX_LINES = 7353
 
 STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/appearance_view_bridge.py",
@@ -137,6 +137,12 @@ AP9_UI_VIEW_MODULES: tuple[str, ...] = (
 AP10_UI_VIEW_MODULES: tuple[str, ...] = (
     "ui/ghost_gizmo_3d.py",
     "ui/pad_gizmo_3d.py",
+)
+
+AP12_BOUNDED_MODULES: tuple[str, ...] = (
+    "core/empires_build_catalog.py",
+    "core/empires_build_rules.py",
+    "ui/building_visualizer_tool.py",
 )
 
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
@@ -415,6 +421,7 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *STAGE_7C_BOUNDED_MODULES,
         *AP9_UI_VIEW_MODULES,
         *AP10_UI_VIEW_MODULES,
+        *AP12_BOUNDED_MODULES,
         "ui/editor_session.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",
