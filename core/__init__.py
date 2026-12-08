@@ -76,6 +76,7 @@ from .commands import (
     ReplaceTerrain,
     ReplaceTerrainWorkflow,
     ReplaceWalkabilityOverridesCommand,
+    SetAllowedSpawnModels,
     SetAutoCubemaps,
     SetDefaultHeightVariation,
     SetTerrainAnalysisSettings,
@@ -149,6 +150,8 @@ from .serialization import (
     serialize_project,
 )
 from .layout import (
+    ALLOWED_SPAWN_PROP_KINDS,
+    AllowedSpawnModels,
     Base,
     EndpointKind,
     Faction,
@@ -467,6 +470,8 @@ from .validation import (
 )
 
 __all__ = [
+    "ALLOWED_SPAWN_PROP_KINDS",
+    "AllowedSpawnModels",
     "Base",
     "BorderStyle",
     "AddJunction",
@@ -624,6 +629,7 @@ __all__ = [
     "ReplaceTerrainWorkflow",
     "ReplaceWalkabilityOverridesCommand",
     "ApplyHeightVariationToAll",
+    "SetAllowedSpawnModels",
     "SetAutoCubemaps",
     "SetDefaultHeightVariation",
     "SetTerrainAnalysisSettings",

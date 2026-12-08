@@ -73,7 +73,14 @@ from .compiler.lighting import (
     build_tonemap_entities,
     synchronize_sky_camera_fog,
 )
-from core.props import PropSettings, all_prop_placements, propose_props, tree_rock_min_distance_hu, vista_blockade_placements
+from core.props import (
+    PropSettings,
+    all_prop_placements,
+    filter_procedural_props_by_allowed_models,
+    propose_props,
+    tree_rock_min_distance_hu,
+    vista_blockade_placements,
+)
 from core.prop_zones import filter_prop_placements_by_exclusions
 from core.terrain.canyon import VistaOpening, canyon_vista_openings, vista_opening_mask
 from core.terrain.generator import endpoint_points
@@ -2394,6 +2401,7 @@ def build_empires_starter_document(
         blockade = vista_blockade_placements(project_state, field)
         if blockade:
             blockade = filter_prop_placements_by_exclusions(project_state, blockade)
+            blockade = filter_procedural_props_by_allowed_models(project_state, blockade)
         if blockade:
             filtered = tuple(
                 rock
@@ -2411,6 +2419,7 @@ def build_empires_starter_document(
         ids,
         ecology=lprofile.ecology,
         category_models=project_state.prop_category_models,
+        allowed_spawn_models=project_state.allowed_spawn_models,
         catalog_version=project_state.prop_catalog_version,
     )
     prop_count = sum(1 for entity in prop_entities if entity.classname == "prop_static")

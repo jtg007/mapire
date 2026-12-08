@@ -12,6 +12,8 @@ import numpy as np
 
 from .errors import SerializationError, StateValidationError
 from .layout import (
+    ALLOWED_SPAWN_PROP_KINDS,
+    AllowedSpawnModels,
     Base,
     BuildPlot,
     EndpointKind,
@@ -207,6 +209,11 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
         **(
             {"prop_category_models": state.prop_category_models.to_dict()}
             if not state.prop_category_models.is_empty()
+            else {}
+        ),
+        **(
+            {"allowed_spawn_models": state.allowed_spawn_models.to_dict()}
+            if not state.allowed_spawn_models.is_default()
             else {}
         ),
         **(
@@ -630,6 +637,30 @@ def _parse_prop_category_models(value: Any, path: str) -> PropCategoryModels:
     return PropCategoryModels(**parsed)
 
 
+def _parse_allowed_spawn_models(value: Any, path: str) -> AllowedSpawnModels:
+    if value is None:
+        return AllowedSpawnModels()
+    raw = _mapping(value, path)
+    unknown = sorted(set(raw.keys()) - set(ALLOWED_SPAWN_PROP_KINDS))
+    if unknown:
+        raise SerializationError(
+            "unknown_prop_kind",
+            f"unsupported allowed spawn prop kind {unknown[0]!r}",
+            f"{path}.{unknown[0]}",
+        )
+    parsed: dict[str, tuple[str, ...] | None] = {}
+    for key in ALLOWED_SPAWN_PROP_KINDS:
+        if key not in raw or raw[key] is None:
+            parsed[key] = None
+            continue
+        items = _list(raw[key], f"{path}.{key}")
+        for idx, item in enumerate(items):
+            if not isinstance(item, str):
+                raise SerializationError("invalid_type", "model identifier must be a string", f"{path}.{key}[{idx}]")
+        parsed[key] = tuple(items)
+    return AllowedSpawnModels(**parsed)
+
+
 def _parse_endpoint(value: Any, path: str) -> RouteEndpoint | None:
     if value is None:
         return None
@@ -909,6 +940,7 @@ def project_from_dict(payload: object) -> ProjectState:
         symmetry_mode=_enum(raw.get("symmetry_mode", SymmetryMode.OFF.value), SymmetryMode, "symmetry_mode"),
         default_height_variation_hu=raw.get("default_height_variation_hu", ProjectState.default_height_variation_hu),
         prop_category_models=_parse_prop_category_models(raw.get("prop_category_models"), "prop_category_models"),
+        allowed_spawn_models=_parse_allowed_spawn_models(raw.get("allowed_spawn_models"), "allowed_spawn_models"),
         prop_catalog_version=raw.get("prop_catalog_version", CURRENT_PROP_CATALOG_VERSION),
         border_style=_enum(raw.get("border_style", BorderStyle.ROCK_EDGE.value), BorderStyle, "border_style"),
         be_base=_parse_base(_required(bases, "BE", "bases"), Faction.BE, "bases.BE"),

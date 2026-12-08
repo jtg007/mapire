@@ -12,7 +12,13 @@ import math
 from typing import Iterable, Sequence
 
 from core import HeightField
-from core.layout import PROP_CATEGORY_KEYS, PropCategoryModels, decode_prop_model_ref
+from core.layout import (
+    ALLOWED_SPAWN_PROP_KINDS,
+    PROP_CATEGORY_KEYS,
+    AllowedSpawnModels,
+    PropCategoryModels,
+    decode_prop_model_ref,
+)
 from core.project_state import CURRENT_PROP_CATALOG_VERSION
 from core.props import PROP_KINDS, PropPlacement
 
@@ -399,6 +405,101 @@ class AuditedPropEntry:
             object.__setattr__(self, "model_id", canonical_prop_model_id(self.model_path, self.skin))
 
 
+_FRIENDLY_MODEL_LABELS: dict[str, str] = {
+    "rockcliff_cluster01b": "Cliff Rock 01B",
+    "rockcliff_cluster02a": "Cliff Rock 02A",
+    "rockcliff_cluster02b": "Cliff Rock 02B",
+    "rockcliff_cluster02c": "Cliff Rock 02C",
+    "rockcliff_cluster03a": "Cliff Rock 03A",
+    "rockcliff_cluster03b": "Cliff Rock 03B",
+    "rockcliff_cluster03c": "Cliff Rock 03C",
+    "rocklarge_a": "Large Boulder A",
+    "rocklarge_b": "Large Boulder B",
+    "rocklarge_c": "Large Boulder C",
+    "rockmedium_vara": "Small Boulder A",
+    "rockmedium_varb": "Small Boulder B",
+    "rockmedium_varc": "Small Boulder C",
+    "rappe_fir01": "Fir Tree 01",
+    "rappe_fir02": "Small Fir 02",
+    "rappe_fir03": "Fir Tree 03",
+    "rappe_fir04": "Small Fir 04",
+    "rappe_pine01": "Pine Tree 01",
+    "rappe_pine02": "Pine Tree 02",
+    "rappe_pine_dead": "Dead Pine",
+    "tree_orex_static": "Orex Broadleaf",
+    "poplar01a": "Poplar 01A",
+    "palm01a": "Tall Palm A",
+    "palm01b": "Tall Palm B",
+    "palm01c": "Tall Palm C",
+    "palm02a": "Small Palm A",
+    "palm02b": "Small Palm B",
+    "palm02c": "Small Palm C",
+    "big_jungle_tree": "Big Jungle Tree",
+    "small_jungle_tree": "Small Jungle Tree",
+    "small_jungle_tree_cluster": "Jungle Tree Cluster",
+    "big_jungle_tree_cluster": "Big Jungle Cluster",
+    "orexcluster2a_static": "Orex Tree Cluster",
+    "bigbush2a": "Big Bush 2A",
+    "busha": "Bush A",
+    "bushb": "Bush B",
+    "bushc": "Bush C",
+    "ferna": "Fern A",
+    "fernb": "Fern B",
+    "fern": "Jungle Fern",
+}
+
+
+def friendly_prop_model_label(model_path: str, skin: int = 0) -> str:
+    """Return a clear, compact human-readable label distinguishing Cliff Rocks, Boulders, Trees, and Bushes."""
+
+    stem = model_path.strip().replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if stem.endswith(".mdl"):
+        stem = stem[:-4]
+    base = _FRIENDLY_MODEL_LABELS.get(stem)
+    if base is None:
+        return _pretty_model_name(model_path, skin)
+    if stem == "tree_orex_static":
+        return f"{base} (Autumn)" if int(skin) == 1 else f"{base} (Green)"
+    if "rockcliff_cluster" in stem:
+        return base
+    return f"{base} (skin {int(skin)})" if int(skin) > 0 else base
+
+
+def spawn_model_catalog_for_ecology(
+    ecology: str = "temperate_canyon",
+    *,
+    category_models: PropCategoryModels | None = None,
+) -> dict[str, tuple[tuple[str, str], ...]]:
+    """Return ``{kind_id: ((model_id, friendly_label), ...)}`` for the Allowed Spawn Models UI."""
+
+    table = prop_models_for_ecology(ecology)
+    result: dict[str, tuple[tuple[str, str], ...]] = {}
+    for kind_id in ALLOWED_SPAWN_PROP_KINDS:
+        items: list[tuple[str, str]] = []
+        seen: set[str] = set()
+        raw_override = category_models.models_for_kind(kind_id) if category_models is not None else ()
+        if raw_override:
+            for candidate in raw_override:
+                entry = (
+                    _resolve_model_entry_by_path(candidate, table, kind_id=kind_id)
+                    if candidate.lower().endswith(".mdl")
+                    else resolve_prop_model_by_id(candidate, ecology=ecology, kind_id=kind_id, catalog=table)
+                )
+                if entry is None or is_banned_prop_model(entry.model, entry.skin):
+                    continue
+                if entry.model_id not in seen:
+                    seen.add(entry.model_id)
+                    items.append((entry.model_id, friendly_prop_model_label(entry.model, entry.skin)))
+        for entry in table.get(kind_id, ()):
+            if is_banned_prop_model(entry.model, entry.skin):
+                continue
+            if entry.model_id not in seen:
+                seen.add(entry.model_id)
+                items.append((entry.model_id, friendly_prop_model_label(entry.model, entry.skin)))
+        result[kind_id] = tuple(items)
+    return result
+
+
 def _pretty_model_name(model_path: str, skin: int) -> str:
     stem = model_path.rsplit("/", 1)[-1]
     if stem.endswith(".mdl"):
@@ -723,7 +824,26 @@ def _resolve_from_slot_ring(by_slot: dict[int, PropModel], slot_modulus: int, va
     return ordered[slot_idx % len(ordered)]
 
 
-def resolve_prop_model(
+def _resolve_model_list(
+    raw_list: Sequence[str],
+    catalog: dict[str, tuple[PropModel, ...]],
+    *,
+    ecology: str,
+    kind_id: str,
+) -> list[PropModel]:
+    resolved: list[PropModel] = []
+    for candidate in raw_list:
+        entry = (
+            _resolve_model_entry_by_path(candidate, catalog, kind_id=kind_id)
+            if candidate.lower().endswith(".mdl")
+            else resolve_prop_model_by_id(candidate, ecology=ecology, kind_id=kind_id, catalog=catalog)
+        )
+        if entry is not None and not is_banned_prop_model(entry.model, entry.skin):
+            resolved.append(entry)
+    return resolved
+
+
+def resolve_prop_model_or_none(
     kind_id: str,
     variant: int,
     *,
@@ -731,13 +851,14 @@ def resolve_prop_model(
     model_path: str | None = None,
     model_id: str | None = None,
     category_models: PropCategoryModels | None = None,
+    allowed_spawn_models: AllowedSpawnModels | None = None,
     catalog_version: int = CURRENT_PROP_CATALOG_VERSION,
-) -> PropModel:
-    """Resolve the exact :class:`PropModel` for preview and export.
+) -> PropModel | None:
+    """Resolve :class:`PropModel`, returning ``None`` cleanly when ``allowed_spawn_models`` disables ``kind_id``.
 
     Resolution priority:
-    1. Explicit per-placement ``model_path`` (manual props / prop-zone mix).
-    2. Explicit canonical ``model_id`` (version-proof stable identifier).
+    1. Explicit per-placement ``model_path`` / ``model_id`` (manual props / prop-zone mix).
+    2. Per-map ``allowed_spawn_models`` allow-list (``()`` -> ``None``, never divides by zero).
     3. Project-wide per-category list ``category_models`` (``cliff_rock`` maps to ``rock_large``).
     4. Active biome ecology's fixed-slot catalog ring (invariant to future catalog growth/reordering).
     """
@@ -753,23 +874,54 @@ def resolve_prop_model(
         resolved = resolve_prop_model_by_id(eff_model_id, ecology=ecology, kind_id=kind_id, catalog=catalog)
         if resolved is not None:
             return resolved
+    if allowed_spawn_models is not None:
+        allowed_list = allowed_spawn_models.models_for_kind(kind_id)
+        if allowed_list is not None:
+            if not allowed_list:
+                return None
+            resolved_allowed = _resolve_model_list(allowed_list, catalog, ecology=ecology, kind_id=kind_id)
+            if not resolved_allowed:
+                return None
+            return resolved_allowed[int(variant) % len(resolved_allowed)]
     if category_models is not None:
         raw_list = category_models.models_for_kind(kind_id)
         if raw_list:
-            resolved_entries = [
-                entry
-                for candidate in raw_list
-                if (
-                    entry := (
-                        _resolve_model_entry_by_path(candidate, catalog, kind_id=kind_id)
-                        if candidate.lower().endswith(".mdl")
-                        else resolve_prop_model_by_id(candidate, ecology=ecology, kind_id=kind_id, catalog=catalog)
-                    )
-                )
-                is not None
-            ]
+            resolved_entries = _resolve_model_list(raw_list, catalog, ecology=ecology, kind_id=kind_id)
             if resolved_entries:
                 return resolved_entries[int(variant) % len(resolved_entries)]
+    by_slot, slot_modulus = slotted_prop_models(
+        kind_id,
+        ecology=ecology,
+        catalog_version=catalog_version,
+    )
+    return _resolve_from_slot_ring(by_slot, slot_modulus, int(variant))
+
+
+def resolve_prop_model(
+    kind_id: str,
+    variant: int,
+    *,
+    ecology: str = "temperate_canyon",
+    model_path: str | None = None,
+    model_id: str | None = None,
+    category_models: PropCategoryModels | None = None,
+    allowed_spawn_models: AllowedSpawnModels | None = None,
+    catalog_version: int = CURRENT_PROP_CATALOG_VERSION,
+) -> PropModel:
+    """Resolve the exact :class:`PropModel` for preview and export (never divides by zero)."""
+
+    entry = resolve_prop_model_or_none(
+        kind_id,
+        variant,
+        ecology=ecology,
+        model_path=model_path,
+        model_id=model_id,
+        category_models=category_models,
+        allowed_spawn_models=allowed_spawn_models,
+        catalog_version=catalog_version,
+    )
+    if entry is not None:
+        return entry
     by_slot, slot_modulus = slotted_prop_models(
         kind_id,
         ecology=ecology,
@@ -869,19 +1021,25 @@ def maybe_promote_tree_cluster(
     ecology: str,
     explicit_model: str | None = None,
     category_models: PropCategoryModels | None = None,
+    allowed_spawn_models: AllowedSpawnModels | None = None,
     catalog_version: int = CURRENT_PROP_CATALOG_VERSION,
 ) -> PropModel:
     """Promote ~25% of gentle plateau/crest backdrop trees to verified multi-tree clusters.
 
     Shared by VMF export (:func:`build_prop_entities`) and the 3D viewport
     (:func:`source.preview_assets.resolve_prop_instances`) to guarantee ``Preview = Export``.
-    Skipped whenever the user pins an explicit model or custom category list for ``kind_id``.
+    Skipped whenever the user pins an explicit model, custom category list, or allowed-model filter.
     """
 
     has_category_override = category_models is not None and bool(category_models.models_for_kind(kind_id))
+    has_spawn_filter = (
+        allowed_spawn_models is not None
+        and allowed_spawn_models.models_for_kind(kind_id) is not None
+    )
     if (
         explicit_model is None
         and not has_category_override
+        and not has_spawn_filter
         and kind_id == "tree"
         and zone in ("plateau", "crest")
         and slope <= 0.20
@@ -963,6 +1121,7 @@ def build_prop_entities(
     ecology: str = "temperate_canyon",
     include_lighting_origins: bool = True,
     category_models: PropCategoryModels | None = None,
+    allowed_spawn_models: AllowedSpawnModels | None = None,
     catalog_version: int = CURRENT_PROP_CATALOG_VERSION,
 ) -> tuple[VMFEntity, ...]:
     """Emit ``prop_static`` entities plus sunlit ``info_lighting`` anchors for sunken/embedded props."""
@@ -977,15 +1136,20 @@ def build_prop_entities(
         gx, gy = _local_gradient(field, px_clamped, py_clamped)
         slope = math.hypot(gx, gy)
         decoded_path, decoded_id = decode_prop_model_ref(placement.model_path)
-        entry = resolve_prop_model(
+        is_manual = placement.zone == "manual"
+        eff_allowed = None if is_manual else allowed_spawn_models
+        entry = resolve_prop_model_or_none(
             placement.kind_id,
             placement.variant,
             ecology=ecology,
             model_path=decoded_path,
             model_id=decoded_id,
             category_models=category_models,
+            allowed_spawn_models=eff_allowed,
             catalog_version=catalog_version,
         )
+        if entry is None:
+            continue
         entry = maybe_promote_tree_cluster(
             entry,
             kind_id=placement.kind_id,
@@ -999,6 +1163,7 @@ def build_prop_entities(
             ecology=ecology,
             explicit_model=decoded_path or decoded_id,
             category_models=category_models,
+            allowed_spawn_models=eff_allowed,
             catalog_version=catalog_version,
         )
         z, yaw, pitch, roll, _sink = compute_prop_grounding_transform(

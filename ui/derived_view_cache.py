@@ -34,6 +34,7 @@ from core.analysis.sightlines import SightlineResult, analyze_sightlines
 from core.props import (
     PropPlacement,
     PropSettings,
+    filter_procedural_props_by_allowed_models,
     filter_props_after_sculpt,
     manual_prop_placements,
     propose_props,
@@ -122,6 +123,7 @@ def merge_prop_placements(
                 for structure in state.structures
             )
         )
+    zoned = filter_procedural_props_by_allowed_models(state, zoned)
     overrides = {item.source_id: item.replacement for item in state.generated_prop_overrides}
     promoted = tuple(_manual_to_placement(prop) for prop in overrides.values() if prop is not None)
     return (

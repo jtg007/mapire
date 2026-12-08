@@ -8,6 +8,8 @@ from numbers import Real
 
 from .errors import StateValidationError, ValidationIssue
 from .layout import (
+    ALLOWED_SPAWN_PROP_KINDS,
+    AllowedSpawnModels,
     Base,
     BuildPlot,
     EndpointKind,
@@ -507,6 +509,29 @@ def _validate_prop_category_models(models: object, issues: list[ValidationIssue]
                 )
 
 
+def _validate_allowed_spawn_models(models: object, issues: list[ValidationIssue]) -> None:
+    if not isinstance(models, AllowedSpawnModels):
+        issues.append(ValidationIssue("invalid_type", "allowed_spawn_models", "expected AllowedSpawnModels"))
+        return
+    for key in ALLOWED_SPAWN_PROP_KINDS:
+        entries = getattr(models, key)
+        if entries is None:
+            continue
+        path = f"allowed_spawn_models.{key}"
+        if not isinstance(entries, tuple):
+            issues.append(ValidationIssue("invalid_type", path, "expected None or a tuple of model identifiers"))
+            continue
+        for idx, entry in enumerate(entries):
+            if not _is_valid_prop_model_id(entry):
+                issues.append(
+                    ValidationIssue(
+                        "invalid_model_id",
+                        f"{path}[{idx}]",
+                        f"invalid or banned allowed spawn model {entry!r}",
+                    )
+                )
+
+
 def _validate_junctions(junctions: object, issues: list[ValidationIssue]) -> set[str]:
     ids: set[str] = set()
     if not isinstance(junctions, Sequence) or isinstance(junctions, (str, bytes)):
@@ -799,6 +824,7 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
             )
         )
     _validate_prop_category_models(state.prop_category_models, issues)
+    _validate_allowed_spawn_models(state.allowed_spawn_models, issues)
     if (
         isinstance(state.prop_catalog_version, bool)
         or not isinstance(state.prop_catalog_version, int)

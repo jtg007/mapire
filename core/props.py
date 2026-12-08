@@ -331,6 +331,22 @@ def _manual_placement(prop: ManualProp) -> PropPlacement:
     )
 
 
+def filter_procedural_props_by_allowed_models(
+    state: ProjectState,
+    placements: tuple[PropPlacement, ...],
+) -> tuple[PropPlacement, ...]:
+    """Drop procedural placements whose ``kind_id`` has 0 allowed spawn models; never touch manual props."""
+
+    disabled = state.allowed_spawn_models.disabled_kinds()
+    if not disabled or not placements:
+        return placements
+    return tuple(
+        placement
+        for placement in placements
+        if placement.zone == "manual" or placement.kind_id not in disabled
+    )
+
+
 def all_prop_placements(
     state: ProjectState,
     field: HeightField | None,
@@ -381,6 +397,7 @@ def all_prop_placements(
                 for structure in state.structures
             )
         )
+    auto = filter_procedural_props_by_allowed_models(state, auto)
     overrides = {item.source_id: item.replacement for item in state.generated_prop_overrides}
     promoted = tuple(_manual_placement(prop) for prop in overrides.values() if prop is not None)
     return (

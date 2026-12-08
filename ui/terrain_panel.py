@@ -71,6 +71,7 @@ from .minimap_dock import (
     MinimapPreviewWidget,
 )
 from .project_controller import ProjectController
+from .allowed_spawn_models_widget import AllowedSpawnModelsWidget
 from .prop_categories_dialog import PropCategoriesDialog, summarize_prop_category_models
 from .walkability_view import (
     fit_rect,
@@ -332,6 +333,7 @@ class TerrainSettingsPanel(QFrame):
         self.prop_categories_button.setToolTip(
             "Configure automatic static-prop model lists per category (Small Trees, Large Trees, Small Rocks, Large Rocks, Bushes)."
         )
+        self.allowed_spawn_models_widget = AllowedSpawnModelsWidget(self)
         self.wall_combo = QComboBox(self)
         for value in WallShape:
             self.wall_combo.addItem(value.value, value)
@@ -463,9 +465,10 @@ class TerrainSettingsPanel(QFrame):
                 row(form, field_labels[name], self.landscape_spins[name])
                 self._landscape_rows.append((name, form, self.landscape_spins[name]))
 
-        _frame, vegetation, _outer = section("VEGETATION & PROPS")
+        _frame, vegetation, veg_outer = section("VEGETATION & PROPS")
         landscape_rows(vegetation, VEGETATION_FIELDS)
         row(vegetation, "Prop models", self.prop_categories_button)
+        veg_outer.addWidget(self.allowed_spawn_models_widget)
 
         _frame, form, _outer = section("MAP & HEIGHT")
         self._map_form = form
@@ -540,6 +543,7 @@ class TerrainSettingsPanel(QFrame):
         self.default_height_variation_spin.editingFinished.connect(self._commit_default_height_variation)
         self.apply_variation_all_button.clicked.connect(self._apply_default_variation_to_all)
         self.prop_categories_button.clicked.connect(self.open_prop_categories_dialog)
+        self.allowed_spawn_models_widget.allowed_models_changed.connect(self.commit_allowed_spawn_models)
         self.ramp_slope_spin.editingFinished.connect(self._commit_terrain_settings)
         self.minimap_width_spin.editingFinished.connect(self._commit_minimap_settings)
         self.minimap_height_spin.editingFinished.connect(self._commit_minimap_settings)
@@ -651,6 +655,10 @@ class TerrainSettingsPanel(QFrame):
             widget.blockSignals(False)
         self.prop_categories_button.setText(
             f"Prop Models… ({summarize_prop_category_models(state.prop_category_models)})"
+        )
+        self.allowed_spawn_models_widget.set_state(
+            state.allowed_spawn_models,
+            self.controller.spawn_model_options_for_state(state),
         )
         self.heightmap_path_edit.setText(settings.heightmap_path or "")
         self.heightmap_range_checkbox.blockSignals(True)
@@ -992,6 +1000,19 @@ class TerrainSettingsPanel(QFrame):
 
     def set_game_dir_provider(self, provider) -> None:
         self._game_dir_provider = provider
+
+    def commit_allowed_spawn_models(self, models) -> bool:
+        """Persist per-map allowed generator prop models without invalidating terrain or manual props."""
+
+        state = self.controller.draft_state
+        if models == state.allowed_spawn_models:
+            return False
+        try:
+            self.controller.set_allowed_spawn_models(models)
+            return True
+        except (AttributeError, TypeError, ValueError) as error:
+            self._report_binding_error(str(error))
+            return False
 
     def open_prop_categories_dialog(self) -> bool:
         """Open the per-category automatic prop model dialog and commit via controller."""

@@ -7,6 +7,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from .layout import (
+    AllowedSpawnModels,
     Base,
     BuildPlot,
     GeneratedPropOverride,
@@ -119,6 +120,8 @@ class ProjectState:
     default_height_variation_hu: float = 0.0
     # Optional per-category automatic prop model overrides (outside generation_inputs).
     prop_category_models: PropCategoryModels = field(default_factory=PropCategoryModels)
+    # Per-map generator spawn allow-list per prop kind (outside generation_inputs; None = default, () = 0 props).
+    allowed_spawn_models: AllowedSpawnModels = field(default_factory=AllowedSpawnModels)
     # Immutable catalog slot-table version locking legacy variant -> model resolution across app updates.
     prop_catalog_version: int = CURRENT_PROP_CATALOG_VERSION
 

@@ -210,6 +210,7 @@ def can_use_sculpt_fast_path(
         or prev_state.generated_prop_overrides != new_state.generated_prop_overrides
         or prev_state.starter_building_overrides != new_state.starter_building_overrides
         or prev_state.prop_category_models != new_state.prop_category_models
+        or prev_state.allowed_spawn_models != new_state.allowed_spawn_models
     ):
         return False
     return replace(prev_state.terrain_settings, sculpt_strokes=()) == replace(

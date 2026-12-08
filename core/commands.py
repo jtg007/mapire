@@ -40,6 +40,7 @@ from .export_commands import (
 )
 from .layout_tuning_commands import (
     ApplyHeightVariationToAll,
+    SetAllowedSpawnModels,
     SetDefaultHeightVariation,
     SetPropCategoryModels,
     SetSymmetryMode,

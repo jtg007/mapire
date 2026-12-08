@@ -654,6 +654,89 @@ class PropCategoryModels:
         }
 
 
+ALLOWED_SPAWN_PROP_KINDS: tuple[str, ...] = (
+    "cliff_rock",
+    "rock_large",
+    "rock_medium",
+    "tree",
+    "tree_small",
+    "bush",
+)
+
+
+def _normalize_allowed_spawn_list(values: object) -> tuple[object, ...] | None:
+    if values is None:
+        return None
+    if not isinstance(values, (list, tuple)):
+        return values  # type: ignore[return-value]
+    normalized: list[object] = []
+    seen: set[str] = set()
+    for item in values:
+        if isinstance(item, str):
+            norm = normalize_prop_model_id(item)
+            if norm is None:
+                normalized.append("")
+            elif norm not in seen:
+                seen.add(norm)
+                normalized.append(norm)
+        else:
+            normalized.append(item)
+    return tuple(normalized)
+
+
+@dataclass(frozen=True)
+class AllowedSpawnModels:
+    """Per-map allow-list of prop models the procedural generator may spawn per kind.
+
+    Per-kind semantics:
+    - ``None``: unfiltered (inherit active biome defaults / ``prop_category_models``).
+    - ``()`` (empty tuple): explicitly disabled — generator spawns ``0`` props for this kind.
+    - Non-empty ``tuple[str, ...]``: generator selects exclusively from these model IDs/paths.
+    """
+
+    cliff_rock: tuple[str, ...] | None = None
+    rock_large: tuple[str, ...] | None = None
+    rock_medium: tuple[str, ...] | None = None
+    tree: tuple[str, ...] | None = None
+    tree_small: tuple[str, ...] | None = None
+    bush: tuple[str, ...] | None = None
+
+    def __post_init__(self) -> None:
+        for key in ALLOWED_SPAWN_PROP_KINDS:
+            value = getattr(self, key)
+            if isinstance(value, (list, tuple)):
+                object.__setattr__(self, key, _normalize_allowed_spawn_list(value))
+
+    def is_default(self) -> bool:
+        return all(getattr(self, key) is None for key in ALLOWED_SPAWN_PROP_KINDS)
+
+    def models_for_kind(self, kind_id: str) -> tuple[str, ...] | None:
+        if kind_id in ALLOWED_SPAWN_PROP_KINDS:
+            return getattr(self, kind_id)
+        return None
+
+    def is_kind_disabled(self, kind_id: str) -> bool:
+        entries = self.models_for_kind(kind_id)
+        return entries is not None and len(entries) == 0
+
+    def disabled_kinds(self) -> frozenset[str]:
+        return frozenset(key for key in ALLOWED_SPAWN_PROP_KINDS if self.is_kind_disabled(key))
+
+    def with_kind(self, kind_id: str, models: tuple[str, ...] | None) -> "AllowedSpawnModels":
+        if kind_id not in ALLOWED_SPAWN_PROP_KINDS:
+            return self
+        kwargs = {key: getattr(self, key) for key in ALLOWED_SPAWN_PROP_KINDS}
+        kwargs[kind_id] = None if models is None else tuple(models)
+        return AllowedSpawnModels(**kwargs)
+
+    def to_dict(self) -> dict[str, list[str]]:
+        return {
+            key: list(entries)
+            for key in ALLOWED_SPAWN_PROP_KINDS
+            if (entries := getattr(self, key)) is not None
+        }
+
+
 @dataclass(frozen=True)
 class Route:
     """A free-form ordered World-Space route geometry."""

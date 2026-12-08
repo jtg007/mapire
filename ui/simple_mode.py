@@ -61,6 +61,7 @@ from core.terrain_settings import TerrainSettings, TerrainVariation, WallShape
 
 from .branding import ui_icon
 from .inspector_ui import ScrubSlider, inspector_section as _inspector_section
+from .allowed_spawn_models_widget import AllowedSpawnModelsWidget
 from .prop_categories_dialog import summarize_prop_category_models
 from .terrain_panel import TerrainSettingsPanel
 
@@ -465,6 +466,8 @@ class SimpleTerrainPanel(QFrame):
             lbl.setToolTip(field.toolTip())
             props_form.addRow(lbl, field)
         props_layout.addLayout(props_form)
+        self.allowed_spawn_models_widget = AllowedSpawnModelsWidget(sec_props)
+        props_layout.addWidget(self.allowed_spawn_models_widget)
         root.addWidget(sec_props)
         self.vegetation_section = sec_props
 
@@ -615,6 +618,9 @@ class SimpleTerrainPanel(QFrame):
         self.default_variation_slider.sliderReleased.connect(self._commit_default_variation)
         self.apply_variation_all_button.clicked.connect(self._apply_default_variation_all)
         self.prop_categories_button.clicked.connect(self.settings_panel.open_prop_categories_dialog)
+        self.allowed_spawn_models_widget.allowed_models_changed.connect(
+            self.settings_panel.commit_allowed_spawn_models
+        )
         self.decoration_slider.valueChanged.connect(self._decoration_moved)
         self.decoration_slider.sliderReleased.connect(self._commit_decoration)
         for name, slider in self.amount_sliders.items():
@@ -666,6 +672,10 @@ class SimpleTerrainPanel(QFrame):
             self._show_default_variation(def_var)
             self.prop_categories_button.setText(
                 f"Prop Models… ({summarize_prop_category_models(state.prop_category_models)})"
+            )
+            self.allowed_spawn_models_widget.set_state(
+                state.allowed_spawn_models,
+                self.settings_panel.controller.spawn_model_options_for_state(state),
             )
             self.decoration_slider.setValue(round(settings.cover_density / DECORATION_STEP))
             self.decoration_slider.setEnabled(shaped)

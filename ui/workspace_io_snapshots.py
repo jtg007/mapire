@@ -124,6 +124,7 @@ def starter_export_key(
         state.generated_prop_overrides,
         state.starter_building_overrides,
         state.prop_category_models,
+        state.allowed_spawn_models,
         state.prop_zones,
         state.foliage_erase_strokes,
         state.structures,
@@ -157,6 +158,7 @@ def minimap_export_key(
         state.manual_props,
         state.generated_prop_overrides,
         state.starter_building_overrides,
+        state.allowed_spawn_models,
         state.prop_zones,
         state.foliage_erase_strokes,
         state.structures,
@@ -189,6 +191,7 @@ def rush_timing_key(
         state.junctions,
         state.routes,
         state.structures,
+        state.allowed_spawn_models,
         state.prop_zones,
         state.terrain_settings.walkability_brush_strokes,
     )

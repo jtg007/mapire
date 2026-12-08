@@ -45,6 +45,7 @@ from .prop_catalog import (
     maybe_promote_tree_cluster,
     prop_models_for_ecology,
     resolve_prop_model,
+    resolve_prop_model_or_none,
 )
 from .skybox_3d import SKYBOX_CARD_MODELS, SKYBOX_SCALE, SKYBOX_TREE_MODELS, skybox_material_for
 from .skybox_assets import cache_dir_for
@@ -795,6 +796,7 @@ def resolve_prop_instances(
     ecology = resolve_ecology_key(state, profile)
     catalog = prop_models_for_ecology(ecology)
     category_models = state.prop_category_models
+    allowed_models = state.allowed_spawn_models
     step = 96.0
     half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
     instances: list[PropInstance] = []
@@ -803,17 +805,27 @@ def resolve_prop_instances(
         decoded_path, decoded_id = decode_prop_model_ref(raw_model_path)
         explicit_id = getattr(prop, "model_id", None) or decoded_id
         explicit_model = decoded_path or explicit_id
-        if not explicit_model and prop.kind_id not in catalog and not category_models.models_for_kind(prop.kind_id):
+        is_manual = isinstance(prop, ManualProp) or getattr(prop, "zone", None) == "manual"
+        eff_allowed = None if is_manual else allowed_models
+        if (
+            not explicit_model
+            and prop.kind_id not in catalog
+            and not category_models.models_for_kind(prop.kind_id)
+            and not (eff_allowed is not None and eff_allowed.models_for_kind(prop.kind_id))
+        ):
             continue
-        entry = resolve_prop_model(
+        entry = resolve_prop_model_or_none(
             prop.kind_id,
             prop.variant,
             ecology=ecology,
             model_path=decoded_path,
             model_id=explicit_id,
             category_models=category_models,
+            allowed_spawn_models=eff_allowed,
             catalog_version=state.prop_catalog_version,
         )
+        if entry is None:
+            continue
         px_clamped = max(-half_w, min(half_w, float(prop.x)))
         py_clamped = max(-half_h, min(half_h, float(prop.y)))
         ground = field.sample_world(px_clamped, py_clamped)
@@ -835,10 +847,10 @@ def resolve_prop_instances(
             ecology=ecology,
             explicit_model=explicit_model,
             category_models=category_models,
+            allowed_spawn_models=eff_allowed,
             catalog_version=state.prop_catalog_version,
         )
         footprint = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
-        is_manual = isinstance(prop, ManualProp) or getattr(prop, "zone", None) == "manual"
         z, yaw, pitch, roll, _sink = compute_prop_grounding_transform(
             prop.kind_id,
             prop.variant,

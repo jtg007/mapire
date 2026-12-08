@@ -10,7 +10,7 @@ import math
 from numbers import Real
 
 from .errors import StateValidationError, ValidationIssue
-from .layout import Faction, PropCategoryModels, SymmetryMode
+from .layout import AllowedSpawnModels, Faction, PropCategoryModels, SymmetryMode
 from .project_state import ProjectState, generation_inputs
 from .validation import ensure_valid
 
@@ -113,6 +113,21 @@ class SetPropCategoryModels:
 
 
 @dataclass(frozen=True)
+class SetAllowedSpawnModels:
+    """Set per-map allowed generator prop models without invalidating terrain, routes, zones, or manual props."""
+
+    models: AllowedSpawnModels
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not isinstance(self.models, AllowedSpawnModels):
+            raise _invalid("allowed_spawn_models", "invalid_type", "expected AllowedSpawnModels")
+        if state.allowed_spawn_models == self.models:
+            return state
+        return ensure_valid(replace(state, allowed_spawn_models=self.models))
+
+
+@dataclass(frozen=True)
 class UpdateBuildPlot:
     """Atomically update radius and/or faction ownership of one build plot."""
 
@@ -151,6 +166,7 @@ class UpdateBuildPlot:
 
 __all__ = [
     "ApplyHeightVariationToAll",
+    "SetAllowedSpawnModels",
     "SetDefaultHeightVariation",
     "SetPropCategoryModels",
     "SetSymmetryMode",

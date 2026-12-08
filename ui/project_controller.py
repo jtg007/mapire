@@ -28,6 +28,7 @@ from core import (
     AddSculptStrokes,
     AddTexturePaintStrokes,
     AddWalkabilityBrushStrokes,
+    AllowedSpawnModels,
     ApplyHeightVariationToAll,
     Base,
     BuildPlot,
@@ -120,6 +121,7 @@ from core import (
     SetMapConfig,
     SetMapDimensions,
     SetExportGeometrySettings,
+    SetAllowedSpawnModels,
     SetPropCategoryModels,
     SetSkybox3DSettings,
     SetMinimapSettings,
@@ -917,6 +919,25 @@ class ProjectController:
         """Persist per-category automatic prop model overrides without invalidating terrain."""
 
         return self.execute(SetPropCategoryModels(models))
+
+    def set_allowed_spawn_models(self, models: AllowedSpawnModels) -> ProjectState:
+        """Persist per-map allowed generator prop models without invalidating terrain, routes, zones, or manual props."""
+
+        return self.execute(SetAllowedSpawnModels(models))
+
+    @staticmethod
+    def spawn_model_options_for_state(state: ProjectState) -> dict[str, tuple[tuple[str, str], ...]]:
+        """Return ``{kind_id: ((model_id, label), ...)}`` for the Allowed Spawn Models UI facade."""
+
+        from core.terrain.archetypes import landscape_profile
+        from source.prop_catalog import spawn_model_catalog_for_ecology
+
+        style = state.terrain_settings.style
+        ecology = str(landscape_profile(style).ecology) if isinstance(style, TerrainStyle) else "temperate_canyon"
+        return spawn_model_catalog_for_ecology(
+            ecology,
+            category_models=state.prop_category_models,
+        )
 
     def set_skybox_3d_settings(
         self,
