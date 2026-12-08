@@ -171,11 +171,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "v${{ steps.meta.outputs.version }}"
-          gh release view $tag 2>$null
+          $ErrorActionPreference = "Continue"
+          gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Deleting existing release $tag so it is recreated with the current publish timestamp..."
             gh release delete $tag --yes --cleanup-tag
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "No existing release $tag yet; proceeding to publish fresh release."
           }
+          exit 0
 
       - name: Publish GitHub Release automatically on main/master or version tags
         if: >-
