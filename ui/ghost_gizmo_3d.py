@@ -13,7 +13,7 @@ Pure Python + NumPy (zero Qt, OpenGL, ``source.*``, ``srctools``, or ``tools`` i
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 import math
 from typing import Any
@@ -55,6 +55,52 @@ _NF_ACCENT_RGB: tuple[float, float, float] = (1.0, 0.52, 0.45)
 _SELECT_TEAL_RGB: tuple[float, float, float] = (0.36, 0.96, 0.86)
 _MIRROR_TEAL_RGB: tuple[float, float, float] = (0.28, 0.72, 0.78)
 _YAW_ARROW_RGB: tuple[float, float, float] = (1.0, 0.86, 0.30)
+_PROP_GHOST_RGB: tuple[float, float, float] = (0.36, 0.92, 0.56)
+
+# Fallback (length, width, height) in HU when a StudioMDL mesh is still loading or game_dir is unset.
+PROP_FALLBACK_BOX_DIMS_HU: dict[str, tuple[float, float, float]] = {
+    "tree": (190.0, 190.0, 420.0),
+    "tree_small": (128.0, 128.0, 260.0),
+    "cliff_rock": (360.0, 280.0, 320.0),
+    "rock_large": (220.0, 200.0, 180.0),
+    "rock_medium": (112.0, 104.0, 88.0),
+    "bush": (96.0, 96.0, 72.0),
+}
+
+
+def prop_ghost_box_dims(
+    kind_id: str,
+    bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
+    *,
+    fallback_radius_hu: float = 140.0,
+) -> tuple[float, float, float]:
+    """Return ``(half_length_hu, half_width_hu, height_hu)`` from MDL bounds or per-kind fallback."""
+
+    if bounds is not None:
+        bmin, bmax = bounds
+        hl = max(24.0, (float(bmax[0]) - float(bmin[0])) * 0.5)
+        hw = max(24.0, (float(bmax[1]) - float(bmin[1])) * 0.5)
+        h = max(48.0, float(bmax[2]) - float(bmin[2]))
+        return hl, hw, h
+    dims = PROP_FALLBACK_BOX_DIMS_HU.get(kind_id)
+    if dims is not None:
+        return dims[0] * 0.5, dims[1] * 0.5, dims[2]
+    r = max(48.0, float(fallback_radius_hu))
+    return r, r, max(120.0, r * 1.4)
+
+
+def group_ghosts_for_render(
+    ghosts: Sequence[GhostInstance3D],
+) -> tuple[tuple[float, tuple[float, float, float], dict[str, list[GhostInstance3D]]], ...]:
+    """Group active ghosts by ``(alpha, tint_rgb)`` and ``model_path`` for zero-alloc GPU draws."""
+
+    buckets: dict[tuple[float, tuple[float, float, float]], dict[str, list[GhostInstance3D]]] = {}
+    for g in ghosts:
+        if not g.model_path:
+            continue
+        style_key = (round(float(g.alpha), 3), g.tint_rgb)
+        buckets.setdefault(style_key, {}).setdefault(g.model_path, []).append(g)
+    return tuple((alpha, tint, groups) for (alpha, tint), groups in buckets.items())
 
 
 @dataclass(frozen=True)
@@ -444,24 +490,31 @@ def build_prop_placement_ghosts(
     height_hu: float = 180.0,
     scale: float = 1.0,
     skin: int = 0,
-    tint_rgb: tuple[float, float, float] = (0.36, 0.92, 0.56),
+    tint_rgb: tuple[float, float, float] = _PROP_GHOST_RGB,
+    grounding_fn: Callable[[float, float, float], tuple[float, float, float, float]] | None = None,
 ) -> tuple[GhostInstance3D, ...]:
     """Compute grounded primary + symmetric ``GhostInstance3D`` poses for live 3D prop placement (AP 11)."""
 
-    yaw = float(yaw_degrees) % 360.0
-    gz = _sample_z_clamped(field, world_xy.x, world_xy.y)
+    def _pose(px: float, py: float, raw_yaw: float) -> tuple[float, float, float, float]:
+        if grounding_fn is not None:
+            return grounding_fn(px, py, raw_yaw)
+        return _sample_z_clamped(field, px, py) + float(z_offset_hu), float(raw_yaw) % 360.0, 0.0, 0.0
+
+    pz, pyaw, ppitch, proll = _pose(float(world_xy.x), float(world_xy.y), float(yaw_degrees) % 360.0)
     ghosts = [GhostInstance3D(
-        model_path=model_path, x=float(world_xy.x), y=float(world_xy.y), z=gz + float(z_offset_hu),
-        yaw_degrees=yaw, scale=float(scale), skin=int(skin), tint_rgb=tint_rgb, alpha=0.56,
+        model_path=model_path, x=float(world_xy.x), y=float(world_xy.y), z=pz,
+        yaw_degrees=pyaw, scale=float(scale), pitch_degrees=ppitch, roll_degrees=proll,
+        skin=int(skin), tint_rgb=tint_rgb, alpha=0.56,
         half_length_hu=float(half_length_hu), half_width_hu=float(half_width_hu), height_hu=float(height_hu),
         is_symmetry_mirror=False, show_yaw_arrow=True,
     )]
     dim = (tint_rgb[0] * 0.78, tint_rgb[1] * 0.78, tint_rgb[2] * 0.78)
-    for mp, myaw in symmetric_transforms(world_xy, yaw, symmetry_mode):
-        mgz = _sample_z_clamped(field, mp.x, mp.y)
+    for mp, myaw in symmetric_transforms(world_xy, float(yaw_degrees) % 360.0, symmetry_mode):
+        mz, m_yaw, mpitch, mroll = _pose(float(mp.x), float(mp.y), myaw)
         ghosts.append(GhostInstance3D(
-            model_path=model_path, x=float(mp.x), y=float(mp.y), z=mgz + float(z_offset_hu),
-            yaw_degrees=myaw, scale=float(scale), skin=int(skin), tint_rgb=dim, alpha=0.45,
+            model_path=model_path, x=float(mp.x), y=float(mp.y), z=mz,
+            yaw_degrees=m_yaw, scale=float(scale), pitch_degrees=mpitch, roll_degrees=mroll,
+            skin=int(skin), tint_rgb=dim, alpha=0.45,
             half_length_hu=float(half_length_hu), half_width_hu=float(half_width_hu), height_hu=float(height_hu),
             is_symmetry_mirror=True, show_yaw_arrow=True,
         ))
@@ -521,6 +574,54 @@ class GhostGizmoController3D:
         partner = self._starter_by_id.get(starter_building_id(other_fac, box.kind))
         return partner.model_path if partner is not None else box.model_path
 
+    def _build_prop_ghosts_overlay(
+        self,
+        viewport: Any,
+        field: HeightField,
+        target_xy: Point2D,
+        *,
+        kind_id: str,
+        variant: int,
+        yaw_degrees: float,
+        z_offset_hu: float,
+        model_path: str | None,
+        symmetry_mode: SymmetryMode,
+        tint_rgb: tuple[float, float, float] = _PROP_GHOST_RGB,
+        line_thickness_hu: float = 7.0,
+    ) -> ColoredMesh | None:
+        """Populate active StudioMDL prop ghosts; return wireframe BBox only while mesh is unavailable."""
+
+        ctx = viewport._ghost_prefetcher.resolve_ghost_context(
+            viewport.controller.draft_state,
+            field,
+            viewport.canvas._game_dir,
+            viewport.canvas,
+            kind_id=kind_id,
+            variant=variant,
+            z_offset_hu=z_offset_hu,
+            model_path=model_path,
+        )
+        hl, hw, h = prop_ghost_box_dims(kind_id, ctx.bounds, fallback_radius_hu=ctx.footprint_radius_hu)
+        ghosts = build_prop_placement_ghosts(
+            ctx.model_path,
+            target_xy,
+            yaw_degrees,
+            z_offset_hu,
+            field,
+            symmetry_mode=symmetry_mode,
+            half_length_hu=hl,
+            half_width_hu=hw,
+            height_hu=h,
+            skin=ctx.skin,
+            tint_rgb=tint_rgb,
+            grounding_fn=ctx.grounding_fn,
+        )
+        self._active_ghosts = ghosts
+        if ctx.mesh_ready:
+            return None
+        viewport._ghost_prefetcher.request_prefetch(viewport.canvas._game_dir, ctx.model_path, ctx.skin)
+        return build_obb_wireframe_mesh(ghosts, line_thickness_hu=line_thickness_hu)
+
     def build_drag_overlay(
         self,
         viewport: Any,
@@ -546,15 +647,25 @@ class GhostGizmoController3D:
             self._active_ghosts = ghosts
             return build_obb_wireframe_mesh(ghosts, line_thickness_hu=9.0)
         if sel.kind is SelectionKind.PROP:
-            yaw_opt = None
             try:
                 prop = viewport.controller.prop(sel.object_id)
-                radius = max(180.0, viewport._PROP_RADIUS[prop.kind_id] * 1.2)
-                yaw_opt = prop.yaw_degrees
             except StopIteration:
-                radius = 180.0
-            ring = (dest_xy.x, dest_xy.y, radius, (0.42, 0.92, 0.84), yaw_opt)
-            return build_brush_ring_mesh(field, (ring,), z_scale=viewport.canvas.z_scale)
+                return build_brush_ring_mesh(
+                    field, ((dest_xy.x, dest_xy.y, 180.0, (0.42, 0.92, 0.84)),), z_scale=viewport.canvas.z_scale
+                )
+            return self._build_prop_ghosts_overlay(
+                viewport,
+                field,
+                dest_xy,
+                kind_id=prop.kind_id,
+                variant=prop.variant,
+                yaw_degrees=prop.yaw_degrees,
+                z_offset_hu=prop.z_offset_hu,
+                model_path=getattr(prop, "model_path", None),
+                symmetry_mode=SymmetryMode.OFF,
+                tint_rgb=(0.42, 0.92, 0.84),
+                line_thickness_hu=7.5,
+            )
         if sel.kind is SelectionKind.STRUCTURE:
             try:
                 st_item = viewport.controller.structure(sel.object_id)
@@ -662,12 +773,19 @@ class GhostGizmoController3D:
                     symmetry_mode=viewport.symmetry_mode,
                     z_scale=viewport.canvas.z_scale,
                 )
-            r = max(140.0, viewport._PROP_RADIUS.get(viewport.tool_options_bar.prop_kind_id, 140.0))
-            yaw = viewport.tool_options_bar.prop_yaw_degrees
-            rings = [(snapped.x, snapped.y, r, (0.36, 0.88, 0.48), yaw)]
-            for mp, m_yaw in symmetric_transforms(snapped, yaw, viewport.symmetry_mode):
-                rings.append((mp.x, mp.y, r, (0.26, 0.68, 0.36), m_yaw))
-            return True, build_brush_ring_mesh(field, tuple(rings), z_scale=viewport.canvas.z_scale)
+            return True, self._build_prop_ghosts_overlay(
+                viewport,
+                field,
+                snapped,
+                kind_id=viewport.tool_options_bar.prop_kind_id,
+                variant=viewport.tool_options_bar.prop_variant,
+                yaw_degrees=viewport.tool_options_bar.prop_yaw_degrees,
+                z_offset_hu=viewport.tool_options_bar.prop_z_offset_hu,
+                model_path=viewport.tool_options_bar.prop_model_path,
+                symmetry_mode=viewport.symmetry_mode,
+                tint_rgb=_PROP_GHOST_RGB,
+                line_thickness_hu=7.0,
+            )
 
         if tool is EditorTool.STRUCTURE:
             primary = create_structure(
@@ -839,11 +957,14 @@ class GhostGizmoController3D:
 __all__ = [
     "GhostGizmoController3D",
     "GhostInstance3D",
+    "PROP_FALLBACK_BOX_DIMS_HU",
     "PickableBox3D",
     "build_obb_wireframe_mesh",
     "build_prop_placement_ghosts",
     "build_starter_drag_ghosts",
     "build_starter_scale_boxes_mesh",
+    "group_ghosts_for_render",
     "pick_box_ray",
+    "prop_ghost_box_dims",
     "starter_boxes_from_records",
 ]

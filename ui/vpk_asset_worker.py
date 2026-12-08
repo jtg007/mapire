@@ -10,16 +10,28 @@ Never touches ``EditorSession``, ``QWidget``, ``QPixmap``, ``QIcon``, or OpenGL 
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
+from typing import Any
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
+from core import HeightField, ProjectState
+from core.props import PROP_KINDS
 from source.material_catalog import MaterialCatalog, MaterialCatalogEntry, MaterialCatalogError
 from source.material_thumbnails import MaterialThumbnailCache
 from source.mdl_read import ParsedModel, game_model_library
-from source.prop_catalog import AuditedPropEntry, discover_vpk_static_props
+from source.preview_assets import resolve_ecology_key
+from source.prop_catalog import (
+    AuditedPropEntry,
+    compute_prop_grounding_transform,
+    discover_vpk_static_props,
+    resolve_prop_model,
+)
+
+_PROP_FOOTPRINT_BY_KIND: dict[str, float] = {kind.kind_id: float(kind.footprint_radius_hu) for kind in PROP_KINDS}
 
 
 @dataclass(frozen=True)
@@ -218,14 +230,349 @@ class MaterialCatalogWorker(QObject):
             self.finished.emit()
 
 
+@dataclass(frozen=True)
+class PropGhostModelSpec:
+    """In-memory resolved StudioMDL target for a manual prop placement ghost (0 disk I/O)."""
+
+    model_path: str
+    skin: int
+    entry_z_offset_hu: float
+    footprint_radius_hu: float
+
+
+@dataclass(frozen=True)
+class PropGhostContext:
+    """Resolved ghost metadata + grounding callback + GPU cache readiness (0 main-thread disk I/O)."""
+
+    model_path: str
+    skin: int
+    footprint_radius_hu: float
+    mesh_ready: bool
+    bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None
+    grounding_fn: Callable[[float, float, float], tuple[float, float, float, float]]
+
+
+def _norm_mdl_path(model_path: str | None) -> str:
+    return (model_path or "").strip().replace("\\", "/").lstrip("/").lower()
+
+
+def resolve_prop_ghost_spec(
+    state: ProjectState,
+    kind_id: str,
+    variant: int = 0,
+    model_path: str | None = None,
+) -> PropGhostModelSpec:
+    """Resolve the exact StudioMDL path, skin, and catalog Z-offset matching VMF export (0 disk I/O)."""
+
+    ecology = resolve_ecology_key(state)
+    safe_kind = kind_id if kind_id in _PROP_FOOTPRINT_BY_KIND else "tree"
+    entry = resolve_prop_model(
+        safe_kind,
+        int(variant),
+        ecology=ecology,
+        model_path=model_path,
+        category_models=state.prop_category_models,
+    )
+    return PropGhostModelSpec(
+        model_path=_norm_mdl_path(entry.model),
+        skin=max(0, int(entry.skin)),
+        entry_z_offset_hu=float(entry.z_offset_hu),
+        footprint_radius_hu=float(_PROP_FOOTPRINT_BY_KIND.get(kind_id, 140.0)),
+    )
+
+
+def resolve_prop_ghost_grounding(
+    field: HeightField,
+    kind_id: str,
+    variant: int,
+    yaw_degrees: float,
+    z_offset_hu: float,
+    entry_z_offset_hu: float,
+    footprint_hu: float,
+    x: float,
+    y: float,
+) -> tuple[float, float, float, float]:
+    """Compute grounded ``(z, yaw, pitch, roll)`` matching ``source.preview_assets.resolve_prop_instances``."""
+
+    step = 96.0
+    half_w, half_h = field.world_width_hu * 0.5, field.world_height_hu * 0.5
+    px = max(-half_w, min(half_w, float(x)))
+    py = max(-half_h, min(half_h, float(y)))
+    ground = float(field.sample_world(px, py))
+    x0, x1 = max(-half_w, px - step), min(half_w, px + step)
+    y0, y1 = max(-half_h, py - step), min(half_h, py + step)
+    gx = (float(field.sample_world(x1, py)) - float(field.sample_world(x0, py))) / max(x1 - x0, 1.0)
+    gy = (float(field.sample_world(px, y1)) - float(field.sample_world(px, y0))) / max(y1 - y0, 1.0)
+    z, yaw, pitch, roll, _sink = compute_prop_grounding_transform(
+        kind_id,
+        int(variant),
+        float(yaw_degrees),
+        float(z_offset_hu),
+        float(entry_z_offset_hu),
+        ground,
+        gx,
+        gy,
+        is_manual=True,
+        footprint_hu=float(footprint_hu),
+    )
+    return float(z), float(yaw), float(pitch), float(roll)
+
+
+class VpkGhostModelPrefetcher(QObject):
+    """Cancellable background prefetcher for 3D StudioMDL placement ghosts (AP 11, 0 main-thread I/O).
+
+    Wraps :class:`VpkModelPreviewWorker` with an in-memory decoded cache and latest-wins
+    ``QThread`` coalescing so ``mouseMoveEvent`` and hover overlays never touch VPKs or disk.
+    """
+
+    model_ready = Signal(str, int, object)  # (norm_model_path, skin, ParsedModel | None)
+
+    def __init__(self, parent: QObject | None = None, *, max_texture_px: int = 512) -> None:
+        super().__init__(parent)
+        self._max_texture_px = max(64, int(max_texture_px))
+        self._job_id: int = 0
+        self._closing: bool = False
+        self._worker: VpkModelPreviewWorker | None = None
+        self._thread: QThread | None = None
+        self._inflight_key: tuple[str, str, int] | None = None
+        self._pending_request: VpkModelPreviewRequest | None = None
+        self._cache: dict[tuple[str, str, int], ParsedModel | None] = {}
+
+    @staticmethod
+    def _cache_key(game_dir: Path, model_path: str, skin: int) -> tuple[str, str, int]:
+        return (str(Path(game_dir).resolve()), _norm_mdl_path(model_path), max(0, int(skin)))
+
+    def cached_entry(
+        self,
+        game_dir: Path | None,
+        model_path: str | None,
+        skin: int = 0,
+    ) -> tuple[bool, ParsedModel | None]:
+        """Return ``(is_known, parsed_model)`` from RAM cache without touching disk."""
+
+        if game_dir is None or not model_path:
+            return False, None
+        key = self._cache_key(game_dir, model_path, skin)
+        if key in self._cache:
+            return True, self._cache[key]
+        return False, None
+
+    def cached_bounds(
+        self,
+        game_dir: Path | None,
+        model_path: str | None,
+        skin: int = 0,
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+        known, parsed = self.cached_entry(game_dir, model_path, skin)
+        if known and parsed is not None:
+            return parsed.bounds_min, parsed.bounds_max
+        return None
+
+    def request_prefetch(
+        self,
+        game_dir: Path | None,
+        model_path: str | None,
+        skin: int = 0,
+    ) -> bool:
+        """Schedule asynchronous StudioMDL decoding for ``(model_path, skin)`` if not yet cached.
+
+        Returns ``True`` when a new background decode was started or queued, ``False`` otherwise.
+        """
+
+        if self._closing or game_dir is None or not model_path:
+            return False
+        norm = _norm_mdl_path(model_path)
+        skin_i = max(0, int(skin))
+        key = self._cache_key(game_dir, norm, skin_i)
+        if key in self._cache or key == self._inflight_key:
+            return False
+        if self._pending_request is not None:
+            pend_key = self._cache_key(
+                self._pending_request.game_dir,
+                self._pending_request.model_path,
+                self._pending_request.skin,
+            )
+            if pend_key == key:
+                return False
+        self._job_id += 1
+        req = VpkModelPreviewRequest(
+            job_id=self._job_id,
+            game_dir=Path(game_dir).resolve(),
+            model_path=norm,
+            skin=skin_i,
+            max_texture_px=self._max_texture_px,
+            cancel_event=Event(),
+        )
+        if self._thread is not None:
+            if self._worker is not None:
+                self._worker.cancel()
+            self._pending_request = req
+            return True
+        self._start_worker(req)
+        return True
+
+    def prefetch_prop_ghost(
+        self,
+        state: ProjectState,
+        game_dir: Path | None,
+        canvas: Any,
+        *,
+        kind_id: str,
+        variant: int,
+        model_path: str | None = None,
+    ) -> bool:
+        """Resolve and asynchronously prefetch the StudioMDL mesh for a prop placement tool (0 main-thread I/O)."""
+
+        if game_dir is None:
+            return False
+        spec = resolve_prop_ghost_spec(state, kind_id, variant, model_path=model_path)
+        if canvas is not None and canvas.has_cached_prop_model(spec.model_path, spec.skin):
+            return False
+        known, cached_parsed = self.cached_entry(game_dir, spec.model_path, spec.skin)
+        if known:
+            if cached_parsed is not None and canvas is not None:
+                canvas.stage_parsed_prop_model(spec.model_path, cached_parsed, skin=spec.skin)
+            return False
+        return self.request_prefetch(game_dir, spec.model_path, spec.skin)
+
+    def prefetch_for_viewport(self, viewport: Any) -> bool:
+        """Prefetch the active prop placement StudioMDL mesh when ``viewport`` is in Prop Place mode."""
+
+        if getattr(viewport.current_tool, "name", None) != "PROP":
+            return False
+        bar = viewport.tool_options_bar
+        if getattr(bar.prop_tool_mode, "name", None) != "PLACE":
+            return False
+        return self.prefetch_prop_ghost(
+            viewport.controller.draft_state,
+            viewport.canvas._game_dir,
+            viewport.canvas,
+            kind_id=bar.prop_kind_id,
+            variant=bar.prop_variant,
+            model_path=bar.prop_model_path,
+        )
+
+    def apply_ready_to_viewport(self, viewport: Any, model_path: str, skin: int, parsed: ParsedModel | None) -> None:
+        """Stage a finished background StudioMDL model on the viewport canvas and refresh active ghosts."""
+
+        viewport.canvas.stage_parsed_prop_model(model_path, parsed, skin=skin)
+        if getattr(viewport.current_tool, "name", None) == "PROP" or viewport._drag_selection is not None:
+            viewport._refresh_tool_overlay()
+
+    def resolve_ghost_context(
+        self,
+        state: ProjectState,
+        field: HeightField,
+        game_dir: Path | None,
+        canvas: Any,
+        *,
+        kind_id: str,
+        variant: int,
+        z_offset_hu: float,
+        model_path: str | None = None,
+    ) -> PropGhostContext:
+        """Resolve ghost model, exact grounding callback, bounds, and GPU cache readiness (0 disk I/O)."""
+
+        spec = resolve_prop_ghost_spec(state, kind_id, variant, model_path=model_path)
+        mesh_ready = False
+        bounds: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None
+        if game_dir is not None and canvas is not None:
+            mesh_ready = bool(canvas.has_cached_prop_model(spec.model_path, spec.skin))
+            bounds = canvas.cached_prop_model_bounds(spec.model_path, spec.skin)
+            if not mesh_ready:
+                known, cached_parsed = self.cached_entry(game_dir, spec.model_path, spec.skin)
+                if known and cached_parsed is not None:
+                    canvas.stage_parsed_prop_model(spec.model_path, cached_parsed, skin=spec.skin)
+                    mesh_ready = True
+                    bounds = (cached_parsed.bounds_min, cached_parsed.bounds_max)
+                elif bounds is None:
+                    bounds = self.cached_bounds(game_dir, spec.model_path, spec.skin)
+
+        def _ground(x: float, y: float, yaw_deg: float) -> tuple[float, float, float, float]:
+            return resolve_prop_ghost_grounding(
+                field,
+                kind_id,
+                variant,
+                yaw_deg,
+                z_offset_hu,
+                spec.entry_z_offset_hu,
+                spec.footprint_radius_hu,
+                x,
+                y,
+            )
+
+        return PropGhostContext(
+            model_path=spec.model_path,
+            skin=spec.skin,
+            footprint_radius_hu=spec.footprint_radius_hu,
+            mesh_ready=mesh_ready,
+            bounds=bounds,
+            grounding_fn=_ground,
+        )
+
+    def _start_worker(self, req: VpkModelPreviewRequest) -> None:
+        worker = VpkModelPreviewWorker(req)
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        worker.completed.connect(self._on_completed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._on_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run)
+        self._worker = worker
+        self._thread = thread
+        self._inflight_key = self._cache_key(req.game_dir, req.model_path, req.skin)
+        thread.start()
+
+    @Slot(object)
+    def _on_completed(self, result: VpkModelPreviewResult) -> None:
+        if self._closing:
+            return
+        req = result.request
+        key = self._cache_key(req.game_dir, req.model_path, req.skin)
+        self._cache[key] = result.parsed_model
+        self.model_ready.emit(req.model_path, req.skin, result.parsed_model)
+
+    @Slot()
+    def _on_finished(self) -> None:
+        thread = self._thread
+        self._worker = None
+        self._thread = None
+        self._inflight_key = None
+        if thread is not None and isinstance(thread, QThread):
+            thread.deleteLater()
+        next_req = self._pending_request
+        self._pending_request = None
+        if not self._closing and next_req is not None:
+            self._start_worker(next_req)
+
+    def shutdown(self) -> None:
+        """Cancel any active prefetch and wait cleanly for the worker thread to exit."""
+
+        self._closing = True
+        self._pending_request = None
+        if self._worker is not None:
+            self._worker.cancel()
+        if self._thread is not None:
+            self._thread.quit()
+            self._thread.wait(1500)
+            self._thread = None
+        self._worker = None
+        self._inflight_key = None
+
+
 __all__ = [
     "MaterialCatalogLoadRequest",
     "MaterialCatalogLoadResult",
     "MaterialCatalogWorker",
+    "PropGhostContext",
+    "PropGhostModelSpec",
+    "VpkGhostModelPrefetcher",
     "VpkModelPreviewRequest",
     "VpkModelPreviewResult",
     "VpkModelPreviewWorker",
     "VpkStaticPropScanRequest",
     "VpkStaticPropScanResult",
     "VpkStaticPropScanWorker",
+    "resolve_prop_ghost_grounding",
+    "resolve_prop_ghost_spec",
 ]

@@ -254,10 +254,11 @@ from .mesh_3d import (
     build_textured_horizon_mesh,
     build_water_mesh,
 )
-from .ghost_gizmo_3d import GhostGizmoController3D, build_starter_scale_boxes_mesh
+from .ghost_gizmo_3d import GhostGizmoController3D, build_starter_scale_boxes_mesh, group_ghosts_for_render
 from .pad_gizmo_3d import PAD_GIZMO_KINDS, PadGizmoController3D, tool_pad_preview_spec
 from .project_controller import ProjectController
 from .tools import EditorTool, Selection, SelectionKind
+from .vpk_asset_worker import VpkGhostModelPrefetcher
 from .walkability_view import heightfield_walkability_rgba, walkability_overlay_rgba
 
 
@@ -644,6 +645,9 @@ class _GLCanvas3D(QWidget):
         """Upload/clear transient 3D brush rings, route draft ribbons, or sightline beams."""
 
         if mesh is None:
+            if "tool_overlay" not in self._pending_colored and self._layer_vbos.get("tool_overlay", (None, 0))[1] == 0:
+                self.update()
+                return
             mesh = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
         self._pending_colored["tool_overlay"] = mesh
         self.update()
@@ -677,6 +681,20 @@ class _GLCanvas3D(QWidget):
         self._game_dir = Path(game_dir).resolve() if game_dir is not None else None
         self._model_lib = None
         self._loaded_sky_key = None
+        self._prop_cache.clear_staged()
+
+    def _active_prop_scope(self) -> str:
+        return (getattr(self._vmf_model_library, "scope_id", "") or "") if (self._scene_backend is not None and self._vmf_model_library is not None) else ""
+
+    def has_cached_prop_model(self, model_path: str | None, skin: int = 0) -> bool:
+        return bool(model_path and (self._game_dir is not None or self._vmf_model_library is not None) and self._prop_cache.has_model(model_path, scope=self._active_prop_scope(), skin=skin))
+
+    def cached_prop_model_bounds(self, model_path: str | None, skin: int = 0):
+        return self._prop_cache.get_cached_bounds(model_path, scope=self._active_prop_scope(), skin=skin) if model_path else None
+
+    def stage_parsed_prop_model(self, model_path: str, parsed, *, skin: int = 0) -> None:
+        self._prop_cache.stage_parsed_model(model_path, parsed, scope=self._active_prop_scope(), skin=skin)
+        self.update()
 
     def _get_model_library(self) -> GameModelLibrary | ScopedModelLibrary | None:
         if self._scene_backend is not None and self._vmf_model_library is not None:
@@ -2392,9 +2410,10 @@ class _GLCanvas3D(QWidget):
 
         if self._prop_prog is None or not groups:
             return False
-        lib = self._get_model_library()
-        if lib is None:
+        lib = None if cache_only else self._get_model_library()
+        if (self._game_dir is None and self._vmf_model_library is None) if cache_only else (lib is None):
             return False
+        scope = self._active_prop_scope() if cache_only else (getattr(lib, "scope_id", "") or "")
 
         prog = self._prop_prog
         prog.bind()
@@ -2472,7 +2491,7 @@ class _GLCanvas3D(QWidget):
                 by_skin.setdefault(int(inst.skin), []).append(inst)
             for skin_idx, skin_instances in by_skin.items():
                 gl_model = (
-                    self._prop_cache.get_cached(model_path, lib, skin=skin_idx)
+                    self._prop_cache.get_cached_by_scope(model_path, scope=scope, skin=skin_idx)
                     if cache_only
                     else self._prop_cache.get_or_upload(model_path, lib, skin=skin_idx)
                 )
@@ -2481,7 +2500,7 @@ class _GLCanvas3D(QWidget):
                 drew_any = True
                 inst_entry = (
                     self._prop_instance_cache.get_or_upload(groups, model_path, skin_idx, skin_instances)
-                    if can_instance and len(skin_instances) > 1
+                    if can_instance and not is_ghost and len(skin_instances) > 1
                     else None
                 )
                 for sub in gl_model.submeshes:
@@ -2938,56 +2957,20 @@ class _GLCanvas3D(QWidget):
             vprog.release()
 
         # 4) Real Empires/HL2 StudioMDL 3D Props, Gameplay Buildings/Commanders & Horizon Trees
-        used_real_props = False
-        if self.show_props and self._prop_instances_by_model:
-            used_real_props = self._draw_mdl_prop_groups(
-                gl,
-                self._prop_instances_by_model,
-                q_mvp,
-                sun_vec,
-                eye_vec,
-                fog_vec,
-                dyn_fog_start,
-                dyn_fog_end,
-            )
+        draw_mdl = lambda groups, **kw: self._draw_mdl_prop_groups(
+            gl, groups, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end, **kw
+        )
+        used_real_props = draw_mdl(self._prop_instances_by_model) if (self.show_props and self._prop_instances_by_model) else False
         if self._scene_backend is None and self._gameplay_instances_by_model and (self.show_props or self.in_game_mode or self.show_markers):
-            self._draw_mdl_prop_groups(
-                gl, self._gameplay_instances_by_model, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end,
-            )
+            draw_mdl(self._gameplay_instances_by_model)
         if self._scene_backend is None and self._ghost_gizmo_3d.active_ghosts:
-            ghost_groups: dict[str, list[PropInstance]] = {}
-            for g in self._ghost_gizmo_3d.active_ghosts:
-                if g.model_path:
-                    ghost_groups.setdefault(g.model_path, []).append(
-                        PropInstance(g.model_path, g.x, g.y, g.z, g.yaw_degrees, g.scale, "ghost", 128.0, g.pitch_degrees, g.roll_degrees, g.skin)
-                    )
-            if ghost_groups:
-                first_g = self._ghost_gizmo_3d.active_ghosts[0]
-                self._draw_mdl_prop_groups(
-                    gl, ghost_groups, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end,
-                    ghost_alpha=first_g.alpha, ghost_tint=first_g.tint_rgb, cache_only=True,
-                )
+            for g_alpha, g_tint, g_groups in group_ghosts_for_render(self._ghost_gizmo_3d.active_ghosts):
+                draw_mdl(g_groups, ghost_alpha=g_alpha, ghost_tint=g_tint, cache_only=True)
         if self._scene_backend is None and self._structure_prop_instances_by_model:
-            self._draw_mdl_prop_groups(
-                gl, self._structure_prop_instances_by_model, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end,
-            )
+            draw_mdl(self._structure_prop_instances_by_model)
         if self._scene_backend is None and self.show_horizon and self._sky_tree_instances_by_model:
-            self._draw_mdl_prop_groups(
-                gl, self._sky_tree_instances_by_model, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end,
-            )
-
-        used_real_vehicle = False
-        if self._playtest_active and self._playtest_vehicle_mdl_groups:
-            used_real_vehicle = self._draw_mdl_prop_groups(
-                gl,
-                self._playtest_vehicle_mdl_groups,
-                q_mvp,
-                sun_vec,
-                eye_vec,
-                fog_vec,
-                dyn_fog_start,
-                dyn_fog_end,
-            )
+            draw_mdl(self._sky_tree_instances_by_model)
+        used_real_vehicle = draw_mdl(self._playtest_vehicle_mdl_groups) if (self._playtest_active and self._playtest_vehicle_mdl_groups) else False
 
         # 4b) Near-camera animated detail grass tufts (focused dense patch near ground + cl_detaildist fade)
         eye_x, eye_y = float(eye_vec.x()), float(eye_vec.y())
@@ -4177,6 +4160,8 @@ class TerrainViewport3D(QWidget):
         self._sculpt_3d.preview_ready.connect(self._on_sculpt_preview_ready_3d)
         self._pad_gizmo_3d = PadGizmoController3D()
         self._ghost_gizmo_3d = GhostGizmoController3D()
+        self._ghost_prefetcher = VpkGhostModelPrefetcher(self)
+        self._ghost_prefetcher.model_ready.connect(lambda m, s, p: self._ghost_prefetcher.apply_ready_to_viewport(self, m, s, p))
         self._paint_points: list[Point2D] | None = None
         self._live_paint_splat: np.ndarray | None = None
         self._playtest_idle_ticks: int = 0
@@ -4536,6 +4521,7 @@ class TerrainViewport3D(QWidget):
             self.overlays_changed.emit(new_flags)
         self._position_floating()
         self._show_tool_hint()
+        self._ghost_prefetcher.prefetch_for_viewport(self)
         self._refresh_tool_overlay()
         self.context_changed.emit()
         if emit:
@@ -5083,6 +5069,7 @@ class TerrainViewport3D(QWidget):
         self._prop_erase_points = None
         self._sync_prop_options()
         self._position_floating()
+        self._ghost_prefetcher.prefetch_for_viewport(self)
         self._refresh_tool_overlay()
         self.context_changed.emit()
 
@@ -5229,6 +5216,7 @@ class TerrainViewport3D(QWidget):
                         update_model_path=True,
                     )
                 )
+        self._ghost_prefetcher.prefetch_for_viewport(self)
         self._refresh_tool_overlay()
         self.context_changed.emit()
 
@@ -7362,6 +7350,7 @@ class TerrainViewport3D(QWidget):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
         self._playtest_timer.stop()
+        self._ghost_prefetcher.shutdown()
         self.canvas._cleanup_gl()
         super().closeEvent(event)
 

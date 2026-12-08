@@ -1053,39 +1053,64 @@ class GLPropCache:
 
     def __init__(self) -> None:
         self._models: dict[tuple[str, str, int], GLPropModel | None] = {}
+        self._staged: dict[tuple[str, str, int], ParsedModel | None] = {}
 
-    def get_cached(
+    @staticmethod
+    def _norm_key(model_path: str, scope: str, skin: int) -> tuple[str, str, int]:
+        key = model_path.replace("\\", "/").lstrip("/").lower()
+        return (scope or "", key, max(0, int(skin)))
+
+    def stage_parsed_model(
         self,
         model_path: str,
-        library: GameModelLibrary | ScopedModelLibrary | None,
+        parsed: ParsedModel | None,
         *,
+        scope: str = "",
         skin: int = 0,
-    ) -> GLPropModel | None:
-        """Return an already-uploaded GPU model without touching disk or VPKs (0 main-thread I/O)."""
+    ) -> None:
+        """Stage an asynchronously decoded ``ParsedModel`` for zero-I/O GPU upload in ``paintGL``."""
 
-        if library is None:
-            return None
-        key = model_path.replace("\\", "/").lstrip("/").lower()
-        skin_i = max(0, int(skin))
-        scope = getattr(library, "scope_id", "") or ""
-        return self._models.get((scope, key, skin_i))
-
-    def get_or_upload(
-        self,
-        model_path: str,
-        library: GameModelLibrary | ScopedModelLibrary,
-        *,
-        skin: int = 0,
-    ) -> GLPropModel | None:
-        key = model_path.replace("\\", "/").lstrip("/").lower()
-        skin_i = max(0, int(skin))
-        scope = getattr(library, "scope_id", "") or ""
-        cache_key = (scope, key, skin_i)
-        if cache_key in self._models:
-            return self._models[cache_key]
-        parsed: ParsedModel | None = library.load_model(key, skin=skin_i)
+        cache_key = self._norm_key(model_path, scope, skin)
         if parsed is None:
-            self._models[cache_key] = None
+            self._staged.pop(cache_key, None)
+            if cache_key not in self._models:
+                self._models[cache_key] = None
+            return
+        self._staged[cache_key] = parsed
+        if self._models.get(cache_key) is None:
+            self._models.pop(cache_key, None)
+
+    def clear_staged(self) -> None:
+        self._staged.clear()
+
+    def has_model(self, model_path: str, *, scope: str = "", skin: int = 0) -> bool:
+        """True when the model is already uploaded to GPU or staged in RAM (0 disk I/O)."""
+
+        cache_key = self._norm_key(model_path, scope, skin)
+        if self._models.get(cache_key) is not None:
+            return True
+        return self._staged.get(cache_key) is not None
+
+    def get_cached_bounds(
+        self,
+        model_path: str,
+        *,
+        scope: str = "",
+        skin: int = 0,
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None:
+        """Return cached ``(bounds_min, bounds_max)`` from GPU or staged RAM without touching disk."""
+
+        cache_key = self._norm_key(model_path, scope, skin)
+        gl_model = self._models.get(cache_key)
+        if gl_model is not None:
+            return gl_model.bounds_min, gl_model.bounds_max
+        staged = self._staged.get(cache_key)
+        if staged is not None:
+            return staged.bounds_min, staged.bounds_max
+        return None
+
+    def _upload_parsed(self, key: str, parsed: ParsedModel | None) -> GLPropModel | None:
+        if parsed is None:
             return None
         gl_subs: list[GLPropSubmesh] = []
         for sub in parsed.submeshes:
@@ -1128,14 +1153,61 @@ class GLPropCache:
                 )
             )
         if not gl_subs:
-            self._models[cache_key] = None
             return None
-        gl_model = GLPropModel(
+        return GLPropModel(
             model_path=key,
             submeshes=tuple(gl_subs),
             bounds_min=parsed.bounds_min,
             bounds_max=parsed.bounds_max,
         )
+
+    def get_cached_by_scope(
+        self,
+        model_path: str,
+        *,
+        scope: str = "",
+        skin: int = 0,
+    ) -> GLPropModel | None:
+        """Return an uploaded GPU model or upload a staged RAM model with 0 disk/VPK I/O."""
+
+        cache_key = self._norm_key(model_path, scope, skin)
+        if cache_key in self._models:
+            return self._models[cache_key]
+        if cache_key in self._staged:
+            parsed = self._staged.pop(cache_key)
+            gl_model = self._upload_parsed(cache_key[1], parsed)
+            self._models[cache_key] = gl_model
+            return gl_model
+        return None
+
+    def get_cached(
+        self,
+        model_path: str,
+        library: GameModelLibrary | ScopedModelLibrary | None,
+        *,
+        skin: int = 0,
+    ) -> GLPropModel | None:
+        """Return an already-uploaded or staged GPU model without touching disk or VPKs (0 main-thread I/O)."""
+
+        scope = getattr(library, "scope_id", "") or "" if library is not None else ""
+        return self.get_cached_by_scope(model_path, scope=scope, skin=skin)
+
+    def get_or_upload(
+        self,
+        model_path: str,
+        library: GameModelLibrary | ScopedModelLibrary,
+        *,
+        skin: int = 0,
+    ) -> GLPropModel | None:
+        scope = getattr(library, "scope_id", "") or ""
+        cache_key = self._norm_key(model_path, scope, skin)
+        if cache_key in self._models:
+            return self._models[cache_key]
+        if cache_key in self._staged:
+            parsed = self._staged.pop(cache_key)
+        else:
+            parsed = library.load_model(cache_key[1], skin=cache_key[2])
+        gl_model = self._upload_parsed(cache_key[1], parsed)
         self._models[cache_key] = gl_model
         return gl_model
 
@@ -1149,6 +1221,7 @@ class GLPropCache:
                 if sub.texture is not None:
                     sub.texture.destroy()
         self._models.clear()
+        self._staged.clear()
 
 
 # ------------------------------------------------------------------ VMF Textured Material Shader (D-160b)
