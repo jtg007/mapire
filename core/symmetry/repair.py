@@ -1382,6 +1382,74 @@ def _fix_symmetry_single(
         struct_out.sort(key=lambda item: item.structure_id)
         new_structures = tuple(struct_out)
 
+    # ------------------------------------------------------------------ 7b. Starter building overrides
+    new_starter_overrides = state.starter_building_overrides
+    if state.starter_building_overrides and _mode_swaps_factions(mode, new_be, new_nf):
+        from ..layout import STARTER_BUILDING_KINDS, StarterBuildingOverride, starter_building_override_map
+        from .geometry import symmetric_starter_building_override
+
+        ov_map = starter_building_override_map(state.starter_building_overrides)
+        out_overrides: list[StarterBuildingOverride] = []
+        for kind in STARTER_BUILDING_KINDS:
+            be_ov = ov_map.get((Faction.BE, kind))
+            nf_ov = ov_map.get((Faction.NF, kind))
+            if be_ov is None and nf_ov is None:
+                continue
+            if opts.strategy is SymmetryStrategy.MIRROR_BE_TO_NF:
+                if be_ov is not None:
+                    out_overrides.append(be_ov)
+                    mir = symmetric_starter_building_override(be_ov, mode, be_base=new_be, nf_base=new_nf)
+                    if mir is not None and not mir.is_noop:
+                        out_overrides.append(mir)
+            elif opts.strategy is SymmetryStrategy.MIRROR_NF_TO_BE:
+                if nf_ov is not None:
+                    mir = symmetric_starter_building_override(nf_ov, mode, be_base=new_be, nf_base=new_nf)
+                    if mir is not None and not mir.is_noop:
+                        out_overrides.append(mir)
+                    out_overrides.append(nf_ov)
+            else:
+                if be_ov is not None and nf_ov is None:
+                    out_overrides.append(be_ov)
+                    mir = symmetric_starter_building_override(be_ov, mode, be_base=new_be, nf_base=new_nf)
+                    if mir is not None and not mir.is_noop:
+                        out_overrides.append(mir)
+                elif nf_ov is not None and be_ov is None:
+                    mir = symmetric_starter_building_override(nf_ov, mode, be_base=new_be, nf_base=new_nf)
+                    if mir is not None and not mir.is_noop:
+                        out_overrides.append(mir)
+                    out_overrides.append(nf_ov)
+                elif be_ov is not None and nf_ov is not None:
+                    if be_ov.deleted and nf_ov.deleted:
+                        out_overrides.extend((be_ov, nf_ov))
+                    else:
+                        bx = be_ov.x
+                        by = be_ov.y
+                        nx = nf_ov.x
+                        ny = nf_ov.y
+                        if bx is not None and by is not None and nx is not None and ny is not None:
+                            tb = transform_point(Point2D(nx, ny), mode)
+                            mid = clamp_symmetric(_lerp(Point2D(bx, by), tb, 0.5), half_w, half_h)
+                            tmid = clamp_symmetric(transform_point(mid, mode), half_w, half_h)
+                            bx, by, nx, ny = mid.x, mid.y, tmid.x, tmid.y
+                        elif bx is not None and by is not None:
+                            tpt = clamp_symmetric(transform_point(Point2D(bx, by), mode), half_w, half_h)
+                            nx, ny = tpt.x, tpt.y
+                        elif nx is not None and ny is not None:
+                            tpt = clamp_symmetric(transform_point(Point2D(nx, ny), mode), half_w, half_h)
+                            bx, by = tpt.x, tpt.y
+                        byaw, nyaw = be_ov.yaw_degrees, nf_ov.yaw_degrees
+                        if byaw is not None and nyaw is not None:
+                            byaw, nyaw = average_symmetric_yaw(byaw, nyaw, mode)
+                        elif byaw is not None:
+                            nyaw = symmetric_yaw(byaw, mode)
+                        elif nyaw is not None:
+                            byaw = symmetric_yaw(nyaw, mode)
+                        avg_z = 0.5 * (float(be_ov.z_offset_hu) + float(nf_ov.z_offset_hu))
+                        deleted = bool(be_ov.deleted and nf_ov.deleted)
+                        out_overrides.append(StarterBuildingOverride(Faction.BE, kind, bx, by, byaw, avg_z, deleted))
+                        out_overrides.append(StarterBuildingOverride(Faction.NF, kind, nx, ny, nyaw, avg_z, deleted))
+        new_starter_overrides = tuple(ov for ov in out_overrides if not ov.is_noop)
+
     # ------------------------------------------------------------------ 8. Assemble & validate
     new_terrain_settings = replace(
         state.terrain_settings,
@@ -1398,6 +1466,7 @@ def _fix_symmetry_single(
         build_plots=tuple(new_plots),
         manual_props=new_props,
         structures=new_structures,
+        starter_building_overrides=new_starter_overrides,
         terrain_settings=new_terrain_settings,
     )
     terrain_invalidated = generation_inputs(candidate_state) != generation_inputs(state)
@@ -1405,6 +1474,7 @@ def _fix_symmetry_single(
         terrain_invalidated
         or (candidate_state.manual_props != state.manual_props)
         or (candidate_state.structures != state.structures)
+        or (candidate_state.starter_building_overrides != state.starter_building_overrides)
     )
 
     if not changed:

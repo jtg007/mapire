@@ -914,7 +914,9 @@ class ResourceInspector(_NodeHeightStrip):
 
 
 class BaseInspector(_NodeHeightStrip):
-    """Inline docked strip for editing a selected faction base's elevation and flat pad radius."""
+    """Inline docked strip for editing a selected faction base's elevation, pad radius, and starter layout."""
+
+    starter_buildings_reset_requested = Signal()
 
     def __init__(self, parent: QWidget | None = None, *, embedded: bool = True):
         super().__init__(
@@ -940,23 +942,40 @@ class BaseInspector(_NodeHeightStrip):
             slider_tip="Drag to preview and adjust this base's flat pad radius (HU; double-click resets to global).",
             auto_tip="Reset this base's pad radius to the global terrain setting.",
         )
-        for w in (self.reset_button, _strip_divider(self), *radius_widgets, self.warning_label):
+        self.reset_buildings_button = QToolButton(self)
+        self.reset_buildings_button.setObjectName("toolOptionChip")
+        self.reset_buildings_button.setFixedHeight(26)
+        self.reset_buildings_button.setText("Reset Bldgs")
+        self.reset_buildings_button.setToolTip(
+            "Reset all moved, rotated, or deleted starter buildings (including Command Vehicle) for this base back to Auto-Layout."
+        )
+        self.reset_buildings_button.setVisible(False)
+        self.reset_buildings_button.clicked.connect(self.starter_buildings_reset_requested)
+        for w in (self.reset_button, _strip_divider(self), *radius_widgets, self.reset_buildings_button, self.warning_label):
             self._row.addWidget(w)
         if not embedded:
             self._row.addStretch(1)
         self.setVisible(False)
 
     def set_base(
-        self, base, *, default_radius_hu: float = 2048.0, max_height_hu: float = 2048.0, warning_text: str = "",
+        self,
+        base,
+        *,
+        default_radius_hu: float = 2048.0,
+        max_height_hu: float = 2048.0,
+        warning_text: str = "",
+        has_starter_overrides: bool = False,
     ) -> None:
         visible = base is not None
         self.setVisible(visible)
         if not visible:
+            self.reset_buildings_button.setVisible(False)
             self.set_warning("")
             return
         self.title_label.setText(f"{base.faction.value} Base:")
         self._sync_height_widgets(float(base.base_height), max_height_hu)
         self._sync_radius_widgets(getattr(base, "radius_hu", None), default_radius_hu)
+        self.reset_buildings_button.setVisible(bool(has_starter_overrides))
         self.set_warning(warning_text)
 
 

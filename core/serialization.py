@@ -26,6 +26,8 @@ from .layout import (
     Route,
     RouteEndpoint,
     RouteType,
+    StarterBuildingKind,
+    StarterBuildingOverride,
     SymmetryMode,
 )
 from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, TOPOLOGY_SCHEMA_VERSION, ProjectState
@@ -248,6 +250,16 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             }
             for item in state.generated_prop_overrides
         ],
+        **(
+            {
+                "starter_building_overrides": [
+                    _starter_building_override_to_dict(item)
+                    for item in state.starter_building_overrides
+                ]
+            }
+            if state.starter_building_overrides
+            else {}
+        ),
         **(
             {"prop_zones": [_prop_zone_to_dict(zone) for zone in state.prop_zones]}
             if state.prop_zones
@@ -514,6 +526,39 @@ def _parse_manual_prop(value: Any, path: str) -> ManualProp:
         variant=raw.get("variant", 0),
         z_offset_hu=raw.get("z_offset_hu", 0.0),
         model_path=model_path,
+    )
+
+
+def _starter_building_override_to_dict(item: StarterBuildingOverride) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "faction": item.faction.value,
+        "kind": item.kind.value,
+    }
+    if item.x is not None:
+        out["x"] = item.x
+    if item.y is not None:
+        out["y"] = item.y
+    if item.yaw_degrees is not None:
+        out["yaw_degrees"] = item.yaw_degrees
+    if abs(float(item.z_offset_hu)) > 1e-9:
+        out["z_offset_hu"] = item.z_offset_hu
+    if item.deleted:
+        out["deleted"] = True
+    return out
+
+
+def _parse_starter_building_override(value: Any, path: str) -> StarterBuildingOverride:
+    raw = _mapping(value, path)
+    faction = _enum(_required(raw, "faction", path), Faction, f"{path}.faction")
+    kind = _enum(_required(raw, "kind", path), StarterBuildingKind, f"{path}.kind")
+    return StarterBuildingOverride(
+        faction=faction,
+        kind=kind,
+        x=raw.get("x"),
+        y=raw.get("y"),
+        yaw_degrees=raw.get("yaw_degrees"),
+        z_offset_hu=raw.get("z_offset_hu", 0.0),
+        deleted=bool(raw.get("deleted", False)),
     )
 
 
@@ -855,6 +900,10 @@ def project_from_dict(payload: object) -> ProjectState:
         generated_prop_overrides=tuple(
             _parse_generated_prop_override(value, f"generated_prop_overrides[{index}]")
             for index, value in enumerate(_list(raw.get("generated_prop_overrides", []), "generated_prop_overrides"))
+        ),
+        starter_building_overrides=tuple(
+            _parse_starter_building_override(value, f"starter_building_overrides[{index}]")
+            for index, value in enumerate(_list(raw.get("starter_building_overrides", []), "starter_building_overrides"))
         ),
         prop_zones=tuple(
             _parse_prop_zone(value, f"prop_zones[{index}]")

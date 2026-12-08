@@ -211,6 +211,138 @@ class GeneratedPropOverride:
     replacement: ManualProp | None = None
 
 
+class StarterBuildingKind(str, Enum):
+    """Individually editable starter base buildings (including Command Vehicles)."""
+
+    COMMANDER = "commander"
+    BARRACKS = "barracks"
+    REFINERY = "refinery"
+    VEHICLE_FACTORY = "vehicle_factory"
+
+
+STARTER_BUILDING_KINDS: tuple[StarterBuildingKind, ...] = (
+    StarterBuildingKind.COMMANDER,
+    StarterBuildingKind.BARRACKS,
+    StarterBuildingKind.REFINERY,
+    StarterBuildingKind.VEHICLE_FACTORY,
+)
+
+STARTER_BUILDING_LABELS: dict[StarterBuildingKind, str] = {
+    StarterBuildingKind.COMMANDER: "Command Vehicle",
+    StarterBuildingKind.BARRACKS: "Barracks",
+    StarterBuildingKind.REFINERY: "Refinery",
+    StarterBuildingKind.VEHICLE_FACTORY: "Vehicle Factory",
+}
+
+# Approximate oriented bounding-box dimensions (length_x, width_y, height_z) in HU
+# for 3D raycast picking, selection highlight cages, and fallback scale volumes.
+STARTER_BUILDING_BOX_DIMS_HU: dict[StarterBuildingKind, tuple[float, float, float]] = {
+    StarterBuildingKind.COMMANDER: (256.0, 176.0, 152.0),
+    StarterBuildingKind.BARRACKS: (460.0, 300.0, 220.0),
+    StarterBuildingKind.REFINERY: (320.0, 260.0, 240.0),
+    StarterBuildingKind.VEHICLE_FACTORY: (560.0, 380.0, 260.0),
+}
+
+
+def starter_building_id(faction: Faction, kind: StarterBuildingKind) -> str:
+    """Return the canonical stable identifier ``'<FACTION>:<kind>'`` for a starter building."""
+
+    return f"{faction.value}:{kind.value}"
+
+
+def parse_starter_building_id(building_id: str) -> tuple[Faction, StarterBuildingKind]:
+    """Parse ``'<FACTION>:<kind>'`` into ``(Faction, StarterBuildingKind)``."""
+
+    if not isinstance(building_id, str) or ":" not in building_id:
+        raise ValueError(f"invalid starter building id: {building_id!r}")
+    raw_fac, raw_kind = building_id.split(":", 1)
+    return Faction(raw_fac), StarterBuildingKind(raw_kind)
+
+
+def starter_building_label(faction: Faction, kind: StarterBuildingKind) -> str:
+    """Return a concise human-readable label such as ``'BE Command Vehicle'``."""
+
+    return f"{faction.value} {STARTER_BUILDING_LABELS[kind]}"
+
+
+@dataclass(frozen=True)
+class StarterBuildingOverride:
+    """Persistent user override for one faction starter building or Command Vehicle.
+
+    Stored outside ``generation_inputs(state)`` so manual moves, rotations, Z offsets,
+    and deletions survive terrain/seed regenerations and re-ground cleanly.
+    """
+
+    faction: Faction
+    kind: StarterBuildingKind
+    x: float | None = None
+    y: float | None = None
+    yaw_degrees: float | None = None
+    z_offset_hu: float = 0.0
+    deleted: bool = False
+
+    def __post_init__(self) -> None:
+        if isinstance(self.faction, str) and not isinstance(self.faction, Faction):
+            try:
+                object.__setattr__(self, "faction", Faction(self.faction))
+            except ValueError:
+                pass
+        if isinstance(self.kind, str) and not isinstance(self.kind, StarterBuildingKind):
+            try:
+                object.__setattr__(self, "kind", StarterBuildingKind(self.kind))
+            except ValueError:
+                pass
+        if isinstance(self.yaw_degrees, (int, float)) and not isinstance(self.yaw_degrees, bool):
+            import math as _math
+
+            if _math.isfinite(float(self.yaw_degrees)):
+                object.__setattr__(self, "yaw_degrees", float(self.yaw_degrees) % 360.0)
+
+    @property
+    def building_id(self) -> str:
+        return starter_building_id(self.faction, self.kind)
+
+    @property
+    def is_noop(self) -> bool:
+        return (
+            not self.deleted
+            and self.x is None
+            and self.y is None
+            and self.yaw_degrees is None
+            and abs(float(self.z_offset_hu)) <= 1e-9
+        )
+
+
+def starter_building_override_map(
+    overrides: tuple[StarterBuildingOverride, ...],
+) -> dict[tuple[Faction, StarterBuildingKind], StarterBuildingOverride]:
+    """Index starter building overrides by ``(faction, kind)``."""
+
+    return {(item.faction, item.kind): item for item in overrides}
+
+
+def commander_asymmetry_warning(state: object) -> str | None:
+    """Return a subtle warning when only one team starts with a Command Vehicle."""
+
+    be_base = getattr(state, "be_base", None)
+    nf_base = getattr(state, "nf_base", None)
+    if be_base is None or nf_base is None:
+        return None
+    overrides = starter_building_override_map(getattr(state, "starter_building_overrides", ()))
+    be_ov = overrides.get((Faction.BE, StarterBuildingKind.COMMANDER))
+    nf_ov = overrides.get((Faction.NF, StarterBuildingKind.COMMANDER))
+    be_has_cv = not (be_ov is not None and be_ov.deleted)
+    nf_has_cv = not (nf_ov is not None and nf_ov.deleted)
+    if be_has_cv == nf_has_cv:
+        return None
+    with_cv = "BE" if be_has_cv else "NF"
+    without_cv = "NF" if be_has_cv else "BE"
+    return (
+        f"commander_asymmetry: only {with_cv} has a Command Vehicle "
+        f"({without_cv} Command Vehicle was removed) — teams start asymmetrically."
+    )
+
+
 PROP_CATEGORY_KEYS: tuple[str, ...] = (
     "tree_small",
     "tree",

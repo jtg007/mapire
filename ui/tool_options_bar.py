@@ -1358,6 +1358,7 @@ class MapToolOptionsBar(QFrame):
         symmetry_mode: SymmetryMode = SymmetryMode.OFF,
         vmf_backend=None,
         vmf_selected_object_id: str | None = None,
+        starter_building_boxes: dict[str, object] | None = None,
     ) -> None:
         show_sculpt = tool is EditorTool.SCULPT
         show_paint = (not self._vmf_mode) and (tool is EditorTool.TEXTURE_PAINT)
@@ -1395,6 +1396,7 @@ class MapToolOptionsBar(QFrame):
                 vmf_backend=vmf_backend,
                 vmf_selected_object_id=vmf_selected_object_id,
                 has_extra_tool_controls=has_tool_controls,
+                starter_building_boxes=starter_building_boxes,
             )
         elif not selection_synced:
             self.selection_bar.sync_legacy_selection(

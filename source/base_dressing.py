@@ -106,10 +106,15 @@ class BaseDressingAnchor:
 
     faction: Faction
     yaw_degrees: float
-    commander_xy: tuple[float, float]
-    barracks_xy: tuple[float, float]
-    refinery_xy: tuple[float, float]
+    commander_xy: tuple[float, float] | None
+    barracks_xy: tuple[float, float] | None
+    refinery_xy: tuple[float, float] | None
     vehicle_factory_xy: tuple[float, float] | None = None
+    fallback_xy: tuple[float, float] | None = None
+
+    @property
+    def center_xy(self) -> tuple[float, float] | None:
+        return self.commander_xy or self.barracks_xy or self.refinery_xy or self.vehicle_factory_xy or self.fallback_xy
 
 
 @dataclass(frozen=True)
@@ -279,9 +284,12 @@ def build_base_dressing_entities(
 
     building_circles: list[tuple[float, float, float]] = []
     for anchor in anchors:
-        building_circles.append((anchor.commander_xy[0], anchor.commander_xy[1], 380.0))
-        building_circles.append((anchor.barracks_xy[0], anchor.barracks_xy[1], 420.0))
-        building_circles.append((anchor.refinery_xy[0], anchor.refinery_xy[1], 420.0))
+        if anchor.commander_xy is not None:
+            building_circles.append((anchor.commander_xy[0], anchor.commander_xy[1], 380.0))
+        if anchor.barracks_xy is not None:
+            building_circles.append((anchor.barracks_xy[0], anchor.barracks_xy[1], 420.0))
+        if anchor.refinery_xy is not None:
+            building_circles.append((anchor.refinery_xy[0], anchor.refinery_xy[1], 420.0))
         if anchor.vehicle_factory_xy is not None:
             building_circles.append((anchor.vehicle_factory_xy[0], anchor.vehicle_factory_xy[1], 1400.0))
     for resource in state.resources:
@@ -298,13 +306,14 @@ def build_base_dressing_entities(
         if _local_slope_degrees(field, x, y) > BASE_DRESSING_MAX_SLOPE_DEGREES:
             return False
         # Keep the forward vehicle exit lane wide open.
-        fwd_rad = math.radians(anchor.yaw_degrees)
-        fx, fy = math.cos(fwd_rad), math.sin(fwd_rad)
-        rx, ry = x - anchor.commander_xy[0], y - anchor.commander_xy[1]
-        along = rx * fx + ry * fy
-        across = abs(-rx * fy + ry * fx)
-        if along > -120.0 and across < 420.0 + radius:
-            return False
+        if anchor.commander_xy is not None:
+            fwd_rad = math.radians(anchor.yaw_degrees)
+            fx, fy = math.cos(fwd_rad), math.sin(fwd_rad)
+            rx, ry = x - anchor.commander_xy[0], y - anchor.commander_xy[1]
+            along = rx * fx + ry * fy
+            across = abs(-rx * fy + ry * fx)
+            if along > -120.0 and across < 420.0 + radius:
+                return False
         for bx, by, br in building_circles:
             if math.hypot(x - bx, y - by) < br + radius:
                 return False
@@ -334,11 +343,17 @@ def build_base_dressing_entities(
     decal_count = 0
 
     for anchor in anchors:
-        cx, cy = anchor.commander_xy
+        center = anchor.center_xy
+        if center is None:
+            continue
+        cx, cy = center
         fwd_rad = math.radians(anchor.yaw_degrees)
-        # Aim floodlights slightly inward toward the base yard center (between commander and barracks/refinery).
-        yard_x = (cx + anchor.barracks_xy[0] + anchor.refinery_xy[0]) / 3.0
-        yard_y = (cy + anchor.barracks_xy[1] + anchor.refinery_xy[1]) / 3.0
+        # Aim floodlights slightly inward toward the base yard center (between existing starter buildings).
+        yard_pts = [pt for pt in (anchor.commander_xy, anchor.barracks_xy, anchor.refinery_xy) if pt is not None]
+        if not yard_pts:
+            yard_pts = [center]
+        yard_x = sum(pt[0] for pt in yard_pts) / len(yard_pts)
+        yard_y = sum(pt[1] for pt in yard_pts) / len(yard_pts)
 
         # 1. Warm floodlight masts (2-3 per base on rear/lateral perimeter).
         placed_lights: list[tuple[float, float]] = []
@@ -514,10 +529,11 @@ def build_base_dressing_entities(
         active_decals = tuple(decal_textures) if decal_textures else BASE_DECAL_TEXTURES
         foundation_decals = tuple(decal_textures) if decal_textures else FOUNDATION_APRON_DECAL_TEXTURES
         f_cos, f_sin = math.cos(fwd_rad), math.sin(fwd_rad)
-        building_aprons: list[tuple[tuple[float, float], float, float]] = [
-            (anchor.barracks_xy, 235.0, 175.0),
-            (anchor.refinery_xy, 215.0, 175.0),
-        ]
+        building_aprons: list[tuple[tuple[float, float], float, float]] = []
+        if anchor.barracks_xy is not None:
+            building_aprons.append((anchor.barracks_xy, 235.0, 175.0))
+        if anchor.refinery_xy is not None:
+            building_aprons.append((anchor.refinery_xy, 215.0, 175.0))
         if anchor.vehicle_factory_xy is not None:
             building_aprons.append((anchor.vehicle_factory_xy, 380.0, 280.0))
         for b_idx, ((bx, by), half_l, half_w_b) in enumerate(building_aprons):
@@ -542,11 +558,10 @@ def build_base_dressing_entities(
                 entities.append(_infodecal(ids, tex, dx, dy, dz))
                 decal_count += 1
 
-        decal_anchors = (
-            anchor.commander_xy,
-            anchor.barracks_xy,
-            anchor.refinery_xy,
-            (yard_x, yard_y),
+        decal_anchors = tuple(
+            pt
+            for pt in (anchor.commander_xy, anchor.barracks_xy, anchor.refinery_xy, (yard_x, yard_y))
+            if pt is not None
         )
         for d_idx in range(BASE_DECAL_COUNT_PER_BASE):
             ax, ay = decal_anchors[d_idx % len(decal_anchors)]

@@ -6,7 +6,18 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING
 
-from .layout import Base, BuildPlot, GeneratedPropOverride, Junction, ManualProp, PropCategoryModels, Resource, Route, SymmetryMode
+from .layout import (
+    Base,
+    BuildPlot,
+    GeneratedPropOverride,
+    Junction,
+    ManualProp,
+    PropCategoryModels,
+    Resource,
+    Route,
+    StarterBuildingOverride,
+    SymmetryMode,
+)
 from .prop_zones import FoliageEraseStroke, PropZone
 from .skybox_settings import SkyboxSettings
 from .structures import StructurePrefab
@@ -74,6 +85,8 @@ class ProjectState:
     # Non-destructive texture slot overrides, presets & paint layer; None = profile defaults.
     textures: TextureSettings | None = None
     generated_prop_overrides: tuple[GeneratedPropOverride, ...] = field(default_factory=tuple)
+    # Persistent per-starter-building & Command Vehicle overrides (outside generation_inputs so edits survive terrain regen).
+    starter_building_overrides: tuple[StarterBuildingOverride, ...] = field(default_factory=tuple)
     # V2 polygon foliage/rock/exclusion zones and non-destructive foliage erase strokes (outside generation_inputs).
     prop_zones: tuple[PropZone, ...] = field(default_factory=tuple)
     foliage_erase_strokes: tuple[FoliageEraseStroke, ...] = field(default_factory=tuple)
@@ -116,6 +129,8 @@ class ProjectState:
             object.__setattr__(self, "manual_props", tuple(self.manual_props))
         if isinstance(self.generated_prop_overrides, (list, tuple)):
             object.__setattr__(self, "generated_prop_overrides", tuple(self.generated_prop_overrides))
+        if isinstance(self.starter_building_overrides, (list, tuple)):
+            object.__setattr__(self, "starter_building_overrides", tuple(self.starter_building_overrides))
         if isinstance(self.prop_zones, (list, tuple)):
             object.__setattr__(self, "prop_zones", tuple(self.prop_zones))
         if isinstance(self.foliage_erase_strokes, (list, tuple)):

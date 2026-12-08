@@ -18,7 +18,26 @@ from typing import Iterable
 
 import numpy as np
 
-from core import Base, CoreError, EndpointKind, Faction, HeightField, Point2D, ProjectState, Resource, RouteType, TerrainResult, TerrainStyle, ensure_valid, landscape_profile
+from core import (
+    Base,
+    CoreError,
+    EndpointKind,
+    Faction,
+    HeightField,
+    Point2D,
+    ProjectState,
+    Resource,
+    RouteType,
+    StarterBuildingKind,
+    StarterBuildingOverride,
+    TerrainResult,
+    TerrainStyle,
+    commander_asymmetry_warning,
+    ensure_valid,
+    landscape_profile,
+    starter_building_id,
+    starter_building_override_map,
+)
 from core.skybox_settings import DEFAULT_FOG_MAX_DENSITY
 from core.texture_settings import BUILTIN_TEXTURE_PRESETS, SLOPE_BLEND_BAND_DEG, implicit_biome_preset
 from core.validation import validate_origin_clearance
@@ -155,6 +174,24 @@ VEHICLE_FACTORY_MODELS: dict[Faction, str] = {
 VEHICLE_FACTORY_CLASSNAMES: dict[Faction, str] = {
     BE: "emp_building_imp_vehiclefactory",
     NF: "emp_building_nf_vehiclefactory",
+}
+
+STARTER_BUILDING_PREVIEW_MODELS: dict[tuple[Faction, StarterBuildingKind], str] = {
+    (BE, StarterBuildingKind.COMMANDER): "models/imperial/vehicles/ground/command/imp_command.mdl",
+    (NF, StarterBuildingKind.COMMANDER): "models/nf/vehicles/ground/command/nf_command.mdl",
+    (BE, StarterBuildingKind.BARRACKS): "models/imperial/buildings/barracks/imp_barracks.mdl",
+    (NF, StarterBuildingKind.BARRACKS): "models/nf/buildings/barracks/nf_barracks.mdl",
+    (BE, StarterBuildingKind.REFINERY): "models/imperial/buildings/refinery/imp_refinery.mdl",
+    (NF, StarterBuildingKind.REFINERY): "models/nf/buildings/refinery/nf_refinery.mdl",
+    (BE, StarterBuildingKind.VEHICLE_FACTORY): "models/imperial/buildings/vehiclefactory/imp_vehiclefactory.mdl",
+    (NF, StarterBuildingKind.VEHICLE_FACTORY): "models/nf/buildings/vehiclefactory/nf_vehiclefactory.mdl",
+}
+
+STARTER_BUILDING_FOOTPRINT_RADII_HU: dict[StarterBuildingKind, float] = {
+    StarterBuildingKind.COMMANDER: 180.0,
+    StarterBuildingKind.BARRACKS: 420.0,
+    StarterBuildingKind.REFINERY: 260.0,
+    StarterBuildingKind.VEHICLE_FACTORY: 640.0,
 }
 
 
@@ -497,10 +534,36 @@ class StarterDiagnostic:
 class StarterPlacement:
     faction: Faction
     yaw_degrees: float
-    commander_origin: tuple[float, float, float]
-    barracks_origin: tuple[float, float, float]
-    refinery_origin: tuple[float, float, float]
+    commander_origin: tuple[float, float, float] | None
+    barracks_origin: tuple[float, float, float] | None
+    refinery_origin: tuple[float, float, float] | None
     vehicle_factory_origin: tuple[float, float, float] | None = None
+    commander_yaw_degrees: float | None = None
+    barracks_yaw_degrees: float | None = None
+    refinery_yaw_degrees: float | None = None
+    vehicle_factory_yaw_degrees: float | None = None
+    refinery_node_origin: tuple[float, float, float] | None = None
+    spawn_anchor_origin: tuple[float, float, float] | None = None
+
+
+@dataclass(frozen=True)
+class ResolvedStarterBuilding:
+    """Single-source-of-truth resolved pose of one editable starter building / Command Vehicle."""
+
+    building_id: str
+    faction: Faction
+    kind: StarterBuildingKind
+    model_path: str
+    x: float
+    y: float
+    z: float
+    yaw_degrees: float
+    z_offset_hu: float
+    footprint_radius_hu: float
+    is_overridden: bool
+    auto_x: float
+    auto_y: float
+    auto_yaw_degrees: float
 
 
 @dataclass(frozen=True)
@@ -1311,11 +1374,14 @@ def _placement_boxes(
 ) -> tuple[tuple[float, float, float], ...]:
     envelope = profile.building_half_extent_hu + profile.placement_clearance_hu
     commander_envelope = profile.commander_half_extent_hu + profile.placement_clearance_hu
-    return (
-        (placement.commander_origin[0], placement.commander_origin[1], commander_envelope),
-        (placement.barracks_origin[0], placement.barracks_origin[1], envelope),
-        (placement.refinery_origin[0], placement.refinery_origin[1], envelope),
-    )
+    boxes: list[tuple[float, float, float]] = []
+    if placement.commander_origin is not None:
+        boxes.append((placement.commander_origin[0], placement.commander_origin[1], commander_envelope))
+    if placement.barracks_origin is not None:
+        boxes.append((placement.barracks_origin[0], placement.barracks_origin[1], envelope))
+    if placement.refinery_origin is not None:
+        boxes.append((placement.refinery_origin[0], placement.refinery_origin[1], envelope))
+    return tuple(boxes)
 
 
 def _boxes_collide(
@@ -1519,6 +1585,221 @@ def _vehicle_factory_origin(
                 embed_starter_building_z(field, x, y, profile.factory_flat_half_extent_hu),
             )
     return None
+
+
+def _clamp_xy_to_field(field: HeightField, x: float, y: float, margin_hu: float = 32.0) -> tuple[float, float]:
+    half_w = max(0.0, field.world_width_hu / 2.0 - float(margin_hu))
+    half_h = max(0.0, field.world_height_hu / 2.0 - float(margin_hu))
+    return (
+        max(-half_w, min(half_w, float(x))),
+        max(-half_h, min(half_h, float(y))),
+    )
+
+
+def _ground_starter_origin(
+    field: HeightField,
+    faction: Faction,
+    kind: StarterBuildingKind,
+    x: float,
+    y: float,
+    profile: EmpiresStarterProfile,
+    *,
+    z_offset_hu: float = 0.0,
+) -> tuple[float, float, float]:
+    cx, cy = _clamp_xy_to_field(field, x, y, margin_hu=16.0)
+    if kind is StarterBuildingKind.COMMANDER:
+        base_z = float(field.sample_world(cx, cy)) + (
+            float(profile.nf_commander_height_hu) if faction is NF else 0.0
+        )
+    elif kind is StarterBuildingKind.VEHICLE_FACTORY:
+        base_z = embed_starter_building_z(field, cx, cy, profile.factory_flat_half_extent_hu)
+    else:
+        base_z = embed_starter_building_z(field, cx, cy, profile.building_half_extent_hu)
+    return (float(cx), float(cy), float(base_z + float(z_offset_hu)))
+
+
+def _apply_starter_overrides_to_placement(
+    base: Base,
+    auto_placement: StarterPlacement,
+    auto_factory_origin: tuple[float, float, float] | None,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+    overrides: dict[tuple[Faction, StarterBuildingKind], StarterBuildingOverride],
+) -> StarterPlacement:
+    """Overlay persistent user overrides onto one faction's deterministic auto-layout placement."""
+
+    faction = base.faction
+    auto_yaw = float(auto_placement.yaw_degrees)
+
+    def _resolve_slot(
+        kind: StarterBuildingKind,
+        auto_origin: tuple[float, float, float] | None,
+    ) -> tuple[tuple[float, float, float] | None, float]:
+        ov = overrides.get((faction, kind))
+        if ov is None:
+            return auto_origin, auto_yaw
+        if ov.deleted:
+            return None, auto_yaw
+        yaw = float(ov.yaw_degrees) % 360.0 if ov.yaw_degrees is not None else auto_yaw
+        if ov.x is not None and ov.y is not None:
+            return _ground_starter_origin(field, faction, kind, ov.x, ov.y, profile, z_offset_hu=ov.z_offset_hu), yaw
+        if auto_origin is None:
+            return None, yaw
+        if abs(float(ov.z_offset_hu)) <= 1e-9:
+            return auto_origin, yaw
+        return (
+            float(auto_origin[0]),
+            float(auto_origin[1]),
+            float(auto_origin[2] + float(ov.z_offset_hu)),
+        ), yaw
+
+    cmd_origin, cmd_yaw = _resolve_slot(StarterBuildingKind.COMMANDER, auto_placement.commander_origin)
+    bar_origin, bar_yaw = _resolve_slot(StarterBuildingKind.BARRACKS, auto_placement.barracks_origin)
+    ref_origin, ref_yaw = _resolve_slot(StarterBuildingKind.REFINERY, auto_placement.refinery_origin)
+    vf_origin, vf_yaw = _resolve_slot(StarterBuildingKind.VEHICLE_FACTORY, auto_factory_origin)
+
+    ref_node_origin = ref_origin if ref_origin is not None else auto_placement.refinery_origin
+    if bar_origin is not None:
+        spawn_anchor = bar_origin
+    elif cmd_origin is not None:
+        spawn_anchor = cmd_origin
+    else:
+        bx, by = _clamp_xy_to_field(field, base.x, base.y, margin_hu=16.0)
+        spawn_anchor = (bx, by, float(field.sample_world(bx, by)))
+
+    return StarterPlacement(
+        faction=faction,
+        yaw_degrees=auto_yaw,
+        commander_origin=cmd_origin,
+        barracks_origin=bar_origin,
+        refinery_origin=ref_origin,
+        vehicle_factory_origin=vf_origin,
+        commander_yaw_degrees=cmd_yaw,
+        barracks_yaw_degrees=bar_yaw,
+        refinery_yaw_degrees=ref_yaw,
+        vehicle_factory_yaw_degrees=vf_yaw,
+        refinery_node_origin=ref_node_origin,
+        spawn_anchor_origin=spawn_anchor,
+    )
+
+
+def resolve_starter_buildings(
+    project_state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile = DEFAULT_EMPIRES_STARTER_PROFILE,
+) -> tuple[ResolvedStarterBuilding, ...]:
+    """Resolve all active starter buildings & Command Vehicles with overrides applied (Preview = Export)."""
+
+    be_base = project_state.be_base
+    nf_base = project_state.nf_base
+    overrides = starter_building_override_map(project_state.starter_building_overrides)
+
+    be_pl = _placement(field, be_base, nf_base, profile) if (be_base is not None and nf_base is not None) else None
+    nf_pl = _placement(field, nf_base, be_base, profile) if (be_base is not None and nf_base is not None) else None
+    valid_be = be_pl if isinstance(be_pl, StarterPlacement) else None
+    valid_nf = nf_pl if isinstance(nf_pl, StarterPlacement) else None
+
+    vf_origins: dict[Faction, tuple[float, float, float] | None] = {BE: None, NF: None}
+    if profile.export_vehicle_factory and valid_be is not None and valid_nf is not None:
+        both = (valid_be, valid_nf)
+        chosen: list[tuple[float, float, float]] = []
+        for fac, pl in ((BE, valid_be), (NF, valid_nf)):
+            vf_o = _vehicle_factory_origin(field, pl, both, tuple(chosen), profile)
+            vf_origins[fac] = vf_o
+            if vf_o is not None:
+                chosen.append(vf_o)
+
+    resolved: list[ResolvedStarterBuilding] = []
+    for fac, base, auto_pl in ((BE, be_base, valid_be), (NF, nf_base, valid_nf)):
+        if base is None:
+            continue
+        if auto_pl is not None:
+            final_pl = _apply_starter_overrides_to_placement(
+                base, auto_pl, vf_origins.get(fac), field, profile, overrides
+            )
+            slots: tuple[tuple[StarterBuildingKind, tuple[float, float, float] | None, float, tuple[float, float, float] | None], ...] = (
+                (
+                    StarterBuildingKind.COMMANDER,
+                    final_pl.commander_origin,
+                    final_pl.commander_yaw_degrees if final_pl.commander_yaw_degrees is not None else final_pl.yaw_degrees,
+                    auto_pl.commander_origin,
+                ),
+                (
+                    StarterBuildingKind.BARRACKS,
+                    final_pl.barracks_origin,
+                    final_pl.barracks_yaw_degrees if final_pl.barracks_yaw_degrees is not None else final_pl.yaw_degrees,
+                    auto_pl.barracks_origin,
+                ),
+                (
+                    StarterBuildingKind.REFINERY,
+                    final_pl.refinery_origin,
+                    final_pl.refinery_yaw_degrees if final_pl.refinery_yaw_degrees is not None else final_pl.yaw_degrees,
+                    auto_pl.refinery_origin,
+                ),
+                (
+                    StarterBuildingKind.VEHICLE_FACTORY,
+                    final_pl.vehicle_factory_origin,
+                    final_pl.vehicle_factory_yaw_degrees if final_pl.vehicle_factory_yaw_degrees is not None else final_pl.yaw_degrees,
+                    vf_origins.get(fac),
+                ),
+            )
+            for kind, origin, yaw, auto_origin in slots:
+                if origin is None:
+                    continue
+                ov = overrides.get((fac, kind))
+                ax = float(auto_origin[0]) if auto_origin is not None else float(origin[0])
+                ay = float(auto_origin[1]) if auto_origin is not None else float(origin[1])
+                resolved.append(
+                    ResolvedStarterBuilding(
+                        building_id=starter_building_id(fac, kind),
+                        faction=fac,
+                        kind=kind,
+                        model_path=STARTER_BUILDING_PREVIEW_MODELS[(fac, kind)],
+                        x=float(origin[0]),
+                        y=float(origin[1]),
+                        z=float(origin[2]),
+                        yaw_degrees=float(yaw) % 360.0,
+                        z_offset_hu=float(ov.z_offset_hu) if ov is not None else 0.0,
+                        footprint_radius_hu=STARTER_BUILDING_FOOTPRINT_RADII_HU[kind],
+                        is_overridden=ov is not None and not ov.is_noop,
+                        auto_x=ax,
+                        auto_y=ay,
+                        auto_yaw_degrees=float(auto_pl.yaw_degrees) % 360.0,
+                    )
+                )
+        else:
+            # Incomplete layout or steep base terrain: still resolve the Command Vehicle (honoring overrides).
+            other = nf_base if fac is BE else be_base
+            tx = other.x if other is not None else 0.0
+            ty = other.y if other is not None else 0.0
+            auto_yaw = math.degrees(math.atan2(ty - base.y, tx - base.x)) % 360.0
+            ov = overrides.get((fac, StarterBuildingKind.COMMANDER))
+            if ov is not None and ov.deleted:
+                continue
+            cx = float(ov.x) if (ov is not None and ov.x is not None) else float(base.x)
+            cy = float(ov.y) if (ov is not None and ov.y is not None) else float(base.y)
+            cz_off = float(ov.z_offset_hu) if ov is not None else 0.0
+            ox, oy, oz = _ground_starter_origin(field, fac, StarterBuildingKind.COMMANDER, cx, cy, profile, z_offset_hu=cz_off)
+            yaw = float(ov.yaw_degrees) % 360.0 if (ov is not None and ov.yaw_degrees is not None) else auto_yaw
+            resolved.append(
+                ResolvedStarterBuilding(
+                    building_id=starter_building_id(fac, StarterBuildingKind.COMMANDER),
+                    faction=fac,
+                    kind=StarterBuildingKind.COMMANDER,
+                    model_path=STARTER_BUILDING_PREVIEW_MODELS[(fac, StarterBuildingKind.COMMANDER)],
+                    x=ox,
+                    y=oy,
+                    z=oz,
+                    yaw_degrees=yaw,
+                    z_offset_hu=cz_off,
+                    footprint_radius_hu=STARTER_BUILDING_FOOTPRINT_RADII_HU[StarterBuildingKind.COMMANDER],
+                    is_overridden=ov is not None and not ov.is_noop,
+                    auto_x=float(base.x),
+                    auto_y=float(base.y),
+                    auto_yaw_degrees=auto_yaw,
+                )
+            )
+    return tuple(resolved)
 
 
 def _inventory(entities: tuple[VMFEntity, ...]) -> tuple[tuple[str, int], ...]:
@@ -1835,6 +2116,7 @@ def build_empires_starter_document(
         )
     )
 
+    overrides = starter_building_override_map(project_state.starter_building_overrides)
     factory_warnings: list[str] = []
     factory_origins: list[tuple[float, float, float] | None] = []
     if profile.export_vehicle_factory:
@@ -1848,7 +2130,9 @@ def build_empires_starter_document(
                 profile,
             )
             factory_origins.append(origin)
-            if origin is None:
+            vf_ov = overrides.get((placement.faction, StarterBuildingKind.VEHICLE_FACTORY))
+            vf_handled_by_override = vf_ov is not None and (vf_ov.deleted or (vf_ov.x is not None and vf_ov.y is not None))
+            if origin is None and not vf_handled_by_override:
                 factory_warnings.append(
                     f"vehicle_factory_skipped: no valid flat patch at least "
                     f"{format_float(profile.factory_min_commander_distance_hu)} HU behind the "
@@ -1857,56 +2141,76 @@ def build_empires_starter_document(
     else:
         factory_origins = [None, None]
     placements = tuple(
-        replace(placement, vehicle_factory_origin=origin)
-        for placement, origin in zip((be_placement, nf_placement), factory_origins)
+        _apply_starter_overrides_to_placement(base, placement, origin, shifted_field, profile, overrides)
+        for base, placement, origin in zip((be_base, nf_base), (be_placement, nf_placement), factory_origins)
     )
-    links = (
-        StarterResourceLink(BE, "base-be-resource", placements[0].refinery_origin, "tg_be_resource_01", "tg_be_refinery"),
-        StarterResourceLink(NF, "base-nf-resource", placements[1].refinery_origin, "tg_nf_resource_01", "tg_nf_refinery"),
-    )
-    for placement, resource_link, commander_class, barracks_class, refinery_class, prefix in (
-        (placements[0], links[0], "emp_imp_commander", "emp_building_imp_barracks", "emp_building_imp_refinery", "be"),
-        (placements[1], links[1], "emp_nf_commander", "emp_building_nf_barracks", "emp_building_nf_refinery", "nf"),
+    links_list: list[StarterResourceLink] = []
+    for placement, prefix in ((placements[0], "be"), (placements[1], "nf")):
+        if placement.refinery_origin is not None:
+            links_list.append(
+                StarterResourceLink(
+                    placement.faction,
+                    f"base-{prefix}-resource",
+                    placement.refinery_origin,
+                    f"tg_{prefix}_resource_01",
+                    f"tg_{prefix}_refinery",
+                )
+            )
+    links = tuple(links_list)
+    link_by_faction = {link.faction: link for link in links}
+    for placement, commander_class, barracks_class, refinery_class, prefix in (
+        (placements[0], "emp_imp_commander", "emp_building_imp_barracks", "emp_building_imp_refinery", "be"),
+        (placements[1], "emp_nf_commander", "emp_building_nf_barracks", "emp_building_nf_refinery", "nf"),
     ):
-        entities.append(
-            _entity(
-                ids,
-                commander_class,
-                (
-                    ("spawnflags", "0"),
-                    ("origin", _point_text(placement.commander_origin)),
-                    ("targetname", f"tg_{prefix}_commander"),
-                    ("angles", _angles(placement.yaw_degrees)),
-                ),
+        resource_link = link_by_faction.get(placement.faction)
+        resource_targetname = resource_link.resource_targetname if resource_link is not None else f"tg_{prefix}_resource_01"
+        refinery_targetname = resource_link.refinery_targetname if resource_link is not None else f"tg_{prefix}_refinery"
+        cmd_yaw = placement.commander_yaw_degrees if placement.commander_yaw_degrees is not None else placement.yaw_degrees
+        bar_yaw = placement.barracks_yaw_degrees if placement.barracks_yaw_degrees is not None else placement.yaw_degrees
+        ref_yaw = placement.refinery_yaw_degrees if placement.refinery_yaw_degrees is not None else placement.yaw_degrees
+        vf_yaw = placement.vehicle_factory_yaw_degrees if placement.vehicle_factory_yaw_degrees is not None else placement.yaw_degrees
+        if placement.commander_origin is not None:
+            entities.append(
+                _entity(
+                    ids,
+                    commander_class,
+                    (
+                        ("spawnflags", "0"),
+                        ("origin", _point_text(placement.commander_origin)),
+                        ("targetname", f"tg_{prefix}_commander"),
+                        ("angles", _angles(cmd_yaw)),
+                    ),
+                )
             )
-        )
-        entities.append(
-            _entity(
-                ids,
-                barracks_class,
-                (
-                    ("spawnflags", "0"),
-                    ("origin", _point_text(placement.barracks_origin)),
-                    ("targetname", f"tg_{prefix}_barracks"),
-                    ("angles", _angles(placement.yaw_degrees)),
-                    ("startBuilt", "1"),
-                ),
+        if placement.barracks_origin is not None:
+            entities.append(
+                _entity(
+                    ids,
+                    barracks_class,
+                    (
+                        ("spawnflags", "0"),
+                        ("origin", _point_text(placement.barracks_origin)),
+                        ("targetname", f"tg_{prefix}_barracks"),
+                        ("angles", _angles(bar_yaw)),
+                        ("startBuilt", "1"),
+                    ),
+                )
             )
-        )
-        entities.append(
-            _entity(
-                ids,
-                refinery_class,
-                (
-                    ("spawnflags", "0"),
-                    ("origin", _point_text(placement.refinery_origin)),
-                    ("targetname", resource_link.refinery_targetname),
-                    ("target", resource_link.resource_targetname),
-                    ("angles", _angles(placement.yaw_degrees)),
-                    ("startBuilt", "1"),
-                ),
+        if placement.refinery_origin is not None:
+            entities.append(
+                _entity(
+                    ids,
+                    refinery_class,
+                    (
+                        ("spawnflags", "0"),
+                        ("origin", _point_text(placement.refinery_origin)),
+                        ("targetname", refinery_targetname),
+                        ("target", resource_targetname),
+                        ("angles", _angles(ref_yaw)),
+                        ("startBuilt", "1"),
+                    ),
+                )
             )
-        )
         if placement.vehicle_factory_origin is not None:
             entities.append(
                 _entity(
@@ -1917,66 +2221,77 @@ def build_empires_starter_document(
                         ("origin", _point_text(placement.vehicle_factory_origin)),
                         ("targetname", f"tg_{prefix}_vehiclefactory"),
                         ("model", VEHICLE_FACTORY_MODELS[placement.faction]),
-                        ("angles", _angles(placement.yaw_degrees)),
+                        ("angles", _angles(vf_yaw)),
                         ("startBuilt", "1"),
                     ),
                 )
             )
         spawn_offsets = ((200.0, 0.0), (0.0, 200.0), (-200.0, 0.0), (0.0, -200.0))
-        for index in range(profile.spawn_count_per_faction):
-            offset_x, offset_y = spawn_offsets[index % len(spawn_offsets)]
-            spawn_x = placement.barracks_origin[0] + offset_x
-            spawn_y = placement.barracks_origin[1] + offset_y
-            spawn_z = shifted_field.sample_world(spawn_x, spawn_y)
-            spawn_class = "emp_info_player_imp" if placement.faction is BE else "emp_info_player_nf"
+        spawn_anchor = placement.spawn_anchor_origin or placement.barracks_origin or placement.commander_origin
+        spawn_yaw = bar_yaw if placement.barracks_origin is not None else cmd_yaw
+        if spawn_anchor is not None:
+            for index in range(profile.spawn_count_per_faction):
+                offset_x, offset_y = spawn_offsets[index % len(spawn_offsets)]
+                spawn_x, spawn_y = _clamp_xy_to_field(
+                    shifted_field, spawn_anchor[0] + offset_x, spawn_anchor[1] + offset_y, margin_hu=16.0
+                )
+                spawn_z = shifted_field.sample_world(spawn_x, spawn_y)
+                spawn_class = "emp_info_player_imp" if placement.faction is BE else "emp_info_player_nf"
+                entities.append(
+                    _entity(
+                        ids,
+                        spawn_class,
+                        (
+                            ("spawnflags", "0"),
+                            ("origin", _point_text((spawn_x, spawn_y, spawn_z))),
+                            ("targetname", f"tg_{prefix}_spawn_{index + 1:02d}"),
+                            ("pointNumber", str(index)),
+                            ("spawnEnabled", "1"),
+                            ("angles", _angles(spawn_yaw)),
+                        ),
+                    )
+                )
+        base_node_origin = (
+            resource_link.resource_origin
+            if resource_link is not None
+            else placement.refinery_node_origin
+        )
+        if base_node_origin is not None:
+            base_prop_targetname = f"{resource_targetname}_prop"
+            has_prebuilt_refinery = placement.refinery_origin is not None
             entities.append(
                 _entity(
                     ids,
-                    spawn_class,
+                    "emp_resource_point",
                     (
                         ("spawnflags", "0"),
-                        ("origin", _point_text((spawn_x, spawn_y, spawn_z))),
-                        ("targetname", f"tg_{prefix}_spawn_{index + 1:02d}"),
-                        ("pointNumber", str(index)),
-                        ("spawnEnabled", "1"),
-                        ("angles", _angles(placement.yaw_degrees)),
+                        ("origin", _point_text(base_node_origin)),
+                        ("angles", "0 0 0"),
+                        ("targetname", resource_targetname),
+                        ("Enabled", "1"),
+                        ("ResourcesSecond", format_float(profile.resource_rate_per_second)),
+                    ),
+                    connections=_resource_point_connections(base_prop_targetname),
+                )
+            )
+            entities.append(
+                _entity(
+                    ids,
+                    "emp_resource_point_prop",
+                    (
+                        ("spawnflags", "0"),
+                        ("origin", _point_text(base_node_origin)),
+                        ("angles", "0 0 0"),
+                        ("targetname", base_prop_targetname),
+                        ("model", profile.resource_prop_model),
+                        ("skin", "0"),
+                        ("fademindist", "-1"),
+                        ("disableshadows", "1"),
+                        # Pre-built refinery occupies this node at round start; if deleted, show rock ready to build.
+                        ("Enabled", "0" if has_prebuilt_refinery else "1"),
                     ),
                 )
             )
-        base_prop_targetname = f"{resource_link.resource_targetname}_prop"
-        entities.append(
-            _entity(
-                ids,
-                "emp_resource_point",
-                (
-                    ("spawnflags", "0"),
-                    ("origin", _point_text(resource_link.resource_origin)),
-                    ("angles", "0 0 0"),
-                    ("targetname", resource_link.resource_targetname),
-                    ("Enabled", "1"),
-                    ("ResourcesSecond", format_float(profile.resource_rate_per_second)),
-                ),
-                connections=_resource_point_connections(base_prop_targetname),
-            )
-        )
-        entities.append(
-            _entity(
-                ids,
-                "emp_resource_point_prop",
-                (
-                    ("spawnflags", "0"),
-                    ("origin", _point_text(resource_link.resource_origin)),
-                    ("angles", "0 0 0"),
-                    ("targetname", base_prop_targetname),
-                    ("model", profile.resource_prop_model),
-                    ("skin", "0"),
-                    ("fademindist", "-1"),
-                    ("disableshadows", "1"),
-                    # Pre-built refinery occupies this node at round start; OnEnable reveals the rock if destroyed.
-                    ("Enabled", "0"),
-                ),
-            )
-        )
     for extra in extra_resources:
         extra_prop_targetname = f"{extra.resource_targetname}_prop"
         entities.append(
@@ -2065,13 +2380,30 @@ def build_empires_starter_document(
             BaseDressingAnchor(
                 faction=placement.faction,
                 yaw_degrees=placement.yaw_degrees,
-                commander_xy=(placement.commander_origin[0], placement.commander_origin[1]),
-                barracks_xy=(placement.barracks_origin[0], placement.barracks_origin[1]),
-                refinery_xy=(placement.refinery_origin[0], placement.refinery_origin[1]),
+                commander_xy=(
+                    None
+                    if placement.commander_origin is None
+                    else (placement.commander_origin[0], placement.commander_origin[1])
+                ),
+                barracks_xy=(
+                    None
+                    if placement.barracks_origin is None
+                    else (placement.barracks_origin[0], placement.barracks_origin[1])
+                ),
+                refinery_xy=(
+                    None
+                    if placement.refinery_origin is None
+                    else (placement.refinery_origin[0], placement.refinery_origin[1])
+                ),
                 vehicle_factory_xy=(
                     None
                     if placement.vehicle_factory_origin is None
                     else (placement.vehicle_factory_origin[0], placement.vehicle_factory_origin[1])
+                ),
+                fallback_xy=(
+                    (float(be_base.x), float(be_base.y))
+                    if placement.faction is BE
+                    else (float(nf_base.x), float(nf_base.y))
                 ),
             )
             for placement in placements
@@ -2372,6 +2704,9 @@ def build_empires_starter_document(
     )
     warnings.extend(limit_estimate.warnings())
     warnings.extend(factory_warnings)
+    cv_warning = commander_asymmetry_warning(project_state)
+    if cv_warning is not None:
+        warnings.append(cv_warning)
     for origin_issue in validate_origin_clearance(replace(project_state, export_z_offset_hu=z_offset)):
         warnings.append(f"{origin_issue.code}: {origin_issue.message}")
     if max(float(project_state.map_width_hu), float(project_state.map_height_hu)) > 32640.0:
@@ -2489,6 +2824,9 @@ __all__ = [
     "DEFAULT_EMPIRES_STARTER_PROFILE",
     "EmpiresStarterBuildResult",
     "EmpiresStarterProfile",
+    "ResolvedStarterBuilding",
+    "STARTER_BUILDING_FOOTPRINT_RADII_HU",
+    "STARTER_BUILDING_PREVIEW_MODELS",
     "StarterDiagnostic",
     "StarterExtraResource",
     "StarterPlacement",
@@ -2496,5 +2834,6 @@ __all__ = [
     "build_empires_starter_document",
     "build_styled_terrain_vmf_document",
     "export_empires_starter_text",
+    "resolve_starter_buildings",
     "write_empires_starter_file",
 ]

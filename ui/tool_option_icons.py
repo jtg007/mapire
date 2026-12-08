@@ -568,6 +568,19 @@ def describe_selection_context(
         except StopIteration:
             pass
         return (label, accent, 1, True)
+    if sel.kind is SelectionKind.STARTER_BUILDING:
+        from core import parse_starter_building_id, starter_building_label
+
+        try:
+            fac, kind = parse_starter_building_id(sel.object_id)
+            return (
+                starter_building_label(fac, kind),
+                BE_BLUE if fac is Faction.BE else NF_RED,
+                1,
+                True,
+            )
+        except ValueError:
+            return (sel.object_id, BE_BLUE, 1, True)
     if sel.kind is SelectionKind.STRUCTURE:
         label = f"Structure · {sel.object_id}"
         try:
@@ -590,6 +603,14 @@ def selection_display_label(selection: Selection) -> str:
 
     if selection.kind is SelectionKind.BASE:
         return f"{selection.object_id} Base"
+    if selection.kind is SelectionKind.STARTER_BUILDING:
+        from core import parse_starter_building_id, starter_building_label
+
+        try:
+            fac, kind = parse_starter_building_id(selection.object_id)
+            return starter_building_label(fac, kind)
+        except ValueError:
+            return selection.object_id
     if selection.kind is SelectionKind.PROP:
         return "prop"
     return selection.object_id

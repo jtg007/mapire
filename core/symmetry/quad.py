@@ -466,6 +466,7 @@ def _fix_symmetry_quad_xy(
         terrain_invalidated
         or (final_candidate.manual_props != state.manual_props)
         or (final_candidate.structures != state.structures)
+        or (final_candidate.starter_building_overrides != state.starter_building_overrides)
     )
     final_state = (
         state

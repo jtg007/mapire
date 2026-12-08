@@ -845,3 +845,362 @@ def test_ap10b_selection_context_bar_per_object_radius_scrub_sliders_2d_and_3d()
     finally:
         win.close()
         app.processEvents()
+
+
+# ==============================================================================
+# AP 10 Checkpoint 3 (10d): Starter Buildings & Command Vehicle Individual Editing
+# ==============================================================================
+
+
+def _ap10d_starter_state(
+    *,
+    seed: int = 41,
+    style: TerrainStyle = TerrainStyle.HIGHLANDS,
+    terrain_height_hu: float = 1024.0,
+    symmetry_mode: SymmetryMode = SymmetryMode.POINT_180,
+) -> ProjectState:
+    be = Base(Faction.BE, -4096.0, 0.0)
+    nf = Base(Faction.NF, 4096.0, 0.0)
+    route = Route(
+        "r-main",
+        RouteType.MAIN,
+        (Point2D(-4096.0, 0.0), Point2D(4096.0, 0.0)),
+        1024.0,
+        RouteEndpoint.base(Faction.BE),
+        RouteEndpoint.base(Faction.NF),
+    )
+    state = ensure_valid(
+        ProjectState(
+            map_name="ap10d_starters",
+            map_width_hu=14336.0,
+            map_height_hu=12288.0,
+            seed=seed,
+            be_base=be,
+            nf_base=nf,
+            routes=(route,),
+            symmetry_mode=symmetry_mode,
+            terrain_settings=TerrainSettings(
+                style=style,
+                terrain_height_hu=terrain_height_hu,
+                base_pad_radius_hu=2048.0,
+            ),
+        )
+    )
+    terrain = generate_terrain(state, sampling=GridSampling(65, 65))
+    return replace(state, terrain_result=terrain)
+
+
+def _entity_prop(entity, key: str) -> str | None:
+    for k, v in entity.properties:
+        if k == key:
+            return v
+    return None
+
+
+def _parse_origin(text: str) -> tuple[float, float, float]:
+    parts = [float(p) for p in text.split()]
+    return (parts[0], parts[1], parts[2])
+
+
+def test_ap10d_starter_overrides_survive_terrain_regen_and_preserve_legacy_json_parity() -> None:
+    """StarterBuildingOverride omits empty legacy JSON, survives terrain regen with re-grounding, and preserves Preview=Export."""
+
+    from core import (
+        ClearStarterBuildingOverrides,
+        RemoveStarterBuildingOverride,
+        SetSeed,
+        SetStarterBuildingOverride,
+        StarterBuildingKind,
+        StarterBuildingOverride,
+        generation_inputs,
+    )
+    from source.empires_starter import DEFAULT_EMPIRES_STARTER_PROFILE, build_empires_starter_document, resolve_starter_buildings
+    from source.preview_assets import resolve_gameplay_model_instances
+
+    base_state = _ap10d_starter_state(seed=41)
+    # 1) Legacy canonical JSON omits starter_building_overrides when empty.
+    raw_json = serialize_project(base_state)
+    assert "starter_building_overrides" not in raw_json
+
+    # 2) Applying overrides does NOT alter generation_inputs (keeps committed terrain fresh!).
+    cmd_ov = StarterBuildingOverride(Faction.BE, StarterBuildingKind.COMMANDER, x=-3700.0, y=220.0, yaw_degrees=45.0, z_offset_hu=12.0)
+    bar_ov = StarterBuildingOverride(Faction.BE, StarterBuildingKind.BARRACKS, x=-4500.0, y=560.0, yaw_degrees=90.0, z_offset_hu=-4.0)
+    ref_ov = StarterBuildingOverride(Faction.BE, StarterBuildingKind.REFINERY, x=-4480.0, y=-600.0, yaw_degrees=135.0, z_offset_hu=8.0)
+    vf_ov = StarterBuildingOverride(Faction.BE, StarterBuildingKind.VEHICLE_FACTORY, x=-5100.0, y=100.0, yaw_degrees=180.0, z_offset_hu=0.0)
+    edited = base_state
+    for ov in (cmd_ov, bar_ov, ref_ov, vf_ov):
+        edited = SetStarterBuildingOverride(ov).apply(edited)
+    assert generation_inputs(edited) == generation_inputs(base_state)
+    assert edited.terrain_result is base_state.terrain_result
+
+    # Round-trip JSON serialization & validation errors.
+    restored = deserialize_project(serialize_project(edited))
+    assert restored.starter_building_overrides == edited.starter_building_overrides
+    with pytest.raises(StateValidationError):
+        SetStarterBuildingOverride(StarterBuildingOverride(Faction.BE, StarterBuildingKind.COMMANDER, x=-3500.0, y=None)).apply(base_state)
+    with pytest.raises(StateValidationError):
+        SetStarterBuildingOverride(StarterBuildingOverride(Faction.BE, StarterBuildingKind.COMMANDER, z_offset_hu=float("nan"))).apply(base_state)
+
+    # 3) Regenerate terrain with a new seed AND different style/height -> overrides survive and re-ground cleanly!
+    regen_state = SetSeed(99).apply(edited)
+    regen_state = replace(
+        regen_state,
+        terrain_settings=replace(regen_state.terrain_settings, style=TerrainStyle.MESA, terrain_height_hu=1536.0),
+    )
+    new_terrain = generate_terrain(regen_state, sampling=GridSampling(65, 65))
+    regen_state = replace(regen_state, terrain_result=new_terrain)
+    assert regen_state.starter_building_overrides == edited.starter_building_overrides
+
+    # Preview = Export parity on regenerated terrain!
+    profile = replace(DEFAULT_EMPIRES_STARTER_PROFILE, z_offset_hu=0.0, prop_density=0.0)
+    built = build_empires_starter_document(regen_state, new_terrain, profile)
+    assert built.success and built.document is not None
+    preview_items = {item.building_id: item for item in resolve_starter_buildings(regen_state, new_terrain.heightfield, profile)}
+    preview_models = resolve_gameplay_model_instances(regen_state, new_terrain.heightfield, profile)
+
+    ent_by_name = {_entity_prop(e, "targetname"): e for e in built.document.entities}
+    for bid, targetname, expected_x, expected_y, expected_yaw in (
+        ("BE:commander", "tg_be_commander", -3700.0, 220.0, 45.0),
+        ("BE:barracks", "tg_be_barracks", -4500.0, 560.0, 90.0),
+        ("BE:refinery", "tg_be_refinery", -4480.0, -600.0, 135.0),
+        ("BE:vehicle_factory", "tg_be_vehiclefactory", -5100.0, 100.0, 180.0),
+    ):
+        ent = ent_by_name[targetname]
+        ox, oy, oz = _parse_origin(_entity_prop(ent, "origin") or "")
+        p_item = preview_items[bid]
+        assert ox == pytest.approx(expected_x) and oy == pytest.approx(expected_y)
+        assert (p_item.x, p_item.y, p_item.z) == pytest.approx((ox, oy, oz), abs=1e-2)
+        assert p_item.yaw_degrees == pytest.approx(expected_yaw)
+        assert _entity_prop(ent, "angles") == f"0 {int(expected_yaw)} 0"
+        assert any(
+            abs(m.x - ox) < 1e-2 and abs(m.y - oy) < 1e-2 and abs(m.z - oz) < 1e-2 and abs(m.yaw_degrees - expected_yaw) < 1e-2
+            for m in preview_models
+        )
+
+    # 4) RemoveStarterBuildingOverride & ClearStarterBuildingOverrides reset cleanly.
+    after_one = RemoveStarterBuildingOverride(Faction.BE, StarterBuildingKind.COMMANDER).apply(regen_state)
+    assert len(after_one.starter_building_overrides) == 3
+    after_clear = ClearStarterBuildingOverrides(Faction.BE).apply(after_one)
+    assert after_clear.starter_building_overrides == ()
+
+
+def test_ap10d_deleted_commander_cv_less_export_asymmetry_warning_and_refinery_barracks_links() -> None:
+    """Deleting Commander yields clean CV-less team + asymmetry warning; moved/deleted Barracks & Refinery keep spawns/nodes valid."""
+
+    from core import (
+        SetStarterBuildingOverride,
+        StarterBuildingKind,
+        StarterBuildingOverride,
+        commander_asymmetry_warning,
+    )
+    from source.empires_starter import DEFAULT_EMPIRES_STARTER_PROFILE, build_empires_starter_document
+
+    state = _ap10d_starter_state(seed=17)
+    profile = replace(DEFAULT_EMPIRES_STARTER_PROFILE, z_offset_hu=0.0, prop_density=0.25)
+
+    # 1) Delete only BE Command Vehicle -> clean CV-less BE export + subtle asymmetry warning.
+    no_be_cv = SetStarterBuildingOverride(
+        StarterBuildingOverride(Faction.BE, StarterBuildingKind.COMMANDER, deleted=True)
+    ).apply(state)
+    warn = commander_asymmetry_warning(no_be_cv)
+    assert warn is not None and "commander_asymmetry" in warn and "NF" in warn
+
+    res_one_cv = build_empires_starter_document(no_be_cv, no_be_cv.terrain_result, profile)
+    assert res_one_cv.success and res_one_cv.document is not None
+    classes = [e.classname for e in res_one_cv.document.entities]
+    assert "emp_imp_commander" not in classes
+    assert "emp_nf_commander" in classes
+    assert any("commander_asymmetry" in w for w in res_one_cv.warnings)
+    assert res_one_cv.placements[0].commander_origin is None
+    assert res_one_cv.placements[1].commander_origin is not None
+
+    # 2) Delete BOTH Command Vehicles -> clean dual CV-less export with NO asymmetry warning.
+    no_both_cv = SetStarterBuildingOverride(
+        StarterBuildingOverride(Faction.NF, StarterBuildingKind.COMMANDER, deleted=True)
+    ).apply(no_be_cv)
+    assert commander_asymmetry_warning(no_both_cv) is None
+    res_no_cv = build_empires_starter_document(no_both_cv, no_both_cv.terrain_result, profile)
+    assert res_no_cv.success and res_no_cv.document is not None
+    classes_both = [e.classname for e in res_no_cv.document.entities]
+    assert "emp_imp_commander" not in classes_both and "emp_nf_commander" not in classes_both
+    assert not any("commander_asymmetry" in w for w in res_no_cv.warnings)
+
+    # 3) Move BE Barracks & BE Refinery -> spawns follow moved Barracks; emp_resource_point follows moved Refinery.
+    moved = SetStarterBuildingOverride(
+        StarterBuildingOverride(Faction.BE, StarterBuildingKind.BARRACKS, x=-3500.0, y=900.0, yaw_degrees=30.0)
+    ).apply(state)
+    moved = SetStarterBuildingOverride(
+        StarterBuildingOverride(Faction.BE, StarterBuildingKind.REFINERY, x=-3600.0, y=-850.0, yaw_degrees=330.0)
+    ).apply(moved)
+    res_moved = build_empires_starter_document(moved, moved.terrain_result, profile)
+    assert res_moved.success and res_moved.document is not None
+    by_tn = {_entity_prop(e, "targetname"): e for e in res_moved.document.entities}
+    be_spawns = [e for e in res_moved.document.entities if e.classname == "emp_info_player_imp"]
+    assert len(be_spawns) == profile.spawn_count_per_faction
+    for sp in be_spawns:
+        sx, sy, _sz = _parse_origin(_entity_prop(sp, "origin") or "")
+        assert math.hypot(sx - (-3500.0), sy - 900.0) == pytest.approx(200.0, abs=1.0)
+    ref_x, ref_y, _ = _parse_origin(_entity_prop(by_tn["tg_be_refinery"], "origin") or "")
+    node_x, node_y, _ = _parse_origin(_entity_prop(by_tn["tg_be_resource_01"], "origin") or "")
+    prop_x, prop_y, _ = _parse_origin(_entity_prop(by_tn["tg_be_resource_01_prop"], "origin") or "")
+    assert (ref_x, ref_y) == pytest.approx((-3600.0, -850.0))
+    assert (node_x, node_y) == pytest.approx((-3600.0, -850.0))
+    assert (prop_x, prop_y) == pytest.approx((-3600.0, -850.0))
+    assert _entity_prop(by_tn["tg_be_refinery"], "target") == "tg_be_resource_01"
+    assert _entity_prop(by_tn["tg_be_resource_01_prop"], "Enabled") == "0"
+
+    # 4) Delete BE Barracks, BE Refinery, AND BE Vehicle Factory -> spawns fall back cleanly, refinery node becomes buildable (Enabled=1), no VF skipped warning.
+    deleted = SetStarterBuildingOverride(StarterBuildingOverride(Faction.BE, StarterBuildingKind.BARRACKS, deleted=True)).apply(state)
+    deleted = SetStarterBuildingOverride(StarterBuildingOverride(Faction.BE, StarterBuildingKind.REFINERY, deleted=True)).apply(deleted)
+    deleted = SetStarterBuildingOverride(StarterBuildingOverride(Faction.BE, StarterBuildingKind.VEHICLE_FACTORY, deleted=True)).apply(deleted)
+    res_del = build_empires_starter_document(deleted, deleted.terrain_result, profile)
+    assert res_del.success and res_del.document is not None
+    del_by_tn = {_entity_prop(e, "targetname"): e for e in res_del.document.entities}
+    assert "tg_be_barracks" not in del_by_tn
+    assert "tg_be_refinery" not in del_by_tn
+    assert "tg_be_vehiclefactory" not in del_by_tn
+    assert not any(link.faction is Faction.BE for link in res_del.resource_links)
+    assert not any("vehicle_factory_skipped" in w and "BE" in w for w in res_del.warnings)
+    # Base resource point remains available and rock prop is visible (Enabled=1) because no pre-built refinery occupies it!
+    assert "tg_be_resource_01" in del_by_tn
+    assert _entity_prop(del_by_tn["tg_be_resource_01_prop"], "Enabled") == "1"
+    # Spawns still exist cleanly around BE commander!
+    be_spawns_fb = [e for e in res_del.document.entities if e.classname == "emp_info_player_imp"]
+    assert len(be_spawns_fb) == profile.spawn_count_per_faction
+
+
+def test_ap10d_starter_symmetry_sync_3d_raycast_pick_drag_rotate_delete_and_context_bar() -> None:
+    """Shared 3D Ghost/Gizmo layer supports OBB raycast picking, drag ghosts, yaw rotate, Del/Reset Auto, and symmetry sync."""
+
+    import numpy as np
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QApplication
+
+    from core import StarterBuildingKind, commander_asymmetry_warning
+    from ui.ghost_gizmo_3d import build_obb_wireframe_mesh, build_prop_placement_ghosts, build_starter_scale_boxes_mesh
+    from ui.map_layers import MapOverlayFlags
+    from ui.project_controller import ProjectController
+    from ui.tools import EditorTool, Selection
+    from ui.viewport_3d import TerrainViewport3D
+
+    app = QApplication.instance() or QApplication([])
+    state = _ap10d_starter_state(seed=31, symmetry_mode=SymmetryMode.POINT_180)
+    ctrl = ProjectController(state)
+    vp = TerrainViewport3D(ctrl)
+    vp.resize(960, 640)
+    vp.show()
+    vp.set_symmetry_mode(SymmetryMode.POINT_180, emit=False)
+    vp.set_scene(ctrl.state, ctrl.state.terrain_result, MapOverlayFlags())
+    app.processEvents()
+
+    layout_edits: list[int] = []
+    vp.layout_edited.connect(lambda: layout_edits.append(1))
+
+    try:
+        gizmo = vp._ghost_gizmo_3d
+        assert len(gizmo.starter_boxes) >= 6  # BE & NF Commander, Barracks, Refinery (+ VF)
+        be_cv = gizmo.starter_box("BE:commander")
+        nf_cv = gizmo.starter_box("NF:commander")
+        assert be_cv is not None and nf_cv is not None
+
+        # 1) Exact 3D OBB raycast pick at both z_scale=1.0 and z_scale=2.0!
+        for zs in (1.0, 2.0):
+            ray_origin = np.array([be_cv.x, be_cv.y, (be_cv.z + be_cv.height_hu + 400.0) * zs], dtype=np.float64)
+            ray_dir = np.array([0.0, 0.0, -1.0], dtype=np.float64)
+            picked = gizmo.pick_starter_3d(ray_origin, ray_dir, z_scale=zs)
+            assert picked == Selection.starter_building("BE:commander")
+
+        # Scale box & wireframe cage builders emit valid non-empty ColoredMesh geometry (also shared with AP 11).
+        scale_mesh = build_starter_scale_boxes_mesh(gizmo.starter_boxes)
+        cage_mesh = build_obb_wireframe_mesh((be_cv,))
+        assert scale_mesh.vertex_count > 0 and cage_mesh.vertex_count > 0
+        ap11_ghosts = build_prop_placement_ghosts(
+            "models/props/test.mdl", Point2D(-1000.0, 500.0), 30.0, 0.0, ctrl.state.terrain_result.heightfield,
+            symmetry_mode=SymmetryMode.POINT_180,
+        )
+        assert len(ap11_ghosts) == 2 and ap11_ghosts[1].is_symmetry_mirror
+
+        # 2) Select BE Commander -> context bar shows StarterBuildingInlineEditor (Delete enabled, Duplicate disabled).
+        vp._set_selection_3d(Selection.starter_building("BE:commander"))
+        app.processEvents()
+        sel_bar = vp.tool_options_bar.selection_bar
+        assert sel_bar.starter_building_editor.isVisible()
+        assert sel_bar.delete_selection_button.isVisible()
+        assert not sel_bar.duplicate_button.isVisible()
+        assert not sel_bar.starter_building_editor.reset_button.isEnabled()  # not overridden yet
+
+        # 3) Live 3D drag-to-move: populates primary + mirrored NF GhostInstance3D with 0 commits during drag, commits both on release!
+        rev_before = ctrl.state_revision
+        start_pt = Point2D(be_cv.x, be_cv.y)
+        dest_pt = Point2D(be_cv.x + 320.0, be_cv.y + 256.0)
+        vp._on_terrain_pressed(start_pt, Qt.KeyboardModifier.NoModifier, Selection.starter_building("BE:commander"))
+        vp._on_terrain_dragged(dest_pt)
+        assert ctrl.state_revision == rev_before
+        assert len(gizmo.active_ghosts) == 2
+        assert gizmo.active_ghosts[0].is_symmetry_mirror is False
+        assert gizmo.active_ghosts[1].is_symmetry_mirror is True
+
+        vp._on_terrain_released(dest_pt)
+        vp.set_scene(ctrl.state, ctrl.state.terrain_result, MapOverlayFlags())
+        app.processEvents()
+        assert len(layout_edits) == 0  # Moving starter building must NOT trigger terrain rebuild!
+        be_ov = ctrl.starter_building_override(Faction.BE, StarterBuildingKind.COMMANDER)
+        nf_ov = ctrl.starter_building_override(Faction.NF, StarterBuildingKind.COMMANDER)
+        assert be_ov is not None and nf_ov is not None
+        assert be_ov.x == pytest.approx(dest_pt.x, abs=32.0) and be_ov.y == pytest.approx(dest_pt.y, abs=32.0)
+        assert nf_ov.x == pytest.approx(-be_ov.x, abs=1.0) and nf_ov.y == pytest.approx(-be_ov.y, abs=1.0)
+
+        # Single Undo reverts BOTH BE & NF atomically!
+        ctrl.undo()
+        vp.set_scene(ctrl.state, ctrl.state.terrain_result, MapOverlayFlags())
+        assert ctrl.state.starter_building_overrides == ()
+
+        # 4) Yaw rotation ([ / ] nudge + context bar slider) & Z-offset slider with symmetry sync!
+        vp._set_selection_3d(Selection.starter_building("BE:barracks"))
+        app.processEvents()
+        orig_bar = gizmo.starter_box("BE:barracks")
+        assert orig_bar is not None
+        assert gizmo.nudge_selected_yaw(vp, 15.0)
+        vp.set_scene(ctrl.state, ctrl.state.terrain_result, MapOverlayFlags())
+        be_bar_ov = ctrl.starter_building_override(Faction.BE, StarterBuildingKind.BARRACKS)
+        nf_bar_ov = ctrl.starter_building_override(Faction.NF, StarterBuildingKind.BARRACKS)
+        assert be_bar_ov is not None and nf_bar_ov is not None
+        assert be_bar_ov.yaw_degrees == pytest.approx((orig_bar.yaw_degrees + 15.0) % 360.0)
+        assert nf_bar_ov.yaw_degrees == pytest.approx((be_bar_ov.yaw_degrees + 180.0) % 360.0)
+
+        sel_bar.starter_z_offset_committed.emit(16.0)
+        vp.set_scene(ctrl.state, ctrl.state.terrain_result, MapOverlayFlags())
+        assert ctrl.starter_building_override(Faction.BE, StarterBuildingKind.BARRACKS).z_offset_hu == pytest.approx(16.0)
+        assert ctrl.starter_building_override(Faction.NF, StarterBuildingKind.BARRACKS).z_offset_hu == pytest.approx(16.0)
+
+        # Reset Auto restores BOTH under symmetry!
+        sel_bar.starter_reset_requested.emit()
+        vp.set_scene(ctrl.state, ctrl.state.terrain_result, MapOverlayFlags())
+        assert ctrl.state.starter_building_overrides == ()
+
+        # 5) Delete single Command Vehicle with Symmetry OFF -> triggers CV asymmetry warning & BaseInspector Reset Bldgs button!
+        vp.set_symmetry_mode(SymmetryMode.OFF, emit=False)
+        vp._set_selection_3d(Selection.starter_building("BE:commander"))
+        app.processEvents()
+        vp._delete_selected_3d()
+        vp.set_scene(ctrl.state, ctrl.state.terrain_result, MapOverlayFlags())
+        app.processEvents()
+        assert len(layout_edits) == 0
+        assert gizmo.starter_box("BE:commander") is None
+        assert gizmo.starter_box("NF:commander") is not None
+        assert commander_asymmetry_warning(ctrl.state) is not None
+
+        vp._set_selection_3d(Selection.base("BE"))
+        app.processEvents()
+        assert sel_bar.base_inspector.reset_buildings_button.isVisible()
+        assert "commander_asymmetry" in sel_bar.base_inspector.warning_label.text() or "commander_asymmetry" in sel_bar.base_inspector.warning_label.toolTip()
+
+        # Clicking Reset Bldgs restores the deleted Command Vehicle cleanly!
+        sel_bar.base_starter_buildings_reset_requested.emit()
+        vp.set_scene(ctrl.state, ctrl.state.terrain_result, MapOverlayFlags())
+        app.processEvents()
+        assert gizmo.starter_box("BE:commander") is not None
+        assert commander_asymmetry_warning(ctrl.state) is None
+    finally:
+        vp.close()
+        app.processEvents()

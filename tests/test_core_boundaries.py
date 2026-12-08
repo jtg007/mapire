@@ -100,7 +100,7 @@ MAIN_WINDOW_MODULE = "ui/main_window.py"
 MAIN_WINDOW_MAX_LINES = 1500
 UI_VIEW_HELPER_MAX_LINES = 1000
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
-VIEWPORT_3D_MAX_LINES = 7403
+VIEWPORT_3D_MAX_LINES = 7378
 
 STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/appearance_view_bridge.py",
@@ -135,6 +135,7 @@ AP9_UI_VIEW_MODULES: tuple[str, ...] = (
 )
 
 AP10_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/ghost_gizmo_3d.py",
     "ui/pad_gizmo_3d.py",
 )
 

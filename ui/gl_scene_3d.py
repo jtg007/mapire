@@ -674,6 +674,9 @@ uniform mat4 uLightMVP;
 uniform int uShadowsEnabled;
 uniform float uShadowTexelSize;
 uniform int uShowWireframe;
+uniform float uGhostAlpha;
+uniform vec3 uGhostTint;
+uniform float uGhostMix;
 
 """ + GLSL_SHADOW_SAMPLER + """
 
@@ -727,7 +730,11 @@ void main() {
         float f = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0), clamp(uFogMaxDensity, 0.0, 0.95));
         col = mix(col, fogRgb, f);
     }
-    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    if (uGhostMix > 0.001) {
+        col = mix(col, uGhostTint, clamp(uGhostMix, 0.0, 1.0));
+    }
+    float outAlpha = (uGhostAlpha > 0.001 && uGhostAlpha < 0.999) ? uGhostAlpha : 1.0;
+    fragColor = vec4(clamp(col, 0.0, 1.0), outAlpha);
 }
 """
 
@@ -1046,6 +1053,22 @@ class GLPropCache:
 
     def __init__(self) -> None:
         self._models: dict[tuple[str, str, int], GLPropModel | None] = {}
+
+    def get_cached(
+        self,
+        model_path: str,
+        library: GameModelLibrary | ScopedModelLibrary | None,
+        *,
+        skin: int = 0,
+    ) -> GLPropModel | None:
+        """Return an already-uploaded GPU model without touching disk or VPKs (0 main-thread I/O)."""
+
+        if library is None:
+            return None
+        key = model_path.replace("\\", "/").lstrip("/").lower()
+        skin_i = max(0, int(skin))
+        scope = getattr(library, "scope_id", "") or ""
+        return self._models.get((scope, key, skin_i))
 
     def get_or_upload(
         self,

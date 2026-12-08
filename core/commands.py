@@ -20,6 +20,8 @@ from .layout import (
     Route,
     RouteEndpoint,
     RouteType,
+    StarterBuildingKind,
+    StarterBuildingOverride,
 )
 from .project_state import BorderStyle, ProjectState, generation_inputs
 from .route_curve import evaluate_catmull_rom
@@ -580,6 +582,59 @@ class SetGeneratedPropOverride:
         values = tuple(item for item in state.generated_prop_overrides if item.source_id != self.source_id)
         values += (GeneratedPropOverride(self.source_id, self.replacement),)
         return ensure_valid(replace(state, generated_prop_overrides=values))
+
+
+@dataclass(frozen=True)
+class SetStarterBuildingOverride:
+    """Create, update, or remove (when no-op) one persistent starter building / Command Vehicle override."""
+
+    override: StarterBuildingOverride
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not isinstance(self.override, StarterBuildingOverride):
+            raise StateValidationError(
+                (ValidationIssue("invalid_type", "override", "expected StarterBuildingOverride"),)
+            )
+        key = (self.override.faction, self.override.kind)
+        remaining = tuple(
+            item for item in state.starter_building_overrides if (item.faction, item.kind) != key
+        )
+        updated = remaining if self.override.is_noop else (*remaining, self.override)
+        return ensure_valid(replace(state, starter_building_overrides=updated))
+
+
+@dataclass(frozen=True)
+class RemoveStarterBuildingOverride:
+    """Reset one starter building / Command Vehicle back to its automatic layout."""
+
+    faction: Faction
+    kind: StarterBuildingKind
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        key = (self.faction, self.kind)
+        updated = tuple(
+            item for item in state.starter_building_overrides if (item.faction, item.kind) != key
+        )
+        return ensure_valid(replace(state, starter_building_overrides=updated))
+
+
+@dataclass(frozen=True)
+class ClearStarterBuildingOverrides:
+    """Reset all starter building overrides (or only one faction's overrides) back to auto-layout."""
+
+    faction: Faction | None = None
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if self.faction is None:
+            updated: tuple[StarterBuildingOverride, ...] = ()
+        else:
+            updated = tuple(
+                item for item in state.starter_building_overrides if item.faction is not self.faction
+            )
+        return ensure_valid(replace(state, starter_building_overrides=updated))
 
 
 @dataclass(frozen=True)

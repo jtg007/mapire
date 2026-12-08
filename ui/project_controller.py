@@ -32,6 +32,7 @@ from core import (
     BuildPlot,
     ClearFoliageEraseStrokes,
     ClearPropZones,
+    ClearStarterBuildingOverrides,
     ClearSculptStrokes,
     ClearTexturePaintStrokes,
     ClearWalkabilityEdits,
@@ -64,6 +65,7 @@ from core import (
     RemovePropZone,
     RemoveResource,
     RemoveRoute,
+    RemoveStarterBuildingOverride,
     RemoveStructure,
     ReplaceBuildPlots,
     ReplaceLayout,
@@ -77,12 +79,20 @@ from core import (
     SculptStroke,
     SetWalkabilityModeCommand,
     SetSkybox,
+    SetStarterBuildingOverride,
     SetTextures,
+    StarterBuildingKind,
+    StarterBuildingOverride,
     TexturePaintStroke,
     TextureSettings,
     StructureKind,
     StructurePrefab,
     UpdateManualProp,
+    parse_starter_building_id,
+    starter_building_id,
+    starter_building_override_map,
+    starter_symmetry_submode,
+    symmetric_starter_building_override,
     UpdateStructure,
     create_structure,
     find_symmetric_structures,
@@ -1131,6 +1141,99 @@ class ProjectController:
             return self.execute(commands[0])
         return self.execute(CompoundCommand(tuple(commands)))
 
+    def starter_building_override(
+        self,
+        faction: Faction,
+        kind: StarterBuildingKind,
+    ) -> StarterBuildingOverride | None:
+        return starter_building_override_map(self.state.starter_building_overrides).get((faction, kind))
+
+    def update_starter_building(
+        self,
+        faction: Faction,
+        kind: StarterBuildingKind,
+        *,
+        x: float | None = None,
+        y: float | None = None,
+        yaw_degrees: float | None = None,
+        z_offset_hu: float | None = None,
+        deleted: bool | None = None,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Create or update one starter building / Command Vehicle override (with symmetry sync in 1 Undo step)."""
+
+        existing = self.starter_building_override(faction, kind)
+        new_x = x if x is not None else (existing.x if existing is not None else None)
+        new_y = y if y is not None else (existing.y if existing is not None else None)
+        if new_x is not None and new_y is not None:
+            new_x, new_y = self._clamp_world_xy(new_x, new_y)
+        new_yaw = (
+            float(yaw_degrees) % 360.0
+            if yaw_degrees is not None
+            else (existing.yaw_degrees if existing is not None else None)
+        )
+        new_z = float(z_offset_hu) if z_offset_hu is not None else (existing.z_offset_hu if existing is not None else 0.0)
+        new_del = bool(deleted) if deleted is not None else (existing.deleted if existing is not None else False)
+        primary = StarterBuildingOverride(
+            faction=faction,
+            kind=kind,
+            x=new_x,
+            y=new_y,
+            yaw_degrees=new_yaw,
+            z_offset_hu=new_z,
+            deleted=new_del,
+        )
+        commands: list[Command] = [SetStarterBuildingOverride(primary)]
+        if symmetry_mode is not SymmetryMode.OFF:
+            mir = symmetric_starter_building_override(
+                primary, symmetry_mode, be_base=self.state.be_base, nf_base=self.state.nf_base
+            )
+            if mir is not None:
+                other_base = self.state.nf_base if mir.faction is Faction.NF else self.state.be_base
+                if other_base is not None:
+                    mx, my = (
+                        self._clamp_world_xy(mir.x, mir.y)
+                        if (mir.x is not None and mir.y is not None)
+                        else (None, None)
+                    )
+                    commands.append(SetStarterBuildingOverride(replace(mir, x=mx, y=my)))
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
+
+    def reset_starter_building(
+        self,
+        faction: Faction,
+        kind: StarterBuildingKind,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Reset one starter building / Command Vehicle (and optional symmetric partner) to auto-layout."""
+
+        commands: list[Command] = [RemoveStarterBuildingOverride(faction, kind)]
+        sub = starter_symmetry_submode(symmetry_mode, self.state.be_base, self.state.nf_base)
+        if sub is not None:
+            other = Faction.NF if faction is Faction.BE else Faction.BE
+            commands.append(RemoveStarterBuildingOverride(other, kind))
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
+
+    def reset_starter_buildings(
+        self,
+        faction: Faction | None = None,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Reset one faction's or all starter buildings back to auto-layout in 1 Undo step."""
+
+        if faction is None:
+            return self.execute(ClearStarterBuildingOverrides(None))
+        sub = starter_symmetry_submode(symmetry_mode, self.state.be_base, self.state.nf_base)
+        if sub is not None:
+            return self.execute(ClearStarterBuildingOverrides(None))
+        return self.execute(ClearStarterBuildingOverrides(faction))
+
     def add_resource(self, x: float, y: float, resource_id: str | None = None, *, mirror: Point2D | None = None) -> Resource:
         used = {item.resource_id for item in self.state.resources}
         first_id = resource_id or self._next_id("resource", used)
@@ -1901,6 +2004,11 @@ class ProjectController:
                         other_commands.append(RemoveManualProp(oid))
                 elif selection.kind is SelectionKind.PROP_ZONE:
                     other_commands.append(RemovePropZone(oid))
+                elif selection.kind is SelectionKind.STARTER_BUILDING:
+                    fac, kind = parse_starter_building_id(oid)
+                    other_commands.append(
+                        SetStarterBuildingOverride(StarterBuildingOverride(fac, kind, deleted=True))
+                    )
                 elif selection.kind is SelectionKind.STRUCTURE:
                     other_commands.append(RemoveStructure(oid))
                 elif selection.kind is SelectionKind.JUNCTION:
@@ -1927,6 +2035,16 @@ class ProjectController:
             return any(p.prop_id == selection.object_id for p in self.props_for_edit())
         if selection.kind is SelectionKind.PROP_ZONE:
             return any(z.zone_id == selection.object_id for z in self.state.prop_zones)
+        if selection.kind is SelectionKind.STARTER_BUILDING:
+            try:
+                fac, kind = parse_starter_building_id(selection.object_id)
+            except ValueError:
+                return False
+            base = self.state.be_base if fac is Faction.BE else self.state.nf_base
+            if base is None:
+                return False
+            ov = self.starter_building_override(fac, kind)
+            return not (ov is not None and ov.deleted)
         if selection.kind is SelectionKind.STRUCTURE:
             return any(s.structure_id == selection.object_id for s in self.state.structures)
         if selection.kind is SelectionKind.BASE:
@@ -1959,6 +2077,20 @@ class ProjectController:
             ):
                 return (other_fac.value,)
             return ()
+
+        if selection.kind is SelectionKind.STARTER_BUILDING:
+            try:
+                fac, kind = parse_starter_building_id(selection.object_id)
+            except ValueError:
+                return ()
+            sub = starter_symmetry_submode(symmetry_mode, self.state.be_base, self.state.nf_base)
+            if sub is None:
+                return ()
+            other_fac = Faction.NF if fac is Faction.BE else Faction.BE
+            other_base = self.state.nf_base if other_fac is Faction.NF else self.state.be_base
+            if other_base is None:
+                return ()
+            return (starter_building_id(other_fac, kind),)
 
         if selection.kind is SelectionKind.ROUTE:
             return tuple(
@@ -2592,6 +2724,24 @@ class ProjectController:
                         created += 1
                 if add_structs:
                     commands.append(AddStructures(tuple(add_structs)))
+            elif sel.kind is SelectionKind.STARTER_BUILDING:
+                try:
+                    fac, kind = parse_starter_building_id(sel.object_id)
+                except ValueError:
+                    continue
+                src_ov = self.starter_building_override(fac, kind)
+                if src_ov is not None:
+                    mir = symmetric_starter_building_override(
+                        src_ov, mode, be_base=state.be_base, nf_base=state.nf_base
+                    )
+                    if mir is not None:
+                        mx, my = (
+                            self._clamp_world_xy(mir.x, mir.y)
+                            if (mir.x is not None and mir.y is not None)
+                            else (None, None)
+                        )
+                        commands.append(SetStarterBuildingOverride(replace(mir, x=mx, y=my)))
+                        synced += 1
             elif sel.kind is SelectionKind.ROUTE:
                 src = next((r for r in state.routes if r.route_id == sel.object_id), None)
                 if src is None or len(src.points) < 2:
@@ -2677,6 +2827,12 @@ class ProjectController:
             commands = tuple(cmd_list)
         elif selection.kind is SelectionKind.PROP_ZONE:
             commands = tuple(RemovePropZone(zid) for zid in all_ids)
+        elif selection.kind is SelectionKind.STARTER_BUILDING:
+            cmd_sb: list[Command] = []
+            for bid in all_ids:
+                fac, kind = parse_starter_building_id(bid)
+                cmd_sb.append(SetStarterBuildingOverride(StarterBuildingOverride(fac, kind, deleted=True)))
+            commands = tuple(cmd_sb)
         elif selection.kind is SelectionKind.STRUCTURE:
             commands = tuple(RemoveStructure(sid) for sid in all_ids)
         elif selection.kind is SelectionKind.JUNCTION:

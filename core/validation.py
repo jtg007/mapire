@@ -22,6 +22,8 @@ from .layout import (
     Route,
     RouteEndpoint,
     RouteType,
+    StarterBuildingKind,
+    StarterBuildingOverride,
     SymmetryMode,
 )
 from .project_state import (
@@ -348,6 +350,40 @@ def _validate_manual_props(manual_props: object, issues: list[ValidationIssue]) 
         if prop.prop_id in ids:
             issues.append(ValidationIssue("duplicate_id", f"{path}.prop_id", "prop ID is already in use"))
         ids.add(prop.prop_id)
+
+
+def _validate_starter_building_overrides(values: object, issues: list[ValidationIssue]) -> None:
+    seen: set[tuple[Faction, StarterBuildingKind]] = set()
+    if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "starter_building_overrides", "expected a sequence"))
+        return
+    for index, item in enumerate(values):
+        path = f"starter_building_overrides[{index}]"
+        if not isinstance(item, StarterBuildingOverride):
+            issues.append(ValidationIssue("invalid_type", path, "expected StarterBuildingOverride"))
+            continue
+        if not isinstance(item.faction, Faction):
+            issues.append(ValidationIssue("invalid_enum", f"{path}.faction", "expected Faction"))
+        if not isinstance(item.kind, StarterBuildingKind):
+            issues.append(ValidationIssue("invalid_enum", f"{path}.kind", "expected StarterBuildingKind"))
+        if isinstance(item.faction, Faction) and isinstance(item.kind, StarterBuildingKind):
+            key = (item.faction, item.kind)
+            if key in seen:
+                issues.append(ValidationIssue("duplicate_id", path, f"duplicate starter override for {key[0].value}:{key[1].value}"))
+            else:
+                seen.add(key)
+        if (item.x is None) != (item.y is None):
+            issues.append(ValidationIssue("invalid_coordinate", path, "x and y must both be set or both be None"))
+        if item.x is not None and not _is_finite_number(item.x):
+            issues.append(ValidationIssue("invalid_coordinate", f"{path}.x", "must be a finite number or None"))
+        if item.y is not None and not _is_finite_number(item.y):
+            issues.append(ValidationIssue("invalid_coordinate", f"{path}.y", "must be a finite number or None"))
+        if item.yaw_degrees is not None and not _is_finite_number(item.yaw_degrees):
+            issues.append(ValidationIssue("invalid_angle", f"{path}.yaw_degrees", "must be a finite number or None"))
+        if not _is_finite_number(item.z_offset_hu):
+            issues.append(ValidationIssue("invalid_height", f"{path}.z_offset_hu", "must be a finite number"))
+        if not isinstance(item.deleted, bool):
+            issues.append(ValidationIssue("invalid_type", f"{path}.deleted", "expected bool"))
 
 
 def _validate_generated_prop_overrides(values: object, issues: list[ValidationIssue]) -> None:
@@ -699,6 +735,7 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
     _validate_build_plots(state.build_plots, issues)
     _validate_manual_props(state.manual_props, issues)
     _validate_generated_prop_overrides(state.generated_prop_overrides, issues)
+    _validate_starter_building_overrides(state.starter_building_overrides, issues)
     _validate_prop_zones(state.prop_zones, issues)
     _validate_foliage_erase_strokes(state.foliage_erase_strokes, issues)
     _validate_structures(state.structures, issues)

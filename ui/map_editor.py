@@ -475,6 +475,7 @@ class MapEditor(QWidget):
         sel_bar.base_radius_previewed.connect(self._on_base_radius_previewed)
         sel_bar.base_radius_committed.connect(self._on_base_radius_committed)
         sel_bar.base_radius_reset_requested.connect(self._on_base_radius_reset)
+        sel_bar.base_starter_buildings_reset_requested.connect(self._on_base_starter_buildings_reset)
         sel_bar.build_plot_radius_previewed.connect(self._on_build_plot_radius_previewed)
         sel_bar.build_plot_radius_committed.connect(self._on_build_plot_radius_committed)
         sel_bar.build_plot_faction_committed.connect(self._on_build_plot_faction_committed)
@@ -971,6 +972,17 @@ class MapEditor(QWidget):
             )
         ):
             self.layout_edited.emit()
+        self.refresh()
+
+    def _on_base_starter_buildings_reset(self) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BASE:
+            return
+        try:
+            fac = Faction(self.selection.object_id)
+        except ValueError:
+            return
+        if self._try(lambda: self.controller.reset_starter_buildings(faction=fac, symmetry_mode=self.symmetry_mode)):
+            self.message.emit(f"Reset {fac.value} starter buildings to auto-layout. Ctrl+Z undoes.")
         self.refresh()
 
     def _on_build_plot_radius_previewed(self, radius_hu: float) -> None:

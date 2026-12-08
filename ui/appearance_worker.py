@@ -42,6 +42,7 @@ def appearance_prop_key(
     return (
         state.manual_props,
         state.generated_prop_overrides,
+        state.starter_building_overrides,
         state.prop_zones,
         state.foliage_erase_strokes,
         state.structures,

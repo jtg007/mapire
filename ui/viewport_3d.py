@@ -95,6 +95,7 @@ from source.preview_assets import (
     reground_prop_instances_in_aabb,
     resolve_prop_instances,
     resolve_skybox_tree_instances,
+    resolve_starter_building_previews,
 )
 from .prop_brush_tool import (
     PropToolMode,
@@ -103,7 +104,6 @@ from .prop_brush_tool import (
     build_prop_zones_symmetric,
     collect_erased_manual_prop_ids,
     generate_spray_props,
-    prop_zone_rgb,
     texture_paint_rgb,
 )
 from .sculpt_controller_3d import (
@@ -254,6 +254,7 @@ from .mesh_3d import (
     build_textured_horizon_mesh,
     build_water_mesh,
 )
+from .ghost_gizmo_3d import GhostGizmoController3D, build_starter_scale_boxes_mesh
 from .pad_gizmo_3d import PAD_GIZMO_KINDS, PadGizmoController3D, tool_pad_preview_spec
 from .project_controller import ProjectController
 from .tools import EditorTool, Selection, SelectionKind
@@ -533,6 +534,7 @@ class _GLCanvas3D(QWidget):
 
         self._prop_instances_by_model: dict[str, list[PropInstance]] = {}
         self._gameplay_instances_by_model: dict[str, list[PropInstance]] = {}
+        self._ghost_gizmo_3d = GhostGizmoController3D()
         self._sky_tree_instances_by_model: dict[str, list[PropInstance]] = {}
         self._playtest_vehicle_mdl_groups: dict[str, list[PropInstance]] = {}
         self._vmf_model_library: ScopedModelLibrary | GameModelLibrary | None = None
@@ -1154,8 +1156,10 @@ class _GLCanvas3D(QWidget):
         )
         self._pending_grass_dirty = True
 
-        # Group exact StudioMDL prop instances, gameplay buildings/commanders/resources,
-        # and distant skybox trees by model path for fast GPU drawing (feature parity with VMF mode).
+        # Always resolve editable starter buildings (pure heightfield math, 0 disk I/O)
+        starter_boxes = self._ghost_gizmo_3d.set_starter_records(
+            resolve_starter_building_previews(state, field, profile)
+        )
         grouped_props: dict[str, list[PropInstance]] = {}
         grouped_gameplay: dict[str, list[PropInstance]] = {}
         if self._game_dir is not None:
@@ -1166,7 +1170,10 @@ class _GLCanvas3D(QWidget):
         self._prop_instances_by_model = grouped_props
         self._gameplay_instances_by_model = grouped_gameplay
         self._pending_colored["markers"] = build_gameplay_markers_mesh(
-            state, field, include_scale_boxes=not bool(grouped_gameplay)
+            state,
+            field,
+            include_scale_boxes=not bool(grouped_gameplay),
+            starter_scale_boxes=build_starter_scale_boxes_mesh(starter_boxes) if not grouped_gameplay else None,
         )
         self._pending_colored["routes"] = build_routes_mesh(state, field)
 
@@ -1238,10 +1245,23 @@ class _GLCanvas3D(QWidget):
             self._cached_horizon_terrain_ref = terrain
             if self._cached_horizon_key is not None:
                 self._cached_horizon_key = (id(terrain), *self._cached_horizon_key[1:])
+        starter_boxes = self._ghost_gizmo_3d.set_starter_records(
+            resolve_starter_building_previews(state, field, profile)
+        )
+        if self._game_dir is not None:
+            grouped_gameplay_fast: dict[str, list[PropInstance]] = {}
+            for inst in resolve_gameplay_model_instances(state, field, profile):
+                grouped_gameplay_fast.setdefault(inst.model_path, []).append(inst)
+            self._gameplay_instances_by_model = grouped_gameplay_fast
         self._pending_overlay_rgba = _composite_overlays(terrain, overlay_flags)
         self._pending_overlay_dirty = True
         self._pending_colored["markers"] = build_gameplay_markers_mesh(
-            state, field, include_scale_boxes=not bool(self._gameplay_instances_by_model)
+            state,
+            field,
+            include_scale_boxes=not bool(self._gameplay_instances_by_model),
+            starter_scale_boxes=(
+                build_starter_scale_boxes_mesh(starter_boxes) if not self._gameplay_instances_by_model else None
+            ),
         )
         self._pending_colored["routes"] = build_routes_mesh(state, field)
         self._deferred_gpu_grass_terrain = terrain
@@ -2363,8 +2383,12 @@ class _GLCanvas3D(QWidget):
         fog_vec: QVector3D,
         fog_start: float,
         fog_end: float,
+        *,
+        ghost_alpha: float = 1.0,
+        ghost_tint: tuple[float, float, float] | None = None,
+        cache_only: bool = False,
     ) -> bool:
-        """Draw grouped StudioMDL props on GPU; returns True if real MDL models were rendered."""
+        """Draw grouped StudioMDL props or translucent ghosts on GPU."""
 
         if self._prop_prog is None or not groups:
             return False
@@ -2419,6 +2443,17 @@ class _GLCanvas3D(QWidget):
         loc_tex = prog.uniformLocation("uPropTex")
         loc_alpha = prog.uniformLocation("uAlphaTest")
         loc_tint = prog.uniformLocation("uTintRgb")
+        is_ghost = ghost_alpha < 0.999
+        gl.glUniform1f(prog.uniformLocation("uGhostAlpha"), float(ghost_alpha))
+        if ghost_tint is not None:
+            prog.setUniformValue("uGhostTint", QVector3D(*ghost_tint))
+            gl.glUniform1f(prog.uniformLocation("uGhostMix"), 0.42 if is_ghost else 0.0)
+        else:
+            gl.glUniform1f(prog.uniformLocation("uGhostMix"), 0.0)
+        if is_ghost:
+            gl.glEnable(GL_BLEND)
+            gl.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
+            gl.glDepthMask(False)
         can_instance = (
             hasattr(gl, "glDrawElementsInstanced")
             and hasattr(gl, "glVertexAttribDivisor")
@@ -2436,7 +2471,11 @@ class _GLCanvas3D(QWidget):
             for inst in instances:
                 by_skin.setdefault(int(inst.skin), []).append(inst)
             for skin_idx, skin_instances in by_skin.items():
-                gl_model = self._prop_cache.get_or_upload(model_path, lib, skin=skin_idx)
+                gl_model = (
+                    self._prop_cache.get_cached(model_path, lib, skin=skin_idx)
+                    if cache_only
+                    else self._prop_cache.get_or_upload(model_path, lib, skin=skin_idx)
+                )
                 if gl_model is None:
                     continue
                 drew_any = True
@@ -2515,6 +2554,9 @@ class _GLCanvas3D(QWidget):
                     if sub.texture is not None:
                         sub.texture.release(0)
 
+        if is_ghost:
+            gl.glDepthMask(True)
+            gl.glDisable(GL_BLEND)
         if shadows_on:
             self._shadow_map.release_texture(gl, 2)
         if has_light and self._gpu_light_tex is not None:
@@ -2910,36 +2952,28 @@ class _GLCanvas3D(QWidget):
             )
         if self._scene_backend is None and self._gameplay_instances_by_model and (self.show_props or self.in_game_mode or self.show_markers):
             self._draw_mdl_prop_groups(
-                gl,
-                self._gameplay_instances_by_model,
-                q_mvp,
-                sun_vec,
-                eye_vec,
-                fog_vec,
-                dyn_fog_start,
-                dyn_fog_end,
+                gl, self._gameplay_instances_by_model, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end,
             )
+        if self._scene_backend is None and self._ghost_gizmo_3d.active_ghosts:
+            ghost_groups: dict[str, list[PropInstance]] = {}
+            for g in self._ghost_gizmo_3d.active_ghosts:
+                if g.model_path:
+                    ghost_groups.setdefault(g.model_path, []).append(
+                        PropInstance(g.model_path, g.x, g.y, g.z, g.yaw_degrees, g.scale, "ghost", 128.0, g.pitch_degrees, g.roll_degrees, g.skin)
+                    )
+            if ghost_groups:
+                first_g = self._ghost_gizmo_3d.active_ghosts[0]
+                self._draw_mdl_prop_groups(
+                    gl, ghost_groups, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end,
+                    ghost_alpha=first_g.alpha, ghost_tint=first_g.tint_rgb, cache_only=True,
+                )
         if self._scene_backend is None and self._structure_prop_instances_by_model:
             self._draw_mdl_prop_groups(
-                gl,
-                self._structure_prop_instances_by_model,
-                q_mvp,
-                sun_vec,
-                eye_vec,
-                fog_vec,
-                dyn_fog_start,
-                dyn_fog_end,
+                gl, self._structure_prop_instances_by_model, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end,
             )
         if self._scene_backend is None and self.show_horizon and self._sky_tree_instances_by_model:
             self._draw_mdl_prop_groups(
-                gl,
-                self._sky_tree_instances_by_model,
-                q_mvp,
-                sun_vec,
-                eye_vec,
-                fog_vec,
-                dyn_fog_start,
-                dyn_fog_end,
+                gl, self._sky_tree_instances_by_model, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end,
             )
 
         used_real_vehicle = False
@@ -3283,16 +3317,29 @@ class _GLCanvas3D(QWidget):
         scale = np.array([1.0, 1.0, max(0.05, self.z_scale)])
         return self._structure_bundle.pick(origin / scale, direction / scale, max_distance)
 
+    def _pick_starter_3d(self, pos: QPointF, terrain_hit: tuple[Point2D, float] | None) -> Selection | None:
+        if not self._ghost_gizmo_3d.starter_boxes or self.width() <= 1 or self.height() <= 1:
+            return None
+        origin, direction = self.camera.ray_from_screen(pos.x(), pos.y(), self.width(), self.height())
+        max_distance = math.inf
+        if terrain_hit is not None:
+            ground, z = terrain_hit
+            max_distance = float((np.array([ground.x, ground.y, z * self.z_scale]) - origin) @ direction)
+        return self._ghost_gizmo_3d.pick_starter_3d(origin, direction, z_scale=self.z_scale, max_distance=max_distance)
+
     def _pointer_selection(
         self,
         world: Point2D | None,
         prop: ManualProp | None,
         structure_id: str | None = None,
+        starter_sel: Selection | None = None,
     ) -> Selection | None:
         if prop is not None:
             return Selection.prop(prop.prop_id)
         if structure_id is not None:
             return Selection.structure(structure_id)
+        if starter_sel is not None:
+            return starter_sel
         if world is not None and self._object_at_world is not None:
             return self._object_at_world(world)
         return None
@@ -3574,20 +3621,20 @@ class _GLCanvas3D(QWidget):
             selects = self._edit_tool in (EditorTool.SELECT, EditorTool.DELETE)
             hit, prop = self._pick_pointer(event.position(), pick_props=selects)
             struct_id = self._pick_structure_3d(event.position(), hit) if (selects and prop is None) else None
+            starter_sel = self._pick_starter_3d(event.position(), hit) if (selects and prop is None and struct_id is None) else None
+            starter_box = self._ghost_gizmo_3d.starter_box(starter_sel.object_id) if starter_sel is not None else None
             world = (
-                hit[0]
-                if hit is not None
+                hit[0] if hit is not None
                 else (
-                    Point2D(prop.x, prop.y)
-                    if prop is not None
+                    Point2D(prop.x, prop.y) if prop is not None
                     else (
                         Point2D(self._structures_by_id[struct_id].x, self._structures_by_id[struct_id].y)
                         if struct_id is not None and struct_id in self._structures_by_id
-                        else None
+                        else (Point2D(starter_box.x, starter_box.y) if starter_box is not None else None)
                     )
                 )
             )
-            selection = self._pointer_selection(world, prop, struct_id) if selects else None
+            selection = self._pointer_selection(world, prop, struct_id, starter_sel) if selects else None
             if world is not None and (selection is not None or self._edit_tool is not EditorTool.SELECT):
                 self._claiming_left_drag = True
                 self.terrain_pressed.emit(world, mods, selection)
@@ -3759,13 +3806,18 @@ class _GLCanvas3D(QWidget):
             self.setCursor(Qt.CursorShape.SizeAllCursor if over_handle else Qt.CursorShape.ArrowCursor)
         hit, prop = self._pick_pointer(pos, pick_props=selects)
         struct_id = self._pick_structure_3d(pos, hit) if (selects and prop is None) else None
+        starter_sel = self._pick_starter_3d(pos, hit) if (selects and prop is None and struct_id is None) else None
         world = hit[0] if hit is not None else None
-        selection = self._pointer_selection(world, prop, struct_id) if selects else None
+        selection = self._pointer_selection(world, prop, struct_id, starter_sel) if selects else None
         if prop is not None:
             world = Point2D(prop.x, prop.y)
         elif world is None and struct_id is not None and struct_id in self._structures_by_id:
             st_obj = self._structures_by_id[struct_id]
             world = Point2D(st_obj.x, st_obj.y)
+        elif world is None and starter_sel is not None:
+            sbox = self._ghost_gizmo_3d.starter_box(starter_sel.object_id)
+            if sbox is not None:
+                world = Point2D(sbox.x, sbox.y)
         self.terrain_hovered.emit(world, selection)
         self.hovered.emit(probe_terrain_at(self._terrain_result, world.x, world.y) if world is not None else None)
 
@@ -4124,6 +4176,7 @@ class TerrainViewport3D(QWidget):
         )
         self._sculpt_3d.preview_ready.connect(self._on_sculpt_preview_ready_3d)
         self._pad_gizmo_3d = PadGizmoController3D()
+        self._ghost_gizmo_3d = GhostGizmoController3D()
         self._paint_points: list[Point2D] | None = None
         self._live_paint_splat: np.ndarray | None = None
         self._playtest_idle_ticks: int = 0
@@ -4159,6 +4212,7 @@ class TerrainViewport3D(QWidget):
         layout.addWidget(self.header_bar, 0)
 
         self.canvas = _GLCanvas3D(self)
+        self.canvas._ghost_gizmo_3d = self._ghost_gizmo_3d
         self.canvas._object_at_world = self._object_at_world
         layout.addWidget(self.canvas, 1)
 
@@ -4373,6 +4427,12 @@ class TerrainViewport3D(QWidget):
         sel_bar.base_radius_previewed.connect(lambda r: self._pad_gizmo_3d.handle_slider_preview(self, SelectionKind.BASE, r))
         sel_bar.base_radius_committed.connect(lambda r: self._pad_gizmo_3d.handle_slider_commit(self, SelectionKind.BASE, r))
         sel_bar.base_radius_reset_requested.connect(lambda: self._pad_gizmo_3d.handle_slider_reset(self, SelectionKind.BASE))
+        sel_bar.base_starter_buildings_reset_requested.connect(lambda: self._ghost_gizmo_3d.handle_reset_base_buildings(self))
+        sel_bar.starter_yaw_previewed.connect(lambda y: self._ghost_gizmo_3d.handle_yaw_preview(self, y))
+        sel_bar.starter_yaw_committed.connect(lambda y: self._ghost_gizmo_3d.handle_yaw_commit(self, y))
+        sel_bar.starter_z_offset_previewed.connect(lambda z: self._ghost_gizmo_3d.handle_z_offset_preview(self, z))
+        sel_bar.starter_z_offset_committed.connect(lambda z: self._ghost_gizmo_3d.handle_z_offset_commit(self, z))
+        sel_bar.starter_reset_requested.connect(lambda: self._ghost_gizmo_3d.handle_reset_selected(self))
         sel_bar.build_plot_radius_previewed.connect(lambda r: self._pad_gizmo_3d.handle_slider_preview(self, SelectionKind.BUILD_PLOT, r))
         sel_bar.build_plot_radius_committed.connect(lambda r: self._pad_gizmo_3d.handle_slider_commit(self, SelectionKind.BUILD_PLOT, r))
         sel_bar.build_plot_faction_committed.connect(self._on_build_plot_faction_committed_3d)
@@ -4567,6 +4627,10 @@ class TerrainViewport3D(QWidget):
             self._refresh_tool_overlay()
         elif self.current_tool is EditorTool.BUILDING_VISUALIZER:
             self.tool_options_bar.building_visualizer_widget.rotate_yaw(delta * 15.0)
+            self._refresh_tool_overlay()
+        elif self.current_tool is EditorTool.SELECT and self.selection is not None and self.selection.kind is SelectionKind.STARTER_BUILDING:
+            self._ghost_gizmo_3d.nudge_selected_yaw(self, delta * 15.0)
+            self._sync_prop_options()
             self._refresh_tool_overlay()
         elif self.current_tool is EditorTool.SELECT and self.selection is not None and self.selection.kind is SelectionKind.STRUCTURE:
             if self._try(
@@ -4899,7 +4963,7 @@ class TerrainViewport3D(QWidget):
             return
         self._multi_selection = list(created)
         self._set_selection_3d(created[0], preserve_multi=True)
-        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in created):
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in created):
             self.layout_edited.emit()
         self._emit_status(
             f"Duplicated {len(created)} object{'s' if len(created) != 1 else ''} in 3D. Ctrl+Z undoes."
@@ -4924,7 +4988,7 @@ class TerrainViewport3D(QWidget):
             parts.append(f"{result.created} created")
         if result.synced:
             parts.append(f"{result.synced} synced")
-        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in sels):
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in sels):
             self.layout_edited.emit()
         self._emit_status(f"Mirror / Sync ({result.mode.value}): {', '.join(parts)}. Ctrl+Z undoes.")
         self._sync_prop_options()
@@ -4938,6 +5002,7 @@ class TerrainViewport3D(QWidget):
             self._active_selections_3d(),
             vmf_backend=self.canvas._scene_backend if is_vmf else None,
             vmf_selected_object_id=self.canvas._selected_scene_object_id if is_vmf else None,
+            starter_building_boxes=self._ghost_gizmo_3d._starter_by_id,
         )
         if info.focus_target is None:
             return False
@@ -5209,7 +5274,7 @@ class TerrainViewport3D(QWidget):
             sym = self.symmetry_mode
             if self._try(lambda: self.controller.delete_selections(group, cascade_routes=True, symmetry_mode=sym)):
                 self._set_selection_3d(None)
-                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in group):
+                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in group):
                     self.layout_edited.emit()
                 self._emit_status(f"Deleted {len(group)} selected objects in 3D. Ctrl+Z undoes.")
             return
@@ -5218,7 +5283,7 @@ class TerrainViewport3D(QWidget):
         sel = self.selection
         if self._delete_selection_with_confirmation_3d(sel):
             self._set_selection_3d(None)
-            if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE):
+            if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING):
                 self.layout_edited.emit()
 
     def _set_selection_3d(self, sel: Selection | None, *, preserve_multi: bool = False) -> None:
@@ -5226,6 +5291,7 @@ class TerrainViewport3D(QWidget):
             self._multi_selection = [sel] if sel is not None else []
         if sel != self.selection:
             self._pad_gizmo_3d.cancel()
+            self._ghost_gizmo_3d.clear_live_previews()
         self.selection = sel
         sel_struct_ids = frozenset(
             s.object_id
@@ -5284,6 +5350,7 @@ class TerrainViewport3D(QWidget):
             symmetry_mode=self.symmetry_mode,
             vmf_backend=self.canvas._scene_backend if is_vmf else None,
             vmf_selected_object_id=self.canvas._selected_scene_object_id if is_vmf else None,
+            starter_building_boxes=self._ghost_gizmo_3d._starter_by_id,
         )
 
     def has_active_gesture(self) -> bool:
@@ -5785,6 +5852,9 @@ class TerrainViewport3D(QWidget):
                 elif sel.kind is SelectionKind.STRUCTURE:
                     struct = self.controller.structure(sel.object_id)
                     anchor = Point2D(struct.x, struct.y)
+                elif sel.kind is SelectionKind.STARTER_BUILDING:
+                    sbox = self._ghost_gizmo_3d.starter_box(sel.object_id)
+                    anchor = Point2D(sbox.x, sbox.y) if sbox is not None else self._snap_world(world)
                 else:
                     anchor = self._snap_world(world)
                 self._drag_selection = sel
@@ -5861,7 +5931,7 @@ class TerrainViewport3D(QWidget):
             if sel is not None and self._delete_selection_with_confirmation_3d(sel):
                 if self.selection is not None and not self.controller.selection_exists(self.selection):
                     self._set_selection_3d(None)
-                if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE):
+                if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING):
                     self.layout_edited.emit()
 
     def _drag_destination(self, world: Point2D) -> Point2D:
@@ -5870,7 +5940,7 @@ class TerrainViewport3D(QWidget):
             return world
         if world == start:
             return origin
-        if self._drag_selection.kind is SelectionKind.PROP:
+        if self._drag_selection.kind in (SelectionKind.PROP, SelectionKind.STARTER_BUILDING):
             return self._snap_world(Point2D(origin.x + world.x - start.x, origin.y + world.y - start.y))
         return self._snap_world(world)
 
@@ -6027,14 +6097,17 @@ class TerrainViewport3D(QWidget):
             self._drag_origin_world = None
             self._drag_current_world = None
             if dx or dy:
-                if self._try(
+                if sel.kind is SelectionKind.STARTER_BUILDING and len(group) == 1:
+                    if self._ghost_gizmo_3d.commit_starter_move(self, sel.object_id, dx, dy):
+                        self._emit_status(f"Moved {selection_display_label(sel)} in 3D. Ctrl+Z undoes.")
+                elif self._try(
                     lambda: self.controller.move_selections(
                         group, dx, dy, symmetry_mode=self.symmetry_mode
                     )
                 ):
                     label = f"{len(group)} objects" if len(group) > 1 else ("prop" if sel.kind is SelectionKind.PROP else sel.object_id)
                     self._emit_status(f"Moved {label} in 3D. Ctrl+Z undoes.")
-                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE) for s in group):
+                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in group):
                         self.layout_edited.emit()
             self._refresh_tool_overlay()
             return
@@ -6345,6 +6418,8 @@ class TerrainViewport3D(QWidget):
         had_vmf_sculpt = self.canvas._vmf_sculpt.reset()
         had_sculpt_preview = self._sculpt_3d.cancel()
         self._pad_gizmo_3d.cancel()
+        self._ghost_gizmo_3d.clear_live_previews()
+        self._ghost_gizmo_3d.clear_ghosts()
         had_paint_preview = self._paint_points is not None
         if had_vmf_sculpt:
             self.canvas._last_pos = None
@@ -6574,6 +6649,7 @@ class TerrainViewport3D(QWidget):
         )
 
     def _refresh_tool_overlay(self, *, field_override: HeightField | None = None) -> None:
+        self._ghost_gizmo_3d.clear_ghosts()
         be = self.canvas._scene_backend
         if be is not None and not be.capabilities.supports_procedural_generation:
             self._refresh_tactical_overlay_3d(None)
@@ -6627,7 +6703,7 @@ class TerrainViewport3D(QWidget):
             self.canvas.set_tool_overlay_mesh(build_polyline_ribbon_mesh(field, tuple(pts), rgb, half_width_hu=60.0))
             return
 
-        # 4) Dragging an object (double rings for bases, plots, resources, junctions)
+        # 4) Dragging an object (double rings for pads, shared ghost/gizmo layer for starter buildings/structures/props)
         if self._drag_selection is not None and self._drag_current_world is not None:
             p = self._drag_current_world
             sel = self._drag_selection
@@ -6638,34 +6714,7 @@ class TerrainViewport3D(QWidget):
                 )
                 self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])) if len(verts) else None)
                 return
-            if sel.kind is SelectionKind.PROP:
-                yaw_opt = None
-                try:
-                    prop = self.controller.prop(sel.object_id)
-                    radius = max(180.0, self._PROP_RADIUS[prop.kind_id] * 1.2)
-                    yaw_opt = prop.yaw_degrees
-                except StopIteration:
-                    radius = 180.0
-                ring = (p.x, p.y, radius, (0.42, 0.92, 0.84), yaw_opt)
-            elif sel.kind is SelectionKind.STRUCTURE:
-                try:
-                    st_item = self.controller.structure(sel.object_id)
-                except StopIteration:
-                    st_item = None
-                if st_item is not None:
-                    moved = replace(st_item, x=p.x, y=p.y)
-                    state = self.controller.draft_state
-                    ghosts = mirror_structures(
-                        moved, self.symmetry_mode, be_base=state.be_base, nf_base=state.nf_base,
-                    )
-                    self.canvas.set_tool_overlay_mesh(
-                        build_structure_ghost_mesh(ghosts, field, water_level_hu=self._terrain.water_level_hu)
-                    )
-                    return
-                ring = (p.x, p.y, 460.0, (0.42, 0.92, 0.84))
-            else:
-                ring = (p.x, p.y, 460.0, (0.42, 0.92, 0.84))
-            self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, (ring,), z_scale=self.canvas.z_scale))
+            self.canvas.set_tool_overlay_mesh(self._ghost_gizmo_3d.build_drag_overlay(self, field, sel, p))
             return
 
         if self.current_tool is EditorTool.SELECT:
@@ -6684,32 +6733,10 @@ class TerrainViewport3D(QWidget):
                 if len(verts):
                     self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])))
                     return
-            sel_props = self._selected_props_3d()
-            if sel_props:
-                rings = []
-                for psel in sel_props:
-                    try:
-                        sel_prop = self.controller.prop(psel.object_id)
-                        r = max(180.0, self._PROP_RADIUS.get(sel_prop.kind_id, 140.0) * 1.2)
-                        rings.append((sel_prop.x, sel_prop.y, r, (0.42, 0.94, 0.86), sel_prop.yaw_degrees))
-                    except StopIteration:
-                        continue
-                if rings:
-                    self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, tuple(rings), z_scale=self.canvas.z_scale))
-                    return
-            if self.selection is not None and self.selection.kind is SelectionKind.PROP_ZONE:
-                zone = next(
-                    (z for z in self.controller.draft_state.prop_zones if z.zone_id == self.selection.object_id),
-                    None,
-                )
-                if zone is not None and len(zone.points) >= 3:
-                    pts = tuple((p.x, p.y) for p in zone.points) + ((zone.points[0].x, zone.points[0].y),)
-                    self.canvas.set_tool_overlay_mesh(
-                        build_polyline_ribbon_mesh(
-                            field, pts, prop_zone_rgb(zone.kind), half_width_hu=42.0, z_offset_hu=30.0
-                        )
-                    )
-                    return
+            sel_mesh = self._ghost_gizmo_3d.build_selection_overlay(self, field)
+            if sel_mesh is not None:
+                self.canvas.set_tool_overlay_mesh(sel_mesh)
+                return
 
         # 5) Hover rings for Sculpt / Build Plot / Prop / Resource / Base tools
         hover = self._hover_world
@@ -6720,52 +6747,11 @@ class TerrainViewport3D(QWidget):
         mirror = symmetric_point(snapped, self.symmetry_mode)
         if mirror is not None:
             mirror = self._snap_world(mirror)
-        if self.current_tool is EditorTool.PROP:
-            pmode = self.tool_options_bar.prop_tool_mode
-            if pmode in (PropToolMode.SPRAY, PropToolMode.ERASE):
-                r = self.tool_options_bar.prop_brush_radius_hu
-                rgb = (0.36, 0.88, 0.48) if pmode is PropToolMode.SPRAY else (0.98, 0.36, 0.36)
-                dim = (rgb[0] * 0.7, rgb[1] * 0.7, rgb[2] * 0.7)
-                rings = [(hover.x, hover.y, r, rgb)]
-                for mp in symmetric_points(hover, self.symmetry_mode):
-                    rings.append((mp.x, mp.y, r, dim))
-                self.canvas.set_tool_overlay_mesh(
-                    build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu, z_scale=self.canvas.z_scale)
-                )
+        if self.current_tool in (EditorTool.PROP, EditorTool.STRUCTURE):
+            handled, hover_mesh = self._ghost_gizmo_3d.build_hover_overlay(self, field, hover, snapped)
+            if handled:
+                self.canvas.set_tool_overlay_mesh(hover_mesh)
                 return
-            if pmode is PropToolMode.ZONE:
-                self.canvas.set_tool_overlay_mesh(
-                    build_prop_zone_overlay_mesh(
-                        field, prop_zones=self.controller.draft_state.prop_zones,
-                        draft_points=self._prop_zone_points, hover=hover,
-                        zone_kind=self.tool_options_bar.prop_zone_kind,
-                        symmetry_mode=self.symmetry_mode, z_scale=self.canvas.z_scale,
-                    )
-                )
-                return
-            r = max(140.0, self._PROP_RADIUS.get(self.tool_options_bar.prop_kind_id, 140.0))
-            yaw = self.tool_options_bar.prop_yaw_degrees
-            rings = [(snapped.x, snapped.y, r, (0.36, 0.88, 0.48), yaw)]
-            for mp, m_yaw in symmetric_transforms(snapped, yaw, self.symmetry_mode):
-                rings.append((mp.x, mp.y, r, (0.26, 0.68, 0.36), m_yaw))
-            self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, tuple(rings), z_scale=self.canvas.z_scale))
-            return
-        if self.current_tool is EditorTool.STRUCTURE:
-            primary = create_structure(
-                "__preview__",
-                self.tool_options_bar.structure_kind,
-                snapped.x,
-                snapped.y,
-                yaw_degrees=self.tool_options_bar.structure_yaw_degrees,
-                length_hu=self.tool_options_bar.structure_length_hu,
-                width_hu=self.tool_options_bar.structure_width_hu,
-                height_hu=self.tool_options_bar.structure_height_hu,
-            )
-            ghosts = mirror_structures(primary, self.symmetry_mode)
-            self.canvas.set_tool_overlay_mesh(
-                build_structure_ghost_mesh(ghosts, field, water_level_hu=self._terrain.water_level_hu)
-            )
-            return
         if self.current_tool is EditorTool.TEXTURE_PAINT:
             r = self.tool_options_bar.texture_paint_radius_hu
             rgb = texture_paint_rgb(self.tool_options_bar.texture_paint_mode)
@@ -6825,19 +6811,8 @@ class TerrainViewport3D(QWidget):
             )
             self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])) if len(verts) else None)
             return
-        if self.current_tool in (EditorTool.DELETE, EditorTool.SELECT) and self._hover_selection is not None:
-            rgb = (1.0, 0.34, 0.34) if self.current_tool is EditorTool.DELETE else (0.42, 0.92, 0.84)
-            radius = 440.0
-            if self._hover_selection.kind is SelectionKind.PROP:
-                try:
-                    prop = self.controller.prop(self._hover_selection.object_id)
-                    radius = max(180.0, self._PROP_RADIUS[prop.kind_id] * 1.2)
-                except StopIteration:
-                    self.canvas.set_tool_overlay_mesh(None)
-                    return
-            self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, ((hover.x, hover.y, radius, rgb),), z_scale=self.canvas.z_scale))
-            return
-        self.canvas.set_tool_overlay_mesh(None)
+        handled, hover_mesh = self._ghost_gizmo_3d.build_hover_overlay(self, field, hover, snapped)
+        self.canvas.set_tool_overlay_mesh(hover_mesh if handled else None)
 
     # ------------------------------------------------------------ camera presets & UI layout
     def focus_world(self, world_x: float, world_y: float) -> None:

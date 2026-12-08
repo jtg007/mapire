@@ -6,11 +6,13 @@ from collections.abc import Sequence
 import math
 
 from ..layout import (
+    Base,
     EndpointKind,
     Faction,
     Point2D,
     Route,
     RouteEndpoint,
+    StarterBuildingOverride,
 )
 from ..project_state import ProjectState
 from ..terrain.primitives import coastal_axis_info
@@ -230,6 +232,66 @@ def _mirror_faction_for_mode(
     if _mode_swaps_factions(mode, be_base, nf_base):
         return _mirror_faction(faction)
     return faction
+
+
+def starter_symmetry_submode(
+    mode: SymmetryMode,
+    be_base: Base | None,
+    nf_base: Base | None,
+) -> SymmetryMode | None:
+    """Return the active involution mapping BE <-> NF starter buildings, or ``None``."""
+
+    if mode is SymmetryMode.OFF:
+        return None
+    if mode is SymmetryMode.QUAD_XY:
+        if be_base is not None and nf_base is not None:
+            be_pt = Point2D(be_base.x, be_base.y)
+            nf_pt = Point2D(nf_base.x, nf_base.y)
+            return min(
+                (SymmetryMode.POINT_180, SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y),
+                key=lambda sub: _dist(transform_point(be_pt, sub), nf_pt),
+            )
+        return SymmetryMode.POINT_180
+    if _mode_swaps_factions(mode, be_base, nf_base):
+        return mode
+    return None
+
+
+def symmetric_starter_building_override(
+    override: StarterBuildingOverride,
+    mode: SymmetryMode,
+    *,
+    be_base: Base | None = None,
+    nf_base: Base | None = None,
+) -> StarterBuildingOverride | None:
+    """Return the opposite faction's mirrored ``StarterBuildingOverride`` under ``mode``."""
+
+    sub = starter_symmetry_submode(mode, be_base, nf_base)
+    if sub is None:
+        return None
+    partner_faction = _mirror_faction(override.faction)
+    if partner_faction is None:
+        return None
+    mx: float | None = None
+    my: float | None = None
+    if override.x is not None and override.y is not None:
+        mp = symmetric_point(Point2D(override.x, override.y), sub)
+        if mp is not None:
+            mx, my = float(mp.x), float(mp.y)
+    myaw = (
+        symmetric_yaw(override.yaw_degrees, sub)
+        if override.yaw_degrees is not None
+        else None
+    )
+    return StarterBuildingOverride(
+        faction=partner_faction,
+        kind=override.kind,
+        x=mx,
+        y=my,
+        yaw_degrees=myaw,
+        z_offset_hu=float(override.z_offset_hu),
+        deleted=bool(override.deleted),
+    )
 
 
 def _next_id(prefix: str, used_ids: set[str]) -> str:

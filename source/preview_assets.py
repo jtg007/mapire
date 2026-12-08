@@ -991,6 +991,18 @@ _BE_VF_MODEL = "models/imperial/buildings/vehiclefactory/imp_vehiclefactory.mdl"
 _NF_VF_MODEL = "models/nf/buildings/vehiclefactory/nf_vehiclefactory.mdl"
 
 
+def resolve_starter_building_previews(
+    state: ProjectState,
+    field: HeightField,
+    profile: EmpiresStarterProfile,
+):
+    """Return resolved starter buildings / Command Vehicles (Preview = Export, honoring overrides)."""
+
+    from .empires_starter import resolve_starter_buildings
+
+    return resolve_starter_buildings(state, field, profile)
+
+
 def resolve_gameplay_model_instances(
     state: ProjectState,
     field: HeightField,
@@ -998,112 +1010,26 @@ def resolve_gameplay_model_instances(
 ) -> tuple[PropInstance, ...]:
     """Resolve real Empires StudioMDL instances for bases, starter buildings, and resource nodes.
 
-    Uses the exact placement logic from :mod:`source.empires_starter` so the normal 3D
-    preview matches VMF export and VMF preview feature-for-feature.
+    Consumes :func:`source.empires_starter.resolve_starter_buildings` so normal 3D
+    preview and VMF export share exact override-aware coordinates, yaws, and deletions.
     """
-    from .empires_starter import (
-        StarterPlacement,
-        _placement as _starter_placement,
-        _vehicle_factory_origin as _starter_vf_origin,
-    )
+
+    from core import StarterBuildingKind
 
     instances: list[PropInstance] = []
-    be_base = state.be_base
-    nf_base = state.nf_base
-
-    be_pl = _starter_placement(field, be_base, nf_base, profile) if (be_base is not None and nf_base is not None) else None
-    nf_pl = _starter_placement(field, nf_base, be_base, profile) if (be_base is not None and nf_base is not None) else None
-    valid_be = be_pl if isinstance(be_pl, StarterPlacement) else None
-    valid_nf = nf_pl if isinstance(nf_pl, StarterPlacement) else None
-
-    vf_origins: dict[str, tuple[float, float, float] | None] = {"BE": None, "NF": None}
-    if profile.export_vehicle_factory and valid_be is not None and valid_nf is not None:
-        both = (valid_be, valid_nf)
-        chosen: list[tuple[float, float, float]] = []
-        for tag, pl in (("BE", valid_be), ("NF", valid_nf)):
-            vf_o = _starter_vf_origin(field, pl, both, tuple(chosen), profile)
-            vf_origins[tag] = vf_o
-            if vf_o is not None:
-                chosen.append(vf_o)
-
-    for tag, base, pl, cmd_mdl, bar_mdl, ref_mdl, vf_mdl in (
-        ("BE", be_base, valid_be, _BE_COMMANDER_MODEL, _BE_BARRACKS_MODEL, _BE_REFINERY_MODEL, _BE_VF_MODEL),
-        ("NF", nf_base, valid_nf, _NF_COMMANDER_MODEL, _NF_BARRACKS_MODEL, _NF_REFINERY_MODEL, _NF_VF_MODEL),
-    ):
-        if pl is not None:
-            yaw = float(pl.yaw_degrees)
-            cx, cy, cz = pl.commander_origin
-            bx, by, bz = pl.barracks_origin
-            rx, ry, rz = pl.refinery_origin
-            instances.append(
-                PropInstance(
-                    model_path=cmd_mdl,
-                    x=float(cx),
-                    y=float(cy),
-                    z=float(cz),
-                    yaw_degrees=yaw,
-                    scale=1.0,
-                    kind_id="commander",
-                    footprint_radius_hu=180.0,
-                )
+    for item in resolve_starter_building_previews(state, field, profile):
+        instances.append(
+            PropInstance(
+                model_path=item.model_path,
+                x=float(item.x),
+                y=float(item.y),
+                z=float(item.z),
+                yaw_degrees=float(item.yaw_degrees),
+                scale=1.0,
+                kind_id="commander" if item.kind is StarterBuildingKind.COMMANDER else "building",
+                footprint_radius_hu=float(item.footprint_radius_hu),
             )
-            instances.append(
-                PropInstance(
-                    model_path=bar_mdl,
-                    x=float(bx),
-                    y=float(by),
-                    z=float(bz),
-                    yaw_degrees=yaw,
-                    scale=1.0,
-                    kind_id="building",
-                    footprint_radius_hu=420.0,
-                )
-            )
-            instances.append(
-                PropInstance(
-                    model_path=ref_mdl,
-                    x=float(rx),
-                    y=float(ry),
-                    z=float(rz),
-                    yaw_degrees=yaw,
-                    scale=1.0,
-                    kind_id="building",
-                    footprint_radius_hu=260.0,
-                )
-            )
-            vf_o = vf_origins.get(tag)
-            if vf_o is not None:
-                instances.append(
-                    PropInstance(
-                        model_path=vf_mdl,
-                        x=float(vf_o[0]),
-                        y=float(vf_o[1]),
-                        z=float(vf_o[2]),
-                        yaw_degrees=yaw,
-                        scale=1.0,
-                        kind_id="building",
-                        footprint_radius_hu=640.0,
-                    )
-                )
-        elif base is not None:
-            # Incomplete layout or steep base terrain: still show the Command Vehicle at base origin
-            other = nf_base if tag == "BE" else be_base
-            tx = other.x if other is not None else 0.0
-            ty = other.y if other is not None else 0.0
-            yaw = math.degrees(math.atan2(ty - base.y, tx - base.x)) % 360.0
-            gz = float(field.sample_world(base.x, base.y))
-            instances.append(
-                PropInstance(
-                    model_path=cmd_mdl,
-                    x=float(base.x),
-                    y=float(base.y),
-                    z=gz,
-                    yaw_degrees=yaw,
-                    scale=1.0,
-                    kind_id="commander",
-                    footprint_radius_hu=180.0,
-                )
-            )
+        )
 
     res_mdl = (profile.resource_prop_model or "models/props_wasteland/rockcliff01b.mdl").replace("\\", "/").lstrip("/").lower()
     for resource in state.resources:
@@ -1138,4 +1064,5 @@ __all__ = [
     "resolve_gameplay_model_instances",
     "resolve_prop_instances",
     "resolve_skybox_tree_instances",
+    "resolve_starter_building_previews",
 ]

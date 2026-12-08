@@ -155,7 +155,12 @@ class SelectionContextInfo:
     focus_target: tuple[float, float, float] | None = None
 
 
-def _selection_point_and_span(controller, sel: Selection) -> tuple[float, float, float] | None:
+def _selection_point_and_span(
+    controller,
+    sel: Selection,
+    *,
+    starter_building_boxes: dict[str, object] | None = None,
+) -> tuple[float, float, float] | None:
     try:
         if sel.kind is SelectionKind.BASE:
             base = controller.base(sel.object_id)
@@ -175,6 +180,18 @@ def _selection_point_and_span(controller, sel: Selection) -> tuple[float, float,
         if sel.kind is SelectionKind.STRUCTURE:
             s = controller.structure(sel.object_id)
             return (float(s.x), float(s.y), max(900.0, float(s.length_hu), float(s.width_hu)))
+        if sel.kind is SelectionKind.STARTER_BUILDING:
+            box = starter_building_boxes.get(sel.object_id) if starter_building_boxes else None
+            if box is not None:
+                return (float(getattr(box, "x")), float(getattr(box, "y")), 820.0)
+            from core import parse_starter_building_id
+
+            fac, kind = parse_starter_building_id(sel.object_id)
+            ov = controller.starter_building_override(fac, kind)
+            if ov is not None and ov.x is not None and ov.y is not None:
+                return (float(ov.x), float(ov.y), 820.0)
+            base = controller.base(fac.value)
+            return None if base is None else (float(base.x), float(base.y), 900.0)
         if sel.kind is SelectionKind.ROUTE:
             route = controller.route(sel.object_id)
             if not route.points:
@@ -199,6 +216,7 @@ def describe_unified_selection_context(
     *,
     vmf_backend=None,
     vmf_selected_object_id: str | None = None,
+    starter_building_boxes: dict[str, object] | None = None,
 ) -> SelectionContextInfo:
     """Resolve chip label, accent, action capabilities, and camera focus target for 2D & 3D."""
 
@@ -220,7 +238,14 @@ def describe_unified_selection_context(
     if not sel_tuple:
         return SelectionContextInfo()
 
-    targets = [t for t in (_selection_point_and_span(controller, s) for s in sel_tuple) if t is not None]
+    targets = [
+        t
+        for t in (
+            _selection_point_and_span(controller, s, starter_building_boxes=starter_building_boxes)
+            for s in sel_tuple
+        )
+        if t is not None
+    ]
     focus_target: tuple[float, float, float] | None = None
     if len(targets) == 1:
         focus_target = targets[0]
@@ -249,7 +274,7 @@ def describe_unified_selection_context(
     return SelectionContextInfo(
         label=label, accent=accent or BE_BLUE, deletable_count=count,
         can_delete=can_del,
-        can_duplicate=can_del and any(s.kind is not SelectionKind.BASE for s in sel_tuple),
+        can_duplicate=can_del and any(s.kind not in (SelectionKind.BASE, SelectionKind.STARTER_BUILDING) for s in sel_tuple),
         can_mirror=bool(label),
         can_focus=focus_target is not None, focus_target=focus_target,
     )
@@ -287,6 +312,112 @@ def _make_seg_button(parent: QWidget, text: str, tip: str) -> QToolButton:
     btn.setFixedHeight(24)
     btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
     return btn
+
+
+class StarterBuildingInlineEditor(QFrame):
+    """Inline studio controls for one selected starter building or Command Vehicle (AP 10d)."""
+
+    yaw_previewed = Signal(float)
+    yaw_committed = Signal(float)
+    z_offset_previewed = Signal(float)
+    z_offset_committed = Signal(float)
+    reset_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName("selectionInlineStrip")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self.yaw_slider = make_scrub_slider(
+            self, minimum=0, maximum=355, value=0, width=104,
+            tooltip="Drag to rotate this starter building / Command Vehicle (5° steps, [ / ] rotates ±15°).",
+            default_value=0,
+        )
+        self.yaw_slider.setSingleStep(5)
+        self.yaw_slider.setPageStep(15)
+        self.yaw_slider.set_display_text("Yaw", "0°")
+        self.yaw_slider.valueChanged.connect(self._on_yaw_changed)
+        self.yaw_slider.sliderReleased.connect(self._on_yaw_released)
+
+        self.z_slider = make_scrub_slider(
+            self, minimum=-64, maximum=64, value=0, width=94,
+            tooltip="Vertical ground offset in 4 HU steps (-256..+256 HU; double-click resets to 0).",
+            default_value=0,
+        )
+        self.z_slider.set_display_text("Z", "+0")
+        self.z_slider.valueChanged.connect(self._on_z_changed)
+        self.z_slider.sliderReleased.connect(self._on_z_released)
+
+        self.reset_button = QToolButton(self)
+        self.reset_button.setObjectName("toolOptionChip")
+        self.reset_button.setFixedHeight(26)
+        self.reset_button.setText("Reset Auto")
+        self.reset_button.setToolTip("Reset this starter building / Command Vehicle back to Auto-Layout.")
+        self.reset_button.clicked.connect(self.reset_requested)
+
+        self.warning_label = QLabel("", self)
+        self.warning_label.setObjectName("inspectorWarningLabel")
+        self.warning_label.setVisible(False)
+
+        for w in (self.yaw_slider, self.z_slider, self.reset_button, self.warning_label):
+            layout.addWidget(w, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.setVisible(False)
+
+    def _on_yaw_changed(self, deg: int) -> None:
+        val = float(deg % 360)
+        self.yaw_slider.set_display_text("Yaw", f"{val:.0f}°")
+        (self.yaw_previewed if self.yaw_slider.isSliderDown() else self.yaw_committed).emit(val)
+
+    def _on_yaw_released(self) -> None:
+        val = float(self.yaw_slider.value() % 360)
+        self.yaw_slider.set_display_text("Yaw", f"{val:.0f}°")
+        self.yaw_committed.emit(val)
+
+    def _on_z_changed(self, step: int) -> None:
+        val = float(step) * 4.0
+        self.z_slider.set_display_text("Z", f"{val:+.0f}")
+        (self.z_offset_previewed if self.z_slider.isSliderDown() else self.z_offset_committed).emit(val)
+
+    def _on_z_released(self) -> None:
+        val = float(self.z_slider.value()) * 4.0
+        self.z_slider.set_display_text("Z", f"{val:+.0f}")
+        self.z_offset_committed.emit(val)
+
+    def set_starter_building(
+        self,
+        *,
+        visible: bool,
+        yaw_degrees: float = 0.0,
+        z_offset_hu: float = 0.0,
+        is_overridden: bool = False,
+        warning_text: str = "",
+    ) -> None:
+        self.setVisible(bool(visible))
+        if not visible:
+            self.warning_label.setVisible(False)
+            return
+        deg = int(round(float(yaw_degrees) % 360.0))
+        was = self.yaw_slider.blockSignals(True)
+        self.yaw_slider.setValue(min(355, max(0, deg)))
+        self.yaw_slider.blockSignals(was)
+        self.yaw_slider.set_display_text("Yaw", f"{deg % 360}°")
+
+        z_step = max(-64, min(64, int(round(float(z_offset_hu) / 4.0))))
+        was_z = self.z_slider.blockSignals(True)
+        self.z_slider.setValue(z_step)
+        self.z_slider.blockSignals(was_z)
+        self.z_slider.set_display_text("Z", f"{float(z_offset_hu):+.0f}")
+
+        self.reset_button.setEnabled(bool(is_overridden))
+        if warning_text:
+            self.warning_label.setText("! 1-Team CV")
+            self.warning_label.setToolTip(warning_text)
+            self.warning_label.setVisible(True)
+        else:
+            self.warning_label.setVisible(False)
 
 
 class BuildPlotInlineEditor(QFrame):
@@ -711,6 +842,13 @@ class SelectionContextBar(QWidget):
     base_radius_previewed = Signal(float)
     base_radius_committed = Signal(float)
     base_radius_reset_requested = Signal()
+    base_starter_buildings_reset_requested = Signal()
+
+    starter_yaw_previewed = Signal(float)
+    starter_yaw_committed = Signal(float)
+    starter_z_offset_previewed = Signal(float)
+    starter_z_offset_committed = Signal(float)
+    starter_reset_requested = Signal()
 
     build_plot_radius_previewed = Signal(float)
     build_plot_radius_committed = Signal(float)
@@ -758,11 +896,13 @@ class SelectionContextBar(QWidget):
         self.element_tuning_button = ElementTuningButton(self.inline_container)
         self.resource_inspector = ResourceInspector(self.inline_container, embedded=True)
         self.base_inspector = BaseInspector(self.inline_container, embedded=True)
+        self.starter_building_editor = StarterBuildingInlineEditor(self.inline_container)
         self.build_plot_editor = BuildPlotInlineEditor(self.inline_container)
         self.prop_zone_editor = PropZoneInlineEditor(self.inline_container)
         for ed in (
             self.route_inspector, self.junction_inspector, self.element_tuning_button,
-            self.resource_inspector, self.base_inspector, self.build_plot_editor, self.prop_zone_editor,
+            self.resource_inspector, self.base_inspector, self.starter_building_editor,
+            self.build_plot_editor, self.prop_zone_editor,
         ):
             inline_l.addWidget(ed, 0, Qt.AlignmentFlag.AlignVCenter)
         self.inline_container.setVisible(False)
@@ -788,6 +928,12 @@ class SelectionContextBar(QWidget):
         self.base_inspector.radius_previewed.connect(self.base_radius_previewed)
         self.base_inspector.radius_committed.connect(self.base_radius_committed)
         self.base_inspector.radius_reset_requested.connect(self.base_radius_reset_requested)
+        self.base_inspector.starter_buildings_reset_requested.connect(self.base_starter_buildings_reset_requested)
+        self.starter_building_editor.yaw_previewed.connect(self.starter_yaw_previewed)
+        self.starter_building_editor.yaw_committed.connect(self.starter_yaw_committed)
+        self.starter_building_editor.z_offset_previewed.connect(self.starter_z_offset_previewed)
+        self.starter_building_editor.z_offset_committed.connect(self.starter_z_offset_committed)
+        self.starter_building_editor.reset_requested.connect(self.starter_reset_requested)
         self.build_plot_editor.radius_previewed.connect(self.build_plot_radius_previewed)
         self.build_plot_editor.radius_committed.connect(self.build_plot_radius_committed)
         self.build_plot_editor.faction_committed.connect(self.build_plot_faction_committed)
@@ -864,6 +1010,7 @@ class SelectionContextBar(QWidget):
         vmf_backend=None,
         vmf_selected_object_id: str | None = None,
         has_extra_tool_controls: bool = False,
+        starter_building_boxes: dict[str, object] | None = None,
     ) -> SelectionContextInfo:
         """Populate chip, matching inline inspector strip, and right-pinned quick actions."""
 
@@ -871,13 +1018,14 @@ class SelectionContextBar(QWidget):
         info = describe_unified_selection_context(
             controller, selections if is_select else (),
             vmf_backend=vmf_backend, vmf_selected_object_id=vmf_selected_object_id if is_select else None,
+            starter_building_boxes=starter_building_boxes,
         )
         is_vmf = vmf_backend is not None and not vmf_backend.capabilities.supports_procedural_generation
         single = selections[0] if (is_select and not is_vmf and len(selections) == 1) else None
         state = controller.draft_state
         max_h = max(512.0, float(state.terrain_settings.terrain_height_hu or 2048.0))
 
-        route = junction = resource = base = build_plot = prop_zone = None
+        route = junction = resource = base = build_plot = prop_zone = starter_sel = None
         if single is not None:
             try:
                 if single.kind is SelectionKind.ROUTE:
@@ -888,6 +1036,8 @@ class SelectionContextBar(QWidget):
                     resource = controller.resource(single.object_id)
                 elif single.kind is SelectionKind.BASE:
                     base = controller.base(single.object_id)
+                elif single.kind is SelectionKind.STARTER_BUILDING:
+                    starter_sel = single.object_id
                 elif single.kind is SelectionKind.BUILD_PLOT:
                     build_plot = controller.build_plot(single.object_id)
                 elif single.kind is SelectionKind.PROP_ZONE:
@@ -917,16 +1067,47 @@ class SelectionContextBar(QWidget):
             max_height_hu=max_h,
             warning_text=node_ramp_warning(state, "RESOURCE", resource.resource_id) if resource is not None else "",
         )
+        from core import commander_asymmetry_warning, parse_starter_building_id
+
+        cv_warn = commander_asymmetry_warning(state) or ""
+        base_warn = node_ramp_warning(state, "BASE", base.faction.value) if base is not None else ""
+        if cv_warn and base is not None:
+            base_warn = f"{base_warn} · {cv_warn}" if base_warn else cv_warn
+        has_base_starter_ov = (
+            base is not None
+            and any(ov.faction is base.faction for ov in state.starter_building_overrides)
+        )
         self.base_inspector.set_base(
             base,
             default_radius_hu=float(state.terrain_settings.base_pad_radius_hu or 2048.0),
             max_height_hu=max_h,
-            warning_text=node_ramp_warning(state, "BASE", base.faction.value) if base is not None else "",
+            warning_text=base_warn,
+            has_starter_overrides=has_base_starter_ov,
         )
+        if starter_sel is not None:
+            box = starter_building_boxes.get(starter_sel) if starter_building_boxes else None
+            sb_yaw = float(getattr(box, "yaw_degrees", 0.0)) if box is not None else 0.0
+            sb_z = float(getattr(box, "z_offset_hu", 0.0)) if box is not None else 0.0
+            sb_overridden = bool(getattr(box, "is_overridden", False)) if box is not None else False
+            try:
+                sb_fac, sb_kind = parse_starter_building_id(starter_sel)
+                ov = controller.starter_building_override(sb_fac, sb_kind)
+                if ov is not None:
+                    sb_overridden = not ov.is_noop
+                    if box is None:
+                        sb_yaw = float(ov.yaw_degrees) if ov.yaw_degrees is not None else 0.0
+                        sb_z = float(ov.z_offset_hu)
+            except ValueError:
+                pass
+            self.starter_building_editor.set_starter_building(
+                visible=True, yaw_degrees=sb_yaw, z_offset_hu=sb_z, is_overridden=sb_overridden, warning_text=cv_warn,
+            )
+        else:
+            self.starter_building_editor.set_starter_building(visible=False)
         self.build_plot_editor.set_build_plot(build_plot)
         self.prop_zone_editor.set_prop_zone(prop_zone)
 
-        has_inline = any(x is not None for x in (route, junction, resource, base, build_plot, prop_zone))
+        has_inline = any(x is not None for x in (route, junction, resource, base, starter_sel, build_plot, prop_zone))
         self.inline_container.setVisible(has_inline)
 
         show_dup, show_mir, show_foc, show_del = (
@@ -1039,6 +1220,7 @@ __all__ = [
     "RouteInspector",
     "SelectionContextBar",
     "SelectionContextInfo",
+    "StarterBuildingInlineEditor",
     "describe_unified_selection_context",
     "node_ramp_warning",
     "selection_bar_icon",

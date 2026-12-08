@@ -414,6 +414,7 @@ class EditorSession:
             st.skybox_3d_inner_power, st.export_disp_power, st.export_tile_width_hu,
             st.export_brush_depth_hu, st.textures, st.be_base, st.nf_base, st.resources,
             st.build_plots, st.manual_props, st.generated_prop_overrides,
+            st.starter_building_overrides,
             st.prop_category_models, st.prop_zones, st.foliage_erase_strokes,
             st.structures, st.junctions, st.routes, ts.cover_density, ts.tree_amount,
             ts.bush_amount, ts.rock_amount, ts.field_tree_amount, ts.sculpt_strokes,

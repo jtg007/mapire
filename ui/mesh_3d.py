@@ -418,6 +418,7 @@ def build_gameplay_markers_mesh(
     field: HeightField,
     *,
     include_scale_boxes: bool = True,
+    starter_scale_boxes: ColoredMesh | None = None,
 ) -> ColoredMesh:
     """Build 3D gameplay helpers and concentric double pad rings for bases, plots, resources, and junctions.
 
@@ -435,8 +436,8 @@ def build_gameplay_markers_mesh(
             continue
         z = _sample_z_scalar(field, base.x, base.y)
         sign = 1.0 if faction_key == "BE" else -1.0
-        if include_scale_boxes:
-            # Command Vehicle + Barracks + Vehicle Factory scale volumes (no-game-dir fallback)
+        if include_scale_boxes and starter_scale_boxes is None:
+            # Command Vehicle + Barracks + Vehicle Factory scale volumes (standalone fallback)
             _append_box(chunks, base.x, base.y, z, 240.0, 160.0, 140.0, rgb)
             _append_box(chunks, base.x + sign * 420.0, base.y + 420.0, _sample_z_scalar(field, base.x + sign * 420.0, base.y + 420.0), 460.0, 280.0, 210.0, accent)
             _append_box(chunks, base.x + sign * 420.0, base.y - 460.0, _sample_z_scalar(field, base.x + sign * 420.0, base.y - 460.0), 540.0, 360.0, 240.0, accent)
@@ -449,6 +450,9 @@ def build_gameplay_markers_mesh(
                 chunks, field, base.x, base.y, radii.flat_radius_hu, radii.smoothing_radius_hu,
                 rgb, solid_thickness=40.0, dashed_thickness=26.0, z_offset=12.0,
             )
+
+    if include_scale_boxes and starter_scale_boxes is not None and starter_scale_boxes.vertex_count > 0:
+        chunks.append(starter_scale_boxes.vertices)
 
     # Resources (optional fallback crystal + concentric double pad rings; gold tint for +50% nodes)
     for resource in state.resources:

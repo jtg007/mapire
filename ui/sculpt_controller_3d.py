@@ -208,6 +208,7 @@ def can_use_sculpt_fast_path(
         or prev_state.foliage_erase_strokes != new_state.foliage_erase_strokes
         or prev_state.manual_props != new_state.manual_props
         or prev_state.generated_prop_overrides != new_state.generated_prop_overrides
+        or prev_state.starter_building_overrides != new_state.starter_building_overrides
         or prev_state.prop_category_models != new_state.prop_category_models
     ):
         return False
@@ -224,8 +225,22 @@ def prune_viewport_selections(
 ) -> tuple[list[Selection], Selection | None]:
     """Drop stale selection references after a scene state update."""
 
+    from core import Faction, STARTER_BUILDING_KINDS, starter_building_id, starter_building_override_map
+
+    ov_map = starter_building_override_map(state.starter_building_overrides)
+    valid_starters: set[str] = set()
+    for fac, base in ((Faction.BE, state.be_base), (Faction.NF, state.nf_base)):
+        if base is None:
+            continue
+        for kind in STARTER_BUILDING_KINDS:
+            ov = ov_map.get((fac, kind))
+            if ov is not None and ov.deleted:
+                continue
+            valid_starters.add(starter_building_id(fac, kind))
+
     valid_by_kind: dict[SelectionKind, set[str]] = {
         SelectionKind.PROP: {p.prop_id for p in props_for_edit},
+        SelectionKind.STARTER_BUILDING: valid_starters,
         SelectionKind.STRUCTURE: {s.structure_id for s in state.structures},
         SelectionKind.PROP_ZONE: {z.zone_id for z in state.prop_zones},
         SelectionKind.RESOURCE: {r.resource_id for r in state.resources},
