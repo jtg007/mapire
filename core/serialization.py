@@ -37,8 +37,10 @@ from .serialization_overlays import (
     _enum,
     _foliage_erase_stroke_to_dict,
     _list,
+    _map_zone_to_dict,
     _mapping,
     _parse_foliage_erase_stroke,
+    _parse_map_zone,
     _parse_prop_zone,
     _parse_skybox,
     _parse_structure,
@@ -268,6 +270,11 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
         **(
             {"foliage_erase_strokes": [_foliage_erase_stroke_to_dict(stroke) for stroke in state.foliage_erase_strokes]}
             if state.foliage_erase_strokes
+            else {}
+        ),
+        **(
+            {"map_zones": [_map_zone_to_dict(zone) for zone in state.map_zones]}
+            if state.map_zones
             else {}
         ),
         **(
@@ -912,6 +919,10 @@ def project_from_dict(payload: object) -> ProjectState:
         foliage_erase_strokes=tuple(
             _parse_foliage_erase_stroke(value, f"foliage_erase_strokes[{index}]")
             for index, value in enumerate(_list(raw.get("foliage_erase_strokes", []), "foliage_erase_strokes"))
+        ),
+        map_zones=tuple(
+            _parse_map_zone(value, f"map_zones[{index}]")
+            for index, value in enumerate(_list(raw.get("map_zones", []), "map_zones"))
         ),
         structures=tuple(
             _parse_structure(value, f"structures[{index}]")

@@ -201,8 +201,8 @@ TOOL_GROUPS: tuple[ToolGroupSpec, ...] = (
         tools=(EditorTool.WALKABILITY_ZONE,),
         category=None,
         description=(
-            "Paint invisible tools/toolsclip block zones without raising terrain "
-            "(or drag clip boxes on VMF scenes) (Z)."
+            "Paint or draw Empires Clip, No-Build, Hazard, Vehicle, and Bot Navigation zones "
+            "on procedural maps or loaded VMFs (Z)."
         ),
     ),
     ToolGroupSpec(

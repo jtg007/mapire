@@ -1,6 +1,9 @@
-"""Construction of axis-aligned VMF world brushes."""
+"""Construction of axis-aligned and convex-polygon-extruded VMF brushes."""
 
 from __future__ import annotations
+
+import math
+from typing import Sequence
 
 from .document import Point3D, Side, Solid
 
@@ -55,3 +58,55 @@ def box_solid(
         uaxis, vaxis = axis_aligned_texture_axes(plane)
         sides.append(Side(next_id + index + 1, plane, material, uaxis=uaxis, vaxis=vaxis))
     return Solid(vmf_id=next_id, sides=tuple(sides))
+
+
+def convex_prism_solid(
+    *,
+    solid_id: int,
+    side_ids: Sequence[int],
+    ring_ccw_xy: Sequence[tuple[float, float]],
+    min_z_hu: float,
+    max_z_hu: float,
+    material: str,
+    scale: float = 0.25,
+) -> Solid:
+    """Build a closed, inward-wound Source brush extruded from a CCW 2D convex polygon."""
+
+    k = len(ring_ccw_xy)
+    if k < 3:
+        raise ValueError("convex_prism_solid requires at least 3 CCW vertices")
+    if len(side_ids) != k + 2:
+        raise ValueError(f"convex_prism_solid requires {k + 2} side_ids, got {len(side_ids)}")
+    z0 = float(min_z_hu)
+    z1 = float(max_z_hu)
+    if z1 <= z0:
+        raise ValueError("convex_prism_solid requires max_z_hu > min_z_hu")
+
+    # Top cap (CW from above -> inward normal -Z) & bottom cap (CCW from above -> inward normal +Z)
+    p0 = ring_ccw_xy[0]
+    p1 = ring_ccw_xy[1]
+    p2 = ring_ccw_xy[2]
+    top_plane = (Point3D(p2[0], p2[1], z1), Point3D(p1[0], p1[1], z1), Point3D(p0[0], p0[1], z1))
+    bot_plane = (Point3D(p0[0], p0[1], z0), Point3D(p1[0], p1[1], z0), Point3D(p2[0], p2[1], z0))
+    cap_u = f"[1 0 0 0] {scale}"
+    cap_v = f"[0 -1 0 0] {scale}"
+    sides: list[Side] = [
+        Side(int(side_ids[0]), top_plane, material, uaxis=cap_u, vaxis=cap_v),
+        Side(int(side_ids[1]), bot_plane, material, uaxis=cap_u, vaxis=cap_v),
+    ]
+    v_vert = f"[0 0 -1 0] {scale}"
+    for i in range(k):
+        ax, ay = ring_ccw_xy[i]
+        bx, by = ring_ccw_xy[(i + 1) % k]
+        dx = bx - ax
+        dy = by - ay
+        elen = math.hypot(dx, dy)
+        if elen <= 1e-6:
+            tx, ty = 1.0, 0.0
+        else:
+            tx, ty = dx / elen, dy / elen
+        # (B_bot, A_bot, A_top) -> cross product points inward (-dy, +dx, 0) for CCW ring
+        plane = (Point3D(bx, by, z0), Point3D(ax, ay, z0), Point3D(ax, ay, z1))
+        u_side = f"[{tx:.6f} {ty:.6f} 0 0] {scale}"
+        sides.append(Side(int(side_ids[2 + i]), plane, material, uaxis=u_side, vaxis=v_vert))
+    return Solid(vmf_id=int(solid_id), sides=tuple(sides))

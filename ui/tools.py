@@ -34,6 +34,7 @@ class SelectionKind(str, Enum):
     BUILD_PLOT = "BUILD_PLOT"
     PROP = "PROP"
     PROP_ZONE = "PROP_ZONE"
+    MAP_ZONE = "MAP_ZONE"
     STARTER_BUILDING = "STARTER_BUILDING"
     STRUCTURE = "STRUCTURE"
     JUNCTION = "JUNCTION"
@@ -66,6 +67,10 @@ class Selection:
     @classmethod
     def prop_zone(cls, zone_id: str) -> "Selection":
         return cls(SelectionKind.PROP_ZONE, zone_id)
+
+    @classmethod
+    def map_zone(cls, zone_id: str) -> "Selection":
+        return cls(SelectionKind.MAP_ZONE, zone_id)
 
     @classmethod
     def starter_building(cls, building_id: str) -> "Selection":

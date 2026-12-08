@@ -508,7 +508,7 @@ class MinimapPreviewWidget(QFrame):
                 base = _desaturated_relief(relief, brightness=0.76)
                 base = _apply_water_tint(base, terrain, strength=0.60, shoreline=False)
                 raw_walk = (
-                    walkability_overlay_rgba(terrain.walkability)
+                    walkability_overlay_rgba(terrain.walkability, include_auto_walkable=False)
                     if terrain.walkability is not None
                     else heightfield_walkability_rgba(terrain.heightfield)
                 )

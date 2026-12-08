@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .block_zones import procedural_clip_boxes
+from .map_zones import MapZoneKind, map_zone_spec, map_zone_world_boxes
 from .empires_build_catalog import (
     BLOCKING_INSPECTION_CATEGORIES,
     BUILDING_GROUND_LIFT_HU,
@@ -330,9 +331,18 @@ class EmpiresBuildContext:
 
         clips: list[ClipBoxObstacle] = list(clip_boxes) if clip_boxes is not None else []
         waters: list[tuple[float, float, float, float, float, float]] = []
-        if state is not None and self.field is not None and scene_backend is None and state.terrain_settings.walkability_brush_strokes:
-            for box in procedural_clip_boxes(self.field, state.terrain_settings.walkability_brush_strokes, water_level_hu=self.water_level_hu):
-                clips.append(ClipBoxObstacle(*box, "Clip block zone"))
+        if state is not None and self.field is not None and scene_backend is None:
+            if state.terrain_settings.walkability_brush_strokes:
+                for box in procedural_clip_boxes(self.field, state.terrain_settings.walkability_brush_strokes, water_level_hu=self.water_level_hu):
+                    clips.append(ClipBoxObstacle(*box, "Clip block zone"))
+            if state.map_zones:
+                blocking_kinds = frozenset(k for k in MapZoneKind if map_zone_spec(k).blocks_buildings)
+                min_z = float(self.field.values.min()) - 64.0
+                max_z = float(self.field.values.max()) + 1024.0
+                for bx0, by0, bz0, bx1, by1, bz1, zone in map_zone_world_boxes(
+                    state.map_zones, default_min_z_hu=min_z, default_max_z_hu=max_z, kinds=blocking_kinds
+                ):
+                    clips.append(ClipBoxObstacle(bx0, by0, bz0, bx1, by1, bz1, zone.display_label))
         if scene_backend is not None:
             for z in scene_backend.analysis_anchors().comm_restrictions:
                 if z.kind == "comm_restrict":

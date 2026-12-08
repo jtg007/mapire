@@ -243,6 +243,7 @@ def prune_viewport_selections(
         SelectionKind.STARTER_BUILDING: valid_starters,
         SelectionKind.STRUCTURE: {s.structure_id for s in state.structures},
         SelectionKind.PROP_ZONE: {z.zone_id for z in state.prop_zones},
+        SelectionKind.MAP_ZONE: {z.zone_id for z in state.map_zones},
         SelectionKind.RESOURCE: {r.resource_id for r in state.resources},
         SelectionKind.BUILD_PLOT: {p.plot_id for p in state.build_plots},
         SelectionKind.JUNCTION: {j.junction_id for j in state.junctions},
@@ -806,11 +807,39 @@ def build_vmf_brush_overlay_mesh(
         [list[np.ndarray], tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
         None,
     ],
+    zone_rgb: tuple[float, float, float] = (0.98, 0.36, 0.58),
+    vmf_poly_points: Sequence[tuple[float, float, float]] = (),
+    draw_shape: str = "box",
 ) -> ColoredMesh | None:
-    """Build the 3D VMF-overlay brush ring or block-box preview mesh."""
+    """Build the 3D VMF-overlay brush ring, block-box, or polygon preview mesh."""
 
     if backend is None or backend.capabilities.supports_procedural_generation:
         return None
+    if edit_tool is EditorTool.WALKABILITY_ZONE and vmf_poly_points:
+        pts = list(vmf_poly_points)
+        if hover_xyz is not None:
+            pts.append(hover_xyz)
+        if len(pts) >= 2:
+            cr, cg, cb = zone_rgb
+            hw = 16.0
+            rows_poly: list[tuple[float, ...]] = []
+            seg_count = len(pts) if len(pts) >= 3 else len(pts) - 1
+            for i in range(seg_count):
+                ax, ay, az = pts[i]
+                bx, by, bz = pts[(i + 1) % len(pts)]
+                dx, dy = bx - ax, by - ay
+                elen = max(1e-6, math.hypot(dx, dy))
+                px, py = (-dy / elen) * hw, (dx / elen) * hw
+                a0 = (ax - px, ay - py, az + 18.0)
+                a1 = (ax + px, ay + py, az + 18.0)
+                b1 = (bx + px, by + py, bz + 18.0)
+                b0 = (bx - px, by - py, bz + 18.0)
+                for tri in ((a0, a1, b1), (a0, b1, b0)):
+                    for v in tri:
+                        rows_poly.append((v[0], v[1], v[2], 0.0, 0.0, 1.0, cr, cg, cb))
+            if rows_poly:
+                arr = np.asarray(rows_poly, dtype=np.float32)
+                return ColoredMesh(arr, int(arr.shape[0]))
     if edit_tool is EditorTool.WALKABILITY_ZONE and block_box_start_xyz is not None:
         p0 = block_box_start_xyz
         p1 = block_box_curr_xyz or p0
@@ -827,7 +856,7 @@ def build_vmf_brush_overlay_mesh(
         z0 = float(b.min_z) - 32.0 if full_h else (float(p0[2]) - 16.0)
         z1 = max(float(b.max_z) + 128.0, float(p0[2]) + 512.0)
         chunks: list[np.ndarray] = []
-        append_aabb_box(chunks, (lo_x, lo_y, z0), (hi_x, hi_y, z1), (0.98, 0.36, 0.58))
+        append_aabb_box(chunks, (lo_x, lo_y, z0), (hi_x, hi_y, z1), zone_rgb)
         stacked = np.vstack(chunks)
         return ColoredMesh(stacked, int(stacked.shape[0]))
     if (
@@ -847,10 +876,10 @@ def build_vmf_brush_overlay_mesh(
     if edit_tool is EditorTool.WALKABILITY_ZONE:
         wmode, wrad, _full_h = walkability_params
         cx, cy, cz = hover_xyz
-        if wmode == "block":
+        if wmode == "block" and draw_shape == "box":
             band = max(14.0, wrad * 0.05)
             z_ring = cz + 18.0
-            cr, cg, cb = (0.96, 0.34, 0.56)
+            cr, cg, cb = zone_rgb
             outer = ((cx - wrad, cy - wrad), (cx + wrad, cy - wrad), (cx + wrad, cy + wrad), (cx - wrad, cy + wrad))
             ri = max(8.0, wrad - band)
             inner = ((cx - ri, cy - ri), (cx + ri, cy - ri), (cx + ri, cy + ri), (cx - ri, cy + ri))
@@ -866,8 +895,8 @@ def build_vmf_brush_overlay_mesh(
                         rows_sq.append((pt[0], pt[1], pt[2], 0.0, 0.0, 1.0, cr, cg, cb))
             arr = np.asarray(rows_sq, dtype=np.float32)
             return ColoredMesh(arr, int(arr.shape[0]))
-        r = wrad
-        rgb = (0.30, 0.79, 0.94)
+        r = 96.0 if (wmode == "block" and draw_shape == "polygon") else wrad
+        rgb = zone_rgb if wmode == "block" else (0.30, 0.79, 0.94)
     elif edit_tool is EditorTool.SCULPT:
         r = radius
         rgb = (

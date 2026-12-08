@@ -20,6 +20,8 @@ from tests.fixtures.project import phase1_project
 from ui.walkability_view import (
     fit_rect,
     grid_point_at,
+    heightfield_walkability_rgba,
+    walkability_overlay_options,
     walkability_overlay_rgba,
     walkability_summary_line,
     zone_override_after_click,
@@ -299,6 +301,108 @@ def test_block_zones_tool_options_bar_paint_unblock_auto_reset_2d_and_3d() -> No
     # Toggling Auto rim switches WalkabilityMode to OFF cleanly.
     bar.walkability_auto_button.click()
     assert controller.draft_state.terrain_settings.walkability_mode is WalkabilityMode.OFF
+    vp.close()
+    editor.close()
+    app.processEvents()
+
+
+def test_walkability_overlay_hides_auto_walkable_basins_unless_toggling() -> None:
+    """Auto-detected walkable basins stay clear in Block/Unblock mode; reopened overrides stay blue."""
+
+    field, walkability = _synthetic()
+    labels = walkability.zone_labels
+    unwalkable_zone = np.isin(labels, [z.zone_id for z in walkability.zones if not z.walkable])
+    auto_walkable_zone = np.isin(labels, [z.zone_id for z in walkability.zones if z.walkable and z.source == "auto"])
+    assert unwalkable_zone.any() and auto_walkable_zone.any()
+
+    # Viewport default (include_auto_walkable=False): red blocked zones visible, auto basins transparent!
+    rgba_default = walkability_overlay_rgba(walkability, include_auto_walkable=False)
+    assert np.all(rgba_default[unwalkable_zone, 3] > 0)
+    assert np.all(rgba_default[auto_walkable_zone, 3] == 0)
+
+    # Explicitly reopened plateau (source == "override", walkable == True) stays visible in blue.
+    gx, gy = _zone_grid_point(walkability, unwalkable=True)
+    overrides = zone_override_after_click((), walkability, field, gx, gy)
+    _, reopened = enforce_walkability(
+        _raw_values(),
+        WORLD,
+        WORLD,
+        anchor_points=(PLAY_ANCHOR,),
+        overrides=tuple(WalkabilityOverride(x, y, w) for x, y, w in overrides),
+    )
+    override_mask = np.isin(
+        reopened.zone_labels, [z.zone_id for z in reopened.zones if z.walkable and z.source == "override"]
+    )
+    auto_basin_mask = np.isin(
+        reopened.zone_labels, [z.zone_id for z in reopened.zones if z.walkable and z.source == "auto"]
+    )
+    rgba_reopened = walkability_overlay_rgba(reopened, include_auto_walkable=False)
+    assert override_mask.any() and auto_basin_mask.any()
+    assert np.all(rgba_reopened[override_mask, 2] > rgba_reopened[override_mask, 0])
+    assert np.all(rgba_reopened[override_mask, 3] > 0)
+    assert np.all(rgba_reopened[auto_basin_mask, 3] == 0)
+
+    # Slope fallback leaves flat playable terrain transparent by default.
+    flat = HeightField(np.zeros((N, N), dtype=np.float64), WORLD, WORLD)
+    assert np.all(heightfield_walkability_rgba(flat)[..., 3] == 0)
+
+
+def test_zones_tool_auto_overlay_clears_when_switching_tools_2d_and_3d() -> None:
+    """Clicking Zones shows the overlay temporarily without sticking ON after switching tools."""
+
+    from PySide6.QtWidgets import QApplication
+
+    from ui.map_editor import MapEditor
+    from ui.map_layers import MapOverlayFlags
+    from ui.tools import EditorTool
+    from ui.viewport_3d import TerrainViewport3D
+
+    app = QApplication.instance() or QApplication([])
+    controller = _generated_terrain_controller()
+    editor = MapEditor(controller)
+    editor.refresh()
+    vp = TerrainViewport3D(controller)
+    vp.set_scene(controller.state, controller.terrain_result, editor.overlay_flags)
+
+    # Initially walkability overlay is OFF in both 2D and 3D.
+    assert editor.overlay_flags.walkability is False
+    assert vp._overlay_flags.walkability is False
+    assert vp.canvas._pending_overlay_rgba is None
+
+    # Selecting WALKABILITY_ZONE shows 3D overlay WITHOUT mutating overlay_flags.walkability.
+    editor.set_tool(EditorTool.WALKABILITY_ZONE)
+    vp.set_tool(EditorTool.WALKABILITY_ZONE, emit=False)
+    assert editor.overlay_flags.walkability is False
+    assert vp._overlay_flags.walkability is False
+    assert vp.canvas._pending_overlay_rgba is not None
+    assert walkability_overlay_options(False, EditorTool.WALKABILITY_ZONE, "block") == (True, False)
+    assert walkability_overlay_options(False, EditorTool.WALKABILITY_ZONE, "toggle") == (True, True)
+
+    # Switching away to SELECT immediately removes the temporary overlay!
+    editor.set_tool(EditorTool.SELECT)
+    vp.set_tool(EditorTool.SELECT, emit=False)
+    assert editor.overlay_flags.walkability is False
+    assert vp._overlay_flags.walkability is False
+    assert vp.canvas._pending_overlay_rgba is None
+
+    # Explicit user Overlays -> Walkability Zones toggle stays ON across tool switches.
+    explicit = replace(MapOverlayFlags(), walkability=True)
+    vp.set_overlay_flags(explicit)
+    assert vp.canvas._pending_overlay_rgba is not None
+    vp.set_tool(EditorTool.WALKABILITY_ZONE, emit=False)
+    vp.set_tool(EditorTool.SCULPT, emit=False)
+    assert vp._overlay_flags.walkability is True
+    assert vp.canvas._pending_overlay_rgba is not None
+
+    # In-game preview mode hides walkability overlay even while WALKABILITY_ZONE is active.
+    vp.set_overlay_flags(MapOverlayFlags())
+    vp.set_tool(EditorTool.WALKABILITY_ZONE, emit=False)
+    assert vp.canvas._pending_overlay_rgba is not None
+    vp.set_in_game_mode(True)
+    assert vp.canvas._pending_overlay_rgba is None
+    vp.set_in_game_mode(False)
+    assert vp.canvas._pending_overlay_rgba is not None
+
     vp.close()
     editor.close()
     app.processEvents()

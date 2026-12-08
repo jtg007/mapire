@@ -16,13 +16,30 @@ from typing import Any, Sequence
 import numpy as np
 
 from .layout import Point2D
+from .map_zones import (
+    DEFAULT_HURT_DAMAGE,
+    MapZone,
+    MapZoneKind,
+    TOOL_MATERIAL_BLOCKBULLETS,
+    TOOL_MATERIAL_CLIP,
+    TOOL_MATERIAL_PLAYERCLIP,
+    TOOL_MATERIAL_TRIGGER,
+    map_zone_spec,
+    map_zone_world_boxes,
+    normalize_zone_team,
+    parse_map_zone_kind,
+    point_in_polygon_2d,
+)
 from .terrain.heightfield import HeightField
 from .terrain.sculpt import _distance_to_polyline
 from .terrain_settings import WalkabilityBrushStroke
 
-CLIP_MATERIAL_ALL = "tools/toolsclip"
-CLIP_MATERIAL_PLAYER = "tools/toolsplayerclip"
-VALID_CLIP_MATERIALS: frozenset[str] = frozenset((CLIP_MATERIAL_ALL, CLIP_MATERIAL_PLAYER))
+CLIP_MATERIAL_ALL = TOOL_MATERIAL_CLIP
+CLIP_MATERIAL_PLAYER = TOOL_MATERIAL_PLAYERCLIP
+CLIP_MATERIAL_BLOCKBULLETS = TOOL_MATERIAL_BLOCKBULLETS
+VALID_CLIP_MATERIALS: frozenset[str] = frozenset(
+    (CLIP_MATERIAL_ALL, CLIP_MATERIAL_PLAYER, CLIP_MATERIAL_BLOCKBULLETS)
+)
 
 # Vertical margins used when turning flat procedural clip zones into world-space AABBs.
 CLIP_FLOOR_EMBED_HU = 64.0
@@ -44,18 +61,27 @@ def normalize_clip_material(material: str | None) -> str:
         return clean
     if "playerclip" in clean:
         return CLIP_MATERIAL_PLAYER
+    if "blockbullets" in clean:
+        return CLIP_MATERIAL_BLOCKBULLETS
+    if clean == TOOL_MATERIAL_TRIGGER or "toolstrigger" in clean:
+        return TOOL_MATERIAL_TRIGGER
     return CLIP_MATERIAL_ALL
 
 
 @dataclass(frozen=True)
 class VmfBlockVolume:
-    """One non-destructive invisible clip box added to a loaded VMF (building, roof, or area blocker)."""
+    """One non-destructive zone volume added to a loaded VMF (clip, Empires rule, or bot nav zone)."""
 
     volume_id: str
     bounds_min: tuple[float, float, float]
     bounds_max: tuple[float, float, float]
     material: str = CLIP_MATERIAL_ALL
     label: str = "Block Zone"
+    zone_kind: str | None = None
+    team: str = "ALL"
+    damage: int = DEFAULT_HURT_DAMAGE
+    nav_tags: str = ""
+    points_xy: tuple[tuple[float, float], ...] = ()
 
     def __post_init__(self) -> None:
         vid = str(self.volume_id).strip()
@@ -73,8 +99,26 @@ class VmfBlockVolume:
             raise ValueError("VmfBlockVolume requires positive X, Y, and Z dimensions (>= 1 HU)")
         object.__setattr__(self, "bounds_min", (lo_x, lo_y, lo_z))
         object.__setattr__(self, "bounds_max", (hi_x, hi_y, hi_z))
-        object.__setattr__(self, "material", normalize_clip_material(self.material))
-        object.__setattr__(self, "label", str(self.label or "Block Zone"))
+        resolved_kind = parse_map_zone_kind(self.zone_kind, fallback_material=self.material)
+        spec = map_zone_spec(resolved_kind)
+        if self.zone_kind is not None:
+            object.__setattr__(self, "zone_kind", resolved_kind.value)
+            object.__setattr__(self, "material", spec.brush_material)
+        else:
+            object.__setattr__(self, "material", normalize_clip_material(self.material))
+        object.__setattr__(self, "label", str(self.label or spec.label))
+        object.__setattr__(self, "team", normalize_zone_team(self.team))
+        object.__setattr__(self, "damage", max(1, min(10000, int(self.damage))))
+        object.__setattr__(self, "nav_tags", str(self.nav_tags or "").strip())
+        if self.points_xy:
+            pts = tuple((float(p[0]), float(p[1])) for p in self.points_xy)
+            object.__setattr__(self, "points_xy", pts if len(pts) >= 3 else ())
+        else:
+            object.__setattr__(self, "points_xy", ())
+
+    @property
+    def resolved_zone_kind(self) -> MapZoneKind:
+        return parse_map_zone_kind(self.zone_kind, fallback_material=self.material)
 
     @property
     def clip_box(self) -> ClipBox:
@@ -89,17 +133,21 @@ class VmfBlockVolume:
 
     @property
     def category(self) -> str:
-        return "playerclip" if self.material == CLIP_MATERIAL_PLAYER else "clip"
+        return map_zone_spec(self.resolved_zone_kind).inspection_category
 
     def contains_xy(self, x: float, y: float, *, margin_hu: float = 0.0) -> bool:
         m = max(0.0, float(margin_hu))
-        return (
+        if not (
             (self.bounds_min[0] - m) <= float(x) <= (self.bounds_max[0] + m)
             and (self.bounds_min[1] - m) <= float(y) <= (self.bounds_max[1] + m)
-        )
+        ):
+            return False
+        if self.points_xy and m <= 1e-6:
+            return point_in_polygon_2d(x, y, tuple(Point2D(px, py) for px, py in self.points_xy))
+        return True
 
     def to_helper_dict(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             "kind": "block_zone",
             "id": self.volume_id,
             "bounds_min": [round(self.bounds_min[0], 2), round(self.bounds_min[1], 2), round(self.bounds_min[2], 2)],
@@ -107,6 +155,17 @@ class VmfBlockVolume:
             "material": self.material,
             "label": self.label,
         }
+        if self.zone_kind is not None:
+            data["zone_kind"] = self.zone_kind
+        if self.team != "ALL":
+            data["team"] = self.team
+        if self.damage != DEFAULT_HURT_DAMAGE:
+            data["damage"] = int(self.damage)
+        if self.nav_tags:
+            data["nav_tags"] = self.nav_tags
+        if self.points_xy:
+            data["points_xy"] = [[round(px, 2), round(py, 2)] for px, py in self.points_xy]
+        return data
 
     @classmethod
     def from_helper_dict(cls, raw: dict[str, Any]) -> "VmfBlockVolume | None":
@@ -125,6 +184,13 @@ class VmfBlockVolume:
             or len(bmax) != 3
         ):
             return None
+        raw_pts = raw.get("points_xy")
+        pts_xy: tuple[tuple[float, float], ...] = ()
+        if isinstance(raw_pts, (list, tuple)) and len(raw_pts) >= 3:
+            try:
+                pts_xy = tuple((float(p[0]), float(p[1])) for p in raw_pts if isinstance(p, (list, tuple)) and len(p) == 2)
+            except (TypeError, ValueError):
+                pts_xy = ()
         try:
             return cls(
                 volume_id=vid,
@@ -132,6 +198,11 @@ class VmfBlockVolume:
                 bounds_max=(float(bmax[0]), float(bmax[1]), float(bmax[2])),
                 material=str(raw.get("material") or CLIP_MATERIAL_ALL),
                 label=str(raw.get("label") or "Block Zone"),
+                zone_kind=str(raw["zone_kind"]) if raw.get("zone_kind") else None,
+                team=str(raw.get("team") or "ALL"),
+                damage=int(raw.get("damage", DEFAULT_HURT_DAMAGE)),
+                nav_tags=str(raw.get("nav_tags") or ""),
+                points_xy=pts_xy,
             )
         except (TypeError, ValueError):
             return None
@@ -255,6 +326,35 @@ def procedural_clip_boxes(
     return tuple(boxes)
 
 
+def procedural_playtest_clip_boxes(
+    heightfield: HeightField,
+    strokes: Sequence[WalkabilityBrushStroke],
+    map_zones: Sequence[MapZone] = (),
+    *,
+    water_level_hu: float | None = None,
+    include_player_clip: bool = True,
+) -> tuple[ClipBox, ...]:
+    """Return all active Playtest collision AABBs from painted Block strokes and placed Clip MapZones."""
+
+    boxes: list[ClipBox] = list(
+        procedural_clip_boxes(heightfield, strokes, water_level_hu=water_level_hu)
+    )
+    if map_zones:
+        values = np.asarray(heightfield.values, dtype=np.float64)
+        min_z = float(values.min()) - CLIP_FLOOR_EMBED_HU
+        max_z = float(values.max()) + CLIP_DEFAULT_HEADROOM_HU
+        wanted = frozenset(
+            k
+            for k in MapZoneKind
+            if map_zone_spec(k).blocks_vehicles or (include_player_clip and map_zone_spec(k).blocks_infantry)
+        )
+        for bx0, by0, bz0, bx1, by1, bz1, _zone in map_zone_world_boxes(
+            map_zones, default_min_z_hu=min_z, default_max_z_hu=max_z, kinds=wanted
+        ):
+            boxes.append((bx0, by0, bz0, bx1, by1, bz1))
+    return tuple(boxes)
+
+
 def resolve_clip_boxes_xy(
     x: float,
     y: float,
@@ -320,6 +420,7 @@ __all__ = [
     "CLIP_DEFAULT_HEADROOM_HU",
     "CLIP_FLOOR_EMBED_HU",
     "CLIP_MATERIAL_ALL",
+    "CLIP_MATERIAL_BLOCKBULLETS",
     "CLIP_MATERIAL_PLAYER",
     "CLIP_MIN_XY_SPAN_HU",
     "CLIP_MIN_Z_SPAN_HU",
@@ -330,6 +431,7 @@ __all__ = [
     "merge_mask_to_rectangles",
     "normalize_clip_material",
     "procedural_clip_boxes",
+    "procedural_playtest_clip_boxes",
     "rasterize_clip_block_mask",
     "resolve_clip_boxes_xy",
 ]

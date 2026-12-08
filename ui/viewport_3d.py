@@ -210,10 +210,9 @@ from .map_layers import (
     RulerMeasurement,
     SNAP_STEPS_HU,
     SymmetryMode,
-    contour_overlay_rgba,
+    composite_terrain_overlays,
     measure_line_of_sight,
     probe_terrain_at,
-    slope_overlay_rgba,
     snap_point,
     symmetric_point,
     symmetric_yaw,
@@ -269,7 +268,14 @@ from .viewport_header_style import (
     create_header_divider,
 )
 from .vpk_asset_worker import VpkGhostModelPrefetcher
-from .walkability_view import heightfield_walkability_rgba, walkability_overlay_rgba
+from .walkability_view import walkability_overlay_options
+from .map_zone_visuals import (
+    MapZoneToolController3D,
+    append_vmf_zone_volume_mesh,
+    build_map_zones_mesh_3d,
+    format_zone_tool_context_html,
+    hit_test_map_zone,
+)
 
 
 _LOGICAL_ARROW_FLY_ACTIONS: dict[int, str] = {
@@ -337,37 +343,6 @@ def _parse_rgb_01(text: str, fallback: tuple[float, float, float]) -> tuple[floa
         )
     except ValueError:
         return fallback
-
-
-def _composite_overlays(terrain: TerrainResult, flags: MapOverlayFlags) -> np.ndarray | None:
-    """Blend active RGBA overlays (Slope, Walkability, Contours) into one north-up RGBA uint8 texture."""
-
-    layers: list[np.ndarray] = []
-    if flags.slope:
-        layers.append(slope_overlay_rgba(terrain.heightfield))
-    if flags.walkability:
-        raw_rgba = (
-            walkability_overlay_rgba(terrain.walkability)
-            if terrain.walkability is not None
-            else heightfield_walkability_rgba(terrain.heightfield)
-        )
-        layers.append(np.ascontiguousarray(raw_rgba[::-1]))
-    if flags.contours:
-        layers.append(contour_overlay_rgba(terrain.heightfield))
-    if not layers:
-        return None
-    if len(layers) == 1:
-        return layers[0]
-    acc = layers[0].astype(np.float32) / 255.0
-    for layer in layers[1:]:
-        src = layer.astype(np.float32) / 255.0
-        sa = src[..., 3:4]
-        da = acc[..., 3:4]
-        out_a = sa + da * (1.0 - sa)
-        safe = np.maximum(out_a, 1e-6)
-        out_rgb = (src[..., :3] * sa + acc[..., :3] * da * (1.0 - sa)) / safe
-        acc = np.concatenate([out_rgb, out_a], axis=-1)
-    return np.ascontiguousarray(np.clip(acc * 255.0 + 0.5, 0, 255).astype(np.uint8))
 
 
 def _project_point_to_segment_2d(point: Point2D, a: Point2D, b: Point2D) -> tuple[Point2D, float]:
@@ -598,6 +573,8 @@ class _GLCanvas3D(QWidget):
 
         self._terrain_result: TerrainResult | None = None
         self._edit_tool = EditorTool.SELECT
+        self._overlay_flags = MapOverlayFlags()
+        self._walkability_brush_mode: str = "block"
         self._claiming_left_drag = False
         self._empty_select_click = False
         self._object_at_world = None
@@ -648,8 +625,34 @@ class _GLCanvas3D(QWidget):
             super().update()
 
     # ------------------------------------------------------------ data setters
-    def set_edit_tool(self, tool: EditorTool) -> None:
+    def _refresh_terrain_overlay(self) -> None:
+        if self._terrain_result is None:
+            return
+        be = self._scene_backend
+        is_vmf = be is not None and not be.capabilities.supports_procedural_generation
+        show_walk, include_auto = walkability_overlay_options(
+            self._overlay_flags.walkability,
+            self._edit_tool,
+            self._walkability_brush_mode,
+            is_vmf_mode=is_vmf,
+            in_game_mode=self.in_game_mode,
+        )
+        eff = replace(self._overlay_flags, walkability=show_walk)
+        self._pending_overlay_rgba = composite_terrain_overlays(
+            self._terrain_result, eff, include_auto_walkable=include_auto
+        )
+        self._pending_overlay_dirty = True
+
+    def set_edit_tool(self, tool: EditorTool, *, walkability_brush_mode: str | None = None) -> None:
+        changed = (tool is not self._edit_tool) or (
+            walkability_brush_mode is not None and walkability_brush_mode != self._walkability_brush_mode
+        )
         self._edit_tool = tool
+        if walkability_brush_mode is not None:
+            self._walkability_brush_mode = walkability_brush_mode
+        if changed and self._terrain_result is not None:
+            self._refresh_terrain_overlay()
+            self._mark_dirty_and_update()
 
     def set_tool_overlay_mesh(self, mesh: ColoredMesh | None) -> None:
         """Upload/clear transient 3D brush rings, route draft ribbons, or sightline beams."""
@@ -893,7 +896,7 @@ class _GLCanvas3D(QWidget):
 
         # 2) Lightweight overlay delta (O(active_objects), < 2 ms): ZERO VTF/VMT/base-VBO work!
         overlay_blocks_sig = (
-            tuple((v.volume_id, v.bounds_min, v.bounds_max) for v in backend.overlay.block_volumes())
+            tuple((v.volume_id, v.bounds_min, v.bounds_max, v.zone_kind, v.team, v.points_xy) for v in backend.overlay.block_volumes())
             if getattr(backend, "overlay", None) is not None
             else ()
         )
@@ -1035,11 +1038,11 @@ class _GLCanvas3D(QWidget):
                 if vol.category not in enabled or vol.volume_id.startswith("block_"):
                     continue
                 self._append_aabb_box(chunks, vol.bounds_min, vol.bounds_max, palette.get(vol.category, (0.8, 0.8, 0.8)))
-        # Always render non-destructive Mapire Block Zones in 3D so roof/building clips stay visible immediately.
+        # Always render non-destructive Mapire Zones in 3D with per-kind colors (boxes & polygons).
         overlay = getattr(backend, "overlay", None)
         if overlay is not None:
             for bvol in overlay.block_volumes():
-                self._append_aabb_box(chunks, bvol.bounds_min, bvol.bounds_max, (0.95, 0.28, 0.50))
+                append_vmf_zone_volume_mesh(chunks, bvol, self._append_aabb_box)
         if not chunks:
             return ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
         stacked = np.vstack(chunks)
@@ -1107,8 +1110,8 @@ class _GLCanvas3D(QWidget):
             self._pending_base_rgb = np.ascontiguousarray(terrain_shade_rgb(field.values))
             self._pre_lit = False
 
-        self._pending_overlay_rgba = _composite_overlays(terrain, overlay_flags)
-        self._pending_overlay_dirty = True
+        self._overlay_flags = overlay_flags
+        self._refresh_terrain_overlay()
 
         # Load true-to-game skybox cubemap, GPU terrain textures, reflective water & StudioMDL props (D-158)
         sky_key = (profile.skyname, state.skybox.panorama_sha256 if state.skybox is not None else None)
@@ -1281,8 +1284,8 @@ class _GLCanvas3D(QWidget):
             for inst in resolve_gameplay_model_instances(state, field, profile):
                 grouped_gameplay_fast.setdefault(inst.model_path, []).append(inst)
             self._gameplay_instances_by_model = grouped_gameplay_fast
-        self._pending_overlay_rgba = _composite_overlays(terrain, overlay_flags)
-        self._pending_overlay_dirty = True
+        self._overlay_flags = overlay_flags
+        self._refresh_terrain_overlay()
         self._pending_colored["markers"] = build_gameplay_markers_mesh(
             state,
             field,
@@ -1482,14 +1485,16 @@ class _GLCanvas3D(QWidget):
             self._pre_lit = False
         self.update()
 
-    def set_overlay_flags(self, flags: MapOverlayFlags) -> None:
+    def set_overlay_flags(self, flags: MapOverlayFlags, *, walkability_brush_mode: str | None = None) -> None:
+        self._overlay_flags = flags
+        if walkability_brush_mode is not None:
+            self._walkability_brush_mode = walkability_brush_mode
         self.show_skybox = bool(flags.skybox)
         self.show_props = bool(flags.props)
         if self._terrain_result is None:
             self._mark_dirty_and_update()
             return
-        self._pending_overlay_rgba = _composite_overlays(self._terrain_result, flags)
-        self._pending_overlay_dirty = True
+        self._refresh_terrain_overlay()
         self._mark_dirty_and_update()
 
     def _update_atmosphere(
@@ -3467,6 +3472,16 @@ class _GLCanvas3D(QWidget):
         self._vmf_sculpt.last_xy = value
 
     def _update_vmf_brush_overlay(self) -> None:
+        parent = self.parentWidget()
+        zone_rgb = (0.98, 0.36, 0.58)
+        vmf_poly: tuple[tuple[float, float, float], ...] = ()
+        draw_shape = "box"
+        if isinstance(parent, TerrainViewport3D):
+            from core import map_zone_spec
+
+            zone_rgb = map_zone_spec(parent.tool_options_bar.walkability_zone_kind).color_rgb
+            vmf_poly = tuple(parent._map_zone_3d.vmf_poly_points)
+            draw_shape = parent.tool_options_bar.walkability_draw_shape
         mesh = build_vmf_brush_overlay_mesh(
             self._scene_backend,
             edit_tool=self._edit_tool,
@@ -3476,6 +3491,9 @@ class _GLCanvas3D(QWidget):
             brush_params=self._vmf_brush_params(),
             walkability_params=self._vmf_walkability_params(),
             append_aabb_box=self._append_aabb_box,
+            zone_rgb=zone_rgb,
+            vmf_poly_points=vmf_poly,
+            draw_shape=draw_shape,
         )
         self.set_tool_overlay_mesh(mesh)
 
@@ -3539,8 +3557,11 @@ class _GLCanvas3D(QWidget):
                     hit_xyz = self._pick_vmf_surface(event.position())
                     if hit_xyz is not None:
                         wmode, wrad, _full_h = self._vmf_walkability_params()
+                        parent = self.parentWidget()
                         if wmode == "unblock":
                             self.vmf_block_zone_erase_requested.emit(hit_xyz[0], hit_xyz[1], wrad, hit_xyz[2])
+                        elif isinstance(parent, TerrainViewport3D) and parent.tool_options_bar.walkability_draw_shape == "polygon":
+                            parent._map_zone_3d.press_vmf_polygon(parent, hit_xyz)
                         else:
                             self._vmf_block_box_start_xyz = hit_xyz
                             self._vmf_block_box_curr_xyz = hit_xyz
@@ -3637,6 +3658,12 @@ class _GLCanvas3D(QWidget):
                 self._empty_select_click = True
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.button() == Qt.MouseButton.LeftButton and self._edit_tool is EditorTool.WALKABILITY_ZONE:
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D) and parent._map_zone_3d.active_vertex_count >= 3:
+                parent._map_zone_3d.finish_polygon(parent)
+                event.accept()
+                return
         if event.button() == Qt.MouseButton.LeftButton and self._edit_tool is EditorTool.PROP:
             parent = self.parentWidget()
             if (
@@ -3960,7 +3987,9 @@ class _GLCanvas3D(QWidget):
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             parent = self.parentWidget()
             if isinstance(parent, TerrainViewport3D):
-                if len(parent._prop_zone_points) >= 3:
+                if parent._map_zone_3d.active_vertex_count >= 3:
+                    parent._map_zone_3d.finish_polygon(parent)
+                elif len(parent._prop_zone_points) >= 3:
                     parent.finish_active_prop_zone_3d()
                 elif parent._route_drawing and len(parent._route_points) >= 2:
                     parent.finish_active_route_3d()
@@ -4110,6 +4139,7 @@ class TerrainViewport3D(QWidget):
     vmf_build_plot_requested = Signal(float, float, float, float)
     vmf_clear_sculpts_requested = Signal()
     vmf_block_zone_box_requested = Signal(float, float, float, float, object, bool)
+    vmf_block_zone_polygon_requested = Signal(object, object, bool)
     vmf_block_zone_erase_requested = Signal(float, float, float, object)
     vmf_clear_block_zones_requested = Signal()
 
@@ -4179,8 +4209,7 @@ class TerrainViewport3D(QWidget):
         self._prop_erase_points: list[Point2D] | None = None
         self._prop_zone_points: list[Point2D] = []
         self._multi_selection: list[Selection] = []
-        self._walkability_brush_points: list[Point2D] | None = None
-        self._walkability_brush_blocked: bool = True
+        self._map_zone_3d = MapZoneToolController3D()
         self._drag_selection: Selection | None = None
         self._drag_start_world: Point2D | None = None
         self._drag_origin_world: Point2D | None = None
@@ -4283,7 +4312,7 @@ class TerrainViewport3D(QWidget):
         add_popover_section(self.overlays_menu, "TERRAIN ANALYSIS")
         for key, title, sub, tip, checked in (
             ("slope", "Slope Heatmap", "Tank & infantry steepness angles", "Blend slope angle heatmap onto 3D terrain.", False),
-            ("walkability", "Walkability Zones", "Playable vs blocked plateaus", "Blend walkability zones onto 3D terrain.", False),
+            ("walkability", "Walkability Zones", "Blocked & reopened zones", "Blend blocked zones (red hatched) and reopened zones (blue) onto 3D terrain.", False),
             ("contours", "Contour Lines", "Elevation steps (256 / 1024 HU)", "Blend contour lines onto 3D terrain.", False),
             ("wireframe", "Wireframe Mesh", "Displacement & triangle grid", "Overlay wireframe mesh and tile boundaries on 3D terrain.", init_wireframe),
         ):
@@ -4353,6 +4382,7 @@ class TerrainViewport3D(QWidget):
         self.tool_options_bar.prop_picker_requested.connect(self._open_prop_picker_dialog_3d)
         self.tool_options_bar.prop_tool_mode_changed.connect(self._on_prop_tool_mode_changed_3d)
         self.tool_options_bar.finish_prop_zone_requested.connect(self.finish_active_prop_zone_3d)
+        self.tool_options_bar.finish_map_zone_requested.connect(lambda: self._map_zone_3d.finish_polygon(self))
         self.tool_options_bar.clear_prop_zones_requested.connect(self._clear_prop_zones_3d)
         self.tool_options_bar.clear_foliage_erases_requested.connect(self._clear_foliage_erases_3d)
         self.tool_options_bar.simplify_route_requested.connect(self._simplify_selected_route_3d)
@@ -4488,11 +4518,7 @@ class TerrainViewport3D(QWidget):
         self.current_tool = tool
         self.tool_palette.set_current(tool)
         self._sync_prop_options()
-        self.canvas.set_edit_tool(tool)
-        if tool is EditorTool.WALKABILITY_ZONE and not self._overlay_flags.walkability:
-            new_flags = replace(self._overlay_flags, walkability=True)
-            self.set_overlay_flags(new_flags)
-            self.overlays_changed.emit(new_flags)
+        self.canvas.set_edit_tool(tool, walkability_brush_mode=self.tool_options_bar.walkability_brush_mode)
         self._position_floating()
         self._show_tool_hint()
         self._ghost_prefetcher.prefetch_for_viewport(self)
@@ -4923,7 +4949,7 @@ class TerrainViewport3D(QWidget):
             return
         self._multi_selection = list(created)
         self._set_selection_3d(created[0], preserve_multi=True)
-        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in created):
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in created):
             self.layout_edited.emit()
         self._emit_status(
             f"Duplicated {len(created)} object{'s' if len(created) != 1 else ''} in 3D. Ctrl+Z undoes."
@@ -4948,7 +4974,7 @@ class TerrainViewport3D(QWidget):
             parts.append(f"{result.created} created")
         if result.synced:
             parts.append(f"{result.synced} synced")
-        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in sels):
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in sels):
             self.layout_edited.emit()
         self._emit_status(f"Mirror / Sync ({result.mode.value}): {', '.join(parts)}. Ctrl+Z undoes.")
         self._sync_prop_options()
@@ -5246,7 +5272,7 @@ class TerrainViewport3D(QWidget):
             sym = self.symmetry_mode
             if self._try(lambda: self.controller.delete_selections(group, cascade_routes=True, symmetry_mode=sym)):
                 self._set_selection_3d(None)
-                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in group):
+                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in group):
                     self.layout_edited.emit()
                 self._emit_status(f"Deleted {len(group)} selected objects in 3D. Ctrl+Z undoes.")
             return
@@ -5255,7 +5281,7 @@ class TerrainViewport3D(QWidget):
         sel = self.selection
         if self._delete_selection_with_confirmation_3d(sel):
             self._set_selection_3d(None)
-            if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING):
+            if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING):
                 self.layout_edited.emit()
 
     def _set_selection_3d(self, sel: Selection | None, *, preserve_multi: bool = False) -> None:
@@ -5317,6 +5343,8 @@ class TerrainViewport3D(QWidget):
             route_drawing=self._route_drawing and len(self._route_points) >= 2,
             prop_zone_drawing=bool(self._prop_zone_points),
             can_finish_prop_zone=len(self._prop_zone_points) >= 3,
+            map_zone_drawing=self._map_zone_3d.active_vertex_count > 0,
+            can_finish_map_zone=self._map_zone_3d.active_vertex_count >= 3,
             controller=self.controller,
             selections=active_sels,
             symmetry_mode=self.symmetry_mode,
@@ -5331,6 +5359,7 @@ class TerrainViewport3D(QWidget):
             or self.canvas._vmf_sculpt_active
             or bool(self._route_points)
             or bool(self._prop_zone_points)
+            or self._map_zone_3d.has_active_gesture()
             or any(
                 x is not None
                 for x in (
@@ -5338,7 +5367,6 @@ class TerrainViewport3D(QWidget):
                     self._paint_points,
                     self._prop_spray_points,
                     self._prop_erase_points,
-                    self._walkability_brush_points,
                     self.canvas._vmf_block_box_start_xyz,
                     self._drag_selection,
                     self._route_start,
@@ -5433,24 +5461,21 @@ class TerrainViewport3D(QWidget):
             r = self.tool_options_bar.bend_radius_hu
             return (tool, f"<b>Left-drag any route line</b> to bend smoothly (radius {r:.0f}) · <b>[ / ]</b> size · {cam_hint}", gesture)
         if tool is EditorTool.WALKABILITY_ZONE:
-            mode = self.tool_options_bar.walkability_brush_mode
-            r = self.tool_options_bar.walkability_radius_hu
-            if mode == "block":
-                return (
-                    tool,
-                    f"<b>Left-drag</b> to <b>paint flat clip block zones</b> (no terrain lift · size {r:.0f}) · <b>[ / ]</b> size · {cam_hint}",
-                    bool(self._walkability_brush_points),
-                )
-            if mode == "unblock":
-                return (
-                    tool,
-                    f"<b>Left-drag</b> to <b>erase / open</b> any blocked zone freely (size {r:.0f}) · <b>[ / ]</b> size · {cam_hint}",
-                    bool(self._walkability_brush_points),
-                )
-            return (
+            bar = self.tool_options_bar
+            return format_zone_tool_context_html(
                 tool,
-                f"<b>Click a coloured zone</b> to toggle Walkable ↔ Blocked · Use <b>Block + / Unblock -</b> to paint freely · {cam_hint}",
-                False,
+                is_vmf=self._is_vmf_mode(),
+                mode=bar.walkability_brush_mode,
+                shape=bar.walkability_draw_shape,
+                zone_kind=bar.walkability_zone_kind,
+                team=bar.walkability_zone_team,
+                damage=bar.walkability_zone_damage,
+                radius_hu=bar.walkability_radius_hu,
+                full_height=bar.walkability_vmf_full_height,
+                raise_cliff=bar.walkability_raise_cliff,
+                draft_vertex_count=self._map_zone_3d.active_vertex_count,
+                dragging_box=(self._map_zone_3d.box_start is not None or self.canvas._vmf_block_box_start_xyz is not None),
+                cam_hint=cam_hint,
             )
         if tool is EditorTool.SCULPT:
             return format_sculpt_context_html(
@@ -5592,7 +5617,7 @@ class TerrainViewport3D(QWidget):
             state.terrain_settings.walkability_mode is WalkabilityMode.AUTO
         )
         self.tool_options_bar.clear_walkability_button.setEnabled(
-            bool(state.terrain_settings.walkability_overrides or state.terrain_settings.walkability_brush_strokes)
+            bool(state.terrain_settings.walkability_overrides or state.terrain_settings.walkability_brush_strokes or state.map_zones)
         )
         reset_cam = terrain is not None and self._camera_initialized_for is None
         props_edit = self.controller.props_for_edit()
@@ -5669,7 +5694,7 @@ class TerrainViewport3D(QWidget):
         if hiding_props:
             self.canvas.show_props = False
             self._clear_hidden_prop_selection_3d()
-        self.canvas.set_overlay_flags(flags)
+        self.canvas.set_overlay_flags(flags, walkability_brush_mode=self.tool_options_bar.walkability_brush_mode)
 
     # ------------------------------------------------------------ 3D hit testing
     def _limit_world(self, point: Point2D) -> Point2D:
@@ -5736,6 +5761,10 @@ class TerrainViewport3D(QWidget):
         rhit = self._route_hit_at_world(pt)
         if rhit is not None:
             return Selection.route(rhit[0].route_id)
+        if state.map_zones and (self._overlay_flags.walkability or self.current_tool in (EditorTool.WALKABILITY_ZONE, EditorTool.DELETE)):
+            mzone = hit_test_map_zone(state.map_zones, pt.x, pt.y)
+            if mzone is not None:
+                return Selection.map_zone(mzone.zone_id)
         if state.prop_zones and (self.canvas.show_props or self.current_tool in (EditorTool.PROP, EditorTool.DELETE)):
             for zone in reversed(state.prop_zones):
                 if len(zone.points) >= 3 and point_in_polygon(pt.x, pt.y, zone.points):
@@ -5903,7 +5932,7 @@ class TerrainViewport3D(QWidget):
             if sel is not None and self._delete_selection_with_confirmation_3d(sel):
                 if self.selection is not None and not self.controller.selection_exists(self.selection):
                     self._set_selection_3d(None)
-                if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING):
+                if sel.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING):
                     self.layout_edited.emit()
 
     def _drag_destination(self, world: Point2D) -> Point2D:
@@ -5945,12 +5974,7 @@ class TerrainViewport3D(QWidget):
                 self._prop_erase_points.append(world)
                 self._refresh_tool_overlay()
             return
-        if self._walkability_brush_points is not None:
-            last = self._walkability_brush_points[-1]
-            min_step = max(40.0, self.tool_options_bar.walkability_radius_hu * 0.14)
-            if math.hypot(world.x - last.x, world.y - last.y) >= min_step:
-                self._walkability_brush_points.append(world)
-                self._refresh_tool_overlay()
+        if self._map_zone_3d.drag_procedural(self, world):
             return
         if self._drag_selection is not None:
             self._drag_current_world = self._drag_destination(world)
@@ -6039,23 +6063,7 @@ class TerrainViewport3D(QWidget):
                 self._emit_status(f"Erased foliage in 3D ({len(manual_ids)} manual removed). Ctrl+Z undoes.")
             self._refresh_tool_overlay()
             return
-        if self._walkability_brush_points is not None:
-            pts = self._walkability_brush_points
-            blocked = self._walkability_brush_blocked
-            self._walkability_brush_points = None
-            radius = self.tool_options_bar.walkability_radius_hu
-            primary = WalkabilityBrushStroke(blocked=blocked, points=tuple(pts), radius_hu=radius)
-            if self.symmetry_mode is SymmetryMode.OFF:
-                strokes = (primary,)
-            else:
-                mirrored = tuple(symmetric_point(p, self.symmetry_mode) or p for p in pts)
-                strokes = (primary, WalkabilityBrushStroke(blocked=blocked, points=mirrored, radius_hu=radius))
-            if self._try(lambda: self.controller.add_walkability_brush_strokes(strokes)):
-                verb = "Blocked zone painted" if blocked else "Blocked zone cleared"
-                count = len(self.controller.draft_state.terrain_settings.walkability_brush_strokes)
-                self._emit_status(f"3D {verb} ({count} brush edit{'s' if count != 1 else ''}). Ctrl+Z undoes.")
-                self.layout_edited.emit()
-            self._refresh_tool_overlay()
+        if self._map_zone_3d.release_procedural(self):
             return
         if self._drag_selection is not None and self._drag_origin_world is not None:
             origin = self._drag_origin_world
@@ -6079,7 +6087,7 @@ class TerrainViewport3D(QWidget):
                 ):
                     label = f"{len(group)} objects" if len(group) > 1 else ("prop" if sel.kind is SelectionKind.PROP else sel.object_id)
                     self._emit_status(f"Moved {label} in 3D. Ctrl+Z undoes.")
-                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in group):
+                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.STARTER_BUILDING) for s in group):
                         self.layout_edited.emit()
             self._refresh_tool_overlay()
             return
@@ -6227,6 +6235,9 @@ class TerrainViewport3D(QWidget):
             self.layout_edited.emit()
 
     def _on_walkability_options_changed_3d(self) -> None:
+        self._map_zone_3d.cancel()
+        self.canvas.set_edit_tool(self.current_tool, walkability_brush_mode=self.tool_options_bar.walkability_brush_mode)
+        self._sync_prop_options()
         self._position_floating()
         if self._is_vmf_mode():
             self.canvas._update_vmf_brush_overlay()
@@ -6252,28 +6263,7 @@ class TerrainViewport3D(QWidget):
             self.layout_edited.emit()
 
     def _click_walkability_3d(self, world: Point2D) -> None:
-        if self._terrain is None:
-            self._emit_status("Generate terrain first to edit blocked zones.")
-            return
-        if self.controller.terrain_generation_pending:
-            self._emit_status("Updating terrain — try again once ready.")
-            return
-        mode = self.tool_options_bar.walkability_brush_mode
-        if mode in ("block", "unblock"):
-            self._walkability_brush_blocked = mode == "block"
-            self._walkability_brush_points = [self._limit_world(world)]
-            self._refresh_tool_overlay()
-            return
-        if self._terrain.walkability is None:
-            self._emit_status("Auto rim is off — switch to Block + to paint blocked zones freely, or enable Auto rim.")
-            return
-        res = self._try_result(lambda: self.controller.toggle_walkability_at_world(world.x, world.y))
-        if res is None:
-            self._emit_status("Clicked playable ground or water — switch to Block + to paint a blocked zone here.")
-        else:
-            count = len(self.controller.draft_state.terrain_settings.walkability_overrides)
-            self._emit_status(f"3D zone toggled ({count} override{'s' if count != 1 else ''}).")
-            self.layout_edited.emit()
+        self._map_zone_3d.press_procedural(self, world)
 
     def _click_route_3d(self, world: Point2D) -> None:
         if not self._route_drawing:
@@ -6400,7 +6390,7 @@ class TerrainViewport3D(QWidget):
         self._prop_spray_points = None
         self._prop_erase_points = None
         self._prop_zone_points.clear()
-        self._walkability_brush_points = None
+        self._map_zone_3d.cancel()
         self.canvas._vmf_block_box_start_xyz = None
         self.canvas._vmf_block_box_curr_xyz = None
         self._drag_selection = None
@@ -6704,7 +6694,18 @@ class TerrainViewport3D(QWidget):
         # 5) Hover rings for Sculpt / Build Plot / Prop / Resource / Base tools
         hover = self._hover_world
         if hover is None:
-            self.canvas.set_tool_overlay_mesh(None)
+            show_mz = self.current_tool is EditorTool.WALKABILITY_ZONE or self._overlay_flags.walkability
+            if show_mz and (self.controller.draft_state.map_zones or self._map_zone_3d.poly_points):
+                sel_id = self.selection.object_id if (self.selection is not None and self.selection.kind is SelectionKind.MAP_ZONE) else None
+                self.canvas.set_tool_overlay_mesh(
+                    build_map_zones_mesh_3d(
+                        field, self.controller.draft_state.map_zones, selected_zone_id=sel_id,
+                        draft_points=self._map_zone_3d.poly_points, active_kind=self.tool_options_bar.walkability_zone_kind,
+                        symmetry_mode=self.symmetry_mode,
+                    )
+                )
+            else:
+                self.canvas.set_tool_overlay_mesh(None)
             return
         snapped = self._snap_world(hover)
         mirror = symmetric_point(snapped, self.symmetry_mode)
@@ -6744,24 +6745,8 @@ class TerrainViewport3D(QWidget):
             self.canvas.set_tool_overlay_mesh(mesh)
             return
         if self.current_tool is EditorTool.WALKABILITY_ZONE and not self._is_vmf_mode():
-            mode = self.tool_options_bar.walkability_brush_mode
-            if mode in ("block", "unblock"):
-                r = self.tool_options_bar.walkability_radius_hu
-                rgb = (0.98, 0.30, 0.30) if mode == "block" else (0.30, 0.80, 0.96)
-                dim = (rgb[0] * 0.72, rgb[1] * 0.72, rgb[2] * 0.72)
-                if self._walkability_brush_points and len(self._walkability_brush_points) >= 2:
-                    pts = tuple((p.x, p.y) for p in self._walkability_brush_points)
-                    self.canvas.set_tool_overlay_mesh(
-                        build_polyline_ribbon_mesh(field, pts, rgb, half_width_hu=max(48.0, r * 0.65), z_offset_hu=34.0)
-                    )
-                    return
-                rings = [(hover.x, hover.y, r, rgb)]
-                if mirror is not None:
-                    rings.append((mirror.x, mirror.y, r, dim))
-                self.canvas.set_tool_overlay_mesh(
-                    build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu, z_scale=self.canvas.z_scale)
-                )
-                return
+            self.canvas.set_tool_overlay_mesh(self._map_zone_3d.build_overlay_mesh(self, field, hover))
+            return
         pad_spec = tool_pad_preview_spec(
             self.controller.draft_state, self.current_tool, self.tool_options_bar.plot_radius_hu
         )
@@ -6947,15 +6932,16 @@ class TerrainViewport3D(QWidget):
             for inst in instances:
                 br = max(48.0, min(220.0, float(inst.footprint_radius_hu) * 0.55))
                 obstacles.append((float(inst.x), float(inst.y), br))
-        from core.block_zones import procedural_clip_boxes
+        from core.block_zones import procedural_playtest_clip_boxes
 
         proc_clips = (
-            procedural_clip_boxes(
+            procedural_playtest_clip_boxes(
                 self._terrain.heightfield,
                 self._state.terrain_settings.walkability_brush_strokes,
+                self._state.map_zones,
                 water_level_hu=self._terrain.water_level_hu,
             )
-            if self._state is not None and self._state.terrain_settings.walkability_brush_strokes
+            if self._state is not None and (self._state.terrain_settings.walkability_brush_strokes or self._state.map_zones)
             else ()
         )
         return PlaytestWorld.from_heightfield(
@@ -7237,6 +7223,7 @@ class TerrainViewport3D(QWidget):
                 btn.setChecked(val)
                 btn.blockSignals(False)
             self._on_toggle_changed()
+            self.canvas.set_overlay_flags(self._overlay_flags, walkability_brush_mode=self.tool_options_bar.walkability_brush_mode)
         else:
             self.canvas.in_game_mode = False
             saved = self._saved_editor_state or {}
@@ -7250,6 +7237,7 @@ class TerrainViewport3D(QWidget):
                     btn.setChecked(bool(saved[key]))
                     btn.blockSignals(False)
             self._on_toggle_changed()
+            self.canvas.set_overlay_flags(self._overlay_flags, walkability_brush_mode=self.tool_options_bar.walkability_brush_mode)
         self._sync_z_scale_controls()
         self._position_floating()
 

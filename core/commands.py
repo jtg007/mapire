@@ -48,12 +48,17 @@ from .layout_tuning_commands import (
 from .paint_and_zone_commands import (
     AddFoliageEraseStrokes,
     AddManualProps,
+    AddMapZones,
     AddPropZones,
     AddTexturePaintStrokes,
     ClearFoliageEraseStrokes,
+    ClearMapZones,
     ClearPropZones,
     ClearTexturePaintStrokes,
+    RemoveMapZone,
+    RemoveMapZones,
     RemovePropZone,
+    UpdateMapZone,
     UpdatePropZone,
 )
 from .structures import (

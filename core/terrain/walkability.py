@@ -485,6 +485,10 @@ def enforce_walkability(
             for x, y in anchors:
                 vx, vy = _world_to_vertex(x, y, world_width_hu, world_height_hu, columns, rows)
                 play.add(int(labels[vy, vx]))
+            # Empty unanchored map with zero intent cells (e.g. fresh Canyon before placing
+            # bases/routes): treat the main floor component as play area instead of one full-map zone.
+            if not anchors and sizes[outside_count] == 0 and outside_count > 0:
+                play.add(int(np.argmax(sizes[:outside_count])))
         else:
             labels, count = _label_components(heights, spacing_x, spacing_y, math.tan(math.radians(profile.intent_slope_degrees)))
             sizes = np.bincount(labels.ravel(), minlength=count)
@@ -496,6 +500,10 @@ def enforce_walkability(
                 for component in range(count):
                     if component not in play and float(submerged[labels == component].mean()) >= 0.5:
                         play.add(component)
+            if not anchors and count > 0:
+                main_floor = max((c for c in range(count) if c not in play), key=lambda c: int(sizes[c]), default=None)
+                if main_floor is not None:
+                    play.add(main_floor)
 
         # Candidate zones: non-play components large and thick enough to matter.
         zone_components = [

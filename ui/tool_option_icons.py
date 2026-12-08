@@ -568,6 +568,18 @@ def describe_selection_context(
         except StopIteration:
             pass
         return (label, accent, 1, True)
+    if sel.kind is SelectionKind.MAP_ZONE:
+        from core import map_zone_spec
+
+        label = f"Zone · {sel.object_id}"
+        accent = "#ef4444"
+        try:
+            mzone = next(z for z in controller.draft_state.map_zones if z.zone_id == sel.object_id)
+            label = mzone.display_label
+            accent = map_zone_spec(mzone.kind).color_hex
+        except StopIteration:
+            pass
+        return (label, accent, 1, True)
     if sel.kind is SelectionKind.STARTER_BUILDING:
         from core import parse_starter_building_id, starter_building_label
 

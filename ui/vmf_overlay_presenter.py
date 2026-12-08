@@ -128,6 +128,7 @@ class VmfOverlayViewPresenter(QObject):
         ed.vmf_route_finished.connect(self.on_route_finished)
         ed.vmf_clear_sculpts_requested.connect(self.on_clear_sculpts)
         ed.vmf_block_zone_box_requested.connect(self.on_block_zone_box)
+        ed.vmf_block_zone_polygon_requested.connect(self.on_block_zone_polygon)
         ed.vmf_block_zone_erase_requested.connect(self.on_block_zone_erase)
         ed.vmf_clear_block_zones_requested.connect(self.on_clear_block_zones)
 
@@ -147,6 +148,7 @@ class VmfOverlayViewPresenter(QObject):
         vp.vmf_route_finished.connect(self.on_route_finished)
         vp.vmf_clear_sculpts_requested.connect(self.on_clear_sculpts)
         vp.vmf_block_zone_box_requested.connect(self.on_block_zone_box)
+        vp.vmf_block_zone_polygon_requested.connect(self.on_block_zone_polygon)
         vp.vmf_block_zone_erase_requested.connect(self.on_block_zone_erase)
         vp.vmf_clear_block_zones_requested.connect(self.on_clear_block_zones)
 
@@ -621,12 +623,30 @@ class VmfOverlayViewPresenter(QObject):
                 "Reverted all VMF displacement sculpt & blend-alpha edits (Ctrl+Z to redo)"
             )
 
+    def _active_zone_options_bar(self):
+        vp = self._window._viewport_3d
+        if vp is not None and self._window.map_stack.currentWidget() is vp:
+            return vp.tool_options_bar
+        return self._window.map_editor.tool_options_bar
+
     def on_block_zone_box(
         self, x0: float, y0: float, x1: float, y1: float, ref_z: object, full_height: bool
     ) -> None:
         rz = float(ref_z) if isinstance(ref_z, (int, float)) else None
+        bar = self._active_zone_options_bar()
+        zkind = bar.walkability_zone_kind.value
+        zteam = bar.walkability_zone_team
+        zdmg = bar.walkability_zone_damage
         vol = self._workspace.scene_controller.add_vmf_block_volume_box(
-            x0, y0, x1, y1, ref_z=rz, full_height=bool(full_height)
+            x0,
+            y0,
+            x1,
+            y1,
+            ref_z=rz,
+            full_height=bool(full_height),
+            zone_kind=zkind,
+            team=zteam,
+            damage=zdmg,
         )
         if vol is None:
             return
@@ -635,7 +655,34 @@ class VmfOverlayViewPresenter(QObject):
         h = vol.bounds_max[1] - vol.bounds_min[1]
         z_desc = "Full Height" if full_height else f"Z={vol.bounds_min[2]:.0f}→{vol.bounds_max[2]:.0f}"
         self._window.statusBar().showMessage(
-            f"Added VMF Block Zone clip ({vol.volume_id}: {w:.0f}×{h:.0f} HU, {z_desc} · Ctrl+Z to undo)"
+            f"Added VMF {vol.label} ({vol.volume_id}: {w:.0f}×{h:.0f} HU, {z_desc} · Ctrl+Z to undo)"
+        )
+
+    def on_block_zone_polygon(
+        self, points_xy: object, ref_z: object, full_height: bool
+    ) -> None:
+        pts = tuple((float(p[0]), float(p[1])) for p in points_xy) if points_xy else ()
+        if len(pts) < 3:
+            return
+        rz = float(ref_z) if isinstance(ref_z, (int, float)) else None
+        bar = self._active_zone_options_bar()
+        zkind = bar.walkability_zone_kind.value
+        zteam = bar.walkability_zone_team
+        zdmg = bar.walkability_zone_damage
+        vol = self._workspace.scene_controller.add_vmf_block_volume_polygon(
+            pts,
+            ref_z=rz,
+            full_height=bool(full_height),
+            zone_kind=zkind,
+            team=zteam,
+            damage=zdmg,
+        )
+        if vol is None:
+            return
+        self.sync_views(refresh_panel=True)
+        z_desc = "Full Height" if full_height else f"Z={vol.bounds_min[2]:.0f}→{vol.bounds_max[2]:.0f}"
+        self._window.statusBar().showMessage(
+            f"Added VMF {vol.label} polygon ({vol.volume_id}, {len(pts)} pts, {z_desc} · Ctrl+Z to undo)"
         )
 
     def on_block_zone_erase(self, x: float, y: float, radius_hu: float, ref_z: object) -> None:

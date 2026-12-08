@@ -22,7 +22,11 @@ from PySide6.QtWidgets import (
 )
 
 from core import (
+    DEFAULT_HURT_DAMAGE,
     Faction,
+    MAP_ZONE_KIND_ORDER,
+    MAP_ZONE_SPECS,
+    MapZoneKind,
     PropZoneKind,
     SculptFalloff,
     SculptKind,
@@ -35,6 +39,7 @@ from core import (
     TexturePaintMode,
     TextureSettings,
     default_structure_dimensions,
+    map_zone_spec,
 )
 from source.prop_catalog import PROP_MODELS
 
@@ -70,6 +75,7 @@ class MapToolOptionsBar(QFrame):
     walkability_options_changed = Signal()
     walkability_auto_toggled = Signal(bool)
     clear_walkability_requested = Signal()
+    finish_map_zone_requested = Signal()
     propose_plots_requested = Signal()
     prop_options_changed = Signal()
     prop_display_changed = Signal()
@@ -637,21 +643,46 @@ class MapToolOptionsBar(QFrame):
         layout.addWidget(self._base_starter_divider, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.base_starter_options, 0, Qt.AlignmentFlag.AlignVCenter)
 
+    _ZONE_TEAM_CYCLE: tuple[str, ...] = ("ALL", "BE", "NF")
+    _ZONE_DAMAGE_CYCLE: tuple[int, ...] = (50, 100, 200, 500, 1000)
+
     def _build_walkability_section(self) -> None:
         self.walkability_container = QWidget(self._strip)
         layout = QHBoxLayout(self.walkability_container)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(7)
+        layout.setSpacing(6)
         self._walkability_mode = "block"
+        self._walkability_shape = "brush"
+        self._walkability_zone_team = "ALL"
+        self._walkability_zone_damage = DEFAULT_HURT_DAMAGE
         self.walkability_buttons: dict[str, QToolButton] = {}
+        self.walkability_shape_buttons: dict[str, QToolButton] = {}
 
+        # 1) Zone Type selector covering all 13 verified Empires & Bot zone kinds
+        self.walkability_zone_kind_combo = QComboBox(self.walkability_container)
+        self.walkability_zone_kind_combo.setObjectName("toolOptionCombo")
+        self.walkability_zone_kind_combo.setFixedHeight(26)
+        self.walkability_zone_kind_combo.setMinimumWidth(148)
+        self.walkability_zone_kind_combo.setToolTip(
+            "Select Zone Type: World Clips (Block All, Player Clip, Block Bullets), "
+            "Empires Rules (Comm/Eng No-Build, No Mines, Infantry Restrict, Kill/Hazard, Vehicle Repair/Spawn), "
+            "or Bot Navigation (Bot Avoid, Bot Prefer, Bot Block)."
+        )
+        for zkind in MAP_ZONE_KIND_ORDER:
+            spec = MAP_ZONE_SPECS[zkind]
+            self.walkability_zone_kind_combo.addItem(paint_swatch_icon(spec.color_hex, 11), spec.label, zkind)
+            idx = self.walkability_zone_kind_combo.count() - 1
+            self.walkability_zone_kind_combo.setItemData(idx, spec.description, Qt.ItemDataRole.ToolTipRole)
+        self.walkability_zone_kind_combo.currentIndexChanged.connect(self._on_walkability_zone_kind_changed)
+
+        # 2) Action segment (Block / Unblock / Toggle)
         seg, seg_l = segment_group_frame(self.walkability_container)
         group = QButtonGroup(self)
         group.setExclusive(True)
         for mode_key, title, icon_name, tip in (
-            ("block", "Block", "block_add", "Paint invisible tools/toolsclip blocked zones (blocks infantry & vehicles without raising terrain; in VMF mode drag a box or click on a building/roof)."),
-            ("unblock", "Unblock", "erase", "Erase painted block zones (or carve openings out of Auto rim on procedural maps)."),
-            ("toggle", "Toggle", "block_toggle", "Click any coloured zone to flip it between Blocked (red) and Walkable (blue)."),
+            ("block", "Add", "block_add", "Paint or draw the selected Clip, Empires Gameplay, or Bot Nav zone."),
+            ("unblock", "Erase", "erase", "Erase placed zones or painted block strokes (click a zone or drag to clear)."),
+            ("toggle", "Toggle", "block_toggle", "Click any coloured plateau or basin to flip Blocked (red) ↔ Walkable (blue)."),
         ):
             w_btn = self._make_segment_btn(seg, title, icon_name, tip)
             w_btn.clicked.connect(lambda _c=False, m=mode_key: self._set_walkability_brush_mode(m))
@@ -660,11 +691,66 @@ class MapToolOptionsBar(QFrame):
             self.walkability_buttons[mode_key] = w_btn
         self.walkability_buttons["block"].setChecked(True)
 
+        # 3) Shape segment (Brush / Box / Poly)
+        self._walkability_shape_seg, shape_l = segment_group_frame(self.walkability_container)
+        shape_group = QButtonGroup(self)
+        shape_group.setExclusive(True)
+        for skey, stitle, sicon, stip in (
+            ("brush", "Brush", "prop_spray", "Freehand round brush (Block All clip or raised cliff on procedural terrain)."),
+            ("box", "Box", "block_add", "Click and drag a clean axis-aligned rectangle zone."),
+            ("polygon", "Poly", "prop_zone", "Click ≥3 vertices to draw an exact polygon zone (Double-click / Enter to close)."),
+        ):
+            s_btn = self._make_segment_btn(self._walkability_shape_seg, stitle, sicon, stip)
+            s_btn.clicked.connect(lambda _c=False, s=skey: self._set_walkability_shape(s))
+            shape_group.addButton(s_btn)
+            shape_l.addWidget(s_btn)
+            self.walkability_shape_buttons[skey] = s_btn
+        self.walkability_shape_buttons["brush"].setChecked(True)
+
         self.walkability_radius_slider = make_scrub_slider(
-            self.walkability_container, minimum=2, maximum=24, value=6, width=112,
-            tooltip="Block Zone brush radius in Hammer units (drag, scroll, or [ / ]).", default_value=6,
+            self.walkability_container, minimum=2, maximum=24, value=6, width=108,
+            tooltip="Zone brush / erase radius in Hammer units (drag, scroll, or [ / ]).", default_value=6,
         )
         self.walkability_radius_slider.valueChanged.connect(self._on_walkability_radius_changed)
+
+        # 4) Contextual Team, Damage, Cliff, and VMF Height chips
+        self.walkability_team_button = QToolButton(self.walkability_container)
+        self.walkability_team_button.setObjectName("toolOptionChip")
+        self.walkability_team_button.setFixedHeight(26)
+        self.walkability_team_button.setText("Team: All")
+        self.walkability_team_button.setToolTip(
+            "Cycle affected team (All → BE → NF). Automatically swaps BE ↔ NF under 2-way symmetry."
+        )
+        self.walkability_team_button.clicked.connect(self._cycle_walkability_zone_team)
+        self.walkability_team_button.setVisible(False)
+
+        self.walkability_damage_button = QToolButton(self.walkability_container)
+        self.walkability_damage_button.setObjectName("toolOptionChip")
+        self.walkability_damage_button.setFixedHeight(26)
+        self.walkability_damage_button.setText(f"{DEFAULT_HURT_DAMAGE} DMG")
+        self.walkability_damage_button.setToolTip("Cycle trigger_hurt damage per tick (50 / 100 / 200 / 500 / 1000).")
+        self.walkability_damage_button.clicked.connect(self._cycle_walkability_zone_damage)
+        self.walkability_damage_button.setVisible(False)
+
+        self.walkability_cliff_button = QToolButton(self.walkability_container)
+        self.walkability_cliff_button.setObjectName("toolOptionChip")
+        self.walkability_cliff_button.setFixedHeight(26)
+        self.walkability_cliff_button.setText("Raise Cliff")
+        self.walkability_cliff_button.setCheckable(True)
+        self.walkability_cliff_button.setChecked(False)
+        self.walkability_cliff_button.setToolTip(
+            "When checked, Block All brush strokes raise a steep physical cliff escarpment instead of an invisible tools/toolsclip barrier."
+        )
+        self.walkability_cliff_button.toggled.connect(lambda _c=False: self.walkability_options_changed.emit())
+
+        self.finish_map_zone_button = QPushButton("Finish Zone", self.walkability_container)
+        self.finish_map_zone_button.setObjectName("toolOptionPrimary")
+        self.finish_map_zone_button.setIcon(option_bar_icon("check", 13, normal_color=INK_ACTIVE, active_color=INK_ACTIVE))
+        self.finish_map_zone_button.setIconSize(QSize(13, 13))
+        self.finish_map_zone_button.setFixedHeight(26)
+        self.finish_map_zone_button.setToolTip("Close the active polygon zone (Enter / Double-click, requires ≥3 points).")
+        self.finish_map_zone_button.clicked.connect(self.finish_map_zone_requested)
+        self.finish_map_zone_button.setVisible(False)
 
         self.walkability_auto_button = QToolButton(self.walkability_container)
         self.walkability_auto_button.setObjectName("toolOptionChip")
@@ -676,7 +762,7 @@ class MapToolOptionsBar(QFrame):
         self.walkability_auto_button.setCheckable(True)
         self.walkability_auto_button.setChecked(True)
         self.walkability_auto_button.setToolTip(
-            "Automatically block raised perimeter rims and plateaus. Turn off for 100% manual blocked zones."
+            "Automatically block raised perimeter rims and plateaus. Turn off for 100% manual zones."
         )
         self.walkability_auto_button.clicked.connect(self.walkability_auto_toggled)
 
@@ -687,23 +773,34 @@ class MapToolOptionsBar(QFrame):
         self.walkability_full_height_button.setCheckable(True)
         self.walkability_full_height_button.setChecked(False)
         self.walkability_full_height_button.setToolTip(
-            "VMF clip vertical range: 'Roof → Sky' blocks from the clicked roof/surface upward (rooms below stay walkable); "
-            "'Full Height' seals from map floor to sky ceiling."
+            "VMF zone vertical range: 'Roof → Sky' starts at the clicked roof/surface upward (rooms below stay open); "
+            "'Full Height' spans from map floor to sky ceiling."
         )
         self.walkability_full_height_button.toggled.connect(self._on_walkability_full_height_toggled)
         self.walkability_full_height_button.setVisible(False)
 
         self.clear_walkability_button = self._make_reset_btn(
-            self.walkability_container, "Remove all manual blocked-zone paints and overrides."
+            self.walkability_container, "Remove all manual zone paints, overrides, and placed zones."
         )
         self.clear_walkability_button.clicked.connect(self.clear_walkability_requested)
 
         for w in (
-            seg, bar_divider(self.walkability_container), self.walkability_radius_slider,
-            self.walkability_auto_button, self.walkability_full_height_button,
-            bar_divider(self.walkability_container), self.clear_walkability_button,
+            self.walkability_zone_kind_combo,
+            bar_divider(self.walkability_container),
+            seg,
+            self._walkability_shape_seg,
+            self.walkability_radius_slider,
+            self.walkability_team_button,
+            self.walkability_damage_button,
+            self.walkability_cliff_button,
+            self.finish_map_zone_button,
+            self.walkability_auto_button,
+            self.walkability_full_height_button,
+            bar_divider(self.walkability_container),
+            self.clear_walkability_button,
         ):
             layout.addWidget(w)
+        self._sync_walkability_subcontrols()
 
     def _build_structure_section(self) -> None:
         self.structure_container = QWidget(self._strip)
@@ -903,7 +1000,7 @@ class MapToolOptionsBar(QFrame):
         if self._vmf_mode and self._walkability_mode == "toggle":
             self._walkability_mode = "block"
             self.walkability_buttons["block"].setChecked(True)
-            self.walkability_radius_slider.setVisible(True)
+        self._sync_walkability_subcontrols()
         if self._vmf_mode:
             self._route_track_divider.setVisible(False)
             self.route_track_options.setVisible(False)
@@ -1147,10 +1244,45 @@ class MapToolOptionsBar(QFrame):
         self._curve_route_width_slider.set_display_text("Width", f"{self._route_width_hu:.0f}")
         self.route_width_committed.emit(self._route_width_hu)
 
-    # ------------------------------------------------------------ Walkability accessors
+    # ------------------------------------------------------------ Walkability & MapZone accessors
     @property
     def walkability_brush_mode(self) -> str:
         return self._walkability_mode
+
+    @property
+    def walkability_zone_kind(self) -> MapZoneKind:
+        data = self.walkability_zone_kind_combo.currentData()
+        if isinstance(data, MapZoneKind):
+            return data
+        if isinstance(data, str):
+            try:
+                return MapZoneKind(data)
+            except ValueError:
+                pass
+        return MapZoneKind.CLIP_ALL
+
+    @property
+    def walkability_draw_shape(self) -> str:
+        if self._vmf_mode or self.walkability_zone_kind is not MapZoneKind.CLIP_ALL:
+            return "polygon" if self._walkability_shape == "polygon" else "box"
+        return self._walkability_shape
+
+    @property
+    def walkability_zone_team(self) -> str:
+        return self._walkability_zone_team
+
+    @property
+    def walkability_zone_damage(self) -> int:
+        return int(self._walkability_zone_damage)
+
+    @property
+    def walkability_raise_cliff(self) -> bool:
+        return bool(
+            (not self._vmf_mode)
+            and self.walkability_zone_kind is MapZoneKind.CLIP_ALL
+            and self.walkability_draw_shape == "brush"
+            and self.walkability_cliff_button.isChecked()
+        )
 
     @property
     def walkability_radius_hu(self) -> float:
@@ -1166,11 +1298,66 @@ class MapToolOptionsBar(QFrame):
         self.walkability_auto_button.setChecked(bool(enabled))
         self.walkability_auto_button.blockSignals(was)
 
+    def _sync_walkability_subcontrols(self, *, map_zone_drawing: bool = False) -> None:
+        mode = self._walkability_mode
+        kind = self.walkability_zone_kind
+        spec = map_zone_spec(kind)
+        allow_brush = (not self._vmf_mode) and (kind is MapZoneKind.CLIP_ALL)
+        self.walkability_shape_buttons["brush"].setVisible(allow_brush)
+        if not allow_brush and self._walkability_shape == "brush":
+            self._walkability_shape = "box"
+        if self._walkability_shape in self.walkability_shape_buttons:
+            self.walkability_shape_buttons[self._walkability_shape].setChecked(True)
+
+        adding = mode == "block"
+        self.walkability_zone_kind_combo.setVisible(mode != "toggle")
+        self._walkability_shape_seg.setVisible(adding)
+        show_radius = (mode == "unblock") or (adding and self.walkability_draw_shape == "brush")
+        self.walkability_radius_slider.setVisible(show_radius)
+        self.walkability_team_button.setVisible(adding and spec.supports_team)
+        self.walkability_damage_button.setVisible(adding and kind is MapZoneKind.TRIGGER_HURT)
+        self.walkability_cliff_button.setVisible(adding and allow_brush and self.walkability_draw_shape == "brush")
+        self.finish_map_zone_button.setVisible(adding and self.walkability_draw_shape == "polygon" and map_zone_drawing)
+        self._refresh_walkability_chip_labels()
+
+    def _refresh_walkability_chip_labels(self) -> None:
+        kind = self.walkability_zone_kind
+        team = self._walkability_zone_team
+        if kind is MapZoneKind.INFANTRY_RESTRICT:
+            text = "Allow: None" if team == "ALL" else f"Allow: {team} Only"
+        else:
+            text = f"Team: {team.title() if team == 'ALL' else team}"
+        self.walkability_team_button.setText(text)
+        self.walkability_damage_button.setText(f"{self._walkability_zone_damage} DMG")
+
+    def _on_walkability_zone_kind_changed(self, _index: int = 0) -> None:
+        self._sync_walkability_subcontrols()
+        self._update_labels()
+        self.walkability_options_changed.emit()
+
+    def _set_walkability_shape(self, shape: str) -> None:
+        self._walkability_shape = shape
+        self._sync_walkability_subcontrols()
+        self._update_labels()
+        self.walkability_options_changed.emit()
+
+    def _cycle_walkability_zone_team(self) -> None:
+        idx = self._ZONE_TEAM_CYCLE.index(self._walkability_zone_team) if self._walkability_zone_team in self._ZONE_TEAM_CYCLE else 0
+        self._walkability_zone_team = self._ZONE_TEAM_CYCLE[(idx + 1) % len(self._ZONE_TEAM_CYCLE)]
+        self._refresh_walkability_chip_labels()
+        self.walkability_options_changed.emit()
+
+    def _cycle_walkability_zone_damage(self) -> None:
+        idx = self._ZONE_DAMAGE_CYCLE.index(self._walkability_zone_damage) if self._walkability_zone_damage in self._ZONE_DAMAGE_CYCLE else 2
+        self._walkability_zone_damage = self._ZONE_DAMAGE_CYCLE[(idx + 1) % len(self._ZONE_DAMAGE_CYCLE)]
+        self._refresh_walkability_chip_labels()
+        self.walkability_options_changed.emit()
+
     def _set_walkability_brush_mode(self, mode: str) -> None:
         self._walkability_mode = mode
         if mode in self.walkability_buttons:
             self.walkability_buttons[mode].setChecked(True)
-        self.walkability_radius_slider.setVisible(mode in ("block", "unblock"))
+        self._sync_walkability_subcontrols()
         self._update_labels()
         self.walkability_options_changed.emit()
 
@@ -1324,12 +1511,20 @@ class MapToolOptionsBar(QFrame):
         self._update_labels()
 
     def sync_walkability_options_from(self, other: "MapToolOptionsBar") -> None:
-        """Mirror Block Zones brush mode, size, and Auto toggle from another view without emitting signals."""
+        """Mirror Zones tool kind, action, shape, team, damage, size, and toggles without emitting signals."""
 
         self._walkability_mode = other._walkability_mode
+        self._walkability_shape = other._walkability_shape
+        self._walkability_zone_team = other._walkability_zone_team
+        self._walkability_zone_damage = other._walkability_zone_damage
+        zk_blocked = self.walkability_zone_kind_combo.blockSignals(True)
+        self.walkability_zone_kind_combo.setCurrentIndex(other.walkability_zone_kind_combo.currentIndex())
+        self.walkability_zone_kind_combo.blockSignals(zk_blocked)
         if self._walkability_mode in self.walkability_buttons:
             self.walkability_buttons[self._walkability_mode].setChecked(True)
-        self.walkability_radius_slider.setVisible(self._walkability_mode in ("block", "unblock"))
+        cliff_blocked = self.walkability_cliff_button.blockSignals(True)
+        self.walkability_cliff_button.setChecked(other.walkability_cliff_button.isChecked())
+        self.walkability_cliff_button.blockSignals(cliff_blocked)
         fh_blocked = self.walkability_full_height_button.blockSignals(True)
         fh_checked = other.walkability_full_height_button.isChecked()
         self.walkability_full_height_button.setChecked(fh_checked)
@@ -1340,6 +1535,7 @@ class MapToolOptionsBar(QFrame):
         self.walkability_radius_slider.blockSignals(blocked)
         self.set_walkability_auto_checked(other.walkability_auto_button.isChecked())
         self.clear_walkability_button.setEnabled(other.clear_walkability_button.isEnabled())
+        self._sync_walkability_subcontrols()
         self._update_labels()
 
     def _update_labels(self) -> None:
@@ -1398,6 +1594,8 @@ class MapToolOptionsBar(QFrame):
         can_finish_route: bool = True,
         prop_zone_drawing: bool = False,
         can_finish_prop_zone: bool = False,
+        map_zone_drawing: bool = False,
+        can_finish_map_zone: bool = False,
         selection_label: str = "",
         selection_accent: str = "",
         selection_count: int = 0,
@@ -1499,6 +1697,9 @@ class MapToolOptionsBar(QFrame):
         self._route_track_divider.setVisible(show_road_tracks and (show_finish or show_curve_controls))
         self.route_track_options.setVisible(show_road_tracks)
 
+        if show_walkability:
+            self._sync_walkability_subcontrols(map_zone_drawing=map_zone_drawing)
+            self.finish_map_zone_button.setEnabled(bool(can_finish_map_zone))
         self.sculpt_container.setVisible(show_sculpt)
         self.texture_paint_container.setVisible(show_paint)
         self.walkability_container.setVisible(show_walkability)

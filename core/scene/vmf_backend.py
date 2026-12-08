@@ -30,6 +30,14 @@ from ..block_zones import (
     VmfBlockVolume,
     normalize_clip_material,
 )
+from ..map_zones import (
+    DEFAULT_HURT_DAMAGE,
+    MapZoneKind,
+    map_zone_spec,
+    normalize_zone_team,
+    parse_map_zone_kind,
+    zone_display_tag,
+)
 from ..terrain.heightfield import HeightField
 from .bvh import TriangleBVH
 from .interfaces import (
@@ -1016,16 +1024,29 @@ class VmfOverlaySceneBackend:
         material: str = CLIP_MATERIAL_ALL,
         height_hu: float | None = None,
         label: str | None = None,
+        zone_kind: MapZoneKind | str | None = None,
+        team: str = "ALL",
+        damage: int = DEFAULT_HURT_DAMAGE,
+        nav_tags: str = "",
+        points_xy: Sequence[tuple[float, float]] = (),
     ) -> VmfBlockVolume:
-        """Add one non-destructive ``tools/toolsclip`` box over a building, roof, or area (1 Undo step).
+        """Add one non-destructive zone volume (clip, Empires rule, or bot nav) in 1 Undo step.
 
         - ``full_height=False`` (default, *Surface → Sky*): starts ``16 HU`` below the clicked/sampled
-          roof or floor surface up to the map ceiling so blocking a roof leaves interiors beneath walkable.
+          roof or floor surface up to the map ceiling (or entity headroom) so blocking a roof leaves
+          interiors beneath walkable.
         - ``full_height=True`` (*Full Height*): seals from the map floor to the map ceiling.
         """
 
-        lo_x, hi_x = min(float(x0), float(x1)), max(float(x0), float(x1))
-        lo_y, hi_y = min(float(y0), float(y1)), max(float(y0), float(y1))
+        pts_tuple = tuple((round(float(p[0])), round(float(p[1]))) for p in points_xy) if len(points_xy) >= 3 else ()
+        if pts_tuple:
+            xs_p = [p[0] for p in pts_tuple]
+            ys_p = [p[1] for p in pts_tuple]
+            lo_x, hi_x = min(xs_p), max(xs_p)
+            lo_y, hi_y = min(ys_p), max(ys_p)
+        else:
+            lo_x, hi_x = min(float(x0), float(x1)), max(float(x0), float(x1))
+            lo_y, hi_y = min(float(y0), float(y1)), max(float(y0), float(y1))
         if (hi_x - lo_x) < CLIP_MIN_XY_SPAN_HU:
             cx = 0.5 * (lo_x + hi_x)
             lo_x, hi_x = cx - CLIP_MIN_XY_SPAN_HU * 0.5, cx + CLIP_MIN_XY_SPAN_HU * 0.5
@@ -1033,11 +1054,17 @@ class VmfOverlaySceneBackend:
             cy = 0.5 * (lo_y + hi_y)
             lo_y, hi_y = cy - CLIP_MIN_XY_SPAN_HU * 0.5, cy + CLIP_MIN_XY_SPAN_HU * 0.5
 
+        resolved_kind = parse_map_zone_kind(zone_kind, fallback_material=material) if zone_kind is not None else None
+        spec = map_zone_spec(resolved_kind) if resolved_kind is not None else None
+        eff_material = spec.brush_material if spec is not None else normalize_clip_material(material)
+        norm_team = normalize_zone_team(team)
+        tag = zone_display_tag(resolved_kind, norm_team, damage) if resolved_kind is not None else None
+
         b = self._surface.bounds
         if full_height:
             min_z = round(float(b.min_z) - CLIP_FLOOR_EMBED_HU)
             max_z = round(max(float(b.max_z) + 256.0, min_z + CLIP_DEFAULT_HEADROOM_HU))
-            default_label = "Block Zone (Full)"
+            default_label = f"{tag} (Full)" if tag else "Block Zone (Full)"
         else:
             sampled_zs: list[float] = []
             if ref_z is not None:
@@ -1063,24 +1090,71 @@ class VmfOverlaySceneBackend:
             min_z = round(base_z - CLIP_ROOF_EMBED_HU)
             if height_hu is not None and float(height_hu) >= CLIP_MIN_Z_SPAN_HU:
                 max_z = round(base_z + float(height_hu))
+            elif spec is not None and not spec.is_world_clip:
+                max_z = round(base_z + float(spec.default_headroom_hu))
             else:
                 max_z = round(max(float(b.max_z) + 256.0, base_z + CLIP_DEFAULT_HEADROOM_HU))
-            default_label = "Block Zone (Roof/Surface)"
+            default_label = tag or "Block Zone (Roof/Surface)"
 
         if max_z <= min_z + CLIP_MIN_Z_SPAN_HU:
             max_z = min_z + CLIP_MIN_Z_SPAN_HU
 
-        created = self.add_block_volumes(
-            (
-                (
-                    (round(lo_x), round(lo_y), float(min_z)),
-                    (round(hi_x), round(hi_y), float(max_z)),
-                    normalize_clip_material(material),
-                    label or default_label,
-                ),
-            )
+        doc = self.overlay
+        used = {v.volume_id for v in doc.block_volumes()}
+        idx = 1
+        while f"block_{idx:03d}" in used:
+            idx += 1
+        vol = VmfBlockVolume(
+            volume_id=f"block_{idx:03d}",
+            bounds_min=(round(lo_x), round(lo_y), float(min_z)),
+            bounds_max=(round(hi_x), round(hi_y), float(max_z)),
+            material=eff_material,
+            label=label or default_label,
+            zone_kind=resolved_kind.value if resolved_kind is not None else None,
+            team=norm_team,
+            damage=int(damage),
+            nav_tags=str(nav_tags or ""),
+            points_xy=pts_tuple,
         )
-        return created[0]
+        self.apply_overlay(doc.with_block_volumes((vol,)), record_history=True)
+        return vol
+
+    def add_block_volume_polygon(
+        self,
+        points_xy: Sequence[tuple[float, float]],
+        *,
+        ref_z: float | None = None,
+        full_height: bool = False,
+        material: str = CLIP_MATERIAL_ALL,
+        height_hu: float | None = None,
+        label: str | None = None,
+        zone_kind: MapZoneKind | str | None = None,
+        team: str = "ALL",
+        damage: int = DEFAULT_HURT_DAMAGE,
+        nav_tags: str = "",
+    ) -> VmfBlockVolume:
+        """Add one polygon-footprint non-destructive zone volume to the VMF overlay (1 Undo step)."""
+
+        if len(points_xy) < 3:
+            raise ValueError("Polygon zone requires at least 3 vertices")
+        xs = [float(p[0]) for p in points_xy]
+        ys = [float(p[1]) for p in points_xy]
+        return self.add_block_volume_box(
+            min(xs),
+            min(ys),
+            max(xs),
+            max(ys),
+            ref_z=ref_z,
+            full_height=full_height,
+            material=material,
+            height_hu=height_hu,
+            label=label,
+            zone_kind=zone_kind,
+            team=team,
+            damage=damage,
+            nav_tags=nav_tags,
+            points_xy=points_xy,
+        )
 
     def add_block_volumes(
         self,

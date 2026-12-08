@@ -13,9 +13,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
-from srctools import Keyvalues, Output, VMF, Vec
+from srctools import Keyvalues, Output, Side, Solid, UVAxis, VMF, Vec
 
 from core.atomic_io import atomic_write_text
+from core.map_zones import (
+    build_zone_entity_keyvalues,
+    decompose_polygon_to_convex_2d,
+    map_zone_spec,
+)
 from core.scene.interfaces import SceneObject
 from core.scene.overlay import VmfOverlayDocument
 from core.source_paths import normalize_material_name
@@ -514,20 +519,91 @@ def export_vmf_with_overlay(
                             ov_ent.visgroup_ids.add(vg_edits.id)
                         added_count += 1
 
-        # 6) Emit non-destructive invisible clip brushes (tools/toolsclip / tools/toolsplayerclip)
-        #    for Mapire Block Zones (roof/building/area blockers, sorted deterministically by ID).
+        # 6) Emit non-destructive world clip brushes & Empires/Bot brush entities
+        #    for Mapire Zones (box or polygon footprints, sorted deterministically by ID).
         added_block_solid_ids: set[int] = set()
         for bvol in block_vols:
-            prism = vmf.make_prism(
-                Vec(bvol.bounds_min[0], bvol.bounds_min[1], bvol.bounds_min[2]),
-                Vec(bvol.bounds_max[0], bvol.bounds_max[1], bvol.bounds_max[2]),
-                mat=bvol.material,
-            )
-            prism.solid.editor_color = Vec(220, 75, 110)
-            if vg_blocks is not None:
-                prism.solid.visgroup_ids.add(vg_blocks.id)
-            vmf.add_brush(prism.solid)
-            added_block_solid_ids.add(int(prism.solid.id))
+            spec = map_zone_spec(bvol.resolved_zone_kind)
+            mat = bvol.material if spec.is_world_clip else spec.brush_material
+            col_rgb = spec.editor_rgb_255
+            solids_for_vol: list[Solid] = []
+            if bvol.points_xy and len(bvol.points_xy) >= 3:
+                z0, z1 = float(bvol.bounds_min[2]), float(bvol.bounds_max[2])
+                for ring in decompose_polygon_to_convex_2d(bvol.points_xy):
+                    sides: list[Side] = [
+                        Side(
+                            vmf,
+                            (
+                                Vec(ring[2][0], ring[2][1], z1),
+                                Vec(ring[1][0], ring[1][1], z1),
+                                Vec(ring[0][0], ring[0][1], z1),
+                            ),
+                            mat=mat,
+                            uaxis=UVAxis(1, 0, 0, 0, 0.25),
+                            vaxis=UVAxis(0, -1, 0, 0, 0.25),
+                        ),
+                        Side(
+                            vmf,
+                            (
+                                Vec(ring[0][0], ring[0][1], z0),
+                                Vec(ring[1][0], ring[1][1], z0),
+                                Vec(ring[2][0], ring[2][1], z0),
+                            ),
+                            mat=mat,
+                            uaxis=UVAxis(1, 0, 0, 0, 0.25),
+                            vaxis=UVAxis(0, -1, 0, 0, 0.25),
+                        ),
+                    ]
+                    k = len(ring)
+                    for i in range(k):
+                        ax, ay = ring[i]
+                        bx, by = ring[(i + 1) % k]
+                        e = Vec(bx - ax, by - ay, 0.0).norm()
+                        if e.mag_sq() < 1e-6:
+                            e = Vec(1.0, 0.0, 0.0)
+                        sides.append(
+                            Side(
+                                vmf,
+                                (Vec(bx, by, z0), Vec(ax, ay, z0), Vec(ax, ay, z1)),
+                                mat=mat,
+                                uaxis=UVAxis(e.x, e.y, 0.0, 0.0, 0.25),
+                                vaxis=UVAxis(0.0, 0.0, -1.0, 0.0, 0.25),
+                            )
+                        )
+                    sol = Solid(vmf, sides=sides)
+                    sol.editor_color = Vec(col_rgb[0], col_rgb[1], col_rgb[2])
+                    solids_for_vol.append(sol)
+            if not solids_for_vol:
+                prism = vmf.make_prism(
+                    Vec(bvol.bounds_min[0], bvol.bounds_min[1], bvol.bounds_min[2]),
+                    Vec(bvol.bounds_max[0], bvol.bounds_max[1], bvol.bounds_max[2]),
+                    mat=mat,
+                )
+                prism.solid.editor_color = Vec(col_rgb[0], col_rgb[1], col_rgb[2])
+                solids_for_vol.append(prism.solid)
+
+            if spec.is_world_clip:
+                for sol in solids_for_vol:
+                    if vg_blocks is not None:
+                        sol.visgroup_ids.add(vg_blocks.id)
+                    vmf.add_brush(sol)
+                    added_block_solid_ids.add(int(sol.id))
+            else:
+                assert spec.classname is not None
+                kvs = build_zone_entity_keyvalues(
+                    bvol.resolved_zone_kind,
+                    team=bvol.team,
+                    damage=bvol.damage,
+                    nav_tags=bvol.nav_tags,
+                )
+                ent = vmf.create_ent(classname=spec.classname)
+                for k, v in kvs.items():
+                    if v != "":
+                        ent[k] = v
+                for sol in solids_for_vol:
+                    ent.solids.append(sol)
+                if vg_blocks is not None:
+                    ent.visgroup_ids.add(vg_blocks.id)
             block_volumes_added_count += 1
 
         world_solid_visgroups = (

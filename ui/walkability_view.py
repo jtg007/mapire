@@ -12,6 +12,7 @@ import math
 import numpy as np
 
 from core import HeightField, WalkabilityResult
+from .tools import EditorTool
 
 Override = tuple[float, float, bool]
 
@@ -22,17 +23,45 @@ UNWALKABLE_RGB = (230, 40, 40)
 WALKABLE_RGB = (40, 110, 240)
 UNWALKABLE_ALPHA = 70
 UNWALKABLE_HATCH_ALPHA = 170
-WALKABLE_ALPHA = 95
+WALKABLE_ALPHA = 72
 HATCH_PERIOD = 8
 HATCH_WIDTH = 2
 
 
-def walkability_overlay_rgba(walkability: WalkabilityResult) -> np.ndarray:
+def walkability_overlay_options(
+    overlay_flag_enabled: bool,
+    current_tool: EditorTool,
+    walkability_brush_mode: str = "block",
+    *,
+    is_vmf_mode: bool = False,
+    in_game_mode: bool = False,
+) -> tuple[bool, bool]:
+    """Return ``(show_overlay, include_auto_walkable)`` for 2D/3D viewport rendering.
+
+    The walkability overlay activates automatically while ``EditorTool.WALKABILITY_ZONE``
+    is selected on procedural terrain without mutating the persistent ``Overlays`` flag,
+    so switching to any other tool immediately hides it unless the user manually enabled
+    ``Overlays → Walkability Zones``.  Auto-detected walkable basins stay clear unless the
+    user is specifically in ``toggle`` sub-mode.
+    """
+
+    in_zone_tool = (current_tool is EditorTool.WALKABILITY_ZONE) and not is_vmf_mode
+    show_overlay = (not in_game_mode) and (bool(overlay_flag_enabled) or in_zone_tool)
+    include_auto_walkable = in_zone_tool and (str(walkability_brush_mode) == "toggle")
+    return show_overlay, include_auto_walkable
+
+
+def walkability_overlay_rgba(
+    walkability: WalkabilityResult,
+    *,
+    include_auto_walkable: bool = True,
+) -> np.ndarray:
     """Return an ``(rows, columns, 4)`` uint8 RGBA overlay on the grid.
 
     Play area (label -1) is fully transparent.  Unwalkable zones get a red
-    tint with diagonal hatching; walkable non-play zones (basins, overrides
-    to walkable) get a blue tint.
+    tint with diagonal hatching; walkable non-play zones get a subtle blue tint
+    when ``include_auto_walkable`` is True (e.g. Toggle mode or mini preview) or
+    when the zone was explicitly reopened via a user ``override``.
     """
 
     labels = np.asarray(walkability.zone_labels)
@@ -42,13 +71,21 @@ def walkability_overlay_rgba(walkability: WalkabilityResult) -> np.ndarray:
     if not inside.any():
         return rgba
     walkable_by_zone = np.array([zone.walkable for zone in walkability.zones], dtype=bool)
+    show_walkable_by_zone = np.array(
+        [
+            zone.walkable and (include_auto_walkable or zone.source == "override")
+            for zone in walkability.zones
+        ],
+        dtype=bool,
+    )
     zone_walkable = np.zeros((rows, columns), dtype=bool)
     zone_walkable[inside] = walkable_by_zone[labels[inside]]
+    show_walkable = np.zeros((rows, columns), dtype=bool)
+    show_walkable[inside] = show_walkable_by_zone[labels[inside]]
 
     unwalkable = inside & ~zone_walkable
-    walkable = inside & zone_walkable
-    rgba[walkable, :3] = WALKABLE_RGB
-    rgba[walkable, 3] = WALKABLE_ALPHA
+    rgba[show_walkable, :3] = WALKABLE_RGB
+    rgba[show_walkable, 3] = WALKABLE_ALPHA
 
     rgba[unwalkable, :3] = UNWALKABLE_RGB
     rgba[unwalkable, 3] = UNWALKABLE_ALPHA
@@ -58,7 +95,12 @@ def walkability_overlay_rgba(walkability: WalkabilityResult) -> np.ndarray:
     return rgba
 
 
-def heightfield_walkability_rgba(heightfield: HeightField, max_slope_degrees: float = 35.0) -> np.ndarray:
+def heightfield_walkability_rgba(
+    heightfield: HeightField,
+    max_slope_degrees: float = 35.0,
+    *,
+    include_playable_tint: bool = False,
+) -> np.ndarray:
     """Display-only geometric walkability fallback (row 0 = south) when saved terrain lacks plateau labels."""
 
     values = np.asarray(heightfield.values, dtype=np.float64)
@@ -69,8 +111,8 @@ def heightfield_walkability_rgba(heightfield: HeightField, max_slope_degrees: fl
     slopes = np.degrees(np.arctan(np.hypot(gx, gy)))
     rgba = np.zeros((rows, columns, 4), dtype=np.uint8)
     blocked = slopes > float(max_slope_degrees)
-    playable = ~blocked
-    rgba[playable] = (68, 198, 120, 48)
+    if include_playable_tint:
+        rgba[~blocked] = (68, 198, 120, 48)
     rgba[blocked] = (224, 58, 64, 92)
     yy, xx = np.indices((rows, columns))
     hatch = blocked & (((xx + yy) % HATCH_PERIOD) < HATCH_WIDTH)
@@ -171,6 +213,7 @@ __all__ = [
     "fit_rect",
     "grid_point_at",
     "heightfield_walkability_rgba",
+    "walkability_overlay_options",
     "walkability_overlay_rgba",
     "walkability_summary_line",
     "zone_override_after_click",

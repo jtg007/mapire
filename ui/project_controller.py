@@ -18,6 +18,7 @@ from core import (
     AddJunction,
     AddManualProp,
     AddManualProps,
+    AddMapZones,
     AddPropZones,
     AddStructures,
     AddRouteWithConnections,
@@ -31,6 +32,7 @@ from core import (
     Base,
     BuildPlot,
     ClearFoliageEraseStrokes,
+    ClearMapZones,
     ClearPropZones,
     ClearStarterBuildingOverrides,
     ClearSculptStrokes,
@@ -45,6 +47,8 @@ from core import (
     Junction,
     LayoutAnalysisResult,
     ManualProp,
+    MapZone,
+    MapZoneKind,
     MoveBuildPlot,
     MoveJunction,
     MoveManualProp,
@@ -62,6 +66,8 @@ from core import (
     RemoveBuildPlot,
     RemoveJunction,
     RemoveManualProp,
+    RemoveMapZone,
+    RemoveMapZones,
     RemovePropZone,
     RemoveResource,
     RemoveRoute,
@@ -89,6 +95,8 @@ from core import (
     StructureKind,
     StructurePrefab,
     UpdateManualProp,
+    UpdateMapZone,
+    point_in_polygon_2d,
     parse_starter_building_id,
     starter_building_id,
     starter_building_override_map,
@@ -703,6 +711,63 @@ class ProjectController:
     def clear_prop_zones(self) -> ProjectState:
         return self.execute(ClearPropZones())
 
+    def add_map_zones(self, zones: Sequence[MapZone]) -> ProjectState:
+        """Append one or more Empires/Bot polygon or box map zones in one Undo step."""
+
+        return self.execute(AddMapZones(tuple(zones)))
+
+    def map_zone(self, zone_id: str) -> MapZone:
+        return next(item for item in self.state.map_zones if item.zone_id == zone_id)
+
+    def update_map_zone(
+        self,
+        zone_id: str,
+        *,
+        kind: MapZoneKind | None = None,
+        team: str | None = None,
+        damage: int | None = None,
+        nav_tags: str | None = None,
+        label: str | None = None,
+        points: Sequence[Point2D] | None = None,
+        z_min_hu: float | None = None,
+        z_max_hu: float | None = None,
+    ) -> ProjectState:
+        return self.execute(
+            UpdateMapZone(
+                zone_id=zone_id,
+                kind=kind,
+                team=team,
+                damage=damage,
+                nav_tags=nav_tags,
+                label=label,
+                points=tuple(points) if points is not None else None,
+                z_min_hu=z_min_hu,
+                z_max_hu=z_max_hu,
+            )
+        )
+
+    def remove_map_zone(self, zone_id: str) -> ProjectState:
+        return self.execute(RemoveMapZone(zone_id))
+
+    def remove_map_zones(self, zone_ids: Sequence[str]) -> ProjectState:
+        return self.execute(RemoveMapZones(tuple(zone_ids)))
+
+    def remove_map_zones_at(self, x_hu: float, y_hu: float, *, symmetry_mode: SymmetryMode = SymmetryMode.OFF) -> int:
+        """Remove any placed procedural MapZone containing ``(x_hu, y_hu)`` (and its symmetric partner)."""
+
+        hit = next((z for z in reversed(self.state.map_zones) if point_in_polygon_2d(x_hu, y_hu, z.points)), None)
+        if hit is None:
+            return 0
+        ids = [hit.zone_id]
+        if symmetry_mode is not SymmetryMode.OFF:
+            ids.extend(self.symmetric_partner_ids(Selection.map_zone(hit.zone_id), symmetry_mode))
+        unique = tuple(dict.fromkeys(ids))
+        self.execute(RemoveMapZones(unique))
+        return len(unique)
+
+    def clear_map_zones(self) -> ProjectState:
+        return self.execute(ClearMapZones())
+
     def add_foliage_erase_strokes(
         self,
         strokes: Sequence[FoliageEraseStroke],
@@ -905,8 +970,17 @@ class ProjectController:
         return self.execute(AddWalkabilityBrushStrokes(tuple(strokes)))
 
     def clear_walkability_edits(self) -> ProjectState:
-        """Remove all manual walkability overrides and free-paint blocked brush strokes."""
+        """Remove all manual walkability overrides, free-paint blocked brush strokes, and placed MapZones."""
 
+        has_walk = bool(
+            self.state.terrain_settings.walkability_overrides
+            or self.state.terrain_settings.walkability_brush_strokes
+        )
+        has_mz = bool(self.state.map_zones)
+        if has_walk and has_mz:
+            return self.execute(CompoundCommand((ClearWalkabilityEdits(), ClearMapZones())))
+        if has_mz and not has_walk:
+            return self.execute(ClearMapZones())
         return self.execute(ClearWalkabilityEdits())
 
     def apply_sculpt_strokes(
@@ -2040,6 +2114,8 @@ class ProjectController:
                         other_commands.append(RemoveManualProp(oid))
                 elif selection.kind is SelectionKind.PROP_ZONE:
                     other_commands.append(RemovePropZone(oid))
+                elif selection.kind is SelectionKind.MAP_ZONE:
+                    other_commands.append(RemoveMapZone(oid))
                 elif selection.kind is SelectionKind.STARTER_BUILDING:
                     fac, kind = parse_starter_building_id(oid)
                     other_commands.append(
@@ -2071,6 +2147,8 @@ class ProjectController:
             return any(p.prop_id == selection.object_id for p in self.props_for_edit())
         if selection.kind is SelectionKind.PROP_ZONE:
             return any(z.zone_id == selection.object_id for z in self.state.prop_zones)
+        if selection.kind is SelectionKind.MAP_ZONE:
+            return any(z.zone_id == selection.object_id for z in self.state.map_zones)
         if selection.kind is SelectionKind.STARTER_BUILDING:
             try:
                 fac, kind = parse_starter_building_id(selection.object_id)
@@ -2234,6 +2312,40 @@ class ProjectController:
                 if best is not None:
                     used.add(best.prop_id)
                     partners.append(best.prop_id)
+            return tuple(partners)
+
+        if selection.kind is SelectionKind.MAP_ZONE:
+            primary = next((z for z in self.state.map_zones if z.zone_id == selection.object_id), None)
+            if primary is None or not primary.points:
+                return ()
+            cx = sum(p.x for p in primary.points) / len(primary.points)
+            cy = sum(p.y for p in primary.points) / len(primary.points)
+            tol_sq = 512.0 ** 2
+            used = {primary.zone_id}
+            partners = []
+            for pt in symmetric_points(Point2D(cx, cy), symmetry_mode):
+                best = min(
+                    (
+                        z
+                        for z in self.state.map_zones
+                        if z.zone_id not in used
+                        and z.kind is primary.kind
+                        and z.points
+                        and (
+                            (sum(p.x for p in z.points) / len(z.points) - pt.x) ** 2
+                            + (sum(p.y for p in z.points) / len(z.points) - pt.y) ** 2
+                        )
+                        <= tol_sq
+                    ),
+                    key=lambda z: (
+                        (sum(p.x for p in z.points) / len(z.points) - pt.x) ** 2
+                        + (sum(p.y for p in z.points) / len(z.points) - pt.y) ** 2
+                    ),
+                    default=None,
+                )
+                if best is not None:
+                    used.add(best.zone_id)
+                    partners.append(best.zone_id)
             return tuple(partners)
 
         if selection.kind is SelectionKind.PROP_ZONE:
@@ -2863,6 +2975,8 @@ class ProjectController:
             commands = tuple(cmd_list)
         elif selection.kind is SelectionKind.PROP_ZONE:
             commands = tuple(RemovePropZone(zid) for zid in all_ids)
+        elif selection.kind is SelectionKind.MAP_ZONE:
+            commands = tuple(RemoveMapZone(zid) for zid in all_ids)
         elif selection.kind is SelectionKind.STARTER_BUILDING:
             cmd_sb: list[Command] = []
             for bid in all_ids:

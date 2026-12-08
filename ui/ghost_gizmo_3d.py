@@ -736,6 +736,18 @@ class GhostGizmoController3D:
                 return build_polyline_ribbon_mesh(
                     field, pts, prop_zone_rgb(zone.kind), half_width_hu=42.0, z_offset_hu=30.0
                 )
+        if sel is not None and sel.kind is SelectionKind.MAP_ZONE:
+            from core import map_zone_spec
+
+            mzone = next(
+                (z for z in viewport.controller.draft_state.map_zones if z.zone_id == sel.object_id),
+                None,
+            )
+            if mzone is not None and len(mzone.points) >= 3:
+                pts = tuple((p.x, p.y) for p in mzone.points) + ((mzone.points[0].x, mzone.points[0].y),)
+                return build_polyline_ribbon_mesh(
+                    field, pts, map_zone_spec(mzone.kind).color_rgb, half_width_hu=44.0, z_offset_hu=32.0
+                )
         return None
 
     def build_hover_overlay(

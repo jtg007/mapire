@@ -33,6 +33,7 @@ from .project_state import (
     MAX_MAP_CONFIG_CHARS,
     ProjectState,
 )
+from .map_zones import DEFAULT_HURT_DAMAGE, MAX_HURT_DAMAGE, MapZone, MapZoneKind, VALID_ZONE_TEAMS
 from .prop_zones import (
     FoliageEraseStroke,
     PROP_ZONE_DENSITY_RANGE,
@@ -225,6 +226,48 @@ def _validate_manual_prop(prop: object, path: str, issues: list[ValidationIssue]
                 f"invalid or banned prop model path {prop.model_path!r}",
             )
         )
+
+
+def _validate_map_zones(zones: object, issues: list[ValidationIssue]) -> None:
+    if not isinstance(zones, Sequence) or isinstance(zones, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "map_zones", "expected a sequence of MapZone values"))
+        return
+    ids: set[str] = set()
+    for idx, zone in enumerate(zones):
+        path = f"map_zones[{idx}]"
+        if not isinstance(zone, MapZone):
+            issues.append(ValidationIssue("invalid_type", path, "expected a MapZone"))
+            continue
+        if not isinstance(zone.zone_id, str) or not zone.zone_id.strip():
+            issues.append(ValidationIssue("invalid_id", f"{path}.zone_id", "must be a non-empty string"))
+        elif zone.zone_id in ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.zone_id", f"duplicate map zone id {zone.zone_id!r}"))
+        else:
+            ids.add(zone.zone_id)
+        if not isinstance(zone.kind, MapZoneKind):
+            issues.append(ValidationIssue("invalid_type", f"{path}.kind", "expected a MapZoneKind"))
+        if len(zone.points) < 3:
+            issues.append(ValidationIssue("too_few_points", f"{path}.points", "polygon zone needs at least 3 vertices"))
+        else:
+            for p_idx, pt in enumerate(zone.points):
+                if not isinstance(pt, Point2D) or not (math.isfinite(float(pt.x)) and math.isfinite(float(pt.y))):
+                    issues.append(ValidationIssue("invalid_point", f"{path}.points[{p_idx}]", "expected finite Point2D"))
+        if zone.team not in VALID_ZONE_TEAMS:
+            issues.append(ValidationIssue("invalid_team", f"{path}.team", "must be ALL, BE, or NF"))
+        if zone.z_min_hu is not None and not _is_finite_number(zone.z_min_hu):
+            issues.append(ValidationIssue("invalid_number", f"{path}.z_min_hu", "must be finite or None"))
+        if zone.z_max_hu is not None and not _is_finite_number(zone.z_max_hu):
+            issues.append(ValidationIssue("invalid_number", f"{path}.z_max_hu", "must be finite or None"))
+        if (
+            zone.z_min_hu is not None
+            and zone.z_max_hu is not None
+            and _is_finite_number(zone.z_min_hu)
+            and _is_finite_number(zone.z_max_hu)
+            and float(zone.z_max_hu) <= float(zone.z_min_hu)
+        ):
+            issues.append(ValidationIssue("invalid_range", f"{path}.z_max_hu", "must be greater than z_min_hu"))
+        if isinstance(zone.damage, bool) or not isinstance(zone.damage, int) or not (1 <= zone.damage <= MAX_HURT_DAMAGE):
+            issues.append(ValidationIssue("invalid_range", f"{path}.damage", f"must be in 1..{MAX_HURT_DAMAGE}"))
 
 
 def _validate_prop_zones(zones: object, issues: list[ValidationIssue]) -> None:
@@ -738,6 +781,7 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
     _validate_starter_building_overrides(state.starter_building_overrides, issues)
     _validate_prop_zones(state.prop_zones, issues)
     _validate_foliage_erase_strokes(state.foliage_erase_strokes, issues)
+    _validate_map_zones(state.map_zones, issues)
     _validate_structures(state.structures, issues)
     used_ids = set(resource_ids)
     _validate_routes(

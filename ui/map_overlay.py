@@ -90,9 +90,9 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
         "Drag any route line in any direction to bend it smoothly. [ / ] changes bend size.",
     ),
     EditorTool.WALKABILITY_ZONE: (
-        "Block zones",
+        "Zones",
         "Z",
-        "Paint invisible tools/toolsclip block zones without raising terrain (or drag boxes over buildings & roofs on loaded VMF/city maps).",
+        "Paint or draw World Clips, Empires No-Build / Hazard / Vehicle zones, and Bot Navigation zones (procedural & VMF).",
     ),
     EditorTool.SCULPT: (
         "Sculpt terrain",
@@ -545,7 +545,7 @@ class MapLayersBar(_FloatingFrame):
         add_popover_section(self.overlays_menu, "TERRAIN ANALYSIS")
         for key, label, sub, tip, default in (
             ("slope", "Slope Heatmap", "Tank & infantry steepness angles", "Geometric slope angle heatmap (green ≤12°, yellow 12–25°, orange 25–40°, red >40°).", False),
-            ("walkability", "Walkability Zones", "Playable vs blocked plateaus", "Walkability zones (green playable, red/amber blocked plateaus).", False),
+            ("walkability", "Walkability Zones", "Blocked & reopened zones", "Blocked zones (red hatched) and manually reopened zones (blue).", False),
             ("contours", "Contour Lines", "Adaptive elevation isolines (HU)", "Smooth anti-aliased topographic contour lines (adaptive power-of-two HU intervals).", False),
         ):
             btn = add_popover_toggle_row(self.overlays_menu, title=label, subtitle=sub, tooltip=tip, checked=default)

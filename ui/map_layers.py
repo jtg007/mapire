@@ -27,6 +27,7 @@ from .topo_map import (
     topo_land_color_rgb,
     topo_water_color_rgb,
 )
+from .walkability_view import heightfield_walkability_rgba, walkability_overlay_rgba
 
 SNAP_STEPS_HU: tuple[float, ...] = (0.0, 64.0, 128.0, 256.0, 512.0)
 
@@ -330,6 +331,42 @@ def topo_rgb_from_heightfield(
     ).rgb
 
 
+def composite_terrain_overlays(
+    terrain: TerrainResult,
+    flags: MapOverlayFlags,
+    *,
+    include_auto_walkable: bool = False,
+) -> np.ndarray | None:
+    """Blend active RGBA overlays (Slope, Walkability, Contours) into one north-up RGBA uint8 texture."""
+
+    layers: list[np.ndarray] = []
+    if flags.slope:
+        layers.append(slope_overlay_rgba(terrain.heightfield))
+    if flags.walkability:
+        raw_rgba = (
+            walkability_overlay_rgba(terrain.walkability, include_auto_walkable=include_auto_walkable)
+            if terrain.walkability is not None
+            else heightfield_walkability_rgba(terrain.heightfield)
+        )
+        layers.append(np.ascontiguousarray(raw_rgba[::-1]))
+    if flags.contours:
+        layers.append(contour_overlay_rgba(terrain.heightfield))
+    if not layers:
+        return None
+    if len(layers) == 1:
+        return layers[0]
+    acc = layers[0].astype(np.float32) / 255.0
+    for layer in layers[1:]:
+        src = layer.astype(np.float32) / 255.0
+        sa = src[..., 3:4]
+        da = acc[..., 3:4]
+        out_a = sa + da * (1.0 - sa)
+        safe = np.maximum(out_a, 1e-6)
+        out_rgb = (src[..., :3] * sa + acc[..., :3] * da * (1.0 - sa)) / safe
+        acc = np.concatenate([out_rgb, out_a], axis=-1)
+    return np.ascontiguousarray(np.clip(acc * 255.0 + 0.5, 0, 255).astype(np.uint8))
+
+
 __all__ = [
     "MapOverlayFlags",
     "RulerMeasurement",
@@ -341,6 +378,7 @@ __all__ = [
     "TopoSpotHeight",
     "choose_scale_bar_hu",
     "choose_topo_intervals",
+    "composite_terrain_overlays",
     "contour_overlay_rgba",
     "measure_line_of_sight",
     "measure_surface_line_of_sight",

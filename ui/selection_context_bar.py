@@ -205,6 +205,12 @@ def _selection_point_and_span(
                 return None
             xs, ys = [float(p.x) for p in zone.points], [float(p.y) for p in zone.points]
             return (sum(xs) / len(xs), sum(ys) / len(ys), max(900.0, min(4200.0, 0.5 * math.hypot(max(xs) - min(xs), max(ys) - min(ys)))))
+        if sel.kind is SelectionKind.MAP_ZONE:
+            mzone = next(z for z in controller.draft_state.map_zones if z.zone_id == sel.object_id)
+            if not mzone.points:
+                return None
+            xs, ys = [float(p.x) for p in mzone.points], [float(p.y) for p in mzone.points]
+            return (sum(xs) / len(xs), sum(ys) / len(ys), max(900.0, min(4200.0, 0.5 * math.hypot(max(xs) - min(xs), max(ys) - min(ys)))))
     except (StopIteration, ValueError):
         return None
     return None

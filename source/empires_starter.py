@@ -45,7 +45,7 @@ from core.validation import validate_origin_clearance
 
 from .errors import SourceExportError
 from .base_dressing import BaseDressingAnchor, build_base_dressing_entities, embed_starter_building_z
-from .block_zones import build_procedural_block_zone_brushes
+from .block_zones import build_procedural_block_zone_brushes, build_procedural_map_zone_outputs
 from .bsp_budget import estimate_generated_usage
 from .displacement.alpha import (
     altitude_alpha_mask,
@@ -2685,6 +2685,16 @@ def build_empires_starter_document(
             water_level_hu=terrain_result.water_level_hu,
             z_offset_hu=z_offset,
         )
+        map_zone_clips, map_zone_entities = build_procedural_map_zone_outputs(
+            field,
+            project_state.map_zones,
+            ids=ids,
+            visgroup_id=_BLOCK_ZONES_GROUP.id,
+            z_offset_hu=z_offset,
+        )
+        block_zone_clips = block_zone_clips + map_zone_clips
+        if map_zone_entities:
+            entities.extend(map_zone_entities)
         hull = build_world_hull(
             field, project_state.border_style, first_id=ids.allocate(), visgroup_id=_HULL_GROUP.id,
             tiles_x=budget.tiles_x, tiles_y=budget.tiles_y,
@@ -2727,6 +2737,16 @@ def build_empires_starter_document(
             water_level_hu=terrain_result.water_level_hu,
             z_offset_hu=z_offset,
         )
+        map_zone_clips, map_zone_entities = build_procedural_map_zone_outputs(
+            field,
+            project_state.map_zones,
+            ids=ids,
+            visgroup_id=None,
+            z_offset_hu=z_offset,
+        )
+        block_zone_clips = block_zone_clips + map_zone_clips
+        if map_zone_entities:
+            entities.extend(map_zone_entities)
         extra_solids = water_solids + block_zone_clips
         if extra_solids:
             world = replace(world, solids=world.solids + extra_solids)

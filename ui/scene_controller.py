@@ -429,6 +429,11 @@ class SceneController:
         material: str = "tools/toolsclip",
         height_hu: float | None = None,
         label: str | None = None,
+        zone_kind: str | None = None,
+        team: str = "ALL",
+        damage: int = 200,
+        nav_tags: str = "",
+        points_xy: tuple[tuple[float, float], ...] = (),
     ):
         if self._vmf_backend is None:
             return None
@@ -442,6 +447,42 @@ class SceneController:
             material=material,
             height_hu=height_hu,
             label=label,
+            zone_kind=zone_kind,
+            team=team,
+            damage=damage,
+            nav_tags=nav_tags,
+            points_xy=points_xy,
+        )
+        self._notify_overlay_mutated()
+        return created
+
+    def add_vmf_block_volume_polygon(
+        self,
+        points_xy: tuple[tuple[float, float], ...],
+        *,
+        ref_z: float | None = None,
+        full_height: bool = False,
+        material: str = "tools/toolsclip",
+        height_hu: float | None = None,
+        label: str | None = None,
+        zone_kind: str | None = None,
+        team: str = "ALL",
+        damage: int = 200,
+        nav_tags: str = "",
+    ):
+        if self._vmf_backend is None or len(points_xy) < 3:
+            return None
+        created = self._vmf_backend.add_block_volume_polygon(
+            points_xy,
+            ref_z=ref_z,
+            full_height=full_height,
+            material=material,
+            height_hu=height_hu,
+            label=label,
+            zone_kind=zone_kind,
+            team=team,
+            damage=damage,
+            nav_tags=nav_tags,
         )
         self._notify_overlay_mutated()
         return created

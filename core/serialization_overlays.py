@@ -11,6 +11,7 @@ from typing import Any
 
 from .errors import SerializationError
 from .layout import Faction, Point2D
+from .map_zones import DEFAULT_HURT_DAMAGE, MapZone, MapZoneKind
 from .prop_zones import DEFAULT_PROP_ZONE_DENSITY, FoliageEraseStroke, PropMixEntry, PropZone, PropZoneKind
 from .skybox_settings import SkyboxSettings
 from .structures import StructurePrefab, parse_structure_kind
@@ -256,6 +257,50 @@ def _parse_foliage_erase_stroke(value: Any, path: str) -> FoliageEraseStroke:
         points=points,
         radius_hu=_required(raw, "radius_hu", path),
         kinds=tuple(kinds_raw),
+    )
+
+
+def _map_zone_to_dict(zone: MapZone) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "id": zone.zone_id,
+        "kind": zone.kind.value,
+        "points": [{"x": pt.x, "y": pt.y} for pt in zone.points],
+    }
+    if zone.team != "ALL":
+        data["team"] = zone.team
+    if zone.z_min_hu is not None:
+        data["z_min_hu"] = zone.z_min_hu
+    if zone.z_max_hu is not None:
+        data["z_max_hu"] = zone.z_max_hu
+    if zone.damage != DEFAULT_HURT_DAMAGE:
+        data["damage"] = int(zone.damage)
+    if zone.nav_tags:
+        data["nav_tags"] = zone.nav_tags
+    if zone.label:
+        data["label"] = zone.label
+    return data
+
+
+def _parse_map_zone(value: Any, path: str) -> MapZone:
+    raw = _mapping(value, path)
+    pts_raw = _list(_required(raw, "points", path), f"{path}.points")
+    points = tuple(
+        Point2D(
+            x=_required(_mapping(pt, f"{path}.points[{idx}]"), "x", f"{path}.points[{idx}]"),
+            y=_required(_mapping(pt, f"{path}.points[{idx}]"), "y", f"{path}.points[{idx}]"),
+        )
+        for idx, pt in enumerate(pts_raw)
+    )
+    return MapZone(
+        zone_id=_required(raw, "id", path),
+        kind=_enum(_required(raw, "kind", path), MapZoneKind, f"{path}.kind"),
+        points=points,
+        team=str(raw.get("team", "ALL")),
+        z_min_hu=raw.get("z_min_hu"),
+        z_max_hu=raw.get("z_max_hu"),
+        damage=int(raw.get("damage", DEFAULT_HURT_DAMAGE)),
+        nav_tags=str(raw.get("nav_tags", "")),
+        label=str(raw.get("label", "")),
     )
 
 

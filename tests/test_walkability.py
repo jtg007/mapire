@@ -441,3 +441,27 @@ def test_road_edges_have_symmetric_shoulders_without_one_sided_cliff_dropoff() -
     assert max(north_slopes[:6]) < 52.0
     assert max(south_slopes[:6]) < 52.0
     assert abs(max(north_slopes) - max(south_slopes)) < 8.0
+
+
+def test_empty_unanchored_canyon_and_hills_keep_main_floor_as_play_area() -> None:
+    """Fresh Canyon/Hills maps without bases or routes must not turn 100% of the floor into a blue zone."""
+
+    from core import ProjectState, TerrainSettings, TerrainStyle
+
+    for style in (TerrainStyle.CANYON, TerrainStyle.HILLS):
+        st = ProjectState(
+            map_name="empty_test",
+            map_width_hu=16384.0,
+            map_height_hu=16384.0,
+            seed=42,
+            terrain_settings=TerrainSettings(
+                style=style,
+                terrain_height_hu=1024.0,
+                walkability_mode=WalkabilityMode.AUTO,
+            ),
+        )
+        terrain = generate_terrain(st)
+        w = terrain.walkability
+        assert w is not None
+        assert w.play_vertex_count > int(w.zone_labels.size * 0.5)
+        assert not any(z.walkable and z.vertex_count > int(w.zone_labels.size * 0.5) for z in w.zones)

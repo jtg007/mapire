@@ -18,6 +18,7 @@ from .layout import (
     StarterBuildingOverride,
     SymmetryMode,
 )
+from .map_zones import MapZone
 from .prop_zones import FoliageEraseStroke, PropZone
 from .skybox_settings import SkyboxSettings
 from .structures import StructurePrefab
@@ -90,6 +91,8 @@ class ProjectState:
     # V2 polygon foliage/rock/exclusion zones and non-destructive foliage erase strokes (outside generation_inputs).
     prop_zones: tuple[PropZone, ...] = field(default_factory=tuple)
     foliage_erase_strokes: tuple[FoliageEraseStroke, ...] = field(default_factory=tuple)
+    # Unified Empires & Bot gameplay/clip/nav polygon/box zones (outside generation_inputs so edits never rebuild terrain).
+    map_zones: tuple[MapZone, ...] = field(default_factory=tuple)
     # Serializable, symmetry-capable architectural prefabs (bridges, bunkers, retaining walls; outside generation_inputs).
     structures: tuple[StructurePrefab, ...] = field(default_factory=tuple)
     # What each team starts a match with (``emp_info_params``: reinforcements and resources); equal for both teams.
@@ -135,6 +138,8 @@ class ProjectState:
             object.__setattr__(self, "prop_zones", tuple(self.prop_zones))
         if isinstance(self.foliage_erase_strokes, (list, tuple)):
             object.__setattr__(self, "foliage_erase_strokes", tuple(self.foliage_erase_strokes))
+        if isinstance(self.map_zones, (list, tuple)):
+            object.__setattr__(self, "map_zones", tuple(self.map_zones))
         if isinstance(self.structures, (list, tuple)):
             object.__setattr__(self, "structures", tuple(self.structures))
 

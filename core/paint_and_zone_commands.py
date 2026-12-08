@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 
 from .errors import StateValidationError, ValidationIssue
 from .layout import ManualProp, Point2D
+from .map_zones import MapZone, MapZoneKind
 from .project_state import ProjectState
 from .prop_zones import FoliageEraseStroke, PropMixEntry, PropZone, PropZoneKind
 from .texture_paint import TexturePaintStroke
@@ -180,14 +181,116 @@ class ClearTexturePaintStrokes:
         return ensure_valid(replace(state, textures=None if updated.is_empty() else updated))
 
 
+@dataclass(frozen=True)
+class AddMapZones:
+    """Append one or more Empires/Bot polygon/box map zones without invalidating terrain."""
+
+    zones: tuple[MapZone, ...]
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not self.zones:
+            return state
+        for idx, zone in enumerate(self.zones):
+            if not isinstance(zone, MapZone):
+                raise _invalid(f"zones[{idx}]", "invalid_type", "expected MapZone")
+        return ensure_valid(replace(state, map_zones=state.map_zones + tuple(self.zones)))
+
+
+@dataclass(frozen=True)
+class RemoveMapZone:
+    """Delete one map zone by ``zone_id``."""
+
+    zone_id: str
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not any(z.zone_id == self.zone_id for z in state.map_zones):
+            raise _missing("map_zone", f"map_zones[{self.zone_id}]")
+        kept = tuple(z for z in state.map_zones if z.zone_id != self.zone_id)
+        return ensure_valid(replace(state, map_zones=kept))
+
+
+@dataclass(frozen=True)
+class RemoveMapZones:
+    """Delete multiple map zones by ``zone_ids`` in one Undo step."""
+
+    zone_ids: tuple[str, ...]
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        drop = set(self.zone_ids)
+        if not drop:
+            return state
+        kept = tuple(z for z in state.map_zones if z.zone_id not in drop)
+        if len(kept) == len(state.map_zones):
+            return state
+        return ensure_valid(replace(state, map_zones=kept))
+
+
+@dataclass(frozen=True)
+class UpdateMapZone:
+    """Update kind, team, damage, nav_tags, points, Z bounds, or label of an existing map zone."""
+
+    zone_id: str
+    kind: MapZoneKind | None = None
+    team: str | None = None
+    damage: int | None = None
+    nav_tags: str | None = None
+    label: str | None = None
+    points: tuple[Point2D, ...] | None = None
+    z_min_hu: float | None = None
+    z_max_hu: float | None = None
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not any(z.zone_id == self.zone_id for z in state.map_zones):
+            raise _missing("map_zone", f"map_zones[{self.zone_id}]")
+        updated = tuple(
+            replace(
+                zone,
+                kind=zone.kind if self.kind is None else self.kind,
+                team=zone.team if self.team is None else self.team,
+                damage=zone.damage if self.damage is None else self.damage,
+                nav_tags=zone.nav_tags if self.nav_tags is None else self.nav_tags,
+                label=zone.label if self.label is None else self.label,
+                points=zone.points if self.points is None else tuple(self.points),
+                z_min_hu=zone.z_min_hu if self.z_min_hu is None else self.z_min_hu,
+                z_max_hu=zone.z_max_hu if self.z_max_hu is None else self.z_max_hu,
+            )
+            if zone.zone_id == self.zone_id
+            else zone
+            for zone in state.map_zones
+        )
+        if updated == state.map_zones:
+            return state
+        return ensure_valid(replace(state, map_zones=updated))
+
+
+@dataclass(frozen=True)
+class ClearMapZones:
+    """Remove all placed Empires/Bot map zones in one Undo step."""
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not state.map_zones:
+            return state
+        return ensure_valid(replace(state, map_zones=()))
+
+
 __all__ = [
     "AddFoliageEraseStrokes",
     "AddManualProps",
+    "AddMapZones",
     "AddPropZones",
     "AddTexturePaintStrokes",
     "ClearFoliageEraseStrokes",
+    "ClearMapZones",
     "ClearPropZones",
     "ClearTexturePaintStrokes",
+    "RemoveMapZone",
+    "RemoveMapZones",
     "RemovePropZone",
+    "UpdateMapZone",
     "UpdatePropZone",
 ]
