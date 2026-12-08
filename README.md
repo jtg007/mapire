@@ -40,9 +40,9 @@
 <br />
 
 <p align="center">
-  <img src="docs/screenshots/mapire-2d-terrain.jpg" alt="Mapire Studio showing an Islands landscape with BE and NF bases, resource nodes, curved routes, props, and Slope analytical minimap" width="100%" />
+  <img src="docs/screenshots/mapire-2d-terrain.jpg" alt="Mapire Studio showing an Islands landscape with BE and NF bases, resource nodes, curved routes, props, and live Topo minimap" width="100%" />
   <br />
-  <sub><strong>Mapire Studio</strong> — Islands archetype (22k × 16k units) with symmetric bases, resource nodes, curved spline routes, props, and live <em>Slope</em> minimap analysis.</sub>
+  <sub><strong>Mapire Studio</strong> — Islands archetype (22k × 16k units) with symmetric bases, resource nodes, curved spline routes, props, and live <em>Topo</em> minimap dock.</sub>
 </p>
 
 <br />
