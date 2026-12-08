@@ -465,12 +465,40 @@ def friendly_prop_model_label(model_path: str, skin: int = 0) -> str:
     return f"{base} (skin {int(skin)})" if int(skin) > 0 else base
 
 
+COOL_GRANITE_ECOLOGIES: frozenset[str] = frozenset(
+    {"maritime_coast", "alpine_highlands", "tropical_archipelago"}
+)
+
+
+def default_rockcliff_skin_for_ecology(ecology: str = "temperate_canyon") -> int:
+    """Return the audited safe ``rockcliff_cluster*`` skin for ``ecology`` (never broken ``$ssbump`` skin 0)."""
+
+    return 3 if ecology in COOL_GRANITE_ECOLOGIES else 2
+
+
+def true_cliff_rock_models_for_ecology(ecology: str = "temperate_canyon") -> tuple[PropModel, ...]:
+    """Return the 4 genuine ``canyonrocks/rockcliff_cluster*`` cliff-rock entries (zero round lake boulders)."""
+
+    skin = default_rockcliff_skin_for_ecology(ecology)
+    z_off = -24.0 if ecology == "temperate_canyon" else -20.0
+    return (
+        PropModel(_ROCKS + "rockcliff_cluster01b.mdl", z_off, 24000.0, 27500.0, skin=skin, slot=0),
+        PropModel(_ROCKS + "rockcliff_cluster02a.mdl", z_off, 24000.0, 27500.0, skin=skin, slot=1),
+        PropModel(_ROCKS + "rockcliff_cluster02b.mdl", z_off, 24000.0, 27500.0, skin=skin, slot=2),
+        PropModel(_ROCKS + "rockcliff_cluster02c.mdl", z_off, 24000.0, 27500.0, skin=skin, slot=3),
+    )
+
+
 def spawn_model_catalog_for_ecology(
     ecology: str = "temperate_canyon",
     *,
     category_models: PropCategoryModels | None = None,
 ) -> dict[str, tuple[tuple[str, str], ...]]:
-    """Return ``{kind_id: ((model_id, friendly_label), ...)}`` for the Allowed Spawn Models UI."""
+    """Return ``{kind_id: ((model_id, friendly_label), ...)}`` for the unified Prop Models UI.
+
+    ``cliff_rock`` always lists genuine Cliff Rock models (never mixing round ``lake/rocklarge_*``
+    boulders into the Cliff Rocks category on Coast, Highlands, or Islands).
+    """
 
     table = prop_models_for_ecology(ecology)
     result: dict[str, tuple[tuple[str, str], ...]] = {}
@@ -481,16 +509,23 @@ def spawn_model_catalog_for_ecology(
         if raw_override:
             for candidate in raw_override:
                 entry = (
-                    _resolve_model_entry_by_path(candidate, table, kind_id=kind_id)
+                    _resolve_model_entry_by_path(candidate, table, kind_id=kind_id, ecology=ecology)
                     if candidate.lower().endswith(".mdl")
                     else resolve_prop_model_by_id(candidate, ecology=ecology, kind_id=kind_id, catalog=table)
                 )
                 if entry is None or is_banned_prop_model(entry.model, entry.skin):
                     continue
+                if kind_id == "cliff_rock" and "rocklarge_" in entry.model.lower():
+                    continue
                 if entry.model_id not in seen:
                     seen.add(entry.model_id)
                     items.append((entry.model_id, friendly_prop_model_label(entry.model, entry.skin)))
-        for entry in table.get(kind_id, ()):
+        base_entries = (
+            true_cliff_rock_models_for_ecology(ecology)
+            if kind_id == "cliff_rock"
+            else table.get(kind_id, ())
+        )
+        for entry in base_entries:
             if is_banned_prop_model(entry.model, entry.skin):
                 continue
             if entry.model_id not in seen:
@@ -682,13 +717,15 @@ def _resolve_model_entry_by_path(
     catalog: dict[str, tuple[PropModel, ...]],
     *,
     kind_id: str | None = None,
+    ecology: str = "temperate_canyon",
 ) -> PropModel | None:
     """Resolve one explicit model path while enforcing banned-model & rockcliff skin rules."""
 
     norm = model_path.strip().replace("\\", "/").lstrip("/").lower()
     if not norm:
         return None
-    safe_skin = 2 if "rockcliff_cluster" in norm else 0
+    is_rockcliff = "rockcliff_cluster" in norm
+    safe_skin = default_rockcliff_skin_for_ecology(ecology) if is_rockcliff else 0
     if is_banned_prop_model(norm, skin=safe_skin):
         return None
     # 1. Prefer an audited match in the active ecology (same kind first, then any kind) to keep biome skin 2 vs 3.
@@ -700,11 +737,17 @@ def _resolve_model_entry_by_path(
         for entry in entries:
             if entry.model.lower() == norm and not is_banned_prop_model(entry.model, entry.skin):
                 return entry
-    # 2. Fall back to any audited ecology table or verified cluster table entry.
+    # 2. Fall back to any audited ecology table or verified cluster table entry (preserving biome granite/sandstone skin).
     for table in ECOLOGY_PROP_MODELS.values():
         for entries in table.values():
             for entry in entries:
                 if entry.model.lower() == norm and not is_banned_prop_model(entry.model, entry.skin):
+                    if is_rockcliff and int(entry.skin) != safe_skin:
+                        return replace(
+                            entry,
+                            skin=safe_skin,
+                            model_id=canonical_prop_model_id(entry.model, safe_skin),
+                        )
                     return entry
     for entries in ECOLOGY_TREE_CLUSTER_MODELS.values():
         for entry in entries:
@@ -728,7 +771,7 @@ def resolve_prop_model_by_id(
         return None
     active_catalog = catalog if catalog is not None else prop_models_for_ecology(ecology)
     if explicit_skin is None:
-        return _resolve_model_entry_by_path(norm_path, active_catalog, kind_id=kind_id)
+        return _resolve_model_entry_by_path(norm_path, active_catalog, kind_id=kind_id, ecology=ecology)
     if is_banned_prop_model(norm_path, skin=explicit_skin):
         return None
     if kind_id is not None and kind_id in active_catalog:
@@ -748,7 +791,7 @@ def resolve_prop_model_by_id(
         for entry in entries:
             if entry.model.lower() == norm_path and int(entry.skin) == explicit_skin:
                 return entry
-    base = _resolve_model_entry_by_path(norm_path, active_catalog, kind_id=kind_id)
+    base = _resolve_model_entry_by_path(norm_path, active_catalog, kind_id=kind_id, ecology=ecology)
     if base is not None:
         return replace(
             base,
@@ -834,7 +877,7 @@ def _resolve_model_list(
     resolved: list[PropModel] = []
     for candidate in raw_list:
         entry = (
-            _resolve_model_entry_by_path(candidate, catalog, kind_id=kind_id)
+            _resolve_model_entry_by_path(candidate, catalog, kind_id=kind_id, ecology=ecology)
             if candidate.lower().endswith(".mdl")
             else resolve_prop_model_by_id(candidate, ecology=ecology, kind_id=kind_id, catalog=catalog)
         )
@@ -859,6 +902,9 @@ def resolve_prop_model_or_none(
     Resolution priority:
     1. Explicit per-placement ``model_path`` / ``model_id`` (manual props / prop-zone mix).
     2. Per-map ``allowed_spawn_models`` allow-list (``()`` -> ``None``, never divides by zero).
+       When ``rock_large`` is filtered/disabled while ``cliff_rock`` uses biome defaults,
+       ``cliff_rock`` resolves exclusively from genuine ``rockcliff_cluster*`` cliff rocks so
+       round ``lake/rocklarge_*`` boulders never leak onto Coast/Highlands/Islands cliffs.
     3. Project-wide per-category list ``category_models`` (``cliff_rock`` maps to ``rock_large``).
     4. Active biome ecology's fixed-slot catalog ring (invariant to future catalog growth/reordering).
     """
@@ -867,7 +913,7 @@ def resolve_prop_model_or_none(
     decoded_path, decoded_id = decode_prop_model_ref(model_path)
     eff_model_id = model_id or decoded_id
     if decoded_path:
-        resolved = _resolve_model_entry_by_path(decoded_path, catalog, kind_id=kind_id)
+        resolved = _resolve_model_entry_by_path(decoded_path, catalog, kind_id=kind_id, ecology=ecology)
         if resolved is not None:
             return resolved
     if eff_model_id:
@@ -883,6 +929,10 @@ def resolve_prop_model_or_none(
             if not resolved_allowed:
                 return None
             return resolved_allowed[int(variant) % len(resolved_allowed)]
+        if kind_id == "cliff_rock" and allowed_spawn_models.models_for_kind("rock_large") is not None:
+            true_cliffs = true_cliff_rock_models_for_ecology(ecology)
+            by_slot, slot_modulus = _slotted_ring(true_cliffs, slot_limit=len(true_cliffs))
+            return _resolve_from_slot_ring(by_slot, slot_modulus, int(variant))
     if category_models is not None:
         raw_list = category_models.models_for_kind(kind_id)
         if raw_list:

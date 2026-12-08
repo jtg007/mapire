@@ -71,8 +71,7 @@ from .minimap_dock import (
     MinimapPreviewWidget,
 )
 from .project_controller import ProjectController
-from .allowed_spawn_models_widget import AllowedSpawnModelsWidget
-from .prop_categories_dialog import PropCategoriesDialog, summarize_prop_category_models
+from .prop_categories_dialog import PropCategoriesDialog, summarize_prop_spawn_settings
 from .walkability_view import (
     fit_rect,
     grid_point_at,
@@ -331,9 +330,9 @@ class TerrainSettingsPanel(QFrame):
         var_def_row.addWidget(self.apply_variation_all_button, 0)
         self.prop_categories_button = QPushButton("Prop Models… (Biome defaults)", self)
         self.prop_categories_button.setToolTip(
-            "Configure automatic static-prop model lists per category (Small Trees, Large Trees, Small Rocks, Large Rocks, Bushes)."
+            "Choose which 3D prop models may spawn per category (Cliff Rocks, Large & Small Boulders, "
+            "Large & Small Trees, Bushes) with live 3D preview. Non-destructive: terrain and manual props stay intact."
         )
-        self.allowed_spawn_models_widget = AllowedSpawnModelsWidget(self)
         self.wall_combo = QComboBox(self)
         for value in WallShape:
             self.wall_combo.addItem(value.value, value)
@@ -465,10 +464,9 @@ class TerrainSettingsPanel(QFrame):
                 row(form, field_labels[name], self.landscape_spins[name])
                 self._landscape_rows.append((name, form, self.landscape_spins[name]))
 
-        _frame, vegetation, veg_outer = section("VEGETATION & PROPS")
+        _frame, vegetation, _veg_outer = section("VEGETATION & PROPS")
         landscape_rows(vegetation, VEGETATION_FIELDS)
         row(vegetation, "Prop models", self.prop_categories_button)
-        veg_outer.addWidget(self.allowed_spawn_models_widget)
 
         _frame, form, _outer = section("MAP & HEIGHT")
         self._map_form = form
@@ -543,7 +541,6 @@ class TerrainSettingsPanel(QFrame):
         self.default_height_variation_spin.editingFinished.connect(self._commit_default_height_variation)
         self.apply_variation_all_button.clicked.connect(self._apply_default_variation_to_all)
         self.prop_categories_button.clicked.connect(self.open_prop_categories_dialog)
-        self.allowed_spawn_models_widget.allowed_models_changed.connect(self.commit_allowed_spawn_models)
         self.ramp_slope_spin.editingFinished.connect(self._commit_terrain_settings)
         self.minimap_width_spin.editingFinished.connect(self._commit_minimap_settings)
         self.minimap_height_spin.editingFinished.connect(self._commit_minimap_settings)
@@ -653,12 +650,9 @@ class TerrainSettingsPanel(QFrame):
             widget.blockSignals(True)
             widget.setValue(value)
             widget.blockSignals(False)
+        spawn_options = self.controller.spawn_model_options_for_state(state)
         self.prop_categories_button.setText(
-            f"Prop Models… ({summarize_prop_category_models(state.prop_category_models)})"
-        )
-        self.allowed_spawn_models_widget.set_state(
-            state.allowed_spawn_models,
-            self.controller.spawn_model_options_for_state(state),
+            f"Prop Models… ({summarize_prop_spawn_settings(state.allowed_spawn_models, state.prop_category_models, spawn_options)})"
         )
         self.heightmap_path_edit.setText(settings.heightmap_path or "")
         self.heightmap_range_checkbox.blockSignals(True)
@@ -1001,42 +995,37 @@ class TerrainSettingsPanel(QFrame):
     def set_game_dir_provider(self, provider) -> None:
         self._game_dir_provider = provider
 
-    def commit_allowed_spawn_models(self, models) -> bool:
+    def commit_allowed_spawn_models(self, models, *, clear_category_models: bool = False) -> bool:
         """Persist per-map allowed generator prop models without invalidating terrain or manual props."""
 
         state = self.controller.draft_state
-        if models == state.allowed_spawn_models:
+        if models == state.allowed_spawn_models and not (clear_category_models and not state.prop_category_models.is_empty()):
             return False
         try:
-            self.controller.set_allowed_spawn_models(models)
+            self.controller.set_allowed_spawn_models(models, clear_category_models=clear_category_models)
             return True
         except (AttributeError, TypeError, ValueError) as error:
             self._report_binding_error(str(error))
             return False
 
     def open_prop_categories_dialog(self) -> bool:
-        """Open the per-category automatic prop model dialog and commit via controller."""
+        """Open the unified 6-category 3D Prop Models dialog and commit via controller."""
 
         state = self.controller.draft_state
         ecology = str(landscape_profile(state.terrain_settings.style).ecology)
         game_dir = self._game_dir_provider() if callable(self._game_dir_provider) else None
         dialog = PropCategoriesDialog(
             state.prop_category_models,
+            allowed_models=state.allowed_spawn_models,
             ecology=ecology,
             game_dir=game_dir,
             parent=self,
         )
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return False
-        updated = dialog.result_models()
-        if updated == state.prop_category_models:
-            return False
-        try:
-            self.controller.set_prop_category_models(updated)
-            return True
-        except (AttributeError, TypeError, ValueError) as error:
-            self._report_binding_error(str(error))
-            return False
+        updated = dialog.result_allowed_models()
+        clear_legacy = not state.prop_category_models.is_empty()
+        return self.commit_allowed_spawn_models(updated, clear_category_models=clear_legacy)
 
     def _choose_heightmap(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Choose heightmap", "", "Images (*.png *.jpg *.jpeg *.bmp);;All files (*)")

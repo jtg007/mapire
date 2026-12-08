@@ -117,14 +117,22 @@ class SetAllowedSpawnModels:
     """Set per-map allowed generator prop models without invalidating terrain, routes, zones, or manual props."""
 
     models: AllowedSpawnModels
+    clear_category_models: bool = False
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
         if not isinstance(self.models, AllowedSpawnModels):
             raise _invalid("allowed_spawn_models", "invalid_type", "expected AllowedSpawnModels")
-        if state.allowed_spawn_models == self.models:
+        next_cat = PropCategoryModels() if self.clear_category_models else state.prop_category_models
+        if state.allowed_spawn_models == self.models and state.prop_category_models == next_cat:
             return state
-        return ensure_valid(replace(state, allowed_spawn_models=self.models))
+        return ensure_valid(
+            replace(
+                state,
+                allowed_spawn_models=self.models,
+                prop_category_models=next_cat,
+            )
+        )
 
 
 @dataclass(frozen=True)

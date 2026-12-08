@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ast
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,6 +19,7 @@ from core import (
     PropZoneKind,
     ReplaceTerrain,
     SetAllowedSpawnModels,
+    TerrainStyle,
     generate_terrain,
     load_project,
     project_from_dict,
@@ -288,28 +288,103 @@ def test_changing_allowed_spawn_models_is_non_destructive_and_supports_undo_redo
 
 
 # ---------------------------------------------------------------------------
-# 4. Headless UI workflow & architectural boundary check
+# 4. Non-Canyon biomes (Coast / Highlands / Islands) Cliff-Rocks-Only & Unified 3D Dialog
 # ---------------------------------------------------------------------------
 
-def test_allowed_spawn_models_widget_has_zero_source_imports() -> None:
-    widget_path = REPO_ROOT / "ui" / "allowed_spawn_models_widget.py"
-    tree = ast.parse(widget_path.read_text(encoding="utf-8"), filename=str(widget_path))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                assert alias.name.split(".", 1)[0] not in {"source", "tools"}
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            assert node.module.split(".", 1)[0] not in {"source", "tools"}
+@pytest.mark.parametrize(
+    ("style", "ecology", "expected_skin"),
+    (
+        (TerrainStyle.COAST, "maritime_coast", 3),
+        (TerrainStyle.HIGHLANDS, "alpine_highlands", 3),
+        (TerrainStyle.ISLANDS, "tropical_archipelago", 3),
+        (TerrainStyle.MESA, "arid_mesa", 2),
+    ),
+)
+def test_cliff_rocks_only_filters_round_boulders_out_of_non_canyon_biomes_while_keeping_defaults_stable(
+    style: TerrainStyle,
+    ecology: str,
+    expected_skin: int,
+) -> None:
+    """Disabling Boulders must strip round lake/rocklarge_* models even on Coast/Highlands/Islands cliffs,
+    while untouched maps (AllowedSpawnModels()) keep exact v1 catalog slots unchanged."""
+
+    from source.prop_catalog import ECOLOGY_PROP_MODELS, spawn_model_catalog_for_ecology
+
+    # 1) UI catalog for Cliff Rocks never lists round lake/rocklarge_* boulders on any biome
+    ui_catalog = spawn_model_catalog_for_ecology(ecology)
+    cliff_ids = [mid for mid, _lbl in ui_catalog["cliff_rock"]]
+    assert len(cliff_ids) == 4
+    assert all("rockcliff_cluster" in mid for mid in cliff_ids)
+    assert not any("rocklarge_" in mid for mid in cliff_ids)
+
+    # 2) Untouched default map keeps its exact v1 slot models (zero drift on existing saved maps!)
+    default_slot0 = resolve_prop_model("cliff_rock", 0, ecology=ecology)
+    assert default_slot0.model == ECOLOGY_PROP_MODELS[ecology]["cliff_rock"][0].model
+
+    # 3) "Cliff rocks only" (rock_large=(), rock_medium=()) resolves 100% genuine rockcliff_cluster* models
+    cliff_only = AllowedSpawnModels(rock_large=(), rock_medium=())
+    for variant in (0, 1, 2, 3, 17, 32794, 39043):
+        pm = resolve_prop_model_or_none("cliff_rock", variant, ecology=ecology, allowed_spawn_models=cliff_only)
+        assert pm is not None
+        assert "rockcliff_cluster" in pm.model
+        assert "rocklarge_" not in pm.model
+        assert pm.skin == expected_skin
+        assert resolve_prop_model_or_none("rock_large", variant, ecology=ecology, allowed_spawn_models=cliff_only) is None
+        assert resolve_prop_model_or_none("rock_medium", variant, ecology=ecology, allowed_spawn_models=cliff_only) is None
+
+    # End-to-end before-creating workflow: configure Cliff Rocks Only BEFORE generate_terrain()
+    base = load_project(EXAMPLE)
+    pre_configured = replace(
+        base,
+        terrain_settings=replace(base.terrain_settings, style=style),
+        allowed_spawn_models=cliff_only,
+    )
+    terrain = generate_terrain(pre_configured, grid_width=65, grid_height=65)
+    placements = all_prop_placements(pre_configured, terrain.heightfield)
+    assert not any(p.kind_id in ("rock_large", "rock_medium") for p in placements)
+    preview = resolve_prop_instances(
+        pre_configured,
+        terrain.heightfield,
+        EmpiresStarterProfile(prop_density=1.0),
+        placements,
+    )
+    assert not any("rocklarge_" in inst.model_path or "rockmedium_" in inst.model_path for inst in preview)
 
 
-def test_allowed_spawn_models_ui_workflow_undo_redo_and_cache_invalidation() -> None:
+def test_unified_prop_models_dialog_workflow_before_and_after_loading_map() -> None:
     pytest.importorskip("PySide6")
+    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     from ui.main_window import MainWindow
+    from ui.prop_categories_dialog import PROP_SPAWN_CATEGORIES, PropCategoriesDialog
+    from ui.project_controller import new_project_state
     from ui.terrain_panel import TerrainWorkflowPanel
 
     _app = QApplication.instance() or QApplication([])
 
+    # A) Before creating a map (new_project_state(), terrain_result is None):
+    fresh_ctrl = ProjectController(new_project_state())
+    assert fresh_ctrl.state.terrain_result is None
+    pre_dlg = PropCategoriesDialog(
+        fresh_ctrl.state.prop_category_models,
+        allowed_models=fresh_ctrl.state.allowed_spawn_models,
+        ecology="alpine_highlands",
+    )
+    try:
+        assert pre_dlg.category_list.count() == 6
+        # Checkboxes are all checked by default and live 3D preview is active
+        assert pre_dlg.model_list.item(0).checkState() == Qt.CheckState.Checked
+        assert pre_dlg.preview_3d._entry is not None
+        assert "Cliff Rock" in pre_dlg.model_list.item(0).text()
+
+        # Click "Cliff Rocks Only" preset -> disables Large & Small Boulders
+        pre_dlg.cliff_rocks_only_button.click()
+        fresh_ctrl.set_allowed_spawn_models(pre_dlg.result_allowed_models())
+        assert fresh_ctrl.state.allowed_spawn_models == AllowedSpawnModels(rock_large=(), rock_medium=())
+    finally:
+        pre_dlg.close()
+
+    # B) After loading an existing map with sculpted terrain & manual props:
     base = load_project(EXAMPLE)
     terrain = generate_terrain(base, grid_width=65, grid_height=65)
     manual = ManualProp("mp-keep", "rock_large", 300.0, 300.0, 0.0, variant=0)
@@ -317,59 +392,44 @@ def test_allowed_spawn_models_ui_workflow_undo_redo_and_cache_invalidation() -> 
 
     panel = TerrainWorkflowPanel(ctrl)
     panel.refresh(ctrl.state, terrain, None, False, draft_state=ctrl.draft_state)
+    assert "Biome defaults" in panel.simple_panel.prop_categories_button.text()
+    assert "Biome defaults" in panel.settings_panel.prop_categories_button.text()
 
-    simple_w = panel.simple_panel.allowed_spawn_models_widget
-    expert_w = panel.settings_panel.allowed_spawn_models_widget
+    dlg = PropCategoriesDialog(
+        ctrl.state.prop_category_models,
+        allowed_models=ctrl.state.allowed_spawn_models,
+        ecology="temperate_canyon",
+    )
+    try:
+        # Uncheck 2 of the 4 Cliff Rocks via checkbox API and disable Large & Small Boulders
+        assert dlg.set_model_checked("cliff_rock", "canyonrocks/rockcliff_cluster02b@skin2", False)
+        assert dlg.set_model_checked("cliff_rock", "canyonrocks/rockcliff_cluster02c@skin2", False)
+        dlg.set_category_all("rock_large", False)
+        dlg.set_category_all("rock_medium", False)
+        panel.settings_panel.commit_allowed_spawn_models(dlg.result_allowed_models())
+    finally:
+        dlg.close()
 
-    # Compact & collapsed by default
-    assert not simple_w.is_expanded()
-    assert simple_w.body_frame.isHidden()
-    assert "All default" in simple_w.toggle_button.text()
-    assert "All default" in expert_w.toggle_button.text()
-
-    # Expand and verify clear Cliff Rock vs Boulder labels
-    simple_w.toggle_button.click()
-    assert simple_w.is_expanded()
-    assert not simple_w.body_frame.isHidden()
-    cliff_cb = simple_w.checkbox_for("cliff_rock", "canyonrocks/rockcliff_cluster01b@skin2")
-    boulder_cb = simple_w.checkbox_for("rock_large", "common/props_foliage/lake/rocklarge_a")
-    assert cliff_cb is not None and "Cliff Rock" in cliff_cb.text()
-    assert boulder_cb is not None and "Large Boulder" in boulder_cb.text()
-
-    # Disable all Large Boulders and Small Boulders via quick None toggles
-    simple_w.set_kind_all("rock_large", False)
-    simple_w.set_kind_all("rock_medium", False)
-    assert ctrl.state.allowed_spawn_models.is_kind_disabled("rock_large")
-    assert ctrl.state.allowed_spawn_models.is_kind_disabled("rock_medium")
-    assert ctrl.state.allowed_spawn_models.models_for_kind("cliff_rock") is None
     assert ctrl.state.terrain_result is terrain
     assert ctrl.state.manual_props == (manual,)
-
     panel.refresh(ctrl.state, terrain, None, False, draft_state=ctrl.draft_state)
-    assert "Rocks: 4/10" in simple_w.toggle_button.text()
-    assert "Rocks: 4/10" in expert_w.toggle_button.text()
+    assert "Cliff rocks only (2/4)" in panel.simple_panel.prop_categories_button.text()
+    assert "Cliff rocks only (2/4)" in panel.settings_panel.prop_categories_button.text()
 
-    # Disable entire Rocks group in 1 click -> 0 procedural rocks, summary shows Rocks: Off
-    simple_w.set_group_all("rocks", False)
-    assert ctrl.state.allowed_spawn_models.is_kind_disabled("cliff_rock")
+    # Disable all rocks -> summary reads Rocks: Off
+    ctrl.set_allowed_spawn_models(AllowedSpawnModels(cliff_rock=(), rock_large=(), rock_medium=()))
     panel.refresh(ctrl.state, terrain, None, False, draft_state=ctrl.draft_state)
-    assert "Rocks: Off" in simple_w.toggle_button.text()
+    assert "Rocks: Off" in panel.simple_panel.prop_categories_button.text()
 
-    # Reset restores defaults
-    simple_w.reset_all()
-    assert ctrl.state.allowed_spawn_models.is_default()
-    panel.refresh(ctrl.state, terrain, None, False, draft_state=ctrl.draft_state)
-    assert "All default" in simple_w.toggle_button.text()
-
-    # Undo restores previous filtered state cleanly
+    # Undo restores Cliff rocks only (2/4) cleanly
     ctrl.undo()
-    assert ctrl.state.allowed_spawn_models.is_kind_disabled("cliff_rock")
     panel.refresh(ctrl.state, terrain, None, False, draft_state=ctrl.draft_state)
-    assert "Rocks: Off" in simple_w.toggle_button.text()
+    assert "Cliff rocks only (2/4)" in panel.simple_panel.prop_categories_button.text()
 
     # MainWindow 3D scene key and 2D appearance_prop_key both invalidate when allowed_spawn_models changes
     win = MainWindow(ProjectController(replace(base, terrain_result=terrain)), settings=None, game_dir=None)
     try:
+        assert PROP_SPAWN_CATEGORIES[0] == "cliff_rock"
         win._ensure_viewport_3d()
         win._sync_viewport_3d_scene()
         scene_key_before = win.session.last_synced_viewport_3d_key

@@ -920,10 +920,15 @@ class ProjectController:
 
         return self.execute(SetPropCategoryModels(models))
 
-    def set_allowed_spawn_models(self, models: AllowedSpawnModels) -> ProjectState:
+    def set_allowed_spawn_models(
+        self,
+        models: AllowedSpawnModels,
+        *,
+        clear_category_models: bool = False,
+    ) -> ProjectState:
         """Persist per-map allowed generator prop models without invalidating terrain, routes, zones, or manual props."""
 
-        return self.execute(SetAllowedSpawnModels(models))
+        return self.execute(SetAllowedSpawnModels(models, clear_category_models=bool(clear_category_models)))
 
     @staticmethod
     def spawn_model_options_for_state(state: ProjectState) -> dict[str, tuple[tuple[str, str], ...]]:

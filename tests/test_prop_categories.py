@@ -171,7 +171,12 @@ def test_prop_category_models_preview_equals_export_parity() -> None:
 def test_prop_categories_dialog_and_terrain_panel_workflow() -> None:
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
-    from ui.prop_categories_dialog import PropCategoriesDialog, summarize_prop_category_models
+    from core import AllowedSpawnModels
+    from ui.prop_categories_dialog import (
+        PROP_SPAWN_CATEGORIES,
+        PropCategoriesDialog,
+        summarize_prop_spawn_settings,
+    )
     from ui.prop_picker_dialog import PropPickerDialog
     from ui.terrain_panel import TerrainWorkflowPanel
 
@@ -191,9 +196,17 @@ def test_prop_categories_dialog_and_terrain_panel_workflow() -> None:
     picker._accept_current()
     assert len(picker.selected_model_paths) == 2
 
-    # PropCategoriesDialog manages all 5 categories, rejects banned models, reorders & resets.
-    dlg = PropCategoriesDialog(PropCategoryModels(), ecology="temperate_canyon")
-    assert dlg.category_list.count() == 5
+    # Unified PropCategoriesDialog manages all 6 categories (Cliff Rocks separated from Boulders),
+    # has checkboxes + live 3D preview, rejects banned models, reorders, removes custom additions & resets.
+    dlg = PropCategoriesDialog(AllowedSpawnModels(), ecology="temperate_canyon")
+    assert dlg.category_list.count() == 6
+    assert tuple(
+        dlg.category_list.item(i).data(256)  # Qt.ItemDataRole.UserRole
+        for i in range(dlg.category_list.count())
+    ) == PROP_SPAWN_CATEGORIES
+
+    # Disable default trees first, then add 2 custom VPK models (banned & duplicate rejected).
+    dlg.set_category_all("tree", False)
     added = dlg.add_models_to_category(
         "tree",
         [
@@ -204,32 +217,37 @@ def test_prop_categories_dialog_and_terrain_panel_workflow() -> None:
         ],
     )
     assert added == 2
-    assert dlg.result_models().tree == (
-        "models/common/props_foliage/trees/palm01a.mdl",
-        "models/common/props_foliage/trees/palm01b.mdl",
+    assert dlg.result_allowed_models().tree == (
+        "common/props_foliage/trees/palm01a",
+        "common/props_foliage/trees/palm01b",
     )
 
-    # Switch to 'tree' category (index 1) and move second item up.
-    dlg.category_list.setCurrentRow(PROP_CATEGORY_KEYS.index("tree"))
-    dlg.model_list.setCurrentRow(1)
+    # Switch to 'tree' category, select second custom item (last row) and move it up.
+    dlg.category_list.setCurrentRow(PROP_SPAWN_CATEGORIES.index("tree"))
+    last_row = dlg.model_list.count() - 1
+    dlg.model_list.setCurrentRow(last_row)
+    assert dlg.preview_3d._entry is not None
     dlg.move_up_button.click()
-    assert dlg.result_models().tree == (
-        "models/common/props_foliage/trees/palm01b.mdl",
-        "models/common/props_foliage/trees/palm01a.mdl",
+    assert dlg.result_allowed_models().tree == (
+        "common/props_foliage/trees/palm01b",
+        "common/props_foliage/trees/palm01a",
     )
 
-    # Remove selected item & reset category.
+    # Remove selected custom item & reset category back to biome defaults.
     dlg.remove_button.click()
-    assert dlg.result_models().tree == ("models/common/props_foliage/trees/palm01a.mdl",)
+    assert dlg.result_allowed_models().tree == ("common/props_foliage/trees/palm01a",)
     dlg.reset_category_button.click()
-    assert dlg.result_models().tree == ()
+    assert dlg.result_allowed_models().tree is None
 
-    # Add across two categories then Reset All.
-    dlg.add_models_to_category("bush", ["models/common/props_foliage/lake/ferna.mdl"])
-    dlg.add_models_to_category("rock_large", ["models/canyonrocks/rockcliff_cluster02a.mdl"])
-    assert "2/5 categories custom" == summarize_prop_category_models(dlg.result_models())
+    # One-click "Cliff Rocks Only" preset disables Large & Small Boulders and keeps Cliff Rocks.
+    dlg.apply_rock_preset("cliff_only")
+    allowed = dlg.result_allowed_models()
+    assert allowed.cliff_rock is None
+    assert allowed.rock_large == ()
+    assert allowed.rock_medium == ()
+    assert summarize_prop_spawn_settings(allowed) == "Cliff rocks only"
 
-    # Committing through ProjectController preserves terrain_result and updates panel labels + undo/redo.
+    # Committing through ProjectController preserves terrain_result and updates single panel button + undo/redo.
     state = load_project(EXAMPLE)
     terrain = generate_terrain(state, grid_width=65, grid_height=65)
     ctrl = ProjectController(replace(state, terrain_result=terrain))
@@ -237,19 +255,21 @@ def test_prop_categories_dialog_and_terrain_panel_workflow() -> None:
     panel.refresh(ctrl.state, terrain, None, False, draft_state=ctrl.draft_state)
     assert "Biome defaults" in panel.settings_panel.prop_categories_button.text()
     assert "Biome defaults" in panel.simple_panel.prop_categories_button.text()
+    assert not hasattr(panel.simple_panel, "allowed_spawn_models_widget")
+    assert not hasattr(panel.settings_panel, "allowed_spawn_models_widget")
 
-    ctrl.set_prop_category_models(dlg.result_models())
+    ctrl.set_allowed_spawn_models(allowed)
     assert ctrl.state.terrain_result is terrain
     panel.refresh(ctrl.state, terrain, None, False, draft_state=ctrl.draft_state)
-    assert "2/5 categories custom" in panel.settings_panel.prop_categories_button.text()
-    assert "2/5 categories custom" in panel.simple_panel.prop_categories_button.text()
+    assert "Cliff rocks only" in panel.settings_panel.prop_categories_button.text()
+    assert "Cliff rocks only" in panel.simple_panel.prop_categories_button.text()
 
     ctrl.undo()
-    assert ctrl.state.prop_category_models.is_empty()
+    assert ctrl.state.allowed_spawn_models.is_default()
     dlg.reset_all_button.click()
-    assert dlg.result_models().is_empty()
+    assert dlg.result_allowed_models().is_default()
 
-    # MainWindow._sync_viewport_3d_scene refreshes when prop_category_models changes.
+    # MainWindow._sync_viewport_3d_scene refreshes when allowed_spawn_models or prop_category_models changes.
     from ui.main_window import MainWindow
 
     win = MainWindow(ProjectController(replace(state, terrain_result=terrain)), settings=None, game_dir=None)
@@ -257,11 +277,11 @@ def test_prop_categories_dialog_and_terrain_panel_workflow() -> None:
         win._ensure_viewport_3d()
         win._sync_viewport_3d_scene()
         key_before = win.session.last_synced_viewport_3d_key
-        win.controller.set_prop_category_models(
-            PropCategoryModels(bush=("models/common/props_foliage/lake/ferna.mdl",))
-        )
+        win.controller.set_allowed_spawn_models(AllowedSpawnModels(rock_large=(), rock_medium=()))
         win._sync_viewport_3d_scene()
         assert win.session.last_synced_viewport_3d_key != key_before
     finally:
         win._confirm_discard_if_dirty = lambda: True  # type: ignore[method-assign]
         win.close()
+        dlg.close()
+        picker.close()
