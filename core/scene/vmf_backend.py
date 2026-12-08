@@ -27,7 +27,9 @@ from ..block_zones import (
     CLIP_MIN_XY_SPAN_HU,
     CLIP_MIN_Z_SPAN_HU,
     CLIP_ROOF_EMBED_HU,
+    SOURCE_SAFE_COORD_LIMIT_HU,
     VmfBlockVolume,
+    clamp_source_span,
     normalize_clip_material,
 )
 from ..map_zones import (
@@ -1038,7 +1040,18 @@ class VmfOverlaySceneBackend:
         - ``full_height=True`` (*Full Height*): seals from the map floor to the map ceiling.
         """
 
-        pts_tuple = tuple((round(float(p[0])), round(float(p[1]))) for p in points_xy) if len(points_xy) >= 3 else ()
+        lim = SOURCE_SAFE_COORD_LIMIT_HU
+        pts_tuple = (
+            tuple(
+                (
+                    max(-lim, min(lim, round(float(p[0])))),
+                    max(-lim, min(lim, round(float(p[1])))),
+                )
+                for p in points_xy
+            )
+            if len(points_xy) >= 3
+            else ()
+        )
         if pts_tuple:
             xs_p = [p[0] for p in pts_tuple]
             ys_p = [p[1] for p in pts_tuple]
@@ -1053,6 +1066,8 @@ class VmfOverlaySceneBackend:
         if (hi_y - lo_y) < CLIP_MIN_XY_SPAN_HU:
             cy = 0.5 * (lo_y + hi_y)
             lo_y, hi_y = cy - CLIP_MIN_XY_SPAN_HU * 0.5, cy + CLIP_MIN_XY_SPAN_HU * 0.5
+        lo_x, hi_x = clamp_source_span(lo_x, hi_x, limit=lim, min_span=CLIP_MIN_XY_SPAN_HU)
+        lo_y, hi_y = clamp_source_span(lo_y, hi_y, limit=lim, min_span=CLIP_MIN_XY_SPAN_HU)
 
         resolved_kind = parse_map_zone_kind(zone_kind, fallback_material=material) if zone_kind is not None else None
         spec = map_zone_spec(resolved_kind) if resolved_kind is not None else None
@@ -1096,8 +1111,7 @@ class VmfOverlaySceneBackend:
                 max_z = round(max(float(b.max_z) + 256.0, base_z + CLIP_DEFAULT_HEADROOM_HU))
             default_label = tag or "Block Zone (Roof/Surface)"
 
-        if max_z <= min_z + CLIP_MIN_Z_SPAN_HU:
-            max_z = min_z + CLIP_MIN_Z_SPAN_HU
+        min_z, max_z = clamp_source_span(min_z, max_z, limit=lim, min_span=CLIP_MIN_Z_SPAN_HU)
 
         doc = self.overlay
         used = {v.volume_id for v in doc.block_volumes()}

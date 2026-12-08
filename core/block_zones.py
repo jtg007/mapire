@@ -47,8 +47,30 @@ CLIP_DEFAULT_HEADROOM_HU = 1024.0
 CLIP_ROOF_EMBED_HU = 16.0
 CLIP_MIN_XY_SPAN_HU = 16.0
 CLIP_MIN_Z_SPAN_HU = 32.0
+# Safe Source Engine brush coordinate bound (matches SOURCE_MAX_COORD_HU - HULL_THICKNESS_HU = 16352 - 64).
+SOURCE_SAFE_COORD_LIMIT_HU = 16288.0
 
 ClipBox = tuple[float, float, float, float, float, float]  # (min_x, min_y, min_z, max_x, max_y, max_z)
+
+
+def clamp_source_span(
+    min_v: float,
+    max_v: float,
+    *,
+    limit: float = SOURCE_SAFE_COORD_LIMIT_HU,
+    min_span: float = CLIP_MIN_Z_SPAN_HU,
+) -> tuple[float, float]:
+    """Clamp a 1D Source brush coordinate span ``[min_v, max_v]`` strictly inside ``[-limit, +limit]``.
+
+    Guarantees ``-limit <= lo < hi <= +limit`` with ``hi - lo >= min_span`` so VBSP never receives
+    out-of-range brush bounds (``> ±16384`` HU) or collapsed zero-thickness solids near world limits.
+    """
+
+    lim = max(float(min_span), float(limit))
+    span = max(1.0, float(min_span))
+    lo = max(-lim, min(lim - span, float(min_v)))
+    hi = max(lo + span, min(lim, float(max_v)))
+    return float(lo), float(hi)
 
 
 def normalize_clip_material(material: str | None) -> str:
@@ -318,10 +340,9 @@ def procedural_clip_boxes(
         if (max_x - min_x) < 1.0 or (max_y - min_y) < 1.0:
             continue
         patch = values[r0:r1, c0:c1]
-        min_z = max(-limit, math.floor(float(patch.min()) + z_off - CLIP_FLOOR_EMBED_HU))
-        max_z = min(limit, math.ceil(max(float(patch.max()) + z_off + float(headroom_hu), top_cap)))
-        if max_z <= min_z + 1.0:
-            max_z = min(limit, min_z + CLIP_MIN_Z_SPAN_HU)
+        raw_min_z = math.floor(float(patch.min()) + z_off - CLIP_FLOOR_EMBED_HU)
+        raw_max_z = math.ceil(max(float(patch.max()) + z_off + float(headroom_hu), top_cap))
+        min_z, max_z = clamp_source_span(raw_min_z, raw_max_z, limit=limit, min_span=CLIP_MIN_Z_SPAN_HU)
         boxes.append((float(min_x), float(min_y), float(min_z), float(max_x), float(max_y), float(max_z)))
     return tuple(boxes)
 
@@ -426,8 +447,10 @@ __all__ = [
     "CLIP_MIN_Z_SPAN_HU",
     "CLIP_ROOF_EMBED_HU",
     "ClipBox",
+    "SOURCE_SAFE_COORD_LIMIT_HU",
     "VALID_CLIP_MATERIALS",
     "VmfBlockVolume",
+    "clamp_source_span",
     "merge_mask_to_rectangles",
     "normalize_clip_material",
     "procedural_clip_boxes",

@@ -8,7 +8,13 @@ from typing import Sequence
 
 import numpy as np
 
-from core.block_zones import CLIP_FLOOR_EMBED_HU, CLIP_MATERIAL_ALL, CLIP_MIN_Z_SPAN_HU, procedural_clip_boxes
+from core.block_zones import (
+    CLIP_FLOOR_EMBED_HU,
+    CLIP_MATERIAL_ALL,
+    CLIP_MIN_Z_SPAN_HU,
+    clamp_source_span,
+    procedural_clip_boxes,
+)
 from core.map_zones import (
     MapZone,
     build_zone_entity_keyvalues,
@@ -62,9 +68,7 @@ def _sample_zone_z_range(
     else:
         max_z = min(limit, math.ceil(patch_max + z_off + spec.default_headroom_hu))
 
-    if max_z <= min_z + CLIP_MIN_Z_SPAN_HU:
-        max_z = min(limit, min_z + CLIP_MIN_Z_SPAN_HU)
-    return float(min_z), float(max_z)
+    return clamp_source_span(min_z, max_z, limit=limit, min_span=CLIP_MIN_Z_SPAN_HU)
 
 
 def build_procedural_map_zone_outputs(

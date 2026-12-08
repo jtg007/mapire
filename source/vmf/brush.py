@@ -82,12 +82,32 @@ def convex_prism_solid(
     if z1 <= z0:
         raise ValueError("convex_prism_solid requires max_z_hu > min_z_hu")
 
-    # Top cap (CW from above -> inward normal -Z) & bottom cap (CCW from above -> inward normal +Z)
-    p0 = ring_ccw_xy[0]
-    p1 = ring_ccw_xy[1]
-    p2 = ring_ccw_xy[2]
-    top_plane = (Point3D(p2[0], p2[1], z1), Point3D(p1[0], p1[1], z1), Point3D(p0[0], p0[1], z1))
-    bot_plane = (Point3D(p0[0], p0[1], z0), Point3D(p1[0], p1[1], z0), Point3D(p2[0], p2[1], z0))
+    ring = [(float(p[0]), float(p[1])) for p in ring_ccw_xy]
+    area2 = sum(
+        ring[i][0] * ring[(i + 1) % k][1] - ring[(i + 1) % k][0] * ring[i][1]
+        for i in range(k)
+    )
+    if abs(area2) <= 1e-6:
+        raise ValueError("convex_prism_solid requires a non-degenerate polygon")
+    if area2 < 0.0:
+        ring.reverse()
+
+    # Axis-aligned orthogonal cap planes guarantee exact (0, 0, -1) / (0, 0, +1) normals in VBSP
+    # even for polygons with obtuse corners or closely spaced consecutive vertices.
+    xs = [p[0] for p in ring]
+    ys = [p[1] for p in ring]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    top_plane = (
+        Point3D(min_x, max_y, z1),
+        Point3D(max_x, max_y, z1),
+        Point3D(max_x, min_y, z1),
+    )
+    bot_plane = (
+        Point3D(min_x, min_y, z0),
+        Point3D(max_x, min_y, z0),
+        Point3D(max_x, max_y, z0),
+    )
     cap_u = f"[1 0 0 0] {scale}"
     cap_v = f"[0 -1 0 0] {scale}"
     sides: list[Side] = [
@@ -96,8 +116,8 @@ def convex_prism_solid(
     ]
     v_vert = f"[0 0 -1 0] {scale}"
     for i in range(k):
-        ax, ay = ring_ccw_xy[i]
-        bx, by = ring_ccw_xy[(i + 1) % k]
+        ax, ay = ring[i]
+        bx, by = ring[(i + 1) % k]
         dx = bx - ax
         dy = by - ay
         elen = math.hypot(dx, dy)

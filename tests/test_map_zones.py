@@ -462,3 +462,138 @@ def test_zones_options_bar_and_2d_3d_polygon_workflow() -> None:
     vp.close()
     editor.close()
     app.processEvents()
+
+
+def test_convex_prism_solid_winding_and_concave_cw_ccw_invariants() -> None:
+    import math
+    from source.vmf.brush import convex_prism_solid
+
+    def _inward_normal(plane):
+        a, b, c = plane
+        ux, uy, uz = b.x - a.x, b.y - a.y, b.z - a.z
+        vx, vy, vz = c.x - a.x, c.y - a.y, c.z - a.z
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        mag = math.sqrt(nx * nx + ny * ny + nz * nz)
+        assert mag > 1e-6
+        return (nx / mag, ny / mag, nz / mag)
+
+    # Oblique convex quad passed both CCW and CW must always produce inward-pointing normals
+    quad_ccw = ((0.0, 0.0), (200.0, 40.0), (160.0, 260.0), (-30.0, 180.0))
+    quad_cw = tuple(reversed(quad_ccw))
+    for ring in (quad_ccw, quad_cw):
+        solid = convex_prism_solid(
+            solid_id=10,
+            side_ids=(11, 12, 13, 14, 15, 16),
+            ring_ccw_xy=ring,
+            min_z_hu=64.0,
+            max_z_hu=320.0,
+            material="tools/toolstrigger",
+        )
+        # Top cap points -Z, bottom cap points +Z
+        assert _inward_normal(solid.sides[0].plane) == pytest.approx((0.0, 0.0, -1.0))
+        assert _inward_normal(solid.sides[1].plane) == pytest.approx((0.0, 0.0, 1.0))
+        # Every vertical side normal points strictly toward the interior centroid
+        cx = sum(p[0] for p in quad_ccw) / 4.0
+        cy = sum(p[1] for p in quad_ccw) / 4.0
+        cz = 192.0
+        for side in solid.sides[2:]:
+            nx, ny, nz = _inward_normal(side.plane)
+            assert abs(nz) < 1e-6
+            a = side.plane[0]
+            dot = (cx - a.x) * nx + (cy - a.y) * ny + (cz - a.z) * nz
+            assert dot > 0.0
+
+    # Concave L-shape and U-shape in BOTH CW and CCW directions decompose cleanly with exact area
+    u_ccw = (
+        Point2D(0.0, 0.0),
+        Point2D(512.0, 0.0),
+        Point2D(512.0, 384.0),
+        Point2D(384.0, 384.0),
+        Point2D(384.0, 128.0),
+        Point2D(128.0, 128.0),
+        Point2D(128.0, 384.0),
+        Point2D(0.0, 384.0),
+    )
+    u_cw = tuple(reversed(u_ccw))
+    expected_u_area = 512.0 * 384.0 - 256.0 * 256.0
+    for pts in (u_ccw, u_cw):
+        rings = decompose_polygon_to_convex_2d(pts)
+        assert len(rings) >= 3
+        assert sum(signed_area_2d(r) for r in rings) == pytest.approx(expected_u_area)
+        for r in rings:
+            assert signed_area_2d(r) > 0.0
+
+
+def test_extreme_height_zone_clamping_prevents_vbsp_out_of_range_bounds(tmp_path: Path) -> None:
+    import numpy as np
+    from core.block_zones import (
+        CLIP_MIN_Z_SPAN_HU,
+        SOURCE_SAFE_COORD_LIMIT_HU,
+        VmfBlockVolume,
+        clamp_source_span,
+    )
+    from core.terrain.heightfield import HeightField
+    from source.block_zones import build_procedural_map_zone_outputs
+    from source.vmf.ids import DeterministicIdAllocator
+
+    # Direct clamp helper invariants at +/- limit
+    lo, hi = clamp_source_span(16300.0, 17500.0)
+    assert hi == pytest.approx(SOURCE_SAFE_COORD_LIMIT_HU)
+    assert lo == pytest.approx(SOURCE_SAFE_COORD_LIMIT_HU - CLIP_MIN_Z_SPAN_HU)
+    lo2, hi2 = clamp_source_span(-18000.0, -17000.0)
+    assert lo2 == pytest.approx(-SOURCE_SAFE_COORD_LIMIT_HU)
+    assert hi2 == pytest.approx(-SOURCE_SAFE_COORD_LIMIT_HU + CLIP_MIN_Z_SPAN_HU)
+
+    # Procedural zone near +16288 HU must stay clamped and never collapse to zero thickness
+    hf = HeightField(np.full((5, 5), 16200.0, dtype=np.float64), 2048.0, 2048.0)
+    zone = MapZone(
+        zone_id="z-extreme",
+        kind=MapZoneKind.COMM_RESTRICT,
+        points=rect_polygon(-256.0, -256.0, 256.0, 256.0),
+        z_min_hu=16280.0,
+        z_max_hu=17500.0,
+    )
+    clips, ents = build_procedural_map_zone_outputs(hf, (zone,), ids=DeterministicIdAllocator(), visgroup_id=None)
+    assert clips == ()
+    assert len(ents) == 1
+    zs = [p.z for sol in ents[0].solids for side in sol.sides for p in side.plane]
+    assert max(zs) <= SOURCE_SAFE_COORD_LIMIT_HU
+    assert min(zs) >= -SOURCE_SAFE_COORD_LIMIT_HU
+    assert max(zs) - min(zs) >= CLIP_MIN_Z_SPAN_HU
+
+    # VMF overlay Roof->Sky and Full Height near z=16000 must stay within safe VBSP bounds
+    vmf = VMF()
+    vmf.add_brush(vmf.make_prism(Vec(-2048, -2048, 14000), Vec(2048, 2048, 15900), mat="CONCRETE/CONCRETEFLOOR001A").solid)
+    vmf.create_ent(classname="info_player_start", origin="0 0 15932", angles="0 0 0")
+    src_vmf = tmp_path / "extreme_z.vmf"
+    src_vmf.write_text(vmf.export(inc_version=False), encoding="utf-8")
+
+    loaded = load_vmf_scene(src_vmf)
+    backend = VmfOverlaySceneBackend(loaded.base_data, capabilities=VMF_WAVE2_CAPABILITIES)
+    v_roof = backend.add_block_volume_box(-512, -512, 512, 512, full_height=False, zone_kind=MapZoneKind.COMM_RESTRICT)
+    v_full = backend.add_block_volume_box(600, -512, 1200, 512, full_height=True, zone_kind=MapZoneKind.TRIGGER_HURT)
+    assert v_roof.bounds_max[2] <= SOURCE_SAFE_COORD_LIMIT_HU
+    assert v_full.bounds_max[2] <= SOURCE_SAFE_COORD_LIMIT_HU
+    assert (v_roof.bounds_max[2] - v_roof.bounds_min[2]) >= CLIP_MIN_Z_SPAN_HU
+
+    # Exporter also defensively clamps legacy/hand-edited sidecar volumes exceeding +-16288 HU
+    oob_vol = VmfBlockVolume(
+        volume_id="block_oob",
+        bounds_min=(-17000.0, -500.0, 16280.0),
+        bounds_max=(-16400.0, 500.0, 17900.0),
+        zone_kind=MapZoneKind.NAV_BLOCKER.value,
+    )
+    overlay_with_oob = backend.overlay.with_block_volumes((oob_vol,))
+    out_vmf = tmp_path / "extreme_z_out.vmf"
+    export_vmf_with_overlay(src_vmf, overlay_with_oob, output_vmf_path=out_vmf)
+    parsed = VMF.parse(Keyvalues.parse(out_vmf.read_text(encoding="utf-8")))
+    for ent in parsed.entities:
+        for sol in ent.solids:
+            for side in sol.sides:
+                for pt in side.planes:
+                    assert abs(pt.x) <= SOURCE_SAFE_COORD_LIMIT_HU + 1e-3
+                    assert abs(pt.y) <= SOURCE_SAFE_COORD_LIMIT_HU + 1e-3
+                    assert abs(pt.z) <= SOURCE_SAFE_COORD_LIMIT_HU + 1e-3
+

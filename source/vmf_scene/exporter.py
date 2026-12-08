@@ -16,6 +16,12 @@ from typing import Iterable
 from srctools import Keyvalues, Output, Side, Solid, UVAxis, VMF, Vec
 
 from core.atomic_io import atomic_write_text
+from core.block_zones import (
+    CLIP_MIN_XY_SPAN_HU,
+    CLIP_MIN_Z_SPAN_HU,
+    SOURCE_SAFE_COORD_LIMIT_HU,
+    clamp_source_span,
+)
 from core.map_zones import (
     build_zone_entity_keyvalues,
     decompose_polygon_to_convex_2d,
@@ -521,22 +527,39 @@ def export_vmf_with_overlay(
 
         # 6) Emit non-destructive world clip brushes & Empires/Bot brush entities
         #    for Mapire Zones (box or polygon footprints, sorted deterministically by ID).
+        coord_limit = SOURCE_SAFE_COORD_LIMIT_HU
         added_block_solid_ids: set[int] = set()
         for bvol in block_vols:
             spec = map_zone_spec(bvol.resolved_zone_kind)
             mat = bvol.material if spec.is_world_clip else spec.brush_material
             col_rgb = spec.editor_rgb_255
+            z0, z1 = clamp_source_span(
+                bvol.bounds_min[2],
+                bvol.bounds_max[2],
+                limit=coord_limit,
+                min_span=CLIP_MIN_Z_SPAN_HU,
+            )
             solids_for_vol: list[Solid] = []
             if bvol.points_xy and len(bvol.points_xy) >= 3:
-                z0, z1 = float(bvol.bounds_min[2]), float(bvol.bounds_max[2])
-                for ring in decompose_polygon_to_convex_2d(bvol.points_xy):
+                clamped_xy = [
+                    (
+                        max(-coord_limit, min(coord_limit, float(px))),
+                        max(-coord_limit, min(coord_limit, float(py))),
+                    )
+                    for px, py in bvol.points_xy
+                ]
+                for ring in decompose_polygon_to_convex_2d(clamped_xy):
+                    rxs = [p[0] for p in ring]
+                    rys = [p[1] for p in ring]
+                    rmin_x, rmax_x = min(rxs), max(rxs)
+                    rmin_y, rmax_y = min(rys), max(rys)
                     sides: list[Side] = [
                         Side(
                             vmf,
                             (
-                                Vec(ring[2][0], ring[2][1], z1),
-                                Vec(ring[1][0], ring[1][1], z1),
-                                Vec(ring[0][0], ring[0][1], z1),
+                                Vec(rmin_x, rmax_y, z1),
+                                Vec(rmax_x, rmax_y, z1),
+                                Vec(rmax_x, rmin_y, z1),
                             ),
                             mat=mat,
                             uaxis=UVAxis(1, 0, 0, 0, 0.25),
@@ -545,9 +568,9 @@ def export_vmf_with_overlay(
                         Side(
                             vmf,
                             (
-                                Vec(ring[0][0], ring[0][1], z0),
-                                Vec(ring[1][0], ring[1][1], z0),
-                                Vec(ring[2][0], ring[2][1], z0),
+                                Vec(rmin_x, rmin_y, z0),
+                                Vec(rmax_x, rmin_y, z0),
+                                Vec(rmax_x, rmax_y, z0),
                             ),
                             mat=mat,
                             uaxis=UVAxis(1, 0, 0, 0, 0.25),
@@ -574,9 +597,21 @@ def export_vmf_with_overlay(
                     sol.editor_color = Vec(col_rgb[0], col_rgb[1], col_rgb[2])
                     solids_for_vol.append(sol)
             if not solids_for_vol:
+                bx0, bx1 = clamp_source_span(
+                    bvol.bounds_min[0],
+                    bvol.bounds_max[0],
+                    limit=coord_limit,
+                    min_span=CLIP_MIN_XY_SPAN_HU,
+                )
+                by0, by1 = clamp_source_span(
+                    bvol.bounds_min[1],
+                    bvol.bounds_max[1],
+                    limit=coord_limit,
+                    min_span=CLIP_MIN_XY_SPAN_HU,
+                )
                 prism = vmf.make_prism(
-                    Vec(bvol.bounds_min[0], bvol.bounds_min[1], bvol.bounds_min[2]),
-                    Vec(bvol.bounds_max[0], bvol.bounds_max[1], bvol.bounds_max[2]),
+                    Vec(bx0, by0, z0),
+                    Vec(bx1, by1, z1),
                     mat=mat,
                 )
                 prism.solid.editor_color = Vec(col_rgb[0], col_rgb[1], col_rgb[2])
