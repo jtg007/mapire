@@ -142,6 +142,7 @@ from .tool_option_icons import format_delete_attached_routes_prompt, selection_d
 from .project_controller import ProjectController
 from .tool_groups import is_tool_available
 from .tools import EditorTool, Selection, SelectionKind
+from .viewport_header_style import configure_viewport_header_bar
 from .transforms import ScreenPoint, WorldScreenTransform
 from .vmf_topdown_renderer import VmfTopDownRenderer
 from .walkability_view import heightfield_walkability_rgba, walkability_overlay_rgba
@@ -401,12 +402,7 @@ class MapEditor(QWidget):
         self._scene_topo_cache: tuple[tuple[object, ...], TopoRenderResult, QImage] | None = None
 
         self.header_bar = QFrame(self)
-        self.header_bar.setObjectName("viewportHeader")
-        self.header_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.header_bar.setFixedHeight(36)
-        hdr_layout = QHBoxLayout(self.header_bar)
-        hdr_layout.setContentsMargins(10, 0, 10, 0)
-        hdr_layout.setSpacing(8)
+        hdr_layout = configure_viewport_header_bar(self.header_bar)
 
         self.tool_palette = MapToolPalette(self)
         self.tool_palette.tool_selected.connect(self.set_tool)

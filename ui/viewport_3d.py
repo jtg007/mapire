@@ -258,6 +258,16 @@ from .ghost_gizmo_3d import GhostGizmoController3D, build_starter_scale_boxes_me
 from .pad_gizmo_3d import PAD_GIZMO_KINDS, PadGizmoController3D, tool_pad_preview_spec
 from .project_controller import ProjectController
 from .tools import EditorTool, Selection, SelectionKind
+from .viewport_header_style import (
+    ELEVATION_SCALE_OPTIONS,
+    HEADER_SPACING,
+    ElevationScaleMenuRow,
+    ElevationScaleWarningPill,
+    StudioDropdownButton,
+    apply_header_control_height,
+    configure_viewport_header_bar,
+    create_header_divider,
+)
 from .vpk_asset_worker import VpkGhostModelPrefetcher
 from .walkability_view import heightfield_walkability_rgba, walkability_overlay_rgba
 
@@ -4186,14 +4196,9 @@ class TerrainViewport3D(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # Single docked 36px viewport header bar (replaces multi-row floating pills over the 3D scene)
+        # Single docked 36px viewport header bar (identical geometry to 2D MapEditor)
         self.header_bar = QFrame(self)
-        self.header_bar.setObjectName("viewportHeader")
-        self.header_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.header_bar.setFixedHeight(36)
-        hdr_layout = QHBoxLayout(self.header_bar)
-        hdr_layout.setContentsMargins(8, 0, 8, 0)
-        hdr_layout.setSpacing(6)
+        hdr_layout = configure_viewport_header_bar(self.header_bar)
         layout.addWidget(self.header_bar, 0)
 
         self.canvas = _GLCanvas3D(self)
@@ -4205,62 +4210,14 @@ class TerrainViewport3D(QWidget):
         self.tool_palette = MapToolPalette(self)
         self.tool_palette.tool_selected.connect(self.set_tool)
 
-        # Docked view switch (synced with 2D MapEditor)
+        # Docked view switch (exact 1:1 position & height with 2D MapEditor)
         self.view_switch = MapViewSwitch(self.header_bar, docked=True)
         self.view_switch.view_selected.connect(self.view_selected)
         self.view_switch.fit_requested.connect(self.reset_overview)
         hdr_layout.addWidget(self.view_switch, 0)
+        hdr_layout.addWidget(create_header_divider(self.header_bar), 0)
 
-        # Docked Camera dropdown popover (Overview / BE / NF / Ground + Height Scale)
-        self.camera_bar = QFrame(self.header_bar)
-        self.camera_bar.setObjectName("mapOverlay")
-        self.camera_bar.setProperty("docked", True)
-        self.camera_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        cam_layout = QHBoxLayout(self.camera_bar)
-        cam_layout.setContentsMargins(0, 0, 0, 0)
-        cam_layout.setSpacing(5)
-
-        self.camera_menu = QMenu(self.camera_bar)
-        add_popover_section(self.camera_menu, "CAMERA VIEWPOINTS", first=True)
-        act_overview = self.camera_menu.addAction("Overview (Whole Map)    F")
-        act_overview.triggered.connect(lambda: (self.reset_overview(), self._set_camera_label("Overview")))
-        act_be = self.camera_menu.addAction(ui_icon("dot_be", 12), "Brenodi Empire Base")
-        act_be.triggered.connect(lambda: (self.focus_base("BE"), self._set_camera_label("BE Base")))
-        act_nf = self.camera_menu.addAction(ui_icon("dot_nf", 12), "Northern Faction Base")
-        act_nf.triggered.connect(lambda: (self.focus_base("NF"), self._set_camera_label("NF Base")))
-        act_ground = self.camera_menu.addAction("Ground Level (Eye Height)    G")
-        act_ground.triggered.connect(lambda: (self.canvas.snap_to_ground(), self._set_camera_label("Ground")))
-
-        add_popover_section(self.camera_menu, "ELEVATION SCALE")
-        z_holder = QWidget(self.camera_menu)
-        z_box = QHBoxLayout(z_holder)
-        z_box.setContentsMargins(6, 3, 6, 4)
-        self.z_scale_button = QToolButton(z_holder)
-        self.z_scale_button.setObjectName("mapLayerButton")
-        self.z_scale_button.setText("Height 1×")
-        self.z_scale_button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self.z_scale_button.setToolTip(
-            "Vertical height exaggeration (1× = exact Source scale). Click to cycle 1× / 1.5× / 2×."
-        )
-        self.z_scale_button.clicked.connect(self._cycle_z_scale)
-        z_box.addWidget(self.z_scale_button)
-        z_act = QWidgetAction(self.camera_menu)
-        z_act.setDefaultWidget(z_holder)
-        self.camera_menu.addAction(z_act)
-
-        self.camera_menu_button = QToolButton(self.camera_bar)
-        self.camera_menu_button.setObjectName("mapLayerButton")
-        self.camera_menu_button.setIcon(ui_icon("camera", 14))
-        self.camera_menu_button.setIconSize(QSize(14, 14))
-        self.camera_menu_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.camera_menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.camera_menu_button.setMenu(self.camera_menu)
-        self.camera_menu_button.setText(" Overview ▾")
-        self.camera_menu_button.setToolTip("Jump to map viewpoints or adjust vertical elevation scale.")
-        cam_layout.addWidget(self.camera_menu_button)
-        hdr_layout.addWidget(self.camera_bar, 0)
-
-        # Docked Play-in-Editor switcher (Editor | Walk | Tank)
+        # Docked Play-in-Editor switcher (Editor | Walk | Drive + Vehicle Picker)
         self._playtest = PlaytestController3D(self)
         self._playtest_world: PlaytestWorld | None = None
         self._playtest_saved_z_scale: float = 1.0
@@ -4275,14 +4232,14 @@ class TerrainViewport3D(QWidget):
 
         hdr_layout.addStretch(1)
 
-        # Right side of header: In-Game + Overlays popover + Symmetry + Snap
+        # Right side of header: In-Game | [Height >1× Pill] Overlays | Sym + Fix Sym + Snap
         self.controls_bar = QFrame(self.header_bar)
         self.controls_bar.setObjectName("mapOverlay")
         self.controls_bar.setProperty("docked", True)
         self.controls_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         bar = QHBoxLayout(self.controls_bar)
         bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(4)
+        bar.setSpacing(HEADER_SPACING)
 
         self.in_game_button = QToolButton(self.controls_bar)
         self.in_game_button.setObjectName("mapLayerButton")
@@ -4291,9 +4248,15 @@ class TerrainViewport3D(QWidget):
         self.in_game_button.setToolTip(
             "Clean Empires in-game preview: hides editor ribbons/markers/overlays, locks 1× scale, and uses authentic Source fog & FOV."
         )
+        apply_header_control_height(self.in_game_button)
         self.in_game_button.toggled.connect(self.set_in_game_mode)
         bar.addWidget(self.in_game_button)
+        bar.addWidget(create_header_divider(self.controls_bar))
         self._saved_editor_state: dict[str, object] | None = None
+
+        self.z_scale_warn_pill = ElevationScaleWarningPill(self.controls_bar)
+        self.z_scale_warn_pill.reset_requested.connect(self._reset_z_scale)
+        bar.addWidget(self.z_scale_warn_pill)
 
         self.overlays_menu = QMenu(self.controls_bar)
         self.toggle_buttons: dict[str, QToolButton] = {}
@@ -4328,21 +4291,28 @@ class TerrainViewport3D(QWidget):
             btn.toggled.connect(self._on_toggle_changed)
             self.toggle_buttons[key] = btn
 
-        self.overlays_button = QToolButton(self.controls_bar)
-        self.overlays_button.setObjectName("mapLayerButton")
+        add_popover_section(self.overlays_menu, "ELEVATION SCALE")
+        self.elevation_scale_row = ElevationScaleMenuRow(self.overlays_menu, scales=ELEVATION_SCALE_OPTIONS)
+        self.elevation_scale_row.scale_selected.connect(self.set_elevation_scale)
+        z_scale_action = QWidgetAction(self.overlays_menu)
+        z_scale_action.setDefaultWidget(self.elevation_scale_row)
+        self.overlays_menu.addAction(z_scale_action)
+
+        self.overlays_button = StudioDropdownButton(self.controls_bar)
         self.overlays_button.setIcon(ui_icon("layers", 14))
         self.overlays_button.setIconSize(QSize(14, 14))
         self.overlays_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.overlays_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.overlays_button.setMenu(self.overlays_menu)
-        self.overlays_button.setToolTip("Show or hide 3D scene layers and terrain analysis overlays.")
+        self.overlays_button.setToolTip("Show or hide 3D scene layers, terrain analysis overlays, and elevation scale.")
         bar.addWidget(self.overlays_button)
+        bar.addWidget(create_header_divider(self.controls_bar))
 
         self.symmetry_button = QToolButton(self.controls_bar)
         self.symmetry_button.setObjectName("mapLayerButton")
         self.symmetry_button.setCheckable(True)
         self.symmetry_button.setText("Sym: Off")
         self.symmetry_button.setToolTip("Cycle symmetry mode (Off → 180° → Mirror X → Mirror Y).")
+        apply_header_control_height(self.symmetry_button)
         self.symmetry_button.clicked.connect(self._cycle_symmetry)
         bar.addWidget(self.symmetry_button)
 
@@ -4355,10 +4325,12 @@ class TerrainViewport3D(QWidget):
         self.snap_button.setCheckable(True)
         self.snap_button.setText("Snap: Off")
         self.snap_button.setToolTip("Grid snap when placing or moving props, resources, bases & plots.")
+        apply_header_control_height(self.snap_button)
         self.snap_button.clicked.connect(self._cycle_snap)
         bar.addWidget(self.snap_button)
         hdr_layout.addWidget(self.controls_bar, 0)
         self._update_overlays_badge()
+        self._sync_z_scale_controls()
 
         self.tool_options_bar = MapToolOptionsBar(self)
         self.tool_options_bar.clear_sculpts_requested.connect(self._clear_sculpts)
@@ -4464,6 +4436,9 @@ class TerrainViewport3D(QWidget):
         self._focus_shortcut = QShortcut(QKeySequence("F"), self)
         self._focus_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         self._focus_shortcut.activated.connect(self._on_focus_or_overview_shortcut_3d)
+        self._ground_shortcut = QShortcut(QKeySequence("G"), self)
+        self._ground_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self._ground_shortcut.activated.connect(self._on_ground_level_shortcut_3d)
         playtest_shortcut = QShortcut(QKeySequence(Qt.Key.Key_F5), self)
         playtest_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         playtest_shortcut.activated.connect(
@@ -5028,6 +5003,16 @@ class TerrainViewport3D(QWidget):
         if self.current_tool is EditorTool.SELECT and self.focus_selection_camera():
             return
         self.reset_overview()
+
+    def _on_ground_level_shortcut_3d(self) -> None:
+        if self._playtest.active:
+            return
+        from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QLineEdit, QPlainTextEdit, QTextEdit
+
+        focus = QApplication.focusWidget()
+        if isinstance(focus, (QLineEdit, QAbstractSpinBox, QTextEdit, QPlainTextEdit)):
+            return
+        self.canvas.snap_to_ground()
 
     def _selected_props_3d(self) -> tuple[Selection, ...]:
         pool = tuple(self._multi_selection) if self._multi_selection else ((self.selection,) if self.selection is not None else ())
@@ -6868,12 +6853,9 @@ class TerrainViewport3D(QWidget):
         self._emit_minimap_box()
         self.canvas.update()
 
-    def _set_camera_label(self, name: str) -> None:
-        self.camera_menu_button.setText(f" {name} ▾")
-
     def _update_overlays_badge(self) -> None:
         active = sum(1 for btn in self.toggle_buttons.values() if btn.isChecked())
-        self.overlays_button.setText(f" Overlays ({active}) ▾")
+        self.overlays_button.setText(f"Overlays ({active})")
 
     def _sync_overlay_buttons(self, flags: MapOverlayFlags) -> None:
         for key in ("props", "slope", "walkability", "contours", "skybox"):
@@ -7037,6 +7019,7 @@ class TerrainViewport3D(QWidget):
 
         if mode is PlaytestMode.EDITOR:
             self._focus_shortcut.setEnabled(True)
+            self._ground_shortcut.setEnabled(True)
             self._playtest_timer.stop()
             was_active = self._playtest.stop(self.canvas.camera)
             self._playtest_world = None
@@ -7044,8 +7027,8 @@ class TerrainViewport3D(QWidget):
             self.canvas.set_playtest_vehicle_mesh(None)
             if was_active:
                 self.canvas.z_scale = self._playtest_saved_z_scale
-                self.z_scale_button.setText(f"Height {self.canvas.z_scale:g}×")
                 self.canvas._shadow_map.mark_dirty()
+            self._sync_z_scale_controls()
             self.playtest_bar.set_mode(PlaytestMode.EDITOR)
             self.playtest_hud.update_state(None)
             self.canvas.camera_changed.emit()
@@ -7063,7 +7046,6 @@ class TerrainViewport3D(QWidget):
             self._cancel_active_gesture()
             self._playtest_saved_z_scale = float(self.canvas.z_scale)
             self.canvas.z_scale = 1.0
-            self.z_scale_button.setText("Height 1×")
             self.canvas._shadow_map.mark_dirty()
 
         spawn_yaw_deg: float | None = None
@@ -7072,6 +7054,7 @@ class TerrainViewport3D(QWidget):
             spawn_xy = (sx, sy)
 
         self._focus_shortcut.setEnabled(False)
+        self._ground_shortcut.setEnabled(False)
         self._playtest_world = world
         self.canvas.set_playtest_mouselook(True, unlocked=False)
         self.cursor_hud.setVisible(False)
@@ -7083,6 +7066,7 @@ class TerrainViewport3D(QWidget):
             spawn_yaw_deg=spawn_yaw_deg,
             z_scale=1.0,
         )
+        self._sync_z_scale_controls()
         self._playtest_timer.setInterval(16)
         if not self._playtest_timer.isActive():
             self._playtest_timer.start()
@@ -7266,8 +7250,15 @@ class TerrainViewport3D(QWidget):
                     btn.setChecked(bool(saved[key]))
                     btn.blockSignals(False)
             self._on_toggle_changed()
-        self.camera_bar.adjustSize()
+        self._sync_z_scale_controls()
         self._position_floating()
+
+    def _sync_z_scale_controls(self) -> None:
+        scale = float(self.canvas.z_scale)
+        locked = self._playtest.active or self.canvas.in_game_mode
+        self.elevation_scale_row.set_scale(scale)
+        self.elevation_scale_row.setEnabled(not locked)
+        self.z_scale_warn_pill.set_scale(1.0 if locked else scale)
 
     def _set_canvas_z_scale(self, new_scale: float) -> None:
         old_scale = float(self.canvas.z_scale)
@@ -7278,18 +7269,25 @@ class TerrainViewport3D(QWidget):
             self.canvas.z_scale = nxt
             self.canvas._shadow_map.mark_dirty()
             self.canvas.camera_changed.emit()
-        self.z_scale_button.setText(f"Height {self.canvas.z_scale:g}×")
+        self._sync_z_scale_controls()
 
-    def _cycle_z_scale(self) -> None:
-        if self._playtest.active:
+    def set_elevation_scale(self, new_scale: float) -> None:
+        if self._playtest.active or self.canvas.in_game_mode:
             return
-        scales = (1.0, 1.5, 2.0)
-        idx = next((i for i, s in enumerate(scales) if abs(s - self.canvas.z_scale) < 0.05), 0)
-        self._set_canvas_z_scale(scales[(idx + 1) % len(scales)])
-        self.camera_bar.adjustSize()
+        self._set_canvas_z_scale(float(new_scale))
         self._position_floating()
         self._refresh_tool_overlay()
         self.canvas._mark_dirty_and_update()
+
+    def _reset_z_scale(self) -> None:
+        self.set_elevation_scale(1.0)
+
+    def _cycle_z_scale(self) -> None:
+        if self._playtest.active or self.canvas.in_game_mode:
+            return
+        scales = ELEVATION_SCALE_OPTIONS
+        idx = next((i for i, s in enumerate(scales) if abs(s - self.canvas.z_scale) < 0.05), 0)
+        self.set_elevation_scale(scales[(idx + 1) % len(scales)])
 
     def _on_hover_probe(self, probe) -> None:
         if self._playtest.active or probe is None:

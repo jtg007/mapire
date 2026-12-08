@@ -162,6 +162,10 @@ AP15B_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/tool_submode_bar.py",
 )
 
+AP13_UI_VIEW_HELPERS: tuple[str, ...] = (
+    "ui/viewport_header_style.py",
+)
+
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
     "source/vmf_import",
     "core/imported_map",
@@ -410,6 +414,7 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
         *AP10_UI_VIEW_MODULES,
         *AP15A_UI_VIEW_HELPERS,
         *AP15B_UI_VIEW_HELPERS,
+        *AP13_UI_VIEW_HELPERS,
     ):
         path = REPO_ROOT / rel_path
         assert path.is_file(), f"Missing expected Stage 6c / AP 9 / AP 10 UI view module: {rel_path}"
@@ -448,6 +453,7 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *AP12_BOUNDED_MODULES,
         *AP15A_BOUNDED_MODULES,
         *AP15B_UI_VIEW_HELPERS,
+        *AP13_UI_VIEW_HELPERS,
         "ui/editor_session.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",

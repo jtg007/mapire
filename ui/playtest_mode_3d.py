@@ -38,6 +38,12 @@ from .branding import ui_icon
 from .camera_3d import OrbitFlyCamera
 from .map_overlay import add_popover_section
 from .mesh_3d import ColoredMesh
+from .viewport_header_style import (
+    HEADER_SEGMENT_INNER_HEIGHT,
+    HEADER_SPACING,
+    StudioDropdownButton,
+    style_segment_group_frame,
+)
 
 
 @dataclass(frozen=True)
@@ -339,7 +345,10 @@ class PlaytestModeBar(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(2)
+        layout.setSpacing(HEADER_SPACING)
+
+        seg_frame = QFrame(self)
+        seg_layout = style_segment_group_frame(seg_frame)
 
         self._buttons: dict[PlaytestMode, QToolButton] = {}
         specs = (
@@ -348,15 +357,17 @@ class PlaytestModeBar(QFrame):
             (PlaytestMode.TANK, "Drive", "Empires Vehicle test-drive (Shift+F5). Wheel/C toggles 1st/3rd, [ ] cycles vehicles."),
         )
         for mode, label, tip in specs:
-            btn = QToolButton(self)
-            btn.setObjectName("mapLayerButton")
+            btn = QToolButton(seg_frame)
+            btn.setObjectName("mapSegmentButton")
             btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn.setCheckable(True)
+            btn.setFixedHeight(HEADER_SEGMENT_INNER_HEIGHT)
             btn.setText(label)
             btn.setToolTip(tip)
             btn.clicked.connect(lambda _checked=False, m=mode: self.mode_requested.emit(m))
-            layout.addWidget(btn)
+            seg_layout.addWidget(btn)
             self._buttons[mode] = btn
+        layout.addWidget(seg_frame)
 
         self.vehicle_menu = QMenu(self)
         self._vehicle_actions: dict[str, object] = {}
@@ -377,10 +388,8 @@ class PlaytestModeBar(QFrame):
             act.triggered.connect(lambda _c=False, vid=v.vehicle_id: self.vehicle_selected.emit(vid))
             self._vehicle_actions[v.vehicle_id] = act
 
-        self.vehicle_button = QToolButton(self)
-        self.vehicle_button.setObjectName("mapLayerButton")
+        self.vehicle_button = StudioDropdownButton(self)
         self.vehicle_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.vehicle_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.vehicle_button.setMenu(self.vehicle_menu)
         self.vehicle_button.setToolTip("Select any Empires BE or NF vehicle to test-drive in 3D.")
         layout.addWidget(self.vehicle_button)
@@ -398,7 +407,7 @@ class PlaytestModeBar(QFrame):
     def set_vehicle_id(self, vehicle_id: str) -> None:
         spec = get_vehicle_spec(vehicle_id)
         self._vehicle_id = spec.vehicle_id
-        self.vehicle_button.setText(f"{spec.short_label} ▾")
+        self.vehicle_button.setText(spec.short_label)
         for vid, act in self._vehicle_actions.items():
             act.setChecked(vid == spec.vehicle_id)
 

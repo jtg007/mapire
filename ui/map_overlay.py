@@ -39,6 +39,15 @@ from .tool_options_bar import MapToolOptionsBar, texture_paint_labels_for_style
 from .tool_rail import MapToolPalette
 from .tool_submode_bar import tool_icon
 from .tools import EditorTool
+from .viewport_header_style import (
+    HEADER_SEGMENT_INNER_HEIGHT,
+    HEADER_SPACING,
+    StudioDropdownButton,
+    apply_header_control_height,
+    create_header_divider,
+    paint_header_chevron,
+    style_segment_group_frame,
+)
 
 SIDEBAR_TOOLS: tuple[EditorTool, ...] = tuple(
     tool for tool in EditorTool if tool is not EditorTool.DELETE
@@ -313,15 +322,14 @@ class MapViewSwitch(_FloatingFrame):
     def __init__(self, parent: QWidget | None = None, *, docked: bool = False):
         super().__init__(parent)
         self.setProperty("docked", docked)
+        self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0 if docked else 4, 0 if docked else 4, 0 if docked else 4, 0 if docked else 4)
-        outer.setSpacing(6)
+        outer.setSpacing(HEADER_SPACING)
 
         seg_frame = QFrame(self)
-        seg_frame.setObjectName("viewportSegmentGroup")
-        seg_layout = QHBoxLayout(seg_frame)
-        seg_layout.setContentsMargins(2, 2, 2, 2)
-        seg_layout.setSpacing(2)
+        seg_frame.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        seg_layout = style_segment_group_frame(seg_frame)
 
         group = QButtonGroup(self)
         group.setExclusive(True)
@@ -337,6 +345,8 @@ class MapViewSwitch(_FloatingFrame):
             button.setText(title)
             button.setToolTip(tip)
             button.setCheckable(True)
+            button.setFixedHeight(HEADER_SEGMENT_INNER_HEIGHT)
+            button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
             button.clicked.connect(lambda _checked=False, chosen=key: self.view_selected.emit(chosen))
             group.addButton(button)
             seg_layout.addWidget(button)
@@ -347,6 +357,8 @@ class MapViewSwitch(_FloatingFrame):
         self.fit_button.setObjectName("mapLayerButton")
         self.fit_button.setText("Fit")
         self.fit_button.setToolTip("Show the whole map (F). Mouse wheel zooms, middle/right drag pans.")
+        apply_header_control_height(self.fit_button)
+        self.fit_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.fit_button.clicked.connect(self.fit_requested)
         outer.addWidget(self.fit_button)
 
@@ -379,6 +391,7 @@ class FixSymmetryMenuButton(QToolButton):
         self.setObjectName("mapLayerSplitButton")
         self.setText("Fix Sym")
         self.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        apply_header_control_height(self)
         self.setToolTip(
             "Fix map symmetry without destroying layout structure (1-click balances both sides; "
             "click arrow for 4-Way Straighten, Mirror BE→NF / NF→BE, axis & scope options)."
@@ -476,6 +489,18 @@ class FixSymmetryMenuButton(QToolButton):
     def _emit_fix(self, strategy: SymmetryStrategy) -> None:
         self.fix_requested.emit(self.build_options(strategy))
 
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        super().paintEvent(event)
+        painter = QPainter(self)
+        paint_header_chevron(
+            painter,
+            cx=float(self.width()) - 8.5,
+            cy=float(self.height()) * 0.5,
+            enabled=self.isEnabled(),
+            hovered=self.underMouse() or self.isDown(),
+        )
+        painter.end()
+
 
 class MapLayersBar(_FloatingFrame):
     """Overlays popover (Routes, Pads, Slope, Zones, Contours), plus Symmetry, Fix Sym and Snap."""
@@ -501,7 +526,7 @@ class MapLayersBar(_FloatingFrame):
         self._snap_hu = 0.0
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0 if docked else 4, 0 if docked else 3, 0 if docked else 4, 0 if docked else 3)
-        layout.setSpacing(5)
+        layout.setSpacing(HEADER_SPACING)
 
         self.overlays_menu = QMenu(self)
         self.layer_buttons: dict[str, QToolButton] = {}
@@ -527,15 +552,14 @@ class MapLayersBar(_FloatingFrame):
             btn.toggled.connect(self._emit_flags)
             self.layer_buttons[key] = btn
 
-        self.overlays_button = QToolButton(self)
-        self.overlays_button.setObjectName("mapLayerButton")
+        self.overlays_button = StudioDropdownButton(self)
         self.overlays_button.setIcon(ui_icon("layers", 14))
         self.overlays_button.setIconSize(QSize(14, 14))
         self.overlays_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.overlays_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.overlays_button.setMenu(self.overlays_menu)
         self.overlays_button.setToolTip("Show or hide map overlays and terrain analysis heatmaps.")
         layout.addWidget(self.overlays_button)
+        layout.addWidget(create_header_divider(self))
 
         self.symmetry_button = QToolButton(self)
         self.symmetry_button.setObjectName("mapLayerButton")
@@ -543,6 +567,7 @@ class MapLayersBar(_FloatingFrame):
         self.symmetry_button.setChecked(False)
         self.symmetry_button.setText("Sym: Off")
         self.symmetry_button.setToolTip("Click to cycle symmetry mode (Off → 180° Point → Mirror X → Mirror Y).")
+        apply_header_control_height(self.symmetry_button)
         self.symmetry_button.clicked.connect(self._cycle_symmetry)
         layout.addWidget(self.symmetry_button)
 
@@ -556,6 +581,7 @@ class MapLayersBar(_FloatingFrame):
         self.snap_button.setChecked(False)
         self.snap_button.setText("Snap: Off")
         self.snap_button.setToolTip("Grid snap when placing or moving props, resources, bases & plots (Off / 64 / 128 / 256 / 512 HU).")
+        apply_header_control_height(self.snap_button)
         self.snap_button.clicked.connect(self._cycle_snap)
         layout.addWidget(self.snap_button)
         self._update_overlays_button_label()
@@ -563,7 +589,7 @@ class MapLayersBar(_FloatingFrame):
 
     def _update_overlays_button_label(self) -> None:
         active = sum(1 for btn in self.layer_buttons.values() if btn.isEnabled() and btn.isChecked())
-        self.overlays_button.setText(f" Overlays ({active}) ▾")
+        self.overlays_button.setText(f"Overlays ({active})")
 
     @property
     def flags(self) -> MapOverlayFlags:

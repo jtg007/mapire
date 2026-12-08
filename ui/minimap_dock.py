@@ -35,6 +35,7 @@ from .minimap_preview import (
     MinimapPreviewWidget,
     format_minimap_hint,
 )
+from .viewport_header_style import style_segment_group_frame
 
 MINIMAP_VISIBLE_KEY = "ui/minimap_visible"
 MINIMAP_COLLAPSED_KEY = "ui/minimap_collapsed"
@@ -184,12 +185,9 @@ class MinimapPanel(QFrame):
         mini_controls.setSpacing(6)
 
         seg_frame = QFrame(self._controls_row)
-        seg_frame.setObjectName("viewportSegmentGroup")
         seg_frame.setMinimumWidth(200)
         seg_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        seg_layout = QHBoxLayout(seg_frame)
-        seg_layout.setContentsMargins(2, 2, 2, 2)
-        seg_layout.setSpacing(2)
+        seg_layout = style_segment_group_frame(seg_frame, height=None)
 
         self._minimap_view_group = QButtonGroup(self)
         self._minimap_view_group.setExclusive(True)
