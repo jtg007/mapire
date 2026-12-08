@@ -11,7 +11,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import sys
 from typing import Any
+
+from core.release_info import repository_root
 
 from core import (
     Base,
@@ -41,6 +44,16 @@ from .empires_starter import (
 
 
 _SCENARIO_DIR = Path(__file__).with_name("qa_scenarios")
+
+
+def _scenario_dir() -> Path:
+    """Resolve bundled QA scenario directory in both source checkouts and frozen PyInstaller builds."""
+
+    if getattr(sys, "frozen", False):
+        candidate = repository_root() / "source" / "qa_scenarios"
+        if candidate.is_dir():
+            return candidate
+    return _SCENARIO_DIR
 _FACTIONS = {"BE": Faction.BE, "NF": Faction.NF}
 _ROUTE_TYPES = {"main": RouteType.MAIN, "side": RouteType.SIDE}
 
@@ -74,7 +87,7 @@ def list_qa_scenarios() -> tuple[tuple[str, str], ...]:
     """Return configured scenario IDs and display labels in stable order."""
 
     entries = []
-    for path in sorted(_SCENARIO_DIR.glob("*.json")):
+    for path in sorted(_scenario_dir().glob("*.json")):
         config = _read_config(path)
         entries.append((config["scenario_type"], config.get("display_name", config["scenario_type"])))
     return tuple(entries)
@@ -83,7 +96,7 @@ def list_qa_scenarios() -> tuple[tuple[str, str], ...]:
 def load_qa_scenario(identifier: str) -> QAScenarioDefinition:
     """Load a configured scenario as a normal, valid V2 project state."""
 
-    for path in sorted(_SCENARIO_DIR.glob("*.json")):
+    for path in sorted(_scenario_dir().glob("*.json")):
         config = _read_config(path)
         if config["scenario_type"] == identifier:
             return QAScenarioDefinition(identifier, config, _project_state(config))

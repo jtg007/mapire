@@ -7,9 +7,11 @@ from dataclasses import replace
 import hashlib
 import math
 from pathlib import Path
+import re
 import stat
 import sys
 import tempfile
+import tomllib
 from typing import Sequence
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +58,7 @@ from source.vmf_scene_io_service import (  # noqa: E402
     VmfSidecarLoadRequest,
     VmfSidecarSaveRequest,
 )
+from tools.release_info import load_release_info  # noqa: E402
 from tools.v2_environment import collect_report  # noqa: E402
 
 
@@ -378,6 +381,43 @@ def _run_controlled_compile(temporary_root: Path) -> None:
     _assert(result.output_bsp_path is not None and result.output_bsp_path.is_file(), "controlled BSP is missing")
 
 
+def _smoke_release_packaging_consistency(root: Path) -> str:
+    """Verify synchronized version metadata and Windows/PyInstaller packaging files."""
+
+    info = load_release_info(root)
+    version = info.release_identifier
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    py_version = str(pyproject.get("project", {}).get("version", "")).strip()
+    _assert(
+        py_version == version,
+        f"pyproject.toml version {py_version!r} does not match config/release.json {version!r}",
+    )
+
+    iss_path = root / "packaging" / "windows" / "mapire.iss"
+    _assert(iss_path.is_file(), f"missing Inno Setup script: {iss_path}")
+    iss_text = iss_path.read_text(encoding="utf-8")
+    iss_match = re.search(r'#define\s+MyAppVersion\s+"([^"]+)"', iss_text)
+    _assert(iss_match is not None, "packaging/windows/mapire.iss missing MyAppVersion macro")
+    assert iss_match is not None
+    _assert(
+        iss_match.group(1) == version,
+        f"mapire.iss MyAppVersion {iss_match.group(1)!r} does not match config/release.json {version!r}",
+    )
+
+    for rel in (
+        "mapire.spec",
+        "build_exe.py",
+        "packaging/mapire_entry.py",
+        "packaging/windows/mapire.ico",
+        "config/requirements.txt",
+        "terrain.ps1",
+        "mapire.bat",
+    ):
+        _assert((root / rel).is_file(), f"missing required packaging/launcher file: {rel}")
+
+    return info.display_name
+
+
 def run_release_smoke(root: Path = PROJECT_ROOT) -> int:
     """Run the complete offline release workflow in a temporary directory."""
 
@@ -385,6 +425,7 @@ def run_release_smoke(root: Path = PROJECT_ROOT) -> int:
     _assert(report["healthy"] is True, "selected V2 interpreter is not healthy")
     import core, source, ui  # noqa: F401
 
+    display_name = _smoke_release_packaging_consistency(root)
     example_paths = _example_paths(root)
     vmf_service = VmfSceneIoService()
     root_resolved = root.resolve()
@@ -399,6 +440,7 @@ def run_release_smoke(root: Path = PROJECT_ROOT) -> int:
         _smoke_starter_structures_and_rush(root)
         _run_controlled_compile(temporary_root)
 
+    print(f"Release & packaging consistency: PASS ({display_name})")
     print(f"V2 release smoke: PASS ({len(example_paths)} examples)")
     print("Non-destructive VMF overlay: PASS (load -> sidecar -> deterministic merge -> structural diff)")
     print("Offline: yes; network: not used")

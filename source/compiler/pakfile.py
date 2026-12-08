@@ -387,7 +387,7 @@ class OfficialContent:
             if not match or "*" in match.group(2):
                 continue
             base = self.game_path if match.group(1) == "gameinfo_path" else engine_root
-            target = base / match.group(2)
+            target = base / match.group(2).replace("\\", "/")
             if target.suffix.lower() == ".vpk":
                 if not target.name.lower().endswith("_dir.vpk"):
                     target = target.with_name(f"{target.stem}_dir.vpk")

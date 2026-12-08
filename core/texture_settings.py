@@ -18,6 +18,7 @@ import tempfile
 from typing import Any
 
 from .app_paths import user_config_dir
+from .atomic_io import atomic_replace, safe_unlink
 from .errors import CoreError, SerializationError
 from .source_paths import normalize_material_name
 from .texture_paint import TexturePaintMode, TexturePaintStroke
@@ -683,9 +684,9 @@ def _write_custom_presets(presets: tuple[TexturePreset, ...], target: Path) -> N
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, target)
+        atomic_replace(tmp_name, target)
     except OSError as error:
-        Path(tmp_name).unlink(missing_ok=True)
+        safe_unlink(tmp_name, ignore_errors=True)
         raise SerializationError("preset_write_failed", f"could not save custom presets: {error}", str(target)) from error
 
 

@@ -690,7 +690,7 @@ def write_vmf_file(document: VMFDocument, path: str | Path, *, overwrite: bool =
     rendered = VMFWriter().to_text(document)
     temporary_path: Path | None = None
     try:
-        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=parent, text=True)
+        descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=parent)
         temporary_path = Path(temporary_name)
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
             stream.write(rendered)

@@ -24,6 +24,7 @@ import zipfile
 
 from srctools.bsp import BSP
 
+from core.atomic_io import atomic_write_text
 from core.source_paths import normalize_model_path
 
 from ..game_paths import find_empires_game_dir
@@ -244,14 +245,16 @@ class ModelBoundsResolver:
         if not self._use_disk_cache or not self._cache_dirty:
             return
         try:
-            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self._cache_path.with_suffix(".tmp")
             payload = {
                 "schema_version": _CACHE_SCHEMA_VERSION,
                 "entries": self._disk_cache,
             }
-            tmp.write_text(json.dumps(payload, sort_keys=True), encoding="utf-8")
-            tmp.replace(self._cache_path)
+            atomic_write_text(
+                self._cache_path,
+                json.dumps(payload, sort_keys=True),
+                encoding="utf-8",
+                newline="\n",
+            )
             self._cache_dirty = False
         except OSError:
             pass

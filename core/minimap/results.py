@@ -11,6 +11,7 @@ import tempfile
 import numpy as np
 from PIL import Image
 
+from ..atomic_io import atomic_replace, safe_unlink
 from ..errors import MinimapExportError, MinimapRenderError
 from .transform import MinimapTransform, MinimapViewport
 
@@ -86,7 +87,7 @@ class MinimapResult:
                 os.fsync(handle.fileno())
             if target.exists() and not overwrite:
                 raise MinimapExportError("destination_exists", "refusing to overwrite an existing file", str(target))
-            os.replace(temporary_path, target)
+            atomic_replace(temporary_path, target)
             temporary_path = None
         except MinimapExportError:
             raise
@@ -94,10 +95,7 @@ class MinimapResult:
             raise MinimapExportError("png_save_failed", f"could not save PNG: {error}", str(target)) from error
         finally:
             if temporary_path is not None:
-                try:
-                    os.unlink(temporary_path)
-                except OSError:
-                    pass
+                safe_unlink(temporary_path, ignore_errors=True)
         return target
 
 

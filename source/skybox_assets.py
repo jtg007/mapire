@@ -18,6 +18,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from core.atomic_io import atomic_write_text
 from core.project_state import ProjectState
 from core.skybox_settings import SkyboxSettings
 
@@ -69,7 +70,12 @@ def atmosphere_from_settings(settings: SkyboxSettings) -> SkyboxAtmosphere:
 
 
 def _write_manifest(settings: SkyboxSettings, directory: Path) -> None:
-    (directory / _MANIFEST_NAME).write_text(json.dumps(settings.conversion_key(), sort_keys=True), encoding="utf-8")
+    atomic_write_text(
+        directory / _MANIFEST_NAME,
+        json.dumps(settings.conversion_key(), sort_keys=True),
+        encoding="utf-8",
+        newline="\n",
+    )
 
 
 @dataclass(frozen=True)

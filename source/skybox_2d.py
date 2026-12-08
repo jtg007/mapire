@@ -22,6 +22,7 @@ import struct
 import numpy as np
 from PIL import Image
 
+from core.atomic_io import atomic_write_bytes, atomic_write_text
 from core.skybox_settings import balance_sun_and_ambient, derive_secondary_fog_color, format_rgb
 
 SKYBOX_FACE_SIZE_PX = 1024
@@ -450,7 +451,7 @@ def write_vtf_72_bgr888(rgb_uint8: np.ndarray, path: Path) -> Path:
         raise ValueError("BGR888 input must be (H, W, 3) uint8")
     h, w, _ = arr.shape
     payload = np.ascontiguousarray(arr[..., ::-1]).tobytes()
-    path.write_bytes(_vtf_72_header(w, h, VTF_FORMAT_BGR888) + payload)
+    atomic_write_bytes(path, _vtf_72_header(w, h, VTF_FORMAT_BGR888) + payload)
     return path
 
 
@@ -615,7 +616,7 @@ def write_vtf_72_dxt1(rgb_uint8: np.ndarray, path: Path) -> Path:
     arr = np.asarray(rgb_uint8, dtype=np.uint8)
     h, w, _ = arr.shape
     payload = encode_dxt1(arr)
-    path.write_bytes(_vtf_72_header(w, h, VTF_FORMAT_DXT1) + payload)
+    atomic_write_bytes(path, _vtf_72_header(w, h, VTF_FORMAT_DXT1) + payload)
     return path
 
 
@@ -763,7 +764,7 @@ def convert_skybox_panorama(
     for suffix in SKYBOX_FACE_SUFFIXES:
         vtf = writer(faces[suffix], target_dir / f"{skyname}{suffix}.vtf")
         vmt = target_dir / f"{skyname}{suffix}.vmt"
-        vmt.write_text(skybox_vmt_text(skyname, suffix), encoding="utf-8", newline="\n")
+        atomic_write_text(vmt, skybox_vmt_text(skyname, suffix), encoding="utf-8", newline="\n")
         vtf_paths.append(vtf)
         vmt_paths.append(vmt)
 

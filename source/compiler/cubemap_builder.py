@@ -40,7 +40,7 @@ import zipfile
 from ..cubemaps import inspect_bsp_packed_cubemaps, read_bsp_cubemap_origins
 from ..game_paths import is_empires_game_dir, steam_library_paths
 from .fs_utils import atomic_replace, safe_unlink
-from .game_launch import EMPIRES_STEAM_APP_ID, validate_bsp_file
+from .game_launch import EMPIRES_STEAM_APP_ID, _find_windows_steam_exe, validate_bsp_file
 from .process_runner import ProcessOutcome, run_cancellable_process
 
 MAP_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
@@ -211,17 +211,6 @@ def _resolve_tool(explicit: str | Path | None, auto_names: tuple[str, ...]) -> s
         found = shutil.which(name)
         if found:
             return found
-    return None
-
-
-def _find_windows_steam_exe() -> Path | None:
-    which = shutil.which("steam.exe")
-    if which:
-        return Path(which)
-    for root in steam_library_paths():
-        candidate = root / "steam.exe"
-        if candidate.is_file():
-            return candidate
     return None
 
 
@@ -477,7 +466,7 @@ def plan_cubemap_build(
         else:
             steam_cmd = _executable_exists(steam_executable)
             if steam_cmd is None and steam_executable is None:
-                found_steam = _find_windows_steam_exe()
+                found_steam = _find_windows_steam_exe(game_path)
                 steam_cmd = os.fspath(found_steam) if found_steam is not None else None
             if steam_cmd:
                 mode = CubemapBuildMode.STEAM_CLI

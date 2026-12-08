@@ -18,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 from core.app_paths import user_cache_dir
+from core.atomic_io import atomic_replace, safe_unlink
 from core.source_paths import normalize_material_name, normalize_texture_name
 
 from .material_catalog import MaterialCatalog, vmt_parameters
@@ -130,9 +131,9 @@ class MaterialThumbnailCache:
             os.close(fd)
             try:
                 Image.fromarray(rgb, mode="RGB").save(tmp_name, format="PNG", optimize=False)
-                os.replace(tmp_name, target)
+                atomic_replace(tmp_name, target)
             except BaseException:
-                Path(tmp_name).unlink(missing_ok=True)
+                safe_unlink(tmp_name, ignore_errors=True)
                 raise
         except OSError:
             return None
