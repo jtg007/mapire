@@ -145,6 +145,15 @@ AP12_BOUNDED_MODULES: tuple[str, ...] = (
     "ui/building_visualizer_tool.py",
 )
 
+AP15A_UI_VIEW_HELPERS: tuple[str, ...] = (
+    "ui/route_track_options.py",
+)
+
+AP15A_BOUNDED_MODULES: tuple[str, ...] = (
+    "ui/textures_panel.py",
+    *AP15A_UI_VIEW_HELPERS,
+)
+
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
     "source/vmf_import",
     "core/imported_map",
@@ -386,7 +395,13 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
 
     forbidden_roots = {"source", "tools", "srctools"}
     violations: list[tuple[str, str]] = []
-    for rel_path in (MAIN_WINDOW_MODULE, *STAGE_6C_UI_VIEW_HELPERS, *AP9_UI_VIEW_MODULES, *AP10_UI_VIEW_MODULES):
+    for rel_path in (
+        MAIN_WINDOW_MODULE,
+        *STAGE_6C_UI_VIEW_HELPERS,
+        *AP9_UI_VIEW_MODULES,
+        *AP10_UI_VIEW_MODULES,
+        *AP15A_UI_VIEW_HELPERS,
+    ):
         path = REPO_ROOT / rel_path
         assert path.is_file(), f"Missing expected Stage 6c / AP 9 / AP 10 UI view module: {rel_path}"
         for target in sorted(_resolve_all_imports_in_file(path)):
@@ -422,6 +437,7 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *AP9_UI_VIEW_MODULES,
         *AP10_UI_VIEW_MODULES,
         *AP12_BOUNDED_MODULES,
+        *AP15A_BOUNDED_MODULES,
         "ui/editor_session.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",

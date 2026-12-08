@@ -102,15 +102,15 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
 
 #### AP 15 — Linke Werkzeugleiste bündeln & rechten `Textures`-Tab entschlacken *(Priorität: Mittel-Hoch · Umsetzung vor AP 13)*
 
-- [ ] **Git-Checkpoint 1 (`15a`) — Rechten `Textures`-Tab (`ui/textures_panel.py`) auf 100 % Textur-Aufgaben fokussieren:**
-  - **Redundanten `TEXTURE PAINT LAYER`-Block entfernen:** Den doppelten Block samt großem `Paint Brush (K)`-Button aus dem `Textures`-Tab streichen (das Paint-Werkzeug sitzt in der linken Werkzeugleiste; `Reset` / `Clear paint` bleibt in der unteren Paint-Kontextleiste).
-  - **Routen-Optionen ins `Routes`-Werkzeug verschieben:** `Road tracks` und `Road overlay width` aus `ui/textures_panel.py` herauslösen und in die Optionen/Kontextleiste des `Routes`-Werkzeugs (`ui/tool_options_bar.py`) überführen.
-  - **Sky-/Light-Seiteneffekte aus Textur-Presets entkoppeln:** `Apply matching sky & light` aus dem `Textures`-Tab entfernen — im `Textures`-Tab liegen reine Surface-/Texture-Presets (nur Material-Slots + Auto-Blend-Regeln); kein Überschreiben von `Sky & light` aus dem `Textures`-Tab heraus.
-  - **Panel-Reihenfolge ohne Abschneiden optimieren:**
-    1. `Material Slots` (`Main terrain`, `Paths & bases`, `3D Skybox`) + `Batch / Replace` & `Reset`,
-    2. `Auto-Blend Rules` (`Cliff / slope`, `Altitude layer`, `Ground noise`, `Path & base dirt`),
-    3. kompakte `Texture Presets`.
-  - **Tests (`15a`):** `TexturesPanel`- & `Routes`-Kontextleisten-Tests anpassen/erweitern (kein `TEXTURE PAINT LAYER`-Block/`Paint Brush (K)`-Button, reine Surface-Presets ohne `Sky & light`-Seiteneffekt, verschobene `Road tracks`/`Road overlay width` mit Undo/Redo-Parität).
+- [x] **Git-Checkpoint 1 (`15a`) — Rechten `Textures`-Tab (`ui/textures_panel.py`) auf 100 % Textur-Aufgaben fokussieren:**
+  - **Redundanten `TEXTURE PAINT LAYER`-Block entfernen:** Den doppelten Block samt großem `Paint Brush (K)`-Button aus dem `Textures`-Tab gestrichen (das Paint-Werkzeug sitzt in der linken Werkzeugleiste; `Reset` / `Clear paint` bleibt vollständig in der unteren Paint-Kontextleiste in 2D & 3D).
+  - **Routen-Optionen ins `Routes`-Werkzeug verschoben:** `Road tracks` und `Road overlay width` aus `ui/textures_panel.py` herausgelöst und über das fokussierte Helper-Modul `ui/route_track_options.py` in die Routen-Kontextleiste (`ui/tool_options_bar.py` für `Main Route`, `Side Route`, `Curve Route`) mit Undo/Redo- & VMF-Overlay-Gating überführt.
+  - **Sky-/Light-Seiteneffekte aus Textur-Presets entkoppelt:** `Apply matching sky & light` aus dem `Textures`-Tab entfernt — Presets im `Textures`-Tab ändern ausschließlich Material-Slots & Auto-Blend-Regeln und lassen sämtliche `Sky & light`-Werte unangetastet (volle Abwärtskompatibilität für Alt-JSONs).
+  - **Panel-Reihenfolge ohne Abschneiden optimiert:**
+    1. `MATERIAL SLOTS` (`Main terrain`, `Paths & bases`, `3D Skybox`) + `Batch / Replace…` & `Reset all`,
+    2. `AUTO-BLEND RULES` (`Cliff / slope`, `Altitude layer`, `Ground noise`, `Paths & bases`),
+    3. kompakte `TEXTURE PRESETS` (`Apply`, `Save preset…`, `Delete`).
+  - **Tests (`15a`):** `tests/test_textures_panel_cleanup.py`, migrierte Textur-/Paint-/Road-Tests und `< 1.000`-Zeilen-Ratsche in `tests/test_core_boundaries.py` (`ui/textures_panel.py`, `ui/route_track_options.py`).
 - [ ] **Git-Checkpoint 2 (`15b`) — Linke Werkzeugleiste (`TOOLS`) von 16 Einzel-Buttons auf 8 logische Kern-Werkzeuge bündeln (`ui/map_overlay.py`, `ui/tool_options_bar.py`, `ui/main_window_chrome.py` / kleines Helper-Modul `< 1.000` Z., `ui/main_window.py` bleibt strikt `< 1.500` Z.):**
   - **8 logische Kern-Werkzeuge in der linken Rail:**
     1. `Select (V)`

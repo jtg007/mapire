@@ -41,7 +41,9 @@ from source.prop_catalog import PROP_MODELS
 from .branding import BE_BLUE
 from .artillery_range_tool import ArtilleryRangeOptionsWidget
 from .building_visualizer_tool import BuildingVisualizerOptionsWidget
+from .project_controller import ProjectController
 from .prop_brush_tool import PropToolMode
+from .route_track_options import RouteTrackOptionsWidget
 from .selection_context_bar import SelectionContextBar, selection_bar_icon
 from .tool_option_icons import (
     BarScrollArea,
@@ -83,6 +85,7 @@ class MapToolOptionsBar(QFrame):
     bend_radius_changed = Signal(float)
     route_width_previewed = Signal(float)
     route_width_committed = Signal(float)
+    route_track_options_changed = Signal()
     duplicate_selection_requested = Signal()
     mirror_selection_requested = Signal()
     focus_selection_requested = Signal()
@@ -374,7 +377,10 @@ class MapToolOptionsBar(QFrame):
         )
         self.paint_strength_slider.valueChanged.connect(self._on_texture_paint_option_changed)
 
-        self.clear_paint_button = self._make_reset_btn(self.texture_paint_container, "Remove all manual texture paint strokes.")
+        self.clear_paint_button = self._make_reset_btn(
+            self.texture_paint_container,
+            "Remove all manual texture paint strokes (1 Undo step).",
+        )
         self.clear_paint_button.clicked.connect(self.clear_paint_requested)
 
         for w in (seg, bar_divider(self.texture_paint_container), self.paint_radius_slider, self.paint_strength_slider, bar_divider(self.texture_paint_container), self.clear_paint_button):
@@ -593,7 +599,23 @@ class MapToolOptionsBar(QFrame):
         self.simplify_route_button.setToolTip("Reduce dense or jagged route points into a few clean smooth curve handles.")
         self.simplify_route_button.clicked.connect(self.simplify_route_requested)
 
-        for w in (self.finish_route_button, self._curve_route_width_slider, self.bend_radius_slider, self.simplify_route_button):
+        self._route_track_divider = bar_divider(self.route_container)
+        parent_controller = getattr(self.parentWidget(), "controller", None)
+        initial_ctrl = parent_controller if isinstance(parent_controller, ProjectController) else None
+        self.route_track_options = RouteTrackOptionsWidget(self.route_container, controller=initial_ctrl)
+        self.route_track_options.track_options_changed.connect(self.route_track_options_changed)
+        self.track_mode_combo = self.route_track_options.track_mode_combo
+        self.track_width_slider = self.route_track_options.track_width_slider
+        self.track_width_value = self.route_track_options.track_width_value
+
+        for w in (
+            self.finish_route_button,
+            self._curve_route_width_slider,
+            self.bend_radius_slider,
+            self.simplify_route_button,
+            self._route_track_divider,
+            self.route_track_options,
+        ):
             layout.addWidget(w)
 
     def _build_walkability_section(self) -> None:
@@ -863,6 +885,9 @@ class MapToolOptionsBar(QFrame):
             self._walkability_mode = "block"
             self.walkability_buttons["block"].setChecked(True)
             self.walkability_radius_slider.setVisible(True)
+        if self._vmf_mode:
+            self._route_track_divider.setVisible(False)
+            self.route_track_options.setVisible(False)
         self._update_labels()
 
     @property
@@ -1269,6 +1294,8 @@ class MapToolOptionsBar(QFrame):
         z_blocked = self.prop_zone_kind_combo.blockSignals(True)
         self.prop_zone_kind_combo.setCurrentIndex(other.prop_zone_kind_combo.currentIndex())
         self.prop_zone_kind_combo.blockSignals(z_blocked)
+        if other.route_track_options.controller is not None:
+            self.route_track_options.bind_controller(other.route_track_options.controller)
         self.sync_walkability_options_from(other)
         self._update_prop_mode_visibility()
         self._update_labels()
@@ -1368,11 +1395,13 @@ class MapToolOptionsBar(QFrame):
         show_structure = (not self._vmf_mode) and (
             tool is EditorTool.STRUCTURE or (tool is EditorTool.SELECT and structure_selected)
         )
+        is_route_tool = tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE, EditorTool.CURVE_ROUTE)
         show_curve_controls = (not self._vmf_mode) and (
             tool is EditorTool.CURVE_ROUTE or (tool is EditorTool.SELECT and route_selected)
         )
         show_finish = route_drawing and tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE)
-        show_route = show_curve_controls or show_finish
+        show_road_tracks = (not self._vmf_mode) and is_route_tool
+        show_route = show_curve_controls or show_finish or show_road_tracks
         show_building_visualizer = tool is EditorTool.BUILDING_VISUALIZER
         show_artillery_range = tool is EditorTool.ARTILLERY_RANGE
 
@@ -1388,6 +1417,10 @@ class MapToolOptionsBar(QFrame):
             or show_artillery_range
         )
         if controller is not None:
+            self.route_track_options.bind_controller(controller)
+            self.clear_paint_button.setEnabled(
+                bool(controller.state.textures is not None and controller.state.textures.paint_strokes)
+            )
             self.selection_bar.sync_selection(
                 tool,
                 controller,
@@ -1428,6 +1461,8 @@ class MapToolOptionsBar(QFrame):
         self.bend_radius_slider.setVisible(show_curve_controls and (tool is EditorTool.CURVE_ROUTE))
         self.simplify_route_button.setVisible(show_curve_controls)
         self.simplify_route_button.setEnabled(route_selected)
+        self._route_track_divider.setVisible(show_road_tracks and (show_finish or show_curve_controls))
+        self.route_track_options.setVisible(show_road_tracks)
 
         self.sculpt_container.setVisible(show_sculpt)
         self.texture_paint_container.setVisible(show_paint)

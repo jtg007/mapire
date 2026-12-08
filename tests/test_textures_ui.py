@@ -27,6 +27,7 @@ from ui.batch_textures_dialog import BatchTexturesDialog
 from ui.main_window import MainWindow
 from ui.material_picker_dialog import MaterialPickerDialog
 from ui.project_controller import ProjectController
+from ui.route_track_options import RouteTrackOptionsWidget
 from ui.textures_panel import TexturesPanel
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -79,26 +80,25 @@ def test_main_window_has_fourth_textures_tab_no_new_docks_and_expert_toggle(qapp
         win.close()
 
 
-def test_textures_panel_biome_presets_look_sliders_and_sky_coupling(qapp, tmp_path) -> None:
+def test_textures_panel_presets_auto_blend_sliders_and_sky_decoupling(qapp, tmp_path) -> None:
     controller = ProjectController(_make_state())
     presets_store = tmp_path / "presets.json"
     panel = TexturesPanel(controller, presets_path=presets_store)
+    route_tracks = RouteTrackOptionsWidget(controller=controller)
     try:
-        # Checkbox 'Apply matching sky & light' is checked by default
-        assert panel.apply_sky_light_check.isChecked() is True
-
+        # Applying a texture preset updates slots & auto-blend rules without touching Sky & light
+        assert not hasattr(panel, "apply_sky_light_check")
         assert panel.apply_preset_by_key("alpine_snow") is True
         assert controller.state.textures is not None
         assert controller.state.textures.slots.main_material == "terrain_generator/blend_alpine_snow_rock_seamless"
-        assert controller.state.textures.atmosphere is not None
-        assert controller.state.textures.atmosphere.skyname == "empsky_overcast1"
+        assert controller.state.textures.atmosphere is None
+        assert controller.state.skybox is None
         assert controller.state.textures.preset_key == "alpine_snow"
         assert not controller.terrain_generation_pending
 
-        # Unchecking 'Apply matching sky & light' keeps existing alpine sky/light while swapping textures
-        assert panel.apply_preset_by_key("arid_sand_rock", apply_sky_light=False) is True
+        assert panel.apply_preset_by_key("arid_sand_rock") is True
         assert controller.state.textures.slots.main_material == "common/terrain/blend_sand02a_rock01a"
-        assert controller.state.textures.atmosphere.skyname == "empsky_overcast1"
+        assert controller.state.textures.atmosphere is None
 
         # Undo restores alpine_snow in one step; second Undo restores None
         controller.undo()
@@ -108,13 +108,14 @@ def test_textures_panel_biome_presets_look_sliders_and_sky_coupling(qapp, tmp_pa
         controller.redo()
         assert controller.state.textures is not None
 
-        # All procedural Look sliders + Road tracks controls update state without invalidating terrain
+        # All 4 Auto-Blend sliders update state without invalidating terrain
         panel.slope_threshold_slider.setValue(30)
         panel.altitude_blend_slider.setValue(60)
         panel.ground_noise_slider.setValue(45)
         panel.route_wear_slider.setValue(150)
-        panel.track_mode_combo.setCurrentIndex(panel.track_mode_combo.findData("main"))
-        panel.track_width_slider.setValue(55)
+        # Road tracks & Road overlay width live in RouteTrackOptionsWidget (Routes context bar)
+        route_tracks.track_mode_combo.setCurrentIndex(route_tracks.track_mode_combo.findData("main"))
+        route_tracks.track_width_slider.setValue(55)
         look = controller.state.textures.look
         assert look.slope_threshold_degrees == 30.0
         assert look.altitude_blend_strength == pytest.approx(0.60)
@@ -122,10 +123,10 @@ def test_textures_panel_biome_presets_look_sliders_and_sky_coupling(qapp, tmp_pa
         assert look.route_base_wear == pytest.approx(1.50)
         assert look.track_overlay_mode == "main"
         assert look.track_width_scale == pytest.approx(0.55)
-        assert panel.track_width_slider.isEnabled() is True
-        panel.track_mode_combo.setCurrentIndex(panel.track_mode_combo.findData("none"))
+        assert route_tracks.track_width_slider.isEnabled() is True
+        route_tracks.track_mode_combo.setCurrentIndex(route_tracks.track_mode_combo.findData("none"))
         assert controller.state.textures.look.track_overlay_mode == "none"
-        assert panel.track_width_slider.isEnabled() is False
+        assert route_tracks.track_width_slider.isEnabled() is False
         assert not controller.terrain_generation_pending
 
         # Expert seamless repeat control updates state cleanly
@@ -133,6 +134,7 @@ def test_textures_panel_biome_presets_look_sliders_and_sky_coupling(qapp, tmp_pa
         panel.seamless_repeat_spin.setValue(768.0)
         assert controller.state.textures.slots.seamless_repeat_hu == 768.0
     finally:
+        route_tracks.close()
         panel.close()
 
 

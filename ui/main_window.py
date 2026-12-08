@@ -360,7 +360,6 @@ class MainWindow(QMainWindow):
             parent=self,
         )
         self.textures_panel.batch_requested.connect(self._open_batch_textures_dialog)
-        self.textures_panel.paint_tool_requested.connect(self._open_texture_paint_tool)
         self.textures_panel.message.connect(self.statusBar().showMessage)
 
         self.active_tool_banner = ActiveToolBanner(self)
@@ -919,17 +918,6 @@ class MainWindow(QMainWindow):
             self._sync_viewport_3d_scene()
         self.textures_panel.refresh_catalog()
         self._request_appearance()
-
-    def _open_texture_paint_tool(self) -> None:
-        if self.session.is_vmf_overlay_mode:
-            return
-        self.map_editor.set_tool(EditorTool.TEXTURE_PAINT)
-        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
-            self._viewport_3d.set_tool(EditorTool.TEXTURE_PAINT, emit=False)
-            self._viewport_3d.canvas.setFocus()
-        else:
-            self.map_editor.setFocus()
-        self._refresh_active_tool_banner()
 
     def _open_batch_textures_dialog(self) -> None:
         catalog, thumb_cache = self.textures_panel.catalog_and_cache()

@@ -259,18 +259,15 @@ def test_texture_paint_all_symmetry_modes_and_serialization_legacy_alias(tmp_pat
     assert loaded_legacy.textures.paint_strokes[0].mode is TexturePaintMode.CLIFF_ROCK
 
 
-def test_textures_panel_preserves_paint_strokes_and_emits_paint_tool(app):
+def test_textures_panel_preserves_paint_strokes_and_options_bar_handles_paint_reset(app):
     state = _canyon_state_with_terrain()
     stroke = TexturePaintStroke(TexturePaintMode.DIRT_GRAVEL, (Point2D(0.0, 0.0),), radius_hu=512.0, strength=0.8)
     state = replace(state, textures=TextureSettings(paint_strokes=(stroke,)))
     controller = ProjectController(state)
 
     panel = TexturesPanel(controller)
-    triggered = []
-    panel.paint_tool_requested.connect(lambda: triggered.append(True))
-    panel.open_paint_brush_button.click()
-    assert triggered == [True]
-    assert "1 stroke" in panel._paint_count_label.text()
+    assert not hasattr(panel, "open_paint_brush_button")
+    assert not hasattr(panel, "paint_tool_requested")
 
     # Changing a texture blend slider must preserve paint_strokes
     panel.route_wear_slider.setValue(125)
@@ -278,7 +275,7 @@ def test_textures_panel_preserves_paint_strokes_and_emits_paint_tool(app):
     assert controller.state.textures is not None
     assert controller.state.textures.paint_strokes == (stroke,)
 
-    # 2D & 3D editor options bar sync for TEXTURE_PAINT
+    # 2D & 3D editor options bar sync for TEXTURE_PAINT and clear-paint reset
     editor = MapEditor(controller)
     vp = TerrainViewport3D(controller)
     editor.set_tool(EditorTool.TEXTURE_PAINT)
@@ -286,6 +283,12 @@ def test_textures_panel_preserves_paint_strokes_and_emits_paint_tool(app):
     vp.set_tool(EditorTool.TEXTURE_PAINT, emit=False)
     vp.tool_options_bar.sync_sculpt_options_from(editor.tool_options_bar)
     assert vp.tool_options_bar.texture_paint_mode is TexturePaintMode.DIRT_GRAVEL
+    assert editor.tool_options_bar.clear_paint_button.isEnabled() is True
+    editor.tool_options_bar.clear_paint_button.click()
+    assert controller.state.textures is None or controller.state.textures.paint_strokes == ()
+    controller.undo()
+    assert controller.state.textures is not None
+    assert controller.state.textures.paint_strokes == (stroke,)
 
 
 def test_texture_paint_reset_preserves_strokes_and_biome_labels(app):

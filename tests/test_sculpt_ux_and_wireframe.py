@@ -23,7 +23,7 @@ from core import (
 from ui.gl_scene_3d import TERRAIN_FRAG, VMF_MAT_FRAG, VMF_MAT_VERT
 from ui.map_layers import MapOverlayFlags
 from ui.project_controller import ProjectController
-from ui.textures_panel import TexturesPanel
+from ui.route_track_options import RouteTrackOptionsWidget
 from ui.viewport_3d import TerrainViewport3D as Viewport3DWidget
 
 
@@ -98,16 +98,16 @@ def test_wireframe_toggle_persists_to_settings(tmp_path) -> None:
         vp2.close()
 
 
-def test_textures_panel_displays_effective_road_overlay_width_in_hu() -> None:
+def test_route_track_options_displays_effective_road_overlay_width_in_hu() -> None:
     _app()
     state, _terrain = _sample_state()
-    panel = TexturesPanel(ProjectController(state))
+    widget = RouteTrackOptionsWidget(controller=ProjectController(state))
     try:
-        panel.track_width_slider.setValue(50)
-        assert "192 HU" in panel.track_width_value.text()
-        assert "50%" in panel.track_width_value.text()
+        widget.track_width_slider.setValue(50)
+        assert "192 HU" in widget.track_width_value.text()
+        assert "50%" in widget.track_width_value.text()
     finally:
-        panel.close()
+        widget.close()
 
 
 def test_incremental_sculpt_matches_full_stroke_on_raise() -> None:
