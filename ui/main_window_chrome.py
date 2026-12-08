@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core import SymmetryFixOptions, SymmetryMode, format_symmetry_report
+from core import MapZoneKind, SymmetryFixOptions, SymmetryMode, format_symmetry_report, map_zone_spec
 
 from .branding import mapire_pixmap, ui_icon
 from .map_overlay import TOOL_INFO
@@ -317,14 +317,36 @@ def format_vmf_overlay_tool_banner_html(
         z_label = "Full Height" if tool_options_bar.walkability_vmf_full_height else "Roof → Sky"
         if tool_options_bar.walkability_brush_mode == "unblock":
             return (
-                f"<b>VMF Block Zones (Unblock -):</b> Click any pink/red Mapire clip box to remove it "
+                f"<b>VMF Zones (Unblock -):</b> Click any Mapire zone box/polygon to remove it "
                 f"(radius {tool_options_bar.walkability_radius_hu:.0f} · <b>[ / ]</b> size · <b>Ctrl+Z</b> undo)."
             )
-        return (
-            f"<b>VMF Block Zones ({z_label}, tools/toolsclip):</b> Left-drag a box (or click) over any "
-            "building, roof, or street to make it unwalkable without raising terrain · "
-            "<b>Roof → Sky</b> keeps rooms below walkable · <b>Ctrl+Z</b> undo."
-        )
+        zone_kind = getattr(tool_options_bar, "walkability_zone_kind", MapZoneKind.CLIP_ALL)
+        spec = map_zone_spec(zone_kind)
+        target_name = spec.brush_material if spec.is_world_clip else (spec.classname or spec.brush_material)
+        draw_shape = str(getattr(tool_options_bar, "walkability_draw_shape", "box") or "box")
+        is_poly = draw_shape == "polygon"
+        shape_label = "Poly" if is_poly else "Box"
+        meta_parts = [
+            html_lib.escape(spec.label),
+            f"<code>{html_lib.escape(target_name)}</code>",
+            shape_label,
+            z_label,
+        ]
+        if spec.supports_team:
+            team = str(getattr(tool_options_bar, "walkability_zone_team", "ALL") or "ALL").upper()
+            if team != "ALL":
+                meta_parts.append(f"Team {html_lib.escape(team)}")
+        if spec.kind is MapZoneKind.TRIGGER_HURT:
+            dmg = int(getattr(tool_options_bar, "walkability_zone_damage", 200))
+            meta_parts.append(f"{dmg} DMG")
+        if is_poly:
+            action = (
+                "Click polygon vertices (<b>Enter / Double-click</b> finish · "
+                "<b>Right-click</b> undo vertex · <b>Esc</b> cancel)"
+            )
+        else:
+            action = "Left-drag a box (or click) over any building, roof, or lane"
+        return f"<b>VMF Zones ({' · '.join(meta_parts)}):</b> {action} · <b>Ctrl+Z</b> undo."
     if tool is EditorTool.BUILD_PLOT:
         return "<b>VMF Build Plot:</b> Click on VMF displacements to flatten a smooth circular build pad at ground height."
     if tool is EditorTool.BE_BASE:
@@ -339,7 +361,7 @@ def format_vmf_overlay_tool_banner_html(
             "<b>Double-click / Enter</b> to finish road overlay &amp; blend path · <b>Esc</b> cancel."
         )
     if tool is EditorTool.PROP:
-        return "<b>VMF Overlay · Place Prop/Entity (G):</b> Click in 2D or 3D to place the selected Empires asset (ground-snapped)."
+        return "<b>VMF Overlay · Place Prop/Entity (O):</b> Click in 2D or 3D to place the selected Empires asset (ground-snapped)."
     if tool is EditorTool.DELETE:
         return "<b>VMF Overlay · Delete (X):</b> Click a prop/entity to non-destructively hide/remove it (Ctrl+Z undoes)."
     if is_3d:

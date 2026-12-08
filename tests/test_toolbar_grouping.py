@@ -480,3 +480,112 @@ def test_vmf_overlay_and_simple_mode_gating_block_invalid_submodes(app: QApplica
         win.project_controller._saved_state = win.project_controller.document_state
         win._confirm_discard_if_dirty = lambda: True
         win.close()
+
+
+def test_vmf_overlay_tool_hints_and_f1_controls_guide(app) -> None:
+    """Verify dynamic VMF zone hints, Place Prop (O) fix, and updated F1 guide content."""
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QLabel
+
+    from core import MapZoneKind
+    from ui.main_window_chrome import format_vmf_overlay_tool_banner_html
+    from ui.map_overlay import ControlsGuideDialog
+
+    dummy_bv = SimpleNamespace(current_spec=SimpleNamespace(display_title="Barracks", length_hu=256.0, width_hu=256.0))
+
+    # 1) Place Prop hint uses (O), never legacy (G)
+    prop_html = format_vmf_overlay_tool_banner_html(
+        EditorTool.PROP,
+        is_3d=False,
+        tool_options_bar=SimpleNamespace(),
+        building_visualizer_state=dummy_bv,
+    )
+    assert "(O)" in prop_html
+    assert "(G)" not in prop_html
+
+    # 2) Dynamic VMF Zones banner reflects zone type, material/entity, Box/Poly, height, team, and damage
+    bar_clip_box = SimpleNamespace(
+        walkability_vmf_full_height=False,
+        walkability_brush_mode="block",
+        walkability_zone_kind=MapZoneKind.PLAYER_CLIP,
+        walkability_draw_shape="box",
+        walkability_zone_team="ALL",
+        walkability_zone_damage=200,
+        walkability_radius_hu=512.0,
+    )
+    html_clip = format_vmf_overlay_tool_banner_html(
+        EditorTool.WALKABILITY_ZONE,
+        is_3d=False,
+        tool_options_bar=bar_clip_box,
+        building_visualizer_state=dummy_bv,
+    )
+    assert "Player Clip (Infantry)" in html_clip
+    assert "tools/toolsplayerclip" in html_clip
+    assert "Box" in html_clip
+    assert "Roof → Sky" in html_clip
+
+    bar_bot_poly = SimpleNamespace(
+        walkability_vmf_full_height=True,
+        walkability_brush_mode="block",
+        walkability_zone_kind=MapZoneKind.NAV_AVOID,
+        walkability_draw_shape="polygon",
+        walkability_zone_team="BE",
+        walkability_zone_damage=200,
+        walkability_radius_hu=512.0,
+    )
+    html_bot = format_vmf_overlay_tool_banner_html(
+        EditorTool.WALKABILITY_ZONE,
+        is_3d=True,
+        tool_options_bar=bar_bot_poly,
+        building_visualizer_state=dummy_bv,
+    )
+    assert "Bot Avoid" in html_bot
+    assert "func_nav_avoid" in html_bot
+    assert "Poly" in html_bot
+    assert "Full Height" in html_bot
+    assert "Team BE" in html_bot
+    assert "polygon vertices" in html_bot
+
+    bar_hurt = SimpleNamespace(
+        walkability_vmf_full_height=False,
+        walkability_brush_mode="block",
+        walkability_zone_kind=MapZoneKind.TRIGGER_HURT,
+        walkability_draw_shape="box",
+        walkability_zone_team="NF",
+        walkability_zone_damage=500,
+        walkability_radius_hu=512.0,
+    )
+    html_hurt = format_vmf_overlay_tool_banner_html(
+        EditorTool.WALKABILITY_ZONE,
+        is_3d=False,
+        tool_options_bar=bar_hurt,
+        building_visualizer_state=dummy_bv,
+    )
+    assert "trigger_hurt" in html_hurt
+    assert "500 DMG" in html_hurt
+    assert "Team NF" in html_hurt
+
+    # 3) F1 Controls & Tools Guide documents current 2.1.0 workflow and controls
+    guide = ControlsGuideDialog()
+    try:
+        full_text = "\n".join(lbl.text() for lbl in guide.findChildren(QLabel))
+        for expected_snippet in (
+            "8-group",
+            "13 Empires",
+            "emp_comm_restrict",
+            "func_nav_avoid",
+            "func_nav_blocker",
+            "Poly",
+            "F5",
+            "Shift+F5",
+            "Ctrl+M",
+            "1×–8×",
+            "1×–16×",
+            "Middle double-click",
+            "CV only",
+            "Reset Buildings",
+        ):
+            assert expected_snippet in full_text, f"Missing expected F1 guide snippet: {expected_snippet!r}"
+    finally:
+        guide.close()
+

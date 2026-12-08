@@ -35,6 +35,7 @@ from core import SymmetryFixOptions, SymmetryStrategy
 
 from .branding import ui_icon
 from .map_layers import MapOverlayFlags, SNAP_STEPS_HU, SymmetryMode
+from .tool_groups import TOOL_GROUPS
 from .tool_options_bar import MapToolOptionsBar, texture_paint_labels_for_style
 from .tool_rail import MapToolPalette
 from .tool_submode_bar import tool_icon
@@ -793,28 +794,37 @@ class ControlsGuideDialog(QDialog):
             lbl.setObjectName("sectionTitle")
             return lbl
 
-        layout.addWidget(_section("1. Basic Workflow"))
+        layout.addWidget(_section("1. Basic Workflow & 8-Group Tool Rail"))
+        group_names = " · ".join(
+            f"<b>{g.label.replace('&', '&amp;')}</b> ({g.shortcut})" for g in TOOL_GROUPS
+        )
         workflow = QLabel(
-            "1. <b>Layout:</b> Place <b>BE Base</b>, <b>NF Base</b>, <b>Resources</b> and draw <b>Routes</b> between them.<br>"
+            "1. <b>Layout:</b> Place <b>BE/NF Bases</b> (<b>B/N</b> — click a base to switch <b>Full / CV only / Empty</b> "
+            "or drag/rotate/delete Command Vehicle, Barracks &amp; Refinery individually), <b>Resources</b> (<b>R</b>), "
+            "<b>Build Plots</b> (<b>P</b>) and <b>Routes</b> (<b>M/S/C</b>).<br>"
             "2. <b>Generate Terrain:</b> Pick a landscape on the right and click <b>Generate Terrain</b>.<br>"
             "3. <b>Refine in 2D or 3D:</b> Switch between <b>Layout</b> (1), <b>Terrain</b> (2), <b>Topo</b> (3) and <b>3D</b> (4). "
-            "Use <b>Sculpt</b> (including <b>Plateau</b> for land or water), <b>Block Zones</b>, <b>Build Plot</b>, <b>Place Prop</b> and <b>Measure</b>.<br>"
-            "4. <b>Check &amp; Build:</b> Open <b>Map check</b>, then click <b>Export map for Empires…</b> or <b>Compile &amp; light map…</b>",
+            "Use the <b>8-group left rail</b> (expandable inline sub-modes / icon-rail flyout): "
+            f"{group_names}.<br>"
+            "4. <b>Test &amp; Build:</b> Playtest live in 3D (<b>F5</b> Walk / <b>Shift+F5</b> Drive), check <b>Build Check</b> (<b>H</b>), "
+            "then export or compile for Empires.",
             body,
         )
         workflow.setWordWrap(True)
         layout.addWidget(workflow)
 
-        layout.addWidget(_section("2. Mouse & Camera Controls"))
+        layout.addWidget(_section("2. Mouse, Camera, Playtest & Minimap Controls"))
         cam_grid = QGridLayout()
         cam_grid.setHorizontalSpacing(14)
         cam_grid.setVerticalSpacing(5)
         for row, (where, action) in enumerate((
-            ("2D Map", "<b>Right-drag</b> or <b>Middle-drag</b> pan &nbsp;·&nbsp; <b>Wheel</b> zoom &nbsp;·&nbsp; <b>F</b> fit whole map"),
+            ("2D Map", "<b>Wheel</b> zoom (1×–16×) &nbsp;·&nbsp; <b>Right-drag</b> or <b>Middle-drag</b> pan &nbsp;·&nbsp; <b>Middle double-click</b> reset zoom &nbsp;·&nbsp; <b>F</b> fit/focus map"),
+            ("Minimap (Ctrl+M)", "Toggle pinned/detachable Minimap Panel &nbsp;·&nbsp; <b>Wheel / + / −</b> zoom (1×–8×) &nbsp;·&nbsp; <b>Drag</b> pan &nbsp;·&nbsp; <b>Click</b> jump &nbsp;·&nbsp; <b>Middle double-click</b> reset"),
             ("3D Camera (Select)", "<b>Left-drag ground</b> orbit &nbsp;·&nbsp; <b>Right-drag</b> look + <b>WASD / Q / E</b> fly (<b>Shift</b> fast) &nbsp;·&nbsp; <b>Wheel</b> zoom"),
-            ("3D Camera (Any Tool)", "<b>Alt + Left-drag</b> orbit &nbsp;·&nbsp; <b>Middle-drag</b> pan &nbsp;·&nbsp; <b>Right-drag + WASD</b> fly"),
-            ("3D Views & Keys", "<b>G</b> ground/tank eye height &nbsp;·&nbsp; <b>F</b> overview &nbsp;·&nbsp; <b>1 / 2 / 3 / 4</b> Layout / Terrain / Topo / 3D"),
-            ("Editing Shortcuts", "<b>Esc</b> cancel action / back to Select &nbsp;·&nbsp; <b>Del / Backspace / X</b> delete selected object &nbsp;·&nbsp; <b>[ / ]</b> brush/bend size or rotate prop ±15° &nbsp;·&nbsp; <b>Ctrl+Z / Ctrl+Y</b> Undo / Redo"),
+            ("3D Camera (Any Tool)", "<b>Alt + Left-drag</b> orbit &nbsp;·&nbsp; <b>Middle-drag</b> pan &nbsp;·&nbsp; <b>Right-drag + WASD</b> fly &nbsp;·&nbsp; <b>G</b> ground/tank eye &nbsp;·&nbsp; <b>F</b> overview &nbsp;·&nbsp; <b>1–4</b> views"),
+            ("3D Playtest", "<b>F5</b> Walk Infantry (64 HU eye, <b>WASD / Space / Ctrl</b>) &nbsp;·&nbsp; <b>Shift+F5</b> Drive Empires Vehicle (<b>Wheel / C</b> 1st/3rd person, <b>[ / ]</b> cycle vehicles) &nbsp;·&nbsp; <b>Esc</b> Editor"),
+            ("Starter Buildings / CV", "Select any BE/NF Base or starter building (<b>V</b> or <b>B/N</b>) to toggle <b>Full / CV only / Empty</b>, move/rotate/delete CV, Barracks &amp; Refinery, or click <b>Reset Buildings</b>"),
+            ("Editing Shortcuts", "<b>Esc</b> cancel / Select &nbsp;·&nbsp; <b>Del / Backspace / X</b> delete selected &nbsp;·&nbsp; <b>[ / ]</b> brush/bend size or rotate ±15° &nbsp;·&nbsp; <b>Ctrl+Z / Ctrl+Y</b> Undo / Redo &nbsp;·&nbsp; <b>Ctrl+Shift+M</b> Fix Symmetry"),
         )):
             k_lbl = QLabel(f"<b>{where}</b>", body)
             v_lbl = QLabel(action, body)
@@ -824,7 +834,19 @@ class ControlsGuideDialog(QDialog):
         cam_grid.setColumnStretch(1, 1)
         layout.addLayout(cam_grid)
 
-        layout.addWidget(_section("3. Map Tools"))
+        layout.addWidget(_section("3. Map Tools & 13 Empires / Bot Zones (Z)"))
+        zones_note = QLabel(
+            "<b>Zones (Z) — Box, Concave Polygon &amp; Brush:</b> Supports all <b>13 Empires 2.39 &amp; Bot zone types</b> — "
+            "<b>World Clips</b> (<code>toolsclip</code>, <code>toolsplayerclip</code>, <code>toolsblockbullets</code>), "
+            "<b>Empires Brush Entities</b> (<code>emp_comm_restrict</code>, <code>emp_eng_restrict</code>, <code>emp_mine_restrict</code>, "
+            "<code>emp_infantry_restrict</code>, <code>trigger_hurt</code>, <code>emp_vehicle_repair_brush</code>, <code>emp_vehicle_spawn_brush</code>) "
+            "and <b>Bot Navigation</b> (<code>func_nav_avoid</code>, <code>func_nav_prefer</code>, <code>func_nav_blocker</code>). "
+            "In <b>Poly</b> mode: click vertices, <b>Enter / Double-click</b> finish, <b>Right-click</b> undo vertex. "
+            "In VMF Overlay mode: toggle <b>Roof → Sky</b> vs <b>Full Height</b>.",
+            body,
+        )
+        zones_note.setWordWrap(True)
+        layout.addWidget(zones_note)
         tools_grid = QGridLayout()
         tools_grid.setHorizontalSpacing(10)
         tools_grid.setVerticalSpacing(6)
