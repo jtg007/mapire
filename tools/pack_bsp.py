@@ -28,7 +28,7 @@ from source.game_paths import find_empires_game_dir  # noqa: E402
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("bsp", type=Path)
-    parser.add_argument("--game", type=Path, help="client game directory (…/Empires/empires); default: auto-detect")
+    parser.add_argument("--game", type=Path, help="client game directory (.../Empires/empires); default: auto-detect")
     parser.add_argument("--search", type=Path, action="append", default=[],
                         help="extra folder in game layout (materials/, models/, resource/) searched first")
     parser.add_argument("--map-name", help="minimap name (materials/maps/<name>.vmt); default: BSP stem")

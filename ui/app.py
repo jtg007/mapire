@@ -84,7 +84,7 @@ def _run_smoke_check() -> int:
 def _parse_cli_args(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
     parser = argparse.ArgumentParser(
         prog="mapire",
-        description="Mapire — Empires Source Engine procedural map generator & non-destructive VMF editor",
+        description="Mapire -- Empires Source Engine procedural map generator & non-destructive VMF editor",
         add_help=True,
     )
     parser.add_argument(
@@ -120,7 +120,20 @@ def _open_startup_file(window: MainWindow, raw_path: str) -> None:
         window.open_project_file(target)
 
 
+def _configure_stdio_streams() -> None:
+    """Guard stdout/stderr against cp1252 UnicodeEncodeError on Windows consoles."""
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_stdio_streams()
     cli_argv = sys.argv[1:] if argv is None else list(argv)
     args, qt_args = _parse_cli_args(cli_argv)
 

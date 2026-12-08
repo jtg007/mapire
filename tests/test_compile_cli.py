@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -148,15 +149,20 @@ def _install_mock_compiler_runner(
 
 
 def test_python_module_help_exits_cleanly() -> None:
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "cp1252"
     proc = subprocess.run(
         [sys.executable, "-B", "-m", "source.compiler", "--help"],
         cwd=REPO_ROOT,
+        env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
         check=False,
     )
     assert proc.returncode == 0
+    assert proc.stdout is not None
+    assert proc.stdout.isascii(), "CLI --help output must stay 7-bit ASCII for Windows cp1252 safety"
     for expected in ("--profile", "--vbsp-only", "--baseline-vmf", "--copy-to-game", "--output", "--json"):
         assert expected in proc.stdout
 

@@ -41,6 +41,7 @@ from .tool_rail import MapToolPalette
 from .tool_submode_bar import tool_icon
 from .tools import EditorTool
 from .viewport_header_style import (
+    HEADER_GROUP_SPACING,
     HEADER_SEGMENT_INNER_HEIGHT,
     HEADER_SPACING,
     StudioDropdownButton,
@@ -495,7 +496,7 @@ class FixSymmetryMenuButton(QToolButton):
         painter = QPainter(self)
         paint_header_chevron(
             painter,
-            cx=float(self.width()) - 8.5,
+            cx=float(self.width()) - 7.5,
             cy=float(self.height()) * 0.5,
             enabled=self.isEnabled(),
             hovered=self.underMouse() or self.isDown(),
@@ -512,7 +513,7 @@ class MapLayersBar(_FloatingFrame):
     snap_changed = Signal(float)
 
     _SYMMETRY_ORDER = (
-        (SymmetryMode.OFF, "Sym: Off", "No automatic symmetry."),
+        (SymmetryMode.OFF, "Sym", "No automatic symmetry."),
         (SymmetryMode.POINT_180, "Sym: 180°", "Point symmetry (180° rotation) – standard for balanced Empires maps."),
         (SymmetryMode.MIRROR_X, "Sym: ↔ X", "Left-right mirror symmetry across the X = 0 axis."),
         (SymmetryMode.MIRROR_Y, "Sym: ↕ Y", "North-south mirror symmetry across the Y = 0 axis."),
@@ -525,9 +526,10 @@ class MapLayersBar(_FloatingFrame):
         self._flags = MapOverlayFlags()
         self._symmetry = SymmetryMode.OFF
         self._snap_hu = 0.0
+        self._vmf_mode = False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0 if docked else 4, 0 if docked else 3, 0 if docked else 4, 0 if docked else 3)
-        layout.setSpacing(HEADER_SPACING)
+        layout.setSpacing(HEADER_GROUP_SPACING)
 
         self.overlays_menu = QMenu(self)
         self.layer_buttons: dict[str, QToolButton] = {}
@@ -554,19 +556,20 @@ class MapLayersBar(_FloatingFrame):
             self.layer_buttons[key] = btn
 
         self.overlays_button = StudioDropdownButton(self)
-        self.overlays_button.setIcon(ui_icon("layers", 14))
-        self.overlays_button.setIconSize(QSize(14, 14))
+        self.overlays_button.setIcon(ui_icon("layers", 12))
+        self.overlays_button.setIconSize(QSize(12, 12))
         self.overlays_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.overlays_button.setMenu(self.overlays_menu)
         self.overlays_button.setToolTip("Show or hide map overlays and terrain analysis heatmaps.")
         layout.addWidget(self.overlays_button)
-        layout.addWidget(create_header_divider(self))
+        self._sym_divider = create_header_divider(self)
+        layout.addWidget(self._sym_divider)
 
         self.symmetry_button = QToolButton(self)
         self.symmetry_button.setObjectName("mapLayerButton")
         self.symmetry_button.setCheckable(True)
         self.symmetry_button.setChecked(False)
-        self.symmetry_button.setText("Sym: Off")
+        self.symmetry_button.setText("Sym")
         self.symmetry_button.setToolTip("Click to cycle symmetry mode (Off → 180° Point → Mirror X → Mirror Y).")
         apply_header_control_height(self.symmetry_button)
         self.symmetry_button.clicked.connect(self._cycle_symmetry)
@@ -580,7 +583,7 @@ class MapLayersBar(_FloatingFrame):
         self.snap_button.setObjectName("mapLayerButton")
         self.snap_button.setCheckable(True)
         self.snap_button.setChecked(False)
-        self.snap_button.setText("Snap: Off")
+        self.snap_button.setText("Snap")
         self.snap_button.setToolTip("Grid snap when placing or moving props, resources, bases & plots (Off / 64 / 128 / 256 / 512 HU).")
         apply_header_control_height(self.snap_button)
         self.snap_button.clicked.connect(self._cycle_snap)
@@ -613,7 +616,8 @@ class MapLayersBar(_FloatingFrame):
     def set_vmf_mode(self, is_vmf: bool) -> None:
         """Hide procedural Fix Symmetry button while viewing an external VMF scene."""
 
-        self.fix_symmetry_button.setVisible(not is_vmf)
+        self._vmf_mode = bool(is_vmf)
+        self.fix_symmetry_button.setVisible(not self._vmf_mode)
         self.adjustSize()
 
     def set_symmetry_status_provider(self, provider: Callable[[SymmetryMode], str] | None) -> None:
@@ -643,7 +647,7 @@ class MapLayersBar(_FloatingFrame):
     def set_snap_grid(self, grid_hu: float) -> None:
         self._snap_hu = float(grid_hu)
         self.snap_button.blockSignals(True)
-        self.snap_button.setText("Snap: Off" if self._snap_hu <= 0.0 else f"Snap: {self._snap_hu:.0f}")
+        self.snap_button.setText("Snap" if self._snap_hu <= 0.0 else f"Snap: {self._snap_hu:.0f}")
         self.snap_button.setChecked(self._snap_hu > 0.0)
         self.snap_button.blockSignals(False)
         self.adjustSize()

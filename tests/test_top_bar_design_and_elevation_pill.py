@@ -306,4 +306,124 @@ def test_uniform_28px_header_controls_zero_jump_between_2d_and_3d_and_vector_che
     finally:
         win._confirm_discard_if_dirty = lambda: True
         win.close()
+        win.deleteLater()
+        app.processEvents()
+
+
+def test_apply_theme_is_truly_idempotent_and_respects_force(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    apply_theme(app)
+    calls: list[str] = []
+    orig_set_style = app.setStyle
+    orig_set_palette = app.setPalette
+    orig_set_qss = app.setStyleSheet
+
+    def _track_style(arg):
+        calls.append("style")
+        return orig_set_style(arg)
+
+    def _track_palette(arg):
+        calls.append("palette")
+        return orig_set_palette(arg)
+
+    def _track_qss(arg):
+        calls.append("qss")
+        return orig_set_qss(arg)
+
+    monkeypatch.setattr(app, "setStyle", _track_style)
+    monkeypatch.setattr(app, "setPalette", _track_palette)
+    monkeypatch.setattr(app, "setStyleSheet", _track_qss)
+
+    # Repeated idempotent call skips redundant Fusion/palette/QSS repolish
+    apply_theme(app)
+    assert calls == []
+
+    # force=True bypasses the guard and reapplies all three
+    apply_theme(app, force=True)
+    assert calls == ["style", "palette", "qss"]
+
+    # External stylesheet drift is detected automatically even with force=False
+    calls.clear()
+    orig_set_qss("")
+    apply_theme(app)
+    assert calls == ["style", "palette", "qss"]
+    assert app.styleSheet() == STYLE_SHEET
+
+
+def test_wide_font_header_preserves_zero_jump_and_unclipped_overflow_at_1440x860(
+    app: QApplication,
+) -> None:
+    """Windows-equivalent wide font metrics (view_switch >= 390 px at 1440x860) never squeeze view_switch."""
+
+    wide_qss = (
+        STYLE_SHEET
+        + "\nQToolButton#mapSegmentButton, QToolButton#mapLayerButton, QToolButton#mapLayerSplitButton "
+        "{ font-size: 16.5pt; }\n"
+    )
+    app.setStyleSheet(wide_qss)
+    state = new_project_state()
+    terrain = generate_terrain(state, grid_width=33, grid_height=33)
+    ctrl = ProjectController(state)
+    ctrl.replace_terrain(terrain)
+    win = MainWindow(ctrl, settings=None)
+    win.resize(1440, 860)
+    win.show()
+    app.processEvents()
+    try:
+        me = win.map_editor
+        me.set_view_mode(VIEW_TERRAIN, user=False)
+        app.processEvents()
+
+        geo_2d_switch = me.view_switch.geometry()
+        geo_2d_fit = me.view_switch.fit_button.geometry()
+        geo_2d_3d_btn = me.view_switch.buttons[VIEW_3D].geometry()
+        assert geo_2d_switch.width() >= 390
+        assert geo_2d_switch.width() >= me.view_switch.sizeHint().width()
+
+        me.view_switch.buttons[VIEW_3D].click()
+        app.processEvents()
+        vp = win.viewport_3d
+        assert vp is not None and vp.isVisible()
+
+        geo_3d_switch = vp.view_switch.geometry()
+        geo_3d_fit = vp.view_switch.fit_button.geometry()
+        geo_3d_3d_btn = vp.view_switch.buttons[VIEW_3D].geometry()
+
+        # Zero-pixel jump between 2D and 3D even under wide Windows-equivalent font metrics
+        assert geo_3d_switch == geo_2d_switch
+        assert geo_3d_fit == geo_2d_fit
+        assert geo_3d_3d_btn == geo_2d_3d_btn
+        assert geo_3d_switch.width() >= vp.view_switch.sizeHint().width()
+
+        # No visible 3D header control is crushed below its sizeHint, and overflow button is live
+        for ctrl_btn in (
+            vp.view_switch,
+            vp.in_game_button,
+            vp.overlays_button,
+            vp.symmetry_button,
+            vp.fix_symmetry_button,
+            vp.snap_button,
+            vp.playtest_bar.vehicle_button,
+        ):
+            if ctrl_btn.isVisibleTo(vp.header_bar):
+                assert ctrl_btn.width() >= ctrl_btn.sizeHint().width()
+        overflow_btn = vp._header_overflow.overflow_button
+        assert overflow_btn.isVisibleTo(vp.header_bar)
+        assert overflow_btn.height() == HEADER_CONTROL_HEIGHT
+        vp._header_overflow._rebuild_overflow_menu()
+        assert len(vp._header_overflow.overflow_menu.actions()) >= 1
+
+        # In wide 1920px layout at standard theme, all 3D controls expand back inline cleanly
+        apply_theme(app, force=True)
+        win.resize(1920, 860)
+        app.processEvents()
+        assert not vp._header_overflow.overflow_button.isVisibleTo(vp.header_bar)
+        assert vp.playtest_bar.vehicle_button.isVisibleTo(vp.header_bar)
+        assert vp.snap_button.isVisibleTo(vp.header_bar)
+    finally:
+        win._confirm_discard_if_dirty = lambda: True
+        win.close()
+        win.deleteLater()
+        apply_theme(app, force=True)
         app.processEvents()

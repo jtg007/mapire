@@ -39,8 +39,8 @@ from .camera_3d import OrbitFlyCamera
 from .map_overlay import add_popover_section
 from .mesh_3d import ColoredMesh
 from .viewport_header_style import (
+    HEADER_GROUP_SPACING,
     HEADER_SEGMENT_INNER_HEIGHT,
-    HEADER_SPACING,
     StudioDropdownButton,
     style_segment_group_frame,
 )
@@ -345,9 +345,10 @@ class PlaytestModeBar(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(HEADER_SPACING)
+        layout.setSpacing(HEADER_GROUP_SPACING)
 
         seg_frame = QFrame(self)
+        self.mode_segment_frame = seg_frame
         seg_layout = style_segment_group_frame(seg_frame)
 
         self._buttons: dict[PlaytestMode, QToolButton] = {}

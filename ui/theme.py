@@ -1017,12 +1017,29 @@ def dark_palette() -> QPalette:
     return palette
 
 
-def apply_theme(app: QApplication) -> None:
-    """Apply the Mapire Terrain Forge dark theme to ``app`` (idempotent)."""
+_THEME_APPLIED_PROPERTY = "_mapire_theme_applied"
 
+
+def apply_theme(app: QApplication, *, force: bool = False) -> None:
+    """Apply the Mapire Terrain Forge dark theme to ``app`` (idempotent).
+
+    Skips redundant ``setStyle`` / ``setPalette`` / ``setStyleSheet`` calls when
+    the exact stylesheet and Fusion style are already active on ``app`` unless
+    ``force=True`` is requested.
+    """
+
+    if not force and bool(app.property(_THEME_APPLIED_PROPERTY)):
+        style = app.style()
+        if (
+            style is not None
+            and style.objectName().casefold() in ("", "fusion")
+            and app.styleSheet() == STYLE_SHEET
+        ):
+            return
     app.setStyle("Fusion")
     app.setPalette(dark_palette())
     app.setStyleSheet(STYLE_SHEET)
+    app.setProperty(_THEME_APPLIED_PROPERTY, True)
 
 
 __all__ = [

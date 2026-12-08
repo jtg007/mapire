@@ -16,12 +16,17 @@ Contains zero ``source.*`` or ``tools.*`` imports and performs zero disk I/O.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, Qt, Signal
+from dataclasses import dataclass
+from typing import Callable
+
+from PySide6.QtCore import QEvent, QObject, QPoint, QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
     QHBoxLayout,
+    QLayout,
+    QMenu,
     QSizePolicy,
     QToolButton,
     QWidget,
@@ -35,7 +40,8 @@ HEADER_BAR_HEIGHT = 36
 HEADER_CONTROL_HEIGHT = 28
 HEADER_SEGMENT_INNER_HEIGHT = 24  # 28 px outer group - 2×1 px border - 2×1 px vertical margin
 HEADER_MARGINS = (8, 0, 8, 0)
-HEADER_SPACING = 5
+HEADER_SPACING = 4
+HEADER_GROUP_SPACING = 3
 HEADER_DIVIDER_HEIGHT = 18
 HEADER_RADIUS = 4
 HEADER_SEGMENT_RADIUS = 3
@@ -111,12 +117,20 @@ def paint_header_chevron(
     painter.restore()
 
 
+class ViewportHeaderBar(QFrame):
+    """Docked 36 px viewport header whose minimum width never pushes parent splitters."""
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API name
+        return QSize(0, HEADER_BAR_HEIGHT)
+
+
 def configure_viewport_header_bar(header_bar: QFrame) -> QHBoxLayout:
     """Configure a docked 2D or 3D viewport header bar with identical height, margins & spacing."""
 
     header_bar.setObjectName("viewportHeader")
     header_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     header_bar.setFixedHeight(HEADER_BAR_HEIGHT)
+    header_bar.setMinimumWidth(0)
     layout = QHBoxLayout(header_bar)
     layout.setContentsMargins(*HEADER_MARGINS)
     layout.setSpacing(HEADER_SPACING)
@@ -167,12 +181,324 @@ class StudioDropdownButton(QToolButton):
         painter = QPainter(self)
         paint_header_chevron(
             painter,
-            cx=float(self.width()) - 9.5,
+            cx=float(self.width()) - 8.0,
             cy=float(self.height()) * 0.5,
             enabled=self.isEnabled(),
             hovered=self.underMouse() or self.isDown(),
         )
         painter.end()
+
+
+class StudioOverflowButton(QToolButton):
+    """Compact 28×28 px header overflow button painted with three crisp vector dots."""
+
+    def __init__(self, parent: QWidget | None = None, *, height: int = HEADER_CONTROL_HEIGHT) -> None:
+        super().__init__(parent)
+        self.setObjectName("mapLayerButton")
+        self.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFixedSize(int(height), int(height))
+        self.setToolTip("More viewport controls")
+
+    def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        super().paintEvent(event)
+        color = QColor(
+            CHEVRON_INK_DISABLED
+            if not self.isEnabled()
+            else (CHEVRON_INK_HOVER if (self.underMouse() or self.isDown()) else CHEVRON_INK)
+        )
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(color)
+        cy = float(self.height()) * 0.5
+        cx = float(self.width()) * 0.5
+        for dx in (-4.8, 0.0, 4.8):
+            painter.drawEllipse(QPointF(cx + dx, cy), 1.35, 1.35)
+        painter.end()
+
+
+@dataclass(frozen=True)
+class HeaderOverflowEntry:
+    """Collapsible header control managed by :class:`ViewportHeaderOverflowController`."""
+
+    widget: QWidget
+    priority: int | Callable[[], int]
+    should_show: Callable[[], bool] = lambda: True
+    populate_menu: Callable[[QMenu, QToolButton], None] | None = None
+
+
+def _default_populate_overflow_action(widget: QWidget, menu: QMenu, anchor: QToolButton) -> None:
+    if isinstance(widget, QToolButton):
+        sub = widget.menu()
+        if sub is not None and widget.popupMode() is QToolButton.ToolButtonPopupMode.InstantPopup:
+            act = menu.addAction(f"{widget.text()}...")
+            act.setEnabled(widget.isEnabled())
+            act.triggered.connect(lambda: sub.popup(anchor.mapToGlobal(QPoint(0, anchor.height()))))
+            return
+        if sub is not None and widget.popupMode() is QToolButton.ToolButtonPopupMode.MenuButtonPopup:
+            primary = menu.addAction(widget.text())
+            primary.setEnabled(widget.isEnabled())
+            primary.triggered.connect(widget.click)
+            more = menu.addAction(f"{widget.text()} Options...")
+            more.setEnabled(widget.isEnabled())
+            more.triggered.connect(lambda: sub.popup(anchor.mapToGlobal(QPoint(0, anchor.height()))))
+            return
+        act = menu.addAction(widget.text())
+        act.setEnabled(widget.isEnabled())
+        act.setCheckable(widget.isCheckable())
+        if widget.isCheckable():
+            act.setChecked(widget.isChecked())
+        act.triggered.connect(widget.click)
+
+
+class ViewportHeaderOverflowController(QObject):
+    """Keeps pinned header controls (``view_switch``) at 100% ``sizeHint`` width.
+
+    When a viewport header becomes narrower than the combined width of its controls
+    (for example at ``1440×860`` under wide OS/Windows fonts or in Expert mode),
+    lower-priority trailing controls are tucked cleanly into a 28 px ``⋯`` overflow
+    menu instead of letting Qt's ``QHBoxLayout`` squash ``view_switch`` or clip labels.
+    """
+
+    def __init__(
+        self,
+        header_bar: QFrame,
+        entries: tuple[HeaderOverflowEntry, ...],
+        *,
+        divider_groups: tuple[tuple[QWidget, tuple[QWidget, ...]], ...] = (),
+        container_groups: tuple[tuple[QWidget, tuple[QWidget, ...]], ...] = (),
+        overflow_parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(header_bar)
+        self._header_bar = header_bar
+        self._entries = entries
+        self._divider_groups = divider_groups
+        self._container_groups = container_groups
+        self._container_set = {header_bar, *(c for c, _ in container_groups)}
+        self._updating = False
+        self._tucked: tuple[HeaderOverflowEntry, ...] = ()
+
+        parent = overflow_parent if overflow_parent is not None else header_bar
+        self.overflow_button = StudioOverflowButton(parent)
+        self.overflow_menu = QMenu(self.overflow_button)
+        self.overflow_menu.aboutToShow.connect(self._rebuild_overflow_menu)
+        self.overflow_button.setMenu(self.overflow_menu)
+        self.overflow_button.setVisible(False)
+        target_layout = parent.layout()
+        if isinstance(target_layout, QHBoxLayout):
+            target_layout.addWidget(self.overflow_button)
+        header_bar.installEventFilter(self)
+
+    @property
+    def tucked_entries(self) -> tuple[HeaderOverflowEntry, ...]:
+        return self._tucked
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API name
+        if watched is self._header_bar and event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+            QEvent.Type.LayoutRequest,
+            QEvent.Type.FontChange,
+            QEvent.Type.StyleChange,
+        ):
+            self.relayout()
+        return super().eventFilter(watched, event)
+
+    def _entry_priority(self, entry: HeaderOverflowEntry) -> int:
+        return int(entry.priority()) if callable(entry.priority) else int(entry.priority)
+
+    def _sync_companions(self) -> None:
+        for divider, members in self._divider_groups:
+            divider.setVisible(any(not m.isHidden() for m in members))
+        for container, members in self._container_groups:
+            container.setVisible(any(not m.isHidden() for m in members))
+
+    def _widget_natural_width(self, widget: QWidget) -> int:
+        if widget.isHidden():
+            return 0
+        if widget in self._container_set:
+            lay = widget.layout()
+            if isinstance(lay, QHBoxLayout):
+                return self._hbox_natural_width(lay)
+        return max(widget.sizeHint().width(), widget.minimumSizeHint().width(), 0)
+
+    def _hbox_natural_width(self, layout: QHBoxLayout) -> int:
+        margins = layout.contentsMargins()
+        total = margins.left() + margins.right()
+        visible_count = 0
+        spacing = max(0, layout.spacing())
+        for idx in range(layout.count()):
+            item = layout.itemAt(idx)
+            if item is None:
+                continue
+            child = item.widget()
+            if child is None or child.isHidden():
+                continue
+            total += self._widget_natural_width(child)
+            visible_count += 1
+        if visible_count > 1:
+            total += spacing * (visible_count - 1)
+        return total
+
+    def _natural_header_width(self) -> int:
+        lay = self._header_bar.layout()
+        if not isinstance(lay, QHBoxLayout):
+            return 0
+        return self._hbox_natural_width(lay)
+
+    def _activate_layouts(self) -> None:
+        for container, _ in self._container_groups:
+            lay = container.layout()
+            if isinstance(lay, QLayout):
+                lay.invalidate()
+                lay.activate()
+        hdr_lay = self._header_bar.layout()
+        if isinstance(hdr_lay, QLayout):
+            hdr_lay.invalidate()
+            hdr_lay.activate()
+
+    def relayout(self) -> None:
+        if self._updating:
+            return
+        header = self._header_bar
+        if not header.isVisible() or header.width() <= 0:
+            return
+        self._updating = True
+        try:
+            desired: list[tuple[int, HeaderOverflowEntry]] = []
+            for idx, entry in enumerate(self._entries):
+                want = bool(entry.should_show())
+                entry.widget.setVisible(want)
+                if want:
+                    desired.append((idx, entry))
+            self.overflow_button.setVisible(False)
+            self._sync_companions()
+
+            avail = header.width()
+            if self._natural_header_width() <= avail:
+                self._tucked = ()
+                self._activate_layouts()
+                return
+
+            self.overflow_button.setVisible(True)
+            ordered = sorted(
+                desired,
+                key=lambda pair: (self._entry_priority(pair[1]), pair[0]),
+                reverse=True,
+            )
+            tucked: list[HeaderOverflowEntry] = []
+            for _idx, entry in ordered:
+                if self._natural_header_width() <= avail:
+                    break
+                entry.widget.setVisible(False)
+                tucked.append(entry)
+                self._sync_companions()
+
+            self._tucked = tuple(tucked)
+            if not tucked:
+                self.overflow_button.setVisible(False)
+                self._sync_companions()
+            self._activate_layouts()
+        finally:
+            self._updating = False
+
+    def _rebuild_overflow_menu(self) -> None:
+        self.overflow_menu.clear()
+        for entry in self._tucked:
+            if not entry.should_show():
+                continue
+            if entry.populate_menu is not None:
+                entry.populate_menu(self.overflow_menu, self.overflow_button)
+            else:
+                _default_populate_overflow_action(entry.widget, self.overflow_menu, self.overflow_button)
+
+
+def build_viewport_2d_header_overflow(
+    header_bar: QFrame,
+    layers_bar: QFrame,
+    *,
+    overlays_button: QWidget,
+    sym_divider: QWidget,
+    symmetry_button: QWidget,
+    fix_symmetry_button: QWidget,
+    snap_button: QWidget,
+    show_fix_symmetry: Callable[[], bool],
+) -> ViewportHeaderOverflowController:
+    """Wire responsive overflow onto the 2D ``MapEditor`` header bar."""
+
+    entries = (
+        HeaderOverflowEntry(snap_button, priority=40),
+        HeaderOverflowEntry(fix_symmetry_button, priority=35, should_show=show_fix_symmetry),
+        HeaderOverflowEntry(symmetry_button, priority=30),
+    )
+    return ViewportHeaderOverflowController(
+        header_bar,
+        entries,
+        divider_groups=((sym_divider, (symmetry_button, fix_symmetry_button, snap_button)),),
+        container_groups=(
+            (
+                layers_bar,
+                (overlays_button, symmetry_button, fix_symmetry_button, snap_button),
+            ),
+        ),
+        overflow_parent=layers_bar,
+    )
+
+
+def build_viewport_3d_header_overflow(
+    viewport: QWidget,
+    *,
+    is_drive_mode: Callable[[], bool],
+    show_fix_symmetry: Callable[[], bool],
+) -> ViewportHeaderOverflowController:
+    """Wire responsive overflow onto the 3D ``TerrainViewport3D`` header bar."""
+
+    playtest_bar = viewport.playtest_bar
+    playtest_segment = playtest_bar.mode_segment_frame
+    playtest_buttons = tuple(playtest_bar._buttons.values())
+    vehicle_button = playtest_bar.vehicle_button
+
+    def _populate_playtest_modes(menu: QMenu, _anchor: QToolButton) -> None:
+        for btn in playtest_buttons:
+            act = menu.addAction(f"Mode: {btn.text()}")
+            act.setCheckable(True)
+            act.setChecked(btn.isChecked())
+            act.triggered.connect(btn.click)
+
+    entries = (
+        HeaderOverflowEntry(vehicle_button, priority=lambda: 15 if is_drive_mode() else 50),
+        HeaderOverflowEntry(viewport.snap_button, priority=40),
+        HeaderOverflowEntry(viewport.fix_symmetry_button, priority=35, should_show=show_fix_symmetry),
+        HeaderOverflowEntry(viewport.symmetry_button, priority=30),
+        HeaderOverflowEntry(viewport.in_game_button, priority=20),
+        HeaderOverflowEntry(playtest_segment, priority=10, populate_menu=_populate_playtest_modes),
+    )
+    return ViewportHeaderOverflowController(
+        viewport.header_bar,
+        entries,
+        divider_groups=(
+            (viewport._playtest_divider, (playtest_segment, vehicle_button)),
+            (viewport._in_game_divider, (viewport.in_game_button,)),
+            (viewport._sym_divider, (viewport.symmetry_button, viewport.fix_symmetry_button, viewport.snap_button)),
+        ),
+        container_groups=(
+            (playtest_bar, (playtest_segment, vehicle_button)),
+            (
+                viewport.controls_bar,
+                (
+                    viewport.in_game_button,
+                    viewport.z_scale_warn_pill,
+                    viewport.overlays_button,
+                    viewport.symmetry_button,
+                    viewport.fix_symmetry_button,
+                    viewport.snap_button,
+                ),
+            ),
+        ),
+        overflow_parent=viewport.controls_bar,
+    )
 
 
 class ElevationScaleMenuRow(QWidget):
@@ -307,7 +633,7 @@ QToolButton#mapSegmentButton {{
     background: transparent;
     border: 1px solid transparent;
     border-radius: {HEADER_SEGMENT_RADIUS}px;
-    padding: 0px 7px;
+    padding: 0px 5px;
     color: {HEADER_TEXT_INACTIVE};
     font-size: 8.8pt;
     font-weight: 500;
@@ -436,13 +762,13 @@ QToolButton#mapLayerButton {{
     background: {HEADER_BUTTON_BG};
     border: 1px solid {HEADER_BUTTON_BORDER};
     border-radius: {HEADER_RADIUS}px;
-    padding: 0px 7px;
+    padding: 0px 5px;
     color: {HEADER_TEXT_INACTIVE};
     font-size: 8.8pt;
     font-weight: 500;
 }}
 QToolButton#mapLayerButton[dropdown="true"] {{
-    padding: 0px 18px 0px 7px;
+    padding: 0px 15px 0px 5px;
 }}
 QToolButton#mapLayerButton:hover {{
     color: {HEADER_TEXT_HOVER};
@@ -473,7 +799,7 @@ QToolButton#mapLayerSplitButton {{
     background: {HEADER_BUTTON_BG};
     border: 1px solid {HEADER_BUTTON_BORDER};
     border-radius: {HEADER_RADIUS}px;
-    padding: 0px 18px 0px 7px;
+    padding: 0px 15px 0px 5px;
     color: {HEADER_TEXT_INACTIVE};
     font-size: 8.8pt;
     font-weight: 500;
@@ -493,7 +819,7 @@ QToolButton#mapLayerSplitButton::menu-button {{
     border-left: 1px solid {HEADER_BUTTON_BORDER};
     border-top-right-radius: {HEADER_RADIUS}px;
     border-bottom-right-radius: {HEADER_RADIUS}px;
-    width: 16px;
+    width: 14px;
     background: transparent;
 }}
 QToolButton#mapLayerSplitButton::menu-button:hover {{
@@ -549,6 +875,7 @@ __all__ = [
     "HEADER_DIVIDER_HEIGHT",
     "HEADER_GROUP_BG",
     "HEADER_GROUP_BORDER",
+    "HEADER_GROUP_SPACING",
     "HEADER_MARGINS",
     "HEADER_RADIUS",
     "HEADER_SEGMENT_INNER_HEIGHT",
@@ -562,8 +889,14 @@ __all__ = [
     "HEADER_WARN_HOVER_BG",
     "HEADER_WARN_HOVER_BORDER",
     "HEADER_WARN_TEXT",
+    "HeaderOverflowEntry",
     "StudioDropdownButton",
+    "StudioOverflowButton",
+    "ViewportHeaderBar",
+    "ViewportHeaderOverflowController",
     "apply_header_control_height",
+    "build_viewport_2d_header_overflow",
+    "build_viewport_3d_header_overflow",
     "build_viewport_header_stylesheet",
     "configure_viewport_header_bar",
     "create_header_divider",

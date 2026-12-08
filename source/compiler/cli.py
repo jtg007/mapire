@@ -245,7 +245,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--empires-path",
         dest="game",
         type=Path,
-        help="Empires client game directory (…/Empires/empires containing gameinfo.txt). Auto-detected when omitted.",
+        help="Empires client game directory (.../Empires/empires containing gameinfo.txt). Auto-detected when omitted.",
     )
     parser.add_argument(
         "--compiler",
@@ -773,7 +773,20 @@ def run_cli_compile(
     return 0
 
 
+def _configure_stdio_streams() -> None:
+    """Guard stdout/stderr against cp1252 UnicodeEncodeError on Windows consoles."""
+
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_stdio_streams()
     return run_cli_compile(argv)
 
 

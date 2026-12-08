@@ -259,11 +259,13 @@ from .project_controller import ProjectController
 from .tools import EditorTool, Selection, SelectionKind
 from .viewport_header_style import (
     ELEVATION_SCALE_OPTIONS,
-    HEADER_SPACING,
+    HEADER_GROUP_SPACING,
     ElevationScaleMenuRow,
     ElevationScaleWarningPill,
     StudioDropdownButton,
+    ViewportHeaderBar,
     apply_header_control_height,
+    build_viewport_3d_header_overflow,
     configure_viewport_header_bar,
     create_header_divider,
 )
@@ -4146,7 +4148,7 @@ class TerrainViewport3D(QWidget):
     _PROP_RADIUS = {kind.kind_id: kind.footprint_radius_hu for kind in PROP_KINDS}
 
     _SYMMETRY_CYCLE = (
-        (SymmetryMode.OFF, "Sym: Off"),
+        (SymmetryMode.OFF, "Sym"),
         (SymmetryMode.POINT_180, "Sym: 180°"),
         (SymmetryMode.MIRROR_X, "Sym: ↔ X"),
         (SymmetryMode.MIRROR_Y, "Sym: ↕ Y"),
@@ -4226,7 +4228,7 @@ class TerrainViewport3D(QWidget):
         layout.setSpacing(0)
 
         # Single docked 36px viewport header bar (identical geometry to 2D MapEditor)
-        self.header_bar = QFrame(self)
+        self.header_bar = ViewportHeaderBar(self)
         hdr_layout = configure_viewport_header_bar(self.header_bar)
         layout.addWidget(self.header_bar, 0)
 
@@ -4244,7 +4246,8 @@ class TerrainViewport3D(QWidget):
         self.view_switch.view_selected.connect(self.view_selected)
         self.view_switch.fit_requested.connect(self.reset_overview)
         hdr_layout.addWidget(self.view_switch, 0)
-        hdr_layout.addWidget(create_header_divider(self.header_bar), 0)
+        self._playtest_divider = create_header_divider(self.header_bar)
+        hdr_layout.addWidget(self._playtest_divider, 0)
 
         # Docked Play-in-Editor switcher (Editor | Walk | Drive + Vehicle Picker)
         self._playtest = PlaytestController3D(self)
@@ -4268,7 +4271,7 @@ class TerrainViewport3D(QWidget):
         self.controls_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         bar = QHBoxLayout(self.controls_bar)
         bar.setContentsMargins(0, 0, 0, 0)
-        bar.setSpacing(HEADER_SPACING)
+        bar.setSpacing(HEADER_GROUP_SPACING)
 
         self.in_game_button = QToolButton(self.controls_bar)
         self.in_game_button.setObjectName("mapLayerButton")
@@ -4280,7 +4283,8 @@ class TerrainViewport3D(QWidget):
         apply_header_control_height(self.in_game_button)
         self.in_game_button.toggled.connect(self.set_in_game_mode)
         bar.addWidget(self.in_game_button)
-        bar.addWidget(create_header_divider(self.controls_bar))
+        self._in_game_divider = create_header_divider(self.controls_bar)
+        bar.addWidget(self._in_game_divider)
         self._saved_editor_state: dict[str, object] | None = None
 
         self.z_scale_warn_pill = ElevationScaleWarningPill(self.controls_bar)
@@ -4328,18 +4332,19 @@ class TerrainViewport3D(QWidget):
         self.overlays_menu.addAction(z_scale_action)
 
         self.overlays_button = StudioDropdownButton(self.controls_bar)
-        self.overlays_button.setIcon(ui_icon("layers", 14))
-        self.overlays_button.setIconSize(QSize(14, 14))
+        self.overlays_button.setIcon(ui_icon("layers", 12))
+        self.overlays_button.setIconSize(QSize(12, 12))
         self.overlays_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.overlays_button.setMenu(self.overlays_menu)
         self.overlays_button.setToolTip("Show or hide 3D scene layers, terrain analysis overlays, and elevation scale.")
         bar.addWidget(self.overlays_button)
-        bar.addWidget(create_header_divider(self.controls_bar))
+        self._sym_divider = create_header_divider(self.controls_bar)
+        bar.addWidget(self._sym_divider)
 
         self.symmetry_button = QToolButton(self.controls_bar)
         self.symmetry_button.setObjectName("mapLayerButton")
         self.symmetry_button.setCheckable(True)
-        self.symmetry_button.setText("Sym: Off")
+        self.symmetry_button.setText("Sym")
         self.symmetry_button.setToolTip("Cycle symmetry mode (Off → 180° → Mirror X → Mirror Y).")
         apply_header_control_height(self.symmetry_button)
         self.symmetry_button.clicked.connect(self._cycle_symmetry)
@@ -4352,12 +4357,15 @@ class TerrainViewport3D(QWidget):
         self.snap_button = QToolButton(self.controls_bar)
         self.snap_button.setObjectName("mapLayerButton")
         self.snap_button.setCheckable(True)
-        self.snap_button.setText("Snap: Off")
+        self.snap_button.setText("Snap")
         self.snap_button.setToolTip("Grid snap when placing or moving props, resources, bases & plots.")
         apply_header_control_height(self.snap_button)
         self.snap_button.clicked.connect(self._cycle_snap)
         bar.addWidget(self.snap_button)
         hdr_layout.addWidget(self.controls_bar, 0)
+        self._header_overflow = build_viewport_3d_header_overflow(
+            self, is_drive_mode=lambda: self.playtest_mode is PlaytestMode.TANK, show_fix_symmetry=lambda: not self._is_vmf_mode()
+        )
         self._update_overlays_badge()
         self._sync_z_scale_controls()
 
@@ -4551,7 +4559,7 @@ class TerrainViewport3D(QWidget):
     def set_snap_grid_hu(self, grid_hu: float, *, emit: bool = False) -> None:
         self.snap_grid_hu = float(grid_hu)
         self.snap_button.blockSignals(True)
-        self.snap_button.setText("Snap: Off" if self.snap_grid_hu <= 0.0 else f"Snap: {self.snap_grid_hu:.0f}")
+        self.snap_button.setText("Snap" if self.snap_grid_hu <= 0.0 else f"Snap: {self.snap_grid_hu:.0f}")
         self.snap_button.setChecked(self.snap_grid_hu > 0.0)
         self.snap_button.blockSignals(False)
         self.controls_bar.adjustSize()
@@ -7303,6 +7311,7 @@ class TerrainViewport3D(QWidget):
         self.viewport_changed.emit((cam.target_x - half, cam.target_y - half, cam.target_x + half, cam.target_y + half))
 
     def _position_floating(self) -> None:
+        self._header_overflow.relayout()
         header_h = self.header_bar.height()
         if self._embedded_palette_visible:
             self.tool_palette.move(12, header_h + 10)

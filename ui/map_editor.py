@@ -146,7 +146,11 @@ from .tool_option_icons import format_delete_attached_routes_prompt, selection_d
 from .project_controller import ProjectController
 from .tool_groups import is_tool_available
 from .tools import EditorTool, Selection, SelectionKind
-from .viewport_header_style import configure_viewport_header_bar
+from .viewport_header_style import (
+    ViewportHeaderBar,
+    build_viewport_2d_header_overflow,
+    configure_viewport_header_bar,
+)
 from .transforms import ScreenPoint, WorldScreenTransform
 from .vmf_topdown_renderer import VmfTopDownRenderer
 from .walkability_view import heightfield_walkability_rgba, walkability_overlay_options, walkability_overlay_rgba
@@ -416,7 +420,7 @@ class MapEditor(QWidget):
         self._scene_overlay_cache: dict[str, tuple[tuple[object, ...], QImage]] = {}
         self._scene_topo_cache: tuple[tuple[object, ...], TopoRenderResult, QImage] | None = None
 
-        self.header_bar = QFrame(self)
+        self.header_bar = ViewportHeaderBar(self)
         hdr_layout = configure_viewport_header_bar(self.header_bar)
 
         self.tool_palette = MapToolPalette(self)
@@ -432,6 +436,16 @@ class MapEditor(QWidget):
         hdr_layout.addWidget(self.view_switch, 0)
         hdr_layout.addStretch(1)
         hdr_layout.addWidget(self.layers_bar, 0)
+        self._header_overflow = build_viewport_2d_header_overflow(
+            self.header_bar,
+            self.layers_bar,
+            overlays_button=self.layers_bar.overlays_button,
+            sym_divider=self.layers_bar._sym_divider,
+            symmetry_button=self.layers_bar.symmetry_button,
+            fix_symmetry_button=self.layers_bar.fix_symmetry_button,
+            snap_button=self.layers_bar.snap_button,
+            show_fix_symmetry=lambda: not self.layers_bar._vmf_mode,
+        )
         self.tool_options_bar = MapToolOptionsBar(self)
         self.tool_options_bar.set_terrain_style(
             self.controller.draft_state.terrain_settings.style,
@@ -2053,6 +2067,7 @@ class MapEditor(QWidget):
     def _position_floating_controls(self) -> None:
         header_h = self.header_bar.height()
         self.header_bar.setGeometry(0, 0, self.width(), header_h)
+        self._header_overflow.relayout()
         self.header_bar.raise_()
         if self._embedded_palette_visible:
             self.tool_palette.move(12, header_h + 10)

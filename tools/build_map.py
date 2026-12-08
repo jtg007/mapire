@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("vmf", type=Path, help="project .json, VMF file or candidate directory with *_compile_wrapper.vmf")
     parser.add_argument("--work-dir", type=Path, help="output folder for the exported VMF/BSP (project input; default: next to the project)")
     parser.add_argument("--map-name", required=True, help="deploy name, ^[a-z0-9_]+$")
-    parser.add_argument("--game", type=Path, default=DEFAULT_GAME, help="client game directory (…/Empires/empires)")
+    parser.add_argument("--game", type=Path, default=DEFAULT_GAME, help="client game directory (.../Empires/empires)")
     parser.add_argument("--server", type=Path, default=DEFAULT_SERVER, help="isolated test server root")
     parser.add_argument("--no-deploy", action="store_true")
     parser.add_argument("--props", type=float, default=1.0, help="decoration density (D-117), 0 = none; default 1")

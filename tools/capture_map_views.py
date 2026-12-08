@@ -239,7 +239,7 @@ def main() -> int:
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--project", type=Path, help="project .json of a single map; picks default cameras")
     source.add_argument("--views", type=Path, help="JSON file with explicit cameras per map name")
-    parser.add_argument("--game", type=Path, help="client game directory (…/Empires/empires); default: auto-detected")
+    parser.add_argument("--game", type=Path, help="client game directory (.../Empires/empires); default: auto-detected")
     parser.add_argument("--timeout", type=float, default=150.0, help="seconds for each readiness check")
     args = parser.parse_args()
     missing = [tool for tool in ("gamescope", "wine") if shutil.which(tool) is None]
