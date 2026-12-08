@@ -335,12 +335,17 @@ def test_async_procedural_exports_and_compile_staging_offload_main_thread_and_ga
 ) -> None:
     app = _app()
     main_tid = threading.get_ident()
-    win = MainWindow(_prepared_controller())
+    win = MainWindow(_prepared_controller(), host_platform="Windows")
     monkeypatch.setattr(win, "_confirm_discard_if_dirty", lambda: True)
     errors: list[tuple[str, str]] = []
     monkeypatch.setattr(
         QMessageBox,
         "critical",
+        staticmethod(lambda _parent, title, msg: errors.append((str(title), str(msg)))),
+    )
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
         staticmethod(lambda _parent, title, msg: errors.append((str(title), str(msg)))),
     )
 
@@ -562,7 +567,18 @@ def test_stale_export_and_compile_results_are_rejected_after_revision_or_project
         settings = QSettings(str(tmp_path / "stale_compile.ini"), QSettings.Format.IniFormat)
         settings.setValue(GAME_DIR_KEY, str(game))
         settings.setValue(COMPILER_PATH_KEY, str(bin_dir / "vbsp.exe"))
-        win2 = MainWindow(_prepared_controller(), settings=settings)
+        unexpected_dialogs: list[tuple[str, str]] = []
+        monkeypatch.setattr(
+            QMessageBox,
+            "critical",
+            staticmethod(lambda _parent, title, msg: unexpected_dialogs.append((str(title), str(msg)))),
+        )
+        monkeypatch.setattr(
+            QMessageBox,
+            "warning",
+            staticmethod(lambda _parent, title, msg: unexpected_dialogs.append((str(title), str(msg)))),
+        )
+        win2 = MainWindow(_prepared_controller(), settings=settings, host_platform="Windows")
         monkeypatch.setattr(win2, "_confirm_discard_if_dirty", lambda: True)
 
         entered_vbsp = threading.Event()
@@ -593,6 +609,7 @@ def test_stale_export_and_compile_results_are_rejected_after_revision_or_project
             assert win2.session.artifacts.starter_bsp_path is None
             assert win2.session.artifacts.deployed_bsp_path is None
             assert win2.session.artifacts.starter_compile_result is None
+            assert unexpected_dialogs == []
         finally:
             release_vbsp.set()
             win2.close()

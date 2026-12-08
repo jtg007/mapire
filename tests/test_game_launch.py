@@ -133,7 +133,8 @@ def test_windows_steam_uri_fallback_and_direct_hl2_opt_in_and_fallback(tmp_path:
 def test_linux_respects_prefer_steam_and_options(tmp_path: Path) -> None:
     game_dir, _ = _make_steam_empires_tree(tmp_path, with_steam_exe=False, with_hl2_exe=True, with_hl2_sh=True)
     _write_valid_bsp(game_dir / "maps" / "emp_linux.bsp")
-    fake_steam = tmp_path / "steam"
+    fake_steam = tmp_path / "bin" / "steam"
+    fake_steam.parent.mkdir(parents=True, exist_ok=True)
     fake_steam.write_text("#!/bin/sh\n", encoding="utf-8")
 
     steam_plan = resolve_empires_launch_plan(
