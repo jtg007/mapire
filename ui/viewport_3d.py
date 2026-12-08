@@ -4070,10 +4070,8 @@ class _GLCanvas3D(QWidget):
         now = time.monotonic()
         dt = max(0.001, min(0.1, now - self._last_fly_time)) if self._last_fly_time > 0.0 else (1.0 / 60.0)
         self._last_fly_time = now
-        # Frame-rate independent speed (calibrated to feel identical on 60 Hz, 144 Hz, 240 Hz monitors).
-        speed_per_sec = max(4200.0, self.camera.distance_hu * 0.90)
-        if "boost" in self._keys_down:
-            speed_per_sec *= 2.8
+        # Frame-rate independent, sublinearly damped speed (identical feel on 60/144/240 Hz monitors).
+        speed_per_sec = self.camera.fly_speed_hu_per_sec(boost=("boost" in self._keys_down))
         step = speed_per_sec * dt
         fwd = (1.0 if "forward" in self._keys_down else 0.0) - (1.0 if "back" in self._keys_down else 0.0)
         right = (1.0 if "right" in self._keys_down else 0.0) - (1.0 if "left" in self._keys_down else 0.0)

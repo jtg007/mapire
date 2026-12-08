@@ -60,6 +60,60 @@ def resolve_fly_action_from_scancode(scancode: int, *, platform: str | None = No
     return table.get(int(scancode))
 
 
+# Zoom-dependent 3D camera speed scaling constants (HU & HU/s).
+# Close-range precision stays unchanged up to FLY_SPEED_REF_DISTANCE_HU; far-zoom
+# navigation grows smoothly via a saturating sublinear curve capped safely so a
+# short WASD tap on a 26k x 26k HU map stays controlled instead of leaping 1/4 map.
+FLY_BASE_SPEED_HU_PER_SEC: float = 4200.0
+FLY_SPEED_REF_DISTANCE_HU: float = 4500.0
+FLY_SPEED_HALF_SAT_DISTANCE_HU: float = 20000.0
+FLY_MAX_SPEED_HU_PER_SEC: float = 10000.0
+FLY_BOOST_MULTIPLIER: float = 2.2
+FLY_BOOST_MAX_SPEED_HU_PER_SEC: float = 20000.0
+
+PAN_DAMPEN_START_DISTANCE_HU: float = 24000.0
+PAN_MAX_EFFECTIVE_DISTANCE_HU: float = 42000.0
+PAN_DAMPEN_HALF_SAT_DISTANCE_HU: float = 32000.0
+
+
+def compute_fly_speed_hu_per_sec(distance_hu: float, *, boost: bool = False) -> float:
+    """Return damped, sublinearly scaled WASD/QE fly speed in HU/s for camera ``distance_hu``.
+
+    Close-range distances (``<= 4500 HU``) preserve exact baseline precision (``4200 HU/s``).
+    Beyond that reference distance, speed rises concavely toward ``FLY_MAX_SPEED_HU_PER_SEC``
+    (``10000 HU/s``; ``20000 HU/s`` with Shift boost) so zoomed-out navigation on large 26k+ HU
+    maps remains smooth and controllable.
+    """
+
+    dist = max(0.0, float(distance_hu))
+    if dist <= FLY_SPEED_REF_DISTANCE_HU:
+        speed = FLY_BASE_SPEED_HU_PER_SEC
+    else:
+        excess = dist - FLY_SPEED_REF_DISTANCE_HU
+        headroom = FLY_MAX_SPEED_HU_PER_SEC - FLY_BASE_SPEED_HU_PER_SEC
+        speed = FLY_BASE_SPEED_HU_PER_SEC + headroom * (
+            excess / (excess + FLY_SPEED_HALF_SAT_DISTANCE_HU)
+        )
+    speed = min(FLY_MAX_SPEED_HU_PER_SEC, max(FLY_BASE_SPEED_HU_PER_SEC, speed))
+    if boost:
+        return min(FLY_BOOST_MAX_SPEED_HU_PER_SEC, speed * FLY_BOOST_MULTIPLIER)
+    return speed
+
+
+def compute_pan_effective_distance_hu(distance_hu: float) -> float:
+    """Keep 1:1 cursor-locked pan up to 24k HU and gently compress extreme far-zoom pan."""
+
+    dist = max(0.0, float(distance_hu))
+    if dist <= PAN_DAMPEN_START_DISTANCE_HU:
+        return dist
+    excess = dist - PAN_DAMPEN_START_DISTANCE_HU
+    headroom = PAN_MAX_EFFECTIVE_DISTANCE_HU - PAN_DAMPEN_START_DISTANCE_HU
+    return min(
+        PAN_MAX_EFFECTIVE_DISTANCE_HU,
+        PAN_DAMPEN_START_DISTANCE_HU + headroom * (excess / (excess + PAN_DAMPEN_HALF_SAT_DISTANCE_HU)),
+    )
+
+
 def _normalize(v: np.ndarray) -> np.ndarray:
     n = float(np.linalg.norm(v))
     return v / n if n > 1e-9 else np.array([0.0, 0.0, 1.0], dtype=np.float64)
@@ -168,10 +222,16 @@ class OrbitFlyCamera:
         new_target = eye_pos + self.forward() * float(self.distance_hu)
         self.set_target(new_target[0], new_target[1], new_target[2])
 
-    def pan(self, dx_px: float, dy_px: float, viewport_height_px: float = 700.0) -> None:
-        """Drag the terrain horizontally/vertically proportional to camera distance."""
+    def fly_speed_hu_per_sec(self, *, boost: bool = False) -> float:
+        """Zoom-damped WASD/QE fly speed in HU/s for the current camera distance."""
 
-        world_per_px = 2.0 * self.distance_hu * math.tan(math.radians(self.fov_deg / 2.0)) / max(viewport_height_px, 1.0)
+        return compute_fly_speed_hu_per_sec(self.distance_hu, boost=boost)
+
+    def pan(self, dx_px: float, dy_px: float, viewport_height_px: float = 700.0) -> None:
+        """Drag the terrain horizontally/vertically with far-zoom speed damping."""
+
+        eff_dist = compute_pan_effective_distance_hu(self.distance_hu)
+        world_per_px = 2.0 * eff_dist * math.tan(math.radians(self.fov_deg / 2.0)) / max(viewport_height_px, 1.0)
         # Keep pan mostly parallel to ground plane for natural map navigation.
         r = self.right()
         fwd_flat = _normalize(np.array([self.forward()[0], self.forward()[1], 0.0], dtype=np.float64))
@@ -312,9 +372,20 @@ def intersect_heightfield(
 
 
 __all__ = [
+    "FLY_BASE_SPEED_HU_PER_SEC",
+    "FLY_BOOST_MAX_SPEED_HU_PER_SEC",
+    "FLY_BOOST_MULTIPLIER",
+    "FLY_MAX_SPEED_HU_PER_SEC",
+    "FLY_SPEED_HALF_SAT_DISTANCE_HU",
+    "FLY_SPEED_REF_DISTANCE_HU",
     "LINUX_FLY_SCANCODES",
     "OrbitFlyCamera",
+    "PAN_DAMPEN_HALF_SAT_DISTANCE_HU",
+    "PAN_DAMPEN_START_DISTANCE_HU",
+    "PAN_MAX_EFFECTIVE_DISTANCE_HU",
     "WINDOWS_FLY_SCANCODES",
+    "compute_fly_speed_hu_per_sec",
+    "compute_pan_effective_distance_hu",
     "intersect_heightfield",
     "look_at_matrix",
     "perspective_matrix",

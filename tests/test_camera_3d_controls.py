@@ -11,8 +11,16 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import QApplication
 
 from ui.camera_3d import (
+    FLY_BASE_SPEED_HU_PER_SEC,
+    FLY_BOOST_MAX_SPEED_HU_PER_SEC,
+    FLY_MAX_SPEED_HU_PER_SEC,
     LINUX_FLY_SCANCODES,
+    OrbitFlyCamera,
+    PAN_DAMPEN_START_DISTANCE_HU,
+    PAN_MAX_EFFECTIVE_DISTANCE_HU,
     WINDOWS_FLY_SCANCODES,
+    compute_fly_speed_hu_per_sec,
+    compute_pan_effective_distance_hu,
     resolve_fly_action_from_scancode,
 )
 from ui.viewport_3d import _GLCanvas3D, resolve_fly_action_for_key_event
@@ -178,5 +186,64 @@ def test_canvas_azerty_scancode_flies_camera_and_stops_on_release(qapp) -> None:
         canvas.keyReleaseEvent(release)
         assert "forward" not in canvas._keys_down
         assert not canvas._fly_timer.isActive()
+    finally:
+        canvas.deleteLater()
+
+
+def test_3d_camera_fly_speed_curve_close_range_vs_26k_max_zoom() -> None:
+    """Close-range precision stays unchanged while far-zoom speed is sublinearly damped & capped."""
+
+    # 1. Close range (ground eye, detail sculpt, focus) preserves exact baseline precision
+    for close_dist in (160.0, 600.0, 2000.0, 4200.0, 4500.0):
+        assert compute_fly_speed_hu_per_sec(close_dist) == pytest.approx(FLY_BASE_SPEED_HU_PER_SEC)
+
+    # 2. Strictly monotonic and sublinear across mid -> 26k overview -> max zoom
+    cam = OrbitFlyCamera()
+    cam.preset_overview(26000.0, 26000.0, 400.0)
+    overview_dist = cam.distance_hu  # ~23,920 HU on a 26k x 26k map
+    mid_speed = compute_fly_speed_hu_per_sec(10000.0)
+    overview_speed = cam.fly_speed_hu_per_sec()
+    max_zoom_speed = compute_fly_speed_hu_per_sec(OrbitFlyCamera.MAX_DISTANCE_HU)
+    extreme_speed = compute_fly_speed_hu_per_sec(500000.0)
+
+    assert FLY_BASE_SPEED_HU_PER_SEC < mid_speed < overview_speed < max_zoom_speed < FLY_MAX_SPEED_HU_PER_SEC
+    assert extreme_speed <= FLY_MAX_SPEED_HU_PER_SEC
+
+    # Sublinear scaling check: doubling distance from 10k -> 20k increases speed by far less than 2x
+    ratio_10k_to_20k = compute_fly_speed_hu_per_sec(20000.0) / mid_speed
+    assert 1.0 < ratio_10k_to_20k < 1.5
+
+    # 3. Practical 26k map navigation check:
+    # A short 0.25s WASD tap at 26k overview or max zoom moves < 10% of the 26k map (never ~1/4 map!)
+    short_tap_sec = 0.25
+    assert overview_speed * short_tap_sec < 26000.0 * 0.10
+    assert max_zoom_speed * short_tap_sec < 26000.0 * 0.10
+    # Boost remains meaningfully faster yet strictly capped
+    boost_max = compute_fly_speed_hu_per_sec(OrbitFlyCamera.MAX_DISTANCE_HU, boost=True)
+    assert max_zoom_speed < boost_max <= FLY_BOOST_MAX_SPEED_HU_PER_SEC
+
+    # 4. Far-zoom pan damping keeps 1:1 cursor-lock up to 24k HU and smoothly caps extreme zoom pan
+    assert compute_pan_effective_distance_hu(4200.0) == pytest.approx(4200.0)
+    assert compute_pan_effective_distance_hu(overview_dist) == pytest.approx(overview_dist)
+    max_pan_eff = compute_pan_effective_distance_hu(OrbitFlyCamera.MAX_DISTANCE_HU)
+    assert PAN_DAMPEN_START_DISTANCE_HU < max_pan_eff < PAN_MAX_EFFECTIVE_DISTANCE_HU
+    assert max_pan_eff < OrbitFlyCamera.MAX_DISTANCE_HU * 0.5
+
+
+def test_canvas_fly_step_uses_damped_speed_at_max_zoom(qapp) -> None:
+    canvas = _GLCanvas3D()
+    try:
+        canvas.camera.distance_hu = OrbitFlyCamera.MAX_DISTANCE_HU
+        canvas.camera.yaw_deg = 0.0
+        canvas.camera.pitch_deg = 0.0
+        start_y = canvas.camera.target_y
+        canvas._keys_down = {"forward"}
+        canvas._last_fly_time = 0.0  # triggers default dt = 1/60 s
+        canvas._fly_step()
+        moved_hu = canvas.camera.target_y - start_y
+        expected_hu = canvas.camera.fly_speed_hu_per_sec() * (1.0 / 60.0)
+        assert moved_hu == pytest.approx(expected_hu, rel=1e-4)
+        # Old uncapped linear speed (95000 * 0.90 / 60 = 1425 HU/frame) would be ~9x higher!
+        assert moved_hu < 200.0
     finally:
         canvas.deleteLater()
