@@ -267,6 +267,7 @@ class MapEditor(QWidget):
             1.0,
         )
         self._panning = False
+        self._pre_pan_cursor = None
         self._last_screen: ScreenPoint | None = None
         self._hover_screen: ScreenPoint | None = None
         self._hover_world: Point2D | None = None
@@ -1149,6 +1150,13 @@ class MapEditor(QWidget):
         if info.focus_target is None:
             return False
         wx, wy, _span = info.focus_target
+        self._apply_viewport()
+        if self.transform.zoom_factor < 2.0:
+            self.transform.zoom_at(
+                2.0 / max(self.transform.zoom_factor, 1e-6),
+                self.width() / 2.0,
+                self.height() / 2.0,
+            )
         self.pan_to_world(wx, wy)
         return True
 
@@ -5375,6 +5383,22 @@ class MapEditor(QWidget):
                 best_id = obj.object_id
         return best_id
 
+    def _begin_panning(self) -> None:
+        if not self.transform.is_zoomed:
+            return
+        if not self._panning:
+            self._pre_pan_cursor = self.cursor()
+            self._panning = True
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+
+    def _end_panning(self) -> None:
+        if not self._panning:
+            return
+        self._panning = False
+        if self._pre_pan_cursor is not None:
+            self.setCursor(self._pre_pan_cursor)
+            self._pre_pan_cursor = None
+
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API name
         screen = self._screen_point(event)
         self._last_screen = screen
@@ -5389,7 +5413,7 @@ class MapEditor(QWidget):
             self._route_snap = None
             self._route_preview_world = None
             self._clear_drag()
-            self._panning = True
+            self._begin_panning()
             return
         if event.button() != Qt.MouseButton.LeftButton:
             return
@@ -5486,9 +5510,9 @@ class MapEditor(QWidget):
                     self.vmf_object_selected.emit(oid)
                     self.update()
                 else:
-                    self._panning = True
+                    self._begin_panning()
             else:
-                self._panning = True
+                self._begin_panning()
             return
         if self.current_tool in _ROUTE_TOOLS:
             self._press_route(screen)
@@ -5687,9 +5711,12 @@ class MapEditor(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if event.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton):
-            self._panning = False
+            self._end_panning()
             return
         if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self._panning:
+            self._end_panning()
             return
         if self._vmf_block_box_start is not None:
             p0 = self._vmf_block_box_start
@@ -5870,8 +5897,14 @@ class MapEditor(QWidget):
         self.transform.zoom_at(factor, screen.x, screen.y)
         self._emit_viewport_bounds()
         self.update()
+        event.accept()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self._end_panning()
+            self.fit_map()
+            event.accept()
+            return
         if (
             event.button() == Qt.MouseButton.LeftButton
             and self.current_tool is EditorTool.PROP
