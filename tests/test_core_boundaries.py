@@ -65,6 +65,7 @@ ALLOWED_HEADLESS_UI_MODULES = frozenset(
     {
         "ui.derived_view_cache",
         "ui.editor_session",
+        "ui.minimap_viewport",
         "ui.project_controller",
         "ui.scene_controller",
         "ui.tool_groups",
@@ -101,7 +102,7 @@ MAIN_WINDOW_MODULE = "ui/main_window.py"
 MAIN_WINDOW_MAX_LINES = 1500
 UI_VIEW_HELPER_MAX_LINES = 1000
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
-VIEWPORT_3D_MAX_LINES = 7353
+VIEWPORT_3D_MAX_LINES = 7350
 
 STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/appearance_view_bridge.py",
@@ -164,6 +165,12 @@ AP15B_UI_VIEW_HELPERS: tuple[str, ...] = (
 
 AP13_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/viewport_header_style.py",
+)
+
+AP14_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/minimap_viewport.py",
+    "ui/minimap_preview.py",
+    "ui/minimap_dock.py",
 )
 
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
@@ -415,6 +422,7 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
         *AP15A_UI_VIEW_HELPERS,
         *AP15B_UI_VIEW_HELPERS,
         *AP13_UI_VIEW_HELPERS,
+        *AP14_UI_VIEW_MODULES,
     ):
         path = REPO_ROOT / rel_path
         assert path.is_file(), f"Missing expected Stage 6c / AP 9 / AP 10 UI view module: {rel_path}"
@@ -454,6 +462,7 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *AP15A_BOUNDED_MODULES,
         *AP15B_UI_VIEW_HELPERS,
         *AP13_UI_VIEW_HELPERS,
+        *AP14_UI_VIEW_MODULES,
         "ui/editor_session.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",

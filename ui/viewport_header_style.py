@@ -408,6 +408,30 @@ QToolButton#minimapHeaderButton:checked {{
     border-color: {HEADER_ACTIVE_BORDER};
     color: {HEADER_ACTIVE_TEXT};
 }}
+QToolButton#minimapHeaderButton:disabled {{
+    color: {HEADER_TEXT_DISABLED};
+    background: transparent;
+    border-color: transparent;
+}}
+QToolButton#minimapZoomResetPill {{
+    background: {HEADER_ACTIVE_BG};
+    border: 1px solid {HEADER_ACTIVE_BORDER};
+    border-radius: {HEADER_SEGMENT_RADIUS}px;
+    padding: 0px 6px;
+    color: {HEADER_ACTIVE_TEXT};
+    font-size: 8.2pt;
+    font-weight: 600;
+}}
+QToolButton#minimapZoomResetPill:hover {{
+    background: {HEADER_ACTIVE_HOVER_BG};
+    border-color: {HEADER_ACTIVE_BORDER};
+    color: #ffffff;
+}}
+QToolButton#minimapZoomResetPill:disabled {{
+    color: {HEADER_TEXT_DISABLED};
+    background: {HEADER_BAR_BG};
+    border-color: {HEADER_BAR_BORDER};
+}}
 QToolButton#mapLayerButton {{
     background: {HEADER_BUTTON_BG};
     border: 1px solid {HEADER_BUTTON_BORDER};

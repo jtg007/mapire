@@ -18,6 +18,12 @@ from core import (
 
 from .map_layers import slope_overlay_rgba
 from .map_overlay import terrain_shade_rgb
+from .minimap_viewport import (
+    MINIMAP_MAX_ZOOM,
+    MINIMAP_MIN_ZOOM,
+    MINIMAP_STEP_ZOOM_FACTOR,
+    MinimapViewport,
+)
 from .topo_map import TopoRenderResult, choose_topo_intervals, render_topo_map
 from .topo_painter import draw_topo_peaks, draw_topo_sector_grid
 from .walkability_view import (
@@ -147,15 +153,16 @@ def format_minimap_hint(mode: str, terrain: TerrainResult | None) -> str:
             "<span style='color:#e03a40;'>●</span> Blocked"
         )
     if mode == MINIMAP_VIEW_LAYOUT:
-        return "Tactical grid · Click to pan"
-    return "Click to pan"
+        return "Tactical grid · Scroll to zoom"
+    return "Scroll to zoom"
 
 
 class MinimapPreviewWidget(QFrame):
-    """Interactive minimap preview with switchable analytical views, viewport box and click/drag pan (D-146)."""
+    """Interactive minimap preview with switchable analytical views, 1×–8× zoom/pan and camera navigation."""
 
     pan_requested = Signal(float, float)
     view_mode_changed = Signal(str)
+    zoom_changed = Signal(float)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -174,12 +181,20 @@ class MinimapPreviewWidget(QFrame):
         self._appearance_image: QImage | None = None
         self._appearance_pending = False
         self._viewport_world: tuple[float, float, float, float] | None = None  # (min_x, min_y, max_x, max_y)
+        self._viewport: MinimapViewport = MinimapViewport()
         self._dragging = False
+        self._panning_minimap = False
+        self._pan_button: Qt.MouseButton | None = None
+        self._pan_last_pos: QPointF | None = None
         self.setMinimumSize(180, 110)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip("Click or drag to pan the map view.")
+        self.setToolTip(
+            "Click or drag to move the main camera · Scroll to zoom (1×–8×) · "
+            "Right/Middle-drag to pan · Middle double-click to reset."
+        )
 
     @property
     def minimap_result(self) -> MinimapResult | None:
@@ -248,6 +263,68 @@ class MinimapPreviewWidget(QFrame):
         self._viewport_world = bounds
         self.update()
 
+    @property
+    def viewport(self) -> MinimapViewport:
+        return self._viewport
+
+    @property
+    def zoom(self) -> float:
+        return self._viewport.zoom
+
+    @property
+    def is_zoomed(self) -> bool:
+        return self._viewport.is_zoomed
+
+    def _apply_viewport(self, new_viewport: MinimapViewport) -> None:
+        prev = self._viewport
+        if new_viewport == prev:
+            return
+        self._viewport = new_viewport
+        if not self._viewport.is_zoomed and self._panning_minimap:
+            self._panning_minimap = False
+            self._pan_button = None
+            self._pan_last_pos = None
+        self._update_cursor()
+        if abs(self._viewport.zoom - prev.zoom) > 1e-6:
+            self.zoom_changed.emit(self._viewport.zoom)
+        self.update()
+
+    def _update_cursor(self) -> None:
+        if self._panning_minimap:
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        else:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def cancel_interaction(self) -> None:
+        """Reset any in-flight mouse drag state (e.g. during detach/re-dock or hide)."""
+
+        self._dragging = False
+        self._panning_minimap = False
+        self._pan_button = None
+        self._pan_last_pos = None
+        self._update_cursor()
+
+    def set_zoom(self, zoom: float, *, anchor_pos: QPointF | None = None) -> None:
+        """Set minimap zoom in ``[1.0, 8.0]``, optionally anchored at widget pixel ``anchor_pos``."""
+
+        if anchor_pos is None:
+            new_vp = self._viewport.with_zoom_at_fraction(zoom, 0.5, 0.5)
+        else:
+            new_vp = self._viewport.zoom_at_pixel(zoom, anchor_pos.x(), anchor_pos.y(), self._map_rect_tuple())
+        self._apply_viewport(new_vp)
+
+    def zoom_in(self, factor: float = MINIMAP_STEP_ZOOM_FACTOR) -> None:
+        self._apply_viewport(self._viewport.zoom_in(factor))
+
+    def zoom_out(self, factor: float = MINIMAP_STEP_ZOOM_FACTOR) -> None:
+        self._apply_viewport(self._viewport.zoom_out(factor))
+
+    def pan_by_pixels(self, dx_px: float, dy_px: float) -> None:
+        self._apply_viewport(self._viewport.pan_by_pixels(dx_px, dy_px, self._map_rect_tuple()))
+
+    def reset_zoom(self) -> None:
+        self._apply_viewport(self._viewport.reset())
+
     def _fit_aligned_rect(self, grid_w: int, grid_h: int) -> QRectF:
         inset = 2
         avail_w = max(1, self.width() - inset * 2)
@@ -265,45 +342,127 @@ class MinimapPreviewWidget(QFrame):
             return self._fit_aligned_rect(self._result.output_width_px, self._result.output_height_px)
         return QRectF(self.rect()).adjusted(2, 2, -2, -2)
 
-    def _world_to_mini(self, rect: QRectF, x_hu: float, y_hu: float) -> QPointF:
+    @staticmethod
+    def _rect_tuple(rect: QRectF) -> tuple[float, float, float, float]:
+        return (rect.left(), rect.top(), rect.width(), rect.height())
+
+    def _map_rect_tuple(self) -> tuple[float, float, float, float]:
+        return self._rect_tuple(self._map_rect())
+
+    def _world_to_mini(
+        self,
+        rect: QRectF,
+        x_hu: float,
+        y_hu: float,
+        *,
+        viewport: MinimapViewport | None = None,
+    ) -> QPointF:
         state = self._project_state
         if state is None or state.map_width_hu <= 0 or state.map_height_hu <= 0:
             return rect.center()
-        u = (x_hu + state.map_width_hu / 2.0) / state.map_width_hu
-        v = (state.map_height_hu / 2.0 - y_hu) / state.map_height_hu
-        return QPointF(rect.left() + u * rect.width(), rect.top() + v * rect.height())
+        vp = self._viewport if viewport is None else viewport
+        px, py = vp.world_to_pixel(x_hu, y_hu, state.map_width_hu, state.map_height_hu, self._rect_tuple(rect))
+        return QPointF(px, py)
 
-    def _emit_pan_at(self, pos: QPointF) -> None:
+    def world_to_pixel(self, x_hu: float, y_hu: float) -> QPointF:
+        """Project world coordinates ``(x_hu, y_hu)`` to widget pixels using the active minimap viewport."""
+
+        return self._world_to_mini(self._map_rect(), x_hu, y_hu)
+
+    def pixel_to_world(self, pos: QPointF) -> tuple[float, float] | None:
+        """Unproject widget pixel ``pos`` to world coordinates ``(x_hu, y_hu)`` through active zoom/pan."""
+
         state = self._project_state
         if state is None or state.map_width_hu <= 0 or state.map_height_hu <= 0:
-            return
+            return None
         rect = self._map_rect()
-        if rect.width() <= 1 or rect.height() <= 1:
+        if rect.width() <= 1.0 or rect.height() <= 1.0:
+            return None
+        return self._viewport.pixel_to_world(
+            pos.x(),
+            pos.y(),
+            state.map_width_hu,
+            state.map_height_hu,
+            self._rect_tuple(rect),
+            clamp_to_rect=True,
+        )
+
+    def _emit_pan_at(self, pos: QPointF) -> None:
+        world = self.pixel_to_world(pos)
+        if world is None:
             return
-        u = max(0.0, min(1.0, (pos.x() - rect.left()) / rect.width()))
-        v = max(0.0, min(1.0, (pos.y() - rect.top()) / rect.height()))
-        world_x = (u - 0.5) * state.map_width_hu
-        world_y = (0.5 - v) * state.map_height_hu
-        self.pan_requested.emit(world_x, world_y)
+        self.pan_requested.emit(world[0], world[1])
+
+    def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        delta_y = float(event.angleDelta().y())
+        if delta_y == 0.0:
+            delta_y = float(event.pixelDelta().y())
+        if delta_y != 0.0:
+            pos = event.position()
+            new_vp = self._viewport.zoom_by_wheel(delta_y, pos.x(), pos.y(), self._map_rect_tuple())
+            self._apply_viewport(new_vp)
+        event.accept()
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        if event.button() == Qt.MouseButton.LeftButton and self._project_state is not None:
+        btn = event.button()
+        if btn == Qt.MouseButton.LeftButton and self._project_state is not None:
             self._dragging = True
             self._emit_pan_at(event.position())
+            event.accept()
+            return
+        if btn in (Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+            if self._viewport.is_zoomed:
+                self._panning_minimap = True
+                self._pan_button = btn
+                self._pan_last_pos = event.position()
+                self._update_cursor()
+            event.accept()
             return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._panning_minimap and self._pan_last_pos is not None:
+            pos = event.position()
+            delta = pos - self._pan_last_pos
+            self._pan_last_pos = pos
+            self.pan_by_pixels(delta.x(), delta.y())
+            event.accept()
+            return
         if self._dragging:
             self._emit_pan_at(event.position())
+            event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._panning_minimap and event.button() == self._pan_button:
+            self._panning_minimap = False
+            self._pan_button = None
+            self._pan_last_pos = None
+            self._update_cursor()
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.LeftButton and self._dragging:
             self._dragging = False
+            event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.button() == Qt.MouseButton.MiddleButton:
+            self.cancel_interaction()
+            self.reset_zoom()
+            event.accept()
+            return
+        if event.button() == Qt.MouseButton.LeftButton and self._project_state is not None:
+            self._emit_pan_at(event.position())
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self.cancel_interaction()
+        super().hideEvent(event)
 
     def _base_relief_rgb(self, terrain: TerrainResult) -> np.ndarray:
         if self._relief_source is not terrain or self._relief_rgb is None:
@@ -383,18 +542,33 @@ class MinimapPreviewWidget(QFrame):
             ).copy()
         return None
 
-    def _draw_tactical_grid(self, painter: QPainter, rect: QRectF, state: ProjectState | None) -> None:
+    def _draw_tactical_grid(
+        self,
+        painter: QPainter,
+        rect: QRectF,
+        state: ProjectState | None,
+        viewport: MinimapViewport,
+    ) -> None:
         painter.fillRect(rect, QColor("#15181e"))
-        minor_pen = QPen(QColor(255, 255, 255, 16), 1.0)
-        axis_pen = QPen(QColor(92, 156, 230, 48), 1.0, Qt.PenStyle.DashLine)
-        for i in range(1, 4):
-            fx = rect.left() + rect.width() * (i / 4.0)
-            fy = rect.top() + rect.height() * (i / 4.0)
-            painter.setPen(axis_pen if i == 2 else minor_pen)
-            painter.drawLine(QPointF(fx, rect.top()), QPointF(fx, rect.bottom()))
-            painter.drawLine(QPointF(rect.left(), fy), QPointF(rect.right(), fy))
+        rect_tuple = self._rect_tuple(rect)
+        sub_pen = QPen(QColor(255, 255, 255, 10), 1.0)
+        minor_pen = QPen(QColor(255, 255, 255, 18), 1.0)
+        axis_pen = QPen(QColor(92, 156, 230, 52), 1.0, Qt.PenStyle.DashLine)
+        divisions = 16 if viewport.zoom >= 4.0 else (8 if viewport.zoom >= 2.0 else 4)
+        for i in range(1, divisions):
+            frac = i / float(divisions)
+            is_axis = abs(frac - 0.5) < 1e-6
+            is_quarter = (i * 4) % divisions == 0
+            painter.setPen(axis_pen if is_axis else (minor_pen if is_quarter else sub_pen))
+            fx, _ = viewport.uv_to_pixel(frac, 0.0, rect_tuple)
+            if rect.left() <= fx <= rect.right():
+                painter.drawLine(QPointF(fx, rect.top()), QPointF(fx, rect.bottom()))
+            _, fy = viewport.uv_to_pixel(0.0, frac, rect_tuple)
+            if rect.top() <= fy <= rect.bottom():
+                painter.drawLine(QPointF(rect.left(), fy), QPointF(rect.right(), fy))
         if state is not None:
-            inset = rect.adjusted(3.0, 3.0, -3.0, -3.0)
+            full_rect = QRectF(*viewport.full_map_screen_rect(rect_tuple))
+            inset = full_rect.adjusted(3.0, 3.0, -3.0, -3.0)
             if state.border_style is BorderStyle.FORTIFIED_WALL:
                 painter.setPen(QPen(QColor(156, 168, 178, 110), 2.0))
             else:
@@ -405,10 +579,16 @@ class MinimapPreviewWidget(QFrame):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
         del event
         painter = QPainter(self)
-        self._paint_into(painter, self._map_rect(), include_viewport_box=True, draw_border=True)
+        self._paint_into(
+            painter,
+            self._map_rect(),
+            include_viewport_box=True,
+            draw_border=True,
+            viewport=self._viewport,
+        )
 
     def render_export_image(self, width_px: int, height_px: int) -> QImage | None:
-        """Render the currently selected analytical minimap view at ``(width_px, height_px)`` without viewport box."""
+        """Render the full unzoomed analytical minimap view at ``(width_px, height_px)`` without viewport box."""
 
         if self._project_state is None and self._terrain is None:
             return None
@@ -424,7 +604,13 @@ class MinimapPreviewWidget(QFrame):
                 rect = QRectF(fx, fy, fw, fh)
             else:
                 rect = QRectF(0.0, 0.0, float(w), float(h))
-            self._paint_into(painter, rect, include_viewport_box=False, draw_border=False)
+            self._paint_into(
+                painter,
+                rect,
+                include_viewport_box=False,
+                draw_border=False,
+                viewport=MinimapViewport(),
+            )
         finally:
             painter.end()
         return img
@@ -436,7 +622,12 @@ class MinimapPreviewWidget(QFrame):
         *,
         include_viewport_box: bool,
         draw_border: bool,
+        viewport: MinimapViewport | None = None,
     ) -> None:
+        vp = self._viewport if viewport is None else viewport
+        rect_tuple = self._rect_tuple(rect)
+        full_map_rect = QRectF(*vp.full_map_screen_rect(rect_tuple))
+
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         bg = self._background_image()
         state = self._project_state
@@ -444,11 +635,16 @@ class MinimapPreviewWidget(QFrame):
             painter.setPen(QColor(168, 176, 188))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "No terrain generated")
             return
+
+        painter.save()
+        painter.setClipRect(rect)
+
         if self._view_mode == MINIMAP_VIEW_LAYOUT:
-            self._draw_tactical_grid(painter, rect, state)
+            self._draw_tactical_grid(painter, rect, state, vp)
         elif bg is not None:
             painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-            painter.drawImage(rect, bg)
+            sx, sy, sw, sh = vp.source_image_rect(bg.width(), bg.height())
+            painter.drawImage(rect, bg, QRectF(sx, sy, sw, sh))
         else:
             painter.fillRect(rect, QColor("#181a1e"))
 
@@ -458,23 +654,24 @@ class MinimapPreviewWidget(QFrame):
             hf = self._terrain.heightfield
             draw_topo_sector_grid(
                 painter,
-                rect,
+                full_map_rect,
                 world_min_x=hf.min_x_hu,
                 world_max_y=hf.min_y_hu + hf.world_height_hu,
                 world_width_hu=hf.world_width_hu,
                 world_height_hu=hf.world_height_hu,
                 show_labels=False,
+                visible_rect=rect,
             )
             avoid_pts: list[tuple[float, float]] = []
             if state is not None and draw_markers:
                 for node in (*(b for b in (state.be_base, state.nf_base) if b is not None), *state.resources):
-                    p = self._world_to_mini(rect, node.x, node.y)
+                    p = self._world_to_mini(rect, node.x, node.y, viewport=vp)
                     avoid_pts.append((p.x(), p.y()))
             draw_topo_peaks(
                 painter,
                 topo,
                 lambda wx, wy: (
-                    (p := self._world_to_mini(rect, wx, wy)).x(),
+                    (p := self._world_to_mini(rect, wx, wy, viewport=vp)).x(),
                     p.y(),
                 ),
                 rect,
@@ -484,9 +681,9 @@ class MinimapPreviewWidget(QFrame):
 
         if state is not None and draw_markers:
             for plot in state.build_plots:
-                center = self._world_to_mini(rect, plot.x, plot.y)
-                rx = plot.radius_hu / max(state.map_width_hu, 1.0) * rect.width()
-                ry = plot.radius_hu / max(state.map_height_hu, 1.0) * rect.height()
+                center = self._world_to_mini(rect, plot.x, plot.y, viewport=vp)
+                rx = plot.radius_hu / max(state.map_width_hu, 1.0) * rect.width() * vp.zoom
+                ry = plot.radius_hu / max(state.map_height_hu, 1.0) * rect.height() * vp.zoom
                 plot_col = (
                     QColor("#4ea3ff")
                     if plot.faction is Faction.BE
@@ -515,7 +712,7 @@ class MinimapPreviewWidget(QFrame):
                         Qt.PenJoinStyle.RoundJoin,
                     )
                 )
-                poly = QPolygonF([self._world_to_mini(rect, pt.x, pt.y) for pt in route.points])
+                poly = QPolygonF([self._world_to_mini(rect, pt.x, pt.y, viewport=vp) for pt in route.points])
                 painter.drawPolyline(poly)
                 painter.setPen(
                     QPen(
@@ -529,19 +726,19 @@ class MinimapPreviewWidget(QFrame):
                 painter.drawPolyline(poly)
             if self._view_mode == MINIMAP_VIEW_LAYOUT:
                 for junction in state.junctions:
-                    pt = self._world_to_mini(rect, junction.x, junction.y)
+                    pt = self._world_to_mini(rect, junction.x, junction.y, viewport=vp)
                     painter.setPen(QPen(QColor("#151618"), 1.0))
                     painter.setBrush(QBrush(QColor("#e8c85a")))
                     painter.drawEllipse(pt, 2.5, 2.5)
             for resource in state.resources:
-                pt = self._world_to_mini(rect, resource.x, resource.y)
+                pt = self._world_to_mini(rect, resource.x, resource.y, viewport=vp)
                 painter.setPen(QPen(QColor("#151618"), 1.0))
                 painter.setBrush(QBrush(QColor("#63d69a")))
                 painter.drawEllipse(pt, 3.0, 3.0)
             for base, color in ((state.be_base, QColor("#4ea3ff")), (state.nf_base, QColor("#ff6767"))):
                 if base is None:
                     continue
-                pt = self._world_to_mini(rect, base.x, base.y)
+                pt = self._world_to_mini(rect, base.x, base.y, viewport=vp)
                 r = 5.0
                 painter.setPen(QPen(QColor("#151618"), 1.2))
                 painter.setBrush(QBrush(color))
@@ -558,13 +755,15 @@ class MinimapPreviewWidget(QFrame):
 
         if include_viewport_box and state is not None and self._viewport_world is not None:
             min_x, min_y, max_x, max_y = self._viewport_world
-            top_left = self._world_to_mini(rect, min_x, max_y)
-            bottom_right = self._world_to_mini(rect, max_x, min_y)
-            vp_rect = QRectF(top_left, bottom_right).intersected(rect)
-            if vp_rect.width() > 3 and vp_rect.height() > 3:
+            top_left = self._world_to_mini(rect, min_x, max_y, viewport=vp)
+            bottom_right = self._world_to_mini(rect, max_x, min_y, viewport=vp)
+            vp_rect = QRectF(top_left, bottom_right).normalized().intersected(full_map_rect)
+            if vp_rect.intersects(rect) and vp_rect.width() > 3.0 and vp_rect.height() > 3.0:
                 painter.setPen(QPen(QColor("#5c9ce6"), 1.5))
                 painter.setBrush(QBrush(QColor(92, 156, 230, 26)))
                 painter.drawRect(vp_rect)
+
+        painter.restore()
 
         if self._terrain is None and self._view_mode in (
             MINIMAP_VIEW_TOPO,
@@ -591,6 +790,8 @@ class MinimapPreviewWidget(QFrame):
 
 
 __all__ = [
+    "MINIMAP_MAX_ZOOM",
+    "MINIMAP_MIN_ZOOM",
     "MINIMAP_VIEWS",
     "MINIMAP_VIEW_LAYOUT",
     "MINIMAP_VIEW_SLOPE",
@@ -598,5 +799,6 @@ __all__ = [
     "MINIMAP_VIEW_TOPO",
     "MINIMAP_VIEW_WALKABLE",
     "MinimapPreviewWidget",
+    "MinimapViewport",
     "format_minimap_hint",
 ]

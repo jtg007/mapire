@@ -26,6 +26,7 @@ from core import MinimapResult, ProjectState, TerrainResult
 
 from .branding import mapire_icon
 from .minimap_preview import (
+    MINIMAP_MAX_ZOOM,
     MINIMAP_VIEWS,
     MINIMAP_VIEW_LAYOUT,
     MINIMAP_VIEW_SLOPE,
@@ -35,6 +36,7 @@ from .minimap_preview import (
     MinimapPreviewWidget,
     format_minimap_hint,
 )
+from .minimap_viewport import format_minimap_zoom_label
 from .viewport_header_style import style_segment_group_frame
 
 MINIMAP_VISIBLE_KEY = "ui/minimap_visible"
@@ -95,6 +97,11 @@ def _dock_glyph_icon(kind: str, size: int = 12, color: str = "#9ba2b0") -> QIcon
         painter.drawRect(QRectF(m * 0.18, m * 0.18, m * 0.64, m * 0.64))
         painter.drawLine(QPointF(m * 0.18, m * 0.56), QPointF(m * 0.82, m * 0.56))
         painter.fillRect(QRectF(m * 0.22, m * 0.60, m * 0.56, m * 0.18), QColor(color))
+    elif kind == "zoom_in":
+        painter.drawLine(QPointF(m * 0.22, m * 0.50), QPointF(m * 0.78, m * 0.50))
+        painter.drawLine(QPointF(m * 0.50, m * 0.22), QPointF(m * 0.50, m * 0.78))
+    elif kind == "zoom_out":
+        painter.drawLine(QPointF(m * 0.22, m * 0.50), QPointF(m * 0.78, m * 0.50))
     painter.end()
     return QIcon(px)
 
@@ -106,6 +113,7 @@ class MinimapPanel(QFrame):
     view_mode_changed = Signal(str)
     collapsed_changed = Signal(bool)
     float_toggled = Signal(bool)
+    zoom_changed = Signal(float)
 
     def __init__(
         self,
@@ -142,7 +150,7 @@ class MinimapPanel(QFrame):
         self.title_label.setObjectName("inspectorSectionTitle")
         self.title_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
-        self.minimap_hint_label = QLabel("Click to pan", self._header_row)
+        self.minimap_hint_label = QLabel("Scroll to zoom", self._header_row)
         self.minimap_hint_label.setObjectName("hintLabel")
         self.minimap_hint_label.setTextFormat(Qt.TextFormat.RichText)
         self.minimap_hint_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -154,7 +162,38 @@ class MinimapPanel(QFrame):
         mini_hdr.addWidget(self.minimap_hint_label, 1)
 
         btn_h = max(22, self.fontMetrics().height() + 4)
-        icon_btn_sz = max(20, min(30, btn_h))
+        icon_btn_sz = max(18, min(28, self.fontMetrics().height() + 2))
+
+        self.zoom_reset_pill = QToolButton(self._header_row)
+        self.zoom_reset_pill.setObjectName("minimapZoomResetPill")
+        self.zoom_reset_pill.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.zoom_reset_pill.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.zoom_reset_pill.setFixedHeight(icon_btn_sz)
+        self.zoom_reset_pill.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.zoom_reset_pill.setToolTip("Reset minimap zoom to 1×")
+        self.zoom_reset_pill.setVisible(False)
+        self.zoom_reset_pill.clicked.connect(self.reset_zoom)
+        mini_hdr.addWidget(self.zoom_reset_pill, 0)
+
+        self.zoom_out_button = QToolButton(self._header_row)
+        self.zoom_out_button.setObjectName("minimapHeaderButton")
+        self.zoom_out_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.zoom_out_button.setFixedSize(icon_btn_sz, icon_btn_sz)
+        self.zoom_out_button.setIconSize(QSize(12, 12))
+        self.zoom_out_button.setIcon(_dock_glyph_icon("zoom_out", 12))
+        self.zoom_out_button.setToolTip("Zoom out minimap (−)")
+        self.zoom_out_button.clicked.connect(self.zoom_out)
+        mini_hdr.addWidget(self.zoom_out_button, 0)
+
+        self.zoom_in_button = QToolButton(self._header_row)
+        self.zoom_in_button.setObjectName("minimapHeaderButton")
+        self.zoom_in_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.zoom_in_button.setFixedSize(icon_btn_sz, icon_btn_sz)
+        self.zoom_in_button.setIconSize(QSize(12, 12))
+        self.zoom_in_button.setIcon(_dock_glyph_icon("zoom_in", 12))
+        self.zoom_in_button.setToolTip("Zoom in minimap (+)")
+        self.zoom_in_button.clicked.connect(self.zoom_in)
+        mini_hdr.addWidget(self.zoom_in_button, 0)
 
         self.float_button = QToolButton(self._header_row)
         self.float_button.setObjectName("minimapHeaderButton")
@@ -222,12 +261,16 @@ class MinimapPanel(QFrame):
 
         self.minimap_widget = MinimapPreviewWidget(self)
         self.minimap_widget.setToolTip(
-            "The overview image Empires shows in the map menu and on the commander screen. Click or drag to pan."
+            "The overview image Empires shows in the map menu and on the commander screen. "
+            "Click or drag to move the camera · Scroll to zoom (1×–8×) · "
+            "Right/Middle-drag to pan · Middle double-click to reset."
         )
         self.minimap_overlay_button.toggled.connect(self.minimap_widget.set_show_layout_overlay)
         self.minimap_widget.view_mode_changed.connect(self._sync_view_controls)
         self.minimap_widget.view_mode_changed.connect(self.view_mode_changed)
         self.minimap_widget.pan_requested.connect(self.pan_requested)
+        self.minimap_widget.zoom_changed.connect(self._sync_zoom_controls)
+        self.minimap_widget.zoom_changed.connect(self.zoom_changed)
 
         self._root_layout.addWidget(self._header_row, 0)
         self._root_layout.addWidget(self._controls_row, 0)
@@ -235,12 +278,16 @@ class MinimapPanel(QFrame):
 
         self._apply_font_metrics_sizing()
         self.update_hint()
+        self._sync_zoom_controls()
 
     def _apply_font_metrics_sizing(self) -> None:
         """Keep control heights proportional to active DPI / font metrics across Windows & Linux."""
 
         btn_h = max(22, self.fontMetrics().height() + 4)
-        icon_btn_sz = max(20, min(30, btn_h))
+        icon_btn_sz = max(18, min(28, self.fontMetrics().height() + 2))
+        self.zoom_reset_pill.setFixedHeight(icon_btn_sz)
+        self.zoom_out_button.setFixedSize(icon_btn_sz, icon_btn_sz)
+        self.zoom_in_button.setFixedSize(icon_btn_sz, icon_btn_sz)
         self.float_button.setFixedSize(icon_btn_sz, icon_btn_sz)
         self.collapse_button.setFixedSize(icon_btn_sz, icon_btn_sz)
         for btn in self.minimap_view_buttons.values():
@@ -288,6 +335,34 @@ class MinimapPanel(QFrame):
             self.minimap_overlay_button.blockSignals(False)
         self.minimap_widget.set_show_layout_overlay(flag)
 
+    @property
+    def zoom(self) -> float:
+        return self.minimap_widget.zoom
+
+    @property
+    def is_zoomed(self) -> bool:
+        return self.minimap_widget.is_zoomed
+
+    def zoom_in(self) -> None:
+        self.minimap_widget.zoom_in()
+
+    def zoom_out(self) -> None:
+        self.minimap_widget.zoom_out()
+
+    def reset_zoom(self) -> None:
+        self.minimap_widget.reset_zoom()
+
+    def _sync_zoom_controls(self, zoom: float | None = None) -> None:
+        z = self.minimap_widget.zoom if zoom is None else float(zoom)
+        zoomed = self.minimap_widget.is_zoomed
+        self.zoom_reset_pill.setText(f"{format_minimap_zoom_label(z)} ✕")
+        self.zoom_reset_pill.setToolTip("Reset minimap zoom to 1×")
+        self.zoom_reset_pill.setVisible(zoomed and not self._collapsed)
+        self.zoom_out_button.setVisible(not self._collapsed)
+        self.zoom_in_button.setVisible(not self._collapsed)
+        self.zoom_out_button.setEnabled(zoomed)
+        self.zoom_in_button.setEnabled(z < MINIMAP_MAX_ZOOM - 1e-4)
+
     def collapsed_height_hint(self) -> int:
         margins = self._root_layout.contentsMargins()
         hdr_h = max(self._header_row.sizeHint().height(), self.fontMetrics().height() + 8)
@@ -318,12 +393,14 @@ class MinimapPanel(QFrame):
             self.collapse_button.setToolTip("Collapse minimap panel")
         if emit:
             self.collapsed_changed.emit(flag)
+        self._sync_zoom_controls()
 
     def set_floating_state(self, floating: bool) -> None:
         """Update header controls to reflect docked vs floating host state."""
 
         flag = bool(floating)
         self._floating = flag
+        self.minimap_widget.cancel_interaction()
         self.float_button.blockSignals(True)
         self.float_button.setChecked(flag)
         self.float_button.blockSignals(False)
@@ -340,6 +417,7 @@ class MinimapPanel(QFrame):
             if not self._collapsed:
                 self.setMinimumHeight(MINIMAP_MIN_HEIGHT if self._pinned else 0)
                 self.setMaximumHeight(_QWIDGETSIZE_MAX)
+        self._sync_zoom_controls()
 
     def _on_collapse_clicked(self, checked: bool) -> None:
         self.set_collapsed(checked, emit=True)

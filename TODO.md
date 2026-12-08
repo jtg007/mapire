@@ -138,13 +138,13 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
   - Klare, gut lesbare inaktive Typografie (`#b6bcc8`), einheitliche `1 px`-Vertikaltrennlinien und konsistente `4 px`/`3 px`-Eckenradien über 2D, 3D und Minimap-Modusleiste.
 - [x] **Tests:** `tests/test_top_bar_design_and_elevation_pill.py` & Ratsche in `tests/test_core_boundaries.py` (kein `Overview ▾`-Button, `F`/`G`-Shortcuts & 2D↔3D-Wechsel, `Elevation Scale` im `Overlays`-Menü + Amber-Warnpille-Reset, exakte `28 px`-Control-Höhen & 0-px-Sprung zwischen 2D und 3D, Entfernung grell-hellblauer Sonderfarben & Vektor-Chevrons).
 
-#### AP 14 — Minimap: Zoom & Pan (gepinnt & detached) *(Priorität: Mittel)*
+#### AP 14 — Minimap: Zoom & Pan (gepinnt & detached) *(ERLEDIGT)*
 
-- [ ] **Interaktiver Zoom & Ausschnitt-Pan (`ui/minimap_preview.py`, `ui/minimap_dock.py`):**
-  - Mausrad-Zoom um den Cursor (`1.0×–8.0×`) sowie Rechts-/Mittelklick-Drag zum Verschieben des gezoomten Kartenausschnitts direkt in `MinimapPreviewWidget` (wirkt automatisch für gepinnte **und** abgedockte Floating-Minimap).
-  - Linksklick/-drag navigiert weiterhin präzise den 2D/3D-Hauptviewport im gezoomten Koordinatensystem; Viewport-Box, Routen, Basen, Topo-Linien und Marker skalieren exakt mit.
-  - Kompakte, zum einheitlichen Header-Stil passende Zoom-Controls (`−` / `100%` / `+` + Doppelklick-Reset) in der `MinimapPanel`-Kopfzeile sowie scharfes Rendering/Cropping im Zoom (insb. im großen detached Fenster).
-- [ ] **Tests:** `tests/test_minimap_dock.py` (Zoom/Pan-Koordinaten-Roundtrip, Reset, gepinnt & detached).
+- [x] **Pure UV-/Welt-Viewport-Mathematik & scharfes Screen-Space-Overlay (`ui/minimap_viewport.py`, `ui/minimap_preview.py`, `ui/minimap_dock.py`, `ui/viewport_header_style.py`):**
+  - Headless-, Qt-/source-/tools-freies Modul `ui/minimap_viewport.py` (`< 1.000` Z.) mit deterministischer `Widget-Pixel <-> UV [0..1] <-> Welt (HU)`-Transformation, Cursor-verankertem Mausrad-Zoom (`1.0×–8.0×`, `uv_before == uv_after`), strengem `[0.0, 1.0]`-Rand-Clamping und automatischer Zentrierung bei `1.0×`.
+  - Scharfe Sub-Rect-Darstellung (`source_image_rect` + Clipping auf das Kartenrechteck) des gecachten Minimap-Bildes in allen 5 Ansichten (`Terrain`, `Topo`, `Slope`, `Walkable`, `Layout`) mit Screen-Space-Vektor-Overlays (Basen, Ressourcen, Build-Plots, Routen, Topo-Sektorgitter/Gipfel, 2D-/3D-Kamera-Box) — exportierte Minimaps (`render_export_image`) bleiben strikt unskaliert bei `1.0×`.
+  - Konfliktfreie Maus-Steuerung (`wheelEvent` mit `event.accept()`, Rechts-/Mittelklick-Drag-Pan mit `ClosedHandCursor` bei `zoom > 1×`, Linksklick/-drag für präzise 2D-/3D-Kamera-Navigation im gezoomten Koordinatensystem, Mittelklick-Doppelklick-Reset) sowie ruhige AP-13-Header-Controls (`−`/`+` + klickbare Reset-Pille `2.5× ✕` mit Tooltip `"Reset minimap zoom to 1×"`) mit 100-%-Zustandserhalt über Detach/Re-Dock und Fenster-Resize.
+- [x] **Tests & Ratschen:** `tests/test_minimap_zoom_and_pan.py` (Mathematik, Cursor-Zoom, Clamping, Rechts-/Mittelklick-Pan, Linksklick-2D/3D-Navigation, scharfes Overlay & unskalierter Export, Header-Reset-Pille, Pinned↔Detached-Parität) sowie verschärfte Ratschen in `tests/test_core_boundaries.py` (`VIEWPORT_3D_MAX_LINES = 7350`; `ui/minimap_viewport.py`, `ui/minimap_preview.py`, `ui/minimap_dock.py` `< 1.000` Z., 0 `source.*`/`tools`-Imports, `ui.minimap_viewport` Qt-frei).
 
 ---
 
