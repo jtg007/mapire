@@ -35,6 +35,7 @@ from core import (
     commander_asymmetry_warning,
     ensure_valid,
     landscape_profile,
+    starter_base_auto_yaw_degrees,
     starter_building_id,
     starter_building_override_map,
 )
@@ -1768,37 +1769,75 @@ def resolve_starter_buildings(
                     )
                 )
         else:
-            # Incomplete layout or steep base terrain: still resolve the Command Vehicle (honoring overrides).
+            # Single-base layout or unflattened/steep base terrain: still resolve the full
+            # deterministic starter set (Command Vehicle + Barracks + Refinery, plus any
+            # explicit Vehicle Factory override) so placed bases immediately display starter
+            # buildings in 3D and honor every StarterBuildingOverride.
             other = nf_base if fac is BE else be_base
-            tx = other.x if other is not None else 0.0
-            ty = other.y if other is not None else 0.0
-            auto_yaw = math.degrees(math.atan2(ty - base.y, tx - base.x)) % 360.0
-            ov = overrides.get((fac, StarterBuildingKind.COMMANDER))
-            if ov is not None and ov.deleted:
-                continue
-            cx = float(ov.x) if (ov is not None and ov.x is not None) else float(base.x)
-            cy = float(ov.y) if (ov is not None and ov.y is not None) else float(base.y)
-            cz_off = float(ov.z_offset_hu) if ov is not None else 0.0
-            ox, oy, oz = _ground_starter_origin(field, fac, StarterBuildingKind.COMMANDER, cx, cy, profile, z_offset_hu=cz_off)
-            yaw = float(ov.yaw_degrees) % 360.0 if (ov is not None and ov.yaw_degrees is not None) else auto_yaw
-            resolved.append(
-                ResolvedStarterBuilding(
-                    building_id=starter_building_id(fac, StarterBuildingKind.COMMANDER),
-                    faction=fac,
-                    kind=StarterBuildingKind.COMMANDER,
-                    model_path=STARTER_BUILDING_PREVIEW_MODELS[(fac, StarterBuildingKind.COMMANDER)],
-                    x=ox,
-                    y=oy,
-                    z=oz,
-                    yaw_degrees=yaw,
-                    z_offset_hu=cz_off,
-                    footprint_radius_hu=STARTER_BUILDING_FOOTPRINT_RADII_HU[StarterBuildingKind.COMMANDER],
-                    is_overridden=ov is not None and not ov.is_noop,
-                    auto_x=float(base.x),
-                    auto_y=float(base.y),
-                    auto_yaw_degrees=auto_yaw,
+            auto_yaw = starter_base_auto_yaw_degrees(fac, base, other)
+            rad = math.radians(auto_yaw)
+            forward = (math.cos(rad), math.sin(rad))
+            right = (-forward[1], forward[0])
+            bx, by = float(base.x), float(base.y)
+            if profile.building_layout == "behind":
+                back_x = bx - forward[0] * float(profile.building_spacing_hu)
+                back_y = by - forward[1] * float(profile.building_spacing_hu)
+                side_x = right[0] * float(profile.behind_lateral_offset_hu)
+                side_y = right[1] * float(profile.behind_lateral_offset_hu)
+                bar_xy: tuple[float, float] | None = (back_x + side_x, back_y + side_y)
+                ref_xy: tuple[float, float] | None = (back_x - side_x, back_y - side_y)
+            else:
+                bar_xy = (
+                    bx + right[0] * float(profile.building_spacing_hu),
+                    by + right[1] * float(profile.building_spacing_hu),
                 )
+                ref_xy = (
+                    bx - right[0] * float(profile.building_spacing_hu),
+                    by - right[1] * float(profile.building_spacing_hu),
+                )
+            fallback_slots: tuple[tuple[StarterBuildingKind, tuple[float, float] | None], ...] = (
+                (StarterBuildingKind.COMMANDER, (bx, by)),
+                (StarterBuildingKind.BARRACKS, bar_xy),
+                (StarterBuildingKind.REFINERY, ref_xy),
+                (StarterBuildingKind.VEHICLE_FACTORY, None),
             )
+            for kind, auto_xy in fallback_slots:
+                ov = overrides.get((fac, kind))
+                if ov is not None and ov.deleted:
+                    continue
+                if ov is not None and ov.x is not None and ov.y is not None:
+                    cx, cy = float(ov.x), float(ov.y)
+                elif auto_xy is not None:
+                    cx, cy = float(auto_xy[0]), float(auto_xy[1])
+                else:
+                    continue
+                z_off = float(ov.z_offset_hu) if ov is not None else 0.0
+                ox, oy, oz = _ground_starter_origin(field, fac, kind, cx, cy, profile, z_offset_hu=z_off)
+                yaw = float(ov.yaw_degrees) % 360.0 if (ov is not None and ov.yaw_degrees is not None) else auto_yaw
+                ax, ay = _clamp_xy_to_field(
+                    field,
+                    auto_xy[0] if auto_xy is not None else cx,
+                    auto_xy[1] if auto_xy is not None else cy,
+                    margin_hu=16.0,
+                )
+                resolved.append(
+                    ResolvedStarterBuilding(
+                        building_id=starter_building_id(fac, kind),
+                        faction=fac,
+                        kind=kind,
+                        model_path=STARTER_BUILDING_PREVIEW_MODELS[(fac, kind)],
+                        x=ox,
+                        y=oy,
+                        z=oz,
+                        yaw_degrees=yaw,
+                        z_offset_hu=z_off,
+                        footprint_radius_hu=STARTER_BUILDING_FOOTPRINT_RADII_HU[kind],
+                        is_overridden=ov is not None and not ov.is_noop,
+                        auto_x=ax,
+                        auto_y=ay,
+                        auto_yaw_degrees=auto_yaw,
+                    )
+                )
     return tuple(resolved)
 
 

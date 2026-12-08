@@ -78,7 +78,12 @@ from .empires_build_catalog import (
     sat_box_vs_obb_scalar as _sat_box_vs_obb_scalar,
     segment_distance_to_aabb as _segment_distance_to_aabb,
 )
-from .layout import Faction, StarterBuildingKind, starter_building_override_map
+from .layout import (
+    Faction,
+    StarterBuildingKind,
+    starter_base_auto_yaw_degrees,
+    starter_building_override_map,
+)
 from .terrain.heightfield import HeightField
 from .track_geometry import track_polylines
 
@@ -237,7 +242,7 @@ def _derive_procedural_starters(
     for fac, base, other in ((Faction.BE, be_base, nf_base), (Faction.NF, nf_base, be_base)):
         if base is None:
             continue
-        rad = math.atan2(other.y - base.y, other.x - base.x) if other is not None else 0.0
+        rad = math.radians(starter_base_auto_yaw_degrees(fac, base, other))
         fwd, right = (math.cos(rad), math.sin(rad)), (-math.sin(rad), math.cos(rad))
         cv_ov = overrides.get((fac, StarterBuildingKind.COMMANDER))
         if cv_ov is None or not cv_ov.deleted:
@@ -246,7 +251,6 @@ def _derive_procedural_starters(
             gz = _gz(cx, cy) + (float(cv_ov.z_offset_hu) if cv_ov is not None else 0.0)
             starters.append(StarterObstacle(f"{fac.value} Command Vehicle", cx, cy, COMMANDER_COLLISION_RADIUS_HU, gz - 32.0, gz + 240.0, is_commander=True))
 
-        has_both = be_base is not None and nf_base is not None
         bx, by = float(base.x) - fwd[0] * _STARTER_SPACING_HU, float(base.y) - fwd[1] * _STARTER_SPACING_HU
         for skind, bkind, dxy, is_ref in (
             (StarterBuildingKind.BARRACKS, BuildingKind.BARRACKS, (bx + right[0] * _STARTER_BEHIND_LATERAL_HU, by + right[1] * _STARTER_BEHIND_LATERAL_HU), False),
@@ -255,14 +259,14 @@ def _derive_procedural_starters(
         ):
             ov = overrides.get((fac, skind))
             if ov is not None and ov.deleted:
-                if is_ref and has_both and dxy is not None:
+                if is_ref and dxy is not None:
                     rx = float(ov.x) if ov.x is not None else float(dxy[0])
                     ry = float(ov.y) if ov.y is not None else float(dxy[1])
                     extra_res.append(ResourceNodeObstacle(f"{fac.value.lower()}-starter-resource", rx, ry, occupied=False))
                 continue
             if ov is not None and ov.x is not None and ov.y is not None:
                 sx, sy = float(ov.x), float(ov.y)
-            elif has_both and dxy is not None:
+            elif dxy is not None:
                 sx, sy = float(dxy[0]), float(dxy[1])
             else:
                 continue

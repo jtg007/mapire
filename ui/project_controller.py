@@ -83,6 +83,7 @@ from core import (
     SetTextures,
     StarterBuildingKind,
     StarterBuildingOverride,
+    StarterBuildingPreset,
     TexturePaintStroke,
     TextureSettings,
     StructureKind,
@@ -91,6 +92,7 @@ from core import (
     parse_starter_building_id,
     starter_building_id,
     starter_building_override_map,
+    starter_building_overrides_for_preset,
     starter_symmetry_submode,
     symmetric_starter_building_override,
     UpdateStructure,
@@ -1230,9 +1232,43 @@ class ProjectController:
         if faction is None:
             return self.execute(ClearStarterBuildingOverrides(None))
         sub = starter_symmetry_submode(symmetry_mode, self.state.be_base, self.state.nf_base)
-        if sub is not None:
+        if sub is not None or (
+            symmetry_mode is not SymmetryMode.OFF
+            and (self.state.be_base is None or self.state.nf_base is None)
+        ):
             return self.execute(ClearStarterBuildingOverrides(None))
         return self.execute(ClearStarterBuildingOverrides(faction))
+
+    def set_starter_building_preset(
+        self,
+        faction: Faction | None,
+        preset: StarterBuildingPreset,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Apply a starter-building preset (Full / CV only / Empty) via overrides in 1 Undo step."""
+
+        if faction is None:
+            targets: tuple[Faction, ...] = (Faction.BE, Faction.NF)
+        elif symmetry_mode is not SymmetryMode.OFF:
+            other = Faction.NF if faction is Faction.BE else Faction.BE
+            targets = (faction, other)
+        else:
+            targets = (faction,)
+
+        commands: list[Command] = []
+        for fac in targets:
+            for ov in starter_building_overrides_for_preset(
+                self.state.starter_building_overrides, fac, preset
+            ):
+                commands.append(SetStarterBuildingOverride(ov))
+        if not commands:
+            return self.state
+        cmd: Command = commands[0] if len(commands) == 1 else CompoundCommand(tuple(commands))
+        preview = cmd.apply(self.state)
+        if preview.starter_building_overrides == self.state.starter_building_overrides:
+            return self.state
+        return self.execute(cmd)
 
     def add_resource(self, x: float, y: float, resource_id: str | None = None, *, mirror: Point2D | None = None) -> Resource:
         used = {item.resource_id for item in self.state.resources}

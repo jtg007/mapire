@@ -37,6 +37,7 @@ from core import (
     SculptKind,
     SculptStroke,
     SetGeneratedPropOverride,
+    STARTER_BUILDING_SHORT_TAGS,
     STRUCTURE_KIND_SPECS,
     TerrainStyle,
     TexturePaintMode,
@@ -51,6 +52,7 @@ from core import (
     pad_ring_radii_for_state,
     point_in_polygon,
     point_inside_structure_footprint,
+    resolve_starter_building_plans_2d,
     style_pad_reach_params,
     symmetric_points,
     symmetric_polylines,
@@ -477,6 +479,7 @@ class MapEditor(QWidget):
         sel_bar.base_radius_committed.connect(self._on_base_radius_committed)
         sel_bar.base_radius_reset_requested.connect(self._on_base_radius_reset)
         sel_bar.base_starter_buildings_reset_requested.connect(self._on_base_starter_buildings_reset)
+        self.tool_options_bar.base_starter_options_changed.connect(self.refresh)
         sel_bar.build_plot_radius_previewed.connect(self._on_build_plot_radius_previewed)
         sel_bar.build_plot_radius_committed.connect(self._on_build_plot_radius_committed)
         sel_bar.build_plot_faction_committed.connect(self._on_build_plot_faction_committed)
@@ -3546,7 +3549,9 @@ class MapEditor(QWidget):
             self._pad_radius_preview is not None
             and self._pad_radius_preview[0].kind in (SelectionKind.BASE, SelectionKind.RESOURCE, SelectionKind.JUNCTION)
         )
-        if not (show_all or dragging_pad or selected_pad or resizing_pad or previewing_pad):
+        active_base_tool = self.current_tool in (EditorTool.BE_BASE, EditorTool.NF_BASE)
+        selected_starter = self.selection is not None and self.selection.kind is SelectionKind.STARTER_BUILDING
+        if not (show_all or dragging_pad or selected_pad or resizing_pad or previewing_pad or active_base_tool or selected_starter):
             return
         scale = self.transform.scale_px_per_hu
         left, top, right, bottom = self.transform.map_rect_screen()
@@ -3618,37 +3623,57 @@ class MapEditor(QWidget):
             sc_h, fpx, fr, sr, is_res = pending_handle
             self._draw_pad_resize_handle(painter, sc_h, fpx, fr, sr, resizing=is_res)
 
-        # Starter building scale footprints inside base pads (approximate visual reference, not engine limits).
-        if self.overlay_flags.footprints:
+        # Resolved starter building footprints inside base pads (honors AP 10d StarterBuildingOverride).
+        show_starter_footprints = (
+            show_all
+            or self.current_tool in (EditorTool.BE_BASE, EditorTool.NF_BASE)
+            or selected_pad
+            or dragging_pad
+            or (self.selection is not None and self.selection.kind is SelectionKind.STARTER_BUILDING)
+        )
+        if show_starter_footprints:
             state = self.controller.draft_state
-            for faction_key, base, color in (
-                ("BE", state.be_base, QColor("#4ea3ff")),
-                ("NF", state.nf_base, QColor("#ff6767")),
-            ):
+            base_drag_deltas: dict[Faction, tuple[float, float]] = {}
+            for fac, base in ((Faction.BE, state.be_base), (Faction.NF, state.nf_base)):
                 if base is None:
                     continue
-                center = self._effective_node_point(Selection.base(faction_key), Point2D(base.x, base.y))
-                sign = 1.0 if faction_key == "BE" else -1.0
-                # CV box (~240x160), Barracks (~460x280), VF (~540x360) around the base pad.
-                boxes = (
-                    (0.0, 0.0, 240.0, 160.0, "CV"),
-                    (sign * 420.0, 420.0, 460.0, 280.0, "Rax"),
-                    (sign * 420.0, -460.0, 540.0, 360.0, "VF"),
-                )
-                for ox, oy, bw, bh, tag in boxes:
-                    w_px, h_px = bw * scale, bh * scale
-                    if w_px < 6.0:
-                        continue
-                    pt = self.transform.world_to_screen(Point2D(center.x + ox, center.y + oy))
-                    rect = QRectF(pt.x - w_px / 2.0, pt.y - h_px / 2.0, w_px, h_px)
-                    fill = QColor(color)
-                    fill.setAlpha(45)
-                    painter.setBrush(QBrush(fill))
-                    painter.setPen(QPen(QColor(235, 242, 248, 175), 1.1))
-                    painter.drawRect(rect)
-                    if w_px >= 20.0:
-                        painter.setFont(QFont("Sans", 7))
-                        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, tag)
+                eff = self._effective_node_point(Selection.base(fac.value), Point2D(base.x, base.y))
+                base_drag_deltas[fac] = (eff.x - float(base.x), eff.y - float(base.y))
+            for plan in resolve_starter_building_plans_2d(state):
+                w_px = plan.length_hu * scale
+                h_px = plan.width_hu * scale
+                if max(w_px, h_px) < 6.0:
+                    continue
+                dx, dy = (0.0, 0.0) if plan.has_explicit_xy else base_drag_deltas.get(plan.faction, (0.0, 0.0))
+                cx = plan.x + dx
+                cy = plan.y + dy
+                hl = plan.length_hu * 0.5
+                hw = plan.width_hu * 0.5
+                rad = math.radians(plan.yaw_degrees)
+                cos_y, sin_y = math.cos(rad), math.sin(rad)
+                poly_pts = []
+                for lx, ly in ((-hl, -hw), (hl, -hw), (hl, hw), (-hl, hw)):
+                    wx = cx + lx * cos_y - ly * sin_y
+                    wy = cy + lx * sin_y + ly * cos_y
+                    sc = self.transform.world_to_screen(Point2D(wx, wy))
+                    poly_pts.append(QPointF(sc.x, sc.y))
+                base_color = QColor("#4ea3ff") if plan.faction is Faction.BE else QColor("#ff6767")
+                fill = QColor(base_color)
+                fill.setAlpha(58 if plan.is_overridden else 46)
+                painter.setBrush(QBrush(fill))
+                painter.setPen(QPen(QColor(235, 242, 248, 190), 1.15))
+                painter.drawPolygon(QPolygonF(poly_pts))
+                if min(w_px, h_px) >= 14.0 or max(w_px, h_px) >= 20.0:
+                    center_sc = self.transform.world_to_screen(Point2D(cx, cy))
+                    tag = STARTER_BUILDING_SHORT_TAGS.get(plan.kind, plan.kind.value[:3].upper())
+                    painter.setFont(QFont("Sans", 7))
+                    painter.drawText(
+                        QRectF(center_sc.x - 18.0, center_sc.y - 9.0, 36.0, 18.0),
+                        Qt.AlignmentFlag.AlignCenter,
+                        tag,
+                    )
+        if self.overlay_flags.footprints:
+            state = self.controller.draft_state
             for resource in state.resources:
                 ref_px = 240.0 * scale
                 if ref_px < 5.0:

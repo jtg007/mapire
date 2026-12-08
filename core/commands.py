@@ -876,7 +876,17 @@ class RemoveBase(Command):
             if self.cascade_routes
             else state.routes
         )
-        return _replace_valid(state, **{field_name: None, "routes": routes})
+        starter_overrides = tuple(
+            item for item in state.starter_building_overrides if item.faction is not self.faction
+        )
+        return _replace_valid(
+            state,
+            **{
+                field_name: None,
+                "routes": routes,
+                "starter_building_overrides": starter_overrides,
+            },
+        )
 
 
 @dataclass(frozen=True)

@@ -40,6 +40,7 @@ from source.prop_catalog import PROP_MODELS
 
 from .branding import BE_BLUE
 from .artillery_range_tool import ArtilleryRangeOptionsWidget
+from .base_starter_options import BaseStarterOptionsWidget, resolve_base_starter_context
 from .building_visualizer_tool import BuildingVisualizerOptionsWidget
 from .project_controller import ProjectController
 from .prop_brush_tool import PropToolMode
@@ -86,6 +87,7 @@ class MapToolOptionsBar(QFrame):
     route_width_previewed = Signal(float)
     route_width_committed = Signal(float)
     route_track_options_changed = Signal()
+    base_starter_options_changed = Signal()
     duplicate_selection_requested = Signal()
     mirror_selection_requested = Signal()
     focus_selection_requested = Signal()
@@ -146,6 +148,7 @@ class MapToolOptionsBar(QFrame):
         self._build_route_section()
         self._build_walkability_section()
         self._build_structure_section()
+        self._build_base_starter_section()
         self.building_visualizer_widget = BuildingVisualizerOptionsWidget(self._strip)
         self.building_visualizer_widget.settings_changed.connect(self.building_visualizer_changed)
         self.artillery_range_widget = ArtilleryRangeOptionsWidget(self._strip)
@@ -159,6 +162,7 @@ class MapToolOptionsBar(QFrame):
             self.prop_container,
             self.structure_container,
             self.route_container,
+            self.base_starter_container,
             self.building_visualizer_widget,
             self.artillery_range_widget,
         ):
@@ -616,6 +620,23 @@ class MapToolOptionsBar(QFrame):
         ):
             layout.addWidget(w)
 
+    def _build_base_starter_section(self) -> None:
+        self.base_starter_container = QWidget(self._strip)
+        layout = QHBoxLayout(self.base_starter_container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self._base_starter_divider = bar_divider(self.base_starter_container)
+        parent_controller = getattr(self.parentWidget(), "controller", None)
+        initial_ctrl = parent_controller if isinstance(parent_controller, ProjectController) else None
+        self.base_starter_options = BaseStarterOptionsWidget(
+            self.base_starter_container,
+            controller=initial_ctrl,
+        )
+        self.base_starter_options.starter_options_changed.connect(self.base_starter_options_changed)
+        layout.addWidget(self._base_starter_divider, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.base_starter_options, 0, Qt.AlignmentFlag.AlignVCenter)
+
     def _build_walkability_section(self) -> None:
         self.walkability_container = QWidget(self._strip)
         layout = QHBoxLayout(self.walkability_container)
@@ -886,6 +907,8 @@ class MapToolOptionsBar(QFrame):
         if self._vmf_mode:
             self._route_track_divider.setVisible(False)
             self.route_track_options.setVisible(False)
+            self._base_starter_divider.setVisible(False)
+            self.base_starter_container.setVisible(False)
         self._update_labels()
 
     @property
@@ -1294,6 +1317,8 @@ class MapToolOptionsBar(QFrame):
         self.prop_zone_kind_combo.blockSignals(z_blocked)
         if other.route_track_options.controller is not None:
             self.route_track_options.bind_controller(other.route_track_options.controller)
+        if other.base_starter_options.controller is not None:
+            self.base_starter_options.bind_controller(other.base_starter_options.controller)
         self.sync_walkability_options_from(other)
         self._update_prop_mode_visibility()
         self._update_labels()
@@ -1402,6 +1427,8 @@ class MapToolOptionsBar(QFrame):
         show_route = show_curve_controls or show_finish or show_road_tracks
         show_building_visualizer = tool is EditorTool.BUILDING_VISUALIZER
         show_artillery_range = tool is EditorTool.ARTILLERY_RANGE
+        is_base_starter_ctx, base_starter_faction = resolve_base_starter_context(tool, selections)
+        show_base_starter = (not self._vmf_mode) and is_base_starter_ctx
 
         has_tool_controls = (
             show_sculpt
@@ -1411,11 +1438,13 @@ class MapToolOptionsBar(QFrame):
             or show_prop
             or show_structure
             or show_route
+            or show_base_starter
             or show_building_visualizer
             or show_artillery_range
         )
         if controller is not None:
             self.route_track_options.bind_controller(controller)
+            self.base_starter_options.bind_controller(controller)
             self.clear_paint_button.setEnabled(
                 bool(controller.state.textures is not None and controller.state.textures.paint_strokes)
             )
@@ -1438,6 +1467,14 @@ class MapToolOptionsBar(QFrame):
                 can_delete=can_delete,
                 has_extra_tool_controls=has_tool_controls,
             )
+        if show_base_starter:
+            self.base_starter_options.set_context(
+                faction=base_starter_faction,
+                symmetry_mode=symmetry_mode,
+            )
+        self._base_starter_divider.setVisible(
+            show_base_starter and (not self.selection_bar.inline_container.isHidden())
+        )
 
         self.prop_kind_combo.setToolTip(
             "Replace the selected prop(s) with this model type."
@@ -1469,6 +1506,7 @@ class MapToolOptionsBar(QFrame):
         self.prop_container.setVisible(show_prop)
         self.structure_container.setVisible(show_structure)
         self.route_container.setVisible(show_route)
+        self.base_starter_container.setVisible(show_base_starter)
         self.building_visualizer_widget.setVisible(show_building_visualizer)
         self.artillery_range_widget.setVisible(show_artillery_range)
 

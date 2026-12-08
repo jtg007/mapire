@@ -166,14 +166,16 @@ def test_left_rail_chevrons_sub_icons_toggle_mirror_multi_open_and_flyout(app: Q
         assert bases_drawer.submode_buttons["base"].isChecked()
         assert bases_drawer.team_frame is not None and bases_drawer.team_frame.isVisible()
         assert bases_drawer.team_buttons["BE"].isChecked()
-        assert bar2d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.base_starter_options.isVisible() is True
         assert "BE base" in win.statusBar().currentMessage()
 
         bases_drawer.team_buttons["NF"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.NF_BASE
         assert bases_drawer.team_buttons["NF"].isChecked()
-        assert bar2d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.base_starter_options.isVisible() is True
 
         bases_drawer.submode_buttons["structures"].click()
         app.processEvents()
@@ -288,7 +290,8 @@ def test_left_rail_chevrons_sub_icons_toggle_mirror_multi_open_and_flyout(app: Q
         app.processEvents()
         assert vp.current_tool is EditorTool.NF_BASE
         assert ed.current_tool is EditorTool.NF_BASE
-        assert vp.tool_options_bar.isVisible() is False
+        assert vp.tool_options_bar.isVisible() is True
+        assert vp.tool_options_bar.base_starter_options.isVisible() is True
     finally:
         win.project_controller._saved_state = win.project_controller.document_state
         win._confirm_discard_if_dirty = lambda: True

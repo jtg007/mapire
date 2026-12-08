@@ -234,6 +234,28 @@ STARTER_BUILDING_LABELS: dict[StarterBuildingKind, str] = {
     StarterBuildingKind.VEHICLE_FACTORY: "Vehicle Factory",
 }
 
+STARTER_BUILDING_SHORT_TAGS: dict[StarterBuildingKind, str] = {
+    StarterBuildingKind.COMMANDER: "CV",
+    StarterBuildingKind.BARRACKS: "Rax",
+    StarterBuildingKind.REFINERY: "Ref",
+    StarterBuildingKind.VEHICLE_FACTORY: "VF",
+}
+
+# Standard auto-placed starter buildings on every configured faction base.
+STANDARD_STARTER_BUILDING_KINDS: tuple[StarterBuildingKind, ...] = (
+    StarterBuildingKind.COMMANDER,
+    StarterBuildingKind.BARRACKS,
+    StarterBuildingKind.REFINERY,
+)
+
+
+class StarterBuildingPreset(str, Enum):
+    """High-level per-base starter building setup backed purely by ``StarterBuildingOverride``."""
+
+    FULL = "full"
+    COMMANDER_ONLY = "commander_only"
+    EMPTY = "empty"
+
 # Approximate oriented bounding-box dimensions (length_x, width_y, height_z) in HU
 # for 3D raycast picking, selection highlight cages, and fallback scale volumes.
 STARTER_BUILDING_BOX_DIMS_HU: dict[StarterBuildingKind, tuple[float, float, float]] = {
@@ -319,6 +341,195 @@ def starter_building_override_map(
     """Index starter building overrides by ``(faction, kind)``."""
 
     return {(item.faction, item.kind): item for item in overrides}
+
+
+def starter_building_preset_for_faction(
+    overrides: tuple[StarterBuildingOverride, ...],
+    faction: Faction,
+) -> StarterBuildingPreset | None:
+    """Classify a faction's active starter-building state from ``starter_building_overrides``.
+
+    Returns ``FULL`` (CV + Barracks + Refinery), ``COMMANDER_ONLY`` (CV only),
+    ``EMPTY`` (no starter buildings), or ``None`` for a custom partial deletion.
+    """
+
+    ov_map = starter_building_override_map(overrides)
+
+    def _active(kind: StarterBuildingKind) -> bool:
+        ov = ov_map.get((faction, kind))
+        return not (ov is not None and ov.deleted)
+
+    cmd_on = _active(StarterBuildingKind.COMMANDER)
+    rax_on = _active(StarterBuildingKind.BARRACKS)
+    ref_on = _active(StarterBuildingKind.REFINERY)
+    if cmd_on and rax_on and ref_on:
+        return StarterBuildingPreset.FULL
+    if cmd_on and not rax_on and not ref_on:
+        return StarterBuildingPreset.COMMANDER_ONLY
+    if not cmd_on and not rax_on and not ref_on:
+        return StarterBuildingPreset.EMPTY
+    return None
+
+
+def starter_building_overrides_for_preset(
+    overrides: tuple[StarterBuildingOverride, ...],
+    faction: Faction,
+    preset: StarterBuildingPreset,
+) -> tuple[StarterBuildingOverride, ...]:
+    """Build per-kind ``StarterBuildingOverride`` updates to apply ``preset`` for ``faction``.
+
+    Preserves any manual ``x/y/yaw/z_offset`` so toggling presets never destroys custom
+    placements, and emits no-op overrides when reverting to default so ``SetStarterBuildingOverride``
+    prunes empty entries cleanly.
+    """
+
+    ov_map = starter_building_override_map(overrides)
+    if preset is StarterBuildingPreset.FULL:
+        active_kinds: frozenset[StarterBuildingKind] = frozenset(STANDARD_STARTER_BUILDING_KINDS)
+    elif preset is StarterBuildingPreset.COMMANDER_ONLY:
+        active_kinds = frozenset({StarterBuildingKind.COMMANDER})
+    elif preset is StarterBuildingPreset.EMPTY:
+        active_kinds = frozenset()
+    else:
+        raise ValueError(f"unsupported StarterBuildingPreset: {preset!r}")
+
+    updates: list[StarterBuildingOverride] = []
+    for kind in STANDARD_STARTER_BUILDING_KINDS:
+        existing = ov_map.get((faction, kind))
+        deleted = kind not in active_kinds
+        updates.append(
+            StarterBuildingOverride(
+                faction=faction,
+                kind=kind,
+                x=existing.x if existing is not None else None,
+                y=existing.y if existing is not None else None,
+                yaw_degrees=existing.yaw_degrees if existing is not None else None,
+                z_offset_hu=existing.z_offset_hu if existing is not None else 0.0,
+                deleted=deleted,
+            )
+        )
+    vf_existing = ov_map.get((faction, StarterBuildingKind.VEHICLE_FACTORY))
+    if vf_existing is not None and preset is not StarterBuildingPreset.FULL and not vf_existing.deleted:
+        updates.append(
+            StarterBuildingOverride(
+                faction=faction,
+                kind=StarterBuildingKind.VEHICLE_FACTORY,
+                x=vf_existing.x,
+                y=vf_existing.y,
+                yaw_degrees=vf_existing.yaw_degrees,
+                z_offset_hu=vf_existing.z_offset_hu,
+                deleted=True,
+            )
+        )
+    return tuple(updates)
+
+
+@dataclass(frozen=True)
+class StarterBuildingPlan2D:
+    """Resolved 2D footprint of one active starter building or Command Vehicle (works without terrain)."""
+
+    building_id: str
+    faction: Faction
+    kind: StarterBuildingKind
+    x: float
+    y: float
+    yaw_degrees: float
+    length_hu: float
+    width_hu: float
+    is_overridden: bool = False
+    has_explicit_xy: bool = False
+
+
+def starter_base_auto_yaw_degrees(
+    faction: Faction,
+    base: Base,
+    opposing: Base | None,
+) -> float:
+    """Return deterministic auto-facing yaw (degrees) for a faction base."""
+
+    import math as _math
+
+    if opposing is not None and _math.hypot(opposing.x - base.x, opposing.y - base.y) > 1e-3:
+        tx, ty = float(opposing.x), float(opposing.y)
+    elif _math.hypot(base.x, base.y) > 1e-3:
+        tx, ty = 0.0, 0.0
+    else:
+        return 0.0 if faction is Faction.BE else 180.0
+    return _math.degrees(_math.atan2(ty - float(base.y), tx - float(base.x))) % 360.0
+
+
+def resolve_starter_building_plans_2d(
+    state: object,
+    *,
+    building_spacing_hu: float = 512.0,
+    behind_lateral_offset_hu: float = 512.0,
+    building_layout: str = "behind",
+) -> tuple[StarterBuildingPlan2D, ...]:
+    """Resolve active 2D starter building footprints directly from ``ProjectState`` (0, 1, or 2 bases).
+
+    Honors every ``StarterBuildingOverride`` (deletions, moves, rotations) and matches the
+    deterministic behind/across layout of ``source.empires_starter`` even before terrain generation.
+    """
+
+    import math as _math
+
+    be_base = getattr(state, "be_base", None)
+    nf_base = getattr(state, "nf_base", None)
+    overrides = starter_building_override_map(getattr(state, "starter_building_overrides", ()))
+    plans: list[StarterBuildingPlan2D] = []
+    for fac, base, other in ((Faction.BE, be_base, nf_base), (Faction.NF, nf_base, be_base)):
+        if base is None:
+            continue
+        auto_yaw = starter_base_auto_yaw_degrees(fac, base, other)
+        rad = _math.radians(auto_yaw)
+        fwd_x, fwd_y = _math.cos(rad), _math.sin(rad)
+        right_x, right_y = -fwd_y, fwd_x
+        bx, by = float(base.x), float(base.y)
+        if building_layout == "behind":
+            back_x = bx - fwd_x * float(building_spacing_hu)
+            back_y = by - fwd_y * float(building_spacing_hu)
+            side_x = right_x * float(behind_lateral_offset_hu)
+            side_y = right_y * float(behind_lateral_offset_hu)
+            bar_xy: tuple[float, float] | None = (back_x + side_x, back_y + side_y)
+            ref_xy: tuple[float, float] | None = (back_x - side_x, back_y - side_y)
+        else:
+            bar_xy = (bx + right_x * float(building_spacing_hu), by + right_y * float(building_spacing_hu))
+            ref_xy = (bx - right_x * float(building_spacing_hu), by - right_y * float(building_spacing_hu))
+
+        auto_slots: tuple[tuple[StarterBuildingKind, tuple[float, float] | None], ...] = (
+            (StarterBuildingKind.COMMANDER, (bx, by)),
+            (StarterBuildingKind.BARRACKS, bar_xy),
+            (StarterBuildingKind.REFINERY, ref_xy),
+            (StarterBuildingKind.VEHICLE_FACTORY, None),
+        )
+        for kind, auto_xy in auto_slots:
+            ov = overrides.get((fac, kind))
+            if ov is not None and ov.deleted:
+                continue
+            has_explicit_xy = ov is not None and ov.x is not None and ov.y is not None
+            if has_explicit_xy:
+                px, py = float(ov.x), float(ov.y)  # type: ignore[arg-type]
+            elif auto_xy is not None:
+                px, py = float(auto_xy[0]), float(auto_xy[1])
+            else:
+                continue
+            yaw = float(ov.yaw_degrees) % 360.0 if (ov is not None and ov.yaw_degrees is not None) else auto_yaw
+            length_hu, width_hu, _height_hu = STARTER_BUILDING_BOX_DIMS_HU[kind]
+            plans.append(
+                StarterBuildingPlan2D(
+                    building_id=starter_building_id(fac, kind),
+                    faction=fac,
+                    kind=kind,
+                    x=px,
+                    y=py,
+                    yaw_degrees=yaw,
+                    length_hu=float(length_hu),
+                    width_hu=float(width_hu),
+                    is_overridden=ov is not None and not ov.is_noop,
+                    has_explicit_xy=has_explicit_xy,
+                )
+            )
+    return tuple(plans)
 
 
 def commander_asymmetry_warning(state: object) -> str | None:
