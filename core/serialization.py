@@ -30,7 +30,14 @@ from .layout import (
     StarterBuildingOverride,
     SymmetryMode,
 )
-from .project_state import BorderStyle, CURRENT_SCHEMA_VERSION, LEGACY_SCHEMA_VERSION, TOPOLOGY_SCHEMA_VERSION, ProjectState
+from .project_state import (
+    BorderStyle,
+    CURRENT_PROP_CATALOG_VERSION,
+    CURRENT_SCHEMA_VERSION,
+    LEGACY_SCHEMA_VERSION,
+    TOPOLOGY_SCHEMA_VERSION,
+    ProjectState,
+)
 from .serialization_overlays import (
     _SKYBOX_FIELDS,
     _SKYBOX_REQUIRED,
@@ -118,6 +125,8 @@ def _manual_prop_to_dict(prop: ManualProp) -> dict[str, Any]:
     }
     if prop.model_path is not None:
         data["model_path"] = prop.model_path
+    if prop.model_id is not None:
+        data["model_id"] = prop.model_id
     return data
 
 
@@ -198,6 +207,11 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
         **(
             {"prop_category_models": state.prop_category_models.to_dict()}
             if not state.prop_category_models.is_empty()
+            else {}
+        ),
+        **(
+            {"prop_catalog_version": int(state.prop_catalog_version)}
+            if int(state.prop_catalog_version) != CURRENT_PROP_CATALOG_VERSION
             else {}
         ),
         "skybox": _skybox_to_dict(state.skybox),
@@ -524,6 +538,9 @@ def _parse_manual_prop(value: Any, path: str) -> ManualProp:
     model_path = raw.get("model_path")
     if model_path is not None and not isinstance(model_path, str):
         raise SerializationError("invalid_type", "model_path must be a string or null", f"{path}.model_path")
+    model_id = raw.get("model_id")
+    if model_id is not None and not isinstance(model_id, str):
+        raise SerializationError("invalid_type", "model_id must be a string or null", f"{path}.model_id")
     return ManualProp(
         prop_id=_required(raw, "id", path),
         kind_id=_required(raw, "kind_id", path),
@@ -533,6 +550,7 @@ def _parse_manual_prop(value: Any, path: str) -> ManualProp:
         variant=raw.get("variant", 0),
         z_offset_hu=raw.get("z_offset_hu", 0.0),
         model_path=model_path,
+        model_id=model_id,
     )
 
 
@@ -891,6 +909,7 @@ def project_from_dict(payload: object) -> ProjectState:
         symmetry_mode=_enum(raw.get("symmetry_mode", SymmetryMode.OFF.value), SymmetryMode, "symmetry_mode"),
         default_height_variation_hu=raw.get("default_height_variation_hu", ProjectState.default_height_variation_hu),
         prop_category_models=_parse_prop_category_models(raw.get("prop_category_models"), "prop_category_models"),
+        prop_catalog_version=raw.get("prop_catalog_version", CURRENT_PROP_CATALOG_VERSION),
         border_style=_enum(raw.get("border_style", BorderStyle.ROCK_EDGE.value), BorderStyle, "border_style"),
         be_base=_parse_base(_required(bases, "BE", "bases"), Faction.BE, "bases.BE"),
         nf_base=_parse_base(_required(bases, "NF", "bases"), Faction.NF, "bases.NF"),

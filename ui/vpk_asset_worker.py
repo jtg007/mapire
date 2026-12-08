@@ -261,6 +261,7 @@ def resolve_prop_ghost_spec(
     kind_id: str,
     variant: int = 0,
     model_path: str | None = None,
+    model_id: str | None = None,
 ) -> PropGhostModelSpec:
     """Resolve the exact StudioMDL path, skin, and catalog Z-offset matching VMF export (0 disk I/O)."""
 
@@ -271,7 +272,9 @@ def resolve_prop_ghost_spec(
         int(variant),
         ecology=ecology,
         model_path=model_path,
+        model_id=model_id,
         category_models=state.prop_category_models,
+        catalog_version=state.prop_catalog_version,
     )
     return PropGhostModelSpec(
         model_path=_norm_mdl_path(entry.model),

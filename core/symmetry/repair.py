@@ -1116,6 +1116,7 @@ def _fix_symmetry_single(
                             variant=pr.variant,
                             z_offset_hu=pr.z_offset_hu,
                             model_path=pr.model_path,
+                            model_id=pr.model_id,
                         )
                     )
                     props_mirrored += 1
@@ -1138,6 +1139,7 @@ def _fix_symmetry_single(
                     avg_z = 0.5 * (pa.z_offset_hu + pb.z_offset_hu)
                     variant = pa.variant
                     model_path = pa.model_path if pa.model_path is not None else pb.model_path
+                    model_id = pa.model_id if pa.model_id is not None else pb.model_id
                     if (
                         _dist(p_a, avg_a) > _SYMMETRY_TOL_HU
                         or _dist(p_b, avg_b) > _SYMMETRY_TOL_HU
@@ -1145,12 +1147,14 @@ def _fix_symmetry_single(
                         or pb.variant != variant
                         or pa.model_path != model_path
                         or pb.model_path != model_path
+                        or pa.model_id != model_id
+                        or pb.model_id != model_id
                     ):
                         props_balanced += 2
                         track_shift(p_a, avg_a)
                         track_shift(p_b, avg_b)
-                    prop_list.append(ManualProp(pa.prop_id, pa.kind_id, avg_a.x, avg_a.y, yaw_a, variant, avg_z, model_path=model_path))
-                    prop_list.append(ManualProp(pb.prop_id, pb.kind_id, avg_b.x, avg_b.y, yaw_b, variant, avg_z, model_path=model_path))
+                    prop_list.append(ManualProp(pa.prop_id, pa.kind_id, avg_a.x, avg_a.y, yaw_a, variant, avg_z, model_path=model_path, model_id=model_id))
+                    prop_list.append(ManualProp(pb.prop_id, pb.kind_id, avg_b.x, avg_b.y, yaw_b, variant, avg_z, model_path=model_path, model_id=model_id))
                 for i in pm.axis_indices:
                     pr = kind_props[i]
                     pt = Point2D(pr.x, pr.y)
@@ -1174,6 +1178,7 @@ def _fix_symmetry_single(
                             variant=pr.variant,
                             z_offset_hu=pr.z_offset_hu,
                             model_path=pr.model_path,
+                            model_id=pr.model_id,
                         )
                     )
                     props_mirrored += 1

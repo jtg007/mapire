@@ -2411,6 +2411,7 @@ def build_empires_starter_document(
         ids,
         ecology=lprofile.ecology,
         category_models=project_state.prop_category_models,
+        catalog_version=project_state.prop_catalog_version,
     )
     prop_count = sum(1 for entity in prop_entities if entity.classname == "prop_static")
     entities.extend(prop_entities)

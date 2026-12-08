@@ -41,7 +41,7 @@ from core import (
     default_structure_dimensions,
     map_zone_spec,
 )
-from source.prop_catalog import PROP_MODELS
+from source.prop_catalog import variant_slot_count
 
 from .branding import BE_BLUE
 from .artillery_range_tool import ArtilleryRangeOptionsWidget
@@ -1413,7 +1413,7 @@ class MapToolOptionsBar(QFrame):
 
     def _cycle_prop_variant(self) -> None:
         self._prop_model_path = None
-        self._prop_variant = (self._prop_variant + 1) % len(PROP_MODELS[self.prop_kind_id])
+        self._prop_variant = (self._prop_variant + 1) % variant_slot_count(self.prop_kind_id)
         self._update_labels()
         self.prop_options_changed.emit()
 
@@ -1580,7 +1580,7 @@ class MapToolOptionsBar(QFrame):
         self.structure_height_slider.set_display_text("Hgt", f"{self.structure_height_hu:.0f}")
         self._curve_route_width_slider.set_display_text("Width", f"{self._route_width_hu:g}")
         self.bend_radius_slider.set_display_text("Bend", f"{self.bend_radius_hu:.0f}")
-        variant = self._prop_variant % len(PROP_MODELS[self.prop_kind_id])
+        variant = self._prop_variant % variant_slot_count(self.prop_kind_id)
         self.prop_variant_button.setText(f"Style #{variant + 1}")
 
     def show_for_tool(

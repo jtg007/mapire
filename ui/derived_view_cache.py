@@ -29,6 +29,7 @@ from core import (
     point_inside_structure_footprint,
     render_minimap,
 )
+from core.layout import decode_prop_model_ref, encode_prop_model_ref
 from core.analysis.sightlines import SightlineResult, analyze_sightlines
 from core.props import (
     PropPlacement,
@@ -71,7 +72,22 @@ def _manual_to_placement(prop: ManualProp) -> PropPlacement:
         zone="manual",
         z_offset_hu=float(prop.z_offset_hu),
         placement_id=prop.prop_id,
-        model_path=prop.model_path,
+        model_path=encode_prop_model_ref(prop.model_path, prop.model_id),
+    )
+
+
+def _placement_to_manual(p: PropPlacement) -> ManualProp:
+    decoded_path, decoded_id = decode_prop_model_ref(p.model_path)
+    return ManualProp(
+        p.placement_id,
+        p.kind_id,
+        p.x,
+        p.y,
+        p.yaw_degrees,
+        p.variant,
+        p.z_offset_hu,
+        model_path=decoded_path,
+        model_id=decoded_id,
     )
 
 
@@ -770,16 +786,7 @@ class DerivedViewCache:
             state, generation_revision=generation_revision
         ):
             return tuple(
-                ManualProp(
-                    p.placement_id,
-                    p.kind_id,
-                    p.x,
-                    p.y,
-                    p.yaw_degrees,
-                    p.variant,
-                    p.z_offset_hu,
-                    model_path=p.model_path,
-                )
+                _placement_to_manual(p)
                 for p in self.prop_placements(
                     state,
                     state_revision=state_revision,
@@ -801,19 +808,7 @@ class DerivedViewCache:
         if cached is not None and cached[0] is state and cached[1] is placements:
             return cached[2]
 
-        props = tuple(
-            ManualProp(
-                p.placement_id,
-                p.kind_id,
-                p.x,
-                p.y,
-                p.yaw_degrees,
-                p.variant,
-                p.z_offset_hu,
-                model_path=p.model_path,
-            )
-            for p in placements
-        )
+        props = tuple(_placement_to_manual(p) for p in placements)
         _lru_put(
             self._props_for_edit_entries,
             e_key,

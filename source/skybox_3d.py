@@ -104,6 +104,18 @@ SKYBOX_CARD_MODELS: tuple[str, ...] = (
     _RAPPE_SKY + "rappe_pine01_skybox_cheap.mdl",
     _RAPPE_SKY + "rappe_pine02_skybox_cheap.mdl",
 )
+SKYBOX_TREE_SLOT_COUNT = 4
+SKYBOX_CARD_SLOT_COUNT = 5
+
+
+def resolve_skybox_prop_model(kind: str, variant: int) -> str:
+    """Resolve 3D-skybox prop ``variant`` against fixed immutable slot counts."""
+
+    if kind == "skybox_tree":
+        limit = min(SKYBOX_TREE_SLOT_COUNT, len(SKYBOX_TREE_MODELS))
+        return SKYBOX_TREE_MODELS[int(variant) % max(1, limit)]
+    limit = min(SKYBOX_CARD_SLOT_COUNT, len(SKYBOX_CARD_MODELS))
+    return SKYBOX_CARD_MODELS[int(variant) % max(1, limit)]
 
 
 def skybox_material_for(main_material: str, *, catalog: MaterialCatalog | None = None) -> str:
@@ -726,8 +738,7 @@ def build_skybox_3d(
     if include_props and ring.props:
         valid_props = filter_skybox_props(ring)
         for prop in valid_props:
-            models = SKYBOX_TREE_MODELS if prop.kind == "skybox_tree" else SKYBOX_CARD_MODELS
-            model = models[prop.variant % len(models)]
+            model = resolve_skybox_prop_model(prop.kind, prop.variant)
             ox = prop.x_hu / scale
             oy = prop.y_hu / scale
             oz = sky_z + (prop.z_hu + z_off) / scale - 2.0  # slight sink in 1:16 space so trunks never float

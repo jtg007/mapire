@@ -16,7 +16,7 @@ import math
 import numpy as np
 
 from .errors import CoreError
-from .layout import ManualProp, Point2D
+from .layout import ManualProp, encode_prop_model_ref, Point2D
 from .prop_distribution import (
     FIELD_SPOT_RADIUS_HU,
     drivable_ground,
@@ -327,7 +327,7 @@ def _manual_placement(prop: ManualProp) -> PropPlacement:
         zone="manual",
         z_offset_hu=float(prop.z_offset_hu),
         placement_id=prop.prop_id,
-        model_path=prop.model_path,
+        model_path=encode_prop_model_ref(prop.model_path, prop.model_id),
     )
 
 

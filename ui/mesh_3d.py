@@ -29,7 +29,7 @@ from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placeme
 from core.terrain.canyon import VistaOpening, canyon_vista_openings
 from core.terrain.skybox_ring import build_skybox_ring_preview_patches, generate_skybox_ring
 from source.empires_starter import EmpiresStarterProfile
-from source.prop_catalog import PROP_MODELS
+from source.prop_catalog import variant_slot_count
 from .pad_gizmo_3d import append_junction_beacon, append_pad_double_rings
 
 _PROP_RADIUS = {kind.kind_id: kind.footprint_radius_hu for kind in PROP_KINDS}
@@ -327,7 +327,7 @@ def _build_single_prop_vertices(prop: ManualProp | PropPlacement, z_ground: floa
     chunks: list[np.ndarray] = []
     z = float(z_ground) + float(prop.z_offset_hu)
     rad = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
-    style_count = len(PROP_MODELS[prop.kind_id])
+    style_count = variant_slot_count(prop.kind_id)
     style = prop.variant % style_count
     jitter = 0.88 + 0.24 * style / max(1, style_count - 1)
     yaw = float(prop.yaw_degrees)

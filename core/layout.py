@@ -171,6 +171,42 @@ class BuildPlot:
         return self.plot_id
 
 
+_MODEL_ID_REF_PREFIX = "model_id:"
+
+
+def normalize_prop_model_id(value: str | None) -> str | None:
+    """Normalize an optional canonical prop ``model_id`` string."""
+
+    if value is None:
+        return None
+    clean = value.strip().replace("\\", "/").lstrip("/").lower()
+    while "//" in clean:
+        clean = clean.replace("//", "/")
+    return clean or None
+
+
+def encode_prop_model_ref(model_path: str | None, model_id: str | None) -> str | None:
+    """Encode ``(model_path, model_id)`` into ``PropPlacement.model_path`` without altering its schema."""
+
+    if model_path:
+        return model_path
+    norm_id = normalize_prop_model_id(model_id)
+    if norm_id:
+        return f"{_MODEL_ID_REF_PREFIX}{norm_id}"
+    return None
+
+
+def decode_prop_model_ref(ref: str | None) -> tuple[str | None, str | None]:
+    """Decode a ``PropPlacement.model_path`` reference into ``(model_path, model_id)``."""
+
+    if not ref:
+        return (None, None)
+    text = str(ref).strip()
+    if text.lower().startswith(_MODEL_ID_REF_PREFIX):
+        return (None, normalize_prop_model_id(text[len(_MODEL_ID_REF_PREFIX):]))
+    return (text, None)
+
+
 @dataclass(frozen=True)
 class ManualProp:
     """One user-placed decoration prop (D-147): sits on terrain, rotates & exports 1:1.
@@ -179,7 +215,8 @@ class ManualProp:
     ``rock_large``, ``rock_medium``, ``bush``, ``cliff_rock``); ``yaw_degrees`` is
     Source Z-axis rotation; ``z_offset_hu`` is an optional offset relative to ground
     snap (0 = flush); ``model_path`` optionally pins an explicit audited StudioMDL
-    path (``None`` uses the active biome ecology's catalog variant).
+    path; ``model_id`` optionally pins a stable catalog model identifier
+    (``None`` falls back to the active biome ecology's fixed-slot catalog).
     """
 
     prop_id: str
@@ -190,6 +227,7 @@ class ManualProp:
     variant: int = 0
     z_offset_hu: float = 0.0
     model_path: str | None = None
+    model_id: str | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.model_path, str):
@@ -197,6 +235,8 @@ class ManualProp:
             while "//" in clean:
                 clean = clean.replace("//", "/")
             object.__setattr__(self, "model_path", clean or None)
+        if isinstance(self.model_id, str):
+            object.__setattr__(self, "model_id", normalize_prop_model_id(self.model_id))
 
     @property
     def id(self) -> str:

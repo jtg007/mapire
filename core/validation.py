@@ -205,6 +205,33 @@ def _is_valid_prop_model_path(value: object) -> bool:
     return True
 
 
+def _is_valid_prop_model_id(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    if any(ch in value for ch in ('"', "\r", "\n", "\t", "\0")):
+        return False
+    clean = value.strip().replace("\\", "/").lstrip("/").lower()
+    if not clean:
+        return False
+    base = clean
+    skin: int | None = None
+    if "@skin" in clean:
+        head, tail = clean.rsplit("@skin", 1)
+        if not head or not tail.isdigit():
+            return False
+        base = head
+        skin = int(tail)
+    parts = base.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        return False
+    probe = base if base.endswith(".mdl") else f"{base}.mdl"
+    if any(bad in probe for bad in _BANNED_MODEL_PATTERNS):
+        return False
+    if "rockcliff_cluster" in probe and skin == 0:
+        return False
+    return True
+
+
 def _validate_manual_prop(prop: object, path: str, issues: list[ValidationIssue]) -> None:
     if not isinstance(prop, ManualProp):
         issues.append(ValidationIssue("invalid_type", path, "expected a ManualProp"))
@@ -224,6 +251,14 @@ def _validate_manual_prop(prop: object, path: str, issues: list[ValidationIssue]
                 "invalid_model_path",
                 f"{path}.model_path",
                 f"invalid or banned prop model path {prop.model_path!r}",
+            )
+        )
+    if prop.model_id is not None and not _is_valid_prop_model_id(prop.model_id):
+        issues.append(
+            ValidationIssue(
+                "invalid_model_id",
+                f"{path}.model_id",
+                f"invalid or banned prop model id {prop.model_id!r}",
             )
         )
 
@@ -764,6 +799,18 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
             )
         )
     _validate_prop_category_models(state.prop_category_models, issues)
+    if (
+        isinstance(state.prop_catalog_version, bool)
+        or not isinstance(state.prop_catalog_version, int)
+        or state.prop_catalog_version < 1
+    ):
+        issues.append(
+            ValidationIssue(
+                "invalid_prop_catalog_version",
+                "prop_catalog_version",
+                "must be an integer >= 1",
+            )
+        )
     if state.skybox is not None:
         if not isinstance(state.skybox, SkyboxSettings):
             issues.append(ValidationIssue("invalid_type", "skybox", "expected SkyboxSettings or None"))

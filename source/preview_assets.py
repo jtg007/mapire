@@ -22,6 +22,7 @@ from threading import Lock
 import numpy as np
 
 from core import HeightField, ManualProp, ProjectState, TerrainResult, landscape_profile
+from core.layout import decode_prop_model_ref
 from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placements
 from core.terrain.skybox_ring import generate_skybox_ring
 from core.texture_paint import TexturePaintStroke
@@ -798,15 +799,20 @@ def resolve_prop_instances(
     half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
     instances: list[PropInstance] = []
     for prop in placements:
-        explicit_model = getattr(prop, "model_path", None)
+        raw_model_path = getattr(prop, "model_path", None)
+        decoded_path, decoded_id = decode_prop_model_ref(raw_model_path)
+        explicit_id = getattr(prop, "model_id", None) or decoded_id
+        explicit_model = decoded_path or explicit_id
         if not explicit_model and prop.kind_id not in catalog and not category_models.models_for_kind(prop.kind_id):
             continue
         entry = resolve_prop_model(
             prop.kind_id,
             prop.variant,
             ecology=ecology,
-            model_path=explicit_model,
+            model_path=decoded_path,
+            model_id=explicit_id,
             category_models=category_models,
+            catalog_version=state.prop_catalog_version,
         )
         px_clamped = max(-half_w, min(half_w, float(prop.x)))
         py_clamped = max(-half_h, min(half_h, float(prop.y)))
@@ -829,6 +835,7 @@ def resolve_prop_instances(
             ecology=ecology,
             explicit_model=explicit_model,
             category_models=category_models,
+            catalog_version=state.prop_catalog_version,
         )
         footprint = float(_PROP_RADIUS.get(prop.kind_id, 100.0))
         is_manual = isinstance(prop, ManualProp) or getattr(prop, "zone", None) == "manual"

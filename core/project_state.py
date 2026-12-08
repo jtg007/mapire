@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 CURRENT_SCHEMA_VERSION = 3
 LEGACY_SCHEMA_VERSION = 1
 TOPOLOGY_SCHEMA_VERSION = 2
+CURRENT_PROP_CATALOG_VERSION = 1
 
 # Default positive Z shift applied on Source VMF export so playable roads never
 # intersect world origin (0, 0, 0) where Empires spawns stray ammo boxes.
@@ -118,6 +119,8 @@ class ProjectState:
     default_height_variation_hu: float = 0.0
     # Optional per-category automatic prop model overrides (outside generation_inputs).
     prop_category_models: PropCategoryModels = field(default_factory=PropCategoryModels)
+    # Immutable catalog slot-table version locking legacy variant -> model resolution across app updates.
+    prop_catalog_version: int = CURRENT_PROP_CATALOG_VERSION
 
     def __post_init__(self) -> None:
         if isinstance(self.resources, (list, tuple)):
