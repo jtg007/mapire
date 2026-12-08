@@ -1,6 +1,6 @@
 # Mapire — Roadmap & Offenes Feature-Backlog
 
-**Stand:** 2026-12-08 · Verbindliche Entwicklungs-Leitplanken stehen in [`AGENTS.md`](AGENTS.md).
+**Stand:** 2026-12-08 · **Release:** `v2.1.0` · Verbindliche Entwicklungs-Leitplanken stehen in [`AGENTS.md`](AGENTS.md).
 
 ---
 
@@ -25,10 +25,13 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
 - [x] **Welle 1:** Treffer-Partikel-Fix, Steam-Launch (`-applaunch 17740`), Steilwand-Fels neben Straßen, Export-Z-Offset gegen `(0, 0, 0)`-Bug, vergrabene `toolsnodraw`-VIS-Blocker, Map-Config (`cfg/maps/<mapname>.cfg`), automatische `env_cubemap`-Platzierung + Offline-Fallback-Cubemap + optionales `buildcubemaps`, Exclusion-Zone-Fix.
 - [x] **AP 1–5:** Einheitlicher Schema-/Command-Vertrag (`symmetry_mode`, `default_height_variation_hu`, Pro-Route-/Junction-Multiplikatoren, `PropCategoryModels`, `SculptFalloff`), vereinte untere Studio-Kontextleiste (`ui/selection_context_bar.py`), gepinntes/abdockbares Minimap-Panel (`Ctrl+M`), `resource_pad_radius_hu`, `rock_amount` bis `4.0×`, Kategorie-Prop-Picker, Building Visualizer (`H`) und Artillery Range Finder (`Y`).
 - [x] **AP 7 (Baseline-DX9-HDR-QA):** Reale `FINAL_HDR`-Kompilierung & Ingame-Abnahme auf Canyon/Coast inkl. VPK-`.phy`-Audit (`SOLID_BBOX`/`SOLID_NONE`), Coast-Fels-Spiegelung, Fallback-Cubemaps in `tools/build_map.py` und Straßen-/Dual-Blend-Parität (`earth_v4`).
+- [x] **AP 9–15 + 13 Empires- & Bot-Zonen + 2D-Zoom + Release `2.1.0` Härtung:** 3D-Sculpt-Parität & Performance (AP 9), terrain-adaptive Basen, Doppelring-Handles & einzeln editierbare Starter-Gebäude/CV (AP 10), Live-3D-StudioMDL-Prop-Ghosts (AP 11), konsolidierte Empires-2.39-Bauplatzregeln (AP 12), 8-Gruppen-Werkzeugleiste & bereinigter Textures-Tab (AP 15), einheitliche `28 px`-Top-Leiste & Elevation-Scale-Pille (AP 13), Minimap `1×–8×`-Zoom/Pan (AP 14), 2D-Viewport-Zoom `1×–16×`, alle 13 Empires- & Bot-Zonen inkl. Box/konkaver Polygone & realem Wine-`vbsp.exe`-Härtetest (`±16288 HU`-Clamping), dynamische VMF-Hints & aktualisierte `F1`-Hilfe sowie Windows-/Packaging-Audit.
 
 ---
 
-## 3. Offenes Feature-Backlog (nach Architektur-Stabilisierung)
+## 3. Abgeschlossene Detail-Pakete (`v2.1.0`, AP 9–15)
+
+*(Vollständig erledigt — für die historische Nachvollziehbarkeit erhalten.)*
 
 ### Editor-UX, 3D-Qualität & Empires-Regeltreue (AP 9–15 — Priorisierte Arbeitspakete)
 
@@ -148,6 +151,13 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
 
 ---
 
+## 4. Offenes Post-2.1.0-Feature-Backlog
+
+### Zones-Follow-ups (`map_zones`)
+
+- [ ] **`Fix Sym` für `map_zones`:** Symmetrie-Messung und Ein-Klick-Reparatur (`core/symmetry/repair.py`, `core/symmetry/quad.py`) auf `ProjectState.map_zones` ausweiten (inkl. Paarung, Spiegelung und automatischem `BE ↔ NF`-Team-Swap für team-gebundene Zonen).
+- [ ] **Optionale Bot-Zone-`tags`-UI:** Kompaktes Eingabe-/Chip-Feld für das optionale `tags`-Keyvalue von `func_nav_avoid` / `func_nav_prefer` in `ui/tool_options_bar.py` & `ui/selection_context_bar.py` (Core-Feld `nav_tags`, Sidecar-Persistenz und VMF-Export sind bereits vollständig vorhanden).
+
 ### Blender ↔ Mapire Bridge + Blender MCP
 
 - [ ] **Cross-Platform-Bridge (`source/blender_bridge.py`):** Erkennung von `blender` und `studiomdl.exe` (Windows nativ / Linux Wine), Empires-Maßstabs-Template (`1 BU = 1 HU`, Collections `Visual` + `Collision`), Headless-Export `.blend` → `.smd`/`.vtf`/`.vmt`/`.qc` → `.mdl` samt Post-Compile-Verifikation über `source/mdl_read.py`.
@@ -173,7 +183,7 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
 
 ---
 
-## 4. Referenz — Architektur-Grenzen & erledigte Alternativen
+## 5. Referenz — Architektur-Grenzen & erledigte Alternativen
 
 1. **Freies CSG-/World-Brush-Editing (Hammer/TrenchBroom-Ersatz):** Bestehende World-Brushes im VMF-Overlay-Modus bleiben bewusst *read-only*, damit Visleaves, Areaportals und Hint-Brushes komplexer Hammer-Maps nie beschädigt werden; dafür bleibt Hammer++ das richtige Werkzeug. *(Offene Alternativen → AP 8, Tracks `8a` & `8b`.)*
 2. **Gestapelte Multi-Face-Displacement-Brushes:** Mapires Kern (`HeightField`, Walkability, Rush-Timing, Playtest, `Preview = Export`) nutzt ein einwertiges Höhenfeld `z = f(x, y)`, und VBSP näht Displacements nur an 1:1-Kanten lückenlos. Umgesetzte Alternative: dediziertes Klippen-Werkzeug (`SculptKind.CLIFF`) mit optionalen `rockcliff_cluster*`-Props. *(Offene Alternative → AP 8, Track `8a`.)*

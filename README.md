@@ -108,12 +108,12 @@ Go from an empty canvas to a compiled, playable Empires map in four steps:
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>2D/3D Layout, Structures &amp; Sculpting</h3>
-      Place bases, resources, build plots, curved spline routes, structure prefabs (<code>U</code>), texture paint (<code>K</code>), weighted prop zones, and 3D sculpt/cliff/ramp brushes with live symmetry, 1-click <strong>Fix Sym</strong>, and shared Undo/Redo.
+      <h3>2D/3D Layout, Bases, Zones &amp; Sculpting</h3>
+      Streamlined <strong>8-group tool rail</strong> with terrain-adaptive bases, editable starter buildings/CV, concentric pad resize handles, live <strong>3D StudioMDL prop ghosts</strong>, <strong>13 Empires &amp; Bot Zones</strong> (Box &amp; concave Polygon), structure prefabs (<code>U</code>), texture paint (<code>K</code>), 3D sculpt/cliff/ramp brushes, live symmetry, and 1-click <strong>Fix Sym</strong>.
     </td>
     <td width="50%" valign="top">
       <h3>Smart Randomizer &amp; Tactical Overlays</h3>
-      Separate <strong>Reroll Terrain</strong> and <strong>Layout + Terrain</strong> generators, pinned 5-mode minimap dock (<code>Ctrl+M</code>), <strong>Building Visualizer</strong> (<code>H</code>), <strong>Artillery Range Finder</strong> (<code>Y</code>), rush timing, slope bands, and sightlines.
+      Separate <strong>Reroll Terrain</strong> and <strong>Layout + Terrain</strong> generators, pinned/detachable 5-mode minimap dock with <strong>1×–8× zoom</strong> (<code>Ctrl+M</code>), <strong>1×–16× 2D zoom</strong>, consolidated Empires 2.39 <strong>Build Check</strong> (<code>H</code>), <strong>Artillery Range Finder</strong> (<code>Y</code>), rush timing, slope bands, and sightlines.
     </td>
   </tr>
   <tr>
@@ -123,7 +123,7 @@ Go from an empty canvas to a compiled, playable Empires map in four steps:
     </td>
     <td width="50%" valign="top">
       <h3>Non-Destructive VMF &amp; Compile Pipeline</h3>
-      Inspect and edit existing <code>.vmf</code> maps (including BSPSource decompiles), add procedural foliage zones, sculpt displacements, and compile with <strong>VBSP / VVIS / VRAD</strong> + automatic BSP pakfile embedding.
+      Inspect and edit existing <code>.vmf</code> maps (including BSPSource decompiles), sculpt displacements, paint procedural foliage zones, draw all <strong>13 Empires &amp; Bot Zones</strong> (Roof → Sky / Full Height), and compile with <strong>VBSP / VVIS / VRAD</strong> + automatic BSP pakfile embedding.
     </td>
   </tr>
 </table>

@@ -1,26 +1,29 @@
 # Handoff — Mapire (V2)
 
-**Stand:** 2026-12-08 · **Branch:** `main`
+**Stand:** 2026-12-08 · **Version:** `2.1.0` · **Branch:** `main`
 
 ---
 
 ## Aktueller Projektstand
 
-Die aktive V2-Architektur (`core/`, `source/`, `ui/`, `tools/`) sowie das komplette **7-Etappen-Architektur-Audit (Etappen 1–7c)** sind **vollständig abgeschlossen** und auf **Windows & Linux** abgesichert:
+Die aktive V2-Architektur (`core/`, `source/`, `ui/`, `tools/`), das komplette **7-Etappen-Architektur-Audit (Etappen 1–7c)**, sämtliche **Studio-UX-, 3D-, Base-, Build-Check- & Minimap-Pakete (AP 1–5, AP 7 Baseline, AP 9–15)**, die **13 Empires- & Bot-Zonen (inkl. realem Wine-`vbsp.exe`-Härtetest)** sowie das **Windows- & Packaging-Audit für Release `2.1.0`** sind **vollständig abgeschlossen** und auf **Windows & Linux** abgesichert:
 
-- **Umgesetzte Feature-Meilensteine (abgeschlossen & in Empires DX9 HDR geprüft):**
+- **Umgesetzte Feature-Meilensteine (in `v2.1.0` enthalten):**
   - 5 Landschafts-Archetypen (`Canyon`, `Coast`, `Islands`, `Highlands`, `Mesa`), Custom-Heightmaps, 3D-Skybox-Ringe, reflektierendes Source-Wasser, synthetische 1280-HU-Texturen und `Preview = Export`-Parität.
-  - Einheitliche untere Studio-Kontextleiste (`ui/selection_context_bar.py` + `ui/tool_options_bar.py`), gepinntes/abdockbares Minimap-Panel (`Ctrl+M`), Symmetrie-Persistenz (`180°`, `X`, `Y`, `4-Way`) + idempotentes `Fix Sym`.
-  - Pro-Route-/Junction-Feintuning, Kategorie-Prop-Picker (5 Kategorien), `rock_amount` bis `4.0×`, Structure Prefabs (`U`), Texture Paint (`K`), Building Visualizer (`H`), Artillery Range Finder (`Y`) sowie 3D-Playtest Walk/Drive (`F5`/`Shift+F5`, alle 14 BE/NF-Empires-Fahrzeuge).
-  - Einziger, autoritativer nicht-destruktiver VMF-Overlay-Editor (`source/vmf_scene/` + `core/scene/` + `VmfSceneIoService`) mit `.mapire.json`-Sidecar, BVH-Analyse, Displacement-Sculpting, Procedural Zones, Block Zones und `*_mapire.vmf`-Export (Legacy-`vmf_import`-Stack in Etappe 7c vollständig abgelöst).
-  - Cross-Platform VBSP/VVIS/VRAD-Pipeline (`source.compiler`, GUI & CLI `./terrain.sh --compile` / `python -m source.compiler`, `CompileProfile.FAST_DRAFT` mit `vrad_fast=False` & HDR `-both`, `FINAL_HDR`, Cancel-Compile, BSP-Pakfile, Offline-Fallback-Cubemaps + optionales `buildcubemaps`, Steam `-applaunch 17740`-Launch).
-- **Verifizierte Abschluss-Baseline (nach AP 11 komplett):** `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 4 -q` (**1.691 passed, 12 skipped, 0 failed**), `.venv/bin/python -m tools.release_smoke` **PASS (< 2 s)**, `python -m ui --smoke-check` **PASS**, `./terrain.sh --doctor` **Healthy**, `ui/viewport_3d.py` auf `7.362` Z. reduziert (fallende Ratsche `<= 7.367`; fokussierte 3D-Teilmodule `ui/pad_gizmo_3d.py` `735` Z., `ui/ghost_gizmo_3d.py` `970` Z. & `ui/vpk_asset_worker.py` `578` Z.), `0` Schichtverstöße, `0` Import-Zyklen.
+  - **8-Gruppen-Werkzeugleiste (`TOOLS`)** mit unabhängig aufklappbaren Inline-Sub-Modi, Icon-Rail-Flyout und erhaltenen 16 Direkt-Shortcuts; einheitliche `28 px`-Top-Leiste in 2D, 3D & Minimap (`ui/viewport_header_style.py`), `Elevation Scale` in `Overlays ▾` + klickbare Reset-Pille, entschlackter `Textures`-Tab (`Road tracks` in der Routen-Kontextleiste), vereinte untere Studio-Kontextleiste (`ui/selection_context_bar.py` + `ui/tool_options_bar.py`).
+  - **2D- & Minimap-Navigation:** `1×–16×`-Zoom + Soft-Pan-Bounds & Mittelklick-Doppelklick-Reset in 2D; gepinntes/abdockbares 5-Modi-Minimap-Panel (`Ctrl+M`) mit `1×–8×`-Zoom, Drag-Pan, scharfen Vektor-Overlays und Detached-Parität.
+  - **Terrain-adaptive Basen, Doppelring-Handles & Starter-Gebäude/CV:** `auto`-Base-Höhe mit NF/BE-Mittelung, `RemoveBase` in 2D/3D, konzentrische Pad-/Auslauf-Ringe mit 2D/3D-Drag-Handles (`ui/pad_gizmo_3d.py`), einzeln editierbare Starter-Gebäude inkl. Command Vehicle (`Full` / `CV only` / `Empty`, `BaseStarterOptionsWidget`, CV-loser Export + Asymmetrie-Warnung).
+  - **3D-Sculpt-Parität, Live-StudioMDL-Ghosts & Taktik-Overlays:** `SculptController3D` + entprellter `PostSculptRefreshWorker`, manuelles Prop-Re-Grounding, Live-3D-StudioMDL-Prop-Ghosts (`ui/ghost_gizmo_3d.py`, 0 Disk-I/O in `mouseMoveEvent`), konsolidierte Empires-2.39-Bauplatzregeln (`core/empires_build_rules.py`, `Build Check` `H`), `Artillery Range Finder` (`Y`), 3D-Playtest Walk/Drive (`F5`/`Shift+F5`, alle 14 BE/NF-Fahrzeuge).
+  - **13 Empires- & Bot-Zonen (`Z`, Prozedural & VMF-Overlay):** 3 World Clips (`toolsclip`, `toolsplayerclip`, `toolsblockbullets`), 7 Empires-Brush-Entities (`emp_comm_restrict`, `emp_eng_restrict`, `emp_mine_restrict`, `emp_infantry_restrict`, `trigger_hurt`, `emp_vehicle_repair_brush`, `emp_vehicle_spawn_brush`) und 3 Bot-Nav-Zonen (`func_nav_avoid`, `func_nav_prefer`, `func_nav_blocker`), Box & konkave Polygone (CW/CCW-sicher), `Roof → Sky` / `Full Height`, VBSP-Safe-Bounds-Clamping (`±16288 HU`) sowie dynamische VMF-Hinweise & aktualisierte `F1`-Hilfe.
+  - **Nicht-destruktiver VMF-Overlay-Editor & Cross-Platform-Compiler:** `source/vmf_scene/` + `core/scene/` + `VmfSceneIoService` mit `.mapire.json`-Sidecar, BVH-Analyse, Displacement-Sculpting, Procedural Zones, Zones und `*_mapire.vmf`-Export; `source.compiler` (GUI & CLI `./terrain.sh --compile` / `.\terrain.ps1 -Compile`), Cancel-Compile, BSP-Pakfile, Offline-Fallback-Cubemaps + `buildcubemaps`, Steam `-applaunch 17740`-Launch.
+  - **Windows- & Packaging-Härtung (`2.1.0`):** UTF-8-Pflicht & binäres `mkstemp` (kein Windows-CRT-CRLF-Bruch in `source/export.py`), `core.atomic_io` (`WinError 32`-Retry) über alle verbleibenden Cache-/Export-Schreiber, Backslash-Normalisierung in `gameinfo.txt` `SearchPaths`, vereinheitlichter Windows-`steam.exe`-Lookup, Frozen-`_MEIPASS`-Auflösung für `source/qa_scenarios.py` sowie synchronisierte Versions- & Packaging-Prüfung in `tools/release_smoke.py`.
+- **Architektur- & Qualitäts-Ratschen (`v2.1.0`):** `ui/main_window.py` `1.415` Z. (`< 1.500`), `ui/viewport_3d.py` `7.338` Z. (Ratsche `<= 7.350`), `0` Schichtverstöße, `0` Import-Zyklen, `0` Main-Thread-Disk-I/O in UI-Widgets; verifiziert über volle `pytest -n 4`-Suite, `python -m tools.release_smoke`, `python -m ui --smoke-check` (`Mapire 2.1.0`) und `./terrain.sh --doctor`.
 
 ---
 
 ## Abgeschlossene Architektur-Stabilisierung (Etappen 1–7c — ERLEDIGT)
 
-> **Wichtig für künftige Agenten:** Alle Etappen **1 bis 7c** aus [`AUDIT_REPORT.md`](AUDIT_REPORT.md) sind **vollständig umgesetzt und verifiziert** — keinen bereits erledigten Audit-Umbau erneut starten! Alle Schichtgrenzen und Zeilen-Ratschen werden dauerhaft durch `tests/test_core_boundaries.py` geschützt.
+> **Wichtig für künftige Agenten:** Alle Etappen **1 bis 7c** aus [`AUDIT_REPORT.md`](AUDIT_REPORT.md) sowie **AP 9–15** sind **vollständig umgesetzt und verifiziert** — keinen bereits erledigten Umbau erneut starten! Alle Schichtgrenzen und Zeilen-Ratschen werden dauerhaft durch `tests/test_core_boundaries.py` geschützt.
 
 | Etappe | Commit | Zusammenfassung |
 | :--- | :--- | :--- |
@@ -34,41 +37,22 @@ Die aktive V2-Architektur (`core/`, `source/`, `ui/`, `tools/`) sowie das komple
 | **Etappe 6c** | `841c79c` | Dünne `MainWindow`-View-Shell (`< 1.500` Z., 0 `source.*`/`tools`-Imports, 0 Neben-Caches) & AST-Ratschen |
 | **Etappe 7a** | `84a5ef2` | Asynchrone Main-Thread-I/O-Entlastung über abbrechbare `QThread`-Worker (`vmf_io`, `export_io`, `rush_timing`, `vpk_asset`) |
 | **Etappe 7b** | `8eab4d6` | Cross-Platform CLI-Compile-Migration auf `source.compiler` (`./terrain.sh --compile`, `terrain.ps1 -Compile`, `compile_delta`) |
-| **Etappe 7c** | *Abschluss-Commit* | Legacy-`vmf_import`-Stack (`source/vmf_import/`, `core/imported_map/`, `ImportedMapGeometryPanel`) abgelöst, Raw-VMF-Parser nach `source/vmf/raw_parser.py` migriert, `tools/release_smoke.py` auf Non-Destructive-VMF-Overlay & Hard-Source-Regeln gehoben |
+| **Etappe 7c** | `e772ef0` | Legacy-`vmf_import`-Stack abgelöst, Raw-VMF-Parser nach `source/vmf/raw_parser.py` migriert, `tools/release_smoke.py` auf Non-Destructive-VMF-Overlay & Hard-Source-Regeln gehoben |
 
 ---
 
-## Nächster Schwerpunkt: Offenes Feature-Backlog
+## Offenes Post-2.1.0-Backlog
 
-Nach Abschluss der Architektur-Stabilisierung steht als nächster Haupttrack das priorisierte **Editor-UX-, 3D-Qualitäts- & Empires-Regeltreue-Backlog (AP 9–14)** aus [`TODO.md`](TODO.md) bereit:
+Alle Details und Abnahmekriterien stehen in [`TODO.md`](TODO.md):
 
-**Empfohlene Umsetzungs-Reihenfolge:**
-~~`AP 9`~~ *(erledigt)* → ~~`AP 10 (10a+10c → 10b → 10d)`~~ *(erledigt)* → ~~`AP 11`~~ *(erledigt)* → **`AP 12`** → `AP 13` → `AP 14`
+1. **Zones-Follow-ups (kleine, gezielte UX-/Symmetrie-Ergänzungen):**
+   - **`Fix Sym` für `map_zones`:** `core/symmetry/repair.py` & `core/symmetry/quad.py` um symmetrische Paarung, Spiegelung und `BE ↔ NF`-Team-Swap für bestehende `ProjectState.map_zones` erweitern (Live-Symmetrie beim Zeichnen ist bereits aktiv).
+   - **Optionale Bot-Zone-`tags`-UI:** Kompaktes Eingabe-/Chip-Feld für das optionale `tags`-Keyvalue von `func_nav_avoid` / `func_nav_prefer` in der Zones-Kontextleiste (Core-Feld `nav_tags`, Sidecar-Persistenz und VMF-Export sind bereits vollständig implementiert).
+2. **Mapire ↔ Blender Bridge + Blender MCP:**
+   - Cross-Platform-Pipeline (`.blend` → `.smd`/`.vtf`/`.vmt`/`.qc` → `studiomdl.exe` → `.mdl`) ohne externe Tools wie Crowbar/VTFEdit über `source/blender_bridge.py`, dünne CLI (`tools/compile_blender_prefab.py`) und Prefab-Dialog (`ui/blender_prefabs_dialog.py`).
+3. **AP 6 — `Coast House`-Prefab / Hütten-Set:**
+   - Platzierbares Gebäude-Prefab (vorzugsweise als erstes echtes Blender-`.mdl`-Prefab und/oder parametrisches `func_detail`-Hütten-Set) inkl. Kollision, 3D-Vorschau, Minimap, VMF-Export und DX9-HDR-Prüfung.
+4. **AP 7 (Abschluss-QA) & AP 8 (`8a`–`8d`):**
+   - Bot-Match / `check_nav` nach Blender-Prefabs & AP 6 sowie einzeln ziehbare Erweiterungs-Tracks `8a` (weitere `func_detail`-Prefabs & Cliff-Blöcke), `8b` (`func_instance`-Sub-VMF-Workflow), `8c` (Multi-Heightmap-Layer-Stack) und `8d` (Research-Spike Deko-Displacements ohne Physik-Kollision).
 
-> **Verbindliche Architektur-Leitplanke für AP 13 (Gott-Klassen-Bremse für `ui/viewport_3d.py`):**
-> `ui/viewport_3d.py` (aktuell `7.362` Zeilen, Ratsche `<= 7.367` in `tests/test_core_boundaries.py`) darf **netto NICHT wachsen** (**Zeilen-Ratsche nach unten** in `tests/test_core_boundaries.py` mit jedem AP weiter absenken). Neue 3D-Logik (Header-/Overlay-Logik in AP 13) **muss** in fokussierte `ui/`-Teilmodule (`< 1.000` Zeilen) ausgelagert werden. Alle bestehenden Etappe-1–7c-Grenzen (`tests/test_core_boundaries.py`, 0 `source.*`-Imports in UI-Views, 0 Main-Thread-Disk-I/O, Struktur- vs. Verhaltensänderungen in getrennten Commits) gelten unverändert.
->
-> **Workflow-Hinweis (`graphify` sinnvoll nutzen, wenn erforderlich):** Bei vorhandenem `graphify-out/graph.json` vor größeren Eingriffen oder Modul-Extraktionen (insb. rund um `ui/viewport_3d.py`, `core/props.py`, `core/empires_build_rules.py` und schichtübergreifende AP-Schnitte) gezielt `graphify` (`callers`, `callees`, `importers`, `affected`, `tests`, `outline`, `query`) sowie `graphify-out/GRAPH_REPORT.md` für Blast-Radius- und Abhängigkeits-Checks nutzen — für gezielte String-/Keyvalue-/Config-Suchen bleibt `rg` das direkte Mittel. Nach Abschluss von Code-Änderungen den Graph mit `graphify update .` (nach Doku-Änderungen mit `/graphify . --update`) aktuell halten.
-
-### Priorisierte Arbeitspakete & Etappen-Schnitte (AP 9–14)
-
-1. ~~**AP 9 — 3D-Sculpt (Vorschau-Parität, Prop-Schutz & Performance)**~~ *(ERLEDIGT — `0da290a`, `11a1837`, `7571b63`; `ui/sculpt_controller_3d.py` + `ui/post_sculpt_worker.py` + `ui/viewport_3d.py` auf 7.449 Z. abgesenkt)*
-2. ~~**AP 10 — Basen, Pads & Starter-Gebäude (3 getrennte Git-Checkpoints)**~~ *(ERLEDIGT — `df48463`, `1f8123b`, `978e728`; `ui/pad_gizmo_3d.py` + `ui/ghost_gizmo_3d.py` + `ui/viewport_3d.py` auf 7.373 Z. abgesenkt)*:
-   - ~~**Checkpoint 1 (`10a + 10c`):**~~ *(ERLEDIGT — Commit `df48463`)* Terrain-adaptive `auto`-Base-Höhe mit NF/BE-Symmetrie-Mittelung, optionalem manuellem Offset & weicheren Hängen über alle 5 Archetypen + Undo/Redo-fähiges `RemoveBase` in 2D & 3D.
-   - ~~**Checkpoint 2 (`10b`):**~~ *(ERLEDIGT — Commit `1f8123b`)* Zwei konzentrische Ringe in 2D & 3D (innen durchgezogen = 100 % flaches Bau-Pad; außen gestrichelt = realer harmonischer Glättungs-Auslauf `reach_scale` aus `core/terrain/geology.py`) für Bases, Build Plots, Resources und Junctions + interaktive 2D/3D-Drag-Handles (`ui/pad_gizmo_3d.py`, 735 Z.) & Per-Objekt-Radius-`ScrubSlider` (Live-Preview beim Ziehen, atomarer Commit erst bei Mouse-Release).
-   - ~~**Checkpoint 3 (`10d`):**~~ *(ERLEDIGT — Commit `978e728`)* Starter-Gebäude inkl. Command Vehicle (`emp_*_commander`) als einzeln selektierbare, bewegbare, drehbare und löschbare `StarterBuildingOverride`-Einträge (überleben Terrain-Regenerationen, respektieren aktive Symmetrie, CV-loser Team-Export + 1-Team-CV-Asymmetrie-Warnung, bewegte/gelöschte Barracks & Refinery inkl. `emp_info_player_*` & `emp_resource_point`, gemeinsame 3D-Ghost-/Gizmo-Schicht `ui/ghost_gizmo_3d.py` mit `849` Z.).
-3. ~~**AP 11 — 3D-Prop-Placement mit echten StudioMDL-Ghosts (verzahnt mit `10d`)**~~ *(ERLEDIGT — Commit `e3843c3`; `ui/ghost_gizmo_3d.py` `970` Z., `ui/vpk_asset_worker.py` `578` Z., `ui/viewport_3d.py` auf `7.362` Z. abgesenkt)*:
-   - Gemeinsame 3D-Ghost-/Gizmo-Schicht (`ui/ghost_gizmo_3d.py`, `0` `source.*`-Imports) für `10d`-Gebäude-Manipulation und AP-11-StudioMDL-Prop-Placement & -Dragging inkl. exaktem `Preview = Export`-Grounding & Symmetrie-Spiegel-Ghosts.
-   - **0 VPK-/MDL-Disk-I/O in `mouseMoveEvent`:** `VpkGhostModelPrefetcher` + `VpkModelPreviewWorker` (`ui/vpk_asset_worker.py`) & `GLPropCache`-RAM-Staging (`ui/gl_scene_3d.py`), sofortige 3D-Wireframe-BBox während Nachladen / ohne `game_dir`, reine Matrix-Updates bei geladenem Mesh (`tests/test_prop_placement_preview.py`).
-4. **AP 12 — Building Visualizer & Build-Areas (Konsolidierte Empires-Regeln):**
-   - Eine einzige Qt-freie Regel-Quelle `core/empires_build_rules.py` sowohl für `core/analysis/building_visualizer.py` als auch `core/analysis/build_areas.py` — inkl. Wasser-, Gebäude-/Prop-Kollision im prozeduralen Modus, 3D-BVH im VMF-Overlay-Modus und klarer Hinweis-Meldung für Refineries außerhalb von `emp_resource_point`.
-5. **AP 13 — Einheitliche Top-Leiste (2D & 3D) & ruhige Studio-Tokens:**
-   - Strenge, ruhige Studio-Design-Tokens (einheitliche Control-Höhe, ein einziger Button-/Segment-Stil für die gesamte Top-Leiste in 2D & 3D, keine Farbverläufe/Animationen/Übertreibung); `Overview ▾` entschlackt, `Elevation Scale` in `Overlays ▾` und aktive `Elevation Scale > 1×`-Warnpille setzt per Klick direkt auf `1×` zurück.
-6. **AP 14 — Minimap: Zoom & Pan (gepinnt & detached):**
-   - Interaktiver Mausrad-Zoom (`1.0×–8.0×`) & Ausschnitt-Pan in `MinimapPreviewWidget` (gepinnt & abgedockt) inkl. präziser Viewport-Navigation.
-
-### Weiteres Backlog (nach bzw. unabhängig von AP 9–14)
-
-- **Mapire ↔ Blender Bridge + Blender MCP:** Cross-Platform-Pipeline (`.blend` → `.smd`/`.vtf`/`.vmt`/`.qc` → `studiomdl.exe` → `.mdl`) ohne externe Tools wie Crowbar/VTFEdit, über ein schlankes Service-Modul (`source/blender_bridge.py`), dünne CLI (`tools/compile_blender_prefab.py`) und Prefab-Dialog (`ui/blender_prefabs_dialog.py`).
-- **AP 6 — `Coast House`-Prefab / Hütten-Set:** Platzierbares Gebäude-Prefab (vorzugsweise als erstes echtes Blender-`.mdl`-Prefab) inkl. Kollision, 3D-Vorschau, Minimap, VMF-Export und DX9-HDR-Prüfung.
-- **Abschluss-QA & optionale Erweiterungen (AP 7 / AP 8):** Bot-Match / `check_nav` auf dem finalen Kartenstand sowie einzeln ziehbare Tracks `8a`–`8d` gemäß [`TODO.md`](TODO.md).
+> **Workflow-Hinweis:** Vor Code-Änderungen Abhängigkeiten/Impact per `graphify` (`callers`, `callees`, `importers`, `affected`, `tests`) prüfen und danach `graphify update .` (nach Doku-Änderungen `/graphify . --update`) ausführen. Alle Ratschen in `tests/test_core_boundaries.py` (`ui/main_window.py < 1.500`, `ui/viewport_3d.py <= 7.350`, neue UI-Module `< 1.000`, 0 `source.*`-Imports in UI-Views) bleiben verbindlich.
