@@ -1,6 +1,6 @@
 # Mapire — Roadmap & Offenes Feature-Backlog
 
-**Stand:** 2026-12-07 · Verbindliche Entwicklungs-Leitplanken stehen in [`AGENTS.md`](AGENTS.md).
+**Stand:** 2026-12-08 · Verbindliche Entwicklungs-Leitplanken stehen in [`AGENTS.md`](AGENTS.md).
 
 ---
 
@@ -75,16 +75,16 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
     - Gemeinsame, schlanke 3D-Ghost-/Gizmo-Schicht `ui/ghost_gizmo_3d.py` (`849` Z., `0` `source.*`/tools-Imports, vorbereitet für AP 11) mit 3D-OBB-Raycast-Picking, OBB-/Yaw-Pfeil-Highlight, Live-Drag-Ghosts (transluzenter Cache-Only-Shader in `ui/gl_scene_3d.py`), `[`/`]`-±15°-Drehung, `Del`/`X`-Löschen, `StarterBuildingInlineEditor` (`Yaw`/`Z`/`Reset Auto`) und `Reset Bldgs` im `BaseInspector` (`ui/viewport_3d.py` weiter auf `7.373` Z. gesenkt, Ratsche `<= 7.378`).
 - [x] **Tests:** `tests/test_base_editing.py` (Checkpoint 1: dynamische `auto`-Höhe mit NF/BE-Symmetrie-Mittelung & Seed-Wechsel ohne Krater/Türme + manueller Offset, `RemoveBase` inkl. Routen-Kaskade/Undo in 2D/3D; Checkpoint 2: Doppelring-Geometrie flaches Pad vs. `reach_scale`-Auslauf & 2D/3D-Drag-Handle Live-Preview mit Commit erst bei Mouse-Release + Per-Objekt-Radius-`ScrubSlider`; Checkpoint 3: Starter-Building-/CV-Overrides überleben Terrain-Regen mit `Preview = Export`, Symmetrie-Sync, CV-loser Team-Export + Asymmetrie-Warnung, verschobene/gelöschte Barracks & Refinery sowie 3D-OBB-Picking, Live-Drag-Ghosts, Yaw/Z-Editing, Löschen & Reset Auto).
 
-#### AP 11 — 3D-Prop-Placement: Echte StudioMDL-Modelle als Live-Ghost beim Setzen *(Priorität: Mittel-Hoch — verzahnt mit `10d`)*
+#### AP 11 — 3D-Prop-Placement: Echte StudioMDL-Modelle als Live-Ghost beim Setzen *(ERLEDIGT — Commit `e3843c3`)*
 
-- [ ] **Gemeinsame, schlanke 3D-Ghost-/Gizmo-Schicht (`< 1.000` Z., neues `ui/`-Teilmodul; 0 `source.*`-Imports in der View):**
-  - Eine einzige fokussierte 3D-Ghost-/Gizmo-Schicht bedient sowohl die **Gebäude-/CV-Manipulation aus `10d`** als auch das **StudioMDL-Prop-Placement aus AP 11** — kein doppelter Render-/Picking-Code und kein Netto-Wachstum in `ui/viewport_3d.py`.
-- [ ] **Echtes 3D-StudioMDL-Ghost-Modell (`EditorTool.PROP` / `PropToolMode.PLACE`):**
-  - Statt des flachen grünen Bodenrings (`build_brush_ring_mesh`) das echte, aktuell gewählte StudioMDL-`.mdl`-Modell (inkl. `kind_id`, `model_path`, `variant`, `yaw_degrees`, `z_offset_hu`, Bodenkontakt und symmetrischer Spiegel-Ghosts) halbtransparent/getönt live unter dem Cursor rendern.
-- [ ] **0 VPK-/MDL-Disk-I/O in `mouseMoveEvent` (`ui/vpk_asset_worker.py` + vorgeladener GPU-Ghost-Mesh-Cache):**
-  - GPU-Ghost-Meshes werden über den bestehenden **Async-Worker (`ui/vpk_asset_worker.py`)** vorgeladen — strikt **0 synchrones VPK-/MDL-Disk-I/O in `mouseMoveEvent`** oder auf dem Qt-Main-Thread.
-  - Sofortige **Wireframe-BBox** während des Nachladens (und als Fallback ohne gesetztes Empires-`game_dir`); bei geladenem Mesh erfolgen pro Frame **ausschließlich Matrix-Updates** (inkl. Symmetrie-Ghosts).
-- [ ] **Tests:** `tests/test_prop_placement_preview.py` (gemeinsame `10d`/AP-11-Ghost-/Gizmo-Schicht, Ghost-Instanz-/Matrix-Auflösung für Einzel-/Symmetrie-Platzierung, Wireframe-BBox-Fallback während Async-Load / ohne `game_dir`, 0 synchrones Disk-I/O im Move-Pfad).
+- [x] **Gemeinsame, schlanke 3D-Ghost-/Gizmo-Schicht (`ui/ghost_gizmo_3d.py`, `970` Z., `0` `source.*`-Imports):**
+  - Dieselbe fokussierte 3D-Ghost-/Gizmo-Schicht bedient sowohl die **Gebäude-/CV-Manipulation aus `10d`** als auch das **StudioMDL-Prop-Placement (und Prop-Dragging) aus AP 11** inkl. `group_ghosts_for_render()`, `prop_ghost_box_dims()` und weiter abgesenktem `ui/viewport_3d.py` (`7.362` Z., Ratsche `<= 7.367`).
+- [x] **Echtes 3D-StudioMDL-Ghost-Modell (`EditorTool.PROP` / `PropToolMode.PLACE` & `SelectionKind.PROP`-Drag):**
+  - Statt des flachen grünen Bodenrings (`build_brush_ring_mesh`) wird das echte, aktuell gewählte StudioMDL-`.mdl`-Modell (inkl. `kind_id`, `model_path`, `variant`, `skin`, `yaw_degrees`, `z_offset_hu`, exaktem `Preview = Export`-Bodenkontakt via `resolve_prop_ghost_spec()`/`resolve_prop_ghost_grounding()` und symmetrischer Spiegel-Ghosts mit eigener Tönung/Alpha) halbtransparent live unter dem Cursor gerendert.
+- [x] **0 VPK-/MDL-Disk-I/O in `mouseMoveEvent` (`ui/vpk_asset_worker.py` `578` Z. + `GLPropCache`-RAM-Staging in `ui/gl_scene_3d.py`):**
+  - `VpkGhostModelPrefetcher` lädt GPU-Ghost-Meshes über den bestehenden Async-Worker (`VpkModelPreviewWorker`, Latest-Wins-Coalescing, sauberer `closeEvent`-Shutdown) off-main-thread vor — strikt **0 synchrones VPK-/MDL-Disk-I/O in `mouseMoveEvent`** oder `paintGL(cache_only=True)`.
+  - Sofortige **3D-Wireframe-BBox** während des Nachladens und als Fallback ohne gesetztes Empires-`game_dir`; bei geladenem/gestagtem Mesh erfolgen pro Frame **ausschließlich Matrix-/Uniform-Updates** (0 Wireframe-/VBO-Rebuilds, 0 Instance-VBO-Churn).
+- [x] **Tests:** `tests/test_prop_placement_preview.py` (`Preview = Export`-Grounding-Parität über alle Symmetrie-Modi, gemeinsame `10d`/AP-11-Ghost-/Gizmo-Schicht, Wireframe-BBox-Fallback ohne `game_dir` & während deterministischem Async-Load, 0 synchrones Disk-I/O & reine Matrix-Updates im Move-/Drag-Pfad, Coalescing & Shutdown).
 
 #### AP 12 — Building Visualizer & Build-Areas: Konsolidierte Empires-Regeln *(Priorität: Mittel-Hoch)*
 
