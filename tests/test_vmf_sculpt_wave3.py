@@ -320,7 +320,7 @@ def test_gui_wave3_vmf_tools_unlocked_and_interactive(tmp_path: Path) -> None:
     try:
         win.open_vmf_scene(src, use_disk_cache=False)
         win.wait_for_pending_io()
-        assert EditorTool.DELETE not in win.tool_rail.buttons
+        assert win.tool_rail.button_for_tool(EditorTool.DELETE) is None
         for tool in (
             EditorTool.SELECT,
             EditorTool.BE_BASE,
@@ -332,7 +332,8 @@ def test_gui_wave3_vmf_tools_unlocked_and_interactive(tmp_path: Path) -> None:
             EditorTool.SCULPT,
             EditorTool.MEASURE,
         ):
-            assert win.tool_rail.buttons[tool].isEnabled(), f"Expected {tool} enabled in VMF mode"
+            assert win.tool_rail.button_for_tool(tool).isEnabled(), f"Expected group for {tool} enabled in VMF mode"
+            assert win.map_editor.tool_actions[tool].isEnabled(), f"Expected action for {tool} enabled in VMF mode"
 
         # Live 3D sculpt dab + commit + build plot + base + resource + clear
         win._on_vmf_sculpt_dab_3d("raise", 0.0, 0.0, 512.0, 96.0, None)

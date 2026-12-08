@@ -4360,8 +4360,8 @@ class TerrainViewport3D(QWidget):
         hdr_layout.addWidget(self.controls_bar, 0)
         self._update_overlays_badge()
 
-        # Contextual tool options bar (Sculpt / Build Plot / Prop)
         self.tool_options_bar = MapToolOptionsBar(self)
+        self.tool_options_bar.tool_selected.connect(self.set_tool)
         self.tool_options_bar.clear_sculpts_requested.connect(self._clear_sculpts)
         self.tool_options_bar.texture_paint_changed.connect(self._on_texture_paint_options_changed_3d)
         self.tool_options_bar.clear_paint_requested.connect(self._clear_texture_paint_3d)

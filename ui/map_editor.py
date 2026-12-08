@@ -8,7 +8,7 @@ import time
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut
+from PySide6.QtGui import QAction, QBrush, QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
@@ -138,6 +138,7 @@ from .map_overlay import (
 from .selection_context_bar import describe_unified_selection_context, node_ramp_warning
 from .tool_option_icons import format_delete_attached_routes_prompt, selection_display_label
 from .project_controller import ProjectController
+from .tool_groups import is_tool_available
 from .tools import EditorTool, Selection, SelectionKind
 from .transforms import ScreenPoint, WorldScreenTransform
 from .vmf_topdown_renderer import VmfTopDownRenderer
@@ -419,6 +420,7 @@ class MapEditor(QWidget):
         hdr_layout.addStretch(1)
         hdr_layout.addWidget(self.layers_bar, 0)
         self.tool_options_bar = MapToolOptionsBar(self)
+        self.tool_options_bar.tool_selected.connect(self.set_tool)
         self.tool_options_bar.set_terrain_style(
             self.controller.draft_state.terrain_settings.style,
             self.controller.draft_state.textures,
@@ -486,11 +488,15 @@ class MapEditor(QWidget):
         self.cursor_hud = MapCursorHud(self)
         self.message.connect(self._show_hint_text)
 
+        self.tool_actions: dict[EditorTool, QAction] = {}
         for tool in SIDEBAR_TOOLS:
-            _title, key, _how = TOOL_INFO[tool]
-            shortcut = QShortcut(QKeySequence(key), self)
-            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            shortcut.activated.connect(lambda chosen=tool: self.set_tool(chosen))
+            title, key, _how = TOOL_INFO[tool]
+            action = QAction(title, self)
+            action.setShortcut(QKeySequence(key))
+            action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            action.triggered.connect(lambda _checked=False, chosen=tool: self.set_tool(chosen))
+            self.addAction(action)
+            self.tool_actions[tool] = action
         fit_shortcut = QShortcut(QKeySequence("F"), self)
         fit_shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         fit_shortcut.activated.connect(self._on_focus_or_fit_shortcut)
@@ -1532,6 +1538,19 @@ class MapEditor(QWidget):
         self._sync_prop_options()
         self._position_floating_controls()
         self.update()
+
+    def set_allowed_tools(
+        self,
+        allowed: frozenset[EditorTool] | None,
+        *,
+        visible: frozenset[EditorTool] | None = None,
+    ) -> None:
+        """Apply declarative workspace tool availability to shortcuts, palette, and sub-mode bar."""
+        for tool, action in self.tool_actions.items():
+            action.setEnabled(is_tool_available(tool, allowed, visible))
+        self.tool_palette.set_enabled_tools(allowed, visible=visible)
+        self.tool_options_bar.set_allowed_tools(allowed, visible=visible)
+        self._sync_prop_options()
 
     def set_tool(self, tool: EditorTool) -> None:
         if self.current_tool is tool:

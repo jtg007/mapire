@@ -41,6 +41,7 @@ from source.vmf_scene_io_service import (
 from .editor_session import ActiveCompileState, ArtifactState, EditorMode, EditorSession
 from .project_controller import ProjectController, new_project_state
 from .scene_controller import SceneController
+from .tools import EditorTool
 
 if TYPE_CHECKING:
     from source.vmf_scene import VmfPreviewPackage
@@ -94,6 +95,7 @@ class WorkspaceActionState:
     build_cubemaps_tooltip: str
     cubemap_plan: CubemapBuildPlan | None
     window_title: str
+    allowed_tools: frozenset[EditorTool] | None = None
 
 
 class WorkspaceCoordinator:
@@ -979,6 +981,7 @@ class WorkspaceCoordinator:
             launch_empires_available=launch_ok, launch_empires_tooltip=launch_tip, launch_plan=launch_plan,
             build_cubemaps_available=cubemap_ok, build_cubemaps_tooltip=cubemap_tip, cubemap_plan=cubemap_plan,
             window_title=self._session.window_title(product_name),
+            allowed_tools=self._session.allowed_editor_tools(),
         )
 
 

@@ -290,7 +290,7 @@ def test_city_map_block_zones_ui_2d_and_3d_workflow(tmp_path: Path) -> None:
         assert be.displacement_engine.patch_count == 0
 
         # Block Zones MUST be enabled on pure-brush city maps!
-        assert win.tool_rail.buttons[EditorTool.WALKABILITY_ZONE].isEnabled()
+        assert win.tool_rail.button_for_tool(EditorTool.WALKABILITY_ZONE).isEnabled()
         win.tool_rail.tool_selected.emit(EditorTool.WALKABILITY_ZONE)
 
         bar2d = win.map_editor.tool_options_bar

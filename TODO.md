@@ -100,7 +100,7 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
   - **UI-Modus-Umschalter:** Kompakter Umschalter **`Empires (In-Game)`** (Default) vs. **`Strict (Map-Design)`** in `ui/building_visualizer_tool.py` (`ui/viewport_3d.py` auf `7.353` Z. reduziert, Ratsche `<= 7.353`).
 - [x] **Tests:** `tests/test_empires_build_rules.py`, `tests/test_building_visualizer.py`, `tests/test_build_areas.py` & `tests/test_core_boundaries.py` (moderate Hänge > 3°, > 50-HU-Klippen, Straßen-Vertrag In-Game vs. Strict, `CollisionRadius`-AABB vs. `MDL + 64 HU`, Maske `0x4600402B` / `toolsplayerclip` vs. `toolsclip` / Starter-CV / Wasser / 3D-BVH, Refinery-Vertrag sowie 1:1-Einzelpunkt-/Grid-Parität & Performance `< 0,5 s`).
 
-#### AP 15 — Linke Werkzeugleiste bündeln & rechten `Textures`-Tab entschlacken *(Priorität: Mittel-Hoch · Umsetzung vor AP 13)*
+#### AP 15 — Linke Werkzeugleiste bündeln & rechten `Textures`-Tab entschlacken *(ERLEDIGT — vor AP 13)*
 
 - [x] **Git-Checkpoint 1 (`15a`) — Rechten `Textures`-Tab (`ui/textures_panel.py`) auf 100 % Textur-Aufgaben fokussieren:**
   - **Redundanten `TEXTURE PAINT LAYER`-Block entfernen:** Den doppelten Block samt großem `Paint Brush (K)`-Button aus dem `Textures`-Tab gestrichen (das Paint-Werkzeug sitzt in der linken Werkzeugleiste; `Reset` / `Clear paint` bleibt vollständig in der unteren Paint-Kontextleiste in 2D & 3D).
@@ -111,19 +111,19 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
     2. `AUTO-BLEND RULES` (`Cliff / slope`, `Altitude layer`, `Ground noise`, `Paths & bases`),
     3. kompakte `TEXTURE PRESETS` (`Apply`, `Save preset…`, `Delete`).
   - **Tests (`15a`):** `tests/test_textures_panel_cleanup.py`, migrierte Textur-/Paint-/Road-Tests und `< 1.000`-Zeilen-Ratsche in `tests/test_core_boundaries.py` (`ui/textures_panel.py`, `ui/route_track_options.py`).
-- [ ] **Git-Checkpoint 2 (`15b`) — Linke Werkzeugleiste (`TOOLS`) von 16 Einzel-Buttons auf 8 logische Kern-Werkzeuge bündeln (`ui/map_overlay.py`, `ui/tool_options_bar.py`, `ui/main_window_chrome.py` / kleines Helper-Modul `< 1.000` Z., `ui/main_window.py` bleibt strikt `< 1.500` Z.):**
+- [x] **Git-Checkpoint 2 (`15b`) — Linke Werkzeugleiste (`TOOLS`) von 16 Einzel-Buttons auf 8 logische Kern-Werkzeuge bündeln (`ui/tool_groups.py`, `ui/tool_submode_bar.py`, `ui/map_overlay.py`, `ui/tool_options_bar.py`, `ui/main_window_chrome.py`, `ui/workspace_coordinator.py`; `ui/main_window.py` `1.426` Z. `< 1.500` Z., `ui/viewport_3d.py` `7.353` Z.):**
   - **8 logische Kern-Werkzeuge in der linken Rail:**
     1. `Select (V)`
-    2. `Bases & Buildings` (bündelt `BE Base`, `NF Base`, `Structures`, `Resource`, `Build Plot` über Team-Schalter `[BE | NF | Neutral]` und Sub-Modus in der unteren Kontextleiste)
-    3. `Routes (M)` (bündelt `Main Route`, `Side Route`, `Curve Route` + umgezogene `Road tracks` / `Road overlay width` in der Kontextleiste)
-    4. `Props (P)` (Umgebungs-Props)
-    5. `Sculpt`
+    2. `Bases & Buildings (B)` (bündelt `BE Base`, `NF Base`, `Structures`, `Resource`, `Build Plot` über `[BE | NF]`-Team-Schalter und Sub-Modus in der unteren Kontextleiste `ToolSubmodeBar`)
+    3. `Routes (M)` (bündelt `Main`, `Side`, `Curve` + `RouteTrackOptionsWidget` aus AP 15a in der Kontextleiste)
+    4. `Props (O)` (Umgebungs-Props; Direkt-Shortcut `O` unverändert erhalten)
+    5. `Sculpt (T)`
     6. `Paint Tex (K)`
     7. `Zones (Z)` (`Block Zones`)
-    8. `Inspect` (bündelt `Measure`, `Build Check` *[bisher verwirrend `Buildings` genannt]* und `Artillery`)
-  - **Direkt-Shortcuts erhalten:** Alle bestehenden Tastenkürzel (`B`, `N`, `R`, `U`, `M`, `C`, `K` etc.) bleiben als Direkt-Shortcuts in den jeweiligen Sub-Modus erhalten.
-  - **Saubere Modus-Freigabe:** `WorkspaceActionState` steuert die Freigabe im Prozedural- vs. VMF-Overlay-Modus sauber pro Gruppe und Sub-Modus (inkl. konsistenter Fallback-Auswahl, wenn ein Sub-Modus im VMF-Overlay-Modus gesperrt ist).
-  - **Tests (`15b`):** Werkzeugleisten- & Kontextleisten-Tests (8 Kern-Werkzeuge, Team-/Sub-Modus-Umschaltung, Direkt-Shortcuts in Sub-Modi, `WorkspaceActionState` für Prozedural vs. VMF-Overlay, `tests/test_core_boundaries.py` mit `ui/main_window.py < 1.500` Z. & Helper `< 1.000` Z.).
+    8. `Inspect (L)` (bündelt `Measure`, `Build Check` *[umbenannt aus `Buildings`]* und `Artillery`)
+  - **Direkt-Shortcuts & `QAction`-Verträge erhalten:** Alle 16 bestehenden Tastenkürzel (`V`, `B`, `N`, `R`, `P`, `O`, `U`, `M`, `S`, `C`, `Z`, `T`, `K`, `L`, `H`, `Y`) bleiben als gegatete `QAction`s (`MapEditor.tool_actions`) aktiv und synchronisieren linke Rail, Kontextleiste und Sitzungs-Sub-Modus-Gedächtnis (`ToolGroupMemory`) ohne Signal-Schleife.
+  - **Saubere Modus-Freigabe:** `WorkspaceActionState.allowed_tools` steuert über `sync_workspace_tool_availability()` die Freigabe im Prozedural- vs. VMF-Overlay- und Simple/Expert-Modus konsistent pro Gruppe und Sub-Modus inkl. deterministischem Fallback auf den ersten erlaubten Sub-Modus.
+  - **Tests (`15b`):** `tests/test_toolbar_grouping.py` (8 Kern-Werkzeuge, Team-/Sub-Modus-Umschaltung in 2D/3D, Direkt-Shortcuts & Memory, `WorkspaceActionState`-Gating für Prozedural/VMF-Overlay/Simple-Mode) sowie Ratschen in `tests/test_core_boundaries.py` (`ui/tool_groups.py` Qt-frei, `ui/tool_submode_bar.py` `< 1.000` Z., `0` `source.*`/`tools`-Imports).
 
 #### AP 13 — Einheitliche Top-Leiste (2D & 3D), Overview-/Elevation-Scale-Bereinigung & Ruhige Studio-Tokens *(Priorität: Mittel · nach AP 15)*
 

@@ -134,8 +134,11 @@ def test_main_window_vmf_mode_enables_routes_and_compile(tmp_path: Path) -> None
         win.open_vmf_scene(vmf_path, use_disk_cache=False)
         win.wait_for_pending_io()
         assert win._actions["compile_vmf"].isEnabled() is True
-        assert win.tool_rail.buttons[EditorTool.MAIN_ROUTE].isEnabled() is True
-        assert win.tool_rail.buttons[EditorTool.SIDE_ROUTE].isEnabled() is True
+        assert win.tool_rail.button_for_tool(EditorTool.MAIN_ROUTE).isEnabled() is True
+        assert win.map_editor.tool_actions[EditorTool.MAIN_ROUTE].isEnabled() is True
+        assert win.map_editor.tool_actions[EditorTool.SIDE_ROUTE].isEnabled() is True
+        assert win.map_editor.tool_options_bar.submode_bar.is_tool_enabled(EditorTool.MAIN_ROUTE) is True
+        assert win.map_editor.tool_options_bar.submode_bar.is_tool_enabled(EditorTool.SIDE_ROUTE) is True
     finally:
         win.close()
 

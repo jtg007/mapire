@@ -56,6 +56,7 @@ from .tool_option_icons import (
     segment_group_frame,
     texture_paint_labels_for_style,
 )
+from .tool_submode_bar import ToolSubmodeBar
 from .tools import EditorTool
 
 
@@ -63,6 +64,7 @@ class MapToolOptionsBar(QFrame):
     """Docked studio contextual strip for active tool parameters and selected-object actions."""
 
     sculpt_changed = Signal()
+    tool_selected = Signal(object)
     clear_sculpts_requested = Signal()
     texture_paint_changed = Signal()
     clear_paint_requested = Signal()
@@ -128,13 +130,15 @@ class MapToolOptionsBar(QFrame):
         self._compact_sculpt = False
         self._compact_prop_modes = False
 
+        self.submode_bar = ToolSubmodeBar(self._strip)
+        self.submode_bar.tool_selected.connect(self.tool_selected)
+        self._strip_layout.addWidget(self.submode_bar, 0, Qt.AlignmentFlag.AlignVCenter)
+
         self.selection_bar = SelectionContextBar(self, strip_parent=self._strip, actions_parent=self)
         self.selection_bar.duplicate_selection_requested.connect(self.duplicate_selection_requested)
         self.selection_bar.mirror_selection_requested.connect(self.mirror_selection_requested)
         self.selection_bar.focus_selection_requested.connect(self.focus_selection_requested)
         self.selection_bar.delete_selection_requested.connect(self.delete_selection_requested)
-        self.selection_bar.route_width_previewed.connect(self.route_width_previewed)
-        self.selection_bar.route_width_committed.connect(self.route_width_committed)
         self.selection_bar.route_width_previewed.connect(self.route_width_previewed)
         self.selection_bar.route_width_committed.connect(self.route_width_committed)
         self._strip_layout.addWidget(self.selection_bar.selection_chip, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -858,6 +862,14 @@ class MapToolOptionsBar(QFrame):
             return float(self.strength_slider.value() * 5.0)
         return float(self.strength_slider.value() * 12.0)
 
+    def set_allowed_tools(
+        self,
+        allowed: frozenset[EditorTool] | None,
+        *,
+        visible: frozenset[EditorTool] | None = None,
+    ) -> None:
+        self.submode_bar.set_allowed_tools(allowed, visible=visible)
+
     def set_vmf_mode(self, enabled: bool) -> None:
         self._vmf_mode = bool(enabled)
         self.alpha_raise_button.setVisible(self._vmf_mode)
@@ -1296,6 +1308,11 @@ class MapToolOptionsBar(QFrame):
         self.prop_zone_kind_combo.blockSignals(z_blocked)
         if other.route_track_options.controller is not None:
             self.route_track_options.bind_controller(other.route_track_options.controller)
+        self.submode_bar.set_active_team(other.submode_bar.active_team)
+        self.submode_bar.set_allowed_tools(
+            other.submode_bar._allowed_tools,
+            visible=other.submode_bar._visible_tools,
+        )
         self.sync_walkability_options_from(other)
         self._update_prop_mode_visibility()
         self._update_labels()
@@ -1474,7 +1491,9 @@ class MapToolOptionsBar(QFrame):
         self.building_visualizer_widget.setVisible(show_building_visualizer)
         self.artillery_range_widget.setVisible(show_artillery_range)
 
-        self.setVisible(has_tool_controls or self.selection_bar.has_any_visible())
+        has_trailing = has_tool_controls or self.selection_bar.has_any_visible()
+        show_submodes = self.submode_bar.sync_for_tool(tool, has_trailing_controls=has_trailing)
+        self.setVisible(show_submodes or has_trailing)
         self._apply_responsive_density()
         self._strip.updateGeometry()
 

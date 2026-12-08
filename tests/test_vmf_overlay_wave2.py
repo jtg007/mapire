@@ -352,12 +352,14 @@ def test_mainwindow_wave2_overlay_editing_workflow(tmp_path: Path) -> None:
         sc = win.scene_controller
         assert sc.is_external_scene_active
         # Wave-2 tools enabled declaratively via SceneCapabilities (Delete lives contextually in selection bar)
-        assert win.tool_rail.buttons[EditorTool.SELECT].isEnabled() is True
-        assert win.tool_rail.buttons[EditorTool.PROP].isEnabled() is True
-        assert EditorTool.DELETE not in win.tool_rail.buttons
-        assert win.tool_rail.buttons[EditorTool.MEASURE].isEnabled() is True
-        assert win.tool_rail.buttons[EditorTool.SIDE_ROUTE].isEnabled() is True
-        assert win.tool_rail.buttons[EditorTool.CURVE_ROUTE].isEnabled() is False
+        assert win.tool_rail.button_for_tool(EditorTool.SELECT).isEnabled() is True
+        assert win.tool_rail.button_for_tool(EditorTool.PROP).isEnabled() is True
+        assert win.tool_rail.button_for_tool(EditorTool.DELETE) is None
+        assert win.tool_rail.button_for_tool(EditorTool.MEASURE).isEnabled() is True
+        assert win.tool_rail.button_for_tool(EditorTool.SIDE_ROUTE).isEnabled() is True
+        assert win.map_editor.tool_actions[EditorTool.SIDE_ROUTE].isEnabled() is True
+        assert win.map_editor.tool_actions[EditorTool.CURVE_ROUTE].isEnabled() is False
+        assert win.map_editor.tool_options_bar.submode_bar.is_tool_enabled(EditorTool.CURVE_ROUTE) is False
 
         props = [o for o in sc.vmf_backend.objects.active_objects() if o.classname == "prop_static"]
         assert len(props) == 3

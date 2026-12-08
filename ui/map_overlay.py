@@ -35,6 +35,14 @@ from core import SymmetryFixOptions, SymmetryStrategy
 
 from .branding import BE_BLUE, NF_RED, RESOURCE_GREEN, ui_icon
 from .map_layers import MapOverlayFlags, SNAP_STEPS_HU, SymmetryMode
+from .tool_groups import (
+    TOOL_GROUPS,
+    TOOL_GROUP_BY_ID,
+    ToolGroupId,
+    ToolGroupMemory,
+    is_group_available,
+    tool_group_for,
+)
 from .tool_options_bar import MapToolOptionsBar, texture_paint_labels_for_style
 from .tools import EditorTool
 
@@ -127,16 +135,9 @@ TOOL_SHORT_LABELS: dict[EditorTool, str] = {
     EditorTool.SCULPT: "Sculpt",
     EditorTool.TEXTURE_PAINT: "Paint Tex",
     EditorTool.MEASURE: "Measure",
-    EditorTool.BUILDING_VISUALIZER: "Buildings",
+    EditorTool.BUILDING_VISUALIZER: "Build Check",
     EditorTool.ARTILLERY_RANGE: "Artillery",
     EditorTool.DELETE: "Delete",
-}
-
-_TOOL_CATEGORY_HEADERS: dict[EditorTool, str] = {
-    EditorTool.BE_BASE: "PLACE",
-    EditorTool.MAIN_ROUTE: "ROUTES",
-    EditorTool.WALKABILITY_ZONE: "TERRAIN",
-    EditorTool.MEASURE: "UTILITY",
 }
 
 VIEW_LAYOUT = "layout"
@@ -310,7 +311,7 @@ class _FloatingFrame(QFrame):
 
 
 class MapToolPalette(_FloatingFrame):
-    """Vertical tool palette: either compact floating icons or a docked labeled rail."""
+    """Vertical 8-group core tool palette: floating icon strip or docked labeled rail."""
 
     tool_selected = Signal(object)
     collapsed_changed = Signal(bool)
@@ -326,8 +327,11 @@ class MapToolPalette(_FloatingFrame):
         self._labeled = bool(labeled)
         self._collapsible = bool(collapsible)
         self._collapsed = not self._labeled
+        self._memory = ToolGroupMemory()
+        self._allowed_tools: frozenset[EditorTool] | None = None
+        self._visible_tools: frozenset[EditorTool] | None = None
         self._category_labels: list[QLabel] = []
-        self._key_labels: dict[EditorTool, QLabel] = {}
+        self._key_labels: dict[ToolGroupId, QLabel] = {}
         self._header_title: QLabel | None = None
         self.collapse_button: QToolButton | None = None
 
@@ -361,59 +365,54 @@ class MapToolPalette(_FloatingFrame):
             header_sep.setFixedHeight(1)
             layout.addWidget(header_sep)
 
-        self.buttons: dict[EditorTool, QToolButton] = {}
+        self.group_buttons: dict[ToolGroupId, QToolButton] = {}
+        self.buttons: dict[ToolGroupId, QToolButton] = self.group_buttons
         group = QButtonGroup(self)
         group.setExclusive(True)
-        separators_before = {
-            EditorTool.BE_BASE,
-            EditorTool.MAIN_ROUTE,
-            EditorTool.WALKABILITY_ZONE,
-            EditorTool.MEASURE,
-        }
-        for tool in SIDEBAR_TOOLS:
-            if self._labeled and tool in _TOOL_CATEGORY_HEADERS:
+        for spec in TOOL_GROUPS:
+            if self._labeled and spec.category is not None:
                 sep = QFrame(self)
                 sep.setObjectName("mapOverlaySeparator")
                 sep.setFixedHeight(1)
                 layout.addWidget(sep)
-                cat = QLabel(_TOOL_CATEGORY_HEADERS[tool], self)
+                cat = QLabel(spec.category, self)
                 cat.setObjectName("toolCategoryLabel")
                 layout.addWidget(cat)
                 self._category_labels.append(cat)
-            elif not self._labeled and tool in separators_before and tool is not EditorTool.MEASURE:
+            elif not self._labeled and spec.category is not None:
                 separator = QFrame(self)
                 separator.setObjectName("mapOverlaySeparator")
                 separator.setFixedHeight(1)
                 layout.addWidget(separator)
 
-            title, key, how = TOOL_INFO[tool]
-            short_label = TOOL_SHORT_LABELS[tool]
             button = QToolButton(self)
             button.setObjectName("mapToolRailButton" if self._labeled else "mapToolButton")
-            button.setAccessibleName(title)
-            button.setIcon(tool_icon(tool))
+            button.setAccessibleName(spec.label)
+            button.setIcon(tool_icon(spec.default_tool))
             button.setIconSize(QSize(18 if self._labeled else 20, 18 if self._labeled else 20))
             button.setCheckable(True)
-            button.setToolTip(f"<b>{title}</b> &nbsp;<span style='color:#93a3ad'>({key})</span><br>{how}")
-            button.clicked.connect(lambda _checked=False, chosen=tool: self.tool_selected.emit(chosen))
+            button.setToolTip(
+                f"<b>{spec.label}</b> &nbsp;<span style='color:#93a3ad'>({spec.shortcut})</span><br>{spec.description}"
+            )
+            button.clicked.connect(lambda _checked=False, gid=spec.group_id: self._on_group_clicked(gid))
             if self._labeled:
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-                button.setText(f" {short_label}")
+                button.setText(f" {spec.label}")
                 button.setMinimumHeight(30)
                 button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 btn_layout = QHBoxLayout(button)
                 btn_layout.setContentsMargins(0, 0, 7, 0)
                 btn_layout.addStretch(1)
-                key_lbl = QLabel(key, button)
+                key_lbl = QLabel(spec.shortcut, button)
                 key_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                 key_lbl.setStyleSheet("color: #666c78; font-family: monospace; font-size: 8.5pt; background: transparent;")
                 btn_layout.addWidget(key_lbl)
-                self._key_labels[tool] = key_lbl
+                self._key_labels[spec.group_id] = key_lbl
             else:
                 button.setFixedSize(34, 34)
             group.addButton(button)
             layout.addWidget(button)
-            self.buttons[tool] = button
+            self.group_buttons[spec.group_id] = button
 
         if self._labeled:
             layout.addStretch(1)
@@ -421,6 +420,11 @@ class MapToolPalette(_FloatingFrame):
         else:
             self.adjustSize()
         self.set_current(EditorTool.SELECT)
+
+    def _on_group_clicked(self, group_id: ToolGroupId) -> None:
+        target = self._memory.resolve_tool_for_group(group_id, self._allowed_tools, self._visible_tools)
+        if target is not None:
+            self.tool_selected.emit(target)
 
     @property
     def collapsed(self) -> bool:
@@ -439,8 +443,8 @@ class MapToolPalette(_FloatingFrame):
             )
         for cat in self._category_labels:
             cat.setVisible(not self._collapsed)
-        for tool, button in self.buttons.items():
-            key_lbl = self._key_labels.get(tool)
+        for gid, button in self.group_buttons.items():
+            key_lbl = self._key_labels.get(gid)
             if self._collapsed:
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
                 button.setText("")
@@ -449,23 +453,59 @@ class MapToolPalette(_FloatingFrame):
                     key_lbl.setVisible(False)
             else:
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-                button.setText(f" {TOOL_SHORT_LABELS[tool]}")
-                button.setMinimumSize(140, 29)
+                button.setText(f" {TOOL_GROUP_BY_ID[gid].label}")
+                button.setMinimumSize(148, 29)
                 button.setMaximumSize(16777215, 30)
                 if key_lbl is not None:
                     key_lbl.setVisible(True)
-        self.setFixedWidth(48 if self._collapsed else 158)
+        self.setFixedWidth(48 if self._collapsed else 168)
         self.collapsed_changed.emit(self._collapsed)
 
-    def set_current(self, tool: EditorTool) -> None:
-        btn = self.buttons.get(tool)
-        if btn is not None:
-            btn.setChecked(True)
+    def button_for_group(self, group_id: ToolGroupId) -> QToolButton:
+        return self.group_buttons[group_id]
 
-    def set_enabled_tools(self, allowed: frozenset[EditorTool] | None) -> None:
-        """Enable all tools (``None``) or restrict the rail to ``allowed`` tools."""
-        for tool, button in self.buttons.items():
-            button.setEnabled(True if allowed is None else (tool in allowed))
+    def button_for_tool(self, tool: EditorTool) -> QToolButton | None:
+        gid = tool_group_for(tool)
+        return self.group_buttons.get(gid) if gid is not None else None
+
+    def active_group(self) -> ToolGroupId | None:
+        for gid, btn in self.group_buttons.items():
+            if btn.isChecked():
+                return gid
+        return None
+
+    def remembered_tool(self, group_id: ToolGroupId) -> EditorTool:
+        return self._memory.remembered_tool(group_id)
+
+    def resolve_fallback_tool(self, current_tool: EditorTool) -> EditorTool:
+        return self._memory.resolve_active_tool_after_gating_change(
+            current_tool,
+            self._allowed_tools,
+            self._visible_tools,
+        )
+
+    def set_current(self, tool: EditorTool) -> None:
+        gid = self._memory.record_tool(tool)
+        btn = self.group_buttons.get(gid) if gid is not None else None
+        if btn is not None:
+            was = btn.blockSignals(True)
+            btn.setChecked(True)
+            btn.blockSignals(was)
+
+    def set_enabled_tools(
+        self,
+        allowed: frozenset[EditorTool] | None,
+        *,
+        visible: frozenset[EditorTool] | None = None,
+    ) -> None:
+        """Enable/show each of the 8 core tool groups iff at least one sub-mode is available."""
+        self._allowed_tools = allowed
+        self._visible_tools = visible
+        for gid, button in self.group_buttons.items():
+            enabled = is_group_available(gid, allowed, visible)
+            shown = is_group_available(gid, None, visible)
+            button.setEnabled(enabled)
+            button.setVisible(shown)
 
 
 class PopoverToggleRow(QToolButton):

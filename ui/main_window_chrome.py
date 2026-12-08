@@ -383,6 +383,27 @@ def format_fix_symmetry_outcome_message(result: Any, *, quad_xy_is_symmetric: bo
     return f"Map is already symmetric ({label})."
 
 
+def sync_workspace_tool_availability(
+    tool_rail: Any,
+    map_editor: Any,
+    viewport_3d: Any | None,
+    allowed_tools: frozenset[EditorTool] | None,
+    *,
+    visible_tools: frozenset[EditorTool] | None = None,
+) -> None:
+    """Propagate declarative ``WorkspaceActionState`` tool gating across rail, shortcuts, 2D & 3D bars."""
+
+    tool_rail.set_enabled_tools(allowed_tools, visible=visible_tools)
+    map_editor.set_allowed_tools(allowed_tools, visible=visible_tools)
+    if viewport_3d is not None:
+        viewport_3d.tool_palette.set_enabled_tools(allowed_tools, visible=visible_tools)
+        viewport_3d.tool_options_bar.set_allowed_tools(allowed_tools, visible=visible_tools)
+        viewport_3d._sync_prop_options()
+    fallback = tool_rail.resolve_fallback_tool(map_editor.current_tool)
+    if fallback is not map_editor.current_tool:
+        map_editor.set_tool(fallback)
+
+
 def confirm_overwrite_dialog(parent: QWidget, path: Path) -> bool:
     """Prompt for confirmation before replacing an existing file on disk."""
 
@@ -405,4 +426,5 @@ __all__ = [
     "format_symmetry_measurement_summary",
     "format_vmf_overlay_tool_banner_html",
     "populate_menus_and_toolbar",
+    "sync_workspace_tool_availability",
 ]

@@ -243,12 +243,15 @@ def test_terrain_shade_puts_north_at_the_top():
 
 
 def test_palette_and_editor_tool_stay_in_sync(app):
+    from ui.tool_groups import ToolGroupId
+
     editor = MapEditor(ProjectController(load_project(EXAMPLE)))
-    editor.tool_palette.buttons[EditorTool.MAIN_ROUTE].click()
+    editor.tool_palette.group_buttons[ToolGroupId.ROUTES].click()
     assert editor.current_tool is EditorTool.MAIN_ROUTE
     assert "Main route" in editor.hint.text()
     editor.set_tool(EditorTool.RESOURCE)
-    assert editor.tool_palette.buttons[EditorTool.RESOURCE].isChecked()
+    assert editor.tool_palette.group_buttons[ToolGroupId.BASES_BUILDINGS].isChecked()
+    assert editor.tool_options_bar.submode_bar.submode_buttons["resource"].isChecked()
 
 
 def test_terrain_view_needs_terrain_and_respects_user_choice(app):

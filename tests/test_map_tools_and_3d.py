@@ -593,7 +593,7 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
     assert not window.tool_rail.collapsed and window.tool_rail.width() >= 140
 
     # Selecting Sculpt updates ActiveToolBanner & shows Back to Select (Esc)
-    window.tool_rail.buttons[EditorTool.SCULPT].click()
+    window.tool_rail.button_for_tool(EditorTool.SCULPT).click()
     app.processEvents()
     assert window.map_editor.current_tool is EditorTool.SCULPT
     assert "Sculpt terrain" in window.active_tool_banner.tool_badge.text()
@@ -616,8 +616,9 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
 
     # Delete tool is no longer in the left tool rail; selecting an object shows contextual Delete in the bar
     assert EditorTool.DELETE not in window.tool_rail.buttons
+    assert window.tool_rail.button_for_tool(EditorTool.DELETE) is None
     res0 = controller.draft_state.resources[0]
-    window.tool_rail.buttons[EditorTool.SELECT].click()
+    window.tool_rail.button_for_tool(EditorTool.SELECT).click()
     app.processEvents()
     window.map_editor._set_selection(Selection.resource(res0.resource_id))
     app.processEvents()
@@ -626,7 +627,7 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
     assert res0.resource_id in window.map_editor.tool_options_bar.selection_label.text()
 
     # Smart Escape (and Done button): returns cleanly to Select
-    window.tool_rail.buttons[EditorTool.SCULPT].click()
+    window.tool_rail.button_for_tool(EditorTool.SCULPT).click()
     app.processEvents()
     window.active_tool_banner.done_button.click()
     app.processEvents()
@@ -638,7 +639,7 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
     app.processEvents()
     vp = window.viewport_3d
     assert vp is not None and not vp.tool_palette.isVisible()
-    window.tool_rail.buttons[EditorTool.PROP].click()
+    window.tool_rail.button_for_tool(EditorTool.PROP).click()
     app.processEvents()
     assert vp.current_tool is EditorTool.PROP
     assert "3D Place prop" in window.active_tool_banner.tool_badge.text()

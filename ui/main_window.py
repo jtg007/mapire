@@ -55,12 +55,9 @@ from .inspector_ui import (
     RouteInspector,
 )
 from .main_window_chrome import (
-    build_main_window_actions,
-    confirm_overwrite_dialog,
-    format_fix_symmetry_outcome_message,
-    format_symmetry_measurement_summary,
-    format_vmf_overlay_tool_banner_html,
-    populate_menus_and_toolbar,
+    build_main_window_actions, confirm_overwrite_dialog, format_fix_symmetry_outcome_message,
+    format_symmetry_measurement_summary, format_vmf_overlay_tool_banner_html,
+    populate_menus_and_toolbar, sync_workspace_tool_availability,
 )
 from .map_editor import MapEditor
 from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D, VIEW_LAYOUT
@@ -580,6 +577,7 @@ class MainWindow(QMainWindow):
         column = 700 if expert else 470
         self.main_splitter.setSizes([total - column, column])
         self.minimap_dock.set_expert_mode(expert)
+        sync_workspace_tool_availability(self.tool_rail, self.map_editor, self._viewport_3d, self.session.allowed_editor_tools())
         if self._settings is not None:
             self._settings.setValue(EXPERT_MODE_KEY, expert)
         self.statusBar().showMessage(
@@ -639,6 +637,7 @@ class MainWindow(QMainWindow):
             vp.viewport_changed.connect(self.minimap_widget.set_viewport_bounds)
             self._vmf_presenter.connect_viewport_3d(vp)
             vp.set_tool(self.map_editor.current_tool, emit=False)
+            vp.tool_options_bar.set_allowed_tools(self.session.allowed_editor_tools())
             vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
             vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
             vp.set_tactical_overlay_states(
@@ -1029,7 +1028,7 @@ class MainWindow(QMainWindow):
         self.minimap_panel.setEnabled(act.procedural_active)
         self.skybox_panel.setEnabled(act.procedural_active)
         self.textures_panel.setEnabled(act.procedural_active)
-        self.tool_rail.set_enabled_tools(session.allowed_editor_tools())
+        sync_workspace_tool_availability(self.tool_rail, self.map_editor, self._viewport_3d, act.allowed_tools)
         self._update_route_inspector()
         self.setWindowTitle(act.window_title)
 
