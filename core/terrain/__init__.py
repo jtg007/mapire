@@ -1,6 +1,16 @@
 """Headless deterministic terrain generation for Terrain Generator V2."""
 
 from .generator import TerrainGenerator, apply_sculpt_strokes_to_terrain, generate_terrain
+from .geology import (
+    PadRingRadii,
+    effective_base_radius_hu,
+    effective_junction_radius_hu,
+    effective_resource_radius_hu,
+    harmonic_pad_smoothing_radius_hu,
+    is_base_route_connected,
+    pad_ring_radii_for_state,
+    style_pad_reach_params,
+)
 from .grade_ramp import (
     RAMP_DECK_WIDTH_FRACTION,
     RAMP_DRIVABLE_MAX_DEG,
@@ -37,6 +47,7 @@ __all__ = [
     "GridSampling",
     "GridSpec",
     "HeightField",
+    "PadRingRadii",
     "RAMP_DECK_WIDTH_FRACTION",
     "RAMP_DRIVABLE_MAX_DEG",
     "RAMP_END_FEATHER_FRACTION",
@@ -58,13 +69,20 @@ __all__ = [
     "carve_protected_routes",
     "carve_route_ramps",
     "classify_ramp_slope",
+    "effective_base_radius_hu",
+    "effective_junction_radius_hu",
+    "effective_resource_radius_hu",
     "find_grade_violations",
     "generate_terrain",
+    "harmonic_pad_smoothing_radius_hu",
+    "is_base_route_connected",
     "longitudinal_profile",
     "measure_ramp_metrics",
     "measure_ramp_metrics_on_field",
+    "pad_ring_radii_for_state",
     "plateau_target_height_hu",
     "road_mask",
     "road_surface_height",
     "sculpt_falloff_weights",
+    "style_pad_reach_params",
 ]

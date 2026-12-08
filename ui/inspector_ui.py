@@ -474,6 +474,12 @@ class ProgressButton(QPushButton):
 
 NODE_HEIGHT_MIN_HU = -512.0
 NODE_HEIGHT_STEP_HU = 16.0
+BASE_RADIUS_MIN_HU = 512.0
+BASE_RADIUS_MAX_HU = 4096.0
+BASE_RADIUS_STEP_HU = 64.0
+RESOURCE_RADIUS_MIN_HU = 256.0
+RESOURCE_RADIUS_MAX_HU = 2048.0
+RESOURCE_RADIUS_STEP_HU = 32.0
 JUNCTION_RADIUS_MIN_HU = 128.0
 JUNCTION_RADIUS_MAX_HU = 4096.0
 JUNCTION_RADIUS_STEP_HU = 64.0
@@ -535,9 +541,12 @@ def _set_blocked(widget, setter, value) -> None:
 
 
 class _NodeHeightStrip(QFrame):
-    """Shared inline base for Base, Resource, and Junction elevation controls."""
+    """Shared inline base for Base, Resource, and Junction elevation and pad-radius controls."""
 
     height_committed = Signal(float)
+    radius_previewed = Signal(float)
+    radius_committed = Signal(float)
+    radius_reset_requested = Signal()
 
     def __init__(
         self,
@@ -554,6 +563,12 @@ class _NodeHeightStrip(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, not embedded)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self._max_height_hu = 2048.0
+        self._radius_min_hu = 256.0
+        self._radius_step_hu = 64.0
+        self._default_radius_hu = 1024.0
+        self.radius_slider: ScrubSlider | None = None
+        self.radius_spin: QDoubleSpinBox | None = None
+        self.radius_auto_button: QToolButton | None = None
 
         self.title_label = QLabel(default_title, self)
         self.title_label.setObjectName("inspectorContextBadge")
@@ -623,6 +638,119 @@ class _NodeHeightStrip(QFrame):
         self.height_slider.set_display_text("Height", f"{val:+.0f}" if val else "0")
         self.height_committed.emit(val)
 
+    def _init_radius_controls(
+        self,
+        *,
+        min_hu: float,
+        max_hu: float,
+        step_hu: float,
+        default_hu: float,
+        slider_width: int,
+        slider_tip: str,
+        auto_tip: str,
+        include_spin: bool = False,
+        spin_tip: str = "",
+    ) -> tuple[QWidget, ...]:
+        self._radius_min_hu = float(min_hu)
+        self._radius_step_hu = float(step_hu)
+        self._default_radius_hu = max(float(min_hu), float(default_hu))
+        default_step = int(round(self._default_radius_hu / self._radius_step_hu))
+        self.radius_slider = _configure_strip_slider(
+            self,
+            minimum=int(round(min_hu / step_hu)),
+            maximum=int(round(max_hu / step_hu)),
+            value=default_step,
+            width=slider_width,
+            tooltip=slider_tip,
+            default_value=default_step,
+        )
+        self.radius_slider.set_display_text("Radius", f"{self._default_radius_hu:.0f}")
+        self.radius_slider.valueChanged.connect(self._on_radius_slider_changed)
+        self.radius_slider.sliderReleased.connect(self._on_radius_slider_released)
+        widgets: list[QWidget] = [self.radius_slider]
+        if include_spin:
+            self.radius_spin = _make_strip_spin(
+                self,
+                minimum=min_hu,
+                maximum=max_hu,
+                step=step_hu,
+                decimals=0,
+                suffix=" HU",
+                max_width=82,
+                tooltip=spin_tip or slider_tip,
+            )
+            self.radius_spin.editingFinished.connect(self._on_radius_spin_finished)
+            widgets.append(self.radius_spin)
+        self.radius_auto_button = QToolButton(self)
+        self.radius_auto_button.setObjectName("toolOptionChip")
+        self.radius_auto_button.setFixedHeight(26)
+        self.radius_auto_button.setText("Auto")
+        self.radius_auto_button.setToolTip(auto_tip)
+        self.radius_auto_button.clicked.connect(self.radius_reset_requested)
+        widgets.append(self.radius_auto_button)
+        return tuple(widgets)
+
+    def _sync_radius_widgets(self, custom_radius: float | None, default_radius_hu: float) -> None:
+        if self.radius_slider is None:
+            return
+        self._default_radius_hu = max(self._radius_min_hu, float(default_radius_hu or self._radius_min_hu))
+        eff_r = float(custom_radius) if custom_radius is not None else self._default_radius_hu
+        step = max(
+            self.radius_slider.minimum(),
+            min(self.radius_slider.maximum(), round(eff_r / self._radius_step_hu)),
+        )
+        default_step = max(
+            self.radius_slider.minimum(),
+            min(self.radius_slider.maximum(), round(self._default_radius_hu / self._radius_step_hu)),
+        )
+        self.radius_slider.set_default_value(default_step)
+        if self.radius_spin is not None:
+            _set_blocked(self.radius_spin, self.radius_spin.setValue, eff_r)
+        _set_blocked(self.radius_slider, self.radius_slider.setValue, step)
+        self.radius_slider.set_display_text("Radius", f"{eff_r:.0f}")
+        if self.radius_auto_button is not None:
+            self.radius_auto_button.setEnabled(custom_radius is not None)
+
+    def set_radius_preview_display(self, radius_hu: float) -> None:
+        if self.radius_slider is None:
+            return
+        step = max(
+            self.radius_slider.minimum(),
+            min(self.radius_slider.maximum(), round(float(radius_hu) / self._radius_step_hu)),
+        )
+        if self.radius_spin is not None:
+            _set_blocked(self.radius_spin, self.radius_spin.setValue, float(radius_hu))
+        _set_blocked(self.radius_slider, self.radius_slider.setValue, step)
+        self.radius_slider.set_display_text("Radius", f"{float(radius_hu):.0f}")
+
+    def _on_radius_spin_finished(self) -> None:
+        if self.radius_spin is None or self.radius_slider is None:
+            return
+        val = float(self.radius_spin.value())
+        step = max(
+            self.radius_slider.minimum(),
+            min(self.radius_slider.maximum(), round(val / self._radius_step_hu)),
+        )
+        _set_blocked(self.radius_slider, self.radius_slider.setValue, step)
+        self.radius_slider.set_display_text("Radius", f"{val:.0f}")
+        self.radius_committed.emit(val)
+
+    def _on_radius_slider_changed(self, step: int) -> None:
+        if self.radius_slider is None:
+            return
+        val = float(step) * self._radius_step_hu
+        if self.radius_spin is not None:
+            _set_blocked(self.radius_spin, self.radius_spin.setValue, val)
+        self.radius_slider.set_display_text("Radius", f"{val:.0f}")
+        (self.radius_previewed if self.radius_slider.isSliderDown() else self.radius_committed).emit(val)
+
+    def _on_radius_slider_released(self) -> None:
+        if self.radius_slider is None:
+            return
+        val = float(self.radius_slider.value()) * self._radius_step_hu
+        self.radius_slider.set_display_text("Radius", f"{val:.0f}")
+        self.radius_committed.emit(val)
+
     def set_warning(self, message: str) -> None:
         text = message.strip()
         self.warning_label.setText(text)
@@ -632,9 +760,6 @@ class _NodeHeightStrip(QFrame):
 class JunctionInspector(_NodeHeightStrip):
     """Inline docked strip for editing a selected junction's height, radius, and floor variation."""
 
-    radius_previewed = Signal(float)
-    radius_committed = Signal(float)
-    radius_reset_requested = Signal()
     height_variation_committed = Signal(float)
 
     def __init__(self, parent: QWidget | None = None, *, embedded: bool = True):
@@ -644,29 +769,17 @@ class JunctionInspector(_NodeHeightStrip):
             "Drag or scroll to adjust this junction's base height in 16 HU steps (double-click resets to 0).",
             slider_width=108, embedded=embedded, parent=parent,
         )
-        self._default_radius_hu = 1800.0
-        self.radius_spin = _make_strip_spin(
-            self, minimum=JUNCTION_RADIUS_MIN_HU, maximum=JUNCTION_RADIUS_MAX_HU,
-            step=JUNCTION_RADIUS_STEP_HU, decimals=0, suffix=" HU", max_width=82,
-            tooltip="Individual basin radius of this junction in Hammer units.",
+        radius_widgets = self._init_radius_controls(
+            min_hu=JUNCTION_RADIUS_MIN_HU,
+            max_hu=JUNCTION_RADIUS_MAX_HU,
+            step_hu=JUNCTION_RADIUS_STEP_HU,
+            default_hu=1800.0,
+            slider_width=108,
+            slider_tip="Drag to preview and adjust this junction's flat pad radius on the map.",
+            auto_tip="Reset this junction's radius to the global terrain setting.",
+            include_spin=True,
+            spin_tip="Individual flat basin radius of this junction in Hammer units.",
         )
-        self.radius_spin.editingFinished.connect(self._on_radius_spin_finished)
-        self.radius_slider = _configure_strip_slider(
-            self, minimum=int(JUNCTION_RADIUS_MIN_HU // JUNCTION_RADIUS_STEP_HU),
-            maximum=int(JUNCTION_RADIUS_MAX_HU // JUNCTION_RADIUS_STEP_HU),
-            value=int(self._default_radius_hu // JUNCTION_RADIUS_STEP_HU),
-            width=108, tooltip="Drag to preview and adjust this junction's radius on the map.",
-        )
-        self.radius_slider.set_display_text("Radius", f"{self._default_radius_hu:.0f}")
-        self.radius_slider.valueChanged.connect(self._on_radius_slider_changed)
-        self.radius_slider.sliderReleased.connect(self._on_radius_slider_released)
-
-        self.radius_auto_button = QToolButton(self)
-        self.radius_auto_button.setObjectName("toolOptionChip")
-        self.radius_auto_button.setFixedHeight(26)
-        self.radius_auto_button.setText("Auto")
-        self.radius_auto_button.setToolTip("Reset this junction's radius to the global terrain setting.")
-        self.radius_auto_button.clicked.connect(self.radius_reset_requested)
 
         self.variation_spin = _make_strip_spin(
             self, minimum=0.0, maximum=HEIGHT_VARIATION_MAX_HU,
@@ -680,31 +793,13 @@ class JunctionInspector(_NodeHeightStrip):
         var_lbl = QLabel("Var", self)
         var_lbl.setObjectName("inspectorFieldLabel")
         for w in (
-            _strip_divider(self), self.radius_slider, self.radius_spin, self.radius_auto_button,
+            _strip_divider(self), *radius_widgets,
             _strip_divider(self), var_lbl, self.variation_spin, self.warning_label,
         ):
             self._row.addWidget(w)
         if not embedded:
             self._row.addStretch(1)
         self.setVisible(False)
-
-    def _on_radius_spin_finished(self) -> None:
-        val = float(self.radius_spin.value())
-        step = max(self.radius_slider.minimum(), min(self.radius_slider.maximum(), round(val / JUNCTION_RADIUS_STEP_HU)))
-        _set_blocked(self.radius_slider, self.radius_slider.setValue, step)
-        self.radius_slider.set_display_text("Radius", f"{val:.0f}")
-        self.radius_committed.emit(val)
-
-    def _on_radius_slider_changed(self, step: int) -> None:
-        val = float(step) * JUNCTION_RADIUS_STEP_HU
-        _set_blocked(self.radius_spin, self.radius_spin.setValue, val)
-        self.radius_slider.set_display_text("Radius", f"{val:.0f}")
-        (self.radius_previewed if self.radius_slider.isSliderDown() else self.radius_committed).emit(val)
-
-    def _on_radius_slider_released(self) -> None:
-        val = float(self.radius_slider.value()) * JUNCTION_RADIUS_STEP_HU
-        self.radius_slider.set_display_text("Radius", f"{val:.0f}")
-        self.radius_committed.emit(val)
 
     def set_junction(
         self, junction, *, default_radius_hu: float = 1800.0, max_height_hu: float = 2048.0, warning_text: str = "",
@@ -714,21 +809,15 @@ class JunctionInspector(_NodeHeightStrip):
         if not visible:
             self.set_warning("")
             return
-        self._default_radius_hu = max(JUNCTION_RADIUS_MIN_HU, float(default_radius_hu or 640.0))
         self.title_label.setText(f"Junction {junction.junction_id}:")
         self._sync_height_widgets(float(junction.base_height), max_height_hu)
-        eff_r = float(junction.radius) if junction.radius is not None else self._default_radius_hu
-        step = max(self.radius_slider.minimum(), min(self.radius_slider.maximum(), round(eff_r / JUNCTION_RADIUS_STEP_HU)))
-        _set_blocked(self.radius_spin, self.radius_spin.setValue, eff_r)
-        _set_blocked(self.radius_slider, self.radius_slider.setValue, step)
-        self.radius_slider.set_display_text("Radius", f"{eff_r:.0f}")
-        self.radius_auto_button.setEnabled(junction.radius is not None)
+        self._sync_radius_widgets(junction.radius, default_radius_hu or 640.0)
         _set_blocked(self.variation_spin, self.variation_spin.setValue, float(junction.height_variation))
         self.set_warning(warning_text)
 
 
 class ResourceInspector(_NodeHeightStrip):
-    """Inline docked strip for editing a selected resource node's elevation and value multiplier."""
+    """Inline docked strip for editing a selected resource node's elevation, pad radius, and value multiplier."""
 
     value_multiplier_committed = Signal(float)
 
@@ -737,7 +826,7 @@ class ResourceInspector(_NodeHeightStrip):
             "Selected resource:",
             "Target base height of this resource node in Hammer units (negative values carve depressions/craters).",
             "Adjust this resource node's base height in 16 HU steps (double-click resets to 0).",
-            slider_width=112, embedded=embedded, parent=parent,
+            slider_width=106, embedded=embedded, parent=parent,
         )
         self.reset_button = QToolButton(self)
         self.reset_button.setObjectName("toolOptionChip")
@@ -746,9 +835,19 @@ class ResourceInspector(_NodeHeightStrip):
         self.reset_button.setToolTip("Reset this resource node's base height to 0 HU.")
         self.reset_button.clicked.connect(lambda: self._commit_height(0.0))
 
+        radius_widgets = self._init_radius_controls(
+            min_hu=RESOURCE_RADIUS_MIN_HU,
+            max_hu=RESOURCE_RADIUS_MAX_HU,
+            step_hu=RESOURCE_RADIUS_STEP_HU,
+            default_hu=512.0,
+            slider_width=104,
+            slider_tip="Drag to preview and adjust this resource node's flat pad radius (HU; double-click resets).",
+            auto_tip="Reset this resource node's pad radius to the global terrain setting.",
+        )
+
         self.value_slider = _configure_strip_slider(
             self, minimum=RESOURCE_VALUE_SLIDER_MIN, maximum=RESOURCE_VALUE_SLIDER_MAX,
-            value=10, width=102, tooltip="Resource income multiplier (0.5×–4.0×; double-click resets to 1.0×).",
+            value=10, width=98, tooltip="Resource income multiplier (0.5×–4.0×; double-click resets to 1.0×).",
             default_value=10, accent="#f2c14e",
         )
         self.value_slider.set_display_text("Value", "1.0×")
@@ -762,7 +861,10 @@ class ResourceInspector(_NodeHeightStrip):
         )
         self.value_spin.editingFinished.connect(self._on_value_spin_finished)
 
-        for w in (self.reset_button, _strip_divider(self), self.value_slider, self.value_spin, self.warning_label):
+        for w in (
+            self.reset_button, _strip_divider(self), *radius_widgets,
+            _strip_divider(self), self.value_slider, self.value_spin, self.warning_label,
+        ):
             self._row.addWidget(w)
         if not embedded:
             self._row.addStretch(1)
@@ -796,7 +898,9 @@ class ResourceInspector(_NodeHeightStrip):
         self.value_slider.set_display_text("Value", self._format_multiplier(val))
         self.value_multiplier_committed.emit(val)
 
-    def set_resource(self, resource, *, max_height_hu: float = 2048.0, warning_text: str = "") -> None:
+    def set_resource(
+        self, resource, *, default_radius_hu: float = 512.0, max_height_hu: float = 2048.0, warning_text: str = "",
+    ) -> None:
         visible = resource is not None
         self.setVisible(visible)
         if not visible:
@@ -804,19 +908,20 @@ class ResourceInspector(_NodeHeightStrip):
             return
         self.title_label.setText(f"Resource {resource.resource_id}:")
         self._sync_height_widgets(float(resource.base_height), max_height_hu)
+        self._sync_radius_widgets(getattr(resource, "radius_hu", None), default_radius_hu)
         self._sync_value_widgets(float(resource.value_multiplier))
         self.set_warning(warning_text)
 
 
 class BaseInspector(_NodeHeightStrip):
-    """Inline docked strip for editing a selected faction base's elevation."""
+    """Inline docked strip for editing a selected faction base's elevation and flat pad radius."""
 
     def __init__(self, parent: QWidget | None = None, *, embedded: bool = True):
         super().__init__(
             "Selected base:",
             "Manual elevation offset in Hammer units (0 HU uses dynamic terrain-adaptive auto height on isolated bases; negative values lower the plateau).",
             "Adjust this faction base's height offset in 16 HU steps (0 HU = auto terrain-adaptive base height; double-click resets to 0).",
-            slider_width=120, embedded=embedded, parent=parent,
+            slider_width=114, embedded=embedded, parent=parent,
         )
         self.reset_button = QToolButton(self)
         self.reset_button.setObjectName("toolOptionChip")
@@ -826,13 +931,24 @@ class BaseInspector(_NodeHeightStrip):
             "Reset manual height offset to 0 HU (uses dynamic terrain-adaptive auto height on isolated bases)."
         )
         self.reset_button.clicked.connect(lambda: self._commit_height(0.0))
-        self._row.addWidget(self.reset_button)
-        self._row.addWidget(self.warning_label)
+        radius_widgets = self._init_radius_controls(
+            min_hu=BASE_RADIUS_MIN_HU,
+            max_hu=BASE_RADIUS_MAX_HU,
+            step_hu=BASE_RADIUS_STEP_HU,
+            default_hu=2048.0,
+            slider_width=114,
+            slider_tip="Drag to preview and adjust this base's flat pad radius (HU; double-click resets to global).",
+            auto_tip="Reset this base's pad radius to the global terrain setting.",
+        )
+        for w in (self.reset_button, _strip_divider(self), *radius_widgets, self.warning_label):
+            self._row.addWidget(w)
         if not embedded:
             self._row.addStretch(1)
         self.setVisible(False)
 
-    def set_base(self, base, *, max_height_hu: float = 2048.0, warning_text: str = "") -> None:
+    def set_base(
+        self, base, *, default_radius_hu: float = 2048.0, max_height_hu: float = 2048.0, warning_text: str = "",
+    ) -> None:
         visible = base is not None
         self.setVisible(visible)
         if not visible:
@@ -840,6 +956,7 @@ class BaseInspector(_NodeHeightStrip):
             return
         self.title_label.setText(f"{base.faction.value} Base:")
         self._sync_height_widgets(float(base.base_height), max_height_hu)
+        self._sync_radius_widgets(getattr(base, "radius_hu", None), default_radius_hu)
         self.set_warning(warning_text)
 
 
@@ -982,9 +1099,11 @@ class RouteInspector(QFrame):
 
 
 __all__ = [
+    "BASE_RADIUS_MAX_HU", "BASE_RADIUS_MIN_HU", "BASE_RADIUS_STEP_HU",
     "BaseInspector", "HEIGHT_VARIATION_MAX_HU", "HEIGHT_VARIATION_STEP_HU",
     "JUNCTION_RADIUS_MAX_HU", "JUNCTION_RADIUS_MIN_HU", "JUNCTION_RADIUS_STEP_HU",
     "JunctionInspector", "NODE_HEIGHT_MIN_HU", "NODE_HEIGHT_STEP_HU", "ProgressButton",
+    "RESOURCE_RADIUS_MAX_HU", "RESOURCE_RADIUS_MIN_HU", "RESOURCE_RADIUS_STEP_HU",
     "RESOURCE_VALUE_MAX", "RESOURCE_VALUE_MIN", "ResourceInspector", "RouteInspector",
     "ScrubSlider", "inspector_field_label", "inspector_footer", "inspector_form",
     "inspector_section",

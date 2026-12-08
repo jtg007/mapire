@@ -19,13 +19,19 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Sequence
+from dataclasses import dataclass
 import math
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ..layout import Point2D, SymmetryMode
+from ..layout import Base, Faction, Junction, Point2D, Resource, RouteEndpoint, SymmetryMode
+from ..terrain_settings import TerrainSettings, TerrainStyle
 from .heightfield import GridSampling
 from .noise import _rng, smooth_value_noise
+
+if TYPE_CHECKING:
+    from ..project_state import ProjectState
 
 
 def smoothstep(t: np.ndarray) -> np.ndarray:
@@ -1169,12 +1175,216 @@ def resolve_adaptive_base_heights(
     return tuple(targets)
 
 
+@dataclass(frozen=True)
+class PadRingRadii:
+    """Concentric pad geometry in HU: exact 100% flat build pad + harmonic smoothing run-out."""
+
+    flat_radius_hu: float
+    smoothing_radius_hu: float
+    reach_scale: float
+    outward_scale: float = 1.0
+
+
+def style_pad_reach_params(style: TerrainStyle, *, isolated_auto: bool = False) -> tuple[float, float]:
+    """Return ``(reach_scale, outward_scale)`` used by :func:`harmonic_embed_pads` for ``style``."""
+
+    if style is TerrainStyle.CANYON:
+        return (2.4, 0.80) if isolated_auto else (0.58, 0.80)
+    if style in (TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+        return (2.4, 1.0) if isolated_auto else (1.65, 1.0)
+    if style is TerrainStyle.COAST:
+        return (2.3, 1.0) if isolated_auto else (1.65, 1.0)
+    if style is TerrainStyle.ISLANDS:
+        return (2.2, 1.0) if isolated_auto else (1.55, 1.0)
+    return (0.0, 0.0)
+
+
+def harmonic_pad_smoothing_radius_hu(
+    flat_radius_hu: float,
+    *,
+    reach_scale: float = 1.65,
+    outward_scale: float = 1.0,
+) -> float:
+    """Return the outer harmonic smoothing run-out radius (HU) matching :func:`harmonic_embed_pads`.
+
+    Inside ``flat_radius_hu``, the pad is guaranteed 100% flat; between ``flat_radius_hu`` and the
+    returned radius, surrounding slopes blend harmonically into natural terrain.
+    """
+
+    r = float(flat_radius_hu)
+    if r <= 0.0:
+        return 0.0
+    r_scale = float(reach_scale)
+    if r_scale <= 0.0:
+        return r
+    out_scale = max(0.0, float(outward_scale))
+    out_frac = 0.45 if r <= 800.0 else (0.19 if r <= 1650.0 else 0.15)
+    mean_outward = r * out_scale * out_frac
+    min_rim = 280.0 if r <= 800.0 else 340.0
+    mean_rim = max(r * max(0.68, r_scale * 0.58), min_rim)
+    mean_outer_span = max(r * max(r_scale * 1.25, 1.05), 820.0) * 1.06
+    return r + mean_outward + max(mean_rim, 0.55 * mean_outer_span)
+
+
+def effective_base_radius_hu(
+    base: Base,
+    settings: TerrainSettings,
+    *,
+    fallback_custom_hu: float = 0.0,
+) -> float:
+    """Resolve one base's effective flat pad radius in HU (per-base override or global setting)."""
+
+    if base.radius_hu is not None:
+        return float(base.radius_hu)
+    if settings.base_pad_radius_hu is not None:
+        return float(settings.base_pad_radius_hu)
+    return float(fallback_custom_hu)
+
+
+def effective_resource_radius_hu(resource: Resource, settings: TerrainSettings) -> float:
+    """Resolve one resource node's effective flat pad radius in HU (per-resource override or global setting)."""
+
+    if resource.radius_hu is not None:
+        return float(resource.radius_hu)
+    if settings.resource_pad_radius_hu is not None:
+        return float(settings.resource_pad_radius_hu)
+    return 0.0
+
+
+def effective_junction_radius_hu(
+    junction: Junction,
+    settings: TerrainSettings,
+    *,
+    apply_style_cap: bool = True,
+) -> float:
+    """Resolve one junction's effective flat basin radius in HU matching the active terrain style."""
+
+    if junction.radius is not None:
+        return float(junction.radius)
+    raw = float(settings.junction_basin_radius_hu or 0.0)
+    if raw <= 0.0 or not apply_style_cap:
+        return raw
+    if settings.style is TerrainStyle.HIGHLANDS:
+        return min(raw, 1500.0)
+    if settings.style is TerrainStyle.MESA:
+        return min(raw, 1600.0)
+    if settings.style is TerrainStyle.COAST:
+        return min(raw, 1400.0)
+    if settings.style is TerrainStyle.ISLANDS:
+        return min(max(raw * 0.50, 640.0), 740.0)
+    return raw
+
+
+def is_base_route_connected(state: "ProjectState", base: Base) -> bool:
+    """Return True when ``base`` is connected to any route explicitly or via legacy unanchored endpoints."""
+
+    target_ep = RouteEndpoint.base(base.faction)
+    for route in state.routes:
+        if route.start_endpoint == target_ep or route.end_endpoint == target_ep:
+            return True
+        if route.start_endpoint is None and route.end_endpoint is None and route.points:
+            first = route.points[0]
+            last = route.points[-1]
+            if (
+                math.hypot(float(first.x) - float(base.x), float(first.y) - float(base.y)) <= 1.0
+                or math.hypot(float(last.x) - float(base.x), float(last.y) - float(base.y)) <= 1.0
+            ):
+                return True
+    return False
+
+
+def pad_ring_radii_for_state(
+    state: "ProjectState",
+    kind: str,
+    object_id: str,
+    *,
+    flat_radius_override_hu: float | None = None,
+) -> PadRingRadii | None:
+    """Resolve exact concentric ``(flat_radius_hu, smoothing_radius_hu)`` for one layout pad."""
+
+    settings = state.terrain_settings
+    norm_kind = str(kind).upper()
+    isolated_auto = False
+    flat_r = 0.0
+
+    if norm_kind == "BASE":
+        base = state.be_base if object_id == Faction.BE.value else state.nf_base if object_id == Faction.NF.value else None
+        if base is None:
+            return None
+        isolated_auto = bool(base.auto_height) and not is_base_route_connected(state, base)
+        if flat_radius_override_hu is not None:
+            flat_r = float(flat_radius_override_hu)
+        else:
+            fallback = 1280.0 if (abs(float(base.base_height)) > 1e-6 or isolated_auto) else 0.0
+            flat_r = effective_base_radius_hu(base, settings, fallback_custom_hu=fallback)
+    elif norm_kind == "BUILD_PLOT":
+        plot = next((p for p in state.build_plots if p.plot_id == object_id), None)
+        if plot is None:
+            return None
+        flat_r = float(flat_radius_override_hu) if flat_radius_override_hu is not None else float(plot.radius_hu)
+        candidates = (
+            (state.be_base,)
+            if plot.faction is Faction.BE
+            else ((state.nf_base,) if plot.faction is Faction.NF else (state.be_base, state.nf_base))
+        )
+        nearest_base: Base | None = None
+        nearest_d = float("inf")
+        for base in candidates:
+            if base is None:
+                continue
+            base_reach = max(effective_base_radius_hu(base, settings), 1280.0)
+            d = math.hypot(float(plot.x) - float(base.x), float(plot.y) - float(base.y))
+            if d <= base_reach + flat_r and d < nearest_d:
+                nearest_d = d
+                nearest_base = base
+        if nearest_base is not None:
+            isolated_auto = bool(nearest_base.auto_height) and not is_base_route_connected(state, nearest_base)
+    elif norm_kind == "RESOURCE":
+        resource = next((r for r in state.resources if r.resource_id == object_id), None)
+        if resource is None:
+            return None
+        flat_r = (
+            float(flat_radius_override_hu)
+            if flat_radius_override_hu is not None
+            else effective_resource_radius_hu(resource, settings)
+        )
+    elif norm_kind == "JUNCTION":
+        junction = next((j for j in state.junctions if j.junction_id == object_id), None)
+        if junction is None:
+            return None
+        flat_r = (
+            float(flat_radius_override_hu)
+            if flat_radius_override_hu is not None
+            else effective_junction_radius_hu(junction, settings)
+        )
+    else:
+        return None
+
+    if flat_r <= 0.0:
+        return None
+    r_scale, out_scale = style_pad_reach_params(settings.style, isolated_auto=isolated_auto)
+    smooth_r = harmonic_pad_smoothing_radius_hu(flat_r, reach_scale=r_scale, outward_scale=out_scale)
+    return PadRingRadii(
+        flat_radius_hu=flat_r,
+        smoothing_radius_hu=smooth_r,
+        reach_scale=r_scale,
+        outward_scale=out_scale,
+    )
+
+
 __all__ = [
+    "PadRingRadii",
     "apply_outer_horizon_lip",
     "apply_symmetry",
     "asymmetric_pad_angle_factor",
+    "effective_base_radius_hu",
+    "effective_junction_radius_hu",
+    "effective_resource_radius_hu",
     "harmonic_embed_pads",
+    "harmonic_pad_smoothing_radius_hu",
+    "is_base_route_connected",
     "organic_coordinate_warp",
+    "pad_ring_radii_for_state",
     "radial_horizon_falloff",
     "resolve_adaptive_base_heights",
     "sample_raw_terrain_height",
@@ -1182,6 +1392,7 @@ __all__ = [
     "smooth_min",
     "smoothstep",
     "stream_power_erosion",
+    "style_pad_reach_params",
     "thermal_erosion",
     "worley_cellular_field",
 ]

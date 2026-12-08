@@ -143,11 +143,13 @@ def generate_islands(
     *,
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
+    base_pad_radii_hu: tuple[float | None, ...] = (),
     base_heights: tuple[float, ...] = (),
     base_auto_flags: tuple[bool, ...] = (),
     base_connected_flags: tuple[bool, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
+    resource_pad_radii_hu: tuple[float | None, ...] = (),
     resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
     plot_heights: tuple[float, ...] = (),
@@ -338,11 +340,23 @@ def generate_islands(
         pad_relief_clear = np.maximum(pad_relief_clear, 1.0 - smoothstep((effective_r - local_inner) / local_fade))
 
     # Draw symmetric island shape parameters ONCE per category so BE <-> NF remain exact point-symmetric.
-    base_r = float(base_pad_radius_hu) if base_pad_radius_hu is not None else 2048.0
+    resolved_base_r_opt = tuple(
+        float(base_pad_radii_hu[i])
+        if (i < len(base_pad_radii_hu) and base_pad_radii_hu[i] is not None)
+        else (float(base_pad_radius_hu) if base_pad_radius_hu is not None else None)
+        for i in range(len(base_points))
+    )
+    resolved_res_r_opt = tuple(
+        float(resource_pad_radii_hu[i])
+        if (i < len(resource_pad_radii_hu) and resource_pad_radii_hu[i] is not None)
+        else (float(resource_pad_radius_hu) if resource_pad_radius_hu is not None else None)
+        for i in range(len(resource_points))
+    )
     base_aspect = float(rng.uniform(1.24, 1.44))
     base_phase = float(rng.uniform(0.0, math.pi))
     base_cape_reach = float(rng.uniform(980.0, 1460.0))
     for idx, pt in enumerate(base_points):
+        base_r = resolved_base_r_opt[idx] if resolved_base_r_opt[idx] is not None else 2048.0
         rear_dir: tuple[float, float] | None = None
         if len(base_points) >= 2:
             other = base_points[1 - idx] if idx < 2 else Point2D(0.0, 0.0)
@@ -361,12 +375,12 @@ def generate_islands(
         )
         _add_pad_protection(pt, base_r, 560.0, base_r * 1.08, 680.0)
 
-    res_r = float(resource_pad_radius_hu) if resource_pad_radius_hu is not None else 512.0
     res_aspect = float(rng.uniform(1.28, 1.54))
     res_angle = float(rng.uniform(-0.7, 0.7))
     res_phase = float(rng.uniform(0.0, math.pi))
     res_cape_reach = float(rng.uniform(480.0, 820.0))
-    for pt in resource_points:
+    for idx, pt in enumerate(resource_points):
+        res_r = resolved_res_r_opt[idx] if resolved_res_r_opt[idx] is not None else 512.0
         _add_organic_island(
             pt,
             pad_radius_hu=max(res_r, 512.0),
@@ -677,10 +691,12 @@ def generate_islands(
     eff_wl = float(settings.water_level_hu) if settings.water_level_hu is not None else ISLANDS_WATER_LEVEL_HU
 
     relief_stamps_list: list[tuple[Point2D, float]] = []
-    if base_pad_radius_hu is not None and base_points:
-        relief_stamps_list.extend((pt, float(base_pad_radius_hu)) for pt in base_points)
-    if resource_pad_radius_hu is not None and resource_points:
-        relief_stamps_list.extend((pt, float(resource_pad_radius_hu)) for pt in resource_points)
+    for pt, r_opt in zip(base_points, resolved_base_r_opt):
+        if r_opt is not None and r_opt > 0.0:
+            relief_stamps_list.append((pt, r_opt))
+    for pt, r_opt in zip(resource_points, resolved_res_r_opt):
+        if r_opt is not None and r_opt > 0.0:
+            relief_stamps_list.append((pt, r_opt))
     relief_stamps_list.extend((pt, float(radius)) for pt, radius in plot_pads)
     for idx, (pt, jh) in enumerate(zip(junction_points, resolved_junc_h)):
         custom_r = junction_radii_hu[idx] if idx < len(junction_radii_hu) else None
@@ -753,22 +769,24 @@ def generate_islands(
         )
     pad_stamps: list[tuple[Point2D, float, float]] = []
     pad_reach_scales: list[float] = []
-    if base_pad_radius_hu is not None and base_points:
-        base_z = ISLANDS_WATER_LEVEL_HU + 152.0
-        for idx, (pt, bh) in enumerate(zip(base_points, resolved_base_h)):
-            if has_isolated_auto_bases:
-                target_z = adaptive_base_targets[idx]
-            else:
-                target_z = base_z + bh
-                if bh < 0.0:
-                    target_z = max(ISLANDS_WATER_LEVEL_HU + 28.0, target_z)
-            pad_stamps.append((pt, float(base_pad_radius_hu), target_z))
-            pad_reach_scales.append(2.2 if base_is_isolated_auto[idx] else 1.55)
-    if resource_pad_radius_hu is not None and resource_points:
-        res_z = ISLANDS_WATER_LEVEL_HU + 128.0
-        for pt, rh in zip(resource_points, resolved_res_h):
-            pad_stamps.append((pt, float(resource_pad_radius_hu), res_z + rh))
-            pad_reach_scales.append(1.55)
+    base_z = ISLANDS_WATER_LEVEL_HU + 152.0
+    for idx, (pt, bh, r_opt) in enumerate(zip(base_points, resolved_base_h, resolved_base_r_opt)):
+        if r_opt is None or r_opt <= 0.0:
+            continue
+        if has_isolated_auto_bases:
+            target_z = adaptive_base_targets[idx]
+        else:
+            target_z = base_z + bh
+            if bh < 0.0:
+                target_z = max(ISLANDS_WATER_LEVEL_HU + 28.0, target_z)
+        pad_stamps.append((pt, r_opt, target_z))
+        pad_reach_scales.append(2.2 if base_is_isolated_auto[idx] else 1.55)
+    res_z = ISLANDS_WATER_LEVEL_HU + 128.0
+    for pt, rh, r_opt in zip(resource_points, resolved_res_h, resolved_res_r_opt):
+        if r_opt is None or r_opt <= 0.0:
+            continue
+        pad_stamps.append((pt, r_opt, res_z + rh))
+        pad_reach_scales.append(1.55)
     for plot_idx, ((pt, radius), ph) in enumerate(zip(plot_pads, resolved_plot_h)):
         if plot_is_isolated_auto[plot_idx] and adaptive_base_targets:
             b_idx = resolved_plot_base_indices[plot_idx]

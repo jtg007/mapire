@@ -147,17 +147,18 @@ def _fix_symmetry_single(
             else:
                 src_bh = float(source_base.base_height)
                 src_auto = bool(source_base.auto_height)
+                src_rad = source_base.radius_hu
                 if source_faction is Faction.BE:
-                    new_be = Base(Faction.BE, p_src.x, p_src.y, base_height=src_bh, auto_height=src_auto)
-                    new_nf = Base(Faction.NF, p_dst.x, p_dst.y, base_height=src_bh, auto_height=src_auto)
+                    new_be = Base(Faction.BE, p_src.x, p_src.y, base_height=src_bh, auto_height=src_auto, radius_hu=src_rad)
+                    new_nf = Base(Faction.NF, p_dst.x, p_dst.y, base_height=src_bh, auto_height=src_auto, radius_hu=src_rad)
                     if state.nf_base is None:
                         bases_added += 1
                     elif _dist(Point2D(state.nf_base.x, state.nf_base.y), p_dst) > _SYMMETRY_TOL_HU:
                         bases_adjusted += 1
                         track_shift(Point2D(state.nf_base.x, state.nf_base.y), p_dst)
                 else:
-                    new_nf = Base(Faction.NF, p_src.x, p_src.y, base_height=src_bh, auto_height=src_auto)
-                    new_be = Base(Faction.BE, p_dst.x, p_dst.y, base_height=src_bh, auto_height=src_auto)
+                    new_nf = Base(Faction.NF, p_src.x, p_src.y, base_height=src_bh, auto_height=src_auto, radius_hu=src_rad)
+                    new_be = Base(Faction.BE, p_dst.x, p_dst.y, base_height=src_bh, auto_height=src_auto, radius_hu=src_rad)
                     if state.be_base is None:
                         bases_added += 1
                     elif _dist(Point2D(state.be_base.x, state.be_base.y), p_dst) > _SYMMETRY_TOL_HU:
@@ -187,16 +188,23 @@ def _fix_symmetry_single(
                     track_shift(p_nf, avg_nf)
                 avg_bh = 0.5 * (float(state.be_base.base_height) + float(state.nf_base.base_height))
                 both_auto = bool(state.be_base.auto_height and state.nf_base.auto_height)
-                new_be = Base(Faction.BE, avg_be.x, avg_be.y, base_height=avg_bh, auto_height=both_auto)
-                new_nf = Base(Faction.NF, avg_nf.x, avg_nf.y, base_height=avg_bh, auto_height=both_auto)
+                be_r, nf_r = state.be_base.radius_hu, state.nf_base.radius_hu
+                avg_r = (
+                    0.5 * (float(be_r) + float(nf_r))
+                    if (be_r is not None and nf_r is not None)
+                    else (float(be_r) if be_r is not None else (float(nf_r) if nf_r is not None else None))
+                )
+                new_be = Base(Faction.BE, avg_be.x, avg_be.y, base_height=avg_bh, auto_height=both_auto, radius_hu=avg_r)
+                new_nf = Base(Faction.NF, avg_nf.x, avg_nf.y, base_height=avg_bh, auto_height=both_auto, radius_hu=avg_r)
         elif state.be_base is not None:
             p_be = clamp_symmetric(Point2D(state.be_base.x, state.be_base.y), half_w, half_h)
             p_nf = clamp_symmetric(transform_point(p_be, mode), half_w, half_h)
             if _dist(p_be, p_nf) >= _MIN_BASE_SEPARATION_HU:
                 be_bh = float(state.be_base.base_height)
                 be_auto = bool(state.be_base.auto_height)
-                new_be = Base(Faction.BE, p_be.x, p_be.y, base_height=be_bh, auto_height=be_auto)
-                new_nf = Base(Faction.NF, p_nf.x, p_nf.y, base_height=be_bh, auto_height=be_auto)
+                be_r = state.be_base.radius_hu
+                new_be = Base(Faction.BE, p_be.x, p_be.y, base_height=be_bh, auto_height=be_auto, radius_hu=be_r)
+                new_nf = Base(Faction.NF, p_nf.x, p_nf.y, base_height=be_bh, auto_height=be_auto, radius_hu=be_r)
                 bases_added = 1
             else:
                 warnings.append("BE base sits on the symmetry axis — could not mirror NF base without overlap.")
@@ -206,8 +214,9 @@ def _fix_symmetry_single(
             if _dist(p_be, p_nf) >= _MIN_BASE_SEPARATION_HU:
                 nf_bh = float(state.nf_base.base_height)
                 nf_auto = bool(state.nf_base.auto_height)
-                new_be = Base(Faction.BE, p_be.x, p_be.y, base_height=nf_bh, auto_height=nf_auto)
-                new_nf = Base(Faction.NF, p_nf.x, p_nf.y, base_height=nf_bh, auto_height=nf_auto)
+                nf_r = state.nf_base.radius_hu
+                new_be = Base(Faction.BE, p_be.x, p_be.y, base_height=nf_bh, auto_height=nf_auto, radius_hu=nf_r)
+                new_nf = Base(Faction.NF, p_nf.x, p_nf.y, base_height=nf_bh, auto_height=nf_auto, radius_hu=nf_r)
                 bases_added = 1
             else:
                 warnings.append("NF base sits on the symmetry axis — could not mirror BE base without overlap.")
@@ -381,25 +390,6 @@ def _fix_symmetry_single(
     orig_res_by_id = {r.resource_id: r for r in state.resources}
     orig_junc_by_id = {j.junction_id: j for j in state.junctions}
 
-    def _resource_meta(rid: str, pt: Point2D) -> tuple[float, bool | None, float]:
-        orig = orig_res_by_id.get(rid)
-        partner_key = node_partner.get((EndpointKind.RESOURCE, rid))
-        partner_orig = orig_res_by_id.get(partner_key[1]) if partner_key is not None else None
-        if is_mirror_one:
-            side = _side_sign(pt, mode, source_base, target_base, source_faction, axis_tol)
-            if side >= 0 and orig is not None:
-                return orig.value_multiplier, orig.barracks_spot, float(orig.base_height)
-            if side < 0 and partner_orig is not None:
-                return partner_orig.value_multiplier, partner_orig.barracks_spot, float(partner_orig.base_height)
-        if orig is not None and partner_orig is not None and partner_orig.resource_id != orig.resource_id:
-            avg_bh = 0.5 * (float(orig.base_height) + float(partner_orig.base_height))
-            return orig.value_multiplier, orig.barracks_spot, avg_bh
-        if orig is not None:
-            return orig.value_multiplier, orig.barracks_spot, float(orig.base_height)
-        if partner_orig is not None:
-            return partner_orig.value_multiplier, partner_orig.barracks_spot, float(partner_orig.base_height)
-        return 1.0, None, 0.0
-
     def _avg_optional(a: float | None, b: float | None) -> float | None:
         if a is not None and b is not None:
             return 0.5 * (float(a) + float(b))
@@ -408,6 +398,40 @@ def _fix_symmetry_single(
         if b is not None:
             return float(b)
         return None
+
+    def _resource_meta(rid: str, pt: Point2D) -> tuple[float, bool | None, float, float | None]:
+        orig = orig_res_by_id.get(rid)
+        partner_key = node_partner.get((EndpointKind.RESOURCE, rid))
+        partner_orig = orig_res_by_id.get(partner_key[1]) if partner_key is not None else None
+        if is_mirror_one:
+            side = _side_sign(pt, mode, source_base, target_base, source_faction, axis_tol)
+            if side >= 0 and orig is not None:
+                return orig.value_multiplier, orig.barracks_spot, float(orig.base_height), orig.radius_hu
+            if side < 0 and partner_orig is not None:
+                return (
+                    partner_orig.value_multiplier,
+                    partner_orig.barracks_spot,
+                    float(partner_orig.base_height),
+                    partner_orig.radius_hu,
+                )
+        if orig is not None and partner_orig is not None and partner_orig.resource_id != orig.resource_id:
+            avg_bh = 0.5 * (float(orig.base_height) + float(partner_orig.base_height))
+            return (
+                orig.value_multiplier,
+                orig.barracks_spot,
+                avg_bh,
+                _avg_optional(orig.radius_hu, partner_orig.radius_hu),
+            )
+        if orig is not None:
+            return orig.value_multiplier, orig.barracks_spot, float(orig.base_height), orig.radius_hu
+        if partner_orig is not None:
+            return (
+                partner_orig.value_multiplier,
+                partner_orig.barracks_spot,
+                float(partner_orig.base_height),
+                partner_orig.radius_hu,
+            )
+        return 1.0, None, 0.0, None
 
     def _junction_meta(
         jid: str, pt: Point2D
@@ -485,6 +509,7 @@ def _fix_symmetry_single(
             value_multiplier=meta[0],
             barracks_spot=meta[1],
             base_height=meta[2],
+            radius_hu=meta[3],
         )
         for rid, pt in sorted(res_nodes, key=lambda x: x[0])
         for meta in (_resource_meta(rid, pt),)

@@ -95,7 +95,8 @@ def resource_barracks_pads(state: ProjectState) -> tuple[tuple[Resource, Point2D
             else:
                 dir_x, dir_y = (0.0, 1.0)
 
-        offset = max(res_pad_r + 384.0, 0.58 * (res_pad_r + radius))
+        res_pad_r_local = float(resource.radius_hu) if resource.radius_hu is not None else res_pad_r
+        offset = max(res_pad_r_local + 384.0, 0.58 * (res_pad_r_local + radius))
         pad_margin_x = min(max(256.0, radius * 0.85), max(128.0, half_w * 0.30))
         pad_margin_y = min(max(256.0, radius * 0.85), max(128.0, half_h * 0.30))
         min_coast_y = -half_h * 0.24
@@ -187,8 +188,14 @@ def propose_build_plots(
             usable[faction] = (route, points)
     if not usable or per_faction == 0:
         return ()
-    keep_clear = [(r.x, r.y, state.terrain_settings.resource_pad_radius_hu or 0.0) for r in state.resources]
-    keep_clear += [(b.x, b.y, (state.terrain_settings.base_pad_radius_hu or 0.0)) for b in state.bases]
+    keep_clear = [
+        (r.x, r.y, float(r.radius_hu) if r.radius_hu is not None else (state.terrain_settings.resource_pad_radius_hu or 0.0))
+        for r in state.resources
+    ]
+    keep_clear += [
+        (b.x, b.y, float(b.radius_hu) if b.radius_hu is not None else (state.terrain_settings.base_pad_radius_hu or 0.0))
+        for b in state.bases
+    ]
     plots: list[BuildPlot] = []
     for faction in (Faction.BE, Faction.NF):
         if faction not in usable:

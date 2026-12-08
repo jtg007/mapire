@@ -523,8 +523,12 @@ def _protected_distance(
         return eff_r - (radius + extra), eff_r - extra * 0.35
 
     other: list[tuple[float, float, float]] = []
-    if settings.resource_pad_radius_hu is not None:
-        other += [(r.x, r.y, float(settings.resource_pad_radius_hu)) for r in state.resources]
+    for r in state.resources:
+        rr = float(r.radius_hu) if r.radius_hu is not None else (
+            float(settings.resource_pad_radius_hu) if settings.resource_pad_radius_hu is not None else 0.0
+        )
+        if rr > 0.0:
+            other.append((r.x, r.y, rr))
     other += [(p.x, p.y, float(p.radius_hu)) for p in state.build_plots]
     other += [(center.x, center.y, float(radius)) for _res, center, radius in resource_barracks_pads(state)]
     other_pad = np.full(shape, np.inf)
@@ -532,17 +536,21 @@ def _protected_distance(
         clr, _ = _organic_pad_clearance(float(x), float(y), float(radius))
         other_pad = np.minimum(other_pad, clr)
 
-    base_r = float(settings.base_pad_radius_hu) if settings.base_pad_radius_hu is not None else 2048.0
+    default_base_r = float(settings.base_pad_radius_hu) if settings.base_pad_radius_hu is not None else 2048.0
     base_distance = np.full(shape, np.inf)
     base_pad_clr = np.full(shape, np.inf)
+    has_any_base_pad = settings.base_pad_radius_hu is not None
     for base in (state.be_base, state.nf_base):
         if base is not None:
-            clr, eff_dist = _organic_pad_clearance(float(base.x), float(base.y), base_r)
+            b_r = float(base.radius_hu) if base.radius_hu is not None else default_base_r
+            if base.radius_hu is not None:
+                has_any_base_pad = True
+            clr, eff_dist = _organic_pad_clearance(float(base.x), float(base.y), b_r)
             base_pad_clr = np.minimum(base_pad_clr, clr)
             base_distance = np.minimum(base_distance, eff_dist)
 
     pad = other_pad
-    if settings.base_pad_radius_hu is not None:
+    if has_any_base_pad:
         pad = np.minimum(pad, base_pad_clr)
     ratio = np.full(shape, np.inf)
     edge_clearance = np.full(shape, np.inf)
@@ -2417,11 +2425,12 @@ def _bowl_cover(state, field, placed, free, claim, rng, *, fp_ctx=None, slope=No
         for plot in state.build_plots:
             if math.hypot(x - plot.x, y - plot.y) < float(plot.radius_hu) + reach:
                 return False
-        res_r = float(state.terrain_settings.resource_pad_radius_hu or 0.0)
-        if res_r > 0.0:
-            for res in state.resources:
-                if math.hypot(x - res.x, y - res.y) < res_r + reach:
-                    return False
+        for res in state.resources:
+            res_r = float(res.radius_hu) if res.radius_hu is not None else float(
+                state.terrain_settings.resource_pad_radius_hu or 0.0
+            )
+            if res_r > 0.0 and math.hypot(x - res.x, y - res.y) < res_r + reach:
+                return False
         for cx, cy, angle, length, width in keep:
             a = math.radians(angle)
             along = (x - cx) * math.cos(a) + (y - cy) * math.sin(a)

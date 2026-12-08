@@ -52,6 +52,8 @@ class Base:
     base, its reference elevation is sampled dynamically from raw terrain
     (averaged across NF/BE when symmetry is active) before applying ``base_height``.
     When ``auto_height`` is ``False``, the archetype's fixed floor is used.
+    ``radius_hu`` optionally overrides the global ``base_pad_radius_hu`` for
+    this individual base (``None`` inherits the global setting).
     """
 
     faction: Faction
@@ -59,6 +61,7 @@ class Base:
     y: float
     base_height: float = 0.0
     auto_height: bool = True
+    radius_hu: float | None = None
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,8 @@ class Resource:
     ``barracks_spot`` controls whether terrain generation plans an adjacent flat
     Barracks build site right beside this node: ``True`` forces one, ``False``
     omits it, and ``None`` follows ``TerrainSettings.resource_barracks_pad_radius_hu``.
+    ``radius_hu`` optionally overrides the global ``resource_pad_radius_hu`` for
+    this individual resource node (``None`` inherits the global setting).
     """
 
     resource_id: str
@@ -78,6 +83,7 @@ class Resource:
     value_multiplier: float = 1.0
     barracks_spot: bool | None = None
     base_height: float = 0.0
+    radius_hu: float | None = None
 
     @property
     def id(self) -> str:

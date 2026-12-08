@@ -303,8 +303,14 @@ def _fix_symmetry_quad_xy(
             track_shift(p_nf, nf_pt)
         avg_bh = 0.5 * (float(state.be_base.base_height) + float(state.nf_base.base_height))
         both_auto = bool(state.be_base.auto_height and state.nf_base.auto_height)
-        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=avg_bh, auto_height=both_auto)
-        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=avg_bh, auto_height=both_auto)
+        be_r, nf_r = state.be_base.radius_hu, state.nf_base.radius_hu
+        avg_r = (
+            0.5 * (float(be_r) + float(nf_r))
+            if (be_r is not None and nf_r is not None)
+            else (float(be_r) if be_r is not None else (float(nf_r) if nf_r is not None else None))
+        )
+        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=avg_bh, auto_height=both_auto, radius_hu=avg_r)
+        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=avg_bh, auto_height=both_auto, radius_hu=avg_r)
         node_deltas[(EndpointKind.BASE, Faction.BE.value)] = (be_pt.x - p_be.x, be_pt.y - p_be.y)
         node_deltas[(EndpointKind.BASE, Faction.NF.value)] = (nf_pt.x - p_nf.x, nf_pt.y - p_nf.y)
     elif state.be_base is not None:
@@ -323,8 +329,9 @@ def _fix_symmetry_quad_xy(
         bases_added = 1
         be_bh = float(state.be_base.base_height)
         be_auto = bool(state.be_base.auto_height)
-        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=be_bh, auto_height=be_auto)
-        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=be_bh, auto_height=be_auto)
+        be_r = state.be_base.radius_hu
+        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=be_bh, auto_height=be_auto, radius_hu=be_r)
+        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=be_bh, auto_height=be_auto, radius_hu=be_r)
         node_deltas[(EndpointKind.BASE, Faction.BE.value)] = (be_pt.x - p_be.x, be_pt.y - p_be.y)
     elif state.nf_base is not None:
         p_nf = Point2D(state.nf_base.x, state.nf_base.y)
@@ -342,8 +349,9 @@ def _fix_symmetry_quad_xy(
         bases_added = 1
         nf_bh = float(state.nf_base.base_height)
         nf_auto = bool(state.nf_base.auto_height)
-        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=nf_bh, auto_height=nf_auto)
-        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=nf_bh, auto_height=nf_auto)
+        nf_r = state.nf_base.radius_hu
+        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=nf_bh, auto_height=nf_auto, radius_hu=nf_r)
+        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=nf_bh, auto_height=nf_auto, radius_hu=nf_r)
         node_deltas[(EndpointKind.BASE, Faction.NF.value)] = (nf_pt.x - p_nf.x, nf_pt.y - p_nf.y)
 
     # 2) Place resources & junctions into exact D2 orbits (preserving diagonal pairs as axis pairs!)
@@ -424,6 +432,7 @@ def _fix_symmetry_quad_xy(
                     value_multiplier=orig_res_by_id[rid].value_multiplier if rid in orig_res_by_id else 1.0,
                     barracks_spot=orig_res_by_id[rid].barracks_spot if rid in orig_res_by_id else None,
                     base_height=orig_res_by_id[rid].base_height if rid in orig_res_by_id else 0.0,
+                    radius_hu=orig_res_by_id[rid].radius_hu if rid in orig_res_by_id else None,
                 )
                 for rid, pt in sorted(res_nodes, key=lambda x: x[0])
             ),

@@ -292,6 +292,7 @@ def _make_seg_button(parent: QWidget, text: str, tip: str) -> QToolButton:
 class BuildPlotInlineEditor(QFrame):
     """Inline studio controls for editing a selected BuildPlot's radius and faction ownership."""
 
+    radius_previewed = Signal(float)
     radius_committed = Signal(float)
     faction_committed = Signal(object)  # None | Faction.BE | Faction.NF
 
@@ -334,13 +335,22 @@ class BuildPlotInlineEditor(QFrame):
     def _on_radius_changed(self, step: int) -> None:
         radius = float(step) * BUILD_PLOT_RADIUS_STEP_HU
         self.radius_slider.set_display_text("Radius", f"{radius:.0f}")
-        if not self.radius_slider.isSliderDown():
-            self.radius_committed.emit(radius)
+        (self.radius_previewed if self.radius_slider.isSliderDown() else self.radius_committed).emit(radius)
 
     def _on_radius_released(self) -> None:
         radius = float(self.radius_slider.value()) * BUILD_PLOT_RADIUS_STEP_HU
         self.radius_slider.set_display_text("Radius", f"{radius:.0f}")
         self.radius_committed.emit(radius)
+
+    def set_radius_preview_display(self, radius_hu: float) -> None:
+        step = max(
+            self.radius_slider.minimum(),
+            min(self.radius_slider.maximum(), round(float(radius_hu) / BUILD_PLOT_RADIUS_STEP_HU)),
+        )
+        was = self.radius_slider.blockSignals(True)
+        self.radius_slider.setValue(step)
+        self.radius_slider.blockSignals(was)
+        self.radius_slider.set_display_text("Radius", f"{float(radius_hu):.0f}")
 
     def set_build_plot(self, plot: BuildPlot | None) -> None:
         self.setVisible(plot is not None)
@@ -693,9 +703,16 @@ class SelectionContextBar(QWidget):
     junction_tuning_committed = Signal(dict)
 
     resource_height_committed = Signal(float)
+    resource_radius_previewed = Signal(float)
+    resource_radius_committed = Signal(float)
+    resource_radius_reset_requested = Signal()
     resource_value_committed = Signal(float)
     base_height_committed = Signal(float)
+    base_radius_previewed = Signal(float)
+    base_radius_committed = Signal(float)
+    base_radius_reset_requested = Signal()
 
+    build_plot_radius_previewed = Signal(float)
     build_plot_radius_committed = Signal(float)
     build_plot_faction_committed = Signal(object)
 
@@ -763,8 +780,15 @@ class SelectionContextBar(QWidget):
         self.junction_inspector.height_variation_committed.connect(self.junction_variation_committed)
         self.element_tuning_button.tuning_committed.connect(self._on_element_tuning_committed)
         self.resource_inspector.height_committed.connect(self.resource_height_committed)
+        self.resource_inspector.radius_previewed.connect(self.resource_radius_previewed)
+        self.resource_inspector.radius_committed.connect(self.resource_radius_committed)
+        self.resource_inspector.radius_reset_requested.connect(self.resource_radius_reset_requested)
         self.resource_inspector.value_multiplier_committed.connect(self.resource_value_committed)
         self.base_inspector.height_committed.connect(self.base_height_committed)
+        self.base_inspector.radius_previewed.connect(self.base_radius_previewed)
+        self.base_inspector.radius_committed.connect(self.base_radius_committed)
+        self.base_inspector.radius_reset_requested.connect(self.base_radius_reset_requested)
+        self.build_plot_editor.radius_previewed.connect(self.build_plot_radius_previewed)
         self.build_plot_editor.radius_committed.connect(self.build_plot_radius_committed)
         self.build_plot_editor.faction_committed.connect(self.build_plot_faction_committed)
         self.prop_zone_editor.kind_committed.connect(self.prop_zone_kind_committed)
@@ -888,11 +912,15 @@ class SelectionContextBar(QWidget):
             self._tuning_target_kind = None
             self.element_tuning_button.set_element(None, element_kind="route", global_floor_relief_hu=global_floor_hu)
         self.resource_inspector.set_resource(
-            resource, max_height_hu=max_h,
+            resource,
+            default_radius_hu=float(state.terrain_settings.resource_pad_radius_hu or 512.0),
+            max_height_hu=max_h,
             warning_text=node_ramp_warning(state, "RESOURCE", resource.resource_id) if resource is not None else "",
         )
         self.base_inspector.set_base(
-            base, max_height_hu=max_h,
+            base,
+            default_radius_hu=float(state.terrain_settings.base_pad_radius_hu or 2048.0),
+            max_height_hu=max_h,
             warning_text=node_ramp_warning(state, "BASE", base.faction.value) if base is not None else "",
         )
         self.build_plot_editor.set_build_plot(build_plot)
@@ -964,6 +992,18 @@ class SelectionContextBar(QWidget):
             self.delete_selection_button.setText(f"Delete ({selection_count})" if selection_count > 1 else "Delete")
         self.actions_container.setVisible(show_del)
         self.actions_divider.setVisible(show_del and (has_extra_tool_controls or show_chip))
+
+    def preview_pad_radius(self, kind: SelectionKind, radius_hu: float) -> None:
+        """Update inline radius ScrubSlider display live during 2D/3D handle drag without emitting commits."""
+
+        if kind is SelectionKind.BASE:
+            self.base_inspector.set_radius_preview_display(radius_hu)
+        elif kind is SelectionKind.RESOURCE:
+            self.resource_inspector.set_radius_preview_display(radius_hu)
+        elif kind is SelectionKind.JUNCTION:
+            self.junction_inspector.set_radius_preview_display(radius_hu)
+        elif kind is SelectionKind.BUILD_PLOT:
+            self.build_plot_editor.set_radius_preview_display(radius_hu)
 
     def _on_element_tuning_committed(self, payload: dict) -> None:
         if self._tuning_target_kind == "route":

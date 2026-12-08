@@ -254,6 +254,7 @@ from .mesh_3d import (
     build_textured_horizon_mesh,
     build_water_mesh,
 )
+from .pad_gizmo_3d import PAD_GIZMO_KINDS, PadGizmoController3D, tool_pad_preview_spec
 from .project_controller import ProjectController
 from .tools import EditorTool, Selection, SelectionKind
 from .walkability_view import heightfield_walkability_rgba, walkability_overlay_rgba
@@ -3562,6 +3563,14 @@ class _GLCanvas3D(QWidget):
                 self._drag_mode = "orbit"
                 self._empty_select_click = True
                 return
+            parent = self.parentWidget()
+            if (
+                self._edit_tool is EditorTool.SELECT
+                and isinstance(parent, TerrainViewport3D)
+                and parent._pad_gizmo_3d.try_begin_viewport_drag(parent, event.position())
+            ):
+                self._claiming_left_drag = True
+                return
             selects = self._edit_tool in (EditorTool.SELECT, EditorTool.DELETE)
             hit, prop = self._pick_pointer(event.position(), pick_props=selects)
             struct_id = self._pick_structure_3d(event.position(), hit) if (selects and prop is None) else None
@@ -3703,6 +3712,10 @@ class _GLCanvas3D(QWidget):
         if self._claiming_left_drag:
             if pos == self._last_pos:
                 return
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D) and parent._pad_gizmo_3d.is_dragging:
+                parent._pad_gizmo_3d.update_viewport_drag(parent, pos)
+                return
             hit = self.pick_terrain(pos)
             if hit is not None:
                 self.terrain_dragged.emit(hit[0])
@@ -3740,6 +3753,10 @@ class _GLCanvas3D(QWidget):
                 self.setCursor(Qt.CursorShape.ArrowCursor)
             return
         selects = self._edit_tool in (EditorTool.SELECT, EditorTool.DELETE)
+        parent = self.parentWidget()
+        if self._edit_tool is EditorTool.SELECT and isinstance(parent, TerrainViewport3D):
+            over_handle = parent._pad_gizmo_3d.update_viewport_hover(parent, pos)
+            self.setCursor(Qt.CursorShape.SizeAllCursor if over_handle else Qt.CursorShape.ArrowCursor)
         hit, prop = self._pick_pointer(pos, pick_props=selects)
         struct_id = self._pick_structure_3d(pos, hit) if (selects and prop is None) else None
         world = hit[0] if hit is not None else None
@@ -3782,6 +3799,11 @@ class _GLCanvas3D(QWidget):
             return
         if event.button() == Qt.MouseButton.LeftButton and self._claiming_left_drag:
             self._claiming_left_drag = False
+            parent = self.parentWidget()
+            if isinstance(parent, TerrainViewport3D) and parent._pad_gizmo_3d.is_dragging:
+                self._last_pos = None
+                parent._pad_gizmo_3d.finish_viewport_drag(parent)
+                return
             hit = self.pick_terrain(event.position()) if event.position() != self._last_pos else None
             self._last_pos = None
             self.terrain_released.emit(hit[0] if hit is not None else None)
@@ -4101,6 +4123,7 @@ class TerrainViewport3D(QWidget):
             get_symmetry_mode=lambda: self.symmetry_mode,
         )
         self._sculpt_3d.preview_ready.connect(self._on_sculpt_preview_ready_3d)
+        self._pad_gizmo_3d = PadGizmoController3D()
         self._paint_points: list[Point2D] | None = None
         self._live_paint_splat: np.ndarray | None = None
         self._playtest_idle_ticks: int = 0
@@ -4336,14 +4359,22 @@ class TerrainViewport3D(QWidget):
         sel_bar.route_tuning_committed.connect(self._on_route_tuning_committed_3d)
         sel_bar.route_bend_requested.connect(lambda: self.set_tool(EditorTool.CURVE_ROUTE, emit=True))
         sel_bar.junction_height_committed.connect(self._on_junction_height_committed_3d)
-        sel_bar.junction_radius_committed.connect(self._on_junction_radius_committed_3d)
-        sel_bar.junction_radius_reset_requested.connect(self._on_junction_radius_reset_3d)
+        sel_bar.junction_radius_previewed.connect(lambda r: self._pad_gizmo_3d.handle_slider_preview(self, SelectionKind.JUNCTION, r))
+        sel_bar.junction_radius_committed.connect(lambda r: self._pad_gizmo_3d.handle_slider_commit(self, SelectionKind.JUNCTION, r))
+        sel_bar.junction_radius_reset_requested.connect(lambda: self._pad_gizmo_3d.handle_slider_reset(self, SelectionKind.JUNCTION))
         sel_bar.junction_variation_committed.connect(self._on_junction_variation_committed_3d)
         sel_bar.junction_tuning_committed.connect(self._on_junction_tuning_committed_3d)
         sel_bar.resource_height_committed.connect(self._on_resource_height_committed_3d)
+        sel_bar.resource_radius_previewed.connect(lambda r: self._pad_gizmo_3d.handle_slider_preview(self, SelectionKind.RESOURCE, r))
+        sel_bar.resource_radius_committed.connect(lambda r: self._pad_gizmo_3d.handle_slider_commit(self, SelectionKind.RESOURCE, r))
+        sel_bar.resource_radius_reset_requested.connect(lambda: self._pad_gizmo_3d.handle_slider_reset(self, SelectionKind.RESOURCE))
         sel_bar.resource_value_committed.connect(self._on_resource_value_committed_3d)
         sel_bar.base_height_committed.connect(self._on_base_height_committed_3d)
-        sel_bar.build_plot_radius_committed.connect(self._on_build_plot_radius_committed_3d)
+        sel_bar.base_radius_previewed.connect(lambda r: self._pad_gizmo_3d.handle_slider_preview(self, SelectionKind.BASE, r))
+        sel_bar.base_radius_committed.connect(lambda r: self._pad_gizmo_3d.handle_slider_commit(self, SelectionKind.BASE, r))
+        sel_bar.base_radius_reset_requested.connect(lambda: self._pad_gizmo_3d.handle_slider_reset(self, SelectionKind.BASE))
+        sel_bar.build_plot_radius_previewed.connect(lambda r: self._pad_gizmo_3d.handle_slider_preview(self, SelectionKind.BUILD_PLOT, r))
+        sel_bar.build_plot_radius_committed.connect(lambda r: self._pad_gizmo_3d.handle_slider_commit(self, SelectionKind.BUILD_PLOT, r))
         sel_bar.build_plot_faction_committed.connect(self._on_build_plot_faction_committed_3d)
         sel_bar.prop_zone_kind_committed.connect(self._on_prop_zone_kind_committed_3d)
         sel_bar.prop_zone_density_committed.connect(self._on_prop_zone_density_committed_3d)
@@ -4673,40 +4704,6 @@ class TerrainViewport3D(QWidget):
             self.layout_edited.emit()
         self._sync_prop_options()
 
-    def _on_junction_radius_committed_3d(self, radius: float) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
-            return
-        try:
-            j = self.controller.junction(self.selection.object_id)
-        except StopIteration:
-            return
-        if j.radius is not None and abs(float(j.radius) - float(radius)) < 1e-6:
-            return
-        if self._try(
-            lambda: self.controller.update_junction(
-                j.junction_id, radius=float(radius), symmetry_mode=self.symmetry_mode
-            )
-        ):
-            self.layout_edited.emit()
-        self._sync_prop_options()
-
-    def _on_junction_radius_reset_3d(self) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
-            return
-        try:
-            j = self.controller.junction(self.selection.object_id)
-        except StopIteration:
-            return
-        if j.radius is None:
-            return
-        if self._try(
-            lambda: self.controller.update_junction(
-                j.junction_id, clear_radius=True, symmetry_mode=self.symmetry_mode
-            )
-        ):
-            self.layout_edited.emit()
-        self._sync_prop_options()
-
     def _on_junction_variation_committed_3d(self, height_variation: float) -> None:
         if self.selection is None or self.selection.kind is not SelectionKind.JUNCTION:
             return
@@ -4806,24 +4803,6 @@ class TerrainViewport3D(QWidget):
             warn = node_ramp_warning(self.controller.draft_state, "BASE", base.faction.value)
             if warn:
                 self._emit_status(warn)
-            self.layout_edited.emit()
-        self._sync_prop_options()
-
-    def _on_build_plot_radius_committed_3d(self, radius_hu: float) -> None:
-        if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
-            return
-        try:
-            plot = self.controller.build_plot(self.selection.object_id)
-        except StopIteration:
-            return
-        if abs(float(plot.radius_hu) - float(radius_hu)) < 1e-6:
-            return
-        if self._try(
-            lambda: self.controller.update_build_plot(
-                plot.plot_id, radius_hu=float(radius_hu), symmetry_mode=self.symmetry_mode
-            )
-        ):
-            self._emit_status(f"Set {plot.plot_id} radius to {radius_hu:.0f} HU. Ctrl+Z undoes.")
             self.layout_edited.emit()
         self._sync_prop_options()
 
@@ -5245,6 +5224,8 @@ class TerrainViewport3D(QWidget):
     def _set_selection_3d(self, sel: Selection | None, *, preserve_multi: bool = False) -> None:
         if not preserve_multi:
             self._multi_selection = [sel] if sel is not None else []
+        if sel != self.selection:
+            self._pad_gizmo_3d.cancel()
         self.selection = sel
         sel_struct_ids = frozenset(
             s.object_id
@@ -5323,6 +5304,7 @@ class TerrainViewport3D(QWidget):
                     self._drag_selection,
                     self._route_start,
                     self._bend_3d,
+                    self._pad_gizmo_3d.active_resize,
                     self._measure_start,
                     self._measure_result,
                 )
@@ -6362,6 +6344,7 @@ class TerrainViewport3D(QWidget):
     def _cancel_active_gesture(self) -> None:
         had_vmf_sculpt = self.canvas._vmf_sculpt.reset()
         had_sculpt_preview = self._sculpt_3d.cancel()
+        self._pad_gizmo_3d.cancel()
         had_paint_preview = self._paint_points is not None
         if had_vmf_sculpt:
             self.canvas._last_pos = None
@@ -6644,11 +6627,17 @@ class TerrainViewport3D(QWidget):
             self.canvas.set_tool_overlay_mesh(build_polyline_ribbon_mesh(field, tuple(pts), rgb, half_width_hu=60.0))
             return
 
-        # 4) Dragging an object (show exact cleared-pad radius for bases, resources, plots, junctions)
+        # 4) Dragging an object (double rings for bases, plots, resources, junctions)
         if self._drag_selection is not None and self._drag_current_world is not None:
             p = self._drag_current_world
             sel = self._drag_selection
-            settings = self.controller.draft_state.terrain_settings
+            if sel.kind in PAD_GIZMO_KINDS:
+                verts = self._pad_gizmo_3d.build_pad_move_or_place_vertices(
+                    field, self.controller.draft_state, center=p, kind=sel.kind, object_id=sel.object_id,
+                    z_scale=self.canvas.z_scale, min_z_hu=self._terrain.water_level_hu if self._terrain else None,
+                )
+                self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])) if len(verts) else None)
+                return
             if sel.kind is SelectionKind.PROP:
                 yaw_opt = None
                 try:
@@ -6658,28 +6647,6 @@ class TerrainViewport3D(QWidget):
                 except StopIteration:
                     radius = 180.0
                 ring = (p.x, p.y, radius, (0.42, 0.92, 0.84), yaw_opt)
-            elif sel.kind is SelectionKind.BASE:
-                r = float(settings.base_pad_radius_hu or 1200.0)
-                rgb = (0.30, 0.64, 1.0) if sel.object_id == "BE" else (1.0, 0.38, 0.38)
-                ring = (p.x, p.y, r, rgb)
-            elif sel.kind is SelectionKind.RESOURCE:
-                r = float(settings.resource_pad_radius_hu or 512.0)
-                ring = (p.x, p.y, r, (0.39, 0.86, 0.60))
-            elif sel.kind is SelectionKind.BUILD_PLOT:
-                plot_r = 1536.0
-                for pl in self.controller.draft_state.build_plots:
-                    if pl.plot_id == sel.object_id:
-                        plot_r = pl.radius_hu
-                        break
-                ring = (p.x, p.y, plot_r, (0.38, 0.80, 0.98))
-            elif sel.kind is SelectionKind.JUNCTION:
-                junc_r = float(settings.junction_basin_radius_hu or 640.0)
-                for jn in self.controller.draft_state.junctions:
-                    if jn.junction_id == sel.object_id and jn.radius is not None:
-                        junc_r = float(jn.radius)
-                        break
-                r = max(128.0, junc_r)
-                ring = (p.x, p.y, r, (0.72, 0.48, 0.92))
             elif sel.kind is SelectionKind.STRUCTURE:
                 try:
                     st_item = self.controller.structure(sel.object_id)
@@ -6689,10 +6656,7 @@ class TerrainViewport3D(QWidget):
                     moved = replace(st_item, x=p.x, y=p.y)
                     state = self.controller.draft_state
                     ghosts = mirror_structures(
-                        moved,
-                        self.symmetry_mode,
-                        be_base=state.be_base,
-                        nf_base=state.nf_base,
+                        moved, self.symmetry_mode, be_base=state.be_base, nf_base=state.nf_base,
                     )
                     self.canvas.set_tool_overlay_mesh(
                         build_structure_ghost_mesh(ghosts, field, water_level_hu=self._terrain.water_level_hu)
@@ -6705,6 +6669,21 @@ class TerrainViewport3D(QWidget):
             return
 
         if self.current_tool is EditorTool.SELECT:
+            if (
+                self._pad_gizmo_3d.is_dragging
+                or self._pad_gizmo_3d.preview_selection is not None
+                or (self.selection is not None and self.selection.kind in PAD_GIZMO_KINDS)
+            ):
+                verts, pad_hint = self._pad_gizmo_3d.build_selection_or_resize_vertices(
+                    field, self.controller.draft_state, self.selection, self.controller,
+                    symmetry_mode=self.symmetry_mode, z_scale=self.canvas.z_scale,
+                    min_z_hu=self._terrain.water_level_hu if self._terrain else None,
+                )
+                if pad_hint is not None:
+                    self._show_hint_text(pad_hint)
+                if len(verts):
+                    self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])))
+                    return
             sel_props = self._selected_props_3d()
             if sel_props:
                 rings = []
@@ -6834,41 +6813,17 @@ class TerrainViewport3D(QWidget):
                     build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu, z_scale=self.canvas.z_scale)
                 )
                 return
-        if self.current_tool is EditorTool.BUILD_PLOT:
-            r = self.tool_options_bar.plot_radius_hu
-            rings = [(hover.x, hover.y, r, (0.38, 0.80, 0.98))]
-            if mirror is not None:
-                rings.append((mirror.x, mirror.y, r, (0.28, 0.62, 0.80)))
-            self.canvas.set_tool_overlay_mesh(
-                build_brush_ring_mesh(field, tuple(rings), min_z_hu=self._terrain.water_level_hu, z_scale=self.canvas.z_scale)
+        pad_spec = tool_pad_preview_spec(
+            self.controller.draft_state, self.current_tool, self.tool_options_bar.plot_radius_hu
+        )
+        if pad_spec is not None:
+            p_kind, p_rad, p_rgb = pad_spec
+            verts = self._pad_gizmo_3d.build_pad_move_or_place_vertices(
+                field, self.controller.draft_state, center=snapped, kind=p_kind,
+                flat_radius_hu=p_rad, rgb=p_rgb, symmetry_mode=self.symmetry_mode,
+                z_scale=self.canvas.z_scale, min_z_hu=self._terrain.water_level_hu if self._terrain else None,
             )
-            return
-        if self.current_tool is EditorTool.RESOURCE:
-            rings = [(hover.x, hover.y, 380.0, (0.39, 0.86, 0.60))]
-            if mirror is not None:
-                rings.append((mirror.x, mirror.y, 380.0, (0.28, 0.68, 0.46)))
-            self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, tuple(rings), z_scale=self.canvas.z_scale))
-            return
-        if self.current_tool is EditorTool.STRUCTURE:
-            primary = create_structure(
-                "__preview__",
-                self.tool_options_bar.structure_kind,
-                snapped.x,
-                snapped.y,
-                yaw_degrees=self.tool_options_bar.structure_yaw_degrees,
-                length_hu=self.tool_options_bar.structure_length_hu,
-                width_hu=self.tool_options_bar.structure_width_hu,
-                height_hu=self.tool_options_bar.structure_height_hu,
-            )
-            ghosts = mirror_structures(primary, self.symmetry_mode)
-            self.canvas.set_tool_overlay_mesh(
-                build_structure_ghost_mesh(ghosts, field, water_level_hu=self._terrain.water_level_hu)
-            )
-            return
-        if self.current_tool in (EditorTool.BE_BASE, EditorTool.NF_BASE):
-            rgb = (0.30, 0.64, 1.0) if self.current_tool is EditorTool.BE_BASE else (1.0, 0.38, 0.38)
-            r = float(self.controller.draft_state.terrain_settings.base_pad_radius_hu or 1200.0)
-            self.canvas.set_tool_overlay_mesh(build_brush_ring_mesh(field, ((hover.x, hover.y, r, rgb),), z_scale=self.canvas.z_scale))
+            self.canvas.set_tool_overlay_mesh(ColoredMesh(verts, int(verts.shape[0])) if len(verts) else None)
             return
         if self.current_tool in (EditorTool.DELETE, EditorTool.SELECT) and self._hover_selection is not None:
             rgb = (1.0, 0.34, 0.34) if self.current_tool is EditorTool.DELETE else (0.42, 0.92, 0.84)

@@ -67,6 +67,8 @@ def _base_to_dict(base: Base | None) -> dict[str, Any] | None:
         data["base_height"] = base.base_height
     if not base.auto_height:
         data["auto_height"] = False
+    if base.radius_hu is not None:
+        data["radius_hu"] = base.radius_hu
     return data
 
 
@@ -218,6 +220,11 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
                 **(
                     {"base_height": resource.base_height}
                     if resource.base_height != 0.0
+                    else {}
+                ),
+                **(
+                    {"radius_hu": resource.radius_hu}
+                    if resource.radius_hu is not None
                     else {}
                 ),
             }
@@ -460,6 +467,7 @@ def _parse_base(value: Any, faction: Faction, path: str) -> Base | None:
         y=_required(raw, "y", path),
         base_height=raw.get("base_height", 0.0),
         auto_height=auto_height,
+        radius_hu=raw.get("radius_hu"),
     )
 
 
@@ -472,6 +480,7 @@ def _parse_resource(value: Any, path: str) -> Resource:
         value_multiplier=raw.get("value_multiplier", 1.0),
         barracks_spot=raw.get("barracks_spot"),
         base_height=raw.get("base_height", 0.0),
+        radius_hu=raw.get("radius_hu"),
     )
 
 

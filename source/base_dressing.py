@@ -285,7 +285,7 @@ def build_base_dressing_entities(
         if anchor.vehicle_factory_xy is not None:
             building_circles.append((anchor.vehicle_factory_xy[0], anchor.vehicle_factory_xy[1], 1400.0))
     for resource in state.resources:
-        res_r = float(state.terrain_settings.resource_pad_radius_hu or 512.0)
+        res_r = float(resource.radius_hu) if resource.radius_hu is not None else float(state.terrain_settings.resource_pad_radius_hu or 512.0)
         building_circles.append((float(resource.x), float(resource.y), res_r + 192.0))
     for plot in state.build_plots:
         building_circles.append((float(plot.x), float(plot.y), float(plot.radius_hu) + 192.0))

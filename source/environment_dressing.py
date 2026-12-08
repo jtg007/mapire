@@ -191,9 +191,11 @@ def build_woodland_and_roadside_accents(
     half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
     keep_clear_circles: list[tuple[float, float, float]] = []
     for base in state.bases:
-        keep_clear_circles.append((float(base.x), float(base.y), float(state.terrain_settings.base_pad_radius_hu or 2048.0) + 320.0))
+        b_rad = float(base.radius_hu) if base.radius_hu is not None else float(state.terrain_settings.base_pad_radius_hu or 2048.0)
+        keep_clear_circles.append((float(base.x), float(base.y), b_rad + 320.0))
     for res in state.resources:
-        keep_clear_circles.append((float(res.x), float(res.y), float(state.terrain_settings.resource_pad_radius_hu or 512.0) + 280.0))
+        r_rad = float(res.radius_hu) if res.radius_hu is not None else float(state.terrain_settings.resource_pad_radius_hu or 512.0)
+        keep_clear_circles.append((float(res.x), float(res.y), r_rad + 280.0))
     for plot in state.build_plots:
         keep_clear_circles.append((float(plot.x), float(plot.y), float(plot.radius_hu) + 256.0))
 

@@ -1099,19 +1099,33 @@ class ProjectController:
         *,
         base_height: float | None = None,
         auto_height: bool | None = None,
+        radius_hu: float | None = None,
+        clear_radius: bool = False,
         symmetry_mode: SymmetryMode = SymmetryMode.OFF,
     ) -> ProjectState:
-        """Update one base's elevation/auto-height, mirroring to the opposite base when symmetry is active."""
+        """Update one base's elevation/auto-height/pad radius, mirroring to the opposite base when symmetry is active."""
 
         commands: list[Command] = [
-            UpdateBase(faction, base_height=base_height, auto_height=auto_height)
+            UpdateBase(
+                faction,
+                base_height=base_height,
+                auto_height=auto_height,
+                radius_hu=radius_hu,
+                clear_radius=clear_radius,
+            )
         ]
         if symmetry_mode is not SymmetryMode.OFF:
             other_faction = Faction.NF if faction is Faction.BE else Faction.BE
             other_base = self.state.nf_base if other_faction is Faction.NF else self.state.be_base
             if other_base is not None:
                 commands.append(
-                    UpdateBase(other_faction, base_height=base_height, auto_height=auto_height)
+                    UpdateBase(
+                        other_faction,
+                        base_height=base_height,
+                        auto_height=auto_height,
+                        radius_hu=radius_hu,
+                        clear_radius=clear_radius,
+                    )
                 )
         if len(commands) == 1:
             return self.execute(commands[0])
@@ -1364,6 +1378,8 @@ class ProjectController:
         value_multiplier: float | None = None,
         barracks_spot: bool | None = None,
         base_height: float | None = None,
+        radius_hu: float | None = None,
+        clear_radius: bool = False,
         keep_barracks_spot: bool = False,
         mirror: Point2D | None = None,
         symmetry_mode: SymmetryMode = SymmetryMode.OFF,
@@ -1377,6 +1393,8 @@ class ProjectController:
                 value_multiplier=eff_val,
                 barracks_spot=eff_barracks,
                 base_height=base_height,
+                radius_hu=radius_hu,
+                clear_radius=clear_radius,
             )
         ]
         partner_ids: list[str] = []
@@ -1405,6 +1423,8 @@ class ProjectController:
                         value_multiplier=eff_val,
                         barracks_spot=partner.barracks_spot if keep_barracks_spot else barracks_spot,
                         base_height=base_height,
+                        radius_hu=radius_hu,
+                        clear_radius=clear_radius,
                     )
                 )
         if len(commands) == 1:
@@ -2342,6 +2362,7 @@ class ProjectController:
                     or abs(other.y - my) > 1.0
                     or abs(other.base_height - src.base_height) > 1e-3
                     or getattr(other, "auto_height", True) != getattr(src, "auto_height", True)
+                    or getattr(other, "radius_hu", None) != getattr(src, "radius_hu", None)
                 ):
                     commands.append(SetBase(replace(src, faction=other_fac, x=mx, y=my)))
                     created += 1 if other is None else 0
@@ -2370,6 +2391,8 @@ class ProjectController:
                                 value_multiplier=src.value_multiplier,
                                 barracks_spot=src.barracks_spot,
                                 base_height=src.base_height,
+                                radius_hu=src.radius_hu,
+                                clear_radius=src.radius_hu is None,
                             )
                         )
                         synced += 1

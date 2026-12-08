@@ -109,6 +109,8 @@ def _validate_base(value: object, expected_faction: Faction, path: str, issues: 
         issues.append(ValidationIssue("invalid_height", f"{path}.base_height", "expected a finite number"))
     if not isinstance(value.auto_height, bool):
         issues.append(ValidationIssue("invalid_type", f"{path}.auto_height", "expected a boolean"))
+    if value.radius_hu is not None and (not _is_finite_number(value.radius_hu) or float(value.radius_hu) <= 0.0):
+        issues.append(ValidationIssue("invalid_radius", f"{path}.radius_hu", "must be a finite number > 0"))
 
 
 def _validate_resources(resources: object, issues: list[ValidationIssue]) -> set[str]:
@@ -137,6 +139,10 @@ def _validate_resources(resources: object, issues: list[ValidationIssue]) -> set
             issues.append(ValidationIssue("invalid_type", f"{path}.barracks_spot", "must be None or a boolean"))
         if not _is_finite_number(resource.base_height):
             issues.append(ValidationIssue("invalid_height", f"{path}.base_height", "expected a finite number"))
+        if resource.radius_hu is not None and (
+            not _is_finite_number(resource.radius_hu) or float(resource.radius_hu) <= 0.0
+        ):
+            issues.append(ValidationIssue("invalid_radius", f"{path}.radius_hu", "must be a finite number > 0"))
     return ids
 
 

@@ -63,11 +63,13 @@ def generate_highlands(
     *,
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
+    base_pad_radii_hu: tuple[float | None, ...] = (),
     base_heights: tuple[float, ...] = (),
     base_auto_flags: tuple[bool, ...] = (),
     base_connected_flags: tuple[bool, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
+    resource_pad_radii_hu: tuple[float | None, ...] = (),
     resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
     plot_heights: tuple[float, ...] = (),
@@ -167,17 +169,40 @@ def generate_highlands(
         corridor = np.zeros_like(grid_x, dtype=np.float64)
         corridor_core = np.zeros_like(grid_x, dtype=np.float64)
 
+    resolved_base_r = tuple(
+        float(base_pad_radii_hu[i])
+        if (i < len(base_pad_radii_hu) and base_pad_radii_hu[i] is not None)
+        else (float(base_pad_radius_hu) if base_pad_radius_hu is not None else None)
+        for i in range(len(base_points))
+    )
+    resolved_res_r = tuple(
+        float(resource_pad_radii_hu[i])
+        if (i < len(resource_pad_radii_hu) and resource_pad_radii_hu[i] is not None)
+        else (float(resource_pad_radius_hu) if resource_pad_radius_hu is not None else None)
+        for i in range(len(resource_points))
+    )
+
     pad_union = np.zeros_like(grid_x, dtype=np.float64)
     protected_stamps: list[tuple[Point2D, float]] = []
-    if base_pad_radius_hu is not None and base_points:
-        r = float(base_pad_radius_hu)
-        if valley_base_points:
-            pad_union = np.maximum(pad_union, organic_pad_factor(valley_base_points, r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
-        protected_stamps.extend((pt, max(r, 1280.0)) for pt in base_points)
-    if resource_pad_radius_hu is not None and resource_points:
-        r = float(resource_pad_radius_hu)
-        pad_union = np.maximum(pad_union, organic_pad_factor(resource_points, r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
-        protected_stamps.extend((pt, r) for pt in resource_points)
+    if base_points:
+        vb_by_r: dict[float, list[Point2D]] = {}
+        for idx, (pt, r_opt) in enumerate(zip(base_points, resolved_base_r)):
+            if r_opt is None or r_opt <= 0.0:
+                continue
+            if not base_is_isolated_auto[idx]:
+                vb_by_r.setdefault(r_opt, []).append(pt)
+            protected_stamps.append((pt, max(r_opt, 1280.0)))
+        for r_val, pts in vb_by_r.items():
+            pad_union = np.maximum(pad_union, organic_pad_factor(tuple(pts), r_val, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
+    if resource_points:
+        res_by_r: dict[float, list[Point2D]] = {}
+        for pt, r_opt in zip(resource_points, resolved_res_r):
+            if r_opt is None or r_opt <= 0.0:
+                continue
+            res_by_r.setdefault(r_opt, []).append(pt)
+            protected_stamps.append((pt, r_opt))
+        for r_val, pts in res_by_r.items():
+            pad_union = np.maximum(pad_union, organic_pad_factor(tuple(pts), r_val, world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
     for plot_idx, (pt, radius) in enumerate(plot_pads):
         if not plot_is_isolated_auto[plot_idx]:
             pad_union = np.maximum(pad_union, organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry="point", pad_fields=pad_fields, warp_fields=warp_fields))
@@ -251,10 +276,12 @@ def generate_highlands(
 
     resolved_base_h = tuple(float(base_heights[i]) if i < len(base_heights) else 0.0 for i in range(len(base_points)))
     relief_stamps_list: list[tuple[Point2D, float]] = []
-    if base_pad_radius_hu is not None and base_points:
-        relief_stamps_list.extend((pt, float(base_pad_radius_hu)) for pt in base_points)
-    if resource_pad_radius_hu is not None and resource_points:
-        relief_stamps_list.extend((pt, float(resource_pad_radius_hu)) for pt in resource_points)
+    for pt, r_opt in zip(base_points, resolved_base_r):
+        if r_opt is not None and r_opt > 0.0:
+            relief_stamps_list.append((pt, r_opt))
+    for pt, r_opt in zip(resource_points, resolved_res_r):
+        if r_opt is not None and r_opt > 0.0:
+            relief_stamps_list.append((pt, r_opt))
     relief_stamps_list.extend((pt, float(radius)) for pt, radius in plot_pads)
     for idx, (pt, jh) in enumerate(zip(junction_points, resolved_junc_h)):
         custom_r = junction_radii_hu[idx] if idx < len(junction_radii_hu) else None
@@ -308,19 +335,20 @@ def generate_highlands(
     pad_stamps: list[tuple[Point2D, float, float]] = []
     pad_reach_scales: list[float] = []
     iso_pad_specs: list[tuple[Point2D, float]] = []
-    if base_pad_radius_hu is not None and base_points:
-        r_base = float(base_pad_radius_hu)
-        for idx, (pt, tz) in enumerate(zip(base_points, adaptive_base_targets)):
-            pad_stamps.append((pt, r_base, tz))
-            if base_is_isolated_auto[idx]:
-                pad_reach_scales.append(2.4)
-                iso_pad_specs.append((pt, r_base))
-            else:
-                pad_reach_scales.append(1.65)
-    if resource_pad_radius_hu is not None and resource_points:
-        for pt, rh in zip(resource_points, resolved_res_h):
-            pad_stamps.append((pt, float(resource_pad_radius_hu), _sample_play_z(pt) + rh))
+    for idx, (pt, tz, r_opt) in enumerate(zip(base_points, adaptive_base_targets, resolved_base_r)):
+        if r_opt is None or r_opt <= 0.0:
+            continue
+        pad_stamps.append((pt, r_opt, tz))
+        if base_is_isolated_auto[idx]:
+            pad_reach_scales.append(2.4)
+            iso_pad_specs.append((pt, r_opt))
+        else:
             pad_reach_scales.append(1.65)
+    for pt, rh, r_opt in zip(resource_points, resolved_res_h, resolved_res_r):
+        if r_opt is None or r_opt <= 0.0:
+            continue
+        pad_stamps.append((pt, r_opt, _sample_play_z(pt) + rh))
+        pad_reach_scales.append(1.65)
     for plot_idx, ((pt, radius), ph) in enumerate(zip(plot_pads, resolved_plot_h)):
         if plot_is_isolated_auto[plot_idx]:
             b_idx = resolved_plot_base_indices[plot_idx]

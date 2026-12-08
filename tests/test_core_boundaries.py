@@ -100,7 +100,7 @@ MAIN_WINDOW_MODULE = "ui/main_window.py"
 MAIN_WINDOW_MAX_LINES = 1500
 UI_VIEW_HELPER_MAX_LINES = 1000
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
-VIEWPORT_3D_MAX_LINES = 7448
+VIEWPORT_3D_MAX_LINES = 7403
 
 STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/appearance_view_bridge.py",
@@ -132,6 +132,10 @@ STAGE_7C_BOUNDED_MODULES: tuple[str, ...] = (
 
 AP9_UI_VIEW_MODULES: tuple[str, ...] = (
     "ui/sculpt_controller_3d.py",
+)
+
+AP10_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/pad_gizmo_3d.py",
 )
 
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
@@ -375,9 +379,9 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
 
     forbidden_roots = {"source", "tools", "srctools"}
     violations: list[tuple[str, str]] = []
-    for rel_path in (MAIN_WINDOW_MODULE, *STAGE_6C_UI_VIEW_HELPERS, *AP9_UI_VIEW_MODULES):
+    for rel_path in (MAIN_WINDOW_MODULE, *STAGE_6C_UI_VIEW_HELPERS, *AP9_UI_VIEW_MODULES, *AP10_UI_VIEW_MODULES):
         path = REPO_ROOT / rel_path
-        assert path.is_file(), f"Missing expected Stage 6c / AP 9 UI view module: {rel_path}"
+        assert path.is_file(), f"Missing expected Stage 6c / AP 9 / AP 10 UI view module: {rel_path}"
         for target in sorted(_resolve_all_imports_in_file(path)):
             if _import_root(target) in forbidden_roots:
                 violations.append((rel_path, target))
@@ -409,6 +413,7 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *STAGE_7B_SOURCE_MODULES,
         *STAGE_7C_BOUNDED_MODULES,
         *AP9_UI_VIEW_MODULES,
+        *AP10_UI_VIEW_MODULES,
         "ui/editor_session.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",

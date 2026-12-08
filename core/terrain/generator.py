@@ -18,6 +18,7 @@ from .canyon import generate_canyon
 from .coast import generate_coast
 from .custom_heightmap import generate_custom_heightmap, probe_heightmap_dimensions
 from .flat import generate_flat
+from .geology import effective_base_radius_hu, effective_resource_radius_hu, is_base_route_connected
 from .heightfield import GridSampling, HeightField
 from .highlands import generate_highlands
 from .hills import generate_hills
@@ -142,19 +143,7 @@ def _is_base_route_connected(state: ProjectState, base: Base, style_routes: Sequ
     """Return True when ``base`` is connected to any route explicitly or via legacy unanchored endpoints."""
 
     del style_routes
-    target_ep = RouteEndpoint.base(base.faction)
-    for route in state.routes:
-        if route.start_endpoint == target_ep or route.end_endpoint == target_ep:
-            return True
-        if route.start_endpoint is None and route.end_endpoint is None and route.points:
-            first = route.points[0]
-            last = route.points[-1]
-            if (
-                math.hypot(float(first.x) - float(base.x), float(first.y) - float(base.y)) <= 1.0
-                or math.hypot(float(last.x) - float(base.x), float(last.y) - float(base.y)) <= 1.0
-            ):
-                return True
-    return False
+    return is_base_route_connected(state, base)
 
 
 def generate_terrain(
@@ -212,23 +201,21 @@ def generate_terrain(
 
     ep_heights: dict[tuple[EndpointKind, str], float] = {}
     ep_radii: dict[tuple[EndpointKind, str], float] = {}
-    base_r_val = float(settings.base_pad_radius_hu) if settings.base_pad_radius_hu is not None else 0.0
-    res_r_val = float(settings.resource_pad_radius_hu) if settings.resource_pad_radius_hu is not None else 0.0
     if state.be_base is not None:
         be_h = float(state.be_base.base_height)
         ep_heights[(EndpointKind.BASE, Faction.BE.value)] = be_h
-        ep_radii[(EndpointKind.BASE, Faction.BE.value)] = (
-            base_r_val if base_r_val > 0.0 else (1280.0 if abs(be_h) > 1e-6 else 0.0)
+        ep_radii[(EndpointKind.BASE, Faction.BE.value)] = effective_base_radius_hu(
+            state.be_base, settings, fallback_custom_hu=1280.0 if abs(be_h) > 1e-6 else 0.0
         )
     if state.nf_base is not None:
         nf_h = float(state.nf_base.base_height)
         ep_heights[(EndpointKind.BASE, Faction.NF.value)] = nf_h
-        ep_radii[(EndpointKind.BASE, Faction.NF.value)] = (
-            base_r_val if base_r_val > 0.0 else (1280.0 if abs(nf_h) > 1e-6 else 0.0)
+        ep_radii[(EndpointKind.BASE, Faction.NF.value)] = effective_base_radius_hu(
+            state.nf_base, settings, fallback_custom_hu=1280.0 if abs(nf_h) > 1e-6 else 0.0
         )
     for resource in state.resources:
         ep_heights[(EndpointKind.RESOURCE, resource.resource_id)] = float(resource.base_height)
-        ep_radii[(EndpointKind.RESOURCE, resource.resource_id)] = res_r_val
+        ep_radii[(EndpointKind.RESOURCE, resource.resource_id)] = effective_resource_radius_hu(resource, settings)
     for junction in state.junctions:
         ep_heights[(EndpointKind.JUNCTION, junction.junction_id)] = float(junction.base_height)
         ep_radii[(EndpointKind.JUNCTION, junction.junction_id)] = (
@@ -244,7 +231,6 @@ def generate_terrain(
     )
 
     def _plot_nearest_base(plot) -> Base | None:
-        base_reach = max(base_r_val, 1280.0)
         candidates = (
             (state.be_base,)
             if plot.faction is Faction.BE
@@ -255,6 +241,7 @@ def generate_terrain(
         for base in candidates:
             if base is None:
                 continue
+            base_reach = max(effective_base_radius_hu(base, settings), 1280.0)
             d = math.hypot(float(plot.x) - float(base.x), float(plot.y) - float(base.y))
             if d <= base_reach + float(plot.radius_hu) and d < nearest_d:
                 nearest_d = d
@@ -272,11 +259,13 @@ def generate_terrain(
     layout_kwargs = dict(
         base_points=tuple(Point2D(base.x, base.y) for base in ordered_bases),
         base_pad_radius_hu=settings.base_pad_radius_hu,
+        base_pad_radii_hu=tuple(base.radius_hu for base in ordered_bases),
         base_heights=tuple(float(base.base_height) for base in ordered_bases),
         base_auto_flags=base_auto_flags,
         base_connected_flags=base_connected_flags,
         resource_points=tuple(Point2D(resource.x, resource.y) for resource in state.resources),
         resource_pad_radius_hu=settings.resource_pad_radius_hu,
+        resource_pad_radii_hu=tuple(resource.radius_hu for resource in state.resources),
         resource_heights=tuple(float(resource.base_height) for resource in state.resources),
         plot_pads=(
             *tuple((Point2D(plot.x, plot.y), plot.radius_hu) for plot in state.build_plots),
@@ -397,23 +386,16 @@ def generate_terrain(
         raise TerrainGenerationError("invalid_generation_values", "style returned non-finite heights", "terrain")
 
     flat_protected_pads: list[tuple[Point2D, float]] = []
-    if settings.base_pad_radius_hu is not None:
-        flat_protected_pads.extend(
-            (Point2D(b.x, b.y), float(settings.base_pad_radius_hu))
-            for b in (state.be_base, state.nf_base)
-            if b is not None
-        )
-    else:
-        flat_protected_pads.extend(
-            (Point2D(b.x, b.y), 1280.0)
-            for b in (state.be_base, state.nf_base)
-            if b is not None and abs(float(b.base_height)) > 1e-6
-        )
-    if settings.resource_pad_radius_hu is not None:
-        flat_protected_pads.extend(
-            (Point2D(r.x, r.y), float(settings.resource_pad_radius_hu))
-            for r in state.resources
-        )
+    for b in (state.be_base, state.nf_base):
+        if b is None:
+            continue
+        br = effective_base_radius_hu(b, settings, fallback_custom_hu=1280.0 if abs(float(b.base_height)) > 1e-6 else 0.0)
+        if br > 0.0:
+            flat_protected_pads.append((Point2D(b.x, b.y), br))
+    for r in state.resources:
+        rr = effective_resource_radius_hu(r, settings)
+        if rr > 0.0:
+            flat_protected_pads.append((Point2D(r.x, r.y), rr))
     flat_protected_pads.extend((Point2D(p.x, p.y), float(p.radius_hu)) for p in state.build_plots)
     flat_protected_pads.extend(barracks_pads)
 

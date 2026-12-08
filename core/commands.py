@@ -352,12 +352,14 @@ class MoveResource:
 
 @dataclass(frozen=True)
 class UpdateResource:
-    """Update gameplay/terrain attributes (income multiplier, Barracks spot, elevation) of one resource node."""
+    """Update gameplay/terrain attributes (income multiplier, Barracks spot, elevation, pad radius) of one resource node."""
 
     resource_id: str
     value_multiplier: float = 1.0
     barracks_spot: bool | None = None
     base_height: float | None = None
+    radius_hu: float | None = None
+    clear_radius: bool = False
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
@@ -369,6 +371,11 @@ class UpdateResource:
                 value_multiplier=float(self.value_multiplier),
                 barracks_spot=self.barracks_spot,
                 base_height=resource.base_height if self.base_height is None else self.base_height,
+                radius_hu=(
+                    None
+                    if self.clear_radius
+                    else (resource.radius_hu if self.radius_hu is None else self.radius_hu)
+                ),
             )
             if resource.resource_id == self.resource_id
             else resource
@@ -819,11 +826,13 @@ class RemoveBase(Command):
 
 @dataclass(frozen=True)
 class UpdateBase:
-    """Update elevation (``base_height``) and/or ``auto_height`` of one configured faction base."""
+    """Update elevation (``base_height``), ``auto_height``, and/or pad ``radius_hu`` of one configured faction base."""
 
     faction: Faction
     base_height: float | None = None
     auto_height: bool | None = None
+    radius_hu: float | None = None
+    clear_radius: bool = False
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
@@ -846,6 +855,10 @@ class UpdateBase:
             changes["base_height"] = self.base_height
         if self.auto_height is not None and hasattr(existing, "auto_height"):
             changes["auto_height"] = self.auto_height
+        if self.clear_radius:
+            changes["radius_hu"] = None
+        elif self.radius_hu is not None:
+            changes["radius_hu"] = self.radius_hu
         updated = replace(existing, **changes) if changes else existing
         return _replace_valid(state, **{field_name: updated})
 

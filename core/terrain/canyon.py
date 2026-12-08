@@ -1191,11 +1191,13 @@ def generate_canyon(
     *,
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
+    base_pad_radii_hu: tuple[float | None, ...] = (),
     base_heights: tuple[float, ...] = (),
     base_auto_flags: tuple[bool, ...] = (),
     base_connected_flags: tuple[bool, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
+    resource_pad_radii_hu: tuple[float | None, ...] = (),
     resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
     plot_heights: tuple[float, ...] = (),
@@ -1318,12 +1320,24 @@ def generate_canyon(
         settings.variation,
     )
     noise_strength = 0.04 if settings.variation.value == "SMOOTH" else 0.14
+    resolved_base_r_opt = tuple(
+        float(base_pad_radii_hu[i])
+        if (i < len(base_pad_radii_hu) and base_pad_radii_hu[i] is not None)
+        else (float(base_pad_radius_hu) if base_pad_radius_hu is not None else None)
+        for i in range(len(base_points))
+    )
+    resolved_res_r_opt = tuple(
+        float(resource_pad_radii_hu[i])
+        if (i < len(resource_pad_radii_hu) and resource_pad_radii_hu[i] is not None)
+        else (float(resource_pad_radius_hu) if resource_pad_radius_hu is not None else None)
+        for i in range(len(resource_points))
+    )
     protected_stamps: list[tuple[Point2D, float]] = []
-    if base_points:
-        base_r = max(float(base_pad_radius_hu) if base_pad_radius_hu is not None else 0.0, 1280.0)
-        protected_stamps.extend((point, base_r) for point in base_points)
-    if resource_pad_radius_hu is not None and resource_points:
-        protected_stamps.extend((point, float(resource_pad_radius_hu)) for point in resource_points)
+    for point, r_opt in zip(base_points, resolved_base_r_opt):
+        protected_stamps.append((point, max(r_opt if r_opt is not None else 0.0, 1280.0)))
+    for point, r_opt in zip(resource_points, resolved_res_r_opt):
+        if r_opt is not None and r_opt > 0.0:
+            protected_stamps.append((point, r_opt))
     protected_stamps.extend((point, float(radius)) for point, radius in plot_pads)
 
     openings = canyon_vista_openings(world_width_hu, world_height_hu, seed, base_points=base_points)
@@ -1433,23 +1447,38 @@ def generate_canyon(
     has_custom_heights = any(abs(h) > 1e-6 for h in all_node_heights)
     floor_min = min(0.0, min(all_node_heights))
 
+    valley_base_radii = (
+        tuple(r for r, iso in zip(resolved_base_r_opt, base_is_isolated_auto) if not iso)
+        if has_isolated_auto_bases
+        else resolved_base_r_opt
+    )
     pads = np.zeros(distance.shape, dtype=np.float64)
-    if base_pad_radius_hu is not None and valley_base_points:
-        pads = np.maximum(
-            pads,
-            _canyon_organic_pad_factor(
-                valley_base_points, float(base_pad_radius_hu), world_width_hu, world_height_hu, sampling,
-                seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=False, outward_damp=wall_damp,
-            ),
-        )
-    if resource_pad_radius_hu is not None and resource_points:
-        pads = np.maximum(
-            pads,
-            _canyon_organic_pad_factor(
-                resource_points, float(resource_pad_radius_hu), world_width_hu, world_height_hu, sampling,
-                seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=False, outward_damp=small_wall_damp,
-            ),
-        )
+    if valley_base_points:
+        vb_by_r: dict[float, list[Point2D]] = {}
+        for pt, r_opt in zip(valley_base_points, valley_base_radii):
+            if r_opt is not None and r_opt > 0.0:
+                vb_by_r.setdefault(r_opt, []).append(pt)
+        for r_val, pts in vb_by_r.items():
+            pads = np.maximum(
+                pads,
+                _canyon_organic_pad_factor(
+                    tuple(pts), r_val, world_width_hu, world_height_hu, sampling,
+                    seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=False, outward_damp=wall_damp,
+                ),
+            )
+    if resource_points:
+        res_by_r: dict[float, list[Point2D]] = {}
+        for pt, r_opt in zip(resource_points, resolved_res_r_opt):
+            if r_opt is not None and r_opt > 0.0:
+                res_by_r.setdefault(r_opt, []).append(pt)
+        for r_val, pts in res_by_r.items():
+            pads = np.maximum(
+                pads,
+                _canyon_organic_pad_factor(
+                    tuple(pts), r_val, world_width_hu, world_height_hu, sampling,
+                    seed=seed, pad_fields=pad_fields, warp_fields=warp_fields, sharp=False, outward_damp=small_wall_damp,
+                ),
+            )
     for plot_idx, (plot_point, plot_radius) in enumerate(plot_pads):  # build plots (D-112 stage 3): same stamp, own radius
         if plot_is_isolated_auto[plot_idx]:
             continue
@@ -1495,12 +1524,10 @@ def generate_canyon(
     floor_base_z = np.zeros(distance.shape, dtype=np.float64)
     if has_custom_heights:
         base_node_stamps: list[tuple[Point2D, float, float]] = []
-        if valley_base_points:
-            br = float(base_pad_radius_hu) if base_pad_radius_hu is not None else 1280.0
-            base_node_stamps.extend((pt, br, bh) for pt, bh in zip(valley_base_points, valley_base_heights))
-        if resource_points:
-            rr = float(resource_pad_radius_hu) if resource_pad_radius_hu is not None else 512.0
-            base_node_stamps.extend((pt, rr, rh) for pt, rh in zip(resource_points, resolved_resource_heights))
+        for pt, r_opt, bh in zip(valley_base_points, valley_base_radii, valley_base_heights):
+            base_node_stamps.append((pt, r_opt if (r_opt is not None and r_opt > 0.0) else 1280.0, bh))
+        for pt, r_opt, rh in zip(resource_points, resolved_res_r_opt, resolved_resource_heights):
+            base_node_stamps.append((pt, r_opt if (r_opt is not None and r_opt > 0.0) else 512.0, rh))
         for plot_idx, ((pt, pr), ph) in enumerate(zip(plot_pads, resolved_plot_heights)):
             if plot_is_isolated_auto[plot_idx]:
                 continue
@@ -1531,11 +1558,11 @@ def generate_canyon(
         route_clear_dist_hu = np.maximum(centre_distance - widths * 0.5, 0.0)
         if has_isolated_auto_bases:
             all_pad_clear_specs: list[tuple[Point2D, float]] = []
-            if valley_base_points:
-                valley_base_r = max(float(base_pad_radius_hu) if base_pad_radius_hu is not None else 0.0, 1280.0)
-                all_pad_clear_specs.extend((point, valley_base_r) for point in valley_base_points)
-            if resource_pad_radius_hu is not None and resource_points:
-                all_pad_clear_specs.extend((point, float(resource_pad_radius_hu)) for point in resource_points)
+            for point, r_opt in zip(valley_base_points, valley_base_radii):
+                all_pad_clear_specs.append((point, max(r_opt if r_opt is not None else 0.0, 1280.0)))
+            for point, r_opt in zip(resource_points, resolved_res_r_opt):
+                if r_opt is not None and r_opt > 0.0:
+                    all_pad_clear_specs.append((point, r_opt))
             for plot_idx, (point, radius) in enumerate(plot_pads):
                 if not plot_is_isolated_auto[plot_idx]:
                     all_pad_clear_specs.append((point, float(radius)))
@@ -1570,9 +1597,8 @@ def generate_canyon(
         # Point-symmetric like the layouts the editor produces (core/build_plots.py), so neither team gets the
         # smoother or rougher half; the average of the field and its rotation is re-stretched around 0.5.
         relief = np.clip(0.5 + (0.5 * (relief + relief[::-1, ::-1]) - 0.5) * RELIEF_SYMMETRY_GAIN, 0.0, 1.0)
-        stamps = tuple((point, float(base_pad_radius_hu)) for point in base_points) if base_pad_radius_hu is not None else ()
-        if resource_pad_radius_hu is not None:
-            stamps += tuple((point, float(resource_pad_radius_hu)) for point in resource_points)
+        stamps = tuple((point, r_opt) for point, r_opt in zip(base_points, resolved_base_r_opt) if r_opt is not None and r_opt > 0.0)
+        stamps += tuple((point, r_opt) for point, r_opt in zip(resource_points, resolved_res_r_opt) if r_opt is not None and r_opt > 0.0)
         stamps += tuple((point, float(radius)) for point, radius in plot_pads)
         pad_weight = relief_pad_weight(
             stamps, world_width_hu, world_height_hu, sampling,
@@ -1597,20 +1623,14 @@ def generate_canyon(
             stamps_with_z.append((j_point, j_radius, jh))
     if settings.smoothing_sigma_hu > 0.0:
         heights = gaussian_smooth(heights, float(settings.smoothing_sigma_hu), world_width_hu, world_height_hu)
-        if base_pad_radius_hu is not None:
-            stamps_with_z += [
-                (point, float(base_pad_radius_hu), bh)
-                for point, bh in zip(valley_base_points, valley_base_heights)
-            ]
-        elif has_custom_heights:
-            for point, bh in zip(valley_base_points, valley_base_heights):
-                if abs(bh) > 1e-6:
-                    stamps_with_z.append((point, 1280.0, bh))
-        if resource_pad_radius_hu is not None:
-            stamps_with_z += [
-                (point, float(resource_pad_radius_hu), rh)
-                for point, rh in zip(resource_points, resolved_resource_heights)
-            ]
+        for point, r_opt, bh in zip(valley_base_points, valley_base_radii, valley_base_heights):
+            if r_opt is not None and r_opt > 0.0:
+                stamps_with_z.append((point, r_opt, bh))
+            elif has_custom_heights and abs(bh) > 1e-6:
+                stamps_with_z.append((point, 1280.0, bh))
+        for point, r_opt, rh in zip(resource_points, resolved_res_r_opt, resolved_resource_heights):
+            if r_opt is not None and r_opt > 0.0:
+                stamps_with_z.append((point, r_opt, rh))
         stamps_with_z += [
             (point, float(radius), ph)
             for plot_idx, ((point, radius), ph) in enumerate(zip(plot_pads, resolved_plot_heights))
@@ -1618,14 +1638,12 @@ def generate_canyon(
         ]
     elif has_custom_heights:
         # Ensure nodes with custom base_height are always embedded at their exact elevation even with sigma=0.
-        br_fallback = float(base_pad_radius_hu) if base_pad_radius_hu is not None else 1280.0
-        for point, bh in zip(valley_base_points, valley_base_heights):
+        for point, r_opt, bh in zip(valley_base_points, valley_base_radii, valley_base_heights):
             if abs(bh) > 1e-6:
-                stamps_with_z.append((point, br_fallback, bh))
-        if resource_pad_radius_hu is not None:
-            for point, rh in zip(resource_points, resolved_resource_heights):
-                if abs(rh) > 1e-6:
-                    stamps_with_z.append((point, float(resource_pad_radius_hu), rh))
+                stamps_with_z.append((point, r_opt if (r_opt is not None and r_opt > 0.0) else 1280.0, bh))
+        for point, r_opt, rh in zip(resource_points, resolved_res_r_opt, resolved_resource_heights):
+            if r_opt is not None and r_opt > 0.0 and abs(rh) > 1e-6:
+                stamps_with_z.append((point, r_opt, rh))
         for plot_idx, ((point, radius), ph) in enumerate(zip(plot_pads, resolved_plot_heights)):
             if not plot_is_isolated_auto[plot_idx] and abs(ph) > 1e-6:
                 stamps_with_z.append((point, float(radius), ph))
@@ -1719,10 +1737,12 @@ def generate_canyon(
 
         detail = playable_floor_detail(seed, world_width_hu, world_height_hu, sampling, symmetry="point")
         detail_stamps: list[tuple[Point2D, float]] = []
-        if base_pad_radius_hu is not None:
-            detail_stamps += [(point, float(base_pad_radius_hu)) for point in base_points]
-        if resource_pad_radius_hu is not None:
-            detail_stamps += [(point, float(resource_pad_radius_hu)) for point in resource_points]
+        for point, r_opt in zip(base_points, resolved_base_r_opt):
+            if r_opt is not None and r_opt > 0.0:
+                detail_stamps.append((point, r_opt))
+        for point, r_opt in zip(resource_points, resolved_res_r_opt):
+            if r_opt is not None and r_opt > 0.0:
+                detail_stamps.append((point, r_opt))
         detail_stamps += [(point, float(radius)) for point, radius in plot_pads]
         for j_point, j_radius, _jh in resolved_junction_specs:
             if j_radius > 0.0:
@@ -1784,11 +1804,11 @@ def generate_canyon(
             symmetry_mode=symmetry_mode,
         )
         stamp_reach_scales = [0.58] * len(stamps_with_z)
-        for idx, (point, bh, is_iso) in enumerate(zip(base_points, resolved_base_heights, base_is_isolated_auto)):
+        for idx, (point, bh, r_opt, is_iso) in enumerate(zip(base_points, resolved_base_heights, resolved_base_r_opt, base_is_isolated_auto)):
             if not is_iso:
                 continue
-            if base_pad_radius_hu is not None:
-                iso_r = float(base_pad_radius_hu)
+            if r_opt is not None and r_opt > 0.0:
+                iso_r = r_opt
             elif abs(bh) > 1e-6:
                 iso_r = 1280.0
             else:
@@ -1878,14 +1898,14 @@ def generate_canyon(
         # Keep flat base/resource/build-plot cores strictly at their harmonically embedded pad height
         # so nearby wide-route swells never tilt building footprints or resource pads off level.
         flat_pad_specs: list[tuple[Point2D, float]] = []
-        if base_pad_radius_hu is not None:
-            flat_pad_specs.extend((pt, float(base_pad_radius_hu)) for pt in base_points)
-        elif has_custom_heights:
-            flat_pad_specs.extend(
-                (pt, 1280.0) for pt, bh in zip(base_points, resolved_base_heights) if abs(bh) > 1e-6
-            )
-        if resource_pad_radius_hu is not None:
-            flat_pad_specs.extend((pt, float(resource_pad_radius_hu)) for pt in resource_points)
+        for pt, r_opt, bh in zip(base_points, resolved_base_r_opt, resolved_base_heights):
+            if r_opt is not None and r_opt > 0.0:
+                flat_pad_specs.append((pt, r_opt))
+            elif has_custom_heights and abs(bh) > 1e-6:
+                flat_pad_specs.append((pt, 1280.0))
+        for pt, r_opt in zip(resource_points, resolved_res_r_opt):
+            if r_opt is not None and r_opt > 0.0:
+                flat_pad_specs.append((pt, r_opt))
         flat_pad_specs.extend((pt, float(rad)) for pt, rad in plot_pads)
         if flat_pad_specs:
             pad_pin = np.zeros(heights.shape, dtype=np.float64)

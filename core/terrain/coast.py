@@ -70,11 +70,13 @@ def generate_coast(
     *,
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
+    base_pad_radii_hu: tuple[float | None, ...] = (),
     base_heights: tuple[float, ...] = (),
     base_auto_flags: tuple[bool, ...] = (),
     base_connected_flags: tuple[bool, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
+    resource_pad_radii_hu: tuple[float | None, ...] = (),
     resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
     plot_heights: tuple[float, ...] = (),
@@ -245,9 +247,20 @@ def generate_coast(
         (b_idx is not None and 0 <= b_idx < len(base_is_isolated_auto) and base_is_isolated_auto[b_idx])
         for b_idx in resolved_plot_base_indices
     )
+    resolved_base_r = tuple(
+        float(base_pad_radii_hu[i])
+        if (i < len(base_pad_radii_hu) and base_pad_radii_hu[i] is not None)
+        else (float(base_pad_radius_hu) if base_pad_radius_hu is not None else None)
+        for i in range(len(base_points))
+    )
+    resolved_res_r = tuple(
+        float(resource_pad_radii_hu[i])
+        if (i < len(resource_pad_radii_hu) and resource_pad_radii_hu[i] is not None)
+        else (float(resource_pad_radius_hu) if resource_pad_radius_hu is not None else None)
+        for i in range(len(resource_points))
+    )
     adaptive_base_targets: tuple[float, ...] = ()
-    if base_pad_radius_hu is not None and base_points:
-        r = float(base_pad_radius_hu)
+    if base_points and any(r is not None and r > 0.0 for r in resolved_base_r):
         if not has_isolated_auto_bases and all(resolved_base_connected):
             # Keep symmetric base elevations so neither team starts higher/lower than the other.
             base_z = max(
@@ -255,13 +268,15 @@ def generate_coast(
                 float(np.median([_sample_grid_z(pt) for pt in base_points])),
             )
             base_z = min(base_z, COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU + 0.25 * relief_scale)
-            for pt, bh in zip(base_points, resolved_base_h):
+            for pt, bh, r_opt in zip(base_points, resolved_base_h, resolved_base_r):
+                if r_opt is None or r_opt <= 0.0:
+                    continue
                 target_z = base_z + bh
                 if bh < 0.0:
                     target_z = max(COAST_WATER_LEVEL_HU + 28.0, target_z)
-                pad_stamps.append((pt, r, target_z))
+                pad_stamps.append((pt, r_opt, target_z))
                 pad_reach_scales.append(1.65)
-                pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
+                pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r_opt, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
         else:
             adaptive_base_targets = resolve_adaptive_base_heights(
                 heights,
@@ -284,29 +299,31 @@ def generate_coast(
                     float(np.median([_sample_grid_z(pt) for pt in conn_pts])),
                 )
                 conn_base_z = min(conn_base_z, COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU + 0.25 * relief_scale)
-            for idx, (pt, bh) in enumerate(zip(base_points, resolved_base_h)):
+            for idx, (pt, bh, r_opt) in enumerate(zip(base_points, resolved_base_h, resolved_base_r)):
+                if r_opt is None or r_opt <= 0.0:
+                    continue
                 if resolved_base_connected[idx]:
                     target_z = conn_base_z + bh
                     if bh < 0.0:
                         target_z = max(COAST_WATER_LEVEL_HU + 28.0, target_z)
                 else:
                     target_z = adaptive_base_targets[idx]
-                pad_stamps.append((pt, r, target_z))
+                pad_stamps.append((pt, r_opt, target_z))
                 pad_reach_scales.append(2.3 if base_is_isolated_auto[idx] else 1.65)
-                pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
+                pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r_opt, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     resolved_res_h = tuple(float(resource_heights[i]) if i < len(resource_heights) else 0.0 for i in range(len(resource_points)))
     resolved_plot_h = tuple(float(plot_heights[i]) if i < len(plot_heights) else 0.0 for i in range(len(plot_pads)))
     resolved_junc_h = tuple(float(junction_heights[i]) if i < len(junction_heights) else 0.0 for i in range(len(junction_points)))
 
-    if resource_pad_radius_hu is not None and resource_points:
-        r = float(resource_pad_radius_hu)
-        for pt, rh in zip(resource_points, resolved_res_h):
-            rz = max(COAST_WATER_LEVEL_HU + COAST_RESOURCE_CLEARANCE_HU, _sample_grid_z(pt))
-            rz = min(rz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale) + rh
-            pad_stamps.append((pt, r, rz))
-            pad_reach_scales.append(1.65)
-            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
+    for pt, rh, r_opt in zip(resource_points, resolved_res_h, resolved_res_r):
+        if r_opt is None or r_opt <= 0.0:
+            continue
+        rz = max(COAST_WATER_LEVEL_HU + COAST_RESOURCE_CLEARANCE_HU, _sample_grid_z(pt))
+        rz = min(rz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale) + rh
+        pad_stamps.append((pt, r_opt, rz))
+        pad_reach_scales.append(1.65)
+        pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r_opt, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     for plot_idx, ((pt, radius), ph) in enumerate(zip(plot_pads, resolved_plot_h)):
         if plot_is_isolated_auto[plot_idx] and adaptive_base_targets:

@@ -47,8 +47,11 @@ from core import (
     measure_ramp_metrics_on_field,
     mirror_structures,
     plateau_target_height_hu,
+    harmonic_pad_smoothing_radius_hu,
+    pad_ring_radii_for_state,
     point_in_polygon,
     point_inside_structure_footprint,
+    style_pad_reach_params,
     symmetric_points,
     symmetric_polylines,
     symmetric_transforms,
@@ -59,7 +62,6 @@ from core.prop_zones import (
 )
 from core.props import PROP_KINDS
 from core.scene import SceneBackend
-from core.terrain.canyon import PAD_RIM_FRACTION
 from core.terrain.grade_ramp import RAMP_DECK_WIDTH_FRACTION
 from source.minimap_overview import overview_sector_grid
 from source.world_hull import HULL_CEILING_CLEARANCE_HU, HULL_FLOOR_CLEARANCE_HU, HULL_THICKNESS_HU
@@ -191,9 +193,28 @@ class _WaypointDrag:
 
 
 @dataclass
-class _PlotResize:
-    plot: BuildPlot
+class _PadResize:
+    selection: Selection
+    center: Point2D
+    original_radius_hu: float
     radius_hu: float
+    min_hu: float
+    max_hu: float
+    step_hu: float = 32.0
+
+
+_PAD_RESIZE_KINDS = frozenset({
+    SelectionKind.BASE,
+    SelectionKind.BUILD_PLOT,
+    SelectionKind.RESOURCE,
+    SelectionKind.JUNCTION,
+})
+_PAD_RESIZE_BOUNDS_HU: dict[SelectionKind, tuple[float, float]] = {
+    SelectionKind.BASE: (512.0, 4096.0),
+    SelectionKind.BUILD_PLOT: (256.0, 6144.0),
+    SelectionKind.RESOURCE: (256.0, 2048.0),
+    SelectionKind.JUNCTION: (128.0, 4096.0),
+}
 
 
 @dataclass
@@ -259,7 +280,8 @@ class MapEditor(QWidget):
         self._waypoint_drag: _WaypointDrag | None = None
         self._hover_control_index: int | None = None
         self._hover_midpoint_index: int | None = None
-        self._plot_resize: _PlotResize | None = None
+        self._pad_resize: _PadResize | None = None
+        self._hover_pad_resize_handle: bool = False
         self._sculpt_drag: _SculptDrag | None = None
         self._sculpt_preview_image: QImage | None = None
         self._defer_sculpt_views: bool = False
@@ -288,7 +310,7 @@ class MapEditor(QWidget):
         self._bend: _RouteBend | None = None
         self._bend_hover: _RouteHit | None = None
         self._route_width_preview: tuple[str, float] | None = None
-        self._junction_radius_preview: tuple[str, float] | None = None
+        self._pad_radius_preview: tuple[Selection, float] | None = None
         self._paint_drag_points: list[Point2D] | None = None
         self._prop_spray_points: list[Point2D] | None = None
         self._prop_erase_points: list[Point2D] | None = None
@@ -445,8 +467,15 @@ class MapEditor(QWidget):
         sel_bar.junction_variation_committed.connect(self._on_junction_variation_committed)
         sel_bar.junction_tuning_committed.connect(self._on_junction_tuning_committed)
         sel_bar.resource_height_committed.connect(self._on_resource_height_committed)
+        sel_bar.resource_radius_previewed.connect(self._on_resource_radius_previewed)
+        sel_bar.resource_radius_committed.connect(self._on_resource_radius_committed)
+        sel_bar.resource_radius_reset_requested.connect(self._on_resource_radius_reset)
         sel_bar.resource_value_committed.connect(self._on_resource_value_committed)
         sel_bar.base_height_committed.connect(self._on_base_height_committed)
+        sel_bar.base_radius_previewed.connect(self._on_base_radius_previewed)
+        sel_bar.base_radius_committed.connect(self._on_base_radius_committed)
+        sel_bar.base_radius_reset_requested.connect(self._on_base_radius_reset)
+        sel_bar.build_plot_radius_previewed.connect(self._on_build_plot_radius_previewed)
         sel_bar.build_plot_radius_committed.connect(self._on_build_plot_radius_committed)
         sel_bar.build_plot_faction_committed.connect(self._on_build_plot_faction_committed)
         sel_bar.prop_zone_kind_committed.connect(self._on_prop_zone_kind_committed)
@@ -588,16 +617,24 @@ class MapEditor(QWidget):
         self._route_width_preview = (route_id, float(width_hu))
         self.update()
 
+    def set_pad_radius_preview(self, selection: Selection | None, radius_hu: float | None) -> None:
+        """Preview any pad's flat + harmonic smoothing rings live on the 2D map before committing."""
+
+        if selection is None or radius_hu is None:
+            if self._pad_radius_preview is not None:
+                self._pad_radius_preview = None
+                self.update()
+            return
+        self._pad_radius_preview = (selection, float(radius_hu))
+        self.update()
+
     def set_junction_radius_preview(self, junction_id: str | None, radius_hu: float | None) -> None:
         """Preview one junction's individual basin radius live on the 2D map before committing."""
 
         if junction_id is None or radius_hu is None:
-            if self._junction_radius_preview is not None:
-                self._junction_radius_preview = None
-                self.update()
+            self.set_pad_radius_preview(None, None)
             return
-        self._junction_radius_preview = (junction_id, float(radius_hu))
-        self.update()
+        self.set_pad_radius_preview(Selection.junction(junction_id), radius_hu)
 
     def _on_route_width_previewed(self, width_hu: float) -> None:
         if self.selection is None or self.selection.kind is not SelectionKind.ROUTE:
@@ -826,6 +863,54 @@ class MapEditor(QWidget):
             self.layout_edited.emit()
         self.refresh()
 
+    def _on_resource_radius_previewed(self, radius_hu: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.RESOURCE:
+            return
+        self.set_pad_radius_preview(self.selection, radius_hu)
+
+    def _on_resource_radius_committed(self, radius_hu: float) -> None:
+        self.set_pad_radius_preview(None, None)
+        if self.selection is None or self.selection.kind is not SelectionKind.RESOURCE:
+            return
+        try:
+            res = self.controller.resource(self.selection.object_id)
+        except StopIteration:
+            return
+        if res.radius_hu is not None and abs(float(res.radius_hu) - float(radius_hu)) < 1e-6:
+            return
+        if self._try(
+            lambda: self.controller.update_resource(
+                res.resource_id,
+                radius_hu=float(radius_hu),
+                keep_barracks_spot=True,
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            self.message.emit(f"Set {res.resource_id} pad radius to {radius_hu:.0f} HU. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_resource_radius_reset(self) -> None:
+        self.set_pad_radius_preview(None, None)
+        if self.selection is None or self.selection.kind is not SelectionKind.RESOURCE:
+            return
+        try:
+            res = self.controller.resource(self.selection.object_id)
+        except StopIteration:
+            return
+        if res.radius_hu is None:
+            return
+        if self._try(
+            lambda: self.controller.update_resource(
+                res.resource_id,
+                clear_radius=True,
+                keep_barracks_spot=True,
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            self.layout_edited.emit()
+        self.refresh()
+
     def _on_base_height_committed(self, base_height: float) -> None:
         if self.selection is None or self.selection.kind is not SelectionKind.BASE:
             return
@@ -846,7 +931,55 @@ class MapEditor(QWidget):
             self.layout_edited.emit()
         self.refresh()
 
+    def _on_base_radius_previewed(self, radius_hu: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BASE:
+            return
+        self.set_pad_radius_preview(self.selection, radius_hu)
+
+    def _on_base_radius_committed(self, radius_hu: float) -> None:
+        self.set_pad_radius_preview(None, None)
+        if self.selection is None or self.selection.kind is not SelectionKind.BASE:
+            return
+        try:
+            base = self.controller.base(self.selection.object_id)
+        except ValueError:
+            return
+        if base is None or (base.radius_hu is not None and abs(float(base.radius_hu) - float(radius_hu)) < 1e-6):
+            return
+        if self._try(
+            lambda: self.controller.update_base(
+                base.faction, radius_hu=float(radius_hu), symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.message.emit(f"Set {base.faction.value} Base pad radius to {radius_hu:.0f} HU. Ctrl+Z undoes.")
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_base_radius_reset(self) -> None:
+        self.set_pad_radius_preview(None, None)
+        if self.selection is None or self.selection.kind is not SelectionKind.BASE:
+            return
+        try:
+            base = self.controller.base(self.selection.object_id)
+        except ValueError:
+            return
+        if base is None or base.radius_hu is None:
+            return
+        if self._try(
+            lambda: self.controller.update_base(
+                base.faction, clear_radius=True, symmetry_mode=self.symmetry_mode
+            )
+        ):
+            self.layout_edited.emit()
+        self.refresh()
+
+    def _on_build_plot_radius_previewed(self, radius_hu: float) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
+            return
+        self.set_pad_radius_preview(self.selection, radius_hu)
+
     def _on_build_plot_radius_committed(self, radius_hu: float) -> None:
+        self.set_pad_radius_preview(None, None)
         if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
             return
         try:
@@ -1457,7 +1590,7 @@ class MapEditor(QWidget):
                 self._vmf_block_box_start,
                 self._drag_selection,
                 self._waypoint_drag,
-                self._plot_resize,
+                self._pad_resize,
                 self._measure_start,
                 self._measure_result,
             )
@@ -3223,61 +3356,145 @@ class MapEditor(QWidget):
         self._draw_skybox_pill(painter, outer_rect, label)
         painter.restore()
 
-    def _pad_footprints_with_selection(self) -> tuple[tuple[Point2D, float, QColor, Selection], ...]:
-        """Exact flat-floor footprints (HU) stamped by canyon bases, junctions and resources."""
+    def _preview_radius_for_selection(self, sel: Selection) -> float | None:
+        """Return live preview flat-pad radius (HU) for ``sel`` or its symmetric partner during drag/scrub."""
+
+        active_sel: Selection | None = None
+        active_r: float | None = None
+        if self._pad_resize is not None:
+            active_sel = self._pad_resize.selection
+            active_r = float(self._pad_resize.radius_hu)
+        elif self._pad_radius_preview is not None:
+            active_sel, active_r = self._pad_radius_preview
+        if active_sel is None or active_r is None or sel.kind is not active_sel.kind:
+            return None
+        if sel == active_sel:
+            return active_r
+        if self.symmetry_mode is not SymmetryMode.OFF:
+            partner_ids = self.controller._symmetric_partner_ids(active_sel, self.symmetry_mode)
+            if sel.object_id in partner_ids:
+                return active_r
+        return None
+
+    def _pad_double_rings_with_selection(
+        self,
+        *,
+        include_non_layout_selected: bool = False,
+    ) -> tuple[tuple[Point2D, float, float, QColor, Selection, bool], ...]:
+        """Exact concentric pad rings ``(center, flat_r_hu, smooth_r_hu, color, sel, is_barracks)``."""
 
         state = self.controller.draft_state
         settings = state.terrain_settings
         from core.terrain_settings import LAYOUT_SHAPED_STYLES
-        if settings.style not in LAYOUT_SHAPED_STYLES:
+
+        is_layout_style = settings.style in LAYOUT_SHAPED_STYLES
+        if not is_layout_style and not include_non_layout_selected:
             return ()
-        flat_scale = 1.0 + (1.0 - PAD_RIM_FRACTION) / 2.0
-        guides: list[tuple[Point2D, float, QColor, Selection]] = []
-        base_radius = settings.base_pad_radius_hu
-        if base_radius is not None and base_radius > 0.0:
-            if state.be_base is not None:
-                sel = Selection.base("BE")
-                point = self._effective_node_point(sel, Point2D(state.be_base.x, state.be_base.y))
-                guides.append((point, float(base_radius) * flat_scale, QColor("#4ea3ff"), sel))
-            if state.nf_base is not None:
-                sel = Selection.base("NF")
-                point = self._effective_node_point(sel, Point2D(state.nf_base.x, state.nf_base.y))
-                guides.append((point, float(base_radius) * flat_scale, QColor("#ff6767"), sel))
-        basin_radius = settings.junction_basin_radius_hu
+        guides: list[tuple[Point2D, float, float, QColor, Selection, bool]] = []
+
+        def _should_include(sel: Selection) -> bool:
+            if is_layout_style:
+                return True
+            if sel == self.selection or sel == self._drag_selection:
+                return True
+            return self._preview_radius_for_selection(sel) is not None
+
+        for faction_key, base, color in (
+            ("BE", state.be_base, QColor("#4ea3ff")),
+            ("NF", state.nf_base, QColor("#ff6767")),
+        ):
+            if base is None:
+                continue
+            sel = Selection.base(faction_key)
+            if not _should_include(sel):
+                continue
+            preview_r = self._preview_radius_for_selection(sel)
+            radii = pad_ring_radii_for_state(state, "BASE", faction_key, flat_radius_override_hu=preview_r)
+            if radii is not None and radii.flat_radius_hu > 0.0:
+                point = self._effective_node_point(sel, Point2D(base.x, base.y))
+                guides.append((point, radii.flat_radius_hu, radii.smoothing_radius_hu, color, sel, False))
+
         for junction in state.junctions:
-            if (
-                self._junction_radius_preview is not None
-                and self._junction_radius_preview[0] == junction.junction_id
-            ):
-                eff_radius = float(self._junction_radius_preview[1])
-            elif junction.radius is not None:
-                eff_radius = float(junction.radius)
-            else:
-                eff_radius = float(basin_radius)
-            if eff_radius > 0.0:
-                sel = Selection.junction(junction.junction_id)
+            sel = Selection.junction(junction.junction_id)
+            if not _should_include(sel):
+                continue
+            preview_r = self._preview_radius_for_selection(sel)
+            radii = pad_ring_radii_for_state(state, "JUNCTION", junction.junction_id, flat_radius_override_hu=preview_r)
+            if radii is not None and radii.flat_radius_hu > 0.0:
                 point = self._effective_node_point(sel, Point2D(junction.x, junction.y))
-                guides.append((point, eff_radius * flat_scale, QColor("#b477e8"), sel))
-        resource_radius = settings.resource_pad_radius_hu
-        if resource_radius is not None and resource_radius > 0.0:
-            for resource in state.resources:
-                sel = Selection.resource(resource.resource_id)
+                guides.append((point, radii.flat_radius_hu, radii.smoothing_radius_hu, QColor("#b477e8"), sel, False))
+
+        for resource in state.resources:
+            sel = Selection.resource(resource.resource_id)
+            if not _should_include(sel):
+                continue
+            preview_r = self._preview_radius_for_selection(sel)
+            radii = pad_ring_radii_for_state(state, "RESOURCE", resource.resource_id, flat_radius_override_hu=preview_r)
+            if radii is not None and radii.flat_radius_hu > 0.0:
                 point = self._effective_node_point(sel, Point2D(resource.x, resource.y))
                 color = QColor("#f2c14e") if resource.value_multiplier > 1.01 else QColor("#63d69a")
-                guides.append((point, float(resource_radius) * flat_scale, color, sel))
-        from core.build_plots import resource_barracks_pads
+                guides.append((point, radii.flat_radius_hu, radii.smoothing_radius_hu, color, sel, False))
 
-        for resource, pad_center, pad_radius in resource_barracks_pads(state):
-            sel = Selection.resource(resource.resource_id)
-            eff_res = self._effective_node_point(sel, Point2D(resource.x, resource.y))
-            shifted = Point2D(pad_center.x + (eff_res.x - resource.x), pad_center.y + (eff_res.y - resource.y))
-            guides.append((shifted, float(pad_radius) * flat_scale, QColor("#52b8d8"), sel))
+        if is_layout_style:
+            from core.build_plots import resource_barracks_pads
+
+            r_scale, out_scale = style_pad_reach_params(settings.style, isolated_auto=False)
+            for resource, pad_center, pad_radius in resource_barracks_pads(state):
+                sel = Selection.resource(resource.resource_id)
+                eff_res = self._effective_node_point(sel, Point2D(resource.x, resource.y))
+                shifted = Point2D(pad_center.x + (eff_res.x - resource.x), pad_center.y + (eff_res.y - resource.y))
+                flat_r = float(pad_radius)
+                smooth_r = harmonic_pad_smoothing_radius_hu(flat_r, reach_scale=r_scale, outward_scale=out_scale)
+                guides.append((shifted, flat_r, smooth_r, QColor("#52b8d8"), sel, True))
         return tuple(guides)
 
+    def _pad_footprints_with_selection(self) -> tuple[tuple[Point2D, float, QColor, Selection], ...]:
+        """Exact 100% flat-pad footprints (HU) stamped by bases, junctions, and resources."""
+
+        return tuple(
+            (point, flat_r, color, sel)
+            for point, flat_r, _smooth_r, color, sel, _is_b in self._pad_double_rings_with_selection()
+        )
+
     def _pad_footprints(self) -> tuple[tuple[Point2D, float, QColor], ...]:
-        """Exact flat-floor footprints (HU) stamped by canyon bases, junctions and resources."""
+        """Exact 100% flat-pad footprints (HU) stamped by bases, junctions, and resources."""
 
         return tuple((point, radius, color) for point, radius, color, _sel in self._pad_footprints_with_selection())
+
+    def _draw_pad_resize_handle(
+        self,
+        painter: QPainter,
+        screen: ScreenPoint,
+        flat_px: float,
+        flat_r_hu: float,
+        smooth_r_hu: float,
+        *,
+        resizing: bool,
+    ) -> None:
+        handle = QPointF(screen.x + flat_px, screen.y)
+        if resizing:
+            line_pen = QPen(QColor("#6cebd6"), 1.4, Qt.PenStyle.DashLine)
+            painter.setPen(line_pen)
+            painter.drawLine(QPointF(screen.x, screen.y), handle)
+        painter.setBrush(QBrush(QColor("#a8fff0") if resizing else QColor("#6cebd6")))
+        painter.setPen(QPen(QColor("#121820"), 1.8))
+        painter.drawEllipse(handle, 6.5 if resizing else 6.0, 6.5 if resizing else 6.0)
+        if resizing:
+            label = (
+                f"Flat {flat_r_hu:.0f} · Smooth {smooth_r_hu:.0f} HU"
+                if smooth_r_hu > flat_r_hu + 1.0
+                else f"Flat {flat_r_hu:.0f} HU"
+            )
+            painter.setFont(QFont("Sans", 8, QFont.Weight.DemiBold))
+            metrics = painter.fontMetrics()
+            tw = metrics.horizontalAdvance(label) + 12
+            th = metrics.height() + 6
+            box = QRectF(handle.x() + 10.0, handle.y() - th * 0.5, float(tw), float(th))
+            painter.setBrush(QBrush(QColor(15, 22, 30, 225)))
+            painter.setPen(QPen(QColor("#6cebd6"), 1.0))
+            painter.drawRoundedRect(box, 4.0, 4.0)
+            painter.setPen(QPen(QColor("#eef7ff"), 1.0))
+            painter.drawText(box, Qt.AlignmentFlag.AlignCenter, label)
 
     def _draw_pad_guides(self, painter: QPainter) -> None:
         show_all = self.overlay_flags.footprints or self.view_mode == VIEW_LAYOUT
@@ -3286,41 +3503,90 @@ class MapEditor(QWidget):
             SelectionKind.RESOURCE,
             SelectionKind.JUNCTION,
         )
-        if not show_all and not dragging_pad:
+        selected_pad = (
+            self.current_tool is EditorTool.SELECT
+            and self.selection is not None
+            and self.selection.kind in (SelectionKind.BASE, SelectionKind.RESOURCE, SelectionKind.JUNCTION)
+        )
+        resizing_pad = (
+            self._pad_resize is not None
+            and self._pad_resize.selection.kind in (SelectionKind.BASE, SelectionKind.RESOURCE, SelectionKind.JUNCTION)
+        )
+        previewing_pad = (
+            self._pad_radius_preview is not None
+            and self._pad_radius_preview[0].kind in (SelectionKind.BASE, SelectionKind.RESOURCE, SelectionKind.JUNCTION)
+        )
+        if not (show_all or dragging_pad or selected_pad or resizing_pad or previewing_pad):
             return
         scale = self.transform.scale_px_per_hu
         left, top, right, bottom = self.transform.map_rect_screen()
         map_rect = QRectF(left, top, right - left, bottom - top)
         painter.save()
         painter.setClipRect(map_rect)
-        for point, radius_hu, base_color, sel in self._pad_footprints_with_selection():
-            radius_px = radius_hu * scale
-            if radius_px < 4.0:
+        pending_handle: tuple[ScreenPoint, float, float, float, bool] | None = None
+        for point, flat_r_hu, smooth_r_hu, base_color, sel, is_barracks in self._pad_double_rings_with_selection(
+            include_non_layout_selected=True
+        ):
+            active = (
+                sel == self.selection
+                or sel == self._drag_selection
+                or self._preview_radius_for_selection(sel) is not None
+            )
+            if not show_all and not active:
                 continue
-            active = sel == self.selection or sel == self._drag_selection
+            flat_px = flat_r_hu * scale
+            if flat_px < 4.0:
+                continue
             screen = self.transform.world_to_screen(point)
+            # 1) Outer dashed ring: real harmonic smoothing run-out (reach_scale) from core/terrain/geology.py
+            if smooth_r_hu > flat_r_hu + 1.0:
+                smooth_px = smooth_r_hu * scale
+                if smooth_px >= 5.0:
+                    outer_stroke = QColor(base_color)
+                    if active:
+                        outer_stroke.setAlpha(155)
+                        outer_w = 1.4
+                    elif self.view_mode in (VIEW_TERRAIN, VIEW_TOPO):
+                        outer_stroke.setAlpha(60)
+                        outer_w = 1.0
+                    else:
+                        outer_stroke.setAlpha(92)
+                        outer_w = 1.1
+                    outer_pen = QPen(outer_stroke, outer_w, Qt.PenStyle.DashLine)
+                    outer_pen.setDashPattern([6.0, 5.0])
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(outer_pen)
+                    painter.drawEllipse(QPointF(screen.x, screen.y), smooth_px, smooth_px)
+
+            # 2) Inner solid ring: 100% flat buildable core pad
             fill = QColor(base_color)
             if active:
-                fill.setAlpha(28)
+                fill.setAlpha(30)
             elif self.view_mode in (VIEW_TERRAIN, VIEW_TOPO):
-                fill.setAlpha(9)
+                fill.setAlpha(10)
             else:
                 fill.setAlpha(20)
-            stroke = QColor(base_color)
+            stroke = QColor("#ffffff") if (active and not is_barracks and sel == self.selection) else QColor(base_color)
             if active:
-                stroke.setAlpha(175)
-                pen_w = 1.5
+                stroke.setAlpha(215 if sel == self.selection else 185)
+                pen_w = 2.0 if not is_barracks else 1.4
             elif self.view_mode in (VIEW_TERRAIN, VIEW_TOPO):
-                stroke.setAlpha(72)
-                pen_w = 1.0
-            else:
-                stroke.setAlpha(115)
+                stroke.setAlpha(98)
                 pen_w = 1.15
-            pen = QPen(stroke, pen_w, Qt.PenStyle.DashLine)
-            pen.setDashPattern([4.0, 4.0])
+            else:
+                stroke.setAlpha(155)
+                pen_w = 1.35
             painter.setBrush(QBrush(fill))
-            painter.setPen(pen)
-            painter.drawEllipse(QPointF(screen.x, screen.y), radius_px, radius_px)
+            painter.setPen(QPen(stroke, pen_w, Qt.PenStyle.SolidLine))
+            painter.drawEllipse(QPointF(screen.x, screen.y), flat_px, flat_px)
+
+            if not is_barracks and self.current_tool is EditorTool.SELECT and sel == self.selection:
+                is_resizing = self._pad_resize is not None and self._pad_resize.selection == sel
+                pending_handle = (screen, flat_px, flat_r_hu, smooth_r_hu, is_resizing)
+
+        if pending_handle is not None:
+            sc_h, fpx, fr, sr, is_res = pending_handle
+            self._draw_pad_resize_handle(painter, sc_h, fpx, fr, sr, resizing=is_res)
 
         # Starter building scale footprints inside base pads (approximate visual reference, not engine limits).
         if self.overlay_flags.footprints:
@@ -3366,19 +3632,31 @@ class MapEditor(QWidget):
         painter.restore()
 
     def _draw_build_plots(self, painter: QPainter) -> None:
-        if not self.overlay_flags.footprints and self.current_tool is not EditorTool.BUILD_PLOT and self.view_mode != VIEW_LAYOUT:
+        selected_plot = self.selection is not None and self.selection.kind is SelectionKind.BUILD_PLOT
+        resizing_plot = self._pad_resize is not None and self._pad_resize.selection.kind is SelectionKind.BUILD_PLOT
+        previewing_plot = (
+            self._pad_radius_preview is not None and self._pad_radius_preview[0].kind is SelectionKind.BUILD_PLOT
+        )
+        if not (
+            self.overlay_flags.footprints
+            or self.current_tool is EditorTool.BUILD_PLOT
+            or self.view_mode == VIEW_LAYOUT
+            or selected_plot
+            or resizing_plot
+            or previewing_plot
+        ):
             return
         scale = self.transform.scale_px_per_hu
         left, top, right, bottom = self.transform.map_rect_screen()
         map_rect = QRectF(left, top, right - left, bottom - top)
-        for plot in self.controller.draft_state.build_plots:
+        state = self.controller.draft_state
+        for plot in state.build_plots:
             sel = Selection.build_plot(plot.plot_id)
             center = self._effective_node_point(sel, Point2D(plot.x, plot.y))
-            radius_hu = (
-                self._plot_resize.radius_hu
-                if self._plot_resize is not None and self._plot_resize.plot.plot_id == plot.plot_id
-                else plot.radius_hu
-            )
+            preview_r = self._preview_radius_for_selection(sel)
+            radii = pad_ring_radii_for_state(state, "BUILD_PLOT", plot.plot_id, flat_radius_override_hu=preview_r)
+            radius_hu = radii.flat_radius_hu if radii is not None else float(preview_r or plot.radius_hu)
+            smooth_r_hu = radii.smoothing_radius_hu if radii is not None else radius_hu
             radius_px = max(8.0, radius_hu * scale)
             screen = self.transform.world_to_screen(center)
             base_color = (
@@ -3387,15 +3665,28 @@ class MapEditor(QWidget):
                 else QColor("#5ec7f5")
             )
             selected = self.selection == sel
+            active = selected or preview_r is not None
             fill = QColor(base_color)
-            fill.setAlpha(44 if selected else (14 if self.view_mode in (VIEW_TERRAIN, VIEW_TOPO) else 24))
+            fill.setAlpha(44 if active else (14 if self.view_mode in (VIEW_TERRAIN, VIEW_TOPO) else 24))
             stroke = QColor("#ffffff") if selected else QColor(base_color)
             if not selected:
-                stroke.setAlpha(125 if self.view_mode in (VIEW_TERRAIN, VIEW_TOPO) else 175)
+                stroke.setAlpha(135 if self.view_mode in (VIEW_TERRAIN, VIEW_TOPO) else 185)
             painter.save()
             painter.setClipRect(map_rect)
+            # Outer dashed harmonic smoothing run-out ring (reach_scale)
+            if smooth_r_hu > radius_hu + 1.0:
+                smooth_px = smooth_r_hu * scale
+                if smooth_px >= 5.0:
+                    outer_stroke = QColor(base_color)
+                    outer_stroke.setAlpha(155 if active else (65 if self.view_mode in (VIEW_TERRAIN, VIEW_TOPO) else 100))
+                    outer_pen = QPen(outer_stroke, 1.4 if active else 1.1, Qt.PenStyle.DashLine)
+                    outer_pen.setDashPattern([6.0, 5.0])
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.setPen(outer_pen)
+                    painter.drawEllipse(QPointF(screen.x, screen.y), smooth_px, smooth_px)
+            # Inner solid 100% flat build-pad ring
             painter.setBrush(QBrush(fill))
-            painter.setPen(QPen(stroke, 2.0 if selected else 1.25, Qt.PenStyle.DashLine))
+            painter.setPen(QPen(stroke, 2.0 if active else 1.35, Qt.PenStyle.SolidLine))
             painter.drawEllipse(QPointF(screen.x, screen.y), radius_px, radius_px)
             painter.restore()
             # Center marker + label
@@ -3411,11 +3702,9 @@ class MapEditor(QWidget):
             painter.setPen(QPen(QColor("#e6f2fa"), 1))
             painter.drawText(QPointF(screen.x + 8, screen.y - 6), plot_txt)
             # Interactive resize handle on the east rim when selected
-            if selected:
-                handle = QPointF(screen.x + radius_px, screen.y)
-                painter.setBrush(QBrush(QColor("#6cebd6")))
-                painter.setPen(QPen(QColor("#121820"), 1.8))
-                painter.drawEllipse(handle, 6.0, 6.0)
+            if selected and self.current_tool is EditorTool.SELECT:
+                is_resizing = self._pad_resize is not None and self._pad_resize.selection == sel
+                self._draw_pad_resize_handle(painter, screen, radius_px, radius_hu, smooth_r_hu, resizing=is_resizing)
 
     def _draw_structures(self, painter: QPainter) -> None:
         state = self.controller.draft_state
@@ -4654,18 +4943,63 @@ class MapEditor(QWidget):
     def _effective_bend_radius_hu(self) -> float:
         return max(self.tool_options_bar.bend_radius_hu, 48.0 / max(self.transform.scale_px_per_hu, 1e-6))
 
+    def _pad_resize_handle_at(self, screen: ScreenPoint) -> _PadResize | None:
+        sel = self.selection
+        if sel is None or sel.kind not in _PAD_RESIZE_KINDS:
+            return None
+        state = self.controller.draft_state
+        center: Point2D | None = None
+        if sel.kind is SelectionKind.BASE:
+            base = self.controller.base(sel.object_id)
+            if base is not None:
+                center = Point2D(base.x, base.y)
+        elif sel.kind is SelectionKind.BUILD_PLOT:
+            try:
+                plot = self.controller.build_plot(sel.object_id)
+                center = Point2D(plot.x, plot.y)
+            except StopIteration:
+                return None
+        elif sel.kind is SelectionKind.RESOURCE:
+            try:
+                res = self.controller.resource(sel.object_id)
+                center = Point2D(res.x, res.y)
+            except StopIteration:
+                return None
+        elif sel.kind is SelectionKind.JUNCTION:
+            try:
+                junc = self.controller.junction(sel.object_id)
+                center = Point2D(junc.x, junc.y)
+            except StopIteration:
+                return None
+        if center is None:
+            return None
+        radii = pad_ring_radii_for_state(state, sel.kind.value, sel.object_id)
+        if radii is None or radii.flat_radius_hu <= 0.0:
+            return None
+        sc = self.transform.world_to_screen(center)
+        min_px = 8.0 if sel.kind is SelectionKind.BUILD_PLOT else 4.0
+        radius_px = max(min_px, radii.flat_radius_hu * self.transform.scale_px_per_hu)
+        if math.hypot(screen.x - (sc.x + radius_px), screen.y - sc.y) <= 11.5:
+            min_hu, max_hu = _PAD_RESIZE_BOUNDS_HU[sel.kind]
+            return _PadResize(
+                selection=sel,
+                center=center,
+                original_radius_hu=radii.flat_radius_hu,
+                radius_hu=radii.flat_radius_hu,
+                min_hu=min_hu,
+                max_hu=max_hu,
+                step_hu=32.0,
+            )
+        return None
+
     def _plot_resize_handle_at(self, screen: ScreenPoint) -> BuildPlot | None:
-        if self.selection is None or self.selection.kind is not SelectionKind.BUILD_PLOT:
+        hit = self._pad_resize_handle_at(screen)
+        if hit is None or hit.selection.kind is not SelectionKind.BUILD_PLOT:
             return None
         try:
-            plot = self.controller.build_plot(self.selection.object_id)
+            return self.controller.build_plot(hit.selection.object_id)
         except StopIteration:
             return None
-        sc = self.transform.world_to_screen(Point2D(plot.x, plot.y))
-        radius_px = max(8.0, plot.radius_hu * self.transform.scale_px_per_hu)
-        if math.hypot(screen.x - (sc.x + radius_px), screen.y - sc.y) <= 11.0:
-            return plot
-        return None
 
     def _build_plot_selection_at(self, screen: ScreenPoint) -> Selection | None:
         best: Selection | None = None
@@ -4871,8 +5205,8 @@ class MapEditor(QWidget):
                 self.tool_options_bar.set_route_width(route.width_hu)
             except StopIteration:
                 route_sel = False
-        if selection is None or selection.kind is not SelectionKind.JUNCTION:
-            self.set_junction_radius_preview(None, None)
+        if self._pad_radius_preview is not None and selection != self._pad_radius_preview[0]:
+            self.set_pad_radius_preview(None, None)
         is_vmf = self._is_vmf_mode()
         self.tool_options_bar.show_for_tool(
             self.current_tool,
@@ -5246,10 +5580,14 @@ class MapEditor(QWidget):
             drag.current = self._limit_world(world)
             self.update()
             return
-        if self._plot_resize is not None:
-            dx = world.x - self._plot_resize.plot.x
-            dy = world.y - self._plot_resize.plot.y
-            self._plot_resize.radius_hu = max(256.0, min(6144.0, round(math.hypot(dx, dy) / 32.0) * 32.0))
+        if self._pad_resize is not None:
+            dx = world.x - self._pad_resize.center.x
+            dy = world.y - self._pad_resize.center.y
+            step = self._pad_resize.step_hu
+            snapped = round(math.hypot(dx, dy) / step) * step
+            new_r = max(self._pad_resize.min_hu, min(self._pad_resize.max_hu, float(snapped)))
+            self._pad_resize.radius_hu = new_r
+            self.tool_options_bar.selection_bar.preview_pad_radius(self._pad_resize.selection.kind, new_r)
             self.update()
             return
         if self._bend is not None:
@@ -5284,6 +5622,16 @@ class MapEditor(QWidget):
             self._update_stroke(screen, self._route_preview_world)
             self.update()
             return
+        if self.current_tool is EditorTool.SELECT and not self._is_vmf_mode():
+            over_handle = self._pad_resize_handle_at(screen) is not None
+            if over_handle != self._hover_pad_resize_handle:
+                self._hover_pad_resize_handle = over_handle
+                self.setCursor(
+                    Qt.CursorShape.SizeHorCursor if over_handle else Qt.CursorShape.ArrowCursor
+                )
+        elif self._hover_pad_resize_handle:
+            self._hover_pad_resize_handle = False
+            self.setCursor(Qt.CursorShape.ArrowCursor)
         self.update()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
@@ -5389,11 +5737,42 @@ class MapEditor(QWidget):
                     self.layout_edited.emit()
             self.refresh()
             return
-        if self._plot_resize is not None:
-            resize = self._plot_resize
-            self._plot_resize = None
-            if abs(resize.radius_hu - resize.plot.radius_hu) > 1e-3:
-                if self._try(lambda: self.controller.resize_build_plot(resize.plot.plot_id, resize.radius_hu)):
+        if self._pad_resize is not None:
+            resize = self._pad_resize
+            self._pad_resize = None
+            if abs(resize.radius_hu - resize.original_radius_hu) > 1e-3:
+                sel = resize.selection
+                new_r = float(resize.radius_hu)
+                committed = False
+                if sel.kind is SelectionKind.BASE:
+                    committed = self._try(
+                        lambda: self.controller.update_base(
+                            Faction(sel.object_id), radius_hu=new_r, symmetry_mode=self.symmetry_mode
+                        )
+                    )
+                elif sel.kind is SelectionKind.BUILD_PLOT:
+                    committed = self._try(
+                        lambda: self.controller.update_build_plot(
+                            sel.object_id, radius_hu=new_r, symmetry_mode=self.symmetry_mode
+                        )
+                    )
+                elif sel.kind is SelectionKind.RESOURCE:
+                    committed = self._try(
+                        lambda: self.controller.update_resource(
+                            sel.object_id,
+                            radius_hu=new_r,
+                            keep_barracks_spot=True,
+                            symmetry_mode=self.symmetry_mode,
+                        )
+                    )
+                elif sel.kind is SelectionKind.JUNCTION:
+                    committed = self._try(
+                        lambda: self.controller.update_junction(
+                            sel.object_id, radius=new_r, symmetry_mode=self.symmetry_mode
+                        )
+                    )
+                if committed:
+                    self.message.emit(f"Resized {sel.object_id} flat pad radius to {new_r:.0f} HU. Ctrl+Z undoes.")
                     self.layout_edited.emit()
             self.refresh()
             return
@@ -6231,10 +6610,11 @@ class MapEditor(QWidget):
     def _select_or_start_action(self, screen: ScreenPoint, world: Point2D, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
         previous_selection = self.selection
         if self.current_tool is EditorTool.SELECT:
-            # 1) Check build-plot resize handle first
-            resize_plot = self._plot_resize_handle_at(screen)
-            if resize_plot is not None:
-                self._plot_resize = _PlotResize(resize_plot, resize_plot.radius_hu)
+            # 1) Check interactive pad-radius resize handle first (Base, Build Plot, Resource, Junction)
+            pad_resize = self._pad_resize_handle_at(screen)
+            if pad_resize is not None:
+                self._pad_resize = pad_resize
+                self.update()
                 return
             # 2) Check selected route interior curve handle
             wp = self._waypoint_hit_at(screen)
@@ -6374,7 +6754,8 @@ class MapEditor(QWidget):
         self._drag_threshold_px = 0.0
         self._drag_engaged = False
         self._waypoint_drag = None
-        self._plot_resize = None
+        self._pad_resize = None
+        self._hover_pad_resize_handle = False
         self._sculpt_drag = None
         self._sculpt_preview_image = None
         self._vmf_sculpt_points = None

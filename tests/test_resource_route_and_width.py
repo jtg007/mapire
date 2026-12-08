@@ -257,15 +257,17 @@ def test_junction_resource_and_route_inspectors_with_2d_radius_preview() -> None
         win.junction_inspector.radius_spin.setValue(960.0)
         win.junction_inspector.radius_spin.editingFinished.emit()
         assert ctrl.junction("j-1").radius == pytest.approx(960.0)
-        # 2D pad footprint reflects the custom 960 HU radius
+        # 2D pad footprint reflects the exact 960 HU flat pad radius (+ wider harmonic smoothing ring)
         j_guides = [r for _pt, r, _c, sel in win.map_editor._pad_footprints_with_selection() if sel == Selection.junction("j-1")]
         assert len(j_guides) == 1
-        assert j_guides[0] == pytest.approx(960.0 * 1.25)
+        assert j_guides[0] == pytest.approx(960.0)
+        j_double = [(fr, sr) for _pt, fr, sr, _c, sel, _b in win.map_editor._pad_double_rings_with_selection() if sel == Selection.junction("j-1")]
+        assert len(j_double) == 1 and j_double[0][1] > j_double[0][0]
 
         # Live preview overrides 2D guide before commit
         win.map_editor.set_junction_radius_preview("j-1", 1280.0)
         j_prev = [r for _pt, r, _c, sel in win.map_editor._pad_footprints_with_selection() if sel == Selection.junction("j-1")]
-        assert j_prev[0] == pytest.approx(1280.0 * 1.25)
+        assert j_prev[0] == pytest.approx(1280.0)
         win.map_editor.set_junction_radius_preview(None, None)
 
         win.junction_inspector.variation_spin.setValue(32.0)

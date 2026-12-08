@@ -495,17 +495,19 @@ def test_simple_map_size_scales_layout_proportionally_and_undoes(app):
 
 def test_map_editor_canyon_pad_footprints_match_settings(app):
     from core import TerrainSettings
-    from core.terrain.canyon import PAD_RIM_FRACTION
 
     controller = ProjectController(load_project(EXAMPLE))
     editor = MapEditor(controller)
     guides = editor._pad_footprints()
-    flat_scale = 1.0 + (1.0 - PAD_RIM_FRACTION) / 2.0
     radii = [radius for _point, radius, _color in guides]
     assert len(guides) == 2 + len(controller.state.junctions) + len(controller.state.resources)
-    assert pytest.approx(2048.0 * flat_scale) in radii
-    assert pytest.approx(1800.0 * flat_scale) in radii
-    assert pytest.approx(512.0 * flat_scale) in radii
+    assert pytest.approx(2048.0) in radii
+    assert pytest.approx(1800.0) in radii
+    assert pytest.approx(512.0) in radii
+    double_rings = editor._pad_double_rings_with_selection()
+    assert len(double_rings) == len(guides)
+    for _pt, flat_r, smooth_r, _color, _sel, _is_b in double_rings:
+        assert smooth_r > flat_r
     editor.resize(640, 480)
     editor.grab()  # exercises _draw_pad_guides without errors
 

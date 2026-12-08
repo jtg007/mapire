@@ -12,12 +12,25 @@ import math
 
 import numpy as np
 
-from core import BorderStyle, Faction, HeightField, ManualProp, Point2D, ProjectState, RouteType, TerrainStyle
+from core import (
+    BorderStyle,
+    Faction,
+    HeightField,
+    ManualProp,
+    Point2D,
+    ProjectState,
+    RouteType,
+    TerrainStyle,
+    harmonic_pad_smoothing_radius_hu,
+    pad_ring_radii_for_state,
+    style_pad_reach_params,
+)
 from core.props import PROP_KINDS, PropPlacement, PropSettings, all_prop_placements
 from core.terrain.canyon import VistaOpening, canyon_vista_openings
 from core.terrain.skybox_ring import build_skybox_ring_preview_patches, generate_skybox_ring
 from source.empires_starter import EmpiresStarterProfile
 from source.prop_catalog import PROP_MODELS
+from .pad_gizmo_3d import append_junction_beacon, append_pad_double_rings
 
 _PROP_RADIUS = {kind.kind_id: kind.footprint_radius_hu for kind in PROP_KINDS}
 
@@ -406,15 +419,14 @@ def build_gameplay_markers_mesh(
     *,
     include_scale_boxes: bool = True,
 ) -> ColoredMesh:
-    """Build 3D gameplay helpers for BE/NF bases, resources, and build plots.
+    """Build 3D gameplay helpers and concentric double pad rings for bases, plots, resources, and junctions.
 
-    When ``include_scale_boxes`` is False (real StudioMDL Command Vehicles, Barracks,
-    Refineries, and Resource Point Props are rendered on GPU), only clean pad rings
-    and overhead beacon spires are emitted so boxes never clip through the 3D models.
+    Inner solid ring = 100% flat build pad; outer dashed ring = real harmonic smoothing run-out
+    (``reach_scale``) from ``core/terrain/geology.py``.
     """
 
     chunks: list[np.ndarray] = []
-    # Bases + optional fallback scale boxes + beacon spire + pad ring
+    # Bases + optional fallback scale boxes + beacon spire + concentric double pad rings
     for faction_key, base, rgb, accent in (
         ("BE", state.be_base, (0.26, 0.56, 0.96), (0.46, 0.74, 1.0)),
         ("NF", state.nf_base, (0.94, 0.32, 0.30), (1.0, 0.52, 0.45)),
@@ -431,10 +443,14 @@ def build_gameplay_markers_mesh(
         # Tall beacon spire above CV roof so base positions read clearly from overview altitude
         spire_base_z = z + (240.0 if not include_scale_boxes else 140.0)
         _append_cone(chunks, base.x, base.y, spire_base_z, 52.0, 620.0, 4, rgb)
-        if state.terrain_settings.base_pad_radius_hu:
-            _append_disc_ring(chunks, field, base.x, base.y, float(state.terrain_settings.base_pad_radius_hu), 48.0, 12.0, rgb, sides=40)
+        radii = pad_ring_radii_for_state(state, "BASE", faction_key)
+        if radii is not None:
+            append_pad_double_rings(
+                chunks, field, base.x, base.y, radii.flat_radius_hu, radii.smoothing_radius_hu,
+                rgb, solid_thickness=40.0, dashed_thickness=26.0, z_offset=12.0,
+            )
 
-    # Resources (optional fallback crystal + pad ring; gold tint for +50% high-value nodes)
+    # Resources (optional fallback crystal + concentric double pad rings; gold tint for +50% nodes)
     for resource in state.resources:
         z = _sample_z_scalar(field, resource.x, resource.y)
         high_val = float(resource.value_multiplier) > 1.01
@@ -446,19 +462,45 @@ def build_gameplay_markers_mesh(
             _append_cone(chunks, resource.x, resource.y, z + 140.0, 78.0 if high_val else 75.0, 420.0 if high_val else 340.0, 4, spire_rgb)
         else:
             _append_cone(chunks, resource.x, resource.y, z + 160.0, 48.0 if high_val else 44.0, 290.0 if high_val else 220.0, 4, spire_rgb)
-        if state.terrain_settings.resource_pad_radius_hu:
-            _append_disc_ring(chunks, field, resource.x, resource.y, float(state.terrain_settings.resource_pad_radius_hu), 36.0, 12.0, ring_rgb, sides=24)
+        radii = pad_ring_radii_for_state(state, "RESOURCE", resource.resource_id)
+        if radii is not None:
+            append_pad_double_rings(
+                chunks, field, resource.x, resource.y, radii.flat_radius_hu, radii.smoothing_radius_hu,
+                ring_rgb, solid_thickness=30.0, dashed_thickness=20.0, z_offset=12.0,
+            )
 
     # Adjacent flat Barracks spots planned beside resource nodes
     from core.build_plots import resource_barracks_pads
 
+    r_scale, out_scale = style_pad_reach_params(state.terrain_settings.style, isolated_auto=False)
     for _resource, pad_center, pad_radius in resource_barracks_pads(state):
-        _append_disc_ring(chunks, field, pad_center.x, pad_center.y, float(pad_radius), 36.0, 14.0, (0.32, 0.72, 0.92), sides=28)
+        flat_r = float(pad_radius)
+        smooth_r = harmonic_pad_smoothing_radius_hu(flat_r, reach_scale=r_scale, outward_scale=out_scale)
+        append_pad_double_rings(
+            chunks, field, pad_center.x, pad_center.y, flat_r, smooth_r,
+            (0.32, 0.72, 0.92), solid_thickness=28.0, dashed_thickness=18.0, z_offset=14.0,
+        )
 
-    # Build plots
+    # Build plots (concentric double rings)
     for plot in state.build_plots:
         rgb = (0.30, 0.64, 1.0) if plot.faction is Faction.BE else (1.0, 0.40, 0.40) if plot.faction is Faction.NF else (0.36, 0.78, 0.96)
-        _append_disc_ring(chunks, field, plot.x, plot.y, float(plot.radius_hu), 44.0, 16.0, rgb, sides=32)
+        radii = pad_ring_radii_for_state(state, "BUILD_PLOT", plot.plot_id)
+        if radii is not None:
+            append_pad_double_rings(
+                chunks, field, plot.x, plot.y, radii.flat_radius_hu, radii.smoothing_radius_hu,
+                rgb, solid_thickness=36.0, dashed_thickness=24.0, z_offset=16.0,
+            )
+
+    # Junctions (newly visible in 3D: compact purple beacon + concentric double basin rings)
+    junc_rgb = (0.72, 0.48, 0.92)
+    for junction in state.junctions:
+        append_junction_beacon(chunks, field, junction.x, junction.y, junc_rgb)
+        radii = pad_ring_radii_for_state(state, "JUNCTION", junction.junction_id)
+        if radii is not None:
+            append_pad_double_rings(
+                chunks, field, junction.x, junction.y, radii.flat_radius_hu, radii.smoothing_radius_hu,
+                junc_rgb, solid_thickness=32.0, dashed_thickness=22.0, z_offset=15.0,
+            )
 
     return _concat_colored(chunks)
 

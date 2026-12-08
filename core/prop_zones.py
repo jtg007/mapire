@@ -515,13 +515,14 @@ def apply_prop_zones_and_erases(
     base_clears: tuple[tuple[float, float, float], ...] = tuple(
         (float(b.x), float(b.y), 960.0) for b in (state.be_base, state.nf_base) if b is not None
     )
-    res_pad_clear = (
+    default_res_pad_clear = (
         float(state.terrain_settings.resource_pad_radius_hu)
         if state.terrain_settings.resource_pad_radius_hu is not None
         else 240.0
     )
     res_clears: tuple[tuple[float, float, float], ...] = tuple(
-        (float(r.x), float(r.y), res_pad_clear) for r in state.resources
+        (float(r.x), float(r.y), float(r.radius_hu) if r.radius_hu is not None else default_res_pad_clear)
+        for r in state.resources
     )
     plot_clears: tuple[tuple[float, float, float], ...] = tuple(
         (float(p.x), float(p.y), float(p.radius_hu) + 64.0) for p in state.build_plots
