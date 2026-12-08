@@ -148,6 +148,25 @@ QStatusBar {{
 QStatusBar::item {{
     border: none;
 }}
+QLabel#statusToolHint {{
+    color: {TEXT_MUTED};
+    font-size: 8.5pt;
+    padding: 0 6px;
+    background: transparent;
+}}
+QToolButton#statusGuideButton {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 1px 6px;
+    color: {TEXT_MUTED};
+    font-size: 8.5pt;
+}}
+QToolButton#statusGuideButton:hover {{
+    background: {SURFACE_HOVER};
+    border-color: {BORDER};
+    color: {TEXT};
+}}
 
 /* Flat docked frames & inspector tabs */
 QFrame[frameShape="6"] {{
@@ -570,6 +589,58 @@ QToolButton#mapToolRailButton:checked {{
     font-weight: 600;
 }}
 QToolButton#mapToolRailButton:disabled {{
+    color: {TEXT_SUBTLE};
+}}
+QFrame#toolRailSubDrawer {{
+    background: transparent;
+    border: none;
+    border-left: 1px solid {BORDER};
+    margin-left: 10px;
+}}
+QFrame#toolRailTeamSegment {{
+    background: {BACKGROUND};
+    border: 1px solid {BORDER};
+    border-radius: 4px;
+}}
+QToolButton#mapToolSubButton {{
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 2px 6px;
+    color: {TEXT_MUTED};
+    text-align: left;
+    font-size: 8.5pt;
+}}
+QToolButton#mapToolSubButton:hover {{
+    background: {SURFACE_HOVER};
+    color: {TEXT};
+}}
+QToolButton#mapToolSubButton:checked {{
+    background: {ACCENT_SOFT};
+    color: #ffffff;
+    font-weight: 600;
+}}
+QToolButton#mapToolSubButton:disabled {{
+    color: {TEXT_SUBTLE};
+}}
+QToolButton#mapToolTeamButton {{
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 1px 5px;
+    color: {TEXT_MUTED};
+    font-size: 8pt;
+    font-weight: 600;
+}}
+QToolButton#mapToolTeamButton:hover {{
+    background: {SURFACE_HOVER};
+    color: {TEXT};
+}}
+QToolButton#mapToolTeamButton:checked {{
+    background: {ACCENT_SOFT};
+    color: #ffffff;
+}}
+QToolButton#mapToolTeamButton:disabled {{
     color: {TEXT_SUBTLE};
 }}
 

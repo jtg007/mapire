@@ -372,10 +372,11 @@ def test_full_vmf_overlay_lifecycle(monkeypatch, tmp_path: Path) -> None:
         backend = win.scene_controller.vmf_backend
         assert backend is not None
 
-        # Route tool banner displays dedicated VMF route instructions
+        # Route tool status-bar hint displays dedicated VMF route instructions
         win.map_editor.set_tool(EditorTool.MAIN_ROUTE)
         app.processEvents()
-        assert "Road Route" in win.active_tool_banner.action_label.text()
+        assert "Road Route" in win.statusBar().currentMessage()
+        assert "Road Route" in win.status_tool_hint_label.text()
 
         # Sculpt displacements + apply auto-slope blend alpha
         win._on_vmf_sculpt_stroke_2d("raise", ((-512.0, 0.0),), 384.0, 512.0, None)

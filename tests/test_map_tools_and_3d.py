@@ -592,22 +592,19 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
     window.tool_rail.set_collapsed(False)
     assert not window.tool_rail.collapsed and window.tool_rail.width() >= 140
 
-    # Selecting Sculpt updates ActiveToolBanner & shows Back to Select (Esc)
+    # Selecting Sculpt updates QStatusBar tool hint (no redundant bottom ActiveToolBanner)
+    assert not hasattr(window, "active_tool_banner")
+    assert window.status_guide_button.isVisible()
     window.tool_rail.button_for_tool(EditorTool.SCULPT).click()
     app.processEvents()
     assert window.map_editor.current_tool is EditorTool.SCULPT
-    assert "Sculpt terrain" in window.active_tool_banner.tool_badge.text()
-    assert "raise" in window.active_tool_banner.action_label.text()
-    assert window.active_tool_banner.done_button.isVisible()
+    assert "Sculpt terrain" in window.status_tool_hint_label.text()
+    assert "raise" in window.status_tool_hint_label.text()
+    assert "Sculpt terrain" in window.statusBar().currentMessage()
 
-    # Switching sculpt mode updates the live banner text immediately
+    # Switching sculpt mode updates the live status-bar hint immediately
     window.map_editor.tool_options_bar._set_sculpt_kind(SculptKind.LOWER)
-    assert "lower" in window.active_tool_banner.action_label.text()
-
-    # Feedback chip displays confirmation without erasing the active tool banner
-    window.active_tool_banner.show_feedback("Terrain sculpted")
-    assert window.active_tool_banner.feedback_label.isVisible()
-    assert "Sculpt terrain" in window.active_tool_banner.tool_badge.text()
+    assert "lower" in window.status_tool_hint_label.text()
 
     # Hover action tag reports clear contextual action before clicking
     window.map_editor._hover_world = Point2D(0.0, 0.0)
@@ -626,13 +623,13 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
     assert window.map_editor.tool_options_bar.delete_selection_button.isVisible()
     assert res0.resource_id in window.map_editor.tool_options_bar.selection_label.text()
 
-    # Smart Escape (and Done button): returns cleanly to Select
+    # Smart Escape: returns cleanly to Select
     window.tool_rail.button_for_tool(EditorTool.SCULPT).click()
     app.processEvents()
-    window.active_tool_banner.done_button.click()
+    window._exit_active_tool()
     app.processEvents()
     assert window.map_editor.current_tool is EditorTool.SELECT
-    assert not window.active_tool_banner.done_button.isVisible()
+    assert "Select / move" in window.status_tool_hint_label.text()
 
     # Syncs with 3D viewport and 3D smart Escape returns both to Select
     window.map_editor.set_view_mode(VIEW_3D, user=True)
@@ -642,7 +639,7 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
     window.tool_rail.button_for_tool(EditorTool.PROP).click()
     app.processEvents()
     assert vp.current_tool is EditorTool.PROP
-    assert "3D Place prop" in window.active_tool_banner.tool_badge.text()
+    assert "3D Place prop" in window.status_tool_hint_label.text()
     vp.handle_escape()
     app.processEvents()
     assert vp.current_tool is EditorTool.SELECT

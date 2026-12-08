@@ -261,6 +261,11 @@ GROUP_TOOL_TO_SUBMODE: dict[EditorTool, ToolSubModeSpec] = {
 }
 
 
+def escape_qt_mnemonic(text: str) -> str:
+    """Escape literal ampersands for Qt button/label texts so ``&`` never renders as a mnemonic underline."""
+    return text.replace("&", "&&")
+
+
 def group_spec(group_id: ToolGroupId) -> ToolGroupSpec:
     """Return the immutable :class:`ToolGroupSpec` for *group_id*."""
     return TOOL_GROUP_BY_ID[group_id]
@@ -442,6 +447,7 @@ __all__ = [
     "ToolSubModeSpec",
     "allowed_tools_for_group",
     "effective_allowed_tools",
+    "escape_qt_mnemonic",
     "group_spec",
     "is_group_available",
     "is_submode_available",

@@ -6,7 +6,9 @@ state and zero ``source.*`` or ``tools.*`` dependencies.
 
 from __future__ import annotations
 
+import html as html_lib
 from pathlib import Path
+import re
 from typing import Any, Callable
 
 from PySide6.QtCore import QSize, Qt
@@ -18,12 +20,14 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSizePolicy,
     QToolBar,
+    QToolButton,
     QWidget,
 )
 
 from core import SymmetryFixOptions, SymmetryMode, format_symmetry_report
 
 from .branding import mapire_pixmap, ui_icon
+from .map_overlay import TOOL_INFO
 from .tools import EditorTool
 
 
@@ -383,6 +387,58 @@ def format_fix_symmetry_outcome_message(result: Any, *, quad_xy_is_symmetric: bo
     return f"Map is already symmetric ({label})."
 
 
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def setup_status_bar_tool_chrome(
+    window: QMainWindow,
+    on_guide_clicked: Callable[[], None],
+) -> tuple[QLabel, QToolButton]:
+    """Mount the quiet tool-hint label and compact ``? Guide`` button inside ``QStatusBar``."""
+
+    bar = window.statusBar()
+    hint_label = QLabel("", bar)
+    hint_label.setObjectName("statusToolHint")
+    hint_label.setTextFormat(Qt.TextFormat.PlainText)
+    bar.addWidget(hint_label, 1)
+
+    guide_btn = QToolButton(bar)
+    guide_btn.setObjectName("statusGuideButton")
+    guide_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+    guide_btn.setIcon(ui_icon("guide", 13))
+    guide_btn.setIconSize(QSize(13, 13))
+    guide_btn.setText(" Guide")
+    guide_btn.setToolTip("Open quick guide for tools, mouse & 3D camera controls (F1).")
+    guide_btn.clicked.connect(on_guide_clicked)
+    bar.addPermanentWidget(guide_btn)
+    return hint_label, guide_btn
+
+
+def format_status_bar_tool_hint(
+    tool: EditorTool,
+    action_html: str,
+    *,
+    is_3d: bool = False,
+    gesture_active: bool = False,
+) -> str:
+    """Return a calm, single-line plain-text status-bar hint for *tool*."""
+
+    plain = " ".join(html_lib.unescape(_HTML_TAG_RE.sub("", action_html)).split())
+    title, key, _how = TOOL_INFO[tool]
+    prefix = f"{'3D ' if is_3d else ''}{title} ({key})"
+    if plain.startswith("VMF "):
+        body = plain
+    elif plain:
+        body = f"{prefix} · {plain}"
+    else:
+        body = prefix
+    if tool is not EditorTool.SELECT or gesture_active:
+        esc_note = "Esc: Cancel" if gesture_active else "Esc: Select"
+        if "Esc" not in body:
+            body = f"{body} · {esc_note}"
+    return body
+
+
 def sync_workspace_tool_availability(
     tool_rail: Any,
     map_editor: Any,
@@ -397,7 +453,6 @@ def sync_workspace_tool_availability(
     map_editor.set_allowed_tools(allowed_tools, visible=visible_tools)
     if viewport_3d is not None:
         viewport_3d.tool_palette.set_enabled_tools(allowed_tools, visible=visible_tools)
-        viewport_3d.tool_options_bar.set_allowed_tools(allowed_tools, visible=visible_tools)
         viewport_3d._sync_prop_options()
     fallback = tool_rail.resolve_fallback_tool(map_editor.current_tool)
     if fallback is not map_editor.current_tool:
@@ -423,8 +478,10 @@ __all__ = [
     "build_main_window_actions",
     "confirm_overwrite_dialog",
     "format_fix_symmetry_outcome_message",
+    "format_status_bar_tool_hint",
     "format_symmetry_measurement_summary",
     "format_vmf_overlay_tool_banner_html",
     "populate_menus_and_toolbar",
+    "setup_status_bar_tool_chrome",
     "sync_workspace_tool_availability",
 ]

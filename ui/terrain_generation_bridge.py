@@ -48,7 +48,7 @@ class TerrainGenerationViewBridge(QObject):
         debounce_ms: int,
         map_editor: MapEditor,
         terrain_workflow_panel: TerrainWorkflowPanel,
-        active_tool_banner: ActiveToolBanner,
+        active_tool_banner: ActiveToolBanner | None = None,
         get_viewport_3d: Callable[[], TerrainViewport3D | None],
         is_viewport_3d_active: Callable[[], bool],
         sync_viewport_3d_scene: Callable[[], None],
@@ -164,12 +164,16 @@ class TerrainGenerationViewBridge(QObject):
         if self._is_closing() or ctrl.terrain_result is None or not ctrl.terrain_generation_pending:
             self._map_editor.set_terrain_updating(False)
             return
-        self._banner.show_feedback("Updating terrain & cleared areas…")
+        if self._banner is not None:
+            self._banner.show_feedback("Updating terrain & cleared areas…")
+        else:
+            self._window.statusBar().showMessage("Updating terrain & cleared areas…", 4500)
         self.generate_terrain(auto=True)
 
     def on_random_variant_applied(self, message: str) -> None:
         self._window.statusBar().showMessage(message)
-        self._banner.show_feedback(message)
+        if self._banner is not None:
+            self._banner.show_feedback(message)
         if self._running:
             self.cancel_active()
             self._regenerate_again_after_finish = True
@@ -258,7 +262,8 @@ class TerrainGenerationViewBridge(QObject):
         self._expected_terrain = stage_a.terrain
         self._map_editor.set_terrain_updating(False)
         self._window.statusBar().showMessage("Terrain generated; finishing analysis, minimap, and props…")
-        self._banner.show_feedback("Terrain & cleared areas updated")
+        if self._banner is not None:
+            self._banner.show_feedback("Terrain & cleared areas updated")
 
     @Slot(object)
     def on_props_ready(self, props_ready: TerrainPropsReadyResult) -> None:
@@ -339,7 +344,8 @@ class TerrainGenerationViewBridge(QObject):
         self._terrain_panel.finish_generation_progress(success=True)
         self._notify_manual_terrain_ready()
         self._window.statusBar().showMessage("Terrain generated; preview, analysis, and minimap updated.")
-        self._banner.show_feedback("Terrain & cleared areas updated")
+        if self._banner is not None:
+            self._banner.show_feedback("Terrain & cleared areas updated")
 
     @Slot(object)
     def on_failed(self, failure: TerrainWorkflowFailure) -> None:

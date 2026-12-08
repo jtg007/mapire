@@ -137,8 +137,8 @@ def test_main_window_vmf_mode_enables_routes_and_compile(tmp_path: Path) -> None
         assert win.tool_rail.button_for_tool(EditorTool.MAIN_ROUTE).isEnabled() is True
         assert win.map_editor.tool_actions[EditorTool.MAIN_ROUTE].isEnabled() is True
         assert win.map_editor.tool_actions[EditorTool.SIDE_ROUTE].isEnabled() is True
-        assert win.map_editor.tool_options_bar.submode_bar.is_tool_enabled(EditorTool.MAIN_ROUTE) is True
-        assert win.map_editor.tool_options_bar.submode_bar.is_tool_enabled(EditorTool.SIDE_ROUTE) is True
+        assert win.tool_rail.is_submode_enabled(EditorTool.MAIN_ROUTE) is True
+        assert win.tool_rail.is_submode_enabled(EditorTool.SIDE_ROUTE) is True
     finally:
         win.close()
 

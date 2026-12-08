@@ -420,7 +420,6 @@ class MapEditor(QWidget):
         hdr_layout.addStretch(1)
         hdr_layout.addWidget(self.layers_bar, 0)
         self.tool_options_bar = MapToolOptionsBar(self)
-        self.tool_options_bar.tool_selected.connect(self.set_tool)
         self.tool_options_bar.set_terrain_style(
             self.controller.draft_state.terrain_settings.style,
             self.controller.draft_state.textures,
@@ -1549,7 +1548,6 @@ class MapEditor(QWidget):
         for tool, action in self.tool_actions.items():
             action.setEnabled(is_tool_available(tool, allowed, visible))
         self.tool_palette.set_enabled_tools(allowed, visible=visible)
-        self.tool_options_bar.set_allowed_tools(allowed, visible=visible)
         self._sync_prop_options()
 
     def set_tool(self, tool: EditorTool) -> None:

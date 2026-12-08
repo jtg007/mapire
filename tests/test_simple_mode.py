@@ -251,7 +251,7 @@ def test_palette_and_editor_tool_stay_in_sync(app):
     assert "Main route" in editor.hint.text()
     editor.set_tool(EditorTool.RESOURCE)
     assert editor.tool_palette.group_buttons[ToolGroupId.BASES_BUILDINGS].isChecked()
-    assert editor.tool_options_bar.submode_bar.submode_buttons["resource"].isChecked()
+    assert editor.tool_palette.submode_buttons["resource"].isChecked()
 
 
 def test_terrain_view_needs_terrain_and_respects_user_choice(app):

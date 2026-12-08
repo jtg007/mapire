@@ -1,8 +1,8 @@
-"""Contextual sub-mode and team switcher strip for grouped left-rail tools (AP 15b).
+"""Inline accordion sub-mode and team drawer for grouped left-rail tools (AP 15b).
 
-Mounted at the leading edge of :class:`~ui.tool_options_bar.MapToolOptionsBar` in both
-2D and 3D viewports whenever a multi-tool core group (``Bases & Buildings``,
-``Routes``, or ``Inspect``) is active.
+Mounted directly beneath each multi-tool group button (``Bases & Buildings``,
+``Routes``, ``Inspect``) inside :class:`~ui.map_overlay.MapToolPalette`.  Only the
+currently active group expands its drawer; all inactive groups stay collapsed.
 
 Contains zero ``source.*`` or ``tools.*`` imports and performs zero disk I/O.
 """
@@ -10,114 +10,116 @@ Contains zero ``source.*`` or ``tools.*`` imports and performs zero disk I/O.
 from __future__ import annotations
 
 from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QSizePolicy, QToolButton, QWidget
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QSizePolicy,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from .branding import BE_BLUE, NF_RED
 from .tool_groups import (
-    TOOL_GROUPS,
     ToolGroupId,
+    ToolGroupSpec,
     ToolSubModeSpec,
+    escape_qt_mnemonic,
     is_submode_available,
     is_tool_available,
     submode_for_tool,
-    tool_group_for,
 )
-from .tool_option_icons import bar_divider, paint_swatch_icon, segment_group_frame
+from .tool_option_icons import paint_swatch_icon, segment_group_frame
 from .tools import EditorTool
 
 
-class ToolSubmodeBar(QWidget):
-    """Compact bottom-bar switcher for grouped tool sub-modes and BE/NF team choice."""
+class ToolRailSubmodeDrawer(QFrame):
+    """Indented inline sub-mode list (+ BE/NF team toggle for Bases & Buildings) inside the left rail."""
 
     tool_selected = Signal(object)
     team_changed = Signal(str)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, spec: ToolGroupSpec, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self._current_tool: EditorTool = EditorTool.SELECT
+        self.spec = spec
+        self.setObjectName("toolRailSubDrawer")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+
+        self._current_tool: EditorTool = spec.default_tool
         self._allowed_tools: frozenset[EditorTool] | None = None
         self._visible_tools: frozenset[EditorTool] | None = None
         self._active_team: str = "BE"
         self._syncing: bool = False
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(14, 2, 2, 4)
+        layout.setSpacing(2)
 
-        self.group_strips: dict[ToolGroupId, QWidget] = {}
         self.submode_buttons: dict[str, QToolButton] = {}
         self._submode_specs: dict[str, ToolSubModeSpec] = {}
-        self._button_groups: dict[ToolGroupId, QButtonGroup] = {}
+        self._button_group = QButtonGroup(self)
+        self._button_group.setExclusive(True)
 
-        self.team_divider: QFrame | None = None
         self.team_frame: QFrame | None = None
         self.team_buttons: dict[str, QToolButton] = {}
         self._team_group: QButtonGroup | None = None
 
-        for spec in TOOL_GROUPS:
-            if not spec.is_multi_tool:
-                continue
-            strip = QWidget(self)
-            strip_layout = QHBoxLayout(strip)
-            strip_layout.setContentsMargins(0, 0, 0, 0)
-            strip_layout.setSpacing(6)
+        if spec.group_id is ToolGroupId.BASES_BUILDINGS:
+            self.team_frame, team_layout = segment_group_frame(self)
+            self.team_frame.setObjectName("toolRailTeamSegment")
+            team_layout.setContentsMargins(2, 2, 2, 2)
+            team_layout.setSpacing(2)
+            self._team_group = QButtonGroup(self)
+            self._team_group.setExclusive(True)
+            for team_key, swatch_hex, tip in (
+                ("BE", BE_BLUE, "Brenodi Empire (BE) team — switches Starter Base to BE Base (B)."),
+                ("NF", NF_RED, "Northern Faction (NF) team — switches Starter Base to NF Base (N)."),
+            ):
+                tbtn = QToolButton(self.team_frame)
+                tbtn.setObjectName("mapToolTeamButton")
+                tbtn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+                tbtn.setIcon(paint_swatch_icon(swatch_hex, 9))
+                tbtn.setIconSize(QSize(9, 9))
+                tbtn.setText(escape_qt_mnemonic(team_key))
+                tbtn.setToolTip(tip)
+                tbtn.setCheckable(True)
+                tbtn.setFixedHeight(22)
+                tbtn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+                tbtn.clicked.connect(lambda _c=False, tk=team_key: self._on_team_clicked(tk))
+                self._team_group.addButton(tbtn)
+                team_layout.addWidget(tbtn, 1)
+                self.team_buttons[team_key] = tbtn
+            self.team_buttons["BE"].setChecked(True)
+            layout.addWidget(self.team_frame)
 
-            seg, seg_layout = segment_group_frame(strip)
-            bgroup = QButtonGroup(strip)
-            bgroup.setExclusive(True)
-            self._button_groups[spec.group_id] = bgroup
+        for sub in spec.submodes:
+            btn = QToolButton(self)
+            btn.setObjectName("mapToolSubButton")
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+            btn.setText(escape_qt_mnemonic(sub.label))
+            btn.setAccessibleName(sub.label)
+            btn.setToolTip(f"<b>{sub.label}</b> ({sub.shortcut})<br>{sub.tooltip}")
+            btn.setCheckable(True)
+            btn.setFixedHeight(24)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.clicked.connect(lambda _c=False, mode_id=sub.mode_id: self._on_submode_clicked(mode_id))
 
-            for sub in spec.submodes:
-                btn = QToolButton(seg)
-                btn.setObjectName("toolOptionSegment")
-                btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-                btn.setText(sub.label)
-                btn.setToolTip(f"<b>{sub.label}</b> ({sub.shortcut})<br>{sub.tooltip}")
-                btn.setCheckable(True)
-                btn.setFixedHeight(24)
-                btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                btn.clicked.connect(lambda _c=False, mode_id=sub.mode_id: self._on_submode_clicked(mode_id))
-                bgroup.addButton(btn)
-                seg_layout.addWidget(btn)
-                self.submode_buttons[sub.mode_id] = btn
-                self._submode_specs[sub.mode_id] = sub
+            row = QHBoxLayout(btn)
+            row.setContentsMargins(0, 0, 6, 0)
+            row.addStretch(1)
+            key_lbl = QLabel(sub.shortcut, btn)
+            key_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+            key_lbl.setStyleSheet(
+                "color: #666c78; font-family: monospace; font-size: 8pt; background: transparent;"
+            )
+            row.addWidget(key_lbl)
 
-            strip_layout.addWidget(seg)
-
-            if spec.group_id is ToolGroupId.BASES_BUILDINGS:
-                self.team_divider = bar_divider(strip)
-                self.team_frame, team_layout = segment_group_frame(strip)
-                self._team_group = QButtonGroup(strip)
-                self._team_group.setExclusive(True)
-                for team_key, swatch_hex, tip in (
-                    ("BE", BE_BLUE, "Brenodi Empire (BE) team — switches Starter Base to BE Base (B)."),
-                    ("NF", NF_RED, "Northern Faction (NF) team — switches Starter Base to NF Base (N)."),
-                ):
-                    tbtn = QToolButton(self.team_frame)
-                    tbtn.setObjectName("toolOptionSegment")
-                    tbtn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-                    tbtn.setIcon(paint_swatch_icon(swatch_hex, 10))
-                    tbtn.setIconSize(QSize(10, 10))
-                    tbtn.setText(team_key)
-                    tbtn.setToolTip(tip)
-                    tbtn.setCheckable(True)
-                    tbtn.setFixedHeight(24)
-                    tbtn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-                    tbtn.clicked.connect(lambda _c=False, tk=team_key: self._on_team_clicked(tk))
-                    self._team_group.addButton(tbtn)
-                    team_layout.addWidget(tbtn)
-                    self.team_buttons[team_key] = tbtn
-                self.team_buttons["BE"].setChecked(True)
-                strip_layout.addWidget(self.team_divider)
-                strip_layout.addWidget(self.team_frame)
-
-            strip.setVisible(False)
-            self.group_strips[spec.group_id] = strip
-            layout.addWidget(strip, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        self.trailing_divider = bar_divider(self)
-        self.trailing_divider.setVisible(False)
-        layout.addWidget(self.trailing_divider, 0, Qt.AlignmentFlag.AlignVCenter)
+            self._button_group.addButton(btn)
+            layout.addWidget(btn)
+            self.submode_buttons[sub.mode_id] = btn
+            self._submode_specs[sub.mode_id] = sub
 
         self.setVisible(False)
 
@@ -128,7 +130,6 @@ class ToolSubmodeBar(QWidget):
         return self._active_team
 
     def set_active_team(self, team: str) -> None:
-        """Silently synchronize the BE/NF toggle (e.g. when switching between 2D and 3D)."""
         normalized = "NF" if str(team).strip().upper() == "NF" else "BE"
         self._active_team = normalized
         btn = self.team_buttons.get(normalized)
@@ -143,41 +144,28 @@ class ToolSubmodeBar(QWidget):
         *,
         visible: frozenset[EditorTool] | None = None,
     ) -> None:
-        """Apply declarative workspace tool gating to all sub-mode and team buttons."""
         self._allowed_tools = allowed
         self._visible_tools = visible
         self._apply_button_availability()
 
-    def is_tool_enabled(self, tool: EditorTool) -> bool:
-        """Return whether *tool*'s sub-mode/team control is currently enabled."""
-        if tool is EditorTool.BE_BASE:
-            return self.team_buttons["BE"].isEnabled() and self.submode_buttons["base"].isEnabled()
-        if tool is EditorTool.NF_BASE:
-            return self.team_buttons["NF"].isEnabled() and self.submode_buttons["base"].isEnabled()
-        sub = submode_for_tool(tool)
-        if sub is None:
-            return is_tool_available(tool, self._allowed_tools, self._visible_tools)
-        btn = self.submode_buttons.get(sub.mode_id)
-        return bool(btn.isEnabled()) if btn is not None else False
-
-    def button_for_tool(self, tool: EditorTool) -> QToolButton | None:
-        """Return the sub-mode button owning *tool* (or ``None`` for single-tool groups)."""
-        sub = submode_for_tool(tool)
-        return self.submode_buttons.get(sub.mode_id) if sub is not None else None
-
-    def has_visible_strip(self, tool: EditorTool | None = None) -> bool:
-        """Return ``True`` when *tool* belongs to a multi-tool group with an active sub-mode strip."""
-        check = self._current_tool if tool is None else tool
-        gid = tool_group_for(check)
-        if gid is None or gid not in self.group_strips:
-            return False
+    def has_available_submodes(self) -> bool:
         return any(
             is_submode_available(sub, self._allowed_tools, self._visible_tools)
-            for sub in self._submodes_for_group(gid)
+            for sub in self.spec.submodes
         )
 
-    def sync_for_tool(self, tool: EditorTool, *, has_trailing_controls: bool = False) -> bool:
-        """Synchronize visible strip, checked sub-mode, and BE/NF toggle without signal loops."""
+    def is_tool_enabled(self, tool: EditorTool) -> bool:
+        if tool is EditorTool.BE_BASE and "BE" in self.team_buttons:
+            return self.team_buttons["BE"].isEnabled() and self.submode_buttons["base"].isEnabled()
+        if tool is EditorTool.NF_BASE and "NF" in self.team_buttons:
+            return self.team_buttons["NF"].isEnabled() and self.submode_buttons["base"].isEnabled()
+        sub = submode_for_tool(tool)
+        if sub is None or sub.mode_id not in self.submode_buttons:
+            return is_tool_available(tool, self._allowed_tools, self._visible_tools)
+        return bool(self.submode_buttons[sub.mode_id].isEnabled())
+
+    def sync_for_tool(self, tool: EditorTool) -> None:
+        """Synchronize checked sub-mode and BE/NF team toggle without signal loops."""
         self._syncing = True
         try:
             self._current_tool = tool
@@ -188,59 +176,41 @@ class ToolSubmodeBar(QWidget):
 
             self._apply_button_availability()
 
-            active_gid = tool_group_for(tool)
             active_sub = submode_for_tool(tool)
-            show_bar = active_gid in self.group_strips and self.has_visible_strip(tool)
+            if active_sub is not None and active_sub.mode_id in self.submode_buttons:
+                sbtn = self.submode_buttons[active_sub.mode_id]
+                was = sbtn.blockSignals(True)
+                sbtn.setChecked(True)
+                sbtn.blockSignals(was)
 
-            for gid, strip in self.group_strips.items():
-                strip.setVisible(show_bar and gid is active_gid)
-
-            if active_sub is not None:
-                sbtn = self.submode_buttons.get(active_sub.mode_id)
-                if sbtn is not None:
-                    was = sbtn.blockSignals(True)
-                    sbtn.setChecked(True)
-                    sbtn.blockSignals(was)
-
-            if active_gid is ToolGroupId.BASES_BUILDINGS and self.team_frame is not None and self.team_divider is not None:
-                is_base_mode = active_sub is not None and active_sub.mode_id == "base"
-                is_struct_mode = active_sub is not None and active_sub.mode_id == "structures"
-                show_team = show_bar and (is_base_mode or is_struct_mode)
-                if is_base_mode:
+            if self.team_frame is not None:
+                is_base = active_sub is not None and active_sub.mode_id == "base"
+                is_struct = active_sub is not None and active_sub.mode_id == "structures"
+                show_team = is_base or is_struct
+                if is_base:
                     be_ok = is_tool_available(EditorTool.BE_BASE, self._allowed_tools, self._visible_tools)
                     nf_ok = is_tool_available(EditorTool.NF_BASE, self._allowed_tools, self._visible_tools)
                     self.team_buttons["BE"].setEnabled(be_ok)
                     self.team_buttons["BE"].setVisible(be_ok)
                     self.team_buttons["NF"].setEnabled(nf_ok)
                     self.team_buttons["NF"].setVisible(nf_ok)
-                    show_team = show_team and (be_ok or nf_ok)
-                elif is_struct_mode:
+                    show_team = be_ok or nf_ok
+                elif is_struct:
                     struct_ok = is_tool_available(EditorTool.STRUCTURE, self._allowed_tools, self._visible_tools)
                     for tbtn in self.team_buttons.values():
                         tbtn.setEnabled(struct_ok)
                         tbtn.setVisible(struct_ok)
-                    show_team = show_team and struct_ok
-                self.team_divider.setVisible(show_team)
+                    show_team = struct_ok
                 self.team_frame.setVisible(show_team)
                 tbtn = self.team_buttons.get(self._active_team)
                 if tbtn is not None:
                     was = tbtn.blockSignals(True)
                     tbtn.setChecked(True)
                     tbtn.blockSignals(was)
-
-            self.trailing_divider.setVisible(show_bar and has_trailing_controls)
-            self.setVisible(show_bar)
-            return show_bar
         finally:
             self._syncing = False
 
     # ------------------------------------------------------------ Internal helpers
-
-    def _submodes_for_group(self, gid: ToolGroupId) -> tuple[ToolSubModeSpec, ...]:
-        for spec in TOOL_GROUPS:
-            if spec.group_id is gid:
-                return spec.submodes
-        return ()
 
     def _apply_button_availability(self) -> None:
         for mode_id, sub in self._submode_specs.items():
@@ -248,9 +218,9 @@ class ToolSubmodeBar(QWidget):
             btn = self.submode_buttons[mode_id]
             btn.setEnabled(ok)
             btn.setVisible(ok)
-        be_ok = is_tool_available(EditorTool.BE_BASE, self._allowed_tools, self._visible_tools)
-        nf_ok = is_tool_available(EditorTool.NF_BASE, self._allowed_tools, self._visible_tools)
-        if self._current_tool is not EditorTool.STRUCTURE:
+        if self.team_frame is not None and self._current_tool is not EditorTool.STRUCTURE:
+            be_ok = is_tool_available(EditorTool.BE_BASE, self._allowed_tools, self._visible_tools)
+            nf_ok = is_tool_available(EditorTool.NF_BASE, self._allowed_tools, self._visible_tools)
             self.team_buttons["BE"].setEnabled(be_ok)
             self.team_buttons["BE"].setVisible(be_ok)
             self.team_buttons["NF"].setEnabled(nf_ok)
@@ -290,4 +260,4 @@ class ToolSubmodeBar(QWidget):
                 self.tool_selected.emit(target)
 
 
-__all__ = ["ToolSubmodeBar"]
+__all__ = ["ToolRailSubmodeDrawer"]

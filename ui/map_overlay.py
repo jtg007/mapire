@@ -40,10 +40,13 @@ from .tool_groups import (
     TOOL_GROUP_BY_ID,
     ToolGroupId,
     ToolGroupMemory,
+    escape_qt_mnemonic,
     is_group_available,
+    is_tool_available,
     tool_group_for,
 )
 from .tool_options_bar import MapToolOptionsBar, texture_paint_labels_for_style
+from .tool_submode_bar import ToolRailSubmodeDrawer
 from .tools import EditorTool
 
 SIDEBAR_TOOLS: tuple[EditorTool, ...] = tuple(
@@ -328,12 +331,16 @@ class MapToolPalette(_FloatingFrame):
         self._collapsible = bool(collapsible)
         self._collapsed = not self._labeled
         self._memory = ToolGroupMemory()
+        self._active_group: ToolGroupId | None = ToolGroupId.SELECT
         self._allowed_tools: frozenset[EditorTool] | None = None
         self._visible_tools: frozenset[EditorTool] | None = None
         self._category_labels: list[QLabel] = []
         self._key_labels: dict[ToolGroupId, QLabel] = {}
         self._header_title: QLabel | None = None
         self.collapse_button: QToolButton | None = None
+        self.submode_drawers: dict[ToolGroupId, ToolRailSubmodeDrawer] = {}
+        self.submode_buttons: dict[str, QToolButton] = {}
+        self.team_buttons: dict[str, QToolButton] = {}
 
         if self._labeled:
             self.setObjectName("toolRail")
@@ -392,12 +399,12 @@ class MapToolPalette(_FloatingFrame):
             button.setIconSize(QSize(18 if self._labeled else 20, 18 if self._labeled else 20))
             button.setCheckable(True)
             button.setToolTip(
-                f"<b>{spec.label}</b> &nbsp;<span style='color:#93a3ad'>({spec.shortcut})</span><br>{spec.description}"
+                f"<b>{spec.label.replace('&', '&amp;')}</b> &nbsp;<span style='color:#93a3ad'>({spec.shortcut})</span><br>{spec.description}"
             )
             button.clicked.connect(lambda _checked=False, gid=spec.group_id: self._on_group_clicked(gid))
             if self._labeled:
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-                button.setText(f" {spec.label}")
+                button.setText(f" {escape_qt_mnemonic(spec.label)}")
                 button.setMinimumHeight(30)
                 button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
                 btn_layout = QHBoxLayout(button)
@@ -413,6 +420,16 @@ class MapToolPalette(_FloatingFrame):
             group.addButton(button)
             layout.addWidget(button)
             self.group_buttons[spec.group_id] = button
+
+            if spec.is_multi_tool:
+                drawer = ToolRailSubmodeDrawer(spec, self)
+                drawer.tool_selected.connect(self.tool_selected)
+                if self._labeled:
+                    layout.addWidget(drawer)
+                self.submode_drawers[spec.group_id] = drawer
+                self.submode_buttons.update(drawer.submode_buttons)
+                if drawer.team_buttons:
+                    self.team_buttons.update(drawer.team_buttons)
 
         if self._labeled:
             layout.addStretch(1)
@@ -453,13 +470,36 @@ class MapToolPalette(_FloatingFrame):
                     key_lbl.setVisible(False)
             else:
                 button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-                button.setText(f" {TOOL_GROUP_BY_ID[gid].label}")
+                button.setText(f" {escape_qt_mnemonic(TOOL_GROUP_BY_ID[gid].label)}")
                 button.setMinimumSize(148, 29)
                 button.setMaximumSize(16777215, 30)
                 if key_lbl is not None:
                     key_lbl.setVisible(True)
+        self._sync_drawer_visibility()
         self.setFixedWidth(48 if self._collapsed else 168)
         self.collapsed_changed.emit(self._collapsed)
+
+    def _sync_drawer_visibility(self) -> None:
+        for gid, drawer in self.submode_drawers.items():
+            show = (
+                self._labeled
+                and not self._collapsed
+                and gid is self._active_group
+                and drawer.has_available_submodes()
+            )
+            drawer.setVisible(show)
+
+    def is_submode_enabled(self, tool: EditorTool) -> bool:
+        gid = tool_group_for(tool)
+        if gid is not None and gid in self.submode_drawers:
+            return self.submode_drawers[gid].is_tool_enabled(tool)
+        return is_tool_available(tool, self._allowed_tools, self._visible_tools)
+
+    def active_submode_drawer(self) -> ToolRailSubmodeDrawer | None:
+        if self._active_group is None:
+            return None
+        drawer = self.submode_drawers.get(self._active_group)
+        return drawer if (drawer is not None and drawer.isVisible()) else None
 
     def button_for_group(self, group_id: ToolGroupId) -> QToolButton:
         return self.group_buttons[group_id]
@@ -486,11 +526,16 @@ class MapToolPalette(_FloatingFrame):
 
     def set_current(self, tool: EditorTool) -> None:
         gid = self._memory.record_tool(tool)
+        self._active_group = gid
         btn = self.group_buttons.get(gid) if gid is not None else None
         if btn is not None:
             was = btn.blockSignals(True)
             btn.setChecked(True)
             btn.blockSignals(was)
+        drawer = self.submode_drawers.get(gid) if gid is not None else None
+        if drawer is not None:
+            drawer.sync_for_tool(tool)
+        self._sync_drawer_visibility()
 
     def set_enabled_tools(
         self,
@@ -506,6 +551,9 @@ class MapToolPalette(_FloatingFrame):
             shown = is_group_available(gid, None, visible)
             button.setEnabled(enabled)
             button.setVisible(shown)
+        for drawer in self.submode_drawers.values():
+            drawer.set_allowed_tools(allowed, visible=visible)
+        self._sync_drawer_visibility()
 
 
 class PopoverToggleRow(QToolButton):

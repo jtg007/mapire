@@ -56,11 +56,12 @@ from .inspector_ui import (
 )
 from .main_window_chrome import (
     build_main_window_actions, confirm_overwrite_dialog, format_fix_symmetry_outcome_message,
-    format_symmetry_measurement_summary, format_vmf_overlay_tool_banner_html,
-    populate_menus_and_toolbar, sync_workspace_tool_availability,
+    format_status_bar_tool_hint, format_symmetry_measurement_summary,
+    format_vmf_overlay_tool_banner_html, populate_menus_and_toolbar,
+    setup_status_bar_tool_chrome, sync_workspace_tool_availability,
 )
 from .map_editor import MapEditor
-from .map_overlay import ActiveToolBanner, ControlsGuideDialog, MapToolPalette, VIEW_3D, VIEW_LAYOUT
+from .map_overlay import ControlsGuideDialog, MapToolPalette, VIEW_3D, VIEW_LAYOUT
 from .minimap_dock import MinimapDockController, MinimapPanel, MinimapPreviewWidget
 from .notifications import DesktopNotifier
 from .post_sculpt_worker import PostSculptRefreshBridge
@@ -359,9 +360,6 @@ class MainWindow(QMainWindow):
         self.textures_panel.batch_requested.connect(self._open_batch_textures_dialog)
         self.textures_panel.message.connect(self.statusBar().showMessage)
 
-        self.active_tool_banner = ActiveToolBanner(self)
-        self.active_tool_banner.exit_tool_requested.connect(self._exit_active_tool)
-        self.active_tool_banner.guide_requested.connect(self._show_controls_guide)
         self.tool_rail = MapToolPalette(self, labeled=True, collapsible=True)
         self.tool_rail.tool_selected.connect(self.map_editor.set_tool)
         self.map_stack = QStackedWidget(self)
@@ -373,7 +371,6 @@ class MainWindow(QMainWindow):
             debounce_ms=AUTO_REGEN_DEBOUNCE_MS,
             map_editor=self.map_editor,
             terrain_workflow_panel=self.terrain_workflow_panel,
-            active_tool_banner=self.active_tool_banner,
             get_viewport_3d=lambda: self._viewport_3d,
             is_viewport_3d_active=lambda: (
                 self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d
@@ -485,7 +482,6 @@ class MainWindow(QMainWindow):
         self.map_editor.set_external_banner_active(True)
         self.map_editor.selection_changed.connect(self._selection_changed)
         self.map_editor.message.connect(self.statusBar().showMessage)
-        self.map_editor.message.connect(self.active_tool_banner.show_feedback)
         self.map_editor.context_changed.connect(self._refresh_active_tool_banner)
         self.map_editor.layout_edited.connect(lambda: self._schedule_auto_terrain_update())
         self.map_editor.view_mode_changed.connect(self._on_map_view_mode_changed)
@@ -507,19 +503,12 @@ class MainWindow(QMainWindow):
         workflow_tabs.addTab(self._scrollable(self.artifacts_panel), "Export / Test")
         self._expert_tab_indices = (2, 3, 6)
 
-        viewport_column = QWidget(self)
-        viewport_layout = QVBoxLayout(viewport_column)
-        viewport_layout.setContentsMargins(0, 0, 0, 0)
-        viewport_layout.setSpacing(0)
-        viewport_layout.addWidget(self.map_stack, 1)
-        viewport_layout.addWidget(self.active_tool_banner)
-
         workspace_row = QWidget(self)
         workspace_layout = QHBoxLayout(workspace_row)
         workspace_layout.setContentsMargins(0, 0, 0, 0)
         workspace_layout.setSpacing(0)
         workspace_layout.addWidget(self.tool_rail, 0)
-        workspace_layout.addWidget(viewport_column, 1)
+        workspace_layout.addWidget(self.map_stack, 1)
 
         workflow_tabs.setMinimumWidth(400)
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -537,6 +526,9 @@ class MainWindow(QMainWindow):
         central_layout.setSpacing(0)
         central_layout.addWidget(splitter, 1)
         self.setCentralWidget(central)
+        self.status_tool_hint_label, self.status_guide_button = setup_status_bar_tool_chrome(
+            self, self._show_controls_guide
+        )
         self.statusBar().showMessage(f"Ready — {self._release_info.product_name}")
         self.terrain_workflow_panel.settings_panel.binding_error.connect(self.statusBar().showMessage)
         self._refresh_active_tool_banner()
@@ -631,13 +623,11 @@ class MainWindow(QMainWindow):
             vp.fix_symmetry_button.set_status_provider(self._symmetry_status_summary)
             vp.snap_changed.connect(self._on_3d_snap_changed)
             vp.message.connect(self.statusBar().showMessage)
-            vp.message.connect(self.active_tool_banner.show_feedback)
             vp.context_changed.connect(self._refresh_active_tool_banner)
             vp.layout_edited.connect(lambda: self._schedule_auto_terrain_update())
             vp.viewport_changed.connect(self.minimap_widget.set_viewport_bounds)
             self._vmf_presenter.connect_viewport_3d(vp)
             vp.set_tool(self.map_editor.current_tool, emit=False)
-            vp.tool_options_bar.set_allowed_tools(self.session.allowed_editor_tools())
             vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
             vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
             vp.set_tactical_overlay_states(
@@ -654,7 +644,7 @@ class MainWindow(QMainWindow):
                 vp.set_appearance_rgb(cache.rgb_3d, cache.terrain_ref)
         return self._viewport_3d
 
-    def _refresh_active_tool_banner(self) -> None:
+    def _refresh_active_tool_banner(self, *, push_status: bool = False) -> None:
         is_3d = self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d
         if self.session.is_vmf_overlay_mode:
             tool = self.map_editor.current_tool
@@ -669,15 +659,16 @@ class MainWindow(QMainWindow):
                 tool_options_bar=bar,
                 building_visualizer_state=self._building_visualizer_state,
             )
-            self.tool_rail.set_current(tool)
-            self.active_tool_banner.set_context(tool, html, is_3d=is_3d, gesture_active=False)
-            return
-        if is_3d and self._viewport_3d is not None:
+            gesture = False
+        elif is_3d and self._viewport_3d is not None:
             tool, html, gesture = self._viewport_3d.active_context()
         else:
             tool, html, gesture = self.map_editor.active_context()
         self.tool_rail.set_current(tool)
-        self.active_tool_banner.set_context(tool, html, is_3d=is_3d, gesture_active=gesture)
+        hint = format_status_bar_tool_hint(tool, html, is_3d=is_3d, gesture_active=gesture)
+        self.status_tool_hint_label.setText(hint)
+        if push_status:
+            self.statusBar().showMessage(hint)
 
     def _exit_active_tool(self) -> None:
         self.map_editor.cancel_vmf_zone_draw()
@@ -685,7 +676,7 @@ class MainWindow(QMainWindow):
             self._viewport_3d.handle_escape()
         else:
             self.map_editor.handle_escape()
-        self._refresh_active_tool_banner()
+        self._refresh_active_tool_banner(push_status=True)
 
     def _show_controls_guide(self) -> None:
         ControlsGuideDialog(self).exec()
@@ -789,12 +780,12 @@ class MainWindow(QMainWindow):
         self.tool_rail.set_current(self.map_editor.current_tool)
         if self._viewport_3d is not None:
             self._viewport_3d.set_tool(self.map_editor.current_tool, emit=False)
-        self._refresh_active_tool_banner()
+        self._refresh_active_tool_banner(push_status=True)
 
     def _on_3d_tool_changed(self, tool: EditorTool) -> None:
         self.tool_rail.set_current(tool)
         self.map_editor.set_tool(tool)
-        self._refresh_active_tool_banner()
+        self._refresh_active_tool_banner(push_status=True)
 
     def _on_2d_tactical_overlays_changed(self) -> None:
         if self._viewport_3d is not None:
@@ -859,7 +850,6 @@ class MainWindow(QMainWindow):
         except CoreError as exc:
             msg = f"Fix Symmetry failed: {exc}"
             self.statusBar().showMessage(msg)
-            self.active_tool_banner.show_feedback(msg)
             return
         quad_sym = (
             self.project_controller.measure_symmetry(SymmetryMode.QUAD_XY).is_symmetric
@@ -868,7 +858,6 @@ class MainWindow(QMainWindow):
         )
         msg = format_fix_symmetry_outcome_message(result, quad_xy_is_symmetric=quad_sym)
         self.statusBar().showMessage(msg)
-        self.active_tool_banner.show_feedback(msg)
         if result.changed and had_terrain and result.terrain_invalidated:
             if self.project_controller.terrain_generation_pending:
                 self._schedule_auto_terrain_update()

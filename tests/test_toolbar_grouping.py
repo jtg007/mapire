@@ -1,12 +1,15 @@
-"""Tests for AP 15b: 8-group left tool rail, bottom sub-mode bar, direct shortcuts & mode gating."""
+"""Tests for AP 15b: 8-group left tool rail, inline accordion sub-modes, QStatusBar hint & gating."""
 
 from __future__ import annotations
 
 from pathlib import Path
+import re
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import QApplication, QToolButton
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QAbstractButton, QApplication
 
 from core import GridSampling, ProjectState, generate_terrain
 from core.scene import VMF_WAVE1_CAPABILITIES, VMF_WAVE2_CAPABILITIES, VmfOverlaySceneBackend
@@ -21,10 +24,13 @@ from ui.tool_groups import (
     TOOL_TO_GROUP,
     ToolGroupId,
     ToolGroupMemory,
+    escape_qt_mnemonic,
     is_group_available,
     tool_group_for,
 )
 from ui.tools import EditorTool
+
+_UNESCAPED_AMP_RE = re.compile(r"(?<!&)&(?!&)")
 
 
 @pytest.fixture(scope="module")
@@ -45,6 +51,7 @@ def test_tool_groups_model_covers_all_16_sidebar_tools_and_memory_fallback() -> 
         "Zones",
         "Inspect",
     ]
+    assert escape_qt_mnemonic("Bases & Buildings") == "Bases && Buildings"
     assert TOOL_SHORT_LABELS[EditorTool.BUILDING_VISUALIZER] == "Build Check"
     assert set(TOOL_TO_GROUP.keys()) == set(SIDEBAR_TOOLS)
     assert EditorTool.DELETE not in TOOL_TO_GROUP
@@ -84,7 +91,7 @@ def test_tool_groups_model_covers_all_16_sidebar_tools_and_memory_fallback() -> 
     assert mem.resolve_active_tool_after_gating_change(EditorTool.CURVE_ROUTE, vmf_allowed) is EditorTool.MAIN_ROUTE
 
 
-def test_left_rail_has_exact_8_core_tools_and_submode_switching_in_2d_and_3d(app: QApplication) -> None:
+def test_left_rail_ampersand_escaping_inline_accordion_and_bottom_bar_auto_hide(app: QApplication) -> None:
     ctrl = ProjectController(new_project_state())
     ctrl.replace_terrain(generate_terrain(ctrl.state, sampling=GridSampling(17, 17)))
     win = MainWindow(ctrl, settings=None)
@@ -93,14 +100,14 @@ def test_left_rail_has_exact_8_core_tools_and_submode_switching_in_2d_and_3d(app
     app.processEvents()
     try:
         rail = win.tool_rail
-        tool_buttons = [
-            btn for btn in rail.findChildren(QToolButton) if btn is not rail.collapse_button
-        ]
-        assert len(tool_buttons) == 8
+        ed = win.map_editor
+        bar2d = ed.tool_options_bar
+
+        # 1) Exact 8 core groups in canonical order & zero unescaped '&' mnemonics anywhere in left rail
         assert tuple(rail.group_buttons.keys()) == TOOL_GROUP_ORDER
         assert [rail.group_buttons[gid].text().strip() for gid in TOOL_GROUP_ORDER] == [
             "Select",
-            "Bases & Buildings",
+            "Bases && Buildings",
             "Routes",
             "Props",
             "Sculpt",
@@ -108,122 +115,187 @@ def test_left_rail_has_exact_8_core_tools_and_submode_switching_in_2d_and_3d(app
             "Zones",
             "Inspect",
         ]
+        for btn in rail.findChildren(QAbstractButton):
+            assert _UNESCAPED_AMP_RE.search(btn.text()) is None, (
+                f"Unescaped Qt mnemonic '&' in tool rail button text: {btn.text()!r}"
+            )
 
-        ed = win.map_editor
-        bar2d = ed.tool_options_bar
-        sub2d = bar2d.submode_bar
+        # No redundant bottom ActiveToolBanner; Guide sits cleanly in QStatusBar
+        assert not hasattr(win, "active_tool_banner")
+        assert win.status_guide_button.isVisible()
+        assert win.status_guide_button.parent() is win.statusBar()
 
-        # 1) Bases & Buildings + [BE | NF] team switching + Structures / Resource / Build Plot
+        # At SELECT (unselected): all inline drawers collapsed & bottom tool_options_bar completely hidden
+        assert ed.current_tool is EditorTool.SELECT
+        assert bar2d.isVisible() is False
+        assert all(not drawer.isVisible() for drawer in rail.submode_drawers.values())
+
+        # 2) Bases & Buildings inline accordion + [BE | NF] team toggle; empty parameter bar stays hidden!
         rail.group_buttons[ToolGroupId.BASES_BUILDINGS].click()
         app.processEvents()
-        assert ed.current_tool is EditorTool.BE_BASE
-        assert bar2d.isVisible()
-        assert sub2d.isVisible()
-        assert sub2d.submode_buttons["base"].isChecked()
-        assert sub2d.team_buttons["BE"].isChecked()
+        bases_drawer = rail.submode_drawers[ToolGroupId.BASES_BUILDINGS]
+        routes_drawer = rail.submode_drawers[ToolGroupId.ROUTES]
+        inspect_drawer = rail.submode_drawers[ToolGroupId.INSPECT]
 
-        sub2d.team_buttons["NF"].click()
+        assert ed.current_tool is EditorTool.BE_BASE
+        assert bases_drawer.isVisible() is True
+        assert routes_drawer.isVisible() is False
+        assert inspect_drawer.isVisible() is False
+        assert bases_drawer.submode_buttons["base"].isChecked()
+        assert bases_drawer.team_frame is not None and bases_drawer.team_frame.isVisible()
+        assert bases_drawer.team_buttons["BE"].isChecked()
+        assert bar2d.isVisible() is False
+        assert "BE base" in win.statusBar().currentMessage()
+        assert "BE base" in win.status_tool_hint_label.text()
+
+        bases_drawer.team_buttons["NF"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.NF_BASE
         assert rail.active_group() is ToolGroupId.BASES_BUILDINGS
-        assert sub2d.team_buttons["NF"].isChecked()
+        assert bases_drawer.team_buttons["NF"].isChecked()
+        assert bar2d.isVisible() is False
+        assert "NF base" in win.statusBar().currentMessage()
 
-        sub2d.submode_buttons["structures"].click()
+        bases_drawer.submode_buttons["structures"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.STRUCTURE
+        assert bar2d.isVisible() is True
         assert bar2d.structure_container.isVisible()
-        assert sub2d.team_frame is not None and sub2d.team_frame.isVisible()
-        sub2d.team_buttons["BE"].click()
+        assert bases_drawer.team_frame.isVisible()
+        bases_drawer.team_buttons["BE"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.STRUCTURE
-        assert sub2d.active_team == "BE"
+        assert bases_drawer.active_team == "BE"
 
-        sub2d.submode_buttons["base"].click()
+        bases_drawer.submode_buttons["base"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.BE_BASE
+        assert bar2d.isVisible() is False
 
-        sub2d.submode_buttons["resource"].click()
+        bases_drawer.submode_buttons["resource"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.RESOURCE
+        assert bar2d.isVisible() is False
 
-        sub2d.submode_buttons["build_plot"].click()
+        bases_drawer.submode_buttons["build_plot"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.BUILD_PLOT
+        assert bar2d.isVisible() is True
         assert bar2d.plot_container.isVisible()
 
-        # 2) Routes + Main / Side / Curve + AP 15a RouteTrackOptionsWidget integration
+        # 3) Routes inline accordion: Bases drawer collapses, Routes drawer opens + RouteTrackOptionsWidget visible
         rail.group_buttons[ToolGroupId.ROUTES].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.MAIN_ROUTE
-        assert sub2d.submode_buttons["main_route"].isChecked()
+        assert bases_drawer.isVisible() is False
+        assert routes_drawer.isVisible() is True
+        assert inspect_drawer.isVisible() is False
+        assert routes_drawer.submode_buttons["main_route"].isChecked()
+        assert bar2d.isVisible() is True
         assert bar2d.route_track_options.isVisible()
 
-        sub2d.submode_buttons["side_route"].click()
+        routes_drawer.submode_buttons["side_route"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.SIDE_ROUTE
         assert bar2d.route_track_options.isVisible()
 
-        sub2d.submode_buttons["curve_route"].click()
+        routes_drawer.submode_buttons["curve_route"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.CURVE_ROUTE
         assert bar2d.bend_radius_slider.isVisible()
         assert bar2d.route_track_options.isVisible()
 
-        # 3) Inspect + Measure / Build Check / Artillery
+        # 4) Sculpt & Paint Tex show exactly 1 parameter bar and collapse all inline drawers
+        rail.group_buttons[ToolGroupId.SCULPT].click()
+        app.processEvents()
+        assert ed.current_tool is EditorTool.SCULPT
+        assert bar2d.isVisible() is True
+        assert bar2d.sculpt_container.isVisible()
+        assert all(not drawer.isVisible() for drawer in rail.submode_drawers.values())
+
+        rail.group_buttons[ToolGroupId.PAINT_TEX].click()
+        app.processEvents()
+        assert ed.current_tool is EditorTool.TEXTURE_PAINT
+        assert bar2d.isVisible() is True
+        assert bar2d.texture_paint_container.isVisible()
+
+        # Esc returns cleanly to SELECT and hides tool_options_bar
+        QTest.keyClick(ed, Qt.Key.Key_Escape)
+        app.processEvents()
+        assert ed.current_tool is EditorTool.SELECT
+        assert bar2d.isVisible() is False
+        assert "Select / move" in win.statusBar().currentMessage()
+
+        # 5) Inspect inline accordion: Measure hides bottom bar; Build Check & Artillery show their 1 parameter bar
         rail.group_buttons[ToolGroupId.INSPECT].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.MEASURE
-        assert sub2d.submode_buttons["build_check"].text() == "Build Check"
+        assert inspect_drawer.isVisible() is True
+        assert routes_drawer.isVisible() is False
+        assert inspect_drawer.submode_buttons["build_check"].text() == "Build Check"
+        assert bar2d.isVisible() is False
 
-        sub2d.submode_buttons["build_check"].click()
+        inspect_drawer.submode_buttons["build_check"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.BUILDING_VISUALIZER
+        assert bar2d.isVisible() is True
         assert bar2d.building_visualizer_widget.isVisible()
 
-        sub2d.submode_buttons["artillery"].click()
+        inspect_drawer.submode_buttons["artillery"].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.ARTILLERY_RANGE
+        assert bar2d.isVisible() is True
         assert bar2d.artillery_range_widget.isVisible()
 
-        # 4) Verify 3D viewport parity for left rail + 3D bottom sub-mode switches
+        # Collapsing rail collapses active inline drawer; expanding restores it with escaped ampersand
+        rail.set_collapsed(True)
+        app.processEvents()
+        assert inspect_drawer.isVisible() is False
+        rail.set_collapsed(False)
+        app.processEvents()
+        assert inspect_drawer.isVisible() is True
+        assert rail.group_buttons[ToolGroupId.BASES_BUILDINGS].text().strip() == "Bases && Buildings"
+
+        # 6) 3D viewport parity: left inline accordion syncs 3D & 2D and auto-hides empty 3D bar
         ed.set_view_mode(VIEW_3D, user=True)
         app.processEvents()
         vp = win.viewport_3d
         assert vp is not None
         assert vp.current_tool is EditorTool.ARTILLERY_RANGE
-        sub3d = vp.tool_options_bar.submode_bar
-        assert sub3d.isVisible()
-        assert sub3d.submode_buttons["artillery"].isChecked()
+        assert vp.tool_options_bar.isVisible() is True
 
-        sub3d.submode_buttons["build_check"].click()
+        inspect_drawer.submode_buttons["measure"].click()
         app.processEvents()
-        assert vp.current_tool is EditorTool.BUILDING_VISUALIZER
-        assert ed.current_tool is EditorTool.BUILDING_VISUALIZER
-        assert rail.active_group() is ToolGroupId.INSPECT
+        assert vp.current_tool is EditorTool.MEASURE
+        assert ed.current_tool is EditorTool.MEASURE
+        assert vp.tool_options_bar.isVisible() is False
 
         rail.group_buttons[ToolGroupId.ROUTES].click()
         app.processEvents()
         # Remembered Curve Route from earlier!
         assert vp.current_tool is EditorTool.CURVE_ROUTE
         assert ed.current_tool is EditorTool.CURVE_ROUTE
+        assert routes_drawer.isVisible() is True
+        assert vp.tool_options_bar.isVisible() is True
         assert vp.tool_options_bar.route_track_options.isVisible()
 
-        sub3d.submode_buttons["side_route"].click()
+        routes_drawer.submode_buttons["side_route"].click()
         app.processEvents()
         assert vp.current_tool is EditorTool.SIDE_ROUTE
         assert ed.current_tool is EditorTool.SIDE_ROUTE
 
         rail.group_buttons[ToolGroupId.BASES_BUILDINGS].click()
         app.processEvents()
-        # Remembered Build Plot from earlier!
         assert vp.current_tool is EditorTool.BUILD_PLOT
-        sub3d.submode_buttons["base"].click()
+        bases_drawer.submode_buttons["base"].click()
         app.processEvents()
         assert vp.current_tool is EditorTool.BE_BASE
-        sub3d.team_buttons["NF"].click()
+        assert vp.tool_options_bar.isVisible() is False
+        bases_drawer.team_buttons["NF"].click()
         app.processEvents()
         assert vp.current_tool is EditorTool.NF_BASE
         assert ed.current_tool is EditorTool.NF_BASE
+        assert vp.tool_options_bar.isVisible() is False
     finally:
         win.project_controller._saved_state = win.project_controller.document_state
         win._confirm_discard_if_dirty = lambda: True
@@ -238,7 +310,7 @@ def test_direct_shortcuts_and_qactions_preserve_submode_routing_and_memory(app: 
     try:
         ed = win.map_editor
         rail = win.tool_rail
-        sub = ed.tool_options_bar.submode_bar
+        bases_drawer = rail.submode_drawers[ToolGroupId.BASES_BUILDINGS]
 
         # Every single one of the 16 fine tools keeps its registered QAction + exact shortcut
         assert set(ed.tool_actions.keys()) == set(SIDEBAR_TOOLS)
@@ -247,7 +319,7 @@ def test_direct_shortcuts_and_qactions_preserve_submode_routing_and_memory(app: 
             assert ed.tool_actions[tool].shortcut() == QKeySequence(expected_key)
             assert ed.tool_actions[tool].isEnabled() is True
 
-        # Triggering direct QActions activates exact sub-tool, highlights owning group & syncs bar
+        # Triggering direct QActions activates exact sub-tool, highlights owning group & expands its drawer
         for tool, expected_group in (
             (EditorTool.NF_BASE, ToolGroupId.BASES_BUILDINGS),
             (EditorTool.BE_BASE, ToolGroupId.BASES_BUILDINGS),
@@ -266,21 +338,25 @@ def test_direct_shortcuts_and_qactions_preserve_submode_routing_and_memory(app: 
             app.processEvents()
             assert ed.current_tool is tool
             assert rail.active_group() is expected_group
+            for gid, drawer in rail.submode_drawers.items():
+                assert drawer.isVisible() is (gid is expected_group)
 
         # Memory check: trigger NF Base (N) -> switch to Paint Tex (K) -> click Bases & Buildings -> returns to NF Base
         ed.tool_actions[EditorTool.NF_BASE].trigger()
         app.processEvents()
-        assert sub.team_buttons["NF"].isChecked()
+        assert bases_drawer.isVisible() is True
+        assert bases_drawer.team_buttons["NF"].isChecked()
         ed.tool_actions[EditorTool.TEXTURE_PAINT].trigger()
         app.processEvents()
         assert rail.active_group() is ToolGroupId.PAINT_TEX
-        assert not sub.isVisible()
+        assert bases_drawer.isVisible() is False
 
         rail.group_buttons[ToolGroupId.BASES_BUILDINGS].click()
         app.processEvents()
         assert ed.current_tool is EditorTool.NF_BASE
-        assert sub.submode_buttons["base"].isChecked()
-        assert sub.team_buttons["NF"].isChecked()
+        assert bases_drawer.isVisible() is True
+        assert bases_drawer.submode_buttons["base"].isChecked()
+        assert bases_drawer.team_buttons["NF"].isChecked()
     finally:
         win.project_controller._saved_state = win.project_controller.document_state
         win._confirm_discard_if_dirty = lambda: True
@@ -325,7 +401,8 @@ def test_vmf_overlay_and_simple_mode_gating_block_invalid_submodes(app: QApplica
         assert EditorTool.TEXTURE_PAINT not in act.allowed_tools
 
         rail = win.tool_rail
-        sub = win.map_editor.tool_options_bar.submode_bar
+        bases_drawer = rail.submode_drawers[ToolGroupId.BASES_BUILDINGS]
+        routes_drawer = rail.submode_drawers[ToolGroupId.ROUTES]
         assert rail.group_buttons[ToolGroupId.PAINT_TEX].isEnabled() is False
         assert rail.group_buttons[ToolGroupId.SCULPT].isEnabled() is True
         assert rail.group_buttons[ToolGroupId.ROUTES].isEnabled() is True
@@ -335,18 +412,23 @@ def test_vmf_overlay_and_simple_mode_gating_block_invalid_submodes(app: QApplica
         rail.group_buttons[ToolGroupId.ROUTES].click()
         app.processEvents()
         assert win.map_editor.current_tool is EditorTool.MAIN_ROUTE
-        assert sub.submode_buttons["main_route"].isVisible() and sub.submode_buttons["main_route"].isEnabled()
-        assert sub.submode_buttons["side_route"].isVisible() and sub.submode_buttons["side_route"].isEnabled()
-        assert not sub.submode_buttons["curve_route"].isVisible()
-        assert not sub.submode_buttons["curve_route"].isEnabled()
+        assert routes_drawer.isVisible() is True
+        assert routes_drawer.submode_buttons["main_route"].isVisible()
+        assert routes_drawer.submode_buttons["side_route"].isVisible()
+        assert not routes_drawer.submode_buttons["curve_route"].isVisible()
+        assert not routes_drawer.submode_buttons["curve_route"].isEnabled()
+        # In VMF overlay with no active route drawing, empty bottom tool_options_bar stays hidden!
+        assert win.map_editor.tool_options_bar.isVisible() is False
 
         # Clicking Bases & Buildings falls back deterministically from remembered STRUCTURE -> BE_BASE
         rail.group_buttons[ToolGroupId.BASES_BUILDINGS].click()
         app.processEvents()
         assert win.map_editor.current_tool is EditorTool.BE_BASE
-        assert not sub.submode_buttons["structures"].isVisible()
-        assert not sub.submode_buttons["structures"].isEnabled()
-        assert sub.submode_buttons["build_plot"].isVisible() and sub.submode_buttons["build_plot"].isEnabled()
+        assert bases_drawer.isVisible() is True
+        assert not bases_drawer.submode_buttons["structures"].isVisible()
+        assert not bases_drawer.submode_buttons["structures"].isEnabled()
+        assert bases_drawer.submode_buttons["build_plot"].isVisible()
+        assert win.map_editor.tool_options_bar.isVisible() is False
 
         # Disabled QActions must NOT jump into disallowed tools
         win.map_editor.tool_actions[EditorTool.CURVE_ROUTE].trigger()
@@ -359,7 +441,7 @@ def test_vmf_overlay_and_simple_mode_gating_block_invalid_submodes(app: QApplica
         win.set_expert_mode(True)
         app.processEvents()
         assert rail.group_buttons[ToolGroupId.PAINT_TEX].isEnabled() is False
-        assert not sub.submode_buttons["structures"].isEnabled()
+        assert not bases_drawer.submode_buttons["structures"].isEnabled()
         win.set_expert_mode(False)
         app.processEvents()
 
@@ -373,10 +455,10 @@ def test_vmf_overlay_and_simple_mode_gating_block_invalid_submodes(app: QApplica
         app.processEvents()
         assert rail.group_buttons[ToolGroupId.SCULPT].isEnabled() is False
         assert rail.group_buttons[ToolGroupId.PAINT_TEX].isEnabled() is False
-        assert not sub.submode_buttons["build_plot"].isEnabled()
-        assert not sub.submode_buttons["build_plot"].isVisible()
-        assert sub.submode_buttons["base"].isEnabled() is True
-        assert sub.submode_buttons["resource"].isEnabled() is True
+        assert not bases_drawer.submode_buttons["build_plot"].isEnabled()
+        assert not bases_drawer.submode_buttons["build_plot"].isVisible()
+        assert bases_drawer.submode_buttons["base"].isEnabled() is True
+        assert bases_drawer.submode_buttons["resource"].isEnabled() is True
 
         # Read-only VMF (VMF_WAVE1_CAPABILITIES): only Select & Inspect groups enabled
         win.scene_controller._vmf_backend = VmfOverlaySceneBackend(
@@ -405,13 +487,14 @@ def test_vmf_overlay_and_simple_mode_gating_block_invalid_submodes(app: QApplica
             visible_tools=narrow_visible,
         )
         app.processEvents()
-        # ARTILLERY_RANGE fell back to MEASURE inside INSPECT; hidden groups are both invisible & disabled
+        inspect_drawer = rail.submode_drawers[ToolGroupId.INSPECT]
         assert win.map_editor.current_tool is EditorTool.MEASURE
         assert not rail.group_buttons[ToolGroupId.SCULPT].isVisible()
         assert not rail.group_buttons[ToolGroupId.SCULPT].isEnabled()
         assert rail.group_buttons[ToolGroupId.INSPECT].isVisible()
-        assert not sub.submode_buttons["artillery"].isVisible()
-        assert not sub.submode_buttons["build_check"].isVisible()
+        assert inspect_drawer.isVisible() is True
+        assert not inspect_drawer.submode_buttons["artillery"].isVisible()
+        assert not inspect_drawer.submode_buttons["build_check"].isVisible()
     finally:
         win.project_controller._saved_state = win.project_controller.document_state
         win._confirm_discard_if_dirty = lambda: True
