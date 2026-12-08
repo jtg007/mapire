@@ -157,6 +157,7 @@ AP15A_BOUNDED_MODULES: tuple[str, ...] = (
 
 AP15B_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/tool_groups.py",
+    "ui/tool_rail.py",
     "ui/tool_submode_bar.py",
 )
 

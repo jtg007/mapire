@@ -573,7 +573,7 @@ QToolButton#mapToolRailButton {{
     border: none;
     border-left: 2px solid transparent;
     border-radius: 3px;
-    padding: 4px 7px;
+    padding: 4px 5px 4px 6px;
     color: {TEXT};
     text-align: left;
     font-size: 9pt;
@@ -588,19 +588,38 @@ QToolButton#mapToolRailButton:checked {{
     color: #ffffff;
     font-weight: 600;
 }}
+QToolButton#mapToolRailButton[expandedParent="true"] {{
+    background: transparent;
+    border-left: 2px solid {ACCENT};
+    color: #eef1f6;
+    font-weight: 600;
+}}
+QToolButton#mapToolRailButton[expandedParent="true"]:hover {{
+    background: {SURFACE_HOVER};
+}}
 QToolButton#mapToolRailButton:disabled {{
     color: {TEXT_SUBTLE};
+}}
+QToolButton#toolRailChevron {{
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 0px;
+}}
+QToolButton#toolRailChevron:hover {{
+    background: rgba(255, 255, 255, 0.08);
 }}
 QFrame#toolRailSubDrawer {{
     background: transparent;
     border: none;
     border-left: 1px solid {BORDER};
-    margin-left: 10px;
+    margin-left: 14px;
 }}
 QFrame#toolRailTeamSegment {{
-    background: {BACKGROUND};
-    border: 1px solid {BORDER};
-    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.03);
+    border: none;
+    border-radius: 3px;
+    margin: 1px 0 2px 0;
 }}
 QToolButton#mapToolSubButton {{
     background: transparent;
@@ -625,10 +644,11 @@ QToolButton#mapToolSubButton:disabled {{
 }}
 QToolButton#mapToolTeamButton {{
     background: transparent;
-    border: none;
+    border: 1px solid transparent;
     border-radius: 3px;
-    padding: 1px 5px;
+    padding: 1px 10px;
     color: {TEXT_MUTED};
+    text-align: center;
     font-size: 8pt;
     font-weight: 600;
 }}
@@ -636,12 +656,29 @@ QToolButton#mapToolTeamButton:hover {{
     background: {SURFACE_HOVER};
     color: {TEXT};
 }}
-QToolButton#mapToolTeamButton:checked {{
-    background: {ACCENT_SOFT};
-    color: #ffffff;
+QToolButton#mapToolTeamButton[team="BE"]:checked {{
+    background: rgba(78, 152, 232, 0.22);
+    border-color: rgba(102, 174, 248, 0.45);
+    color: #dbeafe;
+}}
+QToolButton#mapToolTeamButton[team="NF"]:checked {{
+    background: rgba(224, 96, 96, 0.22);
+    border-color: rgba(242, 136, 136, 0.45);
+    color: #fee2e2;
 }}
 QToolButton#mapToolTeamButton:disabled {{
     color: {TEXT_SUBTLE};
+}}
+QFrame#toolRailFlyout {{
+    background: {SURFACE};
+    border: 1px solid {BORDER_STRONG};
+    border-radius: 5px;
+}}
+QLabel#toolRailFlyoutHeader {{
+    color: {TEXT};
+    font-weight: 600;
+    font-size: 8.5pt;
+    padding: 1px 4px;
 }}
 
 /* Unified docked viewport header bar (2D & 3D) */

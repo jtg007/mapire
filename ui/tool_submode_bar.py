@@ -1,15 +1,20 @@
-"""Inline accordion sub-mode and team drawer for grouped left-rail tools (AP 15b).
+"""Vector tool icons, inline left-rail accordion drawer, and collapsed-rail flyout (AP 15b).
 
-Mounted directly beneath each multi-tool group button (``Bases & Buildings``,
-``Routes``, ``Inspect``) inside :class:`~ui.map_overlay.MapToolPalette`.  Only the
-currently active group expands its drawer; all inactive groups stay collapsed.
+Provides:
+- :func:`tool_icon`: crisp 2× oversampled monochrome vector icons for every ``EditorTool``.
+- :func:`chevron_icon`: crisp 1.5 px vector expand/collapse chevron (``›`` / ``⌄``).
+- :class:`ToolRailSubmodeDrawer`: indented inline accordion sub-mode list (+ flat ``[BE | NF]``
+  team switcher for ``Bases & Buildings``) mounted directly below multi-tool group headers.
+- :class:`ToolRailFlyoutPopup`: compact right-side studio flyout opened when clicking a
+  multi-tool tile in the collapsed 48 px icon-only rail mode.
 
 Contains zero ``source.*`` or ``tools.*`` imports and performs zero disk I/O.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QButtonGroup,
     QFrame,
@@ -21,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .branding import BE_BLUE, NF_RED
+from .branding import BE_BLUE, NF_RED, RESOURCE_GREEN
 from .tool_groups import (
     ToolGroupId,
     ToolGroupSpec,
@@ -31,20 +36,183 @@ from .tool_groups import (
     is_tool_available,
     submode_for_tool,
 )
-from .tool_option_icons import paint_swatch_icon, segment_group_frame
+from .tool_option_icons import paint_swatch_icon
 from .tools import EditorTool
+
+_BE = QColor(BE_BLUE)
+_NF = QColor(NF_RED)
+_RESOURCE = QColor(RESOURCE_GREEN)
+_INK = QColor("#cfd4dc")
+_INK_MUTED = QColor("#8e95a3")
+
+
+def tool_icon(tool: EditorTool, size: int = 20) -> QIcon:
+    """Unified 1.5px monochrome vector tool icon with subtle BE/NF/Resource semantic pips."""
+
+    dpr = 2
+    pixmap = QPixmap(size * dpr, size * dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(float(dpr))
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(size / 16.0, size / 16.0)
+
+    stroke = QPen(_INK, 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(stroke)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    if tool is EditorTool.SELECT:
+        arrow = QPolygonF([
+            QPointF(4.2, 2.4),
+            QPointF(4.2, 13.0),
+            QPointF(7.0, 10.2),
+            QPointF(9.1, 13.8),
+            QPointF(10.6, 13.0),
+            QPointF(8.5, 9.5),
+            QPointF(12.2, 9.5),
+        ])
+        painter.drawPolygon(arrow)
+    elif tool in (EditorTool.BE_BASE, EditorTool.NF_BASE):
+        colour = _BE if tool is EditorTool.BE_BASE else _NF
+        diamond = QPolygonF([QPointF(8.0, 2.3), QPointF(13.5, 8.0), QPointF(8.0, 13.7), QPointF(2.5, 8.0)])
+        fill = QColor(colour)
+        fill.setAlpha(48)
+        painter.setBrush(fill)
+        painter.setPen(QPen(colour, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolygon(diamond)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(colour)
+        painter.drawEllipse(QPointF(8.0, 8.0), 2.0, 2.0)
+    elif tool is EditorTool.RESOURCE:
+        fill = QColor(_RESOURCE)
+        fill.setAlpha(38)
+        painter.setBrush(fill)
+        painter.setPen(QPen(_INK, 1.4))
+        painter.drawEllipse(QPointF(8.0, 8.0), 4.8, 4.8)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(_RESOURCE)
+        painter.drawEllipse(QPointF(8.0, 8.0), 2.1, 2.1)
+    elif tool is EditorTool.BUILD_PLOT:
+        painter.setPen(QPen(_INK_MUTED, 1.35, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+        painter.drawRoundedRect(QRectF(2.5, 2.5, 11.0, 11.0), 1.8, 1.8)
+        painter.setPen(stroke)
+        painter.drawRect(QRectF(5.8, 5.8, 4.4, 4.4))
+    elif tool is EditorTool.PROP:
+        painter.drawPolygon(QPolygonF([
+            QPointF(8.0, 2.2), QPointF(12.2, 7.8), QPointF(9.6, 7.8),
+            QPointF(12.8, 11.8), QPointF(3.2, 11.8), QPointF(6.4, 7.8), QPointF(3.8, 7.8),
+        ]))
+        painter.drawLine(QPointF(8.0, 11.8), QPointF(8.0, 14.0))
+    elif tool is EditorTool.STRUCTURE:
+        painter.drawLine(QPointF(2.0, 6.4), QPointF(14.0, 6.4))
+        painter.drawLine(QPointF(2.0, 4.4), QPointF(14.0, 4.4))
+        painter.drawLine(QPointF(4.2, 6.4), QPointF(4.2, 12.8))
+        painter.drawLine(QPointF(11.8, 6.4), QPointF(11.8, 12.8))
+        arch = QPainterPath(QPointF(4.2, 11.8))
+        arch.quadTo(QPointF(8.0, 6.8), QPointF(11.8, 11.8))
+        painter.drawPath(arch)
+    elif tool is EditorTool.MAIN_ROUTE:
+        path = QPainterPath(QPointF(2.4, 12.6))
+        path.cubicTo(QPointF(5.6, 3.2), QPointF(10.4, 13.0), QPointF(13.6, 3.4))
+        painter.setPen(QPen(_INK, 2.1, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawPath(path)
+    elif tool is EditorTool.SIDE_ROUTE:
+        path = QPainterPath(QPointF(2.4, 12.6))
+        path.cubicTo(QPointF(5.6, 3.2), QPointF(10.4, 13.0), QPointF(13.6, 3.4))
+        painter.setPen(QPen(_INK_MUTED, 1.5, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap))
+        painter.drawPath(path)
+    elif tool is EditorTool.CURVE_ROUTE:
+        path = QPainterPath(QPointF(2.6, 12.0))
+        path.cubicTo(QPointF(5.2, 2.8), QPointF(10.6, 13.2), QPointF(13.4, 4.0))
+        painter.drawPath(path)
+        painter.setBrush(QColor("#1c1d20"))
+        painter.setPen(QPen(QColor(BE_BLUE), 1.5))
+        painter.drawEllipse(QPointF(8.0, 8.0), 2.0, 2.0)
+    elif tool is EditorTool.WALKABILITY_ZONE:
+        painter.drawPolygon(QPolygonF([QPointF(2.4, 11.8), QPointF(4.8, 4.2), QPointF(11.4, 4.2), QPointF(13.6, 11.8)]))
+        painter.drawPolyline(QPolygonF([QPointF(5.8, 8.2), QPointF(7.4, 9.8), QPointF(10.6, 6.4)]))
+    elif tool is EditorTool.SCULPT:
+        ridge = QPainterPath(QPointF(2.0, 12.6))
+        ridge.cubicTo(QPointF(4.8, 12.6), QPointF(5.6, 6.8), QPointF(8.0, 6.8))
+        ridge.cubicTo(QPointF(10.4, 6.8), QPointF(11.2, 12.6), QPointF(14.0, 12.6))
+        painter.drawPath(ridge)
+        painter.drawLine(QPointF(8.0, 2.2), QPointF(8.0, 5.4))
+        painter.drawPolyline(QPolygonF([QPointF(6.2, 3.9), QPointF(8.0, 2.2), QPointF(9.8, 3.9)]))
+    elif tool is EditorTool.TEXTURE_PAINT:
+        painter.drawLine(QPointF(3.2, 12.8), QPointF(9.4, 6.6))
+        tip = QPainterPath(QPointF(9.0, 6.2))
+        tip.cubicTo(QPointF(10.8, 3.2), QPointF(13.2, 2.6), QPointF(13.4, 3.4))
+        tip.cubicTo(QPointF(13.8, 5.2), QPointF(11.8, 7.2), QPointF(9.6, 7.0))
+        painter.setBrush(QColor("#e0ad5c"))
+        painter.drawPath(tip)
+    elif tool is EditorTool.MEASURE:
+        painter.drawLine(QPointF(3.0, 13.0), QPointF(13.0, 3.0))
+        painter.setBrush(_INK)
+        painter.drawEllipse(QPointF(3.3, 12.7), 1.5, 1.5)
+        painter.drawEllipse(QPointF(12.7, 3.3), 1.5, 1.5)
+    elif tool is EditorTool.BUILDING_VISUALIZER:
+        painter.setPen(QPen(_INK_MUTED, 1.15, Qt.PenStyle.DashLine))
+        painter.drawRoundedRect(QRectF(2.0, 3.2, 12.0, 9.6), 1.4, 1.4)
+        painter.setPen(stroke)
+        painter.drawRect(QRectF(4.0, 5.2, 8.0, 5.6))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#35d07f"))
+        painter.drawEllipse(QPointF(12.4, 4.0), 1.9, 1.9)
+    elif tool is EditorTool.ARTILLERY_RANGE:
+        painter.setPen(QPen(QColor("#f25c66"), 1.25))
+        painter.drawEllipse(QPointF(8.0, 8.0), 6.1, 6.1)
+        painter.setPen(QPen(QColor("#56a8f5"), 1.25))
+        painter.drawEllipse(QPointF(8.0, 8.0), 3.7, 3.7)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#f59f45"))
+        painter.drawEllipse(QPointF(8.0, 8.0), 1.5, 1.5)
+    elif tool is EditorTool.DELETE:
+        painter.setPen(QPen(_NF, 1.75, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        painter.drawLine(QPointF(4.2, 4.2), QPointF(11.8, 11.8))
+        painter.drawLine(QPointF(11.8, 4.2), QPointF(4.2, 11.8))
+    painter.end()
+    return QIcon(pixmap)
+
+
+def chevron_pixmap(expanded: bool, size: int = 12, *, active: bool = False) -> QPixmap:
+    """Crisp 1.5px vector chevron pointing down (expanded) or right (collapsed)."""
+
+    dpr = 2
+    pixmap = QPixmap(size * dpr, size * dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(float(dpr))
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.scale(size / 12.0, size / 12.0)
+
+    color = QColor("#cfd4dc") if active else QColor("#757c8a")
+    pen = QPen(color, 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    if expanded:
+        painter.drawPolyline(QPolygonF([QPointF(2.8, 4.3), QPointF(6.0, 7.7), QPointF(9.2, 4.3)]))
+    else:
+        painter.drawPolyline(QPolygonF([QPointF(4.4, 2.8), QPointF(7.8, 6.0), QPointF(4.4, 9.2)]))
+    painter.end()
+    return pixmap
 
 
 class ToolRailSubmodeDrawer(QFrame):
-    """Indented inline sub-mode list (+ BE/NF team toggle for Bases & Buildings) inside the left rail."""
+    """Indented inline sub-mode list (+ flat BE/NF team row for Bases & Buildings) in the left rail."""
 
     tool_selected = Signal(object)
     team_changed = Signal(str)
 
-    def __init__(self, spec: ToolGroupSpec, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        spec: ToolGroupSpec,
+        parent: QWidget | None = None,
+        *,
+        in_flyout: bool = False,
+    ) -> None:
         super().__init__(parent)
         self.spec = spec
-        self.setObjectName("toolRailSubDrawer")
+        self._in_flyout = bool(in_flyout)
+        self.setObjectName("toolRailFlyoutBody" if self._in_flyout else "toolRailSubDrawer")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
 
         self._current_tool: EditorTool = spec.default_tool
@@ -54,7 +222,10 @@ class ToolRailSubmodeDrawer(QFrame):
         self._syncing: bool = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 2, 2, 4)
+        if self._in_flyout:
+            layout.setContentsMargins(0, 0, 0, 0)
+        else:
+            layout.setContentsMargins(8, 2, 0, 4)
         layout.setSpacing(2)
 
         self.submode_buttons: dict[str, QToolButton] = {}
@@ -66,43 +237,17 @@ class ToolRailSubmodeDrawer(QFrame):
         self.team_buttons: dict[str, QToolButton] = {}
         self._team_group: QButtonGroup | None = None
 
-        if spec.group_id is ToolGroupId.BASES_BUILDINGS:
-            self.team_frame, team_layout = segment_group_frame(self)
-            self.team_frame.setObjectName("toolRailTeamSegment")
-            team_layout.setContentsMargins(2, 2, 2, 2)
-            team_layout.setSpacing(2)
-            self._team_group = QButtonGroup(self)
-            self._team_group.setExclusive(True)
-            for team_key, swatch_hex, tip in (
-                ("BE", BE_BLUE, "Brenodi Empire (BE) team — switches Starter Base to BE Base (B)."),
-                ("NF", NF_RED, "Northern Faction (NF) team — switches Starter Base to NF Base (N)."),
-            ):
-                tbtn = QToolButton(self.team_frame)
-                tbtn.setObjectName("mapToolTeamButton")
-                tbtn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-                tbtn.setIcon(paint_swatch_icon(swatch_hex, 9))
-                tbtn.setIconSize(QSize(9, 9))
-                tbtn.setText(escape_qt_mnemonic(team_key))
-                tbtn.setToolTip(tip)
-                tbtn.setCheckable(True)
-                tbtn.setFixedHeight(22)
-                tbtn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-                tbtn.clicked.connect(lambda _c=False, tk=team_key: self._on_team_clicked(tk))
-                self._team_group.addButton(tbtn)
-                team_layout.addWidget(tbtn, 1)
-                self.team_buttons[team_key] = tbtn
-            self.team_buttons["BE"].setChecked(True)
-            layout.addWidget(self.team_frame)
-
         for sub in spec.submodes:
             btn = QToolButton(self)
             btn.setObjectName("mapToolSubButton")
-            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-            btn.setText(escape_qt_mnemonic(sub.label))
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            btn.setIcon(tool_icon(sub.tools[0], 14))
+            btn.setIconSize(QSize(14, 14))
+            btn.setText(f" {escape_qt_mnemonic(sub.label)}")
             btn.setAccessibleName(sub.label)
-            btn.setToolTip(f"<b>{sub.label}</b> ({sub.shortcut})<br>{sub.tooltip}")
+            btn.setToolTip(f"<b>{sub.label.replace('&', '&amp;')}</b> ({sub.shortcut})<br>{sub.tooltip}")
             btn.setCheckable(True)
-            btn.setFixedHeight(24)
+            btn.setFixedHeight(25)
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             btn.clicked.connect(lambda _c=False, mode_id=sub.mode_id: self._on_submode_clicked(mode_id))
 
@@ -121,7 +266,44 @@ class ToolRailSubmodeDrawer(QFrame):
             self.submode_buttons[sub.mode_id] = btn
             self._submode_specs[sub.mode_id] = sub
 
-        self.setVisible(False)
+            # Place the flat [BE | NF] team bar right underneath Base (touches both Base & Structures)
+            if spec.group_id is ToolGroupId.BASES_BUILDINGS and sub.mode_id == "base":
+                self._build_team_row(layout)
+
+        if not self._in_flyout:
+            self.setVisible(False)
+
+    def _build_team_row(self, parent_layout: QVBoxLayout) -> None:
+        self.team_frame = QFrame(self)
+        self.team_frame.setObjectName("toolRailTeamSegment")
+        self.team_frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        team_layout = QHBoxLayout(self.team_frame)
+        team_layout.setContentsMargins(2, 2, 2, 2)
+        team_layout.setSpacing(3)
+
+        self._team_group = QButtonGroup(self)
+        self._team_group.setExclusive(True)
+        for team_key, swatch_hex, tip in (
+            ("BE", BE_BLUE, "Brenodi Empire (BE) team — switches Starter Base to BE Base (B)."),
+            ("NF", NF_RED, "Northern Faction (NF) team — switches Starter Base to NF Base (N)."),
+        ):
+            tbtn = QToolButton(self.team_frame)
+            tbtn.setObjectName("mapToolTeamButton")
+            tbtn.setProperty("team", team_key)
+            tbtn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            tbtn.setIcon(paint_swatch_icon(swatch_hex, 8))
+            tbtn.setIconSize(QSize(8, 8))
+            tbtn.setText(f" {escape_qt_mnemonic(team_key)}")
+            tbtn.setToolTip(tip)
+            tbtn.setCheckable(True)
+            tbtn.setFixedHeight(21)
+            tbtn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            tbtn.clicked.connect(lambda _c=False, tk=team_key: self._on_team_clicked(tk))
+            self._team_group.addButton(tbtn)
+            team_layout.addWidget(tbtn, 1)
+            self.team_buttons[team_key] = tbtn
+        self.team_buttons["BE"].setChecked(True)
+        parent_layout.addWidget(self.team_frame)
 
     # ------------------------------------------------------------ Accessors & gating
 
@@ -137,6 +319,9 @@ class ToolRailSubmodeDrawer(QFrame):
             was = btn.blockSignals(True)
             btn.setChecked(True)
             btn.blockSignals(was)
+        base_btn = self.submode_buttons.get("base")
+        if base_btn is not None:
+            base_btn.setIcon(tool_icon(EditorTool.NF_BASE if normalized == "NF" else EditorTool.BE_BASE, 14))
 
     def set_allowed_tools(
         self,
@@ -164,8 +349,23 @@ class ToolRailSubmodeDrawer(QFrame):
             return is_tool_available(tool, self._allowed_tools, self._visible_tools)
         return bool(self.submode_buttons[sub.mode_id].isEnabled())
 
+    def clear_selection(self) -> None:
+        """Uncheck all sub-mode rows and hide the team bar when another group is active."""
+        self._syncing = True
+        try:
+            self._button_group.setExclusive(False)
+            for btn in self.submode_buttons.values():
+                was = btn.blockSignals(True)
+                btn.setChecked(False)
+                btn.blockSignals(was)
+            self._button_group.setExclusive(True)
+            if self.team_frame is not None:
+                self.team_frame.setVisible(False)
+        finally:
+            self._syncing = False
+
     def sync_for_tool(self, tool: EditorTool) -> None:
-        """Synchronize checked sub-mode and BE/NF team toggle without signal loops."""
+        """Synchronize checked sub-mode, Base icon tint, and BE/NF toggle without signal loops."""
         self._syncing = True
         try:
             self._current_tool = tool
@@ -175,6 +375,12 @@ class ToolRailSubmodeDrawer(QFrame):
                 self._active_team = "NF"
 
             self._apply_button_availability()
+
+            base_btn = self.submode_buttons.get("base")
+            if base_btn is not None:
+                base_btn.setIcon(
+                    tool_icon(EditorTool.NF_BASE if self._active_team == "NF" else EditorTool.BE_BASE, 14)
+                )
 
             active_sub = submode_for_tool(tool)
             if active_sub is not None and active_sub.mode_id in self.submode_buttons:
@@ -252,7 +458,7 @@ class ToolRailSubmodeDrawer(QFrame):
         if self._syncing:
             return
         normalized = "NF" if str(team).strip().upper() == "NF" else "BE"
-        self._active_team = normalized
+        self.set_active_team(normalized)
         self.team_changed.emit(normalized)
         if self._current_tool in (EditorTool.BE_BASE, EditorTool.NF_BASE):
             target = EditorTool.NF_BASE if normalized == "NF" else EditorTool.BE_BASE
@@ -260,4 +466,47 @@ class ToolRailSubmodeDrawer(QFrame):
                 self.tool_selected.emit(target)
 
 
-__all__ = ["ToolRailSubmodeDrawer"]
+class ToolRailFlyoutPopup(QFrame):
+    """Compact studio flyout opened beside a multi-tool tile in collapsed 48px icon-rail mode."""
+
+    tool_selected = Signal(object)
+    team_changed = Signal(str)
+
+    def __init__(self, spec: ToolGroupSpec, parent: QWidget | None = None) -> None:
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.spec = spec
+        self.setObjectName("toolRailFlyout")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setMinimumWidth(164)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.setSpacing(4)
+
+        header = QLabel(spec.label, self)
+        header.setObjectName("toolRailFlyoutHeader")
+        header.setTextFormat(Qt.TextFormat.PlainText)
+        layout.addWidget(header)
+
+        sep = QFrame(self)
+        sep.setObjectName("mapOverlaySeparator")
+        sep.setFixedHeight(1)
+        layout.addWidget(sep)
+
+        self.drawer = ToolRailSubmodeDrawer(spec, self, in_flyout=True)
+        self.drawer.setVisible(True)
+        self.drawer.tool_selected.connect(self._on_tool_picked)
+        self.drawer.team_changed.connect(self.team_changed)
+        layout.addWidget(self.drawer)
+
+    def _on_tool_picked(self, tool: EditorTool) -> None:
+        self.tool_selected.emit(tool)
+        self.hide()
+
+
+__all__ = [
+    "ToolRailFlyoutPopup",
+    "ToolRailSubmodeDrawer",
+    "chevron_pixmap",
+    "tool_icon",
+]
