@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import math
 from typing import Any
 
@@ -9,7 +10,7 @@ import numpy as np
 
 from ..build_plots import resource_barracks_pads
 from ..errors import TerrainGenerationError
-from ..layout import EndpointKind, Faction, Point2D, Route, Route
+from ..layout import Base, EndpointKind, Faction, Point2D, Route, RouteEndpoint
 from ..project_state import ProjectState
 from ..terrain_settings import ACTIVE_LANDSCAPE_STYLES, LAYOUT_SHAPED_STYLES, TerrainStyle, WalkabilityMode
 from ..validation import ensure_valid
@@ -137,6 +138,25 @@ def endpoint_points(state: ProjectState) -> dict[tuple[EndpointKind, str], Point
     return points
 
 
+def _is_base_route_connected(state: ProjectState, base: Base, style_routes: Sequence[Route]) -> bool:
+    """Return True when ``base`` is connected to any route explicitly or via legacy unanchored endpoints."""
+
+    del style_routes
+    target_ep = RouteEndpoint.base(base.faction)
+    for route in state.routes:
+        if route.start_endpoint == target_ep or route.end_endpoint == target_ep:
+            return True
+        if route.start_endpoint is None and route.end_endpoint is None and route.points:
+            first = route.points[0]
+            last = route.points[-1]
+            if (
+                math.hypot(float(first.x) - float(base.x), float(first.y) - float(base.y)) <= 1.0
+                or math.hypot(float(last.x) - float(base.x), float(last.y) - float(base.y)) <= 1.0
+            ):
+                return True
+    return False
+
+
 def generate_terrain(
     state: ProjectState,
     *,
@@ -181,6 +201,15 @@ def generate_terrain(
     has_other_layout = bool(network_routes or state.bases or state.resources or state.junctions or state.build_plots)
     style_routes = network_routes if (free_routes and has_other_layout) else state.routes
 
+    ordered_bases = state.bases
+    base_auto_flags = tuple(bool(b.auto_height) for b in ordered_bases)
+    base_connected_flags = tuple(_is_base_route_connected(state, b, style_routes) for b in ordered_bases)
+    base_isolated_auto_by_faction = {
+        b.faction: (auto and not conn)
+        for b, auto, conn in zip(ordered_bases, base_auto_flags, base_connected_flags)
+    }
+    base_index_by_faction = {b.faction: idx for idx, b in enumerate(ordered_bases)}
+
     ep_heights: dict[tuple[EndpointKind, str], float] = {}
     ep_radii: dict[tuple[EndpointKind, str], float] = {}
     base_r_val = float(settings.base_pad_radius_hu) if settings.base_pad_radius_hu is not None else 0.0
@@ -205,16 +234,23 @@ def generate_terrain(
         ep_radii[(EndpointKind.JUNCTION, junction.junction_id)] = (
             float(junction.radius) if junction.radius is not None else float(settings.junction_basin_radius_hu)
         )
-    has_custom_node_heights = any(abs(h) > 1e-6 for h in ep_heights.values())
+    has_custom_node_heights = any(
+        abs(h) > 1e-6
+        for key, h in ep_heights.items()
+        if not (
+            key[0] is EndpointKind.BASE
+            and base_isolated_auto_by_faction.get(Faction(key[1]), False)
+        )
+    )
 
-    def _plot_inherited_height(plot) -> float:
+    def _plot_nearest_base(plot) -> Base | None:
         base_reach = max(base_r_val, 1280.0)
         candidates = (
             (state.be_base,)
             if plot.faction is Faction.BE
             else ((state.nf_base,) if plot.faction is Faction.NF else (state.be_base, state.nf_base))
         )
-        nearest_h = 0.0
+        nearest_base: Base | None = None
         nearest_d = float("inf")
         for base in candidates:
             if base is None:
@@ -222,17 +258,23 @@ def generate_terrain(
             d = math.hypot(float(plot.x) - float(base.x), float(plot.y) - float(base.y))
             if d <= base_reach + float(plot.radius_hu) and d < nearest_d:
                 nearest_d = d
-                nearest_h = float(base.base_height)
-        return nearest_h
+                nearest_base = base
+        return nearest_base
+
+    def _plot_inherited_height(plot) -> float:
+        nearest = _plot_nearest_base(plot)
+        return float(nearest.base_height) if nearest is not None else 0.0
+
+    def _plot_base_index(plot) -> int | None:
+        nearest = _plot_nearest_base(plot)
+        return base_index_by_faction[nearest.faction] if nearest is not None else None
 
     layout_kwargs = dict(
-        base_points=tuple(
-            Point2D(base.x, base.y) for base in (state.be_base, state.nf_base) if base is not None
-        ),
+        base_points=tuple(Point2D(base.x, base.y) for base in ordered_bases),
         base_pad_radius_hu=settings.base_pad_radius_hu,
-        base_heights=tuple(
-            float(base.base_height) for base in (state.be_base, state.nf_base) if base is not None
-        ),
+        base_heights=tuple(float(base.base_height) for base in ordered_bases),
+        base_auto_flags=base_auto_flags,
+        base_connected_flags=base_connected_flags,
         resource_points=tuple(Point2D(resource.x, resource.y) for resource in state.resources),
         resource_pad_radius_hu=settings.resource_pad_radius_hu,
         resource_heights=tuple(float(resource.base_height) for resource in state.resources),
@@ -244,10 +286,15 @@ def generate_terrain(
             *tuple(_plot_inherited_height(plot) for plot in state.build_plots),
             *barracks_heights,
         ),
+        plot_base_indices=(
+            *tuple(_plot_base_index(plot) for plot in state.build_plots),
+            *((None,) * len(barracks_pads)),
+        ),
         junction_points=tuple(Point2D(junction.x, junction.y) for junction in state.junctions),
         junction_radii_hu=tuple(junction.radius for junction in state.junctions),
         junction_heights=tuple(float(junction.base_height) for junction in state.junctions),
         endpoint_heights=ep_heights,
+        symmetry_mode=state.symmetry_mode,
     )
     if settings.style is TerrainStyle.FLAT:
         values = generate_flat(settings, resolved_sampling)

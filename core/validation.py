@@ -107,6 +107,8 @@ def _validate_base(value: object, expected_faction: Faction, path: str, issues: 
         issues.append(ValidationIssue("non_finite_coordinate", f"{path}.y", "expected a finite number"))
     if not _is_finite_number(value.base_height):
         issues.append(ValidationIssue("invalid_height", f"{path}.base_height", "expected a finite number"))
+    if not isinstance(value.auto_height, bool):
+        issues.append(ValidationIssue("invalid_type", f"{path}.auto_height", "expected a boolean"))
 
 
 def _validate_resources(resources: object, issues: list[ValidationIssue]) -> set[str]:

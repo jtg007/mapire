@@ -146,17 +146,18 @@ def _fix_symmetry_single(
                 )
             else:
                 src_bh = float(source_base.base_height)
+                src_auto = bool(source_base.auto_height)
                 if source_faction is Faction.BE:
-                    new_be = Base(Faction.BE, p_src.x, p_src.y, base_height=src_bh)
-                    new_nf = Base(Faction.NF, p_dst.x, p_dst.y, base_height=src_bh)
+                    new_be = Base(Faction.BE, p_src.x, p_src.y, base_height=src_bh, auto_height=src_auto)
+                    new_nf = Base(Faction.NF, p_dst.x, p_dst.y, base_height=src_bh, auto_height=src_auto)
                     if state.nf_base is None:
                         bases_added += 1
                     elif _dist(Point2D(state.nf_base.x, state.nf_base.y), p_dst) > _SYMMETRY_TOL_HU:
                         bases_adjusted += 1
                         track_shift(Point2D(state.nf_base.x, state.nf_base.y), p_dst)
                 else:
-                    new_nf = Base(Faction.NF, p_src.x, p_src.y, base_height=src_bh)
-                    new_be = Base(Faction.BE, p_dst.x, p_dst.y, base_height=src_bh)
+                    new_nf = Base(Faction.NF, p_src.x, p_src.y, base_height=src_bh, auto_height=src_auto)
+                    new_be = Base(Faction.BE, p_dst.x, p_dst.y, base_height=src_bh, auto_height=src_auto)
                     if state.be_base is None:
                         bases_added += 1
                     elif _dist(Point2D(state.be_base.x, state.be_base.y), p_dst) > _SYMMETRY_TOL_HU:
@@ -185,15 +186,17 @@ def _fix_symmetry_single(
                     bases_adjusted += 1
                     track_shift(p_nf, avg_nf)
                 avg_bh = 0.5 * (float(state.be_base.base_height) + float(state.nf_base.base_height))
-                new_be = Base(Faction.BE, avg_be.x, avg_be.y, base_height=avg_bh)
-                new_nf = Base(Faction.NF, avg_nf.x, avg_nf.y, base_height=avg_bh)
+                both_auto = bool(state.be_base.auto_height and state.nf_base.auto_height)
+                new_be = Base(Faction.BE, avg_be.x, avg_be.y, base_height=avg_bh, auto_height=both_auto)
+                new_nf = Base(Faction.NF, avg_nf.x, avg_nf.y, base_height=avg_bh, auto_height=both_auto)
         elif state.be_base is not None:
             p_be = clamp_symmetric(Point2D(state.be_base.x, state.be_base.y), half_w, half_h)
             p_nf = clamp_symmetric(transform_point(p_be, mode), half_w, half_h)
             if _dist(p_be, p_nf) >= _MIN_BASE_SEPARATION_HU:
                 be_bh = float(state.be_base.base_height)
-                new_be = Base(Faction.BE, p_be.x, p_be.y, base_height=be_bh)
-                new_nf = Base(Faction.NF, p_nf.x, p_nf.y, base_height=be_bh)
+                be_auto = bool(state.be_base.auto_height)
+                new_be = Base(Faction.BE, p_be.x, p_be.y, base_height=be_bh, auto_height=be_auto)
+                new_nf = Base(Faction.NF, p_nf.x, p_nf.y, base_height=be_bh, auto_height=be_auto)
                 bases_added = 1
             else:
                 warnings.append("BE base sits on the symmetry axis — could not mirror NF base without overlap.")
@@ -202,8 +205,9 @@ def _fix_symmetry_single(
             p_be = clamp_symmetric(transform_point(p_nf, mode), half_w, half_h)
             if _dist(p_be, p_nf) >= _MIN_BASE_SEPARATION_HU:
                 nf_bh = float(state.nf_base.base_height)
-                new_be = Base(Faction.BE, p_be.x, p_be.y, base_height=nf_bh)
-                new_nf = Base(Faction.NF, p_nf.x, p_nf.y, base_height=nf_bh)
+                nf_auto = bool(state.nf_base.auto_height)
+                new_be = Base(Faction.BE, p_be.x, p_be.y, base_height=nf_bh, auto_height=nf_auto)
+                new_nf = Base(Faction.NF, p_nf.x, p_nf.y, base_height=nf_bh, auto_height=nf_auto)
                 bases_added = 1
             else:
                 warnings.append("NF base sits on the symmetry axis — could not mirror BE base without overlap.")

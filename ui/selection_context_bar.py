@@ -233,7 +233,7 @@ def describe_unified_selection_context(
         faction = Faction.BE if sel_tuple[0].object_id == Faction.BE.value else Faction.NF
         return SelectionContextInfo(
             label=f"{faction.value} Base", accent=BE_BLUE if faction is Faction.BE else NF_RED,
-            deletable_count=0, can_delete=False, can_duplicate=False, can_mirror=True,
+            deletable_count=1, can_delete=True, can_duplicate=False, can_mirror=True,
             can_focus=focus_target is not None, focus_target=focus_target,
         )
 
@@ -248,7 +248,9 @@ def describe_unified_selection_context(
             pass
     return SelectionContextInfo(
         label=label, accent=accent or BE_BLUE, deletable_count=count,
-        can_delete=can_del, can_duplicate=can_del, can_mirror=bool(label),
+        can_delete=can_del,
+        can_duplicate=can_del and any(s.kind is not SelectionKind.BASE for s in sel_tuple),
+        can_mirror=bool(label),
         can_focus=focus_target is not None, focus_target=focus_target,
     )
 

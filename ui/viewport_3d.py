@@ -233,6 +233,7 @@ from .map_overlay import (
     terrain_shade_rgb,
 )
 from .selection_context_bar import describe_unified_selection_context, node_ramp_warning
+from .tool_option_icons import format_delete_attached_routes_prompt, selection_display_label
 from .mesh_3d import (
     ColoredMesh,
     HorizonTerrainMesh,
@@ -3900,7 +3901,10 @@ class _GLCanvas3D(QWidget):
         if key == Qt.Key.Key_Backspace:
             parent = self.parentWidget()
             if isinstance(parent, TerrainViewport3D):
-                parent._pop_route_point()
+                if parent._route_drawing or parent._route_points:
+                    parent._pop_route_point()
+                elif not parent._playtest.active:
+                    parent._delete_selected_3d()
             return
         if key == Qt.Key.Key_BracketLeft:
             parent = self.parentWidget()
@@ -5187,20 +5191,14 @@ class TerrainViewport3D(QWidget):
     def _delete_selection_with_confirmation_3d(self, sel: Selection) -> bool:
         sym = self.symmetry_mode
         attached = self.controller.attached_routes_for_selection(sel, symmetry_mode=sym)
-        cascade = False
+        cascade, label = False, selection_display_label(sel)
         if attached:
             from PySide6.QtWidgets import QMessageBox
 
-            kind_label = "resource" if sel.kind is SelectionKind.RESOURCE else "junction"
-            count = len(attached)
-            plural = "s" if count != 1 else ""
-            sym_note = " (including symmetric counterpart)" if sym is not SymmetryMode.OFF else ""
+            has_sym = bool(self.controller._symmetric_partner_ids(sel, sym))
+            title, body = format_delete_attached_routes_prompt(sel, len(attached), include_symmetric=has_sym)
             answer = QMessageBox.question(
-                self,
-                f"Delete {kind_label} with attached routes?",
-                f"{sel.object_id}{sym_note} has {count} attached route{plural}.\n"
-                f"Delete the {kind_label} together with its attached route{plural}?\n\n"
-                "(You can undo this with Ctrl+Z.)",
+                self, title, body,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )
@@ -5208,16 +5206,12 @@ class TerrainViewport3D(QWidget):
                 self._emit_status("Deletion cancelled.")
                 return False
             cascade = True
-        if not self._try(
-            lambda: self.controller.delete_selection(sel, cascade_routes=cascade, symmetry_mode=sym)
-        ):
+        if not self._try(lambda: self.controller.delete_selection(sel, cascade_routes=cascade, symmetry_mode=sym)):
             return False
         if cascade:
-            count = len(attached)
-            plural = "s" if count != 1 else ""
-            self._emit_status(f"Deleted {sel.object_id} and {count} attached route{plural} in 3D. Ctrl+Z undoes.")
+            plural = "s" if len(attached) != 1 else ""
+            self._emit_status(f"Deleted {label} and {len(attached)} attached route{plural} in 3D. Ctrl+Z undoes.")
         else:
-            label = "prop" if sel.kind is SelectionKind.PROP else sel.object_id
             self._emit_status(f"Deleted {label} in 3D. Ctrl+Z undoes.")
         return True
 
@@ -5230,7 +5224,7 @@ class TerrainViewport3D(QWidget):
             self.vmf_object_delete_requested.emit(self.canvas._selected_scene_object_id)
             return
         if len(self._multi_selection) > 1:
-            group = tuple(s for s in self._multi_selection if s.kind is not SelectionKind.BASE)
+            group = tuple(self._multi_selection)
             if not group:
                 return
             sym = self.symmetry_mode
@@ -7401,7 +7395,7 @@ class TerrainViewport3D(QWidget):
         target_txt = ""
         if self._hover_selection is not None:
             verb = "Click to delete" if self.current_tool is EditorTool.DELETE else "Hover"
-            label = "Prop" if self._hover_selection.kind is SelectionKind.PROP else self._hover_selection.object_id
+            label = "Prop" if self._hover_selection.kind is SelectionKind.PROP else selection_display_label(self._hover_selection)
             target_txt = f"{verb}: {label}  ·  "
         self.cursor_hud.show_text(
             f"{target_txt}3D  X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{zone_txt}"

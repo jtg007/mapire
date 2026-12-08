@@ -2437,6 +2437,8 @@ def _bowl_cover(state, field, placed, free, claim, rng, *, fp_ctx=None, slope=No
         return True
 
     base = state.be_base
+    if base is None:
+        return
     candidates = []
     for radius in BOWL_RING_RADII_HU:
         for step in range(24):

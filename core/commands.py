@@ -768,33 +768,86 @@ class SetBase:
 
 
 @dataclass(frozen=True)
-class UpdateBase:
-    """Update elevation (``base_height``) of one configured faction base."""
+class RemoveBase(Command):
+    """Remove one faction base (rejecting in-use bases unless ``cascade_routes=True``).
+
+    When ``cascade_routes=True``, attached routes are removed atomically in the
+    same command so a single undo restores both the base and its routes.
+    """
 
     faction: Faction
-    base_height: float | None = None
+    cascade_routes: bool = False
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
         if self.faction is Faction.BE:
             if state.be_base is None:
                 raise _missing("base", "be_base")
-            updated = replace(
-                state.be_base,
-                base_height=state.be_base.base_height if self.base_height is None else self.base_height,
-            )
-            return _replace_valid(state, be_base=updated)
-        if self.faction is Faction.NF:
+            field_name = "be_base"
+        elif self.faction is Faction.NF:
             if state.nf_base is None:
                 raise _missing("base", "nf_base")
-            updated = replace(
-                state.nf_base,
-                base_height=state.nf_base.base_height if self.base_height is None else self.base_height,
+            field_name = "nf_base"
+        else:
+            raise StateValidationError(
+                (ValidationIssue("invalid_enum", "faction", "unsupported faction"),)
             )
-            return _replace_valid(state, nf_base=updated)
-        raise StateValidationError(
-            (ValidationIssue("invalid_enum", "faction", "unsupported faction"),)
+        endpoint = RouteEndpoint.base(self.faction)
+        if not self.cascade_routes:
+            for route in state.routes:
+                if route.start_endpoint == endpoint or route.end_endpoint == endpoint:
+                    raise StateValidationError(
+                        (
+                            ValidationIssue(
+                                "base_in_use",
+                                field_name,
+                                f"base {self.faction.value} is referenced by route {route.route_id}",
+                            ),
+                        )
+                    )
+        routes = (
+            tuple(
+                route
+                for route in state.routes
+                if route.start_endpoint != endpoint and route.end_endpoint != endpoint
+            )
+            if self.cascade_routes
+            else state.routes
         )
+        return _replace_valid(state, **{field_name: None, "routes": routes})
+
+
+@dataclass(frozen=True)
+class UpdateBase:
+    """Update elevation (``base_height``) and/or ``auto_height`` of one configured faction base."""
+
+    faction: Faction
+    base_height: float | None = None
+    auto_height: bool | None = None
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if self.faction is Faction.BE:
+            existing = state.be_base
+            if existing is None:
+                raise _missing("base", "be_base")
+            field_name = "be_base"
+        elif self.faction is Faction.NF:
+            existing = state.nf_base
+            if existing is None:
+                raise _missing("base", "nf_base")
+            field_name = "nf_base"
+        else:
+            raise StateValidationError(
+                (ValidationIssue("invalid_enum", "faction", "unsupported faction"),)
+            )
+        changes: dict[str, object] = {}
+        if self.base_height is not None:
+            changes["base_height"] = self.base_height
+        if self.auto_height is not None and hasattr(existing, "auto_height"):
+            changes["auto_height"] = self.auto_height
+        updated = replace(existing, **changes) if changes else existing
+        return _replace_valid(state, **{field_name: updated})
 
 
 @dataclass(frozen=True)

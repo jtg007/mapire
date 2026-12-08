@@ -134,6 +134,7 @@ from .map_overlay import (
     terrain_shade_rgb,
 )
 from .selection_context_bar import describe_unified_selection_context, node_ramp_warning
+from .tool_option_icons import format_delete_attached_routes_prompt, selection_display_label
 from .project_controller import ProjectController
 from .tools import EditorTool, Selection, SelectionKind
 from .transforms import ScreenPoint, WorldScreenTransform
@@ -1664,7 +1665,7 @@ class MapEditor(QWidget):
                 bool(astate.pinned_origins),
             )
         if tool is EditorTool.DELETE:
-            return (tool, "<b>Click any resource, build plot, prop, junction or route</b> to delete it · <b>Ctrl+Z</b> undoes", False)
+            return (tool, "<b>Click any base, resource, build plot, prop, junction or route</b> to delete it · <b>Ctrl+Z</b> undoes", False)
         return (tool, TOOL_INFO[tool][2], gesture)
 
     def commit_active_sculpt(self) -> None:
@@ -4457,8 +4458,7 @@ class MapEditor(QWidget):
             return ("Click: Pin/unpin Artillery range rings", QColor("#f59f45"))
         if tool is EditorTool.DELETE:
             if self._hover_selection is not None:
-                label = "prop" if self._hover_selection.kind is SelectionKind.PROP else self._hover_selection.object_id
-                return (f"Click: Delete {label}", QColor("#ff5c5c"))
+                return (f"Click: Delete {selection_display_label(self._hover_selection)}", QColor("#ff5c5c"))
             return ("Hover an object to delete", muted)
         return None
 
@@ -5530,19 +5530,18 @@ class MapEditor(QWidget):
         sym = self.symmetry_mode
         attached = self.controller.attached_routes_for_selection(selection, symmetry_mode=sym)
         cascade = False
+        label = selection_display_label(selection)
         if attached:
             from PySide6.QtWidgets import QMessageBox
 
-            kind_label = "resource" if selection.kind is SelectionKind.RESOURCE else "junction"
-            count = len(attached)
-            plural = "s" if count != 1 else ""
-            sym_note = " (including symmetric counterpart)" if sym is not SymmetryMode.OFF else ""
+            has_sym_partner = bool(self.controller._symmetric_partner_ids(selection, sym))
+            title, body = format_delete_attached_routes_prompt(
+                selection, len(attached), include_symmetric=has_sym_partner
+            )
             answer = QMessageBox.question(
                 self,
-                f"Delete {kind_label} with attached routes?",
-                f"{selection.object_id}{sym_note} has {count} attached route{plural}.\n"
-                f"Delete the {kind_label} together with its attached route{plural}?\n\n"
-                "(You can undo this with Ctrl+Z.)",
+                title,
+                body,
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
                 QMessageBox.StandardButton.Cancel,
             )
@@ -5557,7 +5556,7 @@ class MapEditor(QWidget):
         if cascade:
             count = len(attached)
             plural = "s" if count != 1 else ""
-            self.message.emit(f"Deleted {selection.object_id} and {count} attached route{plural}. Ctrl+Z undoes.")
+            self.message.emit(f"Deleted {label} and {count} attached route{plural}. Ctrl+Z undoes.")
         return True
 
     def _delete_selection(self) -> None:
@@ -5566,7 +5565,7 @@ class MapEditor(QWidget):
                 self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
             return
         if len(self._multi_selection) > 1:
-            group = tuple(s for s in self._multi_selection if s.kind is not SelectionKind.BASE)
+            group = tuple(self._multi_selection)
             if not group:
                 return
             sym = self.symmetry_mode

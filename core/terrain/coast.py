@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from ..layout import EndpointKind, Point2D, Route
+from ..layout import EndpointKind, Point2D, Route, SymmetryMode
 from ..terrain_settings import TerrainSettings
+from .geology import harmonic_embed_pads, resolve_adaptive_base_heights
 from .heightfield import GridSampling
 from .noise import smooth_value_noise
 from .primitives import (
@@ -70,15 +71,19 @@ def generate_coast(
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
     base_heights: tuple[float, ...] = (),
+    base_auto_flags: tuple[bool, ...] = (),
+    base_connected_flags: tuple[bool, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
     resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
     plot_heights: tuple[float, ...] = (),
+    plot_base_indices: tuple[int | None, ...] = (),
     junction_points: tuple[Point2D, ...] = (),
     junction_radii_hu: tuple[float | None, ...] = (),
     junction_heights: tuple[float, ...] = (),
     endpoint_heights: dict[tuple[EndpointKind, str], float] | None = None,
+    symmetry_mode: SymmetryMode = SymmetryMode.OFF,
 ) -> tuple[np.ndarray, np.ndarray, float, tuple[str, ...]]:
     """Generate ``(heights, intent_mask, water_level_hu, open_water_edges)`` for the Coast landscape."""
 
@@ -210,27 +215,85 @@ def generate_coast(
     # Level protected pads (bases, resources, build plots, junction basins) strictly dry above water
     # using organic non-circular coastal terraces.
     pad_stamps: list[tuple[Point2D, float, float]] = []
+    pad_reach_scales: list[float] = []
     pad_union = np.zeros_like(heights)
+    eff_wl = float(settings.water_level_hu) if settings.water_level_hu is not None else COAST_WATER_LEVEL_HU
+
     def _sample_grid_z(pt: Point2D) -> float:
         gx = int(round(np.clip((pt.x + half_x) / max(world_width_hu, 1.0) * (sampling.grid_width - 1), 0, sampling.grid_width - 1)))
         gy = int(round(np.clip((pt.y + half_y) / max(world_height_hu, 1.0) * (sampling.grid_height - 1), 0, sampling.grid_height - 1)))
         return float(heights[gy, gx])
 
     resolved_base_h = tuple(float(base_heights[i]) if i < len(base_heights) else 0.0 for i in range(len(base_points)))
+    resolved_base_auto = tuple(
+        bool(base_auto_flags[idx]) if idx < len(base_auto_flags) else True
+        for idx in range(len(base_points))
+    )
+    resolved_base_connected = tuple(
+        bool(base_connected_flags[idx]) if idx < len(base_connected_flags) else True
+        for idx in range(len(base_points))
+    )
+    base_is_isolated_auto = tuple(
+        auto and not conn for auto, conn in zip(resolved_base_auto, resolved_base_connected)
+    )
+    has_isolated_auto_bases = any(base_is_isolated_auto)
+    resolved_plot_base_indices = tuple(
+        plot_base_indices[idx] if idx < len(plot_base_indices) else None
+        for idx in range(len(plot_pads))
+    )
+    plot_is_isolated_auto = tuple(
+        (b_idx is not None and 0 <= b_idx < len(base_is_isolated_auto) and base_is_isolated_auto[b_idx])
+        for b_idx in resolved_plot_base_indices
+    )
+    adaptive_base_targets: tuple[float, ...] = ()
     if base_pad_radius_hu is not None and base_points:
         r = float(base_pad_radius_hu)
-        # Keep symmetric base elevations so neither team starts higher/lower than the other.
-        base_z = max(
-            COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU,
-            float(np.median([_sample_grid_z(pt) for pt in base_points])),
-        )
-        base_z = min(base_z, COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU + 0.25 * relief_scale)
-        for pt, bh in zip(base_points, resolved_base_h):
-            target_z = base_z + bh
-            if bh < 0.0:
-                target_z = max(COAST_WATER_LEVEL_HU + 28.0, target_z)
-            pad_stamps.append((pt, r, target_z))
-            pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
+        if not has_isolated_auto_bases and all(resolved_base_connected):
+            # Keep symmetric base elevations so neither team starts higher/lower than the other.
+            base_z = max(
+                COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU,
+                float(np.median([_sample_grid_z(pt) for pt in base_points])),
+            )
+            base_z = min(base_z, COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU + 0.25 * relief_scale)
+            for pt, bh in zip(base_points, resolved_base_h):
+                target_z = base_z + bh
+                if bh < 0.0:
+                    target_z = max(COAST_WATER_LEVEL_HU + 28.0, target_z)
+                pad_stamps.append((pt, r, target_z))
+                pad_reach_scales.append(1.65)
+                pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
+        else:
+            adaptive_base_targets = resolve_adaptive_base_heights(
+                heights,
+                world_width_hu,
+                world_height_hu,
+                base_points,
+                resolved_base_h,
+                resolved_base_auto,
+                resolved_base_connected,
+                default_floor_z_hu=eff_wl + COAST_BASE_CLEARANCE_HU,
+                symmetry_mode=symmetry_mode,
+                min_auto_z_hu=eff_wl + COAST_BASE_CLEARANCE_HU,
+                min_manual_z_hu=eff_wl + 28.0,
+            )
+            conn_pts = [pt for pt, conn in zip(base_points, resolved_base_connected) if conn]
+            conn_base_z = 0.0
+            if conn_pts:
+                conn_base_z = max(
+                    COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU,
+                    float(np.median([_sample_grid_z(pt) for pt in conn_pts])),
+                )
+                conn_base_z = min(conn_base_z, COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU + 0.25 * relief_scale)
+            for idx, (pt, bh) in enumerate(zip(base_points, resolved_base_h)):
+                if resolved_base_connected[idx]:
+                    target_z = conn_base_z + bh
+                    if bh < 0.0:
+                        target_z = max(COAST_WATER_LEVEL_HU + 28.0, target_z)
+                else:
+                    target_z = adaptive_base_targets[idx]
+                pad_stamps.append((pt, r, target_z))
+                pad_reach_scales.append(2.3 if base_is_isolated_auto[idx] else 1.65)
+                pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     resolved_res_h = tuple(float(resource_heights[i]) if i < len(resource_heights) else 0.0 for i in range(len(resource_points)))
     resolved_plot_h = tuple(float(plot_heights[i]) if i < len(plot_heights) else 0.0 for i in range(len(plot_pads)))
@@ -242,12 +305,21 @@ def generate_coast(
             rz = max(COAST_WATER_LEVEL_HU + COAST_RESOURCE_CLEARANCE_HU, _sample_grid_z(pt))
             rz = min(rz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale) + rh
             pad_stamps.append((pt, r, rz))
+            pad_reach_scales.append(1.65)
             pad_union = np.maximum(pad_union, organic_pad_factor((pt,), r, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
-    for (pt, radius), ph in zip(plot_pads, resolved_plot_h):
-        pz = max(COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU, _sample_grid_z(pt))
-        pz = min(pz, COAST_WATER_LEVEL_HU + 0.30 * relief_scale) + ph
-        pad_stamps.append((pt, float(radius), pz))
+    for plot_idx, ((pt, radius), ph) in enumerate(zip(plot_pads, resolved_plot_h)):
+        if plot_is_isolated_auto[plot_idx] and adaptive_base_targets:
+            b_idx = resolved_plot_base_indices[plot_idx]
+            assert b_idx is not None
+            pz = adaptive_base_targets[b_idx]
+            pad_stamps.append((pt, float(radius), pz))
+            pad_reach_scales.append(2.3)
+        else:
+            pz = max(COAST_WATER_LEVEL_HU + COAST_BASE_CLEARANCE_HU, _sample_grid_z(pt))
+            pz = min(pz, COAST_WATER_LEVEL_HU + 0.30 * relief_scale) + ph
+            pad_stamps.append((pt, float(radius), pz))
+            pad_reach_scales.append(1.65)
         pad_union = np.maximum(pad_union, organic_pad_factor((pt,), float(radius), world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
     for idx, (pt, jh) in enumerate(zip(junction_points, resolved_junc_h)):
@@ -258,12 +330,28 @@ def generate_coast(
             jz = max(COAST_WATER_LEVEL_HU + COAST_RESOURCE_CLEARANCE_HU, _sample_grid_z(pt))
             jz = min(jz, COAST_WATER_LEVEL_HU + 0.35 * relief_scale) + jh
             pad_stamps.append((pt, eff_jr, jz))
+            pad_reach_scales.append(1.65)
             pad_union = np.maximum(pad_union, organic_pad_factor((pt,), eff_jr, world_width_hu, world_height_hu, sampling, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields))
 
-    heights = flatten_pads_to_targets(
-        heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
-        sharp=False, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields,
-    )
+    if has_isolated_auto_bases:
+        heights = harmonic_embed_pads(
+            heights,
+            tuple(pad_stamps),
+            world_width_hu,
+            world_height_hu,
+            sampling,
+            seed=seed,
+            symmetry=sym,
+            pad_fields=pad_fields,
+            warp_fields=warp_fields,
+            reach_scale=1.65,
+            reach_scales=tuple(pad_reach_scales),
+        )
+    else:
+        heights = flatten_pads_to_targets(
+            heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
+            sharp=False, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields,
+        )
 
     # 5. Stream-power fluvial gullies, thermal talus & coastal cliff strata on inland cliffs & headlands.
     play_protect = 1.0 - np.clip(smooth_min(1.0 - corridor_inner, 1.0 - pad_union, 0.24), 0.0, 1.0)
@@ -337,10 +425,25 @@ def generate_coast(
         # Re-enforce minimum dry clearance strictly along route centerlines.
         center_mask = 1.0 - smoothstep((route_dist - route_radius * 0.65) / np.maximum(route_radius * 0.55, 256.0))
         heights = np.maximum(heights, (COAST_WATER_LEVEL_HU + COAST_BEACH_CLEARANCE_HU) * center_mask)
-    heights = flatten_pads_to_targets(
-        heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
-        sharp=False, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields,
-    )
+    if has_isolated_auto_bases:
+        heights = harmonic_embed_pads(
+            heights,
+            tuple(pad_stamps),
+            world_width_hu,
+            world_height_hu,
+            sampling,
+            seed=seed,
+            symmetry=sym,
+            pad_fields=pad_fields,
+            warp_fields=warp_fields,
+            reach_scale=1.65,
+            reach_scales=tuple(pad_reach_scales),
+        )
+    else:
+        heights = flatten_pads_to_targets(
+            heights, tuple(pad_stamps), world_width_hu, world_height_hu, sampling,
+            sharp=False, seed=seed, symmetry=sym, pad_fields=pad_fields, warp_fields=warp_fields,
+        )
 
     # Guarantee the entire open-sea border stays cleanly submerged for seamless 3D-skybox ocean docking.
     sea_border_t = smoothstep((0.08 - inland_u) / 0.08) * (1.0 - play_protect)

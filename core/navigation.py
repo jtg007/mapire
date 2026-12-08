@@ -84,8 +84,8 @@ def build_graph(state, field, *, map_name: str, buildings: tuple[dict,...]=(), s
         if not result:raise ValueError('anchor has no intended access')
         add(x,y,kind,source)
     for base in state.bases:
-        other=next(b for b in state.bases if b.faction!=base.faction)
-        angle=math.atan2(other.y-base.y,other.x-base.x)
+        other = next((b for b in state.bases if b.faction != base.faction), None)
+        angle = math.atan2(other.y - base.y, other.x - base.x) if other is not None else math.atan2(-base.y, -base.x)
         connector(base.x+320*math.cos(angle),base.y+320*math.sin(angle),base.faction.value.lower()+'_base','gameplay_layout:base_access')
     for junction in sorted(state.junctions,key=lambda j:j.junction_id):connector(junction.x,junction.y,'junction','gameplay_layout:'+junction.junction_id)
     for resource in sorted(state.resources,key=lambda r:r.resource_id):connector(resource.x,resource.y-160,'resource','gameplay_layout:'+resource.resource_id+':access')

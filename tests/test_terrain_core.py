@@ -427,17 +427,35 @@ def test_terrain_d099_base_pad_flattens_disc_around_each_base() -> None:
 
     plain = generate_terrain(_state(style=TerrainStyle.CANYON, height=1000, map_width=4000.0, map_height=4000.0),
                              sampling=_Sampling(81, 81)).heightfield
-    padded = generate_terrain(
+    # (a) Default auto_height=True: isolated bases flatten a clean disc flush with raw terrain (~1000 HU, no crater).
+    padded_auto = generate_terrain(
         _state(style=TerrainStyle.CANYON, height=1000, map_width=4000.0, map_height=4000.0,
                settings_extra={"base_pad_radius_hu": 400.0}),
         sampling=_Sampling(81, 81),
     ).heightfield
     for x, y in ((-300.0, -300.0), (300.0, 300.0)):
-        assert plain.sample_world(x, y) == pytest.approx(1000.0, abs=150.0)
+        raw_z = plain.sample_world(x, y)
+        assert raw_z == pytest.approx(1000.0, abs=150.0)
+        center_z = padded_auto.sample_world(x, y)
+        assert center_z == pytest.approx(raw_z, abs=50.0)
         for dx, dy in ((0.0, 0.0), (350.0, 0.0), (0.0, -350.0)):
-            assert padded.sample_world(x + dx, y + dy) == pytest.approx(0.0, abs=1e-6)
+            assert padded_auto.sample_world(x + dx, y + dy) == pytest.approx(center_z, abs=1e-6)
+    # Far from both bases the canyon height stays close to the unpadded terrain.
+    assert padded_auto.sample_world(1800.0, -1800.0) == pytest.approx(plain.sample_world(1800.0, -1800.0), abs=5.0)
+
+    # (b) Explicit auto_height=False: isolated bases flatten to the fixed valley floor (0.0 HU).
+    fixed_state = replace(
+        _state(style=TerrainStyle.CANYON, height=1000, map_width=4000.0, map_height=4000.0,
+               settings_extra={"base_pad_radius_hu": 400.0}),
+        be_base=Base(Faction.BE, -300.0, -300.0, auto_height=False),
+        nf_base=Base(Faction.NF, 300.0, 300.0, auto_height=False),
+    )
+    padded_fixed = generate_terrain(fixed_state, sampling=_Sampling(81, 81)).heightfield
+    for x, y in ((-300.0, -300.0), (300.0, 300.0)):
+        for dx, dy in ((0.0, 0.0), (350.0, 0.0), (0.0, -350.0)):
+            assert padded_fixed.sample_world(x + dx, y + dy) == pytest.approx(0.0, abs=1e-6)
     # Far from both bases the canyon height is unchanged.
-    assert padded.sample_world(1800.0, -1800.0) == pytest.approx(plain.sample_world(1800.0, -1800.0))
+    assert padded_fixed.sample_world(1800.0, -1800.0) == pytest.approx(plain.sample_world(1800.0, -1800.0))
 
 
 def test_terrain_d099_legacy_projects_without_pad_field_keep_previous_terrain() -> None:
@@ -449,3 +467,195 @@ def test_terrain_d099_legacy_projects_without_pad_field_keep_previous_terrain() 
     del payload["terrain_settings"]["base_pad_radius_hu"]
     assert project_from_dict(payload).terrain_settings.base_pad_radius_hu is None
     assert TerrainSettings().base_pad_radius_hu == 2048.0
+
+
+def test_base_auto_height_serialization_validation_and_symmetry() -> None:
+    from core import (
+        SerializationError,
+        SymmetryFixOptions,
+        SymmetryMode,
+        SymmetryStrategy,
+        deserialize_project,
+        fix_symmetry,
+        project_from_dict,
+        project_to_dict,
+        validate_project_state,
+    )
+
+    default_state = _state(style=TerrainStyle.CANYON, height=1000)
+    raw_default = project_to_dict(default_state)
+    # Default auto_height=True is omitted to preserve legacy JSON digests byte-for-byte.
+    assert "auto_height" not in raw_default["bases"]["BE"]
+    assert "auto_height" not in raw_default["bases"]["NF"]
+    assert project_from_dict(raw_default).be_base.auto_height is True
+
+    fixed_state = replace(
+        default_state,
+        be_base=Base(Faction.BE, -300.0, -300.0, base_height=128.0, auto_height=False),
+        nf_base=Base(Faction.NF, 300.0, 300.0, base_height=0.0, auto_height=True),
+    )
+    raw_fixed = project_to_dict(fixed_state)
+    assert raw_fixed["bases"]["BE"]["auto_height"] is False
+    assert "auto_height" not in raw_fixed["bases"]["NF"]
+    roundtripped = deserialize_project(serialize_project(fixed_state))
+    assert roundtripped.be_base.auto_height is False
+    assert roundtripped.nf_base.auto_height is True
+
+    # Non-boolean auto_height rejected by parser & validator.
+    bad_payload = project_to_dict(fixed_state)
+    bad_payload["bases"]["BE"]["auto_height"] = "no"
+    with pytest.raises(SerializationError):
+        project_from_dict(bad_payload)
+    bad_state = replace(default_state, be_base=Base(Faction.BE, -300.0, -300.0, auto_height="yes"))  # type: ignore[arg-type]
+    issues = validate_project_state(bad_state)
+    assert any(issue.path == "be_base.auto_height" for issue in issues)
+
+    # Symmetry repair preserves auto_height across BALANCE_BOTH, MIRROR_BE_TO_NF, and QUAD_XY.
+    wide_state = replace(
+        _state(style=TerrainStyle.CANYON, height=1000, map_width=16384.0, map_height=16384.0),
+        be_base=Base(Faction.BE, -4000.0, -1000.0, base_height=64.0, auto_height=False),
+        nf_base=Base(Faction.NF, 4200.0, 800.0, base_height=128.0, auto_height=True),
+    )
+    bal = fix_symmetry(wide_state, SymmetryFixOptions(mode=SymmetryMode.POINT_180, strategy=SymmetryStrategy.BALANCE_BOTH)).state
+    assert bal.be_base.auto_height is False and bal.nf_base.auto_height is False
+    mir_nf = fix_symmetry(wide_state, SymmetryFixOptions(mode=SymmetryMode.POINT_180, strategy=SymmetryStrategy.MIRROR_NF_TO_BE)).state
+    assert mir_nf.be_base.auto_height is True and mir_nf.nf_base.auto_height is True
+    quad = fix_symmetry(wide_state, SymmetryFixOptions(mode=SymmetryMode.QUAD_XY, strategy=SymmetryStrategy.BALANCE_BOTH)).state
+    assert quad.be_base.auto_height is False and quad.nf_base.auto_height is False
+
+
+def test_sample_raw_terrain_height_and_resolve_adaptive_helpers() -> None:
+    from core import SymmetryMode
+    from core.terrain.geology import resolve_adaptive_base_heights, sample_raw_terrain_height
+
+    # Symmetric hill + single-cell outlier spike ignored by median filter.
+    xs = np.linspace(-4096.0, 4096.0, 65)
+    ys = np.linspace(-4096.0, 4096.0, 65)
+    gx, gy = np.meshgrid(xs, ys)
+    raw = 500.0 + 300.0 * np.cos(gx / 2048.0) * np.cos(gy / 2048.0)
+    raw_spiked = raw.copy()
+    raw_spiked[32, 32] = 9999.0
+    assert sample_raw_terrain_height(raw_spiked, 8192.0, 8192.0, 0.0, 0.0, sample_radius_hu=256.0) == pytest.approx(
+        sample_raw_terrain_height(raw, 8192.0, 8192.0, 0.0, 0.0, sample_radius_hu=256.0),
+        abs=1.0,
+    )
+
+    # Asymmetric heights: averaged when symmetry active, independent when OFF.
+    slope_field = 200.0 + (gx + 4096.0) / 8192.0 * 800.0  # 200 HU on west -> 1000 HU on east
+    pts = (Point2D(-2048.0, 0.0), Point2D(2048.0, 0.0))
+    z_off = resolve_adaptive_base_heights(
+        slope_field, 8192.0, 8192.0, pts, (0.0, 0.0), (True, True), (False, False),
+        default_floor_z_hu=0.0, symmetry_mode=SymmetryMode.OFF,
+    )
+    assert z_off[0] == pytest.approx(400.0, abs=10.0)
+    assert z_off[1] == pytest.approx(800.0, abs=10.0)
+
+    z_sym = resolve_adaptive_base_heights(
+        slope_field, 8192.0, 8192.0, pts, (64.0, -32.0), (True, True), (False, False),
+        default_floor_z_hu=0.0, symmetry_mode=SymmetryMode.POINT_180,
+    )
+    assert z_sym[0] == pytest.approx(600.0 + 64.0, abs=10.0)
+    assert z_sym[1] == pytest.approx(600.0 - 32.0, abs=10.0)
+
+
+@pytest.mark.parametrize(
+    "style",
+    (
+        TerrainStyle.CANYON,
+        TerrainStyle.HIGHLANDS,
+        TerrainStyle.MESA,
+        TerrainStyle.COAST,
+        TerrainStyle.ISLANDS,
+    ),
+    ids=lambda s: s.value,
+)
+def test_isolated_auto_base_heights_adapt_across_all_five_archetypes(style: TerrainStyle) -> None:
+    from core import BuildPlot, SymmetryMode
+
+    # Place isolated bases (no routes!) + an overlapping BE build plot with walkability AUTO.
+    def _make(seed: int, *, sym: SymmetryMode = SymmetryMode.POINT_180, be_offset: float = 0.0, nf_offset: float = 0.0, be_x: float = -3600.0, be_y: float = 1200.0, nf_x: float = 3600.0, nf_y: float = -1200.0) -> ProjectState:
+        return ProjectState(
+            map_name=f"isolated_{style.value}",
+            map_width_hu=16384.0,
+            map_height_hu=12288.0,
+            seed=seed,
+            symmetry_mode=sym,
+            be_base=Base(Faction.BE, be_x, be_y, base_height=be_offset, auto_height=True),
+            nf_base=Base(Faction.NF, nf_x, nf_y, base_height=nf_offset, auto_height=True),
+            build_plots=(BuildPlot("plot-be", be_x + 1200.0, be_y, radius_hu=1024.0, faction=Faction.BE),),
+            terrain_settings=TerrainSettings(
+                style=style,
+                terrain_height_hu=1280.0,
+                base_pad_radius_hu=1536.0,
+                smoothing_sigma_hu=120.0,
+                walkability_mode=WalkabilityMode.AUTO,
+            ),
+        )
+
+    sampling = GridSampling(97, 73)
+    res_sym = generate_terrain(_make(42, sym=SymmetryMode.POINT_180), sampling=sampling)
+    hf = res_sym.heightfield
+    z_be = hf.sample_world(-3600.0, 1200.0)
+    z_nf = hf.sample_world(3600.0, -1200.0)
+
+    # 1. With symmetry active, both isolated bases share equal reference height and flat pads.
+    assert z_be == pytest.approx(z_nf, abs=2.0)
+    for dx, dy in ((768.0, 0.0), (-768.0, 0.0), (0.0, 768.0), (0.0, -768.0)):
+        assert hf.sample_world(-3600.0 + dx, 1200.0 + dy) == pytest.approx(z_be, abs=10.0)
+    # 2. Overlapping build plot inherits the isolated base's resolved adaptive height (no Z=0 pit!).
+    assert hf.sample_world(-2400.0, 1200.0) == pytest.approx(z_be, abs=12.0)
+    # 3. No crater on Canyon (sits high on plateau ~1280 HU, never carved down to 0 HU!).
+    if style is TerrainStyle.CANYON:
+        assert z_be > 900.0
+        # Walkability AUTO must NOT raise an artificial cliff wall moat around the isolated plateau base!
+        ring_zs = [
+            hf.sample_world(-3600.0 + 2100.0 * np.cos(a), 1200.0 + 2100.0 * np.sin(a))
+            for a in np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
+        ]
+        assert max(ring_zs) - z_be < 220.0
+    # 4. Water archetypes stay strictly dry above water level.
+    if style in (TerrainStyle.COAST, TerrainStyle.ISLANDS):
+        assert res_sym.water_level_hu is not None
+        assert z_be >= res_sym.water_level_hu + 80.0
+        assert z_nf >= res_sym.water_level_hu + 80.0
+    # 5. Manual base_height offset shifts the adaptive pad additively.
+    res_lifted = generate_terrain(_make(42, sym=SymmetryMode.POINT_180, be_offset=160.0, nf_offset=160.0), sampling=sampling)
+    assert res_lifted.heightfield.sample_world(-3600.0, 1200.0) == pytest.approx(z_be + 160.0, abs=12.0)
+    # 6. Changing seed adapts cleanly without throwing errors or creating craters/towers.
+    res_seed2 = generate_terrain(_make(999, sym=SymmetryMode.POINT_180), sampling=sampling)
+    z_be2 = res_seed2.heightfield.sample_world(-3600.0, 1200.0)
+    z_nf2 = res_seed2.heightfield.sample_world(3600.0, -1200.0)
+    assert z_be2 == pytest.approx(z_nf2, abs=2.0)
+    if style is TerrainStyle.CANYON:
+        assert z_be2 > 900.0
+
+
+def test_coast_isolated_bases_no_crater_cap_and_independent_when_symmetry_off() -> None:
+    from core import SymmetryMode
+
+    # Place BE near the southern beach and NF deep inland on the northern coastal highlands with symmetry OFF.
+    state = ProjectState(
+        map_name="coast_asym_isolated",
+        map_width_hu=16384.0,
+        map_height_hu=16384.0,
+        seed=77,
+        symmetry_mode=SymmetryMode.OFF,
+        be_base=Base(Faction.BE, -3200.0, -1600.0, auto_height=True),
+        nf_base=Base(Faction.NF, 3200.0, 4800.0, auto_height=True),
+        terrain_settings=TerrainSettings(
+            style=TerrainStyle.COAST,
+            terrain_height_hu=1400.0,
+            base_pad_radius_hu=1536.0,
+            smoothing_sigma_hu=120.0,
+            walkability_mode=WalkabilityMode.OFF,
+        ),
+    )
+    res = generate_terrain(state, sampling=GridSampling(97, 97))
+    hf = res.heightfield
+    wl = float(res.water_level_hu or 280.0)
+    z_be = hf.sample_world(-3200.0, -1600.0)
+    z_nf = hf.sample_world(3200.0, 4800.0)
+    # Both stay strictly dry; inland NF sits well above the old 0.25 * relief_scale cap and higher than beach BE!
+    assert z_be >= wl + 80.0
+    assert z_nf > wl + 96.0 + 0.25 * 1400.0
+    assert z_nf > z_be + 200.0

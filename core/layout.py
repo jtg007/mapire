@@ -46,14 +46,19 @@ class Point2D:
 class Base:
     """A faction base identified by its unique faction role.
 
-    ``base_height`` sets the target elevation offset in HU (0.0 = default floor,
+    ``base_height`` sets the manual elevation offset in HU (0.0 = default,
     negative values lower the plateau, positive values raise a terraced base).
+    When ``auto_height`` is ``True`` (default) and no route connects to this
+    base, its reference elevation is sampled dynamically from raw terrain
+    (averaged across NF/BE when symmetry is active) before applying ``base_height``.
+    When ``auto_height`` is ``False``, the archetype's fixed floor is used.
     """
 
     faction: Faction
     x: float
     y: float
     base_height: float = 0.0
+    auto_height: bool = True
 
 
 @dataclass(frozen=True)

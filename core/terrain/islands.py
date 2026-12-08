@@ -29,8 +29,9 @@ import math
 
 import numpy as np
 
-from ..layout import EndpointKind, Point2D, Route
+from ..layout import EndpointKind, Point2D, Route, SymmetryMode
 from ..terrain_settings import TerrainSettings
+from .geology import resolve_adaptive_base_heights
 from .heightfield import GridSampling
 from .noise import _rng, smooth_value_noise
 from .primitives import (
@@ -143,15 +144,19 @@ def generate_islands(
     base_points: tuple[Point2D, ...] = (),
     base_pad_radius_hu: float | None = None,
     base_heights: tuple[float, ...] = (),
+    base_auto_flags: tuple[bool, ...] = (),
+    base_connected_flags: tuple[bool, ...] = (),
     resource_points: tuple[Point2D, ...] = (),
     resource_pad_radius_hu: float | None = None,
     resource_heights: tuple[float, ...] = (),
     plot_pads: tuple[tuple[Point2D, float], ...] = (),
     plot_heights: tuple[float, ...] = (),
+    plot_base_indices: tuple[int | None, ...] = (),
     junction_points: tuple[Point2D, ...] = (),
     junction_radii_hu: tuple[float | None, ...] = (),
     junction_heights: tuple[float, ...] = (),
     endpoint_heights: dict[tuple[EndpointKind, str], float] | None = None,
+    symmetry_mode: SymmetryMode = SymmetryMode.OFF,
 ) -> tuple[np.ndarray, np.ndarray, float, tuple[str, ...]]:
     """Generate ``(heights, intent_mask, water_level_hu, open_water_edges)`` for the Islands archipelago."""
 
@@ -649,26 +654,40 @@ def generate_islands(
 
     # 6. Level gameplay pads dry above sea level, add rolling inland undulations & polish coastal slopes.
     resolved_base_h = tuple(float(base_heights[i]) if i < len(base_heights) else 0.0 for i in range(len(base_points)))
-    pad_stamps: list[tuple[Point2D, float, float]] = []
+    resolved_base_auto = tuple(
+        bool(base_auto_flags[idx]) if idx < len(base_auto_flags) else True
+        for idx in range(len(base_points))
+    )
+    resolved_base_connected = tuple(
+        bool(base_connected_flags[idx]) if idx < len(base_connected_flags) else True
+        for idx in range(len(base_points))
+    )
+    base_is_isolated_auto = tuple(
+        auto and not conn for auto, conn in zip(resolved_base_auto, resolved_base_connected)
+    )
+    has_isolated_auto_bases = any(base_is_isolated_auto)
+    resolved_plot_base_indices = tuple(
+        plot_base_indices[idx] if idx < len(plot_base_indices) else None
+        for idx in range(len(plot_pads))
+    )
+    plot_is_isolated_auto = tuple(
+        (b_idx is not None and 0 <= b_idx < len(base_is_isolated_auto) and base_is_isolated_auto[b_idx])
+        for b_idx in resolved_plot_base_indices
+    )
+    eff_wl = float(settings.water_level_hu) if settings.water_level_hu is not None else ISLANDS_WATER_LEVEL_HU
+
+    relief_stamps_list: list[tuple[Point2D, float]] = []
     if base_pad_radius_hu is not None and base_points:
-        base_z = ISLANDS_WATER_LEVEL_HU + 152.0
-        for pt, bh in zip(base_points, resolved_base_h):
-            target_z = base_z + bh
-            if bh < 0.0:
-                target_z = max(ISLANDS_WATER_LEVEL_HU + 28.0, target_z)
-            pad_stamps.append((pt, float(base_pad_radius_hu), target_z))
+        relief_stamps_list.extend((pt, float(base_pad_radius_hu)) for pt in base_points)
     if resource_pad_radius_hu is not None and resource_points:
-        res_z = ISLANDS_WATER_LEVEL_HU + 128.0
-        for pt, rh in zip(resource_points, resolved_res_h):
-            pad_stamps.append((pt, float(resource_pad_radius_hu), res_z + rh))
-    for (pt, radius), ph in zip(plot_pads, resolved_plot_h):
-        pad_stamps.append((pt, float(radius), ISLANDS_WATER_LEVEL_HU + 152.0 + ph))
+        relief_stamps_list.extend((pt, float(resource_pad_radius_hu)) for pt in resource_points)
+    relief_stamps_list.extend((pt, float(radius)) for pt, radius in plot_pads)
     for idx, (pt, jh) in enumerate(zip(junction_points, resolved_junc_h)):
         custom_r = junction_radii_hu[idx] if idx < len(junction_radii_hu) else None
         if custom_r is not None or settings.junction_basin_radius_hu > 0.0 or abs(jh) > 1e-6:
-            pad_stamps.append((pt, resolved_junc_radii[idx], ISLANDS_WATER_LEVEL_HU + 124.0 + jh))
+            relief_stamps_list.append((pt, resolved_junc_radii[idx]))
 
-    relief_stamps = tuple((pt, r) for pt, r, _z in pad_stamps)
+    relief_stamps = tuple(relief_stamps_list)
     pad_weight = relief_pad_weight(
         relief_stamps, world_width_hu, world_height_hu, sampling,
         seed=seed, pad_fields=pad_fields, warp_fields=warp_fields,
@@ -717,6 +736,54 @@ def generate_islands(
         safe_spit_mask = 1.0 - smoothstep((route_dist - route_radius * 0.68) / np.maximum(route_radius * 0.75, 320.0))
         heights = np.maximum(heights, (ISLANDS_WATER_LEVEL_HU + ISLANDS_CAUSEWAY_CLEARANCE_HU) * safe_spit_mask)
 
+    adaptive_base_targets: tuple[float, ...] = ()
+    if has_isolated_auto_bases and base_points:
+        adaptive_base_targets = resolve_adaptive_base_heights(
+            heights,
+            world_width_hu,
+            world_height_hu,
+            base_points,
+            resolved_base_h,
+            resolved_base_auto,
+            resolved_base_connected,
+            default_floor_z_hu=eff_wl + 152.0,
+            symmetry_mode=symmetry_mode,
+            min_auto_z_hu=eff_wl + ISLANDS_BASE_CLEARANCE_HU,
+            min_manual_z_hu=eff_wl + 28.0,
+        )
+    pad_stamps: list[tuple[Point2D, float, float]] = []
+    pad_reach_scales: list[float] = []
+    if base_pad_radius_hu is not None and base_points:
+        base_z = ISLANDS_WATER_LEVEL_HU + 152.0
+        for idx, (pt, bh) in enumerate(zip(base_points, resolved_base_h)):
+            if has_isolated_auto_bases:
+                target_z = adaptive_base_targets[idx]
+            else:
+                target_z = base_z + bh
+                if bh < 0.0:
+                    target_z = max(ISLANDS_WATER_LEVEL_HU + 28.0, target_z)
+            pad_stamps.append((pt, float(base_pad_radius_hu), target_z))
+            pad_reach_scales.append(2.2 if base_is_isolated_auto[idx] else 1.55)
+    if resource_pad_radius_hu is not None and resource_points:
+        res_z = ISLANDS_WATER_LEVEL_HU + 128.0
+        for pt, rh in zip(resource_points, resolved_res_h):
+            pad_stamps.append((pt, float(resource_pad_radius_hu), res_z + rh))
+            pad_reach_scales.append(1.55)
+    for plot_idx, ((pt, radius), ph) in enumerate(zip(plot_pads, resolved_plot_h)):
+        if plot_is_isolated_auto[plot_idx] and adaptive_base_targets:
+            b_idx = resolved_plot_base_indices[plot_idx]
+            assert b_idx is not None
+            pad_stamps.append((pt, float(radius), adaptive_base_targets[b_idx]))
+            pad_reach_scales.append(2.2)
+        else:
+            pad_stamps.append((pt, float(radius), ISLANDS_WATER_LEVEL_HU + 152.0 + ph))
+            pad_reach_scales.append(1.55)
+    for idx, (pt, jh) in enumerate(zip(junction_points, resolved_junc_h)):
+        custom_r = junction_radii_hu[idx] if idx < len(junction_radii_hu) else None
+        if custom_r is not None or settings.junction_basin_radius_hu > 0.0 or abs(jh) > 1e-6:
+            pad_stamps.append((pt, resolved_junc_radii[idx], ISLANDS_WATER_LEVEL_HU + 124.0 + jh))
+            pad_reach_scales.append(1.55)
+
     # Organic harmonic pad embedding: anchor offshore (d_total <= -320 HU) and damp outward pad
     # expansion near shorelines so flat gameplay pads transition at one silky-smooth ~8-12 deg slope
     # across the beach into the shallow turquoise shelf with zero pinched cliff arcs!
@@ -736,6 +803,7 @@ def generate_islands(
             anchor_mask=offshore_anchor,
             outward_damp=coastal_pad_damp,
             reach_scale=1.55,
+            reach_scales=tuple(pad_reach_scales) if has_isolated_auto_bases else None,
         )
 
     # Guarantee 360-degree outer map border blends smoothly down to the 3D-skybox deep pelagic seabed

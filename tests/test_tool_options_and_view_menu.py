@@ -10,6 +10,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from core import (
+    Base,
     BuildPlot,
     Faction,
     ManualProp,
@@ -18,6 +19,7 @@ from core import (
     PropZoneKind,
     Resource,
     Route,
+    RouteEndpoint,
     RouteType,
     SculptKind,
     StructureKind,
@@ -119,10 +121,10 @@ def test_delete_removed_from_sidebar_and_shown_contextually_on_selection(app: QA
         bar = win.map_editor.tool_options_bar
         assert not bar.isVisible()
 
-        # Selecting a Base (non-deletable) does not expose Delete
+        # Selecting a Base exposes Delete (base deletion is undoable)
         win.map_editor._set_selection(Selection.base("BE"))
         app.processEvents()
-        assert not bar.delete_selection_button.isVisibleTo(bar)
+        assert bar.delete_selection_button.isVisibleTo(bar)
 
         # Selecting a Resource shows Selection Identity Chip + Delete button and deletes on click
         win.map_editor._set_selection(Selection.resource("res-1"))
@@ -229,6 +231,174 @@ def test_3d_viewport_docks_options_bar_and_deletes_selection(app: QApplication) 
         bar3d.delete_selection_button.click()
         app.processEvents()
         assert all(r.resource_id != "res-2" for r in ctrl.draft_state.resources)
+    finally:
+        win._confirm_discard_if_dirty = lambda: True
+        win.close()
+
+
+def test_base_deletion_2d_and_3d_buttons_shortcuts_multi_select_and_confirm_dialog(
+    app: QApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QMessageBox
+    from ui.map_overlay import TOOL_INFO
+
+    state = new_project_state(map_width_hu=16384.0, map_height_hu=12288.0)
+    state = replace(
+        state,
+        be_base=Base(Faction.BE, -4096.0, 0.0),
+        nf_base=Base(Faction.NF, 4096.0, 0.0),
+        resources=(Resource(resource_id="res-1", x=0.0, y=0.0),),
+        routes=(
+            Route(
+                route_id="route-be",
+                route_type=RouteType.MAIN,
+                width_hu=1024.0,
+                points=(Point2D(-4096.0, 0.0), Point2D(0.0, 0.0)),
+                start_endpoint=RouteEndpoint.base(Faction.BE),
+                end_endpoint=RouteEndpoint.resource("res-1"),
+            ),
+        ),
+    )
+    ctrl = ProjectController(state)
+    win = MainWindow(ctrl, settings=None)
+    win.resize(1500, 880)
+    win.show()
+    app.processEvents()
+    try:
+        assert "base" in TOOL_INFO[EditorTool.DELETE][2].lower()
+        ed = win.map_editor
+        bar = ed.tool_options_bar
+
+        # 2D: Delete button deletes unattached NF base; Undo restores it
+        ed._set_selection(Selection.base("NF"))
+        app.processEvents()
+        assert bar.delete_selection_button.isVisible()
+        assert not bar.duplicate_selection_button.isVisible()
+        bar.delete_selection_button.click()
+        app.processEvents()
+        assert ctrl.state.nf_base is None
+        ctrl.undo()
+        app.processEvents()
+        assert ctrl.state.nf_base is not None
+
+        # 2D: Del, Backspace, and X shortcuts each delete NF base
+        for key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace, Qt.Key.Key_X):
+            ed.set_tool(EditorTool.SELECT)
+            ed._set_selection(Selection.base("NF"))
+            ed.setFocus()
+            app.processEvents()
+            QTest.keyClick(ed, key)
+            app.processEvents()
+            assert ctrl.state.nf_base is None
+            ctrl.undo()
+            app.processEvents()
+            assert ctrl.state.nf_base is not None
+
+        # 2D: Multi-select both bases -> Delete (2), no Duplicate -> deletes both atomically
+        ed._multi_selection = [Selection.base("BE"), Selection.base("NF")]
+        ed._set_selection(Selection.base("BE"), preserve_multi=True)
+        app.processEvents()
+        assert bar.selection_label.text() == "2 Bases"
+        assert bar.delete_selection_button.text() == "Delete (2)"
+        assert not bar.duplicate_selection_button.isVisible()
+        bar.delete_selection_button.click()
+        app.processEvents()
+        assert ctrl.state.be_base is None and ctrl.state.nf_base is None
+        assert len(ctrl.state.routes) == 0
+        ctrl.undo()
+        app.processEvents()
+        assert ctrl.state.be_base is not None and ctrl.state.nf_base is not None
+        assert len(ctrl.state.routes) == 1
+
+        # 2D: Attached-route confirmation dialog on BE base (Cancel keeps, Yes deletes atomically)
+        prompts: list[tuple[str, str]] = []
+
+        def _fake_cancel(_parent, title, body, *_args):
+            prompts.append((title, body))
+            return QMessageBox.StandardButton.Cancel
+
+        monkeypatch.setattr(QMessageBox, "question", _fake_cancel)
+        ed._set_selection(Selection.base("BE"))
+        app.processEvents()
+        bar.delete_selection_button.click()
+        app.processEvents()
+        assert len(prompts) == 1
+        assert prompts[0][0] == "Delete base with attached routes?"
+        assert "BE Base has 1 attached route." in prompts[0][1]
+        assert ctrl.state.be_base is not None and len(ctrl.state.routes) == 1
+
+        def _fake_yes(_parent, title, body, *_args):
+            prompts.append((title, body))
+            return QMessageBox.StandardButton.Yes
+
+        monkeypatch.setattr(QMessageBox, "question", _fake_yes)
+        ed.set_tool(EditorTool.DELETE)
+        ed._hover_world = Point2D(-4096.0, 0.0)
+        ed._hover_selection = Selection.base("BE")
+        badge = ed._hover_action_text()
+        assert badge is not None and badge[0] == "Click: Delete BE Base"
+        ed._delete_at(ed.transform.world_to_screen(Point2D(-4096.0, 0.0)))
+        app.processEvents()
+        assert ctrl.state.be_base is None and len(ctrl.state.routes) == 0
+        ctrl.undo()
+        app.processEvents()
+        assert ctrl.state.be_base is not None and len(ctrl.state.routes) == 1
+
+        # 3D: Delete button, Backspace shortcut, multi-select, hover HUD, and attached-route confirmation
+        vp = win._ensure_viewport_3d()
+        vp.set_tool(EditorTool.SELECT)
+        bar3d = vp.tool_options_bar
+        vp._set_selection_3d(Selection.base("NF"))
+        app.processEvents()
+        assert bar3d.delete_selection_button.isVisibleTo(bar3d)
+        assert not bar3d.duplicate_selection_button.isVisibleTo(bar3d)
+        bar3d.delete_selection_button.click()
+        app.processEvents()
+        assert ctrl.state.nf_base is None
+        ctrl.undo()
+        app.processEvents()
+        assert ctrl.state.nf_base is not None
+
+        # 3D Backspace shortcut when not drawing route deletes selected base
+        vp._set_selection_3d(Selection.base("NF"))
+        app.processEvents()
+        QTest.keyClick(vp.canvas, Qt.Key.Key_Backspace)
+        app.processEvents()
+        assert ctrl.state.nf_base is None
+        ctrl.undo()
+        app.processEvents()
+        assert ctrl.state.nf_base is not None
+
+        # 3D multi-select deletes both bases
+        vp._multi_selection = [Selection.base("BE"), Selection.base("NF")]
+        vp._set_selection_3d(Selection.base("BE"), preserve_multi=True)
+        app.processEvents()
+        vp._delete_selected_3d()
+        app.processEvents()
+        assert ctrl.state.be_base is None and ctrl.state.nf_base is None
+        ctrl.undo()
+        app.processEvents()
+        assert ctrl.state.be_base is not None and ctrl.state.nf_base is not None
+
+        # 3D EditorTool.DELETE hover HUD formats BE Base and attached-route confirmation deletes BE
+        from types import SimpleNamespace
+
+        vp.set_tool(EditorTool.DELETE)
+        vp._hover_selection = Selection.base("BE")
+        vp._on_hover_probe(SimpleNamespace(x_hu=-4096.0, y_hu=0.0, z_hu=0.0, slope_degrees=0.0, walkable=True))
+        assert "Click to delete: BE Base" in vp.cursor_hud.text()
+
+        prompts.clear()
+        vp.set_tool(EditorTool.SELECT)
+        vp._set_selection_3d(Selection.base("BE"))
+        app.processEvents()
+        vp._delete_selected_3d()
+        app.processEvents()
+        assert len(prompts) == 1
+        assert prompts[0][0] == "Delete base with attached routes?"
+        assert ctrl.state.be_base is None and len(ctrl.state.routes) == 0
+        ctrl.undo()
+        assert ctrl.state.be_base is not None and len(ctrl.state.routes) == 1
     finally:
         win._confirm_discard_if_dirty = lambda: True
         win.close()

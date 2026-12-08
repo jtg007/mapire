@@ -302,8 +302,9 @@ def _fix_symmetry_quad_xy(
             bases_adjusted += 1
             track_shift(p_nf, nf_pt)
         avg_bh = 0.5 * (float(state.be_base.base_height) + float(state.nf_base.base_height))
-        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=avg_bh)
-        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=avg_bh)
+        both_auto = bool(state.be_base.auto_height and state.nf_base.auto_height)
+        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=avg_bh, auto_height=both_auto)
+        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=avg_bh, auto_height=both_auto)
         node_deltas[(EndpointKind.BASE, Faction.BE.value)] = (be_pt.x - p_be.x, be_pt.y - p_be.y)
         node_deltas[(EndpointKind.BASE, Faction.NF.value)] = (nf_pt.x - p_nf.x, nf_pt.y - p_nf.y)
     elif state.be_base is not None:
@@ -321,8 +322,9 @@ def _fix_symmetry_quad_xy(
             track_shift(p_be, be_pt)
         bases_added = 1
         be_bh = float(state.be_base.base_height)
-        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=be_bh)
-        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=be_bh)
+        be_auto = bool(state.be_base.auto_height)
+        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=be_bh, auto_height=be_auto)
+        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=be_bh, auto_height=be_auto)
         node_deltas[(EndpointKind.BASE, Faction.BE.value)] = (be_pt.x - p_be.x, be_pt.y - p_be.y)
     elif state.nf_base is not None:
         p_nf = Point2D(state.nf_base.x, state.nf_base.y)
@@ -339,8 +341,9 @@ def _fix_symmetry_quad_xy(
             track_shift(p_nf, nf_pt)
         bases_added = 1
         nf_bh = float(state.nf_base.base_height)
-        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=nf_bh)
-        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=nf_bh)
+        nf_auto = bool(state.nf_base.auto_height)
+        new_be = Base(Faction.BE, be_pt.x, be_pt.y, base_height=nf_bh, auto_height=nf_auto)
+        new_nf = Base(Faction.NF, nf_pt.x, nf_pt.y, base_height=nf_bh, auto_height=nf_auto)
         node_deltas[(EndpointKind.BASE, Faction.NF.value)] = (nf_pt.x - p_nf.x, nf_pt.y - p_nf.y)
 
     # 2) Place resources & junctions into exact D2 orbits (preserving diagonal pairs as axis pairs!)

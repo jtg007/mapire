@@ -516,15 +516,20 @@ def describe_selection_context(
             label = str(vmf_selected_object_id)
         return (label, BE_BLUE, 1, can_del)
 
-    deletable = [s for s in selections if s.kind is not SelectionKind.BASE]
+    deletable = list(selections)
     if not deletable:
         return ("", "", 0, False)
     if len(deletable) > 1:
         if all(s.kind is SelectionKind.PROP for s in deletable):
             return (f"{len(deletable)} Props", RESOURCE_GREEN, len(deletable), True)
+        if all(s.kind is SelectionKind.BASE for s in deletable):
+            return (f"{len(deletable)} Bases", BE_BLUE, len(deletable), True)
         return (f"{len(deletable)} Objects", BE_BLUE, len(deletable), True)
 
     sel = deletable[0]
+    if sel.kind is SelectionKind.BASE:
+        accent = BE_BLUE if sel.object_id == Faction.BE.value else NF_RED
+        return (f"{sel.object_id} Base", accent, 1, True)
     if sel.kind is SelectionKind.RESOURCE:
         return (f"Resource · {sel.object_id}", RESOURCE_GREEN, 1, True)
     if sel.kind is SelectionKind.BUILD_PLOT:
@@ -580,6 +585,43 @@ def describe_selection_context(
     return (sel.object_id, BE_BLUE, 1, True)
 
 
+def selection_display_label(selection: Selection) -> str:
+    """Return a concise human-readable label for a selection in prompts, status lines, and badges."""
+
+    if selection.kind is SelectionKind.BASE:
+        return f"{selection.object_id} Base"
+    if selection.kind is SelectionKind.PROP:
+        return "prop"
+    return selection.object_id
+
+
+def format_delete_attached_routes_prompt(
+    selection: Selection,
+    attached_count: int,
+    *,
+    include_symmetric: bool = False,
+) -> tuple[str, str]:
+    """Return ``(title, body)`` for the attached-route deletion confirmation dialog."""
+
+    if selection.kind is SelectionKind.BASE:
+        kind_label = "base"
+    elif selection.kind is SelectionKind.RESOURCE:
+        kind_label = "resource"
+    else:
+        kind_label = "junction"
+    count = int(attached_count)
+    plural = "s" if count != 1 else ""
+    sym_note = " (including symmetric counterpart)" if include_symmetric else ""
+    label = selection_display_label(selection)
+    title = f"Delete {kind_label} with attached routes?"
+    body = (
+        f"{label}{sym_note} has {count} attached route{plural}.\n"
+        f"Delete the {kind_label} together with its attached route{plural}?\n\n"
+        "(You can undo this with Ctrl+Z.)"
+    )
+    return (title, body)
+
+
 __all__ = [
     "BarScrollArea",
     "INK_ACTIVE",
@@ -591,9 +633,11 @@ __all__ = [
     "SelectionDot",
     "bar_divider",
     "describe_selection_context",
+    "format_delete_attached_routes_prompt",
     "make_scrub_slider",
     "option_bar_icon",
     "paint_swatch_icon",
     "segment_group_frame",
+    "selection_display_label",
     "texture_paint_labels_for_style",
 ]

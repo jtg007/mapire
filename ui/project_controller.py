@@ -57,6 +57,7 @@ from core import (
     PropMixEntry,
     PropZone,
     PropZoneKind,
+    RemoveBase,
     RemoveBuildPlot,
     RemoveJunction,
     RemoveManualProp,
@@ -136,6 +137,7 @@ from core import (
 )
 from core.analysis.sightlines import SightlineResult, analyze_sightlines
 from core.props import PropPlacement, propose_props
+from core.symmetry.geometry import _mode_swaps_factions
 
 from .derived_view_cache import DerivedViewCache
 from .tools import Selection, SelectionKind
@@ -1058,14 +1060,34 @@ class ProjectController:
         )
         return self.state
 
-    def set_base(self, faction: Faction, x: float, y: float, *, base_height: float | None = None) -> ProjectState:
+    def set_base(
+        self,
+        faction: Faction,
+        x: float,
+        y: float,
+        *,
+        base_height: float | None = None,
+        auto_height: bool | None = None,
+    ) -> ProjectState:
         existing = self.state.be_base if faction is Faction.BE else self.state.nf_base
         eff_height = (
             float(base_height)
             if base_height is not None
             else (float(existing.base_height) if existing is not None else 0.0)
         )
-        return self.execute(SetBase(Base(faction, x, y, base_height=eff_height)))
+        if existing is not None:
+            changes: dict[str, object] = {"x": x, "y": y, "base_height": eff_height}
+            if auto_height is not None and hasattr(existing, "auto_height"):
+                changes["auto_height"] = bool(auto_height)
+            base_obj = replace(existing, **changes)
+        else:
+            base_obj = Base(faction, x, y, base_height=eff_height)
+            if auto_height is not None and hasattr(base_obj, "auto_height"):
+                base_obj = replace(base_obj, auto_height=bool(auto_height))
+        return self.execute(SetBase(base_obj))
+
+    def remove_base(self, faction: Faction, *, cascade_routes: bool = False) -> ProjectState:
+        return self.execute(RemoveBase(faction, cascade_routes=cascade_routes))
 
     def base(self, faction: Faction | str) -> Base | None:
         resolved = faction if isinstance(faction, Faction) else Faction(faction)
@@ -1076,16 +1098,21 @@ class ProjectController:
         faction: Faction,
         *,
         base_height: float | None = None,
+        auto_height: bool | None = None,
         symmetry_mode: SymmetryMode = SymmetryMode.OFF,
     ) -> ProjectState:
-        """Update one base's elevation, mirroring to the opposite base when symmetry is active."""
+        """Update one base's elevation/auto-height, mirroring to the opposite base when symmetry is active."""
 
-        commands: list[Command] = [UpdateBase(faction, base_height=base_height)]
+        commands: list[Command] = [
+            UpdateBase(faction, base_height=base_height, auto_height=auto_height)
+        ]
         if symmetry_mode is not SymmetryMode.OFF:
             other_faction = Faction.NF if faction is Faction.BE else Faction.BE
             other_base = self.state.nf_base if other_faction is Faction.NF else self.state.be_base
             if other_base is not None:
-                commands.append(UpdateBase(other_faction, base_height=base_height))
+                commands.append(
+                    UpdateBase(other_faction, base_height=base_height, auto_height=auto_height)
+                )
         if len(commands) == 1:
             return self.execute(commands[0])
         return self.execute(CompoundCommand(tuple(commands)))
@@ -1708,7 +1735,7 @@ class ProjectController:
                 base = self.state.be_base if faction is Faction.BE else self.state.nf_base
                 if base is None:
                     raise ValueError(f"base {faction.value} is not configured")
-                commands.append(SetBase(Base(faction, base.x + dx, base.y + dy, base.base_height)))
+                commands.append(SetBase(replace(base, x=base.x + dx, y=base.y + dy)))
             elif sel.kind is SelectionKind.ROUTE:
                 commands.append(MoveRoute(sel.object_id, dx, dy))
             elif sel.kind is SelectionKind.PROP_ZONE:
@@ -1826,37 +1853,39 @@ class ProjectController:
     ) -> ProjectState:
         """Delete multiple selected objects (plus symmetric partners) in one atomic Undo step."""
 
-        commands: list[Command] = []
+        route_commands: list[Command] = []
+        other_commands: list[Command] = []
         seen: set[tuple[SelectionKind, str]] = set()
         manual_ids = {item.prop_id for item in self.state.manual_props}
         for selection in selections:
-            if selection.kind is SelectionKind.BASE:
-                continue
             partner_ids = self._symmetric_partner_ids(selection, symmetry_mode)
             for oid in (selection.object_id, *partner_ids):
                 key = (selection.kind, oid)
                 if key in seen:
                     continue
                 seen.add(key)
-                if selection.kind is SelectionKind.RESOURCE:
-                    commands.append(RemoveResource(oid, cascade_routes=cascade_routes))
+                if selection.kind is SelectionKind.ROUTE:
+                    route_commands.append(RemoveRoute(oid))
+                elif selection.kind is SelectionKind.BASE:
+                    other_commands.append(RemoveBase(Faction(oid), cascade_routes=cascade_routes))
+                elif selection.kind is SelectionKind.RESOURCE:
+                    other_commands.append(RemoveResource(oid, cascade_routes=cascade_routes))
                 elif selection.kind is SelectionKind.BUILD_PLOT:
-                    commands.append(RemoveBuildPlot(oid))
+                    other_commands.append(RemoveBuildPlot(oid))
                 elif selection.kind is SelectionKind.PROP:
                     if oid in manual_ids:
-                        commands.append(RemoveManualProp(oid))
+                        other_commands.append(RemoveManualProp(oid))
                     elif oid.startswith("generated:"):
-                        commands.append(SetGeneratedPropOverride(oid, None))
+                        other_commands.append(SetGeneratedPropOverride(oid, None))
                     else:
-                        commands.append(RemoveManualProp(oid))
+                        other_commands.append(RemoveManualProp(oid))
                 elif selection.kind is SelectionKind.PROP_ZONE:
-                    commands.append(RemovePropZone(oid))
+                    other_commands.append(RemovePropZone(oid))
                 elif selection.kind is SelectionKind.STRUCTURE:
-                    commands.append(RemoveStructure(oid))
+                    other_commands.append(RemoveStructure(oid))
                 elif selection.kind is SelectionKind.JUNCTION:
-                    commands.append(RemoveJunction(oid, cascade_routes=cascade_routes))
-                elif selection.kind is SelectionKind.ROUTE:
-                    commands.append(RemoveRoute(oid))
+                    other_commands.append(RemoveJunction(oid, cascade_routes=cascade_routes))
+        commands = [*route_commands, *other_commands]
         if not commands:
             return self.state
         if len(commands) == 1:
@@ -1897,6 +1926,19 @@ class ProjectController:
         if symmetry_mode is SymmetryMode.OFF:
             return ()
         from core.symmetry import find_symmetric_routes, symmetric_points
+
+        if selection.kind is SelectionKind.BASE:
+            fac = Faction(selection.object_id)
+            primary_base = self.state.be_base if fac is Faction.BE else self.state.nf_base
+            other_fac = Faction.NF if fac is Faction.BE else Faction.BE
+            other_base = self.state.nf_base if other_fac is Faction.NF else self.state.be_base
+            if primary_base is None or other_base is None:
+                return ()
+            if symmetry_mode in (SymmetryMode.POINT_180, SymmetryMode.QUAD_XY) or _mode_swaps_factions(
+                symmetry_mode, self.state.be_base, self.state.nf_base
+            ):
+                return (other_fac.value,)
+            return ()
 
         if selection.kind is SelectionKind.ROUTE:
             return tuple(
@@ -2051,7 +2093,7 @@ class ProjectController:
         *,
         symmetry_mode: SymmetryMode = SymmetryMode.OFF,
     ) -> tuple[Route, ...]:
-        """Return all routes attached to a resource or junction selection (plus symmetric partners)."""
+        """Return all routes attached to a base, resource, or junction selection (plus symmetric partners)."""
 
         partner_ids = self._symmetric_partner_ids(selection, symmetry_mode)
         all_ids = (selection.object_id, *partner_ids)
@@ -2059,6 +2101,8 @@ class ProjectController:
             endpoints = {RouteEndpoint.resource(oid) for oid in all_ids}
         elif selection.kind is SelectionKind.JUNCTION:
             endpoints = {RouteEndpoint.junction(oid) for oid in all_ids}
+        elif selection.kind is SelectionKind.BASE:
+            endpoints = {RouteEndpoint.base(Faction(oid)) for oid in all_ids}
         else:
             return ()
         seen: set[str] = set()
@@ -2292,8 +2336,14 @@ class ProjectController:
                 base_mode = SymmetryMode.POINT_180 if mode is SymmetryMode.QUAD_XY else mode
                 tp = transform_point(Point2D(src.x, src.y), base_mode)
                 mx, my = self._clamp_world_xy(tp.x, tp.y)
-                if other is None or abs(other.x - mx) > 1.0 or abs(other.y - my) > 1.0 or abs(other.base_height - src.base_height) > 1e-3:
-                    commands.append(SetBase(Base(other_fac, mx, my, base_height=src.base_height)))
+                if (
+                    other is None
+                    or abs(other.x - mx) > 1.0
+                    or abs(other.y - my) > 1.0
+                    or abs(other.base_height - src.base_height) > 1e-3
+                    or getattr(other, "auto_height", True) != getattr(src, "auto_height", True)
+                ):
+                    commands.append(SetBase(replace(src, faction=other_fac, x=mx, y=my)))
                     created += 1 if other is None else 0
                     synced += 0 if other is None else 1
             elif sel.kind is SelectionKind.RESOURCE:
@@ -2612,8 +2662,12 @@ class ProjectController:
             )
         elif selection.kind is SelectionKind.ROUTE:
             commands = tuple(RemoveRoute(rid) for rid in all_ids)
+        elif selection.kind is SelectionKind.BASE:
+            commands = tuple(
+                RemoveBase(Faction(fid), cascade_routes=cascade_routes) for fid in all_ids
+            )
         else:
-            raise ValueError("bases cannot be deleted in Phase 3")
+            raise ValueError(f"unsupported selection kind for delete: {selection.kind}")
         if len(commands) == 1:
             return self.execute(commands[0])
         return self.execute(CompoundCommand(commands))

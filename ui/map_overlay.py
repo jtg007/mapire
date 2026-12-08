@@ -108,7 +108,7 @@ TOOL_INFO: dict[EditorTool, tuple[str, str, str]] = {
         "Y",
         "Display all 4 Empires artillery cannon range rings (Small, Med, HE, Ranged; sv_gravity 800, 15°–85°). Click to pin firing positions; toggle Terrain ΔZ for elevation-compensated reach.",
     ),
-    EditorTool.DELETE: ("Delete", "X", "Click any resource, build plot, prop, junction or route to delete it."),
+    EditorTool.DELETE: ("Delete", "X", "Click any base, resource, build plot, prop, junction or route to delete it."),
 }
 
 # Compact plain-English rail labels so every tool is readable without hovering.

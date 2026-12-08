@@ -814,15 +814,17 @@ class BaseInspector(_NodeHeightStrip):
     def __init__(self, parent: QWidget | None = None, *, embedded: bool = True):
         super().__init__(
             "Selected base:",
-            "Target base height of this faction base plateau in Hammer units (negative values lower the plateau).",
-            "Adjust this faction base's height in 16 HU steps (double-click resets to 0).",
+            "Manual elevation offset in Hammer units (0 HU uses dynamic terrain-adaptive auto height on isolated bases; negative values lower the plateau).",
+            "Adjust this faction base's height offset in 16 HU steps (0 HU = auto terrain-adaptive base height; double-click resets to 0).",
             slider_width=120, embedded=embedded, parent=parent,
         )
         self.reset_button = QToolButton(self)
         self.reset_button.setObjectName("toolOptionChip")
         self.reset_button.setFixedHeight(26)
         self.reset_button.setText("0 HU")
-        self.reset_button.setToolTip("Reset this faction base's height to 0 HU.")
+        self.reset_button.setToolTip(
+            "Reset manual height offset to 0 HU (uses dynamic terrain-adaptive auto height on isolated bases)."
+        )
         self.reset_button.clicked.connect(lambda: self._commit_height(0.0))
         self._row.addWidget(self.reset_button)
         self._row.addWidget(self.warning_label)

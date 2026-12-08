@@ -18,11 +18,12 @@ Provides shared, deterministic, symmetry-preserving algorithms for all Mapire la
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Sequence
 import math
 
 import numpy as np
 
-from ..layout import Point2D
+from ..layout import Point2D, SymmetryMode
 from .heightfield import GridSampling
 from .noise import _rng, smooth_value_noise
 
@@ -355,6 +356,7 @@ def harmonic_embed_pads(
     outward_damp: np.ndarray | None = None,
     compact_outward_damp: np.ndarray | None = None,
     reach_scale: float = 1.65,
+    reach_scales: Sequence[float] | None = None,
     outward_scale: float = 1.0,
 ) -> np.ndarray:
     """Embed flat gameplay pads seamlessly via C2-smooth Organic-Boundary Multigrid Harmonic PDE.
@@ -372,6 +374,8 @@ def harmonic_embed_pads(
 
     if not stamps:
         return heights
+    if reach_scales is not None and len(reach_scales) != len(stamps):
+        raise ValueError(f"reach_scales length ({len(reach_scales)}) must match stamps length ({len(stamps)})")
 
     grid_x, grid_y = _world_grid(world_width_hu, world_height_hu, sampling)
     base = np.asarray(heights, dtype=np.float64)
@@ -414,11 +418,12 @@ def harmonic_embed_pads(
     envelope = np.zeros(base.shape, dtype=np.float64)
     any_pad = False
 
-    for point, radius, target_z in stamps:
+    for stamp_idx, (point, radius, target_z) in enumerate(stamps):
         r = float(radius)
         if r <= 0.0:
             continue
         any_pad = True
+        r_scale = float(reach_scale) if reach_scales is None else float(reach_scales[stamp_idx])
         is_small = r <= 800.0
         is_medium = 800.0 < r <= 1650.0
         pad_damp = (
@@ -489,9 +494,9 @@ def harmonic_embed_pads(
         pad_sdf = eff_r - local_flat_r
 
         if is_small:
-            pad_rim = np.maximum(r * max(0.68, float(reach_scale) * 0.58) * (0.60 + 0.80 * local_crag), 280.0)
+            pad_rim = np.maximum(r * max(0.68, r_scale * 0.58) * (0.60 + 0.80 * local_crag), 280.0)
         else:
-            pad_rim = np.maximum(r * max(0.68, float(reach_scale) * 0.58) * (0.60 + 0.80 * local_crag), 340.0)
+            pad_rim = np.maximum(r * max(0.68, r_scale * 0.58) * (0.60 + 0.80 * local_crag), 340.0)
         w_i = 1.0 - smoothstep(np.maximum(pad_sdf, 0.0) / pad_rim)
 
         # Smooth probabilistic union (never sharp creases, never Voronoi seams!).
@@ -501,7 +506,7 @@ def harmonic_embed_pads(
         target_num += w_sq * tz
         target_den += w_sq
 
-        outer_span = max(r * max(float(reach_scale) * 1.25, 1.05), 820.0) * (0.72 + 0.56 * lobe_shaped + 0.22 * crag)
+        outer_span = max(r * max(r_scale * 1.25, 1.05), 820.0) * (0.72 + 0.56 * lobe_shaped + 0.22 * crag)
         env = 1.0 - smoothstep(np.maximum(pad_sdf, 0.0) / np.maximum(outer_span, 340.0))
         envelope = np.maximum(envelope, env)
 
@@ -1029,6 +1034,141 @@ def shape_inner_islands_as_mesas(
     return base_z + final_rel
 
 
+_RING_8_DIAG = math.sqrt(0.5)
+_RING_8_DIRS: tuple[tuple[float, float], ...] = (
+    (1.0, 0.0),
+    (_RING_8_DIAG, _RING_8_DIAG),
+    (0.0, 1.0),
+    (-_RING_8_DIAG, _RING_8_DIAG),
+    (-1.0, 0.0),
+    (-_RING_8_DIAG, -_RING_8_DIAG),
+    (0.0, -1.0),
+    (_RING_8_DIAG, -_RING_8_DIAG),
+)
+
+
+def _bilinear_sample_world(
+    heights: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    x_hu: float,
+    y_hu: float,
+) -> float:
+    rows, cols = heights.shape
+    half_w = float(world_width_hu) / 2.0
+    half_h = float(world_height_hu) / 2.0
+    cx = min(max(float(x_hu), -half_w), half_w)
+    cy = min(max(float(y_hu), -half_h), half_h)
+    gx = (cx + half_w) / max(float(world_width_hu), 1e-9) * max(cols - 1, 0)
+    gy = (cy + half_h) / max(float(world_height_hu), 1e-9) * max(rows - 1, 0)
+    x0 = min(int(math.floor(gx)), max(cols - 2, 0))
+    y0 = min(int(math.floor(gy)), max(rows - 2, 0))
+    x1 = min(x0 + 1, cols - 1)
+    y1 = min(y0 + 1, rows - 1)
+    tx = gx - x0
+    ty = gy - y0
+    south = float(heights[y0, x0]) * (1.0 - tx) + float(heights[y0, x1]) * tx
+    north = float(heights[y1, x0]) * (1.0 - tx) + float(heights[y1, x1]) * tx
+    return south * (1.0 - ty) + north * ty
+
+
+def sample_raw_terrain_height(
+    heights: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    x_hu: float,
+    y_hu: float,
+    *,
+    sample_radius_hu: float = 256.0,
+) -> float:
+    """Sample a representative raw terrain height around ``(x_hu, y_hu)`` via center + 8-ring median.
+
+    Invariant under 180-degree, Mirror-X, Mirror-Y, and Quad-XY transforms and robust against
+    isolated single-cell noise spikes.
+    """
+
+    arr = np.asarray(heights, dtype=np.float64)
+    samples = [_bilinear_sample_world(arr, world_width_hu, world_height_hu, x_hu, y_hu)]
+    r = float(sample_radius_hu)
+    if r > 0.0:
+        for ux, uy in _RING_8_DIRS:
+            samples.append(
+                _bilinear_sample_world(
+                    arr,
+                    world_width_hu,
+                    world_height_hu,
+                    float(x_hu) + r * ux,
+                    float(y_hu) + r * uy,
+                )
+            )
+    return float(np.median(samples))
+
+
+def resolve_adaptive_base_heights(
+    raw_heights: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    base_points: Sequence[Point2D],
+    base_offsets_hu: Sequence[float],
+    base_auto_flags: Sequence[bool],
+    base_connected_flags: Sequence[bool],
+    *,
+    default_floor_z_hu: float,
+    symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    min_auto_z_hu: float | None = None,
+    min_manual_z_hu: float | None = None,
+    sample_radius_hu: float = 256.0,
+) -> tuple[float, ...]:
+    """Resolve per-base target pad elevations in HU from raw terrain + manual offsets.
+
+    Isolated bases with ``auto_height=True`` sample ``raw_heights`` dynamically via
+    :func:`sample_raw_terrain_height` (averaged across NF/BE when symmetry is active
+    so seed changes stay symmetric without craters or towers), then add ``base_offsets_hu``.
+    Connected or fixed (``auto_height=False``) bases use ``default_floor_z_hu + offset``.
+    """
+
+    n = len(base_points)
+    if n == 0:
+        return ()
+    refs: list[float] = []
+    isolated_auto: list[bool] = []
+    for i, pt in enumerate(base_points):
+        is_auto = bool(base_auto_flags[i]) if i < len(base_auto_flags) else True
+        is_conn = bool(base_connected_flags[i]) if i < len(base_connected_flags) else True
+        is_iso_auto = is_auto and not is_conn
+        isolated_auto.append(is_iso_auto)
+        if is_iso_auto:
+            ref_z = sample_raw_terrain_height(
+                raw_heights,
+                world_width_hu,
+                world_height_hu,
+                float(pt.x),
+                float(pt.y),
+                sample_radius_hu=sample_radius_hu,
+            )
+            if min_auto_z_hu is not None:
+                ref_z = max(ref_z, float(min_auto_z_hu))
+        else:
+            ref_z = float(default_floor_z_hu)
+        refs.append(ref_z)
+
+    if symmetry_mode is not SymmetryMode.OFF and n == 2 and isolated_auto[0] and isolated_auto[1]:
+        avg_ref = 0.5 * (refs[0] + refs[1])
+        if min_auto_z_hu is not None:
+            avg_ref = max(avg_ref, float(min_auto_z_hu))
+        refs[0] = avg_ref
+        refs[1] = avg_ref
+
+    targets: list[float] = []
+    for i in range(n):
+        offset = float(base_offsets_hu[i]) if i < len(base_offsets_hu) else 0.0
+        target = refs[i] + offset
+        if min_manual_z_hu is not None and offset < 0.0:
+            target = max(float(min_manual_z_hu), target)
+        targets.append(target)
+    return tuple(targets)
+
+
 __all__ = [
     "apply_outer_horizon_lip",
     "apply_symmetry",
@@ -1036,6 +1176,8 @@ __all__ = [
     "harmonic_embed_pads",
     "organic_coordinate_warp",
     "radial_horizon_falloff",
+    "resolve_adaptive_base_heights",
+    "sample_raw_terrain_height",
     "shape_inner_islands_as_mesas",
     "smooth_min",
     "smoothstep",

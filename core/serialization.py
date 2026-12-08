@@ -65,6 +65,8 @@ def _base_to_dict(base: Base | None) -> dict[str, Any] | None:
     data: dict[str, Any] = {"faction": base.faction.value, "x": base.x, "y": base.y}
     if base.base_height != 0.0:
         data["base_height"] = base.base_height
+    if not base.auto_height:
+        data["auto_height"] = False
     return data
 
 
@@ -449,11 +451,15 @@ def _parse_base(value: Any, faction: Faction, path: str) -> Base | None:
     raw_faction = _enum(_required(raw, "faction", path), Faction, f"{path}.faction")
     if raw_faction is not faction:
         raise SerializationError("base_role_mismatch", f"expected {faction.value}", f"{path}.faction")
+    auto_height = raw.get("auto_height", True)
+    if not isinstance(auto_height, bool):
+        raise SerializationError("invalid_type", "auto_height must be a boolean", f"{path}.auto_height")
     return Base(
         faction=raw_faction,
         x=_required(raw, "x", path),
         y=_required(raw, "y", path),
         base_height=raw.get("base_height", 0.0),
+        auto_height=auto_height,
     )
 
 
