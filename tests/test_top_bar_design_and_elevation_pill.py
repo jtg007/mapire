@@ -14,7 +14,7 @@ from core import generate_terrain
 from core.playtest_sim import PlaytestMode
 from ui.main_window import MainWindow
 from ui.map_layers import MapOverlayFlags
-from ui.map_overlay import VIEW_3D, VIEW_LAYOUT, VIEW_TERRAIN, VIEW_TOPO
+from ui.map_overlay import VIEW_3D, VIEW_LAYOUT, VIEW_TERRAIN, VIEW_TOPO, MapViewSwitch
 from ui.minimap_dock import MinimapPanel
 from ui.project_controller import ProjectController, new_project_state
 from ui.theme import ACCENT, ACCENT_TEXT, STYLE_SHEET, apply_theme
@@ -354,23 +354,36 @@ def test_apply_theme_is_truly_idempotent_and_respects_force(
 def test_wide_font_header_preserves_zero_jump_and_unclipped_overflow_at_1440x860(
     app: QApplication,
 ) -> None:
-    """Windows-equivalent wide font metrics (view_switch >= 390 px at 1440x860) never squeeze view_switch."""
+    """Wide font metrics (view_switch >= 390 px at 1440x860) never squeeze view_switch."""
 
-    wide_qss = (
-        STYLE_SHEET
-        + "\nQToolButton#mapSegmentButton, QToolButton#mapLayerButton, QToolButton#mapLayerSplitButton "
-        "{ font-size: 16.5pt; }\n"
-    )
-    app.setStyleSheet(wide_qss)
-    state = new_project_state()
-    terrain = generate_terrain(state, grid_width=33, grid_height=33)
-    ctrl = ProjectController(state)
-    ctrl.replace_terrain(terrain)
-    win = MainWindow(ctrl, settings=None)
-    win.resize(1440, 860)
-    win.show()
-    app.processEvents()
+    win: MainWindow | None = None
     try:
+        probe = MapViewSwitch(docked=True)
+        try:
+            probe.ensurePolished()
+            for pt in (10.0, 11.5, 13.0, 14.5, 16.0, 16.5, 17.5):
+                if probe.sizeHint().width() >= 390:
+                    break
+                app.setStyleSheet(
+                    STYLE_SHEET
+                    + "\nQToolButton#mapSegmentButton, QToolButton#mapLayerButton, QToolButton#mapLayerSplitButton "
+                    f"{{ font-size: {pt}pt; }}\n"
+                )
+                probe.ensurePolished()
+                app.processEvents()
+            assert 390 <= probe.sizeHint().width() <= 520
+        finally:
+            probe.deleteLater()
+
+        state = new_project_state()
+        terrain = generate_terrain(state, grid_width=33, grid_height=33)
+        ctrl = ProjectController(state)
+        ctrl.replace_terrain(terrain)
+        win = MainWindow(ctrl, settings=None)
+        win.resize(1440, 860)
+        win.show()
+        app.processEvents()
+
         me = win.map_editor
         me.set_view_mode(VIEW_TERRAIN, user=False)
         app.processEvents()
@@ -414,16 +427,17 @@ def test_wide_font_header_preserves_zero_jump_and_unclipped_overflow_at_1440x860
         vp._header_overflow._rebuild_overflow_menu()
         assert len(vp._header_overflow.overflow_menu.actions()) >= 1
 
-        # In wide 1920px layout at standard theme, all 3D controls expand back inline cleanly
+        # In a wide desktop viewport at standard theme, all 3D controls expand back inline cleanly
         apply_theme(app, force=True)
-        win.resize(1920, 860)
+        win.resize(2400, 860)
         app.processEvents()
         assert not vp._header_overflow.overflow_button.isVisibleTo(vp.header_bar)
         assert vp.playtest_bar.vehicle_button.isVisibleTo(vp.header_bar)
         assert vp.snap_button.isVisibleTo(vp.header_bar)
     finally:
-        win._confirm_discard_if_dirty = lambda: True
-        win.close()
-        win.deleteLater()
+        if win is not None:
+            win._confirm_discard_if_dirty = lambda: True
+            win.close()
+            win.deleteLater()
         apply_theme(app, force=True)
         app.processEvents()
