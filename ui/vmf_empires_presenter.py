@@ -189,13 +189,19 @@ class VmfEmpiresPresenter(QObject):
         if self._is_closing() or not self._workspace.session.is_vmf_overlay_mode:
             return False
         if self._thread is not None:
+            prev = self._thread
             self.cancel_active_bg()
-            if self._thread is not None and self._thread.isRunning():
-                self._thread.quit()
-                self._thread.wait()
+            if prev.isRunning():
+                prev.quit()
+                prev.wait()
+            try:
+                prev.finished.disconnect()
+            except RuntimeError:
+                pass
             self._thread = None
             self._worker = None
             self._cancel_event = None
+            prev.deleteLater()
 
         self._job_id += 1
         snap = self._empires.capture_minimap_config_export_snapshot(
@@ -242,11 +248,13 @@ class VmfEmpiresPresenter(QObject):
 
     @Slot()
     def _on_bg_finished(self) -> None:
-        thread = self._thread
-        self._worker = None
-        self._thread = None
-        self._cancel_event = None
-        if thread is not None and isinstance(thread, QThread):
+        sender = self.sender()
+        thread = sender if isinstance(sender, QThread) else self._thread
+        if thread is self._thread:
+            self._worker = None
+            self._thread = None
+            self._cancel_event = None
+        if thread is not None and isinstance(thread, QThread) and not thread.isRunning():
             thread.deleteLater()
 
     # ------------------------------------------------------------------ 4c: Entity I/O Slots

@@ -17,10 +17,13 @@ visgroup serialization so neither ``exporter.py`` nor ``loader.py`` touches priv
 from __future__ import annotations
 
 from dataclasses import dataclass
+import io
 from typing import Iterable, Iterator, Mapping
 
-from srctools import VMF, Vec
+from srctools import Keyvalues, VMF, Vec
 from srctools.vmf import DispVertex, Side, Solid
+
+from ._locale import c_numeric_locale
 
 
 class SrctoolsContractError(RuntimeError):
@@ -138,6 +141,93 @@ def apply_displacement_deltas_to_side(
                 side_modified = True
 
     return side_modified
+
+
+def _downsample_disp_rowset(
+    block: Keyvalues,
+    *,
+    stride: int,
+    new_count: int,
+) -> None:
+    """Subsample a 17-entry (or 16-quad) ``dispinfo`` rowset block by factor 2 into *new_count*."""
+
+    rows_by_idx: dict[int, list[str]] = {}
+    for child in block:
+        key_l = child.name.lower()
+        if key_l.startswith("row"):
+            try:
+                rows_by_idx[int(key_l[3:])] = str(child.value).split()
+            except ValueError:
+                continue
+    new_children: list[Keyvalues] = []
+    for y in range(new_count):
+        src_tokens = rows_by_idx.get(2 * y, [])
+        sampled: list[str] = []
+        for x in range(new_count):
+            base = (2 * x) * stride
+            if base + stride <= len(src_tokens):
+                sampled.extend(src_tokens[base : base + stride])
+            elif stride == 1:
+                sampled.append("0")
+            else:
+                sampled.extend(["0"] * stride)
+        new_children.append(Keyvalues(f"row{y}", " ".join(sampled)))
+    block.clear()
+    block.extend(new_children)
+
+
+def downsample_displacement_side_power4_to_power3(vmf: VMF, side: Side) -> Side | None:
+    """Return a seam-safe Power-3 (9x9) copy of a Power-4 (17x17) displacement ``Side``.
+
+    Uses strictly the public ``Side.export()`` -> ``Keyvalues`` -> ``Side.parse()`` contract
+    (never touching private ``srctools`` attributes) and samples every second grid vertex
+    ``(2*x, 2*y)`` so all four corners and seam edges remain watertight with neighbors.
+    """
+
+    if not getattr(side, "is_disp", False):
+        return None
+    try:
+        power = int(getattr(side, "disp_power", 0) or 0)
+    except (TypeError, ValueError) as exc:
+        raise SrctoolsContractError(f"Invalid srctools Side.disp_power: {exc}") from exc
+    if power != 4:
+        return None
+    verts = get_displacement_vertices(side)
+    if verts is None or len(verts) != 17 * 17:
+        raise SrctoolsContractError(
+            f"Expected 289 vertices for Power-4 displacement, got {0 if verts is None else len(verts)}"
+        )
+
+    buf = io.StringIO()
+    with c_numeric_locale():
+        side.export(buf)
+        parsed = Keyvalues.parse(buf.getvalue(), "<power4_downsample>")
+        side_kv = parsed.find_key("side")
+        disp_kv = side_kv.find_key("dispinfo")
+        disp_kv["power"] = "3"
+        rowset_specs: dict[str, tuple[int, int]] = {
+            "normals": (3, 9),
+            "distances": (1, 9),
+            "offsets": (3, 9),
+            "offset_normals": (3, 9),
+            "alphas": (1, 9),
+            "triangle_tags": (2, 8),
+            "multiblend": (3, 9),
+            "alphablend": (4, 9),
+            "multiblend_color_0": (3, 9),
+            "multiblend_color_1": (3, 9),
+            "multiblend_color_2": (3, 9),
+            "multiblend_color_3": (3, 9),
+        }
+        for sub in disp_kv:
+            if sub.has_children():
+                spec = rowset_specs.get(sub.name.lower())
+                if spec is not None:
+                    _downsample_disp_rowset(sub, stride=spec[0], new_count=spec[1])
+        new_side = Side.parse(VMF(), side_kv)
+    new_side.map = vmf
+    new_side.id = side.id
+    return new_side
 
 
 @dataclass(frozen=True)
@@ -377,6 +467,7 @@ def export_vmf_text(
 __all__ = [
     "SrctoolsContractError",
     "apply_displacement_deltas_to_side",
+    "downsample_displacement_side_power4_to_power3",
     "ensure_world_solid_visgroups",
     "export_vmf_text",
     "find_or_create_visgroup",

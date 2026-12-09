@@ -49,6 +49,7 @@ from .vmf_empires_panel import VmfEmpiresPanel
 from .vmf_fgd_kv_editor import VmfFgdKvEditor
 from .vmf_io_editor import VmfIoEditorWidget
 from .vmf_outliner_panel import VmfOutlinerPanel
+from .vmf_visgroups_widget import VmfVisgroupsWidget
 from .vmf_zone_inspector import VmfZoneInspectorWidget
 
 _INSPECTION_CATEGORIES: tuple[tuple[str, str], ...] = (
@@ -123,6 +124,11 @@ class VmfInspectorPanel(QWidget):
     # Materials, Displacement Lightmaps, VIS Helpers & Auto-Cubemaps (VMF 5)
     material_swap_requested = Signal()
     vis_lightmap_tools_requested = Signal()
+
+    # Visgroups, Structures/func_instance, BSPSource Sanitizer & Hammer++ Rebase (VMF 6)
+    structures_instances_requested = Signal()
+    sanitizer_requested = Signal()
+    rebase_requested = Signal()
 
     def __init__(
         self,
@@ -232,6 +238,23 @@ class VmfInspectorPanel(QWidget):
         opt_row.addWidget(self.material_swap_btn, 1)
         opt_row.addWidget(self.vis_lightmap_btn, 1)
         header_layout.addLayout(opt_row)
+
+        wf_row = QHBoxLayout()
+        wf_row.setContentsMargins(0, 0, 0, 0)
+        wf_row.setSpacing(6)
+        self.structures_btn = QPushButton("Structures/Inst…", header_box)
+        self.structures_btn.setToolTip("Place & edit VMF Structures (func_detail · U) and func_instance references.")
+        self.structures_btn.clicked.connect(self.structures_instances_requested.emit)
+        self.sanitizer_btn = QPushButton("Sanitizer…", header_box)
+        self.sanitizer_btn.setToolTip("Non-destructive BSPSource Decompile Sanitizer (Power-4→Power-3, banned props, micro-brushes).")
+        self.sanitizer_btn.clicked.connect(self.sanitizer_requested.emit)
+        self.rebase_btn = QPushButton("Rebase…", header_box)
+        self.rebase_btn.setToolTip("Hammer++ Smart Rebase: auto-match orphaned Hammer IDs after VMF_SHA256_MISMATCH.")
+        self.rebase_btn.clicked.connect(self.rebase_requested.emit)
+        wf_row.addWidget(self.structures_btn, 1)
+        wf_row.addWidget(self.sanitizer_btn, 1)
+        wf_row.addWidget(self.rebase_btn, 1)
+        header_layout.addLayout(wf_row)
 
         self.leak_bar = QWidget(header_box)
         leak_layout = QVBoxLayout(self.leak_bar)
@@ -483,6 +506,14 @@ class VmfInspectorPanel(QWidget):
         self.analysis_label.setWordWrap(True)
         analysis_layout.addWidget(self.analysis_label)
         root.addWidget(analysis_box)
+
+        # 8b) Base-VMF Hammer Visgroups (VMF 6a — View-only filter, export unchanged)
+        vg_hint = QLabel("View-only · Export intact", self)
+        vg_hint.setObjectName("hintLabel")
+        vg_box, vg_layout = inspector_section(self, "BASE VISGROUPS", vg_hint)
+        self.visgroups_widget = VmfVisgroupsWidget(vg_box)
+        vg_layout.addWidget(self.visgroups_widget)
+        root.addWidget(vg_box)
 
         # 9) Non-Floor Inspection Layers
         layers_hint = QLabel("Non-floor", self)
@@ -799,39 +830,23 @@ class VmfInspectorPanel(QWidget):
                 cb.setEnabled(False)
                 cb.blockSignals(False)
             for b in (
-                self.save_sidecar_btn,
-                self.load_sidecar_btn,
-                self.export_btn,
-                self.compile_btn,
-                self.close_btn,
-                self.clear_sculpts_btn,
-                self.audit_btn,
-                self.load_leak_btn,
-                self.material_swap_btn,
-                self.vis_lightmap_btn,
-                self.place_mode_btn,
-                self.browse_3d_models_btn,
-                self.auto_slope_apply_btn,
-                self.draw_zone_btn,
-                self.add_center_zone_btn,
+                self.save_sidecar_btn, self.load_sidecar_btn, self.export_btn, self.compile_btn,
+                self.close_btn, self.clear_sculpts_btn, self.audit_btn, self.load_leak_btn,
+                self.material_swap_btn, self.vis_lightmap_btn, self.structures_btn,
+                self.sanitizer_btn, self.rebase_btn, self.place_mode_btn,
+                self.browse_3d_models_btn, self.auto_slope_apply_btn,
+                self.draw_zone_btn, self.add_center_zone_btn,
             ):
                 b.setEnabled(False)
+            self.visgroups_widget.set_visgroups(None)
+            self.rebase_btn.setText("Rebase…")
             return
 
         for b in (
-            self.save_sidecar_btn,
-            self.load_sidecar_btn,
-            self.export_btn,
-            self.compile_btn,
-            self.close_btn,
-            self.audit_btn,
-            self.load_leak_btn,
-            self.material_swap_btn,
-            self.vis_lightmap_btn,
-            self.place_mode_btn,
-            self.browse_3d_models_btn,
-            self.draw_zone_btn,
-            self.add_center_zone_btn,
+            self.save_sidecar_btn, self.load_sidecar_btn, self.export_btn, self.compile_btn,
+            self.close_btn, self.audit_btn, self.load_leak_btn, self.material_swap_btn,
+            self.vis_lightmap_btn, self.structures_btn, self.sanitizer_btn, self.rebase_btn,
+            self.place_mode_btn, self.browse_3d_models_btn, self.draw_zone_btn, self.add_center_zone_btn,
         ):
             b.setEnabled(True)
         self.auto_slope_apply_btn.setEnabled(bool(backend.base_data.stats.displacements > 0))
@@ -853,6 +868,16 @@ class VmfInspectorPanel(QWidget):
             opt_parts.append(f"<b>{len(ov.face_lightmap_overrides)}</b> lm overrides")
         if ov.vis_helper_volumes:
             opt_parts.append(f"<b>{len(ov.vis_helper_volumes)}</b> VIS helpers")
+        if ov.structures():
+            opt_parts.append(f"<b>{len(ov.structures())}</b> structs")
+        if ov.prefab_instance_items():
+            opt_parts.append(f"<b>{len(ov.prefab_instance_items())}</b> insts")
+        if ov.sanitizer_ops is not None and not ov.sanitizer_ops.is_empty:
+            opt_parts.append(f"<b>{ov.sanitizer_ops.active_rule_count()}</b> san rules")
+        rec = backend.reconciliation
+        self.rebase_btn.setText(
+            f"Rebase ({len(rec.conflicts)}!)…" if (rec.conflicts or not rec.sha256_matches) else "Rebase…"
+        )
         opt_txt = f" · {' · '.join(opt_parts)}" if opt_parts else ""
         self.summary_label.setText(
             f"<b>{base.scene_name}{dirty_mark}</b> (SHA-256: <code>{base.source_vmf_sha256[:12]}…</code>)<br>"

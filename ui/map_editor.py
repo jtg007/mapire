@@ -90,7 +90,12 @@ from .artillery_range_tool import ArtilleryRangeState, draw_artillery_range_2d
 from .building_visualizer_tool import BuildingVisualizerState, draw_building_visualizer_2d
 from .prop_picker_dialog import PropPickerDialog
 from .structure_tool import draw_structures_2d
-from .vmf_io_overlay_2d import draw_vmf_io_links_2d, draw_vmf_mirror_axis_2d, draw_vmf_vis_helpers_2d
+from .vmf_io_overlay_2d import (
+    draw_vmf_io_links_2d,
+    draw_vmf_mirror_axis_2d,
+    draw_vmf_structures_and_instances_2d,
+    draw_vmf_vis_helpers_2d,
+)
 from .vmf_selection_2d import (
     draw_vmf_selection_highlights_2d,
     finish_vmf_marquee_2d,
@@ -277,6 +282,7 @@ class MapEditor(QWidget):
     vmf_objects_selected = Signal(object)                    # tuple[str, ...] (2D box-select)
     vmf_object_moved = Signal(str, float, float, bool)       # (object_id, x, y, record_history)
     vmf_place_requested = Signal(float, float)               # (x, y)
+    vmf_structure_requested = Signal(str, float, float, float)  # (kind, x, y, yaw_deg)
     vmf_object_delete_requested = Signal(str)                # object_id
     vmf_objects_delete_requested = Signal(object)            # tuple[str, ...]
     vmf_duplicate_requested = Signal()
@@ -356,8 +362,9 @@ class MapEditor(QWidget):
         self._vmf_edit_2d = VmfOverlayEdit2DController()
         self._vmf_io_graph = None
         self._vmf_mirror_axis = None
-        self._vmf_vis_helpers = ()
-        self._vmf_vis_helpers_visible = True
+        self._vmf_vis_helpers, self._vmf_vis_helpers_visible = (), True
+        self._vmf_structures, self._vmf_instances = (), ()
+        self._vmf_selected_structure_id, self._vmf_selected_instance_id = None, None
         self._walkability_brush_points: list[Point2D] | None = None
         self._walkability_brush_blocked: bool = True
         self._route_drawing = False
@@ -2223,7 +2230,8 @@ class MapEditor(QWidget):
         overlay_rev = int(backend.objects.overlay_revision)
         pkg_id = id(self._scene_preview_package) if self._scene_preview_package is not None else 0
         show_props = bool(self.overlay_flags.props)
-        key = (id(backend), pkg_id, backend.surface.terrain_revision, disp_rev, overlay_rev, show_props)
+        vg_rev = int(getattr(backend, "visgroup_revision", 0))
+        key = (id(backend), pkg_id, backend.surface.terrain_revision, disp_rev, overlay_rev, vg_rev, show_props)
         if self._scene_bg_key == key and self._scene_bg_pixmap is not None and not self._scene_bg_pixmap.isNull():
             return self._scene_bg_pixmap
 
@@ -2357,7 +2365,8 @@ class MapEditor(QWidget):
                     painter.drawImage(map_rect, ov)
         else:
             # Clean schematic Layout mode matching the normal editor: dark canvas + origin axes + subtle water/contours
-            for vol in backend.inspection_volumes():
+            vis_vols = backend.visible_inspection_volumes() if hasattr(backend, "visible_inspection_volumes") else backend.inspection_volumes()
+            for vol in vis_vols:
                 if vol.category != "water":
                     continue
                 tl = self.transform.world_to_screen(Point2D(vol.bounds_min[0], vol.bounds_max[1]))
@@ -2403,7 +2412,8 @@ class MapEditor(QWidget):
                 "func_instance": QColor(255, 225, 90, 150),
                 "water": QColor(50, 150, 230, 85),
             }
-            for vol in backend.inspection_volumes():
+            vis_vols = backend.visible_inspection_volumes() if hasattr(backend, "visible_inspection_volumes") else backend.inspection_volumes()
+            for vol in vis_vols:
                 if vol.category not in self._inspection_layers:
                     continue
                 if vol.volume_id.startswith("block_"):
@@ -2542,7 +2552,10 @@ class MapEditor(QWidget):
             sel_id_set.add(self._vmf_selected_object_id)
         hover_obj = None
         compact_buckets: tuple[list[tuple[float, float, float]], ...] = ([], [], [])
+        hidden_vg_oids = backend.visgroup_hidden_object_ids() if hasattr(backend, "visgroup_hidden_object_ids") else frozenset()
         for obj in backend.objects.active_objects():
+            if obj.object_id in hidden_vg_oids:
+                continue
             hidden_prop = (not show_props) and (obj.kind in _VMF_PROP_KINDS)
             if not hidden_prop:
                 if obj.object_id == self._vmf_selected_object_id:
@@ -2669,7 +2682,11 @@ class MapEditor(QWidget):
                 painter.setPen(QPen(QColor("#f1f4f6"), 1))
                 painter.drawText(QPointF(tx, pt.y + 4.0), label)
 
-        # ---- 4) VIS helpers, Entity I/O links, mirror symmetry axis & selection highlights ----
+        # ---- 4) Structures/Instances, VIS helpers, Entity I/O links, mirror symmetry axis & selection ----
+        draw_vmf_structures_and_instances_2d(
+            painter, self.transform, self._vmf_structures, self._vmf_instances,
+            selected_structure_id=self._vmf_selected_structure_id, selected_instance_id=self._vmf_selected_instance_id,
+        )
         draw_vmf_vis_helpers_2d(painter, self.transform, self._vmf_vis_helpers, visible=self._vmf_vis_helpers_visible)
         draw_vmf_mirror_axis_2d(painter, self.transform, self._vmf_mirror_axis, backend.surface.bounds)
         draw_vmf_io_links_2d(painter, self.transform, self._vmf_io_graph)
@@ -5394,6 +5411,14 @@ class MapEditor(QWidget):
         self._vmf_vis_helpers, self._vmf_vis_helpers_visible = tuple(volumes) if volumes else (), bool(visible)
         self.update()
 
+    def set_vmf_structures_and_instances(
+        self, structures, instances, *, selected_structure_id: str | None = None, selected_instance_id: str | None = None,
+    ) -> None:
+        self._vmf_structures = tuple(structures) if structures else ()
+        self._vmf_instances = tuple(instances) if instances else ()
+        self._vmf_selected_structure_id, self._vmf_selected_instance_id = selected_structure_id, selected_instance_id
+        self.update()
+
     def set_vmf_preview_package(self, preview_package) -> None:
         self._scene_preview_package, self._scene_bg_key, self._scene_bg_pixmap = preview_package, None, None
         self._scene_topdown_renderer.clear_cache()
@@ -5539,6 +5564,12 @@ class MapEditor(QWidget):
                     self.set_overlay_flags(replace(self.overlay_flags, props=True))
                 clamped = self._snap_world(world)
                 self.vmf_place_requested.emit(float(clamped.x), float(clamped.y))
+            elif self.current_tool is EditorTool.STRUCTURE and self._scene_backend.capabilities.supports_brush_groups:
+                clamped = self._snap_world(world)
+                self.vmf_structure_requested.emit(
+                    str(self.tool_options_bar.structure_kind.value),
+                    float(clamped.x), float(clamped.y), float(self.tool_options_bar.structure_yaw_degrees),
+                )
             elif self.current_tool is EditorTool.DELETE and self._scene_backend.capabilities.supports_entity_kv_edit:
                 oid = self._pick_vmf_object_2d(screen)
                 if oid is not None:

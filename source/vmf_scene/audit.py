@@ -19,6 +19,7 @@ from pathlib import Path
 from core.map_zones import decompose_polygon_to_convex_2d, map_zone_spec
 from core.scene.vmf_atmosphere import resolve_vmf_atmosphere
 from core.scene.vmf_materials import build_face_material_override_maps
+from core.scene.vmf_structures import build_vmf_structure_geometry
 from core.scene.vmf_audit import (
     SkyCameraFogSnapshot,
     VmfAuditInput,
@@ -190,6 +191,17 @@ def audit_vmf_scene(
         brush_sides += 6
         if vh.kind == "func_viscluster":
             all_entity_classnames.append("func_viscluster")
+    for st_item in overlay.structures():
+        geom = build_vmf_structure_geometry(st_item)
+        brushes += len(geom.prisms)
+        brush_sides += len(geom.prisms) * 6
+        all_entity_classnames.append("func_detail")
+        if st_item.include_accent_props:
+            for _anchor in geom.prop_anchors:
+                all_entity_classnames.append("prop_static")
+                all_entity_classnames.append("info_lighting")
+    for _inst in overlay.prefab_instance_items():
+        all_entity_classnames.append("func_instance")
 
     active_objects = backend.objects.active_objects()
     has_asset_sources = bool(gd is not None or bsp_p is not None or _discover_map_asset_dirs(vmf_path))

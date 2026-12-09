@@ -139,8 +139,9 @@ def pick_vmf_object_2d(
     radius_hu = max(64.0, abs(world_p2.x - world.x) * 1.4)
     best_id: str | None = None
     best_px = 14.0
+    hidden_vg = backend.visgroup_hidden_object_ids() if hasattr(backend, "visgroup_hidden_object_ids") else frozenset()
     for obj in backend.objects.query_radius(world.x, world.y, radius_hu):
-        if obj.locked or obj.origin_layer == "procedural_zone":
+        if obj.locked or obj.origin_layer == "procedural_zone" or obj.object_id in hidden_vg:
             continue
         if not show_props and obj.kind in prop_kinds:
             continue

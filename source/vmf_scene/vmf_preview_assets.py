@@ -802,7 +802,14 @@ def build_vmf_prop_overlay(
     fallback_objs: list[SceneObject] = []
     resolved_props = 0
 
+    hidden_vg_oids = (
+        backend.visgroup_hidden_object_ids()
+        if hasattr(backend, "visgroup_hidden_object_ids")
+        else frozenset()
+    )
     for obj in backend.objects.active_objects():
+        if obj.object_id in hidden_vg_oids:
+            continue
         mdl = obj.model
         has_mdl = bool(mdl and not mdl.startswith("*") and mdl.lower().endswith(".mdl"))
         if obj.kind not in _PROP_RENDER_KINDS and not has_mdl:

@@ -264,7 +264,8 @@ def test_dual_mode_lifecycle_and_active_scene_backend_handoff(tmp_path: Path) ->
     assert allowed_tools is not None
     assert EditorTool.SCULPT in allowed_tools
     assert EditorTool.TEXTURE_PAINT in allowed_tools  # unlocked in VMF 3b for displacement VMFs
-    assert EditorTool.STRUCTURE not in allowed_tools
+    assert EditorTool.STRUCTURE in allowed_tools  # unlocked in VMF 6b for func_detail structures
+    assert EditorTool.CURVE_ROUTE not in allowed_tools
     assert "[VMF Overlay] emp_test_overlay.vmf" in session.window_title()
 
     # Procedural command dispatch through coordinator is locked while VMF overlay is active

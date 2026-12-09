@@ -416,6 +416,22 @@ def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls:
         if hit_xyz is not None:
             canvas.vmf_place_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
             return
+    elif tool is EditorTool.STRUCTURE and caps.supports_brush_groups:
+        hit_xyz = canvas._pick_vmf_surface(pos)
+        if hit_xyz is not None:
+            parent = canvas.parentWidget()
+            skind = (
+                str(parent.tool_options_bar.structure_kind.value)
+                if isinstance(parent, viewport_cls)
+                else "bunker"
+            )
+            syaw = (
+                float(parent.tool_options_bar.structure_yaw_degrees)
+                if isinstance(parent, viewport_cls)
+                else 0.0
+            )
+            canvas.vmf_structure_requested.emit(skind, hit_xyz[0], hit_xyz[1], hit_xyz[2], syaw)
+            return
     elif tool is EditorTool.DELETE and caps.supports_entity_kv_edit:
         oid = canvas._pick_vmf_object(pos)
         if oid is not None:

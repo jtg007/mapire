@@ -34,6 +34,7 @@ from .vmf_empires_presenter import VmfEmpiresPresenter
 from .vmf_io_worker import VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker
 from .vmf_optimization_presenter import VmfOptimizationPresenter
 from .vmf_tools_presenter import VmfToolsPresenter
+from .vmf_workflow_presenter import VmfWorkflowPresenter
 from .workspace_coordinator import WorkspaceCoordinator
 from .workspace_io_snapshots import (
     VmfSceneExportSnapshot,
@@ -109,6 +110,11 @@ class VmfOverlayViewPresenter(QObject):
             get_viewport_3d=get_viewport_3d, sync_views=lambda refresh_panel: self.sync_views(refresh_panel=refresh_panel),
             focus_position=self.on_focus_position, is_closing=is_closing,
         )
+        self._workflow_presenter = VmfWorkflowPresenter(
+            window, workspace, inspector=vmf_inspector_panel, map_editor=map_editor,
+            get_viewport_3d=get_viewport_3d, sync_views=lambda refresh_panel: self.sync_views(refresh_panel=refresh_panel),
+            focus_position=self.on_focus_position, is_closing=is_closing,
+        )
 
     @property
     def tools_presenter(self) -> VmfToolsPresenter:
@@ -121,6 +127,10 @@ class VmfOverlayViewPresenter(QObject):
     @property
     def optimization_presenter(self) -> VmfOptimizationPresenter:
         return self._opt_presenter
+
+    @property
+    def workflow_presenter(self) -> VmfWorkflowPresenter:
+        return self._workflow_presenter
 
     def on_compile_leak_detected(self, lin_path: Path, vbsp_log: str) -> None:
         self._tools_presenter.on_compile_leak_detected(lin_path, vbsp_log)
@@ -166,6 +176,7 @@ class VmfOverlayViewPresenter(QObject):
         self._tools_presenter.connect_signals()
         self._empires_presenter.connect_signals()
         self._opt_presenter.connect_signals()
+        self._workflow_presenter.connect_signals()
 
         ed = self._map_editor
         ed.vmf_object_selected.connect(self.on_object_selected)
@@ -213,6 +224,7 @@ class VmfOverlayViewPresenter(QObject):
         vp.vmf_clear_block_zones_requested.connect(self.on_clear_block_zones)
         self._tools_presenter.connect_vmf3_viewport_3d(vp)
         self._opt_presenter.connect_viewport_3d(vp)
+        self._workflow_presenter.connect_viewport_3d(vp)
         active_leak = self._workspace.vmf_editing.active_leak_pointfile
         if active_leak is not None:
             vp.set_vmf_leak_pointfile(active_leak)
@@ -236,6 +248,7 @@ class VmfOverlayViewPresenter(QObject):
         self._tools_presenter.cancel_active_bg()
         self._empires_presenter.cancel_active_bg()
         self._opt_presenter.cancel_active_bg()
+        self._workflow_presenter.cancel_active_bg()
         self._io_job_id += 1
         if self._io_cancel_event is not None:
             self._io_cancel_event.set()
@@ -253,6 +266,7 @@ class VmfOverlayViewPresenter(QObject):
         self._tools_presenter.shutdown()
         self._empires_presenter.shutdown()
         self._opt_presenter.shutdown()
+        self._workflow_presenter.shutdown()
         self.cancel_active_io()
         if self._io_thread is not None and isinstance(self._io_thread, QThread) and self._io_thread.isRunning():
             self._io_thread.quit()
@@ -396,6 +410,8 @@ class VmfOverlayViewPresenter(QObject):
             self._workspace.session.invalidate_viewport_3d_sync()
             self._sync_viewport_3d_scene()
         self._empires_presenter.sync_scene_and_overlays(refresh_panel=True)
+        self._opt_presenter.sync_scene_and_overlays(refresh_dialog=True)
+        self._workflow_presenter.sync_scene_and_overlays(refresh_dialogs=True)
         self._refresh_window()
         self._window.statusBar().showMessage(loaded.status_message)
 
@@ -474,6 +490,7 @@ class VmfOverlayViewPresenter(QObject):
         self._inspector.set_scene(None, None)
         self._empires_presenter.sync_scene_and_overlays(refresh_panel=True)
         self._opt_presenter.sync_scene_and_overlays(refresh_dialog=True)
+        self._workflow_presenter.sync_scene_and_overlays(refresh_dialogs=True)
         if self._vmf_tab_widget is not None:
             tab_widget = self._vmf_tab_widget
             self._vmf_tab_widget = None
@@ -527,6 +544,7 @@ class VmfOverlayViewPresenter(QObject):
             self._window.setWindowTitle(self._workspace.session.window_title(self._product_name))
         self._empires_presenter.sync_scene_and_overlays(refresh_panel=refresh_panel)
         self._opt_presenter.sync_scene_and_overlays(refresh_dialog=refresh_panel)
+        self._workflow_presenter.sync_scene_and_overlays(refresh_dialogs=refresh_panel)
 
     # ------------------------------------------------------------------ Interactive Overlay Handlers
 
@@ -558,8 +576,7 @@ class VmfOverlayViewPresenter(QObject):
         if self._map_editor.transform.zoom_factor < 2.0:
             self._map_editor.transform.zoom_at(
                 2.0 / max(self._map_editor.transform.zoom_factor, 1e-6),
-                self._map_editor.width() / 2.0,
-                self._map_editor.height() / 2.0,
+                self._map_editor.width() / 2.0, self._map_editor.height() / 2.0,
             )
         self._map_editor.pan_to_world(float(x), float(y))
         vp3d = self._get_viewport_3d()
@@ -589,15 +606,9 @@ class VmfOverlayViewPresenter(QObject):
         self.sync_views(refresh_panel=record_history)
 
     def on_entity_transform_applied(
-        self,
-        object_id: str,
-        origin: tuple[float, float, float],
-        angles: tuple[float, float, float],
-        ground_snap: bool,
+        self, object_id: str, origin: tuple[float, float, float], angles: tuple[float, float, float], ground_snap: bool,
     ) -> None:
-        self._workspace.vmf_editing.move_object(
-            object_id, origin=origin, angles=angles, ground_snap=ground_snap, record_history=True
-        )
+        self._workspace.vmf_editing.move_object(object_id, origin=origin, angles=angles, ground_snap=ground_snap, record_history=True)
         self.sync_views(refresh_panel=True)
 
     def on_entity_kv_applied(self, object_id: str, values: dict[str, str]) -> None:

@@ -16,7 +16,15 @@ from .vmf_atmosphere import VmfWorldOverrides
 from .vmf_io_graph import EntityIoOverride
 from .vmf_lightmap_opt import FaceLightmapOverride
 from .vmf_materials import FaceMaterialOverride
+from .vmf_rebase import EntityFingerprint
 from .vmf_routes import VmfOverlayRoute
+from .vmf_sanitizer import VmfSanitizerConfig
+from .vmf_structures import (
+    VmfBrushStructure,
+    VmfPrefabInstance,
+    extract_vmf_instances,
+    extract_vmf_structures,
+)
 from .vmf_vis_helpers import VmfVisHelperVolume
 
 OVERLAY_SCHEMA_VERSION = 1
@@ -281,6 +289,8 @@ class VmfOverlayDocument:
     face_material_overrides: tuple[FaceMaterialOverride, ...] = ()
     face_lightmap_overrides: tuple[FaceLightmapOverride, ...] = ()
     vis_helper_volumes: tuple[VmfVisHelperVolume, ...] = ()
+    sanitizer_ops: VmfSanitizerConfig | None = None
+    entity_fingerprints: tuple[EntityFingerprint, ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -298,6 +308,7 @@ class VmfOverlayDocument:
             and not self.face_material_overrides
             and not self.face_lightmap_overrides
             and not self.vis_helper_volumes
+            and (self.sanitizer_ops is None or self.sanitizer_ops.is_empty)
         )
 
     def deleted_hammer_ids(self) -> frozenset[int]:
@@ -522,6 +533,21 @@ class VmfOverlayDocument:
         norm = tuple(sorted(volumes, key=lambda v: v.volume_id))
         return self if norm == self.vis_helper_volumes else replace(self, vis_helper_volumes=norm)
 
+    def structures(self) -> tuple[VmfBrushStructure, ...]:
+        """Return all typed ``VmfBrushStructure`` entries stored inside ``brush_group_ops``."""
+        return extract_vmf_structures(self)
+
+    def prefab_instance_items(self) -> tuple[VmfPrefabInstance, ...]:
+        """Return all typed ``VmfPrefabInstance`` entries stored inside ``prefab_instances``."""
+        return extract_vmf_instances(self)
+
+    def with_sanitizer_ops(self, config: VmfSanitizerConfig | None) -> "VmfOverlayDocument":
+        norm = None if (config is None or config.is_empty) else config
+        return self if norm == self.sanitizer_ops else replace(self, sanitizer_ops=norm)
+
+    def without_sanitizer_ops(self) -> "VmfOverlayDocument":
+        return self if self.sanitizer_ops is None else replace(self, sanitizer_ops=None)
+
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "schema_version": int(self.schema_version),
@@ -547,6 +573,10 @@ class VmfOverlayDocument:
             payload["face_lightmap_overrides"] = [ov.to_dict() for ov in self.face_lightmap_overrides]
         if self.vis_helper_volumes:
             payload["vis_helper_volumes"] = [v.to_dict() for v in self.vis_helper_volumes]
+        if self.sanitizer_ops is not None and not self.sanitizer_ops.is_empty:
+            payload["sanitizer_ops"] = self.sanitizer_ops.to_dict()
+        if self.entity_fingerprints:
+            payload["entity_fingerprints"] = [fp.to_dict() for fp in self.entity_fingerprints]
         return payload
 
     @classmethod
@@ -592,6 +622,17 @@ class VmfOverlayDocument:
                 key=lambda v: v.volume_id,
             )
         )
+        sanitizer_ops = VmfSanitizerConfig.from_dict(data.get("sanitizer_ops"))
+        fingerprints = tuple(
+            sorted(
+                (
+                    fp
+                    for item in data.get("entity_fingerprints", ())
+                    if (fp := EntityFingerprint.from_dict(item)) is not None
+                ),
+                key=lambda f: f.hammer_id,
+            )
+        )
         return cls(
             schema_version=ver,
             source_vmf=source_vmf,
@@ -609,6 +650,8 @@ class VmfOverlayDocument:
             face_material_overrides=face_mat_ovs,
             face_lightmap_overrides=face_lm_ovs,
             vis_helper_volumes=vis_helpers,
+            sanitizer_ops=sanitizer_ops,
+            entity_fingerprints=fingerprints,
         )
 
 
@@ -662,8 +705,10 @@ def reconcile_overlay_with_base(
         )
 
     applied = 0
+    seen_conflict_hids: set[int] = set()
     for ov in overlay.entity_overrides:
         if ov.hammer_id not in base_hammer_ids:
+            seen_conflict_hids.add(int(ov.hammer_id))
             conflicts.append(
                 OverlayConflict(
                     hammer_id=ov.hammer_id,
@@ -673,6 +718,17 @@ def reconcile_overlay_with_base(
             )
         else:
             applied += 1
+    for iov in overlay.entity_io_overrides:
+        hid = int(iov.hammer_id)
+        if hid not in base_hammer_ids and hid not in seen_conflict_hids:
+            seen_conflict_hids.add(hid)
+            conflicts.append(
+                OverlayConflict(
+                    hammer_id=hid,
+                    op="set_kv",
+                    reason=f"Hammer ID {hid} (I/O override) no longer exists in the current base VMF (skipped).",
+                )
+            )
 
     if conflicts:
         sample = ", ".join(str(c.hammer_id) for c in conflicts[:8])

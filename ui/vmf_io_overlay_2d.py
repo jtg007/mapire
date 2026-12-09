@@ -12,7 +12,16 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 
 from core.layout import Point2D
-from core.scene import SceneBounds, VmfIoGraph, VmfMirrorAxis, VmfVisHelperVolume
+from core.scene import (
+    SceneBounds,
+    VmfBrushStructure,
+    VmfIoGraph,
+    VmfMirrorAxis,
+    VmfPrefabInstance,
+    VmfVisHelperVolume,
+    vmf_instance_footprint_xy,
+    vmf_structure_footprint_xy,
+)
 
 
 def _link_qcolor(role: str, is_override: bool) -> QColor:
@@ -178,8 +187,67 @@ def draw_vmf_vis_helpers_2d(
         painter.restore()
 
 
+def draw_vmf_structures_and_instances_2d(
+    painter: QPainter,
+    transform: Any,
+    structures: Sequence[VmfBrushStructure] | None,
+    instances: Sequence[VmfPrefabInstance] | None,
+    *,
+    selected_structure_id: str | None = None,
+    selected_instance_id: str | None = None,
+) -> None:
+    """Paint 2D footprints for VMF ``func_detail`` Structures & ``func_instance`` references (VMF 6b)."""
+    if not structures and not instances:
+        return
+    painter.save()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        font = QFont("Sans", 8, QFont.Weight.DemiBold)
+        painter.setFont(font)
+
+        for st in structures or ():
+            pts = [transform.world_to_screen(Point2D(x, y)) for x, y in vmf_structure_footprint_xy(st)]
+            poly = QPolygonF([QPointF(p.x, p.y) for p in pts])
+            is_sel = st.structure_id == selected_structure_id
+            fill = {
+                "bridge": QColor(120, 134, 152, 195),
+                "bunker": QColor(172, 160, 136, 200),
+                "retaining_wall": QColor(152, 138, 122, 195),
+                "ramp": QColor(138, 150, 132, 195),
+            }.get(st.kind, QColor(158, 150, 136, 195))
+            border = QColor(250, 204, 72) if is_sel else QColor(236, 224, 196)
+            painter.setBrush(QBrush(fill))
+            painter.setPen(QPen(border, 2.4 if is_sel else 1.5))
+            painter.drawPolygon(poly)
+
+            # Forward (+X) orientation arrow
+            rad = math.radians(float(st.yaw_degrees))
+            c0 = transform.world_to_screen(Point2D(st.origin[0], st.origin[1]))
+            c1 = transform.world_to_screen(
+                Point2D(st.origin[0] + math.cos(rad) * st.length_hu * 0.42, st.origin[1] + math.sin(rad) * st.length_hu * 0.42)
+            )
+            painter.setPen(QPen(QColor(255, 234, 156, 220), 1.6))
+            painter.drawLine(QPointF(c0.x, c0.y), QPointF(c1.x, c1.y))
+
+        for inst in instances or ():
+            pts = [transform.world_to_screen(Point2D(x, y)) for x, y in vmf_instance_footprint_xy(inst)]
+            poly = QPolygonF([QPointF(p.x, p.y) for p in pts])
+            is_sel = inst.instance_id == selected_instance_id
+            border = QColor(250, 204, 72) if is_sel else QColor(102, 184, 255)
+            painter.setBrush(QBrush(QColor(82, 162, 245, 76)))
+            painter.setPen(QPen(border, 2.2 if is_sel else 1.6, Qt.PenStyle.DashLine))
+            painter.drawPolygon(poly)
+            c0 = transform.world_to_screen(Point2D(inst.origin[0], inst.origin[1]))
+            short = (inst.file.rsplit("/", 1)[-1] if inst.file else inst.instance_id)
+            painter.setPen(QPen(QColor(220, 240, 255, 230), 1))
+            painter.drawText(QPointF(c0.x + 6.0, c0.y - 4.0), f"INST: {short}")
+    finally:
+        painter.restore()
+
+
 __all__ = [
     "draw_vmf_io_links_2d",
     "draw_vmf_mirror_axis_2d",
+    "draw_vmf_structures_and_instances_2d",
     "draw_vmf_vis_helpers_2d",
 ]

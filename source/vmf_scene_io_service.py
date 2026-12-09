@@ -27,6 +27,8 @@ from core.scene import (
     VmfMaterialInventory,
     VmfOverlayDocument,
     VmfOverlaySceneBackend,
+    VmfSanitizerConfig,
+    VmfSanitizerDryRunReport,
     default_entity_metadata_catalog,
     default_sidecar_path,
     load_overlay_sidecar,
@@ -47,6 +49,7 @@ from .vmf_skybox_patch import VMFSkyboxPatchResult, patch_vmf_skybox_file
 if TYPE_CHECKING:
     from .preview_assets import SkyboxCubemap
     from .vmf_scene import (
+        InstanceVmfInspection,
         VmfMergeExportReport,
         VmfMinimapConfigExportRequest,
         VmfMinimapConfigExportResult,
@@ -321,6 +324,24 @@ class VmfAutoCubemapPlanRequest:
     avoid_existing_cubemaps: bool = True
 
 
+@dataclass(frozen=True)
+class VmfSanitizerDryRunRequest:
+    """Immutable request to run the BSPSource-Decompile-Sanitizer dry-run off the Qt main thread."""
+
+    backend: VmfOverlaySceneBackend
+    config: VmfSanitizerConfig
+
+
+@dataclass(frozen=True)
+class VmfInstanceInspectRequest:
+    """Immutable request to inspect an external ``func_instance`` sub-VMF off the Qt main thread."""
+
+    instance_vmf_path: Path
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "instance_vmf_path", Path(self.instance_vmf_path))
+
+
 def format_sidecar_reconciliation_status(
     sidecar_path: Path,
     reconciliation: OverlayReconciliation,
@@ -346,6 +367,12 @@ def format_vmf_export_status(report: VmfMergeExportReport) -> str:
         extras.append(f"lm disps {report.faces_lightmap_edited_count}")
     if getattr(report, "vis_helpers_added_count", 0):
         extras.append(f"vis helpers {report.vis_helpers_added_count}")
+    if getattr(report, "structures_added_count", 0):
+        extras.append(f"structures {report.structures_added_count}")
+    if getattr(report, "instances_added_count", 0):
+        extras.append(f"instances {report.instances_added_count}")
+    if getattr(report, "sanitizer_changes_count", 0):
+        extras.append(f"sanitized {report.sanitizer_changes_count}")
     tail = f", {', '.join(extras)}" if extras else ""
     return (
         f"Exported VMF to {report.output_path} "
@@ -741,14 +768,34 @@ class VmfSceneIoService:
             avoid_existing_cubemaps=request.avoid_existing_cubemaps,
         )
 
+    def run_sanitizer_dry_run(
+        self,
+        request: VmfSanitizerDryRunRequest,
+    ) -> VmfSanitizerDryRunReport:
+        """Analyze BSPSource-Decompile-Sanitizer actions off the Qt main thread (VMF 6c)."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.analyze_vmf_sanitizer_dry_run(request.backend, request.config)
+
+    def inspect_instance_vmf(
+        self,
+        request: VmfInstanceInspectRequest,
+    ) -> InstanceVmfInspection:
+        """Inspect a sub-VMF file for bounds & ``$param`` fixup tokens off the Qt main thread (VMF 6b)."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.inspect_instance_vmf_file(request.instance_vmf_path)
+
 
 __all__ = [
     "VmfAutoCubemapPlanRequest",
+    "VmfInstanceInspectRequest",
     "VmfLeakLoadRequest",
     "VmfMaterialInventoryRequest",
     "VmfPreviewBuildRequest",
     "VmfPreviewBuildResult",
     "VmfPreviewMaterialRefreshRequest",
+    "VmfSanitizerDryRunRequest",
     "VmfSceneAuditRequest",
     "VmfSceneExportRequest",
     "VmfSceneExportResult",

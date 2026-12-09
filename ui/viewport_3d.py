@@ -123,6 +123,7 @@ from .vis_blocker_overlay_3d import VisBlockerOverlayRenderer
 from .vmf_io_overlay_3d import VmfIoOverlayRenderer
 from .vmf_leak_overlay_3d import VmfLeakOverlayRenderer, apply_vmf_atmosphere_to_canvas
 from .vmf_vis_overlay_3d import VmfVisOverlayRenderer
+from .vmf_structures_overlay_3d import VmfStructuresOverlay3DRenderer
 from .vmf_sculpt_tools_3d import (
     VmfSculpt3DSessionController,
     format_vmf_paint_context_html,
@@ -397,6 +398,7 @@ class _GLCanvas3D(QWidget):
     vmf_object_toggled = Signal(str)           # object_id (Shift-click)
     vmf_object_moved = Signal(str, float, float, float, bool)  # (object_id, x, y, z, record_history)
     vmf_place_requested = Signal(float, float, float)          # (x, y, z)
+    vmf_structure_requested = Signal(str, float, float, float, float)  # (kind, x, y, z, yaw_deg)
     vmf_object_delete_requested = Signal(str)                  # object_id
     vmf_sculpt_dab = Signal(str, float, float, float, float, object, str)  # (mode, x, y, radius, strength, target_z, falloff)
     vmf_sculpt_stroke_preview = Signal(str, object, float, float, object, str)  # (mode, pts_xy, radius, strength, target_z, falloff)
@@ -535,6 +537,7 @@ class _GLCanvas3D(QWidget):
         self._leak_overlay = VmfLeakOverlayRenderer()
         self._io_overlay = VmfIoOverlayRenderer()
         self._vmf_vis_overlay = VmfVisOverlayRenderer()
+        self._vmf_structures_overlay = VmfStructuresOverlay3DRenderer()
         self._vmf_face_pick_active: bool = False
 
         self._prop_instances_by_model: dict[str, list[PropInstance]] = {}
@@ -811,6 +814,7 @@ class _GLCanvas3D(QWidget):
             self._leak_overlay.clear()
             self._io_overlay.clear()
             self._vmf_vis_overlay.clear()
+            self._vmf_structures_overlay.clear()
             self._vmf_face_pick_active = False
             empty = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
             for layer in ("scene_mesh", "scene_props", "scene_volumes", "scene_zones"):
@@ -901,7 +905,10 @@ class _GLCanvas3D(QWidget):
             if getattr(backend, "overlay", None) is not None
             else ()
         )
-        overlay_key = (id(backend), backend.objects.overlay_revision, selected_object_id, self._selected_scene_object_ids, overlay_blocks_sig)
+        overlay_key = (
+            id(backend), backend.objects.overlay_revision, int(getattr(backend, "visgroup_revision", 0)),
+            selected_object_id, self._selected_scene_object_ids, overlay_blocks_sig,
+        )
         if not base_rebuilt and self._scene_overlay_key != overlay_key:
             if self._vmf_has_textured_base:
                 try:
@@ -1004,7 +1011,9 @@ class _GLCanvas3D(QWidget):
         return ColoredMesh(stacked, int(stacked.shape[0]))
 
     def _scene_props_to_colored(self, backend: SceneBackend) -> ColoredMesh:
-        return self._scene_objects_to_colored(backend.objects.active_objects())
+        hidden_vg = backend.visgroup_hidden_object_ids() if hasattr(backend, "visgroup_hidden_object_ids") else frozenset()
+        objs = tuple(o for o in backend.objects.active_objects() if o.object_id not in hidden_vg) if hidden_vg else backend.objects.active_objects()
+        return self._scene_objects_to_colored(objs)
 
     def _scene_zones_and_selection_to_colored(
         self, backend: SceneBackend, selected_object_id: str | None, selected_object_ids: tuple[str, ...] = (),
@@ -1020,7 +1029,8 @@ class _GLCanvas3D(QWidget):
         }
         chunks: list[np.ndarray] = []
         if enabled:
-            for vol in backend.inspection_volumes():
+            vols = backend.visible_inspection_volumes() if hasattr(backend, "visible_inspection_volumes") else backend.inspection_volumes()
+            for vol in vols:
                 if vol.category not in enabled or vol.volume_id.startswith("block_"):
                     continue
                 self._append_aabb_box(chunks, vol.bounds_min, vol.bounds_max, palette.get(vol.category, (0.8, 0.8, 0.8)))
@@ -1790,6 +1800,7 @@ class _GLCanvas3D(QWidget):
                 self._leak_overlay.destroy()
                 self._io_overlay.destroy()
                 self._vmf_vis_overlay.destroy()
+                self._vmf_structures_overlay.destroy()
                 for buf_attr in ("_terrain_vbo", "_terrain_ibo", "_sky_vbo", "_horizon_vbo", "_water_vbo", "_skybox_bounds_vbo", "_grass_vbo"):
                     buf = getattr(self, buf_attr, None)
                     if buf is not None:
@@ -3222,6 +3233,7 @@ class _GLCanvas3D(QWidget):
         if self._scene_backend is None and self.show_vis_blockers and not self.in_game_mode and not self._playtest_active:
             self._vis_overlay.paint(gl, q_mvp, float(self.z_scale))
         if self._scene_backend is not None and not self.in_game_mode and not self._playtest_active:
+            self._vmf_structures_overlay.paint(gl, q_mvp, float(self.z_scale))
             self._leak_overlay.paint(gl, q_mvp, float(self.z_scale))
             self._io_overlay.paint(gl, q_mvp, float(self.z_scale))
             self._vmf_vis_overlay.paint(gl, q_mvp, float(self.z_scale))
@@ -4031,6 +4043,7 @@ class TerrainViewport3D(QWidget):
     vmf_object_toggled = Signal(str)
     vmf_object_moved = Signal(str, float, float, float, bool)
     vmf_place_requested = Signal(float, float, float)
+    vmf_structure_requested = Signal(str, float, float, float, float)
     vmf_route_finished = Signal(object)  # tuple[tuple[float, float], ...]
     vmf_object_delete_requested = Signal(str)
     vmf_objects_delete_requested = Signal(object)
@@ -4359,6 +4372,7 @@ class TerrainViewport3D(QWidget):
         self.canvas.vmf_object_toggled.connect(self.vmf_object_toggled.emit)
         self.canvas.vmf_object_moved.connect(self.vmf_object_moved.emit)
         self.canvas.vmf_place_requested.connect(self.vmf_place_requested.emit)
+        self.canvas.vmf_structure_requested.connect(self.vmf_structure_requested.emit)
         self.canvas.vmf_object_delete_requested.connect(self.vmf_object_delete_requested.emit)
         self.canvas.vmf_sculpt_dab.connect(self.vmf_sculpt_dab.emit)
         self.canvas.vmf_sculpt_stroke_preview.connect(self.vmf_sculpt_stroke_preview.emit)
@@ -5499,6 +5513,14 @@ class TerrainViewport3D(QWidget):
         self.canvas._vmf_vis_overlay.set_volumes(volumes, visible=visible)
         self.canvas.update()
 
+    def set_vmf_structures_and_instances(
+        self, structures, instances, *, selected_structure_id: str | None = None, selected_instance_id: str | None = None,
+    ) -> None:
+        self.canvas._vmf_structures_overlay.set_items(
+            structures, instances, selected_structure_id=selected_structure_id, selected_instance_id=selected_instance_id,
+        )
+        self.canvas.update()
+
     def set_vmf_face_pick_mode(self, enabled: bool) -> None:
         self.canvas._vmf_face_pick_active = bool(enabled)
         self.canvas.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
@@ -5511,9 +5533,12 @@ class TerrainViewport3D(QWidget):
             self.canvas._vmf_has_textured_base = True
             self.canvas._pending_vmf_batches = preview_package.material_batches
             self.canvas._pending_vmf_batches_dirty = True
+            self.canvas._prop_instances_by_model = {k: list(v) for k, v in preview_package.prop_groups.items()}
             self.canvas._pending_colored["scene_mesh"] = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
+            self.canvas._pending_colored["scene_props"] = self.canvas._scene_objects_to_colored(preview_package.fallback_objects)
         else:
             self.canvas._pending_colored["scene_mesh"] = self.canvas._triangle_mesh_to_colored(be.surface.triangle_mesh)
+            self.canvas._pending_colored["scene_props"] = self.canvas._scene_props_to_colored(be)
         self.canvas._mark_dirty_and_update()
 
     def set_vmf_skybox_cubemap(self, skybox) -> None:

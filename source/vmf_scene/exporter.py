@@ -38,10 +38,17 @@ from .empires_export import (
     attach_added_entity_brush_if_needed,
     ensure_added_overlay_sides,
 )
+from .instance_export import (
+    VISGROUP_MAPIRE_INSTANCES,
+    VISGROUP_MAPIRE_STRUCTURES,
+    export_vmf_instances_to_vmf,
+    export_vmf_structures_to_vmf,
+)
 from .material_export import (
     apply_face_lightmap_overrides_to_vmf,
     apply_face_material_overrides_to_vmf,
 )
+from .sanitizer_export import apply_sanitizer_to_vmf
 from .srctools_adapter import (
     apply_displacement_deltas_to_side,
     export_vmf_text,
@@ -52,6 +59,7 @@ from .vis_helpers_export import (
     VISGROUP_MAPIRE_VIS_HELPERS,
     export_vis_helper_volumes_to_vmf,
 )
+from .visgroups import collect_base_world_solid_visgroups
 
 VISGROUP_MAPIRE_EDITS = "mapire_edits"
 VISGROUP_MAPIRE_PROCEDURAL = "mapire_procedural"
@@ -91,6 +99,9 @@ class VmfMergeExportReport:
     faces_material_edited_count: int = 0
     faces_lightmap_edited_count: int = 0
     vis_helpers_added_count: int = 0
+    structures_added_count: int = 0
+    instances_added_count: int = 0
+    sanitizer_changes_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -269,7 +280,12 @@ def export_vmf_readonly_roundtrip(
 
     with c_numeric_locale():
         vmf = parse_vmf_file(src)
-        exported_text = export_vmf_text(vmf, inc_version=False)
+        base_world_vgs = collect_base_world_solid_visgroups(vmf)
+        exported_text = export_vmf_text(
+            vmf,
+            world_solid_visgroups=base_world_vgs or None,
+            inc_version=False,
+        )
     return atomic_write_text(out, exported_text, encoding="utf-8", newline="\n")
 
 
@@ -314,11 +330,15 @@ def export_vmf_with_overlay(
     faces_material_edited_count = 0
     faces_lightmap_edited_count = 0
     vis_helpers_added_count = 0
+    structures_added_count = 0
+    instances_added_count = 0
+    sanitizer_changes_count = 0
     skipped_orphans: list[int] = []
     visgroups_written: list[str] = []
 
     with c_numeric_locale():
         vmf = parse_vmf_file(src)
+        base_world_vgs = collect_base_world_solid_visgroups(vmf)
 
         # Index base entities by integer Hammer ID
         ent_by_id: dict[int, object] = {}
@@ -719,7 +739,27 @@ def export_vmf_with_overlay(
         if vis_helper_summary.visgroup_name is not None:
             visgroups_written.append(vis_helper_summary.visgroup_name)
 
+        # 10) Emit non-destructive VMF Structures (func_detail) & func_instance references (VMF 6b)
+        struct_summary = export_vmf_structures_to_vmf(vmf, overlay.structures())
+        structures_added_count = struct_summary.structures_added
+        if struct_summary.visgroup_name is not None:
+            visgroups_written.append(struct_summary.visgroup_name)
+        inst_summary = export_vmf_instances_to_vmf(vmf, overlay.prefab_instance_items())
+        instances_added_count = inst_summary.instances_added
+        if inst_summary.visgroup_name is not None:
+            visgroups_written.append(inst_summary.visgroup_name)
+
+        # 11) Apply optional non-destructive BSPSource-Decompile-Sanitizer rules at export time (VMF 6c)
+        if overlay.sanitizer_ops is not None and not overlay.sanitizer_ops.is_empty:
+            san_summary = apply_sanitizer_to_vmf(vmf, overlay.sanitizer_ops)
+            sanitizer_changes_count = san_summary.total_changes
+
+        # Preserve original base worldspawn solid visgroups + attach Mapire world-solid visgroups
+        surviving_world_ids = {int(sol.id) for sol in vmf.brushes}
         merged_world_vgs: dict[int, list[int]] = {}
+        for sid, vgs in base_world_vgs.items():
+            if sid in surviving_world_ids:
+                merged_world_vgs[sid] = list(vgs)
         if vg_blocks is not None and added_block_solid_ids:
             for sid in sorted(added_block_solid_ids):
                 merged_world_vgs.setdefault(sid, []).append(int(vg_blocks.id))
@@ -755,13 +795,18 @@ def export_vmf_with_overlay(
         faces_material_edited_count=faces_material_edited_count,
         faces_lightmap_edited_count=faces_lightmap_edited_count,
         vis_helpers_added_count=vis_helpers_added_count,
+        structures_added_count=structures_added_count,
+        instances_added_count=instances_added_count,
+        sanitizer_changes_count=sanitizer_changes_count,
     )
 
 
 __all__ = [
     "VISGROUP_MAPIRE_BLOCK_ZONES",
     "VISGROUP_MAPIRE_EDITS",
+    "VISGROUP_MAPIRE_INSTANCES",
     "VISGROUP_MAPIRE_PROCEDURAL",
+    "VISGROUP_MAPIRE_STRUCTURES",
     "VISGROUP_MAPIRE_VIS_HELPERS",
     "VmfMergeExportReport",
     "VmfRoundtripDiff",

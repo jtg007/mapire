@@ -161,6 +161,10 @@ class SceneController:
         self._prune_selection()
         self._notify_overlay_mutated()
 
+    def notify_vmf_view_changed(self) -> None:
+        """Broadcast a view-only VMF filter change (e.g. visgroups) without invalidating export state."""
+        self._notify()
+
     def set_active_leak_pointfile(self, pointfile: VmfLeakPointfile | None) -> None:
         self._active_leak_pointfile = pointfile
         self._notify()

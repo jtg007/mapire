@@ -775,8 +775,12 @@ class EditorSession:
             disp_tools = {EditorTool.BUILD_PLOT, EditorTool.SCULPT}
             if has_disps:
                 disp_tools.add(EditorTool.TEXTURE_PAINT)
+            if caps.supports_brush_groups:
+                disp_tools.add(EditorTool.STRUCTURE)
             return frozenset(entity_tools | disp_tools)
         if caps.supports_entity_kv_edit:
+            if caps.supports_brush_groups:
+                entity_tools.add(EditorTool.STRUCTURE)
             return frozenset(entity_tools)
         return frozenset(base_tools)
 

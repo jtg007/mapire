@@ -18,6 +18,10 @@ from .vmf_optimization_service import (
     VmfMaterialInventorySnapshot,
     VmfPreviewMaterialRefreshSnapshot,
 )
+from .vmf_workflow_service import (
+    VmfInstanceInspectSnapshot,
+    VmfSanitizerDryRunSnapshot,
+)
 from .workspace_io_snapshots import (
     VmfLeakLoadSnapshot,
     VmfSceneAuditSnapshot,
@@ -36,6 +40,8 @@ VmfIoSnapshot = (
     | VmfMaterialInventorySnapshot
     | VmfPreviewMaterialRefreshSnapshot
     | VmfAutoCubemapPlanSnapshot
+    | VmfSanitizerDryRunSnapshot
+    | VmfInstanceInspectSnapshot
 )
 
 

@@ -152,13 +152,19 @@ class VmfToolsPresenter(QObject):
         status_message: str,
     ) -> None:
         if self._bg_thread is not None:
+            prev = self._bg_thread
             self.cancel_active_bg()
-            if self._bg_thread is not None and self._bg_thread.isRunning():
-                self._bg_thread.quit()
-                self._bg_thread.wait()
+            if prev.isRunning():
+                prev.quit()
+                prev.wait()
+            try:
+                prev.finished.disconnect()
+            except RuntimeError:
+                pass
             self._bg_thread = None
             self._bg_worker = None
             self._bg_cancel_event = None
+            prev.deleteLater()
 
         worker = VmfSceneIoWorker(snapshot)
         thread = QThread(self._window)
@@ -229,11 +235,13 @@ class VmfToolsPresenter(QObject):
 
     @Slot()
     def _on_bg_finished(self) -> None:
-        thread = self._bg_thread
-        self._bg_worker = None
-        self._bg_thread = None
-        self._bg_cancel_event = None
-        if thread is not None and isinstance(thread, QThread):
+        sender = self.sender()
+        thread = sender if isinstance(sender, QThread) else self._bg_thread
+        if thread is self._bg_thread:
+            self._bg_worker = None
+            self._bg_thread = None
+            self._bg_cancel_event = None
+        if thread is not None and isinstance(thread, QThread) and not thread.isRunning():
             thread.deleteLater()
 
     # ------------------------------------------------------------------ VMF 2a: Live Atmosphere

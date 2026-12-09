@@ -49,6 +49,7 @@ from .asset_bounds import ModelBoundsResolver
 from .fgd_mapping import EmpiresEntityMapping
 from ._locale import c_numeric_locale
 from .srctools_adapter import get_displacement_vertices
+from .visgroups import extract_vmf_visgroup_index
 
 # Normalized tool-material basenames (matched regardless of folder prefix, e.g. common/tools/toolsskybox).
 _SKYBOX_TOKENS = frozenset({"toolsskybox", "toolsskybox2d"})
@@ -806,6 +807,12 @@ def load_vmf_scene(
         return found
 
     inspection_volumes: list[InspectionVolume] = []
+    volume_visgroups: dict[str, set[int]] = {}
+    ent_vgs_by_id = {
+        eid: {int(v) for v in getattr(ent, "visgroup_ids", ()) if str(v).lstrip("-").isdigit()}
+        for ent in vmf.entities
+        if (eid := _entity_id_int(ent)) is not None and getattr(ent, "visgroup_ids", ())
+    }
     comm_restrictions: list[RestrictionZone2D] = []
     disp_powers: Counter[int] = Counter()
     world_brush_count = 0
@@ -873,17 +880,16 @@ def load_vmf_scene(
             elif owner == "func_occluder":
                 cat = "occluder"
             if cat is not None:
+                vid = f"{cat}:{solid_id}"
                 inspection_volumes.append(
                     InspectionVolume(
-                        volume_id=f"{cat}:{solid_id}",
-                        category=cat,
-                        classname=owner,
-                        bounds_min=rec.bmin,
-                        bounds_max=rec.bmax,
-                        label=owner,
-                        hammer_id=rec.owner_entity_id or solid_id,
+                        volume_id=vid, category=cat, classname=owner, bounds_min=rec.bmin, bounds_max=rec.bmax,
+                        label=owner, hammer_id=rec.owner_entity_id or solid_id,
                     )
                 )
+                eff_vgs = {int(v) for v in getattr(rec.solid, "visgroup_ids", ())} | ent_vgs_by_id.get(rec.owner_entity_id or -1, set())
+                if eff_vgs:
+                    volume_visgroups[vid] = eff_vgs
             continue
 
         # Classify worldspawn / func_detail / solid brush entities
@@ -931,19 +937,17 @@ def load_vmf_scene(
         all_tool_or_nodraw = all(_is_non_floor_tool_material(side.mat) for side, _ in rec.face_polys)
         if all_tool_or_nodraw:
             if non_none_cats:
-                # Choose dominant inspection category (prefer playerclip/blockbullets/clip/trigger over nodraw)
                 dominant = Counter(non_none_cats).most_common(1)[0][0]
+                vid = f"{dominant}:{solid_id}"
                 inspection_volumes.append(
                     InspectionVolume(
-                        volume_id=f"{dominant}:{solid_id}",
-                        category=dominant,
-                        classname=owner,
-                        bounds_min=rec.bmin,
-                        bounds_max=rec.bmax,
-                        label=f"{dominant} (solid {solid_id})",
-                        hammer_id=rec.owner_entity_id or solid_id,
+                        volume_id=vid, category=dominant, classname=owner, bounds_min=rec.bmin, bounds_max=rec.bmax,
+                        label=f"{dominant} (solid {solid_id})", hammer_id=rec.owner_entity_id or solid_id,
                     )
                 )
+                eff_vgs = {int(v) for v in getattr(rec.solid, "visgroup_ids", ())} | ent_vgs_by_id.get(rec.owner_entity_id or -1, set())
+                if eff_vgs:
+                    volume_visgroups[vid] = eff_vgs
             continue
 
         if owner == "worldspawn":
@@ -990,17 +994,16 @@ def load_vmf_scene(
                 material=mat,
             )
         if has_water_face:
+            vid = f"water:{solid_id}"
             inspection_volumes.append(
                 InspectionVolume(
-                    volume_id=f"water:{solid_id}",
-                    category="water",
-                    classname=owner,
-                    bounds_min=rec.bmin,
-                    bounds_max=rec.bmax,
-                    label=f"water (solid {solid_id})",
-                    hammer_id=rec.owner_entity_id or solid_id,
+                    volume_id=vid, category="water", classname=owner, bounds_min=rec.bmin, bounds_max=rec.bmax,
+                    label=f"water (solid {solid_id})", hammer_id=rec.owner_entity_id or solid_id,
                 )
             )
+            eff_vgs = {int(v) for v in getattr(rec.solid, "visgroup_ids", ())} | ent_vgs_by_id.get(rec.owner_entity_id or -1, set())
+            if eff_vgs:
+                volume_visgroups[vid] = eff_vgs
 
     if vert_chunks:
         mesh = TriangleMeshData(
@@ -1086,17 +1089,17 @@ def load_vmf_scene(
             func_instance_count += 1
             inst_file = str(ent.get("file", "")).strip()
             inst_label = f"func_instance: {inst_file or '(no file)'}"
+            vid = f"func_instance:{eid or func_instance_count}"
             inspection_volumes.append(
                 InspectionVolume(
-                    volume_id=f"func_instance:{eid or func_instance_count}",
-                    category="func_instance",
-                    classname=raw_cls,
+                    volume_id=vid, category="func_instance", classname=raw_cls,
                     bounds_min=(origin[0] - 64.0, origin[1] - 64.0, origin[2] - 64.0),
                     bounds_max=(origin[0] + 64.0, origin[1] + 64.0, origin[2] + 64.0),
-                    label=inst_label,
-                    hammer_id=eid,
+                    label=inst_label, hammer_id=eid,
                 )
             )
+            if eid is not None and eid in ent_vgs_by_id:
+                volume_visgroups[vid] = set(ent_vgs_by_id[eid])
             warnings.append(
                 SceneWarning(
                     code="FUNC_INSTANCE_DETECTED",
@@ -1313,33 +1316,21 @@ def load_vmf_scene(
         comm_restrictions=tuple(comm_restrictions),
     )
 
+    visgroups_index = extract_vmf_visgroup_index(
+        vmf,
+        excluded_solid_ids=frozenset(skybox_solid_ids),
+        volume_visgroups=volume_visgroups,
+    )
     base_data = VmfBaseSceneData(
-        scene_name=path.stem,
-        source_vmf_path=str(path.resolve()),
-        source_vmf_sha256=sha256_hex,
-        bounds=bounds,
-        mesh=mesh,
-        primary_heightfield=primary_hf,
-        objects=tuple(scene_objects),
-        anchors=anchors,
-        inspection_volumes=tuple(inspection_volumes),
-        warnings=tuple(warnings),
-        stats=stats,
-        has_sky_camera=sky_camera_origin is not None,
-        sky_camera_origin=sky_camera_origin,
-        sky_camera_scale=sky_camera_scale,
-        sun_direction=sun_direction,
-        skyname=skyname,
-        sun_rgb=sun_rgb,
-        sun_brightness=sun_brightness,
-        ambient_rgb=ambient_rgb,
-        ambient_brightness=ambient_brightness,
-        fog_rgb=fog_rgb,
-        fog_start=fog_start,
-        fog_end=fog_end,
+        scene_name=path.stem, source_vmf_path=str(path.resolve()), source_vmf_sha256=sha256_hex,
+        bounds=bounds, mesh=mesh, primary_heightfield=primary_hf, objects=tuple(scene_objects),
+        anchors=anchors, inspection_volumes=tuple(inspection_volumes), warnings=tuple(warnings), stats=stats,
+        has_sky_camera=sky_camera_origin is not None, sky_camera_origin=sky_camera_origin,
+        sky_camera_scale=sky_camera_scale, sun_direction=sun_direction, skyname=skyname,
+        sun_rgb=sun_rgb, sun_brightness=sun_brightness, ambient_rgb=ambient_rgb,
+        ambient_brightness=ambient_brightness, fog_rgb=fog_rgb, fog_start=fog_start, fog_end=fog_end,
         bsp_path=str(bounds_resolver._bsp_path) if bounds_resolver._bsp_path is not None else None,
-        displacement_patches=tuple(disp_patches),
-        bvh=bvh,
+        displacement_patches=tuple(disp_patches), bvh=bvh, visgroups=visgroups_index,
     )
     from core.scene.overlay import default_sidecar_path, load_overlay_sidecar
     from .zone_catalog import resolve_empires_zone_models

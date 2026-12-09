@@ -67,20 +67,21 @@ from .spatial_index import ObjectSpatialIndex
 from .vmf_displacements import VmfDisplacementEngine, VmfDisplacementPatch
 from .vmf_io_graph import apply_entity_io_overrides
 from .vmf_materials import FaceMaterialOverride, apply_face_material_overrides_to_mesh
+from .vmf_rebase import sync_entity_fingerprints_for_overlay
 from .vmf_routes import VmfOverlayRoute
+from .vmf_visgroups import VmfBaseVisgroupIndex
 
-VMF_WAVE1_CAPABILITIES = SceneCapabilities(
-    supports_procedural_generation=False, read_only_base=True,
-)
-
+VMF_WAVE1_CAPABILITIES = SceneCapabilities(supports_procedural_generation=False, read_only_base=True)
 VMF_WAVE2_CAPABILITIES = SceneCapabilities(
-    supports_procedural_generation=False, supports_overlay_zones=True,
+    supports_procedural_generation=False, supports_overlay_zones=True, supports_entity_kv_edit=True, read_only_base=True,
+)
+VMF_WAVE3_CAPABILITIES = SceneCapabilities(
+    supports_procedural_generation=False, supports_overlay_zones=True, supports_displacement_deltas=True,
     supports_entity_kv_edit=True, read_only_base=True,
 )
-
-VMF_WAVE3_CAPABILITIES = SceneCapabilities(
-    supports_procedural_generation=False, supports_overlay_zones=True,
-    supports_displacement_deltas=True, supports_entity_kv_edit=True, read_only_base=True,
+VMF_WAVE4_CAPABILITIES = SceneCapabilities(
+    supports_procedural_generation=False, supports_overlay_zones=True, supports_displacement_deltas=True,
+    supports_prefabs=True, supports_brush_groups=True, supports_entity_kv_edit=True, read_only_base=True,
 )
 
 
@@ -136,6 +137,7 @@ class VmfBaseSceneData:
     bsp_path: str | None = None
     displacement_patches: tuple[VmfDisplacementPatch, ...] = ()
     bvh: TriangleBVH | None = field(default=None, compare=False, repr=False)
+    visgroups: VmfBaseVisgroupIndex | None = None
 
 
 class MeshSurfaceQuery:
@@ -319,7 +321,7 @@ class VmfOverlaySceneBackend:
         self,
         base: VmfBaseSceneData,
         *,
-        capabilities: SceneCapabilities = VMF_WAVE3_CAPABILITIES,
+        capabilities: SceneCapabilities = VMF_WAVE4_CAPABILITIES,
         initial_overlay: VmfOverlayDocument | None = None,
         zone_model_resolver: ZoneModelResolver | None = None,
     ) -> None:
@@ -330,6 +332,9 @@ class VmfOverlaySceneBackend:
         self._applied_face_mat_overrides: tuple[FaceMaterialOverride, ...] = ()
         self._live_disp_revision: int = 0
         self._material_revision: int = 0
+        self._hidden_visgroup_ids: frozenset[int] = frozenset()
+        self._isolated_visgroup_id: int | None = None
+        self._visgroup_revision: int = 0
         bvh = base.bvh if base.bvh is not None else TriangleBVH(base.mesh)
         self._surface = MeshSurfaceQuery(bvh, base.bounds, base.primary_heightfield, revision=1)
         self._objects = LayeredObjectStore(base.objects, base_revision=1, overlay_revision=0)
@@ -369,6 +374,69 @@ class VmfOverlaySceneBackend:
     @property
     def material_revision(self) -> int:
         return self._material_revision
+
+    @property
+    def hidden_visgroup_ids(self) -> frozenset[int]:
+        return self._hidden_visgroup_ids
+
+    @property
+    def isolated_visgroup_id(self) -> int | None:
+        return self._isolated_visgroup_id
+
+    @property
+    def visgroup_revision(self) -> int:
+        return self._visgroup_revision
+
+    @property
+    def visgroup_filter_active(self) -> bool:
+        return bool(self._hidden_visgroup_ids or self._isolated_visgroup_id is not None)
+
+    def _compute_display_mesh(
+        self, base_mesh: TriangleMeshData, face_mat_overrides: tuple[FaceMaterialOverride, ...]
+    ) -> TriangleMeshData | None:
+        cur: TriangleMeshData | None = (
+            apply_face_material_overrides_to_mesh(base_mesh, face_mat_overrides) if face_mat_overrides else None
+        )
+        if self._base.visgroups is not None and self.visgroup_filter_active:
+            src = cur if cur is not None else base_mesh
+            filtered = self._base.visgroups.filter_triangle_mesh(
+                src, hidden_ids=self._hidden_visgroup_ids, isolated_id=self._isolated_visgroup_id,
+            )
+            return filtered if filtered is not base_mesh else cur
+        return cur
+
+    def set_visgroup_filter(self, *, hidden_ids: Sequence[int] | frozenset[int] | set[int] = (), isolated_id: int | None = None) -> bool:
+        norm_hidden = frozenset(int(v) for v in hidden_ids)
+        norm_iso = int(isolated_id) if isolated_id is not None else None
+        if norm_hidden == self._hidden_visgroup_ids and norm_iso == self._isolated_visgroup_id:
+            return False
+        self._hidden_visgroup_ids = norm_hidden
+        self._isolated_visgroup_id = norm_iso
+        self._visgroup_revision += 1
+        self._material_revision += 1
+        self._surface = self._surface.with_display_mesh(
+            self._compute_display_mesh(self._surface.bvh.mesh, self._applied_face_mat_overrides)
+        )
+        return True
+
+    def reset_visgroup_filter(self) -> bool:
+        return self.set_visgroup_filter(hidden_ids=(), isolated_id=None)
+
+    def visgroup_hidden_object_ids(self) -> frozenset[str]:
+        if self._base.visgroups is None or not self.visgroup_filter_active:
+            return frozenset()
+        return self._base.visgroups.hidden_object_ids(
+            self._objects.active_objects(), hidden_ids=self._hidden_visgroup_ids, isolated_id=self._isolated_visgroup_id,
+        )
+
+    def visible_inspection_volumes(self) -> tuple[InspectionVolume, ...]:
+        vols = self.inspection_volumes()
+        if self._base.visgroups is None or not self.visgroup_filter_active:
+            return vols
+        hidden_vids = self._base.visgroups.hidden_volume_ids(
+            vols, hidden_ids=self._hidden_visgroup_ids, isolated_id=self._isolated_visgroup_id,
+        )
+        return tuple(v for v in vols if v.volume_id not in hidden_vids) if hidden_vids else vols
 
     @property
     def base_data(self) -> VmfBaseSceneData:
@@ -494,7 +562,7 @@ class VmfOverlaySceneBackend:
         prev_hf = self._surface.primary_heightfield
         bounds = bvh.bounds if bvh.triangle_count > 0 else self._base.bounds
         hf = bvh.derive_primary_heightfield(bounds, grid_width=prev_hf.grid_width, grid_height=prev_hf.grid_height)
-        disp_mesh = apply_face_material_overrides_to_mesh(mesh, face_mat_overrides) if face_mat_overrides else None
+        disp_mesh = self._compute_display_mesh(mesh, face_mat_overrides)
         self._surface = MeshSurfaceQuery(bvh, bounds, hf, revision=self._surface.terrain_revision + 1, display_mesh=disp_mesh)
         self._zone_cache.clear()
         self._live_disp_revision += 1
@@ -511,9 +579,9 @@ class VmfOverlaySceneBackend:
                 self._material_revision += 1
         elif mat_changed:
             self._applied_face_mat_overrides = doc.face_material_overrides
-            base_m = self._surface.bvh.mesh
-            disp_m = apply_face_material_overrides_to_mesh(base_m, doc.face_material_overrides) if doc.face_material_overrides else None
-            self._surface = self._surface.with_display_mesh(disp_m)
+            self._surface = self._surface.with_display_mesh(
+                self._compute_display_mesh(self._surface.bvh.mesh, doc.face_material_overrides)
+            )
             self._material_revision += 1
 
         self._reconciliation = reconcile_overlay_with_base(
@@ -623,6 +691,7 @@ class VmfOverlaySceneBackend:
 
     def apply_overlay(self, doc: VmfOverlayDocument, *, record_history: bool = True) -> None:
         """Apply a new immutable overlay snapshot without rebuilding base geometry or base spatial index."""
+        doc = sync_entity_fingerprints_for_overlay(doc, self._base_by_hammer_id)
         if record_history:
             self._history.push(doc)
         else:
@@ -895,14 +964,7 @@ class VmfOverlaySceneBackend:
         self.apply_overlay(new_doc, record_history=True)
         return route
 
-    def place_faction_commander(
-        self,
-        faction: str,
-        x: float,
-        y: float,
-        *,
-        z: float | None = None,
-    ) -> SceneObject:
+    def place_faction_commander(self, faction: str, x: float, y: float, *, z: float | None = None) -> SceneObject:
         """Move existing BE/NF commander or create one snapped to the 3D VMF surface."""
         fac = faction.strip().upper()
         if fac not in ("BE", "NF"):
@@ -918,39 +980,18 @@ class VmfOverlaySceneBackend:
             hit = self._surface.sample_ground(x, y)
             if hit is not None:
                 target_z = float(hit.z)
-
-        existing = next(
-            (o for o in self._objects.active_objects(kind="commander") if o.classname.lower() == classname),
-            None,
-        )
+        existing = next((o for o in self._objects.active_objects(kind="commander") if o.classname.lower() == classname), None)
         if existing is not None:
-            moved = self.move_object(
-                existing.object_id,
-                origin=(float(x), float(y), target_z),
-                ground_snap=False,
-                record_history=True,
-            )
+            moved = self.move_object(existing.object_id, origin=(float(x), float(y), target_z), ground_snap=False, record_history=True)
             if moved is not None:
                 return moved
-
-        yaw = 0.0 if fac == "BE" else 180.0
         return self.add_entity(
-            classname,
-            (float(x), float(y), target_z),
-            angles=(0.0, yaw, 0.0),
-            model=model,
-            keyvalues=(("spawnflags", "0"),),
-            kind="commander",
-            ground_snap=False,
+            classname, (float(x), float(y), target_z), angles=(0.0, 0.0 if fac == "BE" else 180.0, 0.0),
+            model=model, keyvalues=(("spawnflags", "0"),), kind="commander", ground_snap=False,
         )
 
     def add_resource_node(
-        self,
-        x: float,
-        y: float,
-        *,
-        z: float | None = None,
-        rate_per_second: float = 2.0,
+        self, x: float, y: float, *, z: float | None = None, rate_per_second: float = 2.0,
         prop_model: str = "models/props_wasteland/rockcliff01b.mdl",
     ) -> tuple[SceneObject, SceneObject]:
         """Add a linked ``emp_resource_point`` + ``emp_resource_point_prop`` pair as one Undo step."""
@@ -961,34 +1002,18 @@ class VmfOverlaySceneBackend:
                 target_z = float(hit.z)
         doc = self.overlay
         pt_id = doc.next_added_entity_id()
-        targetname = f"mapire_res_{pt_id}"
-        prop_targetname = f"{targetname}_prop"
+        targetname, prop_targetname = f"mapire_res_{pt_id}", f"mapire_res_{pt_id}_prop"
         pt_ent = AddedEntity(
-            entity_id=pt_id,
-            classname="emp_resource_point",
-            origin=(float(x), float(y), target_z),
-            angles=(0.0, 0.0, 0.0),
-            model="",
-            keyvalues=(
-                ("Enabled", "1"),
-                ("ResourcesSecond", f"{float(rate_per_second):g}"),
-                ("spawnflags", "0"),
-                ("targetname", targetname),
-            ),
-            kind="resource",
-            connections=(
-                ("OnDisable", f"{prop_targetname},InputDisable,,0,-1"),
-                ("OnEnable", f"{prop_targetname},InputEnable,,0,-1"),
-            ),
+            entity_id=pt_id, classname="emp_resource_point", origin=(float(x), float(y), target_z),
+            angles=(0.0, 0.0, 0.0), model="", kind="resource",
+            keyvalues=(("Enabled", "1"), ("ResourcesSecond", f"{float(rate_per_second):g}"), ("spawnflags", "0"), ("targetname", targetname)),
+            connections=(("OnDisable", f"{prop_targetname},InputDisable,,0,-1"), ("OnEnable", f"{prop_targetname},InputEnable,,0,-1")),
         )
         doc2 = doc.with_added_entity(pt_ent)
         prop_id = doc2.next_added_entity_id()
         prop_ent = AddedEntity(
-            entity_id=prop_id,
-            classname="emp_resource_point_prop",
-            origin=(float(x), float(y), target_z),
-            angles=(0.0, 0.0, 0.0),
-            model=prop_model,
+            entity_id=prop_id, classname="emp_resource_point_prop", origin=(float(x), float(y), target_z),
+            angles=(0.0, 0.0, 0.0), model=prop_model,
             keyvalues=(
                 ("Enabled", "1"),
                 ("disableshadows", "1"),
@@ -1126,67 +1151,31 @@ class VmfOverlaySceneBackend:
         return vol
 
     def add_block_volume_polygon(
-        self,
-        points_xy: Sequence[tuple[float, float]],
-        *,
-        ref_z: float | None = None,
-        full_height: bool = False,
-        material: str = CLIP_MATERIAL_ALL,
-        height_hu: float | None = None,
-        label: str | None = None,
-        zone_kind: MapZoneKind | str | None = None,
-        team: str = "ALL",
-        damage: int = DEFAULT_HURT_DAMAGE,
-        nav_tags: str = "",
+        self, points_xy: Sequence[tuple[float, float]], *, ref_z: float | None = None, full_height: bool = False,
+        material: str = CLIP_MATERIAL_ALL, height_hu: float | None = None, label: str | None = None,
+        zone_kind: MapZoneKind | str | None = None, team: str = "ALL", damage: int = DEFAULT_HURT_DAMAGE, nav_tags: str = "",
     ) -> VmfBlockVolume:
         """Add one polygon-footprint non-destructive zone volume to the VMF overlay (1 Undo step)."""
-
         if len(points_xy) < 3:
             raise ValueError("Polygon zone requires at least 3 vertices")
-        xs = [float(p[0]) for p in points_xy]
-        ys = [float(p[1]) for p in points_xy]
+        xs, ys = [float(p[0]) for p in points_xy], [float(p[1]) for p in points_xy]
         return self.add_block_volume_box(
-            min(xs),
-            min(ys),
-            max(xs),
-            max(ys),
-            ref_z=ref_z,
-            full_height=full_height,
-            material=material,
-            height_hu=height_hu,
-            label=label,
-            zone_kind=zone_kind,
-            team=team,
-            damage=damage,
-            nav_tags=nav_tags,
-            points_xy=points_xy,
+            min(xs), min(ys), max(xs), max(ys), ref_z=ref_z, full_height=full_height, material=material,
+            height_hu=height_hu, label=label, zone_kind=zone_kind, team=team, damage=damage, nav_tags=nav_tags, points_xy=points_xy,
         )
 
-    def add_block_volumes(
-        self,
-        specs: Sequence[tuple[tuple[float, float, float], tuple[float, float, float], str, str]],
-    ) -> tuple[VmfBlockVolume, ...]:
+    def add_block_volumes(self, specs: Sequence[tuple[tuple[float, float, float], tuple[float, float, float], str, str]]) -> tuple[VmfBlockVolume, ...]:
         """Add one or more non-destructive invisible clip block volumes as a single Undo step."""
         if not specs:
             return ()
         doc = self.overlay
-        used = {v.volume_id for v in doc.block_volumes()}
-        idx = 1
-        created: list[VmfBlockVolume] = []
+        used, idx, created = {v.volume_id for v in doc.block_volumes()}, 1, []
         for bmin, bmax, material, label in specs:
             while f"block_{idx:03d}" in used:
                 idx += 1
             vid = f"block_{idx:03d}"
             used.add(vid)
-            created.append(
-                VmfBlockVolume(
-                    volume_id=vid,
-                    bounds_min=bmin,
-                    bounds_max=bmax,
-                    material=material or CLIP_MATERIAL_ALL,
-                    label=label or "Block Zone",
-                )
-            )
+            created.append(VmfBlockVolume(volume_id=vid, bounds_min=bmin, bounds_max=bmax, material=material or CLIP_MATERIAL_ALL, label=label or "Block Zone"))
         self.apply_overlay(doc.with_block_volumes(created), record_history=True)
         return tuple(created)
 
@@ -1240,6 +1229,7 @@ __all__ = [
     "VMF_WAVE1_CAPABILITIES",
     "VMF_WAVE2_CAPABILITIES",
     "VMF_WAVE3_CAPABILITIES",
+    "VMF_WAVE4_CAPABILITIES",
     "VmfBaseSceneData",
     "VmfLoadStats",
     "VmfOverlaySceneBackend",

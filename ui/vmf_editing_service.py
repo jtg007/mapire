@@ -71,6 +71,7 @@ from .editor_session import EditorSession
 from .scene_controller import SceneController
 from .vmf_empires_service import VmfEmpiresService
 from .vmf_optimization_service import VmfOptimizationService
+from .vmf_workflow_service import VmfWorkflowService
 
 if TYPE_CHECKING:
     from source.vmf_scene import VmfPreviewPackage
@@ -92,6 +93,7 @@ class VmfEditingService:
         self._auto_reground_on_sculpt: bool = True
         self._empires = VmfEmpiresService(session, vmf_io_service)
         self._optimization = VmfOptimizationService(session, vmf_io_service)
+        self._workflow = VmfWorkflowService(session, vmf_io_service)
 
     # ------------------------------------------------------------------ Properties
 
@@ -129,6 +131,10 @@ class VmfEditingService:
     @property
     def optimization(self) -> VmfOptimizationService:
         return self._optimization
+
+    @property
+    def workflow(self) -> VmfWorkflowService:
+        return self._workflow
 
     # ------------------------------------------------------------------ Paths & Catalog
 
