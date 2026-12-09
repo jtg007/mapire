@@ -851,10 +851,11 @@ class ProjectController:
         """Atomically symmetrize the map in one undoable step; no-op if already symmetric."""
 
         opts = options or SymmetryFixOptions()
-        preview = _fix_symmetry_core(self.state, opts)
+        before = self.state
+        preview = _fix_symmetry_core(before, opts)
         if not preview.changed:
             return preview
-        self.execute(FixSymmetry(opts))
+        self.execute(FixSymmetry(opts, _precomputed_pair=(before, preview.state)))
         return preview
 
     def set_map_dimensions(self, width_hu: float, height_hu: float, *, scale_layout: bool = False) -> ProjectState:

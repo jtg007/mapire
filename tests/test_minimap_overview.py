@@ -349,3 +349,62 @@ def test_main_window_export_minimap_uses_colored_overview_renderer(tmp_path: Pat
     finally:
         win._shutdown_background_workers()
         win.deleteLater()
+
+
+@pytest.mark.parametrize(
+    ("width_hu", "height_hu", "grid_count", "sector_1024"),
+    (
+        (24576.0, 24576.0, 5, 205),
+        (16384.0, 16384.0, 4, 256),
+    ),
+)
+def test_tactical_overview_2048_scales_sector_labels_across_full_canvas(
+    width_hu: float,
+    height_hu: float,
+    grid_count: int,
+    sector_1024: int,
+) -> None:
+    """2048x2048 minimap sector labels must span the full canvas rather than clustering in top-left 1024x1024."""
+
+    from core import ProjectState, TerrainSettings, TerrainStyle
+    from source.minimap_overview import OVERVIEW_SIZE_PX, render_tactical_overview_image
+
+    size_px = 2048
+    state = ProjectState(
+        map_name="emp_sector_scale_test",
+        map_width_hu=width_hu,
+        map_height_hu=height_hu,
+        seed=17,
+        terrain_settings=TerrainSettings(style=TerrainStyle.CANYON),
+    )
+    field = field_from_function(width=width_hu, height=height_hu, grid_width=33, grid_height=33)
+
+    with_hud = np.asarray(
+        render_tactical_overview_image(state, field, size_px=size_px, include_overlays=True),
+        dtype=np.int16,
+    )
+    without_hud = np.asarray(
+        render_tactical_overview_image(state, field, size_px=size_px, include_overlays=False),
+        dtype=np.int16,
+    )
+    diff = np.max(np.abs(with_hud - without_hud), axis=2)
+
+    scale = float(size_px) / float(OVERVIEW_SIZE_PX)
+    inset = max(6, int(round(size_px * 0.010)))
+    last_scaled = int(round((grid_count - 1) * sector_1024 * scale)) + inset
+    last_unscaled = int(round((grid_count - 1) * sector_1024)) + inset
+
+    # All four corner sector labels (A5/A4, E5/D4, A1, E1/D1) must draw in their true 2048px quadrants.
+    for cx, cy in (
+        (inset, inset),
+        (last_scaled, inset),
+        (inset, last_scaled),
+        (last_scaled, last_scaled),
+    ):
+        patch = diff[cy : min(size_px, cy + 72), cx : min(size_px, cx + 96)]
+        assert int((patch > 25).sum()) >= 20, f"Expected sector label at ({cx}, {cy}) for {grid_count}x{grid_count}"
+
+    # The buggy unscaled 1024px bottom-right label position (near image center) must remain completely clean.
+    center_bug_patch = diff[last_unscaled : last_unscaled + 72, last_unscaled : last_unscaled + 96]
+    assert int((center_bug_patch > 10).sum()) == 0
+

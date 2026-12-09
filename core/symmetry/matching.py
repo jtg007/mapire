@@ -33,6 +33,30 @@ from .types import (
 
 
 
+def _top_unmatched_neighbors(
+    neighbors: Sequence[int],
+    partner: Sequence[int],
+    edge_cost: dict[tuple[int, int], float],
+    node: int,
+) -> list[tuple[float, int]]:
+    """Return all unmatched neighbors of ``node`` that can participate in an optimal augmenting path."""
+
+    unmatched_costs = [(edge_cost[(u, node)], u) for u in neighbors if partner[u] == -1]
+    if len(unmatched_costs) <= 2:
+        return unmatched_costs
+    unmatched_costs.sort()
+    # Any neighbor strictly costlier than the 2nd-cheapest candidate can never beat both of the top 2
+    # (at least one of the top 2 is distinct from any chosen partner on the opposite side).
+    cutoff = unmatched_costs[1][0]
+    out = [unmatched_costs[0], unmatched_costs[1]]
+    for item in unmatched_costs[2:]:
+        if item[0] <= cutoff:
+            out.append(item)
+        else:
+            break
+    return out
+
+
 def _match_points_involution(
     ids: Sequence[str],
     points: Sequence[Point2D],
@@ -50,35 +74,66 @@ def _match_points_involution(
     if n == 0:
         return _NodeMatchResult((), (), ())
 
-    axis_dists = [axis_distance(p, mode) for p in points]
+    t_points = [transform_point(p, mode) for p in points]
+    axis_dists = [0.5 * _dist(points[i], t_points[i]) for i in range(n)]
     axis_candidates = {i for i in range(n) if allow_axis and axis_dists[i] <= axis_tol}
 
     edge_cost: dict[tuple[int, int], float] = {}
+    adj: list[list[int]] = [[] for _ in range(n)]
     candidates: list[tuple[float, str, str, int, int]] = []
-    for i in range(n):
-        for j in range(i + 1, n):
-            raw = _dist(points[i], transform_point(points[j], mode))
-            if raw > pair_tol:
-                continue
-            # Never drag a center/axis node out to pair with a distant flank node.
-            if (i in axis_candidates) != (j in axis_candidates):
-                if max(axis_dists[i], axis_dists[j]) > 2.0 * axis_tol:
-                    continue
-            # If both sit near the axis, only pair if pairing beats snapping both onto the axis.
-            if i in axis_candidates and j in axis_candidates:
-                if raw > axis_dists[i] + axis_dists[j] + 1e-6:
-                    continue
-            # Collapse guard: averaged pair must keep >= min_pair_sep apart.
-            ti = transform_point(points[j], mode)
-            avg_i = Point2D(0.5 * (points[i].x + ti.x), 0.5 * (points[i].y + ti.y))
-            avg_j = transform_point(avg_i, mode)
-            if _dist(avg_i, avg_j) < min_pair_sep:
-                continue
-            penalty = topo_penalty_fn(i, j) if topo_penalty_fn is not None else 0.0
-            cost = raw + penalty
-            edge_cost[(i, j)] = cost
-            edge_cost[(j, i)] = cost
-            candidates.append((cost, ids[i], ids[j], i, j))
+
+    def _consider_pair(i: int, j: int) -> None:
+        ti = t_points[j]
+        raw = _dist(points[i], ti)
+        if raw > pair_tol:
+            return
+        # Never drag a center/axis node out to pair with a distant flank node.
+        if (i in axis_candidates) != (j in axis_candidates):
+            if max(axis_dists[i], axis_dists[j]) > 2.0 * axis_tol:
+                return
+        # If both sit near the axis, only pair if pairing beats snapping both onto the axis.
+        if i in axis_candidates and j in axis_candidates:
+            if raw > axis_dists[i] + axis_dists[j] + 1e-6:
+                return
+        # Collapse guard: averaged pair must keep >= min_pair_sep apart.
+        avg_i = Point2D(0.5 * (points[i].x + ti.x), 0.5 * (points[i].y + ti.y))
+        avg_j = transform_point(avg_i, mode)
+        if _dist(avg_i, avg_j) < min_pair_sep:
+            return
+        penalty = topo_penalty_fn(i, j) if topo_penalty_fn is not None else 0.0
+        cost = raw + penalty
+        edge_cost[(i, j)] = cost
+        edge_cost[(j, i)] = cost
+        adj[i].append(j)
+        adj[j].append(i)
+        candidates.append((cost, ids[i], ids[j], i, j))
+
+    if n >= 48 and pair_tol > 0.0 and math.isfinite(pair_tol):
+        inv_cell = 1.0 / pair_tol
+        buckets: dict[tuple[int, int], list[int]] = {}
+        for j, tp in enumerate(t_points):
+            buckets.setdefault(
+                (math.floor(tp.x * inv_cell), math.floor(tp.y * inv_cell)), []
+            ).append(j)
+        for i, pi in enumerate(points):
+            cx = math.floor(pi.x * inv_cell)
+            cy = math.floor(pi.y * inv_cell)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    bucket = buckets.get((cx + dx, cy + dy))
+                    if not bucket:
+                        continue
+                    for j in bucket:
+                        if j > i:
+                            _consider_pair(i, j)
+    else:
+        for i in range(n):
+            for j in range(i + 1, n):
+                _consider_pair(i, j)
+
+    for nbrs in adj:
+        if len(nbrs) > 1:
+            nbrs.sort()
 
     # 1) Deterministic greedy start
     candidates.sort(key=lambda item: (item[0], item[1], item[2]))
@@ -88,24 +143,35 @@ def _match_points_involution(
             partner[i] = j
             partner[j] = i
 
-    # 2) Deterministic augmenting-path + 1-swap + 2-opt refinement
+    # 2) Deterministic augmenting-path + 1-swap + 2-opt refinement (sparse adjacency lists)
     max_iters = max(4, 2 * n)
     for _ in range(max_iters):
         improved = False
         unmatched = [i for i in range(n) if partner[i] == -1]
         matched_pairs = [(i, partner[i]) for i in range(n) if i < partner[i]]
 
-        # 2a) Augmenting path u - a == b - v (increases cardinality by +1)
+        # 2a) Augmenting path u - x == y - v (increases cardinality by +1)
         best_aug: tuple[float, int, int, int, int] | None = None
-        for idx_u, u in enumerate(unmatched):
-            for v in unmatched[idx_u + 1 :]:
-                for a, b in matched_pairs:
-                    for x, y in ((a, b), (b, a)):
-                        if (u, x) in edge_cost and (y, v) in edge_cost:
-                            delta = edge_cost[(u, x)] + edge_cost[(y, v)] - edge_cost[(a, b)]
-                            cand = (delta, u, x, y, v)
-                            if best_aug is None or cand < best_aug:
-                                best_aug = cand
+        if len(unmatched) >= 2 and matched_pairs:
+            for a, b in matched_pairs:
+                ua = _top_unmatched_neighbors(adj[a], partner, edge_cost, a)
+                if not ua:
+                    continue
+                ub = _top_unmatched_neighbors(adj[b], partner, edge_cost, b)
+                if not ub:
+                    continue
+                cost_ab = edge_cost[(a, b)]
+                for cost_ua, u_a in ua:
+                    for cost_vb, u_b in ub:
+                        if u_a == u_b:
+                            continue
+                        delta = cost_ua + cost_vb - cost_ab
+                        if u_a < u_b:
+                            cand = (delta, u_a, a, b, u_b)
+                        else:
+                            cand = (delta, u_b, b, a, u_a)
+                        if best_aug is None or cand < best_aug:
+                            best_aug = cand
         if best_aug is not None:
             _, u, x, y, v = best_aug
             partner[u] = x
@@ -115,21 +181,20 @@ def _match_points_involution(
             improved = True
             continue
 
-        # 2b) 1-swap: unmatched u replaces partner of a if strictly cheaper
+        # 2b) 1-swap: unmatched u replaces partner of keep if strictly cheaper
         best_one: tuple[float, int, int, int] | None = None
-        for u in unmatched:
-            for a, b in matched_pairs:
-                cur = edge_cost[(a, b)]
-                if (u, a) in edge_cost and edge_cost[(u, a)] < cur - 1e-6:
-                    gain = edge_cost[(u, a)] - cur
-                    cand = (gain, u, a, b)
-                    if best_one is None or cand < best_one:
-                        best_one = cand
-                if (u, b) in edge_cost and edge_cost[(u, b)] < cur - 1e-6:
-                    gain = edge_cost[(u, b)] - cur
-                    cand = (gain, u, b, a)
-                    if best_one is None or cand < best_one:
-                        best_one = cand
+        if unmatched and matched_pairs:
+            for u in unmatched:
+                for keep in adj[u]:
+                    drop = partner[keep]
+                    if drop == -1:
+                        continue
+                    cur = edge_cost[(keep, drop)]
+                    cost_uk = edge_cost[(u, keep)]
+                    if cost_uk < cur - 1e-6:
+                        cand = (cost_uk - cur, u, keep, drop)
+                        if best_one is None or cand < best_one:
+                            best_one = cand
         if best_one is not None:
             _, u, keep, drop = best_one
             partner[drop] = -1
@@ -140,16 +205,37 @@ def _match_points_involution(
 
         # 2c) 2-opt swap between two matched pairs (a, b) and (c, d)
         best_two: tuple[float, int, int, int, int] | None = None
-        for p_idx, (a, b) in enumerate(matched_pairs):
-            for c, d in matched_pairs[p_idx + 1 :]:
-                cur = edge_cost[(a, b)] + edge_cost[(c, d)]
-                for x1, y1, x2, y2 in ((a, c, b, d), (a, d, b, c)):
-                    if (x1, y1) in edge_cost and (x2, y2) in edge_cost:
-                        new_cost = edge_cost[(x1, y1)] + edge_cost[(x2, y2)]
-                        if new_cost < cur - 1e-6:
-                            cand = (new_cost - cur, x1, y1, x2, y2)
-                            if best_two is None or cand < best_two:
-                                best_two = cand
+        if len(matched_pairs) >= 2:
+            for a, b in matched_pairs:
+                cost_ab = edge_cost[(a, b)]
+                for w in adj[a]:
+                    p = partner[w]
+                    if p == -1 or w == b:
+                        continue
+                    if w < p:
+                        c, d = w, p
+                        if c <= a:
+                            continue
+                        cost_bd = edge_cost.get((b, d))
+                        if cost_bd is not None:
+                            cur = cost_ab + edge_cost[(c, d)]
+                            new_cost = edge_cost[(a, c)] + cost_bd
+                            if new_cost < cur - 1e-6:
+                                cand = (new_cost - cur, a, c, b, d)
+                                if best_two is None or cand < best_two:
+                                    best_two = cand
+                    else:
+                        c, d = p, w
+                        if c <= a:
+                            continue
+                        cost_bc = edge_cost.get((b, c))
+                        if cost_bc is not None:
+                            cur = cost_ab + edge_cost[(c, d)]
+                            new_cost = edge_cost[(a, d)] + cost_bc
+                            if new_cost < cur - 1e-6:
+                                cand = (new_cost - cur, a, d, b, c)
+                                if best_two is None or cand < best_two:
+                                    best_two = cand
         if best_two is not None:
             _, x1, y1, x2, y2 = best_two
             partner[x1] = y1
@@ -205,13 +291,39 @@ def _match_bipartite_min_cost(
 
     nl, nr = len(left_pts), len(right_pts)
     edge_cost: dict[tuple[int, int], float] = {}
+    adj_l: list[list[int]] = [[] for _ in range(nl)]
     cands: list[tuple[float, str, str, int, int]] = []
-    for i in range(nl):
-        for j in range(nr):
-            d = _dist(left_pts[i], transform_point(right_pts[j], mode))
-            if d <= pair_tol:
-                edge_cost[(i, j)] = d
-                cands.append((d, left_ids[i], right_ids[j], i, j))
+    t_right = [transform_point(p, mode) for p in right_pts]
+    if nl * nr >= 2000 and pair_tol > 0.0 and math.isfinite(pair_tol):
+        inv_cell = 1.0 / pair_tol
+        r_buckets: dict[tuple[int, int], list[int]] = {}
+        for j, tp in enumerate(t_right):
+            r_buckets.setdefault(
+                (math.floor(tp.x * inv_cell), math.floor(tp.y * inv_cell)), []
+            ).append(j)
+        for i, lp in enumerate(left_pts):
+            cx = math.floor(lp.x * inv_cell)
+            cy = math.floor(lp.y * inv_cell)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    bucket = r_buckets.get((cx + dx, cy + dy))
+                    if not bucket:
+                        continue
+                    for j in bucket:
+                        d = _dist(lp, t_right[j])
+                        if d <= pair_tol:
+                            edge_cost[(i, j)] = d
+                            adj_l[i].append(j)
+                            cands.append((d, left_ids[i], right_ids[j], i, j))
+    else:
+        for i in range(nl):
+            lp = left_pts[i]
+            for j in range(nr):
+                d = _dist(lp, t_right[j])
+                if d <= pair_tol:
+                    edge_cost[(i, j)] = d
+                    adj_l[i].append(j)
+                    cands.append((d, left_ids[i], right_ids[j], i, j))
     cands.sort(key=lambda item: (item[0], item[1], item[2]))
     match_l = [-1] * nl
     match_r = [-1] * nr
@@ -220,19 +332,28 @@ def _match_bipartite_min_cost(
             match_l[i] = j
             match_r[j] = i
 
-    # 2-opt refinement for bipartite pairs
+    # 2-opt refinement for bipartite pairs (sparse adjacency lists)
     for _ in range(max(4, nl + nr)):
         improved = False
         pairs = [(i, match_l[i]) for i in range(nl) if match_l[i] != -1]
-        for idx, (i1, j1) in enumerate(pairs):
-            for i2, j2 in pairs[idx + 1 :]:
-                if (i1, j2) in edge_cost and (i2, j1) in edge_cost:
-                    if edge_cost[(i1, j2)] + edge_cost[(i2, j1)] < edge_cost[(i1, j1)] + edge_cost[(i2, j2)] - 1e-6:
-                        match_l[i1], match_l[i2] = j2, j1
-                        match_r[j2], match_r[j1] = i1, i2
-                        improved = True
-                        break
-            if improved:
+        for i1, j1 in pairs:
+            cost_1 = edge_cost[(i1, j1)]
+            best_i2: int | None = None
+            best_j2: int = -1
+            for j2 in adj_l[i1]:
+                i2 = match_r[j2]
+                if i2 <= i1:
+                    continue
+                cost_21 = edge_cost.get((i2, j1))
+                if cost_21 is not None:
+                    if edge_cost[(i1, j2)] + cost_21 < cost_1 + edge_cost[(i2, j2)] - 1e-6:
+                        if best_i2 is None or i2 < best_i2:
+                            best_i2 = i2
+                            best_j2 = j2
+            if best_i2 is not None:
+                match_l[i1], match_l[best_i2] = best_j2, j1
+                match_r[best_j2], match_r[j1] = i1, best_i2
+                improved = True
                 break
         if not improved:
             break
@@ -553,6 +674,55 @@ def _match_route_group(
 # ------------------------------------------------------------------ sculpt matching
 
 
+def _sample_polyline_uniform(points: Sequence[Point2D], samples: int = 9) -> tuple[Point2D, ...]:
+    """Sample ``points`` at ``samples`` evenly spaced arc-length fractions in one pass."""
+
+    if not points:
+        return ()
+    if len(points) == 1:
+        return (points[0],) * samples
+    cum = [0.0]
+    for a, b in zip(points, points[1:]):
+        cum.append(cum[-1] + _dist(a, b))
+    total = cum[-1]
+    if total <= _EPS:
+        n_pts = len(points)
+        fracs = [idx / max(1, n_pts - 1) for idx in range(n_pts)]
+    else:
+        inv_total = 1.0 / total
+        fracs = [c * inv_total for c in cum]
+    denom = max(1, samples - 1)
+    seg = 0
+    last_seg = len(fracs) - 2
+    out: list[Point2D] = []
+    for s_idx in range(samples):
+        frac = s_idx / denom
+        if frac <= 0.0:
+            out.append(points[0])
+            continue
+        if frac >= 1.0:
+            out.append(points[-1])
+            continue
+        while seg < last_seg and frac > fracs[seg + 1]:
+            seg += 1
+        f0, f1 = fracs[seg], fracs[seg + 1]
+        span = f1 - f0
+        local = 0.0 if span <= _EPS else max(0.0, min(1.0, (frac - f0) / span))
+        out.append(_lerp(points[seg], points[seg + 1], local))
+    return tuple(out)
+
+
+def _sampled_max_dist(pts_a: Sequence[Point2D], pts_b: Sequence[Point2D]) -> float:
+    if not pts_a or not pts_b:
+        return 0.0
+    best = 0.0
+    for a, b in zip(pts_a, pts_b):
+        d = math.hypot(b.x - a.x, b.y - a.y)
+        if d > best:
+            best = d
+    return best
+
+
 def _match_sculpt_strokes(
     strokes: Sequence[SculptStroke],
     mode: SymmetryMode,
@@ -567,26 +737,54 @@ def _match_sculpt_strokes(
     paired: list[tuple[int, int, bool]] = []
     self_sym: list[tuple[int, str]] = []
     unmatched: list[int] = []
+    if n == 0:
+        return paired, self_sym, unmatched
+
+    # Precompute 9-point uniform arc-length samples once per stroke (O(n) instead of O(n^2) resamples).
+    sampled_orig: list[tuple[Point2D, ...]] = []
+    sampled_tf: list[tuple[Point2D, ...]] = []
+    sampled_tr: list[tuple[Point2D, ...]] = []
+    by_kind: dict[object, list[int]] = {}
+    for idx, st in enumerate(strokes):
+        s_orig = _sample_polyline_uniform(st.points, 9)
+        s_tf = tuple(transform_point(p, mode) for p in s_orig)
+        s_tr = _sample_polyline_uniform(tuple(transform_point(p, mode) for p in reversed(st.points)), 9)
+        sampled_orig.append(s_orig)
+        sampled_tf.append(s_tf)
+        sampled_tr.append(s_tr)
+        by_kind.setdefault(st.kind, []).append(idx)
 
     cands: list[tuple[float, int, int, bool]] = []
-    for i in range(n):
-        si = strokes[i]
-        for j in range(i + 1, n):
-            sj = strokes[j]
-            if si.kind is not sj.kind:
-                continue
-            r_min = max(1.0, min(si.radius_hu, sj.radius_hu))
-            r_max = max(si.radius_hu, sj.radius_hu)
-            if r_max / r_min > 1.75:
-                continue
-            tol = max(r_max, 512.0)
-            tf = tuple(transform_point(p, mode) for p in sj.points)
-            tr = tuple(transform_point(p, mode) for p in reversed(sj.points))
-            df = _curve_max_distance(si.points, tf, samples=9)
-            dr = _curve_max_distance(si.points, tr, samples=9)
-            best_d, rev = (df, False) if df <= dr else (dr, True)
-            if best_d <= tol:
-                cands.append((best_d, i, j, rev))
+    for indices in by_kind.values():
+        m = len(indices)
+        for pos_a in range(m):
+            i = indices[pos_a]
+            si = strokes[i]
+            pts_i = sampled_orig[i]
+            mid_i = pts_i[4] if len(pts_i) >= 5 else None
+            ri = si.radius_hu
+            for pos_b in range(pos_a + 1, m):
+                j = indices[pos_b]
+                sj = strokes[j]
+                rj = sj.radius_hu
+                r_min = max(1.0, min(ri, rj))
+                r_max = max(ri, rj)
+                if r_max / r_min > 1.75:
+                    continue
+                tol = max(r_max, 512.0)
+                tf_j = sampled_tf[j]
+                tr_j = sampled_tr[j]
+                if mid_i is not None and len(tf_j) >= 5 and len(tr_j) >= 5:
+                    if (
+                        math.hypot(tf_j[4].x - mid_i.x, tf_j[4].y - mid_i.y) > tol
+                        and math.hypot(tr_j[4].x - mid_i.x, tr_j[4].y - mid_i.y) > tol
+                    ):
+                        continue
+                df = _sampled_max_dist(pts_i, tf_j)
+                dr = _sampled_max_dist(pts_i, tr_j)
+                best_d, rev = (df, False) if df <= dr else (dr, True)
+                if best_d <= tol:
+                    cands.append((best_d, i, j, rev))
     cands.sort(key=lambda item: (item[0], item[1], item[2]))
     for _d, i, j, rev in cands:
         if i not in used and j not in used:
@@ -602,8 +800,7 @@ def _match_sculpt_strokes(
         if all(axis_distance(p, mode) <= tol for p in si.points):
             self_sym.append((i, "axis"))
         elif len(si.points) >= 2:
-            tr = tuple(transform_point(p, mode) for p in reversed(si.points))
-            if _curve_max_distance(si.points, tr, samples=9) <= max(si.radius_hu, 512.0):
+            if _sampled_max_dist(sampled_orig[i], sampled_tr[i]) <= max(si.radius_hu, 512.0):
                 self_sym.append((i, "bridge"))
             else:
                 unmatched.append(i)

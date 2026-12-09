@@ -442,3 +442,114 @@ def test_unified_prop_models_dialog_workflow_before_and_after_loading_map() -> N
     finally:
         win._confirm_discard_if_dirty = lambda: True  # type: ignore[method-assign]
         win.close()
+
+
+def test_allowed_spawn_models_updates_unpinned_manual_and_moved_trees_plus_ghost_while_keeping_pins_and_disabled() -> None:
+    """Unchecking a tree model (e.g. Poplar 01A) must update Auto manual/sprayed/moved trees and 3D ghosts,
+    while keeping explicitly pinned models untouched and never deleting manual props when a kind is Off."""
+
+    from core.layout import GeneratedPropOverride
+    from source.prop_catalog import spawn_model_catalog_for_ecology
+    from ui.vpk_asset_worker import resolve_prop_ghost_spec
+
+    base = load_project(EXAMPLE)
+    terrain = generate_terrain(base, grid_width=65, grid_height=65)
+    field = terrain.heightfield
+    profile = EmpiresStarterProfile(prop_density=1.0)
+
+    # variant=2 in temperate_canyon tree_small is Poplar 01A; variant=5 in tree is Orex Broadleaf skin 1.
+    auto_small_tree = ManualProp("manual-auto-poplar", "tree_small", 250.0, 250.0, 30.0, variant=2)
+    auto_large_tree = ManualProp("manual-auto-orex1", "tree", 500.0, 250.0, 60.0, variant=5)
+    pinned_poplar = ManualProp(
+        "manual-pinned-poplar",
+        "tree_small",
+        750.0,
+        250.0,
+        90.0,
+        variant=2,
+        model_path="models/common/props_foliage/trees/poplar01a.mdl",
+    )
+    auto_boulder = ManualProp("manual-auto-boulder", "rock_large", 1000.0, 250.0, 15.0, variant=0)
+
+    # Also promote one generated small tree into a moved GeneratedPropOverride (zone="manual", unpinned Auto).
+    moved_tree_override = GeneratedPropOverride(
+        source_id="generated:fake-small-tree",
+        replacement=ManualProp("generated:fake-small-tree", "tree_small", -250.0, -250.0, 120.0, variant=2),
+    )
+
+    state_before = replace(
+        base,
+        terrain_result=terrain,
+        manual_props=(auto_small_tree, auto_large_tree, pinned_poplar, auto_boulder),
+        generated_prop_overrides=(moved_tree_override,),
+    )
+    placements_before = all_prop_placements(state_before, field)
+    preview_before = resolve_prop_instances(state_before, field, profile, placements_before)
+    by_xy_before = {(round(inst.x), round(inst.y)): inst for inst in preview_before}
+    assert by_xy_before[(250, 250)].model_path == "models/common/props_foliage/trees/poplar01a.mdl"
+    assert by_xy_before[(-250, -250)].model_path == "models/common/props_foliage/trees/poplar01a.mdl"
+    assert (by_xy_before[(500, 250)].model_path, by_xy_before[(500, 250)].skin) == (
+        "models/common/props_foliage/trees/tree_orex_static.mdl",
+        1,
+    )
+
+    # Filter exactly like the user screenshot: Small Trees (4/5, Poplar 01A unchecked),
+    # Large Trees (5/6, Orex skin 1 unchecked), Large/Small Boulders Off.
+    cat = spawn_model_catalog_for_ecology("temperate_canyon")
+    allowed = AllowedSpawnModels(
+        rock_large=(),
+        rock_medium=(),
+        tree=tuple(mid for mid, _lbl in cat["tree"] if mid != "common/props_foliage/trees/tree_orex_static@skin1"),
+        tree_small=tuple(mid for mid, _lbl in cat["tree_small"] if "poplar01a" not in mid),
+    )
+    state_after = SetAllowedSpawnModels(allowed).apply(state_before)
+    placements_after = all_prop_placements(state_after, field)
+    preview_after = resolve_prop_instances(state_after, field, profile, placements_after)
+    entities_after = [
+        e
+        for e in build_prop_entities(
+            placements_after,
+            field,
+            DeterministicIdAllocator(),
+            ecology="temperate_canyon",
+            include_lighting_origins=False,
+            category_models=state_after.prop_category_models,
+            allowed_spawn_models=state_after.allowed_spawn_models,
+            catalog_version=state_after.prop_catalog_version,
+        )
+        if e.classname == "prop_static"
+    ]
+    assert len(preview_after) == len(entities_after) == len(placements_after)
+
+    # 100% Preview = Export parity for every single prop
+    for inst, ent in zip(preview_after, entities_after, strict=True):
+        kv = dict(ent.properties)
+        assert inst.model_path == kv["model"]
+        assert str(inst.skin) == kv["skin"]
+
+    by_xy_after = {(round(inst.x), round(inst.y)): inst for inst in preview_after}
+    # Auto manual small tree & moved small tree override no longer spawn unchecked Poplar 01A
+    assert by_xy_after[(250, 250)].model_path != "models/common/props_foliage/trees/poplar01a.mdl"
+    assert by_xy_after[(-250, -250)].model_path != "models/common/props_foliage/trees/poplar01a.mdl"
+    # Auto manual large tree no longer spawns unchecked Orex skin 1
+    assert (by_xy_after[(500, 250)].model_path, by_xy_after[(500, 250)].skin) != (
+        "models/common/props_foliage/trees/tree_orex_static.mdl",
+        1,
+    )
+    # Explicitly pinned Poplar 01A stays pinned
+    assert by_xy_after[(750, 250)].model_path == "models/common/props_foliage/trees/poplar01a.mdl"
+    # Manual boulder survives even though rock_large is disabled (Off)
+    assert (1000, 250) in by_xy_after
+    # Zero unpinned poplars anywhere in the scene
+    poplar_coords = [
+        (round(inst.x), round(inst.y))
+        for inst in preview_after
+        if "poplar01a" in inst.model_path
+    ]
+    assert poplar_coords == [(750, 250)]
+
+    # 3D placement ghost also matches the filtered model (never previews unchecked Poplar 01A)
+    ghost = resolve_prop_ghost_spec(state_after, "tree_small", variant=2)
+    assert ghost.model_path == by_xy_after[(250, 250)].model_path
+    assert "poplar01a" not in ghost.model_path
+

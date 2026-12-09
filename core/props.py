@@ -23,6 +23,10 @@ from .prop_distribution import (
     drop_scattered_trees,
     field_tree_spots,
     large_map_forest_scale,
+    spatial_site_rng,
+    spatial_site_seed,
+    spatial_world_hash_u01,
+    spatial_world_order,
     thin_placements,
     tree_ground_mask,
     wood_noise,
@@ -442,10 +446,10 @@ def _field_trees(state: ProjectState, spots, placed: list[PropPlacement], unoccu
         ("tree_small", "tree_small", "bush"),
         ("tree", "tree_small", "tree_small", "bush", "bush"),
     )
-    for number, (cx, cy) in enumerate(spots):
+    for cx, cy in spots:
         if len(placed) + 2 > MAX_PROPS:
             break
-        rng = _rng(int(state.seed), 4400 + number)
+        rng = spatial_site_rng(int(state.seed), 4400, int(round(cx * 4.0)), int(round(cy * 4.0)))
         recipe = recipes[int(rng.integers(0, len(recipes)))]
         for kind_id in recipe:
             if len(placed) + 2 > MAX_PROPS:
@@ -785,7 +789,8 @@ def propose_props(
     cell_w = field.world_width_hu / (field.grid_width - 1)
     cell_h = field.world_height_hu / (field.grid_height - 1)
     cell_area = cell_w * cell_h
-    rng = _rng(int(state.seed) + int(settings.seed_offset) * 7919, 41)
+    base_seed = int(state.seed) + int(settings.seed_offset) * 7919
+    rng = _rng(base_seed, 41)
     placed: list[PropPlacement] = []
     occupied: dict[int, list[tuple[float, float, float, str]]] = {}
     bucket = 960.0  # >= 2 * max footprint_radius_hu (920 HU) so 3x3 neighbour lookup never misses a pair
@@ -865,9 +870,16 @@ def propose_props(
         wf_target = min(24, int(round(WALL_FOOT_CLUSTER_GROUPS_PER_1E8 * cover * len(wf_cells) * cell_area / 1e8 / 2.0)))
         wf_anchors: list[tuple[float, float]] = []
         half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
-        near_base_idx = [i for i, (r, c) in enumerate(wf_cells) if base_dist_all[r, c] <= base_pad_r + 1200.0]
-        other_idx = [i for i, (r, c) in enumerate(wf_cells) if base_dist_all[r, c] > base_pad_r + 1200.0]
-        wf_order = list(rng.permutation(near_base_idx)) + list(rng.permutation(other_idx))
+        wf_keys = spatial_world_hash_u01(base_seed, 101, field, wf_cells) if len(wf_cells) else np.empty(0)
+        near_base_idx = sorted(
+            (i for i, (r, c) in enumerate(wf_cells) if base_dist_all[r, c] <= base_pad_r + 1200.0),
+            key=lambda i: (float(wf_keys[i]), int(wf_cells[i, 0]), int(wf_cells[i, 1])),
+        )
+        other_idx = sorted(
+            (i for i, (r, c) in enumerate(wf_cells) if base_dist_all[r, c] > base_pad_r + 1200.0),
+            key=lambda i: (float(wf_keys[i]), int(wf_cells[i, 0]), int(wf_cells[i, 1])),
+        )
+        wf_order = near_base_idx + other_idx
 
         def _wf_ground_ok(px: float, py: float, kind_id: str) -> bool:
             edge_m = _edge_margin_for_kind(kinds[kind_id])
@@ -911,7 +923,7 @@ def propose_props(
             return (zc - ring_min) <= CLIFF_FOOT_MAX_DROP_HU and (ring_max - zc) >= 28.0
 
         wf_budget_cap = int(CANDIDATE_POOL_CAP * 0.12)
-        wf_flank_frames: list[tuple[float, float, float, float, float, float]] = []
+        wf_flank_frames: list[tuple[int, int, float, float, float, float, float, float]] = []
         for index in wf_order:
             if len(wf_anchors) >= wf_target or len(placed) + 2 > wf_budget_cap:
                 break
@@ -938,13 +950,14 @@ def propose_props(
                 and free(-ax, -ay, anchor_r, True, anchor_kind.kind_id)
             ):
                 continue
+            site_rng = spatial_site_rng(base_seed, 102, int(round(ax)), int(round(ay)))
             gx_w = (fast_sample(min(ax + 112.0, half_w), ay) - fast_sample(max(ax - 112.0, -half_w), ay)) / 224.0
             gy_w = (fast_sample(ax, min(ay + 112.0, half_h)) - fast_sample(ax, max(ay - 112.0, -half_h))) / 224.0
             if anchor_kind.kind_id == "cliff_rock" and math.hypot(gx_w, gy_w) > 1e-4:
-                yaw = (math.degrees(math.atan2(-gy_w, -gx_w)) + float(rng.uniform(-24.0, 24.0))) % 360.0
+                yaw = (math.degrees(math.atan2(-gy_w, -gx_w)) + float(site_rng.uniform(-24.0, 24.0))) % 360.0
             else:
-                yaw = float(rng.random() * 360.0)
-            variant = int(rng.integers(0, 1 << 16))
+                yaw = float(site_rng.random() * 360.0)
+            variant = int(site_rng.integers(0, 1 << 16))
             z_off = -4.0 if anchor_kind.kind_id == "cliff_rock" else -8.0
             placed.append(PropPlacement(anchor_kind.kind_id, variant, ax, ay, yaw, "foot", z_offset_hu=z_off))
             placed.append(PropPlacement(anchor_kind.kind_id, variant, -ax, -ay, (yaw + 180.0) % 360.0, "foot", z_offset_hu=z_off))
@@ -956,16 +969,16 @@ def propose_props(
             g_len = math.hypot(gx, gy) or 1.0
             tx, ty = -gy / g_len, gx / g_len
             nx, ny = -gx / g_len, -gy / g_len
-            wf_flank_frames.append((ax, ay, tx, ty, nx, ny))
-            sat_count = int(rng.integers(*WALL_FOOT_CLUSTER_SIZE)) - 1
+            wf_flank_frames.append((int(round(ax)), int(round(ay)), ax, ay, tx, ty, nx, ny))
+            sat_count = int(site_rng.integers(*WALL_FOOT_CLUSTER_SIZE)) - 1
             for s_idx in range(sat_count):
                 if len(placed) + 2 > CANDIDATE_POOL_CAP:
                     break
                 sat_kind = kinds["rock_large" if s_idx == 0 else "rock_medium"]
                 sat_r = 0.45 * sat_kind.footprint_radius_hu
                 sign = 1.0 if (s_idx % 2 == 0) else -1.0
-                along = sign * (anchor_r + sat_r + 16.0 + float(rng.random()) * 90.0)
-                out = (float(rng.random()) * 2.0 - 0.5) * 90.0
+                along = sign * (anchor_r + sat_r + 16.0 + float(site_rng.random()) * 90.0)
+                out = (float(site_rng.random()) * 2.0 - 0.5) * 90.0
                 sx = ax + along * tx + out * nx
                 sy = ay + along * ty + out * ny
                 if math.hypot(2.0 * sx, 2.0 * sy) < 2.0 * sat_kind.footprint_radius_hu:
@@ -977,8 +990,8 @@ def propose_props(
                     and free(-sx, -sy, sat_r, True, sat_kind.kind_id)
                 ):
                     continue
-                syaw = float(rng.random() * 360.0)
-                svariant = int(rng.integers(0, 1 << 16))
+                syaw = float(site_rng.random() * 360.0)
+                svariant = int(site_rng.integers(0, 1 << 16))
                 sz_off = -8.0 if sat_kind.kind_id == "rock_large" else -4.0
                 placed.append(PropPlacement(sat_kind.kind_id, svariant, sx, sy, syaw, "foot", z_offset_hu=sz_off))
                 placed.append(PropPlacement(sat_kind.kind_id, svariant, -sx, -sy, (syaw + 180.0) % 360.0, "foot", z_offset_hu=sz_off))
@@ -992,13 +1005,14 @@ def propose_props(
             ("bush", 0.6, 160.0, 240.0),
             ("bush", -0.6, 180.0, 220.0),
         )
-        for ax, ay, tx, ty, nx, ny in wf_flank_frames:
+        for f_row, f_col, ax, ay, tx, ty, nx, ny in wf_flank_frames:
+            flank_rng = spatial_site_rng(base_seed, 103, f_row, f_col)
             for f_kind_id, f_sign, f_out_base, f_along_base in flank_specs:
                 if len(placed) + 2 > CANDIDATE_POOL_CAP:
                     break
                 f_kind = kinds[f_kind_id]
-                f_along = f_sign * (f_along_base + float(rng.random()) * 160.0)
-                f_out = f_out_base + float(rng.random()) * 180.0
+                f_along = f_sign * (f_along_base + float(flank_rng.random()) * 160.0)
+                f_out = f_out_base + float(flank_rng.random()) * 180.0
                 fx = ax + f_along * tx + f_out * nx
                 fy = ay + f_along * ty + f_out * ny
                 f_edge = _edge_margin_for_kind(f_kind)
@@ -1028,8 +1042,8 @@ def propose_props(
                     and free(-fx, -fy, f_rad, f_kind.collides, f_kind.kind_id)
                 ):
                     continue
-                fyaw = float(rng.random() * 360.0)
-                fvar = int(rng.integers(0, 1 << 16))
+                fyaw = float(flank_rng.random() * 360.0)
+                fvar = int(flank_rng.integers(0, 1 << 16))
                 placed.append(PropPlacement(f_kind.kind_id, fvar, fx, fy, fyaw, "foot"))
                 placed.append(PropPlacement(f_kind.kind_id, fvar, -fx, -fy, (fyaw + 180.0) % 360.0, "foot"))
                 claim(fx, fy, f_rad, f_kind.kind_id)
@@ -1055,6 +1069,7 @@ def propose_props(
         field_span=field_span,
         density=float(settings.density),
         max_budget=min(CANDIDATE_POOL_CAP, len(placed) + int(round(190 * min(float(settings.density), 1.5)))),
+        base_seed=base_seed,
     )
 
     # Procedural Multi-Tiered Forest Cluster pass: dense layered woodland groves (tall canopy core ->
@@ -1090,10 +1105,11 @@ def propose_props(
         density=float(settings.density),
         max_budget=min(forest_budget_cap, len(placed) + forest_budget_add),
         interlock_canopy=(cover > 0.0),
+        base_seed=base_seed,
     )
 
-    for kind in PROP_KINDS:  # fixed order: big things first, so small ones fill around them
-        for zone, rate in kind.rates:
+    for kind_idx, kind in enumerate(PROP_KINDS):  # fixed order: big things first, so small ones fill around them
+        for zone_idx, (zone, rate) in enumerate(kind.rates):
             mask = masks[kind.kind_id][zone]
             mask = mask & mask[::-1, ::-1]  # both a point and its reflection must be eligible
             cells = np.argwhere(mask)
@@ -1110,19 +1126,23 @@ def propose_props(
             target = int(round(effective_rate * settings.density * float(mask.sum()) * cell_area / 1e8))
             if target < 2:
                 continue
+            zone_tag = 400 + kind_idx * 16 + zone_idx
+            order = spatial_world_order(base_seed, zone_tag, field, cells).tolist()
+            jx_arr = spatial_world_hash_u01(base_seed, zone_tag + 1000, field, cells).tolist()
+            jy_arr = spatial_world_hash_u01(base_seed, zone_tag + 2000, field, cells).tolist()
+            jyaw_arr = spatial_world_hash_u01(base_seed, zone_tag + 3000, field, cells).tolist()
+            jvar_arr = spatial_world_hash_u01(base_seed, zone_tag + 4000, field, cells).tolist()
             cells_list = cells.tolist()
-            order = rng.permutation(len(cells_list)).tolist()
             made = 0
             half_w_p, half_h_p = field.world_width_hu / 2.0, field.world_height_hu / 2.0
             edge_margin = _edge_margin_for_kind(kind)
             lim_w_p, lim_h_p = half_w_p - edge_margin, half_h_p - edge_margin
-            rng_random = rng.random
             for index in order:
                 if made >= target or len(placed) + 2 > CANDIDATE_POOL_CAP:
                     break
                 row, col = cells_list[index]
-                x = -half_w_p + (col + rng_random() - 0.5) * cell_w
-                y = -half_h_p + (row + rng_random() - 0.5) * cell_h
+                x = -half_w_p + (col + jx_arr[index] - 0.5) * cell_w
+                y = -half_h_p + (row + jy_arr[index] - 0.5) * cell_h
                 if abs(x) > lim_w_p or abs(y) > lim_h_p:
                     continue
                 if not (
@@ -1143,7 +1163,7 @@ def propose_props(
                     gy_cl = (fast_sample(x, min(y + s_step, half_h_p)) - fast_sample(x, max(y - s_step, -half_h_p))) / (2.0 * s_step)
                     if math.degrees(math.atan(math.hypot(gx_cl, gy_cl))) < 24.0:
                         continue
-                    yaw = (math.degrees(math.atan2(-gy_cl, -gx_cl)) + float(rng.uniform(-24.0, 24.0))) % 360.0
+                    yaw = (math.degrees(math.atan2(-gy_cl, -gx_cl)) + (jyaw_arr[index] * 48.0 - 24.0)) % 360.0
                 else:
                     # Prevent sub-cell jitter from nudging a tree/rock onto an adjacent steep cliff drop.
                     half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
@@ -1157,8 +1177,8 @@ def propose_props(
                             break
                     if not local_ok:
                         continue
-                    yaw = float(rng.random() * 360.0)
-                variant = int(rng.integers(0, 1 << 16))
+                    yaw = float(jyaw_arr[index] * 360.0)
+                variant = int(jvar_arr[index] * 65536.0) % 65536
                 px_out, py_out = np.float64(x), np.float64(y)
                 placed.append(PropPlacement(kind.kind_id, variant, px_out, py_out, yaw, zone))
                 placed.append(PropPlacement(kind.kind_id, variant, -px_out, -py_out, (yaw + 180.0) % 360.0, zone))
@@ -1179,6 +1199,8 @@ def propose_props(
         lim_w_el = half_w_el - 256.0
         lim_h_el = half_h_el - 256.0
 
+        track_half_clear = max(float(state.terrain_settings.route_track_width_hu), 384.0) * 0.5
+
         def eligible(x: float, y: float, kind: PropKind) -> bool:
             edge_m = _edge_margin_for_kind(kind)
             if abs(x) > half_w_el - edge_m or abs(y) > half_h_el - edge_m:
@@ -1189,7 +1211,11 @@ def propose_props(
                 return False
             if not ground[row, col]:
                 return False
-            margin = COVER_LANE_HALF_HU + (0.5 * kind.footprint_radius_hu if kind.collides else 0.0)
+            margin = (
+                COVER_LANE_HALF_HU + 0.5 * kind.footprint_radius_hu
+                if kind.collides
+                else max(COVER_LANE_HALF_HU, track_half_clear + 144.0)
+            )
             if min(centre_distance[row, col], centre_distance[grid_h_m1 - row, grid_w_m1 - col]) < margin:
                 return False
             if kind.collides:
@@ -1209,15 +1235,16 @@ def propose_props(
         foot = np.argwhere(ground & near_wall & (slope_grid >= 10.0) & (centre_distance >= COVER_LANE_HALF_HU + 300.0))
         wanted = int(round(FOOT_ROCKS_PER_1E8 * cover * len(foot) * cell_area / 1e8 / 2.0))
         made = 0
-        for index in rng.permutation(len(foot)):
+        for index in spatial_world_order(base_seed, 501, field, foot):
             if made >= wanted or len(placed) + 2 > CANDIDATE_POOL_CAP:
                 break
             row, col = foot[index]
             x = -field.world_width_hu / 2.0 + col * cell_w
             y = -field.world_height_hu / 2.0 + row * cell_h
-            kind = kinds[FOOT_KINDS[int(rng.integers(0, len(FOOT_KINDS)))]]
-            yaw = float(rng.random() * 360.0)
-            variant = int(rng.integers(0, 1 << 16))
+            site_rng = spatial_site_rng(base_seed, 502, int(round(x)), int(round(y)))
+            kind = kinds[FOOT_KINDS[int(site_rng.integers(0, len(FOOT_KINDS)))]]
+            yaw = float(site_rng.random() * 360.0)
+            variant = int(site_rng.integers(0, 1 << 16))
             radius = 0.5 * kind.footprint_radius_hu
             if math.hypot(2.0 * x, 2.0 * y) < 2.0 * kind.footprint_radius_hu:
                 continue
@@ -1240,15 +1267,18 @@ def propose_props(
         bush = kinds["bush"]
         groups = int(round(MEADOW_GROUPS_PER_1E8 * cover * len(spots) * cell_area / 1e8 / 2.0))
         meadow_cap = min(CANDIDATE_POOL_CAP - 650, len(placed) + 180) if area_scale > 1.0 else CANDIDATE_POOL_CAP
-        for index in rng.permutation(len(spots))[:groups]:
+        for index in spatial_world_order(base_seed, 503, field, spots)[:groups]:
             if len(placed) + 2 > meadow_cap:
                 break
             row, col = spots[index]
-            for _ in range(int(rng.integers(*MEADOW_GROUP_SIZE))):
-                x = -field.world_width_hu / 2.0 + col * cell_w + (rng.random() * 2.0 - 1.0) * MEADOW_GROUP_RADIUS_HU
-                y = -field.world_height_hu / 2.0 + row * cell_h + (rng.random() * 2.0 - 1.0) * MEADOW_GROUP_RADIUS_HU
-                yaw = float(rng.random() * 360.0)
-                variant = int(rng.integers(0, 1 << 16))
+            sx_m = -field.world_width_hu / 2.0 + col * cell_w
+            sy_m = -field.world_height_hu / 2.0 + row * cell_h
+            site_rng = spatial_site_rng(base_seed, 504, int(round(sx_m)), int(round(sy_m)))
+            for _ in range(int(site_rng.integers(*MEADOW_GROUP_SIZE))):
+                x = -field.world_width_hu / 2.0 + col * cell_w + (site_rng.random() * 2.0 - 1.0) * MEADOW_GROUP_RADIUS_HU
+                y = -field.world_height_hu / 2.0 + row * cell_h + (site_rng.random() * 2.0 - 1.0) * MEADOW_GROUP_RADIUS_HU
+                yaw = float(site_rng.random() * 360.0)
+                variant = int(site_rng.integers(0, 1 << 16))
                 if len(placed) + 2 > meadow_cap or abs(x) > field.world_width_hu / 2.0 - 256.0 or abs(y) > field.world_height_hu / 2.0 - 256.0:
                     continue
                 cell = (int(round((y + field.world_height_hu / 2.0) / cell_h)), int(round((x + field.world_width_hu / 2.0) / cell_w)))
@@ -1275,6 +1305,7 @@ def propose_props(
                         bend_points.append((float(cur_p.x), float(cur_p.y)))
 
         centres = np.argwhere(ground & tree_ground & (centre_distance >= COVER_LANE_HALF_HU + 120.0) & drivable)
+        centre_keys = spatial_world_hash_u01(base_seed, 505, field, centres) if len(centres) else np.empty(0)
         near_bend_or_wall_idx: list[int] = []
         other_centre_idx: list[int] = []
         for idx_c, (r_c, c_c) in enumerate(centres):
@@ -1291,7 +1322,9 @@ def propose_props(
                 near_bend_or_wall_idx.append(idx_c)
             else:
                 other_centre_idx.append(idx_c)
-        centre_order = list(rng.permutation(near_bend_or_wall_idx)) + list(rng.permutation(other_centre_idx))
+        near_bend_or_wall_idx.sort(key=lambda i: (float(centre_keys[i]), int(centres[i, 0]), int(centres[i, 1])))
+        other_centre_idx.sort(key=lambda i: (float(centre_keys[i]), int(centres[i, 0]), int(centres[i, 1])))
+        centre_order = near_bend_or_wall_idx + other_centre_idx
         target = int(round(COVER_GROUPS_PER_1E8 * cover * len(centres) * cell_area / 1e8 / 2.0))
         cluster_anchors: list[tuple[float, float]] = []
         anchor_buckets: dict[tuple[int, int], list[tuple[float, float]]] = {}
@@ -1323,6 +1356,7 @@ def propose_props(
                     break
             if too_close:
                 continue
+            copse_rng = spatial_site_rng(base_seed, 506, int(round(cx)), int(round(cy)))
             # Cohesive roadside woodland copse recipe: 3 tall trees + 3-4 mid trees + 3-4 bushes (zero rocks on open meadow).
             recipe: list[tuple[str, float, float]] = [
                 ("tree", 0.0, 110.0),
@@ -1335,21 +1369,21 @@ def propose_props(
                 ("bush", 100.0, 240.0),
                 ("bush", 140.0, 300.0),
             ]
-            if float(rng.random()) < 0.70:
+            if float(copse_rng.random()) < 0.70:
                 recipe.append(("tree_small", 220.0, 380.0))
-            if float(rng.random()) < 0.65:
+            if float(copse_rng.random()) < 0.65:
                 recipe.append(("bush", 160.0, 320.0))
             added_any = False
             for kind_id, r_min, r_max in recipe:
                 if len(placed) + 2 > CANDIDATE_POOL_CAP:
                     break
                 kind = kinds[kind_id]
-                ang = float(rng.random() * 2.0 * math.pi)
-                dist_m = r_min + float(rng.random()) * max(0.0, r_max - r_min)
+                ang = float(copse_rng.random() * 2.0 * math.pi)
+                dist_m = r_min + float(copse_rng.random()) * max(0.0, r_max - r_min)
                 x = cx + dist_m * math.cos(ang)
                 y = cy + dist_m * math.sin(ang)
-                yaw = float(rng.random() * 360.0)
-                variant = int(rng.integers(0, 1 << 16))
+                yaw = float(copse_rng.random() * 360.0)
+                variant = int(copse_rng.integers(0, 1 << 16))
                 # Members of one natural cluster stand close (bushes hug trunks/rocks), while ``free``
                 # still enforces full tree<->rock separation so trunks never clip boulders.
                 radius = 0.5 * kind.footprint_radius_hu if kind.collides else 26.0
@@ -1382,8 +1416,9 @@ def propose_props(
                 for ox, oy in guide_anchors
             ):
                 continue
-            for side_ang in rng.permutation(8):
-                ang = float(side_ang) * (math.pi / 4.0) + float(rng.random()) * 0.4
+            guide_rng = spatial_site_rng(base_seed, 507, int(round(bx)), int(round(by)))
+            for side_ang in guide_rng.permutation(8):
+                ang = float(side_ang) * (math.pi / 4.0) + float(guide_rng.random()) * 0.4
                 offset_d = track_half + SOLID_ROUTE_CLEARANCE_HU + 160.0
                 gx, gy = bx + offset_d * math.cos(ang), by + offset_d * math.sin(ang)
                 g_col = int(round((gx + half_w_el) / cell_w))
@@ -1400,8 +1435,8 @@ def propose_props(
                 g_rad = 0.56 * guide_k.footprint_radius_hu
                 if not (free(gx, gy, g_rad, True, "tree") and free(-gx, -gy, g_rad, True, "tree")):
                     continue
-                ryaw = float(rng.random() * 360.0)
-                rvar = int(rng.integers(0, 1 << 16))
+                ryaw = float(guide_rng.random() * 360.0)
+                rvar = int(guide_rng.integers(0, 1 << 16))
                 placed.append(PropPlacement("tree", rvar, gx, gy, ryaw, "cover"))
                 placed.append(PropPlacement("tree", rvar, -gx, -gy, (ryaw + 180.0) % 360.0, "cover"))
                 claim(gx, gy, g_rad, "tree")
@@ -1411,15 +1446,15 @@ def propose_props(
                 for s_i in range(2):
                     if len(placed) + 2 > CANDIDATE_POOL_CAP:
                         break
-                    sang = ang + (0.65 if s_i == 0 else -0.65) + float(rng.random() - 0.5) * 0.3
-                    sdist = 185.0 + float(rng.random()) * 90.0
+                    sang = ang + (0.65 if s_i == 0 else -0.65) + float(guide_rng.random() - 0.5) * 0.3
+                    sdist = 185.0 + float(guide_rng.random()) * 90.0
                     sx_g, sy_g = gx + sdist * math.cos(sang), gy + sdist * math.sin(sang)
                     if not (eligible(sx_g, sy_g, sub_k) and eligible(-sx_g, -sy_g, sub_k)):
                         continue
                     if not (free(sx_g, sy_g, sub_rad, True, "tree_small") and free(-sx_g, -sy_g, sub_rad, True, "tree_small")):
                         continue
-                    syaw = float(rng.random() * 360.0)
-                    svar = int(rng.integers(0, 1 << 16))
+                    syaw = float(guide_rng.random() * 360.0)
+                    svar = int(guide_rng.integers(0, 1 << 16))
                     placed.append(PropPlacement("tree_small", svar, sx_g, sy_g, syaw, "cover"))
                     placed.append(PropPlacement("tree_small", svar, -sx_g, -sy_g, (syaw + 180.0) % 360.0, "cover"))
                     claim(sx_g, sy_g, sub_rad, "tree_small")
@@ -1428,14 +1463,14 @@ def propose_props(
                     if len(placed) + 2 > CANDIDATE_POOL_CAP:
                         break
                     bang = ang + (b_i - 1) * 0.75
-                    bdist = 100.0 + float(rng.random()) * 85.0
+                    bdist = 100.0 + float(guide_rng.random()) * 85.0
                     px, py = gx + bdist * math.cos(bang), gy + bdist * math.sin(bang)
                     if not (eligible(px, py, bush) and eligible(-px, -py, bush)):
                         continue
                     if not (free(px, py, 24.0, False, "bush") and free(-px, -py, 24.0, False, "bush")):
                         continue
-                    byaw = float(rng.random() * 360.0)
-                    bvar = int(rng.integers(0, 1 << 16))
+                    byaw = float(guide_rng.random() * 360.0)
+                    bvar = int(guide_rng.integers(0, 1 << 16))
                     placed.append(PropPlacement("bush", bvar, px, py, byaw, "cover"))
                     placed.append(PropPlacement("bush", bvar, -px, -py, (byaw + 180.0) % 360.0, "cover"))
                     claim(px, py, 24.0, "bush")
@@ -1447,6 +1482,7 @@ def propose_props(
             state, field, placed, free, claim, rng,
             pad_all=pad_all, route_edge_all=route_edge_all,
             slope_grid=slope_grid, sample_z=fast_sample, density=float(settings.density),
+            base_seed=base_seed,
         )
     amounts = prop_amounts(state)
     # On large maps (> 600M HU²), gently boost retained tree/bush share so 26k–32k valleys get
@@ -1555,7 +1591,7 @@ def propose_props(
         placed = _clear_footprints(state, field, placed, fp_ctx=fp_ctx, preserve_unpaired=local_tuning)
         if cover > 0.0 and amounts["bush"] > 0.0:
             before_bowl_count = len(placed)
-            _bowl_cover(state, field, placed, free, claim, rng, fp_ctx=fp_ctx, slope=slope_grid)
+            _bowl_cover(state, field, placed, free, claim, rng, fp_ctx=fp_ctx, slope=slope_grid, base_seed=base_seed)
             if mult_field is not None and len(placed) > before_bowl_count:
                 placed = placed[:before_bowl_count] + [
                     p for p in placed[before_bowl_count:]
@@ -1587,6 +1623,7 @@ def _cliff_and_talus_rock_dressing(
     density: float,
     max_budget: int,
     interlock_canopy: bool = False,
+    base_seed: int | None = None,
 ) -> None:
     """Embed 3D cliff rocks into protruding cliff noses/walls & dress talus feet and central ridges.
 
@@ -1596,6 +1633,7 @@ def _cliff_and_talus_rock_dressing(
 
     if density <= 0.0 or field_span <= 1.0 or len(placed) + 2 > max_budget:
         return
+    eff_seed = int(state.seed) if base_seed is None else int(base_seed)
 
     rows, cols = field.grid_height, field.grid_width
     cell_w = field.world_width_hu / max(cols - 1, 1)
@@ -1648,11 +1686,13 @@ def _cliff_and_talus_rock_dressing(
     nose_cells = np.argwhere(cliff_nose_mask)
     if len(nose_cells) > 0:
         # Prioritize outward-protruding cliff noses (higher convexity + rocky mid-flank slope).
-        nose_scores = np.array(
-            [convexity[r, c] * 1.4 + slope_grid[r, c] * 0.4 + float(rng.random()) * 6.0 for r, c in nose_cells],
-            dtype=np.float64,
+        nr, nc = nose_cells[:, 0], nose_cells[:, 1]
+        nose_scores = (
+            convexity[nr, nc] * 1.4
+            + slope_grid[nr, nc] * 0.4
+            + spatial_world_hash_u01(eff_seed, 201, field, nose_cells) * 6.0
         )
-        nose_order = np.argsort(-nose_scores)
+        nose_order = np.argsort(-nose_scores, kind="mergesort")
         cliff_kind = kinds["cliff_rock"]
         cliff_edge_m = _edge_margin_for_kind(cliff_kind)
         nose_target = min(30, max(4, int(round(26.0 * density * len(nose_cells) * cell_area / 1e8 / 2.0))))
@@ -1686,15 +1726,16 @@ def _cliff_and_talus_rock_dressing(
                 and free(mx, my, cliff_kind.footprint_radius_hu, True, "cliff_rock")
             ):
                 continue
+            site_rng = spatial_site_rng(eff_seed, 202, int(round(px)), int(round(py)))
             gx_n = (sample_z(min(px + 112.0, half_w), py) - sample_z(max(px - 112.0, -half_w), py)) / 224.0
             gy_n = (sample_z(px, min(py + 112.0, half_h)) - sample_z(px, max(py - 112.0, -half_h))) / 224.0
             if math.hypot(gx_n, gy_n) > 1e-4:
-                yaw = (math.degrees(math.atan2(-gy_n, -gx_n)) + float(rng.uniform(-24.0, 24.0))) % 360.0
+                yaw = (math.degrees(math.atan2(-gy_n, -gx_n)) + float(site_rng.uniform(-24.0, 24.0))) % 360.0
             else:
-                yaw = float(rng.random() * 360.0)
+                yaw = float(site_rng.random() * 360.0)
             myaw = (180.0 - yaw) % 360.0 if is_coast else (yaw + 180.0) % 360.0
-            variant = int(rng.integers(0, 1 << 16))
-            z_sink = -float(rng.uniform(8.0, 20.0))
+            variant = int(site_rng.integers(0, 1 << 16))
+            z_sink = -float(site_rng.uniform(8.0, 20.0))
             placed.append(PropPlacement("cliff_rock", variant, px, py, yaw, "cliff", z_offset_hu=z_sink))
             placed.append(PropPlacement("cliff_rock", variant, mx, my, myaw, "cliff", z_offset_hu=z_sink))
             claim(px, py, cliff_kind.footprint_radius_hu, "cliff_rock")
@@ -1729,16 +1770,13 @@ def _cliff_and_talus_rock_dressing(
         return
 
     # Prioritize protruding cliff-foot noses and steep wall-foot aprons.
-    talus_scores = np.array(
-        [
-            max(0.0, convexity[r, c]) * 0.9
-            + slope_grid[r, c] * 0.55
-            + float(rng.random()) * 10.0
-            for r, c in talus_cells
-        ],
-        dtype=np.float64,
+    tr, tc = talus_cells[:, 0], talus_cells[:, 1]
+    talus_scores = (
+        np.maximum(0.0, convexity[tr, tc]) * 0.9
+        + slope_grid[tr, tc] * 0.55
+        + spatial_world_hash_u01(eff_seed, 203, field, talus_cells) * 10.0
     )
-    talus_order = np.argsort(-talus_scores)
+    talus_order = np.argsort(-talus_scores, kind="mergesort")
     talus_target = min(18, max(4, int(round(20.0 * density * len(talus_cells) * cell_area / 1e8 / 2.0))))
     talus_anchors: list[tuple[float, float]] = []
 
@@ -1788,10 +1826,11 @@ def _cliff_and_talus_rock_dressing(
             and free(max_x, max_y, anchor_k.footprint_radius_hu, True, "rock_large")
         ):
             continue
-        yaw = float(rng.random() * 360.0)
+        site_rng = spatial_site_rng(eff_seed, 204, int(round(ax)), int(round(ay)))
+        yaw = float(site_rng.random() * 360.0)
         myaw = (180.0 - yaw) % 360.0 if is_coast else (yaw + 180.0) % 360.0
-        variant = int(rng.integers(0, 1 << 16))
-        z_off = -float(rng.uniform(22.0, 42.0))
+        variant = int(site_rng.integers(0, 1 << 16))
+        z_off = -float(site_rng.uniform(22.0, 42.0))
         placed.append(PropPlacement("rock_large", variant, ax, ay, yaw, "talus", z_offset_hu=z_off))
         placed.append(PropPlacement("rock_large", variant, max_x, max_y, myaw, "talus", z_offset_hu=z_off))
         claim(ax, ay, anchor_k.footprint_radius_hu, "rock_large")
@@ -1805,13 +1844,13 @@ def _cliff_and_talus_rock_dressing(
             ("bush", 210.0, 340.0),
             ("bush", 250.0, 410.0),
         )
-        base_ang = float(rng.random() * 2.0 * math.pi)
+        base_ang = float(site_rng.random() * 2.0 * math.pi)
         for s_i, (s_kind_id, r_lo, r_hi) in enumerate(sat_recipe):
             if len(placed) + 2 > max_budget:
                 break
             sk = kinds[s_kind_id]
-            ang = base_ang + s_i * 1.55 + float(rng.uniform(-0.35, 0.35))
-            dist = float(rng.uniform(r_lo, r_hi))
+            ang = base_ang + s_i * 1.55 + float(site_rng.uniform(-0.35, 0.35))
+            dist = float(site_rng.uniform(r_lo, r_hi))
             sx = ax + dist * math.cos(ang)
             sy = ay + dist * math.sin(ang)
             msx, msy = -sx, mirror_y * sy
@@ -1822,10 +1861,10 @@ def _cliff_and_talus_rock_dressing(
             rad = sk.footprint_radius_hu if sk.collides else 30.0
             if not (free(sx, sy, rad, sk.collides, s_kind_id) and free(msx, msy, rad, sk.collides, s_kind_id)):
                 continue
-            syaw = float(rng.random() * 360.0)
+            syaw = float(site_rng.random() * 360.0)
             msyaw = (180.0 - syaw) % 360.0 if is_coast else (syaw + 180.0) % 360.0
-            svar = int(rng.integers(0, 1 << 16))
-            sz_off = -float(rng.uniform(10.0, 24.0)) if s_kind_id == "rock_medium" else 0.0
+            svar = int(site_rng.integers(0, 1 << 16))
+            sz_off = -float(site_rng.uniform(10.0, 24.0)) if s_kind_id == "rock_medium" else 0.0
             placed.append(PropPlacement(s_kind_id, svar, sx, sy, syaw, "talus", z_offset_hu=sz_off))
             placed.append(PropPlacement(s_kind_id, svar, msx, msy, msyaw, "talus", z_offset_hu=sz_off))
             claim(sx, sy, rad, s_kind_id)
@@ -1854,6 +1893,7 @@ def _forest_cluster_props(
     density: float,
     max_budget: int,
     interlock_canopy: bool = False,
+    base_seed: int | None = None,
 ) -> None:
     """Populate dense, multi-tiered forest islands (noise mask + Poisson sampling).
 
@@ -1867,6 +1907,7 @@ def _forest_cluster_props(
 
     if density <= 0.0 or len(placed) + 2 > max_budget:
         return
+    eff_seed = int(state.seed) if base_seed is None else int(base_seed)
     style = state.terrain_settings.style
     if landscape_profile(style).ecology == "arid_mesa":
         return
@@ -1968,9 +2009,9 @@ def _forest_cluster_props(
         + np.where(is_valley_niche[sr, sc] & drivable[sr, sc], 1.05 if area_scale > 1.0 else 0.70, 0.0)
         + np.where(is_crest[sr, sc], -0.25 if area_scale > 1.0 else 0.30, 0.0)
         - np.where(is_hill_wood[sr, sc], 0.55 if area_scale > 1.0 else 0.45, 0.0)
-        + rng.random(len(seed_cells)) * 0.25
+        + spatial_world_hash_u01(eff_seed, 301, field, seed_cells) * 0.25
     )
-    order = np.argsort(-scores)
+    order = np.argsort(-scores, kind="mergesort")
     max_groves = min(300, int(round(180 * area_scale)))
     target_groves = min(max_groves, max(24, int(round(95.0 * density * len(seed_cells) * cell_area / 1e8 / 2.0))))
 
@@ -2009,7 +2050,7 @@ def _forest_cluster_props(
         return max(_local_slope(px, py), _local_slope(-px, -py)) <= kind.max_slope_degrees
 
     # Poisson-disc selection of cohesive woodland island centers (spatial bucket for O(1) neighbor check).
-    grove_centers: list[tuple[float, float, float, bool]] = []
+    grove_centers: list[tuple[int, int, float, float, float, bool]] = []
     grove_buckets: dict[int, list[tuple[float, float]]] = {}
     gap_hu = FOREST_GROVE_MIN_GAP_HU
     gap_sq = gap_hu * gap_hu
@@ -2045,17 +2086,21 @@ def _forest_cluster_props(
                 break
         if too_close:
             continue
-        g_radius = float(rng.uniform(*FOREST_GROVE_RADIUS_RANGE_HU))
-        grove_centers.append((gx, gy, g_radius, bool(is_crest[r, c])))
+        gx_key, gy_key = int(round(gx)), int(round(gy))
+        spec_rng = spatial_site_rng(eff_seed, 302, gx_key, gy_key)
+        g_radius = float(spec_rng.uniform(*FOREST_GROVE_RADIUS_RANGE_HU))
+        grove_centers.append((gx_key, gy_key, gx, gy, g_radius, bool(is_crest[r, c])))
         grove_buckets.setdefault(int(math.floor(gx / gap_hu)) * 65536 + (int(math.floor(gy / gap_hu)) + 32768), []).append((gx, gy))
 
-    grove_specs: list[tuple[float, float, float, bool, float, float, float, str]] = []
-    for gx, gy, g_radius, on_crest in grove_centers:
-        orient = float(rng.uniform(0.0, math.pi))
+    grove_specs: list[tuple[int, int, float, float, float, bool, float, float, float, str]] = []
+    for gx_key, gy_key, gx, gy, g_radius, on_crest in grove_centers:
+        spec_rng = spatial_site_rng(eff_seed, 302, gx_key, gy_key)
+        _ = float(spec_rng.uniform(*FOREST_GROVE_RADIUS_RANGE_HU))
+        orient = float(spec_rng.uniform(0.0, math.pi))
         ca, sa = math.cos(orient), math.sin(orient)
-        elong = float(rng.uniform(1.12, 1.52))
+        elong = float(spec_rng.uniform(1.12, 1.52))
         zone_name = "crest" if on_crest else "forest"
-        grove_specs.append((gx, gy, g_radius, on_crest, ca, sa, elong, zone_name))
+        grove_specs.append((gx_key, gy_key, gx, gy, g_radius, on_crest, ca, sa, elong, zone_name))
 
     def _try_place_tier(
         gx: float,
@@ -2071,6 +2116,7 @@ def _forest_cluster_props(
         r_max_frac: float,
         attempts: int,
         budget_limit: int,
+        tier_rng: np.random.Generator,
     ) -> None:
         kind = kinds[kind_id]
         if kind.collides:
@@ -2081,8 +2127,8 @@ def _forest_cluster_props(
         for _ in range(attempts):
             if made >= count_target or len(placed) + 2 > budget_limit:
                 break
-            frac = r_min_frac + math.sqrt(float(rng.random())) * max(0.0, r_max_frac - r_min_frac)
-            theta = float(rng.uniform(0.0, 2.0 * math.pi))
+            frac = r_min_frac + math.sqrt(float(tier_rng.random())) * max(0.0, r_max_frac - r_min_frac)
+            theta = float(tier_rng.uniform(0.0, 2.0 * math.pi))
             lx = frac * g_radius * elong * math.cos(theta)
             ly = frac * g_radius * math.sin(theta)
             px = gx + lx * ca - ly * sa
@@ -2095,8 +2141,8 @@ def _forest_cluster_props(
                 continue
             if not _member_slope_ok(px, py, kind):
                 continue
-            yaw = float(rng.random() * 360.0)
-            variant = int(rng.integers(0, 1 << 16))
+            yaw = float(tier_rng.random() * 360.0)
+            variant = int(tier_rng.integers(0, 1 << 16))
             placed.append(PropPlacement(kind_id, variant, px, py, yaw, zone_name))
             placed.append(PropPlacement(kind_id, variant, -px, -py, (yaw + 180.0) % 360.0, zone_name))
             claim(px, py, rad, kind_id)
@@ -2108,21 +2154,24 @@ def _forest_cluster_props(
     t1_lo, t1_hi = (8, 14) if area_scale > 1.0 else (6, 11)
     t2_lo, t2_hi = (10, 17) if area_scale > 1.0 else (8, 14)
     b_lo, b_hi = (7, 13) if area_scale > 1.0 else (6, 11)
-    for gx, gy, g_radius, _on_crest, ca, sa, elong, zone_name in grove_specs:
+    for r_g, c_g, gx, gy, g_radius, _on_crest, ca, sa, elong, zone_name in grove_specs:
         if len(placed) + 2 > tree_budget:
             break
+        t1_rng = spatial_site_rng(eff_seed, 303, r_g, c_g)
+        t2_rng = spatial_site_rng(eff_seed, 304, r_g, c_g)
         # Tier 1: Tall landmark canopy trees anchored tightly in the woodland core.
-        _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "tree", int(rng.integers(t1_lo, t1_hi)), 0.0, 0.68, 56, tree_budget)
+        _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "tree", int(t1_rng.integers(t1_lo, t1_hi)), 0.0, 0.68, 56, tree_budget, t1_rng)
         # Tier 2: Mid-tier sub-canopy trees stepping down around and between the tall trunks.
-        _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "tree_small", int(rng.integers(t2_lo, t2_hi)), 0.14, 0.92, 64, tree_budget)
+        _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "tree_small", int(t2_rng.integers(t2_lo, t2_hi)), 0.14, 0.92, 64, tree_budget, t2_rng)
 
     # Pass 2: Lush shrub & fern understory carpeting valley/slope/hill woodland interiors and edges
     # (crest zone stays clean skyline conifers; zero isolated rocks on flat green woodland floors).
-    for gx, gy, g_radius, on_crest, ca, sa, elong, zone_name in grove_specs:
+    for r_g, c_g, gx, gy, g_radius, on_crest, ca, sa, elong, zone_name in grove_specs:
         if len(placed) + 2 > max_budget:
             break
         if not on_crest:
-            _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "bush", int(rng.integers(b_lo, b_hi)), 0.16, 1.08, 40, max_budget)
+            b_rng = spatial_site_rng(eff_seed, 305, r_g, c_g)
+            _try_place_tier(gx, gy, g_radius, ca, sa, elong, zone_name, "bush", int(b_rng.integers(b_lo, b_hi)), 0.16, 1.08, 40, max_budget, b_rng)
 
 
 def _coastal_fringe_props(
@@ -2138,6 +2187,7 @@ def _coastal_fringe_props(
     slope_grid: np.ndarray,
     sample_z,
     density: float,
+    base_seed: int | None = None,
 ) -> None:
     """Populate lush shoreline palm/fern/rock clusters on tropical archipelago beaches.
 
@@ -2153,6 +2203,7 @@ def _coastal_fringe_props(
     water_level = _water_level_hu(state)
     if water_level is None:
         return
+    eff_seed = int(state.seed) if base_seed is None else int(base_seed)
     vals = np.asarray(field.values, dtype=np.float64)
     cell_w = field.world_width_hu / max(field.grid_width - 1, 1)
     cell_h = field.world_height_hu / max(field.grid_height - 1, 1)
@@ -2177,7 +2228,7 @@ def _coastal_fringe_props(
     # Aim for lush tropical palm groves: ~24 cluster pairs per 1e8 HU² of shoreline band.
     target_clusters = min(44, max(8, int(round(24.0 * density * len(cells) * cell_area / 1e8 / 2.0))))
     anchors: list[tuple[float, float]] = []
-    for idx in rng.permutation(len(cells)):
+    for idx in spatial_world_order(eff_seed, 601, field, cells):
         if len(anchors) >= target_clusters or len(placed) + 2 > CANDIDATE_POOL_CAP:
             break
         row, col = cells[idx]
@@ -2187,23 +2238,24 @@ def _coastal_fringe_props(
             continue
         if any(min(math.hypot(cx - ox, cy - oy), math.hypot(-cx - ox, -cy - oy)) < 440.0 for ox, oy in anchors):
             continue
+        site_rng = spatial_site_rng(eff_seed, 602, int(round(cx)), int(round(cy)))
         recipe: list[tuple[str, float, float]] = [
             ("tree", 0.0, 90.0),
             ("tree_small", 110.0, 230.0),
             ("bush", 60.0, 170.0),
             ("bush", 90.0, 220.0),
         ]
-        if float(rng.random()) < 0.65:
+        if float(site_rng.random()) < 0.65:
             recipe.append(("tree", 140.0, 270.0))
-        if float(rng.random()) < 0.55:
+        if float(site_rng.random()) < 0.55:
             recipe.append(("bush", 120.0, 260.0))
         added_any = False
         for kind_id, r_min, r_max in recipe:
             if len(placed) + 2 > CANDIDATE_POOL_CAP:
                 break
             kind = kinds[kind_id]
-            ang = float(rng.random() * 2.0 * math.pi)
-            dist_m = r_min + float(rng.random()) * max(0.0, r_max - r_min)
+            ang = float(site_rng.random() * 2.0 * math.pi)
+            dist_m = r_min + float(site_rng.random()) * max(0.0, r_max - r_min)
             x = cx + dist_m * math.cos(ang)
             y = cy + dist_m * math.sin(ang)
             edge_m = _edge_margin_for_kind(kind)
@@ -2224,8 +2276,8 @@ def _coastal_fringe_props(
             radius = 0.55 * kind.footprint_radius_hu if kind.collides else 26.0
             if not (free(x, y, radius, kind.collides, kind.kind_id) and free(-x, -y, radius, kind.collides, kind.kind_id)):
                 continue
-            yaw = float(rng.random() * 360.0)
-            variant = int(rng.integers(0, 1 << 16))
+            yaw = float(site_rng.random() * 360.0)
+            variant = int(site_rng.integers(0, 1 << 16))
             placed.append(PropPlacement(kind_id, variant, x, y, yaw, "cover"))
             placed.append(PropPlacement(kind_id, variant, -x, -y, (yaw + 180.0) % 360.0, "cover"))
             claim(x, y, radius, kind_id)
@@ -2389,11 +2441,12 @@ def _clear_footprints(
     return kept
 
 
-def _bowl_cover(state, field, placed, free, claim, rng, *, fp_ctx=None, slope=None) -> None:
+def _bowl_cover(state, field, placed, free, claim, rng, *, fp_ctx=None, slope=None, base_seed: int | None = None) -> None:
     """Up to ``BOWL_GROUPS_PER_BASE`` point-symmetric cover groups per base bowl (D-133); see the constants."""
 
     from .analysis.footprints import FootprintContext
 
+    eff_seed = int(state.seed) if base_seed is None else int(base_seed)
     ctx = fp_ctx if fp_ctx is not None else FootprintContext(state, field)
     kinds = _KIND_BY_ID
 
@@ -2473,22 +2526,30 @@ def _bowl_cover(state, field, placed, free, claim, rng, *, fp_ctx=None, slope=No
             if clear(x, y) and clear(-x, -y):
                 candidates.append((x, y))
     chosen: list[tuple[float, float]] = []
-    for index in rng.permutation(len(candidates)):
+    cand_order = sorted(
+        range(len(candidates)),
+        key=lambda i: (
+            spatial_site_seed(eff_seed, 701, int(round(candidates[i][0])), int(round(candidates[i][1]))),
+            i,
+        ),
+    )
+    for index in cand_order:
         if len(chosen) >= BOWL_GROUPS_PER_BASE or len(placed) + 2 * BOWL_GROUP_SIZE > MAX_PROPS:
             break
         x, y = candidates[index]
         if any(math.hypot(x - ox, y - oy) < BOWL_MIN_GROUP_GAP_HU for ox, oy in chosen):
             continue
+        cand_rng = spatial_site_rng(eff_seed, 702, int(round(x)), int(round(y)))
         group: list[PropPlacement] = []
         for member in range(BOWL_GROUP_SIZE):
             kind = kinds[BOWL_KINDS[member % len(BOWL_KINDS)]]
-            mx = x + (rng.random() * 2.0 - 1.0) * BOWL_GROUP_RADIUS_HU
-            my = y + (rng.random() * 2.0 - 1.0) * BOWL_GROUP_RADIUS_HU
+            mx = x + (cand_rng.random() * 2.0 - 1.0) * BOWL_GROUP_RADIUS_HU
+            my = y + (cand_rng.random() * 2.0 - 1.0) * BOWL_GROUP_RADIUS_HU
             radius = 0.5 * kind.footprint_radius_hu
             if not (free(mx, my, radius, kind.collides, kind.kind_id) and free(-mx, -my, radius, kind.collides, kind.kind_id)):
                 continue
-            yaw = float(rng.random() * 360.0)
-            variant = int(rng.integers(0, 1 << 16))
+            yaw = float(cand_rng.random() * 360.0)
+            variant = int(cand_rng.integers(0, 1 << 16))
             group.append(PropPlacement(kind.kind_id, variant, mx, my, yaw, "bowl"))
             group.append(PropPlacement(kind.kind_id, variant, -mx, -my, (yaw + 180.0) % 360.0, "bowl"))
         if not group:

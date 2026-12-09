@@ -21,6 +21,101 @@ from .terrain.heightfield import HeightField
 from .terrain.noise import _rng, smooth_value_noise
 from .terrain.walkability import _label_mask
 
+_MASK64 = 0xFFFFFFFFFFFFFFFF
+_U64_A = np.uint64(0x9E3779B97F4A7C15)
+_U64_B = np.uint64(0xBF58476D1CE4E5B9)
+_U64_C = np.uint64(0x94D049BB133111EB)
+_U64_D = np.uint64(0xD6E8FEB86659FD93)
+_INV_2_53 = 1.0 / float(1 << 53)
+
+
+def _mix64(value: int) -> int:
+    z = value & _MASK64
+    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & _MASK64
+    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & _MASK64
+    return (z ^ (z >> 31)) & _MASK64
+
+
+def spatial_site_seed(base_seed: int, tag: int, key_a: int, key_b: int) -> int:
+    """Deterministic 64-bit SplitMix64 seed bound strictly to one spatial site ``(key_a, key_b)``."""
+
+    h = (
+        ((int(base_seed) & _MASK64) * 0x9E3779B97F4A7C15)
+        ^ ((int(tag) & _MASK64) * 0xBF58476D1CE4E5B9)
+        ^ ((int(key_a) & _MASK64) * 0x94D049BB133111EB)
+        ^ ((int(key_b) & _MASK64) * 0xD6E8FEB86659FD93)
+    ) & _MASK64
+    return _mix64(h)
+
+
+def spatial_site_rng(base_seed: int, tag: int, key_a: int, key_b: int) -> np.random.Generator:
+    """Deterministic per-site ``Generator`` independent of other sites or candidate-list lengths."""
+
+    return np.random.default_rng(spatial_site_seed(base_seed, tag, key_a, key_b))
+
+
+def spatial_cell_hash_u01(
+    base_seed: int,
+    tag: int,
+    rows: np.ndarray,
+    cols: np.ndarray,
+) -> np.ndarray:
+    """Vectorized deterministic per-cell hash in ``[0, 1)`` independent of candidate list length."""
+
+    r_arr = np.asarray(rows, dtype=np.int64).view(np.uint64)
+    c_arr = np.asarray(cols, dtype=np.int64).view(np.uint64)
+    if r_arr.size == 0:
+        return np.empty(0, dtype=np.float64)
+    with np.errstate(over="ignore"):
+        h = (
+            np.uint64(int(base_seed) & _MASK64) * _U64_A
+            ^ np.uint64(int(tag) & _MASK64) * _U64_B
+            ^ r_arr * _U64_C
+            ^ c_arr * _U64_D
+        )
+        h ^= h >> np.uint64(30)
+        h *= _U64_B
+        h ^= h >> np.uint64(27)
+        h *= _U64_C
+        h ^= h >> np.uint64(31)
+    return (h >> np.uint64(11)).astype(np.float64) * _INV_2_53
+
+
+def cells_to_world_keys(field: HeightField, cells: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Map ``(N, 2)`` ``(row, col)`` indices to resolution-invariant integer world HU keys ``(wx, wy)``."""
+
+    if len(cells) == 0:
+        empty = np.empty(0, dtype=np.int64)
+        return empty, empty
+    cell_w = field.world_width_hu / max(field.grid_width - 1, 1)
+    cell_h = field.world_height_hu / max(field.grid_height - 1, 1)
+    half_w = field.world_width_hu * 0.5
+    half_h = field.world_height_hu * 0.5
+    wx = np.rint(-half_w + cells[:, 1].astype(np.float64) * cell_w).astype(np.int64)
+    wy = np.rint(-half_h + cells[:, 0].astype(np.float64) * cell_h).astype(np.int64)
+    return wx, wy
+
+
+def spatial_world_hash_u01(
+    base_seed: int,
+    tag: int,
+    field: HeightField,
+    cells: np.ndarray,
+) -> np.ndarray:
+    """Vectorized resolution-invariant hash in ``[0, 1)`` keyed by integer world coordinates."""
+
+    wx, wy = cells_to_world_keys(field, cells)
+    return spatial_cell_hash_u01(base_seed, tag, wy, wx)
+
+
+def spatial_world_order(base_seed: int, tag: int, field: HeightField, cells: np.ndarray) -> np.ndarray:
+    """Return a deterministic world-coordinate-hashed ordering of ``(N, 2)`` cell indices."""
+
+    if len(cells) == 0:
+        return np.empty(0, dtype=np.intp)
+    keys = spatial_world_hash_u01(base_seed, tag, field, cells)
+    return np.argsort(keys, kind="mergesort")
+
 DRIVABLE_MAX_SLOPE_DEGREES = 18.0   # gentler ground connected to the routes counts as vehicle space
 MIN_OBSTACLE_AREA_HU2 = 4.5e5       # smaller steep spots inside the field are bumps, not divider hills or walls
 TREE_FRINGE_HU = 760.0              # depth of the tree line in front of a wall or shore
@@ -210,7 +305,7 @@ def field_tree_spots(
     cells = np.argwhere(open_field)
     wanted = math.ceil(float(amount) * np.count_nonzero(drivable) * cell_w * cell_h / FIELD_SPOT_AREA_HU2 / 2.0)
     centres: list[tuple[float, float]] = []
-    for index in _rng(int(seed), 433).permutation(len(cells)):
+    for index in spatial_world_order(int(seed), 433, field, cells):
         if len(centres) >= wanted:
             break
         x, y = -half_w + cells[index][1] * cell_w, -half_h + cells[index][0] * cell_h

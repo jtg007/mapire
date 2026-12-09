@@ -425,3 +425,52 @@ def test_max_sliders_export_stays_safely_below_source_4096_static_prop_limit() -
     ).require_document()
     total_static_props = sum(1 for e in doc.entities if e.classname == "prop_static")
     assert len(props) < total_static_props <= MAX_EXPORT_STATIC_PROPS < 4096
+
+
+def test_editing_infantry_pathway_keeps_distant_trees_spatially_stable() -> None:
+    """Modifying a local SIDE infantry route must not re-roll distant tree placements across the map."""
+
+    from dataclasses import replace
+
+    from core import Point2D, Route, RouteType, load_project
+    from core.props import TREE_KINDS
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "canyon_paths.project.json"
+    base = load_project(example)
+    inf_a1 = Route("inf_a", RouteType.SIDE, (Point2D(-6000.0, 4000.0), Point2D(-3000.0, 5000.0)), 384.0)
+    inf_b1 = Route("inf_b", RouteType.SIDE, (Point2D(6000.0, -4000.0), Point2D(3000.0, -5000.0)), 384.0)
+    state_v1 = replace(base, routes=base.routes + (inf_a1, inf_b1))
+    field_v1 = generate_terrain(state_v1).heightfield
+
+    # Modify the infantry pathways in their local corridor and regenerate terrain.
+    inf_a2 = Route(
+        "inf_a",
+        RouteType.SIDE,
+        (Point2D(-6000.0, 4000.0), Point2D(-4200.0, 5600.0), Point2D(-2800.0, 5200.0)),
+        384.0,
+    )
+    inf_b2 = Route(
+        "inf_b",
+        RouteType.SIDE,
+        (Point2D(6000.0, -4000.0), Point2D(4200.0, -5600.0), Point2D(2800.0, -5200.0)),
+        384.0,
+    )
+    state_v2 = replace(base, routes=base.routes + (inf_a2, inf_b2))
+    field_v2 = generate_terrain(state_v2).heightfield
+
+    def _far_tree_signatures(props: tuple[PropPlacement, ...]) -> set[tuple[str, str, float, float, int]]:
+        return {
+            (p.placement_id, p.kind_id, round(float(p.x), 2), round(float(p.y), 2), int(p.variant))
+            for p in props
+            if p.kind_id in TREE_KINDS
+            and not (-8000.0 <= float(p.x) <= -1000.0 and 2000.0 <= float(p.y) <= 7500.0)
+            and not (1000.0 <= float(p.x) <= 8000.0 and -7500.0 <= float(p.y) <= -2000.0)
+        }
+
+    far_v1 = _far_tree_signatures(propose_props(state_v1, field_v1))
+    far_v2 = _far_tree_signatures(propose_props(state_v2, field_v2))
+    assert len(far_v1) >= 80
+    unchanged = far_v1 & far_v2
+    ratio = len(unchanged) / len(far_v1)
+    assert ratio >= 0.80, f"Expected >= 80% distant trees unchanged after local route edit, got {ratio:.1%}"
+

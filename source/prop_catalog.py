@@ -947,6 +947,35 @@ def resolve_prop_model_or_none(
     return _resolve_from_slot_ring(by_slot, slot_modulus, int(variant))
 
 
+def effective_allowed_spawn_models(
+    allowed_spawn_models: AllowedSpawnModels | None,
+    *,
+    kind_id: str,
+    is_manual: bool,
+) -> AllowedSpawnModels | None:
+    """Return the ``AllowedSpawnModels`` filter to apply for one prop resolution.
+
+    - Procedural placements (``is_manual=False``): honor the full filter, including ``()`` (spawn 0).
+    - Manual / sprayed / moved ``Auto`` props (``is_manual=True``):
+      - Explicit pinned ``model_path`` / ``model_id`` always takes priority #1 upstream.
+      - Non-empty allow-lists (e.g. ``Poplar 01A`` unchecked in ``Small Trees``) are honored so
+        unpinned ``Auto`` manual/sprayed/moved props update together with procedural props.
+      - Empty allow-lists ``()`` (category disabled) return ``None`` so existing manual props are
+        never silently deleted when a procedural category is turned off.
+      - When ``cliff_rock`` uses biome defaults while ``rock_large`` is filtered/disabled, keep the
+        filter active so ``Auto`` cliff rocks resolve to genuine ``rockcliff_cluster*`` slabs.
+    """
+
+    if allowed_spawn_models is None or not is_manual:
+        return allowed_spawn_models
+    allowed_list = allowed_spawn_models.models_for_kind(kind_id)
+    if allowed_list is not None:
+        return allowed_spawn_models if len(allowed_list) > 0 else None
+    if kind_id == "cliff_rock" and allowed_spawn_models.models_for_kind("rock_large") is not None:
+        return allowed_spawn_models
+    return None
+
+
 def resolve_prop_model(
     kind_id: str,
     variant: int,
@@ -1187,17 +1216,33 @@ def build_prop_entities(
         slope = math.hypot(gx, gy)
         decoded_path, decoded_id = decode_prop_model_ref(placement.model_path)
         is_manual = placement.zone == "manual"
-        eff_allowed = None if is_manual else allowed_spawn_models
-        entry = resolve_prop_model_or_none(
-            placement.kind_id,
-            placement.variant,
-            ecology=ecology,
-            model_path=decoded_path,
-            model_id=decoded_id,
-            category_models=category_models,
-            allowed_spawn_models=eff_allowed,
-            catalog_version=catalog_version,
+        eff_allowed = effective_allowed_spawn_models(
+            allowed_spawn_models,
+            kind_id=placement.kind_id,
+            is_manual=is_manual,
         )
+        if is_manual:
+            entry: PropModel | None = resolve_prop_model(
+                placement.kind_id,
+                placement.variant,
+                ecology=ecology,
+                model_path=decoded_path,
+                model_id=decoded_id,
+                category_models=category_models,
+                allowed_spawn_models=eff_allowed,
+                catalog_version=catalog_version,
+            )
+        else:
+            entry = resolve_prop_model_or_none(
+                placement.kind_id,
+                placement.variant,
+                ecology=ecology,
+                model_path=decoded_path,
+                model_id=decoded_id,
+                category_models=category_models,
+                allowed_spawn_models=eff_allowed,
+                catalog_version=catalog_version,
+            )
         if entry is None:
             continue
         entry = maybe_promote_tree_cluster(

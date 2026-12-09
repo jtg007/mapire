@@ -28,6 +28,7 @@ from source.prop_catalog import (
     AuditedPropEntry,
     compute_prop_grounding_transform,
     discover_vpk_static_props,
+    effective_allowed_spawn_models,
     resolve_prop_model,
 )
 
@@ -267,6 +268,11 @@ def resolve_prop_ghost_spec(
 
     ecology = resolve_ecology_key(state)
     safe_kind = kind_id if kind_id in _PROP_FOOTPRINT_BY_KIND else "tree"
+    eff_allowed = effective_allowed_spawn_models(
+        state.allowed_spawn_models,
+        kind_id=safe_kind,
+        is_manual=True,
+    )
     entry = resolve_prop_model(
         safe_kind,
         int(variant),
@@ -274,6 +280,7 @@ def resolve_prop_ghost_spec(
         model_path=model_path,
         model_id=model_id,
         category_models=state.prop_category_models,
+        allowed_spawn_models=eff_allowed,
         catalog_version=state.prop_catalog_version,
     )
     return PropGhostModelSpec(

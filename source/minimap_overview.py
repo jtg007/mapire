@@ -447,8 +447,9 @@ def _paint_smooth_roads(
 
     side = overview_side_hu(field.world_width_hu, field.world_height_hu)
     px_per_hu = float(size_px) / side
+    res_scale = float(size_px) / float(OVERVIEW_SIZE_PX)
     # Subtle natural road width (readable when scaled down in the corner HUD without looking like tape).
-    half_px = max(2.2, min(14.0, (track_width_hu * 0.52) * px_per_hu))
+    half_px = max(2.2 * res_scale, min(14.0 * res_scale, (track_width_hu * 0.52) * px_per_hu))
     outer_px = half_px * 1.65
 
     dist_sq = np.full((target_h, target_w), np.float32(1e12), dtype=np.float32)
@@ -554,21 +555,26 @@ def _paint_minimap_props(
 
     side = overview_side_hu(field.world_width_hu, field.world_height_hu)
     px_per_hu = float(size_px) / side
+    res_scale = float(size_px) / float(OVERVIEW_SIZE_PX)
     radius_map = {kind.kind_id: kind.footprint_radius_hu for kind in PROP_KINDS}
     palette = _PROP_MINIMAP_PALETTES.get(style_key, _PROP_MINIMAP_PALETTES["CANYON"])
 
     # Pass 1: subtle soft shadows toward SE (consistent with NW cartographic lighting).
-    shadow_dx, shadow_dy = 1.6, 1.8
+    shadow_dx, shadow_dy = 1.6 * res_scale, 1.8 * res_scale
+    cull_pad = max(10.0, 10.0 * res_scale)
     resolved = []
     for prop in placements:
         is_rock = prop.kind_id in _ROCK_KINDS
         world_r = radius_map.get(prop.kind_id, 90.0)
         # Keep minimap prop silhouettes compact and refined (never giant polygon blobs).
         scale = 0.42 if is_rock else 0.56
-        r_px = max(1.6, min(6.5 if is_rock else 8.0, world_r * px_per_hu * scale))
+        r_px = max(
+            1.6 * res_scale,
+            min((6.5 if is_rock else 8.0) * res_scale, world_r * px_per_hu * scale),
+        )
         px_x, px_y = world_to_pixel(field, prop.x, prop.y, size_px)
         cx, cy = px_x - left, px_y - top
-        if cx < -10 or cx > target_w + 10 or cy < -10 or cy > target_h + 10:
+        if cx < -cull_pad or cx > target_w + cull_pad or cy < -cull_pad or cy > target_h + cull_pad:
             continue
         if is_rock:
             col = palette["rock"]
@@ -648,6 +654,9 @@ def _paint_minimap_structures(
 
     layer = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer, "RGBA")
+    res_scale = float(size_px) / float(OVERVIEW_SIZE_PX)
+    shadow_off = 2.0 * res_scale
+    line_w = max(1, int(round(res_scale)))
     for item in structures:
         corners = structure_footprint_xy(item)
         pts = [
@@ -655,14 +664,14 @@ def _paint_minimap_structures(
             for x, y in corners
         ]
         # Subtle SE drop shadow for immediate tactical contrast over water & terrain
-        shadow_pts = [(px + 2.0, py + 2.0) for px, py in pts]
+        shadow_pts = [(px + shadow_off, py + shadow_off) for px, py in pts]
         draw.polygon(shadow_pts, fill=(14, 16, 20, 120))
         if item.kind is StructureKind.BRIDGE:
             draw.polygon(pts, fill=(122, 126, 132, 245), outline=(218, 222, 226, 240))
             # Center dashed road cue so commanders immediately spot tank crossings over rivers/oceans
             p_w = (0.5 * (pts[0][0] + pts[3][0]), 0.5 * (pts[0][1] + pts[3][1]))
             p_e = (0.5 * (pts[1][0] + pts[2][0]), 0.5 * (pts[1][1] + pts[2][1]))
-            draw.line([p_w, p_e], fill=(228, 214, 152, 220), width=1)
+            draw.line([p_w, p_e], fill=(228, 214, 152, 220), width=line_w)
         elif item.kind is StructureKind.BUNKER:
             draw.polygon(pts, fill=(166, 156, 138, 245), outline=(56, 52, 46, 240))
         else:
@@ -690,13 +699,14 @@ def _draw_tactical_hud_overlays(
     draw = ImageDraw.Draw(overlay)
     side = overview_side_hu(field.world_width_hu, field.world_height_hu)
     px_per_hu = float(size_px) / side
+    res_scale = float(size_px) / float(OVERVIEW_SIZE_PX)
 
     # 1. Subtle inner frame on rectangular maps so the playable boundary reads cleanly.
     if left > 2 or top > 2:
         draw.rectangle(
             [left, top, left + target_w - 1, top + target_h - 1],
             outline=(92, 104, 116, 85),
-            width=1,
+            width=max(1, int(round(res_scale))),
         )
 
     # 2. Understated main-base orientation rings (cool slate-blue for BE, warm muted crimson for NF).
@@ -704,35 +714,47 @@ def _draw_tactical_hud_overlays(
         (getattr(state, "be_base", None), (86, 154, 232, 92), (86, 154, 232, 22)),
         (getattr(state, "nf_base", None), (226, 98, 78, 92), (226, 98, 78, 22)),
     )
+    base_r_min = max(4, int(round(16.0 * res_scale)))
+    base_r_max = max(base_r_min, int(round(36.0 * res_scale)))
+    base_stroke_w = max(1, int(round(2.0 * res_scale)))
+    base_pad = max(1, int(round(res_scale)))
     for base, ring_rgba, fill_rgba in base_specs:
         if base is None:
             continue
         bx, by = world_to_pixel(field, float(base.x), float(base.y), size_px)
         rad_hu = float(getattr(base, "radius_hu", 0.0) or 1100.0)
-        r_px = max(16, min(36, int(round(rad_hu * px_per_hu * 0.65))))
+        r_px = max(base_r_min, min(base_r_max, int(round(rad_hu * px_per_hu * 0.65))))
         draw.ellipse([bx - r_px, by - r_px, bx + r_px, by + r_px], fill=fill_rgba)
-        draw.ellipse([bx - r_px - 1, by - r_px - 1, bx + r_px + 1, by + r_px + 1], outline=(12, 14, 18, 95), width=2)
-        draw.ellipse([bx - r_px, by - r_px, bx + r_px, by + r_px], outline=ring_rgba, width=2)
+        draw.ellipse(
+            [bx - r_px - base_pad, by - r_px - base_pad, bx + r_px + base_pad, by + r_px + base_pad],
+            outline=(12, 14, 18, 95),
+            width=base_stroke_w,
+        )
+        draw.ellipse([bx - r_px, by - r_px, bx + r_px, by + r_px], outline=ring_rgba, width=base_stroke_w)
 
     # 3. Crisp, hollow warm-gold rings around resource nodes (like emp_coast: readable, zero clutter).
     resources = tuple(getattr(state, "resources", ()) or ())
     ring_r = max(5, int(round(size_px * 0.0075)))  # ~8 px at 1024x1024
+    res_outer_w = max(2, int(round(3.0 * res_scale)))
+    res_inner_w = max(1, int(round(2.0 * res_scale)))
+    res_pad = max(1, int(round(res_scale)))
     for res in resources:
         rx, ry = world_to_pixel(field, float(res.x), float(res.y), size_px)
         draw.ellipse(
-            [rx - ring_r - 1, ry - ring_r - 1, rx + ring_r + 1, ry + ring_r + 1],
+            [rx - ring_r - res_pad, ry - ring_r - res_pad, rx + ring_r + res_pad, ry + ring_r + res_pad],
             outline=(12, 14, 18, 190),
-            width=3,
+            width=res_outer_w,
         )
         draw.ellipse(
             [rx - ring_r, ry - ring_r, rx + ring_r, ry + ring_r],
             outline=(238, 204, 78, 215),
-            width=2,
+            width=res_inner_w,
         )
 
     # 4. Subtle perimeter sector labels (A1..E5 or A1..D4) aligned 1:1 with resource/maps/<map>.txt.
     # Empires numbers columns A..Z left-to-right and rows 1..N bottom-to-top (verified on emp_canyon / emp_mvalley / emp_isle).
-    sector_px = overview_sector_size_px(state.map_width_hu, state.map_height_hu)
+    # ``overview_sector_size_px`` is defined in 1024-px VTF space, so scale it to the target render size.
+    sector_px = float(overview_sector_size_px(state.map_width_hu, state.map_height_hu)) * res_scale
     grid = overview_sector_grid(state.map_width_hu, state.map_height_hu)
     cols = rows = grid.count
     font_px = max(14, int(round(size_px * 0.023)))
@@ -741,6 +763,14 @@ def _draw_tactical_hud_overlays(
     except TypeError:
         font = ImageFont.load_default()
     inset = max(6, int(round(size_px * 0.010)))
+    outline_px = max(1, int(round(res_scale)))
+    outline_offsets = (
+        (-outline_px, 0),
+        (outline_px, 0),
+        (0, -outline_px),
+        (0, outline_px),
+        (outline_px, outline_px),
+    )
     for r_idx in range(rows):
         for c_idx in range(cols):
             # Perimeter cells only — keep the center battlefield completely clean and unobstructed.
@@ -749,7 +779,7 @@ def _draw_tactical_hud_overlays(
             label = grid.column_label(c_idx) + grid.row_label(r_idx)
             tx = int(round(c_idx * sector_px)) + inset
             ty = int(round(r_idx * sector_px)) + inset
-            for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1), (1, 1)):
+            for ox, oy in outline_offsets:
                 draw.text((tx + ox, ty + oy), label, fill=(10, 12, 16, 150), font=font)
             draw.text((tx, ty), label, fill=(232, 238, 244, 168), font=font)
 
@@ -1122,6 +1152,8 @@ def _try_render_clean_appearance_image(
     terrain,
     texture_game_dir: Path | None,
     profile=None,
+    *,
+    longest_side_px: int = OVERVIEW_SIZE_PX,
 ) -> tuple[np.ndarray | None, object | None]:
     """Render clean Empires ground textures without chunky preview tracks/props for the minimap."""
 
@@ -1141,7 +1173,7 @@ def _try_render_clean_appearance_image(
             terrain,
             game_texture_source(str(texture_game_dir)),
             resolved_profile,
-            longest_side_px=OVERVIEW_SIZE_PX,
+            longest_side_px=max(64, int(longest_side_px)),
             include_tracks=False,
             include_props=False,
         )
@@ -1174,7 +1206,11 @@ def render_minimap_overview_image(
     # Empires textures are accessible, so roads/ramps/props render cleanly for the minimap.
     if rgb is None:
         rgb, resolved_profile = _try_render_clean_appearance_image(
-            state, terrain, texture_game_dir, profile=profile
+            state,
+            terrain,
+            texture_game_dir,
+            profile=profile,
+            longest_side_px=int(size_px),
         )
     if resolved_profile is None:
         try:

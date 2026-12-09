@@ -26,9 +26,9 @@ from source.skybox_assets import gui_starter_profile
 from tests.digests import rounded_sha256
 
 EXAMPLE_PATH = Path("examples/canyon_paths.project.json")
-EXPECTED_PROPS_COUNT = 602
-# Updated after high-end canyon QA polish (grounded cliff rocks, downhill yaw alignment, mesa-lip guard).
-EXPECTED_PROPS_SHA256 = "c7e1776e9a7fad09b4e94cc18a7cb5ea97ba1257072ae6490916653bc9ed056f"
+EXPECTED_PROPS_COUNT = 600
+# Updated after decoupling prop passes with world-coordinate spatial hashing & track-shoulder clearance.
+EXPECTED_PROPS_SHA256 = "4dd3fec2f0f9e4cd2d1b31b08aba9ed281b56f8eb7ed27cb76b651271b6fc9f1"
 EXPECTED_FP_ALL_SHA256 = "0ed45cd1efe8d7ef8fd77c50d102cf7fb0cfc493bd2a7b848adbfbb9b1de1a8f"
 EXPECTED_FP_ALL_OBS_SHA256 = "0ed45cd1efe8d7ef8fd77c50d102cf7fb0cfc493bd2a7b848adbfbb9b1de1a8f"
 EXPECTED_FP_BASES_SHA256 = "746b2ace9d5a4becf84e7289f2fda8d05d7f5752d3dc63bc138fc6cc0147d459"

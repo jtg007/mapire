@@ -42,6 +42,7 @@ from .path_overlays import (
 )
 from .prop_catalog import (
     compute_prop_grounding_transform,
+    effective_allowed_spawn_models,
     maybe_promote_tree_cluster,
     prop_models_for_ecology,
     resolve_prop_model,
@@ -806,7 +807,11 @@ def resolve_prop_instances(
         explicit_id = getattr(prop, "model_id", None) or decoded_id
         explicit_model = decoded_path or explicit_id
         is_manual = isinstance(prop, ManualProp) or getattr(prop, "zone", None) == "manual"
-        eff_allowed = None if is_manual else allowed_models
+        eff_allowed = effective_allowed_spawn_models(
+            allowed_models,
+            kind_id=prop.kind_id,
+            is_manual=is_manual,
+        )
         if (
             not explicit_model
             and prop.kind_id not in catalog
@@ -814,16 +819,28 @@ def resolve_prop_instances(
             and not (eff_allowed is not None and eff_allowed.models_for_kind(prop.kind_id))
         ):
             continue
-        entry = resolve_prop_model_or_none(
-            prop.kind_id,
-            prop.variant,
-            ecology=ecology,
-            model_path=decoded_path,
-            model_id=explicit_id,
-            category_models=category_models,
-            allowed_spawn_models=eff_allowed,
-            catalog_version=state.prop_catalog_version,
-        )
+        if is_manual:
+            entry = resolve_prop_model(
+                prop.kind_id,
+                prop.variant,
+                ecology=ecology,
+                model_path=decoded_path,
+                model_id=explicit_id,
+                category_models=category_models,
+                allowed_spawn_models=eff_allowed,
+                catalog_version=state.prop_catalog_version,
+            )
+        else:
+            entry = resolve_prop_model_or_none(
+                prop.kind_id,
+                prop.variant,
+                ecology=ecology,
+                model_path=decoded_path,
+                model_id=explicit_id,
+                category_models=category_models,
+                allowed_spawn_models=eff_allowed,
+                catalog_version=state.prop_catalog_version,
+            )
         if entry is None:
             continue
         px_clamped = max(-half_w, min(half_w, float(prop.x)))

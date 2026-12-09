@@ -804,3 +804,116 @@ def test_fix_symmetry_mirrors_and_measures_structures_across_modes() -> None:
         assert res.after.unmatched_structures == 0
         factions = [s.faction for s in res.state.structures]
         assert Faction.BE in factions and Faction.NF in factions
+
+
+def test_fix_symmetry_stays_fast_with_hundreds_of_props_and_sculpt_strokes() -> None:
+    import time
+
+    import numpy as np
+
+    rng = np.random.default_rng(2026)
+    manual_props: list[ManualProp] = []
+    # 150 noisy symmetric pairs (300 props) + 60 unmatched props = 360 manual trees
+    idx = 0
+    for _ in range(150):
+        x = float(rng.uniform(-9500.0, 9500.0))
+        y = float(rng.uniform(-8000.0, 8000.0))
+        if math.hypot(x, y) < 600.0:
+            x += 1200.0
+        yaw = float(rng.uniform(0.0, 360.0))
+        idx += 1
+        manual_props.append(ManualProp(f"p-{idx}", "tree", x, y, yaw, idx % 6))
+        idx += 1
+        manual_props.append(
+            ManualProp(
+                f"p-{idx}",
+                "tree",
+                -x + float(rng.uniform(-40.0, 40.0)),
+                -y + float(rng.uniform(-40.0, 40.0)),
+                (yaw + 180.0 + float(rng.uniform(-5.0, 5.0))) % 360.0,
+                (idx - 1) % 6,
+            )
+        )
+    for _ in range(60):
+        x = float(rng.uniform(-9500.0, -500.0))
+        y = float(rng.uniform(-8000.0, 8000.0))
+        idx += 1
+        manual_props.append(ManualProp(f"p-{idx}", "tree", x, y, 45.0, idx % 6))
+
+    strokes: list[SculptStroke] = []
+    for k in range(50):
+        x0 = -8000.0 + (k % 10) * 1400.0
+        y0 = -6000.0 + (k // 10) * 2400.0
+        pts = (Point2D(x0, y0), Point2D(x0 + 300.0, y0 + 180.0), Point2D(x0 + 600.0, y0 + 120.0))
+        strokes.append(SculptStroke(SculptKind.RAISE, pts, radius_hu=420.0, strength=96.0))
+        m_pts = tuple(Point2D(-p.x + 25.0, -p.y - 20.0) for p in pts)
+        strokes.append(SculptStroke(SculptKind.RAISE, m_pts, radius_hu=420.0, strength=96.0))
+    for k in range(20):
+        x0 = -9000.0 + k * 350.0
+        y0 = 4200.0 + (k % 3) * 600.0
+        strokes.append(
+            SculptStroke(
+                SculptKind.LOWER,
+                (Point2D(x0, y0), Point2D(x0 + 250.0, y0 + 140.0)),
+                radius_hu=360.0,
+                strength=64.0,
+            )
+        )
+
+    state = _base_state(manual_props=tuple(manual_props), sculpt_strokes=tuple(strokes))
+    ctrl = ProjectController(state)
+
+    t0 = time.perf_counter()
+    res = ctrl.fix_symmetry(SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    elapsed = time.perf_counter() - t0
+
+    assert res.changed is True
+    assert res.after.is_symmetric is True
+    assert elapsed < 1.5, f"fix_symmetry took {elapsed:.3f}s on 360 props + 120 sculpt strokes"
+
+    # Undo/Redo preserves exact before & after snapshots cleanly
+    before_count = len(state.manual_props)
+    after_count = len(ctrl.state.manual_props)
+    assert after_count > before_count
+    ctrl.undo()
+    assert len(ctrl.state.manual_props) == before_count
+    ctrl.redo()
+    assert len(ctrl.state.manual_props) == after_count
+
+
+def test_project_controller_fix_symmetry_computes_core_once(monkeypatch) -> None:
+    import core.commands as cmd_mod
+    import ui.project_controller as pc_mod
+
+    state = _base_state(
+        manual_props=(ManualProp("p-1", "tree", -3000.0, -1500.0, 20.0, 1),),
+    )
+    ctrl = ProjectController(state)
+
+    core_calls = 0
+    orig_pc_fix = pc_mod._fix_symmetry_core
+    orig_cmd_fix = cmd_mod.fix_symmetry
+
+    def _counted_pc(st, opts=None):
+        nonlocal core_calls
+        core_calls += 1
+        return orig_pc_fix(st, opts)
+
+    def _counted_cmd(st, opts=None):
+        nonlocal core_calls
+        core_calls += 1
+        return orig_cmd_fix(st, opts)
+
+    monkeypatch.setattr(pc_mod, "_fix_symmetry_core", _counted_pc)
+    monkeypatch.setattr(cmd_mod, "fix_symmetry", _counted_cmd)
+
+    res = ctrl.fix_symmetry(SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res.changed is True
+    assert core_calls == 1
+    assert len(ctrl.state.manual_props) == 2
+
+    # Direct FixSymmetry.apply() without precomputed pair still computes cleanly.
+    direct = FixSymmetry(SymmetryFixOptions(mode=SymmetryMode.POINT_180)).apply(state)
+    assert core_calls == 2
+    assert direct == ctrl.state
+

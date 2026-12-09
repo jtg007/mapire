@@ -499,11 +499,16 @@ class FixSymmetry:
     """Atomically symmetrize layout, plots, props, sculpts & overrides in one undo step (D-165)."""
 
     options: SymmetryFixOptions = field(default_factory=SymmetryFixOptions)
+    _precomputed_pair: tuple[ProjectState, ProjectState] | None = field(
+        default=None, repr=False, compare=False
+    )
 
     def apply(self, state: ProjectState) -> ProjectState:
         ensure_valid(state)
         if not isinstance(self.options, SymmetryFixOptions):
             raise _invalid("options", "invalid_type", "expected SymmetryFixOptions")
+        if self._precomputed_pair is not None and self._precomputed_pair[0] is state:
+            return ensure_valid(self._precomputed_pair[1])
         result = fix_symmetry(state, self.options)
         if not result.changed:
             return state
