@@ -148,10 +148,13 @@ class ArtifactsPanel(QFrame):
         ]
         if state.vis_summary_text:
             lines.append(f"VIS optimization: {state.vis_summary_text}")
+        result = state.starter_compile_result if state.compile_target == "starter" else state.compile_result
+        perf_report = getattr(result, "performance_report", None) if result is not None else None
+        if perf_report is not None:
+            lines.append(f"Compile performance: {perf_report.format_headline()}")
         self._paths.setText("\n".join(lines))
         if state.cubemap_status_text:
             self.cubemap_status_label.setText(state.cubemap_status_text)
-        result = state.starter_compile_result if state.compile_target == "starter" else state.compile_result
         if result is None:
             self._details.setPlainText(f"Compiler execution: {_launch_resolution_text(state.launch_resolution)}")
             return
@@ -171,6 +174,7 @@ class ArtifactsPanel(QFrame):
             if state.compile_profile_label
             else ()
         )
+        perf_lines = (perf_report.format_summary(),) if perf_report is not None else ()
         self._details.setPlainText(
             "\n".join(
                 (
@@ -181,6 +185,7 @@ class ArtifactsPanel(QFrame):
                     f"Return code: {result.return_code}",
                     f"Input VMF: {input_path or '—'}",
                     f"BSP: {result.output_bsp_path or '—'}",
+                    *perf_lines,
                     "Diagnostics:",
                     diagnostics,
                     "Captured stdout (last 12000 characters):",

@@ -20,6 +20,7 @@ from source.compiler import (
     PakRequest,
     VBSPCompileRequest,
     VBSPCompileService,
+    attach_compile_performance_telemetry,
     cleanup_compile_artifacts,
     pack_custom_assets,
 )
@@ -85,6 +86,7 @@ class CompileWorker(QObject):
         self.deployed_bundle: ClientDeployResult | None = None
         self.deployed_map_cfg_path: Path | None = None
         self.fallback_cubemaps_added: tuple[str, ...] = ()
+        self.compile_profile: Any = None
 
     @property
     def cancel_event(self) -> Event:
@@ -292,6 +294,7 @@ class CompileWorker(QObject):
         self.deploy_config = job.deploy_config
         self.map_config_text = str(job.map_config_text or "")
         self.cubemap_fallback_fog_color = job.cubemap_fallback_fog_color
+        self.compile_profile = getattr(job, "compile_profile", None)
 
     @Slot()
     def run(self) -> None:
@@ -338,6 +341,12 @@ class CompileWorker(QObject):
                     cleanup_compile_artifacts(self.request.input_vmf_path, strict_bsp=False)
                 result = self._cancelled_result(result, result.stage)
             elif result.success:
+                result = attach_compile_performance_telemetry(
+                    result,
+                    vvis_fast_requested=bool(self.lighting_request.fast) if self.lighting_request is not None else None,
+                    compile_profile=self.compile_profile,
+                    vvis_ran_hint=self.lighting_request is not None,
+                )
                 self.progress.emit(100, "Compile complete")
             self.succeeded.emit(result)
         finally:

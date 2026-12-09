@@ -121,6 +121,7 @@ from .sculpt_controller_3d import (
     format_sculpt_context_html,
     prune_viewport_selections,
 )
+from .vis_blocker_overlay_3d import VisBlockerOverlayRenderer
 from .artillery_range_tool import (
     ArtilleryRangeState,
     build_artillery_range_mesh_3d,
@@ -519,6 +520,7 @@ class _GLCanvas3D(QWidget):
         self._skybox_bounds_vert_count: int = 0
         self._pending_skybox_bounds_mesh: SkyboxBoundsMesh | None = None
         self._pending_skybox_bounds_dirty: bool = False
+        self._vis_overlay = VisBlockerOverlayRenderer()
 
         self._prop_instances_by_model: dict[str, list[PropInstance]] = {}
         self._gameplay_instances_by_model: dict[str, list[PropInstance]] = {}
@@ -543,6 +545,7 @@ class _GLCanvas3D(QWidget):
         self.show_horizon = True
         self.show_fog = True
         self.show_skybox = False
+        self.show_vis_blockers = False
         self.show_shadows = True
         self.show_grass = True
         self.in_game_mode = False
@@ -1081,8 +1084,10 @@ class _GLCanvas3D(QWidget):
         placements = tuple(prop_placements) if prop_placements is not None else tuple(props)
         self._prop_placements = placements
         self.show_skybox = bool(overlay_flags.skybox)
+        self.show_vis_blockers = bool(overlay_flags.vis_blockers)
         self.show_props = bool(overlay_flags.props)
         if terrain is None:
+            self._vis_overlay.clear()
             self._scene_state = None
             self._prop_placements = ()
             self._terrain_index_count = 0
@@ -1149,6 +1154,7 @@ class _GLCanvas3D(QWidget):
         )
         self._pending_skybox_bounds_dirty = True
         self.show_skybox = bool(overlay_flags.skybox)
+        self._vis_overlay.sync_scene(state, terrain, visible=self.show_vis_blockers)
 
         horizon_key = self._make_horizon_key(state, terrain, profile, include_water=(water_mesh is None))
         if horizon_key != self._cached_horizon_key:
@@ -1232,8 +1238,8 @@ class _GLCanvas3D(QWidget):
         self._grass_state_ref = state
         self._props = props
         self._prop_placements = placements
-        self.show_skybox = bool(overlay_flags.skybox)
-        self.show_props = bool(overlay_flags.props)
+        self.show_skybox, self.show_vis_blockers, self.show_props = bool(overlay_flags.skybox), bool(overlay_flags.vis_blockers), bool(overlay_flags.props)
+        self._vis_overlay.sync_scene(state, terrain, visible=self.show_vis_blockers)
         self._pending_terrain_mesh = build_terrain_mesh(field)
         self._pending_terrain_mark_shadows_dirty = True
         if not self._gpu_terrain_ready:
@@ -1492,7 +1498,9 @@ class _GLCanvas3D(QWidget):
         if walkability_brush_mode is not None:
             self._walkability_brush_mode = walkability_brush_mode
         self.show_skybox = bool(flags.skybox)
+        self.show_vis_blockers = bool(flags.vis_blockers)
         self.show_props = bool(flags.props)
+        self._vis_overlay.sync_scene(self._scene_state, self._terrain_result, visible=self.show_vis_blockers)
         if self._terrain_result is None:
             self._mark_dirty_and_update()
             return
@@ -1797,6 +1805,7 @@ class _GLCanvas3D(QWidget):
                     vbo.destroy()
                 self._layer_vbos.clear()
                 self._shadow_map.destroy()
+                self._vis_overlay.destroy()
                 for buf_attr in (
                     "_terrain_vbo",
                     "_terrain_ibo",
@@ -2199,6 +2208,9 @@ class _GLCanvas3D(QWidget):
                 self._shadow_map.mark_dirty()
             if self._shadow_map.dirty:
                 self._render_shadow_map(gl)
+        if self._scene_backend is None and self.show_vis_blockers and not self.in_game_mode and not self._playtest_active:
+            self._vis_overlay.paint(gl, q_mvp, float(self.z_scale))
+
         self._vao.release()
 
     def _render_shadow_map(self, gl) -> None:
@@ -3230,6 +3242,9 @@ class _GLCanvas3D(QWidget):
             sprog.release()
             gl.glDepthMask(True)
             gl.glDisable(GL_BLEND)
+
+        if self._scene_backend is None and self.show_vis_blockers and not self.in_game_mode and not self._playtest_active:
+            self._vis_overlay.paint(gl, q_mvp, float(self.z_scale))
 
         self._vao.release()
 
@@ -4317,6 +4332,7 @@ class TerrainViewport3D(QWidget):
             ("walkability", "Walkability Zones", "Blocked & reopened zones", "Blend blocked zones (red hatched) and reopened zones (blue) onto 3D terrain.", False),
             ("contours", "Contour Lines", "Elevation steps (256 / 1024 HU)", "Blend contour lines onto 3D terrain.", False),
             ("wireframe", "Wireframe Mesh", "Displacement & triangle grid", "Overlay wireframe mesh and tile boundaries on 3D terrain.", init_wireframe),
+            ("vis_blockers", "VIS Blockers", "Buried nodraw cores & hint plane", "Show translucent buried VVIS mountain cores and horizontal toolshint plane.", False),
         ):
             btn = add_popover_toggle_row(self.overlays_menu, title=title, subtitle=sub, tooltip=tip, checked=checked)
             btn.toggled.connect(self._on_toggle_changed)
@@ -6849,7 +6865,7 @@ class TerrainViewport3D(QWidget):
         self.overlays_button.setText(f"Overlays ({active})")
 
     def _sync_overlay_buttons(self, flags: MapOverlayFlags) -> None:
-        for key in ("props", "slope", "walkability", "contours", "skybox"):
+        for key in ("props", "slope", "walkability", "contours", "skybox", "vis_blockers"):
             btn = self.toggle_buttons[key]
             btn.blockSignals(True)
             btn.setChecked(bool(getattr(flags, key)))
@@ -7186,6 +7202,7 @@ class TerrainViewport3D(QWidget):
             contours=self.toggle_buttons["contours"].isChecked(),
             skybox=self.toggle_buttons["skybox"].isChecked(),
             wireframe=show_wireframe,
+            vis_blockers=self.toggle_buttons["vis_blockers"].isChecked(),
         )
         if new_flags != self._overlay_flags:
             self._overlay_flags = new_flags
@@ -7204,46 +7221,32 @@ class TerrainViewport3D(QWidget):
             self.in_game_button.blockSignals(False)
         if want == self.canvas.in_game_mode:
             return
+        in_game_keys = ("props", "fog", "routes", "markers", "slope", "walkability", "contours", "skybox", "vis_blockers")
         if want:
-            self._saved_editor_state = {
-                "routes": self.toggle_buttons["routes"].isChecked(),
-                "markers": self.toggle_buttons["markers"].isChecked(),
-                "fog": self.toggle_buttons["fog"].isChecked(),
-                "props": self.toggle_buttons["props"].isChecked(),
-                "slope": self.toggle_buttons["slope"].isChecked(),
-                "walkability": self.toggle_buttons["walkability"].isChecked(),
-                "contours": self.toggle_buttons["contours"].isChecked(),
-                "skybox": self.toggle_buttons["skybox"].isChecked(),
-                "z_scale": float(self.canvas.z_scale),
-                "fov_deg": float(self.canvas.camera.fov_deg),
-            }
+            self._saved_editor_state = {k: self.toggle_buttons[k].isChecked() for k in in_game_keys}
+            self._saved_editor_state.update({"z_scale": float(self.canvas.z_scale), "fov_deg": float(self.canvas.camera.fov_deg)})
             self.canvas.in_game_mode = True
             self._set_canvas_z_scale(1.0)
             self.canvas.camera.fov_deg = 62.0
-            for key, val in (
-                ("props", True), ("fog", True), ("routes", False), ("markers", False),
-                ("slope", False), ("walkability", False), ("contours", False), ("skybox", False),
-            ):
+            for key in in_game_keys:
                 btn = self.toggle_buttons[key]
                 btn.blockSignals(True)
-                btn.setChecked(val)
+                btn.setChecked(key in ("props", "fog"))
                 btn.blockSignals(False)
-            self._on_toggle_changed()
-            self.canvas.set_overlay_flags(self._overlay_flags, walkability_brush_mode=self.tool_options_bar.walkability_brush_mode)
         else:
             self.canvas.in_game_mode = False
             saved = self._saved_editor_state or {}
             self._saved_editor_state = None
             self._set_canvas_z_scale(1.0 if self._playtest.active else float(saved.get("z_scale", 1.0)))
             self.canvas.camera.fov_deg = float(saved.get("fov_deg", 55.0))
-            for key in ("props", "fog", "routes", "markers", "slope", "walkability", "contours", "skybox"):
+            for key in in_game_keys:
                 if key in saved:
                     btn = self.toggle_buttons[key]
                     btn.blockSignals(True)
                     btn.setChecked(bool(saved[key]))
                     btn.blockSignals(False)
-            self._on_toggle_changed()
-            self.canvas.set_overlay_flags(self._overlay_flags, walkability_brush_mode=self.tool_options_bar.walkability_brush_mode)
+        self._on_toggle_changed()
+        self.canvas.set_overlay_flags(self._overlay_flags, walkability_brush_mode=self.tool_options_bar.walkability_brush_mode)
         self._sync_z_scale_controls()
         self._position_floating()
 

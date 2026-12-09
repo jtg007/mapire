@@ -486,6 +486,55 @@ def summarize_terrain_vis_blockers(
     return build_vmf_export(state, terrain, active).vis_optimization_summary
 
 
+def plan_preview_vis_optimization(
+    state: ProjectState,
+    terrain: TerrainResult,
+    *,
+    include_hint_plane: bool = True,
+) -> VisOptimizationPlan:
+    """Compute the exact export VIS blocker + horizontal hint plane plan in unshifted 3D preview Z.
+
+    Matches :func:`source.empires_starter.build_empires_starter_document` and
+    :func:`build_vmf_export` 1:1 (``Preview = Export``) at ``z_offset_hu = 0.0`` so the 3D
+    viewport can visualize the exact buried ``toolsnodraw`` mountain cores and horizontal
+    ``toolshint`` plane directly inside the live terrain mesh before compiling.
+    """
+
+    from core.structures import build_structure_geometry
+
+    field = terrain.heightfield
+    export_settings = replace(
+        resolve_gui_export_settings(state, terrain),
+        z_offset_hu=0.0,
+        enable_vis_blockers=False,
+    )
+    doc = build_vmf_document(state, field, export_settings)
+    struct_bounds: list[tuple[float, float, float, float, float]] = []
+    struct_max_z: float | None = None
+    for item in state.structures:
+        geom = build_structure_geometry(item, field, water_level_hu=terrain.water_level_hu)
+        struct_bounds.append(
+            (geom.bounds_min[0], geom.bounds_max[0], geom.bounds_min[1], geom.bounds_max[1], geom.bounds_max[2])
+        )
+        struct_max_z = geom.bounds_max[2] if struct_max_z is None else max(struct_max_z, geom.bounds_max[2])
+    vis_cfg = replace(
+        DEFAULT_VIS_OPTIMIZATION_SETTINGS,
+        enabled=True,
+        blocker_enabled=True,
+        hint_plane_enabled=bool(include_hint_plane),
+        viscluster_enabled=False,
+    )
+    return plan_vis_optimization(
+        doc.world.solids,
+        field,
+        settings=vis_cfg,
+        water_level_hu=terrain.water_level_hu,
+        structure_max_z_hu=struct_max_z,
+        structure_bounds=tuple(struct_bounds),
+        z_offset_hu=0.0,
+    )
+
+
 def _tile_vertex_slopes(tile) -> np.ndarray:
     """Compute conservative per-vertex terrain slope (degrees) on one displacement tile.
 

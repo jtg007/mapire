@@ -5,6 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .telemetry import CompilePerformanceReport
 
 
 class CompileStage(str, Enum):
@@ -53,6 +57,7 @@ class CompileResult:
     duration_seconds: float
     diagnostics: tuple[CompileDiagnostic, ...]
     cancelled: bool = False
+    performance_report: CompilePerformanceReport | None = None
 
 
 @dataclass(frozen=True)
@@ -70,3 +75,4 @@ class LightingCompileResult:
     duration_seconds: float
     diagnostics: tuple[CompileDiagnostic, ...]
     cancelled: bool = False
+    performance_report: CompilePerformanceReport | None = None

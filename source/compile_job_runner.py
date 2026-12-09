@@ -34,6 +34,7 @@ from .compiler import (
     VBSPCompileRequest,
     VBSPCompileService,
     VBSPLaunchResolution,
+    attach_compile_performance_telemetry,
     cleanup_compile_artifacts,
     pack_custom_assets,
 )
@@ -501,6 +502,12 @@ def execute_prepared_compile_job(
         cleanup_compile_artifacts(job.vbsp_request.input_vmf_path, strict_bsp=False)
         result = _cancelled(result, result.stage)
     elif result.success:
+        result = attach_compile_performance_telemetry(
+            result,
+            vvis_fast_requested=bool(job.lighting_request.fast) if job.lighting_request is not None else None,
+            compile_profile=job.compile_profile,
+            vvis_ran_hint=job.lighting_request is not None,
+        )
         emit(100, "Compile complete")
 
     return ExecutedCompileJobResult(

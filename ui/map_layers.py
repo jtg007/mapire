@@ -52,6 +52,7 @@ class MapOverlayFlags:
     props: bool = True
     skybox: bool = False
     wireframe: bool = False
+    vis_blockers: bool = False
 
 
 @dataclass(frozen=True)
