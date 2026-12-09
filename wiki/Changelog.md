@@ -4,6 +4,28 @@ Major milestones in **Mapire**'s development, newest first.
 
 ---
 
+## v2.2.0 — High-End VIS &amp; FPS Overhaul, Compile Telemetry &amp; Unified 3D Prop Models Dialog
+
+### High-End VVIS Visibility Architecture &amp; 3D `VIS Blockers` Overlay
+- Enabled buried `tools/toolsnodraw` mountain cores by default (`enable_terrain_vis_blockers = True`), upgraded to **4×4 grid-snapped sub-tiles**, tighter 24-HU terrain clearance, 32-HU quantized Z tiers, 2D rectangle merging, map-size-scaled solid budgets (up to 192–224 solids on 24k–28k maps), and continuous sealing to the hull floor beneath coastal/river cells.
+- Added a single 128-HU-snapped horizontal **`tools/toolshint`** separation plane (5 other faces `tools/toolsskip`) to trap valley visleaves behind mountain ridges while keeping `func_viscluster` strictly in open upper airspace above terrain crests and structures — cutting real full-VVIS Average PVS Visible on 24k–26k maps from ~95–99.7% down to **~37–44%** with zero leaks, zero invalid solids, and zero terrain penetrations.
+- Added live OpenGL 3.3 **`Overlays → VIS Blockers`** (`ui/vis_blocker_overlay_3d.py`, `Preview = Export`) rendering buried `toolsnodraw` mountain cores and the horizontal `toolshint` plane inside the 3D viewport.
+
+### Render &amp; GPU Optimization (Cheap Skybox Water, 4-Tier Prop Fading &amp; Outer-Rim Detail Culling)
+- Added dedicated stateless **`$forcecheap 1`** water VMTs (`terrain_generator/water_skybox_*`) for 1:16 3D-skybox ocean strips and secondary water elevations (zero competing `_rt_WaterReflection` / `_rt_WaterRefraction` passes), tightened `water_lod_control` defaults to `1200`/`2400 HU`, and enforced at most one reflective water elevation per map.
+- Implemented **Empires-safe 4-tier prop fading &amp; `solid 0` collision hygiene**: Tier 1 bushes (`solid 0`, `disableshadows 1`, `2500–3500 HU`), Tier 2 pure micro-deco fences &amp; overlays (`4500–6500 HU`), Tier 3 solid gameplay cover (`7500–10000 HU` coupled to `fog_end_hu`, trees staggered toward fog), Tier 4 cliff silhouettes (`fademindist -1` unless `fog_max_density >= 0.99`), and `solid 0` on unreachable 3D-skybox and outer-rim vista props.
+- Added **adaptive displacement `lightmapscale`** (`16` playable/routes/bases, `32` steep interior cliffs with automatic VBSP 126-luxel safety clamping on wide diagonal slopes, `64` outer-rim mountains &amp; deep seabeds) while preserving full terrain projectile/ray collision (`flags = 0`), assigned `tools/toolsnodraw` to buried structure undersides, and culled detail grass sprites on unreachable outer-rim mountains via `%detailtype`-free **`_nodetail`** material twins embedded automatically in the `.bsp` pakfile.
+
+### Post-Compile VVIS &amp; Empires Edict Budget Telemetry
+- Added `source/compiler/telemetry.py` to parse VBSP/VVIS logs (`portalclusters`, `numportals`, `Average PVS Visible (%)`, Full vs. `-fast` mode, multi-unit elapsed duration) and inspect the compiled BSP entity lump for **Empires runtime networked edict usage** against Source's `2,048` ceiling.
+- Surfaced compact headlines, full telemetry summaries, and actionable warnings (VVIS `-fast` active, Average PVS Visible > 55%, or `< 1,200` free edicts for 40–64 player matches) directly in the **Artifacts** panel.
+
+### Unified 6-Category `Prop Models…` 3D Dialog (`Cliff Rocks Only`) &amp; Stability Fixes
+- Unified per-model spawn filtering into a single 6-category **`Prop Models…`** dialog (`ui/prop_categories_dialog.py`) with live 3D StudioMDL turntable preview, immutable model IDs preventing catalog drift, and one-click **`Cliff Rocks Only`**, **`Boulders Only`**, and **`All Default Rocks`** presets that filter generated boulders cleanly across all biomes without touching the heightfield, routes, or manual props.
+- Stabilized distant tree placements via spatial SplitMix64 hashing, fixed 2048 px minimap coordinate alignment, fixed `Fix Sym` freeze on large layouts, dampened zoom-dependent 3D fly/pan speed on large maps, and hardened cross-platform Windows/Ubuntu CI test &amp; release workflows.
+
+---
+
 ## v2.1.0 — Studio Polish, 13 Empires &amp; Bot Zones, Editable Bases &amp; V2 Architecture Hardening
 
 ### 13 Empires &amp; Bot Map Zones (Procedural &amp; VMF Overlay)

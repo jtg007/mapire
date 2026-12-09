@@ -25,9 +25,17 @@ Mapire exports clean, **Hammer-canonical VMF** files (`dispinfo` blocks formatte
 
 ---
 
+## VIS Optimization, Render Performance &amp; Compile Telemetry
+
+- **High-End VVIS Architecture (Default-On):** Playable terrain exports automatically embed buried `tools/toolsnodraw` AABB mountain cores (4×4 grid-snapped sub-tiles, ≥ 24 HU clearance below every displacement triangle, 32-HU quantized Z tiers, continuous hull-floor sealing), a single 128-HU-snapped horizontal `tools/toolshint` separation plane, and strictly upper-sky `func_viscluster` volumes. Preview the exact export geometry live via **Overlays → VIS Blockers** in the 3D viewport (`Preview = Export`).
+- **Empires GPU &amp; Water Hygiene:** 3D-skybox ocean strips and secondary water elevations use dedicated `$forcecheap 1` VMTs (`terrain_generator/water_skybox_*`) with zero competing real-time reflection/refraction passes (`water_lod_control` defaults `1200`/`2400 HU`). Props follow 4-tier Empires-safe fading (`solid 0` on bushes and unreachable vista props), displacements use adaptive `lightmapscale` (`16`/`32`/`64`, VBSP 126-luxel-safe, `flags = 0` collision intact), and unreachable outer-rim mountains switch to `%detailtype`-free `_nodetail` material twins.
+- **Post-Compile VVIS &amp; Edict-Budget Telemetry:** After every compile, Mapire parses VBSP/VVIS logs (`portalclusters`, `numportals`, `Average PVS Visible (%)`, Full vs. `-fast` mode, elapsed duration) and analyzes the compiled BSP entity lump against Source's **2,048 networked edict limit** — surfacing metrics and warnings (e.g. `-fast` VIS, PVS > 55%, or < 1,200 free edicts for 40–64 player Empires matches) in the **Artifacts** panel.
+
+---
+
 ## Automatic BSP Asset Packing
 
-Custom assets generated or referenced by Mapire — including seamless dual-blend `.vmt` files, managed detail tables (`detail_tg.vbsp` and legacy `auto_detail.vbsp` profiles generated from `source/compiler/detail_vbsp.py`), custom 360° skybox `.vtf`/`.vmt` sets, fallback cubemaps, and generated map overview files — are automatically embedded into the compiled `.bsp` pakfile lump (`source/compiler/pakfile.py` / `tools/pack_bsp.py`). This ensures players and dedicated servers load your map with zero missing pink-and-black checkerboards.
+Custom assets generated or referenced by Mapire — including seamless dual-blend `.vmt` files, outer-rim `_nodetail` terrain twins, cheap `$forcecheap 1` 3D-skybox water VMTs and generic water cubemaps, managed detail tables (`detail_tg.vbsp` and legacy `auto_detail.vbsp` profiles generated from `source/compiler/detail_vbsp.py`), custom 360° skybox `.vtf`/`.vmt` sets, fallback cubemaps, and generated map overview files — are automatically embedded into the compiled `.bsp` pakfile lump (`source/compiler/pakfile.py` / `tools/pack_bsp.py`). This ensures players and dedicated servers load your map with zero missing pink-and-black checkerboards.
 
 ---
 

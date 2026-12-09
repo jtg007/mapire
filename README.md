@@ -103,13 +103,13 @@ Go from an empty canvas to a compiled, playable Empires map in four steps:
     </td>
     <td width="50%" valign="top">
       <h3>True-to-Game 3D Viewport &amp; Playtest</h3>
-      OpenGL 3.3 viewport with real-time sun shadows, near-camera grass, native Empires <code>.vtf</code> textures, reflective water, <code>.mdl</code> props, and built-in <strong>Walk / Drive Playtest</strong> (<code>F5</code> / <code>Shift+F5</code>, all 14 BE &amp; NF Empires vehicles).
+      OpenGL 3.3 viewport with real-time sun shadows, near-camera grass, native Empires <code>.vtf</code> textures, reflective water, <code>.mdl</code> props, live <strong><code>VIS Blockers</code> overlay</strong> (<code>Preview = Export</code>), and built-in <strong>Walk / Drive Playtest</strong> (<code>F5</code> / <code>Shift+F5</code>, all 14 BE &amp; NF Empires vehicles).
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
       <h3>2D/3D Layout, Bases, Zones &amp; Sculpting</h3>
-      Streamlined <strong>8-group tool rail</strong> with terrain-adaptive bases, editable starter buildings/CV, concentric pad resize handles, live <strong>3D StudioMDL prop ghosts</strong>, <strong>13 Empires &amp; Bot Zones</strong> (Box &amp; concave Polygon), structure prefabs (<code>U</code>), texture paint (<code>K</code>), 3D sculpt/cliff/ramp brushes, live symmetry, and 1-click <strong>Fix Sym</strong>.
+      Streamlined <strong>8-group tool rail</strong> with terrain-adaptive bases, editable starter buildings/CV, concentric pad resize handles, live <strong>3D StudioMDL prop ghosts</strong>, unified 6-category <strong><code>Prop Models…</code> 3D dialog</strong> (with one-click <em>Cliff Rocks Only</em>), <strong>13 Empires &amp; Bot Zones</strong> (Box &amp; concave Polygon), structure prefabs (<code>U</code>), texture paint (<code>K</code>), 3D sculpt/cliff/ramp brushes, live symmetry, and 1-click <strong>Fix Sym</strong>.
     </td>
     <td width="50%" valign="top">
       <h3>Smart Randomizer &amp; Tactical Overlays</h3>
@@ -122,8 +122,8 @@ Go from an empty canvas to a compiled, playable Empires map in four steps:
       6 built-in + custom biome presets, live procedural blend sliders, VPK material browser with thumbnails, batch material search &amp; replace, and a 360° panorama skybox creator (<code>.hdr</code>/<code>.png</code>/<code>.jpg</code>).
     </td>
     <td width="50%" valign="top">
-      <h3>Non-Destructive VMF &amp; Compile Pipeline</h3>
-      Inspect and edit existing <code>.vmf</code> maps (including BSPSource decompiles), sculpt displacements, paint procedural foliage zones, draw all <strong>13 Empires &amp; Bot Zones</strong> (Roof → Sky / Full Height), and compile with <strong>VBSP / VVIS / VRAD</strong> + automatic BSP pakfile embedding.
+      <h3>Non-Destructive VMF, VIS &amp; Compile Pipeline</h3>
+      Inspect and edit existing <code>.vmf</code> maps (including BSPSource decompiles), sculpt displacements, paint procedural foliage zones, draw all <strong>13 Empires &amp; Bot Zones</strong>, and compile with high-end <strong>VVIS optimization</strong> (buried mountain cores + horizontal <code>toolshint</code> plane), cheap 3D-skybox water, 4-tier Empires prop fading, <code>_nodetail</code> outer-rim culling, post-compile <strong>VVIS PVS % &amp; Edict-Budget telemetry</strong>, and automatic BSP pakfile embedding.
     </td>
   </tr>
 </table>

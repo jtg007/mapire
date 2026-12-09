@@ -1,6 +1,6 @@
 {
   "product_name": "Mapire",
-  "release_identifier": "2.1.0",
+  "release_identifier": "2.2.0",
   "release_status": "Public Release",
   "python_compatibility": "Python 3.11+ syntax; verified baseline on Python 3.14",
   "runtime_requirements": "config/requirements.txt",
