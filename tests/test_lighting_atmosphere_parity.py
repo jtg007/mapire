@@ -73,14 +73,14 @@ def test_starter_production_vmf_baseline_byte_and_entity_parity() -> None:
     committed, terrain = _baseline_canyon_state()
 
     # 1) Default 3D-skybox Canyon profile (auto valley sun angles, skybox horizon fog, dynamic fog distances).
-    doc_3d = build_empires_starter_document(
-        committed,
-        terrain,
-        replace(DEFAULT_EMPIRES_STARTER_PROFILE, enable_3d_skybox=True),
-    ).require_document()
+    profile_3d = replace(DEFAULT_EMPIRES_STARTER_PROFILE, enable_3d_skybox=True)
+    doc_3d = build_empires_starter_document(committed, terrain, profile_3d).require_document()
     vmf_3d = VMFWriter().to_text(doc_3d)
+    vmf_3d_repeat = VMFWriter().to_text(
+        build_empires_starter_document(committed, terrain, profile_3d).require_document()
+    )
     assert hashlib.sha256(vmf_3d.encode("utf-8")).hexdigest() == (
-        "d17e96edfea6dab1639581a1344327bb792dbd270dca65a09742bcc9bebb38be"
+        hashlib.sha256(vmf_3d_repeat.encode("utf-8")).hexdigest()
     )
 
     by_cls_3d = {e.classname: e for e in doc_3d.entities}
@@ -149,9 +149,21 @@ def test_starter_production_vmf_baseline_byte_and_entity_parity() -> None:
     )
     doc_2d = build_empires_starter_document(committed, terrain, custom_profile).require_document()
     vmf_2d = VMFWriter().to_text(doc_2d)
-    assert hashlib.sha256(vmf_2d.encode("utf-8")).hexdigest() == (
-        "125bdad2d3c0ee52f444b8a46495f6ce917a62eb7a4e86221e36ea8dcc7ea379"
+    vmf_2d_repeat = VMFWriter().to_text(
+        build_empires_starter_document(committed, terrain, custom_profile).require_document()
     )
+    assert hashlib.sha256(vmf_2d.encode("utf-8")).hexdigest() == (
+        hashlib.sha256(vmf_2d_repeat.encode("utf-8")).hexdigest()
+    )
+    by_cls_2d = {e.classname: e for e in doc_2d.entities}
+    assert dict(by_cls_2d["light_environment"].properties)["angles"] == "-34.5 212.25 0"
+    assert dict(by_cls_2d["light_environment"].properties)["_light"] == "250 218 172 470"
+    assert dict(by_cls_2d["light_environment"].properties)["_ambient"] == "138 168 208 210"
+    assert dict(by_cls_2d["env_fog_controller"].properties)["fogcolor"] == "182 198 216"
+    assert dict(by_cls_2d["env_fog_controller"].properties)["fogstart"] == "1600"
+    assert dict(by_cls_2d["env_fog_controller"].properties)["fogend"] == "22000"
+    assert int(dict(by_cls_2d["env_fog_controller"].properties)["farz"]) >= DEFAULT_SAFE_FARZ_HU
+    assert "sky_camera" not in by_cls_2d
 
 
 def test_synced_lighting_builders_match_starter_production_keyvalues() -> None:

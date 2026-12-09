@@ -105,7 +105,7 @@ class ProjectState:
     export_tile_width_hu: float = 2000.0
     export_brush_depth_hu: float = 16.0
     export_z_offset_hu: float = DEFAULT_EXPORT_Z_OFFSET_HU
-    enable_terrain_vis_blockers: bool = False
+    enable_terrain_vis_blockers: bool = True
     # Optional custom Empires map config written to ``cfg/maps/<mapname>.cfg`` (outside generation_inputs).
     map_config_text: str = ""
     # Automatic ``env_cubemap`` placement + offline procedural fallback cubemap (outside generation_inputs).

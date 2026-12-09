@@ -114,7 +114,10 @@ def test_resolved_export_tiles_follow_actual_map_dimensions(
         assert (tiles * segments) % (nodes - 1) == 0
         assert extent / tiles <= 2000.0
     document = build_vmf_document(state, field, settings)
-    assert len(document.world.solids) == tiles_x * tiles_y
+    disp_solids = [s for s in document.world.solids if any(side.displacement is not None for side in s.sides)]
+    blocker_solids = [s for s in document.world.solids if not any(side.displacement is not None for side in s.sides)]
+    assert len(disp_solids) == tiles_x * tiles_y
+    assert all(all(side.material == "tools/toolsnodraw" for side in s.sides) for s in blocker_solids)
     report = compare_heightfield_to_export(field, document)
     assert (report.tiles_x, report.tiles_y) == (tiles_x, tiles_y)
     assert (report.export_columns, report.export_rows) == (tiles_x * segments + 1, tiles_y * segments + 1)
@@ -128,7 +131,9 @@ def test_resolved_export_tiles_share_identical_seams() -> None:
     document = build_vmf_document(state, field, resolve_gui_export_settings(state, field))
 
     by_position: dict[tuple[float, float], list[float]] = {}
-    for solid in document.world.solids:
+    disp_solids = [s for s in document.world.solids if any(side.displacement is not None for side in s.sides)]
+    assert disp_solids
+    for solid in disp_solids:
         side = find_displacement_side(solid)
         displacement = side.displacement
         assert displacement is not None
@@ -159,7 +164,8 @@ def test_small_runtime_fixture_exports_through_resolved_gui_path() -> None:
     # a quarter of the displacements (D-098).
     assert (settings.power, settings.tiles_x, settings.tiles_y) == (3, 8, 4)
     document = build_vmf_document(state, field, settings)
-    assert len(document.world.solids) == 32
+    disp_solids = [s for s in document.world.solids if any(side.displacement is not None for side in s.sides)]
+    assert len(disp_solids) == 32
     # The legacy single-tile profile stays available only as an explicit,
     # named test profile -- never as an automatic size-based fallback.
     legacy = gui_legacy_single_tile_settings(field)
@@ -183,7 +189,8 @@ def test_medium_profile_geometry_matches_budget_and_changes_cause() -> None:
     assert (aligned.vertex_columns, aligned.vertex_rows) == (65, 65)
     assert (settings.tiles_x, settings.tiles_y) == (16, 16)
     document = build_vmf_document(state, field, settings)
-    assert len(document.world.solids) == aligned.expected_solids == 256
+    disp_solids = [s for s in document.world.solids if any(side.displacement is not None for side in s.sides)]
+    assert len(disp_solids) == aligned.expected_solids == 256
     # Cause of the VMF change is the tile count, not entities or materials.
     legacy_document = build_vmf_document(state, field, gui_legacy_single_tile_settings(field))
     assert len(legacy_document.world.solids) == 1

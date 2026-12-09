@@ -74,7 +74,10 @@ def test_compact_base_brushes_and_nodraw_non_displacement_sides() -> None:
     doc = build_styled_terrain_vmf_document(state, terrain, gui_starter_profile(state))
     assert doc.world.solids
     z_off = float(state.export_z_offset_hu)
-    for solid in doc.world.solids:
+    disp_solids = [s for s in doc.world.solids if any(side.displacement is not None for side in s.sides)]
+    blocker_solids = [s for s in doc.world.solids if not any(side.displacement is not None for side in s.sides)]
+    assert disp_solids
+    for solid in disp_solids:
         disp_sides = [s for s in solid.sides if s.displacement is not None]
         other_sides = [s for s in solid.sides if s.displacement is None]
         assert len(disp_sides) == 1
@@ -83,6 +86,10 @@ def test_compact_base_brushes_and_nodraw_non_displacement_sides() -> None:
         z_vals = [pt.z for side in solid.sides for pt in side.plane]
         assert max(z_vals) == z_off
         assert min(z_vals) == z_off - 16.0
+    # Default-on terrain VIS blockers must be pure nodraw world brushes.
+    for solid in blocker_solids:
+        assert len(solid.sides) == 6
+        assert all(s.material == NON_DISPLACEMENT_MATERIAL for s in solid.sides)
 
     # Exact height fidelity is preserved (displacement distances match heightfield at top_z == export_z_offset_hu).
     assert compare_heightfield_to_export(terrain.heightfield, doc).core_points.max_abs_dev_hu < 1e-9

@@ -2668,14 +2668,16 @@ def build_empires_starter_document(
                 skybox_props = skybox_3d.prop_entities[:remaining_static_budget]
                 entities.extend(skybox_props)
                 prop_count += len(skybox_props)
-        if vis_opt_plan is not None and (vis_opt_plan.blockers or vis_opt_plan.visclusters):
+        if vis_opt_plan is not None and (
+            vis_opt_plan.blockers or vis_opt_plan.hint_brushes or vis_opt_plan.visclusters
+        ):
             vis_opt_res = materialize_vis_optimization(
                 vis_opt_plan,
                 ids=ids,
                 visgroup_id=_VIS_OPT_GROUP.id,
                 viscluster_entity_ids=viscluster_entity_ids,
             )
-            vis_blocker_solids = vis_opt_res.blocker_solids
+            vis_blocker_solids = vis_opt_res.blocker_solids + vis_opt_res.hint_solids
             if vis_opt_res.viscluster_entities:
                 # Insert before sky_camera so entity IDs stay in ascending order.
                 insert_idx = len(entities)
@@ -2850,7 +2852,7 @@ def build_styled_terrain_vmf_document(
             seabed_max_z_hu=(terrain_result.water_level_hu + 28.0) if terrain_result.water_level_hu is not None else None,
             compensate_slope_texture=True,
             z_offset_hu=z_offset,
-            enable_vis_blockers=bool(getattr(project_state, "enable_terrain_vis_blockers", False)),
+            enable_vis_blockers=bool(getattr(project_state, "enable_terrain_vis_blockers", True)),
             vis_optimization_settings=active.vis_optimization_settings,
         ),
         alpha_mask=surface.alpha_mask,

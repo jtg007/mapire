@@ -246,7 +246,7 @@ def resolve_gui_export_settings(
         base_brush_depth_hu=float(getattr(state, "export_brush_depth_hu", DEFAULT_BASE_BRUSH_DEPTH_HU)),
         material=GUI_TERRAIN_MATERIAL,
         z_offset_hu=float(getattr(state, "export_z_offset_hu", 0.0)),
-        enable_vis_blockers=bool(getattr(state, "enable_terrain_vis_blockers", False)),
+        enable_vis_blockers=bool(getattr(state, "enable_terrain_vis_blockers", True)),
     )
 
 
@@ -383,7 +383,13 @@ def build_vmf_export(
         vis_cfg = (
             settings.vis_optimization_settings
             if settings.vis_optimization_settings is not None
-            else replace(DEFAULT_VIS_OPTIMIZATION_SETTINGS, enabled=True, blocker_enabled=True, viscluster_enabled=False)
+            else replace(
+                DEFAULT_VIS_OPTIMIZATION_SETTINGS,
+                enabled=True,
+                blocker_enabled=True,
+                hint_plane_enabled=False,
+                viscluster_enabled=False,
+            )
         )
         compact_floor = math.floor(
             (min(float(heightfield.values.min()) + z_offset, z_offset - float(settings.base_brush_depth_hu)) - 64.0)

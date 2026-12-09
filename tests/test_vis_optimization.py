@@ -39,6 +39,9 @@ from source.vis_optimization import (
     DEFAULT_VIS_OPTIMIZATION_SETTINGS,
     VIS_BLOCKER_MATERIAL,
     VIS_CLUSTER_MATERIAL,
+    VIS_HINT_BRUSH_THICKNESS_HU,
+    VIS_HINT_MATERIAL,
+    VIS_SKIP_MATERIAL,
     VisOptimizationSummary,
 )
 from source.vmf import VMFWriter
@@ -155,27 +158,46 @@ def test_vis_001_canyon_generates_buried_blockers_and_safe_visclusters() -> None
             for c in range(west, east):
                 covered_blocker_tiles.add((r, c))
 
-    # Every func_viscluster must sit strictly above its underlying terrain and never touch a blocker tile.
+    # Every func_viscluster must sit strictly in the upper airspace ABOVE both the horizontal
+    # toolshint plane and the highest terrain crest — never descending into valleys or blockers.
+    assert len(plan.hint_brushes) == 1
+    assert plan.hint_plane_z_hu is not None
+    assert plan.hint_plane_z_hu % 128.0 == 0.0
+    assert summary.hint_count == 1
+    assert summary.hint_plane_z_hu == plan.hint_plane_z_hu
+    max_peak_z = float(grid.tile_max_z.max())
+    max_blocker_z = max(b.max_z_hu for b in plan.blockers)
     for spec in plan.visclusters:
-        south, north, west, east = spec.rectangle
-        tile_max = float(grid.tile_max_z[south:north, west:east].max())
-        assert spec.min_z_hu >= tile_max + 128.0 - 1e-6
+        assert spec.min_z_hu >= plan.hint_plane_z_hu + VIS_HINT_BRUSH_THICKNESS_HU - 1e-6
+        assert spec.min_z_hu >= max_peak_z + 128.0 - 1e-6
+        assert spec.min_z_hu > max_blocker_z
         assert spec.max_z_hu - spec.min_z_hu >= 256.0
-        for r in range(south, north):
-            for c in range(west, east):
-                assert (r, c) not in covered_blocker_tiles, "viscluster must never overlap a blocker tile"
 
     vis_entities = [e for e in doc.entities if e.classname == "func_viscluster"]
     assert len(vis_entities) == len(plan.visclusters)
+    assert not any(e.classname == "func_occluder" for e in doc.entities)
     for ent in vis_entities:
         assert len(ent.solids) == 1
         assert all(side.material == VIS_CLUSTER_MATERIAL for side in ent.solids[0].sides)
 
     vis_group_id = next(g.id for g in doc.visgroups if g.name == "VIS-Optimization")
-    blocker_solids = [s for s in doc.world.solids if s.visgroup_id == vis_group_id]
+    vis_group_solids = [s for s in doc.world.solids if s.visgroup_id == vis_group_id]
+    assert len(vis_group_solids) == len(plan.blockers) + len(plan.hint_brushes)
+    blocker_solids = [s for s in vis_group_solids if all(side.material == VIS_BLOCKER_MATERIAL for side in s.sides)]
+    hint_solids = [s for s in vis_group_solids if any(side.material == VIS_HINT_MATERIAL for side in s.sides)]
     assert len(blocker_solids) == len(plan.blockers)
+    assert len(hint_solids) == 1
+    hint_mats = [side.material for side in hint_solids[0].sides]
+    assert hint_mats.count(VIS_HINT_MATERIAL) == 1
+    assert hint_mats.count(VIS_SKIP_MATERIAL) == 5
+    # Verify every blocker solid is strictly axis-aligned (AABB, zero wedges/diagonals).
     for solid in blocker_solids:
-        assert all(side.material == VIS_BLOCKER_MATERIAL for side in solid.sides)
+        assert len(solid.sides) == 6
+        for side in solid.sides:
+            xs = {pt.x for pt in side.plane}
+            ys = {pt.y for pt in side.plane}
+            zs = {pt.z for pt in side.plane}
+            assert 1 in (len(xs), len(ys), len(zs)), "VIS blocker faces must remain strictly axis-aligned"
 
 
 def test_vis_002_deterministic_and_vmf_roundtrip_parses_brush_entities() -> None:
@@ -245,50 +267,41 @@ def test_vis_004_interior_only_and_water_and_structure_clearance_guards() -> Non
     assert built.viscluster_count == len(built.plan.visclusters)
 
 
-def test_vis_005_water_cell_blocker_clamp_and_local_structure_viscluster_clearance() -> None:
-    import math
-
+def test_vis_005_coastal_blocker_seals_below_water_and_local_structure_viscluster_clearance() -> None:
     state, terrain = _canyon_state()
     doc = build_empires_starter_document(
         state, terrain, EmpiresStarterProfile(enable_vis_optimization=False)
     ).require_document()
     terrain_solids = tuple(s for s in doc.world.solids if any(side.displacement is not None for side in s.sides))
 
-    # 1) Buried nodraw vis-blocker overlapping a CONTENTS_WATER 4096x4096 cell stays strictly above water_level_hu + 16
+    # 1) Buried nodraw VIS blockers on coastal/river mountains MUST seal continuously down below
+    # water/terrain level (fixing the 4096x4096 water-cell under-gap) with zero floating bottom.
     water_z = 260.0
     plan_w = plan_vis_optimization(
         terrain_solids,
         terrain.heightfield,
         water_level_hu=water_z,
     )
-    hf = terrain.heightfield
+    assert len(plan_w.blockers) > 0
+    world_water_z = water_z + float(state.export_z_offset_hu)
     for b in plan_w.blockers:
-        # Check if any 4096x4096 water cell overlapping this blocker actually has terrain below water_z
-        cx0 = math.floor(b.min_x_hu / 4096.0) * 4096.0
-        cx1 = math.ceil(b.max_x_hu / 4096.0) * 4096.0
-        cy0 = math.floor(b.min_y_hu / 4096.0) * 4096.0
-        cy1 = math.ceil(b.max_y_hu / 4096.0) * 4096.0
-        xs = np.linspace(-hf.world_width_hu * 0.5, hf.world_width_hu * 0.5, hf.grid_width)
-        ys = np.linspace(hf.world_height_hu * 0.5, -hf.world_height_hu * 0.5, hf.grid_height)
-        xmask = (xs >= cx0) & (xs <= cx1)
-        ymask = (ys >= cy0) & (ys <= cy1)
-        if np.any(xmask) and np.any(ymask):
-            sub = hf.values[np.ix_(ymask, xmask)]
-            if float(sub.min()) < water_z:
-                assert b.min_z_hu >= water_z + 16.0 - 1e-6
+        assert b.min_z_hu < world_water_z - 128.0, "coastal/river mountain blocker must seal continuously below water level"
+        assert b.max_z_hu > world_water_z
 
-    # 2) High mountain bunker in one corner does NOT raise an unrelated low-valley viscluster
+    # 2) A tall mountain bunker in one corner lifts ONLY the overlapping sky viscluster, not unrelated sky regions.
     plan_local = plan_vis_optimization(
         terrain_solids,
         terrain.heightfield,
-        structure_bounds=((5000.0, 5000.0, 5400.0, 5400.0, 3200.0),),
+        structure_bounds=((8000.0, 12000.0, 5000.0, 8000.0, 5200.0),),
     )
-    unrelated_vcs = [
+    overlapping = [
         vc for vc in plan_local.visclusters
-        if vc.max_x_hu <= 5000.0 or vc.max_y_hu <= 5000.0
+        if vc.min_x_hu <= 12128.0 and vc.max_x_hu >= 7872.0 and vc.min_y_hu <= 8128.0 and vc.max_y_hu >= 4872.0
     ]
-    assert unrelated_vcs
-    assert any(vc.min_z_hu < 3200.0 for vc in unrelated_vcs)
+    unrelated_vcs = [vc for vc in plan_local.visclusters if vc not in overlapping]
+    assert overlapping and unrelated_vcs
+    assert all(vc.min_z_hu >= 5200.0 + 128.0 - 1e-6 for vc in overlapping)
+    assert any(vc.min_z_hu < 5200.0 for vc in unrelated_vcs)
 
 
 def test_vis_006_small_narrow_hill_straddling_tile_seam_gets_safe_buried_blocker() -> None:
@@ -334,29 +347,19 @@ def test_vis_006_small_narrow_hill_straddling_tile_seam_gets_safe_buried_blocker
     )
 
 
-def test_vis_007_regular_terrain_export_optional_vis_blockers_and_summary() -> None:
+def test_vis_007_regular_terrain_export_default_vis_blockers_and_opt_out() -> None:
     state, terrain = _canyon_state()
 
-    # Default ProjectState.enable_terrain_vis_blockers=False leaves regular export untouched.
-    assert state.enable_terrain_vis_blockers is False
-    off_settings = resolve_gui_export_settings(state, terrain)
-    assert off_settings.enable_vis_blockers is False
-    off_export = build_vmf_export(state, terrain, off_settings)
-    assert off_export.vis_optimization_plan is None
-    assert off_export.vis_optimization_summary.enabled is False
-    assert off_export.vis_optimization_summary.blocker_count == 0
-    assert len(off_export.document.world.solids) == off_settings.tiles_x * off_settings.tiles_y
-    assert summarize_terrain_vis_blockers(state, terrain).enabled is False
-
-    # Enabling state.enable_terrain_vis_blockers emits buried nodraw VIS blockers in regular VMF export.
-    on_state = replace(state, enable_terrain_vis_blockers=True)
-    on_settings = resolve_gui_export_settings(on_state, terrain)
+    # Default ProjectState.enable_terrain_vis_blockers=True emits buried nodraw VIS blockers automatically.
+    assert state.enable_terrain_vis_blockers is True
+    on_settings = resolve_gui_export_settings(state, terrain)
     assert on_settings.enable_vis_blockers is True
-    on_export = build_vmf_export(on_state, terrain, on_settings)
+    on_export = build_vmf_export(state, terrain, on_settings)
     assert on_export.vis_optimization_plan is not None
     assert on_export.vis_optimization_summary.enabled is True
     assert on_export.vis_optimization_summary.blocker_count > 0
     assert on_export.vis_optimization_summary.viscluster_count == 0
+    assert on_export.vis_optimization_summary.hint_count == 0
     assert on_export.vis_optimization_summary.blocker_tile_ratio > 0.0
     assert on_export.vis_optimization_summary.blocker_area_hu2 > 0.0
     assert len(on_export.document.entities) == 0
@@ -370,10 +373,40 @@ def test_vis_007_regular_terrain_export_optional_vis_blockers_and_summary() -> N
         on_export.vis_optimization_plan.blockers,
         DEFAULT_VIS_OPTIMIZATION_SETTINGS.blocker_clearance_hu,
     )
-    summary_helper = summarize_terrain_vis_blockers(on_state, terrain)
+    summary_helper = summarize_terrain_vis_blockers(state, terrain)
     assert summary_helper == on_export.vis_optimization_summary
 
+    # Explicitly disabling enable_terrain_vis_blockers leaves regular terrain export free of blockers.
+    off_state = replace(state, enable_terrain_vis_blockers=False)
+    off_settings = resolve_gui_export_settings(off_state, terrain)
+    assert off_settings.enable_vis_blockers is False
+    off_export = build_vmf_export(off_state, terrain, off_settings)
+    assert off_export.vis_optimization_plan is None
+    assert off_export.vis_optimization_summary.enabled is False
+    assert off_export.vis_optimization_summary.blocker_count == 0
+    assert len(off_export.document.world.solids) == off_settings.tiles_x * off_settings.tiles_y
+    assert summarize_terrain_vis_blockers(off_state, terrain).enabled is False
+
     # Styled terrain VMF export honors enable_terrain_vis_blockers as well.
-    styled_off = build_styled_terrain_vmf_document(state, terrain)
-    styled_on = build_styled_terrain_vmf_document(on_state, terrain)
+    styled_on = build_styled_terrain_vmf_document(state, terrain)
+    styled_off = build_styled_terrain_vmf_document(off_state, terrain)
     assert len(styled_on.world.solids) > len(styled_off.world.solids)
+
+
+def test_vis_008_4x4_subtiles_quantized_z_and_map_size_budget_scaling() -> None:
+    state, terrain = _canyon_state()
+    res = build_empires_starter_document(state, terrain, EmpiresStarterProfile())
+    assert res.success and res.document is not None and res.vis_optimization_plan is not None
+    grid = extract_displacement_tile_grid(res.document.world.solids)
+    assert grid is not None
+    assert grid.sub4_tile_min_z is not None
+    assert grid.sub4_tile_min_z.shape == (grid.rows * 4, grid.cols * 4)
+
+    plan = res.vis_optimization_plan
+    assert len(plan.blockers) > 64, "28k canyon map should scale solid budget beyond the old 64-solid cap"
+    z_snap = DEFAULT_VIS_OPTIMIZATION_SETTINGS.blocker_z_snap_hu
+    for b in plan.blockers:
+        assert abs(b.max_z_hu - round(b.max_z_hu / z_snap) * z_snap) <= 1e-6
+    assert plan.min_blocker_clearance_hu is not None
+    assert 24.0 - 1e-6 <= plan.min_blocker_clearance_hu
+

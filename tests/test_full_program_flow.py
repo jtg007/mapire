@@ -286,13 +286,19 @@ def test_full_procedural_editor_to_export_lifecycle(monkeypatch, tmp_path: Path)
         assert win.session.terrain_vmf_document is not None
         t_doc = win.session.terrain_vmf_document
         z_off = float(win.controller.state.export_z_offset_hu)
-        for solid in t_doc.world.solids:
+        disp_solids = [s for s in t_doc.world.solids if any(side.displacement is not None for side in s.sides)]
+        blocker_solids = [s for s in t_doc.world.solids if not any(side.displacement is not None for side in s.sides)]
+        assert disp_solids
+        for solid in disp_solids:
             disp_sides = [s for s in solid.sides if s.displacement is not None]
             other_sides = [s for s in solid.sides if s.displacement is None]
             assert len(disp_sides) == 1 and disp_sides[0].displacement.power == 3
             assert all(s.material == NON_DISPLACEMENT_MATERIAL for s in other_sides)
             z_vals = [pt.z for side in solid.sides for pt in side.plane]
             assert max(z_vals) == z_off and min(z_vals) == z_off - 8.0
+        for solid in blocker_solids:
+            assert len(solid.sides) == 6
+            assert all(s.material == NON_DISPLACEMENT_MATERIAL for s in solid.sides)
         assert any(p.suffix == ".vmt" for p in (tmp_path / "materials").rglob("*.vmt"))
 
         # Export Empires Starter VMF -> verify Hard Source Engine Rules + overview assets

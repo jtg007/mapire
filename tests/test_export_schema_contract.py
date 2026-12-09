@@ -32,7 +32,7 @@ from tests.fixtures.project import phase1_project
 def test_phase10_defaults_and_backward_compatible_omission() -> None:
     state = phase1_project()
     assert state.export_z_offset_hu == DEFAULT_EXPORT_Z_OFFSET_HU == 1024.0
-    assert state.enable_terrain_vis_blockers is False
+    assert state.enable_terrain_vis_blockers is True
     assert state.map_config_text == ""
     assert state.auto_cubemaps_enabled is True
 
@@ -52,13 +52,13 @@ def test_phase10_roundtrip_with_non_default_values() -> None:
     updated = replace(
         state,
         export_z_offset_hu=0.0,
-        enable_terrain_vis_blockers=True,
+        enable_terrain_vis_blockers=False,
         map_config_text="ef_baseswap 0\nemp_sv_refinery_multiplier 1.5\n",
         auto_cubemaps_enabled=False,
     )
     payload = project_to_dict(updated)
     assert payload["export_z_offset_hu"] == 0.0
-    assert payload["enable_terrain_vis_blockers"] is True
+    assert payload["enable_terrain_vis_blockers"] is False
     assert payload["map_config_text"] == "ef_baseswap 0\nemp_sv_refinery_multiplier 1.5\n"
     assert payload["auto_cubemaps_enabled"] is False
 
