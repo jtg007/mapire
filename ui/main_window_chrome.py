@@ -390,6 +390,8 @@ def format_symmetry_measurement_summary(measurement: Any) -> str:
     parts = [f"max Δ {measurement.max_position_error_hu:.0f} HU"]
     if measurement.total_unmatched:
         parts.append(f"{measurement.total_unmatched} unmatched")
+    if getattr(measurement, "map_zone_attribute_mismatches", 0):
+        parts.append(f"{measurement.map_zone_attribute_mismatches} zone team/attr")
     return f"{label} · {' · '.join(parts)}"
 
 

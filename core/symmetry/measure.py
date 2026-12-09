@@ -18,6 +18,7 @@ from .geometry import (
     symmetric_yaw,
     transform_point,
 )
+from .map_zones import MapZoneSymmetryMetrics, measure_map_zones_symmetry
 from .matching import (
     _make_topo_penalty,
     _match_bipartite_min_cost,
@@ -88,6 +89,9 @@ def measure_symmetry(
             max_structure_error_hu=max(mx.max_structure_error_hu, my.max_structure_error_hu),
             max_structure_yaw_error_deg=max(mx.max_structure_yaw_error_deg, my.max_structure_yaw_error_deg),
             unmatched_structures=max(mx.unmatched_structures, my.unmatched_structures),
+            max_map_zone_error_hu=max(mx.max_map_zone_error_hu, my.max_map_zone_error_hu),
+            unmatched_map_zones=max(mx.unmatched_map_zones, my.unmatched_map_zones),
+            map_zone_attribute_mismatches=max(mx.map_zone_attribute_mismatches, my.map_zone_attribute_mismatches),
         )
     axis_tol, pair_tol = _default_tolerances(state, opts)
     degree, base_adj = _node_topology_signature(state)
@@ -331,6 +335,22 @@ def measure_symmetry(
                 max_struct_err = max(max_struct_err, axis_distance(Point2D(st.x, st.y), resolved))
             unmatched_structs += len(sm.unmatched_indices)
 
+    # Map zones (clips, Empires brush entities, bot nav zones)
+    mz_metrics = (
+        measure_map_zones_symmetry(
+            state.map_zones,
+            resolved,
+            be_base=state.be_base,
+            nf_base=state.nf_base,
+            axis_tol=axis_tol,
+            pair_tol=pair_tol,
+            half_w=float(state.map_width_hu) / 2.0,
+            half_h=float(state.map_height_hu) / 2.0,
+        )
+        if (opts.include_map_zones and state.map_zones)
+        else MapZoneSymmetryMetrics()
+    )
+
     return SymmetryMeasurement(
         mode=resolved,
         base_error_hu=base_error_hu,
@@ -354,6 +374,9 @@ def measure_symmetry(
         max_structure_error_hu=max_struct_err,
         max_structure_yaw_error_deg=max_struct_yaw_err,
         unmatched_structures=unmatched_structs,
+        max_map_zone_error_hu=mz_metrics.max_error_hu,
+        unmatched_map_zones=mz_metrics.unmatched,
+        map_zone_attribute_mismatches=mz_metrics.attribute_mismatches,
     )
 
 
@@ -382,6 +405,7 @@ def format_symmetry_report(report: SymmetryFixReport) -> str:
         ("plots", report.plots_balanced, report.plots_snapped_axis, report.plots_mirrored),
         ("props", report.props_balanced, report.props_snapped_axis, report.props_mirrored),
         ("structures", report.structures_balanced, report.structures_snapped_axis, report.structures_mirrored),
+        ("map zones", report.map_zones_balanced, report.map_zones_snapped_axis, report.map_zones_mirrored),
         ("sculpts", report.sculpts_balanced, report.sculpts_self_symmetrized, report.sculpts_mirrored),
     ):
         sub = []

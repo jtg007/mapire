@@ -13,7 +13,7 @@ import math
 from typing import Sequence
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMenu,
     QPushButton,
     QSizePolicy,
@@ -33,13 +34,22 @@ from PySide6.QtWidgets import (
 
 from core import (
     BuildPlot,
+    DEFAULT_HURT_DAMAGE,
     Faction,
+    MapZone,
+    MapZoneKind,
     PropZone,
     PropZoneKind,
     SymmetryMode,
     resolve_symmetry_mode,
     validate_ramp_feasibility,
     validate_water_clearance,
+)
+from core.scene import (
+    COMMON_EMPIRES_NAV_TAGS,
+    format_nav_tags,
+    parse_nav_tags,
+    toggle_nav_tag,
 )
 
 from .branding import BE_BLUE, NF_RED, RESOURCE_GREEN
@@ -631,6 +641,172 @@ class PropZoneInlineEditor(QFrame):
         self.density_slider.set_display_text("Density", f"{float(zone.density):.1f}×")
 
 
+_MAP_ZONE_DAMAGE_STEPS: tuple[int, ...] = (50, 100, 200, 500, 1000)
+_MAP_ZONE_NAV_TAG_KINDS: frozenset[MapZoneKind] = frozenset(
+    {MapZoneKind.NAV_AVOID, MapZoneKind.NAV_PREFER}
+)
+
+
+class MapZoneInlineEditor(QWidget):
+    """Inline studio editor for selected procedural ``MapZone`` team, damage, and bot ``nav_tags``."""
+
+    zone_updated = Signal(dict)
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._syncing = False
+        self._current_damage: int = DEFAULT_HURT_DAMAGE
+        self._current_nav_tags: str = ""
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self.team_seg, team_l = segment_group_frame(self)
+        self.team_buttons: dict[str, QToolButton] = {}
+        team_group = QButtonGroup(self)
+        team_group.setExclusive(True)
+        for code, lbl, tip in (
+            ("ALL", "All", "Apply this zone to all teams."),
+            ("BE", "BE", "Apply this zone to Brenodi Empire (BE)."),
+            ("NF", "NF", "Apply this zone to Northern Faction (NF)."),
+        ):
+            btn = _make_seg_button(self.team_seg, lbl, tip)
+            btn.clicked.connect(lambda _c=False, t=code: self._on_team_clicked(t))
+            team_group.addButton(btn)
+            team_l.addWidget(btn)
+            self.team_buttons[code] = btn
+        self.team_buttons["ALL"].setChecked(True)
+
+        self.damage_button = QToolButton(self)
+        self.damage_button.setObjectName("toolOptionChip")
+        self.damage_button.setFixedHeight(26)
+        self.damage_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.damage_button.setText(f"{DEFAULT_HURT_DAMAGE} DMG")
+        self.damage_button.setToolTip("Cycle trigger_hurt damage per tick (50 / 100 / 200 / 500 / 1000).")
+        self.damage_button.clicked.connect(self._cycle_damage)
+
+        self.nav_tags_label = QLabel("Tags", self)
+        self.nav_tags_label.setObjectName("toolOptionLabel")
+        self.nav_tags_edit = QLineEdit(self)
+        self.nav_tags_edit.setObjectName("toolOptionInput")
+        self.nav_tags_edit.setFixedHeight(24)
+        self.nav_tags_edit.setFixedWidth(132)
+        self.nav_tags_edit.setPlaceholderText("e.g. tank flank")
+        self.nav_tags_edit.setToolTip(
+            "Optional space-separated Source 'tags' keyvalue for func_nav_avoid / func_nav_prefer (Enter applies)."
+        )
+        self.nav_tags_edit.editingFinished.connect(self._on_nav_tags_finished)
+
+        self.nav_tags_menu_button = QToolButton(self)
+        self.nav_tags_menu_button.setObjectName("toolOptionChip")
+        self.nav_tags_menu_button.setFixedHeight(26)
+        self.nav_tags_menu_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.nav_tags_menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.nav_tags_menu_button.setText("+ Tags ▾")
+        self.nav_tags_menu_button.setToolTip("Quick-toggle common Empires bot navigation tags.")
+        self.nav_tags_menu = QMenu(self.nav_tags_menu_button)
+        self.nav_tag_actions: dict[str, QAction] = {}
+        for tag in COMMON_EMPIRES_NAV_TAGS:
+            act = QAction(tag, self.nav_tags_menu)
+            act.setCheckable(True)
+            act.triggered.connect(lambda _c=False, t=tag: self._on_nav_tag_toggled(t))
+            self.nav_tags_menu.addAction(act)
+            self.nav_tag_actions[tag] = act
+        self.nav_tags_menu_button.setMenu(self.nav_tags_menu)
+
+        for w in (
+            self.team_seg,
+            self.damage_button,
+            self.nav_tags_label,
+            self.nav_tags_edit,
+            self.nav_tags_menu_button,
+        ):
+            layout.addWidget(w)
+        self.setVisible(False)
+
+    def _on_team_clicked(self, team: str) -> None:
+        if not self._syncing:
+            self.zone_updated.emit({"team": team})
+
+    def _cycle_damage(self) -> None:
+        if self._syncing:
+            return
+        try:
+            idx = _MAP_ZONE_DAMAGE_STEPS.index(self._current_damage)
+            nxt = _MAP_ZONE_DAMAGE_STEPS[(idx + 1) % len(_MAP_ZONE_DAMAGE_STEPS)]
+        except ValueError:
+            nxt = DEFAULT_HURT_DAMAGE
+        self._current_damage = nxt
+        self.damage_button.setText(f"{nxt} DMG")
+        self.zone_updated.emit({"damage": nxt})
+
+    def _sync_tag_actions(self, tags_str: str) -> None:
+        active = set(parse_nav_tags(tags_str))
+        for tag, act in self.nav_tag_actions.items():
+            was = act.blockSignals(True)
+            act.setChecked(tag in active)
+            act.blockSignals(was)
+
+    def _on_nav_tags_finished(self) -> None:
+        if self._syncing:
+            return
+        formatted = format_nav_tags(self.nav_tags_edit.text())
+        if self.nav_tags_edit.text() != formatted:
+            was = self.nav_tags_edit.blockSignals(True)
+            self.nav_tags_edit.setText(formatted)
+            self.nav_tags_edit.blockSignals(was)
+        self._sync_tag_actions(formatted)
+        if formatted != self._current_nav_tags:
+            self._current_nav_tags = formatted
+            self.zone_updated.emit({"nav_tags": formatted})
+
+    def _on_nav_tag_toggled(self, tag: str) -> None:
+        if self._syncing:
+            return
+        updated = toggle_nav_tag(self.nav_tags_edit.text(), tag)
+        self._syncing = True
+        try:
+            self.nav_tags_edit.setText(updated)
+            self._sync_tag_actions(updated)
+            self._current_nav_tags = updated
+        finally:
+            self._syncing = False
+        self.zone_updated.emit({"nav_tags": updated})
+
+    def set_map_zone(self, zone: MapZone | None) -> bool:
+        """Sync controls for *zone* and return True when at least one inline control is shown."""
+
+        if zone is None:
+            self.setVisible(False)
+            return False
+        show_team = bool(zone.spec.supports_team)
+        show_dmg = zone.kind is MapZoneKind.TRIGGER_HURT
+        show_tags = zone.kind in _MAP_ZONE_NAV_TAG_KINDS
+        has_any = show_team or show_dmg or show_tags
+        self.setVisible(has_any)
+        if not has_any:
+            return False
+
+        self._syncing = True
+        try:
+            self.team_seg.setVisible(show_team)
+            if show_team:
+                btn = self.team_buttons.get(zone.team) or self.team_buttons["ALL"]
+                btn.setChecked(True)
+            self.damage_button.setVisible(show_dmg)
+            self._current_damage = int(zone.damage)
+            self.damage_button.setText(f"{self._current_damage} DMG")
+            self.nav_tags_label.setVisible(show_tags)
+            self.nav_tags_edit.setVisible(show_tags)
+            self.nav_tags_menu_button.setVisible(show_tags)
+            self._current_nav_tags = format_nav_tags(zone.nav_tags)
+            self.nav_tags_edit.setText(self._current_nav_tags)
+            self._sync_tag_actions(self._current_nav_tags)
+        finally:
+            self._syncing = False
+        return True
+
+
 _TUNING_MULT_STEP = 0.1
 _TUNING_MULT_MAX_STEP = 30  # 3.0×
 _FLOOR_UNDULATION_MAX_HU = 1000.0
@@ -883,6 +1059,8 @@ class SelectionContextBar(QWidget):
     prop_zone_density_committed = Signal(float)
     prop_zone_mix_committed = Signal(tuple)
 
+    map_zone_updated = Signal(dict)
+
     duplicate_selection_requested = Signal()
     mirror_selection_requested = Signal()
     focus_selection_requested = Signal()
@@ -924,10 +1102,11 @@ class SelectionContextBar(QWidget):
         self.starter_building_editor = StarterBuildingInlineEditor(self.inline_container)
         self.build_plot_editor = BuildPlotInlineEditor(self.inline_container)
         self.prop_zone_editor = PropZoneInlineEditor(self.inline_container)
+        self.map_zone_editor = MapZoneInlineEditor(self.inline_container)
         for ed in (
             self.route_inspector, self.junction_inspector, self.element_tuning_button,
             self.resource_inspector, self.base_inspector, self.starter_building_editor,
-            self.build_plot_editor, self.prop_zone_editor,
+            self.build_plot_editor, self.prop_zone_editor, self.map_zone_editor,
         ):
             inline_l.addWidget(ed, 0, Qt.AlignmentFlag.AlignVCenter)
         self.inline_container.setVisible(False)
@@ -965,6 +1144,7 @@ class SelectionContextBar(QWidget):
         self.prop_zone_editor.kind_committed.connect(self.prop_zone_kind_committed)
         self.prop_zone_editor.density_committed.connect(self.prop_zone_density_committed)
         self.prop_zone_editor.mix_committed.connect(self.prop_zone_mix_committed)
+        self.map_zone_editor.zone_updated.connect(self.map_zone_updated)
 
         self.actions_divider = bar_divider(actions_parent)
         self.actions_divider.setVisible(False)
@@ -1053,7 +1233,7 @@ class SelectionContextBar(QWidget):
         state = controller.draft_state
         max_h = max(512.0, float(state.terrain_settings.terrain_height_hu or 2048.0))
 
-        route = junction = resource = base = build_plot = prop_zone = starter_sel = None
+        route = junction = resource = base = build_plot = prop_zone = map_zone = starter_sel = None
         if single is not None:
             try:
                 if single.kind is SelectionKind.ROUTE:
@@ -1070,6 +1250,8 @@ class SelectionContextBar(QWidget):
                     build_plot = controller.build_plot(single.object_id)
                 elif single.kind is SelectionKind.PROP_ZONE:
                     prop_zone = next((z for z in state.prop_zones if z.zone_id == single.object_id), None)
+                elif single.kind is SelectionKind.MAP_ZONE:
+                    map_zone = next((z for z in state.map_zones if z.zone_id == single.object_id), None)
             except (StopIteration, ValueError):
                 pass
 
@@ -1134,8 +1316,12 @@ class SelectionContextBar(QWidget):
             self.starter_building_editor.set_starter_building(visible=False)
         self.build_plot_editor.set_build_plot(build_plot)
         self.prop_zone_editor.set_prop_zone(prop_zone)
+        has_map_zone_inline = self.map_zone_editor.set_map_zone(map_zone)
 
-        has_inline = any(x is not None for x in (route, junction, resource, base, starter_sel, build_plot, prop_zone))
+        has_inline = (
+            any(x is not None for x in (route, junction, resource, base, starter_sel, build_plot, prop_zone))
+            or has_map_zone_inline
+        )
         self.inline_container.setVisible(has_inline)
 
         show_dup, show_mir, show_foc, show_del = (
@@ -1243,6 +1429,7 @@ __all__ = [
     "BuildPlotInlineEditor",
     "ElementTuningButton",
     "JunctionInspector",
+    "MapZoneInlineEditor",
     "PropZoneInlineEditor",
     "ResourceInspector",
     "RouteInspector",

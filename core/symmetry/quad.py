@@ -230,7 +230,13 @@ def _fix_symmetry_quad_xy(
         )
         final_candidate = step2.state
         terrain_invalidated = generation_inputs(final_candidate) != generation_inputs(state)
-        changed = terrain_invalidated or (final_candidate.manual_props != state.manual_props)
+        changed = (
+            terrain_invalidated
+            or (final_candidate.manual_props != state.manual_props)
+            or (final_candidate.structures != state.structures)
+            or (final_candidate.map_zones != state.map_zones)
+            or (final_candidate.starter_building_overrides != state.starter_building_overrides)
+        )
         final_state = (
             state
             if not changed
@@ -261,6 +267,12 @@ def _fix_symmetry_quad_xy(
             sculpts_self_symmetrized=step1.report.sculpts_self_symmetrized + step2.report.sculpts_self_symmetrized,
             sculpts_mirrored=step1.report.sculpts_mirrored + step2.report.sculpts_mirrored,
             walkability_overrides_fixed=step1.report.walkability_overrides_fixed + step2.report.walkability_overrides_fixed,
+            structures_balanced=step1.report.structures_balanced + step2.report.structures_balanced,
+            structures_snapped_axis=step1.report.structures_snapped_axis + step2.report.structures_snapped_axis,
+            structures_mirrored=step1.report.structures_mirrored + step2.report.structures_mirrored,
+            map_zones_balanced=step1.report.map_zones_balanced + step2.report.map_zones_balanced,
+            map_zones_snapped_axis=step1.report.map_zones_snapped_axis + step2.report.map_zones_snapped_axis,
+            map_zones_mirrored=step1.report.map_zones_mirrored + step2.report.map_zones_mirrored,
             max_shift_hu=max(step1.report.max_shift_hu, step2.report.max_shift_hu),
             warnings=step1.report.warnings + step2.report.warnings,
         )
@@ -466,6 +478,7 @@ def _fix_symmetry_quad_xy(
         terrain_invalidated
         or (final_candidate.manual_props != state.manual_props)
         or (final_candidate.structures != state.structures)
+        or (final_candidate.map_zones != state.map_zones)
         or (final_candidate.starter_building_overrides != state.starter_building_overrides)
     )
     final_state = (
@@ -501,6 +514,9 @@ def _fix_symmetry_quad_xy(
         structures_balanced=pass_x.report.structures_balanced + pass_y.report.structures_balanced,
         structures_snapped_axis=pass_x.report.structures_snapped_axis + pass_y.report.structures_snapped_axis,
         structures_mirrored=pass_x.report.structures_mirrored + pass_y.report.structures_mirrored,
+        map_zones_balanced=pass_x.report.map_zones_balanced + pass_y.report.map_zones_balanced,
+        map_zones_snapped_axis=pass_x.report.map_zones_snapped_axis + pass_y.report.map_zones_snapped_axis,
+        map_zones_mirrored=pass_x.report.map_zones_mirrored + pass_y.report.map_zones_mirrored,
         max_shift_hu=max(max_shift, pass_x.report.max_shift_hu, pass_y.report.max_shift_hu),
         warnings=tuple(dict.fromkeys((*pass_x.report.warnings, *pass_y.report.warnings))),
     )

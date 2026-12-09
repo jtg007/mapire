@@ -246,10 +246,10 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
 
 ---
 
-### Zones-Follow-ups (`map_zones`, Prozedural & VMF)
+### Zones-Follow-ups (`map_zones`, Prozedural & VMF) *(ERLEDIGT)*
 
-- [ ] **`Fix Sym` für `map_zones`:** Symmetrie-Messung und Ein-Klick-Reparatur (`core/symmetry/repair.py`, `core/symmetry/quad.py`) auf `ProjectState.map_zones` ausweiten (inkl. Paarung, Spiegelung und automatischem `BE ↔ NF`-Team-Swap für team-gebundene Zonen).
-- [ ] **Optionale Bot-Zone-`tags`-Nachbearbeitung im Prozedural-Modus (`ui/selection_context_bar.py`):** Erstellungs-Feld in `ui/tool_options_bar.py` sowie VMF-Nachbearbeitung inkl. Quick-Chips in `ui/vmf_zone_inspector.py` sind in `VMF 3c` erledigt; offen bleibt optional das Nachbearbeitungs-Feld für bereits gezeichnete prozedurale `map_zones` in `ui/selection_context_bar.py`.
+- [x] **`Fix Sym` für `map_zones` (`core/symmetry/map_zones.py`, `core/symmetry/types.py`, `measure.py`, `repair.py`, `quad.py`):** Symmetrie-Messung (`max_map_zone_error_hu`, `unmatched_map_zones`, `map_zone_attribute_mismatches`) und Ein-Klick-Reparatur (`BALANCE_BOTH`, `MIRROR_BE_TO_NF`/`MIRROR_NF_TO_BE` über `POINT_180`, `MIRROR_X`, `MIRROR_Y` & `QUAD_XY`) auf `ProjectState.map_zones` ausgeweitet — inkl. zyklischer Polygon-Ausrichtung, Achsen-Selbstsymmetrie ohne Duplizierung, automatischem `BE ↔ NF`-Team-Swap für halbseiten-tauschende Achsen, Reparatur versehentlich gleich-teamiger Paare, Terrain-Erhalt (`terrain_invalidated = False`) sowie `Mirror`-Quick-Action für selektierte `MapZone`s in `ProjectController.mirror_selections()`.
+- [x] **Bot-Zone-`tags`- & Attribut-Nachbearbeitung im Prozedural-Modus (`ui/selection_context_bar.py`, `ui/project_controller.py`, `ui/map_editor.py`, `ui/viewport_3d.py`):** Neuer kompakter `MapZoneInlineEditor` in der vereinten unteren Studio-Kontextleiste (2D & 3D) für selektierte prozedurale `MapZone`s — Team (`All`/`BE`/`NF`), `trigger_hurt`-Damage-Zyklus sowie `nav_tags`-Eingabefeld inkl. `+ Tags ▾`-Quick-Chips (`COMMON_EMPIRES_NAV_TAGS`) mit automatischer Symmetrie-Partner-Synchronisation (inkl. `BE ↔ NF`-Team-Swap) in 1 Undo-Schritt; abgesichert in `tests/test_symmetry_fix.py`, `tests/test_map_zones.py` und `tests/test_core_boundaries.py`.
 
 ### Blender ↔ Mapire Bridge + Blender MCP
 

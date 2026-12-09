@@ -733,8 +733,12 @@ class ProjectController:
         points: Sequence[Point2D] | None = None,
         z_min_hu: float | None = None,
         z_max_hu: float | None = None,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
     ) -> ProjectState:
-        return self.execute(
+        """Update one MapZone (and its symmetric counterparts with BE↔NF team swap when active)."""
+
+        pts_tuple = tuple(points) if points is not None else None
+        commands: list[Command] = [
             UpdateMapZone(
                 zone_id=zone_id,
                 kind=kind,
@@ -742,11 +746,75 @@ class ProjectController:
                 damage=damage,
                 nav_tags=nav_tags,
                 label=label,
-                points=tuple(points) if points is not None else None,
+                points=pts_tuple,
                 z_min_hu=z_min_hu,
                 z_max_hu=z_max_hu,
             )
-        )
+        ]
+        if symmetry_mode is not SymmetryMode.OFF:
+            from core.symmetry import mirror_zone_team_for_mode, transform_point
+            from core.symmetry.map_zones import zone_centroid
+
+            primary = next((z for z in self.state.map_zones if z.zone_id == zone_id), None)
+            if primary is not None:
+                updated_primary = replace(
+                    primary,
+                    kind=primary.kind if kind is None else kind,
+                    team=primary.team if team is None else team,
+                )
+                sub_modes = (
+                    (SymmetryMode.MIRROR_X, SymmetryMode.MIRROR_Y, SymmetryMode.POINT_180)
+                    if symmetry_mode is SymmetryMode.QUAD_XY
+                    else (symmetry_mode,)
+                )
+                pc = zone_centroid(primary.points)
+                used = {zone_id}
+                for sub in sub_modes:
+                    tc = transform_point(pc, sub)
+                    partner = min(
+                        (
+                            z
+                            for z in self.state.map_zones
+                            if z.zone_id not in used
+                            and z.kind is primary.kind
+                            and z.points
+                            and (
+                                (zone_centroid(z.points).x - tc.x) ** 2
+                                + (zone_centroid(z.points).y - tc.y) ** 2
+                            )
+                            <= 512.0 ** 2
+                        ),
+                        key=lambda z: (
+                            (zone_centroid(z.points).x - tc.x) ** 2
+                            + (zone_centroid(z.points).y - tc.y) ** 2
+                        ),
+                        default=None,
+                    )
+                    if partner is None:
+                        continue
+                    used.add(partner.zone_id)
+                    p_team = (
+                        mirror_zone_team_for_mode(
+                            updated_primary, sub, self.state.be_base, self.state.nf_base
+                        )
+                        if team is not None
+                        else None
+                    )
+                    commands.append(
+                        UpdateMapZone(
+                            zone_id=partner.zone_id,
+                            kind=kind,
+                            team=p_team,
+                            damage=damage,
+                            nav_tags=nav_tags,
+                            label=label,
+                            z_min_hu=z_min_hu,
+                            z_max_hu=z_max_hu,
+                        )
+                    )
+        if len(commands) == 1:
+            return self.execute(commands[0])
+        return self.execute(CompoundCommand(tuple(commands)))
 
     def remove_map_zone(self, zone_id: str) -> ProjectState:
         return self.execute(RemoveMapZone(zone_id))
@@ -2471,6 +2539,7 @@ class ProjectController:
         used_plot = {p.plot_id for p in state.build_plots}
         used_prop = {p.prop_id for p in state.manual_props}
         used_zone = {z.zone_id for z in state.prop_zones}
+        used_mzone = {z.zone_id for z in state.map_zones}
         used_struct = {s.structure_id for s in state.structures}
         used_route = {r.route_id for r in state.routes}
         props_by_id = {p.prop_id: p for p in self.props_for_edit()}
@@ -2644,6 +2713,7 @@ class ProjectController:
         used_plot = {p.plot_id for p in state.build_plots}
         used_prop = {p.prop_id for p in state.manual_props}
         used_zone = {z.zone_id for z in state.prop_zones}
+        used_mzone = {z.zone_id for z in state.map_zones}
         used_struct = {s.structure_id for s in state.structures}
         used_route = {r.route_id for r in state.routes}
         props_by_id = {p.prop_id: p for p in self.props_for_edit()}
@@ -2855,6 +2925,64 @@ class ProjectController:
                         created += 1
                 if add_zones:
                     commands.append(AddPropZones(tuple(add_zones)))
+            elif sel.kind is SelectionKind.MAP_ZONE:
+                from core.symmetry import mirror_zone_team_for_mode
+                from core.symmetry.map_zones import zone_centroid
+
+                src = next((z for z in state.map_zones if z.zone_id == sel.object_id), None)
+                if src is None or len(src.points) < 3:
+                    continue
+                matched = {src.zone_id}
+                add_mzones: list[MapZone] = []
+                seen_polys: list[tuple[Point2D, ...]] = [src.points]
+                for sub in sub_modes:
+                    mpts = tuple(
+                        Point2D(*self._clamp_world_xy(tp.x, tp.y))
+                        for tp in (transform_point(p, sub) for p in src.points)
+                    )
+                    if any(
+                        len(prev) == len(mpts)
+                        and all((pa.x - pb.x) ** 2 + (pa.y - pb.y) ** 2 <= 1e-4 for pa, pb in zip(prev, mpts))
+                        for prev in seen_polys
+                    ):
+                        continue
+                    seen_polys.append(mpts)
+                    mc = zone_centroid(mpts)
+                    mteam = mirror_zone_team_for_mode(src, sub, state.be_base, state.nf_base)
+                    partner = min(
+                        (
+                            z
+                            for z in state.map_zones
+                            if z.zone_id not in matched
+                            and z.kind is src.kind
+                            and z.points
+                            and ((zone_centroid(z.points).x - mc.x) ** 2 + (zone_centroid(z.points).y - mc.y) ** 2) <= 512.0 ** 2
+                        ),
+                        key=lambda z: (zone_centroid(z.points).x - mc.x) ** 2 + (zone_centroid(z.points).y - mc.y) ** 2,
+                        default=None,
+                    )
+                    if partner is not None:
+                        matched.add(partner.zone_id)
+                        commands.append(
+                            UpdateMapZone(
+                                partner.zone_id,
+                                team=mteam,
+                                damage=src.damage,
+                                nav_tags=src.nav_tags,
+                                label=src.label,
+                                points=mpts,
+                                z_min_hu=src.z_min_hu,
+                                z_max_hu=src.z_max_hu,
+                            )
+                        )
+                        synced += 1
+                    else:
+                        zid = self._next_id("mzone", used_mzone)
+                        used_mzone.add(zid)
+                        add_mzones.append(replace(src, zone_id=zid, points=mpts, team=mteam))
+                        created += 1
+                if add_mzones:
+                    commands.append(AddMapZones(tuple(add_mzones)))
             elif sel.kind is SelectionKind.STRUCTURE:
                 src = next((s for s in state.structures if s.structure_id == sel.object_id), None)
                 if src is None:

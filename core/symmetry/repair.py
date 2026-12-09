@@ -41,6 +41,7 @@ from .geometry import (
     symmetric_yaw,
     transform_point,
 )
+from .map_zones import repair_map_zones_symmetry
 from .matching import (
     _make_topo_penalty,
     _match_bipartite_min_cost,
@@ -1455,6 +1456,32 @@ def _fix_symmetry_single(
                         out_overrides.append(StarterBuildingOverride(Faction.NF, kind, nx, ny, nyaw, avg_z, deleted))
         new_starter_overrides = tuple(ov for ov in out_overrides if not ov.is_noop)
 
+    # ------------------------------------------------------------------ 7c. Map zones
+    new_map_zones = state.map_zones
+    map_zones_balanced = 0
+    map_zones_snapped_axis = 0
+    map_zones_mirrored = 0
+    if opts.include_map_zones and state.map_zones:
+        mz_res = repair_map_zones_symmetry(
+            state.map_zones,
+            mode,
+            opts.strategy,
+            be_base=new_be,
+            nf_base=new_nf,
+            source_base=source_base,
+            target_base=target_base,
+            source_faction=source_faction,
+            axis_tol=axis_tol,
+            pair_tol=pair_tol,
+            half_w=half_w,
+            half_h=half_h,
+            track_shift=track_shift,
+        )
+        new_map_zones = mz_res.zones
+        map_zones_balanced = mz_res.balanced
+        map_zones_snapped_axis = mz_res.snapped_axis
+        map_zones_mirrored = mz_res.mirrored
+
     # ------------------------------------------------------------------ 8. Assemble & validate
     new_terrain_settings = replace(
         state.terrain_settings,
@@ -1471,6 +1498,7 @@ def _fix_symmetry_single(
         build_plots=tuple(new_plots),
         manual_props=new_props,
         structures=new_structures,
+        map_zones=new_map_zones,
         starter_building_overrides=new_starter_overrides,
         terrain_settings=new_terrain_settings,
     )
@@ -1479,6 +1507,7 @@ def _fix_symmetry_single(
         terrain_invalidated
         or (candidate_state.manual_props != state.manual_props)
         or (candidate_state.structures != state.structures)
+        or (candidate_state.map_zones != state.map_zones)
         or (candidate_state.starter_building_overrides != state.starter_building_overrides)
     )
 
@@ -1517,6 +1546,9 @@ def _fix_symmetry_single(
         structures_balanced=structures_balanced,
         structures_snapped_axis=structures_snapped_axis,
         structures_mirrored=structures_mirrored,
+        map_zones_balanced=map_zones_balanced,
+        map_zones_snapped_axis=map_zones_snapped_axis,
+        map_zones_mirrored=map_zones_mirrored,
         max_shift_hu=max_shift,
         warnings=tuple(warnings),
     )

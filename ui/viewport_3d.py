@@ -4351,6 +4351,7 @@ class TerrainViewport3D(QWidget):
         sel_bar.prop_zone_kind_committed.connect(self._on_prop_zone_kind_committed_3d)
         sel_bar.prop_zone_density_committed.connect(self._on_prop_zone_density_committed_3d)
         sel_bar.prop_zone_mix_committed.connect(self._on_prop_zone_mix_committed_3d)
+        sel_bar.map_zone_updated.connect(self._on_map_zone_updated_3d)
         layout.addWidget(self.tool_options_bar, 0)
 
         self.hint = MapHint(self)
@@ -4864,6 +4865,25 @@ class TerrainViewport3D(QWidget):
                 if mix
                 else f"Reset {zone.zone_id} mix to biome default. Ctrl+Z undoes."
             )
+        self._sync_prop_options()
+
+    def _on_map_zone_updated_3d(self, patch: dict) -> None:
+        if self.selection is None or self.selection.kind is not SelectionKind.MAP_ZONE:
+            return
+        try:
+            zone = self.controller.map_zone(self.selection.object_id)
+        except StopIteration:
+            return
+        if self._try(
+            lambda: self.controller.update_map_zone(
+                zone.zone_id,
+                team=patch.get("team"),
+                damage=patch.get("damage"),
+                nav_tags=patch.get("nav_tags"),
+                symmetry_mode=self.symmetry_mode,
+            )
+        ):
+            self._emit_status(f"Updated {zone.zone_id}. Ctrl+Z undoes.")
         self._sync_prop_options()
 
     def _duplicate_selected_3d(self) -> None:

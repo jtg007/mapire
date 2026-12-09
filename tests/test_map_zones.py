@@ -597,3 +597,108 @@ def test_extreme_height_zone_clamping_prevents_vbsp_out_of_range_bounds(tmp_path
                     assert abs(pt.y) <= SOURCE_SAFE_COORD_LIMIT_HU + 1e-3
                     assert abs(pt.z) <= SOURCE_SAFE_COORD_LIMIT_HU + 1e-3
 
+
+def test_procedural_map_zone_inline_editor_nav_tags_team_damage_and_mirror() -> None:
+    from PySide6.QtWidgets import QApplication
+    from core import Base, Faction
+    from ui.map_editor import MapEditor
+    from ui.project_controller import ProjectController, new_project_state
+    from ui.tools import EditorTool, Selection
+    from ui.viewport_3d import TerrainViewport3D
+
+    app = QApplication.instance() or QApplication([])
+    state = new_project_state()
+    state = replace(
+        state,
+        map_name="mz_inline_edit",
+        be_base=Base(Faction.BE, -3000.0, 0.0),
+        nf_base=Base(Faction.NF, 3000.0, 0.0),
+    )
+    nav_pair = build_map_zones_symmetric(
+        MapZoneKind.NAV_AVOID,
+        rect_polygon(-1800.0, -400.0, -1400.0, 0.0),
+        existing_ids=(),
+        symmetry_mode=SymmetryMode.POINT_180,
+        team="BE",
+        nav_tags="tank",
+    )
+    hurt = MapZone("mzone-hurt", MapZoneKind.TRIGGER_HURT, rect_polygon(-800.0, 600.0, -400.0, 900.0), team="ALL", damage=100)
+    clip = MapZone("mzone-clip", MapZoneKind.CLIP_ALL, rect_polygon(400.0, 600.0, 800.0, 900.0))
+    state = replace(state, map_zones=(*nav_pair, hurt, clip))
+
+    controller = ProjectController(state)
+    editor = MapEditor(controller)
+    editor.set_symmetry_mode(SymmetryMode.POINT_180)
+    editor.set_tool(EditorTool.SELECT)
+
+    sel_bar = editor.tool_options_bar.selection_bar
+    mz_ed = sel_bar.map_zone_editor
+
+    # 1) CLIP_ALL has no team/damage/nav_tags -> inline editor stays hidden
+    editor._set_selection(Selection.map_zone("mzone-clip"))
+    app.processEvents()
+    assert mz_ed.isHidden()
+
+    # 2) NAV_AVOID shows team + nav_tags input + quick-tag menu
+    editor._set_selection(Selection.map_zone(nav_pair[0].zone_id))
+    app.processEvents()
+    assert not mz_ed.isHidden()
+    assert not mz_ed.team_seg.isHidden()
+    assert mz_ed.damage_button.isHidden()
+    assert not mz_ed.nav_tags_edit.isHidden()
+    assert not mz_ed.nav_tags_menu_button.isHidden()
+    assert mz_ed.nav_tags_edit.text() == "tank"
+    assert mz_ed.nav_tag_actions["tank"].isChecked() is True
+
+    # Edit nav_tags via typing + editingFinished -> propagates to symmetric partner in 1 Undo step!
+    mz_ed.nav_tags_edit.setText("Tank, Flank")
+    mz_ed.nav_tags_edit.editingFinished.emit()
+    app.processEvents()
+    assert controller.map_zone(nav_pair[0].zone_id).nav_tags == "tank flank"
+    assert controller.map_zone(nav_pair[1].zone_id).nav_tags == "tank flank"
+
+    # Toggle quick-chip action "artillery" -> updates both partners cleanly
+    mz_ed.nav_tag_actions["artillery"].trigger()
+    app.processEvents()
+    assert controller.map_zone(nav_pair[0].zone_id).nav_tags == "tank flank artillery"
+    assert controller.map_zone(nav_pair[1].zone_id).nav_tags == "tank flank artillery"
+
+    # Switch team BE -> NF -> partner automatically swaps to BE in 1 Undo step!
+    mz_ed.team_buttons["NF"].click()
+    app.processEvents()
+    assert controller.map_zone(nav_pair[0].zone_id).team == "NF"
+    assert controller.map_zone(nav_pair[1].zone_id).team == "BE"
+
+    # Single Ctrl+Z reverts both zones' team swap cleanly
+    controller.undo()
+    assert controller.map_zone(nav_pair[0].zone_id).team == "BE"
+    assert controller.map_zone(nav_pair[1].zone_id).team == "NF"
+
+    # 3) TRIGGER_HURT shows team + damage cycle chip (no nav_tags), works in 3D too
+    vp = TerrainViewport3D(controller)
+    vp.set_symmetry_mode(SymmetryMode.POINT_180)
+    vp.set_tool(EditorTool.SELECT)
+    vp._set_selection_3d(Selection.map_zone("mzone-hurt"))
+    app.processEvents()
+    mz_ed_3d = vp.tool_options_bar.selection_bar.map_zone_editor
+    assert not mz_ed_3d.isHidden()
+    assert not mz_ed_3d.damage_button.isHidden()
+    assert mz_ed_3d.nav_tags_edit.isHidden()
+    mz_ed_3d.damage_button.click()
+    app.processEvents()
+    assert controller.map_zone("mzone-hurt").damage == 200
+
+    # 4) Inline Mirror quick-action mirrors solo hurt zone with team swap & damage preserved
+    controller.update_map_zone("mzone-hurt", team="BE")
+    m_res = controller.mirror_selections([Selection.map_zone("mzone-hurt")], symmetry_mode=SymmetryMode.POINT_180)
+    assert m_res.created == 1
+    hurts = [z for z in controller.state.map_zones if z.kind is MapZoneKind.TRIGGER_HURT]
+    assert len(hurts) == 2
+    assert sorted(z.team for z in hurts) == ["BE", "NF"]
+    assert all(z.damage == 200 for z in hurts)
+
+    vp.close()
+    editor.close()
+    app.processEvents()
+
+

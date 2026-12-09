@@ -43,6 +43,11 @@ from .geometry import (
     symmetric_yaw,
     transform_point,
 )
+from .map_zones import (
+    MapZoneSymmetryMetrics,
+    measure_map_zones_symmetry,
+    mirror_zone_team_for_mode,
+)
 from .measure import (
     format_symmetry_report,
     measure_symmetry,
@@ -60,6 +65,7 @@ from .types import (
 )
 
 __all__ = [
+    "MapZoneSymmetryMetrics",
     "SymmetryFixOptions",
     "SymmetryFixReport",
     "SymmetryFixResult",
@@ -75,8 +81,10 @@ __all__ = [
     "fix_symmetry",
     "format_symmetry_report",
     "is_self_symmetric_polyline",
+    "measure_map_zones_symmetry",
     "measure_symmetry",
     "mirror_route_connection",
+    "mirror_zone_team_for_mode",
     "project_to_axis",
     "resolve_symmetry_mode",
     "starter_symmetry_submode",

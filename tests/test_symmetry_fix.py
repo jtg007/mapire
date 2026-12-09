@@ -54,6 +54,7 @@ def _base_state(
     routes: tuple[Route, ...] = (),
     build_plots: tuple[BuildPlot, ...] = (),
     manual_props: tuple[ManualProp, ...] = (),
+    map_zones: tuple = (),
     sculpt_strokes: tuple[SculptStroke, ...] = (),
     walkability_overrides: tuple[tuple[float, float, bool], ...] = (),
 ) -> ProjectState:
@@ -69,6 +70,7 @@ def _base_state(
         routes=routes,
         build_plots=build_plots,
         manual_props=manual_props,
+        map_zones=map_zones,
         terrain_settings=TerrainSettings(
             style=style,
             terrain_height_hu=768.0,
@@ -916,4 +918,182 @@ def test_project_controller_fix_symmetry_computes_core_once(monkeypatch) -> None
     direct = FixSymmetry(SymmetryFixOptions(mode=SymmetryMode.POINT_180)).apply(state)
     assert core_calls == 2
     assert direct == ctrl.state
+
+
+def test_fix_symmetry_map_zones_point_180_mirror_x_mirror_y_and_team_swap() -> None:
+    from core import MapZone, MapZoneKind, rect_polygon
+
+    # 1) Unmatched team-bound BE zone + slightly off paired NAV_AVOID + accidental BE/BE pair + axis COMM_RESTRICT
+    z_solo = MapZone(
+        "mz-solo",
+        MapZoneKind.ENG_RESTRICT,
+        rect_polygon(-3200.0, 200.0, -2600.0, 600.0),
+        team="BE",
+    )
+    z_nav_a = MapZone(
+        "mz-nav-a",
+        MapZoneKind.NAV_AVOID,
+        rect_polygon(-1800.0, -400.0, -1400.0, -100.0),
+        team="BE",
+        nav_tags="tank flank",
+    )
+    z_nav_b = MapZone(
+        "mz-nav-b",
+        MapZoneKind.NAV_AVOID,
+        rect_polygon(1360.0, 80.0, 1760.0, 380.0),
+        team="NF",
+        nav_tags="tank flank",
+    )
+    # Accidental same-team pair on opposite sides (user forgot to swap NF side to NF)
+    z_wrong_a = MapZone(
+        "mz-wrong-a",
+        MapZoneKind.INFANTRY_RESTRICT,
+        rect_polygon(-2400.0, -1200.0, -2000.0, -900.0),
+        team="BE",
+    )
+    z_wrong_b = MapZone(
+        "mz-wrong-b",
+        MapZoneKind.INFANTRY_RESTRICT,
+        rect_polygon(2000.0, 900.0, 2400.0, 1200.0),
+        team="BE",
+    )
+    # Axis-centered ALL zone slightly offset from origin
+    z_center = MapZone(
+        "mz-center",
+        MapZoneKind.COMM_RESTRICT,
+        rect_polygon(-180.0, -100.0, 220.0, 100.0),
+        team="ALL",
+    )
+
+    state = _base_state(
+        be_base=Base(Faction.BE, -4000.0, 0.0),
+        nf_base=Base(Faction.NF, 4000.0, 0.0),
+        map_zones=(z_solo, z_nav_a, z_nav_b, z_wrong_a, z_wrong_b, z_center),
+    )
+
+    meas = measure_symmetry(state, SymmetryMode.POINT_180)
+    assert not meas.is_symmetric
+    assert meas.unmatched_map_zones == 1
+    assert meas.map_zone_attribute_mismatches == 1
+    assert meas.max_map_zone_error_hu > 1.0
+
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res.changed is True
+    assert res.terrain_invalidated is False  # map_zones live outside generation_inputs
+    assert res.after.is_symmetric is True
+    assert res.after.unmatched_map_zones == 0
+    assert res.after.map_zone_attribute_mismatches == 0
+    assert res.report.map_zones_mirrored == 1
+    assert res.report.map_zones_balanced >= 4
+    assert res.report.map_zones_snapped_axis == 1
+    assert "map zones" in format_symmetry_report(res.report)
+
+    # Exact count: 6 -> 7 (only z_solo got mirrored; z_center was snapped, NOT duplicated!)
+    assert len(res.state.map_zones) == 7
+    by_id = {z.zone_id: z for z in res.state.map_zones}
+    # Solo BE mirrored to NF
+    eng_zones = [z for z in res.state.map_zones if z.kind is MapZoneKind.ENG_RESTRICT]
+    assert sorted(z.team for z in eng_zones) == ["BE", "NF"]
+    # Accidental BE/BE pair repaired to BE on West & NF on East
+    assert by_id["mz-wrong-a"].team == "BE"
+    assert by_id["mz-wrong-b"].team == "NF"
+    # Center zone centered cleanly around (0, 0)
+    center_xs = [p.x for p in by_id["mz-center"].points]
+    assert sum(center_xs) / len(center_xs) == pytest.approx(0.0, abs=1e-4)
+
+    # Idempotent: running Fix Sym a second time is a no-op
+    res2 = fix_symmetry(res.state, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res2.changed is False
+    assert res2.after.is_symmetric is True
+
+    # Under MIRROR_Y with West/East bases, halves do NOT swap factions -> BE stays BE!
+    st_y = _base_state(
+        be_base=Base(Faction.BE, -4000.0, 0.0),
+        nf_base=Base(Faction.NF, 4000.0, 0.0),
+        map_zones=(
+            MapZone("mz-be-north", MapZoneKind.ENG_RESTRICT, rect_polygon(-3200.0, 800.0, -2600.0, 1200.0), team="BE"),
+        ),
+    )
+    res_y = fix_symmetry(st_y, SymmetryFixOptions(mode=SymmetryMode.MIRROR_Y))
+    assert res_y.changed is True
+    assert res_y.after.is_symmetric is True
+    assert len(res_y.state.map_zones) == 2
+    assert all(z.team == "BE" for z in res_y.state.map_zones)
+
+    # Explicit one-sided strategy MIRROR_BE_TO_NF discards NF-only zone and mirrors BE -> NF
+    st_one = _base_state(
+        be_base=Base(Faction.BE, -4000.0, 0.0),
+        nf_base=Base(Faction.NF, 4000.0, 0.0),
+        map_zones=(
+            MapZone("mz-be", MapZoneKind.TRIGGER_HURT, rect_polygon(-3000.0, 100.0, -2600.0, 500.0), team="BE", damage=200),
+            MapZone("mz-nf-junk", MapZoneKind.CLIP_ALL, rect_polygon(1200.0, -1800.0, 1600.0, -1400.0)),
+            MapZone("mz-axis-all", MapZoneKind.MINE_RESTRICT, rect_polygon(-100.0, -100.0, 120.0, 100.0), team="ALL"),
+        ),
+    )
+    res_one = fix_symmetry(
+        st_one,
+        SymmetryFixOptions(mode=SymmetryMode.MIRROR_X, strategy=SymmetryStrategy.MIRROR_BE_TO_NF),
+    )
+    assert res_one.changed is True
+    assert res_one.after.is_symmetric is True
+    assert not any(z.kind is MapZoneKind.CLIP_ALL for z in res_one.state.map_zones)
+    hurts = [z for z in res_one.state.map_zones if z.kind is MapZoneKind.TRIGGER_HURT]
+    assert sorted(z.team for z in hurts) == ["BE", "NF"]
+    assert all(z.damage == 200 for z in hurts)
+    assert len([z for z in res_one.state.map_zones if z.kind is MapZoneKind.MINE_RESTRICT]) == 1
+
+
+def test_fix_symmetry_map_zones_quad_xy_and_odd_center_polygon() -> None:
+    from core import MapZone, MapZoneKind, rect_polygon
+
+    # 4-way QUAD_XY: single NW BE zone -> 4 symmetric zones (2 BE West, 2 NF East), center ALL stays 1
+    state = _base_state(
+        be_base=Base(Faction.BE, -4000.0, 0.0),
+        nf_base=Base(Faction.NF, 4000.0, 0.0),
+        map_zones=(
+            MapZone("mz-nw-be", MapZoneKind.VEHICLE_REPAIR, rect_polygon(-2800.0, 900.0, -2400.0, 1300.0), team="BE"),
+            MapZone("mz-origin", MapZoneKind.COMM_RESTRICT, rect_polygon(-190.0, -110.0, 210.0, 90.0), team="ALL"),
+        ),
+    )
+    res = fix_symmetry(state, SymmetryFixOptions(mode=SymmetryMode.QUAD_XY))
+    assert res.changed is True
+    assert res.terrain_invalidated is False
+    assert res.after.is_symmetric is True
+    repairs = [z for z in res.state.map_zones if z.kind is MapZoneKind.VEHICLE_REPAIR]
+    assert len(repairs) == 4
+    west = [z for z in repairs if sum(p.x for p in z.points) < 0.0]
+    east = [z for z in repairs if sum(p.x for p in z.points) > 0.0]
+    assert len(west) == 2 and all(z.team == "BE" for z in west)
+    assert len(east) == 2 and all(z.team == "NF" for z in east)
+    assert len([z for z in res.state.map_zones if z.kind is MapZoneKind.COMM_RESTRICT]) == 1
+    # Idempotent under QUAD_XY
+    res2 = fix_symmetry(res.state, SymmetryFixOptions(mode=SymmetryMode.QUAD_XY))
+    assert res2.changed is False
+
+    # QUAD_XY with one-sided strategy MIRROR_BE_TO_NF also updates map_zones cleanly
+    res_one = fix_symmetry(
+        state,
+        SymmetryFixOptions(mode=SymmetryMode.QUAD_XY, strategy=SymmetryStrategy.MIRROR_BE_TO_NF),
+    )
+    assert res_one.changed is True
+    assert res_one.after.is_symmetric is True
+    assert res_one.report.map_zones_mirrored >= 2
+
+    # Odd 3-vertex polygon centered on origin under POINT_180 mirrors cleanly & stays symmetric
+    tri = MapZone(
+        "mz-tri",
+        MapZoneKind.CLIP_ALL,
+        (Point2D(-120.0, -80.0), Point2D(120.0, -80.0), Point2D(0.0, 160.0)),
+    )
+    st_tri = _base_state(
+        be_base=Base(Faction.BE, -4000.0, 0.0),
+        nf_base=Base(Faction.NF, 4000.0, 0.0),
+        map_zones=(tri,),
+    )
+    res_tri = fix_symmetry(st_tri, SymmetryFixOptions(mode=SymmetryMode.POINT_180))
+    assert res_tri.changed is True
+    assert res_tri.after.is_symmetric is True
+    assert len(res_tri.state.map_zones) == 2
+    assert fix_symmetry(res_tri.state, SymmetryFixOptions(mode=SymmetryMode.POINT_180)).changed is False
+
 

@@ -610,6 +610,7 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *VMF6_UI_VIEW_MODULES,
         *VMF6_CORE_MODULES,
         *VMF6_SOURCE_MODULES,
+        "core/symmetry/map_zones.py",
         "ui/editor_session.py",
         "ui/vmf_editing_service.py",
         "ui/vmf_empires_service.py",
