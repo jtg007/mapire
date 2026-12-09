@@ -33,9 +33,10 @@ Mapire is actively developed and shipped for **both Windows and Linux** (not mac
   - *Freshness*: if graph results look stale vs. `git rev-parse HEAD`, refresh first (`graphify update .`).
 - **Separate structure from behavior**: Never mix structural refactoring (dead-code removal, layer decoupling, module splits) with behavioral changes (bug fixes, VMF/CLI output changes, concurrency rewrites) in the same Git stage or commit. *(Note: the 7-stage audit roadmap in `AUDIT_REPORT.md`, Stages 1–7c, is fully completed — do not restart completed audit stages; preserve all boundary and line-count ratchets in `tests/test_core_boundaries.py`.)*
 - **Domain-named tests**: Name new test files after their domain (e.g. `test_props.py`, `test_skybox_3d.py`), not after historical waves (`wave1`/`wave2`).
-- **Standard test & graph verification**:
-  - Full suite (aligned with CI BLAS caps and `-n 4` to avoid offscreen Qt / thread contention): `QT_QPA_PLATFORM=offscreen OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 .venv/bin/python -m pytest -n 4 -q`
-  - Fast boundary/smoke gate for structural or packaging work: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/test_core_boundaries.py tests/test_offline_invariants.py -q`, `python -m tools.release_smoke`, and `QT_QPA_PLATFORM=offscreen .venv/bin/python -m ui --smoke-check`.
+- **Standard 2-stage test & graph verification**:
+  - **Stage 1 — Fast intermediate gate** (for iterative development without waiting on all 1,900+ tests): `.venv/bin/python -m tools.fast_check` (uses `git diff` + `graphify-out/graph.json` to always run `tests/test_core_boundaries.py` plus all directly and indirectly affected tests with `pytest -n 4` in seconds; supports `--dry-run`, `--base <ref>`, and explicit file paths).
+  - **Stage 2 — Full completion gate** (required before final completion / release): `.venv/bin/python -m tools.fast_check --full` — runs the full suite (`QT_QPA_PLATFORM=offscreen OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 .venv/bin/python -m pytest -n 4 -q`), `python -m tools.release_smoke`, and `QT_QPA_PLATFORM=offscreen .venv/bin/python -m ui --smoke-check`.
+  - Targeted boundary/smoke checks remain directly runnable: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/test_core_boundaries.py tests/test_offline_invariants.py -q`, `python -m tools.release_smoke`, and `QT_QPA_PLATFORM=offscreen .venv/bin/python -m ui --smoke-check`.
   - Update the graph before concluding work: `graphify update .` after code changes (pass `--force` if code was intentionally deleted; AST-only, no API cost) or `/graphify . --update` after substantial documentation changes.
 
 ## Hard Source Engine Rules
