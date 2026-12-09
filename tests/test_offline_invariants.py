@@ -390,7 +390,7 @@ def test_non_destructive_vmf_overlay_combined_invariant(tmp_path: Path) -> None:
     assert hashlib.sha256(src_vmf.read_bytes()).hexdigest() == orig_sha
     assert rep1.displacements_edited_count == 2
     assert rep1.block_volumes_added_count == 2
-    assert rep1.moved_count == 1
+    assert rep1.moved_count == 3  # 1 manually moved prop_static + 2 base entities auto-regrounded on sculpt (VMF 3a)
     assert rep1.kv_edited_count == 1
     assert rep1.added_count == 1
     assert VISGROUP_MAPIRE_EDITS in rep1.visgroups_written

@@ -786,33 +786,24 @@ class VmfOverlaySceneBackend:
         radius_hu: float,
         strength: float,
         target_z: float | None = None,
+        falloff: str = "soft",
     ) -> bool:
         """Fast in-place displacement brush dab for 60 FPS live 3D sculpting (does not push undo)."""
         if not self._disp_engine.has_displacements:
             return False
         changed = self._disp_engine.apply_brush(
-            mode,
-            x,
-            y,
-            radius_hu=radius_hu,
-            strength=strength,
-            target_z=target_z,
+            mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
         )
         if changed:
             self._live_disp_revision += 1
         return changed
 
-    def commit_displacement_preview(self) -> bool:
-        """Commit live displacement edits to ``OverlayHistory``, rebuild BVH/heightfield & zones."""
-        deltas = self._disp_engine.to_overlay_deltas()
-        if deltas == self.overlay.displacement_deltas:
-            return False
-        nxt = self.overlay.with_displacement_deltas(deltas)
-        self._history.push(nxt)
-        self._applied_disp_deltas = deltas
-        self._rebuild_surface_from_displacements()
-        self._compile_overlay(nxt)
-        return True
+    def commit_displacement_preview(self, *, reground_objects: bool = True) -> bool:
+        """Commit live displacement edits (+ optional auto-reground) in one atomic Undo step."""
+        from .vmf_reground import commit_displacement_preview_with_reground
+
+        committed, _res = commit_displacement_preview_with_reground(self, reground_objects=reground_objects)
+        return committed
 
     def cancel_displacement_preview(self) -> None:
         """Discard uncommitted live displacement drag dabs and restore last committed deltas."""
@@ -827,20 +818,17 @@ class VmfOverlaySceneBackend:
         radius_hu: float,
         strength: float,
         target_z: float | None = None,
+        falloff: str = "soft",
+        reground_objects: bool = True,
     ) -> bool:
-        """Apply a full displacement sculpt/alpha/plateau/build-plot stroke as one atomic Undo step."""
+        """Apply a full displacement sculpt/alpha/ramp/cliff/roughen stroke as one atomic Undo step."""
         if not self._disp_engine.has_displacements or not points:
             return False
-        changed = self._disp_engine.apply_stroke_points(
-            mode,
-            points,
-            radius_hu=radius_hu,
-            strength=strength,
-            target_z=target_z,
-        )
-        if not changed:
+        if not self._disp_engine.apply_stroke_points(
+            mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
+        ):
             return False
-        return self.commit_displacement_preview()
+        return self.commit_displacement_preview(reground_objects=reground_objects)
 
     def clear_displacement_deltas(self) -> bool:
         """Revert all non-destructive displacement sculpt/alpha deltas back to base VMF."""
@@ -879,6 +867,7 @@ class VmfOverlaySceneBackend:
         width_hu: float = 512.0,
         add_decal: bool = True,
         paint_blend_alpha: bool = True,
+        overlay_material: str = "",
     ) -> VmfOverlayRoute:
         """Record a non-destructive route polyline (optionally painting blend alpha) as one Undo step."""
         doc = self.overlay
@@ -888,6 +877,7 @@ class VmfOverlaySceneBackend:
             width_hu=float(width_hu),
             add_decal=bool(add_decal),
             paint_blend_alpha=bool(paint_blend_alpha),
+            overlay_material=str(overlay_material or ""),
         )
         new_doc = doc.with_route(route)
         if paint_blend_alpha and self._disp_engine.has_displacements:

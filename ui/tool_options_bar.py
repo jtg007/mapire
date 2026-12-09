@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QPushButton,
     QSizePolicy,
     QToolButton,
@@ -41,6 +42,7 @@ from core import (
     default_structure_dimensions,
     map_zone_spec,
 )
+from core.scene import has_displacement_alpha_deltas
 from source.prop_catalog import variant_slot_count
 
 from .branding import BE_BLUE
@@ -69,8 +71,10 @@ class MapToolOptionsBar(QFrame):
     """Docked studio contextual strip for active tool parameters and selected-object actions."""
 
     sculpt_changed = Signal()
+    auto_reground_toggled = Signal(bool)
     clear_sculpts_requested = Signal()
     texture_paint_changed = Signal()
+    auto_slope_blend_requested = Signal()
     clear_paint_requested = Signal()
     walkability_options_changed = Signal()
     walkability_auto_toggled = Signal(bool)
@@ -336,12 +340,25 @@ class MapToolOptionsBar(QFrame):
             self.sculpt_falloff_buttons[falloff] = fbtn
         self.sculpt_falloff_buttons[SculptFalloff.SOFT].setChecked(True)
 
+        self.reground_props_button = QToolButton(self.sculpt_container)
+        self.reground_props_button.setObjectName("toolOptionChip")
+        self.reground_props_button.setFixedHeight(26)
+        self.reground_props_button.setText("Re-ground")
+        self.reground_props_button.setCheckable(True)
+        self.reground_props_button.setChecked(True)
+        self.reground_props_button.setToolTip(
+            "Automatically re-ground VMF props & entities inside sculpted terrain areas (preserves Z-offset, 1-Undo)."
+        )
+        self.reground_props_button.toggled.connect(self.auto_reground_toggled.emit)
+        self.reground_props_button.setVisible(False)
+
         self.clear_sculpts_button = self._make_reset_btn(self.sculpt_container, "Remove all manual sculpt strokes.")
         self.clear_sculpts_button.clicked.connect(self.clear_sculpts_requested)
 
         for w in (
             seg, bar_divider(self.sculpt_container), self.radius_slider, self.strength_slider,
-            self._falloff_divider, self._falloff_seg, bar_divider(self.sculpt_container), self.clear_sculpts_button,
+            self._falloff_divider, self._falloff_seg, self.reground_props_button,
+            bar_divider(self.sculpt_container), self.clear_sculpts_button,
         ):
             layout.addWidget(w)
 
@@ -385,13 +402,25 @@ class MapToolOptionsBar(QFrame):
         )
         self.paint_strength_slider.valueChanged.connect(self._on_texture_paint_option_changed)
 
+        self.auto_slope_blend_button = QPushButton("Auto-Slope", self.texture_paint_container)
+        self.auto_slope_blend_button.setObjectName("toolOptionAction")
+        self.auto_slope_blend_button.setFixedHeight(26)
+        self.auto_slope_blend_button.setToolTip(
+            "Automatically paint VMF displacement blend alpha from surface slope (1 Undo step)."
+        )
+        self.auto_slope_blend_button.clicked.connect(self.auto_slope_blend_requested)
+        self.auto_slope_blend_button.setVisible(False)
+
         self.clear_paint_button = self._make_reset_btn(
             self.texture_paint_container,
             "Remove all manual texture paint strokes (1 Undo step).",
         )
         self.clear_paint_button.clicked.connect(self.clear_paint_requested)
 
-        for w in (seg, bar_divider(self.texture_paint_container), self.paint_radius_slider, self.paint_strength_slider, bar_divider(self.texture_paint_container), self.clear_paint_button):
+        for w in (
+            seg, bar_divider(self.texture_paint_container), self.paint_radius_slider, self.paint_strength_slider,
+            self.auto_slope_blend_button, bar_divider(self.texture_paint_container), self.clear_paint_button,
+        ):
             layout.addWidget(w)
 
     def _build_plot_section(self) -> None:
@@ -732,6 +761,17 @@ class MapToolOptionsBar(QFrame):
         self.walkability_damage_button.clicked.connect(self._cycle_walkability_zone_damage)
         self.walkability_damage_button.setVisible(False)
 
+        self.walkability_nav_tags_edit = QLineEdit(self.walkability_container)
+        self.walkability_nav_tags_edit.setObjectName("toolOptionInput")
+        self.walkability_nav_tags_edit.setFixedHeight(24)
+        self.walkability_nav_tags_edit.setFixedWidth(116)
+        self.walkability_nav_tags_edit.setPlaceholderText("nav tags…")
+        self.walkability_nav_tags_edit.setToolTip(
+            "Optional space-separated Source 'tags' keyvalue for func_nav_avoid / func_nav_prefer (e.g. tank flank)."
+        )
+        self.walkability_nav_tags_edit.textChanged.connect(lambda _t="": self.walkability_options_changed.emit())
+        self.walkability_nav_tags_edit.setVisible(False)
+
         self.walkability_cliff_button = QToolButton(self.walkability_container)
         self.walkability_cliff_button.setObjectName("toolOptionChip")
         self.walkability_cliff_button.setFixedHeight(26)
@@ -792,6 +832,7 @@ class MapToolOptionsBar(QFrame):
             self.walkability_radius_slider,
             self.walkability_team_button,
             self.walkability_damage_button,
+            self.walkability_nav_tags_edit,
             self.walkability_cliff_button,
             self.finish_map_zone_button,
             self.walkability_auto_button,
@@ -956,6 +997,15 @@ class MapToolOptionsBar(QFrame):
             self.sculpt_changed.emit()
 
     @property
+    def reground_props_on_sculpt(self) -> bool:
+        return bool(self.reground_props_button.isChecked())
+
+    def set_reground_props_checked(self, enabled: bool) -> None:
+        was = self.reground_props_button.blockSignals(True)
+        self.reground_props_button.setChecked(bool(enabled))
+        self.reground_props_button.blockSignals(was)
+
+    @property
     def vmf_sculpt_mode(self) -> str:
         if self._vmf_alpha_mode is not None:
             return self._vmf_alpha_mode
@@ -965,12 +1015,15 @@ class MapToolOptionsBar(QFrame):
             SculptKind.FLATTEN: "flatten",
             SculptKind.SMOOTH: "smooth",
             SculptKind.PLATEAU: "plateau",
+            SculptKind.RAMP: "ramp",
+            SculptKind.ROUGHEN: "roughen",
+            SculptKind.CLIFF: "cliff",
         }.get(self._sculpt_kind, "raise")
 
     @property
     def vmf_sculpt_strength(self) -> float:
         mode = self.vmf_sculpt_mode
-        if mode in ("flatten", "smooth", "alpha_raise", "alpha_lower"):
+        if mode in ("flatten", "smooth", "ramp", "alpha_raise", "alpha_lower", "alpha_reset"):
             return float(self.strength_slider.value() * 5.0)
         return float(self.strength_slider.value() * 12.0)
 
@@ -978,22 +1031,52 @@ class MapToolOptionsBar(QFrame):
         self._vmf_mode = bool(enabled)
         self.alpha_raise_button.setVisible(self._vmf_mode)
         self.alpha_lower_button.setVisible(self._vmf_mode)
-        self._falloff_divider.setVisible(not self._vmf_mode)
-        self._falloff_seg.setVisible(not self._vmf_mode)
+        self._falloff_divider.setVisible(True)
+        self._falloff_seg.setVisible(True)
+        self.reground_props_button.setVisible(self._vmf_mode)
+        self.auto_slope_blend_button.setVisible(self._vmf_mode)
         self.plot_faction_combo.setVisible(not self._vmf_mode)
         self.propose_plots_button.setVisible(not self._vmf_mode)
         self._plot_divider.setVisible(not self._vmf_mode)
-        for proc_only in (SculptKind.RAMP, SculptKind.ROUGHEN, SculptKind.CLIFF):
-            btn = self.sculpt_buttons.get(proc_only)
+        for kind in (SculptKind.RAMP, SculptKind.ROUGHEN, SculptKind.CLIFF):
+            btn = self.sculpt_buttons.get(kind)
             if btn is not None:
-                btn.setVisible(not self._vmf_mode)
-        if self._vmf_mode and self._sculpt_kind in (SculptKind.RAMP, SculptKind.ROUGHEN, SculptKind.CLIFF):
-            self._sculpt_kind = SculptKind.RAISE
-            if self._vmf_alpha_mode is None:
-                self.sculpt_buttons[SculptKind.RAISE].setChecked(True)
+                btn.setVisible(True)
         if not self._vmf_mode and self._vmf_alpha_mode is not None:
             self._vmf_alpha_mode = None
             self.sculpt_buttons[self._sculpt_kind].setChecked(True)
+        # Adapt Texture Paint buttons for VMF displacement blend alpha vs procedural splat painting
+        dirt_btn = self.texture_paint_buttons.get(TexturePaintMode.DIRT_GRAVEL)
+        if dirt_btn is not None:
+            dirt_btn.setVisible(not self._vmf_mode)
+        if self._vmf_mode:
+            if self._texture_paint_mode is TexturePaintMode.DIRT_GRAVEL:
+                self._texture_paint_mode = TexturePaintMode.CLIFF_ROCK
+                self.texture_paint_buttons[TexturePaintMode.CLIFF_ROCK].setChecked(True)
+            for pmode, title, tip in (
+                (TexturePaintMode.CLIFF_ROCK, "Blend + (L2)", "Paint VMF displacement blend alpha toward layer 2."),
+                (TexturePaintMode.GRASS_FLOOR, "Blend − (L1)", "Paint VMF displacement blend alpha back toward layer 1."),
+                (TexturePaintMode.ERASE_PAINT, "Reset Alpha", "Restore original base VMF displacement blend alpha."),
+            ):
+                pbtn = self.texture_paint_buttons.get(pmode)
+                if pbtn is not None:
+                    pbtn.setText(title)
+                    pbtn.setToolTip(tip)
+        else:
+            self._active_paint_label_key = None
+            style = getattr(self, "_active_terrain_style", None)
+            if style is not None:
+                self.set_terrain_style(style, None)
+            else:
+                for pmode, title in (
+                    (TexturePaintMode.CLIFF_ROCK, "Cliff / Rock"),
+                    (TexturePaintMode.GRASS_FLOOR, "Grass / Floor"),
+                    (TexturePaintMode.DIRT_GRAVEL, "Dirt / Gravel"),
+                    (TexturePaintMode.ERASE_PAINT, "Erase Paint"),
+                ):
+                    pbtn = self.texture_paint_buttons.get(pmode)
+                    if pbtn is not None:
+                        pbtn.setText(title)
         self.walkability_buttons["toggle"].setVisible(not self._vmf_mode)
         self.walkability_auto_button.setVisible(not self._vmf_mode)
         self.walkability_full_height_button.setVisible(self._vmf_mode)
@@ -1276,6 +1359,10 @@ class MapToolOptionsBar(QFrame):
         return int(self._walkability_zone_damage)
 
     @property
+    def walkability_nav_tags(self) -> str:
+        return self.walkability_nav_tags_edit.text().strip()
+
+    @property
     def walkability_raise_cliff(self) -> bool:
         return bool(
             (not self._vmf_mode)
@@ -1316,6 +1403,9 @@ class MapToolOptionsBar(QFrame):
         self.walkability_radius_slider.setVisible(show_radius)
         self.walkability_team_button.setVisible(adding and spec.supports_team)
         self.walkability_damage_button.setVisible(adding and kind is MapZoneKind.TRIGGER_HURT)
+        self.walkability_nav_tags_edit.setVisible(
+            adding and kind in (MapZoneKind.NAV_AVOID, MapZoneKind.NAV_PREFER)
+        )
         self.walkability_cliff_button.setVisible(adding and allow_brush and self.walkability_draw_shape == "brush")
         self.finish_map_zone_button.setVisible(adding and self.walkability_draw_shape == "polygon" and map_zone_drawing)
         self._refresh_walkability_chip_labels()
@@ -1467,6 +1557,7 @@ class MapToolOptionsBar(QFrame):
 
         self._sculpt_kind = other._sculpt_kind
         self.set_sculpt_falloff(other._sculpt_falloff, emit=False)
+        self.set_reground_props_checked(other.reground_props_button.isChecked())
         self._vmf_alpha_mode = other._vmf_alpha_mode
         if self._vmf_alpha_mode == "alpha_raise":
             self.alpha_raise_button.setChecked(True)
@@ -1530,6 +1621,9 @@ class MapToolOptionsBar(QFrame):
         self.walkability_full_height_button.setChecked(fh_checked)
         self.walkability_full_height_button.setText("Full Height" if fh_checked else "Roof → Sky")
         self.walkability_full_height_button.blockSignals(fh_blocked)
+        nt_blocked = self.walkability_nav_tags_edit.blockSignals(True)
+        self.walkability_nav_tags_edit.setText(other.walkability_nav_tags_edit.text())
+        self.walkability_nav_tags_edit.blockSignals(nt_blocked)
         blocked = self.walkability_radius_slider.blockSignals(True)
         self.walkability_radius_slider.setValue(other.walkability_radius_slider.value())
         self.walkability_radius_slider.blockSignals(blocked)
@@ -1610,7 +1704,7 @@ class MapToolOptionsBar(QFrame):
         starter_building_boxes: dict[str, object] | None = None,
     ) -> None:
         show_sculpt = tool is EditorTool.SCULPT
-        show_paint = (not self._vmf_mode) and (tool is EditorTool.TEXTURE_PAINT)
+        show_paint = tool is EditorTool.TEXTURE_PAINT
         show_walkability = tool is EditorTool.WALKABILITY_ZONE
         show_plot = tool is EditorTool.BUILD_PLOT
         show_prop = (not self._vmf_mode) and (tool is EditorTool.PROP or (tool is EditorTool.SELECT and prop_selected))
@@ -1644,9 +1738,14 @@ class MapToolOptionsBar(QFrame):
         if controller is not None:
             self.route_track_options.bind_controller(controller)
             self.base_starter_options.bind_controller(controller)
-            self.clear_paint_button.setEnabled(
-                bool(controller.state.textures is not None and controller.state.textures.paint_strokes)
-            )
+            if self._vmf_mode and vmf_backend is not None:
+                self.clear_paint_button.setEnabled(
+                    has_displacement_alpha_deltas(getattr(vmf_backend, "overlay", None))
+                )
+            else:
+                self.clear_paint_button.setEnabled(
+                    bool(controller.state.textures is not None and controller.state.textures.paint_strokes)
+                )
             self.selection_bar.sync_selection(
                 tool,
                 controller,

@@ -484,11 +484,13 @@ def test_sculpt_falloff_presets_ui_sync_and_stroke_propagation_2d_and_3d(app: QA
         assert bar2d.sculpt_falloff is SculptFalloff.LINEAR
         assert bar2d.sculpt_falloff_buttons[SculptFalloff.LINEAR].isChecked()
 
-        # VMF mode hides procedural falloff presets
+        # VMF 3b: VMF mode keeps SculptFalloff presets visible and exposes the auto-reground toggle
         bar2d.set_vmf_mode(True)
-        assert bar2d._falloff_seg.isHidden()
+        assert not bar2d._falloff_seg.isHidden()
+        assert not bar2d.reground_props_button.isHidden()
         bar2d.set_vmf_mode(False)
         assert not bar2d._falloff_seg.isHidden()
+        assert bar2d.reground_props_button.isHidden()
     finally:
         win._confirm_discard_if_dirty = lambda: True
         win.close()

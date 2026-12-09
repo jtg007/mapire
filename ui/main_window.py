@@ -1060,9 +1060,9 @@ class MainWindow(QMainWindow):
         self._vmf_presenter.on_place_2d(x, y)
 
     def _on_vmf_sculpt_dab_3d(
-        self, mode: str, x: float, y: float, radius_hu: float, strength: float, target_z: float | None
+        self, mode: str, x: float, y: float, radius_hu: float, strength: float, target_z: float | None, falloff: str = "soft"
     ) -> None:
-        self._vmf_presenter.on_sculpt_dab_3d(mode, x, y, radius_hu, strength, target_z)
+        self._vmf_presenter.on_sculpt_dab_3d(mode, x, y, radius_hu, strength, target_z, falloff)
 
     def _on_vmf_sculpt_committed_3d(self) -> None:
         self._vmf_presenter.on_sculpt_committed_3d()
@@ -1074,8 +1074,9 @@ class MainWindow(QMainWindow):
         radius_hu: float,
         strength: float,
         target_z: float | None,
+        falloff: str = "soft",
     ) -> None:
-        self._vmf_presenter.on_sculpt_stroke_2d(mode, points, radius_hu, strength, target_z)
+        self._vmf_presenter.on_sculpt_stroke_2d(mode, points, radius_hu, strength, target_z, falloff)
 
     def _on_vmf_clear_sculpts(self) -> None:
         self._vmf_presenter.on_clear_sculpts()

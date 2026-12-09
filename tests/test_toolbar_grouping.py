@@ -387,12 +387,12 @@ def test_vmf_overlay_and_simple_mode_gating_block_invalid_submodes(app: QApplica
         assert act.allowed_tools is not None
         assert EditorTool.CURVE_ROUTE not in act.allowed_tools
         assert EditorTool.STRUCTURE not in act.allowed_tools
-        assert EditorTool.TEXTURE_PAINT not in act.allowed_tools
+        assert EditorTool.TEXTURE_PAINT in act.allowed_tools  # VMF 3b unlocks Paint Tex on displacement VMFs
 
         rail = win.tool_rail
         bases_drawer = rail.submode_drawers[ToolGroupId.BASES_BUILDINGS]
         routes_drawer = rail.submode_drawers[ToolGroupId.ROUTES]
-        assert rail.group_buttons[ToolGroupId.PAINT_TEX].isEnabled() is False
+        assert rail.group_buttons[ToolGroupId.PAINT_TEX].isEnabled() is True
         assert rail.group_buttons[ToolGroupId.SCULPT].isEnabled() is True
         assert rail.group_buttons[ToolGroupId.ROUTES].isEnabled() is True
         assert rail.group_buttons[ToolGroupId.BASES_BUILDINGS].isEnabled() is True
@@ -418,14 +418,14 @@ def test_vmf_overlay_and_simple_mode_gating_block_invalid_submodes(app: QApplica
 
         win.map_editor.tool_actions[EditorTool.CURVE_ROUTE].trigger()
         win.map_editor.tool_actions[EditorTool.STRUCTURE].trigger()
-        win.map_editor.tool_actions[EditorTool.TEXTURE_PAINT].trigger()
         app.processEvents()
         assert win.map_editor.current_tool is EditorTool.BE_BASE
 
         win.set_expert_mode(True)
         app.processEvents()
-        assert rail.group_buttons[ToolGroupId.PAINT_TEX].isEnabled() is False
+        assert rail.group_buttons[ToolGroupId.PAINT_TEX].isEnabled() is True
         assert not bases_drawer.submode_buttons["structures"].isEnabled()
+        assert not routes_drawer.submode_buttons["curve_route"].isEnabled()
         win.set_expert_mode(False)
         app.processEvents()
 

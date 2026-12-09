@@ -22,11 +22,13 @@ from core.scene import (
     VmfOverlayDocument,
     VmfOverlayRoute,
     VmfOverlaySceneBackend,
+    VmfRegroundResult,
     VmfWorldOverrides,
     align_to_surface_normal_batch,
     apply_prop_optimization_plan,
     apply_rockcliff_skin_fix,
     apply_world_overrides,
+    commit_displacement_preview_with_reground,
     default_entity_metadata_catalog,
     default_sidecar_path,
     delete_objects,
@@ -76,6 +78,7 @@ class SceneController:
         self._sidecar_path: Path | None = None
         self._last_export_report = None
         self._active_leak_pointfile: VmfLeakPointfile | None = None
+        self._last_reground_result: VmfRegroundResult = VmfRegroundResult()
         self._listeners: list[SceneListener] = []
 
     @property
@@ -148,6 +151,15 @@ class SceneController:
     @property
     def active_leak_pointfile(self) -> VmfLeakPointfile | None:
         return self._active_leak_pointfile
+
+    @property
+    def last_reground_result(self) -> VmfRegroundResult:
+        return self._last_reground_result
+
+    def notify_vmf_overlay_mutated(self) -> None:
+        """Prune stale selections and broadcast a VMF overlay mutation to listeners."""
+        self._prune_selection()
+        self._notify_overlay_mutated()
 
     def set_active_leak_pointfile(self, pointfile: VmfLeakPointfile | None) -> None:
         self._active_leak_pointfile = pointfile
@@ -641,22 +653,21 @@ class SceneController:
         radius_hu: float,
         strength: float,
         target_z: float | None = None,
+        falloff: str = "soft",
     ) -> bool:
         if self._vmf_backend is None:
             return False
         return self._vmf_backend.preview_displacement_brush(
-            mode,
-            x,
-            y,
-            radius_hu=radius_hu,
-            strength=strength,
-            target_z=target_z,
+            mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
         )
 
-    def commit_vmf_displacement_preview(self) -> bool:
+    def commit_vmf_displacement_preview(self, *, reground_objects: bool = True) -> bool:
         if self._vmf_backend is None:
             return False
-        ok = self._vmf_backend.commit_displacement_preview()
+        ok, res = commit_displacement_preview_with_reground(
+            self._vmf_backend, reground_objects=reground_objects
+        )
+        self._last_reground_result = res
         if ok:
             self._notify_overlay_mutated()
         return ok
@@ -673,19 +684,16 @@ class SceneController:
         radius_hu: float,
         strength: float,
         target_z: float | None = None,
+        falloff: str = "soft",
+        reground_objects: bool = True,
     ) -> bool:
         if self._vmf_backend is None:
             return False
-        ok = self._vmf_backend.apply_displacement_stroke(
-            mode,
-            points,
-            radius_hu=radius_hu,
-            strength=strength,
-            target_z=target_z,
-        )
-        if ok:
-            self._notify_overlay_mutated()
-        return ok
+        if not self._vmf_backend.displacement_engine.apply_stroke_points(
+            mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
+        ):
+            return False
+        return self.commit_vmf_displacement_preview(reground_objects=reground_objects)
 
     def clear_vmf_displacement_deltas(self) -> bool:
         if self._vmf_backend is None:

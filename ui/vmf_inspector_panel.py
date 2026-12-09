@@ -47,6 +47,7 @@ from .vmf_atmosphere_panel import VmfAtmospherePanel
 from .vmf_batch_edit_bar import VmfBatchEditBar
 from .vmf_fgd_kv_editor import VmfFgdKvEditor
 from .vmf_outliner_panel import VmfOutlinerPanel
+from .vmf_zone_inspector import VmfZoneInspectorWidget
 
 _INSPECTION_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("playerclip", "Player Clip (toolsplayerclip)"),
@@ -104,6 +105,7 @@ class VmfInspectorPanel(QWidget):
     zone_upserted = Signal(object)                                # ProceduralZone
     zone_delete_requested = Signal(str)                           # zone_id
     clear_sculpts_requested = Signal()                            # revert displacement deltas
+    auto_reground_toggled = Signal(bool)                          # toggle auto prop/entity re-grounding on sculpt
 
     # Atmosphere, Pre-Compile Audit & 3D Leak Viewer signals (VMF 2)
     world_overrides_applied = Signal(object)                      # VmfWorldOverrides
@@ -174,13 +176,24 @@ class VmfInspectorPanel(QWidget):
         self.close_btn.clicked.connect(self.close_vmf_requested.emit)
         header_layout.addWidget(self.close_btn)
 
+        sculpt_row = QHBoxLayout()
+        sculpt_row.setContentsMargins(0, 0, 0, 0)
+        sculpt_row.setSpacing(6)
+        self.auto_reground_cb = QCheckBox("Re-ground props && entities", header_box)
+        self.auto_reground_cb.setChecked(True)
+        self.auto_reground_cb.setToolTip(
+            "Automatically re-ground VMF props & entities in sculpted areas (preserves Z-offset, 1-Undo)."
+        )
+        self.auto_reground_cb.toggled.connect(self.auto_reground_toggled.emit)
         self.clear_sculpts_btn = QPushButton("Reset Terrain Sculpt", header_box)
         self.clear_sculpts_btn.setToolTip(
             "Revert all non-destructive displacement sculpt & blend-alpha edits back to base VMF."
         )
         self.clear_sculpts_btn.clicked.connect(self.clear_sculpts_requested.emit)
         self.clear_sculpts_btn.setEnabled(False)
-        header_layout.addWidget(self.clear_sculpts_btn)
+        sculpt_row.addWidget(self.auto_reground_cb, 1)
+        sculpt_row.addWidget(self.clear_sculpts_btn)
+        header_layout.addLayout(sculpt_row)
 
         diag_row = QHBoxLayout()
         diag_row.setContentsMargins(0, 0, 0, 0)
@@ -342,6 +355,14 @@ class VmfInspectorPanel(QWidget):
         alpha_row.addWidget(self.auto_slope_apply_btn, 1)
         alpha_layout.addLayout(alpha_row)
         root.addWidget(alpha_box)
+
+        # 6b) Map Zones & Overlay Routes Post-Editor (VMF 3c)
+        zr_hint = QLabel("Z-bounds · corners · nav_tags", self)
+        zr_hint.setObjectName("hintLabel")
+        zr_box, zr_layout = inspector_section(self, "MAP ZONES & ROUTES", zr_hint)
+        self.zone_route_inspector = VmfZoneInspectorWidget(zr_box)
+        zr_layout.addWidget(self.zone_route_inspector)
+        root.addWidget(zr_box)
 
         # 7) Procedural Polygon Zones
         zone_hint = QLabel("Live 3D mesh", self)
@@ -702,6 +723,7 @@ class VmfInspectorPanel(QWidget):
             self.zones_list.clear()
             self.outliner_panel.set_scene(None)
             self.atmosphere_panel.set_atmosphere(None)
+            self.zone_route_inspector.set_scene(None)
             self.set_leak_pointfile(None)
             self.set_selected_objects(None, ())
             self._set_zone_controls_enabled(False)
@@ -766,8 +788,9 @@ class VmfInspectorPanel(QWidget):
             f"Tris: {st.triangles:,} · Load: {st.load_time_ms:.0f} ms"
         )
 
-        # Refresh Atmosphere & Outliner + Overlay Diff / Trash
+        # Refresh Atmosphere, Zone/Route Inspector & Outliner + Overlay Diff / Trash
         self.atmosphere_panel.set_atmosphere(resolve_vmf_atmosphere(backend))
+        self.zone_route_inspector.set_scene(backend)
         sel_tuple = tuple(selected_objects) if selected_objects else ((selected_object,) if selected_object is not None else ())
         self.outliner_panel.set_scene(backend, selected_ids=tuple(o.object_id for o in sel_tuple))
         self.set_selected_objects(selected_object, sel_tuple)

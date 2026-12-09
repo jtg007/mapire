@@ -770,7 +770,12 @@ class EditorSession:
             EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE, EditorTool.PROP, EditorTool.WALKABILITY_ZONE,
         }
         if caps.supports_displacement_deltas:
-            return frozenset(entity_tools | {EditorTool.BUILD_PLOT, EditorTool.SCULPT})
+            vmf_be = self._scene_controller.vmf_backend
+            has_disps = vmf_be is None or vmf_be.displacement_engine.has_displacements
+            disp_tools = {EditorTool.BUILD_PLOT, EditorTool.SCULPT}
+            if has_disps:
+                disp_tools.add(EditorTool.TEXTURE_PAINT)
+            return frozenset(entity_tools | disp_tools)
         if caps.supports_entity_kv_edit:
             return frozenset(entity_tools)
         return frozenset(base_tools)

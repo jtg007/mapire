@@ -27,13 +27,26 @@ from core.scene import (
     VmfOutlinerItem,
     VmfOverlayDiffEntry,
     VmfOverlayRoute,
+    VmfRegroundResult,
     VmfWorldOverrides,
     build_safe_farz_override,
     build_sync_sky_camera_fog_override,
+    clear_displacement_alpha_deltas,
     compute_vmf_overlay_diff,
+    delete_block_volume,
+    delete_block_volume_vertex,
+    delete_overlay_route,
+    delete_overlay_route_waypoint,
+    insert_block_volume_vertex,
+    insert_overlay_route_waypoint,
+    move_block_volume_vertex,
+    move_overlay_route_waypoint,
+    preview_displacement_stroke_on_backend,
     query_vmf_entities,
     resolve_vmf_atmosphere,
     select_matching_object_ids,
+    update_block_volume,
+    update_overlay_route,
 )
 from core.skybox_settings import SkyboxSettings
 from source.export_and_compile_service import (
@@ -74,6 +87,7 @@ class VmfEditingService:
         self._vmf_io = vmf_io_service
         self._export_svc = export_service
         self._placeable_catalog_cache: tuple[PlaceableCatalogEntry, ...] | None = None
+        self._auto_reground_on_sculpt: bool = True
 
     # ------------------------------------------------------------------ Properties
 
@@ -92,6 +106,17 @@ class VmfEditingService:
     @property
     def is_active(self) -> bool:
         return self._session.is_vmf_overlay_mode
+
+    @property
+    def auto_reground_on_sculpt(self) -> bool:
+        return self._auto_reground_on_sculpt
+
+    def set_auto_reground_on_sculpt(self, enabled: bool) -> None:
+        self._auto_reground_on_sculpt = bool(enabled)
+
+    @property
+    def last_reground_result(self) -> VmfRegroundResult:
+        return self.scene_controller.last_reground_result
 
     # ------------------------------------------------------------------ Paths & Catalog
 
@@ -517,18 +542,32 @@ class VmfEditingService:
         radius_hu: float,
         strength: float,
         target_z: float | None = None,
+        falloff: str = "soft",
     ) -> bool:
         return self.scene_controller.preview_vmf_displacement_brush(
-            mode,
-            x,
-            y,
-            radius_hu=radius_hu,
-            strength=strength,
-            target_z=target_z,
+            mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
         )
 
-    def commit_displacement_preview(self) -> bool:
-        return self.scene_controller.commit_vmf_displacement_preview()
+    def preview_displacement_stroke(
+        self,
+        mode: str,
+        points: tuple[tuple[float, float], ...],
+        *,
+        radius_hu: float,
+        strength: float,
+        target_z: float | None = None,
+        falloff: str = "soft",
+    ) -> bool:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return False
+        return preview_displacement_stroke_on_backend(
+            be, mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff,
+        )
+
+    def commit_displacement_preview(self, *, reground_objects: bool | None = None) -> bool:
+        do_reground = self._auto_reground_on_sculpt if reground_objects is None else bool(reground_objects)
+        return self.scene_controller.commit_vmf_displacement_preview(reground_objects=do_reground)
 
     def cancel_displacement_preview(self) -> None:
         self.scene_controller.cancel_vmf_displacement_preview()
@@ -541,17 +580,26 @@ class VmfEditingService:
         radius_hu: float,
         strength: float,
         target_z: float | None = None,
+        falloff: str = "soft",
+        reground_objects: bool | None = None,
     ) -> bool:
+        do_reground = self._auto_reground_on_sculpt if reground_objects is None else bool(reground_objects)
         return self.scene_controller.apply_vmf_displacement_stroke(
-            mode,
-            points,
-            radius_hu=radius_hu,
-            strength=strength,
-            target_z=target_z,
+            mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z,
+            falloff=falloff, reground_objects=do_reground,
         )
 
     def clear_displacement_deltas(self) -> bool:
         return self.scene_controller.clear_vmf_displacement_deltas()
+
+    def clear_displacement_alpha_deltas(self) -> bool:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return False
+        if clear_displacement_alpha_deltas(be, record_history=True):
+            self.scene_controller.notify_vmf_overlay_mutated()
+            return True
+        return False
 
     def flatten_build_pad(
         self,
@@ -651,6 +699,106 @@ class VmfEditingService:
 
     def clear_block_volumes(self) -> int:
         return self.scene_controller.clear_vmf_block_volumes()
+
+    # ------------------------------------------------------------------ VMF 3c: Zone & Route Post-Editing
+
+    def update_block_volume(self, volume_id: str, **kwargs):
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        prev = be.overlay
+        vol = update_block_volume(be, volume_id, **kwargs)
+        if vol is not None and be.overlay != prev:
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return vol
+
+    def move_block_volume_vertex(
+        self, volume_id: str, vertex_index: int, x: float, y: float, *, record_history: bool = True
+    ):
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        vol = move_block_volume_vertex(be, volume_id, vertex_index, x, y, record_history=record_history)
+        if vol is not None:
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return vol
+
+    def insert_block_volume_vertex(self, volume_id: str, after_edge_index: int, x: float, y: float):
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        vol = insert_block_volume_vertex(be, volume_id, after_edge_index, x, y, record_history=True)
+        if vol is not None:
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return vol
+
+    def delete_block_volume_vertex(self, volume_id: str, vertex_index: int):
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        vol = delete_block_volume_vertex(be, volume_id, vertex_index, record_history=True)
+        if vol is not None:
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return vol
+
+    def delete_block_volume(self, volume_id: str) -> bool:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return False
+        if delete_block_volume(be, volume_id, record_history=True):
+            self.scene_controller.notify_vmf_overlay_mutated()
+            return True
+        return False
+
+    def update_overlay_route(self, route_id: str, **kwargs) -> VmfOverlayRoute | None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        prev = be.overlay
+        rt = update_overlay_route(be, route_id, **kwargs)
+        if rt is not None and be.overlay != prev:
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return rt
+
+    def move_overlay_route_waypoint(
+        self, route_id: str, waypoint_index: int, x: float, y: float, *, record_history: bool = True
+    ) -> VmfOverlayRoute | None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        rt = move_overlay_route_waypoint(be, route_id, waypoint_index, x, y, record_history=record_history)
+        if rt is not None:
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return rt
+
+    def insert_overlay_route_waypoint(
+        self, route_id: str, after_segment_index: int, x: float, y: float
+    ) -> VmfOverlayRoute | None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        rt = insert_overlay_route_waypoint(be, route_id, after_segment_index, x, y, record_history=True)
+        if rt is not None:
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return rt
+
+    def delete_overlay_route_waypoint(self, route_id: str, waypoint_index: int) -> VmfOverlayRoute | None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        rt = delete_overlay_route_waypoint(be, route_id, waypoint_index, record_history=True)
+        if rt is not None:
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return rt
+
+    def delete_overlay_route(self, route_id: str) -> bool:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return False
+        if delete_overlay_route(be, route_id, record_history=True):
+            self.scene_controller.notify_vmf_overlay_mutated()
+            return True
+        return False
 
     def place_commander(
         self,

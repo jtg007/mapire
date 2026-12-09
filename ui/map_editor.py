@@ -158,6 +158,17 @@ from .viewport_header_style import (
     configure_viewport_header_bar,
 )
 from .transforms import ScreenPoint, WorldScreenTransform
+from .vmf_route_edit_2d import (
+    VmfOverlayEdit2DController,
+    commit_vmf_sculpt_or_paint_2d,
+    draw_vmf_paint_hover_2d,
+    draw_vmf_sculpt_stroke_2d,
+    start_vmf_sculpt_or_paint_2d,
+    update_vmf_sculpt_or_paint_2d,
+    vmf_paint_hover_hint,
+    vmf_sculpt_color,
+    vmf_sculpt_hover_hint,
+)
 from .vmf_topdown_renderer import VmfTopDownRenderer
 from .walkability_view import heightfield_walkability_rgba, walkability_overlay_options, walkability_overlay_rgba
 from .map_zone_visuals import (
@@ -269,16 +280,27 @@ class MapEditor(QWidget):
     vmf_objects_delete_requested = Signal(object)            # tuple[str, ...]
     vmf_duplicate_requested = Signal()
     vmf_zone_polygon_drawn = Signal(object)                  # tuple[tuple[float, float], ...]
-    vmf_sculpt_stroke = Signal(str, object, float, float, object)  # (mode, pts_xy, radius, strength, target_z)
+    vmf_sculpt_stroke = Signal(str, object, float, float, object, str)  # (mode, pts_xy, radius, strength, target_z, falloff)
     vmf_base_requested = Signal(str, float, float)           # (faction, x, y)
     vmf_resource_requested = Signal(float, float)            # (x, y)
     vmf_build_plot_requested = Signal(float, float, float)   # (x, y, radius_hu)
     vmf_route_finished = Signal(object)                      # tuple[tuple[float, float], ...]
     vmf_clear_sculpts_requested = Signal()
+    vmf_clear_paint_requested = Signal()
     vmf_block_zone_box_requested = Signal(float, float, float, float, object, bool)  # (x0, y0, x1, y1, ref_z, full_height)
     vmf_block_zone_polygon_requested = Signal(object, object, bool)                  # (points_xy, ref_z, full_height)
     vmf_block_zone_erase_requested = Signal(float, float, float, object)             # (x, y, radius_hu, ref_z)
     vmf_clear_block_zones_requested = Signal()
+    vmf_zone_selected = Signal(object)                       # str | None (volume_id)
+    vmf_zone_vertex_moved = Signal(str, int, float, float)   # (volume_id, vertex_idx, x, y)
+    vmf_zone_vertex_insert_requested = Signal(str, int, float, float)
+    vmf_zone_vertex_delete_requested = Signal(str, int)
+    vmf_zone_delete_requested = Signal(str)
+    vmf_route_selected = Signal(object)                      # str | None (route_id)
+    vmf_route_waypoint_moved = Signal(str, int, float, float)
+    vmf_route_waypoint_insert_requested = Signal(str, int, float, float)
+    vmf_route_waypoint_delete_requested = Signal(str, int)
+    vmf_route_delete_requested = Signal(str)
 
     def __init__(self, controller: ProjectController, parent: QWidget | None = None):
         super().__init__(parent)
@@ -330,6 +352,7 @@ class MapEditor(QWidget):
         self._vmf_sculpt_target_z: float | None = None
         self._vmf_zone_drawing: bool = False
         self._vmf_zone_draft_points: list[tuple[float, float]] = []
+        self._vmf_edit_2d = VmfOverlayEdit2DController()
         self._walkability_brush_points: list[Point2D] | None = None
         self._walkability_brush_blocked: bool = True
         self._route_drawing = False
@@ -1380,6 +1403,9 @@ class MapEditor(QWidget):
         self.update()
 
     def _clear_texture_paint(self) -> None:
+        if self._is_vmf_mode():
+            self.vmf_clear_paint_requested.emit()
+            return
         if self._try(self.controller.clear_texture_paint_strokes):
             self.message.emit("All manual texture paint strokes cleared. Ctrl+Z undoes.")
             self.refresh()
@@ -1833,6 +1859,9 @@ class MapEditor(QWidget):
             r = self.tool_options_bar.sculpt_radius_hu
             return (tool, f"<b>Left-drag</b> to <b>{mode_verb}</b> terrain (size {r:.0f}) · <b>[ / ]</b> brush size · <b>Right-drag</b> pan", gesture)
         if tool is EditorTool.TEXTURE_PAINT:
+            if self._is_vmf_mode():
+                r = self.tool_options_bar.texture_paint_radius_hu
+                return (tool, f"<b>VMF Blend Paint:</b> Left-drag to paint displacement blend alpha (size {r:.0f}) · <b>Auto-Slope</b> fills cliffs · <b>[ / ]</b> size", gesture)
             if self.controller.terrain_result is None:
                 return (tool, "<b>Generate Terrain first</b> before painting surface textures", False)
             mode_name = {
@@ -1878,20 +1907,7 @@ class MapEditor(QWidget):
 
     def commit_active_sculpt(self) -> None:
         """Commit any in-progress 2D sculpt drag before switching views or closing."""
-        if self._vmf_sculpt_points is not None:
-            pts = tuple(self._vmf_sculpt_points)
-            mode = self._vmf_sculpt_mode
-            tz = self._vmf_sculpt_target_z
-            self._vmf_sculpt_points = None
-            self._vmf_sculpt_target_z = None
-            if pts:
-                self.vmf_sculpt_stroke.emit(
-                    mode,
-                    pts,
-                    float(self.tool_options_bar.sculpt_radius_hu),
-                    float(self.tool_options_bar.vmf_sculpt_strength),
-                    tz,
-                )
+        commit_vmf_sculpt_or_paint_2d(self)
         if self._sculpt_drag is not None:
             self._release_sculpt()
         elif self._sculpt_preview_image is not None:
@@ -1948,6 +1964,7 @@ class MapEditor(QWidget):
         self._vmf_hover_object_id = None
         self._vmf_selected_object_id = None
         self._vmf_selected_object_ids = ()
+        self._vmf_edit_2d.reset()
         if backend is not None:
             ov = getattr(backend, "overlay", None)
             self.tool_options_bar.clear_sculpts_button.setEnabled(bool(ov and ov.displacement_deltas))
@@ -2467,44 +2484,13 @@ class MapEditor(QWidget):
                 painter.setBrush(QBrush(QColor("#ffffff")))
                 painter.drawEllipse(pt_s, 4.0, 4.0)
 
-        # Committed VMF overlay routes (rendered as translucent road corridors + centerlines)
-        ov_routes = getattr(overlay, "routes", ()) if overlay is not None else ()
-        if ov_routes and (self.overlay_flags.routes or is_layout or self.current_tool in _ROUTE_TOOLS):
-            for route in ov_routes:
-                if len(route.points) < 2:
-                    continue
-                sc_pts = [
-                    QPointF(
-                        self.transform.world_to_screen(Point2D(px, py)).x,
-                        self.transform.world_to_screen(Point2D(px, py)).y,
-                    )
-                    for px, py in route.points
-                ]
-                band_w = max(4.0, float(route.width_hu) * scale)
-                painter.setPen(
-                    QPen(
-                        QColor(240, 160, 75, 72),
-                        band_w,
-                        Qt.PenStyle.SolidLine,
-                        Qt.PenCapStyle.RoundCap,
-                        Qt.PenJoinStyle.RoundJoin,
-                    )
-                )
-                painter.drawPolyline(QPolygonF(sc_pts))
-                painter.setPen(
-                    QPen(
-                        QColor("#f0a04b"),
-                        2.2,
-                        Qt.PenStyle.SolidLine,
-                        Qt.PenCapStyle.RoundCap,
-                        Qt.PenJoinStyle.RoundJoin,
-                    )
-                )
-                painter.drawPolyline(QPolygonF(sc_pts))
-                painter.setBrush(QBrush(QColor("#fff2d6")))
-                painter.setPen(QPen(QColor("#1e2024"), 1.0))
-                for pt_s in sc_pts:
-                    painter.drawEllipse(pt_s, 3.5, 3.5)
+        # Committed VMF overlay routes & interactive Map-Zone / Route corner handles (VMF 3c)
+        self._vmf_edit_2d.draw_overlays(
+            painter,
+            self.transform,
+            backend,
+            show_routes=bool(self.overlay_flags.routes or is_layout or self.current_tool in _ROUTE_TOOLS),
+        )
 
         # Base pad & refinery scale guides when Pads layer or Layout view is active (matching _draw_pad_guides)
         anchors = backend.analysis_anchors()
@@ -2615,28 +2601,8 @@ class MapEditor(QWidget):
                 for sx, sy, r_px in items:
                     painter.drawEllipse(QPointF(sx, sy), r_px, r_px)
 
-        # Live VMF sculpt stroke preview while dragging in 2D
-        if self._vmf_sculpt_points and len(self._vmf_sculpt_points) >= 1:
-            sc_pts = [
-                QPointF(
-                    self.transform.world_to_screen(Point2D(px, py)).x,
-                    self.transform.world_to_screen(Point2D(px, py)).y,
-                )
-                for px, py in self._vmf_sculpt_points
-            ]
-            stroke_col = self._vmf_sculpt_color(self._vmf_sculpt_mode)
-            r_px = max(6.0, self.tool_options_bar.sculpt_radius_hu * scale)
-            band = QColor(stroke_col)
-            band.setAlpha(65)
-            painter.setPen(QPen(band, max(4.0, r_px * 2.0), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-            if len(sc_pts) >= 2:
-                painter.drawPolyline(QPolygonF(sc_pts))
-            else:
-                painter.setBrush(QBrush(band))
-                painter.drawEllipse(sc_pts[0], r_px, r_px)
-            painter.setPen(QPen(stroke_col, 2.0, Qt.PenStyle.DashLine))
-            if len(sc_pts) >= 2:
-                painter.drawPolyline(QPolygonF(sc_pts))
+        # Live VMF sculpt / blend-paint stroke preview while dragging in 2D
+        draw_vmf_sculpt_stroke_2d(painter, self)
 
         painter.restore()
 
@@ -2753,18 +2719,6 @@ class MapEditor(QWidget):
                 avoid_screen_points=(*avoid_pts, *peak_pts),
                 avoid_rects=avoid_rects,
             )
-
-    @staticmethod
-    def _vmf_sculpt_color(mode: str) -> QColor:
-        return {
-            "raise": QColor("#f0a04b"),
-            "lower": QColor("#ff6b6b"),
-            "flatten": QColor("#5ec7f5"),
-            "smooth": QColor("#8fe37a"),
-            "plateau": QColor("#8fe37a"),
-            "alpha_raise": QColor("#c58cff"),
-            "alpha_lower": QColor("#6cebd6"),
-        }.get(mode, QColor("#f0a04b"))
 
     FIT_MARGIN_X_PX = 72
     FIT_MARGIN_Y_PX = 70
@@ -4385,7 +4339,7 @@ class MapEditor(QWidget):
         if self.current_tool is EditorTool.SCULPT:
             r_px = max(6.0, self.tool_options_bar.sculpt_radius_hu * scale)
             if is_vmf:
-                color = self._vmf_sculpt_color(self.tool_options_bar.vmf_sculpt_mode)
+                color = vmf_sculpt_color(self.tool_options_bar.vmf_sculpt_mode)
                 is_plateau = self.tool_options_bar.vmf_sculpt_mode == "plateau"
                 is_ramp = False
             else:
@@ -4464,6 +4418,8 @@ class MapEditor(QWidget):
                         painter.setBrush(Qt.BrushStyle.NoBrush)
                         painter.setPen(QPen(pen_col, 1.4, Qt.PenStyle.DashLine))
                         painter.drawEllipse(QPointF(sc.x, sc.y), inner_px, inner_px)
+        elif is_vmf and self.current_tool is EditorTool.TEXTURE_PAINT:
+            draw_vmf_paint_hover_2d(painter, self, hover)
         elif (not is_vmf) and self.current_tool is EditorTool.TEXTURE_PAINT:
             pmode = self.tool_options_bar.texture_paint_mode
             r_px = max(6.0, self.tool_options_bar.texture_paint_radius_hu * scale)
@@ -4775,17 +4731,9 @@ class MapEditor(QWidget):
                     return (f"Click: Delete {lbl}", QColor("#ff5c5c"))
                 return ("Hover a VMF prop or entity to delete", muted)
             if tool is EditorTool.SCULPT:
-                mode = self.tool_options_bar.vmf_sculpt_mode
-                strength = self.tool_options_bar.vmf_sculpt_strength
-                vmf_labels = {
-                    "raise": f"Drag: Raise displacement (+{strength:.0f})",
-                    "lower": f"Drag: Lower displacement (-{strength:.0f})",
-                    "flatten": "Drag: Flatten displacement to start height",
-                    "smooth": "Drag: Smooth displacement",
-                    "alpha_raise": "Drag: Paint blend texture 2 (+)",
-                    "alpha_lower": "Drag: Paint blend texture 1 (-)",
-                }
-                return (vmf_labels.get(mode, f"Drag: Sculpt ({mode})"), self._vmf_sculpt_color(mode))
+                return vmf_sculpt_hover_hint(self.tool_options_bar)
+            if tool is EditorTool.TEXTURE_PAINT:
+                return vmf_paint_hover_hint(self.tool_options_bar)
             if tool is EditorTool.WALKABILITY_ZONE:
                 return ("Drag: Raise plateau on VMF displacements", QColor("#8fe37a"))
             if tool is EditorTool.BUILD_PLOT:
@@ -5431,6 +5379,14 @@ class MapEditor(QWidget):
                 f"{sector_prefix}X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{zone_txt}"
             )
 
+    def set_vmf_selected_zone(self, volume_id: str | None) -> None:
+        self._vmf_edit_2d.set_selected_zone(volume_id)
+        self.update()
+
+    def set_vmf_selected_route(self, route_id: str | None) -> None:
+        self._vmf_edit_2d.set_selected_route(route_id)
+        self.update()
+
     def set_vmf_selected_object(
         self,
         object_id: str | None,
@@ -5542,24 +5498,10 @@ class MapEditor(QWidget):
                     self._vmf_block_box_current = clamped
                 self.update()
             elif (
-                self.current_tool is EditorTool.SCULPT
+                self.current_tool in (EditorTool.SCULPT, EditorTool.TEXTURE_PAINT)
                 and self._scene_backend.capabilities.supports_displacement_deltas
             ):
-                clamped = self._limit_world(world)
-                hit = self._scene_backend.surface.sample_ground(float(clamped.x), float(clamped.y))
-                if self.tool_options_bar.vmf_sculpt_mode == "plateau":
-                    self._vmf_sculpt_mode = "plateau"
-                    base_z = float(hit.z) if hit is not None else 0.0
-                    self._vmf_sculpt_target_z = base_z + max(48.0, self.tool_options_bar.vmf_sculpt_strength * 1.5)
-                else:
-                    self._vmf_sculpt_mode = self.tool_options_bar.vmf_sculpt_mode
-                    self._vmf_sculpt_target_z = (
-                        float(hit.z)
-                        if (self._vmf_sculpt_mode == "flatten" and hit is not None)
-                        else None
-                    )
-                self._vmf_sculpt_points = [(float(clamped.x), float(clamped.y))]
-                self.update()
+                start_vmf_sculpt_or_paint_2d(self, world)
             elif (
                 self.current_tool is EditorTool.BUILD_PLOT
                 and self._scene_backend.capabilities.supports_displacement_deltas
@@ -5591,7 +5533,13 @@ class MapEditor(QWidget):
                 if oid is not None:
                     self.vmf_object_delete_requested.emit(oid)
             elif self.current_tool is EditorTool.SELECT and self._scene_backend.capabilities.supports_entity_kv_edit:
-                handle_vmf_select_press_2d(self, screen, shift=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
+                self._vmf_edit_2d.handle_select_press(
+                    self,
+                    screen,
+                    world,
+                    shift=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier),
+                    alt=bool(event.modifiers() & Qt.KeyboardModifier.AltModifier),
+                )
             else:
                 self._begin_panning()
             return
@@ -5683,10 +5631,9 @@ class MapEditor(QWidget):
             self._vmf_block_box_current = self._limit_world(world)
             self.update()
             return
-        if self._vmf_sculpt_points is not None:
-            clamped = self._limit_world(world)
-            self._vmf_sculpt_points.append((float(clamped.x), float(clamped.y)))
-            self.update()
+        if self._vmf_edit_2d.handle_move(self, world):
+            return
+        if update_vmf_sculpt_or_paint_2d(self, world):
             return
         if self._vmf_drag_object_id is not None:
             clamped = self._snap_world(world)
@@ -5835,21 +5782,9 @@ class MapEditor(QWidget):
             )
             self.update()
             return
-        if self._vmf_sculpt_points is not None:
-            pts = tuple(self._vmf_sculpt_points)
-            mode = self._vmf_sculpt_mode
-            tz = self._vmf_sculpt_target_z
-            self._vmf_sculpt_points = None
-            self._vmf_sculpt_target_z = None
-            if pts:
-                self.vmf_sculpt_stroke.emit(
-                    mode,
-                    pts,
-                    float(self.tool_options_bar.sculpt_radius_hu),
-                    float(self.tool_options_bar.vmf_sculpt_strength),
-                    tz,
-                )
-            self.update()
+        if self._vmf_edit_2d.handle_release(self):
+            return
+        if commit_vmf_sculpt_or_paint_2d(self):
             return
         if self._vmf_drag_object_id is not None:
             oid = self._vmf_drag_object_id
@@ -6081,6 +6016,12 @@ class MapEditor(QWidget):
                 return
             if self._vmf_selected_object_id is not None:
                 self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
+                return
+            if self._vmf_edit_2d.selected_zone_id is not None:
+                self.vmf_zone_delete_requested.emit(self._vmf_edit_2d.selected_zone_id)
+                return
+            if self._vmf_edit_2d.selected_route_id is not None:
+                self.vmf_route_delete_requested.emit(self._vmf_edit_2d.selected_route_id)
                 return
         if event.key() in (Qt.Key.Key_Q, Qt.Key.Key_E, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
             delta = -15.0 if event.key() in (Qt.Key.Key_Q, Qt.Key.Key_BracketLeft) else 15.0
@@ -6540,6 +6481,7 @@ class MapEditor(QWidget):
             symmetry_mode=self.symmetry_mode,
             team=zteam,
             damage=zdmg,
+            nav_tags=self.tool_options_bar.walkability_nav_tags,
         )
         if self._try(lambda: self.controller.add_map_zones(zones)):
             self._set_selection(Selection.map_zone(zones[0].zone_id))

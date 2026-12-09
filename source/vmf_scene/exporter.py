@@ -512,8 +512,15 @@ def export_vmf_with_overlay(
                             origin=_fmt_vec3((mx, my, mz)),
                             angles="0 0 0",
                         )
+                        route_mat = (
+                            normalize_material_name(route.overlay_material)
+                            if getattr(route, "overlay_material", "")
+                            else ""
+                        )
                         ov_ent["material"] = (
-                            normalize_material_name(road_overlay_material) or DEFAULT_VMF_ROUTE_OVERLAY_MATERIAL
+                            route_mat
+                            or normalize_material_name(road_overlay_material)
+                            or DEFAULT_VMF_ROUTE_OVERLAY_MATERIAL
                         )
                         ov_ent["sides"] = " ".join(str(sid) for sid in side_ids)
                         ov_ent["BasisOrigin"] = _fmt_vec3((mx, my, mz))

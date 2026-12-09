@@ -108,12 +108,10 @@ from .prop_brush_tool import (
 )
 from .sculpt_controller_3d import (
     SculptController3D,
-    VmfSculptSession3D,
     append_aabb_box,
     border_heights_changed,
     build_prop_zone_overlay_mesh,
     build_sculpt_overlay_mesh_3d,
-    build_vmf_brush_overlay_mesh,
     build_vmf_route_draft_mesh,
     build_vmf_zones_and_selection_mesh,
     can_use_sculpt_fast_path,
@@ -123,6 +121,12 @@ from .sculpt_controller_3d import (
 )
 from .vis_blocker_overlay_3d import VisBlockerOverlayRenderer
 from .vmf_leak_overlay_3d import VmfLeakOverlayRenderer, apply_vmf_atmosphere_to_canvas
+from .vmf_sculpt_tools_3d import (
+    VmfSculpt3DSessionController,
+    format_vmf_paint_context_html,
+    handle_vmf_canvas_press_3d,
+    update_vmf_canvas_overlay_3d,
+)
 from .artillery_range_tool import (
     ArtilleryRangeState,
     build_artillery_range_mesh_3d,
@@ -391,7 +395,8 @@ class _GLCanvas3D(QWidget):
     vmf_object_moved = Signal(str, float, float, float, bool)  # (object_id, x, y, z, record_history)
     vmf_place_requested = Signal(float, float, float)          # (x, y, z)
     vmf_object_delete_requested = Signal(str)                  # object_id
-    vmf_sculpt_dab = Signal(str, float, float, float, float, object)  # (mode, x, y, radius, strength, target_z)
+    vmf_sculpt_dab = Signal(str, float, float, float, float, object, str)  # (mode, x, y, radius, strength, target_z, falloff)
+    vmf_sculpt_stroke_preview = Signal(str, object, float, float, object, str)  # (mode, pts_xy, radius, strength, target_z, falloff)
     vmf_sculpt_committed = Signal()
     vmf_sculpt_cancelled = Signal()
     vmf_base_requested = Signal(str, float, float, float)      # (faction, x, y, z)
@@ -440,7 +445,7 @@ class _GLCanvas3D(QWidget):
         self._vmf_has_textured_base: bool = False
         self._vmf_drag_object_id: str | None = None
         self._vmf_drag_last_xyz: tuple[float, float, float] | None = None
-        self._vmf_sculpt = VmfSculptSession3D()
+        self._vmf_sculpt = VmfSculpt3DSessionController()
         self._vmf_block_box_start_xyz: tuple[float, float, float] | None = None
         self._vmf_block_box_curr_xyz: tuple[float, float, float] | None = None
         self._vmf_hover_xyz: tuple[float, float, float] | None = None
@@ -3459,30 +3464,7 @@ class _GLCanvas3D(QWidget):
         self._vmf_sculpt.last_xy = value
 
     def _update_vmf_brush_overlay(self) -> None:
-        parent = self.parentWidget()
-        zone_rgb = (0.98, 0.36, 0.58)
-        vmf_poly: tuple[tuple[float, float, float], ...] = ()
-        draw_shape = "box"
-        if isinstance(parent, TerrainViewport3D):
-            from core import map_zone_spec
-
-            zone_rgb = map_zone_spec(parent.tool_options_bar.walkability_zone_kind).color_rgb
-            vmf_poly = tuple(parent._map_zone_3d.vmf_poly_points)
-            draw_shape = parent.tool_options_bar.walkability_draw_shape
-        mesh = build_vmf_brush_overlay_mesh(
-            self._scene_backend,
-            edit_tool=self._edit_tool,
-            hover_xyz=self._vmf_hover_xyz,
-            block_box_start_xyz=self._vmf_block_box_start_xyz,
-            block_box_curr_xyz=self._vmf_block_box_curr_xyz,
-            brush_params=self._vmf_brush_params(),
-            walkability_params=self._vmf_walkability_params(),
-            append_aabb_box=self._append_aabb_box,
-            zone_rgb=zone_rgb,
-            vmf_poly_points=vmf_poly,
-            draw_shape=draw_shape,
-        )
-        self.set_tool_overlay_mesh(mesh)
+        update_vmf_canvas_overlay_3d(self, TerrainViewport3D)
 
     def _supports_cursor_warp(self) -> bool:
         app = QApplication.instance()
@@ -3539,80 +3521,7 @@ class _GLCanvas3D(QWidget):
                 self._scene_backend is not None
                 and not self._scene_backend.capabilities.supports_procedural_generation
             ):
-                caps = self._scene_backend.capabilities
-                if self._edit_tool is EditorTool.WALKABILITY_ZONE:
-                    hit_xyz = self._pick_vmf_surface(event.position())
-                    if hit_xyz is not None:
-                        wmode, wrad, _full_h = self._vmf_walkability_params()
-                        parent = self.parentWidget()
-                        if wmode == "unblock":
-                            self.vmf_block_zone_erase_requested.emit(hit_xyz[0], hit_xyz[1], wrad, hit_xyz[2])
-                        elif isinstance(parent, TerrainViewport3D) and parent.tool_options_bar.walkability_draw_shape == "polygon":
-                            parent._map_zone_3d.press_vmf_polygon(parent, hit_xyz)
-                        else:
-                            self._vmf_block_box_start_xyz = hit_xyz
-                            self._vmf_block_box_curr_xyz = hit_xyz
-                            self._vmf_hover_xyz = hit_xyz
-                            self._update_vmf_brush_overlay()
-                        return
-                elif self._edit_tool is EditorTool.SCULPT and caps.supports_displacement_deltas:
-                    hit_xyz = self._pick_vmf_surface(event.position())
-                    if hit_xyz is not None:
-                        mode, radius, strength, _plot_r = self._vmf_brush_params()
-                        dab = self._vmf_sculpt.begin(hit_xyz, mode=mode, radius=radius, strength=strength)
-                        self._vmf_hover_xyz = hit_xyz
-                        self.vmf_sculpt_dab.emit(*dab)
-                        return
-                elif self._edit_tool is EditorTool.BUILD_PLOT and caps.supports_displacement_deltas:
-                    hit_xyz = self._pick_vmf_surface(event.position())
-                    if hit_xyz is not None:
-                        _m, _r, _s, plot_r = self._vmf_brush_params()
-                        self.vmf_build_plot_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2], plot_r)
-                        return
-                elif self._edit_tool in (EditorTool.BE_BASE, EditorTool.NF_BASE) and caps.supports_entity_kv_edit:
-                    hit_xyz = self._pick_vmf_surface(event.position())
-                    if hit_xyz is not None:
-                        fac = "BE" if self._edit_tool is EditorTool.BE_BASE else "NF"
-                        self.vmf_base_requested.emit(fac, hit_xyz[0], hit_xyz[1], hit_xyz[2])
-                        return
-                elif self._edit_tool is EditorTool.RESOURCE and caps.supports_entity_kv_edit:
-                    hit_xyz = self._pick_vmf_surface(event.position())
-                    if hit_xyz is not None:
-                        self.vmf_resource_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
-                        return
-                elif self._edit_tool in (
-                    EditorTool.MAIN_ROUTE,
-                    EditorTool.SIDE_ROUTE,
-                    EditorTool.BUILDING_VISUALIZER,
-                    EditorTool.ARTILLERY_RANGE,
-                ):
-                    hit_xyz = self._pick_vmf_surface(event.position())
-                    if hit_xyz is not None:
-                        self._claiming_left_drag = True
-                        self.terrain_pressed.emit(Point2D(hit_xyz[0], hit_xyz[1]), mods, None)
-                        return
-                elif self._edit_tool is EditorTool.PROP and caps.supports_entity_kv_edit:
-                    hit_xyz = self._pick_vmf_surface(event.position())
-                    if hit_xyz is not None:
-                        self.vmf_place_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
-                        return
-                elif self._edit_tool is EditorTool.DELETE and caps.supports_entity_kv_edit:
-                    oid = self._pick_vmf_object(event.position())
-                    if oid is not None:
-                        self.vmf_object_delete_requested.emit(oid)
-                        return
-                elif self._edit_tool is EditorTool.SELECT and caps.supports_entity_kv_edit:
-                    oid = self._pick_vmf_object(event.position())
-                    if oid is not None:
-                        if mods & Qt.KeyboardModifier.ShiftModifier:
-                            self.vmf_object_toggled.emit(oid)
-                        else:
-                            self.vmf_object_selected.emit(oid)
-                            self._vmf_drag_object_id = oid
-                            self._vmf_drag_last_xyz = None
-                        return
-                self._drag_mode = "orbit"
-                self._empty_select_click = True
+                handle_vmf_canvas_press_3d(self, event, mods, TerrainViewport3D)
                 return
             parent = self.parentWidget()
             if (
@@ -3708,10 +3617,10 @@ class _GLCanvas3D(QWidget):
             hit_xyz = self._pick_vmf_surface(pos)
             if hit_xyz is not None:
                 self._vmf_hover_xyz = hit_xyz
+                act = self._vmf_sculpt.drag(hit_xyz)
+                if act is not None:
+                    (self.vmf_sculpt_dab if act[0] == "dab" else self.vmf_sculpt_stroke_preview).emit(*act[1])
                 self._update_vmf_brush_overlay()
-                dab = self._vmf_sculpt.drag(hit_xyz)
-                if dab is not None:
-                    self.vmf_sculpt_dab.emit(*dab)
             return
         if self._vmf_drag_object_id is not None:
             hit_xyz = self._pick_vmf_surface(pos)
@@ -3791,6 +3700,7 @@ class _GLCanvas3D(QWidget):
                 )
             elif self._edit_tool in (
                 EditorTool.SCULPT,
+                EditorTool.TEXTURE_PAINT,
                 EditorTool.WALKABILITY_ZONE,
                 EditorTool.BUILD_PLOT,
                 EditorTool.BE_BASE,
@@ -4122,13 +4032,15 @@ class TerrainViewport3D(QWidget):
     vmf_object_delete_requested = Signal(str)
     vmf_objects_delete_requested = Signal(object)
     vmf_duplicate_requested = Signal()
-    vmf_sculpt_dab = Signal(str, float, float, float, float, object)
+    vmf_sculpt_dab = Signal(str, float, float, float, float, object, str)
+    vmf_sculpt_stroke_preview = Signal(str, object, float, float, object, str)
     vmf_sculpt_committed = Signal()
     vmf_sculpt_cancelled = Signal()
     vmf_base_requested = Signal(str, float, float, float)
     vmf_resource_requested = Signal(float, float, float)
     vmf_build_plot_requested = Signal(float, float, float, float)
     vmf_clear_sculpts_requested = Signal()
+    vmf_clear_paint_requested = Signal()
     vmf_block_zone_box_requested = Signal(float, float, float, float, object, bool)
     vmf_block_zone_polygon_requested = Signal(object, object, bool)
     vmf_block_zone_erase_requested = Signal(float, float, float, object)
@@ -4445,6 +4357,7 @@ class TerrainViewport3D(QWidget):
         self.canvas.vmf_place_requested.connect(self.vmf_place_requested.emit)
         self.canvas.vmf_object_delete_requested.connect(self.vmf_object_delete_requested.emit)
         self.canvas.vmf_sculpt_dab.connect(self.vmf_sculpt_dab.emit)
+        self.canvas.vmf_sculpt_stroke_preview.connect(self.vmf_sculpt_stroke_preview.emit)
         self.canvas.vmf_sculpt_committed.connect(self.vmf_sculpt_committed.emit)
         self.canvas.vmf_sculpt_cancelled.connect(self.vmf_sculpt_cancelled.emit)
         self.canvas.vmf_base_requested.connect(self.vmf_base_requested.emit)
@@ -5071,6 +4984,9 @@ class TerrainViewport3D(QWidget):
         self.context_changed.emit()
 
     def _clear_texture_paint_3d(self) -> None:
+        if self._is_vmf_mode():
+            self.vmf_clear_paint_requested.emit()
+            return
         if self._try(self.controller.clear_texture_paint_strokes):
             self._emit_status("All manual texture paint strokes cleared. Ctrl+Z undoes.")
 
@@ -5489,6 +5405,8 @@ class TerrainViewport3D(QWidget):
                 gesture=gesture,
             )
         if tool is EditorTool.TEXTURE_PAINT:
+            if self._is_vmf_mode():
+                return format_vmf_paint_context_html(tool, self.tool_options_bar, cam_hint=cam_hint, gesture=gesture)
             mode_name = {
                 TexturePaintMode.CLIFF_ROCK: "Cliff / Rock",
                 TexturePaintMode.GRASS_FLOOR: "Grass / Floor",

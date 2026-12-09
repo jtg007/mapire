@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.scene import ProceduralZone
+from core.scene import ProceduralZone, has_displacement_alpha_deltas
 
 from .prop_picker_dialog import PropPickerDialog
 from .tools import EditorTool
@@ -170,6 +170,7 @@ class VmfOverlayViewPresenter(QObject):
         ed.vmf_block_zone_polygon_requested.connect(self.on_block_zone_polygon)
         ed.vmf_block_zone_erase_requested.connect(self.on_block_zone_erase)
         ed.vmf_clear_block_zones_requested.connect(self.on_clear_block_zones)
+        self._tools_presenter.connect_vmf3_map_editor(ed)
 
     def connect_viewport_3d(self, vp: TerrainViewport3D) -> None:
         """Wire 3D viewport VMF overlay editing signals when lazily created."""
@@ -193,6 +194,7 @@ class VmfOverlayViewPresenter(QObject):
         vp.vmf_block_zone_polygon_requested.connect(self.on_block_zone_polygon)
         vp.vmf_block_zone_erase_requested.connect(self.on_block_zone_erase)
         vp.vmf_clear_block_zones_requested.connect(self.on_clear_block_zones)
+        self._tools_presenter.connect_vmf3_viewport_3d(vp)
         active_leak = self._workspace.vmf_editing.active_leak_pointfile
         if active_leak is not None:
             vp.set_vmf_leak_pointfile(active_leak)
@@ -492,6 +494,9 @@ class VmfOverlayViewPresenter(QObject):
             self._map_editor.tool_options_bar.clear_sculpts_button.setEnabled(
                 bool(backend.overlay.displacement_deltas)
             )
+            self._map_editor.tool_options_bar.clear_paint_button.setEnabled(
+                has_displacement_alpha_deltas(backend.overlay)
+            )
             self._map_editor.tool_options_bar.clear_walkability_button.setEnabled(
                 bool(backend.overlay.block_volumes())
             )
@@ -731,10 +736,10 @@ class VmfOverlayViewPresenter(QObject):
             )
 
     def on_sculpt_dab_3d(
-        self, mode: str, x: float, y: float, radius_hu: float, strength: float, target_z: float | None
+        self, mode: str, x: float, y: float, radius_hu: float, strength: float, target_z: float | None, falloff: str = "soft"
     ) -> None:
         if self._workspace.vmf_editing.preview_displacement_brush(
-            mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z
+            mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff
         ):
             self.sync_views(refresh_panel=False)
 
@@ -744,8 +749,10 @@ class VmfOverlayViewPresenter(QObject):
             self.sync_views(refresh_panel=True)
             be = vmf.scene_controller.vmf_backend
             cnt = len(be.overlay.displacement_deltas) if be is not None else 0
+            rg = vmf.last_reground_result
+            rg_txt = f", re-grounded {rg.regrounded_count} prop(s)" if rg.changed else ""
             self._window.statusBar().showMessage(
-                f"Sculpted VMF terrain ({cnt} displacement(s) modified · Ctrl+Z to undo)"
+                f"Sculpted VMF terrain ({cnt} displacement(s) modified{rg_txt} · Ctrl+Z to undo)"
             )
 
     def on_sculpt_cancelled_3d(self) -> None:
@@ -760,16 +767,19 @@ class VmfOverlayViewPresenter(QObject):
         radius_hu: float,
         strength: float,
         target_z: float | None,
+        falloff: str = "soft",
     ) -> None:
         vmf = self._workspace.vmf_editing
         if vmf.apply_displacement_stroke(
-            mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z
+            mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff
         ):
             self.sync_views(refresh_panel=True)
             be = vmf.scene_controller.vmf_backend
             cnt = len(be.overlay.displacement_deltas) if be is not None else 0
+            rg = vmf.last_reground_result
+            rg_txt = f", re-grounded {rg.regrounded_count} prop(s)" if rg.changed else ""
             self._window.statusBar().showMessage(
-                f"Sculpted VMF terrain ({mode}, {cnt} displacement(s) modified · Ctrl+Z to undo)"
+                f"Sculpted VMF terrain ({mode}, {cnt} displacement(s) modified{rg_txt} · Ctrl+Z to undo)"
             )
 
     def on_clear_sculpts(self) -> None:
@@ -803,6 +813,7 @@ class VmfOverlayViewPresenter(QObject):
             zone_kind=zkind,
             team=zteam,
             damage=zdmg,
+            nav_tags=bar.walkability_nav_tags,
         )
         if vol is None:
             return
@@ -832,6 +843,7 @@ class VmfOverlayViewPresenter(QObject):
             zone_kind=zkind,
             team=zteam,
             damage=zdmg,
+            nav_tags=bar.walkability_nav_tags,
         )
         if vol is None:
             return

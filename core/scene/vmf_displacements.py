@@ -17,11 +17,71 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Any
+from typing import Any, Sequence
 
 import numpy as np
 
-from .interfaces import TriangleMeshData
+from ..layout import Point2D
+from ..terrain.cliff_escarpment import _signed_polyline_coords
+from ..terrain.grade_ramp import (
+    RAMP_DECK_WIDTH_FRACTION,
+    RAMP_END_FEATHER_FRACTION,
+    RampMetrics,
+    _quintic_fade,
+    _symmetric_fbm_micro_relief,
+    classify_ramp_slope,
+)
+from ..terrain.sculpt import _distance_to_polyline, sculpt_falloff_weights
+from ..terrain_settings import SculptFalloff
+from .interfaces import SurfaceQuery, TriangleMeshData
+
+
+def normalize_sculpt_falloff(falloff: SculptFalloff | str | None) -> SculptFalloff:
+    """Normalize a :class:`SculptFalloff` enum or string name (defaults to ``SOFT``)."""
+    if isinstance(falloff, SculptFalloff):
+        return falloff
+    key = str(falloff or "soft").strip().lower()
+    if key == "linear":
+        return SculptFalloff.LINEAR
+    if key == "sharp":
+        return SculptFalloff.SHARP
+    return SculptFalloff.SOFT
+
+
+def measure_vmf_ramp_metrics(
+    surface: SurfaceQuery,
+    start_xy: tuple[float, float],
+    end_xy: tuple[float, float],
+    *,
+    start_z_hu: float | None = None,
+    end_z_hu: float | None = None,
+) -> RampMetrics:
+    """Measure horizontal span, ΔZ, slope angle, and tank climbability class on a 3D VMF surface."""
+    ax, ay = float(start_xy[0]), float(start_xy[1])
+    bx, by = float(end_xy[0]), float(end_xy[1])
+    if start_z_hu is None:
+        h0 = surface.sample_ground(ax, ay)
+        z0 = float(h0.z) if h0 is not None else 0.0
+    else:
+        z0 = float(start_z_hu)
+    if end_z_hu is None:
+        h1 = surface.sample_ground(bx, by)
+        z1 = float(h1.z) if h1 is not None else z0
+    else:
+        z1 = float(end_z_hu)
+    length = math.hypot(bx - ax, by - ay)
+    dz = z1 - z0
+    slope_deg = (0.0 if abs(dz) <= 1e-6 else 90.0) if length <= 1e-6 else math.degrees(math.atan2(abs(dz), length))
+    return RampMetrics(
+        start=Point2D(ax, ay),
+        end=Point2D(bx, by),
+        start_z_hu=z0,
+        end_z_hu=z1,
+        length_hu=length,
+        delta_z_hu=dz,
+        slope_degrees=slope_deg,
+        grade_class=classify_ramp_slope(slope_deg),
+    )
 
 
 @dataclass(frozen=True)
@@ -81,6 +141,7 @@ class VmfDisplacementEngine:
         self._verts = self._base_verts.copy()
         self._normals = self._base_normals.copy()
         self._alphas = self._base_alphas.copy()
+        self._committed_verts_z = self._base_verts[:, 2].copy()
 
         # Precompute flat displacement vertex lookup + 0.5 HU seam equivalence groups.
         n_total = int(self._base_verts.shape[0])
@@ -132,6 +193,68 @@ class VmfDisplacementEngine:
     @property
     def has_displacements(self) -> bool:
         return self._disp_vidx.size > 0
+
+    def mark_committed(self) -> None:
+        """Snapshot current vertex Z heights as committed baseline for auto-reground change detection."""
+        self._committed_verts_z[:] = self._verts[:, 2]
+
+    def pending_z_change_info(
+        self,
+        *,
+        pad_hu: float = 64.0,
+        tol_hu: float = 1e-3,
+    ) -> tuple[tuple[float, float, float, float], frozenset[int]] | None:
+        """Return ``(padded_xy_aabb, modified_side_ids)`` for pending Z changes, or ``None`` if Z is unchanged."""
+        if self._disp_vidx.size == 0:
+            return None
+        dz = np.abs(self._verts[self._disp_vidx, 2] - self._committed_verts_z[self._disp_vidx])
+        changed = dz >= float(tol_hu)
+        if not np.any(changed):
+            return None
+        changed_vidx = self._disp_vidx[changed]
+        xy = self._verts[changed_vidx, :2]
+        pad = max(0.0, float(pad_hu))
+        aabb = (
+            float(xy[:, 0].min()) - pad,
+            float(xy[:, 1].min()) - pad,
+            float(xy[:, 0].max()) + pad,
+            float(xy[:, 1].max()) + pad,
+        )
+        p_ids = np.unique(self._vert_to_patch[changed_vidx])
+        side_ids = frozenset(int(self._patches[int(pi)].side_id) for pi in p_ids.tolist() if pi >= 0)
+        return aabb, side_ids
+
+    def sample_vertex_height(self, x: float, y: float) -> float | None:
+        """Fast IDW height sample over live displacement vertices near ``(x, y)``."""
+        if self._disp_vidx.size == 0:
+            return None
+        dx = self._disp_xy[:, 0] - float(x)
+        dy = self._disp_xy[:, 1] - float(y)
+        d2 = dx * dx + dy * dy
+        k = min(4, int(d2.size))
+        if k <= 0:
+            return None
+        if k < int(d2.size):
+            near = np.argpartition(d2, k - 1)[:k]
+        else:
+            near = np.arange(k, dtype=np.int64)
+        near_d2 = d2[near]
+        best = int(near[int(np.argmin(near_d2))])
+        if float(near_d2.min()) <= 1.0:
+            return float(self._verts[int(self._disp_vidx[best]), 2])
+        weights = 1.0 / np.maximum(np.sqrt(near_d2.astype(np.float64)), 1e-3)
+        zs = self._verts[self._disp_vidx[near], 2].astype(np.float64)
+        return float(np.sum(weights * zs) / np.sum(weights))
+
+    def clear_alpha_deltas(self) -> bool:
+        """Reset all displacement blend alphas to base VMF values while keeping sculpted Z intact."""
+        if self._disp_vidx.size == 0:
+            return False
+        diff = np.abs(self._alphas[self._disp_vidx] - self._base_alphas[self._disp_vidx])
+        if not np.any(diff >= 1e-4):
+            return False
+        self._alphas[:] = self._base_alphas
+        return True
 
     def current_mesh(self) -> TriangleMeshData:
         """Return an immutable ``TriangleMeshData`` view reflecting all active displacement deltas."""
@@ -208,16 +331,18 @@ class VmfDisplacementEngine:
         radius_hu: float,
         strength: float,
         target_z: float | None = None,
+        falloff: SculptFalloff | str = SculptFalloff.SOFT,
     ) -> bool:
         """Apply one brush dab in-place onto all displacement vertices within ``radius_hu``.
 
         Supported modes: ``raise``, ``lower``, ``smooth``, ``flatten``, ``plateau``,
-        ``build_plot``, ``alpha_raise``, ``alpha_lower``.
+        ``build_plot``, ``roughen``, ``alpha_raise``, ``alpha_lower``, ``alpha_reset``.
         Returns True if any displacement vertex changed.
         """
         if self._disp_vidx.size == 0 or radius_hu <= 1.0:
             return False
         m = mode.strip().lower()
+        fo_kind = normalize_sculpt_falloff(falloff)
         eff_radius = float(radius_hu) * (1.45 if m == "build_plot" else 1.0)
         dx = self._disp_xy[:, 0] - float(x)
         dy = self._disp_xy[:, 1] - float(y)
@@ -227,34 +352,38 @@ class VmfDisplacementEngine:
             return False
 
         vidx = self._disp_vidx[mask]
-        dist = np.sqrt(dist2[mask])
-        t = 1.0 - dist / max(eff_radius, 1e-3)
-        falloff = _smoothstep(t)
+        dist = np.sqrt(dist2[mask]).astype(np.float64)
+        norm = np.clip(dist / max(eff_radius, 1e-3), 0.0, 1.0)
+        falloff_w = sculpt_falloff_weights(norm, fo_kind)
 
         stitch_z = False
         stitch_alpha = False
 
         if m == "raise":
-            delta = float(strength) * falloff
+            delta = float(strength) * falloff_w
             self._verts[vidx, 2] += delta.astype(np.float32)
             stitch_z = True
         elif m == "lower":
-            delta = float(strength) * falloff
+            delta = float(strength) * falloff_w
             self._verts[vidx, 2] -= delta.astype(np.float32)
             stitch_z = True
         elif m == "flatten":
             tz = float(target_z) if target_z is not None else float(np.median(self._verts[vidx, 2]))
-            blend = np.clip((float(strength) / 100.0) * falloff, 0.0, 1.0)
+            blend = np.clip((float(strength) / 100.0) * falloff_w, 0.0, 1.0)
             cur = self._verts[vidx, 2]
             self._verts[vidx, 2] = (cur + (tz - cur) * blend).astype(np.float32)
             stitch_z = True
         elif m == "plateau":
-            inner = float(radius_hu) * 0.62
-            plat_falloff = np.where(
-                dist <= inner,
-                1.0,
-                _smoothstep(1.0 - (dist - inner) / max(float(radius_hu) - inner, 1.0)),
-            )
+            if fo_kind is SculptFalloff.SHARP:
+                inner_frac = 0.84
+            elif fo_kind is SculptFalloff.LINEAR:
+                inner_frac = 0.72
+            else:
+                inner_frac = 0.62
+            inner = float(radius_hu) * inner_frac
+            ramp_t = np.clip(1.0 - (dist - inner) / max(float(radius_hu) - inner, 1.0), 0.0, 1.0)
+            outer_curve = ramp_t if fo_kind is SculptFalloff.LINEAR else _quintic_fade(ramp_t)
+            plat_falloff = np.where(dist <= inner, 1.0, outer_curve)
             tz = (
                 float(target_z)
                 if target_z is not None
@@ -275,9 +404,17 @@ class VmfDisplacementEngine:
             cur = self._verts[vidx, 2]
             self._verts[vidx, 2] = (cur + (tz - cur) * pad_falloff).astype(np.float32)
             stitch_z = True
+        elif m == "roughen":
+            xs = self._disp_xy[mask, 0].astype(np.float64)
+            ys = self._disp_xy[mask, 1].astype(np.float64)
+            seed_bias = int(round(float(target_z))) if target_z is not None else 0
+            relief = _symmetric_fbm_micro_relief(xs, ys, seed_bias=seed_bias)
+            delta = falloff_w * relief * float(strength)
+            self._verts[vidx, 2] += delta.astype(np.float32)
+            stitch_z = True
         elif m == "smooth":
             # Blend each touched vertex toward the mean of its grid 4-neighbors
-            alpha_w = np.clip((float(strength) / 100.0) * 0.65 * falloff, 0.0, 0.85)
+            alpha_w = np.clip((float(strength) / 100.0) * 0.65 * falloff_w, 0.0, 0.85)
             new_z = self._verts[vidx, 2].copy()
             for k_i, v_i in enumerate(vidx.tolist()):
                 p_idx = int(self._vert_to_patch[v_i])
@@ -307,12 +444,18 @@ class VmfDisplacementEngine:
             self._verts[vidx, 2] = new_z
             stitch_z = True
         elif m == "alpha_raise":
-            step = np.clip(float(strength) / 160.0, 0.04, 0.65) * falloff
+            step = np.clip(float(strength) / 160.0, 0.04, 0.65) * falloff_w
             self._alphas[vidx] = np.clip(self._alphas[vidx] + step, 0.0, 1.0).astype(np.float32)
             stitch_alpha = True
         elif m == "alpha_lower":
-            step = np.clip(float(strength) / 160.0, 0.04, 0.65) * falloff
+            step = np.clip(float(strength) / 160.0, 0.04, 0.65) * falloff_w
             self._alphas[vidx] = np.clip(self._alphas[vidx] - step, 0.0, 1.0).astype(np.float32)
+            stitch_alpha = True
+        elif m == "alpha_reset":
+            blend = np.clip((float(strength) / 100.0) * falloff_w, 0.0, 1.0)
+            cur_a = self._alphas[vidx]
+            base_a = self._base_alphas[vidx]
+            self._alphas[vidx] = np.clip(cur_a + (base_a - cur_a) * blend, 0.0, 1.0).astype(np.float32)
             stitch_alpha = True
         else:
             return False
@@ -320,6 +463,219 @@ class VmfDisplacementEngine:
         touched_patches = self._stitch_seams(vidx, stitch_z=stitch_z, stitch_alpha=stitch_alpha)
         if stitch_z and touched_patches:
             self._recompute_patch_normals(touched_patches)
+        return True
+
+    def _apply_ramp_stroke(
+        self,
+        points: Sequence[tuple[float, float]],
+        *,
+        radius_hu: float,
+        strength: float,
+        target_z: float | None = None,
+        start_z: float | None = None,
+        falloff: SculptFalloff = SculptFalloff.SOFT,
+    ) -> bool:
+        """Grade a laterally level, tank-drivable ramp along ``points`` with seam stitching."""
+        if len(points) < 2 or self._disp_vidx.size == 0 or radius_hu <= 1.0 or strength <= 0.0:
+            return False
+        cum = [0.0]
+        for a, b in zip(points, points[1:]):
+            cum.append(cum[-1] + math.hypot(float(b[0]) - float(a[0]), float(b[1]) - float(a[1])))
+        total_len = cum[-1]
+        if total_len <= 1e-3:
+            return False
+
+        z_start = float(start_z) if start_z is not None else (self.sample_vertex_height(points[0][0], points[0][1]) or 0.0)
+        z_end = float(target_z) if target_z is not None else (self.sample_vertex_height(points[-1][0], points[-1][1]) or z_start)
+
+        outer_half = float(radius_hu)
+        deck_frac = 0.72 if falloff is SculptFalloff.SHARP else RAMP_DECK_WIDTH_FRACTION
+        deck_half = max(32.0, outer_half * deck_frac)
+        bank_span = max(outer_half - deck_half, 1e-6)
+        end_fade = min(outer_half * RAMP_END_FEATHER_FRACTION, max(64.0, total_len * 0.25))
+        margin = outer_half + end_fade
+
+        xs_pts = [float(p[0]) for p in points]
+        ys_pts = [float(p[1]) for p in points]
+        mask = (
+            (self._disp_xy[:, 0] >= min(xs_pts) - margin)
+            & (self._disp_xy[:, 0] <= max(xs_pts) + margin)
+            & (self._disp_xy[:, 1] >= min(ys_pts) - margin)
+            & (self._disp_xy[:, 1] <= max(ys_pts) + margin)
+        )
+        if not np.any(mask):
+            return False
+
+        vidx = self._disp_vidx[mask]
+        xx = self._disp_xy[mask, 0].astype(np.float64)
+        yy = self._disp_xy[mask, 1].astype(np.float64)
+
+        if len(points) == 2:
+            ax, ay = float(points[0][0]), float(points[0][1])
+            bx, by = float(points[1][0]), float(points[1][1])
+            ux, uy = (bx - ax) / total_len, (by - ay) / total_len
+            rx, ry = xx - ax, yy - ay
+            s_along = rx * ux + ry * uy
+            d_lat = np.abs(-rx * uy + ry * ux)
+        else:
+            best_d2 = np.full(xx.shape, np.inf, dtype=np.float64)
+            s_along = np.zeros(xx.shape, dtype=np.float64)
+            d_lat = np.full(xx.shape, np.inf, dtype=np.float64)
+            seg_count = len(points) - 1
+            for seg_i in range(seg_count):
+                ax, ay = float(points[seg_i][0]), float(points[seg_i][1])
+                bx, by = float(points[seg_i + 1][0]), float(points[seg_i + 1][1])
+                seg_len = cum[seg_i + 1] - cum[seg_i]
+                if seg_len <= 1e-6:
+                    continue
+                ux, uy = (bx - ax) / seg_len, (by - ay) / seg_len
+                rx, ry = xx - ax, yy - ay
+                proj = rx * ux + ry * uy
+                clamped = np.clip(proj, 0.0, seg_len)
+                px, py = ax + clamped * ux, ay + clamped * uy
+                d2 = (xx - px) ** 2 + (yy - py) ** 2
+                closer = d2 < best_d2
+                if np.any(closer):
+                    best_d2 = np.where(closer, d2, best_d2)
+                    lat = np.abs(-rx * uy + ry * ux)
+                    if seg_i == 0:
+                        s_cand = np.where(proj < 0.0, proj, cum[0] + clamped)
+                    elif seg_i == seg_count - 1:
+                        s_cand = np.where(proj > seg_len, cum[-2] + proj, cum[seg_i] + clamped)
+                    else:
+                        s_cand = cum[seg_i] + clamped
+                    s_along = np.where(closer, s_cand, s_along)
+                    d_lat = np.where(closer, lat, d_lat)
+
+        bank_u = np.clip((d_lat - deck_half) / bank_span, 0.0, 1.0)
+        bank_fade = bank_u if falloff is SculptFalloff.LINEAR else _quintic_fade(bank_u)
+        bank_weight = np.where(d_lat <= deck_half, 1.0, 1.0 - bank_fade)
+
+        d_beyond = np.where(s_along < 0.0, -s_along, np.where(s_along > total_len, s_along - total_len, 0.0))
+        long_u = np.clip(d_beyond / max(end_fade, 1e-6), 0.0, 1.0)
+        long_weight = np.where(d_beyond <= 0.0, 1.0, 1.0 - _quintic_fade(long_u))
+
+        raw_s = float(strength)
+        blend_strength = min(1.0, raw_s / 100.0) if raw_s > 1.0 else min(1.0, raw_s)
+        weight = np.clip(bank_weight * long_weight * blend_strength, 0.0, 1.0)
+        active = weight > 1e-6
+        if not np.any(active):
+            return False
+
+        v_act = vidx[active]
+        w_act = weight[active]
+        t_elev = np.clip(s_along[active] / total_len, 0.0, 1.0)
+        z_goal = z_start + (z_end - z_start) * t_elev
+        cur_z = self._verts[v_act, 2].astype(np.float64)
+        self._verts[v_act, 2] = (cur_z * (1.0 - w_act) + z_goal * w_act).astype(np.float32)
+
+        touched = self._stitch_seams(v_act, stitch_z=True, stitch_alpha=False)
+        if touched:
+            self._recompute_patch_normals(touched)
+        return True
+
+    def _apply_cliff_stroke(
+        self,
+        points: Sequence[tuple[float, float]],
+        *,
+        radius_hu: float,
+        strength: float,
+        target_z: float | None = None,
+        falloff: SculptFalloff = SculptFalloff.SOFT,
+    ) -> bool:
+        """Carve a directed cliff escarpment (left side raised, right side floor) with seam stitching."""
+        if len(points) < 2 or self._disp_vidx.size == 0 or radius_hu <= 1.0:
+            return False
+        radius = float(radius_hu)
+        xs_pts = [float(p[0]) for p in points]
+        ys_pts = [float(p[1]) for p in points]
+        mask = (
+            (self._disp_xy[:, 0] >= min(xs_pts) - radius)
+            & (self._disp_xy[:, 0] <= max(xs_pts) + radius)
+            & (self._disp_xy[:, 1] >= min(ys_pts) - radius)
+            & (self._disp_xy[:, 1] <= max(ys_pts) + radius)
+        )
+        if not np.any(mask):
+            return False
+
+        vidx = self._disp_vidx[mask]
+        xx = self._disp_xy[mask, 0].astype(np.float64)
+        yy = self._disp_xy[mask, 1].astype(np.float64)
+        pts_2d = tuple(Point2D(float(p[0]), float(p[1])) for p in points)
+        signed_dist, abs_dist, end_taper = _signed_polyline_coords(xx, yy, pts_2d)
+        in_band = abs_dist < radius
+        if not np.any(in_band):
+            return False
+
+        face_frac = 0.09 if falloff is SculptFalloff.SHARP else (0.18 if falloff is SculptFalloff.LINEAR else 0.14)
+        face_half = max(32.0, radius * face_frac)
+        face_u = np.clip((signed_dist + face_half) / (2.0 * face_half), 0.0, 1.0)
+        step_profile = _quintic_fade(face_u)
+
+        outer_norm = np.clip(abs_dist / radius, 0.0, 1.0)
+        shelf_env = sculpt_falloff_weights(outer_norm, falloff)
+        weight = np.where(in_band, step_profile * shelf_env * end_taper, 0.0)
+        active = weight > 1e-6
+        if not np.any(active):
+            return False
+
+        v_act = vidx[active]
+        w_act = weight[active]
+        cur_z = self._verts[v_act, 2].astype(np.float64)
+        if target_z is not None:
+            tz = float(target_z)
+            self._verts[v_act, 2] = (cur_z * (1.0 - w_act) + np.maximum(cur_z, tz) * w_act).astype(np.float32)
+        else:
+            self._verts[v_act, 2] = (cur_z + w_act * float(strength)).astype(np.float32)
+
+        touched = self._stitch_seams(v_act, stitch_z=True, stitch_alpha=False)
+        if touched:
+            self._recompute_patch_normals(touched)
+        return True
+
+    def _apply_roughen_polyline(
+        self,
+        points: Sequence[tuple[float, float]],
+        *,
+        radius_hu: float,
+        strength: float,
+        target_z: float | None = None,
+        falloff: SculptFalloff = SculptFalloff.SOFT,
+    ) -> bool:
+        """Apply deterministic multi-octave fBm micro-relief once over the full polyline."""
+        if not points or self._disp_vidx.size == 0 or radius_hu <= 1.0 or strength <= 0.0:
+            return False
+        radius = float(radius_hu)
+        xs_pts = [float(p[0]) for p in points]
+        ys_pts = [float(p[1]) for p in points]
+        mask = (
+            (self._disp_xy[:, 0] >= min(xs_pts) - radius)
+            & (self._disp_xy[:, 0] <= max(xs_pts) + radius)
+            & (self._disp_xy[:, 1] >= min(ys_pts) - radius)
+            & (self._disp_xy[:, 1] <= max(ys_pts) + radius)
+        )
+        if not np.any(mask):
+            return False
+
+        vidx = self._disp_vidx[mask]
+        xx = self._disp_xy[mask, 0].astype(np.float64)
+        yy = self._disp_xy[mask, 1].astype(np.float64)
+        pts_2d = tuple(Point2D(float(p[0]), float(p[1])) for p in points)
+        dist = _distance_to_polyline(xx, yy, pts_2d)
+        falloff_w = sculpt_falloff_weights(np.clip(dist / radius, 0.0, 1.0), falloff)
+        active = falloff_w > 1e-6
+        if not np.any(active):
+            return False
+
+        v_act = vidx[active]
+        seed_bias = int(round(float(target_z))) if target_z is not None else 0
+        relief = _symmetric_fbm_micro_relief(xx[active], yy[active], seed_bias=seed_bias)
+        delta = falloff_w[active] * relief * float(strength)
+        self._verts[v_act, 2] += delta.astype(np.float32)
+
+        touched = self._stitch_seams(v_act, stitch_z=True, stitch_alpha=False)
+        if touched:
+            self._recompute_patch_normals(touched)
         return True
 
     def apply_auto_slope_alpha(
@@ -381,10 +737,26 @@ class VmfDisplacementEngine:
         radius_hu: float,
         strength: float,
         target_z: float | None = None,
+        falloff: SculptFalloff | str = SculptFalloff.SOFT,
     ) -> bool:
-        """Apply a sequence of brush dabs along ``points`` (dense-spaced by radius * 0.35)."""
+        """Apply a brush stroke along ``points`` (dense dabs or polyline ramp/cliff/roughen)."""
         if not points or self._disp_vidx.size == 0:
             return False
+        m = mode.strip().lower()
+        fo_kind = normalize_sculpt_falloff(falloff)
+        if m == "ramp":
+            return self._apply_ramp_stroke(
+                points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=fo_kind
+            )
+        if m == "cliff":
+            return self._apply_cliff_stroke(
+                points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=fo_kind
+            )
+        if m == "roughen":
+            return self._apply_roughen_polyline(
+                points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=fo_kind
+            )
+
         step = max(32.0, float(radius_hu) * 0.35)
         dabs: list[tuple[float, float]] = [points[0]]
         for a, b in zip(points, points[1:]):
@@ -395,7 +767,6 @@ class VmfDisplacementEngine:
                 dabs.append((a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac))
 
         # Scale per-dab strength so a continuous drag feels consistent with procedural sculpting
-        m = mode.strip().lower()
         per_dab_strength = (
             float(strength) * 0.32 if m in ("raise", "lower", "alpha_raise", "alpha_lower") else float(strength)
         )
@@ -408,6 +779,7 @@ class VmfDisplacementEngine:
                 radius_hu=radius_hu,
                 strength=per_dab_strength,
                 target_z=target_z,
+                falloff=fo_kind,
             ):
                 changed = True
         return changed
@@ -487,10 +859,13 @@ class VmfDisplacementEngine:
 
         if touched_patches:
             self._recompute_patch_normals(touched_patches)
+        self._committed_verts_z[:] = self._verts[:, 2]
         return touched_patches
 
 
 __all__ = [
     "VmfDisplacementEngine",
     "VmfDisplacementPatch",
+    "measure_vmf_ramp_metrics",
+    "normalize_sculpt_falloff",
 ]

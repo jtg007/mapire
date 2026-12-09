@@ -642,6 +642,7 @@ class MapZoneToolController3D:
             symmetry_mode=vp.symmetry_mode,
             team=bar.walkability_zone_team,
             damage=bar.walkability_zone_damage,
+            nav_tags=bar.walkability_nav_tags,
         )
         if vp._try(lambda: vp.controller.add_map_zones(zones)):
             vp._set_selection_3d(Selection.map_zone(zones[0].zone_id))

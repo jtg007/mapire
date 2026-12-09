@@ -29,6 +29,7 @@ from .workspace_io_snapshots import (
 )
 
 if TYPE_CHECKING:
+    from .map_editor import MapEditor
     from .viewport_3d import TerrainViewport3D
     from .vmf_inspector_panel import VmfInspectorPanel
 
@@ -59,6 +60,7 @@ class VmfToolsPresenter(QObject):
         self._is_closing = is_closing
 
         self._audit_dialog: VmfAuditDialog | None = None
+        self._map_editor: MapEditor | None = None
         self._bg_job_id: int = 0
         self._bg_thread: QThread | None = None
         self._bg_worker: VmfSceneIoWorker | None = None
@@ -105,6 +107,41 @@ class VmfToolsPresenter(QObject):
         p.jump_leak_entity_requested.connect(self.jump_to_leak_entity)
         p.jump_leak_void_requested.connect(self.jump_to_leak_void)
         p.clear_leak_requested.connect(self.clear_leak_pointfile)
+        p.auto_reground_toggled.connect(self.on_auto_reground_toggled)
+
+        zri = p.zone_route_inspector
+        zri.zone_selected.connect(self.on_zone_selected_from_panel)
+        zri.zone_updated.connect(self.on_zone_updated)
+        zri.zone_vertex_inserted.connect(self.on_zone_vertex_inserted)
+        zri.zone_vertex_deleted.connect(self.on_zone_vertex_deleted)
+        zri.zone_deleted.connect(self.on_zone_deleted)
+        zri.route_selected.connect(self.on_route_selected_from_panel)
+        zri.route_updated.connect(self.on_route_updated)
+        zri.route_deleted.connect(self.on_route_deleted)
+        zri.focus_position_requested.connect(self._focus_position)
+
+    def connect_vmf3_map_editor(self, ed: MapEditor) -> None:
+        self._map_editor = ed
+        ed.vmf_zone_selected.connect(self.on_zone_selected_from_canvas)
+        ed.vmf_zone_vertex_moved.connect(self.on_zone_vertex_moved)
+        ed.vmf_zone_vertex_insert_requested.connect(self.on_zone_vertex_inserted)
+        ed.vmf_zone_vertex_delete_requested.connect(self.on_zone_vertex_deleted)
+        ed.vmf_zone_delete_requested.connect(self.on_zone_deleted)
+        ed.vmf_route_selected.connect(self.on_route_selected_from_canvas)
+        ed.vmf_route_waypoint_moved.connect(self.on_route_waypoint_moved)
+        ed.vmf_route_waypoint_insert_requested.connect(self.on_route_waypoint_inserted)
+        ed.vmf_route_waypoint_delete_requested.connect(self.on_route_waypoint_deleted)
+        ed.vmf_route_delete_requested.connect(self.on_route_deleted)
+        ed.vmf_clear_paint_requested.connect(self.on_clear_paint_alpha)
+        ed.tool_options_bar.auto_reground_toggled.connect(self.on_auto_reground_toggled)
+        ed.tool_options_bar.auto_slope_blend_requested.connect(self.on_quick_auto_slope_blend)
+
+    def connect_vmf3_viewport_3d(self, vp: TerrainViewport3D) -> None:
+        vp.vmf_sculpt_stroke_preview.connect(self.on_sculpt_stroke_preview_3d)
+        vp.vmf_clear_paint_requested.connect(self.on_clear_paint_alpha)
+        vp.tool_options_bar.auto_reground_toggled.connect(self.on_auto_reground_toggled)
+        vp.tool_options_bar.auto_slope_blend_requested.connect(self.on_quick_auto_slope_blend)
+        vp.tool_options_bar.set_reground_props_checked(self._workspace.vmf_editing.auto_reground_on_sculpt)
 
     # ------------------------------------------------------------------ Background Worker Runner
 
@@ -385,6 +422,153 @@ class VmfToolsPresenter(QObject):
         self._workspace.vmf_editing.clear_leak_pointfile()
         self._push_leak_to_views(None)
         self._window.statusBar().showMessage("Cleared 3D leak pointfile overlay.")
+
+    # ------------------------------------------------------------------ VMF 3: Auto-Reground, Paint & Zone/Route Editing
+
+    def on_auto_reground_toggled(self, enabled: bool) -> None:
+        flag = bool(enabled)
+        self._workspace.vmf_editing.set_auto_reground_on_sculpt(flag)
+        cb = self._inspector.auto_reground_cb
+        was = cb.blockSignals(True)
+        cb.setChecked(flag)
+        cb.blockSignals(was)
+        if self._map_editor is not None:
+            self._map_editor.tool_options_bar.set_reground_props_checked(flag)
+        vp3d = self._get_viewport_3d()
+        if vp3d is not None:
+            vp3d.tool_options_bar.set_reground_props_checked(flag)
+
+    def on_quick_auto_slope_blend(self) -> None:
+        if not self._workspace.session.is_vmf_overlay_mode:
+            return
+        self._inspector.auto_slope_alpha_requested.emit(
+            float(self._inspector.slope_start_spin.value()),
+            float(self._inspector.slope_full_spin.value()),
+            bool(self._inspector.slope_invert_cb.isChecked()),
+        )
+
+    def on_clear_paint_alpha(self) -> None:
+        if self._workspace.vmf_editing.clear_displacement_alpha_deltas():
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                "Cleared VMF displacement blend-alpha paint (terrain heights preserved · Ctrl+Z to undo)."
+            )
+
+    def on_sculpt_stroke_preview_3d(
+        self,
+        mode: str,
+        points: object,
+        radius_hu: float,
+        strength: float,
+        target_z: object,
+        falloff: str,
+    ) -> None:
+        pts = tuple((float(p[0]), float(p[1])) for p in points) if points else ()
+        tz = float(target_z) if isinstance(target_z, (int, float)) else None
+        if self._workspace.vmf_editing.preview_displacement_stroke(
+            mode, pts, radius_hu=radius_hu, strength=strength, target_z=tz, falloff=falloff
+        ):
+            self._sync_views(False)
+
+    def on_zone_selected_from_panel(self, volume_id: object) -> None:
+        vid = str(volume_id) if volume_id else None
+        if self._map_editor is not None:
+            self._map_editor.set_vmf_selected_zone(vid)
+
+    def on_zone_selected_from_canvas(self, volume_id: object) -> None:
+        vid = str(volume_id) if volume_id else None
+        self._inspector.zone_route_inspector.select_zone(vid)
+
+    def on_zone_updated(self, volume_id: str, payload: object) -> None:
+        if not isinstance(payload, dict):
+            return
+        vol = self._workspace.vmf_editing.update_block_volume(volume_id, **payload)
+        if vol is not None:
+            self._sync_views(True)
+            self._inspector.zone_route_inspector.select_zone(vol.volume_id)
+            if self._map_editor is not None:
+                self._map_editor.set_vmf_selected_zone(vol.volume_id)
+            self._window.statusBar().showMessage(
+                f"Updated VMF zone {vol.volume_id} ({vol.label}, Z={vol.bounds_min[2]:.0f}→{vol.bounds_max[2]:.0f} · Ctrl+Z to undo)"
+            )
+
+    def on_zone_vertex_moved(self, volume_id: str, vertex_index: int, x: float, y: float) -> None:
+        vol = self._workspace.vmf_editing.move_block_volume_vertex(volume_id, vertex_index, x, y, record_history=True)
+        if vol is not None:
+            self._sync_views(True)
+            self._inspector.zone_route_inspector.select_zone(vol.volume_id)
+            self._window.statusBar().showMessage(f"Moved corner #{vertex_index + 1} of zone {vol.volume_id} (Ctrl+Z to undo)")
+
+    def on_zone_vertex_inserted(self, volume_id: str, after_edge_index: int, x: float, y: float) -> None:
+        vol = self._workspace.vmf_editing.insert_block_volume_vertex(volume_id, after_edge_index, x, y)
+        if vol is not None:
+            self._sync_views(True)
+            self._inspector.zone_route_inspector.select_zone(vol.volume_id)
+            self._window.statusBar().showMessage(f"Inserted corner into zone {vol.volume_id} (Ctrl+Z to undo)")
+
+    def on_zone_vertex_deleted(self, volume_id: str, vertex_index: int) -> None:
+        vol = self._workspace.vmf_editing.delete_block_volume_vertex(volume_id, vertex_index)
+        if vol is not None:
+            self._sync_views(True)
+            self._inspector.zone_route_inspector.select_zone(vol.volume_id)
+            self._window.statusBar().showMessage(f"Removed corner #{vertex_index + 1} from zone {vol.volume_id} (Ctrl+Z to undo)")
+
+    def on_zone_deleted(self, volume_id: str) -> None:
+        if self._workspace.vmf_editing.delete_block_volume(volume_id):
+            if self._map_editor is not None:
+                self._map_editor.set_vmf_selected_zone(None)
+            self._sync_views(True)
+            self._window.statusBar().showMessage(f"Deleted VMF zone {volume_id} (Ctrl+Z to undo)")
+
+    def on_route_selected_from_panel(self, route_id: object) -> None:
+        rid = str(route_id) if route_id else None
+        if self._map_editor is not None:
+            self._map_editor.set_vmf_selected_route(rid)
+
+    def on_route_selected_from_canvas(self, route_id: object) -> None:
+        rid = str(route_id) if route_id else None
+        self._inspector.zone_route_inspector.select_route(rid)
+
+    def on_route_updated(self, route_id: str, payload: object) -> None:
+        if not isinstance(payload, dict):
+            return
+        rt = self._workspace.vmf_editing.update_overlay_route(route_id, **payload)
+        if rt is not None:
+            self._sync_views(True)
+            self._inspector.zone_route_inspector.select_route(rt.route_id)
+            if self._map_editor is not None:
+                self._map_editor.set_vmf_selected_route(rt.route_id)
+            self._window.statusBar().showMessage(
+                f"Updated VMF route {rt.route_id} ({rt.width_hu:.0f} HU · Ctrl+Z to undo)"
+            )
+
+    def on_route_waypoint_moved(self, route_id: str, waypoint_index: int, x: float, y: float) -> None:
+        rt = self._workspace.vmf_editing.move_overlay_route_waypoint(route_id, waypoint_index, x, y, record_history=True)
+        if rt is not None:
+            self._sync_views(True)
+            self._inspector.zone_route_inspector.select_route(rt.route_id)
+            self._window.statusBar().showMessage(f"Moved waypoint #{waypoint_index + 1} of route {rt.route_id} (Ctrl+Z to undo)")
+
+    def on_route_waypoint_inserted(self, route_id: str, after_segment_index: int, x: float, y: float) -> None:
+        rt = self._workspace.vmf_editing.insert_overlay_route_waypoint(route_id, after_segment_index, x, y)
+        if rt is not None:
+            self._sync_views(True)
+            self._inspector.zone_route_inspector.select_route(rt.route_id)
+            self._window.statusBar().showMessage(f"Inserted waypoint into route {rt.route_id} (Ctrl+Z to undo)")
+
+    def on_route_waypoint_deleted(self, route_id: str, waypoint_index: int) -> None:
+        rt = self._workspace.vmf_editing.delete_overlay_route_waypoint(route_id, waypoint_index)
+        if rt is not None:
+            self._sync_views(True)
+            self._inspector.zone_route_inspector.select_route(rt.route_id)
+            self._window.statusBar().showMessage(f"Removed waypoint #{waypoint_index + 1} from route {rt.route_id} (Ctrl+Z to undo)")
+
+    def on_route_deleted(self, route_id: str) -> None:
+        if self._workspace.vmf_editing.delete_overlay_route(route_id):
+            if self._map_editor is not None:
+                self._map_editor.set_vmf_selected_route(None)
+            self._sync_views(True)
+            self._window.statusBar().showMessage(f"Deleted VMF overlay route {route_id} (Ctrl+Z to undo)")
 
 
 __all__ = ["VmfToolsPresenter"]

@@ -1,0 +1,438 @@
+"""3D VMF sculpt/paint gesture & overlay helpers for full brush parity (VMF 3b/3c).
+
+Extracted into a focused < 1,000-line module with zero ``source.*`` or ``tools.*`` imports
+so both ``ui/viewport_3d.py`` (<= 7,350) and ``ui/sculpt_controller_3d.py`` (< 1,000) stay
+strictly below their line-count ratchets.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Callable, Sequence
+
+import numpy as np
+
+from core import Point2D, RAMP_DECK_WIDTH_FRACTION, TexturePaintMode, map_zone_spec
+from core.scene import SceneBackend, measure_vmf_ramp_metrics
+from PySide6.QtCore import Qt
+
+from .mesh_3d import ColoredMesh
+from .prop_brush_tool import ramp_grade_label, ramp_grade_rgb
+from .sculpt_controller_3d import build_vmf_brush_overlay_mesh
+from .tools import EditorTool
+from .vmf_route_edit_2d import vmf_paint_mode_from_bar
+
+_POLYLINE_SCULPT_MODES = frozenset(("ramp", "cliff", "roughen"))
+
+
+class VmfSculpt3DSessionController:
+    """Manages 3D VMF displacement sculpt & ``TEXTURE_PAINT`` gestures (dab & polyline modes)."""
+
+    def __init__(self) -> None:
+        self.active: bool = False
+        self.mode: str = "raise"
+        self.radius: float = 1024.0
+        self.strength: float = 96.0
+        self.falloff: str = "soft"
+        self.target_z: float | None = None
+        self.last_xy: tuple[float, float] | None = None
+        self.points: list[tuple[float, float]] = []
+
+    @property
+    def is_polyline_mode(self) -> bool:
+        return self.mode in _POLYLINE_SCULPT_MODES
+
+    def begin(
+        self,
+        hit_xyz: tuple[float, float, float],
+        *,
+        mode: str,
+        radius: float,
+        strength: float,
+        falloff: str = "soft",
+    ) -> tuple[str, tuple[Any, ...]] | None:
+        """Start a 3D VMF sculpt/paint gesture.
+
+        Returns ``('dab', (mode, x, y, radius, strength, target_z, falloff))`` for dab modes,
+        ``('stroke', (mode, points, radius, strength, target_z, falloff))`` for immediate polyline
+        preview (``roughen``), or ``None`` for 2-point gestures awaiting drag (``ramp``/``cliff``).
+        """
+        m = str(mode).strip().lower()
+        if m == "plateau":
+            target_z: float | None = float(hit_xyz[2] + max(48.0, float(strength) * 1.5))
+        elif m == "flatten":
+            target_z = float(hit_xyz[2])
+        else:
+            target_z = None
+
+        self.active = True
+        self.mode = m
+        self.radius = float(radius)
+        self.strength = float(strength)
+        self.falloff = str(falloff or "soft").strip().lower()
+        self.target_z = target_z
+        self.last_xy = (float(hit_xyz[0]), float(hit_xyz[1]))
+        self.points = [(float(hit_xyz[0]), float(hit_xyz[1]))]
+
+        if m in ("ramp", "cliff"):
+            return None
+        if m == "roughen":
+            return ("stroke", (m, tuple(self.points), self.radius, self.strength, self.target_z, self.falloff))
+        dab_str = self.strength * 0.45 if m in ("raise", "lower", "alpha_raise", "alpha_lower") else self.strength
+        return ("dab", (m, hit_xyz[0], hit_xyz[1], self.radius, dab_str, self.target_z, self.falloff))
+
+    def drag(self, hit_xyz: tuple[float, float, float]) -> tuple[str, tuple[Any, ...]] | None:
+        """Advance an active 3D VMF sculpt/paint gesture."""
+        if not self.active:
+            return None
+        px, py = float(hit_xyz[0]), float(hit_xyz[1])
+        if self.mode == "ramp":
+            if len(self.points) == 1:
+                self.points.append((px, py))
+            else:
+                self.points[1] = (px, py)
+            self.last_xy = (px, py)
+            if math.hypot(self.points[1][0] - self.points[0][0], self.points[1][1] - self.points[0][1]) < 16.0:
+                return None
+            return ("stroke", (self.mode, tuple(self.points), self.radius, self.strength, self.target_z, self.falloff))
+
+        step = max(24.0, self.radius * 0.22)
+        lx, ly = self.last_xy or (px + step * 2.0, py)
+        if math.hypot(px - lx, py - ly) < step:
+            return None
+        self.last_xy = (px, py)
+        self.points.append((px, py))
+        if self.mode in ("cliff", "roughen"):
+            if self.mode == "cliff" and len(self.points) < 2:
+                return None
+            return ("stroke", (self.mode, tuple(self.points), self.radius, self.strength, self.target_z, self.falloff))
+
+        dab_str = (
+            self.strength * 0.35
+            if self.mode in ("raise", "lower", "alpha_raise", "alpha_lower")
+            else self.strength
+        )
+        return ("dab", (self.mode, px, py, self.radius, dab_str, self.target_z, self.falloff))
+
+    def reset(self) -> bool:
+        was = self.active
+        self.active = False
+        self.last_xy = None
+        self.target_z = None
+        self.points.clear()
+        return was
+
+
+def resolve_vmf_3d_brush_spec(bar: Any, tool: EditorTool) -> tuple[str, float, float, str]:
+    """Return ``(mode, radius_hu, strength, falloff)`` for 3D VMF sculpt or ``TEXTURE_PAINT``."""
+    if tool is EditorTool.TEXTURE_PAINT:
+        return (
+            vmf_paint_mode_from_bar(bar),
+            float(bar.texture_paint_radius_hu),
+            float(bar.texture_paint_strength * 100.0),
+            "soft",
+        )
+    return (
+        str(bar.vmf_sculpt_mode),
+        float(bar.sculpt_radius_hu),
+        float(bar.vmf_sculpt_strength),
+        str(bar.sculpt_falloff.value),
+    )
+
+
+def build_vmf_3d_overlay_with_parity(
+    backend: SceneBackend | None,
+    *,
+    edit_tool: EditorTool,
+    hover_xyz: tuple[float, float, float] | None,
+    block_box_start_xyz: tuple[float, float, float] | None,
+    block_box_curr_xyz: tuple[float, float, float] | None,
+    brush_params: tuple[str, float, float, float],
+    walkability_params: tuple[str, float, bool],
+    append_aabb_box: Callable[
+        [list[np.ndarray], tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+        None,
+    ],
+    sculpt_session: VmfSculpt3DSessionController | None = None,
+    paint_mode: str = "alpha_raise",
+    paint_radius_hu: float = 768.0,
+    zone_rgb: tuple[float, float, float] = (0.98, 0.36, 0.58),
+    vmf_poly_points: Sequence[tuple[float, float, float]] = (),
+    draw_shape: str = "box",
+) -> tuple[ColoredMesh | None, str | None]:
+    """Build 3D VMF brush ring, ramp/cliff polyline ribbon, or paint brush ring + optional HUD text."""
+    if backend is None or backend.capabilities.supports_procedural_generation:
+        return None, None
+
+    # 1) Live 3D Ramp A->B ribbon with tank climbability grade color
+    if (
+        edit_tool is EditorTool.SCULPT
+        and sculpt_session is not None
+        and sculpt_session.active
+        and sculpt_session.mode == "ramp"
+        and len(sculpt_session.points) >= 2
+    ):
+        a_xy, b_xy = sculpt_session.points[0], sculpt_session.points[-1]
+        metrics = measure_vmf_ramp_metrics(backend.surface, a_xy, b_xy)
+        rgb = ramp_grade_rgb(metrics.grade_class)
+        mesh = _build_surface_ribbon_3d(
+            backend, (a_xy, b_xy), rgb, half_width_hu=max(48.0, sculpt_session.radius * RAMP_DECK_WIDTH_FRACTION)
+        )
+        return mesh, f"3D VMF Ramp A→B: {ramp_grade_label(metrics)}"
+
+    # 2) Live 3D Cliff directed polyline ribbon
+    if (
+        edit_tool is EditorTool.SCULPT
+        and sculpt_session is not None
+        and sculpt_session.active
+        and sculpt_session.mode == "cliff"
+        and len(sculpt_session.points) >= 2
+    ):
+        mesh = _build_surface_ribbon_3d(
+            backend, sculpt_session.points, (0.85, 0.47, 0.34), half_width_hu=max(32.0, sculpt_session.radius * 0.22)
+        )
+        return mesh, "3D VMF Cliff escarpment · Release to commit"
+
+    # 3) TEXTURE_PAINT brush ring on 3D VMF surface
+    if edit_tool is EditorTool.TEXTURE_PAINT and hover_xyz is not None:
+        rgb_map = {
+            "alpha_raise": (0.77, 0.55, 1.0),
+            "alpha_lower": (0.42, 0.92, 0.84),
+            "alpha_reset": (0.62, 0.68, 0.74),
+        }
+        rgb = rgb_map.get(paint_mode, (0.77, 0.55, 1.0))
+        return _build_surface_ring_3d(backend, hover_xyz, float(paint_radius_hu), rgb), None
+
+    # 4) Delegate remaining VMF tools to existing builder
+    mesh = build_vmf_brush_overlay_mesh(
+        backend,
+        edit_tool=edit_tool,
+        hover_xyz=hover_xyz,
+        block_box_start_xyz=block_box_start_xyz,
+        block_box_curr_xyz=block_box_curr_xyz,
+        brush_params=brush_params,
+        walkability_params=walkability_params,
+        append_aabb_box=append_aabb_box,
+        zone_rgb=zone_rgb,
+        vmf_poly_points=vmf_poly_points,
+        draw_shape=draw_shape,
+    )
+    return mesh, None
+
+
+def _build_surface_ring_3d(
+    backend: SceneBackend,
+    center_xyz: tuple[float, float, float],
+    radius_hu: float,
+    rgb: tuple[float, float, float],
+) -> ColoredMesh:
+    cx, cy, cz = float(center_xyz[0]), float(center_xyz[1]), float(center_xyz[2])
+    r = max(24.0, float(radius_hu))
+    segs = 32
+    band = max(14.0, r * 0.045)
+    r_in = max(8.0, r - band)
+    r_out = r + band
+    pts_in: list[tuple[float, float, float]] = []
+    pts_out: list[tuple[float, float, float]] = []
+    for i in range(segs):
+        ang = 2.0 * math.pi * i / segs
+        ca, sa = math.cos(ang), math.sin(ang)
+        ox, oy = cx + ca * r_out, cy + sa * r_out
+        hi = backend.surface.sample_ground(ox, oy, ref_z=cz)
+        z_ring = (float(hi.z) if hi is not None else cz) + 20.0
+        pts_in.append((cx + ca * r_in, cy + sa * r_in, z_ring))
+        pts_out.append((ox, oy, z_ring))
+    cr, cg, cb = rgb
+    rows: list[tuple[float, ...]] = []
+    for i in range(segs):
+        j = (i + 1) % segs
+        a0, a1, b1, b0 = pts_in[i], pts_out[i], pts_out[j], pts_in[j]
+        for tri in ((a0, a1, b1), (a0, b1, b0)):
+            for p in tri:
+                rows.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, cr, cg, cb))
+    arr = np.asarray(rows, dtype=np.float32)
+    return ColoredMesh(arr, int(arr.shape[0]))
+
+
+def _build_surface_ribbon_3d(
+    backend: SceneBackend,
+    points_xy: Sequence[tuple[float, float]],
+    rgb: tuple[float, float, float],
+    *,
+    half_width_hu: float = 96.0,
+) -> ColoredMesh | None:
+    if len(points_xy) < 2:
+        return None
+    cr, cg, cb = rgb
+    hw = max(16.0, float(half_width_hu))
+    rows: list[tuple[float, ...]] = []
+    for i in range(len(points_xy) - 1):
+        ax, ay = float(points_xy[i][0]), float(points_xy[i][1])
+        bx, by = float(points_xy[i + 1][0]), float(points_xy[i + 1][1])
+        seg_len = math.hypot(bx - ax, by - ay)
+        if seg_len < 1.0:
+            continue
+        nx, ny = -(by - ay) / seg_len, (bx - ax) / seg_len
+        steps = max(2, min(20, int(math.ceil(seg_len / 192.0))))
+        for s in range(steps):
+            t0, t1 = s / float(steps), (s + 1) / float(steps)
+            p0x, p0y = ax + (bx - ax) * t0, ay + (by - ay) * t0
+            p1x, p1y = ax + (bx - ax) * t1, ay + (by - ay) * t1
+            h0 = backend.surface.sample_ground(p0x, p0y)
+            h1 = backend.surface.sample_ground(p1x, p1y)
+            z0 = (float(h0.z) if h0 is not None else backend.surface.bounds.min_z) + 24.0
+            z1 = (float(h1.z) if h1 is not None else backend.surface.bounds.min_z) + 24.0
+            a0 = (p0x - nx * hw, p0y - ny * hw, z0)
+            a1 = (p0x + nx * hw, p0y + ny * hw, z0)
+            b1 = (p1x + nx * hw, p1y + ny * hw, z1)
+            b0 = (p1x - nx * hw, p1y - ny * hw, z1)
+            for tri in ((a0, a1, b1), (a0, b1, b0)):
+                for v in tri:
+                    rows.append((v[0], v[1], v[2], 0.0, 0.0, 1.0, cr, cg, cb))
+    if not rows:
+        return None
+    arr = np.asarray(rows, dtype=np.float32)
+    return ColoredMesh(arr, int(arr.shape[0]))
+
+
+def format_vmf_paint_context_html(tool: EditorTool, bar: Any, *, cam_hint: str, gesture: bool) -> tuple[EditorTool, str, bool]:
+    mode_name = {
+        TexturePaintMode.CLIFF_ROCK: "Blend + (Layer 2)",
+        TexturePaintMode.GRASS_FLOOR: "Blend − (Layer 1)",
+        TexturePaintMode.ERASE_PAINT: "Restore Base Alpha",
+    }.get(bar.texture_paint_mode, "Blend + (Layer 2)")
+    r = float(bar.texture_paint_radius_hu)
+    tail = f" · {cam_hint}" if cam_hint else ""
+    return (
+        tool,
+        f"<b>VMF Blend Paint · {mode_name}:</b> Left-drag on displacements (size {r:.0f}) · <b>Auto-Slope</b> fills cliffs · <b>[ / ]</b> size{tail}",
+        gesture,
+    )
+
+
+def update_vmf_canvas_overlay_3d(canvas: Any, viewport_cls: type) -> None:
+    """Update the 3D VMF brush/zone/ramp/paint tool overlay mesh on *canvas*."""
+    parent = canvas.parentWidget()
+    zone_rgb, vmf_poly, draw_shape, paint_mode, paint_r = (0.98, 0.36, 0.58), (), "box", "alpha_raise", 768.0
+    if isinstance(parent, viewport_cls):
+        bar = parent.tool_options_bar
+        zone_rgb = map_zone_spec(bar.walkability_zone_kind).color_rgb
+        vmf_poly = tuple(parent._map_zone_3d.vmf_poly_points)
+        draw_shape = bar.walkability_draw_shape
+        paint_mode, paint_r = vmf_paint_mode_from_bar(bar), float(bar.texture_paint_radius_hu)
+    mesh, hint_txt = build_vmf_3d_overlay_with_parity(
+        canvas._scene_backend,
+        edit_tool=canvas._edit_tool,
+        hover_xyz=canvas._vmf_hover_xyz,
+        block_box_start_xyz=canvas._vmf_block_box_start_xyz,
+        block_box_curr_xyz=canvas._vmf_block_box_curr_xyz,
+        brush_params=canvas._vmf_brush_params(),
+        walkability_params=canvas._vmf_walkability_params(),
+        append_aabb_box=canvas._append_aabb_box,
+        sculpt_session=canvas._vmf_sculpt,
+        paint_mode=paint_mode,
+        paint_radius_hu=paint_r,
+        zone_rgb=zone_rgb,
+        vmf_poly_points=vmf_poly,
+        draw_shape=draw_shape,
+    )
+    if hint_txt is not None and isinstance(parent, viewport_cls):
+        parent._show_hint_text(hint_txt)
+    canvas.set_tool_overlay_mesh(mesh)
+
+
+def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls: type) -> None:
+    """Dispatch Left-Press on the 3D canvas while a non-destructive VMF scene is active."""
+    caps = canvas._scene_backend.capabilities
+    tool = canvas._edit_tool
+    pos = event.position()
+    if tool is EditorTool.WALKABILITY_ZONE:
+        hit_xyz = canvas._pick_vmf_surface(pos)
+        if hit_xyz is not None:
+            wmode, wrad, _full_h = canvas._vmf_walkability_params()
+            parent = canvas.parentWidget()
+            if wmode == "unblock":
+                canvas.vmf_block_zone_erase_requested.emit(hit_xyz[0], hit_xyz[1], wrad, hit_xyz[2])
+            elif isinstance(parent, viewport_cls) and parent.tool_options_bar.walkability_draw_shape == "polygon":
+                parent._map_zone_3d.press_vmf_polygon(parent, hit_xyz)
+            else:
+                canvas._vmf_block_box_start_xyz = hit_xyz
+                canvas._vmf_block_box_curr_xyz = hit_xyz
+                canvas._vmf_hover_xyz = hit_xyz
+                canvas._update_vmf_brush_overlay()
+            return
+    elif tool in (EditorTool.SCULPT, EditorTool.TEXTURE_PAINT) and caps.supports_displacement_deltas:
+        hit_xyz = canvas._pick_vmf_surface(pos)
+        if hit_xyz is not None:
+            parent = canvas.parentWidget()
+            mode, radius, strength, falloff = (
+                resolve_vmf_3d_brush_spec(parent.tool_options_bar, tool)
+                if isinstance(parent, viewport_cls)
+                else ("raise", 1024.0, 96.0, "soft")
+            )
+            act = canvas._vmf_sculpt.begin(hit_xyz, mode=mode, radius=radius, strength=strength, falloff=falloff)
+            canvas._vmf_hover_xyz = hit_xyz
+            if act is not None:
+                (canvas.vmf_sculpt_dab if act[0] == "dab" else canvas.vmf_sculpt_stroke_preview).emit(*act[1])
+            canvas._update_vmf_brush_overlay()
+            return
+    elif tool is EditorTool.BUILD_PLOT and caps.supports_displacement_deltas:
+        hit_xyz = canvas._pick_vmf_surface(pos)
+        if hit_xyz is not None:
+            _m, _r, _s, plot_r = canvas._vmf_brush_params()
+            canvas.vmf_build_plot_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2], plot_r)
+            return
+    elif tool in (EditorTool.BE_BASE, EditorTool.NF_BASE) and caps.supports_entity_kv_edit:
+        hit_xyz = canvas._pick_vmf_surface(pos)
+        if hit_xyz is not None:
+            fac = "BE" if tool is EditorTool.BE_BASE else "NF"
+            canvas.vmf_base_requested.emit(fac, hit_xyz[0], hit_xyz[1], hit_xyz[2])
+            return
+    elif tool is EditorTool.RESOURCE and caps.supports_entity_kv_edit:
+        hit_xyz = canvas._pick_vmf_surface(pos)
+        if hit_xyz is not None:
+            canvas.vmf_resource_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
+            return
+    elif tool in (
+        EditorTool.MAIN_ROUTE,
+        EditorTool.SIDE_ROUTE,
+        EditorTool.BUILDING_VISUALIZER,
+        EditorTool.ARTILLERY_RANGE,
+    ):
+        hit_xyz = canvas._pick_vmf_surface(pos)
+        if hit_xyz is not None:
+            canvas._claiming_left_drag = True
+            canvas.terrain_pressed.emit(Point2D(hit_xyz[0], hit_xyz[1]), mods, None)
+            return
+    elif tool is EditorTool.PROP and caps.supports_entity_kv_edit:
+        hit_xyz = canvas._pick_vmf_surface(pos)
+        if hit_xyz is not None:
+            canvas.vmf_place_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
+            return
+    elif tool is EditorTool.DELETE and caps.supports_entity_kv_edit:
+        oid = canvas._pick_vmf_object(pos)
+        if oid is not None:
+            canvas.vmf_object_delete_requested.emit(oid)
+            return
+    elif tool is EditorTool.SELECT and caps.supports_entity_kv_edit:
+        oid = canvas._pick_vmf_object(pos)
+        if oid is not None:
+            if mods & Qt.KeyboardModifier.ShiftModifier:
+                canvas.vmf_object_toggled.emit(oid)
+            else:
+                canvas.vmf_object_selected.emit(oid)
+                canvas._vmf_drag_object_id = oid
+                canvas._vmf_drag_last_xyz = None
+            return
+    canvas._drag_mode = "orbit"
+    canvas._empty_select_click = True
+
+
+__all__ = [
+    "VmfSculpt3DSessionController",
+    "build_vmf_3d_overlay_with_parity",
+    "format_vmf_paint_context_html",
+    "handle_vmf_canvas_press_3d",
+    "resolve_vmf_3d_brush_spec",
+    "update_vmf_canvas_overlay_3d",
+]
