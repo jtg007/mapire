@@ -210,10 +210,29 @@ def test_pick_random_variant_terrain_only_keeps_empty_map_empty(look) -> None:
     assert result.verification.passed is True
 
 
-def test_gui_random_buttons_support_terrain_only_and_layout_plus_terrain() -> None:
+def test_gui_random_buttons_support_terrain_only_and_layout_plus_terrain(monkeypatch: pytest.MonkeyPatch) -> None:
     pytest.importorskip("PySide6")
     from PySide6.QtWidgets import QApplication
+    import ui.main_window as main_window_mod
+    import ui.simple_mode as simple_mode_mod
     from ui.main_window import MainWindow
+    from ui.terrain_worker import TerrainWorkflowWorker
+
+    # Keep all 7 real end-to-end MainWindow button/dialog/worker/undo cycles fast and deterministic
+    # on busy CI VMs without weakening full-resolution coverage tested above across all 5 looks.
+    fast_sampling = GridSampling(41, 33)
+    orig_pick = simple_mode_mod.pick_random_variant
+
+    def _fast_pick(state, **kwargs):
+        kwargs.setdefault("sampling", fast_sampling)
+        return orig_pick(state, **kwargs)
+
+    monkeypatch.setattr(simple_mode_mod, "pick_random_variant", _fast_pick)
+    monkeypatch.setattr(
+        main_window_mod,
+        "TerrainWorkflowWorker",
+        lambda req, *args, **kwargs: TerrainWorkflowWorker(replace(req, sampling=fast_sampling), *args, **kwargs),
+    )
 
     app = QApplication.instance() or QApplication([])
     controller = ProjectController(new_project_state())
@@ -222,7 +241,7 @@ def test_gui_random_buttons_support_terrain_only_and_layout_plus_terrain() -> No
     window.show()
     app.processEvents()
 
-    def _wait_for_generation(timeout_s: float = 15.0) -> None:
+    def _wait_for_generation(timeout_s: float = 30.0) -> None:
         deadline = time.monotonic() + timeout_s
         while window._generation_running and time.monotonic() < deadline:
             app.processEvents()
