@@ -19,7 +19,7 @@ import numpy as np
 from PIL import Image
 from srctools.bsp import BSP
 
-from core.scene import SceneBackend, SceneObject, TriangleMeshData, VmfOverlaySceneBackend
+from core.scene import SceneBackend, SceneObject, TriangleMeshData, VmfOverlaySceneBackend, resolve_vmf_atmosphere
 
 from ..game_paths import find_empires_game_dir
 from ..material_catalog import MaterialCatalog, read_vpk_directory
@@ -440,8 +440,23 @@ def build_vmf_preview_package(
     vtf_cache: dict[str, tuple[np.ndarray, int, int] | None] = {}
 
     try:
-        skybox = _load_vmf_skybox(reader, base.skyname, max_face_px=max_texture_px)
+        ov = backend.overlay.world_overrides
+        eff_skyname = (ov.skyname if ov is not None and ov.skyname else None) or base.skyname
+        skybox = _load_vmf_skybox(reader, eff_skyname, max_face_px=max_texture_px)
         atmosphere = _build_atmosphere(backend, skybox)
+        if ov is not None and not ov.is_empty:
+            resolved_atm = resolve_vmf_atmosphere(backend)
+            atmosphere = VmfAtmosphere(
+                sun_dir=resolved_atm.sun_dir,
+                sun_rgb=resolved_atm.sun_rgb,
+                sun_gain=resolved_atm.sun_gain,
+                ambient_rgb=resolved_atm.ambient_rgb,
+                ambient_gain=resolved_atm.ambient_gain,
+                fog_rgb=resolved_atm.fog_rgb,
+                zenith_rgb=resolved_atm.zenith_rgb,
+                fog_start=resolved_atm.fog_start_hu,
+                fog_end=resolved_atm.fog_end_hu,
+            )
 
         verts = tmesh.vertices
         idx = tmesh.indices
@@ -829,6 +844,25 @@ def build_vmf_prop_overlay(
     return prop_groups, tuple(fallback_objs), resolved_props
 
 
+def load_vmf_skybox_cubemap(
+    backend: SceneBackend,
+    skyname: str | None,
+    *,
+    game_dir: str | Path | None = None,
+    max_face_px: int = 512,
+) -> SkyboxCubemap | None:
+    """Decode only the 6 faces of ``skyname`` via the 3-tier VMF asset reader (for live sky switches)."""
+
+    gd = Path(game_dir) if game_dir is not None else find_empires_game_dir()
+    vmf_p = Path(backend.base_data.source_vmf_path) if isinstance(backend, VmfOverlaySceneBackend) and backend.base_data.source_vmf_path else None
+    bsp_p = Path(backend.base_data.bsp_path) if isinstance(backend, VmfOverlaySceneBackend) and backend.base_data.bsp_path else None
+    reader = _TieredAssetReader(vmf_p, bsp_p, gd)
+    try:
+        return _load_vmf_skybox(reader, skyname, max_face_px=max_face_px)
+    finally:
+        reader.close()
+
+
 __all__ = [
     "VmfAtmosphere",
     "VmfMaterialBatch",
@@ -837,4 +871,5 @@ __all__ = [
     "build_vmf_model_library",
     "build_vmf_preview_package",
     "build_vmf_prop_overlay",
+    "load_vmf_skybox_cubemap",
 ]

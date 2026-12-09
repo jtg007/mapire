@@ -12,6 +12,7 @@ from typing import Any, Iterable, Literal, Sequence
 
 from ..block_zones import VmfBlockVolume
 from .interfaces import SceneWarning
+from .vmf_atmosphere import VmfWorldOverrides
 from .vmf_routes import VmfOverlayRoute
 
 OVERLAY_SCHEMA_VERSION = 1
@@ -271,6 +272,7 @@ class VmfOverlayDocument:
     brush_group_ops: tuple[dict[str, Any], ...] = ()
     prefab_instances: tuple[dict[str, Any], ...] = ()
     helper_volumes: tuple[dict[str, Any], ...] = ()
+    world_overrides: VmfWorldOverrides | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -283,6 +285,7 @@ class VmfOverlayDocument:
             and not self.brush_group_ops
             and not self.prefab_instances
             and not self.helper_volumes
+            and (self.world_overrides is None or self.world_overrides.is_empty)
         )
 
     def deleted_hammer_ids(self) -> frozenset[int]:
@@ -470,6 +473,17 @@ class VmfOverlayDocument:
             return self
         return replace(self, helper_volumes=kept)
 
+    def with_world_overrides(self, overrides: VmfWorldOverrides | None) -> "VmfOverlayDocument":
+        norm = None if (overrides is None or overrides.is_empty) else overrides
+        if norm == self.world_overrides:
+            return self
+        return replace(self, world_overrides=norm)
+
+    def without_world_overrides(self) -> "VmfOverlayDocument":
+        if self.world_overrides is None:
+            return self
+        return replace(self, world_overrides=None)
+
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "schema_version": int(self.schema_version),
@@ -485,6 +499,8 @@ class VmfOverlayDocument:
         }
         if self.routes:
             payload["routes"] = [r.to_dict() for r in self.routes]
+        if self.world_overrides is not None and not self.world_overrides.is_empty:
+            payload["world_overrides"] = self.world_overrides.to_dict()
         return payload
 
     @classmethod
@@ -506,6 +522,7 @@ class VmfOverlayDocument:
         brush_ops = tuple(dict(x) for x in data.get("brush_group_ops", ()) if isinstance(x, dict))
         prefabs = tuple(dict(x) for x in data.get("prefab_instances", ()) if isinstance(x, dict))
         helpers = tuple(dict(x) for x in data.get("helper_volumes", ()) if isinstance(x, dict))
+        world_ov = VmfWorldOverrides.from_dict(data.get("world_overrides"))
         return cls(
             schema_version=ver,
             source_vmf=source_vmf,
@@ -518,6 +535,7 @@ class VmfOverlayDocument:
             brush_group_ops=brush_ops,
             prefab_instances=prefabs,
             helper_volumes=helpers,
+            world_overrides=world_ov,
         )
 
 

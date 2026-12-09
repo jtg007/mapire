@@ -62,6 +62,7 @@ class ExportCompilePresenter(QObject):
         refresh_window: Callable[[], None],
         compile_worker_factory: Callable[..., Any] | None = None,
         before_export_or_compile: Callable[[], None] | None = None,
+        on_vmf_compile_leak_detected: Callable[[Path, str], None] | None = None,
     ) -> None:
         super().__init__(window)
         self._window = window
@@ -81,6 +82,7 @@ class ExportCompilePresenter(QObject):
         self._refresh_window = refresh_window
         self._compile_worker_factory = compile_worker_factory or CompileWorker
         self._before_export_or_compile = before_export_or_compile
+        self._on_vmf_compile_leak_detected = on_vmf_compile_leak_detected
 
         self._export_job_id: int = 0
         self._export_thread: QThread | None = None
@@ -642,6 +644,14 @@ class ExportCompilePresenter(QObject):
             self._artifacts_panel.set_state(summary.artifacts)
             self._window.statusBar().showMessage(summary.status_message)
             return
+        leak_lin = getattr(result, "leak_pointfile_path", None)
+        if (
+            leak_lin is not None
+            and self._on_vmf_compile_leak_detected is not None
+            and self._workspace.session.is_vmf_overlay_mode
+        ):
+            combined_log = f"{getattr(result, 'stdout', '')}\n{getattr(result, 'stderr', '')}"
+            self._on_vmf_compile_leak_detected(Path(leak_lin), combined_log)
         if not summary.succeeded:
             self._terrain_panel.set_compile_progress(starter=summary.starter, active=False, success=False)
             self._artifacts_panel.set_state(summary.artifacts)

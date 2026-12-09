@@ -194,6 +194,24 @@ VMF1_CORE_MODULES: tuple[str, ...] = (
     "core/scene/vmf_batch_ops.py",
 )
 
+VMF2_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/vmf_atmosphere_panel.py",
+    "ui/vmf_audit_dialog.py",
+    "ui/vmf_leak_overlay_3d.py",
+    "ui/vmf_tools_presenter.py",
+)
+
+VMF2_CORE_MODULES: tuple[str, ...] = (
+    "core/scene/vmf_atmosphere.py",
+    "core/scene/vmf_audit.py",
+)
+
+VMF2_SOURCE_MODULES: tuple[str, ...] = (
+    "source/vmf_scene/atmosphere_export.py",
+    "source/vmf_scene/audit.py",
+    "source/vmf_scene/leak_pointfile.py",
+)
+
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
     "source/vmf_import",
     "core/imported_map",
@@ -446,6 +464,7 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
         *AP14_UI_VIEW_MODULES,
         *VMF0_UI_VIEW_MODULES,
         *VMF1_UI_VIEW_MODULES,
+        *VMF2_UI_VIEW_MODULES,
     ):
         path = REPO_ROOT / rel_path
         assert path.is_file(), f"Missing expected Stage 6c / AP 9 / AP 10 UI view module: {rel_path}"
@@ -496,6 +515,9 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *VMF0_UI_VIEW_MODULES,
         *VMF1_UI_VIEW_MODULES,
         *VMF1_CORE_MODULES,
+        *VMF2_UI_VIEW_MODULES,
+        *VMF2_CORE_MODULES,
+        *VMF2_SOURCE_MODULES,
         "ui/editor_session.py",
         "ui/vmf_editing_service.py",
         "ui/workspace_coordinator.py",

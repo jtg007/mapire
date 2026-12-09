@@ -13,20 +13,27 @@ from core.scene import (
     OverlayReconciliation,
     ProceduralSceneBackend,
     ProceduralZone,
+    PropOptimizationPlan,
     SceneBackend,
     SceneCapabilities,
     SceneObject,
     VmfBatchResult,
+    VmfLeakPointfile,
     VmfOverlayDocument,
     VmfOverlayRoute,
     VmfOverlaySceneBackend,
+    VmfWorldOverrides,
     align_to_surface_normal_batch,
+    apply_prop_optimization_plan,
+    apply_rockcliff_skin_fix,
+    apply_world_overrides,
     default_entity_metadata_catalog,
     default_sidecar_path,
     delete_objects,
     duplicate_objects,
     randomize_yaw_batch,
     reset_object_kv,
+    reset_world_overrides,
     set_kv_batch,
     snap_to_ground_batch,
     swap_model_batch,
@@ -68,6 +75,7 @@ class SceneController:
         self._entity_catalog: EntityMetadataCatalog = default_entity_metadata_catalog()
         self._sidecar_path: Path | None = None
         self._last_export_report = None
+        self._active_leak_pointfile: VmfLeakPointfile | None = None
         self._listeners: list[SceneListener] = []
 
     @property
@@ -136,6 +144,14 @@ class SceneController:
     @property
     def last_export_report(self):
         return self._last_export_report
+
+    @property
+    def active_leak_pointfile(self) -> VmfLeakPointfile | None:
+        return self._active_leak_pointfile
+
+    def set_active_leak_pointfile(self, pointfile: VmfLeakPointfile | None) -> None:
+        self._active_leak_pointfile = pointfile
+        self._notify()
 
     @property
     def can_undo_overlay(self) -> bool:
@@ -209,6 +225,7 @@ class SceneController:
             loaded.entity_catalog if loaded.entity_catalog is not None else default_entity_metadata_catalog()
         )
         self._last_export_report = None
+        self._active_leak_pointfile = None
         self._sidecar_path = loaded.sidecar_path
         self._notify()
         return loaded
@@ -278,6 +295,7 @@ class SceneController:
         self._entity_catalog = default_entity_metadata_catalog()
         self._sidecar_path = None
         self._last_export_report = None
+        self._active_leak_pointfile = None
         self._notify()
 
     def set_enabled_inspection_layers(self, categories: frozenset[str]) -> None:
@@ -531,6 +549,42 @@ class SceneController:
         if ok:
             self._notify_overlay_mutated()
         return ok
+
+    def set_world_overrides(self, overrides: VmfWorldOverrides | None) -> bool:
+        if self._vmf_backend is None:
+            return False
+        prev = self._vmf_backend.overlay
+        nxt = apply_world_overrides(self._vmf_backend, overrides, record_history=True)
+        if nxt != prev:
+            self._notify_overlay_mutated()
+            return True
+        return False
+
+    def reset_world_overrides(self) -> bool:
+        if self._vmf_backend is None:
+            return False
+        prev = self._vmf_backend.overlay
+        nxt = reset_world_overrides(self._vmf_backend, record_history=True)
+        if nxt != prev:
+            self._notify_overlay_mutated()
+            return True
+        return False
+
+    def apply_prop_optimization_plan(self, plan: PropOptimizationPlan) -> int:
+        if self._vmf_backend is None:
+            return 0
+        count = apply_prop_optimization_plan(self._vmf_backend, plan, record_history=True)
+        if count > 0:
+            self._notify_overlay_mutated()
+        return count
+
+    def apply_rockcliff_skin_fix(self, object_ids: Sequence[str], *, safe_skin: int = 2) -> int:
+        if self._vmf_backend is None:
+            return 0
+        count = apply_rockcliff_skin_fix(self._vmf_backend, object_ids, safe_skin=safe_skin, record_history=True)
+        if count > 0:
+            self._notify_overlay_mutated()
+        return count
 
     def add_entity(
         self,

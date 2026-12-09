@@ -1,0 +1,236 @@
+"""Source-layer Pre-Compile Limit Auditor & Asset/Bounds Collector for VMF scenes (VMF 2b).
+
+Runs off the Qt main thread (invoked via :class:`source.vmf_scene_io_service.VmfSceneIoService`):
+- Parses the read-only base VMF under ``c_numeric_locale()`` for exact brush, brush-side,
+  displacement, Power-4, ``sky_camera``, entity, and material inventories.
+- Layers current non-destructive overlay edits (entity overrides, added entities, procedural
+  zones, block volumes, routes, and ``world_overrides``).
+- Resolves ``.mdl`` existence + bounding boxes via :class:`ModelBoundsResolver` and ``.vmt``
+  material existence across map folder -> companion ``.bsp`` pakfile -> Empires/HL2 VPKs.
+- Delegates all rule evaluation & prop optimization planning to pure
+  :func:`core.scene.vmf_audit.evaluate_vmf_audit`.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from pathlib import Path
+
+from core.map_zones import decompose_polygon_to_convex_2d, map_zone_spec
+from core.scene.vmf_atmosphere import resolve_vmf_atmosphere
+from core.scene.vmf_audit import (
+    SkyCameraFogSnapshot,
+    VmfAuditInput,
+    VmfAuditReport,
+    evaluate_vmf_audit,
+    normalize_asset_path,
+)
+from core.scene.vmf_backend import VmfOverlaySceneBackend
+
+from ..game_paths import find_empires_game_dir
+from .asset_bounds import ModelBoundsResolver, _discover_companion_bsp, _discover_map_asset_dirs
+from .exporter import parse_vmf_file
+from .vmf_preview_assets import _TieredAssetReader
+
+# Hammer / VBSP built-in tool materials that never need loose custom VMT checks when game_dir is absent
+_TOOLS_PREFIX = "tools/"
+
+
+def _safe_float_opt(raw: str | None) -> float | None:
+    if raw is None or not str(raw).strip():
+        return None
+    try:
+        return float(str(raw).strip())
+    except ValueError:
+        return None
+
+
+def _entity_id_int(ent: object) -> int | None:
+    try:
+        return int(ent.id)  # type: ignore[attr-defined]
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
+def _normalize_vmt_name(mat_name: str) -> str:
+    norm = normalize_asset_path(mat_name)
+    if norm.startswith("materials/"):
+        norm = norm[len("materials/") :]
+    if norm.endswith(".vmt"):
+        norm = norm[:-4]
+    return norm
+
+
+def audit_vmf_scene(
+    backend: VmfOverlaySceneBackend,
+    *,
+    game_dir: str | Path | None = None,
+    bsp_path: str | Path | None = None,
+    use_disk_cache: bool = True,
+) -> VmfAuditReport:
+    """Audit ``backend`` (read-only base VMF + active overlay) against Source/Empires limits."""
+
+    base = backend.base_data
+    overlay = backend.overlay
+    vmf_path = Path(base.source_vmf_path) if base.source_vmf_path else None
+    gd = Path(game_dir) if game_dir is not None else find_empires_game_dir()
+    if gd is not None and not gd.is_dir():
+        gd = None
+    bsp_p = Path(bsp_path) if bsp_path is not None else (Path(base.bsp_path) if base.bsp_path else None)
+    if bsp_p is None and vmf_path is not None:
+        bsp_p = _discover_companion_bsp(vmf_path, gd)
+    if bsp_p is not None and not bsp_p.is_file():
+        bsp_p = None
+
+    deleted_ids = overlay.deleted_hammer_ids()
+    brushes = 0
+    brush_sides = 0
+    displacements = 0
+    disp_powers: Counter[int] = Counter()
+    all_entity_classnames: list[str] = []
+    sky_cameras: list[SkyCameraFogSnapshot] = []
+    referenced_materials: set[str] = set()
+
+    if vmf_path is not None and vmf_path.is_file():
+        vmf = parse_vmf_file(vmf_path)
+        for solid in vmf.brushes:
+            brushes += 1
+            brush_sides += len(solid.sides)
+            for side in solid.sides:
+                mat = _normalize_vmt_name(str(side.mat or ""))
+                if mat:
+                    referenced_materials.add(mat)
+                if side.is_disp:
+                    displacements += 1
+                    disp_powers[int(side.disp_power)] += 1
+
+        for ent in vmf.entities:
+            hid = _entity_id_int(ent)
+            if hid is not None and hid in deleted_ids:
+                continue
+            cls_name = str(ent.get("classname", "")).strip()
+            all_entity_classnames.append(cls_name)
+            for solid in ent.solids:
+                brushes += 1
+                brush_sides += len(solid.sides)
+                for side in solid.sides:
+                    mat = _normalize_vmt_name(str(side.mat or ""))
+                    if mat:
+                        referenced_materials.add(mat)
+                    if side.is_disp:
+                        displacements += 1
+                        disp_powers[int(side.disp_power)] += 1
+
+            if cls_name.lower() == "sky_camera":
+                scale = _safe_float_opt(str(ent.get("scale", "16"))) or 16.0
+                fog_en = str(ent.get("fogenable", "0")).strip() not in ("", "0")
+                sky_cameras.append(
+                    SkyCameraFogSnapshot(
+                        hammer_id=hid,
+                        scale=scale,
+                        fogenable=fog_en,
+                        fogcolor=str(ent.get("fogcolor", "")).strip(),
+                        fogstart=_safe_float_opt(str(ent.get("fogstart", ""))),
+                        fogend=_safe_float_opt(str(ent.get("fogend", ""))),
+                        fogmaxdensity=_safe_float_opt(str(ent.get("fogmaxdensity", ""))),
+                    )
+                )
+    else:
+        # Fallback when running against a synthetic in-memory VmfOverlaySceneBackend without a VMF file on disk
+        st = base.stats
+        brushes = int(st.world_brushes + st.detail_brushes)
+        brush_sides = brushes * 6
+        displacements = int(st.displacements)
+        disp_powers.update(dict(st.displacement_powers))
+        for obj in backend.objects.active_objects():
+            if obj.origin_layer in ("base", "override"):
+                all_entity_classnames.append(obj.classname)
+        if base.mesh is not None:
+            for m in base.mesh.material_names:
+                norm_m = _normalize_vmt_name(m)
+                if norm_m:
+                    referenced_materials.add(norm_m)
+
+    # Include non-destructive overlay additions in pre-compile counts
+    for added in overlay.added_entities:
+        all_entity_classnames.append(added.classname)
+    for proc_obj in backend.evaluated_procedural_objects():
+        all_entity_classnames.append(proc_obj.classname)
+    for bvol in overlay.block_volumes():
+        spec = map_zone_spec(bvol.resolved_zone_kind)
+        if bvol.points_xy and len(bvol.points_xy) >= 3:
+            rings = decompose_polygon_to_convex_2d(bvol.points_xy)
+            n_solids = max(1, len(rings))
+            n_sides = sum(len(r) + 2 for r in rings) if rings else 6
+        else:
+            n_solids = 1
+            n_sides = 6
+        brushes += n_solids
+        brush_sides += n_sides
+        if not spec.is_world_clip and spec.classname:
+            all_entity_classnames.append(spec.classname)
+    for route in overlay.routes:
+        if route.add_decal and len(route.points) >= 2:
+            all_entity_classnames.append("info_overlay")
+
+    active_objects = backend.objects.active_objects()
+    has_asset_sources = bool(gd is not None or bsp_p is not None or _discover_map_asset_dirs(vmf_path))
+
+    bounds_by_model: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {}
+    missing_models: list[str] = []
+    missing_materials: list[str] = []
+
+    bounds_resolver = ModelBoundsResolver(
+        vmf_path=vmf_path,
+        bsp_path=bsp_p,
+        game_dir=gd,
+        use_disk_cache=use_disk_cache,
+    )
+    asset_reader = _TieredAssetReader(vmf_path, bsp_p, gd) if has_asset_sources else None
+    try:
+        unique_models = sorted(
+            {
+                normalize_asset_path(obj.model)
+                for obj in active_objects
+                if obj.model and not obj.model.startswith("*") and normalize_asset_path(obj.model).endswith(".mdl")
+            }
+        )
+        for mdl in unique_models:
+            res = bounds_resolver.resolve(mdl)
+            if not res.is_fallback:
+                bounds_by_model[mdl] = (res.bounds_min, res.bounds_max)
+            elif has_asset_sources:
+                missing_models.append(mdl)
+
+        if asset_reader is not None:
+            for mat in sorted(referenced_materials):
+                if not mat or mat.startswith(_TOOLS_PREFIX) or mat in ("(default)", "nodraw"):
+                    continue
+                if asset_reader.read(f"materials/{mat}.vmt") is None:
+                    missing_materials.append(mat)
+    finally:
+        bounds_resolver.close()
+        if asset_reader is not None:
+            asset_reader.close()
+
+    atmosphere = resolve_vmf_atmosphere(backend)
+    return evaluate_vmf_audit(
+        VmfAuditInput(
+            scene_name=backend.scene_name,
+            brushes=brushes,
+            brush_sides=brush_sides,
+            displacements=displacements,
+            displacement_powers=tuple(sorted(disp_powers.items())),
+            all_entity_classnames=tuple(all_entity_classnames),
+            active_objects=active_objects,
+            atmosphere=atmosphere,
+            sky_cameras=tuple(sky_cameras),
+            missing_models=tuple(missing_models),
+            missing_materials=tuple(missing_materials),
+            bounds_by_model=bounds_by_model,
+            asset_check_available=has_asset_sources,
+        )
+    )
+
+
+__all__ = ["audit_vmf_scene"]

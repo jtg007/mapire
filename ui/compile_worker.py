@@ -169,6 +169,7 @@ class CompileWorker(QObject):
                 stdout=combined_stdout,
                 duration_seconds=vbsp.duration_seconds + light.duration_seconds,
                 cancelled=bool(getattr(light, "cancelled", False) or failing.cancelled or self._cancel_event.is_set()),
+                leak_pointfile_path=vbsp.leak_pointfile_path,
             )
         logs = "".join(f"\n--- {stage.stage.value} ---\n{stage.stdout}" for stage in light.stages)
         return replace(

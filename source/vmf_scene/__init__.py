@@ -1,6 +1,8 @@
 """srctools-backed non-destructive VMF scene loader, FGD mapping, MDL bounds & exporter (D-160, D-161)."""
 
 from .asset_bounds import ModelBoundsResolver, ModelBoundsResult, read_mdl_header_bounds
+from .atmosphere_export import VmfAtmosphereExportSummary, apply_world_overrides_to_vmf
+from .audit import audit_vmf_scene
 from .compile_delta import (
     CompileDeltaReport,
     compare_vbsp_results,
@@ -22,6 +24,12 @@ from .exporter import (
     summarize_vmf_structure,
 )
 from .fgd_mapping import EmpiresEntityMapping, EntityClassSpec, find_empires_fgd
+from .leak_pointfile import (
+    discover_leak_pointfile,
+    extract_vbsp_leak_entity_hint,
+    load_lin_pointfile,
+    parse_lin_pointfile_text,
+)
 from .loader import load_vmf_scene
 from .vmf_preview_assets import (
     VmfAtmosphere,
@@ -30,6 +38,7 @@ from .vmf_preview_assets import (
     VmfWaterGeometry,
     build_vmf_preview_package,
     build_vmf_prop_overlay,
+    load_vmf_skybox_cubemap,
 )
 from .zone_catalog import (
     PlaceableCatalogEntry,
@@ -48,22 +57,30 @@ __all__ = [
     "VISGROUP_MAPIRE_EDITS",
     "VISGROUP_MAPIRE_PROCEDURAL",
     "VmfAtmosphere",
+    "VmfAtmosphereExportSummary",
     "VmfMaterialBatch",
     "VmfMergeExportReport",
     "VmfPreviewPackage",
     "VmfRoundtripDiff",
     "VmfStructureSummary",
     "VmfWaterGeometry",
+    "apply_world_overrides_to_vmf",
+    "audit_vmf_scene",
     "build_empires_placeable_catalog",
     "build_vmf_preview_package",
     "build_vmf_prop_overlay",
     "compare_vbsp_results",
     "compare_vmf_structure",
     "default_mapire_export_path",
+    "discover_leak_pointfile",
     "export_vmf_readonly_roundtrip",
     "export_vmf_with_overlay",
+    "extract_vbsp_leak_entity_hint",
     "find_empires_fgd",
+    "load_lin_pointfile",
     "load_vmf_scene",
+    "load_vmf_skybox_cubemap",
+    "parse_lin_pointfile_text",
     "parse_vmf_file",
     "read_mdl_header_bounds",
     "resolve_empires_zone_models",

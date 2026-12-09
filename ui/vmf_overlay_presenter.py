@@ -31,6 +31,7 @@ from core.scene import ProceduralZone
 from .prop_picker_dialog import PropPickerDialog
 from .tools import EditorTool
 from .vmf_io_worker import VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker
+from .vmf_tools_presenter import VmfToolsPresenter
 from .workspace_coordinator import WorkspaceCoordinator
 from .workspace_io_snapshots import (
     VmfSceneExportSnapshot,
@@ -91,6 +92,23 @@ class VmfOverlayViewPresenter(QObject):
         self._io_thread: QThread | None = None
         self._io_worker: VmfSceneIoWorker | None = None
         self._io_cancel_event: Event | None = None
+        self._tools_presenter = VmfToolsPresenter(
+            window,
+            workspace,
+            inspector=vmf_inspector_panel,
+            get_viewport_3d=get_viewport_3d,
+            sync_views=lambda refresh_panel: self.sync_views(refresh_panel=refresh_panel),
+            focus_object=self.on_focus_object,
+            focus_position=self.on_focus_position,
+            is_closing=is_closing,
+        )
+
+    @property
+    def tools_presenter(self) -> VmfToolsPresenter:
+        return self._tools_presenter
+
+    def on_compile_leak_detected(self, lin_path: Path, vbsp_log: str) -> None:
+        self._tools_presenter.on_compile_leak_detected(lin_path, vbsp_log)
 
     def connect_signals(self) -> None:
         """Wire ``VmfInspectorPanel`` and 2D ``MapEditor`` VMF signals."""
@@ -130,6 +148,7 @@ class VmfOverlayViewPresenter(QObject):
         p.zone_upserted.connect(self.on_zone_upserted)
         p.zone_delete_requested.connect(self.on_zone_deleted)
         p.clear_sculpts_requested.connect(self.on_clear_sculpts)
+        self._tools_presenter.connect_signals()
 
         ed = self._map_editor
         ed.vmf_object_selected.connect(self.on_object_selected)
@@ -174,6 +193,9 @@ class VmfOverlayViewPresenter(QObject):
         vp.vmf_block_zone_polygon_requested.connect(self.on_block_zone_polygon)
         vp.vmf_block_zone_erase_requested.connect(self.on_block_zone_erase)
         vp.vmf_clear_block_zones_requested.connect(self.on_clear_block_zones)
+        active_leak = self._workspace.vmf_editing.active_leak_pointfile
+        if active_leak is not None:
+            vp.set_vmf_leak_pointfile(active_leak)
 
     # ------------------------------------------------------------------ Async I/O Lifecycle & File Dialogs
 
@@ -190,6 +212,7 @@ class VmfOverlayViewPresenter(QObject):
         return self._io_thread
 
     def cancel_active_io(self) -> None:
+        self._tools_presenter.cancel_active_bg()
         self._io_job_id += 1
         if self._io_cancel_event is not None:
             self._io_cancel_event.set()
@@ -204,6 +227,7 @@ class VmfOverlayViewPresenter(QObject):
             QApplication.processEvents()
 
     def shutdown(self) -> None:
+        self._tools_presenter.shutdown()
         self.cancel_active_io()
         if self._io_thread is not None and isinstance(self._io_thread, QThread) and self._io_thread.isRunning():
             self._io_thread.quit()
@@ -437,6 +461,7 @@ class VmfOverlayViewPresenter(QObject):
         vp3d = self._get_viewport_3d()
         if vp3d is not None:
             self._workspace.session.invalidate_viewport_3d_sync()
+            vp3d.set_vmf_leak_pointfile(None)
             vp3d.set_scene_backend(None)
             cache = self._workspace.session.appearance_cache
             if cache.rgb_3d is not None and cache.terrain_ref is self._workspace.project_controller.terrain_result:

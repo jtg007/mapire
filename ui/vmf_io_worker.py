@@ -12,14 +12,28 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from .workspace_io_snapshots import VmfSceneExportSnapshot, VmfSceneLoadSnapshot
+from .workspace_io_snapshots import (
+    VmfLeakLoadSnapshot,
+    VmfSceneAuditSnapshot,
+    VmfSceneExportSnapshot,
+    VmfSceneLoadSnapshot,
+    VmfSkyboxReloadSnapshot,
+)
+
+VmfIoSnapshot = (
+    VmfSceneLoadSnapshot
+    | VmfSceneExportSnapshot
+    | VmfSceneAuditSnapshot
+    | VmfLeakLoadSnapshot
+    | VmfSkyboxReloadSnapshot
+)
 
 
 @dataclass(frozen=True)
 class VmfIoWorkerOutcome:
     """Immutable completion payload delivered from ``VmfSceneIoWorker`` to the main thread."""
 
-    snapshot: VmfSceneLoadSnapshot | VmfSceneExportSnapshot
+    snapshot: VmfIoSnapshot
     result: object
 
 
@@ -27,23 +41,23 @@ class VmfIoWorkerOutcome:
 class VmfIoWorkerFailure:
     """Immutable error payload delivered from ``VmfSceneIoWorker`` to the main thread."""
 
-    snapshot: VmfSceneLoadSnapshot | VmfSceneExportSnapshot
+    snapshot: VmfIoSnapshot
     message: str
 
 
 class VmfSceneIoWorker(QObject):
-    """Run one frozen VMF scene load or non-destructive export snapshot on a ``QThread``."""
+    """Run one frozen VMF scene load, export, audit, leak, or skybox snapshot on a ``QThread``."""
 
     succeeded = Signal(object)
     failed = Signal(object)
     finished = Signal()
 
-    def __init__(self, snapshot: VmfSceneLoadSnapshot | VmfSceneExportSnapshot) -> None:
+    def __init__(self, snapshot: VmfIoSnapshot) -> None:
         super().__init__()
         self._snapshot = snapshot
 
     @property
-    def snapshot(self) -> VmfSceneLoadSnapshot | VmfSceneExportSnapshot:
+    def snapshot(self) -> VmfIoSnapshot:
         return self._snapshot
 
     def cancel(self) -> None:

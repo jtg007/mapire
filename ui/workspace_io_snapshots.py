@@ -43,11 +43,14 @@ from source.export_and_compile_service import (
 )
 from source.minimap_overview import ClientDeployResult
 from source.vmf_scene_io_service import (
+    VmfLeakLoadRequest,
+    VmfSceneAuditRequest,
     VmfSceneExportRequest,
     VmfSceneExportResult,
     VmfSceneIoService,
     VmfSceneLoadRequest,
     VmfSceneLoadResult,
+    VmfSkyboxReloadRequest,
 )
 
 if TYPE_CHECKING:
@@ -233,6 +236,48 @@ class VmfSceneExportSnapshot:
 
 
 @dataclass(frozen=True)
+class VmfSceneAuditSnapshot:
+    """Immutable snapshot for running the VMF Pre-Compile Limit Auditor on a worker thread."""
+
+    job_id: int
+    request: VmfSceneAuditRequest
+    service: VmfSceneIoService
+    expected_backend_id: int
+    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
+
+    def execute(self) -> Any:
+        return self.service.audit_scene(self.request)
+
+
+@dataclass(frozen=True)
+class VmfLeakLoadSnapshot:
+    """Immutable snapshot for parsing a VBSP ``.lin`` leak pointfile on a worker thread."""
+
+    job_id: int
+    request: VmfLeakLoadRequest
+    service: VmfSceneIoService
+    expected_backend_id: int
+    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
+
+    def execute(self) -> Any:
+        return self.service.load_leak_pointfile(self.request)
+
+
+@dataclass(frozen=True)
+class VmfSkyboxReloadSnapshot:
+    """Immutable snapshot for decoding a live-switched VMF skybox cubemap on a worker thread."""
+
+    job_id: int
+    request: VmfSkyboxReloadRequest
+    service: VmfSceneIoService
+    expected_backend_id: int
+    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
+
+    def execute(self) -> Any:
+        return self.service.load_skybox_cubemap(self.request)
+
+
+@dataclass(frozen=True)
 class ExportJobSnapshot:
     """Immutable snapshot for minimap, terrain-VMF, or starter-VMF export on a worker thread."""
 
@@ -395,6 +440,69 @@ class WorkspaceAsyncIoGateway:
         workspace.scene_controller.record_export_report(result.report)
         session.bind_vmf_export_result(result)
         return True
+
+    @staticmethod
+    def capture_vmf_audit(
+        workspace: WorkspaceCoordinator,
+        *,
+        job_id: int,
+        cancel_event: Event | None = None,
+    ) -> VmfSceneAuditSnapshot:
+        session = workspace.session
+        be = workspace.scene_controller.vmf_backend
+        if not session.is_vmf_overlay_mode or be is None:
+            raise ValueError("No VMF scene is currently open")
+        req = VmfSceneAuditRequest(backend=be, game_dir=session.game_dir)
+        return VmfSceneAuditSnapshot(
+            job_id=int(job_id),
+            request=req,
+            service=workspace.vmf_io_service,
+            expected_backend_id=id(be),
+            cancel_event=cancel_event if cancel_event is not None else Event(),
+        )
+
+    @staticmethod
+    def capture_vmf_leak_load(
+        workspace: WorkspaceCoordinator,
+        lin_path: str | Path,
+        *,
+        job_id: int,
+        vbsp_log: str = "",
+        cancel_event: Event | None = None,
+    ) -> VmfLeakLoadSnapshot:
+        session = workspace.session
+        be = workspace.scene_controller.vmf_backend
+        if not session.is_vmf_overlay_mode or be is None:
+            raise ValueError("No VMF scene is currently open")
+        req = VmfLeakLoadRequest(lin_path=Path(lin_path), backend=be, vbsp_log=vbsp_log)
+        return VmfLeakLoadSnapshot(
+            job_id=int(job_id),
+            request=req,
+            service=workspace.vmf_io_service,
+            expected_backend_id=id(be),
+            cancel_event=cancel_event if cancel_event is not None else Event(),
+        )
+
+    @staticmethod
+    def capture_vmf_skybox_reload(
+        workspace: WorkspaceCoordinator,
+        skyname: str,
+        *,
+        job_id: int,
+        cancel_event: Event | None = None,
+    ) -> VmfSkyboxReloadSnapshot:
+        session = workspace.session
+        be = workspace.scene_controller.vmf_backend
+        if not session.is_vmf_overlay_mode or be is None:
+            raise ValueError("No VMF scene is currently open")
+        req = VmfSkyboxReloadRequest(backend=be, skyname=skyname, game_dir=session.game_dir)
+        return VmfSkyboxReloadSnapshot(
+            job_id=int(job_id),
+            request=req,
+            service=workspace.vmf_io_service,
+            expected_backend_id=id(be),
+            cancel_event=cancel_event if cancel_event is not None else Event(),
+        )
 
     @staticmethod
     def capture_minimap_export(
@@ -849,8 +957,11 @@ __all__ = [
     "ExportJobSnapshot",
     "ObjectIdentity",
     "RushTimingSnapshot",
+    "VmfLeakLoadSnapshot",
+    "VmfSceneAuditSnapshot",
     "VmfSceneExportSnapshot",
     "VmfSceneLoadSnapshot",
+    "VmfSkyboxReloadSnapshot",
     "WorkspaceAsyncIoGateway",
     "appearance_base_key",
     "minimap_export_key",

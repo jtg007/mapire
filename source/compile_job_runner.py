@@ -380,6 +380,7 @@ def execute_prepared_compile_job(
                     stdout=combined,
                     duration_seconds=result.duration_seconds + light.duration_seconds,
                     cancelled=bool(getattr(light, "cancelled", False) or failing.cancelled or cancel.is_set()),
+                    leak_pointfile_path=result.leak_pointfile_path,
                 )
             else:
                 logs = "".join(f"\n--- {s.stage.value} ---\n{s.stdout}" for s in light.stages)

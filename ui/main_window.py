@@ -425,6 +425,7 @@ class MainWindow(QMainWindow):
             refresh_window=self._refresh,
             compile_worker_factory=lambda *args, **kwargs: CompileWorker(*args, **kwargs),
             before_export_or_compile=self.flush_pending_post_sculpt_sync,
+            on_vmf_compile_leak_detected=lambda p, log: self._vmf_presenter.on_compile_leak_detected(p, log),
         )
         self._vmf_presenter = VmfOverlayViewPresenter(
             self,

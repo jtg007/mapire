@@ -343,6 +343,7 @@ class VBSPCompileService:
             stderr: str = "",
             diagnostics: Sequence[CompileDiagnostic] = (),
             cancelled: bool = False,
+            leak_pointfile_path: Path | None = None,
         ) -> CompileResult:
             return CompileResult(
                 success=False,
@@ -355,6 +356,7 @@ class VBSPCompileService:
                 duration_seconds=monotonic() - started_at,
                 diagnostics=(diagnostic, *diagnostics),
                 cancelled=cancelled,
+                leak_pointfile_path=leak_pointfile_path,
             )
 
         if cancel_event is not None and cancel_event.is_set():
@@ -488,6 +490,7 @@ class VBSPCompileService:
             and (current := _file_signature(path)) is not None
             and current != before_signatures.get(path)
         )
+        detected_leak_path = fresh_leak_sidecars[0] if fresh_leak_sidecars else None
         if return_code != 0:
             return failure(
                 CompileStage.VBSP,
@@ -496,6 +499,7 @@ class VBSPCompileService:
                 stdout=stdout,
                 stderr=stderr,
                 diagnostics=known_errors,
+                leak_pointfile_path=detected_leak_path,
             )
         if known_errors:
             return failure(
@@ -505,6 +509,7 @@ class VBSPCompileService:
                 stdout=stdout,
                 stderr=stderr,
                 diagnostics=known_errors,
+                leak_pointfile_path=detected_leak_path,
             )
         if request.reject_leaks and (_verified_leak_marker(stdout, stderr) or fresh_leak_sidecars):
             sidecar_text = " and created a fresh .lin leak sidecar" if fresh_leak_sidecars else ""
@@ -517,6 +522,7 @@ class VBSPCompileService:
                 return_code=return_code,
                 stdout=stdout,
                 stderr=stderr,
+                leak_pointfile_path=detected_leak_path,
             )
         canonical_signature = _file_signature(request.output_bsp_path)
         if canonical_signature is not None:
@@ -527,6 +533,7 @@ class VBSPCompileService:
                     return_code=return_code,
                     stdout=stdout,
                     stderr=stderr,
+                    leak_pointfile_path=detected_leak_path,
                 )
             return CompileResult(
                 success=True,
@@ -538,6 +545,7 @@ class VBSPCompileService:
                 output_bsp_path=request.output_bsp_path,
                 duration_seconds=monotonic() - started_at,
                 diagnostics=(),
+                leak_pointfile_path=detected_leak_path,
             )
 
         fresh_candidates = tuple(

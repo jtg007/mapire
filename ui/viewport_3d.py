@@ -122,6 +122,7 @@ from .sculpt_controller_3d import (
     prune_viewport_selections,
 )
 from .vis_blocker_overlay_3d import VisBlockerOverlayRenderer
+from .vmf_leak_overlay_3d import VmfLeakOverlayRenderer, apply_vmf_atmosphere_to_canvas
 from .artillery_range_tool import (
     ArtilleryRangeState,
     build_artillery_range_mesh_3d,
@@ -523,6 +524,7 @@ class _GLCanvas3D(QWidget):
         self._pending_skybox_bounds_mesh: SkyboxBoundsMesh | None = None
         self._pending_skybox_bounds_dirty: bool = False
         self._vis_overlay = VisBlockerOverlayRenderer()
+        self._leak_overlay = VmfLeakOverlayRenderer()
 
         self._prop_instances_by_model: dict[str, list[PropInstance]] = {}
         self._gameplay_instances_by_model: dict[str, list[PropInstance]] = {}
@@ -795,6 +797,7 @@ class _GLCanvas3D(QWidget):
             self._pending_water_dirty = True
             self._prop_instances_by_model = {}
             self._loaded_sky_key = None
+            self._leak_overlay.clear()
             empty = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
             for layer in ("scene_mesh", "scene_props", "scene_volumes", "scene_zones"):
                 self._pending_colored[layer] = empty
@@ -841,33 +844,10 @@ class _GLCanvas3D(QWidget):
 
             if pkg is not None:
                 self._vmf_has_textured_base = True
-                atm = pkg.atmosphere
-                self._sun_dir = np.array(atm.sun_dir, dtype=np.float64)
-                self._gpu_sun_rgb = atm.sun_rgb
-                self._gpu_sun_gain = atm.sun_gain
-                self._gpu_ambient_rgb = atm.ambient_rgb
-                self._gpu_ambient_gain = atm.ambient_gain
-                self._fog_color = atm.fog_rgb
-                self._fog_color2 = atm.fog_rgb
-                self._fog_max_density = 0.70
-                self._zenith_color = atm.zenith_rgb
-                self._fog_start = atm.fog_start
-                self._fog_end = atm.fog_end
-                self._pending_sky_cubemap = pkg.skybox
-                self._pending_sky_dirty = True
-                self._loaded_sky_key = ("vmf", pkg.skybox.skyname if pkg.skybox is not None else None)
+                apply_vmf_atmosphere_to_canvas(self, backend, pkg, apply_skybox=True)
                 self._pending_vmf_batches = pkg.material_batches
                 self._pending_vmf_batches_dirty = True
-                self._pending_water_mesh = (
-                    WaterMesh(
-                        pkg.water.vertices,
-                        pkg.water.vertex_count,
-                        pkg.water.water_level_hu,
-                        pkg.water.tropical,
-                    )
-                    if pkg.water is not None
-                    else None
-                )
+                self._pending_water_mesh = WaterMesh(pkg.water.vertices, pkg.water.vertex_count, pkg.water.water_level_hu, pkg.water.tropical) if pkg.water is not None else None
                 self._pending_water_dirty = True
                 self._vmf_model_library = pkg.model_library
                 self._prop_instances_by_model = {k: list(v) for k, v in pkg.prop_groups.items()}
@@ -878,6 +858,7 @@ class _GLCanvas3D(QWidget):
                     self._pending_vmf_disp_refresh = True
             else:
                 self._vmf_has_textured_base = False
+                apply_vmf_atmosphere_to_canvas(self, backend, None, apply_skybox=False)
                 self._vmf_model_library = None
                 self._pending_vmf_batches = ()
                 self._pending_vmf_batches_dirty = True
@@ -898,6 +879,8 @@ class _GLCanvas3D(QWidget):
                     backend.surface.triangle_mesh
                 )
 
+        if not base_rebuilt:
+            apply_vmf_atmosphere_to_canvas(self, backend, preview_package, apply_skybox=False)
         # 2) Lightweight overlay delta (O(active_objects), < 2 ms): ZERO VTF/VMT/base-VBO work!
         overlay_blocks_sig = (
             tuple((v.volume_id, v.bounds_min, v.bounds_max, v.zone_kind, v.team, v.points_xy) for v in backend.overlay.block_volumes())
@@ -1790,6 +1773,7 @@ class _GLCanvas3D(QWidget):
                 self._layer_vbos.clear()
                 self._shadow_map.destroy()
                 self._vis_overlay.destroy()
+                self._leak_overlay.destroy()
                 for buf_attr in (
                     "_terrain_vbo",
                     "_terrain_ibo",
@@ -3229,6 +3213,8 @@ class _GLCanvas3D(QWidget):
 
         if self._scene_backend is None and self.show_vis_blockers and not self.in_game_mode and not self._playtest_active:
             self._vis_overlay.paint(gl, q_mvp, float(self.z_scale))
+        if self._scene_backend is not None and not self.in_game_mode and not self._playtest_active:
+            self._leak_overlay.paint(gl, q_mvp, float(self.z_scale))
 
         self._vao.release()
 
@@ -5578,6 +5564,16 @@ class TerrainViewport3D(QWidget):
             if self._playtest_world is None:
                 self.set_playtest_mode(PlaytestMode.EDITOR)
         self._position_floating()
+
+    def set_vmf_leak_pointfile(self, pointfile) -> None:
+        self.canvas._leak_overlay.set_pointfile(pointfile)
+        self.canvas.update()
+
+    def set_vmf_skybox_cubemap(self, skybox) -> None:
+        self.canvas._pending_sky_cubemap = skybox
+        self.canvas._pending_sky_dirty = True
+        self.canvas._loaded_sky_key = ("vmf", skybox.skyname if skybox is not None else None)
+        self.canvas._mark_dirty_and_update()
 
     def set_defer_sculpt_views(self, enabled: bool) -> None:
         """Enable/disable deferred post-sculpt derived views and incremental 3D sculpt fast-path."""

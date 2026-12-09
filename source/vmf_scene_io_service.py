@@ -21,6 +21,8 @@ from core.scene import (
     OverlayReconciliation,
     PlaceableCatalogEntry,
     SceneObject,
+    VmfAuditReport,
+    VmfLeakPointfile,
     VmfOverlayDocument,
     VmfOverlaySceneBackend,
     default_entity_metadata_catalog,
@@ -41,6 +43,7 @@ from .skybox_assets import (
 from .vmf_skybox_patch import VMFSkyboxPatchResult, patch_vmf_skybox_file
 
 if TYPE_CHECKING:
+    from .preview_assets import SkyboxCubemap
     from .vmf_scene import VmfMergeExportReport, VmfPreviewPackage
 
 _LOGGER = logging.getLogger(__name__)
@@ -223,6 +226,49 @@ class VmfSkyboxPatchServiceResult:
 
     patch_result: VMFSkyboxPatchResult
     deployed_skybox_files: tuple[Path, ...] = ()
+
+
+@dataclass(frozen=True)
+class VmfSceneAuditRequest:
+    """Immutable request to audit an open VMF scene + active overlay off the Qt main thread."""
+
+    backend: VmfOverlaySceneBackend
+    game_dir: Path | None = None
+    bsp_path: Path | None = None
+    use_disk_cache: bool = True
+
+    def __post_init__(self) -> None:
+        if self.game_dir is not None:
+            object.__setattr__(self, "game_dir", Path(self.game_dir))
+        if self.bsp_path is not None:
+            object.__setattr__(self, "bsp_path", Path(self.bsp_path))
+
+
+@dataclass(frozen=True)
+class VmfLeakLoadRequest:
+    """Immutable request to parse a VBSP ``.lin`` leak pointfile and match its leaking entity."""
+
+    lin_path: Path
+    backend: VmfOverlaySceneBackend | None = None
+    vbsp_log: str = ""
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "lin_path", Path(self.lin_path))
+
+
+@dataclass(frozen=True)
+class VmfSkyboxReloadRequest:
+    """Immutable request to decode only the 6 faces of a new VMF skybox off the Qt main thread."""
+
+    backend: VmfOverlaySceneBackend
+    skyname: str
+    game_dir: Path | None = None
+    max_face_px: int = 512
+
+    def __post_init__(self) -> None:
+        if self.game_dir is not None:
+            object.__setattr__(self, "game_dir", Path(self.game_dir))
+        object.__setattr__(self, "max_face_px", max(32, int(self.max_face_px)))
 
 
 def format_sidecar_reconciliation_status(
@@ -528,10 +574,60 @@ class VmfSceneIoService:
             deployed_skybox_files=deployed,
         )
 
+    def audit_scene(self, request: VmfSceneAuditRequest) -> VmfAuditReport:
+        """Run the VMF Pre-Compile Limit Auditor + Prop Optimizer planner off the Qt main thread."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.audit_vmf_scene(
+            request.backend,
+            game_dir=request.game_dir,
+            bsp_path=request.bsp_path,
+            use_disk_cache=request.use_disk_cache,
+        )
+
+    def load_leak_pointfile(self, request: VmfLeakLoadRequest) -> VmfLeakPointfile:
+        """Parse a VBSP ``.lin`` leak pointfile and match its leaking entity off the Qt main thread."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.load_lin_pointfile(
+            request.lin_path,
+            backend=request.backend,
+            vbsp_log=request.vbsp_log,
+        )
+
+    def discover_leak_pointfile(
+        self,
+        vmf_path: str | Path | None = None,
+        *,
+        compile_input_vmf_path: str | Path | None = None,
+        explicit_path: str | Path | None = None,
+    ) -> Path | None:
+        """Find the newest non-empty ``.lin`` pointfile beside a VMF or staged compile input."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.discover_leak_pointfile(
+            vmf_path,
+            compile_input_vmf_path=compile_input_vmf_path,
+            explicit_path=explicit_path,
+        )
+
+    def load_skybox_cubemap(self, request: VmfSkyboxReloadRequest) -> SkyboxCubemap | None:
+        """Decode only the 6 faces of ``request.skyname`` for live 3D skybox switching."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.load_vmf_skybox_cubemap(
+            request.backend,
+            request.skyname,
+            game_dir=request.game_dir,
+            max_face_px=request.max_face_px,
+        )
+
 
 __all__ = [
+    "VmfLeakLoadRequest",
     "VmfPreviewBuildRequest",
     "VmfPreviewBuildResult",
+    "VmfSceneAuditRequest",
     "VmfSceneExportRequest",
     "VmfSceneExportResult",
     "VmfSceneIoService",
@@ -544,6 +640,7 @@ __all__ = [
     "VmfSidecarSaveResult",
     "VmfSkyboxPatchRequest",
     "VmfSkyboxPatchServiceResult",
+    "VmfSkyboxReloadRequest",
     "format_sidecar_reconciliation_status",
     "format_vmf_export_status",
 ]

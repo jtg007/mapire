@@ -58,6 +58,7 @@ class CompileResult:
     diagnostics: tuple[CompileDiagnostic, ...]
     cancelled: bool = False
     performance_report: CompilePerformanceReport | None = None
+    leak_pointfile_path: Path | None = None
 
 
 @dataclass(frozen=True)

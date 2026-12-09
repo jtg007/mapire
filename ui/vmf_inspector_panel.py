@@ -37,10 +37,13 @@ from core.scene import (
     PlaceableCatalogEntry,
     ProceduralZone,
     SceneObject,
+    VmfLeakPointfile,
     VmfOverlaySceneBackend,
+    resolve_vmf_atmosphere,
 )
 
 from .inspector_ui import inspector_field_label, inspector_section
+from .vmf_atmosphere_panel import VmfAtmospherePanel
 from .vmf_batch_edit_bar import VmfBatchEditBar
 from .vmf_fgd_kv_editor import VmfFgdKvEditor
 from .vmf_outliner_panel import VmfOutlinerPanel
@@ -101,6 +104,17 @@ class VmfInspectorPanel(QWidget):
     zone_upserted = Signal(object)                                # ProceduralZone
     zone_delete_requested = Signal(str)                           # zone_id
     clear_sculpts_requested = Signal()                            # revert displacement deltas
+
+    # Atmosphere, Pre-Compile Audit & 3D Leak Viewer signals (VMF 2)
+    world_overrides_applied = Signal(object)                      # VmfWorldOverrides
+    fix_farz_requested = Signal()
+    sync_sky_camera_fog_requested = Signal()
+    reset_atmosphere_requested = Signal()
+    audit_vmf_requested = Signal()
+    load_leak_pointfile_requested = Signal()
+    jump_leak_entity_requested = Signal()
+    jump_leak_void_requested = Signal()
+    clear_leak_requested = Signal()
 
     def __init__(
         self,
@@ -167,7 +181,58 @@ class VmfInspectorPanel(QWidget):
         self.clear_sculpts_btn.clicked.connect(self.clear_sculpts_requested.emit)
         self.clear_sculpts_btn.setEnabled(False)
         header_layout.addWidget(self.clear_sculpts_btn)
+
+        diag_row = QHBoxLayout()
+        diag_row.setContentsMargins(0, 0, 0, 0)
+        diag_row.setSpacing(6)
+        self.audit_btn = QPushButton("Pre-Compile Audit…", header_box)
+        self.audit_btn.setToolTip(
+            "Check brushes, sides, displacements, Power-4, edicts (/2048), missing assets, farz/sky_camera rules, and 1-Click Prop Optimizer."
+        )
+        self.audit_btn.clicked.connect(self.audit_vmf_requested.emit)
+        self.load_leak_btn = QPushButton("Load Leak (.lin)…", header_box)
+        self.load_leak_btn.setToolTip("Load a VBSP .lin pointfile to render the red 3D leak path in the viewport.")
+        self.load_leak_btn.clicked.connect(self.load_leak_pointfile_requested.emit)
+        diag_row.addWidget(self.audit_btn, 1)
+        diag_row.addWidget(self.load_leak_btn, 1)
+        header_layout.addLayout(diag_row)
+
+        self.leak_bar = QWidget(header_box)
+        leak_layout = QVBoxLayout(self.leak_bar)
+        leak_layout.setContentsMargins(0, 4, 0, 0)
+        leak_layout.setSpacing(4)
+        self.leak_info_label = QLabel("", self.leak_bar)
+        self.leak_info_label.setObjectName("hintLabel")
+        self.leak_info_label.setWordWrap(True)
+        leak_layout.addWidget(self.leak_info_label)
+        leak_btns = QHBoxLayout()
+        leak_btns.setContentsMargins(0, 0, 0, 0)
+        leak_btns.setSpacing(4)
+        self.jump_leak_entity_btn = QPushButton("Jump to Leak Entity", self.leak_bar)
+        self.jump_leak_entity_btn.clicked.connect(self.jump_leak_entity_requested.emit)
+        self.jump_leak_void_btn = QPushButton("Jump to Void Breach", self.leak_bar)
+        self.jump_leak_void_btn.clicked.connect(self.jump_leak_void_requested.emit)
+        self.clear_leak_btn = QPushButton("Clear", self.leak_bar)
+        self.clear_leak_btn.clicked.connect(self.clear_leak_requested.emit)
+        leak_btns.addWidget(self.jump_leak_entity_btn, 1)
+        leak_btns.addWidget(self.jump_leak_void_btn, 1)
+        leak_btns.addWidget(self.clear_leak_btn)
+        leak_layout.addLayout(leak_btns)
+        self.leak_bar.setVisible(False)
+        header_layout.addWidget(self.leak_bar)
         root.addWidget(header_box)
+
+        # 1b) Live Atmosphere, Skybox, Fog & Tonemap Overrides (VMF 2a)
+        atm_hint = QLabel("Live 3D · Hard Rules", self)
+        atm_hint.setObjectName("hintLabel")
+        atm_box, atm_layout = inspector_section(self, "ATMOSPHERE & SKYBOX", atm_hint)
+        self.atmosphere_panel = VmfAtmospherePanel(atm_box)
+        self.atmosphere_panel.world_overrides_applied.connect(self.world_overrides_applied.emit)
+        self.atmosphere_panel.fix_farz_requested.connect(self.fix_farz_requested.emit)
+        self.atmosphere_panel.sync_sky_camera_fog_requested.connect(self.sync_sky_camera_fog_requested.emit)
+        self.atmosphere_panel.reset_atmosphere_requested.connect(self.reset_atmosphere_requested.emit)
+        atm_layout.addWidget(self.atmosphere_panel)
+        root.addWidget(atm_box)
 
         # 2) Searchable Entity Outliner & Overlay Diff / Trash (VMF 1b)
         ol_hint = QLabel("Double-click focuses", self)
@@ -604,6 +669,19 @@ class VmfInspectorPanel(QWidget):
     def set_selected_object(self, obj: SceneObject | None) -> None:
         self.set_selected_objects(obj, (obj,) if obj is not None else ())
 
+    def set_leak_pointfile(self, pointfile: VmfLeakPointfile | None) -> None:
+        if pointfile is None:
+            self.leak_info_label.setText("")
+            self.leak_bar.setVisible(False)
+            return
+        ent_lbl = pointfile.entity_classname or "unknown entity"
+        hid_txt = f" #{pointfile.entity_hammer_id}" if pointfile.entity_hammer_id is not None else ""
+        self.leak_info_label.setText(
+            f"<b style='color:#f06a6a;'>Leak active:</b> {ent_lbl}{hid_txt} · "
+            f"{len(pointfile.points)} pts ({pointfile.total_length_hu:.0f} HU)"
+        )
+        self.leak_bar.setVisible(True)
+
     def set_scene(
         self,
         backend: VmfOverlaySceneBackend | None,
@@ -623,6 +701,8 @@ class VmfInspectorPanel(QWidget):
             self.warnings_list.clear()
             self.zones_list.clear()
             self.outliner_panel.set_scene(None)
+            self.atmosphere_panel.set_atmosphere(None)
+            self.set_leak_pointfile(None)
             self.set_selected_objects(None, ())
             self._set_zone_controls_enabled(False)
             for cat_id, label in _INSPECTION_CATEGORIES:
@@ -639,6 +719,8 @@ class VmfInspectorPanel(QWidget):
                 self.compile_btn,
                 self.close_btn,
                 self.clear_sculpts_btn,
+                self.audit_btn,
+                self.load_leak_btn,
                 self.place_mode_btn,
                 self.browse_3d_models_btn,
                 self.auto_slope_apply_btn,
@@ -654,6 +736,8 @@ class VmfInspectorPanel(QWidget):
             self.export_btn,
             self.compile_btn,
             self.close_btn,
+            self.audit_btn,
+            self.load_leak_btn,
             self.place_mode_btn,
             self.browse_3d_models_btn,
             self.draw_zone_btn,
@@ -682,7 +766,8 @@ class VmfInspectorPanel(QWidget):
             f"Tris: {st.triangles:,} · Load: {st.load_time_ms:.0f} ms"
         )
 
-        # Refresh Outliner + Overlay Diff / Trash
+        # Refresh Atmosphere & Outliner + Overlay Diff / Trash
+        self.atmosphere_panel.set_atmosphere(resolve_vmf_atmosphere(backend))
         sel_tuple = tuple(selected_objects) if selected_objects else ((selected_object,) if selected_object is not None else ())
         self.outliner_panel.set_scene(backend, selected_ids=tuple(o.object_id for o in sel_tuple))
         self.set_selected_objects(selected_object, sel_tuple)

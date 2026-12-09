@@ -17,14 +17,22 @@ from core.scene import (
     OverlayReconciliation,
     PlaceableCatalogEntry,
     ProceduralZone,
+    PropOptimizationPlan,
+    ResolvedVmfAtmosphere,
     SceneObject,
+    VmfAuditReport,
     VmfBatchResult,
+    VmfLeakPointfile,
     VmfOutlinerFilter,
     VmfOutlinerItem,
     VmfOverlayDiffEntry,
     VmfOverlayRoute,
+    VmfWorldOverrides,
+    build_safe_farz_override,
+    build_sync_sky_camera_fog_override,
     compute_vmf_overlay_diff,
     query_vmf_entities,
+    resolve_vmf_atmosphere,
     select_matching_object_ids,
 )
 from core.skybox_settings import SkyboxSettings
@@ -34,6 +42,8 @@ from source.export_and_compile_service import (
     VmfSceneCompilePrepRequest,
 )
 from source.vmf_scene_io_service import (
+    VmfLeakLoadRequest,
+    VmfSceneAuditRequest,
     VmfSceneExportResult,
     VmfSceneIoService,
     VmfSceneLoadResult,
@@ -713,6 +723,85 @@ class VmfEditingService:
 
     def set_enabled_inspection_layers(self, categories: frozenset[str]) -> None:
         self.scene_controller.set_enabled_inspection_layers(categories)
+
+    # ------------------------------------------------------------------ VMF 2: Atmosphere, Audit & Leaks
+
+    def resolved_atmosphere(self) -> ResolvedVmfAtmosphere | None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        return resolve_vmf_atmosphere(be)
+
+    def set_world_overrides(self, overrides: VmfWorldOverrides | None) -> bool:
+        return self.scene_controller.set_world_overrides(overrides)
+
+    def fix_farz(self) -> VmfWorldOverrides | None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        ov = build_safe_farz_override(be)
+        self.scene_controller.set_world_overrides(ov)
+        return ov
+
+    def sync_sky_camera_fog(self) -> VmfWorldOverrides | None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        ov = build_sync_sky_camera_fog_override(be)
+        self.scene_controller.set_world_overrides(ov)
+        return ov
+
+    def reset_world_overrides(self) -> bool:
+        return self.scene_controller.reset_world_overrides()
+
+    def audit_scene(self) -> VmfAuditReport | None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        return self._vmf_io.audit_scene(
+            VmfSceneAuditRequest(backend=be, game_dir=self._session.game_dir)
+        )
+
+    def apply_prop_optimization_plan(self, plan: PropOptimizationPlan) -> int:
+        return self.scene_controller.apply_prop_optimization_plan(plan)
+
+    def apply_rockcliff_skin_fix(self, object_ids: Sequence[str], *, safe_skin: int = 2) -> int:
+        return self.scene_controller.apply_rockcliff_skin_fix(object_ids, safe_skin=safe_skin)
+
+    @property
+    def active_leak_pointfile(self) -> VmfLeakPointfile | None:
+        return self.scene_controller.active_leak_pointfile
+
+    def set_leak_pointfile(self, pointfile: VmfLeakPointfile | None) -> None:
+        self.scene_controller.set_active_leak_pointfile(pointfile)
+
+    def clear_leak_pointfile(self) -> None:
+        self.scene_controller.set_active_leak_pointfile(None)
+
+    def load_leak_pointfile(
+        self,
+        lin_path: str | Path,
+        *,
+        vbsp_log: str = "",
+    ) -> VmfLeakPointfile:
+        be = self.scene_controller.vmf_backend
+        pf = self._vmf_io.load_leak_pointfile(
+            VmfLeakLoadRequest(lin_path=Path(lin_path), backend=be, vbsp_log=vbsp_log)
+        )
+        self.scene_controller.set_active_leak_pointfile(pf)
+        return pf
+
+    def discover_leak_pointfile(
+        self,
+        *,
+        compile_input_vmf_path: str | Path | None = None,
+        explicit_path: str | Path | None = None,
+    ) -> Path | None:
+        return self._vmf_io.discover_leak_pointfile(
+            self._session.vmf_source_path,
+            compile_input_vmf_path=compile_input_vmf_path,
+            explicit_path=explicit_path,
+        )
 
 
 __all__ = ["VmfEditingService"]

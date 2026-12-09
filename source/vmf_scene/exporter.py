@@ -32,6 +32,7 @@ from core.scene.overlay import VmfOverlayDocument
 from core.source_paths import normalize_material_name
 
 from ._locale import c_numeric_locale
+from .atmosphere_export import apply_world_overrides_to_vmf
 from .srctools_adapter import (
     apply_displacement_deltas_to_side,
     export_vmf_text,
@@ -72,6 +73,7 @@ class VmfMergeExportReport:
     visgroups_written: tuple[str, ...]
     displacements_edited_count: int = 0
     block_volumes_added_count: int = 0
+    atmosphere_changes_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -290,6 +292,7 @@ def export_vmf_with_overlay(
     procedural_count = 0
     displacements_edited_count = 0
     block_volumes_added_count = 0
+    atmosphere_changes_count = 0
     skipped_orphans: list[int] = []
     visgroups_written: list[str] = []
 
@@ -305,10 +308,17 @@ def export_vmf_with_overlay(
                 continue
 
         # Pre-check whether we need mapire_edits / mapire_procedural visgroups
-        has_valid_edits = any(
-            ov.op in ("move", "set_kv") and ov.hammer_id in ent_by_id
-            for ov in overlay.entity_overrides
-        ) or bool(overlay.added_entities)
+        has_world_overrides = (
+            overlay.world_overrides is not None and not overlay.world_overrides.is_empty
+        )
+        has_valid_edits = (
+            any(
+                ov.op in ("move", "set_kv") and ov.hammer_id in ent_by_id
+                for ov in overlay.entity_overrides
+            )
+            or bool(overlay.added_entities)
+            or has_world_overrides
+        )
         has_proc = bool(proc_list)
         block_vols = sorted(overlay.block_volumes(), key=lambda v: v.volume_id)
 
@@ -641,6 +651,15 @@ def export_vmf_with_overlay(
                     ent.visgroup_ids.add(vg_blocks.id)
             block_volumes_added_count += 1
 
+        # 7) Apply non-destructive atmosphere, skybox, fog, sky_camera & tonemap overrides (VMF 2a)
+        if has_world_overrides:
+            atm_summary = apply_world_overrides_to_vmf(
+                vmf,
+                overlay.world_overrides,
+                visgroup_id=vg_edits.id if vg_edits is not None else None,
+            )
+            atmosphere_changes_count = atm_summary.changed_count
+
         world_solid_visgroups = (
             {sid: (int(vg_blocks.id),) for sid in sorted(added_block_solid_ids)}
             if vg_blocks is not None and added_block_solid_ids
@@ -665,6 +684,7 @@ def export_vmf_with_overlay(
         visgroups_written=tuple(visgroups_written),
         displacements_edited_count=displacements_edited_count,
         block_volumes_added_count=block_volumes_added_count,
+        atmosphere_changes_count=atmosphere_changes_count,
     )
 
 
