@@ -149,7 +149,7 @@ def build_cliff_overlays(
         ]
         for idx, (px, py) in enumerate(corners):
             props.append((f"uv{idx}", f"{format_float(px - cx)} {format_float(py - cy)} 0"))
-        props.extend((("fademindist", "14000"), ("fademaxdist", "16500"), ("origin", origin)))
+        props.extend((("fademindist", "5000"), ("fademaxdist", "6500"), ("origin", origin)))
         entities.append(
             VMFEntity(
                 entity_id=ids.allocate(),

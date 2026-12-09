@@ -38,6 +38,12 @@ from .errors import SourceExportError
 from .material_catalog import MaterialCatalog
 from .skybox_2d import resolve_skybox_horizon_color
 from .skybox_fade import build_skybox_fade_overlays, generate_skybox_fade_vtf_bytes, skybox_fade_vmt_text
+from .water_cubemap import (
+    build_cheap_skybox_water_vmt_text,
+    generate_water_cubemap_vtf_bytes,
+    skybox_water_material_name_for,
+    water_cubemap_texture_name,
+)
 from .terrain_materials import (
     LEGACY_STOCK_SKYBOX_MATERIAL,
     ORIGINAL_CLIFF_GRASS_MATERIAL,
@@ -763,8 +769,23 @@ def build_skybox_3d(
             )
 
     # Optional 1:16 3D-skybox ocean strips along open-water edges, docked seamlessly at (water_level_hu + z_off) / 16.
+    # ALWAYS resolve to a dedicated $forcecheap 1 VMT so the 3D skybox never triggers real-time
+    # _rt_WaterReflection / _rt_WaterRefraction render passes or competes with world water in the PVS.
     water_solids: list[Solid] = []
     if water_level_hu is not None and open_water_edges and water_material:
+        from core.skybox_settings import parse_rgb as _parse_sky_water_rgb
+
+        cheap_water_material = skybox_water_material_name_for(water_material, effective_fog_color)
+        cheap_cubemap = water_cubemap_texture_name(effective_fog_color)
+        swr, swg, swb = _parse_sky_water_rgb(effective_fog_color)
+        register_dynamic_terrain_material(
+            cheap_water_material,
+            build_cheap_skybox_water_vmt_text(water_material, effective_fog_color),
+        )
+        register_dynamic_terrain_vtf(
+            cheap_cubemap,
+            lambda _r=swr, _g=swg, _b=swb: generate_water_cubemap_vtf_bytes(_r, _g, _b),
+        )
         sky_wl = sky_z + (float(water_level_hu) + z_off) / scale
         sky_w_bot = max(inner_min_z + 8.0, sky_wl - 32.0)
         map_hx = (field.world_width_hu / 2.0) / scale
@@ -804,7 +825,7 @@ def build_skybox_3d(
             )
             sides = list(solid.sides)
             uaxis, vaxis = axis_aligned_texture_axes(sides[0].plane, 0.25 / scale)
-            sides[0] = replace(sides[0], material=water_material, uaxis=uaxis, vaxis=vaxis, lightmapscale=lightmapscale)
+            sides[0] = replace(sides[0], material=cheap_water_material, uaxis=uaxis, vaxis=vaxis, lightmapscale=lightmapscale)
             water_solids.append(replace(solid, sides=tuple(sides), visgroup_id=visgroup_id))
 
     # Defense-in-depth interior floor underlay tucked beneath the playable map opening so even

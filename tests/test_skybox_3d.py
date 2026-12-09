@@ -724,9 +724,15 @@ def test_skybox_ocean_covers_every_submerged_tile_outside_the_map(open_edges) ->
         open_water_edges=open_edges,
         water_material="nature/sea_water",
     )
+    from source.terrain_materials import custom_terrain_vmt_text
+    from source.water_cubemap import is_cheap_water_vmt, skybox_water_material_name_for
+
+    expected_cheap_water = skybox_water_material_name_for("nature/sea_water", "180 190 200")
+    cheap_vmt = custom_terrain_vmt_text(expected_cheap_water)
+    assert cheap_vmt is not None and is_cheap_water_vmt(cheap_vmt)
     boxes = []
     for solid in geometry.solids:
-        if any(side.material == "nature/sea_water" for side in solid.sides):
+        if any(side.material == expected_cheap_water for side in solid.sides):
             points = [point for side in solid.sides for point in side.plane]
             boxes.append((min(p.x for p in points), max(p.x for p in points), min(p.y for p in points), max(p.y for p in points)))
     for index, a in enumerate(boxes):

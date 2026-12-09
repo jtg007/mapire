@@ -269,7 +269,8 @@ def test_water_landscapes_have_zero_dual_blend_tile_seams(style: TerrainStyle) -
     alphas = []
     for solid in disp_solids:
         top = next(side for side in solid.sides if side.displacement is not None)
-        mats.append(top.material)
+        # Strip %detailtype-only _nodetail suffix (identical blend textures, zero visual seam).
+        mats.append(top.material.removesuffix("_nodetail"))
         alphas.append(np.asarray(top.displacement.alphas, dtype=np.int64))
     assert len(set(mats)) >= 2  # both sand-grass and rock-grass blends are present
     for row in range(ny):

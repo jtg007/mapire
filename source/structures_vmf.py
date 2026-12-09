@@ -32,6 +32,7 @@ from .base_dressing import (
     NF_SUPPLY_MODELS,
     PALLET_MODEL,
 )
+from .prop_catalog import resolve_prop_fade_distances
 from .vmf.document import Point3D, Side, Solid, VMFEntity
 from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import format_float
@@ -48,6 +49,7 @@ STRUCTURE_MATERIALS: dict[str, tuple[str, float]] = {
 }
 
 DEFAULT_STRUCTURE_LIGHTMAP_SCALE: int = 16
+NODRAW_MATERIAL: str = "tools/toolsnodraw"
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,7 @@ class StructuresVMFPlan:
 
     geometries: tuple[StructureGeometry, ...]
     max_z_hu: float | None
+    buried_bottom_masks: tuple[tuple[bool, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -127,12 +130,38 @@ def _clamp_point(pt: tuple[float, float, float]) -> Point3D:
     )
 
 
+def _is_prism_bottom_buried(
+    prism: StructurePrism,
+    field: HeightField,
+    *,
+    z_offset_hu: float = 0.0,
+    tolerance_hu: float = 2.0,
+) -> bool:
+    """Return True when all 4 bottom corners and bottom center sit at or below local terrain."""
+
+    half_w = field.world_width_hu / 2.0
+    half_h = field.world_height_hu / 2.0
+    bot = prism.corners[:4]
+    cx = sum(float(p[0]) for p in bot) / 4.0
+    cy = sum(float(p[1]) for p in bot) / 4.0
+    cz = sum(float(p[2]) for p in bot) / 4.0
+    probes = (*bot, (cx, cy, cz))
+    for px, py, pz in probes:
+        gx = max(-half_w, min(half_w, float(px)))
+        gy = max(-half_h, min(half_h, float(py)))
+        ground_z = float(field.sample_world(gx, gy)) + float(z_offset_hu)
+        if float(pz) > ground_z + float(tolerance_hu):
+            return False
+    return True
+
+
 def prism_to_solid(
     prism: StructurePrism,
     ids: DeterministicIdAllocator,
     *,
     lightmap_scale: int = DEFAULT_STRUCTURE_LIGHTMAP_SCALE,
     z_offset_hu: float = 0.0,
+    bottom_nodraw: bool = False,
 ) -> Solid:
     """Convert one 8-corner ``StructurePrism`` into an inward-wound 6-sided VMF ``Solid``."""
 
@@ -151,13 +180,14 @@ def prism_to_solid(
     )
     solid_id = ids.allocate()
     sides: list[Side] = []
-    for plane in planes:
+    for face_idx, plane in enumerate(planes):
         uaxis, vaxis = _face_texture_axes(plane, scale, material_role=prism.material_role)
+        face_material = NODRAW_MATERIAL if (bottom_nodraw and face_idx == 1) else material
         sides.append(
             Side(
                 vmf_id=ids.allocate(),
                 plane=plane,
-                material=material,
+                material=face_material,
                 uaxis=uaxis,
                 vaxis=vaxis,
                 lightmapscale=lightmap_scale,
@@ -225,8 +255,12 @@ def plan_structures_vmf(
         )
         for item in sorted(structures, key=lambda s: s.structure_id)
     )
+    buried_masks = tuple(
+        tuple(_is_prism_bottom_buried(prism, field, z_offset_hu=z_off) for prism in geom.prisms)
+        for geom in geoms
+    )
     max_z = max(g.bounds_max[2] for g in geoms)
-    return StructuresVMFPlan(geometries=geoms, max_z_hu=float(max_z))
+    return StructuresVMFPlan(geometries=geoms, max_z_hu=float(max_z), buried_bottom_masks=buried_masks)
 
 
 def materialize_structures_vmf(
@@ -238,6 +272,8 @@ def materialize_structures_vmf(
     max_prop_budget: int | None = None,
     detail_entity_ids: Sequence[int] | None = None,
     z_offset_hu: float = 0.0,
+    fog_end_hu: float | None = None,
+    fog_max_density: float = 0.82,
 ) -> StructuresVMFResult:
     """Build ``func_detail``, ``prop_static``, and sunlit ``info_lighting`` entities."""
 
@@ -251,10 +287,22 @@ def materialize_structures_vmf(
     solid_count = 0
     prop_count = 0
     remaining_props = max_prop_budget
+    cover_fade_min, cover_fade_max = resolve_prop_fade_distances(
+        "cover_prop", fog_end_hu=fog_end_hu, fog_max_density=fog_max_density
+    )
 
     for idx, geom in enumerate(plan.geometries):
         ent_id = int(detail_entity_ids[idx]) if detail_entity_ids is not None else ids.allocate()
-        solids = tuple(prism_to_solid(prism, ids, z_offset_hu=z_off) for prism in geom.prisms)
+        mask = plan.buried_bottom_masks[idx] if idx < len(plan.buried_bottom_masks) else ()
+        solids = tuple(
+            prism_to_solid(
+                prism,
+                ids,
+                z_offset_hu=z_off,
+                bottom_nodraw=(mask[p_i] if p_i < len(mask) else False),
+            )
+            for p_i, prism in enumerate(geom.prisms)
+        )
         solid_count += len(solids)
         entities.append(
             VMFEntity(
@@ -296,6 +344,8 @@ def materialize_structures_vmf(
                         ("solid", "6"),
                         ("disablevertexlighting", "0"),
                         ("lightingorigin", light_name),
+                        ("fademindist", format_float(cover_fade_min)),
+                        ("fademaxdist", format_float(cover_fade_max)),
                     ),
                     visgroup_id=prop_visgroup_id if prop_visgroup_id is not None else visgroup_id,
                 )
@@ -324,6 +374,8 @@ def build_structures_vmf(
     prop_visgroup_id: int | None = None,
     max_prop_budget: int | None = None,
     z_offset_hu: float = 0.0,
+    fog_end_hu: float | None = None,
+    fog_max_density: float = 0.82,
 ) -> StructuresVMFResult:
     """Plan and materialize all structure prefabs into VMF ``func_detail`` + prop entities."""
 
@@ -334,6 +386,8 @@ def build_structures_vmf(
         visgroup_id=visgroup_id,
         prop_visgroup_id=prop_visgroup_id,
         max_prop_budget=max_prop_budget,
+        fog_end_hu=fog_end_hu,
+        fog_max_density=fog_max_density,
     )
 
 

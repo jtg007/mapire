@@ -104,10 +104,10 @@ _FOLIAGE = "models/common/props_foliage/"
 #   biomes or skin=3 (``rockcliff02d``, neutral granite) on cool biomes.
 PROP_MODELS: dict[str, tuple[PropModel, ...]] = {
     "cliff_rock": (
-        PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -24.0, 24000.0, 27500.0, skin=2, slot=0),
-        PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -24.0, 24000.0, 27500.0, skin=2, slot=1),
-        PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -24.0, 24000.0, 27500.0, skin=2, slot=2),
-        PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -24.0, 24000.0, 27500.0, skin=2, slot=3),
+        PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -24.0, -1.0, -1.0, skin=2, slot=0),
+        PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -24.0, -1.0, -1.0, skin=2, slot=1),
+        PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -24.0, -1.0, -1.0, skin=2, slot=2),
+        PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -24.0, -1.0, -1.0, skin=2, slot=3),
     ),
     "tree": (
         PropModel(_RAPPE + "rappe_fir01.mdl", -28.0, 18500.0, 21500.0, skin=0, slot=0),
@@ -131,19 +131,19 @@ PROP_MODELS: dict[str, tuple[PropModel, ...]] = {
         PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -22.0, 18500.0, 21500.0, slot=2),
     ),
     "rock_medium": (
-        PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0, 11500.0, 13500.0, slot=0),
-        PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0, 11500.0, 13500.0, slot=1),
-        PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0, 11500.0, 13500.0, slot=2),
+        PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0, 8000.0, 9800.0, slot=0),
+        PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0, 8000.0, 9800.0, slot=1),
+        PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0, 8000.0, 9800.0, slot=2),
     ),
-    # Tiered fade distances (>= 10000 HU so baked VRAD shadows never outlive props) free GPU budget.
-    # Only lush green foliage models (no ``grassclump01`` UnlitGeneric and no pale ``bigbush1a``).
+    # Tier 1 non-solid small greenery: solid 0 + disableshadows 1 -> safe early fade at 2500-3500 HU
+    # without leaving orphaned baked VRAD shadow blots on the ground.
     "bush": (
-        PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 10500.0, 12000.0, skin=0, slot=0),
-        PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 10500.0, 12000.0, skin=0, slot=1),
-        PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 10500.0, 12000.0, skin=0, slot=2),
-        PropModel(_FOLIAGE + "lake/bushc.mdl", -1.0, 10500.0, 12000.0, skin=0, slot=3),
-        PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 10500.0, 12000.0, skin=0, slot=4),
-        PropModel(_FOLIAGE + "lake/fernb.mdl", 0.0, 10500.0, 12000.0, skin=0, slot=5),
+        PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 2500.0, 3500.0, no_shadow=True, skin=0, slot=0),
+        PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 2500.0, 3500.0, no_shadow=True, skin=0, slot=1),
+        PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 2500.0, 3500.0, no_shadow=True, skin=0, slot=2),
+        PropModel(_FOLIAGE + "lake/bushc.mdl", -1.0, 2500.0, 3500.0, no_shadow=True, skin=0, slot=3),
+        PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 2500.0, 3500.0, no_shadow=True, skin=0, slot=4),
+        PropModel(_FOLIAGE + "lake/fernb.mdl", 0.0, 2500.0, 3500.0, no_shadow=True, skin=0, slot=5),
     ),
 }
 
@@ -171,10 +171,10 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
     "temperate_canyon": PROP_MODELS,
     "maritime_coast": {
         "cliff_rock": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0, 24000.0, 27500.0, slot=0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0, 24000.0, 27500.0, slot=1),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 24000.0, 27500.0, slot=2),
-            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, 24000.0, 27500.0, skin=3, slot=3),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0, -1.0, -1.0, slot=0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0, -1.0, -1.0, slot=1),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, -1.0, -1.0, slot=2),
+            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, -1.0, -1.0, skin=3, slot=3),
         ),
         "tree": (
             PropModel(_FOLIAGE + "trees/tree_orex_static.mdl", -28.0, 18500.0, 21500.0, skin=0, slot=0),
@@ -195,22 +195,22 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
             PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -18.0, 18500.0, 21500.0, slot=2),
         ),
         "rock_medium": (
-            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0, 11500.0, 13500.0, slot=0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0, 11500.0, 13500.0, slot=1),
-            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0, 11500.0, 13500.0, slot=2),
+            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0, 8000.0, 9800.0, slot=0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0, 8000.0, 9800.0, slot=1),
+            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0, 8000.0, 9800.0, slot=2),
         ),
         "bush": (
-            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 10500.0, 12000.0, slot=0),
-            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 10500.0, 12000.0, slot=1),
-            PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 10500.0, 12000.0, slot=2),
-            PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 10500.0, 12000.0, slot=3),
+            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 2500.0, 3500.0, no_shadow=True, slot=0),
+            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 2500.0, 3500.0, no_shadow=True, slot=1),
+            PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 2500.0, 3500.0, no_shadow=True, slot=2),
+            PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 2500.0, 3500.0, no_shadow=True, slot=3),
         ),
     },
     "tropical_archipelago": {
         "cliff_rock": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0, 24000.0, 27500.0, slot=0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0, 24000.0, 27500.0, slot=1),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 24000.0, 27500.0, slot=2),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -28.0, -1.0, -1.0, slot=0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -24.0, -1.0, -1.0, slot=1),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, -1.0, -1.0, slot=2),
         ),
         "tree": (
             PropModel(_FOLIAGE + "trees/palm01a.mdl", -10.0, 18500.0, 21500.0, slot=0),
@@ -232,23 +232,23 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
             PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -18.0, 18500.0, 21500.0, slot=2),
         ),
         "rock_medium": (
-            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0, 11500.0, 13500.0, slot=0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0, 11500.0, 13500.0, slot=1),
-            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0, 11500.0, 13500.0, slot=2),
+            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0, 8000.0, 9800.0, slot=0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0, 8000.0, 9800.0, slot=1),
+            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0, 8000.0, 9800.0, slot=2),
         ),
         "bush": (
-            PropModel(_FOLIAGE + "wraybies/fern.mdl", -2.0, 10500.0, 12000.0, slot=0),
-            PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 10500.0, 12000.0, slot=1),
-            PropModel(_FOLIAGE + "lake/fernb.mdl", 0.0, 10500.0, 12000.0, slot=2),
-            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 10500.0, 12000.0, slot=3),
+            PropModel(_FOLIAGE + "wraybies/fern.mdl", -2.0, 2500.0, 3500.0, no_shadow=True, slot=0),
+            PropModel(_FOLIAGE + "lake/ferna.mdl", 0.0, 2500.0, 3500.0, no_shadow=True, slot=1),
+            PropModel(_FOLIAGE + "lake/fernb.mdl", 0.0, 2500.0, 3500.0, no_shadow=True, slot=2),
+            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 2500.0, 3500.0, no_shadow=True, slot=3),
         ),
     },
     "alpine_highlands": {
         "cliff_rock": (
-            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -26.0, 24000.0, 27500.0, slot=0),
-            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0, 24000.0, 27500.0, slot=1),
-            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 24000.0, 27500.0, slot=2),
-            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, 24000.0, 27500.0, skin=3, slot=3),
+            PropModel(_FOLIAGE + "lake/rocklarge_a.mdl", -26.0, -1.0, -1.0, slot=0),
+            PropModel(_FOLIAGE + "lake/rocklarge_b.mdl", -22.0, -1.0, -1.0, slot=1),
+            PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, -1.0, -1.0, slot=2),
+            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, -1.0, -1.0, skin=3, slot=3),
         ),
         "tree": (
             PropModel(_RAPPE + "rappe_fir01.mdl", -28.0, 18500.0, 21500.0, skin=0, slot=0),
@@ -269,22 +269,22 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
             PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 18500.0, 21500.0, slot=2),
         ),
         "rock_medium": (
-            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0, 11500.0, 13500.0, slot=0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0, 11500.0, 13500.0, slot=1),
-            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0, 11500.0, 13500.0, slot=2),
+            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -6.0, 8000.0, 9800.0, slot=0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -6.0, 8000.0, 9800.0, slot=1),
+            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -6.0, 8000.0, 9800.0, slot=2),
         ),
         "bush": (
-            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 10500.0, 12000.0, slot=0),
-            PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 10500.0, 12000.0, slot=1),
-            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 10500.0, 12000.0, slot=2),
+            PropModel(_FOLIAGE + "lake/busha.mdl", -2.0, 2500.0, 3500.0, no_shadow=True, slot=0),
+            PropModel(_FOLIAGE + "lake/bushb.mdl", -1.0, 2500.0, 3500.0, no_shadow=True, slot=1),
+            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", 0.0, 2500.0, 3500.0, no_shadow=True, slot=2),
         ),
     },
     "arid_mesa": {
         "cliff_rock": (
-            PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -20.0, 24000.0, 27500.0, skin=2, slot=0),
-            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, 24000.0, 27500.0, skin=2, slot=1),
-            PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -20.0, 24000.0, 27500.0, skin=2, slot=2),
-            PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -20.0, 24000.0, 27500.0, skin=2, slot=3),
+            PropModel(_ROCKS + "rockcliff_cluster01b.mdl", -20.0, -1.0, -1.0, skin=2, slot=0),
+            PropModel(_ROCKS + "rockcliff_cluster02a.mdl", -20.0, -1.0, -1.0, skin=2, slot=1),
+            PropModel(_ROCKS + "rockcliff_cluster02b.mdl", -20.0, -1.0, -1.0, skin=2, slot=2),
+            PropModel(_ROCKS + "rockcliff_cluster02c.mdl", -20.0, -1.0, -1.0, skin=2, slot=3),
         ),
         "tree": (
             PropModel(_RAPPE + "rappe_pine_dead.mdl", -20.0, 16000.0, 19000.0, skin=0, slot=0),
@@ -298,13 +298,13 @@ ECOLOGY_PROP_MODELS: dict[str, dict[str, tuple[PropModel, ...]]] = {
             PropModel(_FOLIAGE + "lake/rocklarge_c.mdl", -20.0, 18500.0, 21500.0, slot=2),
         ),
         "rock_medium": (
-            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0, 11500.0, 13500.0, slot=0),
-            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0, 11500.0, 13500.0, slot=1),
-            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0, 11500.0, 13500.0, slot=2),
+            PropModel(_FOLIAGE + "lake/rockmedium_vara.mdl", -8.0, 8000.0, 9800.0, slot=0),
+            PropModel(_FOLIAGE + "lake/rockmedium_varb.mdl", -8.0, 8000.0, 9800.0, slot=1),
+            PropModel(_FOLIAGE + "lake/rockmedium_varc.mdl", -8.0, 8000.0, 9800.0, slot=2),
         ),
         "bush": (
-            PropModel(_FOLIAGE + "lake/bushb.mdl", -2.0, 10500.0, 12000.0, slot=0),
-            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", -4.0, 10500.0, 12000.0, slot=1),
+            PropModel(_FOLIAGE + "lake/bushb.mdl", -2.0, 2500.0, 3500.0, no_shadow=True, slot=0),
+            PropModel(_FOLIAGE + "shrubs/bigbush2a.mdl", -4.0, 2500.0, 3500.0, no_shadow=True, slot=1),
         ),
     },
 }
@@ -1026,6 +1026,14 @@ NO_VPHYSICS_PROP_MODELS: frozenset[str] = frozenset(
 )
 
 
+UNREACHABLE_VISTA_PROP_ZONES: frozenset[str] = frozenset({"crest", "skybox_3d", "outer_rim"})
+OPAQUE_FOG_DENSITY_THRESHOLD: float = 0.99
+TIER1_BUSH_FADE_HU: tuple[float, float] = (2500.0, 3500.0)
+TIER2_MICRO_DECO_FADE_HU: tuple[float, float] = (4500.0, 6500.0)
+TIER3_COVER_FADE_MIN_FLOOR_HU: float = 7500.0
+TIER3_COVER_FADE_MAX_CEIL_HU: float = 10000.0
+
+
 def solid_for_prop_model(model: str, collides: bool) -> str:
     """Return the valid Source ``prop_static`` ``solid`` mode for ``model``."""
 
@@ -1035,6 +1043,98 @@ def solid_for_prop_model(model: str, collides: bool) -> str:
     if norm in NO_VPHYSICS_PROP_MODELS:
         return SOLID_BBOX
     return SOLID_VPHYSICS
+
+
+def solid_for_prop_placement(
+    model: str,
+    collides: bool,
+    *,
+    kind_id: str = "",
+    zone: str | None = None,
+) -> str:
+    """Return Source ``solid`` mode enforcing ``solid 0`` on non-solid bushes & unreachable vista props."""
+
+    if kind_id == "bush" or not collides:
+        return SOLID_NONE
+    if zone in UNREACHABLE_VISTA_PROP_ZONES:
+        return SOLID_NONE
+    return solid_for_prop_model(model, collides)
+
+
+def resolve_prop_fade_distances(
+    kind_or_tier: str,
+    *,
+    fog_end_hu: float | None = None,
+    fog_max_density: float = 0.82,
+    model_path: str = "",
+    default_min_hu: float = -1.0,
+    default_max_hu: float = -1.0,
+) -> tuple[float, float]:
+    """Resolve Empires-safe 4-tier ``(fademindist, fademaxdist)`` in HU (``(-1, 0)`` = no fade).
+
+    - Tier 1 (non-solid small greenery: ``bush``): ``2500-3500 HU`` (always paired with ``solid 0`` & ``disableshadows 1``).
+    - Tier 2 (pure micro-deco without gameplay cover / overlays): ``4500-6500 HU``.
+    - Tier 3 (gameplay cover & Commander build-blockers: crates, barriers, ``rock_medium``, ``rock_large``,
+      ``tree_small``, ``tree``): stays visible for RTS Commander camera & 5k-10k HU tank combat; solid small/medium
+      cover fades at ``7500-10000 HU`` coupled to ``fog_end_hu``, trees staggered toward ``fog_end_hu``.
+    - Tier 4 (terrain silhouettes: ``cliff_rock`` & ``rockcliff_cluster*``): NEVER fades before semi-transparent
+      fog — only fades beyond ``fog_end_hu`` when ``fog_max_density >= 0.99``, otherwise returns ``(-1, 0)``.
+    """
+
+    kind = str(kind_or_tier or "").strip().lower()
+    model_low = str(model_path or "").strip().lower()
+    f_end = float(fog_end_hu) if fog_end_hu is not None and math.isfinite(float(fog_end_hu)) and float(fog_end_hu) > 0.0 else None
+    f_density = float(fog_max_density) if math.isfinite(float(fog_max_density)) else 0.82
+
+    # Tier 4: Terrain silhouettes (cliff_rock & rockcliff_cluster*)
+    if kind == "cliff_rock" or "rockcliff_cluster" in model_low:
+        if f_end is not None and f_density >= OPAQUE_FOG_DENSITY_THRESHOLD:
+            return (round(f_end + 512.0), round(f_end + 2560.0))
+        return (-1.0, 0.0)
+
+    # Tier 1: Non-solid small greenery (bushes, ferns)
+    if kind in ("bush", "tier1_foliage"):
+        return TIER1_BUSH_FADE_HU
+
+    # Tier 2: Pure micro-deco without gameplay cover / overlays
+    if kind in ("micro_deco", "overlay", "tier2_micro_deco"):
+        return TIER2_MICRO_DECO_FADE_HU
+
+    # Tier 3a: Solid small/medium cover & Commander build-blockers (7500-10000 HU coupled to fog_end_hu)
+    if kind in ("rock_medium", "cover_prop", "tier3_cover"):
+        if f_end is None:
+            return (8000.0, 9800.0)
+        f_min = max(TIER3_COVER_FADE_MIN_FLOOR_HU, min(8500.0, round((f_end * 0.42) / 100.0) * 100.0))
+        f_max = max(f_min + 1500.0, min(TIER3_COVER_FADE_MAX_CEIL_HU, round((f_end * 0.52) / 100.0) * 100.0))
+        return (float(f_min), float(f_max))
+
+    # Tier 3b: Medium trees staggered toward fog_end_hu
+    if kind == "tree_small":
+        if f_end is None:
+            return (12000.0, 14500.0)
+        f_min = max(10000.0, min(14500.0, round((f_end * 0.62) / 100.0) * 100.0))
+        f_max = max(f_min + 2000.0, min(17000.0, round((f_end * 0.74) / 100.0) * 100.0))
+        return (float(f_min), float(f_max))
+
+    # Tier 3c: Large trees, tree clusters & large boulders staggered toward fog_end_hu
+    if kind in ("tree", "rock_large"):
+        if "cluster" in model_low and ("tree" in model_low or "orex" in model_low):
+            if f_end is None:
+                return (20000.0, 23500.0)
+            if f_density >= OPAQUE_FOG_DENSITY_THRESHOLD:
+                return (round(f_end + 256.0), round(f_end + 2048.0))
+            f_min = max(16000.0, min(22000.0, round((f_end * 0.88) / 100.0) * 100.0))
+            f_max = max(f_min + 2500.0, min(25000.0, round((f_end * 1.00) / 100.0) * 100.0))
+            return (float(f_min), float(f_max))
+        if f_end is None:
+            return (16000.0, 19000.0)
+        f_min = max(13000.0, min(19500.0, round((f_end * 0.78) / 100.0) * 100.0))
+        f_max = max(f_min + 2500.0, min(22500.0, round((f_end * 0.92) / 100.0) * 100.0))
+        return (float(f_min), float(f_max))
+
+    if default_max_hu > 0.0:
+        return (float(default_min_hu), float(default_max_hu))
+    return (-1.0, 0.0)
 
 
 def _local_gradient(field: HeightField, x: float, y: float) -> tuple[float, float]:
@@ -1202,6 +1302,8 @@ def build_prop_entities(
     category_models: PropCategoryModels | None = None,
     allowed_spawn_models: AllowedSpawnModels | None = None,
     catalog_version: int = CURRENT_PROP_CATALOG_VERSION,
+    fog_end_hu: float | None = None,
+    fog_max_density: float = 0.82,
 ) -> tuple[VMFEntity, ...]:
     """Emit ``prop_static`` entities plus sunlit ``info_lighting`` anchors for sunken/embedded props."""
 
@@ -1273,12 +1375,18 @@ def build_prop_entities(
             is_manual=(placement.zone == "manual"),
         )
         prop_id = ids.allocate()
+        solid_mode = solid_for_prop_placement(
+            entry.model,
+            _COLLIDES[placement.kind_id],
+            kind_id=placement.kind_id,
+            zone=placement.zone,
+        )
         properties = [
             ("model", entry.model),
             ("origin", f"{format_float(placement.x)} {format_float(placement.y)} {format_float(z)}"),
             ("angles", f"{format_float(pitch)} {format_float(yaw)} {format_float(roll)}"),
             ("skin", str(int(entry.skin))),
-            ("solid", solid_for_prop_model(entry.model, _COLLIDES[placement.kind_id])),
+            ("solid", solid_mode),
             ("disablevertexlighting", "0"),
         ]
         # Attach a compile-only info_lighting anchor (stripped at runtime, zero edict cost) for
@@ -1304,13 +1412,23 @@ def build_prop_entities(
                     ),
                 )
             )
-        if entry.fade_max_hu > 0.0:
-            properties += [("fademindist", format_float(entry.fade_min_hu)), ("fademaxdist", format_float(entry.fade_max_hu))]
+        fade_min_hu, fade_max_hu = resolve_prop_fade_distances(
+            placement.kind_id,
+            fog_end_hu=fog_end_hu,
+            fog_max_density=fog_max_density,
+            model_path=entry.model,
+            default_min_hu=entry.fade_min_hu,
+            default_max_hu=entry.fade_max_hu,
+        )
+        if fade_min_hu < 0.0:
+            properties += [("fademindist", "-1"), ("fademaxdist", "0")]
+        elif fade_max_hu > 0.0:
+            properties += [("fademindist", format_float(fade_min_hu)), ("fademaxdist", format_float(fade_max_hu))]
         if placement.kind_id in FOLIAGE_KINDS:
             # VRAD runs with -StaticPropPolys: leaf cards otherwise shadow themselves and the back-facing
             # half of every crown bakes to black (measured in-game, 2026-12-04).
             properties += [("disableselfshadowing", "1"), ("ignorenormals", "1")]
-        if entry.no_shadow:
+        if entry.no_shadow or placement.kind_id == "bush":
             properties.append(("disableshadows", "1"))
         entities.append(VMFEntity(entity_id=prop_id, classname="prop_static", properties=tuple(properties)))
     return tuple(entities)

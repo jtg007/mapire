@@ -15,9 +15,15 @@ from core.terrain.heightfield import HeightField
 from core.terrain.results import TerrainResult
 from core.validation import ensure_valid
 
-from .displacement.builder import DEFAULT_BASE_BRUSH_DEPTH_HU, build_terrain_solid
+from .displacement.builder import (
+    DEFAULT_BASE_BRUSH_DEPTH_HU,
+    adaptive_tile_lightmap_scale,
+    build_terrain_solid,
+    classify_terrain_tile_zone,
+)
 from .displacement.sampler import sample_dimension_for_power, sample_heightfield
 from .errors import SourceExportError, VMFFileExportError
+from .terrain_materials import resolve_nodetail_terrain_material
 from .size_budget import (
     LIGHTMAP_SAFE_MAX_TILE_HU,
     MapSizeBudget,
@@ -366,17 +372,34 @@ def build_vmf_export(
             path_material=settings.path_material,
             vertex_slopes_by_xy=shared_slopes,
         )
-    solids_list = [
-        build_terrain_solid(
+    water_level_hu = terrain.water_level_hu if isinstance(terrain, TerrainResult) else None
+    field_min_z = float(heightfield.values.min())
+    field_max_z = float(heightfield.values.max())
+    solids_list = []
+    for active_tile, mat in zip(active_tiles, tile_mats):
+        tile_zone = classify_terrain_tile_zone(
             active_tile,
-            ids=ids,
-            material=mat,
-            base_brush_depth_hu=settings.base_brush_depth_hu,
-            compensate_slope_texture=settings.compensate_slope_texture,
-            z_offset_hu=z_offset,
+            tiles_x=settings.tiles_x,
+            tiles_y=settings.tiles_y,
+            state=state,
+            field_min_z_hu=field_min_z,
+            field_max_z_hu=field_max_z,
+            water_level_hu=water_level_hu,
+            path_mask=path_mask,
         )
-        for active_tile, mat in zip(active_tiles, tile_mats)
-    ]
+        tile_lm_scale = adaptive_tile_lightmap_scale(tile_zone)
+        effective_mat = resolve_nodetail_terrain_material(mat) if tile_zone == "outer_rim_mountain" else mat
+        solids_list.append(
+            build_terrain_solid(
+                active_tile,
+                ids=ids,
+                material=effective_mat,
+                base_brush_depth_hu=settings.base_brush_depth_hu,
+                compensate_slope_texture=settings.compensate_slope_texture,
+                z_offset_hu=z_offset,
+                lightmapscale=tile_lm_scale,
+            )
+        )
 
     vis_plan: VisOptimizationPlan | None = None
     if settings.enable_vis_blockers:

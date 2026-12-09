@@ -36,18 +36,57 @@ def water_cubemap_texture_name(fog_color: str) -> str:
     return f"terrain_generator/water_cubemap_{r:02x}{g:02x}{b:02x}"
 
 
+def _water_style_for(base_water_material: str) -> str:
+    low = base_water_material.lower()
+    if "tropical" in low:
+        return "tropical"
+    if "lake" in low:
+        return "lake"
+    return "ocean"
+
+
+def _water_style_params(base_water_material: str) -> tuple[str, str, str, str, str, str]:
+    style = _water_style_for(base_water_material)
+    if style == "tropical":
+        return (
+            "common/nature/water/emp_water_01_normal",
+            "common/nature/water/emp_water_01_lake_beneath",
+            "22 58 64",
+            "320",
+            "[0.90 0.96 0.94]",
+            "[0.92 0.96 0.98]",
+        )
+    if style == "lake":
+        return (
+            "common/nature/water/emp_water_01_normal",
+            "common/nature/water/emp_water_01_lake_beneath",
+            "34 44 42",
+            "256",
+            "[0.88 0.92 0.90]",
+            "[0.90 0.94 0.96]",
+        )
+    return (
+        "nature/water/water_ocean_normal_anim",
+        "nature/water/water_ocean_beneath",
+        "24 44 56",
+        "340",
+        "[0.84 0.90 0.92]",
+        "[0.90 0.94 0.96]",
+    )
+
+
 def water_material_name_for(base_water_material: str, fog_color: str) -> str:
     """Return deterministic wrapped Water VMT name keyed by base style + horizon color."""
 
     r, g, b = parse_rgb(fog_color)
-    low = base_water_material.lower()
-    if "tropical" in low:
-        style = "tropical"
-    elif "lake" in low:
-        style = "lake"
-    else:
-        style = "ocean"
-    return f"terrain_generator/water_{style}_{r:02x}{g:02x}{b:02x}"
+    return f"terrain_generator/water_{_water_style_for(base_water_material)}_{r:02x}{g:02x}{b:02x}"
+
+
+def skybox_water_material_name_for(base_water_material: str, fog_color: str) -> str:
+    """Return deterministic cheap-water VMT name (``$forcecheap 1``) for 3D skybox or secondary water."""
+
+    r, g, b = parse_rgb(fog_color)
+    return f"terrain_generator/water_skybox_{_water_style_for(base_water_material)}_{r:02x}{g:02x}{b:02x}"
 
 
 def build_wrapped_water_vmt_text(
@@ -57,28 +96,7 @@ def build_wrapped_water_vmt_text(
     """Return a Source-2013 DX9 Water VMT using our packed sky-tinted generic cubemap & rich depth fog."""
 
     cubemap = water_cubemap_texture_name(fog_color)
-    low = base_water_material.lower()
-    if "tropical" in low:
-        normal = "common/nature/water/emp_water_01_normal"
-        bottom = "common/nature/water/emp_water_01_lake_beneath"
-        water_fog_rgb = "22 58 64"
-        fog_end = "320"
-        refract_tint = "[0.90 0.96 0.94]"
-        reflect_tint = "[0.92 0.96 0.98]"
-    elif "lake" in low:
-        normal = "common/nature/water/emp_water_01_normal"
-        bottom = "common/nature/water/emp_water_01_lake_beneath"
-        water_fog_rgb = "34 44 42"
-        fog_end = "256"
-        refract_tint = "[0.88 0.92 0.90]"
-        reflect_tint = "[0.90 0.94 0.96]"
-    else:
-        normal = "nature/water/water_ocean_normal_anim"
-        bottom = "nature/water/water_ocean_beneath"
-        water_fog_rgb = "24 44 56"
-        fog_end = "340"
-        refract_tint = "[0.84 0.90 0.92]"
-        reflect_tint = "[0.90 0.94 0.96]"
+    normal, bottom, water_fog_rgb, fog_end, refract_tint, reflect_tint = _water_style_params(base_water_material)
 
     return (
         '"Water"\n'
@@ -127,6 +145,71 @@ def build_wrapped_water_vmt_text(
         "\t}\n"
         "}\n"
     )
+
+
+def build_cheap_skybox_water_vmt_text(
+    base_water_material: str,
+    fog_color: str,
+) -> str:
+    """Return a strictly cheap (``$forcecheap 1``) Water VMT that NEVER triggers real-time reflection/refraction passes.
+
+    Used unconditionally for 1:16 3D-skybox ocean strips and any secondary water elevation so
+    Source never renders competing ``_rt_WaterReflection`` / ``_rt_WaterRefraction`` passes.
+    """
+
+    cubemap = water_cubemap_texture_name(fog_color)
+    normal, bottom, water_fog_rgb, fog_end, _refract_tint, reflect_tint = _water_style_params(base_water_material)
+
+    return (
+        '"Water"\n'
+        "{\n"
+        '\t"$forcecheap" "1"\n'
+        '\t"$abovewater" "1"\n'
+        '\t"%compilewater" "1"\n'
+        '\t"$reflectentities" "0"\n'
+        f'\t"$envmap" "{cubemap}"\n'
+        '\t"$envmapcontrast" "0.6"\n'
+        '\t"$reflectamount" "0.45"\n'
+        f'\t"$reflecttint" "{reflect_tint}"\n'
+        '\t"$scale" "[1 1]"\n'
+        '\t"$bumpmap" "dev/water_dudv"\n'
+        f'\t"$normalmap" "{normal}"\n'
+        f'\t"%tooltexture" "{normal}"\n'
+        '\t"$surfaceprop" "water"\n'
+        f'\t"$bottommaterial" "{bottom}"\n'
+        '\t"$bumpframe" "0"\n'
+        '\t"$fogenable" "1"\n'
+        f'\t"$fogcolor" "{{{water_fog_rgb}}}"\n'
+        '\t"$fogstart" "1"\n'
+        f'\t"$fogend" "{fog_end}"\n'
+        '\t"$scroll1" "[.01 .01]"\n'
+        '\t"$scroll2" "[.04 .04]"\n'
+        '\t"Proxies"\n'
+        "\t{\n"
+        '\t\t"AnimatedTexture"\n'
+        "\t\t{\n"
+        '\t\t\t"animatedtexturevar" "$normalmap"\n'
+        '\t\t\t"animatedtextureframenumvar" "$bumpframe"\n'
+        '\t\t\t"animatedtextureframerate" "30.00"\n'
+        "\t\t}\n"
+        '\t\t"TextureScroll"\n'
+        "\t\t{\n"
+        '\t\t\t"texturescrollvar" "$bumptransform"\n'
+        '\t\t\t"texturescrollrate" ".025"\n'
+        '\t\t\t"texturescrollangle" "35.00"\n'
+        "\t\t}\n"
+        "\t}\n"
+        "}\n"
+    )
+
+
+def is_cheap_water_vmt(vmt_text: str) -> bool:
+    """Return True when *vmt_text* forces cheap water without real-time reflection/refraction targets."""
+
+    low = vmt_text.lower()
+    has_forcecheap = bool(re.search(r'"\$forcecheap"\s+"1"', low))
+    has_rt_pass = ("_rt_waterreflection" in low) or ("_rt_waterrefraction" in low)
+    return has_forcecheap and not has_rt_pass
 
 
 def _sky_gradient_face(
@@ -315,11 +398,14 @@ def build_cubemap_pakfile_entries(
 
 
 __all__ = [
+    "build_cheap_skybox_water_vmt_text",
     "build_cubemap_pakfile_entries",
     "build_wrapped_water_vmt_text",
     "fallback_cubemap_texture_name",
     "generate_fallback_cubemap_vtf_bytes",
     "generate_water_cubemap_vtf_bytes",
+    "is_cheap_water_vmt",
+    "skybox_water_material_name_for",
     "water_cubemap_texture_name",
     "water_material_name_for",
 ]

@@ -155,6 +155,13 @@ def _skybox_tree_weight_from_alphas(alpha_values: list[float]) -> float:
     return total / len(alpha_values)
 
 
+def is_nodetail_material(material_name: str) -> bool:
+    """Return True when *material_name* is a ``%detailtype``-free outer-rim mountain material."""
+
+    norm = material_name.strip().replace("\\", "/").lower()
+    return norm.endswith("_nodetail") or "_nodetail/" in norm
+
+
 def estimate_vmf_detail_props(
     vmf_text: str,
     *,
@@ -200,7 +207,7 @@ def estimate_vmf_detail_props(
         if mat_match is None:
             continue
         mat_lower = mat_match.group(1).strip().lower()
-        if mat_lower.startswith("tools/") or "water" in mat_lower:
+        if mat_lower.startswith("tools/") or "water" in mat_lower or is_nodetail_material(mat_lower):
             continue
 
         is_skybox_forest = "skybox3d_forest" in mat_lower

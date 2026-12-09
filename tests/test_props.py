@@ -126,9 +126,10 @@ def test_prop_static_export_uses_catalog_models_solidity_and_ground_height(world
         SOLID_BBOX,
         SOLID_NONE,
         SOLID_VPHYSICS,
+        UNREACHABLE_VISTA_PROP_ZONES,
         build_prop_entities,
         prop_model_names,
-        solid_for_prop_model,
+        solid_for_prop_placement,
     )
     from source.vmf.ids import DeterministicIdAllocator
 
@@ -143,13 +144,19 @@ def test_prop_static_export_uses_catalog_models_solidity_and_ground_height(world
     for placement, entity in zip(props, prop_entities, strict=True):
         values = dict(entity.properties)
         assert values["model"] in allowed
-        assert values["solid"] == solid_for_prop_model(values["model"], KINDS[placement.kind_id].collides)
-        if values["model"].lower().endswith("rockmedium_varc.mdl"):
-            assert values["solid"] == SOLID_BBOX
-        elif KINDS[placement.kind_id].collides:
-            assert values["solid"] == SOLID_VPHYSICS
-        else:
+        expected_solid = solid_for_prop_placement(
+            values["model"],
+            KINDS[placement.kind_id].collides,
+            kind_id=placement.kind_id,
+            zone=placement.zone,
+        )
+        assert values["solid"] == expected_solid
+        if placement.zone in UNREACHABLE_VISTA_PROP_ZONES or not KINDS[placement.kind_id].collides:
             assert values["solid"] == SOLID_NONE
+        elif values["model"].lower().endswith("rockmedium_varc.mdl"):
+            assert values["solid"] == SOLID_BBOX
+        else:
+            assert values["solid"] == SOLID_VPHYSICS
         z = float(values["origin"].split()[2])
         ground = field.sample_world(placement.x, placement.y)
         assert abs(z - ground) < 200.0  # offsets and slope sink are small
@@ -162,14 +169,22 @@ def test_prop_static_export_uses_catalog_models_solidity_and_ground_height(world
 
 
 def test_props_never_fade_before_their_baked_shadow_would_show(world) -> None:
-    # D-133: early fading (3000-4500 HU) left VRAD shadows as dark blots; official emp_ maps fade bushes at
-    # 11000-12000 HU and do not fade grass clumps.  Every fading model fades no earlier than 10000 HU.
+    # Empires-safe 4-tier fade invariant:
+    # - Tier 1 bushes fade early (2500-3500 HU) ONLY because they disable baked VRAD shadows (`no_shadow=True`).
+    # - Shadow-casting solid cover props stay visible through Empires tank/commander ranges (>= 7500 HU).
+    # - Tier 4 cliff silhouettes (`cliff_rock`) never fade by default (`fade_max_hu <= 0.0`).
     from source.prop_catalog import PROP_MODELS, build_prop_entities
     from source.vmf.ids import DeterministicIdAllocator
 
-    for models in PROP_MODELS.values():
+    for kind_id, models in PROP_MODELS.items():
         for model in models:
-            assert model.fade_max_hu <= 0.0 or model.fade_min_hu >= 10000.0
+            if kind_id == "bush":
+                assert model.no_shadow is True
+                assert 2500.0 <= model.fade_min_hu < model.fade_max_hu <= 3500.0
+            elif kind_id == "cliff_rock":
+                assert model.fade_max_hu <= 0.0
+            else:
+                assert model.fade_max_hu <= 0.0 or model.fade_min_hu >= 7500.0
     state, field = world
     entities = [
         e for e in build_prop_entities(propose_props(state, field), field, DeterministicIdAllocator(first_id=100))

@@ -136,8 +136,10 @@ from .terrain_materials import (
     resolve_seamless_material,
 )
 from .water_cubemap import (
+    build_cheap_skybox_water_vmt_text,
     build_wrapped_water_vmt_text,
     generate_water_cubemap_vtf_bytes,
+    skybox_water_material_name_for,
     water_cubemap_texture_name,
     water_material_name_for,
 )
@@ -2421,6 +2423,8 @@ def build_empires_starter_document(
         category_models=project_state.prop_category_models,
         allowed_spawn_models=project_state.allowed_spawn_models,
         catalog_version=project_state.prop_catalog_version,
+        fog_end_hu=effective_fog_end,
+        fog_max_density=effective_fog_max_density,
     )
     prop_count = sum(1 for entity in prop_entities if entity.classname == "prop_static")
     entities.extend(prop_entities)
@@ -2464,6 +2468,8 @@ def build_empires_starter_document(
             placements_props,
             ids,
             decal_textures=slots.decal_materials if slots is not None else None,
+            fog_end_hu=effective_fog_end,
+            fog_max_density=effective_fog_max_density,
         )
         entities.extend(dressing.entities)
         prop_count += sum(1 for entity in dressing.entities if entity.classname == "prop_static")
@@ -2505,6 +2511,8 @@ def build_empires_starter_document(
                 ecology=lprofile.ecology,
                 water_level_hu=shifted_water_level,
                 max_accents=accent_budget,
+                fog_end_hu=effective_fog_end,
+                fog_max_density=effective_fog_max_density,
             )
             entities.extend(accents)
             prop_count += sum(1 for entity in accents if entity.classname == "prop_static")
@@ -2557,6 +2565,8 @@ def build_empires_starter_document(
             visgroup_id=_STRUCTURES_GROUP.id if include_world_hull else None,
             prop_visgroup_id=_STRUCTURES_GROUP.id if include_world_hull else None,
             max_prop_budget=remaining_struct_budget,
+            fog_end_hu=effective_fog_end,
+            fog_max_density=effective_fog_max_density,
         )
         entities.extend(struct_res.entities)
         prop_count += struct_res.prop_count
@@ -2564,17 +2574,24 @@ def build_empires_starter_document(
     water_clip_solids: tuple = ()
     base_water_material = lprofile.default_water_material or DEFAULT_WATER_MATERIAL
     water_material = base_water_material
+    skybox_water_material = base_water_material
     if terrain_result.water_level_hu is not None:
-        # Wrap water with a packed sky-tinted generic cubemap VTF (gm_fork water.vmt technique)
-        # so both expensive and distant cheap water reflect the sky cleanly with zero buildcubemaps.
+        # Wrap main water with a packed sky-tinted generic cubemap VTF (gm_fork water.vmt technique)
+        # and register a dedicated $forcecheap 1 VMT for 3D-skybox ocean strips so the 3D skybox
+        # never triggers real-time _rt_WaterReflection / _rt_WaterRefraction passes.
         from core.skybox_settings import parse_rgb as _parse_water_rgb
 
         water_material = water_material_name_for(base_water_material, effective_fog_color)
+        skybox_water_material = skybox_water_material_name_for(base_water_material, effective_fog_color)
         cubemap_name = water_cubemap_texture_name(effective_fog_color)
         wr, wg, wb = _parse_water_rgb(effective_fog_color)
         register_dynamic_terrain_material(
             water_material,
             build_wrapped_water_vmt_text(base_water_material, effective_fog_color),
+        )
+        register_dynamic_terrain_material(
+            skybox_water_material,
+            build_cheap_skybox_water_vmt_text(base_water_material, effective_fog_color),
         )
         register_dynamic_terrain_vtf(
             cubemap_name,
@@ -2589,6 +2606,7 @@ def build_empires_starter_document(
             visgroup_id=_WATER_GROUP.id if include_world_hull else None,
             clip_visgroup_id=_HULL_GROUP.id if include_world_hull else None,
             z_offset_hu=z_offset,
+            fog_color=effective_fog_color,
         )
         water_solids = water_geo.water_solids
         water_clip_solids = water_geo.clip_solids
@@ -2639,7 +2657,7 @@ def build_empires_starter_document(
                     catalog=catalog,
                     water_level_hu=terrain_result.water_level_hu,
                     open_water_edges=terrain_result.open_water_edges,
-                    water_material=water_material if terrain_result.water_level_hu is not None else None,
+                    water_material=skybox_water_material if terrain_result.water_level_hu is not None else None,
                     fog_color2=effective_fog_color2,
                     fog_blend=effective_fog_blend,
                     fog_dir=effective_fog_dir,

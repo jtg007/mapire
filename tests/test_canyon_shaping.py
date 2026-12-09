@@ -97,7 +97,7 @@ def test_path_width_selects_blends_and_paints_alpha(state):
     assert PROFILE.path_material == SEAMLESS_DIRT_GRASS_MATERIAL
     state = _settings(state, route_path_width_hu=240.0, ground_patch_strength=0.0, route_track_width_hu=0.0)
     materials, tops = _top_materials(state)
-    assert materials == {PROFILE.path_material, PROFILE.path_offroad_material}
+    assert {m.removesuffix("_nodetail") for m in materials} == {PROFILE.path_material, PROFILE.path_offroad_material}
     assert any(max(map(max, side.displacement.alphas)) == 255 for side in tops)
     # Shared edges between path_material and path_offroad_material tiles must stitch at alpha=0.
     by_tile: dict[tuple[int, int], tuple[str, tuple[tuple[int, ...], ...]]] = {}
@@ -105,7 +105,7 @@ def test_path_width_selects_blends_and_paints_alpha(state):
         xs = [p.x for p in side.plane]
         ys = [p.y for p in side.plane]
         key = (int(round(min(xs))), int(round(min(ys))))
-        by_tile[key] = (side.material, side.displacement.alphas)
+        by_tile[key] = (side.material.removesuffix("_nodetail"), side.displacement.alphas)
     checked_seams = 0
     xs_sorted = sorted({k[0] for k in by_tile})
     ys_sorted = sorted({k[1] for k in by_tile})
@@ -126,7 +126,7 @@ def test_path_width_selects_blends_and_paints_alpha(state):
                     checked_seams += 1
     assert checked_seams > 0
     materials, _ = _top_materials(_settings(state, route_path_width_hu=0.0))
-    assert materials == {PROFILE.terrain_material}
+    assert {m.removesuffix("_nodetail") for m in materials} == {PROFILE.terrain_material}
 
 
 def test_wall_roughness_leaves_the_corridor_floor_alone(state):
@@ -192,7 +192,7 @@ def test_track_overlays_reference_displacement_faces_within_map_limits(state):
     terrain_faces = [
         s for solid in document.world.solids if solid.visgroup_id == 1 for s in solid.sides if s.displacement is not None
     ]
-    assert {side.material for side in terrain_faces} == {
+    assert {side.material.removesuffix("_nodetail") for side in terrain_faces} == {
         PROFILE.path_offroad_material,
         PROFILE.ground_dirt_material,
     }

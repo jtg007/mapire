@@ -17,6 +17,7 @@ from core.props import BOWL_KEEP_CLEAR_HU, PROP_KINDS, PropPlacement
 from core.terrain.noise import _rng
 from core.track_geometry import track_polylines
 
+from .prop_catalog import resolve_prop_fade_distances
 from .vmf.document import VMFEntity
 from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import format_float
@@ -196,6 +197,8 @@ def _prop_static(
     *,
     solid: str = "6",
     lighting_origin: str | None = None,
+    fade_min_hu: float | None = None,
+    fade_max_hu: float | None = None,
 ) -> VMFEntity:
     props: list[tuple[str, str]] = [
         ("model", model),
@@ -207,6 +210,9 @@ def _prop_static(
     ]
     if lighting_origin:
         props.append(("lightingorigin", lighting_origin))
+    if fade_min_hu is not None and fade_max_hu is not None and fade_max_hu > 0.0:
+        props.append(("fademindist", format_float(fade_min_hu)))
+        props.append(("fademaxdist", format_float(fade_max_hu)))
     return VMFEntity(
         entity_id=ids.allocate(),
         classname="prop_static",
@@ -256,11 +262,16 @@ def build_base_dressing_entities(
     ids: DeterministicIdAllocator,
     *,
     decal_textures: Sequence[str] | None = None,
+    fog_end_hu: float | None = None,
+    fog_max_density: float = 0.82,
 ) -> BaseDressingResult:
     """Create deterministic warm base floodlights, perimeter military groups, and ground decals."""
 
     if not anchors:
         return BaseDressingResult((), 0, 0, 0, ())
+    cover_fade_min, cover_fade_max = resolve_prop_fade_distances(
+        "cover_prop", fog_end_hu=fog_end_hu, fog_max_density=fog_max_density
+    )
 
     half_w, half_h = field.world_width_hu / 2.0, field.world_height_hu / 2.0
     rng = _rng(int(state.seed), 193)
@@ -391,7 +402,19 @@ def build_base_dressing_entities(
                     continue
                 light_anchor = f"tg_lamp_light_{ids.peek() if hasattr(ids, 'peek') else floodlight_count}_{anchor.faction.value}"
                 entities.append(_info_lighting(ids, light_anchor, px, py, pz + 72.0))
-                entities.append(_prop_static(ids, FLOODLIGHT_MODEL, px, py, pz, pole_yaw, lighting_origin=light_anchor))
+                entities.append(
+                    _prop_static(
+                        ids,
+                        FLOODLIGHT_MODEL,
+                        px,
+                        py,
+                        pz,
+                        pole_yaw,
+                        lighting_origin=light_anchor,
+                        fade_min_hu=max(cover_fade_min, 8500.0),
+                        fade_max_hu=max(cover_fade_max, 10000.0),
+                    )
+                )
                 spot_x = head_x + FLOODLIGHT_SPOT_FORWARD_HU * math.cos(aim_rad)
                 spot_y = head_y + FLOODLIGHT_SPOT_FORWARD_HU * math.sin(aim_rad)
                 spot_z = pz + FLOODLIGHT_SPOT_Z_HU
@@ -516,7 +539,19 @@ def build_base_dressing_entities(
                     mz = local_min - 2.0
                     m_light = f"tg_mil_light_{military_prop_count}_{anchor.faction.value}"
                     entities.append(_info_lighting(ids, m_light, mx, my, max(local_min, field.sample_world(mx, my)) + 48.0))
-                    entities.append(_prop_static(ids, model, mx, my, mz, myaw, lighting_origin=m_light))
+                    entities.append(
+                        _prop_static(
+                            ids,
+                            model,
+                            mx,
+                            my,
+                            mz,
+                            myaw,
+                            lighting_origin=m_light,
+                            fade_min_hu=cover_fade_min,
+                            fade_max_hu=cover_fade_max,
+                        )
+                    )
                     military_prop_count += 1
                 solid_obstacles.extend(group_obs)
                 added_obstacles.extend(group_obs)

@@ -139,7 +139,7 @@ def build_shoreline_wave_overlays(
         ]
         for corner_idx, (px, py) in enumerate(corners):
             props.append((f"uv{corner_idx}", f"{format_float(px - cx)} {format_float(py - cy)} 0"))
-        props.extend((("fademindist", "9000"), ("fademaxdist", "11500"), ("origin", origin)))
+        props.extend((("fademindist", "4500"), ("fademaxdist", "6500"), ("origin", origin)))
         entities.append(
             VMFEntity(
                 entity_id=ids.allocate(),

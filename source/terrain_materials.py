@@ -372,6 +372,27 @@ CUSTOM_TERRAIN_MATERIALS: dict[str, str] = {
     COMBINED_DETAIL_MATERIAL: combined_detail_vmt_text(),
 }
 
+_DETAILTYPE_LINE_RE = re.compile(r'^[ \t]*"%detailtype"[ \t]+"[^"]*"[ \t]*\r?\n', re.IGNORECASE | re.MULTILINE)
+
+
+def _strip_detailtype_from_vmt(vmt_text: str) -> str:
+    return _DETAILTYPE_LINE_RE.sub("", vmt_text)
+
+
+_NODETAIL_BASE_MATERIALS: tuple[str, ...] = (
+    SEAMLESS_CLIFF_GRASS_MATERIAL,
+    SEAMLESS_DIRT_GRASS_MATERIAL,
+    SEAMLESS_COAST_ROCK_GRASS_MATERIAL,
+    SEAMLESS_COAST_SAND_GRASS_MATERIAL,
+    SEAMLESS_ALPINE_SNOW_ROCK_MATERIAL,
+    SEAMLESS_ALPINE_SNOW_ROAD_MATERIAL,
+    SEAMLESS_MESA_CLIFF_DIRT_MATERIAL,
+    SEAMLESS_MESA_DIRT_ROAD_MATERIAL,
+)
+
+for _base_mat in _NODETAIL_BASE_MATERIALS:
+    CUSTOM_TERRAIN_MATERIALS[f"{_base_mat}_nodetail"] = _strip_detailtype_from_vmt(CUSTOM_TERRAIN_MATERIALS[_base_mat])
+
 _SKYBOX_FOREST_TWINS: dict[str, str] = {
     SEAMLESS_CLIFF_GRASS_SKYBOX_MATERIAL: SEAMLESS_CLIFF_GRASS_SKYBOX_FOREST_MATERIAL,
     SEAMLESS_COAST_ROCK_GRASS_SKYBOX_MATERIAL: SEAMLESS_COAST_ROCK_GRASS_SKYBOX_FOREST_MATERIAL,
@@ -613,12 +634,28 @@ def custom_terrain_vtf_bytes(texture_name: str) -> bytes | None:
     return provider if isinstance(provider, (bytes, bytearray)) else provider()
 
 
+def resolve_nodetail_terrain_material(material: str) -> str:
+    """Return a visually identical ``%detailtype``-free twin for unreachable outer-rim mountain tiles."""
+
+    key = normalize_material_name(material)
+    if not key or key.endswith("_nodetail"):
+        return key
+    twin_key = f"{key}_nodetail"
+    if twin_key in CUSTOM_TERRAIN_MATERIALS or twin_key in _DYNAMIC_TERRAIN_MATERIALS:
+        return twin_key
+    src = _all_custom_materials().get(key)
+    if src is None or "%detailtype" not in src.lower():
+        return key
+    return register_dynamic_terrain_material(twin_key, _strip_detailtype_from_vmt(src))
+
+
 _SKYBOX_FADE_RE = re.compile(r"terrain_generator/skyboxfade_([0-9a-f]{6})")
 _WATER_WRAPPED_RE = re.compile(r"terrain_generator/water_(tropical|lake|ocean)_([0-9a-f]{6})")
+_WATER_SKYBOX_RE = re.compile(r"terrain_generator/water_skybox_(tropical|lake|ocean)_([0-9a-f]{6})")
 
 
 def _auto_register_stateless_materials(vmf_text: str) -> None:
-    """Register deterministic color-encoded procedural materials (``skyboxfade`` & wrapped ``water``) from VMF text."""
+    """Register deterministic color-encoded procedural materials (``skyboxfade`` & wrapped/cheap ``water``) from VMF text."""
 
     lowered = vmf_text.replace("\\", "/").lower()
     for hex_rgb in sorted(set(_SKYBOX_FADE_RE.findall(lowered))):
@@ -644,6 +681,20 @@ def _auto_register_stateless_materials(vmf_text: str) -> None:
             from .water_cubemap import build_wrapped_water_vmt_text, generate_water_cubemap_vtf_bytes
 
             register_dynamic_terrain_material(mat_name, build_wrapped_water_vmt_text(style, f"{r} {g} {b}"))
+            register_dynamic_terrain_vtf(
+                cubemap_name,
+                lambda _r=r, _g=g, _b=b: generate_water_cubemap_vtf_bytes(_r, _g, _b),
+            )
+    for style, hex_rgb in sorted(set(_WATER_SKYBOX_RE.findall(lowered))):
+        r = int(hex_rgb[0:2], 16)
+        g = int(hex_rgb[2:4], 16)
+        b = int(hex_rgb[4:6], 16)
+        mat_name = f"terrain_generator/water_skybox_{style}_{hex_rgb}"
+        cubemap_name = f"terrain_generator/water_cubemap_{hex_rgb}"
+        if mat_name not in _DYNAMIC_TERRAIN_MATERIALS:
+            from .water_cubemap import build_cheap_skybox_water_vmt_text, generate_water_cubemap_vtf_bytes
+
+            register_dynamic_terrain_material(mat_name, build_cheap_skybox_water_vmt_text(style, f"{r} {g} {b}"))
             register_dynamic_terrain_vtf(
                 cubemap_name,
                 lambda _r=r, _g=g, _b=b: generate_water_cubemap_vtf_bytes(_r, _g, _b),
@@ -1000,6 +1051,7 @@ __all__ = [
     "referenced_custom_terrain_materials",
     "register_dynamic_terrain_material",
     "register_dynamic_terrain_vtf",
+    "resolve_nodetail_terrain_material",
     "resolve_seamless_material",
     "resolve_skybox_3d_material",
     "sanitize_surfaceprop",

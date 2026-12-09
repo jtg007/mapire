@@ -13,21 +13,37 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
+from typing import Callable, Sequence
 
 import numpy as np
 
+from core.skybox_settings import parse_rgb
 from core.terrain.heightfield import HeightField
 
 from .errors import SourceExportError
+from .terrain_materials import (
+    custom_terrain_vmt_text,
+    register_dynamic_terrain_material,
+    register_dynamic_terrain_vtf,
+)
 from .vmf.brush import axis_aligned_texture_axes, box_solid
 from .vmf.document import Solid, VMFEntity
 from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import format_float
+from .water_cubemap import (
+    build_cheap_skybox_water_vmt_text,
+    generate_water_cubemap_vtf_bytes,
+    is_cheap_water_vmt,
+    skybox_water_material_name_for,
+    water_cubemap_texture_name,
+)
 from .world_hull import HULL_CEILING_CLEARANCE_HU, HULL_THICKNESS_HU, SOURCE_MAX_COORD_HU
 
 DEFAULT_WATER_MATERIAL = "nature/water/water_oceana"
 TROPICAL_WATER_MATERIAL = "common/nature/water/emp_water_tropical"
 LAKE_WATER_MATERIAL = "common/nature/water/emp_water_01_lake"
+DEFAULT_CHEAP_WATER_START_HU: float = 1200.0
+DEFAULT_CHEAP_WATER_END_HU: float = 2400.0
 
 _NODRAW = "tools/toolsnodraw"
 _CLIP = "tools/toolsclip"
@@ -92,6 +108,62 @@ def _water_box_solid(
     return replace(solid, sides=tuple(sides), visgroup_id=visgroup_id)
 
 
+def resolve_multi_elevation_water_materials(
+    planes: Sequence[tuple[float, str]],
+    *,
+    fog_color: str = "174 202 230",
+    primary_elevation_hu: float | None = None,
+    tolerance_hu: float = 1.0,
+) -> tuple[tuple[float, str], ...]:
+    """Ensure at most ONE water elevation uses expensive reflective water; force all other elevations cheap.
+
+    Source 2013 can only render one expensive reflective water height per PVS cleanly. Any secondary
+    water plane at a distinct Z elevation is automatically routed to a registered ``$forcecheap 1``
+    water material so two reflective planes never compete in the same PVS.
+    """
+
+    if not planes:
+        return ()
+    ref_z = float(primary_elevation_hu) if primary_elevation_hu is not None else float(planes[0][0])
+    r, g, b = parse_rgb(fog_color)
+    cubemap_name = water_cubemap_texture_name(fog_color)
+    resolved: list[tuple[float, str]] = []
+    for z_hu, material in planes:
+        zf = float(z_hu)
+        if abs(zf - ref_z) <= float(tolerance_hu):
+            resolved.append((zf, material))
+            continue
+        cheap_mat = skybox_water_material_name_for(material, fog_color)
+        register_dynamic_terrain_material(cheap_mat, build_cheap_skybox_water_vmt_text(material, fog_color))
+        register_dynamic_terrain_vtf(cubemap_name, lambda _r=r, _g=g, _b=b: generate_water_cubemap_vtf_bytes(_r, _g, _b))
+        resolved.append((zf, cheap_mat))
+    return tuple(resolved)
+
+
+def collect_reflective_water_elevations(
+    solids: Sequence[Solid],
+    *,
+    vmt_lookup: Callable[[str], str | None] = custom_terrain_vmt_text,
+) -> tuple[float, ...]:
+    """Return distinct sorted Z heights (1 HU precision) of water faces NOT forced cheap (``$forcecheap 1``)."""
+
+    elevations: set[float] = set()
+    for solid in solids:
+        for side in solid.sides:
+            mat_low = side.material.strip().replace("\\", "/").lower()
+            if "water" not in mat_low or mat_low.startswith("tools/"):
+                continue
+            if "water_skybox_" in mat_low or "_cheap" in mat_low:
+                continue
+            vmt_text = vmt_lookup(mat_low)
+            if vmt_text is not None and is_cheap_water_vmt(vmt_text):
+                continue
+            zs = [float(pt.z) for pt in side.plane]
+            if max(zs) - min(zs) <= 1.0:
+                elevations.add(round(sum(zs) / len(zs), 1))
+    return tuple(sorted(elevations))
+
+
 def build_water_geometry(
     field: HeightField,
     water_level_hu: float,
@@ -101,10 +173,12 @@ def build_water_geometry(
     ids: DeterministicIdAllocator,
     visgroup_id: int | None = None,
     clip_visgroup_id: int | None = None,
-    cheap_start_hu: float = 3000.0,
-    cheap_end_hu: float = 6000.0,
+    cheap_start_hu: float = DEFAULT_CHEAP_WATER_START_HU,
+    cheap_end_hu: float = DEFAULT_CHEAP_WATER_END_HU,
     include_cubemaps: bool = False,
     z_offset_hu: float = 0.0,
+    secondary_water_planes: Sequence[tuple[float, float, float, float, float, float]] = (),
+    fog_color: str = "174 202 230",
 ) -> WaterGeometry:
     """Build coplanar water brushes over submerged terrain cells, LOD control, and offshore clips.
 
@@ -170,6 +244,29 @@ def build_water_geometry(
                     )
                 )
                 cubemap_points.append(((x0 + x1) * 0.5, (y0 + y1) * 0.5))
+
+    if secondary_water_planes:
+        sec_planes_with_mats = resolve_multi_elevation_water_materials(
+            tuple((float(plane[5]) + z_offset, water_material) for plane in secondary_water_planes),
+            fog_color=fog_color,
+            primary_elevation_hu=wl,
+        )
+        for (sx0, sx1, sy0, sy1, sz0, sz1), (_resolved_z, sec_mat) in zip(
+            secondary_water_planes, sec_planes_with_mats, strict=True
+        ):
+            water_solids.append(
+                _water_box_solid(
+                    ids=ids,
+                    min_x=float(sx0),
+                    max_x=float(sx1),
+                    min_y=float(sy0),
+                    max_y=float(sy1),
+                    min_z=float(sz0) + z_offset,
+                    max_z=float(sz1) + z_offset,
+                    material=sec_mat,
+                    visgroup_id=visgroup_id,
+                )
+            )
 
     entities: list[VMFEntity] = []
     if water_solids:
@@ -246,9 +343,13 @@ def build_water_geometry(
 
 
 __all__ = [
+    "DEFAULT_CHEAP_WATER_END_HU",
+    "DEFAULT_CHEAP_WATER_START_HU",
     "DEFAULT_WATER_MATERIAL",
     "LAKE_WATER_MATERIAL",
     "TROPICAL_WATER_MATERIAL",
     "WaterGeometry",
     "build_water_geometry",
+    "collect_reflective_water_elevations",
+    "resolve_multi_elevation_water_materials",
 ]

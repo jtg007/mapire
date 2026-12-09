@@ -18,6 +18,7 @@ from core.terrain.heightfield import HeightField
 from core.terrain.noise import _rng
 from core.track_geometry import track_polylines
 
+from .prop_catalog import resolve_prop_fade_distances
 from .vmf.document import VMFEntity
 from .vmf.ids import DeterministicIdAllocator
 from .vmf.writer import format_float
@@ -177,6 +178,8 @@ def build_woodland_and_roadside_accents(
     water_level_hu: float | None = None,
     max_accents: int = 36,
     visgroup_id: int | None = None,
+    fog_end_hu: float | None = None,
+    fog_max_density: float = 0.82,
 ) -> tuple[VMFEntity, ...]:
     """Place subtle fallen logs in woodland edges & wooden trail fences along outer road curves.
 
@@ -253,24 +256,33 @@ def build_woodland_and_roadside_accents(
             )
         )
         # Decorative wooden trail fences ship without a .phy VPhysics collision mesh in Empires
-        # VPKs; emit non-solid ("0") so Source never logs "SOLID_VPHYSICS static prop with no
-        # vphysics model!" and vehicles never snag on a rotated AABB beside the road shoulder.
-        solid_mode = "0" if model == WOOD_FENCE_MODEL else "6"
+        # VPKs; emit non-solid ("0") with Tier 2 micro-deco fade (4500-6500 HU) + disableshadows.
+        # Solid fallen logs use Tier 3 small solid-cover fade (7500-10000 HU coupled to fog_end_hu).
+        is_fence = model == WOOD_FENCE_MODEL
+        solid_mode = "0" if is_fence else "6"
+        fade_min, fade_max = resolve_prop_fade_distances(
+            "micro_deco" if is_fence else "cover_prop",
+            fog_end_hu=fog_end_hu,
+            fog_max_density=fog_max_density,
+        )
+        prop_kvs: list[tuple[str, str]] = [
+            ("model", model),
+            ("origin", f"{format_float(x)} {format_float(y)} {format_float(z)}"),
+            ("angles", f"0 {format_float(yaw % 360.0)} 0"),
+            ("skin", "0"),
+            ("solid", solid_mode),
+            ("disablevertexlighting", "0"),
+            ("lightingorigin", light_name),
+            ("fademindist", format_float(fade_min)),
+            ("fademaxdist", format_float(fade_max)),
+        ]
+        if is_fence:
+            prop_kvs.append(("disableshadows", "1"))
         entities.append(
             VMFEntity(
                 entity_id=prop_id,
                 classname="prop_static",
-                properties=(
-                    ("model", model),
-                    ("origin", f"{format_float(x)} {format_float(y)} {format_float(z)}"),
-                    ("angles", f"0 {format_float(yaw % 360.0)} 0"),
-                    ("skin", "0"),
-                    ("solid", solid_mode),
-                    ("disablevertexlighting", "0"),
-                    ("lightingorigin", light_name),
-                    ("fademindist", "9500"),
-                    ("fademaxdist", "11500"),
-                ),
+                properties=tuple(prop_kvs),
                 visgroup_id=visgroup_id,
             )
         )
