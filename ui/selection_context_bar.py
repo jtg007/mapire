@@ -222,22 +222,41 @@ def describe_unified_selection_context(
     *,
     vmf_backend=None,
     vmf_selected_object_id: str | None = None,
+    vmf_selected_object_ids: Sequence[str] = (),
     starter_building_boxes: dict[str, object] | None = None,
 ) -> SelectionContextInfo:
     """Resolve chip label, accent, action capabilities, and camera focus target for 2D & 3D."""
 
     if vmf_backend is not None and not vmf_backend.capabilities.supports_procedural_generation:
-        if not vmf_selected_object_id:
+        ids = tuple(vmf_selected_object_ids) if vmf_selected_object_ids else ((vmf_selected_object_id,) if vmf_selected_object_id else ())
+        if not ids:
             return SelectionContextInfo()
+        objs = [
+            obj
+            for oid in ids
+            if (obj := (vmf_backend.objects.get(oid) if hasattr(vmf_backend, "objects") else None)) is not None
+        ]
+        if len(objs) > 1:
+            editable = [o for o in objs if not o.locked and o.origin_layer != "procedural_zone"]
+            xs = [float(o.origin[0]) for o in objs]
+            ys = [float(o.origin[1]) for o in objs]
+            span = max(1024.0, min(4800.0, 0.5 * math.hypot(max(xs) - min(xs), max(ys) - min(ys)) + 400.0))
+            focus = (sum(xs) / len(xs), sum(ys) / len(ys), span)
+            can_edit = bool(editable)
+            return SelectionContextInfo(
+                label=f"{len(objs)} VMF entities", accent=BE_BLUE, deletable_count=len(editable),
+                can_delete=can_edit, can_duplicate=can_edit, can_mirror=False, can_focus=True, focus_target=focus,
+            )
+        primary_id = objs[0].object_id if objs else ids[0]
         label, accent, count, can_del = describe_selection_context(
-            controller, (), vmf_backend=vmf_backend, vmf_selected_object_id=vmf_selected_object_id,
+            controller, (), vmf_backend=vmf_backend, vmf_selected_object_id=primary_id,
         )
-        obj = vmf_backend.objects.get(vmf_selected_object_id) if hasattr(vmf_backend, "objects") else None
+        obj = objs[0] if objs else None
         origin = getattr(obj, "origin", None) if obj is not None else None
         focus = (float(origin[0]), float(origin[1]), 1024.0) if (origin is not None and len(origin) >= 2) else None
         return SelectionContextInfo(
             label=label, accent=accent or BE_BLUE, deletable_count=count if can_del else 0,
-            can_delete=can_del, can_duplicate=False, can_mirror=False, can_focus=focus is not None, focus_target=focus,
+            can_delete=can_del, can_duplicate=can_del, can_mirror=False, can_focus=focus is not None, focus_target=focus,
         )
 
     sel_tuple = tuple(selections)
@@ -1015,6 +1034,7 @@ class SelectionContextBar(QWidget):
         symmetry_mode: SymmetryMode = SymmetryMode.OFF,
         vmf_backend=None,
         vmf_selected_object_id: str | None = None,
+        vmf_selected_object_ids: Sequence[str] = (),
         has_extra_tool_controls: bool = False,
         starter_building_boxes: dict[str, object] | None = None,
     ) -> SelectionContextInfo:
@@ -1023,7 +1043,9 @@ class SelectionContextBar(QWidget):
         is_select = tool is EditorTool.SELECT
         info = describe_unified_selection_context(
             controller, selections if is_select else (),
-            vmf_backend=vmf_backend, vmf_selected_object_id=vmf_selected_object_id if is_select else None,
+            vmf_backend=vmf_backend,
+            vmf_selected_object_id=vmf_selected_object_id if is_select else None,
+            vmf_selected_object_ids=vmf_selected_object_ids if is_select else (),
             starter_building_boxes=starter_building_boxes,
         )
         is_vmf = vmf_backend is not None and not vmf_backend.capabilities.supports_procedural_generation

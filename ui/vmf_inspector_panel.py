@@ -1,28 +1,27 @@
-"""Wave-2 non-destructive VMF scene & overlay inspector panel (D-160, D-161).
+"""Non-destructive VMF scene & overlay inspector panel (D-160, D-161, VMF 1).
 
-Provides:
-1. Read-only base VMF summary, overlay counters, sidecar Save/Load, and merged Export.
-2. Selected entity transform (X/Y/Z, Yaw, ground-snap), delete, revert-to-base, and KV editor.
-3. Verified Empires prop & entity catalog picker for interactive 2D/3D placement.
-4. Live procedural polygon zone manager (draw in 2D, preset, seed, density, spacing, max slope).
-5. Measured scene analysis, non-floor inspection layer toggles, and SHA-256 / conflict / load warnings.
+Composes focused, ``source.*``-free child widgets:
+1. Read-only base VMF summary, overlay counters, sidecar Save/Load, Export, and Compile.
+2. Searchable Entity Outliner + Overlay Diff / Deleted-Entities Trash (:class:`VmfOutlinerPanel`).
+3. Full FGD-backed Selected Entity Inspector: X/Y/Z, Pitch/Yaw/Roll, Spawnflags & KV Table (:class:`VmfFgdKvEditor`).
+4. Multi-Select & 1-Undo Batch Edit Bar (:class:`VmfBatchEditBar`).
+5. Verified Empires prop & entity catalog picker, Auto Blend Alpha, Procedural Polygon Zones,
+   Scene Analysis, Non-Floor Inspection Layers, and Conflicts & Warnings.
 """
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPushButton,
@@ -34,6 +33,7 @@ from PySide6.QtWidgets import (
 from core.analysis import SceneAnalysisReport
 from core.scene import (
     ZONE_RULE_PRESETS,
+    EntityMetadataCatalog,
     PlaceableCatalogEntry,
     ProceduralZone,
     SceneObject,
@@ -41,6 +41,9 @@ from core.scene import (
 )
 
 from .inspector_ui import inspector_field_label, inspector_section
+from .vmf_batch_edit_bar import VmfBatchEditBar
+from .vmf_fgd_kv_editor import VmfFgdKvEditor
+from .vmf_outliner_panel import VmfOutlinerPanel
 
 _INSPECTION_CATEGORIES: tuple[tuple[str, str], ...] = (
     ("playerclip", "Player Clip (toolsplayerclip)"),
@@ -67,13 +70,29 @@ class VmfInspectorPanel(QWidget):
     compile_vmf_requested = Signal()
     close_vmf_requested = Signal()
 
-    # Wave-2 entity editing signals
+    # Entity editing & FGD KV signals (Wave 2 + VMF 1a)
     entity_transform_applied = Signal(str, object, object, bool)  # (object_id, origin, angles, ground_snap)
     entity_kv_applied = Signal(str, object)                       # (object_id, dict[str, str])
+    entity_kv_reset_requested = Signal(str, str)                  # (object_id, key)
     entity_delete_requested = Signal(str)                         # object_id
     entity_restore_requested = Signal(int)                        # hammer_id
 
-    # Wave-2 placement & procedural zone signals
+    # Outliner, multi-select, diff & batch-edit signals (VMF 1b + 1c)
+    objects_selection_changed = Signal(object)                    # tuple[str, ...]
+    focus_object_requested = Signal(str)                          # object_id
+    focus_position_requested = Signal(float, float, float)        # (x, y, z)
+    select_same_model_requested = Signal()
+    select_same_class_requested = Signal()
+    duplicate_selected_requested = Signal()
+    delete_selected_batch_requested = Signal()
+    randomize_yaw_batch_requested = Signal()
+    snap_ground_batch_requested = Signal()
+    align_normal_batch_requested = Signal()
+    swap_model_batch_requested = Signal(str)                      # model_path
+    browse_swap_model_requested = Signal()
+    batch_kv_requested = Signal(object)                           # dict[str, str]
+
+    # Placement & procedural zone signals
     place_catalog_mode_requested = Signal()
     browse_3d_models_requested = Signal()
     auto_slope_alpha_requested = Signal(float, float, bool)       # (slope_start_deg, slope_full_deg, invert)
@@ -92,6 +111,7 @@ class VmfInspectorPanel(QWidget):
         super().__init__(parent)
         self._backend: VmfOverlaySceneBackend | None = None
         self._selected_obj: SceneObject | None = None
+        self._selected_objs: tuple[SceneObject, ...] = ()
         self._catalog_entries: tuple[PlaceableCatalogEntry, ...] = ()
         self._updating_controls = False
 
@@ -141,77 +161,62 @@ class VmfInspectorPanel(QWidget):
         header_layout.addWidget(self.close_btn)
 
         self.clear_sculpts_btn = QPushButton("Reset Terrain Sculpt", header_box)
-        self.clear_sculpts_btn.setToolTip("Revert all non-destructive displacement sculpt & blend-alpha edits back to base VMF.")
+        self.clear_sculpts_btn.setToolTip(
+            "Revert all non-destructive displacement sculpt & blend-alpha edits back to base VMF."
+        )
         self.clear_sculpts_btn.clicked.connect(self.clear_sculpts_requested.emit)
         self.clear_sculpts_btn.setEnabled(False)
         header_layout.addWidget(self.clear_sculpts_btn)
         root.addWidget(header_box)
 
-        # 2) Selected Entity Inspector (Wave 2)
-        sel_box, sel_layout = inspector_section(self, "SELECTED ENTITY / PROP")
-        self.sel_info_label = QLabel("Click a prop or entity in 2D/3D to inspect or edit.", sel_box)
-        self.sel_info_label.setObjectName("hintLabel")
-        self.sel_info_label.setWordWrap(True)
-        sel_layout.addWidget(self.sel_info_label)
+        # 2) Searchable Entity Outliner & Overlay Diff / Trash (VMF 1b)
+        ol_hint = QLabel("Double-click focuses", self)
+        ol_hint.setObjectName("hintLabel")
+        ol_box, ol_layout = inspector_section(self, "ENTITY OUTLINER & DIFF", ol_hint)
+        self.outliner_panel = VmfOutlinerPanel(ol_box)
+        self.outliner_panel.selection_changed.connect(self.objects_selection_changed.emit)
+        self.outliner_panel.focus_object_requested.connect(self.focus_object_requested.emit)
+        self.outliner_panel.focus_position_requested.connect(self.focus_position_requested.emit)
+        self.outliner_panel.select_same_model_requested.connect(self.select_same_model_requested.emit)
+        self.outliner_panel.select_same_class_requested.connect(self.select_same_class_requested.emit)
+        self.outliner_panel.restore_base_requested.connect(self.entity_restore_requested.emit)
+        self.outliner_panel.delete_added_requested.connect(self.entity_delete_requested.emit)
+        ol_layout.addWidget(self.outliner_panel)
+        root.addWidget(ol_box)
 
-        tf_grid = QGridLayout()
-        tf_grid.setContentsMargins(0, 0, 0, 0)
-        tf_grid.setHorizontalSpacing(8)
-        tf_grid.setVerticalSpacing(6)
-        self.spin_x = self._make_coord_spin(sel_box)
-        self.spin_y = self._make_coord_spin(sel_box)
-        self.spin_z = self._make_coord_spin(sel_box)
-        self.spin_yaw = QDoubleSpinBox(sel_box)
-        self.spin_yaw.setRange(-360.0, 360.0)
-        self.spin_yaw.setSingleStep(15.0)
-        self.spin_yaw.setDecimals(1)
-        self.spin_yaw.setSuffix("°")
-        tf_grid.addWidget(inspector_field_label(sel_box, "X", min_width=24), 0, 0)
-        tf_grid.addWidget(self.spin_x, 0, 1)
-        tf_grid.addWidget(inspector_field_label(sel_box, "Y", min_width=28), 0, 2)
-        tf_grid.addWidget(self.spin_y, 0, 3)
-        tf_grid.addWidget(inspector_field_label(sel_box, "Z", min_width=24), 1, 0)
-        tf_grid.addWidget(self.spin_z, 1, 1)
-        tf_grid.addWidget(inspector_field_label(sel_box, "Yaw", min_width=28), 1, 2)
-        tf_grid.addWidget(self.spin_yaw, 1, 3)
-        sel_layout.addLayout(tf_grid)
-
-        tf_btns = QHBoxLayout()
-        tf_btns.setContentsMargins(0, 0, 0, 0)
-        tf_btns.setSpacing(6)
-        self.apply_tf_btn = QPushButton("Apply", sel_box)
-        self.apply_tf_btn.clicked.connect(lambda: self._emit_transform(ground_snap=False))
-        self.snap_z_btn = QPushButton("Snap Z", sel_box)
-        self.snap_z_btn.clicked.connect(lambda: self._emit_transform(ground_snap=True))
-        self.delete_ent_btn = QPushButton("Delete", sel_box)
-        self.delete_ent_btn.clicked.connect(self._emit_delete_selected)
-        self.restore_ent_btn = QPushButton("Revert", sel_box)
-        self.restore_ent_btn.clicked.connect(self._emit_restore_selected)
-        tf_btns.addWidget(self.apply_tf_btn)
-        tf_btns.addWidget(self.snap_z_btn)
-        tf_btns.addWidget(self.delete_ent_btn)
-        tf_btns.addWidget(self.restore_ent_btn)
-        sel_layout.addLayout(tf_btns)
-
-        kv_row = QHBoxLayout()
-        kv_row.setContentsMargins(0, 0, 0, 0)
-        kv_row.setSpacing(6)
-        self.kv_key_combo = QComboBox(sel_box)
-        self.kv_key_combo.setEditable(True)
-        self.kv_key_combo.addItems(
-            ["disableshadows", "fademindist", "fademaxdist", "solid", "skin", "model", "targetname"]
-        )
-        self.kv_val_edit = QLineEdit(sel_box)
-        self.kv_val_edit.setPlaceholderText("value")
-        self.kv_apply_btn = QPushButton("Set KV", sel_box)
-        self.kv_apply_btn.clicked.connect(self._emit_kv)
-        kv_row.addWidget(self.kv_key_combo, 1)
-        kv_row.addWidget(self.kv_val_edit, 1)
-        kv_row.addWidget(self.kv_apply_btn)
-        sel_layout.addLayout(kv_row)
+        # 3) Full FGD-Backed Selected Entity Inspector (VMF 1a)
+        sel_hint = QLabel("FGD · Pitch/Yaw/Roll", self)
+        sel_hint.setObjectName("hintLabel")
+        sel_box, sel_layout = inspector_section(self, "SELECTED ENTITY / PROP", sel_hint)
+        self.kv_editor = VmfFgdKvEditor(sel_box)
+        self.kv_editor.transform_applied.connect(self.entity_transform_applied.emit)
+        self.kv_editor.kv_applied.connect(self.entity_kv_applied.emit)
+        self.kv_editor.kv_reset_requested.connect(self.entity_kv_reset_requested.emit)
+        self.kv_editor.duplicate_requested.connect(lambda _oid: self.duplicate_selected_requested.emit())
+        self.kv_editor.delete_requested.connect(self.entity_delete_requested.emit)
+        self.kv_editor.restore_requested.connect(self.entity_restore_requested.emit)
+        sel_layout.addWidget(self.kv_editor)
         root.addWidget(sel_box)
 
-        # 3) Add Prop / Entity Catalog (Wave 2)
+        # 4) Multi-Select & 1-Undo Batch Edit Bar (VMF 1c)
+        batch_hint = QLabel("1-Undo atomic", self)
+        batch_hint.setObjectName("hintLabel")
+        batch_box, batch_layout = inspector_section(self, "BATCH EDIT", batch_hint)
+        self.batch_edit_bar = VmfBatchEditBar(batch_box)
+        self.batch_edit_bar.duplicate_requested.connect(self.duplicate_selected_requested.emit)
+        self.batch_edit_bar.delete_requested.connect(self.delete_selected_batch_requested.emit)
+        self.batch_edit_bar.select_same_model_requested.connect(self.select_same_model_requested.emit)
+        self.batch_edit_bar.select_same_class_requested.connect(self.select_same_class_requested.emit)
+        self.batch_edit_bar.randomize_yaw_requested.connect(self.randomize_yaw_batch_requested.emit)
+        self.batch_edit_bar.snap_ground_requested.connect(self.snap_ground_batch_requested.emit)
+        self.batch_edit_bar.align_normal_requested.connect(self.align_normal_batch_requested.emit)
+        self.batch_edit_bar.swap_model_requested.connect(self.swap_model_batch_requested.emit)
+        self.batch_edit_bar.browse_swap_model_requested.connect(self.browse_swap_model_requested.emit)
+        self.batch_edit_bar.batch_kv_requested.connect(self.batch_kv_requested.emit)
+        batch_layout.addWidget(self.batch_edit_bar)
+        root.addWidget(batch_box)
+
+        # 5) Add Prop / Entity Catalog
         add_box, add_layout = inspector_section(self, "PLACE PROP / ENTITY")
         self.catalog_combo = QComboBox(add_box)
         add_layout.addWidget(self.catalog_combo)
@@ -230,7 +235,7 @@ class VmfInspectorPanel(QWidget):
         add_layout.addLayout(place_row)
         root.addWidget(add_box)
 
-        # 3b) Auto Blend Alpha by Slope (Stufe 5)
+        # 6) Auto Blend Alpha by Slope
         alpha_box, alpha_layout = inspector_section(self, "AUTO BLEND ALPHA")
         alpha_grid = QGridLayout()
         alpha_grid.setContentsMargins(0, 0, 0, 0)
@@ -273,7 +278,7 @@ class VmfInspectorPanel(QWidget):
         alpha_layout.addLayout(alpha_row)
         root.addWidget(alpha_box)
 
-        # 4) Procedural Polygon Zones (Wave 2)
+        # 7) Procedural Polygon Zones
         zone_hint = QLabel("Live 3D mesh", self)
         zone_hint.setObjectName("hintLabel")
         zone_box, zone_layout = inspector_section(self, "PROCEDURAL POLYGON ZONES", zone_hint)
@@ -343,7 +348,7 @@ class VmfInspectorPanel(QWidget):
         zone_layout.addLayout(z_apply_row)
         root.addWidget(zone_box)
 
-        # 5) Measured Scene Analysis
+        # 8) Measured Scene Analysis
         analysis_box, analysis_layout = inspector_section(self, "SCENE ANALYSIS")
         self.analysis_label = QLabel("—", analysis_box)
         self.analysis_label.setObjectName("hintLabel")
@@ -351,7 +356,7 @@ class VmfInspectorPanel(QWidget):
         analysis_layout.addWidget(self.analysis_label)
         root.addWidget(analysis_box)
 
-        # 6) Non-Floor Inspection Layers
+        # 9) Non-Floor Inspection Layers
         layers_hint = QLabel("Non-floor", self)
         layers_hint.setObjectName("hintLabel")
         layers_box, layers_layout = inspector_section(self, "INSPECTION LAYERS", layers_hint)
@@ -364,7 +369,7 @@ class VmfInspectorPanel(QWidget):
             layers_layout.addWidget(cb)
         root.addWidget(layers_box)
 
-        # 7) Conflicts & Load Warnings
+        # 10) Conflicts & Load Warnings
         warn_box, warn_layout = inspector_section(self, "CONFLICTS & WARNINGS", divider=False)
         self.warnings_list = QListWidget(warn_box)
         self.warnings_list.setMaximumHeight(160)
@@ -375,16 +380,67 @@ class VmfInspectorPanel(QWidget):
         root.addStretch(1)
 
         self.set_catalog_entries(catalog_entries)
-        self._set_selected_controls_enabled(False)
         self._set_zone_controls_enabled(False)
 
-    @staticmethod
-    def _make_coord_spin(parent: QWidget) -> QDoubleSpinBox:
-        sp = QDoubleSpinBox(parent)
-        sp.setRange(-32768.0, 32768.0)
-        sp.setDecimals(1)
-        sp.setSingleStep(16.0)
-        return sp
+    # ------------------------------------------------------------------ Compatibility aliases
+
+    @property
+    def sel_info_label(self):
+        return self.kv_editor.sel_info_label
+
+    @property
+    def spin_x(self):
+        return self.kv_editor.spin_x
+
+    @property
+    def spin_y(self):
+        return self.kv_editor.spin_y
+
+    @property
+    def spin_z(self):
+        return self.kv_editor.spin_z
+
+    @property
+    def spin_pitch(self):
+        return self.kv_editor.spin_pitch
+
+    @property
+    def spin_yaw(self):
+        return self.kv_editor.spin_yaw
+
+    @property
+    def spin_roll(self):
+        return self.kv_editor.spin_roll
+
+    @property
+    def apply_tf_btn(self):
+        return self.kv_editor.apply_tf_btn
+
+    @property
+    def snap_z_btn(self):
+        return self.kv_editor.snap_z_btn
+
+    @property
+    def delete_ent_btn(self):
+        return self.kv_editor.delete_ent_btn
+
+    @property
+    def restore_ent_btn(self):
+        return self.kv_editor.restore_ent_btn
+
+    @property
+    def kv_key_combo(self):
+        return self.kv_editor.kv_key_combo
+
+    @property
+    def kv_val_edit(self):
+        return self.kv_editor.kv_val_edit
+
+    @property
+    def kv_apply_btn(self):
+        return self.kv_editor.kv_apply_btn
+
+    # ------------------------------------------------------------------ Catalog & Metadata
 
     @property
     def catalog_entries(self) -> tuple[PlaceableCatalogEntry, ...]:
@@ -395,6 +451,9 @@ class VmfInspectorPanel(QWidget):
         self.catalog_combo.clear()
         for entry in self._catalog_entries:
             self.catalog_combo.addItem(entry.label, entry)
+
+    def set_entity_metadata_catalog(self, catalog: EntityMetadataCatalog | None) -> None:
+        self.kv_editor.set_metadata_catalog(catalog)
 
     def active_catalog_entry(self) -> PlaceableCatalogEntry | None:
         data = self.catalog_combo.currentData()
@@ -444,26 +503,7 @@ class VmfInspectorPanel(QWidget):
         val = self.zone_preset_combo.currentData()
         return str(val) if val else "temperate_forest"
 
-    def _set_selected_controls_enabled(self, enabled: bool) -> None:
-        for w in (
-            self.spin_x,
-            self.spin_y,
-            self.spin_z,
-            self.spin_yaw,
-            self.apply_tf_btn,
-            self.snap_z_btn,
-            self.delete_ent_btn,
-            self.kv_key_combo,
-            self.kv_val_edit,
-            self.kv_apply_btn,
-        ):
-            w.setEnabled(enabled)
-        self.restore_ent_btn.setEnabled(
-            enabled
-            and self._selected_obj is not None
-            and self._selected_obj.hammer_id is not None
-            and self._selected_obj.origin_layer == "override"
-        )
+    # ------------------------------------------------------------------ Zone & Layer Helpers
 
     def _set_zone_controls_enabled(self, enabled: bool) -> None:
         for w in (
@@ -481,34 +521,6 @@ class VmfInspectorPanel(QWidget):
     def _emit_layers(self) -> None:
         enabled = frozenset(cat for cat, cb in self._layer_checks.items() if cb.isChecked())
         self.inspection_layers_changed.emit(enabled)
-
-    def _emit_transform(self, *, ground_snap: bool) -> None:
-        if self._selected_obj is None:
-            return
-        orig = (float(self.spin_x.value()), float(self.spin_y.value()), float(self.spin_z.value()))
-        ang = (
-            float(self._selected_obj.angles[0]),
-            float(self.spin_yaw.value()),
-            float(self._selected_obj.angles[2]),
-        )
-        self.entity_transform_applied.emit(self._selected_obj.object_id, orig, ang, ground_snap)
-
-    def _emit_kv(self) -> None:
-        if self._selected_obj is None:
-            return
-        k = self.kv_key_combo.currentText().strip()
-        v = self.kv_val_edit.text().strip()
-        if not k:
-            return
-        self.entity_kv_applied.emit(self._selected_obj.object_id, {k: v})
-
-    def _emit_delete_selected(self) -> None:
-        if self._selected_obj is not None:
-            self.entity_delete_requested.emit(self._selected_obj.object_id)
-
-    def _emit_restore_selected(self) -> None:
-        if self._selected_obj is not None and self._selected_obj.hammer_id is not None:
-            self.entity_restore_requested.emit(int(self._selected_obj.hammer_id))
 
     def _selected_zone(self) -> ProceduralZone | None:
         if self._backend is None:
@@ -566,29 +578,31 @@ class VmfInspectorPanel(QWidget):
         if zone is not None:
             self.zone_delete_requested.emit(zone.zone_id)
 
+    # ------------------------------------------------------------------ Selection & Scene Sync
+
+    def set_selected_objects(
+        self,
+        primary: SceneObject | None,
+        selected_objects: Sequence[SceneObject] = (),
+    ) -> None:
+        objs = tuple(selected_objects)
+        if not objs and primary is not None:
+            objs = (primary,)
+        if primary is None and objs:
+            primary = objs[0]
+        self._selected_obj = primary
+        self._selected_objs = objs
+
+        base_obj = None
+        if primary is not None and primary.hammer_id is not None and self._backend is not None:
+            base_obj = self._backend.base_object_by_hammer_id(primary.hammer_id)
+
+        self.kv_editor.set_entity(primary, base_obj=base_obj, multi_count=len(objs))
+        self.batch_edit_bar.set_selected_objects(objs)
+        self.outliner_panel.set_selected_ids(tuple(o.object_id for o in objs))
+
     def set_selected_object(self, obj: SceneObject | None) -> None:
-        self._selected_obj = obj
-        if obj is None:
-            self.sel_info_label.setText("Click a prop or entity in 2D/3D to inspect or edit.")
-            self._set_selected_controls_enabled(False)
-            return
-        hid_txt = f"Hammer ID #{obj.hammer_id}" if obj.hammer_id is not None else f"Overlay ID {obj.object_id}"
-        mdl_txt = f"<br>Model: <code>{obj.model}</code>" if obj.model else ""
-        self.sel_info_label.setText(
-            f"<b>{obj.classname}</b> ({hid_txt} · layer: <b>{obj.origin_layer}</b>){mdl_txt}"
-        )
-        self._updating_controls = True
-        try:
-            self.spin_x.setValue(float(obj.origin[0]))
-            self.spin_y.setValue(float(obj.origin[1]))
-            self.spin_z.setValue(float(obj.origin[2]))
-            self.spin_yaw.setValue(float(obj.angles[1]))
-            kv_dict = dict(obj.kv)
-            cur_key = self.kv_key_combo.currentText().strip()
-            self.kv_val_edit.setText(kv_dict.get(cur_key, ""))
-        finally:
-            self._updating_controls = False
-        self._set_selected_controls_enabled(not obj.locked and obj.origin_layer != "procedural_zone")
+        self.set_selected_objects(obj, (obj,) if obj is not None else ())
 
     def set_scene(
         self,
@@ -596,14 +610,20 @@ class VmfInspectorPanel(QWidget):
         report: SceneAnalysisReport | None,
         *,
         selected_object: SceneObject | None = None,
+        selected_objects: Sequence[SceneObject] = (),
+        entity_catalog: EntityMetadataCatalog | None = None,
     ) -> None:
         self._backend = backend
+        if entity_catalog is not None:
+            self.kv_editor.set_metadata_catalog(entity_catalog)
+
         if backend is None:
             self.summary_label.setText("No VMF scene loaded.")
             self.analysis_label.setText("—")
             self.warnings_list.clear()
             self.zones_list.clear()
-            self.set_selected_object(None)
+            self.outliner_panel.set_scene(None)
+            self.set_selected_objects(None, ())
             self._set_zone_controls_enabled(False)
             for cat_id, label in _INSPECTION_CATEGORIES:
                 cb = self._layer_checks[cat_id]
@@ -662,6 +682,11 @@ class VmfInspectorPanel(QWidget):
             f"Tris: {st.triangles:,} · Load: {st.load_time_ms:.0f} ms"
         )
 
+        # Refresh Outliner + Overlay Diff / Trash
+        sel_tuple = tuple(selected_objects) if selected_objects else ((selected_object,) if selected_object is not None else ())
+        self.outliner_panel.set_scene(backend, selected_ids=tuple(o.object_id for o in sel_tuple))
+        self.set_selected_objects(selected_object, sel_tuple)
+
         # Refresh zones list preserving selection
         prev_row = self.zones_list.currentRow()
         self._updating_controls = True
@@ -681,8 +706,6 @@ class VmfInspectorPanel(QWidget):
         finally:
             self._updating_controls = False
         self._on_zone_row_changed(self.zones_list.currentRow())
-
-        self.set_selected_object(selected_object)
 
         if report is not None:
             c = report.corridors

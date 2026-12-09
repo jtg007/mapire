@@ -332,22 +332,29 @@ def build_vmf_route_draft_mesh(
 def build_vmf_zones_and_selection_mesh(
     backend: SceneBackend,
     selected_object_id: str | None,
+    selected_object_ids: Sequence[str] = (),
 ) -> ColoredMesh:
-    """Build 3D visual guides for VMF overlay zone polygons, routes, and the selected entity."""
+    """Build 3D visual guides for VMF overlay zone polygons, routes, and selected entity(s)."""
 
     chunks: list[np.ndarray] = []
-    if selected_object_id is not None:
-        sel = backend.objects.get(selected_object_id)
-        if sel is not None:
-            ox, oy, oz = sel.origin
-            r = max(24.0, min(180.0, sel.footprint_radius_hu))
-            z_top = oz + (max(64.0, float(sel.bounds_max[2])) if sel.bounds_max is not None else 128.0)
-            hl = (1.0, 0.92, 0.22)
-            t = max(6.0, r * 0.08)
-            for sx in (-1.0, 1.0):
-                for sy in (-1.0, 1.0):
-                    px, py = ox + sx * r, oy + sy * r
-                    append_aabb_box(chunks, (px - t, py - t, oz - 8.0), (px + t, py + t, z_top + 24.0), hl)
+    sel_ids: list[str] = list(selected_object_ids)
+    if selected_object_id is not None and selected_object_id not in sel_ids:
+        sel_ids.insert(0, selected_object_id)
+    for oid in sel_ids:
+        sel = backend.objects.get(oid)
+        if sel is None:
+            continue
+        is_primary = oid == selected_object_id or len(sel_ids) == 1
+        ox, oy, oz = sel.origin
+        r = max(24.0, min(180.0, sel.footprint_radius_hu))
+        z_top = oz + (max(64.0, float(sel.bounds_max[2])) if sel.bounds_max is not None else 128.0)
+        hl = (1.0, 0.92, 0.22) if is_primary else (0.49, 0.83, 0.99)
+        t = max(6.0, r * 0.08)
+        for sx in (-1.0, 1.0):
+            for sy in (-1.0, 1.0):
+                px, py = ox + sx * r, oy + sy * r
+                append_aabb_box(chunks, (px - t, py - t, oz - 8.0), (px + t, py + t, z_top + 24.0), hl)
+        if is_primary:
             yaw_rad = math.radians(float(sel.angles[1]))
             ax, ay = ox + math.cos(yaw_rad) * (r + 48.0), oy + math.sin(yaw_rad) * (r + 48.0)
             append_aabb_box(chunks, (ax - 10.0, ay - 10.0, oz + 8.0), (ax + 10.0, ay + 10.0, oz + 36.0), (0.25, 0.95, 1.0))

@@ -17,11 +17,13 @@ from typing import TYPE_CHECKING
 from core.analysis import SceneAnalysisReport, analyze_scene
 from core.project_state import ProjectState
 from core.scene import (
+    EntityMetadataCatalog,
     OverlayReconciliation,
     PlaceableCatalogEntry,
     SceneObject,
     VmfOverlayDocument,
     VmfOverlaySceneBackend,
+    default_entity_metadata_catalog,
     default_sidecar_path,
     load_overlay_sidecar,
     save_overlay_sidecar,
@@ -119,6 +121,7 @@ class VmfSceneLoadResult:
     preview_package: VmfPreviewPackage | None = None
     preview_error: str | None = None
     status_message: str = ""
+    entity_catalog: EntityMetadataCatalog | None = None
 
 
 @dataclass(frozen=True)
@@ -252,6 +255,38 @@ def format_vmf_export_status(report: VmfMergeExportReport) -> str:
 class VmfSceneIoService:
     """Stateless, Qt-free service facade for non-destructive VMF scene operations."""
 
+    def __init__(self) -> None:
+        self._fgd_catalog_cache: dict[tuple[str, int], EntityMetadataCatalog] = {}
+
+    def load_entity_metadata_catalog(
+        self,
+        *,
+        fgd_path: str | Path | None = None,
+        game_dir: str | Path | None = None,
+    ) -> EntityMetadataCatalog:
+        """Load & cache FGD entity metadata (runs in worker threads during VMF load, never UI main thread)."""
+
+        try:
+            vmf_scene = _import_vmf_scene_module()
+            resolved = Path(fgd_path) if fgd_path is not None else vmf_scene.find_empires_fgd(game_dir)
+            if resolved is None or not resolved.is_file():
+                return default_entity_metadata_catalog()
+            try:
+                mtime_ns = int(resolved.stat().st_mtime_ns)
+            except OSError:
+                mtime_ns = 0
+            cache_key = (str(resolved.resolve()), mtime_ns)
+            cached = self._fgd_catalog_cache.get(cache_key)
+            if cached is not None:
+                return cached
+            mapping = vmf_scene.EmpiresEntityMapping.from_fgd(resolved)
+            catalog = mapping.to_metadata_catalog()
+            self._fgd_catalog_cache[cache_key] = catalog
+            return catalog
+        except Exception as exc:
+            _LOGGER.warning("Failed to load FGD entity metadata catalog: %s", exc)
+            return default_entity_metadata_catalog()
+
     def build_preview_package(self, request: VmfPreviewBuildRequest) -> VmfPreviewBuildResult:
         """Build a VTF/VMT/StudioMDL preview package, capturing failures as explicit diagnostics."""
 
@@ -346,6 +381,11 @@ class VmfSceneIoService:
         if preview_err is not None:
             status += f" — Warning: VMF preview assets unavailable ({preview_err})"
 
+        entity_catalog = self.load_entity_metadata_catalog(
+            fgd_path=request.fgd_path,
+            game_dir=request.game_dir,
+        )
+
         return VmfSceneLoadResult(
             backend=backend,
             analysis_report=report,
@@ -353,6 +393,7 @@ class VmfSceneIoService:
             preview_package=preview_pkg,
             preview_error=preview_err,
             status_message=status,
+            entity_catalog=entity_catalog,
         )
 
     def default_sidecar_path(self, source_vmf_path: str | Path) -> Path:

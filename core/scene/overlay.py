@@ -356,6 +356,26 @@ class VmfOverlayDocument:
         )
         return replace(self, entity_overrides=tuple(kept))
 
+    def without_entity_kv(self, hammer_id: int, keys: Iterable[str]) -> "VmfOverlayDocument":
+        """Remove specific overridden key(s) from ``hammer_id``'s ``set_kv`` patch, keeping other overrides."""
+        drop = frozenset(str(k).strip().lower() for k in keys if str(k).strip())
+        if not drop:
+            return self
+        changed = False
+        kept: list[EntityOverride] = []
+        for ov in self.entity_overrides:
+            if ov.hammer_id == hammer_id and ov.op == "set_kv":
+                remaining = tuple((k, v) for k, v in ov.values if str(k).lower() not in drop)
+                if len(remaining) != len(ov.values):
+                    changed = True
+                if remaining:
+                    kept.append(EntityOverride(hammer_id=int(hammer_id), op="set_kv", values=remaining))
+            else:
+                kept.append(ov)
+        if not changed:
+            return self
+        return replace(self, entity_overrides=tuple(kept))
+
     def without_entity_overrides(self, hammer_id: int) -> "VmfOverlayDocument":
         """Revert all overlay patches on ``hammer_id`` back to the read-only base VMF."""
         kept = tuple(ov for ov in self.entity_overrides if ov.hammer_id != hammer_id)

@@ -701,6 +701,7 @@ class MainWindow(QMainWindow):
                 self.scene_controller.enabled_inspection_layers,
                 reset_camera=not same_vmf,
                 selected_object_id=self.scene_controller.selected_object_id,
+                selected_object_ids=self.scene_controller.selected_object_ids,
                 preview_package=self.session.vmf_preview_package,
             )
             self.session.mark_viewport_3d_synced()
@@ -1345,6 +1346,15 @@ class MainWindow(QMainWindow):
         self._workspace.redo()
         if self.project_controller.terrain_generation_pending:
             self._schedule_auto_terrain_update()
+
+    def _duplicate_selection(self) -> None:
+        if self.session.is_vmf_overlay_mode:
+            self._vmf_presenter.on_duplicate_selected()
+            return
+        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
+            self._viewport_3d._duplicate_selected_3d()
+        else:
+            self.map_editor._duplicate_selection()
 
     def _on_map_config_edited(self, text: str) -> None:
         self._workspace.stage_pending_map_config(text)

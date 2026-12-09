@@ -384,8 +384,9 @@ class _GLCanvas3D(QWidget):
     terrain_released = Signal(object)          # Point2D | None
     terrain_hovered = Signal(object, object)   # (Point2D | None, Selection | None)
     empty_clicked = Signal()
-    # Wave-2 & Wave-3 non-destructive VMF overlay editing signals (D-161, D-162)
+    # Wave-2 & Wave-3 non-destructive VMF overlay editing signals (D-161, D-162, VMF 1)
     vmf_object_selected = Signal(object)       # str | None
+    vmf_object_toggled = Signal(str)           # object_id (Shift-click)
     vmf_object_moved = Signal(str, float, float, float, bool)  # (object_id, x, y, z, record_history)
     vmf_place_requested = Signal(float, float, float)          # (x, y, z)
     vmf_object_delete_requested = Signal(str)                  # object_id
@@ -434,6 +435,7 @@ class _GLCanvas3D(QWidget):
         self._scene_disp_revision: int = -1
         self._scene_overlay_key: object | None = None
         self._selected_scene_object_id: str | None = None
+        self._selected_scene_object_ids: tuple[str, ...] = ()
         self._vmf_has_textured_base: bool = False
         self._vmf_drag_object_id: str | None = None
         self._vmf_drag_last_xyz: tuple[float, float, float] | None = None
@@ -770,19 +772,16 @@ class _GLCanvas3D(QWidget):
         self.update()
 
     def set_scene_backend(
-        self,
-        backend: SceneBackend | None,
-        inspection_layers: frozenset[str] = frozenset(),
-        *,
-        reset_camera: bool = False,
-        selected_object_id: str | None = None,
-        preview_package=None,
+        self, backend: SceneBackend | None, inspection_layers: frozenset[str] = frozenset(), *,
+        reset_camera: bool = False, selected_object_id: str | None = None,
+        selected_object_ids: tuple[str, ...] = (), preview_package=None,
     ) -> None:
         """Upload a ``SceneBackend`` 3D scene once to GPU; overlay edits update props/zones only."""
         self._scene_backend = backend
         self._deferred_gpu_grass_terrain = None
         self._scene_inspection_layers = frozenset(inspection_layers)
         self._selected_scene_object_id = selected_object_id
+        self._selected_scene_object_ids = tuple(selected_object_ids) if selected_object_ids else ((selected_object_id,) if selected_object_id else ())
         if backend is None:
             self._scene_mesh_key = None
             self._scene_overlay_key = None
@@ -905,7 +904,7 @@ class _GLCanvas3D(QWidget):
             if getattr(backend, "overlay", None) is not None
             else ()
         )
-        overlay_key = (id(backend), backend.objects.overlay_revision, selected_object_id, overlay_blocks_sig)
+        overlay_key = (id(backend), backend.objects.overlay_revision, selected_object_id, self._selected_scene_object_ids, overlay_blocks_sig)
         if not base_rebuilt and self._scene_overlay_key != overlay_key:
             if self._vmf_has_textured_base:
                 try:
@@ -923,18 +922,14 @@ class _GLCanvas3D(QWidget):
         if base_rebuilt or self._scene_overlay_key != overlay_key:
             self._scene_overlay_key = overlay_key
             self._pending_colored["scene_zones"] = self._scene_zones_and_selection_to_colored(
-                backend, selected_object_id
+                backend, selected_object_id, self._selected_scene_object_ids
             )
 
         self._pending_colored["scene_volumes"] = self._scene_volumes_to_colored(
             backend, self._scene_inspection_layers
         )
         if base_rebuilt:
-            sky_boxes = [
-                (vol.bounds_min, vol.bounds_max)
-                for vol in backend.inspection_volumes()
-                if vol.category == "skybox"
-            ]
+            sky_boxes = [(v.bounds_min, v.bounds_max) for v in backend.inspection_volumes() if v.category == "skybox"]
             if not sky_boxes:
                 sky_boxes = [((b.min_x, b.min_y, b.min_z), (b.max_x, b.max_y, b.max_z))]
             self._pending_skybox_bounds_mesh = build_skybox_bounds_mesh(sky_boxes)
@@ -1015,27 +1010,16 @@ class _GLCanvas3D(QWidget):
         return self._scene_objects_to_colored(backend.objects.active_objects())
 
     def _scene_zones_and_selection_to_colored(
-        self, backend: SceneBackend, selected_object_id: str | None,
+        self, backend: SceneBackend, selected_object_id: str | None, selected_object_ids: tuple[str, ...] = (),
     ) -> ColoredMesh:
-        return build_vmf_zones_and_selection_mesh(backend, selected_object_id)
+        return build_vmf_zones_and_selection_mesh(backend, selected_object_id, selected_object_ids)
 
-    def _scene_volumes_to_colored(
-        self,
-        backend: SceneBackend,
-        enabled: frozenset[str],
-    ) -> ColoredMesh:
+    def _scene_volumes_to_colored(self, backend: SceneBackend, enabled: frozenset[str]) -> ColoredMesh:
         palette = {
-            "playerclip": (0.92, 0.36, 0.65),
-            "clip": (0.86, 0.29, 0.43),
-            "blockbullets": (1.0, 0.58, 0.20),
-            "trigger": (0.94, 0.82, 0.24),
-            "comm_restrict": (1.0, 0.27, 0.27),
-            "eng_restrict": (1.0, 0.47, 0.27),
-            "areaportal": (0.29, 0.88, 0.92),
-            "occluder": (0.68, 0.43, 0.94),
-            "hint": (0.47, 0.92, 0.47),
-            "func_instance": (1.0, 0.88, 0.35),
-            "water": (0.20, 0.59, 0.90),
+            "playerclip": (0.92, 0.36, 0.65), "clip": (0.86, 0.29, 0.43), "blockbullets": (1.0, 0.58, 0.20),
+            "trigger": (0.94, 0.82, 0.24), "comm_restrict": (1.0, 0.27, 0.27), "eng_restrict": (1.0, 0.47, 0.27),
+            "areaportal": (0.29, 0.88, 0.92), "occluder": (0.68, 0.43, 0.94), "hint": (0.47, 0.92, 0.47),
+            "func_instance": (1.0, 0.88, 0.35), "water": (0.20, 0.59, 0.90),
         }
         chunks: list[np.ndarray] = []
         if enabled:
@@ -3634,9 +3618,12 @@ class _GLCanvas3D(QWidget):
                 elif self._edit_tool is EditorTool.SELECT and caps.supports_entity_kv_edit:
                     oid = self._pick_vmf_object(event.position())
                     if oid is not None:
-                        self.vmf_object_selected.emit(oid)
-                        self._vmf_drag_object_id = oid
-                        self._vmf_drag_last_xyz = None
+                        if mods & Qt.KeyboardModifier.ShiftModifier:
+                            self.vmf_object_toggled.emit(oid)
+                        else:
+                            self.vmf_object_selected.emit(oid)
+                            self._vmf_drag_object_id = oid
+                            self._vmf_drag_last_xyz = None
                         return
                 self._drag_mode = "orbit"
                 self._empty_select_click = True
@@ -4142,10 +4129,13 @@ class TerrainViewport3D(QWidget):
     context_changed = Signal()
     layout_edited = Signal()
     vmf_object_selected = Signal(object)
+    vmf_object_toggled = Signal(str)
     vmf_object_moved = Signal(str, float, float, float, bool)
     vmf_place_requested = Signal(float, float, float)
     vmf_route_finished = Signal(object)  # tuple[tuple[float, float], ...]
     vmf_object_delete_requested = Signal(str)
+    vmf_objects_delete_requested = Signal(object)
+    vmf_duplicate_requested = Signal()
     vmf_sculpt_dab = Signal(str, float, float, float, float, object)
     vmf_sculpt_committed = Signal()
     vmf_sculpt_cancelled = Signal()
@@ -4464,6 +4454,7 @@ class TerrainViewport3D(QWidget):
         self.canvas.terrain_dragged.connect(self._on_terrain_dragged)
         self.canvas.terrain_released.connect(self._on_terrain_released)
         self.canvas.vmf_object_selected.connect(self.vmf_object_selected.emit)
+        self.canvas.vmf_object_toggled.connect(self.vmf_object_toggled.emit)
         self.canvas.vmf_object_moved.connect(self.vmf_object_moved.emit)
         self.canvas.vmf_place_requested.connect(self.vmf_place_requested.emit)
         self.canvas.vmf_object_delete_requested.connect(self.vmf_object_delete_requested.emit)
@@ -4960,6 +4951,7 @@ class TerrainViewport3D(QWidget):
 
     def _duplicate_selected_3d(self) -> None:
         if self._is_vmf_backend_3d():
+            self.vmf_duplicate_requested.emit()
             return
         sels = self._active_selections_3d()
         if not sels:
@@ -5010,6 +5002,7 @@ class TerrainViewport3D(QWidget):
             self._active_selections_3d(),
             vmf_backend=self.canvas._scene_backend if is_vmf else None,
             vmf_selected_object_id=self.canvas._selected_scene_object_id if is_vmf else None,
+            vmf_selected_object_ids=self.canvas._selected_scene_object_ids if is_vmf else (),
             starter_building_boxes=self._ghost_gizmo_3d._starter_by_id,
         )
         if info.focus_target is None:
@@ -5280,12 +5273,11 @@ class TerrainViewport3D(QWidget):
         return True
 
     def _delete_selected_3d(self) -> None:
-        if (
-            self.canvas._scene_backend is not None
-            and not self.canvas._scene_backend.capabilities.supports_procedural_generation
-            and self.canvas._selected_scene_object_id is not None
-        ):
-            self.vmf_object_delete_requested.emit(self.canvas._selected_scene_object_id)
+        if self._is_vmf_backend_3d():
+            if len(self.canvas._selected_scene_object_ids) > 1:
+                self.vmf_objects_delete_requested.emit(self.canvas._selected_scene_object_ids)
+            elif self.canvas._selected_scene_object_id is not None:
+                self.vmf_object_delete_requested.emit(self.canvas._selected_scene_object_id)
             return
         if len(self._multi_selection) > 1:
             group = tuple(self._multi_selection)
@@ -5372,6 +5364,7 @@ class TerrainViewport3D(QWidget):
             symmetry_mode=self.symmetry_mode,
             vmf_backend=self.canvas._scene_backend if is_vmf else None,
             vmf_selected_object_id=self.canvas._selected_scene_object_id if is_vmf else None,
+            vmf_selected_object_ids=self.canvas._selected_scene_object_ids if is_vmf else (),
             starter_building_boxes=self._ghost_gizmo_3d._starter_by_id,
         )
 
@@ -5563,13 +5556,9 @@ class TerrainViewport3D(QWidget):
         self.message.emit(text)
 
     def set_scene_backend(
-        self,
-        backend: SceneBackend | None,
-        inspection_layers: frozenset[str] = frozenset(),
-        *,
-        reset_camera: bool = True,
-        selected_object_id: str | None = None,
-        preview_package=None,
+        self, backend: SceneBackend | None, inspection_layers: frozenset[str] = frozenset(), *,
+        reset_camera: bool = True, selected_object_id: str | None = None,
+        selected_object_ids: tuple[str, ...] = (), preview_package=None,
     ) -> None:
         is_vmf = backend is not None and not backend.capabilities.supports_procedural_generation
         self.tool_options_bar.set_vmf_mode(is_vmf)
@@ -5580,11 +5569,8 @@ class TerrainViewport3D(QWidget):
             self.tool_options_bar.clear_walkability_button.setEnabled(bool(ov and ov.block_volumes()))
         self.view_switch.set_view(VIEW_3D, backend is not None or self._terrain is not None)
         self.canvas.set_scene_backend(
-            backend,
-            inspection_layers,
-            reset_camera=reset_camera,
-            selected_object_id=selected_object_id,
-            preview_package=preview_package,
+            backend, inspection_layers, reset_camera=reset_camera, selected_object_id=selected_object_id,
+            selected_object_ids=selected_object_ids, preview_package=preview_package,
         )
         self._sync_prop_options()
         if self._playtest.active:
@@ -6785,15 +6771,15 @@ class TerrainViewport3D(QWidget):
         self.canvas.set_tool_overlay_mesh(hover_mesh if handled else None)
 
     # ------------------------------------------------------------ camera presets & UI layout
-    def focus_world(self, world_x: float, world_y: float) -> None:
+    def focus_world(self, world_x: float, world_y: float, world_z: float | None = None) -> None:
         be = self.canvas._scene_backend
         if be is not None and not be.capabilities.supports_procedural_generation:
-            hit = be.surface.sample_ground(world_x, world_y)
-            if hit is not None:
-                z = float(hit.z)
+            if world_z is not None:
+                z = float(world_z)
             else:
+                hit = be.surface.sample_ground(world_x, world_y)
                 hf = be.surface.primary_heightfield
-                z = float(np.median(hf.values)) if hf.values.size > 0 else float(be.surface.bounds.center_z)
+                z = float(hit.z) if hit is not None else (float(np.median(hf.values)) if hf.values.size > 0 else float(be.surface.bounds.center_z))
             self.canvas.camera.set_target(world_x, world_y, z * self.canvas.z_scale)
             self._emit_minimap_box()
             self.canvas._mark_dirty_and_update()

@@ -9,15 +9,23 @@ workflows have a dedicated Qt-free application boundary.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, Mapping, Sequence
 
 from core.scene import (
     ZONE_RULE_PRESETS,
+    EntityMetadataCatalog,
     OverlayReconciliation,
     PlaceableCatalogEntry,
     ProceduralZone,
     SceneObject,
+    VmfBatchResult,
+    VmfOutlinerFilter,
+    VmfOutlinerItem,
+    VmfOverlayDiffEntry,
     VmfOverlayRoute,
+    compute_vmf_overlay_diff,
+    query_vmf_entities,
+    select_matching_object_ids,
 )
 from core.skybox_settings import SkyboxSettings
 from source.export_and_compile_service import (
@@ -99,6 +107,10 @@ class VmfEditingService:
                 self._placeable_catalog_cache = entries
             return entries
         return self._placeable_catalog_cache
+
+    def entity_metadata_catalog(self) -> EntityMetadataCatalog:
+        """Return the active FGD-backed entity metadata catalog (zero main-thread disk I/O)."""
+        return self.scene_controller.entity_catalog
 
     # ------------------------------------------------------------------ Lifecycle & Preview
 
@@ -235,8 +247,53 @@ class VmfEditingService:
 
     # ------------------------------------------------------------------ Interactive Overlay Editing
 
+    @property
+    def selected_object_ids(self) -> tuple[str, ...]:
+        return self.scene_controller.selected_object_ids
+
+    @property
+    def selected_objects(self) -> tuple[SceneObject, ...]:
+        return self.scene_controller.selected_objects
+
     def select_object(self, object_id: str | None) -> SceneObject | None:
         return self.scene_controller.select_object(object_id)
+
+    def select_objects(
+        self,
+        object_ids: Sequence[str],
+        *,
+        primary_id: str | None = None,
+    ) -> tuple[SceneObject, ...]:
+        return self.scene_controller.select_objects(object_ids, primary_id=primary_id)
+
+    def toggle_object_selection(self, object_id: str) -> tuple[SceneObject, ...]:
+        return self.scene_controller.toggle_object_selection(object_id)
+
+    def select_matching_objects(self, *, by: Literal["model", "classname"]) -> tuple[SceneObject, ...]:
+        be = self.scene_controller.vmf_backend
+        seeds = self.scene_controller.selected_object_ids
+        if be is None or not seeds:
+            return ()
+        matched = select_matching_object_ids(be, seeds, by=by)
+        if not matched:
+            return ()
+        primary = self.scene_controller.selected_object_id
+        return self.scene_controller.select_objects(
+            matched,
+            primary_id=primary if primary in matched else matched[0],
+        )
+
+    def query_entities(self, flt: VmfOutlinerFilter | None = None) -> tuple[VmfOutlinerItem, ...]:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return ()
+        return query_vmf_entities(be, flt)
+
+    def overlay_diff(self) -> tuple[VmfOverlayDiffEntry, ...]:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return ()
+        return compute_vmf_overlay_diff(be)
 
     def move_object(
         self,
@@ -277,8 +334,82 @@ class VmfEditingService:
     def set_object_kv(self, object_id: str, values: dict[str, str]) -> SceneObject | None:
         return self.scene_controller.set_object_kv(object_id, values)
 
+    def reset_object_kv(self, object_id: str, key: str) -> SceneObject | None:
+        return self.scene_controller.reset_object_kv(object_id, key)
+
     def delete_object(self, object_id: str) -> bool:
         return self.scene_controller.delete_object(object_id)
+
+    def delete_objects(self, object_ids: Sequence[str] | None = None) -> VmfBatchResult:
+        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
+        return self.scene_controller.delete_objects(ids)
+
+    def duplicate_objects(
+        self,
+        object_ids: Sequence[str] | None = None,
+        *,
+        offset_xy: tuple[float, float] = (64.0, 64.0),
+        ground_snap: bool = True,
+    ) -> VmfBatchResult:
+        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
+        return self.scene_controller.duplicate_objects(ids, offset_xy=offset_xy, ground_snap=ground_snap)
+
+    def set_kv_batch(
+        self,
+        values: Mapping[str, str],
+        object_ids: Sequence[str] | None = None,
+    ) -> VmfBatchResult:
+        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
+        return self.scene_controller.set_kv_batch(ids, values)
+
+    def swap_model_batch(
+        self,
+        new_model: str,
+        object_ids: Sequence[str] | None = None,
+        *,
+        skin: int | None = None,
+        apply_foliage_flags: bool = False,
+    ) -> VmfBatchResult:
+        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
+        return self.scene_controller.swap_model_batch(
+            ids,
+            new_model,
+            skin=skin,
+            apply_foliage_flags=apply_foliage_flags,
+        )
+
+    def randomize_yaw_batch(
+        self,
+        object_ids: Sequence[str] | None = None,
+        *,
+        seed: int | None = None,
+        step_deg: float = 0.0,
+    ) -> VmfBatchResult:
+        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
+        return self.scene_controller.randomize_yaw_batch(ids, seed=seed, step_deg=step_deg)
+
+    def snap_to_ground_batch(
+        self,
+        object_ids: Sequence[str] | None = None,
+        *,
+        z_offset_hu: float = 0.0,
+        preserve_offset: bool = False,
+    ) -> VmfBatchResult:
+        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
+        return self.scene_controller.snap_to_ground_batch(
+            ids,
+            z_offset_hu=z_offset_hu,
+            preserve_offset=preserve_offset,
+        )
+
+    def align_to_surface_normal_batch(
+        self,
+        object_ids: Sequence[str] | None = None,
+        *,
+        snap_ground: bool = False,
+    ) -> VmfBatchResult:
+        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
+        return self.scene_controller.align_to_surface_normal_batch(ids, snap_ground=snap_ground)
 
     def restore_base_object(self, hammer_id: int) -> bool:
         return self.scene_controller.restore_base_object(hammer_id)

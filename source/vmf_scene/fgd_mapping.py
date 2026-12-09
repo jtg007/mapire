@@ -1,9 +1,10 @@
-"""Data-driven Empires entity mapping loaded from ``empires.fgd`` (D-160).
+"""Data-driven Empires entity mapping loaded from ``empires.fgd`` (D-160, VMF 1a).
 
-Avoids guessing Empires entity definitions: reads ``empires.fgd`` via
-``srctools.fgd`` (with a resilient fallback when included Valve base FGDs
-contain syntax quirks) and combines it with known Empires gameplay roles
-verified against real VMFs and official templates.
+Avoids guessing Empires entity definitions: reads ``empires.fgd`` (and valid
+``@include`` base FGDs such as ``base.fgd``) via ``srctools.fgd`` with resilient
+per-include fallback when Valve base FGDs contain syntax quirks, and exposes
+KV types, default values, ``choices`` options, and ``spawnflags`` bits as pure
+``core.scene.entity_catalog`` DTOs.
 """
 
 from __future__ import annotations
@@ -12,13 +13,22 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from srctools.fgd import EntityDef, EntityTypes, FGD, FGDParseError
+from srctools.fgd import EntityDef, EntityTypes, FGD, FGDParseError, ValueTypes
 from srctools.filesys import RawFileSystem, VirtualFileSystem
+
+from core.scene.entity_catalog import (
+    EntityClassMetadata,
+    EntityKvChoice,
+    EntityKvSpec,
+    EntityMetadataCatalog,
+    EntitySpawnflagBit,
+)
 
 from ..game_paths import find_empires_game_dir
 from ._locale import c_numeric_locale
 
 _STUDIO_RE = re.compile(r'studio\(\s*"([^"]+)"\s*\)', re.IGNORECASE)
+_INCLUDE_RE = re.compile(r'^\s*@include\s+"([^"]+)"', re.IGNORECASE)
 
 # Verified Empires 2.39 SDK 2013 default models for entities whose FGD entries omit studio(...)
 # or when empires.fgd is unavailable.
@@ -66,6 +76,20 @@ class EntityClassSpec:
     default_model: str | None = None
     description: str = ""
     kv_names: tuple[str, ...] = ()
+    kv_specs: tuple[EntityKvSpec, ...] = ()
+    spawnflags: tuple[EntitySpawnflagBit, ...] = ()
+
+    def to_metadata(self) -> EntityClassMetadata:
+        return EntityClassMetadata(
+            classname=self.classname,
+            role=self.role,
+            is_solid=self.is_solid,
+            faction=self.faction,
+            default_model=self.default_model,
+            description=self.description,
+            keyvalues=self.kv_specs,
+            spawnflags=self.spawnflags,
+        )
 
 
 def _infer_role_and_faction(classname_lower: str, is_solid: bool) -> tuple[str, str | None]:
@@ -94,7 +118,17 @@ def _infer_role_and_faction(classname_lower: str, is_solid: bool) -> tuple[str, 
         return "restrict", None
     if c.endswith("_ammo_crate") or c.endswith("_health_crate"):
         return "crate", faction
-    if c in ("prop_static", "prop_dynamic", "prop_dynamic_override", "prop_physics", "prop_physics_multiplayer", "prop_physics_respawnable", "prop_detail", "cycler", "cycler_actor"):
+    if c in (
+        "prop_static",
+        "prop_dynamic",
+        "prop_dynamic_override",
+        "prop_physics",
+        "prop_physics_multiplayer",
+        "prop_physics_respawnable",
+        "prop_detail",
+        "cycler",
+        "cycler_actor",
+    ):
         return "prop", None
     if c == "func_instance":
         return "instance", None
@@ -102,7 +136,16 @@ def _infer_role_and_faction(classname_lower: str, is_solid: bool) -> tuple[str, 
         return "sky", None
     if c in ("light_environment", "env_sun", "env_fog_controller"):
         return "light", None
-    if c in ("func_detail", "func_brush", "func_wall", "func_wall_toggle", "func_breakable", "func_door", "func_rotating", "func_physbox"):
+    if c in (
+        "func_detail",
+        "func_brush",
+        "func_wall",
+        "func_wall_toggle",
+        "func_breakable",
+        "func_door",
+        "func_rotating",
+        "func_physbox",
+    ):
         return "brush_entity", None
     if c in ("func_areaportal", "func_occluder", "func_viscluster", "func_ladder"):
         return "technical_brush", None
@@ -115,11 +158,117 @@ def _infer_role_and_faction(classname_lower: str, is_solid: bool) -> tuple[str, 
 
 def _extract_studio_model(ed: EntityDef) -> str | None:
     for helper in ed.helpers:
-        # srctools HelperModel stores model path in .model or string repr
         model = getattr(helper, "model", None)
         if isinstance(model, str) and model.strip():
             return model.strip().replace("\\", "/")
     return None
+
+
+def _normalize_value_type(vtype: ValueTypes | str) -> str:
+    if isinstance(vtype, ValueTypes):
+        val = str(vtype.value).strip().lower()
+        if val in ("bool", "boolean"):
+            return "boolean"
+        if val in ("int", "integer"):
+            return "integer"
+        return val or vtype.name.lower()
+    return str(vtype).strip().lower() or "string"
+
+
+def _collect_inherited_kvs_and_model(
+    fgd: FGD,
+    ed: EntityDef,
+    *,
+    visited: set[str] | None = None,
+) -> tuple[dict[str, object], str | None]:
+    """Safely collect inherited keyvalue definitions and studio model without failing on missing bases."""
+
+    seen = visited if visited is not None else set()
+    cname_l = str(ed.classname).lower()
+    if cname_l in seen:
+        return {}, None
+    seen.add(cname_l)
+
+    merged: dict[str, object] = {}
+    studio_model: str | None = None
+
+    for base_ref in getattr(ed, "bases", ()):
+        base_name = base_ref.classname if hasattr(base_ref, "classname") else str(base_ref)
+        base_ed = fgd.entities.get(base_name.lower())
+        if base_ed is None:
+            continue
+        base_kvs, base_model = _collect_inherited_kvs_and_model(fgd, base_ed, visited=seen)
+        merged.update(base_kvs)
+        if base_model and studio_model is None:
+            studio_model = base_model
+
+    own_model = _extract_studio_model(ed)
+    if own_model:
+        studio_model = own_model
+
+    for k, tag_map in getattr(ed, "keyvalues", {}).items():
+        if not tag_map:
+            continue
+        # Prefer untagged entry when present, otherwise first deterministic entry
+        kv_def = tag_map.get(frozenset()) if isinstance(tag_map, dict) else None
+        if kv_def is None and isinstance(tag_map, dict):
+            kv_def = next(iter(tag_map.values()))
+        if kv_def is not None:
+            merged[str(k)] = kv_def
+
+    return merged, studio_model
+
+
+def _convert_kv_defs(raw_kvs: dict[str, object]) -> tuple[tuple[EntityKvSpec, ...], tuple[EntitySpawnflagBit, ...]]:
+    """Convert srctools ``KVDef`` entries into immutable ``core.scene.entity_catalog`` DTOs."""
+
+    specs: list[EntityKvSpec] = []
+    spawnflags: list[EntitySpawnflagBit] = []
+
+    for key_name in sorted(raw_kvs.keys(), key=lambda s: s.lower()):
+        kv_def = raw_kvs[key_name]
+        vtype = getattr(kv_def, "type", ValueTypes.STRING)
+        vtype_str = _normalize_value_type(vtype)
+        disp = str(getattr(kv_def, "disp_name", "") or "").strip()
+        default_val = str(getattr(kv_def, "default", "") or "")
+        desc = str(getattr(kv_def, "desc", "") or "").strip()
+        read_only = bool(getattr(kv_def, "readonly", False))
+        raw_options = getattr(kv_def, "options", None)
+
+        choices: list[EntityKvChoice] = []
+        kv_flags: list[EntitySpawnflagBit] = []
+
+        if vtype is ValueTypes.SPAWNFLAGS and raw_options:
+            for opt in raw_options:
+                bit = int(getattr(opt, "bitflag", 0) or 0)
+                if bit <= 0:
+                    continue
+                lbl = str(getattr(opt, "name", "") or "").strip() or f"Flag {bit}"
+                def_on = bool(getattr(opt, "default", False))
+                kv_flags.append(EntitySpawnflagBit(bit=bit, label=lbl, default_on=def_on))
+            kv_flags.sort(key=lambda b: b.bit)
+            if key_name.lower() == "spawnflags":
+                spawnflags = kv_flags
+        elif vtype is ValueTypes.CHOICES and raw_options:
+            for opt in raw_options:
+                val = str(getattr(opt, "value", "") or "")
+                lbl = str(getattr(opt, "name", "") or "").strip()
+                choices.append(EntityKvChoice(value=val, label=lbl))
+
+        specs.append(
+            EntityKvSpec(
+                name=str(getattr(kv_def, "name", key_name) or key_name),
+                value_type=vtype_str,
+                display_name=disp,
+                default=default_val,
+                description=desc,
+                choices=tuple(choices),
+                spawnflags=tuple(kv_flags),
+                read_only=read_only,
+            )
+        )
+
+    return tuple(specs), tuple(spawnflags)
 
 
 def find_empires_fgd(game_dir: str | Path | None = None) -> Path | None:
@@ -156,8 +305,9 @@ class EmpiresEntityMapping:
                     key = name.lower()
                     is_solid = ed.type is EntityTypes.BRUSH
                     role, faction = _infer_role_and_faction(key, is_solid)
-                    model = _extract_studio_model(ed)
-                    kv_names = tuple(sorted(k for k in ed.keyvalues)) if hasattr(ed, "keyvalues") else ()
+                    raw_kvs, model = _collect_inherited_kvs_and_model(fgd, ed)
+                    kv_specs, spawnflags = _convert_kv_defs(raw_kvs)
+                    kv_names = tuple(spec.name for spec in kv_specs)
                     specs[key] = EntityClassSpec(
                         classname=name,
                         role=role,
@@ -166,6 +316,8 @@ class EmpiresEntityMapping:
                         default_model=model,
                         description=(ed.desc or "").strip(),
                         kv_names=kv_names,
+                        kv_specs=kv_specs,
+                        spawnflags=spawnflags,
                     )
 
             # Supplement studio("...") helpers via lightweight regex if any FGD entry lacked model
@@ -202,13 +354,15 @@ class EmpiresEntityMapping:
                             default_model=studio_path,
                             description=prev.description,
                             kv_names=prev.kv_names,
+                            kv_specs=prev.kv_specs,
+                            spawnflags=prev.spawnflags,
                         )
 
         return cls(specs, fgd_path=loaded_path)
 
     @staticmethod
     def _parse_fgd_resilient(fgd_path: Path) -> FGD | None:
-        """Parse FGD via ``srctools.fgd``; if an ``@include`` fails, parse standalone."""
+        """Parse FGD via ``srctools.fgd``; if an ``@include`` fails, parse valid includes + main file."""
         fgd = FGD()
         try:
             with c_numeric_locale():
@@ -218,19 +372,49 @@ class EmpiresEntityMapping:
         except (FGDParseError, OSError, KeyError, ValueError):
             pass
 
-        # Fallback: strip @include lines (e.g. broken Valve halflife2.fgd shipped with Empires)
+        # Selective fallback: parse valid @include files (e.g. base.fgd) individually so a single
+        # broken Valve include (such as halflife2.fgd) never drops standard base entities/KVs.
         try:
             text = fgd_path.read_text(encoding="utf-8", errors="replace")
-            stripped = "\n".join(
-                line for line in text.splitlines() if not line.strip().lower().startswith("@include")
-            )
-            with c_numeric_locale():
-                vfs = VirtualFileSystem({fgd_path.name: stripped})
-                fgd_solo = FGD()
-                fgd_solo.parse_file(vfs, vfs[fgd_path.name], eval_bases=False, ignore_unknown_valuetype=True)
-            return fgd_solo
-        except (FGDParseError, OSError, KeyError, ValueError):
+        except OSError:
             return None
+
+        include_names: list[str] = []
+        stripped_lines: list[str] = []
+        for line in text.splitlines():
+            m = _INCLUDE_RE.match(line)
+            if m:
+                include_names.append(m.group(1).strip())
+            else:
+                stripped_lines.append(line)
+
+        fgd_merged = FGD()
+        fsys = RawFileSystem(fgd_path.parent)
+        with c_numeric_locale():
+            for inc_name in include_names:
+                inc_path = fgd_path.parent / inc_name
+                if not inc_path.is_file():
+                    continue
+                try:
+                    fgd_merged.parse_file(
+                        fsys,
+                        fsys[inc_name],
+                        eval_bases=False,
+                        ignore_unknown_valuetype=True,
+                    )
+                except (FGDParseError, OSError, KeyError, ValueError):
+                    continue
+            try:
+                vfs = VirtualFileSystem({fgd_path.name: "\n".join(stripped_lines)})
+                fgd_merged.parse_file(
+                    vfs,
+                    vfs[fgd_path.name],
+                    eval_bases=False,
+                    ignore_unknown_valuetype=True,
+                )
+            except (FGDParseError, OSError, KeyError, ValueError):
+                return fgd_merged if fgd_merged.entities else None
+        return fgd_merged
 
     def classify(self, classname: str, *, has_solids: bool = False) -> EntityClassSpec:
         key = classname.strip().lower()
@@ -245,6 +429,8 @@ class EmpiresEntityMapping:
                     default_model=_VERIFIED_EMPIRES_DEFAULT_MODELS[key],
                     description=found.description,
                     kv_names=found.kv_names,
+                    kv_specs=found.kv_specs,
+                    spawnflags=found.spawnflags,
                 )
             return found
         role, faction = _infer_role_and_faction(key, has_solids)
@@ -254,6 +440,19 @@ class EmpiresEntityMapping:
             is_solid=has_solids,
             faction=faction,
             default_model=_VERIFIED_EMPIRES_DEFAULT_MODELS.get(key),
+        )
+
+    def to_metadata_catalog(self) -> EntityMetadataCatalog:
+        """Export parsed FGD entity specs as pure ``core.scene.EntityMetadataCatalog`` DTOs."""
+
+        meta_map: dict[str, EntityClassMetadata] = {}
+        for key, spec in self._specs.items():
+            resolved = self.classify(spec.classname, has_solids=spec.is_solid)
+            meta_map[key] = resolved.to_metadata()
+        return EntityMetadataCatalog(
+            meta_map,
+            fgd_path=str(self.fgd_path) if self.fgd_path is not None else None,
+            include_builtins=True,
         )
 
     def __len__(self) -> int:

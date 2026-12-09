@@ -64,6 +64,11 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
     actions["redo"].setShortcuts(redo_shortcuts)
     actions["redo"].triggered.connect(window._redo)
 
+    actions["duplicate"] = QAction("Duplicate Selection", window)
+    actions["duplicate"].setShortcut(QKeySequence("Ctrl+D"))
+    actions["duplicate"].setToolTip("Duplicate the selected object(s) (Ctrl+D).")
+    actions["duplicate"].triggered.connect(window._duplicate_selection)
+
     actions["fix_symmetry"] = QAction("Fix Symmetry", window)
     actions["fix_symmetry"].setShortcut(QKeySequence("Ctrl+Shift+M"))
     actions["fix_symmetry"].setToolTip(
@@ -203,6 +208,7 @@ def populate_menus_and_toolbar(
     edit_menu.addAction(actions["undo"])
     edit_menu.addAction(actions["redo"])
     edit_menu.addSeparator()
+    edit_menu.addAction(actions["duplicate"])
     edit_menu.addAction(actions["fix_symmetry"])
 
     # Keep Ctrl+Shift+P / Ctrl+Shift+B active on the window without duplicating View menu items.

@@ -3,22 +3,33 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Mapping, Sequence
 
 from core.analysis import SceneAnalysisReport, analyze_scene
 from core.props import PropPlacement
 from core.scene import (
     PROCEDURAL_CAPABILITIES,
+    EntityMetadataCatalog,
     OverlayReconciliation,
     ProceduralSceneBackend,
     ProceduralZone,
     SceneBackend,
     SceneCapabilities,
     SceneObject,
+    VmfBatchResult,
     VmfOverlayDocument,
     VmfOverlayRoute,
     VmfOverlaySceneBackend,
+    align_to_surface_normal_batch,
+    default_entity_metadata_catalog,
     default_sidecar_path,
+    delete_objects,
+    duplicate_objects,
+    randomize_yaw_batch,
+    reset_object_kv,
+    set_kv_batch,
+    snap_to_ground_batch,
+    swap_model_batch,
 )
 from core.terrain.results import TerrainResult
 from source.vmf_scene_io_service import (
@@ -53,6 +64,8 @@ class SceneController:
         self._analysis_report: SceneAnalysisReport | None = None
         self._enabled_inspection_layers: frozenset[str] = frozenset()
         self._selected_object_id: str | None = None
+        self._selected_object_ids: tuple[str, ...] = ()
+        self._entity_catalog: EntityMetadataCatalog = default_entity_metadata_catalog()
         self._sidecar_path: Path | None = None
         self._last_export_report = None
         self._listeners: list[SceneListener] = []
@@ -92,10 +105,29 @@ class SceneController:
         return self._selected_object_id
 
     @property
+    def selected_object_ids(self) -> tuple[str, ...]:
+        return self._selected_object_ids
+
+    @property
     def selected_object(self) -> SceneObject | None:
         if self._vmf_backend is None or self._selected_object_id is None:
             return None
         return self._vmf_backend.objects.get(self._selected_object_id)
+
+    @property
+    def selected_objects(self) -> tuple[SceneObject, ...]:
+        if self._vmf_backend is None or not self._selected_object_ids:
+            return ()
+        out: list[SceneObject] = []
+        for oid in self._selected_object_ids:
+            obj = self._vmf_backend.objects.get(oid)
+            if obj is not None:
+                out.append(obj)
+        return tuple(out)
+
+    @property
+    def entity_catalog(self) -> EntityMetadataCatalog:
+        return self._entity_catalog
 
     @property
     def sidecar_path(self) -> Path | None:
@@ -172,6 +204,10 @@ class SceneController:
         self._analysis_report = loaded.analysis_report
         self._enabled_inspection_layers = frozenset()
         self._selected_object_id = None
+        self._selected_object_ids = ()
+        self._entity_catalog = (
+            loaded.entity_catalog if loaded.entity_catalog is not None else default_entity_metadata_catalog()
+        )
         self._last_export_report = None
         self._sidecar_path = loaded.sidecar_path
         self._notify()
@@ -238,6 +274,8 @@ class SceneController:
         self._analysis_report = None
         self._enabled_inspection_layers = frozenset()
         self._selected_object_id = None
+        self._selected_object_ids = ()
+        self._entity_catalog = default_entity_metadata_catalog()
         self._sidecar_path = None
         self._last_export_report = None
         self._notify()
@@ -248,18 +286,77 @@ class SceneController:
 
     # ------------------------------------------------------------------ Wave-2 Overlay Editing
 
+    def _prune_selection(self) -> None:
+        if self._vmf_backend is None:
+            self._selected_object_id = None
+            self._selected_object_ids = ()
+            return
+        kept = tuple(oid for oid in self._selected_object_ids if self._vmf_backend.objects.get(oid) is not None)
+        self._selected_object_ids = kept
+        if self._selected_object_id not in kept:
+            self._selected_object_id = kept[0] if kept else None
+
     def select_object(self, object_id: str | None) -> SceneObject | None:
         if self._vmf_backend is None:
             self._selected_object_id = None
+            self._selected_object_ids = ()
             return None
         if object_id is None:
             self._selected_object_id = None
+            self._selected_object_ids = ()
             self._notify()
             return None
         obj = self._vmf_backend.objects.get(object_id)
         self._selected_object_id = obj.object_id if obj is not None else None
+        self._selected_object_ids = (obj.object_id,) if obj is not None else ()
         self._notify()
         return obj
+
+    def select_objects(
+        self,
+        object_ids: Sequence[str],
+        *,
+        primary_id: str | None = None,
+    ) -> tuple[SceneObject, ...]:
+        if self._vmf_backend is None:
+            self._selected_object_id = None
+            self._selected_object_ids = ()
+            return ()
+        resolved_ids: list[str] = []
+        resolved_objs: list[SceneObject] = []
+        seen: set[str] = set()
+        for raw_id in object_ids:
+            oid = str(raw_id)
+            if not oid or oid in seen:
+                continue
+            obj = self._vmf_backend.objects.get(oid)
+            if obj is None:
+                continue
+            seen.add(oid)
+            resolved_ids.append(obj.object_id)
+            resolved_objs.append(obj)
+        self._selected_object_ids = tuple(resolved_ids)
+        if primary_id is not None and primary_id in seen:
+            self._selected_object_id = primary_id
+        else:
+            self._selected_object_id = resolved_ids[0] if resolved_ids else None
+        self._notify()
+        return tuple(resolved_objs)
+
+    def toggle_object_selection(self, object_id: str) -> tuple[SceneObject, ...]:
+        if self._vmf_backend is None:
+            return ()
+        obj = self._vmf_backend.objects.get(object_id)
+        if obj is None:
+            return self.selected_objects
+        cur = list(self._selected_object_ids)
+        if obj.object_id in cur:
+            cur.remove(obj.object_id)
+            primary = cur[-1] if cur else None
+        else:
+            cur.append(obj.object_id)
+            primary = obj.object_id
+        return self.select_objects(cur, primary_id=primary)
 
     def move_object(
         self,
@@ -291,13 +388,139 @@ class SceneController:
             self._notify_overlay_mutated()
         return updated
 
+    def reset_object_kv(self, object_id: str, key: str) -> SceneObject | None:
+        if self._vmf_backend is None:
+            return None
+        updated = reset_object_kv(self._vmf_backend, object_id, key, record_history=True)
+        if updated is not None:
+            self._notify_overlay_mutated()
+        return updated
+
+    def duplicate_objects(
+        self,
+        object_ids: Sequence[str],
+        *,
+        offset_xy: tuple[float, float] = (64.0, 64.0),
+        ground_snap: bool = True,
+    ) -> VmfBatchResult:
+        if self._vmf_backend is None:
+            return VmfBatchResult(0, (), 0, "No VMF scene is currently open.")
+        res = duplicate_objects(
+            self._vmf_backend,
+            object_ids,
+            offset_xy=offset_xy,
+            ground_snap=ground_snap,
+            record_history=True,
+        )
+        if res.changed:
+            self._selected_object_ids = res.affected_ids
+            self._selected_object_id = res.affected_ids[0] if res.affected_ids else None
+            self._notify_overlay_mutated()
+        return res
+
+    def delete_objects(self, object_ids: Sequence[str]) -> VmfBatchResult:
+        if self._vmf_backend is None:
+            return VmfBatchResult(0, (), 0, "No VMF scene is currently open.")
+        res = delete_objects(self._vmf_backend, object_ids, record_history=True)
+        if res.changed:
+            self._prune_selection()
+            self._notify_overlay_mutated()
+        return res
+
+    def set_kv_batch(self, object_ids: Sequence[str], values: Mapping[str, str]) -> VmfBatchResult:
+        if self._vmf_backend is None:
+            return VmfBatchResult(0, (), 0, "No VMF scene is currently open.")
+        res = set_kv_batch(self._vmf_backend, object_ids, values, record_history=True)
+        if res.changed:
+            self._notify_overlay_mutated()
+        return res
+
+    def swap_model_batch(
+        self,
+        object_ids: Sequence[str],
+        new_model: str,
+        *,
+        skin: int | None = None,
+        apply_foliage_flags: bool = False,
+    ) -> VmfBatchResult:
+        if self._vmf_backend is None:
+            return VmfBatchResult(0, (), 0, "No VMF scene is currently open.")
+        res = swap_model_batch(
+            self._vmf_backend,
+            object_ids,
+            new_model,
+            skin=skin,
+            apply_foliage_flags=apply_foliage_flags,
+            record_history=True,
+        )
+        if res.changed:
+            self._notify_overlay_mutated()
+        return res
+
+    def randomize_yaw_batch(
+        self,
+        object_ids: Sequence[str],
+        *,
+        seed: int | None = None,
+        step_deg: float = 0.0,
+    ) -> VmfBatchResult:
+        if self._vmf_backend is None:
+            return VmfBatchResult(0, (), 0, "No VMF scene is currently open.")
+        res = randomize_yaw_batch(
+            self._vmf_backend,
+            object_ids,
+            seed=seed,
+            step_deg=step_deg,
+            record_history=True,
+        )
+        if res.changed:
+            self._notify_overlay_mutated()
+        return res
+
+    def snap_to_ground_batch(
+        self,
+        object_ids: Sequence[str],
+        *,
+        z_offset_hu: float = 0.0,
+        preserve_offset: bool = False,
+    ) -> VmfBatchResult:
+        if self._vmf_backend is None:
+            return VmfBatchResult(0, (), 0, "No VMF scene is currently open.")
+        res = snap_to_ground_batch(
+            self._vmf_backend,
+            object_ids,
+            z_offset_hu=z_offset_hu,
+            preserve_offset=preserve_offset,
+            record_history=True,
+        )
+        if res.changed:
+            self._notify_overlay_mutated()
+        return res
+
+    def align_to_surface_normal_batch(
+        self,
+        object_ids: Sequence[str],
+        *,
+        snap_ground: bool = False,
+    ) -> VmfBatchResult:
+        if self._vmf_backend is None:
+            return VmfBatchResult(0, (), 0, "No VMF scene is currently open.")
+        res = align_to_surface_normal_batch(
+            self._vmf_backend,
+            object_ids,
+            snap_ground=snap_ground,
+            record_history=True,
+        )
+        if res.changed:
+            self._notify_overlay_mutated()
+        return res
+
     def delete_object(self, object_id: str) -> bool:
         if self._vmf_backend is None:
             return False
         ok = self._vmf_backend.delete_object(object_id, record_history=True)
         if ok:
-            if self._selected_object_id == object_id:
-                self._selected_object_id = None
+            self._prune_selection()
             self._notify_overlay_mutated()
         return ok
 
@@ -334,6 +557,7 @@ class SceneController:
             z_offset_hu=z_offset_hu,
         )
         self._selected_object_id = created.object_id
+        self._selected_object_ids = (created.object_id,)
         self._notify_overlay_mutated()
         return created
 
@@ -574,6 +798,7 @@ class SceneController:
             return None
         obj = self._vmf_backend.place_faction_commander(faction, x, y, z=z)
         self._selected_object_id = obj.object_id
+        self._selected_object_ids = (obj.object_id,)
         self._notify_overlay_mutated()
         return obj
 
@@ -588,6 +813,7 @@ class SceneController:
             return None
         pair = self._vmf_backend.add_resource_node(x, y, z=z)
         self._selected_object_id = pair[1].object_id
+        self._selected_object_ids = (pair[1].object_id,)
         self._notify_overlay_mutated()
         return pair
 
@@ -596,8 +822,7 @@ class SceneController:
             return False
         ok = self._vmf_backend.undo()
         if ok:
-            if self._selected_object_id is not None and self._vmf_backend.objects.get(self._selected_object_id) is None:
-                self._selected_object_id = None
+            self._prune_selection()
             self._notify_overlay_mutated()
         return ok
 
@@ -606,8 +831,7 @@ class SceneController:
             return False
         ok = self._vmf_backend.redo()
         if ok:
-            if self._selected_object_id is not None and self._vmf_backend.objects.get(self._selected_object_id) is None:
-                self._selected_object_id = None
+            self._prune_selection()
             self._notify_overlay_mutated()
         return ok
 
@@ -622,6 +846,7 @@ class SceneController:
         )
         recon = self._vmf_backend.replace_overlay(clean_doc, reset_history=True)
         self._selected_object_id = None
+        self._selected_object_ids = ()
         self._notify_overlay_mutated()
         return recon
 
@@ -651,6 +876,7 @@ class SceneController:
         applied = self._vmf_io_service.apply_sidecar(self._vmf_backend, path, reset_history=True)
         self._sidecar_path = applied.sidecar_path
         self._selected_object_id = None
+        self._selected_object_ids = ()
         self._notify_overlay_mutated()
         return applied.reconciliation
 

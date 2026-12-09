@@ -1606,6 +1606,7 @@ class MapToolOptionsBar(QFrame):
         symmetry_mode: SymmetryMode = SymmetryMode.OFF,
         vmf_backend=None,
         vmf_selected_object_id: str | None = None,
+        vmf_selected_object_ids: tuple[str, ...] = (),
         starter_building_boxes: dict[str, object] | None = None,
     ) -> None:
         show_sculpt = tool is EditorTool.SCULPT
@@ -1653,6 +1654,7 @@ class MapToolOptionsBar(QFrame):
                 symmetry_mode=symmetry_mode,
                 vmf_backend=vmf_backend,
                 vmf_selected_object_id=vmf_selected_object_id,
+                vmf_selected_object_ids=vmf_selected_object_ids,
                 has_extra_tool_controls=has_tool_controls,
                 starter_building_boxes=starter_building_boxes,
             )

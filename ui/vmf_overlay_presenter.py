@@ -106,8 +106,22 @@ class VmfOverlayViewPresenter(QObject):
         p.close_vmf_requested.connect(self.close_vmf_scene)
         p.entity_transform_applied.connect(self.on_entity_transform_applied)
         p.entity_kv_applied.connect(self.on_entity_kv_applied)
+        p.entity_kv_reset_requested.connect(self.on_entity_kv_reset)
         p.entity_delete_requested.connect(self.on_object_delete)
         p.entity_restore_requested.connect(self.on_object_restore)
+        p.objects_selection_changed.connect(self.on_objects_selected)
+        p.focus_object_requested.connect(self.on_focus_object)
+        p.focus_position_requested.connect(self.on_focus_position)
+        p.select_same_model_requested.connect(lambda: self.on_select_matching("model"))
+        p.select_same_class_requested.connect(lambda: self.on_select_matching("classname"))
+        p.duplicate_selected_requested.connect(self.on_duplicate_selected)
+        p.delete_selected_batch_requested.connect(self.on_delete_selected_batch)
+        p.randomize_yaw_batch_requested.connect(self.on_randomize_yaw_batch)
+        p.snap_ground_batch_requested.connect(self.on_snap_ground_batch)
+        p.align_normal_batch_requested.connect(self.on_align_normal_batch)
+        p.swap_model_batch_requested.connect(self.on_swap_model_batch)
+        p.browse_swap_model_requested.connect(self.browse_3d_swap_model)
+        p.batch_kv_requested.connect(self.on_batch_kv_applied)
         p.place_catalog_mode_requested.connect(self.on_place_mode_requested)
         p.browse_3d_models_requested.connect(self.browse_3d_prop_model)
         p.auto_slope_alpha_requested.connect(self.on_auto_slope_alpha)
@@ -119,9 +133,13 @@ class VmfOverlayViewPresenter(QObject):
 
         ed = self._map_editor
         ed.vmf_object_selected.connect(self.on_object_selected)
+        ed.vmf_object_toggled.connect(self.on_object_toggled)
+        ed.vmf_objects_selected.connect(self.on_objects_selected)
         ed.vmf_object_moved.connect(self.on_object_moved_2d)
         ed.vmf_place_requested.connect(self.on_place_2d)
         ed.vmf_object_delete_requested.connect(self.on_object_delete)
+        ed.vmf_objects_delete_requested.connect(self.on_objects_delete)
+        ed.vmf_duplicate_requested.connect(self.on_duplicate_selected)
         ed.vmf_zone_polygon_drawn.connect(self.on_zone_polygon_drawn)
         ed.vmf_sculpt_stroke.connect(self.on_sculpt_stroke_2d)
         ed.vmf_base_requested.connect(self.on_base_2d)
@@ -138,9 +156,12 @@ class VmfOverlayViewPresenter(QObject):
         """Wire 3D viewport VMF overlay editing signals when lazily created."""
 
         vp.vmf_object_selected.connect(self.on_object_selected)
+        vp.vmf_object_toggled.connect(self.on_object_toggled)
         vp.vmf_object_moved.connect(self.on_object_moved_3d)
         vp.vmf_place_requested.connect(self.on_place_3d)
         vp.vmf_object_delete_requested.connect(self.on_object_delete)
+        vp.vmf_objects_delete_requested.connect(self.on_objects_delete)
+        vp.vmf_duplicate_requested.connect(self.on_duplicate_selected)
         vp.vmf_sculpt_dab.connect(self.on_sculpt_dab_3d)
         vp.vmf_sculpt_committed.connect(self.on_sculpt_committed_3d)
         vp.vmf_sculpt_cancelled.connect(self.on_sculpt_cancelled_3d)
@@ -307,7 +328,11 @@ class VmfOverlayViewPresenter(QObject):
         self._map_editor.set_tool(EditorTool.SELECT)
         self._map_editor.set_scene_backend(loaded.backend, preview_package=loaded.preview_package)
         self._map_editor.view_switch.set_view(self._map_editor.view_mode, True)
-        self._inspector.set_scene(loaded.backend, loaded.analysis_report)
+        self._inspector.set_scene(
+            loaded.backend,
+            loaded.analysis_report,
+            entity_catalog=self._workspace.vmf_editing.entity_metadata_catalog(),
+        )
         self._inspector.setEnabled(True)
         self._inspector.show()
         if self._vmf_tab_widget is None:
@@ -425,7 +450,8 @@ class VmfOverlayViewPresenter(QObject):
         if backend is None:
             return
         sel_id = sc.selected_object_id
-        self._map_editor.set_vmf_selected_object(sel_id)
+        sel_ids = sc.selected_object_ids
+        self._map_editor.set_vmf_selected_object(sel_id, sel_ids)
         self._map_editor.update()
         vp3d = self._get_viewport_3d()
         if vp3d is not None:
@@ -434,6 +460,7 @@ class VmfOverlayViewPresenter(QObject):
                 sc.enabled_inspection_layers,
                 reset_camera=False,
                 selected_object_id=sel_id,
+                selected_object_ids=sel_ids,
                 preview_package=self._workspace.session.vmf_preview_package,
             )
         if refresh_panel:
@@ -447,6 +474,8 @@ class VmfOverlayViewPresenter(QObject):
                 backend,
                 sc.analysis_report,
                 selected_object=sc.selected_object,
+                selected_objects=sc.selected_objects,
+                entity_catalog=sc.entity_catalog,
             )
             self._actions["undo"].setEnabled(self._workspace.can_undo)
             self._actions["redo"].setEnabled(self._workspace.can_redo)
@@ -457,6 +486,49 @@ class VmfOverlayViewPresenter(QObject):
     def on_object_selected(self, object_id: str | None) -> None:
         self._workspace.vmf_editing.select_object(object_id)
         self.sync_views(refresh_panel=True)
+
+    def on_object_toggled(self, object_id: str) -> None:
+        objs = self._workspace.vmf_editing.toggle_object_selection(object_id)
+        self.sync_views(refresh_panel=True)
+        self._window.statusBar().showMessage(f"Selected {len(objs)} VMF entit{'y' if len(objs) == 1 else 'ies'}")
+
+    def on_objects_selected(self, object_ids: object) -> None:
+        ids = tuple(str(x) for x in object_ids) if object_ids else ()
+        objs = self._workspace.vmf_editing.select_objects(ids)
+        self.sync_views(refresh_panel=True)
+        if len(objs) > 1:
+            self._window.statusBar().showMessage(f"Selected {len(objs)} VMF entities (Ctrl+D duplicates · Del deletes)")
+
+    def on_select_matching(self, by: str) -> None:
+        mode = "model" if by == "model" else "classname"
+        objs = self._workspace.vmf_editing.select_matching_objects(by=mode)
+        self.sync_views(refresh_panel=True)
+        if objs:
+            self._window.statusBar().showMessage(f"Selected {len(objs)} VMF entities with matching {mode}")
+
+    def on_focus_position(self, x: float, y: float, z: float) -> None:
+        self._map_editor._apply_viewport()
+        if self._map_editor.transform.zoom_factor < 2.0:
+            self._map_editor.transform.zoom_at(
+                2.0 / max(self._map_editor.transform.zoom_factor, 1e-6),
+                self._map_editor.width() / 2.0,
+                self._map_editor.height() / 2.0,
+            )
+        self._map_editor.pan_to_world(float(x), float(y))
+        vp3d = self._get_viewport_3d()
+        if vp3d is not None:
+            vp3d.focus_world(float(x), float(y), float(z))
+
+    def on_focus_object(self, object_id: str) -> None:
+        be = self._workspace.scene_controller.vmf_backend
+        obj = be.objects.get(object_id) if be is not None else None
+        if obj is None:
+            return
+        if object_id not in self._workspace.vmf_editing.selected_object_ids:
+            self._workspace.vmf_editing.select_object(object_id)
+            self.sync_views(refresh_panel=True)
+        self.on_focus_position(float(obj.origin[0]), float(obj.origin[1]), float(obj.origin[2]))
+        self._window.statusBar().showMessage(f"Focused {obj.classname} ({obj.object_id})")
 
     def on_object_moved_2d(self, object_id: str, x: float, y: float, record_history: bool) -> None:
         if self._workspace.vmf_editing.move_object_2d(object_id, x, y, record_history=record_history) is None:
@@ -486,10 +558,83 @@ class VmfOverlayViewPresenter(QObject):
         self.sync_views(refresh_panel=True)
         self._window.statusBar().showMessage(f"Updated KV on {object_id}: {values}")
 
+    def on_entity_kv_reset(self, object_id: str, key: str) -> None:
+        if self._workspace.vmf_editing.reset_object_kv(object_id, key) is not None:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(f"Reset '{key}' on {object_id} (Ctrl+Z to undo)")
+
     def on_object_delete(self, object_id: str) -> None:
         if self._workspace.vmf_editing.delete_object(object_id):
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(f"Deleted {object_id} in overlay (Ctrl+Z to undo)")
+
+    def on_objects_delete(self, object_ids: object) -> None:
+        ids = tuple(str(x) for x in object_ids) if object_ids else ()
+        res = self._workspace.vmf_editing.delete_objects(ids)
+        if res.changed:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(res.description)
+
+    def on_delete_selected_batch(self) -> None:
+        res = self._workspace.vmf_editing.delete_objects()
+        if res.changed:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(res.description)
+
+    def on_duplicate_selected(self) -> None:
+        res = self._workspace.vmf_editing.duplicate_objects()
+        if res.changed:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(res.description)
+
+    def on_randomize_yaw_batch(self) -> None:
+        res = self._workspace.vmf_editing.randomize_yaw_batch()
+        if res.changed:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(res.description)
+
+    def on_snap_ground_batch(self) -> None:
+        res = self._workspace.vmf_editing.snap_to_ground_batch()
+        if res.changed:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(res.description)
+
+    def on_align_normal_batch(self) -> None:
+        res = self._workspace.vmf_editing.align_to_surface_normal_batch()
+        if res.changed:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(res.description)
+
+    def on_swap_model_batch(self, new_model: str) -> None:
+        low = str(new_model).lower()
+        is_foliage = any(tok in low for tok in ("/trees/", "/foliage/", "bush", "fern", "shrub"))
+        res = self._workspace.vmf_editing.swap_model_batch(new_model, apply_foliage_flags=is_foliage)
+        if res.changed:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(res.description)
+
+    def browse_3d_swap_model(self) -> None:
+        dlg = PropPickerDialog(game_dir=self._workspace.session.game_dir, parent=self._window)
+        if dlg.exec() != dlg.DialogCode.Accepted or dlg.selected_entry is None:
+            return
+        entry = dlg.selected_entry
+        low = entry.model_path.lower()
+        is_foliage = entry.kind_id in ("tree", "tree_small", "bush") or "foliage" in low or "/trees/" in low
+        self._inspector.batch_edit_bar.swap_model_edit.setText(entry.model_path)
+        res = self._workspace.vmf_editing.swap_model_batch(
+            entry.model_path,
+            skin=entry.skin if entry.skin > 0 else None,
+            apply_foliage_flags=is_foliage,
+        )
+        if res.changed:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(res.description)
+
+    def on_batch_kv_applied(self, values: dict[str, str]) -> None:
+        res = self._workspace.vmf_editing.set_kv_batch(values)
+        if res.changed:
+            self.sync_views(refresh_panel=True)
+            self._window.statusBar().showMessage(res.description)
 
     def on_object_restore(self, hammer_id: int) -> None:
         if self._workspace.vmf_editing.restore_base_object(hammer_id):

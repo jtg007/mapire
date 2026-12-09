@@ -90,6 +90,12 @@ from .artillery_range_tool import ArtilleryRangeState, draw_artillery_range_2d
 from .building_visualizer_tool import BuildingVisualizerState, draw_building_visualizer_2d
 from .prop_picker_dialog import PropPickerDialog
 from .structure_tool import draw_structures_2d
+from .vmf_selection_2d import (
+    draw_vmf_selection_highlights_2d,
+    finish_vmf_marquee_2d,
+    handle_vmf_select_press_2d,
+    pick_vmf_object_2d,
+)
 
 from core.lane_geometry import (
     bend_influence_span,
@@ -253,11 +259,15 @@ class MapEditor(QWidget):
     overlays_changed = Signal(object)
     context_changed = Signal()
     layout_edited = Signal()
-    # Wave-2 & Wave-3 non-destructive VMF editing signals (D-161, D-162)
+    # Wave-2 & Wave-3 non-destructive VMF editing signals (D-161, D-162, VMF 1)
     vmf_object_selected = Signal(object)                     # str | None
+    vmf_object_toggled = Signal(str)                         # object_id (Shift-click)
+    vmf_objects_selected = Signal(object)                    # tuple[str, ...] (2D box-select)
     vmf_object_moved = Signal(str, float, float, bool)       # (object_id, x, y, record_history)
     vmf_place_requested = Signal(float, float)               # (x, y)
     vmf_object_delete_requested = Signal(str)                # object_id
+    vmf_objects_delete_requested = Signal(object)            # tuple[str, ...]
+    vmf_duplicate_requested = Signal()
     vmf_zone_polygon_drawn = Signal(object)                  # tuple[tuple[float, float], ...]
     vmf_sculpt_stroke = Signal(str, object, float, float, object)  # (mode, pts_xy, radius, strength, target_z)
     vmf_base_requested = Signal(str, float, float)           # (faction, x, y)
@@ -308,6 +318,8 @@ class MapEditor(QWidget):
         self._measure_start: Point2D | None = None
         self._measure_result: RulerMeasurement | None = None
         self._vmf_selected_object_id: str | None = None
+        self._vmf_selected_object_ids: tuple[str, ...] = ()
+        self._vmf_marquee_additive: bool = False
         self._vmf_hover_object_id: str | None = None
         self._vmf_drag_object_id: str | None = None
         self._vmf_drag_last_xy: tuple[float, float] | None = None
@@ -1125,6 +1137,7 @@ class MapEditor(QWidget):
 
     def _duplicate_selection(self) -> None:
         if self._is_vmf_mode():
+            self.vmf_duplicate_requested.emit()
             return
         sels = self.active_selections
         if not sels:
@@ -1175,6 +1188,7 @@ class MapEditor(QWidget):
             self.active_selections,
             vmf_backend=self._scene_backend if self._is_vmf_mode() else None,
             vmf_selected_object_id=self._vmf_selected_object_id if self._is_vmf_mode() else None,
+            vmf_selected_object_ids=self._vmf_selected_object_ids if self._is_vmf_mode() else (),
         )
         if info.focus_target is None:
             return False
@@ -1933,6 +1947,7 @@ class MapEditor(QWidget):
         self._vmf_block_box_current = None
         self._vmf_hover_object_id = None
         self._vmf_selected_object_id = None
+        self._vmf_selected_object_ids = ()
         if backend is not None:
             ov = getattr(backend, "overlay", None)
             self.tool_options_bar.clear_sculpts_button.setEnabled(bool(ov and ov.displacement_deltas))
@@ -2535,6 +2550,10 @@ class MapEditor(QWidget):
         show_props = bool(self.overlay_flags.props)
         show_all_base_footprints = show_props and (is_layout or not self._scene_topdown_renderer.last_used_gpu)
         sel_obj = None
+        sel_objs: list = []
+        sel_id_set = set(self._vmf_selected_object_ids)
+        if self._vmf_selected_object_id is not None:
+            sel_id_set.add(self._vmf_selected_object_id)
         hover_obj = None
         compact_buckets: tuple[list[tuple[float, float, float]], ...] = ([], [], [])
         for obj in backend.objects.active_objects():
@@ -2542,6 +2561,8 @@ class MapEditor(QWidget):
             if not hidden_prop:
                 if obj.object_id == self._vmf_selected_object_id:
                     sel_obj = obj
+                if obj.object_id in sel_id_set:
+                    sel_objs.append(obj)
                 if obj.object_id == self._vmf_hover_object_id:
                     hover_obj = obj
             if hidden_prop or obj.kind not in ("prop", "resource_prop", "building", "crate", "spawn", "entity"):
@@ -2682,42 +2703,15 @@ class MapEditor(QWidget):
                 painter.setPen(QPen(QColor("#f1f4f6"), 1))
                 painter.drawText(QPointF(tx, pt.y + 4.0), label)
 
-        # ---- 4) Hover & selection highlights (unclipped) ----
-        if (
-            hover_obj is not None
-            and hover_obj is not sel_obj
-            and self.current_tool in (EditorTool.SELECT, EditorTool.DELETE)
-            and self._vmf_drag_object_id is None
-        ):
-            hpt = self.transform.world_to_screen(Point2D(hover_obj.origin[0], hover_obj.origin[1]))
-            ring_col = QColor("#ff5c5c") if self.current_tool is EditorTool.DELETE else QColor("#6cebd6")
-            painter.setBrush(QBrush(QColor(ring_col.red(), ring_col.green(), ring_col.blue(), 42)))
-            painter.setPen(QPen(ring_col, 2.2))
-            painter.drawEllipse(QPointF(hpt.x, hpt.y), 14.0, 14.0)
-
-        if sel_obj is not None:
-            spt = self.transform.world_to_screen(Point2D(sel_obj.origin[0], sel_obj.origin[1]))
-            painter.setPen(QPen(QColor("#ffe84a"), 2.4))
-            painter.setBrush(QBrush(QColor(255, 232, 74, 70)))
-            painter.drawEllipse(QPointF(spt.x, spt.y), 11.5, 11.5)
-            yaw_rad = math.radians(float(sel_obj.angles[1]))
-            ex = spt.x + math.cos(yaw_rad) * 20.0
-            ey = spt.y - math.sin(yaw_rad) * 20.0
-            painter.setPen(QPen(QColor("#38f0ff"), 2.2))
-            painter.drawLine(QPointF(spt.x, spt.y), QPointF(ex, ey))
-            lbl = sel_obj.label or sel_obj.classname
-            painter.setFont(QFont("Sans", 8, QFont.Weight.DemiBold))
-            metrics = painter.fontMetrics()
-            lw = metrics.horizontalAdvance(lbl) + 12.0
-            lx = spt.x + 14.0
-            if lx + lw > self.width() - 8.0:
-                lx = max(8.0, spt.x - lw - 14.0)
-            lbox = QRectF(lx, spt.y - 11.0, lw, 20.0)
-            painter.setBrush(QColor(17, 23, 28, 224))
-            painter.setPen(QPen(QColor("#ffe84a"), 1.0))
-            painter.drawRoundedRect(lbox, 5.0, 5.0)
-            painter.setPen(QColor("#fff8c4"))
-            painter.drawText(lbox, Qt.AlignmentFlag.AlignCenter, lbl)
+        # ---- 4) Hover, marquee & selection highlights (unclipped) ----
+        draw_vmf_selection_highlights_2d(
+            painter, self.transform, self.width(),
+            primary_obj=sel_obj, selected_objs=sel_objs,
+            hover_obj=hover_obj if self.current_tool in (EditorTool.SELECT, EditorTool.DELETE) else None,
+            hover_is_delete=self.current_tool is EditorTool.DELETE,
+            dragging=self._vmf_drag_object_id is not None,
+            marquee_start=self._marquee_start_screen, marquee_current=self._marquee_current_screen,
+        )
 
         if scene_topo is not None:
             vis_rect = self._visible_map_rect(map_rect)
@@ -5383,6 +5377,7 @@ class MapEditor(QWidget):
             symmetry_mode=self.symmetry_mode,
             vmf_backend=self._scene_backend if is_vmf else None,
             vmf_selected_object_id=self._vmf_selected_object_id if is_vmf else None,
+            vmf_selected_object_ids=self._vmf_selected_object_ids if is_vmf else (),
         )
 
     def _screen_point(self, event) -> ScreenPoint:
@@ -5436,9 +5431,15 @@ class MapEditor(QWidget):
                 f"{sector_prefix}X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{zone_txt}"
             )
 
-    def set_vmf_selected_object(self, object_id: str | None) -> None:
-        if self._vmf_selected_object_id != object_id:
+    def set_vmf_selected_object(
+        self,
+        object_id: str | None,
+        selected_ids: tuple[str, ...] | None = None,
+    ) -> None:
+        ids = tuple(selected_ids) if selected_ids is not None else ((object_id,) if object_id is not None else ())
+        if self._vmf_selected_object_id != object_id or self._vmf_selected_object_ids != ids:
             self._vmf_selected_object_id = object_id
+            self._vmf_selected_object_ids = ids
             self._sync_prop_options()
             self._position_floating_controls()
             self.update()
@@ -5464,27 +5465,10 @@ class MapEditor(QWidget):
             self.vmf_zone_polygon_drawn.emit(pts)
 
     def _pick_vmf_object_2d(self, screen: ScreenPoint) -> str | None:
-        backend = self._scene_backend
-        if backend is None:
-            return None
-        world = self.transform.screen_to_world(screen)
-        world_p2 = self.transform.screen_to_world(ScreenPoint(screen.x + 14.0, screen.y))
-        radius_hu = max(64.0, abs(world_p2.x - world.x) * 1.4)
-        best_id: str | None = None
-        best_px = 14.0
-        for obj in backend.objects.query_radius(world.x, world.y, radius_hu):
-            if obj.locked or obj.origin_layer == "procedural_zone":
-                continue
-            if not self.overlay_flags.props and obj.kind in _VMF_PROP_KINDS:
-                continue
-            if obj.kind not in ("prop", "commander", "resource", "resource_prop", "building", "crate", "spawn", "entity"):
-                continue
-            sc = self.transform.world_to_screen(Point2D(obj.origin[0], obj.origin[1]))
-            d = math.hypot(sc.x - screen.x, sc.y - screen.y)
-            if d <= best_px:
-                best_px = d
-                best_id = obj.object_id
-        return best_id
+        return pick_vmf_object_2d(
+            self._scene_backend, self.transform, screen,
+            show_props=bool(self.overlay_flags.props), prop_kinds=_VMF_PROP_KINDS, screen_point_cls=ScreenPoint,
+        )
 
     def _begin_panning(self) -> None:
         if not self.transform.is_zoomed:
@@ -5607,15 +5591,7 @@ class MapEditor(QWidget):
                 if oid is not None:
                     self.vmf_object_delete_requested.emit(oid)
             elif self.current_tool is EditorTool.SELECT and self._scene_backend.capabilities.supports_entity_kv_edit:
-                oid = self._pick_vmf_object_2d(screen)
-                if oid is not None:
-                    self._vmf_selected_object_id = oid
-                    self._vmf_drag_object_id = oid
-                    self._vmf_drag_last_xy = None
-                    self.vmf_object_selected.emit(oid)
-                    self.update()
-                else:
-                    self._begin_panning()
+                handle_vmf_select_press_2d(self, screen, shift=bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier))
             else:
                 self._begin_panning()
             return
@@ -5899,8 +5875,13 @@ class MapEditor(QWidget):
         if self._marquee_start_screen is not None:
             start_sc = self._marquee_start_screen
             end_sc = self._marquee_current_screen or start_sc
+            additive = self._vmf_marquee_additive
             self._marquee_start_screen = None
             self._marquee_current_screen = None
+            self._vmf_marquee_additive = False
+            if self._is_vmf_mode() and self._scene_backend is not None:
+                finish_vmf_marquee_2d(self, start_sc, end_sc, additive=additive)
+                return
             if math.hypot(end_sc.x - start_sc.x, end_sc.y - start_sc.y) >= 6.0:
                 w0 = self.transform.screen_to_world(start_sc)
                 w1 = self.transform.screen_to_world(end_sc)
@@ -6095,6 +6076,9 @@ class MapEditor(QWidget):
         ):
             return
         if is_delete_key and self._is_vmf_mode():
+            if len(self._vmf_selected_object_ids) > 1:
+                self.vmf_objects_delete_requested.emit(self._vmf_selected_object_ids)
+                return
             if self._vmf_selected_object_id is not None:
                 self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
                 return
@@ -6157,7 +6141,9 @@ class MapEditor(QWidget):
 
     def _delete_selection(self) -> None:
         if self._is_vmf_mode():
-            if self._vmf_selected_object_id is not None:
+            if len(self._vmf_selected_object_ids) > 1:
+                self.vmf_objects_delete_requested.emit(self._vmf_selected_object_ids)
+            elif self._vmf_selected_object_id is not None:
                 self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
             return
         if len(self._multi_selection) > 1:
