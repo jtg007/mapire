@@ -45,7 +45,9 @@ from core.scene import (
 from .inspector_ui import inspector_field_label, inspector_section
 from .vmf_atmosphere_panel import VmfAtmospherePanel
 from .vmf_batch_edit_bar import VmfBatchEditBar
+from .vmf_empires_panel import VmfEmpiresPanel
 from .vmf_fgd_kv_editor import VmfFgdKvEditor
+from .vmf_io_editor import VmfIoEditorWidget
 from .vmf_outliner_panel import VmfOutlinerPanel
 from .vmf_zone_inspector import VmfZoneInspectorWidget
 
@@ -247,6 +249,14 @@ class VmfInspectorPanel(QWidget):
         atm_layout.addWidget(self.atmosphere_panel)
         root.addWidget(atm_box)
 
+        # 1c) Empires Map Setup, Minimap/Config Export, Balance Audit & Mirror Symmetry (VMF 4a + 4d)
+        emp_hint = QLabel("Params · Minimap · 32v32 · Mirror", self)
+        emp_hint.setObjectName("hintLabel")
+        emp_box, emp_layout = inspector_section(self, "EMPIRES GAMEPLAY & BALANCE", emp_hint)
+        self.empires_panel = VmfEmpiresPanel(emp_box)
+        emp_layout.addWidget(self.empires_panel)
+        root.addWidget(emp_box)
+
         # 2) Searchable Entity Outliner & Overlay Diff / Trash (VMF 1b)
         ol_hint = QLabel("Double-click focuses", self)
         ol_hint.setObjectName("hintLabel")
@@ -276,6 +286,14 @@ class VmfInspectorPanel(QWidget):
         sel_layout.addWidget(self.kv_editor)
         root.addWidget(sel_box)
 
+        # 3b) Entity I/O (Connections / Outputs) & 2D/3D Links (VMF 4c)
+        io_hint = QLabel("Outputs · 2D/3D Arrows · Broken Checks", self)
+        io_hint.setObjectName("hintLabel")
+        io_box, io_layout = inspector_section(self, "ENTITY I/O (CONNECTIONS)", io_hint)
+        self.io_editor = VmfIoEditorWidget(io_box)
+        io_layout.addWidget(self.io_editor)
+        root.addWidget(io_box)
+
         # 4) Multi-Select & 1-Undo Batch Edit Bar (VMF 1c)
         batch_hint = QLabel("1-Undo atomic", self)
         batch_hint.setObjectName("hintLabel")
@@ -294,8 +312,11 @@ class VmfInspectorPanel(QWidget):
         batch_layout.addWidget(self.batch_edit_bar)
         root.addWidget(batch_box)
 
-        # 5) Add Prop / Entity Catalog
-        add_box, add_layout = inspector_section(self, "PLACE PROP / ENTITY")
+        # 5) Add Prop / Entity / Capture Point / Building / Decal Catalog (VMF 4b)
+        add_box, add_layout = inspector_section(self, "PLACE PROP / ENTITY / PREFAB")
+        self.catalog_category_combo = QComboBox(add_box)
+        self.catalog_category_combo.currentIndexChanged.connect(self._rebuild_catalog_combo)
+        add_layout.addWidget(self.catalog_category_combo)
         self.catalog_combo = QComboBox(add_box)
         add_layout.addWidget(self.catalog_combo)
         place_row = QHBoxLayout()
@@ -534,9 +555,31 @@ class VmfInspectorPanel(QWidget):
 
     def set_catalog_entries(self, entries: Iterable[PlaceableCatalogEntry]) -> None:
         self._catalog_entries = tuple(entries)
-        self.catalog_combo.clear()
+        cats: list[str] = []
         for entry in self._catalog_entries:
+            if entry.category and entry.category not in cats:
+                cats.append(entry.category)
+        was = self.catalog_category_combo.blockSignals(True)
+        self.catalog_category_combo.clear()
+        self.catalog_category_combo.addItem("All Categories", "")
+        for cat in cats:
+            self.catalog_category_combo.addItem(cat, cat)
+        self.catalog_category_combo.blockSignals(was)
+        self._rebuild_catalog_combo()
+
+    def _rebuild_catalog_combo(self) -> None:
+        cat_filter = str(self.catalog_category_combo.currentData() or "")
+        prev = self.active_catalog_entry()
+        self.catalog_combo.clear()
+        restore_idx = 0
+        for entry in self._catalog_entries:
+            if cat_filter and entry.category != cat_filter:
+                continue
             self.catalog_combo.addItem(entry.label, entry)
+            if prev is not None and entry.entry_id == prev.entry_id:
+                restore_idx = self.catalog_combo.count() - 1
+        if self.catalog_combo.count() > 0:
+            self.catalog_combo.setCurrentIndex(restore_idx)
 
     def set_entity_metadata_catalog(self, catalog: EntityMetadataCatalog | None) -> None:
         self.kv_editor.set_metadata_catalog(catalog)

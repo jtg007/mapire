@@ -69,6 +69,7 @@ from source.vmf_scene_io_service import (
 
 from .editor_session import EditorSession
 from .scene_controller import SceneController
+from .vmf_empires_service import VmfEmpiresService
 
 if TYPE_CHECKING:
     from source.vmf_scene import VmfPreviewPackage
@@ -88,6 +89,7 @@ class VmfEditingService:
         self._export_svc = export_service
         self._placeable_catalog_cache: tuple[PlaceableCatalogEntry, ...] | None = None
         self._auto_reground_on_sculpt: bool = True
+        self._empires = VmfEmpiresService(session, vmf_io_service)
 
     # ------------------------------------------------------------------ Properties
 
@@ -117,6 +119,10 @@ class VmfEditingService:
     @property
     def last_reground_result(self) -> VmfRegroundResult:
         return self.scene_controller.last_reground_result
+
+    @property
+    def empires(self) -> VmfEmpiresService:
+        return self._empires
 
     # ------------------------------------------------------------------ Paths & Catalog
 
@@ -480,24 +486,7 @@ class VmfEditingService:
         *,
         z: float | None = None,
     ) -> SceneObject | None:
-        if z is None:
-            return self.scene_controller.add_entity(
-                entry.classname,
-                (x, y, 0.0),
-                model=entry.model,
-                keyvalues=entry.default_keyvalues,
-                kind=entry.kind,
-                ground_snap=True,
-                z_offset_hu=entry.z_offset_hu,
-            )
-        return self.scene_controller.add_entity(
-            entry.classname,
-            (x, y, z + entry.z_offset_hu),
-            model=entry.model,
-            keyvalues=entry.default_keyvalues,
-            kind=entry.kind,
-            ground_snap=False,
-        )
+        return self._empires.place_catalog_entry(entry, x, y, z=z)
 
     def add_overlay_route(
         self,

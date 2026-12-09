@@ -33,6 +33,11 @@ from core.source_paths import normalize_material_name
 
 from ._locale import c_numeric_locale
 from .atmosphere_export import apply_world_overrides_to_vmf
+from .empires_export import (
+    apply_entity_io_overrides_to_vmf,
+    attach_added_entity_brush_if_needed,
+    ensure_added_overlay_sides,
+)
 from .srctools_adapter import (
     apply_displacement_deltas_to_side,
     export_vmf_text,
@@ -74,6 +79,7 @@ class VmfMergeExportReport:
     displacements_edited_count: int = 0
     block_volumes_added_count: int = 0
     atmosphere_changes_count: int = 0
+    io_edited_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -293,6 +299,7 @@ def export_vmf_with_overlay(
     displacements_edited_count = 0
     block_volumes_added_count = 0
     atmosphere_changes_count = 0
+    io_edited_count = 0
     skipped_orphans: list[int] = []
     visgroups_written: list[str] = []
 
@@ -316,6 +323,7 @@ def export_vmf_with_overlay(
                 ov.op in ("move", "set_kv") and ov.hammer_id in ent_by_id
                 for ov in overlay.entity_overrides
             )
+            or any(iov.hammer_id in ent_by_id for iov in overlay.entity_io_overrides)
             or bool(overlay.added_entities)
             or has_world_overrides
         )
@@ -373,6 +381,20 @@ def export_vmf_with_overlay(
             if (did_move or did_kv) and vg_edits is not None:
                 ent.visgroup_ids.add(vg_edits.id)
 
+        # 1b) Apply non-destructive Entity I/O overrides onto remaining base entities (VMF 4c)
+        if overlay.entity_io_overrides:
+            live_ent_by_id = {
+                hid: ent for hid, ent in ent_by_id.items() if hid not in overlay.deleted_hammer_ids()
+            }
+            io_edited_count, io_orphans = apply_entity_io_overrides_to_vmf(
+                live_ent_by_id,
+                overlay.entity_io_overrides,
+                visgroup_id=vg_edits.id if vg_edits is not None else None,
+            )
+            for hid in io_orphans:
+                if hid not in skipped_orphans:
+                    skipped_orphans.append(hid)
+
         # 2) Append manually added entities (sorted by entity_id for determinism)
         for added in sorted(overlay.added_entities, key=lambda e: e.entity_id):
             ent = vmf.create_ent(
@@ -405,6 +427,8 @@ def export_vmf_with_overlay(
                     except ValueError:
                         times = -1
                     ent.add_out(Output(str(out_name), targ, inp, param, delay, times=times, comma_sep=True))
+            attach_added_entity_brush_if_needed(vmf, ent, added)
+            ensure_added_overlay_sides(vmf, ent, added)
             if vg_edits is not None:
                 ent.visgroup_ids.add(vg_edits.id)
             added_count += 1
@@ -692,6 +716,7 @@ def export_vmf_with_overlay(
         displacements_edited_count=displacements_edited_count,
         block_volumes_added_count=block_volumes_added_count,
         atmosphere_changes_count=atmosphere_changes_count,
+        io_edited_count=io_edited_count,
     )
 
 

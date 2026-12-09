@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from PySide6.QtCore import QObject, Signal, Slot
 
+from .vmf_empires_service import VmfMinimapConfigExportSnapshot
 from .workspace_io_snapshots import (
     VmfLeakLoadSnapshot,
     VmfSceneAuditSnapshot,
@@ -26,6 +27,7 @@ VmfIoSnapshot = (
     | VmfSceneAuditSnapshot
     | VmfLeakLoadSnapshot
     | VmfSkyboxReloadSnapshot
+    | VmfMinimapConfigExportSnapshot
 )
 
 

@@ -55,6 +55,7 @@ SOURCE_SERVICE_MODULES: dict[str, str] = {
 UI_APPLICATION_MODULES: dict[str, str] = {
     "ui/editor_session.py": "EditorSession",
     "ui/vmf_editing_service.py": "VmfEditingService",
+    "ui/vmf_empires_service.py": "VmfEmpiresService",
     "ui/workspace_coordinator.py": "WorkspaceCoordinator",
     "ui/workspace_io_snapshots.py": "WorkspaceAsyncIoGateway",
     "ui/project_controller.py": "ProjectController",
@@ -72,6 +73,7 @@ ALLOWED_HEADLESS_UI_MODULES = frozenset(
         "ui.tool_groups",
         "ui.tools",
         "ui.vmf_editing_service",
+        "ui.vmf_empires_service",
         "ui.walkability_view",
         "ui.workspace_coordinator",
         "ui.workspace_io_snapshots",
@@ -222,6 +224,26 @@ VMF3_CORE_MODULES: tuple[str, ...] = (
     "core/scene/vmf_displacements.py",
     "core/scene/vmf_reground.py",
     "core/scene/vmf_zone_edit.py",
+)
+
+VMF4_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/vmf_empires_panel.py",
+    "ui/vmf_io_editor.py",
+    "ui/vmf_io_overlay_3d.py",
+    "ui/vmf_io_overlay_2d.py",
+    "ui/vmf_empires_presenter.py",
+)
+
+VMF4_CORE_MODULES: tuple[str, ...] = (
+    "core/scene/vmf_empires_params.py",
+    "core/scene/vmf_prefabs.py",
+    "core/scene/vmf_io_graph.py",
+    "core/scene/vmf_balance_audit.py",
+)
+
+VMF4_SOURCE_MODULES: tuple[str, ...] = (
+    "source/vmf_scene/minimap_bridge.py",
+    "source/vmf_scene/empires_export.py",
 )
 
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
@@ -478,6 +500,7 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
         *VMF1_UI_VIEW_MODULES,
         *VMF2_UI_VIEW_MODULES,
         *VMF3_UI_VIEW_MODULES,
+        *VMF4_UI_VIEW_MODULES,
     ):
         path = REPO_ROOT / rel_path
         assert path.is_file(), f"Missing expected Stage 6c / AP 9 / AP 10 UI view module: {rel_path}"
@@ -533,8 +556,12 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *VMF2_SOURCE_MODULES,
         *VMF3_UI_VIEW_MODULES,
         *VMF3_CORE_MODULES,
+        *VMF4_UI_VIEW_MODULES,
+        *VMF4_CORE_MODULES,
+        *VMF4_SOURCE_MODULES,
         "ui/editor_session.py",
         "ui/vmf_editing_service.py",
+        "ui/vmf_empires_service.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",
         *SOURCE_SERVICE_MODULES.keys(),

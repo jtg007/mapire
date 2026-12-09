@@ -213,14 +213,18 @@ def compute_vmf_overlay_diff(backend: VmfOverlaySceneBackend) -> tuple[VmfOverla
     grouped: dict[int, list] = {}
     for ov in doc.entity_overrides:
         grouped.setdefault(int(ov.hammer_id), []).append(ov)
+    io_grouped: dict[int, list] = {}
+    for iov in doc.entity_io_overrides:
+        io_grouped.setdefault(int(iov.hammer_id), []).append(iov)
 
     entries: list[VmfOverlayDiffEntry] = []
 
-    for hid in sorted(grouped.keys()):
+    for hid in sorted(set(grouped.keys()) | set(io_grouped.keys())):
         base_obj = backend.base_object_by_hammer_id(hid)
         if base_obj is None:
             continue
-        ops = grouped[hid]
+        ops = grouped.get(hid, [])
+        io_ops = io_grouped.get(hid, [])
         if any(o.op == "delete" for o in ops):
             entries.append(
                 VmfOverlayDiffEntry(
@@ -270,8 +274,10 @@ def compute_vmf_overlay_diff(backend: VmfOverlaySceneBackend) -> tuple[VmfOverla
             sample = ", ".join(kv_keys[:4])
             more = f" +{len(kv_keys) - 4}" if len(kv_keys) > 4 else ""
             parts.append(f"KVs: {sample}{more}")
+        if io_ops:
+            parts.append(f"I/O: {len(io_ops)} edit{'s' if len(io_ops) != 1 else ''}")
 
-        if move_op is not None and kv_keys:
+        if move_op is not None and (kv_keys or io_ops):
             dkind: VmfOverlayDiffKind = "moved_and_kv"
         elif move_op is not None:
             dkind = "moved"

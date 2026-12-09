@@ -10,6 +10,7 @@ from core.props import PROP_KINDS
 from core.scene.interfaces import PlaceableCatalogEntry
 from core.scene.overlay import ProceduralZone
 from core.scene.procedural_zones import ZONE_RULE_PRESETS, ZoneModelSpec
+from core.scene.vmf_prefabs import build_empires_prefab_catalog_entries
 from source.prop_catalog import ECOLOGY_PROP_MODELS, PROP_MODELS
 
 
@@ -84,66 +85,8 @@ def build_empires_placeable_catalog() -> tuple[PlaceableCatalogEntry, ...]:
                     )
                 )
 
-    # 2) Verified Empires gameplay entities (from empires.fgd)
-    entries.extend(
-        (
-            PlaceableCatalogEntry(
-                entry_id="ent:emp_resource_point",
-                label="Empires · Resource Node (emp_resource_point)",
-                category="Empires Entities",
-                classname="emp_resource_point",
-                kind="resource",
-                z_offset_hu=4.0,
-                footprint_radius_hu=96.0,
-                default_keyvalues=(("resource_amount", "2"),),
-            ),
-            PlaceableCatalogEntry(
-                entry_id="ent:info_player_imp",
-                label="Empires · Brenodi Spawn (info_player_imp)",
-                category="Empires Entities",
-                classname="info_player_imp",
-                kind="spawn",
-                z_offset_hu=8.0,
-                footprint_radius_hu=32.0,
-            ),
-            PlaceableCatalogEntry(
-                entry_id="ent:info_player_nf",
-                label="Empires · Northern Faction Spawn (info_player_nf)",
-                category="Empires Entities",
-                classname="info_player_nf",
-                kind="spawn",
-                z_offset_hu=8.0,
-                footprint_radius_hu=32.0,
-            ),
-            PlaceableCatalogEntry(
-                entry_id="ent:emp_imp_commander",
-                label="Empires · BE Commander Start (emp_imp_commander)",
-                category="Empires Entities",
-                classname="emp_imp_commander",
-                kind="commander",
-                z_offset_hu=16.0,
-                footprint_radius_hu=160.0,
-            ),
-            PlaceableCatalogEntry(
-                entry_id="ent:emp_nf_commander",
-                label="Empires · NF Commander Start (emp_nf_commander)",
-                category="Empires Entities",
-                classname="emp_nf_commander",
-                kind="commander",
-                z_offset_hu=16.0,
-                footprint_radius_hu=160.0,
-            ),
-            PlaceableCatalogEntry(
-                entry_id="ent:emp_ammo_crate",
-                label="Empires · Ammo Crate (emp_ammo_crate)",
-                category="Empires Entities",
-                classname="emp_ammo_crate",
-                kind="crate",
-                z_offset_hu=4.0,
-                footprint_radius_hu=40.0,
-            ),
-        )
-    )
+    # 2) Full Empires gameplay, Capture Point, starter building, crate, cubemap & decal catalog (VMF 4b)
+    entries.extend(build_empires_prefab_catalog_entries())
     return tuple(entries)
 
 

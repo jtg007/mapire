@@ -18,7 +18,7 @@ and ``VmfOverlaySceneBackend``:
 from __future__ import annotations
 
 from collections import Counter, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import math
 from pathlib import Path
@@ -622,6 +622,15 @@ def _entity_kv_tuple(ent: Entity) -> tuple[tuple[str, str], ...]:
     return tuple(pairs)
 
 
+def _entity_connections_tuple(ent: Entity) -> tuple[tuple[str, str], ...]:
+    conns: list[tuple[str, str]] = []
+    for out in ent.outputs:
+        delay_val = round(float(out.delay), 4)
+        delay_str = str(int(round(delay_val))) if abs(delay_val - round(delay_val)) < 1e-6 else f"{delay_val:.4f}".rstrip("0").rstrip(".")
+        conns.append((str(out.output), f"{out.target},{out.input},{out.params},{delay_str},{int(out.times)}"))
+    return tuple(conns)
+
+
 def _entity_id_int(ent: Entity) -> int | None:
     try:
         return int(ent.id)
@@ -1113,6 +1122,7 @@ def load_vmf_scene(
                     bounds_max=(64.0, 64.0, 64.0),
                     bounds_is_fallback=True,
                     kv=_entity_kv_tuple(ent),
+                    connections=_entity_connections_tuple(ent),
                     hammer_id=eid,
                     label=inst_label,
                 )
@@ -1160,6 +1170,7 @@ def load_vmf_scene(
                 faction=spec.faction,
                 model=model_path or None,
                 kv=_entity_kv_tuple(ent),
+                connections=_entity_connections_tuple(ent),
                 hammer_id=eid,
                 label=label,
             )
@@ -1351,33 +1362,7 @@ def load_vmf_scene(
                     severity="warning",
                 )
             )
-            base_data = VmfBaseSceneData(
-                scene_name=path.stem,
-                source_vmf_path=str(path.resolve()),
-                source_vmf_sha256=sha256_hex,
-                bounds=bounds,
-                mesh=mesh,
-                primary_heightfield=primary_hf,
-                objects=tuple(scene_objects),
-                anchors=anchors,
-                inspection_volumes=tuple(inspection_volumes),
-                warnings=tuple(warnings),
-                stats=stats,
-                has_sky_camera=sky_camera_origin is not None,
-                sky_camera_origin=sky_camera_origin,
-                sky_camera_scale=sky_camera_scale,
-                sun_direction=sun_direction,
-                skyname=skyname,
-                sun_rgb=sun_rgb,
-                sun_brightness=sun_brightness,
-                ambient_rgb=ambient_rgb,
-                ambient_brightness=ambient_brightness,
-                fog_rgb=fog_rgb,
-                fog_start=fog_start,
-                fog_end=fog_end,
-                bsp_path=str(bounds_resolver._bsp_path) if bounds_resolver._bsp_path is not None else None,
-                bvh=bvh,
-            )
+            base_data = replace(base_data, warnings=tuple(warnings))
 
     return VmfOverlaySceneBackend(
         base_data,

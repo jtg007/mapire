@@ -1,0 +1,599 @@
+"""Tests for VMF 4: Empires Map Setup/Minimap/Config, Prefab/Decal Catalog, Entity I/O & Balance/Symmetry."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+from pathlib import Path
+import struct
+
+import pytest
+from srctools import Output, VMF, Vec
+
+from core.scene import (
+    CAPTURE_POINT_TEMPLATES,
+    EMPIRES_BUILDING_SPECS,
+    EMPIRES_DECAL_PRESETS,
+    EntityIoOverride,
+    EntityOutputEntry,
+    SPAWN_TARGET_PER_TEAM_32V32,
+    VmfEmpiresOverviewSpec,
+    VmfEmpiresParams,
+    VmfMirrorAxis,
+    VmfOverlayDocument,
+    add_entity_output_to_overlay,
+    apply_empires_overview_to_overlay,
+    apply_empires_params_to_overlay,
+    audit_vmf_spawns_and_balance,
+    auto_detect_mirror_axis,
+    build_unstick_spawns_overlay,
+    build_vmf_io_graph,
+    compute_auto_overview_bounds,
+    detect_broken_io_targets,
+    load_overlay_sidecar,
+    mirror_point_and_yaw,
+    mirror_selection_in_overlay,
+    place_catalog_entry_or_prefab,
+    project_decal_onto_surface,
+    read_vmf_empires_map_setup,
+    remove_entity_output_from_overlay,
+    resolve_entity_connections,
+    resolve_incoming_connections,
+    restore_base_output_in_overlay,
+    save_overlay_sidecar,
+    swap_empires_faction_classname,
+    swap_empires_faction_model,
+    update_entity_output_in_overlay,
+)
+from source.vmf_scene import (
+    VmfMinimapConfigExportRequest,
+    build_empires_placeable_catalog,
+    export_vmf_minimap_and_config,
+    export_vmf_with_overlay,
+    load_vmf_scene,
+    parse_vmf_file,
+)
+from source.vmf_scene._locale import c_numeric_locale
+from source.vmf_scene.srctools_adapter import export_vmf_text
+from source.vmf_scene_io_service import VmfSceneIoService
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _write_empires_test_vmf(tmp_path: Path, name: str = "emp_vmf4_arena") -> Path:
+    """Create a synthetic Empires VMF with floor brush, wall brush, commanders, spawns, resources, and I/O."""
+    with c_numeric_locale():
+        vmf = VMF()
+        vmf.spawn["skyname"] = "sky_day01_01"
+
+        # Playable floor brush: X[-2048..2048], Y[-1024..1024], Z[-64..0]
+        floor = vmf.make_prism(Vec(-2048, -1024, -64), Vec(2048, 1024, 0), mat="nature/grassfloor002a")
+        vmf.add_brush(floor.solid)
+
+        # Solid stone wall block at X[-64..64], Y[400..528], Z[0..192] for BVH stuck-spawn test
+        wall = vmf.make_prism(Vec(-64, 400, 0), Vec(64, 528, 192), mat="concrete/concretewall001a")
+        vmf.add_brush(wall.solid)
+
+        # emp_info_params
+        params_ent = vmf.create_ent(
+            classname="emp_info_params",
+            origin="0 0 128",
+            targetname="map_params",
+            AllowedTeams="0",
+            Skin="1",
+            AutoResearch="0",
+            ImpReinf="150",
+            NFReinf="150",
+            ImpRes="300",
+            NFRes="300",
+        )
+        # Base output from params to a logic relay
+        relay = vmf.create_ent(
+            classname="logic_relay",
+            origin="0 64 128",
+            targetname="match_start_relay",
+        )
+        params_ent.add_out(Output("OnPhaseBeginGame", "match_start_relay", "Trigger", "", 1.5, times=-1, comma_sep=True))
+        relay.add_out(Output("OnTrigger", "mid_res_prop", "InputEnable", "", 0.0, times=1, comma_sep=True))
+
+        # Commanders (BE west, NF east)
+        vmf.create_ent(classname="emp_imp_commander", origin="-1500 0 16", angles="0 0 0", targetname="be_cv")
+        vmf.create_ent(classname="emp_nf_commander", origin="1500 0 16", angles="0 180 0", targetname="nf_cv")
+
+        # Resource nodes: 1 closer to BE, 1 contested center, 1 closer to NF
+        res_mid = vmf.create_ent(
+            classname="emp_resource_point",
+            origin="0 0 0",
+            targetname="mid_res",
+            ResourcesSecond="2",
+        )
+        res_mid.add_out(Output("OnDisable", "mid_res_prop", "InputDisable", "", 0.0, times=-1, comma_sep=True))
+        vmf.create_ent(
+            classname="emp_resource_point_prop",
+            origin="0 0 0",
+            targetname="mid_res_prop",
+            model="models/props_wasteland/rockcliff01b.mdl",
+        )
+        vmf.create_ent(classname="emp_resource_point", origin="-1000 0 0", targetname="be_res")
+        vmf.create_ent(classname="emp_resource_point", origin="1000 0 0", targetname="nf_res")
+
+        # Spawns: 1 clear BE, 1 sunken BE, 1 wall-stuck NF, 1 floating NF
+        vmf.create_ent(classname="emp_info_player_imp", origin="-1400 -128 8", angles="0 0 0", spawnEnabled="1")
+        vmf.create_ent(classname="emp_info_player_imp", origin="-1400 128 -24", angles="0 0 0", spawnEnabled="1")
+        vmf.create_ent(classname="emp_info_player_nf", origin="0 464 8", angles="0 180 0", spawnEnabled="1")
+        vmf.create_ent(classname="emp_info_player_nf", origin="1400 128 180", angles="0 180 0", spawnEnabled="1")
+
+        out_path = tmp_path / f"{name}.vmf"
+        out_path.write_text(export_vmf_text(vmf, inc_version=False), encoding="utf-8")
+        return out_path
+
+
+# ---------------------------------------------------------------------------
+# VMF 4a: emp_info_params, emp_info_map_overview & Minimap/Config Export
+# ---------------------------------------------------------------------------
+
+
+def test_vmf4a_empires_params_overview_and_minimap_config_export(tmp_path: Path) -> None:
+    vmf_path = _write_empires_test_vmf(tmp_path)
+    orig_sha = _sha256(vmf_path)
+    backend = load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False)
+
+    setup = read_vmf_empires_map_setup(backend)
+    assert setup.params.has_entity is True
+    assert setup.params.be_tickets == 150
+    assert setup.params.nf_tickets == 150
+    assert setup.params.be_resources == 300
+    assert setup.params.be_commander_count == 1
+    assert setup.params.nf_commander_count == 1
+    assert setup.overview.has_entity is False
+    # Auto bounds enclose X[-2048..2048] (side=4096) cleanly without stretching
+    assert setup.overview.min_bounds_x == pytest.approx(-2048.0)
+    assert setup.overview.max_bounds_x == pytest.approx(2048.0)
+    assert setup.overview.min_bounds_y == pytest.approx(2048.0)
+    assert setup.overview.max_bounds_y == pytest.approx(-2048.0)
+    assert setup.overview.scale == pytest.approx(4.0)
+
+    # Update emp_info_params (1 Undo) + create emp_info_map_overview (1 Undo)
+    new_params = VmfEmpiresParams(
+        be_tickets=320,
+        nf_tickets=280,
+        be_resources=650,
+        nf_resources=650,
+        allowed_teams=0,
+        map_theme=3,
+        auto_research=True,
+        commander_enabled=True,
+        time_limit_minutes=45,
+        turret_restrict=1,
+    )
+    backend.apply_overlay(apply_empires_params_to_overlay(backend, new_params), record_history=True)
+    auto_ov = compute_auto_overview_bounds(backend.surface.bounds)
+    backend.apply_overlay(apply_empires_overview_to_overlay(backend, auto_ov), record_history=True)
+
+    setup2 = read_vmf_empires_map_setup(backend)
+    assert setup2.params.be_tickets == 320
+    assert setup2.params.nf_tickets == 280
+    assert setup2.params.be_resources == 650
+    assert setup2.params.auto_research is True
+    assert setup2.params.time_limit_minutes == 45
+    assert setup2.overview.has_entity is True
+
+    # Non-destructive VMF export writes updated params & new emp_info_map_overview
+    out_vmf = tmp_path / "emp_vmf4_arena_mapire.vmf"
+    export_vmf_with_overlay(vmf_path, backend.overlay, output_vmf_path=out_vmf)
+    assert _sha256(vmf_path) == orig_sha
+    exported = parse_vmf_file(out_vmf)
+    p_ent = next(e for e in exported.entities if e["classname"] == "emp_info_params")
+    assert p_ent["ImpReinf"] == "320"
+    assert p_ent["NFReinf"] == "280"
+    assert p_ent["ImpRes"] == "650"
+    assert p_ent["AutoResearch"] == "1"
+    assert p_ent["timelimit"] == "45"
+    ov_ent = next(e for e in exported.entities if e["classname"] == "emp_info_map_overview")
+    assert float(ov_ent["scale"]) == pytest.approx(4.0)
+
+    # Minimap & map config export (via VmfSceneIoService)
+    export_root = tmp_path / "out_bundle"
+    game_root = tmp_path / "fake_empires"
+    svc = VmfSceneIoService()
+    res = svc.export_minimap_and_config(
+        VmfMinimapConfigExportRequest(
+            backend=backend,
+            map_name="emp_vmf4_arena",
+            output_root=export_root,
+            game_dir=game_root,
+            also_deploy_to_game_dir=True,
+        )
+    )
+    assert res.vgui_vtf_path == export_root / "materials" / "vgui" / "maps" / "emp_vmf4_arena.vtf"
+    assert res.maps_vtf_path == export_root / "materials" / "maps" / "emp_vmf4_arena.vtf"
+    assert res.overview_txt_path == export_root / "resource" / "maps" / "emp_vmf4_arena.txt"
+    assert res.map_cfg_path == export_root / "cfg" / "maps" / "emp_vmf4_arena.cfg"
+    for p in (res.vgui_vtf_path, res.vgui_vmt_path, res.maps_vtf_path, res.maps_vmt_path, res.overview_txt_path, res.map_cfg_path):
+        assert p is not None and p.is_file()
+    # Verify VTF 7.2 magic + 1024x1024 + official flags (0x030C)
+    hdr = res.vgui_vtf_path.read_bytes()[:24]
+    magic, v_maj, v_min, hdr_sz, w, h, flags = struct.unpack("<4s2II2HI", hdr)
+    assert (magic, v_maj, v_min, w, h, flags) == (b"VTF\0", 7, 2, 1024, 1024, 0x030C)
+    ov_txt = res.overview_txt_path.read_text(encoding="utf-8")
+    assert '"min_bounds_x"\t"-2048"' in ov_txt
+    assert '"min_bounds_y"\t"2048"' in ov_txt
+    assert '"max_bounds_x"\t"2048"' in ov_txt
+    assert '"max_bounds_y"\t"-2048"' in ov_txt
+    cfg_txt = res.map_cfg_path.read_text(encoding="utf-8")
+    assert "mp_timelimit 45" in cfg_txt
+    assert (game_root / "materials" / "vgui" / "maps" / "emp_vmf4_arena.vtf").is_file()
+    assert (game_root / "cfg" / "maps" / "emp_vmf4_arena.cfg").is_file()
+
+    # Undo restores previous params cleanly
+    assert backend.undo() is True
+    assert backend.undo() is True
+    assert read_vmf_empires_map_setup(backend).params.be_tickets == 150
+
+
+# ---------------------------------------------------------------------------
+# VMF 4b: Capture Points, Starter Buildings, Crates, Cubemap & Projected Decals
+# ---------------------------------------------------------------------------
+
+
+def test_vmf4b_catalog_capture_point_prefab_and_projected_decals(tmp_path: Path) -> None:
+    catalog = build_empires_placeable_catalog()
+    by_id = {e.entry_id: e for e in catalog}
+
+    # Verify full catalog coverage
+    for tpl in CAPTURE_POINT_TEMPLATES:
+        assert tpl.template_id in by_id
+    for spec in EMPIRES_BUILDING_SPECS:
+        key = f"bldg:{spec.classname}"
+        assert key in by_id
+        assert by_id[key].model.endswith(".mdl")
+    for dp in EMPIRES_DECAL_PRESETS:
+        assert dp.preset_id in by_id
+    for required_ent in (
+        "ent:emp_info_player_imp",
+        "ent:emp_info_player_nf",
+        "ent:emp_imp_ammo_crate",
+        "ent:emp_imp_health_crate",
+        "ent:emp_nf_ammo_crate",
+        "ent:emp_nf_health_crate",
+        "ent:env_cubemap",
+        "prefab:resource_node",
+    ):
+        assert required_ent in by_id
+
+    vmf_path = _write_empires_test_vmf(tmp_path)
+    backend = load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False)
+
+    # 1) Place coupled Capture Point prefab in 1 Undo step
+    cap_res = place_catalog_entry_or_prefab(backend, by_id["prefab:cap_point_neutral"], 256.0, -256.0)
+    assert len(cap_res.primary_object_ids) == 2
+    cap_obj = backend.objects.get(cap_res.primary_object_ids[0])
+    flag_obj = backend.objects.get(cap_res.primary_object_ids[1])
+    assert cap_obj is not None and cap_obj.classname == "emp_cap_point"
+    assert flag_obj is not None and flag_obj.classname == "emp_cap_model"
+    assert flag_obj.model == "models/common/props_system/flagpole01_neutral.mdl"
+    # Verify automatic I/O wiring cap -> flagpole
+    cap_rows = resolve_entity_connections(backend, cap_obj.object_id)
+    assert {r.output for r in cap_rows} == {"OnImpCap", "OnNFCap", "OnNeutral"}
+    assert all(not r.is_broken and flag_obj.object_id in r.target_object_ids for r in cap_rows)
+
+    # 2) Place BE Barracks starter building (StudioMDL model attached)
+    rax_res = place_catalog_entry_or_prefab(backend, by_id["bldg:emp_building_imp_barracks"], -800.0, -300.0)
+    rax_obj = backend.objects.get(rax_res.primary_object_ids[0])
+    assert rax_obj is not None
+    assert rax_obj.classname == "emp_building_imp_barracks"
+    assert rax_obj.faction == "BE"
+    assert rax_obj.model == "models/imperial/buildings/barracks/imp_barracks.mdl"
+
+    # 3) Place projected info_overlay & infodecal onto the floor brush side_id
+    proj = project_decal_onto_surface(backend, 0.0, -200.0, yaw_deg=45.0)
+    assert proj.side_ids, "Expected floor brush side_id to be projected"
+    assert proj.normal[2] == pytest.approx(1.0, abs=1e-3)
+    ov_res = place_catalog_entry_or_prefab(backend, by_id["decal:overlay_road"], 0.0, -200.0, yaw_deg=30.0)
+    ov_obj = backend.objects.get(ov_res.primary_object_ids[0])
+    assert ov_obj is not None and ov_obj.classname == "info_overlay"
+    ov_kvs = dict(ov_obj.kv)
+    assert ov_kvs["sides"].strip() != ""
+    assert ov_kvs["material"] == "maps/emp_mvalley/road_overlay"
+
+    dec_res = place_catalog_entry_or_prefab(backend, by_id["decal:infodecal_scorch"], 128.0, -200.0)
+    dec_obj = backend.objects.get(dec_res.primary_object_ids[0])
+    assert dec_obj is not None and dec_obj.classname == "infodecal"
+    assert dict(dec_obj.kv)["texture"] == "decals/scorch1"
+
+    # 4) Export deterministically & verify real trigger Solid brush inside emp_cap_point
+    out_a = tmp_path / "exp_a.vmf"
+    out_b = tmp_path / "exp_b.vmf"
+    export_vmf_with_overlay(vmf_path, backend.overlay, output_vmf_path=out_a)
+    export_vmf_with_overlay(vmf_path, backend.overlay, output_vmf_path=out_b)
+    assert out_a.read_bytes() == out_b.read_bytes()
+
+    parsed = parse_vmf_file(out_a)
+    cap_ents = [e for e in parsed.entities if e["classname"] == "emp_cap_point"]
+    assert len(cap_ents) == 1
+    assert len(cap_ents[0].solids) == 1
+    assert any("toolstrigger" in s.mat.lower() for s in cap_ents[0].solids[0].sides)
+    assert "_mapire_brush_size" not in cap_ents[0]
+    assert len(cap_ents[0].outputs) == 3
+
+    # Single Undo removes both coupled capture-point entities cleanly
+    for _ in range(3):
+        backend.undo()
+    assert backend.undo() is True
+    assert backend.objects.get(cap_obj.object_id) is None
+    assert backend.objects.get(flag_obj.object_id) is None
+
+
+# ---------------------------------------------------------------------------
+# VMF 4c: Entity I/O Overrides, Graph, Broken Targets & 3D Overlay Mesh
+# ---------------------------------------------------------------------------
+
+
+def test_vmf4c_entity_io_overrides_broken_targets_and_export(tmp_path: Path) -> None:
+    vmf_path = _write_empires_test_vmf(tmp_path)
+    orig_sha = _sha256(vmf_path)
+    backend = load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False)
+
+    params_obj = next(o for o in backend.objects.active_objects() if o.classname == "emp_info_params")
+    relay_obj = next(o for o in backend.objects.active_objects() if o.classname == "logic_relay")
+    prop_obj = next(o for o in backend.objects.active_objects() if o.classname == "emp_resource_point_prop")
+
+    # Loader extracted base outputs cleanly
+    base_rows = resolve_entity_connections(backend, params_obj.object_id)
+    assert len(base_rows) == 1
+    assert base_rows[0].output == "OnPhaseBeginGame"
+    assert base_rows[0].target == "match_start_relay"
+    assert not base_rows[0].is_broken
+    assert relay_obj.object_id in base_rows[0].target_object_ids
+
+    inc_rows = resolve_incoming_connections(backend, relay_obj.object_id)
+    assert len(inc_rows) == 1 and inc_rows[0].source_object_id == params_obj.object_id
+
+    # Initially 0 broken targets
+    assert detect_broken_io_targets(backend) == ()
+
+    # Non-destructive add, replace, remove, and restore on base entity
+    added_entry = EntityOutputEntry("OnGameEnd", "be_cv", "Kill", "", 2.0, 1)
+    doc1 = add_entity_output_to_overlay(backend, params_obj.object_id, added_entry)
+    assert doc1 is not None
+    backend.apply_overlay(doc1, record_history=True)
+
+    rep_entry = EntityOutputEntry("OnPhaseBeginGame", "match_start_relay", "Trigger", "go", 3.0, -1)
+    doc2 = update_entity_output_in_overlay(backend, params_obj.object_id, rep_entry, base_index=0)
+    assert doc2 is not None
+    backend.apply_overlay(doc2, record_history=True)
+
+    rows_now = resolve_entity_connections(backend, params_obj.object_id)
+    assert len(rows_now) == 2
+    assert rows_now[0].origin_state == "replaced" and rows_now[0].delay == pytest.approx(3.0)
+    assert rows_now[1].origin_state == "added" and rows_now[1].output == "OnGameEnd"
+
+    # Sidecar roundtrip preserves entity_io_overrides cleanly
+    sc_path = tmp_path / "io_test.mapire.json"
+    save_overlay_sidecar(backend.overlay, sc_path)
+    reloaded = load_overlay_sidecar(sc_path)
+    assert reloaded == backend.overlay
+    assert len(reloaded.entity_io_overrides) == 2
+
+    # Export writes exact patched outputs without modifying untouched entities
+    out_vmf = tmp_path / "io_exported.vmf"
+    report = export_vmf_with_overlay(vmf_path, backend.overlay, output_vmf_path=out_vmf)
+    assert report.io_edited_count == 1
+    assert _sha256(vmf_path) == orig_sha
+    exp_vmf = parse_vmf_file(out_vmf)
+    exp_params = next(e for e in exp_vmf.entities if e["classname"] == "emp_info_params")
+    assert len(exp_params.outputs) == 2
+    assert exp_params.outputs[0].params == "go"
+    assert exp_params.outputs[1].output == "OnGameEnd"
+
+    # Delete target entity -> immediate broken targetname detection with deleted_target_match=True!
+    assert backend.delete_object(prop_obj.object_id) is True
+    broken = detect_broken_io_targets(backend)
+    assert len(broken) == 2  # both relay and mid_res target mid_res_prop
+    assert all(b.target == "mid_res_prop" and b.deleted_target_match for b in broken)
+
+    # Build I/O graph & 3D overlay mesh
+    from ui.vmf_io_overlay_3d import build_vmf_io_overlay_mesh
+
+    graph = build_vmf_io_graph(backend, selected_object_ids=(params_obj.object_id,), scope="selected")
+    assert len(graph.links) == 2
+    assert graph.broken_count == 2
+    mesh = build_vmf_io_overlay_mesh(graph, mirror_axis=VmfMirrorAxis(enabled=True), scene_bounds=backend.surface.bounds)
+    assert mesh.has_geometry
+    assert mesh.link_count == 2
+    assert mesh.broken_count >= 1
+    assert mesh.has_mirror_axis is True
+
+    # Rename targetname -> breaks incoming reference from params_obj
+    backend.undo()  # restore mid_res_prop
+    backend.set_object_kv(relay_obj.object_id, {"targetname": "renamed_relay"})
+    broken_after_rename = detect_broken_io_targets(backend)
+    assert len(broken_after_rename) == 1
+    assert broken_after_rename[0].target == "match_start_relay"
+
+    # Remove & restore base output roundtrip
+    doc_rem = remove_entity_output_from_overlay(backend, params_obj.object_id, base_index=0)
+    assert doc_rem is not None
+    backend.apply_overlay(doc_rem, record_history=True)
+    assert resolve_entity_connections(backend, params_obj.object_id, include_removed=True)[0].origin_state == "removed"
+    doc_rest = restore_base_output_in_overlay(backend, params_obj.object_id, base_index=0)
+    assert doc_rest is not None
+    backend.apply_overlay(doc_rest, record_history=True)
+    assert resolve_entity_connections(backend, params_obj.object_id)[0].origin_state == "base"
+
+
+# ---------------------------------------------------------------------------
+# VMF 4d: 3D BVH Stuck Spawns, 32v32 Audit, Distance Balance & Mirror Symmetry
+# ---------------------------------------------------------------------------
+
+
+def test_vmf4d_spawn_bvh_audit_balance_unstick_and_mirror_symmetry(tmp_path: Path) -> None:
+    vmf_path = _write_empires_test_vmf(tmp_path)
+    backend = load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False)
+
+    rep = audit_vmf_spawns_and_balance(backend)
+    assert rep.be_spawn_count == 2
+    assert rep.nf_spawn_count == 2
+    assert rep.ready_32v32 is False  # < 32 per team + stuck spawns
+
+    statuses = {s.status for s in rep.spawn_items}
+    assert "ok" in statuses
+    assert "stuck_in_geometry" in statuses  # sunken BE + wall-stuck NF
+    assert "floating" in statuses           # floating NF at Z=180
+
+    # Resource distance balance check (1 BE-closer, 1 Contested center, 1 NF-closer)
+    assert rep.be_closer_resources == 1
+    assert rep.contested_resources == 1
+    assert rep.nf_closer_resources == 1
+    assert rep.resource_asymmetry_pct == pytest.approx(0.0, abs=0.5)
+
+    # Auto-unstick fixes sunken BE + floating NF in 1 Undo step
+    nxt_doc, fixed = build_unstick_spawns_overlay(backend, rep, lift_hu=8.0)
+    assert fixed >= 2
+    backend.apply_overlay(nxt_doc, record_history=True)
+    rep2 = audit_vmf_spawns_and_balance(backend)
+    assert not any(s.status == "floating" for s in rep2.spawn_items)
+
+    # Auto-detect mirror axis from BE(-1500, 0) & NF(+1500, 0) -> Mirror X at (0, 0)
+    axis = auto_detect_mirror_axis(backend)
+    assert axis.enabled is True
+    assert axis.mode == "mirror_x"
+    assert axis.center_x == pytest.approx(0.0, abs=1.0)
+    assert axis.center_y == pytest.approx(0.0, abs=1.0)
+
+    # Math checks across all 4 mirror modes
+    assert mirror_point_and_yaw(-500.0, 200.0, 30.0, VmfMirrorAxis(True, "mirror_x", 0.0, 0.0)) == pytest.approx((500.0, 200.0, 150.0))
+    assert mirror_point_and_yaw(-500.0, 200.0, 30.0, VmfMirrorAxis(True, "mirror_y", 0.0, 0.0)) == pytest.approx((-500.0, -200.0, -30.0))
+    assert mirror_point_and_yaw(-500.0, 200.0, 30.0, VmfMirrorAxis(True, "point_180", 0.0, 0.0)) == pytest.approx((500.0, -200.0, -150.0))
+    mx, my, myaw = mirror_point_and_yaw(100.0, 0.0, 0.0, VmfMirrorAxis(True, "custom_line", 0.0, 0.0, angle_deg=45.0))
+    assert (mx, my, myaw) == pytest.approx((0.0, 100.0, 90.0), abs=1e-3)
+
+    # Faction swap helpers
+    assert swap_empires_faction_classname("emp_info_player_imp") == "emp_info_player_nf"
+    assert swap_empires_faction_classname("emp_building_nf_barracks") == "emp_building_imp_barracks"
+    assert swap_empires_faction_model("models/imperial/buildings/barracks/imp_barracks.mdl") == "models/nf/buildings/barracks/nf_barracks.mdl"
+
+    # Mirrored placement creates BE + NF barracks simultaneously in 1 Undo step!
+    catalog = {e.entry_id: e for e in build_empires_placeable_catalog()}
+    mres = place_catalog_entry_or_prefab(
+        backend,
+        catalog["bldg:emp_building_imp_barracks"],
+        -900.0,
+        -300.0,
+        yaw_deg=15.0,
+        mirror_axis=axis,
+    )
+    assert len(mres.primary_object_ids) == 1
+    assert len(mres.mirrored_object_ids) == 1
+    p_obj = backend.objects.get(mres.primary_object_ids[0])
+    m_obj = backend.objects.get(mres.mirrored_object_ids[0])
+    assert p_obj is not None and p_obj.classname == "emp_building_imp_barracks"
+    assert m_obj is not None and m_obj.classname == "emp_building_nf_barracks"
+    assert m_obj.origin[0] == pytest.approx(900.0, abs=1.0)
+    assert m_obj.origin[1] == pytest.approx(-300.0, abs=1.0)
+    assert m_obj.angles[1] == pytest.approx(165.0, abs=0.5)
+    # 1 Undo removes both!
+    assert backend.undo() is True
+    assert backend.objects.get(p_obj.object_id) is None
+    assert backend.objects.get(m_obj.object_id) is None
+
+    # Mirror existing selection across axis
+    be_spawn = next(o for o in backend.objects.active_objects() if o.classname == "emp_info_player_imp")
+    mdoc, created_ids = mirror_selection_in_overlay(backend, (be_spawn.object_id,), axis)
+    assert len(created_ids) == 1
+    backend.apply_overlay(mdoc, record_history=True)
+    mirrored_spawn = backend.objects.get(created_ids[0])
+    assert mirrored_spawn is not None and mirrored_spawn.classname == "emp_info_player_nf"
+    assert mirrored_spawn.origin[0] == pytest.approx(-be_spawn.origin[0], abs=1.0)
+
+
+# ---------------------------------------------------------------------------
+# End-to-End Offscreen Qt GUI Integration (MainWindow + VmfEmpiresPresenter)
+# ---------------------------------------------------------------------------
+
+
+def test_vmf4_gui_end_to_end_setup_io_balance_and_async_export(tmp_path: Path) -> None:
+    from PySide6.QtWidgets import QApplication
+    from core.project_state import ProjectState
+    from ui.main_window import MainWindow
+    from ui.project_controller import ProjectController
+
+    app = QApplication.instance() or QApplication([])
+    vmf_path = _write_empires_test_vmf(tmp_path, name="emp_gui_vmf4")
+    win = MainWindow(
+        ProjectController(ProjectState(map_name="emp_gui_vmf4", map_width_hu=8192.0, map_height_hu=8192.0)),
+        game_dir=None,
+    )
+    try:
+        pres = win._vmf_presenter
+        assert pres.open_vmf_scene(vmf_path, use_disk_cache=False) is True
+        pres.wait_for_io()
+        app.processEvents()
+
+        emp_pres = pres.empires_presenter
+        emp_panel = win.vmf_inspector_panel.empires_panel
+        io_ed = win.vmf_inspector_panel.io_editor
+
+        # 1) Map Setup form populated and applies 1-Undo edit
+        assert emp_panel.be_tickets_spin.value() == 150
+        emp_panel.be_tickets_spin.setValue(250)
+        emp_panel.apply_params_btn.click()
+        app.processEvents()
+        assert win._workspace.vmf_editing.empires.read_map_setup().params.be_tickets == 250
+
+        # 2) Entity I/O widget adds output and updates 2D/3D overlays
+        params_obj = next(
+            o for o in win._workspace.scene_controller.vmf_backend.objects.active_objects()
+            if o.classname == "emp_info_params"
+        )
+        pres.on_object_selected(params_obj.object_id)
+        app.processEvents()
+        assert io_ed.outputs_table.rowCount() == 1
+        io_ed.output_combo.setCurrentText("OnGameEnd")
+        io_ed.target_combo.setCurrentText("be_cv")
+        io_ed.input_combo.setCurrentText("Kill")
+        io_ed.add_btn.click()
+        app.processEvents()
+        assert io_ed.outputs_table.rowCount() == 2
+        assert win.map_editor._vmf_io_graph is not None
+        assert len(win.map_editor._vmf_io_graph.links) == 2
+
+        # 3) Balance Audit & Auto-Unstick button works end-to-end
+        emp_panel.run_balance_btn.click()
+        app.processEvents()
+        assert emp_panel.unstick_spawns_btn.isEnabled()
+        emp_panel.unstick_spawns_btn.click()
+        app.processEvents()
+
+        # 4) Auto-Detect Mirror Axis + Mirrored Placement
+        emp_panel.auto_detect_axis_btn.click()
+        app.processEvents()
+        assert win._workspace.vmf_editing.empires.mirror_axis.enabled is True
+        assert win.map_editor._vmf_mirror_axis is not None
+
+        # 5) Async 1-click Minimap & Config Export via background QThread worker
+        assert emp_pres.on_export_minimap_and_config("emp_gui_vmf4", False) is True
+        emp_pres.wait_for_bg()
+        app.processEvents()
+        assert (tmp_path / "materials" / "vgui" / "maps" / "emp_gui_vmf4.vtf").is_file()
+        assert (tmp_path / "resource" / "maps" / "emp_gui_vmf4.txt").is_file()
+        assert (tmp_path / "cfg" / "maps" / "emp_gui_vmf4.cfg").is_file()
+
+        # 6) Trigger a real 2D paint pass with active I/O links, broken target badge & mirror axis
+        prop_obj = next(
+            o for o in win._workspace.scene_controller.vmf_backend.objects.active_objects()
+            if o.classname == "emp_resource_point_prop"
+        )
+        pres.on_object_delete(prop_obj.object_id)
+        app.processEvents()
+        assert win.map_editor._vmf_io_graph is not None
+        assert win.map_editor._vmf_io_graph.broken_count >= 1
+        win.map_editor.resize(640, 480)
+        win.map_editor.grab()
+        app.processEvents()
+    finally:
+        win._vmf_presenter.shutdown()
+        win.close()
+        app.processEvents()

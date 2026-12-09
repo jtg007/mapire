@@ -30,6 +30,7 @@ from core.scene import ProceduralZone, has_displacement_alpha_deltas
 
 from .prop_picker_dialog import PropPickerDialog
 from .tools import EditorTool
+from .vmf_empires_presenter import VmfEmpiresPresenter
 from .vmf_io_worker import VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker
 from .vmf_tools_presenter import VmfToolsPresenter
 from .workspace_coordinator import WorkspaceCoordinator
@@ -93,19 +94,23 @@ class VmfOverlayViewPresenter(QObject):
         self._io_worker: VmfSceneIoWorker | None = None
         self._io_cancel_event: Event | None = None
         self._tools_presenter = VmfToolsPresenter(
-            window,
-            workspace,
-            inspector=vmf_inspector_panel,
-            get_viewport_3d=get_viewport_3d,
+            window, workspace, inspector=vmf_inspector_panel, get_viewport_3d=get_viewport_3d,
             sync_views=lambda refresh_panel: self.sync_views(refresh_panel=refresh_panel),
-            focus_object=self.on_focus_object,
-            focus_position=self.on_focus_position,
-            is_closing=is_closing,
+            focus_object=self.on_focus_object, focus_position=self.on_focus_position, is_closing=is_closing,
+        )
+        self._empires_presenter = VmfEmpiresPresenter(
+            window, workspace, inspector=vmf_inspector_panel, map_editor=map_editor,
+            get_viewport_3d=get_viewport_3d, sync_views=lambda refresh_panel: self.sync_views(refresh_panel=refresh_panel),
+            focus_object=self.on_focus_object, focus_position=self.on_focus_position, is_closing=is_closing,
         )
 
     @property
     def tools_presenter(self) -> VmfToolsPresenter:
         return self._tools_presenter
+
+    @property
+    def empires_presenter(self) -> VmfEmpiresPresenter:
+        return self._empires_presenter
 
     def on_compile_leak_detected(self, lin_path: Path, vbsp_log: str) -> None:
         self._tools_presenter.on_compile_leak_detected(lin_path, vbsp_log)
@@ -149,6 +154,7 @@ class VmfOverlayViewPresenter(QObject):
         p.zone_delete_requested.connect(self.on_zone_deleted)
         p.clear_sculpts_requested.connect(self.on_clear_sculpts)
         self._tools_presenter.connect_signals()
+        self._empires_presenter.connect_signals()
 
         ed = self._map_editor
         ed.vmf_object_selected.connect(self.on_object_selected)
@@ -198,6 +204,7 @@ class VmfOverlayViewPresenter(QObject):
         active_leak = self._workspace.vmf_editing.active_leak_pointfile
         if active_leak is not None:
             vp.set_vmf_leak_pointfile(active_leak)
+        self._empires_presenter.sync_scene_and_overlays(refresh_panel=False)
 
     # ------------------------------------------------------------------ Async I/O Lifecycle & File Dialogs
 
@@ -215,6 +222,7 @@ class VmfOverlayViewPresenter(QObject):
 
     def cancel_active_io(self) -> None:
         self._tools_presenter.cancel_active_bg()
+        self._empires_presenter.cancel_active_bg()
         self._io_job_id += 1
         if self._io_cancel_event is not None:
             self._io_cancel_event.set()
@@ -230,6 +238,7 @@ class VmfOverlayViewPresenter(QObject):
 
     def shutdown(self) -> None:
         self._tools_presenter.shutdown()
+        self._empires_presenter.shutdown()
         self.cancel_active_io()
         if self._io_thread is not None and isinstance(self._io_thread, QThread) and self._io_thread.isRunning():
             self._io_thread.quit()
@@ -372,6 +381,7 @@ class VmfOverlayViewPresenter(QObject):
         if self._get_viewport_3d() is not None:
             self._workspace.session.invalidate_viewport_3d_sync()
             self._sync_viewport_3d_scene()
+        self._empires_presenter.sync_scene_and_overlays(refresh_panel=True)
         self._refresh_window()
         self._window.statusBar().showMessage(loaded.status_message)
 
@@ -448,6 +458,7 @@ class VmfOverlayViewPresenter(QObject):
         self._workspace.vmf_editing.close_scene()
         self._map_editor.set_scene_backend(None)
         self._inspector.set_scene(None, None)
+        self._empires_presenter.sync_scene_and_overlays(refresh_panel=True)
         if self._vmf_tab_widget is not None:
             tab_widget = self._vmf_tab_widget
             self._vmf_tab_widget = None
@@ -510,6 +521,7 @@ class VmfOverlayViewPresenter(QObject):
             self._actions["undo"].setEnabled(self._workspace.can_undo)
             self._actions["redo"].setEnabled(self._workspace.can_redo)
             self._window.setWindowTitle(self._workspace.session.window_title(self._product_name))
+        self._empires_presenter.sync_scene_and_overlays(refresh_panel=refresh_panel)
 
     # ------------------------------------------------------------------ Interactive Overlay Handlers
 

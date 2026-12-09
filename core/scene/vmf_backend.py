@@ -65,6 +65,7 @@ from .overlay import (
 from .procedural_zones import ZoneModelResolver, evaluate_procedural_zone
 from .spatial_index import ObjectSpatialIndex
 from .vmf_displacements import VmfDisplacementEngine, VmfDisplacementPatch
+from .vmf_io_graph import apply_entity_io_overrides
 from .vmf_routes import VmfOverlayRoute
 
 VMF_WAVE1_CAPABILITIES = SceneCapabilities(
@@ -302,23 +303,24 @@ class LayeredObjectStore:
 
 
 def _added_entity_to_scene_object(ent: AddedEntity) -> SceneObject:
-    r = 32.0 if ent.kind in ("spawn", "crate") else (72.0 if ent.kind in ("resource", "prop") else 112.0)
-    short = ent.model.rsplit("/", 1)[-1].replace(".mdl", "") if ent.model else ent.classname
+    cl = ent.classname.strip().lower()
+    fac = "BE" if ("_imp_" in cl or cl.endswith("_imp")) else ("NF" if ("_nf_" in cl or cl.endswith("_nf")) else None)
+    r = 32.0 if ent.kind in ("spawn", "crate", "cubemap") else (72.0 if ent.kind in ("resource", "prop", "decal") else 112.0)
+    bmin, bmax = (-r, -r, 0.0), (r, r, max(72.0, r * 1.6))
+    kvs = dict(ent.keyvalues)
+    bsz = kvs.get("_mapire_brush_size", "").split()
+    if len(bsz) == 3:
+        try:
+            hx, hy, hz = float(bsz[0]) * 0.5, float(bsz[1]) * 0.5, max(16.0, float(bsz[2]))
+            bmin, bmax = (-hx, -hy, 0.0), (hx, hy, hz)
+        except ValueError:
+            pass
+    short = kvs.get("targetname") or (ent.model.rsplit("/", 1)[-1].replace(".mdl", "") if ent.model else ent.classname)
     return SceneObject(
-        object_id=ent.entity_id,
-        kind=ent.kind,
-        classname=ent.classname,
-        origin=ent.origin,
-        angles=ent.angles,
-        bounds_min=(-r, -r, 0.0),
-        bounds_max=(r, r, max(72.0, r * 1.6)),
-        bounds_is_fallback=False,
-        origin_layer="added",
-        model=ent.model or None,
-        kv=tuple(ent.keyvalues),
-        locked=False,
-        hammer_id=None,
-        label=short,
+        object_id=ent.entity_id, kind=ent.kind, classname=ent.classname, origin=ent.origin, angles=ent.angles,
+        bounds_min=bmin, bounds_max=bmax, bounds_is_fallback=False, origin_layer="added", faction=fac,
+        model=ent.model or None, kv=tuple(ent.keyvalues), connections=tuple(ent.connections), locked=False,
+        hammer_id=None, label=short,
     )
 
 
@@ -553,7 +555,11 @@ class VmfOverlaySceneBackend:
         for hid in deleted_hids:
             hidden_base_ids.add(self._base_by_hammer_id[hid].object_id)
 
-        patched_hids = set(moved_by_hid.keys()) | set(kvs_by_hid.keys())
+        io_by_hid: dict[int, list] = {}
+        for iov in doc.entity_io_overrides:
+            if iov.hammer_id in self._base_by_hammer_id and iov.hammer_id not in deleted_hids:
+                io_by_hid.setdefault(iov.hammer_id, []).append(iov)
+        patched_hids = set(moved_by_hid.keys()) | set(kvs_by_hid.keys()) | set(io_by_hid.keys())
         for hid in sorted(patched_hids):
             base_obj = self._base_by_hammer_id[hid]
             hidden_base_ids.add(base_obj.object_id)
@@ -566,14 +572,13 @@ class VmfOverlaySceneBackend:
                 for k, v in kv_patch.items():
                     if k.lower() == "model":
                         new_model = v or None
+            io_ops = io_by_hid.get(hid)
+            new_conns = apply_entity_io_overrides(base_obj.connections, io_ops) if io_ops else base_obj.connections
             overlay_objs.append(
                 replace(
-                    base_obj,
-                    origin=mo if mo is not None else base_obj.origin,
-                    angles=ma if ma is not None else base_obj.angles,
-                    model=new_model,
-                    origin_layer="override",
-                    kv=tuple(new_kv_map.items()),
+                    base_obj, origin=mo if mo is not None else base_obj.origin,
+                    angles=ma if ma is not None else base_obj.angles, model=new_model,
+                    origin_layer="override", kv=tuple(new_kv_map.items()), connections=new_conns,
                 )
             )
 
@@ -1189,29 +1194,20 @@ class VmfOverlaySceneBackend:
         return tuple(created)
 
     def remove_block_volumes_at(
-        self,
-        x: float,
-        y: float,
-        *,
-        radius_hu: float = 0.0,
-        z: float | None = None,
+        self, x: float, y: float, *, radius_hu: float = 0.0, z: float | None = None
     ) -> int:
         """Remove Mapire-created block volumes intersecting ``(x, y)`` (optionally filtered by ``z``)."""
         vols = self.overlay.block_volumes()
         if not vols:
             return 0
         margin = max(0.0, float(radius_hu))
-        hits: list[str] = []
-        for vol in vols:
-            if not vol.contains_xy(x, y, margin_hu=margin):
-                continue
-            if z is not None:
-                zf = float(z)
-                if zf < (vol.bounds_min[2] - 64.0) or zf > (vol.bounds_max[2] + 64.0):
-                    continue
-            hits.append(vol.volume_id)
+        hits = [
+            vol.volume_id
+            for vol in vols
+            if vol.contains_xy(x, y, margin_hu=margin)
+            and (z is None or (vol.bounds_min[2] - 64.0) <= float(z) <= (vol.bounds_max[2] + 64.0))
+        ]
         if not hits and z is not None:
-            # Fallback to XY match so clicking a roof/ground under a tall clip still erases it cleanly.
             hits = [vol.volume_id for vol in vols if vol.contains_xy(x, y, margin_hu=margin)]
         if not hits:
             return 0

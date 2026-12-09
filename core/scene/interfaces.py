@@ -125,6 +125,7 @@ class SceneObject:
     faction: str | None = None  # "BE", "NF", or None
     model: str | None = None
     kv: tuple[tuple[str, str], ...] = ()
+    connections: tuple[tuple[str, str], ...] = ()
     locked: bool = False
     hammer_id: int | None = None
     label: str = ""

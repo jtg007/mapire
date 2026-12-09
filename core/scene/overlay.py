@@ -13,6 +13,7 @@ from typing import Any, Iterable, Literal, Sequence
 from ..block_zones import VmfBlockVolume
 from .interfaces import SceneWarning
 from .vmf_atmosphere import VmfWorldOverrides
+from .vmf_io_graph import EntityIoOverride
 from .vmf_routes import VmfOverlayRoute
 
 OVERLAY_SCHEMA_VERSION = 1
@@ -273,6 +274,7 @@ class VmfOverlayDocument:
     prefab_instances: tuple[dict[str, Any], ...] = ()
     helper_volumes: tuple[dict[str, Any], ...] = ()
     world_overrides: VmfWorldOverrides | None = None
+    entity_io_overrides: tuple[EntityIoOverride, ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -286,6 +288,7 @@ class VmfOverlayDocument:
             and not self.prefab_instances
             and not self.helper_volumes
             and (self.world_overrides is None or self.world_overrides.is_empty)
+            and not self.entity_io_overrides
         )
 
     def deleted_hammer_ids(self) -> frozenset[int]:
@@ -330,10 +333,11 @@ class VmfOverlayDocument:
         return replace(self, entity_overrides=tuple(kept))
 
     def with_entity_delete(self, hammer_id: int) -> "VmfOverlayDocument":
-        """Mark ``hammer_id`` deleted in the overlay (replaces prior move/set_kv on that ID)."""
+        """Mark ``hammer_id`` deleted in the overlay (replaces prior move/set_kv/I/O on that ID)."""
         kept = [ov for ov in self.entity_overrides if ov.hammer_id != hammer_id]
         kept.append(EntityOverride(hammer_id=int(hammer_id), op="delete"))
-        return replace(self, entity_overrides=tuple(kept))
+        kept_io = tuple(ov for ov in self.entity_io_overrides if ov.hammer_id != hammer_id)
+        return replace(self, entity_overrides=tuple(kept), entity_io_overrides=kept_io)
 
     def with_entity_set_kv(self, hammer_id: int, values: dict[str, str]) -> "VmfOverlayDocument":
         """Merge ``values`` into a ``set_kv`` override for ``hammer_id``."""
@@ -380,9 +384,22 @@ class VmfOverlayDocument:
         return replace(self, entity_overrides=tuple(kept))
 
     def without_entity_overrides(self, hammer_id: int) -> "VmfOverlayDocument":
-        """Revert all overlay patches on ``hammer_id`` back to the read-only base VMF."""
+        """Revert all overlay patches (including I/O overrides) on ``hammer_id`` back to the read-only base VMF."""
         kept = tuple(ov for ov in self.entity_overrides if ov.hammer_id != hammer_id)
-        return replace(self, entity_overrides=kept)
+        kept_io = tuple(ov for ov in self.entity_io_overrides if ov.hammer_id != hammer_id)
+        return replace(self, entity_overrides=kept, entity_io_overrides=kept_io)
+
+    def with_entity_io_overrides(self, overrides: Sequence[EntityIoOverride]) -> "VmfOverlayDocument":
+        norm = tuple(overrides)
+        if norm == self.entity_io_overrides:
+            return self
+        return replace(self, entity_io_overrides=norm)
+
+    def without_entity_io_overrides(self, hammer_id: int) -> "VmfOverlayDocument":
+        kept = tuple(ov for ov in self.entity_io_overrides if ov.hammer_id != hammer_id)
+        if len(kept) == len(self.entity_io_overrides):
+            return self
+        return replace(self, entity_io_overrides=kept)
 
     def with_added_entity(self, entity: AddedEntity) -> "VmfOverlayDocument":
         kept = [e for e in self.added_entities if e.entity_id != entity.entity_id]
@@ -501,6 +518,8 @@ class VmfOverlayDocument:
             payload["routes"] = [r.to_dict() for r in self.routes]
         if self.world_overrides is not None and not self.world_overrides.is_empty:
             payload["world_overrides"] = self.world_overrides.to_dict()
+        if self.entity_io_overrides:
+            payload["entity_io_overrides"] = [ov.to_dict() for ov in self.entity_io_overrides]
         return payload
 
     @classmethod
@@ -523,6 +542,11 @@ class VmfOverlayDocument:
         prefabs = tuple(dict(x) for x in data.get("prefab_instances", ()) if isinstance(x, dict))
         helpers = tuple(dict(x) for x in data.get("helper_volumes", ()) if isinstance(x, dict))
         world_ov = VmfWorldOverrides.from_dict(data.get("world_overrides"))
+        io_ovs = tuple(
+            EntityIoOverride.from_dict(item)
+            for item in data.get("entity_io_overrides", ())
+            if isinstance(item, dict)
+        )
         return cls(
             schema_version=ver,
             source_vmf=source_vmf,
@@ -536,6 +560,7 @@ class VmfOverlayDocument:
             prefab_instances=prefabs,
             helper_volumes=helpers,
             world_overrides=world_ov,
+            entity_io_overrides=io_ovs,
         )
 
 

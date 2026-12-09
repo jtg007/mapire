@@ -44,7 +44,12 @@ from .vmf_skybox_patch import VMFSkyboxPatchResult, patch_vmf_skybox_file
 
 if TYPE_CHECKING:
     from .preview_assets import SkyboxCubemap
-    from .vmf_scene import VmfMergeExportReport, VmfPreviewPackage
+    from .vmf_scene import (
+        VmfMergeExportReport,
+        VmfMinimapConfigExportRequest,
+        VmfMinimapConfigExportResult,
+        VmfPreviewPackage,
+    )
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -621,6 +626,15 @@ class VmfSceneIoService:
             game_dir=request.game_dir,
             max_face_px=request.max_face_px,
         )
+
+    def export_minimap_and_config(
+        self,
+        request: VmfMinimapConfigExportRequest,
+    ) -> VmfMinimapConfigExportResult:
+        """Render & atomically export Empires minimap VTF/VMT, overview ``.txt`` & ``.cfg`` off-main-thread."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.export_vmf_minimap_and_config(request)
 
 
 __all__ = [

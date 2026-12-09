@@ -120,6 +120,7 @@ from .sculpt_controller_3d import (
     prune_viewport_selections,
 )
 from .vis_blocker_overlay_3d import VisBlockerOverlayRenderer
+from .vmf_io_overlay_3d import VmfIoOverlayRenderer
 from .vmf_leak_overlay_3d import VmfLeakOverlayRenderer, apply_vmf_atmosphere_to_canvas
 from .vmf_sculpt_tools_3d import (
     VmfSculpt3DSessionController,
@@ -530,6 +531,7 @@ class _GLCanvas3D(QWidget):
         self._pending_skybox_bounds_dirty: bool = False
         self._vis_overlay = VisBlockerOverlayRenderer()
         self._leak_overlay = VmfLeakOverlayRenderer()
+        self._io_overlay = VmfIoOverlayRenderer()
 
         self._prop_instances_by_model: dict[str, list[PropInstance]] = {}
         self._gameplay_instances_by_model: dict[str, list[PropInstance]] = {}
@@ -803,6 +805,7 @@ class _GLCanvas3D(QWidget):
             self._prop_instances_by_model = {}
             self._loaded_sky_key = None
             self._leak_overlay.clear()
+            self._io_overlay.clear()
             empty = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
             for layer in ("scene_mesh", "scene_props", "scene_volumes", "scene_zones"):
                 self._pending_colored[layer] = empty
@@ -1779,6 +1782,7 @@ class _GLCanvas3D(QWidget):
                 self._shadow_map.destroy()
                 self._vis_overlay.destroy()
                 self._leak_overlay.destroy()
+                self._io_overlay.destroy()
                 for buf_attr in (
                     "_terrain_vbo",
                     "_terrain_ibo",
@@ -3220,6 +3224,7 @@ class _GLCanvas3D(QWidget):
             self._vis_overlay.paint(gl, q_mvp, float(self.z_scale))
         if self._scene_backend is not None and not self.in_game_mode and not self._playtest_active:
             self._leak_overlay.paint(gl, q_mvp, float(self.z_scale))
+            self._io_overlay.paint(gl, q_mvp, float(self.z_scale))
 
         self._vao.release()
 
@@ -5485,6 +5490,10 @@ class TerrainViewport3D(QWidget):
 
     def set_vmf_leak_pointfile(self, pointfile) -> None:
         self.canvas._leak_overlay.set_pointfile(pointfile)
+        self.canvas.update()
+
+    def set_vmf_io_overlay(self, graph, mirror_axis, scene_bounds) -> None:
+        self.canvas._io_overlay.set_overlay_data(graph, mirror_axis=mirror_axis, scene_bounds=scene_bounds)
         self.canvas.update()
 
     def set_vmf_skybox_cubemap(self, skybox) -> None:

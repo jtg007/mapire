@@ -3,6 +3,11 @@
 from .asset_bounds import ModelBoundsResolver, ModelBoundsResult, read_mdl_header_bounds
 from .atmosphere_export import VmfAtmosphereExportSummary, apply_world_overrides_to_vmf
 from .audit import audit_vmf_scene
+from .empires_export import (
+    apply_entity_io_overrides_to_vmf,
+    attach_added_entity_brush_if_needed,
+    ensure_added_overlay_sides,
+)
 from .compile_delta import (
     CompileDeltaReport,
     compare_vbsp_results,
@@ -31,6 +36,13 @@ from .leak_pointfile import (
     parse_lin_pointfile_text,
 )
 from .loader import load_vmf_scene
+from .minimap_bridge import (
+    VmfMinimapConfigExportRequest,
+    VmfMinimapConfigExportResult,
+    export_vmf_minimap_and_config,
+    format_vmf_overview_txt,
+    render_vmf_minimap_image,
+)
 from .vmf_preview_assets import (
     VmfAtmosphere,
     VmfMaterialBatch,
@@ -60,11 +72,15 @@ __all__ = [
     "VmfAtmosphereExportSummary",
     "VmfMaterialBatch",
     "VmfMergeExportReport",
+    "VmfMinimapConfigExportRequest",
+    "VmfMinimapConfigExportResult",
     "VmfPreviewPackage",
     "VmfRoundtripDiff",
     "VmfStructureSummary",
     "VmfWaterGeometry",
+    "apply_entity_io_overrides_to_vmf",
     "apply_world_overrides_to_vmf",
+    "attach_added_entity_brush_if_needed",
     "audit_vmf_scene",
     "build_empires_placeable_catalog",
     "build_vmf_preview_package",
@@ -73,16 +89,20 @@ __all__ = [
     "compare_vmf_structure",
     "default_mapire_export_path",
     "discover_leak_pointfile",
+    "ensure_added_overlay_sides",
+    "export_vmf_minimap_and_config",
     "export_vmf_readonly_roundtrip",
     "export_vmf_with_overlay",
     "extract_vbsp_leak_entity_hint",
     "find_empires_fgd",
+    "format_vmf_overview_txt",
     "load_lin_pointfile",
     "load_vmf_scene",
     "load_vmf_skybox_cubemap",
     "parse_lin_pointfile_text",
     "parse_vmf_file",
     "read_mdl_header_bounds",
+    "render_vmf_minimap_image",
     "resolve_empires_zone_models",
     "run_vbsp_delta_against_baseline",
     "run_vbsp_delta_check",

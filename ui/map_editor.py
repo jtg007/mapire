@@ -90,6 +90,7 @@ from .artillery_range_tool import ArtilleryRangeState, draw_artillery_range_2d
 from .building_visualizer_tool import BuildingVisualizerState, draw_building_visualizer_2d
 from .prop_picker_dialog import PropPickerDialog
 from .structure_tool import draw_structures_2d
+from .vmf_io_overlay_2d import draw_vmf_io_links_2d, draw_vmf_mirror_axis_2d
 from .vmf_selection_2d import (
     draw_vmf_selection_highlights_2d,
     finish_vmf_marquee_2d,
@@ -353,6 +354,8 @@ class MapEditor(QWidget):
         self._vmf_zone_drawing: bool = False
         self._vmf_zone_draft_points: list[tuple[float, float]] = []
         self._vmf_edit_2d = VmfOverlayEdit2DController()
+        self._vmf_io_graph = None
+        self._vmf_mirror_axis = None
         self._walkability_brush_points: list[Point2D] | None = None
         self._walkability_brush_blocked: bool = True
         self._route_drawing = False
@@ -2669,7 +2672,9 @@ class MapEditor(QWidget):
                 painter.setPen(QPen(QColor("#f1f4f6"), 1))
                 painter.drawText(QPointF(tx, pt.y + 4.0), label)
 
-        # ---- 4) Hover, marquee & selection highlights (unclipped) ----
+        # ---- 4) Entity I/O links, mirror symmetry axis & selection highlights (unclipped) ----
+        draw_vmf_mirror_axis_2d(painter, self.transform, self._vmf_mirror_axis, backend.surface.bounds)
+        draw_vmf_io_links_2d(painter, self.transform, self._vmf_io_graph)
         draw_vmf_selection_highlights_2d(
             painter, self.transform, self.width(),
             primary_obj=sel_obj, selected_objs=sel_objs,
@@ -5381,6 +5386,11 @@ class MapEditor(QWidget):
 
     def set_vmf_selected_zone(self, volume_id: str | None) -> None:
         self._vmf_edit_2d.set_selected_zone(volume_id)
+        self.update()
+
+    def set_vmf_io_overlay(self, graph, mirror_axis) -> None:
+        self._vmf_io_graph = graph
+        self._vmf_mirror_axis = mirror_axis
         self.update()
 
     def set_vmf_selected_route(self, route_id: str | None) -> None:
