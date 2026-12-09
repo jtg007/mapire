@@ -120,6 +120,10 @@ class VmfInspectorPanel(QWidget):
     jump_leak_void_requested = Signal()
     clear_leak_requested = Signal()
 
+    # Materials, Displacement Lightmaps, VIS Helpers & Auto-Cubemaps (VMF 5)
+    material_swap_requested = Signal()
+    vis_lightmap_tools_requested = Signal()
+
     def __init__(
         self,
         parent: QWidget | None = None,
@@ -211,6 +215,23 @@ class VmfInspectorPanel(QWidget):
         diag_row.addWidget(self.audit_btn, 1)
         diag_row.addWidget(self.load_leak_btn, 1)
         header_layout.addLayout(diag_row)
+
+        opt_row = QHBoxLayout()
+        opt_row.setContentsMargins(0, 0, 0, 0)
+        opt_row.setSpacing(6)
+        self.material_swap_btn = QPushButton("Materials && Swap…", header_box)
+        self.material_swap_btn.setToolTip(
+            "Inventory VMF materials (MISSING check), Find & Replace globally or per-3D face, and live preview."
+        )
+        self.material_swap_btn.clicked.connect(self.material_swap_requested.emit)
+        self.vis_lightmap_btn = QPushButton("Lightmaps && VIS…", header_box)
+        self.vis_lightmap_btn.setToolTip(
+            "Optimize displacement lightmapscale (16/32/64 + 126-luxel guard), VIS helper volumes & Auto-env_cubemaps."
+        )
+        self.vis_lightmap_btn.clicked.connect(self.vis_lightmap_tools_requested.emit)
+        opt_row.addWidget(self.material_swap_btn, 1)
+        opt_row.addWidget(self.vis_lightmap_btn, 1)
+        header_layout.addLayout(opt_row)
 
         self.leak_bar = QWidget(header_box)
         leak_layout = QVBoxLayout(self.leak_bar)
@@ -786,6 +807,8 @@ class VmfInspectorPanel(QWidget):
                 self.clear_sculpts_btn,
                 self.audit_btn,
                 self.load_leak_btn,
+                self.material_swap_btn,
+                self.vis_lightmap_btn,
                 self.place_mode_btn,
                 self.browse_3d_models_btn,
                 self.auto_slope_apply_btn,
@@ -803,6 +826,8 @@ class VmfInspectorPanel(QWidget):
             self.close_btn,
             self.audit_btn,
             self.load_leak_btn,
+            self.material_swap_btn,
+            self.vis_lightmap_btn,
             self.place_mode_btn,
             self.browse_3d_models_btn,
             self.draw_zone_btn,
@@ -821,11 +846,19 @@ class VmfInspectorPanel(QWidget):
         dirty_mark = " *" if backend.history.is_dirty else ""
         powers_str = ", ".join(f"P{p}:{cnt}" for p, cnt in st.displacement_powers) or "none"
         routes_txt = f" · <b>{len(ov.routes)}</b> routes" if ov.routes else ""
+        opt_parts: list[str] = []
+        if ov.face_material_overrides:
+            opt_parts.append(f"<b>{len(ov.face_material_overrides)}</b> mat swaps")
+        if ov.face_lightmap_overrides:
+            opt_parts.append(f"<b>{len(ov.face_lightmap_overrides)}</b> lm overrides")
+        if ov.vis_helper_volumes:
+            opt_parts.append(f"<b>{len(ov.vis_helper_volumes)}</b> VIS helpers")
+        opt_txt = f" · {' · '.join(opt_parts)}" if opt_parts else ""
         self.summary_label.setText(
             f"<b>{base.scene_name}{dirty_mark}</b> (SHA-256: <code>{base.source_vmf_sha256[:12]}…</code>)<br>"
             f"Overlay: <b>{len(ov.entity_overrides)}</b> overrides · <b>{len(ov.added_entities)}</b> added · "
             f"<b>{len(ov.procedural_zones)}</b> zones ({proc_cnt} proc props) · "
-            f"<b>{disp_ed_cnt}</b> sculpted disps{routes_txt}<br>"
+            f"<b>{disp_ed_cnt}</b> sculpted disps{routes_txt}{opt_txt}<br>"
             f"Bounds: X [{b.min_x:.0f}, {b.max_x:.0f}], Y [{b.min_y:.0f}, {b.max_y:.0f}], Z [{b.min_z:.0f}, {b.max_z:.0f}] HU<br>"
             f"Brushes: {st.world_brushes}W/{st.detail_brushes}D · Disps: {st.displacements} ({powers_str}) · "
             f"Tris: {st.triangles:,} · Load: {st.load_time_ms:.0f} ms"

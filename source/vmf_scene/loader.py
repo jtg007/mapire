@@ -908,24 +908,19 @@ def load_vmf_scene(
                 else:
                     n_out_vec = np.array([0.0, 0.0, 1.0], dtype=np.float64)
                 _append_mesh_chunk(
-                    d_verts,
-                    d_tris,
-                    TriangleMeshData.KIND_DISPLACEMENT,
-                    side_id_val,
+                    d_verts, d_tris, TriangleMeshData.KIND_DISPLACEMENT, side_id_val,
                     _material_display_rgb(side.mat, TriangleMeshData.KIND_DISPLACEMENT),
-                    normals=d_norms,
-                    uvs=d_uvs,
-                    alphas=d_alphas,
-                    material=side.mat,
+                    normals=d_norms, uvs=d_uvs, alphas=d_alphas, material=side.mat,
                 )
                 disp_patches.append(
                     VmfDisplacementPatch(
-                        side_id=side_id_val,
-                        size=int(side.disp_size),
-                        power=int(side.disp_power),
+                        side_id=side_id_val, size=int(side.disp_size), power=int(side.disp_power),
                         vertex_start=patch_vstart,
                         base_normal=(float(n_out_vec[0]), float(n_out_vec[1]), float(n_out_vec[2])),
                         material_name=side.mat.strip().replace("\\", "/").lower(),
+                        lightmapscale=max(4, int(getattr(side, "lightmap", 16) or 16)),
+                        uaxis_vec=(float(side.uaxis.x), float(side.uaxis.y), float(side.uaxis.z)),
+                        vaxis_vec=(float(side.vaxis.x), float(side.vaxis.y), float(side.vaxis.z)),
                     )
                 )
             continue

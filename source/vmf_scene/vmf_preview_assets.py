@@ -424,6 +424,8 @@ def build_vmf_preview_package(
     *,
     game_dir: str | Path | None = None,
     max_texture_px: int = 512,
+    reuse_skybox: SkyboxCubemap | None = None,
+    reuse_model_library: ScopedModelLibrary | GameModelLibrary | None = None,
 ) -> VmfPreviewPackage | None:
     """Compile a static true-to-game GPU preview package for a loaded ``VmfOverlaySceneBackend``."""
     if not isinstance(backend, VmfOverlaySceneBackend):
@@ -442,7 +444,7 @@ def build_vmf_preview_package(
     try:
         ov = backend.overlay.world_overrides
         eff_skyname = (ov.skyname if ov is not None and ov.skyname else None) or base.skyname
-        skybox = _load_vmf_skybox(reader, eff_skyname, max_face_px=max_texture_px)
+        skybox = reuse_skybox if reuse_skybox is not None else _load_vmf_skybox(reader, eff_skyname, max_face_px=max_texture_px)
         atmosphere = _build_atmosphere(backend, skybox)
         if ov is not None and not ov.is_empty:
             resolved_atm = resolve_vmf_atmosphere(backend)
@@ -666,7 +668,7 @@ def build_vmf_preview_package(
                 )
 
         # 3) Real StudioMDL 3D props / buildings / commanders / crates via 3-tier ScopedModelLibrary
-        scoped_lib = build_vmf_model_library(backend, game_dir=gd)
+        scoped_lib = reuse_model_library if reuse_model_library is not None else build_vmf_model_library(backend, game_dir=gd)
         prop_groups, fallback_objs, resolved_props = build_vmf_prop_overlay(
             backend, game_dir=gd, model_library=scoped_lib
         )
@@ -863,6 +865,23 @@ def load_vmf_skybox_cubemap(
         reader.close()
 
 
+def refresh_vmf_preview_materials(
+    backend: SceneBackend,
+    existing_package: VmfPreviewPackage | None,
+    *,
+    game_dir: str | Path | None = None,
+    max_texture_px: int = 512,
+) -> VmfPreviewPackage | None:
+    """Rebuild material batches after ``face_material_overrides`` while reusing skybox & model library."""
+    return build_vmf_preview_package(
+        backend,
+        game_dir=game_dir,
+        max_texture_px=max_texture_px,
+        reuse_skybox=existing_package.skybox if existing_package is not None else None,
+        reuse_model_library=existing_package.model_library if existing_package is not None else None,
+    )
+
+
 __all__ = [
     "VmfAtmosphere",
     "VmfMaterialBatch",
@@ -872,4 +891,5 @@ __all__ = [
     "build_vmf_preview_package",
     "build_vmf_prop_overlay",
     "load_vmf_skybox_cubemap",
+    "refresh_vmf_preview_materials",
 ]

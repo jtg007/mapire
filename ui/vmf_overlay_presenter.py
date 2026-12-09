@@ -32,6 +32,7 @@ from .prop_picker_dialog import PropPickerDialog
 from .tools import EditorTool
 from .vmf_empires_presenter import VmfEmpiresPresenter
 from .vmf_io_worker import VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker
+from .vmf_optimization_presenter import VmfOptimizationPresenter
 from .vmf_tools_presenter import VmfToolsPresenter
 from .workspace_coordinator import WorkspaceCoordinator
 from .workspace_io_snapshots import (
@@ -103,6 +104,11 @@ class VmfOverlayViewPresenter(QObject):
             get_viewport_3d=get_viewport_3d, sync_views=lambda refresh_panel: self.sync_views(refresh_panel=refresh_panel),
             focus_object=self.on_focus_object, focus_position=self.on_focus_position, is_closing=is_closing,
         )
+        self._opt_presenter = VmfOptimizationPresenter(
+            window, workspace, inspector=vmf_inspector_panel, map_editor=map_editor,
+            get_viewport_3d=get_viewport_3d, sync_views=lambda refresh_panel: self.sync_views(refresh_panel=refresh_panel),
+            focus_position=self.on_focus_position, is_closing=is_closing,
+        )
 
     @property
     def tools_presenter(self) -> VmfToolsPresenter:
@@ -111,6 +117,10 @@ class VmfOverlayViewPresenter(QObject):
     @property
     def empires_presenter(self) -> VmfEmpiresPresenter:
         return self._empires_presenter
+
+    @property
+    def optimization_presenter(self) -> VmfOptimizationPresenter:
+        return self._opt_presenter
 
     def on_compile_leak_detected(self, lin_path: Path, vbsp_log: str) -> None:
         self._tools_presenter.on_compile_leak_detected(lin_path, vbsp_log)
@@ -155,6 +165,7 @@ class VmfOverlayViewPresenter(QObject):
         p.clear_sculpts_requested.connect(self.on_clear_sculpts)
         self._tools_presenter.connect_signals()
         self._empires_presenter.connect_signals()
+        self._opt_presenter.connect_signals()
 
         ed = self._map_editor
         ed.vmf_object_selected.connect(self.on_object_selected)
@@ -201,6 +212,7 @@ class VmfOverlayViewPresenter(QObject):
         vp.vmf_block_zone_erase_requested.connect(self.on_block_zone_erase)
         vp.vmf_clear_block_zones_requested.connect(self.on_clear_block_zones)
         self._tools_presenter.connect_vmf3_viewport_3d(vp)
+        self._opt_presenter.connect_viewport_3d(vp)
         active_leak = self._workspace.vmf_editing.active_leak_pointfile
         if active_leak is not None:
             vp.set_vmf_leak_pointfile(active_leak)
@@ -223,6 +235,7 @@ class VmfOverlayViewPresenter(QObject):
     def cancel_active_io(self) -> None:
         self._tools_presenter.cancel_active_bg()
         self._empires_presenter.cancel_active_bg()
+        self._opt_presenter.cancel_active_bg()
         self._io_job_id += 1
         if self._io_cancel_event is not None:
             self._io_cancel_event.set()
@@ -239,6 +252,7 @@ class VmfOverlayViewPresenter(QObject):
     def shutdown(self) -> None:
         self._tools_presenter.shutdown()
         self._empires_presenter.shutdown()
+        self._opt_presenter.shutdown()
         self.cancel_active_io()
         if self._io_thread is not None and isinstance(self._io_thread, QThread) and self._io_thread.isRunning():
             self._io_thread.quit()
@@ -459,6 +473,7 @@ class VmfOverlayViewPresenter(QObject):
         self._map_editor.set_scene_backend(None)
         self._inspector.set_scene(None, None)
         self._empires_presenter.sync_scene_and_overlays(refresh_panel=True)
+        self._opt_presenter.sync_scene_and_overlays(refresh_dialog=True)
         if self._vmf_tab_widget is not None:
             tab_widget = self._vmf_tab_widget
             self._vmf_tab_widget = None
@@ -494,34 +509,24 @@ class VmfOverlayViewPresenter(QObject):
         vp3d = self._get_viewport_3d()
         if vp3d is not None:
             vp3d.set_scene_backend(
-                backend,
-                sc.enabled_inspection_layers,
-                reset_camera=False,
-                selected_object_id=sel_id,
-                selected_object_ids=sel_ids,
+                backend, sc.enabled_inspection_layers, reset_camera=False,
+                selected_object_id=sel_id, selected_object_ids=sel_ids,
                 preview_package=self._workspace.session.vmf_preview_package,
             )
         if refresh_panel:
-            self._map_editor.tool_options_bar.clear_sculpts_button.setEnabled(
-                bool(backend.overlay.displacement_deltas)
-            )
-            self._map_editor.tool_options_bar.clear_paint_button.setEnabled(
-                has_displacement_alpha_deltas(backend.overlay)
-            )
-            self._map_editor.tool_options_bar.clear_walkability_button.setEnabled(
-                bool(backend.overlay.block_volumes())
-            )
+            bar = self._map_editor.tool_options_bar
+            bar.clear_sculpts_button.setEnabled(bool(backend.overlay.displacement_deltas))
+            bar.clear_paint_button.setEnabled(has_displacement_alpha_deltas(backend.overlay))
+            bar.clear_walkability_button.setEnabled(bool(backend.overlay.block_volumes()))
             self._inspector.set_scene(
-                backend,
-                sc.analysis_report,
-                selected_object=sc.selected_object,
-                selected_objects=sc.selected_objects,
-                entity_catalog=sc.entity_catalog,
+                backend, sc.analysis_report, selected_object=sc.selected_object,
+                selected_objects=sc.selected_objects, entity_catalog=sc.entity_catalog,
             )
             self._actions["undo"].setEnabled(self._workspace.can_undo)
             self._actions["redo"].setEnabled(self._workspace.can_redo)
             self._window.setWindowTitle(self._workspace.session.window_title(self._product_name))
         self._empires_presenter.sync_scene_and_overlays(refresh_panel=refresh_panel)
+        self._opt_presenter.sync_scene_and_overlays(refresh_dialog=refresh_panel)
 
     # ------------------------------------------------------------------ Interactive Overlay Handlers
 
@@ -816,16 +821,8 @@ class VmfOverlayViewPresenter(QObject):
         zteam = bar.walkability_zone_team
         zdmg = bar.walkability_zone_damage
         vol = self._workspace.vmf_editing.add_block_volume_box(
-            x0,
-            y0,
-            x1,
-            y1,
-            ref_z=rz,
-            full_height=bool(full_height),
-            zone_kind=zkind,
-            team=zteam,
-            damage=zdmg,
-            nav_tags=bar.walkability_nav_tags,
+            x0, y0, x1, y1, ref_z=rz, full_height=bool(full_height),
+            zone_kind=zkind, team=zteam, damage=zdmg, nav_tags=bar.walkability_nav_tags,
         )
         if vol is None:
             return
@@ -849,13 +846,8 @@ class VmfOverlayViewPresenter(QObject):
         zteam = bar.walkability_zone_team
         zdmg = bar.walkability_zone_damage
         vol = self._workspace.vmf_editing.add_block_volume_polygon(
-            pts,
-            ref_z=rz,
-            full_height=bool(full_height),
-            zone_kind=zkind,
-            team=zteam,
-            damage=zdmg,
-            nav_tags=bar.walkability_nav_tags,
+            pts, ref_z=rz, full_height=bool(full_height),
+            zone_kind=zkind, team=zteam, damage=zdmg, nav_tags=bar.walkability_nav_tags,
         )
         if vol is None:
             return

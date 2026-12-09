@@ -36,12 +36,25 @@ from .leak_pointfile import (
     parse_lin_pointfile_text,
 )
 from .loader import load_vmf_scene
+from .material_export import (
+    FaceLightmapExportSummary,
+    FaceMaterialExportSummary,
+    apply_face_lightmap_overrides_to_vmf,
+    apply_face_material_overrides_to_vmf,
+    collect_vmf_material_inventory,
+)
 from .minimap_bridge import (
     VmfMinimapConfigExportRequest,
     VmfMinimapConfigExportResult,
     export_vmf_minimap_and_config,
     format_vmf_overview_txt,
     render_vmf_minimap_image,
+)
+from .vis_helpers_export import (
+    VISGROUP_MAPIRE_VIS_HELPERS,
+    VmfVisHelpersExportSummary,
+    export_vis_helper_volumes_to_vmf,
+    plan_vmf_auto_cubemaps,
 )
 from .vmf_preview_assets import (
     VmfAtmosphere,
@@ -51,6 +64,7 @@ from .vmf_preview_assets import (
     build_vmf_preview_package,
     build_vmf_prop_overlay,
     load_vmf_skybox_cubemap,
+    refresh_vmf_preview_materials,
 )
 from .zone_catalog import (
     PlaceableCatalogEntry,
@@ -68,6 +82,9 @@ __all__ = [
     "VISGROUP_MAPIRE_BLOCK_ZONES",
     "VISGROUP_MAPIRE_EDITS",
     "VISGROUP_MAPIRE_PROCEDURAL",
+    "VISGROUP_MAPIRE_VIS_HELPERS",
+    "FaceLightmapExportSummary",
+    "FaceMaterialExportSummary",
     "VmfAtmosphere",
     "VmfAtmosphereExportSummary",
     "VmfMaterialBatch",
@@ -77,19 +94,24 @@ __all__ = [
     "VmfPreviewPackage",
     "VmfRoundtripDiff",
     "VmfStructureSummary",
+    "VmfVisHelpersExportSummary",
     "VmfWaterGeometry",
     "apply_entity_io_overrides_to_vmf",
+    "apply_face_lightmap_overrides_to_vmf",
+    "apply_face_material_overrides_to_vmf",
     "apply_world_overrides_to_vmf",
     "attach_added_entity_brush_if_needed",
     "audit_vmf_scene",
     "build_empires_placeable_catalog",
     "build_vmf_preview_package",
     "build_vmf_prop_overlay",
+    "collect_vmf_material_inventory",
     "compare_vbsp_results",
     "compare_vmf_structure",
     "default_mapire_export_path",
     "discover_leak_pointfile",
     "ensure_added_overlay_sides",
+    "export_vis_helper_volumes_to_vmf",
     "export_vmf_minimap_and_config",
     "export_vmf_readonly_roundtrip",
     "export_vmf_with_overlay",
@@ -101,7 +123,9 @@ __all__ = [
     "load_vmf_skybox_cubemap",
     "parse_lin_pointfile_text",
     "parse_vmf_file",
+    "plan_vmf_auto_cubemaps",
     "read_mdl_header_bounds",
+    "refresh_vmf_preview_materials",
     "render_vmf_minimap_image",
     "resolve_empires_zone_models",
     "run_vbsp_delta_against_baseline",

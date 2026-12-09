@@ -38,11 +38,19 @@ from .empires_export import (
     attach_added_entity_brush_if_needed,
     ensure_added_overlay_sides,
 )
+from .material_export import (
+    apply_face_lightmap_overrides_to_vmf,
+    apply_face_material_overrides_to_vmf,
+)
 from .srctools_adapter import (
     apply_displacement_deltas_to_side,
     export_vmf_text,
     find_or_create_visgroup,
     index_displacement_sides,
+)
+from .vis_helpers_export import (
+    VISGROUP_MAPIRE_VIS_HELPERS,
+    export_vis_helper_volumes_to_vmf,
 )
 
 VISGROUP_MAPIRE_EDITS = "mapire_edits"
@@ -80,6 +88,9 @@ class VmfMergeExportReport:
     block_volumes_added_count: int = 0
     atmosphere_changes_count: int = 0
     io_edited_count: int = 0
+    faces_material_edited_count: int = 0
+    faces_lightmap_edited_count: int = 0
+    vis_helpers_added_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -300,6 +311,9 @@ def export_vmf_with_overlay(
     block_volumes_added_count = 0
     atmosphere_changes_count = 0
     io_edited_count = 0
+    faces_material_edited_count = 0
+    faces_lightmap_edited_count = 0
+    vis_helpers_added_count = 0
     skipped_orphans: list[int] = []
     visgroups_written: list[str] = []
 
@@ -691,9 +705,30 @@ def export_vmf_with_overlay(
             )
             atmosphere_changes_count = atm_summary.changed_count
 
+        # 8) Apply non-destructive face material & displacement lightmapscale overrides (VMF 5a/5b)
+        if overlay.face_material_overrides:
+            mat_summary = apply_face_material_overrides_to_vmf(vmf, overlay.face_material_overrides)
+            faces_material_edited_count = mat_summary.total_faces_changed
+        if overlay.face_lightmap_overrides:
+            lm_summary = apply_face_lightmap_overrides_to_vmf(vmf, overlay.face_lightmap_overrides)
+            faces_lightmap_edited_count = lm_summary.sides_changed
+
+        # 9) Emit non-destructive VIS-helper volumes (toolsnodraw blockers, toolshint planes, func_viscluster)
+        vis_helper_summary = export_vis_helper_volumes_to_vmf(vmf, overlay.vis_helper_volumes)
+        vis_helpers_added_count = vis_helper_summary.total_volumes_added
+        if vis_helper_summary.visgroup_name is not None:
+            visgroups_written.append(vis_helper_summary.visgroup_name)
+
+        merged_world_vgs: dict[int, list[int]] = {}
+        if vg_blocks is not None and added_block_solid_ids:
+            for sid in sorted(added_block_solid_ids):
+                merged_world_vgs.setdefault(sid, []).append(int(vg_blocks.id))
+        if vis_helper_summary.visgroup_id is not None and vis_helper_summary.world_solid_ids:
+            for sid in vis_helper_summary.world_solid_ids:
+                merged_world_vgs.setdefault(int(sid), []).append(int(vis_helper_summary.visgroup_id))
         world_solid_visgroups = (
-            {sid: (int(vg_blocks.id),) for sid in sorted(added_block_solid_ids)}
-            if vg_blocks is not None and added_block_solid_ids
+            {sid: tuple(vgs) for sid, vgs in sorted(merged_world_vgs.items())}
+            if merged_world_vgs
             else None
         )
         exported_text = export_vmf_text(
@@ -717,6 +752,9 @@ def export_vmf_with_overlay(
         block_volumes_added_count=block_volumes_added_count,
         atmosphere_changes_count=atmosphere_changes_count,
         io_edited_count=io_edited_count,
+        faces_material_edited_count=faces_material_edited_count,
+        faces_lightmap_edited_count=faces_lightmap_edited_count,
+        vis_helpers_added_count=vis_helpers_added_count,
     )
 
 
@@ -724,6 +762,7 @@ __all__ = [
     "VISGROUP_MAPIRE_BLOCK_ZONES",
     "VISGROUP_MAPIRE_EDITS",
     "VISGROUP_MAPIRE_PROCEDURAL",
+    "VISGROUP_MAPIRE_VIS_HELPERS",
     "VmfMergeExportReport",
     "VmfRoundtripDiff",
     "VmfStructureSummary",

@@ -22,7 +22,9 @@ from core.scene import (
     PlaceableCatalogEntry,
     SceneObject,
     VmfAuditReport,
+    VmfAutoCubemapPlan,
     VmfLeakPointfile,
+    VmfMaterialInventory,
     VmfOverlayDocument,
     VmfOverlaySceneBackend,
     default_entity_metadata_catalog,
@@ -276,6 +278,49 @@ class VmfSkyboxReloadRequest:
         object.__setattr__(self, "max_face_px", max(32, int(self.max_face_px)))
 
 
+@dataclass(frozen=True)
+class VmfMaterialInventoryRequest:
+    """Immutable request to collect VMF material inventory & ``MaterialCatalog`` status off-main-thread."""
+
+    backend: VmfOverlaySceneBackend
+    game_dir: Path | None = None
+    bsp_path: Path | None = None
+    include_catalog_candidates: bool = True
+
+    def __post_init__(self) -> None:
+        if self.game_dir is not None:
+            object.__setattr__(self, "game_dir", Path(self.game_dir))
+        if self.bsp_path is not None:
+            object.__setattr__(self, "bsp_path", Path(self.bsp_path))
+
+
+@dataclass(frozen=True)
+class VmfPreviewMaterialRefreshRequest:
+    """Immutable request to rebuild VMF preview material batches after ``face_material_overrides``."""
+
+    backend: VmfOverlaySceneBackend
+    existing_package: VmfPreviewPackage | None = None
+    game_dir: Path | None = None
+    max_texture_px: int = 512
+
+    def __post_init__(self) -> None:
+        if self.game_dir is not None:
+            object.__setattr__(self, "game_dir", Path(self.game_dir))
+        object.__setattr__(self, "max_texture_px", max(32, int(self.max_texture_px)))
+
+
+@dataclass(frozen=True)
+class VmfAutoCubemapPlanRequest:
+    """Immutable request to plan VMF Auto-``env_cubemap`` placements via ``source.cubemaps`` + BVH."""
+
+    backend: VmfOverlaySceneBackend
+    height_offset_hu: float = 96.0
+    cubemap_size: int = 0
+    min_spacing_hu: float | None = None
+    max_cubemaps: int | None = None
+    avoid_existing_cubemaps: bool = True
+
+
 def format_sidecar_reconciliation_status(
     sidecar_path: Path,
     reconciliation: OverlayReconciliation,
@@ -294,12 +339,20 @@ def format_sidecar_reconciliation_status(
 def format_vmf_export_status(report: VmfMergeExportReport) -> str:
     """Format a user-visible summary string for a non-destructive VMF export."""
 
+    extras: list[str] = []
+    if getattr(report, "faces_material_edited_count", 0):
+        extras.append(f"mat faces {report.faces_material_edited_count}")
+    if getattr(report, "faces_lightmap_edited_count", 0):
+        extras.append(f"lm disps {report.faces_lightmap_edited_count}")
+    if getattr(report, "vis_helpers_added_count", 0):
+        extras.append(f"vis helpers {report.vis_helpers_added_count}")
+    tail = f", {', '.join(extras)}" if extras else ""
     return (
         f"Exported VMF to {report.output_path} "
         f"(moved {report.moved_count}, kv {report.kv_edited_count}, deleted {report.deleted_count}, "
         f"added {report.added_count}, procedural {report.procedural_count}, "
         f"sculpted disps {report.displacements_edited_count}, "
-        f"block clips {report.block_volumes_added_count})"
+        f"block clips {report.block_volumes_added_count}{tail})"
     )
 
 
@@ -636,11 +689,66 @@ class VmfSceneIoService:
         vmf_scene = _import_vmf_scene_module()
         return vmf_scene.export_vmf_minimap_and_config(request)
 
+    def collect_material_inventory(
+        self,
+        request: VmfMaterialInventoryRequest,
+    ) -> VmfMaterialInventory:
+        """Collect all referenced VMF face materials & ``MaterialCatalog`` status off-main-thread."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.collect_vmf_material_inventory(
+            request.backend,
+            game_dir=request.game_dir,
+            bsp_path=request.bsp_path,
+            include_catalog_candidates=request.include_catalog_candidates,
+        )
+
+    def refresh_preview_materials(
+        self,
+        request: VmfPreviewMaterialRefreshRequest,
+    ) -> VmfPreviewBuildResult:
+        """Rebuild VMF preview material batches after ``face_material_overrides`` off-main-thread."""
+
+        vmf_scene = _import_vmf_scene_module()
+        try:
+            pkg = vmf_scene.refresh_vmf_preview_materials(
+                request.backend,
+                request.existing_package,
+                game_dir=request.game_dir,
+                max_texture_px=request.max_texture_px,
+            )
+            return VmfPreviewBuildResult(preview_package=pkg, error_message=None)
+        except Exception as exc:
+            _LOGGER.warning("Failed to refresh VMF preview material batches: %s", exc)
+            return VmfPreviewBuildResult(
+                preview_package=request.existing_package,
+                error_message=f"{type(exc).__name__}: {exc}",
+            )
+
+    def plan_auto_cubemaps(
+        self,
+        request: VmfAutoCubemapPlanRequest,
+    ) -> VmfAutoCubemapPlan:
+        """Plan deterministic Auto-``env_cubemap`` placements for a VMF scene via ``source.cubemaps``."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.plan_vmf_auto_cubemaps(
+            request.backend,
+            height_offset_hu=request.height_offset_hu,
+            cubemap_size=request.cubemap_size,
+            min_spacing_hu=request.min_spacing_hu,
+            max_cubemaps=request.max_cubemaps,
+            avoid_existing_cubemaps=request.avoid_existing_cubemaps,
+        )
+
 
 __all__ = [
+    "VmfAutoCubemapPlanRequest",
     "VmfLeakLoadRequest",
+    "VmfMaterialInventoryRequest",
     "VmfPreviewBuildRequest",
     "VmfPreviewBuildResult",
+    "VmfPreviewMaterialRefreshRequest",
     "VmfSceneAuditRequest",
     "VmfSceneExportRequest",
     "VmfSceneExportResult",

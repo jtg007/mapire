@@ -90,7 +90,7 @@ from .artillery_range_tool import ArtilleryRangeState, draw_artillery_range_2d
 from .building_visualizer_tool import BuildingVisualizerState, draw_building_visualizer_2d
 from .prop_picker_dialog import PropPickerDialog
 from .structure_tool import draw_structures_2d
-from .vmf_io_overlay_2d import draw_vmf_io_links_2d, draw_vmf_mirror_axis_2d
+from .vmf_io_overlay_2d import draw_vmf_io_links_2d, draw_vmf_mirror_axis_2d, draw_vmf_vis_helpers_2d
 from .vmf_selection_2d import (
     draw_vmf_selection_highlights_2d,
     finish_vmf_marquee_2d,
@@ -356,6 +356,8 @@ class MapEditor(QWidget):
         self._vmf_edit_2d = VmfOverlayEdit2DController()
         self._vmf_io_graph = None
         self._vmf_mirror_axis = None
+        self._vmf_vis_helpers = ()
+        self._vmf_vis_helpers_visible = True
         self._walkability_brush_points: list[Point2D] | None = None
         self._walkability_brush_blocked: bool = True
         self._route_drawing = False
@@ -1973,12 +1975,7 @@ class MapEditor(QWidget):
             self.tool_options_bar.clear_sculpts_button.setEnabled(bool(ov and ov.displacement_deltas))
             self.tool_options_bar.clear_walkability_button.setEnabled(bool(ov and ov.block_volumes()))
             b = backend.surface.bounds
-            self.transform.set_map_dimensions(
-                b.width_hu,
-                b.height_hu,
-                center_x_hu=b.center_x,
-                center_y_hu=b.center_y,
-            )
+            self.transform.set_map_dimensions(b.width_hu, b.height_hu, center_x_hu=b.center_x, center_y_hu=b.center_y)
             self.transform.fit_map()
             self.view_mode = VIEW_TERRAIN
             self.view_switch.set_view(self.view_mode, True)
@@ -2672,7 +2669,8 @@ class MapEditor(QWidget):
                 painter.setPen(QPen(QColor("#f1f4f6"), 1))
                 painter.drawText(QPointF(tx, pt.y + 4.0), label)
 
-        # ---- 4) Entity I/O links, mirror symmetry axis & selection highlights (unclipped) ----
+        # ---- 4) VIS helpers, Entity I/O links, mirror symmetry axis & selection highlights ----
+        draw_vmf_vis_helpers_2d(painter, self.transform, self._vmf_vis_helpers, visible=self._vmf_vis_helpers_visible)
         draw_vmf_mirror_axis_2d(painter, self.transform, self._vmf_mirror_axis, backend.surface.bounds)
         draw_vmf_io_links_2d(painter, self.transform, self._vmf_io_graph)
         draw_vmf_selection_highlights_2d(
@@ -5389,23 +5387,26 @@ class MapEditor(QWidget):
         self.update()
 
     def set_vmf_io_overlay(self, graph, mirror_axis) -> None:
-        self._vmf_io_graph = graph
-        self._vmf_mirror_axis = mirror_axis
+        self._vmf_io_graph, self._vmf_mirror_axis = graph, mirror_axis
+        self.update()
+
+    def set_vmf_vis_helpers(self, volumes, *, visible: bool = True) -> None:
+        self._vmf_vis_helpers, self._vmf_vis_helpers_visible = tuple(volumes) if volumes else (), bool(visible)
+        self.update()
+
+    def set_vmf_preview_package(self, preview_package) -> None:
+        self._scene_preview_package, self._scene_bg_key, self._scene_bg_pixmap = preview_package, None, None
+        self._scene_topdown_renderer.clear_cache()
         self.update()
 
     def set_vmf_selected_route(self, route_id: str | None) -> None:
         self._vmf_edit_2d.set_selected_route(route_id)
         self.update()
 
-    def set_vmf_selected_object(
-        self,
-        object_id: str | None,
-        selected_ids: tuple[str, ...] | None = None,
-    ) -> None:
+    def set_vmf_selected_object(self, object_id: str | None, selected_ids: tuple[str, ...] | None = None) -> None:
         ids = tuple(selected_ids) if selected_ids is not None else ((object_id,) if object_id is not None else ())
         if self._vmf_selected_object_id != object_id or self._vmf_selected_object_ids != ids:
-            self._vmf_selected_object_id = object_id
-            self._vmf_selected_object_ids = ids
+            self._vmf_selected_object_id, self._vmf_selected_object_ids = object_id, ids
             self._sync_prop_options()
             self._position_floating_controls()
             self.update()

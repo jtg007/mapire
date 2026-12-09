@@ -346,6 +346,13 @@ def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls:
     caps = canvas._scene_backend.capabilities
     tool = canvas._edit_tool
     pos = event.position()
+    if getattr(canvas, "_vmf_face_pick_active", False):
+        hit = canvas._pick_vmf_surface_hit(pos)
+        if hit is not None and hit.source_id is not None:
+            canvas.vmf_face_picked.emit(
+                int(hit.source_id), float(hit.x), float(hit.y), float(hit.z), str(hit.surface_kind)
+            )
+            return
     if tool is EditorTool.WALKABILITY_ZONE:
         hit_xyz = canvas._pick_vmf_surface(pos)
         if hit_xyz is not None:

@@ -18,6 +18,7 @@ from pathlib import Path
 
 from core.map_zones import decompose_polygon_to_convex_2d, map_zone_spec
 from core.scene.vmf_atmosphere import resolve_vmf_atmosphere
+from core.scene.vmf_materials import build_face_material_override_maps
 from core.scene.vmf_audit import (
     SkyCameraFogSnapshot,
     VmfAuditInput,
@@ -91,6 +92,8 @@ def audit_vmf_scene(
     sky_cameras: list[SkyCameraFogSnapshot] = []
     referenced_materials: set[str] = set()
 
+    global_mat_map, side_mat_map = build_face_material_override_maps(overlay.face_material_overrides)
+
     if vmf_path is not None and vmf_path.is_file():
         vmf = parse_vmf_file(vmf_path)
         for solid in vmf.brushes:
@@ -98,8 +101,13 @@ def audit_vmf_scene(
             brush_sides += len(solid.sides)
             for side in solid.sides:
                 mat = _normalize_vmt_name(str(side.mat or ""))
-                if mat:
-                    referenced_materials.add(mat)
+                try:
+                    sid_i = int(side.id)
+                except (TypeError, ValueError):
+                    sid_i = -1
+                eff_mat = side_mat_map.get(sid_i) or global_mat_map.get(mat, mat)
+                if eff_mat:
+                    referenced_materials.add(eff_mat)
                 if side.is_disp:
                     displacements += 1
                     disp_powers[int(side.disp_power)] += 1
@@ -115,8 +123,13 @@ def audit_vmf_scene(
                 brush_sides += len(solid.sides)
                 for side in solid.sides:
                     mat = _normalize_vmt_name(str(side.mat or ""))
-                    if mat:
-                        referenced_materials.add(mat)
+                    try:
+                        sid_i = int(side.id)
+                    except (TypeError, ValueError):
+                        sid_i = -1
+                    eff_mat = side_mat_map.get(sid_i) or global_mat_map.get(mat, mat)
+                    if eff_mat:
+                        referenced_materials.add(eff_mat)
                     if side.is_disp:
                         displacements += 1
                         disp_powers[int(side.disp_power)] += 1
@@ -172,6 +185,11 @@ def audit_vmf_scene(
     for route in overlay.routes:
         if route.add_decal and len(route.points) >= 2:
             all_entity_classnames.append("info_overlay")
+    for vh in overlay.vis_helper_volumes:
+        brushes += 1
+        brush_sides += 6
+        if vh.kind == "func_viscluster":
+            all_entity_classnames.append("func_viscluster")
 
     active_objects = backend.objects.active_objects()
     has_asset_sources = bool(gd is not None or bsp_p is not None or _discover_map_asset_dirs(vmf_path))

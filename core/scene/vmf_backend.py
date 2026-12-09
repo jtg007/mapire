@@ -66,36 +66,21 @@ from .procedural_zones import ZoneModelResolver, evaluate_procedural_zone
 from .spatial_index import ObjectSpatialIndex
 from .vmf_displacements import VmfDisplacementEngine, VmfDisplacementPatch
 from .vmf_io_graph import apply_entity_io_overrides
+from .vmf_materials import FaceMaterialOverride, apply_face_material_overrides_to_mesh
 from .vmf_routes import VmfOverlayRoute
 
 VMF_WAVE1_CAPABILITIES = SceneCapabilities(
-    supports_procedural_generation=False,
-    supports_overlay_zones=False,
-    supports_displacement_deltas=False,
-    supports_prefabs=False,
-    supports_brush_groups=False,
-    supports_entity_kv_edit=False,
-    read_only_base=True,
+    supports_procedural_generation=False, read_only_base=True,
 )
 
 VMF_WAVE2_CAPABILITIES = SceneCapabilities(
-    supports_procedural_generation=False,
-    supports_overlay_zones=True,
-    supports_displacement_deltas=False,
-    supports_prefabs=False,
-    supports_brush_groups=False,
-    supports_entity_kv_edit=True,
-    read_only_base=True,
+    supports_procedural_generation=False, supports_overlay_zones=True,
+    supports_entity_kv_edit=True, read_only_base=True,
 )
 
 VMF_WAVE3_CAPABILITIES = SceneCapabilities(
-    supports_procedural_generation=False,
-    supports_overlay_zones=True,
-    supports_displacement_deltas=True,
-    supports_prefabs=False,
-    supports_brush_groups=False,
-    supports_entity_kv_edit=True,
-    read_only_base=True,
+    supports_procedural_generation=False, supports_overlay_zones=True,
+    supports_displacement_deltas=True, supports_entity_kv_edit=True, read_only_base=True,
 )
 
 
@@ -157,17 +142,14 @@ class MeshSurfaceQuery:
     """``SurfaceQuery`` backed by a 3D ``TriangleBVH`` plus derived primary ``HeightField``."""
 
     def __init__(
-        self,
-        bvh: TriangleBVH,
-        bounds: SceneBounds,
-        primary_heightfield: HeightField,
-        *,
-        revision: int = 1,
+        self, bvh: TriangleBVH, bounds: SceneBounds, primary_heightfield: HeightField,
+        *, revision: int = 1, display_mesh: TriangleMeshData | None = None,
     ) -> None:
         self._bvh = bvh
         self._bounds = bounds
         self._primary_heightfield = primary_heightfield
         self._revision = int(revision)
+        self._display_mesh = display_mesh
         self._slope_deg: np.ndarray | None = None
 
     @property
@@ -188,7 +170,13 @@ class MeshSurfaceQuery:
 
     @property
     def triangle_mesh(self) -> TriangleMeshData | None:
-        return self._bvh.mesh
+        return self._display_mesh if self._display_mesh is not None else self._bvh.mesh
+
+    def with_display_mesh(self, display_mesh: TriangleMeshData | None) -> "MeshSurfaceQuery":
+        return MeshSurfaceQuery(
+            self._bvh, self._bounds, self._primary_heightfield,
+            revision=self._revision, display_mesh=display_mesh,
+        )
 
     def sample_ground(self, x: float, y: float, *, ref_z: float | None = None) -> SurfaceHit | None:
         return self._bvh.sample_ground(x, y, ref_z=ref_z)
@@ -339,7 +327,9 @@ class VmfOverlaySceneBackend:
         self._capabilities = capabilities
         self._disp_engine = VmfDisplacementEngine(base.mesh, base.displacement_patches)
         self._applied_disp_deltas: tuple[dict[str, object], ...] = ()
+        self._applied_face_mat_overrides: tuple[FaceMaterialOverride, ...] = ()
         self._live_disp_revision: int = 0
+        self._material_revision: int = 0
         bvh = base.bvh if base.bvh is not None else TriangleBVH(base.mesh)
         self._surface = MeshSurfaceQuery(bvh, base.bounds, base.primary_heightfield, revision=1)
         self._objects = LayeredObjectStore(base.objects, base_revision=1, overlay_revision=0)
@@ -375,6 +365,10 @@ class VmfOverlaySceneBackend:
     @property
     def displacement_revision(self) -> int:
         return self._live_disp_revision
+
+    @property
+    def material_revision(self) -> int:
+        return self._material_revision
 
     @property
     def base_data(self) -> VmfBaseSceneData:
@@ -494,30 +488,33 @@ class VmfOverlaySceneBackend:
 
     # ------------------------------------------------------------------ Overlay compilation (O(overlay_size))
 
-    def _rebuild_surface_from_displacements(self) -> None:
+    def _rebuild_surface_from_displacements(self, face_mat_overrides: tuple[FaceMaterialOverride, ...] = ()) -> None:
         mesh = self._disp_engine.current_mesh()
         bvh = TriangleBVH(mesh)
         prev_hf = self._surface.primary_heightfield
         bounds = bvh.bounds if bvh.triangle_count > 0 else self._base.bounds
-        hf = bvh.derive_primary_heightfield(
-            bounds,
-            grid_width=prev_hf.grid_width,
-            grid_height=prev_hf.grid_height,
-        )
-        self._surface = MeshSurfaceQuery(
-            bvh,
-            bounds,
-            hf,
-            revision=self._surface.terrain_revision + 1,
-        )
+        hf = bvh.derive_primary_heightfield(bounds, grid_width=prev_hf.grid_width, grid_height=prev_hf.grid_height)
+        disp_mesh = apply_face_material_overrides_to_mesh(mesh, face_mat_overrides) if face_mat_overrides else None
+        self._surface = MeshSurfaceQuery(bvh, bounds, hf, revision=self._surface.terrain_revision + 1, display_mesh=disp_mesh)
         self._zone_cache.clear()
         self._live_disp_revision += 1
 
     def _compile_overlay(self, doc: VmfOverlayDocument) -> None:
-        if doc.displacement_deltas != self._applied_disp_deltas:
+        disp_changed = doc.displacement_deltas != self._applied_disp_deltas
+        mat_changed = doc.face_material_overrides != self._applied_face_mat_overrides
+        if disp_changed:
             self._disp_engine.load_overlay_deltas(doc.displacement_deltas)
             self._applied_disp_deltas = doc.displacement_deltas
-            self._rebuild_surface_from_displacements()
+            self._applied_face_mat_overrides = doc.face_material_overrides
+            self._rebuild_surface_from_displacements(doc.face_material_overrides)
+            if mat_changed:
+                self._material_revision += 1
+        elif mat_changed:
+            self._applied_face_mat_overrides = doc.face_material_overrides
+            base_m = self._surface.bvh.mesh
+            disp_m = apply_face_material_overrides_to_mesh(base_m, doc.face_material_overrides) if doc.face_material_overrides else None
+            self._surface = self._surface.with_display_mesh(disp_m)
+            self._material_revision += 1
 
         self._reconciliation = reconcile_overlay_with_base(
             doc,

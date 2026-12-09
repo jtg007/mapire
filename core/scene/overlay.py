@@ -14,7 +14,10 @@ from ..block_zones import VmfBlockVolume
 from .interfaces import SceneWarning
 from .vmf_atmosphere import VmfWorldOverrides
 from .vmf_io_graph import EntityIoOverride
+from .vmf_lightmap_opt import FaceLightmapOverride
+from .vmf_materials import FaceMaterialOverride
 from .vmf_routes import VmfOverlayRoute
+from .vmf_vis_helpers import VmfVisHelperVolume
 
 OVERLAY_SCHEMA_VERSION = 1
 
@@ -275,6 +278,9 @@ class VmfOverlayDocument:
     helper_volumes: tuple[dict[str, Any], ...] = ()
     world_overrides: VmfWorldOverrides | None = None
     entity_io_overrides: tuple[EntityIoOverride, ...] = ()
+    face_material_overrides: tuple[FaceMaterialOverride, ...] = ()
+    face_lightmap_overrides: tuple[FaceLightmapOverride, ...] = ()
+    vis_helper_volumes: tuple[VmfVisHelperVolume, ...] = ()
 
     @property
     def is_empty(self) -> bool:
@@ -289,6 +295,9 @@ class VmfOverlayDocument:
             and not self.helper_volumes
             and (self.world_overrides is None or self.world_overrides.is_empty)
             and not self.entity_io_overrides
+            and not self.face_material_overrides
+            and not self.face_lightmap_overrides
+            and not self.vis_helper_volumes
         )
 
     def deleted_hammer_ids(self) -> frozenset[int]:
@@ -501,6 +510,18 @@ class VmfOverlayDocument:
             return self
         return replace(self, world_overrides=None)
 
+    def with_face_material_overrides(self, overrides: Sequence[FaceMaterialOverride]) -> "VmfOverlayDocument":
+        norm = tuple(sorted(overrides, key=lambda o: o.sort_key()))
+        return self if norm == self.face_material_overrides else replace(self, face_material_overrides=norm)
+
+    def with_face_lightmap_overrides(self, overrides: Sequence[FaceLightmapOverride]) -> "VmfOverlayDocument":
+        norm = tuple(sorted(overrides, key=lambda o: o.side_id))
+        return self if norm == self.face_lightmap_overrides else replace(self, face_lightmap_overrides=norm)
+
+    def with_vis_helper_volumes(self, volumes: Sequence[VmfVisHelperVolume]) -> "VmfOverlayDocument":
+        norm = tuple(sorted(volumes, key=lambda v: v.volume_id))
+        return self if norm == self.vis_helper_volumes else replace(self, vis_helper_volumes=norm)
+
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "schema_version": int(self.schema_version),
@@ -520,6 +541,12 @@ class VmfOverlayDocument:
             payload["world_overrides"] = self.world_overrides.to_dict()
         if self.entity_io_overrides:
             payload["entity_io_overrides"] = [ov.to_dict() for ov in self.entity_io_overrides]
+        if self.face_material_overrides:
+            payload["face_material_overrides"] = [ov.to_dict() for ov in self.face_material_overrides]
+        if self.face_lightmap_overrides:
+            payload["face_lightmap_overrides"] = [ov.to_dict() for ov in self.face_lightmap_overrides]
+        if self.vis_helper_volumes:
+            payload["vis_helper_volumes"] = [v.to_dict() for v in self.vis_helper_volumes]
         return payload
 
     @classmethod
@@ -547,6 +574,24 @@ class VmfOverlayDocument:
             for item in data.get("entity_io_overrides", ())
             if isinstance(item, dict)
         )
+        face_mat_ovs = tuple(
+            sorted(
+                (FaceMaterialOverride.from_dict(item) for item in data.get("face_material_overrides", ()) if isinstance(item, dict)),
+                key=lambda o: o.sort_key(),
+            )
+        )
+        face_lm_ovs = tuple(
+            sorted(
+                (FaceLightmapOverride.from_dict(item) for item in data.get("face_lightmap_overrides", ()) if isinstance(item, dict)),
+                key=lambda o: o.side_id,
+            )
+        )
+        vis_helpers = tuple(
+            sorted(
+                (VmfVisHelperVolume.from_dict(item) for item in data.get("vis_helper_volumes", ()) if isinstance(item, dict)),
+                key=lambda v: v.volume_id,
+            )
+        )
         return cls(
             schema_version=ver,
             source_vmf=source_vmf,
@@ -561,6 +606,9 @@ class VmfOverlayDocument:
             helper_volumes=helpers,
             world_overrides=world_ov,
             entity_io_overrides=io_ovs,
+            face_material_overrides=face_mat_ovs,
+            face_lightmap_overrides=face_lm_ovs,
+            vis_helper_volumes=vis_helpers,
         )
 
 

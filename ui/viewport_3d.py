@@ -122,6 +122,7 @@ from .sculpt_controller_3d import (
 from .vis_blocker_overlay_3d import VisBlockerOverlayRenderer
 from .vmf_io_overlay_3d import VmfIoOverlayRenderer
 from .vmf_leak_overlay_3d import VmfLeakOverlayRenderer, apply_vmf_atmosphere_to_canvas
+from .vmf_vis_overlay_3d import VmfVisOverlayRenderer
 from .vmf_sculpt_tools_3d import (
     VmfSculpt3DSessionController,
     format_vmf_paint_context_html,
@@ -392,6 +393,7 @@ class _GLCanvas3D(QWidget):
     empty_clicked = Signal()
     # Wave-2 & Wave-3 non-destructive VMF overlay editing signals (D-161, D-162, VMF 1)
     vmf_object_selected = Signal(object)       # str | None
+    vmf_face_picked = Signal(int, float, float, float, str)  # (side_id, x, y, z, surface_kind)
     vmf_object_toggled = Signal(str)           # object_id (Shift-click)
     vmf_object_moved = Signal(str, float, float, float, bool)  # (object_id, x, y, z, record_history)
     vmf_place_requested = Signal(float, float, float)          # (x, y, z)
@@ -532,6 +534,8 @@ class _GLCanvas3D(QWidget):
         self._vis_overlay = VisBlockerOverlayRenderer()
         self._leak_overlay = VmfLeakOverlayRenderer()
         self._io_overlay = VmfIoOverlayRenderer()
+        self._vmf_vis_overlay = VmfVisOverlayRenderer()
+        self._vmf_face_pick_active: bool = False
 
         self._prop_instances_by_model: dict[str, list[PropInstance]] = {}
         self._gameplay_instances_by_model: dict[str, list[PropInstance]] = {}
@@ -806,6 +810,8 @@ class _GLCanvas3D(QWidget):
             self._loaded_sky_key = None
             self._leak_overlay.clear()
             self._io_overlay.clear()
+            self._vmf_vis_overlay.clear()
+            self._vmf_face_pick_active = False
             empty = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
             for layer in ("scene_mesh", "scene_props", "scene_volumes", "scene_zones"):
                 self._pending_colored[layer] = empty
@@ -1783,15 +1789,8 @@ class _GLCanvas3D(QWidget):
                 self._vis_overlay.destroy()
                 self._leak_overlay.destroy()
                 self._io_overlay.destroy()
-                for buf_attr in (
-                    "_terrain_vbo",
-                    "_terrain_ibo",
-                    "_sky_vbo",
-                    "_horizon_vbo",
-                    "_water_vbo",
-                    "_skybox_bounds_vbo",
-                    "_grass_vbo",
-                ):
+                self._vmf_vis_overlay.destroy()
+                for buf_attr in ("_terrain_vbo", "_terrain_ibo", "_sky_vbo", "_horizon_vbo", "_water_vbo", "_skybox_bounds_vbo", "_grass_vbo"):
                     buf = getattr(self, buf_attr, None)
                     if buf is not None:
                         buf.destroy()
@@ -3225,6 +3224,7 @@ class _GLCanvas3D(QWidget):
         if self._scene_backend is not None and not self.in_game_mode and not self._playtest_active:
             self._leak_overlay.paint(gl, q_mvp, float(self.z_scale))
             self._io_overlay.paint(gl, q_mvp, float(self.z_scale))
+            self._vmf_vis_overlay.paint(gl, q_mvp, float(self.z_scale))
 
         self._vao.release()
 
@@ -3339,25 +3339,22 @@ class _GLCanvas3D(QWidget):
             return self._object_at_world(world)
         return None
 
-    def _pick_vmf_surface(self, pos: QPointF) -> tuple[float, float, float] | None:
+    def _pick_vmf_surface_hit(self, pos: QPointF):
         backend = self._scene_backend
         if backend is None:
             return None
-        origin, direction = self.camera.ray_from_screen(
-            float(pos.x()), float(pos.y()), max(self.width(), 1), max(self.height(), 1)
-        )
-        # Unscale Z back to raw HU coordinates before raycasting the 3D BVH
+        origin, direction = self.camera.ray_from_screen(float(pos.x()), float(pos.y()), max(self.width(), 1), max(self.height(), 1))
         zs = max(0.05, float(self.z_scale))
         ro = (float(origin[0]), float(origin[1]), float(origin[2]) / zs)
         rd_raw = np.array([direction[0], direction[1], direction[2] / zs], dtype=np.float64)
         nrm = float(np.linalg.norm(rd_raw))
         if nrm < 1e-8:
             return None
-        rd = (float(rd_raw[0] / nrm), float(rd_raw[1] / nrm), float(rd_raw[2] / nrm))
-        hit = backend.surface.raycast(ro, rd, 240000.0)
-        if hit is not None:
-            return (float(hit.x), float(hit.y), float(hit.z))
-        return None
+        return backend.surface.raycast(ro, (float(rd_raw[0] / nrm), float(rd_raw[1] / nrm), float(rd_raw[2] / nrm)), 240000.0)
+
+    def _pick_vmf_surface(self, pos: QPointF) -> tuple[float, float, float] | None:
+        hit = self._pick_vmf_surface_hit(pos)
+        return (float(hit.x), float(hit.y), float(hit.z)) if hit is not None else None
 
     def _pick_vmf_plane_z(self, pos: QPointF, plane_z: float) -> tuple[float, float, float] | None:
         """Intersect screen ray with horizontal plane ``z = plane_z`` (smooth 3D roof-box dragging)."""
@@ -4030,6 +4027,7 @@ class TerrainViewport3D(QWidget):
     context_changed = Signal()
     layout_edited = Signal()
     vmf_object_selected = Signal(object)
+    vmf_face_picked = Signal(int, float, float, float, str)
     vmf_object_toggled = Signal(str)
     vmf_object_moved = Signal(str, float, float, float, bool)
     vmf_place_requested = Signal(float, float, float)
@@ -4357,6 +4355,7 @@ class TerrainViewport3D(QWidget):
         self.canvas.terrain_dragged.connect(self._on_terrain_dragged)
         self.canvas.terrain_released.connect(self._on_terrain_released)
         self.canvas.vmf_object_selected.connect(self.vmf_object_selected.emit)
+        self.canvas.vmf_face_picked.connect(self.vmf_face_picked.emit)
         self.canvas.vmf_object_toggled.connect(self.vmf_object_toggled.emit)
         self.canvas.vmf_object_moved.connect(self.vmf_object_moved.emit)
         self.canvas.vmf_place_requested.connect(self.vmf_place_requested.emit)
@@ -5495,6 +5494,27 @@ class TerrainViewport3D(QWidget):
     def set_vmf_io_overlay(self, graph, mirror_axis, scene_bounds) -> None:
         self.canvas._io_overlay.set_overlay_data(graph, mirror_axis=mirror_axis, scene_bounds=scene_bounds)
         self.canvas.update()
+
+    def set_vmf_vis_helpers(self, volumes, *, visible: bool = True) -> None:
+        self.canvas._vmf_vis_overlay.set_volumes(volumes, visible=visible)
+        self.canvas.update()
+
+    def set_vmf_face_pick_mode(self, enabled: bool) -> None:
+        self.canvas._vmf_face_pick_active = bool(enabled)
+        self.canvas.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
+
+    def set_vmf_preview_package(self, preview_package) -> None:
+        be = self.canvas._scene_backend
+        if be is None:
+            return
+        if preview_package is not None:
+            self.canvas._vmf_has_textured_base = True
+            self.canvas._pending_vmf_batches = preview_package.material_batches
+            self.canvas._pending_vmf_batches_dirty = True
+            self.canvas._pending_colored["scene_mesh"] = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
+        else:
+            self.canvas._pending_colored["scene_mesh"] = self.canvas._triangle_mesh_to_colored(be.surface.triangle_mesh)
+        self.canvas._mark_dirty_and_update()
 
     def set_vmf_skybox_cubemap(self, skybox) -> None:
         self.canvas._pending_sky_cubemap = skybox

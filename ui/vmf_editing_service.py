@@ -70,6 +70,7 @@ from source.vmf_scene_io_service import (
 from .editor_session import EditorSession
 from .scene_controller import SceneController
 from .vmf_empires_service import VmfEmpiresService
+from .vmf_optimization_service import VmfOptimizationService
 
 if TYPE_CHECKING:
     from source.vmf_scene import VmfPreviewPackage
@@ -90,6 +91,7 @@ class VmfEditingService:
         self._placeable_catalog_cache: tuple[PlaceableCatalogEntry, ...] | None = None
         self._auto_reground_on_sculpt: bool = True
         self._empires = VmfEmpiresService(session, vmf_io_service)
+        self._optimization = VmfOptimizationService(session, vmf_io_service)
 
     # ------------------------------------------------------------------ Properties
 
@@ -123,6 +125,10 @@ class VmfEditingService:
     @property
     def empires(self) -> VmfEmpiresService:
         return self._empires
+
+    @property
+    def optimization(self) -> VmfOptimizationService:
+        return self._optimization
 
     # ------------------------------------------------------------------ Paths & Catalog
 

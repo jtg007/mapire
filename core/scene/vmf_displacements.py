@@ -94,6 +94,9 @@ class VmfDisplacementPatch:
     vertex_start: int  # start index in TriangleMeshData.vertices (count = size * size)
     base_normal: tuple[float, float, float]
     material_name: str = ""
+    lightmapscale: int = 16
+    uaxis_vec: tuple[float, float, float] = (1.0, 0.0, 0.0)
+    vaxis_vec: tuple[float, float, float] = (0.0, -1.0, 0.0)
 
     @property
     def vertex_count(self) -> int:

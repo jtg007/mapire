@@ -6,13 +6,13 @@ Zero ``source.*`` or ``tools.*`` imports. Keeps ``ui/map_editor.py`` strictly no
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Sequence
 
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPolygonF
 
 from core.layout import Point2D
-from core.scene import SceneBounds, VmfIoGraph, VmfMirrorAxis
+from core.scene import SceneBounds, VmfIoGraph, VmfMirrorAxis, VmfVisHelperVolume
 
 
 def _link_qcolor(role: str, is_override: bool) -> QColor:
@@ -142,7 +142,44 @@ def draw_vmf_mirror_axis_2d(
         painter.restore()
 
 
+def draw_vmf_vis_helpers_2d(
+    painter: QPainter,
+    transform: Any,
+    volumes: Sequence[VmfVisHelperVolume] | None,
+    *,
+    visible: bool = True,
+) -> None:
+    """Paint 2D top-down footprints of VMF ``vis_helper_volumes`` (blockers, hint plane, visclusters)."""
+    if not visible or not volumes:
+        return
+
+    painter.save()
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        for vol in volumes:
+            p0 = transform.world_to_screen(Point2D(vol.bounds_min[0], vol.bounds_max[1]))
+            p1 = transform.world_to_screen(Point2D(vol.bounds_max[0], vol.bounds_min[1]))
+            rect = QRectF(min(p0.x, p1.x), min(p0.y, p1.y), abs(p1.x - p0.x), abs(p1.y - p0.y))
+            if rect.width() < 2.0 and rect.height() < 2.0:
+                continue
+            if vol.kind == "vis_blocker":
+                painter.setPen(QPen(QColor(255, 170, 56, 200), 1.4))
+                painter.setBrush(QBrush(QColor(255, 140, 32, 42)))
+            elif vol.kind == "hint_plane":
+                pen = QPen(QColor(48, 224, 248, 170), 1.5, Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+            else:
+                pen = QPen(QColor(156, 132, 255, 165), 1.3, Qt.PenStyle.DotLine)
+                painter.setPen(pen)
+                painter.setBrush(QBrush(QColor(142, 120, 250, 22)))
+            painter.drawRect(rect)
+    finally:
+        painter.restore()
+
+
 __all__ = [
     "draw_vmf_io_links_2d",
     "draw_vmf_mirror_axis_2d",
+    "draw_vmf_vis_helpers_2d",
 ]
