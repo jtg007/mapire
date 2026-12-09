@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -35,6 +36,62 @@ NON_DISPLACEMENT_MATERIAL = "tools/toolsnodraw"
 PLAYABLE_LIGHTMAP_SCALE: int = 16
 STEEP_CLIFF_LIGHTMAP_SCALE: int = 32
 OUTER_RIM_AND_SEABED_LIGHTMAP_SCALE: int = 64
+# Source 2013 VBSP hard limit is 126 luxels per axis on displacements (MAX_DISP_LIGHTMAP_DIM_WITHOUT_BORDER).
+# Keep a 2-luxel safety margin below 126 so float rounding never triggers "Bad surface extents".
+VBSP_MAX_DISP_LIGHTMAP_DIM: int = 124
+_AXIS_VECTOR_RE = re.compile(
+    r"^\s*\[\s*([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s+([+-]?\d+(?:\.\d+)?)\s+"
+)
+
+
+def _parse_axis_xy(axis_text: str) -> tuple[float, float] | None:
+    match = _AXIS_VECTOR_RE.match(axis_text)
+    if match is None:
+        return None
+    return float(match.group(1)), float(match.group(2))
+
+
+def ensure_vbsp_safe_lightmap_scale(
+    tile: DisplacementTile,
+    uaxis: str,
+    vaxis: str,
+    requested_lightmapscale: int,
+    *,
+    max_lightmap_dim: int = VBSP_MAX_DISP_LIGHTMAP_DIM,
+) -> int:
+    """Guarantee a displacement tile's rotated UV projection fits within VBSP's 126-luxel limit.
+
+    ``slope_texture_axes`` rotates ``uaxis``/``vaxis`` diagonally along steep cliff walls, which
+    expands a tile's projected lightmap span by up to ``sqrt(2)``. On wide tiles (e.g. 1536-2000 HU),
+    ``lightmapscale=16`` can exceed VBSP's hard ``126``-luxel limit (``Bad surface extents``).
+    Steps up cleanly by power-of-two multiples (16 -> 32 -> 64) only when needed while leaving
+    normal <= 1024 HU playable tiles at crisp ``16``.
+    """
+
+    lm = max(1, int(requested_lightmapscale))
+    u_xy = _parse_axis_xy(uaxis)
+    v_xy = _parse_axis_xy(vaxis)
+    if u_xy is None or v_xy is None:
+        return lm
+    corners = (
+        (float(tile.min_x_hu), float(tile.min_y_hu)),
+        (float(tile.max_x_hu), float(tile.min_y_hu)),
+        (float(tile.max_x_hu), float(tile.max_y_hu)),
+        (float(tile.min_x_hu), float(tile.max_y_hu)),
+    )
+    limit = max(1, int(max_lightmap_dim))
+    while lm < 256:
+        exceeds = False
+        for ax, ay in (u_xy, v_xy):
+            projs = [(x * ax + y * ay) / float(lm) for x, y in corners]
+            luxel_span = int(math.ceil(max(projs)) - math.floor(min(projs)))
+            if luxel_span > limit:
+                exceeds = True
+                break
+        if not exceeds:
+            return lm
+        lm *= 2
+    return lm
 
 
 def _point_to_box_distance(px: float, py: float, x0: float, x1: float, y0: float, y1: float) -> float:
@@ -311,7 +368,11 @@ def build_terrain_solid(
         else:
             uaxis, vaxis = axis_aligned_texture_axes(plane, BASE_TEXTURE_SCALE)
         side_material = material if attached_displacement is not None else non_displacement_material
-        side_lm = int(lightmapscale) if attached_displacement is not None else PLAYABLE_LIGHTMAP_SCALE
+        side_lm = (
+            ensure_vbsp_safe_lightmap_scale(tile, uaxis, vaxis, int(lightmapscale))
+            if attached_displacement is not None
+            else PLAYABLE_LIGHTMAP_SCALE
+        )
         sides.append(
             Side(
                 vmf_id=ids.allocate(), plane=plane, material=side_material,

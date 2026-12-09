@@ -380,3 +380,60 @@ def test_buried_structure_undersides_use_nodraw_while_bridge_deck_underside_stay
     for p in struct_props:
         assert p["solid"] == "6"
         assert 7500.0 <= float(p["fademindist"]) < float(p["fademaxdist"]) <= 10000.0
+
+
+def test_rotated_slope_uv_wide_displacement_bumps_lightmapscale_within_vbsp_126_limit() -> None:
+    """Wide sloped tiles (1536-2000 HU) with diagonal slope_texture_axes must never exceed VBSP's 126-luxel cap."""
+
+    from source.displacement.builder import (
+        VBSP_MAX_DISP_LIGHTMAP_DIM,
+        build_terrain_solid,
+        ensure_vbsp_safe_lightmap_scale,
+    )
+    from source.displacement.sampler import DisplacementTile
+
+    def _diag_tile(width_hu: float) -> DisplacementTile:
+        xs = np.linspace(-4608.0, -4608.0 + width_hu, 9)
+        ys = np.linspace(-4608.0, -4608.0 + width_hu, 9)
+        xx, yy = np.meshgrid(xs, ys)
+        # Diagonal cliff slope (~45 deg azimuth, slope > 0.28 so slope_texture_axes rotates U/V)
+        zz = 0.55 * (xx - xs[0]) + 0.45 * (yy - ys[0])
+        return DisplacementTile(
+            tile_x=0,
+            tile_y=0,
+            power=3,
+            min_x_hu=float(xs[0]),
+            max_x_hu=float(xs[-1]),
+            min_y_hu=float(ys[0]),
+            max_y_hu=float(ys[-1]),
+            absolute_z_hu=zz,
+        )
+
+    # Normal <= 1024 HU sloped tile keeps crisp playable lightmapscale=16.
+    normal_solid = build_terrain_solid(
+        _diag_tile(1024.0),
+        ids=DeterministicIdAllocator(first_id=1),
+        material=SEAMLESS_CLIFF_GRASS_MATERIAL,
+        compensate_slope_texture=True,
+        lightmapscale=PLAYABLE_LIGHTMAP_SCALE,
+    )
+    assert normal_solid.sides[0].lightmapscale == PLAYABLE_LIGHTMAP_SCALE
+
+    # 1536 HU and 2000 HU diagonal sloped tiles would exceed 126 luxels at lm=16 -> bumped cleanly to 32.
+    for wide_hu in (1536.0, 2000.0):
+        tile = _diag_tile(wide_hu)
+        solid = build_terrain_solid(
+            tile,
+            ids=DeterministicIdAllocator(first_id=100),
+            material=SEAMLESS_CLIFF_GRASS_MATERIAL,
+            compensate_slope_texture=True,
+            lightmapscale=PLAYABLE_LIGHTMAP_SCALE,
+        )
+        top = solid.sides[0]
+        assert top.lightmapscale == STEEP_CLIFF_LIGHTMAP_SCALE == 32
+        assert (
+            ensure_vbsp_safe_lightmap_scale(
+                tile, top.uaxis, top.vaxis, top.lightmapscale, max_lightmap_dim=VBSP_MAX_DISP_LIGHTMAP_DIM
+            )
+            == top.lightmapscale
+        )

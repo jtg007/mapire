@@ -61,7 +61,24 @@ _AVG_CLUSTERS_RE = re.compile(
     re.IGNORECASE,
 )
 _FASTVIS_RE = re.compile(r"\bfastvis\s*=\s*true\b|\bvvis(?:\.exe)?\b[^\n]*\s-fast\b|\bfast\s+vis\b", re.IGNORECASE)
-_ELAPSED_RE = re.compile(r"(\d+(?:\.\d+)?)\s+seconds?\s+elapsed", re.IGNORECASE)
+_ELAPSED_RE = re.compile(
+    r"(?:"
+    r"(?P<hours>\d+)\s+hours?"
+    r"(?:(?:,\s*|\s+)(?P<h_minutes>\d+)\s+minutes?)?"
+    r"(?:(?:,\s*|\s+)(?P<h_seconds>\d+(?:\.\d+)?)\s+seconds?)?"
+    r"|(?P<minutes>\d+)\s+minutes?"
+    r"(?:(?:,\s*|\s+)(?P<m_seconds>\d+(?:\.\d+)?)\s+seconds?)?"
+    r"|(?P<seconds>\d+(?:\.\d+)?)\s+seconds?"
+    r")\s+elapsed",
+    re.IGNORECASE,
+)
+
+
+def _match_to_elapsed_seconds(match: re.Match[str]) -> float:
+    hours = float(match.group("hours") or 0.0)
+    minutes = float(match.group("h_minutes") or match.group("minutes") or 0.0)
+    seconds = float(match.group("h_seconds") or match.group("m_seconds") or match.group("seconds") or 0.0)
+    return hours * 3600.0 + minutes * 60.0 + seconds
 _VVIS_SECTION_RE = re.compile(r"---\s*vvis\s*---(.*?)(?=\n---\s*\w+\s*---|\Z)", re.IGNORECASE | re.DOTALL)
 
 
@@ -143,16 +160,16 @@ def parse_vvis_telemetry(
 
     elapsed_seconds: float | None = None
     if section_match is not None:
-        elapsed_hits = _ELAPSED_RE.findall(vvis_text)
+        elapsed_hits = list(_ELAPSED_RE.finditer(vvis_text))
         if elapsed_hits:
-            elapsed_seconds = float(elapsed_hits[-1])
+            elapsed_seconds = _match_to_elapsed_seconds(elapsed_hits[-1])
     elif avg_matches:
         # Look for an elapsed-time line shortly after Average clusters visible.
         last_avg = list(_AVG_CLUSTERS_RE.finditer(combined))[-1]
         tail = combined[last_avg.end() : last_avg.end() + 256]
         e_hit = _ELAPSED_RE.search(tail)
         if e_hit is not None:
-            elapsed_seconds = float(e_hit.group(1))
+            elapsed_seconds = _match_to_elapsed_seconds(e_hit)
 
     saw_vvis_output = any(v is not None for v in (portalclusters, numportals, avg_clusters_visible)) or (
         section_match is not None

@@ -340,3 +340,73 @@ def test_pakfile_canonicalizes_mixed_case_and_backslash_assets_and_blend_refs(in
     # Every pakfile entry must be canonical lowercase forward-slash.
     assert all(name == name.lower() and "\\" not in name for name in pak)
 
+
+def test_pakfile_embeds_cheap_skybox_water_patch_and_nodetail_twins(tmp_path: Path) -> None:
+    """Dedicated-server safety: cheap skybox water ($forcecheap 1 via VBSP patch), cubemap VTF, and _nodetail twins."""
+
+    from source.terrain_materials import (
+        SEAMLESS_CLIFF_GRASS_MATERIAL,
+        install_custom_terrain_materials,
+        resolve_nodetail_terrain_material,
+    )
+    from source.water_cubemap import is_cheap_water_vmt, skybox_water_material_name_for
+
+    root = tmp_path / "Empires"
+    game = root / "empires"
+    _write(game / "gameinfo.txt", GAMEINFO)
+    _write(
+        game / "materials_dir.vpk",
+        _vpk([
+            "materials/dev/water_dudv.vtf",
+            "materials/common/nature/water/emp_water_01_normal.vtf",
+            "materials/common/nature/water/emp_water_01_lake_beneath.vmt",
+            "materials/nature/terrain/blend_dirt_rock_genericmodulate.vtf",
+        ]),
+    )
+    _write(root / "hl2" / "hl2_textures_dir.vpk", _vpk(["materials/sprites/glow.vmt"]))
+    _write(root / "hl2" / "materials" / "detail" / "detailsprites.vmt", '"UnlitGeneric" {}')
+    sky = game / "materials" / "skybox"
+    for suffix in ("bk", "dn", "ft", "lf", "rt", "up"):
+        _write(sky / f"tg_skyup{suffix}.vmt", f'"UnlitGeneric" {{ "$basetexture" "skybox/tg_skyup{suffix}" }}')
+        _write(sky / f"tg_skyup{suffix}.vtf", b"VTF" + suffix.encode())
+
+    cheap_water = skybox_water_material_name_for("common/nature/water/emp_water_tropical", "138 172 198")
+    nodetail_mat = resolve_nodetail_terrain_material(SEAMLESS_CLIFF_GRASS_MATERIAL)
+    staging = tmp_path / "stage"
+    vmf_stub = f'"material" "{cheap_water}"\n"material" "{nodetail_mat}"\n"material" "{SEAMLESS_CLIFF_GRASS_MATERIAL}"\n'
+    install_custom_terrain_materials(staging, vmf_stub)
+    # Stub synthesized VTFs referenced by the terrain blend VMTs so missing == ().
+    for stem in ("meadow_grass_v3", "meadow_grass_v3_ssbump", "canyon_rock_v3", "canyon_rock_v3_ssbump"):
+        _write(staging / "materials" / "terrain_generator" / f"{stem}.vtf", b"VTF" + stem.encode())
+
+    # Simulate VBSP's embedded _depth_32.vmt patch that includes our cheap skybox water VMT.
+    water_patch_mat = f"maps/emp_test/{cheap_water}_depth_32"
+    water_patch_vmt = (
+        '"patch"\n{\n'
+        f'\t"include"\t\t"materials/{cheap_water}.vmt"\n'
+        '\t"insert"\n\t{\n\t\t"$waterdepth"\t\t"32"\n\t}\n}\n'
+    ).encode("latin-1")
+
+    bsp = _write(
+        tmp_path / "out" / "emp_test.bsp",
+        _bsp(
+            _entities(),
+            [water_patch_mat, nodetail_mat, SEAMLESS_CLIFF_GRASS_MATERIAL],
+            pak={f"materials/{water_patch_mat}.vmt": water_patch_vmt},
+        ),
+    )
+    result = pack_custom_assets(PakRequest(bsp, game, (staging,)))
+    assert result.success
+    assert result.missing == ()
+    pak = _pak(bsp.read_bytes())
+
+    cheap_vmt_key = f"materials/{cheap_water}.vmt"
+    cubemap_vtf_key = "materials/terrain_generator/water_cubemap_8aacc6.vtf"
+    nodetail_vmt_key = f"materials/{nodetail_mat}.vmt"
+    regular_vmt_key = f"materials/{SEAMLESS_CLIFF_GRASS_MATERIAL}.vmt"
+    assert {cheap_vmt_key, cubemap_vtf_key, nodetail_vmt_key, regular_vmt_key} <= set(pak)
+    assert is_cheap_water_vmt(pak[cheap_vmt_key].decode("latin-1"))
+    assert "%detailtype" not in pak[nodetail_vmt_key].decode("latin-1").lower()
+    assert all(name == name.lower() and "\\" not in name for name in pak)
+
+

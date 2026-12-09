@@ -88,6 +88,39 @@ def test_parse_vvis_telemetry_full_mode_computes_pvs_percentage() -> None:
     assert tel.vvis_elapsed_seconds == 11.0
 
 
+def test_parse_vvis_telemetry_parses_minutes_and_hours_elapsed() -> None:
+    minute_log = (
+        "--- vvis ---\n"
+        "1455 portalclusters\n"
+        "4390 numportals\n"
+        "Average clusters visible: 589\n"
+        "1 minute, 58 seconds elapsed\n"
+    )
+    tel_min = parse_vvis_telemetry(minute_log, vvis_fast_requested=False)
+    assert tel_min.vvis_elapsed_seconds == 118.0
+    assert tel_min.avg_pvs_visible_pct == 40.5
+
+    hour_log = (
+        "--- vvis ---\n"
+        "2000 portalclusters\n"
+        "6000 numportals\n"
+        "Average clusters visible: 800\n"
+        "1 hour, 2 minutes, 3 seconds elapsed\n"
+    )
+    tel_hr = parse_vvis_telemetry(hour_log, vvis_fast_requested=False)
+    assert tel_hr.vvis_elapsed_seconds == 3723.0
+
+    exact_min_log = (
+        "--- vvis ---\n"
+        "500 portalclusters\n"
+        "1000 numportals\n"
+        "Average clusters visible: 200\n"
+        "2 minutes elapsed\n"
+    )
+    tel_exact = parse_vvis_telemetry(exact_min_log, vvis_fast_requested=False)
+    assert tel_exact.vvis_elapsed_seconds == 120.0
+
+
 def test_vvis_warnings_for_fast_mode_and_high_pvs_visible() -> None:
     fast_log = (
         "--- vvis ---\n"
