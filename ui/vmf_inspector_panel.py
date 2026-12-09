@@ -11,6 +11,7 @@ Provides:
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
 from core.analysis import SceneAnalysisReport
 from core.scene import (
     ZONE_RULE_PRESETS,
+    PlaceableCatalogEntry,
     ProceduralZone,
     SceneObject,
     VmfOverlaySceneBackend,
@@ -81,11 +83,16 @@ class VmfInspectorPanel(QWidget):
     zone_delete_requested = Signal(str)                           # zone_id
     clear_sculpts_requested = Signal()                            # revert displacement deltas
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        catalog_entries: Iterable[PlaceableCatalogEntry] = (),
+    ) -> None:
         super().__init__(parent)
         self._backend: VmfOverlaySceneBackend | None = None
         self._selected_obj: SceneObject | None = None
-        self._catalog_entries: tuple = ()
+        self._catalog_entries: tuple[PlaceableCatalogEntry, ...] = ()
         self._updating_controls = False
 
         root = QVBoxLayout(self)
@@ -367,7 +374,7 @@ class VmfInspectorPanel(QWidget):
         root.addWidget(warn_box)
         root.addStretch(1)
 
-        self._populate_catalog()
+        self.set_catalog_entries(catalog_entries)
         self._set_selected_controls_enabled(False)
         self._set_zone_controls_enabled(False)
 
@@ -379,19 +386,19 @@ class VmfInspectorPanel(QWidget):
         sp.setSingleStep(16.0)
         return sp
 
-    def _populate_catalog(self) -> None:
-        try:
-            from source.vmf_scene.zone_catalog import build_empires_placeable_catalog
+    @property
+    def catalog_entries(self) -> tuple[PlaceableCatalogEntry, ...]:
+        return self._catalog_entries
 
-            self._catalog_entries = build_empires_placeable_catalog()
-        except Exception:
-            self._catalog_entries = ()
+    def set_catalog_entries(self, entries: Iterable[PlaceableCatalogEntry]) -> None:
+        self._catalog_entries = tuple(entries)
         self.catalog_combo.clear()
         for entry in self._catalog_entries:
             self.catalog_combo.addItem(entry.label, entry)
 
-    def active_catalog_entry(self):
-        return self.catalog_combo.currentData()
+    def active_catalog_entry(self) -> PlaceableCatalogEntry | None:
+        data = self.catalog_combo.currentData()
+        return data if isinstance(data, PlaceableCatalogEntry) else None
 
     def set_custom_catalog_model(
         self,
@@ -402,8 +409,6 @@ class VmfInspectorPanel(QWidget):
         label: str | None = None,
     ) -> None:
         """Select (or insert) a custom Empires static prop model from the 3D Prop Picker."""
-        from source.vmf_scene.zone_catalog import PlaceableCatalogEntry
-
         norm = str(model_path).strip().replace("\\", "/")
         if not norm:
             return

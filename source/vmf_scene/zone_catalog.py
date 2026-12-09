@@ -6,30 +6,14 @@ Connects ``core/scene/procedural_zones.py`` to the verified Empires VPK models i
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from core.props import PROP_KINDS
+from core.scene.interfaces import PlaceableCatalogEntry
 from core.scene.overlay import ProceduralZone
 from core.scene.procedural_zones import ZONE_RULE_PRESETS, ZoneModelSpec
 from source.prop_catalog import ECOLOGY_PROP_MODELS, PROP_MODELS
 
 
 _PROP_KIND_BY_ID = {k.kind_id: k for k in PROP_KINDS}
-
-
-@dataclass(frozen=True)
-class PlaceableCatalogEntry:
-    """One verified Empires prop or gameplay entity available in Mapire's Wave-2 Add-Entity picker."""
-
-    entry_id: str
-    label: str
-    category: str
-    classname: str
-    kind: str
-    model: str = ""
-    z_offset_hu: float = 0.0
-    footprint_radius_hu: float = 64.0
-    default_keyvalues: tuple[tuple[str, str], ...] = ()
 
 
 def resolve_empires_zone_models(zone: ProceduralZone) -> tuple[ZoneModelSpec, ...]:

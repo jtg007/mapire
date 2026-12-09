@@ -154,10 +154,101 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
 
 ## 4. Offenes Post-2.2.0-Feature-Backlog
 
-### Zones-Follow-ups (`map_zones`)
+### VMF-Overlay-Editor — Ausbauplan für Mapper (`VMF 0`–`VMF 6`)
+
+**Empfohlene Umsetzungs-Reihenfolge:**
+`VMF 0` (Struktur-Vorbereitung) → `VMF 1` → `VMF 2` → `VMF 3` → `VMF 4` → `VMF 5` → `VMF 6`
+
+*Begründung: `VMF 0` schafft als reiner Struktur-Commit zuerst Ratschen-Kopffreiheit (`ui/workspace_coordinator.py` steht bei `993 / 1.000` Z.) und beseitigt die letzten direkten `source.*`-Altimporte in `ui/vmf_inspector_panel.py`. `VMF 1`–`VMF 3` liefern die drei größten Alltags-Quick-Wins für Mapper (Entity-Outliner/FGD-Inspector/Batch/Diff, Live-Atmosphäre/Pre-Compile-Audit/`.lin`-Leak-3D-Viewer, Sculpt-Auto-Re-Grounding/Pinsel-Parität/Zonen-&-Routen-Editing); `VMF 4`–`VMF 6` schließen Empires-Gameplay/I/O, Material-Swap/VIS-Optimierung sowie Visgroups, `func_instance`, BSPSource-Decompile-Sanitizer und Hammer++-Rebase ab. Alle Pakete sind nach `VMF 0` auch einzeln ziehbar.*
+
+> **Verbindliche Architektur- & Schema-Leitplanken für `VMF 0`–`VMF 6`:**
+> - **Non-Destructive-Garantie & Sidecar-Kompatibilität (`core/scene/overlay.py`):** Die geladene Original-`.vmf` bleibt stets byte-identisch unberührt. Bestehende `schema_version = 1`-Sidecars (`*.mapire.json`) bleiben 100 % lesbar; neue optionale Slots (`world_overrides`, `face_material_overrides`, `entity_io_overrides`, `vis_helper_volumes`, `sanitizer_ops`, aktivierte `brush_group_ops`/`prefab_instances`) bleiben abwärtskompatibel und deterministisch serialisiert. Alle `srctools`-Lese-/Schreibpfade laufen unter `c_numeric_locale()`.
+> - **Ratschen- & Schichtschutz (`tests/test_core_boundaries.py`):**
+>   - `ui/workspace_coordinator.py` (`993 / 1.000` Z.) & `ui/editor_session.py` (`955 / 1.000` Z.) nicht weiter aufblähen → neue VMF-Orchestrierung in einen fokussierten Qt-freien Headless-Service `ui/vmf_editing_service.py` (`< 1.000` Z., in `ALLOWED_HEADLESS_UI_MODULES`).
+>   - `ui/viewport_3d.py` (`7.348 / 7.350` Z.) darf **nicht** wachsen → neue 3D-Overlays (`.lin`-Leaks, Entity-I/O-Links, Zonen-/Routen-Handles) stets in eigene `< 1.000`-Z.-Module (`ui/vmf_*_overlay_3d.py`).
+>   - `ui/map_editor.py` (`7.107` Z.), `core/scene/vmf_backend.py` (`1.263` Z.) und `source/vmf_scene/loader.py` (`1.389` Z.) nicht weiter vergrößern → neue Fachlogik in fokussierte `< 1.000`-Z.-Submodule unter `core/scene/`, `source/vmf_scene/` und `ui/`.
+>   - `0` direkte `source.*`-Imports in UI-Widgets und `0` Main-Thread-Disk-I/O (alle VMF-/FGD-/VPK-/Minimap-/Leak-/Export-Zugriffe über `VmfSceneIoService` + abbrechbare `QThread`-Worker).
+>   - Struktur-Refactoring (`VMF 0`) und Verhaltensänderungen (`VMF 1`–`VMF 6`) strikt in getrennten Git-Commits halten.
+
+#### `VMF 0` — Struktur-Vorbereitung & Ratschen-Entlastung *(ERLEDIGT — reiner Struktur-Checkpoint vor `VMF 1`)*
+- [x] **Alt-Direktimporte in `ui/vmf_inspector_panel.py` entfernen:** `PlaceableCatalogEntry` als reines Core-DTO nach `core/scene/interfaces.py` (`core.scene`) verschoben, Katalogabruf über `VmfSceneIoService.placeable_catalog()` / `VmfEditingService.placeable_catalog()` / `WorkspaceCoordinator.vmf_placeable_catalog()` weitergereicht und `ui/vmf_inspector_panel.py` in die `0 source.*`-Prüfung von `tests/test_core_boundaries.py` aufgenommen.
+- [x] **Headless-`ui/vmf_editing_service.py` (`587` Z. `< 1.000`, Qt-frei) extrahieren:** VMF-Overlay-Orchestrierung & Editierdelegation aus `ui/workspace_coordinator.py` herausgelöst (`workspace_coordinator.py` von `993` auf `883` Z. `< 900` gesenkt), `VmfOverlayViewPresenter` an `workspace.vmf_editing` angebunden und `ui.vmf_editing_service` in `UI_APPLICATION_MODULES` / `ALLOWED_HEADLESS_UI_MODULES` + Zeilen-Ratschen (`workspace_coordinator.py < 900`, `vmf_editing_service.py < 1.000`, `vmf_inspector_panel.py < 1.000`) abgesichert.
+- [x] **Kleine Hygiene-Bereinigung:** Doppelten Import `from ._locale import c_numeric_locale` in `source/vmf_scene/fgd_mapping.py` (Z. 19–20) entfernt.
+- [x] **Verifikation:** `tests/test_core_boundaries.py`, `tests/test_offline_invariants.py`, `tests/test_vmf_*.py`, volle `pytest -n 4`-Suite sowie `release_smoke` & `ui --smoke-check` ohne Verhaltensänderung grün.
+
+#### `VMF 1` — Entity-Outliner, voller FGD-Inspector, Multi-Select, Batch-Edit & Overlay-Diff *(Quick Win #1)*
+- [ ] **1a · FGD-Metadaten-Vertrag & vollständiger Entity-Inspector (`source/vmf_scene/fgd_mapping.py`, `core/scene/entity_catalog.py`, `ui/vmf_fgd_kv_editor.py` < 1.000 Z.):**
+  - `EmpiresEntityMapping` um KV-Datentypen, Default-Werte, `choices`-Optionen und `spawnflags`-Bit-Definitionen aus `empires.fgd` erweitern und als `core`-DTOs bereitstellen.
+  - Komplette Keyvalue-Tabelle im Inspector (Basis-KVs vs. Overlay-Overrides klar gekennzeichnet, Einzel-KV-Reset), **Pitch / Yaw / Roll**-Felder sowie `spawnflags`-Checkboxen.
+- [ ] **1b · Durchsuchbarer Entity-Outliner & Overlay-Diff / Papierkorb (`core/scene/vmf_query.py`, `ui/vmf_outliner_panel.py` < 1.000 Z.):**
+  - Live-Suche & Filter nach `classname`, `targetname`, `model`, Rolle/Team und Layer (`base` / `override` / `added` / `procedural_zone`) — macht auch unsichtbare/logische Entities (`emp_info_params`, `light_environment`, `env_fog_controller`, `logic_*`, `env_cubemap`) sofort editierbar; Doppelklick fokussiert 2D/3D-Kamera.
+  - **Overlay-Diff- & Deleted-Entities-Ansicht:** Alle `Moved / KV-Edited / Deleted / Added`-Einträge listen, gelöschte Basis-Entities einzeln wiederherstellen (`restore_base_object`) oder anspringen.
+- [ ] **1c · Multi-Select, Duplizieren (`Ctrl+D`) & Batch-Edit (`core/scene/vmf_batch_ops.py`, `ui/vmf_batch_edit_bar.py` < 1.000 Z.):**
+  - Mehrfachauswahl in Outliner, 2D (Shift-Klick / Box-Select) und 3D (Shift-Klick) plus Aktion „Alle mit gleichem Model / gleicher Classname auswählen“.
+  - Atomare 1-Undo-Batch-Operationen: **Duplizieren (`Ctrl+D`)**, **Model tauschen**, Batch-KV-Edit (`fademindist`, `fademaxdist`, `disableshadows`, `disableselfshadowing`, `ignorenormals`, `solid`, `skin`), **Random-Yaw**, **Snap-to-Ground** und **Align-to-Surface-Normal**.
+- [ ] **Tests:** `tests/test_vmf_entity_outliner_and_batch.py` (FGD-Choices/Spawnflags, Outliner-Filter, Pitch/Yaw/Roll, Multi-Select-Batch-Undo, Deleted-Restore, deterministischer Export).
+
+#### `VMF 2` — Live-Atmosphäre, Skybox, Nebel, Pre-Compile-Audit & 3D-`.lin`-Leak-Viewer *(Quick Win #2)*
+- [ ] **2a · Live-Atmosphäre-/Skybox-/Fog-Overrides (`core/scene/vmf_atmosphere.py`, `source/vmf_scene/atmosphere_export.py`, `ui/vmf_atmosphere_panel.py` < 1.000 Z.):**
+  - Sidecar-Slot `world_overrides` für `world.skyname`, `light_environment` (`pitch`, `angles`, `_light`, `_ambient`), `env_sun`, `shadow_control`, `env_fog_controller` (`fogenable`, `spawnflags`, `fogcolor`, `fogstart`, `fogend`, `farz`), `sky_camera`-Fog-Sync und `env_tonemap_controller` (teilt geprüfte Kernlogik mit `source/vmf_skybox_patch.py` & `source/compiler/lighting.py`).
+  - Live-Sonnenrichtung/-Farbe und Nebel im 3D-Viewport; 1-Klick-Buttons **„Fix `farz` (≥ 49152 HU)“** und **„Sync `sky_camera` Fog (1:1 unskaliert)“** gemäß Hard Source Engine Rules.
+- [ ] **2b · Pre-Compile-Limit-Auditor & 1-Klick-Prop-Optimizer (`core/scene/vmf_audit.py`, `source/vmf_scene/audit.py`, `ui/vmf_audit_dialog.py` < 1.000 Z.):**
+  - Live-Budget-Check vor dem Compile: Brushes, Brush-Sides, Displacements, Power-4-Warnung, `prop_static`-Anzahl, Edict-/Dynamic-Entity-Schätzung (`/ 2048`), fehlende `.mdl`/`.vmt`-Assets, `farz <= 0`-Falle, `sky_camera`-Fog-Mismatch, gebannte Props & `rockcliff_cluster*` Skin 0.
+  - **1-Klick-Prop-Optimizer:** Automatische `fademindist`/`fademaxdist` anhand der `.mdl`-Bounding-Box (`ModelBoundsResolver`) sowie `disableselfshadowing 1` + `ignorenormals 1` für Foliage-Props als nicht-destruktive Overlay-Overrides.
+- [ ] **2c · `.lin`-Leak-Pointfile-Viewer im 3D-Viewport (`source/vmf_scene/leak_pointfile.py`, `ui/vmf_leak_overlay_3d.py` < 1.000 Z.):**
+  - Parser für VBSP-`.lin`-Pointfiles (Auto-Erkennung nach fehlgeschlagenem Compile oder manuelles Laden) + rote 3D-Leck-Linie im OpenGL-Viewport, Markierung des auslösenden Entities und **„Jump to Leak Entity / Void Breach“**-Navigation (0 Zeilenwachstum in `ui/viewport_3d.py`).
+- [ ] **Tests:** `tests/test_vmf_atmosphere_audit_and_leaks.py` (Atmosphäre-Sidecar-Roundtrip, Hard-Rules `farz`/`sky_camera`, Prop-Fade-Optimizer, `.lin`-Parser & 3D-Linien-Mesh).
+
+#### `VMF 3` — VMF-Terrain-Tiefe: Auto-Re-Grounding, Pinsel-Parität, Zonen- & Routen-Editing *(Quick Win #3)*
+- [ ] **3a · Automatisches Prop-/Entity-Re-Grounding beim VMF-Sculpten (`core/scene/vmf_reground.py`):**
+  - Toggle **„Re-ground props & entities“** (Default aktiv): Nach jedem Displacement-Sculpt-Commit werden alle Basis- und Overlay-Props/-Entities in der geänderten AABB (unter Erhalt ihres ursprünglichen lokalen Z-Offsets) atomar per `move`-Override im selben Undo-Schritt auf die neue Oberfläche nachgezogen.
+- [ ] **3b · Volle Pinsel-Parität & `Paint Tex (K)` im VMF-Modus (`core/scene/vmf_displacements.py`, `ui/editor_session.py`):**
+  - `EditorTool.TEXTURE_PAINT` (`K`) für VMF-Szenen mit Displacements freischalten (direktes Blend-Alpha-Malen + Auto-Slope-Blend).
+  - `VmfDisplacementEngine` um **Grade Ramp** (definierte Panzer-Steigung), **Cliff**, **Roughen/Noise** und wählbare `SculptFalloff`-Profile erweitern (inkl. automatischem Naht-Stitching).
+- [ ] **3c · Nachbearbeitung von Map-Zones (`Z`) & Overlay-Routen (`core/scene/vmf_zone_edit.py`, `ui/vmf_zone_inspector.py` < 1.000 Z., `ui/vmf_route_edit_2d.py` < 1.000 Z.):**
+  - Bestehende `VmfBlockVolume`-Zonen selektieren und direkt editieren: **Z-Min/Z-Max**, Polygon-Ecken verschieben/einfügen/löschen, Zone-Typ, Team (`ALL`/`BE`/`NF`), `trigger_hurt`-Damage sowie das optionale **`nav_tags`**-Eingabe-/Chip-Feld (`func_nav_avoid`/`func_nav_prefer`).
+  - Bestehende `VmfOverlayRoute`-Strecken selektieren, Wegpunkte verschieben, Breite, `info_overlay`-Material und Decal-/Alpha-Flags ändern oder einzeln löschen.
+- [ ] **Tests:** `tests/test_vmf_sculpt_reground_and_edit.py` (Re-Grounding inkl. Offset-Erhalt & 1-Schritt-Undo, `TEXTURE_PAINT` + Ramp/Cliff-Pinsel, Zonen-Z-/Vertex-/`nav_tags`-Edits, Routen-Edit/Delete).
+
+#### `VMF 4` — Empires-Gameplay-Suite, Entity-I/O-Visualisierung & Balancing-Tools
+- [ ] **4a · Empires-Map-Setup & Direkt-Minimap-/Config-Export (`core/scene/vmf_empires_params.py`, `source/vmf_scene/minimap_bridge.py`, `ui/vmf_empires_panel.py` < 1.000 Z.):**
+  - Formular-Editor für `emp_info_params` (BE/NF Tickets, Start-Ressourcen, Commander-Flag, Zeitlimit) & `emp_info_map_overview` (Welt-Bounds/Scale).
+  - Asynchroner **1-Klick-Minimap- & Map-Config-Export** (`materials/vgui/maps/<map>.vtf`, `resource/maps/<map>.txt`, `cfg/maps/<map>.cfg`) direkt aus der geladenen VMF-Szene (0 Main-Thread-I/O).
+- [ ] **4b · Vollständiger Empires-Entity- & Decal-Katalog (`source/vmf_scene/zone_catalog.py`, `core/scene/vmf_prefabs.py`):**
+  - Vorlagen für **Capture Points** (`emp_cap_point` + `emp_cap_model` + Capture-Trigger gekoppelt), sämtliche **Empires Starter-Gebäude** (`emp_building_*` mit StudioMDL-Vorschau), Health-/Ammo-Crates, `env_cubemap` sowie einzelne **`info_overlay` / `infodecal`**-Decals (auf getroffene Brush-/Displacement-`side_id`s projiziert).
+- [ ] **4c · Entity-I/O (`Connections` / Outputs) Inspector & 2D/3D-Link-Overlay (`core/scene/vmf_io_graph.py`, `ui/vmf_io_editor.py` < 1.000 Z., `ui/vmf_io_overlay_3d.py` < 1.000 Z.):**
+  - Bestehende Basis-Outputs anzeigen und per Sidecar-`entity_io_overrides` nicht-destruktiv ergänzen/ändern/entfernen; gestrichelte I/O-Verbindungspfeile in 2D/3D für selektierte/gefilterte Entities; Warnung bei **gebrochenen `targetname`-Referenzen** nach Delete/Rename.
+- [ ] **4d · Spawn-, Balancing- & Symmetrie-Audit für VMFs (`core/scene/vmf_balance_audit.py`):**
+  - 3D-BVH-Check auf steckengebliebene `emp_info_player_imp/nf`-Spawns, Team-Spawn-Zähler (32v32-Check), BE-vs.-NF-Ressourcen-/Flaggen-Distanzvergleich und optionales **Spiegel-Platzieren** entlang einer frei definierbaren Symmetrieachse/Mitte.
+- [ ] **Tests:** `tests/test_vmf_empires_gameplay_and_io.py` (`emp_info_params`, Capture-Point-Templates, I/O-Graph & Broken-Target-Checks, Spawn-Stuck-BVH-Audit, Symmetrie-Spiegelung).
+
+#### `VMF 5` — Material-Swap, Displacement-Lightmap-Tuning, VIS-Helper & Auto-Cubemaps
+- [ ] **5a · Globales & Face-basiertes Material Suchen & Ersetzen (`core/scene/vmf_materials.py`, `source/vmf_scene/material_export.py`, `ui/vmf_material_swap_dialog.py` < 1.000 Z.):**
+  - Inventar aller in der VMF referenzierten Brush-/Displacement-Materialien inkl. Trefferzahl & `MISSING`-Status (`MaterialCatalog`).
+  - Nicht-destruktives **Material Suchen & Ersetzen** (map-weit oder per 3D-Klick/Pipette auf einzelne `side_id`s) über `face_material_overrides` im Sidecar mit Live-Vorschau im 2D/3D-Viewport.
+- [ ] **5b · Batch-`lightmapscale`-Optimierung für VMF-Displacements (`core/scene/vmf_lightmap_opt.py`):**
+  - Adaptive `lightmapscale`-Heuristik (`16`/`32`/`64` inkl. VBSP-126-Luxel-Schutz aus v2.2.0) als nicht-destruktive `side_id`-Overrides auf bestehende VMF-Displacements anwendbar.
+- [ ] **5c · VIS-Helper-Volumes & Auto-`env_cubemap`-Planner für VMFs (`source/vmf_scene/vis_helpers_export.py`):**
+  - Zusätzliche Overlay-Volumes für **`func_viscluster`** (z. B. oberer Luftraum), vergrabene **`toolsnodraw`-VIS-Blocker** und horizontale **`toolshint`-Ebenen** (eigener Visgroup `mapire_vis_helpers`) plus **Auto-`env_cubemap`-Platzierung** über `source/cubemaps.py` auf Basis von VMF-BVH/Heightfield.
+- [ ] **Tests:** `tests/test_vmf_material_swap_and_vis.py` (Face-Material-Override-Export, `MISSING`-Erkennung, Lightmap-Scale-Clamping, `func_viscluster`/`toolshint`/Cubemap-Merge).
+
+#### `VMF 6` — Basis-Visgroups, Structures/`func_instance`, BSPSource-Sanitizer & Hammer++-Rebase
+- [ ] **6a · Basis-VMF-Visgroups im 2D/3D-Viewport schalten (`source/vmf_scene/visgroups.py`, `ui/vmf_visgroups_widget.py` < 1.000 Z.):**
+  - Vorhandene Hammer-Visgroups der Basis-VMF (Solids & Entities, hierarchisch) beim Laden auslesen und im Inspector zum **Ein-/Ausblenden & Isolieren** anbieten (z. B. Dächer verstecken, nur Clips/Details zeigen); Original-Visgroups bleiben beim Export unverändert.
+- [ ] **6b · Structures (`U`), `func_detail`-Deckung & `func_instance`-Support (`core/scene/vmf_structures.py`, `source/vmf_scene/instance_export.py`):**
+  - Reservierte Sidecar-Slots `brush_group_ops` und `prefab_instances` in `core/scene/overlay.py` aktivieren: Mapires **Structures (`U`)** (Rampen, Brücken, Mauern, Bunker als `func_detail`) sowie `func_instance`-Referenzen (`file`, `angles`, `replace01..`-Fixups, verzahnt mit Track `8b`) direkt im VMF-Modus platzieren, drehen, bewegen und exportieren.
+- [ ] **6c · 1-Klick BSPSource-Decompile-Sanitizer (`core/scene/vmf_sanitizer.py`, `source/vmf_scene/sanitizer_export.py`, `ui/vmf_sanitizer_dialog.py` < 1.000 Z.):**
+  - Konfigurierbare, nicht-destruktive Bereinigungsregeln (Dry-Run-Vorschau, im Sidecar gespeichert, erst beim Export angewandt): Power-4-Displacements optional auf sicheres Power-3 heruntersamplen, gebannte Props & `rockcliff_cluster*` Skin 0 ersetzen/patchen, schwebende/vergrabene Props snappen und `< 1 HU` Micro-Brushes / degenerierte Faces optional herausfiltern.
+- [ ] **6d · Smart Re-Match bei Hammer++-Rebase (`core/scene/vmf_rebase.py`, `ui/vmf_rebase_dialog.py` < 1.000 Z.):**
+  - Bei `VMF_SHA256_MISMATCH` + verwaisten Hammer-IDs automatische Zuordnungsvorschläge via `classname` + nächster `origin` (konfigurierbarer Suchradius, z. B. `≤ 32 HU`) + `model`-Abgleich mit interaktivem Bestätigen / Verwerfen / Hash-Aktualisieren.
+- [ ] **Tests:** `tests/test_vmf_visgroups_sanitizer_and_rebase.py` (Visgroup-Filter, `func_detail`/`func_instance`-Export, Power-4→Power-3-Downsample, Banned-Prop-Fix, Smart-Rebase-Matching).
+
+---
+
+### Zones-Follow-ups (`map_zones`, Prozedural & VMF)
 
 - [ ] **`Fix Sym` für `map_zones`:** Symmetrie-Messung und Ein-Klick-Reparatur (`core/symmetry/repair.py`, `core/symmetry/quad.py`) auf `ProjectState.map_zones` ausweiten (inkl. Paarung, Spiegelung und automatischem `BE ↔ NF`-Team-Swap für team-gebundene Zonen).
-- [ ] **Optionale Bot-Zone-`tags`-UI:** Kompaktes Eingabe-/Chip-Feld für das optionale `tags`-Keyvalue von `func_nav_avoid` / `func_nav_prefer` in `ui/tool_options_bar.py` & `ui/selection_context_bar.py` (Core-Feld `nav_tags`, Sidecar-Persistenz und VMF-Export sind bereits vollständig vorhanden).
+- [ ] **Optionale Bot-Zone-`tags`-UI:** Kompaktes Eingabe-/Chip-Feld für das optionale `tags`-Keyvalue von `func_nav_avoid` / `func_nav_prefer` in `ui/tool_options_bar.py` & `ui/selection_context_bar.py` (Core-Feld `nav_tags`, Sidecar-Persistenz und VMF-Export sind bereits vollständig vorhanden; für VMF-Overlay-Zonen zusätzlich in `VMF 3c` abgedeckt).
 
 ### Blender ↔ Mapire Bridge + Blender MCP
 

@@ -9,24 +9,34 @@ Mapire is actively developed and shipped for **both Windows and Linux** (not mac
 - **Processes & compiler execution**: Never assume POSIX-only shells, signals, `os.fork()`, or Unix tools in Python code. Use `subprocess` with list arguments (avoid `shell=True` unless guarded per-OS) and preserve both native Windows (`vbsp.exe` / `vvis.exe` / `vrad.exe`) and Linux (Wine/Proton) compiler launch paths.
 - **Qt / PySide6 & OpenGL UI**: Keep layouts, fonts, DPI scaling, and stylesheets portable across Windows and Linux. Avoid relying on OS-specific system fonts or fixed pixel sizes that clip on Windows DPI scaling or Linux font metrics.
 - **Packaging & entrypoints**: Keep Windows (`mapire.bat`, `terrain.ps1`, `build_exe.py`, `mapire.spec`, `packaging/`) and Linux (`terrain.sh`) entrypoints and dependencies aligned. `mapire.bat` / `terrain.ps1` provide GUI launch and basic venv/smoke/build commands on Windows; `terrain.sh` provides the Linux equivalents plus additional Linux-specific dev/QA workflows. Avoid adding OS-specific runtime dependencies without conditional markers or clean fallbacks.
-- **Core invariants**: Preserve determinism (`same state + seed = same output`), `Preview = Export` (UI views read the exact retained `HeightField` / `TerrainResult`), and non-destructive VMF editing.
+- **Core invariants**: Preserve determinism (`same state + seed = same output`), `Preview = Export` (UI views read the exact retained `HeightField` / `TerrainResult`), and non-destructive VMF editing (never overwrite the original `.vmf`; persist edits in `*.mapire.json` and wrap `srctools` VMF/FGD parsing/export in `c_numeric_locale()` for non-English locales).
 
 ## V2 Architecture & Guardrails
 
-- **`core/`**: Pure domain logic (heightfields, terrain generation, layout, props, analysis, scene models). Must remain completely free of Qt (`PySide6`), OpenGL, `source/`, `ui/`, and `tools/`.
+- **`core/`**: Pure domain logic (heightfields, terrain generation, layout, props, analysis, scene models). Must remain completely free of Qt (`PySide6`), OpenGL, `srctools`, `source/`, `ui/`, and `tools/`.
 - **`source/`**: Source Engine integration (VMF/BSP, pakfile, VTF/VMT/MDL, texture synthesis, VBSP/VVIS/VRAD compiler runners). Must not import `ui/` or `tools/`.
 - **`ui/`**: PySide6 desktop application and OpenGL 3.3 viewport. Must not import `tools/`.
 - **`tools/`**: Standalone CLI utilities and QA harnesses. Never imported by `core/`, `source/`, or `ui/`. Note that `tools/capture_map_views.py` is explicitly a Linux/Wine/Gamescope QA tool, not a cross-platform runtime module.
-- **Strict anti-bandaid rule**: Do **not** add new ad-hoc side caches, shadow Undo/Redo stacks, or loose worker/lifecycle flags onto `MainWindow` or `ProjectController`. Keep `ui/main_window.py` `< 1,500` lines and avoid creating or growing modules past ~1,000 lines; route session/coordinator state through `EditorSession`, `WorkspaceCoordinator`, `ExportAndCompileService`, and `VmfSceneIoService` (enforced by `tests/test_core_boundaries.py`).
-- **No new direct `source.*` calls in UI widgets**: Route Source I/O, VMF load/export, asset staging, and compile preparation through focused application/service facades instead of coupling Qt widgets directly to `source.*`.
+- **Strict anti-bandaid & line-count ratchets** (enforced by `tests/test_core_boundaries.py`):
+  - Do **not** add new ad-hoc side caches, shadow Undo/Redo stacks, or loose worker/lifecycle flags onto `MainWindow` or `ProjectController`.
+  - Keep `ui/main_window.py` `< 1,500` lines, `ui/viewport_3d.py` `<= 7,350` lines (falling ratchet — extract all new 3D features/overlays into `< 1,000`-line `ui/` modules), and all bounded services/helpers (`ui/editor_session.py`, `ui/workspace_coordinator.py`, `ui/vmf_overlay_presenter.py`, new `core/`/`source/`/`ui/` modules) `< 1,000` lines.
+  - Keep the headless application layer (`EditorSession`, `WorkspaceCoordinator`, `SceneController`, and all modules in `ALLOWED_HEADLESS_UI_MODULES`) 100% Qt-/widget-free. When `ui/workspace_coordinator.py` is near its limit, delegate new feature orchestration into a dedicated Qt-free headless service (`< 1,000` lines) rather than expanding `WorkspaceCoordinator`.
+- **No new direct `source.*` calls in UI widgets**: Route Source I/O, VMF load/export, asset staging, and compile preparation through focused application/service facades (`WorkspaceCoordinator`, `ExportAndCompileService`, `VmfSceneIoService`) instead of coupling Qt widgets directly to `source.*`.
 - **Main-thread I/O rule**: Never introduce new synchronous VPK, VMF, preview-asset, or compile/export disk I/O on the Qt main thread. Offload blocking I/O to cancellable background `QThread` workers and surface errors visibly (never silently swallow exceptions).
 
 ## Mandatory Agent Workflow & Testing Rules
 
-- **Pre-change blast-radius check (`graphify`)**: Whenever `graphify-out/graph.json` is present, inspect dependencies and impact **before** editing code using `graphify` (`callers`, `callees`, `importers`, `affected`, `tests`, `def`, `chain`, `outline`, `query`, `path`, `explain`) and `graphify-out/GRAPH_REPORT.md`. Use `rg` for literal strings, VMF keyvalues, and config keys.
+- **Use `graphify` whenever it adds value** (when `graphify-out/graph.json` is present):
+  - *Orientation & architecture questions*: consult `graphify-out/GRAPH_REPORT.md` and `graphify query` / `path` / `explain` / `outline` before crawling raw files.
+  - *Pre-change blast-radius & test discovery*: before multi-file edits, refactors, signature changes, or code removal, run terse lookups (`graphify def`, `callers`, `callees`, `importers`, `affected`, `tests`, `chain`) to map impact and target tests upfront.
+  - *Skip `graphify` when direct tools are faster*: use `rg` / `read_file` directly for literal strings, VMF keyvalues, config keys, UI text, or small isolated single-file/doc edits.
+  - *Freshness*: if graph results look stale vs. `git rev-parse HEAD`, refresh first (`graphify update .`).
 - **Separate structure from behavior**: Never mix structural refactoring (dead-code removal, layer decoupling, module splits) with behavioral changes (bug fixes, VMF/CLI output changes, concurrency rewrites) in the same Git stage or commit. *(Note: the 7-stage audit roadmap in `AUDIT_REPORT.md`, Stages 1–7c, is fully completed — do not restart completed audit stages; preserve all boundary and line-count ratchets in `tests/test_core_boundaries.py`.)*
 - **Domain-named tests**: Name new test files after their domain (e.g. `test_props.py`, `test_skybox_3d.py`), not after historical waves (`wave1`/`wave2`).
-- **Standard test & graph verification**: Run `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest -n 4 -q` (aligned with CI `-n 4` to avoid overwhelming offscreen Qt) and update the graph (`graphify update .` after code changes; `/graphify . --update` after documentation changes) before concluding work.
+- **Standard test & graph verification**:
+  - Full suite (aligned with CI BLAS caps and `-n 4` to avoid offscreen Qt / thread contention): `QT_QPA_PLATFORM=offscreen OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1 .venv/bin/python -m pytest -n 4 -q`
+  - Fast boundary/smoke gate for structural or packaging work: `QT_QPA_PLATFORM=offscreen .venv/bin/python -m pytest tests/test_core_boundaries.py tests/test_offline_invariants.py -q`, `python -m tools.release_smoke`, and `QT_QPA_PLATFORM=offscreen .venv/bin/python -m ui --smoke-check`.
+  - Update the graph before concluding work: `graphify update .` after code changes (pass `--force` if code was intentionally deleted; AST-only, no API cost) or `/graphify . --update` after substantial documentation changes.
 
 ## Hard Source Engine Rules
 

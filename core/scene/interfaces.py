@@ -376,11 +376,27 @@ class SceneBackend(Protocol):
     def load_warnings(self) -> tuple[SceneWarning, ...]: ...
 
 
+@dataclass(frozen=True)
+class PlaceableCatalogEntry:
+    """One verified placeable prop or gameplay entity available in the VMF overlay picker."""
+
+    entry_id: str
+    label: str
+    category: str
+    classname: str
+    kind: str
+    model: str = ""
+    z_offset_hu: float = 0.0
+    footprint_radius_hu: float = 64.0
+    default_keyvalues: tuple[tuple[str, str], ...] = ()
+
+
 __all__ = [
     "InspectionCategory",
     "InspectionVolume",
     "ObjectStore",
     "OriginLayer",
+    "PlaceableCatalogEntry",
     "RestrictionZone2D",
     "SURFACE_KIND_NAMES",
     "SceneAnchor",

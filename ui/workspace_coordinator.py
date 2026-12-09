@@ -15,9 +15,11 @@ from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
 
-from core import Command, CoreError, ProjectState, RushTimingResult, SkyboxSettings
+from core import Command, CoreError, ProjectState, RushTimingResult
 from core.analysis import SceneAnalysisReport
-from core.scene import OverlayReconciliation, SceneBackend, SceneCapabilities, VmfOverlayRoute
+from core.scene import (
+    OverlayReconciliation, PlaceableCatalogEntry, SceneBackend, SceneCapabilities, VmfOverlayRoute,
+)
 from source.compiler import (
     CompileProfile, CompileProfileSpec, CompileResult, CubemapBuildPlan, CubemapBuildResult,
     DEFAULT_COMPILE_PROFILE, GameLaunchOptions, GameLaunchPlan, GameLaunchResult,
@@ -28,20 +30,20 @@ from source.export_and_compile_service import (
     ExecutedCompileJobResult, ExportAndCompileService, MinimapExportRequest,
     MinimapExportResult, PreparedCompileJob, StarterCompilePrepRequest,
     StarterVmfExportRequest, StarterVmfExportResult, TerrainCompilePrepRequest,
-    TerrainVmfExportRequest, TerrainVmfExportResult, VmfSceneCompilePrepRequest,
-    format_compile_failure,
+    TerrainVmfExportRequest, TerrainVmfExportResult, format_compile_failure,
 )
 from source.minimap_overview import ClientDeployResult
 from source.qa_scenarios import QAScenarioDefinition
 from source.vmf_scene_io_service import (
-    VmfSceneExportResult, VmfSceneIoService, VmfSceneLoadResult, VmfSidecarApplyResult,
-    VmfSkyboxPatchRequest, VmfSkyboxPatchServiceResult, format_sidecar_reconciliation_status,
+    VmfSceneExportResult, VmfSceneIoService, VmfSceneLoadResult,
+    VmfSidecarApplyResult, VmfSkyboxPatchServiceResult,
 )
 
 from .editor_session import ActiveCompileState, ArtifactState, EditorMode, EditorSession
 from .project_controller import ProjectController, new_project_state
 from .scene_controller import SceneController
 from .tools import EditorTool
+from .vmf_editing_service import VmfEditingService
 
 if TYPE_CHECKING:
     from source.vmf_scene import VmfPreviewPackage
@@ -157,6 +159,7 @@ class WorkspaceCoordinator:
                 configured_launcher=configured_launcher,
                 wine_executable=wine_executable,
             )
+        self._vmf_editing = VmfEditingService(self._session, self._vmf_io, self._export_svc)
 
     def dispose(self) -> None:
         self._session.dispose()
@@ -182,6 +185,10 @@ class WorkspaceCoordinator:
     @property
     def vmf_io_service(self) -> VmfSceneIoService:
         return self._vmf_io
+
+    @property
+    def vmf_editing(self) -> VmfEditingService:
+        return self._vmf_editing
 
     @property
     def mode(self) -> EditorMode:
@@ -275,25 +282,19 @@ class WorkspaceCoordinator:
         return suggested
 
     def vmf_scene_export_default_path(self) -> Path | None:
-        src = self._session.vmf_source_path
-        if src is None:
-            return None
-        return self._vmf_io.default_export_path(src)
+        return self._vmf_editing.default_export_path()
 
     def vmf_sidecar_default_path(self) -> Path | None:
-        if self._session.vmf_sidecar_path is not None:
-            return self._session.vmf_sidecar_path
-        src = self._session.vmf_source_path
-        if src is None:
-            return None
-        return self._vmf_io.default_sidecar_path(src)
+        return self._vmf_editing.default_sidecar_path()
+
+    def vmf_placeable_catalog(self) -> tuple[PlaceableCatalogEntry, ...]:
+        return self._vmf_editing.placeable_catalog()
 
     # ------------------------------------------------------------------ Lifecycle & Mode Switching
 
     def new_project(self, state: ProjectState | None = None) -> ProjectState:
         """Close any active VMF overlay, replace procedural project state, and clear all artifacts."""
-        if self.scene_controller.is_external_scene_active:
-            self.close_vmf_scene()
+        self._vmf_editing.close_scene()
         target_state = state if state is not None else new_project_state()
         created = self.project_controller.new_project(target_state)
         self._session.invalidate_all_artifacts()
@@ -302,8 +303,7 @@ class WorkspaceCoordinator:
 
     def open_project(self, path: str | Path) -> ProjectState:
         """Close any active VMF overlay, open a ``.json`` project, and reset session artifacts."""
-        if self.scene_controller.is_external_scene_active:
-            self.close_vmf_scene()
+        self._vmf_editing.close_scene()
         target = Path(path)
         loaded = self.project_controller.open(target)
         self._session.remember_project_dir(target)
@@ -320,42 +320,14 @@ class WorkspaceCoordinator:
         self.new_project(definition.project_state)
         return definition
 
-    def open_vmf_scene(
-        self,
-        vmf_path: str | Path,
-        *,
-        fgd_path: str | Path | None = None,
-        bsp_path: str | Path | None = None,
-        use_disk_cache: bool = True,
-        load_sidecar: bool = True,
-        build_preview_package: bool = True,
-        max_preview_texture_px: int = 512,
-    ) -> VmfSceneLoadResult:
-        """Open a non-destructive Source VMF scene and bind its preview package onto the session."""
-        loaded = self.scene_controller.open_vmf_scene_with_preview(
-            vmf_path, game_dir=self._session.game_dir, fgd_path=fgd_path, bsp_path=bsp_path,
-            use_disk_cache=use_disk_cache, load_sidecar=load_sidecar,
-            build_preview_package=build_preview_package, max_preview_texture_px=max_preview_texture_px,
-        )
-        self._session.bind_vmf_preview(loaded.backend, loaded.preview_package, loaded.preview_error)
-        return loaded
+    def open_vmf_scene(self, vmf_path: str | Path, **kwargs: Any) -> VmfSceneLoadResult:
+        return self._vmf_editing.open_scene(vmf_path, **kwargs)
 
     def close_vmf_scene(self) -> None:
-        """Exit non-destructive VMF overlay mode and return cleanly to procedural project mode."""
-        if self.scene_controller.is_external_scene_active:
-            self.scene_controller.close_vmf_scene()
+        self._vmf_editing.close_scene()
 
     def refresh_vmf_preview_prop_overlay(self) -> VmfPreviewPackage | None:
-        """Rebuild the O(active_objects) prop overlay inside the active VMF preview package if stale."""
-        be = self.scene_controller.vmf_backend
-        pkg = self._session.vmf_preview_package
-        if be is None or pkg is None:
-            return None
-        if self._session.is_vmf_preview_overlay_current:
-            return pkg
-        updated = self._vmf_io.refresh_preview_prop_overlay(be, pkg, game_dir=self._session.game_dir)
-        self._session.bind_vmf_preview(be, updated, self._session.vmf_preview_error)
-        return updated
+        return self._vmf_editing.refresh_preview_prop_overlay()
 
     # ------------------------------------------------------------------ Unified Commands, History, Reset & Save
 
@@ -368,7 +340,7 @@ class WorkspaceCoordinator:
     def undo(self) -> bool:
         """Undo one step in whichever editing mode is currently active without cross-polluting the inactive mode."""
         if self._session.is_vmf_overlay_mode:
-            return self.scene_controller.undo_overlay()
+            return self._vmf_editing.undo()
         if not self.project_controller.can_undo:
             return False
         self.project_controller.undo()
@@ -377,7 +349,7 @@ class WorkspaceCoordinator:
     def redo(self) -> bool:
         """Redo one step in whichever editing mode is currently active without cross-polluting the inactive mode."""
         if self._session.is_vmf_overlay_mode:
-            return self.scene_controller.redo_overlay()
+            return self._vmf_editing.redo()
         if not self.project_controller.can_redo:
             return False
         self.project_controller.redo()
@@ -386,7 +358,7 @@ class WorkspaceCoordinator:
     def reset_active_document(self) -> OverlayReconciliation | ProjectState:
         """Reset the active mode cleanly (clears VMF overlay edits or resets procedural project)."""
         if self._session.is_vmf_overlay_mode:
-            recon = self.scene_controller.reset_overlay()
+            recon = self._vmf_editing.reset_overlay()
             assert recon is not None
             return recon
         return self.new_project()
@@ -412,62 +384,26 @@ class WorkspaceCoordinator:
     def save(self, path: str | Path | None = None) -> WorkspaceSaveResult:
         """Unified Save routing: writes ``*.mapire.json`` sidecar in VMF mode or ``*.json`` project in procedural mode."""
         if self._session.is_vmf_overlay_mode:
-            saved = self.scene_controller.save_sidecar(path)
-            return WorkspaceSaveResult(
-                mode=EditorMode.VMF_OVERLAY,
-                saved_path=saved,
-                status_message=f"Saved VMF overlay sidecar to {saved}",
-            )
+            return self.save_vmf_sidecar(path)
         err = self.flush_pending_map_config()
         if err is not None:
             raise ValueError(err)
         saved_proj = self.project_controller.save(path)
         self._session.remember_project_dir(saved_proj)
         self._session.update_artifacts(self._session.artifacts.with_project_path(saved_proj))
-        return WorkspaceSaveResult(
-            mode=EditorMode.PROCEDURAL,
-            saved_path=saved_proj,
-            status_message=f"Saved {saved_proj}",
-        )
+        return WorkspaceSaveResult(EditorMode.PROCEDURAL, saved_proj, f"Saved {saved_proj}")
 
     def save_vmf_sidecar(self, path: str | Path | None = None) -> WorkspaceSaveResult:
-        if not self._session.is_vmf_overlay_mode:
-            raise ValueError("No VMF scene is currently open")
-        saved = self.scene_controller.save_sidecar(path)
-        return WorkspaceSaveResult(
-            mode=EditorMode.VMF_OVERLAY,
-            saved_path=saved,
-            status_message=f"Saved VMF overlay sidecar to {saved}",
-        )
+        saved = self._vmf_editing.save_sidecar(path)
+        return WorkspaceSaveResult(EditorMode.VMF_OVERLAY, saved.saved_path, saved.status_message)
 
     def load_vmf_sidecar(self, sidecar_path: str | Path) -> VmfSidecarApplyResult:
-        if not self._session.is_vmf_overlay_mode or self.scene_controller.vmf_backend is None:
-            raise ValueError("No VMF scene is currently open")
-        target = Path(sidecar_path)
-        recon = self.scene_controller.load_sidecar(target)
-        return VmfSidecarApplyResult(
-            sidecar_path=target,
-            overlay=self.scene_controller.vmf_backend.overlay,
-            reconciliation=recon,
-            status_message=format_sidecar_reconciliation_status(target, recon),
-        )
+        return self._vmf_editing.load_sidecar(sidecar_path)
 
     def add_vmf_overlay_route(
-        self,
-        points_xy: tuple[tuple[float, float], ...],
-        *,
-        add_decal: bool = True,
-        paint_blend_alpha: bool = True,
+        self, points_xy: tuple[tuple[float, float], ...], **kwargs: Any
     ) -> VmfOverlayRoute | None:
-        if len(points_xy) < 2 or not self._session.is_vmf_overlay_mode:
-            return None
-        width_hu = self._vmf_io.resolve_overlay_route_width(self.project_controller.state)
-        return self.scene_controller.add_vmf_overlay_route(
-            points_xy,
-            width_hu=width_hu,
-            add_decal=add_decal,
-            paint_blend_alpha=paint_blend_alpha,
-        )
+        return self._vmf_editing.add_overlay_route(points_xy, **kwargs)
 
     # ------------------------------------------------------------------ Exports & Skybox Patching
 
@@ -534,32 +470,10 @@ class WorkspaceCoordinator:
         return res
 
     def export_vmf_scene(self, output_path: str | Path | None = None) -> VmfSceneExportResult:
-        if not self._session.is_vmf_overlay_mode:
-            raise ValueError("No VMF scene is currently open")
-        result = self.scene_controller.export_vmf_scene_result(output_path)
-        self._session.bind_vmf_export_result(result)
-        return result
+        return self._vmf_editing.export_scene(output_path)
 
-    def patch_vmf_skybox(
-        self,
-        vmf_path: str | Path,
-        *,
-        skybox: SkyboxSettings | None = None,
-        output_path: str | Path | None = None,
-        deploy_skybox_files: bool = False,
-    ) -> VmfSkyboxPatchServiceResult:
-        effective_skybox = skybox if skybox is not None else self.project_controller.state.skybox
-        if effective_skybox is None:
-            raise ValueError("Project has no custom skybox settings configured.")
-        return self._export_svc.patch_vmf_skybox(
-            VmfSkyboxPatchRequest(
-                vmf_path=Path(vmf_path),
-                skybox=effective_skybox,
-                output_path=Path(output_path) if output_path is not None else None,
-                game_dir=self._session.game_dir,
-                deploy_skybox_files=deploy_skybox_files,
-            )
-        )
+    def patch_vmf_skybox(self, vmf_path: str | Path, **kwargs: Any) -> VmfSkyboxPatchServiceResult:
+        return self._vmf_editing.patch_skybox(vmf_path, **kwargs)
 
     # ------------------------------------------------------------------ Compile Preparation, Execution & Recording
 
@@ -602,19 +516,8 @@ class WorkspaceCoordinator:
         staging_base = Path(staging_base_dir) if staging_base_dir is not None else None
 
         if self._session.is_vmf_overlay_mode:
-            be = self.scene_controller.vmf_backend
-            if be is None:
-                return CompilePreparationResult(
-                    False, error_code="vmf_scene_missing", error_message="No VMF scene is currently open."
-                )
-            prep = self._export_svc.prepare_vmf_scene_compile(
-                VmfSceneCompilePrepRequest(
-                    backend=be, compiler_executable=Path(compiler_executable), game_dir=resolved_game_dir,
-                    compile_profile=self._session.compile_profile, staging_base_dir=staging_base,
-                    host_platform=self._session.host_platform,
-                    configured_launcher=self._session.configured_launcher,
-                    wine_executable=self._session.wine_executable,
-                )
+            prep = self._vmf_editing.prepare_compile(
+                compiler_executable=compiler_executable, game_dir=resolved_game_dir, staging_base_dir=staging_base,
             )
         else:
             self.flush_pending_map_config()
@@ -692,6 +595,12 @@ class WorkspaceCoordinator:
             )
         )
 
+    @staticmethod
+    def _with_compile_result(cur_art: ArtifactState, starter: bool, result: CompileResult | None) -> ArtifactState:
+        if starter:
+            return replace(cur_art, starter_compile_result=result, compile_target="starter")
+        return replace(cur_art, compile_result=result, compile_target="terrain")
+
     def record_compile_outcome(
         self,
         result: CompileResult,
@@ -706,21 +615,11 @@ class WorkspaceCoordinator:
         cur_art = self._session.artifacts
 
         if getattr(result, "cancelled", False):
-            updated = (
-                replace(cur_art, starter_compile_result=result, compile_target="starter")
-                if starter
-                else replace(cur_art, compile_result=result, compile_target="terrain")
-            )
-            self._session.update_artifacts(updated)
+            self._session.update_artifacts(self._with_compile_result(cur_art, starter, result))
             return CompileOutcomeSummary(False, True, starter, self._session.artifacts, "Compile cancelled.")
 
         if not result.success:
-            updated = (
-                replace(cur_art, starter_compile_result=result, compile_target="starter")
-                if starter
-                else replace(cur_art, compile_result=result, compile_target="terrain")
-            )
-            self._session.update_artifacts(updated)
+            self._session.update_artifacts(self._with_compile_result(cur_art, starter, result))
             headline, details = format_compile_failure(result)
             self._session.set_compile_state(replace(cstate, last_error_details=details))
             return CompileOutcomeSummary(
@@ -782,21 +681,12 @@ class WorkspaceCoordinator:
             status = f"Compiled BSP to {result.output_bsp_path}"
 
         return CompileOutcomeSummary(
-            succeeded=True,
-            cancelled=False,
-            starter=starter,
-            artifacts=self._session.artifacts,
-            status_message=status,
-            deploy_warning_message=warn_msg,
+            True, False, starter, self._session.artifacts, status, deploy_warning_message=warn_msg,
         )
 
     def record_compile_worker_failure(self, message: str) -> ArtifactState:
         starter = self._session.compile_state.artifact_target == "starter"
-        updated = (
-            replace(self._session.artifacts, starter_compile_result=None, compile_target="starter")
-            if starter
-            else replace(self._session.artifacts, compile_result=None, compile_target="terrain")
-        )
+        updated = self._with_compile_result(self._session.artifacts, starter, None)
         self._session.set_compile_state(replace(self._session.compile_state, last_error_details=message))
         return self._session.update_artifacts(updated)
 

@@ -18,6 +18,7 @@ from core.analysis import SceneAnalysisReport, analyze_scene
 from core.project_state import ProjectState
 from core.scene import (
     OverlayReconciliation,
+    PlaceableCatalogEntry,
     SceneObject,
     VmfOverlayDocument,
     VmfOverlaySceneBackend,
@@ -437,6 +438,16 @@ class VmfSceneIoService:
                 output_vmf_path=Path(output_vmf_path) if output_vmf_path is not None else None,
             )
         )
+
+    def placeable_catalog(self) -> tuple[PlaceableCatalogEntry, ...]:
+        """Return curated verified Empires props + gameplay entities as core DTOs."""
+
+        try:
+            vmf_scene = _import_vmf_scene_module()
+            return tuple(vmf_scene.build_empires_placeable_catalog())
+        except Exception as exc:
+            _LOGGER.warning("Failed to build Empires VMF placeable catalog: %s", exc)
+            return ()
 
     def resolve_overlay_route_width(
         self,

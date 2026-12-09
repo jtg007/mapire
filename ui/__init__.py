@@ -17,6 +17,7 @@ from .project_controller import ProjectController, new_project_state
 from .scene_controller import SceneController
 from .tools import EditorTool, Selection, SelectionKind
 from .transforms import ScreenPoint, WorldScreenTransform
+from .vmf_editing_service import VmfEditingService
 from .workspace_coordinator import (
     CompileOutcomeSummary,
     WorkspaceActionState,
@@ -55,6 +56,7 @@ __all__ = [
     "Selection",
     "SelectionKind",
     "SessionAppearanceCache",
+    "VmfEditingService",
     "WorkspaceActionState",
     "WorkspaceCoordinator",
     "WorkspaceSaveResult",

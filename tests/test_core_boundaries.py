@@ -54,6 +54,7 @@ SOURCE_SERVICE_MODULES: dict[str, str] = {
 
 UI_APPLICATION_MODULES: dict[str, str] = {
     "ui/editor_session.py": "EditorSession",
+    "ui/vmf_editing_service.py": "VmfEditingService",
     "ui/workspace_coordinator.py": "WorkspaceCoordinator",
     "ui/workspace_io_snapshots.py": "WorkspaceAsyncIoGateway",
     "ui/project_controller.py": "ProjectController",
@@ -70,6 +71,7 @@ ALLOWED_HEADLESS_UI_MODULES = frozenset(
         "ui.scene_controller",
         "ui.tool_groups",
         "ui.tools",
+        "ui.vmf_editing_service",
         "ui.walkability_view",
         "ui.workspace_coordinator",
         "ui.workspace_io_snapshots",
@@ -101,6 +103,8 @@ UI_WIDGET_FORBIDDEN_TOKENS = (
 MAIN_WINDOW_MODULE = "ui/main_window.py"
 MAIN_WINDOW_MAX_LINES = 1500
 UI_VIEW_HELPER_MAX_LINES = 1000
+WORKSPACE_COORDINATOR_MODULE = "ui/workspace_coordinator.py"
+WORKSPACE_COORDINATOR_MAX_LINES = 900
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
 VIEWPORT_3D_MAX_LINES = 7350
 
@@ -171,6 +175,10 @@ AP14_UI_VIEW_MODULES: tuple[str, ...] = (
     "ui/minimap_viewport.py",
     "ui/minimap_preview.py",
     "ui/minimap_dock.py",
+)
+
+VMF0_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/vmf_inspector_panel.py",
 )
 
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
@@ -423,6 +431,7 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
         *AP15B_UI_VIEW_HELPERS,
         *AP13_UI_VIEW_HELPERS,
         *AP14_UI_VIEW_MODULES,
+        *VMF0_UI_VIEW_MODULES,
     ):
         path = REPO_ROOT / rel_path
         assert path.is_file(), f"Missing expected Stage 6c / AP 9 / AP 10 UI view module: {rel_path}"
@@ -450,6 +459,13 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         f"extract new 3D logic into focused <1,000-line ui/ submodules)"
     )
 
+    wc_path = REPO_ROOT / WORKSPACE_COORDINATOR_MODULE
+    wc_lines = len(wc_path.read_text(encoding="utf-8").splitlines())
+    assert wc_lines < WORKSPACE_COORDINATOR_MAX_LINES, (
+        f"{WORKSPACE_COORDINATOR_MODULE} has {wc_lines} lines (must stay < {WORKSPACE_COORDINATOR_MAX_LINES}; "
+        f"delegate VMF orchestration to ui/vmf_editing_service.py)"
+    )
+
     oversized: list[tuple[str, int]] = []
     bounded_modules = (
         *STAGE_6C_UI_VIEW_HELPERS,
@@ -463,7 +479,9 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *AP15B_UI_VIEW_HELPERS,
         *AP13_UI_VIEW_HELPERS,
         *AP14_UI_VIEW_MODULES,
+        *VMF0_UI_VIEW_MODULES,
         "ui/editor_session.py",
+        "ui/vmf_editing_service.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",
         *SOURCE_SERVICE_MODULES.keys(),

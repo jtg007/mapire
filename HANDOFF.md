@@ -45,16 +45,20 @@ Die aktive V2-Architektur (`core/`, `source/`, `ui/`, `tools/`), das komplette *
 
 ## Offenes Post-2.2.0-Backlog
 
-Alle Details und Abnahmekriterien stehen in [`TODO.md`](TODO.md):
+Alle Details, Architektur-Leitplanken und Abnahmekriterien stehen in [`TODO.md`](TODO.md):
 
-1. **Zones-Follow-ups (kleine, gezielte UX-/Symmetrie-Ergänzungen):**
+1. **VMF-Overlay-Editor — Ausbauplan für Mapper (`VMF 0`–`VMF 6`):**
+   - **`VMF 0` (ERLEDIGT — Struktur-Vorbereitung vor Verhaltensänderungen):** Alt-Direktimporte in `ui/vmf_inspector_panel.py` über `core.scene.PlaceableCatalogEntry` & `VmfSceneIoService.placeable_catalog()` entkoppelt (`0 source.*`-Ratsche aktiv) und VMF-Overlay-Orchestrierung in den Qt-freien Headless-Service `ui/vmf_editing_service.py` (`587` Z.) ausgelagert (`ui/workspace_coordinator.py` auf `883 / 900` Z. gesenkt).
+   - **Quick Wins (`VMF 1`–`VMF 3`):** Entity-Outliner + voller FGD-KV-Inspector + Multi-Select/Batch-Edit + Overlay-Diff/Papierkorb (`VMF 1`), Live-Atmosphäre/Skybox/Fog-Overrides + Pre-Compile-Audit + 3D-`.lin`-Leak-Pointfile-Viewer (`VMF 2`), VMF-Sculpt Auto-Re-Grounding + `Paint Tex (K)`/Ramp/Cliff-Parität + Zonen-/Routen-Nachbearbeitung inkl. `nav_tags` (`VMF 3`).
+   - **Vertiefung (`VMF 4`–`VMF 6`):** Empires-Map-Setup/Minimap-Export, Capture-Point-/Gebäude-Katalog, Entity-I/O-Visualisierung & Spawn-/Balancing-Audit (`VMF 4`), Material-Swap, Displacement-`lightmapscale`-Tuning & VIS-Helper/Auto-Cubemaps (`VMF 5`), Basis-VMF-Visgroups, Structures/`func_instance`, BSPSource-Decompile-Sanitizer & Hammer++-Smart-Rebase (`VMF 6`).
+2. **Zones-Follow-ups (kleine, gezielte UX-/Symmetrie-Ergänzungen):**
    - **`Fix Sym` für `map_zones`:** `core/symmetry/repair.py` & `core/symmetry/quad.py` um symmetrische Paarung, Spiegelung und `BE ↔ NF`-Team-Swap für bestehende `ProjectState.map_zones` erweitern (Live-Symmetrie beim Zeichnen ist bereits aktiv).
    - **Optionale Bot-Zone-`tags`-UI:** Kompaktes Eingabe-/Chip-Feld für das optionale `tags`-Keyvalue von `func_nav_avoid` / `func_nav_prefer` in der Zones-Kontextleiste (Core-Feld `nav_tags`, Sidecar-Persistenz und VMF-Export sind bereits vollständig implementiert).
-2. **Mapire ↔ Blender Bridge + Blender MCP:**
+3. **Mapire ↔ Blender Bridge + Blender MCP:**
    - Cross-Platform-Pipeline (`.blend` → `.smd`/`.vtf`/`.vmt`/`.qc` → `studiomdl.exe` → `.mdl`) ohne externe Tools wie Crowbar/VTFEdit über `source/blender_bridge.py`, dünne CLI (`tools/compile_blender_prefab.py`) und Prefab-Dialog (`ui/blender_prefabs_dialog.py`).
-3. **AP 6 — `Coast House`-Prefab / Hütten-Set:**
+4. **AP 6 — `Coast House`-Prefab / Hütten-Set:**
    - Platzierbares Gebäude-Prefab (vorzugsweise als erstes echtes Blender-`.mdl`-Prefab und/oder parametrisches `func_detail`-Hütten-Set) inkl. Kollision, 3D-Vorschau, Minimap, VMF-Export und DX9-HDR-Prüfung.
-4. **AP 7 (Abschluss-QA) & AP 8 (`8a`–`8d`):**
+5. **AP 7 (Abschluss-QA) & AP 8 (`8a`–`8d`):**
    - Bot-Match / `check_nav` nach Blender-Prefabs & AP 6 sowie einzeln ziehbare Erweiterungs-Tracks `8a` (weitere `func_detail`-Prefabs & Cliff-Blöcke), `8b` (`func_instance`-Sub-VMF-Workflow), `8c` (Multi-Heightmap-Layer-Stack) und `8d` (Research-Spike Deko-Displacements ohne Physik-Kollision).
 
-> **Workflow-Hinweis:** Vor Code-Änderungen Abhängigkeiten/Impact per `graphify` (`callers`, `callees`, `importers`, `affected`, `tests`) prüfen und danach `graphify update .` (nach Doku-Änderungen `/graphify . --update`) ausführen. Alle Ratschen in `tests/test_core_boundaries.py` (`ui/main_window.py < 1.500`, `ui/viewport_3d.py <= 7.350`, neue UI-Module `< 1.000`, 0 `source.*`-Imports in UI-Views) bleiben verbindlich.
+> **Workflow-Hinweis:** Bei Architekturfragen, Modul-Orientierung und vor Mehrfach-Datei-Edits/Refactorings sinnvoll `graphify` (`GRAPH_REPORT.md`, `query`/`explain`/`outline` sowie `def`/`callers`/`callees`/`importers`/`affected`/`tests`) nutzen (für reine Literal-/Keyvalue-Suchen direkt `rg`); nach Code-Änderungen `graphify update .`, nach wesentlichen Doku-Änderungen `/graphify . --update` ausführen. Alle Ratschen in `tests/test_core_boundaries.py` (`ui/main_window.py < 1.500`, `ui/viewport_3d.py <= 7.350`, `ui/workspace_coordinator.py < 900` [aktuell `883`], `ui/vmf_editing_service.py < 1.000` [aktuell `587`], neue Module `< 1.000`, Headless-UI Qt-frei, `0` `source.*`-Imports in UI-Views inkl. `ui/vmf_inspector_panel.py`) bleiben verbindlich.

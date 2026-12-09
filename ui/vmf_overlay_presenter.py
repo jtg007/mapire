@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.scene import ZONE_RULE_PRESETS, ProceduralZone
+from core.scene import ProceduralZone
 
 from .prop_picker_dialog import PropPickerDialog
 from .tools import EditorTool
@@ -96,6 +96,8 @@ class VmfOverlayViewPresenter(QObject):
         """Wire ``VmfInspectorPanel`` and 2D ``MapEditor`` VMF signals."""
 
         p = self._inspector
+        if not p.catalog_entries:
+            p.set_catalog_entries(self._workspace.vmf_editing.placeable_catalog())
         p.inspection_layers_changed.connect(self.on_inspection_layers_changed)
         p.save_sidecar_requested.connect(self.save_sidecar_dialog)
         p.load_sidecar_requested.connect(self.load_sidecar_dialog)
@@ -272,7 +274,7 @@ class VmfOverlayViewPresenter(QObject):
     def export_vmf_scene_dialog(self) -> None:
         if self.io_running or self._workspace.session.compile_state.running:
             return
-        default_out = self._workspace.vmf_scene_export_default_path()
+        default_out = self._workspace.vmf_editing.default_export_path()
         if default_out is None:
             return
         selected, _ = QFileDialog.getSaveFileName(
@@ -347,7 +349,7 @@ class VmfOverlayViewPresenter(QObject):
     def save_sidecar_dialog(self) -> bool:
         if self.io_running:
             return False
-        default_sc = self._workspace.vmf_sidecar_default_path()
+        default_sc = self._workspace.vmf_editing.default_sidecar_path()
         if default_sc is None:
             return False
         selected, _ = QFileDialog.getSaveFileName(
@@ -359,7 +361,7 @@ class VmfOverlayViewPresenter(QObject):
         if not selected:
             return False
         try:
-            saved = self._workspace.save_vmf_sidecar(selected)
+            saved = self._workspace.vmf_editing.save_sidecar(selected)
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(saved.status_message)
             return True
@@ -382,7 +384,7 @@ class VmfOverlayViewPresenter(QObject):
         if not selected:
             return
         try:
-            applied = self._workspace.load_vmf_sidecar(selected)
+            applied = self._workspace.vmf_editing.load_sidecar(selected)
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(applied.status_message)
         except Exception as error:
@@ -392,7 +394,7 @@ class VmfOverlayViewPresenter(QObject):
         self.cancel_active_io()
         if not self._workspace.session.is_vmf_overlay_mode:
             return
-        self._workspace.close_vmf_scene()
+        self._workspace.vmf_editing.close_scene()
         self._map_editor.set_scene_backend(None)
         self._inspector.set_scene(None, None)
         if self._vmf_tab_widget is not None:
@@ -453,19 +455,16 @@ class VmfOverlayViewPresenter(QObject):
     # ------------------------------------------------------------------ Interactive Overlay Handlers
 
     def on_object_selected(self, object_id: str | None) -> None:
-        self._workspace.scene_controller.select_object(object_id)
+        self._workspace.vmf_editing.select_object(object_id)
         self.sync_views(refresh_panel=True)
 
     def on_object_moved_2d(self, object_id: str, x: float, y: float, record_history: bool) -> None:
-        sc = self._workspace.scene_controller
-        cur = sc.vmf_backend.objects.get(object_id) if sc.vmf_backend is not None else None
-        if cur is None:
+        if self._workspace.vmf_editing.move_object_2d(object_id, x, y, record_history=record_history) is None:
             return
-        sc.move_object(object_id, origin=(x, y, cur.origin[2]), ground_snap=True, record_history=record_history)
         self.sync_views(refresh_panel=record_history)
 
     def on_object_moved_3d(self, object_id: str, x: float, y: float, z: float, record_history: bool) -> None:
-        self._workspace.scene_controller.move_object(
+        self._workspace.vmf_editing.move_object(
             object_id, origin=(x, y, z), ground_snap=False, record_history=record_history
         )
         self.sync_views(refresh_panel=record_history)
@@ -477,23 +476,23 @@ class VmfOverlayViewPresenter(QObject):
         angles: tuple[float, float, float],
         ground_snap: bool,
     ) -> None:
-        self._workspace.scene_controller.move_object(
+        self._workspace.vmf_editing.move_object(
             object_id, origin=origin, angles=angles, ground_snap=ground_snap, record_history=True
         )
         self.sync_views(refresh_panel=True)
 
     def on_entity_kv_applied(self, object_id: str, values: dict[str, str]) -> None:
-        self._workspace.scene_controller.set_object_kv(object_id, values)
+        self._workspace.vmf_editing.set_object_kv(object_id, values)
         self.sync_views(refresh_panel=True)
         self._window.statusBar().showMessage(f"Updated KV on {object_id}: {values}")
 
     def on_object_delete(self, object_id: str) -> None:
-        if self._workspace.scene_controller.delete_object(object_id):
+        if self._workspace.vmf_editing.delete_object(object_id):
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(f"Deleted {object_id} in overlay (Ctrl+Z to undo)")
 
     def on_object_restore(self, hammer_id: int) -> None:
-        if self._workspace.scene_controller.restore_base_object(hammer_id):
+        if self._workspace.vmf_editing.restore_base_object(hammer_id):
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(f"Reverted Hammer ID #{hammer_id} to base VMF")
 
@@ -518,7 +517,7 @@ class VmfOverlayViewPresenter(QObject):
         )
 
     def on_auto_slope_alpha(self, slope_start: float, slope_full: float, invert: bool) -> None:
-        count = self._workspace.scene_controller.apply_vmf_auto_slope_alpha(
+        count = self._workspace.vmf_editing.apply_auto_slope_alpha(
             slope_start_deg=slope_start, slope_full_deg=slope_full, invert=invert
         )
         if count > 0:
@@ -531,7 +530,7 @@ class VmfOverlayViewPresenter(QObject):
             self._window.statusBar().showMessage("No VMF displacement vertices available for slope blend alpha.")
 
     def on_route_finished(self, points_xy: tuple[tuple[float, float], ...]) -> None:
-        route = self._workspace.add_vmf_overlay_route(points_xy, add_decal=True, paint_blend_alpha=True)
+        route = self._workspace.vmf_editing.add_overlay_route(points_xy, add_decal=True, paint_blend_alpha=True)
         if route is not None:
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
@@ -542,15 +541,7 @@ class VmfOverlayViewPresenter(QObject):
         entry = self._inspector.active_catalog_entry()
         if entry is None:
             return
-        created = self._workspace.scene_controller.add_entity(
-            entry.classname,
-            (x, y, 0.0),
-            model=entry.model,
-            keyvalues=entry.default_keyvalues,
-            kind=entry.kind,
-            ground_snap=True,
-            z_offset_hu=entry.z_offset_hu,
-        )
+        created = self._workspace.vmf_editing.place_catalog_entry(entry, x, y)
         if created is not None:
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
@@ -562,14 +553,7 @@ class VmfOverlayViewPresenter(QObject):
         entry = self._inspector.active_catalog_entry()
         if entry is None:
             return
-        created = self._workspace.scene_controller.add_entity(
-            entry.classname,
-            (x, y, z + entry.z_offset_hu),
-            model=entry.model,
-            keyvalues=entry.default_keyvalues,
-            kind=entry.kind,
-            ground_snap=False,
-        )
+        created = self._workspace.vmf_editing.place_catalog_entry(entry, x, y, z=z)
         if created is not None:
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
@@ -579,22 +563,23 @@ class VmfOverlayViewPresenter(QObject):
     def on_sculpt_dab_3d(
         self, mode: str, x: float, y: float, radius_hu: float, strength: float, target_z: float | None
     ) -> None:
-        if self._workspace.scene_controller.preview_vmf_displacement_brush(
+        if self._workspace.vmf_editing.preview_displacement_brush(
             mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z
         ):
             self.sync_views(refresh_panel=False)
 
     def on_sculpt_committed_3d(self) -> None:
-        sc = self._workspace.scene_controller
-        if sc.commit_vmf_displacement_preview():
+        vmf = self._workspace.vmf_editing
+        if vmf.commit_displacement_preview():
             self.sync_views(refresh_panel=True)
-            cnt = len(sc.vmf_backend.overlay.displacement_deltas) if sc.vmf_backend is not None else 0
+            be = vmf.scene_controller.vmf_backend
+            cnt = len(be.overlay.displacement_deltas) if be is not None else 0
             self._window.statusBar().showMessage(
                 f"Sculpted VMF terrain ({cnt} displacement(s) modified · Ctrl+Z to undo)"
             )
 
     def on_sculpt_cancelled_3d(self) -> None:
-        self._workspace.scene_controller.cancel_vmf_displacement_preview()
+        self._workspace.vmf_editing.cancel_displacement_preview()
         self.sync_views(refresh_panel=False)
         self._window.statusBar().showMessage("Cancelled VMF sculpt stroke")
 
@@ -606,18 +591,19 @@ class VmfOverlayViewPresenter(QObject):
         strength: float,
         target_z: float | None,
     ) -> None:
-        sc = self._workspace.scene_controller
-        if sc.apply_vmf_displacement_stroke(
+        vmf = self._workspace.vmf_editing
+        if vmf.apply_displacement_stroke(
             mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z
         ):
             self.sync_views(refresh_panel=True)
-            cnt = len(sc.vmf_backend.overlay.displacement_deltas) if sc.vmf_backend is not None else 0
+            be = vmf.scene_controller.vmf_backend
+            cnt = len(be.overlay.displacement_deltas) if be is not None else 0
             self._window.statusBar().showMessage(
                 f"Sculpted VMF terrain ({mode}, {cnt} displacement(s) modified · Ctrl+Z to undo)"
             )
 
     def on_clear_sculpts(self) -> None:
-        if self._workspace.scene_controller.clear_vmf_displacement_deltas():
+        if self._workspace.vmf_editing.clear_displacement_deltas():
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
                 "Reverted all VMF displacement sculpt & blend-alpha edits (Ctrl+Z to redo)"
@@ -637,7 +623,7 @@ class VmfOverlayViewPresenter(QObject):
         zkind = bar.walkability_zone_kind.value
         zteam = bar.walkability_zone_team
         zdmg = bar.walkability_zone_damage
-        vol = self._workspace.scene_controller.add_vmf_block_volume_box(
+        vol = self._workspace.vmf_editing.add_block_volume_box(
             x0,
             y0,
             x1,
@@ -669,7 +655,7 @@ class VmfOverlayViewPresenter(QObject):
         zkind = bar.walkability_zone_kind.value
         zteam = bar.walkability_zone_team
         zdmg = bar.walkability_zone_damage
-        vol = self._workspace.scene_controller.add_vmf_block_volume_polygon(
+        vol = self._workspace.vmf_editing.add_block_volume_polygon(
             pts,
             ref_z=rz,
             full_height=bool(full_height),
@@ -687,7 +673,7 @@ class VmfOverlayViewPresenter(QObject):
 
     def on_block_zone_erase(self, x: float, y: float, radius_hu: float, ref_z: object) -> None:
         rz = float(ref_z) if isinstance(ref_z, (int, float)) else None
-        removed = self._workspace.scene_controller.remove_vmf_block_volumes_at(x, y, radius_hu=radius_hu, z=rz)
+        removed = self._workspace.vmf_editing.remove_block_volumes_at(x, y, radius_hu=radius_hu, z=rz)
         if removed > 0:
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
@@ -697,7 +683,7 @@ class VmfOverlayViewPresenter(QObject):
             self._window.statusBar().showMessage("No Mapire Block Zone clip found at click position.")
 
     def on_clear_block_zones(self) -> None:
-        removed = self._workspace.scene_controller.clear_vmf_block_volumes()
+        removed = self._workspace.vmf_editing.clear_block_volumes()
         if removed > 0:
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
@@ -705,28 +691,21 @@ class VmfOverlayViewPresenter(QObject):
             )
 
     def on_build_plot_2d(self, x: float, y: float, radius_hu: float) -> None:
-        sc = self._workspace.scene_controller
-        if sc.vmf_backend is None:
-            return
-        hit = sc.vmf_backend.surface.sample_ground(x, y)
-        tz = float(hit.z) if hit is not None else None
-        if sc.apply_vmf_displacement_stroke("build_plot", ((x, y),), radius_hu=radius_hu, strength=100.0, target_z=tz):
+        if self._workspace.vmf_editing.flatten_build_pad(x, y, radius_hu):
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
                 f"Flattened VMF build pad (radius {radius_hu:.0f} HU · Ctrl+Z to undo)"
             )
 
     def on_build_plot_3d(self, x: float, y: float, z: float, radius_hu: float) -> None:
-        if self._workspace.scene_controller.apply_vmf_displacement_stroke(
-            "build_plot", ((x, y),), radius_hu=radius_hu, strength=100.0, target_z=z
-        ):
+        if self._workspace.vmf_editing.flatten_build_pad(x, y, radius_hu, z=z):
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
                 f"Flattened VMF build pad at Z={z:.0f} (radius {radius_hu:.0f} HU · Ctrl+Z to undo)"
             )
 
     def on_base_2d(self, faction: str, x: float, y: float) -> None:
-        obj = self._workspace.scene_controller.place_vmf_commander(faction, x, y)
+        obj = self._workspace.vmf_editing.place_commander(faction, x, y)
         if obj is not None:
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
@@ -735,7 +714,7 @@ class VmfOverlayViewPresenter(QObject):
             )
 
     def on_base_3d(self, faction: str, x: float, y: float, z: float) -> None:
-        obj = self._workspace.scene_controller.place_vmf_commander(faction, x, y, z=z)
+        obj = self._workspace.vmf_editing.place_commander(faction, x, y, z=z)
         if obj is not None:
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
@@ -743,7 +722,7 @@ class VmfOverlayViewPresenter(QObject):
             )
 
     def on_resource_2d(self, x: float, y: float) -> None:
-        pair = self._workspace.scene_controller.add_vmf_resource_node(x, y)
+        pair = self._workspace.vmf_editing.add_resource_node(x, y)
         if pair is not None:
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
@@ -751,7 +730,7 @@ class VmfOverlayViewPresenter(QObject):
             )
 
     def on_resource_3d(self, x: float, y: float, z: float) -> None:
-        pair = self._workspace.scene_controller.add_vmf_resource_node(x, y, z=z)
+        pair = self._workspace.vmf_editing.add_resource_node(x, y, z=z)
         if pair is not None:
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(
@@ -763,56 +742,51 @@ class VmfOverlayViewPresenter(QObject):
         self._map_editor.start_vmf_zone_draw()
 
     def on_zone_polygon_drawn(self, polygon: tuple[tuple[float, float], ...]) -> None:
-        sc = self._workspace.scene_controller
-        if sc.vmf_backend is None or len(polygon) < 3:
-            return
-        preset_id = self._inspector.active_zone_preset_id()
-        preset = ZONE_RULE_PRESETS.get(preset_id, ZONE_RULE_PRESETS["temperate_forest"])
-        zid = sc.vmf_backend.overlay.next_zone_id()
-        zone = ProceduralZone(
-            zone_id=zid,
-            polygon=polygon,
-            rule_preset=preset.preset_id,
+        created = self._workspace.vmf_editing.create_procedural_zone(
+            polygon,
+            preset_id=self._inspector.active_zone_preset_id(),
             seed=int(self._inspector.zone_seed_spin.value()),
-            density=float(preset.default_density),
-            min_spacing_hu=float(preset.default_spacing_hu),
-            max_slope_deg=float(preset.default_max_slope_deg),
         )
-        objs = sc.upsert_procedural_zone(zone)
+        if created is None:
+            return
+        zone, objs = created
         self.sync_views(refresh_panel=True)
         self._window.statusBar().showMessage(
-            f"Created procedural zone '{zid}' ({len(objs)} props placed on 3D mesh)"
+            f"Created procedural zone '{zone.zone_id}' ({len(objs)} props placed on 3D mesh)"
         )
 
     def on_create_center_zone(self) -> None:
-        backend = self._workspace.scene_controller.vmf_backend
-        if backend is None:
+        created = self._workspace.vmf_editing.create_center_procedural_zone(
+            preset_id=self._inspector.active_zone_preset_id(),
+            seed=int(self._inspector.zone_seed_spin.value()),
+        )
+        if created is None:
             return
-        b = backend.surface.bounds
-        half = min(b.width_hu, b.height_hu) * 0.12
-        cx, cy = b.center_x, b.center_y
-        self.on_zone_polygon_drawn(
-            ((cx - half, cy - half), (cx + half, cy - half), (cx + half, cy + half), (cx - half, cy + half))
+        zone, objs = created
+        self.sync_views(refresh_panel=True)
+        self._window.statusBar().showMessage(
+            f"Created procedural zone '{zone.zone_id}' ({len(objs)} props placed on 3D mesh)"
         )
 
     def on_zone_upserted(self, zone: ProceduralZone) -> None:
-        objs = self._workspace.scene_controller.upsert_procedural_zone(zone)
+        objs = self._workspace.vmf_editing.upsert_procedural_zone(zone)
         self.sync_views(refresh_panel=True)
         self._window.statusBar().showMessage(f"Updated zone '{zone.zone_id}' ({len(objs)} props)")
 
     def on_zone_deleted(self, zone_id: str) -> None:
-        if self._workspace.scene_controller.delete_procedural_zone(zone_id):
+        if self._workspace.vmf_editing.delete_procedural_zone(zone_id):
             self.sync_views(refresh_panel=True)
             self._window.statusBar().showMessage(f"Deleted procedural zone '{zone_id}'")
 
     def on_inspection_layers_changed(self, categories: frozenset[str]) -> None:
-        sc = self._workspace.scene_controller
-        sc.set_enabled_inspection_layers(categories)
+        vmf = self._workspace.vmf_editing
+        vmf.set_enabled_inspection_layers(categories)
         self._map_editor.set_inspection_layers(categories)
         vp3d = self._get_viewport_3d()
-        if vp3d is not None and sc.vmf_backend is not None:
+        be = vmf.scene_controller.vmf_backend
+        if vp3d is not None and be is not None:
             vp3d.set_scene_backend(
-                sc.vmf_backend,
+                be,
                 categories,
                 reset_camera=False,
                 preview_package=self._workspace.session.vmf_preview_package,

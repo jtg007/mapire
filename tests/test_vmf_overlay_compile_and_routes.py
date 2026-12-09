@@ -259,3 +259,54 @@ def test_vmf_auto_slope_alpha_preserves_dirt_road_blend_tiles(tmp_path: Path) ->
     # Road tile dirt alpha is preserved; rock tile steep hill received slope alpha.
     assert float(road_after.max()) >= float(road_before.max()) - 1e-4
     assert float(rock_after.max()) > 0.6
+
+
+def test_vmf_editing_service_catalog_dtos_and_headless_editing(tmp_path: Path) -> None:
+    """VMF 0: VmfEditingService exposes core DTO catalog and headless overlay edits without Qt."""
+    from PySide6.QtWidgets import QApplication
+
+    from core.scene import PlaceableCatalogEntry
+    from ui.project_controller import ProjectController, new_project_state
+    from ui.vmf_editing_service import VmfEditingService
+    from ui.vmf_inspector_panel import VmfInspectorPanel
+    from ui.workspace_coordinator import WorkspaceCoordinator
+
+    vmf_path = _write_two_tile_disp_vmf(tmp_path / "vmf0_headless.vmf")
+    coord = WorkspaceCoordinator(ProjectController(new_project_state()), game_dir=None)
+    vmf_svc = coord.vmf_editing
+    assert isinstance(vmf_svc, VmfEditingService)
+
+    catalog = coord.vmf_placeable_catalog()
+    assert len(catalog) > 0
+    assert all(isinstance(entry, PlaceableCatalogEntry) for entry in catalog)
+    assert catalog == vmf_svc.placeable_catalog()
+
+    _app = QApplication.instance() or QApplication([])
+    del _app
+    panel = VmfInspectorPanel(catalog_entries=catalog)
+    try:
+        assert panel.catalog_entries == catalog
+        assert panel.catalog_combo.count() == len(catalog)
+        assert panel.active_catalog_entry() == catalog[0]
+    finally:
+        panel.close()
+
+    vmf_svc.open_scene(vmf_path, use_disk_cache=False, build_preview_package=False)
+    try:
+        placed = vmf_svc.place_catalog_entry(catalog[0], 128.0, -64.0)
+        assert placed is not None
+        moved = vmf_svc.move_object_2d(placed.object_id, 192.0, -32.0, record_history=True)
+        assert moved is not None
+        assert moved.origin[0] == pytest.approx(192.0)
+        assert moved.origin[1] == pytest.approx(-32.0)
+
+        assert vmf_svc.apply_displacement_stroke("raise", ((-256.0, 0.0),), radius_hu=384.0, strength=128.0) is True
+        assert vmf_svc.flatten_build_pad(-256.0, 0.0, 256.0) is True
+        assert vmf_svc.flatten_build_pad(256.0, 0.0, 256.0, z=64.0) is True
+        created_zone = vmf_svc.create_center_procedural_zone(preset_id="temperate_forest", seed=7)
+        assert created_zone is not None
+        zone, _objs = created_zone
+        assert zone.zone_id
+    finally:
+        vmf_svc.close_scene()
+

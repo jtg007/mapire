@@ -348,7 +348,10 @@ class MainWindow(QMainWindow):
         self.terrain_analysis_panel = TerrainAnalysisPanel(self)
         self.artifacts_panel = ArtifactsPanel(self)
         self.map_check_panel = MapCheckPanel(self)
-        self.vmf_inspector_panel = VmfInspectorPanel(self)
+        self.vmf_inspector_panel = VmfInspectorPanel(
+            self,
+            catalog_entries=self._workspace.vmf_editing.placeable_catalog(),
+        )
         self.vmf_inspector_panel.hide()
         self.skybox_panel = SkyboxPanel(self.project_controller, self)
         self.skybox_panel.message.connect(self.statusBar().showMessage)

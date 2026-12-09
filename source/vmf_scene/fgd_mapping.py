@@ -17,7 +17,6 @@ from srctools.filesys import RawFileSystem, VirtualFileSystem
 
 from ..game_paths import find_empires_game_dir
 from ._locale import c_numeric_locale
-from ._locale import c_numeric_locale
 
 _STUDIO_RE = re.compile(r'studio\(\s*"([^"]+)"\s*\)', re.IGNORECASE)
 
