@@ -179,6 +179,7 @@ AP13_UI_VIEW_HELPERS: tuple[str, ...] = (
 
 AP14_UI_VIEW_MODULES: tuple[str, ...] = (
     "ui/minimap_viewport.py",
+    "ui/minimap_scene_renderer.py",
     "ui/minimap_preview.py",
     "ui/minimap_dock.py",
 )

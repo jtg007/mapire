@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Callable
+
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPolygonF
@@ -15,9 +17,20 @@ from core import (
     RouteType,
     TerrainResult,
 )
+from core.scene import SceneBackend
 
 from .map_layers import slope_overlay_rgba
 from .map_overlay import terrain_shade_rgb
+from .minimap_scene_renderer import (
+    MINIMAP_VIEW_LAYOUT,
+    MINIMAP_VIEW_SLOPE,
+    MINIMAP_VIEW_TERRAIN,
+    MINIMAP_VIEW_TOPO,
+    MINIMAP_VIEW_WALKABLE,
+    MinimapSceneCache,
+    draw_scene_minimap_overlays,
+    format_scene_minimap_hint,
+)
 from .minimap_viewport import (
     MINIMAP_MAX_ZOOM,
     MINIMAP_MIN_ZOOM,
@@ -31,12 +44,6 @@ from .walkability_view import (
     heightfield_walkability_rgba,
     walkability_overlay_rgba,
 )
-
-MINIMAP_VIEW_TERRAIN = "terrain"
-MINIMAP_VIEW_TOPO = "topo"
-MINIMAP_VIEW_SLOPE = "slope"
-MINIMAP_VIEW_WALKABLE = "walkable"
-MINIMAP_VIEW_LAYOUT = "layout"
 
 MINIMAP_VIEWS: tuple[tuple[str, str, str], ...] = (
     (MINIMAP_VIEW_TERRAIN, "Terrain", "Textured terrain preview with layout markers."),
@@ -169,6 +176,10 @@ class MinimapPreviewWidget(QFrame):
         self._result: MinimapResult | None = None
         self._terrain: TerrainResult | None = None
         self._project_state: ProjectState | None = None
+        self._scene_backend: SceneBackend | None = None
+        self._scene_preview_package: object | None = None
+        self._scene_cache = MinimapSceneCache()
+        self._scene_topdown_provider: Callable[[SceneBackend], QImage | None] | None = None
         self._view_mode: str = MINIMAP_VIEW_TERRAIN
         self._show_layout_overlay: bool = True
         self._relief_source: object | None = None
@@ -226,7 +237,48 @@ class MinimapPreviewWidget(QFrame):
 
     @property
     def state_text(self) -> str:
-        return "Minimap ready" if self._result is not None else "No terrain generated"
+        return "Minimap ready" if (self.is_scene_mode or self._result is not None) else "No terrain generated"
+
+    @property
+    def scene_backend(self) -> SceneBackend | None:
+        return self._scene_backend
+
+    @property
+    def scene_preview_package(self) -> object | None:
+        return self._scene_preview_package
+
+    @property
+    def is_scene_mode(self) -> bool:
+        return (
+            self._scene_backend is not None
+            and not self._scene_backend.capabilities.supports_procedural_generation
+        )
+
+    def set_scene_topdown_provider(
+        self,
+        provider: Callable[[SceneBackend], QImage | None] | None,
+    ) -> None:
+        self._scene_topdown_provider = provider
+        self.update()
+
+    def set_scene_backend(
+        self,
+        backend: SceneBackend | None,
+        *,
+        preview_package: object | None = None,
+    ) -> None:
+        was_scene = self.is_scene_mode
+        prev_base = getattr(self._scene_backend, "base_data", None)
+        self._scene_backend = backend
+        self._scene_preview_package = preview_package
+        now_scene = self.is_scene_mode
+        new_base = getattr(backend, "base_data", None)
+        if backend is None:
+            self._scene_cache.clear()
+        if was_scene != now_scene or (now_scene and prev_base is not new_base):
+            self.cancel_interaction()
+            self.reset_zoom()
+        self.update()
 
     def set_result(self, result: MinimapResult | None) -> None:
         self._result = result
@@ -334,10 +386,21 @@ class MinimapPreviewWidget(QFrame):
         # tall sidebars never leave dead space between header controls and the map.
         return QRectF(x + inset, float(inset), w, h)
 
-    def _map_rect(self) -> QRectF:
+    def _world_dimensions(self) -> tuple[float, float, float, float] | None:
+        """Return ``(width_hu, height_hu, center_x_hu, center_y_hu)`` for the active scene or project."""
+
+        if self.is_scene_mode and self._scene_backend is not None:
+            b = self._scene_backend.surface.bounds
+            return (b.width_hu, b.height_hu, b.center_x, b.center_y)
         state = self._project_state
         if state is not None and state.map_width_hu > 0 and state.map_height_hu > 0:
-            return self._fit_aligned_rect(max(2, round(state.map_width_hu)), max(2, round(state.map_height_hu)))
+            return (state.map_width_hu, state.map_height_hu, 0.0, 0.0)
+        return None
+
+    def _map_rect(self) -> QRectF:
+        dims = self._world_dimensions()
+        if dims is not None:
+            return self._fit_aligned_rect(max(2, round(dims[0])), max(2, round(dims[1])))
         if self._result is not None:
             return self._fit_aligned_rect(self._result.output_width_px, self._result.output_height_px)
         return QRectF(self.rect()).adjusted(2, 2, -2, -2)
@@ -357,11 +420,19 @@ class MinimapPreviewWidget(QFrame):
         *,
         viewport: MinimapViewport | None = None,
     ) -> QPointF:
-        state = self._project_state
-        if state is None or state.map_width_hu <= 0 or state.map_height_hu <= 0:
+        dims = self._world_dimensions()
+        if dims is None:
             return rect.center()
         vp = self._viewport if viewport is None else viewport
-        px, py = vp.world_to_pixel(x_hu, y_hu, state.map_width_hu, state.map_height_hu, self._rect_tuple(rect))
+        px, py = vp.world_to_pixel(
+            x_hu,
+            y_hu,
+            dims[0],
+            dims[1],
+            self._rect_tuple(rect),
+            center_x_hu=dims[2],
+            center_y_hu=dims[3],
+        )
         return QPointF(px, py)
 
     def world_to_pixel(self, x_hu: float, y_hu: float) -> QPointF:
@@ -372,8 +443,8 @@ class MinimapPreviewWidget(QFrame):
     def pixel_to_world(self, pos: QPointF) -> tuple[float, float] | None:
         """Unproject widget pixel ``pos`` to world coordinates ``(x_hu, y_hu)`` through active zoom/pan."""
 
-        state = self._project_state
-        if state is None or state.map_width_hu <= 0 or state.map_height_hu <= 0:
+        dims = self._world_dimensions()
+        if dims is None:
             return None
         rect = self._map_rect()
         if rect.width() <= 1.0 or rect.height() <= 1.0:
@@ -381,10 +452,12 @@ class MinimapPreviewWidget(QFrame):
         return self._viewport.pixel_to_world(
             pos.x(),
             pos.y(),
-            state.map_width_hu,
-            state.map_height_hu,
+            dims[0],
+            dims[1],
             self._rect_tuple(rect),
             clamp_to_rect=True,
+            center_x_hu=dims[2],
+            center_y_hu=dims[3],
         )
 
     def _emit_pan_at(self, pos: QPointF) -> None:
@@ -405,7 +478,7 @@ class MinimapPreviewWidget(QFrame):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802 - Qt API name
         btn = event.button()
-        if btn == Qt.MouseButton.LeftButton and self._project_state is not None:
+        if btn == Qt.MouseButton.LeftButton and self._world_dimensions() is not None:
             self._dragging = True
             self._emit_pan_at(event.position())
             event.accept()
@@ -454,7 +527,7 @@ class MinimapPreviewWidget(QFrame):
             self.reset_zoom()
             event.accept()
             return
-        if event.button() == Qt.MouseButton.LeftButton and self._project_state is not None:
+        if event.button() == Qt.MouseButton.LeftButton and self._world_dimensions() is not None:
             self._emit_pan_at(event.position())
             event.accept()
             return
@@ -483,6 +556,8 @@ class MinimapPreviewWidget(QFrame):
 
     @property
     def topo_result(self) -> TopoRenderResult | None:
+        if self.is_scene_mode and self._scene_backend is not None:
+            return self._scene_cache.ensure_topo_result(self._scene_backend, self._scene_preview_package)
         if self._terrain is None:
             return None
         return self._ensure_topo_result(self._terrain)
@@ -523,6 +598,13 @@ class MinimapPreviewWidget(QFrame):
     def _background_image(self) -> QImage | None:
         if self._view_mode == MINIMAP_VIEW_LAYOUT:
             return None
+        if self.is_scene_mode and self._scene_backend is not None:
+            return self._scene_cache.background_image(
+                self._view_mode,
+                self._scene_backend,
+                self._scene_preview_package,
+                topdown_provider=self._scene_topdown_provider,
+            )
         terrain = self._terrain
         if terrain is not None:
             if self._view_mode == MINIMAP_VIEW_TERRAIN:
@@ -590,7 +672,7 @@ class MinimapPreviewWidget(QFrame):
     def render_export_image(self, width_px: int, height_px: int) -> QImage | None:
         """Render the full unzoomed analytical minimap view at ``(width_px, height_px)`` without viewport box."""
 
-        if self._project_state is None and self._terrain is None:
+        if not self.is_scene_mode and self._project_state is None and self._terrain is None:
             return None
         w = max(2, int(width_px))
         h = max(2, int(height_px))
@@ -598,9 +680,9 @@ class MinimapPreviewWidget(QFrame):
         img.fill(QColor(14, 16, 18))
         painter = QPainter(img)
         try:
-            state = self._project_state
-            if state is not None and state.map_width_hu > 0 and state.map_height_hu > 0:
-                fx, fy, fw, fh = fit_rect(w, h, max(2, round(state.map_width_hu)), max(2, round(state.map_height_hu)))
+            dims = self._world_dimensions()
+            if dims is not None:
+                fx, fy, fw, fh = fit_rect(w, h, max(2, round(dims[0])), max(2, round(dims[1])))
                 rect = QRectF(fx, fy, fw, fh)
             else:
                 rect = QRectF(0.0, 0.0, float(w), float(h))
@@ -629,9 +711,10 @@ class MinimapPreviewWidget(QFrame):
         full_map_rect = QRectF(*vp.full_map_screen_rect(rect_tuple))
 
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        is_scene = self.is_scene_mode and self._scene_backend is not None
         bg = self._background_image()
-        state = self._project_state
-        if bg is None and state is None:
+        state = None if is_scene else self._project_state
+        if bg is None and state is None and not is_scene:
             painter.setPen(QColor(168, 176, 188))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, "No terrain generated")
             return
@@ -649,7 +732,20 @@ class MinimapPreviewWidget(QFrame):
             painter.fillRect(rect, QColor("#181a1e"))
 
         draw_markers = self._show_layout_overlay or self._view_mode == MINIMAP_VIEW_LAYOUT
-        if self._view_mode == MINIMAP_VIEW_TOPO and self._terrain is not None:
+        if is_scene and self._scene_backend is not None:
+            draw_scene_minimap_overlays(
+                painter,
+                rect,
+                full_map_rect,
+                self._scene_backend,
+                view_mode=self._view_mode,
+                draw_markers=draw_markers,
+                viewport=vp,
+                scene_cache=self._scene_cache,
+                preview_package=self._scene_preview_package,
+                world_to_mini=lambda wx, wy: self._world_to_mini(rect, wx, wy, viewport=vp),
+            )
+        elif self._view_mode == MINIMAP_VIEW_TOPO and self._terrain is not None:
             topo = self._ensure_topo_result(self._terrain)
             hf = self._terrain.heightfield
             draw_topo_sector_grid(
@@ -753,7 +849,7 @@ class MinimapPreviewWidget(QFrame):
                     )
                 )
 
-        if include_viewport_box and state is not None and self._viewport_world is not None:
+        if include_viewport_box and (state is not None or is_scene) and self._viewport_world is not None:
             min_x, min_y, max_x, max_y = self._viewport_world
             top_left = self._world_to_mini(rect, min_x, max_y, viewport=vp)
             bottom_right = self._world_to_mini(rect, max_x, min_y, viewport=vp)
@@ -765,7 +861,7 @@ class MinimapPreviewWidget(QFrame):
 
         painter.restore()
 
-        if self._terrain is None and self._view_mode in (
+        if not is_scene and self._terrain is None and self._view_mode in (
             MINIMAP_VIEW_TOPO,
             MINIMAP_VIEW_SLOPE,
             MINIMAP_VIEW_WALKABLE,
@@ -801,4 +897,5 @@ __all__ = [
     "MinimapPreviewWidget",
     "MinimapViewport",
     "format_minimap_hint",
+    "format_scene_minimap_hint",
 ]

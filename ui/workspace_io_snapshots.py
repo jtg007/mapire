@@ -515,12 +515,26 @@ class WorkspaceAsyncIoGateway:
         size_px: int | None = None,
         cancel_event: Event | None = None,
     ) -> ExportJobSnapshot:
-        terrain = workspace._require_fresh_procedural_terrain()
         session = workspace.session
+        target = Path(output_path)
+        if session.is_vmf_overlay_mode:
+            be = workspace.scene_controller.vmf_backend
+            if be is None or rendered_rgb_override is None:
+                raise ValueError("No rendered VMF/BSP minimap image available for export.")
+            req = MinimapExportRequest(
+                state=workspace.project_controller.state, terrain=None, output_path=target,
+                game_dir=session.game_dir, rendered_rgb_override=rendered_rgb_override,
+                include_overlays=include_overlays, size_px=size_px,
+            )
+            return ExportJobSnapshot(
+                job_id=int(job_id), kind="minimap", output_path=target, request=req,
+                service=workspace.export_service, expected_export_key=("vmf_minimap", id(be)),
+                cancel_event=cancel_event if cancel_event is not None else Event(),
+            )
+        terrain = workspace._require_fresh_procedural_terrain()
         key = session.current_minimap_export_key()
         if key is None:
             raise ValueError("No fresh procedural terrain available for minimap export.")
-        target = Path(output_path)
         req = MinimapExportRequest(
             state=workspace.project_controller.state,
             terrain=terrain,
@@ -621,6 +635,9 @@ class WorkspaceAsyncIoGateway:
         if snapshot.cancel_event.is_set():
             return False
         session = workspace.session
+        if snapshot.kind == "minimap" and snapshot.expected_export_key[:1] == ("vmf_minimap",):
+            be = workspace.scene_controller.vmf_backend
+            return session.is_vmf_overlay_mode and be is not None and ("vmf_minimap", id(be)) == snapshot.expected_export_key
         if not session.is_procedural_mode:
             return False
         if snapshot.kind == "minimap":

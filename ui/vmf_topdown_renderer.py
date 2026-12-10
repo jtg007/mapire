@@ -595,9 +595,10 @@ class VmfTopDownRenderer:
         """Return a cached north-up ``Format_RGB32`` top-down render of ``backend``."""
         disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
         overlay_rev = int(backend.objects.overlay_revision)
+        vg_rev = int(getattr(backend, "visgroup_revision", 0))
         pkg_id = id(package) if package is not None else 0
         want_props = bool(show_props)
-        key = (id(backend), pkg_id, backend.surface.terrain_revision, disp_rev, overlay_rev, want_props)
+        key = (id(backend), pkg_id, backend.surface.terrain_revision, disp_rev, overlay_rev, vg_rev, want_props)
         if self._cached_key == key and self._cached_image is not None and not self._cached_image.isNull():
             return self._cached_image
 

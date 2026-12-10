@@ -2244,6 +2244,15 @@ class MapEditor(QWidget):
                 show_min_range=astate.show_min_range,
             )
 
+    def render_scene_topdown_qimage(self, backend: SceneBackend | None = None) -> QImage | None:
+        """Return the cached north-up 2D top-down ``QImage`` for the active VMF/BSP ``SceneBackend``."""
+        target = self._scene_backend if backend is None else backend
+        if target is None or target is not self._scene_backend or not self._is_vmf_mode():
+            return None
+        return self._scene_topdown_renderer.render(
+            target, self._scene_preview_package, show_props=bool(self.overlay_flags.props)
+        )
+
     def _ensure_scene_bg_pixmap(self, backend: SceneBackend) -> QPixmap:
         """Build & cache the true-to-game orthographic top-down 2D map image for a loaded VMF (D-163)."""
         disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))

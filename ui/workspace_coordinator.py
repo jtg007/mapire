@@ -863,7 +863,10 @@ class WorkspaceCoordinator:
             mode=self._session.mode, procedural_active=proc_ok, vmf_overlay_active=vmf_active,
             can_save=(not io_running) and ((proc_ok and (self._session.is_procedural_dirty or self._session.project_path is not None)) or vmf_active),
             can_undo=self._session.can_undo and not io_running, can_redo=self._session.can_redo and not io_running,
-            can_export_minimap=fresh_proc_export_ok, can_export_terrain_vmf=fresh_proc_export_ok,
+            can_export_minimap=(
+                fresh_proc_export_ok or (vmf_active and not io_running and not compile_running)
+            ),
+            can_export_terrain_vmf=fresh_proc_export_ok,
             can_export_starter_vmf=fresh_proc_export_ok, can_export_vmf_scene=vmf_active and not io_running,
             compile_terrain_available=compile_terrain_ok, compile_starter_available=compile_starter_ok,
             compile_vmf_action_enabled=((proc_ok and not generation_running and compile_terrain_ok) or (vmf_active and not compile_running and not io_running)),

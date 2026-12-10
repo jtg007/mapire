@@ -215,6 +215,7 @@ class VmfToolsPresenter(QObject):
                 vp3d = self._get_viewport_3d()
                 if vp3d is not None:
                     vp3d.set_vmf_skybox_cubemap(sky_cube)
+                self._sync_views(False)
                 self._window.statusBar().showMessage(f"Switched 3D skybox preview to '{sky_cube.skyname}'.")
 
     @Slot(object)

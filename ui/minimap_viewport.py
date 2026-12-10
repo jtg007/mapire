@@ -59,13 +59,16 @@ def world_to_uv(
     y_hu: float,
     map_width_hu: float,
     map_height_hu: float,
+    *,
+    center_x_hu: float = 0.0,
+    center_y_hu: float = 0.0,
 ) -> tuple[float, float]:
     """Convert Source world coordinates ``(x_hu, y_hu)`` to north-up normalized UV ``[0..1]``."""
 
     if map_width_hu <= 0.0 or map_height_hu <= 0.0:
         return (0.5, 0.5)
-    u = (float(x_hu) + float(map_width_hu) * 0.5) / float(map_width_hu)
-    v = (float(map_height_hu) * 0.5 - float(y_hu)) / float(map_height_hu)
+    u = ((float(x_hu) - float(center_x_hu)) + float(map_width_hu) * 0.5) / float(map_width_hu)
+    v = (float(map_height_hu) * 0.5 - (float(y_hu) - float(center_y_hu))) / float(map_height_hu)
     return (u, v)
 
 
@@ -74,13 +77,16 @@ def uv_to_world(
     v: float,
     map_width_hu: float,
     map_height_hu: float,
+    *,
+    center_x_hu: float = 0.0,
+    center_y_hu: float = 0.0,
 ) -> tuple[float, float]:
     """Convert north-up normalized UV ``[0..1]`` to Source world coordinates ``(x_hu, y_hu)``."""
 
     if map_width_hu <= 0.0 or map_height_hu <= 0.0:
-        return (0.0, 0.0)
-    x_hu = (float(u) - 0.5) * float(map_width_hu)
-    y_hu = (0.5 - float(v)) * float(map_height_hu)
+        return (float(center_x_hu), float(center_y_hu))
+    x_hu = float(center_x_hu) + (float(u) - 0.5) * float(map_width_hu)
+    y_hu = float(center_y_hu) + (0.5 - float(v)) * float(map_height_hu)
     return (x_hu, y_hu)
 
 
@@ -251,10 +257,20 @@ class MinimapViewport:
         map_width_hu: float,
         map_height_hu: float,
         rect: RectTuple,
+        *,
+        center_x_hu: float = 0.0,
+        center_y_hu: float = 0.0,
     ) -> tuple[float, float]:
         """Project world coordinates ``(x_hu, y_hu)`` directly to widget pixels."""
 
-        u, v = world_to_uv(x_hu, y_hu, map_width_hu, map_height_hu)
+        u, v = world_to_uv(
+            x_hu,
+            y_hu,
+            map_width_hu,
+            map_height_hu,
+            center_x_hu=center_x_hu,
+            center_y_hu=center_y_hu,
+        )
         return self.uv_to_pixel(u, v, rect)
 
     def pixel_to_world(
@@ -266,11 +282,20 @@ class MinimapViewport:
         rect: RectTuple,
         *,
         clamp_to_rect: bool = True,
+        center_x_hu: float = 0.0,
+        center_y_hu: float = 0.0,
     ) -> tuple[float, float]:
         """Unproject widget pixel ``(px, py)`` directly to world coordinates ``(x_hu, y_hu)``."""
 
         u, v = self.pixel_to_uv(px, py, rect, clamp_to_rect=clamp_to_rect)
-        return uv_to_world(u, v, map_width_hu, map_height_hu)
+        return uv_to_world(
+            u,
+            v,
+            map_width_hu,
+            map_height_hu,
+            center_x_hu=center_x_hu,
+            center_y_hu=center_y_hu,
+        )
 
     def source_image_rect(self, image_width: float, image_height: float) -> RectTuple:
         """Return the fractional ``(x, y, w, h)`` sub-rectangle of the cached map image to draw."""

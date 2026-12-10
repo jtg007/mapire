@@ -335,6 +335,7 @@ class MainWindow(QMainWindow):
         self.minimap_dock.visibility_changed.connect(self._sync_minimap_panel_action)
 
         self.map_editor = MapEditor(self.project_controller, self)
+        self.minimap_panel.set_scene_topdown_provider(self.map_editor.render_scene_topdown_qimage)
         self.map_editor.set_defer_sculpt_views(True)
         self.map_editor.set_game_dir_provider(lambda: self.session.game_dir)
         self.map_editor.set_tactical_overlay_states(
@@ -412,42 +413,26 @@ class MainWindow(QMainWindow):
             is_closing=lambda: self._closing,
         )
         self._export_presenter = ExportCompilePresenter(
-            self,
-            self._workspace,
-            settings=self._settings,
-            game_dir_key=GAME_DIR_KEY,
-            compiler_path_key=COMPILER_PATH_KEY,
-            compile_profile_key=COMPILE_PROFILE_KEY,
-            launch_options_key=LAUNCH_OPTIONS_KEY,
-            actions=self._actions,
-            terrain_workflow_panel=self.terrain_workflow_panel,
-            artifacts_panel=self.artifacts_panel,
-            textures_panel=self.textures_panel,
-            minimap_widget=self.minimap_widget,
-            get_notifier=lambda: self._notifier,
-            is_closing=lambda: self._closing,
+            self, self._workspace, settings=self._settings, game_dir_key=GAME_DIR_KEY,
+            compiler_path_key=COMPILER_PATH_KEY, compile_profile_key=COMPILE_PROFILE_KEY,
+            launch_options_key=LAUNCH_OPTIONS_KEY, actions=self._actions,
+            terrain_workflow_panel=self.terrain_workflow_panel, artifacts_panel=self.artifacts_panel,
+            textures_panel=self.textures_panel, minimap_widget=self.minimap_widget,
+            get_notifier=lambda: self._notifier, is_closing=lambda: self._closing,
             refresh_window=self._refresh,
             compile_worker_factory=lambda *args, **kwargs: CompileWorker(*args, **kwargs),
             before_export_or_compile=self.flush_pending_post_sculpt_sync,
             on_vmf_compile_leak_detected=lambda p, log: self._vmf_presenter.on_compile_leak_detected(p, log),
         )
         self._vmf_presenter = VmfOverlayViewPresenter(
-            self,
-            self._workspace,
-            product_name=self._release_info.product_name,
-            actions=self._actions,
-            map_editor=self.map_editor,
-            map_stack=self.map_stack,
-            workflow_tabs=self.workflow_tabs,
-            vmf_inspector_panel=self.vmf_inspector_panel,
-            get_viewport_3d=lambda: self._viewport_3d,
-            sync_viewport_3d_scene=self._sync_viewport_3d_scene,
-            refresh_window=self._refresh,
-            refresh_tool_banner=self._refresh_active_tool_banner,
+            self, self._workspace, product_name=self._release_info.product_name, actions=self._actions,
+            map_editor=self.map_editor, map_stack=self.map_stack, workflow_tabs=self.workflow_tabs,
+            vmf_inspector_panel=self.vmf_inspector_panel, minimap_panel=self.minimap_panel,
+            get_viewport_3d=lambda: self._viewport_3d, sync_viewport_3d_scene=self._sync_viewport_3d_scene,
+            refresh_window=self._refresh, refresh_tool_banner=self._refresh_active_tool_banner,
             cancel_appearance=self._appearance_bridge.cancel_active,
             compile_vmf_scene=self._export_presenter.compile_vmf_scene,
-            cancel_terrain_generation=self._terrain_bridge.cancel_active,
-            is_closing=lambda: self._closing,
+            cancel_terrain_generation=self._terrain_bridge.cancel_active, is_closing=lambda: self._closing,
         )
         self._vmf_presenter.connect_signals()
 
@@ -742,12 +727,14 @@ class MainWindow(QMainWindow):
                 self._post_sculpt_bridge.schedule_refresh(include_3d_gpu=True)
             self.map_stack.setCurrentWidget(vp)
             vp.view_switch.set_view(VIEW_3D, True)
+            vp._emit_minimap_box()
             vp.canvas.setFocus()
         else:
             if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
                 self._viewport_3d.commit_active_sculpt()
                 self.map_editor.tool_options_bar.sync_sculpt_options_from(self._viewport_3d.tool_options_bar)
             self.map_stack.setCurrentWidget(self.map_editor)
+            self.map_editor._emit_viewport_bounds()
             self.map_editor.setFocus()
         self._update_route_inspector()
         self._refresh_active_tool_banner()
@@ -782,6 +769,7 @@ class MainWindow(QMainWindow):
         self._sync_skybox_action(bool(flags.skybox))
         self._sync_props_action(bool(flags.props))
         self._apply_2d_appearance_for_props()
+        self.minimap_widget.update()
         if self._viewport_3d is not None:
             self._viewport_3d.set_overlay_flags(flags)
 
@@ -789,6 +777,7 @@ class MainWindow(QMainWindow):
         self._sync_skybox_action(bool(flags.skybox))
         self._sync_props_action(bool(flags.props))
         self.map_editor.set_overlay_flags(flags)
+        self.minimap_widget.update()
 
     def _on_2d_tool_changed(self, _tool_value: str) -> None:
         self.tool_rail.set_current(self.map_editor.current_tool)
@@ -1029,7 +1018,11 @@ class MainWindow(QMainWindow):
         self._actions["build_cubemaps"].setEnabled(act.build_cubemaps_available)
 
         self.terrain_workflow_panel.setEnabled(act.procedural_active)
-        self.minimap_panel.setEnabled(act.procedural_active)
+        self.minimap_panel.setEnabled(True)
+        self.minimap_panel.set_scene_backend(
+            self.scene_controller.vmf_backend if act.vmf_overlay_active else None,
+            preview_package=session.vmf_preview_package if act.vmf_overlay_active else None,
+        )
         self.skybox_panel.setEnabled(act.procedural_active)
         self.textures_panel.setEnabled(act.procedural_active)
         sync_workspace_tool_availability(self.tool_rail, self.map_editor, self._viewport_3d, act.allowed_tools)

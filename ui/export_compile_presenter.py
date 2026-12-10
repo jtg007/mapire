@@ -191,14 +191,19 @@ class ExportCompilePresenter(QObject):
             return
         if self._before_export_or_compile is not None:
             self._before_export_or_compile()
+        is_vmf = (
+            self._workspace.session.is_vmf_overlay_mode
+            and self._workspace.scene_controller.vmf_backend is not None
+        )
         ctrl = self._workspace.project_controller
-        if ctrl.terrain_generation_pending:
-            self._window.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
-            self._refresh_window()
-            return
-        if ctrl.terrain_result is None:
-            self._window.statusBar().showMessage("No terrain generated.")
-            return
+        if not is_vmf:
+            if ctrl.terrain_generation_pending:
+                self._window.statusBar().showMessage("Terrain settings changed — generate again before exporting.")
+                self._refresh_window()
+                return
+            if ctrl.terrain_result is None:
+                self._window.statusBar().showMessage("No terrain generated.")
+                return
         path_text, selected_filter = QFileDialog.getSaveFileName(
             self._window,
             "Export Minimap",
@@ -217,10 +222,10 @@ class ExportCompilePresenter(QObject):
             view_mode = self._minimap_widget.view_mode
             include_markers = self._minimap_widget.show_layout_overlay
             rgb_arr: np.ndarray | None = None
-            if view_mode != MINIMAP_VIEW_TERRAIN:
-                rendered = self._minimap_widget.render_export_image(
-                    state.minimap_width_px, state.minimap_height_px
-                )
+            if is_vmf or view_mode != MINIMAP_VIEW_TERRAIN:
+                out_w = 1024 if is_vmf else state.minimap_width_px
+                out_h = 1024 if is_vmf else state.minimap_height_px
+                rendered = self._minimap_widget.render_export_image(out_w, out_h)
                 if rendered is None:
                     raise ValueError("Selected minimap mode could not be rendered.")
                 rgb_img = rendered.convertToFormat(rendered.Format.Format_RGB888)

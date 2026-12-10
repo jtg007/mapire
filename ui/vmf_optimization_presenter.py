@@ -261,6 +261,7 @@ class VmfOptimizationPresenter(QObject):
             vp3d = self._get_viewport_3d()
             if vp3d is not None:
                 vp3d.set_vmf_preview_package(pkg)
+            self._sync_views(False)
             if pkg is not None:
                 self._window.statusBar().showMessage("Updated live 2D/3D VMF material preview.")
             return

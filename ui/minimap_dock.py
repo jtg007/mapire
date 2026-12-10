@@ -8,6 +8,8 @@ switching right-sidebar tabs, or resizing the workspace on Windows and Linux
 
 from __future__ import annotations
 
+from typing import Callable
+
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
@@ -23,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from core import MinimapResult, ProjectState, TerrainResult
+from core.scene import SceneBackend
 
 from .branding import mapire_icon
 from .minimap_preview import (
@@ -35,6 +38,7 @@ from .minimap_preview import (
     MINIMAP_VIEW_WALKABLE,
     MinimapPreviewWidget,
     format_minimap_hint,
+    format_scene_minimap_hint,
 )
 from .minimap_viewport import format_minimap_zoom_label
 from .viewport_header_style import style_segment_group_frame
@@ -438,7 +442,31 @@ class MinimapPanel(QFrame):
 
     def update_hint(self, mode: str | None = None) -> None:
         active_mode = self.minimap_widget.view_mode if mode is None else mode
+        if self.minimap_widget.is_scene_mode and self.minimap_widget.scene_backend is not None:
+            self.minimap_hint_label.setText(
+                format_scene_minimap_hint(
+                    active_mode,
+                    self.minimap_widget.scene_backend,
+                    self.minimap_widget.scene_preview_package,
+                )
+            )
+            return
         self.minimap_hint_label.setText(format_minimap_hint(active_mode, self.minimap_widget._terrain))
+
+    def set_scene_topdown_provider(
+        self,
+        provider: Callable[[SceneBackend], QImage | None] | None,
+    ) -> None:
+        self.minimap_widget.set_scene_topdown_provider(provider)
+
+    def set_scene_backend(
+        self,
+        backend: SceneBackend | None,
+        *,
+        preview_package: object | None = None,
+    ) -> None:
+        self.minimap_widget.set_scene_backend(backend, preview_package=preview_package)
+        self.update_hint(self.minimap_widget.view_mode)
 
     def refresh(
         self,

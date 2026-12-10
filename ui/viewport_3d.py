@@ -5522,6 +5522,8 @@ class TerrainViewport3D(QWidget):
             backend, inspection_layers, reset_camera=reset_camera, selected_object_id=selected_object_id,
             selected_object_ids=selected_object_ids, preview_package=preview_package,
         )
+        if reset_camera:
+            self._emit_minimap_box()
         self._sync_prop_options()
         if self._playtest.active:
             self._playtest_world = self._build_playtest_world()
@@ -7287,10 +7289,15 @@ class TerrainViewport3D(QWidget):
         )
 
     def _emit_minimap_box(self) -> None:
-        if self._terrain is None:
+        be = self.canvas._scene_backend
+        if be is not None and not be.capabilities.supports_procedural_generation:
+            span_hu = max(be.surface.bounds.width_hu, be.surface.bounds.height_hu)
+        elif self._terrain is not None:
+            span_hu = max(self._terrain.heightfield.world_width_hu, self._terrain.heightfield.world_height_hu)
+        else:
             return
         cam = self.canvas.camera
-        half = max(800.0, min(self._terrain.heightfield.world_width_hu * 0.48, cam.distance_hu * 0.42))
+        half = max(800.0, min(span_hu * 0.48, cam.distance_hu * 0.42))
         self.viewport_changed.emit((cam.target_x - half, cam.target_y - half, cam.target_x + half, cam.target_y + half))
 
     def _position_floating(self) -> None:

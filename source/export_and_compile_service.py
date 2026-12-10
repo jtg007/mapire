@@ -190,7 +190,7 @@ class MinimapExportRequest:
     """Immutable request to export a PNG/TGA minimap overview image."""
 
     state: ProjectState
-    terrain: TerrainResult
+    terrain: TerrainResult | None
     output_path: Path
     game_dir: Path | None = None
     appearance_rgb: np.ndarray | None = None
@@ -430,6 +430,8 @@ class ExportAndCompileService:
         if target.suffix.lower() not in (".png", ".tga"):
             target = target.with_suffix(".png")
         if request.rendered_rgb_override is None:
+            if request.terrain is None:
+                raise ValueError("No terrain generated.")
             starter_profile = gui_starter_profile(request.state)
             eff_appearance = None if is_empires_game_dir(request.game_dir) else request.appearance_rgb
             size_px = (

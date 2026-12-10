@@ -38,6 +38,7 @@ from .workspace_io_snapshots import VmfSceneExportSnapshot, VmfSceneLoadSnapshot
 
 if TYPE_CHECKING:
     from .map_editor import MapEditor
+    from .minimap_dock import MinimapPanel
     from .viewport_3d import TerrainViewport3D
     from .vmf_inspector_panel import VmfInspectorPanel
 
@@ -46,22 +47,13 @@ class VmfOverlayViewPresenter(QObject):
     """Stateless Qt view coordinator binding VMF overlay UI controls to ``WorkspaceCoordinator``."""
 
     def __init__(
-        self,
-        window: QMainWindow,
-        workspace: WorkspaceCoordinator,
-        *,
-        product_name: str,
-        actions: dict[str, QAction],
-        map_editor: MapEditor,
-        map_stack: QStackedWidget,
-        workflow_tabs: QTabWidget,
-        vmf_inspector_panel: VmfInspectorPanel,
-        get_viewport_3d: Callable[[], TerrainViewport3D | None],
-        sync_viewport_3d_scene: Callable[[], None],
-        refresh_window: Callable[[], None],
-        refresh_tool_banner: Callable[[], None],
-        cancel_appearance: Callable[[], None],
-        compile_vmf_scene: Callable[[], None],
+        self, window: QMainWindow, workspace: WorkspaceCoordinator, *, product_name: str,
+        actions: dict[str, QAction], map_editor: MapEditor, map_stack: QStackedWidget,
+        workflow_tabs: QTabWidget, vmf_inspector_panel: VmfInspectorPanel,
+        get_viewport_3d: Callable[[], TerrainViewport3D | None], sync_viewport_3d_scene: Callable[[], None],
+        refresh_window: Callable[[], None], refresh_tool_banner: Callable[[], None],
+        cancel_appearance: Callable[[], None], compile_vmf_scene: Callable[[], None],
+        minimap_panel: MinimapPanel | None = None,
         cancel_terrain_generation: Callable[[], None] = lambda: None,
         is_closing: Callable[[], bool] = lambda: False,
     ) -> None:
@@ -74,6 +66,7 @@ class VmfOverlayViewPresenter(QObject):
         self._map_stack = map_stack
         self._workflow_tabs = workflow_tabs
         self._inspector = vmf_inspector_panel
+        self._minimap_panel = minimap_panel
         self._get_viewport_3d = get_viewport_3d
         self._sync_viewport_3d_scene = sync_viewport_3d_scene
         self._refresh_window = refresh_window
@@ -522,6 +515,10 @@ class VmfOverlayViewPresenter(QObject):
         sel_ids = sc.selected_object_ids
         self._map_editor.set_vmf_selected_object(sel_id, sel_ids)
         self._map_editor.update()
+        if self._minimap_panel is not None:
+            self._minimap_panel.set_scene_backend(
+                backend, preview_package=self._workspace.session.vmf_preview_package
+            )
         vp3d = self._get_viewport_3d()
         if vp3d is not None:
             vp3d.set_scene_backend(
