@@ -871,10 +871,16 @@ def test_vmf_base_quick_place_bar_and_map_check_panel(tmp_path: Path) -> None:
         assert any("NF Command Vehicle is only" in t for t in texts)
         assert any("emp_info_params set" in t for t in texts)
 
-        # Switching to NF Base shows VMF quick-place bar with live CV/Barracks count
+        # Dedicated Barracks / Refinery / Vehicle Factory buttons live in Bases & Buildings (not under Base!)
+        vbo = win.map_editor.tool_options_bar.vmf_base_options
+        assert set(win.tool_rail.vmf_building_buttons.keys()) == {"barracks", "refinery", "vehiclefactory"}
+        assert not hasattr(vbo, "barracks_button")
+        for btn in win.tool_rail.vmf_building_buttons.values():
+            assert not btn.isHidden()
+
+        # Switching to NF Base shows VMF live CV/Barracks inventory bar
         win.map_editor.set_tool(EditorTool.NF_BASE)
         app.processEvents()
-        vbo = win.map_editor.tool_options_bar.vmf_base_options
         assert not vbo.isHidden()
         assert "1 CV · 0 Rax" in vbo.inventory_label.text()
 
@@ -885,8 +891,8 @@ def test_vmf_base_quick_place_bar_and_map_check_panel(tmp_path: Path) -> None:
         texts_after_cv = [text for _sec, _lvl, text in win.map_check_panel.items]
         assert not any("NF Command Vehicle is only" in t for t in texts_after_cv)
 
-        # Clicking "Place Barracks" selects NF Barracks in catalog and activates Place tool
-        vbo.barracks_button.click()
+        # Clicking the dedicated Barracks button selects NF Barracks (honoring NF team) and activates Place tool
+        win.tool_rail.vmf_building_buttons["barracks"].click()
         app.processEvents()
         assert win.map_editor.current_tool is EditorTool.PROP
         active_entry = win.vmf_inspector_panel.active_catalog_entry()
@@ -897,7 +903,140 @@ def test_vmf_base_quick_place_bar_and_map_check_panel(tmp_path: Path) -> None:
         pres.on_place_2d(640.0, 128.0)
         app.processEvents()
         assert "1 CV · 1 Rax" in vbo.inventory_label.text()
+
+        # Toggling team back to BE while Barracks is selected switches directly to BE Barracks!
+        win.tool_rail.team_buttons["BE"].click()
+        app.processEvents()
+        be_entry = win.vmf_inspector_panel.active_catalog_entry()
+        assert be_entry is not None
+        assert be_entry.entry_id == "bldg:emp_building_imp_barracks"
+
+        # Closing VMF scene hides the VMF-only dedicated building buttons cleanly
+        win._close_vmf_scene()
+        app.processEvents()
+        for btn in win.tool_rail.vmf_building_buttons.values():
+            assert btn.isHidden()
     finally:
         win._vmf_presenter.shutdown()
         win.close()
         app.processEvents()
+
+
+def test_vmf_scene_compile_stages_minimap_companion_bsp_assets_cubemaps_and_accurate_deploy_status(tmp_path: Path) -> None:
+    import zipfile
+
+    from core import ProjectState
+    from source.compiler import CompileProfile, CompileResult, CompileStage
+    from source.export_and_compile_service import ExportAndCompileService, VmfSceneCompilePrepRequest
+    from source.minimap_overview import ClientDeployResult, deploy_client_map_bundle
+    from ui.editor_session import EditorSession
+    from ui.project_controller import ProjectController
+    from ui.scene_controller import SceneController
+    from ui.workspace_coordinator import WorkspaceCoordinator
+
+    vmf_path = _write_empires_test_vmf(tmp_path, name="emp_stage_minimap_decompiled")
+    be = load_vmf_scene(vmf_path, load_sidecar=False)
+
+    # Create fake game_dir with vbsp/vvis/vrad stubs and gameinfo.txt
+    game_dir = tmp_path / "Empires" / "empires"
+    bin_dir = tmp_path / "Empires" / "bin"
+    game_dir.mkdir(parents=True)
+    bin_dir.mkdir(parents=True)
+    (game_dir / "gameinfo.txt").write_text('"GameInfo" { FileSystem { SearchPaths { game |gameinfo_path|. } } }\n', encoding="utf-8")
+    vbsp_exe = bin_dir / "vbsp.exe"
+    vbsp_exe.write_bytes(b"stub")
+    (bin_dir / "vvis.exe").write_bytes(b"stub")
+    (bin_dir / "vrad.exe").write_bytes(b"stub")
+
+    # Place a custom asset folder beside the VMF so isolated gameinfo mounting is exercised
+    assets_dir = tmp_path / f"{vmf_path.stem}_assets"
+    (assets_dir / "materials" / "custom").mkdir(parents=True)
+    (assets_dir / "materials" / "custom" / "tile.vmt").write_text('"LightmappedGeneric" {}\n', encoding="utf-8")
+
+    svc = ExportAndCompileService()
+    prep = svc.prepare_vmf_scene_compile(
+        VmfSceneCompilePrepRequest(
+            backend=be,
+            compiler_executable=vbsp_exe,
+            game_dir=game_dir,
+            compile_profile=CompileProfile.FAST_DRAFT,
+            staging_base_dir=tmp_path / "staging",
+            host_platform="Windows",
+        )
+    )
+    assert prep.success and prep.job is not None
+    job = prep.job
+    clean = job.clean_map_name
+
+    # 1) Minimap assets were staged into overview_root (both materials/maps and materials/vgui/maps + resource/maps)
+    assert (job.overview_root / "materials" / "maps" / f"{clean}.vtf").is_file()
+    assert (job.overview_root / "materials" / "maps" / f"{clean}.vmt").is_file()
+    assert (job.overview_root / "materials" / "vgui" / "maps" / f"{clean}.vtf").is_file()
+    assert (job.overview_root / "materials" / "vgui" / "maps" / f"{clean}.vmt").is_file()
+    assert (job.overview_root / "resource" / "maps" / f"{clean}.txt").is_file()
+
+    # 2) Custom assets dir was mounted into isolated compile gameinfo.txt AND included in pak search_roots
+    assert job.vbsp_request.game_path != game_dir
+    gi_text = (job.vbsp_request.game_path / "gameinfo.txt").read_text(encoding="utf-8")
+    assert assets_dir.name in gi_text
+    assert job.pak_request is not None and assets_dir in job.pak_request.search_roots
+
+    # 3) Offline fallback cubemap seeding is enabled for VMF compiles
+    assert job.cubemap_fallback_fog_color is not None
+
+    # 4) deploy_client_map_bundle installs all minimap files + lists them in .res
+    fake_bsp = job.overview_root / f"{clean}.bsp"
+    fake_bsp.write_bytes(b"VBSP" + b"\x00" * 64)
+    bundle = deploy_client_map_bundle(fake_bsp, game_dir, clean, overview_source_root=job.overview_root)
+    assert bundle.has_minimap is True
+    assert bundle.vtf_path is not None and bundle.vtf_path.is_file()
+    assert bundle.vmt_path is not None and bundle.vmt_path.is_file()
+    assert bundle.vgui_vtf_path is not None and bundle.vgui_vtf_path.is_file()
+    assert bundle.vgui_vmt_path is not None and bundle.vgui_vmt_path.is_file()
+    assert bundle.txt_path is not None and bundle.txt_path.is_file()
+    assert bundle.res_path is not None
+    res_text = bundle.res_path.read_text(encoding="utf-8")
+    assert f"materials/maps/{clean}.vtf" in res_text
+    assert f"materials/vgui/maps/{clean}.vtf" in res_text
+    assert f"resource/maps/{clean}.txt" in res_text
+
+    # 5) WorkspaceCoordinator only claims "(+ minimap)" when minimap files were actually deployed!
+    pc = ProjectController(ProjectState(map_name=clean, map_width_hu=8192.0, map_height_hu=8192.0))
+    coord = WorkspaceCoordinator(pc)
+    coord.record_compile_started(job)
+    ok_res = CompileResult(True, CompileStage.VRAD, 0, (), "", "", fake_bsp, 1.0, ())
+    summary_with = coord.record_compile_outcome(ok_res, deployed_bundle=bundle)
+    assert "(+ minimap)" in summary_with.status_message
+    bundle_no_mini = ClientDeployResult(map_name=clean, bsp_path=bundle.bsp_path)
+    summary_without = coord.record_compile_outcome(ok_res, deployed_bundle=bundle_no_mini)
+    assert "(+ minimap)" not in summary_without.status_message
+    assert zipfile.is_zipfile(fake_bsp) is False  # sanity placeholder check
+
+
+def test_vmf_minimap_snapshot_clips_water_to_submerged_terrain_only() -> None:
+    """Water brushes buried under hills must not paint blue boxes across dry terrain."""
+    import numpy as np
+    from core.scene.vmf_empires_params import VmfEmpiresOverviewSpec
+    from source.vmf_scene.compile_staging import VmfMinimapCompileSnapshot, _render_minimap_from_snapshot
+
+    # 64x64 heightfield: left half is elevated hill (Z=200), right half is submerged riverbed (Z=-100)
+    heights = np.full((64, 64), 200.0, dtype=np.float32)
+    heights[:, 32:] = -100.0
+    ov = VmfEmpiresOverviewSpec(min_bounds_x=-1000.0, max_bounds_x=1000.0, min_bounds_y=1000.0, max_bounds_y=-1000.0)
+    snap = VmfMinimapCompileSnapshot(
+        overview=ov,
+        bounds_min_x=-1000.0,
+        bounds_max_x=1000.0,
+        bounds_min_y=-1000.0,
+        bounds_max_y=1000.0,
+        heights=heights,
+        # Single huge rectangular water brush covering the ENTIRE map at Z=0
+        water_rects=((-1000.0, -1000.0, 1000.0, 1000.0, 0.0),),
+    )
+    img = _render_minimap_from_snapshot(snap, size_px=128)
+    arr = np.asarray(img, dtype=np.float32)
+    dry_px = arr[64, 16]    # left side (Z=200 > 0) -> dry green/olive terrain (G > B)
+    wet_px = arr[64, 112]   # right side (Z=-100 < 0) -> submerged blue water (B > G)
+    assert dry_px[1] > dry_px[2] + 15.0, f"Dry hill was painted blue by buried water brush: {dry_px}"
+    assert wet_px[2] > wet_px[1] + 15.0, f"Submerged riverbed did not receive water tint: {wet_px}"
+

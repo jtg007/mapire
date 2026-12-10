@@ -673,8 +673,16 @@ class WorkspaceCoordinator:
             )
             status = warn_msg
         elif starter and deployed_bundle is not None:
+            has_minimap = bool(
+                getattr(
+                    deployed_bundle,
+                    "has_minimap",
+                    deployed_bundle.vtf_path is not None and deployed_bundle.txt_path is not None,
+                )
+            )
+            minimap_tag = " (+ minimap)" if has_minimap else ""
             status = (
-                f"Compiled & installed {deployed_bundle.bsp_path.name} (+ minimap) "
+                f"Compiled & installed {deployed_bundle.bsp_path.name}{minimap_tag} "
                 f"into {deployed_bundle.bsp_path.parent}"
             )
         else:

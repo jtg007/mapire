@@ -209,6 +209,12 @@ class ClientDeployResult:
     res_path: Path | None = None
     local_bsp_path: Path | None = None
     local_res_path: Path | None = None
+    vgui_vtf_path: Path | None = None
+    vgui_vmt_path: Path | None = None
+
+    @property
+    def has_minimap(self) -> bool:
+        return self.vtf_path is not None and self.txt_path is not None
 
     @property
     def all_paths(self) -> tuple[Path, ...]:
@@ -219,6 +225,8 @@ class ClientDeployResult:
             self.res_path,
             self.vtf_path,
             self.vmt_path,
+            self.vgui_vtf_path,
+            self.vgui_vmt_path,
             self.txt_path,
             self.local_bsp_path,
             self.local_res_path,
@@ -1398,6 +1406,8 @@ def deploy_client_map_bundle(
             for rel_str in (
                 f"materials/maps/{clean_name}.vmt",
                 f"materials/maps/{clean_name}.vtf",
+                f"materials/vgui/maps/{clean_name}.vmt",
+                f"materials/vgui/maps/{clean_name}.vtf",
                 f"resource/maps/{clean_name}.txt",
             ):
                 if (src_root / Path(rel_str)).is_file():
@@ -1407,12 +1417,16 @@ def deploy_client_map_bundle(
     deployed_bsp = _atomic_copy_file(Path(bsp_path), root / "maps" / f"{clean_name}.bsp")
     vtf_out: Path | None = None
     vmt_out: Path | None = None
+    vgui_vtf_out: Path | None = None
+    vgui_vmt_out: Path | None = None
     txt_out: Path | None = None
     if overview_source_root is not None:
         src_root = Path(overview_source_root)
         rel_targets = (
             ("vtf", Path("materials") / "maps" / f"{clean_name}.vtf"),
             ("vmt", Path("materials") / "maps" / f"{clean_name}.vmt"),
+            ("vgui_vtf", Path("materials") / "vgui" / "maps" / f"{clean_name}.vtf"),
+            ("vgui_vmt", Path("materials") / "vgui" / "maps" / f"{clean_name}.vmt"),
             ("txt", Path("resource") / "maps" / f"{clean_name}.txt"),
         )
         copied: dict[str, Path] = {}
@@ -1422,12 +1436,18 @@ def deploy_client_map_bundle(
                 copied[key] = _atomic_copy_file(src_file, root / rel)
         vtf_out = copied.get("vtf")
         vmt_out = copied.get("vmt")
+        vgui_vtf_out = copied.get("vgui_vtf")
+        vgui_vmt_out = copied.get("vgui_vmt")
         txt_out = copied.get("txt")
     res_extras: list[str] = []
     if vmt_out is not None:
         res_extras.append(f"materials/maps/{clean_name}.vmt")
     if vtf_out is not None:
         res_extras.append(f"materials/maps/{clean_name}.vtf")
+    if vgui_vmt_out is not None:
+        res_extras.append(f"materials/vgui/maps/{clean_name}.vmt")
+    if vgui_vtf_out is not None:
+        res_extras.append(f"materials/vgui/maps/{clean_name}.vtf")
     if txt_out is not None:
         res_extras.append(f"resource/maps/{clean_name}.txt")
     res_out = write_map_res_file(clean_name, root, include_overview=False, extra_files=res_extras)
@@ -1440,6 +1460,8 @@ def deploy_client_map_bundle(
         res_path=res_out,
         local_bsp_path=local_bsp,
         local_res_path=local_res,
+        vgui_vtf_path=vgui_vtf_out,
+        vgui_vmt_path=vgui_vmt_out,
     )
 
 

@@ -596,7 +596,7 @@ class VmfWorkflowService:
         include_overlays: bool = True,
         include_cubemaps: bool = True,
         include_areaportals_and_occluders: bool = True,
-        extract_pakfile_assets: bool = False,
+        extract_pakfile_assets: bool = True,
         cancel_event: Event | None = None,
     ) -> BspSceneImportSnapshot:
         """Capture an immutable off-main-thread BSP import snapshot for ``VmfSceneIoWorker``."""

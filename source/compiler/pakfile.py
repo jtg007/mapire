@@ -57,6 +57,10 @@ ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 SKY_SUFFIXES = ("bk", "dn", "ft", "lf", "rt", "up")
 MODEL_COMPANIONS = (".vvd", ".dx90.vtx", ".dx80.vtx", ".sw.vtx", ".vtx", ".phy", ".ani")
 MATERIAL_ENTITY_KEYS = ("material", "overlaymaterial", "detailmaterial")
+_SOUND_PREFIX_CHARS = "*#@><^)(}!$?&~`+%"
+_BSP_CUBEMAP_VTF_RE = re.compile(r"^materials/maps/[^/]+/c-?\d+_-?\d+_-?\d+(?:\.hdr)?\.vtf$", re.IGNORECASE)
+_PCF_VMT_RE = re.compile(rb"([A-Za-z0-9_./\\-]+\.vmt)", re.IGNORECASE)
+_PARTICLE_MANIFEST_FILE_RE = re.compile(r'"file"\s+"(!?[^"]+)"', re.IGNORECASE)
 # VMT keys whose value is a texture (``materials/<value>.vtf``).
 TEXTURE_KEYS = frozenset({
     "$basetexture", "$basetexture2", "$bumpmap", "$bumpmap2", "$normalmap", "$normalmap2",
@@ -434,18 +438,46 @@ def _resolve_existing_file(root: Path, relative: str) -> Path | None:
     return current if current.is_file() else None
 
 
+def _discover_game_custom_roots(game_path: Path) -> tuple[Path, ...]:
+    """Return non-official Empires content folders (``custom/*``, loose game dir, ``mappacks/*``, ``download``)."""
+
+    roots: list[Path] = []
+    seen: set[Path] = set()
+
+    def _add(path: Path) -> None:
+        if path.is_dir() and path not in seen:
+            seen.add(path)
+            roots.append(path)
+
+    custom_dir = game_path / "custom"
+    if custom_dir.is_dir():
+        for child in sorted(custom_dir.iterdir()):
+            _add(child)
+    _add(game_path)
+    mappacks_dir = game_path / "mappacks"
+    if mappacks_dir.is_dir():
+        for child in sorted(mappacks_dir.iterdir()):
+            _add(child)
+    _add(game_path / "download")
+    return tuple(roots)
+
+
 @dataclass
 class _Collector:
     official_content: OfficialContent
     game_path: Path
     roots: tuple[Path, ...]
     existing: dict[str, bytes]
+    game_custom_roots: tuple[Path, ...] = field(init=False)
     packed: dict[str, bytes] = field(default_factory=dict)
     already: set[str] = field(default_factory=set)
     official: set[str] = field(default_factory=set)
     missing: set[str] = field(default_factory=set)
     diagnostics: list[CompileDiagnostic] = field(default_factory=list)
     _seen: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.game_custom_roots = _discover_game_custom_roots(self.game_path)
 
     def _locate(self, relative: str) -> tuple[str, Path | None]:
         if relative in self.existing:
@@ -456,9 +488,10 @@ class _Collector:
                 return "pack", candidate
         if self.official_content.contains(relative):
             return "official", None
-        candidate = _resolve_existing_file(self.game_path, relative)
-        if candidate is not None:
-            return "pack", candidate
+        for root in self.game_custom_roots:
+            candidate = _resolve_existing_file(root, relative)
+            if candidate is not None:
+                return "pack", candidate
         return "missing", None
 
     def exists(self, relative: str) -> bool:
@@ -499,7 +532,9 @@ class _Collector:
             return
         textures, materials = vmt_references(raw.decode("latin-1"))
         for texture in textures:
-            self.file(f"materials/{texture}.vtf", required=True)
+            rel_vtf = f"materials/{texture}.vtf"
+            req_vtf = not bool(_BSP_CUBEMAP_VTF_RE.match(rel_vtf))
+            self.file(rel_vtf, required=req_vtf)
         for material in materials:
             self.material(material)
 
@@ -524,6 +559,100 @@ class _Collector:
             candidates = [f"{cd}{texture}" for cd in cd_paths]
             found = next((c for c in candidates if self.exists(f"materials/{c}.vmt")), None)
             self.material(found or candidates[0])
+
+    def _stock_manifest_pcfs(self) -> frozenset[str]:
+        manifest_path = self.game_path / "particles" / "particles_manifest.txt"
+        if not manifest_path.is_file():
+            return frozenset()
+        try:
+            text = manifest_path.read_text(encoding="latin-1", errors="ignore")
+        except OSError:
+            return frozenset()
+        out: set[str] = set()
+        for raw_line in text.splitlines():
+            line = raw_line.split("//", 1)[0]
+            for match in _PARTICLE_MANIFEST_FILE_RE.finditer(line):
+                rel = _norm(match.group(1).strip().lstrip("!"))
+                if rel.endswith(".pcf"):
+                    out.add(rel)
+        return frozenset(out)
+
+    def pack_custom_particles(self, effect_names: set[str], map_stem: str) -> None:
+        """Pack non-official ``particles/*.pcf`` referenced by ``info_particle_system`` + per-map manifest."""
+
+        if not effect_names:
+            return
+        needles = tuple(
+            name.encode("ascii", errors="ignore")
+            for name in sorted(effect_names)
+            if len(name) >= 2
+        )
+        if not needles:
+            return
+
+        stock_pcfs = self._stock_manifest_pcfs()
+        manifest_rel = _norm(f"maps/{map_stem}_particles.txt")
+        manifest_entries: list[str] = []
+        seen_entries: set[str] = set()
+
+        def _add_manifest_entry(raw_entry: str) -> None:
+            norm_path = _norm(raw_entry.lstrip("!"))
+            if not norm_path or not norm_path.endswith(".pcf") or norm_path in seen_entries:
+                return
+            seen_entries.add(norm_path)
+            manifest_entries.append(f"!{norm_path}")
+
+        existing_manifest = self.file(manifest_rel, required=False)
+        if existing_manifest:
+            for raw_line in existing_manifest.decode("latin-1", errors="ignore").splitlines():
+                line = raw_line.split("//", 1)[0]
+                for match in _PARTICLE_MANIFEST_FILE_RE.finditer(line):
+                    raw_entry = match.group(1).strip()
+                    norm_pcf = _norm(raw_entry.lstrip("!"))
+                    if norm_pcf.endswith(".pcf"):
+                        _add_manifest_entry(raw_entry)
+                        if norm_pcf not in stock_pcfs and not self.official_content.contains(norm_pcf):
+                            pcf_bytes = self.file(norm_pcf, required=False)
+                            if pcf_bytes:
+                                for vmt_match in _PCF_VMT_RE.finditer(pcf_bytes):
+                                    self.material(vmt_match.group(1).decode("ascii", errors="ignore"), required=False)
+
+        scanned_pcfs: set[str] = set()
+        for root in (*self.roots, *self.game_custom_roots):
+            pdir = root / "particles"
+            if not pdir.is_dir():
+                continue
+            try:
+                candidates = sorted(pdir.iterdir(), key=lambda p: p.name.lower())
+            except OSError:
+                continue
+            for pcf_path in candidates:
+                if not pcf_path.is_file() or pcf_path.suffix.lower() != ".pcf":
+                    continue
+                rel = _norm(f"particles/{pcf_path.name}")
+                if rel in scanned_pcfs or rel in stock_pcfs or self.official_content.contains(rel):
+                    continue
+                scanned_pcfs.add(rel)
+                try:
+                    if pcf_path.stat().st_size > 32 * 1024 * 1024:
+                        continue
+                    raw = pcf_path.read_bytes()
+                except OSError:
+                    continue
+                if any(needle in raw for needle in needles):
+                    self.file(rel, required=False)
+                    _add_manifest_entry(rel)
+                    for vmt_match in _PCF_VMT_RE.finditer(raw):
+                        self.material(vmt_match.group(1).decode("ascii", errors="ignore"), required=False)
+
+        if manifest_entries:
+            lines = ["particles_manifest", "{"]
+            for entry in manifest_entries:
+                lines.append(f'\t"file"\t\t"{entry}"')
+            lines.append("}")
+            payload = ("\n".join(lines) + "\n").encode("utf-8")
+            if self.existing.get(manifest_rel) != payload:
+                self.packed[manifest_rel] = payload
 
 
 def pack_custom_assets(request: PakRequest, *, cancel_event: Event | None = None) -> PakResult:
@@ -556,6 +685,7 @@ def pack_custom_assets(request: PakRequest, *, cancel_event: Event | None = None
         collector = _Collector(OfficialContent(request.game_path), request.game_path, request.search_roots, existing)
         for material in _texdata_materials(bsp):
             collector.material(material)
+        particle_effects: set[str] = set()
         for entity in _entities(bsp):
             values = {k.lower(): v for k, v in entity}
             sky = values.get("skyname", "").strip()
@@ -567,21 +697,41 @@ def pack_custom_assets(request: PakRequest, *, cancel_event: Event | None = None
                 detail_vbsp = values.get("detailvbsp", "").strip()
                 if detail_vbsp:
                     collector.file(detail_vbsp, required=False)
+            cls_l = values.get("classname", "").strip().lower()
+            if cls_l == "info_particle_system":
+                eff = values.get("effect_name", "").strip()
+                if eff:
+                    particle_effects.add(eff)
             for key, value in entity:
                 key = key.lower()
-                lowered = value.strip().lower()
-                if key in MATERIAL_ENTITY_KEYS and lowered:
-                    collector.material(value)
+                raw_val = value.strip()
+                lowered = raw_val.lower()
+                if not lowered:
+                    continue
+                if key in MATERIAL_ENTITY_KEYS:
+                    # Brush breakables/physboxes store a numeric MaterialType enum in "material" (0..10).
+                    if key == "material" and raw_val.lstrip("-").isdigit():
+                        continue
+                    collector.material(raw_val)
+                elif key == "texture" and cls_l == "infodecal":
+                    collector.material(raw_val)
                 elif key == "model" and lowered.endswith((".vmt", ".spr")):
-                    collector.material(value)
+                    collector.material(raw_val)
                 elif key == "model" and lowered.endswith(".mdl"):
-                    collector.model(value)
+                    collector.model(raw_val)
+                elif key == "message" and cls_l == "ambient_generic":
+                    snd = raw_val.lstrip(_SOUND_PREFIX_CHARS).strip()
+                    if snd.lower().endswith((".wav", ".mp3")):
+                        rel_snd = snd if snd.lower().startswith("sound/") else f"sound/{snd}"
+                        collector.file(rel_snd, required=False)
         models, prop_diagnostics = _static_prop_models(bsp)
         collector.diagnostics.extend(prop_diagnostics)
         for model in models:
             collector.model(model)
         collector.material(f"maps/{request.minimap_name}", required=False)
+        collector.material(f"vgui/maps/{request.minimap_name}", required=False)
         collector.file(f"resource/maps/{request.minimap_name}.txt", required=False)
+        collector.pack_custom_particles(particle_effects, request.minimap_name)
 
         pakfile_bytes = bsp.lumps[LUMP_PAKFILE][1]
         if cancel_event is not None and cancel_event.is_set():

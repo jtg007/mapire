@@ -294,6 +294,7 @@ BSP_IMPORT_SOURCE_MODULES: tuple[str, ...] = (
     "source/vmf_scene/bsp_geometry.py",
     "source/vmf_scene/bsp_lumps.py",
     "source/vmf_scene/bsp_decompiler.py",
+    "source/vmf_scene/compile_staging.py",
 )
 
 BSP_IMPORT_UI_VIEW_MODULES: tuple[str, ...] = (

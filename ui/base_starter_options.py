@@ -281,9 +281,9 @@ class BaseStarterOptionsWidget(QWidget):
 
 
 class VmfBaseOptionsWidget(QWidget):
-    """Compact VMF-overlay Base bar: live CV/Barracks count + 1-click starter building placement."""
+    """Compact VMF-overlay Base bar showing live faction CV / Barracks / Spawn inventory."""
 
-    place_building_requested = Signal(str)  # catalog entry_id (e.g. bldg:emp_building_nf_barracks)
+    place_building_requested = Signal(str)  # kept for backwards signal compatibility
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -302,35 +302,9 @@ class VmfBaseOptionsWidget(QWidget):
         self.inventory_label.setObjectName("hintLabel")
         self.inventory_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
-        self._divider = bar_divider(self)
-
-        self.barracks_button = self._make_chip("Place Barracks", "barracks")
-        self.refinery_button = self._make_chip("Place Refinery", "refinery")
-        self.vf_button = self._make_chip("Place VF", "vehiclefactory")
-
         layout.addWidget(self.faction_label, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.inventory_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self._divider, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.barracks_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.refinery_button, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.vf_button, 0, Qt.AlignmentFlag.AlignVCenter)
         self._sync_ui()
-
-    def _make_chip(self, title: str, kind_slug: str) -> QToolButton:
-        btn = QToolButton(self)
-        btn.setObjectName("toolOptionChip")
-        btn.setFixedHeight(26)
-        btn.setText(title)
-        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        btn.clicked.connect(lambda _checked=False, slug=kind_slug: self._emit_building(slug))
-        return btn
-
-    def _entry_id_for(self, kind_slug: str) -> str:
-        prefix = "imp" if self._faction is Faction.BE else "nf"
-        return f"bldg:emp_building_{prefix}_{kind_slug}"
-
-    def _emit_building(self, kind_slug: str) -> None:
-        self.place_building_requested.emit(self._entry_id_for(kind_slug))
 
     def set_context(self, *, faction: Faction | None = None, backend: Any | None = None) -> None:
         if faction is not None:
@@ -350,15 +324,6 @@ class VmfBaseOptionsWidget(QWidget):
         spawn_cls = f"emp_info_player_{prefix}"
 
         self.faction_label.setText(f"{fac_name} Base:")
-        self.barracks_button.setToolTip(
-            f"Switch to Place tool with {fac_name} Barracks ({rax_cls}, startBuilt=1) ready to click-place."
-        )
-        self.refinery_button.setToolTip(
-            f"Switch to Place tool with {fac_name} Refinery (emp_building_{prefix}_refinery, startBuilt=1)."
-        )
-        self.vf_button.setToolTip(
-            f"Switch to Place tool with {fac_name} Vehicle Factory (emp_building_{prefix}_vehiclefactory, startBuilt=1)."
-        )
 
         cv_count = 0
         rax_count = 0

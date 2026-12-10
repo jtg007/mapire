@@ -128,6 +128,7 @@ class VmfSceneCompilePrepRequest:
     source_vmf_path: Path | None = None
     overlay: VmfOverlayDocument | None = None
     procedural_objects: tuple[SceneObject, ...] | None = None
+    minimap_snapshot: Any | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "compiler_executable", Path(self.compiler_executable))
@@ -143,6 +144,10 @@ class VmfSceneCompilePrepRequest:
                 object.__setattr__(self, "overlay", self.backend.overlay)
             if self.procedural_objects is None:
                 object.__setattr__(self, "procedural_objects", tuple(self.backend.evaluated_procedural_objects()))
+            if self.minimap_snapshot is None:
+                from .vmf_scene.compile_staging import capture_vmf_minimap_snapshot
+
+                object.__setattr__(self, "minimap_snapshot", capture_vmf_minimap_snapshot(self.backend))
         else:
             if self.source_vmf_path is None or self.overlay is None or not self.scene_name:
                 raise ValueError(

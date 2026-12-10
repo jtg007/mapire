@@ -67,6 +67,7 @@ class MapToolPalette(QFrame):
 
     tool_selected = Signal(object)
     collapsed_changed = Signal(bool)
+    vmf_building_requested = Signal(str)
 
     def __init__(
         self,
@@ -99,6 +100,8 @@ class MapToolPalette(QFrame):
         self.submode_drawers: dict[ToolGroupId, ToolRailSubmodeDrawer] = {}
         self.submode_buttons: dict[str, QToolButton] = {}
         self.team_buttons: dict[str, QToolButton] = {}
+        self.vmf_building_buttons: dict[str, QToolButton] = {}
+        self._vmf_mode: bool = False
         self._flyouts: dict[ToolGroupId, ToolRailFlyoutPopup] = {}
         self.active_flyout: ToolRailFlyoutPopup | None = None
 
@@ -217,12 +220,15 @@ class MapToolPalette(QFrame):
             if spec.is_multi_tool:
                 drawer = ToolRailSubmodeDrawer(spec, item_parent)
                 drawer.tool_selected.connect(self.tool_selected)
+                drawer.vmf_building_requested.connect(self.vmf_building_requested)
                 if self._labeled:
                     layout.addWidget(drawer)
                 self.submode_drawers[spec.group_id] = drawer
                 self.submode_buttons.update(drawer.submode_buttons)
                 if drawer.team_buttons:
                     self.team_buttons.update(drawer.team_buttons)
+                if drawer.vmf_building_buttons:
+                    self.vmf_building_buttons.update(drawer.vmf_building_buttons)
 
         if self._labeled:
             layout.addStretch(1)
@@ -294,7 +300,9 @@ class MapToolPalette(QFrame):
             popup = ToolRailFlyoutPopup(spec, self)
             popup.tool_selected.connect(self.tool_selected)
             popup.team_changed.connect(drawer.set_active_team)
+            popup.vmf_building_requested.connect(self.vmf_building_requested)
             self._flyouts[group_id] = popup
+        popup.drawer.set_vmf_mode(self._vmf_mode)
         popup.drawer.set_allowed_tools(self._allowed_tools, visible=self._visible_tools)
         popup.drawer.set_active_team(drawer.active_team)
         sync_tool = self._current_tool if group_id is self._active_group else self._memory.remembered_tool(group_id)
@@ -374,7 +382,7 @@ class MapToolPalette(QFrame):
                 if is_active:
                     drawer.sync_for_tool(self._current_tool)
                 else:
-                    drawer.clear_selection()
+                    drawer.clear_selection(keep_vmf_building=(self._current_tool is EditorTool.PROP))
 
             # Parent header uses subtle left-stripe highlight when active & expanded (no double blue pill)
             expanded_parent = bool(is_active and is_expanded)
@@ -463,6 +471,22 @@ class MapToolPalette(QFrame):
             btn.blockSignals(was)
 
         self._sync_group_visuals()
+
+    def set_vmf_mode(self, enabled: bool) -> None:
+        self._vmf_mode = bool(enabled)
+        for drawer in self.submode_drawers.values():
+            drawer.set_vmf_mode(self._vmf_mode)
+        for popup in self._flyouts.values():
+            popup.drawer.set_vmf_mode(self._vmf_mode)
+        self._sync_group_visuals()
+
+    def set_active_vmf_building(self, entry_id: str | None) -> None:
+        drawer = self.submode_drawers.get(ToolGroupId.BASES_BUILDINGS)
+        if drawer is not None:
+            drawer.set_active_vmf_building(entry_id)
+        popup = self._flyouts.get(ToolGroupId.BASES_BUILDINGS)
+        if popup is not None:
+            popup.drawer.set_active_vmf_building(entry_id)
 
     def set_enabled_tools(
         self,

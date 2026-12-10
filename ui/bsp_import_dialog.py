@@ -41,7 +41,7 @@ class BspImportSelection:
     include_overlays: bool = True
     include_cubemaps: bool = True
     include_areaportals_and_occluders: bool = True
-    extract_pakfile_assets: bool = False
+    extract_pakfile_assets: bool = True
 
     def to_import_kwargs(self) -> dict[str, object]:
         return {
@@ -154,13 +154,13 @@ class BspImportDialog(QDialog):
         opts_layout.addWidget(self.include_lumps_chk)
 
         self.extract_pak_chk = QCheckBox(
-            "Also extract custom BSP pakfile assets to <map>_assets/ beside the VMF",
+            "Extract custom BSP pakfile assets to <map>_assets/ beside the VMF (recommended for recompile)",
             self,
         )
-        self.extract_pak_chk.setChecked(False)
+        self.extract_pak_chk.setChecked(True)
         self.extract_pak_chk.setToolTip(
-            "Optional: Mapire already previews packed textures & models directly from the source .bsp. "
-            "Enable this if you want loose unpacked custom assets for Hammer or repacking on recompile."
+            "Extracts genuine custom textures, skyboxes, models & sounds from the source .bsp pakfile "
+            "(skipping auto-generated cubemap/WVT patches) so VBSP/VRAD and BSP packing preserve them on recompile."
         )
         opts_layout.addWidget(self.extract_pak_chk)
         root.addWidget(opts_box)

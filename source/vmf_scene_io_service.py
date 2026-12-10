@@ -146,7 +146,7 @@ class BspSceneImportRequest:
     include_overlays: bool = True
     include_cubemaps: bool = True
     include_areaportals_and_occluders: bool = True
-    extract_pakfile_assets: bool = False
+    extract_pakfile_assets: bool = True
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "bsp_path", Path(self.bsp_path))

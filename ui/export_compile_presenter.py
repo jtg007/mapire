@@ -389,11 +389,18 @@ class ExportCompilePresenter(QObject):
         if resolved is None:
             return
         compiler_path, game_path = resolved
+        vmf_minimap_rgb: np.ndarray | None = None
+        if hasattr(self._minimap_widget, "render_clean_overview_rgb"):
+            try:
+                vmf_minimap_rgb = self._minimap_widget.render_clean_overview_rgb(1024)
+            except (CoreError, OSError, ValueError, RuntimeError):
+                vmf_minimap_rgb = None
         preflight = WorkspaceAsyncIoGateway.preflight_and_capture_compile(
             self._workspace,
             starter=True,
             compiler_executable=compiler_path,
             game_dir=game_path,
+            vmf_minimap_rgb=vmf_minimap_rgb,
             cancel_event=Event(),
         )
         self._refresh_window()
@@ -689,9 +696,13 @@ class ExportCompilePresenter(QObject):
             if self._window.isVisible():
                 wdlg.show()
         elif summary.starter and deployed is not None:
+            has_minimap = bool(
+                getattr(deployed, "has_minimap", deployed.vtf_path is not None and deployed.txt_path is not None)
+            )
+            minimap_tag = " + minimap" if has_minimap else ""
             self._get_notifier().notify(
                 "Mapire — Map Ready for Empires",
-                f"{deployed.bsp_path.name} + minimap installed to maps/ ({result.duration_seconds:.1f}s).",
+                f"{deployed.bsp_path.name}{minimap_tag} installed to maps/ ({result.duration_seconds:.1f}s).",
                 level="info",
             )
         else:

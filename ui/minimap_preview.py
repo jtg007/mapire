@@ -697,6 +697,26 @@ class MinimapPreviewWidget(QFrame):
             painter.end()
         return img
 
+    def render_clean_overview_rgb(self, size_px: int = 1024) -> np.ndarray | None:
+        """Render a clean north-up terrain overview RGB array (no editor pins or camera box) for Empires."""
+
+        if not self.is_scene_mode and self._project_state is None and self._terrain is None:
+            return None
+        prev_mode, prev_overlay = self._view_mode, self._show_layout_overlay
+        self._view_mode = MINIMAP_VIEW_TERRAIN
+        self._show_layout_overlay = False
+        try:
+            rendered = self.render_export_image(size_px, size_px)
+        finally:
+            self._view_mode = prev_mode
+            self._show_layout_overlay = prev_overlay
+        if rendered is None:
+            return None
+        rgb_img = rendered.convertToFormat(rendered.Format.Format_RGB888)
+        w, h, bpl = rgb_img.width(), rgb_img.height(), rgb_img.bytesPerLine()
+        raw = np.frombuffer(bytes(rgb_img.constBits()[: h * bpl]), dtype=np.uint8).reshape(h, bpl)
+        return np.ascontiguousarray(raw[:, : w * 3].reshape(h, w, 3))
+
     def _paint_into(
         self,
         painter: QPainter,

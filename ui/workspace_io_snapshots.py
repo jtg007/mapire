@@ -674,6 +674,7 @@ class WorkspaceAsyncIoGateway:
         game_dir: str | Path | None = None,
         catalog: object | None = None,
         staging_base_dir: str | Path | None = None,
+        vmf_minimap_rgb: np.ndarray | None = None,
         cancel_event: Event | None = None,
     ) -> CompileStagingPreflight:
         """Validate fast preconditions + compiler toolchain on main thread and snapshot immutable staging inputs."""
@@ -756,6 +757,7 @@ class WorkspaceAsyncIoGateway:
                 source_vmf_path=Path(be.base_data.source_vmf_path),
                 overlay=be.overlay,
                 procedural_objects=be.evaluated_procedural_objects(),
+                minimap_snapshot=workspace.export_service.capture_vmf_minimap_snapshot(be, rendered_rgb=vmf_minimap_rgb),
             )
         elif starter:
             terrain = workspace.project_controller.terrain_result

@@ -548,7 +548,7 @@ def test_bsp_import_runs_full_non_destructive_vmf_workflow(tmp_path: Path) -> No
     # Companion BSP & asset discovery work automatically for *_decompiled.vmf
     assert _discover_companion_bsp(out_vmf, None) == bsp_path
     assets_dir = tmp_path / f"{out_vmf.stem}_assets"
-    (assets_dir / "materials").mkdir(parents=True)
+    (assets_dir / "materials").mkdir(parents=True, exist_ok=True)
     assert assets_dir in _discover_map_asset_dirs(out_vmf)
 
     # Perform non-destructive overlay edit, save sidecar, export *_mapire.vmf, verify base files untouched
@@ -640,7 +640,7 @@ def test_bsp_import_dialog_and_mainwindow_async_bsp_import(tmp_path: Path) -> No
     assert dlg.selection.bsp_path == bsp_path
     assert dlg.selection.output_vmf_path == out_vmf
     assert dlg.selection.fix_cubemap_textures is True
-    assert dlg.selection.extract_pakfile_assets is False
+    assert dlg.selection.extract_pakfile_assets is True
     dlg.close()
     dlg.deleteLater()
     app.processEvents()
@@ -746,3 +746,152 @@ def test_decompile_bsp_v20_emits_comma_outputs_and_preserves_original_hammerids(
             all_ids.append(int(s.id))
             all_ids.extend(int(sd.id) for sd in s.sides)
     assert len(all_ids) == len(set(all_ids)), "Decompiled VMF must have strictly unique Hammer IDs"
+
+
+def test_decompile_skips_viscluster_pruned_brushes_hollow_occluders_and_fixes_wvt_patch(tmp_path: Path) -> None:
+    bsp_path = _build_synthetic_bsp(tmp_path / "emp_viscluster_wvt.bsp")
+    bsp = BSP(bsp_path)
+
+    # Inject: (1) unassigned func_viscluster TOOLS/TOOLSTRIGGER brush covering the whole map,
+    # (2) unassigned CSG-pruned local-space metal brush at (0,0,0),
+    # (3) a world brush carrying VBSP's *_wvt_patch material,
+    # (4) a hollow func_occluder whose occludernumber has no LUMP_OCCLUSION geometry.
+    ti_trig = _make_texinfo("TOOLS/TOOLSTRIGGER", flags=SurfFlags.TRIGGER | SurfFlags.NOLIGHT)
+    ti_metal = _make_texinfo("METAL/CITADEL_METALWALL074A")
+    ti_wvt = _make_texinfo("maps/emp_viscluster_wvt/kutm/world/kutm_blend_snowsnow01a_wvt_patch")
+
+    viscluster_brush = _box_brush((-4096, -4096, 128), (4096, 4096, 2048), ti_trig, contents=BSPContents.SOLID)
+    pruned_ghost_brush = _box_brush((-16, -16, -16), (16, 16, 16), ti_metal, contents=BSPContents.SOLID)
+    wvt_world_brush = _box_brush((-256, -256, -128), (256, 256, -64), ti_wvt, contents=BSPContents.SOLID)
+
+    bsp.brushes.extend([viscluster_brush, pruned_ghost_brush, wvt_world_brush])
+    # Only wvt_world_brush belongs to Model 0's visleaf; viscluster & pruned_ghost are unassigned (real VBSP behavior).
+    ws_bm = bsp.bmodels[bsp.ents.spawn]
+    leaf_target = ws_bm.node
+    while isinstance(leaf_target, VisTree):
+        leaf_target = leaf_target.child_pos
+    assert isinstance(leaf_target, VisLeaf)
+    leaf_target.brushes.append(wvt_world_brush)
+
+    # Hollow func_occluder referencing non-existent occludernumber=99
+    bsp.ents.create_ent(classname="func_occluder", occludernumber="99", StartActive="1")
+
+    # Add a VBSP-generated *_wvt_patch.vmt + genuine custom VMT to the BSP pakfile
+    pak_buf = io.BytesIO()
+    with zipfile.ZipFile(pak_buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr(
+            "materials/maps/emp_viscluster_wvt/kutm/world/kutm_blend_snowsnow01a_wvt_patch.vmt",
+            '"LightmappedGeneric" { "$basetexture" "kutm/world/snow" }',
+        )
+        zf.writestr("materials/kutm/custom_wall.vmt", '"LightmappedGeneric" { "$basetexture" "kutm/custom_wall" }')
+    bsp.lumps[BSP_LUMPS.PAKFILE] = Lump(BSP_LUMPS.PAKFILE, version=0, data=pak_buf.getvalue())
+    bsp.save()
+
+    out_vmf = tmp_path / "emp_viscluster_wvt_decompiled.vmf"
+    res = decompile_bsp_to_vmf(bsp_path, out_vmf)
+    vmf = parse_vmf_file(out_vmf)
+
+    # 1) No TOOLS/TOOLSTRIGGER and no pruned ghost brush in worldspawn or func_detail!
+    world_mats = {sd.mat.upper() for s in vmf.brushes for sd in s.sides}
+    detail_mats = {
+        sd.mat.upper()
+        for e in vmf.entities
+        if str(e["classname"]).lower() == "func_detail"
+        for s in e.solids
+        for sd in s.sides
+    }
+    assert "TOOLS/TOOLSTRIGGER" not in world_mats
+    assert "TOOLS/TOOLSTRIGGER" not in detail_mats
+    assert "METAL/CITADEL_METALWALL074A" not in world_mats
+
+    # 2) *_wvt_patch material was restored cleanly back to the original WorldVertexTransition material!
+    assert "KUTM/WORLD/KUTM_BLEND_SNOWSNOW01A" in world_mats
+    assert not any("_WVT_PATCH" in m for m in world_mats)
+
+    # 3) Hollow func_occluder (occludernumber=99) was NOT emitted with 0 solids; valid occluder survived.
+    occs = [e for e in vmf.entities if str(e["classname"]).lower() == "func_occluder"]
+    assert len(occs) == 1 and len(occs[0].solids) == 1
+
+    # 4) Default pakfile extraction extracted custom_wall.vmt while skipping *_wvt_patch.vmt!
+    assert res.extracted_assets_dir is not None
+    assert (res.extracted_assets_dir / "materials" / "kutm" / "custom_wall.vmt").is_file()
+    assert not list(res.extracted_assets_dir.rglob("*_wvt_patch.vmt"))
+
+    # 5) Disabling include_areaportals_and_occluders omits both cleanly without leaving hollow entities!
+    out_no_ap = tmp_path / "no_ap_decompiled.vmf"
+    decompile_bsp_to_vmf(
+        bsp_path,
+        out_no_ap,
+        options=BspDecompileOptions(include_areaportals_and_occluders=False, extract_pakfile_assets=False),
+    )
+    vmf_no_ap = parse_vmf_file(out_no_ap)
+    assert not any(
+        str(e["classname"]).lower() in ("func_areaportal", "func_areaportalwindow", "func_occluder")
+        for e in vmf_no_ap.entities
+    )
+
+
+def test_bsp_decompile_keeps_empires_restrict_volumes_nodraw_and_normalizes_legacy_tools(tmp_path: Path) -> None:
+    """Empires restrict/cap volumes and trigger_proximity must never become visible TOOLS/TOOLSTRIGGER walls."""
+    bsp_path = _build_synthetic_bsp(tmp_path / "emp_restrict_nodraw.bsp")
+    bsp = BSP(bsp_path)
+
+    ti_common_nodraw = _make_texinfo("COMMON/TOOLS/TOOLSNODRAW", flags=SurfFlags.NODRAW | SurfFlags.NOLIGHT)
+    ti_common_invis = _make_texinfo("COMMON/TOOLS/TOOLSINVISIBLE", flags=SurfFlags.TRANSLUCENT | SurfFlags.NODRAW)
+    ti_nodraw = _make_texinfo("TOOLS/TOOLSNODRAW", flags=SurfFlags.NODRAW | SurfFlags.NOLIGHT)
+
+    for idx, (cls_name, ti) in enumerate(
+        [
+            ("emp_comm_restrict", ti_nodraw),
+            ("emp_eng_restrict", ti_common_nodraw),
+            ("emp_cap_point", ti_common_invis),
+            ("trigger_proximity", ti_common_nodraw),
+        ],
+        start=1,
+    ):
+        br = _box_brush((-128, -128, 0), (128, 128, 128), ti, contents=BSPContents.SOLID)
+        bsp.brushes.append(br)
+        ent = bsp.ents.create_ent(classname=cls_name, origin=f"{idx * 512} 0 0")
+        leaf = VisLeaf(
+            BSPContents.EMPTY, -1, 0, VisLeafFlags.NONE,
+            Vec(-128, -128, 0), Vec(128, 128, 128), [], [br], -1,
+        )
+        empty_leaf = VisLeaf(
+            BSPContents.SOLID, -1, 0, VisLeafFlags.NONE,
+            Vec(-128, -128, 0), Vec(128, 128, 128), [], [], -1,
+        )
+        node = VisTree(
+            Plane(Vec(0, 0, 1), 0.0),
+            Vec(-128, -128, 0),
+            Vec(128, 128, 128),
+            [],
+            0,
+            empty_leaf,
+            leaf,
+        )
+        bsp.nodes.append(node)
+        bsp.bmodels[ent] = BModel(
+            mins=Vec(-128, -128, 0),
+            maxes=Vec(128, 128, 128),
+            origin=Vec(0, 0, 0),
+            node=node,
+            faces=[],
+        )
+    bsp.save()
+
+    out_vmf = tmp_path / "emp_restrict_nodraw_decompiled.vmf"
+    decompile_bsp_to_vmf(bsp_path, out_vmf, options=BspDecompileOptions(extract_pakfile_assets=False))
+    vmf = parse_vmf_file(out_vmf)
+
+    by_cls = {str(e["classname"]).lower(): e for e in vmf.entities if e.solids}
+    for cls_name, expected_mat in (
+        ("emp_comm_restrict", "TOOLS/TOOLSNODRAW"),
+        ("emp_eng_restrict", "TOOLS/TOOLSNODRAW"),
+        ("emp_cap_point", "TOOLS/TOOLSINVISIBLE"),
+        ("trigger_proximity", "TOOLS/TOOLSNODRAW"),
+    ):
+        ent = by_cls[cls_name]
+        mats = {sd.mat.upper() for s in ent.solids for sd in s.sides}
+        assert mats == {expected_mat}, f"{cls_name} got {mats} instead of {expected_mat}"
+        assert "TOOLS/TOOLSTRIGGER" not in mats
+

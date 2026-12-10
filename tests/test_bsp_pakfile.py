@@ -410,3 +410,100 @@ def test_pakfile_embeds_cheap_skybox_water_patch_and_nodetail_twins(tmp_path: Pa
     assert all(name == name.lower() and "\\" not in name for name in pak)
 
 
+def test_pakfile_packs_download_custom_mappacks_infodecal_and_ignores_breakable_enum(install: Path, tmp_path: Path) -> None:
+    # Assets in download/, custom/<pack>/, and mappacks/<pack>/ must be discovered and packed.
+    for suf in ("bk", "dn", "ft", "lf", "rt", "up"):
+        _write(
+            install / "download" / "materials" / "skybox" / f"sky_kutm{suf}.vmt",
+            f'"sky" {{ "$hdrcompressedTexture" "skybox/sky_kutm{suf}" "$basetexture" "skybox/sky_kutm{suf}" }}',
+        )
+        _write(install / "download" / "materials" / "skybox" / f"sky_kutm{suf}.vtf", b"SKY" + suf.encode())
+    _write(
+        install / "download" / "materials" / "kutm" / "sign_left.vmt",
+        '"LightmappedGeneric" { "$basetexture" "kutm/sign_left" }',
+    )
+    _write(install / "download" / "materials" / "kutm" / "sign_left.vtf", b"DECAL")
+    _write(
+        install / "custom" / "my_pack" / "materials" / "custom_pack" / "wall01.vmt",
+        '"LightmappedGeneric" { "$basetexture" "custom_pack/wall01" }',
+    )
+    _write(install / "custom" / "my_pack" / "materials" / "custom_pack" / "wall01.vtf", b"WALL")
+    _write(
+        install / "mappacks" / "winter" / "materials" / "winter_pack" / "snow01.vmt",
+        '"LightmappedGeneric" { "$basetexture" "winter_pack/snow01" }',
+    )
+    _write(install / "mappacks" / "winter" / "materials" / "winter_pack" / "snow01.vtf", b"SNOW")
+
+    extra_ents = (
+        '{\n"classname" "func_breakable"\n"material" "0"\n}\n'
+        '{\n"classname" "infodecal"\n"texture" "kutm/sign_left"\n}\n'
+    )
+    # Include a VBSP-generated cubemap patch VMT referencing unbaked c128_256_64.vtf (should not warn missing)
+    cube_patch = (
+        '"patch"\n{\n"include" "materials/nature/grass01.vmt"\n'
+        '"replace" { "$envmap" "maps/emp_dl/c128_256_64" }\n}\n'
+    ).encode("latin-1")
+    bsp = _write(
+        tmp_path / "emp_dl.bsp",
+        _bsp(
+            _entities(sky="sky_kutm", extra=extra_ents),
+            ["custom_pack/wall01", "winter_pack/snow01", "maps/emp_dl/nature/grass01_128_256_64"],
+            pak={"materials/maps/emp_dl/nature/grass01_128_256_64.vmt": cube_patch},
+        ),
+    )
+
+    result = pack_custom_assets(PakRequest(bsp, install, map_name="emp_dl"))
+    assert result.success
+    assert result.missing == ()
+    pak = _pak(bsp.read_bytes())
+    assert "materials/skybox/sky_kutmrt.vmt" in pak
+    assert "materials/skybox/sky_kutmrt.vtf" in pak
+    assert "materials/kutm/sign_left.vmt" in pak
+    assert "materials/kutm/sign_left.vtf" in pak
+    assert "materials/custom_pack/wall01.vtf" in pak
+    assert "materials/winter_pack/snow01.vtf" in pak
+    assert "materials/0.vmt" not in result.missing
+
+
+def test_pakfile_auto_packs_custom_particles_and_per_map_manifest(install: Path, tmp_path: Path) -> None:
+    # Stock particles_manifest.txt lists stock_snow.pcf (should NOT be redundantly packed).
+    _write(
+        install / "particles" / "particles_manifest.txt",
+        'particles_manifest\n{\n\t"file"\t"!particles/stock_snow.pcf"\n}\n',
+    )
+    _write(install / "particles" / "stock_snow.pcf", b"<!-- dmx -->\x00stock_snow_fx\x00")
+
+    # Custom download/particles/starfield.pcf defines particle_snowclouds & references a custom sprite VMT.
+    _write(
+        install / "download" / "particles" / "starfield.pcf",
+        b"<!-- dmx binary -->\x00particle_snowclouds\x00particle_kutm_tracers\x00kutm/fx/star_sprite.vmt\x00",
+    )
+    _write(
+        install / "download" / "materials" / "kutm" / "fx" / "star_sprite.vmt",
+        '"UnlitGeneric" { "$basetexture" "kutm/fx/star_sprite" }',
+    )
+    _write(install / "download" / "materials" / "kutm" / "fx" / "star_sprite.vtf", b"STAR")
+
+    extra_ents = (
+        '{\n"classname" "info_particle_system"\n"effect_name" "particle_snowclouds"\n}\n'
+        '{\n"classname" "info_particle_system"\n"effect_name" "stock_snow_fx"\n}\n'
+    )
+    bsp = _write(
+        tmp_path / "emp_snow_test.bsp",
+        _bsp(_entities(extra=extra_ents), ["nature/grass01"]),
+    )
+
+    result = pack_custom_assets(PakRequest(bsp, install, map_name="emp_snow_test"))
+    assert result.success
+    assert result.missing == ()
+    pak = _pak(bsp.read_bytes())
+    assert "particles/starfield.pcf" in pak
+    assert "particles/stock_snow.pcf" not in pak
+    assert "materials/kutm/fx/star_sprite.vmt" in pak
+    assert "materials/kutm/fx/star_sprite.vtf" in pak
+    manifest_key = "maps/emp_snow_test_particles.txt"
+    assert manifest_key in pak
+    assert '"!particles/starfield.pcf"' in pak[manifest_key].decode("utf-8")
+
+
+

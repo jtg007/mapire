@@ -53,7 +53,7 @@ _DISPTRI_TAG_BUILDABLE = 0x04
 _DEFAULT_DISP_BACK_DEPTH_HU = 16.0
 
 _CUBEMAP_SUFFIX_RE = re.compile(
-    r"^maps/[^/]+/(.+?)(?:_-?\d+_-?\d+_-?\d+|_depth_\d+)$",
+    r"^maps/[^/]+/(.+?)(?:_-?\d+_-?\d+_-?\d+|_depth_\d+|_wvt_patch)$",
     re.IGNORECASE,
 )
 _PATCH_HEADER_RE = re.compile(r'^\s*"?patch"?\s*\{', re.IGNORECASE)

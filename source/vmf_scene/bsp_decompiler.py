@@ -45,17 +45,47 @@ from .bsp_lumps import (
     parse_origin_vec,
 )
 
+# True CBaseTrigger-derived classes whose C++ Spawn() hides TOOLS/TOOLSTRIGGER via EF_NODRAW.
 _TRIGGER_LIKE_CLASSES = frozenset(
+    {
+        "func_buyzone",
+        "func_capturezone",
+        "func_nobuild",
+        "func_respawnroom",
+        "game_zone_player",
+    }
+)
+
+# Invisible brush volume entities (Empires restrict/cap zones, clip/smoke volumes, trigger_proximity)
+# whose C++ entities do NOT hide TOOLS/TOOLSTRIGGER faces — they MUST keep TOOLS/TOOLSNODRAW or
+# TOOLS/TOOLSINVISIBLE so VBSP emits 0 rendered faces (otherwise they render as giant solid orange blocks).
+_NODRAW_VOLUME_CLASSES = frozenset(
     {
         "emp_cap_point",
         "emp_comm_restrict",
         "emp_eng_restrict",
+        "emp_imp_restrict",
         "emp_infantry_restrict",
         "emp_mine_restrict",
+        "emp_nf_restrict",
+        "emp_no_build",
         "emp_vehicle_repair_brush",
+        "emp_vehicle_restrict",
         "emp_vehicle_spawn_brush",
+        "func_clip_vphysics",
+        "func_smokevolume",
+        "trigger_proximity",
     }
 )
+
+# Legacy mod-prefixed tool paths (e.g. COMMON/TOOLS/TOOLSNODRAW in older Empires BSPs) that do not
+# exist in stock VPKs and cause VBSP missing-material warnings if left unnormalized.
+_CANONICAL_TOOL_BY_BASENAME: dict[str, str] = {
+    "toolsnodraw": "TOOLS/TOOLSNODRAW",
+    "toolsinvisible": "TOOLS/TOOLSINVISIBLE",
+    "toolsoccluder": "TOOLS/TOOLSOCCLUDER",
+    "toolsareaportal": "TOOLS/TOOLSAREAPORTAL",
+}
 
 _NON_DETAIL_TOOL_BASENAMES = frozenset(
     {
@@ -93,7 +123,7 @@ class BspDecompileOptions:
     include_overlays: bool = True
     include_cubemaps: bool = True
     include_areaportals_and_occluders: bool = True
-    extract_pakfile_assets: bool = False
+    extract_pakfile_assets: bool = True
 
 
 @dataclass(frozen=True)
@@ -158,6 +188,8 @@ def _assign_solid_ids(solid: Solid, id_pool: HammerIdPool) -> None:
 
 def _infer_tool_material_from_contents(contents: BSPContents, owner_classname: str) -> str | None:
     cls_l = owner_classname.strip().lower()
+    if cls_l in _NODRAW_VOLUME_CLASSES:
+        return None
     if cls_l.startswith("trigger_") or cls_l in _TRIGGER_LIKE_CLASSES:
         return "TOOLS/TOOLSTRIGGER"
     if BSPContents.AREAPORTAL in contents:
@@ -176,7 +208,7 @@ def _infer_tool_material_from_contents(contents: BSPContents, owner_classname: s
     return None
 
 
-def _surf_flag_tool_fallback(flags: SurfFlags) -> str | None:
+def _surf_flag_tool_fallback(flags: SurfFlags, *, owner_classname: str = "") -> str | None:
     if SurfFlags.HINT in flags:
         return "TOOLS/TOOLSHINT"
     if SurfFlags.SKIP in flags:
@@ -185,7 +217,8 @@ def _surf_flag_tool_fallback(flags: SurfFlags) -> str | None:
         return "TOOLS/TOOLSSKYBOX2D"
     if SurfFlags.SKYBOX_3D in flags:
         return "TOOLS/TOOLSSKYBOX"
-    if SurfFlags.TRIGGER in flags:
+    cls_l = owner_classname.strip().lower()
+    if SurfFlags.TRIGGER in flags and cls_l not in ("worldspawn", "func_detail") and cls_l not in _NODRAW_VOLUME_CLASSES:
         return "TOOLS/TOOLSTRIGGER"
     return None
 
@@ -254,11 +287,16 @@ def _build_vmf_solid_from_brush(
                         mat = cand_mat
                         break
         elif _is_nodraw_material(mat) and ti is not None:
-            flag_mat = _surf_flag_tool_fallback(ti.flags)
+            flag_mat = _surf_flag_tool_fallback(ti.flags, owner_classname=owner_classname)
             if flag_mat is not None:
                 mat = flag_mat
 
         effective_texinfos.append(eff_ti)
+        base_l = _mat_basename(mat)
+        if base_l == "toolsoccluder" or (
+            mat.replace("\\", "/").lower().startswith("common/tools/") and base_l in _CANONICAL_TOOL_BY_BASENAME
+        ):
+            mat = _CANONICAL_TOOL_BY_BASENAME[base_l]
         raw_mats.append(mat)
 
     restored_tools = 0
@@ -435,9 +473,14 @@ def decompile_bsp_to_vmf(
             for b in brs:
                 assigned_brush_ids.add(id(b))
 
+        # Unassigned brushes (not referenced by any BSP visleaf in Model 0 or entity bmodels)
+        # include compiler-stripped func_viscluster volumes (often TOOLS/TOOLSTRIGGER across open
+        # skies and bases), CSG-pruned local-space entity sub-brushes, func_areaportal, and
+        # func_occluder brushes. Only areaportal and occluder brushes are recovered here; dumping
+        # other unassigned brushes into worldspawn would create solid orange TRIGGER walls/ceilings
+        # and ghost brushes at (0, 0, 0).
         unassigned_areaportal: list[ReconstructedBrush] = []
         unassigned_occluder: list[ReconstructedBrush] = []
-        unassigned_world: list[Brush] = []
         for br in bsp.brushes:
             if id(br) in assigned_brush_ids:
                 continue
@@ -449,8 +492,6 @@ def decompile_bsp_to_vmf(
                 rec = reconstruct_brush(br)
                 if rec is not None:
                     unassigned_occluder.append(rec)
-            else:
-                unassigned_world.append(br)
 
         world_brush_count = 0
         detail_brushes_rec: list[ReconstructedBrush] = []
@@ -459,7 +500,7 @@ def decompile_bsp_to_vmf(
         tool_restored_count = 0
         skipped_brushes = 0
 
-        for br in (*ws_raw_brushes, *unassigned_world):
+        for br in ws_raw_brushes:
             rec = reconstruct_brush(br)
             if rec is None:
                 skipped_brushes += 1
@@ -560,7 +601,9 @@ def decompile_bsp_to_vmf(
             if cls_l == "worldspawn":
                 continue
 
-            if cls_l in ("func_areaportal", "func_areaportalwindow") and opts.include_areaportals_and_occluders:
+            if cls_l in ("func_areaportal", "func_areaportalwindow"):
+                if not opts.include_areaportals_and_occluders:
+                    continue
                 ent = _copy_entity_to_vmf(
                     vmf,
                     src_ent,
@@ -606,9 +649,13 @@ def decompile_bsp_to_vmf(
                                 attached = True
                 if attached:
                     areaportal_count += 1
+                else:
+                    vmf.remove_ent(ent)
                 continue
 
-            if cls_l == "func_occluder" and opts.include_areaportals_and_occluders:
+            if cls_l == "func_occluder":
+                if not opts.include_areaportals_and_occluders:
+                    continue
                 ent = _copy_entity_to_vmf(
                     vmf,
                     src_ent,
@@ -653,6 +700,8 @@ def decompile_bsp_to_vmf(
                                 attached = True
                 if attached:
                     occluder_count += 1
+                else:
+                    vmf.remove_ent(ent)
                 continue
 
             bm = bsp.bmodels.get(src_ent)

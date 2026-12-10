@@ -123,6 +123,9 @@ class VmfEmpiresPresenter(QObject):
         io.output_restored.connect(self.on_output_restored)
         io.focus_object_requested.connect(self._focus_object)
         self._map_editor.tool_options_bar.vmf_base_building_requested.connect(self.on_quick_place_catalog_entry)
+        tool_rail = getattr(self._window, "tool_rail", None)
+        if tool_rail is not None and hasattr(tool_rail, "vmf_building_requested"):
+            tool_rail.vmf_building_requested.connect(self.on_quick_place_catalog_entry)
 
     def connect_viewport_3d(self, vp: TerrainViewport3D) -> None:
         vp.tool_options_bar.vmf_base_building_requested.connect(self.on_quick_place_catalog_entry)
@@ -137,6 +140,9 @@ class VmfEmpiresPresenter(QObject):
         vp3d = self._get_viewport_3d()
         if vp3d is not None:
             vp3d.set_tool(EditorTool.PROP, emit=False)
+        tool_rail = getattr(self._window, "tool_rail", None)
+        if tool_rail is not None and hasattr(tool_rail, "set_active_vmf_building"):
+            tool_rail.set_active_vmf_building(entry_id)
         self._window.statusBar().showMessage(
             f"Selected {entry.label} — click in 2D or 3D to place (Ctrl+Z undoes)."
         )
@@ -145,6 +151,9 @@ class VmfEmpiresPresenter(QObject):
 
     def sync_scene_and_overlays(self, *, refresh_panel: bool = True) -> None:
         be = self._workspace.scene_controller.vmf_backend
+        tool_rail = getattr(self._window, "tool_rail", None)
+        if tool_rail is not None and hasattr(tool_rail, "set_vmf_mode"):
+            tool_rail.set_vmf_mode(be is not None)
         if be is None:
             self._last_broken_io_count = 0
             self._map_editor.set_vmf_io_overlay(None, None)

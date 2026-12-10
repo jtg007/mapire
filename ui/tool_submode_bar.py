@@ -197,10 +197,17 @@ def chevron_pixmap(expanded: bool, size: int = 12, *, active: bool = False) -> Q
 
 
 class ToolRailSubmodeDrawer(QFrame):
-    """Indented inline sub-mode list (+ flat BE/NF team row for Bases & Buildings) in the left rail."""
+    """Indented inline sub-mode list (+ flat BE/NF team row & VMF building buttons for Bases & Buildings)."""
 
     tool_selected = Signal(object)
     team_changed = Signal(str)
+    vmf_building_requested = Signal(str)
+
+    _VMF_BUILDING_SPECS: tuple[tuple[str, str, str], ...] = (
+        ("barracks", "Barracks", "Place a faction Barracks (startBuilt=1) in 2D or 3D."),
+        ("refinery", "Refinery", "Place a faction Refinery (startBuilt=1) in 2D or 3D."),
+        ("vehiclefactory", "Vehicle Factory", "Place a faction Vehicle Factory (startBuilt=1) in 2D or 3D."),
+    )
 
     def __init__(
         self,
@@ -220,6 +227,8 @@ class ToolRailSubmodeDrawer(QFrame):
         self._visible_tools: frozenset[EditorTool] | None = None
         self._active_team: str = "BE"
         self._syncing: bool = False
+        self._vmf_mode: bool = False
+        self._active_vmf_building_slug: str | None = None
 
         layout = QVBoxLayout(self)
         if self._in_flyout:
@@ -236,6 +245,7 @@ class ToolRailSubmodeDrawer(QFrame):
         self.team_frame: QFrame | None = None
         self.team_buttons: dict[str, QToolButton] = {}
         self._team_group: QButtonGroup | None = None
+        self.vmf_building_buttons: dict[str, QToolButton] = {}
 
         for sub in spec.submodes:
             btn = QToolButton(self)
@@ -266,9 +276,10 @@ class ToolRailSubmodeDrawer(QFrame):
             self.submode_buttons[sub.mode_id] = btn
             self._submode_specs[sub.mode_id] = sub
 
-            # Place the flat [BE | NF] team bar right underneath Base (touches both Base & Structures)
+            # Place the flat [BE | NF] team bar & VMF-only dedicated building buttons underneath Base
             if spec.group_id is ToolGroupId.BASES_BUILDINGS and sub.mode_id == "base":
                 self._build_team_row(layout)
+                self._build_vmf_building_rows(layout)
 
         if not self._in_flyout:
             self.setVisible(False)
@@ -305,7 +316,69 @@ class ToolRailSubmodeDrawer(QFrame):
         self.team_buttons["BE"].setChecked(True)
         parent_layout.addWidget(self.team_frame)
 
+    def _build_vmf_building_rows(self, parent_layout: QVBoxLayout) -> None:
+        for slug, label, tip in self._VMF_BUILDING_SPECS:
+            btn = QToolButton(self)
+            btn.setObjectName("mapToolSubButton")
+            btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+            btn.setIcon(tool_icon(EditorTool.BUILDING_VISUALIZER, 14))
+            btn.setIconSize(QSize(14, 14))
+            btn.setText(f" {escape_qt_mnemonic(label)}")
+            btn.setAccessibleName(label)
+            btn.setToolTip(f"<b>{label}</b><br>{tip}")
+            btn.setCheckable(True)
+            btn.setFixedHeight(25)
+            btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            btn.setVisible(False)
+            btn.clicked.connect(lambda _c=False, s=slug: self._on_vmf_building_clicked(s))
+            parent_layout.addWidget(btn)
+            self.vmf_building_buttons[slug] = btn
+
     # ------------------------------------------------------------ Accessors & gating
+
+    def set_vmf_mode(self, enabled: bool) -> None:
+        self._vmf_mode = bool(enabled)
+        if not self._vmf_mode:
+            self._active_vmf_building_slug = None
+        for btn in self.vmf_building_buttons.values():
+            btn.setVisible(self._vmf_mode)
+            if not self._vmf_mode:
+                was = btn.blockSignals(True)
+                btn.setChecked(False)
+                btn.blockSignals(was)
+        if self._vmf_mode and self.team_frame is not None:
+            self.team_frame.setVisible(True)
+        self._update_vmf_building_tooltips()
+
+    def set_active_vmf_building(self, entry_id: str | None) -> None:
+        slug: str | None = None
+        if entry_id:
+            low = entry_id.strip().lower()
+            for cand_slug, _lbl, _tip in self._VMF_BUILDING_SPECS:
+                if low.endswith(f"_{cand_slug}"):
+                    slug = cand_slug
+                    if "_nf_" in low:
+                        self.set_active_team("NF")
+                    elif "_imp_" in low:
+                        self.set_active_team("BE")
+                    break
+        self._active_vmf_building_slug = slug
+        for cand_slug, btn in self.vmf_building_buttons.items():
+            was = btn.blockSignals(True)
+            btn.setChecked(cand_slug == slug)
+            btn.blockSignals(was)
+        if slug is not None and self.team_frame is not None and self._vmf_mode:
+            self.team_frame.setVisible(True)
+
+    def _update_vmf_building_tooltips(self) -> None:
+        fac = "NF" if self._active_team == "NF" else "BE"
+        prefix = "nf" if fac == "NF" else "imp"
+        for slug, label, tip in self._VMF_BUILDING_SPECS:
+            btn = self.vmf_building_buttons.get(slug)
+            if btn is not None:
+                btn.setToolTip(
+                    f"<b>{fac} {label}</b> (<code>emp_building_{prefix}_{slug}</code>)<br>{tip}"
+                )
 
     @property
     def active_team(self) -> str:
@@ -322,6 +395,7 @@ class ToolRailSubmodeDrawer(QFrame):
         base_btn = self.submode_buttons.get("base")
         if base_btn is not None:
             base_btn.setIcon(tool_icon(EditorTool.NF_BASE if normalized == "NF" else EditorTool.BE_BASE, 14))
+        self._update_vmf_building_tooltips()
 
     def set_allowed_tools(
         self,
@@ -349,7 +423,7 @@ class ToolRailSubmodeDrawer(QFrame):
             return is_tool_available(tool, self._allowed_tools, self._visible_tools)
         return bool(self.submode_buttons[sub.mode_id].isEnabled())
 
-    def clear_selection(self) -> None:
+    def clear_selection(self, *, keep_vmf_building: bool = False) -> None:
         """Uncheck all sub-mode rows and hide the team bar when another group is active."""
         self._syncing = True
         try:
@@ -359,8 +433,14 @@ class ToolRailSubmodeDrawer(QFrame):
                 btn.setChecked(False)
                 btn.blockSignals(was)
             self._button_group.setExclusive(True)
+            if not keep_vmf_building:
+                self._active_vmf_building_slug = None
+                for btn in self.vmf_building_buttons.values():
+                    was = btn.blockSignals(True)
+                    btn.setChecked(False)
+                    btn.blockSignals(was)
             if self.team_frame is not None:
-                self.team_frame.setVisible(False)
+                self.team_frame.setVisible(bool(self._vmf_mode))
         finally:
             self._syncing = False
 
@@ -389,10 +469,17 @@ class ToolRailSubmodeDrawer(QFrame):
                 sbtn.setChecked(True)
                 sbtn.blockSignals(was)
 
+            if tool is not EditorTool.PROP:
+                self._active_vmf_building_slug = None
+                for bbtn in self.vmf_building_buttons.values():
+                    was = bbtn.blockSignals(True)
+                    bbtn.setChecked(False)
+                    bbtn.blockSignals(was)
+
             if self.team_frame is not None:
                 is_base = active_sub is not None and active_sub.mode_id == "base"
                 is_struct = active_sub is not None and active_sub.mode_id == "structures"
-                show_team = is_base or is_struct
+                show_team = is_base or is_struct or self._vmf_mode
                 if is_base:
                     be_ok = is_tool_available(EditorTool.BE_BASE, self._allowed_tools, self._visible_tools)
                     nf_ok = is_tool_available(EditorTool.NF_BASE, self._allowed_tools, self._visible_tools)
@@ -407,6 +494,11 @@ class ToolRailSubmodeDrawer(QFrame):
                         tbtn.setEnabled(struct_ok)
                         tbtn.setVisible(struct_ok)
                     show_team = struct_ok
+                elif self._vmf_mode:
+                    for tbtn in self.team_buttons.values():
+                        tbtn.setEnabled(True)
+                        tbtn.setVisible(True)
+                    show_team = True
                 self.team_frame.setVisible(show_team)
                 tbtn = self.team_buttons.get(self._active_team)
                 if tbtn is not None:
@@ -454,12 +546,24 @@ class ToolRailSubmodeDrawer(QFrame):
         if target is not None:
             self.tool_selected.emit(target)
 
+    def _on_vmf_building_clicked(self, slug: str) -> None:
+        if self._syncing:
+            return
+        prefix = "nf" if self._active_team == "NF" else "imp"
+        entry_id = f"bldg:emp_building_{prefix}_{slug}"
+        self.set_active_vmf_building(entry_id)
+        self.vmf_building_requested.emit(entry_id)
+
     def _on_team_clicked(self, team: str) -> None:
         if self._syncing:
             return
         normalized = "NF" if str(team).strip().upper() == "NF" else "BE"
         self.set_active_team(normalized)
         self.team_changed.emit(normalized)
+        if self._vmf_mode and self._active_vmf_building_slug is not None:
+            prefix = "nf" if normalized == "NF" else "imp"
+            self.vmf_building_requested.emit(f"bldg:emp_building_{prefix}_{self._active_vmf_building_slug}")
+            return
         if self._current_tool in (EditorTool.BE_BASE, EditorTool.NF_BASE):
             target = EditorTool.NF_BASE if normalized == "NF" else EditorTool.BE_BASE
             if is_tool_available(target, self._allowed_tools, self._visible_tools):
@@ -471,6 +575,7 @@ class ToolRailFlyoutPopup(QFrame):
 
     tool_selected = Signal(object)
     team_changed = Signal(str)
+    vmf_building_requested = Signal(str)
 
     def __init__(self, spec: ToolGroupSpec, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
@@ -497,10 +602,15 @@ class ToolRailFlyoutPopup(QFrame):
         self.drawer.setVisible(True)
         self.drawer.tool_selected.connect(self._on_tool_picked)
         self.drawer.team_changed.connect(self.team_changed)
+        self.drawer.vmf_building_requested.connect(self._on_vmf_building_picked)
         layout.addWidget(self.drawer)
 
     def _on_tool_picked(self, tool: EditorTool) -> None:
         self.tool_selected.emit(tool)
+        self.hide()
+
+    def _on_vmf_building_picked(self, entry_id: str) -> None:
+        self.vmf_building_requested.emit(entry_id)
         self.hide()
 
 

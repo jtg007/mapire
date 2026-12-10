@@ -796,6 +796,11 @@ class ExportAndCompileService:
         )
         return CompilePreparationResult(True, job=job, launch_resolution=resolution)
 
+    def capture_vmf_minimap_snapshot(self, backend: Any, *, rendered_rgb: np.ndarray | None = None) -> Any:
+        from .vmf_scene.compile_staging import capture_vmf_minimap_snapshot
+
+        return capture_vmf_minimap_snapshot(backend, rendered_rgb=rendered_rgb)
+
     def prepare_vmf_scene_compile(self, request: VmfSceneCompilePrepRequest) -> CompilePreparationResult:
         resolution, err_code, err_msg = self.validate_compile_toolchain(
             request.compiler_executable,
@@ -814,6 +819,13 @@ class ExportAndCompileService:
         staging_dir = temp_base / clean_map_name
         staging_dir.mkdir(parents=True, exist_ok=True)
         staged_vmf_path = staging_dir / f"{clean_map_name}.vmf"
+        from .vmf_scene.compile_staging import (
+            deduplicate_paths,
+            discover_and_stage_vmf_custom_asset_dirs,
+            extract_vmf_cubemap_fog_color,
+            stage_isolated_vmf_compile_game_dir,
+            stage_vmf_compile_minimap,
+        )
         try:
             vmf_export = self._vmf_io.export_scene(
                 VmfSceneExportRequest(
@@ -823,35 +835,37 @@ class ExportAndCompileService:
                     output_vmf_path=staged_vmf_path,
                 )
             )
-            install_custom_terrain_materials(
-                staging_dir,
-                source_game_dir=request.game_dir if is_empires_game_dir(request.game_dir) else None,
-            )
+            install_custom_terrain_materials(staging_dir, source_game_dir=request.game_dir if is_empires_game_dir(request.game_dir) else None)
+            stage_vmf_compile_minimap(staging_dir, clean_map_name, request.minimap_snapshot)
             cleanup_compile_artifacts(staged_vmf_path, strict_bsp=True)
+            custom_asset_dirs = discover_and_stage_vmf_custom_asset_dirs(Path(request.source_vmf_path), request.game_dir, staging_dir)
+            uses_wine = any("wine" in Path(tok).name.lower() or "proton" in tok.lower() for tok in resolution.launcher)
+            vmf_compile_game_dir = stage_isolated_vmf_compile_game_dir(
+                request.game_dir,
+                staging_dir,
+                custom_asset_dirs,
+                uses_wine=uses_wine,
+            )
             vbsp_request = VBSPCompileRequest(
                 input_vmf_path=staged_vmf_path,
                 compiler_executable=request.compiler_executable,
-                game_path=request.game_dir,
+                game_path=vmf_compile_game_dir,
                 launcher=resolution.launcher,
                 working_directory=staging_dir,
                 reject_leaks=False,
             )
         except (CoreError, OSError, ValueError, RuntimeError) as exc:
-            return CompilePreparationResult(
-                False, launch_resolution=resolution, error_code="compile_setup_failed", error_message=str(exc)
-            )
+            return CompilePreparationResult(False, launch_resolution=resolution, error_code="compile_setup_failed", error_message=str(exc))
         profile_spec = get_compile_profile_spec(request.compile_profile)
         lighting_request, lighting_warning = self._build_lighting_stage(
             request.compile_profile,
             bsp_path=vbsp_request.output_bsp_path,
             compiler_path=request.compiler_executable,
-            game_path=request.game_dir,
+            game_path=vmf_compile_game_dir,
             launcher=resolution.launcher,
             working_directory=staging_dir,
         )
-        from .vmf_scene.asset_bounds import _discover_map_asset_dirs
-
-        pak_search_roots = (staging_dir, *tuple(_discover_map_asset_dirs(Path(request.source_vmf_path))))
+        pak_search_roots = deduplicate_paths((staging_dir, *custom_asset_dirs))
         pak_request = (
             PakRequest(
                 vbsp_request.output_bsp_path,
@@ -878,6 +892,7 @@ class ExportAndCompileService:
             lighting_warning=lighting_warning,
             pak_request=pak_request,
             deploy_config=(request.game_dir, clean_map_name, staging_dir),
+            cubemap_fallback_fog_color=extract_vmf_cubemap_fog_color(staged_vmf_path),
             vmf_export_result=vmf_export,
             status_message=f"Compiling VMF overlay {staged_vmf_path.name} ({profile_spec.short_label})…",
         )
