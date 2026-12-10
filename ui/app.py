@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
-from PySide6.QtCore import QCoreApplication, QSettings, Qt
+from PySide6.QtCore import QCoreApplication, QLoggingCategory, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.release_info import load_release_info, version_text
@@ -36,6 +36,17 @@ def _configure_desktop_opengl() -> None:
 
     if QCoreApplication.instance() is None:
         QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_UseDesktopOpenGL, True)
+
+
+def _configure_linux_qt_logging() -> None:
+    """Silence benign KDE Frameworks 6 KDirModel filter warnings in native file dialogs.
+
+    User-supplied ``QT_LOGGING_RULES`` environment variables still take precedence in Qt.
+    """
+
+    if not sys.platform.startswith("linux"):
+        return
+    QLoggingCategory.setFilterRules("kf.kio.widgets.kdirmodel.warning=false")
 
 
 def _run_smoke_check() -> int:
@@ -146,6 +157,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     release_info = load_release_info()
     _configure_windows_app_id(f"{release_info.product_name}.Editor")
     _configure_desktop_opengl()
+    _configure_linux_qt_logging()
     app = QApplication([sys.argv[0], *qt_args])
     app.setApplicationName(release_info.product_name)
     app.setApplicationVersion(release_info.release_identifier)

@@ -1766,6 +1766,12 @@ class _GLCanvas3D(QWidget):
         self._shutdown_horizon_workers()
         if not self._gl_ready or self._gl_ctx is None or self._gl_surface is None:
             return
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.aboutToQuit.disconnect(self._cleanup_gl)
+            except (RuntimeError, TypeError):
+                pass
         if self._gl_ctx.makeCurrent(self._gl_surface):
             try:
                 for tex_attr in (
@@ -1846,6 +1852,8 @@ class _GLCanvas3D(QWidget):
         return upload_2d_texture(old_tex, img, has_alpha=has_alpha, repeat=False, mipmaps=(not has_alpha))
 
     def _flush_uploads(self) -> None:
+        self._prop_cache.drain_deferred_destroy()
+        self._prop_instance_cache.drain_deferred_destroy()
         if self._pending_sky_dirty:
             self._pending_sky_dirty = False
             if self._pending_sky_cubemap is not None:

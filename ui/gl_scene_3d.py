@@ -986,11 +986,16 @@ class GLPropInstanceCache:
         self._deferred_destroy: list[QOpenGLBuffer] = []
 
     def _drain_deferred_destroy(self) -> None:
-        if not self._deferred_destroy:
+        if not self._deferred_destroy or QOpenGLContext.currentContext() is None:
             return
         for vbo in self._deferred_destroy:
             vbo.destroy()
         self._deferred_destroy.clear()
+
+    def drain_deferred_destroy(self) -> None:
+        """Destroy any VBOs retired off-context once an OpenGL context is current."""
+
+        self._drain_deferred_destroy()
 
     def get_or_upload(
         self,
@@ -1043,8 +1048,12 @@ class GLPropInstanceCache:
 
     def clear(self) -> None:
         self._drain_deferred_destroy()
+        has_ctx = QOpenGLContext.currentContext() is not None
         for _gref, _sig, vbo, _n in self._entries.values():
-            vbo.destroy()
+            if has_ctx or not isinstance(vbo, QOpenGLBuffer) or not vbo.isCreated():
+                vbo.destroy()
+            else:
+                self._deferred_destroy.append(vbo)
         self._entries.clear()
 
 
@@ -1054,6 +1063,24 @@ class GLPropCache:
     def __init__(self) -> None:
         self._models: dict[tuple[str, str, int], GLPropModel | None] = {}
         self._staged: dict[tuple[str, str, int], ParsedModel | None] = {}
+        self._deferred_destroy: list[GLPropModel] = []
+
+    @staticmethod
+    def _destroy_model(model: GLPropModel) -> None:
+        for sub in model.submeshes:
+            sub.vbo.destroy()
+            sub.ibo.destroy()
+            if sub.texture is not None:
+                sub.texture.destroy()
+
+    def drain_deferred_destroy(self) -> None:
+        """Destroy any cached GPU models retired off-context once an OpenGL context is current."""
+
+        if not self._deferred_destroy or QOpenGLContext.currentContext() is None:
+            return
+        for model in self._deferred_destroy:
+            self._destroy_model(model)
+        self._deferred_destroy.clear()
 
     @staticmethod
     def _norm_key(model_path: str, scope: str, skin: int) -> tuple[str, str, int]:
@@ -1170,6 +1197,7 @@ class GLPropCache:
     ) -> GLPropModel | None:
         """Return an uploaded GPU model or upload a staged RAM model with 0 disk/VPK I/O."""
 
+        self.drain_deferred_destroy()
         cache_key = self._norm_key(model_path, scope, skin)
         if cache_key in self._models:
             return self._models[cache_key]
@@ -1199,6 +1227,7 @@ class GLPropCache:
         *,
         skin: int = 0,
     ) -> GLPropModel | None:
+        self.drain_deferred_destroy()
         scope = getattr(library, "scope_id", "") or ""
         cache_key = self._norm_key(model_path, scope, skin)
         if cache_key in self._models:
@@ -1212,14 +1241,15 @@ class GLPropCache:
         return gl_model
 
     def clear(self) -> None:
+        self.drain_deferred_destroy()
+        has_ctx = QOpenGLContext.currentContext() is not None
         for model in self._models.values():
             if model is None:
                 continue
-            for sub in model.submeshes:
-                sub.vbo.destroy()
-                sub.ibo.destroy()
-                if sub.texture is not None:
-                    sub.texture.destroy()
+            if has_ctx:
+                self._destroy_model(model)
+            else:
+                self._deferred_destroy.append(model)
         self._models.clear()
         self._staged.clear()
 

@@ -632,6 +632,7 @@ class VmfTopDownRenderer:
         if not self._gl_ctx.makeCurrent(self._gl_surface):
             return None
         try:
+            self._prop_cache.drain_deferred_destroy()
             fbo = self._ensure_fbo(pw, ph)
             if fbo is None:
                 return None
@@ -833,6 +834,12 @@ class VmfTopDownRenderer:
         self.clear_cache()
         if not self._gl_ready or self._gl_ctx is None or self._gl_surface is None:
             return
+        app = QApplication.instance()
+        if app is not None:
+            try:
+                app.aboutToQuit.disconnect(self.cleanup)
+            except (RuntimeError, TypeError):
+                pass
         if self._gl_ctx.makeCurrent(self._gl_surface):
             try:
                 self._destroy_batches()
