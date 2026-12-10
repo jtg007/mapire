@@ -436,7 +436,7 @@ def export_vmf_with_overlay(
                 origin=_fmt_vec3(added.origin),
                 angles=_fmt_vec3(added.angles),
             )
-            if added.model:
+            if added.model and added.classname.strip().lower() not in ("emp_imp_commander", "emp_nf_commander"):
                 ent["model"] = added.model
             if added.classname.lower() == "prop_static" and not any(
                 k.lower() == "solid" for k, _ in added.keyvalues

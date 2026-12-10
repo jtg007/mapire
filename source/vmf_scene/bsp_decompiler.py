@@ -341,6 +341,7 @@ def _copy_entity_to_vmf(
     id_pool: HammerIdPool,
     *,
     strip_keys: frozenset[str] = frozenset(),
+    force_comma_sep: bool = True,
 ) -> Entity:
     raw_hid = str(src_ent.get("hammerid", "")).strip()
     desired_id = int(raw_hid) if raw_hid.isdigit() else None
@@ -362,7 +363,7 @@ def _copy_entity_to_vmf(
                 times=out.times,
                 inst_out=out.inst_out,
                 inst_in=out.inst_in,
-                comma_sep=False,
+                comma_sep=True if force_comma_sep else bool(out.comma_sep),
             )
         )
     return ent
@@ -392,6 +393,10 @@ def decompile_bsp_to_vmf(
     warnings: list[str] = []
     with c_numeric_locale():
         bsp = BSP(src_path)
+        bsp_ver = int(bsp.version.value) if hasattr(bsp.version, "value") else int(bsp.version)
+        # Source 2006/2007/SDK 2013 (BSP v<=20, including Empires) parse comma-separated entity I/O;
+        # ESC (\x1b) delimiters were introduced in Portal 2/CS:GO (BSP v21+).
+        force_comma_sep = bsp_ver <= 20
         vmf = VMF(map_version=int(bsp.map_revision or 0), preserve_ids=True)
         mat_resolver = BspMaterialResolver(bsp, fix_cubemap_textures=opts.fix_cubemap_textures)
 
@@ -557,7 +562,11 @@ def decompile_bsp_to_vmf(
 
             if cls_l in ("func_areaportal", "func_areaportalwindow") and opts.include_areaportals_and_occluders:
                 ent = _copy_entity_to_vmf(
-                    vmf, src_ent, id_pool, strip_keys=frozenset({"portalnumber", "portalversion", "model"})
+                    vmf,
+                    src_ent,
+                    id_pool,
+                    strip_keys=frozenset({"portalnumber", "portalversion", "model"}),
+                    force_comma_sep=force_comma_sep,
                 )
                 raw_pnum = str(src_ent.get("portalnumber", "")).strip()
                 pnum = int(raw_pnum) if raw_pnum.lstrip("-").isdigit() else -1
@@ -600,7 +609,13 @@ def decompile_bsp_to_vmf(
                 continue
 
             if cls_l == "func_occluder" and opts.include_areaportals_and_occluders:
-                ent = _copy_entity_to_vmf(vmf, src_ent, id_pool, strip_keys=frozenset({"occludernumber", "model"}))
+                ent = _copy_entity_to_vmf(
+                    vmf,
+                    src_ent,
+                    id_pool,
+                    strip_keys=frozenset({"occludernumber", "model"}),
+                    force_comma_sep=force_comma_sep,
+                )
                 raw_onum = str(src_ent.get("occludernumber", "")).strip()
                 onum = int(raw_onum) if raw_onum.lstrip("-").isdigit() else -1
                 occ_g = occ_geoms.get(onum)
@@ -642,7 +657,11 @@ def decompile_bsp_to_vmf(
 
             bm = bsp.bmodels.get(src_ent)
             ent = _copy_entity_to_vmf(
-                vmf, src_ent, id_pool, strip_keys=frozenset({"model"}) if bm is not None else frozenset()
+                vmf,
+                src_ent,
+                id_pool,
+                strip_keys=frozenset({"model"}) if bm is not None else frozenset(),
+                force_comma_sep=force_comma_sep,
             )
             if bm is not None:
                 e_ox, e_oy, e_oz = parse_origin_vec(str(src_ent.get("origin", "")))
@@ -714,7 +733,7 @@ def decompile_bsp_to_vmf(
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     stats = BspDecompileStats(
-        bsp_version=int(bsp.version.value) if hasattr(bsp.version, "value") else int(bsp.version),
+        bsp_version=bsp_ver,
         map_revision=int(bsp.map_revision or 0),
         world_brushes=world_brush_count,
         detail_brushes=detail_brush_count,

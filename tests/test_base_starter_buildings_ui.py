@@ -292,15 +292,16 @@ def test_base_starter_options_widget_presets_reset_undo_redo_and_visibility(app:
         assert bar2d.isVisible() is False
         assert bar3d.isVisible() is False
 
-        # 5) VMF-Overlay mode cleanly gates BaseStarterOptionsWidget off
+        # 5) VMF-Overlay mode cleanly gates procedural BaseStarterOptionsWidget off and shows VMF quick-place bar
         disp_vmf = _write_two_tile_disp_vmf(tmp_path / "base_starter_vmf_gate.vmf")
         win.open_vmf_scene(disp_vmf, use_disk_cache=False)
         win.wait_for_pending_io()
         app.processEvents()
         ed.set_tool(EditorTool.BE_BASE)
         app.processEvents()
-        assert bar2d.isVisible() is False
         assert w2d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.vmf_base_options.isVisible() is True
     finally:
         win.project_controller._saved_state = win.project_controller.document_state
         win._confirm_discard_if_dirty = lambda: True

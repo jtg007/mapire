@@ -140,21 +140,24 @@ class HammerIdPool:
     """Deterministic global Hammer ID allocator preventing collisions across ents/solids/sides."""
 
     def __init__(self, reserved: set[int] | None = None) -> None:
-        self._used: set[int] = set(reserved) if reserved else set()
-        self._used.add(1)
+        # Reserved IDs are held back from ``alloc()`` so world solids/sides never steal an
+        # original entity's ``hammerid`` before ``reserve()`` claims it.
+        self._reserved: set[int] = {int(v) for v in reserved if int(v) > 1} if reserved else set()
+        self._claimed: set[int] = {1}
         self._next: int = 2
 
     def reserve(self, candidate: int | None) -> int:
-        if candidate is not None and candidate > 1 and candidate not in self._used:
-            self._used.add(candidate)
+        if candidate is not None and candidate > 1 and candidate not in self._claimed:
+            self._reserved.discard(candidate)
+            self._claimed.add(candidate)
             return candidate
         return self.alloc()
 
     def alloc(self) -> int:
-        while self._next in self._used:
+        while self._next in self._claimed or self._next in self._reserved:
             self._next += 1
         val = self._next
-        self._used.add(val)
+        self._claimed.add(val)
         self._next += 1
         return val
 

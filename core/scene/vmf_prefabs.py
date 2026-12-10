@@ -32,6 +32,22 @@ FLAG_MODEL_BE = "models/common/props_system/flagpole01_imp.mdl"
 DEFAULT_CAPTURE_TRIGGER_SIZE_HU = (256.0, 256.0, 160.0)
 DEFAULT_OVERLAY_HALF_SIZE_HU = (96.0, 96.0)
 
+# Verified Empires 2.39 VPK MDL bounds:
+# - imp_command.mdl: bounds_min.z = -0.19 HU (origin at track base; official maps use 0..32 HU)
+# - nf_command.mdl:  bounds_min.z = -82.51 HU (central hull origin; D-120 / official maps use 59..152 HU, median ~86)
+BE_COMMANDER_HEIGHT_HU: float = 16.0
+NF_COMMANDER_HEIGHT_HU: float = 90.0
+
+
+def commander_ground_clearance_hu(classname: str) -> float:
+    """Return safe vertical spawn clearance above ground for Empires Command Vehicles."""
+    cl = str(classname or "").strip().lower()
+    if cl == "emp_nf_commander":
+        return NF_COMMANDER_HEIGHT_HU
+    if cl == "emp_imp_commander":
+        return BE_COMMANDER_HEIGHT_HU
+    return 0.0
+
 
 def _fmt_num(val: float) -> str:
     r = round(float(val), 4)
@@ -273,7 +289,7 @@ def build_empires_prefab_catalog_entries() -> tuple[PlaceableCatalogEntry, ...]:
                 classname="emp_imp_commander",
                 kind="commander",
                 model="models/imperial/vehicles/ground/command/imp_command.mdl",
-                z_offset_hu=16.0,
+                z_offset_hu=BE_COMMANDER_HEIGHT_HU,
                 footprint_radius_hu=160.0,
             ),
             PlaceableCatalogEntry(
@@ -283,7 +299,7 @@ def build_empires_prefab_catalog_entries() -> tuple[PlaceableCatalogEntry, ...]:
                 classname="emp_nf_commander",
                 kind="commander",
                 model="models/nf/vehicles/ground/command/nf_command.mdl",
-                z_offset_hu=16.0,
+                z_offset_hu=NF_COMMANDER_HEIGHT_HU,
                 footprint_radius_hu=160.0,
             ),
             PlaceableCatalogEntry(
@@ -709,12 +725,6 @@ def _append_single_catalog_entity_to_doc(
 ) -> tuple["VmfOverlayDocument", tuple[str, ...]]:
     from .overlay import AddedEntity
 
-    if z is not None:
-        oz = float(z + entry.z_offset_hu)
-    else:
-        hit = backend.surface.sample_ground(float(x), float(y))
-        oz = float(hit.z + entry.z_offset_hu) if hit is not None else float(entry.z_offset_hu)
-
     cname = swap_empires_faction_classname(entry.classname) if swap_faction else entry.classname
     mdl = swap_empires_faction_model(entry.model) if swap_faction else entry.model
     kvs = (
@@ -722,6 +732,13 @@ def _append_single_catalog_entity_to_doc(
         if swap_faction
         else tuple(entry.default_keyvalues)
     )
+    cmd_clearance = commander_ground_clearance_hu(cname)
+    eff_z_offset = cmd_clearance if cmd_clearance > 0.0 else float(entry.z_offset_hu)
+    if z is not None:
+        oz = float(z + eff_z_offset)
+    else:
+        hit = backend.surface.sample_ground(float(x), float(y))
+        oz = float(hit.z + eff_z_offset) if hit is not None else eff_z_offset
     eid = doc.next_added_entity_id()
     ent = AddedEntity(
         entity_id=eid,
@@ -809,6 +826,7 @@ def place_catalog_entry_or_prefab(
 
 
 __all__ = [
+    "BE_COMMANDER_HEIGHT_HU",
     "CAPTURE_POINT_TEMPLATES",
     "CapturePointTemplate",
     "DEFAULT_CAPTURE_TRIGGER_SIZE_HU",
@@ -819,9 +837,11 @@ __all__ = [
     "FLAG_MODEL_BE",
     "FLAG_MODEL_NEUTRAL",
     "FLAG_MODEL_NF",
+    "NF_COMMANDER_HEIGHT_HU",
     "VmfDecalProjection",
     "VmfPrefabPlacementResult",
     "build_empires_prefab_catalog_entries",
+    "commander_ground_clearance_hu",
     "place_catalog_entry_or_prefab",
     "project_decal_onto_surface",
 ]

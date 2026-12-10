@@ -17,6 +17,7 @@ from typing import Mapping, Sequence
 
 from .interfaces import SceneObject
 from .overlay import AddedEntity, VmfOverlayDocument
+from .vmf_prefabs import commander_ground_clearance_hu
 from .vmf_backend import VmfOverlaySceneBackend
 
 _STRUCTURAL_DUPLICATE_KEYS = frozenset(("classname", "origin", "angles", "id", "hammerid", "model"))
@@ -379,6 +380,7 @@ def snap_to_ground_batch(
         if hit is None:
             no_surface += 1
             continue
+        min_clearance = commander_ground_clearance_hu(obj.classname)
         eff_offset = float(z_offset_hu)
         if preserve_offset and obj.hammer_id is not None:
             base_obj = backend.base_object_by_hammer_id(obj.hammer_id)
@@ -388,8 +390,11 @@ def snap_to_ground_batch(
                 )
                 if base_hit is not None:
                     delta = float(base_obj.origin[2]) - float(base_hit.z)
-                    if -128.0 <= delta <= 128.0:
+                    max_preserve = 192.0 if min_clearance > 0.0 else 128.0
+                    if -128.0 <= delta <= max_preserve:
                         eff_offset += delta
+        if min_clearance > 0.0 and eff_offset < min_clearance:
+            eff_offset = min_clearance
         new_origin = (ox, oy, round(float(hit.z) + eff_offset, 2))
         doc = _apply_transform_to_doc(doc, obj, origin=new_origin)
         affected.append(obj.object_id)

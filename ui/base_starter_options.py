@@ -10,6 +10,7 @@ Contains zero ``source.*`` or ``tools.*`` imports and performs zero disk I/O.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QSizePolicy, QToolButton, QWidget
@@ -279,4 +280,121 @@ class BaseStarterOptionsWidget(QWidget):
         self.starter_options_changed.emit()
 
 
-__all__ = ["BaseStarterOptionsWidget", "resolve_base_starter_context"]
+class VmfBaseOptionsWidget(QWidget):
+    """Compact VMF-overlay Base bar: live CV/Barracks count + 1-click starter building placement."""
+
+    place_building_requested = Signal(str)  # catalog entry_id (e.g. bldg:emp_building_nf_barracks)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._faction: Faction = Faction.BE
+        self._backend: Any | None = None
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+
+        self.faction_label = QLabel("BE Base:", self)
+        self.faction_label.setObjectName("hintLabel")
+        self.faction_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+        self.inventory_label = QLabel("0 CV · 0 Rax", self)
+        self.inventory_label.setObjectName("hintLabel")
+        self.inventory_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+
+        self._divider = bar_divider(self)
+
+        self.barracks_button = self._make_chip("Place Barracks", "barracks")
+        self.refinery_button = self._make_chip("Place Refinery", "refinery")
+        self.vf_button = self._make_chip("Place VF", "vehiclefactory")
+
+        layout.addWidget(self.faction_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.inventory_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self._divider, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.barracks_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.refinery_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.vf_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._sync_ui()
+
+    def _make_chip(self, title: str, kind_slug: str) -> QToolButton:
+        btn = QToolButton(self)
+        btn.setObjectName("toolOptionChip")
+        btn.setFixedHeight(26)
+        btn.setText(title)
+        btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        btn.clicked.connect(lambda _checked=False, slug=kind_slug: self._emit_building(slug))
+        return btn
+
+    def _entry_id_for(self, kind_slug: str) -> str:
+        prefix = "imp" if self._faction is Faction.BE else "nf"
+        return f"bldg:emp_building_{prefix}_{kind_slug}"
+
+    def _emit_building(self, kind_slug: str) -> None:
+        self.place_building_requested.emit(self._entry_id_for(kind_slug))
+
+    def set_context(self, *, faction: Faction | None = None, backend: Any | None = None) -> None:
+        if faction is not None:
+            self._faction = faction
+        self._backend = backend
+        self._sync_ui()
+
+    def refresh_backend(self, backend: Any | None) -> None:
+        self._backend = backend
+        self._sync_ui()
+
+    def _sync_ui(self) -> None:
+        fac_name = "BE" if self._faction is Faction.BE else "NF"
+        prefix = "imp" if self._faction is Faction.BE else "nf"
+        cv_cls = f"emp_{prefix}_commander"
+        rax_cls = f"emp_building_{prefix}_barracks"
+        spawn_cls = f"emp_info_player_{prefix}"
+
+        self.faction_label.setText(f"{fac_name} Base:")
+        self.barracks_button.setToolTip(
+            f"Switch to Place tool with {fac_name} Barracks ({rax_cls}, startBuilt=1) ready to click-place."
+        )
+        self.refinery_button.setToolTip(
+            f"Switch to Place tool with {fac_name} Refinery (emp_building_{prefix}_refinery, startBuilt=1)."
+        )
+        self.vf_button.setToolTip(
+            f"Switch to Place tool with {fac_name} Vehicle Factory (emp_building_{prefix}_vehiclefactory, startBuilt=1)."
+        )
+
+        cv_count = 0
+        rax_count = 0
+        spawn_count = 0
+        be = self._backend
+        if be is not None and hasattr(be, "objects"):
+            for obj in be.objects.active_objects():
+                cl = str(getattr(obj, "classname", "")).strip().lower()
+                if cl == cv_cls:
+                    cv_count += 1
+                elif cl == rax_cls:
+                    rax_count += 1
+                elif cl == spawn_cls:
+                    spawn_count += 1
+
+        summary = f"{cv_count} CV · {rax_count} Rax"
+        if rax_count == 0 and spawn_count > 0:
+            summary += f" · {spawn_count} Spawns"
+        self.inventory_label.setText(summary)
+
+        has_spawn_source = rax_count > 0 or spawn_count > 0
+        if cv_count > 0 and has_spawn_source:
+            self.inventory_label.setStyleSheet("color: #5ec285; font-weight: 600;")
+            self.inventory_label.setToolTip(
+                f"{fac_name} has {cv_count} Command Vehicle(s) and {rax_count} Barracks in this VMF."
+            )
+        else:
+            missing = []
+            if cv_count == 0:
+                missing.append(f"{fac_name} Command Vehicle ({cv_cls})")
+            if not has_spawn_source:
+                missing.append(f"{fac_name} Barracks ({rax_cls})")
+            self.inventory_label.setStyleSheet("color: #d9a24c; font-weight: 600;")
+            self.inventory_label.setToolTip(
+                "Missing " + " and ".join(missing) + " — Empires may end the match immediately without them."
+            )
+
+
+__all__ = ["BaseStarterOptionsWidget", "VmfBaseOptionsWidget", "resolve_base_starter_context"]

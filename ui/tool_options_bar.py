@@ -47,7 +47,11 @@ from source.prop_catalog import variant_slot_count
 
 from .branding import BE_BLUE
 from .artillery_range_tool import ArtilleryRangeOptionsWidget
-from .base_starter_options import BaseStarterOptionsWidget, resolve_base_starter_context
+from .base_starter_options import (
+    BaseStarterOptionsWidget,
+    VmfBaseOptionsWidget,
+    resolve_base_starter_context,
+)
 from .building_visualizer_tool import BuildingVisualizerOptionsWidget
 from .project_controller import ProjectController
 from .prop_brush_tool import PropToolMode
@@ -98,6 +102,7 @@ class MapToolOptionsBar(QFrame):
     route_width_committed = Signal(float)
     route_track_options_changed = Signal()
     base_starter_options_changed = Signal()
+    vmf_base_building_requested = Signal(str)
     duplicate_selection_requested = Signal()
     mirror_selection_requested = Signal()
     focus_selection_requested = Signal()
@@ -669,8 +674,12 @@ class MapToolOptionsBar(QFrame):
             controller=initial_ctrl,
         )
         self.base_starter_options.starter_options_changed.connect(self.base_starter_options_changed)
+        self.vmf_base_options = VmfBaseOptionsWidget(self.base_starter_container)
+        self.vmf_base_options.place_building_requested.connect(self.vmf_base_building_requested)
+        self.vmf_base_options.setVisible(False)
         layout.addWidget(self._base_starter_divider, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.base_starter_options, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.vmf_base_options, 0, Qt.AlignmentFlag.AlignVCenter)
 
     _ZONE_TEAM_CYCLE: tuple[str, ...] = ("ALL", "BE", "NF")
     _ZONE_DAMAGE_CYCLE: tuple[int, ...] = (50, 100, 200, 500, 1000)
@@ -1722,6 +1731,7 @@ class MapToolOptionsBar(QFrame):
         show_artillery_range = tool is EditorTool.ARTILLERY_RANGE
         is_base_starter_ctx, base_starter_faction = resolve_base_starter_context(tool, selections)
         show_base_starter = (not self._vmf_mode) and is_base_starter_ctx
+        show_vmf_base = self._vmf_mode and tool in (EditorTool.BE_BASE, EditorTool.NF_BASE)
 
         has_tool_controls = (
             show_sculpt
@@ -1732,6 +1742,7 @@ class MapToolOptionsBar(QFrame):
             or show_structure
             or show_route
             or show_base_starter
+            or show_vmf_base
             or show_building_visualizer
             or show_artillery_range
         )
@@ -1771,8 +1782,15 @@ class MapToolOptionsBar(QFrame):
                 faction=base_starter_faction,
                 symmetry_mode=symmetry_mode,
             )
+        if show_vmf_base:
+            self.vmf_base_options.set_context(
+                faction=base_starter_faction,
+                backend=vmf_backend,
+            )
+        self.base_starter_options.setVisible(show_base_starter)
+        self.vmf_base_options.setVisible(show_vmf_base)
         self._base_starter_divider.setVisible(
-            show_base_starter and (not self.selection_bar.inline_container.isHidden())
+            (show_base_starter or show_vmf_base) and (not self.selection_bar.inline_container.isHidden())
         )
 
         self.prop_kind_combo.setToolTip(
@@ -1808,7 +1826,7 @@ class MapToolOptionsBar(QFrame):
         self.prop_container.setVisible(show_prop)
         self.structure_container.setVisible(show_structure)
         self.route_container.setVisible(show_route)
-        self.base_starter_container.setVisible(show_base_starter)
+        self.base_starter_container.setVisible(show_base_starter or show_vmf_base)
         self.building_visualizer_widget.setVisible(show_building_visualizer)
         self.artillery_range_widget.setVisible(show_artillery_range)
 

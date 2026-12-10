@@ -690,3 +690,59 @@ def test_pakfile_extraction_skips_windows_invalid_and_traversal_paths(tmp_path: 
     assert count == 1
     assert (out_dir / "materials" / "custom" / "good_mat.vmt").is_file()
     assert not (tmp_path / "escape.vmt").exists()
+
+
+def test_decompile_bsp_v20_emits_comma_outputs_and_preserves_original_hammerids(tmp_path: Path) -> None:
+    from source.vmf_scene.bsp_lumps import HammerIdPool
+
+    # Unit check: HammerIdPool keeps reserved IDs free from alloc() until claimed once by reserve()
+    pool = HammerIdPool({2, 3, 50})
+    assert pool.alloc() == 4
+    assert pool.reserve(50) == 50
+    assert pool.reserve(50) == 5  # duplicate candidate falls back to fresh unique ID
+    assert pool.reserve(2) == 2
+
+    bsp_path = _build_synthetic_bsp(tmp_path / "emp_io_ids.bsp")
+    bsp = BSP(bsp_path)
+    e_params = bsp.ents.create_ent(
+        classname="emp_info_params",
+        origin="0 0 128",
+        NFReinf="200",
+        ImpReinf="200",
+        hammerid="888",
+    )
+    e_logic = bsp.ents.create_ent(
+        classname="logic_auto",
+        origin="0 0 160",
+        spawnflags="1",
+        hammerid="999",
+    )
+    e_logic.add_out(Output("OnMapSpawn", "spawner_1", "ForceSpawn", "", 0.0, times=-1, comma_sep=True))
+    # Duplicate hammerid on another entity must still get a unique non-colliding ID
+    bsp.ents.create_ent(classname="info_null", origin="64 0 128", hammerid="888")
+    assert e_params is not None
+    bsp.save()
+
+    out_vmf = tmp_path / "emp_io_ids_decompiled.vmf"
+    decompile_bsp_to_vmf(bsp_path, out_vmf)
+    vmf_text = out_vmf.read_text(encoding="utf-8")
+
+    # Source 2007 / SDK 2013 / Empires (BSP v<=20) MUST emit comma-separated outputs, never ESC (\x1b)
+    assert "\x1b" not in vmf_text
+    assert '"OnMapSpawn" "spawner_1,ForceSpawn,,0,-1"' in vmf_text
+    assert '"OnStartTouch" "relay_main,Trigger,,0.5,-1"' in vmf_text
+
+    vmf = parse_vmf_file(out_vmf)
+    by_cls = {str(e["classname"]): e for e in vmf.entities}
+    assert int(by_cls["emp_info_params"].id) == 888
+    assert int(by_cls["logic_auto"].id) == 999
+    all_ids = [int(vmf.spawn.id)]
+    for s in vmf.brushes:
+        all_ids.append(int(s.id))
+        all_ids.extend(int(sd.id) for sd in s.sides)
+    for e in vmf.entities:
+        all_ids.append(int(e.id))
+        for s in e.solids:
+            all_ids.append(int(s.id))
+            all_ids.extend(int(sd.id) for sd in s.sides)
+    assert len(all_ids) == len(set(all_ids)), "Decompiled VMF must have strictly unique Hammer IDs"

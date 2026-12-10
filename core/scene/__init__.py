@@ -311,6 +311,7 @@ from .vmf_vis_helpers import (
     upsert_vis_helper_volumes,
 )
 from .vmf_prefabs import (
+    BE_COMMANDER_HEIGHT_HU,
     CAPTURE_POINT_TEMPLATES,
     DEFAULT_CAPTURE_TRIGGER_SIZE_HU,
     EMPIRES_BUILDING_SPECS,
@@ -318,12 +319,14 @@ from .vmf_prefabs import (
     FLAG_MODEL_BE,
     FLAG_MODEL_NEUTRAL,
     FLAG_MODEL_NF,
+    NF_COMMANDER_HEIGHT_HU,
     CapturePointTemplate,
     EmpiresBuildingCatalogSpec,
     EmpiresDecalPreset,
     VmfDecalProjection,
     VmfPrefabPlacementResult,
     build_empires_prefab_catalog_entries,
+    commander_ground_clearance_hu,
     place_catalog_entry_or_prefab,
     project_decal_onto_surface,
 )
@@ -707,6 +710,9 @@ __all__ = [
     "resolve_banned_prop_replacement",
     "sample_grounded_origin",
     "sync_entity_fingerprints_for_overlay",
+    "BE_COMMANDER_HEIGHT_HU",
+    "NF_COMMANDER_HEIGHT_HU",
+    "commander_ground_clearance_hu",
     "upsert_vmf_instance",
     "upsert_vmf_structure",
     "vmf_instance_footprint_xy",

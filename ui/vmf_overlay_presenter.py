@@ -215,6 +215,7 @@ class VmfOverlayViewPresenter(QObject):
         active_leak = self._workspace.vmf_editing.active_leak_pointfile
         if active_leak is not None:
             vp.set_vmf_leak_pointfile(active_leak)
+        self._empires_presenter.connect_viewport_3d(vp)
         self._empires_presenter.sync_scene_and_overlays(refresh_panel=False)
 
     # ------------------------------------------------------------------ Async I/O Lifecycle & File Dialogs

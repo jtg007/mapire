@@ -775,3 +775,129 @@ def test_vmf4_gui_end_to_end_setup_io_balance_and_async_export(tmp_path: Path) -
         win._vmf_presenter.shutdown()
         win.close()
         app.processEvents()
+
+
+def test_vmf_commander_clearance_mirror_snap_and_export(tmp_path: Path) -> None:
+    from core.scene import (
+        BE_COMMANDER_HEIGHT_HU,
+        NF_COMMANDER_HEIGHT_HU,
+        VmfMirrorAxis,
+        build_empires_prefab_catalog_entries,
+        place_catalog_entry_or_prefab,
+        snap_to_ground_batch,
+    )
+    from source.vmf_scene import parse_vmf_file
+
+    vmf_path = _write_empires_test_vmf(tmp_path, name="emp_cv_clearance")
+    be = load_vmf_scene(vmf_path, load_sidecar=False)
+
+    # 1) Re-placing existing BE & NF commanders applies safe faction ground clearance (floor is at Z=0)
+    moved_be = be.place_faction_commander("BE", -600.0, 128.0)
+    moved_nf = be.place_faction_commander("NF", 600.0, 128.0)
+    assert moved_be.origin[2] == pytest.approx(BE_COMMANDER_HEIGHT_HU, abs=1.0)
+    assert moved_nf.origin[2] == pytest.approx(NF_COMMANDER_HEIGHT_HU, abs=1.0)
+
+    # 3D surface click passes surface Z (e.g. Z=0) and still lifts NF CV by +90 HU
+    moved_nf_3d = be.place_faction_commander("NF", 700.0, 200.0, z=12.0)
+    assert moved_nf_3d.origin[2] == pytest.approx(12.0 + NF_COMMANDER_HEIGHT_HU, abs=1e-2)
+
+    # 2) Delete NF CV, re-create via place_faction_commander -> +90 HU and no extraneous "model" KV on export
+    assert be.delete_object(moved_nf_3d.object_id)
+    created_nf = be.place_faction_commander("NF", 800.0, 0.0)
+    assert created_nf.origin[2] == pytest.approx(NF_COMMANDER_HEIGHT_HU, abs=1.0)
+    assert created_nf.model == "models/nf/vehicles/ground/command/nf_command.mdl"
+
+    # Dragging an overlay-added NF CV with ground_snap=True keeps >= 90 HU clearance
+    dragged_nf = be.move_object(created_nf.object_id, origin=(820.0, 40.0, 0.0), ground_snap=True)
+    assert dragged_nf is not None
+    assert dragged_nf.origin[2] == pytest.approx(NF_COMMANDER_HEIGHT_HU, abs=1.0)
+
+    # Batch snap_to_ground_batch also preserves NF CV >= 90 HU clearance
+    snap_res = snap_to_ground_batch(be, [dragged_nf.object_id])
+    assert snap_res.changed
+    snapped_nf = be.objects.get(dragged_nf.object_id)
+    assert snapped_nf is not None and snapped_nf.origin[2] == pytest.approx(NF_COMMANDER_HEIGHT_HU, abs=1.0)
+
+    # 3) Mirrored catalog placement (BE CV -> NF CV) applies each target faction's clearance
+    catalog = {e.entry_id: e for e in build_empires_prefab_catalog_entries()}
+    assert catalog["ent:emp_nf_commander"].z_offset_hu == pytest.approx(NF_COMMANDER_HEIGHT_HU)
+    assert catalog["ent:emp_imp_commander"].z_offset_hu == pytest.approx(BE_COMMANDER_HEIGHT_HU)
+    mirror_res = place_catalog_entry_or_prefab(
+        be,
+        catalog["ent:emp_imp_commander"],
+        -400.0,
+        -200.0,
+        mirror_axis=VmfMirrorAxis(enabled=True, mode="point_180", center_x=0.0, center_y=0.0, swap_faction=True),
+    )
+    prim_cv = be.objects.get(mirror_res.primary_object_ids[0])
+    mirr_cv = be.objects.get(mirror_res.mirrored_object_ids[0])
+    assert prim_cv is not None and prim_cv.classname == "emp_imp_commander"
+    assert mirr_cv is not None and mirr_cv.classname == "emp_nf_commander"
+    assert prim_cv.origin[2] == pytest.approx(BE_COMMANDER_HEIGHT_HU, abs=1.0)
+    assert mirr_cv.origin[2] == pytest.approx(NF_COMMANDER_HEIGHT_HU, abs=1.0)
+
+    # 4) Exported VMF omits non-FGD "model" KV on newly added commander entities
+    out_vmf = tmp_path / "emp_cv_clearance_mapire.vmf"
+    export_vmf_with_overlay(vmf_path, be.overlay, output_vmf_path=out_vmf)
+    exported = parse_vmf_file(out_vmf)
+    nf_ents = [e for e in exported.entities if str(e["classname"]).lower() == "emp_nf_commander"]
+    assert len(nf_ents) >= 1
+    assert all("model" not in e for e in nf_ents)
+
+
+def test_vmf_base_quick_place_bar_and_map_check_panel(tmp_path: Path) -> None:
+    from PySide6.QtWidgets import QApplication
+    from core import ProjectState
+    from ui.main_window import MainWindow
+    from ui.project_controller import ProjectController
+    from ui.tools import EditorTool
+
+    app = QApplication.instance() or QApplication([])
+    # Fixture has BE CV at Z=16 and NF CV buried at Z=16 (only 16 HU above Z=0 floor) and NO barracks
+    vmf_path = _write_empires_test_vmf(tmp_path, name="emp_base_ux")
+    win = MainWindow(
+        ProjectController(ProjectState(map_name="emp_base_ux", map_width_hu=8192.0, map_height_hu=8192.0)),
+        game_dir=None,
+    )
+    try:
+        pres = win._vmf_presenter
+        assert pres.open_vmf_scene(vmf_path, use_disk_cache=False) is True
+        pres.wait_for_io()
+        app.processEvents()
+
+        # Map check tab displays VMF Empires diagnostics instead of procedural layout warnings
+        texts = [text for _sec, _lvl, text in win.map_check_panel.items]
+        assert not any("not connected" in t or "Generate the terrain" in t for t in texts)
+        assert any("NF Command Vehicle is only" in t for t in texts)
+        assert any("emp_info_params set" in t for t in texts)
+
+        # Switching to NF Base shows VMF quick-place bar with live CV/Barracks count
+        win.map_editor.set_tool(EditorTool.NF_BASE)
+        app.processEvents()
+        vbo = win.map_editor.tool_options_bar.vmf_base_options
+        assert not vbo.isHidden()
+        assert "1 CV · 0 Rax" in vbo.inventory_label.text()
+
+        # Re-placing NF CV via Base tool lifts it to +90 HU and clears the buried-CV warning
+        pres.on_base_2d("NF", 512.0, 0.0)
+        app.processEvents()
+        win._refresh()
+        texts_after_cv = [text for _sec, _lvl, text in win.map_check_panel.items]
+        assert not any("NF Command Vehicle is only" in t for t in texts_after_cv)
+
+        # Clicking "Place Barracks" selects NF Barracks in catalog and activates Place tool
+        vbo.barracks_button.click()
+        app.processEvents()
+        assert win.map_editor.current_tool is EditorTool.PROP
+        active_entry = win.vmf_inspector_panel.active_catalog_entry()
+        assert active_entry is not None
+        assert active_entry.entry_id == "bldg:emp_building_nf_barracks"
+
+        # Placing the NF Barracks updates the live CV/Barracks counter to 1 CV · 1 Rax
+        pres.on_place_2d(640.0, 128.0)
+        app.processEvents()
+        assert "1 CV · 1 Rax" in vbo.inventory_label.text()
+    finally:
+        win._vmf_presenter.shutdown()
+        win.close()
+        app.processEvents()

@@ -946,6 +946,7 @@ class MainWindow(QMainWindow):
                 ctrl.terrain_analysis,
                 ctrl.sightlines,
                 terrain_stale=ctrl.terrain_generation_pending,
+                vmf_backend=session.scene_controller.vmf_backend if session.is_vmf_overlay_mode else None,
             )
         )
 

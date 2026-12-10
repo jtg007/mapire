@@ -21,6 +21,7 @@ from core.scene import (
     VmfMirrorAxis,
 )
 
+from .tools import EditorTool
 from .vmf_empires_service import IoOverlayScope, VmfMinimapConfigExportSnapshot
 from .vmf_io_worker import (
     VmfIoWorkerFailure,
@@ -121,6 +122,24 @@ class VmfEmpiresPresenter(QObject):
         io.output_removed.connect(self.on_output_removed)
         io.output_restored.connect(self.on_output_restored)
         io.focus_object_requested.connect(self._focus_object)
+        self._map_editor.tool_options_bar.vmf_base_building_requested.connect(self.on_quick_place_catalog_entry)
+
+    def connect_viewport_3d(self, vp: TerrainViewport3D) -> None:
+        vp.tool_options_bar.vmf_base_building_requested.connect(self.on_quick_place_catalog_entry)
+
+    def on_quick_place_catalog_entry(self, entry_id: str) -> None:
+        if not self._inspector.catalog_entries:
+            self._inspector.set_catalog_entries(self._workspace.vmf_editing.placeable_catalog())
+        entry = self._inspector.select_catalog_entry_by_id(entry_id)
+        if entry is None:
+            return
+        self._map_editor.set_tool(EditorTool.PROP)
+        vp3d = self._get_viewport_3d()
+        if vp3d is not None:
+            vp3d.set_tool(EditorTool.PROP, emit=False)
+        self._window.statusBar().showMessage(
+            f"Selected {entry.label} — click in 2D or 3D to place (Ctrl+Z undoes)."
+        )
 
     # ------------------------------------------------------------------ Live View & Panel Synchronization
 
@@ -144,9 +163,11 @@ class VmfEmpiresPresenter(QObject):
         axis = emp.mirror_axis
 
         self._map_editor.set_vmf_io_overlay(graph, axis)
+        self._map_editor.tool_options_bar.vmf_base_options.refresh_backend(be)
         vp3d = self._get_viewport_3d()
         if vp3d is not None:
             vp3d.set_vmf_io_overlay(graph, axis, be.surface.bounds)
+            vp3d.tool_options_bar.vmf_base_options.refresh_backend(be)
 
         if refresh_panel:
             self._inspector.empires_panel.set_map_setup(emp.read_map_setup())

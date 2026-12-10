@@ -66,6 +66,7 @@ from .procedural_zones import ZoneModelResolver, evaluate_procedural_zone
 from .spatial_index import ObjectSpatialIndex
 from .vmf_displacements import VmfDisplacementEngine, VmfDisplacementPatch
 from .vmf_io_graph import apply_entity_io_overrides
+from .vmf_prefabs import commander_ground_clearance_hu
 from .vmf_materials import FaceMaterialOverride, apply_face_material_overrides_to_mesh
 from .vmf_rebase import sync_entity_fingerprints_for_overlay
 from .vmf_routes import VmfOverlayRoute
@@ -718,8 +719,11 @@ class VmfOverlaySceneBackend:
         if ground_snap and origin is not None:
             hit = self._surface.sample_ground(target_origin[0], target_origin[1], ref_z=cur.origin[2])
             if hit is not None:
-                # Preserve the object's original vertical offset above its surface if known
-                base_z_off = 0.0
+                # Preserve the object's original vertical offset above its surface if known,
+                # and enforce Empires Command Vehicle minimum clearance (e.g. NF CV +90 HU).
+                min_clearance = commander_ground_clearance_hu(cur.classname)
+                base_z_off = min_clearance
+                max_preserve = 192.0 if min_clearance > 0.0 else 128.0
                 if cur.hammer_id is not None:
                     base_obj = self._base_by_hammer_id.get(cur.hammer_id)
                     if base_obj is not None:
@@ -728,8 +732,8 @@ class VmfOverlaySceneBackend:
                         )
                         if base_hit is not None:
                             delta = base_obj.origin[2] - base_hit.z
-                            if -128.0 <= delta <= 128.0:
-                                base_z_off = delta
+                            if -128.0 <= delta <= max_preserve:
+                                base_z_off = max(delta, min_clearance) if min_clearance > 0.0 else delta
                 target_origin = (target_origin[0], target_origin[1], float(hit.z + base_z_off))
 
         doc = self.overlay
@@ -965,7 +969,7 @@ class VmfOverlaySceneBackend:
         return route
 
     def place_faction_commander(self, faction: str, x: float, y: float, *, z: float | None = None) -> SceneObject:
-        """Move existing BE/NF commander or create one snapped to the 3D VMF surface."""
+        """Move existing BE/NF commander or create one with safe Empires ground clearance."""
         fac = faction.strip().upper()
         if fac not in ("BE", "NF"):
             raise ValueError(f"Unsupported faction {faction!r}; expected 'BE' or 'NF'")
@@ -975,12 +979,21 @@ class VmfOverlaySceneBackend:
             if fac == "BE"
             else "models/nf/vehicles/ground/command/nf_command.mdl"
         )
-        target_z = float(z) if z is not None else 0.0
-        if z is None:
-            hit = self._surface.sample_ground(x, y)
-            if hit is not None:
-                target_z = float(hit.z)
-        existing = next((o for o in self._objects.active_objects(kind="commander") if o.classname.lower() == classname), None)
+        existing = next(
+            (o for o in self._objects.active_objects(kind="commander") if o.classname.lower() == classname),
+            None,
+        )
+        lift_hu = commander_ground_clearance_hu(classname)
+        if z is not None:
+            ground_z = float(z)
+        else:
+            hit = self._surface.sample_ground(
+                x,
+                y,
+                ref_z=existing.origin[2] if existing is not None else None,
+            )
+            ground_z = float(hit.z) if hit is not None else 0.0
+        target_z = ground_z + lift_hu
         if existing is not None:
             moved = self.move_object(existing.object_id, origin=(float(x), float(y), target_z), ground_snap=False, record_history=True)
             if moved is not None:

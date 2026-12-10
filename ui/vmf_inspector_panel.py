@@ -640,6 +640,25 @@ class VmfInspectorPanel(QWidget):
         data = self.catalog_combo.currentData()
         return data if isinstance(data, PlaceableCatalogEntry) else None
 
+    def select_catalog_entry_by_id(self, entry_id: str) -> PlaceableCatalogEntry | None:
+        """Select a placeable catalog entry by ``entry_id`` (clearing category filter if needed)."""
+        target = str(entry_id or "").strip()
+        if not target:
+            return None
+        for idx in range(self.catalog_combo.count()):
+            data = self.catalog_combo.itemData(idx)
+            if isinstance(data, PlaceableCatalogEntry) and data.entry_id == target:
+                self.catalog_combo.setCurrentIndex(idx)
+                return data
+        if any(e.entry_id == target for e in self._catalog_entries):
+            self.catalog_category_combo.setCurrentIndex(0)
+            for idx in range(self.catalog_combo.count()):
+                data = self.catalog_combo.itemData(idx)
+                if isinstance(data, PlaceableCatalogEntry) and data.entry_id == target:
+                    self.catalog_combo.setCurrentIndex(idx)
+                    return data
+        return None
+
     def set_custom_catalog_model(
         self,
         model_path: str,

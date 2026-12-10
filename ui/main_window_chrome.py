@@ -362,9 +362,15 @@ def format_vmf_overlay_tool_banner_html(
     if tool is EditorTool.BUILD_PLOT:
         return "<b>VMF Build Plot:</b> Click on VMF displacements to flatten a smooth circular build pad at ground height."
     if tool is EditorTool.BE_BASE:
-        return "<b>VMF BE Base (B):</b> Click in 2D or 3D to place/move <code>emp_imp_commander</code> snapped to the surface."
+        return (
+            "<b>VMF BE Base (B):</b> Click in 2D or 3D to place/move <code>emp_imp_commander</code> (+16 HU). "
+            "Use <b>Place Barracks / Refinery / VF</b> in the bar above for starter buildings."
+        )
     if tool is EditorTool.NF_BASE:
-        return "<b>VMF NF Base (N):</b> Click in 2D or 3D to place/move <code>emp_nf_commander</code> snapped to the surface."
+        return (
+            "<b>VMF NF Base (N):</b> Click in 2D or 3D to place/move <code>emp_nf_commander</code> (+90 HU). "
+            "Use <b>Place Barracks / Refinery / VF</b> in the bar above for starter buildings."
+        )
     if tool is EditorTool.RESOURCE:
         return "<b>VMF Resource (R):</b> Click in 2D or 3D to add a linked <code>emp_resource_point</code> + prop pair."
     if tool in (EditorTool.MAIN_ROUTE, EditorTool.SIDE_ROUTE):

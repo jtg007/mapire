@@ -12,6 +12,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 from math import isfinite
+from typing import Any
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
@@ -1018,6 +1019,101 @@ def _distance(value: float | None) -> str:
     return "–" if value is None or not isfinite(value) else f"{value:,.0f}".replace(",", " ")
 
 
+def vmf_map_check_items(vmf_backend: Any) -> list[tuple[str, str, str]]:
+    """Empires gameplay & scene health checks for a loaded non-destructive VMF overlay scene."""
+
+    from core.scene import read_vmf_empires_params
+
+    items: list[tuple[str, str, str]] = []
+    section = "VMF Empires Check"
+    active = tuple(vmf_backend.objects.active_objects())
+    be_cvs = [o for o in active if o.classname.strip().lower() == "emp_imp_commander"]
+    nf_cvs = [o for o in active if o.classname.strip().lower() == "emp_nf_commander"]
+    be_rax = sum(1 for o in active if o.classname.strip().lower() == "emp_building_imp_barracks")
+    nf_rax = sum(1 for o in active if o.classname.strip().lower() == "emp_building_nf_barracks")
+    be_spawns = sum(1 for o in active if o.classname.strip().lower() == "emp_info_player_imp")
+    nf_spawns = sum(1 for o in active if o.classname.strip().lower() == "emp_info_player_nf")
+    resources = sum(1 for o in active if o.classname.strip().lower() == "emp_resource_point")
+    caps = sum(1 for o in active if o.classname.strip().lower() == "emp_cap_point")
+    templates = sum(1 for o in active if o.classname.strip().lower() == "point_template")
+
+    if be_cvs and nf_cvs:
+        items.append((section, OK, f"Command Vehicles present (BE: {len(be_cvs)} · NF: {len(nf_cvs)})"))
+    elif not be_cvs and not nf_cvs:
+        items.append((section, INFO, "No Command Vehicles in VMF (infantry map or template-spawned)"))
+    else:
+        items.append((
+            section,
+            WARN,
+            f"Asymmetric Command Vehicles (BE: {len(be_cvs)} · NF: {len(nf_cvs)}) – "
+            "a missing CV can end the match immediately",
+        ))
+
+    for nf_cv in nf_cvs:
+        ox, oy, oz = float(nf_cv.origin[0]), float(nf_cv.origin[1]), float(nf_cv.origin[2])
+        hit = vmf_backend.surface.sample_ground(ox, oy, ref_z=oz)
+        if hit is not None:
+            clearance = oz - float(hit.z)
+            if clearance < 50.0:
+                items.append((
+                    section,
+                    WARN,
+                    f"NF Command Vehicle is only {clearance:.0f} HU above ground "
+                    "(needs ~90 HU clearance or it sinks into the floor) – re-place with NF Base (N)",
+                ))
+
+    be_spawn_ok = be_rax > 0 or be_spawns > 0
+    nf_spawn_ok = nf_rax > 0 or nf_spawns > 0
+    if be_spawn_ok and nf_spawn_ok:
+        extra = f" · Player spawns BE: {be_spawns} · NF: {nf_spawns}" if (be_spawns or nf_spawns) else ""
+        items.append((section, OK, f"Team spawns ready (Barracks BE: {be_rax} · NF: {nf_rax}{extra})"))
+    else:
+        missing = [fac for fac, ok in (("BE", be_spawn_ok), ("NF", nf_spawn_ok)) if not ok]
+        items.append((
+            section,
+            WARN,
+            f"Missing Barracks / player spawns for {' & '.join(missing)} – "
+            "use Base (B/N) → Place Barracks or VMF Scene → Place Prop/Entity",
+        ))
+
+    params = read_vmf_empires_params(vmf_backend)
+    if not params.has_entity:
+        items.append((section, WARN, "No emp_info_params entity – configure match setup in VMF Scene"))
+    elif params.be_tickets <= 0 or params.nf_tickets <= 0:
+        items.append((
+            section,
+            WARN,
+            f"emp_info_params has 0 tickets (BE: {params.be_tickets} · NF: {params.nf_tickets}) – "
+            "match will end immediately",
+        ))
+    else:
+        items.append((
+            section,
+            OK,
+            f"emp_info_params set (Tickets BE {params.be_tickets} / NF {params.nf_tickets} · "
+            f"Res {params.be_resources} / {params.nf_resources})",
+        ))
+
+    tpl_note = f" · Point templates: {templates}" if templates else ""
+    items.append((section, INFO, f"Resources: {resources} · Capture points: {caps}{tpl_note}"))
+
+    geo_sec = "VMF Scene"
+    stats = getattr(getattr(vmf_backend, "base_data", None), "stats", None)
+    if stats is not None:
+        brushes = int(stats.world_brushes) + int(stats.detail_brushes)
+        items.append((
+            geo_sec,
+            INFO,
+            f"{brushes:,} brushes · {int(stats.displacements):,} displacements · {int(stats.entities):,} entities",
+        ))
+    items.append((
+        geo_sec,
+        INFO,
+        "Open the VMF Scene tab for Pre-Compile Audit, Empires Setup, Entity I/O, and non-destructive export",
+    ))
+    return items
+
+
 def map_check_items(
     layout: LayoutAnalysisResult | None,
     terrain: TerrainResult | None = None,
@@ -1025,8 +1121,12 @@ def map_check_items(
     sightlines: SightlineResult | None = None,
     *,
     terrain_stale: bool = False,
+    vmf_backend: Any | None = None,
 ) -> list[tuple[str, str, str]]:
     """Plain-language measurements as (section, level, text); no quality score (AGENTS 5.7)."""
+
+    if vmf_backend is not None:
+        return vmf_map_check_items(vmf_backend)
 
     items: list[tuple[str, str, str]] = []
     if layout is not None:
@@ -1176,4 +1276,5 @@ __all__ = [
     "look_for_settings",
     "map_check_items",
     "size_label",
+    "vmf_map_check_items",
 ]
