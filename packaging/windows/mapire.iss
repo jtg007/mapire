@@ -1,13 +1,13 @@
 ; Inno Setup 6 installer script for Mapire (Windows x64)
 ;
 ; Build from repository root after running `python build_exe.py`:
-;   iscc /DMyAppVersion=2.2.0 packaging\windows\mapire.iss
+;   iscc /DMyAppVersion=2.3.0 packaging\windows\mapire.iss
 
 #ifndef MyAppName
   #define MyAppName "Mapire"
 #endif
 #ifndef MyAppVersion
-  #define MyAppVersion "2.2.0"
+  #define MyAppVersion "2.3.0"
 #endif
 #ifndef MyAppPublisher
   #define MyAppPublisher "Mapire Contributors"

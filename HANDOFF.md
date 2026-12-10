@@ -1,6 +1,6 @@
 # Handoff — Mapire (V2)
 
-**Stand:** 2026-12-09 · **Version:** `2.2.0` · **Branch:** `main`
+**Stand:** 2026-12-10 · **Version:** `2.3.0` · **Branch:** `main`
 
 ---
 
@@ -8,7 +8,8 @@
 
 Die aktive V2-Architektur (`core/`, `source/`, `ui/`, `tools/`), das komplette **7-Etappen-Architektur-Audit (Etappen 1–7c)**, sämtliche **Studio-UX-, 3D-, Base-, Build-Check- & Minimap-Pakete (AP 1–5, AP 7 Baseline, AP 9–15)**, die **13 Empires- & Bot-Zonen**, das **High-End-VIS-/Render-/Telemetrie-Paket** sowie der vereinte **6-Kategorien-`Prop Models…`-3D-Dialog (`Cliff Rocks Only`)** für **Release `2.2.0`** sind **vollständig abgeschlossen** und auf **Windows & Linux** abgesichert:
 
-- **Umgesetzte Feature-Meilensteine (in `v2.2.0` enthalten):**
+- **Umgesetzte Feature-Meilensteine (in `v2.3.0` enthalten):**
+  - **Vollständiger Non-Destructive VMF-Editor (`VMF 0`–`VMF 6`), `map_zones`-Symmetrie & Stabilitäts-Fixes (`2.3.0`):** FGD-KV-Inspector, durchsuchbarer Entity-Outliner, Multi-Select & 1-Undo-Batch-Editing, Live-Atmosphäre (`farz`/1:1-`sky_camera`-Fixes), Pre-Compile-Limit-Auditor & 1-Klick-Prop-Optimizer, 3D-`.lin`-Leak-Viewer, Sculpt-Auto-Regrounding & Paint-Tex-Parität, Empires-Setup/Minimap-Export, Entity-I/O-Graph, Material-Swap, Displacement-Lightmaps, VIS-Helper & Auto-`env_cubemap`, Basis-Visgroups, Structures/`func_instance`, BSPSource-Decompile-Sanitizer, Hammer++-Smart-Rebase, `Fix Sym` & Inline-Editor für `map_zones`, `tools/toolsnodraw` für `emp_comm_restrict`, DX9-`$seamless_scale`-Schutz sowie kontextsicheres OpenGL-Prop-Cache-Cleanup.
   - **High-End-VVIS-, Render- & Telemetrie-Paket (`2.2.0`):** Default-on vergrabene `toolsnodraw`-AABB-Bergkerne (4×4-Sub-Tiles, 24-HU-Clearance, 32-HU-Z-Tiers, 2D-Rechteck-Merging, kartengrößen-skaliertes Budget bis 224 Solids, Coastal-Floor-Sealing), horizontale `toolshint`-Trennebene (128-HU-Snap) & Upper-Sky-`func_viscluster`; dedizierte `$forcecheap 1`-3D-Skybox-Wasser-VMTs (`water_skybox_*`), 4-Stufen-Empires-Prop-Fading & `solid 0`-Vista-Hygiene, adaptives Displacement-`lightmapscale` (`16`/`32`/`64` inkl. VBSP-126-Luxel-Schutz für breite diagonale Steilhänge), `_nodetail`-Außenrand-Zwillings-VMTs (vollständig im `.bsp`-Pakfile), `source/compiler/telemetry.py` (VVIS-PVS-% + Empires-Edict-Budget `/ 2048` im Artifacts-Panel) sowie 3D-`Overlays → VIS Blockers` (`ui/vis_blocker_overlay_3d.py`, `Preview = Export`). End-to-End verifiziert per realem Wine-`vbsp.exe` + vollem `vvis.exe` (ohne `-fast`) u. a. auf `emp_wanderfault_a1.json` (26k×26k HU: PVS von 99,7 % auf 40,5 %, 0 Durchstiche, 52/2048 Edicts).
   - **Vereinter 6-Kategorien-`Prop Models…`-3D-Dialog & Stabilitäts-Fixes (`2.2.0`):** Live-3D-Vorschau, unveränderliche Model-IDs, `Cliff Rocks Only` / `Boulders Only` / `All Default Rocks`-Presets (Heightfield, Routen & `manual_props` 100 % unverändert), räumliche SplitMix64-Baumstabilität, 2048-px-Minimap-Koordinaten, `Fix Sym`-Freeze-Fix, gedämpfte 3D-Kamera auf großen Maps sowie Windows/Ubuntu-CI-Fixes.
   - 5 Landschafts-Archetypen (`Canyon`, `Coast`, `Islands`, `Highlands`, `Mesa`), Custom-Heightmaps, 3D-Skybox-Ringe, reflektierendes Source-Wasser, synthetische 1280-HU-Texturen und `Preview = Export`-Parität.

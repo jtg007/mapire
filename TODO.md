@@ -1,6 +1,6 @@
 # Mapire — Roadmap & Offenes Feature-Backlog
 
-**Stand:** 2026-12-09 · **Release:** `v2.2.0` · Verbindliche Entwicklungs-Leitplanken stehen in [`AGENTS.md`](AGENTS.md).
+**Stand:** 2026-12-10 · **Release:** `v2.3.0` · Verbindliche Entwicklungs-Leitplanken stehen in [`AGENTS.md`](AGENTS.md).
 
 ---
 
@@ -27,6 +27,7 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
 - [x] **AP 7 (Baseline-DX9-HDR-QA):** Reale `FINAL_HDR`-Kompilierung & Ingame-Abnahme auf Canyon/Coast inkl. VPK-`.phy`-Audit (`SOLID_BBOX`/`SOLID_NONE`), Coast-Fels-Spiegelung, Fallback-Cubemaps in `tools/build_map.py` und Straßen-/Dual-Blend-Parität (`earth_v4`).
 - [x] **AP 9–15 + 13 Empires- & Bot-Zonen + 2D-Zoom + Release `2.1.0` Härtung:** 3D-Sculpt-Parität & Performance (AP 9), terrain-adaptive Basen, Doppelring-Handles & einzeln editierbare Starter-Gebäude/CV (AP 10), Live-3D-StudioMDL-Prop-Ghosts (AP 11), konsolidierte Empires-2.39-Bauplatzregeln (AP 12), 8-Gruppen-Werkzeugleiste & bereinigter Textures-Tab (AP 15), einheitliche `28 px`-Top-Leiste & Elevation-Scale-Pille (AP 13), Minimap `1×–8×`-Zoom/Pan (AP 14), 2D-Viewport-Zoom `1×–16×`, alle 13 Empires- & Bot-Zonen inkl. Box/konkaver Polygone & realem Wine-`vbsp.exe`-Härtetest (`±16288 HU`-Clamping), dynamische VMF-Hints & aktualisierte `F1`-Hilfe sowie Windows-/Packaging-Audit.
 - [x] **Release `2.2.0` — High-End VIS & FPS Overhaul, Compile-Telemetrie & `Prop Models…`-3D-Dialog:** Default-on vergrabene 4×4-`toolsnodraw`-Bergkerne + horizontale `toolshint`-Trennebene + Upper-Sky-`func_viscluster`, Cheap `$forcecheap 1`-3D-Skybox-Wasser, 4-Stufen-Empires-Prop-Fading & `solid 0`-Vista-Hygiene, adaptives Displacement-`lightmapscale` (`16`/`32`/`64` mit VBSP-126-Luxel-Schutz), `_nodetail`-Außenrand-VMTs inkl. `.bsp`-Pakfile-Audit, VVIS-PVS-%- & Empires-Edict-Budget-Telemetrie (`source/compiler/telemetry.py`), 3D-`Overlays → VIS Blockers` (`ui/vis_blocker_overlay_3d.py`) sowie vereinter 6-Kategorien-`Prop Models…`-3D-Dialog (`Cliff Rocks Only`), 2048-px-Minimap-Fix, `Fix Sym`-Freeze-Fix, SplitMix64-Baumstabilität und Windows/Ubuntu-CI-Fixes.
+- [x] **Release `2.3.0` — Vollständiger Non-Destructive VMF-Editor (`VMF 0`–`VMF 6`), `map_zones`-Symmetrie & Stabilitäts-Fixes:** FGD-KV-Inspector, Outliner & Batch-Editing (`VMF 1`), Live-Atmosphäre, Pre-Compile-Auditor, Prop-Optimizer & 3D-`.lin`-Leak-Viewer (`VMF 2`), Sculpt-Auto-Regrounding, Paint-Tex-Parität & Zone-/Route-Nachbearbeitung (`VMF 3`), Empires-Setup/Minimap-Export, Prefab-/Decal-Katalog, Entity-I/O & Balance-Audit (`VMF 4`), Material-Swap, Displacement-Lightmaps, VIS-Helper & Auto-Cubemaps (`VMF 5`), Basis-Visgroups, Structures/`func_instance`, BSPSource-Sanitizer & Hammer++-Smart-Rebase (`VMF 6`), `Fix Sym` + Inline-Editor für prozedurale `map_zones`, `tools/toolsnodraw` für `emp_comm_restrict`, DX9-`$seamless_scale`-Schutz, kontextsicheres OpenGL-Prop-Cache-Cleanup und `tools/fast_check.py`.
 
 ---
 

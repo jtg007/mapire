@@ -122,8 +122,8 @@ Go from an empty canvas to a compiled, playable Empires map in four steps:
       6 built-in + custom biome presets, live procedural blend sliders, VPK material browser with thumbnails, batch material search &amp; replace, and a 360° panorama skybox creator (<code>.hdr</code>/<code>.png</code>/<code>.jpg</code>).
     </td>
     <td width="50%" valign="top">
-      <h3>Non-Destructive VMF, VIS &amp; Compile Pipeline</h3>
-      Inspect and edit existing <code>.vmf</code> maps (including BSPSource decompiles), sculpt displacements, paint procedural foliage zones, draw all <strong>13 Empires &amp; Bot Zones</strong>, and compile with high-end <strong>VVIS optimization</strong> (buried mountain cores + horizontal <code>toolshint</code> plane), cheap 3D-skybox water, 4-tier Empires prop fading, <code>_nodetail</code> outer-rim culling, post-compile <strong>VVIS PVS % &amp; Edict-Budget telemetry</strong>, and automatic BSP pakfile embedding.
+      <h3>Non-Destructive VMF Editor, VIS &amp; Compile Pipeline</h3>
+      Full non-destructive <code>.vmf</code> editor (including BSPSource decompiles): FGD KV inspector, searchable outliner, multi-select batch edits, live atmosphere &amp; <code>farz</code>/<code>sky_camera</code> fixes, pre-compile limit &amp; asset auditor, 3D <code>.lin</code> leak viewer, displacement sculpt/alpha paint with auto-regrounding, Entity I/O graph, material swap, VIS helpers, Auto-Cubemaps, BSPSource sanitizer, Hammer++ smart rebase, and <strong>VBSP / VVIS / VRAD</strong> compile with VVIS PVS % &amp; Edict telemetry and automatic BSP pakfile embedding.
     </td>
   </tr>
 </table>
