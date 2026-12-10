@@ -36,8 +36,17 @@ def cleanup_qt_top_level_widgets(*, exclude_ids: frozenset[int] = frozenset()) -
     app = QApplication.instance()
     if app is None:
         return
-    for widget in list(app.topLevelWidgets()):
-        if id(widget) in exclude_ids or not shiboken6.isValid(widget):
+    widgets = [
+        widget
+        for widget in list(app.topLevelWidgets())
+        if id(widget) not in exclude_ids and shiboken6.isValid(widget)
+    ]
+    # Close child top-level dialogs before their parent windows, and only call deleteLater()
+    # on widgets whose parent is not also being deleted (avoids double DeferredDelete on Windows Qt 6.12).
+    scheduled_ids = {id(w) for w in widgets}
+    ordered = sorted(widgets, key=lambda w: 0 if w.parent() is not None else 1)
+    for widget in ordered:
+        if not shiboken6.isValid(widget):
             continue
         if hasattr(widget, "_confirm_discard_if_dirty"):
             try:
@@ -49,7 +58,9 @@ def cleanup_qt_top_level_widgets(*, exclude_ids: frozenset[int] = frozenset()) -
         except RuntimeError:
             pass
         if shiboken6.isValid(widget):
-            widget.deleteLater()
+            parent = widget.parent()
+            if parent is None or id(parent) not in scheduled_ids:
+                widget.deleteLater()
     app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
     gc.collect()

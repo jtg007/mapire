@@ -19,7 +19,16 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBo
 from core.scene import PropOptimizationPlan, VmfAuditReport, VmfLeakPointfile, VmfWorldOverrides
 
 from .vmf_audit_dialog import VmfAuditDialog
-from .vmf_io_worker import VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker
+from .vmf_io_worker import (
+    VmfIoWorkerFailure,
+    VmfIoWorkerOutcome,
+    VmfSceneIoWorker,
+    cancel_vmf_io_worker,
+    drain_vmf_io_thread,
+    finalize_vmf_io_thread,
+    start_vmf_io_thread,
+    stop_vmf_io_thread,
+)
 from .workspace_coordinator import WorkspaceCoordinator
 from .workspace_io_snapshots import (
     VmfLeakLoadSnapshot,
@@ -78,23 +87,22 @@ class VmfToolsPresenter(QObject):
         self._bg_job_id += 1
         if self._bg_cancel_event is not None:
             self._bg_cancel_event.set()
-        if self._bg_worker is not None:
-            self._bg_worker.cancel()
+        cancel_vmf_io_worker(self._bg_worker)
 
     def wait_for_bg(self) -> None:
-        while self._bg_thread is not None:
-            if isinstance(self._bg_thread, QThread):
-                self._bg_thread.wait()
-            QApplication.processEvents()
+        drain_vmf_io_thread(lambda: self._bg_thread, on_idle=self._on_bg_finished)
 
     def shutdown(self) -> None:
         self.cancel_active_bg()
         if self._audit_dialog is not None:
             self._audit_dialog.close()
             self._audit_dialog = None
-        if self._bg_thread is not None and isinstance(self._bg_thread, QThread) and self._bg_thread.isRunning():
-            self._bg_thread.quit()
-            self._bg_thread.wait()
+        thread = self._bg_thread
+        worker = self._bg_worker
+        self._bg_thread = None
+        self._bg_worker = None
+        self._bg_cancel_event = None
+        stop_vmf_io_thread(thread, worker, disconnect_finished=True)
 
     def connect_signals(self) -> None:
         p = self._inspector
@@ -153,32 +161,23 @@ class VmfToolsPresenter(QObject):
     ) -> None:
         if self._bg_thread is not None:
             prev = self._bg_thread
+            prev_worker = self._bg_worker
             self.cancel_active_bg()
-            if prev.isRunning():
-                prev.quit()
-                prev.wait()
-            try:
-                prev.finished.disconnect()
-            except RuntimeError:
-                pass
             self._bg_thread = None
             self._bg_worker = None
             self._bg_cancel_event = None
-            prev.deleteLater()
+            stop_vmf_io_thread(prev, prev_worker, disconnect_finished=True)
 
-        worker = VmfSceneIoWorker(snapshot)
-        thread = QThread(self._window)
-        worker.moveToThread(thread)
-        worker.succeeded.connect(self._on_bg_succeeded, Qt.ConnectionType.QueuedConnection)
-        worker.failed.connect(self._on_bg_failed, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-        thread.finished.connect(self._on_bg_finished, Qt.ConnectionType.QueuedConnection)
-        thread.started.connect(worker.run)
         self._bg_cancel_event = snapshot.cancel_event
+        self._window.statusBar().showMessage(status_message)
+        thread, worker = start_vmf_io_thread(
+            snapshot,
+            on_succeeded=self._on_bg_succeeded,
+            on_failed=self._on_bg_failed,
+            on_finished=self._on_bg_finished,
+        )
         self._bg_worker = worker
         self._bg_thread = thread
-        self._window.statusBar().showMessage(status_message)
-        thread.start()
 
     @Slot(object)
     def _on_bg_succeeded(self, outcome: VmfIoWorkerOutcome) -> None:
@@ -237,12 +236,11 @@ class VmfToolsPresenter(QObject):
     def _on_bg_finished(self) -> None:
         sender = self.sender()
         thread = sender if isinstance(sender, QThread) else self._bg_thread
-        if thread is self._bg_thread:
+        if thread is None or thread is self._bg_thread:
             self._bg_worker = None
             self._bg_thread = None
             self._bg_cancel_event = None
-        if thread is not None and isinstance(thread, QThread) and not thread.isRunning():
-            thread.deleteLater()
+        finalize_vmf_io_thread(thread)
 
     # ------------------------------------------------------------------ VMF 2a: Live Atmosphere
 

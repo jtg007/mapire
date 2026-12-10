@@ -707,6 +707,7 @@ def test_vmf6_offscreen_qt_end_to_end(tmp_path: Path) -> None:
     win = MainWindow(
         ProjectController(ProjectState(map_name="vmf6_gui", map_width_hu=8192.0, map_height_hu=8192.0)),
         settings=None,
+        game_dir=None,
     )
     try:
         win.open_vmf_scene(vmf_path, use_disk_cache=False)
@@ -814,5 +815,6 @@ def test_vmf6_offscreen_qt_end_to_end(tmp_path: Path) -> None:
         app.processEvents()
         assert be.reconciliation.sha256_matches is False
     finally:
+        win._vmf_presenter.shutdown()
         win.close()
         app.processEvents()

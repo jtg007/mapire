@@ -9,8 +9,12 @@ thread with zero references to ``EditorSession``, ``WorkspaceCoordinator``,
 from __future__ import annotations
 
 from dataclasses import dataclass
+import time
+from typing import Callable
 
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
+from PySide6.QtWidgets import QApplication
+import shiboken6
 
 from .vmf_empires_service import VmfMinimapConfigExportSnapshot
 from .vmf_optimization_service import (
@@ -101,8 +105,117 @@ class VmfSceneIoWorker(QObject):
             self.finished.emit()
 
 
+def start_vmf_io_thread(
+    snapshot: VmfIoSnapshot,
+    *,
+    on_succeeded: Callable[[VmfIoWorkerOutcome], None],
+    on_failed: Callable[[VmfIoWorkerFailure], None],
+    on_finished: Callable[[], None],
+) -> tuple[QThread, VmfSceneIoWorker]:
+    """Start one ``VmfSceneIoWorker`` on a parentless ``QThread`` with race-free Qt teardown.
+
+    Using ``QueuedConnection`` for ``thread.started -> worker.run`` guarantees ``worker.run()``
+    executes strictly inside ``QThread.exec()`` so ``worker.finished -> thread.quit`` can never
+    fire before the worker event loop begins.  Scheduling ``worker.deleteLater`` via
+    ``DirectConnection`` on ``worker.finished`` ensures ``~QObject`` runs on the worker's own
+    thread instead of cross-thread on the Qt main thread.
+    """
+
+    worker = VmfSceneIoWorker(snapshot)
+    thread = QThread()
+    worker.moveToThread(thread)
+    worker.succeeded.connect(on_succeeded, Qt.ConnectionType.QueuedConnection)
+    worker.failed.connect(on_failed, Qt.ConnectionType.QueuedConnection)
+    worker.finished.connect(worker.deleteLater, Qt.ConnectionType.DirectConnection)
+    worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+    thread.finished.connect(on_finished, Qt.ConnectionType.QueuedConnection)
+    thread.started.connect(worker.run, Qt.ConnectionType.QueuedConnection)
+    thread.start()
+    return thread, worker
+
+
+def cancel_vmf_io_worker(worker: VmfSceneIoWorker | None) -> None:
+    """Safely cancel a ``VmfSceneIoWorker`` even if its C++ QObject was already deleted."""
+
+    if worker is not None and shiboken6.isValid(worker):
+        worker.cancel()
+
+
+def stop_vmf_io_thread(
+    thread: QThread | None,
+    worker: VmfSceneIoWorker | None = None,
+    *,
+    disconnect_finished: bool = False,
+    delete_later: bool = True,
+) -> None:
+    """Cooperatively cancel, join, and optionally schedule deletion for a VMF background ``QThread``."""
+
+    cancel_vmf_io_worker(worker)
+    if thread is None or not isinstance(thread, QThread) or not shiboken6.isValid(thread):
+        return
+    if disconnect_finished:
+        try:
+            thread.finished.disconnect()
+        except (RuntimeError, TypeError):
+            pass
+    if thread.isRunning():
+        thread.quit()
+        thread.wait()
+    if delete_later:
+        thread.deleteLater()
+
+
+def finalize_vmf_io_thread(thread: QThread | None) -> None:
+    """Join an already-exiting ``QThread`` safely on the main thread before ``deleteLater()``."""
+
+    if thread is None or not isinstance(thread, QThread) or not shiboken6.isValid(thread):
+        return
+    if thread.isRunning():
+        thread.wait(5000)
+    thread.deleteLater()
+
+
+def drain_vmf_io_thread(
+    get_thread: Callable[[], QThread | None],
+    *,
+    on_idle: Callable[[], None] | None = None,
+    timeout_seconds: float = 30.0,
+) -> None:
+    """Deterministically wait for an active VMF ``QThread`` and flush its queued Qt signals."""
+
+    deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+    while True:
+        thread = get_thread()
+        if thread is None:
+            return
+        if isinstance(thread, QThread) and shiboken6.isValid(thread):
+            if thread.isRunning():
+                thread.wait(50)
+            QApplication.processEvents()
+            if get_thread() is None:
+                return
+            if not thread.isRunning():
+                # Drain any pending queued succeeded/failed/finished slots.
+                QApplication.processEvents()
+                QApplication.processEvents()
+                if get_thread() is thread and on_idle is not None:
+                    on_idle()
+                    return
+        else:
+            QApplication.processEvents()
+        if time.monotonic() >= deadline:
+            if on_idle is not None:
+                on_idle()
+            return
+
+
 __all__ = [
     "VmfIoWorkerFailure",
     "VmfIoWorkerOutcome",
     "VmfSceneIoWorker",
+    "cancel_vmf_io_worker",
+    "drain_vmf_io_thread",
+    "finalize_vmf_io_thread",
+    "start_vmf_io_thread",
+    "stop_vmf_io_thread",
 ]

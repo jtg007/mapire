@@ -31,7 +31,10 @@ from core.scene import ProceduralZone, has_displacement_alpha_deltas
 from .prop_picker_dialog import PropPickerDialog
 from .tools import EditorTool
 from .vmf_empires_presenter import VmfEmpiresPresenter
-from .vmf_io_worker import VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker
+from .vmf_io_worker import (
+    VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker,
+    cancel_vmf_io_worker, drain_vmf_io_thread, finalize_vmf_io_thread, start_vmf_io_thread, stop_vmf_io_thread,
+)
 from .vmf_optimization_presenter import VmfOptimizationPresenter
 from .vmf_tools_presenter import VmfToolsPresenter
 from .vmf_workflow_presenter import VmfWorkflowPresenter
@@ -252,15 +255,11 @@ class VmfOverlayViewPresenter(QObject):
         self._io_job_id += 1
         if self._io_cancel_event is not None:
             self._io_cancel_event.set()
-        if self._io_worker is not None:
-            self._io_worker.cancel()
+        cancel_vmf_io_worker(self._io_worker)
 
     def wait_for_io(self) -> None:
         """Deterministically drain any active VMF load/export worker without sleeping."""
-        while self._io_thread is not None:
-            if isinstance(self._io_thread, QThread):
-                self._io_thread.wait()
-            QApplication.processEvents()
+        drain_vmf_io_thread(lambda: self._io_thread, on_idle=self._on_io_finished)
 
     def shutdown(self) -> None:
         self._tools_presenter.shutdown()
@@ -268,9 +267,9 @@ class VmfOverlayViewPresenter(QObject):
         self._opt_presenter.shutdown()
         self._workflow_presenter.shutdown()
         self.cancel_active_io()
-        if self._io_thread is not None and isinstance(self._io_thread, QThread) and self._io_thread.isRunning():
-            self._io_thread.quit()
-            self._io_thread.wait()
+        thread, worker = self._io_thread, self._io_worker
+        self._io_thread = self._io_worker = self._io_cancel_event = self._io_busy_kind = None
+        stop_vmf_io_thread(thread, worker, disconnect_finished=True, delete_later=False)
 
     def _start_io_worker(
         self,
@@ -279,22 +278,18 @@ class VmfOverlayViewPresenter(QObject):
         busy_kind: str,
         status_message: str,
     ) -> None:
-        worker = VmfSceneIoWorker(snapshot)
-        thread = QThread(self._window)
-        worker.moveToThread(thread)
-        worker.succeeded.connect(self._on_io_succeeded, Qt.ConnectionType.QueuedConnection)
-        worker.failed.connect(self._on_io_failed, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-        thread.finished.connect(self._on_io_finished, Qt.ConnectionType.QueuedConnection)
-        thread.started.connect(worker.run)
         self._io_busy_kind = busy_kind
         self._io_cancel_event = snapshot.cancel_event
-        self._io_worker = worker
-        self._io_thread = thread
+        thread, worker = start_vmf_io_thread(
+            snapshot,
+            on_succeeded=self._on_io_succeeded,
+            on_failed=self._on_io_failed,
+            on_finished=self._on_io_finished,
+        )
+        self._io_worker, self._io_thread = worker, thread
         self._inspector.setEnabled(False)
         self._window.statusBar().showMessage(status_message)
         self._refresh_window()
-        thread.start()
 
     def open_vmf_scene(self, vmf_path: str | Path, *, use_disk_cache: bool = True) -> bool:
         if self._is_closing() or self.io_running or self._workspace.session.compile_state.running:
@@ -426,13 +421,14 @@ class VmfOverlayViewPresenter(QObject):
 
     @Slot()
     def _on_io_finished(self) -> None:
-        thread = self._io_thread
-        self._io_worker = None
-        self._io_thread = None
-        self._io_cancel_event = None
-        self._io_busy_kind = None
-        if thread is not None and isinstance(thread, QThread):
-            thread.deleteLater()
+        sender = self.sender()
+        thread = sender if isinstance(sender, QThread) else self._io_thread
+        if thread is None or thread is self._io_thread:
+            self._io_worker = None
+            self._io_thread = None
+            self._io_cancel_event = None
+            self._io_busy_kind = None
+        finalize_vmf_io_thread(thread)
         if not self._is_closing():
             self._inspector.setEnabled(self._workspace.session.is_vmf_overlay_mode)
             self._refresh_window()

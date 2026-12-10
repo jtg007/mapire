@@ -12,8 +12,10 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
+import weakref
 
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer
+import shiboken6
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QApplication,
@@ -152,6 +154,8 @@ class MainWindow(QMainWindow):
         self._building_visualizer_state = BuildingVisualizerState()
         self._artillery_range_state = ArtilleryRangeState()
         self._closing = False
+        self._workers_shut_down = False
+        self._destroyed_handler: Callable[..., None] | None = None
 
         self._actions: dict[str, QAction] = build_main_window_actions(self)
         self._build_ui()
@@ -477,9 +481,14 @@ class MainWindow(QMainWindow):
         if application is not None:
             application.aboutToQuit.connect(self._shutdown_background_workers)
 
-        def _on_window_destroyed(*_args: object, win: MainWindow = self) -> None:
-            win._shutdown_background_workers()
+        win_ref = weakref.ref(self)
 
+        def _on_window_destroyed(*_args: object) -> None:
+            win = win_ref()
+            if win is not None:
+                win._shutdown_background_workers()
+
+        self._destroyed_handler = _on_window_destroyed
         self.destroyed.connect(_on_window_destroyed, Qt.ConnectionType.DirectConnection)
 
         self.map_editor.set_embedded_palette_visible(False)
@@ -1400,16 +1409,34 @@ class MainWindow(QMainWindow):
         return answer == QMessageBox.StandardButton.Discard
 
     def _shutdown_background_workers(self) -> None:
+        if self._workers_shut_down:
+            return
+        self._workers_shut_down = True
         self._closing = True
-        self._map_config_timer.stop()
+        application = QApplication.instance()
+        if application is not None:
+            try:
+                application.aboutToQuit.disconnect(self._shutdown_background_workers)
+            except (RuntimeError, TypeError):
+                pass
+        if self._destroyed_handler is not None and shiboken6.isValid(self):
+            try:
+                self.destroyed.disconnect(self._destroyed_handler)
+            except (RuntimeError, TypeError):
+                pass
+            self._destroyed_handler = None
+        if shiboken6.isValid(self._map_config_timer):
+            self._map_config_timer.stop()
         self._terrain_bridge.shutdown()
         self._vmf_presenter.shutdown()
         self._export_presenter.shutdown()
         self._appearance_bridge.shutdown()
         self._post_sculpt_bridge.shutdown()
         self._rush_bridge.shutdown()
-        self.skybox_panel.wait_for_shutdown()
-        self.textures_panel.wait_for_shutdown()
+        if shiboken6.isValid(self.skybox_panel):
+            self.skybox_panel.wait_for_shutdown()
+        if shiboken6.isValid(self.textures_panel):
+            self.textures_panel.wait_for_shutdown()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if self._confirm_discard_if_dirty():

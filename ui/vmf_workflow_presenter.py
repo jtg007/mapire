@@ -25,7 +25,16 @@ from core.scene import (
 )
 
 from .tools import EditorTool
-from .vmf_io_worker import VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker
+from .vmf_io_worker import (
+    VmfIoWorkerFailure,
+    VmfIoWorkerOutcome,
+    VmfSceneIoWorker,
+    cancel_vmf_io_worker,
+    drain_vmf_io_thread,
+    finalize_vmf_io_thread,
+    start_vmf_io_thread,
+    stop_vmf_io_thread,
+)
 from .vmf_rebase_dialog import VmfRebaseDialog
 from .vmf_sanitizer_dialog import VmfSanitizerDialog
 from .vmf_structures_dialog import VmfStructuresDialog
@@ -100,14 +109,10 @@ class VmfWorkflowPresenter(QObject):
         self._job_id += 1
         if self._cancel_event is not None:
             self._cancel_event.set()
-        if self._worker is not None:
-            self._worker.cancel()
+        cancel_vmf_io_worker(self._worker)
 
     def wait_for_bg(self) -> None:
-        while self._thread is not None:
-            if isinstance(self._thread, QThread):
-                self._thread.wait()
-            QApplication.processEvents()
+        drain_vmf_io_thread(lambda: self._thread, on_idle=self._on_bg_finished)
 
     def shutdown(self) -> None:
         self.cancel_active_bg()
@@ -117,9 +122,12 @@ class VmfWorkflowPresenter(QObject):
         self._structures_dialog = None
         self._sanitizer_dialog = None
         self._rebase_dialog = None
-        if self._thread is not None and isinstance(self._thread, QThread) and self._thread.isRunning():
-            self._thread.quit()
-            self._thread.wait()
+        thread = self._thread
+        worker = self._worker
+        self._thread = None
+        self._worker = None
+        self._cancel_event = None
+        stop_vmf_io_thread(thread, worker, disconnect_finished=True)
 
     def connect_signals(self) -> None:
         p = self._inspector
@@ -462,32 +470,23 @@ class VmfWorkflowPresenter(QObject):
     ) -> None:
         if self._thread is not None:
             prev = self._thread
+            prev_worker = self._worker
             self.cancel_active_bg()
-            if prev.isRunning():
-                prev.quit()
-                prev.wait()
-            try:
-                prev.finished.disconnect()
-            except RuntimeError:
-                pass
             self._thread = None
             self._worker = None
             self._cancel_event = None
-            prev.deleteLater()
+            stop_vmf_io_thread(prev, prev_worker, disconnect_finished=True)
 
-        worker = VmfSceneIoWorker(snapshot)
-        thread = QThread(self._window)
-        worker.moveToThread(thread)
-        worker.succeeded.connect(self._on_bg_succeeded, Qt.ConnectionType.QueuedConnection)
-        worker.failed.connect(self._on_bg_failed, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-        thread.finished.connect(self._on_bg_finished, Qt.ConnectionType.QueuedConnection)
-        thread.started.connect(worker.run)
         self._cancel_event = snapshot.cancel_event
+        self._window.statusBar().showMessage(status_message)
+        thread, worker = start_vmf_io_thread(
+            snapshot,
+            on_succeeded=self._on_bg_succeeded,
+            on_failed=self._on_bg_failed,
+            on_finished=self._on_bg_finished,
+        )
         self._worker = worker
         self._thread = thread
-        self._window.statusBar().showMessage(status_message)
-        thread.start()
 
     @Slot(object)
     def _on_bg_succeeded(self, outcome: VmfIoWorkerOutcome) -> None:
@@ -536,12 +535,11 @@ class VmfWorkflowPresenter(QObject):
     def _on_bg_finished(self) -> None:
         sender = self.sender()
         thread = sender if isinstance(sender, QThread) else self._thread
-        if thread is self._thread:
+        if thread is None or thread is self._thread:
             self._worker = None
             self._thread = None
             self._cancel_event = None
-        if thread is not None and isinstance(thread, QThread) and not thread.isRunning():
-            thread.deleteLater()
+        finalize_vmf_io_thread(thread)
 
 
 __all__ = ["VmfWorkflowPresenter"]

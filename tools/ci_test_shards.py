@@ -43,6 +43,12 @@ _HEAVY_SUITE_BONUS_WEIGHT: dict[str, int] = {
     "tests/test_skybox_3d.py": 75_000,
     "tests/test_map_tools_and_3d.py": 75_000,
     "tests/test_vmf_2d_view.py": 75_000,
+    "tests/test_vmf_visgroups_sanitizer_and_rebase.py": 115_000,
+    "tests/test_vmf_atmosphere_audit_and_leaks.py": 100_000,
+    "tests/test_vmf_empires_gameplay_and_io.py": 95_000,
+    "tests/test_vmf_material_swap_and_vis.py": 95_000,
+    "tests/test_vmf_entity_outliner_and_batch.py": 85_000,
+    "tests/test_vmf_sculpt_reground_and_edit.py": 85_000,
 }
 
 
@@ -62,7 +68,8 @@ def discover_test_files(root: Path = PROJECT_ROOT) -> tuple[str, ...]:
 
 
 def _suite_weight(root: Path, rel_path: str) -> int:
-    size = (Path(root) / rel_path).stat().st_size
+    # Normalize CRLF -> LF so Windows and Linux runners produce identical balanced shards.
+    size = len((Path(root) / rel_path).read_bytes().replace(b"\r\n", b"\n"))
     return int(size) + int(_HEAVY_SUITE_BONUS_WEIGHT.get(rel_path, 0))
 
 

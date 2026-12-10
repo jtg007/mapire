@@ -22,7 +22,16 @@ from core.scene import (
 )
 
 from .vmf_empires_service import IoOverlayScope, VmfMinimapConfigExportSnapshot
-from .vmf_io_worker import VmfIoWorkerFailure, VmfIoWorkerOutcome, VmfSceneIoWorker
+from .vmf_io_worker import (
+    VmfIoWorkerFailure,
+    VmfIoWorkerOutcome,
+    VmfSceneIoWorker,
+    cancel_vmf_io_worker,
+    drain_vmf_io_thread,
+    finalize_vmf_io_thread,
+    start_vmf_io_thread,
+    stop_vmf_io_thread,
+)
 from .workspace_coordinator import WorkspaceCoordinator
 
 if TYPE_CHECKING:
@@ -76,20 +85,19 @@ class VmfEmpiresPresenter(QObject):
         self._job_id += 1
         if self._cancel_event is not None:
             self._cancel_event.set()
-        if self._worker is not None:
-            self._worker.cancel()
+        cancel_vmf_io_worker(self._worker)
 
     def wait_for_bg(self) -> None:
-        while self._thread is not None:
-            if isinstance(self._thread, QThread):
-                self._thread.wait()
-            QApplication.processEvents()
+        drain_vmf_io_thread(lambda: self._thread, on_idle=self._on_bg_finished)
 
     def shutdown(self) -> None:
         self.cancel_active_bg()
-        if self._thread is not None and isinstance(self._thread, QThread) and self._thread.isRunning():
-            self._thread.quit()
-            self._thread.wait()
+        thread = self._thread
+        worker = self._worker
+        self._thread = None
+        self._worker = None
+        self._cancel_event = None
+        stop_vmf_io_thread(thread, worker, disconnect_finished=True)
 
     def connect_signals(self) -> None:
         ep = self._inspector.empires_panel
@@ -190,18 +198,12 @@ class VmfEmpiresPresenter(QObject):
             return False
         if self._thread is not None:
             prev = self._thread
+            prev_worker = self._worker
             self.cancel_active_bg()
-            if prev.isRunning():
-                prev.quit()
-                prev.wait()
-            try:
-                prev.finished.disconnect()
-            except RuntimeError:
-                pass
             self._thread = None
             self._worker = None
             self._cancel_event = None
-            prev.deleteLater()
+            stop_vmf_io_thread(prev, prev_worker, disconnect_finished=True)
 
         self._job_id += 1
         snap = self._empires.capture_minimap_config_export_snapshot(
@@ -210,21 +212,17 @@ class VmfEmpiresPresenter(QObject):
             also_deploy_to_game_dir=also_deploy,
             cancel_event=Event(),
         )
-        worker = VmfSceneIoWorker(snap)
-        thread = QThread(self._window)
-        worker.moveToThread(thread)
-        worker.succeeded.connect(self._on_bg_succeeded, Qt.ConnectionType.QueuedConnection)
-        worker.failed.connect(self._on_bg_failed, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
-        thread.finished.connect(self._on_bg_finished, Qt.ConnectionType.QueuedConnection)
-        thread.started.connect(worker.run)
-
         self._cancel_event = snap.cancel_event
-        self._worker = worker
-        self._thread = thread
         self._inspector.empires_panel.set_export_busy(True, "Exporting minimap (.vtf/.txt) & map config (.cfg)…")
         self._window.statusBar().showMessage("Exporting Empires minimap & map config off-main-thread…")
-        thread.start()
+        thread, worker = start_vmf_io_thread(
+            snap,
+            on_succeeded=self._on_bg_succeeded,
+            on_failed=self._on_bg_failed,
+            on_finished=self._on_bg_finished,
+        )
+        self._worker = worker
+        self._thread = thread
         return True
 
     @Slot(object)
@@ -250,12 +248,11 @@ class VmfEmpiresPresenter(QObject):
     def _on_bg_finished(self) -> None:
         sender = self.sender()
         thread = sender if isinstance(sender, QThread) else self._thread
-        if thread is self._thread:
+        if thread is None or thread is self._thread:
             self._worker = None
             self._thread = None
             self._cancel_event = None
-        if thread is not None and isinstance(thread, QThread) and not thread.isRunning():
-            thread.deleteLater()
+        finalize_vmf_io_thread(thread)
 
     # ------------------------------------------------------------------ 4c: Entity I/O Slots
 
