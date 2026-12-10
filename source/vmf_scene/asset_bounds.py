@@ -123,12 +123,19 @@ def _default_cache_path() -> Path:
     return user_cache_dir("mapire") / "mdl_bounds_cache_v1.json"
 
 
+def _strip_decompile_suffix(stem: str) -> str:
+    for suffix in ("_decompiled", "_d"):
+        if stem.endswith(suffix) and len(stem) > len(suffix):
+            return stem[: -len(suffix)]
+    return stem
+
+
 def _discover_map_asset_dirs(vmf_path: Path | None) -> list[Path]:
     if vmf_path is None:
         return []
     parent = vmf_path.parent
     stem = vmf_path.stem
-    base_stem = stem[:-2] if stem.endswith("_d") else stem
+    base_stem = _strip_decompile_suffix(stem)
     candidates = [
         parent / f"{stem}_assets",
         parent / f"{base_stem}_assets",
@@ -138,7 +145,11 @@ def _discover_map_asset_dirs(vmf_path: Path | None) -> list[Path]:
     ]
     dirs: list[Path] = []
     for cand in candidates:
-        if cand.is_dir() and (cand / "models").is_dir() and cand not in dirs:
+        if (
+            cand.is_dir()
+            and ((cand / "models").is_dir() or (cand / "materials").is_dir())
+            and cand not in dirs
+        ):
             dirs.append(cand)
     return dirs
 
@@ -147,7 +158,7 @@ def _discover_companion_bsp(vmf_path: Path | None, game_dir: Path | None) -> Pat
     if vmf_path is None:
         return None
     stem = vmf_path.stem
-    base_stem = stem[:-2] if stem.endswith("_d") else stem
+    base_stem = _strip_decompile_suffix(stem)
     candidates = [
         vmf_path.with_suffix(".bsp"),
         vmf_path.parent / f"{base_stem}.bsp",

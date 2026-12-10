@@ -847,8 +847,16 @@ class ExportAndCompileService:
             launcher=resolution.launcher,
             working_directory=staging_dir,
         )
+        from .vmf_scene.asset_bounds import _discover_map_asset_dirs
+
+        pak_search_roots = (staging_dir, *tuple(_discover_map_asset_dirs(Path(request.source_vmf_path))))
         pak_request = (
-            PakRequest(vbsp_request.output_bsp_path, request.game_dir, search_roots=(staging_dir,), map_name=clean_map_name)
+            PakRequest(
+                vbsp_request.output_bsp_path,
+                request.game_dir,
+                search_roots=pak_search_roots,
+                map_name=clean_map_name,
+            )
             if lighting_request is not None
             else None
         )

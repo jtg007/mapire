@@ -15,19 +15,13 @@ from typing import TYPE_CHECKING, Any, Callable
 from PySide6.QtCore import QObject, Qt, QThread, Slot
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
-    QApplication,
-    QFileDialog,
-    QFrame,
-    QMainWindow,
-    QMessageBox,
-    QScrollArea,
-    QStackedWidget,
-    QTabWidget,
-    QWidget,
+    QApplication, QFileDialog, QFrame, QMainWindow, QMessageBox,
+    QScrollArea, QStackedWidget, QTabWidget, QWidget,
 )
 
 from core.scene import ProceduralZone, has_displacement_alpha_deltas
 
+from .bsp_import_dialog import prompt_bsp_import_dialog, prompt_open_source_map_path
 from .prop_picker_dialog import PropPickerDialog
 from .tools import EditorTool
 from .vmf_empires_presenter import VmfEmpiresPresenter
@@ -38,12 +32,9 @@ from .vmf_io_worker import (
 from .vmf_optimization_presenter import VmfOptimizationPresenter
 from .vmf_tools_presenter import VmfToolsPresenter
 from .vmf_workflow_presenter import VmfWorkflowPresenter
+from .vmf_workflow_service import BspSceneImportSnapshot
 from .workspace_coordinator import WorkspaceCoordinator
-from .workspace_io_snapshots import (
-    VmfSceneExportSnapshot,
-    VmfSceneLoadSnapshot,
-    WorkspaceAsyncIoGateway,
-)
+from .workspace_io_snapshots import VmfSceneExportSnapshot, VmfSceneLoadSnapshot, WorkspaceAsyncIoGateway
 
 if TYPE_CHECKING:
     from .map_editor import MapEditor
@@ -273,7 +264,7 @@ class VmfOverlayViewPresenter(QObject):
 
     def _start_io_worker(
         self,
-        snapshot: VmfSceneLoadSnapshot | VmfSceneExportSnapshot,
+        snapshot: VmfSceneLoadSnapshot | BspSceneImportSnapshot | VmfSceneExportSnapshot,
         *,
         busy_kind: str,
         status_message: str,
@@ -291,46 +282,64 @@ class VmfOverlayViewPresenter(QObject):
         self._window.statusBar().showMessage(status_message)
         self._refresh_window()
 
-    def open_vmf_scene(self, vmf_path: str | Path, *, use_disk_cache: bool = True) -> bool:
+    def _prepare_load_io(self) -> bool:
         if self._is_closing() or self.io_running or self._workspace.session.compile_state.running:
             return False
         self._cancel_appearance()
         self._cancel_terrain_generation()
         self._io_job_id += 1
+        return True
+
+    def open_vmf_scene(self, vmf_path: str | Path, *, use_disk_cache: bool = True) -> bool:
         target = Path(vmf_path)
-        snapshot = WorkspaceAsyncIoGateway.capture_vmf_load(
-            self._workspace,
-            target,
-            job_id=self._io_job_id,
-            use_disk_cache=use_disk_cache,
-            cancel_event=Event(),
+        if target.suffix.lower() == ".bsp":
+            return self.import_bsp_scene(target, use_disk_cache=use_disk_cache)
+        if not self._prepare_load_io():
+            return False
+        snap = WorkspaceAsyncIoGateway.capture_vmf_load(
+            self._workspace, target, job_id=self._io_job_id, use_disk_cache=use_disk_cache, cancel_event=Event(),
         )
-        self._start_io_worker(
-            snapshot,
-            busy_kind="load",
-            status_message=f"Loading VMF scene '{target.name}'…",
+        self._start_io_worker(snap, busy_kind="load", status_message=f"Loading VMF scene '{target.name}'…")
+        return True
+
+    def import_bsp_scene(
+        self, bsp_path: str | Path, *, output_vmf_path: str | Path | None = None, use_disk_cache: bool = True, **opts: Any,
+    ) -> bool:
+        if not self._prepare_load_io():
+            return False
+        target = Path(bsp_path)
+        snap = self._workspace.vmf_editing.workflow.capture_bsp_import(
+            target, job_id=self._io_job_id, output_vmf_path=output_vmf_path,
+            use_disk_cache=use_disk_cache, cancel_event=Event(), **opts,
         )
+        self._start_io_worker(snap, busy_kind="load", status_message=f"Decompiling & loading BSP '{target.name}'…")
         return True
 
     def open_vmf_scene_dialog(self) -> None:
         if self.io_running or self._workspace.session.compile_state.running:
             return
-        proj_dir = self._workspace.session.project_dir
-        start_dir = str(proj_dir) if proj_dir is not None and proj_dir.is_dir() else ""
-        selected, _ = QFileDialog.getOpenFileName(
-            self._window,
-            "Open Source VMF Scene (Non-Destructive Overlay)",
-            start_dir,
-            "Valve Map Files (*.vmf);;All Files (*)",
-        )
-        if not selected:
+        selected = prompt_open_source_map_path(self._window, project_dir=self._workspace.session.project_dir)
+        if selected is None:
             return
-        self.open_vmf_scene(selected)
+        if selected.suffix.lower() == ".bsp":
+            self.import_bsp_scene_dialog(selected)
+        else:
+            self.open_vmf_scene(selected)
+
+    def import_bsp_scene_dialog(self, initial_bsp_path: Path | None = None) -> None:
+        if self.io_running or self._workspace.session.compile_state.running:
+            return
+        sel = prompt_bsp_import_dialog(
+            self._window, suggest_output_vmf=self._workspace.vmf_editing.workflow.suggest_bsp_output_vmf_path,
+            initial_bsp_path=initial_bsp_path, game_dir=self._workspace.session.game_dir,
+            project_dir=self._workspace.session.project_dir,
+        )
+        if sel is not None:
+            self.import_bsp_scene(sel.bsp_path, **sel.to_import_kwargs())
 
     def export_vmf_scene(self, output_path: str | Path) -> bool:
         if (
-            self._is_closing()
-            or self.io_running
+            self._is_closing() or self.io_running
             or self._workspace.session.compile_state.running
             or not self._workspace.session.is_vmf_overlay_mode
         ):
@@ -338,16 +347,9 @@ class VmfOverlayViewPresenter(QObject):
         self._io_job_id += 1
         target = Path(output_path)
         snapshot = WorkspaceAsyncIoGateway.capture_vmf_export(
-            self._workspace,
-            target,
-            job_id=self._io_job_id,
-            cancel_event=Event(),
+            self._workspace, target, job_id=self._io_job_id, cancel_event=Event(),
         )
-        self._start_io_worker(
-            snapshot,
-            busy_kind="export",
-            status_message=f"Exporting VMF scene to {target.name}…",
-        )
+        self._start_io_worker(snapshot, busy_kind="export", status_message=f"Exporting VMF scene to {target.name}…")
         return True
 
     def export_vmf_scene_dialog(self) -> None:
@@ -370,7 +372,7 @@ class VmfOverlayViewPresenter(QObject):
     def _on_io_succeeded(self, outcome: VmfIoWorkerOutcome) -> None:
         if self._is_closing() or outcome.snapshot.job_id != self._io_job_id:
             return
-        if isinstance(outcome.snapshot, VmfSceneLoadSnapshot):
+        if isinstance(outcome.snapshot, (VmfSceneLoadSnapshot, BspSceneImportSnapshot)):
             loaded: Any = outcome.result
             if not WorkspaceAsyncIoGateway.commit_vmf_load(self._workspace, outcome.snapshot, loaded):
                 return
@@ -414,8 +416,9 @@ class VmfOverlayViewPresenter(QObject):
     def _on_io_failed(self, failure: VmfIoWorkerFailure) -> None:
         if self._is_closing() or failure.snapshot.job_id != self._io_job_id:
             return
+        is_bsp = isinstance(failure.snapshot, BspSceneImportSnapshot)
         is_load = isinstance(failure.snapshot, VmfSceneLoadSnapshot)
-        title = "Failed to load VMF scene" if is_load else "VMF export failed"
+        title = "Failed to import BSP scene" if is_bsp else ("Failed to load VMF scene" if is_load else "VMF export failed")
         self._window.statusBar().showMessage(f"{title}: {failure.message}")
         QMessageBox.critical(self._window, title, failure.message)
 

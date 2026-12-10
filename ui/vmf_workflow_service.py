@@ -12,6 +12,7 @@ from pathlib import Path
 from threading import Event
 from typing import Iterable, Literal, Mapping, Sequence
 
+from core.app_paths import user_cache_dir
 from core.scene import (
     VmfBaseVisgroupIndex,
     VmfBrushStructure,
@@ -37,13 +38,29 @@ from core.scene import (
     upsert_vmf_structure,
 )
 from source.vmf_scene_io_service import (
+    BspSceneImportRequest,
     VmfInstanceInspectRequest,
     VmfSanitizerDryRunRequest,
     VmfSceneIoService,
+    VmfSceneLoadResult,
 )
 
 from .editor_session import EditorSession
 from .scene_controller import SceneController
+
+
+@dataclass(frozen=True)
+class BspSceneImportSnapshot:
+    """Immutable worker snapshot for off-main-thread BSP → VMF decompile + non-destructive load."""
+
+    job_id: int
+    request: BspSceneImportRequest
+    service: VmfSceneIoService
+    expected_revision_token: tuple[object, ...]
+    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
+
+    def execute(self) -> VmfSceneLoadResult:
+        return self.service.import_bsp_scene(self.request)
 
 
 @dataclass(frozen=True)
@@ -546,8 +563,75 @@ class VmfWorkflowService:
             self.scene_controller.notify_vmf_overlay_mutated()
         return result
 
+    # ------------------------------------------------------------------ BSP → VMF Non-Destructive Import
+
+    def suggest_bsp_output_vmf_path(self, bsp_path: str | Path) -> Path:
+        """Choose a safe, deterministic default output ``.vmf`` path for importing *bsp_path*."""
+        src = Path(bsp_path)
+        proj_dir = self._session.project_dir
+        if proj_dir is not None and proj_dir.is_dir():
+            return proj_dir / f"{src.stem}_decompiled.vmf"
+        game_dir = self._session.game_dir
+        if game_dir is not None:
+            try:
+                src.resolve().relative_to(game_dir.resolve())
+                return user_cache_dir("mapire") / "bsp_imports" / src.stem / f"{src.stem}_decompiled.vmf"
+            except (OSError, ValueError):
+                pass
+        return src.parent / f"{src.stem}_decompiled.vmf"
+
+    def capture_bsp_import(
+        self,
+        bsp_path: str | Path,
+        *,
+        job_id: int,
+        output_vmf_path: str | Path | None = None,
+        use_disk_cache: bool = True,
+        fix_cubemap_textures: bool = True,
+        restore_tool_materials: bool = True,
+        separate_func_detail: bool = True,
+        merge_touching_func_detail: bool = True,
+        include_displacements: bool = True,
+        include_static_props: bool = True,
+        include_overlays: bool = True,
+        include_cubemaps: bool = True,
+        include_areaportals_and_occluders: bool = True,
+        extract_pakfile_assets: bool = False,
+        cancel_event: Event | None = None,
+    ) -> BspSceneImportSnapshot:
+        """Capture an immutable off-main-thread BSP import snapshot for ``VmfSceneIoWorker``."""
+        src = Path(bsp_path)
+        target_vmf = Path(output_vmf_path) if output_vmf_path is not None else self.suggest_bsp_output_vmf_path(src)
+        req = BspSceneImportRequest(
+            bsp_path=src,
+            output_vmf_path=target_vmf,
+            game_dir=self._session.game_dir,
+            use_disk_cache=use_disk_cache,
+            load_sidecar=True,
+            build_preview_package=True,
+            max_preview_texture_px=512,
+            fix_cubemap_textures=fix_cubemap_textures,
+            restore_tool_materials=restore_tool_materials,
+            separate_func_detail=separate_func_detail,
+            merge_touching_func_detail=merge_touching_func_detail,
+            include_displacements=include_displacements,
+            include_static_props=include_static_props,
+            include_overlays=include_overlays,
+            include_cubemaps=include_cubemaps,
+            include_areaportals_and_occluders=include_areaportals_and_occluders,
+            extract_pakfile_assets=extract_pakfile_assets,
+        )
+        return BspSceneImportSnapshot(
+            job_id=int(job_id),
+            request=req,
+            service=self._vmf_io,
+            expected_revision_token=self._session.active_revision_token,
+            cancel_event=cancel_event if cancel_event is not None else Event(),
+        )
+
 
 __all__ = [
+    "BspSceneImportSnapshot",
     "VmfInstanceInspectSnapshot",
     "VmfSanitizerDryRunSnapshot",
     "VmfWorkflowService",

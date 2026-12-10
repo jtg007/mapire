@@ -21,6 +21,7 @@ from core.scene import (
     OverlayReconciliation,
     PlaceableCatalogEntry,
     SceneObject,
+    SceneWarning,
     VmfAuditReport,
     VmfAutoCubemapPlan,
     VmfLeakPointfile,
@@ -121,6 +122,40 @@ class VmfSceneLoadRequest:
             object.__setattr__(self, "fgd_path", Path(self.fgd_path))
         if self.bsp_path is not None:
             object.__setattr__(self, "bsp_path", Path(self.bsp_path))
+        object.__setattr__(self, "max_preview_texture_px", max(32, int(self.max_preview_texture_px)))
+
+
+@dataclass(frozen=True)
+class BspSceneImportRequest:
+    """Immutable request to decompile a Source ``.bsp`` into a ``.vmf`` and open it non-destructively."""
+
+    bsp_path: Path
+    output_vmf_path: Path | None = None
+    game_dir: Path | None = None
+    fgd_path: Path | None = None
+    use_disk_cache: bool = True
+    load_sidecar: bool = True
+    build_preview_package: bool = True
+    max_preview_texture_px: int = 512
+    fix_cubemap_textures: bool = True
+    restore_tool_materials: bool = True
+    separate_func_detail: bool = True
+    merge_touching_func_detail: bool = True
+    include_displacements: bool = True
+    include_static_props: bool = True
+    include_overlays: bool = True
+    include_cubemaps: bool = True
+    include_areaportals_and_occluders: bool = True
+    extract_pakfile_assets: bool = False
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "bsp_path", Path(self.bsp_path))
+        if self.output_vmf_path is not None:
+            object.__setattr__(self, "output_vmf_path", Path(self.output_vmf_path))
+        if self.game_dir is not None:
+            object.__setattr__(self, "game_dir", Path(self.game_dir))
+        if self.fgd_path is not None:
+            object.__setattr__(self, "fgd_path", Path(self.fgd_path))
         object.__setattr__(self, "max_preview_texture_px", max(32, int(self.max_preview_texture_px)))
 
 
@@ -479,6 +514,18 @@ class VmfSceneIoService:
     def load_scene(self, request: VmfSceneLoadRequest) -> VmfSceneLoadResult:
         """Load a read-only VMF via ``srctools``, analyze it, and optionally build preview assets."""
 
+        if request.vmf_path.suffix.lower() == ".bsp":
+            return self.import_bsp_scene(
+                BspSceneImportRequest(
+                    bsp_path=request.vmf_path,
+                    game_dir=request.game_dir,
+                    fgd_path=request.fgd_path,
+                    use_disk_cache=request.use_disk_cache,
+                    load_sidecar=request.load_sidecar,
+                    build_preview_package=request.build_preview_package,
+                    max_preview_texture_px=request.max_preview_texture_px,
+                )
+            )
         vmf_scene = _import_vmf_scene_module()
         backend = vmf_scene.load_vmf_scene(
             request.vmf_path,
@@ -526,6 +573,70 @@ class VmfSceneIoService:
             status_message=status,
             entity_catalog=entity_catalog,
         )
+
+    def default_decompiled_vmf_path(
+        self,
+        bsp_path: str | Path,
+        *,
+        target_dir: str | Path | None = None,
+    ) -> Path:
+        """Return the canonical ``<map>_decompiled.vmf`` path for *bsp_path*."""
+
+        vmf_scene = _import_vmf_scene_module()
+        return vmf_scene.default_decompiled_vmf_path(bsp_path, target_dir=target_dir)
+
+    def import_bsp_scene(self, request: BspSceneImportRequest) -> VmfSceneLoadResult:
+        """Decompile a Source ``.bsp`` into a ``.vmf`` and open it as a standard non-destructive VMF scene."""
+
+        vmf_scene = _import_vmf_scene_module()
+        opts = vmf_scene.BspDecompileOptions(
+            fix_cubemap_textures=request.fix_cubemap_textures,
+            restore_tool_materials=request.restore_tool_materials,
+            separate_func_detail=request.separate_func_detail,
+            merge_touching_func_detail=request.merge_touching_func_detail,
+            include_displacements=request.include_displacements,
+            include_static_props=request.include_static_props,
+            include_overlays=request.include_overlays,
+            include_cubemaps=request.include_cubemaps,
+            include_areaportals_and_occluders=request.include_areaportals_and_occluders,
+            extract_pakfile_assets=request.extract_pakfile_assets,
+        )
+        decompiled = vmf_scene.decompile_bsp_to_vmf(
+            request.bsp_path,
+            output_vmf_path=request.output_vmf_path,
+            options=opts,
+        )
+        loaded = self.load_scene(
+            VmfSceneLoadRequest(
+                vmf_path=decompiled.output_vmf_path,
+                game_dir=request.game_dir,
+                fgd_path=request.fgd_path,
+                bsp_path=decompiled.source_bsp_path,
+                use_disk_cache=request.use_disk_cache,
+                load_sidecar=request.load_sidecar,
+                build_preview_package=request.build_preview_package,
+                max_preview_texture_px=request.max_preview_texture_px,
+            )
+        )
+        if decompiled.warnings:
+            extra_warnings = tuple(
+                SceneWarning(code="BSP_DECOMPILE_NOTICE", message=msg, severity="info")
+                for msg in decompiled.warnings
+            )
+            loaded.backend._base = replace(
+                loaded.backend.base_data,
+                warnings=(*loaded.backend.base_data.warnings, *extra_warnings),
+            )
+        st = decompiled.stats
+        total_brushes = st.world_brushes + st.detail_brushes + st.entity_brushes
+        status = (
+            f"Imported BSP '{decompiled.source_bsp_path.name}' → '{decompiled.output_vmf_path.name}' "
+            f"({total_brushes:,} brushes, {st.displacements:,} disps, {st.static_props:,} props · "
+            f"{loaded.backend.base_data.stats.triangles:,} tris, {st.elapsed_ms:.0f} ms)"
+        )
+        if loaded.preview_error is not None:
+            status += f" — Warning: VMF preview assets unavailable ({loaded.preview_error})"
+        return replace(loaded, status_message=status)
 
     def default_sidecar_path(self, source_vmf_path: str | Path) -> Path:
         """Return the canonical ``<map>.mapire.json`` sidecar path for *source_vmf_path*."""
@@ -788,6 +899,7 @@ class VmfSceneIoService:
 
 
 __all__ = [
+    "BspSceneImportRequest",
     "VmfAutoCubemapPlanRequest",
     "VmfInstanceInspectRequest",
     "VmfLeakLoadRequest",

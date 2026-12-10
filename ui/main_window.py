@@ -1014,6 +1014,7 @@ class MainWindow(QMainWindow):
         self._actions["batch_textures"].setEnabled(act.procedural_active)
         self._actions["fix_symmetry"].setEnabled(act.procedural_active)
         self._actions["open_vmf_scene"].setEnabled(not io_running and not session.compile_state.running)
+        self._actions["import_bsp_scene"].setEnabled(not io_running and not session.compile_state.running)
         self._actions["export_vmf_scene"].setEnabled(act.can_export_vmf_scene)
         self._actions["close_vmf_scene"].setEnabled(act.vmf_overlay_active and not io_running)
         self._actions["export_minimap"].setEnabled(act.can_export_minimap)
@@ -1040,8 +1041,23 @@ class MainWindow(QMainWindow):
     def open_vmf_scene(self, vmf_path: str | Path, *, use_disk_cache: bool = True) -> bool:
         return self._vmf_presenter.open_vmf_scene(vmf_path, use_disk_cache=use_disk_cache)
 
+    def import_bsp_scene(
+        self,
+        bsp_path: str | Path,
+        *,
+        output_vmf_path: str | Path | None = None,
+        use_disk_cache: bool = True,
+        **opts: Any,
+    ) -> bool:
+        return self._vmf_presenter.import_bsp_scene(
+            bsp_path, output_vmf_path=output_vmf_path, use_disk_cache=use_disk_cache, **opts
+        )
+
     def _open_vmf_scene_dialog(self) -> None:
         self._vmf_presenter.open_vmf_scene_dialog()
+
+    def _import_bsp_scene_dialog(self) -> None:
+        self._vmf_presenter.import_bsp_scene_dialog()
 
     def _export_vmf_scene_dialog(self) -> None:
         self.flush_pending_post_sculpt_sync()

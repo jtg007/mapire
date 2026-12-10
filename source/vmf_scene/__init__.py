@@ -3,6 +3,14 @@
 from .asset_bounds import ModelBoundsResolver, ModelBoundsResult, read_mdl_header_bounds
 from .atmosphere_export import VmfAtmosphereExportSummary, apply_world_overrides_to_vmf
 from .audit import audit_vmf_scene
+from .bsp_decompiler import (
+    BspDecompileOptions,
+    BspDecompileResult,
+    BspDecompileStats,
+    decompile_bsp_to_vmf,
+    default_decompiled_vmf_path,
+    extract_custom_bsp_pakfile_assets,
+)
 from .empires_export import (
     apply_entity_io_overrides_to_vmf,
     attach_added_entity_brush_if_needed,
@@ -90,6 +98,9 @@ from .zone_catalog import (
 )
 
 __all__ = [
+    "BspDecompileOptions",
+    "BspDecompileResult",
+    "BspDecompileStats",
     "CompileDeltaReport",
     "EmpiresEntityMapping",
     "EntityClassSpec",
@@ -134,7 +145,9 @@ __all__ = [
     "collect_vmf_material_inventory",
     "compare_vbsp_results",
     "compare_vmf_structure",
+    "default_decompiled_vmf_path",
     "default_mapire_export_path",
+    "decompile_bsp_to_vmf",
     "detect_vmf_biome_key",
     "discover_leak_pointfile",
     "ensure_added_overlay_sides",
@@ -144,6 +157,7 @@ __all__ = [
     "export_vmf_readonly_roundtrip",
     "export_vmf_structures_to_vmf",
     "export_vmf_with_overlay",
+    "extract_custom_bsp_pakfile_assets",
     "extract_vbsp_leak_entity_hint",
     "extract_vmf_visgroup_index",
     "find_empires_fgd",

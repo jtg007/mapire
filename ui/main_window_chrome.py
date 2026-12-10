@@ -81,9 +81,14 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
 
     actions["open_vmf_scene"] = QAction("Open VMF Scene (Non-Destructive Overlay)…", window)
     actions["open_vmf_scene"].setToolTip(
-        "Load an existing Source/Empires VMF non-destructively for 2D/3D inspection & analysis."
+        "Load an existing Source/Empires VMF (or BSP) non-destructively for 2D/3D inspection & analysis."
     )
     actions["open_vmf_scene"].triggered.connect(window._open_vmf_scene_dialog)
+    actions["import_bsp_scene"] = QAction("Import BSP Scene (Decompile → VMF)…", window)
+    actions["import_bsp_scene"].setToolTip(
+        "Decompile a compiled Source .bsp into a clean base .vmf and open it in non-destructive VMF overlay mode."
+    )
+    actions["import_bsp_scene"].triggered.connect(window._import_bsp_scene_dialog)
     actions["export_vmf_scene"] = QAction("Export VMF Scene (_mapire.vmf)…", window)
     actions["export_vmf_scene"].setToolTip(
         "Export the loaded VMF scene deterministically to a new file without overwriting the original."
@@ -199,6 +204,7 @@ def populate_menus_and_toolbar(
         file_menu.addAction(actions[name])
     file_menu.addSeparator()
     file_menu.addAction(actions["open_vmf_scene"])
+    file_menu.addAction(actions["import_bsp_scene"])
     file_menu.addAction(actions["export_vmf_scene"])
     file_menu.addAction(actions["close_vmf_scene"])
     file_menu.addSeparator()

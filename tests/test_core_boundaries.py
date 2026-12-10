@@ -289,6 +289,16 @@ VMF6_SOURCE_MODULES: tuple[str, ...] = (
     "source/vmf_scene/sanitizer_export.py",
 )
 
+BSP_IMPORT_SOURCE_MODULES: tuple[str, ...] = (
+    "source/vmf_scene/bsp_geometry.py",
+    "source/vmf_scene/bsp_lumps.py",
+    "source/vmf_scene/bsp_decompiler.py",
+)
+
+BSP_IMPORT_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/bsp_import_dialog.py",
+)
+
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
     "source/vmf_import",
     "core/imported_map",
@@ -546,6 +556,7 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
         *VMF4_UI_VIEW_MODULES,
         *VMF5_UI_VIEW_MODULES,
         *VMF6_UI_VIEW_MODULES,
+        *BSP_IMPORT_UI_VIEW_MODULES,
     ):
         path = REPO_ROOT / rel_path
         assert path.is_file(), f"Missing expected Stage 6c / AP 9 / AP 10 UI view module: {rel_path}"
@@ -610,6 +621,8 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *VMF6_UI_VIEW_MODULES,
         *VMF6_CORE_MODULES,
         *VMF6_SOURCE_MODULES,
+        *BSP_IMPORT_SOURCE_MODULES,
+        *BSP_IMPORT_UI_VIEW_MODULES,
         "core/symmetry/map_zones.py",
         "ui/editor_session.py",
         "ui/vmf_editing_service.py",
