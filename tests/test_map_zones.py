@@ -225,18 +225,19 @@ def test_map_zones_commands_serialization_and_procedural_starter_export() -> Non
     clip_mats = {s.sides[0].mat.lower() for s in clip_brushes}
     assert {CLIP_MATERIAL_ALL, CLIP_MATERIAL_PLAYER, CLIP_MATERIAL_BLOCKBULLETS}.issubset(clip_mats)
 
-    # All 10 Empires + Bot brush entities present with tools/toolstrigger solids and verified KVs
-    expected_classes = {
-        spec.classname
+    # All 10 Empires + Bot brush entities present with verified brush materials (emp_comm_restrict uses tools/toolsnodraw!)
+    expected_by_class = {
+        spec.classname: spec.brush_material
         for spec in MAP_ZONE_SPECS.values()
         if spec.classname is not None
     }
     found_ents = {e["classname"].lower(): e for e in parsed.entities if block_vg.id in e.visgroup_ids}
-    assert expected_classes.issubset(found_ents.keys())
-    for cname in expected_classes:
+    assert set(expected_by_class.keys()).issubset(found_ents.keys())
+    for cname, expected_mat in expected_by_class.items():
         ent = found_ents[cname]
         assert len(ent.solids) >= 1
-        assert all(side.mat.lower() == TOOL_MATERIAL_TRIGGER for sol in ent.solids for side in sol.sides)
+        assert all(side.mat.lower() == expected_mat for sol in ent.solids for side in sol.sides)
+    assert expected_by_class["emp_comm_restrict"] == "tools/toolsnodraw"
     # Concave L-shape func_nav_avoid decomposed into 2 strictly convex solids with tags="engineer"
     assert len(found_ents["func_nav_avoid"].solids) == 2
     assert found_ents["func_nav_avoid"]["tags"] == "engineer"

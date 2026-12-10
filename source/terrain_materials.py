@@ -575,6 +575,14 @@ def resolve_seamless_material(
     params = vmt_parameters(vmt_text)
     if "$seamless_scale" in params and repeat_hu is None:
         return key
+    # Source 2013 DX9 guard: never blindly wrap WorldVertexTransition VMTs that rely on
+    # non-$ssbump $bumpmap/$bumpmap2 or $blendmodulatetexture when repeat_hu is not explicitly forced.
+    is_wvt = (vmt_shader(vmt_text) or "").strip().lower() == "worldvertextransition"
+    has_ssbump = str(params.get("$ssbump", "")).strip() == "1"
+    has_std_bump = ("$bumpmap" in params or "$bumpmap2" in params) and not has_ssbump
+    has_modulate = "$blendmodulatetexture" in params and not has_ssbump
+    if is_wvt and repeat_hu is None and (has_std_bump or has_modulate):
+        return key
     if "$basetexture" not in params:
         return key
     if params["$basetexture"] in SYNTHESIZED_TEXTURES:

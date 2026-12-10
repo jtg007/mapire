@@ -22,6 +22,7 @@ from .map_zones import (
     MapZoneKind,
     TOOL_MATERIAL_BLOCKBULLETS,
     TOOL_MATERIAL_CLIP,
+    TOOL_MATERIAL_NODRAW,
     TOOL_MATERIAL_PLAYERCLIP,
     TOOL_MATERIAL_TRIGGER,
     map_zone_spec,
@@ -87,6 +88,8 @@ def normalize_clip_material(material: str | None) -> str:
         return CLIP_MATERIAL_BLOCKBULLETS
     if clean == TOOL_MATERIAL_TRIGGER or "toolstrigger" in clean:
         return TOOL_MATERIAL_TRIGGER
+    if clean == TOOL_MATERIAL_NODRAW or "toolsnodraw" in clean:
+        return TOOL_MATERIAL_NODRAW
     return CLIP_MATERIAL_ALL
 
 

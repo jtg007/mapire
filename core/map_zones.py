@@ -30,6 +30,7 @@ TOOL_MATERIAL_CLIP = "tools/toolsclip"
 TOOL_MATERIAL_PLAYERCLIP = "tools/toolsplayerclip"
 TOOL_MATERIAL_BLOCKBULLETS = "tools/toolsblockbullets"
 TOOL_MATERIAL_TRIGGER = "tools/toolstrigger"
+TOOL_MATERIAL_NODRAW = "tools/toolsnodraw"
 
 VALID_ZONE_TEAMS: frozenset[str] = frozenset({"ALL", "BE", "NF"})
 DEFAULT_HURT_DAMAGE: int = 200
@@ -162,7 +163,7 @@ MAP_ZONE_SPECS: dict[MapZoneKind, MapZoneSpec] = {
         short_label="COMM NO-BUILD",
         category="empires",
         classname="emp_comm_restrict",
-        brush_material=TOOL_MATERIAL_TRIGGER,
+        brush_material=TOOL_MATERIAL_NODRAW,
         color_hex="#a855f7",
         color_rgb=_hex_to_rgb01("#a855f7"),
         editor_rgb_255=_hex_to_rgb255("#a855f7"),
@@ -908,6 +909,7 @@ __all__ = [
     "MapZoneSpec",
     "TOOL_MATERIAL_BLOCKBULLETS",
     "TOOL_MATERIAL_CLIP",
+    "TOOL_MATERIAL_NODRAW",
     "TOOL_MATERIAL_PLAYERCLIP",
     "TOOL_MATERIAL_TRIGGER",
     "VALID_ZONE_TEAMS",
