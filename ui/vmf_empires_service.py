@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event
-from typing import Literal, Sequence
+from typing import Any, Literal, Sequence
 
 from core.scene import (
     EntityOutputEntry,
@@ -151,6 +151,7 @@ class VmfEmpiresService:
         output_root: str | Path | None = None,
         also_deploy_to_game_dir: bool = False,
         map_config_text: str | None = None,
+        topdown_rgb: Any = None,
         cancel_event: Event | None = None,
     ) -> VmfMinimapConfigExportSnapshot:
         be = self.scene_controller.vmf_backend
@@ -163,6 +164,7 @@ class VmfEmpiresService:
             game_dir=self._session.game_dir,
             also_deploy_to_game_dir=bool(also_deploy_to_game_dir),
             map_config_text=map_config_text,
+            topdown_rgb=topdown_rgb,
         )
         return VmfMinimapConfigExportSnapshot(
             job_id=int(job_id),

@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import struct
 
+import numpy as np
 import pytest
 from srctools import Output, VMF, Vec
 
@@ -48,10 +49,12 @@ from core.scene import (
 from source.vmf_scene import (
     VmfMinimapConfigExportRequest,
     build_empires_placeable_catalog,
+    detect_vmf_biome_key,
     export_vmf_minimap_and_config,
     export_vmf_with_overlay,
     load_vmf_scene,
     parse_vmf_file,
+    render_vmf_minimap_image,
 )
 from source.vmf_scene._locale import c_numeric_locale
 from source.vmf_scene.srctools_adapter import export_vmf_text
@@ -231,6 +234,181 @@ def test_vmf4a_empires_params_overview_and_minimap_config_export(tmp_path: Path)
     assert backend.undo() is True
     assert backend.undo() is True
     assert read_vmf_empires_map_setup(backend).params.be_tickets == 150
+
+
+def _write_desert_oasis_vmf(tmp_path: Path, name: str = "emp_desert_oasis_a1", *, skin: str | None = "3") -> Path:
+    """Create a desert VMF with sand floor, sandstone compound brush, oasis water, and Empires entities."""
+    with c_numeric_locale():
+        vmf = VMF()
+        vmf.spawn["skyname"] = "sky_dust"
+
+        # Rectangular 4096x2048 desert floor
+        floor = vmf.make_prism(Vec(-2048, -1024, -128), Vec(2048, 1024, 0), mat="nature/sandfloor009a")
+        vmf.add_brush(floor.solid)
+
+        # Elevated sandstone compound building on the west plateau
+        bldg = vmf.make_prism(Vec(-1200, 120, 0), Vec(-700, 560, 224), mat="concrete/sandstone_wall01")
+        vmf.add_brush(bldg.solid)
+
+        # Desert oasis water volume on the east side (slightly above floor Z=0 so water sits at Z=16)
+        oasis = vmf.make_prism(Vec(480, -420, -64), Vec(1320, 420, 16), mat="nature/water_canals_water2")
+        vmf.add_brush(oasis.solid)
+
+        if skin is not None:
+            vmf.create_ent(
+                classname="emp_info_params",
+                origin="0 0 128",
+                Skin=skin,
+                ImpReinf="200",
+                NFReinf="200",
+                ImpRes="400",
+                NFRes="400",
+            )
+        vmf.create_ent(classname="emp_imp_commander", origin="-1600 0 16", angles="0 0 0")
+        vmf.create_ent(classname="emp_nf_commander", origin="1600 0 16", angles="0 180 0")
+        vmf.create_ent(classname="emp_resource_point", origin="0 0 0")
+        vmf.create_ent(classname="emp_cap_point", origin="0 512 0")
+
+        out_path = tmp_path / f"{name}.vmf"
+        out_path.write_text(export_vmf_text(vmf, inc_version=False), encoding="utf-8")
+        return out_path
+
+
+def test_vmf4a_minimap_biome_detection_and_cpu_desert_quality(tmp_path: Path) -> None:
+    from source.minimap_overview import OVERVIEW_PADDING_RGB
+
+    # 1) Explicit emp_info_params Skin=3 -> DESERT; Skin=2 -> SNOW; Skin=4 -> URBAN
+    desert_vmf = _write_desert_oasis_vmf(tmp_path, name="emp_oasis_skin", skin="3")
+    desert_backend = load_vmf_scene(desert_vmf, use_disk_cache=False, load_sidecar=False)
+    assert detect_vmf_biome_key(desert_backend) == "DESERT"
+    assert detect_vmf_biome_key(desert_backend, params=VmfEmpiresParams(has_entity=True, map_theme=2)) == "SNOW"
+    assert detect_vmf_biome_key(desert_backend, params=VmfEmpiresParams(has_entity=True, map_theme=4)) == "URBAN"
+
+    # 2) Without emp_info_params, sand/desert materials alone still infer DESERT
+    no_params_vmf = _write_desert_oasis_vmf(tmp_path, name="emp_custom_map", skin=None)
+    no_params_backend = load_vmf_scene(no_params_vmf, use_disk_cache=False, load_sidecar=False)
+    assert detect_vmf_biome_key(no_params_backend) == "DESERT"
+
+    # 3) CPU fallback renders warm desert terrain (R > G > B), blue oasis water, and letterbox padding
+    img = render_vmf_minimap_image(desert_backend, size_px=256, topdown_rgb=None)
+    assert img.size == (256, 256)
+    arr = np.asarray(img, dtype=np.uint8)
+
+    # Top letterbox bar outside the 4096x2048 playable band uses clean overview padding
+    pad_pixel = tuple(int(c) for c in arr[10, 128])
+    assert pad_pixel == OVERVIEW_PADDING_RGB
+
+    # Open desert sand at world (-200, -500) -> px(115, 159) must be warm sand (R > G > B), never olive green
+    sand_px = arr[159, 115].astype(np.int32)
+    assert sand_px[0] > sand_px[1] > sand_px[2], f"Expected warm desert sand RGB, got {sand_px.tolist()}"
+    assert sand_px[0] - sand_px[2] >= 25
+
+    # Oasis center at world (900, 0) -> px(184, 128) must be distinctly cool blue/teal water (B > R)
+    water_px = arr[128, 184].astype(np.int32)
+    assert water_px[2] > water_px[0] + 15, f"Expected blue oasis water RGB, got {water_px.tolist()}"
+
+
+def test_vmf4a_minimap_true_to_game_topdown_rgb_and_zoom_alignment(tmp_path: Path) -> None:
+    vmf_path = _write_desert_oasis_vmf(tmp_path, name="emp_topdown_test", skin="3")
+    backend = load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False)
+
+    # Construct a north-up synthetic true-to-game topdown RGB image with distinct quadrants:
+    # NW (top-left) = warm sand (215, 170, 110), NE (top-right) = dusty ochre (195, 130, 85),
+    # SW (bottom-left) = slate rock (90, 95, 115), SE (bottom-right) = turquoise water (40, 150, 185).
+    topdown = np.zeros((128, 256, 3), dtype=np.uint8)
+    topdown[:64, :128] = (215, 170, 110)
+    topdown[:64, 128:] = (195, 130, 85)
+    topdown[64:, :128] = (90, 95, 115)
+    topdown[64:, 128:] = (40, 150, 185)
+
+    # Full auto-fit overview preserves exact north-up quadrant placement
+    img = render_vmf_minimap_image(backend, size_px=256, topdown_rgb=topdown, include_overlays=False)
+    arr = np.asarray(img, dtype=np.int32)
+    # Playable 4096x2048 rect occupies rows [64..192], cols [0..256]
+    nw_px = arr[96, 64]
+    sw_px = arr[160, 64]
+    se_px = arr[160, 192]
+    assert nw_px[0] > nw_px[1] > nw_px[2] + 50, f"NW quadrant should stay warm sand, got {nw_px.tolist()}"
+    assert sw_px[2] > sw_px[0], f"SW quadrant should stay slate blue-grey, got {sw_px.tolist()}"
+    assert se_px[2] > se_px[0] + 60, f"SE quadrant should stay turquoise, got {se_px.tolist()}"
+
+    # Zoomed-in custom overview focused exclusively on the NW quadrant [-2048..0, +1024..0]
+    zoomed_ov = VmfEmpiresOverviewSpec(
+        min_bounds_x=-2048.0,
+        max_bounds_x=0.0,
+        min_bounds_y=1024.0,
+        max_bounds_y=-1024.0,
+        scale=2.0,
+        has_entity=True,
+    )
+    zoomed_img = render_vmf_minimap_image(backend, overview=zoomed_ov, size_px=256, topdown_rgb=topdown, include_overlays=False)
+    z_arr = np.asarray(zoomed_img, dtype=np.int32)
+    # Upper half of zoomed overview is NW warm sand, lower half is SW slate
+    assert z_arr[64, 128, 0] > z_arr[64, 128, 2] + 50
+    assert z_arr[192, 128, 2] > z_arr[192, 128, 0]
+
+    # Export bundle records used_topdown_render=True and writes valid 1024x1024 VTFs
+    out_root = tmp_path / "topdown_export"
+    res = export_vmf_minimap_and_config(
+        VmfMinimapConfigExportRequest(
+            backend=backend,
+            map_name="emp_topdown_test",
+            output_root=out_root,
+            topdown_rgb=topdown,
+        )
+    )
+    assert res.used_topdown_render is True
+    assert "true-to-game" in res.status_message
+    assert res.maps_vtf_path.is_file() and res.vgui_vtf_path.is_file()
+
+
+def test_vmf4a_capture_vmf_topdown_rgb_and_qimage_roundtrip(tmp_path: Path) -> None:
+    from PySide6.QtGui import QColor, QImage
+    from ui.vmf_topdown_renderer import VmfTopDownRenderer, capture_vmf_topdown_rgb, qimage_to_rgb_array
+
+    # Odd width (13px) exercises 4-byte scanline alignment padding in Format_RGB888
+    qimg = QImage(13, 9, QImage.Format.Format_RGB32)
+    qimg.fill(QColor(210, 165, 105))
+    qimg.setPixelColor(0, 0, QColor(12, 34, 56))
+    qimg.setPixelColor(12, 8, QColor(240, 200, 80))
+
+    rgb = qimage_to_rgb_array(qimg)
+    assert rgb is not None
+    assert rgb.shape == (9, 13, 3)
+    assert rgb.dtype == np.uint8
+    assert rgb.flags["C_CONTIGUOUS"]
+    assert tuple(int(c) for c in rgb[0, 0]) == (12, 34, 56)
+    assert tuple(int(c) for c in rgb[8, 12]) == (240, 200, 80)
+    assert tuple(int(c) for c in rgb[4, 6]) == (210, 165, 105)
+    assert qimage_to_rgb_array(None) is None
+    assert qimage_to_rgb_array(QImage()) is None
+
+    vmf_path = _write_desert_oasis_vmf(tmp_path, name="emp_capture_test", skin="3")
+    backend = load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False)
+
+    class _FakePkg:
+        material_batches = (object(),)
+
+    class _FakeGpuRenderer:
+        def __init__(self, used_gpu: bool) -> None:
+            self.last_used_gpu = used_gpu
+
+        def render(self, _backend, _pkg, *, show_props: bool = True) -> QImage:
+            assert show_props is True
+            return qimg
+
+    # Offscreen/CPU renderer returns None so minimap_bridge falls back to biome-aware CPU shader
+    assert capture_vmf_topdown_rgb(_FakeGpuRenderer(False), backend, _FakePkg()) is None  # type: ignore[arg-type]
+    # GPU renderer returns detached RGB array
+    captured = capture_vmf_topdown_rgb(_FakeGpuRenderer(True), backend, _FakePkg())  # type: ignore[arg-type]
+    assert captured is not None and captured.shape == (9, 13, 3)
+    assert tuple(int(c) for c in captured[0, 0]) == (12, 34, 56)
+    # Real VmfTopDownRenderer in offscreen mode safely returns None without crashing
+    real_renderer = VmfTopDownRenderer(max_size_px=256, allow_offscreen_gl=False)
+    try:
+        assert capture_vmf_topdown_rgb(real_renderer, backend, None) is None
+    finally:
+        real_renderer.cleanup()
 
 
 # ---------------------------------------------------------------------------

@@ -862,3 +862,39 @@ class VmfTopDownRenderer:
             finally:
                 self._gl_ctx.doneCurrent()
         self._gl_ready = False
+
+
+def qimage_to_rgb_array(image: QImage | None) -> np.ndarray | None:
+    """Convert a ``QImage`` into a detached contiguous ``(H, W, 3)`` ``uint8`` RGB array."""
+    if image is None or image.isNull():
+        return None
+    rgb_img = image.convertToFormat(QImage.Format.Format_RGB888)
+    w, h = int(rgb_img.width()), int(rgb_img.height())
+    if w <= 0 or h <= 0:
+        return None
+    bpl = int(rgb_img.bytesPerLine())
+    raw = bytes(rgb_img.constBits())[: h * bpl]
+    if len(raw) < h * bpl:
+        return None
+    arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, bpl))
+    return np.ascontiguousarray(arr[:, : w * 3].reshape((h, w, 3)).copy())
+
+
+def capture_vmf_topdown_rgb(
+    renderer: VmfTopDownRenderer | None,
+    backend: SceneBackend | None,
+    package: "VmfPreviewPackage | None",
+    *,
+    show_props: bool = True,
+) -> np.ndarray | None:
+    """Render and detach a true-to-game OpenGL top-down RGB array for VMF minimap export.
+
+    Returns ``None`` when OpenGL 3.3 is unavailable (e.g. offscreen tests) or when no textured
+    material batches exist yet, allowing the caller to fall back cleanly to the CPU renderer.
+    """
+    if renderer is None or backend is None or package is None or not package.material_batches:
+        return None
+    qimg = renderer.render(backend, package, show_props=show_props)
+    if not renderer.last_used_gpu or qimg.isNull():
+        return None
+    return qimage_to_rgb_array(qimg)

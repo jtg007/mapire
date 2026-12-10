@@ -32,6 +32,7 @@ from .vmf_io_worker import (
     start_vmf_io_thread,
     stop_vmf_io_thread,
 )
+from .vmf_topdown_renderer import capture_vmf_topdown_rgb
 from .workspace_coordinator import WorkspaceCoordinator
 
 if TYPE_CHECKING:
@@ -206,10 +207,17 @@ class VmfEmpiresPresenter(QObject):
             stop_vmf_io_thread(prev, prev_worker, disconnect_finished=True)
 
         self._job_id += 1
+        topdown_rgb = capture_vmf_topdown_rgb(
+            getattr(self._map_editor, "_scene_topdown_renderer", None),
+            self._workspace.scene_controller.vmf_backend,
+            self._workspace.session.vmf_preview_package,
+            show_props=True,
+        )
         snap = self._empires.capture_minimap_config_export_snapshot(
             job_id=self._job_id,
             map_name=map_name,
             also_deploy_to_game_dir=also_deploy,
+            topdown_rgb=topdown_rgb,
             cancel_event=Event(),
         )
         self._cancel_event = snap.cancel_event

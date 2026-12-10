@@ -56,6 +56,7 @@ from .material_export import (
 from .minimap_bridge import (
     VmfMinimapConfigExportRequest,
     VmfMinimapConfigExportResult,
+    detect_vmf_biome_key,
     export_vmf_minimap_and_config,
     format_vmf_overview_txt,
     render_vmf_minimap_image,
@@ -134,6 +135,7 @@ __all__ = [
     "compare_vbsp_results",
     "compare_vmf_structure",
     "default_mapire_export_path",
+    "detect_vmf_biome_key",
     "discover_leak_pointfile",
     "ensure_added_overlay_sides",
     "export_vis_helper_volumes_to_vmf",
