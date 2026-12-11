@@ -105,6 +105,23 @@ LANDSCAPE_PROFILES: dict[TerrainStyle, LandscapeProfile] = {
         route_resolving=True,
         has_cliff_outcrops=True,
     ),
+    TerrainStyle.MOUNTAIN_FORTRESS: LandscapeProfile(
+        style=TerrainStyle.MOUNTAIN_FORTRESS,
+        key="mountain_fortress",
+        title="Mountain Fortress",
+        description=(
+            "Symmetric high-alpine fortress valleys divided by a massive VVIS mountain massif, "
+            "linked by two wide tank passes, elevated infantry cliff galleries, and pre-carved U-shaped casemate pockets."
+        ),
+        ecology="alpine_highlands",
+        default_texture_preset="alpine_snow",
+        default_water_material=None,
+        default_soundscape="coast.generic_ambient_01",
+        uses_water=False,
+        treeline_fraction=0.56,
+        route_resolving=True,
+        has_cliff_outcrops=True,
+    ),
 }
 
 _FALLBACK_PROFILE = LandscapeProfile(

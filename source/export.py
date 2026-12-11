@@ -357,20 +357,48 @@ def build_vmf_export(
     world_id = ids.allocate()
     shared_slopes = _shared_tile_vertex_slopes(tiles)
     tile_mats = classify_terrain_tile_materials(tiles, settings, path_mask, shared_slopes=shared_slopes)
-    active_tiles = [
-        (
-            path_tiles[index]
-            if path_tiles is not None and settings.path_material is not None and tile_mats[index] == settings.path_material
-            else tile
-        )
-        for index, tile in enumerate(tiles)
-    ]
+    is_alpine_road_slate_pair = (
+        path_tiles is not None
+        and settings.path_material is not None
+        and settings.material.lower().endswith("blend_alpine_snow_slate_01")
+        and settings.path_material.lower().endswith("blend_alpine_snow_road_01")
+    )
+    road_alpha_by_xy: dict[tuple[int, int], np.ndarray] | None = (
+        {
+            (int(pt.tile_x), int(pt.tile_y)): np.asarray(pt.alpha_0_255, dtype=np.uint8)
+            for pt in path_tiles
+            if pt.alpha_0_255 is not None
+        }
+        if is_alpine_road_slate_pair and path_tiles is not None
+        else None
+    )
+    active_tiles = []
+    for index, tile in enumerate(tiles):
+        if (
+            is_alpine_road_slate_pair
+            and path_tiles is not None
+            and tile.alpha_0_255 is not None
+            and path_tiles[index].alpha_0_255 is not None
+        ):
+            # Alpine snow/road and snow/slate blends share identical Layer 0 snow and tone/scale/phase-matched
+            # Layer 1 slate/road + normal map. Merge cliff & road alpha symmetrically on BOTH tile materials so
+            # every shared displacement tile edge has exact 0.0 alpha mismatch and zero rectangular cutoffs!
+            merged = np.maximum(
+                np.asarray(tile.alpha_0_255, dtype=tile.alpha_0_255.dtype),
+                np.asarray(path_tiles[index].alpha_0_255, dtype=tile.alpha_0_255.dtype),
+            )
+            active_tiles.append(replace(tile, alpha_0_255=merged))
+        elif path_tiles is not None and settings.path_material is not None and tile_mats[index] == settings.path_material:
+            active_tiles.append(path_tiles[index])
+        else:
+            active_tiles.append(tile)
     if path_tiles is not None and settings.path_material is not None:
         active_tiles = _stitch_dual_blend_seams(
             active_tiles,
             tile_mats,
             path_material=settings.path_material,
             vertex_slopes_by_xy=shared_slopes,
+            road_alpha_by_xy=road_alpha_by_xy,
         )
     water_level_hu = terrain.water_level_hu if isinstance(terrain, TerrainResult) else None
     field_min_z = float(heightfield.values.min())
@@ -628,6 +656,7 @@ def _stitch_dual_blend_seams(
     path_material: str | None = None,
     steep_cliff_slope_degrees: float = 34.0,
     vertex_slopes_by_xy: dict[tuple[int, int], np.ndarray] | None = None,
+    road_alpha_by_xy: dict[tuple[int, int], np.ndarray] | None = None,
 ) -> list:
     """Guarantee seamless alpha=0 grass transitions where flat/gentle tiles switch material without clobbering cliffs.
 
@@ -678,6 +707,13 @@ def _stitch_dual_blend_seams(
             boundary[-1, 0] = True
         if diff_ne:
             boundary[-1, -1] = True
+
+        if road_alpha_by_xy is not None:
+            # Alpine snow/road and snow/slate blends share both Layer 0 snow and tone/scale/phase-matched
+            # Layer 1 slate/tarmac with symmetrically merged alpha across all tiles; keep boundary alphas
+            # intact on BOTH sides so shared tile edges have 0.0 alpha mismatch and zero 90° cutoffs.
+            stitched.append(replace(tile, alpha_0_255=arr))
+            continue
 
         # Preserve steep rock cliff vertices on non-path (rock-blend) tiles so canyon walls
         # bordering a road/path tile never get forced to alpha=0 (stretched green grass).

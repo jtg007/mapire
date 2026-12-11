@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import lru_cache
 import hashlib
 from pathlib import Path
 import struct
@@ -541,11 +542,73 @@ def synthesize_ssbump_rgb(
     return compute_ssbump_from_albedo(source_rgb, strength=recipe.ssbump_strength, out_size=out_size)
 
 
+ALPINE_SNOW_BLEND_MODULATE_TEXTURE = "terrain_generator/alpine_snow_blendmodulate_v1"
+
+
+def synthesize_alpine_blend_modulate_rgb(size: int = 512, *, seed: int = 73) -> np.ndarray:
+    """Synthesize a strictly periodic, isotropic Source-2013 ``$blendmodulatetexture`` for alpine snow crusts.
+
+    Source Engine ``WorldVertexTransition`` evaluates:
+        ``minb = clamp(G - R, 0.01, 0.98)``
+        ``maxb = clamp(G + R, minb + 0.01, 0.99)``
+        ``alpha = smoothstep(minb, maxb, vertex_alpha)``
+    - Green channel (``G``): multi-octave fractured crystalline snow-crust & granite-crevice threshold mask
+      spanning ``[0.12, 0.88]`` so snow/rock boundaries snap along crisp angular mineral/ice edges.
+    - Red channel (``R``): tight feather half-width spanning ``[0.04, 0.11]`` (zero mushy grey gradients).
+    - Blue channel (``B``): ``0`` (unused by Source blend modulation).
+    Strictly isotropic (no horizontal strata) so ``$seamless_scale`` 90° X/Y rotations stay artifact-free.
+    """
+
+    dim = max(64, int(size))
+    # Macro fractured crust pockets + medium angular ice plates + fine crystalline grain (all periodic).
+    f_macro = _fbm_periodic(dim, dim, ((3, 3, 0.52), (6, 6, 0.30), (12, 12, 0.18)), seed)
+    f_ridge_a = 1.0 - np.abs(
+        np.float32(2.0) * _fbm_periodic(dim, dim, ((5, 5, 0.55), (11, 11, 0.30), (23, 23, 0.15)), seed + 19)
+        - np.float32(1.0)
+    )
+    f_ridge_b = 1.0 - np.abs(
+        np.float32(2.0) * _fbm_periodic(dim, dim, ((8, 8, 0.50), (17, 17, 0.32), (35, 35, 0.18)), seed + 41)
+        - np.float32(1.0)
+    )
+    f_crystal = _fbm_periodic(dim, dim, ((24, 24, 0.55), (48, 48, 0.45)), seed + 67)
+
+    # Combine into fractured angular snow-crust height (high contrast between rock ribs & snow crevices).
+    crust = (
+        np.float32(0.42) * f_macro
+        + np.float32(0.28) * (f_ridge_a * f_ridge_a)
+        + np.float32(0.18) * (f_ridge_b * f_ridge_b)
+        + np.float32(0.12) * f_crystal
+    )
+    lo = float(np.percentile(crust, 2.0))
+    hi = float(np.percentile(crust, 98.0))
+    norm_g = np.clip((crust - np.float32(lo)) / np.float32(max(hi - lo, 1e-4)), np.float32(0.0), np.float32(1.0))
+    # S-curve contrast boost so snow crust snaps sharply along mineral fractures instead of soft blobs.
+    sharp_g = norm_g * norm_g * (np.float32(3.0) - np.float32(2.0) * norm_g)
+    g_val = np.float32(0.12) + np.float32(0.76) * (np.float32(0.45) * norm_g + np.float32(0.55) * sharp_g)
+
+    # Tight feather half-width in Red channel: crisp 0.045..0.105 crystalline transition band.
+    r_noise = _fbm_periodic(dim, dim, ((4, 4, 0.58), (10, 10, 0.42)), seed + 97)
+    r_val = np.float32(0.045) + np.float32(0.060) * r_noise
+
+    out = np.zeros((dim, dim, 3), dtype=np.uint8)
+    out[..., 0] = np.round(np.clip(r_val * np.float32(255.0), 8.0, 240.0)).astype(np.uint8)
+    out[..., 1] = np.round(np.clip(g_val * np.float32(255.0), 16.0, 240.0)).astype(np.uint8)
+    return out
+
+
+@lru_cache(maxsize=1)
+def alpine_blend_modulate_vtf_bytes() -> bytes:
+    """Return mipmapped DXT1 VTF 7.2 bytes for ``terrain_generator/alpine_snow_blendmodulate_v1``."""
+
+    return encode_vtf_dxt1_mipmapped(synthesize_alpine_blend_modulate_rgb(512), flags=_VTF_FLAGS)
+
+
 __all__ = [
     "ALPINE_ROAD_SSBUMP",
     "ALPINE_ROAD_TEXTURE",
     "ALPINE_ROCK_SSBUMP",
     "ALPINE_ROCK_TEXTURE",
+    "ALPINE_SNOW_BLEND_MODULATE_TEXTURE",
     "ALPINE_SNOW_SSBUMP",
     "ALPINE_SNOW_TEXTURE",
     "CANYON_ROCK_SSBUMP",
@@ -569,11 +632,13 @@ __all__ = [
     "SynthesizedTexture",
     "VTF_FLAG_SSBUMP",
     "VTF_SSBUMP_FLAGS",
+    "alpine_blend_modulate_vtf_bytes",
     "compute_ssbump_from_albedo",
     "encode_vtf_dxt1_mipmapped",
     "grade_canyon_rock",
     "grade_terrain_albedo",
     "ssbump_texture_name",
+    "synthesize_alpine_blend_modulate_rgb",
     "synthesize_ssbump_rgb",
     "synthesize_texture_rgb",
     "synthesize_tile",

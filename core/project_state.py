@@ -98,7 +98,7 @@ class ProjectState:
     map_zones: tuple[MapZone, ...] = field(default_factory=tuple)
     # Serializable, symmetry-capable architectural prefabs (bridges, bunkers, retaining walls; outside generation_inputs).
     structures: tuple[StructurePrefab, ...] = field(default_factory=tuple)
-    # Imported Blender .mprefab bundle definitions & placed instances (outside generation_inputs).
+    # Imported Blender/mapire-asset-forge .mprefab bundle definitions & placed instances (outside generation_inputs).
     mprefab_definitions: tuple[MprefabDefinition, ...] = field(default_factory=tuple)
     mprefab_instances: tuple[MprefabInstance, ...] = field(default_factory=tuple)
     # What each team starts a match with (``emp_info_params``: reinforcements and resources); equal for both teams.

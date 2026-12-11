@@ -303,7 +303,18 @@ def _discover_local_vbsp_toolchain() -> tuple[Path | None, Path | None, str]:
 def _load_test_mprefab_definition(tmp_root: Path) -> tuple[Any, str]:
     import zipfile
 
-    from source.mprefab_bundle import load_mprefab_bundle
+    from source.mprefab_bundle import discover_mprefab_bundles, find_asset_forge_dist_dir, load_mprefab_bundle
+
+    dist_dir = find_asset_forge_dist_dir()
+    if dist_dir is not None and dist_dir.is_dir():
+        pref = dist_dir / "nf_wall_large_01.mprefab"
+        if pref.is_file():
+            try:
+                return load_mprefab_bundle(pref).definition, f"real:{pref.name}"
+            except Exception:
+                pass
+        for bundle in discover_mprefab_bundles((dist_dir,)):
+            return bundle.definition, f"real:{bundle.bundle_path.name}"
 
     asset_id = "probefahrt_bunker_01"
     model_rel = f"models/mapire_custom/{asset_id}/{asset_id}.mdl"

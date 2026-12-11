@@ -61,12 +61,14 @@ from .texture_paint import (
 )
 from .texture_settings import (
     ALTITUDE_BLEND_RANGE,
+    CONCAVITY_SNOW_RANGE,
     GROUND_NOISE_RANGE,
     ROUTE_BASE_WEAR_RANGE,
     SEAMLESS_REPEAT_HU_RANGE,
     SLOPE_THRESHOLD_RANGE_DEG,
     TRACK_OVERLAY_MODES,
     TRACK_WIDTH_SCALE_RANGE,
+    WIND_LEE_SNOW_RANGE,
     BiomeAtmosphere,
     TextureBlendLook,
     TextureSettings,
@@ -1214,6 +1216,8 @@ def _validate_textures(textures: object, issues: list[ValidationIssue]) -> None:
             ("altitude_blend_strength", ALTITUDE_BLEND_RANGE),
             ("route_base_wear", ROUTE_BASE_WEAR_RANGE),
             ("track_width_scale", TRACK_WIDTH_SCALE_RANGE),
+            ("concavity_snow_strength", CONCAVITY_SNOW_RANGE),
+            ("wind_lee_snow_strength", WIND_LEE_SNOW_RANGE),
         ):
             val = getattr(look, attr)
             if not _is_finite_number(val) or not (bounds[0] <= float(val) <= bounds[1]):

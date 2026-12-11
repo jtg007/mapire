@@ -12,7 +12,7 @@ from threading import Event
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from core import BorderStyle, ProjectState, TerrainResult
+from core import BorderStyle, ProjectState, TerrainResult, TerrainStyle
 from core.terrain.skybox_ring import (
     DEFAULT_RIDGE_HEIGHT_HU,
     SkyboxRingSettings,
@@ -67,16 +67,21 @@ def compute_horizon_build(request: HorizonBuildRequest) -> HorizonBuildResult | 
     border_surface = starter_surface(state, field_hf, profile)
     if ev is not None and ev.is_set():
         return None
+    is_cloud_abyss = state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS
     want_skybox_trees = (
         request.game_dir is not None
         and float(profile.prop_density) > 0.0
         and resolve_ecology_key(state, profile) != "arid_mesa"
+    )
+    want_skybox_props = want_skybox_trees or (
+        is_cloud_abyss and bool(getattr(state, "skybox_3d_enabled", True))
     )
     ring_patches = None
     if state.border_style is not BorderStyle.FORTIFIED_WALL and bool(getattr(state, "skybox_3d_enabled", True)):
         ring_cfg = SkyboxRingSettings(
             ridge_height_hu=DEFAULT_RIDGE_HEIGHT_HU * float(getattr(state, "skybox_3d_ridge_scale", 1.0)),
             inner_ring_power=int(getattr(state, "skybox_3d_inner_power", 3)),
+            horizon_mode="cloud_abyss" if is_cloud_abyss else "mountain_ring",
         )
         ring_patches = build_skybox_ring_preview_patches(
             field_hf,
@@ -86,7 +91,7 @@ def compute_horizon_build(request: HorizonBuildRequest) -> HorizonBuildResult | 
             water_level_hu=terrain.water_level_hu,
             open_water_edges=terrain.open_water_edges,
             border_alpha_field=border_surface.alpha_mask,
-            include_props=want_skybox_trees,
+            include_props=want_skybox_trees and not is_cloud_abyss,
         )
     if ev is not None and ev.is_set():
         return None
@@ -103,7 +108,7 @@ def compute_horizon_build(request: HorizonBuildRequest) -> HorizonBuildResult | 
         precomputed_ring_patches=ring_patches,
     )
     grouped_sky: dict[str, list[PropInstance]] = {}
-    if want_skybox_trees and tex_horizon.vertex_count > 0:
+    if want_skybox_props and tex_horizon.vertex_count > 0:
         pre_ring = ring_patches[0] if ring_patches is not None else None
         for inst in resolve_skybox_tree_instances(state, field_hf, profile=profile, precomputed_ring=pre_ring):
             grouped_sky.setdefault(inst.model_path, []).append(inst)

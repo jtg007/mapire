@@ -177,6 +177,25 @@ _MESA_EXTRA = (
     ("floor_relief_wavelength_hu", 4096.0),
 )
 
+# Mountain Fortress: symmetric high-alpine citadel valleys with VVIS divide massif, twin tank passes,
+# elevated infantry galleries, open-sky base basins, and pre-carved U-shaped cliff pockets.
+_MOUNTAIN_FORTRESS = (
+    ("wall_roughness_hu", 384.0),
+    ("wall_erosion_hu", 260.0),
+    ("wall_terrace_hu", 224.0),
+    ("slope_irregularity_hu", 0.0),
+    ("smoothing_sigma_hu", 120.0),
+    ("junction_basin_radius_hu", 1400.0),
+    ("floor_hills_hu", 110.0),
+    ("edge_ridge_hu", 760.0),
+    ("route_track_width_hu", 448.0),
+    ("ground_patch_strength", 0.0),
+)
+_MOUNTAIN_FORTRESS_EXTRA = (
+    ("floor_relief_hu", 224.0),
+    ("floor_relief_wavelength_hu", 4096.0),
+)
+
 LOOKS: tuple[LandscapeLook, ...] = (
     LandscapeLook(
         "canyon", "Canyon", "Steep stratified rock canyons with terraced ledges, erosion gullies, vista pass and lush valley floor.",
@@ -197,6 +216,11 @@ LOOKS: tuple[LandscapeLook, ...] = (
     LandscapeLook(
         "mesa", "Mesa", "Sun-baked desert basin with wind-carved sand dunes, flat-topped sandstone mesas and dry wadis.",
         TerrainStyle.MESA, WallShape.CLIFF, TerrainVariation.SMOOTH, 1408.0, _MESA, _MESA_EXTRA, 1.5,
+    ),
+    LandscapeLook(
+        "mountain_fortress", "Mountain Fortress",
+        "Symmetric high-alpine citadel valleys with massive VVIS divide massif, twin tank passes, infantry cliff galleries and U-pockets.",
+        TerrainStyle.MOUNTAIN_FORTRESS, WallShape.CLIFF, TerrainVariation.SMOOTH, 1920.0, _MOUNTAIN_FORTRESS, _MOUNTAIN_FORTRESS_EXTRA, 2.0,
     ),
 )
 LEGACY_LOOK_ALIASES: dict[str, str] = {"rugged_canyon": "canyon"}

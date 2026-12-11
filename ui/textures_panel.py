@@ -825,12 +825,22 @@ class TexturesPanel(QWidget):
             if has_overrides
             else (implicit.look if implicit is not None else TextureBlendLook())
         )
+        style = self.controller.state.terrain_settings.style
+        effective_preset = preset
+        if preset.key == "alpine_snow" and style.value == "MOUNTAIN_FORTRESS":
+            from core.texture_settings import archetype_default_texture_preset
+
+            mf_preset = archetype_default_texture_preset(style)
+            if mf_preset is not None:
+                effective_preset = mf_preset
         surface_look = replace(
             cur_look,
-            slope_threshold_degrees=preset.look.slope_threshold_degrees,
-            altitude_blend_strength=preset.look.altitude_blend_strength,
-            ground_noise_strength=preset.look.ground_noise_strength,
-            route_base_wear=preset.look.route_base_wear,
+            slope_threshold_degrees=effective_preset.look.slope_threshold_degrees,
+            altitude_blend_strength=effective_preset.look.altitude_blend_strength,
+            ground_noise_strength=effective_preset.look.ground_noise_strength,
+            route_base_wear=effective_preset.look.route_base_wear,
+            concavity_snow_strength=effective_preset.look.concavity_snow_strength,
+            wind_lee_snow_strength=effective_preset.look.wind_lee_snow_strength,
         )
         self._commit_textures(
             slots=preset.slots,

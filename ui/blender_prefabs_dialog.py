@@ -3,7 +3,7 @@
 Displays imported and discovered ``.mprefab`` bundles with transparent ``256×256`` ``preview.png``
 tiles, Hammer-unit / Soldier (72 HU) / Tank (160 HU) scale comparisons, convex solid / VIS blocker /
 zone counts, optional ``BE ↔ NF`` symmetry counterpart binding, asynchronous ``.blend`` hot-reload
-via an external ``forge`` CLI, and one-click placement into the 2D & 3D viewports.
+via sibling ``mapire-asset-forge``, and one-click placement into the 2D & 3D viewports.
 
 Zero synchronous disk I/O on the Qt main thread and zero ``source.*`` or ``tools.*`` imports.
 """
@@ -270,7 +270,7 @@ class BlenderPrefabsDialog(QDialog):
         self.hot_reload_button.setFixedHeight(28)
         self.hot_reload_button.setEnabled(False)
         self.hot_reload_button.setToolTip(
-            "Reload .mprefab from disk (or recompile from linked .blend if external forge CLI is available)."
+            "Reload .mprefab from disk (or recompile from linked .blend if mapire-asset-forge is available)."
         )
         self.hot_reload_button.clicked.connect(self._hot_reload_selected)
 
@@ -338,7 +338,7 @@ class BlenderPrefabsDialog(QDialog):
         status = self._service.forge_status()
         self.compile_blend_button.setEnabled(status.available and not self._build_runner.is_running)
         self.compile_blend_button.setToolTip(
-            "Compile a Blender .blend file via external prefab compiler CLI (forge build)."
+            "Compile a Blender .blend file via sibling mapire-asset-forge (forge build)."
             if status.available
             else status.message
         )

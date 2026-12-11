@@ -94,6 +94,7 @@ from .minimap_overview import (
     write_map_res_file,
     write_overview_assets,
 )
+from .alpine_env_pack import resolve_alpine_compile_context
 from .mprefab_bundle import (
     collect_referenced_mprefab_bundle_paths,
     collect_vmf_mprefab_bundle_paths,
@@ -647,7 +648,8 @@ class ExportAndCompileService:
             )
 
         base_roots = (overview_root,) if overview_root == wrapper_path.parent else (overview_root, wrapper_path.parent)
-        compile_game_dir, pak_roots, mprefab_bundles = resolve_isolated_mprefab_compile_context(
+        compile_game_dir, pak_roots, mprefab_bundles = resolve_alpine_compile_context(
+            request.state,
             request.game_dir,
             temp_base / clean_map_name,
             collect_referenced_mprefab_bundle_paths(request.state.mprefab_definitions, request.state.mprefab_instances),

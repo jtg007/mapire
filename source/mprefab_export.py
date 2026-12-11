@@ -69,7 +69,17 @@ def _mprefab_open_air_lighting_offset(
 ) -> tuple[float, float, float] | None:
     """Return a clean local open-air ``info_lighting`` offset for large/embedded ``.mprefab`` props."""
 
-    del asset_id
+    aid = asset_id.strip().lower()
+    if "bunker_hangar" in aid:
+        return (240.0, 0.0, 160.0)
+    if "avalanche_gallery" in aid:
+        return (0.0, 144.0, 160.0)
+    if "viaduct_bridge" in aid:
+        return (0.0, 0.0, 120.0)
+    if "road_parapet" in aid:
+        return (0.0, -96.0, 96.0)
+    if "cliff_overhang" in aid:
+        return (0.0, -196.0, 180.0)
     sx = float(bounds_max_hu[0]) - float(bounds_min_hu[0])
     sy = float(bounds_max_hu[1]) - float(bounds_min_hu[1])
     sz = float(bounds_max_hu[2]) - float(bounds_min_hu[2])
@@ -206,7 +216,7 @@ def sanitize_entities_against_nodraw_vis_solids(
                 if nz < gz + 16.0:
                     nz = gz + 24.0
                     moved = True
-                    # Re-verify lifted lighting origin stays clear of nodraw VIS boxes.
+                    # Re-verify lifted lighting origin stays clear of nodraw boxes (e.g. gallery vis_mountainwall).
                     for b in aabbs:
                         if b[0] - eps <= nx <= b[3] + eps and b[1] - eps <= ny <= b[4] + eps and b[2] - eps <= nz <= b[5] + eps:
                             nz = b[5] + pad

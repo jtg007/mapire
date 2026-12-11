@@ -16,7 +16,7 @@ Usage::
     .venv/bin/python -m tools.fast_check
     .venv/bin/python -m tools.fast_check --dry-run
     .venv/bin/python -m tools.fast_check --base HEAD~1
-    .venv/bin/python -m tools.fast_check core/terrain/canyon.py
+    .venv/bin/python -m tools.fast_check core/terrain/mountain_fortress.py
     .venv/bin/python -m tools.fast_check --full
 """
 

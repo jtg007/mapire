@@ -151,6 +151,8 @@ class Skybox3DGeometry:
     prop_entities: tuple[VMFEntity, ...] = ()
     fade_overlays: tuple[VMFEntity, ...] = ()
     underlay_brush_count: int = 0
+    cloud_sea_entities: tuple[VMFEntity, ...] = ()
+    cloud_sea_half_extent_hu: float = 0.0
 
 
 def _vertical_normals(dimension: int) -> tuple[tuple[Point3D, ...], ...]:
@@ -546,15 +548,28 @@ def build_skybox_3d(
     )
     main_hull_top = main_hull_ceiling + HULL_THICKNESS_HU
 
+    is_cloud_abyss = ring_settings.horizon_mode == "cloud_abyss"
+    cloud_abyss_plan = None
+    if is_cloud_abyss:
+        from core.terrain.cloud_abyss_ring import plan_cloud_abyss_scene
+
+        cloud_abyss_plan = plan_cloud_abyss_scene(field, seed=seed, fog_end_hu=float(fog_end_hu))
     # Relative to sky_camera (0, 0, sky_z): keep sky_camera itself (0.0), shifted displacement base
     # brushes (sky_z_shift - SKYBOX_BASE_BRUSH_DEPTH_HU), and all displaced skybox peaks inside the chamber.
     max_rel_z = max(0.0, sky_z_shift, (ring.max_z_hu + z_off) / scale)
     min_rel_z = min(0.0, sky_z_shift - SKYBOX_BASE_BRUSH_DEPTH_HU, (ring.min_z_hu + z_off) / scale)
+    outer_hx_world = ring.outer_half_x_hu
+    outer_hy_world = ring.outer_half_y_hu
+    if cloud_abyss_plan is not None:
+        max_rel_z = max(max_rel_z, (cloud_abyss_plan.max_z_hu + z_off) / scale)
+        min_rel_z = min(min_rel_z, (cloud_abyss_plan.min_z_hu + z_off) / scale)
+        outer_hx_world = max(outer_hx_world, cloud_abyss_plan.max_extent_hu)
+        outer_hy_world = max(outer_hy_world, cloud_abyss_plan.max_extent_hu)
 
-    inner_min_x = -ring.outer_half_x_hu / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
-    inner_max_x = ring.outer_half_x_hu / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
-    inner_min_y = -ring.outer_half_y_hu / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
-    inner_max_y = ring.outer_half_y_hu / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_min_x = -outer_hx_world / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_max_x = outer_hx_world / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_min_y = -outer_hy_world / scale - SKYBOX_CHAMBER_XY_MARGIN_HU
+    inner_max_y = outer_hy_world / scale + SKYBOX_CHAMBER_XY_MARGIN_HU
     t = SKYBOX_CHAMBER_WALL_THICKNESS_HU
     limit = WORLD_BOUND_HU - WORLD_BOUND_MARGIN_HU
 
@@ -647,7 +662,7 @@ def build_skybox_3d(
     )
 
     is_open_sea = bool(open_water_edges)
-    forest_material = skybox_forest_material_for(resolved_material)
+    forest_material = None if is_cloud_abyss else skybox_forest_material_for(resolved_material)
     # Alpine timberline sits below the highest 36% of mountain relief so peak tips stay rocky.
     ring_floor_z = float(water_level_hu) if water_level_hu is not None else float(np.median(field.values))
     timberline_z = max(
@@ -741,7 +756,15 @@ def build_skybox_3d(
     )
 
     prop_entities: list[VMFEntity] = []
-    if include_props and ring.props:
+    if cloud_abyss_plan is not None:
+        from .alpine_env_pack import materialize_cloud_abyss_skybox_props_vmf
+
+        prop_entities.extend(
+            materialize_cloud_abyss_skybox_props_vmf(
+                cloud_abyss_plan, sky_z=sky_z, scale=scale, z_offset_hu=z_off, ids=ids, visgroup_id=visgroup_id
+            )
+        )
+    elif include_props and ring.props:
         valid_props = filter_skybox_props(ring)
         for prop in valid_props:
             model = resolve_skybox_prop_model(prop.kind, prop.variant)
@@ -868,6 +891,24 @@ def build_skybox_3d(
         )
         underlay_solids.append(replace(u_solid, sides=tuple(u_sides), visgroup_id=visgroup_id))
 
+    cloud_sea_entities: tuple[VMFEntity, ...] = ()
+    cloud_sea_half_extent_hu = 0.0
+    if cloud_abyss_plan is not None:
+        from .cloud_abyss_fog import build_cloud_abyss_skybox_sea_entities
+
+        cloud_sea_half_extent_hu = float(cloud_abyss_plan.cloud_sea_half_extent_hu)
+        cloud_sea_entities = build_cloud_abyss_skybox_sea_entities(
+            field,
+            sky_z=sky_z,
+            scale=scale,
+            z_offset_hu=z_off,
+            outer_half_extent_world_hu=cloud_sea_half_extent_hu,
+            fog_color=effective_fog_color,
+            ids=ids,
+            visgroup_id=visgroup_id,
+            layers=cloud_abyss_plan.fog_layers,
+        )
+
     # Radial horizon fade overlay (gm_fork skyboxfade technique) on outer Ring-3 peaks & ocean strips
     # so the 1:16 3D skybox dissolves seamlessly into the 2D horizon without hard silhouette cutoffs.
     fade_overlays: tuple[VMFEntity, ...] = ()
@@ -908,6 +949,8 @@ def build_skybox_3d(
         prop_entities=tuple(prop_entities),
         fade_overlays=fade_overlays,
         underlay_brush_count=len(underlay_solids),
+        cloud_sea_entities=cloud_sea_entities,
+        cloud_sea_half_extent_hu=cloud_sea_half_extent_hu,
     )
 
 

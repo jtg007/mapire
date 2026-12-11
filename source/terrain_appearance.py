@@ -716,6 +716,16 @@ def lighting_components(
 
     sun_gain = float(sun_brightness * SUN_GAIN_PER_BRIGHTNESS)
     ambient_gain = float(ambient_brightness * AMBIENT_GAIN_PER_BRIGHTNESS)
+    # Match Source DX9 env_tonemap_controller HDR auto-exposure (SetAutoExposureMax 1.22) +
+    # VRAD multi-bounce snow radiosity for calibrated nocturnal moonlight without altering daytime maps.
+    if sun_brightness < 350.0 and ambient_brightness < 160.0:
+        sun_gain *= 1.48
+        ambient_gain *= 1.95
+        ambient_rgb = np.clip(
+            ambient_rgb * np.float32(1.18) + np.array([0.04, 0.06, 0.09], dtype=np.float32),
+            np.float32(0.0),
+            np.float32(1.0),
+        )
     light = (
         sun_rgb * np.float32(sun_gain) * (lambert * visible)[..., None]
         + ambient_rgb * np.float32(ambient_gain) * ao[..., None]

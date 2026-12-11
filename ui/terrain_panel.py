@@ -274,6 +274,7 @@ FIELDS_WITHOUT_EFFECT: dict[TerrainStyle, frozenset[str]] = {
     TerrainStyle.ISLANDS: frozenset({"wall_roughness_hu", "slope_irregularity_hu", "edge_ridge_hu"}),
     TerrainStyle.HIGHLANDS: frozenset({"wall_roughness_hu", "slope_irregularity_hu", "wall_terrace_hu"}),
     TerrainStyle.MESA: frozenset({"wall_roughness_hu", "slope_irregularity_hu"}),
+    TerrainStyle.MOUNTAIN_FORTRESS: frozenset({"slope_irregularity_hu"}),
 }
 # Fields that only refine another one: hidden while that one is 0.
 _DEPENDENT_FIELDS = {

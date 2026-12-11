@@ -4,7 +4,7 @@ Provides two tightly unified capabilities in pure Core + NumPy (zero Qt/Source/U
 
 1. :func:`carve_u_cliff_pocket_on_grid`: smooth C2 quintic flat-pad + U-shaped cliff pocket carving
    on a heightfield grid (zero displacement cracks/seams). Shared directly by both user-triggered
-   ``SculptKind.POCKET`` strokes for flattening a pad and carving a U-shaped cliff pocket.
+   ``SculptKind.POCKET`` strokes and the pre-carved casemate slots of ``Mountain Fortress``.
 2. :func:`build_prefab_pocket_strokes` & :func:`apply_prefab_pocket_stroke`: builds serializable,
    symmetry-aware ``SculptStroke(kind=SculptKind.POCKET, ...)`` entries applied via the existing
    atomic ``AddSculptStrokes`` / ``CompoundCommand`` Undo/Redo pipeline so ``Preview = Export``
@@ -143,7 +143,7 @@ def carve_u_cliff_pocket_on_grid(
     w = (1.0 - _quintic_smoothstep(norm_dist)) * strength
 
     # When carving into a cliff behind the prefab, gently flare the front mouth open slightly wider so
-    # steep side cliffs never pinch in front of the prefab opening.
+    # steep side cliffs never pinch in front of the casemate firing arc.
     in_front_cone = (lx > hl * 0.35) & (ex_front < front_run)
     if bool(in_front_cone.any()):
         mouth_flare_hw = hw + 0.35 * np.clip(ex_front, 0.0, front_run)

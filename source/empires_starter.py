@@ -48,12 +48,14 @@ from .base_dressing import BaseDressingAnchor, build_base_dressing_entities, emb
 from .block_zones import build_procedural_block_zone_brushes, build_procedural_map_zone_outputs
 from .bsp_budget import estimate_generated_usage
 from .displacement.alpha import (
+    alpine_curvature_snow_alpha_mask,
     altitude_alpha_mask,
     apply_texture_paint_to_fields,
     base_apron_alpha_mask,
     beach_sand_alpha_mask,
     building_foundation_apron_alpha_mask,
     combine_alpha_masks,
+    mountain_fortress_pass_road_mask,
     patch_alpha_mask,
     route_alpha_mask,
     shoreline_alpha_mask,
@@ -388,6 +390,14 @@ class EmpiresStarterProfile:
     )
     # Explicit vertical export Z-offset override in HU; None inherits ProjectState.export_z_offset_hu.
     z_offset_hu: float | None = None
+    # Optional HDR light_environment, secondary fog, spread angle, and farz floor (e.g. alpine_moon_env).
+    sun_light_hdr: str = "-1 -1 -1 1"
+    ambient_light_hdr: str = "-1 -1 -1 1"
+    fog_color2: str | None = None
+    fog_max_density: float = DEFAULT_FOG_MAX_DENSITY
+    sun_spread_angle: float = DEFAULT_SUN_SPREAD_ANGLE
+    farz_min_hu: int | None = None
+    preserve_fog_distances: bool = False
 
     def __post_init__(self) -> None:
         if not math.isfinite(float(self.base_brush_depth_hu)) or float(self.base_brush_depth_hu) <= 0.0:
@@ -946,7 +956,7 @@ def _perimeter_rock_alpha_mask(
 
 
 def _canyon_openings_for_state(project_state: ProjectState, field: HeightField) -> tuple[VistaOpening, ...]:
-    if project_state.terrain_settings.style not in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+    if project_state.terrain_settings.style not in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA, TerrainStyle.MOUNTAIN_FORTRESS):
         return ()
     base_pts = tuple(Point2D(b.x, b.y) for b in (project_state.be_base, project_state.nf_base) if b is not None)
     return canyon_vista_openings(field.world_width_hu, field.world_height_hu, project_state.seed, base_points=base_pts)
@@ -1042,6 +1052,11 @@ def _starter_surface_cache_key(
 ) -> tuple[object, ...]:
     tr = project_state.terrain_result
     tr_key = (tr.style, tr.water_level_hu) if tr is not None else None
+    alpine_pack_active = False
+    if project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS:
+        from .alpine_env_pack import should_use_alpine_moon_terrain_materials
+
+        alpine_pack_active = should_use_alpine_moon_terrain_materials(project_state)
     return (
         id(field),
         project_state.seed,
@@ -1058,6 +1073,7 @@ def _starter_surface_cache_key(
         profile,
         id(alpha_mask),
         id(catalog),
+        alpine_pack_active,
     )
 
 
@@ -1166,8 +1182,24 @@ def _compute_starter_surface(
         )
         # Keep path alpha strictly on flat road beds so steep canyon walls never receive dirt alpha.
         initial_path_alpha = path_mask
+    if style is TerrainStyle.MOUNTAIN_FORTRESS and (look is None or look.track_overlay_mode != "none"):
+        base_pts = tuple(
+            Point2D(float(b.x), float(b.y))
+            for b in (project_state.be_base, project_state.nf_base)
+            if b is not None
+        )
+        mf_road = mountain_fortress_pass_road_mask(
+            field,
+            base_points=base_pts,
+            routes=project_state.routes,
+            endpoint_points=endpoint_points(project_state),
+            relief_scale_hu=float(project_state.terrain_settings.terrain_height_hu),
+            seed=project_state.seed,
+        )
+        path_mask = mf_road if path_mask is None else combine_alpha_masks(path_mask, mf_road)
+        initial_path_alpha = path_mask
     perimeter_rock: HeightField | None = None
-    if style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+    if style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA, TerrainStyle.MOUNTAIN_FORTRESS):
         perimeter_rock = _perimeter_rock_alpha_mask(
             field,
             _canyon_openings_for_state(project_state, field),
@@ -1285,10 +1317,55 @@ def _compute_starter_surface(
         start_deg = float(look.slope_threshold_degrees)
         full_deg = min(89.0, start_deg + SLOPE_BLEND_BAND_DEG)
         effective_profile = replace(profile, slope_blend_degrees=(start_deg, full_deg))
-    effective_alpha = _effective_alpha_mask(field, effective_profile, alpha_mask, seed=project_state.seed)
+    concavity_strength = float(look.concavity_snow_strength) if look is not None else 0.0
+    road_clear = path_mask if style is TerrainStyle.MOUNTAIN_FORTRESS else None
+    if concavity_strength > 0.0:
+        curv_mask = alpine_curvature_snow_alpha_mask(
+            field,
+            strength=concavity_strength,
+            wind_lee_strength=float(look.wind_lee_snow_strength) if look is not None else 0.0,
+            slope_threshold_degrees=float(look.slope_threshold_degrees) if look is not None else 24.0,
+            steep_rock_degrees=38.0,
+            seed=project_state.seed,
+            road_clear_mask=road_clear,
+        )
+        curv_combined = curv_mask if alpha_mask is None else combine_alpha_masks(alpha_mask, curv_mask)
+        blend_w = min(1.0, concavity_strength / 0.5)
+        if blend_w >= 0.999:
+            effective_alpha = curv_combined
+        else:
+            legacy_alpha = _effective_alpha_mask(field, effective_profile, alpha_mask, seed=project_state.seed)
+            if legacy_alpha is None:
+                effective_alpha = curv_combined
+            else:
+                blended = (
+                    np.asarray(legacy_alpha.values, dtype=np.float64) * (1.0 - blend_w)
+                    + np.asarray(curv_combined.values, dtype=np.float64) * blend_w
+                )
+                effective_alpha = HeightField(
+                    np.clip(blended, 0.0, 1.0), field.world_width_hu, field.world_height_hu
+                )
+    else:
+        effective_alpha = _effective_alpha_mask(field, effective_profile, alpha_mask, seed=project_state.seed)
     if look is not None and float(look.altitude_blend_strength) > 0.0:
-        alt_mask = altitude_alpha_mask(field, strength=float(look.altitude_blend_strength))
+        alt_mask = altitude_alpha_mask(
+            field, strength=float(look.altitude_blend_strength), road_clear_mask=road_clear
+        )
         effective_alpha = alt_mask if effective_alpha is None else combine_alpha_masks(effective_alpha, alt_mask)
+    if road_clear is not None and effective_alpha is not None:
+        # Ensure perimeter_rock and concavity/altitude splats never whiten or rock-bleed over cleared pass roads.
+        rc_vals = np.asarray(road_clear.values, dtype=np.float64)
+        ea_vals = np.asarray(effective_alpha.values, dtype=np.float64)
+        if rc_vals.shape == ea_vals.shape:
+            t_rc = np.clip((rc_vals - 0.04) / 0.28, 0.0, 1.0)
+            road_gate = 1.0 - t_rc * t_rc * (3.0 - 2.0 * t_rc)
+            effective_alpha = HeightField(
+                values=np.clip(ea_vals * road_gate, 0.0, 1.0),
+                world_width_hu=effective_alpha.world_width_hu,
+                world_height_hu=effective_alpha.world_height_hu,
+                grid_width=effective_alpha.grid_width,
+                grid_height=effective_alpha.grid_height,
+            )
     if beach_sand_mask is not None and effective_alpha is not None:
         # Suppress rock blend smoothly wherever beach sand is active so sand_grass <-> rock_grass tile
         # edges always meet at alpha=0 lush grass (100% seamless with zero tile boundaries).
@@ -1300,7 +1377,7 @@ def _compute_starter_surface(
             grid_width=effective_alpha.grid_width,
             grid_height=effective_alpha.grid_height,
         )
-    if perimeter_rock is not None and path_mask is None:
+    if perimeter_rock is not None and path_mask is None and concavity_strength <= 0.0:
         effective_alpha = _apply_cliff_moss_pockets(field, effective_alpha, project_state.seed, perimeter_rock)
     resolved_path_mask = path_mask if path_mask is not None else dirt_mask
     resolved_path_material = (
@@ -1357,6 +1434,17 @@ def _compute_starter_surface(
                     repeat_hu=slots.seamless_repeat_hu,
                     auto_seamless=slots.auto_seamless,
                 )
+    if style is TerrainStyle.MOUNTAIN_FORTRESS:
+        from .alpine_env_pack import (
+            ALPINE_MOON_MAIN_MATERIAL,
+            ALPINE_MOON_ROAD_MATERIAL,
+            should_use_alpine_moon_terrain_materials,
+        )
+
+        if should_use_alpine_moon_terrain_materials(project_state):
+            resolved_main = ALPINE_MOON_MAIN_MATERIAL
+            if resolved_path_mask is not None:
+                resolved_path_material = ALPINE_MOON_ROAD_MATERIAL
     # With ``blend_coast_sand_grass_seamless``, submerged seabed & beaches already render as continuous
     # golden sand seamlessly transitioning to lush grass without requiring a 3rd tile switch.
     return StarterSurface(
@@ -1970,6 +2058,16 @@ def build_empires_starter_document(
         return _failure("base_placement_overlap", "the selected BE and NF starter patches overlap")
 
     lprofile = landscape_profile(project_state.terrain_settings.style)
+    if (
+        project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS
+        and project_state.skybox is None
+        and profile.skyname == DEFAULT_EMPIRES_STARTER_PROFILE.skyname
+    ):
+        from .alpine_env_pack import apply_alpine_moon_env_profile
+
+        profile = apply_alpine_moon_env_profile(
+            profile, project_state, soundscape=lprofile.default_soundscape
+        )
     implicit_preset = implicit_biome_preset(project_state.terrain_settings.style, project_state.textures)
     if implicit_preset is not None and project_state.skybox is None:
         if implicit_preset.atmosphere is not None:
@@ -2033,6 +2131,11 @@ def build_empires_starter_document(
     sky_ring_settings = SkyboxRingSettings(
         ridge_height_hu=DEFAULT_RIDGE_HEIGHT_HU * float(profile.skybox_3d_ridge_scale),
         inner_ring_power=int(profile.skybox_3d_inner_power),
+        horizon_mode=(
+            "cloud_abyss"
+            if project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS
+            else "mountain_ring"
+        ),
     )
     outer_hx: float | None = None
     outer_hy: float | None = None
@@ -2051,14 +2154,19 @@ def build_empires_starter_document(
         sun_yaw_degrees=None if use_auto_sun_angles else float(profile.sun_yaw_degrees),
         sun_light=profile.sun_light,
         ambient_light=profile.ambient_light,
+        sun_light_hdr=profile.sun_light_hdr,
+        ambient_light_hdr=profile.ambient_light_hdr,
         fog_color=None if profile.fog_color == DEFAULT_EMPIRES_STARTER_PROFILE.fog_color else profile.fog_color,
+        fog_color2=profile.fog_color2,
         fallback_fog_color=profile.fog_color,
-        fog_max_density=DEFAULT_FOG_MAX_DENSITY,
-        sun_spread_angle=DEFAULT_SUN_SPREAD_ANGLE,
+        fog_max_density=float(profile.fog_max_density),
+        sun_spread_angle=float(profile.sun_spread_angle),
         balance_colors=False,
         world_width_hu=field.world_width_hu,
         world_height_hu=field.world_height_hu,
         max_height_span_hu=max(float(field.values.max()) - float(field.values.min()), 4096.0),
+        farz_min_hu=profile.farz_min_hu,
+        preserve_fog_distances=bool(profile.preserve_fog_distances),
         skybox_outer_half_x_hu=outer_hx,
         skybox_outer_half_y_hu=outer_hy,
         sky_fog_start_hu=profile.sky_fog_start_hu if use_3d_skybox else None,
@@ -2600,6 +2708,45 @@ def build_empires_starter_document(
         mprefab_zone_clips = mp_res.zone_clip_solids
         if mp_res.zone_entities:
             entities.extend(mp_res.zone_entities)
+    if project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS:
+        from .alpine_env_pack import (
+            build_alpine_abyss_trigger_hurt_entity,
+            materialize_auto_alpine_cliff_overhangs_vmf,
+        )
+
+        auto_overhangs = materialize_auto_alpine_cliff_overhangs_vmf(
+            project_state,
+            field,
+            ids=ids,
+            visgroup_id=_PROPS_GROUP.id if include_world_hull else None,
+            z_offset_hu=z_offset,
+            fog_end_hu=effective_fog_end,
+            fog_max_density=effective_fog_max_density,
+            max_prop_budget=max(0, MAX_EXPORT_STATIC_PROPS - prop_count),
+        )
+        if auto_overhangs:
+            entities.extend(auto_overhangs)
+            prop_count += sum(1 for ent in auto_overhangs if ent.classname == "prop_static")
+        entities.append(
+            build_alpine_abyss_trigger_hurt_entity(
+                field,
+                ids=ids,
+                z_offset_hu=z_offset,
+                visgroup_id=_BLOCK_ZONES_GROUP.id if include_world_hull else None,
+            )
+        )
+    if project_state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS or project_state.mprefab_instances:
+        from .alpine_fortress_dressing import materialize_alpine_fortress_lights_vmf
+
+        fortress_lights = materialize_alpine_fortress_lights_vmf(
+            project_state,
+            field,
+            ids=ids,
+            z_offset_hu=z_offset,
+            visgroup_id=_ENVIRONMENT_GROUP.id if include_world_hull else None,
+        )
+        if fortress_lights:
+            entities.extend(fortress_lights)
     water_solids: tuple = ()
     water_clip_solids: tuple = ()
     base_water_material = lprofile.default_water_material or DEFAULT_WATER_MATERIAL
@@ -2711,6 +2858,20 @@ def build_empires_starter_document(
             entities.append(synced_sky_camera)
             if skybox_3d.fade_overlays:
                 entities.extend(skybox_3d.fade_overlays)
+            if skybox_3d.cloud_sea_entities:
+                from .cloud_abyss_fog import build_cloud_abyss_world_sea_entities
+
+                entities.extend(skybox_3d.cloud_sea_entities)
+                entities.extend(
+                    build_cloud_abyss_world_sea_entities(
+                        field,
+                        z_offset_hu=z_offset,
+                        outer_half_extent_world_hu=skybox_3d.cloud_sea_half_extent_hu,
+                        fog_color=effective_fog_color,
+                        ids=ids,
+                        visgroup_id=_ENVIRONMENT_GROUP.id,
+                    )
+                )
             if skybox_3d.prop_entities:
                 remaining_static_budget = max(0, MAX_EXPORT_STATIC_PROPS - prop_count)
                 skybox_props = skybox_3d.prop_entities[:remaining_static_budget]

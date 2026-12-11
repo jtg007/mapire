@@ -359,7 +359,7 @@ def grass_palette_for_style(style: TerrainStyle | None) -> tuple[tuple[float, fl
 
     if style is TerrainStyle.MESA:
         return ((0.24, 0.21, 0.12), (0.42, 0.37, 0.21))
-    if style is TerrainStyle.HIGHLANDS:
+    if style in (TerrainStyle.HIGHLANDS, TerrainStyle.MOUNTAIN_FORTRESS):
         return ((0.14, 0.21, 0.11), (0.29, 0.36, 0.20))
     if style is TerrainStyle.ISLANDS:
         return ((0.11, 0.23, 0.10), (0.25, 0.40, 0.16))
@@ -372,17 +372,17 @@ def _effective_grass_style(
     style: TerrainStyle | None,
     textures: object | None,
 ) -> tuple[TerrainStyle | None, bool]:
-    """Return ``(effective_style, suppressed)`` so desert-sand presets never sprout green 3D grass tufts."""
+    """Return ``(effective_style, suppressed)`` so desert-sand & frozen alpine-fortress snow never sprout green grass tufts."""
 
     if textures is None or not getattr(textures, "has_surface_overrides", lambda: False)():
-        return style, False
+        return style, (style is TerrainStyle.MOUNTAIN_FORTRESS)
     preset_key = getattr(textures, "preset_key", None)
     if preset_key == "arid_sand_rock":
         return TerrainStyle.MESA, True
     if preset_key == "colorado_cliff":
         return TerrainStyle.MESA, False
     if preset_key == "alpine_snow":
-        return TerrainStyle.HIGHLANDS, False
+        return TerrainStyle.HIGHLANDS, (style is TerrainStyle.MOUNTAIN_FORTRESS)
     if preset_key in ("coastal_sand_grass", "tropical_archipelago"):
         return TerrainStyle.COAST, False
     if preset_key == "canyon_grass":
@@ -395,12 +395,12 @@ def _effective_grass_style(
         if ("sand" in main_mat or "desert" in main_mat) and "grass" not in main_mat:
             return TerrainStyle.MESA, True
         if "snow" in main_mat or "ice" in main_mat:
-            return TerrainStyle.HIGHLANDS, False
+            return TerrainStyle.HIGHLANDS, (style is TerrainStyle.MOUNTAIN_FORTRESS)
         if "coast" in main_mat:
             return TerrainStyle.COAST, False
         if "grass" in main_mat or "meadow" in main_mat:
             return TerrainStyle.CANYON, False
-    return style, False
+    return style, (style is TerrainStyle.MOUNTAIN_FORTRESS)
 
 
 def build_grass_tuft_mesh(

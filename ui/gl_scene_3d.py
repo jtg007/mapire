@@ -68,7 +68,7 @@ void main() {
     if (uHasSkyCube == 1) {
         // Source Z-up (wx, wy, wz) -> OpenGL cubemap (wx, wz, wy)
         sky = texture(uSkyCube, vec3(dir.x, dir.z, dir.y)).rgb;
-        // Blend subtle sun bloom only when env_sun is active
+        // Blend subtle sun bloom only when env_sun is active (avoid overwriting Cycles moon!)
         if (uShowSunDisc == 1) {
             float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
             sky += uSunColor * (pow(sunDot, 48.0) * 0.14 + smoothstep(0.9982, 0.9995, sunDot) * 0.65);
@@ -225,7 +225,7 @@ vec4 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless, 
         macroCol = texture(tex, vec2(rpos.x * macroScale, -rpos.y * macroScale));
     }
     float distBlend = clamp((dist - 1600.0) / 8500.0, 0.12, 0.44);
-    // Keep packed $blendmodulatetexture channel (.a) crisp at near scale.
+    // Keep packed $blendmodulatetexture channel (.a) razor-crisp at near scale for alpine snow crusts.
     return vec4(mix(nearCol.rgb, macroCol.rgb, distBlend), nearCol.a);
 }
 
@@ -762,7 +762,7 @@ void main() {
     vec3 albedo = tex.rgb * uTintRgb;
     vec3 col;
     if (uUnlit == 1) {
-        // Source UnlitGeneric material shader
+        // Source UnlitGeneric (e.g. Cycles-baked translucent volumetric cloud banks with HDR moon glow)
         col = (uTranslucent == 1) ? min(albedo * 1.34, vec3(1.0)) : albedo;
     } else {
         vec3 n = normalize(vNormal);

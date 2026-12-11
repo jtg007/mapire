@@ -35,6 +35,7 @@ from .texture_synthesis import (
     ALPINE_ROAD_TEXTURE,
     ALPINE_ROCK_SSBUMP,
     ALPINE_ROCK_TEXTURE,
+    ALPINE_SNOW_BLEND_MODULATE_TEXTURE,
     ALPINE_SNOW_SSBUMP,
     ALPINE_SNOW_TEXTURE,
     CANYON_ROCK_SSBUMP,
@@ -56,6 +57,7 @@ from .texture_synthesis import (
     SYNTHESIZED_SSBUMP_TO_ALBEDO,
     SYNTHESIZED_TEXTURES,
     VTF_SSBUMP_FLAGS,
+    alpine_blend_modulate_vtf_bytes,
     compute_ssbump_from_albedo,
     encode_vtf_dxt1_mipmapped,
     synthesize_ssbump_rgb,
@@ -75,9 +77,10 @@ from .skybox_detailsprites import (
     combined_detail_vmt_text,
 )
 
-# Verified Empires VPK blend-modulation masks for crisp organic rock/grass/dirt/snow transition edges.
+# Blend-modulation masks for crisp organic rock/grass/dirt/snow transition edges.
+# Alpine snow/granite blends use our synthesized periodic crystalline crust mask (auto-packed into .bsp).
 DEFAULT_BLEND_MODULATE_TEXTURE = "nature/terrain/blend_dirt_rock_genericmodulate"
-SNOW_BLEND_MODULATE_TEXTURE = "common/emp_snow/snowblendtexture"
+SNOW_BLEND_MODULATE_TEXTURE = ALPINE_SNOW_BLEND_MODULATE_TEXTURE
 
 # Official Empires surfaceprop names from scripts/surfaceproperties.txt + hl2/scripts/surfaceproperties_hl2.txt.
 EMPIRES_VALID_SURFACEPROPS: frozenset[str] = frozenset({
@@ -219,14 +222,17 @@ def _skybox_wvt_vmt(
     surfaceprop2: str,
     with_forest_detail: bool = False,
     tooltexture: str | None = None,
+    modulate: str | None = None,
 ) -> str:
     detail_line = f'\t"%detailtype" "{SKYBOX_TREES_DETAIL_TYPE}"\n' if with_forest_detail else ""
     tool_line = f'\t"%tooltexture" "{tooltexture}"\n' if tooltexture else ""
+    mod_line = f'\t"$blendmodulatetexture" "{modulate}"\n' if modulate else ""
     return (
         '"WorldVertexTransition"\n'
         "{\n"
         f'\t"$basetexture" "{base1}"\n'
         f'\t"$basetexture2" "{base2}"\n'
+        f"{mod_line}"
         f'\t"$seamless_scale" "{SEAMLESS_SKYBOX_3D_SCALE:.8f}"\n'
         f"{detail_line}"
         f'\t"$surfaceprop" "{surfaceprop}"\n'
@@ -340,7 +346,7 @@ def seamless_alpine_snow_rock_skybox_vmt_text(*, with_forest_detail: bool = Fals
 
     return _skybox_wvt_vmt(
         ALPINE_SNOW_TEXTURE, ALPINE_ROCK_TEXTURE, surfaceprop="snow", surfaceprop2="boulder",
-        with_forest_detail=with_forest_detail,
+        with_forest_detail=with_forest_detail, modulate=SNOW_BLEND_MODULATE_TEXTURE,
     )
 
 
@@ -407,6 +413,7 @@ def skybox_forest_material_for(skybox_material: str) -> str | None:
 
 _CUSTOM_TERRAIN_VTFS = {
     COUNTRY_DIRT_TRACK_MATERIAL: country_dirt_track_vtf_bytes,
+    ALPINE_SNOW_BLEND_MODULATE_TEXTURE: alpine_blend_modulate_vtf_bytes,
 }
 
 _STATIC_SKYBOX_3D_TWINS: dict[str, str] = {
@@ -555,6 +562,8 @@ def resolve_seamless_material(
     key = normalize_material_name(material)
     if not key:
         return key
+    if key.startswith("mapire_alpine_moon/"):
+        return key
     if not auto_seamless and repeat_hu is None:
         return key
     target_repeat = SEAMLESS_CLIFF_REPEAT_HU if repeat_hu is None else float(repeat_hu)
@@ -608,6 +617,11 @@ def resolve_skybox_3d_material(
     # Keep custom repeat scale if caller passed a dynamic seamless wrapper (`terrain_generator/s_*`).
     dynamic_vmt = _DYNAMIC_TERRAIN_MATERIALS.get(raw_key)
     origin_key = _DYNAMIC_SOURCE_ORIGIN.get(raw_key, raw_key)
+    if origin_key in (
+        "mapire_alpine_moon/blend_alpine_snow_slate_01",
+        "mapire_alpine_moon/blend_alpine_snow_slate_01_skybox3d",
+    ):
+        return "mapire_alpine_moon/blend_alpine_snow_slate_01_skybox3d"
     if dynamic_vmt is None and origin_key in _STATIC_SKYBOX_3D_TWINS:
         return _STATIC_SKYBOX_3D_TWINS[origin_key]
     vmt_text = dynamic_vmt if dynamic_vmt is not None else _lookup_vmt_text(origin_key, catalog)
@@ -629,7 +643,15 @@ def resolve_skybox_3d_material(
 def custom_terrain_vmt_text(material_name: str) -> str | None:
     """Return generated VMT contents for ``material_name``, or ``None`` if not a custom terrain material."""
 
-    return _all_custom_materials().get(normalize_material_name(material_name))
+    key = normalize_material_name(material_name)
+    found = _all_custom_materials().get(key)
+    if found is not None:
+        return found
+    if key.startswith("mapire_alpine_moon/") or key.startswith("skybox/mapire_alpine_moon"):
+        from .alpine_env_pack import read_alpine_moon_vmt_text
+
+        return read_alpine_moon_vmt_text(key)
+    return None
 
 
 def custom_terrain_vtf_bytes(texture_name: str) -> bytes | None:
@@ -637,9 +659,13 @@ def custom_terrain_vtf_bytes(texture_name: str) -> bytes | None:
 
     key = normalize_texture_name(texture_name)
     provider = _CUSTOM_TERRAIN_VTFS.get(key) or _DYNAMIC_TERRAIN_VTFS.get(key)
-    if provider is None:
-        return None
-    return provider if isinstance(provider, (bytes, bytearray)) else provider()
+    if provider is not None:
+        return provider if isinstance(provider, (bytes, bytearray)) else provider()
+    if key.startswith("mapire_alpine_moon/") or key.startswith("skybox/mapire_alpine_moon"):
+        from .alpine_env_pack import read_alpine_moon_vtf_bytes
+
+        return read_alpine_moon_vtf_bytes(key)
+    return None
 
 
 def resolve_nodetail_terrain_material(material: str) -> str:
@@ -658,6 +684,7 @@ def resolve_nodetail_terrain_material(material: str) -> str:
 
 
 _SKYBOX_FADE_RE = re.compile(r"terrain_generator/skyboxfade_([0-9a-f]{6})")
+_CLOUD_ABYSS_SEA_RE = re.compile(r"terrain_generator/cloud_abyss_sea_l([0-3])_([0-9a-f]{6})")
 _WATER_WRAPPED_RE = re.compile(r"terrain_generator/water_(tropical|lake|ocean)_([0-9a-f]{6})")
 _WATER_SKYBOX_RE = re.compile(r"terrain_generator/water_skybox_(tropical|lake|ocean)_([0-9a-f]{6})")
 
@@ -679,6 +706,16 @@ def _auto_register_stateless_materials(vmf_text: str) -> None:
                 mat_name,
                 lambda _r=r, _g=g, _b=b: generate_skybox_fade_vtf_bytes(_r, _g, _b),
             )
+    for layer_str, hex_rgb in sorted(set(_CLOUD_ABYSS_SEA_RE.findall(lowered))):
+        layer_idx = int(layer_str)
+        r = int(hex_rgb[0:2], 16)
+        g = int(hex_rgb[2:4], 16)
+        b = int(hex_rgb[4:6], 16)
+        mat_name = f"terrain_generator/cloud_abyss_sea_l{layer_idx}_{hex_rgb}"
+        if mat_name not in _DYNAMIC_TERRAIN_MATERIALS:
+            from .cloud_abyss_fog import register_cloud_abyss_sea_materials
+
+            register_cloud_abyss_sea_materials(f"{r} {g} {b}")
     for style, hex_rgb in sorted(set(_WATER_WRAPPED_RE.findall(lowered))):
         r = int(hex_rgb[0:2], 16)
         g = int(hex_rgb[2:4], 16)

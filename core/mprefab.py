@@ -1,4 +1,4 @@
-"""Pure-core contract for Blender ``.mprefab`` bundles (Schema v1).
+"""Pure-core contract for Blender/mapire-asset-forge ``.mprefab`` bundles (Schema v1).
 
 Defines Qt-/Source-free domain models, strict validation, canonical JSON serialization,
 BE <-> NF counterpart resolution, and non-destructive VMF overlay sidecar helpers

@@ -65,12 +65,14 @@ def sample_alpha_tile(
 
 
 __all__ = [
+    "alpine_curvature_snow_alpha_mask",
     "altitude_alpha_mask",
     "apply_texture_paint_to_fields",
     "base_apron_alpha_mask",
     "beach_sand_alpha_mask",
     "building_foundation_apron_alpha_mask",
     "combine_alpha_masks",
+    "mountain_fortress_pass_road_mask",
     "patch_alpha_mask",
     "route_alpha_mask",
     "sample_alpha_tile",
@@ -80,11 +82,268 @@ __all__ = [
 ]
 
 
+def _smoothstep_01(x: np.ndarray) -> np.ndarray:
+    t = np.clip(x, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _resample_mask_values(mask: HeightField, rows: int, cols: int) -> np.ndarray:
+    arr = np.asarray(mask.values, dtype=np.float64)
+    if mask.grid_height == rows and mask.grid_width == cols:
+        return arr
+    gx = np.linspace(0.0, float(mask.grid_width - 1), cols, dtype=np.float64)
+    gy = np.linspace(0.0, float(mask.grid_height - 1), rows, dtype=np.float64)
+    x0 = np.minimum(np.floor(gx).astype(np.intp), max(0, mask.grid_width - 2))
+    y0 = np.minimum(np.floor(gy).astype(np.intp), max(0, mask.grid_height - 2))
+    tx = gx - x0
+    ty = gy - y0
+    horiz = arr[:, x0] * (1.0 - tx) + arr[:, x0 + 1] * tx
+    return horiz[y0, :] * (1.0 - ty[:, None]) + horiz[y0 + 1, :] * ty[:, None]
+
+
+def mountain_fortress_pass_road_mask(
+    heightfield: HeightField,
+    *,
+    base_points: tuple[Point2D, ...] = (),
+    routes: tuple[Route, ...] = (),
+    endpoint_points: dict[tuple[EndpointKind, str], Point2D] | None = None,
+    relief_scale_hu: float = 1920.0,
+    core_width_hu: float = 480.0,
+    fade_width_hu: float = 144.0,
+    jitter_hu: float = 18.0,
+    seed: int = 0,
+) -> HeightField:
+    """Build a smooth, bead-free dark mountain-pass road mask for the 5-chamber ``Mountain Fortress``.
+
+    Traces all 5 corridors (North/South outer passes, Central Summit Citadel S-pass, and both
+    diagonal rock-notch cross-connectors), hangar entry aprons, and any user-defined routes.
+    Carriageway runs flush up to viaduct bridgeheads and straight through avalanche galleries while
+    explicitly suppressing dark road tint inside sheer viaduct abyss gorges.
+    """
+
+    from core.terrain.mountain_fortress import plan_mountain_fortress_layout
+
+    plan = plan_mountain_fortress_layout(
+        heightfield.world_width_hu,
+        heightfield.world_height_hu,
+        base_points=base_points,
+        relief_scale_hu=max(float(relief_scale_hu), 1536.0),
+    )
+    polylines: list[tuple[tuple[float, float], ...]] = []
+    for pass_pts in plan.all_road_polylines:
+        if len(pass_pts) < 2:
+            continue
+        pts: list[tuple[float, float]] = [(float(p.x), float(p.y)) for p in pass_pts]
+        polylines.append(tuple(pts))
+
+    # Add short dark paved entry aprons from each Bunker Hangar portal (+X) onto the plaza/road.
+    for hslot in plan.hangar_slots:
+        rad = math.radians(float(hslot.yaw_degrees) % 360.0)
+        ca, sa = math.cos(rad), math.sin(rad)
+        polylines.append(
+            (
+                (float(hslot.x) - 120.0 * ca, float(hslot.y) - 120.0 * sa),
+                (float(hslot.x) + 640.0 * ca, float(hslot.y) + 640.0 * sa),
+            )
+        )
+
+    pass_mask = route_alpha_mask(
+        heightfield,
+        (),
+        core_width_hu=core_width_hu,
+        fade_width_hu=fade_width_hu,
+        jitter_hu=jitter_hu,
+        seed=seed,
+        strength=1.0,
+        double_track_wear=0.0,
+        explicit_polylines=tuple(polylines),
+    )
+    vals = np.asarray(pass_mask.values, dtype=np.float64)
+    if routes:
+        user_mask = route_alpha_mask(
+            heightfield,
+            routes,
+            core_width_hu=max(core_width_hu * 0.92, 420.0),
+            fade_width_hu=fade_width_hu,
+            endpoint_points=endpoint_points,
+            jitter_hu=jitter_hu,
+            seed=seed,
+            strength=1.0,
+            double_track_wear=0.0,
+        )
+        vals = np.maximum(vals, np.asarray(user_mask.values, dtype=np.float64))
+
+    # Architectural road locks:
+    # - Keep dark asphalt crisp & 100% solid inside Avalanche Galleries, Viaduct bridgeheads, and Hangar floors.
+    # - Suppress road mask completely inside the open Viaduct Abyss Gorge (|lx| < 465) so chasm cliffs stay bare rock!
+    xs = np.linspace(-heightfield.world_width_hu * 0.5, heightfield.world_width_hu * 0.5, heightfield.grid_width)
+    ys = np.linspace(-heightfield.world_height_hu * 0.5, heightfield.world_height_hu * 0.5, heightfield.grid_height)
+    gx_w, gy_w = np.meshgrid(xs, ys)
+    arch_road_lock = np.zeros_like(vals, dtype=np.float64)
+    gorge_suppress = np.ones_like(vals, dtype=np.float64)
+    for slot in plan.structure_slots:
+        rad = math.radians(float(slot.yaw_degrees) % 360.0)
+        ca, sa = math.cos(rad), math.sin(rad)
+        dx = gx_w - float(slot.x)
+        dy = gy_w - float(slot.y)
+        lx = dx * ca + dy * sa
+        ly = -dx * sa + dy * ca
+        if slot.role == "gallery":
+            w_g = (1.0 - _smoothstep_01((np.abs(lx) - 440.0) / 80.0)) * (1.0 - _smoothstep_01((np.abs(ly) - 216.0) / 36.0))
+            arch_road_lock = np.maximum(arch_road_lock, w_g)
+        elif slot.role == "viaduct":
+            w_abut = _smoothstep_01((np.abs(lx) - 468.0) / 24.0) * (1.0 - _smoothstep_01((np.abs(lx) - 860.0) / 140.0)) * (
+                1.0 - _smoothstep_01((np.abs(ly) - 224.0) / 48.0)
+            )
+            arch_road_lock = np.maximum(arch_road_lock, w_abut)
+            in_chasm = (1.0 - _smoothstep_01((np.abs(lx) - 456.0) / 18.0)) * (1.0 - _smoothstep_01((np.abs(ly) - 680.0) / 160.0))
+            gorge_suppress = np.minimum(gorge_suppress, 1.0 - in_chasm)
+        elif slot.role == "hangar":
+            w_h = _smoothstep_01((lx + 158.0) / 18.0) * (1.0 - _smoothstep_01((lx - 460.0) / 180.0)) * (
+                1.0 - _smoothstep_01((np.abs(ly) - 210.0) / 56.0)
+            )
+            arch_road_lock = np.maximum(arch_road_lock, w_h)
+
+    vals = np.maximum(vals, arch_road_lock) * gorge_suppress
+
+    # Gate strictly to drivable pass floors (<= 26°) and above abyss so cliff faces stay pure alpine slate.
+    z = np.asarray(heightfield.values, dtype=np.float64)
+    gy, gx = np.gradient(
+        z,
+        heightfield.world_height_hu / max(heightfield.grid_height - 1, 1),
+        heightfield.world_width_hu / max(heightfield.grid_width - 1, 1),
+    )
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+    drivable_gate = _smoothstep_01((27.0 - slope_deg) / 7.0) * _smoothstep_01((z - 420.0) / 140.0)
+    # Lock carriageway core & architectural interiors to exact 1.0 so $blendmodulatetexture never bleeds snow onto tarmac!
+    road = np.clip(np.maximum(vals * drivable_gate, arch_road_lock * gorge_suppress), 0.0, 1.0)
+    road = np.where((road >= 0.62) | (arch_road_lock * gorge_suppress >= 0.45), 1.0, road)
+    return HeightField(road, heightfield.world_width_hu, heightfield.world_height_hu)
+
+
+def alpine_curvature_snow_alpha_mask(
+    heightfield: HeightField,
+    *,
+    strength: float,
+    wind_lee_strength: float = 0.35,
+    slope_threshold_degrees: float = 24.0,
+    steep_rock_degrees: float = 38.0,
+    wind_azimuth_deg: float = 315.0,
+    seed: int = 0,
+    road_clear_mask: HeightField | None = None,
+) -> HeightField:
+    """Compute physically-grounded alpine granite (1) vs. snow (0) blend weights.
+
+    Shared 1:1 by VMF/BSP displacement export, 2D top-down appearance, and 3D OpenGL preview:
+    - Convex arête ridges, horn crests, and steep rock faces (``> 38°``) stay bare dark alpine granite (``-> 1.0``).
+    - Concave couloirs, avalanche gullies, talus hollows, and summit saddles accumulate bright snow (``-> 0.0``).
+    - Wind-lee slopes hold deeper snow drifts while exposed windward faces scour cleanly to rock.
+    - Flat/gentle summit plateau decks remain crisp snow without blotchy "cow-spot" noise.
+    - Deep outer abyss slopes/floors (when present below the summit plateau) read as dark alpine bedrock
+      streaked with incised couloir snow veins.
+    """
+
+    from core.terrain.alpine_geology import compute_alpine_curvature_and_couloir
+
+    weight = float(np.clip(strength, 0.0, 1.0))
+    values = np.asarray(heightfield.values, dtype=np.float64)
+    if weight <= 0.0:
+        return HeightField(np.zeros_like(values), heightfield.world_width_hu, heightfield.world_height_hu)
+
+    spacing_x = heightfield.world_width_hu / max(heightfield.grid_width - 1, 1)
+    spacing_y = heightfield.world_height_hu / max(heightfield.grid_height - 1, 1)
+    gy, gx = np.gradient(values, spacing_y, spacing_x)
+    slope_deg = np.degrees(np.arctan(np.hypot(gx, gy)))
+
+    concavity_01, couloir_01, wind_lee_01, convexity_hu = compute_alpine_curvature_and_couloir(
+        values,
+        heightfield.world_width_hu,
+        heightfield.world_height_hu,
+        wind_azimuth_deg=wind_azimuth_deg,
+    )
+
+    convex_01 = np.clip((0.50 - concavity_01) * 2.0, 0.0, 1.0)
+    concave_01 = np.clip((concavity_01 - 0.50) * 2.0, 0.0, 1.0)
+    lee_w = float(np.clip(wind_lee_strength, 0.0, 1.0))
+
+    # Subtle crisp rock-edge micro-fracture ONLY on sloped transition flanks (> 20 deg) — NEVER on flat snow!
+    s = int(seed or 0)
+    fine = smooth_value_noise(
+        s, 313, heightfield.world_width_hu, heightfield.world_height_hu,
+        heightfield.grid_width, heightfield.grid_height, 520.0,
+    )
+    fine_sym = 0.5 * (fine + fine[::-1, ::-1])
+    flank_micro_gate = _smoothstep_01((slope_deg - 20.0) / 10.0) * _smoothstep_01((52.0 - slope_deg) / 14.0)
+    micro_deg = (2.0 * fine_sym - 1.0) * 3.0 * flank_micro_gate
+
+    # Effective alpine snow-stability angle:
+    # - Convex arêtes & crests scour snow early (+24°), exposing razor-sharp dark alpine spines.
+    # - Incised couloirs & concave hollows retain deep snow veins (-26° couloir, -14° concavity).
+    # - Wind-lee faces retain deeper snow drifts (+7°), windward faces scour earlier (-7°).
+    lee_shift_deg = (wind_lee_01 - 0.5) * 14.0 * lee_w * _smoothstep_01((slope_deg - 10.0) / 10.0)
+    eff_slope = (
+        slope_deg
+        - lee_shift_deg
+        + (24.0 * np.power(convex_01, 0.85) - 14.0 * concave_01 - 26.0 * couloir_01) * weight
+        + micro_deg
+    )
+
+    start = float(np.clip(slope_threshold_degrees, 10.0, 42.0))
+    steep = max(start + 6.0, float(steep_rock_degrees))
+    rock = _smoothstep_01((eff_slope - start) / max(steep - start, 4.0))
+
+    # Hard steep-wall alpine granite rule (> 38°): sheer faces stay bare dark granite except inside deep couloirs.
+    steep_rock_floor = _smoothstep_01((slope_deg - (steep - 2.0)) / 7.0)
+    couloir_cut = 0.86 * couloir_01 * weight * (1.0 - _smoothstep_01((slope_deg - 50.0) / 10.0))
+    rock = np.maximum(rock, steep_rock_floor * (1.0 - couloir_cut))
+    # Sheer vertical precipices (> 54°) remain >= 0.92 rock so snow never hangs vertically.
+    sheer_wall = _smoothstep_01((slope_deg - 52.0) / 8.0)
+    rock = np.maximum(rock, 0.94 * sheer_wall)
+
+    # High-altitude alpine summit firn & glacier-couloir snow retention above Z > 1750 HU:
+    # keeps sharp convex arête spines dark bare slate while clinging gleaming snow tongues
+    # into high summit chutes & leeward shoulders (matching the Cycles Matterhorn silhouette!).
+    if float(values.max()) > 2200.0:
+        summit_band = _smoothstep_01((values - 1720.0) / 720.0)
+        non_spine = 1.0 - _smoothstep_01((convexity_hu - 6.0) / 18.0)
+        firn_slope = 1.0 - _smoothstep_01((slope_deg - 46.0) / 11.0)
+        firn_snow = summit_band * non_spine * firn_slope * np.clip(0.35 + 0.65 * np.maximum(couloir_01, wind_lee_01), 0.0, 1.0)
+        rock = rock * (1.0 - 0.72 * weight * firn_snow)
+
+    # Sharp convex ridge crests & rock parapets (> +12 HU local convexity) emerge cleanly as dark granite outcrops
+    # while flat/gentle snow plateaus (< 15° & non-convex) remain spotless snow (zero cow-spots!).
+    crest_rock = _smoothstep_01((convexity_hu - 12.0) / 22.0) * _smoothstep_01((slope_deg - 8.0) / 9.0)
+    rock = np.maximum(rock, 0.96 * weight * crest_rock)
+
+    # Deep outer abyss escarpments & floor: dark fractured granite with bright snow couloir veins & leeward ledges.
+    if float(values.min()) < -400.0 and float(values.max()) > 600.0:
+        abyss_depth = _smoothstep_01((420.0 - values) / 560.0)
+        abyss_snow_vein = (0.76 * couloir_01 + 0.24 * concave_01 * wind_lee_01) * weight * (1.0 - sheer_wall)
+        abyss_rock = abyss_depth * np.clip(0.97 - abyss_snow_vein, 0.14, 0.98)
+        rock = np.maximum(rock, abyss_rock)
+
+    # Guarantee spotless snow inside flat concave saddles & summit plateau floors (< 14° & non-convex & above abyss).
+    flat_plateau = (
+        (1.0 - _smoothstep_01((slope_deg - 12.0) / 6.0))
+        * (1.0 - _smoothstep_01((convexity_hu - 10.0) / 14.0))
+        * (_smoothstep_01((values - 320.0) / 200.0) if float(values.min()) < -400.0 else 1.0)
+    )
+    rock = rock * (1.0 - 0.96 * weight * flat_plateau)
+    if road_clear_mask is not None:
+        # Road snow/rock clearance (fixes Rinnen-Schnee-Bug): cleared pass roads keep alpha_main == 0
+        # so neither concavity snow nor rock-protection ever buries or blocks the dark cleared roadway.
+        rc = np.clip(_resample_mask_values(road_clear_mask, values.shape[0], values.shape[1]), 0.0, 1.0)
+        road_suppress = _smoothstep_01((rc - 0.04) / 0.28) * _smoothstep_01((28.0 - slope_deg) / 6.0)
+        rock = rock * (1.0 - road_suppress)
+    return HeightField(np.clip(rock, 0.0, 1.0), heightfield.world_width_hu, heightfield.world_height_hu)
+
+
 def altitude_alpha_mask(
     heightfield: HeightField,
     *,
     strength: float,
     start_fraction: float = 0.55,
+    road_clear_mask: HeightField | None = None,
 ) -> HeightField:
     """Return a 0..1 blend mask that smoothly emphasizes high ridges/peaks (altitude layering)."""
 
@@ -100,6 +359,9 @@ def altitude_alpha_mask(
     norm = (values - low) / span
     t = np.clip((norm - float(start_fraction)) / max(1.0 - float(start_fraction), 1e-6), 0.0, 1.0)
     mask = weight * t * t * (3.0 - 2.0 * t)
+    if road_clear_mask is not None:
+        rc = np.clip(_resample_mask_values(road_clear_mask, values.shape[0], values.shape[1]), 0.0, 1.0)
+        mask = mask * (1.0 - _smoothstep_01((rc - 0.04) / 0.28))
     return HeightField(mask, heightfield.world_width_hu, heightfield.world_height_hu)
 
 

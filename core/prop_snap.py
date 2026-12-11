@@ -343,7 +343,7 @@ def compute_stack_world_z(
     """Compute exact resting world Z when stacking an object onto ``target_top_z_hu``.
 
     Objects authored with ``z_min == 0`` (crates, bunkers) sit dead-flush at ``target_top_z_hu``.
-    Objects authored with buried slope-skirts (``z_min < 0``, e.g. ``-40 HU``)
+    Objects authored with buried slope-skirts (``z_min < 0``, e.g. ``nf_wall_large_01`` ``-40 HU``)
     embed their skirt cleanly into the lower object so masonry joins flush at ``Z = 0``.
     Objects whose origin sits below their geometry (``z_min > 0``) lift flush onto ``target_top_z_hu``.
     """

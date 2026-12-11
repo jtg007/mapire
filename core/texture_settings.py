@@ -29,6 +29,8 @@ SLOPE_THRESHOLD_RANGE_DEG: tuple[float, float] = (5.0, 55.0)
 DEFAULT_SLOPE_THRESHOLD_DEG: float = 20.0
 SLOPE_BLEND_BAND_DEG: float = 20.0
 ALTITUDE_BLEND_RANGE: tuple[float, float] = (0.0, 1.0)
+CONCAVITY_SNOW_RANGE: tuple[float, float] = (0.0, 1.0)
+WIND_LEE_SNOW_RANGE: tuple[float, float] = (0.0, 1.0)
 GROUND_NOISE_RANGE: tuple[float, float] = (0.0, 1.0)
 ROUTE_BASE_WEAR_RANGE: tuple[float, float] = (0.0, 2.0)
 TRACK_OVERLAY_MODES: tuple[str, ...] = ("all", "main", "none")
@@ -68,12 +70,15 @@ def _colour_ok(value: object, channels: tuple[int, ...]) -> bool:
 
 @dataclass(frozen=True)
 class TextureBlendLook:
-    """Four non-destructive procedural surface-blend sliders (defaults = unchanged legacy look).
+    """Non-destructive procedural surface-blend rules (defaults = unchanged legacy look).
 
     - ``slope_threshold_degrees``: slope angle where floor starts blending into cliff rock/snow.
     - ``altitude_blend_strength``: how strongly upper ridges/peaks blend to secondary rock/snow.
     - ``ground_noise_strength``: optional organic ground variation override (``None`` = terrain setting).
     - ``route_base_wear``: intensity multiplier for worn base aprons & dirt route beds (``1.0`` = default).
+    - ``concavity_snow_strength``: curvature/couloir snow accumulation (``0.0`` = off/legacy; ``>0`` keeps
+      convex arêtes & ``>38°`` walls dark bare granite while collecting snow sharply inside carved couloirs & saddles).
+    - ``wind_lee_snow_strength``: directional wind-lee snow drift strength (``0.0`` = off/legacy).
     """
 
     slope_threshold_degrees: float = DEFAULT_SLOPE_THRESHOLD_DEG
@@ -82,6 +87,8 @@ class TextureBlendLook:
     route_base_wear: float = 1.0
     track_overlay_mode: str = "all"
     track_width_scale: float = 1.0
+    concavity_snow_strength: float = 0.0
+    wind_lee_snow_strength: float = 0.0
 
     def is_default(self) -> bool:
         return (
@@ -91,7 +98,13 @@ class TextureBlendLook:
             and abs(float(self.route_base_wear) - 1.0) < 1e-6
             and self.track_overlay_mode == "all"
             and abs(float(self.track_width_scale) - 1.0) < 1e-6
+            and abs(float(self.concavity_snow_strength)) < 1e-6
+            and abs(float(self.wind_lee_snow_strength)) < 1e-6
         )
+
+
+# Domain alias for procedural terrain auto-splatting rules.
+AutoBlendRules = TextureBlendLook
 
 
 @dataclass(frozen=True)
@@ -450,11 +463,41 @@ _BUILTIN_PRESET_KEYS = frozenset(preset.key for preset in BUILTIN_TEXTURE_PRESET
 _BUILTIN_PRESETS_BY_KEY: dict[str, TexturePreset] = {preset.key: preset for preset in BUILTIN_TEXTURE_PRESETS}
 
 
+def _mountain_fortress_alpine_preset() -> TexturePreset:
+    """Mountain Fortress alpine preset: dark granite/snow/road slots + curvature/couloir & wind-lee snow physics."""
+
+    base = _BUILTIN_PRESETS_BY_KEY["alpine_snow"]
+    return TexturePreset(
+        key=base.key,
+        title=base.title,
+        description=(
+            "High-altitude alpine summit fortress: bare dark granite ridges & steep walls (>38°), "
+            "crisp couloir/concave snow accumulation, and frozen fortress roads."
+        ),
+        slots=base.slots,
+        look=TextureBlendLook(
+            slope_threshold_degrees=24.0,
+            altitude_blend_strength=0.0,
+            ground_noise_strength=0.0,
+            route_base_wear=0.28,
+            track_overlay_mode="main",
+            track_width_scale=0.55,
+            concavity_snow_strength=0.88,
+            wind_lee_snow_strength=0.35,
+        ),
+        atmosphere=base.atmosphere,
+        builtin=True,
+    )
+
+
 def archetype_default_texture_preset(style: Any) -> TexturePreset | None:
     """Return the canonical built-in biome material/splatting preset for a landscape archetype."""
 
     from .terrain.archetypes import landscape_profile
+    from .terrain_settings import TerrainStyle
 
+    if style is TerrainStyle.MOUNTAIN_FORTRESS:
+        return _mountain_fortress_alpine_preset()
     lprofile = landscape_profile(style)
     if not lprofile.default_texture_preset:
         return None
@@ -464,16 +507,15 @@ def archetype_default_texture_preset(style: Any) -> TexturePreset | None:
 def implicit_biome_preset(style: Any, textures: TextureSettings | None) -> TexturePreset | None:
     """Return the active implicit biome preset when ``textures`` has no explicit surface overrides.
 
-    Non-Canyon V2 landscape styles (Coast, Islands, Highlands, Mesa) inherit their
-    ``LandscapeProfile.default_texture_preset`` whenever ``textures`` is ``None`` or
-    carries only non-destructive ``paint_strokes``.
+    Non-Canyon V2 landscape styles (Coast, Islands, Highlands, Mesa, Mountain Fortress) inherit their
+    archetype default preset whenever ``textures`` is ``None`` or carries only ``paint_strokes``.
     """
 
     if textures is not None and textures.has_surface_overrides():
         return None
     from .terrain_settings import TerrainStyle
 
-    if style not in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+    if style not in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA, TerrainStyle.MOUNTAIN_FORTRESS):
         return None
     return archetype_default_texture_preset(style)
 
@@ -541,7 +583,7 @@ def _slots_from_dict(raw: dict[str, Any], path: str) -> TextureSlots:
 
 
 def _look_to_dict(look: TextureBlendLook) -> dict[str, Any]:
-    return {
+    data: dict[str, Any] = {
         "slope_threshold_degrees": float(look.slope_threshold_degrees),
         "altitude_blend_strength": float(look.altitude_blend_strength),
         "ground_noise_strength": None if look.ground_noise_strength is None else float(look.ground_noise_strength),
@@ -549,6 +591,11 @@ def _look_to_dict(look: TextureBlendLook) -> dict[str, Any]:
         "track_overlay_mode": str(look.track_overlay_mode),
         "track_width_scale": float(look.track_width_scale),
     }
+    if abs(float(look.concavity_snow_strength)) >= 1e-6:
+        data["concavity_snow_strength"] = float(look.concavity_snow_strength)
+    if abs(float(look.wind_lee_snow_strength)) >= 1e-6:
+        data["wind_lee_snow_strength"] = float(look.wind_lee_snow_strength)
+    return data
 
 
 def _look_from_dict(raw: Any, path: str) -> TextureBlendLook:
@@ -586,6 +633,8 @@ def _look_from_dict(raw: Any, path: str) -> TextureBlendLook:
         route_base_wear=_num("route_base_wear", 1.0, ROUTE_BASE_WEAR_RANGE),
         track_overlay_mode=mode_raw,
         track_width_scale=_num("track_width_scale", 1.0, TRACK_WIDTH_SCALE_RANGE),
+        concavity_snow_strength=_num("concavity_snow_strength", 0.0, CONCAVITY_SNOW_RANGE),
+        wind_lee_snow_strength=_num("wind_lee_snow_strength", 0.0, WIND_LEE_SNOW_RANGE),
     )
 
 
@@ -760,8 +809,10 @@ def all_texture_presets(path: str | Path | None = None) -> tuple[TexturePreset, 
 
 __all__ = [
     "ALTITUDE_BLEND_RANGE",
+    "AutoBlendRules",
     "BUILTIN_TEXTURE_PRESETS",
     "BiomeAtmosphere",
+    "CONCAVITY_SNOW_RANGE",
     "DEFAULT_SEAMLESS_REPEAT_HU",
     "DEFAULT_SLOPE_THRESHOLD_DEG",
     "GROUND_NOISE_RANGE",
@@ -775,6 +826,7 @@ __all__ = [
     "TexturePreset",
     "TextureSettings",
     "TextureSlots",
+    "WIND_LEE_SNOW_RANGE",
     "all_texture_presets",
     "archetype_default_texture_preset",
     "default_custom_presets_path",

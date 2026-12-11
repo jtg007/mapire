@@ -1190,7 +1190,7 @@ def style_pad_reach_params(style: TerrainStyle, *, isolated_auto: bool = False) 
 
     if style is TerrainStyle.CANYON:
         return (2.4, 0.80) if isolated_auto else (0.58, 0.80)
-    if style in (TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+    if style in (TerrainStyle.HIGHLANDS, TerrainStyle.MESA, TerrainStyle.MOUNTAIN_FORTRESS):
         return (2.4, 1.0) if isolated_auto else (1.65, 1.0)
     if style is TerrainStyle.COAST:
         return (2.3, 1.0) if isolated_auto else (1.65, 1.0)
@@ -1264,7 +1264,7 @@ def effective_junction_radius_hu(
     raw = float(settings.junction_basin_radius_hu or 0.0)
     if raw <= 0.0 or not apply_style_cap:
         return raw
-    if settings.style is TerrainStyle.HIGHLANDS:
+    if settings.style in (TerrainStyle.HIGHLANDS, TerrainStyle.MOUNTAIN_FORTRESS):
         return min(raw, 1500.0)
     if settings.style is TerrainStyle.MESA:
         return min(raw, 1600.0)

@@ -735,6 +735,10 @@ def filter_props_after_sculpt(
         if kind is None:
             kept.append(prop)
             continue
+        if prop.zone == "cliff_mask":
+            if abs(sample_sculpt(px, py) - sample_base(px, py)) <= 48.0:
+                kept.append(prop)
+            continue
         gx = (sample_sculpt(min(px + s_step, half_w), py) - sample_sculpt(max(px - s_step, -half_w), py)) / (2.0 * s_step)
         gy = (sample_sculpt(px, min(py + s_step, half_h)) - sample_sculpt(px, max(py - s_step, -half_h))) / (2.0 * s_step)
         local_slope = math.degrees(math.atan(math.hypot(gx, gy)))
@@ -1071,6 +1075,22 @@ def propose_props(
         max_budget=min(CANDIDATE_POOL_CAP, len(placed) + int(round(190 * min(float(settings.density), 1.5)))),
         base_seed=base_seed,
     )
+    if state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS:
+        _alpine_steep_cliff_masking(
+            state,
+            field,
+            placed,
+            free,
+            claim,
+            pad_all=pad_all,
+            base_dist_all=base_dist_all,
+            route_edge_all=route_edge_all,
+            slope_grid=slope_grid,
+            sample_z=fast_sample,
+            density=float(settings.density),
+            max_budget=min(CANDIDATE_POOL_CAP, len(placed) + int(round(96 * min(float(settings.density), 1.5)))),
+            base_seed=base_seed,
+        )
 
     # Procedural Multi-Tiered Forest Cluster pass: dense layered woodland groves (tall canopy core ->
     # mid-tier trees -> lush shrub/fern understory) in valley alcoves, cliff-foot aprons, benches,
@@ -1502,6 +1522,30 @@ def propose_props(
         placed = thin_placements(field, woods, placed, amounts)
     if landscape_profile(state.terrain_settings.style).ecology != "arid_mesa":  # lone dead trees belong to a desert
         placed = drop_scattered_trees(placed, TREE_KINDS)
+    if state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS and float(settings.density) > 0.0:
+        # Rebuild occupied grid with rocks first so alpine grove boulders NEVER depend on tree_amount!
+        occupied.clear()
+        for existing_p in placed:
+            if existing_p.kind_id in ROCK_KINDS:
+                claim(existing_p.x, existing_p.y, kinds[existing_p.kind_id].footprint_radius_hu, existing_p.kind_id)
+        _alpine_conifer_grove_props(
+            state,
+            field,
+            placed,
+            unoccupied,
+            claim,
+            pad_all=pad_all,
+            base_dist_all=base_dist_all,
+            route_edge_all=route_edge_all,
+            slope_grid=slope_grid,
+            sample_z=fast_sample,
+            density=float(settings.density),
+            tree_amount=float(amounts["tree"]),
+            rock_amount=float(amounts["rock_large"]),
+            bush_amount=float(amounts["bush"]),
+            max_budget=MAX_PROPS,
+            base_seed=base_seed,
+        )
     if pre_thin_occupied is not None and len(placed) + 2 <= MAX_PROPS:
         extra_rocks = extra_rock_dressing(
             state,
@@ -1927,6 +1971,56 @@ def _forest_cluster_props(
         # Coast has open ocean along the southern edge (mirror-X symmetry), so allow symmetric pairs
         # whose dry northern side sits on land while Islands require both point-symmetric halves dry.
         dry_land = (dry_here | dry_here[::-1, ::-1]) if is_coast else dry_here
+    elif style is TerrainStyle.MOUNTAIN_FORTRESS:
+        from .terrain.alpine_geology import compute_alpine_curvature_and_couloir
+        from .terrain.mountain_fortress import plan_mountain_fortress_layout
+
+        mf_concav, _mf_c, _mf_l, mf_convex = compute_alpine_curvature_and_couloir(
+            vals, field.world_width_hu, field.world_height_hu
+        )
+        mf_concav = 0.5 * (mf_concav + mf_concav[::-1, ::-1])
+        mf_convex = 0.5 * (mf_convex + mf_convex[::-1, ::-1])
+        mf_plan = plan_mountain_fortress_layout(
+            field.world_width_hu,
+            field.world_height_hu,
+            base_points=tuple(Point2D(b.x, b.y) for b in state.bases),
+            relief_scale_hu=max(float(state.terrain_settings.terrain_height_hu), 1536.0),
+        )
+        xs_mf = np.linspace(-half_w, half_w, cols)
+        ys_mf = np.linspace(-half_h, half_h, rows)
+        gx_mf, gy_mf = np.meshgrid(xs_mf, ys_mf)
+
+        def _poly_d(pts: tuple[Point2D, ...]) -> np.ndarray:
+            best = np.full((rows, cols), np.inf, dtype=np.float64)
+            for a, b in zip(pts, pts[1:]):
+                dx_s, dy_s = float(b.x) - float(a.x), float(b.y) - float(a.y)
+                lsq = max(dx_s * dx_s + dy_s * dy_s, 1.0)
+                t_s = np.clip(((gx_mf - float(a.x)) * dx_s + (gy_mf - float(a.y)) * dy_s) / lsq, 0.0, 1.0)
+                best = np.minimum(best, np.hypot(gx_mf - (float(a.x) + t_s * dx_s), gy_mf - (float(a.y) + t_s * dy_s)))
+            return best
+
+        pass_clear_r = mf_plan.pass_floor_width_hu * 0.52 + 120.0
+        mf_clear = (
+            (_poly_d(mf_plan.north_gallery_points) >= 240.0)
+            & (_poly_d(mf_plan.south_gallery_points) >= 240.0)
+        )
+        for pl in mf_plan.all_road_polylines:
+            r_clr = pass_clear_r if pl in (mf_plan.north_pass_points, mf_plan.south_pass_points, mf_plan.center_pass_points) else 440.0
+            mf_clear &= _poly_d(pl) >= r_clr
+        for s in mf_plan.pocket_slots:
+            mf_clear &= np.hypot(gx_mf - s.x, gy_mf - s.y) >= (max(s.width_hu, s.depth_hu) * 0.65 + 180.0)
+        for st in mf_plan.structure_slots:
+            st_r = 520.0 if st.role in ("viaduct", "hangar") else (420.0 if st.role == "gallery" else 260.0)
+            mf_clear &= np.hypot(gx_mf - st.x, gy_mf - st.y) >= st_r
+        # Sheltered Glacier Forest Valleys & kettles (+520..+1,060 HU); zero trees on high ridges, passes, structures or abyss.
+        dry_land = (
+            (vals >= 520.0)
+            & (vals <= 1060.0)
+            & (mf_convex <= 16.0)
+            & (mf_concav >= 0.30)
+            & mf_clear
+        )
+        dry_land &= dry_land[::-1, ::-1]
     else:
         dry_land = np.ones((rows, cols), dtype=bool)
 
@@ -1980,11 +2074,12 @@ def _forest_cluster_props(
     is_valley_niche = (vals <= field_low + 0.55 * max(field_span, 1.0)) & (slope_grid <= 22.0)
 
     habitat = is_roadside | is_wall_foot | is_valley_niche | is_crest | is_plateau | is_mesa_top | is_hill_wood
+    eff_tree_ground = (tree_ground | (dry_land & (slope_grid <= 21.0))) if style is TerrainStyle.MOUNTAIN_FORTRESS else tree_ground
     eligible_grid = (
         habitat
         & dry_land
-        & tree_ground
-        & (slope_grid <= 24.0)
+        & eff_tree_ground
+        & (slope_grid <= (21.0 if style is TerrainStyle.MOUNTAIN_FORTRESS else 24.0))
         & (pad_all >= PAD_CLEARANCE_HU)
         & (base_dist_all >= BASE_RIM_INNER_HU)
         & (route_edge_all >= SOLID_ROUTE_CLEARANCE_HU)
@@ -2031,6 +2126,8 @@ def _forest_cluster_props(
             return False
         sym_r, sym_c = rows - 1 - rr, cols - 1 - cc
         if not (pad_all[rr, cc] >= PAD_CLEARANCE_HU and pad_all[sym_r, sym_c] >= PAD_CLEARANCE_HU):
+            return False
+        if style is TerrainStyle.MOUNTAIN_FORTRESS and not (dry_land[rr, cc] and dry_land[sym_r, sym_c]):
             return False
         if water_level is not None:
             z_a = float(sample_z(px, py))
@@ -2287,6 +2384,394 @@ def _coastal_fringe_props(
             anchors.append((cx, cy))
 
 
+def _alpine_steep_cliff_masking(
+    state: ProjectState,
+    field: HeightField,
+    placed: list[PropPlacement],
+    free,
+    claim,
+    *,
+    pad_all: np.ndarray,
+    base_dist_all: np.ndarray,
+    route_edge_all: np.ndarray,
+    slope_grid: np.ndarray,
+    sample_z,
+    density: float,
+    max_budget: int,
+    base_seed: int,
+) -> None:
+    """Embed 3D ``rockcliff_cluster*`` (skin != 0) slabs into ``> 55°`` alpine escarpments.
+
+    Breaks up 2.5D displacement UV stretching on sheer ``Mountain Fortress`` granite faces
+    while keeping bases, passes, galleries, U-cliff pockets, and deep abyss floors clear.
+    """
+
+    if density <= 0.0 or len(placed) + 2 > max_budget:
+        return
+    from .terrain.mountain_fortress import MOUNTAIN_FORTRESS_VALLEY_Z_HU, plan_mountain_fortress_layout
+
+    rows, cols = field.grid_height, field.grid_width
+    cell_w = field.world_width_hu / max(cols - 1, 1)
+    cell_h = field.world_height_hu / max(rows - 1, 1)
+    half_w, half_h = field.world_width_hu * 0.5, field.world_height_hu * 0.5
+    vals = np.asarray(field.values, dtype=np.float64)
+    cliff_kind = _KIND_BY_ID["cliff_rock"]
+    edge_m = _edge_margin_for_kind(cliff_kind)
+
+    xs = np.linspace(-half_w, half_w, cols)
+    ys = np.linspace(-half_h, half_h, rows)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+
+    plan = plan_mountain_fortress_layout(
+        field.world_width_hu,
+        field.world_height_hu,
+        base_points=tuple(Point2D(b.x, b.y) for b in state.bases),
+        relief_scale_hu=max(float(state.terrain_settings.terrain_height_hu), 1536.0),
+    )
+    pocket_clear = np.ones((rows, cols), dtype=bool)
+    for slot in plan.pocket_slots:
+        pocket_clear &= np.hypot(grid_x - slot.x, grid_y - slot.y) >= max(slot.width_hu, slot.depth_hu) * 0.85 + 224.0
+    for st in plan.structure_slots:
+        st_r = 760.0 if st.role in ("viaduct", "hangar") else (560.0 if st.role == "gallery" else 380.0)
+        pocket_clear &= np.hypot(grid_x - st.x, grid_y - st.y) >= st_r
+
+    # Strictly target > 55° sheer alpine escarpment bases visible from the summit plateau & passes
+    # (never near narrow upper spire tips where wide cliff slabs would stick out into open air!).
+    steep_mask = (
+        (slope_grid > 55.0)
+        & (vals >= MOUNTAIN_FORTRESS_VALLEY_Z_HU - 60.0)
+        & (vals <= 1320.0)
+        & (pad_all >= PAD_CLEARANCE_HU + CLIFF_ROCK_WALL_DEPTH_HU)
+        & (base_dist_all >= BASE_RIM_INNER_HU)
+        & (route_edge_all >= SOLID_ROUTE_CLEARANCE_HU + CLIFF_ROCK_WALL_DEPTH_HU)
+        & pocket_clear
+    )
+    steep_mask &= steep_mask[::-1, ::-1]
+    cells = np.argwhere(steep_mask)
+    if len(cells) == 0:
+        return
+
+    sr, sc = cells[:, 0], cells[:, 1]
+    scores = slope_grid[sr, sc] * 0.85 + spatial_world_hash_u01(base_seed, 251, field, cells) * 14.0
+    order = np.argsort(-scores, kind="mergesort")
+    target_pairs = min(36, max(6, int(round(32.0 * min(density, 1.5)))))
+    anchors: list[tuple[float, float]] = []
+    min_gap = 640.0
+    for idx in order:
+        if len(anchors) >= target_pairs or len(placed) + 2 > max_budget:
+            break
+        r, c = cells[int(idx)]
+        px = -half_w + c * cell_w
+        py = -half_h + r * cell_h
+        if abs(px) > half_w - edge_m or abs(py) > half_h - edge_m:
+            continue
+        if math.hypot(2.0 * px, 2.0 * py) < 2.0 * cliff_kind.footprint_radius_hu:
+            continue
+        if any(min(math.hypot(px - ox, py - oy), math.hypot(-px - ox, -py - oy)) < min_gap for ox, oy in anchors):
+            continue
+        rad = 0.65 * cliff_kind.footprint_radius_hu
+        if not (free(px, py, rad, True, "cliff_rock") and free(-px, -py, rad, True, "cliff_rock")):
+            continue
+        site_rng = spatial_site_rng(base_seed, 252, int(round(px)), int(round(py)))
+        s_step = 112.0
+        gx_n = (sample_z(min(px + s_step, half_w), py) - sample_z(max(px - s_step, -half_w), py)) / (2.0 * s_step)
+        gy_n = (sample_z(px, min(py + s_step, half_h)) - sample_z(px, max(py - s_step, -half_h))) / (2.0 * s_step)
+        grad_mag = math.hypot(gx_n, gy_n)
+        if grad_mag <= 1e-4:
+            continue
+        # Embed slab 80 HU inward into the cliff face & require broad rock shoulders (±380 HU) plus
+        # rising mountain rock behind the FINAL embedded origin so wide slabs never protrude off spires!
+        ux, uy = gx_n / grad_mag, gy_n / grad_mag
+        tx, ty = -uy, ux
+        ex = max(-half_w + edge_m, min(half_w - edge_m, px + ux * 80.0))
+        ey = max(-half_h + edge_m, min(half_h - edge_m, py + uy * 80.0))
+        zc = sample_z(ex, ey)
+        if zc > 1160.0:
+            continue
+        z_back = sample_z(max(-half_w, min(half_w, ex + ux * 300.0)), max(-half_h, min(half_h, ey + uy * 300.0)))
+        z_left = sample_z(max(-half_w, min(half_w, ex - tx * 380.0)), max(-half_h, min(half_h, ey - ty * 380.0)))
+        z_right = sample_z(max(-half_w, min(half_w, ex + tx * 380.0)), max(-half_h, min(half_h, ey + ty * 380.0)))
+        if z_back < zc + 180.0 or min(z_left, z_right) < zc - 200.0:
+            continue
+        yaw = (math.degrees(math.atan2(-gy_n, -gx_n)) + float(site_rng.uniform(-16.0, 16.0))) % 360.0
+        variant = int(site_rng.integers(0, 1 << 16))
+        z_sink = -float(site_rng.uniform(76.0, 104.0))
+        placed.append(PropPlacement("cliff_rock", variant, ex, ey, yaw, "cliff_mask", z_offset_hu=z_sink))
+        placed.append(PropPlacement("cliff_rock", variant, -ex, -ey, (yaw + 180.0) % 360.0, "cliff_mask", z_offset_hu=z_sink))
+        claim(ex, ey, rad, "cliff_rock")
+        claim(-ex, -ey, rad, "cliff_rock")
+        anchors.append((ex, ey))
+
+
+def _alpine_conifer_grove_props(
+    state: ProjectState,
+    field: HeightField,
+    placed: list[PropPlacement],
+    free,
+    claim,
+    *,
+    pad_all: np.ndarray,
+    base_dist_all: np.ndarray,
+    route_edge_all: np.ndarray,
+    slope_grid: np.ndarray,
+    sample_z,
+    density: float,
+    tree_amount: float,
+    rock_amount: float,
+    bush_amount: float,
+    max_budget: int,
+    base_seed: int,
+) -> None:
+    """Seed cohesive dark alpine spruce/pine groves + glacial boulders in sheltered kettles & mid-saddles.
+
+    Strictly stays inside ``Z ∈ [+520 .. +1,060 HU]``, ``slope <= 21°``, sheltered basins/saddles,
+    and completely clear of twin mountain pass roads, galleries, user routes, build pads, all 6
+    U-cliff pockets, high alpine ridges (``> +1,060 HU``), and the abyss (``< +400 HU``).
+    """
+
+    if density <= 0.0 or len(placed) + 6 > max_budget:
+        return
+    from .terrain.alpine_geology import compute_alpine_curvature_and_couloir
+    from .terrain.mountain_fortress import plan_mountain_fortress_layout
+
+    rows, cols = field.grid_height, field.grid_width
+    cell_w = field.world_width_hu / max(cols - 1, 1)
+    cell_h = field.world_height_hu / max(rows - 1, 1)
+    half_w = field.world_width_hu * 0.5
+    half_h = field.world_height_hu * 0.5
+    vals = np.asarray(field.values, dtype=np.float64)
+    xs = np.linspace(-half_w, half_w, cols)
+    ys = np.linspace(-half_h, half_h, rows)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+
+    concav, _coul, _lee, convex = compute_alpine_curvature_and_couloir(
+        vals, field.world_width_hu, field.world_height_hu
+    )
+    concav = 0.5 * (concav + concav[::-1, ::-1])
+    convex = 0.5 * (convex + convex[::-1, ::-1])
+
+    plan = plan_mountain_fortress_layout(
+        field.world_width_hu,
+        field.world_height_hu,
+        base_points=tuple(Point2D(b.x, b.y) for b in state.bases),
+        relief_scale_hu=max(float(state.terrain_settings.terrain_height_hu), 1536.0),
+    )
+
+    def _poly_d(pts: tuple[Point2D, ...]) -> np.ndarray:
+        best = np.full((rows, cols), np.inf, dtype=np.float64)
+        for a, b in zip(pts, pts[1:]):
+            dx_s, dy_s = float(b.x) - float(a.x), float(b.y) - float(a.y)
+            lsq = max(dx_s * dx_s + dy_s * dy_s, 1.0)
+            t_s = np.clip(((grid_x - float(a.x)) * dx_s + (grid_y - float(a.y)) * dy_s) / lsq, 0.0, 1.0)
+            best = np.minimum(best, np.hypot(grid_x - (float(a.x) + t_s * dx_s), grid_y - (float(a.y) + t_s * dy_s)))
+        return best
+
+    pass_clear_r = plan.pass_floor_width_hu * 0.54 + 140.0
+    d_pass = np.full((rows, cols), np.inf, dtype=np.float64)
+    clear_mask = np.ones((rows, cols), dtype=bool)
+    for pl in plan.all_road_polylines:
+        d_pl = _poly_d(pl)
+        d_pass = np.minimum(d_pass, d_pl)
+        r_clr = pass_clear_r if pl in (plan.north_pass_points, plan.south_pass_points, plan.center_pass_points) else 480.0
+        clear_mask &= d_pl >= r_clr
+    d_gal = np.minimum(_poly_d(plan.north_gallery_points), _poly_d(plan.south_gallery_points))
+    clear_mask &= d_gal >= 260.0
+    for slot in plan.pocket_slots:
+        clear_mask &= np.hypot(grid_x - slot.x, grid_y - slot.y) >= (max(slot.width_hu, slot.depth_hu) * 0.72 + 240.0)
+    for st in plan.structure_slots:
+        st_r = 740.0 if st.role in ("viaduct", "hangar") else (560.0 if st.role == "gallery" else 380.0)
+        clear_mask &= np.hypot(grid_x - st.x, grid_y - st.y) >= st_r
+
+    # Identify NE & SW Glacier Forest Valleys (200-300 dark conifers + glacial boulders!).
+    u_g = grid_x * plan.axis_cos + grid_y * plan.axis_sin
+    v_g = -grid_x * plan.axis_sin + grid_y * plan.axis_cos
+    in_forest_valley = np.zeros((rows, cols), dtype=np.float64)
+    for cu, cv, ru, rv in plan.forest_valleys_uv:
+        df = np.hypot((u_g - cu) / max(ru, 800.0), (v_g - cv) / max(rv, 800.0))
+        in_forest_valley = np.maximum(in_forest_valley, np.clip(1.25 - df, 0.0, 1.0))
+
+    shelter_mask = (
+        (vals >= 520.0)
+        & (vals <= 1055.0)
+        & (slope_grid <= 21.0)
+        & (convex <= np.where(in_forest_valley > 0.15, 16.0, 13.0))
+        & (concav >= np.where(in_forest_valley > 0.15, 0.30, 0.36))
+        & clear_mask
+        & (pad_all >= PAD_CLEARANCE_HU)
+        & (base_dist_all >= BASE_RIM_INNER_HU)
+        & (route_edge_all >= SOLID_ROUTE_CLEARANCE_HU)
+    )
+    shelter_mask &= shelter_mask[::-1, ::-1]
+    cells = np.argwhere(shelter_mask)
+    if len(cells) == 0:
+        return
+
+    sr, sc = cells[:, 0], cells[:, 1]
+    # Strongly favor the NE & SW Glacier Forest Valleys + sheltered base kettle fringes!
+    valley_bonus = in_forest_valley[sr, sc] * 4.2
+    mid_bonus = np.exp(-0.5 * ((vals[sr, sc] - 740.0) / 160.0) ** 2) * 1.8
+    pass_frame = np.exp(-0.5 * ((d_pass[sr, sc] - (pass_clear_r + 360.0)) / 560.0) ** 2) * 1.2
+    scores = (
+        valley_bonus
+        + concav[sr, sc] * 1.4
+        + mid_bonus
+        + pass_frame
+        + spatial_world_hash_u01(base_seed, 381, field, cells) * 0.85
+    )
+    order = np.argsort(-scores, kind="mergesort")
+
+    area_scale = (field.world_width_hu * field.world_height_hu) / (24576.0 * 24576.0)
+    # Fixed grove layout independent of tree_amount so rocks never shift and trees nest monotonically.
+    # Calibrated so cover_density=0.78 (tree_amount=1.4) yields 200-300 clustered dark conifers in forest valleys!
+    target_groves = max(18, min(42, int(round(38.0 * min(max(density, 0.75), 1.5) * min(1.2, max(0.55, area_scale))))))
+    min_grove_gap = 560.0
+    kinds = _KIND_BY_ID
+    grove_anchors: list[tuple[float, float, float]] = []
+
+    def _pt_ok(px: float, py: float) -> bool:
+        if abs(px) > half_w - 512.0 or abs(py) > half_h - 512.0:
+            return False
+        cc = int(round((px + half_w) / cell_w))
+        rr = int(round((py + half_h) / cell_h))
+        if not (0 <= rr < rows and 0 <= cc < cols):
+            return False
+        sr_i, sc_i = rows - 1 - rr, cols - 1 - cc
+        if not (shelter_mask[rr, cc] and shelter_mask[sr_i, sc_i]):
+            return False
+        za, zb = float(sample_z(px, py)), float(sample_z(-px, -py))
+        return 520.0 <= min(za, zb) and max(za, zb) <= 1058.0
+
+    for idx in order:
+        if len(grove_anchors) >= target_groves:
+            break
+        r, c = int(cells[int(idx), 0]), int(cells[int(idx), 1])
+        gx_c = -half_w + c * cell_w
+        gy_c = -half_h + r * cell_h
+        if gy_c < 0.0 or (abs(gy_c) < 1e-3 and gx_c < 0.0):
+            continue
+        if math.hypot(2.0 * gx_c, 2.0 * gy_c) < min_grove_gap:
+            continue
+        if any(min(math.hypot(gx_c - ox, gy_c - oy), math.hypot(-gx_c - ox, -gy_c - oy)) < min_grove_gap for ox, oy, _ in grove_anchors):
+            continue
+        g_rng = spatial_site_rng(base_seed, 383, int(round(gx_c)), int(round(gy_c)))
+        g_rad = float(g_rng.uniform(500.0, 720.0))
+        grove_anchors.append((gx_c, gy_c, g_rad))
+
+    # Pass A: Glacial boulders framing the OUTER perimeter of groves (strictly independent of tree_amount,
+    # staying >= 480 HU clear of every grove center so _TREE_ROCK_GAP never chokes neighboring conifer cores!).
+    rock_pairs: list[tuple[PropPlacement, PropPlacement]] = []
+    if rock_amount > 0.0:
+        r_kind = kinds["rock_medium"]
+        r_rad = 0.78 * r_kind.footprint_radius_hu
+        for idx_g, (gx_c, gy_c, g_rad) in enumerate(grove_anchors):
+            if idx_g % 2 != 0:
+                continue
+            r_rng = spatial_site_rng(base_seed, 385, int(round(gx_c)), int(round(gy_c)))
+            n_target = int(r_rng.integers(1, 3))
+            made = 0
+            for _ in range(n_target * 10):
+                if made >= n_target:
+                    break
+                frac = 1.12 + math.sqrt(float(r_rng.random())) * 0.34
+                ang = float(r_rng.uniform(0.0, 2.0 * math.pi))
+                px = gx_c + frac * g_rad * math.cos(ang)
+                py = gy_c + frac * g_rad * math.sin(ang)
+                if any(min(math.hypot(px - ox, py - oy), math.hypot(-px - ox, -py - oy)) < 460.0 for ox, oy, _ in grove_anchors):
+                    continue
+                if math.hypot(2.0 * px, 2.0 * py) < 2.0 * r_rad or not _pt_ok(px, py):
+                    continue
+                if not (free(px, py, r_rad, True, "rock_medium") and free(-px, -py, r_rad, True, "rock_medium")):
+                    continue
+                yaw = float(r_rng.random() * 360.0)
+                var = int(r_rng.integers(0, 1 << 16))
+                p1 = PropPlacement("rock_medium", var, px, py, yaw, "alpine_grove")
+                p2 = PropPlacement("rock_medium", var, -px, -py, (yaw + 180.0) % 360.0, "alpine_grove")
+                rock_pairs.append((p1, p2))
+                claim(px, py, r_rad, "rock_medium")
+                claim(-px, -py, r_rad, "rock_medium")
+                made += 1
+        keep_r = min(len(rock_pairs), int(round(len(rock_pairs) * min(rock_amount, 2.0))))
+        for p1, p2 in rock_pairs[:keep_r]:
+            if len(placed) + 2 > max_budget:
+                break
+            placed.append(p1)
+            placed.append(p2)
+
+    # Pass B: Dense cohesive dark alpine spruce/pine groves (nested monotonically by tree_amount!).
+    if tree_amount > 0.0:
+        tree_pool: list[tuple[PropPlacement, PropPlacement]] = []
+        for gx_c, gy_c, g_rad in grove_anchors:
+            t_rng = spatial_site_rng(base_seed, 387, int(round(gx_c)), int(round(gy_c)))
+            for kind_id, n_lo, n_hi, f_lo, f_hi, rad_scale in (
+                ("tree", 12, 18, 0.0, 0.86, 0.30),
+                ("tree_small", 12, 18, 0.08, 0.98, 0.36),
+            ):
+                k_obj = kinds[kind_id]
+                rad = rad_scale * k_obj.footprint_radius_hu
+                n_target = int(t_rng.integers(n_lo, n_hi))
+                made = 0
+                for _ in range(n_target * 10):
+                    if made >= n_target:
+                        break
+                    frac = f_lo + math.sqrt(float(t_rng.random())) * max(0.05, f_hi - f_lo)
+                    ang = float(t_rng.uniform(0.0, 2.0 * math.pi))
+                    px = gx_c + frac * g_rad * math.cos(ang)
+                    py = gy_c + frac * g_rad * math.sin(ang)
+                    if math.hypot(2.0 * px, 2.0 * py) < 2.0 * rad or not _pt_ok(px, py):
+                        continue
+                    if not (free(px, py, rad, True, kind_id) and free(-px, -py, rad, True, kind_id)):
+                        continue
+                    yaw = float(t_rng.random() * 360.0)
+                    var = int(t_rng.integers(0, 1 << 16))
+                    p1 = PropPlacement(kind_id, var, px, py, yaw, "alpine_grove")
+                    p2 = PropPlacement(kind_id, var, -px, -py, (yaw + 180.0) % 360.0, "alpine_grove")
+                    tree_pool.append((p1, p2))
+                    claim(px, py, rad, kind_id)
+                    claim(-px, -py, rad, kind_id)
+                    made += 1
+        # Keep deterministic prefix scaled by tree_amount so 0.25 <= 0.5 <= 1.0 <= 1.5 <= 2.0 strictly nests!
+        keep_frac = min(1.0, float(tree_amount) / 1.42)
+        keep_t = min(len(tree_pool), int(round(len(tree_pool) * keep_frac)))
+        for p1, p2 in tree_pool[:keep_t]:
+            if len(placed) + 2 > max_budget:
+                break
+            placed.append(p1)
+            placed.append(p2)
+
+    # Pass C: Alpine undergrowth bushes inside grove edges.
+    if bush_amount > 0.0:
+        bush_pool: list[tuple[PropPlacement, PropPlacement]] = []
+        for gx_c, gy_c, g_rad in grove_anchors:
+            b_rng = spatial_site_rng(base_seed, 389, int(round(gx_c)), int(round(gy_c)))
+            n_target = int(b_rng.integers(2, 4))
+            made = 0
+            for _ in range(n_target * 6):
+                if made >= n_target:
+                    break
+                frac = 0.20 + math.sqrt(float(b_rng.random())) * 0.82
+                ang = float(b_rng.uniform(0.0, 2.0 * math.pi))
+                px = gx_c + frac * g_rad * math.cos(ang)
+                py = gy_c + frac * g_rad * math.sin(ang)
+                if math.hypot(2.0 * px, 2.0 * py) < 56.0 or not _pt_ok(px, py):
+                    continue
+                if not (free(px, py, 28.0, False, "bush") and free(-px, -py, 28.0, False, "bush")):
+                    continue
+                yaw = float(b_rng.random() * 360.0)
+                var = int(b_rng.integers(0, 1 << 16))
+                p1 = PropPlacement("bush", var, px, py, yaw, "alpine_grove")
+                p2 = PropPlacement("bush", var, -px, -py, (yaw + 180.0) % 360.0, "alpine_grove")
+                bush_pool.append((p1, p2))
+                claim(px, py, 28.0, "bush")
+                claim(-px, -py, 28.0, "bush")
+                made += 1
+        keep_b = min(len(bush_pool), int(round(len(bush_pool) * min(1.0, float(bush_amount) / 1.5))))
+        for p1, p2 in bush_pool[:keep_b]:
+            if len(placed) + 2 > max_budget:
+                break
+            placed.append(p1)
+            placed.append(p2)
+
+
 def _apply_ecology_filters(
     state: ProjectState,
     field: HeightField,
@@ -2294,7 +2779,7 @@ def _apply_ecology_filters(
     *,
     sample_z=None,
 ) -> list[PropPlacement]:
-    """Enforce water-level exclusion, alpine treeline, and arid-desert foliage sparsity cleanly."""
+    """Enforce water-level exclusion, alpine treeline/wind-shelter, and arid-desert foliage sparsity."""
 
     style = state.terrain_settings.style
     if style is TerrainStyle.CANYON:
@@ -2302,12 +2787,79 @@ def _apply_ecology_filters(
     profile = landscape_profile(style)
     water_level = _water_level_hu(state)
     treeline_z: float | None = None
-    if profile.treeline_fraction is not None:
+    abyss_min_z: float | None = None
+    mf_concav_hf: HeightField | None = None
+    mf_convex_hf: HeightField | None = None
+    mf_slope_hf: HeightField | None = None
+    mf_pockets: tuple[tuple[float, float, float], ...] = ()
+    mf_pass_polylines: tuple[tuple[Point2D, ...], ...] = ()
+    mf_gallery_polylines: tuple[tuple[Point2D, ...], ...] = ()
+    mf_pass_clear_r: float = 0.0
+    if style is TerrainStyle.MOUNTAIN_FORTRESS:
+        from .terrain.alpine_geology import compute_alpine_curvature_and_couloir
+        from .terrain.mountain_fortress import plan_mountain_fortress_layout
+
+        # Raised alpine conifer treeline: sheltered kettles & mid-saddles (+520..+1,060 HU), 0 in abyss (<+400) or high ridges.
+        abyss_min_z = 520.0
+        treeline_z = 1060.0
+        mf_concav, _mf_coul, _mf_lee, mf_convex = compute_alpine_curvature_and_couloir(
+            field.values, field.world_width_hu, field.world_height_hu
+        )
+        mf_slope = _slope_degrees(field)
+        # Symmetrize alpine shelter rasters so point-180 pairs always receive identical filter decisions.
+        mf_concav_hf = HeightField(0.5 * (mf_concav + mf_concav[::-1, ::-1]), field.world_width_hu, field.world_height_hu)
+        mf_convex_hf = HeightField(0.5 * (mf_convex + mf_convex[::-1, ::-1]), field.world_width_hu, field.world_height_hu)
+        mf_slope_hf = HeightField(0.5 * (mf_slope + mf_slope[::-1, ::-1]), field.world_width_hu, field.world_height_hu)
+        mf_plan = plan_mountain_fortress_layout(
+            field.world_width_hu,
+            field.world_height_hu,
+            base_points=tuple(Point2D(b.x, b.y) for b in state.bases),
+            relief_scale_hu=max(float(state.terrain_settings.terrain_height_hu), 1536.0),
+        )
+        mf_pockets = tuple((s.x, s.y, max(s.width_hu, s.depth_hu) * 0.72 + 240.0) for s in mf_plan.pocket_slots) + tuple(
+            (st.x, st.y, 720.0 if st.role in ("viaduct", "hangar") else (560.0 if st.role == "gallery" else 360.0))
+            for st in mf_plan.structure_slots
+        )
+        mf_pass_polylines = mf_plan.all_road_polylines
+        mf_gallery_polylines = (mf_plan.north_gallery_points, mf_plan.south_gallery_points)
+        mf_pass_clear_r = mf_plan.pass_floor_width_hu * 0.52 + 120.0
+    elif profile.treeline_fraction is not None:
         lo = float(field.values.min())
         hi = float(field.values.max())
         treeline_z = lo + float(profile.treeline_fraction) * max(hi - lo, 0.0)
 
     sampler = field.sample_world if sample_z is None else sample_z
+
+    def _pt_poly_dist(px: float, py: float, pts: tuple[Point2D, ...]) -> float:
+        best = float("inf")
+        for a, b in zip(pts, pts[1:]):
+            dx_s, dy_s = float(b.x) - float(a.x), float(b.y) - float(a.y)
+            lsq = max(dx_s * dx_s + dy_s * dy_s, 1.0)
+            t_s = max(0.0, min(1.0, ((px - float(a.x)) * dx_s + (py - float(a.y)) * dy_s) / lsq))
+            d = math.hypot(px - (float(a.x) + t_s * dx_s), py - (float(a.y) + t_s * dy_s))
+            if d < best:
+                best = d
+        return best
+
+    def _mf_point_sheltered(px: float, py: float, kind_id: str) -> bool:
+        pz = float(sampler(px, py))
+        if pz < abyss_min_z:
+            return False
+        if treeline_z is not None and pz > treeline_z:
+            return False
+        if kind_id in TREE_KINDS or kind_id == "bush":
+            if any(math.hypot(px - sx, py - sy) < sr for sx, sy, sr in mf_pockets):
+                return False
+            if any(_pt_poly_dist(px, py, pl) < mf_pass_clear_r for pl in mf_pass_polylines):
+                return False
+            if any(_pt_poly_dist(px, py, gl) < 240.0 for gl in mf_gallery_polylines):
+                return False
+            if mf_concav_hf is not None and mf_convex_hf is not None and mf_slope_hf is not None:
+                if float(mf_slope_hf.sample_world(px, py)) > 21.5 or float(mf_convex_hf.sample_world(px, py)) > 16.0:
+                    return False
+                if float(mf_concav_hf.sample_world(px, py)) < 0.30:
+                    return False
+        return True
 
     def keep(prop: PropPlacement) -> bool:
         z = float(sampler(prop.x, prop.y))
@@ -2320,7 +2872,12 @@ def _apply_ecology_filters(
                 # Land trees, palms, and bushes stay strictly above the waterline.
                 if z < water_level + 28.0:
                     return False
-        if treeline_z is not None and prop.kind_id in TREE_KINDS and z > treeline_z:
+        if abyss_min_z is not None:
+            if prop.kind_id in TREE_KINDS or prop.kind_id == "bush":
+                # Evaluate both point-180 counterparts identically to guarantee exact symmetry.
+                if not (_mf_point_sheltered(prop.x, prop.y, prop.kind_id) and _mf_point_sheltered(-prop.x, -prop.y, prop.kind_id)):
+                    return False
+        elif treeline_z is not None and prop.kind_id in TREE_KINDS and z > treeline_z:
             return False
         if profile.ecology == "arid_mesa":
             # Desert mesas stay open & rocky: keep only sparse deadwood and scrub.
@@ -2330,7 +2887,18 @@ def _apply_ecology_filters(
                 return False
         return True
 
-    return [prop for prop in placed if keep(prop)]
+    kept = [prop for prop in placed if keep(prop)]
+    if style is TerrainStyle.MOUNTAIN_FORTRESS:
+        # Remove isolated wood-tree orphans separated by shelter filtering so alpine conifers stand in cohesive groves.
+        wood_trees = [p for p in kept if p.kind_id in TREE_KINDS and p.zone != "field"]
+        if len(wood_trees) >= 2:
+            coords = np.array([(p.x, p.y) for p in wood_trees], dtype=np.float64)
+            dist = np.hypot(coords[:, None, 0] - coords[None, :, 0], coords[:, None, 1] - coords[None, :, 1])
+            np.fill_diagonal(dist, np.inf)
+            orphan_ids = {id(wood_trees[i]) for i in range(len(wood_trees)) if float(dist[i].min()) > 680.0}
+            if orphan_ids:
+                kept = [p for p in kept if id(p) not in orphan_ids]
+    return kept
 
 
 def vista_blockade_placements(state: ProjectState, field: HeightField) -> tuple[PropPlacement, ...]:

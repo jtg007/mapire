@@ -4,7 +4,7 @@ Mediates all ``source.mprefab_bundle`` access for ``ui/`` widgets and background
 so Qt widgets stay 100% free of direct ``source.*`` or ``tools.*`` imports:
 
 - Scanning & validating ``.mprefab`` archives and unpacked bundle directories.
-- Resolving optional external ``forge`` CLI availability and invoking ``forge build``
+- Resolving sibling ``../mapire-asset-forge`` availability and invoking ``forge build``
   for optional ``.blend -> .mprefab`` compilation and hot-reload.
 - Off-main-thread StudioMDL + VTF/VMT decoding for GPU staging in ``GLPropCache``.
 - Pure-math 2D/3D placement, symmetry partner previewing (including BE <-> NF counterpart
@@ -36,8 +36,8 @@ from source.mprefab_bundle import (
     LoadedMprefabBundle,
     MprefabBundleError,
     discover_mprefab_bundles,
-    find_prefab_builder_cli,
-    find_prefab_library_dir,
+    find_asset_forge_dist_dir,
+    find_asset_forge_root,
     load_mprefab_bundle,
     load_mprefab_parsed_model,
     run_forge_build_subprocess,
@@ -50,7 +50,7 @@ _ASSET_ID_SANITIZE_RE = re.compile(r"[^a-z0-9_]+")
 
 @dataclass(frozen=True)
 class MprefabForgeStatus:
-    """Availability status of the optional external ``forge`` prefab compiler CLI."""
+    """Availability status of the optional sibling ``../mapire-asset-forge`` CLI."""
 
     available: bool
     forge_root: Path | None = None
@@ -305,22 +305,22 @@ class MprefabLibraryService:
         self._repo_root = Path(repo_root).resolve() if repo_root is not None else None
 
     def forge_status(self) -> MprefabForgeStatus:
-        """Detect optional external ``forge`` CLI installation (read-only)."""
+        """Detect optional sibling ``../mapire-asset-forge`` installation (read-only)."""
 
-        cli = find_prefab_builder_cli(self._repo_root)
-        dist_dir = find_prefab_library_dir(self._repo_root)
-        if cli is not None:
+        root = find_asset_forge_root(self._repo_root)
+        dist_dir = find_asset_forge_dist_dir(self._repo_root)
+        if root is not None:
             return MprefabForgeStatus(
                 available=True,
-                forge_root=cli,
+                forge_root=root,
                 dist_dir=dist_dir,
-                message=f"Prefab compiler CLI detected ({cli.name})",
+                message=f"mapire-asset-forge detected ({root.name})",
             )
         return MprefabForgeStatus(
             available=False,
             forge_root=None,
             dist_dir=dist_dir,
-            message="Prefab compiler CLI ('forge') not found — import pre-built .mprefab bundles directly.",
+            message="mapire-asset-forge not found — import pre-built .mprefab bundles directly.",
         )
 
     def default_scan_dirs(self, project_dir: Path | None = None) -> tuple[Path, ...]:
@@ -332,7 +332,7 @@ class MprefabLibraryService:
             for cand in (pdir / "prefabs", pdir / "mprefabs", pdir):
                 if cand.is_dir():
                     candidates.append(cand.resolve())
-        dist_dir = find_prefab_library_dir(self._repo_root)
+        dist_dir = find_asset_forge_dist_dir(self._repo_root)
         if dist_dir is not None and dist_dir.is_dir():
             candidates.append(dist_dir.resolve())
         deduped: list[Path] = []

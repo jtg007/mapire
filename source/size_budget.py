@@ -91,6 +91,10 @@ class MapSizeBudget:
     # Core raster (columns, rows) the tile counts were aligned to, or None.
     # When set, every core raster node is also an export vertex (D-096).
     aligned_core_grid: tuple[int, int] | None = None
+    # Optional custom BSP pakfile byte budget (e.g. Cycles alpine_moon_env + .mprefab pack).
+    custom_pack_bytes: int = 0
+    custom_pack_file_count: int = 0
+    custom_pack_id: str | None = None
 
     @property
     def expected_solids(self) -> int:
@@ -171,6 +175,16 @@ def calculate_map_size_budget(
     vertex_rows = tiles_y * segments_per_tile + 1
     displacement_count = tiles_x * tiles_y
     vertices_per_displacement = sample_dimension * sample_dimension
+    custom_pack_bytes = 0
+    custom_pack_file_count = 0
+    custom_pack_id: str | None = None
+    from .alpine_env_pack import estimate_alpine_custom_pack_budget
+
+    alpine_pack = estimate_alpine_custom_pack_budget(project_state)
+    if alpine_pack is not None and alpine_pack.available:
+        custom_pack_bytes = int(alpine_pack.total_bytes)
+        custom_pack_file_count = int(alpine_pack.file_count)
+        custom_pack_id = alpine_pack.pack_id
     return MapSizeBudget(
         profile_name=profile.name,
         map_width_hu=width,
@@ -191,6 +205,9 @@ def calculate_map_size_budget(
         terrain_solid_count=displacement_count,
         terrain_side_count=displacement_count * profile.terrain_sides_per_solid,
         aligned_core_grid=tuple(core_grid) if core_grid is not None else None,
+        custom_pack_bytes=custom_pack_bytes,
+        custom_pack_file_count=custom_pack_file_count,
+        custom_pack_id=custom_pack_id,
     )
 
 

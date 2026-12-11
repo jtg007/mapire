@@ -1,5 +1,12 @@
 """Headless deterministic terrain generation for Terrain Generator V2."""
 
+from .alpine_geology import (
+    alpine_ridged_tectonics,
+    build_talus_aprons,
+    carve_alpine_couloirs,
+    compute_alpine_curvature_and_couloir,
+    pyramidal_horn_massif,
+)
 from .generator import TerrainGenerator, apply_sculpt_strokes_to_terrain, generate_terrain
 from .geology import (
     PadRingRadii,
@@ -24,6 +31,18 @@ from .grade_ramp import (
     measure_ramp_metrics_on_field,
 )
 from .heightfield import GridSampling, GridSpec, HeightField, SamplingPolicy
+from .mountain_fortress import (
+    MOUNTAIN_FORTRESS_ABYSS_Z_HU,
+    MOUNTAIN_FORTRESS_GALLERY_ELEVATION_HU,
+    MOUNTAIN_FORTRESS_GALLERY_WIDTH_HU,
+    MOUNTAIN_FORTRESS_PASS_MAX_SLOPE_DEG,
+    MOUNTAIN_FORTRESS_PASS_MIN_FLOOR_WIDTH_HU,
+    MOUNTAIN_FORTRESS_VALLEY_Z_HU,
+    MountainFortressLayoutPlan,
+    MountainFortressPocketSlot,
+    generate_mountain_fortress,
+    plan_mountain_fortress_layout,
+)
 from .prefab_pocket import (
     PrefabPocketSpec,
     apply_prefab_pocket_stroke,
@@ -55,6 +74,14 @@ __all__ = [
     "GridSampling",
     "GridSpec",
     "HeightField",
+    "MOUNTAIN_FORTRESS_ABYSS_Z_HU",
+    "MOUNTAIN_FORTRESS_GALLERY_ELEVATION_HU",
+    "MOUNTAIN_FORTRESS_GALLERY_WIDTH_HU",
+    "MOUNTAIN_FORTRESS_PASS_MAX_SLOPE_DEG",
+    "MOUNTAIN_FORTRESS_PASS_MIN_FLOOR_WIDTH_HU",
+    "MOUNTAIN_FORTRESS_VALLEY_Z_HU",
+    "MountainFortressLayoutPlan",
+    "MountainFortressPocketSlot",
     "PadRingRadii",
     "PrefabPocketSpec",
     "RAMP_DECK_WIDTH_FRACTION",
@@ -68,6 +95,7 @@ __all__ = [
     "TerrainGenerator",
     "TerrainMetadata",
     "TerrainResult",
+    "alpine_ridged_tectonics",
     "apply_element_height_variation",
     "apply_prefab_pocket_stroke",
     "apply_ramp_stroke",
@@ -78,14 +106,18 @@ __all__ = [
     "apply_sculpt_strokes_to_terrain",
     "build_prefab_pocket_stroke",
     "build_prefab_pocket_strokes",
+    "build_talus_aprons",
+    "carve_alpine_couloirs",
     "carve_protected_routes",
     "carve_route_ramps",
     "carve_u_cliff_pocket_on_grid",
     "classify_ramp_slope",
+    "compute_alpine_curvature_and_couloir",
     "effective_base_radius_hu",
     "effective_junction_radius_hu",
     "effective_resource_radius_hu",
     "find_grade_violations",
+    "generate_mountain_fortress",
     "generate_terrain",
     "harmonic_pad_smoothing_radius_hu",
     "is_base_route_connected",
@@ -93,8 +125,10 @@ __all__ = [
     "measure_ramp_metrics",
     "measure_ramp_metrics_on_field",
     "pad_ring_radii_for_state",
+    "plan_mountain_fortress_layout",
     "plateau_target_height_hu",
     "pocket_spec_from_stroke",
+    "pyramidal_horn_massif",
     "road_mask",
     "road_surface_height",
     "sculpt_falloff_weights",

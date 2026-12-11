@@ -90,6 +90,7 @@ class TerrainStyle(Enum):
     ISLANDS = "ISLANDS"
     HIGHLANDS = "HIGHLANDS"
     MESA = "MESA"
+    MOUNTAIN_FORTRESS = "MOUNTAIN_FORTRESS"
 
 
 # Curated high-end procedural landscapes exposed in the editor UI.
@@ -99,6 +100,7 @@ ACTIVE_LANDSCAPE_STYLES: tuple[TerrainStyle, ...] = (
     TerrainStyle.ISLANDS,
     TerrainStyle.HIGHLANDS,
     TerrainStyle.MESA,
+    TerrainStyle.MOUNTAIN_FORTRESS,
 )
 LEGACY_TERRAIN_STYLES: frozenset[TerrainStyle] = frozenset({TerrainStyle.FLAT, TerrainStyle.HILLS})
 LAYOUT_SHAPED_STYLES: frozenset[TerrainStyle] = frozenset(ACTIVE_LANDSCAPE_STYLES)

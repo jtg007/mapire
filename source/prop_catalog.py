@@ -896,6 +896,7 @@ def resolve_prop_model_or_none(
     category_models: PropCategoryModels | None = None,
     allowed_spawn_models: AllowedSpawnModels | None = None,
     catalog_version: int = CURRENT_PROP_CATALOG_VERSION,
+    zone: str | None = None,
 ) -> PropModel | None:
     """Resolve :class:`PropModel`, returning ``None`` cleanly when ``allowed_spawn_models`` disables ``kind_id``.
 
@@ -933,6 +934,10 @@ def resolve_prop_model_or_none(
             true_cliffs = true_cliff_rock_models_for_ecology(ecology)
             by_slot, slot_modulus = _slotted_ring(true_cliffs, slot_limit=len(true_cliffs))
             return _resolve_from_slot_ring(by_slot, slot_modulus, int(variant))
+    if zone == "cliff_mask" and kind_id == "cliff_rock":
+        true_cliffs = true_cliff_rock_models_for_ecology(ecology)
+        by_slot, slot_modulus = _slotted_ring(true_cliffs, slot_limit=len(true_cliffs))
+        return _resolve_from_slot_ring(by_slot, slot_modulus, int(variant))
     if category_models is not None:
         raw_list = category_models.models_for_kind(kind_id)
         if raw_list:
@@ -1344,6 +1349,7 @@ def build_prop_entities(
                 category_models=category_models,
                 allowed_spawn_models=eff_allowed,
                 catalog_version=catalog_version,
+                zone=placement.zone,
             )
         if entry is None:
             continue

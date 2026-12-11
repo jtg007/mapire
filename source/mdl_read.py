@@ -552,9 +552,19 @@ class GameModelLibrary:
         vvd_bytes = self._read_model_file(stem + ".vvd")
         vtx_bytes = self._read_model_file(stem + ".dx90.vtx") or self._read_model_file(stem + ".dx80.vtx")
         if mdl_bytes is None or vvd_bytes is None or vtx_bytes is None:
+            parsed_ext = None
+            if "alpine_" in key:
+                try:
+                    from .alpine_env_pack import load_alpine_mprefab_parsed_model
+
+                    parsed_ext = load_alpine_mprefab_parsed_model(
+                        key, skin=skin_i, max_texture_px=self.max_texture_px
+                    )
+                except Exception:
+                    parsed_ext = None
             with self._lock:
-                self._models[cache_key] = None
-            return None
+                self._models[cache_key] = parsed_ext
+            return parsed_ext
 
         parsed = self._build_parsed_model(key, mdl_bytes, vvd_bytes, vtx_bytes, skin=skin_i)
         with self._lock:

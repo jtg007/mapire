@@ -77,7 +77,7 @@ class IsolatedMprefabCompileStage:
 
 @dataclass(frozen=True)
 class ForgeBuildResult:
-    """Result of invoking an external ``forge build`` prefab compiler CLI via subprocess."""
+    """Result of invoking sibling `mapire-asset-forge` (`forge build`) via subprocess."""
 
     success: bool
     output_path: Path | None
@@ -527,41 +527,32 @@ def collect_mprefab_pak_entries(bundle_paths: Sequence[str | Path]) -> tuple[tup
     return tuple(sorted(merged.items()))
 
 
-# ------------------------------------------------------------------ Optional External Prefab Builder CLI Bridge
+# ------------------------------------------------------------------ Optional `mapire-asset-forge` CLI Bridge
 
 
-def find_prefab_builder_cli(builder_root: str | Path | None = None) -> Path | None:
-    """Locate an optional external ``forge`` prefab compiler CLI via env var, explicit path, or PATH."""
+def find_asset_forge_root(repo_root: str | Path | None = None) -> Path | None:
+    """Locate sibling `../mapire-asset-forge` repository if present locally (read-only discovery)."""
 
-    env_cli = os.environ.get("MAPIRE_PREFAB_CLI", "").strip()
-    if env_cli:
-        cand = Path(env_cli).expanduser()
-        if cand.is_file():
+    env_override = os.environ.get("MAPIRE_ASSET_FORGE_DIR", "").strip()
+    candidates: list[Path] = []
+    if env_override:
+        candidates.append(Path(env_override))
+    base = Path(repo_root).resolve() if repo_root is not None else Path(__file__).resolve().parents[1]
+    candidates.append(base.parent / "mapire-asset-forge")
+    for cand in candidates:
+        if cand.is_dir() and (cand / "src" / "mapire_asset_forge" / "cli.py").is_file():
             return cand.resolve()
-    if builder_root is not None:
-        root = Path(builder_root).expanduser()
-        if root.is_file():
-            return root.resolve()
-        for rel in (
-            Path("forge.exe") if sys.platform == "win32" else Path("forge"),
-            Path(".venv/Scripts/forge.exe") if sys.platform == "win32" else Path(".venv/bin/forge"),
-        ):
-            cand = root / rel
-            if cand.is_file():
-                return cand.resolve()
-    found = shutil.which("forge")
-    return Path(found).resolve() if found else None
+    return None
 
 
-def find_prefab_library_dir(repo_root: str | Path | None = None) -> Path | None:
-    """Return optional external ``.mprefab`` library directory from ``MAPIRE_MPREFAB_LIBRARY_DIR``."""
+def find_asset_forge_dist_dir(repo_root: str | Path | None = None) -> Path | None:
+    """Return read-only `../mapire-asset-forge/dist` directory when present locally."""
 
-    del repo_root
-    env_dir = os.environ.get("MAPIRE_MPREFAB_LIBRARY_DIR", "").strip()
-    if not env_dir:
+    root = find_asset_forge_root(repo_root)
+    if root is None:
         return None
-    cand = Path(env_dir).expanduser()
-    return cand.resolve() if cand.is_dir() else None
+    dist = root / "dist"
+    return dist if dist.is_dir() else None
 
 
 def build_forge_cli_command(
@@ -579,17 +570,29 @@ def build_forge_cli_command(
     wine_bin: str | None = None,
     no_preview: bool = False,
 ) -> tuple[tuple[str, ...], dict[str, str]]:
-    """Build a shell-free `(argv, env)` pair invoking an external ``forge build`` CLI headlessly."""
+    """Build a shell-free `(argv, env)` pair invoking `mapire-asset-forge` `build` headlessly."""
 
     clean_id = validate_mprefab_asset_id(asset_id)
-    cli_path = find_prefab_builder_cli(forge_root)
+    root = Path(forge_root).resolve() if forge_root is not None else find_asset_forge_root()
     env = os.environ.copy()
 
-    if cli_path is not None:
-        base_cmd = [str(cli_path)]
+    forge_exe = shutil.which("forge")
+    if root is not None:
+        venv_py = (
+            root / ".venv" / "Scripts" / "python.exe"
+            if sys.platform == "win32"
+            else root / ".venv" / "bin" / "python"
+        )
+        py_bin = str(venv_py) if venv_py.is_file() else sys.executable
+        src_dir = str(root / "src")
+        prev_pp = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{prev_pp}" if prev_pp else src_dir
+        base_cmd = [py_bin, "-m", "mapire_asset_forge"]
+    elif forge_exe:
+        base_cmd = [forge_exe]
     else:
         raise FileNotFoundError(
-            "External prefab compiler CLI ('forge') not found in PATH or MAPIRE_PREFAB_CLI."
+            "mapire-asset-forge not found beside Mapire (../mapire-asset-forge) and 'forge' is not in PATH."
         )
 
     argv: list[str] = [
@@ -722,8 +725,8 @@ __all__ = [
     "decode_mprefab_vtf",
     "discover_mprefab_bundles",
     "export_vmf_mprefabs_to_vmf",
-    "find_prefab_builder_cli",
-    "find_prefab_library_dir",
+    "find_asset_forge_dist_dir",
+    "find_asset_forge_root",
     "list_mprefab_game_files",
     "load_mprefab_bundle",
     "load_mprefab_parsed_model",

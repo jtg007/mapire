@@ -556,7 +556,7 @@ def build_routes_mesh(state: ProjectState, field: HeightField) -> ColoredMesh:
 def _vista_openings_for_state(state: ProjectState, field: HeightField) -> tuple[VistaOpening, ...]:
     """Return deterministic vista openings matching ``source.empires_starter`` (Preview = Export)."""
 
-    if state.terrain_settings.style not in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+    if state.terrain_settings.style not in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA, TerrainStyle.MOUNTAIN_FORTRESS):
         return ()
     base_pts = tuple(Point2D(b.x, b.y) for b in (state.be_base, state.nf_base) if b is not None)
     return canyon_vista_openings(field.world_width_hu, field.world_height_hu, state.seed, base_points=base_pts)
@@ -591,10 +591,14 @@ def build_horizon_mesh(
     if precomputed_ring_patches is not None:
         ring, preview_patches = precomputed_ring_patches
     else:
+        from core.terrain.skybox_ring import SkyboxRingSettings
+
         openings = _vista_openings_for_state(state, field)
+        h_mode = "cloud_abyss" if state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS else "mountain_ring"
         ring, preview_patches = build_skybox_ring_preview_patches(
             field,
             seed=state.seed,
+            settings=SkyboxRingSettings(horizon_mode=h_mode),
             openings=openings,
             water_level_hu=water_level,
             open_water_edges=open_edges,
@@ -696,6 +700,11 @@ def build_textured_horizon_mesh(
         ring_cfg = SkyboxRingSettings(
             ridge_height_hu=DEFAULT_RIDGE_HEIGHT_HU * float(getattr(state, "skybox_3d_ridge_scale", 1.0)),
             inner_ring_power=int(getattr(state, "skybox_3d_inner_power", 3)),
+            horizon_mode=(
+                "cloud_abyss"
+                if state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS
+                else "mountain_ring"
+            ),
         )
         ring, preview_patches = build_skybox_ring_preview_patches(
             field,
@@ -767,14 +776,16 @@ def build_textured_horizon_mesh(
                 for p, nrm, a in tri:
                     skirt_rows.append((p[0], p[1], p[2], nrm[0], nrm[1], nrm[2], a))
 
-    if "south" not in open_set:
-        _add_skirt(xs_edge, np.full(ncols, -field.world_height_hu / 2.0), h_vals[0, :], skirt_alpha_grid[0, :], nx_b[0, :], ny_b[0, :], nz_b[0, :])
-    if "north" not in open_set:
-        _add_skirt(xs_edge, np.full(ncols, field.world_height_hu / 2.0), h_vals[-1, :], skirt_alpha_grid[-1, :], nx_b[-1, :], ny_b[-1, :], nz_b[-1, :])
-    if "west" not in open_set:
-        _add_skirt(np.full(nrows, -field.world_width_hu / 2.0), ys_edge, h_vals[:, 0], skirt_alpha_grid[:, 0], nx_b[:, 0], ny_b[:, 0], nz_b[:, 0])
-    if "east" not in open_set:
-        _add_skirt(np.full(nrows, field.world_width_hu / 2.0), ys_edge, h_vals[:, -1], skirt_alpha_grid[:, -1], nx_b[:, -1], ny_b[:, -1], nz_b[:, -1])
+    is_cloud_abyss_style = state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS
+    if not is_cloud_abyss_style:
+        if "south" not in open_set:
+            _add_skirt(xs_edge, np.full(ncols, -field.world_height_hu / 2.0), h_vals[0, :], skirt_alpha_grid[0, :], nx_b[0, :], ny_b[0, :], nz_b[0, :])
+        if "north" not in open_set:
+            _add_skirt(xs_edge, np.full(ncols, field.world_height_hu / 2.0), h_vals[-1, :], skirt_alpha_grid[-1, :], nx_b[-1, :], ny_b[-1, :], nz_b[-1, :])
+        if "west" not in open_set:
+            _add_skirt(np.full(nrows, -field.world_width_hu / 2.0), ys_edge, h_vals[:, 0], skirt_alpha_grid[:, 0], nx_b[:, 0], ny_b[:, 0], nz_b[:, 0])
+        if "east" not in open_set:
+            _add_skirt(np.full(nrows, field.world_width_hu / 2.0), ys_edge, h_vals[:, -1], skirt_alpha_grid[:, -1], nx_b[:, -1], ny_b[:, -1], nz_b[:, -1])
     if skirt_rows:
         chunks.append(np.asarray(skirt_rows, dtype=np.float32))
 

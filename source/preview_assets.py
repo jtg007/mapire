@@ -164,6 +164,12 @@ def _read_skybox_face_bytes(
         p = custom_dir / fname
         if p.is_file():
             return p.read_bytes()
+    if skyname.lower().startswith("mapire_alpine_moon"):
+        from .alpine_env_pack import read_alpine_moon_vtf_bytes
+
+        raw_alpine = read_alpine_moon_vtf_bytes(f"skybox/{skyname}{suffix}")
+        if raw_alpine is not None:
+            return raw_alpine
     rel = f"materials/skybox/{fname}".lower()
     if catalog is not None:
         raw = catalog.read_file(rel)
@@ -875,6 +881,8 @@ def resolve_prop_instances(
     field: HeightField,
     profile: EmpiresStarterProfile,
     placements: tuple[ManualProp | PropPlacement, ...],
+    *,
+    include_auto_alpine_cliffs: bool = True,
 ) -> tuple[PropInstance, ...]:
     """Resolve exact StudioMDL paths, grounded Z and yaw for every prop (matches VMF export)."""
 
@@ -926,6 +934,7 @@ def resolve_prop_instances(
                 category_models=category_models,
                 allowed_spawn_models=eff_allowed,
                 catalog_version=state.prop_catalog_version,
+                zone=getattr(prop, "zone", None),
             )
         if entry is None:
             continue
@@ -981,6 +990,25 @@ def resolve_prop_instances(
                 skin=int(entry.skin),
             )
         )
+    if include_auto_alpine_cliffs:
+        from .alpine_env_pack import resolve_auto_alpine_cliff_overhangs
+
+        for ov in resolve_auto_alpine_cliff_overhangs(state, field):
+            instances.append(
+                PropInstance(
+                    model_path=ov.model_path,
+                    x=float(ov.x),
+                    y=float(ov.y),
+                    z=float(ov.z),
+                    yaw_degrees=float(ov.yaw_degrees),
+                    scale=float(ov.scale),
+                    kind_id="cliff_rock",
+                    footprint_radius_hu=340.0,
+                    pitch_degrees=0.0,
+                    roll_degrees=0.0,
+                    skin=int(ov.skin),
+                )
+            )
     return tuple(instances)
 
 
@@ -1028,7 +1056,9 @@ def reground_prop_instances_in_aabb(
         ]
         changed_models.add(mpath)
 
-    new_local = resolve_prop_instances(state, field, profile, affected_placements)
+    new_local = resolve_prop_instances(
+        state, field, profile, affected_placements, include_auto_alpine_cliffs=False
+    )
     for inst in new_local:
         mpath = inst.model_path
         if mpath not in changed_models:
@@ -1057,6 +1087,30 @@ def resolve_skybox_tree_instances(
     from core.terrain.skybox_ring import DEFAULT_RIDGE_HEIGHT_HU, SkyboxRingSettings
     from core.terrain_settings import TerrainStyle
 
+    if state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS:
+        if not bool(getattr(state, "skybox_3d_enabled", True)):
+            return ()
+        from .alpine_env_pack import resolve_cloud_abyss_preview_instances
+
+        fog_end = float(profile.fog_end_hu) if profile is not None else 24000.0
+        abyss_items = resolve_cloud_abyss_preview_instances(
+            state, field, fog_end_hu=fog_end, scale=float(SKYBOX_SCALE)
+        )
+        return tuple(
+            PropInstance(
+                model_path=item.model_path,
+                x=float(item.x),
+                y=float(item.y),
+                z=float(item.z),
+                yaw_degrees=float(item.yaw_degrees),
+                scale=float(item.scale),
+                kind_id=item.zone,
+                footprint_radius_hu=6400.0,
+                skin=int(item.skin),
+            )
+            for item in abyss_items
+        )
+
     if (profile is not None and float(profile.prop_density) <= 0.0) or resolve_ecology_key(state, profile) == "arid_mesa":
         return ()
 
@@ -1067,7 +1121,7 @@ def resolve_skybox_tree_instances(
         water_level = terrain_res.water_level_hu if terrain_res is not None else None
         open_edges = terrain_res.open_water_edges if terrain_res is not None else ()
         openings = ()
-        if state.terrain_settings.style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
+        if state.terrain_settings.style in (TerrainStyle.CANYON, TerrainStyle.HIGHLANDS, TerrainStyle.MESA, TerrainStyle.MOUNTAIN_FORTRESS):
             base_pts = tuple(Point2D(b.x, b.y) for b in (state.be_base, state.nf_base) if b is not None)
             openings = canyon_vista_openings(field.world_width_hu, field.world_height_hu, state.seed, base_points=base_pts)
         ring_cfg = SkyboxRingSettings(

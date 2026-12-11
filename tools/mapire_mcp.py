@@ -25,7 +25,7 @@ from core import (  # noqa: E402
     Base, Faction, MinimapSettings, Point2D, ProjectState, Resource, SculptKind,
     SymmetryMode, TerrainSettings, TerrainStyle, WallShape, analyze_terrain,
     ensure_valid, generate_terrain, implicit_biome_preset, landscape_profile,
-    measure_symmetry, render_minimap,
+    measure_symmetry, plan_mountain_fortress_layout, render_minimap,
 )
 from core.empires_build_catalog import BuildingKind  # noqa: E402
 from core.empires_build_rules import EmpiresBuildContext, evaluate_placement_point  # noqa: E402
@@ -33,16 +33,17 @@ from core.mprefab_geometry import (  # noqa: E402
     MPREFAB_SAFE_COORD_LIMIT_HU, collect_mprefab_build_obstacles, resolve_mprefab_world_vis_blockers,
 )
 from core.skybox_settings import parse_rgb  # noqa: E402
+from core.terrain.alpine_fortress_layout import build_mountain_fortress_default_state  # noqa: E402
 from core.terrain.prefab_pocket import pocket_spec_from_stroke  # noqa: E402
 from source.bsp_budget import DEFAULT_MAP_LIMIT_PROFILE, estimate_generated_usage, measure_bsp  # noqa: E402
 from source.compiler import CompileProfile  # noqa: E402
 from source.export import plan_preview_vis_optimization  # noqa: E402
-from source.mprefab_bundle import find_prefab_library_dir  # noqa: E402
+from source.mprefab_bundle import find_asset_forge_dist_dir  # noqa: E402
 from source.size_budget import MapSizeBudgetProfile, calculate_aligned_map_size_budget  # noqa: E402
 from source.skybox_assets import gui_starter_profile  # noqa: E402
 from source.terrain_appearance import game_texture_source, sun_vector  # noqa: E402
 from tools.map_visual_probe import COLORS as PROBE_COLORS, _atomic_write_bytes, _font  # noqa: E402
-from tools.mcp_hot_reload import ModuleFreshnessTracker, resolve_mcp_prop_placements  # noqa: E402
+from tools.mcp_hot_reload import ModuleFreshnessTracker, populate_default_fortress_scene, resolve_mcp_prop_placements  # noqa: E402
 from ui.mprefab_service import MPREFAB_GL_SCOPE, MprefabLibraryService, resolve_mprefab_ground_z  # noqa: E402
 from ui.workspace_coordinator import WorkspaceCoordinator  # noqa: E402
 
@@ -57,9 +58,8 @@ _PROFILES = {
     "fast_hdr": CompileProfile.QUICK_HDR, "quick_hdr": CompileProfile.QUICK_HDR,
     "fast_draft": CompileProfile.FAST_DRAFT, "final_hdr": CompileProfile.FINAL_HDR,
 }
-_HIGHLANDS_PRESET_KEY = landscape_profile(TerrainStyle.HIGHLANDS).default_texture_preset or "canyon_grass"
 _FALLBACK_PALETTES = {
-    _HIGHLANDS_PRESET_KEY: ((214, 224, 234), (82, 90, 100), (138, 146, 154)),
+    "alpine_snow": ((214, 224, 234), (82, 90, 100), (138, 146, 154)),
     "canyon_grass": ((104, 126, 76), (118, 108, 96), (126, 112, 88)),
     "coastal_sand_grass": ((176, 162, 126), (108, 112, 114), (154, 140, 110)),
     "tropical_archipelago": ((188, 174, 134), (88, 92, 96), (148, 138, 106)),
@@ -338,12 +338,15 @@ class WarmMapireSession:
                 ctrl.replace_terrain(generate_terrain(ctrl.state))
             mode = "loaded"
         else:
-            style = _lookup(archetype, _ARCHETYPES, "highlands", "archetype")
+            style = _lookup(archetype, _ARCHETYPES, "mountain_fortress", "archetype")
             sym = _lookup(symmetry_mode, _SYMMETRIES, "point_180", "symmetry_mode")
             w, h = float(width_hu), float(height_hu)
-            ts = TerrainSettings(style=style, wall_shape=WallShape.CLIFF, terrain_height_hu=1536.0, wall_roughness_hu=520.0, wall_erosion_hu=220.0, wall_terrace_hu=280.0, edge_ridge_hu=760.0, floor_hills_hu=110.0, floor_relief_hu=224.0, floor_relief_wavelength_hu=4096.0, smoothing_sigma_hu=120.0, base_pad_radius_hu=2048.0, resource_pad_radius_hu=512.0, ground_patch_strength=0.18)
-            state = ensure_valid(ProjectState(map_name=map_name or f"emp_{style.value.lower()}_s{int(seed)}", seed=int(seed), map_width_hu=w, map_height_hu=h, be_base=Base(Faction.BE, -w * 0.36, 0.0, radius_hu=2048.0), nf_base=Base(Faction.NF, w * 0.36, 0.0, radius_hu=2048.0), resources=(Resource("res_be_1", -w * 0.28, h * 0.16, radius_hu=512.0), Resource("res_nf_1", w * 0.28, -h * 0.16, radius_hu=512.0)), symmetry_mode=sym, terrain_settings=ts))
-            self._coordinator.new_project(replace(state, terrain_result=generate_terrain(state)))
+            if style is TerrainStyle.MOUNTAIN_FORTRESS:
+                state = ensure_valid(build_mountain_fortress_default_state(seed=int(seed), width_hu=w, height_hu=h, symmetry_mode=sym, map_name=map_name))
+            else:
+                ts = TerrainSettings(style=style, wall_shape=WallShape.CLIFF, terrain_height_hu=1536.0, wall_roughness_hu=520.0, wall_erosion_hu=220.0, wall_terrace_hu=280.0, edge_ridge_hu=760.0, floor_hills_hu=110.0, floor_relief_hu=224.0, floor_relief_wavelength_hu=4096.0, smoothing_sigma_hu=120.0, base_pad_radius_hu=2048.0, resource_pad_radius_hu=512.0, ground_patch_strength=0.18)
+                state = ensure_valid(ProjectState(map_name=map_name or f"emp_{style.value.lower()}_s{int(seed)}", seed=int(seed), map_width_hu=w, map_height_hu=h, be_base=Base(Faction.BE, -w * 0.36, 0.0, radius_hu=2048.0), nf_base=Base(Faction.NF, w * 0.36, 0.0, radius_hu=2048.0), resources=(Resource("res_be_1", -w * 0.28, h * 0.16, radius_hu=512.0), Resource("res_nf_1", w * 0.28, -h * 0.16, radius_hu=512.0)), symmetry_mode=sym, terrain_settings=ts))
+            self._coordinator.new_project(populate_default_fortress_scene(state, generate_terrain(state)))
             mode = "generated"
         self._last_placed_id = None
         self._renderer.mark_dirty("full")
@@ -361,6 +364,14 @@ class WarmMapireSession:
 
     def _collect_pockets(self, state: ProjectState, field: Any) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
+        if state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS:
+            plan = plan_mountain_fortress_layout(
+                state.map_width_hu, state.map_height_hu,
+                base_points=tuple(Point2D(b.x, b.y) for b in state.bases),
+                relief_scale_hu=max(float(state.terrain_settings.terrain_height_hu), 1536.0),
+            )
+            for s in plan.pocket_slots:
+                out.append(self._measure_pocket(state, field, s.slot_id, "archetype_precarved", s.x, s.y, s.yaw_degrees, s.width_hu, s.depth_hu, s.floor_z_hu))
         for idx, st in enumerate(state.terrain_settings.sculpt_strokes):
             if st.kind is SculptKind.POCKET and (sp := pocket_spec_from_stroke(st, field.values, field.world_width_hu, field.world_height_hu)) is not None:
                 out.append(self._measure_pocket(state, field, f"sculpt_pocket_{idx + 1}", "sculpt_pocket", sp.center_x, sp.center_y, sp.yaw_degrees, sp.half_width_hu * 2.0, sp.half_length_hu * 2.0, sp.floor_z_hu))
@@ -466,7 +477,7 @@ class WarmMapireSession:
         p = Path(raw).expanduser()
         if p.is_absolute() and p.exists():
             return p.resolve()
-        for base in (self._repo_root, find_prefab_library_dir(self._repo_root)):
+        for base in (self._repo_root, find_asset_forge_dist_dir(self._repo_root)):
             if base is not None and (cand := (base / p).resolve()).exists():
                 return cand
         raise FileNotFoundError(f".mprefab bundle not found: {raw}")
@@ -542,8 +553,15 @@ class WarmMapireSession:
         span, mz = max(w, h, 4096.0), float(np.median(field.values))
         cam_pano = {"label": "1. Panorama Overview", "target": [0.0, 0.0, mz], "yaw_deg": -35.0, "pitch_deg": 32.0, "distance_hu": min(85000.0, span * 0.78), "fov_deg": 55.0}
         px, py = 0.0, h * 0.24
-        pz = _sample_z(field, px, py)
-        cam_pass = {"label": "2. Pass / Horizon", "eye": [px - 2400.0, py, pz + 280.0], "target": [px + 2600.0, py * 0.72, pz + 360.0], "fov_deg": 58.0}
+        if state.terrain_settings.style is TerrainStyle.MOUNTAIN_FORTRESS:
+            plan = plan_mountain_fortress_layout(w, h, base_points=tuple(Point2D(b.x, b.y) for b in state.bases))
+            mid = plan.north_pass_points[len(plan.north_pass_points) // 2]
+            px, py = float(mid.x), float(mid.y)
+            pz = _sample_z(field, px, py)
+            cam_pass = {"label": "2. Outer Pass / Abyss Edge", "eye": [px - 2600.0, py - 300.0, pz + 420.0], "target": [px + 2200.0, py + 2200.0, pz - 420.0], "fov_deg": 60.0}
+        else:
+            pz = _sample_z(field, px, py)
+            cam_pass = {"label": "2. Pass / Horizon", "eye": [px - 2400.0, py, pz + 280.0], "target": [px + 2600.0, py * 0.72, pz + 360.0], "fov_deg": 58.0}
 
         focus = next((m for m in state.mprefab_instances if m.instance_id == self._last_placed_id), state.mprefab_instances[-1] if state.mprefab_instances else None)
         if focus is not None:
@@ -659,9 +677,9 @@ def _tool(name: str, desc: str, props: dict[str, Any], required: Sequence[str] =
 
 
 TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
-    _tool("mapire_load_or_generate", "Load a Mapire project JSON or generate a landscape archetype (e.g. highlands, canyon) into warm RAM.", {"project_path": {"type": ["string", "null"]}, "archetype": {"type": "string", "default": "highlands"}, "seed": {"type": "integer", "default": 42}, "symmetry_mode": {"type": "string", "default": "point_180"}, "width_hu": {"type": "number", "default": 24576.0}, "height_hu": {"type": "number", "default": 24576.0}, "map_name": {"type": ["string", "null"]}, "game_dir": {"type": ["string", "null"]}}),
-    _tool("mapire_get_scene_and_pockets", "Return compact JSON blueprint for external 3D tools: U-cliff pockets/build sites (XYZ, width/depth/wall_height HU, yaw), sun lighting (pitch, yaw, light_rgb, ambient_rgb), and active terrain palette.", {}),
-    _tool("mapire_place_or_hot_reload_mprefab", "Import/hot-reload a .mprefab bundle, place/update it (optional cliff pocket carve & symmetry mirror), and validate Build Check + inscribed_world_vis_aabb.", {"mprefab_path": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}, "yaw": {"type": "number", "default": 0.0}, "carve_pocket": {"type": "boolean", "default": True}, "mirror": {"type": "boolean", "default": True}, "z_offset_hu": {"type": "number", "default": 0.0}, "skin": {"type": "integer", "default": 0}, "instance_id": {"type": ["string", "null"]}}, required=("mprefab_path", "x", "y")),
+    _tool("mapire_load_or_generate", "Load a Mapire project JSON or generate an archetype (e.g. mountain_fortress) into warm RAM.", {"project_path": {"type": ["string", "null"]}, "archetype": {"type": "string", "default": "mountain_fortress"}, "seed": {"type": "integer", "default": 42}, "symmetry_mode": {"type": "string", "default": "point_180"}, "width_hu": {"type": "number", "default": 24576.0}, "height_hu": {"type": "number", "default": 24576.0}, "map_name": {"type": ["string", "null"]}, "game_dir": {"type": ["string", "null"]}}),
+    _tool("mapire_get_scene_and_pockets", "Return compact JSON blueprint for blender-mcp: U-cliff pockets/build sites (XYZ, width/depth/wall_height HU, yaw), sun/moon lighting (pitch, yaw, light_rgb, ambient_rgb), and active rock/snow palette.", {}),
+    _tool("mapire_place_or_hot_reload_mprefab", "Import/hot-reload a .mprefab (e.g. from ../mapire-asset-forge/dist), place/update it (optional cliff pocket carve & symmetry mirror), and validate Build Check + inscribed_world_vis_aabb.", {"mprefab_path": {"type": "string"}, "x": {"type": "number"}, "y": {"type": "number"}, "yaw": {"type": "number", "default": 0.0}, "carve_pocket": {"type": "boolean", "default": True}, "mirror": {"type": "boolean", "default": True}, "z_offset_hu": {"type": "number", "default": 0.0}, "skin": {"type": "integer", "default": 0}, "instance_id": {"type": ["string", "null"]}}, required=("mprefab_path", "x", "y")),
     _tool("mapire_render_visual_sheet", "Render a 4-camera contact sheet (Panorama, Pass/Horizon, Cliff-Pocket Closeup, Commander Top-Down + Minimap) via persistent warm OpenGL 3.3 FBO in ~1s.", {"output_png": {"type": "string"}, "cameras": {"type": ["array", "null"], "items": {"type": "object"}}, "panel_width": {"type": "integer", "default": 800}, "panel_height": {"type": "integer", "default": 450}}, required=("output_png",)),
     _tool("mapire_audit_and_compile", "Run Budget, Symmetry, and VIS audits plus optional isolated compile (FAST_HDR | FINAL_HDR) and in-game screenshot capture.", {"profile": {"type": "string", "enum": ["FAST_HDR", "FINAL_HDR", "FAST_DRAFT"], "default": "FAST_HDR"}, "capture_ingame": {"type": "boolean", "default": False}, "run_compile": {"type": "boolean", "default": False}, "output_dir": {"type": ["string", "null"]}}),
 )

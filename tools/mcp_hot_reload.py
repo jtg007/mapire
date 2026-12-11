@@ -21,13 +21,17 @@ from typing import Any
 
 
 _WATCHED_ROOTS: tuple[str, ...] = ("core", "source")
-_SAFE_UI_HOT_MODULES: frozenset[str] = frozenset({"ui.gl_scene_3d", "ui.accent_lights_3d"})
+_SAFE_UI_HOT_MODULES: frozenset[str] = frozenset({"ui.gl_scene_3d", "ui.cloud_sea_3d", "ui.accent_lights_3d"})
 
 # Downstream pipeline cascades (strictly ordered leaf -> aggregator; value-type modules
 # like core.terrain_settings / core.layout / core.project_state are ONLY reloaded if their
 # own source file changed on disk, preserving Enum/dataclass identity on live sessions).
 _TERRAIN_CASCADE: tuple[str, ...] = (
+    "core.terrain.alpine_geology",
+    "core.terrain.alpine_fortress_layout",
+    "core.terrain.cloud_abyss_ring",
     "core.terrain.skybox_ring",
+    "core.terrain.mountain_fortress",
     "core.terrain.prefab_pocket",
     "core.terrain.generator",
     "core.terrain",
@@ -39,6 +43,8 @@ _SOURCE_CASCADE: tuple[str, ...] = (
     "source.displacement.alpha",
     "source.texture_synthesis",
     "source.terrain_materials",
+    "source.alpine_env_pack",
+    "source.alpine_fortress_dressing",
     "source.mdl_read",
     "source.prop_catalog",
     "source.empires_starter",
@@ -224,6 +230,11 @@ def _clear_runtime_caches() -> None:
         gts = getattr(ta, "game_texture_source", None)
         if gts is not None and hasattr(gts, "cache_clear"):
             gts.cache_clear()
+    ts = sys.modules.get("source.texture_synthesis")
+    if ts is not None:
+        bm = getattr(ts, "alpine_blend_modulate_vtf_bytes", None)
+        if bm is not None and hasattr(bm, "cache_clear"):
+            bm.cache_clear()
 
 
 def _rebind_module_attrs(target_globals: dict[str, Any], specs: tuple[tuple[str, tuple[str, ...]], ...]) -> None:
@@ -251,6 +262,7 @@ def _rebind_mcp_globals(mcp_globals: dict[str, Any]) -> None:
                     "implicit_biome_preset",
                     "landscape_profile",
                     "measure_symmetry",
+                    "plan_mountain_fortress_layout",
                     "render_minimap",
                 ),
             ),
@@ -294,6 +306,20 @@ def resolve_mcp_prop_placements(state: Any, field: Any) -> tuple[Any, ...]:
     if state is None or field is None:
         return ()
     return tuple(all_prop_placements(state, field, PropSettings()))
+
+
+def populate_default_fortress_scene(state: Any, terrain: Any) -> Any:
+    """Attach the 4-piece AP-HighEnd 3 fortress ``.mprefab`` kit to a freshly generated Mountain Fortress."""
+
+    from dataclasses import replace as _replace
+    from core import TerrainStyle as _TerrainStyle
+
+    if state is None or terrain is None or state.terrain_settings.style is not _TerrainStyle.MOUNTAIN_FORTRESS:
+        return _replace(state, terrain_result=terrain)
+    from source.alpine_fortress_dressing import populate_alpine_fortress_mprefabs
+
+    populated = populate_alpine_fortress_mprefabs(state, terrain.heightfield)
+    return _replace(populated, terrain_result=terrain)
 
 
 __all__ = ["HotReloadReport", "ModuleFreshnessTracker", "resolve_mcp_prop_placements"]

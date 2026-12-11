@@ -112,6 +112,7 @@ from source.terrain_appearance import sun_vector
 from source.world_hull import HULL_CEILING_CLEARANCE_HU, HULL_FLOOR_CLEARANCE_HU
 
 from .camera_3d import OrbitFlyCamera, intersect_heightfield, platform_fly_scancode_map, resolve_fly_action_from_scancode
+from .cloud_sea_3d import cleanup_canvas_cloud_sea_gpu_cache, draw_canvas_cloud_sea_and_sky_props
 from .accent_lights_3d import AccentLights3DState, bind_gpu_terrain_uniforms
 from .gl_scene_3d import (
     COLOR_FRAG,
@@ -1583,6 +1584,7 @@ class _GLCanvas3D(QWidget):
                     if tex is not None:
                         tex.destroy()
                         setattr(self, tex_attr, None)
+                cleanup_canvas_cloud_sea_gpu_cache(self)
                 self._has_overlay_tex = False
                 self._gpu_terrain_ready = False
                 self._prop_cache.clear()
@@ -2003,8 +2005,8 @@ class _GLCanvas3D(QWidget):
                 draw_mdl(g_groups, ghost_alpha=g_alpha, ghost_tint=g_tint, cache_only=True, scope_override=MPREFAB_GL_SCOPE)
         if self._scene_backend is None and self._structure_prop_instances_by_model:
             draw_mdl(self._structure_prop_instances_by_model)
-        if self._scene_backend is None and self.show_horizon and self._sky_tree_instances_by_model:
-            draw_mdl(self._sky_tree_instances_by_model)
+        if self._scene_backend is None and self.show_horizon:
+            draw_canvas_cloud_sea_and_sky_props(self, gl, q_mvp, sun_vec, eye_vec, fog_vec, dyn_fog_start, dyn_fog_end, draw_mdl)
         used_real_vehicle = draw_mdl(self._playtest_vehicle_mdl_groups) if (self._playtest_active and self._playtest_vehicle_mdl_groups) else False
 
         # 4b) Near-camera animated detail grass tufts (focused dense patch near ground + cl_detaildist fade)
