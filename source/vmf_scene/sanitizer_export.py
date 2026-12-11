@@ -27,6 +27,7 @@ from core.scene.vmf_audit import (
     normalize_asset_path,
 )
 from core.scene.vmf_backend import VmfOverlaySceneBackend
+from core.scene.vmf_math import fmt_num as _fmt_num
 from core.scene.vmf_sanitizer import (
     VmfSanitizerConfig,
     VmfSanitizerDryRunReport,
@@ -88,15 +89,6 @@ def _ent_id_int(ent: object) -> int | None:
         return int(getattr(ent, "id"))
     except (TypeError, ValueError, AttributeError):
         return None
-
-
-def _fmt_num(val: float) -> str:
-    if abs(val) < 1e-6:
-        return "0"
-    rounded = round(float(val), 4)
-    if abs(rounded - round(rounded)) < 1e-6:
-        return str(int(round(rounded)))
-    return f"{rounded:.4f}".rstrip("0").rstrip(".")
 
 
 def _classify_solid_geometry(

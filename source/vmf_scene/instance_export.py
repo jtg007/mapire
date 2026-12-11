@@ -17,6 +17,7 @@ from typing import Sequence
 
 from srctools import Keyvalues, Side, Solid, UVAxis, VMF, Vec
 
+from core.scene.vmf_math import fmt_num as _fmt_num, fmt_vec3 as _fmt_vec3
 from core.scene.vmf_structures import (
     VmfBrushStructure,
     VmfPrefabInstance,
@@ -68,19 +69,6 @@ class InstanceVmfInspection:
     solid_count: int
     entity_count: int
     fixup_params: tuple[str, ...] = ()
-
-
-def _fmt_num(val: float) -> str:
-    if abs(val) < 1e-6:
-        return "0"
-    rounded = round(float(val), 4)
-    if abs(rounded - round(rounded)) < 1e-6:
-        return str(int(round(rounded)))
-    return f"{rounded:.4f}".rstrip("0").rstrip(".")
-
-
-def _fmt_vec3(v: tuple[float, float, float]) -> str:
-    return f"{_fmt_num(v[0])} {_fmt_num(v[1])} {_fmt_num(v[2])}"
 
 
 def _clamp_vec(pt: tuple[float, float, float]) -> Vec:

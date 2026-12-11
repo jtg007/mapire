@@ -524,7 +524,7 @@ def plan_preview_vis_optimization(
         hint_plane_enabled=bool(include_hint_plane),
         viscluster_enabled=False,
     )
-    return plan_vis_optimization(
+    plan = plan_vis_optimization(
         doc.world.solids,
         field,
         settings=vis_cfg,
@@ -533,6 +533,15 @@ def plan_preview_vis_optimization(
         structure_bounds=tuple(struct_bounds),
         z_offset_hu=0.0,
     )
+    if state.mprefab_instances and state.mprefab_definitions:
+        from .mprefab_bundle import plan_mprefab_vis_blockers
+
+        mp_vis = plan_mprefab_vis_blockers(
+            state.mprefab_definitions, state.mprefab_instances, field, z_offset_hu=0.0
+        )
+        if mp_vis:
+            plan = replace(plan, blockers=plan.blockers + mp_vis)
+    return plan
 
 
 def _tile_vertex_slopes(tile) -> np.ndarray:

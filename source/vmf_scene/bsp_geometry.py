@@ -26,6 +26,8 @@ from srctools import Vec
 from srctools.bsp import Brush, BrushSide, Face, TexInfo, VisLeaf, VisTree
 from srctools.vmf import Side, Solid, UVAxis, VMF
 
+from core.scene.vmf_math import aabb_overlaps as _aabb_overlaps
+
 _PLANE_CLIP_RADIUS = 65536.0
 _PLANE_EPS = 1e-3
 _SNAP_TOLERANCE_HU = 0.005
@@ -553,14 +555,7 @@ def aabbs_overlap(
     pad: float = 2.0,
 ) -> bool:
     """Return True when two 3D AABBs intersect within *pad* HU."""
-    return (
-        a_min[0] - pad <= b_max[0]
-        and a_max[0] + pad >= b_min[0]
-        and a_min[1] - pad <= b_max[1]
-        and a_max[1] + pad >= b_min[1]
-        and a_min[2] - pad <= b_max[2]
-        and a_max[2] + pad >= b_min[2]
-    )
+    return _aabb_overlaps(a_min, a_max, b_min, b_max, pad=pad, inclusive=True)
 
 
 def group_touching_brushes(

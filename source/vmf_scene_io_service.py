@@ -230,6 +230,7 @@ class VmfSceneExportRequest:
     overlay: VmfOverlayDocument
     procedural_objects: tuple[SceneObject, ...] = ()
     output_vmf_path: Path | None = None
+    apply_cordon: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "source_vmf_path", Path(self.source_vmf_path))
@@ -699,6 +700,7 @@ class VmfSceneIoService:
             request.overlay,
             procedural_objects=request.procedural_objects,
             output_vmf_path=request.output_vmf_path,
+            apply_cordon=bool(request.apply_cordon),
         )
         return VmfSceneExportResult(
             output_path=report.output_path,

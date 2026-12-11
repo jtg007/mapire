@@ -132,6 +132,7 @@ class BlendMaterial:
     bumpmap: str | None = None
     bumpmap2: str | None = None
     ssbump: bool = False
+    blend_modulate: str | None = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,7 @@ def parse_blend_material(vmt_text: str) -> BlendMaterial:
         bumpmap=values.get("$bumpmap", "").replace("\\", "/").lower() or None,
         bumpmap2=values.get("$bumpmap2", "").replace("\\", "/").lower() or None,
         ssbump=is_ssbump,
+        blend_modulate=values.get("$blendmodulatetexture", "").replace("\\", "/").lower() or None,
     )
 
 
@@ -229,9 +231,9 @@ class GameTextureSource:
         with self._lock:
             if key in self._textures:
                 return self._textures[key]
-        raw = self._catalog.read_file(f"materials/{key[0]}.vtf")
+        raw = custom_terrain_vtf_bytes(key[0])
         if raw is None:
-            raw = custom_terrain_vtf_bytes(key[0])
+            raw = self._catalog.read_file(f"materials/{key[0]}.vtf")
         if raw is None:
             rgb = synthesize_texture_rgb(key[0], self._catalog.read_file, max_size=max_size)
             loaded: Texture | None = None
@@ -469,6 +471,48 @@ def _layer_cached(
     return tiled
 
 
+def _modulate_blend_alpha(alpha: np.ndarray, mod_rgb: np.ndarray) -> np.ndarray:
+    """Apply exact Source-2013 ``WorldVertexTransition`` ``$blendmodulatetexture`` formula."""
+
+    mod_r = mod_rgb[..., 0]
+    mod_g = mod_rgb[..., 1]
+    minb = np.clip(mod_g - mod_r, np.float32(0.01), np.float32(0.98))
+    maxb = np.clip(mod_g + mod_r, minb + np.float32(0.01), np.float32(0.99))
+    t = np.clip((alpha - minb) / (maxb - minb), np.float32(0.0), np.float32(1.0))
+    return t * t * (np.float32(3.0) - np.float32(2.0) * t)
+
+
+def _try_load_modulate_layer(
+    textures: TextureSource,
+    name: str,
+    material: BlendMaterial,
+    px_hu: float,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    world_width_hu: float,
+    world_height_hu: float,
+    tile_cache: _TiledLayerCache | None,
+) -> np.ndarray | None:
+    if not material.blend_modulate:
+        return None
+    try:
+        return _layer_cached(
+            textures,
+            name,
+            material.blend_modulate,
+            material.scale,
+            px_hu,
+            xs,
+            ys,
+            world_width_hu,
+            world_height_hu,
+            tile_cache,
+            seamless_scale=material.seamless_scale,
+        )
+    except AppearanceError:
+        return None
+
+
 def _material_colour(
     textures: TextureSource,
     name: str,
@@ -511,7 +555,13 @@ def _material_colour(
         tile_cache,
         seamless_scale=material.seamless_scale,
     )
-    return first + (second - first) * alpha[..., None]
+    eff_alpha = alpha
+    mod_rgb = _try_load_modulate_layer(
+        textures, name, material, px_hu, xs, ys, world_width_hu, world_height_hu, tile_cache
+    )
+    if mod_rgb is not None:
+        eff_alpha = _modulate_blend_alpha(alpha, mod_rgb)
+    return first + (second - first) * eff_alpha[..., None]
 
 
 def _apply_masked_material(
@@ -562,7 +612,13 @@ def _apply_masked_material(
             seamless_scale=material.seamless_scale,
         )
         first_m = first[mask]
-        blended = first_m + (second[mask] - first_m) * alpha[mask, None]
+        alpha_m = alpha[mask]
+        mod_rgb = _try_load_modulate_layer(
+            textures, name, material, px_hu, xs, ys, world_width_hu, world_height_hu, tile_cache
+        )
+        if mod_rgb is not None:
+            alpha_m = _modulate_blend_alpha(alpha_m, mod_rgb[mask])
+        blended = first_m + (second[mask] - first_m) * alpha_m[:, None]
     if blend_weight is None:
         colour[mask] = blended
     else:

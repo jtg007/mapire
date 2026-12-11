@@ -95,6 +95,22 @@ class TerrainTextureSlot:
     uv_per_hu: float
     seamless: bool
     normal_rgb: np.ndarray | None = None  # optional uint8 (h, w, 3) tangent-space normal map
+    blend_mod_channel: np.ndarray | None = None  # optional uint8 (h, w) packed $blendmodulatetexture channel
+
+    @property
+    def has_blend_modulate(self) -> bool:
+        return self.blend_mod_channel is not None
+
+    @property
+    def gpu_array(self) -> np.ndarray:
+        """Return uint8 RGB (no modulate) or RGBA (RGB + packed ``$blendmodulatetexture`` channel)."""
+
+        if self.blend_mod_channel is None:
+            return self.rgb
+        rgba = np.empty((*self.rgb.shape[:2], 4), dtype=np.uint8)
+        rgba[..., :3] = self.rgb
+        rgba[..., 3] = self.blend_mod_channel
+        return np.ascontiguousarray(rgba)
 
 
 @dataclass(frozen=True)
@@ -280,6 +296,70 @@ _TRACK_OVERLAY_CACHE: OrderedDict[tuple[object, ...], tuple[TextureSource, np.nd
 _TRACK_OVERLAY_CACHE_MAX = 4
 
 
+def _resample_mod_channel_u8(
+    channel_f32: np.ndarray,
+    target_h: int,
+    target_w: int,
+    *,
+    lo: float,
+    hi: float,
+) -> np.ndarray:
+    src_h, src_w = channel_f32.shape[:2]
+    if src_h == target_h and src_w == target_w:
+        sampled = channel_f32
+    else:
+        ys = np.linspace(0.0, float(src_h), target_h, endpoint=False, dtype=np.float32)
+        xs = np.linspace(0.0, float(src_w), target_w, endpoint=False, dtype=np.float32)
+        y0 = np.floor(ys).astype(np.intp) % src_h
+        x0 = np.floor(xs).astype(np.intp) % src_w
+        y1 = (y0 + 1) % src_h
+        x1 = (x0 + 1) % src_w
+        ty = (ys - np.floor(ys))[:, None]
+        tx = (xs - np.floor(xs))[None, :]
+        top = channel_f32[y0][:, x0] * (np.float32(1.0) - tx) + channel_f32[y0][:, x1] * tx
+        bot = channel_f32[y1][:, x0] * (np.float32(1.0) - tx) + channel_f32[y1][:, x1] * tx
+        sampled = top * (np.float32(1.0) - ty) + bot * ty
+    return np.ascontiguousarray(
+        np.round(np.clip(sampled * np.float32(255.0), np.float32(lo), np.float32(hi))).astype(np.uint8)
+    )
+
+
+def _attach_blend_modulate(
+    textures: TextureSource,
+    mat: BlendMaterial,
+    slot0: TerrainTextureSlot,
+    slot1: TerrainTextureSlot,
+    *,
+    max_size: int,
+) -> tuple[TerrainTextureSlot, TerrainTextureSlot]:
+    if not mat.blend_modulate:
+        return slot0, slot1
+    mod_tex = textures.texture(mat.blend_modulate, min(max_size, 512))
+    if mod_tex is None:
+        return slot0, slot1
+    h0, w0 = slot0.rgb.shape[:2]
+    h1, w1 = slot1.rgb.shape[:2]
+    # Pack Source WorldVertexTransition $blendmodulatetexture: G -> slot0.a, R (< 244 => < 0.96) -> slot1.a.
+    mod_g = _resample_mod_channel_u8(mod_tex.rgba[..., 1], h0, w0, lo=4.0, hi=250.0)
+    mod_r = _resample_mod_channel_u8(mod_tex.rgba[..., 0], h1, w1, lo=8.0, hi=240.0)
+    return (
+        TerrainTextureSlot(
+            rgb=slot0.rgb,
+            uv_per_hu=slot0.uv_per_hu,
+            seamless=slot0.seamless,
+            normal_rgb=slot0.normal_rgb,
+            blend_mod_channel=mod_g,
+        ),
+        TerrainTextureSlot(
+            rgb=slot1.rgb,
+            uv_per_hu=slot1.uv_per_hu,
+            seamless=slot1.seamless,
+            normal_rgb=slot1.normal_rgb,
+            blend_mod_channel=mod_r,
+        ),
+    )
+
+
 def _load_blend_slots(
     textures: TextureSource,
     material_name: str,
@@ -319,7 +399,8 @@ def _load_blend_slots(
             )
         else:
             slot1 = slot0
-        result = (slot0, (slot1 if slot1 is not None else slot0))
+        pair_slot1 = slot1 if slot1 is not None else slot0
+        result = _attach_blend_modulate(textures, mat, slot0, pair_slot1, max_size=max_size)
     with _BLEND_SLOTS_CACHE_LOCK:
         _BLEND_SLOTS_CACHE[cache_key] = (textures, result)
         _BLEND_SLOTS_CACHE.move_to_end(cache_key)
@@ -699,19 +780,24 @@ def build_terrain_gpu_assets(
         # world scale, so convert 1:16 skybox UV rates back to 1:1 world units for exact seam parity.
         from .terrain_materials import SKYBOX_3D_SCALE
 
-        if sky_mat != surface.material and raw_sky0.seamless and raw_sky0.uv_per_hu > main_slot0.uv_per_hu * 4.0:
+        is_sky_twin = sky_mat != surface.material and (
+            raw_sky0.uv_per_hu > main_slot0.uv_per_hu * 4.0 or sky_mat.lower().endswith("_skybox3d")
+        )
+        if is_sky_twin and raw_sky0.seamless:
             raw_sky0 = TerrainTextureSlot(
                 rgb=raw_sky0.rgb,
                 uv_per_hu=raw_sky0.uv_per_hu / SKYBOX_3D_SCALE,
                 seamless=raw_sky0.seamless,
                 normal_rgb=raw_sky0.normal_rgb,
+                blend_mod_channel=raw_sky0.blend_mod_channel,
             )
-        if sky_mat != surface.material and raw_sky1.seamless and raw_sky1.uv_per_hu > main_slot1.uv_per_hu * 4.0:
+        if is_sky_twin and raw_sky1.seamless:
             raw_sky1 = TerrainTextureSlot(
                 rgb=raw_sky1.rgb,
                 uv_per_hu=raw_sky1.uv_per_hu / SKYBOX_3D_SCALE,
                 seamless=raw_sky1.seamless,
                 normal_rgb=raw_sky1.normal_rgb,
+                blend_mod_channel=raw_sky1.blend_mod_channel,
             )
         skybox_slot0, skybox_slot1 = raw_sky0, raw_sky1
     else:

@@ -28,6 +28,7 @@ from srctools.bsp import BSP, BSP_LUMPS, Face, Overlay, StaticProp, StaticPropFl
 from srctools.vmf import DispFlag, Entity, Side, Solid, TriangleTag, VMF, Vec4
 
 from core.atomic_io import atomic_write_bytes
+from core.scene.vmf_math import fmt_num, fmt_vec3, parse_vec3
 
 from .bsp_geometry import (
     best_plane_triplet_cw,
@@ -162,30 +163,12 @@ class HammerIdPool:
         return val
 
 
-def fmt_num(val: float) -> str:
-    if not math.isfinite(val) or abs(val) < 1e-6:
-        return "0"
-    rounded = round(float(val), 4)
-    if abs(rounded - round(rounded)) < 1e-6:
-        return str(int(round(rounded)))
-    return f"{rounded:.4f}".rstrip("0").rstrip(".")
-
-
 def fmt_vec(v: Vec | tuple[float, float, float]) -> str:
-    if isinstance(v, tuple):
-        return f"{fmt_num(v[0])} {fmt_num(v[1])} {fmt_num(v[2])}"
-    return f"{fmt_num(float(v.x))} {fmt_num(float(v.y))} {fmt_num(float(v.z))}"
+    return fmt_vec3(v)
 
 
 def parse_origin_vec(raw: str) -> tuple[float, float, float]:
-    parts = raw.strip().split()
-    if len(parts) < 3:
-        return (0.0, 0.0, 0.0)
-    try:
-        vals = (float(parts[0]), float(parts[1]), float(parts[2]))
-    except ValueError:
-        return (0.0, 0.0, 0.0)
-    return vals if all(math.isfinite(x) for x in vals) else (0.0, 0.0, 0.0)
+    return parse_vec3(raw)
 
 
 # ---------------------------------------------------------------------------

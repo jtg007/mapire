@@ -143,6 +143,8 @@ from .water_cubemap import (
     water_cubemap_texture_name,
     water_material_name_for,
 )
+from .mprefab_bundle import VISGROUP_MAPIRE_MPREFAB_VIS, materialize_mprefabs_vmf
+from .mprefab_export import sanitize_entities_against_nodraw_vis_solids
 from .structures_vmf import (
     StructuresVMFPlan,
     materialize_structures_vmf,
@@ -218,6 +220,7 @@ _WATER_GROUP = Visgroup(8, "Water", (68, 152, 208))
 _VIS_OPT_GROUP = Visgroup(9, "VIS-Optimization", (180, 170, 82))
 _STRUCTURES_GROUP = Visgroup(10, "Structures", (166, 134, 108))
 _BLOCK_ZONES_GROUP = Visgroup(11, "Block-Zones", (220, 75, 110))
+_MPREFAB_VIS_GROUP = Visgroup(12, VISGROUP_MAPIRE_MPREFAB_VIS, (215, 165, 68))
 _STARTER_VISGROUPS = (
     _TERRAIN_GROUP,
     _TRACKS_GROUP,
@@ -230,6 +233,7 @@ _STARTER_VISGROUPS = (
     _VIS_OPT_GROUP,
     _STRUCTURES_GROUP,
     _BLOCK_ZONES_GROUP,
+    _MPREFAB_VIS_GROUP,
 )
 _SEABED_REEF_MATERIAL = "johnshandy/world/blendsandpebblesreef"
 _PRESET_BY_KEY = {preset.key: preset for preset in BUILTIN_TEXTURE_PRESETS}
@@ -2570,6 +2574,32 @@ def build_empires_starter_document(
         )
         entities.extend(struct_res.entities)
         prop_count += struct_res.prop_count
+    mprefab_vis_solids: tuple = ()
+    mprefab_zone_clips: tuple = ()
+    if project_state.mprefab_instances and project_state.mprefab_definitions:
+        remaining_mp_budget = max(0, MAX_EXPORT_STATIC_PROPS - prop_count)
+        mp_res = materialize_mprefabs_vmf(
+            project_state.mprefab_definitions,
+            project_state.mprefab_instances,
+            field,
+            ids=ids,
+            prop_visgroup_id=_STRUCTURES_GROUP.id if include_world_hull else None,
+            vis_blocker_visgroup_id=_MPREFAB_VIS_GROUP.id if include_world_hull else None,
+            zone_visgroup_id=_BLOCK_ZONES_GROUP.id if include_world_hull else None,
+            z_offset_hu=z_offset,
+            fog_end_hu=effective_fog_end,
+            fog_max_density=effective_fog_max_density,
+            max_prop_budget=remaining_mp_budget,
+        )
+        if mp_res.prop_entities:
+            entities.extend(mp_res.prop_entities)
+            prop_count += mp_res.prop_count
+        if mp_res.lighting_entities:
+            entities.extend(mp_res.lighting_entities)
+        mprefab_vis_solids = mp_res.vis_blocker_solids
+        mprefab_zone_clips = mp_res.zone_clip_solids
+        if mp_res.zone_entities:
+            entities.extend(mp_res.zone_entities)
     water_solids: tuple = ()
     water_clip_solids: tuple = ()
     base_water_material = lprofile.default_water_material or DEFAULT_WATER_MATERIAL
@@ -2722,7 +2752,7 @@ def build_empires_starter_document(
             visgroup_id=_BLOCK_ZONES_GROUP.id,
             z_offset_hu=z_offset,
         )
-        block_zone_clips = block_zone_clips + map_zone_clips
+        block_zone_clips = block_zone_clips + map_zone_clips + mprefab_zone_clips
         if map_zone_entities:
             entities.extend(map_zone_entities)
         hull = build_world_hull(
@@ -2740,11 +2770,17 @@ def build_empires_starter_document(
                 + water_solids
                 + skybox_solids
                 + vis_blocker_solids
+                + mprefab_vis_solids
                 + vista_clips
                 + block_zone_clips
                 + water_clip_solids
                 + hull
             ),
+        )
+        entities = sanitize_entities_against_nodraw_vis_solids(
+            entities,
+            vis_blocker_solids + mprefab_vis_solids,
+            shifted_field=shifted_field,
         )
         entities = [replace(entity, visgroup_id=_entity_visgroup(entity)) for entity in entities]
         used_groups = {
@@ -2752,7 +2788,7 @@ def build_empires_starter_document(
             _HULL_GROUP.id,
             *(
                 solid.visgroup_id
-                for solid in (water_solids + skybox_solids + vis_blocker_solids + block_zone_clips)
+                for solid in (water_solids + skybox_solids + vis_blocker_solids + mprefab_vis_solids + block_zone_clips)
                 if solid.visgroup_id is not None
             ),
             *(entity.visgroup_id for entity in entities if entity.visgroup_id is not None),
@@ -2774,12 +2810,16 @@ def build_empires_starter_document(
             visgroup_id=None,
             z_offset_hu=z_offset,
         )
-        block_zone_clips = block_zone_clips + map_zone_clips
+        block_zone_clips = block_zone_clips + map_zone_clips + mprefab_zone_clips
         if map_zone_entities:
             entities.extend(map_zone_entities)
-        extra_solids = water_solids + block_zone_clips
+        extra_solids = water_solids + mprefab_vis_solids + block_zone_clips
         if extra_solids:
             world = replace(world, solids=world.solids + extra_solids)
+        if mprefab_vis_solids:
+            entities = sanitize_entities_against_nodraw_vis_solids(
+                entities, mprefab_vis_solids, shifted_field=shifted_field
+            )
     document = VMFDocument(versioninfo=VersionInfo(), world=world, entities=tuple(entities), visgroups=visgroups)
     warnings = [
         "Starter candidate contains only the fixed BE/NF runtime foundation; capture, vehicles, nav, VVIS, VRAD, and game launch are deferred.",

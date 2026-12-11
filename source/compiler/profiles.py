@@ -9,6 +9,7 @@ from enum import Enum
 class CompileProfile(str, Enum):
     """Supported VVIS + VRAD build quality presets."""
 
+    FAST_REGION_CORDON = "fast_region_cordon"
     QUICK_HDR = "quick_hdr"
     FAST_DRAFT = "fast_draft"
     FINAL_HDR = "final_hdr"
@@ -28,9 +29,27 @@ class CompileProfileSpec:
     static_prop_lighting: bool
     enable_vis_optimization: bool
     hdr_only: bool = False
+    cordon_only: bool = False
 
 
 COMPILE_PROFILE_SPECS: dict[CompileProfile, CompileProfileSpec] = {
+    CompileProfile.FAST_REGION_CORDON: CompileProfileSpec(
+        profile=CompileProfile.FAST_REGION_CORDON,
+        label="Fast Region (Cordon) (~5s Sliced VBSP/VVIS/VRAD -fast)",
+        short_label="Fast Region (Cordon)",
+        description=(
+            "Ultra-fast local iteration preset (~5 seconds): slices the staged VMF to the "
+            "draggable Cordon Box, seals with TOOLS/TOOLSSKYBOX, ensures test spawns, and "
+            "runs VVIS -fast + VRAD -fast -hdr without touching the original VMF."
+        ),
+        vvis_fast=True,
+        vrad_fast=True,
+        hdr=True,
+        static_prop_lighting=False,
+        enable_vis_optimization=True,
+        hdr_only=True,
+        cordon_only=True,
+    ),
     CompileProfile.QUICK_HDR: CompileProfileSpec(
         profile=CompileProfile.QUICK_HDR,
         label="Quick HDR Test (VVIS -fast, VRAD -hdr only)",
@@ -80,6 +99,7 @@ COMPILE_PROFILE_SPECS: dict[CompileProfile, CompileProfileSpec] = {
 }
 
 COMPILE_PROFILE_ORDER: tuple[CompileProfile, ...] = (
+    CompileProfile.FAST_REGION_CORDON,
     CompileProfile.QUICK_HDR,
     CompileProfile.FAST_DRAFT,
     CompileProfile.FINAL_HDR,

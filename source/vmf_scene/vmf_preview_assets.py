@@ -78,6 +78,7 @@ class VmfMaterialBatch:
     tint_rgb: tuple[float, float, float] = (1.0, 1.0, 1.0)
     is_displacement: bool = False
     source_vertex_indices: np.ndarray | None = None  # int32 (V,) into TriangleMeshData for fast live sculpt VBO updates
+    source_side_ids: np.ndarray | None = None        # int32 (M,) per-triangle Hammer side_id for O(M) Quick-Hide/Visgroup filtering
 
 
 @dataclass(frozen=True)
@@ -664,6 +665,11 @@ def build_vmf_preview_package(
                         tint_rgb=tint,
                         is_displacement=is_disp,
                         source_vertex_indices=np.ascontiguousarray(flat_i, dtype=np.int32) if is_disp else None,
+                        source_side_ids=(
+                            np.ascontiguousarray(tmesh.source_ids[tri_ids], dtype=np.int32)
+                            if tmesh.source_ids.size > 0
+                            else None
+                        ),
                     )
                 )
 

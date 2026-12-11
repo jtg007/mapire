@@ -29,6 +29,7 @@ from srctools import Keyvalues, VMF
 from srctools.vmf import Entity, Side, Solid
 
 from core.scene import (
+    CompositeBVH,
     InspectionCategory,
     InspectionVolume,
     RestrictionZone2D,
@@ -37,13 +38,14 @@ from core.scene import (
     SceneBounds,
     SceneObject,
     SceneWarning,
-    TriangleBVH,
+    SkyCameraFogSnapshot,
     TriangleMeshData,
     VmfBaseSceneData,
     VmfDisplacementPatch,
     VmfLoadStats,
     VmfOverlaySceneBackend,
 )
+from core.scene.vmf_math import aabb_overlaps as _math_aabb_overlaps, parse_vec3 as _parse_vec3
 
 from .asset_bounds import ModelBoundsResolver
 from .fgd_mapping import EmpiresEntityMapping
@@ -188,19 +190,6 @@ def _material_display_rgb(material: str, surface_kind: int) -> tuple[float, floa
     if surface_kind == TriangleMeshData.KIND_DETAIL_BRUSH:
         return (0.56, 0.52, 0.48)
     return (0.50, 0.51, 0.50)
-
-
-def _parse_vec3(text: str, default: tuple[float, float, float] = (0.0, 0.0, 0.0)) -> tuple[float, float, float]:
-    parts = text.strip().split()
-    if len(parts) < 3:
-        return default
-    try:
-        vals = (float(parts[0]), float(parts[1]), float(parts[2]))
-    except ValueError:
-        return default
-    if all(math.isfinite(v) for v in vals):
-        return vals
-    return default
 
 
 def _reconstruct_solid_faces(
@@ -463,14 +452,7 @@ def _aabb_overlap(
     b_max: tuple[float, float, float],
     pad: float = 0.0,
 ) -> bool:
-    return (
-        a_min[0] - pad <= b_max[0]
-        and a_max[0] + pad >= b_min[0]
-        and a_min[1] - pad <= b_max[1]
-        and a_max[1] + pad >= b_min[1]
-        and a_min[2] - pad <= b_max[2]
-        and a_max[2] + pad >= b_min[2]
-    )
+    return _math_aabb_overlaps(a_min, a_max, b_min, b_max, pad=pad, inclusive=True)
 
 
 def _point_in_aabb(
@@ -586,20 +568,12 @@ def _detect_skybox_solids_and_bounds(
 
 
 def _sun_direction_from_light_env(ent: Entity) -> tuple[float, float, float] | None:
+    from core.scene.vmf_lights import resolve_source_light_direction
+
     angles = _parse_vec3(ent.get("angles", "0 0 0"))
-    pitch_str = ent.get("pitch", "").strip()
-    try:
-        pitch = float(pitch_str) if pitch_str else angles[0]
-    except ValueError:
-        pitch = angles[0]
-    yaw = angles[1]
-    pr = math.radians(pitch)
-    yr = math.radians(yaw)
-    # Source light_environment shines in direction of (pitch, yaw); sun vector points TOWARD sun.
-    lx = math.cos(pr) * math.cos(yr)
-    ly = math.cos(pr) * math.sin(yr)
-    lz = -math.sin(pr)
-    return (-lx, -ly, -lz)
+    light_dir, _pitch, _yaw = resolve_source_light_direction(angles, ent.get("pitch"))
+    # Source light_environment shines in direction of light_dir; sun vector points TOWARD sun.
+    return (-light_dir[0], -light_dir[1], -light_dir[2])
 
 
 def _poly_to_triangles(poly: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
@@ -691,6 +665,7 @@ def load_vmf_scene(
     warnings: list[SceneWarning] = []
     sky_camera_origin: tuple[float, float, float] | None = None
     sky_camera_scale: float | None = None
+    sky_camera_fog: SkyCameraFogSnapshot | None = None
     sun_direction: tuple[float, float, float] | None = None
     skyname: str | None = str(vmf.spawn.get("skyname", "")).strip() or None
     sun_rgb: tuple[float, float, float] | None = None
@@ -724,6 +699,28 @@ def load_vmf_scene(
                 sky_camera_scale = float(ent.get("scale", "16"))
             except ValueError:
                 sky_camera_scale = 16.0
+            def _opt_sky_f(raw_s: str) -> float | None:
+                s = raw_s.strip()
+                if not s:
+                    return None
+                try:
+                    val = float(s)
+                    return val if math.isfinite(val) else None
+                except ValueError:
+                    return None
+            try:
+                cam_hid = int(str(ent.id))
+            except (TypeError, ValueError, AttributeError):
+                cam_hid = None
+            sky_camera_fog = SkyCameraFogSnapshot(
+                hammer_id=cam_hid,
+                scale=float(sky_camera_scale),
+                fogenable=str(ent.get("fogenable", "0")).strip() not in ("", "0"),
+                fogcolor=str(ent.get("fogcolor", "")).strip(),
+                fogstart=_opt_sky_f(str(ent.get("fogstart", ""))),
+                fogend=_opt_sky_f(str(ent.get("fogend", ""))),
+                fogmaxdensity=_opt_sky_f(str(ent.get("fogmaxdensity", ""))),
+            )
         elif cls_l == "light_environment" and sun_direction is None:
             sun_direction = _sun_direction_from_light_env(ent)
             parsed_sun = _parse_light_rgba(str(ent.get("_light", "")))
@@ -819,6 +816,7 @@ def load_vmf_scene(
     detail_brush_count = 0
     disp_count = 0
     disp_patches: list[VmfDisplacementPatch] = []
+    solid_side_groups: list[tuple[int, tuple[int, ...]]] = []
 
     def _append_mesh_chunk(
         verts: np.ndarray,
@@ -894,6 +892,7 @@ def load_vmf_scene(
 
         # Classify worldspawn / func_detail / solid brush entities
         if rec.has_disp:
+            disp_sids: list[int] = []
             for side, poly_ccw in rec.face_polys:
                 if not side.is_disp:
                     continue
@@ -905,6 +904,7 @@ def load_vmf_scene(
                 disp_count += 1
                 disp_powers[int(side.disp_power)] += 1
                 side_id_val = _side_id_int(side)
+                disp_sids.append(side_id_val)
                 patch_vstart = vert_offset
                 sn_in = side.normal()
                 n_out_vec = np.array([-float(sn_in.x), -float(sn_in.y), -float(sn_in.z)], dtype=np.float64)
@@ -929,6 +929,8 @@ def load_vmf_scene(
                         vaxis_vec=(float(side.vaxis.x), float(side.vaxis.y), float(side.vaxis.z)),
                     )
                 )
+            if disp_sids:
+                solid_side_groups.append((int(solid_id), tuple(disp_sids)))
             continue
 
         # Check if the whole solid is a clip / trigger / hint / areaportal / occluder / skybox brush
@@ -958,6 +960,7 @@ def load_vmf_scene(
             brush_kind = TriangleMeshData.KIND_DETAIL_BRUSH
 
         has_water_face = False
+        emitted_sids: list[int] = []
         for side, poly_ccw in rec.face_polys:
             mat = side.mat
             if _is_non_floor_tool_material(mat):
@@ -982,17 +985,21 @@ def load_vmf_scene(
             f_norms = np.tile(n_out_vec, (flat_verts.shape[0], 1))
             f_uvs = _project_source_uvs(side, flat_verts.astype(np.float64))
             f_alphas = np.zeros((flat_verts.shape[0],), dtype=np.float32)
+            side_id_val = _side_id_int(side)
+            emitted_sids.append(side_id_val)
             _append_mesh_chunk(
                 flat_verts,
                 tri_idx,
                 skind,
-                _side_id_int(side),
+                side_id_val,
                 _material_display_rgb(mat, skind),
                 normals=f_norms,
                 uvs=f_uvs,
                 alphas=f_alphas,
                 material=mat,
             )
+        if emitted_sids:
+            solid_side_groups.append((int(solid_id), tuple(emitted_sids)))
         if has_water_face:
             vid = f"water:{solid_id}"
             inspection_volumes.append(
@@ -1032,9 +1039,9 @@ def load_vmf_scene(
             material_names=(),
         )
 
-    # 4. Build 3D BVH and derive playable SceneBounds + primary 2D HeightField
+    # 4. Build split 3D CompositeBVH (static world + dynamic displacements) and derive playable bounds + primary 2D HeightField
     t_bvh = time.perf_counter()
-    bvh = TriangleBVH(mesh)
+    bvh = CompositeBVH.from_mesh(mesh)
     bvh_build_ms = (time.perf_counter() - t_bvh) * 1000.0
 
     # 5. Extract playable entities, props, Empires anchors, and func_instance warnings
@@ -1326,11 +1333,12 @@ def load_vmf_scene(
         bounds=bounds, mesh=mesh, primary_heightfield=primary_hf, objects=tuple(scene_objects),
         anchors=anchors, inspection_volumes=tuple(inspection_volumes), warnings=tuple(warnings), stats=stats,
         has_sky_camera=sky_camera_origin is not None, sky_camera_origin=sky_camera_origin,
-        sky_camera_scale=sky_camera_scale, sun_direction=sun_direction, skyname=skyname,
+        sky_camera_scale=sky_camera_scale, sky_camera_fog=sky_camera_fog, sun_direction=sun_direction, skyname=skyname,
         sun_rgb=sun_rgb, sun_brightness=sun_brightness, ambient_rgb=ambient_rgb,
         ambient_brightness=ambient_brightness, fog_rgb=fog_rgb, fog_start=fog_start, fog_end=fog_end,
         bsp_path=str(bounds_resolver._bsp_path) if bounds_resolver._bsp_path is not None else None,
         displacement_patches=tuple(disp_patches), bvh=bvh, visgroups=visgroups_index,
+        solid_side_groups=tuple(solid_side_groups),
     )
     from core.scene.overlay import default_sidecar_path, load_overlay_sidecar
     from .zone_catalog import resolve_empires_zone_models

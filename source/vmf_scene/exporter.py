@@ -29,10 +29,13 @@ from core.map_zones import (
 )
 from core.scene.interfaces import SceneObject
 from core.scene.overlay import VmfOverlayDocument
+from core.scene.vmf_io_graph import parse_connection_spec
+from core.scene.vmf_math import fmt_num as _fmt_num, fmt_vec3 as _fmt_vec3
 from core.source_paths import normalize_material_name
 
 from ._locale import c_numeric_locale
 from .atmosphere_export import apply_world_overrides_to_vmf
+from .cordon_export import VmfCordonExportSummary, apply_cordon_region_to_vmf
 from .empires_export import (
     apply_entity_io_overrides_to_vmf,
     attach_added_entity_brush_if_needed,
@@ -60,24 +63,17 @@ from .vis_helpers_export import (
     export_vis_helper_volumes_to_vmf,
 )
 from .visgroups import collect_base_world_solid_visgroups
+from ..mprefab_bundle import (
+    VISGROUP_MAPIRE_MPREFABS,
+    VISGROUP_MAPIRE_MPREFAB_VIS,
+    VISGROUP_MAPIRE_MPREFAB_ZONES,
+    export_vmf_mprefabs_to_vmf,
+)
 
 VISGROUP_MAPIRE_EDITS = "mapire_edits"
 VISGROUP_MAPIRE_PROCEDURAL = "mapire_procedural"
 VISGROUP_MAPIRE_BLOCK_ZONES = "mapire_block_zones"
 DEFAULT_VMF_ROUTE_OVERLAY_MATERIAL = "maps/emp_mvalley/road_overlay"
-
-
-def _fmt_num(val: float) -> str:
-    if abs(val) < 1e-6:
-        return "0"
-    rounded = round(float(val), 4)
-    if abs(rounded - round(rounded)) < 1e-6:
-        return str(int(round(rounded)))
-    return f"{rounded:.4f}".rstrip("0").rstrip(".")
-
-
-def _fmt_vec3(v: tuple[float, float, float]) -> str:
-    return f"{_fmt_num(v[0])} {_fmt_num(v[1])} {_fmt_num(v[2])}"
 
 
 @dataclass(frozen=True)
@@ -101,7 +97,10 @@ class VmfMergeExportReport:
     vis_helpers_added_count: int = 0
     structures_added_count: int = 0
     instances_added_count: int = 0
+    mprefabs_added_count: int = 0
     sanitizer_changes_count: int = 0
+    cordon_applied: bool = False
+    cordon_summary: VmfCordonExportSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -296,6 +295,7 @@ def export_vmf_with_overlay(
     procedural_objects: Iterable[SceneObject] = (),
     output_vmf_path: str | Path | None = None,
     road_overlay_material: str = DEFAULT_VMF_ROUTE_OVERLAY_MATERIAL,
+    apply_cordon: bool = False,
 ) -> VmfMergeExportReport:
     """Deterministically merge ``overlay`` + ``procedural_objects`` onto read-only ``source_vmf_path``.
 
@@ -332,6 +332,7 @@ def export_vmf_with_overlay(
     vis_helpers_added_count = 0
     structures_added_count = 0
     instances_added_count = 0
+    mprefabs_added_count = 0
     sanitizer_changes_count = 0
     skipped_orphans: list[int] = []
     visgroups_written: list[str] = []
@@ -447,20 +448,19 @@ def export_vmf_with_overlay(
                     continue
                 ent[str(k)] = str(v)
             for out_name, out_spec in added.connections:
-                parts = [p.strip() for p in str(out_spec).split(",")]
-                if len(parts) >= 2:
-                    targ = parts[0]
-                    inp = parts[1]
-                    param = parts[2] if len(parts) >= 3 else ""
-                    try:
-                        delay = float(parts[3]) if len(parts) >= 4 and parts[3] else 0.0
-                    except ValueError:
-                        delay = 0.0
-                    try:
-                        times = int(parts[4]) if len(parts) >= 5 and parts[4] else -1
-                    except ValueError:
-                        times = -1
-                    ent.add_out(Output(str(out_name), targ, inp, param, delay, times=times, comma_sep=True))
+                parsed_out = parse_connection_spec(str(out_name), str(out_spec))
+                if parsed_out is not None:
+                    ent.add_out(
+                        Output(
+                            parsed_out.output,
+                            parsed_out.target,
+                            parsed_out.input_name,
+                            parsed_out.params,
+                            float(parsed_out.delay),
+                            times=int(parsed_out.times),
+                            comma_sep=True,
+                        )
+                    )
             attach_added_entity_brush_if_needed(vmf, ent, added)
             ensure_added_overlay_sides(vmf, ent, added)
             if vg_edits is not None:
@@ -748,11 +748,28 @@ def export_vmf_with_overlay(
         instances_added_count = inst_summary.instances_added
         if inst_summary.visgroup_name is not None:
             visgroups_written.append(inst_summary.visgroup_name)
+        mprefab_summary = export_vmf_mprefabs_to_vmf(vmf, overlay.mprefab_instances())
+        mprefabs_added_count = mprefab_summary.instances_added
+        for vg_name in mprefab_summary.visgroup_names:
+            if vg_name not in visgroups_written:
+                visgroups_written.append(vg_name)
 
         # 11) Apply optional non-destructive BSPSource-Decompile-Sanitizer rules at export time (VMF 6c)
         if overlay.sanitizer_ops is not None and not overlay.sanitizer_ops.is_empty:
             san_summary = apply_sanitizer_to_vmf(vmf, overlay.sanitizer_ops)
             sanitizer_changes_count = san_summary.total_changes
+
+        # 12) Optional Region-Compile Cordon Box slicing & leak-proof skybox hull seal (Fast Region Compile)
+        cordon_summary: VmfCordonExportSummary | None = None
+        if apply_cordon and overlay.cordon is not None:
+            cordon_summary = apply_cordon_region_to_vmf(
+                vmf,
+                overlay.cordon,
+                ensure_test_spawns=True,
+                source_vmf_path=src,
+            )
+            if cordon_summary.visgroup_name is not None and cordon_summary.visgroup_name not in visgroups_written:
+                visgroups_written.append(cordon_summary.visgroup_name)
 
         # Preserve original base worldspawn solid visgroups + attach Mapire world-solid visgroups
         surviving_world_ids = {int(sol.id) for sol in vmf.brushes}
@@ -762,10 +779,24 @@ def export_vmf_with_overlay(
                 merged_world_vgs[sid] = list(vgs)
         if vg_blocks is not None and added_block_solid_ids:
             for sid in sorted(added_block_solid_ids):
-                merged_world_vgs.setdefault(sid, []).append(int(vg_blocks.id))
+                if sid in surviving_world_ids:
+                    merged_world_vgs.setdefault(sid, []).append(int(vg_blocks.id))
         if vis_helper_summary.visgroup_id is not None and vis_helper_summary.world_solid_ids:
             for sid in vis_helper_summary.world_solid_ids:
-                merged_world_vgs.setdefault(int(sid), []).append(int(vis_helper_summary.visgroup_id))
+                if sid in surviving_world_ids:
+                    merged_world_vgs.setdefault(int(sid), []).append(int(vis_helper_summary.visgroup_id))
+        if mprefab_summary.vis_blocker_visgroup_id is not None and mprefab_summary.vis_blocker_world_solid_ids:
+            for sid in mprefab_summary.vis_blocker_world_solid_ids:
+                if sid in surviving_world_ids:
+                    merged_world_vgs.setdefault(int(sid), []).append(int(mprefab_summary.vis_blocker_visgroup_id))
+        if mprefab_summary.zone_clip_visgroup_id is not None and mprefab_summary.zone_clip_world_solid_ids:
+            for sid in mprefab_summary.zone_clip_world_solid_ids:
+                if sid in surviving_world_ids:
+                    merged_world_vgs.setdefault(int(sid), []).append(int(mprefab_summary.zone_clip_visgroup_id))
+        if cordon_summary is not None and cordon_summary.visgroup_id is not None and cordon_summary.seal_world_solid_ids:
+            for sid in cordon_summary.seal_world_solid_ids:
+                if sid in surviving_world_ids:
+                    merged_world_vgs.setdefault(int(sid), []).append(int(cordon_summary.visgroup_id))
         world_solid_visgroups = (
             {sid: tuple(vgs) for sid, vgs in sorted(merged_world_vgs.items())}
             if merged_world_vgs
@@ -797,7 +828,10 @@ def export_vmf_with_overlay(
         vis_helpers_added_count=vis_helpers_added_count,
         structures_added_count=structures_added_count,
         instances_added_count=instances_added_count,
+        mprefabs_added_count=mprefabs_added_count,
         sanitizer_changes_count=sanitizer_changes_count,
+        cordon_applied=bool(cordon_summary is not None and cordon_summary.applied),
+        cordon_summary=cordon_summary,
     )
 
 

@@ -31,6 +31,7 @@ from typing import Sequence
 
 import numpy as np
 
+from core.scene.vmf_math import snap_down as _math_snap_down, snap_up as _math_snap_up
 from core.terrain.heightfield import HeightField
 
 from .vmf.brush import box_solid
@@ -436,11 +437,11 @@ def _decompose_rectangles(
 
 
 def _snap_down(value: float, grid: float = VIS_GRID_SNAP_HU) -> float:
-    return math.floor(float(value) / grid) * grid
+    return _math_snap_down(value, grid)
 
 
 def _snap_up(value: float, grid: float = VIS_GRID_SNAP_HU) -> float:
-    return math.ceil(float(value) / grid) * grid
+    return _math_snap_up(value, grid)
 
 
 def _world_hull_z_bounds(heightfield: HeightField, *, z_offset_hu: float = 0.0) -> tuple[float, float]:

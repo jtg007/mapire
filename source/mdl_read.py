@@ -43,6 +43,7 @@ class ModelMaterial:
     translucent: bool = False
     no_cull: bool = False
     tint_rgb: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    unlit: bool = False
 
 
 @dataclass(frozen=True)
@@ -304,6 +305,15 @@ def _parse_vtx_lod0_indices(
     return result
 
 
+def _is_unlit_vmt(vmt_text: str) -> bool:
+    for line in vmt_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("//"):
+            continue
+        return stripped.split()[0].strip('"').lower() == "unlitgeneric"
+    return False
+
+
 def _parse_model_vmt(vmt_text: str) -> tuple[str | None, bool, bool, bool, tuple[float, float, float]]:
     """Parse ``($basetexture, alpha_test, translucent, no_cull, tint_rgb)`` from a model VMT."""
 
@@ -439,10 +449,11 @@ class GameModelLibrary:
         translucent = False
         no_cull = False
         tint = (1.0, 1.0, 1.0)
+        unlit = False
         if vmt_bytes is not None:
-            base, alpha_test, translucent, no_cull, tint = _parse_model_vmt(
-                vmt_bytes.decode("latin-1", errors="replace")
-            )
+            vmt_str = vmt_bytes.decode("latin-1", errors="replace")
+            base, alpha_test, translucent, no_cull, tint = _parse_model_vmt(vmt_str)
+            unlit = _is_unlit_vmt(vmt_str)
             if base:
                 vtf_bytes = _read_mat(f"materials/{base}.vtf")
                 if vtf_bytes is not None:
@@ -458,6 +469,7 @@ class GameModelLibrary:
             translucent=translucent,
             no_cull=no_cull,
             tint_rgb=tint,
+            unlit=unlit,
         )
         if extra_reader is None:
             with self._lock:
@@ -600,10 +612,11 @@ class ScopedModelLibrary:
         translucent = False
         no_cull = False
         tint = (1.0, 1.0, 1.0)
+        unlit = False
         if vmt_bytes is not None:
-            base_tex, alpha_test, translucent, no_cull, tint = _parse_model_vmt(
-                vmt_bytes.decode("latin-1", errors="replace")
-            )
+            vmt_str = vmt_bytes.decode("latin-1", errors="replace")
+            base_tex, alpha_test, translucent, no_cull, tint = _parse_model_vmt(vmt_str)
+            unlit = _is_unlit_vmt(vmt_str)
             if base_tex:
                 vtf_bytes = self._read_extra(f"materials/{base_tex}.vtf")
                 if vtf_bytes is not None:
@@ -618,6 +631,7 @@ class ScopedModelLibrary:
             translucent=translucent,
             no_cull=no_cull,
             tint_rgb=tint,
+            unlit=unlit,
         )
         with self._lock:
             self._materials[cache_key] = mat

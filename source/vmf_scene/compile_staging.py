@@ -17,7 +17,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
-import sys
 from typing import Sequence
 
 import numpy as np
@@ -47,7 +46,6 @@ DEFAULT_VMF_CUBEMAP_FOG_COLOR = "140 160 185"
 _ENTITY_BLOCK_RE = re.compile(r"\bentity\s*\{([^{}]*)", re.IGNORECASE)
 _KV_RE = re.compile(r'"([^"]+)"\s+"([^"]*)"')
 _RGB_3INT_RE = re.compile(r"^\s*(\d{1,3})\s+(\d{1,3})\s+(\d{1,3})\b")
-_SEARCH_PATH_TOKEN_RE = re.compile(r"\|(gameinfo_path|all_source_engine_paths)\|", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -318,122 +316,6 @@ def extract_vmf_cubemap_fog_color(vmf_path: Path) -> str:
     return ambient_fallback or fog_fallback or DEFAULT_VMF_CUBEMAP_FOG_COLOR
 
 
-def _format_compile_search_path(path: Path, *, windows_style: bool) -> str:
-    resolved = path.resolve()
-    if not windows_style:
-        return resolved.as_posix()
-    text = str(resolved)
-    if sys.platform == "win32":
-        return text.replace("/", "\\")
-    return "Z:" + text.replace("/", "\\")
-
-
-def stage_isolated_vmf_compile_game_dir(
-    real_game_dir: Path,
-    staging_dir: Path,
-    extra_search_dirs: Sequence[Path],
-    *,
-    uses_wine: bool = False,
-) -> Path:
-    """Create a temp ``gameinfo.txt`` mounting *extra_search_dirs* ahead of *real_game_dir* (0 writes to game_dir)."""
-
-    valid_extras: list[Path] = []
-    seen_dirs: set[Path] = set()
-    for raw_dir in extra_search_dirs:
-        p = Path(raw_dir).resolve()
-        if p.is_dir() and p not in seen_dirs:
-            seen_dirs.add(p)
-            valid_extras.append(p)
-    if not valid_extras:
-        return Path(real_game_dir)
-
-    real_dir = Path(real_game_dir).resolve()
-    isolated_dir = (Path(staging_dir) / "_vmf_compile_game").resolve()
-    if isolated_dir == real_dir or real_dir in isolated_dir.parents:
-        return Path(real_game_dir)
-    isolated_dir.mkdir(parents=True, exist_ok=True)
-
-    windows_style = bool(uses_wine or sys.platform == "win32")
-    real_game_str = _format_compile_search_path(real_dir, windows_style=windows_style)
-    engine_root_str = _format_compile_search_path(real_dir.parent, windows_style=windows_style)
-    sep = "\\" if windows_style else "/"
-
-    extra_lines: list[str] = []
-    seen_extra: set[str] = set()
-    for p in valid_extras:
-        formatted = _format_compile_search_path(p, windows_style=windows_style)
-        if formatted.lower() not in seen_extra:
-            seen_extra.add(formatted.lower())
-            extra_lines.append(f'\t\t\tgame\t"{formatted}"')
-
-    orig_gameinfo = real_dir / "gameinfo.txt"
-    inherited_lines: list[str] = []
-    if orig_gameinfo.is_file():
-        in_search = False
-        depth = 0
-        for raw_line in orig_gameinfo.read_text(encoding="utf-8", errors="replace").splitlines():
-            stripped = raw_line.split("//", 1)[0].strip()
-            if not stripped:
-                continue
-            if not in_search:
-                if stripped.lower() == "searchpaths":
-                    in_search = True
-                continue
-            if stripped == "{":
-                depth += 1
-                continue
-            if stripped == "}":
-                depth -= 1
-                if depth <= 0:
-                    break
-                continue
-            parts = stripped.split(None, 1)
-            if len(parts) != 2:
-                continue
-            key, val = parts[0], parts[1].strip().strip('"')
-            clean_key = "+".join(tok for tok in key.split("+") if "write" not in tok.lower()) or "game"
-
-            def _expand(match: re.Match[str]) -> str:
-                tok = match.group(1).lower()
-                base = real_game_str if tok == "gameinfo_path" else engine_root_str
-                return base.rstrip("\\/") + sep
-
-            expanded = _SEARCH_PATH_TOKEN_RE.sub(_expand, val)
-            if windows_style:
-                expanded = expanded.replace("/", "\\")
-            inherited_lines.append(f'\t\t\t{clean_key}\t"{expanded}"')
-
-    if not inherited_lines:
-        inherited_lines = [
-            f'\t\t\tgame\t"{real_game_str}"',
-            f'\t\t\tgame\t"{engine_root_str}{sep}hl2"',
-        ]
-
-    gameinfo_text = "\n".join(
-        [
-            '"GameInfo"',
-            "{",
-            '\tgame\t\t"Empires (Mapire Isolated Staging)"',
-            "\ttype\t\tmultiplayer_only",
-            "\tFileSystem",
-            "\t{",
-            "\t\tSteamAppId\t17740",
-            "\t\tSearchPaths",
-            "\t\t{",
-            "\t\t\tmod+mod_write+default_write_path\t|gameinfo_path|.",
-            "\t\t\tgame+game_write\t\t\t\t\t|gameinfo_path|.",
-            *extra_lines,
-            *inherited_lines,
-            "\t\t}",
-            "\t}",
-            "}",
-            "",
-        ]
-    )
-    atomic_write_text(isolated_dir / "gameinfo.txt", gameinfo_text, encoding="utf-8", newline="\n")
-    return isolated_dir
-
-
 def deduplicate_paths(paths: Sequence[Path]) -> tuple[Path, ...]:
     out: list[Path] = []
     seen: set[Path] = set()
@@ -452,6 +334,5 @@ __all__ = [
     "deduplicate_paths",
     "discover_and_stage_vmf_custom_asset_dirs",
     "extract_vmf_cubemap_fog_color",
-    "stage_isolated_vmf_compile_game_dir",
     "stage_vmf_compile_minimap",
 ]

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
-from srctools import VMF
+from srctools import VMF, UVAxis
 
 from core.scene.vmf_backend import VmfOverlaySceneBackend
 from core.scene.vmf_lightmap_opt import FaceLightmapOverride
@@ -25,6 +25,7 @@ from core.scene.vmf_materials import (
     MaterialCheckStatus,
     VmfMaterialInventory,
     VmfMaterialUsageEntry,
+    apply_uv_override_to_axes,
     build_face_material_override_maps,
     normalize_vmf_material,
     summarize_mesh_material_samples,
@@ -276,11 +277,12 @@ def apply_face_material_overrides_to_vmf(
     vmf: VMF,
     overrides: Sequence[FaceMaterialOverride],
 ) -> FaceMaterialExportSummary:
-    """Apply global and per-``side_id`` material overrides deterministically onto *vmf*."""
+    """Apply global and per-``side_id`` material & face-UV overrides deterministically onto *vmf*."""
     if not overrides:
         return FaceMaterialExportSummary()
     global_map, side_map = build_face_material_override_maps(overrides)
-    if not global_map and not side_map:
+    side_ov_map = {int(ov.side_id): ov for ov in overrides if ov.scope == "side" and ov.side_id is not None}
+    if not global_map and not side_ov_map:
         return FaceMaterialExportSummary()
 
     global_changed = 0
@@ -293,10 +295,30 @@ def apply_face_material_overrides_to_vmf(
             if sid is not None:
                 seen_side_ids.add(sid)
             orig_norm = normalize_vmf_material(str(side.mat or ""))
-            if sid is not None and sid in side_map:
-                target = side_map[sid]
-                if orig_norm != target:
-                    side.mat = target
+            if sid is not None and sid in side_ov_map:
+                ov = side_ov_map[sid]
+                changed_this = False
+                if orig_norm != ov.target_material:
+                    side.mat = ov.target_material
+                    changed_this = True
+                if ov.has_uv_override and getattr(side, "uaxis", None) is not None and getattr(side, "vaxis", None) is not None:
+                    ua = side.uaxis
+                    va = side.vaxis
+                    nu, nu_off, nu_sc, nv, nv_off, nv_sc, rot_deg = apply_uv_override_to_axes(
+                        (float(ua.x), float(ua.y), float(ua.z)),
+                        float(ua.offset),
+                        float(ua.scale),
+                        (float(va.x), float(va.y), float(va.z)),
+                        float(va.offset),
+                        float(va.scale),
+                        ov,
+                    )
+                    side.uaxis = UVAxis(nu[0], nu[1], nu[2], nu_off, nu_sc)
+                    side.vaxis = UVAxis(nv[0], nv[1], nv[2], nv_off, nv_sc)
+                    if hasattr(side, "ham_rot"):
+                        side.ham_rot = float(rot_deg)
+                    changed_this = True
+                if changed_this:
                     side_changed += 1
                 continue
             if orig_norm and orig_norm in global_map:
@@ -305,7 +327,7 @@ def apply_face_material_overrides_to_vmf(
                     side.mat = target
                     global_changed += 1
 
-    orphans = tuple(sorted(sid for sid in side_map.keys() if sid not in seen_side_ids))
+    orphans = tuple(sorted(sid for sid in side_ov_map.keys() if sid not in seen_side_ids))
     return FaceMaterialExportSummary(
         global_faces_changed=global_changed,
         side_faces_changed=side_changed,

@@ -2,6 +2,12 @@
 
 from .asset_bounds import ModelBoundsResolver, ModelBoundsResult, read_mdl_header_bounds
 from .atmosphere_export import VmfAtmosphereExportSummary, apply_world_overrides_to_vmf
+from .cordon_export import (
+    CORDON_PRESERVED_GLOBAL_CLASSES,
+    VISGROUP_MAPIRE_CORDON,
+    VmfCordonExportSummary,
+    apply_cordon_region_to_vmf,
+)
 from .audit import audit_vmf_scene
 from .bsp_decompiler import (
     BspDecompileOptions,
@@ -107,7 +113,9 @@ __all__ = [
     "ModelBoundsResolver",
     "ModelBoundsResult",
     "PlaceableCatalogEntry",
+    "CORDON_PRESERVED_GLOBAL_CLASSES",
     "VISGROUP_MAPIRE_BLOCK_ZONES",
+    "VISGROUP_MAPIRE_CORDON",
     "VISGROUP_MAPIRE_EDITS",
     "VISGROUP_MAPIRE_INSTANCES",
     "VISGROUP_MAPIRE_PROCEDURAL",
@@ -118,7 +126,9 @@ __all__ = [
     "InstanceVmfInspection",
     "VmfAtmosphere",
     "VmfAtmosphereExportSummary",
+    "VmfCordonExportSummary",
     "VmfInstanceExportSummary",
+    "apply_cordon_region_to_vmf",
     "VmfMaterialBatch",
     "VmfMergeExportReport",
     "VmfMinimapConfigExportRequest",

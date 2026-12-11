@@ -94,11 +94,13 @@ class PakRequest:
     game_path: Path
     search_roots: tuple[Path, ...] = ()
     map_name: str | None = None
+    mprefab_bundles: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "bsp_path", Path(self.bsp_path))
         object.__setattr__(self, "game_path", Path(self.game_path))
         object.__setattr__(self, "search_roots", tuple(Path(root) for root in self.search_roots))
+        object.__setattr__(self, "mprefab_bundles", tuple(Path(bp) for bp in self.mprefab_bundles))
 
     @property
     def minimap_name(self) -> str:
@@ -732,6 +734,20 @@ def pack_custom_assets(request: PakRequest, *, cancel_event: Event | None = None
         collector.material(f"vgui/maps/{request.minimap_name}", required=False)
         collector.file(f"resource/maps/{request.minimap_name}.txt", required=False)
         collector.pack_custom_particles(particle_effects, request.minimap_name)
+
+        if request.mprefab_bundles:
+            from ..mprefab_bundle import collect_mprefab_pak_entries
+
+            for rel_posix, payload in collect_mprefab_pak_entries(request.mprefab_bundles):
+                norm_rel = _norm(rel_posix)
+                if not norm_rel:
+                    continue
+                if norm_rel in existing and existing[norm_rel] == payload:
+                    collector.already.add(norm_rel)
+                    collector.missing.discard(norm_rel)
+                    continue
+                collector.packed[norm_rel] = payload
+                collector.missing.discard(norm_rel)
 
         pakfile_bytes = bsp.lumps[LUMP_PAKFILE][1]
         if cancel_event is not None and cancel_event.is_set():

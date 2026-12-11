@@ -69,6 +69,15 @@ from .empires_starter import (
     build_empires_starter_document,
     build_styled_terrain_vmf_document,
 )
+from .export_compile_types import (
+    InstalledVmfAssetsResult,
+    MinimapExportRequest,
+    MinimapExportResult,
+    StarterVmfExportRequest,
+    StarterVmfExportResult,
+    TerrainVmfExportRequest,
+    TerrainVmfExportResult,
+)
 from .errors import SourceExportError
 from .export import summarize_terrain_vis_blockers, write_vmf_file
 from .game_paths import (
@@ -84,6 +93,11 @@ from .minimap_overview import (
     overview_root_for_vmf,
     write_map_res_file,
     write_overview_assets,
+)
+from .mprefab_bundle import (
+    collect_referenced_mprefab_bundle_paths,
+    collect_vmf_mprefab_bundle_paths,
+    resolve_isolated_mprefab_compile_context,
 )
 from .qa_scenarios import QAScenarioDefinition, list_qa_scenarios, load_qa_scenario
 from .skybox_assets import (
@@ -104,112 +118,6 @@ from .vmf_scene_io_service import (
     VmfSkyboxPatchRequest,
     VmfSkyboxPatchServiceResult,
 )
-
-
-@dataclass(frozen=True)
-class InstalledVmfAssetsResult:
-    """Immutable summary of custom terrain VMT/VTF and ``detail.vbsp`` staging next to an exported VMF."""
-
-    overview_root: Path
-    installed_materials: tuple[Path, ...] = ()
-    detail_vbsp_path: Path | None = None
-
-
-@dataclass(frozen=True)
-class TerrainVmfExportRequest:
-    """Immutable request to build, write, and stage assets for a styled terrain-only VMF."""
-
-    state: ProjectState
-    terrain: TerrainResult
-    output_path: Path
-    game_dir: Path | None = None
-    catalog: object | None = None
-    overwrite: bool = True
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "output_path", Path(self.output_path))
-        if self.game_dir is not None:
-            object.__setattr__(self, "game_dir", Path(self.game_dir))
-
-
-@dataclass(frozen=True)
-class TerrainVmfExportResult:
-    """Immutable outcome of exporting a styled terrain VMF."""
-
-    output_path: Path
-    document: VMFDocument
-    overview_root: Path
-    installed_materials: tuple[Path, ...]
-    vis_summary: VisOptimizationSummary
-    vis_status_text: str
-    status_message: str
-
-
-@dataclass(frozen=True)
-class StarterVmfExportRequest:
-    """Immutable request to export an Empires starter candidate VMF with skybox, overview, and config."""
-
-    state: ProjectState
-    terrain: TerrainResult
-    output_path: Path
-    game_dir: Path | None = None
-    compile_profile: CompileProfile = DEFAULT_COMPILE_PROFILE
-    catalog: object | None = None
-    appearance_rgb: np.ndarray | None = None
-    overwrite: bool = True
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "output_path", Path(self.output_path))
-        if self.game_dir is not None:
-            object.__setattr__(self, "game_dir", Path(self.game_dir))
-
-
-@dataclass(frozen=True)
-class StarterVmfExportResult:
-    """Immutable outcome of exporting a playable Empires starter candidate VMF."""
-
-    output_path: Path
-    clean_map_name: str
-    overview_root: Path
-    document: VMFDocument
-    build_result: EmpiresStarterBuildResult
-    overview_vtf_path: Path
-    overview_vmt_path: Path
-    overview_txt_path: Path
-    res_file_path: Path
-    deployed_map_cfg_path: Path | None
-    deployed_skybox_files: tuple[Path, ...]
-    vis_status_text: str
-    cubemap_count: int
-    cubemap_status_text: str
-    status_message: str
-
-
-@dataclass(frozen=True)
-class MinimapExportRequest:
-    """Immutable request to export a PNG/TGA minimap overview image."""
-
-    state: ProjectState
-    terrain: TerrainResult | None
-    output_path: Path
-    game_dir: Path | None = None
-    appearance_rgb: np.ndarray | None = None
-    rendered_rgb_override: np.ndarray | None = None
-    include_overlays: bool = True
-    size_px: int | None = None
-
-    def __post_init__(self) -> None:
-        object.__setattr__(self, "output_path", Path(self.output_path))
-        if self.game_dir is not None:
-            object.__setattr__(self, "game_dir", Path(self.game_dir))
-
-
-@dataclass(frozen=True)
-class MinimapExportResult:
-    """Immutable outcome of exporting a PNG/TGA minimap image."""
-
-    output_path: Path
-    status_message: str
 
 
 class ExportAndCompileService:
@@ -738,12 +646,21 @@ class ExportAndCompileService:
                 ),
             )
 
+        base_roots = (overview_root,) if overview_root == wrapper_path.parent else (overview_root, wrapper_path.parent)
+        compile_game_dir, pak_roots, mprefab_bundles = resolve_isolated_mprefab_compile_context(
+            request.game_dir,
+            temp_base / clean_map_name,
+            collect_referenced_mprefab_bundle_paths(request.state.mprefab_definitions, request.state.mprefab_instances),
+            resolution.launcher,
+            base_roots,
+        )
+
         try:
             write_vmf_file(source_document, wrapper_path, overwrite=True)
             vbsp_request = VBSPCompileRequest(
                 input_vmf_path=wrapper_path,
                 compiler_executable=request.compiler_executable,
-                game_path=request.game_dir,
+                game_path=compile_game_dir,
                 launcher=resolution.launcher,
                 working_directory=wrapper_path.parent,
                 reject_leaks=True,
@@ -757,13 +674,12 @@ class ExportAndCompileService:
             request.compile_profile,
             bsp_path=vbsp_request.output_bsp_path,
             compiler_path=request.compiler_executable,
-            game_path=request.game_dir,
+            game_path=compile_game_dir,
             launcher=resolution.launcher,
             working_directory=wrapper_path.parent,
         )
-        pak_roots = (overview_root,) if overview_root == wrapper_path.parent else (overview_root, wrapper_path.parent)
         pak_request = (
-            PakRequest(vbsp_request.output_bsp_path, request.game_dir, search_roots=pak_roots, map_name=clean_map_name)
+            PakRequest(vbsp_request.output_bsp_path, request.game_dir, search_roots=pak_roots, map_name=clean_map_name, mprefab_bundles=mprefab_bundles)
             if lighting_request is not None
             else None
         )
@@ -815,15 +731,26 @@ class ExportAndCompileService:
             )
         temp_base = request.staging_base_dir or (Path(tempfile.gettempdir()) / "mapire_compile")
         assert request.scene_name is not None and request.source_vmf_path is not None and request.overlay is not None
-        clean_map_name = sanitize_map_name(f"{request.scene_name}_mapire")
+        use_cordon = (
+            request.compile_profile is CompileProfile.FAST_REGION_CORDON
+            and request.overlay.cordon is not None
+            and request.overlay.cordon.enabled
+        )
+        if request.compile_profile is CompileProfile.FAST_REGION_CORDON and not use_cordon:
+            return CompilePreparationResult(
+                False,
+                launch_resolution=resolution,
+                error_code="compile_setup_failed",
+                error_message="Fast Region (Cordon) compile requires an enabled Cordon Box (enable it in the Build tab).",
+            )
+        suffix = "_cordon" if use_cordon else "_mapire"
+        clean_map_name = sanitize_map_name(f"{request.scene_name}{suffix}")
         staging_dir = temp_base / clean_map_name
         staging_dir.mkdir(parents=True, exist_ok=True)
         staged_vmf_path = staging_dir / f"{clean_map_name}.vmf"
         from .vmf_scene.compile_staging import (
-            deduplicate_paths,
             discover_and_stage_vmf_custom_asset_dirs,
             extract_vmf_cubemap_fog_color,
-            stage_isolated_vmf_compile_game_dir,
             stage_vmf_compile_minimap,
         )
         try:
@@ -833,26 +760,25 @@ class ExportAndCompileService:
                     overlay=request.overlay,
                     procedural_objects=request.procedural_objects or (),
                     output_vmf_path=staged_vmf_path,
+                    apply_cordon=use_cordon,
                 )
             )
             install_custom_terrain_materials(staging_dir, source_game_dir=request.game_dir if is_empires_game_dir(request.game_dir) else None)
             stage_vmf_compile_minimap(staging_dir, clean_map_name, request.minimap_snapshot)
             cleanup_compile_artifacts(staged_vmf_path, strict_bsp=True)
             custom_asset_dirs = discover_and_stage_vmf_custom_asset_dirs(Path(request.source_vmf_path), request.game_dir, staging_dir)
-            uses_wine = any("wine" in Path(tok).name.lower() or "proton" in tok.lower() for tok in resolution.launcher)
-            vmf_compile_game_dir = stage_isolated_vmf_compile_game_dir(
+            vmf_compile_game_dir, vmf_pak_roots, vmf_mp_bundles = resolve_isolated_mprefab_compile_context(
                 request.game_dir,
                 staging_dir,
-                custom_asset_dirs,
-                uses_wine=uses_wine,
+                collect_vmf_mprefab_bundle_paths(request.overlay.mprefab_instances()),
+                resolution.launcher,
+                (staging_dir,),
+                extra_search_dirs=custom_asset_dirs,
             )
             vbsp_request = VBSPCompileRequest(
-                input_vmf_path=staged_vmf_path,
-                compiler_executable=request.compiler_executable,
-                game_path=vmf_compile_game_dir,
-                launcher=resolution.launcher,
-                working_directory=staging_dir,
-                reject_leaks=False,
+                input_vmf_path=staged_vmf_path, compiler_executable=request.compiler_executable,
+                game_path=vmf_compile_game_dir, launcher=resolution.launcher,
+                working_directory=staging_dir, reject_leaks=bool(use_cordon),
             )
         except (CoreError, OSError, ValueError, RuntimeError) as exc:
             return CompilePreparationResult(False, launch_resolution=resolution, error_code="compile_setup_failed", error_message=str(exc))
@@ -865,14 +791,9 @@ class ExportAndCompileService:
             launcher=resolution.launcher,
             working_directory=staging_dir,
         )
-        pak_search_roots = deduplicate_paths((staging_dir, *custom_asset_dirs))
+        pak_search_roots = tuple(dict.fromkeys((*vmf_pak_roots, *custom_asset_dirs)))
         pak_request = (
-            PakRequest(
-                vbsp_request.output_bsp_path,
-                request.game_dir,
-                search_roots=pak_search_roots,
-                map_name=clean_map_name,
-            )
+            PakRequest(vbsp_request.output_bsp_path, request.game_dir, search_roots=pak_search_roots, map_name=clean_map_name, mprefab_bundles=vmf_mp_bundles)
             if lighting_request is not None
             else None
         )

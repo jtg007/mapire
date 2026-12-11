@@ -11,12 +11,16 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, replace
+import io
 from pathlib import Path
 import re
 from typing import Literal, Sequence
+import zipfile
 
+from core.mprefab import MPREFAB_MODEL_NAMESPACE
 from ..bsp_budget import BSPReadError
 from ..bsp_entities import read_bsp_entities
+from .pakfile import LUMP_PAKFILE, PakfileError, _read_bsp
 from .profiles import CompileProfile, parse_compile_profile
 from .results import CompileDiagnostic, CompileResult, DiagnosticSeverity
 
@@ -114,13 +118,28 @@ class EdictBudgetReport:
 
 
 @dataclass(frozen=True)
+class MprefabPakTelemetry:
+    """Embedded ``.mprefab`` custom-asset summary read from a compiled BSP's pakfile lump."""
+
+    asset_ids: tuple[str, ...] = ()
+    packed_files: int = 0
+    packed_bytes: int = 0
+    uncompressed_ok: bool = True
+
+    @property
+    def asset_count(self) -> int:
+        return len(self.asset_ids)
+
+
+@dataclass(frozen=True)
 class CompilePerformanceReport:
-    """Combined VVIS visibility + Empires runtime edict telemetry and warning diagnostics."""
+    """Combined VVIS visibility + Empires runtime edict + .mprefab pakfile telemetry."""
 
     vvis: VvisTelemetry
     edicts: EdictBudgetReport | None = None
     warnings: tuple[CompileDiagnostic, ...] = ()
     compile_profile: str | None = None
+    mprefab_pak: MprefabPakTelemetry | None = None
 
     def format_headline(self) -> str:
         return format_compile_performance_headline(self)
@@ -242,6 +261,47 @@ def analyze_bsp_edict_budget(
     return analyze_entity_list_edict_budget(entities, max_edicts=max_edicts)
 
 
+def analyze_bsp_mprefab_pak_telemetry(bsp_path: Path | str) -> MprefabPakTelemetry | None:
+    """Inspect a compiled BSP's pakfile lump for embedded ``mapire_custom`` `.mprefab` assets."""
+
+    bsp = _read_bsp(Path(bsp_path))
+    raw = bsp.lump(LUMP_PAKFILE)
+    if not raw:
+        return None
+    asset_ids: set[str] = set()
+    packed_files = 0
+    packed_bytes = 0
+    uncompressed_ok = True
+    model_prefix = f"models/{MPREFAB_MODEL_NAMESPACE}/"
+    mat_prefix = f"materials/models/{MPREFAB_MODEL_NAMESPACE}/"
+    with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            norm = info.filename.replace("\\", "/").lstrip("/").lower()
+            aid: str | None = None
+            if norm.startswith(model_prefix):
+                tail = norm[len(model_prefix):]
+                aid = tail.split("/", 1)[0] if "/" in tail else None
+            elif norm.startswith(mat_prefix):
+                tail = norm[len(mat_prefix):]
+                aid = tail.split("/", 1)[0] if "/" in tail else None
+            if aid:
+                asset_ids.add(aid)
+                packed_files += 1
+                packed_bytes += int(info.file_size)
+                if info.compress_type != zipfile.ZIP_STORED:
+                    uncompressed_ok = False
+    if packed_files == 0:
+        return None
+    return MprefabPakTelemetry(
+        asset_ids=tuple(sorted(asset_ids)),
+        packed_files=packed_files,
+        packed_bytes=packed_bytes,
+        uncompressed_ok=uncompressed_ok,
+    )
+
+
 def build_compile_performance_report(
     stdout: str,
     stderr: str = "",
@@ -260,6 +320,7 @@ def build_compile_performance_report(
         vvis_ran_hint=vvis_ran_hint,
     )
     edicts: EdictBudgetReport | None = None
+    mprefab_pak: MprefabPakTelemetry | None = None
     if bsp_path is not None:
         p = Path(bsp_path)
         if p.is_file():
@@ -267,6 +328,10 @@ def build_compile_performance_report(
                 edicts = analyze_bsp_edict_budget(p)
             except (BSPReadError, OSError, ValueError):
                 edicts = None
+            try:
+                mprefab_pak = analyze_bsp_mprefab_pak_telemetry(p)
+            except (PakfileError, OSError, ValueError, zipfile.BadZipFile):
+                mprefab_pak = None
 
     profile_name: str | None = None
     is_release_profile = False
@@ -322,6 +387,7 @@ def build_compile_performance_report(
         edicts=edicts,
         warnings=tuple(warnings),
         compile_profile=profile_name,
+        mprefab_pak=mprefab_pak,
     )
 
 
@@ -353,6 +419,11 @@ def format_compile_performance_headline(report: CompilePerformanceReport) -> str
     if report.edicts is not None:
         ed = report.edicts
         parts.append(f"Edicts: {ed.used_edicts}/{ed.max_edicts} ({ed.free_edicts} free)")
+
+    if report.mprefab_pak is not None and report.mprefab_pak.packed_files > 0:
+        mp = report.mprefab_pak
+        kb = mp.packed_bytes / 1024.0
+        parts.append(f"Prefabs packed: {mp.asset_count} ({mp.packed_files} files, {kb:.0f} KB)")
 
     if report.warnings:
         codes = ", ".join(w.code for w in report.warnings)
@@ -394,6 +465,15 @@ def format_compile_performance_report(report: CompilePerformanceReport) -> str:
         if ed.top_edict_classes:
             top_str = ", ".join(f"{cls}={cnt}" for cls, cnt in ed.top_edict_classes)
             lines.append(f"  Top edict classes: {top_str}")
+    if report.mprefab_pak is not None and report.mprefab_pak.packed_files > 0:
+        mp = report.mprefab_pak
+        mb = mp.packed_bytes / (1024.0 * 1024.0)
+        ids_str = ", ".join(mp.asset_ids[:8]) + (f" (+{len(mp.asset_ids) - 8} more)" if len(mp.asset_ids) > 8 else "")
+        zip_tag = "ZIP_STORED" if mp.uncompressed_ok else "COMPRESSED WARNING"
+        lines.append(
+            f"  Embedded .mprefab Pakfile: {mp.asset_count} asset(s), {mp.packed_files} file(s), "
+            f"{mb:.2f} MB ({zip_tag}): {ids_str}"
+        )
     if report.warnings:
         for warn in report.warnings:
             lines.append(f"  WARNING [{warn.code}]: {warn.message}")
@@ -431,11 +511,13 @@ __all__ = [
     "EMPIRES_MIN_FREE_EDICTS_RECOMMENDED",
     "EdictBudgetReport",
     "HIGH_PVS_VISIBLE_WARNING_PCT",
+    "MprefabPakTelemetry",
     "NON_EDICT_ENTITY_CLASSES",
     "SOURCE_MAX_EDICTS",
     "VvisMode",
     "VvisTelemetry",
     "analyze_bsp_edict_budget",
+    "analyze_bsp_mprefab_pak_telemetry",
     "analyze_entity_list_edict_budget",
     "attach_compile_performance_telemetry",
     "build_compile_performance_report",
