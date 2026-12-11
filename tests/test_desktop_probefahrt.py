@@ -177,7 +177,12 @@ def test_desktop_probefahrt_split_modules_headroom_and_acyclic_imports() -> None
         assert callable(getattr(desktop_probefahrt_steps, step_name))
 
 
-def test_load_test_mprefab_definition_builds_self_contained_bundle(tmp_path: Path) -> None:
+def test_load_test_mprefab_definition_builds_self_contained_bundle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import source.mprefab_bundle as mprefab_bundle
+
+    monkeypatch.setattr(mprefab_bundle, "find_asset_forge_dist_dir", lambda: None)
     definition, label = _load_test_mprefab_definition(tmp_path)
     assert definition.asset_id == "probefahrt_bunker_01"
     assert label == "fixture:probefahrt_bunker_01"

@@ -10,6 +10,12 @@ from PySide6.QtCore import QLoggingCategory
 from PySide6.QtGui import QOpenGLContext
 
 from ui.app import _configure_linux_qt_logging
+from ui.cloud_sea_3d import (
+    _CANVAS_CLOUD_CACHE,
+    _CloudSeaGpuCache,
+    _get_cloud_sea_gpu_cache,
+    cleanup_canvas_cloud_sea_gpu_cache,
+)
 from ui.gl_scene_3d import GLPropCache, GLPropInstanceCache, GLPropModel, GLPropSubmesh
 
 
@@ -26,7 +32,7 @@ class _SpyGLHandle:
         self.destroyed += 1
 
 
-def _fake_gl_model(model_path: str = "models/test/bunker_prop.mdl", n_submeshes: int = 3) -> GLPropModel:
+def _fake_gl_model(model_path: str = "models/test/fortress.mdl", n_submeshes: int = 3) -> GLPropModel:
     subs = tuple(
         GLPropSubmesh(
             vbo=_SpyGLHandle(),  # type: ignore[arg-type]
@@ -52,13 +58,13 @@ def test_gl_prop_cache_defers_destruction_when_force_replaced_off_context(monkey
 
     cache = GLPropCache()
     old_model = _fake_gl_model(n_submeshes=3)
-    cache_key = cache._norm_key("models/test/bunker_prop.mdl", "mprefab", 0)
+    cache_key = cache._norm_key("models/test/fortress.mdl", "mprefab", 0)
     cache._models[cache_key] = old_model
 
     # Simulate Qt main thread outside makeCurrent().
     monkeypatch.setattr(QOpenGLContext, "currentContext", staticmethod(lambda: None))
     cache.stage_parsed_model(
-        "models/test/bunker_prop.mdl",
+        "models/test/fortress.mdl",
         SimpleNamespace(submeshes=(), bounds_min=(0.0, 0.0, 0.0), bounds_max=(1.0, 1.0, 1.0)),  # type: ignore[arg-type]
         scope="mprefab",
         skin=0,
@@ -119,18 +125,57 @@ def test_gl_prop_cache_clear_defers_off_context_and_drains_on_context(monkeypatc
     assert inst_cache._deferred_destroy == []
 
 
-def test_viewport_3d_flush_drains_deferred_gl_caches() -> None:
-    """Verify _GLCanvas3D._flush_uploads drains deferred prop caches on active context."""
+def test_cloud_sea_gpu_cache_cleanup_destroys_textures_and_vbo() -> None:
+    """cleanup_canvas_cloud_sea_gpu_cache destroys both textures + VBO and evicts the canvas entry."""
+
+    class _DummyCanvas:
+        pass
+
+    canvas = _DummyCanvas()
+    cache = _get_cloud_sea_gpu_cache(canvas)
+    assert isinstance(cache, _CloudSeaGpuCache)
+    tex_deep = _SpyGLHandle()
+    tex_wisp = _SpyGLHandle()
+    quad_vbo = _SpyGLHandle()
+    cache.textures["deep"] = tex_deep  # type: ignore[assignment]
+    cache.textures["wisp"] = tex_wisp  # type: ignore[assignment]
+    cache.vbo = quad_vbo  # type: ignore[assignment]
+    cache.fog_rgb = (24, 34, 52)
+
+    cleanup_canvas_cloud_sea_gpu_cache(canvas)
+
+    assert canvas not in _CANVAS_CLOUD_CACHE
+    assert tex_deep.destroyed == 1
+    assert tex_wisp.destroyed == 1
+    assert quad_vbo.destroyed == 1
+    assert cache.textures == {}
+    assert cache.vbo is None
+    assert cache.fog_rgb is None
+    # Idempotent when called a second time.
+    cleanup_canvas_cloud_sea_gpu_cache(canvas)
+
+
+def test_viewport_3d_cleanup_gl_invokes_cloud_sea_cleanup_and_flush_drains_caches() -> None:
+    """Verify _GLCanvas3D._cleanup_gl cleans cloud-sea textures and _flush_uploads drains deferred caches."""
 
     vp_path = Path(__file__).resolve().parents[1] / "ui" / "viewport_3d.py"
     tree = ast.parse(vp_path.read_text(encoding="utf-8"))
+    cleanup_calls: set[str] = set()
     flush_calls: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_flush_uploads":
+        if isinstance(node, ast.FunctionDef) and node.name == "_cleanup_gl":
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Name):
+                        cleanup_calls.add(sub.func.id)
+                    elif isinstance(sub.func, ast.Attribute):
+                        cleanup_calls.add(sub.func.attr)
+        elif isinstance(node, ast.FunctionDef) and node.name == "_flush_uploads":
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
                     flush_calls.add(sub.func.attr)
 
+    assert "cleanup_canvas_cloud_sea_gpu_cache" in cleanup_calls
     assert "drain_deferred_destroy" in flush_calls
 
 

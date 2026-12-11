@@ -1103,7 +1103,7 @@ def test_vmf_colored_layers_blend_and_mprefab_placement_with_prior_selection(tmp
 
     # 2) Verify stale VMF entity selection gizmo is suppressed while placing a Blender .mprefab
     mp_bridge = MprefabViewportBridge3D()
-    mp_bridge.placement = MprefabPlacementState(active_asset_id="studio_wall_01", yaw_degrees=90.0, z_offset_hu=8.0)
+    mp_bridge.placement = MprefabPlacementState(active_asset_id="nf_wall_large_01", yaw_degrees=90.0, z_offset_hu=8.0)
 
     gizmo = TransformGizmo3DController()
     placed_emits: list[tuple[object, ...]] = []
@@ -1131,4 +1131,4 @@ def test_vmf_colored_layers_blend_and_mprefab_placement_with_prior_selection(tmp
     fake_event = SimpleNamespace(position=lambda: QPointF(100.0, 100.0))
     handle_vmf_canvas_press_3d(press_canvas, fake_event, Qt.KeyboardModifier.NoModifier, object)
     assert not gizmo_drag_attempted, "Stale VMF entity gizmo must never hijack .mprefab placement clicks"
-    assert placed_emits == [("studio_wall_01", 128.0, 256.0, 64.0, 90.0, 8.0)]
+    assert placed_emits == [("nf_wall_large_01", 128.0, 256.0, 64.0, 90.0, 8.0)]

@@ -31,8 +31,7 @@ from core import (
     resolve_smart_prop_snap,
 )
 from source.empires_starter import build_empires_starter_document
-from source.mdl_read import ModelMaterial, ModelSubmesh, ParsedModel
-from source.mprefab_bundle import load_mprefab_bundle
+from source.mprefab_bundle import find_asset_forge_dist_dir
 from ui.main_window import MainWindow
 from ui.map_editor import VIEW_3D
 from ui.mprefab_service import MPREFAB_GL_SCOPE
@@ -48,53 +47,9 @@ def _app() -> QApplication:
     return app
 
 
-def _make_synthetic_snap_bundle(
-    root: Path,
-    asset_id: str,
-    *,
-    kind: str,
-    bounds_min: tuple[float, float, float],
-    bounds_max: tuple[float, float, float],
-) -> Path:
-    import json
-    import zipfile
-
-    model_rel = f"models/mapire_custom/{asset_id}/{asset_id}.mdl"
-    size = [bounds_max[i] - bounds_min[i] for i in range(3)]
-    manifest = {
-        "schema_version": 1,
-        "asset_id": asset_id,
-        "kind": kind,
-        "bounds_hu": {"min": list(bounds_min), "max": list(bounds_max), "size": size},
-        "ground_origin_hu": [0.0, 0.0, 0.0],
-        "model_path": model_rel,
-        "collision": {"solid_count": 1},
-        "pak_files": [model_rel],
-    }
-    out = root / f"{asset_id}.mprefab"
-    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("manifest.json", json.dumps(manifest, indent=2).encode("utf-8"))
-        zf.writestr(f"game/{model_rel}", b"IDST" + b"\x00" * 240)
-    return out
-
-
-def _fake_parsed_snap_model(bundle_path: str | Path, **_kwargs) -> ParsedModel:
-    d = load_mprefab_bundle(bundle_path).definition
-    verts = np.array(
-        [
-            [d.bounds_min_hu[0], d.bounds_min_hu[1], d.bounds_min_hu[2], 0.0, 0.0, 1.0, 0.0, 0.0],
-            [d.bounds_max_hu[0], d.bounds_min_hu[1], d.bounds_min_hu[2], 0.0, 0.0, 1.0, 1.0, 0.0],
-            [d.bounds_max_hu[0], d.bounds_max_hu[1], d.bounds_max_hu[2], 0.0, 0.0, 1.0, 1.0, 1.0],
-        ],
-        dtype=np.float32,
-    )
-    mat = ModelMaterial(name=d.asset_id, rgba=np.full((4, 4, 4), 180, dtype=np.uint8))
-    return ParsedModel(
-        model_path=d.model_path,
-        submeshes=(ModelSubmesh(vertices=verts, indices=np.array([0, 1, 2], dtype=np.uint32), material_name=d.asset_id, material=mat),),
-        bounds_min=d.bounds_min_hu,
-        bounds_max=d.bounds_max_hu,
-    )
+def _real_dist_dir() -> Path | None:
+    d = find_asset_forge_dist_dir()
+    return d if (d is not None and d.is_dir()) else None
 
 
 def _make_controller() -> ProjectController:
@@ -174,7 +129,7 @@ def test_core_flush_edge_and_90_degree_corner_wall_snap_on_slope() -> None:
     # Sloping terrain: +10 HU per 100 HU in X
     sloped_ground = lambda x, _y: 100.0 + 0.1 * x
 
-    w1 = PropSnapBox("mprefab:w1", "studio_wall_01", "mprefab", 0.0, 0.0, 100.0, 0.0, wall_min, wall_max)
+    w1 = PropSnapBox("mprefab:w1", "nf_wall_large_01", "mprefab", 0.0, 0.0, 100.0, 0.0, wall_min, wall_max)
     # 1) Ground proximity near +X end of wall -> exact flush at X = 256.0, level world_z = 100.0 (overrides 16 HU grid!)
     sol_flush = resolve_smart_prop_snap(
         Point2D(168.0, 10.0),
@@ -305,23 +260,17 @@ def test_snap_menu_button_and_ctrl_bypass_in_2d_and_3d() -> None:
         win.close()
 
 
-def test_3d_mprefab_stacking_line_row_drag_quick_keys_and_vmf_export_parity(tmp_path: Path, monkeypatch) -> None:
-    import ui.mprefab_service as svc_mod
-    monkeypatch.setattr(svc_mod, "load_mprefab_parsed_model", _fake_parsed_snap_model)
-
-    crate_bundle = _make_synthetic_snap_bundle(
-        tmp_path, "nf_crate_01", kind="prop", bounds_min=(-43.0, -43.0, 0.0), bounds_max=(43.0, 43.0, 86.0)
-    )
-    wall_bundle = _make_synthetic_snap_bundle(
-        tmp_path, "studio_wall_01", kind="prefab", bounds_min=(-128.0, -68.0, -40.0), bounds_max=(128.0, 68.0, 212.45)
-    )
+def test_3d_mprefab_stacking_line_row_drag_quick_keys_and_vmf_export_parity() -> None:
+    dist_dir = _real_dist_dir()
+    if dist_dir is None:
+        pytest.skip("Sibling ../mapire-asset-forge/dist not present")
 
     _app()
     ctrl = _make_controller()
     win = MainWindow(ctrl, settings=None, game_dir=None)
     try:
-        crate_item = win._mprefab_service.load_bundle_item(crate_bundle)
-        wall_item = win._mprefab_service.load_bundle_item(wall_bundle)
+        crate_item = win._mprefab_service.load_bundle_item(dist_dir / "nf_crate_large_01.mprefab")
+        wall_item = win._mprefab_service.load_bundle_item(dist_dir / "nf_wall_large_01.mprefab")
         ctrl.register_mprefab_definition(crate_item.definition)
         ctrl.register_mprefab_definition(wall_item.definition)
 
@@ -369,7 +318,7 @@ def test_3d_mprefab_stacking_line_row_drag_quick_keys_and_vmf_export_parity(tmp_
         crate_ents = [
             dict(e.properties)
             for e in vmf.document.entities
-            if e.classname == "prop_static" and "nf_crate_01" in dict(e.properties).get("model", "")
+            if e.classname == "prop_static" and "nf_crate_large_01" in dict(e.properties).get("model", "")
         ]
         assert len(crate_ents) == 2
         zs = sorted(float(p["origin"].split()[2]) for p in crate_ents)

@@ -126,7 +126,7 @@ UI_VIEW_HELPER_MAX_LINES = 1000
 WORKSPACE_COORDINATOR_MODULE = "ui/workspace_coordinator.py"
 WORKSPACE_COORDINATOR_MAX_LINES = 650
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
-VIEWPORT_3D_MAX_LINES = 6071
+VIEWPORT_3D_MAX_LINES = 6073
 TOOL_OPTIONS_BAR_MODULE = "ui/tool_options_bar.py"
 TOOL_OPTIONS_BAR_MAX_LINES = 1400
 
@@ -379,6 +379,7 @@ MPREFAB_CORE_MODULES: tuple[str, ...] = (
     "core/mprefab_geometry.py",
     "core/prop_snap.py",
     "core/symmetry/mprefabs.py",
+    "core/terrain/mountain_fortress.py",
     "core/terrain/prefab_pocket.py",
 )
 

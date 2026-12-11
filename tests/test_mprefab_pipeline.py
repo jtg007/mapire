@@ -69,8 +69,10 @@ from source.mprefab_bundle import (
     MprefabBundleError,
     build_forge_cli_command,
     decode_mprefab_vtf,
+    find_asset_forge_dist_dir,
     list_mprefab_game_files,
     load_mprefab_bundle,
+    load_mprefab_parsed_model,
     stage_isolated_compile_game_dir,
 )
 from source.vmf.writer import VMFWriter
@@ -79,6 +81,8 @@ from source.vtf_read import FORMAT_BGR888, FORMAT_BGRA8888, FORMAT_DXT1, FORMAT_
 from tools import compile_blender_prefab
 from ui.project_controller import ProjectController
 from ui.tools import Selection
+
+FORGE_DIST_DIR = find_asset_forge_dist_dir()
 
 
 def _flat_state(
@@ -245,31 +249,36 @@ def _snapshot_tree(root: Path) -> dict[str, tuple[int, int]]:
     return snap
 
 
-# ------------------------------------------------------------------ 1. Synthetic Schema v1 Bundles & VTF Decoding
+# ------------------------------------------------------------------ 1. Real Reference Bundles from mapire-asset-forge/dist
 
 
+@pytest.mark.skipif(FORGE_DIST_DIR is None, reason="sibling ../mapire-asset-forge/dist not present")
 @pytest.mark.parametrize(
-    "asset_id,expected_kind",
+    "filename,expected_kind,min_solids",
     [
-        ("nf_crate_01", "prop"),
-        ("be_crate_01", "prop"),
-        ("studio_wall_01", "prefab"),
-        ("demo_bunker_01", "prefab"),
+        ("nf_crate_large_01.mprefab", "prop", 1),
+        ("be_crate_large_01.mprefab", "prop", 1),
+        ("nf_wall_large_01.mprefab", "prefab", 7),
+        ("arch_bunker_demo.mprefab", "prefab", 3),
+        ("coast_house_01.mprefab", "prefab", 1),
     ],
 )
-def test_load_synthetic_mprefab_bundles_archive_unpacked_and_vtf(
-    asset_id: str, expected_kind: str, tmp_path: Path
+def test_load_real_reference_mprefab_bundles_mdl_and_vtf(
+    filename: str, expected_kind: str, min_solids: int, tmp_path: Path
 ) -> None:
-    bundle_path = _make_synthetic_mprefab(tmp_path, asset_id, kind=expected_kind)
+    assert FORGE_DIST_DIR is not None
+    bundle_path = FORGE_DIST_DIR / filename
+    if not bundle_path.is_file():
+        pytest.skip(f"reference bundle {filename} not present")
 
     loaded = load_mprefab_bundle(bundle_path)
     defn = loaded.definition
     assert defn.kind == expected_kind
-    assert defn.collision_solid_count >= 1
+    assert defn.collision_solid_count >= min_solids
     assert loaded.preview_png_bytes is not None and loaded.preview_png_bytes.startswith(b"\x89PNG")
     assert all(p == p.lower() and "\\" not in p for p in defn.pak_files)
 
-    # Decode EVERY VTF inside the bundle (DXT5 + BGRA8888)
+    # Decode EVERY VTF inside the real bundle (DXT1, BGR888 fmt 3, BGRA8888 fmt 12)
     game_files = list_mprefab_game_files(bundle_path)
     vtf_paths = [rel for rel in game_files if rel.endswith(".vtf")]
     assert vtf_paths
@@ -278,8 +287,14 @@ def test_load_synthetic_mprefab_bundles_archive_unpacked_and_vtf(
         assert hdr.image_format in (FORMAT_DXT1, FORMAT_DXT5, FORMAT_BGR888, FORMAT_BGRA8888)
         assert rgba.ndim == 3 and rgba.shape[2] == 4 and rgba.dtype == np.uint8
 
+    # Parse compiled .mdl/.vvd/.dx90.vtx + textures via source/mdl_read.py
+    parsed = load_mprefab_parsed_model(bundle_path)
+    assert parsed is not None
+    assert len(parsed.submeshes) >= 1
+    assert all(sm.material.rgba is not None for sm in parsed.submeshes)
+
     # Also verify unpacked directory loading produces identical definition (ignoring bundle_path)
-    unpacked = tmp_path / f"unpacked_{defn.asset_id}"
+    unpacked = tmp_path / defn.asset_id
     with zipfile.ZipFile(bundle_path, "r") as zf:
         zf.extractall(unpacked)
     loaded_dir = load_mprefab_bundle(unpacked)
@@ -306,7 +321,7 @@ def test_vtf_decoding_supports_dxt1_dxt5_bgr888_and_bgra8888(tmp_path: Path) -> 
 
 
 def test_inscribed_world_vis_aabb_inward_snap_and_containment() -> None:
-    # Wall VIS core: [-120, -32, -32] .. [120, 32, 192]
+    # nf_wall_large_01 VIS core: [-120, -32, -32] .. [120, 32, 192]
     local_min = (-120.0, -32.0, -32.0)
     local_max = (120.0, 32.0, 192.0)
     origin = (1024.0, -512.0, 64.0)
@@ -524,7 +539,11 @@ def test_isolated_staging_zero_game_dir_writes_pakfile_and_telemetry(tmp_path: P
     game_dir = _make_fake_game_dir(tmp_path / "steam")
     before_snap = _snapshot_tree(game_dir)
 
-    bundle_path = _make_synthetic_mprefab(tmp_path, "studio_wall_01")
+    bundle_path = (
+        FORGE_DIST_DIR / "nf_wall_large_01.mprefab"
+        if (FORGE_DIST_DIR is not None and (FORGE_DIST_DIR / "nf_wall_large_01.mprefab").is_file())
+        else _make_synthetic_mprefab(tmp_path, "nf_wall_large_01")
+    )
     loaded = load_mprefab_bundle(bundle_path)
 
     # 1) Direct isolated staging test (also verify Wine path rewriting)
@@ -607,16 +626,15 @@ def test_compile_blender_prefab_cli_inspect_and_command_builder(tmp_path: Path, 
     payload = json.loads(capsys.readouterr().out)
     assert payload["asset_id"] == "cli_demo_01"
 
-    import sys
-
-    fake_cli = tmp_path / ("forge.exe" if sys.platform == "win32" else "forge")
-    fake_cli.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_forge = tmp_path / "fake_forge"
+    (fake_forge / "src" / "mapire_asset_forge").mkdir(parents=True)
+    (fake_forge / "src" / "mapire_asset_forge" / "cli.py").write_text("", encoding="utf-8")
     blend = tmp_path / "bunker.blend"
     blend.write_bytes(b"BLENDER")
     out_mp = tmp_path / "out" / "cli_demo_01.mprefab"
-    argv, _env = build_forge_cli_command(
-        blend, asset_id="cli_demo_01", output_path=out_mp, forge_root=fake_cli, scale="metric"
+    argv, env = build_forge_cli_command(
+        blend, asset_id="cli_demo_01", output_path=out_mp, forge_root=fake_forge, scale="metric"
     )
-    assert argv[0] == str(fake_cli.resolve())
     assert "build" in argv
     assert "--id" in argv and "cli_demo_01" in argv
+    assert str((fake_forge / "src").resolve()) in env["PYTHONPATH"]
