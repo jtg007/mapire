@@ -76,7 +76,7 @@ class VmfOverlayModeBanner(QFrame):
 
         self.scene_label = QLabel("VMF Overlay", self)
         self.scene_label.setObjectName("vmfModeBannerLabel")
-        self.scene_label.setMaximumWidth(280)
+        self.scene_label.setMaximumWidth(self._banner_elide_width() + 16)
         row.addWidget(self.scene_label, 0)
 
         self.quick_hide_button = QPushButton("Hidden · Alt+H", self)
@@ -113,6 +113,10 @@ class VmfOverlayModeBanner(QFrame):
         self.setEnabled(True)
         self.setVisible(self._active)
 
+    def _banner_elide_width(self) -> int:
+        fm = QFontMetrics(self.scene_label.font())
+        return max(264, int(fm.horizontalAdvance("VMF · emp_00000000000000000000000000")))
+
     def set_vmf_active(self, active: bool, scene_name: str = "") -> None:
         flag = bool(active)
         self._active = flag
@@ -122,8 +126,10 @@ class VmfOverlayModeBanner(QFrame):
             if self._raw_scene_name != new_text:
                 self._quick_hide_label = ""
                 self._raw_scene_name = new_text
+            elide_width = self._banner_elide_width()
+            self.scene_label.setMaximumWidth(elide_width + 16)
             elided = QFontMetrics(self.scene_label.font()).elidedText(
-                new_text, Qt.TextElideMode.ElideRight, 264
+                new_text, Qt.TextElideMode.ElideRight, elide_width
             )
             self.scene_label.setText(elided)
             self.scene_label.setToolTip(f"Active non-destructive VMF overlay: {name}")

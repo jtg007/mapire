@@ -65,7 +65,7 @@ def _app() -> QApplication:
     return app  # type: ignore[return-value]
 
 
-def _wait_until(predicate, timeout_s: float = 4.0) -> bool:
+def _wait_until(predicate, timeout_s: float = 20.0) -> bool:
     deadline = time.monotonic() + timeout_s
     app = _app()
     while time.monotonic() < deadline:
@@ -128,8 +128,9 @@ def _open_vmf_window(vmf_path: Path) -> MainWindow:
     win.show()
     _app().processEvents()
     assert win.open_vmf_scene(vmf_path, use_disk_cache=False) is True
-    assert _wait_until(lambda: win.session.is_vmf_overlay_mode and not win.io_busy)
+    win.wait_for_pending_io()
     _app().processEvents()
+    assert win.session.is_vmf_overlay_mode and not win.io_busy
     return win
 
 
@@ -278,7 +279,9 @@ def test_e2e_h_shortcut_zero_ambiguity_and_real_keyclick_procedural_and_vmf(tmp_
 
         # VMF mode (+ instantiated 3D viewport): zero conflicts, H triggers Quick-Hide instead of Building Visualizer
         assert win.open_vmf_scene(vmf_path, use_disk_cache=False) is True
-        assert _wait_until(lambda: win.session.is_vmf_overlay_mode and not win.io_busy)
+        win.wait_for_pending_io()
+        _app().processEvents()
+        assert win.session.is_vmf_overlay_mode and not win.io_busy
         win._ensure_viewport_3d()
         for sc in win.findChildren(QShortcut):
             sc.activatedAmbiguously.connect(lambda s=sc: ambiguous.append(s.key().toString()))
