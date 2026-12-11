@@ -788,7 +788,6 @@ class VmfWorkflowPresenter(QObject):
         worker.moveToThread(thread)
         worker.succeeded.connect(self._on_bg_succeeded, Qt.ConnectionType.QueuedConnection)
         worker.failed.connect(self._on_bg_failed, Qt.ConnectionType.QueuedConnection)
-        worker.finished.connect(worker.deleteLater, Qt.ConnectionType.DirectConnection)
         worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
         thread.finished.connect(self._on_bg_finished, Qt.ConnectionType.QueuedConnection)
         thread.started.connect(worker.run, Qt.ConnectionType.QueuedConnection)

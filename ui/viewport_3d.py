@@ -1335,7 +1335,7 @@ class _GLCanvas3D(QWidget):
             fog_str = resolve_skybox_horizon_color(profile.skyname, fallback=profile.fog_color)
         else:
             fog_str = profile.fog_color
-        fog2_str = profile.fog_color2 if profile.fog_color2 is not None else derive_secondary_fog_color(fog_str, sun_light=profile.sun_light)
+        fog2_str = getattr(profile, "fog_color2", None) or derive_secondary_fog_color(fog_str, sun_light=profile.sun_light)
         self._fog_color = _parse_rgb_01(fog_str, (0.72, 0.78, 0.84))
         self._fog_color2 = _parse_rgb_01(fog2_str, self._fog_color)
         fog_dir_parts = [float(v) for v in sun_fog_direction(eff_yaw).split()[:3]]

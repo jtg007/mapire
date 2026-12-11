@@ -118,9 +118,9 @@ def start_vmf_io_thread(
 
     Using ``QueuedConnection`` for ``thread.started -> worker.run`` guarantees ``worker.run()``
     executes strictly inside ``QThread.exec()`` so ``worker.finished -> thread.quit`` can never
-    fire before the worker event loop begins.  Scheduling ``worker.deleteLater`` via
-    ``DirectConnection`` on ``worker.finished`` ensures ``~QObject`` runs on the worker's own
-    thread instead of cross-thread on the Qt main thread.
+    fire before the worker event loop begins.  Python retains ownership of ``worker`` until the
+    thread is joined via ``finalize_vmf_io_thread`` / ``stop_vmf_io_thread`` (avoiding cross-thread
+    ``QObject::~QObject`` GIL/signal-lock deadlocks and C++ double-delete under PySide6).
     """
 
     worker = VmfSceneIoWorker(snapshot)
@@ -128,7 +128,6 @@ def start_vmf_io_thread(
     worker.moveToThread(thread)
     worker.succeeded.connect(on_succeeded, Qt.ConnectionType.QueuedConnection)
     worker.failed.connect(on_failed, Qt.ConnectionType.QueuedConnection)
-    worker.finished.connect(worker.deleteLater, Qt.ConnectionType.DirectConnection)
     worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
     thread.finished.connect(on_finished, Qt.ConnectionType.QueuedConnection)
     thread.started.connect(worker.run, Qt.ConnectionType.QueuedConnection)
