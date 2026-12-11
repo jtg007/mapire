@@ -78,14 +78,20 @@ def test_minimap_detached_from_terrain_scroll_and_pinned_across_scroll_and_tabs(
         assert isinstance(terrain_scroll, QScrollArea)
         assert terrain_scroll.findChildren(MinimapPreviewWidget) == []
 
-        # Backward-compatible references still resolve to the single live pinned minimap widget
+        # Backward-compatible references still resolve to the single live radar minimap widget
         assert win.terrain_workflow_panel.minimap_widget is win.minimap_widget
         assert win.terrain_workflow_panel.minimap_group is win.minimap_panel
         assert win.right_splitter.indexOf(win.workflow_tabs) == 0
-        assert win.right_splitter.indexOf(win.minimap_panel) == 1
+        assert win.right_splitter.indexOf(win.minimap_panel) == -1
+        assert win.minimap_panel.parentWidget() is win.map_stack
+        assert win.workflow_tabs.height() >= win.right_splitter.height() - 4
         assert win.minimap_panel.isVisible()
 
-        # Switching across every visible tab in Simple mode keeps the minimap pinned at identical geometry
+        # Anchored top-right inside viewport below header bar
+        assert win.minimap_panel.x() + win.minimap_panel.width() >= win.map_stack.width() - 20
+        assert win.minimap_panel.y() >= 38
+
+        # Switching across every visible tab in Simple mode keeps the radar HUD pinned identically
         pinned_pos = win.minimap_panel.mapTo(win, QPoint(0, 0))
         pinned_size = win.minimap_panel.size()
         for idx in range(win.workflow_tabs.count()):
@@ -97,23 +103,22 @@ def test_minimap_detached_from_terrain_scroll_and_pinned_across_scroll_and_tabs(
             assert win.minimap_panel.mapTo(win, QPoint(0, 0)) == pinned_pos
             assert win.minimap_panel.size() == pinned_size
 
-        # Switch to Expert mode, scroll all the way down through raw parameters -> minimap stays pinned
+        # Switch to Expert mode, scroll all the way down -> radar stays pinned without width jump
         win.workflow_tabs.setCurrentIndex(0)
         win.set_expert_mode(True)
         app.processEvents()
         expert_pos = win.minimap_panel.mapTo(win, QPoint(0, 0))
         expert_size = win.minimap_panel.size()
         assert win.minimap_panel.isVisible()
-        assert expert_size.width() >= 500
+        assert expert_size.width() == pinned_size.width()
 
         vbar = terrain_scroll.verticalScrollBar()
-        assert vbar.maximum() > 100
         vbar.setValue(vbar.maximum())
         app.processEvents()
         assert win.minimap_panel.mapTo(win, QPoint(0, 0)) == expert_pos
         assert win.minimap_panel.size() == expert_size
 
-        # Expert tabs (Layout Analysis, Terrain Analysis, Export / Test) also keep minimap pinned
+        # All tabs keep radar pinned
         for idx in range(win.workflow_tabs.count()):
             win.workflow_tabs.setCurrentIndex(idx)
             app.processEvents()
@@ -123,16 +128,38 @@ def test_minimap_detached_from_terrain_scroll_and_pinned_across_scroll_and_tabs(
         win.close()
 
 
-def test_minimap_scales_with_vertical_and_horizontal_splitters(app, minimap_bundle):
+def test_minimap_radar_auto_hides_on_empty_project_and_supports_sm_presets(app, minimap_bundle):
+    from ui.project_controller import new_project_state
+
+    empty_ctrl = ProjectController(new_project_state())
+    empty_win = MainWindow(empty_ctrl, settings=None, expert_mode=False, game_dir=None)
+    empty_win._confirm_discard_if_dirty = lambda: True
+    empty_win.resize(1440, 900)
+    empty_win.show()
+    app.processEvents()
+    try:
+        assert empty_win.minimap_dock.is_panel_visible is True
+        assert not empty_win.minimap_panel.isVisible()
+    finally:
+        empty_win.close()
+
     win = _make_window(app, minimap_bundle, expert_mode=False, size=(1500, 920))
     try:
-        # Grow minimap vertically via right_splitter
+        assert win.minimap_dock.radar_size == "S"
+        s_w, s_h = win.minimap_panel.width(), win.minimap_panel.height()
+        win.minimap_panel.size_toggle_button.click()
+        app.processEvents()
+        assert win.minimap_dock.radar_size == "M"
+        assert win.minimap_panel.width() > s_w + 60
+        assert win.minimap_panel.height() > s_h + 60
+
+        # Programmatic resize & preservation across Expert toggle
         win.minimap_dock.set_minimap_height(220)
         app.processEvents()
         small_rect = win.minimap_widget._map_rect()
         small_h = win.minimap_panel.height()
 
-        win.minimap_dock.set_minimap_height(480)
+        win.minimap_dock.set_minimap_height(420)
         app.processEvents()
         tall_rect = win.minimap_widget._map_rect()
         tall_h = win.minimap_panel.height()
@@ -141,16 +168,6 @@ def test_minimap_scales_with_vertical_and_horizontal_splitters(app, minimap_bund
         assert tall_rect.height() > small_rect.height() + 80
         assert tall_rect.width() > small_rect.width() + 80
 
-        # Grow right sidebar horizontally via main_splitter while tall -> minimap widens smoothly
-        total_w = sum(win.main_splitter.sizes())
-        win.main_splitter.setSizes([total_w - 640, 640])
-        app.processEvents()
-        wide_rect = win.minimap_widget._map_rect()
-        assert win.minimap_panel.width() >= 600
-        assert wide_rect.width() > tall_rect.width() + 80
-        assert wide_rect.height() > tall_rect.height() + 50
-
-        # User-resized height is preserved across Simple <-> Expert toggles
         win.set_expert_mode(True)
         app.processEvents()
         assert abs(win.minimap_panel.height() - tall_h) <= 10
@@ -169,18 +186,19 @@ def test_minimap_collapse_expand_and_view_menu_toggle(app, minimap_bundle):
         assert "Minimap Panel" in action_texts
         assert win._actions["minimap_panel"].isChecked() is True
 
-        # Resize to a custom height, then collapse -> shrinks to header strip and tabs grow
-        win.minimap_dock.set_minimap_height(360)
+        # Resize to a custom height, then collapse -> shrinks to top-right radar pill (inspector stays 100% tall)
+        win.minimap_dock.set_minimap_height(340)
         app.processEvents()
         expanded_h = win.minimap_panel.height()
-        tabs_h_before = win.workflow_tabs.height()
+        tabs_h = win.workflow_tabs.height()
 
         win.minimap_panel.collapse_button.click()
         app.processEvents()
         assert win.minimap_dock.is_collapsed is True
         assert not win.minimap_widget.isVisible()
         assert win.minimap_panel.height() <= win.minimap_panel.collapsed_height_hint() + 4
-        assert win.workflow_tabs.height() > tabs_h_before + 200
+        assert win.minimap_panel.width() <= 160
+        assert win.workflow_tabs.height() == tabs_h
 
         # Expand -> restores exact custom height
         win.minimap_panel.collapse_button.click()
@@ -189,13 +207,12 @@ def test_minimap_collapse_expand_and_view_menu_toggle(app, minimap_bundle):
         assert win.minimap_widget.isVisible()
         assert abs(win.minimap_panel.height() - expanded_h) <= 6
 
-        # Hide via View menu action -> panel hides and tabs take full right column
+        # Hide via View menu action -> radar HUD hides
         win._actions["minimap_panel"].trigger()
         app.processEvents()
         assert win._actions["minimap_panel"].isChecked() is False
         assert win.minimap_dock.is_panel_visible is False
         assert not win.minimap_panel.isVisible()
-        assert win.workflow_tabs.height() > tabs_h_before + 250
 
         # Show again -> panel returns at saved expanded height
         win._actions["minimap_panel"].trigger()
@@ -246,12 +263,12 @@ def test_minimap_float_and_redock_roundtrip_and_pan(app, minimap_bundle):
         after_screen = win.map_editor.transform.world_to_screen(Point2D(0.0, 0.0))
         assert (after_screen.x, after_screen.y) != (before_screen.x, before_screen.y)
 
-        # Closing the floating window snaps the minimap cleanly back into the right splitter
+        # Closing the floating window snaps the minimap cleanly back into the viewport radar HUD
         floating_win.close()
         app.processEvents()
         assert win.minimap_dock.is_floating is False
         assert not floating_win.isVisible()
-        assert win.right_splitter.indexOf(win.minimap_panel) == 1
+        assert win.minimap_panel.parentWidget() is win.map_stack
         assert win.minimap_panel.isVisible()
         assert win.minimap_panel.collapse_button.isVisible()
         assert abs(win.minimap_panel.height() - docked_h) <= 6

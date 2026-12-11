@@ -285,7 +285,7 @@ def test_compile_failure_surfaces_stage_diagnostics_and_log_tail_nonblocking(tmp
             duration_seconds=4.2,
             diagnostics=(CompileDiagnostic("pakfile_write_failed", "could not rewrite map.bsp"),),
         )
-        win._compile_succeeded(failed)
+        win._export_presenter.on_compile_succeeded(failed)
         assert "pakfile" in win.statusBar().currentMessage().lower()
         assert "could not rewrite map.bsp" in win.statusBar().currentMessage()
         assert "pakfile_write_failed" in win.session.compile_state.last_error_details

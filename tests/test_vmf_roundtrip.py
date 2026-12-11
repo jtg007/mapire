@@ -220,7 +220,14 @@ def test_gui_vmf_scene_mode_locks_procedural_and_renders_fast(tmp_path: Path):
         assert not win.terrain_workflow_panel.isEnabled()
         assert win._actions["export_vmf_scene"].isEnabled()
         assert win._actions["close_vmf_scene"].isEnabled()
-        assert win.workflow_tabs.tabText(win.workflow_tabs.currentIndex()) == "VMF Scene"
+        assert [win.workflow_tabs.tabText(i) for i in range(win.workflow_tabs.count())] == [
+            "Scene",
+            "World && Style",
+            "Check",
+            "Build",
+        ]
+        assert win.workflow_tabs.tabText(win.workflow_tabs.currentIndex()) == "Scene"
+        assert not win.vmf_mode_banner.isHidden()
 
         # Warm static background cache once, then measure cached pan/zoom paint frame time
         img = QImage(1024, 720, QImage.Format.Format_ARGB32)
@@ -240,6 +247,7 @@ def test_gui_vmf_scene_mode_locks_procedural_and_renders_fast(tmp_path: Path):
         assert win._actions["generate_terrain"].isEnabled()
         assert win.terrain_workflow_panel.isEnabled()
         assert not win._actions["export_vmf_scene"].isEnabled()
-        assert win.workflow_tabs.tabText(0) != "VMF Scene"
+        assert win.workflow_tabs.tabText(0) == "Map"
+        assert win.vmf_mode_banner.isHidden()
     finally:
         win.close()

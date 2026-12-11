@@ -327,7 +327,7 @@ def test_gui_read_only_vmf_mode_locks_generators_and_fast_static_pan_zoom(tmp_pa
     assert win.map_editor.tool_actions[EditorTool.SIDE_ROUTE].isEnabled() is True
     assert win.map_editor.tool_actions[EditorTool.CURVE_ROUTE].isEnabled() is False
     assert win.tool_rail.is_submode_enabled(EditorTool.CURVE_ROUTE) is False
-    assert win.vmf_inspector_panel.warnings_list.wordWrap() is True
+    assert win.vmf_inspector_panel.check_tab.warnings_list.wordWrap() is True
     # 3D view button must be enabled and switching to 3D must succeed cleanly
     assert win.map_editor.view_switch.buttons[VIEW_3D].isEnabled() is True
     win.map_editor.set_view_mode(VIEW_3D, user=True)
@@ -359,7 +359,7 @@ def test_gui_read_only_vmf_mode_locks_generators_and_fast_static_pan_zoom(tmp_pa
     assert median_frame_ms < 50.0, f"2D static-cache pan/zoom frame too slow: {median_frame_ms:.1f} ms"
 
     # Toggle inspection layers and verify clean return to procedural mode
-    win._on_vmf_inspection_layers_changed(frozenset({"playerclip", "comm_restrict"}))
+    win._vmf_presenter.on_inspection_layers_changed(frozenset({"playerclip", "comm_restrict"}))
     assert "playerclip" in win.scene_controller.enabled_inspection_layers
 
     win._close_vmf_scene()

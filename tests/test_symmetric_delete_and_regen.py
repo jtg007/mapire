@@ -201,13 +201,13 @@ def test_appearance_pending_deadlock_and_undo_auto_regen(monkeypatch, tmp_path: 
         settings=QSettings(str(tmp_path / "ui.ini"), QSettings.Format.IniFormat),
     )
     try:
-        # 1. Deadlock regression: _terrain_generation_finished must call _request_appearance
+        # 1. Deadlock regression: terrain bridge on_finished must call _request_appearance
         #    even when _appearance_thread is currently non-None while _appearance_pending is True.
         called = {"appearance": 0}
         monkeypatch.setattr(win, "_request_appearance", lambda: called.__setitem__("appearance", called["appearance"] + 1))
         win._appearance_thread = object()  # simulate in-flight 2048px progressive upgrade
         win.map_editor.set_appearance_pending(True)
-        win._terrain_generation_finished()
+        win._terrain_bridge.on_finished()
         assert called["appearance"] == 1
         win._appearance_thread = None
 

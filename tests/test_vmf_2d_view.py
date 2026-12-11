@@ -327,7 +327,7 @@ def test_vmf_2d_view_layout_vs_terrain_walkability_and_hover_delete(tmp_path: Pa
         props = [o for o in backend.objects.active_objects() if o.kind == "prop"]
         assert len(props) == 1
         prop_id = props[0].object_id
-        win._on_vmf_object_selected(prop_id)
+        win._vmf_presenter.on_object_selected(prop_id)
         assert editor._vmf_selected_object_id == prop_id
         del_ev = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier)
         editor.keyPressEvent(del_ev)

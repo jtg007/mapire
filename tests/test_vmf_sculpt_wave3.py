@@ -336,15 +336,15 @@ def test_gui_wave3_vmf_tools_unlocked_and_interactive(tmp_path: Path) -> None:
             assert win.map_editor.tool_actions[tool].isEnabled(), f"Expected action for {tool} enabled in VMF mode"
 
         # Live 3D sculpt dab + commit + build plot + base + resource + clear
-        win._on_vmf_sculpt_dab_3d("raise", 0.0, 0.0, 512.0, 96.0, None)
-        win._on_vmf_sculpt_committed_3d()
+        win._vmf_presenter.on_sculpt_dab_3d("raise", 0.0, 0.0, 512.0, 96.0, None)
+        win._vmf_presenter.on_sculpt_committed_3d()
         assert len(win.scene_controller.vmf_backend.overlay.displacement_deltas) == 2
-        assert win.vmf_inspector_panel.clear_sculpts_btn.isEnabled()
+        assert win.vmf_inspector_panel.scene_tab.clear_sculpts_btn.isEnabled()
 
-        win._on_vmf_base_3d("BE", -192.0, 64.0, 10.0)
-        win._on_vmf_resource_3d(256.0, -64.0, 10.0)
-        win._on_vmf_build_plot_2d(0.0, 0.0, 384.0)
-        win._on_vmf_clear_sculpts()
+        win._vmf_presenter.on_base_3d("BE", -192.0, 64.0, 10.0)
+        win._vmf_presenter.on_resource_3d(256.0, -64.0, 10.0)
+        win._vmf_presenter.on_build_plot_2d(0.0, 0.0, 384.0)
+        win._vmf_presenter.on_clear_sculpts()
         assert not win.scene_controller.vmf_backend.overlay.displacement_deltas
     finally:
         win.close()

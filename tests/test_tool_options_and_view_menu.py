@@ -119,28 +119,29 @@ def test_delete_removed_from_sidebar_and_shown_contextually_on_selection(app: QA
         assert EditorTool.DELETE not in win.map_editor.tool_palette.buttons
 
         bar = win.map_editor.tool_options_bar
-        assert not bar.isVisible()
+        assert bar.isVisible()
+        assert not hasattr(bar, "delete_selection_button")
+        assert bar.idle_hint_label.isVisible()
 
-        # Selecting a Base exposes Delete (base deletion is undoable)
+        # Selecting a Base exposes identity chip (base deletion is via Del / Backspace / context menu)
         win.map_editor._set_selection(Selection.base("BE"))
         app.processEvents()
-        assert bar.delete_selection_button.isVisibleTo(bar)
+        assert bar.selection_chip.isVisibleTo(bar)
 
-        # Selecting a Resource shows Selection Identity Chip + Delete button and deletes on click
+        # Selecting a Resource shows Selection Identity Chip and deletes cleanly via Del
         win.map_editor._set_selection(Selection.resource("res-1"))
         app.processEvents()
         assert bar.isVisible()
         assert bar.selection_chip.isVisible()
         assert "res-1" in bar.selection_label.text()
-        assert bar.delete_selection_button.isVisible()
-        assert bar.delete_selection_button.text() == "Delete"
 
-        bar.delete_selection_button.click()
+        win.map_editor._delete_selection()
         app.processEvents()
         assert all(r.resource_id != "res-1" for r in ctrl.draft_state.resources)
-        assert not bar.isVisible()
+        assert bar.isVisible()
+        assert bar.idle_hint_label.isVisible()
 
-        # Selecting a Build Plot, Prop Zone, Structure, Prop, and Route each show Delete
+        # Selecting a Build Plot, Prop Zone, Structure, Prop, and Route each show identity chip
         for sel, expected_substr in (
             (Selection.build_plot("plot-1"), "plot-1"),
             (Selection.prop_zone("zone-1"), "Forest Zone"),
@@ -151,16 +152,15 @@ def test_delete_removed_from_sidebar_and_shown_contextually_on_selection(app: QA
             win.map_editor._set_selection(sel)
             app.processEvents()
             assert bar.isVisible()
-            assert bar.delete_selection_button.isVisible()
+            assert bar.selection_chip.isVisible()
             assert expected_substr in bar.selection_label.text()
 
-        # Multi-selection shows count on Delete button and deletes all selected items
+        # Multi-selection shows count in identity chip and deletes all selected items via Del
         win.map_editor._multi_selection = [Selection.prop("prop-1"), Selection.prop("prop-2")]
         win.map_editor._set_selection(Selection.prop("prop-1"), preserve_multi=True)
         app.processEvents()
-        assert bar.delete_selection_button.text() == "Delete (2)"
         assert "2 Props" in bar.selection_label.text()
-        bar.delete_selection_button.click()
+        win.map_editor._delete_selection()
         app.processEvents()
         assert len(ctrl.draft_state.manual_props) == 0
 
@@ -225,10 +225,10 @@ def test_3d_viewport_docks_options_bar_and_deletes_selection(app: QApplication) 
         vp._set_selection_3d(Selection.resource("res-2"))
         app.processEvents()
         assert bar3d.isVisibleTo(vp)
-        assert bar3d.delete_selection_button.isVisibleTo(bar3d)
+        assert not hasattr(bar3d, "delete_selection_button")
         assert "res-2" in bar3d.selection_label.text()
 
-        bar3d.delete_selection_button.click()
+        vp._delete_selected_3d()
         app.processEvents()
         assert all(r.resource_id != "res-2" for r in ctrl.draft_state.resources)
     finally:
@@ -269,12 +269,12 @@ def test_base_deletion_2d_and_3d_buttons_shortcuts_multi_select_and_confirm_dial
         ed = win.map_editor
         bar = ed.tool_options_bar
 
-        # 2D: Delete button deletes unattached NF base; Undo restores it
+        # 2D: Selection delete deletes unattached NF base; Undo restores it
         ed._set_selection(Selection.base("NF"))
         app.processEvents()
-        assert bar.delete_selection_button.isVisible()
+        assert bar.selection_chip.isVisible()
         assert not bar.duplicate_selection_button.isVisible()
-        bar.delete_selection_button.click()
+        ed._delete_selection()
         app.processEvents()
         assert ctrl.state.nf_base is None
         ctrl.undo()
@@ -294,14 +294,13 @@ def test_base_deletion_2d_and_3d_buttons_shortcuts_multi_select_and_confirm_dial
             app.processEvents()
             assert ctrl.state.nf_base is not None
 
-        # 2D: Multi-select both bases -> Delete (2), no Duplicate -> deletes both atomically
+        # 2D: Multi-select both bases -> no Duplicate -> deletes both atomically
         ed._multi_selection = [Selection.base("BE"), Selection.base("NF")]
         ed._set_selection(Selection.base("BE"), preserve_multi=True)
         app.processEvents()
         assert bar.selection_label.text() == "2 Bases"
-        assert bar.delete_selection_button.text() == "Delete (2)"
         assert not bar.duplicate_selection_button.isVisible()
-        bar.delete_selection_button.click()
+        ed._delete_selection()
         app.processEvents()
         assert ctrl.state.be_base is None and ctrl.state.nf_base is None
         assert len(ctrl.state.routes) == 0
@@ -320,7 +319,7 @@ def test_base_deletion_2d_and_3d_buttons_shortcuts_multi_select_and_confirm_dial
         monkeypatch.setattr(QMessageBox, "question", _fake_cancel)
         ed._set_selection(Selection.base("BE"))
         app.processEvents()
-        bar.delete_selection_button.click()
+        ed._delete_selection()
         app.processEvents()
         assert len(prompts) == 1
         assert prompts[0][0] == "Delete base with attached routes?"
@@ -344,15 +343,15 @@ def test_base_deletion_2d_and_3d_buttons_shortcuts_multi_select_and_confirm_dial
         app.processEvents()
         assert ctrl.state.be_base is not None and len(ctrl.state.routes) == 1
 
-        # 3D: Delete button, Backspace shortcut, multi-select, hover HUD, and attached-route confirmation
+        # 3D: Selection delete, Backspace shortcut, multi-select, hover HUD, and attached-route confirmation
         vp = win._ensure_viewport_3d()
         vp.set_tool(EditorTool.SELECT)
         bar3d = vp.tool_options_bar
         vp._set_selection_3d(Selection.base("NF"))
         app.processEvents()
-        assert bar3d.delete_selection_button.isVisibleTo(bar3d)
+        assert bar3d.selection_chip.isVisibleTo(bar3d)
         assert not bar3d.duplicate_selection_button.isVisibleTo(bar3d)
-        bar3d.delete_selection_button.click()
+        vp._delete_selected_3d()
         app.processEvents()
         assert ctrl.state.nf_base is None
         ctrl.undo()

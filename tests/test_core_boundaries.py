@@ -49,38 +49,52 @@ UI_FORBIDDEN_ROOTS = frozenset({"tools"})
 SOURCE_SERVICE_MODULES: dict[str, str] = {
     "source/compile_job_runner.py": "PreparedCompileJob",
     "source/export_and_compile_service.py": "ExportAndCompileService",
+    "source/export_compile_types.py": "StarterVmfExportRequest",
     "source/vmf_scene_io_service.py": "VmfSceneIoService",
 }
 
 UI_APPLICATION_MODULES: dict[str, str] = {
+    "ui/command_palette_service.py": "CommandPaletteService",
     "ui/editor_session.py": "EditorSession",
     "ui/vmf_editing_service.py": "VmfEditingService",
     "ui/vmf_empires_service.py": "VmfEmpiresService",
     "ui/vmf_optimization_service.py": "VmfOptimizationService",
+    "ui/vmf_selection_service.py": "VmfSelectionService",
     "ui/vmf_workflow_service.py": "VmfWorkflowService",
+    "ui/workspace_compile_service.py": "WorkspaceCompileService",
     "ui/workspace_coordinator.py": "WorkspaceCoordinator",
     "ui/workspace_io_snapshots.py": "WorkspaceAsyncIoGateway",
+    "ui/workspace_io_types.py": "ObjectIdentity",
+    "ui/mprefab_service.py": "MprefabLibraryService",
     "ui/project_controller.py": "ProjectController",
     "ui/scene_controller.py": "SceneController",
+    "ui/studio_clipboard.py": "ProceduralClipboardSnapshot",
     "ui/derived_view_cache.py": "DerivedViewCache",
 }
 
 ALLOWED_HEADLESS_UI_MODULES = frozenset(
     {
+        "ui.command_palette_service",
         "ui.derived_view_cache",
         "ui.editor_session",
         "ui.minimap_viewport",
+        "ui.mprefab_service",
         "ui.project_controller",
         "ui.scene_controller",
+        "ui.scene_controller_vmf_ops",
+        "ui.studio_clipboard",
         "ui.tool_groups",
         "ui.tools",
         "ui.vmf_editing_service",
         "ui.vmf_empires_service",
         "ui.vmf_optimization_service",
+        "ui.vmf_selection_service",
         "ui.vmf_workflow_service",
         "ui.walkability_view",
+        "ui.workspace_compile_service",
         "ui.workspace_coordinator",
         "ui.workspace_io_snapshots",
+        "ui.workspace_io_types",
     }
 )
 
@@ -107,19 +121,87 @@ UI_WIDGET_FORBIDDEN_TOKENS = (
 )
 
 MAIN_WINDOW_MODULE = "ui/main_window.py"
-MAIN_WINDOW_MAX_LINES = 1500
+MAIN_WINDOW_MAX_LINES = 1249
 UI_VIEW_HELPER_MAX_LINES = 1000
 WORKSPACE_COORDINATOR_MODULE = "ui/workspace_coordinator.py"
-WORKSPACE_COORDINATOR_MAX_LINES = 900
+WORKSPACE_COORDINATOR_MAX_LINES = 650
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
-VIEWPORT_3D_MAX_LINES = 7350
+VIEWPORT_3D_MAX_LINES = 6071
+TOOL_OPTIONS_BAR_MODULE = "ui/tool_options_bar.py"
+TOOL_OPTIONS_BAR_MAX_LINES = 1400
+
+HIGH_WATER_MARK_MODULES: dict[str, int] = {
+    "ui/gl_scene_3d.py": 1676,
+    "ui/vmf_topdown_renderer.py": 871,
+    "core/scene/vmf_backend.py": 852,
+    "core/scene/bvh.py": 706,
+}
 
 STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
     "ui/appearance_view_bridge.py",
     "ui/export_compile_presenter.py",
     "ui/main_window_chrome.py",
+    "ui/studio_workspace_tabs.py",
     "ui/terrain_generation_bridge.py",
     "ui/vmf_overlay_presenter.py",
+    "ui/vmf_selection_presenter.py",
+)
+
+STUDIO_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/collapsible_drawer.py",
+    "ui/command_palette_popup.py",
+    "ui/inspector_filter_bar.py",
+    "ui/inspector_model_preview_3d.py",
+    "ui/inspector_preview_raster.py",
+    "ui/playtest_spawn_3d.py",
+    "ui/procedural_gizmo_bridge_3d.py",
+    "ui/scrub_slider.py",
+    "ui/studio_shortcut_guards.py",
+    "ui/studio_tab_pages.py",
+    "ui/tool_options_sections.py",
+    "ui/transform_gizmo_3d.py",
+    "ui/transform_gizmo_mesh_3d.py",
+    "ui/viewport_3d_gl_passes.py",
+    "ui/viewport_3d_scene_sync.py",
+    "ui/viewport_3d_vmf_mesh.py",
+    "ui/viewport_context_menu.py",
+    "ui/viewport_quickstart_overlay.py",
+    "ui/vmf_build_tab.py",
+    "ui/vmf_check_tab.py",
+    "ui/vmf_collision_ghost_3d.py",
+    "ui/vmf_cordon_overlay.py",
+    "ui/vmf_live_lights_3d.py",
+    "ui/vmf_mprefab_bridge.py",
+    "ui/vmf_picking_3d.py",
+    "ui/vmf_scene_tab.py",
+    "ui/vmf_tool_options_strip.py",
+    "ui/vmf_topdown_cpu.py",
+    "ui/vmf_viewport_3d_controller.py",
+    "ui/vmf_world_style_tab.py",
+    "ui/z_cutaway_controller.py",
+)
+
+STUDIO_CORE_MODULES: tuple[str, ...] = (
+    "core/scene/bvh_composite.py",
+    "core/scene/overlay.py",
+    "core/scene/overlay_history.py",
+    "core/scene/transform_gizmo.py",
+    "core/scene/vmf_backend_ops.py",
+    "core/scene/vmf_bsp_rescue.py",
+    "core/scene/vmf_clipboard.py",
+    "core/scene/vmf_collision_ghost.py",
+    "core/scene/vmf_cordon.py",
+    "core/scene/vmf_entity_pick_index.py",
+    "core/scene/vmf_io_mutations.py",
+    "core/scene/vmf_io_picker.py",
+    "core/scene/vmf_lights.py",
+    "core/scene/vmf_math.py",
+    "core/scene/vmf_mprefab.py",
+    "core/scene/vmf_object_adapters.py",
+    "core/scene/vmf_overlay_domains.py",
+    "core/scene/vmf_quick_hide.py",
+    "core/scene/vmf_surface_store.py",
+    "core/scene/vmf_symmetry.py",
 )
 
 STAGE_7A_UI_WORKERS: tuple[str, ...] = (
@@ -135,6 +217,7 @@ STAGE_7B_SOURCE_MODULES: tuple[str, ...] = (
     "source/compiler/__main__.py",
     "source/compiler/detail_vbsp.py",
     "source/vmf_scene/compile_delta.py",
+    "source/vmf_scene/cordon_export.py",
 )
 
 STAGE_7C_BOUNDED_MODULES: tuple[str, ...] = (
@@ -282,12 +365,39 @@ VMF6_CORE_MODULES: tuple[str, ...] = (
     "core/scene/vmf_structures.py",
     "core/scene/vmf_sanitizer.py",
     "core/scene/vmf_rebase.py",
+    "core/scene/vmf_selection.py",
 )
 
 VMF6_SOURCE_MODULES: tuple[str, ...] = (
     "source/vmf_scene/visgroups.py",
     "source/vmf_scene/instance_export.py",
     "source/vmf_scene/sanitizer_export.py",
+)
+
+MPREFAB_CORE_MODULES: tuple[str, ...] = (
+    "core/mprefab.py",
+    "core/mprefab_geometry.py",
+    "core/prop_snap.py",
+    "core/symmetry/mprefabs.py",
+    "core/terrain/prefab_pocket.py",
+)
+
+MPREFAB_SOURCE_MODULES: tuple[str, ...] = (
+    "source/mprefab_bundle.py",
+    "source/mprefab_export.py",
+)
+
+MPREFAB_TOOLS_MODULES: tuple[str, ...] = (
+    "tools/compile_blender_prefab.py",
+)
+
+MPREFAB_UI_VIEW_MODULES: tuple[str, ...] = (
+    "ui/mprefab_worker.py",
+    "ui/mprefab_inline_editor.py",
+    "ui/blender_prefabs_dialog.py",
+    "ui/mprefab_2d_bridge.py",
+    "ui/mprefab_viewport_bridge.py",
+    "ui/prop_snap_controller_3d.py",
 )
 
 BSP_IMPORT_SOURCE_MODULES: tuple[str, ...] = (
@@ -299,6 +409,11 @@ BSP_IMPORT_SOURCE_MODULES: tuple[str, ...] = (
 
 BSP_IMPORT_UI_VIEW_MODULES: tuple[str, ...] = (
     "ui/bsp_import_dialog.py",
+)
+
+DESKTOP_PROBEFAHRT_TOOLS_MODULES: tuple[str, ...] = (
+    "tools/desktop_probefahrt.py",
+    "tools/desktop_probefahrt_steps.py",
 )
 
 REMOVED_LEGACY_VMF_IMPORT_PATHS: tuple[str, ...] = (
@@ -558,7 +673,10 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
         *VMF4_UI_VIEW_MODULES,
         *VMF5_UI_VIEW_MODULES,
         *VMF6_UI_VIEW_MODULES,
+        *MPREFAB_UI_VIEW_MODULES,
         *BSP_IMPORT_UI_VIEW_MODULES,
+        *STUDIO_UI_VIEW_MODULES,
+        *STUDIO_CORE_MODULES,
     ):
         path = REPO_ROOT / rel_path
         assert path.is_file(), f"Missing expected Stage 6c / AP 9 / AP 10 UI view module: {rel_path}"
@@ -571,12 +689,12 @@ def test_main_window_and_stage6c_view_helpers_have_zero_source_or_tools_imports(
 
 
 def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
-    """Enforce MainWindow < 1,500 lines and all Stage 6b/6c modules < 1,000 lines."""
+    """Enforce falling HWM ratchets on MainWindow / legacy large modules and < 1,000 lines on all bounded modules."""
 
     mw_path = REPO_ROOT / MAIN_WINDOW_MODULE
     mw_lines = len(mw_path.read_text(encoding="utf-8").splitlines())
-    assert mw_lines < MAIN_WINDOW_MAX_LINES, (
-        f"{MAIN_WINDOW_MODULE} has {mw_lines} lines (must stay < {MAIN_WINDOW_MAX_LINES})"
+    assert mw_lines <= MAIN_WINDOW_MAX_LINES, (
+        f"{MAIN_WINDOW_MODULE} has {mw_lines} lines (must stay <= {MAIN_WINDOW_MAX_LINES})"
     )
 
     vp3d_path = REPO_ROOT / VIEWPORT_3D_MODULE
@@ -586,11 +704,27 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         f"extract new 3D logic into focused <1,000-line ui/ submodules)"
     )
 
+    tob_path = REPO_ROOT / TOOL_OPTIONS_BAR_MODULE
+    tob_lines = len(tob_path.read_text(encoding="utf-8").splitlines())
+    assert tob_lines <= TOOL_OPTIONS_BAR_MAX_LINES, (
+        f"{TOOL_OPTIONS_BAR_MODULE} has {tob_lines} lines (must stay <= {TOOL_OPTIONS_BAR_MAX_LINES}; "
+        f"extract new tool-bar logic into focused <1,000-line ui/ submodules)"
+    )
+
     wc_path = REPO_ROOT / WORKSPACE_COORDINATOR_MODULE
     wc_lines = len(wc_path.read_text(encoding="utf-8").splitlines())
     assert wc_lines < WORKSPACE_COORDINATOR_MAX_LINES, (
         f"{WORKSPACE_COORDINATOR_MODULE} has {wc_lines} lines (must stay < {WORKSPACE_COORDINATOR_MAX_LINES}; "
         f"delegate VMF orchestration to ui/vmf_editing_service.py)"
+    )
+
+    hwm_exceeded: list[tuple[str, int, int]] = []
+    for rel_path, max_lines in HIGH_WATER_MARK_MODULES.items():
+        line_count = len((REPO_ROOT / rel_path).read_text(encoding="utf-8").splitlines())
+        if line_count > max_lines:
+            hwm_exceeded.append((rel_path, line_count, max_lines))
+    assert not hwm_exceeded, (
+        f"High-water-mark ratchets exceeded (extract new features into <1,000-line submodules): {hwm_exceeded}"
     )
 
     oversized: list[tuple[str, int]] = []
@@ -623,16 +757,30 @@ def test_main_window_and_stage6_modules_respect_line_count_ratchets() -> None:
         *VMF6_UI_VIEW_MODULES,
         *VMF6_CORE_MODULES,
         *VMF6_SOURCE_MODULES,
+        *MPREFAB_CORE_MODULES,
+        *MPREFAB_SOURCE_MODULES,
+        *MPREFAB_TOOLS_MODULES,
+        *MPREFAB_UI_VIEW_MODULES,
+        "ui/mprefab_service.py",
         *BSP_IMPORT_SOURCE_MODULES,
         *BSP_IMPORT_UI_VIEW_MODULES,
+        *DESKTOP_PROBEFAHRT_TOOLS_MODULES,
+        *STUDIO_UI_VIEW_MODULES,
+        *STUDIO_CORE_MODULES,
         "core/symmetry/map_zones.py",
         "ui/editor_session.py",
+        "ui/scene_controller.py",
+        "ui/scene_controller_vmf_ops.py",
+        "ui/studio_clipboard.py",
         "ui/vmf_editing_service.py",
         "ui/vmf_empires_service.py",
         "ui/vmf_optimization_service.py",
+        "ui/vmf_selection_service.py",
         "ui/vmf_workflow_service.py",
+        "ui/workspace_compile_service.py",
         "ui/workspace_coordinator.py",
         "ui/workspace_io_snapshots.py",
+        "ui/workspace_io_types.py",
         *SOURCE_SERVICE_MODULES.keys(),
     )
     for rel_path in bounded_modules:

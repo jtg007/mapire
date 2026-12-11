@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6.QtCore import QLoggingCategory
 from PySide6.QtGui import QOpenGLContext
@@ -25,7 +26,7 @@ class _SpyGLHandle:
         self.destroyed += 1
 
 
-def _fake_gl_model(model_path: str = "models/test/prop.mdl", n_submeshes: int = 3) -> GLPropModel:
+def _fake_gl_model(model_path: str = "models/test/bunker_prop.mdl", n_submeshes: int = 3) -> GLPropModel:
     subs = tuple(
         GLPropSubmesh(
             vbo=_SpyGLHandle(),  # type: ignore[arg-type]
@@ -46,6 +47,46 @@ def _fake_gl_model(model_path: str = "models/test/prop.mdl", n_submeshes: int = 
     )
 
 
+def test_gl_prop_cache_defers_destruction_when_force_replaced_off_context(monkeypatch) -> None:
+    """Force-replacing a cached model without an active GL context defers texture/VBO destruction."""
+
+    cache = GLPropCache()
+    old_model = _fake_gl_model(n_submeshes=3)
+    cache_key = cache._norm_key("models/test/bunker_prop.mdl", "mprefab", 0)
+    cache._models[cache_key] = old_model
+
+    # Simulate Qt main thread outside makeCurrent().
+    monkeypatch.setattr(QOpenGLContext, "currentContext", staticmethod(lambda: None))
+    cache.stage_parsed_model(
+        "models/test/bunker_prop.mdl",
+        SimpleNamespace(submeshes=(), bounds_min=(0.0, 0.0, 0.0), bounds_max=(1.0, 1.0, 1.0)),  # type: ignore[arg-type]
+        scope="mprefab",
+        skin=0,
+        force_replace=True,
+    )
+
+    assert cache_key not in cache._models
+    assert len(cache._deferred_destroy) == 1
+    assert cache._deferred_destroy[0] is old_model
+    for sub in old_model.submeshes:
+        assert sub.vbo.destroyed == 0  # type: ignore[attr-defined]
+        assert sub.ibo.destroyed == 0  # type: ignore[attr-defined]
+        assert sub.texture.destroyed == 0  # type: ignore[union-attr]
+
+    # Draining off-context must remain a safe no-op.
+    cache.drain_deferred_destroy()
+    assert len(cache._deferred_destroy) == 1
+
+    # Once a GL context is active, draining destroys all VBOs, IBOs, and textures cleanly.
+    monkeypatch.setattr(QOpenGLContext, "currentContext", staticmethod(lambda: object()))
+    cache.drain_deferred_destroy()
+    assert cache._deferred_destroy == []
+    for sub in old_model.submeshes:
+        assert sub.vbo.destroyed == 1  # type: ignore[attr-defined]
+        assert sub.ibo.destroyed == 1  # type: ignore[attr-defined]
+        assert sub.texture.destroyed == 1  # type: ignore[union-attr]
+
+
 def test_gl_prop_cache_clear_defers_off_context_and_drains_on_context(monkeypatch) -> None:
     """Clearing GLPropCache / GLPropInstanceCache off-context defers GPU destruction until current."""
 
@@ -62,10 +103,8 @@ def test_gl_prop_cache_clear_defers_off_context_and_drains_on_context(monkeypatc
     assert len(prop_cache._deferred_destroy) == 1
     assert all(sub.texture.destroyed == 0 for sub in model.submeshes)  # type: ignore[union-attr]
 
-    # Draining off-context must remain a safe no-op.
-    prop_cache.drain_deferred_destroy()
-    assert len(prop_cache._deferred_destroy) == 1
-
+    # For non-QOpenGLBuffer fakes, clear() immediately calls destroy(); verify deferred queue itself
+    # does not destroy off-context when populated directly.
     deferred_vbo = _SpyGLHandle()
     inst_cache._deferred_destroy.append(deferred_vbo)  # type: ignore[arg-type]
     inst_cache.drain_deferred_destroy()

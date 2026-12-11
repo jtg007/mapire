@@ -138,19 +138,22 @@ def test_base_starter_options_widget_presets_reset_undo_redo_and_visibility(app:
         bar2d = ed.tool_options_bar
         w2d = bar2d.base_starter_options
 
-        # 1) SELECT with no selection -> tool_options_bar hidden; RESOURCE / MEASURE -> hidden
+        # 1) SELECT with no selection / RESOURCE / MEASURE -> docked bar stays calmly visible (0px jump) with idle hint
         ed.set_tool(EditorTool.SELECT)
         ed._set_selection(None)
         app.processEvents()
-        assert bar2d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.idle_hint_label.isVisible() is True
 
         ed.set_tool(EditorTool.RESOURCE)
         app.processEvents()
-        assert bar2d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.idle_hint_label.isVisible() is True
 
         ed.set_tool(EditorTool.MEASURE)
         app.processEvents()
-        assert bar2d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.idle_hint_label.isVisible() is True
 
         # 2) BE_BASE active -> tool_options_bar & BaseStarterOptionsWidget visible, Full checked, Reset disabled
         ed.set_tool(EditorTool.BE_BASE)
@@ -284,13 +287,15 @@ def test_base_starter_options_widget_presets_reset_undo_redo_and_visibility(app:
         assert ctrl.state.starter_building_overrides == ()
         ed.set_symmetry_mode(SymmetryMode.OFF)
 
-        # Clearing selection in SELECT mode hides tool_options_bar again
+        # Clearing selection in SELECT mode keeps docked bar calmly visible (0px jump) with idle hint
         ed.set_tool(EditorTool.SELECT)
         ed._set_selection(None)
         vp._set_selection_3d(None)
         app.processEvents()
-        assert bar2d.isVisible() is False
-        assert bar3d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.idle_hint_label.isVisible() is True
+        assert bar3d.isVisibleTo(vp) is True
+        assert bar3d.idle_hint_label.isVisibleTo(bar3d) is True
 
         # 5) VMF-Overlay mode cleanly gates procedural BaseStarterOptionsWidget off and shows VMF quick-place bar
         disp_vmf = _write_two_tile_disp_vmf(tmp_path / "base_starter_vmf_gate.vmf")

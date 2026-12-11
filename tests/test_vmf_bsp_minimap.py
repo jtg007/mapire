@@ -259,7 +259,7 @@ def test_vmf_loaded_minimap_views_navigation_3d_sync_export_and_restore(
         before_walk = win.minimap_widget._scene_cache.background_image(MINIMAP_VIEW_WALKABLE, be)
         assert before_walk is not None
         before_walk_bytes = bytes(before_walk.constBits()[: before_walk.height() * before_walk.bytesPerLine()])
-        win._on_vmf_route_finished(((1500.0, 1400.0), (3000.0, 500.0), (4400.0, -500.0)))
+        win._vmf_presenter.on_route_finished(((1500.0, 1400.0), (3000.0, 500.0), (4400.0, -500.0)))
         win._vmf_presenter.on_block_zone_box(2600.0, 100.0, 3400.0, 900.0, 0.0, True)
         app.processEvents()
         updated_be = win.scene_controller.vmf_backend
@@ -300,7 +300,7 @@ def test_vmf_loaded_minimap_views_navigation_3d_sync_export_and_restore(
         # Closing VMF restores procedural minimap state & resets zoom cleanly
         win.minimap_panel.zoom_in()
         assert win.minimap_panel.is_zoomed is True
-        win._close_vmf_scene()
+        win.close_vmf_scene(check_dirty=False)
         app.processEvents()
 
         assert win.session.is_vmf_overlay_mode is False

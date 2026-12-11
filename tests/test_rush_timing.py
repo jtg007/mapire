@@ -251,3 +251,79 @@ def test_rush_005_bridge_crosses_river_and_retaining_wall_or_block_stroke_blocks
     bs_res = analyze_rush_timing(st_blocked, terrain=flat_terrain)
     heavy_bs = next(t for t in bs_res.base_to_base if t.unit is RushUnitClass.HEAVY_TANK)
     assert heavy_bs.be_time_s is None
+
+
+def test_rush_006_mirrored_off_center_flank_pairs_are_balanced_and_detect_broken_symmetry() -> None:
+    from core import generate_random_layout
+
+    # 1) 180-degree symmetric generated layouts with flank expansion pairs inside the 25% band
+    #    must evaluate as Balanced with zero false contested_asymmetry alerts.
+    base = ProjectState(map_name="sym_flanks", map_width_hu=22000.0, map_height_hu=16000.0)
+    for seed in (1, 3, 21, 42, 77):
+        st = generate_random_layout(base, seed=seed)
+        res = analyze_rush_timing(st, terrain=None)
+        assert res.balance_grade == "Balanced", f"seed={seed}: {res.warnings}"
+        assert res.warnings == ()
+        assert res.max_contested_delta_s <= 0.1
+
+    # 2) Explicit flank pair inside the 25% band (11k vs 14k -> 21.4%): symmetric -> Balanced,
+    #    shifting one node of the pair breaks pair parity -> mirror_pair_asymmetry warning.
+    sym_resources = (
+        Resource("res-flank-be", -1500.0, 4000.0),
+        Resource("res-flank-nf", 1500.0, -4000.0),
+    )
+    sym_routes = (
+        Route(
+            "r-be-flank", RouteType.MAIN, (Point2D(-10000.0, 0.0), Point2D(-1500.0, 4000.0)), 1024.0,
+            start_endpoint=RouteEndpoint.base(Faction.BE), end_endpoint=RouteEndpoint.resource("res-flank-be"),
+        ),
+        Route(
+            "r-nf-flank-be", RouteType.MAIN, (Point2D(-1500.0, 4000.0), Point2D(10000.0, 0.0)), 1024.0,
+            start_endpoint=RouteEndpoint.resource("res-flank-be"), end_endpoint=RouteEndpoint.base(Faction.NF),
+        ),
+        Route(
+            "r-nf-flank", RouteType.MAIN, (Point2D(10000.0, 0.0), Point2D(1500.0, -4000.0)), 1024.0,
+            start_endpoint=RouteEndpoint.base(Faction.NF), end_endpoint=RouteEndpoint.resource("res-flank-nf"),
+        ),
+        Route(
+            "r-be-flank-nf", RouteType.MAIN, (Point2D(1500.0, -4000.0), Point2D(-10000.0, 0.0)), 1024.0,
+            start_endpoint=RouteEndpoint.resource("res-flank-nf"), end_endpoint=RouteEndpoint.base(Faction.BE),
+        ),
+    )
+    sym_state = ProjectState(
+        map_name="flank_pair_sym",
+        map_width_hu=24000.0,
+        map_height_hu=24000.0,
+        seed=7,
+        be_base=Base(Faction.BE, -10000.0, 0.0),
+        nf_base=Base(Faction.NF, 10000.0, 0.0),
+        resources=sym_resources,
+        routes=sym_routes,
+        terrain_settings=TerrainSettings(style=TerrainStyle.FLAT),
+    )
+    sym_res = analyze_rush_timing(sym_state, terrain=None)
+    assert sym_res.balance_grade == "Balanced"
+    assert sym_res.warnings == ()
+    assert sym_res.target_by_id("res-flank-be").role == "be_natural"
+    assert sym_res.target_by_id("res-flank-nf").role == "nf_natural"
+
+    # Shift NF's flank node 2500 HU further from NF (and closer to BE via a longer detour):
+    asym_resources = (
+        Resource("res-flank-be", -1500.0, 4000.0),
+        Resource("res-flank-nf", 0.0, -6800.0),
+    )
+    asym_routes = (
+        sym_routes[0],
+        sym_routes[1],
+        Route(
+            "r-nf-flank", RouteType.MAIN, (Point2D(10000.0, 0.0), Point2D(0.0, -6800.0)), 1024.0,
+            start_endpoint=RouteEndpoint.base(Faction.NF), end_endpoint=RouteEndpoint.resource("res-flank-nf"),
+        ),
+        Route(
+            "r-be-flank-nf", RouteType.MAIN, (Point2D(0.0, -6800.0), Point2D(-10000.0, 0.0)), 1024.0,
+            start_endpoint=RouteEndpoint.resource("res-flank-nf"), end_endpoint=RouteEndpoint.base(Faction.BE),
+        ),
+    )
+    asym_res = analyze_rush_timing(replace(sym_state, resources=asym_resources, routes=asym_routes), terrain=None)
+    assert asym_res.balance_grade != "Balanced"
+    assert any(w.code in ("mirror_pair_asymmetry", "contested_asymmetry") for w in asym_res.warnings)

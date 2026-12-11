@@ -97,7 +97,7 @@ def test_desktop_notifier_fires_on_compile_success_failure_and_export(tmp_path: 
         win.session.set_compile_state(
             replace(win.session.compile_state, target_kind="starter", artifact_target="starter")
         )
-        win._compile_succeeded(
+        win._export_presenter.on_compile_succeeded(
             CompileResult(
                 success=True,
                 stage=CompileStage.VRAD,
@@ -116,7 +116,7 @@ def test_desktop_notifier_fires_on_compile_success_failure_and_export(tmp_path: 
         assert events[0][2] == QSystemTrayIcon.MessageIcon.Information
 
         # 2. Compile non-zero return code failure
-        win._compile_succeeded(
+        win._export_presenter.on_compile_succeeded(
             CompileResult(
                 success=False,
                 stage=CompileStage.VBSP,

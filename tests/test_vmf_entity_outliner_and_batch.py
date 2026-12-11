@@ -573,26 +573,30 @@ def test_gui_outliner_fgd_kv_spawnflags_ctrl_d_and_deterministic_export(tmp_path
         assert fog_obj is not None and parse_spawnflags_int(dict(fog_obj.kv)) == 1
         assert toggle_spawnflag_bit(1, 1, False) == 0
 
-        # 2) Select prop #10, set full Pitch / Yaw / Roll, verify FGD choices combo for 'solid'
+        # 2) Select prop #10, set full Pitch / Yaw / Roll (zero-Apply live preview + coalesced 1-Undo commit)
         panel.outliner_panel.search_edit.clear()
         win._vmf_presenter.on_object_selected("vmf:10")
-        panel.spin_pitch.setValue(14.5)
-        panel.spin_yaw.setValue(125.0)
-        panel.spin_roll.setValue(-9.5)
-        panel.apply_tf_btn.click()
+        undo_before_tf = win.scene_controller.vmf_backend.history.undo_depth
+        panel.kv_editor.spin_pitch.setValue(14.5)
+        panel.kv_editor.spin_yaw.setValue(125.0)
+        panel.kv_editor.spin_roll.setValue(-9.5)
+        # Live preview already updates backend before editingFinished
+        p10_live = win.scene_controller.vmf_backend.objects.get("vmf:10")
+        assert p10_live is not None and p10_live.angles == (14.5, 125.0, -9.5)
+        panel.kv_editor.spin_roll.editingFinished.emit()
+        assert win.scene_controller.vmf_backend.history.undo_depth == undo_before_tf + 1
         p10 = win.scene_controller.vmf_backend.objects.get("vmf:10")
         assert p10 is not None and p10.angles == (14.5, 125.0, -9.5)
 
-        panel.kv_key_combo.setCurrentText("solid")
+        panel.kv_editor.kv_key_combo.setCurrentText("solid")
         assert panel.kv_editor.kv_val_stack.currentIndex() == 1  # FGD choices combo active
-        panel.kv_editor.kv_choices_combo.setCurrentIndex(0)      # "0 — Not Solid"
-        panel.kv_apply_btn.click()
+        panel.kv_editor.kv_choices_combo.setCurrentIndex(0)      # "0 — Not Solid" auto-commits live
         assert dict(win.scene_controller.vmf_backend.objects.get("vmf:10").kv)["solid"] == "0"
 
         # Single-KV reset via KV editor resets an overridden KV without losing Pitch/Yaw/Roll
-        panel.kv_key_combo.setCurrentText("fademaxdist")
-        panel.kv_val_edit.setText("2800")
-        panel.kv_apply_btn.click()
+        panel.kv_editor.kv_key_combo.setCurrentText("fademaxdist")
+        panel.kv_editor.kv_val_edit.setText("2800")
+        panel.kv_editor.kv_val_edit.editingFinished.emit()
         assert dict(win.scene_controller.vmf_backend.objects.get("vmf:10").kv)["fademaxdist"] == "2800"
         panel.kv_editor.kv_reset_btn.click()
         assert "fademaxdist" not in dict(win.scene_controller.vmf_backend.objects.get("vmf:10").kv)
@@ -654,3 +658,477 @@ def test_gui_outliner_fgd_kv_spawnflags_ctrl_d_and_deterministic_export(tmp_path
     finally:
         win.close()
         app.processEvents()
+
+
+def test_empires_match_setup_has_no_unlaid_out_floating_combos(tmp_path: Path) -> None:
+    """Every QComboBox inside VmfEmpiresPanel.params_widget must live in a layout and never overlap status text."""
+
+    from PySide6.QtWidgets import QComboBox, QLayout
+
+    from core.scene import read_vmf_empires_map_setup
+    from ui.vmf_inspector_panel import VmfInspectorPanel
+
+    app = QApplication.instance() or QApplication([])
+    backend = load_vmf_scene(_write_rich_vmf(tmp_path / "rich.vmf"))
+    panel = VmfInspectorPanel()
+    try:
+        panel.set_scene(backend, None)
+        panel.empires_panel.set_map_setup(read_vmf_empires_map_setup(backend))
+        panel.resize(400, 960)
+        panel.show()
+        app.processEvents()
+
+        params_box = panel.empires_panel.params_widget
+
+        def _layout_widgets(lay: QLayout) -> set[int]:
+            found: set[int] = set()
+            for i in range(lay.count()):
+                it = lay.itemAt(i)
+                if it is None:
+                    continue
+                if it.widget() is not None:
+                    found.add(id(it.widget()))
+                elif it.layout() is not None:
+                    found.update(_layout_widgets(it.layout()))
+            return found
+
+        laid_out = _layout_widgets(params_box.layout())
+        status_rect = panel.empires_panel.params_status_label.geometry()
+        for combo in params_box.findChildren(QComboBox):
+            assert id(combo) in laid_out, f"Orphan unlaid-out QComboBox in params_widget: {combo}"
+            assert not combo.geometry().intersects(status_rect), (
+                f"Combo {combo.currentText()!r} overlaps params_status_label: "
+                f"{combo.geometry()} vs {status_rect}"
+            )
+    finally:
+        panel.close()
+        app.processEvents()
+
+
+def test_kv_table_state_column_never_overlaps_override_button_and_added_text(tmp_path: Path) -> None:
+    """Switching between Added and Overridden entities must never leave stale item text behind Ovr buttons."""
+
+    from ui.vmf_inspector_panel import VmfInspectorPanel
+
+    app = QApplication.instance() or QApplication([])
+    backend = load_vmf_scene(_write_rich_vmf(tmp_path / "rich.vmf"))
+    added_prop = backend.add_entity("prop_static", (128.0, 128.0, 64.0), model="models/props/rock01.mdl")
+    backend.set_object_kv("vmf:10", {"disableselfshadowing": "1", "ignorenormals": "1"})
+    base_overridden = backend.objects.get("vmf:10")
+    assert base_overridden is not None
+
+    panel = VmfInspectorPanel()
+    try:
+        panel.set_scene(backend, None)
+        table = panel.kv_editor.kv_table
+
+        def _assert_clean_state_column() -> None:
+            for r in range(table.rowCount()):
+                w = table.cellWidget(r, 2)
+                it = table.item(r, 2)
+                txt = it.text() if it is not None else ""
+                if w is not None:
+                    assert txt == "", f"Row {r} has both cellWidget and non-empty item text {txt!r}"
+                    assert w.objectName() == "kvResetCellButton"
+                else:
+                    assert txt != "", f"Row {r} has neither cellWidget nor state text"
+
+        # Transition 1: Added -> Overridden Base (reproduces the stale 'Added' behind 'Ovr ↺' bug)
+        panel.set_selected_objects(added_prop, (added_prop,))
+        _assert_clean_state_column()
+        assert all(table.cellWidget(r, 2) is None for r in range(table.rowCount()))
+
+        panel.set_selected_objects(base_overridden, (base_overridden,))
+        _assert_clean_state_column()
+        assert any(table.cellWidget(r, 2) is not None for r in range(table.rowCount()))
+
+        # Transition 2: Overridden Base -> Added (must remove previous cellWidgets cleanly)
+        panel.set_selected_objects(added_prop, (added_prop,))
+        _assert_clean_state_column()
+        assert all(table.cellWidget(r, 2) is None for r in range(table.rowCount()))
+    finally:
+        panel.close()
+        app.processEvents()
+
+
+def test_single_selected_vmf_prop_exposes_model_swap_and_select_all_same(tmp_path: Path) -> None:
+    """Selecting 1 VMF prop surfaces Swap Model (3D) + Select All Same (N) right inside the Inspector."""
+
+    from ui.vmf_inspector_panel import VmfInspectorPanel
+
+    app = QApplication.instance() or QApplication([])
+    backend = load_vmf_scene(_write_rich_vmf(tmp_path / "rich.vmf"))
+    prop10 = backend.objects.get("vmf:10")
+    prop12 = backend.objects.get("vmf:12")
+    non_model = next(o for o in backend.objects.active_objects() if not o.model and not o.classname.startswith("prop_"))
+    assert prop10 is not None and prop12 is not None
+
+    panel = VmfInspectorPanel()
+    try:
+        panel.set_scene(backend, None)
+        panel.resize(400, 960)
+        panel.show()
+        app.processEvents()
+
+        browse_hits: list[bool] = []
+        same_hits: list[bool] = []
+        panel.browse_swap_model_requested.connect(lambda: browse_hits.append(True))
+        panel.select_same_model_requested.connect(lambda: same_hits.append(True))
+
+        # 1) Single prop with 2 matching instances (#10 and #11)
+        panel.set_selected_objects(prop10, (prop10,))
+        app.processEvents()
+        assert panel.scene_tab.context_stack.currentIndex() == 1
+        assert panel.single_model_bar.isVisible() is True
+        assert panel.single_model_bar.swap_model_btn.isEnabled() is True
+        assert panel.single_model_bar.select_same_model_btn.isEnabled() is True
+        assert "(2)" in panel.single_model_bar.select_same_model_btn.text()
+
+        panel.single_model_bar.swap_model_btn.click()
+        panel.single_model_bar.select_same_model_btn.click()
+        assert len(browse_hits) == 1
+        assert len(same_hits) == 1
+
+        # 2) Unique prop model (#12) -> swap enabled, select-same disabled cleanly
+        panel.set_selected_objects(prop12, (prop12,))
+        app.processEvents()
+        assert panel.single_model_bar.isVisible() is True
+        assert panel.single_model_bar.swap_model_btn.isEnabled() is True
+        assert panel.single_model_bar.select_same_model_btn.isEnabled() is False
+
+        # 3) Non-model entity -> single_model_bar hidden cleanly
+        panel.set_selected_objects(non_model, (non_model,))
+        app.processEvents()
+        assert panel.single_model_bar.isVisible() is False
+
+        # 4) Brush model (*N) -> single_model_bar hidden (only real .mdl / prop_* get model swap)
+        from core.scene import SceneObject
+
+        brush_trig = SceneObject(
+            object_id="vmf:999",
+            kind="entity",
+            classname="trigger_multiple",
+            origin=(0.0, 0.0, 64.0),
+            bounds_min=(-64.0, -64.0, 0.0),
+            bounds_max=(64.0, 64.0, 128.0),
+            model="*5",
+        )
+        panel.set_selected_objects(brush_trig, (brush_trig,))
+        app.processEvents()
+        assert panel.single_model_bar.isVisible() is False
+    finally:
+        panel.model_preview_3d.cleanup()
+        panel.close()
+        app.processEvents()
+
+
+def test_batch_edit_context_stack_collapses_height_and_buttons_never_clip(tmp_path: Path) -> None:
+    """Switching Single -> Multi must collapse context_stack height (zero empty void) with unclipped buttons."""
+
+    from PySide6.QtWidgets import QScrollArea
+
+    from ui.collapsible_drawer import ActivePageStack
+    from ui.vmf_inspector_panel import VmfInspectorPanel
+
+    app = QApplication.instance() or QApplication([])
+    backend = load_vmf_scene(_write_rich_vmf(tmp_path / "rich.vmf"))
+    prop10 = backend.objects.get("vmf:10")
+    prop11 = backend.objects.get("vmf:11")
+    assert prop10 is not None and prop11 is not None
+
+    panel = VmfInspectorPanel()
+    slot = ActivePageStack()
+    slot.addWidget(panel.scene_tab)
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setWidget(slot)
+    try:
+        panel.set_scene(backend, None)
+        scroll.resize(392, 820)
+        scroll.show()
+        app.processEvents()
+
+        panel.set_selected_objects(prop10, (prop10,))
+        app.processEvents()
+        single_h = panel.scene_tab.context_stack.height()
+
+        panel.set_selected_objects(prop10, (prop10, prop11))
+        app.processEvents()
+        multi_h = panel.scene_tab.context_stack.height()
+
+        assert single_h > 360
+        assert multi_h < 320, f"Hidden single page inflated multi context_stack height to {multi_h}px"
+        assert panel.batch_edit_bar.dup_btn.width() >= panel.batch_edit_bar.dup_btn.minimumSizeHint().width()
+        assert panel.batch_edit_bar.delete_btn.width() >= panel.batch_edit_bar.delete_btn.minimumSizeHint().width()
+    finally:
+        panel.model_preview_3d.cleanup()
+        scroll.close()
+        panel.close()
+        app.processEvents()
+
+
+def test_inspector_3d_preview_renders_mdl_brush_light_and_hides_on_empty(tmp_path: Path) -> None:
+    """InspectorModelPreview3DWidget renders live 3D previews for MDL, brush, light & multi-select, and hides when empty."""
+
+    import numpy as np
+
+    from core.scene import SceneObject
+    from source.mdl_read import ModelMaterial, ModelSubmesh, ParsedModel
+    from ui.vmf_inspector_panel import VmfInspectorPanel
+    from ui.vpk_asset_worker import build_inspector_preview_mesh
+
+    app = QApplication.instance() or QApplication([])
+    backend = load_vmf_scene(_write_rich_vmf(tmp_path / "rich.vmf"))
+    prop10 = backend.objects.get("vmf:10")
+    prop11 = backend.objects.get("vmf:11")
+    assert prop10 is not None and prop11 is not None
+
+    # Synthetic textured ParsedModel to verify UV-sampled VTF extraction & tri_no_cull without requiring VPKs.
+    tex = np.zeros((4, 4, 4), dtype=np.uint8)
+    tex[:, :, 0] = 60
+    tex[:, :, 1] = 180
+    tex[:, :, 2] = 90
+    tex[:, :, 3] = 255
+    verts = np.array(
+        [
+            [0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.25, 0.25],
+            [64.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.75, 0.25],
+            [32.0, 64.0, 96.0, 0.0, 0.0, 1.0, 0.50, 0.75],
+        ],
+        dtype=np.float32,
+    )
+    parsed = ParsedModel(
+        model_path="models/test/tree_demo.mdl",
+        submeshes=(
+            ModelSubmesh(
+                vertices=verts,
+                indices=np.array([0, 1, 2], dtype=np.uint32),
+                material_name="test/foliage",
+                material=ModelMaterial(name="test/foliage", rgba=tex, alpha_test=True),
+            ),
+        ),
+        bounds_min=(0.0, 0.0, 0.0),
+        bounds_max=(64.0, 64.0, 96.0),
+    )
+    built = build_inspector_preview_mesh(parsed, skin=0)
+    assert built is not None
+    assert built.total_tris == 1
+    assert len(built.submeshes) == 1
+    assert built.tri_no_cull is not None and bool(built.tri_no_cull[0]) is True
+    assert built.tri_rgb[0, 1] > 0.65
+
+    # Verify per-pixel textured Z-buffer rasterizer renders real VTF pixels over transparent background
+    from ui.inspector_preview_raster import rasterize_textured_preview_zbuffer
+
+    zimg = rasterize_textured_preview_zbuffer(built, width=160, height=120, yaw=0.68, pitch=0.34, zoom=1.0)
+    assert not zimg.isNull() and zimg.width() == 160 and zimg.height() == 120
+    # Corner (0, 0) must stay transparent so the antialiased studio backdrop shows through
+    assert zimg.pixelColor(0, 0).alpha() == 0
+    # At least one covered pixel must carry opaque VTF green dominance
+    opaque_green = sum(
+        1
+        for y in range(20, 100, 2)
+        for x in range(30, 130, 2)
+        if zimg.pixelColor(x, y).alpha() == 255 and zimg.pixelColor(x, y).green() > zimg.pixelColor(x, y).red()
+    )
+    assert opaque_green > 20
+
+    panel = VmfInspectorPanel()
+    try:
+        panel.set_scene(backend, None)
+        panel.resize(400, 900)
+        panel.show()
+        app.processEvents()
+
+        prev = panel.model_preview_3d
+        # Default OFF: stays hidden even when a prop is selected until the user toggles 3D ON
+        assert panel.is_3d_preview_enabled is False
+        assert panel.scene_tab.preview_3d_toggle_btn.isChecked() is False
+        assert prev.isVisible() is False
+
+        panel.set_selected_objects(prop10, (prop10,))
+        app.processEvents()
+        assert prev.isVisible() is False
+
+        # Toggle 3D preview ON -> immediately displays the selected prop preview
+        panel.scene_tab.preview_3d_toggle_btn.click()
+        app.processEvents()
+        assert panel.is_3d_preview_enabled is True
+        assert prev.isVisible() is True
+        prev.set_preview_mesh_direct(built, title="tree_demo.mdl")
+        img_mdl = prev.grab()
+        assert not img_mdl.isNull() and img_mdl.height() == 184
+
+        prev.spin_toggle_btn.click()
+        assert prev._spinning is False
+        prev.spin_toggle_btn.click()
+        assert prev._spinning is True
+
+        # 2) Multi-select shared model -> shows ×2 count badge
+        panel.set_selected_objects(prop10, (prop10, prop11))
+        app.processEvents()
+        assert prev.isVisible() is True
+        assert prev._count_badge == "×2"
+
+        # 3) Light entity -> directional sun orb & ray
+        light_ent = SceneObject(
+            object_id="vmf:777",
+            kind="entity",
+            classname="light_environment",
+            origin=(0.0, 0.0, 256.0),
+            angles=(0.0, 120.0, 0.0),
+            kv=(("_light", "255 210 140 400"), ("pitch", "-40")),
+        )
+        panel.set_selected_objects(light_ent, (light_ent,))
+        app.processEvents()
+        assert prev.isVisible() is True
+        assert prev._mesh is not None and prev._mesh.total_tris > 100
+        assert "RGB (255, 210, 140)" in prev._subtitle_hint
+        assert not prev.grab().isNull()
+
+        # 4) Brush trigger -> shaded 3D volume with true dimensions
+        trig = SceneObject(
+            object_id="vmf:778",
+            kind="entity",
+            classname="trigger_multiple",
+            origin=(0.0, 0.0, 80.0),
+            bounds_min=(-128.0, -64.0, 0.0),
+            bounds_max=(128.0, 64.0, 160.0),
+            model="*5",
+        )
+        panel.set_selected_objects(trig, (trig,))
+        app.processEvents()
+        assert prev.isVisible() is True
+        assert "256 × 128 × 160 HU" in prev._size_badge
+        assert not prev.grab().isNull()
+
+        # 5) Toggle 3D preview back OFF -> immediately collapses even with active selection
+        panel.scene_tab.preview_3d_toggle_btn.click()
+        app.processEvents()
+        assert panel.is_3d_preview_enabled is False
+        assert prev.isVisible() is False
+
+        # 6) Empty selection while ON -> cleanly collapsed
+        panel.set_3d_preview_enabled(True, persist=False)
+        panel.set_selected_objects(None, ())
+        app.processEvents()
+        assert prev.isVisible() is False
+    finally:
+        panel.model_preview_3d.cleanup()
+        panel.close()
+        app.processEvents()
+
+
+def test_vmf_colored_layers_blend_and_mprefab_placement_with_prior_selection(tmp_path: Path) -> None:
+    """Translucent tool_overlay in VMF mode must blend without NameError, and placing a Blender .mprefab must ignore stale VMF selection gizmos."""
+
+    from types import SimpleNamespace
+
+    from PySide6.QtCore import QPointF
+
+    from ui.gl_scene_3d import GL_BLEND, GL_ONE_MINUS_SRC_ALPHA, GL_SRC_ALPHA
+    from ui.mprefab_viewport_bridge import MprefabPlacementState, MprefabViewportBridge3D
+    from ui.tools import EditorTool
+    from ui.transform_gizmo_3d import TransformGizmo3DController
+    from ui.viewport_3d_vmf_mesh import draw_colored_layers_3d
+    from ui.vmf_sculpt_tools_3d import handle_vmf_canvas_press_3d
+
+    # 1) Verify draw_colored_layers_3d enables/disables GL_BLEND cleanly on translucent tool_overlay
+    gl_calls: list[tuple[str, tuple[object, ...]]] = []
+
+    class _FakeGL:
+        def glUniformMatrix4fv(self, *_a): pass
+        def glUniform3f(self, *_a): pass
+        def glUniform1f(self, *_a): pass
+        def glUniform1i(self, *_a): pass
+        def glEnable(self, cap): gl_calls.append(("enable", (cap,)))
+        def glDisable(self, cap): gl_calls.append(("disable", (cap,)))
+        def glBlendFunc(self, s, d): gl_calls.append(("blendfunc", (s, d)))
+        def glDepthMask(self, flag): gl_calls.append(("depthmask", (flag,)))
+        def glDrawArrays(self, mode, first, count): gl_calls.append(("draw", (mode, first, count)))
+
+    class _FakeProg:
+        def bind(self): return True
+        def release(self): pass
+        def uniformLocation(self, name): return 1
+        def attributeLocation(self, name): return 0
+        def setUniformValue(self, *_a): pass
+        def enableAttributeArray(self, *_a): pass
+        def disableAttributeArray(self, *_a): pass
+        def setAttributeBuffer(self, *_a): pass
+
+    class _FakeVbo:
+        def bind(self): return True
+        def release(self): pass
+
+    backend = load_vmf_scene(_write_rich_vmf(tmp_path / "rich.vmf"))
+    fake_canvas = SimpleNamespace(
+        _scene_backend=backend,
+        _color_prog=_FakeProg(),
+        _layer_vbos={"tool_overlay": (_FakeVbo(), 12)},
+        _accent_lights=SimpleNamespace(upload_uniforms=lambda *_a, **_k: None, clear_uniforms=lambda *_a, **_k: None),
+        _shadow_map=SimpleNamespace(available=False),
+        _collision_ghost_3d=None,
+        _playtest_active=False,
+        in_game_mode=False,
+        show_props=True,
+        show_markers=True,
+        show_fog=True,
+        z_scale=1.0,
+        cutaway_enabled=False,
+        cutaway_max_z_hu=0.0,
+    )
+    vec = SimpleNamespace(x=lambda: 0.0, y=lambda: 0.0, z=lambda: 1.0)
+    draw_colored_layers_3d(
+        fake_canvas,
+        _FakeGL(),
+        q_mvp=object(),
+        sun_vec=vec,
+        eye_vec=vec,
+        fog_vec=vec,
+        dyn_fog_start=1000.0,
+        dyn_fog_end=10000.0,
+        shadows_on=False,
+        q_light_mvp=object(),
+        shadow_texel=0.0,
+        used_textured_horizon=True,
+        used_real_props=True,
+        used_real_vehicle=False,
+    )
+    assert ("enable", (GL_BLEND,)) in gl_calls
+    assert ("blendfunc", (GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)) in gl_calls
+    assert ("depthmask", (False,)) in gl_calls
+    assert ("depthmask", (True,)) in gl_calls
+    assert ("disable", (GL_BLEND,)) in gl_calls
+
+    # 2) Verify stale VMF entity selection gizmo is suppressed while placing a Blender .mprefab
+    mp_bridge = MprefabViewportBridge3D()
+    mp_bridge.placement = MprefabPlacementState(active_asset_id="studio_wall_01", yaw_degrees=90.0, z_offset_hu=8.0)
+
+    gizmo = TransformGizmo3DController()
+    placed_emits: list[tuple[object, ...]] = []
+    gizmo_drag_attempted: list[bool] = []
+
+    class _TrapGizmo:
+        def try_begin_drag(self, *_a, **_k):
+            gizmo_drag_attempted.append(True)
+            return True
+
+    press_canvas = SimpleNamespace(
+        _scene_backend=backend,
+        _edit_tool=EditorTool.PROP,
+        _selected_scene_object_ids=("vmf:10",),
+        _mprefab_3d=mp_bridge,
+        _transform_gizmo_3d=_TrapGizmo(),
+        _vmf_face_pick_active=False,
+        _vmf_io_pick_active=False,
+        _pick_vmf_surface=lambda _pos: (128.0, 256.0, 64.0),
+        vmf_mprefab_place_requested=SimpleNamespace(emit=lambda *a: placed_emits.append(a)),
+        vmf_place_requested=SimpleNamespace(emit=lambda *a: None),
+        parentWidget=lambda: None,
+    )
+    assert gizmo._resolve_full_target(press_canvas) is None
+    fake_event = SimpleNamespace(position=lambda: QPointF(100.0, 100.0))
+    handle_vmf_canvas_press_3d(press_canvas, fake_event, Qt.KeyboardModifier.NoModifier, object)
+    assert not gizmo_drag_attempted, "Stale VMF entity gizmo must never hijack .mprefab placement clicks"
+    assert placed_emits == [("studio_wall_01", 128.0, 256.0, 64.0, 90.0, 8.0)]

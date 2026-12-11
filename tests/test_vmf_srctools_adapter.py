@@ -259,7 +259,7 @@ def test_vmf_sculpt_escape_and_focus_loss_cancel_uncommitted_preview(tmp_path: P
         # 1) Simulate in-progress 3D VMF sculpt drag + Escape cancellation.
         vp.canvas._vmf_sculpt_active = True
         vp.canvas._vmf_sculpt_last_xy = (0.0, 0.0)
-        win._on_vmf_sculpt_dab_3d("raise", 0.0, 0.0, 512.0, 120.0, None)
+        win._vmf_presenter.on_sculpt_dab_3d("raise", 0.0, 0.0, 512.0, 120.0, None)
         assert float(backend.displacement_engine.current_channels_readonly()[0][:, 2].sum()) > base_z_sum + 20.0
         assert vp.has_active_gesture() is True
 
@@ -272,7 +272,7 @@ def test_vmf_sculpt_escape_and_focus_loss_cancel_uncommitted_preview(tmp_path: P
         # 2) Simulate in-progress 3D VMF sculpt drag + focusOutEvent cancellation.
         vp.canvas._vmf_sculpt_active = True
         vp.canvas._vmf_sculpt_last_xy = (0.0, 0.0)
-        win._on_vmf_sculpt_dab_3d("raise", 0.0, 0.0, 512.0, 120.0, None)
+        win._vmf_presenter.on_sculpt_dab_3d("raise", 0.0, 0.0, 512.0, 120.0, None)
         assert float(backend.displacement_engine.current_channels_readonly()[0][:, 2].sum()) > base_z_sum + 20.0
 
         vp.canvas.focusOutEvent(QFocusEvent(QEvent.Type.FocusOut, Qt.FocusReason.ActiveWindowFocusReason))

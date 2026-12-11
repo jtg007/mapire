@@ -51,7 +51,7 @@ def test_route_inspector_controls_change_route_state() -> None:
     combo = window.route_inspector.type_combo
     combo.setCurrentIndex(combo.findData(RouteType.SIDE.value))
     window.route_inspector.width_edit.setText("640")
-    window._route_width_changed()
+    window.route_inspector._on_width_edit_finished()
 
     route = controller.route("route-inspector")
     assert route.route_type is RouteType.SIDE

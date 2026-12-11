@@ -148,7 +148,8 @@ def test_left_rail_chevrons_sub_icons_toggle_mirror_multi_open_and_flyout(app: Q
         assert not hasattr(win, "active_tool_banner")
         assert win.status_guide_button.isVisible()
         assert win.status_guide_button.parent() is win.statusBar()
-        assert bar2d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.idle_hint_label.isVisible() is True
         assert all(not drawer.isVisible() for drawer in rail.submode_drawers.values())
         assert all(chev.property("chevron") == "›" for chev in rail.chevron_buttons.values())
 
@@ -226,7 +227,8 @@ def test_left_rail_chevrons_sub_icons_toggle_mirror_multi_open_and_flyout(app: Q
         assert routes_drawer.isVisible() is True
         assert inspect_drawer.isVisible() is True
         assert inspect_drawer.submode_buttons["build_check"].text().strip() == "Build Check"
-        assert bar2d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.idle_hint_label.isVisible() is True
 
         # Clicking a single tool (Sculpt) leaves all user-opened groups open too!
         rail.group_buttons[ToolGroupId.SCULPT].click()
@@ -245,11 +247,12 @@ def test_left_rail_chevrons_sub_icons_toggle_mirror_multi_open_and_flyout(app: Q
         assert bases_drawer.isVisible() is True
         assert inspect_drawer.isVisible() is True
 
-        # Esc returns cleanly to SELECT and hides tool_options_bar
+        # Esc returns cleanly to SELECT and shows calm idle hint (0px viewport jump)
         QTest.keyClick(ed, Qt.Key.Key_Escape)
         app.processEvents()
         assert ed.current_tool is EditorTool.SELECT
-        assert bar2d.isVisible() is False
+        assert bar2d.isVisible() is True
+        assert bar2d.idle_hint_label.isVisible() is True
         assert "Select / move" in win.statusBar().currentMessage()
 
         # 5) 48px collapsed icon-rail mode: clicking a multi-tool tile opens flyout right beside it
@@ -284,7 +287,8 @@ def test_left_rail_chevrons_sub_icons_toggle_mirror_multi_open_and_flyout(app: Q
         app.processEvents()
         assert vp.current_tool is EditorTool.MEASURE
         assert ed.current_tool is EditorTool.MEASURE
-        assert vp.tool_options_bar.isVisible() is False
+        assert vp.tool_options_bar.isVisible() is True
+        assert vp.tool_options_bar.idle_hint_label.isVisible() is True
 
         bases_drawer.submode_buttons["base"].click()
         app.processEvents()
@@ -405,7 +409,7 @@ def test_vmf_overlay_and_simple_mode_gating_block_invalid_submodes(app: QApplica
         assert routes_drawer.submode_buttons["side_route"].isVisible()
         assert not routes_drawer.submode_buttons["curve_route"].isVisible()
         assert not routes_drawer.submode_buttons["curve_route"].isEnabled()
-        assert win.map_editor.tool_options_bar.isVisible() is False
+        assert win.map_editor.tool_options_bar.isVisible() is True
 
         rail.group_buttons[ToolGroupId.BASES_BUILDINGS].click()
         app.processEvents()

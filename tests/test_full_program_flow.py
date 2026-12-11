@@ -385,12 +385,12 @@ def test_full_vmf_overlay_lifecycle(monkeypatch, tmp_path: Path) -> None:
         assert "Road Route" in win.status_tool_hint_label.text()
 
         # Sculpt displacements + apply auto-slope blend alpha
-        win._on_vmf_sculpt_stroke_2d("raise", ((-512.0, 0.0),), 384.0, 512.0, None)
-        win._on_vmf_auto_slope_alpha(5.0, 18.0, False)
+        win._vmf_presenter.on_sculpt_stroke_2d("raise", ((-512.0, 0.0),), 384.0, 512.0, None)
+        win._vmf_presenter.on_auto_slope_alpha(5.0, 18.0, False)
         assert len(backend.overlay.displacement_deltas) > 0
 
         # Draw VMF overlay road route
-        win._on_vmf_route_finished(((-400.0, -80.0), (0.0, 0.0), (400.0, 80.0)))
+        win._vmf_presenter.on_route_finished(((-400.0, -80.0), (0.0, 0.0), (400.0, 80.0)))
         assert len(backend.overlay.routes) == 1
 
         # Place entity via VMF inspector custom 3D prop model + foliage flags
@@ -399,11 +399,11 @@ def test_full_vmf_overlay_lifecycle(monkeypatch, tmp_path: Path) -> None:
             skin=0,
             is_foliage=True,
         )
-        win._on_vmf_place_2d(128.0, -128.0)
+        win._vmf_presenter.on_place_2d(128.0, -128.0)
         assert len(backend.overlay.added_entities) >= 1
 
         # Create procedural zone
-        win._on_vmf_create_center_zone()
+        win._vmf_presenter.on_create_center_zone()
         assert len(backend.overlay.procedural_zones) == 1
 
         # Undo & Redo cycle
@@ -413,8 +413,9 @@ def test_full_vmf_overlay_lifecycle(monkeypatch, tmp_path: Path) -> None:
         win._redo()
         assert len(backend.overlay.procedural_zones) == 1
 
-        # Save & reload sidecar
-        sc_path = save_overlay_sidecar(backend.overlay, default_sidecar_path(vmf_path))
+        # Save & reload sidecar via controller so overlay dirty state clears cleanly
+        sc_path = win.scene_controller.save_sidecar()
+        assert sc_path == default_sidecar_path(vmf_path)
         reloaded_ov = load_overlay_sidecar(sc_path)
         assert len(reloaded_ov.routes) == 1
         assert len(reloaded_ov.procedural_zones) == 1

@@ -235,7 +235,7 @@ def test_stale_generation_id_discards_stage_b_and_cancel_event_aborts_worker(app
         window._generation_id = 10
         window._generation_thread = object()  # simulate active slot guard
         stale_req = TerrainWorkflowRequest(state, GridSampling(17, 13), generation_id=9)
-        window._terrain_stage_a_ready(TerrainStageAResult(stale_req, stage_a_seen[0].terrain))
+        window._terrain_bridge.on_stage_a_ready(TerrainStageAResult(stale_req, stage_a_seen[0].terrain))
         assert controller.terrain_result is None
     finally:
         window._generation_thread = None

@@ -363,13 +363,13 @@ def test_mainwindow_wave2_overlay_editing_workflow(tmp_path: Path) -> None:
 
         props = [o for o in sc.vmf_backend.objects.active_objects() if o.classname == "prop_static"]
         assert len(props) == 3
-        win._on_vmf_object_selected(props[0].object_id)
+        win._vmf_presenter.on_object_selected(props[0].object_id)
         assert sc.selected_object_id == props[0].object_id
-        assert win.map_editor.tool_options_bar.delete_selection_button.isVisibleTo(win.map_editor.tool_options_bar)
-        win._on_vmf_object_moved_2d(props[0].object_id, 200.0, -100.0, True)
-        win._on_vmf_entity_kv_applied(props[0].object_id, {"disableshadows": "1"})
-        win._on_vmf_place_2d(-200.0, 150.0)
-        win._on_vmf_create_center_zone()
+        assert win.map_editor.tool_options_bar.selection_chip.isVisibleTo(win.map_editor.tool_options_bar)
+        win._vmf_presenter.on_object_moved_2d(props[0].object_id, 200.0, -100.0, True)
+        win._vmf_presenter.on_entity_kv_changed(props[0].object_id, {"disableshadows": "1"})
+        win._vmf_presenter.on_place_2d(-200.0, 150.0)
+        win._vmf_presenter.on_create_center_zone()
 
         assert win._save_project() is True
         assert sc.sidecar_path is not None and sc.sidecar_path.is_file()

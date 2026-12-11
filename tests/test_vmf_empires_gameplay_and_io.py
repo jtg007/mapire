@@ -714,12 +714,15 @@ def test_vmf4_gui_end_to_end_setup_io_balance_and_async_export(tmp_path: Path) -
         emp_panel = win.vmf_inspector_panel.empires_panel
         io_ed = win.vmf_inspector_panel.io_editor
 
-        # 1) Map Setup form populated and applies 1-Undo edit
+        # 1) Map Setup form populated and applies zero-Apply live + 1-Undo edit
         assert emp_panel.be_tickets_spin.value() == 150
+        undo_before = win._workspace.scene_controller.vmf_backend.history.undo_depth
+        emp_panel.be_tickets_spin.setValue(225)
         emp_panel.be_tickets_spin.setValue(250)
-        emp_panel.apply_params_btn.click()
+        emp_panel.be_tickets_spin.editingFinished.emit()
         app.processEvents()
         assert win._workspace.vmf_editing.empires.read_map_setup().params.be_tickets == 250
+        assert win._workspace.scene_controller.vmf_backend.history.undo_depth == undo_before + 1
 
         # 2) Entity I/O widget adds output and updates 2D/3D overlays
         params_obj = next(
@@ -912,7 +915,7 @@ def test_vmf_base_quick_place_bar_and_map_check_panel(tmp_path: Path) -> None:
         assert be_entry.entry_id == "bldg:emp_building_imp_barracks"
 
         # Closing VMF scene hides the VMF-only dedicated building buttons cleanly
-        win._close_vmf_scene()
+        win.close_vmf_scene(check_dirty=False)
         app.processEvents()
         for btn in win.tool_rail.vmf_building_buttons.values():
             assert btn.isHidden()

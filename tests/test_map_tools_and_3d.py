@@ -620,13 +620,14 @@ def test_tool_rail_active_banner_hover_tags_smart_escape_and_guide(app):
     window.map_editor._set_selection(Selection.resource(res0.resource_id))
     app.processEvents()
     assert window.map_editor.tool_options_bar.isVisible()
-    assert window.map_editor.tool_options_bar.delete_selection_button.isVisible()
+    assert window.map_editor.tool_options_bar.selection_chip.isVisible()
+    assert not hasattr(window.map_editor.tool_options_bar, "delete_selection_button")
     assert res0.resource_id in window.map_editor.tool_options_bar.selection_label.text()
 
     # Smart Escape: returns cleanly to Select
     window.tool_rail.button_for_tool(EditorTool.SCULPT).click()
     app.processEvents()
-    window._exit_active_tool()
+    window.map_editor.handle_escape()
     app.processEvents()
     assert window.map_editor.current_tool is EditorTool.SELECT
     assert "Select / move" in window.status_tool_hint_label.text()

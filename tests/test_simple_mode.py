@@ -197,20 +197,25 @@ def test_expert_toggle_hides_raw_settings_and_is_remembered(app, tmp_path):
         assert not workflow.simple_panel.resource_barracks_checkbox.isVisible()
         visible_tabs = [window.workflow_tabs.tabText(i) for i in range(window.workflow_tabs.count())
                         if window.workflow_tabs.isTabVisible(i)]
-        assert visible_tabs == ["Terrain", "Map check", "Sky && light", "Textures"]
+        assert visible_tabs == ["Map", "World && Style", "Check", "Build"]
         expert_menu = next(a for a in window.menuBar().actions() if a.text() == "Expert")
         assert not expert_menu.isVisible()
 
+        width_before = window.width()
+        sidebar_w_before = window.right_splitter.width()
         window._actions["expert_mode"].trigger()
         app.processEvents()
         assert window.expert_mode and settings.value(EXPERT_MODE_KEY, type=bool)
+        assert window.width() == width_before
+        assert window.right_splitter.width() == sidebar_w_before
         simple = workflow.simple_panel
         assert workflow.settings_panel.isVisible()
-        # Preset and layout generator stay; the sliders make room for the raw fields.
+        # Progressive disclosure keeps the primary sliders visible while expanding Advanced drawers.
         assert simple.look_combo.isVisible() and simple.random_map_button.isVisible()
-        assert not simple.height_slider.isVisible() and not simple.decoration_slider.isVisible()
+        assert simple.height_slider.isVisible() and simple.decoration_slider.isVisible()
         assert simple.high_value_chance_slider.isVisible() and simple.resource_barracks_checkbox.isVisible()
-        assert workflow.export_vmf_button.isVisible() and expert_menu.isVisible()
+        assert workflow.advanced_export_drawer.is_expanded and expert_menu.isVisible()
+        assert workflow.export_vmf_button.isVisibleTo(workflow.build_controls_widget)
         assert all(window.workflow_tabs.isTabVisible(i) for i in range(window.workflow_tabs.count()))
         # Raw actions stay enabled in both modes (they are only hidden from the menu bar).
         assert window._actions["analyze"].isEnabled()

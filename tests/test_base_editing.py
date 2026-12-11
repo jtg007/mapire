@@ -337,15 +337,16 @@ def test_ap10c_delete_base_in_2d_and_3d_with_confirmation_and_undo(monkeypatch) 
     win.show()
     app.processEvents()
     try:
-        # 2D: Select BE base -> Delete button visible (Duplicate hidden) -> click deletes BE + route-1.
+        # 2D: Select BE base -> identity chip visible (Duplicate & red Delete button absent) -> Del deletes BE + route-1.
         win.map_editor.set_symmetry_mode(SymmetryMode.OFF)
         win.map_editor._set_selection(Selection.base("BE"))
         app.processEvents()
         bar_2d = win.map_editor.tool_options_bar.selection_bar
-        assert bar_2d.delete_selection_button.isVisible()
+        assert bar_2d.selection_chip.isVisible()
+        assert not hasattr(bar_2d, "delete_selection_button")
         assert not bar_2d.duplicate_button.isVisible()
 
-        bar_2d.delete_selection_button.click()
+        win.map_editor._delete_selection()
         app.processEvents()
         assert ctrl.state.be_base is None
         assert ctrl.state.routes == ()
@@ -366,7 +367,8 @@ def test_ap10c_delete_base_in_2d_and_3d_with_confirmation_and_undo(monkeypatch) 
         vp._set_selection_3d(Selection.base("NF"))
         app.processEvents()
         bar_3d = vp.tool_options_bar.selection_bar
-        assert bar_3d.delete_selection_button.isVisible()
+        assert bar_3d.selection_chip.isVisible()
+        assert not hasattr(bar_3d, "delete_selection_button")
         assert not bar_3d.duplicate_button.isVisible()
 
         prompts_before = len(prompts)
@@ -1120,12 +1122,12 @@ def test_ap10d_starter_symmetry_sync_3d_raycast_pick_drag_rotate_delete_and_cont
         )
         assert len(ap11_ghosts) == 2 and ap11_ghosts[1].is_symmetry_mirror
 
-        # 2) Select BE Commander -> context bar shows StarterBuildingInlineEditor (Delete enabled, Duplicate disabled).
+        # 2) Select BE Commander -> context bar shows StarterBuildingInlineEditor (Duplicate & red Delete button absent).
         vp._set_selection_3d(Selection.starter_building("BE:commander"))
         app.processEvents()
         sel_bar = vp.tool_options_bar.selection_bar
         assert sel_bar.starter_building_editor.isVisible()
-        assert sel_bar.delete_selection_button.isVisible()
+        assert not hasattr(sel_bar, "delete_selection_button")
         assert not sel_bar.duplicate_button.isVisible()
         assert not sel_bar.starter_building_editor.reset_button.isEnabled()  # not overridden yet
 

@@ -170,7 +170,7 @@ def test_unified_bottom_bar_eliminates_top_jumping_for_all_inspectors(app: QAppl
         assert not bar._curve_route_width_slider.isVisible()
         assert bar.route_width_slider is win.route_inspector.width_slider
 
-        # Base selection shows BaseInspector + Focus/Mirror/Delete without Duplicate
+        # Base selection shows BaseInspector + Focus/Mirror without Duplicate or clunky red Delete button
         win.map_editor._set_selection(Selection.base("BE"))
         app.processEvents()
         assert bar.isVisible()
@@ -178,7 +178,7 @@ def test_unified_bottom_bar_eliminates_top_jumping_for_all_inspectors(app: QAppl
         assert bar.selection_label.text() == "BE Base"
         assert bar.focus_selection_button.isVisible()
         assert bar.mirror_selection_button.isVisible()
-        assert bar.delete_selection_button.isVisible()
+        assert not hasattr(bar, "delete_selection_button")
         assert not bar.duplicate_selection_button.isVisible()
     finally:
         win._confirm_discard_if_dirty = lambda: True

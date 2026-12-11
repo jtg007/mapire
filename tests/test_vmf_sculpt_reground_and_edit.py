@@ -628,21 +628,21 @@ def test_gui_vmf3_reground_paint_tex_ramp_and_zone_route_inspector(tmp_path: Pat
         app.processEvents()
         assert not bar.sculpt_buttons[bar.sculpt_kind].isHidden()
         assert bar.reground_props_button.isChecked() is True
-        assert insp.auto_reground_cb.isChecked() is True
+        assert insp.scene_tab.auto_reground_cb.isChecked() is True
         assert not bar.reground_props_button.isHidden()
 
         # Sync toggle between inspector checkbox and toolbar button
-        insp.auto_reground_cb.setChecked(False)
+        insp.scene_tab.auto_reground_cb.setChecked(False)
         app.processEvents()
         assert win.workspace.vmf_editing.auto_reground_on_sculpt is False
         assert bar.reground_props_button.isChecked() is False
         bar.reground_props_button.setChecked(True)
         app.processEvents()
         assert win.workspace.vmf_editing.auto_reground_on_sculpt is True
-        assert insp.auto_reground_cb.isChecked() is True
+        assert insp.scene_tab.auto_reground_cb.isChecked() is True
 
-        # 2) 2D Ramp stroke through MainWindow auto-regrounds prop #301 and preserves -16 offset
-        win._on_vmf_sculpt_stroke_2d("ramp", ((-768.0, 0.0), (768.0, 0.0)), 512.0, 100.0, 256.0, "soft")
+        # 2) 2D Ramp stroke through VmfOverlayPresenter auto-regrounds prop #301 and preserves -16 offset
+        win._vmf_presenter.on_sculpt_stroke_2d("ramp", ((-768.0, 0.0), (768.0, 0.0)), 512.0, 100.0, 256.0, "soft")
         app.processEvents()
         p301 = be.objects.get("vmf:301")
         assert p301 is not None
@@ -654,7 +654,7 @@ def test_gui_vmf3_reground_paint_tex_ramp_and_zone_route_inspector(tmp_path: Pat
         assert not bar.texture_paint_container.isHidden()
         assert not bar.auto_slope_blend_button.isHidden()
         assert bar.texture_paint_buttons[TexturePaintMode.CLIFF_ROCK].text() == "Blend + (L2)"
-        win._on_vmf_sculpt_stroke_2d("alpha_raise", ((0.0, 0.0),), 512.0, 100.0, None, "soft")
+        win._vmf_presenter.on_sculpt_stroke_2d("alpha_raise", ((0.0, 0.0),), 512.0, 100.0, None, "soft")
         app.processEvents()
         assert has_displacement_alpha_deltas(be.overlay) is True
         assert bar.clear_paint_button.isEnabled() is True
@@ -697,7 +697,7 @@ def test_gui_vmf3_reground_paint_tex_ramp_and_zone_route_inspector(tmp_path: Pat
 
         # 5) Zone & Route Inspector roundtrip via VmfToolsPresenter
         win._vmf_presenter.on_block_zone_box(-256.0, -256.0, 256.0, 256.0, 0.0, False)
-        win._on_vmf_route_finished(((-512.0, 0.0), (512.0, 0.0)))
+        win._vmf_presenter.on_route_finished(((-512.0, 0.0), (512.0, 0.0)))
         app.processEvents()
 
         zri = insp.zone_route_inspector
@@ -712,7 +712,7 @@ def test_gui_vmf3_reground_paint_tex_ramp_and_zone_route_inspector(tmp_path: Pat
         zri.nav_tag_chips["tank"].click()
         zri.zone_z_min_spin.setValue(-64.0)
         zri.zone_z_max_spin.setValue(640.0)
-        zri.apply_zone_btn.click()
+        zri.zone_z_max_spin.editingFinished.emit()
         app.processEvents()
 
         vol = be.overlay.block_volumes()[0]
@@ -727,8 +727,9 @@ def test_gui_vmf3_reground_paint_tex_ramp_and_zone_route_inspector(tmp_path: Pat
         zri.routes_list.setCurrentRow(0)
         app.processEvents()
         zri.route_width_spin.setValue(896.0)
+        zri.route_width_spin.editingFinished.emit()
         zri.route_material_combo.setCurrentText("nature/dirtroad001a")
-        zri.apply_route_btn.click()
+        zri.route_material_combo.lineEdit().editingFinished.emit()
         app.processEvents()
         assert be.overlay.routes[0].width_hu == 896.0
         assert be.overlay.routes[0].overlay_material == "nature/dirtroad001a"

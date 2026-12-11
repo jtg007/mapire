@@ -806,14 +806,14 @@ def test_vmf2_gui_atmosphere_audit_and_leak_workflow(tmp_path: Path) -> None:
         active_pf = win.workspace.vmf_editing.active_leak_pointfile
         assert active_pf is not None
         assert active_pf.entity_object_id == "vmf:20"
-        assert not win.vmf_inspector_panel.leak_bar.isHidden()
+        assert not win.vmf_inspector_panel.build_tab.leak_bar.isHidden()
 
         tools.jump_to_leak_entity()
         assert win.workspace.vmf_editing.selected_object_ids == ("vmf:20",)
         tools.jump_to_leak_void()
         tools.clear_leak_pointfile()
         assert win.workspace.vmf_editing.active_leak_pointfile is None
-        assert win.vmf_inspector_panel.leak_bar.isHidden()
+        assert win.vmf_inspector_panel.build_tab.leak_bar.isHidden()
     finally:
         win.close()
 

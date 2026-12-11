@@ -286,7 +286,7 @@ def test_vmf_editing_service_catalog_dtos_and_headless_editing(tmp_path: Path) -
     panel = VmfInspectorPanel(catalog_entries=catalog)
     try:
         assert panel.catalog_entries == catalog
-        assert panel.catalog_combo.count() == len(catalog)
+        assert panel.scene_tab.catalog_combo.count() == len(catalog)
         assert panel.active_catalog_entry() == catalog[0]
     finally:
         panel.close()

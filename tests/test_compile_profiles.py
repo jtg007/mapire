@@ -270,7 +270,7 @@ def test_compile_profiles_005_session_restart_bsp_discovery_and_deploy_warning(t
     try:
         # Even with deployed_bsp_path=None (fresh session), MainWindow discovers existing deployed BSP
         assert win.session.artifacts.deployed_bsp_path is None
-        plan = win._current_empires_launch_plan()
+        plan = win._workspace.current_empires_launch_plan()
         assert plan is not None and plan.available
         assert plan.map_name == "emp_restart_test"
 
@@ -295,7 +295,7 @@ def test_compile_profiles_005_session_restart_bsp_discovery_and_deploy_warning(t
         win.session.set_compile_state(
             replace(win.session.compile_state, target_kind="starter", artifact_target="starter")
         )
-        win._compile_succeeded(fake_res)
+        win._export_presenter.on_compile_succeeded(fake_res)
         assert win._compile_warning_dialog is not None
         assert "failed" in win.statusBar().currentMessage().lower()
     finally:

@@ -70,11 +70,12 @@ def test_main_window_has_fourth_textures_tab_no_new_docks_and_expert_toggle(qapp
             for i in range(win.workflow_tabs.count())
             if win.workflow_tabs.isTabVisible(i)
         ]
-        assert visible_tabs == ["Terrain", "Map check", "Sky & light", "Textures"]
+        assert visible_tabs == ["Map", "World & Style", "Check", "Build"]
         assert "batch_textures" in win._actions
         assert not win.textures_panel.expert_box.isVisible()
 
         win.set_expert_mode(True)
+        assert win.textures_panel.advanced_drawer.is_expanded
         assert win.textures_panel.expert_box.isVisibleTo(win.textures_panel)
     finally:
         win.close()
