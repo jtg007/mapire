@@ -305,7 +305,178 @@ def ui_icon(name: str, size: int = 16, color: str = DEFAULT_ICON_INK) -> QIcon:
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(NF_RED))
         painter.drawEllipse(QPointF(8.0, 8.0), 4.0, 4.0)
+    elif name == "play":
+        tri = QPolygonF([QPointF(4.4, 3.0), QPointF(13.0, 8.0), QPointF(4.4, 13.0)])
+        fill = QColor(ink)
+        fill.setAlpha(48)
+        painter.setBrush(fill)
+        painter.drawPolygon(tri)
+    elif name == "map_tab":
+        # Crisp folded terrain map / peaks glyph
+        painter.drawPolyline(QPolygonF([QPointF(2.0, 12.2), QPointF(6.0, 5.2), QPointF(9.0, 9.4), QPointF(11.3, 6.4), QPointF(14.0, 12.2)]))
+        painter.drawLine(QPointF(2.0, 12.2), QPointF(14.0, 12.2))
+    elif name == "style_tab":
+        # Sun + horizon wave (World & Style)
+        painter.drawEllipse(QPointF(6.2, 5.8), 2.3, 2.3)
+        painter.drawLine(QPointF(6.2, 2.0), QPointF(6.2, 2.8))
+        painter.drawLine(QPointF(9.3, 5.8), QPointF(10.1, 5.8))
+        painter.drawLine(QPointF(2.3, 5.8), QPointF(3.1, 5.8))
+        painter.drawPolyline(QPolygonF([QPointF(2.0, 12.4), QPointF(6.2, 9.5), QPointF(10.0, 11.4), QPointF(14.0, 8.8)]))
+    elif name == "check_tab":
+        # Shield / verification check
+        painter.drawRoundedRect(QRectF(2.4, 2.4, 11.2, 11.2), 2.2, 2.2)
+        painter.drawPolyline(QPolygonF([QPointF(5.2, 8.2), QPointF(7.2, 10.2), QPointF(11.0, 6.0)]))
+    elif name == "build_tab":
+        # Isometric build package / compile cube
+        painter.drawPolygon(QPolygonF([QPointF(8.0, 2.2), QPointF(13.2, 5.1), QPointF(13.2, 10.9), QPointF(8.0, 13.8), QPointF(2.8, 10.9), QPointF(2.8, 5.1)]))
+        painter.drawPolyline(QPolygonF([QPointF(2.8, 5.1), QPointF(8.0, 8.0), QPointF(13.2, 5.1)]))
+        painter.drawLine(QPointF(8.0, 8.0), QPointF(8.0, 13.8))
+    elif name == "search":
+        painter.drawEllipse(QPointF(6.8, 6.8), 4.0, 4.0)
+        painter.drawLine(QPointF(9.9, 9.9), QPointF(13.5, 13.5))
+    elif name == "reset":
+        painter.drawArc(QRectF(3.2, 3.2, 9.6, 9.6), 45 * 16, 265 * 16)
+        painter.drawPolyline(QPolygonF([QPointF(3.0, 4.2), QPointF(5.6, 4.2), QPointF(5.6, 6.8)]))
+    elif name == "radar":
+        painter.drawEllipse(QPointF(8.0, 8.0), 5.6, 5.6)
+        painter.drawEllipse(QPointF(8.0, 8.0), 2.6, 2.6)
+        painter.drawLine(QPointF(8.0, 8.0), QPointF(11.8, 4.2))
+    elif name == "status_ok":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#5ec285"))
+        painter.drawEllipse(QPointF(8.0, 8.0), 3.6, 3.6)
+    elif name == "status_warn":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#d9a24c"))
+        painter.drawEllipse(QPointF(8.0, 8.0), 3.6, 3.6)
+    elif name == "status_idle":
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#5c6370"))
+        painter.drawEllipse(QPointF(8.0, 8.0), 3.0, 3.0)
 
+    painter.end()
+    return QIcon(pixmap)
+
+
+def archetype_icon(key: str, size: int = 20) -> QIcon:
+    """Crisp 2× HiDPI landscape mini-thumbnail icon for the 5 biome archetypes (+ custom)."""
+
+    w = max(16, int(round(size * 1.35)))
+    h = max(14, int(size))
+    dpr = 2
+    pixmap = QPixmap(w * dpr, h * dpr)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    pixmap.setDevicePixelRatio(float(dpr))
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    rect = QRectF(0.5, 0.5, float(w) - 1.0, float(h) - 1.0)
+    clip = QPainterPath()
+    clip.addRoundedRect(rect, 3.0, 3.0)
+    painter.save()
+    painter.setClipPath(clip)
+
+    k = str(key or "").strip().lower()
+    sky = QLinearGradient(0.0, 0.0, 0.0, float(h))
+    if k == "canyon":
+        sky.setColorAt(0.0, QColor("#2c3847"))
+        sky.setColorAt(1.0, QColor("#6e5344"))
+        painter.fillRect(rect, sky)
+        # Stratified canyon walls framing a lush valley floor
+        back = QPolygonF([
+            QPointF(0, h), QPointF(0, h * 0.34), QPointF(w * 0.24, h * 0.34),
+            QPointF(w * 0.36, h * 0.68), QPointF(w * 0.64, h * 0.68),
+            QPointF(w * 0.76, h * 0.30), QPointF(w, h * 0.30), QPointF(w, h),
+        ])
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#8c5c42"))
+        painter.drawPolygon(back)
+        ledge = QPolygonF([
+            QPointF(0, h), QPointF(0, h * 0.56), QPointF(w * 0.28, h * 0.56),
+            QPointF(w * 0.40, h * 0.78), QPointF(w * 0.62, h * 0.78),
+            QPointF(w * 0.74, h * 0.52), QPointF(w, h * 0.52), QPointF(w, h),
+        ])
+        painter.setBrush(QColor("#694636"))
+        painter.drawPolygon(ledge)
+        painter.setBrush(QColor("#4e6a46"))
+        painter.drawRect(QRectF(w * 0.32, h * 0.78, w * 0.36, h * 0.25))
+    elif k == "coast":
+        sky.setColorAt(0.0, QColor("#29415e"))
+        sky.setColorAt(1.0, QColor("#5d7b96"))
+        painter.fillRect(rect, sky)
+        # Open ocean right, coastal cliff + sandy cove left
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#2c688a"))
+        painter.drawRect(QRectF(0, h * 0.66, w, h * 0.36))
+        cliff = QPolygonF([
+            QPointF(0, h), QPointF(0, h * 0.28), QPointF(w * 0.34, h * 0.34),
+            QPointF(w * 0.50, h * 0.66), QPointF(w * 0.62, h * 0.74), QPointF(0, h * 0.80),
+        ])
+        painter.setBrush(QColor("#6c7168"))
+        painter.drawPolygon(cliff)
+        painter.setBrush(QColor("#c8b182"))
+        painter.drawPolygon(QPolygonF([QPointF(w * 0.40, h * 0.70), QPointF(w * 0.68, h * 0.72), QPointF(w * 0.56, h * 0.80), QPointF(w * 0.34, h * 0.80)]))
+    elif k == "islands":
+        sky.setColorAt(0.0, QColor("#264964"))
+        sky.setColorAt(1.0, QColor("#5c8ca6"))
+        painter.fillRect(rect, sky)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor("#24718f"))
+        painter.drawRect(QRectF(0, h * 0.66, w, h * 0.36))
+        # Twin tropical volcanic islets + sandbar
+        painter.setBrush(QColor("#48774e"))
+        painter.drawPolygon(QPolygonF([QPointF(w * 0.05, h * 0.70), QPointF(w * 0.26, h * 0.34), QPointF(w * 0.46, h * 0.70)]))
+        painter.drawPolygon(QPolygonF([QPointF(w * 0.56, h * 0.70), QPointF(w * 0.76, h * 0.42), QPointF(w * 0.94, h * 0.70)]))
+        painter.setBrush(QColor("#d4bf8d"))
+        painter.drawRect(QRectF(w * 0.08, h * 0.68, w * 0.84, h * 0.08))
+    elif k == "highlands":
+        sky.setColorAt(0.0, QColor("#2b3b4e"))
+        sky.setColorAt(1.0, QColor("#5d7288"))
+        painter.fillRect(rect, sky)
+        painter.setPen(Qt.PenStyle.NoPen)
+        # High mountain peaks with snow caps and green valley plateau
+        painter.setBrush(QColor("#5b6570"))
+        painter.drawPolygon(QPolygonF([
+            QPointF(0, h), QPointF(w * 0.22, h * 0.24), QPointF(w * 0.48, h * 0.62),
+            QPointF(w * 0.74, h * 0.20), QPointF(w, h * 0.58), QPointF(w, h),
+        ]))
+        painter.setBrush(QColor("#dce4ed"))
+        painter.drawPolygon(QPolygonF([QPointF(w * 0.14, h * 0.42), QPointF(w * 0.22, h * 0.24), QPointF(w * 0.31, h * 0.40)]))
+        painter.drawPolygon(QPolygonF([QPointF(w * 0.64, h * 0.38), QPointF(w * 0.74, h * 0.20), QPointF(w * 0.84, h * 0.38)]))
+        painter.setBrush(QColor("#4c6f4a"))
+        painter.drawPolygon(QPolygonF([QPointF(0, h), QPointF(0, h * 0.74), QPointF(w * 0.52, h * 0.66), QPointF(w, h * 0.78), QPointF(w, h)]))
+    elif k == "mesa":
+        sky.setColorAt(0.0, QColor("#3e3540"))
+        sky.setColorAt(1.0, QColor("#9c6848"))
+        painter.fillRect(rect, sky)
+        painter.setPen(Qt.PenStyle.NoPen)
+        # Flat-topped caprock mesas + warm sand basin
+        painter.setBrush(QColor("#a85d3b"))
+        painter.drawPolygon(QPolygonF([
+            QPointF(0, h * 0.76), QPointF(w * 0.10, h * 0.36), QPointF(w * 0.40, h * 0.36),
+            QPointF(w * 0.48, h * 0.76),
+        ]))
+        painter.setBrush(QColor("#8e4a30"))
+        painter.drawPolygon(QPolygonF([
+            QPointF(w * 0.56, h * 0.76), QPointF(w * 0.65, h * 0.44), QPointF(w * 0.90, h * 0.44),
+            QPointF(w, h * 0.76),
+        ]))
+        painter.setBrush(QColor("#c79362"))
+        painter.drawRect(QRectF(0, h * 0.72, w, h * 0.30))
+    else:
+        # Custom hand-tuned profile icon
+        painter.fillRect(rect, QColor("#1f232b"))
+        painter.setPen(QPen(QColor("#5c9ce6"), 1.3))
+        painter.drawPolyline(QPolygonF([
+            QPointF(w * 0.12, h * 0.72), QPointF(w * 0.35, h * 0.42),
+            QPointF(w * 0.55, h * 0.62), QPointF(w * 0.86, h * 0.30),
+        ]))
+
+    painter.restore()
+    painter.setPen(QPen(QColor(255, 255, 255, 42), 1.0))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawPath(clip)
     painter.end()
     return QIcon(pixmap)
 
@@ -315,6 +486,7 @@ __all__ = [
     "DEFAULT_ICON_INK",
     "NF_RED",
     "RESOURCE_GREEN",
+    "archetype_icon",
     "mapire_icon",
     "mapire_pixmap",
     "ui_icon",

@@ -14,6 +14,7 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QGridLayout,
@@ -24,19 +25,24 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from core.scene import (
     EntityOutputEntry,
+    IoPickedTargetResult,
     ResolvedEntityOutput,
     SceneObject,
     VmfIoGraph,
+    suggest_fgd_outputs_for_classname,
 )
+from core.scene.vmf_io_graph import find_io_entry_validation_error
 
 from .inspector_ui import inspector_field_label
 
@@ -92,6 +98,8 @@ class VmfIoEditorWidget(QWidget):
     output_removed = Signal(str, object, str, object)           # (oid, base_idx, ov_eid, added_idx)
     output_restored = Signal(str, int)                          # (object_id, base_index)
     focus_object_requested = Signal(str)                        # object_id
+    target_pick_toggled = Signal(bool)                          # True = start 2D/3D I/O pipette pick mode
+    io_summary_changed = Signal(int, int, int)                  # (outgoing_count, incoming_count, broken_count)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -140,22 +148,55 @@ class VmfIoEditorWidget(QWidget):
         self.outputs_table.itemDoubleClicked.connect(self._on_output_double_clicked)
         root.addWidget(self.outputs_table)
 
-        # 3) Inline Output Editor form
+        # 3) Inline Output Editor form (generous full-width Output & Target+Pipette rows)
         egrid = QGridLayout()
         egrid.setContentsMargins(0, 0, 0, 0)
         egrid.setHorizontalSpacing(6)
-        egrid.setVerticalSpacing(4)
+        egrid.setVerticalSpacing(5)
+        egrid.setColumnStretch(1, 1)
+        egrid.setColumnStretch(3, 1)
+
+        def _configure_combo(cb: QComboBox) -> None:
+            cb.setEditable(True)
+            cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(6)
+            cb.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
         self.output_combo = QComboBox(self)
-        self.output_combo.setEditable(True)
+        _configure_combo(self.output_combo)
         self.output_combo.addItems(_COMMON_OUTPUTS)
 
         self.target_combo = QComboBox(self)
-        self.target_combo.setEditable(True)
+        _configure_combo(self.target_combo)
         self.target_combo.addItems(_SPECIAL_TARGETS)
 
+        self.target_pick_btn = QToolButton(self)
+        self.target_pick_btn.setObjectName("toolOptionChip")
+        self.target_pick_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.target_pick_btn.setText("⊕ Pick")
+        self.target_pick_btn.setCheckable(True)
+        self.target_pick_btn.setMinimumHeight(24)
+        self.target_pick_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self.target_pick_btn.setToolTip(
+            "I/O Pipette: click a target entity directly in the 2D or 3D viewport to fill targetname & suggest FGD inputs."
+        )
+        self.target_pick_btn.toggled.connect(self._on_target_pick_toggled)
+
+        self.auto_name_cb = QCheckBox("Auto-name", self)
+        self.auto_name_cb.setChecked(True)
+        self.auto_name_cb.setToolTip(
+            "Automatically assign a unique targetname (1 Undo step) when picking an unnamed target entity."
+        )
+
+        target_row = QHBoxLayout()
+        target_row.setContentsMargins(0, 0, 0, 0)
+        target_row.setSpacing(5)
+        target_row.addWidget(self.target_combo, 1)
+        target_row.addWidget(self.target_pick_btn, 0)
+        target_row.addWidget(self.auto_name_cb, 0)
+
         self.input_combo = QComboBox(self)
-        self.input_combo.setEditable(True)
+        _configure_combo(self.input_combo)
         self.input_combo.addItems(_COMMON_INPUTS)
 
         self.params_edit = QLineEdit(self)
@@ -173,20 +214,33 @@ class VmfIoEditorWidget(QWidget):
         self.times_spin.setSpecialValueText("∞ (-1)")
 
         egrid.addWidget(inspector_field_label(self, "Output", min_width=0), 0, 0)
-        egrid.addWidget(self.output_combo, 0, 1)
-        egrid.addWidget(inspector_field_label(self, "Target", min_width=0), 0, 2)
-        egrid.addWidget(self.target_combo, 0, 3)
+        egrid.addWidget(self.output_combo, 0, 1, 1, 3)
 
-        egrid.addWidget(inspector_field_label(self, "Input", min_width=0), 1, 0)
-        egrid.addWidget(self.input_combo, 1, 1)
-        egrid.addWidget(inspector_field_label(self, "Param", min_width=0), 1, 2)
-        egrid.addWidget(self.params_edit, 1, 3)
+        egrid.addWidget(inspector_field_label(self, "Target", min_width=0), 1, 0)
+        egrid.addLayout(target_row, 1, 1, 1, 3)
 
-        egrid.addWidget(inspector_field_label(self, "Delay", min_width=0), 2, 0)
-        egrid.addWidget(self.delay_spin, 2, 1)
-        egrid.addWidget(inspector_field_label(self, "Refire", min_width=0), 2, 2)
-        egrid.addWidget(self.times_spin, 2, 3)
+        egrid.addWidget(inspector_field_label(self, "Input", min_width=0), 2, 0)
+        egrid.addWidget(self.input_combo, 2, 1)
+        egrid.addWidget(inspector_field_label(self, "Param", min_width=0), 2, 2)
+        egrid.addWidget(self.params_edit, 2, 3)
+
+        egrid.addWidget(inspector_field_label(self, "Delay", min_width=0), 3, 0)
+        egrid.addWidget(self.delay_spin, 3, 1)
+        egrid.addWidget(inspector_field_label(self, "Refire", min_width=0), 3, 2)
+        egrid.addWidget(self.times_spin, 3, 3)
         root.addLayout(egrid)
+
+        self.validation_label = QLabel("", self)
+        self.validation_label.setObjectName("ioValidationHint")
+        self.validation_label.setStyleSheet("color: #ff6b81; font-size: 11px;")
+        self.validation_label.setWordWrap(True)
+        self.validation_label.setVisible(False)
+        root.addWidget(self.validation_label)
+
+        self.output_combo.currentTextChanged.connect(self._sync_button_states)
+        self.target_combo.currentTextChanged.connect(self._sync_button_states)
+        self.input_combo.currentTextChanged.connect(self._sync_button_states)
+        self.params_edit.textChanged.connect(self._sync_button_states)
 
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
@@ -210,10 +264,12 @@ class VmfIoEditorWidget(QWidget):
         root.addWidget(self.incoming_label)
 
         self.broken_header = QLabel("<b>Broken targetname references (0)</b>", self)
+        self.broken_header.setVisible(False)
         root.addWidget(self.broken_header)
         self.broken_list = QListWidget(self)
         self.broken_list.setMaximumHeight(88)
         self.broken_list.itemDoubleClicked.connect(self._on_broken_double_clicked)
+        self.broken_list.setVisible(False)
         root.addWidget(self.broken_list)
 
         self._sync_button_states()
@@ -228,6 +284,41 @@ class VmfIoEditorWidget(QWidget):
                 self.scope_combo.setCurrentIndex(idx)
         finally:
             self._updating = False
+
+    @property
+    def auto_name_unnamed_target(self) -> bool:
+        return bool(self.auto_name_cb.isChecked())
+
+    def set_target_pick_active(self, active: bool) -> None:
+        self.target_pick_btn.blockSignals(True)
+        self.target_pick_btn.setChecked(bool(active))
+        self.target_pick_btn.setText("Picking…" if active else "⊕ Pick")
+        self.target_pick_btn.blockSignals(False)
+
+    def apply_picked_target(self, result: IoPickedTargetResult) -> None:
+        """Populate Target and prioritize matching FGD Inputs from a 2D/3D I/O Pipette pick."""
+        self.set_target_pick_active(False)
+        self._updating = True
+        try:
+            if result.targetname:
+                if self.target_combo.findText(result.targetname) < 0:
+                    self.target_combo.insertItem(0, result.targetname)
+                self.target_combo.setCurrentText(result.targetname)
+            if result.suggested_inputs:
+                merged: list[str] = list(result.suggested_inputs)
+                for inp in _COMMON_INPUTS:
+                    if inp not in merged:
+                        merged.append(inp)
+                self.input_combo.clear()
+                self.input_combo.addItems(merged)
+                self.input_combo.setCurrentText(result.suggested_inputs[0])
+        finally:
+            self._updating = False
+
+    def _on_target_pick_toggled(self, checked: bool) -> None:
+        self.target_pick_btn.setText("Picking…" if checked else "⊕ Pick")
+        if not self._updating:
+            self.target_pick_toggled.emit(bool(checked))
 
     def set_io_state(
         self,
@@ -251,12 +342,26 @@ class VmfIoEditorWidget(QWidget):
 
             if selected_obj is None:
                 self.entity_header_label.setText("Select an entity to inspect or edit Outputs.")
+                self.target_pick_btn.setEnabled(False)
             else:
+                self.target_pick_btn.setEnabled(True)
                 tname = dict(selected_obj.kv).get("targetname", "")
                 tn_txt = f" ('{tname}')" if tname else ""
                 self.entity_header_label.setText(
                     f"<b>{selected_obj.classname}</b>{tn_txt} · {len(self._rows)} output(s)"
                 )
+                cur_out = self.output_combo.currentText()
+                fgd_outs = suggest_fgd_outputs_for_classname(selected_obj.classname)
+                merged_outs: list[str] = list(fgd_outs)
+                for o in _COMMON_OUTPUTS:
+                    if o not in merged_outs:
+                        merged_outs.append(o)
+                self.output_combo.clear()
+                self.output_combo.addItems(merged_outs)
+                if cur_out and cur_out in merged_outs:
+                    self.output_combo.setCurrentText(cur_out)
+                elif fgd_outs:
+                    self.output_combo.setCurrentText(fgd_outs[0])
 
             self.outputs_table.setRowCount(len(self._rows))
             for r_idx, row in enumerate(self._rows):
@@ -302,7 +407,10 @@ class VmfIoEditorWidget(QWidget):
                 self.broken_header.setText("<b>Broken targetname references (0)</b>")
 
             self.broken_list.clear()
-            if not graph.broken_outputs:
+            has_broken = bool(graph.broken_outputs)
+            self.broken_header.setVisible(has_broken)
+            self.broken_list.setVisible(has_broken)
+            if not has_broken:
                 self.broken_list.addItem(QListWidgetItem("[OK] No broken entity I/O targetnames."))
             else:
                 for brk in graph.broken_outputs:
@@ -317,6 +425,7 @@ class VmfIoEditorWidget(QWidget):
         finally:
             self._updating = False
         self._sync_button_states()
+        self.io_summary_changed.emit(len(self._rows), len(incoming_rows), int(graph.broken_count))
 
     # ------------------------------------------------------------------ Internal Helpers
 
@@ -326,15 +435,27 @@ class VmfIoEditorWidget(QWidget):
             return self._rows[r]
         return None
 
+    def form_validation_error(self) -> str | None:
+        return find_io_entry_validation_error(
+            output=self.output_combo.currentText(),
+            target=self.target_combo.currentText(),
+            input_name=self.input_combo.currentText(),
+            params=self.params_edit.text(),
+        )
+
     def _sync_button_states(self) -> None:
         editable = (
             self._selected_obj is not None
             and not self._selected_obj.locked
             and self._selected_obj.origin_layer != "procedural_zone"
         )
+        err = self.form_validation_error()
+        self.validation_label.setText(err or "")
+        self.validation_label.setVisible(bool(err))
+        valid = err is None
         row = self._selected_row()
-        self.add_btn.setEnabled(editable)
-        self.update_btn.setEnabled(editable and row is not None and row.origin_state != "removed")
+        self.add_btn.setEnabled(editable and valid)
+        self.update_btn.setEnabled(editable and valid and row is not None and row.origin_state != "removed")
         self.remove_btn.setEnabled(editable and row is not None and row.origin_state != "removed")
         self.restore_btn.setEnabled(
             editable
@@ -344,18 +465,28 @@ class VmfIoEditorWidget(QWidget):
         )
 
     def _build_entry_from_form(self) -> EntityOutputEntry | None:
+        err = self.form_validation_error()
+        if err is not None:
+            self.validation_label.setText(err)
+            self.validation_label.setVisible(True)
+            return None
         out_name = self.output_combo.currentText().strip()
         inp_name = self.input_combo.currentText().strip()
         if not out_name or not inp_name:
             return None
-        return EntityOutputEntry(
-            output=out_name,
-            target=self.target_combo.currentText().strip(),
-            input_name=inp_name,
-            params=self.params_edit.text().strip(),
-            delay=float(self.delay_spin.value()),
-            times=int(self.times_spin.value()),
-        )
+        try:
+            return EntityOutputEntry(
+                output=out_name,
+                target=self.target_combo.currentText().strip(),
+                input_name=inp_name,
+                params=self.params_edit.text(),
+                delay=float(self.delay_spin.value()),
+                times=int(self.times_spin.value()),
+            )
+        except ValueError as exc:
+            self.validation_label.setText(str(exc))
+            self.validation_label.setVisible(True)
+            return None
 
     def _on_scope_changed(self) -> None:
         if not self._updating:

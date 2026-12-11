@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -59,22 +60,33 @@ class VmfBatchEditBar(QWidget):
         self.summary_label.setWordWrap(True)
         root.addWidget(self.summary_label)
 
-        # Row 1: Duplicate, Same Model, Same Class, Delete
+        # Row 1: Duplicate & Delete + Same Model / Same Class (2 compact balanced rows — never clips on narrow sidebars)
+        act_row = QHBoxLayout()
+        act_row.setContentsMargins(0, 0, 0, 0)
+        act_row.setSpacing(5)
+        self.dup_btn = QPushButton("Duplicate", self)
+        self.dup_btn.setToolTip("Duplicate all selected entities in 1 Undo step (Ctrl+D).")
+        self.dup_btn.clicked.connect(self.duplicate_requested.emit)
+        self.delete_btn = QPushButton("Delete", self)
+        self.delete_btn.setObjectName("subtleDangerButton")
+        self.delete_btn.clicked.connect(self.delete_requested.emit)
+        act_row.addWidget(self.dup_btn, 1)
+        act_row.addWidget(self.delete_btn, 1)
+        root.addLayout(act_row)
+
         sel_row = QHBoxLayout()
         sel_row.setContentsMargins(0, 0, 0, 0)
         sel_row.setSpacing(5)
-        self.dup_btn = QPushButton("Duplicate (Ctrl+D)", self)
-        self.dup_btn.clicked.connect(self.duplicate_requested.emit)
         self.same_model_btn = QPushButton("Same Model", self)
+        self.same_model_btn.setObjectName("subtleButton")
+        self.same_model_btn.setToolTip("Select all active entities sharing the same StudioMDL model.")
         self.same_model_btn.clicked.connect(self.select_same_model_requested.emit)
         self.same_class_btn = QPushButton("Same Class", self)
+        self.same_class_btn.setObjectName("subtleButton")
+        self.same_class_btn.setToolTip("Select all active entities sharing the same VMF classname.")
         self.same_class_btn.clicked.connect(self.select_same_class_requested.emit)
-        self.delete_btn = QPushButton("Delete", self)
-        self.delete_btn.clicked.connect(self.delete_requested.emit)
-        sel_row.addWidget(self.dup_btn, 2)
         sel_row.addWidget(self.same_model_btn, 1)
         sel_row.addWidget(self.same_class_btn, 1)
-        sel_row.addWidget(self.delete_btn, 1)
         root.addLayout(sel_row)
 
         # Row 2: Transform batch ops (Random Yaw, Snap Ground, Align Normal)
@@ -101,9 +113,11 @@ class VmfBatchEditBar(QWidget):
         mdl_row.setSpacing(5)
         self.swap_model_edit = QLineEdit(self)
         self.swap_model_edit.setPlaceholderText("models/.../replacement.mdl")
+        self.swap_model_edit.setMinimumWidth(0)
+        self.swap_model_edit.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.swap_model_edit.returnPressed.connect(self._emit_swap_model)
         self.browse_model_btn = QPushButton("3D…", self)
-        self.browse_model_btn.setToolTip("Pick a replacement StudioMDL model in the 3D Prop Picker.")
+        self.browse_model_btn.setToolTip("Pick a replacement StudioMDL model in the 3D Prop Picker (1 Undo).")
         self.browse_model_btn.clicked.connect(self.browse_swap_model_requested.emit)
         self.swap_model_btn = QPushButton("Swap Model", self)
         self.swap_model_btn.clicked.connect(self._emit_swap_model)
@@ -118,9 +132,16 @@ class VmfBatchEditBar(QWidget):
         kv_row.setSpacing(5)
         self.batch_kv_key = QComboBox(self)
         self.batch_kv_key.setEditable(True)
+        self.batch_kv_key.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.batch_kv_key.setMinimumContentsLength(6)
+        self.batch_kv_key.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.batch_kv_key.addItems(list(_BATCH_KV_KEYS))
         self.batch_kv_val = QLineEdit(self)
         self.batch_kv_val.setPlaceholderText("value")
+        self.batch_kv_val.setMinimumWidth(0)
+        self.batch_kv_val.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.batch_kv_val.returnPressed.connect(self._emit_batch_kv)
         self.batch_kv_apply_btn = QPushButton("Apply KV", self)
         self.batch_kv_apply_btn.clicked.connect(self._emit_batch_kv)
@@ -184,4 +205,63 @@ class VmfBatchEditBar(QWidget):
             self.batch_kv_requested.emit({key: val})
 
 
-__all__ = ["VmfBatchEditBar"]
+class VmfSingleModelBar(QWidget):
+    """Contextual model-swap & same-model batch selector shown for a single selected prop."""
+
+    browse_swap_model_requested = Signal()
+    select_same_model_requested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        row = QHBoxLayout(self)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(5)
+
+        self.swap_model_btn = QPushButton("Swap Model (3D)…", self)
+        self.swap_model_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.swap_model_btn.setToolTip(
+            "Pick a replacement 3D StudioMDL model for this prop (1 Undo, auto-sets foliage flags)."
+        )
+        self.swap_model_btn.clicked.connect(self.browse_swap_model_requested.emit)
+
+        self.select_same_model_btn = QPushButton("Select Same", self)
+        self.select_same_model_btn.setObjectName("subtleButton")
+        self.select_same_model_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.select_same_model_btn.setToolTip(
+            "Select all props in this VMF using the same model to batch-swap or edit them together."
+        )
+        self.select_same_model_btn.clicked.connect(self.select_same_model_requested.emit)
+
+        row.addWidget(self.swap_model_btn, 3)
+        row.addWidget(self.select_same_model_btn, 2)
+        self.setVisible(False)
+
+    def set_entity(self, obj: SceneObject | None, *, same_model_count: int = 0) -> None:
+        if obj is None:
+            self.setVisible(False)
+            return
+        mdl = str(obj.model or "").strip()
+        is_mdl = mdl.lower().endswith(".mdl")
+        has_model_role = is_mdl or str(obj.classname).lower().startswith("prop_")
+        self.setVisible(has_model_role)
+        if not has_model_role:
+            return
+        editable = not obj.locked and obj.origin_layer != "procedural_zone"
+        self.swap_model_btn.setEnabled(editable)
+        if is_mdl and same_model_count >= 2:
+            self.select_same_model_btn.setText(f"Select All Same ({same_model_count})")
+            self.select_same_model_btn.setEnabled(True)
+            self.select_same_model_btn.setToolTip(
+                f"Select all {same_model_count} props using this model to batch-swap all of them at once (1 Undo)."
+            )
+        elif is_mdl and same_model_count == 1:
+            self.select_same_model_btn.setText("Only 1 in Map")
+            self.select_same_model_btn.setEnabled(False)
+            self.select_same_model_btn.setToolTip("No other editable entity uses this model in the VMF.")
+        else:
+            self.select_same_model_btn.setText("Select Same")
+            self.select_same_model_btn.setEnabled(is_mdl)
+            self.select_same_model_btn.setToolTip("Select all entities using the same model.")
+
+
+__all__ = ["VmfBatchEditBar", "VmfSingleModelBar"]

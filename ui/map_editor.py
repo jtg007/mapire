@@ -9,99 +9,45 @@ import time
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QBrush, QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QShortcut
-from PySide6.QtWidgets import (
-    QAbstractSpinBox,
-    QApplication,
-    QFrame,
-    QHBoxLayout,
-    QLineEdit,
-    QPlainTextEdit,
-    QTextEdit,
-    QWidget,
-)
+from PySide6.QtWidgets import QAbstractSpinBox, QApplication, QFrame, QHBoxLayout, QLineEdit, QPlainTextEdit, QTextEdit, QWidget
 
 from core import (
-    AddPropZones,
-    BuildPlot,
-    CompoundCommand,
-    CoreError,
-    Faction,
-    HeightField,
-    MapZoneKind,
-    Point2D,
-    PropZoneKind,
-    RemoveManualProp,
-    Route,
-    RouteAttachment,
-    RouteEndpoint,
-    RouteType,
-    SculptKind,
-    SculptStroke,
-    SetGeneratedPropOverride,
-    STARTER_BUILDING_SHORT_TAGS,
-    STRUCTURE_KIND_SPECS,
-    TerrainStyle,
-    TexturePaintMode,
-    WalkabilityBrushStroke,
-    WalkabilityMode,
-    apply_sculpt_strokes,
-    build_map_zones_symmetric,
-    create_structure,
-    map_zone_spec,
-    measure_ramp_metrics_on_field,
-    mirror_structures,
-    plateau_target_height_hu,
-    harmonic_pad_smoothing_radius_hu,
-    pad_ring_radii_for_state,
-    point_in_polygon,
-    point_inside_structure_footprint,
-    rect_polygon,
-    resolve_starter_building_plans_2d,
-    style_pad_reach_params,
-    symmetric_points,
-    symmetric_polylines,
-    symmetric_transforms,
+    AddPropZones, BuildPlot, CompoundCommand, CoreError, Faction, HeightField, MapZoneKind, Point2D,
+    PropZoneKind, RemoveManualProp, Route, RouteAttachment, RouteEndpoint, RouteType, SculptKind,
+    SculptStroke, SetGeneratedPropOverride, STARTER_BUILDING_SHORT_TAGS, STRUCTURE_KIND_SPECS,
+    TerrainStyle, TexturePaintMode, WalkabilityBrushStroke, WalkabilityMode, apply_sculpt_strokes,
+    build_map_zones_symmetric, create_structure, map_zone_spec, measure_ramp_metrics_on_field,
+    mirror_structures, plateau_target_height_hu, harmonic_pad_smoothing_radius_hu, pad_ring_radii_for_state,
+    point_in_polygon, point_inside_structure_footprint, rect_polygon, resolve_starter_building_plans_2d,
+    style_pad_reach_params, symmetric_points, symmetric_polylines, symmetric_transforms,
 )
-from core.prop_zones import (
-    collect_excluded_manual_prop_ids,
-    collect_excluded_override_source_ids,
-)
+from core.prop_zones import collect_excluded_manual_prop_ids, collect_excluded_override_source_ids
 from core.props import PROP_KINDS
-from core.scene import SceneBackend
+from core.mprefab import extract_vmf_mprefabs
+from core.scene import (
+    SceneBackend,
+    VmfSelectionRef,
+    extract_vmf_instances,
+    extract_vmf_structures,
+    hit_test_vmf_instance_2d,
+    hit_test_vmf_mprefab_2d,
+    hit_test_vmf_non_entity_2d,
+    hit_test_vmf_structure_2d,
+)
 from core.terrain.grade_ramp import RAMP_DECK_WIDTH_FRACTION
 from source.minimap_overview import overview_sector_grid
 from source.world_hull import HULL_CEILING_CLEARANCE_HU, HULL_FLOOR_CLEARANCE_HU, HULL_THICKNESS_HU
 
-from .prop_brush_tool import (
-    PropToolMode,
-    build_erase_strokes_symmetric,
-    build_paint_strokes_symmetric,
-    build_prop_zones_symmetric,
-    build_sculpt_strokes_symmetric,
-    collect_erased_manual_prop_ids,
-    generate_spray_props,
-    prop_zone_hex,
-    ramp_grade_hex,
-    ramp_grade_label,
-    selections_in_world_box,
-    texture_paint_hex,
-)
+from .prop_brush_tool import PropToolMode, build_erase_strokes_symmetric, build_paint_strokes_symmetric, build_prop_zones_symmetric, build_sculpt_strokes_symmetric, collect_erased_manual_prop_ids, generate_spray_props, prop_zone_hex, ramp_grade_hex, ramp_grade_label, selections_in_world_box, texture_paint_hex
 from .artillery_range_tool import ArtilleryRangeState, draw_artillery_range_2d
 from .building_visualizer_tool import BuildingVisualizerState, draw_building_visualizer_2d
+from .mprefab_viewport_bridge import MprefabPlacementState, bind_mprefab_2d_signals, draw_map_editor_mprefabs_2d, handle_mprefab_key_step_2d, hit_test_mprefab_2d
+from .prop_snap_controller_3d import is_ctrl_freehand_active
 from .prop_picker_dialog import PropPickerDialog
 from .structure_tool import draw_structures_2d
-from .vmf_io_overlay_2d import (
-    draw_vmf_io_links_2d,
-    draw_vmf_mirror_axis_2d,
-    draw_vmf_structures_and_instances_2d,
-    draw_vmf_vis_helpers_2d,
-)
-from .vmf_selection_2d import (
-    draw_vmf_selection_highlights_2d,
-    finish_vmf_marquee_2d,
-    handle_vmf_select_press_2d,
-    pick_vmf_object_2d,
-)
+from .studio_clipboard import clone_procedural_selection_to, clone_procedural_selections_to
+from .vmf_io_overlay_2d import draw_vmf_io_links_2d, draw_vmf_mirror_axis_2d, draw_vmf_structures_and_instances_2d, draw_vmf_vis_helpers_2d
+from .vmf_selection_2d import draw_vmf_selection_highlights_2d, finish_vmf_marquee_2d, handle_vmf_select_press_2d, pick_vmf_object_2d
 
 from core.lane_geometry import (
     bend_influence_span,
@@ -114,8 +60,10 @@ from core.lane_geometry import (
     span_midpoints,
 )
 from .map_layers import (
+    DEFAULT_SNAP_GRID_HU,
     MapOverlayFlags,
     RulerMeasurement,
+    SnapMode,
     SymmetryMode,
     TopoRenderResult,
     contour_overlay_rgba,
@@ -158,11 +106,13 @@ from .tool_option_icons import format_delete_attached_routes_prompt, selection_d
 from .project_controller import ProjectController
 from .tool_groups import is_tool_available
 from .tools import EditorTool, Selection, SelectionKind
+from .viewport_context_menu import RightClickGestureTracker
 from .viewport_header_style import (
     ViewportHeaderBar,
     build_viewport_2d_header_overflow,
     configure_viewport_header_bar,
 )
+from .viewport_quickstart_overlay import draw_layout_cad_grid
 from .transforms import ScreenPoint, WorldScreenTransform
 from .vmf_route_edit_2d import (
     VmfOverlayEdit2DController,
@@ -175,7 +125,11 @@ from .vmf_route_edit_2d import (
     vmf_sculpt_color,
     vmf_sculpt_hover_hint,
 )
+from .vmf_cordon_overlay import VmfCordonDrag2DController, draw_vmf_cordon_2d
+from .vmf_mprefab_bridge import draw_vmf_mprefabs_2d
+from .vmf_topdown_cpu import build_prop_topdown_key, build_surface_topdown_key
 from .vmf_topdown_renderer import VmfTopDownRenderer
+from .z_cutaway_controller import ZCutawayHeaderButton, ZCutawayState
 from .walkability_view import heightfield_walkability_rgba, walkability_overlay_options, walkability_overlay_rgba
 from .map_zone_visuals import (
     draw_map_zones_2d,
@@ -274,14 +228,20 @@ class MapEditor(QWidget):
     view_mode_changed = Signal(str)
     viewport_changed = Signal(object)
     overlays_changed = Signal(object)
+    z_cutaway_changed = Signal(object)  # ZCutawayState
     context_changed = Signal()
+    context_menu_requested = Signal(object, object)  # (QPoint global_pos, tuple[float, float, float] | None)
     layout_edited = Signal()
     # Wave-2 & Wave-3 non-destructive VMF editing signals (D-161, D-162, VMF 1)
     vmf_object_selected = Signal(object)                     # str | None
+    vmf_io_target_picked = Signal(str)                       # object_id (Visual 2D I/O Pipette)
+    vmf_io_pick_cancelled = Signal()
     vmf_object_toggled = Signal(str)                         # object_id (Shift-click)
     vmf_objects_selected = Signal(object)                    # tuple[str, ...] (2D box-select)
     vmf_object_moved = Signal(str, float, float, bool)       # (object_id, x, y, record_history)
     vmf_place_requested = Signal(float, float)               # (x, y)
+    vmf_mprefab_place_requested = Signal(str, float, float, float, float)  # (asset_id, x, y, yaw_deg, z_offset_hu)
+    vmf_mprefab_rotate_requested = Signal(str, float)        # (instance_id, delta_yaw_deg)
     vmf_structure_requested = Signal(str, float, float, float)  # (kind, x, y, yaw_deg)
     vmf_object_delete_requested = Signal(str)                # object_id
     vmf_objects_delete_requested = Signal(object)            # tuple[str, ...]
@@ -290,6 +250,7 @@ class MapEditor(QWidget):
     vmf_sculpt_stroke = Signal(str, object, float, float, object, str)  # (mode, pts_xy, radius, strength, target_z, falloff)
     vmf_base_requested = Signal(str, float, float)           # (faction, x, y)
     vmf_resource_requested = Signal(float, float)            # (x, y)
+    vmf_cordon_changed = Signal(object, bool)                # (VmfCordonBox, record_history)
     vmf_build_plot_requested = Signal(float, float, float)   # (x, y, radius_hu)
     vmf_route_finished = Signal(object)                      # tuple[tuple[float, float], ...]
     vmf_clear_sculpts_requested = Signal()
@@ -308,6 +269,13 @@ class MapEditor(QWidget):
     vmf_route_waypoint_insert_requested = Signal(str, int, float, float)
     vmf_route_waypoint_delete_requested = Signal(str, int)
     vmf_route_delete_requested = Signal(str)
+    vmf_ref_selected = Signal(object, object)                # (kind | None, item_id | None)
+    vmf_ref_moved = Signal(str, str, float, float, bool)     # (kind, item_id, x, y, record_history)
+    vmf_ref_cloned = Signal(str, str, float, float)          # (kind, item_id, x, y)
+    vmf_ref_delete_requested = Signal(str, str)              # (kind, item_id)
+    vmf_active_delete_requested = Signal()                   # unified Del/Backspace in VMF mode
+    vmf_mirror_requested = Signal()                          # Mirror button in VMF mode
+    vmf_preview_cancelled = Signal()                         # real OverlayHistory.cancel_preview() request
 
     def __init__(self, controller: ProjectController, parent: QWidget | None = None):
         super().__init__(parent)
@@ -321,6 +289,7 @@ class MapEditor(QWidget):
             1.0,
         )
         self._panning = False
+        self._right_click_tracker = RightClickGestureTracker()
         self._pre_pan_cursor = None
         self._last_screen: ScreenPoint | None = None
         self._hover_screen: ScreenPoint | None = None
@@ -336,6 +305,9 @@ class MapEditor(QWidget):
         self._drag_press_screen: ScreenPoint | None = None
         self._drag_threshold_px: float = 0.0
         self._drag_engaged: bool = False
+        self._shift_clone_pending: tuple[Selection, ScreenPoint, Point2D] | None = None
+        self._shift_clone_engaged: bool = False
+        self._shift_clone_world: Point2D | None = None
         self._waypoint_drag: _WaypointDrag | None = None
         self._hover_control_index: int | None = None
         self._hover_midpoint_index: int | None = None
@@ -360,11 +332,13 @@ class MapEditor(QWidget):
         self._vmf_zone_drawing: bool = False
         self._vmf_zone_draft_points: list[tuple[float, float]] = []
         self._vmf_edit_2d = VmfOverlayEdit2DController()
+        self._vmf_cordon_2d = VmfCordonDrag2DController()
         self._vmf_io_graph = None
+        self._vmf_io_pick_active: bool = False
         self._vmf_mirror_axis = None
         self._vmf_vis_helpers, self._vmf_vis_helpers_visible = (), True
         self._vmf_structures, self._vmf_instances = (), ()
-        self._vmf_selected_structure_id, self._vmf_selected_instance_id = None, None
+        self._vmf_selected_refs: tuple[VmfSelectionRef, ...] = ()
         self._walkability_brush_points: list[Point2D] | None = None
         self._walkability_brush_blocked: bool = True
         self._route_drawing = False
@@ -397,7 +371,8 @@ class MapEditor(QWidget):
         self._user_chose_view = False
         self.overlay_flags = MapOverlayFlags()
         self.symmetry_mode = self.controller.state.symmetry_mode
-        self.snap_grid_hu = 0.0
+        self.snap_grid_hu = DEFAULT_SNAP_GRID_HU
+        self.snap_mode = SnapMode.SMART
         self._terrain_image: QImage | None = None
         self._terrain_image_source: object | None = None
         # D-144: in-game look rendered from the game files; used while it belongs to the shown terrain.
@@ -480,6 +455,13 @@ class MapEditor(QWidget):
         self.layers_bar.overlays_changed.connect(self._on_overlays_changed)
         self.layers_bar.symmetry_changed.connect(self._on_symmetry_changed)
         self.layers_bar.snap_changed.connect(self._on_snap_changed)
+        self.layers_bar.snap_mode_changed.connect(self._on_snap_mode_changed)
+        self._z_cutaway_state = ZCutawayState()
+        self.z_cutaway_button = ZCutawayHeaderButton(self.layers_bar)
+        self.z_cutaway_button.state_changed.connect(lambda st: self.set_z_cutaway_state(st, emit=True))
+        layers_lay = self.layers_bar.layout()
+        if layers_lay is not None and hasattr(layers_lay, "insertWidget"):
+            layers_lay.insertWidget(0, self.z_cutaway_button)
         hdr_layout.addWidget(self.view_switch, 0)
         hdr_layout.addStretch(1)
         hdr_layout.addWidget(self.layers_bar, 0)
@@ -492,6 +474,7 @@ class MapEditor(QWidget):
             fix_symmetry_button=self.layers_bar.fix_symmetry_button,
             snap_button=self.layers_bar.snap_button,
             show_fix_symmetry=lambda: not self.layers_bar._vmf_mode,
+            z_cutaway_button=self.z_cutaway_button,
         )
         self.tool_options_bar = MapToolOptionsBar(self)
         self.tool_options_bar.set_terrain_style(
@@ -560,6 +543,8 @@ class MapEditor(QWidget):
         sel_bar.prop_zone_density_committed.connect(self._on_prop_zone_density_committed)
         sel_bar.prop_zone_mix_committed.connect(self._on_prop_zone_mix_committed)
         sel_bar.map_zone_updated.connect(self._on_map_zone_updated)
+        self._mprefab_placement = MprefabPlacementState()
+        bind_mprefab_2d_signals(self)
         self.hint = MapHint(self)
         self.cursor_hud = MapCursorHud(self)
         self.message.connect(self._show_hint_text)
@@ -1204,7 +1189,7 @@ class MapEditor(QWidget):
             return
         self._multi_selection = list(created)
         self._set_selection(created[0], preserve_multi=True)
-        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE) for s in created):
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.MPREFAB) for s in created):
             self.layout_edited.emit()
         self.message.emit(
             f"Duplicated {len(created)} object{'s' if len(created) != 1 else ''}. Drag to reposition · Ctrl+Z undoes."
@@ -1213,6 +1198,7 @@ class MapEditor(QWidget):
 
     def _mirror_selection(self) -> None:
         if self._is_vmf_mode():
+            self.vmf_mirror_requested.emit()
             return
         sels = self.active_selections
         if not sels:
@@ -1230,7 +1216,7 @@ class MapEditor(QWidget):
             parts.append(f"{result.created} created")
         if result.synced:
             parts.append(f"{result.synced} synced")
-        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE) for s in sels):
+        if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.MPREFAB) for s in sels):
             self.layout_edited.emit()
         self.message.emit(f"Mirror / Sync ({result.mode.value}): {', '.join(parts)}. Ctrl+Z undoes.")
         self.refresh()
@@ -1345,18 +1331,31 @@ class MapEditor(QWidget):
         self.refresh()
 
     def _on_snap_changed(self, grid_hu: float) -> None:
-        self.snap_grid_hu = float(grid_hu)
+        self.snap_grid_hu = max(0.0, float(grid_hu))
         self._position_floating_controls()
-        self.message.emit("Grid snap off." if grid_hu <= 0.0 else f"Grid snap: {grid_hu:.0f} HU active.")
+        self.message.emit("Grid snap off." if self.snap_grid_hu <= 0.0 else f"Grid snap: {self.snap_grid_hu:.0f} HU active (hold Ctrl for freehand).")
+        self.update()
+
+    def _on_snap_mode_changed(self, mode: SnapMode) -> None:
+        self.snap_mode = mode
+        self._position_floating_controls()
         self.update()
 
     def set_snap_grid_hu(self, grid_hu: float) -> None:
-        self.snap_grid_hu = float(grid_hu)
-        self.layers_bar.set_snap_grid(grid_hu)
+        self.snap_grid_hu = max(0.0, float(grid_hu))
+        self.layers_bar.set_snap_grid(self.snap_grid_hu)
         self._position_floating_controls()
         self.update()
 
-    def _snap_world(self, point: Point2D) -> Point2D:
+    def set_snap_mode(self, mode: SnapMode) -> None:
+        self.snap_mode = mode
+        self.layers_bar.set_snap_mode(mode)
+        self._position_floating_controls()
+        self.update()
+
+    def _snap_world(self, point: Point2D, *, modifiers: Any = None) -> Point2D:
+        if is_ctrl_freehand_active(modifiers):
+            return self._limit_world(point)
         return self._limit_world(snap_point(point, self.snap_grid_hu))
 
     def set_embedded_palette_visible(self, visible: bool) -> None:
@@ -1658,9 +1657,26 @@ class MapEditor(QWidget):
         self.tool_palette.set_enabled_tools(allowed, visible=visible)
         self._sync_prop_options()
 
+    def start_mprefab_placement(self, asset_id: str, *, yaw_degrees: float = 0.0, z_offset_hu: float = 0.0) -> None:
+        if self.current_tool is not EditorTool.PROP:
+            self.set_tool(EditorTool.PROP)
+        self._mprefab_placement = MprefabPlacementState(active_asset_id=asset_id, yaw_degrees=float(yaw_degrees) % 360.0, z_offset_hu=float(z_offset_hu))
+        self.tool_options_bar.mprefab_placement_chip.set_active_prefab(asset_id, yaw_degrees=yaw_degrees, z_offset_hu=z_offset_hu)
+        self._sync_prop_options()
+        self.update()
+
+    def cancel_mprefab_placement(self) -> None:
+        if self._mprefab_placement.active_asset_id is not None:
+            self._mprefab_placement = MprefabPlacementState()
+            self.tool_options_bar.mprefab_placement_chip.set_active_prefab(None)
+            self._sync_prop_options()
+            self.update()
+
     def set_tool(self, tool: EditorTool) -> None:
         if self.current_tool is tool:
             return
+        if tool is not EditorTool.PROP:
+            self.cancel_mprefab_placement()
         self.cancel_route()
         self._clear_drag()
         self._measure_start = None
@@ -1707,42 +1723,112 @@ class MapEditor(QWidget):
         self._show_hint_text(f"{title}: {how}")
 
     def has_active_gesture(self) -> bool:
-        return any(
-            x is not None
-            for x in (
-                self._stroke,
-                self._route_drawing or None,
-                self._route_start_connection,
-                self._bend,
-                self._sculpt_drag,
-                self._vmf_sculpt_points,
-                self._paint_drag_points,
-                self._prop_spray_points,
-                self._prop_erase_points,
-                self._prop_zone_points or None,
-                self._map_zone_points or None,
-                self._map_zone_box_start,
-                self._vmf_block_box_start,
-                self._marquee_start_screen,
-                self._walkability_brush_points,
-                self._vmf_block_box_start,
-                self._drag_selection,
-                self._waypoint_drag,
-                self._pad_resize,
-                self._measure_start,
-                self._measure_result,
+        return (
+            self._vmf_edit_2d.is_dragging
+            or self._vmf_cordon_2d.is_dragging
+            or any(
+                x is not None
+                for x in (
+                    self._stroke,
+                    self._route_drawing or None,
+                    self._route_start_connection,
+                    self._bend,
+                    self._sculpt_drag,
+                    self._vmf_sculpt_points,
+                    self._vmf_drag_object_id,
+                    self._paint_drag_points,
+                    self._prop_spray_points,
+                    self._prop_erase_points,
+                    self._prop_zone_points or None,
+                    self._map_zone_points or None,
+                    self._map_zone_box_start,
+                    self._vmf_block_box_start,
+                    self._marquee_start_screen,
+                    self._walkability_brush_points,
+                    self._shift_clone_pending,
+                    self._drag_selection,
+                    self._waypoint_drag,
+                    self._pad_resize,
+                    self._measure_start,
+                    self._measure_result,
+                )
             )
         )
+
+    def _has_active_left_drag(self) -> bool:
+        return (
+            self._vmf_edit_2d.is_dragging
+            or self._vmf_cordon_2d.is_dragging
+            or any(
+                x is not None
+                for x in (
+                    self._map_zone_box_start,
+                    self._vmf_block_box_start,
+                    self._vmf_sculpt_points,
+                    self._vmf_drag_object_id,
+                    self._sculpt_drag,
+                    self._paint_drag_points,
+                    self._prop_spray_points,
+                    self._prop_erase_points,
+                    self._marquee_start_screen,
+                    self._walkability_brush_points,
+                    self._measure_start,
+                    self._waypoint_drag,
+                    self._pad_resize,
+                    self._bend,
+                    self._shift_clone_pending,
+                    self._drag_selection,
+                    self._stroke,
+                )
+            )
+        )
+
+    def _cancel_active_mouse_drags(self) -> bool:
+        had_pan = self._panning
+        if had_pan:
+            self._end_panning()
+        if not self._has_active_left_drag():
+            return had_pan
+        had_vmf_sculpt = self._vmf_sculpt_points is not None
+        had_vmf_preview = (
+            self._vmf_drag_object_id is not None
+            or self._vmf_edit_2d.is_dragging
+            or self._vmf_cordon_2d.is_dragging
+        )
+        self._clear_drag(clear_polygons=False)
+        self._stroke = None
+        self._measure_start = None
+        if had_vmf_sculpt and hasattr(self._scene_backend, "cancel_displacement_preview"):
+            self._scene_backend.cancel_displacement_preview()  # type: ignore[union-attr]
+        if had_vmf_preview:
+            self.vmf_preview_cancelled.emit()
+        self.context_changed.emit()
+        self.update()
+        return True
 
     def handle_escape(self) -> None:
         """Cancel active gesture first; on a clean Escape return safely to Select."""
 
+        if self._vmf_io_pick_active:
+            self.set_vmf_io_pick_mode(False)
+            self.vmf_io_pick_cancelled.emit()
+            return
+        if self._mprefab_placement.active_asset_id is not None:
+            self.cancel_mprefab_placement()
+            return
         if self.has_active_gesture():
             had_vmf_sculpt = self._vmf_sculpt_points is not None
+            had_vmf_preview = (
+                self._vmf_drag_object_id is not None
+                or self._vmf_edit_2d.is_dragging
+                or self._vmf_cordon_2d.is_dragging
+            )
             self.cancel_route()
             self._clear_drag()
             if had_vmf_sculpt and hasattr(self._scene_backend, "cancel_displacement_preview"):
                 self._scene_backend.cancel_displacement_preview()  # type: ignore[union-attr]
+            if had_vmf_preview:
+                self.vmf_preview_cancelled.emit()
             self._measure_start = None
             self._measure_result = None
             self._show_tool_hint()
@@ -1757,7 +1843,7 @@ class MapEditor(QWidget):
             self.context_changed.emit()
 
     def active_context(self) -> tuple[EditorTool, str, bool]:
-        """Return ``(tool, rich_action_html, gesture_active)`` for the live ActiveToolBanner."""
+        """Return ``(tool, rich_action_html, gesture_active)`` for the live status-bar tool context."""
 
         tool = self.current_tool
         gesture = self.has_active_gesture()
@@ -1980,6 +2066,7 @@ class MapEditor(QWidget):
         self._scene_preview_package = preview_package
         is_vmf = backend is not None and not backend.capabilities.supports_procedural_generation
         self.tool_options_bar.set_vmf_mode(is_vmf)
+        self.view_switch.set_vmf_mode(is_vmf)
         self.layers_bar.set_vmf_mode(is_vmf)
         if inspection_layers is not None:
             self._inspection_layers = frozenset(inspection_layers)
@@ -1994,8 +2081,11 @@ class MapEditor(QWidget):
         self._vmf_block_box_start = None
         self._vmf_block_box_current = None
         self._vmf_hover_object_id = None
+        self._vmf_io_pick_active = False
         self._vmf_selected_object_id = None
         self._vmf_selected_object_ids = ()
+        self._vmf_selected_refs = ()
+        self._vmf_cordon_2d.set_cordon(backend.overlay.cordon if (backend is not None and getattr(backend, "overlay", None) is not None) else None)
         self._vmf_edit_2d.reset()
         if backend is not None:
             ov = getattr(backend, "overlay", None)
@@ -2244,27 +2334,63 @@ class MapEditor(QWidget):
                 show_min_range=astate.show_min_range,
             )
 
+    @property
+    def z_cutaway_state(self) -> ZCutawayState:
+        return self._z_cutaway_state
+
+    def effective_cutaway_z(self) -> float | None:
+        return self._z_cutaway_state.effective_cut_z()
+
+    def set_z_cutaway_state(self, state: ZCutawayState, *, emit: bool = False) -> None:
+        if state == self._z_cutaway_state:
+            self.z_cutaway_button.set_state(state, emit=False)
+            return
+        self._z_cutaway_state = state
+        self.z_cutaway_button.set_state(state, emit=False)
+        self._scene_bg_key = None
+        self._scene_bg_pixmap = None
+        self.update()
+        if emit:
+            self.z_cutaway_changed.emit(state)
+
     def render_scene_topdown_qimage(self, backend: SceneBackend | None = None) -> QImage | None:
         """Return the cached north-up 2D top-down ``QImage`` for the active VMF/BSP ``SceneBackend``."""
         target = self._scene_backend if backend is None else backend
         if target is None or target is not self._scene_backend or not self._is_vmf_mode():
             return None
+        cut_z = self.effective_cutaway_z()
+        if cut_z is not None:
+            return self._scene_topdown_renderer.render(
+                target, self._scene_preview_package, show_props=bool(self.overlay_flags.props), cutaway_z=cut_z
+            )
         return self._scene_topdown_renderer.render(
             target, self._scene_preview_package, show_props=bool(self.overlay_flags.props)
         )
 
     def _ensure_scene_bg_pixmap(self, backend: SceneBackend) -> QPixmap:
         """Build & cache the true-to-game orthographic top-down 2D map image for a loaded VMF (D-163)."""
-        disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
-        overlay_rev = int(backend.objects.overlay_revision)
-        pkg_id = id(self._scene_preview_package) if self._scene_preview_package is not None else 0
         show_props = bool(self.overlay_flags.props)
-        vg_rev = int(getattr(backend, "visgroup_revision", 0))
-        key = (id(backend), pkg_id, backend.surface.terrain_revision, disp_rev, overlay_rev, vg_rev, show_props)
+        cut_z = self.effective_cutaway_z()
+        surface_key = build_surface_topdown_key(backend, self._scene_preview_package, cutaway_z=cut_z)
+        renderer = self._scene_topdown_renderer
+        uses_gpu = (
+            renderer.will_use_gpu(self._scene_preview_package)
+            if hasattr(renderer, "will_use_gpu")
+            else bool(getattr(renderer, "last_used_gpu", False))
+        )
+        prop_key = build_prop_topdown_key(backend, show_props=show_props) if uses_gpu else None
+        key = (surface_key, prop_key)
         if self._scene_bg_key == key and self._scene_bg_pixmap is not None and not self._scene_bg_pixmap.isNull():
             return self._scene_bg_pixmap
 
-        qimg = self._scene_topdown_renderer.render(backend, self._scene_preview_package, show_props=show_props)
+        if cut_z is not None:
+            qimg = self._scene_topdown_renderer.render(
+                backend, self._scene_preview_package, show_props=show_props, cutaway_z=cut_z
+            )
+        else:
+            qimg = self._scene_topdown_renderer.render(
+                backend, self._scene_preview_package, show_props=show_props
+            )
         pix = QPixmap.fromImage(qimg)
         self._scene_bg_pixmap = pix
         self._scene_bg_key = key
@@ -2456,7 +2582,18 @@ class MapEditor(QWidget):
 
         # Non-destructive Mapire VMF Zones (world clips, Empires rules, and Bot Nav boxes/polygons)
         overlay = getattr(backend, "overlay", None)
-        block_vols = overlay.block_volumes() if overlay is not None else ()
+        cut_z = self.effective_cutaway_z()
+        qh_state = getattr(backend, "quick_hide_state", None)
+        block_vols = (
+            tuple(
+                v
+                for v in overlay.block_volumes()
+                if (qh_state is None or not qh_state.is_ref_hidden(VmfSelectionRef("block_volume", v.volume_id)))
+                and (cut_z is None or float(v.bounds_min[2]) <= cut_z)
+            )
+            if overlay is not None
+            else ()
+        )
         vmf_draft_box = (
             (self._vmf_block_box_start, self._vmf_block_box_current or self._hover_world)
             if (self._vmf_block_box_start is not None and (self._vmf_block_box_current or self._hover_world) is not None)
@@ -2481,6 +2618,14 @@ class MapEditor(QWidget):
             for zone in overlay.procedural_zones:
                 if len(zone.polygon) < 3:
                     continue
+                if qh_state is not None and qh_state.is_ref_hidden(VmfSelectionRef("procedural_zone", zone.zone_id)):
+                    continue
+                if cut_z is not None:
+                    zcx = sum(p[0] for p in zone.polygon) / float(len(zone.polygon))
+                    zcy = sum(p[1] for p in zone.polygon) / float(len(zone.polygon))
+                    zhit = backend.surface.sample_ground(zcx, zcy)
+                    if zhit is not None and float(zhit.z) > cut_z:
+                        continue
                 qpoly = QPolygonF(
                     [
                         QPointF(
@@ -2529,6 +2674,7 @@ class MapEditor(QWidget):
             self.transform,
             backend,
             show_routes=bool(self.overlay_flags.routes or is_layout or self.current_tool in _ROUTE_TOOLS),
+            max_z=cut_z,
         )
 
         # Base pad & refinery scale guides when Pads layer or Layout view is active (matching _draw_pad_guides)
@@ -2582,8 +2728,11 @@ class MapEditor(QWidget):
         hover_obj = None
         compact_buckets: tuple[list[tuple[float, float, float]], ...] = ([], [], [])
         hidden_vg_oids = backend.visgroup_hidden_object_ids() if hasattr(backend, "visgroup_hidden_object_ids") else frozenset()
+        cut_z = self.effective_cutaway_z()
         for obj in backend.objects.active_objects():
             if obj.object_id in hidden_vg_oids:
+                continue
+            if cut_z is not None and float(obj.origin[2]) > cut_z:
                 continue
             hidden_prop = (not show_props) and (obj.kind in _VMF_PROP_KINDS)
             if not hidden_prop:
@@ -2649,7 +2798,7 @@ class MapEditor(QWidget):
         painter.restore()
 
         # ---- 2) Map border & badge (identical to normal editor _draw_map) ----
-        painter.setPen(QPen(QColor("#788892"), 1.5))
+        painter.setPen(QPen(QColor("#485364"), 1.5))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(map_rect)
 
@@ -2715,10 +2864,31 @@ class MapEditor(QWidget):
         draw_vmf_structures_and_instances_2d(
             painter, self.transform, self._vmf_structures, self._vmf_instances,
             selected_structure_id=self._vmf_selected_structure_id, selected_instance_id=self._vmf_selected_instance_id,
+            max_z=cut_z,
+        )
+        draw_vmf_mprefabs_2d(
+            painter,
+            self.transform,
+            backend,
+            self.controller.draft_state.mprefab_definitions,
+            selected_id=self._vmf_selected_mprefab_id,
+            placement=self._mprefab_placement if self.current_tool is EditorTool.PROP else None,
+            hover_world=self._hover_world,
+            mirror_axis=self._vmf_mirror_axis,
+            max_z=cut_z,
         )
         draw_vmf_vis_helpers_2d(painter, self.transform, self._vmf_vis_helpers, visible=self._vmf_vis_helpers_visible)
         draw_vmf_mirror_axis_2d(painter, self.transform, self._vmf_mirror_axis, backend.surface.bounds)
         draw_vmf_io_links_2d(painter, self.transform, self._vmf_io_graph)
+        draw_vmf_cordon_2d(
+            painter,
+            self.transform,
+            self._vmf_cordon_2d.cordon,
+            hovered_handle=self._vmf_cordon_2d.hovered_handle,
+            active_handle=self._vmf_cordon_2d.active_handle,
+            canvas_width=self.width(),
+            canvas_height=self.height(),
+        )
         draw_vmf_selection_highlights_2d(
             painter, self.transform, self.width(),
             primary_obj=sel_obj, selected_objs=sel_objs,
@@ -3087,7 +3257,7 @@ class MapEditor(QWidget):
     def _draw_map(self, painter: QPainter) -> None:
         left, top, right, bottom = self.transform.map_rect_screen()
         map_rect = QRectF(left, top, right - left, bottom - top)
-        painter.fillRect(map_rect, QColor("#202a31"))
+        painter.fillRect(map_rect, QColor("#191d24"))
         is_topo = self.view_mode == VIEW_TOPO
         image = self._topo_qimage() if is_topo else (self._terrain_qimage() if self.view_mode == VIEW_TERRAIN else None)
         t_rect = self._terrain_rect_screen()
@@ -3197,10 +3367,14 @@ class MapEditor(QWidget):
                     visible_rect=self._visible_map_rect(map_rect),
                 )
         else:
-            painter.setPen(QPen(QColor("#33434c"), 1))
-            center = self.transform.world_to_screen(Point2D(0, 0))
-            painter.drawLine(QPointF(left, center.y), QPointF(right, center.y))
-            painter.drawLine(QPointF(center.x, top), QPointF(center.x, bottom))
+            st = self.controller.draft_state
+            draw_layout_cad_grid(
+                painter,
+                map_rect,
+                self.transform,
+                st.map_width_hu,
+                st.map_height_hu,
+            )
         # Subtle symmetry axis guide only when the user explicitly enabled symmetry.
         if self.symmetry_mode is not SymmetryMode.OFF:
             center = self.transform.world_to_screen(Point2D(0, 0))
@@ -3213,7 +3387,7 @@ class MapEditor(QWidget):
             if self.symmetry_mode in (SymmetryMode.POINT_180, SymmetryMode.QUAD_XY):
                 painter.drawEllipse(QPointF(center.x, center.y), 6, 6)
             painter.restore()
-        painter.setPen(QPen(QColor("#788892"), 1.5))
+        painter.setPen(QPen(QColor("#485364"), 1.5))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(map_rect)
         if self.overlay_flags.wireframe and terrain is not None:
@@ -3809,6 +3983,7 @@ class MapEditor(QWidget):
                 self._draw_pad_resize_handle(painter, screen, radius_px, radius_hu, smooth_r_hu, resizing=is_resizing)
 
     def _draw_structures(self, painter: QPainter) -> None:
+        draw_map_editor_mprefabs_2d(self, painter)
         state = self.controller.draft_state
         ghosts = ()
         if self.current_tool is EditorTool.STRUCTURE and self._hover_world is not None:
@@ -4337,7 +4512,10 @@ class MapEditor(QWidget):
             points = tuple(self._route_points)
         if len(points) < 2:
             return
-        width = self.controller.draft_state.terrain_settings.route_width_for_type(self._drawing_route_type())
+        if self._is_vmf_mode():
+            width = float(self.tool_options_bar.vmf_options_strip.route_width_hu)
+        else:
+            width = self.controller.draft_state.terrain_settings.route_width_for_type(self._drawing_route_type())
         width_px = max(3.0, width * self.transform.scale_px_per_hu)
         color = self._route_color(self._drawing_route_type())
         band = QColor(color)
@@ -4594,6 +4772,50 @@ class MapEditor(QWidget):
                 painter.setBrush(QBrush(QColor(94, 199, 245, 32 if alpha == 180 else 18)))
                 painter.setPen(QPen(QColor(94, 199, 245, alpha), 1.8, Qt.PenStyle.DashLine))
                 painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+        elif is_vmf and self.current_tool is EditorTool.PROP:
+            strip = self.tool_options_bar.vmf_options_strip
+            snapped = self._snap_world(hover)
+            sc = self.transform.world_to_screen(snapped)
+            if strip.prop_mode == "spray":
+                r_px = max(8.0, float(strip.spray_radius_hu) * scale)
+                painter.setBrush(QBrush(QColor(91, 199, 114, 34)))
+                painter.setPen(QPen(QColor(91, 199, 114, 215), 2.0, Qt.PenStyle.DashLine))
+                painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+            elif strip.prop_mode == "foliage":
+                painter.setBrush(QBrush(QColor(91, 199, 114, 180)))
+                painter.setPen(QPen(QColor("#ffffff"), 1.2))
+                painter.drawEllipse(QPointF(sc.x, sc.y), 5.0, 5.0)
+            else:
+                r_px = max(8.0, 64.0 * scale)
+                yaw = float(strip.prop_yaw_degrees)
+                painter.setBrush(QBrush(QColor(91, 199, 114, 55)))
+                painter.setPen(QPen(QColor(91, 199, 114, 210), 1.8, Qt.PenStyle.DashLine))
+                painter.drawEllipse(QPointF(sc.x, sc.y), r_px, r_px)
+                rad = math.radians(yaw)
+                tip = QPointF(sc.x + math.cos(rad) * max(16.0, r_px * 1.4), sc.y - math.sin(rad) * max(16.0, r_px * 1.4))
+                painter.setPen(QPen(QColor(255, 230, 109, 220), 2.0))
+                painter.drawLine(QPointF(sc.x, sc.y), tip)
+        elif is_vmf and self.current_tool is EditorTool.STRUCTURE:
+            strip = self.tool_options_bar.vmf_options_strip
+            if strip.structure_mode in ("structure", "instance"):
+                snapped = self._snap_world(hover)
+                l_hu, w_hu, _h_hu = strip.structure_dims_hu if strip.structure_mode == "structure" else (128.0, 128.0, 128.0)
+                hl, hw = max(16.0, 0.5 * l_hu), max(16.0, 0.5 * w_hu)
+                rad = math.radians(float(strip.structure_yaw_degrees))
+                c, s = math.cos(rad), math.sin(rad)
+                corners = []
+                for lx, ly in ((-hl, -hw), (hl, -hw), (hl, hw), (-hl, hw)):
+                    pt = Point2D(snapped.x + lx * c - ly * s, snapped.y + lx * s + ly * c)
+                    sc_pt = self.transform.world_to_screen(pt)
+                    corners.append(QPointF(sc_pt.x, sc_pt.y))
+                painter.setBrush(QBrush(QColor(108, 235, 214, 42)))
+                painter.setPen(QPen(QColor(108, 235, 214, 220), 1.8, Qt.PenStyle.DashLine))
+                painter.drawPolygon(QPolygonF(corners))
+                sc0 = self.transform.world_to_screen(snapped)
+                tip_w = Point2D(snapped.x + (hl + 32.0) * c, snapped.y + (hl + 32.0) * s)
+                sc_tip = self.transform.world_to_screen(tip_w)
+                painter.setPen(QPen(QColor(255, 230, 109, 220), 2.0))
+                painter.drawLine(QPointF(sc0.x, sc0.y), QPointF(sc_tip.x, sc_tip.y))
         elif self.current_tool is EditorTool.PROP:
             pmode = self.tool_options_bar.prop_tool_mode
             if pmode in (PropToolMode.SPRAY, PropToolMode.ERASE):
@@ -4794,7 +5016,29 @@ class MapEditor(QWidget):
             if tool is EditorTool.RESOURCE:
                 return ("Click: Place resource node", QColor("#63d69a"))
             if tool is EditorTool.PROP:
-                return ("Click: Place VMF prop / entity", QColor("#5bc772"))
+                strip = self.tool_options_bar.vmf_options_strip
+                if strip.prop_mode == "spray":
+                    return (
+                        f"Click: Spray {strip.spray_count}× VMF props (R={strip.spray_radius_hu:.0f} HU, Z{strip.prop_z_offset_hu:+.0f})",
+                        QColor("#5bc772"),
+                    )
+                if strip.prop_mode == "foliage":
+                    return ("Click: Draw VMF foliage polygon zone", QColor("#5bc772"))
+                return (
+                    f"Click: Place VMF prop (Yaw {strip.prop_yaw_degrees:.0f}°, Z{strip.prop_z_offset_hu:+.0f})",
+                    QColor("#5bc772"),
+                )
+            if tool is EditorTool.STRUCTURE:
+                strip = self.tool_options_bar.vmf_options_strip
+                if strip.structure_mode == "instance":
+                    return (f"Click: Place func_instance (Yaw {strip.structure_yaw_degrees:.0f}°)", QColor("#6cebd6"))
+                if strip.structure_mode == "structure":
+                    l_hu, w_hu, h_hu = strip.structure_dims_hu
+                    return (
+                        f"Click: Place {strip.structure_kind} ({l_hu:.0f}×{w_hu:.0f}×{h_hu:.0f}, Yaw {strip.structure_yaw_degrees:.0f}°)",
+                        QColor("#6cebd6"),
+                    )
+                return ("Click: Open Blender .mprefab Library", QColor("#6cebd6"))
             if tool is EditorTool.MEASURE:
                 return None if self._measure_start is not None else ("Drag: Measure 3D distance & sightline", QColor("#6cebd6"))
             if tool is EditorTool.BUILDING_VISUALIZER:
@@ -4833,6 +5077,8 @@ class MapEditor(QWidget):
         if tool is EditorTool.BUILD_PLOT:
             return (f"Click: Place Build Plot ({self.tool_options_bar.plot_radius_hu:.0f})", QColor("#5ec7f5"))
         if tool is EditorTool.PROP:
+            if self._mprefab_placement.active_asset_id:
+                return (f"Click: Place Prefab {self._mprefab_placement.active_asset_id} ({self._mprefab_placement.yaw_degrees:.0f}°) · [ / ] rotates", QColor("#38bdf8"))
             kind_title = self.tool_options_bar.prop_kind_combo.currentText()
             yaw = self.tool_options_bar.prop_yaw_degrees
             return (f"Click: Place {kind_title} ({yaw:.0f}°)", QColor("#5bc772"))
@@ -5217,6 +5463,9 @@ class MapEditor(QWidget):
         for struct in reversed(self.controller.draft_state.structures):
             if point_inside_structure_footprint(struct, world.x, world.y, margin_hu=24.0):
                 return Selection.structure(struct.structure_id)
+        mp_hit = hit_test_mprefab_2d(self.controller.draft_state, world)
+        if mp_hit is not None:
+            return mp_hit
         hit = self._route_hit_at(screen)
         if hit is not None:
             return Selection.route(hit.route.route_id)
@@ -5428,16 +5677,39 @@ class MapEditor(QWidget):
                 f"{sector_prefix}X {probe.x_hu:+.0f}  Y {probe.y_hu:+.0f}  Z {probe.z_hu:.0f} HU  ·  {probe.slope_degrees:.1f}°{zone_txt}"
             )
 
+    @property
+    def _vmf_selected_structure_id(self) -> str | None:
+        return next((r.item_id for r in self._vmf_selected_refs if r.kind == "structure"), None)
+
+    @property
+    def _vmf_selected_instance_id(self) -> str | None:
+        return next((r.item_id for r in self._vmf_selected_refs if r.kind == "instance"), None)
+
+    @property
+    def _vmf_selected_mprefab_id(self) -> str | None:
+        return next((r.item_id for r in self._vmf_selected_refs if r.kind == "mprefab"), None)
+
     def set_vmf_selected_zone(self, volume_id: str | None) -> None:
-        self._vmf_edit_2d.set_selected_zone(volume_id)
-        self.update()
+        if volume_id is not None:
+            self.set_vmf_selected_refs((VmfSelectionRef("block_volume", volume_id),))
+        elif any(r.kind == "block_volume" for r in self._vmf_selected_refs):
+            self.set_vmf_selected_refs(tuple(r for r in self._vmf_selected_refs if r.kind != "block_volume"))
 
     def set_vmf_io_overlay(self, graph, mirror_axis) -> None:
         self._vmf_io_graph, self._vmf_mirror_axis = graph, mirror_axis
         self.update()
 
+    def set_vmf_io_pick_mode(self, enabled: bool) -> None:
+        self._vmf_io_pick_active = bool(enabled)
+        self.setCursor(Qt.CursorShape.CrossCursor if enabled else Qt.CursorShape.ArrowCursor)
+        self.update()
+
     def set_vmf_vis_helpers(self, volumes, *, visible: bool = True) -> None:
         self._vmf_vis_helpers, self._vmf_vis_helpers_visible = tuple(volumes) if volumes else (), bool(visible)
+        self.update()
+
+    def set_vmf_cordon(self, cordon) -> None:
+        self._vmf_cordon_2d.set_cordon(cordon)
         self.update()
 
     def set_vmf_structures_and_instances(
@@ -5445,7 +5717,6 @@ class MapEditor(QWidget):
     ) -> None:
         self._vmf_structures = tuple(structures) if structures else ()
         self._vmf_instances = tuple(instances) if instances else ()
-        self._vmf_selected_structure_id, self._vmf_selected_instance_id = selected_structure_id, selected_instance_id
         self.update()
 
     def set_vmf_preview_package(self, preview_package) -> None:
@@ -5454,16 +5725,57 @@ class MapEditor(QWidget):
         self.update()
 
     def set_vmf_selected_route(self, route_id: str | None) -> None:
-        self._vmf_edit_2d.set_selected_route(route_id)
+        if route_id is not None:
+            self.set_vmf_selected_refs((VmfSelectionRef("overlay_route", route_id),))
+        elif any(r.kind == "overlay_route" for r in self._vmf_selected_refs):
+            self.set_vmf_selected_refs(tuple(r for r in self._vmf_selected_refs if r.kind != "overlay_route"))
+
+    def set_vmf_selected_refs(self, refs: Sequence[VmfSelectionRef]) -> None:
+        norm = tuple(refs)
+        ent_ids = tuple(r.item_id for r in norm if r.kind == "entity")
+        primary_ent = ent_ids[0] if ent_ids else None
+        changed = (
+            self._vmf_selected_refs != norm
+            or self._vmf_selected_object_id != primary_ent
+            or self._vmf_selected_object_ids != ent_ids
+        )
+        self._vmf_selected_refs = norm
+        self._vmf_edit_2d.set_selected_refs(norm)
+        self._vmf_selected_object_id = primary_ent
+        self._vmf_selected_object_ids = ent_ids
+        if changed:
+            self._sync_prop_options()
+            self._position_floating_controls()
         self.update()
+
+    def set_vmf_selected_ref(self, ref: VmfSelectionRef | None) -> None:
+        self.set_vmf_selected_refs((ref,) if ref is not None else ())
+
+    def cursor_world_xyz(self) -> tuple[float, float, float]:
+        """Return the last 2D mouse cursor world coordinates (or viewport center) with sampled Z."""
+        pt = self._hover_world
+        if pt is None:
+            pt = self.transform.screen_to_world(ScreenPoint(self.width() * 0.5, self.height() * 0.5))
+        wx, wy = float(pt.x), float(pt.y)
+        if self._is_vmf_mode() and self._scene_backend is not None:
+            hit = self._scene_backend.surface.sample_ground(wx, wy)
+            wz = float(hit.z) if hit is not None else float(self._scene_backend.surface.bounds.min_z)
+            return (wx, wy, wz)
+        wz = 0.0
+        if self.controller.terrain_result is not None:
+            wz = float(self.controller.terrain_result.heightfield.sample_world(wx, wy))
+        return (wx, wy, wz)
 
     def set_vmf_selected_object(self, object_id: str | None, selected_ids: tuple[str, ...] | None = None) -> None:
         ids = tuple(selected_ids) if selected_ids is not None else ((object_id,) if object_id is not None else ())
-        if self._vmf_selected_object_id != object_id or self._vmf_selected_object_ids != ids:
-            self._vmf_selected_object_id, self._vmf_selected_object_ids = object_id, ids
-            self._sync_prop_options()
-            self._position_floating_controls()
-            self.update()
+        if object_id is not None and object_id not in ids:
+            ids = (object_id, *ids)
+        elif object_id is not None and ids and ids[0] != object_id:
+            ids = (object_id, *(oid for oid in ids if oid != object_id))
+        if ids:
+            self.set_vmf_selected_refs(tuple(VmfSelectionRef("entity", oid) for oid in ids))
+        elif any(r.kind == "entity" for r in self._vmf_selected_refs):
+            self.set_vmf_selected_refs(tuple(r for r in self._vmf_selected_refs if r.kind != "entity"))
 
     def start_vmf_zone_draw(self) -> None:
         self._vmf_zone_drawing = True
@@ -5489,6 +5801,7 @@ class MapEditor(QWidget):
         return pick_vmf_object_2d(
             self._scene_backend, self.transform, screen,
             show_props=bool(self.overlay_flags.props), prop_kinds=_VMF_PROP_KINDS, screen_point_cls=ScreenPoint,
+            max_z=self.effective_cutaway_z(),
         )
 
     def _begin_panning(self) -> None:
@@ -5521,16 +5834,26 @@ class MapEditor(QWidget):
             self._route_snap = None
             self._route_preview_world = None
             self._clear_drag()
+            if event.button() == Qt.MouseButton.RightButton:
+                self._right_click_tracker.begin(screen.x, screen.y)
             self._begin_panning()
             return
         if event.button() != Qt.MouseButton.LeftButton:
             return
         world = self.transform.screen_to_world(screen)
+        alt_held = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
         if self._scene_backend is not None and not self._scene_backend.capabilities.supports_procedural_generation:
+            if self._vmf_io_pick_active:
+                oid = self._pick_vmf_object_2d(screen)
+                if oid is not None:
+                    self.vmf_io_target_picked.emit(oid)
+                return
             if self._vmf_zone_drawing:
                 clamped = self._limit_world(world)
                 self._vmf_zone_draft_points.append((float(clamped.x), float(clamped.y)))
                 self.update()
+                return
+            if alt_held and self._try_alt_quick_erase_vmf_2d(screen, world):
                 return
             if self.current_tool is EditorTool.MEASURE:
                 self._measure_start = self._limit_world(world)
@@ -5592,7 +5915,17 @@ class MapEditor(QWidget):
                 if not self.overlay_flags.props:
                     self.set_overlay_flags(replace(self.overlay_flags, props=True))
                 clamped = self._snap_world(world)
-                self.vmf_place_requested.emit(float(clamped.x), float(clamped.y))
+                if self._mprefab_placement.active_asset_id:
+                    pl = self._mprefab_placement
+                    self.vmf_mprefab_place_requested.emit(
+                        str(pl.active_asset_id),
+                        float(clamped.x),
+                        float(clamped.y),
+                        float(pl.yaw_degrees),
+                        float(pl.z_offset_hu),
+                    )
+                else:
+                    self.vmf_place_requested.emit(float(clamped.x), float(clamped.y))
             elif self.current_tool is EditorTool.STRUCTURE and self._scene_backend.capabilities.supports_brush_groups:
                 clamped = self._snap_world(world)
                 self.vmf_structure_requested.emit(
@@ -5603,7 +5936,21 @@ class MapEditor(QWidget):
                 oid = self._pick_vmf_object_2d(screen)
                 if oid is not None:
                     self.vmf_object_delete_requested.emit(oid)
+                elif getattr(self._scene_backend, "overlay", None) is not None:
+                    non_ent = hit_test_vmf_non_entity_2d(
+                        self._scene_backend.overlay,
+                        float(world.x),
+                        float(world.y),
+                        max_z=self.effective_cutaway_z(),
+                        quick_hide=getattr(self._scene_backend, "quick_hide_state", None),
+                        surface=self._scene_backend.surface,
+                    )
+                    if non_ent is not None:
+                        self.vmf_ref_delete_requested.emit(non_ent.kind, non_ent.item_id)
             elif self.current_tool is EditorTool.SELECT and self._scene_backend.capabilities.supports_entity_kv_edit:
+                if self._vmf_cordon_2d.try_begin_press(world, self.transform):
+                    self.update()
+                    return
                 self._vmf_edit_2d.handle_select_press(
                     self,
                     screen,
@@ -5613,6 +5960,8 @@ class MapEditor(QWidget):
                 )
             else:
                 self._begin_panning()
+            return
+        if alt_held and self._try_alt_quick_erase_procedural_2d(screen, world):
             return
         if self.current_tool in _ROUTE_TOOLS:
             self._press_route(screen)
@@ -5663,6 +6012,13 @@ class MapEditor(QWidget):
             self._select_or_start_action(screen, world, event.modifiers())
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        buttons = event.buttons()
+        if self._panning and not (
+            buttons & (Qt.MouseButton.LeftButton | Qt.MouseButton.MiddleButton | Qt.MouseButton.RightButton)
+        ):
+            self._end_panning()
+        if not (buttons & Qt.MouseButton.LeftButton) and self._has_active_left_drag():
+            self._cancel_active_mouse_drags()
         screen = self._screen_point(event)
         world = self.transform.screen_to_world(screen)
         self._hover_screen = screen
@@ -5672,8 +6028,14 @@ class MapEditor(QWidget):
             self._hover_selection = None
             self._hover_control_index = None
             self._hover_midpoint_index = None
-            if self.current_tool in (EditorTool.SELECT, EditorTool.DELETE) and not self._panning and self._vmf_drag_object_id is None:
+            if (
+                (self._vmf_io_pick_active or self.current_tool in (EditorTool.SELECT, EditorTool.DELETE))
+                and not self._panning
+                and self._vmf_drag_object_id is None
+            ):
                 self._vmf_hover_object_id = self._pick_vmf_object_2d(screen)
+                if self._vmf_io_pick_active:
+                    self.setCursor(Qt.CursorShape.CrossCursor)
             else:
                 self._vmf_hover_object_id = None
         elif self.current_tool in (EditorTool.SELECT, EditorTool.DELETE) and not self._panning:
@@ -5702,7 +6064,16 @@ class MapEditor(QWidget):
             self._vmf_block_box_current = self._limit_world(world)
             self.update()
             return
-        if self._vmf_edit_2d.handle_move(self, world):
+        if self._is_vmf_mode() and self.current_tool is EditorTool.SELECT and not self._panning:
+            c_consumed, c_preview, c_cursor = self._vmf_cordon_2d.handle_move(world, self.transform)
+            if c_cursor is not None:
+                self.setCursor(c_cursor)
+            if c_consumed:
+                if c_preview is not None:
+                    self.vmf_cordon_changed.emit(c_preview, False)
+                self.update()
+                return
+        if self._vmf_edit_2d.handle_move(self, world, screen=screen):
             return
         if update_vmf_sculpt_or_paint_2d(self, world):
             return
@@ -5713,6 +6084,8 @@ class MapEditor(QWidget):
             self.update()
             return
         if self._panning and self._last_screen is not None:
+            if self._right_click_tracker.active:
+                self._right_click_tracker.move(screen.x, screen.y)
             self.transform.pan(screen.x - self._last_screen.x, screen.y - self._last_screen.y)
             self._last_screen = screen
             self._emit_viewport_bounds()
@@ -5774,6 +6147,14 @@ class MapEditor(QWidget):
         if self.current_tool is EditorTool.CURVE_ROUTE:
             self._update_bend_hover(screen)
             return
+        if self._shift_clone_pending is not None:
+            _sel, press_sc, _start_w = self._shift_clone_pending
+            if not self._shift_clone_engaged and math.hypot(screen.x - press_sc.x, screen.y - press_sc.y) >= 4.0:
+                self._shift_clone_engaged = True
+            if self._shift_clone_engaged:
+                self._shift_clone_world = self._snap_world(world)
+            self.update()
+            return
         if self._drag_selection is not None and self._drag_start_world is not None:
             if not self._drag_engaged and self._drag_threshold_px > 0.0 and self._drag_press_screen is not None:
                 if math.hypot(screen.x - self._drag_press_screen.x, screen.y - self._drag_press_screen.y) < self._drag_threshold_px:
@@ -5814,7 +6195,14 @@ class MapEditor(QWidget):
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if event.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton):
+            screen = self._screen_point(event)
+            short_rc = (
+                event.button() == Qt.MouseButton.RightButton
+                and self._right_click_tracker.finish(screen.x, screen.y)
+            )
             self._end_panning()
+            if short_rc:
+                self._handle_short_right_click_2d(event, screen)
             return
         if event.button() != Qt.MouseButton.LeftButton:
             return
@@ -5851,6 +6239,12 @@ class MapEditor(QWidget):
                 None,
                 bool(self.tool_options_bar.walkability_vmf_full_height),
             )
+            self.update()
+            return
+        if self._vmf_cordon_2d.is_dragging:
+            final_cordon = self._vmf_cordon_2d.handle_release()
+            if final_cordon is not None:
+                self.vmf_cordon_changed.emit(final_cordon, True)
             self.update()
             return
         if self._vmf_edit_2d.handle_release(self):
@@ -5968,6 +6362,55 @@ class MapEditor(QWidget):
         if self._bend is not None:
             self._release_bend(self._screen_point(event))
             return
+        if self._shift_clone_pending is not None:
+            sel, _press_sc, _start_w = self._shift_clone_pending
+            engaged = self._shift_clone_engaged
+            dest_w = self._shift_clone_world
+            self._shift_clone_pending = None
+            self._shift_clone_engaged = False
+            self._shift_clone_world = None
+            if engaged and dest_w is not None:
+                if sel in self._multi_selection and len(self._multi_selection) > 1:
+                    cloned_many = self._try_result(
+                        lambda: clone_procedural_selections_to(
+                            self.controller, tuple(self._multi_selection), sel, dest_w, symmetry_mode=self.symmetry_mode
+                        )
+                    ) or ()
+                else:
+                    one = self._try_result(
+                        lambda: clone_procedural_selection_to(
+                            self.controller, sel, dest_w, symmetry_mode=self.symmetry_mode
+                        )
+                    )
+                    cloned_many = (one,) if one is not None else ()
+                if cloned_many:
+                    self._multi_selection = list(cloned_many)
+                    self._set_selection(cloned_many[0], preserve_multi=len(cloned_many) > 1)
+                    if any(
+                        c.kind
+                        not in (
+                            SelectionKind.PROP,
+                            SelectionKind.PROP_ZONE,
+                            SelectionKind.MAP_ZONE,
+                            SelectionKind.STRUCTURE,
+                            SelectionKind.MPREFAB,
+                        )
+                        for c in cloned_many
+                    ):
+                        self.layout_edited.emit()
+                    self.message.emit("Cloned object(s) via Shift+Drag. Ctrl+Z undoes.")
+                self.refresh()
+            else:
+                if sel in self._multi_selection:
+                    self._multi_selection.remove(sel)
+                    self._set_selection(self._multi_selection[-1] if self._multi_selection else None, preserve_multi=True)
+                else:
+                    if self.selection is not None and self.selection not in self._multi_selection:
+                        self._multi_selection.append(self.selection)
+                    self._multi_selection.append(sel)
+                    self._set_selection(sel, preserve_multi=True)
+                self.update()
+            return
         if self._drag_selection is not None and self._drag_start_world is not None:
             current = self._drag_current_world or self._drag_start_world
             delta_x = current.x - self._drag_start_world.x
@@ -5982,7 +6425,7 @@ class MapEditor(QWidget):
                         group, delta_x, delta_y, symmetry_mode=self.symmetry_mode
                     )
                 ):
-                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE) for s in group):
+                    if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.MPREFAB) for s in group):
                         self.layout_edited.emit()
                     self.message.emit(f"Moved {len(group)} selected objects. Ctrl+Z undoes.")
             elif selection.kind is SelectionKind.PROP and prop_dest is not None and (delta_x != 0 or delta_y != 0):
@@ -5993,11 +6436,13 @@ class MapEditor(QWidget):
                         selection, delta_x, delta_y, symmetry_mode=self.symmetry_mode
                     )
                 ):
-                    if selection.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE):
+                    if selection.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.MPREFAB):
                         self.layout_edited.emit()
             self.refresh()
 
     def wheelEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._right_click_tracker.active:
+            self._right_click_tracker.suppress()
         if self._stroke is not None or self._bend is not None or self._sculpt_drag is not None:
             return
         screen = self._screen_point(event)
@@ -6042,12 +6487,7 @@ class MapEditor(QWidget):
         super().mouseDoubleClickEvent(event)
 
     def focusOutEvent(self, event) -> None:  # noqa: N802 - Qt API name
-        if self._vmf_sculpt_points is not None:
-            self._vmf_sculpt_points = None
-            self._vmf_sculpt_target_z = None
-            if hasattr(self._scene_backend, "cancel_displacement_preview"):
-                self._scene_backend.cancel_displacement_preview()  # type: ignore[union-attr]
-            self.update()
+        self._cancel_active_mouse_drags()
         super().focusOutEvent(event)
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
@@ -6078,24 +6518,34 @@ class MapEditor(QWidget):
             event.key() == Qt.Key.Key_X and self.current_tool is EditorTool.SELECT
         )
         if is_delete_key and (
-            self._stroke is not None or self._route_drawing or self._bend is not None
+            self._stroke is not None
+            or self._route_drawing
+            or self._bend is not None
+            or self._has_active_left_drag()
+            or self._panning
         ):
             return
         if is_delete_key and self._is_vmf_mode():
-            if len(self._vmf_selected_object_ids) > 1:
-                self.vmf_objects_delete_requested.emit(self._vmf_selected_object_ids)
+            self.vmf_active_delete_requested.emit()
+            return
+        if event.key() == Qt.Key.Key_Control:
+            self.update()
+            super().keyPressEvent(event)
+            return
+        if event.key() == Qt.Key.Key_R and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+            step_90 = -6 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 6
+            if handle_mprefab_key_step_2d(self, step_90):
                 return
-            if self._vmf_selected_object_id is not None:
-                self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
-                return
-            if self._vmf_edit_2d.selected_zone_id is not None:
-                self.vmf_zone_delete_requested.emit(self._vmf_edit_2d.selected_zone_id)
-                return
-            if self._vmf_edit_2d.selected_route_id is not None:
-                self.vmf_route_delete_requested.emit(self._vmf_edit_2d.selected_route_id)
+            delta90 = -90.0 if step_90 < 0 else 90.0
+            if self.current_tool is EditorTool.PROP:
+                self.tool_options_bar.rotate_prop_yaw(delta90)
+                self.update()
                 return
         if event.key() in (Qt.Key.Key_Q, Qt.Key.Key_E, Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
-            delta = -15.0 if event.key() in (Qt.Key.Key_Q, Qt.Key.Key_BracketLeft) else 15.0
+            step_dir = -1 if event.key() in (Qt.Key.Key_Q, Qt.Key.Key_BracketLeft) else 1
+            if handle_mprefab_key_step_2d(self, step_dir):
+                return
+            delta = -15.0 if step_dir < 0 else 15.0
             if self.current_tool is EditorTool.STRUCTURE:
                 self.tool_options_bar.rotate_structure_yaw(delta)
                 self.update()
@@ -6117,6 +6567,11 @@ class MapEditor(QWidget):
             self._delete_selection()
             return
         super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.key() == Qt.Key.Key_Control:
+            self.update()
+        super().keyReleaseEvent(event)
 
     def _delete_selection_with_confirmation(self, selection: Selection) -> bool:
         sym = self.symmetry_mode
@@ -6157,6 +6612,8 @@ class MapEditor(QWidget):
                 self.vmf_objects_delete_requested.emit(self._vmf_selected_object_ids)
             elif self._vmf_selected_object_id is not None:
                 self.vmf_object_delete_requested.emit(self._vmf_selected_object_id)
+            else:
+                self.vmf_active_delete_requested.emit()
             return
         if len(self._multi_selection) > 1:
             group = tuple(self._multi_selection)
@@ -6165,7 +6622,7 @@ class MapEditor(QWidget):
             sym = self.symmetry_mode
             if self._try(lambda: self.controller.delete_selections(group, cascade_routes=True, symmetry_mode=sym)):
                 self._set_selection(None)
-                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE) for s in group):
+                if any(s.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.MPREFAB) for s in group):
                     self.layout_edited.emit()
                 self.message.emit(f"Deleted {len(group)} selected objects. Ctrl+Z undoes.")
             self.refresh()
@@ -6175,7 +6632,7 @@ class MapEditor(QWidget):
             return
         if self._delete_selection_with_confirmation(selection):
             self._set_selection(None)
-            if selection.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE):
+            if selection.kind not in (SelectionKind.PROP, SelectionKind.PROP_ZONE, SelectionKind.MAP_ZONE, SelectionKind.STRUCTURE, SelectionKind.MPREFAB):
                 self.layout_edited.emit()
         self.refresh()
 
@@ -6286,6 +6743,14 @@ class MapEditor(QWidget):
         self.refresh()
 
     def _press_prop_tool(self, world: Point2D) -> None:
+        if self._mprefab_placement.active_asset_id:
+            snapped = self._snap_world(world)
+            aid = self._mprefab_placement.active_asset_id
+            inst = self._try_result(lambda: self.controller.add_mprefab_instance(aid, snapped.x, snapped.y, yaw_degrees=self._mprefab_placement.yaw_degrees, z_offset_hu=self._mprefab_placement.z_offset_hu, symmetry_mode=self.symmetry_mode))
+            if inst is not None:
+                self.message.emit(f"Placed prefab {inst.asset_id} (yaw {inst.yaw_degrees:.0f}°). [ / ] rotates ±15°.")
+                self.refresh()
+            return
         pmode = self.tool_options_bar.prop_tool_mode
         if pmode is PropToolMode.PLACE:
             self._place_manual_prop(world)
@@ -6426,6 +6891,10 @@ class MapEditor(QWidget):
         self._map_zone_box_current = None
         self._marquee_start_screen = None
         self._marquee_current_screen = None
+        self._vmf_marquee_additive = False
+        self._vmf_drag_object_id = None
+        self._vmf_drag_last_xy = None
+        self._vmf_edit_2d.cancel_drag()
         self._walkability_brush_points = None
         self._vmf_block_box_start = None
         self._vmf_block_box_current = None
@@ -7006,6 +7475,12 @@ class MapEditor(QWidget):
                 self.refresh()
             return
         if self.current_tool is EditorTool.SELECT and (modifiers & Qt.KeyboardModifier.ShiftModifier) and hit is not None:
+            if hit.kind is not SelectionKind.BASE:
+                self._shift_clone_pending = (hit, screen, world)
+                self._shift_clone_engaged = False
+                self._shift_clone_world = None
+                self.update()
+                return
             if hit in self._multi_selection:
                 self._multi_selection.remove(hit)
                 self._set_selection(self._multi_selection[-1] if self._multi_selection else None, preserve_multi=True)
@@ -7046,6 +7521,73 @@ class MapEditor(QWidget):
             self._drag_start_world = anchor
             self._drag_current_world = anchor
 
+    def _handle_short_right_click_2d(self, event, screen: ScreenPoint) -> None:
+        """Select object under cursor (if any) and emit studio context menu request."""
+        self._end_panning()
+        self._right_click_tracker.cancel()
+        self._clear_drag()
+        world = self.transform.screen_to_world(screen)
+        gpos = event.globalPosition().toPoint() if hasattr(event, "globalPosition") else self.mapToGlobal(event.pos())
+        if self._is_vmf_mode() and self._scene_backend is not None:
+            oid = self._pick_vmf_object_2d(screen)
+            if oid is not None:
+                if oid not in self._vmf_selected_object_ids:
+                    self.vmf_object_selected.emit(oid)
+            elif getattr(self._scene_backend, "overlay", None) is not None:
+                non_ent = hit_test_vmf_non_entity_2d(
+                    self._scene_backend.overlay,
+                    float(world.x),
+                    float(world.y),
+                    max_z=self.effective_cutaway_z(),
+                    quick_hide=getattr(self._scene_backend, "quick_hide_state", None),
+                    surface=self._scene_backend.surface,
+                )
+                if non_ent is not None:
+                    self.vmf_ref_selected.emit(non_ent.kind, non_ent.item_id)
+            hit = self._scene_backend.surface.sample_ground(float(world.x), float(world.y))
+            wz = float(hit.z) if hit is not None else float(self._scene_backend.surface.bounds.min_z)
+            self.context_menu_requested.emit(gpos, (float(world.x), float(world.y), wz))
+            return
+        sel = self._selection_at(screen)
+        if sel is not None:
+            existing = self._multi_selection or ([self.selection] if self.selection is not None else [])
+            if sel not in existing:
+                self._set_selection(sel)
+        else:
+            self._set_selection(None)
+        wz = 0.0
+        if self.controller.terrain_result is not None:
+            wz = float(self.controller.terrain_result.heightfield.sample_world(float(world.x), float(world.y)))
+        self.context_menu_requested.emit(gpos, (float(world.x), float(world.y), wz))
+
+    def _try_alt_quick_erase_vmf_2d(self, screen: ScreenPoint, world: Point2D) -> bool:
+        """Alt+Left-Click quick eraser in 2D VMF across Prop/.mprefab/Zone/Route/Structure/Select tools."""
+        from .vmf_selection_2d import try_alt_quick_erase_vmf_2d
+
+        return try_alt_quick_erase_vmf_2d(self, screen, world)
+
+    def _try_alt_quick_erase_procedural_2d(self, screen: ScreenPoint, world: Point2D) -> bool:
+        """Alt+Left-Click quick eraser in 2D Procedural Prop, Zone, and Structure placement tools."""
+        del world
+        if self.current_tool not in (EditorTool.PROP, EditorTool.WALKABILITY_ZONE, EditorTool.STRUCTURE):
+            return False
+        sel = self._selection_at(screen)
+        if sel is None:
+            return False
+        allowed = {
+            EditorTool.PROP: (SelectionKind.PROP, SelectionKind.PROP_ZONE),
+            EditorTool.WALKABILITY_ZONE: (SelectionKind.MAP_ZONE,),
+            EditorTool.STRUCTURE: (SelectionKind.STRUCTURE, SelectionKind.MPREFAB),
+        }[self.current_tool]
+        if sel.kind not in allowed:
+            return False
+        if self._delete_selection_with_confirmation(sel):
+            if self.selection == sel:
+                self._set_selection(None)
+            self.refresh()
+            return True
+        return False
+
     def _delete_at(self, screen: ScreenPoint) -> None:
         selection = self._selection_at(screen)
         if selection is None:
@@ -7057,7 +7599,7 @@ class MapEditor(QWidget):
                 self.layout_edited.emit()
         self.refresh()
 
-    def _clear_drag(self) -> None:
+    def _clear_drag(self, *, clear_polygons: bool = True) -> None:
         self._drag_selection = None
         self._drag_start_world = None
         self._drag_current_world = None
@@ -7065,6 +7607,9 @@ class MapEditor(QWidget):
         self._drag_press_screen = None
         self._drag_threshold_px = 0.0
         self._drag_engaged = False
+        self._shift_clone_pending = None
+        self._shift_clone_engaged = False
+        self._shift_clone_world = None
         self._waypoint_drag = None
         self._pad_resize = None
         self._hover_pad_resize_handle = False
@@ -7075,12 +7620,18 @@ class MapEditor(QWidget):
         self._paint_drag_points = None
         self._prop_spray_points = None
         self._prop_erase_points = None
-        self._prop_zone_points.clear()
-        self._map_zone_points.clear()
+        if clear_polygons:
+            self._prop_zone_points.clear()
+            self._map_zone_points.clear()
         self._map_zone_box_start = None
         self._map_zone_box_current = None
         self._marquee_start_screen = None
         self._marquee_current_screen = None
+        self._vmf_marquee_additive = False
+        self._vmf_drag_object_id = None
+        self._vmf_drag_last_xy = None
+        self._vmf_edit_2d.cancel_drag()
+        self._vmf_cordon_2d.cancel()
         self._walkability_brush_points = None
         self._vmf_block_box_start = None
         self._vmf_block_box_current = None

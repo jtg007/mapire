@@ -16,6 +16,7 @@ from pathlib import Path
 from threading import Event
 from typing import Any
 
+import numpy as np
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
 from core import HeightField, ProjectState
@@ -36,14 +37,182 @@ _PROP_FOOTPRINT_BY_KIND: dict[str, float] = {kind.kind_id: float(kind.footprint_
 
 
 @dataclass(frozen=True)
+class InspectorPreviewSubmesh:
+    """Indexed per-material StudioMDL submesh carrying real VTF RGBA texture for Z-buffer preview."""
+
+    verts_xyz: np.ndarray                  # (V, 3) float32 centered positions (Source Z-up HU)
+    verts_nrm: np.ndarray                  # (V, 3) float32 unit normals
+    verts_uv: np.ndarray | None            # (V, 2) float32 UVs or None
+    indices: np.ndarray                    # (T, 3) int32 triangle indices
+    rgba: np.ndarray | None                # (H, W, 4) uint8 decoded VTF texture or None
+    tint_rgb: tuple[float, float, float] = (1.0, 1.0, 1.0)
+    double_sided: bool = False
+    alpha_test: bool = False
+
+
+@dataclass(frozen=True)
+class InspectorPreviewMesh:
+    """Pure-NumPy centered StudioMDL mesh with real VTF textures for inspector 3D preview."""
+
+    tris: np.ndarray        # (T, 3, 3) float32 centered vertices (Source Z-up HU)
+    tri_rgb: np.ndarray     # (T, 3) float32 base albedo RGB in [0, 1]
+    tri_norm: np.ndarray    # (T, 3) float32 unit shading normals
+    bounds_size: tuple[float, float, float]  # (dx, dy, dz) in HU
+    radius: float
+    base_z: float           # bottom Z relative to mesh center
+    total_tris: int
+    model_path: str
+    skin: int = 0
+    tri_no_cull: np.ndarray | None = None  # optional (T,) bool mask for double-sided materials
+    submeshes: tuple[InspectorPreviewSubmesh, ...] = ()
+
+
+def build_inspector_preview_mesh(
+    parsed: ParsedModel,
+    *,
+    skin: int = 0,
+    max_tris: int = 12000,
+) -> InspectorPreviewMesh | None:
+    """Convert a decoded ``ParsedModel`` into a textured Z-buffer preview mesh off the main thread."""
+
+    if not parsed.submeshes:
+        return None
+    bmin = np.asarray(parsed.bounds_min, dtype=np.float32)
+    bmax = np.asarray(parsed.bounds_max, dtype=np.float32)
+    center = 0.5 * (bmin + bmax)
+    extent = np.maximum(bmax - bmin, 1.0)
+    radius = max(float(np.linalg.norm(extent)) * 0.5, 12.0)
+    base_z = float(bmin[2] - center[2])
+
+    tri_chunks: list[np.ndarray] = []
+    rgb_chunks: list[np.ndarray] = []
+    nrm_chunks: list[np.ndarray] = []
+    nocull_chunks: list[np.ndarray] = []
+    preview_subs: list[InspectorPreviewSubmesh] = []
+    total_tris = 0
+
+    for sub in parsed.submeshes:
+        if sub.vertices.size == 0 or sub.indices.size < 3:
+            continue
+        idx = sub.indices[: (len(sub.indices) // 3) * 3].reshape(-1, 3).astype(np.int32, copy=False)
+        if idx.shape[0] == 0:
+            continue
+        total_tris += int(idx.shape[0])
+        pos = np.ascontiguousarray(sub.vertices[:, :3] - center, dtype=np.float32)
+        tris = pos[idx]
+
+        # Geometric face normal as robust baseline; blend with smooth vertex normals when valid.
+        e1 = tris[:, 1, :] - tris[:, 0, :]
+        e2 = tris[:, 2, :] - tris[:, 0, :]
+        face_n = np.cross(e1, e2)
+        face_len = np.linalg.norm(face_n, axis=1, keepdims=True)
+        face_n = face_n / np.maximum(face_len, 1e-6)
+        if sub.vertices.shape[1] >= 6:
+            vn_raw = np.ascontiguousarray(sub.vertices[:, 3:6], dtype=np.float32)
+            vn_raw_len = np.linalg.norm(vn_raw, axis=1, keepdims=True)
+            verts_nrm = np.where(vn_raw_len > 1e-4, vn_raw / np.maximum(vn_raw_len, 1e-6), np.array([0.0, 0.0, 1.0], dtype=np.float32))
+            vn = verts_nrm[idx].mean(axis=1)
+            vn_len = np.linalg.norm(vn, axis=1, keepdims=True)
+            valid_vn = (vn_len[:, 0] > 1e-4)
+            normals = np.where(valid_vn[:, None], vn / np.maximum(vn_len, 1e-6), face_n)
+        else:
+            verts_nrm = np.zeros_like(pos)
+            verts_nrm[:, 2] = 1.0
+            normals = face_n
+
+        verts_uv = (
+            np.ascontiguousarray(sub.vertices[:, 6:8], dtype=np.float32)
+            if sub.vertices.shape[1] >= 8
+            else None
+        )
+
+        # Sample representative VTF texel color per triangle (fallback metadata & tests).
+        tint = np.asarray(sub.material.tint_rgb, dtype=np.float32)
+        rgba = sub.material.rgba
+        if rgba is not None and rgba.ndim == 3 and rgba.shape[0] > 0 and rgba.shape[1] > 0 and rgba.shape[2] >= 4:
+            opaque = rgba[..., 3] > 64
+            if np.any(opaque):
+                fallback_rgb = (rgba[opaque, :3].mean(axis=0).astype(np.float32) / 255.0) * tint
+            else:
+                fallback_rgb = (rgba[..., :3].mean(axis=0).astype(np.float32) / 255.0) * tint
+            if verts_uv is not None:
+                uv = verts_uv[idx].mean(axis=1)
+                h_px, w_px = int(rgba.shape[0]), int(rgba.shape[1])
+                ix = np.clip((np.mod(uv[:, 0], 1.0) * w_px).astype(np.int32), 0, w_px - 1)
+                iy = np.clip((np.mod(uv[:, 1], 1.0) * h_px).astype(np.int32), 0, h_px - 1)
+                sampled = rgba[iy, ix]
+                tri_rgb = (sampled[:, :3].astype(np.float32) / 255.0) * tint[None, :]
+                low_alpha = sampled[:, 3] < 48
+                if np.any(low_alpha):
+                    tri_rgb[low_alpha] = fallback_rgb
+            else:
+                tri_rgb = np.broadcast_to(fallback_rgb, (len(tris), 3)).copy()
+        else:
+            tri_rgb = np.broadcast_to(tint, (len(tris), 3)).copy()
+
+        is_alpha = bool(sub.material.alpha_test or sub.material.translucent)
+        is_double_sided = bool(sub.material.no_cull or is_alpha)
+        preview_subs.append(
+            InspectorPreviewSubmesh(
+                verts_xyz=pos,
+                verts_nrm=np.ascontiguousarray(verts_nrm, dtype=np.float32),
+                verts_uv=verts_uv,
+                indices=np.ascontiguousarray(idx, dtype=np.int32),
+                rgba=np.ascontiguousarray(rgba, dtype=np.uint8) if rgba is not None else None,
+                tint_rgb=(float(tint[0]), float(tint[1]), float(tint[2])),
+                double_sided=is_double_sided,
+                alpha_test=is_alpha,
+            )
+        )
+        tri_chunks.append(tris)
+        rgb_chunks.append(tri_rgb)
+        nrm_chunks.append(normals)
+        nocull_chunks.append(np.full(len(tris), is_double_sided, dtype=bool))
+
+    if not tri_chunks:
+        return None
+    all_tris = np.concatenate(tri_chunks, axis=0)
+    all_rgb = np.concatenate(rgb_chunks, axis=0)
+    all_nrm = np.concatenate(nrm_chunks, axis=0)
+    all_nc = np.concatenate(nocull_chunks, axis=0)
+    cap = max(1000, int(max_tris))
+    if len(all_tris) > cap:
+        e1_all = all_tris[:, 1, :] - all_tris[:, 0, :]
+        e2_all = all_tris[:, 2, :] - all_tris[:, 0, :]
+        areas = np.linalg.norm(np.cross(e1_all, e2_all), axis=1)
+        keep = np.argpartition(areas, -cap)[-cap:]
+        keep.sort()
+        all_tris = all_tris[keep]
+        all_rgb = all_rgb[keep]
+        all_nrm = all_nrm[keep]
+        all_nc = all_nc[keep]
+
+    return InspectorPreviewMesh(
+        tris=np.ascontiguousarray(all_tris, dtype=np.float32),
+        tri_rgb=np.ascontiguousarray(np.clip(all_rgb, 0.0, 1.0), dtype=np.float32),
+        tri_norm=np.ascontiguousarray(all_nrm, dtype=np.float32),
+        bounds_size=(float(extent[0]), float(extent[1]), float(extent[2])),
+        radius=radius,
+        base_z=base_z,
+        total_tris=total_tris,
+        model_path=str(parsed.model_path),
+        skin=int(skin),
+        tri_no_cull=np.ascontiguousarray(all_nc, dtype=bool),
+        submeshes=tuple(preview_subs),
+    )
+
+
+@dataclass(frozen=True)
 class VpkModelPreviewRequest:
     """Immutable request to decode one StudioMDL preview mesh from Empires VPKs."""
 
     job_id: int
-    game_dir: Path
+    game_dir: Path | None
     model_path: str
     skin: int = 0
     max_texture_px: int = 256
+    model_library: Any = field(default=None, compare=False, repr=False)
+    build_inspector_mesh: bool = False
     cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
 
 
@@ -53,6 +222,7 @@ class VpkModelPreviewResult:
 
     request: VpkModelPreviewRequest
     parsed_model: ParsedModel | None
+    inspector_mesh: InspectorPreviewMesh | None = None
 
 
 class VpkModelPreviewWorker(QObject):
@@ -79,14 +249,27 @@ class VpkModelPreviewWorker(QObject):
                 return
             parsed: ParsedModel | None = None
             try:
-                lib = game_model_library(self._request.game_dir, max_texture_px=self._request.max_texture_px)
-                if not self._request.cancel_event.is_set():
-                    parsed = lib.load_model(self._request.model_path, skin=self._request.skin)
+                if self._request.model_library is not None and not self._request.cancel_event.is_set():
+                    parsed = self._request.model_library.load_model(
+                        self._request.model_path,
+                        skin=self._request.skin,
+                    )
+                if parsed is None and self._request.game_dir is not None and not self._request.cancel_event.is_set():
+                    lib = game_model_library(self._request.game_dir, max_texture_px=self._request.max_texture_px)
+                    if not self._request.cancel_event.is_set():
+                        parsed = lib.load_model(self._request.model_path, skin=self._request.skin)
             except Exception:
                 parsed = None
             if self._request.cancel_event.is_set():
                 return
-            self.completed.emit(VpkModelPreviewResult(self._request, parsed))
+            insp_mesh = (
+                build_inspector_preview_mesh(parsed, skin=self._request.skin)
+                if (parsed is not None and self._request.build_inspector_mesh)
+                else None
+            )
+            if self._request.cancel_event.is_set():
+                return
+            self.completed.emit(VpkModelPreviewResult(self._request, parsed, insp_mesh))
         finally:
             self.finished.emit()
 
@@ -571,6 +754,8 @@ class VpkGhostModelPrefetcher(QObject):
 
 
 __all__ = [
+    "InspectorPreviewMesh",
+    "InspectorPreviewSubmesh",
     "MaterialCatalogLoadRequest",
     "MaterialCatalogLoadResult",
     "MaterialCatalogWorker",
@@ -583,6 +768,7 @@ __all__ = [
     "VpkStaticPropScanRequest",
     "VpkStaticPropScanResult",
     "VpkStaticPropScanWorker",
+    "build_inspector_preview_mesh",
     "resolve_prop_ghost_grounding",
     "resolve_prop_ghost_spec",
 ]

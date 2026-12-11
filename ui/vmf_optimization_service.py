@@ -12,7 +12,7 @@ from threading import Event
 from typing import Literal, Sequence
 
 from core.scene import (
-    FaceLightmapOverride,
+    FaceMaterialOverride,
     FaceMaterialScope,
     VisHelperKind,
     VmfAutoCubemapPlan,
@@ -27,6 +27,7 @@ from core.scene import (
     clear_face_material_overrides,
     clear_lightmap_overrides,
     clear_vis_helper_volumes,
+    get_side_material_override,
     next_vis_helper_id,
     pick_face_from_backend,
     plan_vmf_displacement_lightmap_optimization,
@@ -35,6 +36,7 @@ from core.scene import (
     remove_vis_helper_volumes,
     upsert_global_material_swap,
     upsert_side_material_override,
+    upsert_side_uv_override,
     upsert_vis_helper_volumes,
 )
 from source.vmf_scene_io_service import (
@@ -261,6 +263,46 @@ class VmfOptimizationService:
         be.apply_overlay(nxt, record_history=True)
         return True
 
+    def get_side_uv_override(self, side_id: int) -> FaceMaterialOverride | None:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        return get_side_material_override(be.overlay, side_id)
+
+    def apply_side_uv_override(
+        self,
+        side_id: int,
+        base_material: str,
+        *,
+        u_shift: float | None = None,
+        v_shift: float | None = None,
+        u_scale: float | None = None,
+        v_scale: float | None = None,
+        rotation_deg: float | None = None,
+        record_history: bool = True,
+    ) -> bool:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return False
+        nxt = upsert_side_uv_override(
+            be.overlay,
+            side_id,
+            base_material,
+            u_shift=u_shift,
+            v_shift=v_shift,
+            u_scale=u_scale,
+            v_scale=v_scale,
+            rotation_deg=rotation_deg,
+        )
+        tx_key = f"face_uv:{int(side_id)}"
+        has_matching_preview = (
+            be.history.has_active_preview and be.history.active_preview_key == tx_key
+        )
+        if nxt == be.overlay and not (record_history and has_matching_preview):
+            return False
+        be.apply_overlay(nxt, record_history=bool(record_history), preview_key=tx_key)
+        return True
+
     def clear_material_overrides(self) -> bool:
         be = self.scene_controller.vmf_backend
         if be is None:
@@ -313,29 +355,6 @@ class VmfOptimizationService:
             return 0
         be.apply_overlay(nxt, record_history=True)
         return len(ovs)
-
-    def set_side_lightmap_override(
-        self,
-        side_id: int,
-        lightmapscale: int,
-        *,
-        base_lightmapscale: int | None = None,
-        zone: str = "",
-    ) -> bool:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return False
-        ov = FaceLightmapOverride(
-            side_id=side_id,
-            lightmapscale=lightmapscale,
-            zone=zone,
-            base_lightmapscale=base_lightmapscale,
-        )
-        nxt = apply_lightmap_overrides_to_overlay(be.overlay, (ov,), replace_existing=False)
-        if nxt == be.overlay:
-            return False
-        be.apply_overlay(nxt, record_history=True)
-        return True
 
     def clear_lightmap_overrides(self) -> bool:
         be = self.scene_controller.vmf_backend

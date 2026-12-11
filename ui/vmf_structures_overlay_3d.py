@@ -28,17 +28,23 @@ layout(location = 1) in vec4 aColor;
 uniform mat4 uMVP;
 uniform float uZScale;
 out vec4 vColor;
+out float vWorldZ;
 void main() {
     vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZScale);
     gl_Position = uMVP * vec4(p, 1.0);
     vColor = aColor;
+    vWorldZ = aPos.z;
 }
 """
 
 _FRAG_SRC = """#version 330 core
 in vec4 vColor;
+in float vWorldZ;
+uniform int uCutawayEnabled;
+uniform float uCutawayZ;
 out vec4 FragColor;
 void main() {
+    if (uCutawayEnabled == 1 && vWorldZ > uCutawayZ) discard;
     if (vColor.a <= 0.004) discard;
     FragColor = vColor;
 }
@@ -323,7 +329,7 @@ class VmfStructuresOverlay3DRenderer:
         self._prog.disableAttributeArray(a_col)
         vbo.release()
 
-    def paint(self, gl: Any, q_mvp: Any, z_scale: float) -> None:
+    def paint(self, gl: Any, q_mvp: Any, z_scale: float, *, cutaway_z: float | None = None) -> None:
         if self._mesh is None or not self._mesh.has_geometry:
             return
         if not self._ensure_program():
@@ -336,6 +342,12 @@ class VmfStructuresOverlay3DRenderer:
         self._prog.bind()
         self._prog.setUniformValue("uMVP", q_mvp)
         gl.glUniform1f(self._prog.uniformLocation("uZScale"), float(z_scale))
+        loc_en = self._prog.uniformLocation("uCutawayEnabled")
+        if loc_en >= 0:
+            gl.glUniform1i(loc_en, 1 if cutaway_z is not None else 0)
+        loc_z = self._prog.uniformLocation("uCutawayZ")
+        if loc_z >= 0:
+            gl.glUniform1f(loc_z, float(cutaway_z) if cutaway_z is not None else 1e9)
 
         # Opaque func_detail structure brushes
         gl.glDisable(0x0BE2)  # GL_BLEND

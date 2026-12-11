@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 import numpy as np
 
@@ -23,13 +23,11 @@ from core.scene import (
 from source.compiler import (
     CompileProfile, CompileProfileSpec, CompileResult, CubemapBuildPlan, CubemapBuildResult,
     DEFAULT_COMPILE_PROFILE, GameLaunchOptions, GameLaunchPlan, GameLaunchResult,
-    LightingCompileService, VBSPCompileService, VBSPLaunchMode, VBSPLaunchResolution,
+    LightingCompileService, VBSPCompileService,
 )
 from source.export_and_compile_service import (
-    CompilePreparationResult, CubemapPlanRequest, EmpiresLaunchPlanRequest,
-    ExecutedCompileJobResult, ExportAndCompileService, MinimapExportRequest,
-    MinimapExportResult, PreparedCompileJob, StarterCompilePrepRequest,
-    StarterVmfExportRequest, StarterVmfExportResult, TerrainCompilePrepRequest,
+    CompilePreparationResult, ExecutedCompileJobResult, ExportAndCompileService, MinimapExportRequest,
+    MinimapExportResult, PreparedCompileJob, StarterVmfExportRequest, StarterVmfExportResult,
     TerrainVmfExportRequest, TerrainVmfExportResult, format_compile_failure,
 )
 from source.minimap_overview import ClientDeployResult
@@ -39,65 +37,27 @@ from source.vmf_scene_io_service import (
     VmfSidecarApplyResult, VmfSkyboxPatchServiceResult,
 )
 
-from .editor_session import ActiveCompileState, ArtifactState, EditorMode, EditorSession
+from .editor_session import ArtifactState, EditorMode, EditorSession
 from .project_controller import ProjectController, new_project_state
 from .scene_controller import SceneController
-from .tools import EditorTool
 from .vmf_editing_service import VmfEditingService
+from .workspace_compile_service import (
+    CompileOutcomeSummary,
+    WorkspaceActionState,
+    WorkspaceCompileService,
+    WorkspaceSaveResult,
+)
+from .workspace_io_types import (
+    UNIFIED_OPEN_FILE_FILTER,
+    WorkspaceCloseVmfPlan,
+    WorkspaceFileKind,
+    WorkspaceOpenPlan,
+    classify_workspace_file,
+    select_first_supported_workspace_file,
+)
 
 if TYPE_CHECKING:
     from source.vmf_scene import VmfPreviewPackage
-
-
-@dataclass(frozen=True)
-class WorkspaceSaveResult:
-    """Immutable outcome of a unified ``WorkspaceCoordinator.save(...)`` operation."""
-
-    mode: EditorMode
-    saved_path: Path
-    status_message: str
-
-
-@dataclass(frozen=True)
-class CompileOutcomeSummary:
-    """Immutable summary produced when applying a completed :class:`CompileResult` to the session."""
-
-    succeeded: bool
-    cancelled: bool
-    starter: bool
-    artifacts: ArtifactState
-    status_message: str
-    error_headline: str | None = None
-    error_details: str | None = None
-    deploy_warning_message: str | None = None
-
-
-@dataclass(frozen=True)
-class WorkspaceActionState:
-    """UI-agnostic action enablement and tooltip snapshot computed from :class:`EditorSession`."""
-
-    mode: EditorMode
-    procedural_active: bool
-    vmf_overlay_active: bool
-    can_save: bool
-    can_undo: bool
-    can_redo: bool
-    can_export_minimap: bool
-    can_export_terrain_vmf: bool
-    can_export_starter_vmf: bool
-    can_export_vmf_scene: bool
-    compile_terrain_available: bool
-    compile_starter_available: bool
-    compile_vmf_action_enabled: bool
-    cancel_compile_enabled: bool
-    launch_empires_available: bool
-    launch_empires_tooltip: str
-    launch_plan: GameLaunchPlan | None
-    build_cubemaps_available: bool
-    build_cubemaps_tooltip: str
-    cubemap_plan: CubemapBuildPlan | None
-    window_title: str
-    allowed_tools: frozenset[EditorTool] | None = None
 
 
 class WorkspaceCoordinator:
@@ -160,6 +120,12 @@ class WorkspaceCoordinator:
                 wine_executable=wine_executable,
             )
         self._vmf_editing = VmfEditingService(self._session, self._vmf_io, self._export_svc)
+        self._compile = WorkspaceCompileService(
+            self._session,
+            self._export_svc,
+            self._vmf_editing,
+            flush_pending_map_config=self.flush_pending_map_config,
+        )
 
     def dispose(self) -> None:
         self._session.dispose()
@@ -281,12 +247,6 @@ class WorkspaceCoordinator:
             self._session.set_game_dir(detected)
         return suggested
 
-    def vmf_scene_export_default_path(self) -> Path | None:
-        return self._vmf_editing.default_export_path()
-
-    def vmf_sidecar_default_path(self) -> Path | None:
-        return self._vmf_editing.default_sidecar_path()
-
     def vmf_placeable_catalog(self) -> tuple[PlaceableCatalogEntry, ...]:
         return self._vmf_editing.placeable_catalog()
 
@@ -311,6 +271,73 @@ class WorkspaceCoordinator:
         self._session.mark_symmetry_synced()
         return loaded
 
+    def select_dropped_file(
+        self,
+        paths: Sequence[str | Path],
+        *,
+        require_existing_file: bool = False,
+    ) -> Path | None:
+        """Select the first supported ``.json`` / ``.vmf`` / ``.bsp`` path from a drop payload."""
+        return select_first_supported_workspace_file(paths, require_existing_file=require_existing_file)
+
+    def plan_open_file(self, path: str | Path, *, check_exists: bool = True) -> WorkspaceOpenPlan:
+        """Headless format detection, dirty-state check, and mode-switch routing for unified Open / Drop."""
+        target = Path(path)
+        kind = classify_workspace_file(target)
+        if self._session.compile_state.running:
+            return WorkspaceOpenPlan(
+                path=target,
+                kind=kind,
+                supported=False,
+                error_message="Cannot open a file while a map compile is running.",
+            )
+        if kind == "unsupported":
+            return WorkspaceOpenPlan(
+                path=target,
+                kind=kind,
+                supported=False,
+                error_message=f"Unsupported file type '{target.suffix or target.name}'. Expected .json, .vmf, or .bsp.",
+            )
+        if check_exists and not target.is_file():
+            return WorkspaceOpenPlan(
+                path=target,
+                kind=kind,
+                supported=False,
+                error_message=f"File does not exist: {target}",
+            )
+        if kind == "sidecar_json" and not self._session.is_vmf_overlay_mode:
+            return WorkspaceOpenPlan(
+                path=target,
+                kind=kind,
+                supported=False,
+                error_message="Overlay sidecars (*.mapire.json) require an open VMF scene — open the base .vmf first.",
+            )
+
+        in_vmf = self._session.is_vmf_overlay_mode
+        vmf_dirty = in_vmf and self._session.is_vmf_overlay_dirty
+        proc_dirty = self.project_controller.dirty
+        dirty_mode: str | None = None
+        if kind == "project_json":
+            if vmf_dirty:
+                dirty_mode = EditorMode.VMF_OVERLAY.value
+            elif proc_dirty:
+                dirty_mode = EditorMode.PROCEDURAL.value
+        elif kind in ("vmf_scene", "bsp_scene", "sidecar_json"):
+            if vmf_dirty:
+                dirty_mode = EditorMode.VMF_OVERLAY.value
+
+        requires_switch = (kind == "project_json" and in_vmf) or (
+            kind in ("vmf_scene", "bsp_scene") and not in_vmf
+        )
+        return WorkspaceOpenPlan(
+            path=target,
+            kind=kind,
+            supported=True,
+            requires_dirty_confirmation=dirty_mode is not None,
+            dirty_mode_value=dirty_mode,
+            requires_mode_switch=requires_switch,
+        )
+
     def list_qa_scenarios(self) -> tuple[tuple[str, str], ...]:
         return self._export_svc.list_qa_scenarios()
 
@@ -322,6 +349,22 @@ class WorkspaceCoordinator:
 
     def open_vmf_scene(self, vmf_path: str | Path, **kwargs: Any) -> VmfSceneLoadResult:
         return self._vmf_editing.open_scene(vmf_path, **kwargs)
+
+    def plan_close_vmf_scene(self) -> WorkspaceCloseVmfPlan:
+        """Headless compile-busy and dirty-state plan for closing the active VMF overlay scene."""
+        if not self._session.is_vmf_overlay_mode:
+            return WorkspaceCloseVmfPlan(allowed=False)
+        if self._session.compile_state.running:
+            return WorkspaceCloseVmfPlan(
+                allowed=False,
+                error_message="Cannot close the VMF scene while a map compile is running.",
+            )
+        vmf_dirty = bool(self._session.is_vmf_overlay_dirty)
+        return WorkspaceCloseVmfPlan(
+            allowed=True,
+            requires_dirty_confirmation=vmf_dirty,
+            dirty_mode_value=EditorMode.VMF_OVERLAY.value if vmf_dirty else None,
+        )
 
     def close_vmf_scene(self) -> None:
         self._vmf_editing.close_scene()
@@ -478,21 +521,9 @@ class WorkspaceCoordinator:
     # ------------------------------------------------------------------ Compile Preparation, Execution & Recording
 
     def record_compile_preflight_unavailable(
-        self,
-        compiler_path: str | Path,
-        code: str,
-        message: str,
+        self, compiler_path: str | Path, code: str, message: str,
     ) -> ArtifactState:
-        cp = Path(compiler_path)
-        resolution = VBSPLaunchResolution(
-            launcher=(),
-            mode=VBSPLaunchMode.UNAVAILABLE,
-            compiler_path=cp,
-            display_text=f"Unavailable — {message}",
-            diagnostic_code=code,
-            diagnostic_message=message,
-        )
-        return self._session.update_artifacts(replace(self._session.artifacts, launch_resolution=resolution))
+        return self._compile.record_compile_preflight_unavailable(compiler_path, code, message)
 
     def prepare_compile(
         self,
@@ -503,103 +534,16 @@ class WorkspaceCoordinator:
         catalog: object | None = None,
         staging_base_dir: str | Path | None = None,
     ) -> CompilePreparationResult:
-        """Prepare a terrain, starter, or VMF-overlay compile job and sync preflight resolution to session."""
-        if self._session.compile_state.running:
-            return CompilePreparationResult(
-                False, error_code="compile_already_running", error_message="A map compile is already running."
-            )
-        resolved_game_dir = Path(game_dir) if game_dir is not None else self._session.game_dir
-        if resolved_game_dir is None:
-            return CompilePreparationResult(
-                False, error_code="game_path_missing", error_message="selected game directory does not exist"
-            )
-        staging_base = Path(staging_base_dir) if staging_base_dir is not None else None
-
-        if self._session.is_vmf_overlay_mode:
-            prep = self._vmf_editing.prepare_compile(
-                compiler_executable=compiler_executable, game_dir=resolved_game_dir, staging_base_dir=staging_base,
-            )
-        else:
-            self.flush_pending_map_config()
-            self.project_controller.flush_pending_terrain_views()
-            if self.project_controller.terrain_generation_pending:
-                return CompilePreparationResult(
-                    False,
-                    error_code="terrain_stale",
-                    error_message="Terrain settings changed — generate again before compiling.",
-                )
-            terrain = self.project_controller.terrain_result
-            if terrain is None:
-                return CompilePreparationResult(
-                    False, error_code="terrain_missing", error_message="Generate terrain before compiling."
-                )
-            if starter:
-                prep = self._export_svc.prepare_starter_compile(
-                    StarterCompilePrepRequest(
-                        state=self.project_controller.state, terrain=terrain,
-                        compiler_executable=Path(compiler_executable), game_dir=resolved_game_dir,
-                        compile_profile=self._session.compile_profile,
-                        existing_vmf_path=self._session.artifacts.starter_vmf_path,
-                        existing_document=self._session.starter_vmf_document,
-                        catalog=catalog, appearance_rgb=self._session.cached_appearance_rgb_for(terrain),
-                        staging_base_dir=staging_base, host_platform=self._session.host_platform,
-                        configured_launcher=self._session.configured_launcher,
-                        wine_executable=self._session.wine_executable,
-                    )
-                )
-            else:
-                src_vmf = self._session.artifacts.terrain_vmf_path
-                src_doc = self._session.terrain_vmf_document
-                if src_vmf is None or not src_vmf.is_file() or src_doc is None:
-                    return CompilePreparationResult(
-                        False, error_code="terrain_vmf_missing", error_message="Export a terrain VMF before compiling."
-                    )
-                prep = self._export_svc.prepare_terrain_compile(
-                    TerrainCompilePrepRequest(
-                        state=self.project_controller.state, terrain=terrain,
-                        source_vmf_path=src_vmf, source_document=src_doc,
-                        compiler_executable=Path(compiler_executable), game_dir=resolved_game_dir,
-                        host_platform=self._session.host_platform,
-                        configured_launcher=self._session.configured_launcher,
-                        wine_executable=self._session.wine_executable,
-                    )
-                )
-
-        if prep.launch_resolution is not None:
-            self._session.update_artifacts(replace(self._session.artifacts, launch_resolution=prep.launch_resolution))
-        return prep
+        return self._compile.prepare_compile(
+            starter=starter,
+            compiler_executable=compiler_executable,
+            game_dir=game_dir,
+            catalog=catalog,
+            staging_base_dir=staging_base_dir,
+        )
 
     def record_compile_started(self, job: PreparedCompileJob) -> ArtifactState:
-        """Mark *job* as running in :class:`EditorSession` and record its staged input VMF paths."""
-        prev = self._session.compile_state
-        self._session.set_compile_state(
-            ActiveCompileState(
-                True, prev.run_id + 1, job.target_kind, job.artifact_compile_target,
-                job.staged_in_temp, prev.last_error_details,
-            )
-        )
-        if job.artifact_compile_target == "starter":
-            return self._session.update_artifacts(
-                replace(
-                    self._session.artifacts, launch_resolution=job.launch_resolution,
-                    starter_compile_input_vmf_path=job.compile_input_vmf_path,
-                    starter_compile_result=None, compile_target="starter",
-                    compile_profile_label=job.compile_profile_label,
-                )
-            )
-        return self._session.update_artifacts(
-            replace(
-                self._session.artifacts, launch_resolution=job.launch_resolution,
-                compile_input_vmf_path=job.compile_input_vmf_path,
-                compile_result=None, compile_target="terrain", compile_profile_label=None,
-            )
-        )
-
-    @staticmethod
-    def _with_compile_result(cur_art: ArtifactState, starter: bool, result: CompileResult | None) -> ArtifactState:
-        if starter:
-            return replace(cur_art, starter_compile_result=result, compile_target="starter")
-        return replace(cur_art, compile_result=result, compile_target="terrain")
+        return self._compile.record_compile_started(job)
 
     def record_compile_outcome(
         self,
@@ -609,97 +553,18 @@ class WorkspaceCoordinator:
         deployed_map_cfg_path: Path | None = None,
         fallback_cubemaps_added: tuple[str, ...] = (),
     ) -> CompileOutcomeSummary:
-        """Apply a completed :class:`CompileResult` to :class:`EditorSession` artifacts."""
-        cstate = self._session.compile_state
-        starter = cstate.artifact_target == "starter"
-        cur_art = self._session.artifacts
-
-        if getattr(result, "cancelled", False):
-            self._session.update_artifacts(self._with_compile_result(cur_art, starter, result))
-            return CompileOutcomeSummary(False, True, starter, self._session.artifacts, "Compile cancelled.")
-
-        if not result.success:
-            self._session.update_artifacts(self._with_compile_result(cur_art, starter, result))
-            headline, details = format_compile_failure(result)
-            self._session.set_compile_state(replace(cstate, last_error_details=details))
-            return CompileOutcomeSummary(
-                False, False, starter, self._session.artifacts, headline,
-                error_headline=headline, error_details=details,
-            )
-
-        if starter:
-            cubemap_status = (
-                f"Cubemaps: seeded {len(fallback_cubemaps_added)} offline HDR/LDR fallback entries "
-                "(optional DX9 bake available)."
-                if len(fallback_cubemaps_added) > 0
-                else cur_art.cubemap_status_text
-            )
-            updated = replace(
-                cur_art,
-                starter_bsp_path=(
-                    (deployed_bundle.local_bsp_path or deployed_bundle.bsp_path)
-                    if (cstate.staged_in_temp and deployed_bundle is not None)
-                    else result.output_bsp_path
-                ),
-                deployed_bsp_path=deployed_bundle.bsp_path if deployed_bundle is not None else None,
-                deployed_minimap_path=(
-                    deployed_bundle.txt_path if deployed_bundle is not None else cur_art.deployed_minimap_path
-                ),
-                deployed_map_cfg_path=(
-                    deployed_map_cfg_path if deployed_map_cfg_path is not None else cur_art.deployed_map_cfg_path
-                ),
-                cubemap_status_text=cubemap_status,
-                starter_compile_result=result,
-                compile_target="starter",
-            )
-        else:
-            updated = replace(
-                cur_art,
-                bsp_path=result.output_bsp_path,
-                compile_result=result,
-                compile_target="terrain",
-            )
-        self._session.update_artifacts(updated)
-
-        deploy_warning = next(
-            (d for d in getattr(result, "diagnostics", ()) if d.code == "client_deploy_failed"),
-            None,
-        )
-        warn_msg: str | None = None
-        if starter and deploy_warning is not None:
-            warn_msg = (
-                f"BSP compiled to {result.output_bsp_path}, but copying to the Empires maps folder failed: "
-                f"{deploy_warning.message} (Close Empires if the .bsp file is locked, then recompile.)"
-            )
-            status = warn_msg
-        elif starter and deployed_bundle is not None:
-            has_minimap = bool(
-                getattr(
-                    deployed_bundle,
-                    "has_minimap",
-                    deployed_bundle.vtf_path is not None and deployed_bundle.txt_path is not None,
-                )
-            )
-            minimap_tag = " (+ minimap)" if has_minimap else ""
-            status = (
-                f"Compiled & installed {deployed_bundle.bsp_path.name}{minimap_tag} "
-                f"into {deployed_bundle.bsp_path.parent}"
-            )
-        else:
-            status = f"Compiled BSP to {result.output_bsp_path}"
-
-        return CompileOutcomeSummary(
-            True, False, starter, self._session.artifacts, status, deploy_warning_message=warn_msg,
+        return self._compile.record_compile_outcome(
+            result,
+            deployed_bundle=deployed_bundle,
+            deployed_map_cfg_path=deployed_map_cfg_path,
+            fallback_cubemaps_added=fallback_cubemaps_added,
         )
 
     def record_compile_worker_failure(self, message: str) -> ArtifactState:
-        starter = self._session.compile_state.artifact_target == "starter"
-        updated = self._with_compile_result(self._session.artifacts, starter, None)
-        self._session.set_compile_state(replace(self._session.compile_state, last_error_details=message))
-        return self._session.update_artifacts(updated)
+        return self._compile.record_compile_worker_failure(message)
 
     def record_compile_finished(self) -> None:
-        self._session.set_compile_state(replace(self._session.compile_state, running=False))
+        self._compile.record_compile_finished()
 
     def execute_compile_job(
         self,
@@ -710,21 +575,13 @@ class WorkspaceCoordinator:
         cancel_event: Event | None = None,
         progress_callback: Callable[[int, str], None] | None = None,
     ) -> tuple[ExecutedCompileJobResult, CompileOutcomeSummary]:
-        """Run *job* synchronously and record start/outcome/finish transitions onto :class:`EditorSession`."""
-        self.record_compile_started(job)
-        try:
-            executed = self._export_svc.execute_compile_job(
-                job, vbsp_service=vbsp_service, lighting_service=lighting_service,
-                cancel_event=cancel_event, progress_callback=progress_callback,
-            )
-            summary = self.record_compile_outcome(
-                executed.compile_result, deployed_bundle=executed.deployed_bundle,
-                deployed_map_cfg_path=executed.deployed_map_cfg_path,
-                fallback_cubemaps_added=executed.fallback_cubemaps_added,
-            )
-        finally:
-            self.record_compile_finished()
-        return executed, summary
+        return self._compile.execute_compile_job(
+            job,
+            vbsp_service=vbsp_service,
+            lighting_service=lighting_service,
+            cancel_event=cancel_event,
+            progress_callback=progress_callback,
+        )
 
     @staticmethod
     def format_compile_failure(result: CompileResult) -> tuple[str, str]:
@@ -733,60 +590,22 @@ class WorkspaceCoordinator:
     # ------------------------------------------------------------------ Launch, Cubemaps & Action State
 
     def current_empires_launch_plan(self) -> GameLaunchPlan | None:
-        return self._export_svc.resolve_empires_launch_plan(
-            EmpiresLaunchPlanRequest(
-                game_dir=self._session.game_dir, map_name=self.project_controller.state.map_name,
-                deployed_bsp_path=self._session.artifacts.deployed_bsp_path,
-                starter_vmf_path=self._session.artifacts.starter_vmf_path,
-                project_path=self.project_controller.project_path,
-                host_platform=self._session.host_platform, wine_executable=self._session.wine_executable,
-                options=self._session.launch_options,
-            )
-        )
+        return self._compile.current_empires_launch_plan()
 
     def launch_map_in_empires(self, *, popen_fn: Callable[..., Any] | None = None) -> GameLaunchResult:
-        plan = self.current_empires_launch_plan()
-        if plan is None:
-            raise ValueError("Compile and deploy the map into the Empires folder first.")
-        if not plan.available:
-            raise ValueError(plan.diagnostic_message or "Empires launch plan is unavailable.")
-        return self._export_svc.launch_empires(plan, popen_fn=popen_fn)
+        return self._compile.launch_map_in_empires(popen_fn=popen_fn)
 
     def current_cubemap_build_plan(self) -> CubemapBuildPlan | None:
-        return self._export_svc.plan_cubemap_build(
-            CubemapPlanRequest(
-                game_dir=self._session.game_dir, launch_plan=self.current_empires_launch_plan(),
-                host_platform=self._session.host_platform, wine_executable=self._session.wine_executable,
-            )
-        )
+        return self._compile.current_cubemap_build_plan()
 
     def record_cubemap_build_started(self, map_name: str) -> ArtifactState:
-        return self._session.update_artifacts(
-            replace(
-                self._session.artifacts,
-                cubemap_status_text=f"Cubemaps: baking HDR+LDR reflections via Empires DX9 ({map_name})…",
-            )
-        )
+        return self._compile.record_cubemap_build_started(map_name)
 
     def record_cubemap_build_completed(self, result: CubemapBuildResult) -> str:
-        if result.success:
-            status = (
-                f"Cubemaps: baked via Empires DX9 "
-                f"({int(result.hdr_cubemaps_packed)} HDR, {int(result.ldr_cubemaps_packed)} LDR "
-                f"in {result.duration_seconds:.1f}s)."
-            )
-            self._session.update_artifacts(replace(self._session.artifacts, cubemap_status_text=status))
-            return status
-        msg = result.diagnostic_message or (
-            "Cubemap build cancelled." if result.cancelled else "Empires DX9 cubemap build failed."
-        )
-        self._session.update_artifacts(replace(self._session.artifacts, cubemap_status_text=f"Cubemaps: {msg}"))
-        return msg
+        return self._compile.record_cubemap_build_completed(result)
 
     def record_cubemap_build_failed(self, message: str) -> ArtifactState:
-        return self._session.update_artifacts(
-            replace(self._session.artifacts, cubemap_status_text=f"Cubemaps: {message}")
-        )
+        return self._compile.record_cubemap_build_failed(message)
 
     def cached_rush_timing(self) -> tuple[bool, RushTimingResult | None]:
         return self._session.cached_rush_timing()
@@ -808,87 +627,21 @@ class WorkspaceCoordinator:
         io_running: bool = False,
         product_name: str = "Mapire",
     ) -> WorkspaceActionState:
-        """Compute declarative UI action availability and tooltips without touching Qt widgets."""
-        caps = self._session.capabilities
-        proc_ok = caps.supports_procedural_generation
-        vmf_active = self._session.is_vmf_overlay_mode
-        compile_running = self._session.compile_state.running
-        terrain = self.project_controller.terrain_result
-        terrain_stale = self.project_controller.terrain_generation_pending
-        art = self._session.artifacts
-
-        resolution_ok = art.launch_resolution is None or art.launch_resolution.available
-        compile_terrain_ok = (
-            proc_ok and not terrain_stale and terrain is not None and not io_running
-            and self._session.terrain_vmf_document is not None
-            and art.terrain_vmf_path is not None and art.terrain_vmf_path.is_file()
-            and resolution_ok and not compile_running
-        )
-        compile_starter_ok = (
-            proc_ok and not terrain_stale and terrain is not None
-            and resolution_ok and not compile_running and not io_running
-        )
-
-        launch_plan = self.current_empires_launch_plan()
-        launch_ok = (
-            proc_ok and not compile_running and not generation_running
-            and launch_plan is not None and launch_plan.available
-        )
-        stale_note = (
-            " (Project has uncompiled changes — recompile to test latest edits.)"
-            if (terrain_stale or self._session.is_procedural_dirty)
-            else ""
-        )
-        launch_tip = (
-            f"Launch Empires directly into {launch_plan.map_name} ({launch_plan.display_text}).{stale_note}"
-            if launch_plan is not None and launch_plan.available
-            else (
-                launch_plan.diagnostic_message
-                if launch_plan is not None and launch_plan.diagnostic_message
-                else "Compile & deploy the map first to enable Launch Map in Empires."
-            )
-        )
-
-        cubemap_plan = self.current_cubemap_build_plan()
-        cubemap_ok = (
-            proc_ok and not compile_running and not generation_running
-            and not cubemap_running and cubemap_plan is not None and cubemap_plan.available
-        )
-        cubemap_tip = (
-            f"Run Empires DX9 client to bake real HDR+LDR cubemaps for {cubemap_plan.map_name} ({cubemap_plan.display_text})."
-            if cubemap_plan is not None and cubemap_plan.available
-            else (
-                cubemap_plan.diagnostic_message
-                if cubemap_plan is not None and cubemap_plan.diagnostic_message
-                else "Compile & deploy the map first to enable optional DX9 cubemap baking."
-            )
-        )
-
-        fresh_proc_export_ok = (
-            proc_ok and not generation_running and not io_running and not terrain_stale and terrain is not None
-        )
-        return WorkspaceActionState(
-            mode=self._session.mode, procedural_active=proc_ok, vmf_overlay_active=vmf_active,
-            can_save=(not io_running) and ((proc_ok and (self._session.is_procedural_dirty or self._session.project_path is not None)) or vmf_active),
-            can_undo=self._session.can_undo and not io_running, can_redo=self._session.can_redo and not io_running,
-            can_export_minimap=(
-                fresh_proc_export_ok or (vmf_active and not io_running and not compile_running)
-            ),
-            can_export_terrain_vmf=fresh_proc_export_ok,
-            can_export_starter_vmf=fresh_proc_export_ok, can_export_vmf_scene=vmf_active and not io_running,
-            compile_terrain_available=compile_terrain_ok, compile_starter_available=compile_starter_ok,
-            compile_vmf_action_enabled=((proc_ok and not generation_running and compile_terrain_ok) or (vmf_active and not compile_running and not io_running)),
-            cancel_compile_enabled=compile_running,
-            launch_empires_available=launch_ok, launch_empires_tooltip=launch_tip, launch_plan=launch_plan,
-            build_cubemaps_available=cubemap_ok, build_cubemaps_tooltip=cubemap_tip, cubemap_plan=cubemap_plan,
-            window_title=self._session.window_title(product_name),
-            allowed_tools=self._session.allowed_editor_tools(),
+        return self._compile.action_state(
+            generation_running=generation_running,
+            cubemap_running=cubemap_running,
+            io_running=io_running,
+            product_name=product_name,
         )
 
 
 __all__ = [
     "CompileOutcomeSummary",
+    "UNIFIED_OPEN_FILE_FILTER",
     "WorkspaceActionState",
+    "WorkspaceCloseVmfPlan",
     "WorkspaceCoordinator",
+    "WorkspaceFileKind",
+    "WorkspaceOpenPlan",
     "WorkspaceSaveResult",
 ]

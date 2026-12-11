@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSettings, QSize, Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .collapsible_drawer import CollapsibleAdvancedSection
 from .editor_session import ArtifactState
 from .inspector_ui import inspector_section
 from .map_config_widget import MapConfigWidget
@@ -45,16 +46,16 @@ class ArtifactsPanel(QFrame):
     launch_options_requested = Signal()
     build_cubemaps_requested = Signal()
 
-    def __init__(self, parent: QWidget | None = None):
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        settings: QSettings | None = None,
+        show_launch_options: bool = True,
+    ):
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.NoFrame)
-        paths_sec, paths_layout = inspector_section(self, "ARTIFACTS", divider=True)
-        self._paths = QLabel(paths_sec)
-        self._paths.setWordWrap(True)
-        self._paths.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        paths_layout.addWidget(self._paths)
-
-        tools_sec, tools_layout = inspector_section(self, "LAUNCH & CUBEMAPS", divider=True)
+        tools_sec, tools_layout = inspector_section(self, "CUBEMAPS & POST-BUILD", divider=True)
         tools_row = QHBoxLayout()
         tools_row.setContentsMargins(0, 0, 0, 0)
         tools_row.setSpacing(6)
@@ -63,6 +64,7 @@ class ArtifactsPanel(QFrame):
             "Configure how Empires launches (Steam vs direct, Windowed/Borderless/Fullscreen, resolution, extra flags)."
         )
         self.launch_options_button.clicked.connect(self.launch_options_requested)
+        self.launch_options_button.setVisible(bool(show_launch_options))
         self.build_cubemaps_button = QPushButton("Build Cubemaps (DX9)…", tools_sec)
         self.build_cubemaps_button.setToolTip(
             "Optional post-compile pass: runs Empires DX9 client to bake real HDR+LDR env_cubemap reflections into the BSP. "
@@ -70,7 +72,8 @@ class ArtifactsPanel(QFrame):
         )
         self.build_cubemaps_button.setEnabled(False)
         self.build_cubemaps_button.clicked.connect(self.build_cubemaps_requested)
-        tools_row.addWidget(self.launch_options_button, 1)
+        if show_launch_options:
+            tools_row.addWidget(self.launch_options_button, 1)
         tools_row.addWidget(self.build_cubemaps_button, 1)
         tools_layout.addLayout(tools_row)
 
@@ -87,21 +90,42 @@ class ArtifactsPanel(QFrame):
         self.map_config_widget.config_changed.connect(self.map_config_changed)
         cfg_layout.addWidget(self.map_config_widget)
 
-        log_sec, log_layout = inspector_section(self, "BUILD & COMPILE RESULT", divider=False)
+        self.details_drawer = CollapsibleAdvancedSection(
+            "File Paths && Compiler Log",
+            self,
+            settings=settings,
+            settings_key="studio/adv_build_logs",
+        )
+        paths_sec, paths_layout = inspector_section(self.details_drawer.body_widget, "ARTIFACTS", divider=True)
+        self._paths = QLabel(paths_sec)
+        self._paths.setWordWrap(True)
+        self._paths.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        paths_layout.addWidget(self._paths)
+
+        log_sec, log_layout = inspector_section(self.details_drawer.body_widget, "BUILD & COMPILE RESULT", divider=False)
         self._details = QPlainTextEdit(log_sec)
         self._details.setObjectName("inspectorReadout")
         self._details.setReadOnly(True)
+        self._details.setMinimumHeight(180)
         self._details.setPlaceholderText("Export or compile an artifact to see its path and result.")
         log_layout.addWidget(self._details, 1)
+        self.details_drawer.add_widget(paths_sec)
+        self.details_drawer.add_widget(log_sec)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(paths_sec, 0)
         layout.addWidget(tools_sec, 0)
         layout.addWidget(cfg_sec, 0)
-        layout.addWidget(log_sec, 1)
+        layout.addWidget(self.details_drawer, 0)
+        layout.addStretch(1)
         self.set_state(ArtifactState())
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API name
+        return QSize(0, max(0, super().minimumSizeHint().height()))
+
+    def set_expert_mode(self, expert: bool) -> None:
+        self.details_drawer.set_expanded(bool(expert), persist=False)
 
     @property
     def paths_text(self) -> str:

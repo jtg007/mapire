@@ -13,7 +13,19 @@ import math
 
 import numpy as np
 
-from core import HeightField, Point2D, SymmetryMode, TerrainResult, symmetric_point, symmetric_yaw
+from core import (
+    DEFAULT_SNAP_GRID_HU,
+    HeightField,
+    Point2D,
+    SNAP_STEPS_HU,
+    SNAP_STEP_SPECS,
+    SnapMode,
+    SymmetryMode,
+    TerrainResult,
+    snap_point_hu,
+    symmetric_point,
+    symmetric_yaw,
+)
 from core.scene import SurfaceQuery
 
 from .topo_map import (
@@ -29,15 +41,10 @@ from .topo_map import (
 )
 from .walkability_view import heightfield_walkability_rgba, walkability_overlay_rgba
 
-SNAP_STEPS_HU: tuple[float, ...] = (0.0, 64.0, 128.0, 256.0, 512.0)
-
-
 def snap_point(point: Point2D, grid_hu: float) -> Point2D:
     """Snap ``point`` to the nearest ``grid_hu`` multiple when ``grid_hu > 0``."""
 
-    if grid_hu <= 0.0:
-        return point
-    return Point2D(round(point.x / grid_hu) * grid_hu, round(point.y / grid_hu) * grid_hu)
+    return snap_point_hu(point, grid_hu)
 
 
 @dataclass(frozen=True)

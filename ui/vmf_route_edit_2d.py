@@ -26,15 +26,22 @@ from core import (
     map_zone_spec,
 )
 from core.scene import (
+    VmfSelectionRef,
+    extract_vmf_instances,
+    extract_vmf_structures,
     hit_test_block_volume_2d,
     hit_test_block_volume_edge_2d,
     hit_test_block_volume_vertex_2d,
     hit_test_overlay_route_2d,
     hit_test_overlay_route_segment_2d,
     hit_test_overlay_route_waypoint_2d,
+    hit_test_vmf_non_entity_2d,
     measure_vmf_ramp_metrics,
+    vmf_instance_footprint_xy,
+    vmf_structure_footprint_xy,
     volume_polygon_xy,
 )
+from core.mprefab import extract_vmf_mprefabs
 
 from .prop_brush_tool import ramp_grade_hex, ramp_grade_label
 from .tools import EditorTool
@@ -101,18 +108,20 @@ def vmf_sculpt_hover_hint(bar: Any) -> tuple[str, QColor]:
 
 @dataclass
 class _VmfHandleDrag:
-    kind: str  # "zone_vertex" | "route_waypoint"
+    kind: str  # "zone_vertex" | "route_waypoint" | "ref_move" | "ref_shift_clone"
     item_id: str
     index: int
     current_xy: tuple[float, float]
+    ref_kind: str = ""
+    start_screen_xy: tuple[float, float] = (0.0, 0.0)
+    engaged: bool = True
 
 
 class VmfOverlayEdit2DController:
-    """Lightweight 2D selection & handle-drag state for VMF Map-Zones and Overlay Routes."""
+    """Lightweight 2D handle-drag controller reading selection exclusively from synced ``selected_refs``."""
 
     def __init__(self) -> None:
-        self.selected_zone_id: str | None = None
-        self.selected_route_id: str | None = None
+        self._selected_refs: tuple[VmfSelectionRef, ...] = ()
         self.drag: _VmfHandleDrag | None = None
         self.hover_vertex_index: int | None = None
         self.hover_edge_index: int | None = None
@@ -120,12 +129,29 @@ class VmfOverlayEdit2DController:
         self.hover_route_mid_index: int | None = None
 
     @property
+    def selected_refs(self) -> tuple[VmfSelectionRef, ...]:
+        return self._selected_refs
+
+    @property
+    def selected_zone_id(self) -> str | None:
+        for ref in self._selected_refs:
+            if ref.kind == "block_volume":
+                return ref.item_id
+        return None
+
+    @property
+    def selected_route_id(self) -> str | None:
+        for ref in self._selected_refs:
+            if ref.kind == "overlay_route":
+                return ref.item_id
+        return None
+
+    @property
     def is_dragging(self) -> bool:
         return self.drag is not None
 
     def reset(self) -> None:
-        self.selected_zone_id = None
-        self.selected_route_id = None
+        self._selected_refs = ()
         self.drag = None
         self._clear_hover()
 
@@ -135,16 +161,8 @@ class VmfOverlayEdit2DController:
         self.hover_route_wp_index = None
         self.hover_route_mid_index = None
 
-    def set_selected_zone(self, zone_id: str | None) -> None:
-        self.selected_zone_id = zone_id
-        if zone_id is not None:
-            self.selected_route_id = None
-        self.drag = None
-
-    def set_selected_route(self, route_id: str | None) -> None:
-        self.selected_route_id = route_id
-        if route_id is not None:
-            self.selected_zone_id = None
+    def set_selected_refs(self, refs: tuple[VmfSelectionRef, ...]) -> None:
+        self._selected_refs = tuple(refs)
         self.drag = None
 
     def _world_radius_for_px(self, editor: Any, px: float = _HANDLE_HIT_PX) -> float:
@@ -162,11 +180,13 @@ class VmfOverlayEdit2DController:
             return True
 
         hit_r = self._world_radius_for_px(editor, _HANDLE_HIT_PX)
+        cut_z = editor.effective_cutaway_z() if hasattr(editor, "effective_cutaway_z") else None
+        qh = getattr(backend, "quick_hide_state", None)
 
         # 1) Selected zone corner / edge-midpoint handles
-        if self.selected_zone_id:
+        if self.selected_zone_id and (qh is None or not qh.is_ref_hidden(VmfSelectionRef("block_volume", self.selected_zone_id))):
             vol = next((v for v in ov.block_volumes() if v.volume_id == self.selected_zone_id), None)
-            if vol is not None:
+            if vol is not None and (cut_z is None or float(vol.bounds_min[2]) <= cut_z):
                 v_idx = hit_test_block_volume_vertex_2d(vol, world.x, world.y, radius_hu=hit_r)
                 if v_idx is not None:
                     if alt:
@@ -184,7 +204,7 @@ class VmfOverlayEdit2DController:
                     return True
 
         # 2) Selected route waypoint / segment-midpoint handles
-        if self.selected_route_id:
+        if self.selected_route_id and (qh is None or not qh.is_ref_hidden(VmfSelectionRef("overlay_route", self.selected_route_id))):
             rt = next((r for r in ov.routes if r.route_id == self.selected_route_id), None)
             if rt is not None:
                 wp_idx = hit_test_overlay_route_waypoint_2d(rt, world.x, world.y, radius_hu=hit_r)
@@ -205,52 +225,66 @@ class VmfOverlayEdit2DController:
         # 3) Entity pick takes priority over clicking inside a broad zone/route
         oid = editor._pick_vmf_object_2d(screen)
         if oid is not None:
-            if self.selected_zone_id is not None:
-                self.selected_zone_id = None
-                editor.vmf_zone_selected.emit(None)
-            if self.selected_route_id is not None:
-                self.selected_route_id = None
-                editor.vmf_route_selected.emit(None)
-            handle_vmf_select_press_2d(editor, screen, shift=shift)
+            if shift:
+                self.drag = _VmfHandleDrag(
+                    "ref_shift_clone",
+                    oid,
+                    0,
+                    (float(world.x), float(world.y)),
+                    ref_kind="entity",
+                    start_screen_xy=(float(screen.x), float(screen.y)),
+                    engaged=False,
+                )
+                editor.update()
+                return True
+            handle_vmf_select_press_2d(editor, screen, shift=False)
             return True
 
-        # 4) Route corridor pick
-        if ov.routes:
-            rt_hit = hit_test_overlay_route_2d(ov.routes, world.x, world.y, tolerance_hu=hit_r)
-            if rt_hit is not None:
-                self.set_selected_route(rt_hit.route_id)
-                editor.vmf_object_selected.emit(None)
-                editor.vmf_route_selected.emit(rt_hit.route_id)
-                editor.update()
-                return True
+        # 4) Unified non-entity VMF object pick (structure -> instance -> mprefab -> route -> zone -> foliage)
+        non_ent = hit_test_vmf_non_entity_2d(
+            ov,
+            float(world.x),
+            float(world.y),
+            route_tolerance_hu=hit_r,
+            max_z=cut_z,
+            quick_hide=qh,
+            surface=backend.surface,
+        )
+        if non_ent is not None:
+            editor.vmf_ref_selected.emit(non_ent.kind, non_ent.item_id)
+            if non_ent.kind == "overlay_route":
+                editor.vmf_route_selected.emit(non_ent.item_id)
+            elif non_ent.kind == "block_volume":
+                editor.vmf_zone_selected.emit(non_ent.item_id)
+            self.drag = _VmfHandleDrag(
+                "ref_shift_clone" if shift else "ref_move",
+                non_ent.item_id,
+                0,
+                (float(world.x), float(world.y)),
+                ref_kind=non_ent.kind,
+                start_screen_xy=(float(screen.x), float(screen.y)),
+                engaged=False,
+            )
+            editor.update()
+            return True
 
-        # 5) Map-Zone footprint pick
-        vols = ov.block_volumes()
-        if vols:
-            z_hit = hit_test_block_volume_2d(vols, world.x, world.y, margin_hu=0.0)
-            if z_hit is not None:
-                self.set_selected_zone(z_hit.volume_id)
-                editor.vmf_object_selected.emit(None)
-                editor.vmf_zone_selected.emit(z_hit.volume_id)
-                editor.update()
-                return True
-
-        # 6) Empty click -> clear zone/route selection and fall through to marquee/deselect
-        if not shift:
-            if self.selected_zone_id is not None:
-                self.selected_zone_id = None
-                editor.vmf_zone_selected.emit(None)
-            if self.selected_route_id is not None:
-                self.selected_route_id = None
-                editor.vmf_route_selected.emit(None)
+        # 5) Empty click -> clear unified selection and fall through to marquee/deselect
+        if not shift and self._selected_refs:
+            editor.vmf_ref_selected.emit(None, None)
         handle_vmf_select_press_2d(editor, screen, shift=shift)
         return True
 
-    def handle_move(self, editor: Any, world: Point2D) -> bool:
-        """Update active vertex/waypoint drag or hover state. Returns True if event consumed."""
+    def handle_move(self, editor: Any, world: Point2D, screen: Any = None) -> bool:
+        """Update active vertex/waypoint/ref drag or hover state. Returns True if event consumed."""
         if self.drag is not None:
+            if not self.drag.engaged and screen is not None:
+                if math.hypot(float(screen.x) - self.drag.start_screen_xy[0], float(screen.y) - self.drag.start_screen_xy[1]) < 4.0:
+                    return True
+                self.drag.engaged = True
             clamped = editor._snap_world(world)
             self.drag.current_xy = (float(clamped.x), float(clamped.y))
+            if self.drag.kind == "ref_move" and self.drag.engaged:
+                editor.vmf_ref_moved.emit(self.drag.ref_kind, self.drag.item_id, float(clamped.x), float(clamped.y), False)
             editor.update()
             return True
 
@@ -277,7 +311,7 @@ class VmfOverlayEdit2DController:
         return False
 
     def handle_release(self, editor: Any) -> bool:
-        """Commit active vertex/waypoint drag in 1 Undo step. Returns True if a drag finished."""
+        """Commit active vertex/waypoint/ref drag or Shift+Drag clone in 1 Undo step."""
         drag = self.drag
         if drag is None:
             return False
@@ -287,6 +321,14 @@ class VmfOverlayEdit2DController:
             editor.vmf_zone_vertex_moved.emit(drag.item_id, int(drag.index), float(x), float(y))
         elif drag.kind == "route_waypoint":
             editor.vmf_route_waypoint_moved.emit(drag.item_id, int(drag.index), float(x), float(y))
+        elif drag.kind == "ref_move":
+            if drag.engaged:
+                editor.vmf_ref_moved.emit(drag.ref_kind, drag.item_id, float(x), float(y), True)
+        elif drag.kind == "ref_shift_clone":
+            if drag.engaged:
+                editor.vmf_ref_cloned.emit(drag.ref_kind, drag.item_id, float(x), float(y))
+            elif drag.ref_kind == "entity":
+                editor.vmf_object_toggled.emit(drag.item_id)
         editor.update()
         return True
 
@@ -303,17 +345,20 @@ class VmfOverlayEdit2DController:
         backend: Any,
         *,
         show_routes: bool,
+        max_z: float | None = None,
     ) -> None:
-        """Draw VMF overlay routes, selected route/zone handles, and live drag ghosts in 2D."""
+        """Draw visible VMF overlay routes, selected route/zone handles, and live drag ghosts in 2D."""
         ov = getattr(backend, "overlay", None)
         if ov is None:
             return
         scale = float(transform.scale_px_per_hu)
+        qh = getattr(backend, "quick_hide_state", None)
+        cut_z = float(max_z) if max_z is not None else None
 
         # 1) Selected Map-Zone outline, draggable corner handles & edge midpoint insert dots
-        if self.selected_zone_id:
+        if self.selected_zone_id and (qh is None or not qh.is_ref_hidden(VmfSelectionRef("block_volume", self.selected_zone_id))):
             vol = next((v for v in ov.block_volumes() if v.volume_id == self.selected_zone_id), None)
-            if vol is not None:
+            if vol is not None and (cut_z is None or float(vol.bounds_min[2]) <= cut_z):
                 pts = list(volume_polygon_xy(vol))
                 if self.drag is not None and self.drag.kind == "zone_vertex" and self.drag.item_id == vol.volume_id:
                     if 0 <= self.drag.index < len(pts):
@@ -352,9 +397,17 @@ class VmfOverlayEdit2DController:
         ov_routes = getattr(ov, "routes", ())
         if ov_routes and (show_routes or self.selected_route_id is not None):
             for route in ov_routes:
+                if qh is not None and qh.is_ref_hidden(VmfSelectionRef("overlay_route", route.route_id)):
+                    continue
                 pts = list(route.points)
                 if len(pts) < 2:
                     continue
+                if cut_z is not None:
+                    cx_r = sum(p[0] for p in pts) / float(len(pts))
+                    cy_r = sum(p[1] for p in pts) / float(len(pts))
+                    rhit = backend.surface.sample_ground(cx_r, cy_r)
+                    if rhit is not None and float(rhit.z) > cut_z:
+                        continue
                 is_sel = route.route_id == self.selected_route_id
                 if is_sel and self.drag is not None and self.drag.kind == "route_waypoint" and self.drag.item_id == route.route_id:
                     if 0 <= self.drag.index < len(pts):
@@ -394,6 +447,54 @@ class VmfOverlayEdit2DController:
                     painter.setBrush(QBrush(QColor("#ffe84a" if is_hov else ("#ffffff" if is_sel else "#fff2d6"))))
                     painter.setPen(QPen(QColor("#1e2024"), 1.4 if is_sel else 1.0))
                     painter.drawEllipse(pt_s, r, r)
+
+        # 3) Unified selection outlines for selected structures, func_instances, mprefabs, or foliage zones
+        for ref in self._selected_refs:
+            if ref.kind not in ("structure", "instance", "mprefab", "procedural_zone"):
+                continue
+            if qh is not None and qh.is_ref_hidden(ref):
+                continue
+            outline_xy: tuple[tuple[float, float], ...] = ()
+            if ref.kind == "structure":
+                st = next((s for s in extract_vmf_structures(ov) if s.structure_id == ref.item_id), None)
+                if st is not None:
+                    outline_xy = vmf_structure_footprint_xy(st)
+            elif ref.kind == "instance":
+                inst = next((i for i in extract_vmf_instances(ov) if i.instance_id == ref.item_id), None)
+                if inst is not None:
+                    outline_xy = vmf_instance_footprint_xy(inst)
+            elif ref.kind == "mprefab":
+                mp = next((m for m in extract_vmf_mprefabs(ov) if m.instance_id == ref.item_id), None)
+                if mp is not None:
+                    hx = max(24.0, 0.5 * (float(mp.bounds_max_hu[0]) - float(mp.bounds_min_hu[0])))
+                    hy = max(24.0, 0.5 * (float(mp.bounds_max_hu[1]) - float(mp.bounds_min_hu[1])))
+                    rad = math.radians(float(mp.angles[1]))
+                    c, s = math.cos(rad), math.sin(rad)
+                    cx, cy = float(mp.origin[0]), float(mp.origin[1])
+                    outline_xy = (
+                        (cx - hx * c + hy * s, cy - hx * s - hy * c),
+                        (cx + hx * c + hy * s, cy + hx * s - hy * c),
+                        (cx + hx * c - hy * s, cy + hx * s + hy * c),
+                        (cx - hx * c - hy * s, cy - hx * s + hy * c),
+                    )
+            elif ref.kind == "procedural_zone":
+                pz = next((z for z in ov.procedural_zones if z.zone_id == ref.item_id), None)
+                if pz is not None and len(pz.polygon) >= 3:
+                    outline_xy = pz.polygon
+            if len(outline_xy) >= 3:
+                qpoly = QPolygonF(
+                    [QPointF(transform.world_to_screen(Point2D(px, py)).x, transform.world_to_screen(Point2D(px, py)).y) for px, py in outline_xy]
+                )
+                painter.setBrush(QBrush(QColor(255, 232, 74, 34)))
+                painter.setPen(QPen(QColor("#ffe84a"), 2.4))
+                painter.drawPolygon(qpoly)
+
+        # 4) Active Shift+Drag clone drop reticle
+        if self.drag is not None and self.drag.kind == "ref_shift_clone" and self.drag.engaged:
+            sc = transform.world_to_screen(Point2D(self.drag.current_xy[0], self.drag.current_xy[1]))
+            painter.setBrush(QBrush(QColor(108, 235, 214, 52)))
+            painter.setPen(QPen(QColor("#6cebd6"), 2.0, Qt.PenStyle.DashLine))
+            painter.drawEllipse(QPointF(sc.x, sc.y), 12.0, 12.0)
 
 
 # ---------------------------------------------------------------------------

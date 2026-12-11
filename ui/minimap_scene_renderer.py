@@ -276,6 +276,8 @@ class MinimapSceneCache:
         self._water_tropical: bool = False
         self._topo_result: TopoRenderResult | None = None
         self._view_images: dict[tuple[str, object], QImage] = {}
+        self._last_topdown_backend_id: int | None = None
+        self._last_topdown_image: QImage | None = None
 
     def clear(self) -> None:
         self._surface_key = None
@@ -285,6 +287,8 @@ class MinimapSceneCache:
         self._water_tropical = False
         self._topo_result = None
         self._view_images.clear()
+        self._last_topdown_backend_id = None
+        self._last_topdown_image = None
 
     def _sync_surface(self, backend: SceneBackend, preview_package: object | None) -> None:
         disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
@@ -336,14 +340,27 @@ class MinimapSceneCache:
         preview_package: object | None = None,
         *,
         topdown_provider: Callable[[SceneBackend], QImage | None] | None = None,
+        defer_live_preview: bool = True,
     ) -> QImage | None:
         """Return the cached north-up background ``QImage`` for ``mode`` on ``backend``."""
 
         if mode == MINIMAP_VIEW_LAYOUT:
             return None
         if mode == MINIMAP_VIEW_TERRAIN and topdown_provider is not None:
+            hist = getattr(backend, "history", None)
+            in_live_preview = bool(getattr(hist, "has_active_preview", False))
+            if (
+                defer_live_preview
+                and in_live_preview
+                and self._last_topdown_backend_id == id(backend)
+                and self._last_topdown_image is not None
+                and not self._last_topdown_image.isNull()
+            ):
+                return self._last_topdown_image
             gpu_or_cpu = topdown_provider(backend)
             if gpu_or_cpu is not None and not gpu_or_cpu.isNull():
+                self._last_topdown_backend_id = id(backend)
+                self._last_topdown_image = gpu_or_cpu
                 return gpu_or_cpu
 
         self._sync_surface(backend, preview_package)
@@ -520,11 +537,11 @@ def draw_scene_minimap_overlays(
         px_per_hu_y = rect.height() * viewport.zoom / max(b.height_hu, 1.0)
         for st in extract_vmf_structures(overlay):
             center = world_to_mini(float(st.origin[0]), float(st.origin[1]))
-            hw = max(2.2, float(st.width_hu) * 0.5 * px_per_hu_x)
-            hd = max(2.2, float(st.depth_hu) * 0.5 * px_per_hu_y)
+            hl = max(2.2, float(st.length_hu) * 0.5 * px_per_hu_x)
+            hw = max(2.2, float(st.width_hu) * 0.5 * px_per_hu_y)
             painter.setPen(QPen(QColor("#e8c87a"), 1.1))
             painter.setBrush(QBrush(QColor(232, 200, 122, 68)))
-            painter.drawRect(QRectF(center.x() - hw, center.y() - hd, hw * 2.0, hd * 2.0))
+            painter.drawRect(QRectF(center.x() - hl, center.y() - hw, hl * 2.0, hw * 2.0))
         for inst in extract_vmf_instances(overlay):
             center = world_to_mini(float(inst.origin[0]), float(inst.origin[1]))
             hx = max(2.5, float(inst.bounds_half_extents[0]) * px_per_hu_x)

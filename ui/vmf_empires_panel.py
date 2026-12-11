@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -48,11 +49,11 @@ _MIRROR_MODE_CHOICES: tuple[tuple[str, str], ...] = (
 
 
 class VmfEmpiresPanel(QWidget):
-    """Tabbed Empires Gameplay Suite widget (4a Map Setup/Minimap + 4d Balance & Mirror Symmetry)."""
+    """Composable Empires Gameplay Suite (Match Setup, Minimap/Config Export, Balance Audit & Mirror Axis)."""
 
-    # 4a Signals
-    empires_params_applied = Signal(object)              # VmfEmpiresParams
-    empires_overview_applied = Signal(object)            # VmfEmpiresOverviewSpec
+    # 4a Signals (zero-Apply live preview + coalesced 1-Undo commits)
+    empires_params_changed = Signal(object, bool)        # (VmfEmpiresParams, record_history)
+    empires_overview_changed = Signal(object, bool)      # (VmfEmpiresOverviewSpec, record_history)
     auto_fit_overview_requested = Signal()
     export_minimap_config_requested = Signal(str, bool)  # (map_name, also_deploy_to_game_dir)
 
@@ -65,9 +66,12 @@ class VmfEmpiresPanel(QWidget):
     focus_object_requested = Signal(str)                 # object_id
     focus_position_requested = Signal(float, float, float)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, split_sections: bool = False) -> None:
         super().__init__(parent)
         self._updating = False
+        self._params_dirty = False
+        self._overview_dirty = False
+        self._split_sections = bool(split_sections)
         self._current_setup: VmfEmpiresMapSetup | None = None
 
         root = QVBoxLayout(self)
@@ -78,164 +82,218 @@ class VmfEmpiresPanel(QWidget):
         self.tabs.setDocumentMode(True)
         root.addWidget(self.tabs)
 
-        self._build_params_tab()
+        self._build_params_and_overview_widgets()
         self._build_balance_tab()
         self._build_mirror_tab()
 
-    # ------------------------------------------------------------------ Tab 1: Params, Overview & Minimap Export
+    # ------------------------------------------------------------------ Composable Match Setup & Overview/Export Widgets
 
-    def _build_params_tab(self) -> None:
-        tab = QWidget(self.tabs)
-        lay = QVBoxLayout(tab)
-        lay.setContentsMargins(4, 6, 4, 4)
-        lay.setSpacing(6)
+    def _build_params_and_overview_widgets(self) -> None:
+        params_box = QWidget(self)
+        p_lay = QVBoxLayout(params_box)
+        p_lay.setContentsMargins(0, 2, 0, 2)
+        p_lay.setSpacing(6)
 
-        self.params_status_label = QLabel("No VMF scene loaded.", tab)
+        self.params_status_label = QLabel("No VMF scene loaded.", params_box)
         self.params_status_label.setObjectName("hintLabel")
         self.params_status_label.setWordWrap(True)
-        lay.addWidget(self.params_status_label)
+        p_lay.addWidget(self.params_status_label)
 
         pgrid = QGridLayout()
         pgrid.setContentsMargins(0, 0, 0, 0)
         pgrid.setHorizontalSpacing(6)
         pgrid.setVerticalSpacing(4)
+        pgrid.setColumnStretch(1, 1)
+        pgrid.setColumnStretch(3, 1)
 
-        self.be_tickets_spin = QSpinBox(tab)
+        self.be_tickets_spin = QSpinBox(params_box)
         self.be_tickets_spin.setRange(0, 99999)
         self.be_tickets_spin.setValue(200)
-        self.nf_tickets_spin = QSpinBox(tab)
+        self.nf_tickets_spin = QSpinBox(params_box)
         self.nf_tickets_spin.setRange(0, 99999)
         self.nf_tickets_spin.setValue(200)
-        self.be_res_spin = QSpinBox(tab)
+        self.be_res_spin = QSpinBox(params_box)
         self.be_res_spin.setRange(0, 99999)
         self.be_res_spin.setSingleStep(50)
         self.be_res_spin.setValue(400)
-        self.nf_res_spin = QSpinBox(tab)
+        self.nf_res_spin = QSpinBox(params_box)
         self.nf_res_spin.setRange(0, 99999)
         self.nf_res_spin.setSingleStep(50)
         self.nf_res_spin.setValue(400)
-        self.timelimit_spin = QSpinBox(tab)
+        self.timelimit_spin = QSpinBox(params_box)
         self.timelimit_spin.setRange(0, 360)
         self.timelimit_spin.setSuffix(" min")
         self.timelimit_spin.setSpecialValueText("No limit")
 
-        self.allowed_teams_combo = QComboBox(tab)
+        self.allowed_teams_combo = QComboBox(params_box)
         for val, lbl in EMPIRES_ALLOWED_TEAMS_CHOICES:
             self.allowed_teams_combo.addItem(lbl, val)
-        self.theme_combo = QComboBox(tab)
+        self.theme_combo = QComboBox(params_box)
         for val, lbl in EMPIRES_MAP_THEME_CHOICES:
             self.theme_combo.addItem(lbl, val)
-        self.eng_be_combo = QComboBox(tab)
-        self.eng_nf_combo = QComboBox(tab)
+        self.eng_be_combo = QComboBox(params_box)
+        self.eng_nf_combo = QComboBox(params_box)
         for val, lbl in EMPIRES_ENG_RESTRICT_CHOICES:
             self.eng_be_combo.addItem(lbl, val)
             self.eng_nf_combo.addItem(lbl, val)
-        self.turret_combo = QComboBox(tab)
+        self.turret_combo = QComboBox(params_box)
         for val, lbl in EMPIRES_TURRET_RESTRICT_CHOICES:
             self.turret_combo.addItem(lbl, val)
+        for cb in (
+            self.allowed_teams_combo,
+            self.theme_combo,
+            self.eng_be_combo,
+            self.eng_nf_combo,
+            self.turret_combo,
+        ):
+            cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(6)
+            cb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.eng_be_combo.setToolTip("Restrict BE engineer buildables (emp_info_params).")
+        self.eng_nf_combo.setToolTip("Restrict NF engineer buildables (emp_info_params).")
 
-        pgrid.addWidget(inspector_field_label(tab, "BE Tickets", min_width=0), 0, 0)
+        pgrid.addWidget(inspector_field_label(params_box, "BE Tickets", min_width=0), 0, 0)
         pgrid.addWidget(self.be_tickets_spin, 0, 1)
-        pgrid.addWidget(inspector_field_label(tab, "NF Tickets", min_width=0), 0, 2)
+        pgrid.addWidget(inspector_field_label(params_box, "NF Tickets", min_width=0), 0, 2)
         pgrid.addWidget(self.nf_tickets_spin, 0, 3)
 
-        pgrid.addWidget(inspector_field_label(tab, "BE Res", min_width=0), 1, 0)
+        pgrid.addWidget(inspector_field_label(params_box, "BE Res", min_width=0), 1, 0)
         pgrid.addWidget(self.be_res_spin, 1, 1)
-        pgrid.addWidget(inspector_field_label(tab, "NF Res", min_width=0), 1, 2)
+        pgrid.addWidget(inspector_field_label(params_box, "NF Res", min_width=0), 1, 2)
         pgrid.addWidget(self.nf_res_spin, 1, 3)
 
-        pgrid.addWidget(inspector_field_label(tab, "Teams", min_width=0), 2, 0)
+        pgrid.addWidget(inspector_field_label(params_box, "Teams", min_width=0), 2, 0)
         pgrid.addWidget(self.allowed_teams_combo, 2, 1, 1, 3)
-        pgrid.addWidget(inspector_field_label(tab, "Camo / Theme", min_width=0), 3, 0)
+        pgrid.addWidget(inspector_field_label(params_box, "Camo / Theme", min_width=0), 3, 0)
         pgrid.addWidget(self.theme_combo, 3, 1)
-        pgrid.addWidget(inspector_field_label(tab, "Time Limit", min_width=0), 3, 2)
+        pgrid.addWidget(inspector_field_label(params_box, "Time Limit", min_width=0), 3, 2)
         pgrid.addWidget(self.timelimit_spin, 3, 3)
 
-        pgrid.addWidget(inspector_field_label(tab, "Turrets", min_width=0), 4, 0)
+        pgrid.addWidget(inspector_field_label(params_box, "Turrets", min_width=0), 4, 0)
         pgrid.addWidget(self.turret_combo, 4, 1, 1, 3)
-        lay.addLayout(pgrid)
+        pgrid.addWidget(inspector_field_label(params_box, "BE Eng", min_width=0), 5, 0)
+        pgrid.addWidget(self.eng_be_combo, 5, 1)
+        pgrid.addWidget(inspector_field_label(params_box, "NF Eng", min_width=0), 5, 2)
+        pgrid.addWidget(self.eng_nf_combo, 5, 3)
+        p_lay.addLayout(pgrid)
 
         flags_row = QHBoxLayout()
         flags_row.setContentsMargins(0, 0, 0, 0)
         flags_row.setSpacing(8)
-        self.commander_cb = QCheckBox("Commander Mode", tab)
+        self.commander_cb = QCheckBox("Commander Mode", params_box)
         self.commander_cb.setChecked(True)
-        self.auto_research_cb = QCheckBox("Auto Research", tab)
+        self.auto_research_cb = QCheckBox("Auto Research", params_box)
         flags_row.addWidget(self.commander_cb)
         flags_row.addWidget(self.auto_research_cb)
         flags_row.addStretch(1)
-        lay.addLayout(flags_row)
+        p_lay.addLayout(flags_row)
+        self.params_widget = params_box
 
-        self.apply_params_btn = QPushButton("Apply emp_info_params (1 Undo)", tab)
-        self.apply_params_btn.clicked.connect(self._emit_apply_params)
-        lay.addWidget(self.apply_params_btn)
+        # Overview bounds & scale + Direct Minimap/Config Export
+        ov_box = QWidget(self)
+        o_lay = QVBoxLayout(ov_box)
+        o_lay.setContentsMargins(0, 2, 0, 2)
+        o_lay.setSpacing(6)
 
-        # Overview bounds & scale
-        ov_hdr = QLabel("<b>Overview Bounds (emp_info_map_overview)</b>", tab)
-        lay.addWidget(ov_hdr)
+        ov_hdr = QLabel("<b>Overview Bounds (emp_info_map_overview)</b>", ov_box)
+        o_lay.addWidget(ov_hdr)
         ogrid = QGridLayout()
         ogrid.setContentsMargins(0, 0, 0, 0)
         ogrid.setHorizontalSpacing(6)
         ogrid.setVerticalSpacing(4)
 
-        self.ov_min_x_spin = self._bound_spin(tab)
-        self.ov_max_x_spin = self._bound_spin(tab)
-        self.ov_north_y_spin = self._bound_spin(tab)
-        self.ov_south_y_spin = self._bound_spin(tab)
-        self.ov_scale_spin = QDoubleSpinBox(tab)
+        self.ov_min_x_spin = self._bound_spin(ov_box)
+        self.ov_max_x_spin = self._bound_spin(ov_box)
+        self.ov_north_y_spin = self._bound_spin(ov_box)
+        self.ov_south_y_spin = self._bound_spin(ov_box)
+        self.ov_scale_spin = QDoubleSpinBox(ov_box)
         self.ov_scale_spin.setRange(0.25, 64.0)
         self.ov_scale_spin.setDecimals(3)
         self.ov_scale_spin.setSingleStep(0.5)
         self.ov_scale_spin.setValue(8.0)
 
-        ogrid.addWidget(inspector_field_label(tab, "West X", min_width=0), 0, 0)
+        ogrid.addWidget(inspector_field_label(ov_box, "West X", min_width=0), 0, 0)
         ogrid.addWidget(self.ov_min_x_spin, 0, 1)
-        ogrid.addWidget(inspector_field_label(tab, "East X", min_width=0), 0, 2)
+        ogrid.addWidget(inspector_field_label(ov_box, "East X", min_width=0), 0, 2)
         ogrid.addWidget(self.ov_max_x_spin, 0, 3)
-        ogrid.addWidget(inspector_field_label(tab, "North Y", min_width=0), 1, 0)
+        ogrid.addWidget(inspector_field_label(ov_box, "North Y", min_width=0), 1, 0)
         ogrid.addWidget(self.ov_north_y_spin, 1, 1)
-        ogrid.addWidget(inspector_field_label(tab, "South Y", min_width=0), 1, 2)
+        ogrid.addWidget(inspector_field_label(ov_box, "South Y", min_width=0), 1, 2)
         ogrid.addWidget(self.ov_south_y_spin, 1, 3)
-        ogrid.addWidget(inspector_field_label(tab, "Scale", min_width=0), 2, 0)
+        ogrid.addWidget(inspector_field_label(ov_box, "Scale", min_width=0), 2, 0)
         ogrid.addWidget(self.ov_scale_spin, 2, 1)
-        self.auto_fit_ov_btn = QPushButton("Auto-Fit", tab)
+        self.auto_fit_ov_btn = QPushButton("Auto-Fit Bounds", ov_box)
         self.auto_fit_ov_btn.setToolTip("Compute square north-up overview bounds enclosing the VMF scene.")
         self.auto_fit_ov_btn.clicked.connect(self.auto_fit_overview_requested.emit)
-        self.apply_ov_btn = QPushButton("Apply Overview", tab)
-        self.apply_ov_btn.clicked.connect(self._emit_apply_overview)
-        ogrid.addWidget(self.auto_fit_ov_btn, 2, 2)
-        ogrid.addWidget(self.apply_ov_btn, 2, 3)
-        lay.addLayout(ogrid)
+        ogrid.addWidget(self.auto_fit_ov_btn, 2, 2, 1, 2)
+        o_lay.addLayout(ogrid)
 
-        # Direct Minimap + Config Export
-        exp_hdr = QLabel("<b>1-Click Minimap & Map Config Export</b>", tab)
-        lay.addWidget(exp_hdr)
+        exp_hdr = QLabel("<b>1-Click Minimap & Map Config Export</b>", ov_box)
+        o_lay.addWidget(exp_hdr)
         exp_row = QHBoxLayout()
         exp_row.setContentsMargins(0, 0, 0, 0)
         exp_row.setSpacing(6)
-        self.map_name_edit = QLineEdit(tab)
+        self.map_name_edit = QLineEdit(ov_box)
         self.map_name_edit.setPlaceholderText("emp_my_map")
-        self.deploy_game_cb = QCheckBox("Also deploy to Empires", tab)
+        self.deploy_game_cb = QCheckBox("Also deploy to Empires", ov_box)
         self.deploy_game_cb.setToolTip("Write copies to the configured Empires game directory as well.")
-        exp_row.addWidget(inspector_field_label(tab, "Map", min_width=0))
+        exp_row.addWidget(inspector_field_label(ov_box, "Map", min_width=0))
         exp_row.addWidget(self.map_name_edit, 1)
-        lay.addLayout(exp_row)
-        lay.addWidget(self.deploy_game_cb)
+        o_lay.addLayout(exp_row)
+        o_lay.addWidget(self.deploy_game_cb)
 
-        self.export_minimap_btn = QPushButton("Export Minimap (.vtf/.txt) + Map Config (.cfg)…", tab)
+        self.export_minimap_btn = QPushButton("Export Minimap (.vtf/.txt) + Map Config (.cfg)…", ov_box)
         self.export_minimap_btn.setToolTip(
             "Asynchronously exports materials/vgui/maps/<map>.vtf, materials/maps/<map>.vtf/.vmt, "
             "resource/maps/<map>.txt, and cfg/maps/<map>.cfg off the main thread."
         )
         self.export_minimap_btn.clicked.connect(self._emit_export_minimap)
-        lay.addWidget(self.export_minimap_btn)
+        o_lay.addWidget(self.export_minimap_btn)
 
-        self.export_status_label = QLabel("", tab)
+        self.export_status_label = QLabel("", ov_box)
         self.export_status_label.setObjectName("hintLabel")
         self.export_status_label.setWordWrap(True)
-        lay.addWidget(self.export_status_label)
+        o_lay.addWidget(self.export_status_label)
+        self.overview_export_widget = ov_box
 
-        self.tabs.addTab(tab, "Map Setup")
+        # Zero-Apply live preview + 1-Undo coalesced commit wiring
+        for spin in (
+            self.be_tickets_spin,
+            self.nf_tickets_spin,
+            self.be_res_spin,
+            self.nf_res_spin,
+            self.timelimit_spin,
+        ):
+            spin.valueChanged.connect(self._on_params_live_changed)
+            spin.editingFinished.connect(self._on_params_editing_finished)
+        for combo in (
+            self.allowed_teams_combo,
+            self.theme_combo,
+            self.eng_be_combo,
+            self.eng_nf_combo,
+            self.turret_combo,
+        ):
+            combo.currentIndexChanged.connect(lambda _idx: self._emit_params(record_history=True))
+        for cb in (self.commander_cb, self.auto_research_cb):
+            cb.toggled.connect(lambda _checked: self._emit_params(record_history=True))
+        for spin in (
+            self.ov_min_x_spin,
+            self.ov_max_x_spin,
+            self.ov_north_y_spin,
+            self.ov_south_y_spin,
+            self.ov_scale_spin,
+        ):
+            spin.valueChanged.connect(self._on_overview_live_changed)
+            spin.editingFinished.connect(self._on_overview_editing_finished)
+
+        if not self._split_sections:
+            tab = QWidget(self.tabs)
+            lay = QVBoxLayout(tab)
+            lay.setContentsMargins(4, 6, 4, 4)
+            lay.setSpacing(6)
+            lay.addWidget(self.params_widget)
+            lay.addWidget(self.overview_export_widget)
+            self.tabs.addTab(tab, "Map Setup")
 
     # ------------------------------------------------------------------ Tab 2: Spawn & Balance Audit (4d)
 
@@ -356,13 +414,30 @@ class VmfEmpiresPanel(QWidget):
 
     def set_map_setup(self, setup: VmfEmpiresMapSetup | None) -> None:
         self._current_setup = setup
+        self._params_dirty = False
+        self._overview_dirty = False
         self._updating = True
         try:
             enabled = setup is not None
             for w in (
-                self.apply_params_btn,
+                self.be_tickets_spin,
+                self.nf_tickets_spin,
+                self.be_res_spin,
+                self.nf_res_spin,
+                self.timelimit_spin,
+                self.allowed_teams_combo,
+                self.theme_combo,
+                self.eng_be_combo,
+                self.eng_nf_combo,
+                self.turret_combo,
+                self.commander_cb,
+                self.auto_research_cb,
+                self.ov_min_x_spin,
+                self.ov_max_x_spin,
+                self.ov_north_y_spin,
+                self.ov_south_y_spin,
+                self.ov_scale_spin,
                 self.auto_fit_ov_btn,
-                self.apply_ov_btn,
                 self.export_minimap_btn,
                 self.run_balance_btn,
                 self.auto_detect_axis_btn,
@@ -378,7 +453,7 @@ class VmfEmpiresPanel(QWidget):
 
             p = setup.params
             ov = setup.overview
-            ent_tag = f"<code>emp_info_params</code> ({p.object_id})" if p.has_entity else "<i>No emp_info_params (will create on Apply)</i>"
+            ent_tag = f"<code>emp_info_params</code> ({p.object_id})" if p.has_entity else "<i>No emp_info_params (creates automatically on edit)</i>"
             self.params_status_label.setText(
                 f"{ent_tag} · Commanders: BE={p.be_commander_count}, NF={p.nf_commander_count}"
             )
@@ -522,13 +597,43 @@ class VmfEmpiresPanel(QWidget):
         if idx >= 0:
             combo.setCurrentIndex(idx)
 
-    def _emit_apply_params(self) -> None:
-        if not self._updating:
-            self.empires_params_applied.emit(self.current_params())
+    def _on_params_live_changed(self, _value: int) -> None:
+        if self._updating or self._current_setup is None:
+            return
+        self._params_dirty = True
+        self._emit_params(record_history=False)
 
-    def _emit_apply_overview(self) -> None:
-        if not self._updating:
-            self.empires_overview_applied.emit(self.current_overview())
+    def _on_params_editing_finished(self) -> None:
+        if self._updating or self._current_setup is None or not self._params_dirty:
+            return
+        self._params_dirty = False
+        self._emit_params(record_history=True)
+
+    def _emit_params(self, *, record_history: bool) -> None:
+        if self._updating or self._current_setup is None:
+            return
+        if record_history:
+            self._params_dirty = False
+        self.empires_params_changed.emit(self.current_params(), bool(record_history))
+
+    def _on_overview_live_changed(self, _value: float) -> None:
+        if self._updating or self._current_setup is None:
+            return
+        self._overview_dirty = True
+        self._emit_overview(record_history=False)
+
+    def _on_overview_editing_finished(self) -> None:
+        if self._updating or self._current_setup is None or not self._overview_dirty:
+            return
+        self._overview_dirty = False
+        self._emit_overview(record_history=True)
+
+    def _emit_overview(self, *, record_history: bool) -> None:
+        if self._updating or self._current_setup is None:
+            return
+        if record_history:
+            self._overview_dirty = False
+        self.empires_overview_changed.emit(self.current_overview(), bool(record_history))
 
     def _emit_export_minimap(self) -> None:
         name = self.map_name_edit.text().strip()

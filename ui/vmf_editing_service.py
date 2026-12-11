@@ -22,31 +22,23 @@ from core.scene import (
     SceneObject,
     VmfAuditReport,
     VmfBatchResult,
+    VmfCordonBox,
     VmfLeakPointfile,
     VmfOutlinerFilter,
     VmfOutlinerItem,
     VmfOverlayDiffEntry,
     VmfOverlayRoute,
     VmfRegroundResult,
+    VmfSelectionRef,
     VmfWorldOverrides,
     build_safe_farz_override,
     build_sync_sky_camera_fog_override,
     clear_displacement_alpha_deltas,
-    compute_vmf_overlay_diff,
-    delete_block_volume,
-    delete_block_volume_vertex,
-    delete_overlay_route,
-    delete_overlay_route_waypoint,
-    insert_block_volume_vertex,
-    insert_overlay_route_waypoint,
-    move_block_volume_vertex,
-    move_overlay_route_waypoint,
+    default_cordon_for_bounds,
+    fit_cordon_around_point,
+    fit_cordon_around_points,
     preview_displacement_stroke_on_backend,
-    query_vmf_entities,
     resolve_vmf_atmosphere,
-    select_matching_object_ids,
-    update_block_volume,
-    update_overlay_route,
 )
 from core.skybox_settings import SkyboxSettings
 from source.export_and_compile_service import (
@@ -71,6 +63,7 @@ from .editor_session import EditorSession
 from .scene_controller import SceneController
 from .vmf_empires_service import VmfEmpiresService
 from .vmf_optimization_service import VmfOptimizationService
+from .vmf_selection_service import VmfSelectionService
 from .vmf_workflow_service import VmfWorkflowService
 
 if TYPE_CHECKING:
@@ -93,7 +86,19 @@ class VmfEditingService:
         self._auto_reground_on_sculpt: bool = True
         self._empires = VmfEmpiresService(session, vmf_io_service)
         self._optimization = VmfOptimizationService(session, vmf_io_service)
-        self._workflow = VmfWorkflowService(session, vmf_io_service)
+        self._selection = VmfSelectionService(session, get_mirror_axis=lambda: self._empires.mirror_axis)
+        self._workflow = VmfWorkflowService(session, vmf_io_service, get_mirror_axis=lambda: self._empires.mirror_axis)
+        self._bound_backend_id: int = id(session.scene_controller.vmf_backend) if session.scene_controller.vmf_backend is not None else 0
+        session.scene_controller.subscribe(self._on_scene_backend_changed)
+
+    def _on_scene_backend_changed(self, backend: object | None) -> None:
+        new_id = id(backend) if backend is not None else 0
+        if new_id == self._bound_backend_id:
+            return
+        self._bound_backend_id = new_id
+        self._workflow.clear_transient_state()
+        self._optimization.clear_transient_state()
+        self._empires.clear_transient_state()
 
     # ------------------------------------------------------------------ Properties
 
@@ -131,6 +136,10 @@ class VmfEditingService:
     @property
     def optimization(self) -> VmfOptimizationService:
         return self._optimization
+
+    @property
+    def selection(self) -> VmfSelectionService:
+        return self._selection
 
     @property
     def workflow(self) -> VmfWorkflowService:
@@ -295,6 +304,9 @@ class VmfEditingService:
     def redo(self) -> bool:
         return self.scene_controller.redo_overlay()
 
+    def cancel_overlay_preview(self) -> bool:
+        return self.scene_controller.cancel_overlay_preview()
+
     def reset_overlay(self) -> OverlayReconciliation | None:
         return self.scene_controller.reset_overlay()
 
@@ -302,170 +314,87 @@ class VmfEditingService:
 
     @property
     def selected_object_ids(self) -> tuple[str, ...]:
-        return self.scene_controller.selected_object_ids
+        return self._selection.selected_object_ids
 
     @property
     def selected_objects(self) -> tuple[SceneObject, ...]:
-        return self.scene_controller.selected_objects
+        return self._selection.selected_objects
 
     def select_object(self, object_id: str | None) -> SceneObject | None:
-        return self.scene_controller.select_object(object_id)
+        return self._selection.select_object(object_id)
 
-    def select_objects(
-        self,
-        object_ids: Sequence[str],
-        *,
-        primary_id: str | None = None,
-    ) -> tuple[SceneObject, ...]:
-        return self.scene_controller.select_objects(object_ids, primary_id=primary_id)
+    def select_objects(self, object_ids: Sequence[str], *, primary_id: str | None = None) -> tuple[SceneObject, ...]:
+        return self._selection.select_objects(object_ids, primary_id=primary_id)
 
     def toggle_object_selection(self, object_id: str) -> tuple[SceneObject, ...]:
-        return self.scene_controller.toggle_object_selection(object_id)
+        return self._selection.toggle_object_selection(object_id)
 
     def select_matching_objects(self, *, by: Literal["model", "classname"]) -> tuple[SceneObject, ...]:
-        be = self.scene_controller.vmf_backend
-        seeds = self.scene_controller.selected_object_ids
-        if be is None or not seeds:
-            return ()
-        matched = select_matching_object_ids(be, seeds, by=by)
-        if not matched:
-            return ()
-        primary = self.scene_controller.selected_object_id
-        return self.scene_controller.select_objects(
-            matched,
-            primary_id=primary if primary in matched else matched[0],
-        )
+        return self._selection.select_matching_objects(by=by)
 
     def query_entities(self, flt: VmfOutlinerFilter | None = None) -> tuple[VmfOutlinerItem, ...]:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return ()
-        return query_vmf_entities(be, flt)
+        return self._selection.query_entities(flt)
 
     def overlay_diff(self) -> tuple[VmfOverlayDiffEntry, ...]:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return ()
-        return compute_vmf_overlay_diff(be)
+        return self._selection.overlay_diff()
 
     def move_object(
-        self,
-        object_id: str,
-        *,
-        origin: tuple[float, float, float] | None = None,
-        angles: tuple[float, float, float] | None = None,
-        ground_snap: bool = False,
-        record_history: bool = True,
+        self, object_id: str, *, origin: tuple[float, float, float] | None = None,
+        angles: tuple[float, float, float] | None = None, ground_snap: bool = False,
+        record_history: bool = True, sync_light_pitch: bool = False,
     ) -> SceneObject | None:
-        return self.scene_controller.move_object(
-            object_id,
-            origin=origin,
-            angles=angles,
-            ground_snap=ground_snap,
-            record_history=record_history,
+        return self._selection.move_object(
+            object_id, origin=origin, angles=angles, ground_snap=ground_snap,
+            record_history=record_history, sync_light_pitch=sync_light_pitch,
         )
 
-    def move_object_2d(
-        self,
-        object_id: str,
-        x: float,
-        y: float,
-        *,
-        record_history: bool = True,
-    ) -> SceneObject | None:
-        sc = self.scene_controller
-        cur = sc.vmf_backend.objects.get(object_id) if sc.vmf_backend is not None else None
-        if cur is None:
-            return None
-        return sc.move_object(
-            object_id,
-            origin=(x, y, cur.origin[2]),
-            ground_snap=True,
-            record_history=record_history,
-        )
+    def move_object_2d(self, object_id: str, x: float, y: float, *, record_history: bool = True) -> SceneObject | None:
+        return self._selection.move_object_2d(object_id, x, y, record_history=record_history)
 
-    def set_object_kv(self, object_id: str, values: dict[str, str]) -> SceneObject | None:
-        return self.scene_controller.set_object_kv(object_id, values)
+    def set_object_kv(
+        self, object_id: str, values: dict[str, str], *, record_history: bool = True,
+    ) -> SceneObject | None:
+        return self._selection.set_object_kv(object_id, values, record_history=record_history)
 
     def reset_object_kv(self, object_id: str, key: str) -> SceneObject | None:
-        return self.scene_controller.reset_object_kv(object_id, key)
+        return self._selection.reset_object_kv(object_id, key)
 
     def delete_object(self, object_id: str) -> bool:
-        return self.scene_controller.delete_object(object_id)
+        return self._selection.delete_object(object_id)
 
     def delete_objects(self, object_ids: Sequence[str] | None = None) -> VmfBatchResult:
-        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
-        return self.scene_controller.delete_objects(ids)
+        return self._selection.delete_objects(object_ids)
 
     def duplicate_objects(
-        self,
-        object_ids: Sequence[str] | None = None,
-        *,
-        offset_xy: tuple[float, float] = (64.0, 64.0),
-        ground_snap: bool = True,
+        self, object_ids: Sequence[str] | None = None, *, offset_xy: tuple[float, float] = (64.0, 64.0), ground_snap: bool = True,
     ) -> VmfBatchResult:
-        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
-        return self.scene_controller.duplicate_objects(ids, offset_xy=offset_xy, ground_snap=ground_snap)
+        return self._selection.duplicate_objects(object_ids, offset_xy=offset_xy, ground_snap=ground_snap)
 
-    def set_kv_batch(
-        self,
-        values: Mapping[str, str],
-        object_ids: Sequence[str] | None = None,
-    ) -> VmfBatchResult:
-        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
-        return self.scene_controller.set_kv_batch(ids, values)
+    def set_kv_batch(self, values: Mapping[str, str], object_ids: Sequence[str] | None = None) -> VmfBatchResult:
+        return self._selection.set_kv_batch(values, object_ids)
 
     def swap_model_batch(
-        self,
-        new_model: str,
-        object_ids: Sequence[str] | None = None,
-        *,
-        skin: int | None = None,
-        apply_foliage_flags: bool = False,
+        self, new_model: str, object_ids: Sequence[str] | None = None, *, skin: int | None = None, apply_foliage_flags: bool = False,
     ) -> VmfBatchResult:
-        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
-        return self.scene_controller.swap_model_batch(
-            ids,
-            new_model,
-            skin=skin,
-            apply_foliage_flags=apply_foliage_flags,
-        )
+        return self._selection.swap_model_batch(new_model, object_ids, skin=skin, apply_foliage_flags=apply_foliage_flags)
 
     def randomize_yaw_batch(
-        self,
-        object_ids: Sequence[str] | None = None,
-        *,
-        seed: int | None = None,
-        step_deg: float = 0.0,
+        self, object_ids: Sequence[str] | None = None, *, seed: int | None = None, step_deg: float = 0.0,
     ) -> VmfBatchResult:
-        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
-        return self.scene_controller.randomize_yaw_batch(ids, seed=seed, step_deg=step_deg)
+        return self._selection.randomize_yaw_batch(object_ids, seed=seed, step_deg=step_deg)
 
     def snap_to_ground_batch(
-        self,
-        object_ids: Sequence[str] | None = None,
-        *,
-        z_offset_hu: float = 0.0,
-        preserve_offset: bool = False,
+        self, object_ids: Sequence[str] | None = None, *, z_offset_hu: float = 0.0, preserve_offset: bool = False,
     ) -> VmfBatchResult:
-        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
-        return self.scene_controller.snap_to_ground_batch(
-            ids,
-            z_offset_hu=z_offset_hu,
-            preserve_offset=preserve_offset,
-        )
+        return self._selection.snap_to_ground_batch(object_ids, z_offset_hu=z_offset_hu, preserve_offset=preserve_offset)
 
     def align_to_surface_normal_batch(
-        self,
-        object_ids: Sequence[str] | None = None,
-        *,
-        snap_ground: bool = False,
+        self, object_ids: Sequence[str] | None = None, *, snap_ground: bool = False,
     ) -> VmfBatchResult:
-        ids = tuple(object_ids) if object_ids is not None else self.scene_controller.selected_object_ids
-        return self.scene_controller.align_to_surface_normal_batch(ids, snap_ground=snap_ground)
+        return self._selection.align_to_surface_normal_batch(object_ids, snap_ground=snap_ground)
 
     def restore_base_object(self, hammer_id: int) -> bool:
-        return self.scene_controller.restore_base_object(hammer_id)
+        return self._selection.restore_base_object(hammer_id)
 
     def add_entity(
         self,
@@ -497,24 +426,51 @@ class VmfEditingService:
         y: float,
         *,
         z: float | None = None,
+        yaw_deg: float = 0.0,
+        z_offset_hu: float = 0.0,
     ) -> SceneObject | None:
-        return self._empires.place_catalog_entry(entry, x, y, z=z)
+        return self._empires.place_catalog_entry(
+            entry, x, y, z=z, yaw_deg=yaw_deg, z_offset_hu=z_offset_hu
+        )
+
+    def place_catalog_spray_cluster(
+        self,
+        entry: PlaceableCatalogEntry,
+        x: float,
+        y: float,
+        *,
+        z: float | None = None,
+        radius_hu: float = 320.0,
+        count: int = 6,
+        z_offset_hu: float = 0.0,
+    ) -> tuple[SceneObject, ...]:
+        return self._empires.place_catalog_spray_cluster(
+            entry, x, y, z=z, radius_hu=radius_hu, count=count, z_offset_hu=z_offset_hu
+        )
 
     def add_overlay_route(
         self,
         points_xy: tuple[tuple[float, float], ...],
         *,
+        width_hu: float | None = None,
         add_decal: bool = True,
         paint_blend_alpha: bool = True,
+        overlay_material: str = "",
     ) -> VmfOverlayRoute | None:
         if len(points_xy) < 2 or not self._session.is_vmf_overlay_mode:
             return None
-        width_hu = self._vmf_io.resolve_overlay_route_width(self._session.project_controller.state)
+        eff_width = (
+            float(width_hu)
+            if width_hu is not None and float(width_hu) > 0.0
+            else self._vmf_io.resolve_overlay_route_width(self._session.project_controller.state)
+        )
         return self.scene_controller.add_vmf_overlay_route(
             points_xy,
-            width_hu=width_hu,
+            width_hu=eff_width,
             add_decal=add_decal,
             paint_blend_alpha=paint_blend_alpha,
+            overlay_material=overlay_material,
+            mirror_axis=self._empires.mirror_axis,
         )
 
     def apply_auto_slope_alpha(
@@ -645,57 +601,48 @@ class VmfEditingService:
         points_xy: tuple[tuple[float, float], ...] = (),
     ):
         return self.scene_controller.add_vmf_block_volume_box(
-            x0,
-            y0,
-            x1,
-            y1,
-            ref_z=ref_z,
-            full_height=full_height,
-            material=material,
-            height_hu=height_hu,
-            label=label,
-            zone_kind=zone_kind,
-            team=team,
-            damage=damage,
-            nav_tags=nav_tags,
-            points_xy=points_xy,
+            x0, y0, x1, y1,
+            ref_z=ref_z, full_height=full_height, material=material, height_hu=height_hu,
+            label=label, zone_kind=zone_kind, team=team, damage=damage, nav_tags=nav_tags,
+            points_xy=points_xy, mirror_axis=self._empires.mirror_axis,
         )
 
     def add_block_volume_polygon(
-        self,
-        points_xy: tuple[tuple[float, float], ...],
-        *,
-        ref_z: float | None = None,
-        full_height: bool = False,
-        material: str = "tools/toolsclip",
-        height_hu: float | None = None,
-        label: str | None = None,
-        zone_kind: str | None = None,
-        team: str = "ALL",
-        damage: int = 200,
-        nav_tags: str = "",
+        self, points_xy: tuple[tuple[float, float], ...], *, ref_z: float | None = None,
+        full_height: bool = False, material: str = "tools/toolsclip", height_hu: float | None = None,
+        label: str | None = None, zone_kind: str | None = None, team: str = "ALL", damage: int = 200, nav_tags: str = "",
     ):
         return self.scene_controller.add_vmf_block_volume_polygon(
             points_xy,
-            ref_z=ref_z,
-            full_height=full_height,
-            material=material,
-            height_hu=height_hu,
-            label=label,
-            zone_kind=zone_kind,
-            team=team,
-            damage=damage,
-            nav_tags=nav_tags,
+            ref_z=ref_z, full_height=full_height, material=material, height_hu=height_hu,
+            label=label, zone_kind=zone_kind, team=team, damage=damage, nav_tags=nav_tags,
+            mirror_axis=self._empires.mirror_axis,
         )
 
     def remove_block_volumes_at(
-        self,
-        x: float,
-        y: float,
-        *,
-        radius_hu: float = 0.0,
-        z: float | None = None,
+        self, x: float, y: float, *, radius_hu: float = 0.0, z: float | None = None,
     ) -> int:
+        axis = self._empires.mirror_axis
+        be = self.scene_controller.vmf_backend
+        if axis.enabled and be is not None:
+            from core.scene import mirror_point_and_yaw
+
+            mx, my, _ = mirror_point_and_yaw(x, y, 0.0, axis)
+            pad = max(0.0, float(radius_hu))
+            hit_ids = [
+                vol.volume_id
+                for vol in be.overlay.block_volumes()
+                if (vol.contains_xy(x, y, margin_hu=pad) or vol.contains_xy(mx, my, margin_hu=pad))
+                and (z is None or vol.bounds_min[2] - 64.0 <= z <= vol.bounds_max[2] + 64.0)
+            ]
+            if not hit_ids:
+                return 0
+            nxt = be.overlay.without_block_volumes(hit_ids)
+            if nxt == be.overlay:
+                return 0
+            be.apply_overlay(nxt, record_history=True)
+            self.scene_controller.notify_vmf_overlay_mutated()
+            return len(hit_ids)
         return self.scene_controller.remove_vmf_block_volumes_at(x, y, radius_hu=radius_hu, z=z)
 
     def clear_block_volumes(self) -> int:
@@ -703,137 +650,64 @@ class VmfEditingService:
 
     # ------------------------------------------------------------------ VMF 3c: Zone & Route Post-Editing
 
-    def update_block_volume(self, volume_id: str, **kwargs):
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        prev = be.overlay
-        vol = update_block_volume(be, volume_id, **kwargs)
-        if vol is not None and be.overlay != prev:
-            self.scene_controller.notify_vmf_overlay_mutated()
-        return vol
+    def update_block_volume(self, volume_id: str, *, record_history: bool = True, **kwargs):
+        return self._selection.update_block_volume(volume_id, record_history=record_history, **kwargs)
 
     def move_block_volume_vertex(
         self, volume_id: str, vertex_index: int, x: float, y: float, *, record_history: bool = True
     ):
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        vol = move_block_volume_vertex(be, volume_id, vertex_index, x, y, record_history=record_history)
-        if vol is not None:
-            self.scene_controller.notify_vmf_overlay_mutated()
-        return vol
+        return self._selection.move_block_volume_vertex(
+            volume_id, vertex_index, x, y, record_history=record_history
+        )
 
     def insert_block_volume_vertex(self, volume_id: str, after_edge_index: int, x: float, y: float):
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        vol = insert_block_volume_vertex(be, volume_id, after_edge_index, x, y, record_history=True)
-        if vol is not None:
-            self.scene_controller.notify_vmf_overlay_mutated()
-        return vol
+        return self._selection.insert_block_volume_vertex(volume_id, after_edge_index, x, y)
 
     def delete_block_volume_vertex(self, volume_id: str, vertex_index: int):
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        vol = delete_block_volume_vertex(be, volume_id, vertex_index, record_history=True)
-        if vol is not None:
-            self.scene_controller.notify_vmf_overlay_mutated()
-        return vol
+        return self._selection.delete_block_volume_vertex(volume_id, vertex_index)
 
     def delete_block_volume(self, volume_id: str) -> bool:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return False
-        if delete_block_volume(be, volume_id, record_history=True):
-            self.scene_controller.notify_vmf_overlay_mutated()
-            return True
-        return False
+        return self._selection.delete_block_volume(volume_id)
 
-    def update_overlay_route(self, route_id: str, **kwargs) -> VmfOverlayRoute | None:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        prev = be.overlay
-        rt = update_overlay_route(be, route_id, **kwargs)
-        if rt is not None and be.overlay != prev:
-            self.scene_controller.notify_vmf_overlay_mutated()
-        return rt
+    def update_overlay_route(
+        self, route_id: str, *, record_history: bool = True, **kwargs
+    ) -> VmfOverlayRoute | None:
+        return self._selection.update_overlay_route(route_id, record_history=record_history, **kwargs)
 
     def move_overlay_route_waypoint(
         self, route_id: str, waypoint_index: int, x: float, y: float, *, record_history: bool = True
     ) -> VmfOverlayRoute | None:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        rt = move_overlay_route_waypoint(be, route_id, waypoint_index, x, y, record_history=record_history)
-        if rt is not None:
-            self.scene_controller.notify_vmf_overlay_mutated()
-        return rt
+        return self._selection.move_overlay_route_waypoint(
+            route_id, waypoint_index, x, y, record_history=record_history
+        )
 
     def insert_overlay_route_waypoint(
         self, route_id: str, after_segment_index: int, x: float, y: float
     ) -> VmfOverlayRoute | None:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        rt = insert_overlay_route_waypoint(be, route_id, after_segment_index, x, y, record_history=True)
-        if rt is not None:
-            self.scene_controller.notify_vmf_overlay_mutated()
-        return rt
+        return self._selection.insert_overlay_route_waypoint(route_id, after_segment_index, x, y)
 
     def delete_overlay_route_waypoint(self, route_id: str, waypoint_index: int) -> VmfOverlayRoute | None:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        rt = delete_overlay_route_waypoint(be, route_id, waypoint_index, record_history=True)
-        if rt is not None:
-            self.scene_controller.notify_vmf_overlay_mutated()
-        return rt
+        return self._selection.delete_overlay_route_waypoint(route_id, waypoint_index)
 
     def delete_overlay_route(self, route_id: str) -> bool:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return False
-        if delete_overlay_route(be, route_id, record_history=True):
-            self.scene_controller.notify_vmf_overlay_mutated()
-            return True
-        return False
+        return self._selection.delete_overlay_route(route_id)
 
-    def place_commander(
-        self,
-        faction: str,
-        x: float,
-        y: float,
-        *,
-        z: float | None = None,
-    ) -> SceneObject | None:
-        return self.scene_controller.place_vmf_commander(faction, x, y, z=z)
+    def place_commander(self, faction: str, x: float, y: float, *, z: float | None = None) -> SceneObject | None:
+        return self.scene_controller.place_vmf_commander(faction, x, y, z=z, mirror_axis=self._empires.mirror_axis)
 
-    def add_resource_node(
-        self,
-        x: float,
-        y: float,
-        *,
-        z: float | None = None,
-    ) -> tuple[SceneObject, SceneObject] | None:
-        return self.scene_controller.add_vmf_resource_node(x, y, z=z)
+    def add_resource_node(self, x: float, y: float, *, z: float | None = None) -> tuple[SceneObject, SceneObject] | None:
+        return self.scene_controller.add_vmf_resource_node(x, y, z=z, mirror_axis=self._empires.mirror_axis)
 
     def create_procedural_zone(
-        self,
-        polygon: tuple[tuple[float, float], ...],
-        *,
-        preset_id: str,
-        seed: int,
+        self, polygon: tuple[tuple[float, float], ...], *, preset_id: str, seed: int,
     ) -> tuple[ProceduralZone, tuple[SceneObject, ...]] | None:
         sc = self.scene_controller
-        if sc.vmf_backend is None or len(polygon) < 3:
+        be = sc.vmf_backend
+        if be is None or len(polygon) < 3:
             return None
         preset = ZONE_RULE_PRESETS.get(preset_id, ZONE_RULE_PRESETS["temperate_forest"])
-        zid = sc.vmf_backend.overlay.next_zone_id()
         zone = ProceduralZone(
-            zone_id=zid,
+            zone_id=be.overlay.next_zone_id(),
             polygon=polygon,
             rule_preset=preset.preset_id,
             seed=int(seed),
@@ -841,6 +715,16 @@ class VmfEditingService:
             min_spacing_hu=float(preset.default_spacing_hu),
             max_slope_deg=float(preset.default_max_slope_deg),
         )
+        axis = self._empires.mirror_axis
+        if axis.enabled:
+            from core.scene.vmf_symmetry import append_mirrored_procedural_zone_to_doc
+
+            doc = be.overlay.with_procedural_zone(zone)
+            doc, _partner = append_mirrored_procedural_zone_to_doc(doc, zone, axis)
+            be.apply_overlay(doc, record_history=True)
+            sc.notify_vmf_overlay_mutated()
+            objs = tuple(o for o in be.objects.active_objects() if o.origin_layer == "procedural_zone")
+            return zone, objs
         objs = sc.upsert_procedural_zone(zone)
         return zone, objs
 
@@ -864,11 +748,16 @@ class VmfEditingService:
         )
         return self.create_procedural_zone(polygon, preset_id=preset_id, seed=seed)
 
-    def upsert_procedural_zone(self, zone: ProceduralZone) -> tuple[SceneObject, ...]:
-        return self.scene_controller.upsert_procedural_zone(zone)
+    def upsert_procedural_zone(
+        self,
+        zone: ProceduralZone,
+        *,
+        record_history: bool = True,
+    ) -> tuple[SceneObject, ...]:
+        return self.scene_controller.upsert_procedural_zone(zone, record_history=record_history)
 
     def delete_procedural_zone(self, zone_id: str) -> bool:
-        return self.scene_controller.delete_procedural_zone(zone_id)
+        return self._selection.delete_ref(VmfSelectionRef("procedural_zone", str(zone_id)))
 
     def set_enabled_inspection_layers(self, categories: frozenset[str]) -> None:
         self.scene_controller.set_enabled_inspection_layers(categories)
@@ -881,8 +770,13 @@ class VmfEditingService:
             return None
         return resolve_vmf_atmosphere(be)
 
-    def set_world_overrides(self, overrides: VmfWorldOverrides | None) -> bool:
-        return self.scene_controller.set_world_overrides(overrides)
+    def set_world_overrides(
+        self,
+        overrides: VmfWorldOverrides | None,
+        *,
+        record_history: bool = True,
+    ) -> bool:
+        return self.scene_controller.set_world_overrides(overrides, record_history=record_history)
 
     def fix_farz(self) -> VmfWorldOverrides | None:
         be = self.scene_controller.vmf_backend
@@ -951,6 +845,75 @@ class VmfEditingService:
             compile_input_vmf_path=compile_input_vmf_path,
             explicit_path=explicit_path,
         )
+
+    # ------------------------------------------------------------------ Region-Compile Cordon Box
+
+    def set_cordon(self, cordon: VmfCordonBox | None, *, record_history: bool = True) -> bool:
+        """Persist or live-preview the Region-Compile Cordon Box in the VMF overlay."""
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return False
+        had_preview = be.history.has_active_preview
+        nxt = be.overlay.with_cordon(cordon)
+        if nxt == be.overlay and not (record_history and had_preview):
+            return False
+        be.apply_overlay(nxt, record_history=bool(record_history), preview_key="cordon_box")
+        self.scene_controller.notify_vmf_overlay_mutated()
+        return True
+
+    def toggle_cordon(self, enabled: bool) -> VmfCordonBox | None:
+        """Toggle Cordon Box visibility/use, initializing a centered default box on first enable."""
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        cur = be.overlay.cordon
+        if cur is None:
+            if not enabled:
+                return None
+            nxt_box = default_cordon_for_bounds(be.surface.bounds, enabled=True)
+        else:
+            nxt_box = VmfCordonBox(
+                enabled=bool(enabled),
+                min_xyz=cur.min_xyz,
+                max_xyz=cur.max_xyz,
+                skybox_thickness_hu=cur.skybox_thickness_hu,
+            )
+        self.set_cordon(nxt_box, record_history=True)
+        return nxt_box
+
+    def fit_cordon_to_selection(self) -> VmfCordonBox | None:
+        """Fit the Cordon Box tightly around the currently selected VMF entity/entities (or default)."""
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        pts = [obj.origin for obj in self.scene_controller.selected_objects]
+        if not pts:
+            summary = self.selection.active_selection_summary()
+            if summary is not None:
+                pts = [summary[1]]
+        box = fit_cordon_around_points(pts, be.surface.bounds, enabled=True)
+        if box is None:
+            return None
+        self.set_cordon(box, record_history=True)
+        return box
+
+    def fit_cordon_to_point(self, point_xyz: tuple[float, float, float]) -> VmfCordonBox | None:
+        """Center the Cordon Box around *point_xyz* (e.g. current 3D/2D camera target)."""
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        box = fit_cordon_around_point(point_xyz, be.surface.bounds, enabled=True)
+        self.set_cordon(box, record_history=True)
+        return box
+
+    def reset_cordon(self) -> VmfCordonBox | None:
+        """Reset the Cordon Box to a centered default region of the active VMF scene."""
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return None
+        box = default_cordon_for_bounds(be.surface.bounds, enabled=True)
+        self.set_cordon(box, record_history=True)
+        return box
 
 
 __all__ = ["VmfEditingService"]

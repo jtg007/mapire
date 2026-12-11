@@ -425,24 +425,24 @@ def build_viewport_2d_header_overflow(
     fix_symmetry_button: QWidget,
     snap_button: QWidget,
     show_fix_symmetry: Callable[[], bool],
+    z_cutaway_button: QWidget | None = None,
 ) -> ViewportHeaderOverflowController:
     """Wire responsive overflow onto the 2D ``MapEditor`` header bar."""
 
-    entries = (
+    entries_list: list[HeaderOverflowEntry] = [
         HeaderOverflowEntry(snap_button, priority=40),
         HeaderOverflowEntry(fix_symmetry_button, priority=35, should_show=show_fix_symmetry),
         HeaderOverflowEntry(symmetry_button, priority=30),
-    )
+    ]
+    container_widgets: list[QWidget] = [overlays_button, symmetry_button, fix_symmetry_button, snap_button]
+    if z_cutaway_button is not None:
+        entries_list.append(HeaderOverflowEntry(z_cutaway_button, priority=25))
+        container_widgets.insert(0, z_cutaway_button)
     return ViewportHeaderOverflowController(
         header_bar,
-        entries,
+        tuple(entries_list),
         divider_groups=((sym_divider, (symmetry_button, fix_symmetry_button, snap_button)),),
-        container_groups=(
-            (
-                layers_bar,
-                (overlays_button, symmetry_button, fix_symmetry_button, snap_button),
-            ),
-        ),
+        container_groups=((layers_bar, tuple(container_widgets)),),
         overflow_parent=layers_bar,
     )
 
@@ -467,17 +467,38 @@ def build_viewport_3d_header_overflow(
             act.setChecked(btn.isChecked())
             act.triggered.connect(btn.click)
 
-    entries = (
+    entries_list: list[HeaderOverflowEntry] = [
         HeaderOverflowEntry(vehicle_button, priority=lambda: 15 if is_drive_mode() else 50),
         HeaderOverflowEntry(viewport.snap_button, priority=40),
         HeaderOverflowEntry(viewport.fix_symmetry_button, priority=35, should_show=show_fix_symmetry),
         HeaderOverflowEntry(viewport.symmetry_button, priority=30),
-        HeaderOverflowEntry(viewport.in_game_button, priority=20),
-        HeaderOverflowEntry(playtest_segment, priority=10, populate_menu=_populate_playtest_modes),
+    ]
+    z_cut_btn = getattr(viewport, "z_cutaway_button", None)
+    if z_cut_btn is not None:
+        entries_list.append(HeaderOverflowEntry(z_cut_btn, priority=25))
+    entries_list.extend(
+        (
+            HeaderOverflowEntry(viewport.in_game_button, priority=20),
+            HeaderOverflowEntry(playtest_segment, priority=10, populate_menu=_populate_playtest_modes),
+        )
+    )
+    controls_widgets: list[QWidget] = [
+        viewport.in_game_button,
+        viewport.z_scale_warn_pill,
+    ]
+    if z_cut_btn is not None:
+        controls_widgets.append(z_cut_btn)
+    controls_widgets.extend(
+        (
+            viewport.overlays_button,
+            viewport.symmetry_button,
+            viewport.fix_symmetry_button,
+            viewport.snap_button,
+        )
     )
     return ViewportHeaderOverflowController(
         viewport.header_bar,
-        entries,
+        tuple(entries_list),
         divider_groups=(
             (viewport._playtest_divider, (playtest_segment, vehicle_button)),
             (viewport._in_game_divider, (viewport.in_game_button,)),
@@ -485,17 +506,7 @@ def build_viewport_3d_header_overflow(
         ),
         container_groups=(
             (playtest_bar, (playtest_segment, vehicle_button)),
-            (
-                viewport.controls_bar,
-                (
-                    viewport.in_game_button,
-                    viewport.z_scale_warn_pill,
-                    viewport.overlays_button,
-                    viewport.symmetry_button,
-                    viewport.fix_symmetry_button,
-                    viewport.snap_button,
-                ),
-            ),
+            (viewport.controls_bar, tuple(controls_widgets)),
         ),
         overflow_parent=viewport.controls_bar,
     )

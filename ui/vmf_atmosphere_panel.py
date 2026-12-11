@@ -51,9 +51,9 @@ def _style_swatch(btn: QPushButton, color: QColor) -> None:
 
 
 class VmfAtmospherePanel(QWidget):
-    """Compact non-destructive atmosphere/skybox/fog/tonemap editor for VMF mode."""
+    """Compact non-destructive atmosphere/skybox/fog/tonemap editor for VMF mode (zero-Apply)."""
 
-    world_overrides_applied = Signal(object)  # VmfWorldOverrides
+    world_overrides_changed = Signal(object, bool)  # (VmfWorldOverrides, record_history)
     fix_farz_requested = Signal()
     sync_sky_camera_fog_requested = Signal()
     reset_atmosphere_requested = Signal()
@@ -62,6 +62,7 @@ class VmfAtmospherePanel(QWidget):
         super().__init__(parent)
         self._resolved: ResolvedVmfAtmosphere | None = None
         self._updating = False
+        self._live_dirty = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -257,21 +258,86 @@ class VmfAtmospherePanel(QWidget):
         fix_row.addWidget(self.sync_sky_cam_btn, 1)
         root.addLayout(fix_row)
 
-        # Apply / Reset buttons
+        # Reset button (zero Apply button: every edit previews live and commits 1 Undo on finish)
         act_row = QHBoxLayout()
         act_row.setContentsMargins(0, 0, 0, 0)
         act_row.setSpacing(6)
-        self.apply_btn = QPushButton("Apply Live", self)
-        self.apply_btn.setToolTip("Apply atmosphere overrides non-destructively (live 3D viewport update + 1 Undo).")
-        self.apply_btn.clicked.connect(self._emit_apply)
         self.reset_btn = QPushButton("Reset Atmosphere", self)
         self.reset_btn.setToolTip("Revert world_overrides back to untouched base VMF atmosphere.")
         self.reset_btn.clicked.connect(self.reset_atmosphere_requested.emit)
-        act_row.addWidget(self.apply_btn, 1)
-        act_row.addWidget(self.reset_btn)
+        act_row.addWidget(self.reset_btn, 1)
         root.addLayout(act_row)
 
+        self._connect_live_signals()
         self.set_atmosphere(None)
+
+    def _connect_live_signals(self) -> None:
+        self.skyname_combo.activated.connect(lambda _idx: self._emit_change(record_history=True))
+        if self.skyname_combo.lineEdit() is not None:
+            self.skyname_combo.lineEdit().editingFinished.connect(
+                lambda: self._emit_change(record_history=True)
+            )
+        for spin in (
+            self.sun_pitch_spin,
+            self.sun_yaw_spin,
+            self.fog_start_spin,
+            self.fog_end_spin,
+            self.fog_density_spin,
+            self.farz_spin,
+            self.tm_min_spin,
+            self.tm_max_spin,
+            self.tm_bloom_spin,
+        ):
+            spin.valueChanged.connect(self._on_spin_live_changed)
+            spin.editingFinished.connect(self._on_spin_editing_finished)
+        for cb in (self.env_sun_cb, self.fog_enable_cb, self.fog_master_cb, self.sky_cam_sync_cb):
+            cb.toggled.connect(lambda _checked: self._emit_change(record_history=True))
+        for edit, swatch, fallback in (
+            (self.sun_light_edit, self.sun_light_swatch, (255, 222, 170)),
+            (self.ambient_edit, self.ambient_swatch, (142, 174, 210)),
+            (self.env_sun_color_edit, self.env_sun_swatch, (244, 214, 166)),
+            (self.fog_color_edit, self.fog_swatch, (174, 202, 230)),
+        ):
+            edit.textEdited.connect(
+                lambda text, e=edit, sw=swatch, fb=fallback: self._on_color_text_edited(text, sw, fb)
+            )
+            edit.editingFinished.connect(
+                lambda e=edit, sw=swatch, fb=fallback: self._on_color_editing_finished(e, sw, fb)
+            )
+
+    def _on_spin_live_changed(self, _value: object) -> None:
+        if self._updating or self._resolved is None:
+            return
+        self._live_dirty = True
+        self._emit_change(record_history=False)
+
+    def _on_spin_editing_finished(self) -> None:
+        if self._updating or self._resolved is None or not self._live_dirty:
+            return
+        self._live_dirty = False
+        self._emit_change(record_history=True)
+
+    def _on_color_text_edited(
+        self, text: str, swatch: QPushButton, fallback: tuple[int, int, int]
+    ) -> None:
+        if self._updating or self._resolved is None:
+            return
+        if parse_source_color_quad(text) is not None:
+            _style_swatch(swatch, _color_from_source(text, fallback))
+            self._live_dirty = True
+            self._emit_change(record_history=False)
+
+    def _on_color_editing_finished(
+        self, edit: QLineEdit, swatch: QPushButton, fallback: tuple[int, int, int]
+    ) -> None:
+        if self._updating or self._resolved is None:
+            return
+        _style_swatch(swatch, _color_from_source(edit.text(), fallback))
+        if self._live_dirty:
+            self._live_dirty = False
+            self._emit_change(record_history=True)
+        else:
+            self._emit_change(record_history=True)
 
     def _pick_color(self, edit: QLineEdit, swatch: QPushButton, *, keep_fourth: bool) -> None:
         initial = _color_from_source(edit.text(), (220, 220, 220))
@@ -286,10 +352,12 @@ class VmfAtmospherePanel(QWidget):
         else:
             edit.setText(rgb_str)
         _style_swatch(swatch, chosen)
-        self._emit_apply()
+        self._live_dirty = False
+        self._emit_change(record_history=True)
 
     def set_atmosphere(self, resolved: ResolvedVmfAtmosphere | None) -> None:
         self._resolved = resolved
+        self._live_dirty = False
         enabled = resolved is not None
         for w in (
             self.skyname_combo,
@@ -316,7 +384,6 @@ class VmfAtmospherePanel(QWidget):
             self.tm_bloom_spin,
             self.fix_farz_btn,
             self.sync_sky_cam_btn,
-            self.apply_btn,
         ):
             w.setEnabled(enabled)
         self.reset_btn.setEnabled(bool(resolved is not None and resolved.has_overrides))
@@ -400,7 +467,7 @@ class VmfAtmospherePanel(QWidget):
             tonemap_bloom_scale=float(self.tm_bloom_spin.value()),
         )
 
-    def _emit_apply(self) -> None:
+    def _emit_change(self, *, record_history: bool) -> None:
         if self._updating or self._resolved is None:
             return
         try:
@@ -408,7 +475,7 @@ class VmfAtmospherePanel(QWidget):
         except ValueError as exc:
             self.status_label.setText(f"⚠ {exc}")
             return
-        self.world_overrides_applied.emit(ov)
+        self.world_overrides_changed.emit(ov, bool(record_history))
 
 
 __all__ = ["VmfAtmospherePanel"]

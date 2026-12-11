@@ -7,14 +7,17 @@ its 1,000-line ratchet while routing async minimap/config disk I/O through a can
 
 from __future__ import annotations
 
+from dataclasses import replace
 from threading import Event
 from typing import TYPE_CHECKING, Callable
 
 from PySide6.QtCore import QObject, Qt, QThread, Slot
 from PySide6.QtWidgets import QApplication, QMainWindow, QMessageBox
 
+from core import SymmetryMode
 from core.scene import (
     EntityOutputEntry,
+    VmfBalanceAuditReport,
     VmfEmpiresOverviewSpec,
     VmfEmpiresParams,
     VmfIoGraph,
@@ -28,10 +31,6 @@ from .vmf_io_worker import (
     VmfIoWorkerOutcome,
     VmfSceneIoWorker,
     cancel_vmf_io_worker,
-    drain_vmf_io_thread,
-    finalize_vmf_io_thread,
-    start_vmf_io_thread,
-    stop_vmf_io_thread,
 )
 from .vmf_topdown_renderer import capture_vmf_topdown_rgb
 from .workspace_coordinator import WorkspaceCoordinator
@@ -73,7 +72,34 @@ class VmfEmpiresPresenter(QObject):
         self._thread: QThread | None = None
         self._worker: VmfSceneIoWorker | None = None
         self._cancel_event: Event | None = None
+        self._retired_threads: list[tuple[QThread, VmfSceneIoWorker | None]] = []
+        self._live_threads: list[tuple[QThread, VmfSceneIoWorker, Event]] = []
         self._last_broken_io_count: int = 0
+        self._last_io_overlay_key: tuple[object, ...] | None = None
+        self._last_io_graph: VmfIoGraph | None = None
+        self._last_balance_key: tuple[int, int] | None = None
+        self._last_balance_report: VmfBalanceAuditReport | None = None
+        self._last_synced_backend_id: int = 0
+
+        live_ref = self._live_threads
+
+        def _drain_live_threads_on_destroy(*_args: object) -> None:
+            for th, wk, ev in list(live_ref):
+                try:
+                    ev.set()
+                    wk.cancel()
+                except Exception:
+                    pass
+                try:
+                    if th.isRunning():
+                        th.quit()
+                        th.wait()
+                    th.deleteLater()
+                except RuntimeError:
+                    pass
+            live_ref.clear()
+
+        self.destroyed.connect(_drain_live_threads_on_destroy, Qt.ConnectionType.DirectConnection)
 
     @property
     def _empires(self):
@@ -87,24 +113,49 @@ class VmfEmpiresPresenter(QObject):
         self._job_id += 1
         if self._cancel_event is not None:
             self._cancel_event.set()
-        cancel_vmf_io_worker(self._worker)
+        if self._worker is not None:
+            self._worker.cancel()
 
     def wait_for_bg(self) -> None:
-        drain_vmf_io_thread(lambda: self._thread, on_idle=self._on_bg_finished)
+        while self._thread is not None or self._retired_threads:
+            if self._thread is not None and isinstance(self._thread, QThread):
+                self._thread.wait()
+            elif self._retired_threads:
+                th, _wk = self._retired_threads[0]
+                if isinstance(th, QThread) and th.isRunning():
+                    th.wait()
+                if self._retired_threads and self._retired_threads[0][0] is th and not th.isRunning():
+                    self._retired_threads.pop(0)
+                    th.deleteLater()
+            QApplication.processEvents()
 
     def shutdown(self) -> None:
+        self.on_io_pick_toggled(False)
         self.cancel_active_bg()
-        thread = self._thread
-        worker = self._worker
+        for th, wk, ev in list(self._live_threads):
+            try:
+                ev.set()
+                wk.cancel()
+            except Exception:
+                pass
+            try:
+                if isinstance(th, QThread) and th.isRunning():
+                    th.quit()
+                    th.wait()
+                if isinstance(th, QThread):
+                    th.deleteLater()
+            except RuntimeError:
+                pass
+        self._live_threads.clear()
+        self._retired_threads.clear()
         self._thread = None
         self._worker = None
         self._cancel_event = None
-        stop_vmf_io_thread(thread, worker, disconnect_finished=True)
 
     def connect_signals(self) -> None:
         ep = self._inspector.empires_panel
-        ep.empires_params_applied.connect(self.on_params_applied)
-        ep.empires_overview_applied.connect(self.on_overview_applied)
+        ep.empires_params_changed.connect(self.on_params_changed)
+        ep.empires_overview_changed.connect(self.on_overview_changed)
         ep.auto_fit_overview_requested.connect(self.on_auto_fit_overview)
         ep.export_minimap_config_requested.connect(self.on_export_minimap_and_config)
         ep.balance_audit_requested.connect(self.on_run_balance_audit)
@@ -122,13 +173,23 @@ class VmfEmpiresPresenter(QObject):
         io.output_removed.connect(self.on_output_removed)
         io.output_restored.connect(self.on_output_restored)
         io.focus_object_requested.connect(self._focus_object)
-        self._map_editor.tool_options_bar.vmf_base_building_requested.connect(self.on_quick_place_catalog_entry)
+        io.target_pick_toggled.connect(self.on_io_pick_toggled)
+        self._map_editor.vmf_io_target_picked.connect(self.on_io_target_picked)
+        self._map_editor.vmf_io_pick_cancelled.connect(self._on_io_pick_cancelled)
+        self._map_editor.vmf_base_requested.connect(self.on_base_2d)
+        self._map_editor.vmf_resource_requested.connect(self.on_resource_2d)
+        self._map_editor.vmf_mirror_requested.connect(self.on_mirror_selected)
         tool_rail = getattr(self._window, "tool_rail", None)
         if tool_rail is not None and hasattr(tool_rail, "vmf_building_requested"):
             tool_rail.vmf_building_requested.connect(self.on_quick_place_catalog_entry)
 
     def connect_viewport_3d(self, vp: TerrainViewport3D) -> None:
-        vp.tool_options_bar.vmf_base_building_requested.connect(self.on_quick_place_catalog_entry)
+        vp.vmf_base_requested.connect(self.on_base_3d)
+        vp.vmf_resource_requested.connect(self.on_resource_3d)
+        vp.selection_3d.vmf_mirror_requested.connect(self.on_mirror_selected)
+        vp.vmf_io_target_picked.connect(self.on_io_target_picked)
+        vp.vmf_io_pick_cancelled.connect(self._on_io_pick_cancelled)
+        vp.set_vmf_io_pick_mode(self._empires.io_pick_active)
 
     def on_quick_place_catalog_entry(self, entry_id: str) -> None:
         if not self._inspector.catalog_entries:
@@ -136,9 +197,11 @@ class VmfEmpiresPresenter(QObject):
         entry = self._inspector.select_catalog_entry_by_id(entry_id)
         if entry is None:
             return
+        self._map_editor.tool_options_bar.vmf_options_strip.select_catalog_entry(entry)
         self._map_editor.set_tool(EditorTool.PROP)
         vp3d = self._get_viewport_3d()
         if vp3d is not None:
+            vp3d.tool_options_bar.vmf_options_strip.select_catalog_entry(entry)
             vp3d.set_tool(EditorTool.PROP, emit=False)
         tool_rail = getattr(self._window, "tool_rail", None)
         if tool_rail is not None and hasattr(tool_rail, "set_active_vmf_building"):
@@ -154,8 +217,19 @@ class VmfEmpiresPresenter(QObject):
         tool_rail = getattr(self._window, "tool_rail", None)
         if tool_rail is not None and hasattr(tool_rail, "set_vmf_mode"):
             tool_rail.set_vmf_mode(be is not None)
-        if be is None:
+        be_id = id(be) if be is not None else 0
+        if be_id != self._last_synced_backend_id:
+            self._last_synced_backend_id = be_id
             self._last_broken_io_count = 0
+            self._last_io_overlay_key = None
+            self._last_io_graph = None
+            self._last_balance_key = None
+            self._last_balance_report = None
+            if self._empires.io_pick_active:
+                self.on_io_pick_toggled(False)
+            if be is not None and refresh_panel:
+                self._inspector.empires_panel.set_balance_report(None)
+        if be is None:
             self._map_editor.set_vmf_io_overlay(None, None)
             vp3d = self._get_viewport_3d()
             if vp3d is not None:
@@ -168,20 +242,48 @@ class VmfEmpiresPresenter(QObject):
             return
 
         emp = self._empires
-        graph = emp.build_io_graph()
+        sc = self._workspace.scene_controller
         axis = emp.mirror_axis
-
-        self._map_editor.set_vmf_io_overlay(graph, axis)
-        self._map_editor.tool_options_bar.vmf_base_options.refresh_backend(be)
+        dom = getattr(be, "overlay_domain_revisions", None)
+        io_rev = int(dom.io_topology) if dom is not None else int(be.objects.overlay_revision)
         vp3d = self._get_viewport_3d()
-        if vp3d is not None:
-            vp3d.set_vmf_io_overlay(graph, axis, be.surface.bounds)
-            vp3d.tool_options_bar.vmf_base_options.refresh_backend(be)
+        io_key = (
+            id(be),
+            io_rev,
+            int(be.objects.overlay_revision),
+            emp.io_overlay_scope,
+            sc.selected_object_ids,
+            axis,
+            id(vp3d) if vp3d is not None else 0,
+        )
+        if self._last_io_overlay_key != io_key or self._last_io_graph is None:
+            graph = emp.build_io_graph()
+            self._last_io_graph = graph
+            self._last_io_overlay_key = io_key
+            self._map_editor.set_vmf_io_overlay(graph, axis)
+            self._map_editor.tool_options_bar.vmf_base_options.refresh_backend(be)
+            if vp3d is not None:
+                vp3d.set_vmf_io_overlay(graph, axis, be.surface.bounds)
+                vp3d.tool_options_bar.vmf_base_options.refresh_backend(be)
+        else:
+            graph = self._last_io_graph
 
         if refresh_panel:
             self._inspector.empires_panel.set_map_setup(emp.read_map_setup())
             self._inspector.empires_panel.set_mirror_axis(axis)
-            self._inspector.empires_panel.set_balance_report(emp.audit_spawns_and_balance())
+            bal_key = (id(be), int(be.objects.overlay_revision))
+            if self._last_balance_key != bal_key:
+                shared = self._workspace.vmf_editing.workflow.cached_balance_report_for(
+                    bal_key[0], bal_key[1]
+                )
+                if shared is not None:
+                    self._last_balance_key = bal_key
+                    self._last_balance_report = shared
+                    self._inspector.empires_panel.set_balance_report(shared)
+                elif self._last_balance_key is not None and self._last_balance_key[0] != bal_key[0]:
+                    self._last_balance_key = None
+                    self._last_balance_report = None
+                    self._inspector.empires_panel.set_balance_report(None)
             sel = self._workspace.scene_controller.selected_object
             outgoing = emp.resolve_connections(sel.object_id, include_removed=True) if sel is not None else ()
             incoming = emp.resolve_incoming(sel.object_id) if sel is not None else ()
@@ -196,24 +298,26 @@ class VmfEmpiresPresenter(QObject):
 
     # ------------------------------------------------------------------ 4a: Map Setup & Async Minimap Export
 
-    def on_params_applied(self, params: object) -> None:
+    def on_params_changed(self, params: object, record_history: bool = True) -> None:
         if not isinstance(params, VmfEmpiresParams):
             return
-        if self._empires.apply_empires_params(params):
-            self._sync_views(True)
-            self._window.statusBar().showMessage(
-                f"Updated emp_info_params (Tickets BE={params.be_tickets}/NF={params.nf_tickets}, "
-                f"Res BE={params.be_resources}/NF={params.nf_resources} · Ctrl+Z to undo)"
-            )
+        if self._empires.apply_empires_params(params, record_history=bool(record_history)):
+            self._sync_views(bool(record_history))
+            if record_history:
+                self._window.statusBar().showMessage(
+                    f"Updated emp_info_params (Tickets BE={params.be_tickets}/NF={params.nf_tickets}, "
+                    f"Res BE={params.be_resources}/NF={params.nf_resources} · Ctrl+Z to undo)"
+                )
 
-    def on_overview_applied(self, overview: object) -> None:
+    def on_overview_changed(self, overview: object, record_history: bool = True) -> None:
         if not isinstance(overview, VmfEmpiresOverviewSpec):
             return
-        if self._empires.apply_empires_overview(overview):
-            self._sync_views(True)
-            self._window.statusBar().showMessage(
-                f"Updated emp_info_map_overview (scale={overview.scale:g} · Ctrl+Z to undo)"
-            )
+        if self._empires.apply_empires_overview(overview, record_history=bool(record_history)):
+            self._sync_views(bool(record_history))
+            if record_history:
+                self._window.statusBar().showMessage(
+                    f"Updated emp_info_map_overview (scale={overview.scale:g} · Ctrl+Z to undo)"
+                )
 
     def on_auto_fit_overview(self) -> None:
         ov = self._empires.auto_fit_overview()
@@ -228,13 +332,19 @@ class VmfEmpiresPresenter(QObject):
         if self._is_closing() or not self._workspace.session.is_vmf_overlay_mode:
             return False
         if self._thread is not None:
-            prev = self._thread
+            prev_thread = self._thread
             prev_worker = self._worker
-            self.cancel_active_bg()
+            if self._cancel_event is not None:
+                self._cancel_event.set()
+            if prev_worker is not None:
+                prev_worker.cancel()
+            if prev_thread.isRunning():
+                self._retired_threads.append((prev_thread, prev_worker))
+            else:
+                prev_thread.deleteLater()
             self._thread = None
             self._worker = None
             self._cancel_event = None
-            stop_vmf_io_thread(prev, prev_worker, disconnect_finished=True)
 
         self._job_id += 1
         topdown_rgb = capture_vmf_topdown_rgb(
@@ -250,17 +360,23 @@ class VmfEmpiresPresenter(QObject):
             topdown_rgb=topdown_rgb,
             cancel_event=Event(),
         )
+        worker = VmfSceneIoWorker(snap)
+        thread = QThread()
+        worker.moveToThread(thread)
+        worker.succeeded.connect(self._on_bg_succeeded, Qt.ConnectionType.QueuedConnection)
+        worker.failed.connect(self._on_bg_failed, Qt.ConnectionType.QueuedConnection)
+        worker.finished.connect(worker.deleteLater, Qt.ConnectionType.DirectConnection)
+        worker.finished.connect(thread.quit, Qt.ConnectionType.DirectConnection)
+        thread.finished.connect(self._on_bg_finished, Qt.ConnectionType.QueuedConnection)
+        thread.started.connect(worker.run, Qt.ConnectionType.QueuedConnection)
+        self._live_threads.append((thread, worker, snap.cancel_event))
+
         self._cancel_event = snap.cancel_event
-        self._inspector.empires_panel.set_export_busy(True, "Exporting minimap (.vtf/.txt) & map config (.cfg)…")
-        self._window.statusBar().showMessage("Exporting Empires minimap & map config off-main-thread…")
-        thread, worker = start_vmf_io_thread(
-            snap,
-            on_succeeded=self._on_bg_succeeded,
-            on_failed=self._on_bg_failed,
-            on_finished=self._on_bg_finished,
-        )
         self._worker = worker
         self._thread = thread
+        self._inspector.empires_panel.set_export_busy(True, "Exporting minimap (.vtf/.txt) & map config (.cfg)…")
+        self._window.statusBar().showMessage("Exporting Empires minimap & map config off-main-thread…")
+        thread.start()
         return True
 
     @Slot(object)
@@ -286,17 +402,65 @@ class VmfEmpiresPresenter(QObject):
     def _on_bg_finished(self) -> None:
         sender = self.sender()
         thread = sender if isinstance(sender, QThread) else self._thread
-        if thread is None or thread is self._thread:
+        if thread is self._thread:
             self._worker = None
             self._thread = None
             self._cancel_event = None
-        finalize_vmf_io_thread(thread)
+        else:
+            self._retired_threads = [pair for pair in self._retired_threads if pair[0] is not thread]
+        if thread is not None:
+            self._live_threads[:] = [entry for entry in self._live_threads if entry[0] is not thread]
+        if thread is not None and isinstance(thread, QThread) and not thread.isRunning():
+            thread.deleteLater()
 
     # ------------------------------------------------------------------ 4c: Entity I/O Slots
 
     def on_io_scope_changed(self, scope: str) -> None:
         self._empires.set_io_overlay_scope(scope)  # type: ignore[arg-type]
         self.sync_scene_and_overlays(refresh_panel=False)
+
+    def _on_io_pick_cancelled(self) -> None:
+        self.on_io_pick_toggled(False)
+
+    def on_io_pick_toggled(self, active: bool) -> None:
+        enabled = bool(active) and self._workspace.scene_controller.vmf_backend is not None
+        self._empires.set_io_pick_active(enabled)
+        self._inspector.io_editor.set_target_pick_active(enabled)
+        self._map_editor.set_vmf_io_pick_mode(enabled)
+        vp3d = self._get_viewport_3d()
+        if vp3d is not None:
+            vp3d.set_vmf_io_pick_mode(enabled)
+        if enabled:
+            self._window.statusBar().showMessage(
+                "Entity I/O Pipette active — click any entity in 2D or 3D to pick its targetname (Esc to cancel)."
+            )
+
+    def on_io_target_picked(self, object_id: str) -> None:
+        auto_name = self._inspector.io_editor.auto_name_unnamed_target
+        res = self._empires.pick_io_target(object_id, auto_assign_targetname=auto_name)
+        self._inspector.io_editor.set_target_pick_active(False)
+        self._map_editor.set_vmf_io_pick_mode(False)
+        vp3d = self._get_viewport_3d()
+        if vp3d is not None:
+            vp3d.set_vmf_io_pick_mode(False)
+        if res is None:
+            return
+        if res.auto_named:
+            self._sync_views(True)
+        self._inspector.io_editor.apply_picked_target(res)
+        first_in = res.suggested_inputs[0] if res.suggested_inputs else "Trigger"
+        if res.auto_named:
+            self._window.statusBar().showMessage(
+                f"I/O Pipette: auto-named {res.classname} as '{res.targetname}' (Ctrl+Z to undo) · suggested input: {first_in}"
+            )
+        elif res.targetname:
+            self._window.statusBar().showMessage(
+                f"I/O Pipette: picked '{res.targetname}' ({res.classname}) · suggested input: {first_in}"
+            )
+        else:
+            self._window.statusBar().showMessage(
+                f"I/O Pipette: {res.classname} has no targetname (enable Auto-name to assign one automatically)."
+            )
 
     def on_output_added(self, object_id: str, entry: object) -> None:
         if not isinstance(entry, EntityOutputEntry):
@@ -338,8 +502,36 @@ class VmfEmpiresPresenter(QObject):
 
     # ------------------------------------------------------------------ 4d: Balance Audit & Mirror Axis Slots
 
+    def apply_shared_balance_report(
+        self,
+        backend_id: int,
+        overlay_revision: int,
+        report: VmfBalanceAuditReport,
+    ) -> None:
+        """Accept a shared BalanceAuditReport produced off-main-thread by the BSP-Rescue worker."""
+        be = self._workspace.scene_controller.vmf_backend
+        if be is None or id(be) != int(backend_id):
+            return
+        if int(be.objects.overlay_revision) != int(overlay_revision):
+            return
+        self._last_balance_key = (int(backend_id), int(overlay_revision))
+        self._last_balance_report = report
+        self._inspector.empires_panel.set_balance_report(report)
+
     def on_run_balance_audit(self) -> None:
-        rep = self._empires.audit_spawns_and_balance()
+        be = self._workspace.scene_controller.vmf_backend
+        if be is None:
+            self._inspector.empires_panel.set_balance_report(None)
+            return
+        bal_key = (id(be), int(be.objects.overlay_revision))
+        if self._last_balance_key == bal_key and self._last_balance_report is not None:
+            rep = self._last_balance_report
+        else:
+            shared = self._workspace.vmf_editing.workflow.cached_balance_report_for(bal_key[0], bal_key[1])
+            rep = shared if shared is not None else self._empires.audit_spawns_and_balance()
+            if rep is not None:
+                self._last_balance_key = bal_key
+                self._last_balance_report = rep
         self._inspector.empires_panel.set_balance_report(rep)
         if rep is not None:
             self._window.statusBar().showMessage(rep.format_summary())
@@ -352,10 +544,49 @@ class VmfEmpiresPresenter(QObject):
                 f"Auto-unstuck {fixed} team spawn(s) to ground + 8 HU (Ctrl+Z to undo)"
             )
 
+    def _sync_header_sym_button_from_axis(self, axis: VmfMirrorAxis) -> None:
+        if not axis.enabled:
+            sym_mode = SymmetryMode.OFF
+        elif axis.mode == "mirror_x":
+            sym_mode = SymmetryMode.MIRROR_X
+        elif axis.mode == "mirror_y":
+            sym_mode = SymmetryMode.MIRROR_Y
+        else:
+            sym_mode = SymmetryMode.POINT_180
+        self._map_editor.set_symmetry_mode(sym_mode)
+        vp3d = self._get_viewport_3d()
+        if vp3d is not None:
+            vp3d.set_symmetry_mode(sym_mode, emit=False)
+
+    def on_header_symmetry_mode_changed(self, mode: SymmetryMode) -> None:
+        """Couple top header Sym button directly to VmfMirrorAxis in VMF mode."""
+        cur = self._empires.mirror_axis
+        be = self._workspace.scene_controller.vmf_backend
+        cx, cy = cur.center_x, cur.center_y
+        if be is not None and abs(cx) < 1e-6 and abs(cy) < 1e-6:
+            cx, cy = float(be.surface.bounds.center_x), float(be.surface.bounds.center_y)
+        if mode is SymmetryMode.OFF:
+            axis = replace(cur, center_x=cx, center_y=cy, enabled=False)
+        elif mode is SymmetryMode.MIRROR_X:
+            axis = replace(cur, mode="mirror_x", center_x=cx, center_y=cy, enabled=True)
+        elif mode is SymmetryMode.MIRROR_Y:
+            axis = replace(cur, mode="mirror_y", center_x=cx, center_y=cy, enabled=True)
+        else:
+            axis = replace(cur, mode="rotate_180", center_x=cx, center_y=cy, enabled=True)
+        self._empires.set_mirror_axis(axis)
+        self._inspector.empires_panel.set_mirror_axis(axis)
+        self.sync_scene_and_overlays(refresh_panel=False)
+        self._window.statusBar().showMessage(
+            f"VMF Symmetry: {axis.mode} around ({axis.center_x:.0f}, {axis.center_y:.0f})"
+            if axis.enabled
+            else "VMF Symmetry: Off"
+        )
+
     def on_mirror_axis_changed(self, axis: object) -> None:
         if not isinstance(axis, VmfMirrorAxis):
             return
         self._empires.set_mirror_axis(axis)
+        self._sync_header_sym_button_from_axis(axis)
         self.sync_scene_and_overlays(refresh_panel=False)
         if axis.enabled:
             self._window.statusBar().showMessage(
@@ -366,6 +597,7 @@ class VmfEmpiresPresenter(QObject):
         axis = self._empires.auto_detect_mirror_axis()
         if axis is not None:
             self._inspector.empires_panel.set_mirror_axis(axis)
+            self._sync_header_sym_button_from_axis(axis)
             self.sync_scene_and_overlays(refresh_panel=False)
             self._window.statusBar().showMessage(
                 f"Auto-detected symmetry axis: {axis.mode} at ({axis.center_x:.0f}, {axis.center_y:.0f}, {axis.angle_deg:.1f}°)"
@@ -380,6 +612,41 @@ class VmfEmpiresPresenter(QObject):
             )
         else:
             self._window.statusBar().showMessage("Select one or more entities to mirror across the symmetry axis.")
+
+    on_mirror_selection = on_mirror_selected
+
+    def on_base_2d(self, faction: str, x: float, y: float) -> None:
+        obj = self._workspace.vmf_editing.place_commander(faction, x, y)
+        if obj is not None:
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                f"Placed/moved {faction} commander ({obj.classname}) to "
+                f"({obj.origin[0]:.0f}, {obj.origin[1]:.0f}, {obj.origin[2]:.0f})"
+            )
+
+    def on_base_3d(self, faction: str, x: float, y: float, z: float) -> None:
+        obj = self._workspace.vmf_editing.place_commander(faction, x, y, z=z)
+        if obj is not None:
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                f"Placed/moved {faction} commander ({obj.classname}) on 3D mesh"
+            )
+
+    def on_resource_2d(self, x: float, y: float) -> None:
+        pair = self._workspace.vmf_editing.add_resource_node(x, y)
+        if pair is not None:
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                f"Added Empires resource node ({pair[0].object_id} + {pair[1].object_id})"
+            )
+
+    def on_resource_3d(self, x: float, y: float, z: float) -> None:
+        pair = self._workspace.vmf_editing.add_resource_node(x, y, z=z)
+        if pair is not None:
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                f"Added Empires resource node on 3D mesh ({pair[0].object_id} + {pair[1].object_id})"
+            )
 
 
 __all__ = ["VmfEmpiresPresenter"]

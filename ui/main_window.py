@@ -9,7 +9,6 @@ compile/preview caches reside exclusively in :class:`WorkspaceCoordinator` and
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 import weakref
@@ -21,19 +20,16 @@ from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
     QMainWindow,
     QMessageBox,
-    QScrollArea,
     QSplitter,
     QStackedWidget,
     QTabWidget,
-    QVBoxLayout,
     QWidget,
 )
 
-from core import CoreError, SymmetryFixOptions, SymmetryMode, resolve_symmetry_mode
+from core import CoreError, SymmetryFixOptions, SymmetryMode
 from core.release_info import load_release_info
 
 from .analysis_panel import AnalysisPanel
@@ -45,11 +41,14 @@ from .appearance_view_bridge import (
 from .artifacts_panel import ArtifactsPanel
 from .artillery_range_tool import ArtilleryRangeState
 from .batch_textures_dialog import BatchTexturesDialog
+from .blender_prefabs_dialog import BlenderPrefabsDialog
 from .branding import mapire_icon
 from .building_visualizer_tool import BuildingVisualizerState
 from .compile_worker import CompileWorker
 from .editor_session import EditorSession
 from .export_compile_presenter import ExportCompilePresenter
+from .mprefab_service import MprefabLibraryService
+from .mprefab_worker import MprefabModelPrefetcher
 from .inspector_ui import (
     BaseInspector,
     JunctionInspector,
@@ -57,13 +56,11 @@ from .inspector_ui import (
     RouteInspector,
 )
 from .main_window_chrome import (
-    build_main_window_actions, confirm_overwrite_dialog, format_fix_symmetry_outcome_message,
-    format_status_bar_tool_hint, format_symmetry_measurement_summary,
-    format_vmf_overlay_tool_banner_html, populate_menus_and_toolbar,
-    setup_status_bar_tool_chrome, sync_workspace_tool_availability,
+    build_main_window_actions, confirm_overwrite_dialog, populate_menus_and_toolbar,
+    setup_status_bar_tool_chrome,
 )
 from .map_editor import MapEditor
-from .map_overlay import ControlsGuideDialog, MapToolPalette, VIEW_3D, VIEW_LAYOUT
+from .map_overlay import ControlsGuideDialog, MapToolPalette, VIEW_LAYOUT
 from .minimap_dock import MinimapDockController, MinimapPanel, MinimapPreviewWidget
 from .notifications import DesktopNotifier
 from .post_sculpt_worker import PostSculptRefreshBridge
@@ -72,17 +69,25 @@ from .rush_timing_worker import RushTimingViewBridge
 from .scene_controller import SceneController
 from .seed_sweep_dialog import SeedSweepDialog
 from .selection_context_bar import BuildPlotInlineEditor, PropZoneInlineEditor, SelectionContextBar
-from .simple_mode import MapCheckPanel, map_check_items
+from .simple_mode import MapCheckPanel
 from .skybox_panel import SkyboxPanel
+from .studio_tab_pages import (
+    STUDIO_MIN_SIDEBAR_WIDTH_PX,
+    ProceduralBuildTabWidget,
+    ProceduralCheckTabWidget,
+    ProceduralWorldStyleTabWidget,
+)
+from .studio_workspace_tabs import StudioWorkspaceTabsController
 from .terrain_generation_bridge import TerrainGenerationViewBridge
 from .terrain_panel import TerrainAnalysisPanel, TerrainWorkflowPanel
-from .terrain_worker import TerrainStageAResult, TerrainWorkflowWorker
+from .terrain_worker import TerrainWorkflowWorker
 from .textures_panel import TexturesPanel
 from .tools import EditorTool, Selection
 from .viewport_3d import TerrainViewport3D
+from .viewport_quickstart_overlay import ViewportQuickStartHostFilter, ViewportQuickStartOverlay
 from .vmf_inspector_panel import VmfInspectorPanel
 from .vmf_overlay_presenter import VmfOverlayViewPresenter
-from .workspace_coordinator import WorkspaceCoordinator
+from .workspace_coordinator import UNIFIED_OPEN_FILE_FILTER, WorkspaceCoordinator
 
 
 EXPERT_MODE_KEY = "ui/expert_mode"
@@ -117,6 +122,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(mapire_icon())
         self._notifier = notifier if notifier is not None else DesktopNotifier(self, icon=mapire_icon())
         self.setMinimumSize(900, 650)
+        self.setAcceptDrops(True)
 
         stored_project_dir: Path | None = None
         stored_profile: str | None = None
@@ -153,9 +159,14 @@ class MainWindow(QMainWindow):
         self._viewport_3d: TerrainViewport3D | None = None
         self._building_visualizer_state = BuildingVisualizerState()
         self._artillery_range_state = ArtilleryRangeState()
+        self._mprefab_service = MprefabLibraryService()
+        self._mprefab_prefetcher = MprefabModelPrefetcher(self._mprefab_service, self)
+        self._mprefab_prefetcher.model_ready.connect(self._on_mprefab_model_ready)
+        self._blender_prefabs_dialog: BlenderPrefabsDialog | None = None
         self._closing = False
         self._workers_shut_down = False
         self._destroyed_handler: Callable[..., None] | None = None
+        self._studio_tabs = StudioWorkspaceTabsController(self)
 
         self._actions: dict[str, QAction] = build_main_window_actions(self)
         self._build_ui()
@@ -192,6 +203,13 @@ class MainWindow(QMainWindow):
     @property
     def viewport_3d(self) -> TerrainViewport3D | None:
         return self._viewport_3d
+
+    @property
+    def command_palette_controller(self):
+        return self._studio_tabs.command_palette_controller
+
+    def open_command_palette(self, initial_query: str = ""):
+        return self._studio_tabs.command_palette_controller.open_palette(initial_query)
 
     @property
     def active_selection_bar(self) -> SelectionContextBar:
@@ -305,6 +323,7 @@ class MainWindow(QMainWindow):
         self._vmf_presenter.wait_for_io()
         self._export_presenter.wait_for_export()
         self._rush_bridge.wait_for_rush_timing()
+        self._mprefab_prefetcher.wait_for_idle()
         self.textures_panel.wait_for_catalog()
 
     def flush_pending_post_sculpt_sync(self) -> None:
@@ -317,16 +336,19 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------ UI Assembly
 
     def _build_ui(self) -> None:
-        self._expert_menu_action = populate_menus_and_toolbar(
+        self._expert_menu_action, self.vmf_mode_banner = populate_menus_and_toolbar(
             self,
             self._actions,
             product_name=self._release_info.product_name,
             qa_scenarios=self._workspace.list_qa_scenarios(),
             on_open_qa_scenario=self._open_qa_scenario,
+            on_close_vmf_scene=self._actions["close_vmf_scene"].trigger,
         )
 
         workflow_tabs = QTabWidget(self)
+        workflow_tabs.setObjectName("studioWorkflowTabs")
         workflow_tabs.setDocumentMode(True)
+        workflow_tabs.tabBar().setExpanding(True)
         self.workflow_tabs = workflow_tabs
         self.minimap_dock = MinimapDockController(workflow_tabs, self, settings=self._settings)
         self.minimap_panel: MinimapPanel = self.minimap_dock.panel
@@ -343,35 +365,76 @@ class MainWindow(QMainWindow):
             self._artillery_range_state,
         )
         self.map_editor.tactical_overlays_changed.connect(self._on_2d_tactical_overlays_changed)
+        self.map_editor.tool_options_bar.blender_prefabs_requested.connect(self._open_blender_prefabs_dialog)
         self.analysis_panel = AnalysisPanel(self)
         self.terrain_workflow_panel = TerrainWorkflowPanel(
             self.project_controller,
             self,
             minimap_panel=self.minimap_panel,
             game_dir_provider=lambda: self.session.game_dir,
+            settings=self._settings,
+            embed_preview=False,
+            embed_build_controls=False,
         )
         self.terrain_analysis_panel = TerrainAnalysisPanel(self)
-        self.artifacts_panel = ArtifactsPanel(self)
+        self.artifacts_panel = ArtifactsPanel(
+            self,
+            settings=self._settings,
+            show_launch_options=False,
+        )
         self.map_check_panel = MapCheckPanel(self)
         self.vmf_inspector_panel = VmfInspectorPanel(
             self,
             catalog_entries=self._workspace.vmf_editing.placeable_catalog(),
+            settings=self._settings,
         )
         self.vmf_inspector_panel.hide()
-        self.skybox_panel = SkyboxPanel(self.project_controller, self)
+        self.skybox_panel = SkyboxPanel(
+            self.project_controller,
+            self,
+            embed_scroll=False,
+            settings=self._settings,
+        )
         self.skybox_panel.message.connect(self.statusBar().showMessage)
         self.textures_panel = TexturesPanel(
             self.project_controller,
             game_dir_provider=lambda: self.session.game_dir,
+            settings=self._settings,
             parent=self,
         )
         self.textures_panel.batch_requested.connect(self._open_batch_textures_dialog)
         self.textures_panel.message.connect(self.statusBar().showMessage)
 
+        self.procedural_world_style_tab = ProceduralWorldStyleTabWidget(
+            self.textures_panel,
+            self.skybox_panel,
+            self,
+        )
+        self.procedural_check_tab = ProceduralCheckTabWidget(
+            self.map_check_panel,
+            self.analysis_panel,
+            self.terrain_analysis_panel,
+            self,
+            settings=self._settings,
+        )
+        self.procedural_build_tab = ProceduralBuildTabWidget(
+            self.terrain_workflow_panel.build_controls_widget,
+            self.artifacts_panel,
+            self,
+        )
+
         self.tool_rail = MapToolPalette(self, labeled=True, collapsible=True)
         self.tool_rail.tool_selected.connect(self.map_editor.set_tool)
         self.map_stack = QStackedWidget(self)
         self.map_stack.addWidget(self.map_editor)
+        self.minimap_dock.attach_viewport_host(self.map_stack)
+        self.quickstart_overlay = ViewportQuickStartOverlay(self.map_stack)
+        self._quickstart_host_filter = ViewportQuickStartHostFilter(self.map_stack, self.quickstart_overlay)
+        self.quickstart_overlay.generate_random_map_requested.connect(
+            self.terrain_workflow_panel.simple_panel._roll_random_map_clicked
+        )
+        self.quickstart_overlay.draw_manually_requested.connect(self._on_quickstart_draw_manually)
+        self.quickstart_overlay.open_file_requested.connect(self._open_project)
 
         self._terrain_bridge = TerrainGenerationViewBridge(
             self,
@@ -432,35 +495,12 @@ class MainWindow(QMainWindow):
             refresh_window=self._refresh, refresh_tool_banner=self._refresh_active_tool_banner,
             cancel_appearance=self._appearance_bridge.cancel_active,
             compile_vmf_scene=self._export_presenter.compile_vmf_scene,
-            cancel_terrain_generation=self._terrain_bridge.cancel_active, is_closing=lambda: self._closing,
+            cancel_terrain_generation=self._terrain_bridge.cancel_active,
+            set_studio_vmf_mode=self._studio_tabs.set_workspace_mode,
+            is_closing=lambda: self._closing,
         )
         self._vmf_presenter.connect_signals()
-
-        self.terrain_workflow_panel.generate_requested.connect(self._generate_terrain)
-        self.terrain_workflow_panel.export_minimap_requested.connect(self._export_minimap)
-        self.terrain_workflow_panel.export_vmf_requested.connect(self._export_terrain_vmf)
-        self.terrain_workflow_panel.export_starter_vmf_requested.connect(self._export_starter_vmf)
-        self.terrain_workflow_panel.compile_requested.connect(self._compile_vmf)
-        self.terrain_workflow_panel.compile_starter_requested.connect(self._compile_starter)
-        self.terrain_workflow_panel.cancel_compile_requested.connect(self._cancel_compile)
-        self.terrain_workflow_panel.launch_empires_requested.connect(self._launch_map_in_empires)
-        self.terrain_workflow_panel.launch_options_requested.connect(self._open_launch_options_dialog)
-        self.terrain_workflow_panel.build_cubemaps_requested.connect(self._build_cubemaps_via_empires)
-        self.terrain_workflow_panel.compile_profile_changed.connect(
-            self._export_presenter.on_compile_profile_changed
-        )
-        self.artifacts_panel.map_config_changed.connect(self._on_map_config_edited)
-        self.artifacts_panel.launch_options_requested.connect(self._open_launch_options_dialog)
-        self.artifacts_panel.build_cubemaps_requested.connect(self._build_cubemaps_via_empires)
-        self.terrain_workflow_panel.set_compile_profile(self.session.compile_profile)
-        self.terrain_workflow_panel.walkability_zone_clicked.connect(self._walkability_zone_clicked)
-        self.terrain_workflow_panel.compare_variants_requested.connect(self._compare_seeds)
-        self.terrain_workflow_panel.vegetation_changed.connect(
-            lambda: self._schedule_auto_terrain_update()
-        )
-        self.terrain_workflow_panel.random_variant_applied.connect(
-            self._terrain_bridge.on_random_variant_applied
-        )
+        self._studio_tabs.connect_panel_and_editor_signals()
 
         application = QApplication.instance()
         if application is not None:
@@ -475,31 +515,7 @@ class MainWindow(QMainWindow):
 
         self._destroyed_handler = _on_window_destroyed
         self.destroyed.connect(_on_window_destroyed, Qt.ConnectionType.DirectConnection)
-
-        self.map_editor.set_embedded_palette_visible(False)
-        self.map_editor.set_external_banner_active(True)
-        self.map_editor.selection_changed.connect(self._selection_changed)
-        self.map_editor.message.connect(self.statusBar().showMessage)
-        self.map_editor.context_changed.connect(self._refresh_active_tool_banner)
-        self.map_editor.layout_edited.connect(lambda: self._schedule_auto_terrain_update())
-        self.map_editor.view_mode_changed.connect(self._on_map_view_mode_changed)
-        self.map_editor.overlays_changed.connect(self._on_2d_overlays_changed)
-        self.map_editor.tool_changed.connect(self._on_2d_tool_changed)
-        self.map_editor.layers_bar.symmetry_changed.connect(self._on_2d_symmetry_changed)
-        self.map_editor.layers_bar.fix_symmetry_requested.connect(self._on_fix_symmetry_requested)
-        self.map_editor.layers_bar.set_symmetry_status_provider(self._symmetry_status_summary)
-        self.map_editor.layers_bar.snap_changed.connect(self._on_2d_snap_changed)
-        self.map_editor.viewport_changed.connect(self.minimap_widget.set_viewport_bounds)
-        self.minimap_widget.pan_requested.connect(self._on_minimap_pan)
-
-        workflow_tabs.addTab(self._scrollable(self.terrain_workflow_panel), "Terrain")
-        workflow_tabs.addTab(self._scrollable(self.map_check_panel), "Map check")
-        workflow_tabs.addTab(self._scrollable(self.analysis_panel), "Layout Analysis")
-        workflow_tabs.addTab(self._scrollable(self.terrain_analysis_panel), "Terrain Analysis")
-        workflow_tabs.addTab(self.skybox_panel, "Sky && light")
-        workflow_tabs.addTab(self._scrollable(self.textures_panel), "Textures")
-        workflow_tabs.addTab(self._scrollable(self.artifacts_panel), "Export / Test")
-        self._expert_tab_indices = (2, 3, 6)
+        self._expert_tab_indices = self._studio_tabs.populate_workflow_tabs()
 
         workspace_row = QWidget(self)
         workspace_layout = QHBoxLayout(workspace_row)
@@ -508,7 +524,7 @@ class MainWindow(QMainWindow):
         workspace_layout.addWidget(self.tool_rail, 0)
         workspace_layout.addWidget(self.map_stack, 1)
 
-        workflow_tabs.setMinimumWidth(400)
+        workflow_tabs.setMinimumWidth(STUDIO_MIN_SIDEBAR_WIDTH_PX)
         splitter = QSplitter(Qt.Orientation.Horizontal, self)
         splitter.setHandleWidth(1)
         splitter.addWidget(workspace_row)
@@ -517,6 +533,7 @@ class MainWindow(QMainWindow):
         splitter.setStretchFactor(1, 0)
         splitter.setChildrenCollapsible(False)
         self.main_splitter = splitter
+        self._studio_tabs.apply_initial_sidebar_width()
 
         central = QWidget(self)
         central_layout = QHBoxLayout(central)
@@ -524,57 +541,23 @@ class MainWindow(QMainWindow):
         central_layout.setSpacing(0)
         central_layout.addWidget(splitter, 1)
         self.setCentralWidget(central)
-        self.status_tool_hint_label, self.status_guide_button = setup_status_bar_tool_chrome(
-            self, self._show_controls_guide
+        self.status_tool_hint_label, self.status_map_size_label, self.status_guide_button = (
+            setup_status_bar_tool_chrome(self, self._show_controls_guide)
         )
-        self.statusBar().showMessage(f"Ready — {self._release_info.product_name}")
+        self.statusBar().showMessage(f"Ready — {self._release_info.product_name}", 3000)
         self.terrain_workflow_panel.settings_panel.binding_error.connect(self.statusBar().showMessage)
         self._refresh_active_tool_banner()
-
-    def _scrollable(self, widget: QWidget) -> QScrollArea:
-        area = QScrollArea(self)
-        area.setWidgetResizable(True)
-        area.setFrameShape(QFrame.Shape.NoFrame)
-        area.setWidget(widget)
-        return area
 
     # ------------------------------------------------------------------ Mode, Chrome & Viewport Sync
 
     def _sync_minimap_panel_action(self, visible: bool) -> None:
-        action = self._actions.get("minimap_panel")
-        if action is not None and action.isChecked() != bool(visible):
-            action.blockSignals(True)
-            action.setChecked(bool(visible))
-            action.blockSignals(False)
+        self._studio_tabs.sync_checkable_action("minimap_panel", visible)
 
     def _on_minimap_panel_action_toggled(self, checked: bool) -> None:
         self.minimap_dock.set_panel_visible(bool(checked))
 
     def set_expert_mode(self, expert: bool) -> None:
-        expert = bool(expert)
-        action = self._actions["expert_mode"]
-        if action.isChecked() != expert:
-            action.blockSignals(True)
-            action.setChecked(expert)
-            action.blockSignals(False)
-        self._expert_menu_action.setVisible(expert)
-        for index in self._expert_tab_indices:
-            self.workflow_tabs.setTabVisible(index, expert)
-        self.terrain_workflow_panel.set_expert_mode(expert)
-        self.skybox_panel.set_expert_mode(expert)
-        self.textures_panel.set_expert_mode(expert)
-        total = max(self.main_splitter.width(), self.width() - 12, 900)
-        column = 700 if expert else 470
-        self.main_splitter.setSizes([total - column, column])
-        self.minimap_dock.set_expert_mode(expert)
-        sync_workspace_tool_availability(self.tool_rail, self.map_editor, self._viewport_3d, self.session.allowed_editor_tools())
-        if self._settings is not None:
-            self._settings.setValue(EXPERT_MODE_KEY, expert)
-        self.statusBar().showMessage(
-            "Expert mode on – every raw setting is visible."
-            if expert
-            else "Simple mode – draw bases, routes and resources, pick a landscape, generate."
-        )
+        self._studio_tabs.set_expert_mode(expert, expert_mode_key=EXPERT_MODE_KEY)
 
     def _on_controller_changed(self, state, analysis) -> None:
         del state, analysis
@@ -607,188 +590,37 @@ class MainWindow(QMainWindow):
         self._request_appearance()
 
     def _ensure_viewport_3d(self) -> TerrainViewport3D:
-        if self._viewport_3d is None:
-            vp = TerrainViewport3D(self.project_controller, self)
-            vp.set_defer_sculpt_views(True)
-            vp.set_embedded_palette_visible(False)
-            vp.set_external_banner_active(True)
-            vp.view_selected.connect(lambda view: self.map_editor.set_view_mode(view, user=True))
-            vp.overlays_changed.connect(self._on_3d_overlays_changed)
-            vp.tool_changed.connect(self._on_3d_tool_changed)
-            vp.selection_changed.connect(self._selection_changed)
-            vp.symmetry_changed.connect(self._on_3d_symmetry_changed)
-            vp.fix_symmetry_requested.connect(self._on_fix_symmetry_requested)
-            vp.fix_symmetry_button.set_status_provider(self._symmetry_status_summary)
-            vp.snap_changed.connect(self._on_3d_snap_changed)
-            vp.message.connect(self.statusBar().showMessage)
-            vp.context_changed.connect(self._refresh_active_tool_banner)
-            vp.layout_edited.connect(lambda: self._schedule_auto_terrain_update())
-            vp.viewport_changed.connect(self.minimap_widget.set_viewport_bounds)
-            self._vmf_presenter.connect_viewport_3d(vp)
-            vp.set_tool(self.map_editor.current_tool, emit=False)
-            vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
-            vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
-            vp.set_tactical_overlay_states(
-                self._building_visualizer_state,
-                self._artillery_range_state,
-            )
-            vp.tactical_overlays_changed.connect(self._on_3d_tactical_overlays_changed)
-            if self.session.game_dir is not None:
-                vp.canvas._game_dir = self.session.game_dir
-            self.map_stack.addWidget(vp)
-            self._viewport_3d = vp
-            cache = self.session.appearance_cache
-            if cache.rgb_3d is not None and cache.terrain_ref is self.project_controller.terrain_result:
-                vp.set_appearance_rgb(cache.rgb_3d, cache.terrain_ref)
-        return self._viewport_3d
+        return self._studio_tabs.ensure_viewport_3d()
 
     def _refresh_active_tool_banner(self, *, push_status: bool = False) -> None:
-        is_3d = self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d
-        if self.session.is_vmf_overlay_mode:
-            tool = self.map_editor.current_tool
-            bar = (
-                self._viewport_3d.tool_options_bar
-                if (is_3d and self._viewport_3d is not None)
-                else self.map_editor.tool_options_bar
-            )
-            html = format_vmf_overlay_tool_banner_html(
-                tool,
-                is_3d=is_3d,
-                tool_options_bar=bar,
-                building_visualizer_state=self._building_visualizer_state,
-            )
-            gesture = False
-        elif is_3d and self._viewport_3d is not None:
-            tool, html, gesture = self._viewport_3d.active_context()
-        else:
-            tool, html, gesture = self.map_editor.active_context()
-        self.tool_rail.set_current(tool)
-        hint = format_status_bar_tool_hint(tool, html, is_3d=is_3d, gesture_active=gesture)
-        self.status_tool_hint_label.setText(hint)
-        if push_status:
-            self.statusBar().showMessage(hint)
-
-    def _exit_active_tool(self) -> None:
-        self.map_editor.cancel_vmf_zone_draw()
-        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
-            self._viewport_3d.handle_escape()
-        else:
-            self.map_editor.handle_escape()
-        self._refresh_active_tool_banner(push_status=True)
+        self._studio_tabs.refresh_active_tool_banner(push_status=push_status)
 
     def _show_controls_guide(self) -> None:
         ControlsGuideDialog(self).exec()
 
     def _sync_viewport_3d_scene(self) -> None:
-        if self._viewport_3d is None:
-            return
-        vmf_backend = self.scene_controller.vmf_backend
-        if vmf_backend is not None:
-            prev_key = self.session.last_synced_viewport_3d_key
-            same_vmf = (
-                prev_key is not None
-                and len(prev_key) >= 2
-                and prev_key[0] == "vmf"
-                and getattr(prev_key[1], "target", None) is vmf_backend
-            )
-            self._viewport_3d.set_scene_backend(
-                vmf_backend,
-                self.scene_controller.enabled_inspection_layers,
-                reset_camera=not same_vmf,
-                selected_object_id=self.scene_controller.selected_object_id,
-                selected_object_ids=self.scene_controller.selected_object_ids,
-                preview_package=self.session.vmf_preview_package,
-            )
-            self.session.mark_viewport_3d_synced()
-            return
-        if self.session.is_viewport_3d_synced:
-            return
-        self.session.mark_viewport_3d_synced()
-        if self._viewport_3d.canvas._scene_backend is not None:
-            self._viewport_3d.set_scene_backend(None)
-        self._viewport_3d.set_scene(
-            self.project_controller.state,
-            self.project_controller.terrain_result,
-            self.map_editor.overlay_flags,
-        )
+        self._studio_tabs.sync_viewport_3d_scene()
 
     def _on_map_view_mode_changed(self, view: str) -> None:
-        has_3d = self.project_controller.terrain_result is not None or self.session.is_vmf_overlay_mode
-        if view == VIEW_3D and has_3d:
-            self.map_editor.commit_active_sculpt()
-            vp = self._ensure_viewport_3d()
-            vp.set_tool(self.map_editor.current_tool, emit=False)
-            vp.tool_options_bar.sync_sculpt_options_from(self.map_editor.tool_options_bar)
-            vp.set_symmetry_mode(self.map_editor.symmetry_mode, emit=False)
-            vp.set_snap_grid_hu(self.map_editor.snap_grid_hu, emit=False)
-            vp.set_overlay_flags(self.map_editor.overlay_flags)
-            self._sync_viewport_3d_scene()
-            if vp.has_deferred_gpu_grass() and not self._terrain_bridge.running:
-                self._post_sculpt_bridge.schedule_refresh(include_3d_gpu=True)
-            self.map_stack.setCurrentWidget(vp)
-            vp.view_switch.set_view(VIEW_3D, True)
-            vp._emit_minimap_box()
-            vp.canvas.setFocus()
-        else:
-            if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
-                self._viewport_3d.commit_active_sculpt()
-                self.map_editor.tool_options_bar.sync_sculpt_options_from(self._viewport_3d.tool_options_bar)
-            self.map_stack.setCurrentWidget(self.map_editor)
-            self.map_editor._emit_viewport_bounds()
-            self.map_editor.setFocus()
-        self._update_route_inspector()
-        self._refresh_active_tool_banner()
-
-    def _sync_skybox_action(self, enabled: bool) -> None:
-        act = self._actions.get("skybox")
-        if act is not None and act.isChecked() != bool(enabled):
-            act.blockSignals(True)
-            act.setChecked(bool(enabled))
-            act.blockSignals(False)
-
-    def _sync_props_action(self, enabled: bool) -> None:
-        act = self._actions.get("props")
-        if act is not None and act.isChecked() != bool(enabled):
-            act.blockSignals(True)
-            act.setChecked(bool(enabled))
-            act.blockSignals(False)
+        self._studio_tabs.on_map_view_mode_changed(view)
 
     def _on_skybox_action_toggled(self, checked: bool) -> None:
-        new_flags = replace(self.map_editor.overlay_flags, skybox=bool(checked))
-        self.map_editor.set_overlay_flags(new_flags)
-        if self._viewport_3d is not None:
-            self._viewport_3d.set_overlay_flags(new_flags)
+        self._studio_tabs.toggle_overlay_flag(skybox=checked)
 
     def _on_props_action_toggled(self, checked: bool) -> None:
-        new_flags = replace(self.map_editor.overlay_flags, props=bool(checked))
-        self.map_editor.set_overlay_flags(new_flags)
-        if self._viewport_3d is not None:
-            self._viewport_3d.set_overlay_flags(new_flags)
+        self._studio_tabs.toggle_overlay_flag(props=checked)
 
     def _on_2d_overlays_changed(self, flags) -> None:
-        self._sync_skybox_action(bool(flags.skybox))
-        self._sync_props_action(bool(flags.props))
-        self._apply_2d_appearance_for_props()
-        self.minimap_widget.update()
-        if self._viewport_3d is not None:
-            self._viewport_3d.set_overlay_flags(flags)
+        self._studio_tabs.on_2d_overlays_changed(flags)
 
     def _on_3d_overlays_changed(self, flags) -> None:
-        self._sync_skybox_action(bool(flags.skybox))
-        self._sync_props_action(bool(flags.props))
-        self.map_editor.set_overlay_flags(flags)
-        self.minimap_widget.update()
+        self._studio_tabs.on_3d_overlays_changed(flags)
 
     def _on_2d_tool_changed(self, _tool_value: str) -> None:
-        self.tool_rail.set_current(self.map_editor.current_tool)
-        if self._viewport_3d is not None:
-            self._viewport_3d.set_tool(self.map_editor.current_tool, emit=False)
-        self._refresh_active_tool_banner(push_status=True)
+        self._studio_tabs.on_2d_tool_changed()
 
     def _on_3d_tool_changed(self, tool: EditorTool) -> None:
-        self.tool_rail.set_current(tool)
-        self.map_editor.set_tool(tool)
-        self._refresh_active_tool_banner(push_status=True)
+        self._studio_tabs.on_3d_tool_changed(tool)
 
     def _on_2d_tactical_overlays_changed(self) -> None:
         if self._viewport_3d is not None:
@@ -798,74 +630,24 @@ class MainWindow(QMainWindow):
         self.map_editor.sync_tactical_overlay_widgets()
 
     def _clear_tactical_overlay_pins(self) -> None:
-        self._building_visualizer_state.clear_pins()
-        self._building_visualizer_state.invalidate_cache()
-        self._artillery_range_state.clear_pins()
-        self._artillery_range_state.invalidate_cache()
-        self.map_editor.sync_tactical_overlay_widgets()
-        if self._viewport_3d is not None:
-            self._viewport_3d.sync_tactical_overlay_widgets()
+        self._studio_tabs.clear_tactical_overlay_pins()
 
     # ------------------------------------------------------------------ Symmetry & Grid Sync
 
     def _sync_symmetry_from_state(self, *, force: bool = False) -> None:
-        key = (self.project_controller.document_revision, self.project_controller.state.symmetry_mode)
-        if not force and key == self.session.last_synced_symmetry_key:
-            return
-        self.session.mark_symmetry_synced()
-        mode = self.project_controller.state.symmetry_mode
-        if self.map_editor.symmetry_mode is not mode:
-            self.map_editor.set_symmetry_mode(mode)
-        if self._viewport_3d is not None and self._viewport_3d.symmetry_mode is not mode:
-            self._viewport_3d.set_symmetry_mode(mode, emit=False)
+        self._studio_tabs.sync_symmetry_from_state(force=force)
 
     def _on_2d_symmetry_changed(self, mode: SymmetryMode) -> None:
-        if self._viewport_3d is not None:
-            self._viewport_3d.set_symmetry_mode(mode, emit=False)
-        if self.session.is_procedural_mode:
-            self.project_controller.set_symmetry_mode(mode)
-            self.session.mark_symmetry_synced()
+        self._studio_tabs.on_symmetry_changed(mode, from_3d=False)
 
     def _on_3d_symmetry_changed(self, mode: SymmetryMode) -> None:
-        self.map_editor.set_symmetry_mode(mode)
-        if self.session.is_procedural_mode:
-            self.project_controller.set_symmetry_mode(mode)
-            self.session.mark_symmetry_synced()
-
-    def _effective_symmetry_mode(self, requested: SymmetryMode) -> SymmetryMode:
-        if requested is not SymmetryMode.OFF:
-            return requested
-        if self.map_editor.symmetry_mode is not SymmetryMode.OFF:
-            return self.map_editor.symmetry_mode
-        return resolve_symmetry_mode(self.project_controller.state, SymmetryMode.OFF)
+        self._studio_tabs.on_symmetry_changed(mode, from_3d=True)
 
     def _symmetry_status_summary(self, requested: SymmetryMode) -> str:
-        mode = self._effective_symmetry_mode(requested)
-        return format_symmetry_measurement_summary(self.project_controller.measure_symmetry(mode))
+        return self._studio_tabs.symmetry_status_summary(requested)
 
     def _on_fix_symmetry_requested(self, options: SymmetryFixOptions) -> None:
-        if self.session.is_vmf_overlay_mode:
-            return
-        had_terrain = self.project_controller.terrain_result is not None
-        effective_opts = replace(options, mode=self._effective_symmetry_mode(options.mode))
-        try:
-            result = self.project_controller.fix_symmetry(effective_opts)
-        except CoreError as exc:
-            msg = f"Fix Symmetry failed: {exc}"
-            self.statusBar().showMessage(msg)
-            return
-        quad_sym = (
-            self.project_controller.measure_symmetry(SymmetryMode.QUAD_XY).is_symmetric
-            if not result.changed and result.report.mode is SymmetryMode.POINT_180
-            else False
-        )
-        msg = format_fix_symmetry_outcome_message(result, quad_xy_is_symmetric=quad_sym)
-        self.statusBar().showMessage(msg)
-        if result.changed and had_terrain and result.terrain_invalidated:
-            if self.project_controller.terrain_generation_pending:
-                self._schedule_auto_terrain_update()
-            else:
-                self._generate_terrain()
+        self._studio_tabs.on_fix_symmetry_requested(options)
 
     def _on_2d_snap_changed(self, grid_hu: float) -> None:
         if self._viewport_3d is not None:
@@ -921,114 +703,71 @@ class MainWindow(QMainWindow):
             parent=self,
         ).exec()
 
+    def _open_blender_prefabs_dialog(self) -> None:
+        if self._blender_prefabs_dialog is not None:
+            self._blender_prefabs_dialog.raise_()
+            self._blender_prefabs_dialog.activateWindow()
+            return
+        dlg = BlenderPrefabsDialog(
+            self.project_controller,
+            service=self._mprefab_service,
+            project_dir_provider=lambda: self.session.project_dir,
+            parent=self,
+        )
+        self._blender_prefabs_dialog = dlg
+        dlg.message.connect(self.statusBar().showMessage)
+        dlg.definition_reloaded.connect(self._on_mprefab_definition_reloaded)
+        dlg.place_requested.connect(self._start_mprefab_placement)
+        try:
+            dlg.exec()
+        finally:
+            dlg.shutdown()
+            if self._blender_prefabs_dialog is dlg:
+                self._blender_prefabs_dialog = None
+            dlg.deleteLater()
+
+    def _start_mprefab_placement(self, asset_id: str) -> None:
+        if self.session.is_vmf_overlay_mode and self.scene_controller.selected_object_ids:
+            self.workspace_coordinator.vmf_editing.select_objects(())
+            self._vmf_presenter.sync_views(refresh_panel=True)
+        self.map_editor.start_mprefab_placement(asset_id)
+        if self._viewport_3d is not None:
+            self._viewport_3d.start_mprefab_placement(asset_id)
+            if self.map_stack.currentWidget() is self._viewport_3d:
+                self._viewport_3d.canvas.setFocus()
+        else:
+            self.map_editor.setFocus()
+        self._mprefab_prefetcher.prefetch_state_definitions(
+            self.project_controller.draft_state,
+            canvas=self._viewport_3d.canvas if self._viewport_3d is not None else None,
+        )
+        self._refresh_active_tool_banner()
+        mode_tag = "VMF scene" if self.session.is_vmf_overlay_mode else "map"
+        self.statusBar().showMessage(
+            f"Placing Blender prefab {asset_id} in {mode_tag} — click in 2D/3D viewport ([ / ] rotate, Esc cancel)."
+        )
+
+    def _on_mprefab_definition_reloaded(self, asset_id: str) -> None:
+        defn = next((d for d in self.project_controller.draft_state.mprefab_definitions if d.asset_id == asset_id), None)
+        if defn is not None and defn.bundle_path:
+            self._mprefab_prefetcher.invalidate_bundle(defn.bundle_path)
+            self._mprefab_prefetcher.prefetch_definition(
+                defn, force_reload=True, canvas=self._viewport_3d.canvas if self._viewport_3d is not None else None
+            )
+            if self.session.is_vmf_overlay_mode:
+                self._vmf_presenter.selection_presenter.on_mprefab_definition_reloaded(defn)
+
+    def _on_mprefab_model_ready(self, model_path: str, skin: int, parsed: Any, force_replace: bool) -> None:
+        if self._closing or self._viewport_3d is None:
+            return
+        self._mprefab_prefetcher.apply_ready_to_canvas(self._viewport_3d.canvas, model_path, skin, parsed, force_replace)
+        self._viewport_3d.canvas.refresh_mprefab_render()
+        self._viewport_3d._refresh_tool_overlay()
+
     # ------------------------------------------------------------------ Declarative View Refresh
 
     def _refresh(self) -> None:
-        ctrl = self.project_controller
-        session = self.session
-        gen_running = self._terrain_bridge.running
-        self._sync_symmetry_from_state()
-        self.map_editor.refresh()
-        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
-            if ctrl.terrain_result is None and not session.is_vmf_overlay_mode:
-                self.map_stack.setCurrentWidget(self.map_editor)
-            else:
-                self._sync_viewport_3d_scene()
-
-        sculpt_pending = ctrl.sculpt_views_pending
-        self.analysis_panel.set_result(ctrl.analysis)
-        if not sculpt_pending:
-            self._rush_bridge.sync_or_request()
-        self.map_check_panel.set_items(
-            map_check_items(
-                ctrl.analysis,
-                ctrl.terrain_result,
-                ctrl.terrain_analysis,
-                ctrl.sightlines,
-                terrain_stale=ctrl.terrain_generation_pending,
-                vmf_backend=session.scene_controller.vmf_backend if session.is_vmf_overlay_mode else None,
-            )
-        )
-
-        io_running = self.io_busy
-        act = self._workspace.action_state(
-            generation_running=gen_running,
-            cubemap_running=self._export_presenter.cubemap_running,
-            io_running=io_running,
-            product_name=self._release_info.product_name,
-        )
-        display_art = session.display_artifacts
-
-        self.terrain_workflow_panel.refresh(
-            ctrl.state,
-            ctrl.terrain_result,
-            ctrl.minimap_result,
-            gen_running,
-            act.compile_terrain_available,
-            draft_state=ctrl.state,
-            terrain_stale=ctrl.terrain_generation_pending,
-            starter_compile_available=act.compile_starter_available,
-            launch_empires_available=act.launch_empires_available,
-            launch_empires_tooltip=act.launch_empires_tooltip,
-            build_cubemaps_available=act.build_cubemaps_available,
-            build_cubemaps_tooltip=act.build_cubemaps_tooltip,
-            vis_status_text=(
-                "Updating VIS summary…" if sculpt_pending else self._workspace.vis_status_text()
-            ),
-        )
-        self.terrain_workflow_panel.set_compile_resolution(display_art.launch_resolution)
-        self.terrain_analysis_panel.set_result(
-            ctrl.terrain_result,
-            ctrl.terrain_analysis,
-            ctrl.terrain_analysis_error,
-            sightlines=ctrl.sightlines,
-            sightlines_error=ctrl.sightlines_error,
-        )
-        if session.pending_map_config_text is None:
-            self.artifacts_panel.set_map_config(ctrl.state.map_name, ctrl.state.map_config_text)
-        else:
-            self.artifacts_panel.map_config_widget.set_map_name(ctrl.state.map_name)
-        self.artifacts_panel.set_cubemap_action_state(
-            act.build_cubemaps_available,
-            act.build_cubemaps_tooltip,
-            busy=self._export_presenter.cubemap_running,
-            status_text=display_art.cubemap_status_text,
-        )
-        self.artifacts_panel.set_state(display_art, terrain_stale=ctrl.terrain_generation_pending)
-
-        self._actions["save"].setEnabled(act.can_save)
-        self._actions["undo"].setEnabled(act.can_undo)
-        self._actions["redo"].setEnabled(act.can_redo)
-        self._actions["generate_terrain"].setEnabled(act.procedural_active and not gen_running)
-        self._actions["compare_seeds"].setEnabled(act.procedural_active and not gen_running)
-        self._actions["batch_textures"].setEnabled(act.procedural_active)
-        self._actions["fix_symmetry"].setEnabled(act.procedural_active)
-        self._actions["open_vmf_scene"].setEnabled(not io_running and not session.compile_state.running)
-        self._actions["import_bsp_scene"].setEnabled(not io_running and not session.compile_state.running)
-        self._actions["export_vmf_scene"].setEnabled(act.can_export_vmf_scene)
-        self._actions["close_vmf_scene"].setEnabled(act.vmf_overlay_active and not io_running)
-        self._actions["export_minimap"].setEnabled(act.can_export_minimap)
-        self._actions["export_vmf"].setEnabled(act.can_export_terrain_vmf)
-        self._actions["compile_vmf"].setEnabled(act.compile_vmf_action_enabled)
-        self._actions["export_starter_vmf"].setEnabled(act.can_export_starter_vmf)
-        self._actions["compile_starter"].setEnabled(
-            act.procedural_active and not gen_running and act.compile_starter_available
-        )
-        self._actions["cancel_compile"].setEnabled(act.cancel_compile_enabled)
-        self._actions["launch_empires"].setEnabled(act.launch_empires_available)
-        self._actions["build_cubemaps"].setEnabled(act.build_cubemaps_available)
-
-        self.terrain_workflow_panel.setEnabled(act.procedural_active)
-        self.minimap_panel.setEnabled(True)
-        self.minimap_panel.set_scene_backend(
-            self.scene_controller.vmf_backend if act.vmf_overlay_active else None,
-            preview_package=session.vmf_preview_package if act.vmf_overlay_active else None,
-        )
-        self.skybox_panel.setEnabled(act.procedural_active)
-        self.textures_panel.setEnabled(act.procedural_active)
-        sync_workspace_tool_availability(self.tool_rail, self.map_editor, self._viewport_3d, act.allowed_tools)
-        self._update_route_inspector()
-        self.setWindowTitle(act.window_title)
+        self._studio_tabs.refresh_window()
 
     # ------------------------------------------------------------------ VMF Overlay Presenter Forwarding
 
@@ -1036,16 +775,9 @@ class MainWindow(QMainWindow):
         return self._vmf_presenter.open_vmf_scene(vmf_path, use_disk_cache=use_disk_cache)
 
     def import_bsp_scene(
-        self,
-        bsp_path: str | Path,
-        *,
-        output_vmf_path: str | Path | None = None,
-        use_disk_cache: bool = True,
-        **opts: Any,
+        self, bsp_path: str | Path, *, output_vmf_path: str | Path | None = None, use_disk_cache: bool = True, **opts: Any,
     ) -> bool:
-        return self._vmf_presenter.import_bsp_scene(
-            bsp_path, output_vmf_path=output_vmf_path, use_disk_cache=use_disk_cache, **opts
-        )
+        return self._vmf_presenter.import_bsp_scene(bsp_path, output_vmf_path=output_vmf_path, use_disk_cache=use_disk_cache, **opts)
 
     def _open_vmf_scene_dialog(self) -> None:
         self._vmf_presenter.open_vmf_scene_dialog()
@@ -1057,63 +789,23 @@ class MainWindow(QMainWindow):
         self.flush_pending_post_sculpt_sync()
         self._vmf_presenter.export_vmf_scene_dialog()
 
-    def _close_vmf_scene(self) -> None:
+    def close_vmf_scene(self, *, check_dirty: bool = True) -> bool:
+        """Single canonical VMF-close command guarding unsaved overlay/sidecar edits."""
+        if self.session.is_vmf_overlay_mode:
+            self._vmf_presenter.commit_active_preview(refresh_panel=False)
+        plan = self._workspace.plan_close_vmf_scene()
+        if not plan.allowed:
+            if plan.error_message:
+                self.statusBar().showMessage(plan.error_message)
+            return False
+        if check_dirty and plan.requires_dirty_confirmation:
+            if not self._confirm_discard_for_mode(plan.dirty_mode_value):
+                return False
         self._vmf_presenter.close_vmf_scene()
+        return True
 
-    def _on_vmf_object_selected(self, object_id: str | None) -> None:
-        self._vmf_presenter.on_object_selected(object_id)
-
-    def _on_vmf_object_moved_2d(self, object_id: str, x: float, y: float, record_history: bool) -> None:
-        self._vmf_presenter.on_object_moved_2d(object_id, x, y, record_history)
-
-    def _on_vmf_entity_kv_applied(self, object_id: str, values: dict[str, str]) -> None:
-        self._vmf_presenter.on_entity_kv_applied(object_id, values)
-
-    def _on_vmf_auto_slope_alpha(self, slope_start: float, slope_full: float, invert: bool) -> None:
-        self._vmf_presenter.on_auto_slope_alpha(slope_start, slope_full, invert)
-
-    def _on_vmf_route_finished(self, points_xy: tuple[tuple[float, float], ...]) -> None:
-        self._vmf_presenter.on_route_finished(points_xy)
-
-    def _on_vmf_place_2d(self, x: float, y: float) -> None:
-        self._vmf_presenter.on_place_2d(x, y)
-
-    def _on_vmf_sculpt_dab_3d(
-        self, mode: str, x: float, y: float, radius_hu: float, strength: float, target_z: float | None, falloff: str = "soft"
-    ) -> None:
-        self._vmf_presenter.on_sculpt_dab_3d(mode, x, y, radius_hu, strength, target_z, falloff)
-
-    def _on_vmf_sculpt_committed_3d(self) -> None:
-        self._vmf_presenter.on_sculpt_committed_3d()
-
-    def _on_vmf_sculpt_stroke_2d(
-        self,
-        mode: str,
-        points: tuple[tuple[float, float], ...],
-        radius_hu: float,
-        strength: float,
-        target_z: float | None,
-        falloff: str = "soft",
-    ) -> None:
-        self._vmf_presenter.on_sculpt_stroke_2d(mode, points, radius_hu, strength, target_z, falloff)
-
-    def _on_vmf_clear_sculpts(self) -> None:
-        self._vmf_presenter.on_clear_sculpts()
-
-    def _on_vmf_build_plot_2d(self, x: float, y: float, radius_hu: float) -> None:
-        self._vmf_presenter.on_build_plot_2d(x, y, radius_hu)
-
-    def _on_vmf_base_3d(self, faction: str, x: float, y: float, z: float) -> None:
-        self._vmf_presenter.on_base_3d(faction, x, y, z)
-
-    def _on_vmf_resource_3d(self, x: float, y: float, z: float) -> None:
-        self._vmf_presenter.on_resource_3d(x, y, z)
-
-    def _on_vmf_create_center_zone(self) -> None:
-        self._vmf_presenter.on_create_center_zone()
-
-    def _on_vmf_inspection_layers_changed(self, categories: frozenset[str]) -> None:
-        self._vmf_presenter.on_inspection_layers_changed(categories)
+    def _close_vmf_scene(self) -> bool:
+        return self.close_vmf_scene(check_dirty=True)
 
     # ------------------------------------------------------------------ Export, Compile & Generation Forwarding
 
@@ -1132,11 +824,11 @@ class MainWindow(QMainWindow):
     def _compile_starter(self) -> None:
         self._export_presenter.compile_starter()
 
+    def _compile_and_play(self) -> None:
+        self._export_presenter.compile_and_play()
+
     def _cancel_compile(self) -> None:
         self._export_presenter.cancel_compile()
-
-    def _compile_succeeded(self, result: Any) -> None:
-        self._export_presenter.on_compile_succeeded(result)
 
     def _open_launch_options_dialog(self) -> None:
         self._export_presenter.open_launch_options_dialog()
@@ -1144,26 +836,14 @@ class MainWindow(QMainWindow):
     def _launch_map_in_empires(self) -> None:
         self._export_presenter.launch_map_in_empires()
 
-    def _current_empires_launch_plan(self):
-        return self._workspace.current_empires_launch_plan()
-
     def _build_cubemaps_via_empires(self) -> None:
         self._export_presenter.build_cubemaps_via_empires()
-
-    def _on_cubemap_build_completed(self, result: Any) -> None:
-        self._export_presenter.on_cubemap_build_completed(result)
 
     def _schedule_auto_terrain_update(self) -> None:
         self._terrain_bridge.schedule_auto_update()
 
     def _generate_terrain(self, _checked: bool = False, *, auto: bool = False) -> None:
         self._terrain_bridge.generate_terrain(_checked, auto=auto)
-
-    def _terrain_stage_a_ready(self, stage_a: TerrainStageAResult) -> None:
-        self._terrain_bridge.on_stage_a_ready(stage_a)
-
-    def _terrain_generation_finished(self) -> None:
-        self._terrain_bridge.on_finished()
 
     def _walkability_zone_clicked(self, grid_x: int, grid_y: int) -> None:
         ctrl = self.project_controller
@@ -1192,21 +872,20 @@ class MainWindow(QMainWindow):
 
     def _update_route_inspector(self, selection: Selection | None = None) -> None:
         del selection
-        if self._viewport_3d is not None and self.map_stack.currentWidget() is self._viewport_3d:
-            self._viewport_3d._sync_prop_options()
-            self._viewport_3d._position_floating()
-        else:
-            self.map_editor._sync_prop_options()
-            self.map_editor._position_floating_controls()
-
-    def _route_width_changed(self) -> None:
-        self.route_inspector._on_width_edit_finished()
+        self._studio_tabs.update_route_inspector()
 
     def _persist_project_dir(self) -> None:
         if self._settings is not None and self.session.project_dir is not None:
             self._settings.setValue(PROJECT_DIR_KEY, str(self.session.project_dir))
 
+    def _on_quickstart_draw_manually(self) -> None:
+        self.quickstart_overlay.dismiss()
+        self.map_editor.set_tool(EditorTool.BE_BASE)
+        self.map_editor.setFocus()
+
     def _new_project(self) -> None:
+        if self.session.is_vmf_overlay_mode and not self._confirm_discard_for_mode("vmf_overlay"):
+            return
         if not self._confirm_discard_if_dirty():
             return
         self._vmf_presenter.cancel_active_io()
@@ -1215,6 +894,7 @@ class MainWindow(QMainWindow):
         self._rush_bridge.cancel_active()
         if self.session.is_vmf_overlay_mode:
             self._vmf_presenter.close_vmf_scene()
+        self._studio_tabs.command_palette_controller.service.bookmarks.clear_procedural()
         self._workspace.new_project(new_project_state())
         self.map_stack.setCurrentWidget(self.map_editor)
         self.map_editor.set_tool(EditorTool.SELECT)
@@ -1223,10 +903,15 @@ class MainWindow(QMainWindow):
         self._sync_symmetry_from_state(force=True)
         self.map_editor.set_view_mode(VIEW_LAYOUT)
         self.map_editor.fit_map()
+        self.quickstart_overlay.reset_dismissed()
         self._refresh()
 
     def _open_qa_scenario(self, identifier: str) -> None:
-        if self._terrain_bridge.running or self.io_busy or not self._confirm_discard_if_dirty():
+        if self._terrain_bridge.running or self.io_busy:
+            return
+        if self.session.is_vmf_overlay_mode and not self._confirm_discard_for_mode("vmf_overlay"):
+            return
+        if not self._confirm_discard_if_dirty():
             return
         self._vmf_presenter.cancel_active_io()
         self._export_presenter.cancel_active_export()
@@ -1256,6 +941,7 @@ class MainWindow(QMainWindow):
             self._rush_bridge.cancel_active()
             if self.session.is_vmf_overlay_mode:
                 self._vmf_presenter.close_vmf_scene()
+            self._studio_tabs.command_palette_controller.service.bookmarks.clear_procedural()
             self._workspace.open_project(path)
             self._persist_project_dir()
             self.map_editor.set_tool(EditorTool.SELECT)
@@ -1267,19 +953,95 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Open failed", str(error))
             return False
 
+    def _confirm_discard_for_mode(self, dirty_mode_value: str | None) -> bool:
+        if dirty_mode_value is None:
+            return True
+        if dirty_mode_value == "vmf_overlay":
+            if not self.session.is_vmf_overlay_dirty:
+                return True
+            answer = QMessageBox.warning(
+                self,
+                "Unsaved VMF overlay changes",
+                "The current VMF overlay has unsaved changes.",
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save,
+            )
+            if answer == QMessageBox.StandardButton.Save:
+                return self._save_project()
+            return answer == QMessageBox.StandardButton.Discard
+        return self._confirm_discard_if_dirty()
+
+    def open_workspace_file(
+        self,
+        path: str | Path,
+        *,
+        interactive_bsp: bool = False,
+        check_dirty: bool = True,
+    ) -> bool:
+        """Unified Open/Drop entrypoint delegating format, dirty, and mode routing to ``WorkspaceCoordinator``."""
+        plan = self._workspace.plan_open_file(path)
+        if not plan.supported:
+            if plan.error_message:
+                self.statusBar().showMessage(plan.error_message)
+                if self.isVisible():
+                    QMessageBox.warning(self, "Cannot open file", plan.error_message)
+            return False
+        if check_dirty and plan.requires_dirty_confirmation:
+            if not self._confirm_discard_for_mode(plan.dirty_mode_value):
+                return False
+        if plan.kind == "project_json":
+            return self.open_project_file(plan.path)
+        if plan.kind == "vmf_scene":
+            return self.open_vmf_scene(plan.path)
+        if plan.kind == "bsp_scene":
+            if interactive_bsp:
+                self._vmf_presenter.import_bsp_scene_dialog(plan.path)
+                return True
+            return self.import_bsp_scene(plan.path)
+        if plan.kind == "sidecar_json":
+            try:
+                applied = self._workspace.load_vmf_sidecar(plan.path)
+                self._vmf_presenter.sync_views(refresh_panel=True)
+                self.statusBar().showMessage(applied.status_message)
+                return True
+            except Exception as error:
+                QMessageBox.critical(self, "Overlay load failed", str(error))
+                return False
+        return False
+
+    def dragEnterEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+            if self._workspace.select_dropped_file(paths) is not None:
+                event.acceptProposedAction()
+                return
+        event.ignore()
+
+    def dropEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        mime = event.mimeData()
+        if mime is not None and mime.hasUrls():
+            paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+            chosen = self._workspace.select_dropped_file(paths, require_existing_file=True)
+            if chosen is not None:
+                event.acceptProposedAction()
+                self.open_workspace_file(chosen, interactive_bsp=True)
+                return
+        event.ignore()
+
     def _open_project(self) -> None:
-        if not self._confirm_discard_if_dirty():
-            return
         proj_dir = self.session.project_dir
         start_dir = str(proj_dir) if proj_dir is not None and proj_dir.is_dir() else ""
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Open Mapire Project",
+            "Open Mapire Project or Source Map",
             start_dir,
-            "Mapire Project (*.json);;All files (*)",
+            UNIFIED_OPEN_FILE_FILTER,
         )
         if path:
-            self.open_project_file(path)
+            self.open_workspace_file(path, interactive_bsp=True)
 
     def _save_project(self) -> bool:
         self.flush_pending_post_sculpt_sync()
@@ -1346,11 +1108,16 @@ class MainWindow(QMainWindow):
         else:
             self.map_editor.commit_active_sculpt()
 
+    def has_active_drag_gesture(self) -> bool:
+        """Return True while any continuous 2D/3D drag, gizmo, or marquee gesture is active."""
+        return self._studio_tabs.has_active_drag_gesture()
+
     def _undo(self) -> None:
+        if self.has_active_drag_gesture():
+            return
         self._commit_active_sculpt_before_history()
         if self.session.is_vmf_overlay_mode:
-            if self._workspace.undo():
-                self._vmf_presenter.sync_views(refresh_panel=True)
+            if self._vmf_presenter.undo_overlay_edit():
                 self.statusBar().showMessage("Undid VMF overlay edit")
             return
         self._workspace.undo()
@@ -1358,10 +1125,11 @@ class MainWindow(QMainWindow):
             self._schedule_auto_terrain_update()
 
     def _redo(self) -> None:
+        if self.has_active_drag_gesture():
+            return
         self._commit_active_sculpt_before_history()
         if self.session.is_vmf_overlay_mode:
-            if self._workspace.redo():
-                self._vmf_presenter.sync_views(refresh_panel=True)
+            if self._vmf_presenter.redo_overlay_edit():
                 self.statusBar().showMessage("Redid VMF overlay edit")
             return
         self._workspace.redo()
@@ -1369,6 +1137,8 @@ class MainWindow(QMainWindow):
             self._schedule_auto_terrain_update()
 
     def _duplicate_selection(self) -> None:
+        if self.has_active_drag_gesture():
+            return
         if self.session.is_vmf_overlay_mode:
             self._vmf_presenter.on_duplicate_selected()
             return
@@ -1376,6 +1146,15 @@ class MainWindow(QMainWindow):
             self._viewport_3d._duplicate_selected_3d()
         else:
             self.map_editor._duplicate_selection()
+
+    def has_clipboard_items(self) -> bool:
+        return self._studio_tabs.has_clipboard_items()
+
+    def copy_selection(self, *, from_shortcut: bool = True) -> bool:
+        return self._studio_tabs.copy_selection(from_shortcut=from_shortcut)
+
+    def paste_clipboard_at(self, world_xyz: tuple[float, float, float] | None = None) -> bool:
+        return self._studio_tabs.paste_clipboard_at(world_xyz)
 
     def _on_map_config_edited(self, text: str) -> None:
         self._workspace.stage_pending_map_config(text)
@@ -1443,6 +1222,9 @@ class MainWindow(QMainWindow):
         self._appearance_bridge.shutdown()
         self._post_sculpt_bridge.shutdown()
         self._rush_bridge.shutdown()
+        if self._blender_prefabs_dialog is not None and shiboken6.isValid(self._blender_prefabs_dialog):
+            self._blender_prefabs_dialog.shutdown()
+        self._mprefab_prefetcher.shutdown()
         if shiboken6.isValid(self.skybox_panel):
             self.skybox_panel.wait_for_shutdown()
         if shiboken6.isValid(self.textures_panel):

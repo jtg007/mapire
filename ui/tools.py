@@ -37,6 +37,7 @@ class SelectionKind(str, Enum):
     MAP_ZONE = "MAP_ZONE"
     STARTER_BUILDING = "STARTER_BUILDING"
     STRUCTURE = "STRUCTURE"
+    MPREFAB = "MPREFAB"
     JUNCTION = "JUNCTION"
     ROUTE = "ROUTE"
 
@@ -79,6 +80,10 @@ class Selection:
     @classmethod
     def structure(cls, structure_id: str) -> "Selection":
         return cls(SelectionKind.STRUCTURE, structure_id)
+
+    @classmethod
+    def mprefab(cls, instance_id: str) -> "Selection":
+        return cls(SelectionKind.MPREFAB, instance_id)
 
     @classmethod
     def junction(cls, junction_id: str) -> "Selection":

@@ -38,7 +38,7 @@ from PySide6.QtOpenGL import (
 from PySide6.QtWidgets import QApplication
 from shiboken6 import VoidPtr
 
-from core.scene import SceneBackend, SceneBounds
+from core.scene import SceneBackend, SceneBounds, filter_material_batch_vertices_by_side_ids
 
 from .gl_scene_3d import (
     GL_BLEND,
@@ -65,7 +65,11 @@ from .gl_scene_3d import (
     upload_2d_texture,
     upload_skybox_cubemap,
 )
-from .map_overlay import terrain_shade_rgb
+from .vmf_topdown_cpu import (
+    build_prop_topdown_key, build_surface_topdown_key, capture_vmf_topdown_rgb,
+    compute_topdown_dimensions, qimage_to_rgb_array,
+    rasterize_cutaway_heightfield_cpu, render_vmf_topdown_cpu,
+)
 
 # Orthographic top-down water fragment shader:
 # - Uses parallel top-down view (0, 0, 1) so there is no radial specular hotspot at map corners.
@@ -89,6 +93,8 @@ uniform vec3 uSunColor;
 uniform vec3 uFogColor;
 uniform vec3 uZenithColor;
 uniform int uTropical;
+uniform int uCutawayEnabled;
+uniform float uCutawayZ;
 
 vec3 sampleSky(vec3 dir) {
     if (uHasSkyCube == 1) {
@@ -99,6 +105,9 @@ vec3 sampleSky(vec3 dir) {
 }
 
 void main() {
+    if (uCutawayEnabled == 1 && vRawPos.z > uCutawayZ) {
+        discard;
+    }
     float d = max(vDepth, 0.0);
     if (uHasDepthTex == 1) {
         vec2 uv = clamp((vRawPos.xy - uBoundsMin) * uBoundsInvSize, vec2(0.0), vec2(1.0));
@@ -144,15 +153,6 @@ if TYPE_CHECKING:
     from source.vmf_scene.vmf_preview_assets import VmfPreviewPackage
 
 
-def compute_topdown_dimensions(bounds: SceneBounds, max_size_px: int = 1536) -> tuple[int, int]:
-    """Return aspect-preserving ``(width, height)`` pixel dimensions for ``bounds``."""
-    max_px = max(128, int(max_size_px))
-    aspect = float(bounds.width_hu) / max(1.0, float(bounds.height_hu))
-    if aspect >= 1.0:
-        return max_px, max(64, int(round(max_px / aspect)))
-    return max(64, int(round(max_px * aspect))), max_px
-
-
 def build_ortho_topdown_mvp(bounds: SceneBounds) -> QMatrix4x4:
     """Right-handed orthographic projection looking straight down ``-Z`` with ``+Y`` north.
 
@@ -182,55 +182,6 @@ def build_ortho_topdown_mvp(bounds: SceneBounds) -> QMatrix4x4:
     return QMatrix4x4(*[float(v) for v in mat.ravel()])
 
 
-def render_vmf_topdown_cpu(
-    backend: SceneBackend,
-    package: "VmfPreviewPackage | None" = None,
-) -> QImage:
-    """Fast pure-CPU water-aware relief render for offscreen/non-GL environments."""
-    field = backend.surface.primary_heightfield
-    heights = np.asarray(field.values, dtype=np.float64)
-    rgb = np.array(terrain_shade_rgb(heights), dtype=np.uint8, copy=True)
-
-    # Tint water volumes / submerged terrain so coastal & island maps read clearly even without GL.
-    water_level: float | None = None
-    tropical = False
-    if package is not None and package.water is not None:
-        water_level = float(package.water.water_level_hu)
-        tropical = bool(package.water.tropical)
-    else:
-        water_vols = [v for v in backend.inspection_volumes() if v.category == "water"]
-        if water_vols:
-            water_level = float(max(v.bounds_max[2] for v in water_vols))
-            tropical = any("tropic" in (getattr(v, "label", "") or "").lower() for v in water_vols)
-
-    if water_level is not None and heights.size > 0:
-        # rgb is north-up (row 0 = max_y), heights is south-up (row 0 = min_y).
-        h_north = heights[::-1, :]
-        depth = water_level - h_north
-        under = depth > 0.0
-        if np.any(under):
-            d_pos = np.clip(depth, 0.0, 1000.0)
-            depth_t = 1.0 - np.exp(-d_pos / 140.0)
-            shallow = np.array([42.0, 148.0, 162.0] if tropical else [36.0, 104.0, 132.0])
-            deep = np.array([14.0, 60.0, 98.0] if tropical else [14.0, 44.0, 74.0])
-            water_col = shallow[None, None, :] * (1.0 - depth_t[..., None]) + deep[None, None, :] * depth_t[..., None]
-            # Crisp shoreline foam band (0..18 HU depth)
-            foam = np.clip((18.0 - d_pos) / 18.0, 0.0, 1.0) * 0.42
-            water_col = water_col * (1.0 - foam[..., None]) + 228.0 * foam[..., None]
-            alpha = np.clip(0.52 + 0.44 * depth_t, 0.52, 0.96)[..., None]
-            blended = rgb.astype(np.float64) * (1.0 - alpha) + water_col * alpha
-            rgb = np.where(under[..., None], np.clip(blended, 0.0, 255.0).astype(np.uint8), rgb)
-
-    contiguous = np.ascontiguousarray(rgb)
-    return QImage(
-        contiguous.data,
-        contiguous.shape[1],
-        contiguous.shape[0],
-        contiguous.strides[0],
-        QImage.Format.Format_RGB888,
-    ).convertToFormat(QImage.Format.Format_RGB32)
-
-
 class VmfTopDownRenderer:
     """Offscreen OpenGL 3.3 Core orthographic renderer for VMF 2D Terrain mode."""
 
@@ -255,7 +206,8 @@ class VmfTopDownRenderer:
         self._uploaded_backend_id: int | None = None
         self._uploaded_pkg_id: int | None = None
         self._uploaded_disp_rev: int = -1
-        self._uploaded_overlay_rev: int = -1
+        self._uploaded_prop_key: tuple[object, ...] | None = None
+        self._uploaded_solid_vis_rev: int = -1
         self._gl_batches: list[GLVmfMaterialBatch] = []
         self._water_vbo: QOpenGLBuffer | None = None
         self._water_vert_count: int = 0
@@ -386,9 +338,10 @@ class VmfTopDownRenderer:
             if batch.vertex_count <= 0:
                 continue
             vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
+            src_sids = getattr(batch, "source_side_ids", None)
             vbo.setUsagePattern(
                 QOpenGLBuffer.UsagePattern.DynamicDraw
-                if batch.source_vertex_indices is not None
+                if (batch.source_vertex_indices is not None or src_sids is not None)
                 else QOpenGLBuffer.UsagePattern.StaticDraw
             )
             if not vbo.create():
@@ -424,6 +377,8 @@ class VmfTopDownRenderer:
                         if batch.source_vertex_indices is not None
                         else None
                     ),
+                    source_side_ids=src_sids,
+                    base_vertices=batch.vertices if (src_sids is not None and batch.source_vertex_indices is None) else None,
                 )
             )
 
@@ -459,7 +414,28 @@ class VmfTopDownRenderer:
         self._uploaded_backend_id = id(backend)
         self._uploaded_pkg_id = id(package)
         self._uploaded_disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
-        self._uploaded_overlay_rev = int(backend.objects.overlay_revision)
+        self._uploaded_prop_key = build_prop_topdown_key(backend, show_props=True)
+        self._uploaded_solid_vis_rev = int(
+            getattr(backend, "solid_visibility_revision", getattr(backend, "visgroup_revision", 0))
+        )
+        if getattr(backend, "has_active_solid_vis_filter", getattr(backend, "quick_hide_active", False) or getattr(backend, "visgroup_filter_active", False)):
+            self._refresh_visibility_current(backend)
+
+    def _refresh_visibility_current(self, backend: SceneBackend) -> None:
+        hidden_sides = backend.effective_hidden_side_ids() if hasattr(backend, "effective_hidden_side_ids") else frozenset()
+        iso_sides = backend.effective_isolated_side_ids() if hasattr(backend, "effective_isolated_side_ids") else None
+        for batch in self._gl_batches:
+            src_verts = batch.vertices_buf if batch.vertices_buf is not None else batch.base_vertices
+            if src_verts is None or batch.source_side_ids is None:
+                continue
+            filtered, vcount = filter_material_batch_vertices_by_side_ids(
+                src_verts, batch.source_side_ids, hidden_side_ids=hidden_sides, isolated_side_ids=iso_sides
+            )
+            batch.vbo.bind()
+            if vcount > 0:
+                batch.vbo.allocate(filtered.tobytes(), filtered.nbytes)
+            batch.vbo.release()
+            batch.vertex_count = vcount
 
     def _upload_water_depth_tex_current(self, backend: SceneBackend, water_level_hu: float) -> None:
         """Upload a north-up RGB8 depth map encoding ``clamp((water_z - height)/256, 0, 1)``."""
@@ -509,6 +485,8 @@ class VmfTopDownRenderer:
         package: "VmfPreviewPackage",
         sun_vec: QVector3D,
         eye_vec: QVector3D,
+        *,
+        cutaway_z: float | None = None,
     ) -> None:
         if self._prop_prog is None or self._model_lib is None or not self._prop_groups:
             return
@@ -517,6 +495,8 @@ class VmfTopDownRenderer:
         prog.bind()
         prog.setUniformValue("uMVP", q_mvp)
         gl.glUniform1f(prog.uniformLocation("uZScale"), 1.0)
+        gl.glUniform1i(prog.uniformLocation("uCutawayEnabled"), 1 if cutaway_z is not None else 0)
+        gl.glUniform1f(prog.uniformLocation("uCutawayZ"), float(cutaway_z) if cutaway_z is not None else 1e9)
         gl.glUniform2f(prog.uniformLocation("uWorldSize"), float(bounds.width_hu), float(bounds.height_hu))
         prog.setUniformValue("uSunDir", sun_vec)
         prog.setUniformValue("uSunRgb", QVector3D(*atm.sun_rgb))
@@ -585,33 +565,45 @@ class VmfTopDownRenderer:
                         sub.texture.release(0)
         prog.release()
 
+    def will_use_gpu(self, package: "VmfPreviewPackage | None" = None) -> bool:
+        """Return True iff the GPU offscreen FBO pipeline will be used for *package*."""
+        return bool(package is not None and package.material_batches and self._ensure_gl())
+
     def render(
         self,
         backend: SceneBackend,
         package: "VmfPreviewPackage | None" = None,
         *,
         show_props: bool = True,
+        cutaway_z: float | None = None,
     ) -> QImage:
         """Return a cached north-up ``Format_RGB32`` top-down render of ``backend``."""
         disp_rev = int(getattr(backend, "displacement_revision", backend.surface.terrain_revision))
-        overlay_rev = int(backend.objects.overlay_revision)
-        vg_rev = int(getattr(backend, "visgroup_revision", 0))
-        pkg_id = id(package) if package is not None else 0
+        surface_key = build_surface_topdown_key(backend, package, cutaway_z=cutaway_z)
         want_props = bool(show_props)
-        key = (id(backend), pkg_id, backend.surface.terrain_revision, disp_rev, overlay_rev, vg_rev, want_props)
-        if self._cached_key == key and self._cached_image is not None and not self._cached_image.isNull():
-            return self._cached_image
+        use_gpu = self.will_use_gpu(package)
 
-        if package is not None and package.material_batches and self._ensure_gl():
-            img = self._render_gpu(backend, package, disp_rev, overlay_rev, show_props=want_props)
+        if use_gpu and package is not None:
+            prop_key = build_prop_topdown_key(backend, show_props=want_props)
+            key: tuple[object, ...] = ("gpu", surface_key, prop_key)
+            if self._cached_key == key and self._cached_image is not None and not self._cached_image.isNull():
+                return self._cached_image
+            img = self._render_gpu(
+                backend, package, disp_rev, prop_key, show_props=want_props, cutaway_z=cutaway_z
+            )
             if img is not None and not img.isNull():
                 self._cached_key = key
                 self._cached_image = img
                 self._last_used_gpu = True
                 return img
 
-        img = render_vmf_topdown_cpu(backend, package)
-        self._cached_key = key
+        # Pure CPU fallback does NOT draw 3D props -> strictly ignore prop_topdown_key / overlay_revision!
+        cpu_key: tuple[object, ...] = ("cpu", surface_key)
+        if self._cached_key == cpu_key and self._cached_image is not None and not self._cached_image.isNull():
+            return self._cached_image
+
+        img = render_vmf_topdown_cpu(backend, package, cutaway_z=cutaway_z)
+        self._cached_key = cpu_key
         self._cached_image = img
         self._last_used_gpu = False
         return img
@@ -621,9 +613,10 @@ class VmfTopDownRenderer:
         backend: SceneBackend,
         package: "VmfPreviewPackage",
         disp_rev: int,
-        overlay_rev: int,
+        prop_key: tuple[object, ...],
         *,
         show_props: bool = True,
+        cutaway_z: float | None = None,
     ) -> QImage | None:
         if self._gl_ctx is None or self._gl_surface is None or self._gl_funcs is None or self._vao is None:
             return None
@@ -639,14 +632,20 @@ class VmfTopDownRenderer:
                 return None
 
             need_upload = self._uploaded_backend_id != id(backend) or self._uploaded_pkg_id != id(package)
+            solid_vis_rev = int(
+                getattr(backend, "solid_visibility_revision", getattr(backend, "visgroup_revision", 0))
+            )
             if need_upload:
                 self._upload_package_current(backend, package)
             else:
                 if self._uploaded_disp_rev != disp_rev:
                     self._uploaded_disp_rev = disp_rev
                     self._refresh_displacements_current(backend)
-                if self._uploaded_overlay_rev != overlay_rev:
-                    self._uploaded_overlay_rev = overlay_rev
+                if self._uploaded_solid_vis_rev != solid_vis_rev:
+                    self._uploaded_solid_vis_rev = solid_vis_rev
+                    self._refresh_visibility_current(backend)
+                if show_props and self._uploaded_prop_key != prop_key:
+                    self._uploaded_prop_key = prop_key
                     try:
                         from source.vmf_scene.vmf_preview_assets import build_vmf_prop_overlay
 
@@ -701,6 +700,8 @@ class VmfTopDownRenderer:
                 gl.glUniform1i(vprog.uniformLocation("uUseFog"), 0)
                 gl.glUniform1f(vprog.uniformLocation("uFogStart"), 1e6)
                 gl.glUniform1f(vprog.uniformLocation("uFogEnd"), 2e6)
+                gl.glUniform1i(vprog.uniformLocation("uCutawayEnabled"), 1 if cutaway_z is not None else 0)
+                gl.glUniform1f(vprog.uniformLocation("uCutawayZ"), float(cutaway_z) if cutaway_z is not None else 1e9)
 
                 a_pos = vprog.attributeLocation("aPos")
                 a_nrm = vprog.attributeLocation("aNormal")
@@ -719,6 +720,8 @@ class VmfTopDownRenderer:
                 v_stride = 9 * 4
 
                 for batch in self._gl_batches:
+                    if batch.vertex_count <= 0:
+                        continue
                     if batch.tex0 is not None:
                         batch.tex0.bind(0)
                         gl.glUniform1i(loc_t0, 0)
@@ -761,7 +764,7 @@ class VmfTopDownRenderer:
 
             # 2) Real StudioMDL 3D props (trees, rocks, ships, buildings, vehicles, crates)
             if show_props:
-                self._draw_props_current(gl, q_mvp, bounds, package, sun_vec, eye_vec)
+                self._draw_props_current(gl, q_mvp, bounds, package, sun_vec, eye_vec, cutaway_z=cutaway_z)
 
             # 3) Reflective translucent water pass over submerged seabed & shorelines
             if self._water_prog is not None and self._water_vbo is not None and self._water_vert_count > 0:
@@ -793,6 +796,8 @@ class VmfTopDownRenderer:
                 wprog.setUniformValue("uFogColor", fog_vec)
                 wprog.setUniformValue("uZenithColor", QVector3D(*atm.zenith_rgb))
                 gl.glUniform1i(wprog.uniformLocation("uTropical"), 1 if self._water_tropical else 0)
+                gl.glUniform1i(wprog.uniformLocation("uCutawayEnabled"), 1 if cutaway_z is not None else 0)
+                gl.glUniform1f(wprog.uniformLocation("uCutawayZ"), float(cutaway_z) if cutaway_z is not None else 1e9)
 
                 self._water_vbo.bind()
                 a_pos = wprog.attributeLocation("aPos")
@@ -827,7 +832,8 @@ class VmfTopDownRenderer:
         self._uploaded_backend_id = None
         self._uploaded_pkg_id = None
         self._uploaded_disp_rev = -1
-        self._uploaded_overlay_rev = -1
+        self._uploaded_prop_key = None
+        self._uploaded_solid_vis_rev = -1
         self._prop_groups = {}
         self._model_lib = None
 
@@ -863,39 +869,3 @@ class VmfTopDownRenderer:
             finally:
                 self._gl_ctx.doneCurrent()
         self._gl_ready = False
-
-
-def qimage_to_rgb_array(image: QImage | None) -> np.ndarray | None:
-    """Convert a ``QImage`` into a detached contiguous ``(H, W, 3)`` ``uint8`` RGB array."""
-    if image is None or image.isNull():
-        return None
-    rgb_img = image.convertToFormat(QImage.Format.Format_RGB888)
-    w, h = int(rgb_img.width()), int(rgb_img.height())
-    if w <= 0 or h <= 0:
-        return None
-    bpl = int(rgb_img.bytesPerLine())
-    raw = bytes(rgb_img.constBits())[: h * bpl]
-    if len(raw) < h * bpl:
-        return None
-    arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, bpl))
-    return np.ascontiguousarray(arr[:, : w * 3].reshape((h, w, 3)).copy())
-
-
-def capture_vmf_topdown_rgb(
-    renderer: VmfTopDownRenderer | None,
-    backend: SceneBackend | None,
-    package: "VmfPreviewPackage | None",
-    *,
-    show_props: bool = True,
-) -> np.ndarray | None:
-    """Render and detach a true-to-game OpenGL top-down RGB array for VMF minimap export.
-
-    Returns ``None`` when OpenGL 3.3 is unavailable (e.g. offscreen tests) or when no textured
-    material batches exist yet, allowing the caller to fall back cleanly to the CPU renderer.
-    """
-    if renderer is None or backend is None or package is None or not package.material_batches:
-        return None
-    qimg = renderer.render(backend, package, show_props=show_props)
-    if not renderer.last_used_gpu or qimg.isNull():
-        return None
-    return qimage_to_rgb_array(qimg)

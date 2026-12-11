@@ -112,7 +112,7 @@ def _parse_cli_args(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]
         "file",
         nargs="?",
         default=None,
-        help="Optional project (.tgv2.json / .json) or Source map (.vmf) to open on startup.",
+        help="Optional project (.json), Source map (.vmf), or compiled BSP (.bsp) to open on startup.",
     )
     return parser.parse_known_args(list(argv))
 
@@ -122,13 +122,7 @@ def _open_startup_file(window: MainWindow, raw_path: str) -> None:
     if not target.is_file():
         QMessageBox.warning(window, "File not found", f"Could not find file:\n{target}")
         return
-    if target.suffix.casefold() == ".vmf":
-        try:
-            window.open_vmf_scene(target)
-        except Exception as error:
-            QMessageBox.critical(window, "Open VMF failed", str(error))
-    else:
-        window.open_project_file(target)
+    window.open_workspace_file(target, interactive_bsp=False, check_dirty=False)
 
 
 def _configure_stdio_streams() -> None:

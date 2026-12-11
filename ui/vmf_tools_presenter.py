@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable
 from PySide6.QtCore import QObject, Qt, QThread, Slot
 from PySide6.QtWidgets import QApplication, QFileDialog, QMainWindow, QMessageBox
 
-from core.scene import PropOptimizationPlan, VmfAuditReport, VmfLeakPointfile, VmfWorldOverrides
+from core.scene import PropOptimizationPlan, VmfAuditReport, VmfLeakPointfile, VmfSelectionRef, VmfWorldOverrides
 
 from .vmf_audit_dialog import VmfAuditDialog
 from .vmf_io_worker import (
@@ -97,16 +97,15 @@ class VmfToolsPresenter(QObject):
         if self._audit_dialog is not None:
             self._audit_dialog.close()
             self._audit_dialog = None
-        thread = self._bg_thread
-        worker = self._bg_worker
+        th, wk = self._bg_thread, self._bg_worker
         self._bg_thread = None
         self._bg_worker = None
         self._bg_cancel_event = None
-        stop_vmf_io_thread(thread, worker, disconnect_finished=True)
+        stop_vmf_io_thread(th, wk, disconnect_finished=True, delete_later=False)
 
     def connect_signals(self) -> None:
         p = self._inspector
-        p.world_overrides_applied.connect(self.on_world_overrides_applied)
+        p.world_overrides_changed.connect(self.on_world_overrides_changed)
         p.fix_farz_requested.connect(self.on_fix_farz)
         p.sync_sky_camera_fog_requested.connect(self.on_sync_sky_camera_fog)
         p.reset_atmosphere_requested.connect(self.on_reset_atmosphere)
@@ -116,6 +115,8 @@ class VmfToolsPresenter(QObject):
         p.jump_leak_void_requested.connect(self.jump_to_leak_void)
         p.clear_leak_requested.connect(self.clear_leak_pointfile)
         p.auto_reground_toggled.connect(self.on_auto_reground_toggled)
+        p.auto_slope_alpha_requested.connect(self.on_auto_slope_alpha)
+        p.clear_sculpts_requested.connect(self.on_clear_sculpts)
 
         zri = p.zone_route_inspector
         zri.zone_selected.connect(self.on_zone_selected_from_panel)
@@ -141,10 +142,20 @@ class VmfToolsPresenter(QObject):
         ed.vmf_route_waypoint_delete_requested.connect(self.on_route_waypoint_deleted)
         ed.vmf_route_delete_requested.connect(self.on_route_deleted)
         ed.vmf_clear_paint_requested.connect(self.on_clear_paint_alpha)
+        ed.vmf_sculpt_stroke.connect(self.on_sculpt_stroke_2d)
+        ed.vmf_build_plot_requested.connect(self.on_build_plot_2d)
+        ed.vmf_route_finished.connect(self.on_route_finished)
+        ed.vmf_clear_sculpts_requested.connect(self.on_clear_sculpts)
         ed.tool_options_bar.auto_reground_toggled.connect(self.on_auto_reground_toggled)
         ed.tool_options_bar.auto_slope_blend_requested.connect(self.on_quick_auto_slope_blend)
 
     def connect_vmf3_viewport_3d(self, vp: TerrainViewport3D) -> None:
+        vp.vmf_sculpt_dab.connect(self.on_sculpt_dab_3d)
+        vp.vmf_sculpt_committed.connect(self.on_sculpt_committed_3d)
+        vp.vmf_sculpt_cancelled.connect(self.on_sculpt_cancelled_3d)
+        vp.vmf_build_plot_requested.connect(self.on_build_plot_3d)
+        vp.vmf_route_finished.connect(self.on_route_finished)
+        vp.vmf_clear_sculpts_requested.connect(self.on_clear_sculpts)
         vp.vmf_sculpt_stroke_preview.connect(self.on_sculpt_stroke_preview_3d)
         vp.vmf_clear_paint_requested.connect(self.on_clear_paint_alpha)
         vp.tool_options_bar.auto_reground_toggled.connect(self.on_auto_reground_toggled)
@@ -160,24 +171,23 @@ class VmfToolsPresenter(QObject):
         status_message: str,
     ) -> None:
         if self._bg_thread is not None:
-            prev = self._bg_thread
-            prev_worker = self._bg_worker
+            prev, prev_worker = self._bg_thread, self._bg_worker
             self.cancel_active_bg()
             self._bg_thread = None
             self._bg_worker = None
             self._bg_cancel_event = None
             stop_vmf_io_thread(prev, prev_worker, disconnect_finished=True)
 
-        self._bg_cancel_event = snapshot.cancel_event
-        self._window.statusBar().showMessage(status_message)
         thread, worker = start_vmf_io_thread(
             snapshot,
             on_succeeded=self._on_bg_succeeded,
             on_failed=self._on_bg_failed,
             on_finished=self._on_bg_finished,
         )
+        self._bg_cancel_event = snapshot.cancel_event
         self._bg_worker = worker
         self._bg_thread = thread
+        self._window.statusBar().showMessage(status_message)
 
     @Slot(object)
     def _on_bg_succeeded(self, outcome: VmfIoWorkerOutcome) -> None:
@@ -237,7 +247,7 @@ class VmfToolsPresenter(QObject):
     def _on_bg_finished(self) -> None:
         sender = self.sender()
         thread = sender if isinstance(sender, QThread) else self._bg_thread
-        if thread is None or thread is self._bg_thread:
+        if thread is self._bg_thread:
             self._bg_worker = None
             self._bg_thread = None
             self._bg_cancel_event = None
@@ -245,14 +255,19 @@ class VmfToolsPresenter(QObject):
 
     # ------------------------------------------------------------------ VMF 2a: Live Atmosphere
 
-    def on_world_overrides_applied(self, overrides: VmfWorldOverrides) -> None:
+    def on_world_overrides_changed(self, overrides: VmfWorldOverrides, record_history: bool = True) -> None:
         be = self._workspace.scene_controller.vmf_backend
         if be is None:
             return
         prev_atm = self._workspace.vmf_editing.resolved_atmosphere()
         prev_sky = prev_atm.skyname if prev_atm is not None else None
-        changed = self._workspace.vmf_editing.set_world_overrides(overrides)
-        self._sync_views(True)
+        changed = self._workspace.vmf_editing.set_world_overrides(
+            overrides,
+            record_history=bool(record_history),
+        )
+        self._sync_views(bool(record_history))
+        if not record_history:
+            return
         new_atm = self._workspace.vmf_editing.resolved_atmosphere()
         if changed:
             self._window.statusBar().showMessage("Updated VMF atmosphere overrides live (Ctrl+Z to undo).")
@@ -435,7 +450,7 @@ class VmfToolsPresenter(QObject):
     def on_auto_reground_toggled(self, enabled: bool) -> None:
         flag = bool(enabled)
         self._workspace.vmf_editing.set_auto_reground_on_sculpt(flag)
-        cb = self._inspector.auto_reground_cb
+        cb = self._inspector.scene_tab.auto_reground_cb
         was = cb.blockSignals(True)
         cb.setChecked(flag)
         cb.blockSignals(was)
@@ -448,10 +463,11 @@ class VmfToolsPresenter(QObject):
     def on_quick_auto_slope_blend(self) -> None:
         if not self._workspace.session.is_vmf_overlay_mode:
             return
+        wt = self._inspector.world_style_tab
         self._inspector.auto_slope_alpha_requested.emit(
-            float(self._inspector.slope_start_spin.value()),
-            float(self._inspector.slope_full_spin.value()),
-            bool(self._inspector.slope_invert_cb.isChecked()),
+            float(wt.slope_start_spin.value()),
+            float(wt.slope_full_spin.value()),
+            bool(wt.slope_invert_cb.isChecked()),
         )
 
     def on_clear_paint_alpha(self) -> None:
@@ -477,27 +493,44 @@ class VmfToolsPresenter(QObject):
         ):
             self._sync_views(False)
 
+    def _commit_active_preview_quiet(self) -> None:
+        be = self._workspace.scene_controller.vmf_backend
+        if be is not None and be.history.has_active_preview:
+            be.commit_overlay_preview()
+            self._sync_views(False)
+
     def on_zone_selected_from_panel(self, volume_id: object) -> None:
+        self._commit_active_preview_quiet()
         vid = str(volume_id) if volume_id else None
-        if self._map_editor is not None:
-            self._map_editor.set_vmf_selected_zone(vid)
+        self._workspace.vmf_editing.selection.select_ref(VmfSelectionRef("block_volume", vid) if vid else None)
+        self._sync_views(False)
 
     def on_zone_selected_from_canvas(self, volume_id: object) -> None:
+        self._commit_active_preview_quiet()
         vid = str(volume_id) if volume_id else None
+        self._workspace.vmf_editing.selection.select_ref(VmfSelectionRef("block_volume", vid) if vid else None)
         self._inspector.zone_route_inspector.select_zone(vid)
+        if vid is not None:
+            self._inspector.scene_tab.set_context_mode("zone_route")
+        self._sync_views(False)
 
-    def on_zone_updated(self, volume_id: str, payload: object) -> None:
+    def on_zone_updated(self, volume_id: str, payload: object, record_history: bool = True) -> None:
         if not isinstance(payload, dict):
             return
-        vol = self._workspace.vmf_editing.update_block_volume(volume_id, **payload)
+        vol = self._workspace.vmf_editing.update_block_volume(
+            volume_id,
+            record_history=bool(record_history),
+            **payload,
+        )
         if vol is not None:
-            self._sync_views(True)
-            self._inspector.zone_route_inspector.select_zone(vol.volume_id)
-            if self._map_editor is not None:
-                self._map_editor.set_vmf_selected_zone(vol.volume_id)
-            self._window.statusBar().showMessage(
-                f"Updated VMF zone {vol.volume_id} ({vol.label}, Z={vol.bounds_min[2]:.0f}→{vol.bounds_max[2]:.0f} · Ctrl+Z to undo)"
-            )
+            self._sync_views(bool(record_history))
+            if record_history:
+                self._inspector.zone_route_inspector.select_zone(vol.volume_id)
+                if self._map_editor is not None:
+                    self._map_editor.set_vmf_selected_zone(vol.volume_id)
+                self._window.statusBar().showMessage(
+                    f"Updated VMF zone {vol.volume_id} ({vol.label}, Z={vol.bounds_min[2]:.0f}→{vol.bounds_max[2]:.0f} · Ctrl+Z to undo)"
+                )
 
     def on_zone_vertex_moved(self, volume_id: str, vertex_index: int, x: float, y: float) -> None:
         vol = self._workspace.vmf_editing.move_block_volume_vertex(volume_id, vertex_index, x, y, record_history=True)
@@ -528,26 +561,37 @@ class VmfToolsPresenter(QObject):
             self._window.statusBar().showMessage(f"Deleted VMF zone {volume_id} (Ctrl+Z to undo)")
 
     def on_route_selected_from_panel(self, route_id: object) -> None:
+        self._commit_active_preview_quiet()
         rid = str(route_id) if route_id else None
-        if self._map_editor is not None:
-            self._map_editor.set_vmf_selected_route(rid)
+        self._workspace.vmf_editing.selection.select_ref(VmfSelectionRef("overlay_route", rid) if rid else None)
+        self._sync_views(False)
 
     def on_route_selected_from_canvas(self, route_id: object) -> None:
+        self._commit_active_preview_quiet()
         rid = str(route_id) if route_id else None
+        self._workspace.vmf_editing.selection.select_ref(VmfSelectionRef("overlay_route", rid) if rid else None)
         self._inspector.zone_route_inspector.select_route(rid)
+        if rid is not None:
+            self._inspector.scene_tab.set_context_mode("zone_route")
+        self._sync_views(False)
 
-    def on_route_updated(self, route_id: str, payload: object) -> None:
+    def on_route_updated(self, route_id: str, payload: object, record_history: bool = True) -> None:
         if not isinstance(payload, dict):
             return
-        rt = self._workspace.vmf_editing.update_overlay_route(route_id, **payload)
+        rt = self._workspace.vmf_editing.update_overlay_route(
+            route_id,
+            record_history=bool(record_history),
+            **payload,
+        )
         if rt is not None:
-            self._sync_views(True)
-            self._inspector.zone_route_inspector.select_route(rt.route_id)
-            if self._map_editor is not None:
-                self._map_editor.set_vmf_selected_route(rt.route_id)
-            self._window.statusBar().showMessage(
-                f"Updated VMF route {rt.route_id} ({rt.width_hu:.0f} HU · Ctrl+Z to undo)"
-            )
+            self._sync_views(bool(record_history))
+            if record_history:
+                self._inspector.zone_route_inspector.select_route(rt.route_id)
+                if self._map_editor is not None:
+                    self._map_editor.set_vmf_selected_route(rt.route_id)
+                self._window.statusBar().showMessage(
+                    f"Updated VMF route {rt.route_id} ({rt.width_hu:.0f} HU · Ctrl+Z to undo)"
+                )
 
     def on_route_waypoint_moved(self, route_id: str, waypoint_index: int, x: float, y: float) -> None:
         rt = self._workspace.vmf_editing.move_overlay_route_waypoint(route_id, waypoint_index, x, y, record_history=True)
@@ -576,6 +620,114 @@ class VmfToolsPresenter(QObject):
                 self._map_editor.set_vmf_selected_route(None)
             self._sync_views(True)
             self._window.statusBar().showMessage(f"Deleted VMF overlay route {route_id} (Ctrl+Z to undo)")
+
+    def on_auto_slope_alpha(self, slope_start: float, slope_full: float, invert: bool) -> None:
+        count = self._workspace.vmf_editing.apply_auto_slope_alpha(
+            slope_start_deg=slope_start, slope_full_deg=slope_full, invert=invert
+        )
+        if count > 0:
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                f"Applied slope blend alpha ({slope_start:.0f}°–{slope_full:.0f}°"
+                f"{', inverted' if invert else ''}) to {count:,} displacement vertices. Ctrl+Z undoes."
+            )
+        else:
+            self._window.statusBar().showMessage("No VMF displacement vertices available for slope blend alpha.")
+
+    def _active_vmf_route_strip(self):
+        vp = self._get_viewport_3d()
+        stack = getattr(self._window, "map_stack", None)
+        if vp is not None and stack is not None and stack.currentWidget() is vp:
+            return vp.tool_options_bar.vmf_options_strip
+        if self._map_editor is not None:
+            return self._map_editor.tool_options_bar.vmf_options_strip
+        return None
+
+    def on_route_finished(self, points_xy: tuple[tuple[float, float], ...]) -> None:
+        strip = self._active_vmf_route_strip()
+        if strip is not None:
+            route = self._workspace.vmf_editing.add_overlay_route(
+                points_xy,
+                width_hu=strip.route_width_hu,
+                add_decal=strip.route_add_decal,
+                paint_blend_alpha=strip.route_paint_alpha,
+                overlay_material=strip.route_material,
+            )
+        else:
+            route = self._workspace.vmf_editing.add_overlay_route(points_xy, add_decal=True, paint_blend_alpha=True)
+        if route is not None:
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                f"Placed VMF overlay route {route.route_id} ({len(points_xy)} pts, {route.width_hu:.0f} HU). Ctrl+Z undoes."
+            )
+
+    def on_sculpt_dab_3d(
+        self, mode: str, x: float, y: float, radius_hu: float, strength: float, target_z: float | None, falloff: str = "soft"
+    ) -> None:
+        if self._workspace.vmf_editing.preview_displacement_brush(
+            mode, x, y, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff
+        ):
+            self._sync_views(False)
+
+    def on_sculpt_committed_3d(self) -> None:
+        vmf = self._workspace.vmf_editing
+        if vmf.commit_displacement_preview():
+            self._sync_views(True)
+            be = vmf.scene_controller.vmf_backend
+            cnt = len(be.overlay.displacement_deltas) if be is not None else 0
+            rg = vmf.last_reground_result
+            rg_txt = f", re-grounded {rg.regrounded_count} prop(s)" if rg.changed else ""
+            self._window.statusBar().showMessage(
+                f"Sculpted VMF terrain ({cnt} displacement(s) modified{rg_txt} · Ctrl+Z to undo)"
+            )
+
+    def on_sculpt_cancelled_3d(self) -> None:
+        self._workspace.vmf_editing.cancel_displacement_preview()
+        self._sync_views(False)
+        self._window.statusBar().showMessage("Cancelled VMF sculpt stroke")
+
+    def on_sculpt_stroke_2d(
+        self,
+        mode: str,
+        points: tuple[tuple[float, float], ...],
+        radius_hu: float,
+        strength: float,
+        target_z: float | None,
+        falloff: str = "soft",
+    ) -> None:
+        vmf = self._workspace.vmf_editing
+        if vmf.apply_displacement_stroke(
+            mode, points, radius_hu=radius_hu, strength=strength, target_z=target_z, falloff=falloff
+        ):
+            self._sync_views(True)
+            be = vmf.scene_controller.vmf_backend
+            cnt = len(be.overlay.displacement_deltas) if be is not None else 0
+            rg = vmf.last_reground_result
+            rg_txt = f", re-grounded {rg.regrounded_count} prop(s)" if rg.changed else ""
+            self._window.statusBar().showMessage(
+                f"Sculpted VMF terrain ({mode}, {cnt} displacement(s) modified{rg_txt} · Ctrl+Z to undo)"
+            )
+
+    def on_clear_sculpts(self) -> None:
+        if self._workspace.vmf_editing.clear_displacement_deltas():
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                "Reverted all VMF displacement sculpt & blend-alpha edits (Ctrl+Z to redo)"
+            )
+
+    def on_build_plot_2d(self, x: float, y: float, radius_hu: float) -> None:
+        if self._workspace.vmf_editing.flatten_build_pad(x, y, radius_hu):
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                f"Flattened VMF build pad (radius {radius_hu:.0f} HU · Ctrl+Z to undo)"
+            )
+
+    def on_build_plot_3d(self, x: float, y: float, z: float, radius_hu: float) -> None:
+        if self._workspace.vmf_editing.flatten_build_pad(x, y, radius_hu, z=z):
+            self._sync_views(True)
+            self._window.statusBar().showMessage(
+                f"Flattened VMF build pad at Z={z:.0f} (radius {radius_hu:.0f} HU · Ctrl+Z to undo)"
+            )
 
 
 __all__ = ["VmfToolsPresenter"]

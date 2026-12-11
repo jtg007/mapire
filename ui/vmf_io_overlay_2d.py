@@ -195,10 +195,12 @@ def draw_vmf_structures_and_instances_2d(
     *,
     selected_structure_id: str | None = None,
     selected_instance_id: str | None = None,
+    max_z: float | None = None,
 ) -> None:
-    """Paint 2D footprints for VMF ``func_detail`` Structures & ``func_instance`` references (VMF 6b)."""
+    """Paint 2D footprints for visible VMF ``func_detail`` Structures & ``func_instance`` references (VMF 6b)."""
     if not structures and not instances:
         return
+    cut_z = float(max_z) if max_z is not None else None
     painter.save()
     try:
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
@@ -206,6 +208,8 @@ def draw_vmf_structures_and_instances_2d(
         painter.setFont(font)
 
         for st in structures or ():
+            if cut_z is not None and (float(st.origin[2]) + float(st.z_offset_hu)) > cut_z:
+                continue
             pts = [transform.world_to_screen(Point2D(x, y)) for x, y in vmf_structure_footprint_xy(st)]
             poly = QPolygonF([QPointF(p.x, p.y) for p in pts])
             is_sel = st.structure_id == selected_structure_id
@@ -230,6 +234,8 @@ def draw_vmf_structures_and_instances_2d(
             painter.drawLine(QPointF(c0.x, c0.y), QPointF(c1.x, c1.y))
 
         for inst in instances or ():
+            if cut_z is not None and float(inst.origin[2]) > cut_z:
+                continue
             pts = [transform.world_to_screen(Point2D(x, y)) for x, y in vmf_instance_footprint_xy(inst)]
             poly = QPolygonF([QPointF(p.x, p.y) for p in pts])
             is_sel = inst.instance_id == selected_instance_id

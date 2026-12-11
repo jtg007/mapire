@@ -71,6 +71,12 @@ if qa_dir.is_dir():
         rel_parent = qa_file.parent.relative_to(PROJECT_ROOT)
         datas.append((str(qa_file), str(rel_parent)))
 
+ui_assets_dir = PROJECT_ROOT / "ui" / "assets"
+if ui_assets_dir.is_dir():
+    for asset_file in sorted(ui_assets_dir.rglob("*.svg")):
+        rel_parent = asset_file.parent.relative_to(PROJECT_ROOT)
+        datas.append((str(asset_file), str(rel_parent)))
+
 if manifest_file_env and Path(manifest_file_env).is_file():
     datas.append((manifest_file_env, "release"))
 

@@ -56,16 +56,16 @@ _NAV_TAG_KINDS: frozenset[MapZoneKind] = frozenset((MapZoneKind.NAV_AVOID, MapZo
 class VmfZoneInspectorWidget(QWidget):
     """Tabbed sidebar inspector for editing existing VMF Map-Zones and Overlay Routes."""
 
-    # Map-Zone signals
+    # Map-Zone signals (zero-Apply live preview + coalesced 1-Undo commits)
     zone_selected = Signal(object)                              # str | None (volume_id)
-    zone_updated = Signal(str, object)                          # (volume_id, dict of kwargs)
+    zone_updated = Signal(str, object, bool)                    # (volume_id, dict of kwargs, record_history)
     zone_vertex_inserted = Signal(str, int, float, float)       # (volume_id, after_edge_idx, x, y)
     zone_vertex_deleted = Signal(str, int)                      # (volume_id, vertex_idx)
     zone_deleted = Signal(str)                                  # volume_id
 
     # Overlay-Route signals
     route_selected = Signal(object)                             # str | None (route_id)
-    route_updated = Signal(str, object)                         # (route_id, dict of kwargs)
+    route_updated = Signal(str, object, bool)                   # (route_id, dict of kwargs, record_history)
     route_deleted = Signal(str)                                 # route_id
 
     # Camera focus signal
@@ -77,6 +77,8 @@ class VmfZoneInspectorWidget(QWidget):
         self._selected_zone_id: str | None = None
         self._selected_route_id: str | None = None
         self._updating = False
+        self._zone_live_dirty = False
+        self._route_live_dirty = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -114,29 +116,38 @@ class VmfZoneInspectorWidget(QWidget):
         for zkind in MAP_ZONE_KIND_ORDER:
             spec = MAP_ZONE_SPECS[zkind]
             self.zone_kind_combo.addItem(paint_swatch_icon(spec.color_hex, 11), spec.label, zkind)
-        self.zone_kind_combo.currentIndexChanged.connect(self._sync_zone_kind_fields)
+        self.zone_kind_combo.currentIndexChanged.connect(self._on_zone_kind_changed)
 
         self.zone_team_combo = QComboBox(tab)
         for team_val, team_lbl in (("ALL", "All Teams"), ("BE", "BE (Brenodi)"), ("NF", "NF (Northern Faction)")):
             self.zone_team_combo.addItem(team_lbl, team_val)
+        self.zone_team_combo.currentIndexChanged.connect(
+            lambda _idx: self._emit_zone_change(record_history=True)
+        )
 
         self.zone_damage_spin = QSpinBox(tab)
         self.zone_damage_spin.setRange(1, 10000)
         self.zone_damage_spin.setSingleStep(50)
         self.zone_damage_spin.setValue(DEFAULT_HURT_DAMAGE)
         self.zone_damage_spin.setSuffix(" dmg")
+        self.zone_damage_spin.valueChanged.connect(self._on_zone_spin_live_changed)
+        self.zone_damage_spin.editingFinished.connect(self._on_zone_spin_editing_finished)
 
         self.zone_z_min_spin = QDoubleSpinBox(tab)
         self.zone_z_min_spin.setRange(-16288.0, 16256.0)
         self.zone_z_min_spin.setSingleStep(32.0)
         self.zone_z_min_spin.setDecimals(1)
         self.zone_z_min_spin.setSuffix(" HU")
+        self.zone_z_min_spin.valueChanged.connect(self._on_zone_spin_live_changed)
+        self.zone_z_min_spin.editingFinished.connect(self._on_zone_spin_editing_finished)
 
         self.zone_z_max_spin = QDoubleSpinBox(tab)
         self.zone_z_max_spin.setRange(-16256.0, 16288.0)
         self.zone_z_max_spin.setSingleStep(32.0)
         self.zone_z_max_spin.setDecimals(1)
         self.zone_z_max_spin.setSuffix(" HU")
+        self.zone_z_max_spin.valueChanged.connect(self._on_zone_spin_live_changed)
+        self.zone_z_max_spin.editingFinished.connect(self._on_zone_spin_editing_finished)
 
         grid.addWidget(inspector_field_label(tab, "Type", min_width=0), 0, 0)
         grid.addWidget(self.zone_kind_combo, 0, 1, 1, 3)
@@ -167,6 +178,9 @@ class VmfZoneInspectorWidget(QWidget):
             "Optional space-separated Source 'tags' keyvalue for func_nav_avoid / func_nav_prefer."
         )
         self.zone_nav_tags_edit.textChanged.connect(self._sync_nav_tag_chip_states)
+        self.zone_nav_tags_edit.editingFinished.connect(
+            lambda: self._emit_zone_change(record_history=True)
+        )
         nt_row.addWidget(self.zone_nav_tags_edit, 1)
         nt_layout.addLayout(nt_row)
 
@@ -215,16 +229,12 @@ class VmfZoneInspectorWidget(QWidget):
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(6)
-        self.apply_zone_btn = QPushButton("Apply Zone", tab)
-        self.apply_zone_btn.setObjectName("primaryButton")
-        self.apply_zone_btn.clicked.connect(self._emit_apply_zone)
         self.focus_zone_btn = QPushButton("Focus", tab)
         self.focus_zone_btn.clicked.connect(self._focus_selected_zone)
         self.delete_zone_btn = QPushButton("Delete", tab)
         self.delete_zone_btn.clicked.connect(self._emit_delete_zone)
-        btn_row.addWidget(self.apply_zone_btn, 1)
-        btn_row.addWidget(self.focus_zone_btn)
-        btn_row.addWidget(self.delete_zone_btn)
+        btn_row.addWidget(self.focus_zone_btn, 1)
+        btn_row.addWidget(self.delete_zone_btn, 1)
         layout.addLayout(btn_row)
 
         self.tabs.addTab(tab, "Map Zones (0)")
@@ -254,6 +264,8 @@ class VmfZoneInspectorWidget(QWidget):
         self.route_width_spin.setDecimals(0)
         self.route_width_spin.setSuffix(" HU")
         self.route_width_spin.setValue(512.0)
+        self.route_width_spin.valueChanged.connect(self._on_route_spin_live_changed)
+        self.route_width_spin.editingFinished.connect(self._on_route_spin_editing_finished)
 
         self.route_material_combo = QComboBox(tab)
         self.route_material_combo.setEditable(True)
@@ -262,6 +274,12 @@ class VmfZoneInspectorWidget(QWidget):
             self.route_material_combo.addItem(mat, mat)
         if self.route_material_combo.lineEdit() is not None:
             self.route_material_combo.lineEdit().setPlaceholderText("Default (maps/emp_mvalley/road_overlay)")
+            self.route_material_combo.lineEdit().editingFinished.connect(
+                lambda: self._emit_route_change(repaint_alpha=False, record_history=True)
+            )
+        self.route_material_combo.activated.connect(
+            lambda _idx: self._emit_route_change(repaint_alpha=False, record_history=True)
+        )
 
         grid.addWidget(inspector_field_label(tab, "Width", min_width=0), 0, 0)
         grid.addWidget(self.route_width_spin, 0, 1)
@@ -274,8 +292,14 @@ class VmfZoneInspectorWidget(QWidget):
         flags_row.setSpacing(8)
         self.route_decal_cb = QCheckBox("info_overlay Decal", tab)
         self.route_decal_cb.setChecked(True)
+        self.route_decal_cb.toggled.connect(
+            lambda _c: self._emit_route_change(repaint_alpha=False, record_history=True)
+        )
         self.route_alpha_cb = QCheckBox("Blend Alpha", tab)
         self.route_alpha_cb.setChecked(True)
+        self.route_alpha_cb.toggled.connect(
+            lambda _c: self._emit_route_change(repaint_alpha=False, record_history=True)
+        )
         flags_row.addWidget(self.route_decal_cb)
         flags_row.addWidget(self.route_alpha_cb)
         flags_row.addStretch(1)
@@ -292,18 +316,16 @@ class VmfZoneInspectorWidget(QWidget):
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
         btn_row.setSpacing(6)
-        self.apply_route_btn = QPushButton("Apply Route", tab)
-        self.apply_route_btn.setObjectName("primaryButton")
-        self.apply_route_btn.clicked.connect(lambda: self._emit_apply_route(repaint_alpha=False))
         self.repaint_route_btn = QPushButton("Repaint Alpha", tab)
-        self.repaint_route_btn.setToolTip("Apply route changes and repaint displacement blend alpha along the path.")
-        self.repaint_route_btn.clicked.connect(lambda: self._emit_apply_route(repaint_alpha=True))
+        self.repaint_route_btn.setToolTip("Repaint displacement blend alpha along the selected route path.")
+        self.repaint_route_btn.clicked.connect(
+            lambda: self._emit_route_change(repaint_alpha=True, record_history=True)
+        )
         self.focus_route_btn = QPushButton("Focus", tab)
         self.focus_route_btn.clicked.connect(self._focus_selected_route)
         self.delete_route_btn = QPushButton("Delete", tab)
         self.delete_route_btn.clicked.connect(self._emit_delete_route)
-        btn_row.addWidget(self.apply_route_btn, 1)
-        btn_row.addWidget(self.repaint_route_btn)
+        btn_row.addWidget(self.repaint_route_btn, 1)
         btn_row.addWidget(self.focus_route_btn)
         btn_row.addWidget(self.delete_route_btn)
         layout.addLayout(btn_row)
@@ -433,7 +455,6 @@ class VmfZoneInspectorWidget(QWidget):
             self.zone_nav_tags_edit,
             self.add_corner_btn,
             self.del_corner_btn,
-            self.apply_zone_btn,
             self.focus_zone_btn,
             self.delete_zone_btn,
             *self.nav_tag_chips.values(),
@@ -447,7 +468,6 @@ class VmfZoneInspectorWidget(QWidget):
             self.route_material_combo,
             self.route_decal_cb,
             self.route_alpha_cb,
-            self.apply_route_btn,
             self.focus_route_btn,
             self.delete_route_btn,
         ):
@@ -484,11 +504,19 @@ class VmfZoneInspectorWidget(QWidget):
             chip.setChecked(tag in active)
             chip.blockSignals(was)
 
+    def _on_zone_kind_changed(self, _index: int) -> None:
+        self._sync_zone_kind_fields()
+        if not self._updating:
+            self._emit_zone_change(record_history=True)
+
     def _on_nav_tag_chip_clicked(self, tag: str) -> None:
         updated = toggle_nav_tag(self.zone_nav_tags_edit.text(), tag)
         self.zone_nav_tags_edit.setText(updated)
+        if not self._updating:
+            self._emit_zone_change(record_history=True)
 
     def _populate_selected_zone(self, vol: VmfBlockVolume | None) -> None:
+        self._zone_live_dirty = False
         self._set_zone_controls_enabled(vol is not None)
         if vol is None:
             self.zone_vertices_label.setText("Corners: —")
@@ -519,6 +547,7 @@ class VmfZoneInspectorWidget(QWidget):
         self._sync_nav_tag_chip_states()
 
     def _populate_selected_route(self, route: VmfOverlayRoute | None) -> None:
+        self._route_live_dirty = False
         self._set_route_controls_enabled(route is not None)
         if route is None:
             return
@@ -551,10 +580,26 @@ class VmfZoneInspectorWidget(QWidget):
         self._populate_selected_route(self._current_route())
         self.route_selected.emit(self._selected_route_id)
 
-    def _emit_apply_zone(self) -> None:
+    def _on_zone_spin_live_changed(self, _value: object) -> None:
+        if self._updating or self._current_zone() is None:
+            return
+        self._zone_live_dirty = True
+        self._emit_zone_change(record_history=False)
+
+    def _on_zone_spin_editing_finished(self) -> None:
+        if self._updating or self._current_zone() is None or not self._zone_live_dirty:
+            return
+        self._zone_live_dirty = False
+        self._emit_zone_change(record_history=True)
+
+    def _emit_zone_change(self, *, record_history: bool) -> None:
+        if self._updating:
+            return
         vol = self._current_zone()
         if vol is None:
             return
+        if record_history:
+            self._zone_live_dirty = False
         kind = self._selected_zone_kind()
         payload = {
             "zone_kind": kind,
@@ -564,7 +609,7 @@ class VmfZoneInspectorWidget(QWidget):
             "z_max": float(self.zone_z_max_spin.value()),
             "nav_tags": format_nav_tags(self.zone_nav_tags_edit.text()) if kind in _NAV_TAG_KINDS else "",
         }
-        self.zone_updated.emit(vol.volume_id, payload)
+        self.zone_updated.emit(vol.volume_id, payload, bool(record_history))
 
     def _on_add_zone_corner(self) -> None:
         vol = self._current_zone()
@@ -608,10 +653,26 @@ class VmfZoneInspectorWidget(QWidget):
         cx, cy, cz = volume_centroid_xyz(vol)
         self.focus_position_requested.emit(cx, cy, cz)
 
-    def _emit_apply_route(self, *, repaint_alpha: bool = False) -> None:
+    def _on_route_spin_live_changed(self, _value: float) -> None:
+        if self._updating or self._current_route() is None:
+            return
+        self._route_live_dirty = True
+        self._emit_route_change(repaint_alpha=False, record_history=False)
+
+    def _on_route_spin_editing_finished(self) -> None:
+        if self._updating or self._current_route() is None or not self._route_live_dirty:
+            return
+        self._route_live_dirty = False
+        self._emit_route_change(repaint_alpha=False, record_history=True)
+
+    def _emit_route_change(self, *, repaint_alpha: bool = False, record_history: bool = True) -> None:
+        if self._updating:
+            return
         rt = self._current_route()
         if rt is None:
             return
+        if record_history:
+            self._route_live_dirty = False
         payload = {
             "width_hu": float(self.route_width_spin.value()),
             "overlay_material": self.route_material_combo.currentText().strip(),
@@ -619,7 +680,7 @@ class VmfZoneInspectorWidget(QWidget):
             "paint_blend_alpha": bool(self.route_alpha_cb.isChecked()),
             "repaint_alpha": bool(repaint_alpha),
         }
-        self.route_updated.emit(rt.route_id, payload)
+        self.route_updated.emit(rt.route_id, payload, bool(record_history))
 
     def _emit_delete_route(self) -> None:
         rt = self._current_route()

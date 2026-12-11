@@ -19,6 +19,7 @@ from core import (
     AddManualProp,
     AddManualProps,
     AddMapZones,
+    AddMprefabInstance,
     AddPropZones,
     AddStructures,
     AddRouteWithConnections,
@@ -50,9 +51,12 @@ from core import (
     ManualProp,
     MapZone,
     MapZoneKind,
+    MprefabDefinition,
+    MprefabInstance,
     MoveBuildPlot,
     MoveJunction,
     MoveManualProp,
+    MoveMprefabInstance,
     MoveResource,
     MoveRoute,
     MoveStructure,
@@ -69,13 +73,17 @@ from core import (
     RemoveManualProp,
     RemoveMapZone,
     RemoveMapZones,
+    RemoveMprefabDefinition,
+    RemoveMprefabInstance,
     RemovePropZone,
     RemoveResource,
     RemoveRoute,
     RemoveStarterBuildingOverride,
     RemoveStructure,
+    RegisterMprefabDefinition,
     ReplaceBuildPlots,
     ReplaceLayout,
+    ReplaceMprefabInstances,
     ResizeBuildPlot,
     Resource,
     RouteAttachment,
@@ -97,6 +105,7 @@ from core import (
     StructurePrefab,
     UpdateManualProp,
     UpdateMapZone,
+    UpdateMprefabInstance,
     point_in_polygon_2d,
     parse_starter_building_id,
     starter_building_id,
@@ -581,6 +590,257 @@ class ProjectController:
         )
         self.execute(AddStructures(placed))
         return primary
+
+    def register_mprefab_definition(self, definition: MprefabDefinition) -> ProjectState:
+        """Register or update an imported ``.mprefab`` definition in 1 atomic Undo step."""
+
+        return self.execute(RegisterMprefabDefinition(definition))
+
+    def refresh_mprefab_definition(self, definition: MprefabDefinition) -> bool:
+        """Hot-reload an external ``.mprefab`` definition across history snapshots without pushing Undo."""
+
+        changed = self._history.refresh_mprefab_definition_in_place(definition)
+        if not changed:
+            return False
+        self._notify()
+        return True
+
+    def remove_mprefab_definition(
+        self, asset_id: str, *, remove_instances: bool = True
+    ) -> ProjectState:
+        """Remove an ``.mprefab`` definition (and optionally placed instances) in 1 Undo step."""
+
+        return self.execute(RemoveMprefabDefinition(asset_id, remove_instances=remove_instances))
+
+    def add_mprefab_instance(
+        self,
+        asset_id: str,
+        x: float,
+        y: float,
+        *,
+        yaw_degrees: float = 0.0,
+        z_offset_hu: float = 0.0,
+        skin: int = 0,
+        solid: bool = True,
+        emit_vis_blockers: bool = True,
+        emit_zones: bool = True,
+        counterpart_asset_id: str = "",
+        label: str = "",
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> MprefabInstance:
+        """Place one ``.mprefab`` instance (plus symmetric partners when active) in 1 Undo step."""
+
+        from core.symmetry import mirror_mprefab_instances
+
+        existing_ids = {i.instance_id for i in self.state.mprefab_instances}
+        iid = self._next_id("mprefab", existing_ids)
+        cx, cy = self._clamp_world_xy(x, y)
+        primary = MprefabInstance(
+            instance_id=iid,
+            asset_id=asset_id,
+            x=cx,
+            y=cy,
+            yaw_degrees=float(yaw_degrees) % 360.0,
+            z_offset_hu=float(z_offset_hu),
+            skin=int(skin),
+            solid=bool(solid),
+            emit_vis_blockers=bool(emit_vis_blockers),
+            emit_zones=bool(emit_zones),
+            counterpart_asset_id=counterpart_asset_id,
+            label=label,
+        )
+        placed = mirror_mprefab_instances(
+            primary,
+            self.state.mprefab_definitions,
+            symmetry_mode,
+            existing_ids=tuple(existing_ids),
+            be_base=self.state.be_base,
+            nf_base=self.state.nf_base,
+            clamp_xy=self._clamp_world_xy,
+        )
+        cmds: tuple[Command, ...] = tuple(AddMprefabInstance(item) for item in placed)
+        self.execute(cmds[0] if len(cmds) == 1 else CompoundCommand(cmds))
+        return primary
+
+    def add_mprefab_instances_batch(
+        self,
+        asset_id: str,
+        poses: Sequence[tuple[float, float, float, float]],
+        *,
+        skin: int = 0,
+        solid: bool = True,
+        emit_vis_blockers: bool = True,
+        emit_zones: bool = True,
+        counterpart_asset_id: str = "",
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> tuple[MprefabInstance, ...]:
+        """Place a row/batch of ``.mprefab`` poses (plus symmetric partners) in 1 atomic Undo step."""
+
+        from core.symmetry import mirror_mprefab_instances
+
+        if not poses:
+            return ()
+        existing_ids = {i.instance_id for i in self.state.mprefab_instances}
+        cmds: list[Command] = []
+        primaries: list[MprefabInstance] = []
+        for x, y, yaw_deg, z_off in poses:
+            iid = self._next_id("mprefab", existing_ids)
+            existing_ids.add(iid)
+            cx, cy = self._clamp_world_xy(x, y)
+            primary = MprefabInstance(
+                instance_id=iid,
+                asset_id=asset_id,
+                x=cx,
+                y=cy,
+                yaw_degrees=float(yaw_deg) % 360.0,
+                z_offset_hu=float(z_off),
+                skin=int(skin),
+                solid=bool(solid),
+                emit_vis_blockers=bool(emit_vis_blockers),
+                emit_zones=bool(emit_zones),
+                counterpart_asset_id=counterpart_asset_id,
+            )
+            placed = mirror_mprefab_instances(
+                primary,
+                self.state.mprefab_definitions,
+                symmetry_mode,
+                existing_ids=tuple(existing_ids),
+                be_base=self.state.be_base,
+                nf_base=self.state.nf_base,
+                clamp_xy=self._clamp_world_xy,
+            )
+            for item in placed:
+                existing_ids.add(item.instance_id)
+                cmds.append(AddMprefabInstance(item))
+            primaries.append(primary)
+        if cmds:
+            self.execute(cmds[0] if len(cmds) == 1 else CompoundCommand(tuple(cmds)))
+        return tuple(primaries)
+
+    def update_mprefab_instance(
+        self,
+        instance: MprefabInstance,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Update one ``.mprefab`` instance (and symmetric partners if active) in 1 Undo step."""
+
+        from core.mprefab import mprefab_symmetric_yaw, resolve_mprefab_counterpart_asset_id
+        from core.symmetry import find_symmetric_mprefabs
+        from core.symmetry.geometry import _mode_swaps_factions, transform_point
+
+        cmds: list[Command] = [UpdateMprefabInstance(instance)]
+        if symmetry_mode is not SymmetryMode.OFF:
+            def_map = {d.asset_id: d for d in self.state.mprefab_definitions}
+            partners = find_symmetric_mprefabs(
+                self.state.mprefab_instances,
+                self.state.mprefab_definitions,
+                instance.instance_id,
+                symmetry_mode,
+            )
+            for partner, sub in partners:
+                pt = transform_point(Point2D(instance.x, instance.y), sub)
+                mx, my = self._clamp_world_xy(pt.x, pt.y)
+                swap_fac = _mode_swaps_factions(sub, self.state.be_base, self.state.nf_base)
+                asset_b = resolve_mprefab_counterpart_asset_id(
+                    instance.asset_id,
+                    def_map,
+                    explicit_counterpart=instance.counterpart_asset_id,
+                    swap_factions=swap_fac,
+                )
+                cmds.append(
+                    UpdateMprefabInstance(
+                        replace(
+                            partner,
+                            asset_id=asset_b,
+                            x=mx,
+                            y=my,
+                            yaw_degrees=mprefab_symmetric_yaw(instance.yaw_degrees, sub),
+                            z_offset_hu=instance.z_offset_hu,
+                            skin=instance.skin,
+                            solid=instance.solid,
+                            emit_vis_blockers=instance.emit_vis_blockers,
+                            emit_zones=instance.emit_zones,
+                            label=instance.label,
+                        )
+                    )
+                )
+        return self.execute(cmds[0] if len(cmds) == 1 else CompoundCommand(tuple(cmds)))
+
+    def rotate_mprefab_selections(
+        self,
+        selections: Sequence[Selection],
+        delta_yaw_degrees: float,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+    ) -> ProjectState:
+        """Rotate selected ``.mprefab`` instances (and symmetric partners) by ``delta_yaw_degrees``."""
+
+        from core.mprefab import mprefab_symmetric_yaw
+        from core.symmetry import find_symmetric_mprefabs
+
+        delta = float(delta_yaw_degrees)
+        if abs(delta) < 1e-9:
+            return self.state
+        by_id = {m.instance_id: m for m in self.state.mprefab_instances}
+        cmds: list[Command] = []
+        seen: set[str] = set()
+        for sel in selections:
+            if sel.kind is not SelectionKind.MPREFAB or sel.object_id in seen:
+                continue
+            item = by_id.get(sel.object_id)
+            if item is None:
+                continue
+            seen.add(item.instance_id)
+            new_yaw = (item.yaw_degrees + delta) % 360.0
+            cmds.append(UpdateMprefabInstance(replace(item, yaw_degrees=new_yaw)))
+            if symmetry_mode is not SymmetryMode.OFF:
+                for partner, sub in find_symmetric_mprefabs(
+                    self.state.mprefab_instances,
+                    self.state.mprefab_definitions,
+                    item.instance_id,
+                    symmetry_mode,
+                ):
+                    if partner.instance_id in seen:
+                        continue
+                    seen.add(partner.instance_id)
+                    cmds.append(
+                        UpdateMprefabInstance(
+                            replace(partner, yaw_degrees=mprefab_symmetric_yaw(new_yaw, sub))
+                        )
+                    )
+        if not cmds:
+            return self.state
+        return self.execute(cmds[0] if len(cmds) == 1 else CompoundCommand(tuple(cmds)))
+
+    def carve_mprefab_cliff_pocket(
+        self,
+        instance_id: str,
+        *,
+        symmetry_mode: SymmetryMode = SymmetryMode.OFF,
+        pad_margin_hu: float = 36.0,
+    ) -> int:
+        """Flatten a Z=0 pad & carve a smooth U-shaped cliff pocket under ``instance_id`` in 1 atomic Undo step."""
+
+        terrain = self.terrain_result
+        if terrain is None:
+            return 0
+        from core.terrain.prefab_pocket import build_prefab_pocket_strokes
+
+        strokes, regrounded = build_prefab_pocket_strokes(
+            self.state,
+            terrain.heightfield,
+            instance_id,
+            symmetry_mode=symmetry_mode,
+            pad_margin_hu=pad_margin_hu,
+        )
+        if not strokes:
+            return 0
+        cmds: list[Command] = [AddSculptStrokes(strokes, update_terrain=True)]
+        for inst in regrounded:
+            cmds.append(UpdateMprefabInstance(inst))
+        self.execute(cmds[0] if len(cmds) == 1 else CompoundCommand(tuple(cmds)))
+        return len(strokes)
 
     def update_structure(
         self,
@@ -2090,6 +2350,28 @@ class ProjectController:
                                 continue
                             seen.add(partner_sel)
                             commands.append(MoveStructure(partner.structure_id, float(pt.x), float(pt.y)))
+            elif sel.kind is SelectionKind.MPREFAB:
+                from core.symmetry import find_symmetric_mprefabs
+                from core.symmetry.geometry import transform_point
+
+                inst = next((m for m in self.state.mprefab_instances if m.instance_id == sel.object_id), None)
+                if inst is not None:
+                    nx, ny = self._clamp_world_xy(inst.x + dx, inst.y + dy)
+                    commands.append(MoveMprefabInstance(inst.instance_id, nx, ny))
+                    if symmetry_mode is not SymmetryMode.OFF:
+                        for partner, sub in find_symmetric_mprefabs(
+                            self.state.mprefab_instances,
+                            self.state.mprefab_definitions,
+                            inst.instance_id,
+                            symmetry_mode,
+                        ):
+                            partner_sel = Selection.mprefab(partner.instance_id)
+                            if partner_sel in seen:
+                                continue
+                            seen.add(partner_sel)
+                            tp = transform_point(Point2D(nx, ny), sub)
+                            mx, my = self._clamp_world_xy(tp.x, tp.y)
+                            commands.append(MoveMprefabInstance(partner.instance_id, mx, my))
         if not commands:
             return self.state
         if len(commands) == 1:
@@ -2218,6 +2500,8 @@ class ProjectController:
                     )
                 elif selection.kind is SelectionKind.STRUCTURE:
                     other_commands.append(RemoveStructure(oid))
+                elif selection.kind is SelectionKind.MPREFAB:
+                    other_commands.append(RemoveMprefabInstance(oid))
                 elif selection.kind is SelectionKind.JUNCTION:
                     other_commands.append(RemoveJunction(oid, cascade_routes=cascade_routes))
         commands = [*route_commands, *other_commands]
@@ -2256,6 +2540,8 @@ class ProjectController:
             return not (ov is not None and ov.deleted)
         if selection.kind is SelectionKind.STRUCTURE:
             return any(s.structure_id == selection.object_id for s in self.state.structures)
+        if selection.kind is SelectionKind.MPREFAB:
+            return any(m.instance_id == selection.object_id for m in self.state.mprefab_instances)
         if selection.kind is SelectionKind.BASE:
             if selection.object_id == Faction.BE.value:
                 return self.state.be_base is not None
@@ -2480,6 +2766,17 @@ class ProjectController:
             )
             return tuple(item.structure_id for item in partners)
 
+        if selection.kind is SelectionKind.MPREFAB:
+            from core.symmetry import find_symmetric_mprefabs
+
+            mp_partners = find_symmetric_mprefabs(
+                self.state.mprefab_instances,
+                self.state.mprefab_definitions,
+                selection.object_id,
+                symmetry_mode,
+            )
+            return tuple(item.instance_id for item, _sub in mp_partners)
+
         return ()
 
     def attached_routes_for_selection(
@@ -2652,6 +2949,28 @@ class ProjectController:
                     used_struct.add(item.structure_id)
                 commands.append(AddStructures(placed))
                 created_sels.append(Selection.structure(sid))
+            elif sel.kind is SelectionKind.MPREFAB:
+                from core.symmetry import mirror_mprefab_instances
+
+                src = next((m for m in state.mprefab_instances if m.instance_id == sel.object_id), None)
+                if src is None:
+                    continue
+                used_mp = {m.instance_id for m in state.mprefab_instances}
+                nx, ny = self._offset_clone_xy(src.x, src.y, 256.0)
+                mid = self._next_id("mprefab", used_mp)
+                primary = replace(src, instance_id=mid, x=nx, y=ny)
+                placed = mirror_mprefab_instances(
+                    primary,
+                    state.mprefab_definitions,
+                    symmetry_mode,
+                    existing_ids=tuple(used_mp),
+                    be_base=state.be_base,
+                    nf_base=state.nf_base,
+                    clamp_xy=self._clamp_world_xy,
+                )
+                for item in placed:
+                    commands.append(AddMprefabInstance(item))
+                created_sels.append(Selection.mprefab(mid))
             elif sel.kind is SelectionKind.ROUTE:
                 src = next((r for r in state.routes if r.route_id == sel.object_id), None)
                 if src is None or len(src.points) < 2:
@@ -3027,6 +3346,77 @@ class ProjectController:
                         created += 1
                 if add_structs:
                     commands.append(AddStructures(tuple(add_structs)))
+            elif sel.kind is SelectionKind.MPREFAB:
+                from core.mprefab import (
+                    mprefab_symmetry_bucket_key,
+                    resolve_mprefab_counterpart_asset_id,
+                )
+                from core.symmetry import mprefab_symmetric_transforms
+                from core.symmetry.geometry import _mode_swaps_factions
+
+                src = next((m for m in state.mprefab_instances if m.instance_id == sel.object_id), None)
+                if src is None:
+                    continue
+                def_map = {d.asset_id: d for d in state.mprefab_definitions}
+                src_bucket = mprefab_symmetry_bucket_key(
+                    src.asset_id, def_map, explicit_counterpart=src.counterpart_asset_id
+                )
+                matched = {src.instance_id}
+                used_mp = {m.instance_id for m in state.mprefab_instances}
+                for pt, pyaw, sub in mprefab_symmetric_transforms(Point2D(src.x, src.y), src.yaw_degrees, mode):
+                    mx, my = self._clamp_world_xy(pt.x, pt.y)
+                    swap_fac = _mode_swaps_factions(sub, state.be_base, state.nf_base)
+                    asset_b = resolve_mprefab_counterpart_asset_id(
+                        src.asset_id,
+                        def_map,
+                        explicit_counterpart=src.counterpart_asset_id,
+                        swap_factions=swap_fac,
+                    )
+                    cp_b = src.asset_id if (swap_fac and asset_b != src.asset_id and src.counterpart_asset_id) else src.counterpart_asset_id
+                    partner = min(
+                        (
+                            m
+                            for m in state.mprefab_instances
+                            if m.instance_id not in matched
+                            and mprefab_symmetry_bucket_key(m.asset_id, def_map, explicit_counterpart=m.counterpart_asset_id) == src_bucket
+                            and ((m.x - mx) ** 2 + (m.y - my) ** 2) <= 512.0 ** 2
+                        ),
+                        key=lambda m: (m.x - mx) ** 2 + (m.y - my) ** 2,
+                        default=None,
+                    )
+                    if partner is not None:
+                        matched.add(partner.instance_id)
+                        commands.append(
+                            UpdateMprefabInstance(
+                                replace(
+                                    src,
+                                    instance_id=partner.instance_id,
+                                    asset_id=asset_b,
+                                    x=mx,
+                                    y=my,
+                                    yaw_degrees=float(pyaw) % 360.0,
+                                    counterpart_asset_id=cp_b,
+                                )
+                            )
+                        )
+                        synced += 1
+                    else:
+                        mid = self._next_id("mprefab", used_mp)
+                        used_mp.add(mid)
+                        commands.append(
+                            AddMprefabInstance(
+                                replace(
+                                    src,
+                                    instance_id=mid,
+                                    asset_id=asset_b,
+                                    x=mx,
+                                    y=my,
+                                    yaw_degrees=float(pyaw) % 360.0,
+                                    counterpart_asset_id=cp_b,
+                                )
+                            )
+                        )
+                        created += 1
             elif sel.kind is SelectionKind.STARTER_BUILDING:
                 try:
                     fac, kind = parse_starter_building_id(sel.object_id)
@@ -3140,6 +3530,8 @@ class ProjectController:
             commands = tuple(cmd_sb)
         elif selection.kind is SelectionKind.STRUCTURE:
             commands = tuple(RemoveStructure(sid) for sid in all_ids)
+        elif selection.kind is SelectionKind.MPREFAB:
+            commands = tuple(RemoveMprefabInstance(mid) for mid in all_ids)
         elif selection.kind is SelectionKind.JUNCTION:
             commands = tuple(
                 RemoveJunction(jid, cascade_routes=cascade_routes) for jid in all_ids

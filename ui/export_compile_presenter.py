@@ -95,6 +95,7 @@ class ExportCompilePresenter(QObject):
         self._active_compile_snapshot: CompileJobStagingSnapshot | None = None
         self._compile_error_dialog: QMessageBox | None = None
         self._compile_warning_dialog: QMessageBox | None = None
+        self._auto_launch_after_compile: bool = False
 
         self._cubemap_running: bool = False
         self._cubemap_thread: QThread | None = None
@@ -379,6 +380,33 @@ class ExportCompilePresenter(QObject):
     def compile_starter(self) -> None:
         self._compile_procedural_target(starter=True)
 
+    def compile_and_play(self) -> None:
+        """1-Click Compile & Play: launch immediately if up-to-date, otherwise compile and launch."""
+        session = self._workspace.session
+        if session.compile_state.running:
+            self.cancel_compile()
+            return
+        if self.export_running:
+            return
+        plan = self._workspace.current_empires_launch_plan()
+        ctrl = self._workspace.project_controller
+        already_ready = (
+            plan is not None
+            and plan.available
+            and not ctrl.terrain_generation_pending
+            and (session.is_vmf_overlay_mode or session.artifacts.last_compile_succeeded)
+        )
+        if already_ready and not session.is_dirty:
+            self.launch_map_in_empires()
+            return
+        self._auto_launch_after_compile = True
+        if session.is_vmf_overlay_mode:
+            self.compile_vmf_scene()
+        else:
+            self._compile_procedural_target(starter=True)
+        if not session.compile_state.running:
+            self._auto_launch_after_compile = False
+
     def compile_vmf_scene(self) -> None:
         session = self._workspace.session
         if session.compile_state.running or self.export_running or self._workspace.scene_controller.vmf_backend is None:
@@ -650,6 +678,7 @@ class ExportCompilePresenter(QObject):
                 fallback_cubemaps_added=fallback_added,
             )
         if summary.cancelled:
+            self._auto_launch_after_compile = False
             self._terrain_panel.set_compile_progress(
                 starter=summary.starter, active=False, success=False, cancelled=True
             )
@@ -665,6 +694,7 @@ class ExportCompilePresenter(QObject):
             combined_log = f"{getattr(result, 'stdout', '')}\n{getattr(result, 'stderr', '')}"
             self._on_vmf_compile_leak_detected(Path(leak_lin), combined_log)
         if not summary.succeeded:
+            self._auto_launch_after_compile = False
             self._terrain_panel.set_compile_progress(starter=summary.starter, active=False, success=False)
             self._artifacts_panel.set_state(summary.artifacts)
             headline = summary.error_headline or summary.status_message
@@ -713,8 +743,14 @@ class ExportCompilePresenter(QObject):
                 level="info",
             )
 
+        auto_launch = self._auto_launch_after_compile
+        self._auto_launch_after_compile = False
+        if auto_launch and summary.deploy_warning_message is None:
+            self.launch_map_in_empires()
+
     @Slot(object)
     def on_compile_failed(self, failure: CompileWorkerFailure) -> None:
+        self._auto_launch_after_compile = False
         if self._is_closing():
             return
         snap = self._active_compile_snapshot

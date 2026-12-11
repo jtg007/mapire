@@ -416,7 +416,8 @@ class EditorSession:
             st.build_plots, st.manual_props, st.generated_prop_overrides,
             st.starter_building_overrides,
             st.prop_category_models, st.allowed_spawn_models, st.prop_catalog_version, st.prop_zones, st.foliage_erase_strokes,
-            st.map_zones, st.structures, st.junctions, st.routes, ts.cover_density, ts.tree_amount,
+            st.map_zones, st.structures, st.mprefab_definitions, st.mprefab_instances,
+            st.junctions, st.routes, ts.cover_density, ts.tree_amount,
             ts.bush_amount, ts.rock_amount, ts.field_tree_amount, ts.sculpt_strokes,
             ts.walkability_mode, ts.walkability_overrides, ts.walkability_brush_strokes,
         )

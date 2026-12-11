@@ -557,6 +557,18 @@ def describe_selection_context(
         except StopIteration:
             pass
         return (label, RESOURCE_GREEN, 1, True)
+    if sel.kind is SelectionKind.MPREFAB:
+        label = f"Prefab · {sel.object_id}"
+        accent = "#e0b86b"
+        inst = next((m for m in controller.draft_state.mprefab_instances if m.instance_id == sel.object_id), None)
+        if inst is not None:
+            short = inst.asset_id if len(inst.asset_id) <= 18 else f"{inst.asset_id[:17]}…"
+            label = f"Prefab · {short}"
+            if inst.asset_id.startswith("be_"):
+                accent = BE_BLUE
+            elif inst.asset_id.startswith("nf_"):
+                accent = NF_RED
+        return (label, accent, 1, True)
     if sel.kind is SelectionKind.PROP_ZONE:
         label = f"Zone · {sel.object_id}"
         accent = RESOURCE_GREEN

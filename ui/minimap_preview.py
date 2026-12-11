@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QFrame, QSizePolicy, QWidget
 
@@ -37,6 +37,7 @@ from .minimap_viewport import (
     MINIMAP_STEP_ZOOM_FACTOR,
     MinimapViewport,
 )
+from .mprefab_viewport_bridge import draw_mprefabs_minimap
 from .topo_map import TopoRenderResult, choose_topo_intervals, render_topo_map
 from .topo_painter import draw_topo_peaks, draw_topo_sector_grid
 from .walkability_view import (
@@ -180,6 +181,11 @@ class MinimapPreviewWidget(QFrame):
         self._scene_preview_package: object | None = None
         self._scene_cache = MinimapSceneCache()
         self._scene_topdown_provider: Callable[[SceneBackend], QImage | None] | None = None
+        self._preview_idle_flush_ready: bool = False
+        self._preview_idle_timer = QTimer(self)
+        self._preview_idle_timer.setSingleShot(True)
+        self._preview_idle_timer.setInterval(150)
+        self._preview_idle_timer.timeout.connect(self._on_preview_idle_timeout)
         self._view_mode: str = MINIMAP_VIEW_TERRAIN
         self._show_layout_overlay: bool = True
         self._relief_source: object | None = None
@@ -261,6 +267,10 @@ class MinimapPreviewWidget(QFrame):
         self._scene_topdown_provider = provider
         self.update()
 
+    def _on_preview_idle_timeout(self) -> None:
+        self._preview_idle_flush_ready = True
+        self.update()
+
     def set_scene_backend(
         self,
         backend: SceneBackend | None,
@@ -274,10 +284,19 @@ class MinimapPreviewWidget(QFrame):
         now_scene = self.is_scene_mode
         new_base = getattr(backend, "base_data", None)
         if backend is None:
+            self._preview_idle_timer.stop()
+            self._preview_idle_flush_ready = False
             self._scene_cache.clear()
         if was_scene != now_scene or (now_scene and prev_base is not new_base):
             self.cancel_interaction()
             self.reset_zoom()
+        in_preview = bool(getattr(getattr(backend, "history", None), "has_active_preview", False))
+        if in_preview and now_scene and prev_base is new_base:
+            self._preview_idle_flush_ready = False
+            self._preview_idle_timer.start()
+            return
+        self._preview_idle_timer.stop()
+        self._preview_idle_flush_ready = False
         self.update()
 
     def set_result(self, result: MinimapResult | None) -> None:
@@ -599,11 +618,14 @@ class MinimapPreviewWidget(QFrame):
         if self._view_mode == MINIMAP_VIEW_LAYOUT:
             return None
         if self.is_scene_mode and self._scene_backend is not None:
+            defer = not self._preview_idle_flush_ready
+            self._preview_idle_flush_ready = False
             return self._scene_cache.background_image(
                 self._view_mode,
                 self._scene_backend,
                 self._scene_preview_package,
                 topdown_provider=self._scene_topdown_provider,
+                defer_live_preview=defer,
             )
         terrain = self._terrain
         if terrain is not None:
@@ -661,13 +683,17 @@ class MinimapPreviewWidget(QFrame):
     def paintEvent(self, event) -> None:  # noqa: N802 - Qt API name
         del event
         painter = QPainter(self)
-        self._paint_into(
-            painter,
-            self._map_rect(),
-            include_viewport_box=True,
-            draw_border=True,
-            viewport=self._viewport,
-        )
+        try:
+            self._paint_into(
+                painter,
+                self._map_rect(),
+                include_viewport_box=True,
+                draw_border=True,
+                viewport=self._viewport,
+            )
+        finally:
+            if painter.isActive():
+                painter.end()
 
     def render_export_image(self, width_px: int, height_px: int) -> QImage | None:
         """Render the full unzoomed analytical minimap view at ``(width_px, height_px)`` without viewport box."""
@@ -851,6 +877,12 @@ class MinimapPreviewWidget(QFrame):
                 painter.setPen(QPen(QColor("#151618"), 1.0))
                 painter.setBrush(QBrush(QColor("#63d69a")))
                 painter.drawEllipse(pt, 3.0, 3.0)
+            if state.mprefab_instances:
+                draw_mprefabs_minimap(
+                    painter,
+                    state,
+                    lambda wx, wy: self._world_to_mini(rect, wx, wy, viewport=vp),
+                )
             for base, color in ((state.be_base, QColor("#4ea3ff")), (state.nf_base, QColor("#ff6767"))):
                 if base is None:
                     continue

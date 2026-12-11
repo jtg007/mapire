@@ -19,17 +19,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Event
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from core import CoreError, ProjectState, RushTimingResult, TerrainResult, analyze_rush_timing
-from source.compiler import VBSPLaunchResolution, get_compile_profile_spec
 from source.export_and_compile_service import (
     ArtifactCompileTarget,
-    CompilePreparationResult,
     CompileTargetKind,
-    ExportAndCompileService,
     MinimapExportRequest,
     MinimapExportResult,
     PreparedCompileJob,
@@ -47,292 +44,33 @@ from source.vmf_scene_io_service import (
     VmfSceneAuditRequest,
     VmfSceneExportRequest,
     VmfSceneExportResult,
-    VmfSceneIoService,
     VmfSceneLoadRequest,
     VmfSceneLoadResult,
     VmfSkyboxReloadRequest,
+)
+
+from .workspace_io_types import (
+    CompileJobStagingSnapshot,
+    CompileStagingPreflight,
+    ExportJobKind,
+    ExportJobSnapshot,
+    ObjectIdentity,
+    VmfLeakLoadSnapshot,
+    VmfSceneAuditSnapshot,
+    VmfSceneExportSnapshot,
+    VmfSceneLoadSnapshot,
+    VmfSkyboxReloadSnapshot,
+    appearance_base_key,
+    minimap_export_key,
+    rush_timing_key,
+    starter_export_key,
+    terrain_export_key,
 )
 
 if TYPE_CHECKING:
     from source.compiler import CompileResult
 
     from .workspace_coordinator import CompileOutcomeSummary, WorkspaceCoordinator
-
-
-# ---------------------------------------------------------------------------
-# Revision Keys (Shared with EditorSession)
-# ---------------------------------------------------------------------------
-
-
-class ObjectIdentity:
-    """Retains *target* alive and compares strictly by object identity inside cache keys."""
-
-    __slots__ = ("target",)
-
-    def __init__(self, target: object) -> None:
-        self.target = target
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, ObjectIdentity) and other.target is self.target
-
-    __hash__ = None
-
-
-def terrain_export_key(
-    doc_rev: int,
-    gen_rev: int,
-    state: ProjectState,
-    terrain: TerrainResult | None,
-) -> tuple[object, ...] | None:
-    if terrain is None:
-        return None
-    return (
-        doc_rev,
-        gen_rev,
-        id(terrain),
-        state.export_disp_power,
-        float(state.export_tile_width_hu),
-        float(state.export_brush_depth_hu),
-        float(state.export_z_offset_hu),
-        bool(state.enable_terrain_vis_blockers),
-        state.textures,
-    )
-
-
-def starter_export_key(
-    doc_rev: int,
-    gen_rev: int,
-    state: ProjectState,
-    terrain: TerrainResult | None,
-    *,
-    enable_vis_optimization: bool = True,
-) -> tuple[object, ...] | None:
-    t_key = terrain_export_key(doc_rev, gen_rev, state, terrain)
-    if t_key is None:
-        return None
-    return (
-        t_key,
-        bool(enable_vis_optimization),
-        state.border_style,
-        state.skybox,
-        bool(state.skybox_3d_enabled),
-        float(state.skybox_3d_ridge_scale),
-        int(state.skybox_3d_inner_power),
-        state.bases,
-        state.resources,
-        state.build_plots,
-        state.routes,
-        state.junctions,
-        state.manual_props,
-        state.generated_prop_overrides,
-        state.starter_building_overrides,
-        state.prop_category_models,
-        state.allowed_spawn_models,
-        state.prop_zones,
-        state.foliage_erase_strokes,
-        state.structures,
-        int(state.starting_tickets),
-        int(state.starting_resources),
-        state.map_name,
-        bool(state.auto_cubemaps_enabled),
-        state.map_config_text,
-    )
-
-
-def minimap_export_key(
-    doc_rev: int,
-    gen_rev: int,
-    state: ProjectState,
-    terrain: TerrainResult | None,
-) -> tuple[object, ...] | None:
-    t_key = terrain_export_key(doc_rev, gen_rev, state, terrain)
-    if t_key is None:
-        return None
-    return (
-        t_key,
-        int(state.minimap_width_px),
-        int(state.minimap_height_px),
-        state.border_style,
-        state.bases,
-        state.resources,
-        state.build_plots,
-        state.routes,
-        state.junctions,
-        state.manual_props,
-        state.generated_prop_overrides,
-        state.starter_building_overrides,
-        state.allowed_spawn_models,
-        state.prop_zones,
-        state.foliage_erase_strokes,
-        state.structures,
-    )
-
-
-def appearance_base_key(
-    state: ProjectState,
-    terrain: TerrainResult | None,
-    game_dir: Path | None,
-) -> tuple[object, ...] | None:
-    if terrain is None:
-        return None
-    gd = str(game_dir) if game_dir is not None else None
-    return (id(terrain), gd, state.skybox, state.textures, state.border_style)
-
-
-def rush_timing_key(
-    doc_rev: int,
-    state: ProjectState,
-    terrain: TerrainResult | None,
-) -> tuple[object, ...]:
-    return (
-        doc_rev,
-        id(terrain) if terrain is not None else 0,
-        float(state.map_width_hu),
-        float(state.map_height_hu),
-        state.bases,
-        state.resources,
-        state.junctions,
-        state.routes,
-        state.structures,
-        state.allowed_spawn_models,
-        state.prop_zones,
-        state.terrain_settings.walkability_brush_strokes,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Phase-1 Immutable Worker Snapshots (Zero Session / Controller References)
-# ---------------------------------------------------------------------------
-
-ExportJobKind = Literal["minimap", "terrain_vmf", "starter_vmf"]
-
-
-@dataclass(frozen=True)
-class VmfSceneLoadSnapshot:
-    """Immutable snapshot for loading and analyzing a VMF scene on a worker thread."""
-
-    job_id: int
-    request: VmfSceneLoadRequest
-    service: VmfSceneIoService
-    expected_revision_token: tuple[object, ...]
-    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
-
-    def execute(self) -> VmfSceneLoadResult:
-        return self.service.load_scene(self.request)
-
-
-@dataclass(frozen=True)
-class VmfSceneExportSnapshot:
-    """Immutable snapshot for non-destructive VMF overlay merge export on a worker thread."""
-
-    job_id: int
-    request: VmfSceneExportRequest
-    service: VmfSceneIoService
-    expected_revision_token: tuple[object, ...]
-    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
-
-    def execute(self) -> VmfSceneExportResult:
-        return self.service.export_scene(self.request)
-
-
-@dataclass(frozen=True)
-class VmfSceneAuditSnapshot:
-    """Immutable snapshot for running the VMF Pre-Compile Limit Auditor on a worker thread."""
-
-    job_id: int
-    request: VmfSceneAuditRequest
-    service: VmfSceneIoService
-    expected_backend_id: int
-    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
-
-    def execute(self) -> Any:
-        return self.service.audit_scene(self.request)
-
-
-@dataclass(frozen=True)
-class VmfLeakLoadSnapshot:
-    """Immutable snapshot for parsing a VBSP ``.lin`` leak pointfile on a worker thread."""
-
-    job_id: int
-    request: VmfLeakLoadRequest
-    service: VmfSceneIoService
-    expected_backend_id: int
-    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
-
-    def execute(self) -> Any:
-        return self.service.load_leak_pointfile(self.request)
-
-
-@dataclass(frozen=True)
-class VmfSkyboxReloadSnapshot:
-    """Immutable snapshot for decoding a live-switched VMF skybox cubemap on a worker thread."""
-
-    job_id: int
-    request: VmfSkyboxReloadRequest
-    service: VmfSceneIoService
-    expected_backend_id: int
-    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
-
-    def execute(self) -> Any:
-        return self.service.load_skybox_cubemap(self.request)
-
-
-@dataclass(frozen=True)
-class ExportJobSnapshot:
-    """Immutable snapshot for minimap, terrain-VMF, or starter-VMF export on a worker thread."""
-
-    job_id: int
-    kind: ExportJobKind
-    output_path: Path
-    request: MinimapExportRequest | TerrainVmfExportRequest | StarterVmfExportRequest
-    service: ExportAndCompileService
-    expected_export_key: tuple[object, ...]
-    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
-
-    def execute(self) -> MinimapExportResult | TerrainVmfExportResult | StarterVmfExportResult:
-        if self.kind == "minimap":
-            assert isinstance(self.request, MinimapExportRequest)
-            return self.service.export_minimap(self.request)
-        if self.kind == "terrain_vmf":
-            assert isinstance(self.request, TerrainVmfExportRequest)
-            return self.service.export_terrain_vmf(self.request)
-        assert isinstance(self.request, StarterVmfExportRequest)
-        return self.service.export_starter_vmf(self.request)
-
-
-@dataclass(frozen=True)
-class CompileJobStagingSnapshot:
-    """Immutable snapshot for background VMF/asset/skybox/minimap staging prior to VBSP."""
-
-    run_id: int
-    target_kind: CompileTargetKind
-    artifact_target: ArtifactCompileTarget
-    source_label: str
-    prep_request: TerrainCompilePrepRequest | StarterCompilePrepRequest | VmfSceneCompilePrepRequest
-    service: ExportAndCompileService
-    launch_resolution: VBSPLaunchResolution
-    expected_mode_value: str
-    expected_doc_revision: int
-    expected_vmf_backend_id: int | None
-    compile_profile_label: str | None = None
-    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
-
-    def prepare(self) -> CompilePreparationResult:
-        if isinstance(self.prep_request, TerrainCompilePrepRequest):
-            return self.service.prepare_terrain_compile(self.prep_request)
-        if isinstance(self.prep_request, StarterCompilePrepRequest):
-            return self.service.prepare_starter_compile(self.prep_request)
-        return self.service.prepare_vmf_scene_compile(self.prep_request)
-
-
-@dataclass(frozen=True)
-class CompileStagingPreflight:
-    """Synchronous preflight result returning either a ready staging snapshot or an actionable error."""
-
-    ok: bool
-    snapshot: CompileJobStagingSnapshot | None = None
-    error_code: str | None = None
-    error_message: str | None = None
 
 
 @dataclass(frozen=True)

@@ -54,6 +54,7 @@ from core.scene import (
 
 from .branding import BE_BLUE, NF_RED, RESOURCE_GREEN
 from .inspector_ui import BaseInspector, JunctionInspector, ResourceInspector, RouteInspector
+from .mprefab_inline_editor import MprefabInlineEditor
 from .tool_option_icons import (
     INK_ACTIVE,
     INK_DANGER,
@@ -190,6 +191,11 @@ def _selection_point_and_span(
         if sel.kind is SelectionKind.STRUCTURE:
             s = controller.structure(sel.object_id)
             return (float(s.x), float(s.y), max(900.0, float(s.length_hu), float(s.width_hu)))
+        if sel.kind is SelectionKind.MPREFAB:
+            inst = next(m for m in controller.draft_state.mprefab_instances if m.instance_id == sel.object_id)
+            defn = next((d for d in controller.draft_state.mprefab_definitions if d.asset_id == inst.asset_id), None)
+            span = max(720.0, float(defn.footprint_radius_hu) * 2.4) if defn is not None else 900.0
+            return (float(inst.x), float(inst.y), span)
         if sel.kind is SelectionKind.STARTER_BUILDING:
             box = starter_building_boxes.get(sel.object_id) if starter_building_boxes else None
             if box is not None:
@@ -255,7 +261,7 @@ def describe_unified_selection_context(
             can_edit = bool(editable)
             return SelectionContextInfo(
                 label=f"{len(objs)} VMF entities", accent=BE_BLUE, deletable_count=len(editable),
-                can_delete=can_edit, can_duplicate=can_edit, can_mirror=False, can_focus=True, focus_target=focus,
+                can_delete=can_edit, can_duplicate=can_edit, can_mirror=can_edit, can_focus=True, focus_target=focus,
             )
         primary_id = objs[0].object_id if objs else ids[0]
         label, accent, count, can_del = describe_selection_context(
@@ -266,7 +272,7 @@ def describe_unified_selection_context(
         focus = (float(origin[0]), float(origin[1]), 1024.0) if (origin is not None and len(origin) >= 2) else None
         return SelectionContextInfo(
             label=label, accent=accent or BE_BLUE, deletable_count=count if can_del else 0,
-            can_delete=can_del, can_duplicate=can_del, can_mirror=False, can_focus=focus is not None, focus_target=focus,
+            can_delete=can_del, can_duplicate=can_del, can_mirror=can_del, can_focus=focus is not None, focus_target=focus,
         )
 
     sel_tuple = tuple(selections)
@@ -1061,6 +1067,13 @@ class SelectionContextBar(QWidget):
 
     map_zone_updated = Signal(dict)
 
+    mprefab_yaw_changed = Signal(float)
+    mprefab_z_offset_changed = Signal(float)
+    mprefab_solid_toggled = Signal(bool)
+    mprefab_vis_toggled = Signal(bool)
+    mprefab_zones_toggled = Signal(bool)
+    mprefab_carve_pocket_requested = Signal()
+
     duplicate_selection_requested = Signal()
     mirror_selection_requested = Signal()
     focus_selection_requested = Signal()
@@ -1103,10 +1116,11 @@ class SelectionContextBar(QWidget):
         self.build_plot_editor = BuildPlotInlineEditor(self.inline_container)
         self.prop_zone_editor = PropZoneInlineEditor(self.inline_container)
         self.map_zone_editor = MapZoneInlineEditor(self.inline_container)
+        self.mprefab_editor = MprefabInlineEditor(self.inline_container)
         for ed in (
             self.route_inspector, self.junction_inspector, self.element_tuning_button,
             self.resource_inspector, self.base_inspector, self.starter_building_editor,
-            self.build_plot_editor, self.prop_zone_editor, self.map_zone_editor,
+            self.build_plot_editor, self.prop_zone_editor, self.map_zone_editor, self.mprefab_editor,
         ):
             inline_l.addWidget(ed, 0, Qt.AlignmentFlag.AlignVCenter)
         self.inline_container.setVisible(False)
@@ -1145,6 +1159,12 @@ class SelectionContextBar(QWidget):
         self.prop_zone_editor.density_committed.connect(self.prop_zone_density_committed)
         self.prop_zone_editor.mix_committed.connect(self.prop_zone_mix_committed)
         self.map_zone_editor.zone_updated.connect(self.map_zone_updated)
+        self.mprefab_editor.yaw_changed.connect(self.mprefab_yaw_changed)
+        self.mprefab_editor.z_offset_changed.connect(self.mprefab_z_offset_changed)
+        self.mprefab_editor.solid_toggled.connect(self.mprefab_solid_toggled)
+        self.mprefab_editor.vis_toggled.connect(self.mprefab_vis_toggled)
+        self.mprefab_editor.zones_toggled.connect(self.mprefab_zones_toggled)
+        self.mprefab_editor.carve_pocket_requested.connect(self.mprefab_carve_pocket_requested)
 
         self.actions_divider = bar_divider(actions_parent)
         self.actions_divider.setVisible(False)
@@ -1168,19 +1188,8 @@ class SelectionContextBar(QWidget):
         )
         self.focus_button.clicked.connect(self.focus_selection_requested)
 
-        self.delete_selection_button = QPushButton("Delete", self.actions_container)
-        self.delete_selection_button.setObjectName("toolOptionDanger")
-        self.delete_selection_button.setIcon(
-            option_bar_icon("trash", 14, normal_color=INK_DANGER, active_color=INK_DANGER_ACTIVE)
-        )
-        self.delete_selection_button.setIconSize(QSize(14, 14))
-        self.delete_selection_button.setFixedHeight(26)
-        self.delete_selection_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.delete_selection_button.setToolTip("Delete selected object(s) (Del / X) · Ctrl+Z undoes.")
-        self.delete_selection_button.clicked.connect(self.delete_selection_requested)
-
         self._quick_buttons = (self.duplicate_button, self.mirror_button, self.focus_button)
-        for btn in (*self._quick_buttons, self.delete_selection_button):
+        for btn in self._quick_buttons:
             btn.setVisible(False)
             act_l.addWidget(btn, 0, Qt.AlignmentFlag.AlignVCenter)
         self.actions_container.setVisible(False)
@@ -1233,7 +1242,7 @@ class SelectionContextBar(QWidget):
         state = controller.draft_state
         max_h = max(512.0, float(state.terrain_settings.terrain_height_hu or 2048.0))
 
-        route = junction = resource = base = build_plot = prop_zone = map_zone = starter_sel = None
+        route = junction = resource = base = build_plot = prop_zone = map_zone = starter_sel = mprefab_inst = None
         if single is not None:
             try:
                 if single.kind is SelectionKind.ROUTE:
@@ -1252,6 +1261,8 @@ class SelectionContextBar(QWidget):
                     prop_zone = next((z for z in state.prop_zones if z.zone_id == single.object_id), None)
                 elif single.kind is SelectionKind.MAP_ZONE:
                     map_zone = next((z for z in state.map_zones if z.zone_id == single.object_id), None)
+                elif single.kind is SelectionKind.MPREFAB:
+                    mprefab_inst = next((m for m in state.mprefab_instances if m.instance_id == single.object_id), None)
             except (StopIteration, ValueError):
                 pass
 
@@ -1317,21 +1328,29 @@ class SelectionContextBar(QWidget):
         self.build_plot_editor.set_build_plot(build_plot)
         self.prop_zone_editor.set_prop_zone(prop_zone)
         has_map_zone_inline = self.map_zone_editor.set_map_zone(map_zone)
+        mprefab_def = (
+            next((d for d in state.mprefab_definitions if d.asset_id == mprefab_inst.asset_id), None)
+            if mprefab_inst is not None
+            else None
+        )
+        has_mprefab_inline = self.mprefab_editor.set_mprefab(
+            mprefab_inst, mprefab_def, can_carve_pocket=(not is_vmf)
+        )
 
         has_inline = (
             any(x is not None for x in (route, junction, resource, base, starter_sel, build_plot, prop_zone))
             or has_map_zone_inline
+            or has_mprefab_inline
         )
         self.inline_container.setVisible(has_inline)
 
-        show_dup, show_mir, show_foc, show_del = (
+        show_dup, show_mir, show_foc = (
             is_select and info.can_duplicate,
             is_select and info.can_mirror,
             is_select and info.can_focus,
-            is_select and info.can_delete,
         )
-        show_actions = show_dup or show_mir or show_foc or show_del
-        show_chip = is_select and bool(info.label) and (has_inline or show_actions or has_extra_tool_controls)
+        show_actions = show_dup or show_mir or show_foc
+        show_chip = is_select and bool(info.label)
         self.selection_chip.setVisible(show_chip)
         self.selection_divider.setVisible(show_chip and (has_inline or has_extra_tool_controls))
         if show_chip:
@@ -1350,9 +1369,6 @@ class SelectionContextBar(QWidget):
         self.duplicate_button.setVisible(show_dup)
         self.mirror_button.setVisible(show_mir)
         self.focus_button.setVisible(show_foc)
-        self.delete_selection_button.setVisible(show_del)
-        if show_del:
-            self.delete_selection_button.setText(f"Delete ({info.deletable_count})" if info.deletable_count > 1 else "Delete")
         self.actions_container.setVisible(show_actions)
         self.actions_divider.setVisible(show_actions and (show_chip or has_inline or has_extra_tool_controls))
         return info
@@ -1369,9 +1385,9 @@ class SelectionContextBar(QWidget):
     ) -> None:
         """Fallback sync for callers invoking ``MapToolOptionsBar.show_for_tool`` without a controller."""
 
+        del selection_count, can_delete
         is_select = tool is EditorTool.SELECT
-        show_del = is_select and bool(can_delete)
-        show_chip = is_select and bool(selection_label) and (show_del or has_extra_tool_controls)
+        show_chip = is_select and bool(selection_label)
         self.inline_container.setVisible(False)
         self.selection_chip.setVisible(show_chip)
         self.selection_divider.setVisible(show_chip and has_extra_tool_controls)
@@ -1382,11 +1398,8 @@ class SelectionContextBar(QWidget):
             self.selection_chip.adjustSize()
         for btn in self._quick_buttons:
             btn.setVisible(False)
-        self.delete_selection_button.setVisible(show_del)
-        if show_del:
-            self.delete_selection_button.setText(f"Delete ({selection_count})" if selection_count > 1 else "Delete")
-        self.actions_container.setVisible(show_del)
-        self.actions_divider.setVisible(show_del and (has_extra_tool_controls or show_chip))
+        self.actions_container.setVisible(False)
+        self.actions_divider.setVisible(False)
 
     def preview_pad_radius(self, kind: SelectionKind, radius_hu: float) -> None:
         """Update inline radius ScrubSlider display live during 2D/3D handle drag without emitting commits."""

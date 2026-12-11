@@ -18,6 +18,7 @@ from PySide6.QtOpenGL import QOpenGLBuffer, QOpenGLTexture
 from source.mdl_read import GameModelLibrary, ParsedModel, ScopedModelLibrary
 from source.preview_assets import SkyboxCubemap
 
+from .accent_lights_3d import GLSL_ACCENT_LIGHTS_EVAL
 from .gl_shadows_3d import GLSL_SHADOW_SAMPLER
 
 # Standard OpenGL 3.3 Core numeric constants.
@@ -58,6 +59,7 @@ uniform vec3 uZenithColor;
 uniform vec3 uSunColor;
 uniform samplerCube uSkyCube;
 uniform int uHasSkyCube;
+uniform int uShowSunDisc;
 void main() {
     vec4 nearP = uInvVP * vec4(vNdc, -1.0, 1.0);
     vec4 farP  = uInvVP * vec4(vNdc,  1.0, 1.0);
@@ -66,17 +68,21 @@ void main() {
     if (uHasSkyCube == 1) {
         // Source Z-up (wx, wy, wz) -> OpenGL cubemap (wx, wz, wy)
         sky = texture(uSkyCube, vec3(dir.x, dir.z, dir.y)).rgb;
-        // Blend subtle sun bloom only near the sun disc so it matches env_sun
-        float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-        sky += uSunColor * (pow(sunDot, 48.0) * 0.14 + smoothstep(0.9982, 0.9995, sunDot) * 0.65);
+        // Blend subtle sun bloom only when env_sun is active
+        if (uShowSunDisc == 1) {
+            float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+            sky += uSunColor * (pow(sunDot, 48.0) * 0.14 + smoothstep(0.9982, 0.9995, sunDot) * 0.65);
+        }
     } else {
         float h = clamp(dir.z, 0.0, 1.0);
         sky = mix(uFogColor, uZenithColor, pow(h, 0.52));
         if (dir.z < 0.0) {
             sky = mix(uFogColor, uFogColor * 0.55, clamp(-dir.z * 3.0, 0.0, 1.0));
         }
-        float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-        sky += uSunColor * (pow(sunDot, 16.0) * 0.28 + smoothstep(0.9975, 0.9993, sunDot) * 1.4);
+        if (uShowSunDisc == 1) {
+            float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
+            sky += uSunColor * (pow(sunDot, 16.0) * 0.28 + smoothstep(0.9975, 0.9993, sunDot) * 1.4);
+        }
     }
     fragColor = vec4(clamp(sky, 0.0, 1.0), 1.0);
 }
@@ -170,20 +176,33 @@ uniform int uShowWireframe;
 uniform vec2 uGridCells;
 uniform vec2 uTileCells;
 
-""" + GLSL_SHADOW_SAMPLER + """
+// Optional view-only Z-Cutaway plane (raw Hammer Units, independent of uZScale)
+uniform int uCutawayEnabled;
+uniform float uCutawayZ;
 
-vec3 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless, float dist) {
-    vec3 nearCol;
+""" + GLSL_SHADOW_SAMPLER + GLSL_ACCENT_LIGHTS_EVAL + """
+
+vec4 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless, float dist) {
+    vec4 nearCol;
     if (seamless == 1) {
         // Source $seamless_scale triplanar projection (prevents vertical stretching on cliffs)
         vec3 w = pow(abs(n), vec3(4.0));
         w /= max(w.x + w.y + w.z, 1e-4);
-        vec3 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
-        vec3 cXZ = texture(tex, vec2(pos.x * scale, -pos.z * scale)).rgb;
-        vec3 cYZ = texture(tex, vec2(pos.y * scale, -pos.z * scale)).rgb;
+        vec4 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale));
+        vec4 cXZ = texture(tex, vec2(pos.x * scale, -pos.z * scale));
+        vec4 cYZ = texture(tex, vec2(pos.y * scale, -pos.z * scale));
         nearCol = cXY * w.z + cXZ * w.y + cYZ * w.x;
+    } else if (abs(n.z) < 0.72) {
+        // Slope-compensated wall UVs on steep cliffs (>44 deg, matching VMF compensate_slope_texture)
+        vec3 w = pow(abs(n), vec3(4.0));
+        w /= max(w.x + w.y + w.z, 1e-4);
+        vec4 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale));
+        vec4 cXZ = texture(tex, vec2(pos.x * scale, -pos.z * scale));
+        vec4 cYZ = texture(tex, vec2(pos.y * scale, -pos.z * scale));
+        float wallT = smoothstep(0.72, 0.50, abs(n.z));
+        nearCol = mix(cXY, cXY * w.z + cXZ * w.y + cYZ * w.x, wallT);
     } else {
-        nearCol = texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
+        nearCol = texture(tex, vec2(pos.x * scale, -pos.y * scale));
     }
     // 37-deg rotated low-frequency macro blend eliminates distant grid tiling on large meadows & cliffs
     vec3 rpos = vec3(
@@ -192,19 +211,31 @@ vec3 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless, 
         pos.z
     );
     float macroScale = scale * 0.27;
-    vec3 macroCol;
-    if (seamless == 1) {
+    vec4 macroCol;
+    if (seamless == 1 || abs(n.z) < 0.72) {
         vec3 w = pow(abs(n), vec3(4.0));
         w /= max(w.x + w.y + w.z, 1e-4);
-        vec3 cXY = texture(tex, vec2(rpos.x * macroScale, -rpos.y * macroScale)).rgb;
-        vec3 cXZ = texture(tex, vec2(rpos.x * macroScale, -rpos.z * macroScale)).rgb;
-        vec3 cYZ = texture(tex, vec2(rpos.y * macroScale, -rpos.z * macroScale)).rgb;
-        macroCol = cXY * w.z + cXZ * w.y + cYZ * w.x;
+        vec4 cXY = texture(tex, vec2(rpos.x * macroScale, -rpos.y * macroScale));
+        vec4 cXZ = texture(tex, vec2(rpos.x * macroScale, -rpos.z * macroScale));
+        vec4 cYZ = texture(tex, vec2(rpos.y * macroScale, -rpos.z * macroScale));
+        macroCol = (seamless == 1)
+            ? (cXY * w.z + cXZ * w.y + cYZ * w.x)
+            : mix(cXY, cXY * w.z + cXZ * w.y + cYZ * w.x, smoothstep(0.72, 0.50, abs(n.z)));
     } else {
-        macroCol = texture(tex, vec2(rpos.x * macroScale, -rpos.y * macroScale)).rgb;
+        macroCol = texture(tex, vec2(rpos.x * macroScale, -rpos.y * macroScale));
     }
     float distBlend = clamp((dist - 1600.0) / 8500.0, 0.12, 0.44);
-    return mix(nearCol, macroCol, distBlend);
+    // Keep packed $blendmodulatetexture channel (.a) crisp at near scale.
+    return vec4(mix(nearCol.rgb, macroCol.rgb, distBlend), nearCol.a);
+}
+
+float applyBlendModulate(float alpha, float modG, float modR) {
+    if (modR >= 0.97) {
+        return alpha;
+    }
+    float minb = clamp(modG - modR, 0.01, 0.98);
+    float maxb = clamp(modG + modR, minb + 0.01, 0.99);
+    return smoothstep(minb, maxb, alpha);
 }
 
 vec3 softHighlight(vec3 c) {
@@ -215,6 +246,9 @@ vec3 softHighlight(vec3 c) {
 }
 
 void main() {
+    if (uCutawayEnabled == 1 && vRawPos.z > uCutawayZ) {
+        discard;
+    }
     vec3 n = normalize(vNormal);
     vec3 l = normalize(uSunDir);
     float ndl = max(dot(n, l), 0.0);
@@ -228,15 +262,17 @@ void main() {
         float pathMask = splat.g;
         float alphaPath = splat.b;
 
-        vec3 m0 = sampleWorldTex(uMainTex0, vRawPos, n, uMainScale0, uMainSeamless0, camDist);
-        vec3 m1 = sampleWorldTex(uMainTex1, vRawPos, n, uMainScale1, uMainSeamless1, camDist);
-        vec3 albedo = mix(m0, m1, alphaMain);
+        vec4 m0 = sampleWorldTex(uMainTex0, vRawPos, n, uMainScale0, uMainSeamless0, camDist);
+        vec4 m1 = sampleWorldTex(uMainTex1, vRawPos, n, uMainScale1, uMainSeamless1, camDist);
+        float modAlphaMain = applyBlendModulate(alphaMain, m0.a, m1.a);
+        vec3 albedo = mix(m0.rgb, m1.rgb, modAlphaMain);
 
         if (uHasPath == 1 && pathMask > 0.005) {
-            vec3 p0 = sampleWorldTex(uPathTex0, vRawPos, n, uPathScale0, uPathSeamless0, camDist);
-            vec3 p1 = sampleWorldTex(uPathTex1, vRawPos, n, uPathScale1, uPathSeamless1, camDist);
-            vec3 pathCol = mix(p0, p1, alphaPath);
-            float pathBlend = smoothstep(0.02, 0.28, pathMask) * (1.0 - smoothstep(0.42, 0.72, alphaMain));
+            vec4 p0 = sampleWorldTex(uPathTex0, vRawPos, n, uPathScale0, uPathSeamless0, camDist);
+            vec4 p1 = sampleWorldTex(uPathTex1, vRawPos, n, uPathScale1, uPathSeamless1, camDist);
+            float modAlphaPath = applyBlendModulate(alphaPath, p0.a, p1.a);
+            vec3 pathCol = mix(p0.rgb, p1.rgb, modAlphaPath);
+            float pathBlend = smoothstep(0.02, 0.28, pathMask) * (1.0 - smoothstep(0.42, 0.72, modAlphaMain));
             albedo = mix(albedo, pathCol, pathBlend);
         }
 
@@ -270,7 +306,8 @@ void main() {
         float hemi = mix(0.84, 1.08, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
         vec3 direct = uSunRgb * (uSunGain * ndl * effectiveSunVis * contactShadow);
         vec3 amb = uAmbientRgb * (uAmbientGain * ao * hemi * mix(0.84, 1.0, min(propShadow, mix(0.75, 1.0, rtShadow))));
-        col = softHighlight(albedo * (direct + amb));
+        vec3 accent = evalAccentLights(vWorldPos, n);
+        col = softHighlight(albedo * (direct + amb + accent));
     } else {
         vec3 base = texture(uBaseTex, vUv).rgb;
         float rtShadow = (uShadowsEnabled == 1)
@@ -380,13 +417,22 @@ uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
 
-vec3 sampleTriplanar(sampler2D tex, vec3 pos, vec3 n, float scale) {
+vec4 sampleTriplanar(sampler2D tex, vec3 pos, vec3 n, float scale) {
     vec3 w = pow(abs(n), vec3(4.0));
     w /= max(w.x + w.y + w.z, 1e-4);
-    vec3 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
-    vec3 cXZ = texture(tex, vec2(pos.x * scale, -pos.z * scale)).rgb;
-    vec3 cYZ = texture(tex, vec2(pos.y * scale, -pos.z * scale)).rgb;
+    vec4 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale));
+    vec4 cXZ = texture(tex, vec2(pos.x * scale, -pos.z * scale));
+    vec4 cYZ = texture(tex, vec2(pos.y * scale, -pos.z * scale));
     return cXY * w.z + cXZ * w.y + cYZ * w.x;
+}
+
+float applyBlendModulateHorizon(float alpha, float modG, float modR) {
+    if (modR >= 0.97) {
+        return alpha;
+    }
+    float minb = clamp(modG - modR, 0.01, 0.98);
+    float maxb = clamp(modG + modR, minb + 0.01, 0.99);
+    return smoothstep(minb, maxb, alpha);
 }
 
 void main() {
@@ -404,12 +450,12 @@ void main() {
         vRawPos.x * 0.6018 + vRawPos.y * 0.7986,
         vRawPos.z
     );
-    vec3 t0Near = sampleTriplanar(uSkyTex0, vRawPos, n, uSkyScale0);
-    vec3 t0Far  = sampleTriplanar(uSkyTex0, rpos, n, uSkyScale0 * 0.28);
-    vec3 t1Near = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1);
-    vec3 t1Far  = sampleTriplanar(uSkyTex1, rpos, n, uSkyScale1 * 0.28);
-    vec3 t0 = mix(t0Near, t0Far, clamp(0.18 + 0.44 * farScaleT, 0.0, 0.62));
-    vec3 t1 = mix(t1Near, t1Far, clamp(0.18 + 0.44 * farScaleT, 0.0, 0.62));
+    vec4 t0Near = sampleTriplanar(uSkyTex0, vRawPos, n, uSkyScale0);
+    vec4 t0Far  = sampleTriplanar(uSkyTex0, rpos, n, uSkyScale0 * 0.28);
+    vec4 t1Near = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1);
+    vec4 t1Far  = sampleTriplanar(uSkyTex1, rpos, n, uSkyScale1 * 0.28);
+    vec3 t0 = mix(t0Near.rgb, t0Far.rgb, clamp(0.18 + 0.44 * farScaleT, 0.0, 0.62));
+    vec3 t1 = mix(t1Near.rgb, t1Far.rgb, clamp(0.18 + 0.44 * farScaleT, 0.0, 0.62));
     float borderBlend = smoothstep(0.0, 768.0, distOut);
     float effAlpha = clamp(vAlpha, 0.0, 1.0);
     float sunVis = 1.0;
@@ -430,7 +476,8 @@ void main() {
         sunVis = mix(lm.r, 1.0, lightFade);
         ao = mix(lm.g + 0.5, 1.0, lightFade);
     }
-    vec3 albedo = mix(t0, t1, effAlpha);
+    float modEffAlpha = applyBlendModulateHorizon(effAlpha, t0Near.a, t1Near.a);
+    vec3 albedo = mix(t0, t1, modEffAlpha);
     float micro = (sin(vRawPos.x * 0.055) * cos(vRawPos.y * 0.055) * 0.025
                 + sin((vRawPos.x + vRawPos.y) * 0.019) * 0.02) * (1.0 - farScaleT);
     albedo = clamp(albedo * (1.0 + micro), 0.0, 1.0);
@@ -443,7 +490,7 @@ void main() {
             float gentleSlope = smoothstep(0.86, 0.96, n.z);
             float sandMask = (above <= 12.0) ? 1.0 : (sandElev * gentleSlope);
             if (sandMask > 0.005) {
-                vec3 sandCol = sampleTriplanar(uSkySandTex, vRawPos, n, uSkySandScale);
+                vec3 sandCol = sampleTriplanar(uSkySandTex, vRawPos, n, uSkySandScale).rgb;
                 albedo = mix(albedo, sandCol, sandMask);
             }
         }
@@ -463,7 +510,8 @@ void main() {
         float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
         vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
         float f = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0), clamp(uFogMaxDensity, 0.0, 0.95));
-        col = mix(col, fogRgb, f);
+        float abyssMist = smoothstep(-1050.0, -2100.0, vRawPos.z) * smoothstep(2200.0, 7200.0, distOut);
+        col = mix(col, fogRgb, max(f, abyssMist * 0.94));
     }
     fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
@@ -515,8 +563,10 @@ uniform sampler2D uShadowMap;
 uniform mat4 uLightMVP;
 uniform int uShadowsEnabled;
 uniform float uShadowTexelSize;
+uniform int uCutawayEnabled;
+uniform float uCutawayZ;
 
-""" + GLSL_SHADOW_SAMPLER + """
+""" + GLSL_SHADOW_SAMPLER + GLSL_ACCENT_LIGHTS_EVAL + """
 
 vec3 sampleSky(vec3 dir) {
     if (uHasSkyCube == 1) {
@@ -527,6 +577,9 @@ vec3 sampleSky(vec3 dir) {
 }
 
 void main() {
+    if (uCutawayEnabled == 1 && vRawPos.z > uCutawayZ) {
+        discard;
+    }
     if (vDepth < -1.5) {
         discard;
     }
@@ -609,6 +662,7 @@ in vec3 aInstRot0;
 in vec3 aInstRot1;
 in vec3 aInstRot2;
 out vec3 vWorldPos;
+out float vRawZ;
 out vec3 vNormal;
 out vec2 vUv;
 out vec2 vMapUv;
@@ -625,13 +679,15 @@ void main() {
     mat3 rotMat = (uUseInstancing == 1) ? mat3(aInstRot0, aInstRot1, aInstRot2) : uRotMat;
     vec3 lp = aPos * instScale;
     vec3 rp = rotMat * lp;
+    float rawZ = instPos.z + rp.z;
     vec3 wp = vec3(
         instPos.x + rp.x,
         instPos.y + rp.y,
-        (instPos.z + rp.z) * uZScale
+        rawZ * uZScale
     );
     vec3 wn = normalize(rotMat * aNormal);
     vWorldPos = wp;
+    vRawZ = rawZ;
     vNormal = wn;
     vUv = aUv;
     vMapUv = vec2(
@@ -645,6 +701,7 @@ void main() {
 PROP_FRAG = """
 #version 330 core
 in vec3 vWorldPos;
+in float vRawZ;
 in vec3 vNormal;
 in vec2 vUv;
 in vec2 vMapUv;
@@ -677,8 +734,12 @@ uniform int uShowWireframe;
 uniform float uGhostAlpha;
 uniform vec3 uGhostTint;
 uniform float uGhostMix;
+uniform int uTranslucent;
+uniform int uUnlit;
+uniform int uCutawayEnabled;
+uniform float uCutawayZ;
 
-""" + GLSL_SHADOW_SAMPLER + """
+""" + GLSL_SHADOW_SAMPLER + GLSL_ACCENT_LIGHTS_EVAL + """
 
 vec3 propSoftShoulder(vec3 c) {
     vec3 lo = min(c, vec3(0.78));
@@ -687,39 +748,53 @@ vec3 propSoftShoulder(vec3 c) {
 }
 
 void main() {
+    if (uCutawayEnabled == 1 && vRawZ > uCutawayZ) {
+        discard;
+    }
     vec4 tex = (uHasPropTex == 1) ? texture(uPropTex, vUv) : vec4(0.32, 0.40, 0.28, 1.0);
-    if (uAlphaTest == 1 && tex.a < 0.42) {
+    if (uTranslucent == 1) {
+        if (tex.a < 0.008) {
+            discard;
+        }
+    } else if (uAlphaTest == 1 && tex.a < 0.42) {
         discard;
     }
     vec3 albedo = tex.rgb * uTintRgb;
-    vec3 n = normalize(vNormal);
-    if (!gl_FrontFacing) {
-        n = -n;
-    }
-    vec3 l = normalize(uSunDir);
-    // Source VertexLitGeneric Half-Lambert + soft wrap prevents dark-albedo rocks/foliage/buildings
-    // from crushing to black on their shadow side (matches DX9 ambient cube + radiosity bounce).
-    float halfLambert = clamp(dot(n, l) * 0.5 + 0.5, 0.0, 1.0);
-    float lambert = max(dot(n, l), 0.0);
-    float ndl = (uAlphaTest == 1)
-        ? (halfLambert * halfLambert * 0.90 + 0.14)
-        : mix(lambert, halfLambert * halfLambert, 0.50);
+    vec3 col;
+    if (uUnlit == 1) {
+        // Source UnlitGeneric material shader
+        col = (uTranslucent == 1) ? min(albedo * 1.34, vec3(1.0)) : albedo;
+    } else {
+        vec3 n = normalize(vNormal);
+        if (!gl_FrontFacing) {
+            n = -n;
+        }
+        vec3 l = normalize(uSunDir);
+        // Source VertexLitGeneric Half-Lambert + soft wrap prevents dark-albedo rocks/foliage/buildings
+        // from crushing to black on their shadow side (matches DX9 ambient cube + radiosity bounce).
+        float halfLambert = clamp(dot(n, l) * 0.5 + 0.5, 0.0, 1.0);
+        float lambert = max(dot(n, l), 0.0);
+        float ndl = (uAlphaTest == 1)
+            ? (halfLambert * halfLambert * 0.90 + 0.14)
+            : mix(lambert, halfLambert * halfLambert, 0.50);
 
-    float terrainVis = 1.0;
-    if (uHasLightTex == 1 && vMapUv.x >= 0.0 && vMapUv.x <= 1.0 && vMapUv.y >= 0.0 && vMapUv.y <= 1.0) {
-        terrainVis = mix(0.55, 1.0, texture(uLightTex, vMapUv).r);
+        float terrainVis = 1.0;
+        if (uHasLightTex == 1 && vMapUv.x >= 0.0 && vMapUv.x <= 1.0 && vMapUv.y >= 0.0 && vMapUv.y <= 1.0) {
+            terrainVis = mix(0.55, 1.0, texture(uLightTex, vMapUv).r);
+        }
+        if (uShadowsEnabled == 1) {
+            float rtShadow = sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize);
+            // Foliage keeps soft sunlit bounce (matching VRAD disableselfshadowing 1 + ignorenormals 1)
+            float propShadow = (uAlphaTest == 1) ? mix(0.68, 1.0, rtShadow) : mix(0.32, 1.0, rtShadow);
+            terrainVis = min(terrainVis, propShadow);
+        }
+        float hemi = mix(0.78, 1.12, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
+        // Gentle Source DX9 overbright lift (especially for dark foliage VTFs like palm fronds)
+        float overbright = (uAlphaTest == 1) ? 1.38 : 1.16;
+        vec3 accent = evalAccentLights(vWorldPos, n);
+        vec3 lit = (uSunRgb * (uSunGain * ndl * terrainVis) + uAmbientRgb * (uAmbientGain * hemi) + accent) * overbright;
+        col = propSoftShoulder(albedo * lit);
     }
-    if (uShadowsEnabled == 1) {
-        float rtShadow = sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize);
-        // Foliage keeps soft sunlit bounce (matching VRAD disableselfshadowing 1 + ignorenormals 1)
-        float propShadow = (uAlphaTest == 1) ? mix(0.68, 1.0, rtShadow) : mix(0.32, 1.0, rtShadow);
-        terrainVis = min(terrainVis, propShadow);
-    }
-    float hemi = mix(0.78, 1.12, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
-    // Gentle Source DX9 overbright lift (especially for dark foliage VTFs like palm fronds)
-    float overbright = (uAlphaTest == 1) ? 1.38 : 1.16;
-    vec3 lit = (uSunRgb * (uSunGain * ndl * terrainVis) + uAmbientRgb * (uAmbientGain * hemi)) * overbright;
-    vec3 col = propSoftShoulder(albedo * lit);
 
     if (uUseFog == 1) {
         vec3 delta = vWorldPos - uEyePos;
@@ -728,12 +803,14 @@ void main() {
         float dirT = clamp(dot(viewRay, normalize(uFogDir)) * 0.5 + 0.5, 0.0, 1.0);
         vec3 fogRgb = mix(uFogColor, uFogColor2, dirT);
         float f = min(clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 1.0), clamp(uFogMaxDensity, 0.0, 0.95));
-        col = mix(col, fogRgb, f);
+        float effFog = (uUnlit == 1 && uTranslucent == 1) ? (f * 0.44) : f;
+        col = mix(col, fogRgb, effFog);
     }
     if (uGhostMix > 0.001) {
         col = mix(col, uGhostTint, clamp(uGhostMix, 0.0, 1.0));
     }
-    float outAlpha = (uGhostAlpha > 0.001 && uGhostAlpha < 0.999) ? uGhostAlpha : 1.0;
+    float baseAlpha = (uTranslucent == 1) ? tex.a : 1.0;
+    float outAlpha = (uGhostAlpha > 0.001 && uGhostAlpha < 0.999) ? (baseAlpha * uGhostAlpha) : baseAlpha;
     fragColor = vec4(clamp(col, 0.0, 1.0), outAlpha);
 }
 """
@@ -746,6 +823,7 @@ in vec3 aPos;
 in vec3 aNormal;
 in vec3 aColor;
 out vec3 vWorldPos;
+out float vRawZ;
 out vec3 vNormal;
 out vec3 vColor;
 uniform mat4 uMVP;
@@ -753,6 +831,7 @@ uniform float uZScale;
 void main() {
     vec3 p = vec3(aPos.x, aPos.y, aPos.z * uZScale);
     vWorldPos = p;
+    vRawZ = aPos.z;
     vNormal = aNormal;
     vColor = aColor;
     gl_Position = uMVP * vec4(p, 1.0);
@@ -762,6 +841,7 @@ void main() {
 COLOR_FRAG = """
 #version 330 core
 in vec3 vWorldPos;
+in float vRawZ;
 in vec3 vNormal;
 in vec3 vColor;
 out vec4 fragColor;
@@ -776,10 +856,15 @@ uniform mat4 uLightMVP;
 uniform int uShadowsEnabled;
 uniform int uReceiveShadows;
 uniform float uShadowTexelSize;
+uniform int uCutawayEnabled;
+uniform float uCutawayZ, uLayerAlpha;
 
-""" + GLSL_SHADOW_SAMPLER + """
+""" + GLSL_SHADOW_SAMPLER + GLSL_ACCENT_LIGHTS_EVAL + """
 
 void main() {
+    if (uCutawayEnabled == 1 && vRawZ > uCutawayZ) {
+        discard;
+    }
     vec3 n = normalize(vNormal);
     vec3 l = normalize(uSunDir);
     float ndl = max(dot(n, l), 0.0);
@@ -789,13 +874,13 @@ void main() {
         rtShadow = sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize);
         rtShadow = mix(0.28, 1.0, rtShadow);
     }
-    vec3 col = vColor * (0.34 + 0.24 * hemi + 0.62 * ndl * rtShadow);
+    vec3 col = vColor * (0.34 + 0.24 * hemi + 0.62 * ndl * rtShadow + evalAccentLights(vWorldPos, n));
     if (uUseFog == 1) {
         float dist = length(vWorldPos - uEyePos);
         float f = clamp((dist - uFogStart) / max(uFogEnd - uFogStart, 1.0), 0.0, 0.92);
         col = mix(col, uFogColor, f * f);
     }
-    fragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    fragColor = vec4(clamp(col, 0.0, 1.0), (uLayerAlpha > 0.001) ? uLayerAlpha : 1.0);
 }
 """
 
@@ -895,6 +980,8 @@ class GLPropSubmesh:
     alpha_test: bool
     no_cull: bool
     tint_rgb: tuple[float, float, float]
+    translucent: bool = False
+    unlit: bool = False
 
 
 @dataclass
@@ -1074,7 +1161,7 @@ class GLPropCache:
                 sub.texture.destroy()
 
     def drain_deferred_destroy(self) -> None:
-        """Destroy any cached GPU models retired off-context once an OpenGL context is current."""
+        """Destroy models retired off-context once an OpenGL context is current."""
 
         if not self._deferred_destroy or QOpenGLContext.currentContext() is None:
             return
@@ -1094,10 +1181,18 @@ class GLPropCache:
         *,
         scope: str = "",
         skin: int = 0,
+        force_replace: bool = False,
     ) -> None:
         """Stage an asynchronously decoded ``ParsedModel`` for zero-I/O GPU upload in ``paintGL``."""
 
         cache_key = self._norm_key(model_path, scope, skin)
+        if force_replace and cache_key in self._models:
+            old = self._models.pop(cache_key, None)
+            if old is not None:
+                if QOpenGLContext.currentContext() is not None:
+                    self._destroy_model(old)
+                else:
+                    self._deferred_destroy.append(old)
         if parsed is None:
             self._staged.pop(cache_key, None)
             if cache_key not in self._models:
@@ -1107,8 +1202,13 @@ class GLPropCache:
         if self._models.get(cache_key) is None:
             self._models.pop(cache_key, None)
 
-    def clear_staged(self) -> None:
-        self._staged.clear()
+    def clear_staged(self, *, preserve_scopes: tuple[str, ...] = ()) -> None:
+        if not preserve_scopes:
+            self._staged.clear()
+            return
+        keep = set(preserve_scopes)
+        for key in [k for k in self._staged if k[0] not in keep]:
+            self._staged.pop(key, None)
 
     def has_model(self, model_path: str, *, scope: str = "", skin: int = 0) -> bool:
         """True when the model is already uploaded to GPU or staged in RAM (0 disk I/O)."""
@@ -1168,15 +1268,21 @@ class GLPropCache:
                     mipmaps=True,
                     max_anisotropy=4.0,
                 )
+            is_unlit = bool(getattr(sub.material, "unlit", False))
+            is_soft_translucent = bool(sub.material.translucent) and not bool(sub.material.alpha_test) and (
+                is_unlit or "cloud" in sub.material_name.lower()
+            )
             gl_subs.append(
                 GLPropSubmesh(
                     vbo=vbo,
                     ibo=ibo,
                     index_count=int(sub.indices.size),
                     texture=tex,
-                    alpha_test=bool(sub.material.alpha_test or sub.material.translucent),
-                    no_cull=bool(sub.material.no_cull),
+                    alpha_test=bool(sub.material.alpha_test or (sub.material.translucent and not is_soft_translucent)),
+                    no_cull=bool(sub.material.no_cull or is_soft_translucent),
                     tint_rgb=sub.material.tint_rgb,
+                    translucent=is_soft_translucent,
+                    unlit=is_unlit,
                 )
             )
         if not gl_subs:
@@ -1207,18 +1313,6 @@ class GLPropCache:
             self._models[cache_key] = gl_model
             return gl_model
         return None
-
-    def get_cached(
-        self,
-        model_path: str,
-        library: GameModelLibrary | ScopedModelLibrary | None,
-        *,
-        skin: int = 0,
-    ) -> GLPropModel | None:
-        """Return an already-uploaded or staged GPU model without touching disk or VPKs (0 main-thread I/O)."""
-
-        scope = getattr(library, "scope_id", "") or "" if library is not None else ""
-        return self.get_cached_by_scope(model_path, scope=scope, skin=skin)
 
     def get_or_upload(
         self,
@@ -1325,8 +1419,10 @@ uniform mat4 uLightMVP;
 uniform int uShadowsEnabled;
 uniform float uShadowTexelSize;
 uniform int uShowWireframe;
+uniform int uCutawayEnabled;
+uniform float uCutawayZ;
 
-""" + GLSL_SHADOW_SAMPLER + """
+""" + GLSL_SHADOW_SAMPLER + GLSL_ACCENT_LIGHTS_EVAL + """
 
 vec3 sampleTriplanar(sampler2D tex, vec3 pos, vec3 n, float scale) {
     vec3 w = pow(abs(n), vec3(4.0));
@@ -1364,6 +1460,9 @@ vec3 softShoulder(vec3 c) {
 }
 
 void main() {
+    if (uCutawayEnabled == 1 && vRawPos.z > uCutawayZ) {
+        discard;
+    }
     vec3 n = normalize(vNormal);
     if (!gl_FrontFacing) {
         n = -n;
@@ -1398,7 +1497,7 @@ void main() {
         ? sampleSunShadowPCF(uShadowMap, uLightMVP, vWorldPos, n, l, uShadowTexelSize)
         : 1.0;
     float hemi = mix(0.72, 1.06, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
-    vec3 light = uAmbientRgb * uAmbientGain * hemi + uSunRgb * uSunGain * ndl * rtShadow;
+    vec3 light = uAmbientRgb * uAmbientGain * hemi + uSunRgb * uSunGain * ndl * rtShadow + evalAccentLights(vWorldPos, n);
     vec3 col = softShoulder(albedo * light);
 
     if (uShowWireframe == 1) {
@@ -1530,6 +1629,8 @@ class GLVmfMaterialBatch:
     tint_rgb: tuple[float, float, float]
     source_vertex_indices: np.ndarray | None = None
     vertices_buf: np.ndarray | None = None
+    source_side_ids: np.ndarray | None = None
+    base_vertices: np.ndarray | None = None
 
 
 __all__ = [

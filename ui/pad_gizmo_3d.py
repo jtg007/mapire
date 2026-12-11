@@ -26,6 +26,7 @@ from core import (
 )
 
 from .tools import EditorTool, Selection, SelectionKind
+from .vmf_picking_3d import ray_world_from_canvas
 
 
 PAD_GIZMO_KINDS = frozenset({
@@ -463,9 +464,10 @@ class PadGizmoController3D:
 
     @staticmethod
     def _ray_from_viewport(vp, pos) -> tuple[np.ndarray, np.ndarray] | None:
-        if vp.canvas.width() <= 1 or vp.canvas.height() <= 1:
+        ray = ray_world_from_canvas(vp.canvas, pos, unscale_z=False, require_sized=True)
+        if ray is None:
             return None
-        return vp.canvas.camera.ray_from_screen(pos.x(), pos.y(), vp.canvas.width(), vp.canvas.height())
+        return np.asarray(ray[0], dtype=np.float64), np.asarray(ray[1], dtype=np.float64)
 
     def try_begin_viewport_drag(self, vp, pos) -> bool:
         if vp._terrain is None or vp.selection is None or vp.selection.kind not in PAD_GIZMO_KINDS:

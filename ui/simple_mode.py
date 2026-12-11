@@ -51,6 +51,7 @@ from core import (
     TerrainResult,
     TerrainStyle,
     TextureSettings,
+    archetype_default_texture_preset,
     has_layout,
     landscape_profile,
     layout_signature,
@@ -60,7 +61,8 @@ from core.analysis.sightlines import SightlineResult
 from core.validation import MAX_MATCH_VALUE
 from core.terrain_settings import TerrainSettings, TerrainVariation, WallShape
 
-from .branding import ui_icon
+from .branding import archetype_icon, ui_icon
+from .collapsible_drawer import CollapsibleAdvancedSection
 from .inspector_ui import ScrubSlider, inspector_section as _inspector_section
 from .prop_categories_dialog import summarize_prop_spawn_settings
 from .terrain_panel import TerrainSettingsPanel
@@ -311,6 +313,7 @@ class SimpleTerrainPanel(QFrame):
 
     compare_variants_requested = Signal()
     variant_applied = Signal(str)
+    terrain_edited = Signal()
 
     def __init__(self, settings_panel: TerrainSettingsPanel, parent: QWidget | None = None):
         super().__init__(parent)
@@ -324,19 +327,39 @@ class SimpleTerrainPanel(QFrame):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # ---- Section 1: Landscape Preset ----
+        # ---- Section 1: Landscape Preset & Quick Actions ----
         self.look_combo = QComboBox(self)
+        self.look_combo.setIconSize(QSize(24, 18))
         for look in LOOKS:
-            self.look_combo.addItem(look.title, look.key)
+            self.look_combo.addItem(archetype_icon(look.key, 18), look.title, look.key)
             self.look_combo.setItemData(self.look_combo.count() - 1, look.description, Qt.ItemDataRole.ToolTipRole)
-        self.look_combo.addItem("Custom (set in expert mode)", CUSTOM_LOOK)
+        self.look_combo.addItem(archetype_icon(CUSTOM_LOOK, 18), "Custom (hand-tuned)", CUSTOM_LOOK)
         self.look_hint = QLabel(self)
         self.look_hint.setObjectName("hintLabel")
         self.look_hint.setWordWrap(True)
 
-        preset_count = QLabel(f"{len(LOOKS)} archetypes", self)
-        preset_count.setObjectName("hintLabel")
-        sec_preset, preset_layout = _inspector_section(self, "LANDSCAPE PRESET", preset_count)
+        self.variant_label = QLabel(self)
+        self.variant_label.setStyleSheet("font-family: monospace; color: #9ea7b8; font-size: 8.3pt;")
+        self.variant_label.setToolTip("Same layout and settings + same variant number = the same terrain every time.")
+        self.new_variant_button = QPushButton(" Reroll Terrain", self)
+        self.new_variant_button.setIcon(ui_icon("reroll", 14))
+        self.new_variant_button.setIconSize(QSize(14, 14))
+        self.new_variant_button.setToolTip(
+            "Roll a new verified terrain seed and generate immediately. "
+            "Keeps your current layout (or empty map) unchanged."
+        )
+        self.random_map_button = QPushButton(" Layout + Terrain", self)
+        self.random_map_button.setIcon(ui_icon("shuffle", 14))
+        self.random_map_button.setIconSize(QSize(14, 14))
+        self.random_map_button.setToolTip(
+            "Generate an Empires-style symmetric layout (diagonal spawns, lanes, resource nodes) "
+            "with a verified terrain seed and generate immediately."
+        )
+        self.compare_button = QPushButton("Compare Variants Side-by-Side…", self)
+        self.compare_button.setObjectName("subtleButton")
+        self.compare_button.setToolTip("Generate several variants side by side and pick the best one.")
+
+        sec_preset, preset_layout = _inspector_section(self, "LANDSCAPE & SEED", self.variant_label)
         preset_form = QFormLayout()
         preset_form.setContentsMargins(0, 0, 0, 0)
         preset_form.setHorizontalSpacing(10)
@@ -348,18 +371,29 @@ class SimpleTerrainPanel(QFrame):
         preset_form.addRow(arch_lbl, self.look_combo)
         preset_layout.addLayout(preset_form)
         preset_layout.addWidget(self.look_hint)
+        random_row = QHBoxLayout()
+        random_row.setContentsMargins(0, 2, 0, 0)
+        random_row.setSpacing(6)
+        random_row.addWidget(self.new_variant_button, 1)
+        random_row.addWidget(self.random_map_button, 1)
+        preset_layout.addLayout(random_row)
+        preset_layout.addWidget(self.compare_button)
         root.addWidget(sec_preset)
 
         # ---- Section 2: Shape & Scale ----
         self.height_slider = ScrubSlider(self)
         self.height_slider.setRange(0, int(HEIGHT_MAX_HU / HEIGHT_STEP_HU))
         self.height_slider.setPageStep(2)
+        self.height_slider.set_numeric_mapping(HEIGHT_STEP_HU, decimals=0)
+        self.height_slider.set_default_value(round(LOOKS[0].default_height_hu / HEIGHT_STEP_HU))
         self.height_value = QLabel(self)
         self.height_value.setVisible(False)
 
         self.bumps_slider = ScrubSlider(self)
         self.bumps_slider.setRange(0, int(BUMPS_MAX_HU / BUMPS_STEP_HU))
         self.bumps_slider.setPageStep(2)
+        self.bumps_slider.set_numeric_mapping(BUMPS_STEP_HU, decimals=0)
+        self.bumps_slider.set_default_value(0)
         self.bumps_value = QLabel(self)
         self.bumps_value.setVisible(False)
         self.bumps_slider.setToolTip(
@@ -372,6 +406,7 @@ class SimpleTerrainPanel(QFrame):
             round(RESOURCE_PAD_MAX_HU / RESOURCE_PAD_STEP_HU),
         )
         self.resource_pad_slider.setPageStep(4)
+        self.resource_pad_slider.set_numeric_mapping(RESOURCE_PAD_STEP_HU, decimals=0)
         self.resource_pad_slider.set_default_value(round(RESOURCE_PAD_MAX_HU / RESOURCE_PAD_STEP_HU))
         self.resource_pad_slider.setToolTip(
             "Clearing & flat build pad radius around each resource node (340–512 HU)."
@@ -380,6 +415,7 @@ class SimpleTerrainPanel(QFrame):
         self.default_variation_slider = ScrubSlider(self)
         self.default_variation_slider.setRange(0, round(DEFAULT_VARIATION_MAX_HU / DEFAULT_VARIATION_STEP_HU))
         self.default_variation_slider.setPageStep(2)
+        self.default_variation_slider.set_numeric_mapping(DEFAULT_VARIATION_STEP_HU, decimals=0)
         self.default_variation_slider.set_default_value(0)
         self.default_variation_slider.setToolTip(
             "Default local height variation (HU) applied automatically to newly created routes & junctions."
@@ -404,6 +440,8 @@ class SimpleTerrainPanel(QFrame):
         self.decoration_slider = ScrubSlider(self)
         self.decoration_slider.setRange(0, int(DECORATION_MAX / DECORATION_STEP))
         self.decoration_slider.setPageStep(2)
+        self.decoration_slider.set_numeric_mapping(DECORATION_STEP * 50.0, decimals=0)
+        self.decoration_slider.set_default_value(round(2.0 / DECORATION_STEP))
         self.decoration_value = QLabel(self)
         self.decoration_value.setVisible(False)
         self.decoration_slider.setToolTip("Overall amount of trees, bushes and rocks. None removes all of them.")
@@ -412,6 +450,8 @@ class SimpleTerrainPanel(QFrame):
             slider = ScrubSlider(self)
             slider.setRange(0, round(maximum / AMOUNT_STEP))
             slider.setPageStep(1)
+            slider.set_numeric_mapping(AMOUNT_STEP * 100.0, decimals=0)
+            slider.set_default_value(round((0.5 if name == "field_tree_amount" else 1.0) / AMOUNT_STEP))
             slider.setToolTip(tip)
             self.amount_sliders[name] = slider
 
@@ -431,15 +471,12 @@ class SimpleTerrainPanel(QFrame):
         shape_form = QFormLayout()
         shape_form.setContentsMargins(0, 0, 0, 0)
         shape_form.setHorizontalSpacing(10)
-        shape_form.setVerticalSpacing(7)
+        shape_form.setVerticalSpacing(6)
         shape_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for text, field in (
+            ("Map size", self.size_combo),
             ("Height", self.height_slider),
             ("Ground bumps", self.bumps_slider),
-            ("Resource pad", self.resource_pad_slider),
-            ("Default var", default_var_wrap),
-            ("Map size", self.size_combo),
-            ("Map border", self.border_combo),
         ):
             lbl = QLabel(text, sec_shape)
             lbl.setObjectName("inspectorFieldLabel")
@@ -449,28 +486,59 @@ class SimpleTerrainPanel(QFrame):
         root.addWidget(sec_shape)
         self.shape_section = sec_shape
 
+        self.shape_details_drawer = CollapsibleAdvancedSection("Pads, Variation & Border", self)
+        shape_det_form = QFormLayout()
+        shape_det_form.setContentsMargins(0, 0, 0, 0)
+        shape_det_form.setHorizontalSpacing(10)
+        shape_det_form.setVerticalSpacing(6)
+        shape_det_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for text, field in (
+            ("Resource pad", self.resource_pad_slider),
+            ("Default var", default_var_wrap),
+            ("Map border", self.border_combo),
+        ):
+            lbl = QLabel(text, self.shape_details_drawer.body_widget)
+            lbl.setObjectName("inspectorFieldLabel")
+            lbl.setMinimumWidth(78)
+            shape_det_form.addRow(lbl, field)
+        self.shape_details_drawer.add_layout(shape_det_form)
+        root.addWidget(self.shape_details_drawer)
+
         # ---- Section 3: Vegetation & Props ----
         sec_props, props_layout = _inspector_section(self, "VEGETATION & PROPS")
         props_form = QFormLayout()
         props_form.setContentsMargins(0, 0, 0, 0)
         props_form.setHorizontalSpacing(10)
-        props_form.setVerticalSpacing(7)
+        props_form.setVerticalSpacing(6)
         props_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        for text, field in (
-            ("All props", self.decoration_slider),
-            *((label, self.amount_sliders[name]) for name, label, _maximum, _tip in AMOUNT_SLIDERS),
-            ("Prop models", self.prop_categories_button),
-        ):
-            lbl = QLabel(text, sec_props)
-            lbl.setObjectName("inspectorFieldLabel")
-            lbl.setMinimumWidth(78)
-            lbl.setToolTip(field.toolTip())
-            props_form.addRow(lbl, field)
+        all_props_lbl = QLabel("All props", sec_props)
+        all_props_lbl.setObjectName("inspectorFieldLabel")
+        all_props_lbl.setMinimumWidth(78)
+        all_props_lbl.setToolTip(self.decoration_slider.toolTip())
+        props_form.addRow(all_props_lbl, self.decoration_slider)
         props_layout.addLayout(props_form)
         root.addWidget(sec_props)
         self.vegetation_section = sec_props
 
-        # ---- Section 4: Seed & Variations + Empires Layout Generator ----
+        self.vegetation_details_drawer = CollapsibleAdvancedSection("Prop Mix & 3D Models", self)
+        veg_det_form = QFormLayout()
+        veg_det_form.setContentsMargins(0, 0, 0, 0)
+        veg_det_form.setHorizontalSpacing(10)
+        veg_det_form.setVerticalSpacing(6)
+        veg_det_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        for text, field in (
+            *((label, self.amount_sliders[name]) for name, label, _maximum, _tip in AMOUNT_SLIDERS),
+            ("Prop models", self.prop_categories_button),
+        ):
+            lbl = QLabel(text, self.vegetation_details_drawer.body_widget)
+            lbl.setObjectName("inspectorFieldLabel")
+            lbl.setMinimumWidth(78)
+            lbl.setToolTip(field.toolTip())
+            veg_det_form.addRow(lbl, field)
+        self.vegetation_details_drawer.add_layout(veg_det_form)
+        root.addWidget(self.vegetation_details_drawer)
+
+        # ---- Section 4: Layout Rules & Match Start (collapsible for tidy default view) ----
         self.spawn_orientation_combo = QComboBox(self)
         self.spawn_orientation_combo.addItem("Diagonal corners (auto)", SpawnOrientation.DIAGONAL)
         self.spawn_orientation_combo.addItem("Diagonal SW ↔ NE", SpawnOrientation.DIAGONAL_SW_NE)
@@ -509,34 +577,15 @@ class SimpleTerrainPanel(QFrame):
         self.high_value_chance_slider = ScrubSlider(self)
         self.high_value_chance_slider.setRange(0, 20)
         self.high_value_chance_slider.setPageStep(2)
+        self.high_value_chance_slider.set_numeric_mapping(5.0, decimals=0)
+        self.high_value_chance_slider.set_default_value(0)
         self.high_value_chance_slider.setValue(0)
         self.high_value_chance_slider.setToolTip(
             "Chance per symmetric resource pair to omit the Barracks spot and instead boost income by +50% (1.5×)."
         )
         self._show_high_value_chance(0)
 
-        self.variant_label = QLabel(self)
-        self.variant_label.setStyleSheet("font-family: monospace; color: #e5e7eb;")
-        self.variant_label.setToolTip("Same layout and settings + same variant number = the same terrain every time.")
-        self.new_variant_button = QPushButton(" Reroll Terrain", self)
-        self.new_variant_button.setIcon(ui_icon("reroll", 14))
-        self.new_variant_button.setIconSize(QSize(14, 14))
-        self.new_variant_button.setToolTip(
-            "Roll a new verified terrain seed and generate immediately. "
-            "Keeps your current layout (or empty map) unchanged."
-        )
-        self.random_map_button = QPushButton(" Layout + Terrain", self)
-        self.random_map_button.setIcon(ui_icon("shuffle", 14))
-        self.random_map_button.setIconSize(QSize(14, 14))
-        self.random_map_button.setToolTip(
-            "Generate an Empires-style symmetric layout (diagonal spawns, lanes, resource nodes) "
-            "with a verified terrain seed and generate immediately."
-        )
-        self.compare_button = QPushButton("Compare Variants Side-by-Side…", self)
-        self.compare_button.setObjectName("subtleButton")
-        self.compare_button.setToolTip("Generate several variants side by side and pick the best one.")
-
-        sec_seed, seed_layout = _inspector_section(self, "SEED & LAYOUT GENERATOR", self.variant_label)
+        self.layout_section_drawer = CollapsibleAdvancedSection("Layout Rules & Match Start", self)
         gen_form = QFormLayout()
         gen_form.setContentsMargins(0, 0, 0, 0)
         gen_form.setHorizontalSpacing(10)
@@ -546,41 +595,46 @@ class SimpleTerrainPanel(QFrame):
         lanes_row = QHBoxLayout()
         lanes_row.setContentsMargins(0, 0, 0, 0)
         lanes_row.setSpacing(6)
-        m_lbl = QLabel("Main", sec_seed)
+        m_lbl = QLabel("Main", self.layout_section_drawer.body_widget)
         m_lbl.setObjectName("hintLabel")
-        f_lbl = QLabel("Flank", sec_seed)
+        f_lbl = QLabel("Flank", self.layout_section_drawer.body_widget)
         f_lbl.setObjectName("hintLabel")
         lanes_row.addWidget(m_lbl)
         lanes_row.addWidget(self.main_lanes_spin, 1)
         lanes_row.addWidget(f_lbl)
         lanes_row.addWidget(self.flank_lanes_spin, 1)
-        lanes_wrap = QWidget(sec_seed)
+        lanes_wrap = QWidget(self.layout_section_drawer.body_widget)
         lanes_wrap.setLayout(lanes_row)
 
         for text, field in (
             ("Spawns", self.spawn_orientation_combo),
             ("Lanes", lanes_wrap),
             ("Resources", self.resource_nodes_spin),
-            ("+50% chance", self.high_value_chance_slider),
         ):
-            lbl = QLabel(text, sec_seed)
+            lbl = QLabel(text, self.layout_section_drawer.body_widget)
             lbl.setObjectName("inspectorFieldLabel")
             lbl.setMinimumWidth(78)
             gen_form.addRow(lbl, field)
         self._gen_form = gen_form
-        seed_layout.addLayout(gen_form)
-        seed_layout.addWidget(self.resource_barracks_checkbox)
+        self.layout_section_drawer.add_layout(gen_form)
 
-        random_row = QHBoxLayout()
-        random_row.setContentsMargins(0, 0, 0, 0)
-        random_row.setSpacing(6)
-        random_row.addWidget(self.new_variant_button, 1)
-        random_row.addWidget(self.random_map_button, 1)
-        seed_layout.addLayout(random_row)
-        seed_layout.addWidget(self.compare_button)
-        root.addWidget(sec_seed)
+        self.layout_advanced_drawer = CollapsibleAdvancedSection(
+            "Advanced Layout Options",
+            self.layout_section_drawer.body_widget,
+        )
+        adv_gen_form = QFormLayout()
+        adv_gen_form.setContentsMargins(0, 0, 0, 0)
+        adv_gen_form.setHorizontalSpacing(10)
+        adv_gen_form.setVerticalSpacing(6)
+        adv_gen_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        hv_lbl = QLabel("+50% chance", self.layout_advanced_drawer.body_widget)
+        hv_lbl.setObjectName("inspectorFieldLabel")
+        hv_lbl.setMinimumWidth(78)
+        adv_gen_form.addRow(hv_lbl, self.high_value_chance_slider)
+        self.layout_advanced_drawer.add_layout(adv_gen_form)
+        self.layout_advanced_drawer.add_widget(self.resource_barracks_checkbox)
+        self.layout_section_drawer.add_widget(self.layout_advanced_drawer)
 
-        # ---- Section 5: Match start (both modes) ----
         self.tickets_spin = QSpinBox(self)
         self.tickets_spin.setRange(1, MAX_MATCH_VALUE)
         self.tickets_spin.setSingleStep(50)
@@ -589,22 +643,21 @@ class SimpleTerrainPanel(QFrame):
         self.start_resources_spin.setRange(0, MAX_MATCH_VALUE)
         self.start_resources_spin.setSingleStep(100)
         self.start_resources_spin.setToolTip("Resources each team starts the match with.")
-        sec_match, match_layout = _inspector_section(self, "MATCH START")
         match_form = QFormLayout()
-        match_form.setContentsMargins(0, 0, 0, 0)
+        match_form.setContentsMargins(0, 4, 0, 0)
         match_form.setHorizontalSpacing(10)
         match_form.setVerticalSpacing(6)
         match_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         for text, spin in (("Start tickets", self.tickets_spin), ("Start resources", self.start_resources_spin)):
             spin.setKeyboardTracking(False)
             spin.valueChanged.connect(self._commit_match)
-            lbl = QLabel(text, sec_match)
+            lbl = QLabel(text, self.layout_section_drawer.body_widget)
             lbl.setObjectName("inspectorFieldLabel")
             lbl.setMinimumWidth(78)
             lbl.setToolTip(spin.toolTip())
             match_form.addRow(lbl, spin)
-        match_layout.addLayout(match_form)
-        root.addWidget(sec_match)
+        self.layout_section_drawer.add_layout(match_form)
+        root.addWidget(self.layout_section_drawer)
 
         self.look_combo.activated.connect(self._look_chosen)
         self.height_slider.valueChanged.connect(self._height_moved)
@@ -631,12 +684,15 @@ class SimpleTerrainPanel(QFrame):
         self.set_expert_mode(False)
 
     def set_expert_mode(self, expert: bool) -> None:
-        """Expert mode shows the raw shape and vegetation fields instead, plus the rare generator options."""
+        """Progressive disclosure: keep clean core visible and expand in-place pro drawers."""
 
-        self.shape_section.setVisible(not expert)
-        self.vegetation_section.setVisible(not expert)
-        self._gen_form.setRowVisible(self.high_value_chance_slider, expert)
-        self.resource_barracks_checkbox.setVisible(expert)
+        flag = bool(expert)
+        self.shape_section.setVisible(True)
+        self.vegetation_section.setVisible(True)
+        self.shape_details_drawer.set_expanded(flag, persist=False)
+        self.vegetation_details_drawer.set_expanded(flag, persist=False)
+        self.layout_section_drawer.set_expanded(flag, persist=False)
+        self.layout_advanced_drawer.set_expanded(flag, persist=False)
 
     # ------------------------------------------------------------------ state → widgets
     def set_state(self, state: ProjectState) -> None:
@@ -646,9 +702,13 @@ class SimpleTerrainPanel(QFrame):
             key = look_for_settings(settings)
             self.look_combo.setCurrentIndex(self.look_combo.findData(key))
             look = next((item for item in LOOKS if item.key == key), None)
+            style_look = look or next((item for item in LOOKS if item.style is settings.style), LOOKS[0])
             self.look_hint.setText(
-                look.description if look else "Hand-tuned values – switch on Expert mode to see every setting."
+                look.description if look else "Hand-tuned values — modified sliders show a blue dot (double-click to reset)."
             )
+            self.height_slider.set_default_value(round(style_look.default_height_hu / HEIGHT_STEP_HU))
+            default_dec = style_look.default_decoration if style_look.default_decoration is not None else 2.0
+            self.decoration_slider.set_default_value(round(default_dec / DECORATION_STEP))
             shaped = settings.style in LAYOUT_SHAPED_STYLES
             self.height_slider.setValue(round(settings.terrain_height_hu / HEIGHT_STEP_HU))
             self.height_slider.setEnabled(settings.style is not TerrainStyle.CUSTOM_HEIGHTMAP)
@@ -793,8 +853,7 @@ class SimpleTerrainPanel(QFrame):
             or (cur_tex.preset_key is not None and cur_tex.preset_key in _BUILTIN_PRESETS_BY_KEY)
         )
         if is_auto_or_builtin:
-            lprof = landscape_profile(look.style)
-            preset = _BUILTIN_PRESETS_BY_KEY.get(lprof.default_texture_preset or "")
+            preset = archetype_default_texture_preset(look.style)
             if preset is not None and (cur_tex is not None or look.style is not TerrainStyle.CANYON):
                 target_tex = (
                     None
@@ -821,7 +880,8 @@ class SimpleTerrainPanel(QFrame):
         if key == CUSTOM_LOOK:
             self.set_state(self.settings_panel.controller.draft_state)
             return
-        self.apply_look(key)
+        if self.apply_look(key):
+            self.terrain_edited.emit()
 
     def _height_moved(self, value: int) -> None:
         self._show_height(value * HEIGHT_STEP_HU)
@@ -832,7 +892,8 @@ class SimpleTerrainPanel(QFrame):
         if self._syncing:
             return
         self.settings_panel.terrain_height_spin.setValue(self.height_slider.value() * HEIGHT_STEP_HU)
-        self._apply()
+        if self._apply():
+            self.terrain_edited.emit()
 
     def _bumps_moved(self, value: int) -> None:
         self._show_bumps(value * BUMPS_STEP_HU)
@@ -843,7 +904,8 @@ class SimpleTerrainPanel(QFrame):
         if self._syncing:
             return
         self.settings_panel.landscape_spins["floor_detail_hu"].setValue(self.bumps_slider.value() * BUMPS_STEP_HU)
-        self._apply()
+        if self._apply():
+            self.terrain_edited.emit()
 
     def _resource_pad_moved(self, value: int) -> None:
         self._show_resource_pad(value * RESOURCE_PAD_STEP_HU)
@@ -854,7 +916,8 @@ class SimpleTerrainPanel(QFrame):
         if self._syncing:
             return
         self.settings_panel.resource_pad_spin.setValue(self.resource_pad_slider.value() * RESOURCE_PAD_STEP_HU)
-        self._apply()
+        if self._apply():
+            self.terrain_edited.emit()
 
     def _default_variation_moved(self, value: int) -> None:
         self._show_default_variation(value * DEFAULT_VARIATION_STEP_HU)
@@ -916,12 +979,14 @@ class SimpleTerrainPanel(QFrame):
             return
         try:
             controller.set_map_dimensions(width, height, scale_layout=True)
+            self.terrain_edited.emit()
         except (AttributeError, TypeError, ValueError):
             self.set_state(controller.draft_state)
 
     def _border_chosen(self, index: int) -> None:
         combo = self.settings_panel.border_style_combo
         combo.setCurrentIndex(combo.findData(self.border_combo.itemData(index)))
+        self.terrain_edited.emit()
 
     def _has_custom_layout(self, state: ProjectState) -> bool:
         return has_layout(state) and (

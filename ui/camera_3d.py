@@ -70,6 +70,9 @@ FLY_SPEED_HALF_SAT_DISTANCE_HU: float = 20000.0
 FLY_MAX_SPEED_HU_PER_SEC: float = 10000.0
 FLY_BOOST_MULTIPLIER: float = 2.2
 FLY_BOOST_MAX_SPEED_HU_PER_SEC: float = 20000.0
+FLY_SPEED_MULT_MIN: float = 0.1
+FLY_SPEED_MULT_MAX: float = 4.0
+FLY_SPEED_MULT_STEP_FACTOR: float = 1.25
 
 PAN_DAMPEN_START_DISTANCE_HU: float = 24000.0
 PAN_MAX_EFFECTIVE_DISTANCE_HU: float = 42000.0
@@ -162,6 +165,7 @@ class OrbitFlyCamera:
     fov_deg: float = 55.0
     near_hu: float = 32.0
     far_hu: float = 240000.0
+    fly_speed_multiplier: float = 1.0
 
     MIN_DISTANCE_HU = 160.0
     MAX_DISTANCE_HU = 95000.0
@@ -222,10 +226,19 @@ class OrbitFlyCamera:
         new_target = eye_pos + self.forward() * float(self.distance_hu)
         self.set_target(new_target[0], new_target[1], new_target[2])
 
-    def fly_speed_hu_per_sec(self, *, boost: bool = False) -> float:
-        """Zoom-damped WASD/QE fly speed in HU/s for the current camera distance."""
+    def adjust_fly_speed_multiplier(self, wheel_steps: float) -> float:
+        """Scale free-fly WASD speed multiplier (0.1x–4.0x) without moving eye() or distance_hu."""
 
-        return compute_fly_speed_hu_per_sec(self.distance_hu, boost=boost)
+        cur = max(FLY_SPEED_MULT_MIN, min(FLY_SPEED_MULT_MAX, float(self.fly_speed_multiplier)))
+        nxt = cur * (FLY_SPEED_MULT_STEP_FACTOR ** float(wheel_steps))
+        self.fly_speed_multiplier = round(max(FLY_SPEED_MULT_MIN, min(FLY_SPEED_MULT_MAX, nxt)), 3)
+        return self.fly_speed_multiplier
+
+    def fly_speed_hu_per_sec(self, *, boost: bool = False) -> float:
+        """Zoom-damped WASD/QE fly speed in HU/s scaled by ``fly_speed_multiplier``."""
+
+        mult = max(FLY_SPEED_MULT_MIN, min(FLY_SPEED_MULT_MAX, float(self.fly_speed_multiplier)))
+        return compute_fly_speed_hu_per_sec(self.distance_hu, boost=boost) * mult
 
     def pan(self, dx_px: float, dy_px: float, viewport_height_px: float = 700.0) -> None:
         """Drag the terrain horizontally/vertically with far-zoom speed damping."""

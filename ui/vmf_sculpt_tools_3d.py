@@ -21,6 +21,7 @@ from .prop_brush_tool import ramp_grade_label, ramp_grade_rgb
 from .sculpt_controller_3d import build_vmf_brush_overlay_mesh
 from .tools import EditorTool
 from .vmf_route_edit_2d import vmf_paint_mode_from_bar
+from .vmf_viewport_3d_controller import pick_vmf_non_entity_3d
 
 _POLYLINE_SCULPT_MODES = frozenset(("ramp", "cliff", "roughen"))
 
@@ -37,10 +38,6 @@ class VmfSculpt3DSessionController:
         self.target_z: float | None = None
         self.last_xy: tuple[float, float] | None = None
         self.points: list[tuple[float, float]] = []
-
-    @property
-    def is_polyline_mode(self) -> bool:
-        return self.mode in _POLYLINE_SCULPT_MODES
 
     def begin(
         self,
@@ -159,6 +156,8 @@ def build_vmf_3d_overlay_with_parity(
     zone_rgb: tuple[float, float, float] = (0.98, 0.36, 0.58),
     vmf_poly_points: Sequence[tuple[float, float, float]] = (),
     draw_shape: str = "box",
+    prop_spray_radius_hu: float | None = None,
+    structure_preview: tuple[float, float, float, float] | None = None,
 ) -> tuple[ColoredMesh | None, str | None]:
     """Build 3D VMF brush ring, ramp/cliff polyline ribbon, or paint brush ring + optional HUD text."""
     if backend is None or backend.capabilities.supports_procedural_generation:
@@ -202,6 +201,15 @@ def build_vmf_3d_overlay_with_parity(
         }
         rgb = rgb_map.get(paint_mode, (0.77, 0.55, 1.0))
         return _build_surface_ring_3d(backend, hover_xyz, float(paint_radius_hu), rgb), None
+
+    # 3b) PROP spray-cluster radius ring on 3D VMF surface
+    if edit_tool is EditorTool.PROP and hover_xyz is not None and prop_spray_radius_hu is not None:
+        return _build_surface_ring_3d(backend, hover_xyz, float(prop_spray_radius_hu), (0.36, 0.78, 0.45)), None
+
+    # 3c) STRUCTURE / func_instance rotated footprint ribbon on 3D VMF surface
+    if edit_tool is EditorTool.STRUCTURE and hover_xyz is not None and structure_preview is not None:
+        l_hu, w_hu, _h_hu, yaw_deg = structure_preview
+        return _build_rotated_footprint_ring_3d(backend, hover_xyz, l_hu, w_hu, yaw_deg, (0.42, 0.92, 0.84)), None
 
     # 4) Delegate remaining VMF tools to existing builder
     mesh = build_vmf_brush_overlay_mesh(
@@ -254,6 +262,48 @@ def _build_surface_ring_3d(
     return ColoredMesh(arr, int(arr.shape[0]))
 
 
+def _build_rotated_footprint_ring_3d(
+    backend: SceneBackend,
+    center_xyz: tuple[float, float, float],
+    length_hu: float,
+    width_hu: float,
+    yaw_degrees: float,
+    rgb: tuple[float, float, float],
+) -> ColoredMesh:
+    """Build a surface-following rotated rectangular perimeter + forward arrow for VMF Structure preview."""
+    cx, cy, cz = float(center_xyz[0]), float(center_xyz[1]), float(center_xyz[2])
+    hl = max(24.0, 0.5 * float(length_hu))
+    hw = max(24.0, 0.5 * float(width_hu))
+    rad = math.radians(float(yaw_degrees))
+    c, s = math.cos(rad), math.sin(rad)
+
+    def _world_pt(lx: float, ly: float) -> tuple[float, float, float]:
+        wx, wy = cx + lx * c - ly * s, cy + lx * s + ly * c
+        hi = backend.surface.sample_ground(wx, wy, ref_z=cz)
+        return (wx, wy, (float(hi.z) if hi is not None else cz) + 22.0)
+
+    outer = (_world_pt(-hl, -hw), _world_pt(hl, -hw), _world_pt(hl, hw), _world_pt(-hl, hw))
+    band = max(12.0, min(hl, hw) * 0.12)
+    il, iw = max(8.0, hl - band), max(8.0, hw - band)
+    inner = (_world_pt(-il, -iw), _world_pt(il, -iw), _world_pt(il, iw), _world_pt(-il, iw))
+    cr, cg, cb = rgb
+    rows: list[tuple[float, ...]] = []
+    for i in range(4):
+        j = (i + 1) % 4
+        a0, a1, b1, b0 = inner[i], outer[i], outer[j], inner[j]
+        for tri in ((a0, a1, b1), (a0, b1, b0)):
+            for p in tri:
+                rows.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, cr, cg, cb))
+    # Forward-facing indicator stripe along +X local axis
+    f0, f1 = _world_pt(0.0, -band * 0.4), _world_pt(hl + band * 1.4, -band * 0.4)
+    f2, f3 = _world_pt(hl + band * 1.4, band * 0.4), _world_pt(0.0, band * 0.4)
+    for tri in ((f0, f1, f2), (f0, f2, f3)):
+        for p in tri:
+            rows.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, 1.0, 0.90, 0.43))
+    arr = np.asarray(rows, dtype=np.float32)
+    return ColoredMesh(arr, int(arr.shape[0]))
+
+
 def _build_surface_ribbon_3d(
     backend: SceneBackend,
     points_xy: Sequence[tuple[float, float]],
@@ -295,6 +345,48 @@ def _build_surface_ribbon_3d(
     return ColoredMesh(arr, int(arr.shape[0]))
 
 
+def _build_rotated_footprint_ring_3d(
+    backend: SceneBackend,
+    center_xyz: tuple[float, float, float],
+    length_hu: float,
+    width_hu: float,
+    yaw_degrees: float,
+    rgb: tuple[float, float, float],
+) -> ColoredMesh:
+    """Build a surface-following rotated rectangular perimeter + forward arrow for VMF Structure preview."""
+    cx, cy, cz = float(center_xyz[0]), float(center_xyz[1]), float(center_xyz[2])
+    hl = max(24.0, 0.5 * float(length_hu))
+    hw = max(24.0, 0.5 * float(width_hu))
+    rad = math.radians(float(yaw_degrees))
+    c, s = math.cos(rad), math.sin(rad)
+
+    def _world_pt(lx: float, ly: float) -> tuple[float, float, float]:
+        wx, wy = cx + lx * c - ly * s, cy + lx * s + ly * c
+        hi = backend.surface.sample_ground(wx, wy, ref_z=cz)
+        return (wx, wy, (float(hi.z) if hi is not None else cz) + 22.0)
+
+    outer = (_world_pt(-hl, -hw), _world_pt(hl, -hw), _world_pt(hl, hw), _world_pt(-hl, hw))
+    band = max(12.0, min(hl, hw) * 0.12)
+    il, iw = max(8.0, hl - band), max(8.0, hw - band)
+    inner = (_world_pt(-il, -iw), _world_pt(il, -iw), _world_pt(il, iw), _world_pt(-il, iw))
+    cr, cg, cb = rgb
+    rows: list[tuple[float, ...]] = []
+    for i in range(4):
+        j = (i + 1) % 4
+        a0, a1, b1, b0 = inner[i], outer[i], outer[j], inner[j]
+        for tri in ((a0, a1, b1), (a0, b1, b0)):
+            for p in tri:
+                rows.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, cr, cg, cb))
+    # Forward-facing indicator stripe along +X local axis
+    f0, f1 = _world_pt(0.0, -band * 0.4), _world_pt(hl + band * 1.4, -band * 0.4)
+    f2, f3 = _world_pt(hl + band * 1.4, band * 0.4), _world_pt(0.0, band * 0.4)
+    for tri in ((f0, f1, f2), (f0, f2, f3)):
+        for p in tri:
+            rows.append((p[0], p[1], p[2], 0.0, 0.0, 1.0, 1.0, 0.90, 0.43))
+    arr = np.asarray(rows, dtype=np.float32)
+    return ColoredMesh(arr, int(arr.shape[0]))
+
+
 def format_vmf_paint_context_html(tool: EditorTool, bar: Any, *, cam_hint: str, gesture: bool) -> tuple[EditorTool, str, bool]:
     mode_name = {
         TexturePaintMode.CLIFF_ROCK: "Blend + (Layer 2)",
@@ -314,12 +406,23 @@ def update_vmf_canvas_overlay_3d(canvas: Any, viewport_cls: type) -> None:
     """Update the 3D VMF brush/zone/ramp/paint tool overlay mesh on *canvas*."""
     parent = canvas.parentWidget()
     zone_rgb, vmf_poly, draw_shape, paint_mode, paint_r = (0.98, 0.36, 0.58), (), "box", "alpha_raise", 768.0
+    prop_spray_r: float | None = None
+    struct_preview: tuple[float, float, float, float] | None = None
     if isinstance(parent, viewport_cls):
         bar = parent.tool_options_bar
         zone_rgb = map_zone_spec(bar.walkability_zone_kind).color_rgb
         vmf_poly = tuple(parent._map_zone_3d.vmf_poly_points)
         draw_shape = bar.walkability_draw_shape
         paint_mode, paint_r = vmf_paint_mode_from_bar(bar), float(bar.texture_paint_radius_hu)
+        strip = getattr(bar, "vmf_options_strip", None)
+        if strip is not None:
+            if strip.prop_mode == "spray":
+                prop_spray_r = float(strip.spray_radius_hu)
+            if strip.structure_mode == "structure":
+                l_hu, w_hu, h_hu = strip.structure_dims_hu
+                struct_preview = (l_hu, w_hu, h_hu, float(strip.structure_yaw_degrees))
+            elif strip.structure_mode == "instance":
+                struct_preview = (128.0, 128.0, 128.0, float(strip.structure_yaw_degrees))
     mesh, hint_txt = build_vmf_3d_overlay_with_parity(
         canvas._scene_backend,
         edit_tool=canvas._edit_tool,
@@ -335,6 +438,8 @@ def update_vmf_canvas_overlay_3d(canvas: Any, viewport_cls: type) -> None:
         zone_rgb=zone_rgb,
         vmf_poly_points=vmf_poly,
         draw_shape=draw_shape,
+        prop_spray_radius_hu=prop_spray_r,
+        structure_preview=struct_preview,
     )
     if hint_txt is not None and isinstance(parent, viewport_cls):
         parent._show_hint_text(hint_txt)
@@ -353,6 +458,11 @@ def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls:
                 int(hit.source_id), float(hit.x), float(hit.y), float(hit.z), str(hit.surface_kind)
             )
             return
+    if getattr(canvas, "_vmf_io_pick_active", False):
+        oid = canvas._pick_vmf_object(pos)
+        if oid is not None:
+            canvas.vmf_io_target_picked.emit(oid)
+        return
     if tool is EditorTool.WALKABILITY_ZONE:
         hit_xyz = canvas._pick_vmf_surface(pos)
         if hit_xyz is not None:
@@ -412,9 +522,28 @@ def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls:
             canvas.terrain_pressed.emit(Point2D(hit_xyz[0], hit_xyz[1]), mods, None)
             return
     elif tool is EditorTool.PROP and caps.supports_entity_kv_edit:
+        mp_bridge = getattr(canvas, "_mprefab_3d", None)
+        is_mprefab_placing = bool(
+            mp_bridge is not None and mp_bridge.is_placing and mp_bridge.placement.active_asset_id
+        )
+        if not is_mprefab_placing:
+            gizmo = getattr(canvas, "_transform_gizmo_3d", None)
+            if gizmo is not None and gizmo.try_begin_drag(canvas, pos, mods):
+                return
         hit_xyz = canvas._pick_vmf_surface(pos)
         if hit_xyz is not None:
-            canvas.vmf_place_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
+            if is_mprefab_placing and mp_bridge is not None:
+                pl = mp_bridge.placement
+                canvas.vmf_mprefab_place_requested.emit(
+                    str(pl.active_asset_id),
+                    float(hit_xyz[0]),
+                    float(hit_xyz[1]),
+                    float(hit_xyz[2]),
+                    float(pl.yaw_degrees),
+                    float(pl.z_offset_hu),
+                )
+            else:
+                canvas.vmf_place_requested.emit(hit_xyz[0], hit_xyz[1], hit_xyz[2])
             return
     elif tool is EditorTool.STRUCTURE and caps.supports_brush_groups:
         hit_xyz = canvas._pick_vmf_surface(pos)
@@ -437,7 +566,14 @@ def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls:
         if oid is not None:
             canvas.vmf_object_delete_requested.emit(oid)
             return
+        non_ent = pick_vmf_non_entity_3d(canvas, pos)
+        if non_ent is not None:
+            canvas._selection_3d.vmf_ref_delete_requested.emit(non_ent.kind, non_ent.item_id)
+            return
     elif tool is EditorTool.SELECT and caps.supports_entity_kv_edit:
+        gizmo = getattr(canvas, "_transform_gizmo_3d", None)
+        if gizmo is not None and gizmo.try_begin_drag(canvas, pos, mods):
+            return
         oid = canvas._pick_vmf_object(pos)
         if oid is not None:
             if mods & Qt.KeyboardModifier.ShiftModifier:
@@ -446,6 +582,18 @@ def handle_vmf_canvas_press_3d(canvas: Any, event: Any, mods: Any, viewport_cls:
                 canvas.vmf_object_selected.emit(oid)
                 canvas._vmf_drag_object_id = oid
                 canvas._vmf_drag_last_xyz = None
+            return
+        non_ent = pick_vmf_non_entity_3d(canvas, pos)
+        if non_ent is not None:
+            bridge = canvas._selection_3d
+            bridge.vmf_ref_selected.emit(non_ent.kind, non_ent.item_id)
+            bridge.drag_vmf_ref = non_ent
+            bridge.drag_vmf_press_pos = pos
+            bridge.drag_vmf_engaged = False
+            bridge.drag_vmf_last_xyz = canvas._pick_vmf_surface(pos)
+            return
+        cordon_ov = getattr(canvas, "_vmf_cordon_overlay", None)
+        if cordon_ov is not None and cordon_ov.try_begin_drag_3d(canvas, pos):
             return
     canvas._drag_mode = "orbit"
     canvas._empty_select_click = True

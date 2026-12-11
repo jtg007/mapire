@@ -103,16 +103,18 @@ class VmfOptimizationPresenter(QObject):
         if self._dialog is not None:
             self._dialog.close()
             self._dialog = None
-        thread = self._thread
-        worker = self._worker
+        th, wk = self._thread, self._worker
         self._thread = None
         self._worker = None
         self._cancel_event = None
-        stop_vmf_io_thread(thread, worker, disconnect_finished=True)
+        stop_vmf_io_thread(th, wk, disconnect_finished=True, delete_later=False)
 
     def connect_signals(self) -> None:
         self._inspector.material_swap_requested.connect(lambda: self.open_dialog(0))
         self._inspector.vis_lightmap_tools_requested.connect(lambda: self.open_dialog(1))
+        self._inspector.face_pick_eyedropper_toggled.connect(self._on_inline_face_pick_toggled)
+        self._inspector.face_uv_changed.connect(self.on_side_uv_override)
+        self._inspector.face_uv_reset_requested.connect(self.on_side_uv_reset)
 
     def connect_viewport_3d(self, vp: TerrainViewport3D) -> None:
         vp.vmf_face_picked.connect(self.on_face_picked_3d)
@@ -185,6 +187,9 @@ class VmfOptimizationPresenter(QObject):
         if self._last_synced_backend_id != id(be):
             self._last_synced_backend_id = id(be)
             self._last_synced_mat_rev = be.material_revision
+            self._set_3d_face_pick_active(False)
+            if self._dialog is not None and refresh_dialog:
+                self._dialog.set_inventory(None)
         elif be.material_revision != self._last_synced_mat_rev:
             self._last_synced_mat_rev = be.material_revision
             if self._workspace.session.vmf_preview_package is None and vp3d is not None:
@@ -216,24 +221,23 @@ class VmfOptimizationPresenter(QObject):
         status_message: str,
     ) -> None:
         if self._thread is not None:
-            prev = self._thread
-            prev_worker = self._worker
+            prev, prev_worker = self._thread, self._worker
             self.cancel_active_bg()
             self._thread = None
             self._worker = None
             self._cancel_event = None
             stop_vmf_io_thread(prev, prev_worker, disconnect_finished=True)
 
-        self._cancel_event = snapshot.cancel_event
-        self._window.statusBar().showMessage(status_message)
         thread, worker = start_vmf_io_thread(
             snapshot,
             on_succeeded=self._on_bg_succeeded,
             on_failed=self._on_bg_failed,
             on_finished=self._on_bg_finished,
         )
+        self._cancel_event = snapshot.cancel_event
         self._worker = worker
         self._thread = thread
+        self._window.statusBar().showMessage(status_message)
 
     @Slot(object)
     def _on_bg_succeeded(self, outcome: VmfIoWorkerOutcome) -> None:
@@ -300,7 +304,7 @@ class VmfOptimizationPresenter(QObject):
     def _on_bg_finished(self) -> None:
         sender = self.sender()
         thread = sender if isinstance(sender, QThread) else self._thread
-        if thread is None or thread is self._thread:
+        if thread is self._thread:
             self._worker = None
             self._thread = None
             self._cancel_event = None
@@ -331,9 +335,13 @@ class VmfOptimizationPresenter(QObject):
         if vp3d is not None:
             vp3d.set_vmf_face_pick_mode(bool(active))
 
+    def _on_inline_face_pick_toggled(self, active: bool) -> None:
+        self.on_face_pick_mode_changed("eyedropper" if active else "off")
+
     def on_face_pick_mode_changed(self, mode: str) -> None:
         self._opt.set_face_pick_mode(mode)  # type: ignore[arg-type]
         self._set_3d_face_pick_active(mode != "off")
+        self._inspector.world_style_tab.set_face_pick_active(mode != "off")
         if mode == "eyedropper":
             self._window.statusBar().showMessage("3D Face Eyedropper active — click any brush/displacement in 3D.")
         elif mode == "paint":
@@ -347,6 +355,8 @@ class VmfOptimizationPresenter(QObject):
             return
         if self._dialog is not None:
             self._dialog.set_picked_face(info)
+        uv_ov = self._opt.get_side_uv_override(info.side_id)
+        self._inspector.world_style_tab.set_picked_face_uv(info, uv_ov)
         if self._opt.face_pick_mode == "paint" and self._dialog is not None:
             dst = self._dialog.dst_mat_combo.currentText().strip()
             if dst:
@@ -355,6 +365,50 @@ class VmfOptimizationPresenter(QObject):
         self._window.statusBar().showMessage(
             f"Picked Side #{info.side_id} ({info.surface_kind}): {info.base_material}"
         )
+
+    def on_side_uv_override(
+        self,
+        side_id: int,
+        base_material: str,
+        u_shift: float,
+        v_shift: float,
+        u_scale: float,
+        v_scale: float,
+        rotation_deg: float,
+        record_history: bool,
+    ) -> None:
+        if self._opt.apply_side_uv_override(
+            side_id,
+            base_material,
+            u_shift=u_shift,
+            v_shift=v_shift,
+            u_scale=u_scale,
+            v_scale=v_scale,
+            rotation_deg=rotation_deg,
+            record_history=record_history,
+        ):
+            self._sync_views(record_history)
+            if record_history:
+                self._window.statusBar().showMessage(
+                    f"Updated Side #{side_id} UV (shift {u_shift:+.0f}/{v_shift:+.0f}, scale {u_scale:.2f}/{v_scale:.2f}, rot {rotation_deg:.1f}°) — Ctrl+Z to undo."
+                )
+
+    def on_side_uv_reset(self, side_id: int, base_material: str) -> None:
+        if self._opt.apply_side_uv_override(
+            side_id,
+            base_material,
+            u_shift=None,
+            v_shift=None,
+            u_scale=None,
+            v_scale=None,
+            rotation_deg=None,
+            record_history=True,
+        ):
+            info = self._opt.last_picked_face
+            if info is not None and info.side_id == side_id:
+                self._inspector.world_style_tab.set_picked_face_uv(info, None)
+            self._sync_views(True)
+            self._window.statusBar().showMessage(f"Reset UV override on Side #{side_id} (Ctrl+Z to undo).")
 
     def on_global_material_swap(self, src: str, dst: str) -> None:
         if self._opt.apply_global_material_swap(src, dst):

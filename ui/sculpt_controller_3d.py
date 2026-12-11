@@ -204,6 +204,9 @@ def can_use_sculpt_fast_path(
         or prev_state.build_plots != new_state.build_plots
         or prev_state.junctions != new_state.junctions
         or prev_state.structures != new_state.structures
+        or prev_state.map_zones != new_state.map_zones
+        or prev_state.mprefab_definitions != new_state.mprefab_definitions
+        or prev_state.mprefab_instances != new_state.mprefab_instances
         or prev_state.prop_zones != new_state.prop_zones
         or prev_state.foliage_erase_strokes != new_state.foliage_erase_strokes
         or prev_state.manual_props != new_state.manual_props
@@ -243,6 +246,7 @@ def prune_viewport_selections(
         SelectionKind.PROP: {p.prop_id for p in props_for_edit},
         SelectionKind.STARTER_BUILDING: valid_starters,
         SelectionKind.STRUCTURE: {s.structure_id for s in state.structures},
+        SelectionKind.MPREFAB: {m.instance_id for m in state.mprefab_instances},
         SelectionKind.PROP_ZONE: {z.zone_id for z in state.prop_zones},
         SelectionKind.MAP_ZONE: {z.zone_id for z in state.map_zones},
         SelectionKind.RESOURCE: {r.resource_id for r in state.resources},
@@ -297,6 +301,7 @@ def build_vmf_route_draft_mesh(
     hover_world: Point2D | None,
     *,
     is_main_route: bool,
+    width_hu: float | None = None,
 ) -> ColoredMesh | None:
     """Build the 3D draft route ribbon over an external VMF surface."""
 
@@ -304,68 +309,84 @@ def build_vmf_route_draft_mesh(
     if hover_world is not None:
         pts.append((hover_world.x, hover_world.y))
     rgb = (0.98, 0.68, 0.30) if is_main_route else (0.90, 0.82, 0.38)
-    chunks: list[np.ndarray] = []
+    hw = max(14.0, 0.5 * float(width_hu)) if width_hu is not None else 14.0
+    rows: list[tuple[float, ...]] = []
     for i in range(len(pts) - 1):
         x0, y0 = pts[i]
         x1, y1 = pts[i + 1]
         seg_len = math.hypot(x1 - x0, y1 - y0)
+        if seg_len < 1e-3:
+            continue
+        nx, ny = -(y1 - y0) / seg_len, (x1 - x0) / seg_len
         steps = max(2, min(16, int(math.ceil(seg_len / 224.0))))
         for s in range(steps):
             t0, t1 = s / float(steps), (s + 1) / float(steps)
-            mx = x0 + (x1 - x0) * 0.5 * (t0 + t1)
-            my = y0 + (y1 - y0) * 0.5 * (t0 + t1)
-            hit = backend.surface.sample_ground(mx, my)
-            gz = hit.z if hit is not None else backend.surface.bounds.min_z
             p0x, p0y = x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0
             p1x, p1y = x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
-            append_aabb_box(
-                chunks,
-                (min(p0x, p1x) - 14.0, min(p0y, p1y) - 14.0, gz + 8.0),
-                (max(p0x, p1x) + 14.0, max(p0y, p1y) + 14.0, gz + 38.0),
-                rgb,
-            )
-    if not chunks:
+            h0 = backend.surface.sample_ground(p0x, p0y)
+            h1 = backend.surface.sample_ground(p1x, p1y)
+            z0 = (h0.z if h0 is not None else backend.surface.bounds.min_z) + 22.0
+            z1 = (h1.z if h1 is not None else backend.surface.bounds.min_z) + 22.0
+            a0, a1 = (p0x - nx * hw, p0y - ny * hw, z0), (p0x + nx * hw, p0y + ny * hw, z0)
+            b1, b0 = (p1x + nx * hw, p1y + ny * hw, z1), (p1x - nx * hw, p1y - ny * hw, z1)
+            for v in (a0, a1, b1, a0, b1, b0):
+                rows.append((v[0], v[1], v[2], 0.0, 0.0, 1.0, rgb[0], rgb[1], rgb[2]))
+    if not rows:
         return None
-    return ColoredMesh(np.vstack(chunks), int(sum(c.shape[0] for c in chunks)))
+    arr = np.asarray(rows, dtype=np.float32)
+    return ColoredMesh(arr, int(arr.shape[0]))
 
 
 def build_vmf_zones_and_selection_mesh(
     backend: SceneBackend,
     selected_object_id: str | None,
     selected_object_ids: Sequence[str] = (),
+    *,
+    selected_refs: Sequence[Any] = (),
 ) -> ColoredMesh:
-    """Build 3D visual guides for VMF overlay zone polygons, routes, and selected entity(s)."""
+    """Build 3D visual guides for visible VMF overlay zone polygons, routes, and selected object(s)."""
+    from core.scene import VmfSelectionRef
 
     chunks: list[np.ndarray] = []
+    qh = getattr(backend, "quick_hide_state", None)
+    sel_ref_set = set(selected_refs)
     sel_ids: list[str] = list(selected_object_ids)
     if selected_object_id is not None and selected_object_id not in sel_ids:
         sel_ids.insert(0, selected_object_id)
     for oid in sel_ids:
         sel = backend.objects.get(oid)
-        if sel is None:
+        if sel is None or (qh is not None and qh.is_ref_hidden(VmfSelectionRef("entity", oid))):
             continue
         is_primary = oid == selected_object_id or len(sel_ids) == 1
         ox, oy, oz = sel.origin
         r = max(24.0, min(180.0, sel.footprint_radius_hu))
         z_top = oz + (max(64.0, float(sel.bounds_max[2])) if sel.bounds_max is not None else 128.0)
-        hl = (1.0, 0.92, 0.22) if is_primary else (0.49, 0.83, 0.99)
-        t = max(6.0, r * 0.08)
+        hl = (1.0, 0.86, 0.30) if is_primary else (0.42, 0.82, 0.99)
+        t = max(1.8, min(3.2, r * 0.032))
+        arm = max(10.0, min(28.0, r * 0.38))
+        arm_z = max(8.0, min(22.0, (z_top - oz) * 0.22))
+        z0 = oz - 2.0
         for sx in (-1.0, 1.0):
             for sy in (-1.0, 1.0):
                 px, py = ox + sx * r, oy + sy * r
-                append_aabb_box(chunks, (px - t, py - t, oz - 8.0), (px + t, py + t, z_top + 24.0), hl)
-        if is_primary:
+                x_lo, x_hi = (px - arm, px + t) if sx > 0 else (px - t, px + arm)
+                y_lo, y_hi = (py - arm, py + t) if sy > 0 else (py - t, py + arm)
+                append_aabb_box(chunks, (x_lo, py - t, z0), (x_hi, py + t, z0 + t * 2.0), hl)
+                append_aabb_box(chunks, (px - t, y_lo, z0), (px + t, y_hi, z0 + t * 2.0), hl)
+                append_aabb_box(chunks, (px - t, py - t, z0), (px + t, py + t, z0 + arm_z), hl)
+        if is_primary and sel.kind != "light":
             yaw_rad = math.radians(float(sel.angles[1]))
-            ax, ay = ox + math.cos(yaw_rad) * (r + 48.0), oy + math.sin(yaw_rad) * (r + 48.0)
-            append_aabb_box(chunks, (ax - 10.0, ay - 10.0, oz + 8.0), (ax + 10.0, ay + 10.0, oz + 36.0), (0.25, 0.95, 1.0))
+            ax, ay = ox + math.cos(yaw_rad) * (r + 16.0), oy + math.sin(yaw_rad) * (r + 16.0)
+            append_aabb_box(chunks, (ax - 3.5, ay - 3.5, z0), (ax + 3.5, ay + 3.5, z0 + 7.0), (0.28, 0.92, 0.98))
 
     overlay = getattr(backend, "overlay", None)
     if overlay is not None and getattr(overlay, "procedural_zones", ()):
         for zone in overlay.procedural_zones:
-            poly = zone.polygon
-            if len(poly) < 3:
+            zref = VmfSelectionRef("procedural_zone", zone.zone_id)
+            if len(zone.polygon) < 3 or (qh is not None and qh.is_ref_hidden(zref)):
                 continue
-            rgb = (0.28, 0.92, 0.45) if zone.enabled else (0.58, 0.62, 0.60)
+            rgb = (1.0, 0.86, 0.30) if zref in sel_ref_set else ((0.28, 0.92, 0.45) if zone.enabled else (0.58, 0.62, 0.60))
+            poly = zone.polygon
             n_pts = len(poly)
             for i in range(n_pts):
                 x0, y0 = poly[i]
@@ -378,19 +399,15 @@ def build_vmf_zones_and_selection_mesh(
                     gz = hit.z if hit is not None else backend.surface.bounds.min_z
                     p0x, p0y = x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0
                     p1x, p1y = x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
-                    append_aabb_box(
-                        chunks,
-                        (min(p0x, p1x) - 10.0, min(p0y, p1y) - 10.0, gz + 4.0),
-                        (max(p0x, p1x) + 10.0, max(p0y, p1y) + 10.0, gz + 44.0),
-                        rgb,
-                    )
+                    append_aabb_box(chunks, (min(p0x, p1x) - 10.0, min(p0y, p1y) - 10.0, gz + 4.0), (max(p0x, p1x) + 10.0, max(p0y, p1y) + 10.0, gz + 44.0), rgb)
 
     if overlay is not None and getattr(overlay, "routes", ()):
-        route_rgb = (0.96, 0.64, 0.28)
         for route in overlay.routes:
-            pts = route.points
-            if len(pts) < 2:
+            rref = VmfSelectionRef("overlay_route", route.route_id)
+            if len(route.points) < 2 or (qh is not None and qh.is_ref_hidden(rref)):
                 continue
+            route_rgb = (1.0, 0.86, 0.30) if rref in sel_ref_set else (0.96, 0.64, 0.28)
+            pts = route.points
             for i in range(len(pts) - 1):
                 x0, y0 = pts[i]
                 x1, y1 = pts[i + 1]
@@ -402,12 +419,7 @@ def build_vmf_zones_and_selection_mesh(
                     gz = hit.z if hit is not None else backend.surface.bounds.min_z
                     p0x, p0y = x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0
                     p1x, p1y = x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1
-                    append_aabb_box(
-                        chunks,
-                        (min(p0x, p1x) - 14.0, min(p0y, p1y) - 14.0, gz + 6.0),
-                        (max(p0x, p1x) + 14.0, max(p0y, p1y) + 14.0, gz + 34.0),
-                        route_rgb,
-                    )
+                    append_aabb_box(chunks, (min(p0x, p1x) - 14.0, min(p0y, p1y) - 14.0, gz + 6.0), (max(p0x, p1x) + 14.0, max(p0y, p1y) + 14.0, gz + 34.0), route_rgb)
 
     if not chunks:
         return ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)

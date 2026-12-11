@@ -13,15 +13,7 @@ from typing import Callable
 from PySide6.QtCore import QEvent, QObject, QPointF, QRectF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
-    QButtonGroup,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QSizePolicy,
-    QSplitter,
-    QToolButton,
-    QVBoxLayout,
-    QWidget,
+    QButtonGroup, QFrame, QHBoxLayout, QLabel, QSizePolicy, QSplitter, QToolButton, QVBoxLayout, QWidget,
 )
 
 from core import MinimapResult, ProjectState, TerrainResult
@@ -29,16 +21,9 @@ from core.scene import SceneBackend
 
 from .branding import mapire_icon
 from .minimap_preview import (
-    MINIMAP_MAX_ZOOM,
-    MINIMAP_VIEWS,
-    MINIMAP_VIEW_LAYOUT,
-    MINIMAP_VIEW_SLOPE,
-    MINIMAP_VIEW_TERRAIN,
-    MINIMAP_VIEW_TOPO,
-    MINIMAP_VIEW_WALKABLE,
-    MinimapPreviewWidget,
-    format_minimap_hint,
-    format_scene_minimap_hint,
+    MINIMAP_MAX_ZOOM, MINIMAP_VIEWS, MINIMAP_VIEW_LAYOUT, MINIMAP_VIEW_SLOPE,
+    MINIMAP_VIEW_TERRAIN, MINIMAP_VIEW_TOPO, MINIMAP_VIEW_WALKABLE,
+    MinimapPreviewWidget, format_minimap_hint, format_scene_minimap_hint,
 )
 from .minimap_viewport import format_minimap_zoom_label
 from .viewport_header_style import style_segment_group_frame
@@ -46,16 +31,27 @@ from .viewport_header_style import style_segment_group_frame
 MINIMAP_VISIBLE_KEY = "ui/minimap_visible"
 MINIMAP_COLLAPSED_KEY = "ui/minimap_collapsed"
 MINIMAP_HEIGHT_KEY = "ui/minimap_height"
+MINIMAP_RADAR_SIZE_KEY = "ui/minimap_radar_size"
 MINIMAP_FLOAT_WIDTH_KEY = "ui/minimap_float_width"
 MINIMAP_FLOAT_HEIGHT_KEY = "ui/minimap_float_height"
 
-MINIMAP_DEFAULT_HEIGHT_SIMPLE = 280
-MINIMAP_DEFAULT_HEIGHT_EXPERT = 240
+MINIMAP_DEFAULT_HEIGHT_SIMPLE = 258
+MINIMAP_DEFAULT_HEIGHT_EXPERT = 258
 MINIMAP_MIN_HEIGHT = 176
 MINIMAP_MIN_TABS_HEIGHT = 180
+MINIMAP_RADAR_SIZE_S = (288, 268)
+MINIMAP_RADAR_SIZE_M = (376, 354)
 MINIMAP_FLOAT_DEFAULT_WIDTH = 420
 MINIMAP_FLOAT_DEFAULT_HEIGHT = 440
 _QWIDGETSIZE_MAX = 16777215
+
+_COMPACT_VIEW_LABELS: dict[str, str] = {
+    MINIMAP_VIEW_TERRAIN: "Ter",
+    MINIMAP_VIEW_TOPO: "Topo",
+    MINIMAP_VIEW_SLOPE: "Slp",
+    MINIMAP_VIEW_WALKABLE: "Walk",
+    MINIMAP_VIEW_LAYOUT: "Lay",
+}
 
 
 def _dock_glyph_icon(kind: str, size: int = 12, color: str = "#9ba2b0") -> QIcon:
@@ -72,31 +68,16 @@ def _dock_glyph_icon(kind: str, size: int = 12, color: str = "#9ba2b0") -> QIcon
     painter.setBrush(Qt.BrushStyle.NoBrush)
     m = float(size)
     if kind == "collapse_down":
-        painter.drawPolyline(QPolygonF([
-            QPointF(m * 0.22, m * 0.36),
-            QPointF(m * 0.50, m * 0.66),
-            QPointF(m * 0.78, m * 0.36),
-        ]))
+        painter.drawPolyline(QPolygonF([QPointF(m * 0.22, m * 0.36), QPointF(m * 0.50, m * 0.66), QPointF(m * 0.78, m * 0.36)]))
     elif kind == "expand_up":
-        painter.drawPolyline(QPolygonF([
-            QPointF(m * 0.22, m * 0.64),
-            QPointF(m * 0.50, m * 0.34),
-            QPointF(m * 0.78, m * 0.64),
-        ]))
+        painter.drawPolyline(QPolygonF([QPointF(m * 0.22, m * 0.64), QPointF(m * 0.50, m * 0.34), QPointF(m * 0.78, m * 0.64)]))
     elif kind == "float_out":
         painter.drawPolyline(QPolygonF([
-            QPointF(m * 0.48, m * 0.22),
-            QPointF(m * 0.18, m * 0.22),
-            QPointF(m * 0.18, m * 0.82),
-            QPointF(m * 0.78, m * 0.82),
-            QPointF(m * 0.78, m * 0.52),
+            QPointF(m * 0.48, m * 0.22), QPointF(m * 0.18, m * 0.22), QPointF(m * 0.18, m * 0.82),
+            QPointF(m * 0.78, m * 0.82), QPointF(m * 0.78, m * 0.52),
         ]))
         painter.drawLine(QPointF(m * 0.46, m * 0.54), QPointF(m * 0.82, m * 0.18))
-        painter.drawPolyline(QPolygonF([
-            QPointF(m * 0.58, m * 0.18),
-            QPointF(m * 0.82, m * 0.18),
-            QPointF(m * 0.82, m * 0.42),
-        ]))
+        painter.drawPolyline(QPolygonF([QPointF(m * 0.58, m * 0.18), QPointF(m * 0.82, m * 0.18), QPointF(m * 0.82, m * 0.42)]))
     elif kind == "dock_in":
         painter.drawRect(QRectF(m * 0.18, m * 0.18, m * 0.64, m * 0.64))
         painter.drawLine(QPointF(m * 0.18, m * 0.56), QPointF(m * 0.82, m * 0.56))
@@ -117,6 +98,7 @@ class MinimapPanel(QFrame):
     view_mode_changed = Signal(str)
     collapsed_changed = Signal(bool)
     float_toggled = Signal(bool)
+    size_preset_toggled = Signal(str)
     zoom_changed = Signal(float)
 
     def __init__(
@@ -126,31 +108,36 @@ class MinimapPanel(QFrame):
         pinned: bool = False,
         collapsible: bool = False,
         floatable: bool = False,
+        radar_overlay: bool = False,
     ):
         super().__init__(parent)
         self._pinned = bool(pinned)
         self._collapsible = bool(collapsible)
         self._floatable = bool(floatable)
+        self._radar_overlay = bool(radar_overlay)
+        self._radar_size = "S"
         self._collapsed = False
         self._floating = False
         self._last_expanded_height = 0
 
         self.setObjectName("inspectorMinimapSection")
         self.setProperty("pinned", "true" if self._pinned else "false")
+        self.setProperty("radar", "true" if self._radar_overlay else "false")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         self._root_layout = QVBoxLayout(self)
-        self._root_layout.setContentsMargins(12, 8, 12, 8)
-        self._root_layout.setSpacing(6)
+        margin_x = 8 if self._radar_overlay else 10
+        self._root_layout.setContentsMargins(margin_x, 5, margin_x, 6)
+        self._root_layout.setSpacing(4 if self._radar_overlay else 5)
 
         self._header_row = QWidget(self)
         self._header_row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         mini_hdr = QHBoxLayout(self._header_row)
         mini_hdr.setContentsMargins(0, 0, 0, 0)
-        mini_hdr.setSpacing(6)
+        mini_hdr.setSpacing(4 if self._radar_overlay else 6)
 
-        self.title_label = QLabel("MINIMAP", self._header_row)
+        self.title_label = QLabel("RADAR" if self._radar_overlay else "MINIMAP", self._header_row)
         self.title_label.setObjectName("inspectorSectionTitle")
         self.title_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
@@ -199,6 +186,16 @@ class MinimapPanel(QFrame):
         self.zoom_in_button.clicked.connect(self.zoom_in)
         mini_hdr.addWidget(self.zoom_in_button, 0)
 
+        self.size_toggle_button = QToolButton(self._header_row)
+        self.size_toggle_button.setObjectName("minimapHeaderButton")
+        self.size_toggle_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.size_toggle_button.setFixedSize(icon_btn_sz + 4, icon_btn_sz)
+        self.size_toggle_button.setText("M")
+        self.size_toggle_button.setToolTip("Switch radar overlay size (S ↔ M)")
+        self.size_toggle_button.setVisible(self._radar_overlay)
+        self.size_toggle_button.clicked.connect(self._on_size_toggle_clicked)
+        mini_hdr.addWidget(self.size_toggle_button, 0)
+
         self.float_button = QToolButton(self._header_row)
         self.float_button.setObjectName("minimapHeaderButton")
         self.float_button.setCheckable(True)
@@ -225,21 +222,23 @@ class MinimapPanel(QFrame):
         self._controls_row.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         mini_controls = QHBoxLayout(self._controls_row)
         mini_controls.setContentsMargins(0, 0, 0, 0)
-        mini_controls.setSpacing(6)
+        mini_controls.setSpacing(4 if self._radar_overlay else 6)
 
-        seg_frame = QFrame(self._controls_row)
-        seg_frame.setMinimumWidth(200)
-        seg_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        seg_layout = style_segment_group_frame(seg_frame, height=None)
+        self._seg_frame = QFrame(self._controls_row)
+        self._seg_frame.setMinimumWidth(140 if self._radar_overlay else 200)
+        self._seg_frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        seg_layout = style_segment_group_frame(self._seg_frame, height=None)
 
         self._minimap_view_group = QButtonGroup(self)
         self._minimap_view_group.setExclusive(True)
         self.minimap_view_buttons: dict[str, QToolButton] = {}
+        self._full_view_titles: dict[str, str] = {}
         for mode_key, title, tip in MINIMAP_VIEWS:
-            btn = QToolButton(seg_frame)
+            btn = QToolButton(self._seg_frame)
             btn.setObjectName("minimapSegmentButton")
-            btn.setText(title)
-            btn.setToolTip(tip)
+            self._full_view_titles[mode_key] = title
+            btn.setText(_COMPACT_VIEW_LABELS.get(mode_key, title) if self._radar_overlay else title)
+            btn.setToolTip(f"{title}: {tip}")
             btn.setCheckable(True)
             btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn.setMinimumHeight(btn_h)
@@ -251,7 +250,7 @@ class MinimapPanel(QFrame):
 
         self.minimap_overlay_button = QToolButton(self._controls_row)
         self.minimap_overlay_button.setObjectName("minimapOverlayToggle")
-        self.minimap_overlay_button.setText("Markers")
+        self.minimap_overlay_button.setText("Pins" if self._radar_overlay else "Markers")
         self.minimap_overlay_button.setToolTip(
             "Show or hide bases, routes, resources and build plots on the minimap."
         )
@@ -260,7 +259,7 @@ class MinimapPanel(QFrame):
         self.minimap_overlay_button.setMinimumHeight(btn_h)
         self.minimap_overlay_button.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
 
-        mini_controls.addWidget(seg_frame, 1)
+        mini_controls.addWidget(self._seg_frame, 1)
         mini_controls.addWidget(self.minimap_overlay_button, 0)
 
         self.minimap_widget = MinimapPreviewWidget(self)
@@ -292,6 +291,7 @@ class MinimapPanel(QFrame):
         self.zoom_reset_pill.setFixedHeight(icon_btn_sz)
         self.zoom_out_button.setFixedSize(icon_btn_sz, icon_btn_sz)
         self.zoom_in_button.setFixedSize(icon_btn_sz, icon_btn_sz)
+        self.size_toggle_button.setFixedSize(icon_btn_sz + 4, icon_btn_sz)
         self.float_button.setFixedSize(icon_btn_sz, icon_btn_sz)
         self.collapse_button.setFixedSize(icon_btn_sz, icon_btn_sz)
         for btn in self.minimap_view_buttons.values():
@@ -364,8 +364,31 @@ class MinimapPanel(QFrame):
         self.zoom_reset_pill.setVisible(zoomed and not self._collapsed)
         self.zoom_out_button.setVisible(not self._collapsed)
         self.zoom_in_button.setVisible(not self._collapsed)
+        self.size_toggle_button.setVisible(self._radar_overlay and not self._floating and not self._collapsed)
+        self.minimap_hint_label.setVisible(not (self._radar_overlay and self._collapsed))
         self.zoom_out_button.setEnabled(zoomed)
         self.zoom_in_button.setEnabled(z < MINIMAP_MAX_ZOOM - 1e-4)
+
+    def set_radar_size_preset(self, preset: str) -> None:
+        normalized = "M" if str(preset).upper() == "M" else "S"
+        self._radar_size = normalized
+        compact = self._radar_overlay and not self._floating and normalized == "S"
+        self.size_toggle_button.setText("S" if normalized == "M" else "M")
+        self.size_toggle_button.setToolTip(
+            "Switch radar to compact size (S)" if normalized == "M" else "Expand radar to medium size (M)"
+        )
+        for mode_key, btn in self.minimap_view_buttons.items():
+            full = self._full_view_titles.get(mode_key, mode_key)
+            btn.setText(_COMPACT_VIEW_LABELS.get(mode_key, full) if compact else full)
+        self.minimap_overlay_button.setText("Pins" if compact else "Markers")
+
+    def collapsed_width_hint(self) -> int:
+        return max(118, self.fontMetrics().horizontalAdvance("RADAR") + 74)
+
+    def _on_size_toggle_clicked(self) -> None:
+        next_preset = "S" if self._radar_size == "M" else "M"
+        self.set_radar_size_preset(next_preset)
+        self.size_preset_toggled.emit(next_preset)
 
     def collapsed_height_hint(self) -> int:
         margins = self._root_layout.contentsMargins()
@@ -410,17 +433,22 @@ class MinimapPanel(QFrame):
         self.float_button.blockSignals(False)
         if flag:
             self.float_button.setIcon(_dock_glyph_icon("dock_in", 12))
-            self.float_button.setToolTip("Dock minimap back into the right panel")
+            self.float_button.setToolTip("Dock minimap back into the viewport radar HUD")
             self.collapse_button.setVisible(False)
+            self.setProperty("radar", "false")
             self.setMinimumHeight(MINIMAP_MIN_HEIGHT)
             self.setMaximumHeight(_QWIDGETSIZE_MAX)
         else:
             self.float_button.setIcon(_dock_glyph_icon("float_out", 12))
             self.float_button.setToolTip("Detach minimap into a floating resizable window")
             self.collapse_button.setVisible(self._collapsible)
+            self.setProperty("radar", "true" if self._radar_overlay else "false")
             if not self._collapsed:
                 self.setMinimumHeight(MINIMAP_MIN_HEIGHT if self._pinned else 0)
                 self.setMaximumHeight(_QWIDGETSIZE_MAX)
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.set_radar_size_preset(self._radar_size)
         self._sync_zoom_controls()
 
     def _on_collapse_clicked(self, checked: bool) -> None:
@@ -453,27 +481,14 @@ class MinimapPanel(QFrame):
             return
         self.minimap_hint_label.setText(format_minimap_hint(active_mode, self.minimap_widget._terrain))
 
-    def set_scene_topdown_provider(
-        self,
-        provider: Callable[[SceneBackend], QImage | None] | None,
-    ) -> None:
+    def set_scene_topdown_provider(self, provider: Callable[[SceneBackend], QImage | None] | None) -> None:
         self.minimap_widget.set_scene_topdown_provider(provider)
 
-    def set_scene_backend(
-        self,
-        backend: SceneBackend | None,
-        *,
-        preview_package: object | None = None,
-    ) -> None:
+    def set_scene_backend(self, backend: SceneBackend | None, *, preview_package: object | None = None) -> None:
         self.minimap_widget.set_scene_backend(backend, preview_package=preview_package)
         self.update_hint(self.minimap_widget.view_mode)
 
-    def refresh(
-        self,
-        state: ProjectState | None,
-        terrain: TerrainResult | None,
-        minimap: MinimapResult | None,
-    ) -> None:
+    def refresh(self, state: ProjectState | None, terrain: TerrainResult | None, minimap: MinimapResult | None) -> None:
         self.minimap_widget.set_context(state, terrain)
         self.minimap_widget.set_result(minimap)
         self.update_hint(self.minimap_widget.view_mode)
@@ -534,18 +549,18 @@ class _MinimapFloatingWindow(QWidget):
 
 
 class MinimapDockController(QObject):
-    """Owns the pinned right-side vertical ``QSplitter`` hosting ``workflow_tabs`` and ``MinimapPanel``.
+    """Hosts ``workflow_tabs`` at 100 % right-sidebar height and anchors ``MinimapPanel``
+    as a sleek top-right In-Viewport Radar HUD (or independent floating window).
 
     Coordinates:
-    - Pinned layout outside all tab ``QScrollArea``s (stays stationary while scrolling Simple or Expert settings)
-    - Smooth vertical & horizontal resizing (splitter handles + Expert-mode width transitions)
-    - Collapse/expand to a thin header strip and View-menu show/hide toggle
-    - Detach/float into an independent resizable window and clean re-dock
+    - Top-right viewport radar overlay over 2D & 3D canvases (giving the right Inspector 100 % height)
+    - Auto-hide when no map/layout/VMF content is loaded yet
+    - ``S`` / ``M`` radar size toggle, collapse-to-pill, and ``Ctrl+M`` show/hide toggle
+    - Detach/float into an independent resizable window with full zoom/pan parity and clean re-dock
     - Optional ``QSettings`` persistence (skipped when ``settings=None``)
     """
 
     visibility_changed = Signal(bool)
-    collapsed_changed = Signal(bool)
 
     def __init__(
         self,
@@ -553,13 +568,16 @@ class MinimapDockController(QObject):
         parent: QWidget,
         *,
         settings: QSettings | None = None,
+        viewport_host: QWidget | None = None,
     ):
         super().__init__(parent)
         self._host_parent = parent
         self._workflow_tabs = workflow_tabs
+        self._viewport_host: QWidget | None = viewport_host
         self._settings = settings
         self._expert_mode = False
         self._visible = True
+        self._has_map_content = True
         self._floating = False
         self._floating_window: _MinimapFloatingWindow | None = None
         self._initial_layout_applied = False
@@ -570,33 +588,51 @@ class MinimapDockController(QObject):
         self._preferred_height = (
             stored_h if self._user_resized_height else MINIMAP_DEFAULT_HEIGHT_SIMPLE
         )
+        saved_preset = (
+            str(self._settings.value(MINIMAP_RADAR_SIZE_KEY, "S", type=str) or "S").upper()
+            if self._settings is not None
+            else "S"
+        )
+        self._radar_size = "M" if saved_preset == "M" else "S"
         self._float_size = QSize(
             max(280, self._read_int_setting(MINIMAP_FLOAT_WIDTH_KEY, MINIMAP_FLOAT_DEFAULT_WIDTH)),
             max(260, self._read_int_setting(MINIMAP_FLOAT_HEIGHT_KEY, MINIMAP_FLOAT_DEFAULT_HEIGHT)),
         )
 
-        self.panel = MinimapPanel(parent, pinned=True, collapsible=True, floatable=True)
-        self.panel.setMinimumHeight(MINIMAP_MIN_HEIGHT)
-
         self.splitter = QSplitter(Qt.Orientation.Vertical, parent)
         self.splitter.setObjectName("minimapRightSplitter")
-        self.splitter.setHandleWidth(5)
+        self.splitter.setHandleWidth(0 if viewport_host is not None else 5)
         self.splitter.setChildrenCollapsible(False)
         self.splitter.setMinimumWidth(400)
-
         self._workflow_tabs.setMinimumHeight(MINIMAP_MIN_TABS_HEIGHT)
         self.splitter.addWidget(self._workflow_tabs)
-        self.splitter.addWidget(self.panel)
         self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 0)
 
-        self.splitter.splitterMoved.connect(self._on_splitter_moved)
+        panel_parent = viewport_host if viewport_host is not None else parent
+        self.panel = MinimapPanel(
+            panel_parent,
+            pinned=True,
+            collapsible=True,
+            floatable=True,
+            radar_overlay=viewport_host is not None,
+        )
+        self.panel.setMinimumHeight(MINIMAP_MIN_HEIGHT)
+        self.panel.set_radar_size_preset(self._radar_size)
+        if viewport_host is None:
+            self.splitter.addWidget(self.panel)
+            self.splitter.setStretchFactor(1, 0)
+            self.splitter.splitterMoved.connect(self._on_splitter_moved)
+        else:
+            viewport_host.installEventFilter(self)
+            current_changed = getattr(viewport_host, "currentChanged", None)
+            if current_changed is not None:
+                current_changed.connect(lambda _idx: self._position_radar_overlay())
+
         self.splitter.installEventFilter(self)
         self.panel.collapsed_changed.connect(self._on_panel_collapsed_changed)
         self.panel.float_toggled.connect(self.set_floating)
+        self.panel.size_preset_toggled.connect(self.set_radar_size)
 
-        # Restore persisted visibility & collapsed state (never auto-float on cold start so
-        # disconnected secondary monitors never strand a floating window off-screen).
         if self._settings is not None:
             saved_visible = bool(self._settings.value(MINIMAP_VISIBLE_KEY, True, type=bool))
             saved_collapsed = bool(self._settings.value(MINIMAP_COLLAPSED_KEY, False, type=bool))
@@ -617,6 +653,14 @@ class MinimapDockController(QObject):
         return self._visible
 
     @property
+    def is_radar_mode(self) -> bool:
+        return self._viewport_host is not None
+
+    @property
+    def radar_size(self) -> str:
+        return self._radar_size
+
+    @property
     def is_collapsed(self) -> bool:
         return self.panel.is_collapsed
 
@@ -628,6 +672,56 @@ class MinimapDockController(QObject):
     def preferred_height(self) -> int:
         return self._preferred_height
 
+    def attach_viewport_host(self, viewport_host: QWidget) -> None:
+        """Attach (or re-attach) the top-right radar overlay onto *viewport_host* (e.g. ``map_stack``)."""
+        if self._viewport_host is viewport_host:
+            self._position_radar_overlay()
+            return
+        if self._viewport_host is not None:
+            self._viewport_host.removeEventFilter(self)
+        self._viewport_host = viewport_host
+        self.splitter.setHandleWidth(0)
+        self.panel._radar_overlay = True
+        self.panel.title_label.setText("RADAR")
+        self.panel.setProperty("radar", "true")
+        self.panel.style().unpolish(self.panel)
+        self.panel.style().polish(self.panel)
+        self.panel.set_radar_size_preset(self._radar_size)
+        self.panel._sync_zoom_controls()
+        viewport_host.installEventFilter(self)
+        current_changed = getattr(viewport_host, "currentChanged", None)
+        if current_changed is not None:
+            current_changed.connect(lambda _idx: self._position_radar_overlay())
+        if not self._floating:
+            self.panel.setParent(viewport_host)
+            self._sync_radar_visibility()
+            self._position_radar_overlay()
+
+    def set_has_map_content(self, has_content: bool) -> None:
+        """Auto-hide the viewport radar on empty projects so the quick-start canvas stays clean."""
+        flag = bool(has_content)
+        if self._has_map_content == flag:
+            return
+        self._has_map_content = flag
+        self._sync_radar_visibility()
+
+    def _effective_docked_visible(self) -> bool:
+        if not self._visible:
+            return False
+        if self._viewport_host is not None and not self._floating:
+            return self._has_map_content
+        return True
+
+    def _sync_radar_visibility(self) -> None:
+        if self._floating and self._floating_window is not None:
+            self._floating_window.setVisible(self._visible)
+            self.panel.setVisible(self._visible)
+            return
+        vis = self._effective_docked_visible()
+        self.panel.setVisible(vis)
+        if vis:
+            self._apply_docked_sizes()
+
     def _read_int_setting(self, key: str, default: int) -> int:
         if self._settings is None:
             return default
@@ -637,59 +731,106 @@ class MinimapDockController(QObject):
         except (TypeError, ValueError):
             return default
 
-    def _default_height_for_mode(self, expert: bool) -> int:
-        return MINIMAP_DEFAULT_HEIGHT_EXPERT if expert else MINIMAP_DEFAULT_HEIGHT_SIMPLE
+    def _viewport_header_bottom(self) -> int:
+        host = self._viewport_host
+        if host is None:
+            return 48
+        active = host.currentWidget() if hasattr(host, "currentWidget") else None
+        if active is not None:
+            for attr in ("header_bar", "_header_bar", "layers_bar"):
+                bar = getattr(active, attr, None)
+                if isinstance(bar, QWidget) and bar.isVisible() and bar.height() > 0:
+                    top_left = bar.mapTo(host, bar.rect().bottomLeft())
+                    return max(40, int(top_left.y()) + 10)
+        return 50
 
-    def _available_height(self) -> int:
-        h = self.splitter.height()
-        if h >= MINIMAP_MIN_TABS_HEIGHT + 60:
-            return h
-        parent_h = self._host_parent.height() if self._host_parent is not None else 0
-        return max(parent_h - 90, 620)
+    def _position_radar_overlay(self) -> None:
+        host = self._viewport_host
+        if host is None or self._floating:
+            return
+        host_w = host.width()
+        host_h = host.height()
+        if host_w <= 60 or host_h <= 60:
+            return
+        top_y = self._viewport_header_bottom()
+        margin_r = 12
+        bottom_reserve = 52
+        avail_w = max(120, host_w - margin_r * 2)
+        avail_h = max(80, host_h - top_y - bottom_reserve)
 
-    def _clamped_minimap_height(self, target_h: int, total_h: int) -> int:
-        handle_h = self.splitter.handleWidth()
-        usable = max(120, total_h - handle_h)
-        min_tabs = min(MINIMAP_MIN_TABS_HEIGHT, max(100, usable // 2))
-        max_mini = max(MINIMAP_MIN_HEIGHT, usable - min_tabs)
-        if usable < MINIMAP_MIN_HEIGHT + min_tabs:
-            return max(80, usable - min_tabs)
-        return max(MINIMAP_MIN_HEIGHT, min(int(target_h), max_mini))
+        if self.panel.is_collapsed:
+            w = min(avail_w, self.panel.collapsed_width_hint())
+            h = self.panel.collapsed_height_hint()
+        else:
+            if self._user_resized_height:
+                base_h = self._preferred_height
+                base_w = max(MINIMAP_RADAR_SIZE_S[0], int(round(base_h * 1.04)))
+            else:
+                base_w, base_h = (
+                    MINIMAP_RADAR_SIZE_M if self._radar_size == "M" else MINIMAP_RADAR_SIZE_S
+                )
+            h = max(MINIMAP_MIN_HEIGHT, min(base_h, avail_h))
+            w = max(MINIMAP_RADAR_SIZE_S[0], min(base_w, avail_w))
+            if avail_w < MINIMAP_RADAR_SIZE_S[0]:
+                w = avail_w
+            if avail_h < MINIMAP_MIN_HEIGHT:
+                h = avail_h
+            self.panel.setMinimumHeight(min(MINIMAP_MIN_HEIGHT, h))
+            self.panel.setMaximumHeight(_QWIDGETSIZE_MAX)
+
+        x = max(margin_r, host_w - w - margin_r)
+        self.panel.setGeometry(x, top_y, w, h)
+        if self._effective_docked_visible():
+            self.panel.show()
+            self.panel.raise_()
 
     def _apply_docked_sizes(self) -> None:
-        if self._floating or not self._visible:
+        if self._floating or not self._effective_docked_visible():
             return
-        total_h = self._available_height()
+        if self._viewport_host is not None:
+            self._position_radar_overlay()
+            return
+        total_h = max(self.splitter.height(), 620)
         handle_h = self.splitter.handleWidth()
         usable = max(120, total_h - handle_h)
-        if self.panel.is_collapsed:
-            mini_h = self.panel.collapsed_height_hint()
-            tabs_h = max(80, usable - mini_h)
-        else:
-            mini_h = self._clamped_minimap_height(self._preferred_height, total_h)
-            tabs_h = max(80, usable - mini_h)
+        mini_h = (
+            self.panel.collapsed_height_hint()
+            if self.panel.is_collapsed
+            else max(MINIMAP_MIN_HEIGHT, min(self._preferred_height, max(MINIMAP_MIN_HEIGHT, usable - MINIMAP_MIN_TABS_HEIGHT)))
+        )
         self._applying_sizes = True
         try:
-            self.splitter.setSizes([tabs_h, mini_h])
+            self.splitter.setSizes([max(80, usable - mini_h), mini_h])
         finally:
             self._applying_sizes = False
 
+    def set_radar_size(self, preset: str) -> None:
+        """Switch the docked top-right radar overlay between compact ``S`` and medium ``M``."""
+        normalized = "M" if str(preset).upper() == "M" else "S"
+        self._radar_size = normalized
+        self._user_resized_height = False
+        self._preferred_height = (
+            MINIMAP_RADAR_SIZE_M[1] if normalized == "M" else MINIMAP_RADAR_SIZE_S[1]
+        )
+        self.panel.set_radar_size_preset(normalized)
+        if self._settings is not None:
+            self._settings.setValue(MINIMAP_RADAR_SIZE_KEY, normalized)
+            self._settings.remove(MINIMAP_HEIGHT_KEY)
+        self._apply_docked_sizes()
+
     def set_minimap_height(self, height_px: int, *, user_initiated: bool = True) -> None:
         """Programmatically resize the docked minimap panel height."""
-
         target = max(MINIMAP_MIN_HEIGHT, int(height_px))
         self._preferred_height = target
         if user_initiated:
             self._user_resized_height = True
             if self._settings is not None:
                 self._settings.setValue(MINIMAP_HEIGHT_KEY, target)
-        if not self._floating and self._visible and not self.panel.is_collapsed:
+        if not self._floating and self._effective_docked_visible() and not self.panel.is_collapsed:
             self._apply_docked_sizes()
 
     def set_expert_mode(self, expert: bool) -> None:
         self._expert_mode = bool(expert)
-        if not self._user_resized_height:
-            self._preferred_height = self._default_height_for_mode(self._expert_mode)
         self._apply_docked_sizes()
 
     def set_panel_visible(self, visible: bool) -> None:
@@ -703,13 +844,7 @@ class MinimapDockController(QObject):
             if flag:
                 self._floating_window.raise_()
         else:
-            if not flag and not self.panel.is_collapsed:
-                sizes = self.splitter.sizes()
-                if len(sizes) >= 2 and sizes[1] >= MINIMAP_MIN_HEIGHT:
-                    self._preferred_height = sizes[1]
-            self.panel.setVisible(flag)
-            if flag:
-                self._apply_docked_sizes()
+            self._sync_radar_visibility()
         if self._settings is not None:
             self._settings.setValue(MINIMAP_VISIBLE_KEY, flag)
         self.visibility_changed.emit(flag)
@@ -724,11 +859,7 @@ class MinimapDockController(QObject):
         if self._floating == flag:
             return
         if flag:
-            if not self.panel.is_collapsed:
-                sizes = self.splitter.sizes()
-                if len(sizes) >= 2 and sizes[1] >= MINIMAP_MIN_HEIGHT:
-                    self._preferred_height = sizes[1]
-            else:
+            if self.panel.is_collapsed:
                 self.panel.set_collapsed(False, emit=True)
             self._floating = True
             self.panel.set_floating_state(True)
@@ -748,25 +879,20 @@ class MinimapDockController(QObject):
                     self._float_size = self._floating_window.size()
                 self._floating_window.hide()
             self.panel.set_floating_state(False)
-            self.splitter.addWidget(self.panel)
-            self.splitter.setStretchFactor(0, 1)
-            self.splitter.setStretchFactor(1, 0)
-            self.panel.setVisible(self._visible)
-            if self._visible:
-                self._apply_docked_sizes()
+            if self._viewport_host is not None:
+                self.panel.setParent(self._viewport_host)
+            else:
+                self.splitter.addWidget(self.panel)
+                self.splitter.setStretchFactor(0, 1)
+                self.splitter.setStretchFactor(1, 0)
+            self._sync_radar_visibility()
 
     def _on_panel_collapsed_changed(self, collapsed: bool) -> None:
-        if collapsed:
-            if self.panel.last_expanded_height >= MINIMAP_MIN_HEIGHT:
-                self._preferred_height = self.panel.last_expanded_height
-            else:
-                sizes = self.splitter.sizes()
-                if len(sizes) >= 2 and sizes[1] >= MINIMAP_MIN_HEIGHT:
-                    self._preferred_height = sizes[1]
+        if collapsed and self.panel.last_expanded_height >= MINIMAP_MIN_HEIGHT:
+            self._preferred_height = self.panel.last_expanded_height
         if self._settings is not None:
             self._settings.setValue(MINIMAP_COLLAPSED_KEY, bool(collapsed))
         self._apply_docked_sizes()
-        self.collapsed_changed.emit(bool(collapsed))
 
     def _on_splitter_moved(self, _pos: int, _index: int) -> None:
         if self._applying_sizes or self._floating or not self._visible or self.panel.is_collapsed:
@@ -785,7 +911,13 @@ class MinimapDockController(QObject):
             self._settings.setValue(MINIMAP_FLOAT_HEIGHT_KEY, self._float_size.height())
 
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API name
-        if watched is self.splitter and event.type() == QEvent.Type.Show:
+        if watched is self._viewport_host and event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+            QEvent.Type.LayoutRequest,
+        ):
+            self._position_radar_overlay()
+        elif watched is self.splitter and event.type() == QEvent.Type.Show:
             if not self._initial_layout_applied:
                 self._initial_layout_applied = True
                 self._apply_docked_sizes()
@@ -793,32 +925,17 @@ class MinimapDockController(QObject):
 
     def shutdown(self) -> None:
         """Close any detached floating window cleanly when ``MainWindow`` closes."""
-
         if self._floating_window is not None:
             self._floating_window.mark_shutting_down()
             self._floating_window.close()
 
 
 __all__ = [
-    "MINIMAP_COLLAPSED_KEY",
-    "MINIMAP_DEFAULT_HEIGHT_EXPERT",
-    "MINIMAP_DEFAULT_HEIGHT_SIMPLE",
-    "MINIMAP_FLOAT_DEFAULT_HEIGHT",
-    "MINIMAP_FLOAT_DEFAULT_WIDTH",
-    "MINIMAP_FLOAT_HEIGHT_KEY",
-    "MINIMAP_FLOAT_WIDTH_KEY",
-    "MINIMAP_HEIGHT_KEY",
-    "MINIMAP_MIN_HEIGHT",
-    "MINIMAP_MIN_TABS_HEIGHT",
-    "MINIMAP_VIEWS",
-    "MINIMAP_VIEW_LAYOUT",
-    "MINIMAP_VIEW_SLOPE",
-    "MINIMAP_VIEW_TERRAIN",
-    "MINIMAP_VIEW_TOPO",
-    "MINIMAP_VIEW_WALKABLE",
-    "MINIMAP_VISIBLE_KEY",
-    "MinimapDockController",
-    "MinimapPanel",
-    "MinimapPreviewWidget",
-    "format_minimap_hint",
+    "MINIMAP_COLLAPSED_KEY", "MINIMAP_DEFAULT_HEIGHT_EXPERT", "MINIMAP_DEFAULT_HEIGHT_SIMPLE",
+    "MINIMAP_FLOAT_DEFAULT_HEIGHT", "MINIMAP_FLOAT_DEFAULT_WIDTH", "MINIMAP_FLOAT_HEIGHT_KEY",
+    "MINIMAP_FLOAT_WIDTH_KEY", "MINIMAP_HEIGHT_KEY", "MINIMAP_MIN_HEIGHT", "MINIMAP_MIN_TABS_HEIGHT",
+    "MINIMAP_RADAR_SIZE_KEY", "MINIMAP_RADAR_SIZE_M", "MINIMAP_RADAR_SIZE_S", "MINIMAP_VIEWS",
+    "MINIMAP_VIEW_LAYOUT", "MINIMAP_VIEW_SLOPE", "MINIMAP_VIEW_TERRAIN", "MINIMAP_VIEW_TOPO",
+    "MINIMAP_VIEW_WALKABLE", "MINIMAP_VISIBLE_KEY", "MinimapDockController", "MinimapPanel",
+    "MinimapPreviewWidget", "format_minimap_hint",
 ]

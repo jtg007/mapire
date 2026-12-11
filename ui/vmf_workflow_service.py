@@ -10,19 +10,27 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Event
-from typing import Iterable, Literal, Mapping, Sequence
+from typing import Any, Iterable, Literal, Mapping, Sequence
 
 from core.app_paths import user_cache_dir
 from core.scene import (
-    VmfBaseVisgroupIndex,
+    VmfBalanceAuditReport,
     VmfBrushStructure,
+    VmfBspRescueReport,
+    VmfBspRescueResult,
     VmfPrefabInstance,
+    VmfQuickHideState,
     VmfRebaseApplyResult,
     VmfRebasePlan,
+    VmfRescueAnalysisSnapshot,
     VmfSanitizerConfig,
     VmfSanitizerDryRunReport,
+    VmfSelectionRef,
     VmfStructureKind,
+    analyze_vmf_bsp_rescue_snapshot,
+    apply_bsp_rescue,
     apply_vmf_rebase,
+    capture_vmf_rescue_snapshot,
     extract_vmf_instances,
     extract_vmf_structures,
     next_vmf_instance_id,
@@ -31,8 +39,6 @@ from core.scene import (
     normalize_vmf_structure_kind,
     plan_vmf_rebase,
     recommend_default_sanitizer_config,
-    remove_vmf_instances,
-    remove_vmf_structures,
     sample_grounded_origin,
     upsert_vmf_instance,
     upsert_vmf_structure,
@@ -78,6 +84,30 @@ class VmfSanitizerDryRunSnapshot:
 
 
 @dataclass(frozen=True)
+class VmfBspRescueCheckSnapshot:
+    """Immutable worker snapshot for off-main-thread BSP-Rescue & Empires Hard-Rule check.
+
+    Holds ONLY the frozen pure-core :class:`VmfRescueAnalysisSnapshot` — never the live mutable
+    ``VmfOverlaySceneBackend`` — along with ``analyzed_revision`` and ``expected_backend_id``
+    (``backend_token``) so stale worker completions can never overwrite newer UI state.
+    """
+
+    job_id: int
+    analysis_snapshot: VmfRescueAnalysisSnapshot
+    expected_backend_id: int
+    analyzed_revision: int
+    silent: bool = True
+    cancel_event: Event = field(default_factory=Event, compare=False, repr=False)
+
+    @property
+    def backend_token(self) -> int:
+        return self.expected_backend_id
+
+    def execute(self) -> VmfBspRescueReport:
+        return analyze_vmf_bsp_rescue_snapshot(self.analysis_snapshot)
+
+
+@dataclass(frozen=True)
 class VmfInstanceInspectSnapshot:
     """Immutable worker snapshot for off-main-thread external ``func_instance`` VMF inspection."""
 
@@ -99,15 +129,21 @@ class VmfWorkflowService:
         self,
         session: EditorSession,
         vmf_io_service: VmfSceneIoService,
+        *,
+        get_mirror_axis: Any = None,
     ) -> None:
         self._session = session
         self._vmf_io = vmf_io_service
-        self._selected_structure_id: str | None = None
-        self._selected_instance_id: str | None = None
+        self._get_mirror_axis = get_mirror_axis
         self._active_structure_kind: VmfStructureKind = "bunker"
         self._active_structure_yaw_deg: float = 0.0
         self._last_sanitizer_report: VmfSanitizerDryRunReport | None = None
         self._last_rebase_plan: VmfRebasePlan | None = None
+        self._last_bsp_rescue_report: VmfBspRescueReport | None = None
+        self._last_bsp_rescue_overlay_rev: int = -1
+        self._last_bsp_rescue_backend_id: int = 0
+        self._last_bsp_rescue_is_bsp: bool | None = None
+        self._bsp_rescue_tracking_backend_id: int = 0
 
     @property
     def scene_controller(self) -> SceneController:
@@ -115,21 +151,33 @@ class VmfWorkflowService:
 
     @property
     def selected_structure_id(self) -> str | None:
-        return self._selected_structure_id
+        for ref in self.scene_controller.selected_refs:
+            if ref.kind == "structure":
+                return ref.item_id
+        return None
 
     def select_structure(self, structure_id: str | None) -> None:
-        self._selected_structure_id = structure_id
         if structure_id is not None:
-            self._selected_instance_id = None
+            self.scene_controller.select_ref(VmfSelectionRef("structure", str(structure_id)))
+            return
+        cur = self.scene_controller.selected_refs
+        if any(r.kind == "structure" for r in cur):
+            self.scene_controller.select_refs([r for r in cur if r.kind != "structure"])
 
     @property
     def selected_instance_id(self) -> str | None:
-        return self._selected_instance_id
+        for ref in self.scene_controller.selected_refs:
+            if ref.kind == "instance":
+                return ref.item_id
+        return None
 
     def select_instance(self, instance_id: str | None) -> None:
-        self._selected_instance_id = instance_id
         if instance_id is not None:
-            self._selected_structure_id = None
+            self.scene_controller.select_ref(VmfSelectionRef("instance", str(instance_id)))
+            return
+        cur = self.scene_controller.selected_refs
+        if any(r.kind == "instance" for r in cur):
+            self.scene_controller.select_refs([r for r in cur if r.kind != "instance"])
 
     @property
     def active_structure_kind(self) -> VmfStructureKind:
@@ -156,17 +204,79 @@ class VmfWorkflowService:
     def last_rebase_plan(self) -> VmfRebasePlan | None:
         return self._last_rebase_plan
 
+    @property
+    def last_bsp_rescue_report(self) -> VmfBspRescueReport | None:
+        return self._last_bsp_rescue_report
+
+    @property
+    def last_bsp_rescue_overlay_rev(self) -> int:
+        return self._last_bsp_rescue_overlay_rev
+
+    @property
+    def last_bsp_rescue_backend_id(self) -> int:
+        return self._last_bsp_rescue_backend_id
+
+    @property
+    def last_bsp_rescue_is_bsp(self) -> bool | None:
+        return self._last_bsp_rescue_is_bsp
+
+    def is_bsp_rescue_tracked_for(self, backend_id: int) -> bool:
+        return self._bsp_rescue_tracking_backend_id == int(backend_id) and int(backend_id) != 0
+
+    def cached_balance_report_for(
+        self,
+        backend_id: int,
+        overlay_revision: int,
+    ) -> VmfBalanceAuditReport | None:
+        """Return the shared BalanceAuditReport computed by BSP-Rescue if revision & backend match."""
+        rep = self._last_bsp_rescue_report
+        if (
+            rep is not None
+            and rep.balance_report is not None
+            and self._last_bsp_rescue_backend_id == int(backend_id)
+            and self._last_bsp_rescue_overlay_rev == int(overlay_revision)
+        ):
+            return rep.balance_report
+        return None
+
+    def set_last_bsp_rescue_report(
+        self,
+        report: VmfBspRescueReport | None,
+        *,
+        overlay_revision: int | None = None,
+        backend_id: int | None = None,
+    ) -> None:
+        self._last_bsp_rescue_report = report
+        if report is None:
+            self._last_bsp_rescue_overlay_rev = -1
+            self._last_bsp_rescue_backend_id = 0
+            return
+        self._last_bsp_rescue_is_bsp = bool(report.is_bsp_import)
+        if backend_id is not None:
+            self._last_bsp_rescue_backend_id = int(backend_id)
+            self._bsp_rescue_tracking_backend_id = int(backend_id)
+        else:
+            be = self.scene_controller.vmf_backend
+            bid = id(be) if be is not None else 0
+            self._last_bsp_rescue_backend_id = bid
+            if bid:
+                self._bsp_rescue_tracking_backend_id = bid
+        if overlay_revision is not None:
+            self._last_bsp_rescue_overlay_rev = int(overlay_revision)
+        else:
+            be = self.scene_controller.vmf_backend
+            self._last_bsp_rescue_overlay_rev = int(be.objects.overlay_revision) if be is not None else -1
+
     def clear_transient_state(self) -> None:
-        self._selected_structure_id = None
-        self._selected_instance_id = None
         self._last_sanitizer_report = None
         self._last_rebase_plan = None
+        self._last_bsp_rescue_report = None
+        self._last_bsp_rescue_overlay_rev = -1
+        self._last_bsp_rescue_backend_id = 0
+        self._last_bsp_rescue_is_bsp = None
+        self._bsp_rescue_tracking_backend_id = 0
 
     # ------------------------------------------------------------------ 6a: Base-VMF Visgroups
-
-    def visgroup_index(self) -> VmfBaseVisgroupIndex | None:
-        be = self.scene_controller.vmf_backend
-        return be.base_data.visgroups if be is not None else None
 
     @property
     def hidden_visgroup_ids(self) -> frozenset[int]:
@@ -192,25 +302,6 @@ class VmfWorkflowService:
             self.scene_controller.notify_vmf_view_changed()
         return changed
 
-    def toggle_visgroup_hidden(self, visgroup_id: int, hidden: bool) -> bool:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return False
-        cur = set(be.hidden_visgroup_ids)
-        vid = int(visgroup_id)
-        if hidden:
-            cur.add(vid)
-        else:
-            cur.discard(vid)
-        return self.set_visgroup_filter(hidden_ids=cur, isolated_id=be.isolated_visgroup_id)
-
-    def toggle_isolate_visgroup(self, visgroup_id: int | None) -> bool:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return False
-        target = None if (visgroup_id is None or be.isolated_visgroup_id == int(visgroup_id)) else int(visgroup_id)
-        return self.set_visgroup_filter(hidden_ids=be.hidden_visgroup_ids, isolated_id=target)
-
     def reset_visgroup_filter(self) -> bool:
         be = self.scene_controller.vmf_backend
         if be is None:
@@ -219,6 +310,66 @@ class VmfWorkflowService:
         if changed:
             self.scene_controller.notify_vmf_view_changed()
         return changed
+
+    # ------------------------------------------------------------------ Etappe 3: Hammer++ Quick-Hide (H / Shift+H / Alt+H)
+
+    @property
+    def quick_hide_state(self) -> VmfQuickHideState:
+        be = self.scene_controller.vmf_backend
+        return be.quick_hide_state if be is not None else VmfQuickHideState()
+
+    @property
+    def quick_hide_active(self) -> bool:
+        be = self.scene_controller.vmf_backend
+        return bool(be.quick_hide_active) if be is not None else False
+
+    def quick_hide_selection(self, *, side_ids: Sequence[int] = ()) -> tuple[bool, str]:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return False, ""
+        sel_refs = tuple(self.scene_controller.selected_refs)
+        target_sides = () if sel_refs else tuple(int(s) for s in side_ids if int(s) >= 0)
+        if not sel_refs and not target_sides:
+            return False, "Quick-Hide (H): Select an object or point at a solid first."
+        changed = be.quick_hide(refs=sel_refs, side_ids=target_sides)
+        if not changed:
+            return False, ""
+        if sel_refs:
+            self.scene_controller.select_ref(None)
+        self.scene_controller.notify_vmf_view_changed()
+        if sel_refs:
+            msg = f"Quick-Hidden {len(sel_refs)} object(s) — Alt+H to show all (view-only)."
+        else:
+            msg = "Quick-Hidden brush solid — Alt+H to show all (view-only)."
+        return True, msg
+
+    def quick_isolate_selection(self, *, side_ids: Sequence[int] = ()) -> tuple[bool, str]:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return False, ""
+        sel_refs = tuple(self.scene_controller.selected_refs)
+        target_sides = () if sel_refs else tuple(int(s) for s in side_ids if int(s) >= 0)
+        if not sel_refs and not target_sides:
+            return False, "Isolate (Shift+H): Select an object or point at a solid first."
+        changed = be.quick_isolate(refs=sel_refs, side_ids=target_sides)
+        if not changed:
+            return False, ""
+        self.scene_controller.notify_vmf_view_changed()
+        if sel_refs:
+            msg = f"Isolated {len(sel_refs)} object(s) — Alt+H to show all (view-only)."
+        else:
+            msg = "Isolated brush solid — Alt+H to show all (view-only)."
+        return True, msg
+
+    def quick_unhide_all(self) -> tuple[bool, str]:
+        be = self.scene_controller.vmf_backend
+        if be is None or not be.quick_hide_active:
+            return False, ""
+        changed = be.quick_unhide_all()
+        if not changed:
+            return False, ""
+        self.scene_controller.notify_vmf_view_changed()
+        return True, "Revealed all Quick-Hidden entities and solids (Alt+H)."
 
     # ------------------------------------------------------------------ 6b: Structures (func_detail) & func_instance
 
@@ -273,6 +424,11 @@ class VmfWorkflowService:
             label=label,
         )
         nxt = upsert_vmf_structure(be.overlay, st)
+        axis = self._get_mirror_axis() if callable(self._get_mirror_axis) else None
+        if axis is not None and axis.enabled:
+            from core.scene import append_mirrored_structure_to_doc
+
+            nxt, _partner = append_mirrored_structure_to_doc(nxt, be.surface, st, axis)
         be.apply_overlay(nxt, record_history=True)
         self.select_structure(st.structure_id)
         self.scene_controller.notify_vmf_overlay_mutated()
@@ -290,48 +446,18 @@ class VmfWorkflowService:
         self.scene_controller.notify_vmf_overlay_mutated()
         return updated
 
-    def move_structure(
-        self,
-        structure_id: str,
-        x: float,
-        y: float,
-        *,
-        z: float | None = None,
-        ground_snap: bool = True,
-    ) -> VmfBrushStructure | None:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        existing = next((s for s in extract_vmf_structures(be.overlay) if s.structure_id == structure_id), None)
-        if existing is None:
-            return None
-        if z is not None:
-            origin = (float(x), float(y), float(z))
-        elif ground_snap:
-            origin = sample_grounded_origin(be.surface, x, y, fallback_z=existing.origin[2])
-        else:
-            origin = (float(x), float(y), existing.origin[2])
-        return self.update_structure(replace(existing, origin=origin))
-
-    def rotate_structure(self, structure_id: str, delta_yaw_deg: float) -> VmfBrushStructure | None:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        existing = next((s for s in extract_vmf_structures(be.overlay) if s.structure_id == structure_id), None)
-        if existing is None:
-            return None
-        return self.update_structure(replace(existing, yaw_degrees=(existing.yaw_degrees + float(delta_yaw_deg)) % 360.0))
-
     def delete_structures(self, structure_ids: Sequence[str]) -> bool:
         be = self.scene_controller.vmf_backend
         if be is None or not structure_ids:
             return False
-        nxt = remove_vmf_structures(be.overlay, structure_ids)
-        if nxt == be.overlay:
+        from core.scene import delete_vmf_selection_refs, expand_vmf_refs_with_mirror_partners
+
+        axis = self._get_mirror_axis() if callable(self._get_mirror_axis) else None
+        refs = tuple(VmfSelectionRef("structure", str(sid)) for sid in structure_ids)
+        expanded = expand_vmf_refs_with_mirror_partners(be, refs, axis)
+        if delete_vmf_selection_refs(be, expanded, record_history=True) <= 0:
             return False
-        be.apply_overlay(nxt, record_history=True)
-        if self._selected_structure_id in structure_ids:
-            self._selected_structure_id = None
+        self.scene_controller._prune_selection()
         self.scene_controller.notify_vmf_overlay_mutated()
         return True
 
@@ -371,6 +497,11 @@ class VmfWorkflowService:
             label=label,
         )
         nxt = upsert_vmf_instance(be.overlay, inst)
+        axis = self._get_mirror_axis() if callable(self._get_mirror_axis) else None
+        if axis is not None and axis.enabled:
+            from core.scene import append_mirrored_instance_to_doc
+
+            nxt, _partner = append_mirrored_instance_to_doc(nxt, be.surface, inst, axis)
         be.apply_overlay(nxt, record_history=True)
         self.select_instance(inst.instance_id)
         self.scene_controller.notify_vmf_overlay_mutated()
@@ -390,49 +521,18 @@ class VmfWorkflowService:
         self.scene_controller.notify_vmf_overlay_mutated()
         return inst
 
-    def move_instance(
-        self,
-        instance_id: str,
-        x: float,
-        y: float,
-        *,
-        z: float | None = None,
-        ground_snap: bool = True,
-    ) -> VmfPrefabInstance | None:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        existing = next((i for i in extract_vmf_instances(be.overlay) if i.instance_id == instance_id), None)
-        if existing is None:
-            return None
-        if z is not None:
-            origin = (float(x), float(y), float(z))
-        elif ground_snap:
-            origin = sample_grounded_origin(be.surface, x, y, fallback_z=existing.origin[2])
-        else:
-            origin = (float(x), float(y), existing.origin[2])
-        return self.update_instance(replace(existing, origin=origin))
-
-    def rotate_instance(self, instance_id: str, delta_yaw_deg: float) -> VmfPrefabInstance | None:
-        be = self.scene_controller.vmf_backend
-        if be is None:
-            return None
-        existing = next((i for i in extract_vmf_instances(be.overlay) if i.instance_id == instance_id), None)
-        if existing is None:
-            return None
-        p, y, r = existing.angles
-        return self.update_instance(replace(existing, angles=(p, (y + float(delta_yaw_deg)) % 360.0, r)))
-
     def delete_instances(self, instance_ids: Sequence[str]) -> bool:
         be = self.scene_controller.vmf_backend
         if be is None or not instance_ids:
             return False
-        nxt = remove_vmf_instances(be.overlay, instance_ids)
-        if nxt == be.overlay:
+        from core.scene import delete_vmf_selection_refs, expand_vmf_refs_with_mirror_partners
+
+        axis = self._get_mirror_axis() if callable(self._get_mirror_axis) else None
+        refs = tuple(VmfSelectionRef("instance", str(iid)) for iid in instance_ids)
+        expanded = expand_vmf_refs_with_mirror_partners(be, refs, axis)
+        if delete_vmf_selection_refs(be, expanded, record_history=True) <= 0:
             return False
-        be.apply_overlay(nxt, record_history=True)
-        if self._selected_instance_id in instance_ids:
-            self._selected_instance_id = None
+        self.scene_controller._prune_selection()
         self.scene_controller.notify_vmf_overlay_mutated()
         return True
 
@@ -512,6 +612,67 @@ class VmfWorkflowService:
     def clear_sanitizer_config(self) -> bool:
         return self.apply_sanitizer_config(None)
 
+    # ------------------------------------------------------------------ Etappe 3: 1-Click BSP-Rescue
+
+    def capture_bsp_rescue_check_snapshot(
+        self,
+        *,
+        job_id: int,
+        is_bsp_import: bool | None = None,
+        silent: bool = True,
+        cancel_event: Event | None = None,
+    ) -> VmfBspRescueCheckSnapshot:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            raise ValueError("No VMF scene is currently open.")
+        eff_bsp = is_bsp_import if is_bsp_import is not None else self._last_bsp_rescue_is_bsp
+        if eff_bsp is not None:
+            self._last_bsp_rescue_is_bsp = bool(eff_bsp)
+        self._bsp_rescue_tracking_backend_id = id(be)
+        frozen = capture_vmf_rescue_snapshot(be, is_bsp_import=eff_bsp)
+        return VmfBspRescueCheckSnapshot(
+            job_id=int(job_id),
+            analysis_snapshot=frozen,
+            expected_backend_id=frozen.backend_token,
+            analyzed_revision=frozen.analyzed_revision,
+            silent=bool(silent),
+            cancel_event=cancel_event if cancel_event is not None else Event(),
+        )
+
+    def apply_bsp_rescue(
+        self,
+        report: VmfBspRescueReport | None = None,
+        *,
+        lift_hu: float = 8.0,
+    ) -> VmfBspRescueResult:
+        be = self.scene_controller.vmf_backend
+        if be is None:
+            return VmfBspRescueResult(applied=False)
+        prev_is_bsp = (
+            report.is_bsp_import
+            if report is not None
+            else (
+                self._last_bsp_rescue_report.is_bsp_import
+                if self._last_bsp_rescue_report is not None
+                else self._last_bsp_rescue_is_bsp
+            )
+        )
+        if prev_is_bsp is not None:
+            self._last_bsp_rescue_is_bsp = bool(prev_is_bsp)
+        self._bsp_rescue_tracking_backend_id = id(be)
+        cached_matches = (
+            self._last_bsp_rescue_report is not None
+            and self._last_bsp_rescue_backend_id == id(be)
+            and self._last_bsp_rescue_overlay_rev == int(be.objects.overlay_revision)
+        )
+        use_report = report if report is not None else (self._last_bsp_rescue_report if cached_matches else None)
+        res = apply_bsp_rescue(be, use_report, lift_hu=lift_hu, record_history=True)
+        if res.applied:
+            # Invalidate stale pre-repair report so async follow-up re-analyzes off-main-thread
+            self.set_last_bsp_rescue_report(None)
+            self.scene_controller.notify_vmf_overlay_mutated()
+        return res
+
     # ------------------------------------------------------------------ 6d: Hammer++ Smart Rebase
 
     def needs_rebase(self) -> bool:
@@ -558,9 +719,29 @@ class VmfWorkflowService:
             new_sha256=be.base_data.source_vmf_sha256,
             update_sha256=update_sha256,
         )
+        id_map: dict[str, str] = {}
+        for old_hid, new_hid in result.remapped_hammer_ids:
+            new_obj = be.base_object_by_hammer_id(int(new_hid))
+            new_oid = new_obj.object_id if new_obj is not None else f"vmf:{int(new_hid)}"
+            id_map[f"vmf:{int(old_hid)}"] = new_oid
+            id_map[f"ent_{int(old_hid)}"] = new_oid
+        drop_ids = frozenset(
+            oid
+            for old_hid in result.discarded_hammer_ids
+            for oid in (f"vmf:{int(old_hid)}", f"ent_{int(old_hid)}")
+        )
+        qh_changed = False
+        sel_changed = False
         if updated_doc != be.overlay:
             be.apply_overlay(updated_doc, record_history=True)
+            qh_changed = be.remap_quick_hide_after_rebase(id_map, drop_ids)
+            sel_changed = self.scene_controller.remap_and_prune_selection_after_rebase(id_map, drop_ids)
             self.scene_controller.notify_vmf_overlay_mutated()
+        else:
+            qh_changed = be.remap_quick_hide_after_rebase(id_map, drop_ids) or be.prune_quick_hide()
+            sel_changed = self.scene_controller.remap_and_prune_selection_after_rebase(id_map, drop_ids)
+            if qh_changed or sel_changed:
+                self.scene_controller.notify_vmf_view_changed()
         return result
 
     # ------------------------------------------------------------------ BSP → VMF Non-Destructive Import
@@ -632,6 +813,7 @@ class VmfWorkflowService:
 
 __all__ = [
     "BspSceneImportSnapshot",
+    "VmfBspRescueCheckSnapshot",
     "VmfInstanceInspectSnapshot",
     "VmfSanitizerDryRunSnapshot",
     "VmfWorkflowService",

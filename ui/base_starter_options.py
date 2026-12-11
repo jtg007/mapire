@@ -27,6 +27,7 @@ from core import (
 from .project_controller import ProjectController
 from .tool_option_icons import bar_divider, segment_group_frame
 from .tools import EditorTool, Selection, SelectionKind
+from .vmf_tool_options_strip import VmfBaseOptionsWidget
 
 
 _PRESET_SPECS: tuple[tuple[StarterBuildingPreset, str, str], ...] = (
@@ -278,88 +279,6 @@ class BaseStarterOptionsWidget(QWidget):
             return
         self.refresh()
         self.starter_options_changed.emit()
-
-
-class VmfBaseOptionsWidget(QWidget):
-    """Compact VMF-overlay Base bar showing live faction CV / Barracks / Spawn inventory."""
-
-    place_building_requested = Signal(str)  # kept for backwards signal compatibility
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._faction: Faction = Faction.BE
-        self._backend: Any | None = None
-
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(6)
-
-        self.faction_label = QLabel("BE Base:", self)
-        self.faction_label.setObjectName("hintLabel")
-        self.faction_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-
-        self.inventory_label = QLabel("0 CV · 0 Rax", self)
-        self.inventory_label.setObjectName("hintLabel")
-        self.inventory_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
-
-        layout.addWidget(self.faction_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.inventory_label, 0, Qt.AlignmentFlag.AlignVCenter)
-        self._sync_ui()
-
-    def set_context(self, *, faction: Faction | None = None, backend: Any | None = None) -> None:
-        if faction is not None:
-            self._faction = faction
-        self._backend = backend
-        self._sync_ui()
-
-    def refresh_backend(self, backend: Any | None) -> None:
-        self._backend = backend
-        self._sync_ui()
-
-    def _sync_ui(self) -> None:
-        fac_name = "BE" if self._faction is Faction.BE else "NF"
-        prefix = "imp" if self._faction is Faction.BE else "nf"
-        cv_cls = f"emp_{prefix}_commander"
-        rax_cls = f"emp_building_{prefix}_barracks"
-        spawn_cls = f"emp_info_player_{prefix}"
-
-        self.faction_label.setText(f"{fac_name} Base:")
-
-        cv_count = 0
-        rax_count = 0
-        spawn_count = 0
-        be = self._backend
-        if be is not None and hasattr(be, "objects"):
-            for obj in be.objects.active_objects():
-                cl = str(getattr(obj, "classname", "")).strip().lower()
-                if cl == cv_cls:
-                    cv_count += 1
-                elif cl == rax_cls:
-                    rax_count += 1
-                elif cl == spawn_cls:
-                    spawn_count += 1
-
-        summary = f"{cv_count} CV · {rax_count} Rax"
-        if rax_count == 0 and spawn_count > 0:
-            summary += f" · {spawn_count} Spawns"
-        self.inventory_label.setText(summary)
-
-        has_spawn_source = rax_count > 0 or spawn_count > 0
-        if cv_count > 0 and has_spawn_source:
-            self.inventory_label.setStyleSheet("color: #5ec285; font-weight: 600;")
-            self.inventory_label.setToolTip(
-                f"{fac_name} has {cv_count} Command Vehicle(s) and {rax_count} Barracks in this VMF."
-            )
-        else:
-            missing = []
-            if cv_count == 0:
-                missing.append(f"{fac_name} Command Vehicle ({cv_cls})")
-            if not has_spawn_source:
-                missing.append(f"{fac_name} Barracks ({rax_cls})")
-            self.inventory_label.setStyleSheet("color: #d9a24c; font-weight: 600;")
-            self.inventory_label.setToolTip(
-                "Missing " + " and ".join(missing) + " — Empires may end the match immediately without them."
-            )
 
 
 __all__ = ["BaseStarterOptionsWidget", "VmfBaseOptionsWidget", "resolve_base_starter_context"]

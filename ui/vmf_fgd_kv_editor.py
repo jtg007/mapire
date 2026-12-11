@@ -1,4 +1,4 @@
-"""Full FGD-backed VMF entity inspector: X/Y/Z, Pitch/Yaw/Roll, Spawnflags & KV table (VMF 1a).
+"""Full FGD-backed VMF entity inspector: Identity card, 3-axis Transform, Spawnflags & KV table.
 
 Strictly free of ``source.*`` and ``tools.*`` imports. Consumes immutable
 :class:`core.scene.EntityMetadataCatalog` DTOs and emits clean editing signals.
@@ -7,9 +7,10 @@ Strictly free of ``source.*`` and ``tools.*`` imports. Consumes immutable
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QAbstractSpinBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
@@ -42,33 +44,134 @@ from core.scene.interfaces import SceneObject
 from .inspector_ui import inspector_field_label
 
 _COMMON_KV_KEYS: tuple[str, ...] = (
+    "targetname",
+    "model",
+    "skin",
+    "solid",
+    "modelscale",
     "fademindist",
     "fademaxdist",
     "disableshadows",
     "disableselfshadowing",
     "ignorenormals",
-    "solid",
-    "skin",
-    "model",
-    "targetname",
     "rendercolor",
 )
 
-_COLOR_OVERRIDE_FG = QColor("#67e8f9")
+_HIGH_PRIORITY_KV_ORDER: dict[str, int] = {
+    k: i
+    for i, k in enumerate(
+        (
+            "targetname",
+            "model",
+            "skin",
+            "solid",
+            "modelscale",
+            "fademindist",
+            "fademaxdist",
+            "disableshadows",
+            "disableselfshadowing",
+            "ignorenormals",
+            "rendercolor",
+            "renderamt",
+            "rendermode",
+            "_light",
+            "_lighthdr",
+            "_ambient",
+            "pitch",
+            "team",
+            "startdisabled",
+            "defaultanim",
+            "body",
+            "lightingorigin",
+            "skyname",
+            "fogcolor",
+            "fogstart",
+            "fogend",
+            "farz",
+        )
+    )
+}
+
+_LOW_PRIORITY_KV_KEYS: frozenset[str] = frozenset(
+    {
+        "maxdxlevel",
+        "mindxlevel",
+        "minanimtime",
+        "maxanimtime",
+        "mincpulevel",
+        "maxcpulevel",
+        "mingpulevel",
+        "maxgpulevel",
+        "screenspacefade",
+        "fadescale",
+        "pressuredelay",
+        "performancemode",
+        "physdamagescale",
+        "inertiascale",
+        "damagetoenablemotion",
+        "forcetoenablemotion",
+        "shadowcastdist",
+    }
+)
+
+_COLOR_OVERRIDE_FG = QColor("#7dd3fc")
 _COLOR_ADDED_FG = QColor("#86efac")
-_COLOR_DEFAULT_FG = QColor("#94a3b8")
-_COLOR_BASE_FG = QColor("#d6dce6")
+_COLOR_DEFAULT_FG = QColor("#8b94a5")
+_COLOR_BASE_FG = QColor("#dbe1eb")
+
+_LAYER_BADGE_TEXT: dict[str, str] = {
+    "base": "BASE",
+    "override": "MODIFIED",
+    "added": "ADDED",
+    "procedural_zone": "PROC",
+}
+
+
+def _prioritize_kv_rows(rows: tuple[EntityKvRow, ...]) -> tuple[EntityKvRow, ...]:
+    """Surface modified and mapper-essential keys first; demote low-level engine boilerplate."""
+
+    def _sort_key(row: EntityKvRow) -> tuple[int, int, str]:
+        kl = row.key.lower()
+        if row.is_overridden or row.is_added:
+            return (0, _HIGH_PRIORITY_KV_ORDER.get(kl, 99), kl)
+        if kl in _HIGH_PRIORITY_KV_ORDER:
+            return (1, _HIGH_PRIORITY_KV_ORDER[kl], kl)
+        if kl in _LOW_PRIORITY_KV_KEYS:
+            return (3, 0, kl)
+        return (2, 0, kl)
+
+    return tuple(sorted(rows, key=_sort_key))
+
+
+def _friendly_entity_title(obj: SceneObject) -> str:
+    kv = {str(k).lower(): str(v).strip() for k, v in obj.kv}
+    tname = kv.get("targetname", "")
+    if tname:
+        return tname
+    if obj.model:
+        stem = str(obj.model).replace("\\", "/").rsplit("/", 1)[-1]
+        if stem.lower().endswith(".mdl"):
+            stem = stem[:-4]
+        if stem:
+            return stem
+    return obj.classname
+
+
+def _configure_compact_combo(cb: QComboBox) -> None:
+    cb.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    cb.setMinimumContentsLength(6)
+    cb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
 
 
 class VmfFgdKvEditor(QWidget):
-    """Full selected-entity transform (X/Y/Z, Pitch/Yaw/Roll), spawnflags & FGD keyvalue editor."""
+    """Modern selected-entity Identity card, 3-axis Transform, Spawnflags & FGD keyvalue editor."""
 
-    transform_applied = Signal(str, object, object, bool)  # (object_id, origin, angles, ground_snap)
-    kv_applied = Signal(str, object)                       # (object_id, dict[str, str])
-    kv_reset_requested = Signal(str, str)                  # (object_id, key)
-    duplicate_requested = Signal(str)                      # object_id
-    delete_requested = Signal(str)                         # object_id
-    restore_requested = Signal(int)                        # hammer_id
+    transform_changed = Signal(str, object, object, bool, bool)  # (object_id, origin, angles, ground_snap, record_history)
+    kv_changed = Signal(str, object, bool)                       # (object_id, dict[str, str], record_history)
+    kv_reset_requested = Signal(str, str)                        # (object_id, key)
+    duplicate_requested = Signal(str)                            # object_id
+    delete_requested = Signal(str)                               # object_id
+    restore_requested = Signal(int)                              # hammer_id
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -78,119 +181,195 @@ class VmfFgdKvEditor(QWidget):
         self._meta: EntityClassMetadata | None = None
         self._rows: tuple[EntityKvRow, ...] = ()
         self._updating = False
+        self._transform_dirty = False
+        self._sf_expanded = False
         self._spawnflag_checks: list[tuple[int, QCheckBox]] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(6)
+        root.setSpacing(8)
 
-        # Header summary
-        self.sel_info_label = QLabel("Click a prop or entity in 2D/3D or the Outliner to inspect.", self)
-        self.sel_info_label.setObjectName("hintLabel")
+        # ---- 1) Modern Entity Identity Header Card
+        self.identity_card = QFrame(self)
+        self.identity_card.setObjectName("entityIdentityCard")
+        self.identity_card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.identity_card.setProperty("layer", "base")
+        id_lay = QVBoxLayout(self.identity_card)
+        id_lay.setContentsMargins(9, 7, 9, 7)
+        id_lay.setSpacing(4)
+
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(6)
+        self.entity_title_label = QLabel("No selection", self.identity_card)
+        self.entity_title_label.setObjectName("entityTitleLabel")
+        self.entity_title_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.entity_layer_pill = QLabel("BASE", self.identity_card)
+        self.entity_layer_pill.setObjectName("entityLayerPill")
+        self.entity_layer_pill.setProperty("layer", "base")
+        self.entity_layer_pill.setVisible(False)
+        title_row.addWidget(self.entity_title_label, 1)
+        title_row.addWidget(self.entity_layer_pill, 0)
+        id_lay.addLayout(title_row)
+
+        meta_row = QHBoxLayout()
+        meta_row.setContentsMargins(0, 0, 0, 0)
+        meta_row.setSpacing(5)
+        self.entity_class_pill = QLabel("", self.identity_card)
+        self.entity_class_pill.setObjectName("entityMetaPill")
+        self.entity_class_pill.setVisible(False)
+        self.entity_id_pill = QLabel("", self.identity_card)
+        self.entity_id_pill.setObjectName("entityMetaPill")
+        self.entity_id_pill.setVisible(False)
+        meta_row.addWidget(self.entity_class_pill, 0)
+        meta_row.addWidget(self.entity_id_pill, 0)
+        meta_row.addStretch(1)
+        id_lay.addLayout(meta_row)
+
+        self.sel_info_label = QLabel("Click a prop or entity in 2D/3D or the Outliner to inspect.", self.identity_card)
+        self.sel_info_label.setObjectName("entityModelPath")
         self.sel_info_label.setWordWrap(True)
-        root.addWidget(self.sel_info_label)
+        id_lay.addWidget(self.sel_info_label)
+        root.addWidget(self.identity_card)
 
-        # Position (X, Y, Z) + Rotation (Pitch, Yaw, Roll)
+        # ---- 2) Clean 2-Row 3-Axis Transform Block (Position X/Y/Z + Rotation P/Y/R)
         tf_grid = QGridLayout()
         tf_grid.setContentsMargins(0, 0, 0, 0)
-        tf_grid.setHorizontalSpacing(6)
+        tf_grid.setHorizontalSpacing(5)
         tf_grid.setVerticalSpacing(5)
-        self.spin_x = self._make_coord_spin()
-        self.spin_y = self._make_coord_spin()
-        self.spin_z = self._make_coord_spin()
-        self.spin_pitch = self._make_angle_spin()
-        self.spin_yaw = self._make_angle_spin()
-        self.spin_roll = self._make_angle_spin()
+        tf_grid.setColumnStretch(1, 1)
+        tf_grid.setColumnStretch(2, 1)
+        tf_grid.setColumnStretch(3, 1)
 
-        tf_grid.addWidget(inspector_field_label(self, "X", min_width=24), 0, 0)
+        self.spin_x = self._make_coord_spin("X ", "x")
+        self.spin_y = self._make_coord_spin("Y ", "y")
+        self.spin_z = self._make_coord_spin("Z ", "z")
+        self.spin_pitch = self._make_angle_spin("P ", "x")
+        self.spin_yaw = self._make_angle_spin("Y ", "y")
+        self.spin_roll = self._make_angle_spin("R ", "z")
+
+        pos_lbl = inspector_field_label(self, "Position", min_width=52)
+        rot_lbl = inspector_field_label(self, "Rotation", min_width=52)
+        tf_grid.addWidget(pos_lbl, 0, 0)
         tf_grid.addWidget(self.spin_x, 0, 1)
-        tf_grid.addWidget(inspector_field_label(self, "Y", min_width=24), 0, 2)
-        tf_grid.addWidget(self.spin_y, 0, 3)
-        tf_grid.addWidget(inspector_field_label(self, "Z", min_width=24), 1, 0)
-        tf_grid.addWidget(self.spin_z, 1, 1)
-        tf_grid.addWidget(inspector_field_label(self, "Pitch", min_width=32), 1, 2)
-        tf_grid.addWidget(self.spin_pitch, 1, 3)
-        tf_grid.addWidget(inspector_field_label(self, "Yaw", min_width=24), 2, 0)
-        tf_grid.addWidget(self.spin_yaw, 2, 1)
-        tf_grid.addWidget(inspector_field_label(self, "Roll", min_width=32), 2, 2)
-        tf_grid.addWidget(self.spin_roll, 2, 3)
+        tf_grid.addWidget(self.spin_y, 0, 2)
+        tf_grid.addWidget(self.spin_z, 0, 3)
+        tf_grid.addWidget(rot_lbl, 1, 0)
+        tf_grid.addWidget(self.spin_pitch, 1, 1)
+        tf_grid.addWidget(self.spin_yaw, 1, 2)
+        tf_grid.addWidget(self.spin_roll, 1, 3)
         root.addLayout(tf_grid)
 
         tf_btns = QHBoxLayout()
         tf_btns.setContentsMargins(0, 0, 0, 0)
         tf_btns.setSpacing(5)
-        self.apply_tf_btn = QPushButton("Apply", self)
-        self.apply_tf_btn.clicked.connect(lambda: self._emit_transform(ground_snap=False))
-        self.snap_z_btn = QPushButton("Snap Z", self)
-        self.snap_z_btn.clicked.connect(lambda: self._emit_transform(ground_snap=True))
-        self.dup_ent_btn = QPushButton("Dup", self)
+        self.snap_z_btn = QPushButton("Snap Ground", self)
+        self.snap_z_btn.setToolTip("Snap entity Z cleanly onto the 3D terrain or brush floor below.")
+        self.snap_z_btn.clicked.connect(lambda: self._emit_transform(ground_snap=True, record_history=True))
+        self.dup_ent_btn = QPushButton("Duplicate", self)
         self.dup_ent_btn.setToolTip("Duplicate selected entity (Ctrl+D)")
         self.dup_ent_btn.clicked.connect(self._emit_duplicate)
-        self.delete_ent_btn = QPushButton("Delete", self)
-        self.delete_ent_btn.clicked.connect(self._emit_delete)
-        self.restore_ent_btn = QPushButton("Revert", self)
+        self.restore_ent_btn = QPushButton("↺ Revert", self)
+        self.restore_ent_btn.setObjectName("subtleButton")
         self.restore_ent_btn.setToolTip("Revert all overlay overrides on this base entity back to the original VMF.")
         self.restore_ent_btn.clicked.connect(self._emit_restore)
-        for btn in (self.apply_tf_btn, self.snap_z_btn, self.dup_ent_btn, self.delete_ent_btn, self.restore_ent_btn):
-            tf_btns.addWidget(btn)
+        self.delete_ent_btn = QPushButton("Delete", self)
+        self.delete_ent_btn.setObjectName("subtleDangerButton")
+        self.delete_ent_btn.clicked.connect(self._emit_delete)
+        tf_btns.addWidget(self.snap_z_btn, 1)
+        tf_btns.addWidget(self.dup_ent_btn, 1)
+        tf_btns.addWidget(self.restore_ent_btn, 0)
+        tf_btns.addWidget(self.delete_ent_btn, 0)
         root.addLayout(tf_btns)
 
-        # Spawnflags group (shown dynamically when FGD defines flags or entity carries spawnflags)
+        self._model_bar_host = QVBoxLayout()
+        self._model_bar_host.setContentsMargins(0, 0, 0, 0)
+        self._model_bar_host.setSpacing(0)
+        root.addLayout(self._model_bar_host)
+
+        for spin in (
+            self.spin_x,
+            self.spin_y,
+            self.spin_z,
+            self.spin_pitch,
+            self.spin_yaw,
+            self.spin_roll,
+        ):
+            spin.valueChanged.connect(self._on_transform_live_changed)
+            spin.editingFinished.connect(self._on_transform_editing_finished)
+
+        # ---- 3) Collapsible Spawnflags Card (auto-collapses checkboxes when 0 active)
         self.spawnflags_box = QFrame(self)
-        self.spawnflags_box.setFrameShape(QFrame.Shape.NoFrame)
+        self.spawnflags_box.setObjectName("collapsibleAdvancedHeader")
+        self.spawnflags_box.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         sf_layout = QVBoxLayout(self.spawnflags_box)
-        sf_layout.setContentsMargins(0, 2, 0, 2)
-        sf_layout.setSpacing(3)
+        sf_layout.setContentsMargins(8, 4, 6, 5)
+        sf_layout.setSpacing(4)
         sf_hdr = QHBoxLayout()
         sf_hdr.setContentsMargins(0, 0, 0, 0)
         sf_hdr.setSpacing(6)
+        self.spawnflags_toggle_btn = QPushButton(self.spawnflags_box)
+        self.spawnflags_toggle_btn.setObjectName("collapsibleAdvancedToggle")
+        self.spawnflags_toggle_btn.setFlat(True)
+        self.spawnflags_toggle_btn.setCheckable(True)
+        self.spawnflags_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.spawnflags_toggle_btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.spawnflags_toggle_btn.toggled.connect(self._on_spawnflags_toggled)
+
         self.spawnflags_label = QLabel("Spawnflags (0)", self.spawnflags_box)
-        self.spawnflags_label.setObjectName("hintLabel")
+        self.spawnflags_label.setObjectName("drawerStatusBadge")
         self.spawnflags_reset_btn = QPushButton("↺", self.spawnflags_box)
-        self.spawnflags_reset_btn.setFixedWidth(26)
+        self.spawnflags_reset_btn.setObjectName("subtleButton")
+        self.spawnflags_reset_btn.setFixedSize(24, 22)
         self.spawnflags_reset_btn.setToolTip("Reset spawnflags back to base VMF value")
         self.spawnflags_reset_btn.clicked.connect(self._emit_reset_spawnflags)
-        sf_hdr.addWidget(self.spawnflags_label, 1)
-        sf_hdr.addWidget(self.spawnflags_reset_btn)
+        sf_hdr.addWidget(self.spawnflags_toggle_btn, 1)
+        sf_hdr.addWidget(self.spawnflags_label, 0)
+        sf_hdr.addWidget(self.spawnflags_reset_btn, 0)
         sf_layout.addLayout(sf_hdr)
-        self._sf_checks_layout = QVBoxLayout()
-        self._sf_checks_layout.setContentsMargins(4, 0, 0, 0)
-        self._sf_checks_layout.setSpacing(2)
-        sf_layout.addLayout(self._sf_checks_layout)
+
+        self._sf_checks_host = QWidget(self.spawnflags_box)
+        self._sf_checks_layout = QVBoxLayout(self._sf_checks_host)
+        self._sf_checks_layout.setContentsMargins(4, 2, 0, 2)
+        self._sf_checks_layout.setSpacing(3)
+        sf_layout.addWidget(self._sf_checks_host)
         self.spawnflags_box.setVisible(False)
         root.addWidget(self.spawnflags_box)
 
-        # Keyvalues header + FGD defaults toggle
+        # ---- 4) Smart-Prioritized Keyvalues Table & Non-Clipping Inline Editor
         kv_hdr = QHBoxLayout()
         kv_hdr.setContentsMargins(0, 2, 0, 0)
         kv_hdr.setSpacing(6)
-        kv_title = QLabel("Keyvalues", self)
-        kv_title.setObjectName("hintLabel")
-        self.show_fgd_defaults_cb = QCheckBox("Show FGD defaults", self)
+        kv_title = QLabel("PROPERTIES (KEYVALUES)", self)
+        kv_title.setObjectName("inspectorSectionTitle")
+        self.show_fgd_defaults_cb = QCheckBox("FGD defaults", self)
         self.show_fgd_defaults_cb.setChecked(False)
+        self.show_fgd_defaults_cb.setToolTip("Include unset FGD default properties in the table.")
         self.show_fgd_defaults_cb.toggled.connect(self._rebuild_kv_table)
         kv_hdr.addWidget(kv_title, 1)
-        kv_hdr.addWidget(self.show_fgd_defaults_cb)
+        kv_hdr.addWidget(self.show_fgd_defaults_cb, 0)
         root.addLayout(kv_hdr)
 
-        # Full KV Table (Key | Value | Status/Reset)
         self.kv_table = QTableWidget(0, 3, self)
-        self.kv_table.setHorizontalHeaderLabels(["Key", "Value", "State"])
+        self.kv_table.setHorizontalHeaderLabels(["Property", "Value", "State"])
         self.kv_table.verticalHeader().setVisible(False)
+        self.kv_table.verticalHeader().setDefaultSectionSize(26)
+        self.kv_table.setAlternatingRowColors(True)
+        self.kv_table.setShowGrid(False)
         self.kv_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.kv_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.kv_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.kv_table.setMinimumHeight(130)
-        self.kv_table.setMaximumHeight(210)
+        self.kv_table.setMinimumHeight(120)
+        self.kv_table.setMaximumHeight(164)
         hdr = self.kv_table.horizontalHeader()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.kv_table.setColumnWidth(0, 118)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.kv_table.setColumnWidth(0, 114)
+        self.kv_table.setColumnWidth(2, 68)
         self.kv_table.itemSelectionChanged.connect(self._on_kv_row_selected)
         root.addWidget(self.kv_table)
 
-        # Smart FGD KV editor row
         self.kv_hint_label = QLabel("", self)
         self.kv_hint_label.setObjectName("hintLabel")
         self.kv_hint_label.setWordWrap(True)
@@ -202,49 +381,90 @@ class VmfFgdKvEditor(QWidget):
         kv_edit_row.setSpacing(5)
         self.kv_key_combo = QComboBox(self)
         self.kv_key_combo.setEditable(True)
+        _configure_compact_combo(self.kv_key_combo)
         self.kv_key_combo.addItems(list(_COMMON_KV_KEYS))
         self.kv_key_combo.currentTextChanged.connect(self._on_kv_key_changed)
 
         self.kv_val_stack = QStackedWidget(self)
+        self.kv_val_stack.setMinimumWidth(0)
+        self.kv_val_stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         self.kv_val_edit = QLineEdit(self)
         self.kv_val_edit.setPlaceholderText("value")
-        self.kv_val_edit.returnPressed.connect(self._emit_kv)
+        self.kv_val_edit.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        self.kv_val_edit.editingFinished.connect(self._on_kv_val_editing_finished)
         self.kv_choices_combo = QComboBox(self)
         self.kv_choices_combo.setEditable(True)
+        _configure_compact_combo(self.kv_choices_combo)
+        self.kv_choices_combo.currentIndexChanged.connect(self._on_kv_choice_changed)
+        if self.kv_choices_combo.lineEdit() is not None:
+            self.kv_choices_combo.lineEdit().editingFinished.connect(self._on_kv_val_editing_finished)
         self.kv_val_stack.addWidget(self.kv_val_edit)      # index 0: free text / typed
         self.kv_val_stack.addWidget(self.kv_choices_combo)  # index 1: FGD choices
 
-        self.kv_apply_btn = QPushButton("Set KV", self)
-        self.kv_apply_btn.clicked.connect(self._emit_kv)
         self.kv_reset_btn = QPushButton("↺", self)
-        self.kv_reset_btn.setFixedWidth(28)
+        self.kv_reset_btn.setObjectName("subtleButton")
+        self.kv_reset_btn.setFixedSize(28, 26)
+        self.kv_reset_btn.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         self.kv_reset_btn.setToolTip("Reset selected keyvalue back to base VMF value (or remove added KV).")
         self.kv_reset_btn.clicked.connect(self._emit_reset_current_kv)
 
         kv_edit_row.addWidget(self.kv_key_combo, 1)
         kv_edit_row.addWidget(self.kv_val_stack, 1)
-        kv_edit_row.addWidget(self.kv_apply_btn)
-        kv_edit_row.addWidget(self.kv_reset_btn)
+        kv_edit_row.addWidget(self.kv_reset_btn, 0)
         root.addLayout(kv_edit_row)
 
         self._set_controls_enabled(False)
 
-    def _make_coord_spin(self) -> QDoubleSpinBox:
+    def _make_coord_spin(self, prefix: str, axis: str) -> QDoubleSpinBox:
         sp = QDoubleSpinBox(self)
+        sp.setObjectName("axisSpin")
+        sp.setProperty("axis", axis)
+        sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         sp.setRange(-32768.0, 32768.0)
         sp.setDecimals(1)
         sp.setSingleStep(16.0)
+        sp.setPrefix(prefix)
+        sp.setMinimumWidth(0)
+        sp.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         return sp
 
-    def _make_angle_spin(self) -> QDoubleSpinBox:
+    def _make_angle_spin(self, prefix: str, axis: str) -> QDoubleSpinBox:
         sp = QDoubleSpinBox(self)
+        sp.setObjectName("axisSpin")
+        sp.setProperty("axis", axis)
+        sp.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
         sp.setRange(-360.0, 360.0)
         sp.setDecimals(1)
         sp.setSingleStep(15.0)
+        sp.setPrefix(prefix)
         sp.setSuffix("°")
+        sp.setMinimumWidth(0)
+        sp.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         return sp
 
+    def _apply_layer_style(self, layer: str) -> None:
+        self.identity_card.setProperty("layer", layer)
+        self.identity_card.style().unpolish(self.identity_card)
+        self.identity_card.style().polish(self.identity_card)
+        self.entity_layer_pill.setProperty("layer", layer)
+        self.entity_layer_pill.style().unpolish(self.entity_layer_pill)
+        self.entity_layer_pill.style().polish(self.entity_layer_pill)
+
+    def _on_spawnflags_toggled(self, checked: bool) -> None:
+        self._sf_expanded = bool(checked)
+        self._sf_checks_host.setVisible(self._sf_expanded)
+        self._update_spawnflags_header_text()
+
+    def _update_spawnflags_header_text(self) -> None:
+        chevron = "▾" if self._sf_expanded else "▸"
+        self.spawnflags_toggle_btn.setText(f"{chevron}  Spawnflags")
+
     # ------------------------------------------------------------------ Public API
+
+    def set_model_actions_widget(self, widget: QWidget) -> None:
+        """Mount a contextual model-swap bar directly below the Transform actions."""
+        widget.setParent(self)
+        self._model_bar_host.addWidget(widget)
 
     def set_metadata_catalog(self, catalog: EntityMetadataCatalog | None) -> None:
         self._catalog = catalog if catalog is not None else default_entity_metadata_catalog()
@@ -264,12 +484,19 @@ class VmfFgdKvEditor(QWidget):
     ) -> None:
         self._obj = obj
         self._base_obj = base_obj
+        self._transform_dirty = False
         if obj is None:
             self._meta = None
             self._rows = ()
+            self._apply_layer_style("base")
+            self.entity_class_pill.setVisible(False)
+            self.entity_id_pill.setVisible(False)
+            self.entity_layer_pill.setVisible(False)
             if multi_count > 1:
-                self.sel_info_label.setText(f"<b>{multi_count} entities selected</b> — use Batch Edit below.")
+                self.entity_title_label.setText(f"{multi_count} entities selected")
+                self.sel_info_label.setText("Use Batch Edit controls for multi-selection actions.")
             else:
+                self.entity_title_label.setText("No selection")
                 self.sel_info_label.setText("Click a prop or entity in 2D/3D or the Outliner to inspect.")
             self.kv_table.setRowCount(0)
             self.spawnflags_box.setVisible(False)
@@ -278,13 +505,37 @@ class VmfFgdKvEditor(QWidget):
             return
 
         self._meta = self._catalog.describe(obj.classname)
-        hid_txt = f"Hammer #{obj.hammer_id}" if obj.hammer_id is not None else f"Overlay {obj.object_id}"
-        mdl_txt = f"<br>Model: <code>{obj.model}</code>" if obj.model else ""
-        multi_suffix = f" · <b>+{multi_count - 1} more selected</b>" if multi_count > 1 else ""
-        self.sel_info_label.setText(
-            f"<b>{obj.classname}</b> ({hid_txt} · layer: <b>{obj.origin_layer}</b>{multi_suffix}){mdl_txt}"
-        )
-        self.sel_info_label.setToolTip(self._meta.description if self._meta is not None else "")
+        title = _friendly_entity_title(obj)
+        if multi_count > 1:
+            title = f"{title} (+{multi_count - 1})"
+        self.entity_title_label.setText(title)
+        self.entity_title_label.setToolTip(self._meta.description if self._meta is not None else obj.classname)
+
+        layer = str(obj.origin_layer or "base")
+        self._apply_layer_style(layer)
+        self.entity_layer_pill.setText(_LAYER_BADGE_TEXT.get(layer, layer.upper()))
+        self.entity_layer_pill.setVisible(True)
+
+        self.entity_class_pill.setText(obj.classname)
+        self.entity_class_pill.setVisible(True)
+        hid_txt = f"#{obj.hammer_id}" if obj.hammer_id is not None else obj.object_id
+        self.entity_id_pill.setText(hid_txt)
+        self.entity_id_pill.setVisible(True)
+
+        if obj.model:
+            elided_mdl = QFontMetrics(self.sel_info_label.font()).elidedText(
+                str(obj.model), Qt.TextElideMode.ElideMiddle, 340
+            )
+            self.sel_info_label.setText(elided_mdl)
+            self.sel_info_label.setToolTip(str(obj.model))
+            self.sel_info_label.setVisible(True)
+        elif self._meta is not None and self._meta.description:
+            self.sel_info_label.setText(self._meta.description)
+            self.sel_info_label.setToolTip(self._meta.description)
+            self.sel_info_label.setVisible(True)
+        else:
+            self.sel_info_label.setText(f"{obj.classname} · {hid_txt}")
+            self.sel_info_label.setVisible(False)
 
         self._updating = True
         try:
@@ -317,14 +568,12 @@ class VmfFgdKvEditor(QWidget):
             self.spin_pitch,
             self.spin_yaw,
             self.spin_roll,
-            self.apply_tf_btn,
             self.snap_z_btn,
             self.dup_ent_btn,
             self.delete_ent_btn,
             self.kv_key_combo,
             self.kv_val_edit,
             self.kv_choices_combo,
-            self.kv_apply_btn,
             self.show_fgd_defaults_cb,
         ):
             w.setEnabled(enabled)
@@ -355,13 +604,10 @@ class VmfFgdKvEditor(QWidget):
         prev = self.kv_key_combo.currentText().strip()
         keys: list[str] = []
         seen: set[str] = set()
-        if self._meta is not None:
-            for spec in self._meta.keyvalues:
-                kl = spec.name.lower()
-                if kl in ("classname", "origin", "angles", "spawnflags", "id", "hammerid") or kl in seen:
-                    continue
-                keys.append(spec.name)
-                seen.add(kl)
+        for k in _COMMON_KV_KEYS:
+            if k.lower() not in seen:
+                keys.append(k)
+                seen.add(k.lower())
         if self._obj is not None:
             for k, _ in self._obj.kv:
                 ks = str(k)
@@ -370,10 +616,13 @@ class VmfFgdKvEditor(QWidget):
                     continue
                 keys.append(ks)
                 seen.add(kl)
-        for k in _COMMON_KV_KEYS:
-            if k.lower() not in seen:
-                keys.append(k)
-                seen.add(k.lower())
+        if self._meta is not None:
+            for spec in self._meta.keyvalues:
+                kl = spec.name.lower()
+                if kl in ("classname", "origin", "angles", "spawnflags", "id", "hammerid") or kl in seen:
+                    continue
+                keys.append(spec.name)
+                seen.add(kl)
 
         self.kv_key_combo.blockSignals(True)
         try:
@@ -389,7 +638,6 @@ class VmfFgdKvEditor(QWidget):
             self.kv_key_combo.blockSignals(False)
 
     def _rebuild_spawnflags(self) -> None:
-        # Clear previous checkboxes
         while self._sf_checks_layout.count():
             item = self._sf_checks_layout.takeAt(0)
             widget = item.widget()
@@ -419,20 +667,33 @@ class VmfFgdKvEditor(QWidget):
             self.spawnflags_box.setVisible(False)
             return
 
-        status_suffix = " · Override" if sf_overridden else ""
-        self.spawnflags_label.setText(f"Spawnflags ({cur_flags}){status_suffix}")
+        active_bits = sum(1 for sf in defs if cur_flags & sf.bit)
+        tone = "accent" if (active_bits > 0 or sf_overridden) else "neutral"
+        badge_txt = f"{active_bits} active" + (" · Ovr" if sf_overridden else "") if defs else f"mask {cur_flags}"
+        self.spawnflags_label.setText(badge_txt)
+        self.spawnflags_label.setProperty("tone", tone)
+        self.spawnflags_label.style().unpolish(self.spawnflags_label)
+        self.spawnflags_label.style().polish(self.spawnflags_label)
         self.spawnflags_reset_btn.setVisible(sf_overridden)
         self.spawnflags_reset_btn.setEnabled(sf_overridden and not self._obj.locked)
 
         editable = not self._obj.locked and self._obj.origin_layer != "procedural_zone"
         for sf in defs:
-            cb = QCheckBox(f"[{sf.bit}] {sf.label}", self.spawnflags_box)
+            cb = QCheckBox(f"[{sf.bit}] {sf.label}", self._sf_checks_host)
             cb.setChecked(bool(cur_flags & sf.bit))
             cb.setEnabled(editable)
             cb.toggled.connect(lambda checked, bit=sf.bit: self._on_spawnflag_toggled(bit, checked))
             self._sf_checks_layout.addWidget(cb)
             self._spawnflag_checks.append((sf.bit, cb))
 
+        # Auto-expand when flags are active/modified; stay sleekly collapsed on 0-flag props.
+        auto_open = bool(active_bits > 0 or sf_overridden)
+        self._sf_expanded = auto_open
+        was_t = self.spawnflags_toggle_btn.blockSignals(True)
+        self.spawnflags_toggle_btn.setChecked(auto_open)
+        self.spawnflags_toggle_btn.blockSignals(was_t)
+        self._sf_checks_host.setVisible(auto_open and bool(defs))
+        self._update_spawnflags_header_text()
         self.spawnflags_box.setVisible(True)
 
     def _rebuild_kv_table(self) -> None:
@@ -440,18 +701,21 @@ class VmfFgdKvEditor(QWidget):
             self._rows = ()
             self.kv_table.setRowCount(0)
             return
-        self._rows = build_entity_kv_rows(
+        raw_rows = build_entity_kv_rows(
             self._obj,
             base_obj=self._base_obj,
             meta=self._meta,
             include_fgd_unset=bool(self.show_fgd_defaults_cb.isChecked()),
         )
+        self._rows = _prioritize_kv_rows(raw_rows)
         editable = not self._obj.locked and self._obj.origin_layer != "procedural_zone"
         bold_font = QFont(self.font())
         bold_font.setBold(True)
 
         self.kv_table.blockSignals(True)
         try:
+            self.kv_table.clearContents()
+            self.kv_table.setRowCount(0)
             self.kv_table.setRowCount(len(self._rows))
             for idx, row in enumerate(self._rows):
                 key_item = QTableWidgetItem(row.key)
@@ -497,18 +761,21 @@ class VmfFgdKvEditor(QWidget):
                 self.kv_table.setItem(idx, 1, val_item)
 
                 if row.is_overridden and editable:
+                    self.kv_table.setItem(idx, 2, QTableWidgetItem(""))
                     reset_btn = QPushButton("Ovr ↺", self.kv_table)
+                    reset_btn.setObjectName("kvResetCellButton")
+                    reset_btn.setCursor(Qt.CursorShape.PointingHandCursor)
                     reset_btn.setToolTip(
                         f"Reset '{row.key}' to base VMF value ({row.base_value!r})"
                         if row.base_value is not None
                         else f"Remove overlay key '{row.key}'"
                     )
-                    reset_btn.setMaximumHeight(22)
                     reset_btn.clicked.connect(lambda _checked=False, k=row.key: self._emit_reset_key(k))
                     self.kv_table.setCellWidget(idx, 2, reset_btn)
                 else:
+                    self.kv_table.removeCellWidget(idx, 2)
                     state_item = QTableWidgetItem(row.status_label)
-                    state_item.setForeground(brush)
+                    state_item.setForeground(QBrush(_COLOR_DEFAULT_FG if row.status_label == "Base" else fg))
                     state_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     self.kv_table.setItem(idx, 2, state_item)
         finally:
@@ -553,31 +820,40 @@ class VmfFgdKvEditor(QWidget):
         spec: EntityKvSpec | None = self._meta.kv_by_name(key) if (self._meta is not None and key) else None
         val = self._current_kv_value_for(key)
 
-        if spec is not None and (spec.choices or spec.value_type == "boolean"):
-            choices = spec.choices or ()
-            self.kv_choices_combo.blockSignals(True)
-            try:
-                self.kv_choices_combo.clear()
-                matched_idx = -1
-                for i, ch in enumerate(choices):
-                    self.kv_choices_combo.addItem(ch.display_text, ch.value)
-                    if ch.value == val:
-                        matched_idx = i
-                if matched_idx >= 0:
-                    self.kv_choices_combo.setCurrentIndex(matched_idx)
-                else:
-                    self.kv_choices_combo.setEditText(val)
-            finally:
-                self.kv_choices_combo.blockSignals(False)
-            self.kv_val_stack.setCurrentIndex(1)
-        else:
-            self.kv_val_edit.setText(val)
-            if spec is not None:
-                ph = f"{spec.value_type}" + (f" · default: {spec.default}" if spec.default else "")
-                self.kv_val_edit.setPlaceholderText(ph)
+        was_updating = self._updating
+        self._updating = True
+        try:
+            if spec is not None and (spec.choices or spec.value_type == "boolean"):
+                choices = spec.choices or ()
+                self.kv_choices_combo.blockSignals(True)
+                try:
+                    self.kv_choices_combo.clear()
+                    matched_idx = -1
+                    for i, ch in enumerate(choices):
+                        self.kv_choices_combo.addItem(ch.display_text, ch.value)
+                        if ch.value == val:
+                            matched_idx = i
+                    if matched_idx >= 0:
+                        self.kv_choices_combo.setCurrentIndex(matched_idx)
+                    else:
+                        self.kv_choices_combo.setEditText(val)
+                finally:
+                    self.kv_choices_combo.blockSignals(False)
+                self.kv_val_stack.setCurrentIndex(1)
             else:
-                self.kv_val_edit.setPlaceholderText("value")
-            self.kv_val_stack.setCurrentIndex(0)
+                self.kv_val_edit.blockSignals(True)
+                try:
+                    self.kv_val_edit.setText(val)
+                finally:
+                    self.kv_val_edit.blockSignals(False)
+                if spec is not None:
+                    ph = f"{spec.value_type}" + (f" · default: {spec.default}" if spec.default else "")
+                    self.kv_val_edit.setPlaceholderText(ph)
+                else:
+                    self.kv_val_edit.setPlaceholderText("value")
+                self.kv_val_stack.setCurrentIndex(0)
+        finally:
+            self._updating = was_updating
 
         if spec is not None and (spec.display_name or spec.description):
             parts = [f"<b>{spec.label}</b> (<code>{spec.value_type}</code>)"]
@@ -606,23 +882,57 @@ class VmfFgdKvEditor(QWidget):
             return cur_text
         return self.kv_val_edit.text().strip()
 
-    # ------------------------------------------------------------------ Emitters
+    # ------------------------------------------------------------------ Live & Coalesced Emitters
 
-    def _emit_transform(self, *, ground_snap: bool) -> None:
+    def _on_transform_live_changed(self, _value: float) -> None:
+        if self._updating or self._obj is None:
+            return
+        self._transform_dirty = True
+        self._emit_transform(ground_snap=False, record_history=False)
+
+    def _on_transform_editing_finished(self) -> None:
+        if self._updating or self._obj is None or not self._transform_dirty:
+            return
+        self._transform_dirty = False
+        self._emit_transform(ground_snap=False, record_history=True)
+
+    def _emit_transform(self, *, ground_snap: bool, record_history: bool) -> None:
         if self._obj is None:
             return
         origin = (float(self.spin_x.value()), float(self.spin_y.value()), float(self.spin_z.value()))
         angles = (float(self.spin_pitch.value()), float(self.spin_yaw.value()), float(self.spin_roll.value()))
-        self.transform_applied.emit(self._obj.object_id, origin, angles, ground_snap)
+        if record_history:
+            self._transform_dirty = False
+        self.transform_changed.emit(self._obj.object_id, origin, angles, ground_snap, record_history)
 
-    def _emit_kv(self) -> None:
+    def _has_explicit_kv(self, key: str) -> bool:
+        if self._obj is None or not key:
+            return False
+        kl = key.lower()
+        return any(str(k).lower() == kl for k, _ in self._obj.kv) or (kl == "model" and bool(self._obj.model))
+
+    def _on_kv_choice_changed(self, _index: int) -> None:
+        if self._updating or self._obj is None or self.kv_val_stack.currentIndex() != 1:
+            return
+        self._emit_kv(record_history=True)
+
+    def _on_kv_val_editing_finished(self) -> None:
+        if self._updating or self._obj is None:
+            return
+        self._emit_kv(record_history=True)
+
+    def _emit_kv(self, *, record_history: bool = True) -> None:
         if self._obj is None:
             return
         key = self.kv_key_combo.currentText().strip()
         if not key:
             return
         val = self.active_kv_value_text()
-        self.kv_applied.emit(self._obj.object_id, {key: val})
+        if self._has_explicit_kv(key) and val == self._current_kv_value_for(key):
+            return
+        if not self._has_explicit_kv(key) and not val and val == self._current_kv_value_for(key):
+            return
+        self.kv_changed.emit(self._obj.object_id, {key: val}, record_history)
 
     def _emit_reset_key(self, key: str) -> None:
         if self._obj is not None and key:
@@ -643,7 +953,7 @@ class VmfFgdKvEditor(QWidget):
         cur_flags = parse_spawnflags_int(dict(self._obj.kv))
         nxt_flags = toggle_spawnflag_bit(cur_flags, bit, checked)
         if nxt_flags != cur_flags or not any(str(k).lower() == "spawnflags" for k, _ in self._obj.kv):
-            self.kv_applied.emit(self._obj.object_id, {"spawnflags": str(nxt_flags)})
+            self.kv_changed.emit(self._obj.object_id, {"spawnflags": str(nxt_flags)}, True)
 
     def _emit_duplicate(self) -> None:
         if self._obj is not None:

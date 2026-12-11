@@ -411,7 +411,7 @@ def build_obb_wireframe_mesh(
                 (-hl, -hw, h), (hl, -hw, h), (hl, hw, h), (-hl, hw, h),
             )
         ]
-        thick = max(5.0, float(line_thickness_hu))
+        thick = max(2.0, float(line_thickness_hu))
         for i0, i1 in edges:
             _append_beam_segment(chunks, corners[i0], corners[i1], thick, rgb)
         show_arrow = include_yaw_arrow and (item.show_yaw_arrow if isinstance(item, GhostInstance3D) else True)
@@ -713,15 +713,20 @@ class GhostGizmoController3D:
                     )
                     self._active_ghosts = ghosts
                     return build_obb_wireframe_mesh(ghosts, line_thickness_hu=9.0)
-                return build_obb_wireframe_mesh((box,), line_thickness_hu=8.5)
+                return build_obb_wireframe_mesh(
+                    (box,), line_thickness_hu=3.8, include_yaw_arrow=False, override_rgb=(0.38, 0.66, 0.95)
+                )
         sel_props = viewport._selected_props_3d()
         if sel_props:
+            # Single selected prop uses the sleek 3D Transform Gizmo directly (no clunky floor donut/stick).
+            if len(sel_props) == 1:
+                return None
             rings = []
             for psel in sel_props:
                 try:
                     sel_prop = viewport.controller.prop(psel.object_id)
-                    r = max(180.0, viewport._PROP_RADIUS.get(sel_prop.kind_id, 140.0) * 1.2)
-                    rings.append((sel_prop.x, sel_prop.y, r, (0.42, 0.94, 0.86), sel_prop.yaw_degrees))
+                    r = max(120.0, viewport._PROP_RADIUS.get(sel_prop.kind_id, 110.0) * 1.05)
+                    rings.append((sel_prop.x, sel_prop.y, r, (0.38, 0.66, 0.95)))
                 except StopIteration:
                     continue
             if rings:

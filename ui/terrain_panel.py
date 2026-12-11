@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 import numpy as np
-from PySide6.QtCore import QRect, QSize, Qt, Signal
+from PySide6.QtCore import QRect, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import (
     QComboBox,
@@ -30,21 +30,27 @@ from PySide6.QtWidgets import (
 
 from core import (
     ACTIVE_LANDSCAPE_STYLES,
+    BUILTIN_TEXTURE_PRESETS,
     BorderStyle,
+    CompoundCommand,
     EXPORT_Z_OFFSET_RANGE_HU,
     LAYOUT_SHAPED_STYLES,
     LEGACY_TERRAIN_STYLES,
     MinimapResult,
     ProjectState,
     SetBorderStyle,
+    SetTerrainSettings,
+    SetTextures,
     TerrainAnalysisResult,
     TerrainAnalysisSettings,
     TerrainResult,
     TerrainSettings,
     TerrainStyle,
     TerrainVariation,
+    TextureSettings,
     WalkabilityMode,
     WallShape,
+    archetype_default_texture_preset,
     ensure_valid,
     landscape_profile,
 )
@@ -59,6 +65,8 @@ from source.compiler import (
 )
 
 from .branding import ui_icon
+from .collapsible_drawer import CollapsibleAdvancedSection
+from .inspector_filter_bar import InspectorFilterBar, apply_inspector_filter
 from .inspector_ui import ProgressButton, inspector_field_label, inspector_section
 from .minimap_dock import (
     MINIMAP_VIEWS,
@@ -283,6 +291,7 @@ class TerrainSettingsPanel(QFrame):
 
     binding_error = Signal(str)
     vegetation_changed = Signal()
+    terrain_edited = Signal()
 
     def __init__(
         self,
@@ -290,11 +299,13 @@ class TerrainSettingsPanel(QFrame):
         parent: QWidget | None = None,
         *,
         game_dir_provider=None,
+        hide_simple_duplicates: bool = False,
     ):
         super().__init__(parent)
         self.setFrameShape(QFrame.Shape.NoFrame)
         self.controller = controller
         self._game_dir_provider = game_dir_provider
+        self._hide_simple_duplicates = bool(hide_simple_duplicates)
         self._resource_pad_stored: float | None = 512.0
         self._resource_pad_displayed: float = 512.0
         self.style_combo = QComboBox(self)
@@ -454,7 +465,7 @@ class TerrainSettingsPanel(QFrame):
             return frame, form, outer
 
         def row(form: QFormLayout, text: str, widget: QWidget) -> QLabel:
-            label = inspector_field_label(self, text, min_width=150)
+            label = inspector_field_label(self, text, min_width=116)
             label.setToolTip(widget.toolTip())
             form.addRow(label, widget)
             return label
@@ -464,9 +475,11 @@ class TerrainSettingsPanel(QFrame):
                 row(form, field_labels[name], self.landscape_spins[name])
                 self._landscape_rows.append((name, form, self.landscape_spins[name]))
 
-        _frame, vegetation, _veg_outer = section("VEGETATION & PROPS")
+        self._vegetation_section, vegetation, _veg_outer = section("VEGETATION & PROPS")
         landscape_rows(vegetation, VEGETATION_FIELDS)
         row(vegetation, "Prop models", self.prop_categories_button)
+        if self._hide_simple_duplicates:
+            self._vegetation_section.setVisible(False)
 
         _frame, form, _outer = section("MAP & HEIGHT")
         self._map_form = form
@@ -488,6 +501,7 @@ class TerrainSettingsPanel(QFrame):
         self._heightmap_wrap = heightmap_wrap
 
         _frame, form, _outer = section("ROUTES & PADS")
+        self._routes_form = form
         row(form, "Main route width (HU)", self.route_width_spin)
         row(form, "Side route width (HU)", self.side_route_width_spin)
         row(form, "Default variation", self._default_variation_wrap)
@@ -497,9 +511,16 @@ class TerrainSettingsPanel(QFrame):
         landscape_rows(form, _ROUTE_FIELDS)
 
         self.ground_group, form, _outer = section("GROUND")
+        self._ground_form = form
         landscape_rows(form, _GROUND_FIELDS)
         self.wall_group, form, _outer = section("WALLS & MAP EDGE")
         landscape_rows(form, _WALL_FIELDS)
+
+        if self._hide_simple_duplicates:
+            self._map_form.setRowVisible(self.terrain_height_spin, False)
+            self._map_form.setRowVisible(self.border_style_combo, False)
+            self._routes_form.setRowVisible(self._default_variation_wrap, False)
+            self._routes_form.setRowVisible(self.resource_pad_spin, False)
 
         _frame, form, _outer = section("CHECKS & MINIMAP EXPORT")
         form.addRow(self.walkability_checkbox)
@@ -517,6 +538,9 @@ class TerrainSettingsPanel(QFrame):
         form.addRow(self.auto_cubemaps_check)
 
         self._connect_controls()
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API name
+        return QSize(0, max(0, super().minimumSizeHint().height()))
 
     def _connect_controls(self) -> None:
         self.style_combo.currentIndexChanged.connect(self._commit_terrain_settings)
@@ -836,11 +860,16 @@ class TerrainSettingsPanel(QFrame):
             current = self.controller.draft_state
             if target.seed != current.seed:
                 self.controller.set_seed(target.seed)
+                terrain_mutated = True
+            else:
+                terrain_mutated = False
             current = self.controller.draft_state
             if (target.map_width_hu, target.map_height_hu) != (current.map_width_hu, current.map_height_hu):
                 self.controller.set_map_dimensions(target.map_width_hu, target.map_height_hu)
+                terrain_mutated = True
             current = self.controller.draft_state
             if target.terrain_settings != current.terrain_settings:
+                terrain_mutated = True
                 changed = {
                     name for name in VEGETATION_FIELDS
                     if getattr(target.terrain_settings, name) != getattr(current.terrain_settings, name)
@@ -848,7 +877,38 @@ class TerrainSettingsPanel(QFrame):
                 only_vegetation = target.terrain_settings == replace(
                     current.terrain_settings, **{name: getattr(target.terrain_settings, name) for name in changed}
                 )
-                self.controller.set_terrain_settings(target.terrain_settings)
+                style_changed = target.terrain_settings.style != current.terrain_settings.style
+                synced_tex = None
+                apply_tex_sync = False
+                if style_changed:
+                    builtin_keys = {p.key for p in BUILTIN_TEXTURE_PRESETS}
+                    cur_tex = current.textures
+                    is_auto_or_builtin = (
+                        cur_tex is None
+                        or not cur_tex.has_surface_overrides()
+                        or (cur_tex.preset_key is not None and cur_tex.preset_key in builtin_keys)
+                    )
+                    if is_auto_or_builtin:
+                        preset = archetype_default_texture_preset(target.terrain_settings.style)
+                        if preset is not None and (cur_tex is not None or target.terrain_settings.style is not TerrainStyle.CANYON):
+                            synced_tex = (
+                                None
+                                if target.terrain_settings.style is TerrainStyle.CANYON and cur_tex is None
+                                else TextureSettings(
+                                    slots=preset.slots,
+                                    look=preset.look,
+                                    atmosphere=preset.atmosphere,
+                                    preset_key=preset.key,
+                                    paint_strokes=cur_tex.paint_strokes if cur_tex is not None else (),
+                                )
+                            )
+                            apply_tex_sync = synced_tex != cur_tex
+                if apply_tex_sync:
+                    self.controller.execute(
+                        CompoundCommand((SetTerrainSettings(target.terrain_settings), SetTextures(synced_tex)))
+                    )
+                else:
+                    self.controller.set_terrain_settings(target.terrain_settings)
                 if only_vegetation:
                     self.vegetation_changed.emit()
             current = self.controller.draft_state
@@ -885,6 +945,8 @@ class TerrainSettingsPanel(QFrame):
             if target.auto_cubemaps_enabled != current.auto_cubemaps_enabled:
                 self.controller.set_auto_cubemaps(target.auto_cubemaps_enabled)
             self._update_heightmap_controls(target.terrain_settings.style)
+            if terrain_mutated:
+                self.terrain_edited.emit()
             return True
         except (AttributeError, TypeError, ValueError) as error:
             self._restore_controls_after_error(self.controller.draft_state)
@@ -927,8 +989,13 @@ class TerrainSettingsPanel(QFrame):
         for name, form, spin in self._landscape_rows:
             parent = _DEPENDENT_FIELDS.get(name)
             spin.setEnabled(shaped)
+            hide_dup = self._hide_simple_duplicates and name in (*VEGETATION_FIELDS, "floor_detail_hu")
             form.setRowVisible(
-                spin, shaped and name not in unused and (parent is None or self.landscape_spins[parent].value() > 0.0)
+                spin,
+                (not hide_dup)
+                and shaped
+                and name not in unused
+                and (parent is None or self.landscape_spins[parent].value() > 0.0),
             )
         self.ground_group.setVisible(shaped)
         self.wall_group.setVisible(shaped)
@@ -1158,6 +1225,7 @@ class TerrainWorkflowPanel(QFrame):
     launch_options_requested = Signal()
     build_cubemaps_requested = Signal()
     compile_profile_changed = Signal(str)
+    terrain_settings_edited = Signal()
     # Grid vertex (x, y) clicked on the visible walkability overlay (D-103).
     walkability_zone_clicked = Signal(int, int)
 
@@ -1168,10 +1236,22 @@ class TerrainWorkflowPanel(QFrame):
         *,
         minimap_panel: MinimapPanel | None = None,
         game_dir_provider=None,
+        settings: QSettings | None = None,
+        embed_preview: bool = False,
+        embed_build_controls: bool = True,
     ):
         super().__init__(parent)
         self.controller = controller
-        self.settings_panel = TerrainSettingsPanel(controller, self, game_dir_provider=game_dir_provider)
+        self._embed_preview = bool(embed_preview)
+        self._embed_build_controls = bool(embed_build_controls)
+        self._auto_update_enabled = True
+        self._filter_baseline: dict[int, bool] = {}
+        self.settings_panel = TerrainSettingsPanel(
+            controller,
+            self,
+            game_dir_provider=game_dir_provider,
+            hide_simple_duplicates=True,
+        )
         self.preview_widget = TerrainPreviewWidget(self)
         # Display-only toggle: which overlay the preview draws and accepts clicks on.
         self.walkability_overlay_checkbox = QCheckBox("Show walkability zones", self)
@@ -1195,9 +1275,10 @@ class TerrainWorkflowPanel(QFrame):
         self.generate_button.setObjectName("primaryButton")
         self.export_minimap_button = QPushButton("Export Minimap…", self)
         self.export_vmf_button = QPushButton("Export Terrain VMF…", self)
-        self.export_starter_vmf_button = QPushButton("Export Empires Starter VMF…", self)
+        self.export_starter_vmf_button = QPushButton("Export map for Empires…", self)
         self.compile_button = ProgressButton("Compile Terrain VMF…", self)
-        self.compile_starter_button = ProgressButton("Compile Starter Candidate", self)
+        self.compile_starter_button = ProgressButton("Compile && light map…", self)
+        self.compile_starter_button.setObjectName("primaryButton")
         self.cancel_compile_button = QPushButton("Cancel Compile", self)
         self.cancel_compile_button.setObjectName("dangerButton")
         self.cancel_compile_button.setToolTip("Stop the running VBSP / VVIS / VRAD compile process.")
@@ -1231,6 +1312,7 @@ class TerrainWorkflowPanel(QFrame):
         self.build_cubemaps_button.setEnabled(False)
         self.status_label = QLabel("No terrain generated", self)
         self.status_label.setObjectName("hintLabel")
+        self.status_label.setWordWrap(True)
         self.compiler_execution_label = QLabel(
             "Compiler execution: Auto — select a VBSP executable to resolve the launch method.", self
         )
@@ -1263,106 +1345,187 @@ class TerrainWorkflowPanel(QFrame):
 
         self.preview_group = preview_group
         self.preview_widget.setMinimumHeight(190)
-        previews = QVBoxLayout()
-        previews.setContentsMargins(0, 0, 0, 0)
-        previews.setSpacing(0)
-        previews.addWidget(preview_group, 1)
-        if self._minimap_embedded:
-            self.minimap_widget.setMinimumHeight(220)
-            previews.addWidget(self._minimap_panel, 1)
+        if not self._embed_preview:
+            self.preview_group.hide()
 
-        # Clean build & export footer bar with unmistakable primary CTA
-        footer = QFrame(self)
-        footer.setObjectName("inspectorFooter")
-        footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        footer_box = QVBoxLayout(footer)
-        footer_box.setContentsMargins(12, 8, 12, 8)
-        footer_box.setSpacing(5)
+        # Primary Map-tab generate CTA footer
+        gen_footer = QFrame(self)
+        gen_footer.setObjectName("inspectorFooter")
+        gen_footer.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        gen_box = QVBoxLayout(gen_footer)
+        gen_box.setContentsMargins(12, 8, 12, 8)
+        gen_box.setSpacing(5)
+        self.generate_button.setMinimumHeight(34)
+        gen_box.addWidget(self.generate_button)
+        gen_box.addWidget(self.status_label)
+        self.generate_footer = gen_footer
+
+        # Dedicated Build-tab controls widget (mounted into Tab 3 'Build' in Studio mode)
+        build_frame = QFrame(self)
+        build_frame.setFrameShape(QFrame.Shape.NoFrame)
+        build_frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        build_outer = QVBoxLayout(build_frame)
+        build_outer.setContentsMargins(0, 0, 0, 0)
+        build_outer.setSpacing(0)
+        build_sec, build_sec_layout = inspector_section(build_frame, "COMPILE & LAUNCH", divider=True)
         profile_row = QHBoxLayout()
         profile_row.setContentsMargins(0, 0, 0, 0)
         profile_row.setSpacing(6)
         profile_row.addWidget(self.compile_profile_label, 0)
         profile_row.addWidget(self.compile_profile_combo, 1)
-        actions = QGridLayout()
-        actions.setContentsMargins(0, 0, 0, 0)
-        actions.setHorizontalSpacing(6)
-        actions.setVerticalSpacing(6)
-        self.generate_button.setMinimumHeight(34)
-        actions.addWidget(self.generate_button, 0, 0, 1, 2)
-        actions.addWidget(self.export_starter_vmf_button, 1, 0)
-        actions.addWidget(self.compile_starter_button, 1, 1)
+        build_sec_layout.addLayout(profile_row)
+
+        primary_build_row = QHBoxLayout()
+        primary_build_row.setContentsMargins(0, 0, 0, 0)
+        primary_build_row.setSpacing(6)
+        self.compile_starter_button.setMinimumHeight(32)
+        self.export_starter_vmf_button.setMinimumHeight(32)
+        primary_build_row.addWidget(self.compile_starter_button, 1)
+        primary_build_row.addWidget(self.export_starter_vmf_button, 1)
+        build_sec_layout.addLayout(primary_build_row)
+
         launch_row = QHBoxLayout()
         launch_row.setContentsMargins(0, 0, 0, 0)
         launch_row.setSpacing(6)
+        self.launch_empires_button.setMinimumHeight(28)
+        self.launch_options_button.setMinimumHeight(28)
         launch_row.addWidget(self.launch_empires_button, 1)
         launch_row.addWidget(self.launch_options_button, 0)
-        actions.addLayout(launch_row, 2, 0, 1, 2)
-        actions.addWidget(self.export_vmf_button, 3, 0)
-        actions.addWidget(self.compile_button, 3, 1)
-        actions.addWidget(self.export_minimap_button, 4, 0)
-        actions.addWidget(self.cancel_compile_button, 4, 1)
-        actions.addWidget(self.build_cubemaps_button, 5, 0, 1, 2)
-        footer_box.addLayout(profile_row)
-        footer_box.addLayout(actions)
-        footer_box.addWidget(self.status_label)
-        footer_box.addWidget(self.compiler_execution_label)
-        footer_box.addWidget(self.limitations_label)
+        build_sec_layout.addLayout(launch_row)
+        build_sec_layout.addWidget(self.cancel_compile_button)
+        build_outer.addWidget(build_sec)
 
-        # D-142: simple mode shows plain choices that drive the (hidden) expert controls.
+        self.advanced_export_drawer = CollapsibleAdvancedSection(
+            "Terrain-Only Export & Compiler Details",
+            build_frame,
+            settings=settings,
+            settings_key="studio/adv_terrain_export",
+        )
+        raw_exp_grid = QGridLayout()
+        raw_exp_grid.setContentsMargins(0, 0, 0, 0)
+        raw_exp_grid.setHorizontalSpacing(6)
+        raw_exp_grid.setVerticalSpacing(6)
+        raw_exp_grid.setColumnStretch(0, 1)
+        raw_exp_grid.setColumnStretch(1, 1)
+        for btn in (
+            self.export_vmf_button,
+            self.compile_button,
+            self.export_minimap_button,
+            self.build_cubemaps_button,
+        ):
+            btn.setMinimumHeight(28)
+            btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        raw_exp_grid.addWidget(self.export_vmf_button, 0, 0)
+        raw_exp_grid.addWidget(self.compile_button, 0, 1)
+        raw_exp_grid.addWidget(self.export_minimap_button, 1, 0)
+        raw_exp_grid.addWidget(self.build_cubemaps_button, 1, 1)
+        self.advanced_export_drawer.add_layout(raw_exp_grid)
+        self.advanced_export_drawer.add_widget(self.compiler_execution_label)
+        self.advanced_export_drawer.add_widget(self.limitations_label)
+        build_outer.addWidget(self.advanced_export_drawer)
+        self.build_controls_widget = build_frame
+
+        # Progressive-disclosure Simple controls + collapsible Advanced Shaping drawer
         from .simple_mode import SimpleTerrainPanel
 
         self.simple_panel = SimpleTerrainPanel(self.settings_panel, self)
         self.compare_variants_requested = self.simple_panel.compare_variants_requested
         self.random_variant_applied = self.simple_panel.variant_applied
-        self._expert_mode = True
+        self.simple_panel.terrain_edited.connect(self.terrain_settings_edited.emit)
+        self.settings_panel.terrain_edited.connect(self.terrain_settings_edited.emit)
+        self.filter_bar = InspectorFilterBar(self)
+        self.filter_bar.setVisible(False)
+        self.filter_bar.filter_changed.connect(self._on_filter_changed)
+        self.advanced_shaping_drawer = CollapsibleAdvancedSection(
+            "Advanced Shaping, Heightmap & Export",
+            self,
+            settings=settings,
+            settings_key="studio/adv_terrain_shaping",
+        )
+        self.advanced_shaping_drawer.add_widget(self.settings_panel)
+        self._expert_mode = False
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        layout.addWidget(self.filter_bar, 0)
         layout.addWidget(self.simple_panel, 0)
-        layout.addWidget(self.settings_panel, 0)
+        layout.addWidget(self.advanced_shaping_drawer, 0)
         self.vegetation_changed = self.settings_panel.vegetation_changed
-        layout.addLayout(previews, 1)
-        layout.addWidget(footer, 0)
+        if self._embed_preview:
+            layout.addWidget(preview_group, 1)
+        if self._minimap_embedded:
+            self.minimap_widget.setMinimumHeight(220)
+            layout.addWidget(self._minimap_panel, 1)
+        layout.addWidget(gen_footer, 0)
+        if self._embed_build_controls:
+            layout.addWidget(self.build_controls_widget, 0)
+        layout.addStretch(1)
         self._minimap_panel.update_hint(self.minimap_widget.view_mode)
         self.set_expert_mode(False)
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API name
+        return QSize(0, max(0, super().minimumSizeHint().height()))
 
     @property
     def expert_mode(self) -> bool:
         return self._expert_mode
 
+    @property
+    def auto_update_enabled(self) -> bool:
+        return self._auto_update_enabled
+
+    def set_auto_update_enabled(self, enabled: bool) -> None:
+        self._auto_update_enabled = bool(enabled)
+
+    def _on_filter_changed(self, query: str, modified_only: bool) -> None:
+        matches = apply_inspector_filter(
+            (self.simple_panel, self.settings_panel),
+            query,
+            modified_only=modified_only,
+            baseline_store=self._filter_baseline,
+        )
+        self.filter_bar.set_match_count(matches)
+
+    @property
+    def advanced_drawers(self) -> tuple[CollapsibleAdvancedSection, ...]:
+        return (
+            self.simple_panel.shape_details_drawer,
+            self.simple_panel.vegetation_details_drawer,
+            self.simple_panel.layout_section_drawer,
+            self.simple_panel.layout_advanced_drawer,
+            self.advanced_shaping_drawer,
+            self.advanced_export_drawer,
+        )
+
     def set_expert_mode(self, expert: bool) -> None:
-        """Simple mode: plain choices, one export path (Empires map).
+        """Progressive disclosure: expand or collapse all Advanced drawers without layout jumps."""
 
-        Expert mode keeps the landscape preset and the layout generator and replaces the shape and vegetation
-        sliders with every raw setting.
-        """
-
-        self._expert_mode = bool(expert)
-        self.simple_panel.set_expert_mode(expert)
-        self.settings_panel.setVisible(expert)
+        flag = bool(expert)
+        self._expert_mode = flag
+        self.filter_bar.setVisible(flag)
+        if not flag and self.filter_bar.is_filtering:
+            self.filter_bar.clear_filter()
+        self.simple_panel.set_expert_mode(flag)
+        self.settings_panel.setVisible(True)
+        self.advanced_shaping_drawer.set_expanded(flag, persist=False)
+        self.advanced_export_drawer.set_expanded(flag, persist=False)
         if self._minimap_embedded:
-            self.minimap_widget.setMinimumHeight(160 if expert else 220)
-        for widget in (
-            self.preview_group,
-            self.walkability_overlay_checkbox,
-            self.export_minimap_button,
-            self.export_vmf_button,
-            self.compile_button,
-            self.build_cubemaps_button,
-            self.compiler_execution_label,
-            self.limitations_label,
-        ):
-            widget.setVisible(expert)
-        if not expert and self.walkability_overlay_checkbox.isChecked():
+            self.minimap_widget.setMinimumHeight(160 if flag else 220)
+        if self._embed_preview:
+            self.preview_group.setVisible(flag)
+            self.walkability_overlay_checkbox.setVisible(flag)
+        else:
+            self.preview_group.setVisible(False)
+        if not flag and self.walkability_overlay_checkbox.isChecked():
             self.walkability_overlay_checkbox.setChecked(False)
-        self.export_starter_vmf_button.setText("Export Empires Starter VMF…" if expert else "Export map for Empires…")
-        self.compile_starter_button.setText("Compile Starter Candidate" if expert else "Compile && light map…")
+        self.export_starter_vmf_button.setText("Export Empires Starter VMF…" if flag else "Export map for Empires…")
+        self.compile_starter_button.setText("Compile Starter Candidate" if flag else "Compile && light map…")
         self.export_starter_vmf_button.setToolTip(
-            "" if expert else "Writes a complete Empires map (.vmf) with bases, resources, light and sky."
+            "" if flag else "Writes a complete Empires map (.vmf) with bases, resources, light and sky."
         )
         self.compile_starter_button.setToolTip(
-            "" if expert else "Runs VBSP, VVIS and VRAD on the exported map and creates the playable .bsp."
+            "" if flag else "Runs VBSP, VVIS and VRAD on the exported map and creates the playable .bsp."
         )
 
     def set_compile_resolution(self, resolution: VBSPLaunchResolution | None) -> None:
@@ -1432,6 +1595,12 @@ class TerrainWorkflowPanel(QFrame):
         elif self.generate_button.is_progress_active:
             self.generate_button.reset_progress()
         self.generate_button.setEnabled(not busy)
+        show_gen_footer = bool(
+            busy or terrain is None or (terrain_stale and not self._auto_update_enabled)
+        )
+        self.generate_footer.setVisible(show_gen_footer)
+        if self.filter_bar.is_filtering:
+            self._on_filter_changed(self.filter_bar.query, self.filter_bar.modified_only)
         self.export_minimap_button.setEnabled(not busy and not terrain_stale and terrain is not None)
         self.export_vmf_button.setEnabled(not busy and not terrain_stale and terrain is not None)
         self.export_starter_vmf_button.setEnabled(not busy and not terrain_stale and terrain is not None)

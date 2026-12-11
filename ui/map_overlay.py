@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QActionGroup, QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
-    QPushButton,
     QScrollArea,
     QSizePolicy,
     QToolButton,
@@ -34,7 +33,8 @@ from PySide6.QtWidgets import (
 from core import SymmetryFixOptions, SymmetryStrategy
 
 from .branding import ui_icon
-from .map_layers import MapOverlayFlags, SNAP_STEPS_HU, SymmetryMode
+from .map_layers import DEFAULT_SNAP_GRID_HU, MapOverlayFlags, SNAP_STEPS_HU, SnapMode, SymmetryMode
+from .prop_snap_controller_3d import SnapMenuButton
 from .tool_groups import TOOL_GROUPS
 from .tool_options_bar import MapToolOptionsBar, texture_paint_labels_for_style
 from .tool_rail import MapToolPalette
@@ -367,6 +367,18 @@ class MapViewSwitch(_FloatingFrame):
         self.buttons[VIEW_LAYOUT].setChecked(True)
         self.adjustSize()
 
+    def set_vmf_mode(self, enabled: bool) -> None:
+        """In VMF/BSP mode show crisp '2D | Topo | 3D' (hide Layout, relabel Terrain -> 2D)."""
+        is_vmf = bool(enabled)
+        self.buttons[VIEW_LAYOUT].setVisible(not is_vmf)
+        self.buttons[VIEW_TERRAIN].setText("2D" if is_vmf else "Terrain")
+        self.buttons[VIEW_TERRAIN].setToolTip(
+            "Top-down 2D view of the loaded VMF/BSP scene (2)."
+            if is_vmf
+            else "Generated terrain under the layout – exact exported heights (2)."
+        )
+        self.adjustSize()
+
     def set_view(self, view: str, terrain_available: bool) -> None:
         self.buttons[VIEW_TERRAIN].setEnabled(terrain_available)
         self.buttons[VIEW_TOPO].setEnabled(terrain_available)
@@ -511,6 +523,7 @@ class MapLayersBar(_FloatingFrame):
     symmetry_changed = Signal(object)
     fix_symmetry_requested = Signal(object)
     snap_changed = Signal(float)
+    snap_mode_changed = Signal(object)
 
     _SYMMETRY_ORDER = (
         (SymmetryMode.OFF, "Sym", "No automatic symmetry."),
@@ -525,7 +538,8 @@ class MapLayersBar(_FloatingFrame):
         self.setProperty("docked", docked)
         self._flags = MapOverlayFlags()
         self._symmetry = SymmetryMode.OFF
-        self._snap_hu = 0.0
+        self._snap_hu = DEFAULT_SNAP_GRID_HU
+        self._snap_mode = SnapMode.SMART
         self._vmf_mode = False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0 if docked else 4, 0 if docked else 3, 0 if docked else 4, 0 if docked else 3)
@@ -579,14 +593,11 @@ class MapLayersBar(_FloatingFrame):
         self.fix_symmetry_button.fix_requested.connect(self.fix_symmetry_requested.emit)
         layout.addWidget(self.fix_symmetry_button)
 
-        self.snap_button = QToolButton(self)
-        self.snap_button.setObjectName("mapLayerButton")
-        self.snap_button.setCheckable(True)
-        self.snap_button.setChecked(False)
-        self.snap_button.setText("Snap")
-        self.snap_button.setToolTip("Grid snap when placing or moving props, resources, bases & plots (Off / 64 / 128 / 256 / 512 HU).")
-        apply_header_control_height(self.snap_button)
-        self.snap_button.clicked.connect(self._cycle_snap)
+        self.snap_button = SnapMenuButton(self)
+        self.snap_button.set_snap_grid(self._snap_hu)
+        self.snap_button.set_snap_mode(self._snap_mode)
+        self.snap_button.grid_changed.connect(self._on_snap_grid_selected)
+        self.snap_button.snap_mode_changed.connect(self._on_snap_mode_selected)
         layout.addWidget(self.snap_button)
         self._update_overlays_button_label()
         self.adjustSize()
@@ -645,12 +656,24 @@ class MapLayersBar(_FloatingFrame):
         self.adjustSize()
 
     def set_snap_grid(self, grid_hu: float) -> None:
-        self._snap_hu = float(grid_hu)
-        self.snap_button.blockSignals(True)
-        self.snap_button.setText("Snap" if self._snap_hu <= 0.0 else f"Snap: {self._snap_hu:.0f}")
-        self.snap_button.setChecked(self._snap_hu > 0.0)
-        self.snap_button.blockSignals(False)
+        self._snap_hu = max(0.0, float(grid_hu))
+        self.snap_button.set_snap_grid(self._snap_hu)
         self.adjustSize()
+
+    def set_snap_mode(self, mode: SnapMode) -> None:
+        self._snap_mode = mode
+        self.snap_button.set_snap_mode(mode)
+        self.adjustSize()
+
+    def _on_snap_grid_selected(self, grid_hu: float) -> None:
+        self._snap_hu = max(0.0, float(grid_hu))
+        self.adjustSize()
+        self.snap_changed.emit(self._snap_hu)
+
+    def _on_snap_mode_selected(self, mode: SnapMode) -> None:
+        self._snap_mode = mode
+        self.adjustSize()
+        self.snap_mode_changed.emit(mode)
 
     def _emit_flags(self) -> None:
         self._flags = MapOverlayFlags(
@@ -673,105 +696,7 @@ class MapLayersBar(_FloatingFrame):
         self.symmetry_changed.emit(next_mode)
 
     def _cycle_snap(self) -> None:
-        idx = next((i for i, v in enumerate(SNAP_STEPS_HU) if abs(v - self._snap_hu) < 0.5), 0)
-        nxt = SNAP_STEPS_HU[(idx + 1) % len(SNAP_STEPS_HU)]
-        self.set_snap_grid(nxt)
-        self.snap_changed.emit(nxt)
-
-
-class ActiveToolBanner(QFrame):
-    """Quiet bottom-of-viewport context bar showing the active tool and live control hints."""
-
-    exit_tool_requested = Signal()
-    guide_requested = Signal()
-
-    def __init__(self, parent: QWidget | None = None):
-        super().__init__(parent)
-        self.setObjectName("activeToolBanner")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        self.setFixedHeight(30)
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(10, 3, 10, 3)
-        layout.setSpacing(8)
-
-        self.icon_label = QLabel(self)
-        self.icon_label.setFixedSize(16, 16)
-        layout.addWidget(self.icon_label)
-
-        self.tool_badge = QLabel("Select (V)", self)
-        self.tool_badge.setObjectName("activeToolBadge")
-        self.tool_badge.setProperty("selectMode", True)
-        layout.addWidget(self.tool_badge)
-
-        self.action_label = QLabel("", self)
-        self.action_label.setObjectName("activeToolAction")
-        self.action_label.setTextFormat(Qt.TextFormat.RichText)
-        self.action_label.setMinimumWidth(0)
-        self.action_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        layout.addWidget(self.action_label, 1)
-
-        self.feedback_label = QLabel("", self)
-        self.feedback_label.setObjectName("activeToolFeedback")
-        self.feedback_label.setVisible(False)
-        layout.addWidget(self.feedback_label)
-
-        self.done_button = QPushButton("Done (Esc)", self)
-        self.done_button.setObjectName("exitToolButton")
-        self.done_button.setToolTip("Finish or cancel the current tool and return to Select (Esc).")
-        self.done_button.setVisible(False)
-        self.done_button.clicked.connect(self.exit_tool_requested)
-        layout.addWidget(self.done_button)
-
-        self.guide_button = QPushButton(" Guide", self)
-        self.guide_button.setIcon(ui_icon("guide", 13))
-        self.guide_button.setIconSize(QSize(13, 13))
-        self.guide_button.setObjectName("helpGuideButton")
-        self.guide_button.setToolTip("Open quick guide for tools, mouse & 3D camera controls (F1).")
-        self.guide_button.clicked.connect(self.guide_requested)
-        layout.addWidget(self.guide_button)
-
-        self._feedback_timer = QTimer(self)
-        self._feedback_timer.setSingleShot(True)
-        self._feedback_timer.setInterval(4500)
-        self._feedback_timer.timeout.connect(self.clear_feedback)
-
-    def set_context(
-        self,
-        tool: EditorTool,
-        action_html: str,
-        *,
-        is_3d: bool = False,
-        gesture_active: bool = False,
-    ) -> None:
-        """Update the active tool pill and live instructions."""
-
-        title, key, _how = TOOL_INFO[tool]
-        prefix = "3D " if is_3d else ""
-        self.icon_label.setPixmap(tool_icon(tool, 16).pixmap(16, 16))
-        self.tool_badge.setText(f"{prefix}{title} ({key})")
-        is_select = tool is EditorTool.SELECT and not gesture_active
-        self.tool_badge.setProperty("selectMode", is_select)
-        self.tool_badge.style().unpolish(self.tool_badge)
-        self.tool_badge.style().polish(self.tool_badge)
-        self.action_label.setText(action_html)
-        self.done_button.setVisible(not is_select)
-        self.done_button.setText("Cancel (Esc)" if gesture_active else "Back to Select (Esc)")
-
-    def show_feedback(self, message: str) -> None:
-        """Show a transient confirmation badge without overwriting the active tool instructions."""
-
-        clean = message.strip()
-        if not clean:
-            self.clear_feedback()
-            return
-        self.feedback_label.setText(clean)
-        self.feedback_label.setVisible(True)
-        self._feedback_timer.start()
-
-    def clear_feedback(self) -> None:
-        self._feedback_timer.stop()
-        self.feedback_label.clear()
-        self.feedback_label.setVisible(False)
+        self.snap_button.cycle_grid()
 
 
 class ControlsGuideDialog(QDialog):
@@ -941,7 +866,6 @@ def draw_map_badge(painter: QPainter, rect: QRectF, text: str) -> None:
 
 
 __all__ = [
-    "ActiveToolBanner",
     "ControlsGuideDialog",
     "MapCursorHud",
     "MapHint",

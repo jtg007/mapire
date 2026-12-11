@@ -429,8 +429,8 @@ def build_gameplay_markers_mesh(
     chunks: list[np.ndarray] = []
     # Bases + optional fallback scale boxes + beacon spire + concentric double pad rings
     for faction_key, base, rgb, accent in (
-        ("BE", state.be_base, (0.26, 0.56, 0.96), (0.46, 0.74, 1.0)),
-        ("NF", state.nf_base, (0.94, 0.32, 0.30), (1.0, 0.52, 0.45)),
+        ("BE", state.be_base, (0.30, 0.58, 0.90), (0.46, 0.72, 0.96)),
+        ("NF", state.nf_base, (0.86, 0.34, 0.34), (0.94, 0.52, 0.48)),
     ):
         if base is None:
             continue
@@ -443,12 +443,12 @@ def build_gameplay_markers_mesh(
             _append_box(chunks, base.x + sign * 420.0, base.y - 460.0, _sample_z_scalar(field, base.x + sign * 420.0, base.y - 460.0), 540.0, 360.0, 240.0, accent)
         # Tall beacon spire above CV roof so base positions read clearly from overview altitude
         spire_base_z = z + (240.0 if not include_scale_boxes else 140.0)
-        _append_cone(chunks, base.x, base.y, spire_base_z, 52.0, 620.0, 4, rgb)
+        _append_cone(chunks, base.x, base.y, spire_base_z, 40.0, 520.0, 4, rgb)
         radii = pad_ring_radii_for_state(state, "BASE", faction_key)
         if radii is not None:
             append_pad_double_rings(
                 chunks, field, base.x, base.y, radii.flat_radius_hu, radii.smoothing_radius_hu,
-                rgb, solid_thickness=40.0, dashed_thickness=26.0, z_offset=12.0,
+                rgb, solid_thickness=16.0, dashed_thickness=10.0, z_offset=12.0,
             )
 
     if include_scale_boxes and starter_scale_boxes is not None and starter_scale_boxes.vertex_count > 0:
@@ -458,19 +458,19 @@ def build_gameplay_markers_mesh(
     for resource in state.resources:
         z = _sample_z_scalar(field, resource.x, resource.y)
         high_val = float(resource.value_multiplier) > 1.01
-        box_rgb = (0.86, 0.64, 0.16) if high_val else (0.28, 0.78, 0.50)
-        spire_rgb = (1.0, 0.84, 0.24) if high_val else (0.45, 0.95, 0.65)
-        ring_rgb = (0.96, 0.76, 0.22) if high_val else (0.38, 0.84, 0.60)
+        box_rgb = (0.82, 0.64, 0.22) if high_val else (0.30, 0.72, 0.50)
+        spire_rgb = (0.94, 0.78, 0.30) if high_val else (0.40, 0.82, 0.58)
+        ring_rgb = (0.88, 0.72, 0.28) if high_val else (0.34, 0.76, 0.54)
         if include_scale_boxes:
             _append_box(chunks, resource.x, resource.y, z, 220.0, 220.0, 140.0, box_rgb)
-            _append_cone(chunks, resource.x, resource.y, z + 140.0, 78.0 if high_val else 75.0, 420.0 if high_val else 340.0, 4, spire_rgb)
+            _append_cone(chunks, resource.x, resource.y, z + 140.0, 62.0 if high_val else 58.0, 380.0 if high_val else 300.0, 4, spire_rgb)
         else:
-            _append_cone(chunks, resource.x, resource.y, z + 160.0, 48.0 if high_val else 44.0, 290.0 if high_val else 220.0, 4, spire_rgb)
+            _append_cone(chunks, resource.x, resource.y, z + 160.0, 36.0 if high_val else 32.0, 240.0 if high_val else 190.0, 4, spire_rgb)
         radii = pad_ring_radii_for_state(state, "RESOURCE", resource.resource_id)
         if radii is not None:
             append_pad_double_rings(
                 chunks, field, resource.x, resource.y, radii.flat_radius_hu, radii.smoothing_radius_hu,
-                ring_rgb, solid_thickness=30.0, dashed_thickness=20.0, z_offset=12.0,
+                ring_rgb, solid_thickness=14.0, dashed_thickness=8.0, z_offset=12.0,
             )
 
     # Adjacent flat Barracks spots planned beside resource nodes
@@ -482,28 +482,28 @@ def build_gameplay_markers_mesh(
         smooth_r = harmonic_pad_smoothing_radius_hu(flat_r, reach_scale=r_scale, outward_scale=out_scale)
         append_pad_double_rings(
             chunks, field, pad_center.x, pad_center.y, flat_r, smooth_r,
-            (0.32, 0.72, 0.92), solid_thickness=28.0, dashed_thickness=18.0, z_offset=14.0,
+            (0.34, 0.66, 0.84), solid_thickness=12.0, dashed_thickness=8.0, z_offset=14.0,
         )
 
     # Build plots (concentric double rings)
     for plot in state.build_plots:
-        rgb = (0.30, 0.64, 1.0) if plot.faction is Faction.BE else (1.0, 0.40, 0.40) if plot.faction is Faction.NF else (0.36, 0.78, 0.96)
+        rgb = (0.32, 0.60, 0.92) if plot.faction is Faction.BE else (0.88, 0.38, 0.38) if plot.faction is Faction.NF else (0.36, 0.70, 0.88)
         radii = pad_ring_radii_for_state(state, "BUILD_PLOT", plot.plot_id)
         if radii is not None:
             append_pad_double_rings(
                 chunks, field, plot.x, plot.y, radii.flat_radius_hu, radii.smoothing_radius_hu,
-                rgb, solid_thickness=36.0, dashed_thickness=24.0, z_offset=16.0,
+                rgb, solid_thickness=15.0, dashed_thickness=9.0, z_offset=16.0,
             )
 
-    # Junctions (newly visible in 3D: compact purple beacon + concentric double basin rings)
-    junc_rgb = (0.72, 0.48, 0.92)
+    # Junctions (sleek muted lavender-slate beacon + architectural concentric rings)
+    junc_rgb = (0.62, 0.48, 0.80)
     for junction in state.junctions:
         append_junction_beacon(chunks, field, junction.x, junction.y, junc_rgb)
         radii = pad_ring_radii_for_state(state, "JUNCTION", junction.junction_id)
         if radii is not None:
             append_pad_double_rings(
                 chunks, field, junction.x, junction.y, radii.flat_radius_hu, radii.smoothing_radius_hu,
-                junc_rgb, solid_thickness=32.0, dashed_thickness=22.0, z_offset=15.0,
+                junc_rgb, solid_thickness=14.0, dashed_thickness=8.0, z_offset=15.0,
             )
 
     return _concat_colored(chunks)
@@ -516,8 +516,8 @@ def build_routes_mesh(state: ProjectState, field: HeightField) -> ColoredMesh:
     for route in state.routes:
         if len(route.points) < 2:
             continue
-        rgb = (0.95, 0.64, 0.28) if route.route_type is RouteType.MAIN else (0.85, 0.76, 0.36)
-        half_w = 56.0 if route.route_type is RouteType.MAIN else 36.0
+        rgb = (0.88, 0.62, 0.30) if route.route_type is RouteType.MAIN else (0.78, 0.70, 0.40)
+        half_w = 26.0 if route.route_type is RouteType.MAIN else 16.0
         # Densify along segments so ribbon hugs terrain smoothly
         dense: list[tuple[float, float]] = []
         for a, b in zip(route.points, route.points[1:]):
@@ -900,26 +900,23 @@ def build_brush_ring_mesh(
     for item in rings:
         cx, cy, radius, rgb = item[0], item[1], item[2], item[3]
         yaw_deg = item[4] if len(item) >= 5 else None
-        thickness = max(24.0, min(96.0, radius * 0.08))
-        _append_disc_ring(chunks, field, cx, cy, max(48.0, radius), thickness, 26.0 * inv_z, rgb, sides=40, min_z_hu=min_z_hu)
+        thickness = max(10.0, min(36.0, radius * 0.042))
+        _append_disc_ring(chunks, field, cx, cy, max(48.0, radius), thickness, 26.0 * inv_z, rgb, sides=56, min_z_hu=min_z_hu)
         z = _sample_z_scalar(field, cx, cy)
         if min_z_hu is not None:
             z = max(z, float(min_z_hu))
-        _append_cone(chunks, cx, cy, z + 10.0 * inv_z, max(24.0, thickness * 0.65), max(72.0, thickness * 1.8) * inv_z, 4, rgb)
+        _append_cone(chunks, cx, cy, z + 10.0 * inv_z, max(10.0, thickness * 0.45), max(32.0, thickness * 1.1) * inv_z, 4, rgb)
         if yaw_deg is not None:
-            # Ground-hugging facing arrow showing exact prop yaw rotation
             rad_y = math.radians(float(yaw_deg))
             dx, dy = math.cos(rad_y), math.sin(rad_y)
-            tip_dist = max(140.0, radius * 1.35)
+            tip_dist = max(100.0, radius * 1.20)
             tip_x, tip_y = cx + dx * tip_dist, cy + dy * tip_dist
             tz = _sample_z_scalar(field, tip_x, tip_y)
-            arrow_rgb = (1.0, 0.92, 0.40)
-            _append_cone(chunks, tip_x, tip_y, tz + 14.0 * inv_z, max(36.0, thickness * 1.1), max(110.0, thickness * 2.4) * inv_z, 4, arrow_rgb)
-            # Shaft from center to tip
-            nx, ny = -dy * 16.0, dx * 16.0
-            shaft_z_off = 30.0 * inv_z
-            a0 = (cx - nx, cy - ny, z + shaft_z_off)
-            a1 = (cx + nx, cy + ny, z + shaft_z_off)
+            arrow_rgb = (0.96, 0.80, 0.34)
+            nx, ny = -dy * 6.0, dx * 6.0
+            shaft_z_off = 24.0 * inv_z
+            a0 = (cx + dx * (radius * 0.55) - nx, cy + dy * (radius * 0.55) - ny, z + shaft_z_off)
+            a1 = (cx + dx * (radius * 0.55) + nx, cy + dy * (radius * 0.55) + ny, z + shaft_z_off)
             b1 = (tip_x + nx, tip_y + ny, tz + shaft_z_off)
             b0 = (tip_x - nx, tip_y - ny, tz + shaft_z_off)
             r, g, b = arrow_rgb

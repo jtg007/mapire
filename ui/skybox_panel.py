@@ -21,7 +21,7 @@ import re
 from typing import Callable
 
 import numpy as np
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, QThread, Signal, Slot
+from PySide6.QtCore import QObject, QPointF, QRectF, QSettings, QSize, Qt, QThread, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
 from PySide6.QtWidgets import (
     QApplication,
@@ -72,6 +72,7 @@ from source.skybox_assets import (
 )
 from source.vmf_skybox_patch import VMFSkyboxPatchError, VMFSkyboxPatchResult, patch_vmf_skybox_file
 
+from .collapsible_drawer import CollapsibleAdvancedSection
 from .inspector_ui import ScrubSlider, inspector_field_label, inspector_footer, inspector_form, inspector_section
 from .project_controller import ProjectController
 
@@ -336,11 +337,19 @@ class SkyboxPanel(QWidget):
     """Open a panorama, convert it, use it in the project and/or patch an existing VMF."""
 
     message = Signal(str)
-    busy_changed = Signal(bool)
 
-    def __init__(self, controller: ProjectController, parent: QWidget | None = None):
+    def __init__(
+        self,
+        controller: ProjectController,
+        parent: QWidget | None = None,
+        *,
+        embed_scroll: bool = True,
+        settings: QSettings | None = None,
+    ):
         super().__init__(parent)
         self.controller = controller
+        self._embed_scroll = bool(embed_scroll)
+        self._settings = settings
         self._thread: QThread | None = None
         self._task: _BackgroundTask | None = None
         self._task_job_id: int = 0
@@ -371,12 +380,16 @@ class SkyboxPanel(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        outer.addWidget(scroll, 1)
-        body = QWidget(scroll)
-        scroll.setWidget(body)
+        if self._embed_scroll:
+            scroll = QScrollArea(self)
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.Shape.NoFrame)
+            outer.addWidget(scroll, 1)
+            body = QWidget(scroll)
+            scroll.setWidget(body)
+        else:
+            body = QWidget(self)
+            outer.addWidget(body, 0)
         columns = QBoxLayout(QBoxLayout.Direction.TopToBottom, body)
         self._columns = columns
         columns.setContentsMargins(0, 0, 0, 0)
@@ -454,6 +467,8 @@ class SkyboxPanel(QWidget):
         )
         self.exposure_slider.setValue(0)
         self.exposure_slider.set_bipolar(True)
+        self.exposure_slider.set_numeric_mapping(_EXPOSURE_STEP_EV, decimals=2)
+        self.exposure_slider.set_default_value(0)
         self.exposure_slider.setToolTip("Brighter (+) or darker (−) sky in photographic stops; +1 EV = twice as bright.")
         look_form.addRow(inspector_field_label(look_group, "Exposure", min_width=92), self.exposure_slider)
 
@@ -468,6 +483,8 @@ class SkyboxPanel(QWidget):
         self.rotation_slider = ScrubSlider(look_group)
         self.rotation_slider.setRange(0, 359)
         self.rotation_slider.setValue(0)
+        self.rotation_slider.set_numeric_mapping(1.0, decimals=0)
+        self.rotation_slider.set_default_value(0)
         self.rotation_slider.setToolTip(
             "Turns the whole sky counter-clockwise; the sun direction and shadows turn with it "
             "(e.g. keep the sun out of one team's line of sight)."
@@ -496,6 +513,8 @@ class SkyboxPanel(QWidget):
         self.sun_brightness_slider = ScrubSlider(light_group)
         self.sun_brightness_slider.setRange(SKYBOX_BRIGHTNESS_RANGE[0], _SUN_SLIDER_MAX)
         self.sun_brightness_slider.setValue(DEFAULT_SUN_BRIGHTNESS)
+        self.sun_brightness_slider.set_numeric_mapping(1.0, decimals=0)
+        self.sun_brightness_slider.set_default_value(DEFAULT_SUN_BRIGHTNESS)
         self.sun_brightness_slider.setToolTip(
             "Direct sunlight intensity (light_environment _light; 450 = normal daylight)."
         )
@@ -509,6 +528,8 @@ class SkyboxPanel(QWidget):
         self.ambient_brightness_slider = ScrubSlider(light_group)
         self.ambient_brightness_slider.setRange(SKYBOX_BRIGHTNESS_RANGE[0], _AMBIENT_SLIDER_MAX)
         self.ambient_brightness_slider.setValue(DEFAULT_AMBIENT_BRIGHTNESS)
+        self.ambient_brightness_slider.set_numeric_mapping(1.0, decimals=0)
+        self.ambient_brightness_slider.set_default_value(DEFAULT_AMBIENT_BRIGHTNESS)
         self.ambient_brightness_slider.setToolTip(
             "Shadow & indirect sky fill brightness (light_environment _ambient; 170 = balanced shadows)."
         )
@@ -567,10 +588,16 @@ class SkyboxPanel(QWidget):
         left.addWidget(sky3d_group)
         self.skybox_3d_group = sky3d_group
 
-        # 4 · Existing VMF (Expert) -----------------------------------------
+        # 4 · Advanced Skybox Format & VMF Patching (collapsible drawer) ----
+        self.advanced_drawer = CollapsibleAdvancedSection(
+            "Advanced Skybox Format && VMF Patching",
+            body,
+            settings=self._settings,
+            settings_key="studio/adv_skybox",
+        )
         vmf_hint = QLabel("Optional", body)
         vmf_hint.setObjectName("hintLabel")
-        vmf_group, vmf_box = inspector_section(body, "APPLY TO EXISTING VMF", vmf_hint)
+        vmf_group, vmf_box = inspector_section(body, "APPLY TO EXISTING VMF", vmf_hint, divider=False)
         self._fixed_height(vmf_group)
         vmf_form = inspector_form()
         vmf_row = QHBoxLayout()
@@ -597,8 +624,10 @@ class SkyboxPanel(QWidget):
         self.apply_vmf_button = QPushButton("Apply skybox to VMF", vmf_group)
         self.apply_vmf_button.clicked.connect(self.apply_to_selected_vmf)
         vmf_box.addWidget(self.apply_vmf_button)
-        left.addWidget(vmf_group)
         self.vmf_group = vmf_group
+        self.advanced_drawer.add_widget(vmf_group)
+        self.advanced_drawer.toggled.connect(self._sync_advanced_rows)
+        left.addWidget(self.advanced_drawer)
         self._left_spacer = QWidget(body)
         self._left_spacer.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
         self._left_spacer.hide()
@@ -802,14 +831,22 @@ class SkyboxPanel(QWidget):
         self._left_spacer.setVisible(not stacked)
         super().resizeEvent(event)
 
-    def set_expert_mode(self, expert: bool) -> None:
-        """D-142: simple mode keeps image, look and light; file-format details and VMF patching are expert."""
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API name
+        return QSize(0, max(0, super().minimumSizeHint().height()))
 
-        self._source_form.setRowVisible(self.skyname_edit, expert)
-        self._look_form.setRowVisible(self.face_size_combo, expert)
-        self._look_form.setRowVisible(self.format_combo, expert)
-        self._look_form.setRowVisible(self.size_label, expert)
-        self.vmf_group.setVisible(expert)
+    def _sync_advanced_rows(self, expanded: bool) -> None:
+        flag = bool(expanded)
+        self._source_form.setRowVisible(self.skyname_edit, flag)
+        self._look_form.setRowVisible(self.face_size_combo, flag)
+        self._look_form.setRowVisible(self.format_combo, flag)
+        self._look_form.setRowVisible(self.size_label, flag)
+
+    def set_expert_mode(self, expert: bool) -> None:
+        """Progressive disclosure: toggle skybox file-format options and VMF patching drawer."""
+
+        flag = bool(expert)
+        self.advanced_drawer.set_expanded(flag, persist=False)
+        self._sync_advanced_rows(flag)
 
     # ------------------------------------------------------------- state
     @property
@@ -1187,7 +1224,6 @@ class SkyboxPanel(QWidget):
         self._thread = thread
         self.progress.show()
         self._report(text)
-        self.busy_changed.emit(True)
         self._update_enabled()
         thread.start()
         return True
@@ -1211,7 +1247,6 @@ class SkyboxPanel(QWidget):
             thread.deleteLater()
         if not self._closing:
             self.progress.hide()
-            self.busy_changed.emit(False)
             self._update_hints()
 
     def wait_for_shutdown(self) -> None:

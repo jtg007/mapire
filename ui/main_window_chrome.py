@@ -28,6 +28,7 @@ from core import MapZoneKind, SymmetryFixOptions, SymmetryMode, format_symmetry_
 
 from .branding import mapire_pixmap, ui_icon
 from .map_overlay import TOOL_INFO
+from .studio_tab_pages import VmfOverlayModeBanner
 from .tools import EditorTool
 
 
@@ -40,6 +41,7 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
     actions["new"].triggered.connect(window._new_project)
     actions["open"] = QAction(ui_icon("open", 14), "Open…", window)
     actions["open"].setShortcut(QKeySequence.StandardKey.Open)
+    actions["open"].setToolTip("Open a Mapire project (.json), Source VMF (.vmf), or compiled BSP (.bsp) (Ctrl+O).")
     actions["open"].triggered.connect(window._open_project)
     actions["save"] = QAction(ui_icon("save", 14), "Save", window)
     actions["save"].setShortcut(QKeySequence.StandardKey.Save)
@@ -63,6 +65,16 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
             redo_shortcuts.append(seq)
     actions["redo"].setShortcuts(redo_shortcuts)
     actions["redo"].triggered.connect(window._redo)
+
+    actions["copy"] = QAction("Copy Selection", window)
+    actions["copy"].setShortcut(QKeySequence("Ctrl+C"))
+    actions["copy"].setToolTip("Copy the selected object(s) to the Studio clipboard (Ctrl+C).")
+    actions["copy"].triggered.connect(lambda: window.copy_selection())
+
+    actions["paste"] = QAction("Paste at Cursor", window)
+    actions["paste"].setShortcut(QKeySequence("Ctrl+V"))
+    actions["paste"].setToolTip("Paste copied object(s) at the current 2D/3D mouse cursor position (Ctrl+V).")
+    actions["paste"].triggered.connect(lambda: window.paste_clipboard_at())
 
     actions["duplicate"] = QAction("Duplicate Selection", window)
     actions["duplicate"].setShortcut(QKeySequence("Ctrl+D"))
@@ -109,6 +121,11 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
         "Search & replace textures in this project or across multiple Mapire project (.json) files."
     )
     actions["batch_textures"].triggered.connect(window._open_batch_textures_dialog)
+    actions["blender_prefabs"] = QAction("Blender Prefabs (.mprefab)…", window)
+    actions["blender_prefabs"].setToolTip(
+        "Import, preview, hot-reload (.blend), and place custom Blender .mprefab buildings & props."
+    )
+    actions["blender_prefabs"].triggered.connect(window._open_blender_prefabs_dialog)
 
     actions["export_minimap"] = QAction("Export Minimap…", window)
     actions["export_minimap"].triggered.connect(window._export_minimap)
@@ -127,6 +144,13 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
     actions["launch_empires"] = QAction("Launch Map in Empires", window)
     actions["launch_empires"].setEnabled(False)
     actions["launch_empires"].triggered.connect(window._launch_map_in_empires)
+    actions["compile_and_play"] = QAction(ui_icon("play", 13, "#8ac0ff"), "Compile && Play", window)
+    actions["compile_and_play"].setShortcut(QKeySequence("F9"))
+    actions["compile_and_play"].setEnabled(False)
+    actions["compile_and_play"].setToolTip(
+        "1-Click Compile & Play (F9): compile and launch this map directly in Empires."
+    )
+    actions["compile_and_play"].triggered.connect(window._compile_and_play)
     actions["launch_options"] = QAction("Empires Launch Options…", window)
     actions["launch_options"].setToolTip(
         "Configure how Empires launches (Steam vs direct, Windowed/Borderless/Fullscreen, resolution, extra flags)."
@@ -163,7 +187,7 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
     actions["expert_mode"].setCheckable(True)
     actions["expert_mode"].setShortcut(QKeySequence("Ctrl+E"))
     actions["expert_mode"].setToolTip(
-        "Show every raw setting (Hammer units, minimap pixels, terrain-only export, analysis dumps)."
+        "Expand or collapse all Advanced / Fine-Tune drawers across the Studio tabs (Ctrl+E)."
     )
     actions["expert_mode"].toggled.connect(window.set_expert_mode)
 
@@ -186,6 +210,15 @@ def build_main_window_actions(window: Any) -> dict[str, QAction]:
         "Show quick reference for workflow, mouse controls, 3D camera & all tools (F1)."
     )
     actions["controls_guide"].triggered.connect(window._show_controls_guide)
+
+    actions["command_palette"] = QAction("Command Palette…", window)
+    actions["command_palette"].setIconText("⌕  Search && Goto…   Ctrl+K")
+    actions["command_palette"].setShortcut(QKeySequence("Ctrl+K"))
+    actions["command_palette"].setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+    actions["command_palette"].setToolTip(
+        "Search commands, tools, assets, entities, #HammerID, sectors (C4), X Y Z, and camera bookmarks (Ctrl+K)."
+    )
+    actions["command_palette"].triggered.connect(lambda: window.open_command_palette())
     return actions
 
 
@@ -196,8 +229,9 @@ def populate_menus_and_toolbar(
     product_name: str,
     qa_scenarios: tuple[tuple[str, str], ...],
     on_open_qa_scenario: Callable[[str], None],
-) -> QAction:
-    """Populate the ``QMainWindow`` menu bar and branded top toolbar; return ``expert_menu_action``."""
+    on_close_vmf_scene: Callable[[], None] | None = None,
+) -> tuple[QAction, VmfOverlayModeBanner]:
+    """Populate the ``QMainWindow`` menu bar and branded top toolbar; return ``(expert_menu_action, vmf_mode_banner)``."""
 
     file_menu = window.menuBar().addMenu("File")
     for name in ("new", "open", "save", "save_as"):
@@ -214,8 +248,12 @@ def populate_menus_and_toolbar(
     edit_menu.addAction(actions["undo"])
     edit_menu.addAction(actions["redo"])
     edit_menu.addSeparator()
+    edit_menu.addAction(actions["copy"])
+    edit_menu.addAction(actions["paste"])
     edit_menu.addAction(actions["duplicate"])
     edit_menu.addAction(actions["fix_symmetry"])
+    edit_menu.addSeparator()
+    edit_menu.addAction(actions["command_palette"])
 
     # Keep Ctrl+Shift+P / Ctrl+Shift+B active on the window without duplicating View menu items.
     window.addAction(actions["props"])
@@ -232,6 +270,7 @@ def populate_menus_and_toolbar(
     terrain_menu.addAction(actions["compare_seeds"])
     terrain_menu.addSeparator()
     terrain_menu.addAction(actions["batch_textures"])
+    terrain_menu.addAction(actions["blender_prefabs"])
 
     build_menu = window.menuBar().addMenu("Build")
     build_menu.addAction(actions["export_starter_vmf"])
@@ -286,15 +325,30 @@ def populate_menus_and_toolbar(
     toolbar.addSeparator()
     toolbar.addAction(actions["undo"])
     toolbar.addAction(actions["redo"])
+    toolbar.addSeparator()
+    toolbar.addAction(actions["command_palette"])
+    palette_button = toolbar.widgetForAction(actions["command_palette"])
+    if palette_button is not None:
+        palette_button.setObjectName("commandPaletteButton")
     spacer = QWidget(toolbar)
     spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
     toolbar.addWidget(spacer)
+    vmf_mode_banner = VmfOverlayModeBanner(toolbar)
+    vmf_mode_banner.close_requested.connect(
+        on_close_vmf_scene if on_close_vmf_scene is not None else actions["close_vmf_scene"].trigger
+    )
+    banner_action = toolbar.addWidget(vmf_mode_banner)
+    vmf_mode_banner.bind_toolbar_action(banner_action)
+    toolbar.addAction(actions["compile_and_play"])
+    compile_play_button = toolbar.widgetForAction(actions["compile_and_play"])
+    if compile_play_button is not None:
+        compile_play_button.setObjectName("compilePlayButton")
     toolbar.addAction(actions["expert_mode"])
     expert_button = toolbar.widgetForAction(actions["expert_mode"])
     if expert_button is not None:
         expert_button.setObjectName("expertToggle")
     window.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
-    return expert_menu_action
+    return expert_menu_action, vmf_mode_banner
 
 
 def format_vmf_overlay_tool_banner_html(
@@ -311,7 +365,7 @@ def format_vmf_overlay_tool_banner_html(
     if tool is EditorTool.BUILDING_VISUALIZER:
         spec = building_visualizer_state.current_spec
         return (
-            f"<b>VMF Overlay · Building Visualizer (H):</b> Preview {spec.display_title} "
+            f"<b>VMF Overlay · Building Visualizer:</b> Preview {spec.display_title} "
             f"({spec.length_hu:.0f}×{spec.width_hu:.0f} HU) · <b>Q / E</b> rotate · <b>Click</b> pin/unpin."
         )
     if tool is EditorTool.ARTILLERY_RANGE:
@@ -435,14 +489,25 @@ _HTML_TAG_RE = re.compile(r"<[^>]+>")
 def setup_status_bar_tool_chrome(
     window: QMainWindow,
     on_guide_clicked: Callable[[], None],
-) -> tuple[QLabel, QToolButton]:
-    """Mount the quiet tool-hint label and compact ``? Guide`` button inside ``QStatusBar``."""
+) -> tuple[QLabel, QLabel, QToolButton]:
+    """Mount non-overlapping status hint, map-size readout, and compact ``? Guide`` in ``QStatusBar``."""
 
     bar = window.statusBar()
     hint_label = QLabel("", bar)
     hint_label.setObjectName("statusToolHint")
     hint_label.setTextFormat(Qt.TextFormat.PlainText)
     bar.addWidget(hint_label, 1)
+
+    # Prevent Qt QStatusBar.showMessage() from ever painting on top of statusToolHint.
+    def _on_status_message_changed(msg: str) -> None:
+        hint_label.setVisible(not bool(msg))
+
+    bar.messageChanged.connect(_on_status_message_changed)
+
+    map_size_label = QLabel("", bar)
+    map_size_label.setObjectName("statusMapSizeLabel")
+    map_size_label.setTextFormat(Qt.TextFormat.PlainText)
+    bar.addPermanentWidget(map_size_label)
 
     guide_btn = QToolButton(bar)
     guide_btn.setObjectName("statusGuideButton")
@@ -453,7 +518,7 @@ def setup_status_bar_tool_chrome(
     guide_btn.setToolTip("Open quick guide for tools, mouse & 3D camera controls (F1).")
     guide_btn.clicked.connect(on_guide_clicked)
     bar.addPermanentWidget(guide_btn)
-    return hint_label, guide_btn
+    return hint_label, map_size_label, guide_btn
 
 
 def format_status_bar_tool_hint(
@@ -501,6 +566,19 @@ def sync_workspace_tool_availability(
         map_editor.set_tool(fallback)
 
 
+def sync_mprefab_placement_between_views(placement: Any, target_view: Any) -> None:
+    """Propagate active ``.mprefab`` placement (asset, yaw, z-offset) or cancellation across 2D/3D."""
+
+    if placement is not None and getattr(placement, "active_asset_id", None):
+        target_view.start_mprefab_placement(
+            placement.active_asset_id,
+            yaw_degrees=placement.yaw_degrees,
+            z_offset_hu=placement.z_offset_hu,
+        )
+    else:
+        target_view.cancel_mprefab_placement()
+
+
 def confirm_overwrite_dialog(parent: QWidget, path: Path) -> bool:
     """Prompt for confirmation before replacing an existing file on disk."""
 
@@ -525,5 +603,6 @@ __all__ = [
     "format_vmf_overlay_tool_banner_html",
     "populate_menus_and_toolbar",
     "setup_status_bar_tool_chrome",
+    "sync_mprefab_placement_between_views",
     "sync_workspace_tool_availability",
 ]

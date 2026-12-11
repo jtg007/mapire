@@ -9,10 +9,24 @@ error states.  Purely visual: no widget behaviour depends on the theme.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QApplication
 
 from .viewport_header_style import build_viewport_header_stylesheet
+
+_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+_CHEVRON_DOWN_URL = (
+    f'url("{(_ASSETS_DIR / "chevron_down.svg").as_posix()}")'
+    if (_ASSETS_DIR / "chevron_down.svg").is_file()
+    else "none"
+)
+_CHECK_MARK_URL = (
+    f'url("{(_ASSETS_DIR / "check_mark.svg").as_posix()}")'
+    if (_ASSETS_DIR / "check_mark.svg").is_file()
+    else "none"
+)
 
 BACKGROUND = "#151618"
 SURFACE = "#1c1d20"
@@ -109,20 +123,58 @@ QToolBar QToolButton:checked {{
 QToolBar QToolButton:disabled {{
     color: {TEXT_SUBTLE};
 }}
-QToolBar QToolButton#expertToggle {{
-    background: {BACKGROUND};
+QToolBar QToolButton#commandPaletteButton {{
+    background: #131519;
     border: 1px solid {BORDER};
-    border-radius: 3px;
+    border-radius: 5px;
+    padding: 3px 12px;
+    color: {TEXT_MUTED};
+    font-size: 8.7pt;
+}}
+QToolBar QToolButton#commandPaletteButton:hover {{
+    background: #1a1d24;
+    border-color: {BORDER_STRONG};
+    color: {TEXT};
+}}
+QToolBar QToolButton#compilePlayButton {{
+    background: rgba(92, 156, 230, 28);
+    border: 1px solid #355880;
+    border-radius: 5px;
+    padding: 3px 10px;
+    color: #dbeafe;
+    font-size: 8.6pt;
+    font-weight: 600;
+}}
+QToolBar QToolButton#compilePlayButton:hover {{
+    background: rgba(92, 156, 230, 52);
+    border-color: {ACCENT};
+    color: #f4f8ff;
+}}
+QToolBar QToolButton#compilePlayButton:pressed {{
+    background: rgba(92, 156, 230, 72);
+}}
+QToolBar QToolButton#compilePlayButton:disabled {{
+    background: #16181d;
+    border-color: {BORDER};
+    color: {TEXT_SUBTLE};
+    font-weight: 500;
+}}
+QToolBar QToolButton#expertToggle {{
+    background: #131519;
+    border: 1px solid {BORDER};
+    border-radius: 5px;
     padding: 3px 10px;
     color: {TEXT_MUTED};
+    font-size: 8.6pt;
 }}
 QToolBar QToolButton#expertToggle:hover {{
+    background: #1a1d24;
     border-color: {BORDER_STRONG};
     color: {TEXT};
 }}
 QToolBar QToolButton#expertToggle:checked {{
     background: {ACCENT_SOFT};
-    color: {TEXT};
+    color: #dbeafe;
     border-color: {ACCENT};
     font-weight: 600;
 }}
@@ -156,6 +208,14 @@ QLabel#statusToolHint {{
     padding: 0 6px;
     background: transparent;
 }}
+QLabel#statusMapSizeLabel {{
+    color: #7d8594;
+    font-family: monospace;
+    font-size: 8.3pt;
+    padding: 0 10px;
+    border-left: 1px solid {BORDER};
+    background: transparent;
+}}
 QToolButton#statusGuideButton {{
     background: transparent;
     border: 1px solid transparent;
@@ -178,12 +238,40 @@ QFrame[frameShape="6"] {{
 }}
 QTabBar {{
     qproperty-drawBase: 0;
-    background: {BACKGROUND};
+    background: #131519;
 }}
 QTabWidget::pane {{
     border: none;
     border-top: 1px solid {BORDER};
     background: {SURFACE};
+}}
+QTabWidget#studioWorkflowTabs::pane {{
+    border: none;
+    border-top: 1px solid #242832;
+    background: #17191f;
+}}
+QTabWidget#studioWorkflowTabs > QTabBar {{
+    background: #13151a;
+}}
+QTabWidget#studioWorkflowTabs > QTabBar::tab {{
+    background: #13151a;
+    color: #828a9a;
+    padding: 8px 9px;
+    margin: 0px;
+    border: none;
+    border-bottom: 2px solid transparent;
+    font-size: 8.7pt;
+    font-weight: 500;
+}}
+QTabWidget#studioWorkflowTabs > QTabBar::tab:hover {{
+    color: #dfe4ee;
+    background: #191c24;
+}}
+QTabWidget#studioWorkflowTabs > QTabBar::tab:selected {{
+    color: #f3f6fb;
+    background: #17191f;
+    border-bottom: 2px solid {ACCENT};
+    font-weight: 600;
 }}
 QTabWidget::tab-bar {{
     left: 0px;
@@ -236,11 +324,13 @@ QGroupBox::title {{
     letter-spacing: 0.6px;
 }}
 
-/* Clean inspector section framing */
+/* Precision Dark Studio Inspector Sections & Accordions (UE5 / Blender 4 flush 1px hierarchy) */
 QFrame#inspectorSection {{
-    background: transparent;
+    background: #17191f;
     border: none;
-    border-bottom: 1px solid {BORDER};
+    border-bottom: 1px solid #232731;
+    border-radius: 0px;
+    margin: 0px;
 }}
 QFrame#inspectorSectionPlain,
 QFrame#inspectorMinimapSection {{
@@ -248,9 +338,253 @@ QFrame#inspectorMinimapSection {{
     border: none;
 }}
 QFrame#inspectorMinimapSection[pinned="true"] {{
-    background: {SURFACE};
+    background: #16181e;
     border: none;
-    border-top: 1px solid {BORDER};
+    border-top: 1px solid #272b35;
+}}
+QFrame#collapsibleAdvancedSection {{
+    background: transparent;
+    border: none;
+}}
+QFrame#collapsibleAdvancedHeader {{
+    background: #1a1d24;
+    border: none;
+    border-bottom: 1px solid #232731;
+    border-radius: 0px;
+}}
+QFrame#collapsibleAdvancedHeader:hover {{
+    background: #20242e;
+}}
+QFrame#collapsibleAdvancedSection[expanded="true"] QFrame#collapsibleAdvancedHeader {{
+    background: #1e222b;
+    border-bottom: 1px solid #262b36;
+}}
+QWidget#collapsibleAdvancedBody {{
+    background: #15171d;
+    border: none;
+    border-bottom: 1px solid #232731;
+    border-radius: 0px;
+}}
+QPushButton#collapsibleAdvancedToggle,
+QToolButton#collapsibleAdvancedToggle {{
+    background: transparent;
+    border: none;
+    text-align: left;
+    font-weight: 600;
+    font-size: 8.7pt;
+    color: #c7cfdd;
+    padding: 2px 2px;
+}}
+QPushButton#collapsibleAdvancedToggle:hover,
+QToolButton#collapsibleAdvancedToggle:hover {{
+    background: transparent;
+    color: #f3f6fb;
+}}
+QToolButton#drawerResetButton {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    color: {TEXT_MUTED};
+    font-size: 9pt;
+}}
+QToolButton#drawerResetButton:hover {{
+    background: {SURFACE_HOVER};
+    border-color: {BORDER_STRONG};
+    color: {TEXT};
+}}
+QLabel#drawerStatusBadge {{
+    background: #252934;
+    border: 1px solid #323847;
+    border-radius: 9px;
+    padding: 1px 7px;
+    color: #9ba4b4;
+    font-size: 7.8pt;
+    font-weight: 600;
+}}
+QLabel#drawerStatusBadge[tone="accent"] {{
+    background: rgba(92, 156, 230, 38);
+    border-color: rgba(92, 156, 230, 120);
+    color: #b7d7ff;
+}}
+QLabel#drawerStatusBadge[tone="warn"] {{
+    background: rgba(217, 162, 76, 40);
+    border-color: rgba(217, 162, 76, 130);
+    color: #fbd38d;
+}}
+QLabel#drawerStatusBadge[tone="danger"] {{
+    background: rgba(220, 87, 92, 46);
+    border-color: rgba(220, 87, 92, 145);
+    color: #fda4af;
+}}
+
+/* Segmented Studio View Switcher & Quick Filter Chips */
+QFrame#studioSegmentedBar {{
+    background: #101216;
+    border: 1px solid #272b35;
+    border-radius: 7px;
+}}
+QToolButton#studioSegmentBtn {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 4px 8px;
+    color: #8890a0;
+    font-size: 8.6pt;
+    font-weight: 500;
+}}
+QToolButton#studioSegmentBtn:hover {{
+    background: #1c2029;
+    color: #e2e7f0;
+}}
+QToolButton#studioSegmentBtn:checked {{
+    background: #262c39;
+    border-color: #3c465a;
+    color: #ffffff;
+    font-weight: 600;
+}}
+QToolButton#studioPreview3DToggle {{
+    background: #14171e;
+    border: 1px solid #272b35;
+    border-radius: 6px;
+    padding: 4px 8px;
+    color: #8890a0;
+    font-size: 8.5pt;
+    font-weight: 600;
+}}
+QToolButton#studioPreview3DToggle:hover {{
+    background: #1d222d;
+    border-color: #3a4254;
+    color: #e2e7f0;
+}}
+QToolButton#studioPreview3DToggle:checked {{
+    background: rgba(92, 156, 230, 48);
+    border-color: {ACCENT};
+    color: #d8ecff;
+}}
+QToolButton#studioFilterChip {{
+    background: #15181f;
+    border: 1px solid #282d38;
+    border-radius: 10px;
+    padding: 2px 8px;
+    color: #8f98a8;
+    font-size: 8pt;
+    font-weight: 500;
+}}
+QToolButton#studioFilterChip:hover {{
+    background: #1e232d;
+    border-color: #3c4455;
+    color: #e5e9f2;
+}}
+QToolButton#studioFilterChip:checked {{
+    background: rgba(92, 156, 230, 44);
+    border-color: {ACCENT};
+    color: #e2f0ff;
+    font-weight: 600;
+}}
+
+/* Modern Entity Identity Header Card & Color-Coded Axis Inputs */
+QFrame#entityIdentityCard {{
+    background: #21252f;
+    border: 1px solid #2e3443;
+    border-left: 3px solid #64748b;
+    border-radius: 6px;
+}}
+QFrame#entityIdentityCard[layer="override"] {{
+    border-left-color: #38bdf8;
+}}
+QFrame#entityIdentityCard[layer="added"] {{
+    border-left-color: #4ade80;
+}}
+QFrame#entityIdentityCard[layer="procedural_zone"] {{
+    border-left-color: #a78bfa;
+}}
+QLabel#entityTitleLabel {{
+    color: #f4f6fb;
+    font-size: 9.8pt;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#entityMetaPill {{
+    background: #151820;
+    border: 1px solid #2c313f;
+    border-radius: 4px;
+    padding: 1px 6px;
+    color: #9ba5b7;
+    font-size: 7.9pt;
+    font-family: monospace;
+}}
+QLabel#entityLayerPill {{
+    background: #272c38;
+    border: 1px solid #383f50;
+    border-radius: 4px;
+    padding: 1px 6px;
+    color: #cbd5e1;
+    font-size: 7.7pt;
+    font-weight: 600;
+}}
+QLabel#entityLayerPill[layer="override"] {{
+    background: rgba(56, 189, 248, 34);
+    border-color: rgba(56, 189, 248, 120);
+    color: #7dd3fc;
+}}
+QLabel#entityLayerPill[layer="added"] {{
+    background: rgba(74, 222, 128, 34);
+    border-color: rgba(74, 222, 128, 120);
+    color: #86efac;
+}}
+QLabel#entityModelPath {{
+    color: #828b9c;
+    font-size: 8pt;
+    font-family: monospace;
+    background: transparent;
+}}
+QDoubleSpinBox#axisSpin {{
+    background: #121419;
+    border: 1px solid #2b2f3b;
+    border-radius: 4px;
+    padding: 3px 5px;
+    min-height: 22px;
+    color: #edf1f7;
+    font-family: monospace;
+    font-size: 8.6pt;
+}}
+QDoubleSpinBox#axisSpin:hover {{
+    border-color: #404758;
+}}
+QDoubleSpinBox#axisSpin:focus {{
+    border-color: {ACCENT};
+    background: #141821;
+}}
+QDoubleSpinBox#axisSpin[axis="x"] {{
+    border-left: 3px solid #ef5350;
+}}
+QDoubleSpinBox#axisSpin[axis="y"] {{
+    border-left: 3px solid #4ade80;
+}}
+QDoubleSpinBox#axisSpin[axis="z"] {{
+    border-left: 3px solid #60a5fa;
+}}
+QPushButton#subtleDangerButton {{
+    background: transparent;
+    border: 1px solid #2f333e;
+    border-radius: 4px;
+    padding: 4px 10px;
+    color: #b79598;
+}}
+QPushButton#subtleDangerButton:hover {{
+    background: rgba(220, 87, 92, 34);
+    border-color: rgba(220, 87, 92, 140);
+    color: #fecdd3;
+}}
+QPushButton#subtleDangerButton:disabled {{
+    color: {TEXT_SUBTLE};
+    border-color: #242730;
+    background: transparent;
+}}
+QFrame#outlinerQuickBar {{
+    background: #20242e;
+    border: 1px solid #303747;
+    border-radius: 6px;
 }}
 QPlainTextEdit#inspectorReadout {{
     background: {SURFACE};
@@ -347,20 +681,58 @@ QPushButton#subtleButton:hover {{
     color: {TEXT};
     border-color: {BORDER_STRONG};
 }}
+QPushButton#kvResetCellButton {{
+    background: #1b222e;
+    border: 1px solid #303a4b;
+    border-radius: 3px;
+    padding: 0px 6px;
+    margin: 2px 3px;
+    min-height: 18px;
+    color: #93c5fd;
+    font-size: 8.2pt;
+    font-weight: 600;
+}}
+QPushButton#kvResetCellButton:hover {{
+    background: #253042;
+    border-color: {ACCENT};
+    color: #e0f2fe;
+}}
+QPushButton#kvResetCellButton:pressed {{
+    background: #1a2434;
+}}
 
-/* Inputs & dropdowns */
+/* Inputs & dropdowns — clean modern studio fields (no 1990s spinbox stepper boxes) */
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit, QTextEdit {{
-    background: {BACKGROUND};
-    border: 1px solid {BORDER};
+    background: #14161b;
+    border: 1px solid #282c35;
     border-radius: 4px;
-    padding: 3px 7px;
+    padding: 3px 8px;
     min-height: 20px;
     color: {TEXT};
     selection-background-color: {ACCENT};
     selection-color: {ACCENT_TEXT};
 }}
+QSpinBox, QDoubleSpinBox {{
+    qproperty-buttonSymbols: NoButtons;
+    font-family: monospace;
+    padding: 3px 8px;
+}}
+QSpinBox::up-button, QSpinBox::down-button,
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border;
+    width: 0px;
+    height: 0px;
+    border: none;
+    background: transparent;
+}}
+QSpinBox::up-arrow, QSpinBox::down-arrow,
+QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow {{
+    width: 0px;
+    height: 0px;
+    image: none;
+}}
 QLineEdit:hover, QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover {{
-    border-color: {BORDER_STRONG};
+    border-color: #404654;
 }}
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {{
     border-color: {ACCENT};
@@ -369,8 +741,16 @@ QLineEdit:read-only {{
     color: {TEXT_MUTED};
 }}
 QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
     border: none;
     width: 22px;
+    background: transparent;
+}}
+QComboBox::down-arrow {{
+    image: {_CHEVRON_DOWN_URL};
+    width: 11px;
+    height: 11px;
 }}
 QComboBox QAbstractItemView {{
     background: {SURFACE};
@@ -421,23 +801,39 @@ QCheckBox::indicator:hover {{
 QCheckBox::indicator:checked {{
     background: {ACCENT};
     border-color: {ACCENT};
+    image: {_CHECK_MARK_URL};
 }}
 
 /* Lists, tables, splitters, scrollbars */
 QTableView, QTableWidget, QListView, QTreeView {{
-    background: {BACKGROUND};
-    alternate-background-color: {SURFACE};
-    gridline-color: {BORDER};
-    border: 1px solid {BORDER};
-    border-radius: 4px;
+    background: #13151a;
+    alternate-background-color: #171a21;
+    gridline-color: #232732;
+    border: 1px solid #282c36;
+    border-radius: 5px;
+    outline: 0;
+}}
+QListView::item, QTreeView::item {{
+    padding: 3px 6px;
+    border-radius: 3px;
+}}
+QListView::item:hover, QTreeView::item:hover {{
+    background: #212530;
+}}
+QListView::item:selected, QTreeView::item:selected,
+QTableView::item:selected, QTableWidget::item:selected {{
+    background: rgba(92, 156, 230, 56);
+    color: #f4f7fc;
 }}
 QHeaderView::section {{
-    background: {SURFACE_RAISED};
-    color: {TEXT_MUTED};
+    background: #1f232c;
+    color: #8b94a6;
     border: none;
-    border-right: 1px solid {BORDER};
-    border-bottom: 1px solid {BORDER};
+    border-right: 1px solid #282c36;
+    border-bottom: 1px solid #282c36;
     padding: 4px 6px;
+    font-size: 8.2pt;
+    font-weight: 600;
 }}
 QSplitter::handle {{
     background: {BORDER};
@@ -902,66 +1298,6 @@ QLabel#selectionIdentityLabel {{
     background: transparent;
 }}
 
-/* Bottom Blender-style active tool context strip */
-QFrame#activeToolBanner {{
-    background: #17181c;
-    border: none;
-    border-top: 1px solid {BORDER};
-    border-radius: 0px;
-}}
-QLabel#activeToolBadge {{
-    background: {ACCENT_SOFT};
-    border: 1px solid {ACCENT};
-    border-radius: 3px;
-    padding: 1px 7px;
-    color: #ffffff;
-    font-weight: 600;
-    font-size: 8.8pt;
-}}
-QLabel#activeToolBadge[selectMode="true"] {{
-    background: {SURFACE_RAISED};
-    border-color: {BORDER};
-    color: {TEXT};
-}}
-QLabel#activeToolAction {{
-    color: {TEXT_MUTED};
-    font-size: 8.8pt;
-}}
-QLabel#activeToolFeedback {{
-    background: rgba(94, 194, 133, 28);
-    border: 1px solid rgba(94, 194, 133, 95);
-    border-radius: 3px;
-    padding: 1px 7px;
-    color: #b7eed0;
-    font-size: 8.5pt;
-}}
-QPushButton#exitToolButton {{
-    background: {SURFACE_RAISED};
-    border: 1px solid {ACCENT};
-    border-radius: 3px;
-    padding: 2px 9px;
-    color: {TEXT};
-    font-weight: 600;
-    font-size: 8.5pt;
-}}
-QPushButton#exitToolButton:hover {{
-    background: {ACCENT};
-    color: {ACCENT_TEXT};
-}}
-QPushButton#helpGuideButton {{
-    background: transparent;
-    border: 1px solid {BORDER};
-    border-radius: 3px;
-    padding: 2px 8px;
-    color: {TEXT_MUTED};
-    font-size: 8.5pt;
-}}
-QPushButton#helpGuideButton:hover {{
-    background: {SURFACE_HOVER};
-    color: {TEXT};
-    border-color: {BORDER_STRONG};
-}}
-
 /* Subtle corner HUD & fallback hint */
 QLabel#mapHint {{
     background: rgba(21, 22, 24, 225);
@@ -988,6 +1324,11 @@ QLabel#panelTitle {{
     color: {TEXT_MUTED};
     font-weight: 600;
     letter-spacing: 0.8px;
+}}
+QFrame#inspectorMinimapSection[radar="true"] {{
+    background: rgba(20, 22, 27, 238);
+    border: 1px solid #343944;
+    border-radius: 7px;
 }}
 """
 

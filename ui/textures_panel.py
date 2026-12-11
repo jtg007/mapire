@@ -13,7 +13,7 @@ from pathlib import Path
 from threading import Event
 from typing import Callable
 
-from PySide6.QtCore import Qt, QThread, Signal, Slot
+from PySide6.QtCore import QSettings, Qt, QThread, Signal, Slot
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -54,6 +54,7 @@ from source.path_overlays import TRACK_MATERIAL
 from source.skybox_3d import SKYBOX_TERRAIN_MATERIAL
 from source.terrain_materials import custom_terrain_vmt_text
 
+from .collapsible_drawer import CollapsibleAdvancedSection
 from .inspector_ui import ScrubSlider, inspector_field_label, inspector_form, inspector_section
 from .material_picker_dialog import MaterialPickerDialog
 from .project_controller import ProjectController
@@ -157,6 +158,7 @@ class TexturesPanel(QWidget):
         game_dir_provider: Callable[[], Path | None] | None = None,
         presets_path: str | Path | None = None,
         thumbnail_cache_root: str | Path | None = None,
+        settings: QSettings | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -221,6 +223,8 @@ class TexturesPanel(QWidget):
         self.slope_threshold_slider = ScrubSlider(self.look_box)
         self.slope_threshold_slider.setRange(int(SLOPE_THRESHOLD_RANGE_DEG[0]), int(SLOPE_THRESHOLD_RANGE_DEG[1]))
         self.slope_threshold_slider.setValue(int(DEFAULT_SLOPE_THRESHOLD_DEG))
+        self.slope_threshold_slider.set_numeric_mapping(1.0, decimals=0)
+        self.slope_threshold_slider.set_default_value(int(DEFAULT_SLOPE_THRESHOLD_DEG))
         self.slope_threshold_slider.setToolTip("Slope angle where flat ground starts blending into cliff rock/snow.")
         self.slope_threshold_value = QLabel(self.look_box)
         self.slope_threshold_value.setVisible(False)
@@ -230,6 +234,8 @@ class TexturesPanel(QWidget):
         self.altitude_blend_slider = ScrubSlider(self.look_box)
         self.altitude_blend_slider.setRange(0, 100)
         self.altitude_blend_slider.setValue(0)
+        self.altitude_blend_slider.set_numeric_mapping(1.0, decimals=0)
+        self.altitude_blend_slider.set_default_value(0)
         self.altitude_blend_slider.setToolTip("How strongly high ridges and peaks blend toward cliff rock or snow.")
         self.altitude_blend_value = QLabel(self.look_box)
         self.altitude_blend_value.setVisible(False)
@@ -239,6 +245,8 @@ class TexturesPanel(QWidget):
         self.ground_noise_slider = ScrubSlider(self.look_box)
         self.ground_noise_slider.setRange(-1, 100)
         self.ground_noise_slider.setValue(-1)
+        self.ground_noise_slider.set_numeric_mapping(1.0, decimals=0)
+        self.ground_noise_slider.set_default_value(-1)
         self.ground_noise_slider.setToolTip("Organic variation patches on flat ground (-1 = Auto from terrain preset).")
         self.ground_noise_value = QLabel(self.look_box)
         self.ground_noise_value.setVisible(False)
@@ -248,6 +256,8 @@ class TexturesPanel(QWidget):
         self.route_wear_slider = ScrubSlider(self.look_box)
         self.route_wear_slider.setRange(0, 200)
         self.route_wear_slider.setValue(100)
+        self.route_wear_slider.set_numeric_mapping(1.0, decimals=0)
+        self.route_wear_slider.set_default_value(100)
         self.route_wear_slider.setToolTip("Dirt / wear blend strength on flat paths and base aprons.")
         self.route_wear_value = QLabel(self.look_box)
         self.route_wear_value.setVisible(False)
@@ -332,8 +342,14 @@ class TexturesPanel(QWidget):
         self.seam_check_label.setWordWrap(True)
         e_layout.addWidget(self.seam_check_label)
 
-        self.expert_box.setVisible(False)
-        outer.addWidget(self.expert_box)
+        self.advanced_drawer = CollapsibleAdvancedSection(
+            "Advanced VTF && Seamless Scale",
+            self,
+            settings=settings,
+            settings_key="studio/adv_textures",
+        )
+        self.advanced_drawer.add_widget(self.expert_box)
+        outer.addWidget(self.advanced_drawer)
         outer.addStretch(1)
 
         # Signals
@@ -548,7 +564,7 @@ class TexturesPanel(QWidget):
     # ------------------------------------------------------------------ expert mode & refresh
     def set_expert_mode(self, expert: bool) -> None:
         self._expert_mode = bool(expert)
-        self.expert_box.setVisible(self._expert_mode)
+        self.advanced_drawer.set_expanded(self._expert_mode, persist=False)
         self.refresh()
 
     def _on_controller_changed(self, _state, _analysis) -> None:
