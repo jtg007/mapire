@@ -10,6 +10,7 @@ import math
 from typing import TYPE_CHECKING, Mapping
 
 from .interfaces import SceneBounds, SceneObject
+from .vmf_math import fmt_num as _fmt_num, kv_ci as _kv_ci
 
 if TYPE_CHECKING:
     from .overlay import AddedEntity, VmfOverlayDocument
@@ -47,12 +48,6 @@ EMPIRES_TURRET_RESTRICT_CHOICES: tuple[tuple[int, str], ...] = (
 MINIMAP_SIZE_PX = 1024
 
 
-def _kv_ci(obj: SceneObject | None) -> dict[str, str]:
-    if obj is None:
-        return {}
-    return {str(k).lower(): str(v) for k, v in obj.kv}
-
-
 def _int_kv(kvs: Mapping[str, str], key: str, default: int) -> int:
     raw = kvs.get(key.lower())
     if raw is None or not str(raw).strip():
@@ -72,15 +67,6 @@ def _float_kv(kvs: Mapping[str, str], key: str, default: float) -> float:
         return val if math.isfinite(val) else float(default)
     except ValueError:
         return float(default)
-
-
-def _fmt_num(val: float) -> str:
-    r = round(float(val), 4)
-    if abs(r) < 1e-6:
-        return "0"
-    if abs(r - round(r)) < 1e-6:
-        return str(int(round(r)))
-    return f"{r:.4f}".rstrip("0").rstrip(".")
 
 
 def _safe_interior_origin(backend: "VmfOverlaySceneBackend", *, z_above_ground: float = 128.0) -> tuple[float, float, float]:

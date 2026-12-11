@@ -24,6 +24,14 @@ from .grade_ramp import (
     measure_ramp_metrics_on_field,
 )
 from .heightfield import GridSampling, GridSpec, HeightField, SamplingPolicy
+from .prefab_pocket import (
+    PrefabPocketSpec,
+    apply_prefab_pocket_stroke,
+    build_prefab_pocket_stroke,
+    build_prefab_pocket_strokes,
+    carve_u_cliff_pocket_on_grid,
+    pocket_spec_from_stroke,
+)
 from .ramps import DEFAULT_BANK_SLOPE_DEG, DEFAULT_RAMP_MAX_SLOPE_DEG, carve_route_ramps
 from .results import TerrainMetadata, TerrainResult
 from .sculpt import apply_sculpt_stroke, apply_sculpt_strokes, plateau_target_height_hu, sculpt_falloff_weights
@@ -48,6 +56,7 @@ __all__ = [
     "GridSpec",
     "HeightField",
     "PadRingRadii",
+    "PrefabPocketSpec",
     "RAMP_DECK_WIDTH_FRACTION",
     "RAMP_DRIVABLE_MAX_DEG",
     "RAMP_END_FEATHER_FRACTION",
@@ -60,14 +69,18 @@ __all__ = [
     "TerrainMetadata",
     "TerrainResult",
     "apply_element_height_variation",
+    "apply_prefab_pocket_stroke",
     "apply_ramp_stroke",
     "apply_road",
     "apply_roughen_stroke",
     "apply_sculpt_stroke",
     "apply_sculpt_strokes",
     "apply_sculpt_strokes_to_terrain",
+    "build_prefab_pocket_stroke",
+    "build_prefab_pocket_strokes",
     "carve_protected_routes",
     "carve_route_ramps",
+    "carve_u_cliff_pocket_on_grid",
     "classify_ramp_slope",
     "effective_base_radius_hu",
     "effective_junction_radius_hu",
@@ -81,6 +94,7 @@ __all__ = [
     "measure_ramp_metrics_on_field",
     "pad_ring_radii_for_state",
     "plateau_target_height_hu",
+    "pocket_spec_from_stroke",
     "road_mask",
     "road_surface_height",
     "sculpt_falloff_weights",

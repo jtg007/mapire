@@ -31,6 +31,7 @@ from ..terrain.grade_ramp import (
     _symmetric_fbm_micro_relief,
     classify_ramp_slope,
 )
+from ..terrain.prefab_pocket import PrefabPocketSpec
 from ..terrain.sculpt import _distance_to_polyline, sculpt_falloff_weights
 from ..terrain_settings import SculptFalloff
 from .interfaces import SurfaceQuery, TriangleMeshData
@@ -731,6 +732,72 @@ class VmfDisplacementEngine:
         self._alphas[target_vidx] = np.clip(alpha, 0.0, 1.0).astype(np.float32)
         self._stitch_seams(target_vidx, stitch_z=False, stitch_alpha=True)
         return int(target_vidx.size)
+
+    def apply_cliff_pocket(self, spec: PrefabPocketSpec) -> int:
+        """Carve a flat ``Z = floor_z_hu`` pad + smooth U-shaped cliff pocket into VMF displacements."""
+        if self._disp_vidx.size == 0:
+            return 0
+        hl = max(24.0, float(spec.half_length_hu))
+        hw = max(24.0, float(spec.half_width_hu))
+        skirt = max(96.0, float(spec.skirt_hu))
+        front_run = max(skirt, float(spec.front_apron_hu))
+        back_run = max(96.0, min(skirt, float(spec.back_wall_run_hu)))
+        strength = float(np.clip(spec.strength, 0.0, 1.0))
+        if strength <= 0.0:
+            return 0
+
+        rad = math.radians(float(spec.yaw_degrees) % 360.0)
+        c, s = math.cos(rad), math.sin(rad)
+        max_reach = math.hypot(hl + max(front_run, back_run), hw + skirt) + 64.0
+        dx_all = self._disp_xy[:, 0].astype(np.float64) - float(spec.center_x)
+        dy_all = self._disp_xy[:, 1].astype(np.float64) - float(spec.center_y)
+        near = (np.abs(dx_all) <= max_reach) & (np.abs(dy_all) <= max_reach)
+        if not np.any(near):
+            return 0
+
+        vidx = self._disp_vidx[near]
+        dx = dx_all[near]
+        dy = dy_all[near]
+        lx = dx * c + dy * s
+        ly = -dx * s + dy * c
+
+        ex_front = np.maximum(0.0, lx - hl)
+        ex_back = np.maximum(0.0, -lx - hl)
+        ex_side = np.maximum(0.0, np.abs(ly) - hw)
+
+        cur_z = self._verts[vidx, 2].astype(np.float64)
+        floor_z = float(spec.floor_z_hu)
+        above_floor = cur_z > floor_z
+        eff_back_run = np.where(above_floor, back_run, skirt)
+        eff_side_run = np.where(above_floor, back_run * 1.15, skirt)
+
+        norm_dist = np.hypot(np.maximum(ex_front / front_run, ex_back / eff_back_run), ex_side / eff_side_run)
+        w = (1.0 - _quintic_fade(np.clip(norm_dist, 0.0, 1.0))) * strength
+
+        in_front_cone = (lx > hl * 0.35) & (ex_front < front_run)
+        if np.any(in_front_cone):
+            mouth_flare_hw = hw + 0.35 * np.clip(ex_front, 0.0, front_run)
+            mouth_ex_y = np.maximum(0.0, np.abs(ly) - mouth_flare_hw)
+            mouth_norm = np.hypot(ex_front / front_run, mouth_ex_y / max(skirt, 128.0))
+            mouth_w = (1.0 - _quintic_fade(np.clip(mouth_norm, 0.0, 1.0))) * strength * 0.92
+            w = np.where(in_front_cone & above_floor, np.maximum(w, mouth_w), w)
+
+        active = w > 1e-6
+        if not np.any(active):
+            return 0
+
+        v_act = vidx[active]
+        w_act = w[active]
+        z_old = cur_z[active]
+        z_new = z_old * (1.0 - w_act) + floor_z * w_act
+        if strength >= 0.999:
+            z_new = np.where(norm_dist[active] <= 1e-9, floor_z, z_new)
+        self._verts[v_act, 2] = z_new.astype(np.float32)
+
+        touched = self._stitch_seams(v_act, stitch_z=True, stitch_alpha=False)
+        if touched:
+            self._recompute_patch_normals(touched)
+        return int(v_act.size)
 
     def apply_stroke_points(
         self,

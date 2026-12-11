@@ -16,6 +16,7 @@ from ..layout import Point2D
 from ..terrain_settings import SculptFalloff, SculptKind, SculptStroke
 from .cliff_escarpment import apply_cliff_stroke
 from .grade_ramp import apply_ramp_stroke, apply_ramp_strokes_batch, apply_roughen_stroke
+from .prefab_pocket import apply_prefab_pocket_stroke
 
 
 def sculpt_falloff_weights(norm: np.ndarray, falloff: SculptFalloff = SculptFalloff.SOFT) -> np.ndarray:
@@ -129,6 +130,8 @@ def apply_sculpt_stroke(
         return apply_ramp_stroke(values, world_width_hu, world_height_hu, stroke)
     if stroke.kind is SculptKind.ROUGHEN:
         return apply_roughen_stroke(values, world_width_hu, world_height_hu, stroke)
+    if stroke.kind is SculptKind.POCKET:
+        return apply_prefab_pocket_stroke(values, world_width_hu, world_height_hu, stroke)
 
     result = np.array(values, dtype=np.float64, copy=True)
     if not stroke.points or stroke.radius_hu <= 0.0 or stroke.strength <= 0.0:

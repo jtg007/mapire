@@ -29,6 +29,7 @@ import numpy as np
 
 from .block_zones import procedural_clip_boxes
 from .map_zones import MapZoneKind, map_zone_spec, map_zone_world_boxes
+from .mprefab import collect_mprefab_build_obstacles, collect_vmf_mprefab_build_obstacles
 from .empires_build_catalog import (
     BLOCKING_INSPECTION_CATEGORIES,
     BUILDING_GROUND_LIFT_HU,
@@ -399,6 +400,15 @@ class EmpiresBuildContext:
                 hl, hw = float(st.length_hu) * 0.5, float(st.width_hu) * 0.5
                 gz = float(self.field.sample_world(min(max(st.x, self.min_x_hu), self.max_x_hu), min(max(st.y, self.min_y_hu), self.max_y_hu))) if self.field is not None else 0.0
                 structs.append((st.structure_id, float(st.x), float(st.y), math.cos(rad), math.sin(rad), hl, hw, math.hypot(hl, hw), gz - 64.0, gz + max(256.0, float(st.height_hu))))
+            if state.mprefab_instances and state.mprefab_definitions:
+                mp_obbs, mp_clips = collect_mprefab_build_obstacles(
+                    state.mprefab_definitions,
+                    state.mprefab_instances,
+                    lambda mx, my: float(self.field.sample_world(min(max(mx, self.min_x_hu), self.max_x_hu), min(max(my, self.min_y_hu), self.max_y_hu))) if self.field is not None else 0.0,
+                )
+                structs.extend(mp_obbs)
+                if mp_clips:
+                    self.clip_boxes = self.clip_boxes + tuple(ClipBoxObstacle(*c) for c in mp_clips)
         elif scene_backend is not None:
             for obj in scene_backend.objects.active_objects(kind="building"):
                 ox, oy, oz = float(obj.origin[0]), float(obj.origin[1]), float(obj.origin[2])
@@ -412,6 +422,12 @@ class EmpiresBuildContext:
                 structs.append((obj.label or obj.object_id, ox, oy, math.cos(rad), math.sin(rad), hl, hw, math.hypot(hl, hw), z0, z1))
                 if "refinery" in obj.classname.lower():
                     ref_pos.append((ox, oy))
+            overlay_doc = getattr(scene_backend, "overlay", None)
+            if overlay_doc is not None and hasattr(overlay_doc, "mprefab_instances"):
+                mp_obbs, mp_clips = collect_vmf_mprefab_build_obstacles(overlay_doc.mprefab_instances())
+                structs.extend(mp_obbs)
+                if mp_clips:
+                    self.clip_boxes = self.clip_boxes + tuple(ClipBoxObstacle(*c) for c in mp_clips)
         self.structures: tuple[_StructureBox, ...] = tuple(structs)
 
         occ_ids = set(occupied_resource_ids)

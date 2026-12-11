@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
+import math
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
 
 import numpy as np
@@ -63,12 +64,17 @@ def _material_preview_rgb(material: str, surface_kind: int) -> tuple[float, floa
 
 @dataclass(frozen=True)
 class FaceMaterialOverride:
-    """One non-destructive material replacement (map-wide or per-``side_id``) in ``*.mapire.json``."""
+    """One non-destructive material & optional face-UV replacement (map-wide or per-``side_id``) in ``*.mapire.json``."""
 
     scope: FaceMaterialScope
     target_material: str
     source_material: str = ""
     side_id: int | None = None
+    u_shift: float | None = None
+    v_shift: float | None = None
+    u_scale: float | None = None
+    v_scale: float | None = None
+    rotation_deg: float | None = None
 
     def __post_init__(self) -> None:
         sc = str(self.scope).strip().lower()
@@ -88,10 +94,38 @@ class FaceMaterialOverride:
             sid = int(self.side_id)
             if sid < 0:
                 raise ValueError(f"side_id must be non-negative, got {sid}")
+
+        def _opt_float(val: Any, lo: float | None = None, hi: float | None = None) -> float | None:
+            if val is None:
+                return None
+            f = float(val)
+            if not math.isfinite(f):
+                return None
+            if lo is not None:
+                f = max(lo, f)
+            if hi is not None:
+                f = min(hi, f)
+            return round(f, 4)
+
         object.__setattr__(self, "scope", sc)
         object.__setattr__(self, "target_material", target)
         object.__setattr__(self, "source_material", src)
         object.__setattr__(self, "side_id", sid)
+        object.__setattr__(self, "u_shift", _opt_float(self.u_shift, -4096.0, 4096.0))
+        object.__setattr__(self, "v_shift", _opt_float(self.v_shift, -4096.0, 4096.0))
+        object.__setattr__(self, "u_scale", _opt_float(self.u_scale, 0.01, 64.0))
+        object.__setattr__(self, "v_scale", _opt_float(self.v_scale, 0.01, 64.0))
+        object.__setattr__(self, "rotation_deg", _opt_float(self.rotation_deg, -360.0, 360.0))
+
+    @property
+    def has_uv_override(self) -> bool:
+        return (
+            (self.u_shift is not None and abs(self.u_shift) > 1e-4)
+            or (self.v_shift is not None and abs(self.v_shift) > 1e-4)
+            or (self.u_scale is not None and abs(self.u_scale - 0.25) > 1e-4)
+            or (self.v_scale is not None and abs(self.v_scale - 0.25) > 1e-4)
+            or (self.rotation_deg is not None and abs(self.rotation_deg) > 1e-4)
+        )
 
     def sort_key(self) -> tuple[int, str, int]:
         if self.scope == "global":
@@ -112,6 +146,16 @@ class FaceMaterialOverride:
         }
         if self.source_material:
             out["source_material"] = self.source_material
+        if self.u_shift is not None:
+            out["u_shift"] = float(self.u_shift)
+        if self.v_shift is not None:
+            out["v_shift"] = float(self.v_shift)
+        if self.u_scale is not None:
+            out["u_scale"] = float(self.u_scale)
+        if self.v_scale is not None:
+            out["v_scale"] = float(self.v_scale)
+        if self.rotation_deg is not None:
+            out["rotation_deg"] = float(self.rotation_deg)
         return out
 
     @classmethod
@@ -125,6 +169,11 @@ class FaceMaterialOverride:
             target_material=str(data.get("target_material") or ""),
             source_material=str(data.get("source_material") or ""),
             side_id=int(raw_sid) if raw_sid is not None else None,
+            u_shift=data.get("u_shift"),
+            v_shift=data.get("v_shift"),
+            u_scale=data.get("u_scale"),
+            v_scale=data.get("v_scale"),
+            rotation_deg=data.get("rotation_deg"),
         )
 
 
@@ -298,6 +347,37 @@ def apply_face_material_overrides_to_mesh(
             mat_name = new_names[int(new_mids[tri_i])]
             new_colors[tri_i] = _material_preview_rgb(mat_name, int(kinds[tri_i]))
 
+    new_uvs = (
+        np.array(base_mesh.vertex_uvs, dtype=np.float32, copy=True)
+        if base_mesh.vertex_uvs is not None
+        else None
+    )
+    uv_overrides = {int(ov.side_id): ov for ov in overrides if ov.scope == "side" and ov.side_id is not None and ov.has_uv_override}
+    if new_uvs is not None and uv_overrides:
+        sids = np.asarray(base_mesh.source_ids, dtype=np.int32)
+        indices = np.asarray(base_mesh.indices, dtype=np.int32)
+        for sid, ov in sorted(uv_overrides.items()):
+            mask = sids == sid
+            if not np.any(mask):
+                continue
+            v_ids = np.unique(indices[mask].ravel())
+            uv_pts = new_uvs[v_ids].astype(np.float64)
+            rot_rad = math.radians(float(ov.rotation_deg or 0.0))
+            if abs(rot_rad) > 1e-6:
+                c, s = math.cos(rot_rad), math.sin(rot_rad)
+                ru = uv_pts[:, 0] * c - uv_pts[:, 1] * s
+                rv = uv_pts[:, 0] * s + uv_pts[:, 1] * c
+                uv_pts[:, 0], uv_pts[:, 1] = ru, rv
+            if ov.u_scale is not None and ov.u_scale > 1e-4:
+                uv_pts[:, 0] *= 0.25 / float(ov.u_scale)
+            if ov.v_scale is not None and ov.v_scale > 1e-4:
+                uv_pts[:, 1] *= 0.25 / float(ov.v_scale)
+            if ov.u_shift is not None:
+                uv_pts[:, 0] += float(ov.u_shift)
+            if ov.v_shift is not None:
+                uv_pts[:, 1] += float(ov.v_shift)
+            new_uvs[v_ids] = uv_pts.astype(np.float32)
+
     return TriangleMeshData(
         vertices=base_mesh.vertices,
         indices=base_mesh.indices,
@@ -305,11 +385,117 @@ def apply_face_material_overrides_to_mesh(
         source_ids=base_mesh.source_ids,
         face_colors=new_colors,
         vertex_normals=base_mesh.vertex_normals,
-        vertex_uvs=base_mesh.vertex_uvs,
+        vertex_uvs=new_uvs,
         vertex_alphas=base_mesh.vertex_alphas,
         material_ids=new_mids,
         material_names=tuple(new_names),
     )
+
+
+def apply_uv_override_to_axes(
+    u_xyz: tuple[float, float, float],
+    u_offset: float,
+    u_scale: float,
+    v_xyz: tuple[float, float, float],
+    v_offset: float,
+    v_scale: float,
+    override: FaceMaterialOverride,
+) -> tuple[tuple[float, float, float], float, float, tuple[float, float, float], float, float, float]:
+    """Apply shift, scale, and in-plane rotation from *override* onto Source brush ``(uaxis, vaxis)``.
+
+    Returns ``(new_u_xyz, new_u_offset, new_u_scale, new_v_xyz, new_v_offset, new_v_scale, rotation_deg)``.
+    """
+    u_vec = np.asarray((float(u_xyz[0]), float(u_xyz[1]), float(u_xyz[2])), dtype=np.float64)
+    v_vec = np.asarray((float(v_xyz[0]), float(v_xyz[1]), float(v_xyz[2])), dtype=np.float64)
+    un = float(np.linalg.norm(u_vec))
+    vn = float(np.linalg.norm(v_vec))
+    if un > 1e-6:
+        u_vec = u_vec / un
+    if vn > 1e-6:
+        v_vec = v_vec / vn
+
+    rot_deg = float(override.rotation_deg or 0.0)
+    if abs(rot_deg) > 1e-5:
+        rad = math.radians(rot_deg)
+        c, s = math.cos(rad), math.sin(rad)
+        rot_u = u_vec * c + v_vec * s
+        rot_v = -u_vec * s + v_vec * c
+        ru_n = float(np.linalg.norm(rot_u))
+        rv_n = float(np.linalg.norm(rot_v))
+        if ru_n > 1e-6:
+            u_vec = rot_u / ru_n
+        if rv_n > 1e-6:
+            v_vec = rot_v / rv_n
+
+    new_u_off = float(u_offset) + float(override.u_shift or 0.0)
+    new_v_off = float(v_offset) + float(override.v_shift or 0.0)
+    new_u_scale = float(override.u_scale) if override.u_scale is not None else float(u_scale)
+    new_v_scale = float(override.v_scale) if override.v_scale is not None else float(v_scale)
+    return (
+        (round(float(u_vec[0]), 6), round(float(u_vec[1]), 6), round(float(u_vec[2]), 6)),
+        round(new_u_off, 4),
+        round(max(0.01, min(64.0, new_u_scale)), 4),
+        (round(float(v_vec[0]), 6), round(float(v_vec[1]), 6), round(float(v_vec[2]), 6)),
+        round(new_v_off, 4),
+        round(max(0.01, min(64.0, new_v_scale)), 4),
+        round(rot_deg, 4),
+    )
+
+
+def get_side_material_override(
+    overlay: "VmfOverlayDocument",
+    side_id: int,
+) -> FaceMaterialOverride | None:
+    """Return the active per-``side_id`` override if present."""
+    sid = int(side_id)
+    for ov in overlay.face_material_overrides:
+        if ov.scope == "side" and ov.side_id == sid:
+            return ov
+    return None
+
+
+def upsert_side_uv_override(
+    overlay: "VmfOverlayDocument",
+    side_id: int,
+    base_material: str,
+    *,
+    target_material: str | None = None,
+    u_shift: float | None = None,
+    v_shift: float | None = None,
+    u_scale: float | None = None,
+    v_scale: float | None = None,
+    rotation_deg: float | None = None,
+) -> "VmfOverlayDocument":
+    """Upsert non-destructive per-face UV Shift/Scale/Rotation (preserving or updating face material)."""
+    sid = int(side_id)
+    src = normalize_vmf_material(base_material)
+    existing = get_side_material_override(overlay, sid)
+    dst = normalize_vmf_material(
+        target_material if target_material is not None else (existing.target_material if existing is not None else src)
+    )
+    if sid < 0 or not dst:
+        return overlay
+    cand = FaceMaterialOverride(
+        scope="side",
+        side_id=sid,
+        source_material=src or (existing.source_material if existing is not None else ""),
+        target_material=dst,
+        u_shift=u_shift,
+        v_shift=v_shift,
+        u_scale=u_scale,
+        v_scale=v_scale,
+        rotation_deg=rotation_deg,
+    )
+    global_map, _ = build_face_material_override_maps(overlay.face_material_overrides)
+    kept = [
+        ov
+        for ov in overlay.face_material_overrides
+        if not (ov.scope == "side" and ov.side_id == sid)
+    ]
+    if cand.has_uv_override or dst != src or (src and src in global_map):
+        kept.append(cand)
+    kept.sort(key=lambda o: o.sort_key())
+    return overlay.with_face_material_overrides(kept)
 
 
 def pick_face_from_backend(
@@ -514,8 +700,10 @@ __all__ = [
     "VmfMaterialUsageEntry",
     "VmfPickedFaceInfo",
     "apply_face_material_overrides_to_mesh",
+    "apply_uv_override_to_axes",
     "build_face_material_override_maps",
     "clear_face_material_overrides",
+    "get_side_material_override",
     "normalize_vmf_material",
     "pick_face_from_backend",
     "pick_face_from_surface_hit",
@@ -524,4 +712,5 @@ __all__ = [
     "summarize_mesh_material_samples",
     "upsert_global_material_swap",
     "upsert_side_material_override",
+    "upsert_side_uv_override",
 ]

@@ -38,6 +38,7 @@ class SymmetryFixOptions:
     include_sculpt_strokes: bool = True
     include_walkability_overrides: bool = True
     include_map_zones: bool = True
+    include_mprefabs: bool = True
     snap_axis_tolerance_hu: float | None = None
     pair_tolerance_hu: float | None = None
 
@@ -71,6 +72,10 @@ class SymmetryMeasurement:
     max_map_zone_error_hu: float = 0.0
     unmatched_map_zones: int = 0
     map_zone_attribute_mismatches: int = 0
+    max_mprefab_error_hu: float = 0.0
+    max_mprefab_yaw_error_deg: float = 0.0
+    unmatched_mprefabs: int = 0
+    mprefab_counterpart_mismatches: int = 0
 
     @property
     def max_position_error_hu(self) -> float:
@@ -84,6 +89,7 @@ class SymmetryMeasurement:
             self.max_walkability_override_error_hu,
             self.max_structure_error_hu,
             self.max_map_zone_error_hu,
+            self.max_mprefab_error_hu,
         ]
         if self.base_error_hu is not None:
             values.append(self.base_error_hu)
@@ -102,6 +108,7 @@ class SymmetryMeasurement:
             + self.unmatched_walkability_overrides
             + self.unmatched_structures
             + self.unmatched_map_zones
+            + self.unmatched_mprefabs
         )
 
     @property
@@ -111,7 +118,9 @@ class SymmetryMeasurement:
             and self.max_route_width_error_hu <= _SYMMETRY_TOL_HU
             and self.max_prop_yaw_error_deg <= _SYMMETRY_TOL_HU
             and self.max_structure_yaw_error_deg <= _SYMMETRY_TOL_HU
+            and self.max_mprefab_yaw_error_deg <= _SYMMETRY_TOL_HU
             and self.map_zone_attribute_mismatches == 0
+            and self.mprefab_counterpart_mismatches == 0
             and self.total_unmatched == 0
         )
 
@@ -149,6 +158,9 @@ class SymmetryFixReport:
     map_zones_balanced: int = 0
     map_zones_snapped_axis: int = 0
     map_zones_mirrored: int = 0
+    mprefabs_balanced: int = 0
+    mprefabs_snapped_axis: int = 0
+    mprefabs_mirrored: int = 0
     max_shift_hu: float = 0.0
     warnings: tuple[str, ...] = ()
 

@@ -313,6 +313,75 @@ class ProjectHistory:
         ]
         return True
 
+    def refresh_mprefab_definition_in_place(self, definition: Any) -> bool:
+        """Update an external ``.mprefab`` definition across current/undo/redo snapshots without pushing Undo."""
+
+        from .mprefab import MprefabDefinition
+
+        if not isinstance(definition, MprefabDefinition):
+            raise TypeError(f"Expected MprefabDefinition, got {type(definition).__name__}")
+        aid = definition.asset_id
+
+        def _upsert_defs(state: ProjectState, *, insert_if_missing: bool) -> ProjectState | None:
+            cur = state.mprefab_definitions
+            found = False
+            out: list[MprefabDefinition] = []
+            for d in cur:
+                if d.asset_id == aid:
+                    found = True
+                    out.append(definition)
+                else:
+                    out.append(d)
+            if not found:
+                if not insert_if_missing:
+                    return None
+                out.append(definition)
+            out.sort(key=lambda d: d.asset_id)
+            new_defs = tuple(out)
+            if new_defs == cur:
+                return None
+            return ensure_valid(replace(state, mprefab_definitions=new_defs))
+
+        remapped: dict[int, ProjectHistorySnapshot] = {}
+
+        def _remap(snap: ProjectHistorySnapshot, *, insert_if_missing: bool) -> ProjectHistorySnapshot:
+            if snap.state_revision in remapped:
+                return remapped[snap.state_revision]
+            updated = _upsert_defs(snap.state, insert_if_missing=insert_if_missing)
+            if updated is None:
+                return snap
+            self._state_rev_seq += 1
+            new_snap = ProjectHistorySnapshot(
+                state=updated,
+                state_revision=self._state_rev_seq,
+                generation_revision=snap.generation_revision,
+            )
+            remapped[snap.state_revision] = new_snap
+            return new_snap
+
+        new_current = _remap(self._current, insert_if_missing=True)
+        changed = new_current is not self._current
+        new_undo: list[ProjectHistoryEntry] = []
+        for entry in self._undo_stack:
+            nb = _remap(entry.before, insert_if_missing=False)
+            na = _remap(entry.after, insert_if_missing=False)
+            if nb is not entry.before or na is not entry.after:
+                changed = True
+            new_undo.append(ProjectHistoryEntry(command=entry.command, before=nb, after=na))
+        new_redo: list[ProjectHistoryEntry] = []
+        for entry in self._redo_stack:
+            nb = _remap(entry.before, insert_if_missing=False)
+            na = _remap(entry.after, insert_if_missing=False)
+            if nb is not entry.before or na is not entry.after:
+                changed = True
+            new_redo.append(ProjectHistoryEntry(command=entry.command, before=nb, after=na))
+        if not changed:
+            return False
+        self._current = new_current
+        self._undo_stack = new_undo
+        self._redo_stack = new_redo
+        return True
+
 
 __all__ = [
     "DEFAULT_MAX_HISTORY_DEPTH",

@@ -18,6 +18,43 @@ if TYPE_CHECKING:
 
 EntityIoOverrideOp = Literal["add", "remove", "replace"]
 _VALID_IO_OPS = frozenset(("add", "remove", "replace"))
+FORBIDDEN_IO_FIELD_CHARS: tuple[str, ...] = (",", "\x1b")
+
+
+def validate_io_field_value(field_name: str, value: str) -> str:
+    """Reject Source SDK 2013 connection delimiters (``,`` and ``\\x1b``) inside I/O fields."""
+    text = str(value or "")
+    if "," in text:
+        raise ValueError(
+            f"Entity I/O {field_name} must not contain ',' (Source 2013 connection delimiter)"
+        )
+    if "\x1b" in text:
+        raise ValueError(
+            f"Entity I/O {field_name} must not contain ESC (\\x1b, Source connection delimiter)"
+        )
+    return text
+
+
+def find_io_entry_validation_error(
+    *,
+    output: str,
+    target: str,
+    input_name: str,
+    params: str,
+) -> str | None:
+    """Return a clear user-facing validation error if any I/O field contains ``,`` or ``\\x1b``."""
+    for label, raw in (
+        ("Output", output),
+        ("Target", target),
+        ("Input", input_name),
+        ("Parameter", params),
+    ):
+        text = str(raw or "")
+        if "," in text:
+            return f"{label} cannot contain ',' (comma shifts Source 2013 connections columns)."
+        if "\x1b" in text:
+            return f"{label} cannot contain ESC (\\x1b, reserved Source I/O field delimiter)."
+    return None
 IoOriginState = Literal["base", "added", "replaced", "removed"]
 
 # Source Engine special / built-in targetnames that never correspond to a placed entity's targetname.
@@ -57,9 +94,10 @@ class EntityOutputEntry:
     times: int = -1
 
     def __post_init__(self) -> None:
-        out_name = str(self.output or "").strip()
-        targ = str(self.target or "").strip()
-        inp = str(self.input_name or "").strip()
+        out_name = validate_io_field_value("output", str(self.output or "").strip())
+        targ = validate_io_field_value("target", str(self.target or "").strip())
+        inp = validate_io_field_value("input_name", str(self.input_name or "").strip())
+        params_raw = validate_io_field_value("params", str(self.params or ""))
         if not out_name:
             raise ValueError("EntityOutputEntry.output must be non-empty")
         if not inp:
@@ -73,7 +111,7 @@ class EntityOutputEntry:
         object.__setattr__(self, "output", out_name)
         object.__setattr__(self, "target", targ)
         object.__setattr__(self, "input_name", inp)
-        object.__setattr__(self, "params", str(self.params or ""))
+        object.__setattr__(self, "params", params_raw)
         object.__setattr__(self, "delay", round(delay, 4))
         object.__setattr__(self, "times", times)
 
@@ -93,46 +131,52 @@ def format_connection_spec(
     times: int = -1,
 ) -> str:
     """Format a Source Engine I/O connection spec string."""
-    return f"{str(target).strip()},{str(input_name).strip()},{str(params or '')},{_fmt_delay(delay)},{int(times)}"
+    targ = validate_io_field_value("target", str(target or "").strip())
+    inp = validate_io_field_value("input_name", str(input_name or "").strip())
+    par = validate_io_field_value("params", str(params or ""))
+    return f"{targ},{inp},{par},{_fmt_delay(delay)},{int(times)}"
 
 
 def parse_connection_spec(output_name: str, spec: str) -> EntityOutputEntry | None:
     """Parse a comma- or ESC-separated (``\\x1b``) VMF connection string into an :class:`EntityOutputEntry`."""
     out_clean = str(output_name or "").strip()
-    raw = str(spec or "").strip()
-    if not out_clean or not raw:
+    raw = str(spec or "").strip("\r\n")
+    if not out_clean or not raw.strip():
         return None
     sep = "\x1b" if "\x1b" in raw else ","
-    parts = [p.strip() for p in raw.split(sep)]
-    if len(parts) < 2:
+    raw_parts = raw.split(sep)
+    if len(raw_parts) < 2:
         return None
-    target = parts[0]
-    input_name = parts[1]
+    target = raw_parts[0].strip()
+    input_name = raw_parts[1].strip()
     if not input_name:
         return None
-    params = parts[2] if len(parts) >= 3 else ""
+    params = raw_parts[2] if len(raw_parts) >= 3 else ""
     delay = 0.0
-    if len(parts) >= 4 and parts[3]:
+    if len(raw_parts) >= 4 and raw_parts[3].strip():
         try:
-            delay = max(0.0, float(parts[3]))
+            delay = max(0.0, float(raw_parts[3].strip()))
         except ValueError:
             delay = 0.0
     times = -1
-    if len(parts) >= 5 and parts[4]:
+    if len(raw_parts) >= 5 and raw_parts[4].strip():
         try:
-            times = int(float(parts[4]))
+            times = int(float(raw_parts[4].strip()))
         except ValueError:
             times = -1
     if times == 0:
         times = -1
-    return EntityOutputEntry(
-        output=out_clean,
-        target=target,
-        input_name=input_name,
-        params=params,
-        delay=delay,
-        times=times,
-    )
+    try:
+        return EntityOutputEntry(
+            output=out_clean,
+            target=target,
+            input_name=input_name,
+            params=params,
+            delay=delay,
+            times=times,
+        )
+    except ValueError:
+        return None
 
 
 @dataclass(frozen=True)
@@ -161,8 +205,16 @@ class EntityIoOverride:
             object.__setattr__(self, "base_index", int(self.base_index))
         else:
             object.__setattr__(self, "base_index", None)
+        out_clean = str(self.output or "").strip()
+        targ_clean = str(self.target or "").strip()
+        inp_clean = str(self.input_name or "").strip()
+        params_raw = str(self.params or "")
         if self.op in ("add", "replace"):
-            if not str(self.output or "").strip() or not str(self.input_name or "").strip():
+            out_clean = validate_io_field_value("output", out_clean)
+            targ_clean = validate_io_field_value("target", targ_clean)
+            inp_clean = validate_io_field_value("input_name", inp_clean)
+            params_raw = validate_io_field_value("params", params_raw)
+            if not out_clean or not inp_clean:
                 raise ValueError(f"EntityIoOverride(op={self.op!r}) requires non-empty output and input_name")
         delay = float(self.delay)
         if not math.isfinite(delay) or delay < 0.0:
@@ -170,10 +222,10 @@ class EntityIoOverride:
         times = int(self.times)
         if times == 0:
             times = -1
-        object.__setattr__(self, "output", str(self.output or "").strip())
-        object.__setattr__(self, "target", str(self.target or "").strip())
-        object.__setattr__(self, "input_name", str(self.input_name or "").strip())
-        object.__setattr__(self, "params", str(self.params or ""))
+        object.__setattr__(self, "output", out_clean)
+        object.__setattr__(self, "target", targ_clean)
+        object.__setattr__(self, "input_name", inp_clean)
+        object.__setattr__(self, "params", params_raw)
         object.__setattr__(self, "delay", round(delay, 4))
         object.__setattr__(self, "times", times)
         object.__setattr__(self, "entry_id", str(self.entry_id or "").strip())
@@ -343,6 +395,24 @@ class VmfIoGraph:
         return len(self.broken_outputs)
 
 
+@dataclass(frozen=True)
+class _SceneIoIndex:
+    """Cached O(N + E) targetname/classname and connection index for a single overlay revision."""
+
+    cache_key: tuple[int, int, int]
+    by_tname: dict[str, tuple[SceneObject, ...]]
+    by_cname: dict[str, tuple[SceneObject, ...]]
+    deleted_tnames: frozenset[str]
+    all_targetnames: tuple[str, ...]
+    tname_by_oid: dict[str, str]
+    obj_by_id: dict[str, SceneObject]
+    io_overrides_by_hid: dict[int, tuple[EntityIoOverride, ...]]
+    outgoing_by_oid: dict[str, tuple[ResolvedEntityOutput, ...]]
+    incoming_by_oid: dict[str, tuple[ResolvedEntityOutput, ...]]
+    broken_outputs: tuple[ResolvedEntityOutput, ...]
+    total_output_count: int
+
+
 def _object_targetname(obj: SceneObject) -> str:
     for k, v in obj.kv:
         if k.lower() == "targetname":
@@ -357,35 +427,49 @@ def _build_target_indices(
     dict[str, tuple[SceneObject, ...]],
     frozenset[str],
     tuple[str, ...],
+    dict[str, str],
+    dict[str, SceneObject],
+    dict[int, tuple[EntityIoOverride, ...]],
 ]:
-    """Index active targetnames, classnames, and deleted-base targetnames (case-insensitive)."""
+    """Index active targetnames, classnames, deleted-base targetnames, and I/O overrides in O(N + M_io)."""
     by_tname: dict[str, list[SceneObject]] = {}
     by_cname: dict[str, list[SceneObject]] = {}
     exact_tnames: set[str] = set()
+    tname_by_oid: dict[str, str] = {}
+    obj_by_id: dict[str, SceneObject] = {}
 
     for obj in backend.objects.active_objects():
+        obj_by_id[obj.object_id] = obj
         cname_l = obj.classname.strip().lower()
         if cname_l:
             by_cname.setdefault(cname_l, []).append(obj)
         tn = _object_targetname(obj)
         if tn:
+            tname_by_oid[obj.object_id] = tn
             exact_tnames.add(tn)
             by_tname.setdefault(tn.lower(), []).append(obj)
 
+    overlay = backend.overlay
     deleted_tnames: set[str] = set()
-    deleted_hids = backend.overlay.deleted_hammer_ids()
-    for hid in deleted_hids:
+    for hid in overlay.deleted_hammer_ids():
         base_obj = backend.base_object_by_hammer_id(hid)
         if base_obj is not None:
             tn = _object_targetname(base_obj)
             if tn:
                 deleted_tnames.add(tn.lower())
 
+    io_ov_map: dict[int, list[EntityIoOverride]] = {}
+    for ov in overlay.entity_io_overrides:
+        io_ov_map.setdefault(int(ov.hammer_id), []).append(ov)
+
     return (
         {k: tuple(v) for k, v in by_tname.items()},
         {k: tuple(v) for k, v in by_cname.items()},
         frozenset(deleted_tnames),
         tuple(sorted(exact_tnames, key=str.lower)),
+        tname_by_oid,
+        obj_by_id,
+        {hid: tuple(ovs) for hid, ovs in io_ov_map.items()},
     )
 
 
@@ -435,16 +519,21 @@ def _resolve_outputs_for_object(
     deleted_tnames: frozenset[str],
     *,
     include_removed: bool = False,
+    io_overrides_by_hid: dict[int, tuple[EntityIoOverride, ...]] | None = None,
+    src_targetname: str | None = None,
 ) -> tuple[ResolvedEntityOutput, ...]:
-    src_tname = _object_targetname(obj)
+    src_tname = src_targetname if src_targetname is not None else _object_targetname(obj)
     rows: list[ResolvedEntityOutput] = []
 
     if obj.hammer_id is not None:
         base_obj = backend.base_object_by_hammer_id(obj.hammer_id)
         base_conns = base_obj.connections if base_obj is not None else obj.connections
-        overrides = tuple(
-            ov for ov in backend.overlay.entity_io_overrides if ov.hammer_id == obj.hammer_id
-        )
+        if io_overrides_by_hid is not None:
+            overrides = io_overrides_by_hid.get(obj.hammer_id, ())
+        else:
+            overrides = tuple(
+                ov for ov in backend.overlay.entity_io_overrides if ov.hammer_id == obj.hammer_id
+            )
         removed_by_idx: set[int] = set()
         replaced_by_idx: dict[int, EntityIoOverride] = {}
         added_ovs: list[EntityIoOverride] = []
@@ -577,6 +666,67 @@ def _resolve_outputs_for_object(
     return tuple(rows)
 
 
+def _get_or_build_io_index(backend: "VmfOverlaySceneBackend") -> _SceneIoIndex:
+    """Return a cached O(N + E) scene I/O index for *backend*'s current object-store revision."""
+    store = backend.objects
+    cache_key = (id(store), int(store.overlay_revision), int(store.base_revision))
+    cached = getattr(backend, "_cached_io_index", None)
+    if isinstance(cached, _SceneIoIndex) and cached.cache_key == cache_key:
+        return cached
+
+    by_tname, by_cname, deleted_tnames, all_tnames, tname_by_oid, obj_by_id, io_ov_by_hid = (
+        _build_target_indices(backend)
+    )
+    outgoing_by_oid: dict[str, tuple[ResolvedEntityOutput, ...]] = {}
+    incoming_acc: dict[str, list[ResolvedEntityOutput]] = {}
+    broken: list[ResolvedEntityOutput] = []
+    total_outputs = 0
+
+    for obj in store.active_objects():
+        if not obj.connections:
+            continue
+        rows = _resolve_outputs_for_object(
+            backend,
+            obj,
+            by_tname,
+            by_cname,
+            deleted_tnames,
+            include_removed=False,
+            io_overrides_by_hid=io_ov_by_hid,
+            src_targetname=tname_by_oid.get(obj.object_id, ""),
+        )
+        if not rows:
+            continue
+        outgoing_by_oid[obj.object_id] = rows
+        total_outputs += len(rows)
+        for row in rows:
+            if row.is_broken:
+                broken.append(row)
+            for tid in row.target_object_ids:
+                incoming_acc.setdefault(tid, []).append(row)
+
+    broken.sort(key=lambda r: (r.source_classname.lower(), r.source_object_id, r.output.lower(), r.target.lower()))
+    idx = _SceneIoIndex(
+        cache_key=cache_key,
+        by_tname=by_tname,
+        by_cname=by_cname,
+        deleted_tnames=deleted_tnames,
+        all_targetnames=all_tnames,
+        tname_by_oid=tname_by_oid,
+        obj_by_id=obj_by_id,
+        io_overrides_by_hid=io_ov_by_hid,
+        outgoing_by_oid=outgoing_by_oid,
+        incoming_by_oid={k: tuple(v) for k, v in incoming_acc.items()},
+        broken_outputs=tuple(broken),
+        total_output_count=total_outputs,
+    )
+    try:
+        setattr(backend, "_cached_io_index", idx)
+    except (AttributeError, TypeError):
+        pass
+    return idx
+
+
 def resolve_entity_connections(
     backend: "VmfOverlaySceneBackend",
     object_id: str,
@@ -584,17 +734,23 @@ def resolve_entity_connections(
     include_removed: bool = True,
 ) -> tuple[ResolvedEntityOutput, ...]:
     """Return resolved outgoing I/O rows (including optional removed base rows) for *object_id*."""
-    obj = backend.objects.get(object_id)
+    idx = _get_or_build_io_index(backend)
+    obj = idx.obj_by_id.get(object_id)
     if obj is None:
         return ()
-    by_tname, by_cname, deleted_tnames, _all_tn = _build_target_indices(backend)
+    if not include_removed:
+        return idx.outgoing_by_oid.get(object_id, ())
+    if obj.hammer_id is None or obj.hammer_id not in idx.io_overrides_by_hid:
+        return idx.outgoing_by_oid.get(object_id, ())
     return _resolve_outputs_for_object(
         backend,
         obj,
-        by_tname,
-        by_cname,
-        deleted_tnames,
-        include_removed=include_removed,
+        idx.by_tname,
+        idx.by_cname,
+        idx.deleted_tnames,
+        include_removed=True,
+        io_overrides_by_hid=idx.io_overrides_by_hid,
+        src_targetname=idx.tname_by_oid.get(object_id, ""),
     )
 
 
@@ -602,39 +758,18 @@ def resolve_incoming_connections(
     backend: "VmfOverlaySceneBackend",
     object_id: str,
 ) -> tuple[ResolvedEntityOutput, ...]:
-    """Return all active outgoing rows across the scene that target *object_id*."""
-    target_obj = backend.objects.get(object_id)
-    if target_obj is None:
+    """Return all active outgoing rows across the scene that target *object_id* (O(1) indexed)."""
+    idx = _get_or_build_io_index(backend)
+    if object_id not in idx.obj_by_id:
         return ()
-    by_tname, by_cname, deleted_tnames, _all_tn = _build_target_indices(backend)
-    incoming: list[ResolvedEntityOutput] = []
-    for obj in backend.objects.active_objects():
-        if not obj.connections:
-            continue
-        for row in _resolve_outputs_for_object(
-            backend, obj, by_tname, by_cname, deleted_tnames, include_removed=False
-        ):
-            if object_id in row.target_object_ids:
-                incoming.append(row)
-    return tuple(incoming)
+    return idx.incoming_by_oid.get(object_id, ())
 
 
 def detect_broken_io_targets(
     backend: "VmfOverlaySceneBackend",
 ) -> tuple[ResolvedEntityOutput, ...]:
     """Return every active entity output whose targetname matches zero active entities."""
-    by_tname, by_cname, deleted_tnames, _all_tn = _build_target_indices(backend)
-    broken: list[ResolvedEntityOutput] = []
-    for obj in backend.objects.active_objects():
-        if not obj.connections:
-            continue
-        for row in _resolve_outputs_for_object(
-            backend, obj, by_tname, by_cname, deleted_tnames, include_removed=False
-        ):
-            if row.is_broken:
-                broken.append(row)
-    broken.sort(key=lambda r: (r.source_classname.lower(), r.source_object_id, r.output.lower(), r.target.lower()))
-    return tuple(broken)
+    return _get_or_build_io_index(backend).broken_outputs
 
 
 def build_vmf_io_graph(
@@ -645,257 +780,148 @@ def build_vmf_io_graph(
     include_incoming: bool = True,
     include_outgoing: bool = True,
 ) -> VmfIoGraph:
-    """Build the 2D/3D I/O link list and global broken-target inventory for *backend*."""
-    by_tname, by_cname, deleted_tnames, all_tnames = _build_target_indices(backend)
-    active_objs = backend.objects.active_objects()
-    obj_by_id = {o.object_id: o for o in active_objs}
-    sel_set = frozenset(str(oid) for oid in selected_object_ids if oid in obj_by_id)
-
-    links: list[VmfIoLink] = []
-    broken: list[ResolvedEntityOutput] = []
-    total_outputs = 0
-
-    for obj in active_objs:
-        if not obj.connections:
-            continue
-        rows = _resolve_outputs_for_object(
-            backend, obj, by_tname, by_cname, deleted_tnames, include_removed=False
+    """Build the 2D/3D I/O link list and global broken-target inventory in O(N + E) / O(deg)."""
+    idx = _get_or_build_io_index(backend)
+    if scope == "off" or scope == "broken":
+        return VmfIoGraph(
+            links=(),
+            broken_outputs=idx.broken_outputs,
+            all_targetnames=idx.all_targetnames,
+            total_output_count=idx.total_output_count,
         )
-        total_outputs += len(rows)
-        for row in rows:
-            if row.is_broken:
-                broken.append(row)
-            if scope == "off" or scope == "broken":
-                continue
-            for tid in row.target_object_ids:
+
+    obj_by_id = idx.obj_by_id
+    tname_by_oid = idx.tname_by_oid
+    sel_set = frozenset(str(oid) for oid in selected_object_ids if oid in obj_by_id)
+    links: list[VmfIoLink] = []
+
+    if scope == "selected":
+        if not sel_set:
+            return VmfIoGraph(
+                links=(),
+                broken_outputs=idx.broken_outputs,
+                all_targetnames=idx.all_targetnames,
+                total_output_count=idx.total_output_count,
+            )
+        seen_link_keys: set[tuple[str, str, str, str, str, float]] = set()
+        if include_outgoing:
+            for sid in sel_set:
+                src = obj_by_id.get(sid)
+                if src is None:
+                    continue
+                for row in idx.outgoing_by_oid.get(sid, ()):
+                    for tid in row.target_object_ids:
+                        tgt = obj_by_id.get(tid)
+                        if tgt is None:
+                            continue
+                        lkey = (sid, tid, row.output, row.input_name, row.params, row.delay)
+                        seen_link_keys.add(lkey)
+                        links.append(
+                            VmfIoLink(
+                                source_object_id=src.object_id,
+                                target_object_id=tgt.object_id,
+                                source_classname=src.classname,
+                                target_classname=tgt.classname,
+                                source_label=row.source_targetname or src.label or src.classname,
+                                target_label=tname_by_oid.get(tgt.object_id) or tgt.label or tgt.classname,
+                                source_origin=src.origin,
+                                target_origin=tgt.origin,
+                                output=row.output,
+                                input_name=row.input_name,
+                                params=row.params,
+                                delay=row.delay,
+                                is_override=(row.origin_state != "base"),
+                                direction_role="outgoing",
+                            )
+                        )
+        if include_incoming:
+            for tid in sel_set:
                 tgt = obj_by_id.get(tid)
                 if tgt is None:
                     continue
-                if scope == "selected":
-                    if not sel_set:
+                for row in idx.incoming_by_oid.get(tid, ()):
+                    src = obj_by_id.get(row.source_object_id)
+                    if src is None:
                         continue
-                    is_out = include_outgoing and (obj.object_id in sel_set)
-                    is_in = include_incoming and (tid in sel_set)
-                    if not (is_out or is_in):
+                    lkey = (src.object_id, tid, row.output, row.input_name, row.params, row.delay)
+                    if lkey in seen_link_keys:
                         continue
-                    role: Literal["outgoing", "incoming", "scene"] = "outgoing" if is_out else "incoming"
-                else:
-                    role = "outgoing" if obj.object_id in sel_set else (
-                        "incoming" if tid in sel_set else "scene"
-                    )
-                links.append(
-                    VmfIoLink(
-                        source_object_id=obj.object_id,
-                        target_object_id=tgt.object_id,
-                        source_classname=obj.classname,
-                        target_classname=tgt.classname,
-                        source_label=row.source_targetname or obj.label or obj.classname,
-                        target_label=_object_targetname(tgt) or tgt.label or tgt.classname,
-                        source_origin=obj.origin,
-                        target_origin=tgt.origin,
-                        output=row.output,
-                        input_name=row.input_name,
-                        params=row.params,
-                        delay=row.delay,
-                        is_override=(row.origin_state != "base"),
-                        direction_role=role,
-                    )
-                )
-
-    broken.sort(key=lambda r: (r.source_classname.lower(), r.source_object_id, r.output.lower(), r.target.lower()))
-    return VmfIoGraph(
-        links=tuple(links),
-        broken_outputs=tuple(broken),
-        all_targetnames=all_tnames,
-        total_output_count=total_outputs,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Pure Non-Destructive Overlay Mutation Helpers (1-Undo Atomic)
-# ---------------------------------------------------------------------------
-
-
-def _next_io_entry_id(doc: "VmfOverlayDocument", hammer_id: int) -> str:
-    used = {ov.entry_id for ov in doc.entity_io_overrides if ov.hammer_id == hammer_id and ov.entry_id}
-    idx = 1
-    while f"io_{hammer_id}_{idx:03d}" in used:
-        idx += 1
-    return f"io_{hammer_id}_{idx:03d}"
-
-
-def add_entity_output_to_overlay(
-    backend: "VmfOverlaySceneBackend",
-    object_id: str,
-    entry: EntityOutputEntry,
-) -> "VmfOverlayDocument | None":
-    """Return an updated overlay adding *entry* to *object_id* (base entity or added entity)."""
-    obj = backend.objects.get(object_id)
-    if obj is None or obj.locked or obj.origin_layer == "procedural_zone":
-        return None
-    doc = backend.overlay
-    if obj.hammer_id is not None:
-        eid = _next_io_entry_id(doc, obj.hammer_id)
-        ov = EntityIoOverride(
-            hammer_id=obj.hammer_id,
-            op="add",
-            output=entry.output,
-            target=entry.target,
-            input_name=entry.input_name,
-            params=entry.params,
-            delay=entry.delay,
-            times=entry.times,
-            entry_id=eid,
-        )
-        return doc.with_entity_io_overrides((*doc.entity_io_overrides, ov))
-
-    existing = next((e for e in doc.added_entities if e.entity_id == object_id), None)
-    if existing is None:
-        return None
-    new_conns = (*existing.connections, entry.as_pair())
-    return doc.with_added_entity(replace(existing, connections=new_conns))
-
-
-def update_entity_output_in_overlay(
-    backend: "VmfOverlaySceneBackend",
-    object_id: str,
-    entry: EntityOutputEntry,
-    *,
-    base_index: int | None = None,
-    override_entry_id: str = "",
-    added_index: int | None = None,
-) -> "VmfOverlayDocument | None":
-    """Return an updated overlay modifying one existing output row on *object_id*."""
-    obj = backend.objects.get(object_id)
-    if obj is None or obj.locked or obj.origin_layer == "procedural_zone":
-        return None
-    doc = backend.overlay
-    if obj.hammer_id is not None:
-        hid = obj.hammer_id
-        if base_index is not None:
-            kept = [
-                ov
-                for ov in doc.entity_io_overrides
-                if not (ov.hammer_id == hid and ov.base_index == int(base_index) and ov.op in ("replace", "remove"))
-            ]
-            kept.append(
-                EntityIoOverride(
-                    hammer_id=hid,
-                    op="replace",
-                    base_index=int(base_index),
-                    output=entry.output,
-                    target=entry.target,
-                    input_name=entry.input_name,
-                    params=entry.params,
-                    delay=entry.delay,
-                    times=entry.times,
-                )
-            )
-            return doc.with_entity_io_overrides(tuple(kept))
-        if override_entry_id:
-            updated_list: list[EntityIoOverride] = []
-            matched = False
-            for ov in doc.entity_io_overrides:
-                if ov.hammer_id == hid and ov.op == "add" and ov.entry_id == override_entry_id:
-                    updated_list.append(
-                        EntityIoOverride(
-                            hammer_id=hid,
-                            op="add",
-                            output=entry.output,
-                            target=entry.target,
-                            input_name=entry.input_name,
-                            params=entry.params,
-                            delay=entry.delay,
-                            times=entry.times,
-                            entry_id=ov.entry_id,
+                    seen_link_keys.add(lkey)
+                    links.append(
+                        VmfIoLink(
+                            source_object_id=src.object_id,
+                            target_object_id=tgt.object_id,
+                            source_classname=src.classname,
+                            target_classname=tgt.classname,
+                            source_label=row.source_targetname or src.label or src.classname,
+                            target_label=tname_by_oid.get(tgt.object_id) or tgt.label or tgt.classname,
+                            source_origin=src.origin,
+                            target_origin=tgt.origin,
+                            output=row.output,
+                            input_name=row.input_name,
+                            params=row.params,
+                            delay=row.delay,
+                            is_override=(row.origin_state != "base"),
+                            direction_role="incoming",
                         )
                     )
-                    matched = True
-                else:
-                    updated_list.append(ov)
-            return doc.with_entity_io_overrides(tuple(updated_list)) if matched else None
-        return None
+    else:
+        for sid, rows in idx.outgoing_by_oid.items():
+            src = obj_by_id.get(sid)
+            if src is None:
+                continue
+            for row in rows:
+                for tid in row.target_object_ids:
+                    tgt = obj_by_id.get(tid)
+                    if tgt is None:
+                        continue
+                    role: Literal["outgoing", "incoming", "scene"] = (
+                        "outgoing" if sid in sel_set else ("incoming" if tid in sel_set else "scene")
+                    )
+                    links.append(
+                        VmfIoLink(
+                            source_object_id=src.object_id,
+                            target_object_id=tgt.object_id,
+                            source_classname=src.classname,
+                            target_classname=tgt.classname,
+                            source_label=row.source_targetname or src.label or src.classname,
+                            target_label=tname_by_oid.get(tgt.object_id) or tgt.label or tgt.classname,
+                            source_origin=src.origin,
+                            target_origin=tgt.origin,
+                            output=row.output,
+                            input_name=row.input_name,
+                            params=row.params,
+                            delay=row.delay,
+                            is_override=(row.origin_state != "base"),
+                            direction_role=role,
+                        )
+                    )
 
-    existing = next((e for e in doc.added_entities if e.entity_id == object_id), None)
-    if existing is None or added_index is None:
-        return None
-    idx = int(added_index)
-    if not (0 <= idx < len(existing.connections)):
-        return None
-    conns = list(existing.connections)
-    conns[idx] = entry.as_pair()
-    return doc.with_added_entity(replace(existing, connections=tuple(conns)))
-
-
-def remove_entity_output_from_overlay(
-    backend: "VmfOverlaySceneBackend",
-    object_id: str,
-    *,
-    base_index: int | None = None,
-    override_entry_id: str = "",
-    added_index: int | None = None,
-) -> "VmfOverlayDocument | None":
-    """Return an updated overlay removing one output row non-destructively from *object_id*."""
-    obj = backend.objects.get(object_id)
-    if obj is None or obj.locked or obj.origin_layer == "procedural_zone":
-        return None
-    doc = backend.overlay
-    if obj.hammer_id is not None:
-        hid = obj.hammer_id
-        if base_index is not None:
-            kept = [
-                ov
-                for ov in doc.entity_io_overrides
-                if not (ov.hammer_id == hid and ov.base_index == int(base_index) and ov.op in ("replace", "remove"))
-            ]
-            kept.append(EntityIoOverride(hammer_id=hid, op="remove", base_index=int(base_index)))
-            return doc.with_entity_io_overrides(tuple(kept))
-        if override_entry_id:
-            kept = [
-                ov
-                for ov in doc.entity_io_overrides
-                if not (ov.hammer_id == hid and ov.op == "add" and ov.entry_id == override_entry_id)
-            ]
-            if len(kept) == len(doc.entity_io_overrides):
-                return None
-            return doc.with_entity_io_overrides(tuple(kept))
-        return None
-
-    existing = next((e for e in doc.added_entities if e.entity_id == object_id), None)
-    if existing is None or added_index is None:
-        return None
-    idx = int(added_index)
-    if not (0 <= idx < len(existing.connections)):
-        return None
-    conns = tuple(c for i, c in enumerate(existing.connections) if i != idx)
-    return doc.with_added_entity(replace(existing, connections=conns))
-
-
-def restore_base_output_in_overlay(
-    backend: "VmfOverlaySceneBackend",
-    object_id: str,
-    base_index: int,
-) -> "VmfOverlayDocument | None":
-    """Revert a ``remove`` or ``replace`` I/O override at *base_index* back to the original base output."""
-    obj = backend.objects.get(object_id)
-    if obj is None or obj.hammer_id is None:
-        return None
-    doc = backend.overlay
-    hid = obj.hammer_id
-    kept = tuple(
-        ov
-        for ov in doc.entity_io_overrides
-        if not (ov.hammer_id == hid and ov.base_index == int(base_index) and ov.op in ("replace", "remove"))
+    return VmfIoGraph(
+        links=tuple(links),
+        broken_outputs=idx.broken_outputs,
+        all_targetnames=idx.all_targetnames,
+        total_output_count=idx.total_output_count,
     )
-    if len(kept) == len(doc.entity_io_overrides):
-        return None
-    return doc.with_entity_io_overrides(kept)
+
+
+# ---------------------------------------------------------------------------
+# Pure Non-Destructive Overlay Mutation Helpers (re-exported from vmf_io_mutations)
+# ---------------------------------------------------------------------------
+
+from .vmf_io_mutations import (
+    add_entity_output_to_overlay,
+    remove_entity_output_from_overlay,
+    restore_base_output_in_overlay,
+    update_entity_output_in_overlay,
+)
 
 
 __all__ = [
     "EntityIoOverride",
     "EntityIoOverrideOp",
     "EntityOutputEntry",
+    "FORBIDDEN_IO_FIELD_CHARS",
     "IoOriginState",
     "ResolvedEntityOutput",
     "SPECIAL_SOURCE_TARGETS",
@@ -905,6 +931,7 @@ __all__ = [
     "apply_entity_io_overrides",
     "build_vmf_io_graph",
     "detect_broken_io_targets",
+    "find_io_entry_validation_error",
     "format_connection_spec",
     "parse_connection_spec",
     "remove_entity_output_from_overlay",
@@ -912,4 +939,5 @@ __all__ = [
     "resolve_incoming_connections",
     "restore_base_output_in_overlay",
     "update_entity_output_in_overlay",
+    "validate_io_field_value",
 ]

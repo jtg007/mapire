@@ -19,6 +19,7 @@ from .vmf_audit import (
     is_rockcliff_cluster_skin0,
     normalize_asset_path,
 )
+from .vmf_math import kv_ci as _kv_ci
 
 if TYPE_CHECKING:
     from .interfaces import SceneObject, SurfaceQuery
@@ -236,10 +237,6 @@ class VmfSanitizerDryRunReport:
             f"Rockcliff skin0: {self.rockcliff_skin0_count} · Snap props: {self.snap_prop_count} · "
             f"Micro-brushes: {self.micro_brush_count} · Degenerate solids: {self.degenerate_solid_count}"
         )
-
-
-def _kv_ci(obj: "SceneObject") -> dict[str, str]:
-    return {str(k).lower(): str(v) for k, v in obj.kv}
 
 
 def collect_entity_sanitizer_findings(

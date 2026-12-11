@@ -20,6 +20,7 @@ from .layout import (
     SymmetryMode,
 )
 from .map_zones import MapZone
+from .mprefab import MprefabDefinition, MprefabInstance
 from .prop_zones import FoliageEraseStroke, PropZone
 from .skybox_settings import SkyboxSettings
 from .structures import StructurePrefab
@@ -97,6 +98,9 @@ class ProjectState:
     map_zones: tuple[MapZone, ...] = field(default_factory=tuple)
     # Serializable, symmetry-capable architectural prefabs (bridges, bunkers, retaining walls; outside generation_inputs).
     structures: tuple[StructurePrefab, ...] = field(default_factory=tuple)
+    # Imported Blender .mprefab bundle definitions & placed instances (outside generation_inputs).
+    mprefab_definitions: tuple[MprefabDefinition, ...] = field(default_factory=tuple)
+    mprefab_instances: tuple[MprefabInstance, ...] = field(default_factory=tuple)
     # What each team starts a match with (``emp_info_params``: reinforcements and resources); equal for both teams.
     starting_tickets: int = 400
     starting_resources: int = 1000
@@ -148,6 +152,10 @@ class ProjectState:
             object.__setattr__(self, "map_zones", tuple(self.map_zones))
         if isinstance(self.structures, (list, tuple)):
             object.__setattr__(self, "structures", tuple(self.structures))
+        if isinstance(self.mprefab_definitions, (list, tuple)):
+            object.__setattr__(self, "mprefab_definitions", tuple(self.mprefab_definitions))
+        if isinstance(self.mprefab_instances, (list, tuple)):
+            object.__setattr__(self, "mprefab_instances", tuple(self.mprefab_instances))
 
     @property
     def terrain(self) -> "TerrainResult | None":

@@ -483,6 +483,9 @@ def align_to_surface_normal_batch(
     if not targets:
         return VmfBatchResult(0, (), skipped, "No editable entities selected.")
 
+    from .transform_gizmo import align_entity_to_surface_normal
+    from .vmf_lights import format_source_light_pitch_kv, is_directional_light_classname
+
     doc = backend.overlay
     affected: list[str] = []
     no_surface = 0
@@ -492,9 +495,16 @@ def align_to_surface_normal_batch(
         if hit is None:
             no_surface += 1
             continue
-        new_angles = align_angles_to_normal(float(obj.angles[1]), hit.normal)
+        is_dir_light = is_directional_light_classname(obj.classname)
+        new_angles = (
+            align_entity_to_surface_normal(hit.normal, classname=obj.classname, current_yaw_deg=float(obj.angles[1]))
+            if is_dir_light
+            else align_angles_to_normal(float(obj.angles[1]), hit.normal)
+        )
         new_origin = (ox, oy, round(float(hit.z), 2)) if snap_ground else None
         doc = _apply_transform_to_doc(doc, obj, origin=new_origin, angles=new_angles)
+        if is_dir_light:
+            doc = _apply_kv_to_doc(doc, obj, {"pitch": format_source_light_pitch_kv(new_angles)})
         affected.append(obj.object_id)
 
     if not affected:

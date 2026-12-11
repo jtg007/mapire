@@ -19,6 +19,7 @@ from .geometry import (
     transform_point,
 )
 from .map_zones import MapZoneSymmetryMetrics, measure_map_zones_symmetry
+from .mprefabs import MprefabSymmetryMetrics, measure_mprefabs_symmetry
 from .matching import (
     _make_topo_penalty,
     _match_bipartite_min_cost,
@@ -92,6 +93,10 @@ def measure_symmetry(
             max_map_zone_error_hu=max(mx.max_map_zone_error_hu, my.max_map_zone_error_hu),
             unmatched_map_zones=max(mx.unmatched_map_zones, my.unmatched_map_zones),
             map_zone_attribute_mismatches=max(mx.map_zone_attribute_mismatches, my.map_zone_attribute_mismatches),
+            max_mprefab_error_hu=max(mx.max_mprefab_error_hu, my.max_mprefab_error_hu),
+            max_mprefab_yaw_error_deg=max(mx.max_mprefab_yaw_error_deg, my.max_mprefab_yaw_error_deg),
+            unmatched_mprefabs=max(mx.unmatched_mprefabs, my.unmatched_mprefabs),
+            mprefab_counterpart_mismatches=max(mx.mprefab_counterpart_mismatches, my.mprefab_counterpart_mismatches),
         )
     axis_tol, pair_tol = _default_tolerances(state, opts)
     degree, base_adj = _node_topology_signature(state)
@@ -351,6 +356,20 @@ def measure_symmetry(
         else MapZoneSymmetryMetrics()
     )
 
+    mp_metrics = (
+        measure_mprefabs_symmetry(
+            state.mprefab_instances,
+            state.mprefab_definitions,
+            resolved,
+            be_base=state.be_base,
+            nf_base=state.nf_base,
+            axis_tol=axis_tol,
+            pair_tol=pair_tol,
+        )
+        if (opts.include_mprefabs and state.mprefab_instances)
+        else MprefabSymmetryMetrics()
+    )
+
     return SymmetryMeasurement(
         mode=resolved,
         base_error_hu=base_error_hu,
@@ -377,6 +396,10 @@ def measure_symmetry(
         max_map_zone_error_hu=mz_metrics.max_error_hu,
         unmatched_map_zones=mz_metrics.unmatched,
         map_zone_attribute_mismatches=mz_metrics.attribute_mismatches,
+        max_mprefab_error_hu=mp_metrics.max_error_hu,
+        max_mprefab_yaw_error_deg=mp_metrics.max_yaw_error_deg,
+        unmatched_mprefabs=mp_metrics.unmatched,
+        mprefab_counterpart_mismatches=mp_metrics.counterpart_mismatches,
     )
 
 
@@ -406,6 +429,7 @@ def format_symmetry_report(report: SymmetryFixReport) -> str:
         ("props", report.props_balanced, report.props_snapped_axis, report.props_mirrored),
         ("structures", report.structures_balanced, report.structures_snapped_axis, report.structures_mirrored),
         ("map zones", report.map_zones_balanced, report.map_zones_snapped_axis, report.map_zones_mirrored),
+        ("prefabs", report.mprefabs_balanced, report.mprefabs_snapped_axis, report.mprefabs_mirrored),
         ("sculpts", report.sculpts_balanced, report.sculpts_self_symmetrized, report.sculpts_mirrored),
     ):
         sub = []

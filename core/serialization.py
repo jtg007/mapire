@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 
 from .errors import SerializationError, StateValidationError
+from .mprefab import MprefabDefinition, MprefabInstance
 from .layout import (
     ALLOWED_SPAWN_PROP_KINDS,
     AllowedSpawnModels,
@@ -303,6 +304,16 @@ def project_to_dict(state: ProjectState) -> dict[str, Any]:
             if state.structures
             else {}
         ),
+        **(
+            {"mprefab_definitions": [item.to_dict() for item in state.mprefab_definitions]}
+            if state.mprefab_definitions
+            else {}
+        ),
+        **(
+            {"mprefab_instances": [item.to_dict() for item in state.mprefab_instances]}
+            if state.mprefab_instances
+            else {}
+        ),
         "junctions": [
             {
                 "id": junction.junction_id,
@@ -592,6 +603,22 @@ def _parse_starter_building_override(value: Any, path: str) -> StarterBuildingOv
         z_offset_hu=raw.get("z_offset_hu", 0.0),
         deleted=bool(raw.get("deleted", False)),
     )
+
+
+def _parse_mprefab_definition(value: Any, path: str) -> MprefabDefinition:
+    raw = _mapping(value, path)
+    try:
+        return MprefabDefinition.from_dict(raw)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SerializationError("invalid_mprefab_definition", str(exc), path) from exc
+
+
+def _parse_mprefab_instance(value: Any, path: str) -> MprefabInstance:
+    raw = _mapping(value, path)
+    try:
+        return MprefabInstance.from_dict(raw)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SerializationError("invalid_mprefab_instance", str(exc), path) from exc
 
 
 def _parse_generated_prop_override(value: Any, path: str) -> GeneratedPropOverride:
@@ -978,6 +1005,14 @@ def project_from_dict(payload: object) -> ProjectState:
         structures=tuple(
             _parse_structure(value, f"structures[{index}]")
             for index, value in enumerate(_list(raw.get("structures", []), "structures"))
+        ),
+        mprefab_definitions=tuple(
+            _parse_mprefab_definition(value, f"mprefab_definitions[{index}]")
+            for index, value in enumerate(_list(raw.get("mprefab_definitions", []), "mprefab_definitions"))
+        ),
+        mprefab_instances=tuple(
+            _parse_mprefab_instance(value, f"mprefab_instances[{index}]")
+            for index, value in enumerate(_list(raw.get("mprefab_instances", []), "mprefab_instances"))
         ),
         routes=routes,
         terrain_settings=_parse_terrain_settings(

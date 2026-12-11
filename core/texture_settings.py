@@ -450,6 +450,17 @@ _BUILTIN_PRESET_KEYS = frozenset(preset.key for preset in BUILTIN_TEXTURE_PRESET
 _BUILTIN_PRESETS_BY_KEY: dict[str, TexturePreset] = {preset.key: preset for preset in BUILTIN_TEXTURE_PRESETS}
 
 
+def archetype_default_texture_preset(style: Any) -> TexturePreset | None:
+    """Return the canonical built-in biome material/splatting preset for a landscape archetype."""
+
+    from .terrain.archetypes import landscape_profile
+
+    lprofile = landscape_profile(style)
+    if not lprofile.default_texture_preset:
+        return None
+    return _BUILTIN_PRESETS_BY_KEY.get(lprofile.default_texture_preset)
+
+
 def implicit_biome_preset(style: Any, textures: TextureSettings | None) -> TexturePreset | None:
     """Return the active implicit biome preset when ``textures`` has no explicit surface overrides.
 
@@ -460,15 +471,11 @@ def implicit_biome_preset(style: Any, textures: TextureSettings | None) -> Textu
 
     if textures is not None and textures.has_surface_overrides():
         return None
-    from .terrain.archetypes import landscape_profile
     from .terrain_settings import TerrainStyle
 
     if style not in (TerrainStyle.COAST, TerrainStyle.ISLANDS, TerrainStyle.HIGHLANDS, TerrainStyle.MESA):
         return None
-    lprofile = landscape_profile(style)
-    if not lprofile.default_texture_preset:
-        return None
-    return _BUILTIN_PRESETS_BY_KEY.get(lprofile.default_texture_preset)
+    return archetype_default_texture_preset(style)
 
 
 def default_custom_presets_path() -> Path:
@@ -769,6 +776,7 @@ __all__ = [
     "TextureSettings",
     "TextureSlots",
     "all_texture_presets",
+    "archetype_default_texture_preset",
     "default_custom_presets_path",
     "delete_custom_preset",
     "implicit_biome_preset",

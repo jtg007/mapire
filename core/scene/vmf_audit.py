@@ -14,6 +14,7 @@ from .vmf_atmosphere import (
     DEFAULT_SAFE_FARZ_HU,
     ResolvedVmfAtmosphere,
 )
+from .vmf_math import kv_ci as _kv_ci
 
 if TYPE_CHECKING:
     from .interfaces import SceneObject
@@ -298,10 +299,6 @@ class VmfAuditReport:
             f"prop_static {self.prop_static_count} · "
             f"{self.optimization_plan.patch_count} prop(s) optimizable"
         )
-
-
-def _kv_ci(obj: SceneObject) -> dict[str, str]:
-    return {str(k).lower(): str(v) for k, v in obj.kv}
 
 
 def _parse_float_opt(raw: str | None) -> float | None:

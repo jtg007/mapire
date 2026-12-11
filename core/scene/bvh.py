@@ -39,6 +39,7 @@ class TriangleBVH:
         self._mesh = mesh
         self._leaf_size = max(8, int(leaf_size))
         n_tri = mesh.triangle_count
+        self._n_raw_tris = n_tri
 
         if n_tri == 0:
             self._v0 = np.zeros((0, 3), dtype=np.float32)
@@ -48,6 +49,9 @@ class TriangleBVH:
             self._slopes_deg = np.zeros((0,), dtype=np.float32)
             self._kinds = np.zeros((0,), dtype=np.uint8)
             self._source_ids = np.zeros((0,), dtype=np.int32)
+            self._tri_idx_ordered = np.zeros((0, 3), dtype=np.int32)
+            self._tri_min_xy = np.zeros((0, 2), dtype=np.float32)
+            self._tri_max_xy = np.zeros((0, 2), dtype=np.float32)
             self._nodes: tuple[_BVHNode, ...] = ()
             self._bounds = SceneBounds(-512.0, 512.0, -512.0, 512.0, 0.0, 0.0)
             self._xy_grid_nx = 1
@@ -77,9 +81,11 @@ class TriangleBVH:
             lens = lens[valid]
             kinds = mesh.surface_kinds[valid]
             sids = mesh.source_ids[valid]
+            valid_idx = idx[valid]
         else:
             kinds = mesh.surface_kinds
             sids = mesh.source_ids
+            valid_idx = idx
 
         n_valid = int(v0.shape[0])
         if n_valid == 0:
@@ -90,6 +96,9 @@ class TriangleBVH:
             self._slopes_deg = np.zeros((0,), dtype=np.float32)
             self._kinds = np.zeros((0,), dtype=np.uint8)
             self._source_ids = np.zeros((0,), dtype=np.int32)
+            self._tri_idx_ordered = np.zeros((0, 3), dtype=np.int32)
+            self._tri_min_xy = np.zeros((0, 2), dtype=np.float32)
+            self._tri_max_xy = np.zeros((0, 2), dtype=np.float32)
             self._nodes = ()
             self._bounds = SceneBounds(-512.0, 512.0, -512.0, 512.0, 0.0, 0.0)
             self._xy_grid_nx = 1
@@ -185,6 +194,7 @@ class TriangleBVH:
         self._slopes_deg = np.ascontiguousarray(slopes_deg[order], dtype=np.float32)
         self._kinds = np.ascontiguousarray(kinds[order], dtype=np.uint8)
         self._source_ids = np.ascontiguousarray(sids[order], dtype=np.int32)
+        self._tri_idx_ordered = np.ascontiguousarray(valid_idx[order], dtype=np.int32)
         self._nodes = tuple(nodes)
 
         # Build lightweight 2D XY uniform grid for O(1) vertical multi-level queries.
@@ -268,6 +278,10 @@ class TriangleBVH:
     @property
     def mesh(self) -> TriangleMeshData:
         return self._mesh
+
+    def iter_triangle_bvhs(self) -> tuple["TriangleBVH", ...]:
+        """Yield non-empty underlying ``TriangleBVH`` leaves (API parity with ``CompositeBVH``)."""
+        return (self,) if self._nodes else ()
 
     def _hit_from_triangle(self, tid: int, x: float, y: float, z: float, dist: float) -> SurfaceHit:
         nx, ny, nz = float(self._normals[tid, 0]), float(self._normals[tid, 1]), float(self._normals[tid, 2])
@@ -385,12 +399,28 @@ class TriangleBVH:
         *,
         min_dist: float = 1e-3,
         ignore_water: bool = True,
+        max_z: float | None = None,
+        skip_source_ids: frozenset[int] | None = None,
+        allow_source_ids: frozenset[int] | None = None,
     ) -> SurfaceHit | None:
         """Double-sided 3D raycast against the BVH; returns closest hit in ``[min_dist, max_dist]``."""
         if not self._nodes or max_dist <= min_dist:
             return None
         ox, oy, oz = float(origin[0]), float(origin[1]), float(origin[2])
         dx, dy, dz = float(direction[0]), float(direction[1]), float(direction[2])
+        cut_z = float(max_z) if max_z is not None else None
+        if allow_source_ids is not None and not allow_source_ids:
+            return None
+        allow_arr = (
+            np.fromiter(allow_source_ids, dtype=np.int32, count=len(allow_source_ids))
+            if allow_source_ids is not None
+            else None
+        )
+        skip_arr = (
+            np.fromiter(skip_source_ids, dtype=np.int32, count=len(skip_source_ids))
+            if skip_source_ids
+            else None
+        )
         dlen = math.sqrt(dx * dx + dy * dy + dz * dz)
         if dlen <= _EPS:
             return None
@@ -400,8 +430,6 @@ class TriangleBVH:
         inv_x = 1.0 / dx if abs(dx) > 1e-12 else math.copysign(1e12, dx or 1.0)
         inv_y = 1.0 / dy if abs(dy) > 1e-12 else math.copysign(1e12, dy or 1.0)
         inv_z = 1.0 / dz if abs(dz) > 1e-12 else math.copysign(1e12, dz or 1.0)
-        dir_vec = np.array([dx, dy, dz], dtype=np.float32)
-        orig_vec = np.array([ox, oy, oz], dtype=np.float32)
 
         best_t = float(max_dist)
         best_tid = -1
@@ -410,6 +438,8 @@ class TriangleBVH:
 
         while stack:
             node = nodes[stack.pop()]
+            if cut_z is not None and node.bmin_z > cut_z + 1e-3:
+                continue
             # Slab AABB test
             tx1 = (node.bmin_x - ox) * inv_x
             tx2 = (node.bmax_x - ox) * inv_x
@@ -439,47 +469,49 @@ class TriangleBVH:
                 continue
 
             if node.count > 0:
-                s = node.start
-                e = s + node.count
-                e1 = self._e1[s:e]
-                e2 = self._e2[s:e]
-                pvec = np.cross(dir_vec, e2)
-                det = np.einsum("ij,ij->i", e1, pvec)
+                s, e = node.start, node.start + node.count
+                e1, e2 = self._e1[s:e], self._e2[s:e]
+                e1x, e1y, e1z = e1[:, 0], e1[:, 1], e1[:, 2]
+                e2x, e2y, e2z = e2[:, 0], e2[:, 1], e2[:, 2]
+                px, py, pz = dy * e2z - dz * e2y, dz * e2x - dx * e2z, dx * e2y - dy * e2x
+                det = e1x * px + e1y * py + e1z * pz
                 mask = np.abs(det) > 1e-7
                 if ignore_water:
                     mask &= self._kinds[s:e] != TriangleMeshData.KIND_WATER
+                if allow_arr is not None:
+                    mask &= np.isin(self._source_ids[s:e], allow_arr)
+                if skip_arr is not None:
+                    mask &= ~np.isin(self._source_ids[s:e], skip_arr)
                 if not np.any(mask):
                     continue
                 local_idx = np.nonzero(mask)[0]
                 inv_det = 1.0 / det[local_idx]
-                tvec = orig_vec - self._v0[s + local_idx]
-                u = np.einsum("ij,ij->i", tvec, pvec[local_idx]) * inv_det
+                v0_l = self._v0[s + local_idx]
+                tx, ty, tz = ox - v0_l[:, 0], oy - v0_l[:, 1], oz - v0_l[:, 2]
+                u = (tx * px[local_idx] + ty * py[local_idx] + tz * pz[local_idx]) * inv_det
                 u_ok = (u >= -1e-5) & (u <= 1.0 + 1e-5)
                 if not np.any(u_ok):
                     continue
-                local_idx = local_idx[u_ok]
-                inv_det = inv_det[u_ok]
-                tvec = tvec[u_ok]
-                u = u[u_ok]
-                qvec = np.cross(tvec, e1[local_idx])
-                v = (qvec @ dir_vec) * inv_det
+                local_idx, inv_det, u = local_idx[u_ok], inv_det[u_ok], u[u_ok]
+                tx, ty, tz = tx[u_ok], ty[u_ok], tz[u_ok]
+                e1l_x, e1l_y, e1l_z = e1x[local_idx], e1y[local_idx], e1z[local_idx]
+                qx, qy, qz = ty * e1l_z - tz * e1l_y, tz * e1l_x - tx * e1l_z, tx * e1l_y - ty * e1l_x
+                v = (qx * dx + qy * dy + qz * dz) * inv_det
                 v_ok = (v >= -1e-5) & (u + v <= 1.0 + 1e-5)
                 if not np.any(v_ok):
                     continue
-                local_idx = local_idx[v_ok]
-                inv_det = inv_det[v_ok]
-                qvec = qvec[v_ok]
-                t = np.einsum("ij,ij->i", e2[local_idx], qvec) * inv_det
+                local_idx, inv_det = local_idx[v_ok], inv_det[v_ok]
+                t = (e2x[local_idx] * qx[v_ok] + e2y[local_idx] * qy[v_ok] + e2z[local_idx] * qz[v_ok]) * inv_det
                 t_ok = (t >= min_dist) & (t <= best_t)
+                if cut_z is not None:
+                    t_ok &= (oz + dz * t) <= (cut_z + 1e-3)
                 if not np.any(t_ok):
                     continue
-                t_hits = t[t_ok]
-                idx_hits = local_idx[t_ok]
+                t_hits, idx_hits = t[t_ok], local_idx[t_ok]
                 argmin = int(np.argmin(t_hits))
                 t_best_local = float(t_hits[argmin])
                 if t_best_local < best_t:
-                    best_t = t_best_local
-                    best_tid = s + int(idx_hits[argmin])
+                    best_t, best_tid = t_best_local, s + int(idx_hits[argmin])
             else:
                 if node.right >= 0:
                     stack.append(node.right)
@@ -654,164 +686,20 @@ class TriangleBVH:
         Prefer displacements and highest walkable floors; fills any unhit border
         cells smoothly so downstream 2D analyzers always receive finite heights.
         """
+        from .bvh_composite import derive_primary_heightfield_from_arrays
+
         b = self._bounds if bounds is None else bounds
-        gw = max(2, int(grid_width))
-        gh = max(2, int(grid_height))
-        if self._v0.shape[0] == 0:
-            return HeightField(
-                np.full((gh, gw), b.min_z, dtype=np.float64),
-                world_width_hu=b.width_hu,
-                world_height_hu=b.height_hu,
-                origin_x_hu=b.center_x,
-                origin_y_hu=b.center_y,
-            )
-
-        # Select upward-facing non-water triangles.
-        not_water = self._kinds != TriangleMeshData.KIND_WATER
-        is_disp = self._kinds == TriangleMeshData.KIND_DISPLACEMENT
-        nz = self._normals[:, 2]
-        mask = not_water & ((nz >= 0.1) | (is_disp & (np.abs(nz) >= 0.1)))
-        if not np.any(mask):
-            mask = not_water
-        if not np.any(mask):
-            return HeightField(
-                np.full((gh, gw), b.min_z, dtype=np.float64),
-                world_width_hu=b.width_hu,
-                world_height_hu=b.height_hu,
-                origin_x_hu=b.center_x,
-                origin_y_hu=b.center_y,
-            )
-
-        v0 = self._v0[mask]
-        e1 = self._e1[mask]
-        e2 = self._e2[mask]
-        tmin = self._tri_min_xy[mask]
-        tmax = self._tri_max_xy[mask]
-        det = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
-        good_det = np.abs(det) > 1e-6
-        v0, e1, e2, tmin, tmax, det = v0[good_det], e1[good_det], e2[good_det], tmin[good_det], tmax[good_det], det[good_det]
-        inv_det = 1.0 / det
-
-        step_x = b.width_hu / (gw - 1)
-        step_y = b.height_hu / (gh - 1)
-        inv_sx = 1.0 / step_x
-        inv_sy = 1.0 / step_y
-
-        c0 = np.clip(np.ceil((tmin[:, 0] - b.min_x) * inv_sx - 1e-5).astype(np.int32), 0, gw - 1)
-        c1 = np.clip(np.floor((tmax[:, 0] - b.min_x) * inv_sx + 1e-5).astype(np.int32), 0, gw - 1)
-        r0 = np.clip(np.ceil((tmin[:, 1] - b.min_y) * inv_sy - 1e-5).astype(np.int32), 0, gh - 1)
-        r1 = np.clip(np.floor((tmax[:, 1] - b.min_y) * inv_sy + 1e-5).astype(np.int32), 0, gh - 1)
-
-        has_cells = (c1 >= c0) & (r1 >= r0)
-        z_grid = np.full((gh, gw), -np.inf, dtype=np.float64)
-
-        if np.any(has_cells):
-            v0 = v0[has_cells]
-            e1 = e1[has_cells]
-            e2 = e2[has_cells]
-            inv_det = inv_det[has_cells]
-            c0, c1, r0, r1 = c0[has_cells], c1[has_cells], r0[has_cells], r1[has_cells]
-            cx = (c1 - c0 + 1).astype(np.int64)
-            cy = (r1 - r0 + 1).astype(np.int64)
-            areas = cx * cy
-
-            # Fast vectorized path for normal triangles covering <= 64 samples.
-            small = areas <= 64
-            if np.any(small):
-                s_idx = np.nonzero(small)[0]
-                s_areas = areas[small]
-                # Process in memory-bounded chunks (~500k samples per chunk).
-                chunk_start = 0
-                n_small = int(s_idx.size)
-                while chunk_start < n_small:
-                    cum = np.cumsum(s_areas[chunk_start:])
-                    cut = int(np.searchsorted(cum, 500_000, side="right"))
-                    chunk_end = max(chunk_start + 1, chunk_start + cut)
-                    sub = s_idx[chunk_start:chunk_end]
-                    sub_areas = s_areas[chunk_start:chunk_end]
-                    total = int(sub_areas.sum())
-                    tri_rep = np.repeat(sub, sub_areas)
-                    starts = np.cumsum(sub_areas) - sub_areas
-                    local = np.arange(total, dtype=np.int64) - np.repeat(starts, sub_areas)
-                    cx_rep = np.repeat(cx[sub], sub_areas)
-                    dr = local // cx_rep
-                    dc = local - dr * cx_rep
-                    gr = (np.repeat(r0[sub], sub_areas) + dr).astype(np.int32)
-                    gc = (np.repeat(c0[sub], sub_areas) + dc).astype(np.int32)
-                    px = b.min_x + gc * step_x
-                    py = b.min_y + gr * step_y
-
-                    sv0 = v0[tri_rep]
-                    se1 = e1[tri_rep]
-                    se2 = e2[tri_rep]
-                    sidet = inv_det[tri_rep]
-                    dx = px - sv0[:, 0]
-                    dy = py - sv0[:, 1]
-                    u = (dx * se2[:, 1] - dy * se2[:, 0]) * sidet
-                    v = (se1[:, 0] * dy - se1[:, 1] * dx) * sidet
-                    inside = (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1.0 + 1e-4)
-                    if np.any(inside):
-                        pz = sv0[inside, 2] + u[inside] * se1[inside, 2] + v[inside] * se2[inside, 2]
-                        np.maximum.at(z_grid, (gr[inside], gc[inside]), pz)
-                    chunk_start = chunk_end
-
-            # Secondary vectorized-per-triangle loop for large brush faces (> 64 samples).
-            large = np.nonzero(~small)[0]
-            if large.size > 0:
-                xs_all = b.min_x + np.arange(gw, dtype=np.float64) * step_x
-                ys_all = b.min_y + np.arange(gh, dtype=np.float64) * step_y
-                for tid in large.tolist():
-                    gc = np.arange(int(c0[tid]), int(c1[tid]) + 1)
-                    gr = np.arange(int(r0[tid]), int(r1[tid]) + 1)
-                    gx, gy = np.meshgrid(xs_all[gc], ys_all[gr])
-                    dx = gx - float(v0[tid, 0])
-                    dy = gy - float(v0[tid, 1])
-                    sidet = float(inv_det[tid])
-                    u = (dx * float(e2[tid, 1]) - dy * float(e2[tid, 0])) * sidet
-                    v = (float(e1[tid, 0]) * dy - float(e1[tid, 1]) * dx) * sidet
-                    inside = (u >= -1e-4) & (v >= -1e-4) & (u + v <= 1.0 + 1e-4)
-                    if np.any(inside):
-                        pz = float(v0[tid, 2]) + u[inside] * float(e1[tid, 2]) + v[inside] * float(e2[tid, 2])
-                        sub_grid = z_grid[int(r0[tid]):int(r1[tid]) + 1, int(c0[tid]):int(c1[tid]) + 1]
-                        sub_grid[inside] = np.maximum(sub_grid[inside], pz)
-
-        # Fill any unhit cells (void margins) via fast 4-direction propagation so HeightField is finite.
-        valid_mask = np.isfinite(z_grid)
-        if not np.any(valid_mask):
-            z_grid.fill(b.min_z)
-        elif not np.all(valid_mask):
-            fallback = float(np.median(z_grid[valid_mask]))
-            filled = z_grid.copy()
-            # Multi-pass nearest-neighbor dilation (capped to avoid long loops on sparse maps).
-            for _ in range(max(gw, gh)):
-                missing = ~np.isfinite(filled)
-                if not np.any(missing):
-                    break
-                nbr_sum = np.zeros_like(filled)
-                nbr_cnt = np.zeros((gh, gw), dtype=np.int32)
-                for sr, dr in ((slice(1, None), slice(None, -1)), (slice(None, -1), slice(1, None))):
-                    ok = np.isfinite(filled[sr, :])
-                    nbr_sum[dr, :] += np.where(ok, filled[sr, :], 0.0)
-                    nbr_cnt[dr, :] += ok
-                for sc, dc in ((slice(1, None), slice(None, -1)), (slice(None, -1), slice(1, None))):
-                    ok = np.isfinite(filled[:, sc])
-                    nbr_sum[:, dc] += np.where(ok, filled[:, sc], 0.0)
-                    nbr_cnt[:, dc] += ok
-                can_fill = missing & (nbr_cnt > 0)
-                if not np.any(can_fill):
-                    break
-                filled[can_fill] = nbr_sum[can_fill] / nbr_cnt[can_fill]
-            still_missing = ~np.isfinite(filled)
-            if np.any(still_missing):
-                filled[still_missing] = fallback
-            z_grid = filled
-
-        return HeightField(
-            z_grid,
-            world_width_hu=b.width_hu,
-            world_height_hu=b.height_hu,
-            origin_x_hu=b.center_x,
-            origin_y_hu=b.center_y,
+        return derive_primary_heightfield_from_arrays(
+            self._v0,
+            self._e1,
+            self._e2,
+            self._normals,
+            self._kinds,
+            getattr(self, "_tri_min_xy", np.zeros((0, 2), dtype=np.float32)),
+            getattr(self, "_tri_max_xy", np.zeros((0, 2), dtype=np.float32)),
+            b,
+            grid_width=grid_width,
+            grid_height=grid_height,
         )
 
 

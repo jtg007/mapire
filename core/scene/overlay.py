@@ -5,14 +5,25 @@ Pure Python only — no Qt, ``srctools``, Steam/Empires paths, or VMF text gener
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, replace
-import json
-from pathlib import Path
-from typing import Any, Iterable, Literal, Sequence
+from typing import Any, Iterable, Sequence
 
 from ..block_zones import VmfBlockVolume
-from .interfaces import SceneWarning
+from ..mprefab import VmfMprefabInstance, extract_vmf_mprefabs
+from .overlay_history import (
+    EntityOverrideOp,
+    OverlayConflict,
+    OverlayHistory,
+    OverlayReconciliation,
+    default_sidecar_path,
+    load_overlay_sidecar,
+    reconcile_overlay_with_base,
+    save_overlay_sidecar,
+)
 from .vmf_atmosphere import VmfWorldOverrides
+from .vmf_balance_audit import VmfMirrorAxis
+from .vmf_cordon import VmfCordonBox
 from .vmf_io_graph import EntityIoOverride
 from .vmf_lightmap_opt import FaceLightmapOverride
 from .vmf_materials import FaceMaterialOverride
@@ -29,14 +40,50 @@ from .vmf_vis_helpers import VmfVisHelperVolume
 
 OVERLAY_SCHEMA_VERSION = 1
 
-EntityOverrideOp = Literal["move", "delete", "set_kv"]
 _VALID_OPS = frozenset(("move", "delete", "set_kv"))
+_OVERRIDE_OP_ORDER: dict[str, int] = {"delete": 0, "move": 1, "set_kv": 2}
+_IO_OP_ORDER: dict[str, int] = {"remove": 0, "replace": 1, "add": 2}
+
+
+def _dict_entry_sort_key(item: dict[str, Any]) -> tuple[str, str]:
+    return (
+        str(item.get("kind", "")),
+        str(item.get("id") or item.get("volume_id") or item.get("structure_id") or item.get("instance_id") or ""),
+    )
+
+
+def _canonical_dict_entries(items: Sequence[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
+    if len(items) <= 1:
+        return tuple(items)
+    if all(isinstance(x, dict) and _dict_entry_sort_key(x)[1] for x in items):
+        return tuple(sorted(items, key=_dict_entry_sort_key))
+    return tuple(items)
 
 
 def _vec3(raw: Any, field_name: str) -> tuple[float, float, float]:
     if not isinstance(raw, (list, tuple)) or len(raw) != 3:
         raise ValueError(f"Expected 3-element vector for '{field_name}'")
     return (float(raw[0]), float(raw[1]), float(raw[2]))
+
+
+def merge_kv_case_insensitive(
+    base: Iterable[tuple[str, str]] | dict[str, str],
+    updates: Iterable[tuple[str, str]] | dict[str, str],
+) -> dict[str, str]:
+    """Merge Source entity keyvalues case-insensitively so keys like ``Targetname`` never duplicate."""
+    merged: dict[str, str] = {}
+    low_to_key: dict[str, str] = {}
+    for src in (base, updates):
+        items = src.items() if isinstance(src, dict) else src
+        for k, v in items:
+            ks = str(k)
+            low = ks.lower()
+            prev = low_to_key.get(low)
+            if prev is not None and prev != ks:
+                del merged[prev]
+            merged[ks] = str(v)
+            low_to_key[low] = ks
+    return merged
 
 
 def _kv_pairs(raw: Any) -> tuple[tuple[str, str], ...]:
@@ -71,6 +118,10 @@ class EntityOverride:
             raise ValueError("EntityOverride(op='move') requires origin and/or angles")
         if self.op == "set_kv" and not self.values:
             raise ValueError("EntityOverride(op='set_kv') requires at least one key/value")
+        if self.op == "set_kv":
+            norm_vals = tuple(sorted((str(k), str(v)) for k, v in self.values))
+            if norm_vals != self.values:
+                object.__setattr__(self, "values", norm_vals)
 
     def values_dict(self) -> dict[str, str]:
         return dict(self.values)
@@ -248,24 +299,61 @@ class ProceduralZone:
 
 
 @dataclass(frozen=True)
-class OverlayConflict:
-    """One orphaned Hammer ID detected when reconciling ``*.mapire.json`` with a changed VMF."""
+class VmfCameraBookmark:
+    """One persisted 3D/2D camera bookmark slot (1..9) stored in ``*.mapire.json``."""
 
-    hammer_id: int
-    op: EntityOverrideOp
-    reason: str
+    slot: int
+    name: str
+    target_xyz: tuple[float, float, float]
+    yaw_deg: float = -45.0
+    pitch_deg: float = 38.0
+    distance_hu: float = 2400.0
+    fov_deg: float = 55.0
 
+    def __post_init__(self) -> None:
+        slot = int(self.slot)
+        if slot < 1 or slot > 9:
+            raise ValueError(f"Camera bookmark slot must be 1..9 (got {self.slot!r})")
+        object.__setattr__(self, "slot", slot)
+        label = str(self.name or "").strip() or f"Bookmark {slot}"
+        object.__setattr__(self, "name", label)
+        tx, ty, tz = self.target_xyz
+        object.__setattr__(self, "target_xyz", (float(tx), float(ty), float(tz)))
+        object.__setattr__(self, "yaw_deg", float(self.yaw_deg))
+        object.__setattr__(self, "pitch_deg", float(self.pitch_deg))
+        object.__setattr__(self, "distance_hu", max(64.0, float(self.distance_hu)))
+        object.__setattr__(self, "fov_deg", max(20.0, min(110.0, float(self.fov_deg))))
 
-@dataclass(frozen=True)
-class OverlayReconciliation:
-    """Result of checking a loaded ``*.mapire.json`` against the current read-only base VMF."""
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "slot": int(self.slot),
+            "name": self.name,
+            "target_xyz": [
+                round(self.target_xyz[0], 3),
+                round(self.target_xyz[1], 3),
+                round(self.target_xyz[2], 3),
+            ],
+            "yaw_deg": round(self.yaw_deg, 3),
+            "pitch_deg": round(self.pitch_deg, 3),
+            "distance_hu": round(self.distance_hu, 3),
+            "fov_deg": round(self.fov_deg, 3),
+        }
 
-    sha256_matches: bool
-    expected_sha256: str
-    actual_sha256: str
-    conflicts: tuple[OverlayConflict, ...]
-    warnings: tuple[SceneWarning, ...]
-    applied_override_count: int
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "VmfCameraBookmark":
+        if not isinstance(data, dict):
+            raise ValueError("Camera bookmark entry must be a JSON object")
+        slot = int(data.get("slot", 0))
+        target = _vec3(data.get("target_xyz"), "target_xyz")
+        return cls(
+            slot=slot,
+            name=str(data.get("name") or f"Bookmark {slot}"),
+            target_xyz=target,
+            yaw_deg=float(data.get("yaw_deg", -45.0)),
+            pitch_deg=float(data.get("pitch_deg", 38.0)),
+            distance_hu=float(data.get("distance_hu", 2400.0)),
+            fov_deg=float(data.get("fov_deg", 55.0)),
+        )
 
 
 @dataclass(frozen=True)
@@ -291,6 +379,58 @@ class VmfOverlayDocument:
     vis_helper_volumes: tuple[VmfVisHelperVolume, ...] = ()
     sanitizer_ops: VmfSanitizerConfig | None = None
     entity_fingerprints: tuple[EntityFingerprint, ...] = ()
+    camera_bookmarks: tuple[VmfCameraBookmark, ...] = ()
+    cordon: VmfCordonBox | None = None
+    mirror_axis: VmfMirrorAxis | None = None
+
+    def __post_init__(self) -> None:
+        if len(self.entity_overrides) > 1:
+            norm_ov = tuple(
+                sorted(
+                    self.entity_overrides,
+                    key=lambda ov: (int(ov.hammer_id), _OVERRIDE_OP_ORDER.get(ov.op, 99)),
+                )
+            )
+            if norm_ov != self.entity_overrides:
+                object.__setattr__(self, "entity_overrides", norm_ov)
+        if len(self.added_entities) > 1:
+            norm_added = tuple(sorted(self.added_entities, key=lambda e: e.entity_id))
+            if norm_added != self.added_entities:
+                object.__setattr__(self, "added_entities", norm_added)
+        if len(self.procedural_zones) > 1:
+            norm_zones = tuple(sorted(self.procedural_zones, key=lambda z: z.zone_id))
+            if norm_zones != self.procedural_zones:
+                object.__setattr__(self, "procedural_zones", norm_zones)
+        if len(self.routes) > 1:
+            norm_routes = tuple(sorted(self.routes, key=lambda r: r.route_id))
+            if norm_routes != self.routes:
+                object.__setattr__(self, "routes", norm_routes)
+        if len(self.entity_io_overrides) > 1:
+            norm_io = tuple(
+                sorted(
+                    self.entity_io_overrides,
+                    key=lambda ov: (
+                        int(ov.hammer_id),
+                        _IO_OP_ORDER.get(ov.op, 99),
+                        -1 if ov.base_index is None else int(ov.base_index),
+                        ov.entry_id,
+                    ),
+                )
+            )
+            if norm_io != self.entity_io_overrides:
+                object.__setattr__(self, "entity_io_overrides", norm_io)
+        if len(self.brush_group_ops) > 1:
+            norm_bops = _canonical_dict_entries(self.brush_group_ops)
+            if norm_bops != self.brush_group_ops:
+                object.__setattr__(self, "brush_group_ops", norm_bops)
+        if len(self.prefab_instances) > 1:
+            norm_prefabs = _canonical_dict_entries(self.prefab_instances)
+            if norm_prefabs != self.prefab_instances:
+                object.__setattr__(self, "prefab_instances", norm_prefabs)
+        if len(self.helper_volumes) > 1:
+            norm_helpers = _canonical_dict_entries(self.helper_volumes)
+            if norm_helpers != self.helper_volumes:
+                object.__setattr__(self, "helper_volumes", norm_helpers)
 
     @property
     def is_empty(self) -> bool:
@@ -309,6 +449,9 @@ class VmfOverlayDocument:
             and not self.face_lightmap_overrides
             and not self.vis_helper_volumes
             and (self.sanitizer_ops is None or self.sanitizer_ops.is_empty)
+            and not self.camera_bookmarks
+            and self.cordon is None
+            and (self.mirror_axis is None or self.mirror_axis.is_default)
         )
 
     def deleted_hammer_ids(self) -> frozenset[int]:
@@ -360,20 +503,19 @@ class VmfOverlayDocument:
         return replace(self, entity_overrides=tuple(kept), entity_io_overrides=kept_io)
 
     def with_entity_set_kv(self, hammer_id: int, values: dict[str, str]) -> "VmfOverlayDocument":
-        """Merge ``values`` into a ``set_kv`` override for ``hammer_id``."""
+        """Merge ``values`` into a ``set_kv`` override for ``hammer_id`` (case-insensitive keys)."""
         if not values:
             return self
         merged: dict[str, str] = {}
         kept: list[EntityOverride] = []
         for ov in self.entity_overrides:
             if ov.hammer_id == hammer_id and ov.op == "set_kv":
-                merged.update(ov.values)
+                merged = merge_kv_case_insensitive(merged, ov.values)
             elif ov.hammer_id == hammer_id and ov.op == "delete":
                 continue
             else:
                 kept.append(ov)
-        for k, v in values.items():
-            merged[str(k)] = str(v)
+        merged = merge_kv_case_insensitive(merged, values)
         kept.append(
             EntityOverride(
                 hammer_id=int(hammer_id),
@@ -440,7 +582,7 @@ class VmfOverlayDocument:
         return replace(self, procedural_zones=kept)
 
     def with_displacement_deltas(self, deltas: tuple[dict[str, Any], ...]) -> "VmfOverlayDocument":
-        return replace(self, displacement_deltas=tuple(deltas))
+        return replace(self, displacement_deltas=tuple(copy.deepcopy(d) for d in deltas))
 
     def next_route_id(self) -> str:
         used = {r.route_id for r in self.routes}
@@ -541,12 +683,40 @@ class VmfOverlayDocument:
         """Return all typed ``VmfPrefabInstance`` entries stored inside ``prefab_instances``."""
         return extract_vmf_instances(self)
 
+    def mprefab_instances(self) -> tuple[VmfMprefabInstance, ...]:
+        """Return all typed ``VmfMprefabInstance`` (``kind='mprefab'``) entries inside ``prefab_instances``."""
+        return extract_vmf_mprefabs(self)
+
     def with_sanitizer_ops(self, config: VmfSanitizerConfig | None) -> "VmfOverlayDocument":
         norm = None if (config is None or config.is_empty) else config
         return self if norm == self.sanitizer_ops else replace(self, sanitizer_ops=norm)
 
     def without_sanitizer_ops(self) -> "VmfOverlayDocument":
         return self if self.sanitizer_ops is None else replace(self, sanitizer_ops=None)
+
+    def with_camera_bookmark(self, bookmark: VmfCameraBookmark) -> "VmfOverlayDocument":
+        """Upsert a camera bookmark by slot (1..9), keeping entries deterministically sorted."""
+        kept = [bm for bm in self.camera_bookmarks if bm.slot != bookmark.slot]
+        kept.append(bookmark)
+        norm = tuple(sorted(kept, key=lambda bm: bm.slot))
+        return self if norm == self.camera_bookmarks else replace(self, camera_bookmarks=norm)
+
+    def without_camera_bookmark(self, slot: int) -> "VmfOverlayDocument":
+        """Remove the camera bookmark in *slot*, if present."""
+        target = int(slot)
+        kept = tuple(bm for bm in self.camera_bookmarks if bm.slot != target)
+        return self if len(kept) == len(self.camera_bookmarks) else replace(self, camera_bookmarks=kept)
+
+    def with_cordon(self, cordon: VmfCordonBox | None) -> "VmfOverlayDocument":
+        """Set or clear the persisted Region-Compile Cordon Box."""
+        return self if cordon == self.cordon else replace(self, cordon=cordon)
+
+    def without_cordon(self) -> "VmfOverlayDocument":
+        return self if self.cordon is None else replace(self, cordon=None)
+
+    def with_mirror_axis(self, axis: VmfMirrorAxis | None) -> "VmfOverlayDocument":
+        norm = axis if (axis is not None and not axis.is_default) else None
+        return self if norm == self.mirror_axis else replace(self, mirror_axis=norm)
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -556,10 +726,10 @@ class VmfOverlayDocument:
             "entity_overrides": [ov.to_dict() for ov in self.entity_overrides],
             "added_entities": [e.to_dict() for e in self.added_entities],
             "procedural_zones": [z.to_dict() for z in self.procedural_zones],
-            "displacement_deltas": list(self.displacement_deltas),
-            "brush_group_ops": list(self.brush_group_ops),
-            "prefab_instances": list(self.prefab_instances),
-            "helper_volumes": list(self.helper_volumes),
+            "displacement_deltas": [copy.deepcopy(d) for d in self.displacement_deltas],
+            "brush_group_ops": [copy.deepcopy(b) for b in self.brush_group_ops],
+            "prefab_instances": [copy.deepcopy(p) for p in self.prefab_instances],
+            "helper_volumes": [copy.deepcopy(h) for h in self.helper_volumes],
         }
         if self.routes:
             payload["routes"] = [r.to_dict() for r in self.routes]
@@ -577,6 +747,12 @@ class VmfOverlayDocument:
             payload["sanitizer_ops"] = self.sanitizer_ops.to_dict()
         if self.entity_fingerprints:
             payload["entity_fingerprints"] = [fp.to_dict() for fp in self.entity_fingerprints]
+        if self.camera_bookmarks:
+            payload["camera_bookmarks"] = [bm.to_dict() for bm in self.camera_bookmarks]
+        if self.cordon is not None:
+            payload["cordon"] = self.cordon.to_dict()
+        if self.mirror_axis is not None and not self.mirror_axis.is_default:
+            payload["mirror_axis"] = self.mirror_axis.to_dict()
         return payload
 
     @classmethod
@@ -593,11 +769,11 @@ class VmfOverlayDocument:
         overrides = tuple(EntityOverride.from_dict(item) for item in data.get("entity_overrides", ()))
         added = tuple(AddedEntity.from_dict(item) for item in data.get("added_entities", ()))
         zones = tuple(ProceduralZone.from_dict(item) for item in data.get("procedural_zones", ()))
-        disp_deltas = tuple(dict(x) for x in data.get("displacement_deltas", ()) if isinstance(x, dict))
+        disp_deltas = tuple(copy.deepcopy(x) for x in data.get("displacement_deltas", ()) if isinstance(x, dict))
         routes = tuple(VmfOverlayRoute.from_dict(item) for item in data.get("routes", ()) if isinstance(item, dict))
-        brush_ops = tuple(dict(x) for x in data.get("brush_group_ops", ()) if isinstance(x, dict))
-        prefabs = tuple(dict(x) for x in data.get("prefab_instances", ()) if isinstance(x, dict))
-        helpers = tuple(dict(x) for x in data.get("helper_volumes", ()) if isinstance(x, dict))
+        brush_ops = tuple(copy.deepcopy(x) for x in data.get("brush_group_ops", ()) if isinstance(x, dict))
+        prefabs = tuple(copy.deepcopy(x) for x in data.get("prefab_instances", ()) if isinstance(x, dict))
+        helpers = tuple(copy.deepcopy(x) for x in data.get("helper_volumes", ()) if isinstance(x, dict))
         world_ov = VmfWorldOverrides.from_dict(data.get("world_overrides"))
         io_ovs = tuple(
             EntityIoOverride.from_dict(item)
@@ -633,6 +809,19 @@ class VmfOverlayDocument:
                 key=lambda f: f.hammer_id,
             )
         )
+        bookmarks = tuple(
+            sorted(
+                (
+                    VmfCameraBookmark.from_dict(item)
+                    for item in data.get("camera_bookmarks", ())
+                    if isinstance(item, dict)
+                ),
+                key=lambda bm: bm.slot,
+            )
+        )
+        cordon = VmfCordonBox.from_dict(data.get("cordon"))
+        raw_axis = VmfMirrorAxis.from_dict(data.get("mirror_axis"))
+        mirror_axis = raw_axis if (raw_axis is not None and not raw_axis.is_default) else None
         return cls(
             schema_version=ver,
             source_vmf=source_vmf,
@@ -652,160 +841,10 @@ class VmfOverlayDocument:
             vis_helper_volumes=vis_helpers,
             sanitizer_ops=sanitizer_ops,
             entity_fingerprints=fingerprints,
+            camera_bookmarks=bookmarks,
+            cordon=cordon,
+            mirror_axis=mirror_axis,
         )
-
-
-def default_sidecar_path(source_vmf_path: str | Path) -> Path:
-    """Return ``<mapname>.mapire.json`` sitting alongside ``source_vmf_path``."""
-    src = Path(source_vmf_path)
-    return src.with_name(f"{src.stem}.mapire.json")
-
-
-def save_overlay_sidecar(overlay: VmfOverlayDocument, path: str | Path) -> Path:
-    """Atomically write ``overlay`` as formatted deterministic JSON."""
-    from ..atomic_io import atomic_write_text
-
-    out = Path(path)
-    text = json.dumps(overlay.to_dict(), indent=2, ensure_ascii=False) + "\n"
-    return atomic_write_text(out, text, encoding="utf-8", newline="\n")
-
-
-def load_overlay_sidecar(path: str | Path) -> VmfOverlayDocument:
-    """Load and validate a ``*.mapire.json`` sidecar file."""
-    p = Path(path)
-    try:
-        raw = json.loads(p.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid JSON in sidecar {p.name}: {exc}") from exc
-    return VmfOverlayDocument.from_dict(raw)
-
-
-def reconcile_overlay_with_base(
-    overlay: VmfOverlayDocument,
-    *,
-    base_sha256: str,
-    base_hammer_ids: frozenset[int],
-) -> OverlayReconciliation:
-    """Validate SHA-256 and detect orphaned Hammer IDs when loading an overlay over a base VMF."""
-    warnings: list[SceneWarning] = []
-    conflicts: list[OverlayConflict] = []
-
-    sha_ok = (not overlay.source_vmf_sha256) or (overlay.source_vmf_sha256 == base_sha256)
-    if not sha_ok:
-        warnings.append(
-            SceneWarning(
-                code="VMF_SHA256_MISMATCH",
-                severity="warning",
-                message=(
-                    f"Base VMF SHA-256 changed (sidecar expects {overlay.source_vmf_sha256[:12]}…, "
-                    f"loaded {base_sha256[:12]}…). If the VMF was edited in Hammer or re-decompiled "
-                    "with BSPSource, Hammer IDs may have shifted."
-                ),
-            )
-        )
-
-    applied = 0
-    seen_conflict_hids: set[int] = set()
-    for ov in overlay.entity_overrides:
-        if ov.hammer_id not in base_hammer_ids:
-            seen_conflict_hids.add(int(ov.hammer_id))
-            conflicts.append(
-                OverlayConflict(
-                    hammer_id=ov.hammer_id,
-                    op=ov.op,
-                    reason=f"Hammer ID {ov.hammer_id} no longer exists in the current base VMF (skipped).",
-                )
-            )
-        else:
-            applied += 1
-    for iov in overlay.entity_io_overrides:
-        hid = int(iov.hammer_id)
-        if hid not in base_hammer_ids and hid not in seen_conflict_hids:
-            seen_conflict_hids.add(hid)
-            conflicts.append(
-                OverlayConflict(
-                    hammer_id=hid,
-                    op="set_kv",
-                    reason=f"Hammer ID {hid} (I/O override) no longer exists in the current base VMF (skipped).",
-                )
-            )
-
-    if conflicts:
-        sample = ", ".join(str(c.hammer_id) for c in conflicts[:8])
-        more = f" (+{len(conflicts) - 8} more)" if len(conflicts) > 8 else ""
-        warnings.append(
-            SceneWarning(
-                code="OVERLAY_ORPHANED_HAMMER_IDS",
-                severity="warning",
-                message=(
-                    f"{len(conflicts)} orphaned Hammer ID override(s) found in sidecar and safely "
-                    f"skipped: {sample}{more}."
-                ),
-            )
-        )
-
-    return OverlayReconciliation(
-        sha256_matches=sha_ok,
-        expected_sha256=overlay.source_vmf_sha256,
-        actual_sha256=base_sha256,
-        conflicts=tuple(conflicts),
-        warnings=tuple(warnings),
-        applied_override_count=applied,
-    )
-
-
-class OverlayHistory:
-    """Deterministic undo/redo history stack over immutable ``VmfOverlayDocument`` snapshots."""
-
-    def __init__(self, initial: VmfOverlayDocument, *, max_depth: int = 200) -> None:
-        self._stack: list[VmfOverlayDocument] = [initial]
-        self._index: int = 0
-        self._saved_index: int = 0
-        self._max_depth = max(10, int(max_depth))
-
-    @property
-    def current(self) -> VmfOverlayDocument:
-        return self._stack[self._index]
-
-    @property
-    def can_undo(self) -> bool:
-        return self._index > 0
-
-    @property
-    def can_redo(self) -> bool:
-        return self._index < len(self._stack) - 1
-
-    @property
-    def is_dirty(self) -> bool:
-        return self._index != self._saved_index
-
-    def push(self, nxt: VmfOverlayDocument) -> VmfOverlayDocument:
-        if nxt == self.current:
-            return self.current
-        del self._stack[self._index + 1 :]
-        self._stack.append(nxt)
-        self._index += 1
-        if len(self._stack) > self._max_depth:
-            overflow = len(self._stack) - self._max_depth
-            del self._stack[:overflow]
-            self._index -= overflow
-            self._saved_index = max(-1, self._saved_index - overflow)
-        return nxt
-
-    def undo(self) -> VmfOverlayDocument | None:
-        if not self.can_undo:
-            return None
-        self._index -= 1
-        return self._stack[self._index]
-
-    def redo(self) -> VmfOverlayDocument | None:
-        if not self.can_redo:
-            return None
-        self._index += 1
-        return self._stack[self._index]
-
-    def mark_saved(self) -> None:
-        self._saved_index = self._index
 
 
 __all__ = [
@@ -817,9 +856,11 @@ __all__ = [
     "OverlayHistory",
     "OverlayReconciliation",
     "ProceduralZone",
+    "VmfCameraBookmark",
     "VmfOverlayDocument",
     "default_sidecar_path",
     "load_overlay_sidecar",
+    "merge_kv_case_insensitive",
     "reconcile_overlay_with_base",
     "save_overlay_sidecar",
 ]

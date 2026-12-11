@@ -365,16 +365,25 @@ def vmf_objects_in_world_box(
     y1: float,
     *,
     include_props: bool = True,
+    max_z: float | None = None,
 ) -> tuple[str, ...]:
     """Return all editable active VMF object IDs whose XY origin falls inside the world box."""
 
+    from .vmf_selection import PICKABLE_VMF_ENTITY_KINDS
+
     min_x, max_x = (min(float(x0), float(x1)), max(float(x0), float(x1)))
     min_y, max_y = (min(float(y0), float(y1)), max(float(y0), float(y1)))
-    prop_kinds = frozenset(("prop", "resource_prop"))
+    prop_kinds = frozenset(("prop", "resource_prop", "building", "crate"))
+    cut_z = float(max_z) if max_z is not None else None
+    hidden_vg = backend.visgroup_hidden_object_ids() if hasattr(backend, "visgroup_hidden_object_ids") else frozenset()
 
     hits: list[str] = []
     for obj in backend.objects.active_objects():
-        if obj.locked or obj.origin_layer == "procedural_zone":
+        if obj.locked or obj.origin_layer == "procedural_zone" or obj.object_id in hidden_vg:
+            continue
+        if obj.kind not in PICKABLE_VMF_ENTITY_KINDS:
+            continue
+        if cut_z is not None and float(obj.origin[2]) > cut_z:
             continue
         if (not include_props) and obj.kind in prop_kinds:
             continue

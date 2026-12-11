@@ -36,6 +36,7 @@ from .project_state import (
     ProjectState,
 )
 from .map_zones import DEFAULT_HURT_DAMAGE, MAX_HURT_DAMAGE, MapZone, MapZoneKind, VALID_ZONE_TEAMS
+from .mprefab import MprefabDefinition, MprefabInstance
 from .prop_zones import (
     FoliageEraseStroke,
     PROP_ZONE_DENSITY_RANGE,
@@ -415,6 +416,40 @@ def _validate_foliage_erase_strokes(strokes: object, issues: list[ValidationIssu
             issues.append(ValidationIssue("invalid_radius", f"{path}.radius_hu", "must be a finite number > 0"))
         if not isinstance(stroke.kinds, tuple) or not all(isinstance(k, str) and k in _ALLOWED_PROP_KINDS for k in stroke.kinds):
             issues.append(ValidationIssue("invalid_prop_kind", f"{path}.kinds", "unsupported kind filter"))
+
+
+def _validate_mprefabs(
+    definitions: object,
+    instances: object,
+    issues: list[ValidationIssue],
+) -> None:
+    if not isinstance(definitions, Sequence) or isinstance(definitions, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "mprefab_definitions", "expected a sequence of MprefabDefinition"))
+        def_ids: set[str] = set()
+    else:
+        def_ids = set()
+        for idx, item in enumerate(definitions):
+            path = f"mprefab_definitions[{idx}]"
+            if not isinstance(item, MprefabDefinition):
+                issues.append(ValidationIssue("invalid_type", path, "expected an MprefabDefinition"))
+                continue
+            if item.asset_id in def_ids:
+                issues.append(ValidationIssue("duplicate_id", f"{path}.asset_id", f"duplicate mprefab asset_id '{item.asset_id}'"))
+            def_ids.add(item.asset_id)
+    if not isinstance(instances, Sequence) or isinstance(instances, (str, bytes)):
+        issues.append(ValidationIssue("invalid_type", "mprefab_instances", "expected a sequence of MprefabInstance"))
+        return
+    inst_ids: set[str] = set()
+    for idx, item in enumerate(instances):
+        path = f"mprefab_instances[{idx}]"
+        if not isinstance(item, MprefabInstance):
+            issues.append(ValidationIssue("invalid_type", path, "expected an MprefabInstance"))
+            continue
+        if item.instance_id in inst_ids:
+            issues.append(ValidationIssue("duplicate_id", f"{path}.instance_id", f"duplicate mprefab instance_id '{item.instance_id}'"))
+        inst_ids.add(item.instance_id)
+        if not _is_finite_number(item.x) or not _is_finite_number(item.y):
+            issues.append(ValidationIssue("invalid_coordinate", path, "x and y must be finite numbers"))
 
 
 def _validate_manual_props(manual_props: object, issues: list[ValidationIssue]) -> None:
@@ -856,6 +891,7 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
     _validate_foliage_erase_strokes(state.foliage_erase_strokes, issues)
     _validate_map_zones(state.map_zones, issues)
     _validate_structures(state.structures, issues)
+    _validate_mprefabs(state.mprefab_definitions, state.mprefab_instances, issues)
     used_ids = set(resource_ids)
     _validate_routes(
         state.routes,
@@ -1015,6 +1051,8 @@ def validate_project_state(state: object) -> tuple[ValidationIssue, ...]:
                     issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.points", "must have at least one Point2D"))
                 elif stroke.kind in (SculptKind.RAMP, SculptKind.CLIFF) and len(stroke.points) < 2:
                     issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.points", f"{stroke.kind.value.lower()} strokes require at least two endpoints (A -> B)"))
+                elif stroke.kind is SculptKind.POCKET and len(stroke.points) < 3:
+                    issues.append(ValidationIssue("invalid_sculpt_stroke", f"{s_path}.points", "pocket strokes require 3 anchor points (center, front, side)"))
                 else:
                     for p_index, pt in enumerate(stroke.points):
                         _validate_point(pt, f"{s_path}.points[{p_index}]", issues)

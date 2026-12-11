@@ -19,6 +19,7 @@ class SculptKind(Enum):
     RAMP = "RAMP"
     ROUGHEN = "ROUGHEN"
     CLIFF = "CLIFF"
+    POCKET = "POCKET"
 
 
 class SculptFalloff(str, Enum):

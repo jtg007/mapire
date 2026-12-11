@@ -23,6 +23,7 @@ from .layout import (
     StarterBuildingKind,
     StarterBuildingOverride,
 )
+from .mprefab import MprefabDefinition, MprefabInstance
 from .project_state import BorderStyle, ProjectState, generation_inputs
 from .route_curve import evaluate_catmull_rom
 from .skybox_settings import SkyboxSettings
@@ -1796,3 +1797,115 @@ class MoveRoute:
             ),
         )
         return UpdateRoute(moved).apply(state)
+
+
+@dataclass(frozen=True)
+class RegisterMprefabDefinition:
+    """Register or update an imported ``.mprefab`` definition without invalidating terrain."""
+
+    definition: MprefabDefinition
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not isinstance(self.definition, MprefabDefinition):
+            raise _invalid("definition", "invalid_type", "expected an MprefabDefinition")
+        kept = [d for d in state.mprefab_definitions if d.asset_id != self.definition.asset_id]
+        kept.append(self.definition)
+        kept.sort(key=lambda d: d.asset_id)
+        return _replace_valid(state, mprefab_definitions=tuple(kept))
+
+
+@dataclass(frozen=True)
+class RemoveMprefabDefinition:
+    """Remove an ``.mprefab`` definition (and optionally its placed instances) without invalidating terrain."""
+
+    asset_id: str
+    remove_instances: bool = True
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not any(d.asset_id == self.asset_id for d in state.mprefab_definitions):
+            raise _missing("mprefab_definition", f"mprefab_definitions[{self.asset_id}]")
+        defs = tuple(d for d in state.mprefab_definitions if d.asset_id != self.asset_id)
+        insts = (
+            tuple(i for i in state.mprefab_instances if i.asset_id != self.asset_id)
+            if self.remove_instances
+            else state.mprefab_instances
+        )
+        return _replace_valid(state, mprefab_definitions=defs, mprefab_instances=insts)
+
+
+@dataclass(frozen=True)
+class AddMprefabInstance:
+    """Add one placed ``.mprefab`` instance without invalidating terrain."""
+
+    instance: MprefabInstance
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not isinstance(self.instance, MprefabInstance):
+            raise _invalid("instance", "invalid_type", "expected an MprefabInstance")
+        return _replace_valid(state, mprefab_instances=state.mprefab_instances + (self.instance,))
+
+
+@dataclass(frozen=True)
+class MoveMprefabInstance:
+    """Move one placed ``.mprefab`` instance in XY without invalidating terrain."""
+
+    instance_id: str
+    x: float
+    y: float
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        target = next((i for i in state.mprefab_instances if i.instance_id == self.instance_id), None)
+        if target is None:
+            raise _missing("mprefab_instance", f"mprefab_instances[{self.instance_id}]")
+        moved = replace(target, x=float(self.x), y=float(self.y))
+        return UpdateMprefabInstance(moved).apply(state)
+
+
+@dataclass(frozen=True)
+class UpdateMprefabInstance:
+    """Update one placed ``.mprefab`` instance in place without invalidating terrain."""
+
+    instance: MprefabInstance
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not isinstance(self.instance, MprefabInstance):
+            raise _invalid("instance", "invalid_type", "expected an MprefabInstance")
+        if not any(i.instance_id == self.instance.instance_id for i in state.mprefab_instances):
+            raise _missing("mprefab_instance", f"mprefab_instances[{self.instance.instance_id}]")
+        updated = tuple(
+            self.instance if i.instance_id == self.instance.instance_id else i
+            for i in state.mprefab_instances
+        )
+        return _replace_valid(state, mprefab_instances=updated)
+
+
+@dataclass(frozen=True)
+class RemoveMprefabInstance:
+    """Delete one placed ``.mprefab`` instance without invalidating terrain."""
+
+    instance_id: str
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        if not any(i.instance_id == self.instance_id for i in state.mprefab_instances):
+            raise _missing("mprefab_instance", f"mprefab_instances[{self.instance_id}]")
+        return _replace_valid(
+            state,
+            mprefab_instances=tuple(i for i in state.mprefab_instances if i.instance_id != self.instance_id),
+        )
+
+
+@dataclass(frozen=True)
+class ReplaceMprefabInstances:
+    """Atomically replace ``mprefab_instances`` (e.g. symmetry sync / mirror) without invalidating terrain."""
+
+    instances: tuple[MprefabInstance, ...]
+
+    def apply(self, state: ProjectState) -> ProjectState:
+        ensure_valid(state)
+        return _replace_valid(state, mprefab_instances=tuple(self.instances))

@@ -162,13 +162,30 @@ class VmfBlockVolume:
 
     def contains_xy(self, x: float, y: float, *, margin_hu: float = 0.0) -> bool:
         m = max(0.0, float(margin_hu))
+        px, py = float(x), float(y)
         if not (
-            (self.bounds_min[0] - m) <= float(x) <= (self.bounds_max[0] + m)
-            and (self.bounds_min[1] - m) <= float(y) <= (self.bounds_max[1] + m)
+            (self.bounds_min[0] - m) <= px <= (self.bounds_max[0] + m)
+            and (self.bounds_min[1] - m) <= py <= (self.bounds_max[1] + m)
         ):
             return False
-        if self.points_xy and m <= 1e-6:
-            return point_in_polygon_2d(x, y, tuple(Point2D(px, py) for px, py in self.points_xy))
+        if self.points_xy:
+            poly = tuple(Point2D(ax, ay) for ax, ay in self.points_xy)
+            if point_in_polygon_2d(px, py, poly):
+                return True
+            if m <= 1e-6:
+                return False
+            m_sq = m * m
+            n = len(self.points_xy)
+            for idx in range(n):
+                ax, ay = self.points_xy[idx]
+                bx, by = self.points_xy[(idx + 1) % n]
+                dx, dy = bx - ax, by - ay
+                seg_sq = dx * dx + dy * dy
+                t = 0.0 if seg_sq <= 1e-12 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / seg_sq))
+                cx, cy = ax + dx * t, ay + dy * t
+                if (px - cx) ** 2 + (py - cy) ** 2 <= m_sq:
+                    return True
+            return False
         return True
 
     def to_helper_dict(self) -> dict[str, Any]:

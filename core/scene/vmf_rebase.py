@@ -179,6 +179,8 @@ class VmfRebaseApplyResult:
     discarded_count: int
     kept_count: int
     sha256_updated: bool
+    remapped_hammer_ids: tuple[tuple[int, int], ...] = ()
+    discarded_hammer_ids: tuple[int, ...] = ()
 
     def format_summary(self) -> str:
         parts = [f"{self.rematched_count} rematched", f"{self.discarded_count} discarded"]
@@ -514,6 +516,8 @@ def apply_vmf_rebase(
         discarded_count=len(discard_ids),
         kept_count=len(kept_ids),
         sha256_updated=sha_updated,
+        remapped_hammer_ids=tuple(sorted(rematch_map.items())),
+        discarded_hammer_ids=tuple(sorted(discard_ids)),
     )
 
 

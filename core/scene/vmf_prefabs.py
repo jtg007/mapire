@@ -20,6 +20,7 @@ from .vmf_balance_audit import (
     swap_empires_faction_model,
 )
 from .vmf_io_graph import format_connection_spec
+from .vmf_math import fmt_num as _fmt_num, fmt_vec3 as _fmt_vec3
 
 if TYPE_CHECKING:
     from .overlay import AddedEntity, VmfOverlayDocument
@@ -47,19 +48,6 @@ def commander_ground_clearance_hu(classname: str) -> float:
     if cl == "emp_imp_commander":
         return BE_COMMANDER_HEIGHT_HU
     return 0.0
-
-
-def _fmt_num(val: float) -> str:
-    r = round(float(val), 4)
-    if abs(r) < 1e-6:
-        return "0"
-    if abs(r - round(r)) < 1e-6:
-        return str(int(round(r)))
-    return f"{r:.4f}".rstrip("0").rstrip(".")
-
-
-def _fmt_vec3(v: tuple[float, float, float]) -> str:
-    return f"{_fmt_num(v[0])} {_fmt_num(v[1])} {_fmt_num(v[2])}"
 
 
 def _norm3(x: float, y: float, z: float) -> tuple[float, float, float]:

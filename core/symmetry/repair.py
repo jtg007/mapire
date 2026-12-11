@@ -42,6 +42,7 @@ from .geometry import (
     transform_point,
 )
 from .map_zones import repair_map_zones_symmetry
+from .mprefabs import repair_mprefabs_symmetry
 from .matching import (
     _make_topo_penalty,
     _match_bipartite_min_cost,
@@ -1482,6 +1483,33 @@ def _fix_symmetry_single(
         map_zones_snapped_axis = mz_res.snapped_axis
         map_zones_mirrored = mz_res.mirrored
 
+    # ------------------------------------------------------------------ 7d. Blender .mprefab instances
+    new_mprefabs = state.mprefab_instances
+    mprefabs_balanced = 0
+    mprefabs_snapped_axis = 0
+    mprefabs_mirrored = 0
+    if opts.include_mprefabs and state.mprefab_instances:
+        mp_res = repair_mprefabs_symmetry(
+            state.mprefab_instances,
+            state.mprefab_definitions,
+            mode,
+            opts.strategy,
+            be_base=new_be,
+            nf_base=new_nf,
+            source_base=source_base,
+            target_base=target_base,
+            source_faction=source_faction,
+            axis_tol=axis_tol,
+            pair_tol=pair_tol,
+            half_w=half_w,
+            half_h=half_h,
+            track_shift=track_shift,
+        )
+        new_mprefabs = mp_res.instances
+        mprefabs_balanced = mp_res.balanced
+        mprefabs_snapped_axis = mp_res.snapped_axis
+        mprefabs_mirrored = mp_res.mirrored
+
     # ------------------------------------------------------------------ 8. Assemble & validate
     new_terrain_settings = replace(
         state.terrain_settings,
@@ -1499,6 +1527,7 @@ def _fix_symmetry_single(
         manual_props=new_props,
         structures=new_structures,
         map_zones=new_map_zones,
+        mprefab_instances=new_mprefabs,
         starter_building_overrides=new_starter_overrides,
         terrain_settings=new_terrain_settings,
     )
@@ -1508,6 +1537,7 @@ def _fix_symmetry_single(
         or (candidate_state.manual_props != state.manual_props)
         or (candidate_state.structures != state.structures)
         or (candidate_state.map_zones != state.map_zones)
+        or (candidate_state.mprefab_instances != state.mprefab_instances)
         or (candidate_state.starter_building_overrides != state.starter_building_overrides)
     )
 
@@ -1549,6 +1579,9 @@ def _fix_symmetry_single(
         map_zones_balanced=map_zones_balanced,
         map_zones_snapped_axis=map_zones_snapped_axis,
         map_zones_mirrored=map_zones_mirrored,
+        mprefabs_balanced=mprefabs_balanced,
+        mprefabs_snapped_axis=mprefabs_snapped_axis,
+        mprefabs_mirrored=mprefabs_mirrored,
         max_shift_hu=max_shift,
         warnings=tuple(warnings),
     )

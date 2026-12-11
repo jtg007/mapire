@@ -15,7 +15,7 @@ parity, base-to-base assault timings, and structured balance warnings.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import heapq
 import math
@@ -574,6 +574,68 @@ def _midpoint_from_path(
     return None
 
 
+def _target_lean(target: RushTargetTiming) -> tuple[str, float, float] | None:
+    """Return ``("be"|"nf", be_s, nf_s)`` for an off-center target, or ``None`` if equidistant/blocked."""
+    for t in target.timings:
+        if t.be_time_s is not None and t.nf_time_s is not None and abs(t.be_time_s - t.nf_time_s) > 0.05:
+            return ("be" if t.be_time_s < t.nf_time_s else "nf", t.be_time_s, t.nf_time_s)
+    return None
+
+
+def _mirror_mismatch(be_a: float, nf_a: float, be_b: float, nf_b: float) -> float:
+    return max(abs(be_a - nf_b) / max(be_a, nf_b, 1.0), abs(nf_a - be_b) / max(nf_a, be_b, 1.0))
+
+
+def _promote_mirrored_pairs(targets: list[RushTargetTiming]) -> None:
+    """Reclassify mirrored off-center contested pairs as BE/NF expansion or flank pairs."""
+    for kind in ("resource", "midpoint"):
+        be_lean: list[tuple[int, float, float]] = []
+        nf_lean: list[tuple[int, float, float]] = []
+        for idx, tgt in enumerate(targets):
+            if tgt.target_kind == kind and tgt.role == "contested" and tgt.target_id != "mid:center":
+                lean = _target_lean(tgt)
+                if lean is not None:
+                    (be_lean if lean[0] == "be" else nf_lean).append((idx, lean[1], lean[2]))
+        cands = sorted(
+            (mm, targets[ia].target_id, targets[ib].target_id, ia, ib)
+            for ia, be_a, nf_a in be_lean
+            for ib, be_b, nf_b in nf_lean
+            if (mm := _mirror_mismatch(be_a, nf_a, be_b, nf_b)) <= 0.35
+        )
+        used: set[int] = set()
+        for _mm, _ida, _idb, ia, ib in cands:
+            if ia in used or ib in used:
+                continue
+            used.update((ia, ib))
+            for idx, new_role in ((ia, "be_natural"), (ib, "nf_natural")):
+                lbl = targets[idx].label
+                if kind == "midpoint" and lbl.startswith("Mid (") and lbl.endswith(")"):
+                    lbl = lbl[5:-1]
+                targets[idx] = replace(targets[idx], role=new_role, label=lbl)
+        if kind != "resource":
+            continue
+        # Rescue boundary-straddling mirror resource (one side >25% natural, twin <=25% contested)
+        be_nats = [t for t in targets if t.target_kind == "resource" and t.role == "be_natural"]
+        nf_nats = [t for t in targets if t.target_kind == "resource" and t.role == "nf_natural"]
+        if len(be_nats) == len(nf_nats):
+            continue
+        want_nf = len(be_nats) > len(nf_nats)
+        pool, opp_nats, new_role = (nf_lean, be_nats, "nf_natural") if want_nf else (be_lean, nf_nats, "be_natural")
+        rescue: list[tuple[float, str, int]] = []
+        for idx, be_s, nf_s in pool:
+            if idx in used:
+                continue
+            mms = [
+                _mirror_mismatch(ol[1], ol[2], be_s, nf_s) if want_nf else _mirror_mismatch(be_s, nf_s, ol[1], ol[2])
+                for opp in opp_nats
+                if (ol := _target_lean(opp)) is not None
+            ]
+            if mms and min(mms) <= 0.25:
+                rescue.append((min(mms), targets[idx].target_id, idx))
+        for _mm, _tid, idx in sorted(rescue)[: abs(len(be_nats) - len(nf_nats))]:
+            targets[idx] = replace(targets[idx], role=new_role)
+
+
 def analyze_rush_timing(
     state: ProjectState,
     *,
@@ -771,13 +833,17 @@ def analyze_rush_timing(
             if not near_existing_mid:
                 targets.append(mid_target)
 
-    # 4. Base-to-base assault timings (BE->NF vs NF->BE)
+    # 4. Promote mirrored off-center contested pairs (flank expansions / flank junctions)
+    if has_be and has_nf:
+        _promote_mirrored_pairs(targets)
+
+    # 5. Base-to-base assault timings (BE->NF vs NF->BE)
     base_to_base = tuple(
         _make_unit_timing(unit, be_maps[unit].get(nf_node), nf_maps[unit].get(be_node))
         for unit in RUSH_UNIT_ORDER
     )
 
-    # 5. Balance warnings for contested targets
+    # 6. Balance warnings for contested targets
     max_contested_delta = 0.0
     for target in targets:
         if target.role != "contested":
@@ -798,94 +864,75 @@ def analyze_rush_timing(
                     )
                 continue
             max_contested_delta = max(max_contested_delta, t.abs_delta_s)
-            if t.abs_delta_s > prof.contested_error_delta_s and (t.relative_delta or 0.0) > 0.12:
-                warnings.append(
-                    RushBalanceWarning(
-                        code="contested_asymmetry",
-                        severity="error",
-                        target_id=target.target_id,
-                        unit=t.unit,
-                        delta_s=t.delta_s,
-                        message=(
-                            f"{target.label} ({prof.label}): {t.advantage} arrives {t.abs_delta_s:.1f}s faster "
-                            f"(BE {t.be_time_s:.1f}s vs NF {t.nf_time_s:.1f}s)."
-                        ),
-                    )
-                )
-            elif t.abs_delta_s > prof.contested_warn_delta_s and (t.relative_delta or 0.0) > 0.08:
-                warnings.append(
-                    RushBalanceWarning(
-                        code="contested_asymmetry",
-                        severity="warning",
-                        target_id=target.target_id,
-                        unit=t.unit,
-                        delta_s=t.delta_s,
-                        message=(
-                            f"{target.label} ({prof.label}): {t.advantage} arrives {t.abs_delta_s:.1f}s faster "
-                            f"(BE {t.be_time_s:.1f}s vs NF {t.nf_time_s:.1f}s)."
-                        ),
-                    )
-                )
-
-    # 6. Mirrored natural-expansion pairing (BE natural #i vs NF natural #i)
-    be_naturals = sorted(
-        (t for t in targets if t.target_kind == "resource" and t.role == "be_natural"),
-        key=lambda t: (
-            t.timing_for(RushUnitClass.JEEP).be_time_s
-            if t.timing_for(RushUnitClass.JEEP).be_time_s is not None
-            else float("inf"),
-            t.target_id,
-        ),
-    )
-    nf_naturals = sorted(
-        (t for t in targets if t.target_kind == "resource" and t.role == "nf_natural"),
-        key=lambda t: (
-            t.timing_for(RushUnitClass.JEEP).nf_time_s
-            if t.timing_for(RushUnitClass.JEEP).nf_time_s is not None
-            else float("inf"),
-            t.target_id,
-        ),
-    )
-    if has_be and has_nf and len(be_naturals) != len(nf_naturals):
-        warnings.append(
-            RushBalanceWarning(
-                code="natural_count_asymmetry",
-                severity="warning",
-                target_id="natural_resources",
-                unit=None,
-                delta_s=None,
-                message=(
-                    f"Unequal natural resource count: BE has {len(be_naturals)}, NF has {len(nf_naturals)}."
-                ),
+            sev = (
+                "error"
+                if t.abs_delta_s > prof.contested_error_delta_s and (t.relative_delta or 0.0) > 0.12
+                else ("warning" if t.abs_delta_s > prof.contested_warn_delta_s and (t.relative_delta or 0.0) > 0.08 else None)
             )
-        )
-    for idx, (be_nat, nf_nat) in enumerate(zip(be_naturals, nf_naturals), start=1):
-        for unit in RUSH_UNIT_ORDER:
-            prof = RUSH_UNIT_PROFILES[unit]
-            be_t = be_nat.timing_for(unit).be_time_s
-            nf_t = nf_nat.timing_for(unit).nf_time_s
-            if be_t is None or nf_t is None:
-                continue
-            delta = round(be_t - nf_t, 2)
-            abs_d = abs(delta)
-            rel = abs_d / max(be_t, nf_t, 1.0)
-            if abs_d > prof.mirror_warn_delta_s and rel > 0.10:
-                faster = "BE" if delta < 0.0 else "NF"
+            if sev is not None:
                 warnings.append(
                     RushBalanceWarning(
-                        code="mirror_pair_asymmetry",
-                        severity="warning",
-                        target_id=f"{be_nat.target_id}↔{nf_nat.target_id}",
-                        unit=unit,
-                        delta_s=delta,
+                        code="contested_asymmetry",
+                        severity=sev,
+                        target_id=target.target_id,
+                        unit=t.unit,
+                        delta_s=t.delta_s,
                         message=(
-                            f"Expansion pair #{idx} ({be_nat.target_id} vs {nf_nat.target_id}, {prof.label}): "
-                            f"{faster} expands {abs_d:.1f}s faster (BE {be_t:.1f}s vs NF {nf_t:.1f}s)."
+                            f"{target.label} ({prof.label}): {t.advantage} arrives {t.abs_delta_s:.1f}s faster "
+                            f"(BE {t.be_time_s:.1f}s vs NF {t.nf_time_s:.1f}s)."
                         ),
                     )
                 )
 
-    # 7. Base-to-base directional asymmetry (e.g. downhill vs uphill main lane)
+    # 7. Mirrored natural-expansion & flank-junction pairing (BE #i vs NF #i)
+    def _pair_sort_key(target: RushTargetTiming, side: str) -> tuple[float, float, str]:
+        jt = target.timing_for(RushUnitClass.JEEP)
+        own, opp = (jt.be_time_s, jt.nf_time_s) if side == "be" else (jt.nf_time_s, jt.be_time_s)
+        return (own if own is not None else float("inf"), opp if opp is not None else float("inf"), target.target_id)
+
+    for kind, pair_label in (("resource", "Expansion pair"), ("midpoint", "Flank junction pair")):
+        be_side = sorted((t for t in targets if t.target_kind == kind and t.role == "be_natural"), key=lambda t: _pair_sort_key(t, "be"))
+        nf_side = sorted((t for t in targets if t.target_kind == kind and t.role == "nf_natural"), key=lambda t: _pair_sort_key(t, "nf"))
+        if kind == "resource" and has_be and has_nf and len(be_side) != len(nf_side):
+            warnings.append(
+                RushBalanceWarning(
+                    code="natural_count_asymmetry",
+                    severity="warning",
+                    target_id="natural_resources",
+                    unit=None,
+                    delta_s=None,
+                    message=f"Unequal natural resource count: BE has {len(be_side)}, NF has {len(nf_side)}.",
+                )
+            )
+        for idx, (be_nat, nf_nat) in enumerate(zip(be_side, nf_side), start=1):
+            for unit in RUSH_UNIT_ORDER:
+                prof = RUSH_UNIT_PROFILES[unit]
+                for be_val, nf_val, verb in (
+                    (be_nat.timing_for(unit).be_time_s, nf_nat.timing_for(unit).nf_time_s, "expands"),
+                    (nf_nat.timing_for(unit).be_time_s, be_nat.timing_for(unit).nf_time_s, "contests mirrored side"),
+                ):
+                    if be_val is None or nf_val is None:
+                        continue
+                    delta = round(be_val - nf_val, 2)
+                    abs_d = abs(delta)
+                    if abs_d > prof.mirror_warn_delta_s and abs_d / max(be_val, nf_val, 1.0) > 0.10:
+                        faster = "BE" if delta < 0.0 else "NF"
+                        warnings.append(
+                            RushBalanceWarning(
+                                code="mirror_pair_asymmetry",
+                                severity="warning",
+                                target_id=f"{be_nat.target_id}↔{nf_nat.target_id}",
+                                unit=unit,
+                                delta_s=delta,
+                                message=(
+                                    f"{pair_label} #{idx} ({be_nat.label} vs {nf_nat.label}, {prof.label}): "
+                                    f"{faster} {verb} {abs_d:.1f}s faster (BE {be_val:.1f}s vs NF {nf_val:.1f}s)."
+                                ),
+                            )
+                        )
+                        break
+
+    # 8. Base-to-base directional asymmetry (e.g. downhill vs uphill main lane)
     for t in base_to_base:
         prof = RUSH_UNIT_PROFILES[t.unit]
         if t.abs_delta_s is not None and t.abs_delta_s > prof.contested_warn_delta_s and (t.relative_delta or 0.0) > 0.08:

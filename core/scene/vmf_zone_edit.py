@@ -317,10 +317,10 @@ def update_block_volume(
         label=label,
         points_xy=points_xy,
     )
-    if updated == cur:
+    if updated == cur and not (record_history and backend.history.has_active_preview):
         return cur
     nxt = backend.overlay.with_block_volumes((updated,))
-    backend.apply_overlay(nxt, record_history=record_history)
+    backend.apply_overlay(nxt, record_history=record_history, preview_key=f"block_volume:{cur.volume_id}")
     return updated
 
 
@@ -529,7 +529,7 @@ def update_overlay_route(
         paint_blend_alpha=bool(paint_blend_alpha) if paint_blend_alpha is not None else cur.paint_blend_alpha,
         overlay_material=str(overlay_material) if overlay_material is not None else cur.overlay_material,
     )
-    if updated == cur and not repaint_alpha:
+    if updated == cur and not repaint_alpha and not (record_history and backend.history.has_active_preview):
         return cur
     nxt = backend.overlay.with_route(updated)
     if repaint_alpha and updated.paint_blend_alpha and backend.displacement_engine.has_displacements:
@@ -541,7 +541,7 @@ def update_overlay_route(
         )
         if changed:
             nxt = nxt.with_displacement_deltas(backend.displacement_engine.to_overlay_deltas())
-    backend.apply_overlay(nxt, record_history=record_history)
+    backend.apply_overlay(nxt, record_history=record_history, preview_key=f"overlay_route:{cur.route_id}")
     return updated
 
 

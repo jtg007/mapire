@@ -235,6 +235,7 @@ def _fix_symmetry_quad_xy(
             or (final_candidate.manual_props != state.manual_props)
             or (final_candidate.structures != state.structures)
             or (final_candidate.map_zones != state.map_zones)
+            or (final_candidate.mprefab_instances != state.mprefab_instances)
             or (final_candidate.starter_building_overrides != state.starter_building_overrides)
         )
         final_state = (
@@ -273,6 +274,9 @@ def _fix_symmetry_quad_xy(
             map_zones_balanced=step1.report.map_zones_balanced + step2.report.map_zones_balanced,
             map_zones_snapped_axis=step1.report.map_zones_snapped_axis + step2.report.map_zones_snapped_axis,
             map_zones_mirrored=step1.report.map_zones_mirrored + step2.report.map_zones_mirrored,
+            mprefabs_balanced=step1.report.mprefabs_balanced + step2.report.mprefabs_balanced,
+            mprefabs_snapped_axis=step1.report.mprefabs_snapped_axis + step2.report.mprefabs_snapped_axis,
+            mprefabs_mirrored=step1.report.mprefabs_mirrored + step2.report.mprefabs_mirrored,
             max_shift_hu=max(step1.report.max_shift_hu, step2.report.max_shift_hu),
             warnings=step1.report.warnings + step2.report.warnings,
         )
@@ -479,6 +483,7 @@ def _fix_symmetry_quad_xy(
         or (final_candidate.manual_props != state.manual_props)
         or (final_candidate.structures != state.structures)
         or (final_candidate.map_zones != state.map_zones)
+        or (final_candidate.mprefab_instances != state.mprefab_instances)
         or (final_candidate.starter_building_overrides != state.starter_building_overrides)
     )
     final_state = (
@@ -517,6 +522,9 @@ def _fix_symmetry_quad_xy(
         map_zones_balanced=pass_x.report.map_zones_balanced + pass_y.report.map_zones_balanced,
         map_zones_snapped_axis=pass_x.report.map_zones_snapped_axis + pass_y.report.map_zones_snapped_axis,
         map_zones_mirrored=pass_x.report.map_zones_mirrored + pass_y.report.map_zones_mirrored,
+        mprefabs_balanced=pass_x.report.mprefabs_balanced + pass_y.report.mprefabs_balanced,
+        mprefabs_snapped_axis=pass_x.report.mprefabs_snapped_axis + pass_y.report.mprefabs_snapped_axis,
+        mprefabs_mirrored=pass_x.report.mprefabs_mirrored + pass_y.report.mprefabs_mirrored,
         max_shift_hu=max(max_shift, pass_x.report.max_shift_hu, pass_y.report.max_shift_hu),
         warnings=tuple(dict.fromkeys((*pass_x.report.warnings, *pass_y.report.warnings))),
     )

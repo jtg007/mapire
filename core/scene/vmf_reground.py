@@ -238,7 +238,11 @@ def commit_displacement_preview_with_reground(
     # Rebuild the 3D BVH/surface from the newly sculpted mesh BEFORE computing re-grounded Zs
     backend._applied_disp_deltas = deltas
     engine.mark_committed()
-    backend._rebuild_surface_from_displacements()
+    backend._rebuild_surface_from_displacements(
+        backend.overlay.face_material_overrides,
+        changed_xy_aabb=(change_info[0] if change_info is not None else None),
+        z_changed=(change_info is not None),
+    )
 
     nxt = backend.overlay.with_displacement_deltas(deltas)
     affected_ids: tuple[str, ...] = ()

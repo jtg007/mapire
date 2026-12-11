@@ -48,6 +48,14 @@ from .map_zones import (
     measure_map_zones_symmetry,
     mirror_zone_team_for_mode,
 )
+from .mprefabs import (
+    MprefabSymmetryMetrics,
+    find_symmetric_mprefabs,
+    measure_mprefabs_symmetry,
+    mirror_mprefab_instances,
+    mprefab_symmetric_transforms,
+    repair_mprefabs_symmetry,
+)
 from .measure import (
     format_symmetry_report,
     measure_symmetry,
@@ -66,6 +74,7 @@ from .types import (
 
 __all__ = [
     "MapZoneSymmetryMetrics",
+    "MprefabSymmetryMetrics",
     "SymmetryFixOptions",
     "SymmetryFixReport",
     "SymmetryFixResult",
@@ -76,16 +85,21 @@ __all__ = [
     "axis_distance",
     "clamp_symmetric",
     "evaluate_catmull_rom",
+    "find_symmetric_mprefabs",
     "find_symmetric_route",
     "find_symmetric_routes",
     "fix_symmetry",
     "format_symmetry_report",
     "is_self_symmetric_polyline",
     "measure_map_zones_symmetry",
+    "measure_mprefabs_symmetry",
     "measure_symmetry",
+    "mirror_mprefab_instances",
     "mirror_route_connection",
     "mirror_zone_team_for_mode",
+    "mprefab_symmetric_transforms",
     "project_to_axis",
+    "repair_mprefabs_symmetry",
     "resolve_symmetry_mode",
     "starter_symmetry_submode",
     "symmetric_point",

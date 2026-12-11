@@ -7,9 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import math
-from typing import TYPE_CHECKING, Literal, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 from .interfaces import SceneObject
+from .vmf_math import aabb_overlaps as _aabb_overlaps, kv_ci as _kv_ci
 
 if TYPE_CHECKING:
     from .overlay import AddedEntity, VmfOverlayDocument
@@ -34,10 +35,6 @@ MirrorMode = Literal["mirror_x", "mirror_y", "point_180", "custom_line"]
 
 _BE_SPAWN_CLASSES = frozenset({"emp_info_player_imp", "info_player_imp"})
 _NF_SPAWN_CLASSES = frozenset({"emp_info_player_nf", "info_player_nf"})
-
-
-def _kv_ci(obj: SceneObject) -> dict[str, str]:
-    return {str(k).lower(): str(v) for k, v in obj.kv}
 
 
 def _spawn_faction(obj: SceneObject) -> str | None:
@@ -77,22 +74,6 @@ def _prop_world_aabb(obj: SceneObject) -> tuple[tuple[float, float, float], tupl
     return (
         (ox - rad, oy - rad, oz + bmin[2]),
         (ox + rad, oy + rad, oz + bmax[2]),
-    )
-
-
-def _aabb_overlaps(
-    a_min: tuple[float, float, float],
-    a_max: tuple[float, float, float],
-    b_min: tuple[float, float, float],
-    b_max: tuple[float, float, float],
-) -> bool:
-    return (
-        a_min[0] < b_max[0]
-        and a_max[0] > b_min[0]
-        and a_min[1] < b_max[1]
-        and a_max[1] > b_min[1]
-        and a_min[2] < b_max[2]
-        and a_max[2] > b_min[2]
     )
 
 
@@ -221,11 +202,11 @@ def _dist_2d(a: tuple[float, float, float], b: tuple[float, float, float]) -> fl
     return math.hypot(float(a[0]) - float(b[0]), float(a[1]) - float(b[1]))
 
 
-def audit_vmf_spawns_and_balance(backend: "VmfOverlaySceneBackend") -> VmfBalanceAuditReport:
-    """Run 3D-BVH stuck-spawn checks, 32v32 team-spawn counts, and BE-vs.-NF objective distances."""
-    active_objs = backend.objects.active_objects()
-    bvh = backend.surface.bvh
-
+def audit_vmf_spawns_and_balance_from_snapshot(
+    active_objs: Sequence[SceneObject],
+    bvh: Any,
+) -> VmfBalanceAuditReport:
+    """Run 3D-BVH stuck-spawn checks, 32v32 team-spawn counts, and BE-vs.-NF distances from immutable inputs."""
     # Gather solid props for prop-overlap spawn checks
     prop_aabbs: list[tuple[str, str, tuple[float, float, float], tuple[float, float, float]]] = []
     for obj in active_objs:
@@ -257,7 +238,7 @@ def audit_vmf_spawns_and_balance(backend: "VmfOverlaySceneBackend") -> VmfBalanc
                 nf_enabled += 1
 
         ox, oy, oz = float(sp.origin[0]), float(sp.origin[1]), float(sp.origin[2])
-        hit = backend.surface.sample_ground(ox, oy, ref_z=oz + 36.0)
+        hit = bvh.sample_ground(ox, oy, ref_z=oz + 36.0)
         gz = float(hit.z) if hit is not None else None
         clearance = (oz - gz) if gz is not None else None
 
@@ -457,15 +438,24 @@ def audit_vmf_spawns_and_balance(backend: "VmfOverlaySceneBackend") -> VmfBalanc
     )
 
 
+def audit_vmf_spawns_and_balance(backend: "VmfOverlaySceneBackend") -> VmfBalanceAuditReport:
+    """Run 3D-BVH stuck-spawn checks, 32v32 team-spawn counts, and BE-vs.-NF objective distances."""
+    return audit_vmf_spawns_and_balance_from_snapshot(
+        backend.objects.active_objects(),
+        backend.surface.bvh,
+    )
+
+
 def build_unstick_spawns_overlay(
     backend: "VmfOverlaySceneBackend",
     report: VmfBalanceAuditReport | None = None,
     *,
     lift_hu: float = 8.0,
+    base_overlay: "VmfOverlayDocument | None" = None,
 ) -> tuple["VmfOverlayDocument", int]:
     """Return ``(new_overlay, fixed_count)`` snapping sunken/floating spawns to ``ground_z + lift_hu``."""
     rep = report if report is not None else audit_vmf_spawns_and_balance(backend)
-    doc = backend.overlay
+    doc = base_overlay if base_overlay is not None else backend.overlay
     fixed = 0
     for item in rep.spawn_items:
         if item.status not in ("stuck_in_geometry", "floating") or item.ground_z is None:
@@ -502,6 +492,17 @@ class VmfMirrorAxis:
     angle_deg: float = 90.0  # line direction angle in XY (0°=horizontal X-axis, 90°=vertical Y-axis)
     swap_faction: bool = True
 
+    @property
+    def is_default(self) -> bool:
+        return (
+            not self.enabled
+            and self.mode == "mirror_x"
+            and self.center_x == 0.0
+            and self.center_y == 0.0
+            and self.angle_deg == 90.0
+            and self.swap_faction
+        )
+
     def axis_direction_xy(self) -> tuple[float, float]:
         if self.mode == "mirror_x":
             return (0.0, 1.0)
@@ -510,38 +511,42 @@ class VmfMirrorAxis:
         rad = math.radians(float(self.angle_deg))
         return (math.cos(rad), math.sin(rad))
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": bool(self.enabled),
+            "mode": str(self.mode),
+            "center_x": float(self.center_x),
+            "center_y": float(self.center_y),
+            "angle_deg": float(self.angle_deg),
+            "swap_faction": bool(self.swap_faction),
+        }
 
-def _norm_deg(angle: float) -> float:
-    val = float(angle) % 360.0
-    if val >= 180.0:
-        val -= 360.0
-    return round(val, 4)
+    @classmethod
+    def from_dict(cls, data: Any) -> "VmfMirrorAxis | None":
+        if not isinstance(data, dict):
+            return None
+        raw_mode = str(data.get("mode", "mirror_x")).strip().lower()
+        mode: MirrorMode = (
+            raw_mode  # type: ignore[assignment]
+            if raw_mode in ("mirror_x", "mirror_y", "point_180", "custom_line")
+            else "mirror_x"
+        )
 
+        def _f(key: str, default: float) -> float:
+            try:
+                val = float(data.get(key, default))
+                return val if math.isfinite(val) else float(default)
+            except (TypeError, ValueError):
+                return float(default)
 
-def mirror_point_and_yaw(
-    x: float,
-    y: float,
-    yaw_deg: float,
-    axis: VmfMirrorAxis,
-) -> tuple[float, float, float]:
-    """Mirror a 2D point ``(x, y)`` and Source ``yaw_deg`` across *axis*."""
-    cx, cy = float(axis.center_x), float(axis.center_y)
-    dx = float(x) - cx
-    dy = float(y) - cy
-    if axis.mode == "mirror_x":
-        return (round(cx - dx, 4), round(float(y), 4), _norm_deg(180.0 - float(yaw_deg)))
-    if axis.mode == "mirror_y":
-        return (round(float(x), 4), round(cy - dy, 4), _norm_deg(-float(yaw_deg)))
-    if axis.mode == "point_180":
-        return (round(cx - dx, 4), round(cy - dy, 4), _norm_deg(float(yaw_deg) + 180.0))
-
-    # custom_line: reflect across line passing through (cx, cy) with unit direction (ux, uy)
-    ux, uy = axis.axis_direction_xy()
-    proj = dx * ux + dy * uy
-    rx = 2.0 * proj * ux - dx
-    ry = 2.0 * proj * uy - dy
-    mirrored_yaw = _norm_deg(2.0 * float(axis.angle_deg) - float(yaw_deg))
-    return (round(cx + rx, 4), round(cy + ry, 4), mirrored_yaw)
+        return cls(
+            enabled=bool(data.get("enabled", False)),
+            mode=mode,
+            center_x=_f("center_x", 0.0),
+            center_y=_f("center_y", 0.0),
+            angle_deg=_f("angle_deg", 90.0),
+            swap_faction=bool(data.get("swap_faction", True)),
+        )
 
 
 def auto_detect_mirror_axis(backend: "VmfOverlaySceneBackend") -> VmfMirrorAxis:
@@ -555,7 +560,6 @@ def auto_detect_mirror_axis(backend: "VmfOverlaySceneBackend") -> VmfMirrorAxis:
         vx = nf_a[0] - be_a[0]
         vy = nf_a[1] - be_a[1]
         if math.hypot(vx, vy) > 64.0:
-            # Perpendicular bisector to BE -> NF vector
             perp_angle = math.degrees(math.atan2(vy, vx)) + 90.0
             norm_a = perp_angle % 180.0
             if abs(norm_a - 90.0) <= 10.0:
@@ -579,99 +583,15 @@ def auto_detect_mirror_axis(backend: "VmfOverlaySceneBackend") -> VmfMirrorAxis:
     )
 
 
-def swap_empires_faction_classname(classname: str) -> str:
-    """Swap Brenodi Empire (``imp``) <-> Northern Faction (``nf``) tokens in an Empires classname."""
-    c = str(classname or "")
-    cl = c.lower()
-    if "_imp_" in cl:
-        idx = cl.index("_imp_")
-        return c[:idx] + "_nf_" + c[idx + 5 :]
-    if "_nf_" in cl:
-        idx = cl.index("_nf_")
-        return c[:idx] + "_imp_" + c[idx + 4 :]
-    if cl.endswith("_imp"):
-        return c[:-4] + "_nf"
-    if cl.endswith("_nf"):
-        return c[:-3] + "_imp"
-    return c
-
-
-def swap_empires_faction_model(model: str) -> str:
-    """Swap Empires BE <-> NF StudioMDL asset paths cleanly when mirroring faction entities."""
-    m = str(model or "")
-    if not m:
-        return ""
-    ml = m.replace("\\", "/").lower()
-    if "models/imperial/" in ml:
-        return ml.replace("models/imperial/", "models/nf/").replace("/imp_", "/nf_")
-    if "models/nf/" in ml:
-        return ml.replace("models/nf/", "models/imperial/").replace("/nf_", "/imp_")
-    return m
-
-
-def swap_empires_faction_keyvalues(
-    classname: str,
-    keyvalues: Sequence[tuple[str, str]],
-) -> tuple[tuple[str, str], ...]:
-    """Swap team ownership / targetname suffixes for mirrored Empires entities."""
-    cl = classname.strip().lower()
-    out: list[tuple[str, str]] = []
-    for k, v in keyvalues:
-        kl = str(k).lower()
-        val = str(v)
-        if cl == "emp_cap_point" and kl == "teamowner":
-            if val == "1":
-                val = "2"
-            elif val == "2":
-                val = "1"
-        elif kl == "targetname" and val:
-            val = f"{val}_sym"
-        out.append((str(k), val))
-    return tuple(out)
-
-
-def mirror_selection_in_overlay(
-    backend: "VmfOverlaySceneBackend",
-    object_ids: Sequence[str],
-    axis: VmfMirrorAxis,
-) -> tuple["VmfOverlayDocument", tuple[str, ...]]:
-    """Duplicate & mirror *object_ids* across *axis* (with 3D ground-snap & faction swap) in 1 Undo step."""
-    from .overlay import AddedEntity
-
-    doc = backend.overlay
-    created_ids: list[str] = []
-    for oid in object_ids:
-        obj = backend.objects.get(oid)
-        if obj is None or obj.locked or obj.origin_layer == "procedural_zone":
-            continue
-        mx, my, myaw = mirror_point_and_yaw(obj.origin[0], obj.origin[1], obj.angles[1], axis)
-        hit = backend.surface.sample_ground(mx, my, ref_z=obj.origin[2])
-        src_hit = backend.surface.sample_ground(obj.origin[0], obj.origin[1], ref_z=obj.origin[2])
-        z_off = (obj.origin[2] - src_hit.z) if src_hit is not None else 0.0
-        if not (-128.0 <= z_off <= 128.0):
-            z_off = 0.0
-        mz = float(hit.z + z_off) if hit is not None else float(obj.origin[2])
-
-        cname = swap_empires_faction_classname(obj.classname) if axis.swap_faction else obj.classname
-        mdl = swap_empires_faction_model(obj.model or "") if axis.swap_faction else (obj.model or "")
-        # Strip base identity keys so duplicated mirrors stay clean
-        skip = {"classname", "origin", "angles", "model", "hammerid"}
-        raw_kvs = tuple((k, v) for k, v in obj.kv if k.lower() not in skip)
-        kvs = swap_empires_faction_keyvalues(cname, raw_kvs) if axis.swap_faction else raw_kvs
-
-        eid = doc.next_added_entity_id()
-        ent = AddedEntity(
-            entity_id=eid,
-            classname=cname,
-            origin=(mx, my, mz),
-            angles=(float(obj.angles[0]), myaw, float(obj.angles[2])),
-            model=mdl,
-            keyvalues=kvs,
-            kind=obj.kind,
-        )
-        doc = doc.with_added_entity(ent)
-        created_ids.append(eid)
-    return doc, tuple(created_ids)
+from .vmf_symmetry import (  # noqa: E402
+    mirror_added_entities_in_overlay,
+    mirror_angles_3d,
+    mirror_point_and_yaw,
+    mirror_selection_in_overlay,
+    swap_empires_faction_classname,
+    swap_empires_faction_keyvalues,
+    swap_empires_faction_model,
+)
 
 
 __all__ = [
@@ -686,8 +606,11 @@ __all__ = [
     "VmfBalanceAuditReport",
     "VmfMirrorAxis",
     "audit_vmf_spawns_and_balance",
+    "audit_vmf_spawns_and_balance_from_snapshot",
     "auto_detect_mirror_axis",
     "build_unstick_spawns_overlay",
+    "mirror_added_entities_in_overlay",
+    "mirror_angles_3d",
     "mirror_point_and_yaw",
     "mirror_selection_in_overlay",
     "swap_empires_faction_classname",

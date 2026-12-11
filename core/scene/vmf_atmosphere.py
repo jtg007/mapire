@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 import math
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Sequence
 
 from ..skybox_settings import (
     DEFAULT_FOG_MAX_DENSITY,
@@ -27,6 +27,8 @@ from ..skybox_settings import (
     parse_rgb,
     sun_fog_direction,
 )
+from .vmf_lights import resolve_source_light_direction
+from .vmf_math import kv_ci as _kv_ci
 
 if TYPE_CHECKING:
     from .overlay import VmfOverlayDocument
@@ -463,10 +465,6 @@ class ResolvedVmfAtmosphere:
         )
 
 
-def _kv_ci(kv: tuple[tuple[str, str], ...]) -> dict[str, str]:
-    return {str(k).lower(): str(v) for k, v in kv}
-
-
 def _safe_float(raw: str | None, default: float) -> float:
     if raw is None or not str(raw).strip():
         return default
@@ -486,11 +484,14 @@ def _safe_int(raw: str | None, default: int | None) -> int | None:
         return default
 
 
-def resolve_vmf_atmosphere(backend: VmfOverlaySceneBackend) -> ResolvedVmfAtmosphere:
-    """Resolve effective VMF atmosphere by layering ``overlay.world_overrides`` over base entities."""
+def resolve_vmf_atmosphere_from_snapshot(
+    base: Any,
+    bounds: Any,
+    active_objects: Sequence[Any],
+    world_overrides: VmfWorldOverrides | None,
+) -> ResolvedVmfAtmosphere:
+    """Resolve effective VMF atmosphere from immutable point-in-time scene data (worker-safe)."""
 
-    base = backend.base_data
-    bounds = backend.surface.bounds
     rec_farz = compute_safe_farz_hu(
         bounds.width_hu,
         bounds.height_hu,
@@ -499,7 +500,7 @@ def resolve_vmf_atmosphere(backend: VmfOverlaySceneBackend) -> ResolvedVmfAtmosp
 
     by_cls: dict[str, dict[str, str]] = {}
     angles_by_cls: dict[str, tuple[float, float, float]] = {}
-    for obj in backend.objects.active_objects():
+    for obj in active_objects:
         cl = obj.classname.lower()
         if cl in (
             "light_environment",
@@ -511,7 +512,7 @@ def resolve_vmf_atmosphere(backend: VmfOverlaySceneBackend) -> ResolvedVmfAtmosp
             by_cls[cl] = _kv_ci(obj.kv)
             angles_by_cls[cl] = obj.angles
 
-    ov = backend.overlay.world_overrides
+    ov = world_overrides
 
     # Skybox name
     skyname = (ov.skyname if ov and ov.skyname else None) or base.skyname or "empsky_day3_"
@@ -520,15 +521,22 @@ def resolve_vmf_atmosphere(backend: VmfOverlaySceneBackend) -> ResolvedVmfAtmosp
     le_kv = by_cls.get("light_environment")
     le_angles = angles_by_cls.get("light_environment")
     if le_kv is not None:
-        base_pitch = _safe_float(le_kv.get("pitch"), le_angles[0] if le_angles else DEFAULT_SUN_PITCH_DEGREES)
-        base_yaw = le_angles[1] if le_angles else DEFAULT_SUN_YAW_DEGREES
+        raw_pitch = le_kv.get("pitch")
         raw_ang = le_kv.get("angles", "")
+        eff_ang = le_angles if le_angles else (0.0, DEFAULT_SUN_YAW_DEGREES, 0.0)
         if raw_ang:
             parts = raw_ang.split()
             if len(parts) >= 2:
-                base_yaw = _safe_float(parts[1], base_yaw)
-                if not le_kv.get("pitch"):
-                    base_pitch = _safe_float(parts[0], base_pitch)
+                eff_ang = (
+                    _safe_float(parts[0], eff_ang[0]),
+                    _safe_float(parts[1], eff_ang[1]),
+                    _safe_float(parts[2], eff_ang[2]) if len(parts) >= 3 else 0.0,
+                )
+        if (raw_pitch is not None and str(raw_pitch).strip()) or raw_ang or le_angles is not None:
+            _ldir, base_pitch, base_yaw = resolve_source_light_direction(eff_ang, pitch_kv=raw_pitch)
+        else:
+            base_pitch = DEFAULT_SUN_PITCH_DEGREES
+            base_yaw = DEFAULT_SUN_YAW_DEGREES
         base_sun_light = le_kv.get("_light", "").strip() or (
             format_source_color_quad(base.sun_rgb, base.sun_brightness or 450.0)
             if base.sun_rgb is not None
@@ -716,6 +724,16 @@ def resolve_vmf_atmosphere(backend: VmfOverlaySceneBackend) -> ResolvedVmfAtmosp
     )
 
 
+def resolve_vmf_atmosphere(backend: VmfOverlaySceneBackend) -> ResolvedVmfAtmosphere:
+    """Resolve effective VMF atmosphere by layering ``overlay.world_overrides`` over base entities."""
+    return resolve_vmf_atmosphere_from_snapshot(
+        backend.base_data,
+        backend.surface.bounds,
+        backend.objects.active_objects(),
+        backend.overlay.world_overrides,
+    )
+
+
 def build_safe_farz_override(backend: VmfOverlaySceneBackend) -> VmfWorldOverrides:
     """Build 1-click ``world_overrides`` fixing ``farz >= 49152`` + Master + ``fogenable=1``."""
 
@@ -773,7 +791,7 @@ def apply_world_overrides(
     """Commit ``overrides`` onto ``backend`` in one atomic Undo step without growing ``vmf_backend.py``."""
 
     nxt = backend.overlay.with_world_overrides(overrides)
-    backend.apply_overlay(nxt, record_history=record_history)
+    backend.apply_overlay(nxt, record_history=record_history, preview_key="world_overrides")
     return backend.overlay
 
 
@@ -812,6 +830,7 @@ __all__ = [
     "pitch_yaw_from_sun_direction",
     "reset_world_overrides",
     "resolve_vmf_atmosphere",
+    "resolve_vmf_atmosphere_from_snapshot",
     "sun_direction_from_pitch_yaw",
     "validate_skyname",
 ]

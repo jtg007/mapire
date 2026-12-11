@@ -14,6 +14,7 @@ import numpy as np
 
 from ..block_zones import SOURCE_SAFE_COORD_LIMIT_HU, clamp_source_span
 from .interfaces import TriangleMeshData
+from .vmf_math import snap_down as _math_snap_down, snap_up as _math_snap_up
 
 if TYPE_CHECKING:
     from .overlay import AddedEntity, VmfOverlayDocument
@@ -31,11 +32,11 @@ AUTO_CUBEMAP_MARKER_KEY: str = "_mapire_auto_cubemap"
 
 
 def _snap_down(value: float, step: float) -> float:
-    return math.floor((float(value) + 1e-6) / float(step)) * float(step)
+    return _math_snap_down(value, step, eps=1e-6)
 
 
 def _snap_up(value: float, step: float) -> float:
-    return math.ceil((float(value) - 1e-6) / float(step)) * float(step)
+    return _math_snap_up(value, step, eps=1e-6)
 
 
 @dataclass(frozen=True)
