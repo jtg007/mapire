@@ -123,6 +123,7 @@ hiddenimports: list[str] = [
     "PySide6.QtCore",
     "PySide6.QtGui",
     "PySide6.QtOpenGL",
+    "PySide6.QtOpenGLWidgets",
     "PySide6.QtWidgets",
     "shiboken6",
     "PIL.Image",
@@ -130,8 +131,8 @@ hiddenimports: list[str] = [
     "PIL.ImageFilter",
 ]
 
-# Exclude unused heavy packages and unneeded Qt6 modules to keep the Windows
-# distribution lean and fast while keeping QtCore/QtGui/QtOpenGL/QtWidgets intact.
+# Exclude unused heavy packages and unneeded Qt6 modules to keep the desktop
+# distribution lean and fast while keeping QtCore/QtGui/QtOpenGL/QtOpenGLWidgets/QtWidgets intact.
 excludes: list[str] = [
     "scipy",
     "numba",
@@ -164,7 +165,6 @@ excludes: list[str] = [
     "PySide6.QtNetwork",
     "PySide6.QtNetworkAuth",
     "PySide6.QtNfc",
-    "PySide6.QtOpenGLWidgets",
     "PySide6.QtPdf",
     "PySide6.QtPdfWidgets",
     "PySide6.QtPositioning",

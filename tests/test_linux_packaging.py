@@ -159,3 +159,51 @@ def test_source_release_archive_includes_linux_appimage_packaging(tmp_path: Path
         "/packaging/linux/AppRun",
     ):
         assert any(name.endswith(expected_suffix) for name in names), f"Missing {expected_suffix} in archive"
+
+
+def test_mapire_spec_bundles_all_runtime_pyside6_modules_without_excluding_them() -> None:
+    """Every PySide6.* module imported by runtime code must be bundled (never excluded) in mapire.spec."""
+
+    import ast
+
+    runtime_pyside: set[str] = set()
+    for pkg in ("core", "source", "ui", "packaging"):
+        for py_path in sorted((REPO_ROOT / pkg).rglob("*.py")):
+            tree = ast.parse(py_path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module and node.module.startswith("PySide6."):
+                    runtime_pyside.add(".".join(node.module.split(".")[:2]))
+                elif isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name.startswith("PySide6."):
+                            runtime_pyside.add(".".join(alias.name.split(".")[:2]))
+
+    assert "PySide6.QtOpenGLWidgets" in runtime_pyside
+
+    spec_tree = ast.parse((REPO_ROOT / "mapire.spec").read_text(encoding="utf-8"))
+
+    def _string_literals_in_assign(target_name: str) -> set[str]:
+        found: set[str] = set()
+        for node in spec_tree.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.target.id == target_name:
+                val = node.value
+            elif (
+                isinstance(node, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == target_name for t in node.targets)
+            ):
+                val = node.value
+            else:
+                continue
+            if val is not None:
+                for sub in ast.walk(val):
+                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                        found.add(sub.value)
+        return found
+
+    hidden = _string_literals_in_assign("hiddenimports")
+    excluded = _string_literals_in_assign("excludes")
+
+    missing = sorted(runtime_pyside - hidden)
+    accidentally_excluded = sorted(runtime_pyside & excluded)
+    assert not missing, f"Runtime PySide6 modules missing from mapire.spec hiddenimports: {missing}"
+    assert not accidentally_excluded, f"Runtime PySide6 modules excluded in mapire.spec: {accidentally_excluded}"
