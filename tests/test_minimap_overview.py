@@ -107,7 +107,7 @@ def test_write_overview_assets_writes_the_three_files(tmp_path: Path) -> None:
         "materials/maps/tg_overview_test.vtf", "materials/maps/tg_overview_test.vmt", "resource/maps/tg_overview_test.txt",
     ]
     assert paths[0].stat().st_size == 80 + 1024 * 1024 * 3
-    assert '"min_bounds_y"\t"14336"' in paths[2].read_text()  # 28672 x 20480 map -> square side 28672
+    assert '"min_bounds_y"\t"14336"' in paths[2].read_text(encoding="utf-8")  # 28672 x 20480 map -> square side 28672
 
 
 def test_appearance_overview_preserves_aspect_and_north_up_in_vtf(tmp_path: Path) -> None:
@@ -302,8 +302,10 @@ def test_export_minimap_image_writes_colored_png_and_tga(tmp_path: Path) -> None
     assert png_path.is_file() and png_path.suffix == ".png"
     assert tga_path.is_file() and tga_path.suffix == ".tga"
 
-    png_arr = np.asarray(Image.open(png_path).convert("RGB"), dtype=np.uint8)
-    tga_arr = np.asarray(Image.open(tga_path).convert("RGB"), dtype=np.uint8)
+    with Image.open(png_path) as img_png:
+        png_arr = np.asarray(img_png.convert("RGB"), dtype=np.uint8)
+    with Image.open(tga_path) as img_tga:
+        tga_arr = np.asarray(img_tga.convert("RGB"), dtype=np.uint8)
     assert png_arr.shape == (1024, 1024, 3)
     assert tga_arr.shape == (1024, 1024, 3)
     assert np.array_equal(png_arr, expected)
@@ -342,7 +344,8 @@ def test_main_window_export_minimap_uses_colored_overview_renderer(tmp_path: Pat
         win.wait_for_pending_io()
         assert out_png.is_file()
         assert win.session.artifacts.minimap_path == out_png
-        arr = np.asarray(Image.open(out_png).convert("RGB"), dtype=np.uint8)
+        with Image.open(out_png) as img_out:
+            arr = np.asarray(img_out.convert("RGB"), dtype=np.uint8)
         assert arr.shape == (1024, 1024, 3)
         chroma = np.max(arr, axis=2) - np.min(arr, axis=2)
         assert int((chroma >= 12).sum()) > 10_000

@@ -153,7 +153,8 @@ def test_lazy_disk_cached_thumbnails(tmp_path) -> None:
     assert png_path is not None and png_path.is_file()
 
     # Verify diagonal split: top-left pixel ~ sand (220,190,120), bottom-right ~ rock (90,85,80).
-    img = np.asarray(Image.open(png_path))
+    with Image.open(png_path) as img_file:
+        img = np.asarray(img_file)
     assert img.shape == (64, 64, 3)
     assert tuple(int(v) for v in img[4, 4]) == (220, 190, 120)
     assert tuple(int(v) for v in img[60, 60]) == (90, 85, 80)

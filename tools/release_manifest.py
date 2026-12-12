@@ -10,6 +10,7 @@ import sys
 import tempfile
 from typing import Mapping, Sequence, TextIO
 
+from core.atomic_io import atomic_replace, safe_unlink
 from core.release_info import load_release_info, source_commit
 
 
@@ -126,16 +127,13 @@ def write_manifest(manifest: Mapping[str, object], path: Path) -> Path:
             handle.write(manifest_json(manifest))
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary_path, target)
+        atomic_replace(temporary_path, target)
         temporary_path = None
     except OSError as error:
         raise ValueError(f"could not write release manifest: {error}") from error
     finally:
         if temporary_path is not None:
-            try:
-                os.unlink(temporary_path)
-            except OSError:
-                pass
+            safe_unlink(temporary_path, ignore_errors=True)
     return target
 
 

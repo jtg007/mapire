@@ -1,1 +1,55 @@
+# Enforce deterministic line endings across Linux and Windows checkouts
+* text=auto eol=lf
+
+# Source code, configs, docs, and Source Engine text assets/fixtures: always LF
+*.py text eol=lf
+*.pyi text eol=lf
+*.json text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.sh text eol=lf
+*.vmf text eol=lf
+*.vmt text eol=lf
+*.fgd text eol=lf
+*.cfg text eol=lf
+*.rad text eol=lf
+*.res text eol=lf
+*.spec text eol=lf
+*.desktop text eol=lf
+*.svg text eol=lf
+*.qss text eol=lf
+*.ini text eol=lf
+.gitattributes text eol=lf
+.gitignore text eol=lf
+
+# Windows-native scripts & Inno Setup installer: CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+
+# Binary assets: never modify line endings
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.tga binary
+*.vtf binary
+*.mdl binary
+*.vvd binary
+*.vtx binary
+*.phy binary
+*.bsp binary
+*.nav binary
+*.vpk binary
+*.mprefab binary
+*.blend binary
+*.zip binary
+*.gz binary
+*.AppImage binary
+
+# Graphify custom merge driver
 graphify-out/graph.json merge=graphify

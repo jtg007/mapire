@@ -1216,15 +1216,20 @@ class MainWindow(QMainWindow):
             self._destroyed_handler = None
         if shiboken6.isValid(self._map_config_timer):
             self._map_config_timer.stop()
-        self._terrain_bridge.shutdown()
-        self._vmf_presenter.shutdown()
-        self._export_presenter.shutdown()
-        self._appearance_bridge.shutdown()
-        self._post_sculpt_bridge.shutdown()
-        self._rush_bridge.shutdown()
+        if shiboken6.isValid(self.minimap_dock):
+            self.minimap_dock.shutdown()
+        self._notifier.shutdown()
+        if shiboken6.isValid(self.map_editor):
+            self.map_editor._stop_appearance_fade()
+            self.map_editor.cleanup_scene_renderer()
+        if self._viewport_3d is not None and shiboken6.isValid(self._viewport_3d):
+            self._viewport_3d.shutdown()
+        if shiboken6.isValid(self.vmf_inspector_panel):
+            self.vmf_inspector_panel.shutdown()
+        for sub in (self._terrain_bridge, self._vmf_presenter, self._export_presenter, self._appearance_bridge, self._post_sculpt_bridge, self._rush_bridge, self._mprefab_prefetcher):
+            sub.shutdown()
         if self._blender_prefabs_dialog is not None and shiboken6.isValid(self._blender_prefabs_dialog):
             self._blender_prefabs_dialog.shutdown()
-        self._mprefab_prefetcher.shutdown()
         if shiboken6.isValid(self.skybox_panel):
             self.skybox_panel.wait_for_shutdown()
         if shiboken6.isValid(self.textures_panel):
@@ -1232,15 +1237,6 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
         if self._confirm_discard_if_dirty():
-            self._closing = True
-            self.minimap_dock.shutdown()
-            self._notifier.shutdown()
-            self._map_config_timer.stop()
-            self.map_editor._stop_appearance_fade()
-            self.map_editor.cleanup_scene_renderer()
-            if self._viewport_3d is not None:
-                self._viewport_3d._playtest_timer.stop()
-                self._viewport_3d.canvas._cleanup_gl()
             self._shutdown_background_workers()
             self.project_controller.unsubscribe(self._on_controller_changed)
             self._workspace.dispose()

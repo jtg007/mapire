@@ -41,7 +41,8 @@ def generate_windows_icon(output_path: Path = DEFAULT_OUTPUT) -> Path:
 
         import io
 
-        pil_img = Image.open(io.BytesIO(raw)).convert("RGBA")
+        with Image.open(io.BytesIO(raw)) as decoded:
+            pil_img = decoded.convert("RGBA")
         if pil_img.size != (size, size):
             pil_img = pil_img.resize((size, size), Image.Resampling.LANCZOS)
         images.append(pil_img)

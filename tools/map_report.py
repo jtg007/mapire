@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.nav and args.bsp:
         result = subprocess.run(
             [sys.executable, str(Path(__file__).with_name("check_nav.py")), str(args.nav), "--bsp", str(args.bsp)],
-            capture_output=True, text=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
         )
         unreachable = re.search(r"unreachable points: (\d+)", result.stdout)
         count = int(unreachable.group(1)) if unreachable else -1

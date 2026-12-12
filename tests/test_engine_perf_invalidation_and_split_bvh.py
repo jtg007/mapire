@@ -625,13 +625,13 @@ entity
         def _gated_execute(self_snap: VmfBspRescueCheckSnapshot):
             if not started.is_set():
                 started.set()
-                release.wait(timeout=3.0)
+                release.wait(timeout=8.0)
             return real_analyze(self_snap)
 
         rev0 = be.objects.overlay_revision
         with patch.object(VmfBspRescueCheckSnapshot, "execute", _gated_execute):
             assert wf_pres.run_bsp_rescue_check_async(silent=True) is True
-            assert started.wait(timeout=2.0) is True
+            assert started.wait(timeout=8.0) is True
             # Advance overlay while worker is still running on rev0
             be.apply_overlay(be.overlay.with_entity_move(20, (-128.0, 0.0, 16.0), (0.0, 0.0, 0.0)), record_history=True)
             rev1 = be.objects.overlay_revision

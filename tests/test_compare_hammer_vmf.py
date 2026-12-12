@@ -52,10 +52,10 @@ def test_repeated_entity_connections_preserve_order():
 def test_cli_exit_codes_for_equal_changed_and_invalid_maps(tmp_path, capsys):
     original = tmp_path / "original.vmf"
     saved = tmp_path / "saved.vmf"
-    original.write_text('world { solid { "id" "1" } }')
+    original.write_text('world { solid { "id" "1" } }', encoding="utf-8")
     assert tool.main([str(original), str(original)]) == 0
-    saved.write_text('world { solid { "id" "2" } }')
+    saved.write_text('world { solid { "id" "2" } }', encoding="utf-8")
     assert tool.main([str(original), str(saved)]) == 1
-    saved.write_text('world {')
+    saved.write_text('world {', encoding="utf-8")
     assert tool.main([str(original), str(saved)]) == 2
     assert str(saved) in capsys.readouterr().err

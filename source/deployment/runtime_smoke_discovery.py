@@ -466,6 +466,8 @@ def _git_short_commit() -> str:
             cwd=PROJECT_ROOT,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=2.0,
             check=False,
             shell=False,

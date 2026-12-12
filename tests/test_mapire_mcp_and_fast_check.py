@@ -85,12 +85,50 @@ def test_mapire_mcp_stays_strictly_under_800_lines() -> None:
     assert line_count < 800, f"tools/mapire_mcp.py has {line_count} lines (must stay < 800)"
 
 
-def test_fast_check_resolves_graphify_affected_targets_and_always_includes_boundaries() -> None:
+def test_fast_check_resolves_graphify_affected_targets_and_always_includes_boundaries(tmp_path: Path) -> None:
+    # 1) Deterministic graphify traversal on a synthetic workspace (independent of gitignored local graphify-out/).
+    for rel_file, content in (
+        ("core/terrain/prefab_pocket.py", "def carve_pocket():\n    return 1\n"),
+        ("tests/test_core_boundaries.py", "def test_ok():\n    assert True\n"),
+        ("tests/test_prefab_pockets.py", "def test_pocket():\n    assert True\n"),
+        ("tests/test_unrelated.py", "def test_other():\n    assert True\n"),
+    ):
+        target = tmp_path / rel_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8", newline="\n")
+    graph_file = tmp_path / "graphify-out" / "graph.json"
+    graph_file.parent.mkdir(parents=True, exist_ok=True)
+    graph_file.write_text(
+        json.dumps(
+            {
+                "nodes": [
+                    {"id": "n_pocket", "source_file": "core/terrain/prefab_pocket.py"},
+                    {"id": "n_test_pocket", "source_file": "tests/test_prefab_pockets.py"},
+                ],
+                "links": [
+                    {"source": "n_test_pocket", "target": "n_pocket", "relation": "calls"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    plan_synth = fast_check.resolve_affected_tests(["core/terrain/prefab_pocket.py"], root=tmp_path)
+    assert plan_synth.used_graphify is True
+    assert plan_synth.selected_tests == (
+        fast_check.BOUNDARY_TEST,
+        "tests/test_prefab_pockets.py",
+    )
+
+    # 2) Real repository resolution works both with local graphify-out/graph.json and in clean CI checkouts.
+    has_repo_graph = (REPO_ROOT / fast_check.DEFAULT_GRAPH_REL).is_file()
     plan_geom = fast_check.resolve_affected_tests(["core/mprefab_geometry.py"], root=REPO_ROOT)
+    assert plan_geom.used_graphify is has_repo_graph
     assert fast_check.BOUNDARY_TEST in plan_geom.selected_tests
     assert "tests/test_mprefab_pipeline.py" in plan_geom.selected_tests
 
     plan_pocket = fast_check.resolve_affected_tests(["core/terrain/prefab_pocket.py"], root=REPO_ROOT)
+    assert plan_pocket.used_graphify is has_repo_graph
     assert fast_check.BOUNDARY_TEST in plan_pocket.selected_tests
     assert "tests/test_prefab_pockets.py" in plan_pocket.selected_tests
 

@@ -33,6 +33,8 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+from core.atomic_io import atomic_replace, safe_unlink
+
 from core import MinimapSettings, load_project, render_minimap
 from core.minimap.transform import MinimapTransform
 from source.vmf import RawVMFProperty, parse_vmf_text
@@ -363,9 +365,9 @@ def _atomic_write_bytes(path: Path, content: bytes, *, overwrite: bool) -> None:
             os.fsync(stream.fileno())
         if path.exists() and not overwrite:
             raise FileExistsError(f"refusing to overwrite existing output: {path}")
-        os.replace(temporary_path, path)
+        atomic_replace(temporary_path, path)
     finally:
-        temporary_path.unlink(missing_ok=True)
+        safe_unlink(temporary_path, ignore_errors=True)
 
 
 def create_visual_probe(

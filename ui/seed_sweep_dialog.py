@@ -235,5 +235,9 @@ class SeedSweepDialog(QDialog):
         self.wait_finished()
         super().done(result)
 
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self.wait_finished()
+        super().closeEvent(event)
+
 
 __all__ = ["SeedSweepDialog", "default_seed_text"]

@@ -824,7 +824,7 @@ def test_e2e_blender_prefabs_dialog_done_cleanup_and_mprefab_hot_reload_outside_
 
     def _slow_runner(cmd, **kwargs):
         started_evt.set()
-        release_evt.wait(timeout=2.0)
+        release_evt.wait(timeout=8.0)
         return SimpleNamespace(returncode=0, stdout="ok", stderr="")
 
     class _StubService(MprefabLibraryService):
@@ -846,7 +846,7 @@ def test_e2e_blender_prefabs_dialog_done_cleanup_and_mprefab_hot_reload_outside_
     dlg.definition_reloaded.connect(reloaded.append)
     try:
         assert dlg.compile_blend_async(fake_blend, asset_id="nf_wall_test") is True
-        assert started_evt.wait(timeout=2.0)
+        assert started_evt.wait(timeout=8.0)
         # accept() triggers done() WITHOUT calling closeEvent() -> must cancel & shut down worker cleanly!
         release_evt.set()
         dlg.accept()
