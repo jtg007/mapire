@@ -99,7 +99,7 @@ jobs:
           MAPIRE_REQUIRE_NATIVE: "1"
         run: |
           uv pip install --system --python "${{ steps.py.outputs.python-path }}" --find-links dist-wheels --no-index --reinstall mapire-native
-          python -c "from core.native_backend import require_native_backend; m = require_native_backend(); print(m.backend_info())"
+          python -c "import mapire_native as m; subs = ('textures', 'vmf_scan', 'geometry', 'spatial'); assert m.ABI_VERSION == 1 and m.self_test() and all(hasattr(m, s) for s in subs); print(m.backend_info())"
 
       - name: Upload native wheel artifact
         uses: actions/upload-artifact@v7
