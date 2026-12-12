@@ -155,6 +155,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     app = QApplication([sys.argv[0], *qt_args])
     app.setApplicationName(release_info.product_name)
     app.setApplicationVersion(release_info.release_identifier)
+    if sys.platform.startswith("linux"):
+        app.setDesktopFileName("mapire")
     app.setWindowIcon(mapire_icon())
     apply_theme(app)
     window = MainWindow(

@@ -11,6 +11,9 @@
     <a href="https://github.com/jtg007/mapire/releases/latest">
       <img src="https://img.shields.io/badge/Download-Windows%20x64-0078D6?style=for-the-badge&amp;logo=windows&amp;logoColor=white" alt="Download for Windows" />
     </a>
+    <a href="https://github.com/jtg007/mapire/releases/latest">
+      <img src="https://img.shields.io/badge/Download-Linux%20AppImage-FCC624?style=for-the-badge&amp;logo=linux&amp;logoColor=black" alt="Download for Linux AppImage" />
+    </a>
     <a href="#how-it-works">
       <img src="https://img.shields.io/badge/Quick_Start-4_Steps-2EA44F?style=for-the-badge" alt="Quick Start" />
     </a>
@@ -40,9 +43,9 @@
 <br />
 
 <p align="center">
-  <img src="docs/screenshots/mapire-2d-terrain.jpg" alt="Mapire Studio showing an Islands landscape with BE and NF bases, resource nodes, curved routes, props, and live Topo minimap" width="100%" />
+  <img src="docs/screenshots/mapire-studio-3d.jpg" alt="Mapire Studio 3D OpenGL viewport showing a Coast landscape with BE starter base buildings, 3D strategic routes and resource pads, turquoise bay, StudioMDL trees, 3D skybox mountains, floating RADAR minimap, and 4-tab Studio inspector" width="100%" />
   <br />
-  <sub><strong>Mapire Studio</strong> — Islands archetype (22k × 16k units) with symmetric bases, resource nodes, curved spline routes, props, and live <em>Topo</em> minimap dock.</sub>
+  <sub><strong>Mapire Studio</strong> — Coast archetype (22k × 16k units) in the hardware-accelerated 3D OpenGL viewport with live 3D strategic routes, BE starter base buildings (CV, Barracks, Refinery), resource pads, StudioMDL props, reflective ocean, floating RADAR minimap, and the 4-tab Studio inspector.</sub>
 </p>
 
 <br />
@@ -59,22 +62,27 @@
 
 ## Download
 
-Get the latest standalone **Windows x64** release — **no Python installation required**:
+Get the latest standalone **Windows x64** or **Linux x86_64** release — **no Python installation required**:
 
 > **[Download Latest Release on GitHub →](https://github.com/jtg007/mapire/releases/latest)**
 
-| Package | Choose this if you want… |
-| :--- | :--- |
-| **`Mapire-*-Windows-x64-Setup.exe`** | **Recommended.** Standard Windows installer with Start Menu shortcut, optional Desktop icon, and Explorer *"Open with"* for `.json` projects &amp; `.vmf` maps (no admin rights required). |
-| **`Mapire-*-Windows-x64-Portable.zip`** | Zero-install portable folder — unzip anywhere and double-click `Mapire.exe`. |
+| Platform | Package | Choose this if you want… |
+| :--- | :--- | :--- |
+| **Windows x64** | **`Mapire-*-Windows-x64-Setup.exe`** | **Recommended on Windows.** Standard installer with Start Menu shortcut, optional Desktop icon, and Explorer *"Open with"* for `.json` projects &amp; `.vmf` maps (no admin rights required). |
+| **Windows x64** | **`Mapire-*-Windows-x64-Portable.zip`** | Zero-install portable folder — unzip anywhere and double-click `Mapire.exe`. |
+| **Linux x86_64** | **`Mapire-*-Linux-x86_64.AppImage`** | **Recommended on Linux.** Single self-contained executable (Ubuntu 22.04 / Linux Mint 21+, Debian 12+, Fedora, Arch, SteamOS). Make executable (`chmod +x Mapire-*.AppImage` or *Properties → Allow executing*) and launch directly — bundles Python, PySide6, and `libxcb-cursor0`. |
 
 > [!TIP]
-> **Automatic Steam detection:** Mapire finds your local **Empires** installation automatically via the Windows Registry so True-to-Game textures, props, and native `vbsp.exe` / `vvis.exe` / `vrad.exe` compiling work out of the box.
+> **Automatic Steam detection:** Mapire detects your local **Empires** Steam installation automatically on both Windows and Linux so True-to-Game textures, props, and `vbsp.exe` / `vvis.exe` / `vrad.exe` compiling (native on Windows, via Wine on Linux) work out of the box.
 
 <details>
-<summary>Windows SmartScreen notice (first launch)</summary>
+<summary>Windows SmartScreen &amp; Linux AppImage launch notes</summary>
 <br />
-Release binaries are currently unsigned open-source builds. On first launch Windows may show <em>"Windows protected your PC"</em> — click <strong>More info → Run anyway</strong>. Every release includes <code>SHA256SUMS.txt</code> so you can verify download integrity.
+
+- **Windows SmartScreen:** Release binaries are currently unsigned open-source builds. On first launch Windows may show <em>"Windows protected your PC"</em> — click <strong>More info → Run anyway</strong>.
+- **Linux AppImage:** Run `chmod +x Mapire-*-Linux-x86_64.AppImage && ./Mapire-*-Linux-x86_64.AppImage` (or enable *"Allow executing file as program"* in your file manager). If your distro does not ship FUSE 2 (`libfuse2`), run with `--appimage-extract-and-run` or install `libfuse2` / `libfuse2t64`.
+- **Integrity:** Every release includes `SHA256SUMS.txt` so you can verify download checksums.
+
 </details>
 
 ---
@@ -136,8 +144,11 @@ Requires **Python 3.11+** on **Windows** or **Linux**. An **Empires** Steam inst
 
 ### Linux
 
+On **Linux Mint / Ubuntu / Debian**, make sure `python3-venv` and Qt's X11 cursor library are installed first (or use the standalone [Linux AppImage](#download) above):
+
 ```bash
-./terrain.sh --setup-v2      # Creates a local .venv and installs dependencies
+sudo apt update && sudo apt install python3-venv libxcb-cursor0   # Mint / Ubuntu / Debian only
+./terrain.sh --setup-v2      # Creates a local venv (or reuses .venv) and installs dependencies
 ./terrain.sh                 # Launches Mapire
 ```
 
@@ -151,17 +162,19 @@ Double-click **`mapire.bat`**, or run in PowerShell:
 ```
 
 <details>
-<summary>All launcher commands, direct Python launch &amp; Windows EXE build</summary>
+<summary>All launcher commands, direct Python launch &amp; Windows/Linux standalone builds</summary>
 <br />
 
-**Linux maintenance:**
+**Linux maintenance &amp; AppImage build:**
 
 ```bash
-./terrain.sh --doctor        # Read-only environment diagnostics
-./terrain.sh --repair-v2     # Reinstall missing packages in place
-./terrain.sh --version       # Show Mapire version and git commit
+./terrain.sh --doctor         # Read-only environment diagnostics
+./terrain.sh --repair-v2      # Reinstall missing packages in place
+./terrain.sh --recreate-v2    # Replace the local virtual environment from scratch
+./terrain.sh --version        # Show Mapire version and git commit
 ./terrain.sh --compile --help # Headless VMF/project compile CLI (source.compiler)
-./terrain.sh --smoke-v2      # Run offline release smoke check
+./terrain.sh --smoke-v2       # Run offline release smoke check
+./terrain.sh --build-appimage # Build standalone dist/Mapire-*-Linux-x86_64.AppImage
 ```
 
 **Windows PowerShell maintenance &amp; packaging:**
@@ -214,7 +227,7 @@ source/     Source Engine I/O (VMF writer/loader, displacements, water, VTF/MDL 
 ui/         PySide6 desktop studio, OpenGL 3.3 viewport, 2D canvas, branding & panels
 config/     Runtime requirements, release metadata, material & skybox catalogs
 examples/   Ready-to-open sample Mapire projects (.tgv2.json / .project.json)
-packaging/  Windows PyInstaller entrypoint, multi-resolution icon & Inno Setup installer script
+packaging/  Windows &amp; Linux PyInstaller entrypoint, desktop/AppRun/icon &amp; Inno Setup installer scripts
 tools/      CLI utilities (map builds, navmesh checks, release packaging, smoke tests)
 ```
 

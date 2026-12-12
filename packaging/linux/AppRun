@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+
+HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
+
+# Snapshot original host paths before AppImage/PyInstaller adjusts them so
+# Mapire can restore the host environment when invoking wine, steam, or xdg-open.
+if [ -z "${MAPIRE_ORIG_LD_LIBRARY_PATH+x}" ]; then
+    if [ -n "${LD_LIBRARY_PATH+x}" ]; then
+        export MAPIRE_ORIG_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"
+    else
+        export MAPIRE_ORIG_LD_LIBRARY_PATH=""
+    fi
+fi
+if [ -z "${MAPIRE_ORIG_QT_PLUGIN_PATH+x}" ]; then
+    if [ -n "${QT_PLUGIN_PATH+x}" ]; then
+        export MAPIRE_ORIG_QT_PLUGIN_PATH="$QT_PLUGIN_PATH"
+    else
+        export MAPIRE_ORIG_QT_PLUGIN_PATH=""
+    fi
+fi
+
+export APPDIR="$HERE"
+export PATH="$HERE/usr/bin:${PATH:-/usr/bin:/bin}"
+
+if [ -d "$HERE/usr/lib" ]; then
+    if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+        export LD_LIBRARY_PATH="$HERE/usr/lib:$LD_LIBRARY_PATH"
+    else
+        export LD_LIBRARY_PATH="$HERE/usr/lib"
+    fi
+fi
+
+exec "$HERE/usr/lib/mapire/Mapire" "$@"

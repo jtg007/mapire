@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Mapire
+GenericName=Empires Map Studio
+Comment=Design, sculpt, preview, and compile balanced maps for Empires (Source SDK 2013)
+Exec=Mapire %F
+Icon=mapire
+Terminal=false
+Categories=Graphics;3DGraphics;
+Keywords=Empires;Source;VMF;BSP;Terrain;Hammer;Map;
+StartupWMClass=Mapire

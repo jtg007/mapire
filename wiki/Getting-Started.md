@@ -32,9 +32,28 @@ No Python installation is needed. Download the latest Windows x64 release from [
 
 On Windows, Mapire automatically detects Steam's **Empires** directory via the Windows Registry (`HKCU\Software\Valve\Steam` / `HKLM\Software\WOW6432Node\Valve\Steam`), runs `vbsp.exe`/`vvis.exe`/`vrad.exe` natively without console pop-ups, and stores caches/presets cleanly under `%APPDATA%\Mapire` and `%LOCALAPPDATA%\Mapire\Cache`.
 
-### Recommended on Linux: Launcher Script (`terrain.sh`)
+### Linux Standalone Download (AppImage — Recommended for Linux)
 
-Run all commands from the repository root. Mapire manages an isolated project-local virtual environment and never installs packages globally.
+No Python installation or `python3-venv` setup is required. Download **`Mapire-*-Linux-x86_64.AppImage`** from [**GitHub Releases**](https://github.com/jtg007/mapire/releases/latest):
+
+```bash
+chmod +x Mapire-*-Linux-x86_64.AppImage
+./Mapire-*-Linux-x86_64.AppImage
+```
+
+You can also right-click the file in your file manager (Nemo on Linux Mint, Nautilus, Dolphin) → **Properties → Permissions → Allow executing file as program** and double-click it. Built against an Ubuntu 22.04 (`glibc 2.35`) baseline with Qt 6 XCB helpers (`libxcb-cursor0`) bundled, so it works out of the box on Linux Mint 21/22, Ubuntu 22.04+, Debian 12+, Fedora, Arch, and SteamOS. If your distribution omits FUSE 2 (`libfuse2`), run with `--appimage-extract-and-run` or install `libfuse2` / `libfuse2t64`.
+
+### Running from Source on Linux: Launcher Script (`terrain.sh`)
+
+Run all commands from the repository root. Mapire manages an isolated project-local virtual environment (`venv`, or an existing `.venv`) and never installs packages globally.
+
+> **Linux Mint / Ubuntu / Debian prerequisite:** Debian-based distributions split Python's `venv` module and Qt 6's XCB cursor library into separate system packages. Install them once before running `--setup-v2`:
+>
+> ```bash
+> sudo apt update && sudo apt install python3-venv libxcb-cursor0
+> ```
+>
+> *(Linux Mint 21.x ships Python 3.10 by default; install Python 3.11+ such as `python3.12` + `python3.12-venv`, or use the standalone Linux AppImage above.)*
 
 ```bash
 ./terrain.sh --doctor        # Read-only diagnostics (installs nothing)
@@ -45,12 +64,13 @@ Run all commands from the repository root. Mapire manages an isolated project-lo
 Useful maintenance and verification commands:
 
 ```bash
-./terrain.sh --version       # Print Mapire version and git commit
-./terrain.sh --repair-v2     # Reinstall missing packages in place
-./terrain.sh --recreate-v2   # Recreate the local virtual environment from scratch
-./terrain.sh --gui           # Explicitly launch the desktop GUI
+./terrain.sh --version        # Print Mapire version and git commit
+./terrain.sh --repair-v2      # Reinstall missing packages in place
+./terrain.sh --recreate-v2    # Recreate the local virtual environment from scratch
+./terrain.sh --gui            # Explicitly launch the desktop GUI
 ./terrain.sh --compile --help # Headless VMF/project compile CLI (source.compiler)
-./terrain.sh --smoke-v2      # Run offline release smoke check in a temp directory
+./terrain.sh --smoke-v2       # Run offline release smoke check in a temp directory
+./terrain.sh --build-appimage # Build standalone Linux x86_64 AppImage in dist/
 ```
 
 If you want to specify a particular Python interpreter during setup:
