@@ -5,7 +5,7 @@ and camera bookmark state live in the 100% Qt-free :mod:`ui.command_palette_serv
 This module renders the lightweight popup and delegates execution exclusively to existing
 canonical ``MainWindow`` / Presenter actions without duplicating business logic.
 
-Boundary rules: zero ``source.*`` imports, zero ``tools.*`` imports, strictly ``< 550`` lines.
+Boundary rules: zero ``source.*`` imports, zero ``tools.*`` imports, strictly ``< 1,000`` lines.
 """
 
 from __future__ import annotations
@@ -13,15 +13,20 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QEvent, QObject, QSize, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QShortcut, QWindow
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QComboBox, QDialog, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QTextEdit, QVBoxLayout, QWidget,
+    QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
-from core import STRUCTURE_KIND_ORDER
+from core import STRUCTURE_KIND_ORDER, StructureKind
 from core.playtest_sim import PlaytestMode
 from core.props import PROP_KINDS
+from core.texture_settings import (
+    BUILTIN_TEXTURE_PRESETS,
+    archetype_default_texture_preset,
+    implicit_biome_preset,
+)
 
 from .command_palette_service import (
     ACTION_PALETTE_METADATA, SELECTION_REQUIRED_ACTIONS, CameraBookmarkSnapshot,
@@ -36,6 +41,64 @@ if TYPE_CHECKING:
     from .main_window import MainWindow
 
 
+def _append_slot_materials(mats: list[str], slots: Any) -> None:
+    for attr in (
+        "main_material",
+        "path_material",
+        "skybox_3d_material",
+        "track_overlay_material",
+        "border_material",
+    ):
+        val = getattr(slots, attr, None)
+        if val:
+            mats.append(str(val))
+    decals = getattr(slots, "decal_materials", None)
+    if decals:
+        mats.extend(str(d) for d in decals if d)
+
+
+def _collect_procedural_materials(state: Any) -> list[str]:
+    """Collect active procedural terrain material paths from explicit overrides or biome defaults."""
+    mats: list[str] = []
+    textures = getattr(state, "textures", None)
+    if textures is not None and getattr(textures, "slots", None) is not None:
+        _append_slot_materials(mats, textures.slots)
+    terrain_settings = getattr(state, "terrain_settings", None)
+    style = getattr(terrain_settings, "style", None)
+    if style is not None:
+        preset = implicit_biome_preset(style, textures) or archetype_default_texture_preset(style)
+        if preset is not None:
+            _append_slot_materials(mats, preset.slots)
+    if not mats and BUILTIN_TEXTURE_PRESETS:
+        _append_slot_materials(mats, BUILTIN_TEXTURE_PRESETS[0].slots)
+    return mats
+
+
+class _OutsideClickDismissFilter(QObject):
+    """Dismisses the frameless modal Command Palette when the user clicks outside it."""
+
+    def __init__(self, popup: "CommandPalettePopup") -> None:
+        super().__init__(popup)
+        self._popup = popup
+
+    def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API name
+        if (
+            event.type() == QEvent.Type.MouseButtonPress
+            and self._popup.isVisible()
+            and QApplication.activePopupWidget() is None
+            and QApplication.activeModalWidget() is self._popup
+        ):
+            inside = (
+                obj is self._popup
+                or obj is self._popup.windowHandle()
+                or (isinstance(obj, QWidget) and self._popup.isAncestorOf(obj))
+            )
+            if not inside and isinstance(obj, (QWidget, QWindow)):
+                self._popup.reject()
+                return True
+        return False
+
+
 class CommandPalettePopup(QDialog):
     """Lightweight dark Studio ``Ctrl+K`` modal popup backed by :class:`CommandPaletteController`."""
 
@@ -43,6 +106,8 @@ class CommandPalettePopup(QDialog):
         super().__init__(parent)
         self._ctrl = controller
         self._matches: tuple[PaletteMatch, ...] = ()
+        self._outside_filter = _OutsideClickDismissFilter(self)
+        self._outside_filter_installed = False
         self.setObjectName("commandPalettePopup")
         self.setWindowTitle("Command Palette")
         self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
@@ -69,6 +134,14 @@ class CommandPalettePopup(QDialog):
         self.mode_badge = QLabel("Procedural", self)
         self.mode_badge.setObjectName("commandPaletteModeBadge")
         header.addWidget(self.mode_badge)
+
+        self.close_button = QToolButton(self)
+        self.close_button.setObjectName("commandPaletteCloseButton")
+        self.close_button.setText("✕")
+        self.close_button.setToolTip("Close Command Palette (Esc)")
+        self.close_button.setAutoRaise(True)
+        self.close_button.clicked.connect(self.reject)
+        header.addWidget(self.close_button)
         layout.addLayout(header)
 
         self.results_list = QListWidget(self)
@@ -94,6 +167,9 @@ class CommandPalettePopup(QDialog):
             " border-radius: 4px; padding: 6px 8px; font-size: 13px; }"
             "QLabel#commandPaletteModeBadge { background: #293240; color: #b8c9e0; border: 1px solid #3c4b61;"
             " border-radius: 4px; padding: 3px 7px; font-size: 11px; }"
+            "QToolButton#commandPaletteCloseButton { color: #8b96a6; border: 1px solid transparent;"
+            " border-radius: 4px; padding: 3px 6px; font-size: 12px; }"
+            "QToolButton#commandPaletteCloseButton:hover { background: #2c333d; color: #eef2f6; }"
             "QListWidget#commandPaletteResults { background: #181b20; color: #e2e7ee; border: 1px solid #2c333d;"
             " border-radius: 4px; outline: none; }"
             "QListWidget#commandPaletteResults::item { padding: 5px 8px; border-bottom: 1px solid #22272f; }"
@@ -101,6 +177,35 @@ class CommandPalettePopup(QDialog):
             "QLabel#commandPaletteHint { color: #8b96a6; font-size: 11px; }"
         )
         self.search_edit.textChanged.connect(self.refresh_results)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        super().showEvent(event)
+        if not self._outside_filter_installed:
+            app = QApplication.instance()
+            if app is not None:
+                app.installEventFilter(self._outside_filter)
+                self._outside_filter_installed = True
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if self._outside_filter_installed:
+            app = QApplication.instance()
+            if app is not None:
+                app.removeEventFilter(self._outside_filter)
+            self._outside_filter_installed = False
+        super().hideEvent(event)
+
+    def done(self, result: int) -> None:
+        super().done(result)
+        parent = self.parentWidget()
+        if parent is not None and parent.isVisible() and QApplication.activeModalWidget() is None:
+            parent.activateWindow()
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        if event.key() == Qt.Key.Key_K and (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
+            self.reject()
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     @property
     def current_matches(self) -> tuple[PaletteMatch, ...]:
@@ -142,12 +247,19 @@ class CommandPalettePopup(QDialog):
         self.accept()
         return self._ctrl.execute_match(chosen)
 
-    def _on_item_activated(self, _item: QListWidgetItem) -> None:
+    def _on_item_activated(self, item: QListWidgetItem) -> None:
+        if not self.isVisible():
+            return
+        self.results_list.setCurrentItem(item)
         self.execute_selected()
 
     def eventFilter(self, obj: Any, event: QEvent) -> bool:  # noqa: N802 - Qt API name
         if obj is self.search_edit and event.type() == QEvent.Type.KeyPress:
             key = event.key()  # type: ignore[attr-defined]
+            mods = event.modifiers()  # type: ignore[attr-defined]
+            if key == Qt.Key.Key_K and (mods & Qt.KeyboardModifier.ControlModifier):
+                self.reject()
+                return True
             if key == Qt.Key.Key_Down and self.results_list.count() > 0:
                 self.results_list.setCurrentRow((self.results_list.currentRow() + 1) % self.results_list.count())
                 return True
@@ -312,7 +424,8 @@ class CommandPaletteController:
             st = w.project_controller.state
             bounds_xy = (-0.5 * float(st.map_width_hu), 0.5 * float(st.map_width_hu), -0.5 * float(st.map_height_hu), 0.5 * float(st.map_height_hu))
             if w.project_controller.terrain_result is not None:
-                default_z = float(w.project_controller.terrain_result.heightfield.height_at(0.0, 0.0))
+                hf = w.project_controller.terrain_result.heightfield
+                default_z = float(hf.sample_world(hf.origin_x_hu, hf.origin_y_hu))
             src = w._viewport_3d if (is_3d and w._viewport_3d is not None) else w.map_editor
             sels = src._multi_selection or ([src.selection] if src.selection is not None else [])
             has_sel, sel_count = bool(sels), len(sels)
@@ -407,7 +520,7 @@ class CommandPaletteController:
                 sid = skind.value
                 assets.append(PaletteAssetEntry(f"proc_struct:{sid}", f"Structure: {sid.replace('_', ' ').title()}", "Structure", sid, "", "procedural"))
             st = w.project_controller.state
-            materials.extend(str(m) for m in (st.ground_texture, st.cliff_texture, st.road_texture, st.river_bed_texture) if m)
+            materials.extend(_collect_procedural_materials(st))
 
         return (tuple(entities), tuple(assets), tuple(materials), bookmarks)
 
@@ -430,6 +543,8 @@ class CommandPaletteController:
         self._popup.show()
         self._popup.raise_()
         self._popup.activateWindow()
+        self._popup.search_edit.setFocus(Qt.FocusReason.ActiveWindowFocusReason)
+        self._popup.search_edit.selectAll()
         return self._popup
 
     def capture_camera_snapshot(
@@ -538,7 +653,11 @@ class CommandPaletteController:
                 w.map_editor.set_tool(tool)
                 executed = True
         elif kind == "view":
-            w.map_editor.set_view_mode(str(payload.get("view_mode", VIEW_LAYOUT)), user=True)
+            req_view = str(payload.get("view_mode", VIEW_LAYOUT))
+            w.map_editor.set_view_mode(req_view, user=True)
+            if req_view != VIEW_LAYOUT and w.map_editor.view_mode != req_view:
+                w.statusBar().showMessage("Generate terrain or open a VMF first to switch to 2D Terrain / Topo / 3D view.")
+                return False
             executed = True
         elif kind in ("goto_coord", "goto_sector"):
             x, y, z = payload["xyz"]
@@ -558,9 +677,30 @@ class CommandPaletteController:
                 w._vmf_presenter.selection_presenter.on_place_mode_requested()
                 executed = True
             elif entry_id.startswith("proc_prop:"):
+                kind_id = entry_id.split(":", 1)[1]
+                for bar in (
+                    w.map_editor.tool_options_bar,
+                    w._viewport_3d.tool_options_bar if w._viewport_3d is not None else None,
+                ):
+                    if bar is not None:
+                        idx = bar.prop_kind_combo.findData(kind_id)
+                        if idx >= 0:
+                            bar.prop_kind_combo.setCurrentIndex(idx)
                 w.map_editor.set_tool(EditorTool.PROP)
                 executed = True
             elif entry_id.startswith("proc_struct:"):
+                struct_id = entry_id.split(":", 1)[1]
+                try:
+                    skind = StructureKind(struct_id)
+                except ValueError:
+                    skind = None
+                if skind is not None:
+                    for bar in (
+                        w.map_editor.tool_options_bar,
+                        w._viewport_3d.tool_options_bar if w._viewport_3d is not None else None,
+                    ):
+                        if bar is not None:
+                            bar._set_structure_kind(skind)
                 w.map_editor.set_tool(EditorTool.STRUCTURE)
                 executed = True
         elif kind == "material":
@@ -570,8 +710,15 @@ class CommandPaletteController:
                 w.statusBar().showMessage(f"Material '{mat_name}' — opened VMF Materials & Swap.")
                 executed = True
             else:
-                w.map_editor.set_tool(EditorTool.TEXTURE_PAINT)
-                w.statusBar().showMessage(f"Switched to Texture Paint ({mat_name}).")
+                paint_act = w.map_editor.tool_actions.get(EditorTool.TEXTURE_PAINT)
+                if paint_act is None or paint_act.isEnabled():
+                    w.map_editor.set_tool(EditorTool.TEXTURE_PAINT)
+                    w.statusBar().showMessage(f"Switched to Texture Paint ({mat_name}).")
+                else:
+                    w.workflow_tabs.setCurrentIndex(1)
+                    w.statusBar().showMessage(
+                        f"Material '{mat_name}' — generate terrain to paint, or edit slots in World & Style."
+                    )
                 executed = True
         elif kind == "bookmark_goto":
             executed = self.jump_to_bookmark(int(payload.get("slot", 1)))
@@ -589,6 +736,8 @@ class CommandPaletteController:
                 if w._viewport_3d is not None:
                     w._viewport_3d.set_playtest_mode(PlaytestMode.TANK if mode_s == "tank" else PlaytestMode.WALK)
                     executed = True
+                else:
+                    w.statusBar().showMessage("Generate terrain or open a VMF first to start 3D Playtest.")
         elif kind == "vmf_op":
             executed = self._execute_vmf_op(str(payload.get("op", "")))
 

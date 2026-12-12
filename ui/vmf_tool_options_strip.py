@@ -250,6 +250,15 @@ class VmfToolOptionsStrip(QWidget):
         self.browse_3d_prop_button.setFixedHeight(26)
         self.browse_3d_prop_button.clicked.connect(self.browse_3d_prop_requested)
 
+        self.blender_prefabs_button = QToolButton(self.props_container)
+        self.blender_prefabs_button.setObjectName("toolOptionChip")
+        self.blender_prefabs_button.setText("Blender Prefabs…")
+        self.blender_prefabs_button.setToolTip(
+            "Open Blender Prefabs (.mprefab) library to import, hot-reload, and place custom assets."
+        )
+        self.blender_prefabs_button.setFixedHeight(26)
+        self.blender_prefabs_button.clicked.connect(self.open_mprefab_library_requested)
+
         self.prop_yaw_slider = _make_scrub(
             self.props_container, minimum=0, maximum=23, value=0, width=84,
             tooltip="Placement Yaw in 15° steps (0°–345°).", default_value=0,
@@ -290,6 +299,7 @@ class VmfToolOptionsStrip(QWidget):
             self.prop_category_combo,
             self.prop_entry_combo,
             self.browse_3d_prop_button,
+            self.blender_prefabs_button,
             self.prop_yaw_slider,
             self.prop_z_slider,
             self.spray_radius_slider,
@@ -738,6 +748,7 @@ class VmfToolOptionsStrip(QWidget):
         is_foliage = self._prop_mode == "foliage"
         for w in (self.prop_category_combo, self.prop_entry_combo, self.browse_3d_prop_button, self.prop_z_slider):
             w.setVisible(not is_foliage)
+        self.blender_prefabs_button.setVisible(self._prop_mode == "single")
         self.prop_yaw_slider.setVisible(self._prop_mode == "single")
         self.spray_radius_slider.setVisible(is_spray)
         self.spray_count_slider.setVisible(is_spray)
@@ -827,11 +838,12 @@ def sync_vmf_tool_options_strip(
     vmf_backend: Any | None,
     vmf_selected_object_id: str | None,
     vmf_selected_object_ids: Sequence[str] = (),
+    suppress: bool = False,
 ) -> bool:
     """Update VMF bottom-bar strip visibility for *tool* and return True if any VMF strip section is active."""
 
     strip = bar.vmf_options_strip
-    if not bar._vmf_mode:
+    if not bar._vmf_mode or suppress:
         strip.props_container.setVisible(False)
         strip.structure_container.setVisible(False)
         strip.route_container.setVisible(False)

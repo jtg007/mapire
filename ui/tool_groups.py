@@ -165,8 +165,8 @@ TOOL_GROUPS: tuple[ToolGroupSpec, ...] = (
         tools=(EditorTool.PROP,),
         category=None,
         description=(
-            "Place single props (with 3D VPK Picker), spray prop clusters, erase foliage "
-            "or draw polygon forest/rock/exclusion zones (O)."
+            "Place single props (with 3D VPK Picker & Blender Prefabs .mprefab), spray prop clusters, "
+            "erase foliage or draw polygon forest/rock/exclusion zones (O)."
         ),
     ),
     ToolGroupSpec(

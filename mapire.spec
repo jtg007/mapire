@@ -116,7 +116,8 @@ excludes: list[str] = [
     "PySide6.QtCharts",
     "PySide6.QtConcurrent",
     "PySide6.QtDataVisualization",
-    "PySide6.QtDBus",
+    # Keep PySide6.QtDBus on Linux: Qt6 XCB, Wayland, and XDG portal plugins link libQt6DBus.so.6.
+    *(("PySide6.QtDBus",) if sys.platform == "win32" else ()),
     "PySide6.QtDesigner",
     "PySide6.QtGraphs",
     "PySide6.QtGraphsWidgets",

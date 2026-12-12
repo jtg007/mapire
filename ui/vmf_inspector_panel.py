@@ -71,6 +71,7 @@ class VmfInspectorPanel(QWidget):
     # Placement & procedural zone signals
     place_catalog_mode_requested = Signal()
     browse_3d_models_requested = Signal()
+    blender_prefabs_requested = Signal()
     auto_slope_alpha_requested = Signal(float, float, bool)
     draw_zone_requested = Signal()
     create_center_zone_requested = Signal()
@@ -188,6 +189,7 @@ class VmfInspectorPanel(QWidget):
         st.place_catalog_mode_requested.connect(self.place_catalog_mode_requested.emit)
         st.browse_3d_models_requested.connect(self.browse_3d_models_requested.emit)
         st.structures_instances_requested.connect(self.structures_instances_requested.emit)
+        st.blender_prefabs_requested.connect(self.blender_prefabs_requested.emit)
         st.draw_zone_requested.connect(self.draw_zone_requested.emit)
         st.create_center_zone_requested.connect(self.create_center_zone_requested.emit)
         st.zone_upserted.connect(self.zone_upserted.emit)

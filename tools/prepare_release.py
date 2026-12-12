@@ -25,6 +25,7 @@ ROOT_FILES: tuple[str, ...] = (
     "terrain.ps1",
     "mapire.bat",
     "build_exe.py",
+    "build_appimage.py",
     "mapire.spec",
 )
 ROOT_DIRECTORIES: tuple[str, ...] = (

@@ -1283,12 +1283,10 @@ class MapToolOptionsBar(QFrame):
         is_base_starter_ctx, base_starter_faction = resolve_base_starter_context(tool, selections)
         show_base_starter = (not self._vmf_mode) and is_base_starter_ctx
         show_vmf_base = self._vmf_mode and tool in (EditorTool.BE_BASE, EditorTool.NF_BASE)
-        show_vmf_strip = (not show_mprefab_place) and sync_vmf_tool_options_strip(
-            self,
-            tool,
-            vmf_backend=vmf_backend,
+        show_vmf_strip = sync_vmf_tool_options_strip(
+            self, tool, vmf_backend=vmf_backend,
             vmf_selected_object_id=vmf_selected_object_id,
-            vmf_selected_object_ids=vmf_selected_object_ids,
+            vmf_selected_object_ids=vmf_selected_object_ids, suppress=show_mprefab_place,
         )
 
         has_tool_controls = any((

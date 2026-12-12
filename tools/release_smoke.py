@@ -407,8 +407,11 @@ def _smoke_release_packaging_consistency(root: Path) -> str:
     for rel in (
         "mapire.spec",
         "build_exe.py",
+        "build_appimage.py",
         "packaging/mapire_entry.py",
         "packaging/windows/mapire.ico",
+        "packaging/linux/mapire.desktop",
+        "packaging/linux/AppRun",
         "config/requirements.txt",
         "terrain.ps1",
         "mapire.bat",

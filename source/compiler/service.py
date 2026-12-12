@@ -15,7 +15,7 @@ from typing import Any, Sequence
 from ..terrain_materials import install_custom_terrain_materials
 from .detail_vbsp import install_detail_vbsp, resolve_requested_detail_vbsp
 from .errors import CompileRequestError
-from .fs_utils import atomic_replace, safe_unlink
+from .fs_utils import atomic_replace, clean_host_subprocess_env, safe_unlink
 from .pakfile import vmt_references
 from .process_runner import run_cancellable_process
 from .results import CompileDiagnostic, CompileResult, CompileStage, DiagnosticSeverity
@@ -56,6 +56,10 @@ def _compiler_subprocess_kwargs(
         if bin_dir and not any(os.path.normcase(part) == os.path.normcase(bin_dir) for part in parts):
             env["PATH"] = f"{bin_dir}{os.pathsep}{existing_path}" if existing_path else bin_dir
         kwargs["env"] = env
+    elif getattr(sys, "frozen", False) or any(
+        key in os.environ for key in ("APPIMAGE", "APPDIR", "MAPIRE_ORIG_LD_LIBRARY_PATH", "LD_LIBRARY_PATH_ORIG")
+    ):
+        kwargs["env"] = clean_host_subprocess_env()
     return kwargs
 
 

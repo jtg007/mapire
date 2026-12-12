@@ -165,6 +165,29 @@ declare -A V2_IMPORT_PACKAGE=()
 declare -A V2_IMPORT_DETAIL=()
 declare -A V2_IMPORT_VERSION=()
 
+python_major_minor() {
+    local candidate="$1"
+    local version_out
+    version_out=$("$candidate" --version 2>&1) || return 1
+    if [[ "$version_out" =~ Python[[:space:]]+([0-9]+)\.([0-9]+) ]]; then
+        printf '%s.%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+        return 0
+    fi
+    return 1
+}
+
+python_meets_minimum() {
+    local candidate="$1"
+    local mm major minor
+    mm=$(python_major_minor "$candidate") || return 1
+    major="${mm%%.*}"
+    minor="${mm#*.}"
+    if [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -ge 11 ]; }; then
+        return 0
+    fi
+    return 1
+}
+
 resolve_bootstrap_python() {
     local requested="${TERRAIN_PYTHON:-}"
     if [ -n "$requested" ]; then
@@ -175,13 +198,52 @@ resolve_bootstrap_python() {
         fi
         return 0
     fi
-    command -v python3 2>/dev/null || true
+    local candidate
+    local fallback=""
+    for name in python3 python3.14 python3.13 python3.12 python3.11; do
+        candidate=$(command -v -- "$name" 2>/dev/null || true)
+        if [ -n "$candidate" ] && python_is_runnable "$candidate"; then
+            if [ -z "$fallback" ]; then
+                fallback="$candidate"
+            fi
+            if python_meets_minimum "$candidate"; then
+                printf '%s\n' "$candidate"
+                return 0
+            fi
+        fi
+    done
+    if [ -n "$fallback" ]; then
+        printf '%s\n' "$fallback"
+    fi
 }
 
 python_is_runnable() {
     local candidate="$1"
     [ -x "$candidate" ] || return 1
     "$candidate" --version >/dev/null 2>&1
+}
+
+print_debian_venv_hint() {
+    local py_mm="${1:-}"
+    if [ -n "$py_mm" ]; then
+        printf 'On Linux Mint / Ubuntu / Debian, install the matching venv package and retry:\n'
+        printf '  sudo apt update && sudo apt install python%s-venv\n' "$py_mm"
+    else
+        printf 'On Linux Mint / Ubuntu / Debian, install python3-venv and retry:\n'
+        printf '  sudo apt update && sudo apt install python3-venv\n'
+    fi
+    printf 'Alternatively, download the standalone Linux AppImage from GitHub Releases (no Python setup required).\n'
+}
+
+print_linux_qt_runtime_hint() {
+    if ! command -v ldconfig >/dev/null 2>&1; then
+        return 0
+    fi
+    if ! ldconfig -p 2>/dev/null | grep -q 'libxcb-cursor\.so\.0'; then
+        printf '\nNote: libxcb-cursor0 was not found on this system (required by Qt 6 on X11 desktops such as Linux Mint).\n'
+        printf 'If the GUI fails to start with an xcb plugin error, install it with:\n'
+        printf '  sudo apt update && sudo apt install libxcb-cursor0\n'
+    fi
 }
 
 project_environment_state() {
@@ -412,19 +474,99 @@ require_v2_environment() {
     return 1
 }
 
+run_pip_command() {
+    local log_file="$1"
+    shift
+    local rc=0
+    if [ -t 1 ] && command -v tee >/dev/null 2>&1; then
+        set +e
+        "$V2_SELECTED_PYTHON" -m pip "$@" 2>&1 | tee "$log_file"
+        rc=${PIPESTATUS[0]}
+        set -e
+    else
+        set +e
+        "$V2_SELECTED_PYTHON" -m pip "$@" >"$log_file" 2>&1
+        rc=$?
+        set -e
+    fi
+    return "$rc"
+}
+
+format_concise_installer_output() {
+    local raw_output="$1"
+    local cleaned
+    cleaned=$(printf '%s\n' "$raw_output" | sed '/^Traceback (most recent call last):/d' | tr '\n' ' ' | tr -s ' ')
+    if [ ${#cleaned} -gt 500 ]; then
+        printf '...%s\n' "${cleaned: -497}"
+    else
+        printf '%s\n' "$cleaned"
+    fi
+}
+
 install_v2_requirements() {
-    local install_output
+    local log_file=""
+    local install_output=""
+    local pip_rc=0
+    log_file=$(mktemp "${TMPDIR:-/tmp}/mapire-pip.XXXXXX" 2>/dev/null || printf '%s/mapire-pip.%s.log' "${TMPDIR:-/tmp}" "$$")
+
     printf 'Installing V2 runtime requirements from:\n  %s\n' "$V2_REQUIREMENTS_FILE"
-    if ! install_output=$("$V2_SELECTED_PYTHON" -m pip install --disable-pip-version-check -r "$V2_REQUIREMENTS_FILE" 2>&1); then
+    if ! run_pip_command "$log_file" install --disable-pip-version-check -r "$V2_REQUIREMENTS_FILE"; then
+        pip_rc=$?
+        install_output=$(cat "$log_file" 2>/dev/null || true)
+
+        # Linux Mint / Ubuntu / Debian partial venvs often lack pip; try ensurepip automatically.
+        if [[ "$install_output" == *"No module named pip"* ]] || [[ "$install_output" == *"No module named 'pip'"* ]]; then
+            printf 'The project environment is missing pip; attempting to bootstrap pip via ensurepip...\n'
+            local ensurepip_output=""
+            if ensurepip_output=$("$V2_SELECTED_PYTHON" -m ensurepip --upgrade 2>&1); then
+                if run_pip_command "$log_file" install --disable-pip-version-check -r "$V2_REQUIREMENTS_FILE"; then
+                    install_output=$(cat "$log_file" 2>/dev/null || true)
+                    rm -f -- "$log_file"
+                    if [ ! -t 1 ] && [ -n "$install_output" ]; then
+                        printf '%s\n' "$install_output"
+                    fi
+                    return 0
+                fi
+                pip_rc=$?
+                install_output=$(cat "$log_file" 2>/dev/null || true)
+            else
+                install_output="${install_output}"$'\n'"${ensurepip_output}"
+                local py_mm
+                py_mm=$(python_major_minor "$V2_SELECTED_PYTHON" || true)
+                printf 'Bootstrapping pip via ensurepip failed.\n'
+                print_debian_venv_hint "$py_mm"
+                printf 'After installing the venv package, recreate the environment with:\n  ./terrain.sh --recreate-v2\n'
+            fi
+        elif [[ "$install_output" == *"No matching distribution found"* ]]; then
+            # Older distro ensurepip wheels can miss modern manylinux wheel tags; upgrade pip once and retry.
+            printf 'Upgrading pip inside the project environment and retrying...\n'
+            if "$V2_SELECTED_PYTHON" -m pip install --disable-pip-version-check --upgrade pip >/dev/null 2>&1; then
+                if run_pip_command "$log_file" install --disable-pip-version-check -r "$V2_REQUIREMENTS_FILE"; then
+                    install_output=$(cat "$log_file" 2>/dev/null || true)
+                    rm -f -- "$log_file"
+                    if [ ! -t 1 ] && [ -n "$install_output" ]; then
+                        printf '%s\n' "$install_output"
+                    fi
+                    return 0
+                fi
+                pip_rc=$?
+                install_output=$(cat "$log_file" 2>/dev/null || true)
+            fi
+        fi
+
         local concise_output
-        concise_output=$(printf '%s' "$install_output" | tr '\n' ' ' | tr -s ' ' | cut -c1-500)
-        printf 'V2 dependency installation failed.\n'
+        concise_output=$(format_concise_installer_output "$install_output")
+        rm -f -- "$log_file"
+        printf 'V2 dependency installation failed (exit code %s).\n' "$pip_rc"
         printf 'Installer output (concise): %s\n' "$concise_output"
         printf 'The repository files were not modified; the project environment was retained for retry.\n'
         printf 'Retry with ./terrain.sh --repair-v2, or use an already prepared interpreter explicitly:\n  /path/to/python -m ui\n'
         return 1
     fi
-    if [ -n "$install_output" ]; then
+
+    install_output=$(cat "$log_file" 2>/dev/null || true)
+    rm -f -- "$log_file"
+    if [ ! -t 1 ] && [ -n "$install_output" ]; then
         printf '%s\n' "$install_output"
     fi
     return 0
@@ -444,13 +586,44 @@ setup_v2() {
         bootstrap_python=$(resolve_bootstrap_python)
         if [ -z "$bootstrap_python" ] || [ ! -x "$bootstrap_python" ]; then
             printf 'No usable bootstrap Python 3 interpreter was found.\n'
-            printf 'Set TERRAIN_PYTHON to an explicit interpreter and retry.\n'
+            printf 'Set TERRAIN_PYTHON to an explicit Python 3.11+ interpreter and retry.\n'
+            printf 'Alternatively, download the standalone Linux AppImage from GitHub Releases (no Python setup required).\n'
             return 1
         fi
-        printf 'Creating project environment with:\n  %s\n' "$bootstrap_python"
-        if ! "$bootstrap_python" -m venv "$VENV_DIR"; then
-            printf 'Project environment creation failed; it is not presented as healthy.\n'
+        local bootstrap_version
+        bootstrap_version=$("$bootstrap_python" --version 2>&1 || true)
+        if ! python_meets_minimum "$bootstrap_python"; then
+            printf 'Bootstrap interpreter is too old: %s (%s)\n' "$bootstrap_python" "$bootstrap_version"
+            printf 'Mapire requires Python %s+.\n' "$V2_MINIMUM_PYTHON"
+            printf 'Install Python 3.11+ (e.g. python3.12 and python3.12-venv) and set TERRAIN_PYTHON=/usr/bin/python3.12,\n'
+            printf 'or download the standalone Linux AppImage from GitHub Releases (no Python setup required).\n'
             return 1
+        fi
+        printf 'Creating project environment with:\n  %s (%s)\n' "$bootstrap_python" "$bootstrap_version"
+        local venv_output=""
+        if ! venv_output=$("$bootstrap_python" -m venv "$VENV_DIR" 2>&1); then
+            # Debian/Ubuntu/Linux Mint leaves a half-created venv directory without pip when python3-venv is missing.
+            # Because the environment did not exist before this command, remove the broken partial directory cleanly.
+            rm -rf -- "$VENV_DIR"
+            local uv_recovered=0
+            if command -v uv >/dev/null 2>&1; then
+                if uv venv --python "$bootstrap_python" --seed "$VENV_DIR" >/dev/null 2>&1 && python_is_runnable "$VENV_PYTHON"; then
+                    printf 'Created project environment via uv fallback (python3-venv was unavailable).\n'
+                    uv_recovered=1
+                else
+                    rm -rf -- "$VENV_DIR"
+                fi
+            fi
+            if [ "$uv_recovered" -ne 1 ]; then
+                if [ -n "$venv_output" ]; then
+                    printf '%s\n' "$venv_output"
+                fi
+                if [[ "$venv_output" == *"ensurepip"* ]] || [[ "$venv_output" == *"python3-venv"* ]] || [[ "$venv_output" == *"No module named venv"* ]] || [[ "$venv_output" == *"No module named 'venv'"* ]]; then
+                    print_debian_venv_hint "$(python_major_minor "$bootstrap_python" || true)"
+                fi
+                printf 'Project environment creation failed; it is not presented as healthy.\n'
+                return 1
+            fi
         fi
         V2_SELECTED_PYTHON="$VENV_PYTHON"
     else
@@ -473,6 +646,7 @@ setup_v2() {
         printf '\nSetup did not produce a healthy V2 environment; GUI launch is blocked.\n'
         return 1
     fi
+    print_linux_qt_runtime_hint
     printf '\nV2 setup completed successfully.\n'
     return 0
 }
@@ -510,7 +684,8 @@ recreate_v2() {
     local state
     state="$(project_environment_state)"
     if [ "$state" = "missing" ]; then
-        return setup_v2
+        setup_v2
+        return $?
     fi
     printf 'Explicitly replacing project environment:\n  %s\n' "$VENV_DIR"
     printf 'This is the only launcher action that removes the existing V2 environment.\n'
@@ -542,6 +717,7 @@ show_help() {
     echo -e "  ${WHITE}--recreate-v2${NC}          Explicitly replace the V2 environment"
     echo -e "  ${WHITE}--setup${NC}                Alias for --setup-v2"
     echo -e "  ${WHITE}--smoke-v2${NC}             Run bounded offline V2 release smoke"
+    echo -e "  ${WHITE}--build-appimage [ARGS]${NC} Build standalone Linux x86_64 AppImage in dist/"
     echo -e "  ${WHITE}--synthetic-test-v2 [ARGS]${NC} Run isolated synthetic external-tester harness"
     echo -e "  ${WHITE}--runtime-smoke-v2 [ARGS]${NC} Run optional bounded local Empires runtime smoke"
     echo -e "  ${WHITE}--manual-client-test-v2 [ARGS]${NC} Prepare bounded manual client/spawn test"
@@ -604,7 +780,7 @@ run_v2_gui() {
     echo ""
 
     local exit_code=0
-    if "$V2_SELECTED_PYTHON" -m ui; then
+    if "$V2_SELECTED_PYTHON" -m ui "$@"; then
         exit_code=0
     else
         exit_code=$?
@@ -615,8 +791,18 @@ run_v2_gui() {
     else
         print_error "V2 GUI exited with code $exit_code"
         print_info "The environment passed imports; inspect the GUI stderr above or run the direct diagnostic path."
+        print_linux_qt_runtime_hint
     fi
     return $exit_code
+}
+
+run_build_appimage() {
+    echo -e "${DIM}Building standalone Linux AppImage...${NC}"
+    echo ""
+    if ! require_v2_environment; then
+        return 1
+    fi
+    "$V2_SELECTED_PYTHON" "$SCRIPT_DIR/build_appimage.py" "$@"
 }
 
 run_compile() {
@@ -704,7 +890,8 @@ parse_args() {
                 exit 0
                 ;;
             --gui)
-                run_v2_gui
+                shift
+                run_v2_gui "$@"
                 exit $?
                 ;;
             --compile)
@@ -730,6 +917,11 @@ parse_args() {
                 ;;
             --smoke-v2)
                 run_release_smoke
+                exit $?
+                ;;
+            --build-appimage)
+                shift
+                run_build_appimage "$@"
                 exit $?
                 ;;
             --synthetic-test-v2)

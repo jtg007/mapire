@@ -254,9 +254,21 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
 
 ### Blender ↔ Mapire Bridge + Blender MCP
 
-- [ ] **Cross-Platform-Bridge (`source/blender_bridge.py`):** Erkennung von `blender` und `studiomdl.exe` (Windows nativ / Linux Wine), Empires-Maßstabs-Template (`1 BU = 1 HU`, Collections `Visual` + `Collision`), Headless-Export `.blend` → `.smd`/`.vtf`/`.vmt`/`.qc` → `.mdl` samt Post-Compile-Verifikation über `source/mdl_read.py`.
-- [ ] **CLI & UI:** Dünne Agent-/CLI-Brücke (`tools/compile_blender_prefab.py`) und Prefab-Bibliothek (`ui/blender_prefabs_dialog.py`) mit 3D-Vorschau und asynchronem Compile-/Hot-Reload-Workflow (ohne Main-Thread-I/O).
-- [ ] **Tests:** `tests/test_blender_bridge.py` (SMD/QC/VMT/VTF-Generierung, Pfad-Sanitizing, Windows/Linux-Argumentbau).
+- [x] **Etappe 1 — Core-`.mprefab`-Vertrag, Symmetrie, Bundle-Reader, isoliertes Compile-Staging & `.bsp`-Pakfile (`core/mprefab.py`, `core/mprefab_geometry.py`, `core/symmetry/mprefabs.py`, `source/mprefab_bundle.py`, `source/mprefab_export.py`, `tools/compile_blender_prefab.py`):**
+  - Schema-v1-Datenmodelle, strenge Pfad-/ID-Validierung, kanonische Serialisierung (leere Felder weggelassen für Legacy-Digest-Parität), 7 Undo/Redo-Commands (`terrain_invalidated = False`), VMF-Overlay-Sidecar (`prefab_instances` mit `kind="mprefab"` neben `func_instance`), volle Symmetrie inkl. `BE ↔ NF`-Gegenstück-Swap, exaktes `inscribed_world_vis_aabb()` (`16 HU`-Innen-Snap), AP-12-`Build Check`-Anbindung (`core/empires_build_rules.py`), `.mprefab`-Reader inkl. DXT1/DXT5/BGR888/BGRA8888 & `source/mdl_read.py`, optionaler `forge build`-Subprozess-Adapter, VMF-Export (`prop_static`, `mapire_mprefab_vis`, Empires-2.39-Zonen), isoliertes Temp-`-game`-Staging (0 Schreibzugriffe auf `game_dir`), dedupliziertes `.bsp`-Pakfile & `MprefabPakTelemetry`.
+- [x] **Etappe 2 — Headless-Service, Async-Worker, Studio-Bibliothek, Live-3D-Ghost & `Carve Cliff Pocket` (`ui/mprefab_service.py`, `ui/mprefab_worker.py`, `ui/blender_prefabs_dialog.py`, `ui/mprefab_inline_editor.py`, `ui/mprefab_viewport_bridge.py`, `core/terrain/prefab_pocket.py`):**
+  - Qt-freier `MprefabLibraryService` + abbrechbare `QThread`-Worker (`MprefabScanRunner`, `MprefabForgeBuildRunner`, `MprefabModelPrefetcher`) für GPU-RAM-Staging in `GLPropCache` unter `scope="mprefab"` (funktioniert auch ohne Empires-`game_dir`, strikt `0` Main-Thread-/„`mouseMoveEvent`“-Disk-I/O).
+  - Ruhiges Studio-UI (`BlenderPrefabsDialog`) mit transparenten `256×256`-`preview.png`-Kacheln, HU-/Soldat-/Panzer-Maßen, Solid-/VIS-/Zonen-Zählern, `BE ↔ NF`-Symmetrie-Paarung, `.blend`-Hot-Reload, `MprefabInlineEditor`/`MprefabPlacementChip`, atomarem 1-Undo-`Carve Cliff Pocket` (`SculptKind.POCKET`) sowie Live-3D-StudioMDL-Ghosts inkl. Symmetrie-Partner-Swap, `[`/`]`-Rotation, `Del`, OBB-Picking, Live-Sculpt-Re-Grounding, Minimap-Footprints & Live-VIS-Blocker-Overlay.
+- [x] **Tests:** `tests/test_mprefab_pipeline.py`, `tests/test_mprefab_ui_and_preview.py` sowie verschärfte Ratschen in `tests/test_core_boundaries.py`.
+
+### Offene UX- & Regressions-Fixes (Nächster Fokus)
+
+- [x] **3D-Viewport Rechtsklick + `WASD`-Flug-Regression beheben:** Wenn im 3D-View die rechte Maustaste zum Umschauen gedrückt wird, funktioniert die `WASD`-Kamerabewegung wieder vollständig (`ActiveDragShortcutFilter` lässt 3D-Kamera-Flug- & Playtest-Tasten bei `look`/`orbit`/`pan`/`playtest_look` unter Beibehaltung des Shortcut-Schutzes durch; `_right_click_tracker` wird bei aktivem Flug unterdrückt; abgesichert in `tests/test_camera_3d_controls.py`).
+- [x] **Blender-Prefabs (`.mprefab`) unter `Props` im VMF-Modus wiederherstellen:** Zugriff auf eigene Blender-Prefabs (`.mprefab`) unter `Props` in der 2D-/3D-`VmfToolOptionsStrip` (`Blender Prefabs…` neben `Pick 3D…`, inkl. sauberem Ausblenden der Strip während aktivem Placement-Chip) sowie im rechten *Quick Place & Terrain Sculpt*-Bereich (`Place Tool` / `3D Models…` / `Structures…` / `Blender Prefabs…` als 2×2-Raster) wiederhergestellt und in `tests/test_gizmo_io_picker_mprefab_cordon.py` abgesichert.
+- [ ] **Rechter VMF-Inspector & Selektions-Sichtbarkeit polieren:**
+  - Layout-Clipping & Textüberlappungen im rechten VMF-Inspector beheben (abgeschnittene FGD-Beschreibungsbox im Entity-Header z. B. bei `emp_resource_point`, sowie die Keyvalue-Hilfezeile `Name (target_source): …`, die in den unteren Rahmen der `PROPERTIES (KEYVALUES)`-Tabelle überlappt).
+  - Wenn ein Objekt im 3D-Viewport ausgewählt wird, soll die Auswahl rechts im Inspector sofort klar hervorgehoben und vollständig lesbar sein, sodass das gesamte rechte Panel optisch sauber wirkt.
+- [ ] **Promo-Screenshot (Objekt + 3D-Gizmo + sauberer Inspector):** Nach den obigen Inspector-/UX-Fixes einen finalen GitHub-/Social-Preview-Screenshot mit markiertem Objekt, 3D-Gizmo und aufgeräumtem rechten Inspector nachziehen.
 
 ### AP 6 — „Coast House“-Prefab / Hütten-Set
 

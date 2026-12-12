@@ -205,8 +205,8 @@ class StudioWorkspaceTabsController:
         w.installEventFilter(self._drag_shortcut_filter)
         w.map_editor.installEventFilter(self._drag_shortcut_filter)
 
-    def has_active_drag_gesture(self) -> bool:
-        """Return True while a continuous 2D or 3D viewport drag/gizmo/marquee gesture is active."""
+    def has_active_edit_drag_gesture(self) -> bool:
+        """Return True while a continuous 2D or 3D editing drag/gizmo/marquee/sculpt gesture is active."""
         w = self._win
         ed = w.map_editor
         if ed._has_active_left_drag() or ed._panning:
@@ -214,8 +214,6 @@ class StudioWorkspaceTabsController:
         vp = w._viewport_3d
         if vp is not None:
             if has_active_vmf_canvas_gesture_3d(vp.canvas):
-                return True
-            if getattr(vp.canvas, "_drag_mode", None) is not None:
                 return True
             if getattr(vp._sculpt_3d, "is_active", False):
                 return True
@@ -235,6 +233,13 @@ class StudioWorkspaceTabsController:
             ):
                 return True
         return False
+
+    def has_active_drag_gesture(self) -> bool:
+        """Return True while any continuous 2D or 3D viewport drag, camera look, gizmo, or marquee is active."""
+        if self.has_active_edit_drag_gesture():
+            return True
+        vp = self._win._viewport_3d
+        return vp is not None and getattr(vp.canvas, "_drag_mode", None) is not None
 
     def sync_mode_shortcuts(self, vmf_active: bool) -> None:
         """Keep ``H``/``Shift+H``/``Alt+H`` conflict-free between Procedural and VMF modes."""

@@ -129,7 +129,9 @@ def test_compile_profiles_002_launch_plan_windows_and_linux_resolution(tmp_path:
     assert win_plan.available
     assert win_plan.mode is GameLaunchMode.WINDOWS_DIRECT
     assert win_plan.command[0].endswith("hl2.exe")
-    assert ("-game", "empires") == win_plan.command[1:3]
+    assert ("-game", "./empires") == win_plan.command[1:3]
+    assert "-steam" in win_plan.command
+    assert "-forceallmips" in win_plan.command
     assert "-hijack" in win_plan.command
     assert win_plan.command[-2:] == ("+map", "emp_canyon_qa")
     assert ("SteamAppId", EMPIRES_STEAM_APP_ID) in win_plan.env_overrides
@@ -144,13 +146,29 @@ def test_compile_profiles_002_launch_plan_windows_and_linux_resolution(tmp_path:
     assert lin_steam.command[:3] == (str(fake_steam), "-applaunch", EMPIRES_STEAM_APP_ID)
     assert lin_steam.command[-2:] == ("+map", "emp_canyon_qa")
 
-    # Linux native binary fallback when Steam CLI absent
+    # Linux xdg-open Steam URI preferred ahead of native hl2.sh when Steam CLI is absent (e.g. Flatpak Steam)
+    lin_uri_preferred = resolve_empires_launch_plan(
+        game_dir,
+        "emp_canyon_qa",
+        host_platform="Linux",
+        steam_executable="",
+        xdg_open_executable=fake_xdg,
+    )
+    assert lin_uri_preferred.available
+    assert lin_uri_preferred.mode is GameLaunchMode.STEAM_URI
+
+    # Linux native binary fallback when both Steam CLI and xdg-open are absent
     lin_native = resolve_empires_launch_plan(
-        game_dir, "emp_canyon_qa", host_platform="Linux", steam_executable=""
+        game_dir,
+        "emp_canyon_qa",
+        host_platform="Linux",
+        steam_executable="",
+        xdg_open_executable="",
     )
     assert lin_native.available
     assert lin_native.mode is GameLaunchMode.NATIVE_LINUX
     assert lin_native.command[0].endswith("hl2.sh")
+    assert ("-game", "./empires") == lin_native.command[1:3]
 
     # Linux xdg-open Steam URI fallback when neither Steam CLI nor native binary exists
     game_dir_win_only = _make_fake_empires_root(tmp_path / "win_only", with_hl2_exe=True, with_hl2_sh=False)
