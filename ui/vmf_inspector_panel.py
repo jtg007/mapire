@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 
+import shiboken6
 from PySide6.QtCore import QSettings, Signal
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 
@@ -352,6 +353,12 @@ class VmfInspectorPanel(QWidget):
         self._selected_obj = selected_object if selected_object is not None else (sel_tuple[0] if sel_tuple else None)
         self._selected_objs = sel_tuple
         self._sync_cross_tab_selection_banners(self._selected_obj, sel_tuple)
+
+    def shutdown(self) -> None:
+        """Stop timers and join background 3D preview worker threads cleanly."""
+
+        if shiboken6.isValid(self.model_preview_3d):
+            self.model_preview_3d.cleanup()
 
 
 __all__ = ["VmfInspectorPanel"]

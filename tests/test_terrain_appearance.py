@@ -205,9 +205,12 @@ def test_game_folder_found_through_steam_library_manifest(tmp_path, monkeypatch)
     library = tmp_path / "Games"
     game = library / "steamapps/common/Empires/empires"
     game.mkdir(parents=True)
-    (game / "gameinfo.txt").write_text("x")
+    (game / "gameinfo.txt").write_text("x", encoding="utf-8")
     (root / "steamapps").mkdir(parents=True)
-    (root / "steamapps/libraryfolders.vdf").write_text(f'"libraryfolders"\n{{\n "1"\n {{\n  "path" "{library}"\n }}\n}}\n')
+    (root / "steamapps/libraryfolders.vdf").write_text(
+        f'"libraryfolders"\n{{\n "1"\n {{\n  "path" "{library.as_posix()}"\n }}\n}}\n',
+        encoding="utf-8",
+    )
     assert library in steam_library_paths([root])
     assert find_empires_game_dir([root]) == game
     monkeypatch.setenv(ENV_VAR, str(tmp_path / "nope"))

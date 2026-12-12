@@ -46,8 +46,8 @@ def test_authoritative_release_identifier_and_version_command_are_consistent() -
     config = json.loads((REPO_ROOT / "config" / "release.json").read_text(encoding="utf-8"))
     assert config["release_identifier"] == info.release_identifier
 
-    first = subprocess.run(VERSION_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
-    second = subprocess.run(VERSION_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    first = subprocess.run(VERSION_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
+    second = subprocess.run(VERSION_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
     assert first.returncode == second.returncode == 0
     assert first.stdout == second.stdout
     assert first.stderr == second.stderr == ""
@@ -201,9 +201,9 @@ def test_release_smoke_is_offline_bounded_and_nonfatal_without_real_vbsp() -> No
     import time
 
     started = time.monotonic()
-    first = subprocess.run(SMOKE_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    first = subprocess.run(SMOKE_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
     elapsed_first = time.monotonic() - started
-    second = subprocess.run(SMOKE_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+    second = subprocess.run(SMOKE_COMMAND, cwd=REPO_ROOT, capture_output=True, text=True, encoding="utf-8", check=False)
     assert first.returncode == second.returncode == 0
     assert first.stdout == second.stdout
     assert first.stderr == second.stderr == ""
@@ -226,6 +226,7 @@ def test_quickstart_commands_are_present_in_launcher_help() -> None:
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     assert help_result.returncode == 0

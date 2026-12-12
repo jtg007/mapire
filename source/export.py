@@ -357,11 +357,21 @@ def build_vmf_export(
     world_id = ids.allocate()
     shared_slopes = _shared_tile_vertex_slopes(tiles)
     tile_mats = classify_terrain_tile_materials(tiles, settings, path_mask, shared_slopes=shared_slopes)
+    mat_low = settings.material.lower()
+    path_mat_low = (settings.path_material or "").lower()
     is_alpine_road_slate_pair = (
         path_tiles is not None
         and settings.path_material is not None
-        and settings.material.lower().endswith("blend_alpine_snow_slate_01")
-        and settings.path_material.lower().endswith("blend_alpine_snow_road_01")
+        and (
+            (
+                mat_low.endswith("blend_alpine_snow_slate_01")
+                and path_mat_low.endswith("blend_alpine_snow_road_01")
+            )
+            or (
+                mat_low.endswith("blend_alpine_snow_rock_seamless")
+                and path_mat_low.endswith("blend_alpine_snow_road_seamless")
+            )
+        )
     )
     road_alpha_by_xy: dict[tuple[int, int], np.ndarray] | None = (
         {

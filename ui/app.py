@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
-from PySide6.QtCore import QCoreApplication, QLoggingCategory, QSettings, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QLoggingCategory, QSettings, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from core.release_info import load_release_info, version_text
@@ -87,6 +87,7 @@ def _run_smoke_check() -> int:
     window = MainWindow(ProjectController(state))
     window.close()
     window.deleteLater()
+    app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     app.processEvents()
     print(f"{release_info.display_name} smoke check: PASS")
     return 0
@@ -161,7 +162,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     apply_theme(app)
     window = MainWindow(
         ProjectController(new_project_state()),
-        settings=QSettings("TerrainGeneratorV2", "editor"),
+        settings=QSettings(QSettings.defaultFormat(), QSettings.Scope.UserScope, "TerrainGeneratorV2", "editor"),
     )
     if args.file:
         _open_startup_file(window, args.file)

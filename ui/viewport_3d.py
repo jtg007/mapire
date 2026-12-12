@@ -1408,6 +1408,7 @@ class _GLCanvas3D(QWidget):
         surface.setFormat(ctx.format())
         surface.create()
         if not surface.isValid() or not ctx.makeCurrent(surface):
+            surface.destroy()
             self._gl_error = "Could not activate offscreen OpenGL surface"
             return False
         try:
@@ -1478,6 +1479,8 @@ class _GLCanvas3D(QWidget):
             return True
         finally:
             ctx.doneCurrent()
+            if not self._gl_ready:
+                surface.destroy()
 
     def _ensure_fbo(self, w: int, h: int) -> QOpenGLFramebufferObject | None:
         if self._gl_fbo is not None and self._gl_fbo_size == (w, h):
@@ -1555,8 +1558,13 @@ class _GLCanvas3D(QWidget):
         painter.end()
 
     def _cleanup_gl(self) -> None:
+        self._frame_timer.stop()
+        self._fly_timer.stop()
         self._shutdown_horizon_workers()
         if not self._gl_ready or self._gl_ctx is None or self._gl_surface is None:
+            if self._gl_surface is not None:
+                self._gl_surface.destroy()
+                self._gl_surface = None
             return
         app = QApplication.instance()
         if app is not None:
@@ -1567,18 +1575,9 @@ class _GLCanvas3D(QWidget):
         if self._gl_ctx.makeCurrent(self._gl_surface):
             try:
                 for tex_attr in (
-                    "_base_tex",
-                    "_overlay_tex",
-                    "_sky_cube_tex",
-                    "_gpu_main_tex0",
-                    "_gpu_main_tex1",
-                    "_gpu_path_tex0",
-                    "_gpu_path_tex1",
-                    "_gpu_sky_tex0",
-                    "_gpu_sky_tex1",
-                    "_gpu_splat_tex",
-                    "_gpu_light_tex",
-                    "_gpu_track_tex",
+                    "_base_tex", "_overlay_tex", "_sky_cube_tex",
+                    "_gpu_main_tex0", "_gpu_main_tex1", "_gpu_path_tex0", "_gpu_path_tex1",
+                    "_gpu_sky_tex0", "_gpu_sky_tex1", "_gpu_splat_tex", "_gpu_light_tex", "_gpu_track_tex",
                 ):
                     tex = getattr(self, tex_attr, None)
                     if tex is not None:
@@ -1594,28 +1593,24 @@ class _GLCanvas3D(QWidget):
                 for vbo, _count in self._layer_vbos.values():
                     vbo.destroy()
                 self._layer_vbos.clear()
-                self._shadow_map.destroy()
-                self._vis_overlay.destroy()
-                self._leak_overlay.destroy()
-                self._io_overlay.destroy()
-                self._vmf_vis_overlay.destroy()
-                self._vmf_cordon_overlay.destroy()
-                self._vmf_structures_overlay.destroy()
-                self._collision_ghost_3d.destroy()
-                self._transform_gizmo_3d.destroy()
-                for buf_attr in ("_terrain_vbo", "_terrain_ibo", "_sky_vbo", "_horizon_vbo", "_water_vbo", "_skybox_bounds_vbo", "_grass_vbo"):
+                for overlay in (
+                    self._shadow_map, self._vis_overlay, self._leak_overlay, self._io_overlay,
+                    self._vmf_vis_overlay, self._vmf_cordon_overlay, self._vmf_structures_overlay,
+                    self._collision_ghost_3d, self._transform_gizmo_3d,
+                ):
+                    overlay.destroy()
+                for buf_attr in ("_terrain_vbo", "_terrain_ibo", "_sky_vbo", "_horizon_vbo", "_water_vbo", "_skybox_bounds_vbo", "_grass_vbo", "_vao"):
                     buf = getattr(self, buf_attr, None)
                     if buf is not None:
                         buf.destroy()
                         setattr(self, buf_attr, None)
-                if self._vao is not None:
-                    self._vao.destroy()
-                    self._vao = None
                 if self._gl_fbo is not None:
                     del self._gl_fbo
                     self._gl_fbo = None
             finally:
                 self._gl_ctx.doneCurrent()
+        self._gl_surface.destroy()
+        self._gl_surface = self._gl_ctx = self._gl_funcs = None
         self._gl_ready = False
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
@@ -6059,10 +6054,14 @@ class TerrainViewport3D(QWidget):
                 self.playtest_hud.move(px, py)
             self.playtest_hud.raise_()
 
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+    def shutdown(self) -> None:
         self._playtest_timer.stop()
+        self._sculpt_3d.preview_timer.stop()
         self._ghost_prefetcher.shutdown()
         self.canvas._cleanup_gl()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API name
+        self.shutdown()
         super().closeEvent(event)
 
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API name

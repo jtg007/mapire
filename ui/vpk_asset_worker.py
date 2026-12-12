@@ -17,6 +17,7 @@ from threading import Event
 from typing import Any
 
 import numpy as np
+import shiboken6
 from PySide6.QtCore import QObject, Qt, QThread, Signal, Slot
 
 from core import HeightField, ProjectState
@@ -746,9 +747,12 @@ class VpkGhostModelPrefetcher(QObject):
         if self._worker is not None:
             self._worker.cancel()
         if self._thread is not None:
-            self._thread.quit()
-            self._thread.wait(1500)
+            thread = self._thread
             self._thread = None
+            if shiboken6.isValid(thread):
+                thread.quit()
+                thread.wait(3000)
+                thread.deleteLater()
         self._worker = None
         self._inflight_key = None
 

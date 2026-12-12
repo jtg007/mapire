@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 from typing import Sequence
 
+from core.atomic_io import atomic_replace, safe_unlink
 from core.release_info import load_release_info
 from .release_manifest import build_manifest, manifest_json, parse_checks
 
@@ -146,16 +147,13 @@ def prepare_archive(
                     )
             raw_stream.flush()
             os.fsync(raw_stream.fileno())
-        os.replace(temporary_path, output)
+        atomic_replace(temporary_path, output)
         temporary_path = None
     except OSError as error:
         raise ValueError(f"could not create release archive: {error}") from error
     finally:
         if temporary_path is not None:
-            try:
-                os.unlink(temporary_path)
-            except OSError:
-                pass
+            safe_unlink(temporary_path, ignore_errors=True)
     return output
 
 

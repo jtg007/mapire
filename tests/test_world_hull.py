@@ -148,7 +148,7 @@ def test_canyon_starter_assigns_all_solids_and_entities_and_matches_cli_export(t
     assert len(hull_solids) != len(fortified_hull)
     assert document.entities == fortified.entities
     assert document.visgroups == fortified.visgroups
-    assert export_project(project, tmp_path).read_text() == VMFWriter().to_text(document)
+    assert export_project(project, tmp_path).read_text(encoding="utf-8") == VMFWriter().to_text(document)
 
 
 def test_export_texture_frames_are_tangent_for_underlays_and_both_hulls() -> None:

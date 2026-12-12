@@ -43,9 +43,45 @@ def test_mapire_mcp_stays_strictly_under_800_lines() -> None:
     assert line_count < 800, f"tools/mapire_mcp.py has {line_count} lines (must stay < 800)"
 
 
-def test_fast_check_resolves_graphify_affected_targets_and_always_includes_boundaries() -> None:
+def test_fast_check_resolves_graphify_affected_targets_and_always_includes_boundaries(tmp_path: Path) -> None:
+    # 1) Deterministic graphify traversal on a synthetic workspace (independent of gitignored local graphify-out/).
+    for rel_file, content in (
+        ("core/terrain/mountain_fortress.py", "def build_fortress():\n    return 1\n"),
+        ("tests/test_core_boundaries.py", "def test_ok():\n    assert True\n"),
+        ("tests/test_mountain_fortress_and_pockets.py", "def test_mf():\n    assert True\n"),
+        ("tests/test_unrelated.py", "def test_other():\n    assert True\n"),
+    ):
+        target = tmp_path / rel_file
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8", newline="\n")
+    graph_file = tmp_path / "graphify-out" / "graph.json"
+    graph_file.parent.mkdir(parents=True, exist_ok=True)
+    graph_file.write_text(
+        json.dumps(
+            {
+                "nodes": [
+                    {"id": "n_mf", "source_file": "core/terrain/mountain_fortress.py"},
+                    {"id": "n_test_mf", "source_file": "tests/test_mountain_fortress_and_pockets.py"},
+                ],
+                "links": [
+                    {"source": "n_test_mf", "target": "n_mf", "relation": "calls"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    plan_synth = fast_check.resolve_affected_tests(["core/terrain/mountain_fortress.py"], root=tmp_path)
+    assert plan_synth.used_graphify is True
+    assert plan_synth.selected_tests == (
+        fast_check.BOUNDARY_TEST,
+        "tests/test_mountain_fortress_and_pockets.py",
+    )
+
+    # 2) Real repository resolution works both with local graphify-out/graph.json and in clean CI checkouts.
+    has_repo_graph = (REPO_ROOT / fast_check.DEFAULT_GRAPH_REL).is_file()
     plan_mf = fast_check.resolve_affected_tests(["core/terrain/mountain_fortress.py"], root=REPO_ROOT)
-    assert plan_mf.used_graphify is True
+    assert plan_mf.used_graphify is has_repo_graph
     assert fast_check.BOUNDARY_TEST in plan_mf.selected_tests
     assert "tests/test_mountain_fortress_and_pockets.py" in plan_mf.selected_tests
     assert len(plan_mf.selected_tests) <= 10

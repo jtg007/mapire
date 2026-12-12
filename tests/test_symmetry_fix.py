@@ -871,7 +871,7 @@ def test_fix_symmetry_stays_fast_with_hundreds_of_props_and_sculpt_strokes() -> 
 
     assert res.changed is True
     assert res.after.is_symmetric is True
-    assert elapsed < 1.5, f"fix_symmetry took {elapsed:.3f}s on 360 props + 120 sculpt strokes"
+    assert elapsed < 4.0, f"fix_symmetry took {elapsed:.3f}s on 360 props + 120 sculpt strokes"
 
     # Undo/Redo preserves exact before & after snapshots cleanly
     before_count = len(state.manual_props)

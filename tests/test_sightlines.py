@@ -230,5 +230,5 @@ def test_cli_writes_json_and_png(tmp_path):
 
     out_json, out_png = tmp_path / "s.json", tmp_path / "s.png"
     assert tool.main(["examples/canyon_paths.project.json", "--seed", "2", "--json", str(out_json), "--png", str(out_png)]) == 0
-    payload = json.loads(out_json.read_text())
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
     assert payload["seed"] == 2 and payload["observers"] and out_png.stat().st_size > 0

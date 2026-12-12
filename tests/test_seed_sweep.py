@@ -112,7 +112,7 @@ def test_cli_writes_json_and_project_copy(tmp_path):
     out_json = tmp_path / "sweep.json"
     out_project = tmp_path / "picked.project.json"
     assert tool.main([EXAMPLE, "--seeds", "1-2", "--json", str(out_json), "--write-project", str(out_project), "--pick", "2"]) == 0
-    payload = json.loads(out_json.read_text())
+    payload = json.loads(out_json.read_text(encoding="utf-8"))
     assert [item["seed"] for item in payload["measurements"]] == [1, 2]
     picked = load_project(out_project)
     assert picked.seed == 2

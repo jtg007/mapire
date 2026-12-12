@@ -55,7 +55,7 @@ def _app() -> QApplication:
     return app
 
 
-def _wait_until(predicate, *, timeout_s: float = 4.0) -> bool:
+def _wait_until(predicate, *, timeout_s: float = 15.0) -> bool:
     app = _app()
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:

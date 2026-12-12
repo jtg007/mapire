@@ -163,7 +163,9 @@ def test_minimap_export_respects_include_overlays_flag(tmp_path: Path) -> None:
         size_px=256,
         include_overlays=False,
     )
-    a = np.asarray(Image.open(with_markers))
-    b = np.asarray(Image.open(without_markers))
+    with Image.open(with_markers) as img_a:
+        a = np.asarray(img_a)
+    with Image.open(without_markers) as img_b:
+        b = np.asarray(img_b)
     assert a.shape == b.shape == (256, 256, 3)
     assert not np.array_equal(a, b)
