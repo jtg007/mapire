@@ -343,10 +343,6 @@ def populate_menus_and_toolbar(
     compile_play_button = toolbar.widgetForAction(actions["compile_and_play"])
     if compile_play_button is not None:
         compile_play_button.setObjectName("compilePlayButton")
-    toolbar.addAction(actions["expert_mode"])
-    expert_button = toolbar.widgetForAction(actions["expert_mode"])
-    if expert_button is not None:
-        expert_button.setObjectName("expertToggle")
     window.addToolBar(Qt.ToolBarArea.TopToolBarArea, toolbar)
     return expert_menu_action, vmf_mode_banner
 

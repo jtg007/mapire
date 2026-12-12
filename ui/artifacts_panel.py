@@ -95,6 +95,8 @@ class ArtifactsPanel(QFrame):
             self,
             settings=settings,
             settings_key="studio/adv_build_logs",
+            subtitle="Output VMF/BSP paths & VBSP/VVIS/VRAD compile log",
+            badge="Logs",
         )
         paths_sec, paths_layout = inspector_section(self.details_drawer.body_widget, "ARTIFACTS", divider=True)
         self._paths = QLabel(paths_sec)
@@ -114,7 +116,7 @@ class ArtifactsPanel(QFrame):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setSpacing(8)
         layout.addWidget(tools_sec, 0)
         layout.addWidget(cfg_sec, 0)
         layout.addWidget(self.details_drawer, 0)

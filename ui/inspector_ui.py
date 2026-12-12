@@ -34,15 +34,17 @@ def inspector_section(
     right_widget: QWidget | None = None,
     *,
     divider: bool = True,
+    subtitle: str = "",
 ) -> tuple[QFrame, QVBoxLayout]:
-    """Create a flush studio inspector section matching the Terrain tab aesthetic."""
+    """Create a Precision Studio Elevated Card section for the right-hand inspector."""
 
     frame = QFrame(parent)
     frame.setObjectName("inspectorSection" if divider else "inspectorSectionPlain")
     frame.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+    frame.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
     outer = QVBoxLayout(frame)
-    outer.setContentsMargins(10, 9, 10, 10)
-    outer.setSpacing(7)
+    outer.setContentsMargins(12, 10, 12, 11)
+    outer.setSpacing(8)
     hdr = QHBoxLayout()
     hdr.setContentsMargins(0, 0, 0, 0)
     hdr.setSpacing(6)
@@ -55,6 +57,11 @@ def inspector_section(
         right_widget.setParent(frame)
         hdr.addWidget(right_widget)
     outer.addLayout(hdr, 0)
+    if subtitle:
+        sub = QLabel(str(subtitle), frame)
+        sub.setObjectName("inspectorSectionSubtitle")
+        sub.setWordWrap(True)
+        outer.addWidget(sub, 0)
     return frame, outer
 
 

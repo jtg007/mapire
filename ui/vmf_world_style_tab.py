@@ -1,7 +1,8 @@
-"""VMF World & Style Studio Tab widget: Atmosphere, Materials/VIS, Slope Alpha, Visgroups & Layers.
+"""VMF World & Style Studio Tab widget: Segmented Atmosphere | Materials & UV | Visibility.
 
-Extracted from ``ui/vmf_inspector_panel.py`` in Etappe 0 with zero ``source.*`` or ``tools.*``
-imports and zero behavioral change.
+Strictly free of ``source.*`` or ``tools.*`` imports. Uses Precision Studio Elevated Cards,
+a Cross-Tab ``SelectionContextBanner``, and ``StudioSegmentedBar`` over ``ActivePageStack``
+to eliminate endless scrolling.
 """
 
 from __future__ import annotations
@@ -22,8 +23,9 @@ from PySide6.QtWidgets import (
 
 from core.scene import FaceMaterialOverride, VmfOverlaySceneBackend, VmfPickedFaceInfo, resolve_vmf_atmosphere
 
-from .collapsible_drawer import CollapsibleAdvancedSection
+from .collapsible_drawer import ActivePageStack, CollapsibleAdvancedSection
 from .inspector_ui import inspector_field_label, inspector_section
+from .studio_controls import SelectionContextBanner, StudioSegmentedBar
 from .vmf_atmosphere_panel import VmfAtmospherePanel
 from .vmf_visgroups_widget import VmfVisgroupsWidget
 
@@ -43,8 +45,9 @@ INSPECTION_CATEGORIES: tuple[tuple[str, str], ...] = (
 
 
 class VmfWorldStyleTabWidget(QWidget):
-    """Tab 2 (World & Style) widget for VMF atmosphere, materials, slope blend, visgroups, and layers."""
+    """Tab 2 (World & Style) widget with segmented Atmosphere | Materials & UV | Visibility pages."""
 
+    inspect_selection_requested = Signal()
     world_overrides_changed = Signal(object, bool)
     fix_farz_requested = Signal()
     sync_sky_camera_fog_requested = Signal()
@@ -52,10 +55,12 @@ class VmfWorldStyleTabWidget(QWidget):
     material_swap_requested = Signal()
     vis_lightmap_tools_requested = Signal()
     face_pick_eyedropper_toggled = Signal(bool)
-    face_uv_changed = Signal(int, str, float, float, float, float, float, bool)  # (sid, base_mat, u, v, su, sv, rot, rec)
+    face_uv_changed = Signal(int, str, float, float, float, float, float, bool)
     face_uv_reset_requested = Signal(int, str)
     auto_slope_alpha_requested = Signal(float, float, bool)
     inspection_layers_changed = Signal(object)
+
+    _SEGMENT_KEYS: tuple[str, ...] = ("atmosphere", "materials", "visibility")
 
     def __init__(
         self,
@@ -67,45 +72,78 @@ class VmfWorldStyleTabWidget(QWidget):
         self._picked_face: VmfPickedFaceInfo | None = None
         self._uv_updating: bool = False
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setContentsMargins(8, 8, 8, 10)
+        root.setSpacing(8)
 
-        # Live Atmosphere, Skybox, Fog & Tonemap Overrides (Zero-Apply Live)
-        atm_hint = QLabel("Live 3D · 1-Undo", self)
+        self.selection_banner = SelectionContextBanner(self)
+        self.selection_banner.inspect_requested.connect(self.inspect_selection_requested.emit)
+        root.addWidget(self.selection_banner, 0)
+
+        self.style_segmented_bar = StudioSegmentedBar(
+            (("atmosphere", "Atmosphere"), ("materials", "Materials && UV"), ("visibility", "Visibility")),
+            self,
+        )
+        self.style_segmented_bar.keyChanged.connect(self.set_active_section)
+        root.addWidget(self.style_segmented_bar, 0)
+
+        self.style_stack = ActivePageStack(self)
+
+        # ---- Page 0: Atmosphere & Skybox
+        self._atmosphere_page = QWidget(self.style_stack)
+        atm_root = QVBoxLayout(self._atmosphere_page)
+        atm_root.setContentsMargins(0, 0, 0, 0)
+        atm_root.setSpacing(8)
+        atm_hint = QLabel("Live 3D · 1-Undo", self._atmosphere_page)
         atm_hint.setObjectName("hintLabel")
-        atm_box, atm_layout = inspector_section(self, "ATMOSPHERE & SKYBOX", atm_hint)
+        atm_box, atm_layout = inspector_section(self._atmosphere_page, "ATMOSPHERE & SKYBOX", atm_hint)
         self.atmosphere_panel = VmfAtmospherePanel(atm_box)
         self.atmosphere_panel.world_overrides_changed.connect(self.world_overrides_changed.emit)
         self.atmosphere_panel.fix_farz_requested.connect(self.fix_farz_requested.emit)
         self.atmosphere_panel.sync_sky_camera_fog_requested.connect(self.sync_sky_camera_fog_requested.emit)
         self.atmosphere_panel.reset_atmosphere_requested.connect(self.reset_atmosphere_requested.emit)
         atm_layout.addWidget(self.atmosphere_panel)
+        atm_root.addWidget(atm_box)
+        self.style_stack.addWidget(self._atmosphere_page)
 
+        # ---- Page 1: Materials, Lightmaps, 3D Face UV & Auto Slope Blend
+        self._materials_page = QWidget(self.style_stack)
+        mat_root = QVBoxLayout(self._materials_page)
+        mat_root.setContentsMargins(0, 0, 0, 0)
+        mat_root.setSpacing(8)
+
+        mat_hint = QLabel("Non-destructive", self._materials_page)
+        mat_hint.setObjectName("hintLabel")
+        mat_box, mat_layout = inspector_section(
+            self._materials_page,
+            "MATERIALS & OPTIMIZATION",
+            mat_hint,
+            subtitle="Swap brush/displacement VMTs, tune lightmapscale & VIS helpers.",
+        )
         opt_row = QHBoxLayout()
-        opt_row.setContentsMargins(0, 4, 0, 0)
+        opt_row.setContentsMargins(0, 0, 0, 0)
         opt_row.setSpacing(6)
-        self.material_swap_btn = QPushButton("Materials && Swap…", atm_box)
+        self.material_swap_btn = QPushButton("Materials && Swap…", mat_box)
         self.material_swap_btn.setToolTip(
             "Inventory VMF materials (MISSING check), Find & Replace globally or per-3D face, and live preview."
         )
         self.material_swap_btn.clicked.connect(self.material_swap_requested.emit)
-        self.vis_lightmap_btn = QPushButton("Lightmaps && VIS…", atm_box)
+        self.vis_lightmap_btn = QPushButton("Lightmaps && VIS…", mat_box)
         self.vis_lightmap_btn.setToolTip(
             "Optimize displacement lightmapscale (16/32/64 + 126-luxel guard), VIS helper volumes & Auto-env_cubemaps."
         )
         self.vis_lightmap_btn.clicked.connect(self.vis_lightmap_tools_requested.emit)
         opt_row.addWidget(self.material_swap_btn, 1)
         opt_row.addWidget(self.vis_lightmap_btn, 1)
-        atm_layout.addLayout(opt_row)
-        root.addWidget(atm_box)
+        mat_layout.addLayout(opt_row)
+        mat_root.addWidget(mat_box)
 
-        # Inline 3D Face Eyedropper & Brush UV Shift / Scale / Rotate (Zero-Apply Live + 1-Undo)
         self.face_uv_drawer = CollapsibleAdvancedSection(
             "3D Face Eyedropper & UV Align",
-            self,
+            self._materials_page,
             settings=settings,
             settings_key="studio/adv_vmf_face_uv",
-            default_expanded=False,
+            default_expanded=True,
+            subtitle="Pick any brush face in 3D to shift, scale, or rotate texture UVs",
         )
         uv_box = self.face_uv_drawer.body_widget
         uv_layout = self.face_uv_drawer.content_layout
@@ -117,6 +155,7 @@ class VmfWorldStyleTabWidget(QWidget):
         self.face_pick_btn.setToolTip("Click any brush face in 3D to inspect and fix skewed UV shift, scale, or rotation.")
         self.face_pick_btn.toggled.connect(self.face_pick_eyedropper_toggled.emit)
         self.face_uv_reset_btn = QPushButton("Reset UV", uv_box)
+        self.face_uv_reset_btn.setObjectName("subtleButton")
         self.face_uv_reset_btn.setEnabled(False)
         self.face_uv_reset_btn.clicked.connect(self._on_uv_reset_clicked)
         uv_top.addWidget(self.face_pick_btn, 1)
@@ -131,7 +170,7 @@ class VmfWorldStyleTabWidget(QWidget):
         uv_grid = QGridLayout()
         uv_grid.setContentsMargins(0, 0, 0, 0)
         uv_grid.setHorizontalSpacing(6)
-        uv_grid.setVerticalSpacing(4)
+        uv_grid.setVerticalSpacing(5)
         self.uv_shift_u_spin = self._make_uv_spin(uv_box, -2048.0, 2048.0, 16.0, 1, 0.0, " px")
         self.uv_shift_v_spin = self._make_uv_spin(uv_box, -2048.0, 2048.0, 16.0, 1, 0.0, " px")
         self.uv_scale_u_spin = self._make_uv_spin(uv_box, 0.05, 8.0, 0.05, 2, 0.25, "")
@@ -159,23 +198,15 @@ class VmfWorldStyleTabWidget(QWidget):
             sp.setEnabled(False)
             sp.valueChanged.connect(lambda _v: self._emit_uv_change(record_history=False))
             sp.editingFinished.connect(lambda: self._emit_uv_change(record_history=True))
-        root.addWidget(self.face_uv_drawer)
+        mat_root.addWidget(self.face_uv_drawer)
 
-        # Base-VMF Hammer Visgroups
-        vg_hint = QLabel("View-only · Export intact", self)
-        vg_hint.setObjectName("hintLabel")
-        vg_box, vg_layout = inspector_section(self, "BASE VISGROUPS", vg_hint)
-        self.visgroups_widget = VmfVisgroupsWidget(vg_box)
-        vg_layout.addWidget(self.visgroups_widget)
-        root.addWidget(vg_box)
-
-        # Auto Blend Alpha by Slope (Progressive-Disclosure Drawer)
         self.slope_alpha_drawer = CollapsibleAdvancedSection(
             "Auto Blend Alpha by Slope",
-            self,
+            self._materials_page,
             settings=settings,
             settings_key="studio/adv_vmf_slope_alpha",
             default_expanded=False,
+            subtitle="Paint rock/cliff displacement alpha automatically on steep slopes",
         )
         alpha_box = self.slope_alpha_drawer.body_widget
         alpha_layout = self.slope_alpha_drawer.content_layout
@@ -183,18 +214,8 @@ class VmfWorldStyleTabWidget(QWidget):
         alpha_grid.setContentsMargins(0, 0, 0, 0)
         alpha_grid.setHorizontalSpacing(8)
         alpha_grid.setVerticalSpacing(6)
-        self.slope_start_spin = QDoubleSpinBox(alpha_box)
-        self.slope_start_spin.setRange(0.0, 85.0)
-        self.slope_start_spin.setSingleStep(2.0)
-        self.slope_start_spin.setDecimals(1)
-        self.slope_start_spin.setSuffix("°")
-        self.slope_start_spin.setValue(22.0)
-        self.slope_full_spin = QDoubleSpinBox(alpha_box)
-        self.slope_full_spin.setRange(1.0, 89.0)
-        self.slope_full_spin.setSingleStep(2.0)
-        self.slope_full_spin.setDecimals(1)
-        self.slope_full_spin.setSuffix("°")
-        self.slope_full_spin.setValue(42.0)
+        self.slope_start_spin = self._make_uv_spin(alpha_box, 0.0, 85.0, 2.0, 1, 22.0, "°")
+        self.slope_full_spin = self._make_uv_spin(alpha_box, 1.0, 89.0, 2.0, 1, 42.0, "°")
         alpha_grid.addWidget(inspector_field_label(alpha_box, "Slope start", min_width=0), 0, 0)
         alpha_grid.addWidget(self.slope_start_spin, 0, 1)
         alpha_grid.addWidget(inspector_field_label(alpha_box, "Slope full", min_width=0), 0, 2)
@@ -219,15 +240,29 @@ class VmfWorldStyleTabWidget(QWidget):
         alpha_row.addWidget(self.slope_invert_cb)
         alpha_row.addWidget(self.auto_slope_apply_btn, 1)
         alpha_layout.addLayout(alpha_row)
-        root.addWidget(self.slope_alpha_drawer)
+        mat_root.addWidget(self.slope_alpha_drawer)
+        self.style_stack.addWidget(self._materials_page)
 
-        # Non-Floor Inspection Layers (Progressive-Disclosure Drawer)
+        # ---- Page 2: Visibility (Base Hammer Visgroups & Inspection Layers)
+        self._visibility_page = QWidget(self.style_stack)
+        vis_root = QVBoxLayout(self._visibility_page)
+        vis_root.setContentsMargins(0, 0, 0, 0)
+        vis_root.setSpacing(8)
+
+        vg_hint = QLabel("View-only · Export intact", self._visibility_page)
+        vg_hint.setObjectName("hintLabel")
+        vg_box, vg_layout = inspector_section(self._visibility_page, "BASE VISGROUPS", vg_hint)
+        self.visgroups_widget = VmfVisgroupsWidget(vg_box)
+        vg_layout.addWidget(self.visgroups_widget)
+        vis_root.addWidget(vg_box)
+
         self.inspection_layers_drawer = CollapsibleAdvancedSection(
             "Inspection Layers (Clip / Triggers / VIS)",
-            self,
+            self._visibility_page,
             settings=settings,
             settings_key="studio/adv_vmf_inspection_layers",
-            default_expanded=False,
+            default_expanded=True,
+            subtitle="Toggle tool brushes, triggers, clips & VIS helper volumes",
         )
         layers_box = self.inspection_layers_drawer.body_widget
         layers_layout = self.inspection_layers_drawer.content_layout
@@ -238,11 +273,24 @@ class VmfWorldStyleTabWidget(QWidget):
             cb.toggled.connect(self._emit_layers)
             self._layer_checks[cat_id] = cb
             layers_layout.addWidget(cb)
-        root.addWidget(self.inspection_layers_drawer)
+        vis_root.addWidget(self.inspection_layers_drawer)
+        self.style_stack.addWidget(self._visibility_page)
+
+        root.addWidget(self.style_stack, 0)
         root.addStretch(1)
+        self.set_active_section("atmosphere")
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API name
         return QSize(0, max(0, super().minimumSizeHint().height()))
+
+    @property
+    def active_section(self) -> str:
+        return self.style_segmented_bar.current_key()
+
+    def set_active_section(self, key: str) -> None:
+        k = str(key) if str(key) in self._SEGMENT_KEYS else "atmosphere"
+        self.style_segmented_bar.set_current_key(k, emit=False)
+        self.style_stack.setCurrentIndex(self._SEGMENT_KEYS.index(k))
 
     @staticmethod
     def _make_uv_spin(
@@ -281,6 +329,7 @@ class VmfWorldStyleTabWidget(QWidget):
                 self.uv_rot_spin.setValue(0.0)
                 self.face_uv_drawer.set_modified(False)
                 return
+            self.set_active_section("materials")
             self.face_uv_drawer.set_expanded(True, persist=False, emit=False)
             self.picked_face_label.setText(f"Side #{info.side_id} · {info.effective_material}")
             self.uv_shift_u_spin.setValue(float(override.u_shift) if (override and override.u_shift is not None) else 0.0)
@@ -335,6 +384,7 @@ class VmfWorldStyleTabWidget(QWidget):
             bool(enabled),
             tooltip=f"{len(enabled)} inspection layer(s) visible",
         )
+        self.inspection_layers_drawer.set_badge(f"{len(enabled)} on" if enabled else "", tone="accent")
         self.inspection_layers_changed.emit(enabled)
 
     def set_scene(self, backend: VmfOverlaySceneBackend | None) -> None:
@@ -380,6 +430,7 @@ class VmfWorldStyleTabWidget(QWidget):
             active_checked > 0,
             tooltip=f"{active_checked} inspection layer(s) visible",
         )
+        self.inspection_layers_drawer.set_badge(f"{active_checked} on" if active_checked else "", tone="accent")
 
 
 __all__ = ["INSPECTION_CATEGORIES", "VmfWorldStyleTabWidget"]

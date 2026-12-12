@@ -104,6 +104,7 @@ class VmfInspectorPanel(QWidget):
     sanitizer_requested = Signal()
     rebase_requested = Signal()
     bsp_rescue_requested = Signal()
+    inspect_selection_requested = Signal()
 
     def __init__(
         self,
@@ -165,6 +166,7 @@ class VmfInspectorPanel(QWidget):
         bt.jump_leak_entity_requested.connect(self.jump_leak_entity_requested.emit)
         bt.jump_leak_void_requested.connect(self.jump_leak_void_requested.emit)
         bt.clear_leak_requested.connect(self.clear_leak_requested.emit)
+        bt.inspect_selection_requested.connect(self.inspect_selection_requested.emit)
 
         st = self.scene_tab
         st.entity_transform_changed.connect(self.entity_transform_changed.emit)
@@ -210,12 +212,14 @@ class VmfInspectorPanel(QWidget):
         wt.face_uv_reset_requested.connect(self.face_uv_reset_requested.emit)
         wt.auto_slope_alpha_requested.connect(self.auto_slope_alpha_requested.emit)
         wt.inspection_layers_changed.connect(self.inspection_layers_changed.emit)
+        wt.inspect_selection_requested.connect(self.inspect_selection_requested.emit)
 
         ct = self.check_tab
         ct.audit_vmf_requested.connect(self.audit_vmf_requested.emit)
         ct.sanitizer_requested.connect(self.sanitizer_requested.emit)
         ct.rebase_requested.connect(self.rebase_requested.emit)
         ct.bsp_rescue_requested.connect(self.bsp_rescue_requested.emit)
+        ct.inspect_selection_requested.connect(self.inspect_selection_requested.emit)
 
     def _bind_subpanel_accessors(self) -> None:
         st, wt, ct = self.scene_tab, self.world_style_tab, self.check_tab
@@ -271,6 +275,35 @@ class VmfInspectorPanel(QWidget):
     def set_preview_asset_context(self, game_dir: object, model_library: object = None) -> None:
         self.scene_tab.set_preview_asset_context(game_dir, model_library)
 
+    def _sync_cross_tab_selection_banners(
+        self,
+        primary: SceneObject | None,
+        objs: tuple[SceneObject, ...],
+    ) -> None:
+        banners = (
+            self.world_style_tab.selection_banner,
+            self.check_tab.selection_banner,
+            self.build_tab.selection_banner,
+        )
+        if primary is None or not objs:
+            for b in banners:
+                b.clear_selection()
+            return
+        if len(objs) > 1:
+            title = f"{len(objs)} entities"
+            sub = primary.classname
+            accent = "#38bdf8"
+        else:
+            kv = {str(k).lower(): str(v).strip() for k, v in primary.kv}
+            tname = kv.get("targetname", "")
+            title = tname or primary.classname
+            sub = primary.classname if tname else (f"#{primary.hammer_id}" if primary.hammer_id is not None else "")
+            accent = "#4ade80" if primary.origin_layer == "added" else (
+                "#38bdf8" if primary.origin_layer == "override" else "#5c9ce6"
+            )
+        for b in banners:
+            b.set_selection(title, subtitle=sub, accent_color=accent)
+
     def set_selected_objects(
         self,
         primary: SceneObject | None,
@@ -284,6 +317,7 @@ class VmfInspectorPanel(QWidget):
         self._selected_obj = primary
         self._selected_objs = objs
         self.scene_tab.set_selected_objects(primary, objs)
+        self._sync_cross_tab_selection_banners(primary, objs)
 
     def set_leak_pointfile(self, pointfile: VmfLeakPointfile | None) -> None:
         self.build_tab.set_leak_pointfile(pointfile)
@@ -317,6 +351,7 @@ class VmfInspectorPanel(QWidget):
         )
         self._selected_obj = selected_object if selected_object is not None else (sel_tuple[0] if sel_tuple else None)
         self._selected_objs = sel_tuple
+        self._sync_cross_tab_selection_banners(self._selected_obj, sel_tuple)
 
 
 __all__ = ["VmfInspectorPanel"]

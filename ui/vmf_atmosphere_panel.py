@@ -8,16 +8,13 @@ and emits Qt signals handled by :class:`ui.vmf_tools_presenter.VmfToolsPresenter
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -34,20 +31,7 @@ from core.scene import (
 )
 
 from .inspector_ui import inspector_field_label
-
-
-def _color_from_source(raw: str, fallback: tuple[int, int, int]) -> QColor:
-    parsed = parse_source_color_quad(raw)
-    if parsed is None:
-        return QColor(*fallback)
-    r, g, b = parsed[0]
-    return QColor(int(round(r * 255)), int(round(g * 255)), int(round(b * 255)))
-
-
-def _style_swatch(btn: QPushButton, color: QColor) -> None:
-    btn.setStyleSheet(
-        f"background-color: {color.name()}; border: 1px solid #4a5160; border-radius: 3px;"
-    )
+from .studio_controls import StudioColorSwatch
 
 
 class VmfAtmospherePanel(QWidget):
@@ -105,50 +89,30 @@ class VmfAtmospherePanel(QWidget):
         grid.addWidget(inspector_field_label(self, "Sun Yaw", min_width=0), 1, 2)
         grid.addWidget(self.sun_yaw_spin, 1, 3)
 
-        # Row 2: Sun _light + swatch
-        self.sun_light_edit = QLineEdit(self)
-        self.sun_light_edit.setPlaceholderText("255 222 170 450")
-        self.sun_light_swatch = QPushButton("", self)
-        self.sun_light_swatch.setFixedSize(24, 22)
-        self.sun_light_swatch.setToolTip("Pick direct sun RGB color (preserves brightness)")
-        self.sun_light_swatch.clicked.connect(lambda: self._pick_color(self.sun_light_edit, self.sun_light_swatch, keep_fourth=True))
-        sun_row = QHBoxLayout()
-        sun_row.setContentsMargins(0, 0, 0, 0)
-        sun_row.setSpacing(4)
-        sun_row.addWidget(self.sun_light_edit, 1)
-        sun_row.addWidget(self.sun_light_swatch)
+        # Row 2: Sun _light StudioColorSwatch
+        self.sun_light_color = StudioColorSwatch(include_intensity=True, show_text=True, parent=self)
+        self.sun_light_color.text_edit.setPlaceholderText("255 222 170 450")
+        self.sun_light_edit = self.sun_light_color.text_edit
+        self.sun_light_swatch = self.sun_light_color.swatch_button
         grid.addWidget(inspector_field_label(self, "Sun _light", min_width=0), 2, 0)
-        grid.addLayout(sun_row, 2, 1, 1, 3)
+        grid.addWidget(self.sun_light_color, 2, 1, 1, 3)
 
-        # Row 3: Ambient _ambient + swatch
-        self.ambient_edit = QLineEdit(self)
-        self.ambient_edit.setPlaceholderText("142 174 210 220")
-        self.ambient_swatch = QPushButton("", self)
-        self.ambient_swatch.setFixedSize(24, 22)
-        self.ambient_swatch.setToolTip("Pick sky ambient RGB color (preserves brightness)")
-        self.ambient_swatch.clicked.connect(lambda: self._pick_color(self.ambient_edit, self.ambient_swatch, keep_fourth=True))
-        amb_row = QHBoxLayout()
-        amb_row.setContentsMargins(0, 0, 0, 0)
-        amb_row.setSpacing(4)
-        amb_row.addWidget(self.ambient_edit, 1)
-        amb_row.addWidget(self.ambient_swatch)
+        # Row 3: Ambient _ambient StudioColorSwatch
+        self.ambient_color = StudioColorSwatch(include_intensity=True, show_text=True, parent=self)
+        self.ambient_color.text_edit.setPlaceholderText("142 174 210 220")
+        self.ambient_edit = self.ambient_color.text_edit
+        self.ambient_swatch = self.ambient_color.swatch_button
         grid.addWidget(inspector_field_label(self, "Ambient", min_width=0), 3, 0)
-        grid.addLayout(amb_row, 3, 1, 1, 3)
+        grid.addWidget(self.ambient_color, 3, 1, 1, 3)
 
-        # Row 4: env_sun toggle + color
+        # Row 4: env_sun toggle + StudioColorSwatch
         self.env_sun_cb = QCheckBox("env_sun", self)
-        self.env_sun_color_edit = QLineEdit(self)
-        self.env_sun_color_edit.setPlaceholderText("244 214 166")
-        self.env_sun_swatch = QPushButton("", self)
-        self.env_sun_swatch.setFixedSize(24, 22)
-        self.env_sun_swatch.clicked.connect(lambda: self._pick_color(self.env_sun_color_edit, self.env_sun_swatch, keep_fourth=False))
-        es_row = QHBoxLayout()
-        es_row.setContentsMargins(0, 0, 0, 0)
-        es_row.setSpacing(4)
-        es_row.addWidget(self.env_sun_color_edit, 1)
-        es_row.addWidget(self.env_sun_swatch)
+        self.env_sun_color_widget = StudioColorSwatch(include_intensity=False, show_text=True, parent=self)
+        self.env_sun_color_widget.text_edit.setPlaceholderText("244 214 166")
+        self.env_sun_color_edit = self.env_sun_color_widget.text_edit
+        self.env_sun_swatch = self.env_sun_color_widget.swatch_button
         grid.addWidget(self.env_sun_cb, 4, 0)
-        grid.addLayout(es_row, 4, 1, 1, 3)
+        grid.addWidget(self.env_sun_color_widget, 4, 1, 1, 3)
 
         # Row 5: Fog enable + Master + fogcolor
         fog_flags_row = QHBoxLayout()
@@ -165,19 +129,13 @@ class VmfAtmospherePanel(QWidget):
         fog_flags_row.addStretch(1)
         grid.addLayout(fog_flags_row, 5, 0, 1, 4)
 
-        # Row 6: Fog color + swatch
-        self.fog_color_edit = QLineEdit(self)
-        self.fog_color_edit.setPlaceholderText("174 202 230")
-        self.fog_swatch = QPushButton("", self)
-        self.fog_swatch.setFixedSize(24, 22)
-        self.fog_swatch.clicked.connect(lambda: self._pick_color(self.fog_color_edit, self.fog_swatch, keep_fourth=False))
-        fc_row = QHBoxLayout()
-        fc_row.setContentsMargins(0, 0, 0, 0)
-        fc_row.setSpacing(4)
-        fc_row.addWidget(self.fog_color_edit, 1)
-        fc_row.addWidget(self.fog_swatch)
+        # Row 6: Fog color StudioColorSwatch
+        self.fog_color_widget = StudioColorSwatch(include_intensity=False, show_text=True, parent=self)
+        self.fog_color_widget.text_edit.setPlaceholderText("174 202 230")
+        self.fog_color_edit = self.fog_color_widget.text_edit
+        self.fog_swatch = self.fog_color_widget.swatch_button
         grid.addWidget(inspector_field_label(self, "Fog RGB", min_width=0), 6, 0)
-        grid.addLayout(fc_row, 6, 1, 1, 3)
+        grid.addWidget(self.fog_color_widget, 6, 1, 1, 3)
 
         # Row 7: Fog Start / End
         self.fog_start_spin = QDoubleSpinBox(self)
@@ -292,18 +250,15 @@ class VmfAtmospherePanel(QWidget):
             spin.editingFinished.connect(self._on_spin_editing_finished)
         for cb in (self.env_sun_cb, self.fog_enable_cb, self.fog_master_cb, self.sky_cam_sync_cb):
             cb.toggled.connect(lambda _checked: self._emit_change(record_history=True))
-        for edit, swatch, fallback in (
-            (self.sun_light_edit, self.sun_light_swatch, (255, 222, 170)),
-            (self.ambient_edit, self.ambient_swatch, (142, 174, 210)),
-            (self.env_sun_color_edit, self.env_sun_swatch, (244, 214, 166)),
-            (self.fog_color_edit, self.fog_swatch, (174, 202, 230)),
+        for sw in (
+            self.sun_light_color,
+            self.ambient_color,
+            self.env_sun_color_widget,
+            self.fog_color_widget,
         ):
-            edit.textEdited.connect(
-                lambda text, e=edit, sw=swatch, fb=fallback: self._on_color_text_edited(text, sw, fb)
-            )
-            edit.editingFinished.connect(
-                lambda e=edit, sw=swatch, fb=fallback: self._on_color_editing_finished(e, sw, fb)
-            )
+            sw.colorPreviewed.connect(self._on_color_previewed)
+            sw.colorCommitted.connect(self._on_color_committed)
+            sw.text_edit.textEdited.connect(self._on_color_text_edited)
 
     def _on_spin_live_changed(self, _value: object) -> None:
         if self._updating or self._resolved is None:
@@ -317,43 +272,24 @@ class VmfAtmospherePanel(QWidget):
         self._live_dirty = False
         self._emit_change(record_history=True)
 
-    def _on_color_text_edited(
-        self, text: str, swatch: QPushButton, fallback: tuple[int, int, int]
-    ) -> None:
+    def _on_color_previewed(self, _text: str) -> None:
+        if self._updating or self._resolved is None:
+            return
+        self._live_dirty = True
+        self._emit_change(record_history=False)
+
+    def _on_color_committed(self, _text: str) -> None:
+        if self._updating or self._resolved is None:
+            return
+        self._live_dirty = False
+        self._emit_change(record_history=True)
+
+    def _on_color_text_edited(self, text: str) -> None:
         if self._updating or self._resolved is None:
             return
         if parse_source_color_quad(text) is not None:
-            _style_swatch(swatch, _color_from_source(text, fallback))
             self._live_dirty = True
             self._emit_change(record_history=False)
-
-    def _on_color_editing_finished(
-        self, edit: QLineEdit, swatch: QPushButton, fallback: tuple[int, int, int]
-    ) -> None:
-        if self._updating or self._resolved is None:
-            return
-        _style_swatch(swatch, _color_from_source(edit.text(), fallback))
-        if self._live_dirty:
-            self._live_dirty = False
-            self._emit_change(record_history=True)
-        else:
-            self._emit_change(record_history=True)
-
-    def _pick_color(self, edit: QLineEdit, swatch: QPushButton, *, keep_fourth: bool) -> None:
-        initial = _color_from_source(edit.text(), (220, 220, 220))
-        chosen = QColorDialog.getColor(initial, self, "Choose Source Color")
-        if not chosen.isValid():
-            return
-        rgb_str = f"{chosen.red()} {chosen.green()} {chosen.blue()}"
-        if keep_fourth:
-            parts = edit.text().strip().split()
-            br = parts[3] if len(parts) >= 4 else "450"
-            edit.setText(f"{rgb_str} {br}")
-        else:
-            edit.setText(rgb_str)
-        _style_swatch(swatch, chosen)
-        self._live_dirty = False
-        self._emit_change(record_history=True)
 
     def set_atmosphere(self, resolved: ResolvedVmfAtmosphere | None) -> None:
         self._resolved = resolved
@@ -363,18 +299,14 @@ class VmfAtmospherePanel(QWidget):
             self.skyname_combo,
             self.sun_pitch_spin,
             self.sun_yaw_spin,
-            self.sun_light_edit,
-            self.sun_light_swatch,
-            self.ambient_edit,
-            self.ambient_swatch,
+            self.sun_light_color,
+            self.ambient_color,
             self.env_sun_cb,
-            self.env_sun_color_edit,
-            self.env_sun_swatch,
+            self.env_sun_color_widget,
             self.fog_enable_cb,
             self.fog_master_cb,
             self.sky_cam_sync_cb,
-            self.fog_color_edit,
-            self.fog_swatch,
+            self.fog_color_widget,
             self.fog_start_spin,
             self.fog_end_spin,
             self.fog_density_spin,
@@ -401,18 +333,14 @@ class VmfAtmospherePanel(QWidget):
                 self.skyname_combo.setEditText(resolved.skyname)
             self.sun_pitch_spin.setValue(float(resolved.sun_pitch))
             self.sun_yaw_spin.setValue(float(resolved.sun_yaw) % 360.0)
-            self.sun_light_edit.setText(resolved.sun_light)
-            _style_swatch(self.sun_light_swatch, _color_from_source(resolved.sun_light, (255, 222, 170)))
-            self.ambient_edit.setText(resolved.ambient_light)
-            _style_swatch(self.ambient_swatch, _color_from_source(resolved.ambient_light, (142, 174, 210)))
+            self.sun_light_color.set_color_string(resolved.sun_light)
+            self.ambient_color.set_color_string(resolved.ambient_light)
             self.env_sun_cb.setChecked(bool(resolved.env_sun_enabled))
-            self.env_sun_color_edit.setText(resolved.env_sun_color)
-            _style_swatch(self.env_sun_swatch, _color_from_source(resolved.env_sun_color, (244, 214, 166)))
+            self.env_sun_color_widget.set_color_string(resolved.env_sun_color)
             self.fog_enable_cb.setChecked(bool(resolved.fog_enabled))
             self.fog_master_cb.setChecked(bool(resolved.fog_master))
             self.sky_cam_sync_cb.setChecked(bool(resolved.sync_sky_camera_fog))
-            self.fog_color_edit.setText(resolved.fog_color)
-            _style_swatch(self.fog_swatch, _color_from_source(resolved.fog_color, (174, 202, 230)))
+            self.fog_color_widget.set_color_string(resolved.fog_color)
             self.fog_start_spin.setValue(float(resolved.fog_start_hu))
             self.fog_end_spin.setValue(float(resolved.fog_end_hu))
             self.fog_density_spin.setValue(float(resolved.fog_max_density))

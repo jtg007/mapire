@@ -352,7 +352,7 @@ class SimpleTerrainPanel(QFrame):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setSpacing(8)
 
         # ---- Section 1: Landscape Preset & Quick Actions ----
         self.look_combo = QComboBox(self)
@@ -528,7 +528,12 @@ class SimpleTerrainPanel(QFrame):
         root.addWidget(sec_shape)
         self.shape_section = sec_shape
 
-        self.shape_details_drawer = CollapsibleAdvancedSection("Pads, Variation & Border", self)
+        self.shape_details_drawer = CollapsibleAdvancedSection(
+            "Pads, Variation & Border",
+            self,
+            subtitle="Flat pad radii, default route bumps & map border",
+            badge="Fine-tune",
+        )
         shape_det_form = QFormLayout()
         shape_det_form.setContentsMargins(0, 0, 0, 0)
         shape_det_form.setHorizontalSpacing(10)
@@ -562,7 +567,12 @@ class SimpleTerrainPanel(QFrame):
         root.addWidget(sec_props)
         self.vegetation_section = sec_props
 
-        self.vegetation_details_drawer = CollapsibleAdvancedSection("Prop Mix & 3D Models", self)
+        self.vegetation_details_drawer = CollapsibleAdvancedSection(
+            "Prop Mix & 3D Models",
+            self,
+            subtitle="Per-category density sliders & 3D model picker",
+            badge="Models",
+        )
         veg_det_form = QFormLayout()
         veg_det_form.setContentsMargins(0, 0, 0, 0)
         veg_det_form.setHorizontalSpacing(10)
@@ -627,7 +637,12 @@ class SimpleTerrainPanel(QFrame):
         )
         self._show_high_value_chance(0)
 
-        self.layout_section_drawer = CollapsibleAdvancedSection("Layout Rules & Match Start", self)
+        self.layout_section_drawer = CollapsibleAdvancedSection(
+            "Layout Rules & Match Start",
+            self,
+            subtitle="Spawns, lane counts, resources & starting tickets",
+            badge="Match",
+        )
         gen_form = QFormLayout()
         gen_form.setContentsMargins(0, 0, 0, 0)
         gen_form.setHorizontalSpacing(10)
@@ -663,6 +678,8 @@ class SimpleTerrainPanel(QFrame):
         self.layout_advanced_drawer = CollapsibleAdvancedSection(
             "Advanced Layout Options",
             self.layout_section_drawer.body_widget,
+            subtitle="High-value +50% nodes & resource Barracks pads",
+            badge="Advanced",
         )
         adv_gen_form = QFormLayout()
         adv_gen_form.setContentsMargins(0, 0, 0, 0)
@@ -1315,7 +1332,7 @@ class MapCheckPanel(QFrame):
         self._root.setSpacing(0)
         self._sections_layout = QVBoxLayout()
         self._sections_layout.setContentsMargins(0, 0, 0, 0)
-        self._sections_layout.setSpacing(0)
+        self._sections_layout.setSpacing(8)
         self._root.addLayout(self._sections_layout)
         self._root.addStretch(1)
         self._section_widgets: list[QWidget] = []

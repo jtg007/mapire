@@ -43,9 +43,9 @@
 <br />
 
 <p align="center">
-  <img src="docs/screenshots/mapire-studio-3d.jpg" alt="Mapire Studio 3D OpenGL viewport showing a Coast landscape with BE starter base buildings, 3D strategic routes and resource pads, turquoise bay, StudioMDL trees, 3D skybox mountains, floating RADAR minimap, and 4-tab Studio inspector" width="100%" />
+  <img src="docs/screenshots/mapire-studio-3d.jpg" alt="Mapire Studio 3D OpenGL viewport editing an Empires VMF map non-destructively with a selected prop_static, live RGB 3D transform gizmo, floating RADAR minimap, 1-Click Empires-Repair banner, and the Precision Studio 4-tab inspector" width="100%" />
   <br />
-  <sub><strong>Mapire Studio</strong> — Coast archetype (22k × 16k units) in the hardware-accelerated 3D OpenGL viewport with live 3D strategic routes, BE starter base buildings (CV, Barracks, Refinery), resource pads, StudioMDL props, reflective ocean, floating RADAR minimap, and the 4-tab Studio inspector.</sub>
+  <sub><strong>Mapire Studio</strong> — Non-destructive VMF overlay editing in the hardware-accelerated 3D OpenGL viewport with a selected <code>prop_static</code>, live RGB 3D transform gizmo, floating RADAR minimap, 1-Click Empires-Repair diagnostics, and the Precision Studio 4-tab inspector (drag-to-scrub transforms, smart context cards &amp; inline FGD properties).</sub>
 </p>
 
 <br />

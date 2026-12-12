@@ -706,7 +706,7 @@ def test_empires_match_setup_has_no_unlaid_out_floating_combos(tmp_path: Path) -
 
 
 def test_kv_table_state_column_never_overlaps_override_button_and_added_text(tmp_path: Path) -> None:
-    """Switching between Added and Overridden entities must never leave stale item text behind Ovr buttons."""
+    """Switching between Added and Overridden entities cleanly refreshes inline FGD property rows & reset buttons."""
 
     from ui.vmf_inspector_panel import VmfInspectorPanel
 
@@ -720,32 +720,30 @@ def test_kv_table_state_column_never_overlaps_override_button_and_added_text(tmp
     panel = VmfInspectorPanel()
     try:
         panel.set_scene(backend, None)
-        table = panel.kv_editor.kv_table
+        plist = panel.kv_editor.property_list
 
-        def _assert_clean_state_column() -> None:
-            for r in range(table.rowCount()):
-                w = table.cellWidget(r, 2)
-                it = table.item(r, 2)
-                txt = it.text() if it is not None else ""
-                if w is not None:
-                    assert txt == "", f"Row {r} has both cellWidget and non-empty item text {txt!r}"
-                    assert w.objectName() == "kvResetCellButton"
+        def _assert_clean_inline_rows() -> None:
+            for rw in plist.row_widgets.values():
+                if rw.kv_row.is_overridden or rw.kv_row.is_added:
+                    assert rw.reset_button is not None
+                    assert rw.reset_button.objectName() == "kvResetCellButton"
                 else:
-                    assert txt != "", f"Row {r} has neither cellWidget nor state text"
+                    assert rw.reset_button is None
 
-        # Transition 1: Added -> Overridden Base (reproduces the stale 'Added' behind 'Ovr ↺' bug)
+        # Transition 1: Added -> Overridden Base
         panel.set_selected_objects(added_prop, (added_prop,))
-        _assert_clean_state_column()
-        assert all(table.cellWidget(r, 2) is None for r in range(table.rowCount()))
+        _assert_clean_inline_rows()
+        assert plist.row_widgets
 
         panel.set_selected_objects(base_overridden, (base_overridden,))
-        _assert_clean_state_column()
-        assert any(table.cellWidget(r, 2) is not None for r in range(table.rowCount()))
+        _assert_clean_inline_rows()
+        assert plist.row_widgets["disableselfshadowing"].reset_button is not None
+        assert plist.row_widgets["ignorenormals"].reset_button is not None
 
-        # Transition 2: Overridden Base -> Added (must remove previous cellWidgets cleanly)
+        # Transition 2: Overridden Base -> Added (no stale widgets from previous entity)
         panel.set_selected_objects(added_prop, (added_prop,))
-        _assert_clean_state_column()
-        assert all(table.cellWidget(r, 2) is None for r in range(table.rowCount()))
+        _assert_clean_inline_rows()
+        assert "disableselfshadowing" not in plist.row_widgets
     finally:
         panel.close()
         app.processEvents()
