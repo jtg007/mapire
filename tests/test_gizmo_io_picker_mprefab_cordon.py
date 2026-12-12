@@ -1058,3 +1058,95 @@ def test_procedural_prop_and_mprefab_placement_immediately_activates_sleek_3d_gi
     finally:
         vp.close()
         app.processEvents()
+
+
+def test_vmf_mode_restores_blender_prefabs_under_props_and_quick_place(tmp_path: Path) -> None:
+    """In VMF mode, Blender Prefabs (.mprefab) must be accessible from Props tool bar & Quick Place drawer."""
+    from ui.map_overlay import VIEW_3D
+    from ui.tools import EditorTool
+
+    app = _app()
+    vmf_path = _write_etappe5_vmf(tmp_path, "emp_vmf_props_mprefab", with_displacements=False)
+    mp_def = _sample_mprefab_def("be_wall_01")
+    state = ProjectState(
+        map_name="vmf_props_mprefab_test",
+        map_width_hu=8192.0,
+        map_height_hu=8192.0,
+        mprefab_definitions=(mp_def,),
+    )
+    win = MainWindow(ProjectController(state), settings=None)
+    try:
+        scene_tab = win.vmf_inspector_panel.scene_tab
+        win.open_vmf_scene(vmf_path, use_disk_cache=False)
+        win.wait_for_pending_io()
+        app.processEvents()
+
+        # Spy on _open_blender_prefabs_dialog without blocking on modal exec()
+        opened_calls: list[str] = []
+        win._open_blender_prefabs_dialog = lambda: opened_calls.append("opened")  # type: ignore[method-assign]
+
+        # 1) Right sidebar Quick Place & Terrain Sculpt exposes enabled Blender Prefabs button
+        assert scene_tab.blender_prefabs_btn.isEnabled() is True
+        assert scene_tab.blender_prefabs_btn.text() == "Blender Prefabs…"
+        scene_tab.blender_prefabs_btn.click()
+        app.processEvents()
+        assert len(opened_calls) == 1
+
+        # 2) Selecting Props (O) in 2D VMF mode exposes Blender Prefabs… in VmfToolOptionsStrip
+        win.map_editor.set_tool(EditorTool.PROP)
+        app.processEvents()
+        strip_2d = win.map_editor.tool_options_bar.vmf_options_strip
+        assert not strip_2d.isHidden()
+        assert not strip_2d.props_container.isHidden()
+        assert not strip_2d.blender_prefabs_button.isHidden()
+        assert strip_2d.blender_prefabs_button.text() == "Blender Prefabs…"
+        strip_2d.blender_prefabs_button.click()
+        app.processEvents()
+        assert len(opened_calls) == 2
+
+        # Mode visibility parity: hidden in spray/foliage, visible again in single
+        strip_2d.set_prop_mode("spray")
+        assert strip_2d.blender_prefabs_button.isHidden()
+        strip_2d.set_prop_mode("foliage")
+        assert strip_2d.blender_prefabs_button.isHidden()
+        strip_2d.set_prop_mode("single")
+        assert not strip_2d.blender_prefabs_button.isHidden()
+
+        # 3) Switching to 3D VMF mode exposes Blender Prefabs… on 3D Props strip too
+        win.map_editor.set_view_mode(VIEW_3D, user=True)
+        app.processEvents()
+        vp = win._viewport_3d
+        assert vp is not None
+        strip_3d = vp.tool_options_bar.vmf_options_strip
+        assert not strip_3d.isHidden()
+        assert not strip_3d.props_container.isHidden()
+        assert not strip_3d.blender_prefabs_button.isHidden()
+        strip_3d.blender_prefabs_button.click()
+        app.processEvents()
+        assert len(opened_calls) == 3
+
+        # 4) Active .mprefab placement cleanly hides VmfToolOptionsStrip (no duplicate bottom strips!)
+        win._start_mprefab_placement("be_wall_01")
+        app.processEvents()
+        assert not vp.tool_options_bar.mprefab_placement_chip.isHidden()
+        assert strip_3d.isHidden()
+        assert not win.map_editor.tool_options_bar.mprefab_placement_chip.isHidden()
+        assert strip_2d.isHidden()
+
+        # 5) Cancelling .mprefab placement cleanly restores Props VmfToolOptionsStrip with Blender Prefabs…
+        vp.cancel_mprefab_placement()
+        win.map_editor.cancel_mprefab_placement()
+        app.processEvents()
+        assert vp.tool_options_bar.mprefab_placement_chip.isHidden()
+        assert not strip_3d.isHidden()
+        assert not strip_3d.blender_prefabs_button.isHidden()
+        assert not strip_2d.isHidden()
+        assert not strip_2d.blender_prefabs_button.isHidden()
+
+        # 6) Closing VMF disables Quick Place Blender Prefabs button alongside the other VMF buttons
+        scene_tab.set_scene(None)
+        assert scene_tab.blender_prefabs_btn.isEnabled() is False
+    finally:
+        win._confirm_discard_if_dirty = lambda: True
+        win.close()
+        app.processEvents()

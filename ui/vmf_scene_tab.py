@@ -80,6 +80,7 @@ class VmfSceneTabWidget(QWidget):
     place_catalog_mode_requested = Signal()
     browse_3d_models_requested = Signal()
     structures_instances_requested = Signal()
+    blender_prefabs_requested = Signal()
     draw_zone_requested = Signal()
     create_center_zone_requested = Signal()
     zone_upserted = Signal(object, bool)
@@ -309,9 +310,10 @@ class VmfSceneTabWidget(QWidget):
         self.catalog_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.catalog_combo.setMinimumContentsLength(8)
         add_layout.addWidget(self.catalog_combo)
-        place_row = QHBoxLayout()
-        place_row.setContentsMargins(0, 0, 0, 0)
-        place_row.setSpacing(6)
+        place_grid = QGridLayout()
+        place_grid.setContentsMargins(0, 0, 0, 0)
+        place_grid.setHorizontalSpacing(6)
+        place_grid.setVerticalSpacing(6)
         self.place_mode_btn = QPushButton("Place Tool", add_box)
         self.place_mode_btn.clicked.connect(self.place_catalog_mode_requested.emit)
         self.browse_3d_models_btn = QPushButton("3D Models…", add_box)
@@ -322,10 +324,18 @@ class VmfSceneTabWidget(QWidget):
         self.structures_btn = QPushButton("Structures…", add_box)
         self.structures_btn.setToolTip("Place & edit VMF Structures (func_detail · U) and func_instance references.")
         self.structures_btn.clicked.connect(self.structures_instances_requested.emit)
-        place_row.addWidget(self.place_mode_btn, 1)
-        place_row.addWidget(self.browse_3d_models_btn, 1)
-        place_row.addWidget(self.structures_btn, 1)
-        add_layout.addLayout(place_row)
+        self.blender_prefabs_btn = QPushButton("Blender Prefabs…", add_box)
+        self.blender_prefabs_btn.setToolTip(
+            "Open Blender Prefabs (.mprefab) library to import, hot-reload, and place custom assets."
+        )
+        self.blender_prefabs_btn.clicked.connect(self.blender_prefabs_requested.emit)
+        place_grid.addWidget(self.place_mode_btn, 0, 0)
+        place_grid.addWidget(self.browse_3d_models_btn, 0, 1)
+        place_grid.addWidget(self.structures_btn, 1, 0)
+        place_grid.addWidget(self.blender_prefabs_btn, 1, 1)
+        place_grid.setColumnStretch(0, 1)
+        place_grid.setColumnStretch(1, 1)
+        add_layout.addLayout(place_grid)
 
         sculpt_row = QHBoxLayout()
         sculpt_row.setContentsMargins(0, 0, 0, 0)
@@ -828,6 +838,7 @@ class VmfSceneTabWidget(QWidget):
             self.place_mode_btn,
             self.browse_3d_models_btn,
             self.structures_btn,
+            self.blender_prefabs_btn,
             self.draw_zone_btn,
             self.add_center_zone_btn,
             self.open_zone_route_btn,

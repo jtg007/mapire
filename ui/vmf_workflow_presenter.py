@@ -221,6 +221,7 @@ class VmfWorkflowPresenter(QObject):
         p.visgroups_widget.visgroup_filter_changed.connect(self.on_visgroup_filter_changed)
         p.visgroups_widget.visgroups_reset_requested.connect(self.on_visgroups_reset)
         p.structures_instances_requested.connect(lambda: self.open_structures_dialog(0))
+        p.blender_prefabs_requested.connect(self._open_mprefab_library)
         p.sanitizer_requested.connect(self.open_sanitizer_dialog)
         p.rebase_requested.connect(self.open_rebase_dialog)
         p.bsp_rescue_requested.connect(self.on_apply_bsp_rescue)

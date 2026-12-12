@@ -2393,7 +2393,7 @@ class _GLCanvas3D(QWidget):
         mods = event.modifiers()
         if event.button() == Qt.MouseButton.RightButton:
             self._drag_mode = "look"
-            self._right_click_tracker.begin(event.position().x(), event.position().y())
+            self._right_click_tracker.begin(event.position().x(), event.position().y(), suppressed=bool(self._keys_down - {"boost"}))
             return
         if event.button() == Qt.MouseButton.MiddleButton:
             self._drag_mode = "pan"
@@ -2662,14 +2662,14 @@ class _GLCanvas3D(QWidget):
             return
         action = resolve_fly_action_for_key_event(event)
         if action is not None:
+            if self._drag_mode == "look" and action != "boost":
+                self._right_click_tracker.suppress()
             self._keys_down.add(action)
             if (self._keys_down - {"boost"}) and not self._fly_timer.isActive():
                 self._last_fly_time = time.monotonic()
-                interval_ms = max(4, int(round(1000.0 / self._monitor_refresh_hz())))
-                self._fly_timer.setInterval(interval_ms)
+                self._fly_timer.setInterval(max(4, int(round(1000.0 / self._monitor_refresh_hz()))))
                 self._fly_timer.start()
-            event.accept()
-            return
+            event.accept(); return
         if key == Qt.Key.Key_G:
             self.snap_to_ground()
             return

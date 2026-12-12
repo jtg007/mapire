@@ -247,3 +247,149 @@ def test_canvas_fly_step_uses_damped_speed_at_max_zoom(qapp) -> None:
         assert moved_hu < 200.0
     finally:
         canvas.deleteLater()
+
+
+def test_mainwindow_3d_right_click_look_allows_wasd_qe_and_suppresses_context_menu(qapp) -> None:
+    """Right-click look in 3D must allow WASD/QE/Arrow/Shift flight while still blocking edit shortcuts."""
+    from PySide6.QtWidgets import QApplication
+    from PySide6.QtTest import QTest
+
+    from core.project_state import ProjectState
+    from ui.main_window import MainWindow
+    from ui.project_controller import ProjectController
+    from ui.tools import EditorTool
+
+    win = MainWindow(ProjectController(ProjectState(map_name="rmb_wasd_test", map_width_hu=8192.0, map_height_hu=8192.0)))
+    try:
+        win.show()
+        qapp.processEvents()
+        vp = win._ensure_viewport_3d()
+        win.map_stack.setCurrentWidget(vp)
+        qapp.processEvents()
+        vp.canvas.setFocus()
+        qapp.processEvents()
+
+        rc_menus: list[tuple[object, object]] = []
+        win._studio_tabs.context_menu_controller.show_viewport_menu = (  # type: ignore[method-assign]
+            lambda gpos, wxyz, **_kw: rc_menus.append((gpos, wxyz))
+        )
+        center = vp.canvas.rect().center()
+
+        # 1) Hold right-click look and test W/A/S/D/Q/E + Arrow + Shift+W
+        QTest.mousePress(vp.canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, center)
+        qapp.processEvents()
+        assert vp.canvas._drag_mode == "look"
+        assert win.has_active_drag_gesture() is True
+        assert win._studio_tabs.has_active_edit_drag_gesture() is False
+
+        for key, expected in (
+            (Qt.Key.Key_W, "forward"),
+            (Qt.Key.Key_A, "left"),
+            (Qt.Key.Key_S, "back"),
+            (Qt.Key.Key_D, "right"),
+            (Qt.Key.Key_Q, "down"),
+            (Qt.Key.Key_E, "up"),
+            (Qt.Key.Key_Up, "forward"),
+            (Qt.Key.Key_Down, "back"),
+        ):
+            start_target = vp.canvas.camera.target.copy()
+            QTest.keyPress(vp.canvas, key)
+            qapp.processEvents()
+            assert expected in vp.canvas._keys_down
+            assert vp.canvas._fly_timer.isActive()
+            assert win.map_editor.current_tool is EditorTool.SELECT
+            vp.canvas._last_fly_time = 0.0
+            vp.canvas._fly_step()
+            assert float(np.linalg.norm(vp.canvas.camera.target - start_target)) > 0.0
+            QTest.keyRelease(vp.canvas, key)
+            qapp.processEvents()
+            assert expected not in vp.canvas._keys_down
+
+        # Boosted flight: Shift + W while right-click looking
+        QTest.keyPress(vp.canvas, Qt.Key.Key_Shift)
+        QTest.keyPress(vp.canvas, Qt.Key.Key_W, Qt.KeyboardModifier.ShiftModifier)
+        qapp.processEvents()
+        assert {"boost", "forward"}.issubset(vp.canvas._keys_down)
+        QTest.keyRelease(vp.canvas, Qt.Key.Key_W, Qt.KeyboardModifier.ShiftModifier)
+        QTest.keyRelease(vp.canvas, Qt.Key.Key_Shift)
+        qapp.processEvents()
+
+        # AZERTY hardware scancode (physical W -> Key_Z) also flies forward during right-click look
+        forward_scancode = 0x11 if sys.platform.startswith("win") else 25
+        azerty_press = _key_event(QEvent.Type.KeyPress, Qt.Key.Key_Z, scancode=forward_scancode)
+        QApplication.sendEvent(vp.canvas, azerty_press)
+        assert "forward" in vp.canvas._keys_down
+        azerty_release = _key_event(QEvent.Type.KeyRelease, Qt.Key.Key_Z, scancode=forward_scancode)
+        QApplication.sendEvent(vp.canvas, azerty_release)
+        assert "forward" not in vp.canvas._keys_down
+
+        # Competing non-fly shortcuts stay blocked while right-click looking
+        tool_before = win.map_editor.current_tool
+        QTest.keyClick(vp.canvas, Qt.Key.Key_B)
+        QTest.keyClick(vp.canvas, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        QTest.keyClick(vp.canvas, Qt.Key.Key_1, Qt.KeyboardModifier.AltModifier)
+        qapp.processEvents()
+        assert win.map_editor.current_tool is tool_before
+
+        # Releasing right-click at press origin MUST NOT open context menu because WASD was used
+        QTest.mouseRelease(vp.canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, center)
+        qapp.processEvents()
+        assert vp.canvas._drag_mode is None
+        assert rc_menus == []
+
+        # 2) Releasing right-click BEFORE releasing W keeps flying cleanly
+        QTest.mousePress(vp.canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, center)
+        QTest.keyPress(vp.canvas, Qt.Key.Key_W)
+        qapp.processEvents()
+        assert "forward" in vp.canvas._keys_down
+        QTest.mouseRelease(vp.canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, center)
+        qapp.processEvents()
+        assert vp.canvas._drag_mode is None
+        assert "forward" in vp.canvas._keys_down
+        assert rc_menus == []
+        QTest.keyRelease(vp.canvas, Qt.Key.Key_W)
+        qapp.processEvents()
+        assert not vp.canvas._keys_down
+
+        # 3) Starting right-click while ALREADY holding W suppresses context menu on release
+        QTest.keyPress(vp.canvas, Qt.Key.Key_W)
+        QTest.mousePress(vp.canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, center)
+        QTest.mouseRelease(vp.canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, center)
+        qapp.processEvents()
+        assert "forward" in vp.canvas._keys_down
+        assert rc_menus == []
+        QTest.keyRelease(vp.canvas, Qt.Key.Key_W)
+        qapp.processEvents()
+
+        # 4) Clean short right-click (< 4 px) WITHOUT WASD still emits context_menu_requested
+        QTest.mousePress(vp.canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, center)
+        QTest.mouseRelease(vp.canvas, Qt.MouseButton.RightButton, Qt.KeyboardModifier.NoModifier, center)
+        qapp.processEvents()
+        assert len(rc_menus) == 1
+
+        # 5) Active edit drag (e.g. sculpt) STILL blocks W
+        vp.canvas._drag_mode = "look"
+        vp._sculpt_points = [object()]  # simulates active edit stroke
+        assert win._studio_tabs.has_active_edit_drag_gesture() is True
+        QTest.keyPress(vp.canvas, Qt.Key.Key_W)
+        qapp.processEvents()
+        assert "forward" not in vp.canvas._keys_down
+        vp._sculpt_points = None
+        vp.canvas._drag_mode = None
+
+        # 6) Playtest look-drag passes W and Space through to playtest actions
+        vp.canvas._playtest_active = True
+        vp.canvas._drag_mode = "playtest_look"
+        vp._playtest.clear_keys()
+        QTest.keyPress(vp.canvas, Qt.Key.Key_W)
+        QTest.keyPress(vp.canvas, Qt.Key.Key_Space)
+        qapp.processEvents()
+        assert "forward" in vp._playtest._keys_down
+        assert "jump" in vp._playtest._keys_down
+        QTest.keyRelease(vp.canvas, Qt.Key.Key_W)
+        QTest.keyRelease(vp.canvas, Qt.Key.Key_Space)
+        vp.canvas._playtest_active = False
+        vp.canvas._drag_mode = None
+    finally:
+        win.close()
+        qapp.processEvents()

@@ -28,6 +28,26 @@ _PURE_MODIFIER_KEYS = frozenset(
     }
 )
 
+_COMMAND_MODIFIERS = (
+    Qt.KeyboardModifier.ControlModifier
+    | Qt.KeyboardModifier.AltModifier
+    | Qt.KeyboardModifier.MetaModifier
+)
+
+_PLAYTEST_PASSTHROUGH_KEYS = frozenset(
+    {
+        Qt.Key.Key_Space,
+        Qt.Key.Key_Tab,
+        Qt.Key.Key_C,
+        Qt.Key.Key_F,
+        Qt.Key.Key_R,
+        Qt.Key.Key_BracketLeft,
+        Qt.Key.Key_BracketRight,
+    }
+)
+
+_CAMERA_NAV_DRAG_MODES = frozenset({"look", "orbit", "pan", "playtest_look"})
+
 
 def find_ambiguous_window_shortcuts(window: QWidget) -> list[tuple[str, tuple[str, ...]]]:
     """Inspect all enabled ``QAction`` and ``QShortcut`` bindings on ``window`` for collisions."""
@@ -102,6 +122,44 @@ class ActiveDragShortcutFilter(QObject):
         super().__init__(parent)
         self._ctrl = controller
 
+    def _handle_3d_camera_nav_key(
+        self, obj: QObject, event: QEvent, etype: QEvent.Type
+    ) -> bool | None:
+        """Allow 3D WASD/QE/Arrow fly & playtest keys while right-click looking or orbiting/panning."""
+        w = self._ctrl._win
+        vp = w._viewport_3d
+        if vp is None or w.map_stack.currentWidget() is not vp:
+            return None
+        drag_mode = getattr(vp.canvas, "_drag_mode", None)
+        if drag_mode not in _CAMERA_NAV_DRAG_MODES:
+            return None
+        if self._ctrl.has_active_edit_drag_gesture():
+            return None
+        mods = event.modifiers()  # type: ignore[attr-defined]
+        if mods & _COMMAND_MODIFIERS:
+            return None
+        from .viewport_3d import resolve_fly_action_for_key_event
+
+        is_fly_key = resolve_fly_action_for_key_event(event) is not None
+        is_playtest_key = bool(
+            getattr(vp.canvas, "_playtest_active", False)
+            and (is_fly_key or event.key() in _PLAYTEST_PASSTHROUGH_KEYS)  # type: ignore[attr-defined]
+        )
+        if not (is_fly_key or is_playtest_key):
+            return None
+        if etype == QEvent.Type.ShortcutOverride:
+            # Suppress competing WindowShortcuts (e.g. 'S' Side Route, AZERTY 'Z' Zones) so KeyPress reaches canvas.
+            event.accept()
+            return True
+        if obj is vp.canvas or obj is vp:
+            return False
+        if obj is w and self._ctrl._active_text_focus_widget() is None:
+            vp.canvas.setFocus()
+            vp.canvas.keyPressEvent(event)
+            event.accept()
+            return True
+        return None
+
     def eventFilter(self, obj: QObject, event: QEvent) -> bool:  # noqa: N802
         etype = event.type()
         if etype not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress):
@@ -121,6 +179,9 @@ class ActiveDragShortcutFilter(QObject):
                 event.accept()
                 return True
             return False
+        cam_decision = self._handle_3d_camera_nav_key(obj, event, etype)
+        if cam_decision is not None:
+            return cam_decision
         event.accept()
         return True
 

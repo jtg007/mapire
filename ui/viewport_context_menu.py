@@ -48,10 +48,10 @@ class RightClickGestureTracker:
     def suppressed(self) -> bool:
         return self._suppressed
 
-    def begin(self, x: float, y: float) -> None:
+    def begin(self, x: float, y: float, *, suppressed: bool = False) -> None:
         self._press_xy = (float(x), float(y))
         self._max_dist_px = 0.0
-        self._suppressed = False
+        self._suppressed = bool(suppressed)
 
     def move(self, x: float, y: float) -> float:
         if self._press_xy is None:
