@@ -52,6 +52,8 @@ jobs:
       - name: Run offline release smoke, GUI self-check & architecture boundaries
         env:
           QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
+          PYTHONFAULTHANDLER: "1"
           OMP_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
@@ -60,7 +62,7 @@ jobs:
           python -m tools.release_smoke
           python -m ui --version
           python -m ui --smoke-check
-          python -m pytest tests/test_core_boundaries.py tests/test_offline_invariants.py tests/test_ci_sharding.py -q
+          python -m pytest tests/test_core_boundaries.py tests/test_offline_invariants.py tests/test_ci_sharding.py tests/test_windows_ci_guard.py -ra --tb=short
 
   test:
     name: Test (${{ matrix.os }} · shard ${{ matrix.shard }}/4)
@@ -101,12 +103,14 @@ jobs:
       - name: Run sharded pytest suite (${{ matrix.shard }}/4)
         env:
           QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
+          PYTHONFAULTHANDLER: "1"
           OMP_NUM_THREADS: "1"
           OPENBLAS_NUM_THREADS: "1"
           MKL_NUM_THREADS: "1"
           NUMEXPR_NUM_THREADS: "1"
         run: |
-          python -m tools.ci_test_shards --shard ${{ matrix.shard }} --shards 4 --run -- -q -n 2 --dist=loadscope --timeout=90 --timeout-method=thread -o faulthandler_timeout=60 --durations=10
+          python -m tools.ci_test_shards --shard ${{ matrix.shard }} --shards 4 --run -- -ra --tb=short -n 2 --dist=loadscope --timeout=90 --timeout-method=thread -o faulthandler_timeout=60 --durations=10
 
   build-windows:
     name: Build Windows x64 (Portable + Installer)
