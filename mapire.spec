@@ -18,6 +18,7 @@ on Windows (or via the GitHub Actions windows-latest workflow).
 
 from __future__ import annotations
 
+import importlib.util
 import os
 from pathlib import Path
 import sys
@@ -48,6 +49,39 @@ version_file = version_file_env if (sys.platform == "win32" and version_file_env
 srctools_datas = collect_data_files("srctools")
 srctools_binaries = collect_dynamic_libs("srctools")
 srctools_hiddenimports = collect_submodules("srctools")
+
+# Packaged desktop builds (Windows .exe / Linux AppImage) MUST embed the native
+# Rust acceleration extension (`mapire_native`) with zero silent Python fallback.
+allow_python_only = os.environ.get("MAPIRE_ALLOW_PYTHON_ONLY_BUILD", "0").strip() == "1"
+native_spec = importlib.util.find_spec("mapire_native")
+native_binaries: list[tuple[str, str]] = []
+native_hiddenimports: list[str] = []
+if native_spec is None or not native_spec.origin:
+    if not allow_python_only:
+        raise RuntimeError(
+            "Packaged Mapire builds require the compiled `mapire_native` Rust extension, "
+            "but it is not installed in the build Python environment. "
+            "Install the wheel or run `./terrain.sh --build-native` / `.\\terrain.ps1 -BuildNative` first."
+        )
+else:
+    native_hiddenimports = ["mapire_native", *collect_submodules("mapire_native")]
+    native_binaries = list(collect_dynamic_libs("mapire_native"))
+    native_origin = Path(native_spec.origin).resolve()
+    native_pkg_dir = native_origin.parent
+    # Ensure compiled abi3 extension files (.pyd / .so) are always explicitly bundled.
+    found_ext = False
+    for pattern in ("mapire_native*.pyd", "mapire_native*.so"):
+        for ext_file in sorted(native_pkg_dir.glob(pattern)):
+            if ext_file.is_file():
+                found_ext = True
+                target_dir = "mapire_native" if native_origin.name == "__init__.py" else "."
+                entry = (str(ext_file), target_dir)
+                if entry not in native_binaries:
+                    native_binaries.append(entry)
+    if not found_ext and not allow_python_only:
+        raise RuntimeError(
+            f"`mapire_native` package was found at {native_pkg_dir}, but no compiled .pyd/.so binary was present."
+        )
 
 datas: list[tuple[str, str]] = [
     *srctools_datas,
@@ -82,6 +116,7 @@ if manifest_file_env and Path(manifest_file_env).is_file():
 
 hiddenimports: list[str] = [
     *srctools_hiddenimports,
+    *native_hiddenimports,
     *collect_submodules("core"),
     *collect_submodules("source"),
     *collect_submodules("ui"),
@@ -164,7 +199,7 @@ excludes: list[str] = [
 a = Analysis(
     [str(PROJECT_ROOT / "packaging" / "mapire_entry.py")],
     pathex=[str(PROJECT_ROOT)],
-    binaries=srctools_binaries,
+    binaries=[*srctools_binaries, *native_binaries],
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

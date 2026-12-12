@@ -44,7 +44,7 @@ SOURCE_FORBIDDEN_ROOTS = frozenset(
     }
 )
 
-UI_FORBIDDEN_ROOTS = frozenset({"tools"})
+UI_FORBIDDEN_ROOTS = frozenset({"tools", "mapire_native"})
 
 SOURCE_SERVICE_MODULES: dict[str, str] = {
     "source/compile_job_runner.py": "PreparedCompileJob",
@@ -191,6 +191,7 @@ STUDIO_UI_VIEW_MODULES: tuple[str, ...] = (
 )
 
 STUDIO_CORE_MODULES: tuple[str, ...] = (
+    "core/native_backend.py",
     "core/scene/bvh_composite.py",
     "core/scene/overlay.py",
     "core/scene/overlay_history.py",
@@ -526,7 +527,7 @@ def test_source_has_no_ui_qt_or_tools_imports() -> None:
 
 def test_ui_has_no_tools_imports() -> None:
     violations = _collect_forbidden_imports(REPO_ROOT / "ui", UI_FORBIDDEN_ROOTS)
-    assert not violations, f"ui/ imports forbidden tools modules: {sorted(violations)}"
+    assert not violations, f"ui/ imports forbidden tools or direct mapire_native modules: {sorted(violations)}"
 
 
 def _resolve_all_imports_in_file(source_path: Path) -> set[str]:

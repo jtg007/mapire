@@ -24,10 +24,12 @@ output/
 !docs/screenshots/*.png
 *.raw
 
-# PyInstaller
+# PyInstaller & native Rust build outputs
 *.spec.bak
 dist/
+dist-wheels/
 build/
+native/mapire_native/target/
 
 # OS files
 .DS_Store

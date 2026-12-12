@@ -31,6 +31,11 @@ from core import (  # noqa: E402
     load_project,
     render_minimap,
 )
+from core.native_backend import (  # noqa: E402
+    is_native_env_required,
+    native_backend_diagnostics,
+    require_native_backend,
+)
 from source import (  # noqa: E402
     DEFAULT_EMPIRES_STARTER_PROFILE,
     SourceExportSettings,
@@ -421,12 +426,17 @@ def _smoke_release_packaging_consistency(root: Path) -> str:
     return info.display_name
 
 
-def run_release_smoke(root: Path = PROJECT_ROOT) -> int:
+def run_release_smoke(root: Path = PROJECT_ROOT, *, require_native: bool = False) -> int:
     """Run the complete offline release workflow in a temporary directory."""
 
     report = collect_report()
     _assert(report["healthy"] is True, "selected V2 interpreter is not healthy")
     import core, source, ui  # noqa: F401
+
+    enforce_native = bool(require_native or is_native_env_required())
+    if enforce_native:
+        require_native_backend()
+    native_diag = native_backend_diagnostics()
 
     display_name = _smoke_release_packaging_consistency(root)
     example_paths = _example_paths(root)
@@ -443,6 +453,13 @@ def run_release_smoke(root: Path = PROJECT_ROOT) -> int:
         _smoke_starter_structures_and_rush(root)
         _run_controlled_compile(temporary_root)
 
+    if native_diag["active_backend"] == "native":
+        print(
+            f"Native backend: PASS (mapire_native v{native_diag['version']}, "
+            f"abi v{native_diag['abi_version']})"
+        )
+    else:
+        print(f"Native backend: python fallback (status={native_diag['status']})")
     print(f"Release & packaging consistency: PASS ({display_name})")
     print(f"V2 release smoke: PASS ({len(example_paths)} examples)")
     print("Non-destructive VMF overlay: PASS (load -> sidecar -> deterministic merge -> structural diff)")
@@ -455,10 +472,15 @@ def run_release_smoke(root: Path = PROJECT_ROOT) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the bounded offline V2 release smoke")
     parser.add_argument("--root", type=Path, default=PROJECT_ROOT, help="repository root (default: current checkout)")
+    parser.add_argument(
+        "--require-native",
+        action="store_true",
+        help="fail hard unless the compiled mapire_native Rust extension is loaded and passes self-test",
+    )
     args = parser.parse_args(argv)
     try:
-        return run_release_smoke(args.root)
-    except (OSError, RuntimeError, ValueError) as error:
+        return run_release_smoke(args.root, require_native=bool(args.require_native))
+    except (OSError, RuntimeError, ValueError, ImportError) as error:
         print(f"V2 release smoke: FAIL: {error}", file=sys.stderr)
         return 1
 

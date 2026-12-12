@@ -14,10 +14,105 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-native-wheels:
+    name: Build Native Wheel (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Native Ubuntu 22.04 runner provides glibc 2.35 baseline directly without Docker.
+          - os: ubuntu-22.04
+            target: linux-x86_64
+          - os: windows-latest
+            target: windows-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.12
+        id: py
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/mapire_native
+
+      - name: Build Linux abi3-py311 wheel (glibc 2.35 baseline, native without Docker)
+        if: runner.os == 'Linux'
+        run: |
+          uv tool run maturin build --release \
+            -m native/mapire_native/Cargo.toml \
+            -i "${{ steps.py.outputs.python-path }}" \
+            --compatibility manylinux_2_35 \
+            --out dist-wheels
+          ls -la dist-wheels/
+
+      - name: Verify Linux wheel GLIBC symbol baseline (<= 2.35)
+        if: runner.os == 'Linux'
+        run: |
+          python - <<'PY'
+          import glob, re, subprocess, tempfile, zipfile
+          from pathlib import Path
+
+          whls = glob.glob("dist-wheels/mapire_native-*.whl")
+          assert len(whls) == 1, f"Expected 1 wheel, got {whls}"
+          with tempfile.TemporaryDirectory() as tmp:
+              with zipfile.ZipFile(whls[0]) as zf:
+                  so_members = [m for m in zf.namelist() if m.endswith(".so")]
+                  assert so_members, "No .so binary inside built Linux wheel"
+                  zf.extract(so_members[0], tmp)
+                  so_path = Path(tmp) / so_members[0]
+              out = subprocess.check_output(["readelf", "-V", str(so_path)], text=True, encoding="utf-8")
+          versions = sorted({tuple(int(p) for p in m.groups()) for m in re.finditer(r"GLIBC_(\d+)\.(\d+)", out)})
+          print("GLIBC versions referenced:", [f"{a}.{b}" for a, b in versions])
+          too_new = [f"{a}.{b}" for a, b in versions if (a, b) > (2, 35)]
+          assert not too_new, f"Wheel requires GLIBC newer than 2.35: {too_new}"
+          PY
+
+      - name: Build Windows x64 abi3-py311 wheel (MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          uv tool run maturin build --release `
+            -m native/mapire_native/Cargo.toml `
+            -i "${{ steps.py.outputs.python-path }}" `
+            --out dist-wheels
+          Get-ChildItem dist-wheels
+
+      - name: Smoke-test built native wheel
+        env:
+          PYTHONUTF8: "1"
+          MAPIRE_REQUIRE_NATIVE: "1"
+        run: |
+          uv pip install --system --python "${{ steps.py.outputs.python-path }}" --find-links dist-wheels --no-index --reinstall mapire-native
+          python -c "from core.native_backend import require_native_backend; m = require_native_backend(); print(m.backend_info())"
+
+      - name: Upload native wheel artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: mapire-native-wheel-${{ matrix.target }}
+          path: dist-wheels/mapire_native-*.whl
+          retention-days: 7
+
   smoke:
     name: Smoke & Boundaries (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
+    needs: [build-native-wheels]
     strategy:
       fail-fast: false
       matrix:
@@ -39,17 +134,39 @@ jobs:
           enable-cache: true
           cache-dependency-glob: config/requirements.txt
 
+      - name: Download prebuilt mapire_native wheel
+        uses: actions/download-artifact@v7
+        with:
+          name: mapire-native-wheel-${{ runner.os == 'Windows' && 'windows-x64' || 'linux-x86_64' }}
+          path: dist-wheels
+
       - name: Install Linux Qt offscreen runtime libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3
 
-      - name: Install runtime and test dependencies
+      - name: Install runtime, native wheel, and test dependencies
         run: |
           uv pip install --system --python "${{ steps.py.outputs.python-path }}" -r config/requirements.txt "pytest>=8.0" "pytest-xdist>=3.5" "pytest-timeout>=2.3"
+          uv pip install --system --python "${{ steps.py.outputs.python-path }}" --find-links dist-wheels --no-index --reinstall mapire-native
 
-      - name: Run offline release smoke, GUI self-check & architecture boundaries
+      - name: Run offline release smoke and GUI self-check (native required)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONUTF8: "1"
+          PYTHONFAULTHANDLER: "1"
+          MAPIRE_REQUIRE_NATIVE: "1"
+          OMP_NUM_THREADS: "1"
+          OPENBLAS_NUM_THREADS: "1"
+          MKL_NUM_THREADS: "1"
+          NUMEXPR_NUM_THREADS: "1"
+        run: |
+          python -m tools.release_smoke --require-native
+          python -m ui --version
+          python -m ui --smoke-check
+
+      - name: Run architecture boundaries, offline invariants & Windows CI guard
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONUTF8: "1"
@@ -59,15 +176,13 @@ jobs:
           MKL_NUM_THREADS: "1"
           NUMEXPR_NUM_THREADS: "1"
         run: |
-          python -m tools.release_smoke
-          python -m ui --version
-          python -m ui --smoke-check
-          python -m pytest tests/test_core_boundaries.py tests/test_offline_invariants.py tests/test_ci_sharding.py tests/test_windows_ci_guard.py -ra --tb=short
+          python -m pytest tests/test_core_boundaries.py tests/test_offline_invariants.py tests/test_ci_sharding.py tests/test_windows_ci_guard.py tests/test_native_backend.py -ra --tb=short
 
   test:
     name: Test (${{ matrix.os }} · shard ${{ matrix.shard }}/4)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
+    needs: [build-native-wheels]
     strategy:
       fail-fast: false
       matrix:
@@ -90,15 +205,26 @@ jobs:
           enable-cache: true
           cache-dependency-glob: config/requirements.txt
 
+      - name: Download prebuilt mapire_native wheel
+        uses: actions/download-artifact@v7
+        with:
+          name: mapire-native-wheel-${{ runner.os == 'Windows' && 'windows-x64' || 'linux-x86_64' }}
+          path: dist-wheels
+
       - name: Install Linux Qt offscreen runtime libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libdbus-1-3
 
-      - name: Install runtime and test dependencies
+      - name: Install runtime, native wheel, and test dependencies
         run: |
           uv pip install --system --python "${{ steps.py.outputs.python-path }}" -r config/requirements.txt "pytest>=8.0" "pytest-xdist>=3.5" "pytest-timeout>=2.3"
+          uv pip install --system --python "${{ steps.py.outputs.python-path }}" --find-links dist-wheels --no-index --reinstall mapire-native
+
+      - name: Verify mapire_native is loaded in test environment
+        run: |
+          python -c "from core.native_backend import require_native_backend; m = require_native_backend(); print(m.backend_info())"
 
       - name: Run sharded pytest suite (${{ matrix.shard }}/4)
         env:
@@ -116,7 +242,7 @@ jobs:
     name: Build Windows x64 (Portable + Installer)
     runs-on: windows-latest
     timeout-minutes: 30
-    needs: [smoke, test]
+    needs: [build-native-wheels, smoke, test]
 
     steps:
       - name: Checkout repository
@@ -136,9 +262,16 @@ jobs:
           enable-cache: true
           cache-dependency-glob: config/requirements.txt
 
-      - name: Install runtime and PyInstaller dependencies
+      - name: Download prebuilt Windows mapire_native wheel
+        uses: actions/download-artifact@v7
+        with:
+          name: mapire-native-wheel-windows-x64
+          path: dist-wheels
+
+      - name: Install runtime, native wheel, and PyInstaller dependencies
         run: |
           uv pip install --system --python "${{ steps.py.outputs.python-path }}" -r config/requirements.txt "pyinstaller>=6.10"
+          uv pip install --system --python "${{ steps.py.outputs.python-path }}" --find-links dist-wheels --no-index --reinstall mapire-native
 
       - name: Resolve Mapire release metadata
         id: meta
@@ -193,7 +326,7 @@ jobs:
     name: Build Linux x86_64 (AppImage)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [smoke, test]
+    needs: [build-native-wheels, smoke, test]
     outputs:
       product: ${{ steps.meta.outputs.product }}
       version: ${{ steps.meta.outputs.version }}
@@ -209,6 +342,12 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: config/requirements.txt
+
+      - name: Download prebuilt Linux mapire_native wheel
+        uses: actions/download-artifact@v7
+        with:
+          name: mapire-native-wheel-linux-x86_64
+          path: dist-wheels
 
       - name: Resolve Mapire release metadata
         id: meta
@@ -256,6 +395,7 @@ jobs:
               uv python install 3.12
               uv venv --python 3.12 /tmp/build-venv
               uv pip install --python /tmp/build-venv/bin/python -r config/requirements.txt "pyinstaller>=6.10"
+              uv pip install --python /tmp/build-venv/bin/python --find-links /work/dist-wheels --no-index --reinstall mapire-native
               /tmp/build-venv/bin/python build_appimage.py --strict-xcb-libs --appimagetool /usr/local/bin/appimagetool
             '
 
@@ -269,7 +409,7 @@ jobs:
           echo "$VER_OUT"
           grep -Fq "${{ steps.meta.outputs.product }}" <<< "$VER_OUT"
           grep -Fq "${{ steps.meta.outputs.version }}" <<< "$VER_OUT"
-          APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen "$APPIMAGE" --smoke-check
+          MAPIRE_REQUIRE_NATIVE=1 APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen "$APPIMAGE" --smoke-check
 
       - name: Upload Linux AppImage artifact
         uses: actions/upload-artifact@v7
@@ -299,6 +439,7 @@ jobs:
       - name: Download Windows & Linux release artifacts
         uses: actions/download-artifact@v7
         with:
+          pattern: Mapire-*
           path: release-assets
           merge-multiple: true
 

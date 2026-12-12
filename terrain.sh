@@ -20,6 +20,7 @@ else
 fi
 VENV_PYTHON="$VENV_DIR/bin/python"
 V2_REQUIREMENTS_FILE="$SCRIPT_DIR/config/requirements.txt"
+V2_NATIVE_MANIFEST="$SCRIPT_DIR/native/mapire_native/Cargo.toml"
 RELEASE_METADATA_FILE="$SCRIPT_DIR/config/release.json"
 RELEASE_MANIFEST_FILE="$SCRIPT_DIR/release/manifest.json"
 V2_PROBE_MODULE="tools.v2_environment"
@@ -76,6 +77,12 @@ V2_MINIMUM_PYTHON="3.11"
 V2_PROBE_ERROR=""
 V2_MISSING_MODULES=()
 V2_BROKEN_MODULES=()
+V2_NATIVE_STATUS="unknown"
+V2_NATIVE_BACKEND="python"
+V2_NATIVE_VERSION=""
+V2_NATIVE_ABI=""
+V2_NATIVE_CAPS=""
+V2_NATIVE_DETAIL=""
 
 # ═══════════════════════════════════════════════════════════════════════════
 # UTILITY FUNCTIONS
@@ -272,6 +279,12 @@ reset_v2_probe_state() {
     V2_IMPORT_PACKAGE=()
     V2_IMPORT_DETAIL=()
     V2_IMPORT_VERSION=()
+    V2_NATIVE_STATUS="unknown"
+    V2_NATIVE_BACKEND="python"
+    V2_NATIVE_VERSION=""
+    V2_NATIVE_ABI=""
+    V2_NATIVE_CAPS=""
+    V2_NATIVE_DETAIL=""
 }
 
 collect_v2_probe() {
@@ -314,6 +327,16 @@ collect_v2_probe() {
             detail)
                 V2_IMPORT_DETAIL["$field_one"]="$field_two"
                 ;;
+            native)
+                V2_NATIVE_STATUS="$field_one"
+                V2_NATIVE_BACKEND="$field_two"
+                V2_NATIVE_VERSION="$field_three"
+                V2_NATIVE_ABI="$field_four"
+                V2_NATIVE_CAPS="$field_five"
+                ;;
+            native_detail)
+                V2_NATIVE_DETAIL="$field_one"
+                ;;
             healthy)
                 if [ "$field_one" = "yes" ]; then
                     V2_HEALTHY=1
@@ -343,6 +366,46 @@ optional_vbsp_status() {
     else
         printf '%s\n' "not configured"
     fi
+}
+
+optional_rust_status() {
+    if command -v cargo >/dev/null 2>&1 && command -v rustc >/dev/null 2>&1; then
+        printf '%s\n' "detected"
+    else
+        printf '%s\n' "not detected"
+    fi
+}
+
+print_native_status() {
+    local backend_env="${MAPIRE_BACKEND:-auto}"
+    printf '\nNative acceleration (optional in source checkout):\n'
+    case "$V2_NATIVE_STATUS" in
+        ok)
+            printf '  mapire_native: OK (version: %s; abi: v%s' "${V2_NATIVE_VERSION:--}" "${V2_NATIVE_ABI:--}"
+            if [ -n "$V2_NATIVE_CAPS" ] && [ "$V2_NATIVE_CAPS" != "-" ]; then
+                printf '; capabilities: %s' "$V2_NATIVE_CAPS"
+            fi
+            printf ')\n'
+            ;;
+        disabled_by_env)
+            printf '  mapire_native: DISABLED (MAPIRE_BACKEND=%s — Python fallback active)\n' "$backend_env"
+            ;;
+        broken)
+            printf '  mapire_native: BROKEN'
+            if [ -n "$V2_NATIVE_DETAIL" ]; then
+                printf ' — %s' "$V2_NATIVE_DETAIL"
+            fi
+            printf '\n'
+            ;;
+        missing)
+            printf '  mapire_native: NOT BUILT (Python fallback active — build with ./terrain.sh --build-native)\n'
+            ;;
+        *)
+            printf '  mapire_native: NOT CHECKED (Python fallback active)\n'
+            ;;
+    esac
+    printf '  Active backend: %s (MAPIRE_BACKEND=%s)\n' "$V2_NATIVE_BACKEND" "$backend_env"
+    printf '  Rust toolchain (cargo): %s\n' "$(optional_rust_status)"
 }
 
 print_import_status() {
@@ -417,6 +480,7 @@ print_v2_environment_report() {
         printf '  %s\n' "$V2_PROBE_ERROR"
     fi
 
+    print_native_status
     printf '\nCompiler support (optional):\n  Wine: %s\n  VBSP: %s\n' "$(optional_compiler_status)" "$(optional_vbsp_status)"
     printf '\nResult:\n'
     if [ "$V2_HEALTHY" -eq 1 ]; then
@@ -572,6 +636,82 @@ install_v2_requirements() {
     return 0
 }
 
+build_native_extension() {
+    local optional_mode=0
+    if [ "${1:-}" = "--optional" ]; then
+        optional_mode=1
+    fi
+
+    if [ ! -f "$V2_NATIVE_MANIFEST" ]; then
+        if [ "$optional_mode" -eq 1 ]; then
+            return 0
+        fi
+        printf 'Native Rust crate manifest not found: %s\n' "$V2_NATIVE_MANIFEST" >&2
+        return 1
+    fi
+
+    if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+        if [ "$optional_mode" -eq 1 ]; then
+            printf 'Rust toolchain (cargo/rustc) not detected; skipping optional mapire_native build (Python fallback active).\n'
+            return 0
+        fi
+        printf 'Rust toolchain (cargo and rustc) is required to build mapire_native natively.\n' >&2
+        printf 'Install Rust via https://rustup.rs/ (no Docker required) and retry ./terrain.sh --build-native.\n' >&2
+        return 1
+    fi
+
+    local maturin_cmd=()
+    if [ -x "$VENV_DIR/bin/maturin" ]; then
+        maturin_cmd=("$VENV_DIR/bin/maturin")
+    elif command -v maturin >/dev/null 2>&1; then
+        maturin_cmd=("$(command -v maturin)")
+    elif command -v uv >/dev/null 2>&1; then
+        maturin_cmd=("uv" "tool" "run" "maturin")
+    else
+        printf 'Installing maturin into %s for native Rust build...\n' "$VENV_DIR"
+        if ! "$V2_SELECTED_PYTHON" -m pip install --disable-pip-version-check "maturin>=1.7,<2.0"; then
+            if [ "$optional_mode" -eq 1 ]; then
+                printf 'Warning: could not install maturin; continuing with Python fallback.\n'
+                return 0
+            fi
+            return 1
+        fi
+        maturin_cmd=("$VENV_DIR/bin/maturin")
+    fi
+
+    local wheel_dir
+    wheel_dir=$(mktemp -d "${TMPDIR:-/tmp}/mapire-native-wheel.XXXXXX")
+    printf 'Building native Rust extension mapire_native (release profile, no Docker)...\n'
+    if ! "${maturin_cmd[@]}" build --release -m "$V2_NATIVE_MANIFEST" -i "$V2_SELECTED_PYTHON" --compatibility linux --out "$wheel_dir"; then
+        rm -rf -- "$wheel_dir"
+        if [ "$optional_mode" -eq 1 ]; then
+            printf 'Warning: optional mapire_native build failed; continuing with Python fallback.\n'
+            return 0
+        fi
+        printf 'mapire_native build failed.\n' >&2
+        return 1
+    fi
+
+    if ! "$V2_SELECTED_PYTHON" -m pip install --disable-pip-version-check --force-reinstall --no-deps --find-links "$wheel_dir" --no-index mapire-native; then
+        rm -rf -- "$wheel_dir"
+        if [ "$optional_mode" -eq 1 ]; then
+            printf 'Warning: failed to install built mapire_native wheel; continuing with Python fallback.\n'
+            return 0
+        fi
+        return 1
+    fi
+    rm -rf -- "$wheel_dir"
+
+    if ! "$V2_SELECTED_PYTHON" -c "from core.native_backend import require_native_backend; m = require_native_backend(); print(f'mapire_native ready: v{m.__version__} (abi v{m.ABI_VERSION}, profile={m.BUILD_PROFILE})')"; then
+        if [ "$optional_mode" -eq 1 ]; then
+            printf 'Warning: mapire_native verification failed; continuing with Python fallback.\n'
+            return 0
+        fi
+        return 1
+    fi
+    return 0
+}
+
 setup_v2() {
     local state
     state="$(project_environment_state)"
@@ -639,6 +779,9 @@ setup_v2() {
     if ! install_v2_requirements; then
         return 1
     fi
+    if [ -f "$V2_NATIVE_MANIFEST" ] && [ "${MAPIRE_SKIP_NATIVE_BUILD:-0}" != "1" ]; then
+        build_native_extension --optional || true
+    fi
     printf '\nRunning the complete V2 runtime health check...\n'
     collect_v2_probe || true
     print_v2_environment_report
@@ -668,6 +811,9 @@ repair_v2() {
     printf 'Repairing the existing project environment in place:\n  %s\n' "$VENV_DIR"
     if ! install_v2_requirements; then
         return 1
+    fi
+    if [ -f "$V2_NATIVE_MANIFEST" ] && [ "${MAPIRE_SKIP_NATIVE_BUILD:-0}" != "1" ]; then
+        build_native_extension --optional || true
     fi
     printf '\nRunning the complete V2 runtime health check...\n'
     collect_v2_probe || true
@@ -717,6 +863,7 @@ show_help() {
     echo -e "  ${WHITE}--recreate-v2${NC}          Explicitly replace the V2 environment"
     echo -e "  ${WHITE}--setup${NC}                Alias for --setup-v2"
     echo -e "  ${WHITE}--smoke-v2${NC}             Run bounded offline V2 release smoke"
+    echo -e "  ${WHITE}--build-native${NC}         Build & install native Rust extension (mapire_native) in .venv"
     echo -e "  ${WHITE}--build-appimage [ARGS]${NC} Build standalone Linux x86_64 AppImage in dist/"
     echo -e "  ${WHITE}--synthetic-test-v2 [ARGS]${NC} Run isolated synthetic external-tester harness"
     echo -e "  ${WHITE}--runtime-smoke-v2 [ARGS]${NC} Run optional bounded local Empires runtime smoke"
@@ -796,11 +943,25 @@ run_v2_gui() {
     return $exit_code
 }
 
+run_build_native() {
+    echo -e "${DIM}Building native Rust extension (mapire_native)...${NC}"
+    echo ""
+    if ! require_v2_environment; then
+        return 1
+    fi
+    build_native_extension
+}
+
 run_build_appimage() {
     echo -e "${DIM}Building standalone Linux AppImage...${NC}"
     echo ""
     if ! require_v2_environment; then
         return 1
+    fi
+    if ! "$V2_SELECTED_PYTHON" -c "from core.native_backend import require_native_backend; require_native_backend()" >/dev/null 2>&1; then
+        if [ -f "$V2_NATIVE_MANIFEST" ] && command -v cargo >/dev/null 2>&1; then
+            build_native_extension || return 1
+        fi
     fi
     "$V2_SELECTED_PYTHON" "$SCRIPT_DIR/build_appimage.py" "$@"
 }
@@ -917,6 +1078,10 @@ parse_args() {
                 ;;
             --smoke-v2)
                 run_release_smoke
+                exit $?
+                ;;
+            --build-native)
+                run_build_native
                 exit $?
                 ;;
             --build-appimage)

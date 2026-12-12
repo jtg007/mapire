@@ -1,0 +1,15 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "mapire-native"
+requires-python = ">=3.11"
+dynamic = ["version"]
+description = "Native Rust acceleration extension for Mapire"
+license = { text = "MIT" }
+
+[tool.maturin]
+module-name = "mapire_native"
+manifest-path = "Cargo.toml"
+features = ["pyo3/extension-module"]

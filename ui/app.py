@@ -55,7 +55,16 @@ def _run_smoke_check() -> int:
     from dataclasses import replace
 
     from core import GridSampling, analyze_terrain, generate_terrain
+    from core.native_backend import (
+        configured_backend_mode,
+        is_frozen_build,
+        is_native_env_required,
+        require_native_backend,
+    )
     from source import SourceExportSettings, build_vmf_document
+
+    if is_frozen_build() or is_native_env_required() or configured_backend_mode() == "native":
+        require_native_backend()
 
     release_info = load_release_info()
     state = new_project_state()

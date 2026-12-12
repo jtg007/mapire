@@ -255,12 +255,21 @@ def _validate_desktop_file(desktop_path: Path) -> None:
         raise RuntimeError(f"desktop-file-validate failed for {desktop_path}: {detail}")
 
 
+def has_bundled_native_extension(bundle_dir: Path) -> bool:
+    """Return True if *bundle_dir* contains a compiled Linux ``mapire_native*.so`` extension."""
+
+    if not bundle_dir.is_dir():
+        return False
+    return any(path.is_file() for path in bundle_dir.rglob("mapire_native*.so"))
+
+
 def assemble_appdir(
     dist_bundle_dir: Path,
     appdir: Path,
     *,
     bundle_xcb_libs: bool = True,
     strict_xcb_libs: bool = False,
+    require_native: bool = False,
 ) -> Path:
     """Assemble ``Mapire.AppDir`` from a PyInstaller ``onedir`` output directory."""
 
@@ -297,6 +306,12 @@ def assemble_appdir(
     removed_libs = strip_excluded_host_libs(app_bundle)
     if removed_libs:
         print(f"Stripped {len(removed_libs)} excluded host system/GPU libs from PyInstaller bundle.")
+
+    if require_native and not has_bundled_native_extension(app_bundle):
+        raise RuntimeError(
+            f"Linux AppDir bundle at {app_bundle} is missing the compiled mapire_native*.so extension. "
+            "Build/install mapire_native before running build_appimage.py."
+        )
 
     if bundle_xcb_libs and sys.platform.startswith("linux"):
         bundled, missing = bundle_xcb_helper_libs(usr_lib)
@@ -349,6 +364,8 @@ def _run_appimage_smoke_checks(appimage_path: Path, info: ReleaseInfo) -> bool:
     env = os.environ.copy()
     env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
     env["QT_QPA_PLATFORM"] = "offscreen"
+    if os.environ.get("MAPIRE_ALLOW_PYTHON_ONLY_BUILD", "0").strip() != "1":
+        env["MAPIRE_REQUIRE_NATIVE"] = "1"
 
     ver = subprocess.run(
         [str(appimage_path), "--version"],
@@ -413,11 +430,13 @@ def build_appimage(
             return False
 
     dist_bundle = PROJECT_ROOT / "dist" / "Mapire"
+    require_native = os.environ.get("MAPIRE_ALLOW_PYTHON_ONLY_BUILD", "0").strip() != "1"
     assemble_appdir(
         dist_bundle,
         APPDIR_PATH,
         bundle_xcb_libs=True,
         strict_xcb_libs=strict_xcb_libs,
+        require_native=require_native,
     )
     print(f"Assembled AppDir: {APPDIR_PATH}")
     if appdir_only:

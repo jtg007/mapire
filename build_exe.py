@@ -120,10 +120,23 @@ def _built_executable_path(mode: str) -> Path:
     return dist_dir / "Mapire" / exe_name
 
 
+def _has_bundled_native_extension(bundle_dir: Path) -> bool:
+    """Return True if a PyInstaller onedir bundle contains the compiled mapire_native binary."""
+
+    if not bundle_dir.is_dir():
+        return False
+    for pattern in ("mapire_native*.pyd", "mapire_native*.so"):
+        if any(path.is_file() for path in bundle_dir.rglob(pattern)):
+            return True
+    return False
+
+
 def _run_built_smoke_check(executable: Path) -> bool:
     print(f"Running headless smoke check on built executable: {executable}")
     env = os.environ.copy()
     env["QT_QPA_PLATFORM"] = "offscreen"
+    if os.environ.get("MAPIRE_ALLOW_PYTHON_ONLY_BUILD", "0").strip() != "1":
+        env["MAPIRE_REQUIRE_NATIVE"] = "1"
     result = subprocess.run(
         [str(executable), "--smoke-check"],
         cwd=executable.parent,
@@ -210,6 +223,15 @@ def build(
     if mode == "onedir":
         total_bytes = sum(p.stat().st_size for p in exe_path.parent.rglob("*") if p.is_file())
         print(f"Build output: {exe_path.parent} ({total_bytes / (1024 * 1024):.1f} MB uncompressed)")
+        if (
+            os.environ.get("MAPIRE_ALLOW_PYTHON_ONLY_BUILD", "0").strip() != "1"
+            and not _has_bundled_native_extension(exe_path.parent)
+        ):
+            print(
+                f"Packaged bundle is missing compiled mapire_native binary under {exe_path.parent}",
+                file=sys.stderr,
+            )
+            return False
     else:
         print(f"Build output: {exe_path} ({exe_path.stat().st_size / (1024 * 1024):.1f} MB)")
 

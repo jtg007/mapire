@@ -4,6 +4,8 @@
 # Source code, configs, docs, and Source Engine text assets/fixtures: always LF
 *.py text eol=lf
 *.pyi text eol=lf
+*.rs text eol=lf
+Cargo.lock text eol=lf
 *.json text eol=lf
 *.toml text eol=lf
 *.yml text eol=lf

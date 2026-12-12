@@ -69,6 +69,34 @@ def _import_status(import_name: str, package_name: Optional[str]) -> Dict[str, O
     return {"status": "ok", "version": version, "detail": None}
 
 
+def _native_status() -> Dict[str, Optional[str]]:
+    """Collect read-only status of the optional native Rust acceleration module."""
+
+    try:
+        from core.native_backend import native_backend_diagnostics
+    except Exception:
+        return {
+            "status": "unknown",
+            "active_backend": "python",
+            "version": None,
+            "abi_version": None,
+            "capabilities": "",
+            "detail": None,
+        }
+    diag = native_backend_diagnostics()
+    caps = diag.get("capabilities", ())
+    caps_str = ",".join(str(item) for item in caps) if isinstance(caps, (tuple, list)) else ""
+    abi_val = diag.get("abi_version")
+    return {
+        "status": str(diag.get("status", "missing")),
+        "active_backend": str(diag.get("active_backend", "python")),
+        "version": str(diag["version"]) if diag.get("version") is not None else None,
+        "abi_version": str(abi_val) if abi_val is not None else None,
+        "capabilities": caps_str,
+        "detail": _clean_error(RuntimeError(str(diag["error"]))) if diag.get("error") else None,
+    }
+
+
 def collect_report() -> Dict[str, object]:
     """Collect a deterministic, read-only report for the running interpreter."""
 
@@ -94,12 +122,14 @@ def collect_report() -> Dict[str, object]:
             }
         )
     healthy = python_compatible and all(item["status"] == "ok" for item in imports)
+    native = _native_status()
     return {
         "interpreter": sys.executable,
         "python_version": python_version,
         "python_compatible": python_compatible,
         "minimum_python": ".".join(str(part) for part in MIN_PYTHON),
         "imports": imports,
+        "native": native,
         "healthy": healthy,
     }
 
@@ -127,6 +157,21 @@ def _tab_report(report: Dict[str, object]) -> Iterable[str]:
         )
         if safe_detail:
             yield "detail\t{}\t{}".format(item["name"], safe_detail)
+    native = report.get("native")
+    if isinstance(native, dict):
+        safe_ver = " ".join(str(native.get("version") or "").split()).replace("\t", " ") or "-"
+        safe_abi = " ".join(str(native.get("abi_version") or "").split()).replace("\t", " ") or "-"
+        safe_caps = " ".join(str(native.get("capabilities") or "").split()).replace("\t", " ") or "-"
+        safe_detail = " ".join(str(native.get("detail") or "").split()).replace("\t", " ")
+        yield "native\t{}\t{}\t{}\t{}\t{}".format(
+            native.get("status") or "missing",
+            native.get("active_backend") or "python",
+            safe_ver,
+            safe_abi,
+            safe_caps,
+        )
+        if safe_detail:
+            yield "native_detail\t{}".format(safe_detail)
     yield "healthy\t{}".format("yes" if report["healthy"] else "no")
 
 
