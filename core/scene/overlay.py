@@ -6,7 +6,7 @@ Pure Python only — no Qt, ``srctools``, Steam/Empires paths, or VMF text gener
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
 
 from ..block_zones import VmfBlockVolume
@@ -39,6 +39,8 @@ from .vmf_structures import (
 from .vmf_vis_helpers import VmfVisHelperVolume
 
 OVERLAY_SCHEMA_VERSION = 1
+
+_NEXT_OVERLAY_DOC_REVISION: int = 0
 
 _VALID_OPS = frozenset(("move", "delete", "set_kv"))
 _OVERRIDE_OP_ORDER: dict[str, int] = {"delete": 0, "move": 1, "set_kv": 2}
@@ -382,8 +384,13 @@ class VmfOverlayDocument:
     camera_bookmarks: tuple[VmfCameraBookmark, ...] = ()
     cordon: VmfCordonBox | None = None
     mirror_axis: VmfMirrorAxis | None = None
+    _doc_revision: int = field(default=0, init=False, repr=False, compare=False)
+    _non_entity_pick_index_3d: Any = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        global _NEXT_OVERLAY_DOC_REVISION
+        _NEXT_OVERLAY_DOC_REVISION += 1
+        object.__setattr__(self, "_doc_revision", _NEXT_OVERLAY_DOC_REVISION)
         if len(self.entity_overrides) > 1:
             norm_ov = tuple(
                 sorted(

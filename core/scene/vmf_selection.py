@@ -492,54 +492,15 @@ def hit_test_vmf_non_entity_3d(
         or overlay.procedural_zones
     ):
         return None
-    cut_z = float(max_z) if max_z is not None else None
-    candidates: list[tuple[float, VmfSelectionRef]] = []
-    if overlay.brush_group_ops:
-        st_hit = hit_test_vmf_structure_ray_3d(
-            extract_vmf_structures(overlay), ro, rd, max_z=cut_z, quick_hide=quick_hide
-        )
-        if st_hit is not None:
-            candidates.append((st_hit[1], VmfSelectionRef("structure", st_hit[0].structure_id)))
-        mp_hit = hit_test_vmf_mprefab_ray_3d(
-            extract_vmf_mprefabs(overlay), ro, rd, max_z=cut_z, quick_hide=quick_hide
-        )
-        if mp_hit is not None:
-            candidates.append((mp_hit[1], VmfSelectionRef("mprefab", mp_hit[0].instance_id)))
-    if overlay.prefab_instances:
-        inst_hit = hit_test_vmf_instance_ray_3d(
-            extract_vmf_instances(overlay), ro, rd, max_z=cut_z, quick_hide=quick_hide
-        )
-        if inst_hit is not None:
-            candidates.append((inst_hit[1], VmfSelectionRef("instance", inst_hit[0].instance_id)))
-    if candidates:
-        candidates.sort(key=lambda pair: pair[0])
-        return candidates[0][1]
+    from .vmf_non_entity_pick_index import get_non_entity_pick_index_3d
 
-    if surface_hit_xyz is not None and (cut_z is None or float(surface_hit_xyz[2]) <= cut_z + 1e-3):
-        sx, sy = float(surface_hit_xyz[0]), float(surface_hit_xyz[1])
-        if overlay.routes:
-            rts = [r for r in overlay.routes if not _is_ref_hidden(quick_hide, "overlay_route", r.route_id)]
-            rt = hit_test_overlay_route_2d(rts, sx, sy, tolerance_hu=96.0)
-            if rt is not None:
-                return VmfSelectionRef("overlay_route", rt.route_id)
-        if overlay.helper_volumes:
-            vol_ray = hit_test_block_volume_ray_3d(
-                overlay.block_volumes(), ro, rd, max_z=cut_z, quick_hide=quick_hide
-            )
-            if vol_ray is not None:
-                return VmfSelectionRef("block_volume", vol_ray[0].volume_id)
-        if overlay.procedural_zones:
-            pzs = [z for z in overlay.procedural_zones if not _is_ref_hidden(quick_hide, "procedural_zone", z.zone_id)]
-            pz = hit_test_procedural_zone_2d(pzs, sx, sy)
-            if pz is not None:
-                return VmfSelectionRef("procedural_zone", pz.zone_id)
-    elif overlay.helper_volumes:
-        vol_ray = hit_test_block_volume_ray_3d(
-            overlay.block_volumes(), ro, rd, max_z=cut_z, quick_hide=quick_hide
-        )
-        if vol_ray is not None:
-            return VmfSelectionRef("block_volume", vol_ray[0].volume_id)
-    return None
+    return get_non_entity_pick_index_3d(overlay).pick_ray(
+        ro,
+        rd,
+        surface_hit_xyz=surface_hit_xyz,
+        max_z=max_z,
+        quick_hide=quick_hide,
+    )
 
 
 def describe_vmf_selection_ref(

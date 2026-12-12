@@ -138,7 +138,7 @@ def sync_canvas_scene_backend_3d(
         canvas._pending_vmf_batches_dirty = True
         canvas._pending_water_mesh = None
         canvas._pending_water_dirty = True
-        canvas._prop_instances_by_model = {}
+        canvas._prop_instances_by_model = canvas._prop_instance_cache.sync_slot("props", {})
         canvas._loaded_sky_key = None
         canvas._leak_overlay.clear()
         canvas._io_overlay.clear()
@@ -149,7 +149,7 @@ def sync_canvas_scene_backend_3d(
         canvas._vmf_io_pick_active = False
         canvas._selected_vmf_refs = ()
         canvas._vmf_mirror_axis = None
-        canvas._mprefab_3d.placed_mdl_groups = {}
+        canvas._mprefab_3d.placed_mdl_groups = canvas._prop_instance_cache.sync_slot("mprefabs", {})
         canvas._mprefab_3d.active_ghosts = ()
         canvas._accent_lights.clear()
         canvas._collision_ghost_3d.clear()
@@ -183,9 +183,9 @@ def sync_canvas_scene_backend_3d(
         canvas._shadow_map.mark_dirty()
         canvas._terrain_index_count = 0
         canvas._gpu_terrain_ready = False
-        canvas._gameplay_instances_by_model = {}
-        canvas._sky_tree_instances_by_model = {}
-        canvas._structure_prop_instances_by_model = {}
+        canvas._gameplay_instances_by_model = canvas._prop_instance_cache.sync_slot("gameplay", {})
+        canvas._sky_tree_instances_by_model = canvas._prop_instance_cache.sync_slot("horizon", {})
+        canvas._structure_prop_instances_by_model = canvas._prop_instance_cache.sync_slot("structures", {})
 
         # 1) Base geometry, materials, skybox, and water: compiled & uploaded ONCE per VMF load
         canvas._scene_mesh_key = mesh_key
@@ -210,7 +210,7 @@ def sync_canvas_scene_backend_3d(
             )
             canvas._pending_water_dirty = True
             canvas._vmf_model_library = pkg.model_library
-            canvas._prop_instances_by_model = {k: list(v) for k, v in pkg.prop_groups.items()}
+            canvas._prop_instances_by_model = canvas._prop_instance_cache.sync_slot("props", pkg.prop_groups)
             canvas._pending_colored["scene_mesh"] = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
             canvas._pending_colored["scene_props"] = canvas._scene_objects_to_colored(pkg.fallback_objects)
             if disp_rev > 0:
@@ -223,7 +223,7 @@ def sync_canvas_scene_backend_3d(
             canvas._pending_vmf_batches_dirty = True
             canvas._pending_water_mesh = None
             canvas._pending_water_dirty = True
-            canvas._prop_instances_by_model = {}
+            canvas._prop_instances_by_model = canvas._prop_instance_cache.sync_slot("props", {})
             tmesh = backend.surface.triangle_mesh
             canvas._pending_colored["scene_mesh"] = canvas._triangle_mesh_to_colored(tmesh)
             canvas._pending_colored["scene_props"] = canvas._scene_props_to_colored(backend)
@@ -309,7 +309,7 @@ def sync_canvas_scene_backend_3d(
                 prop_groups, fallback_objs, _cnt = build_prop_overlay_fn(
                     backend, canvas._game_dir, canvas._vmf_model_library
                 )
-                canvas._prop_instances_by_model = {k: list(v) for k, v in prop_groups.items()}
+                canvas._prop_instances_by_model = canvas._prop_instance_cache.sync_slot("props", prop_groups)
                 canvas._pending_colored["scene_props"] = canvas._scene_objects_to_colored(fallback_objs)
             except Exception:
                 canvas._pending_colored["scene_props"] = canvas._scene_props_to_colored(backend)
@@ -329,7 +329,7 @@ def sync_canvas_scene_backend_3d(
             selected_id=selected_mp_id,
             has_cached_fn=lambda mp, sk: canvas.has_cached_prop_model(mp, sk, scope=MPREFAB_GL_SCOPE),
         )
-        canvas._mprefab_3d.placed_mdl_groups = groups_mp
+        canvas._mprefab_3d.placed_mdl_groups = canvas._prop_instance_cache.sync_slot("mprefabs", groups_mp)
         canvas._mprefab_3d.fallback_mesh = fb_mp
         canvas._pending_colored["mprefabs"] = (
             fb_mp if fb_mp is not None else ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)

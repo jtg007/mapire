@@ -425,9 +425,11 @@ def handle_vmf_canvas_hover_move_3d(canvas: Any, pos: QPointF) -> bool:
                 getattr(canvas, "_vmf_mirror_axis", None),
                 has_cached_fn=lambda mp, sk: canvas.has_cached_prop_model(mp, sk, scope=MPREFAB_GL_SCOPE),
             )
+            prev_ghosts = mp_bridge.active_ghosts
             mp_bridge.active_ghosts = ghosts
             canvas.set_tool_overlay_mesh(mesh)
-            canvas._mark_dirty_and_update()
+            if ghosts or prev_ghosts:
+                canvas._mark_dirty_and_update()
             canvas.setCursor(Qt.CursorShape.CrossCursor)
             return True
         gizmo = getattr(canvas, "_transform_gizmo_3d", None)
@@ -696,7 +698,9 @@ def apply_vmf_preview_package_3d(canvas: Any, preview_package: Any) -> None:
         canvas._vmf_has_textured_base = True
         canvas._pending_vmf_batches = preview_package.material_batches
         canvas._pending_vmf_batches_dirty = True
-        canvas._prop_instances_by_model = {k: list(v) for k, v in preview_package.prop_groups.items()}
+        canvas._prop_instances_by_model = canvas._prop_instance_cache.sync_slot(
+            "props", preview_package.prop_groups
+        )
         canvas._pending_colored["scene_mesh"] = ColoredMesh(np.zeros((0, 9), dtype=np.float32), 0)
         canvas._pending_colored["scene_props"] = canvas._scene_objects_to_colored(preview_package.fallback_objects)
     else:

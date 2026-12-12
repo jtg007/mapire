@@ -409,8 +409,10 @@ def refresh_vmf_tool_options_preview_3d(viewport: Any) -> bool:
                     anchor_pos = renderer._last_cursor_pos or QPointF(canvas.width() * 0.5, canvas.height() * 0.5)
                     update_vmf_collision_ghost_3d(canvas, anchor_pos, surface_hit=anchor_hit)
                 else:
+                    had_eval = renderer._evaluation is not None
                     renderer.clear(preserve_anchor=True)
-                    canvas.update()
+                    if had_eval:
+                        canvas.update()
         else:
             if renderer is not None:
                 renderer.clear(preserve_anchor=True)

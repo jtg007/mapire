@@ -35,6 +35,7 @@ from core import (
     symmetric_polylines,
 )
 from core.scene import SceneBackend
+from core.terrain.sculpt_incremental import IncrementalSculptSession
 
 from .map_layers import MapOverlayFlags, SymmetryMode, probe_terrain_at
 from .mesh_3d import ColoredMesh, build_brush_ring_mesh, build_polyline_ribbon_mesh
@@ -499,8 +500,10 @@ class SculptController3D(QObject):
         self.target_height_hu: float | None = None
         self.working_values: np.ndarray | None = None
         self.applied_count: int = 0
+        self._inc_session: IncrementalSculptSession | None = None
         self.preview_heightfield: HeightField | None = None
         self.last_affected_aabb: tuple[float, float, float, float] | None = None
+        self.last_step_aabb: tuple[float, float, float, float] | None = None
         self.needs_overlay_refresh: bool = False
         self._last_preview_ts: float = 0.0
         self.preview_timer = QTimer(self)
@@ -548,13 +551,14 @@ class SculptController3D(QObject):
                 water_level_hu=terrain.water_level_hu,
             )
         self.preview_timer.stop()
+        self._clear_gesture_state()
         self.points = [world]
         self.target_height_hu = target_h
-        self.working_values = None
-        self.applied_count = 0
-        self.preview_heightfield = None
-        self.last_affected_aabb = None
-        self.needs_overlay_refresh = False
+        self._inc_session = IncrementalSculptSession(
+            terrain.heightfield.values, terrain.heightfield.world_width_hu, terrain.heightfield.world_height_hu,
+            kind=opts.sculpt_kind, radius_hu=opts.sculpt_radius_hu, strength=opts.sculpt_strength,
+            target_height_hu=target_h, falloff=opts.sculpt_falloff,
+        )
         self._last_preview_ts = 0.0
         if opts.sculpt_kind not in (SculptKind.RAMP, SculptKind.CLIFF):
             self.schedule_preview()
@@ -603,8 +607,15 @@ class SculptController3D(QObject):
         self._last_preview_ts = time.monotonic()
         hf = terrain.heightfield
         strokes = self.build_strokes(self.points, self.target_height_hu)
-        new_vals = apply_sculpt_strokes(hf.values, hf.world_width_hu, hf.world_height_hu, strokes)
-        cur_aabb = compute_strokes_aabb(strokes)
+        if self._inc_session is not None:
+            new_vals, step_aabb = self._inc_session.apply_incremental(strokes)
+            self.working_values = self._inc_session.working_values
+            self.applied_count = self._inc_session.applied_point_count
+        else:
+            new_vals = apply_sculpt_strokes(hf.values, hf.world_width_hu, hf.world_height_hu, strokes)
+            step_aabb = None
+        cur_aabb = step_aabb if step_aabb is not None else compute_strokes_aabb(strokes)
+        self.last_step_aabb = cur_aabb
         prev_aabb = self.last_affected_aabb
         if cur_aabb is not None and prev_aabb is not None:
             self.last_affected_aabb = (
@@ -630,6 +641,17 @@ class SculptController3D(QObject):
         self.preview_ready.emit(preview_hf)
         return preview_hf
 
+    def _clear_gesture_state(self) -> None:
+        self.points = None
+        self.target_height_hu = None
+        self.working_values = None
+        self.applied_count = 0
+        self._inc_session = None
+        self.preview_heightfield = None
+        self.last_affected_aabb = None
+        self.last_step_aabb = None
+        self.needs_overlay_refresh = False
+
     def finish_stroke(self) -> tuple[tuple[SculptStroke, ...] | None, str | None]:
         """Finalize an active sculpt stroke and clear gesture state.
 
@@ -642,13 +664,7 @@ class SculptController3D(QObject):
         self.preview_timer.stop()
         points = self.points
         target_h = self.target_height_hu
-        self.points = None
-        self.target_height_hu = None
-        self.working_values = None
-        self.applied_count = 0
-        self.preview_heightfield = None
-        self.last_affected_aabb = None
-        self.needs_overlay_refresh = False
+        self._clear_gesture_state()
         opts = self._get_options()
         if opts.sculpt_kind in (SculptKind.RAMP, SculptKind.CLIFF) and len(points) < 2:
             return ((), "Drag along the desired line to shape a ramp or cliff.")
@@ -659,13 +675,7 @@ class SculptController3D(QObject):
 
         self.preview_timer.stop()
         had_preview = self.points is not None or self.preview_heightfield is not None
-        self.points = None
-        self.target_height_hu = None
-        self.working_values = None
-        self.applied_count = 0
-        self.preview_heightfield = None
-        self.last_affected_aabb = None
-        self.needs_overlay_refresh = False
+        self._clear_gesture_state()
         return had_preview
 
 

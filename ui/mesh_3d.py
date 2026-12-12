@@ -43,6 +43,18 @@ class TerrainMesh:
     indices: np.ndarray   # (M,) uint32
     vertex_count: int
     index_count: int
+    grid_shape: tuple[int, int] = (0, 0)
+
+
+@dataclass(frozen=True)
+class TerrainRowPatch:
+    """Contiguous row-slice patch for partial in-place terrain VBO streaming (zero IBO realloc)."""
+
+    vertices: np.ndarray  # ((row_end - row_start) * nc, 8) float32
+    row_start: int
+    row_end: int
+    grid_shape: tuple[int, int]
+    byte_offset: int
 
 
 @dataclass(frozen=True)
@@ -191,6 +203,78 @@ def build_terrain_mesh(field: HeightField, *, max_dim: int = 513) -> TerrainMesh
         indices=np.ascontiguousarray(tris),
         vertex_count=int(verts.shape[0]),
         index_count=int(tris.shape[0]),
+        grid_shape=(int(nr), int(nc)),
+    )
+
+
+def build_terrain_mesh_row_patch(
+    field: HeightField,
+    affected_aabb: tuple[float, float, float, float] | None,
+    *,
+    max_dim: int = 513,
+) -> TerrainRowPatch | None:
+    """Build a bit-exact partial row-slice vertex buffer for in-place terrain VBO updates.
+
+    Computes normals with 1-row padding so every updated vertex matches ``build_terrain_mesh``
+    identically without rebuilding unchanged rows or regenerating triangle indices.
+    """
+
+    heights = np.asarray(field.values, dtype=np.float64)
+    rows, cols = heights.shape
+    if rows < 2 or cols < 2:
+        return None
+    step_r = max(1, (rows - 1 + max_dim - 2) // (max_dim - 1)) if rows > max_dim else 1
+    step_c = max(1, (cols - 1 + max_dim - 2) // (max_dim - 1)) if cols > max_dim else 1
+    r_idx = np.unique(np.append(np.arange(0, rows, step_r), rows - 1))
+    c_idx = np.unique(np.append(np.arange(0, cols, step_c), cols - 1))
+    nr, nc = int(r_idx.size), int(c_idx.size)
+    ys_full = -field.world_height_hu / 2.0 + (r_idx / max(1, rows - 1)) * field.world_height_hu
+
+    if affected_aabb is None:
+        out_r0, out_r1 = 0, nr
+    else:
+        _min_x, min_y, _max_x, max_y = affected_aabb
+        # Expand by 2 mesh rows so central-difference normals stay bit-identical to full mesh.
+        idx_lo = int(np.searchsorted(ys_full, float(min_y), side="left"))
+        idx_hi = int(np.searchsorted(ys_full, float(max_y), side="right"))
+        out_r0 = max(0, idx_lo - 2)
+        out_r1 = min(nr, idx_hi + 2)
+        if out_r0 >= out_r1:
+            return None
+
+    pad_r0 = max(0, out_r0 - 1)
+    pad_r1 = min(nr, out_r1 + 1)
+    z_pad = heights[np.ix_(r_idx[pad_r0:pad_r1], c_idx)]
+    sx = field.world_width_hu / max(1, nc - 1)
+    sy = field.world_height_hu / max(1, nr - 1)
+    if z_pad.shape[0] < 2:
+        return None
+    dzdy_pad, dzdx_pad = np.gradient(z_pad, sy, sx)
+    sl = slice(out_r0 - pad_r0, out_r1 - pad_r0)
+    z = z_pad[sl]
+    nx = -dzdx_pad[sl]
+    ny = -dzdy_pad[sl]
+    nz = np.ones_like(z)
+    inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    nx *= inv_len
+    ny *= inv_len
+    nz *= inv_len
+
+    xs = -field.world_width_hu / 2.0 + (c_idx / max(1, cols - 1)) * field.world_width_hu
+    ys = ys_full[out_r0:out_r1]
+    xx, yy = np.meshgrid(xs, ys)
+    uu = (xx + field.world_width_hu / 2.0) / field.world_width_hu
+    vv = 1.0 - (yy + field.world_height_hu / 2.0) / field.world_height_hu
+    verts = np.ascontiguousarray(
+        np.stack([xx, yy, z, nx, ny, nz, uu, vv], axis=-1).reshape(-1, 8).astype(np.float32)
+    )
+    byte_offset = int(out_r0) * nc * 8 * 4
+    return TerrainRowPatch(
+        vertices=verts,
+        row_start=out_r0,
+        row_end=out_r1,
+        grid_shape=(nr, nc),
+        byte_offset=byte_offset,
     )
 
 

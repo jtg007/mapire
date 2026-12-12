@@ -150,6 +150,11 @@ STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
 STUDIO_UI_VIEW_MODULES: tuple[str, ...] = (
     "ui/collapsible_drawer.py",
     "ui/command_palette_popup.py",
+    "ui/gl_buffer_streaming.py",
+    "ui/gl_canvas_surface.py",
+    "ui/gl_graphics_profile.py",
+    "ui/gl_program_cache.py",
+    "ui/gl_prop_instance_cache.py",
     "ui/inspector_filter_bar.py",
     "ui/inspector_model_preview_3d.py",
     "ui/inspector_preview_raster.py",
@@ -201,11 +206,13 @@ STUDIO_CORE_MODULES: tuple[str, ...] = (
     "core/scene/vmf_lights.py",
     "core/scene/vmf_math.py",
     "core/scene/vmf_mprefab.py",
+    "core/scene/vmf_non_entity_pick_index.py",
     "core/scene/vmf_object_adapters.py",
     "core/scene/vmf_overlay_domains.py",
     "core/scene/vmf_quick_hide.py",
     "core/scene/vmf_surface_store.py",
     "core/scene/vmf_symmetry.py",
+    "core/terrain/sculpt_incremental.py",
 )
 
 STAGE_7A_UI_WORKERS: tuple[str, ...] = (

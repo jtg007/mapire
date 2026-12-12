@@ -106,6 +106,7 @@ void main() {
 # ------------------------------------------------------------------ Shared GLSL 3x3 PCF shadow sampler
 
 GLSL_SHADOW_SAMPLER = """
+uniform int uShadowFastPcf;
 float sampleSunShadowPCF(
     sampler2D shadowMap,
     mat4 lightMVP,
@@ -122,11 +123,22 @@ float sampleSunShadowPCF(
     }
     float ndl = max(dot(n, sunDir), 0.0);
     float bias = clamp(0.00028 + 0.00095 * (1.0 - ndl), 0.00028, 0.0016);
+    float refDepth = uvz.z - bias;
+    if (uShadowFastPcf == 1) {
+        // Laptop / iGPU 4-tap PCF (56% fewer shadow texture fetches, smooth soft edges).
+        vec2 o = vec2(0.5 * texelSize);
+        float vis4 = 0.0;
+        vis4 += (refDepth <= texture(shadowMap, uvz.xy + vec2(-o.x, -o.y)).r) ? 1.0 : 0.0;
+        vis4 += (refDepth <= texture(shadowMap, uvz.xy + vec2( o.x, -o.y)).r) ? 1.0 : 0.0;
+        vis4 += (refDepth <= texture(shadowMap, uvz.xy + vec2(-o.x,  o.y)).r) ? 1.0 : 0.0;
+        vis4 += (refDepth <= texture(shadowMap, uvz.xy + vec2( o.x,  o.y)).r) ? 1.0 : 0.0;
+        return vis4 * 0.25;
+    }
     float vis = 0.0;
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
             float d = texture(shadowMap, uvz.xy + vec2(float(dx), float(dy)) * texelSize).r;
-            vis += (uvz.z - bias <= d) ? 1.0 : 0.0;
+            vis += (refDepth <= d) ? 1.0 : 0.0;
         }
     }
     return vis / 9.0;
@@ -618,23 +630,13 @@ class GLShadowMap:
     def mark_dirty(self) -> None:
         self.dirty = True
 
-    def initialize(self, parent_qobj, gl) -> bool:
-        """Create shadow shader programs and the R32F depth FBO inside an active GL context."""
-
-        self.terrain_prog = self._compile(parent_qobj, SHADOW_TERRAIN_VERT, SHADOW_TERRAIN_FRAG)
-        self.prop_prog = self._compile(parent_qobj, SHADOW_PROP_VERT, SHADOW_PROP_FRAG)
-        if self.terrain_prog is None or self.prop_prog is None:
-            self.available = False
-            return False
-
+    def _allocate_fbo(self, size: int, gl) -> QOpenGLFramebufferObject | None:
         fmt = QOpenGLFramebufferObjectFormat()
         fmt.setAttachment(QOpenGLFramebufferObject.Attachment.Depth)
         fmt.setInternalTextureFormat(GL_R32F)
-        fbo = QOpenGLFramebufferObject(QSize(self.size, self.size), fmt)
+        fbo = QOpenGLFramebufferObject(QSize(size, size), fmt)
         if not fbo.isValid():
-            self.available = False
-            return False
-
+            return None
         tex_id = int(fbo.texture())
         gl.glActiveTexture(GL_TEXTURE0)
         gl.glBindTexture(GL_TEXTURE_2D, tex_id)
@@ -643,9 +645,41 @@ class GLShadowMap:
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
         gl.glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
         gl.glBindTexture(GL_TEXTURE_2D, 0)
+        return fbo
 
+    def initialize(self, parent_qobj, gl) -> bool:
+        """Create shadow shader programs and the R32F depth FBO inside an active GL context."""
+
+        self.terrain_prog = self._compile(parent_qobj, SHADOW_TERRAIN_VERT, SHADOW_TERRAIN_FRAG)
+        self.prop_prog = self._compile(parent_qobj, SHADOW_PROP_VERT, SHADOW_PROP_FRAG)
+        if self.terrain_prog is None or self.prop_prog is None:
+            self.available = False
+            return False
+        fbo = self._allocate_fbo(self.size, gl)
+        if fbo is None:
+            self.available = False
+            return False
         self.fbo = fbo
         self.available = True
+        self.dirty = True
+        return True
+
+    def resize(self, new_size: int, gl) -> bool:
+        """Recreate the R32F shadow FBO at *new_size* inside an active GL context."""
+
+        target = max(256, int(new_size))
+        if target == self.size and self.fbo is not None and self.available:
+            return True
+        self.size = target
+        if not self.available or gl is None:
+            self.dirty = True
+            return False
+        new_fbo = self._allocate_fbo(target, gl)
+        if new_fbo is None:
+            return False
+        if self.fbo is not None:
+            del self.fbo
+        self.fbo = new_fbo
         self.dirty = True
         return True
 

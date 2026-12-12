@@ -96,7 +96,7 @@ def test_gl_prop_cache_clear_defers_off_context_and_drains_on_context(monkeypatc
 
     inst_cache = GLPropInstanceCache()
     fake_vbo = _SpyGLHandle()
-    inst_cache._entries[(1, "models/test/a.mdl", 0)] = (object(), (1, None, None), fake_vbo, 1)  # type: ignore[arg-type]
+    inst_cache._entries[("props", "models/test/a.mdl", 0)] = (1, None, fake_vbo, 1, 52)  # type: ignore[arg-type]
 
     monkeypatch.setattr(QOpenGLContext, "currentContext", staticmethod(lambda: None))
     prop_cache.clear()
@@ -122,15 +122,38 @@ def test_gl_prop_cache_clear_defers_off_context_and_drains_on_context(monkeypatc
 def test_viewport_3d_flush_drains_deferred_gl_caches() -> None:
     """Verify _GLCanvas3D._flush_uploads drains deferred prop caches on active context."""
 
-    vp_path = Path(__file__).resolve().parents[1] / "ui" / "viewport_3d.py"
-    tree = ast.parse(vp_path.read_text(encoding="utf-8"))
+    ui_dir = Path(__file__).resolve().parents[1] / "ui"
+    vp_tree = ast.parse((ui_dir / "viewport_3d.py").read_text(encoding="utf-8"))
+    surf_tree = ast.parse((ui_dir / "gl_canvas_surface.py").read_text(encoding="utf-8"))
+    cleanup_calls: set[str] = set()
     flush_calls: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_flush_uploads":
+    for node in ast.walk(vp_tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "_cleanup_gl":
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Name):
+                        cleanup_calls.add(sub.func.id)
+                    elif isinstance(sub.func, ast.Attribute):
+                        cleanup_calls.add(sub.func.attr)
+        elif isinstance(node, ast.FunctionDef) and node.name == "_flush_uploads":
             for sub in ast.walk(node):
                 if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
                     flush_calls.add(sub.func.attr)
+    surf_cleanup_calls: set[str] = set()
+    for node in ast.walk(surf_tree):
+        if isinstance(node, ast.FunctionDef) and node.name in (
+            "cleanup_canvas_gl_lifecycle",
+            "destroy_canvas_gl_resources_in_context",
+        ):
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Call):
+                    if isinstance(sub.func, ast.Name):
+                        surf_cleanup_calls.add(sub.func.id)
+                    elif isinstance(sub.func, ast.Attribute):
+                        surf_cleanup_calls.add(sub.func.attr)
 
+    assert "cleanup_canvas_gl_lifecycle" in cleanup_calls
+    assert "destroy_canvas_gl_resources_in_context" in surf_cleanup_calls
     assert "drain_deferred_destroy" in flush_calls
 
 

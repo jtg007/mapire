@@ -130,10 +130,11 @@ class AccentLights3DState:
         return 0
 
     def _get_locs(self, prog: Any) -> tuple[int, list[tuple[int, int, int]]]:
-        pid = int(prog.programId()) if hasattr(prog, "programId") else id(prog)
-        cached = self._loc_cache.get(pid)
-        if cached is not None:
-            return cached
+        pid = int(prog.programId()) if hasattr(prog, "programId") else 0
+        if pid > 0:
+            cached = self._loc_cache.get(pid)
+            if cached is not None:
+                return cached
         loc_cnt = int(prog.uniformLocation("uAccentLightCount"))
         arr: list[tuple[int, int, int]] = []
         if loc_cnt >= 0:
@@ -146,8 +147,12 @@ class AccentLights3DState:
                     )
                 )
         entry = (loc_cnt, arr)
-        self._loc_cache[pid] = entry
+        if pid > 0:
+            self._loc_cache[pid] = entry
         return entry
+
+    def clear_location_cache(self) -> None:
+        self._loc_cache.clear()
 
     def upload_uniforms(
         self,
@@ -200,8 +205,8 @@ class AccentLights3DState:
                 gl.glUniform4f(l_cc, cr, cg, cb, cos_inner)
 
 
-def bind_gpu_terrain_uniforms(gl: Any, tprog: Any, canvas: Any, qvec3_cls: Any) -> Any:
-    """Bind GPU terrain textures & lighting uniforms on ``tprog`` (extracted from ``ui/viewport_3d.py``)."""
+def bind_gpu_terrain_uniforms(gl: Any, tprog: Any, canvas: Any, qvec3_cls: Any, *, locs: Any = None) -> tuple[Any, Any]:
+    """Bind GPU terrain textures & lighting uniforms on ``tprog`` using cached uniform locations."""
 
     canvas._gpu_main_tex0.bind(2)
     canvas._gpu_main_tex1.bind(3)
@@ -212,6 +217,31 @@ def bind_gpu_terrain_uniforms(gl: Any, tprog: Any, canvas: Any, qvec3_cls: Any) 
     canvas._gpu_splat_tex.bind(6)
     canvas._gpu_light_tex.bind(7)
     canvas._gpu_track_tex.bind(8)
+    if locs is None:
+        pcache = getattr(canvas, "_prog_cache", None)
+        locs = pcache.for_program(tprog) if pcache is not None else None
+    if locs is not None:
+        for name, unit in (
+            ("uMainTex0", 2), ("uMainTex1", 3), ("uPathTex0", 4), ("uPathTex1", 5),
+            ("uSplatTex", 6), ("uLightTex", 7), ("uTrackTex", 8),
+        ):
+            locs.set_int(gl, name, unit)
+        locs.set_float(gl, "uMainScale0", float(canvas._gpu_main_scale0))
+        locs.set_float(gl, "uMainScale1", float(canvas._gpu_main_scale1))
+        locs.set_int(gl, "uMainSeamless0", int(canvas._gpu_main_seamless0))
+        locs.set_int(gl, "uMainSeamless1", int(canvas._gpu_main_seamless1))
+        locs.set_float(gl, "uPathScale0", float(canvas._gpu_path_scale0))
+        locs.set_float(gl, "uPathScale1", float(canvas._gpu_path_scale1))
+        locs.set_int(gl, "uPathSeamless0", int(canvas._gpu_path_seamless0))
+        locs.set_int(gl, "uPathSeamless1", int(canvas._gpu_path_seamless1))
+        locs.set_int(gl, "uHasPath", 1 if canvas._gpu_has_path else 0)
+        locs.set_3f(gl, "uSunRgb", *canvas._gpu_sun_rgb)
+        locs.set_float(gl, "uSunGain", float(canvas._gpu_sun_gain))
+        locs.set_3f(gl, "uAmbientRgb", *canvas._gpu_ambient_rgb)
+        locs.set_float(gl, "uAmbientGain", float(canvas._gpu_ambient_gain))
+        locs.set_int(gl, "uHasWater", 1 if canvas._gpu_water_level is not None else 0)
+        locs.set_float(gl, "uWaterLevel", float(canvas._gpu_water_level or 0.0))
+        return p0, p1
     for name, unit in (
         ("uMainTex0", 2), ("uMainTex1", 3), ("uPathTex0", 4), ("uPathTex1", 5),
         ("uSplatTex", 6), ("uLightTex", 7), ("uTrackTex", 8),

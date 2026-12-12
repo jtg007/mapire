@@ -184,6 +184,11 @@ from .vmf_entity_pick_index import (
     build_entity_pick_index_3d,
     get_entity_pick_index_3d,
 )
+from .vmf_non_entity_pick_index import (
+    NonEntityPickIndex3D,
+    build_non_entity_pick_index_3d,
+    get_non_entity_pick_index_3d,
+)
 from .vmf_lights import (
     DEFAULT_MAX_LIVE_LIGHTS,
     VMF_DIRECTIONAL_LIGHT_CLASSES,
@@ -843,10 +848,13 @@ __all__ = [
     "VmfBalanceAuditReport",
     "BspRescueSeverity",
     "EntityPickIndex3D",
+    "NonEntityPickIndex3D",
     "PICKABLE_ENTITY_KINDS_3D",
     "PROP_TOGGLE_KINDS_3D",
     "build_entity_pick_index_3d",
+    "build_non_entity_pick_index_3d",
     "get_entity_pick_index_3d",
+    "get_non_entity_pick_index_3d",
     "OverlayChangeMask",
     "OverlayDomainRevisions",
     "compute_overlay_change_mask",

@@ -185,6 +185,18 @@ class VmfDisplacementEngine:
             seam_groups.append((arr, same_mat))
             self._vert_to_seam[arr] = gid
         self._seam_groups = seam_groups
+        self._dirty_side_ids: set[int] = set()
+        self._dirty_all_sides: bool = True
+
+    def consume_dirty_side_ids(self) -> frozenset[int] | None:
+        """Return modified displacement ``side_id`` set since last GPU upload, or ``None`` for full refresh."""
+        if self._dirty_all_sides:
+            self._dirty_all_sides = False
+            self._dirty_side_ids.clear()
+            return None
+        dirty = frozenset(self._dirty_side_ids)
+        self._dirty_side_ids.clear()
+        return dirty
 
     @property
     def patch_count(self) -> int:
@@ -258,6 +270,7 @@ class VmfDisplacementEngine:
         if not np.any(diff >= 1e-4):
             return False
         self._alphas[:] = self._base_alphas
+        self._dirty_all_sides = True
         return True
 
     def current_mesh(self) -> TriangleMeshData:
@@ -324,6 +337,8 @@ class VmfDisplacementEngine:
             for p_idx in self._vert_to_patch[members].tolist():
                 if p_idx >= 0:
                     touched_patches.add(int(p_idx))
+        for p_idx in touched_patches:
+            self._dirty_side_ids.add(int(self._patches[p_idx].side_id))
         return touched_patches
 
     def apply_brush(
@@ -930,6 +945,7 @@ class VmfDisplacementEngine:
         if touched_patches:
             self._recompute_patch_normals(touched_patches)
         self._committed_verts_z[:] = self._verts[:, 2]
+        self._dirty_all_sides = True
         return touched_patches
 
 

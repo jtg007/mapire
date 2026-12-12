@@ -7,8 +7,9 @@ resources degrade gracefully when no Empires game directory is present.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
+from typing import Any
 
 import numpy as np
 from shiboken6 import VoidPtr
@@ -19,6 +20,14 @@ from source.mdl_read import GameModelLibrary, ParsedModel, ScopedModelLibrary
 from source.preview_assets import SkyboxCubemap
 
 from .accent_lights_3d import GLSL_ACCENT_LIGHTS_EVAL
+from .gl_buffer_streaming import upload_buffer_zero_copy
+from .gl_program_cache import detect_mesh_winding_cull_mode
+from .gl_prop_instance_cache import (
+    GLPropInstanceCache,
+    PROP_INSTANCE_FLOATS,
+    PROP_INSTANCE_STRIDE,
+    pack_prop_instance_buffer,
+)
 from .gl_shadows_3d import GLSL_SHADOW_SAMPLER
 
 # Standard OpenGL 3.3 Core numeric constants.
@@ -179,11 +188,15 @@ uniform vec2 uTileCells;
 // Optional view-only Z-Cutaway plane (raw Hammer Units, independent of uZScale)
 uniform int uCutawayEnabled;
 uniform float uCutawayZ;
+uniform int uFastTriplanar;
 
 """ + GLSL_SHADOW_SAMPLER + GLSL_ACCENT_LIGHTS_EVAL + """
 
 vec4 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless, float dist) {
     vec4 nearCol;
+    if (uFastTriplanar == 1 && abs(n.z) > 0.86) {
+        return texture(tex, vec2(pos.x * scale, -pos.y * scale));
+    }
     if (seamless == 1) {
         // Source $seamless_scale triplanar projection (prevents vertical stretching on cliffs)
         vec3 w = pow(abs(n), vec3(4.0));
@@ -203,6 +216,9 @@ vec4 sampleWorldTex(sampler2D tex, vec3 pos, vec3 n, float scale, int seamless, 
         nearCol = mix(cXY, cXY * w.z + cXZ * w.y + cYZ * w.x, wallT);
     } else {
         nearCol = texture(tex, vec2(pos.x * scale, -pos.y * scale));
+    }
+    if (uFastTriplanar == 1) {
+        return nearCol;
     }
     // 37-deg rotated low-frequency macro blend eliminates distant grid tiling on large meadows & cliffs
     vec3 rpos = vec3(
@@ -416,8 +432,12 @@ uniform float uFogMaxDensity;
 uniform int uUseFog;
 uniform float uFogStart;
 uniform float uFogEnd;
+uniform int uFastTriplanar;
 
 vec4 sampleTriplanar(sampler2D tex, vec3 pos, vec3 n, float scale) {
+    if (uFastTriplanar == 1 && abs(n.z) > 0.86) {
+        return texture(tex, vec2(pos.x * scale, -pos.y * scale));
+    }
     vec3 w = pow(abs(n), vec3(4.0));
     w /= max(w.x + w.y + w.z, 1e-4);
     vec4 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale));
@@ -451,11 +471,16 @@ void main() {
         vRawPos.z
     );
     vec4 t0Near = sampleTriplanar(uSkyTex0, vRawPos, n, uSkyScale0);
-    vec4 t0Far  = sampleTriplanar(uSkyTex0, rpos, n, uSkyScale0 * 0.28);
     vec4 t1Near = sampleTriplanar(uSkyTex1, vRawPos, n, uSkyScale1);
-    vec4 t1Far  = sampleTriplanar(uSkyTex1, rpos, n, uSkyScale1 * 0.28);
-    vec3 t0 = mix(t0Near.rgb, t0Far.rgb, clamp(0.18 + 0.44 * farScaleT, 0.0, 0.62));
-    vec3 t1 = mix(t1Near.rgb, t1Far.rgb, clamp(0.18 + 0.44 * farScaleT, 0.0, 0.62));
+    vec3 t0 = t0Near.rgb;
+    vec3 t1 = t1Near.rgb;
+    if (uFastTriplanar == 0) {
+        vec4 t0Far = sampleTriplanar(uSkyTex0, rpos, n, uSkyScale0 * 0.28);
+        vec4 t1Far = sampleTriplanar(uSkyTex1, rpos, n, uSkyScale1 * 0.28);
+        float farMix = clamp(0.18 + 0.44 * farScaleT, 0.0, 0.62);
+        t0 = mix(t0, t0Far.rgb, farMix);
+        t1 = mix(t1, t1Far.rgb, farMix);
+    }
     float borderBlend = smoothstep(0.0, 768.0, distOut);
     float effAlpha = clamp(vAlpha, 0.0, 1.0);
     float sunVis = 1.0;
@@ -982,6 +1007,9 @@ class GLPropSubmesh:
     tint_rgb: tuple[float, float, float]
     translucent: bool = False
     unlit: bool = False
+    cull_front_face: int = 0
+    vaos: dict[int, Any] = field(default_factory=dict)
+    inst_vaos: dict[tuple[int, int], Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -1016,132 +1044,8 @@ def source_angle_matrix_qmat3(pitch_deg: float, yaw_deg: float, roll_deg: float)
     return QMatrix3x3(list(source_angle_matrix_rows(pitch_deg, yaw_deg, roll_deg)))
 
 
-PROP_INSTANCE_FLOATS = 13
-PROP_INSTANCE_STRIDE = PROP_INSTANCE_FLOATS * 4
-
-
-def pack_prop_instance_buffer(instances: Sequence[object]) -> np.ndarray:
-    """Pack prop transforms into a contiguous ``(N, 13)`` float32 buffer for GL instancing.
-
-    Layout per instance (52 bytes):
-      ``[x, y, z, scale, rot_col0(3), rot_col1(3), rot_col2(3)]``
-    matching ``mat3(aInstRot0, aInstRot1, aInstRot2) == uRotMat`` identically.
-    """
-
-    n = len(instances)
-    if n == 0:
-        return np.empty((0, PROP_INSTANCE_FLOATS), dtype=np.float32)
-    xs = np.fromiter((float(inst.x) for inst in instances), dtype=np.float64, count=n)
-    ys = np.fromiter((float(inst.y) for inst in instances), dtype=np.float64, count=n)
-    zs = np.fromiter((float(inst.z) for inst in instances), dtype=np.float64, count=n)
-    scales = np.fromiter((float(inst.scale) for inst in instances), dtype=np.float64, count=n)
-    pitch = np.radians(np.fromiter((float(inst.pitch_degrees) for inst in instances), dtype=np.float64, count=n))
-    yaw = np.radians(np.fromiter((float(inst.yaw_degrees) for inst in instances), dtype=np.float64, count=n))
-    roll = np.radians(np.fromiter((float(inst.roll_degrees) for inst in instances), dtype=np.float64, count=n))
-
-    sp, cp = np.sin(pitch), np.cos(pitch)
-    sy, cy = np.sin(yaw), np.cos(yaw)
-    sr, cr = np.sin(roll), np.cos(roll)
-
-    out = np.empty((n, PROP_INSTANCE_FLOATS), dtype=np.float32)
-    out[:, 0] = xs
-    out[:, 1] = ys
-    out[:, 2] = zs
-    out[:, 3] = scales
-    # Column 0 of Valve AngleMatrix(pitch, yaw, roll)
-    out[:, 4] = cp * cy
-    out[:, 5] = cp * sy
-    out[:, 6] = -sp
-    # Column 1
-    out[:, 7] = sr * sp * cy - cr * sy
-    out[:, 8] = sr * sp * sy + cr * cy
-    out[:, 9] = sr * cp
-    # Column 2
-    out[:, 10] = cr * sp * cy + sr * sy
-    out[:, 11] = cr * sp * sy - sr * cy
-    out[:, 12] = cr * cp
-    return np.ascontiguousarray(out)
-
-
-class GLPropInstanceCache:
-    """Caches GPU instance VBOs for ``(groups_dict, model_path, skin)`` across frames."""
-
-    def __init__(self, max_entries: int = 256) -> None:
-        self._max_entries = max(32, int(max_entries))
-        # key -> (groups_ref, signature, vbo, instance_count)
-        self._entries: dict[tuple[int, str, int], tuple[object, tuple[int, object, object], QOpenGLBuffer, int]] = {}
-        self._deferred_destroy: list[QOpenGLBuffer] = []
-
-    def _drain_deferred_destroy(self) -> None:
-        if not self._deferred_destroy or QOpenGLContext.currentContext() is None:
-            return
-        for vbo in self._deferred_destroy:
-            vbo.destroy()
-        self._deferred_destroy.clear()
-
-    def drain_deferred_destroy(self) -> None:
-        """Destroy any VBOs retired off-context once an OpenGL context is current."""
-
-        self._drain_deferred_destroy()
-
-    def get_or_upload(
-        self,
-        groups_ref: object,
-        model_path: str,
-        skin_idx: int,
-        instances: Sequence[object],
-    ) -> tuple[QOpenGLBuffer, int] | None:
-        self._drain_deferred_destroy()
-        n = len(instances)
-        if n == 0:
-            return None
-        key = (id(groups_ref), model_path, int(skin_idx))
-        sig = (n, instances[0], instances[-1])
-        cached = self._entries.get(key)
-        if cached is not None and cached[0] is groups_ref and cached[1] == sig:
-            return cached[2], cached[3]
-
-        buf = pack_prop_instance_buffer(instances)
-        if cached is not None:
-            vbo = cached[2]
-        else:
-            if len(self._entries) >= self._max_entries:
-                oldest_key = next(iter(self._entries))
-                _, _, old_vbo, _ = self._entries.pop(oldest_key)
-                old_vbo.destroy()
-            vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
-            vbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
-            if not vbo.create():
-                return None
-        vbo.bind()
-        vbo.allocate(buf.tobytes(), buf.nbytes)
-        vbo.release()
-        self._entries[key] = (groups_ref, sig, vbo, n)
-        return vbo, n
-
-    def invalidate_models(self, model_paths: Iterable[str]) -> None:
-        """Destroy and remove cached VBOs only for keys whose ``model_path`` is in ``model_paths``."""
-
-        targets = set(model_paths)
-        if not targets:
-            return
-        has_ctx = QOpenGLContext.currentContext() is not None
-        for key in [k for k in self._entries if k[1] in targets]:
-            _gref, _sig, vbo, _n = self._entries.pop(key)
-            if has_ctx or not isinstance(vbo, QOpenGLBuffer) or not vbo.isCreated():
-                vbo.destroy()
-            else:
-                self._deferred_destroy.append(vbo)
-
-    def clear(self) -> None:
-        self._drain_deferred_destroy()
-        has_ctx = QOpenGLContext.currentContext() is not None
-        for _gref, _sig, vbo, _n in self._entries.values():
-            if has_ctx or not isinstance(vbo, QOpenGLBuffer) or not vbo.isCreated():
-                vbo.destroy()
-            else:
-                self._deferred_destroy.append(vbo)
-        self._entries.clear()
+# GLPropInstanceCache & pack_prop_instance_buffer live in ui/gl_prop_instance_cache.py
+# and are re-exported above for backward compatibility.
 
 
 class GLPropCache:
@@ -1155,6 +1059,14 @@ class GLPropCache:
     @staticmethod
     def _destroy_model(model: GLPropModel) -> None:
         for sub in model.submeshes:
+            for vao in sub.vaos.values():
+                if vao.isCreated():
+                    vao.destroy()
+            sub.vaos.clear()
+            for vao in sub.inst_vaos.values():
+                if vao.isCreated():
+                    vao.destroy()
+            sub.inst_vaos.clear()
             sub.vbo.destroy()
             sub.ibo.destroy()
             if sub.texture is not None:
@@ -1246,7 +1158,7 @@ class GLPropCache:
             if not vbo.create():
                 continue
             vbo.bind()
-            vbo.allocate(sub.vertices.tobytes(), sub.vertices.nbytes)
+            upload_buffer_zero_copy(vbo, sub.vertices, reallocate=True)
             vbo.release()
 
             ibo = QOpenGLBuffer(QOpenGLBuffer.Type.IndexBuffer)
@@ -1255,7 +1167,7 @@ class GLPropCache:
                 vbo.destroy()
                 continue
             ibo.bind()
-            ibo.allocate(sub.indices.tobytes(), sub.indices.nbytes)
+            upload_buffer_zero_copy(ibo, sub.indices, reallocate=True)
             ibo.release()
 
             tex: QOpenGLTexture | None = None
@@ -1272,17 +1184,25 @@ class GLPropCache:
             is_soft_translucent = bool(sub.material.translucent) and not bool(sub.material.alpha_test) and (
                 is_unlit or "cloud" in sub.material_name.lower()
             )
+            is_alpha_test = bool(sub.material.alpha_test or (sub.material.translucent and not is_soft_translucent))
+            is_no_cull = bool(sub.material.no_cull or is_soft_translucent)
+            cull_face = (
+                0
+                if (is_no_cull or is_alpha_test or is_soft_translucent)
+                else detect_mesh_winding_cull_mode(sub.vertices, sub.indices)
+            )
             gl_subs.append(
                 GLPropSubmesh(
                     vbo=vbo,
                     ibo=ibo,
                     index_count=int(sub.indices.size),
                     texture=tex,
-                    alpha_test=bool(sub.material.alpha_test or (sub.material.translucent and not is_soft_translucent)),
-                    no_cull=bool(sub.material.no_cull or is_soft_translucent),
+                    alpha_test=is_alpha_test,
+                    no_cull=is_no_cull,
                     tint_rgb=sub.material.tint_rgb,
                     translucent=is_soft_translucent,
                     unlit=is_unlit,
+                    cull_front_face=cull_face,
                 )
             )
         if not gl_subs:
@@ -1421,10 +1341,14 @@ uniform float uShadowTexelSize;
 uniform int uShowWireframe;
 uniform int uCutawayEnabled;
 uniform float uCutawayZ;
+uniform int uFastTriplanar;
 
 """ + GLSL_SHADOW_SAMPLER + GLSL_ACCENT_LIGHTS_EVAL + """
 
 vec3 sampleTriplanar(sampler2D tex, vec3 pos, vec3 n, float scale) {
+    if (uFastTriplanar == 1 && abs(n.z) > 0.86) {
+        return texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
+    }
     vec3 w = pow(abs(n), vec3(4.0));
     w /= max(w.x + w.y + w.z, 1e-4);
     vec3 cXY = texture(tex, vec2(pos.x * scale, -pos.y * scale)).rgb;
@@ -1437,6 +1361,9 @@ vec3 sampleTriplanarAntiTile(sampler2D tex, vec3 pos, vec3 n, float scale, float
     // Blend near detail with a rotated low-frequency macro sample to prevent regular waffle tiling
     // across large 16k-32k HU community maps while keeping crisp ground-level detail.
     vec3 nearCol = sampleTriplanar(tex, pos, n, scale);
+    if (uFastTriplanar == 1) {
+        return nearCol;
+    }
     // 37-degree rotated coordinates at 0.24x frequency break axis-aligned repetition cleanly
     vec3 rpos = vec3(
         pos.x * 0.7986 - pos.y * 0.6018,
@@ -1631,6 +1558,13 @@ class GLVmfMaterialBatch:
     vertices_buf: np.ndarray | None = None
     source_side_ids: np.ndarray | None = None
     base_vertices: np.ndarray | None = None
+    side_id_set: frozenset[int] = frozenset()
+    bounds_min: tuple[float, float, float] | None = None
+    bounds_max: tuple[float, float, float] | None = None
+    vao: Any = None
+    vao_key: tuple[int, int] = (0, 0)
+    shadow_vao: Any = None
+    shadow_vao_key: tuple[int, int] = (0, 0)
 
 
 __all__ = [

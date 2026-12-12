@@ -570,6 +570,7 @@ class PlaytestController3D(QObject):
 
     mode_changed = Signal(object)       # PlaytestMode
     state_updated = Signal(object)      # PlaytestState | None
+    input_activity = Signal()           # Emitted on any user input to wake idle timer immediately
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -583,6 +584,14 @@ class PlaytestController3D(QObject):
     @property
     def active(self) -> bool:
         return self.mode is not PlaytestMode.EDITOR and self.state is not None
+
+    @property
+    def has_active_input(self) -> bool:
+        return bool(self._keys_down)
+
+    def reset_tick_clock(self) -> None:
+        """Reset monotonic tick timestamp when waking from an idle pause to prevent dt jumps."""
+        self._last_tick_time = time.monotonic()
 
     def start(
         self,
@@ -636,6 +645,7 @@ class PlaytestController3D(QObject):
         apply_pose_to_camera(camera, pose)
         self.mode_changed.emit(self.mode)
         self.state_updated.emit(self.state)
+        self.input_activity.emit()
         return self.state
 
     def cycle_vehicle(
@@ -674,6 +684,7 @@ class PlaytestController3D(QObject):
     def set_action_pressed(self, action: str, pressed: bool) -> None:
         if pressed:
             self._keys_down.add(action)
+            self.input_activity.emit()
         else:
             self._keys_down.discard(action)
 
@@ -697,6 +708,7 @@ class PlaytestController3D(QObject):
         pose = playtest_camera_pose(self.state, world, z_scale=z_scale)
         apply_pose_to_camera(camera, pose)
         self.state_updated.emit(self.state)
+        self.input_activity.emit()
         return self.state
 
     def apply_wheel(
@@ -713,6 +725,7 @@ class PlaytestController3D(QObject):
         pose = playtest_camera_pose(self.state, world, z_scale=z_scale)
         apply_pose_to_camera(camera, pose)
         self.state_updated.emit(self.state)
+        self.input_activity.emit()
         return True
 
     def unstuck(
@@ -728,6 +741,7 @@ class PlaytestController3D(QObject):
         pose = playtest_camera_pose(self.state, world, z_scale=z_scale)
         apply_pose_to_camera(camera, pose)
         self.state_updated.emit(self.state)
+        self.input_activity.emit()
         return True
 
     def toggle_tank_camera(
@@ -744,6 +758,7 @@ class PlaytestController3D(QObject):
         pose = playtest_camera_pose(self.state, world, z_scale=z_scale)
         apply_pose_to_camera(camera, pose)
         self.state_updated.emit(self.state)
+        self.input_activity.emit()
         return True
 
     def tick(

@@ -14,6 +14,8 @@ from PySide6.QtOpenGL import QOpenGLBuffer
 
 from core.scene import SceneBackend, TriangleMeshData, filter_material_batch_vertices_by_side_ids
 
+from .gl_buffer_streaming import upload_2d_texture_subrects, upload_buffer_zero_copy
+from .gl_program_cache import GLProgramCache, aabb_intersects_frustum, bind_vmf_batch_vao
 from .gl_scene_3d import (
     GL_BLEND,
     GL_FLOAT,
@@ -149,9 +151,27 @@ def scene_volumes_to_colored_3d(backend: SceneBackend, enabled: frozenset[str]) 
     return ColoredMesh(stacked, int(stacked.shape[0]))
 
 
+def _vertices_aabb(verts: np.ndarray | None) -> tuple[tuple[float, float, float] | None, tuple[float, float, float] | None]:
+    if verts is None:
+        return None, None
+    arr = np.asarray(verts, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] < 3:
+        return None, None
+    xyz = arr[:, 0:3]
+    mn = xyz.min(axis=0)
+    mx = xyz.max(axis=0)
+    return (float(mn[0]), float(mn[1]), float(mn[2])), (float(mx[0]), float(mx[1]), float(mx[2]))
+
+
 def destroy_gl_batches_3d(batches: list[GLVmfMaterialBatch]) -> None:
-    """Release VBOs and textures owned by a list of :class:`GLVmfMaterialBatch` items."""
+    """Release VBOs, VAOs, and textures owned by a list of :class:`GLVmfMaterialBatch` items."""
     for batch in batches:
+        if batch.vao is not None and batch.vao.isCreated():
+            batch.vao.destroy()
+        batch.vao = None
+        if batch.shadow_vao is not None and batch.shadow_vao.isCreated():
+            batch.shadow_vao.destroy()
+        batch.shadow_vao = None
         batch.vbo.destroy()
         if batch.tex0 is not None:
             batch.tex0.destroy()
@@ -163,6 +183,8 @@ def destroy_gl_batches_3d(batches: list[GLVmfMaterialBatch]) -> None:
 def _apply_batch_visibility_filter_gl(
     batches: list[GLVmfMaterialBatch],
     backend: Any,
+    *,
+    dirty_side_ids: frozenset[int] | None = None,
 ) -> None:
     """Refresh textured VMF batch VBOs in O(M) for Quick-Hide / Visgroups without reloading VTFs."""
     if not batches or backend is None:
@@ -173,6 +195,8 @@ def _apply_batch_visibility_filter_gl(
         src_verts = batch.vertices_buf if batch.vertices_buf is not None else batch.base_vertices
         if src_verts is None or batch.source_side_ids is None:
             continue
+        if dirty_side_ids is not None and batch.side_id_set and batch.side_id_set.isdisjoint(dirty_side_ids):
+            continue
         filtered, vcount = filter_material_batch_vertices_by_side_ids(
             src_verts,
             batch.source_side_ids,
@@ -181,7 +205,10 @@ def _apply_batch_visibility_filter_gl(
         )
         batch.vbo.bind()
         if vcount > 0:
-            batch.vbo.allocate(filtered.tobytes(), filtered.nbytes)
+            upload_buffer_zero_copy(batch.vbo, filtered, reallocate=True)
+            batch.bounds_min, batch.bounds_max = _vertices_aabb(filtered)
+        else:
+            batch.bounds_min, batch.bounds_max = None, None
         batch.vbo.release()
         batch.vertex_count = vcount
 
@@ -276,11 +303,18 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
 
     if canvas._pending_splat_preview_rgba is not None:
         splat_arr = canvas._pending_splat_preview_rgba
+        dirty_rects = getattr(canvas, "_pending_splat_dirty_rects", None)
         canvas._pending_splat_preview_rgba = None
+        canvas._pending_splat_dirty_rects = None
         if canvas._gpu_terrain_ready:
-            canvas._gpu_splat_tex = upload_2d_texture(
-                canvas._gpu_splat_tex, splat_arr, has_alpha=True, repeat=False, mipmaps=False
+            used_subrect = (
+                dirty_rects is not None
+                and upload_2d_texture_subrects(canvas._gl_funcs, canvas._gpu_splat_tex, splat_arr, dirty_rects)
             )
+            if not used_subrect:
+                canvas._gpu_splat_tex = upload_2d_texture(
+                    canvas._gpu_splat_tex, splat_arr, has_alpha=True, repeat=False, mipmaps=False
+                )
 
     if canvas._pending_horizon_mesh is not None:
         hmesh = canvas._pending_horizon_mesh
@@ -292,7 +326,7 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
             canvas._horizon_vbo = hvbo
         if hmesh.vertex_count > 0:
             canvas._horizon_vbo.bind()
-            canvas._horizon_vbo.allocate(hmesh.vertices.tobytes(), hmesh.vertices.nbytes)
+            upload_buffer_zero_copy(canvas._horizon_vbo, hmesh.vertices, reallocate=True)
             canvas._horizon_vbo.release()
         canvas._horizon_vert_count = hmesh.vertex_count
 
@@ -307,7 +341,7 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                 wvbo.create()
                 canvas._water_vbo = wvbo
             canvas._water_vbo.bind()
-            canvas._water_vbo.allocate(wmesh.vertices.tobytes(), wmesh.vertices.nbytes)
+            upload_buffer_zero_copy(canvas._water_vbo, wmesh.vertices, reallocate=True)
             canvas._water_vbo.release()
             canvas._water_vert_count = wmesh.vertex_count
             canvas._water_tropical = bool(wmesh.tropical)
@@ -325,7 +359,7 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                 svbo.create()
                 canvas._skybox_bounds_vbo = svbo
             canvas._skybox_bounds_vbo.bind()
-            canvas._skybox_bounds_vbo.allocate(smesh.vertices.tobytes(), smesh.vertices.nbytes)
+            upload_buffer_zero_copy(canvas._skybox_bounds_vbo, smesh.vertices, reallocate=True)
             canvas._skybox_bounds_vbo.release()
             canvas._skybox_bounds_vert_count = smesh.vertex_count
         else:
@@ -334,9 +368,10 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
     if canvas._pending_terrain_mesh is not None:
         mesh = canvas._pending_terrain_mesh
         canvas._pending_terrain_mesh = None
+        canvas._pending_terrain_row_patches = []
         if canvas._terrain_vbo is None:
             vbo = QOpenGLBuffer(QOpenGLBuffer.Type.VertexBuffer)
-            vbo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
+            vbo.setUsagePattern(QOpenGLBuffer.UsagePattern.DynamicDraw)
             vbo.create()
             canvas._terrain_vbo = vbo
         if canvas._terrain_ibo is None:
@@ -344,13 +379,40 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
             ibo.setUsagePattern(QOpenGLBuffer.UsagePattern.StaticDraw)
             ibo.create()
             canvas._terrain_ibo = ibo
+        mesh_shape = getattr(mesh, "grid_shape", (0, 0))
+        prev_vbo_shape = getattr(canvas, "_terrain_grid_shape", None)
+        prev_ibo_shape = getattr(canvas, "_terrain_ibo_shape", None)
         canvas._terrain_vbo.bind()
-        canvas._terrain_vbo.allocate(mesh.vertices.tobytes(), mesh.vertices.nbytes)
+        if prev_vbo_shape == mesh_shape and mesh_shape != (0, 0):
+            upload_buffer_zero_copy(canvas._terrain_vbo, mesh.vertices, offset_bytes=0, reallocate=False)
+        else:
+            upload_buffer_zero_copy(canvas._terrain_vbo, mesh.vertices, reallocate=True)
+            canvas._terrain_grid_shape = mesh_shape
         canvas._terrain_vbo.release()
-        canvas._terrain_ibo.bind()
-        canvas._terrain_ibo.allocate(mesh.indices.tobytes(), mesh.indices.nbytes)
-        canvas._terrain_ibo.release()
+        if prev_ibo_shape != mesh_shape or mesh_shape == (0, 0) or canvas._terrain_index_count != mesh.index_count:
+            canvas._terrain_ibo.bind()
+            upload_buffer_zero_copy(canvas._terrain_ibo, mesh.indices, reallocate=True)
+            canvas._terrain_ibo.release()
+            canvas._terrain_ibo_shape = mesh_shape
         canvas._terrain_index_count = mesh.index_count
+        if canvas._pending_terrain_mark_shadows_dirty:
+            canvas._shadow_map.mark_dirty()
+        canvas._pending_terrain_mark_shadows_dirty = True
+
+    if getattr(canvas, "_pending_terrain_row_patches", None):
+        patches = canvas._pending_terrain_row_patches
+        canvas._pending_terrain_row_patches = []
+        if canvas._terrain_vbo is not None:
+            canvas._terrain_vbo.bind()
+            for patch in patches:
+                if getattr(canvas, "_terrain_grid_shape", None) == patch.grid_shape:
+                    upload_buffer_zero_copy(
+                        canvas._terrain_vbo,
+                        patch.vertices,
+                        offset_bytes=patch.byte_offset,
+                        reallocate=False,
+                    )
+            canvas._terrain_vbo.release()
         if canvas._pending_terrain_mark_shadows_dirty:
             canvas._shadow_map.mark_dirty()
         canvas._pending_terrain_mark_shadows_dirty = True
@@ -366,7 +428,7 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                 gvbo.create()
                 canvas._grass_vbo = gvbo
             canvas._grass_vbo.bind()
-            canvas._grass_vbo.allocate(gmesh.vertices.tobytes(), gmesh.vertices.nbytes)
+            upload_buffer_zero_copy(canvas._grass_vbo, gmesh.vertices, reallocate=True)
             canvas._grass_vbo.release()
             canvas._grass_vert_count = gmesh.vertex_count
             canvas._grass_root_rgb = gmesh.root_rgb
@@ -400,7 +462,7 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                 vbo.create()
             if mesh.vertex_count > 0:
                 vbo.bind()
-                vbo.allocate(mesh.vertices.tobytes(), mesh.vertices.nbytes)
+                upload_buffer_zero_copy(vbo, mesh.vertices, reallocate=True)
                 vbo.release()
             canvas._layer_vbos[name] = (vbo, mesh.vertex_count)
         canvas._pending_colored = {}
@@ -419,13 +481,14 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
             if not vbo.create():
                 continue
             vbo.bind()
-            vbo.allocate(batch.vertices.tobytes(), batch.vertices.nbytes)
+            upload_buffer_zero_copy(vbo, batch.vertices, reallocate=True)
             vbo.release()
             tex0 = (
                 upload_2d_texture(None, batch.texture_rgba, has_alpha=True, repeat=True, mipmaps=True)
                 if batch.texture_rgba is not None
                 else None
             )
+            bmin, bmax = _vertices_aabb(batch.vertices)
             canvas._structure_gl_batches.append(
                 GLVmfMaterialBatch(
                     vbo=vbo,
@@ -438,6 +501,8 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                     scale1=1.0,
                     seamless_scale=0.0,
                     tint_rgb=batch.tint_rgb,
+                    bounds_min=bmin,
+                    bounds_max=bmax,
                 )
             )
 
@@ -461,7 +526,7 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
             if not vbo.create():
                 continue
             vbo.bind()
-            vbo.allocate(batch.vertices.tobytes(), batch.vertices.nbytes)
+            upload_buffer_zero_copy(vbo, batch.vertices, reallocate=True)
             vbo.release()
             tex0 = (
                 upload_2d_texture(None, batch.rgba0, has_alpha=True, repeat=True, mipmaps=True)
@@ -473,6 +538,7 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                 if batch.rgba1 is not None
                 else None
             )
+            bmin, bmax = _vertices_aabb(batch.vertices)
             canvas._vmf_gl_batches.append(
                 GLVmfMaterialBatch(
                     vbo=vbo,
@@ -493,6 +559,13 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
                     ),
                     source_side_ids=src_sids,
                     base_vertices=batch.vertices if (src_sids is not None and batch.source_vertex_indices is None) else None,
+                    side_id_set=(
+                        frozenset(int(x) for x in np.unique(src_sids).tolist())
+                        if src_sids is not None and src_sids.size > 0
+                        else frozenset()
+                    ),
+                    bounds_min=bmin,
+                    bounds_max=bmax,
                 )
             )
         be_vis = canvas._scene_backend
@@ -509,21 +582,27 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
         disp_eng = getattr(be, "displacement_engine", None) if be is not None else None
         if disp_eng is not None and canvas._vmf_gl_batches:
             verts_arr, norms_arr, alphas_arr = disp_eng.current_channels_readonly()
+            dirty_sides = (
+                disp_eng.consume_dirty_side_ids() if hasattr(disp_eng, "consume_dirty_side_ids") else None
+            )
             vis_active = bool(getattr(be, "quick_hide_active", False) or getattr(be, "visgroup_filter_active", False))
             for batch in canvas._vmf_gl_batches:
                 fi = batch.source_vertex_indices
                 buf = batch.vertices_buf
                 if fi is None or buf is None or buf.shape[0] != fi.size:
                     continue
+                if dirty_sides is not None and batch.side_id_set and batch.side_id_set.isdisjoint(dirty_sides):
+                    continue
                 buf[:, 0:3] = verts_arr[fi]
                 buf[:, 3:6] = norms_arr[fi]
                 buf[:, 8] = alphas_arr[fi]
+                batch.bounds_min, batch.bounds_max = _vertices_aabb(buf)
                 if not vis_active:
                     batch.vbo.bind()
-                    batch.vbo.write(0, buf.tobytes(), buf.nbytes)
+                    upload_buffer_zero_copy(batch.vbo, buf, offset_bytes=0, reallocate=False)
                     batch.vbo.release()
             if vis_active:
-                _apply_batch_visibility_filter_gl(canvas._vmf_gl_batches, be)
+                _apply_batch_visibility_filter_gl(canvas._vmf_gl_batches, be, dirty_side_ids=dirty_sides)
 
     be_cur = canvas._scene_backend
     if be_cur is not None and canvas._vmf_gl_batches:
@@ -534,9 +613,16 @@ def flush_canvas_uploads_3d(canvas: Any) -> None:
             canvas._shadow_map.mark_dirty()
 
 
-def upload_cutaway_uniforms_3d(gl: Any, prog: Any, canvas: Any) -> None:
-    """Bind view-only ``uCutawayEnabled`` and ``uCutawayZ`` uniforms for the active 3D shader."""
+def upload_cutaway_uniforms_3d(gl: Any, prog: Any, canvas: Any, *, locs: Any = None) -> None:
+    """Bind view-only ``uCutawayEnabled`` and ``uCutawayZ`` uniforms using cached locations."""
     cut_z = canvas.effective_cutaway_z() if hasattr(canvas, "effective_cutaway_z") else None
+    if locs is None:
+        pcache = getattr(canvas, "_prog_cache", None)
+        locs = pcache.for_program(prog) if pcache is not None else None
+    if locs is not None:
+        locs.set_int(gl, "uCutawayEnabled", 1 if cut_z is not None else 0)
+        locs.set_float(gl, "uCutawayZ", float(cut_z) if cut_z is not None else 1e9)
+        return
     loc_en = prog.uniformLocation("uCutawayEnabled")
     if loc_en >= 0:
         gl.glUniform1i(loc_en, 1 if cut_z is not None else 0)
@@ -545,8 +631,16 @@ def upload_cutaway_uniforms_3d(gl: Any, prog: Any, canvas: Any) -> None:
         gl.glUniform1f(loc_z, float(cut_z) if cut_z is not None else 1e9)
 
 
-def bind_mvp_z_and_cutaway_3d(gl: Any, prog: Any, q_mvp: Any, canvas: Any) -> None:
+def bind_mvp_z_and_cutaway_3d(gl: Any, prog: Any, q_mvp: Any, canvas: Any, *, locs: Any = None) -> None:
     """Bind ``uMVP``, ``uZScale``, and Z-Cutaway uniforms onto an already-bound 3D shader."""
+    if locs is None:
+        pcache = getattr(canvas, "_prog_cache", None)
+        locs = pcache.for_program(prog) if pcache is not None else None
+    if locs is not None:
+        locs.set_mat4("uMVP", q_mvp)
+        locs.set_float(gl, "uZScale", float(canvas.z_scale))
+        upload_cutaway_uniforms_3d(gl, prog, canvas, locs=locs)
+        return
     prog.setUniformValue("uMVP", q_mvp)
     gl.glUniform1f(prog.uniformLocation("uZScale"), float(canvas.z_scale))
     upload_cutaway_uniforms_3d(gl, prog, canvas)
@@ -568,6 +662,7 @@ def draw_vmf_material_batches_3d(
     shadows_on: bool,
     q_light_mvp: Any,
     shadow_texel: float,
+    frustum_planes: tuple = (),
 ) -> None:
     """Render textured VMF material batches or procedural textured Structure Prefabs."""
     active_mat_batches = (
@@ -578,56 +673,59 @@ def draw_vmf_material_batches_3d(
     if canvas._vmf_mat_prog is None or not active_mat_batches:
         return
     vprog = canvas._vmf_mat_prog
+    pcache = getattr(canvas, "_prog_cache", None)
+    locs = pcache.for_program(vprog) if pcache is not None else GLProgramCache().for_program(vprog)
+    prof = getattr(canvas, "resolved_graphics_profile", None)
     vprog.bind()
-    vprog.setUniformValue("uMVP", q_mvp)
-    gl.glUniform1f(vprog.uniformLocation("uZScale"), float(canvas.z_scale))
-    vprog.setUniformValue("uSunDir", sun_vec)
-    vprog.setUniformValue("uSunRgb", QVector3D(*canvas._gpu_sun_rgb))
-    gl.glUniform1f(vprog.uniformLocation("uSunGain"), float(canvas._gpu_sun_gain))
-    vprog.setUniformValue("uAmbientRgb", QVector3D(*canvas._gpu_ambient_rgb))
-    gl.glUniform1f(vprog.uniformLocation("uAmbientGain"), float(canvas._gpu_ambient_gain))
-    vprog.setUniformValue("uEyePos", eye_vec)
-    vprog.setUniformValue("uFogColor", fog_vec)
-    vprog.setUniformValue("uFogColor2", fog2_vec)
-    vprog.setUniformValue("uFogDir", fog_dir_vec)
-    gl.glUniform1f(vprog.uniformLocation("uFogMaxDensity"), fog_max_d)
-    gl.glUniform1i(vprog.uniformLocation("uUseDirFog"), 1)
-    gl.glUniform1i(vprog.uniformLocation("uUseFog"), 1 if canvas.show_fog else 0)
-    gl.glUniform1f(vprog.uniformLocation("uFogStart"), float(dyn_fog_start))
-    gl.glUniform1f(vprog.uniformLocation("uFogEnd"), float(dyn_fog_end))
-    gl.glUniform1i(vprog.uniformLocation("uShowWireframe"), 1 if canvas.show_wireframe else 0)
-    upload_cutaway_uniforms_3d(gl, vprog, canvas)
+    locs.set_mat4("uMVP", q_mvp)
+    locs.set_float(gl, "uZScale", float(canvas.z_scale))
+    locs.set_vec3_obj(gl, "uSunDir", sun_vec)
+    locs.set_3f(gl, "uSunRgb", *canvas._gpu_sun_rgb)
+    locs.set_float(gl, "uSunGain", float(canvas._gpu_sun_gain))
+    locs.set_3f(gl, "uAmbientRgb", *canvas._gpu_ambient_rgb)
+    locs.set_float(gl, "uAmbientGain", float(canvas._gpu_ambient_gain))
+    locs.set_vec3_obj(gl, "uEyePos", eye_vec)
+    locs.set_vec3_obj(gl, "uFogColor", fog_vec)
+    locs.set_vec3_obj(gl, "uFogColor2", fog2_vec)
+    locs.set_vec3_obj(gl, "uFogDir", fog_dir_vec)
+    locs.set_float(gl, "uFogMaxDensity", fog_max_d)
+    locs.set_int(gl, "uUseDirFog", 1)
+    locs.set_int(gl, "uUseFog", 1 if canvas.show_fog else 0)
+    locs.set_float(gl, "uFogStart", float(dyn_fog_start))
+    locs.set_float(gl, "uFogEnd", float(dyn_fog_end))
+    locs.set_int(gl, "uShowWireframe", 1 if canvas.show_wireframe else 0)
+    locs.set_int(gl, "uFastTriplanar", 1 if (prof is not None and prof.fast_triplanar) else 0)
+    locs.set_int(gl, "uShadowFastPcf", 1 if (prof is not None and prof.shadow_fast_pcf) else 0)
+    upload_cutaway_uniforms_3d(gl, vprog, canvas, locs=locs)
     canvas._accent_lights.upload_uniforms(
         gl,
         vprog,
         z_scale=float(canvas.z_scale),
         focus_xyz=(float(eye_vec.x()), float(eye_vec.y()), float(eye_vec.z())),
     )
-    gl.glUniform1i(vprog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
-    vprog.setUniformValue("uLightMVP", q_light_mvp)
-    gl.glUniform1f(vprog.uniformLocation("uShadowTexelSize"), shadow_texel)
+    locs.set_int(gl, "uShadowsEnabled", 1 if shadows_on else 0)
+    locs.set_mat4("uLightMVP", q_light_mvp)
+    locs.set_float(gl, "uShadowTexelSize", shadow_texel)
     if shadows_on:
         canvas._shadow_map.bind_texture(gl, 2)
-        gl.glUniform1i(vprog.uniformLocation("uShadowMap"), 2)
+        locs.set_int(gl, "uShadowMap", 2)
 
-    a_pos = vprog.attributeLocation("aPos")
-    a_nrm = vprog.attributeLocation("aNormal")
-    a_uv = vprog.attributeLocation("aUv")
-    a_alp = vprog.attributeLocation("aAlpha")
-    loc_t0 = vprog.uniformLocation("uTex0")
-    loc_t1 = vprog.uniformLocation("uTex1")
-    loc_h0 = vprog.uniformLocation("uHasTex0")
-    loc_h1 = vprog.uniformLocation("uHasTex1")
-    loc_inv0 = vprog.uniformLocation("uTex0InvSize")
-    loc_inv1 = vprog.uniformLocation("uTex1InvSize")
-    loc_s0 = vprog.uniformLocation("uScale0")
-    loc_s1 = vprog.uniformLocation("uScale1")
-    loc_seam = vprog.uniformLocation("uSeamlessScale")
-    loc_tint = vprog.uniformLocation("uTintRgb")
-    v_stride = 9 * 4
+    loc_t0 = locs.uniform("uTex0")
+    loc_t1 = locs.uniform("uTex1")
+    loc_h0 = locs.uniform("uHasTex0")
+    loc_h1 = locs.uniform("uHasTex1")
+    loc_inv0 = locs.uniform("uTex0InvSize")
+    loc_inv1 = locs.uniform("uTex1InvSize")
+    loc_s0 = locs.uniform("uScale0")
+    loc_s1 = locs.uniform("uScale1")
+    loc_seam = locs.uniform("uSeamlessScale")
+    loc_tint = locs.uniform("uTintRgb")
+    z_scale = float(canvas.z_scale)
 
     for batch in active_mat_batches:
         if batch.vertex_count <= 0:
+            continue
+        if frustum_planes and not aabb_intersects_frustum(frustum_planes, batch.bounds_min, batch.bounds_max, z_scale=z_scale):
             continue
         if batch.tex0 is not None:
             batch.tex0.bind(0)
@@ -646,23 +744,32 @@ def draw_vmf_material_batches_3d(
         gl.glUniform1f(loc_s0, float(batch.scale0))
         gl.glUniform1f(loc_s1, float(batch.scale1))
         gl.glUniform1f(loc_seam, float(batch.seamless_scale))
-        vprog.setUniformValue(loc_tint, QVector3D(*batch.tint_rgb))
+        gl.glUniform3f(loc_tint, float(batch.tint_rgb[0]), float(batch.tint_rgb[1]), float(batch.tint_rgb[2]))
 
-        batch.vbo.bind()
-        vprog.enableAttributeArray(a_pos)
-        vprog.enableAttributeArray(a_nrm)
-        vprog.enableAttributeArray(a_uv)
-        vprog.enableAttributeArray(a_alp)
-        vprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, v_stride)
-        vprog.setAttributeBuffer(a_nrm, GL_FLOAT, 12, 3, v_stride)
-        vprog.setAttributeBuffer(a_uv, GL_FLOAT, 24, 2, v_stride)
-        vprog.setAttributeBuffer(a_alp, GL_FLOAT, 32, 1, v_stride)
-        gl.glDrawArrays(GL_TRIANGLES, 0, batch.vertex_count)
-        vprog.disableAttributeArray(a_pos)
-        vprog.disableAttributeArray(a_nrm)
-        vprog.disableAttributeArray(a_uv)
-        vprog.disableAttributeArray(a_alp)
-        batch.vbo.release()
+        bvao = bind_vmf_batch_vao(batch, locs, shadow_only=False)
+        if bvao is not None:
+            gl.glDrawArrays(GL_TRIANGLES, 0, batch.vertex_count)
+            bvao.release()
+        else:
+            a_pos = locs.attrib("aPos")
+            a_nrm = locs.attrib("aNormal")
+            a_uv = locs.attrib("aUv")
+            a_alp = locs.attrib("aAlpha")
+            batch.vbo.bind()
+            vprog.enableAttributeArray(a_pos)
+            vprog.enableAttributeArray(a_nrm)
+            vprog.enableAttributeArray(a_uv)
+            vprog.enableAttributeArray(a_alp)
+            vprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, 36)
+            vprog.setAttributeBuffer(a_nrm, GL_FLOAT, 12, 3, 36)
+            vprog.setAttributeBuffer(a_uv, GL_FLOAT, 24, 2, 36)
+            vprog.setAttributeBuffer(a_alp, GL_FLOAT, 32, 1, 36)
+            gl.glDrawArrays(GL_TRIANGLES, 0, batch.vertex_count)
+            vprog.disableAttributeArray(a_pos)
+            vprog.disableAttributeArray(a_nrm)
+            vprog.disableAttributeArray(a_uv)
+            vprog.disableAttributeArray(a_alp)
+            batch.vbo.release()
         if batch.tex1 is not None:
             batch.tex1.release(1)
         if batch.tex0 is not None:
@@ -725,26 +832,29 @@ def draw_colored_layers_3d(
     if canvas._color_prog is None or not layers_to_draw:
         return
     cprog = canvas._color_prog
+    pcache = getattr(canvas, "_prog_cache", None)
+    locs = pcache.for_program(cprog) if pcache is not None else GLProgramCache().for_program(cprog)
+    prof = getattr(canvas, "resolved_graphics_profile", None)
+    vao_cache = getattr(canvas, "_vao_cache", None)
     cprog.bind()
-    bind_mvp_z_and_cutaway_3d(gl, cprog, q_mvp, canvas)
-    cprog.setUniformValue("uSunDir", sun_vec)
-    cprog.setUniformValue("uEyePos", eye_vec)
-    cprog.setUniformValue("uFogColor", fog_vec)
-    gl.glUniform1i(cprog.uniformLocation("uUseFog"), 1 if canvas.show_fog else 0)
-    gl.glUniform1f(cprog.uniformLocation("uFogStart"), float(dyn_fog_start))
-    gl.glUniform1f(cprog.uniformLocation("uFogEnd"), float(dyn_fog_end * 1.25))
-    gl.glUniform1i(cprog.uniformLocation("uShadowsEnabled"), 1 if shadows_on else 0)
-    cprog.setUniformValue("uLightMVP", q_light_mvp)
-    gl.glUniform1f(cprog.uniformLocation("uShadowTexelSize"), shadow_texel)
-    loc_recv_shadow = cprog.uniformLocation("uReceiveShadows")
-    loc_layer_alpha = cprog.uniformLocation("uLayerAlpha")
+    bind_mvp_z_and_cutaway_3d(gl, cprog, q_mvp, canvas, locs=locs)
+    locs.set_vec3_obj(gl, "uSunDir", sun_vec)
+    locs.set_vec3_obj(gl, "uEyePos", eye_vec)
+    locs.set_vec3_obj(gl, "uFogColor", fog_vec)
+    locs.set_int(gl, "uUseFog", 1 if canvas.show_fog else 0)
+    locs.set_float(gl, "uFogStart", float(dyn_fog_start))
+    locs.set_float(gl, "uFogEnd", float(dyn_fog_end * 1.25))
+    locs.set_int(gl, "uShadowsEnabled", 1 if shadows_on else 0)
+    locs.set_int(gl, "uShadowFastPcf", 1 if (prof is not None and prof.shadow_fast_pcf) else 0)
+    locs.set_mat4("uLightMVP", q_light_mvp)
+    locs.set_float(gl, "uShadowTexelSize", shadow_texel)
+    loc_recv_shadow = locs.uniform("uReceiveShadows")
+    loc_layer_alpha = locs.uniform("uLayerAlpha")
     if shadows_on:
         canvas._shadow_map.bind_texture(gl, 0)
-        gl.glUniform1i(cprog.uniformLocation("uShadowMap"), 0)
+        locs.set_int(gl, "uShadowMap", 0)
 
-    a_pos = cprog.attributeLocation("aPos")
-    a_nrm = cprog.attributeLocation("aNormal")
-    a_col = cprog.attributeLocation("aColor")
+    layer_attribs = (("aPos", 3, 0), ("aNormal", 3, 12), ("aColor", 3, 24))
     stride = 9 * 4
     lit_layers = frozenset(("scene_mesh", "scene_props", "props", "structures", "mprefabs", "playtest_vehicle"))
     overlay_alphas = {
@@ -782,18 +892,30 @@ def draw_colored_layers_3d(
             gl.glUniform1f(loc_layer_alpha, float(layer_alpha))
         gl.glUniform1i(loc_recv_shadow, 1 if name in ("structures", "mprefabs", "playtest_vehicle") else 0)
         vbo, count = entry
-        vbo.bind()
-        cprog.enableAttributeArray(a_pos)
-        cprog.enableAttributeArray(a_nrm)
-        cprog.enableAttributeArray(a_col)
-        cprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, stride)
-        cprog.setAttributeBuffer(a_nrm, GL_FLOAT, 12, 3, stride)
-        cprog.setAttributeBuffer(a_col, GL_FLOAT, 24, 3, stride)
-        gl.glDrawArrays(GL_TRIANGLES, 0, count)
-        cprog.disableAttributeArray(a_pos)
-        cprog.disableAttributeArray(a_nrm)
-        cprog.disableAttributeArray(a_col)
-        vbo.release()
+        lvao = (
+            vao_cache.bind_mesh_vao(f"layer:{name}", locs, vbo, layer_attribs, stride_bytes=stride, parent=canvas)
+            if vao_cache is not None
+            else None
+        )
+        if lvao is not None:
+            gl.glDrawArrays(GL_TRIANGLES, 0, count)
+            lvao.release()
+        else:
+            a_pos = locs.attrib("aPos")
+            a_nrm = locs.attrib("aNormal")
+            a_col = locs.attrib("aColor")
+            vbo.bind()
+            cprog.enableAttributeArray(a_pos)
+            cprog.enableAttributeArray(a_nrm)
+            cprog.enableAttributeArray(a_col)
+            cprog.setAttributeBuffer(a_pos, GL_FLOAT, 0, 3, stride)
+            cprog.setAttributeBuffer(a_nrm, GL_FLOAT, 12, 3, stride)
+            cprog.setAttributeBuffer(a_col, GL_FLOAT, 24, 3, stride)
+            gl.glDrawArrays(GL_TRIANGLES, 0, count)
+            cprog.disableAttributeArray(a_pos)
+            cprog.disableAttributeArray(a_nrm)
+            cprog.disableAttributeArray(a_col)
+            vbo.release()
     if blend_active:
         gl.glDepthMask(True)
         gl.glDisable(GL_BLEND)
@@ -805,6 +927,8 @@ def draw_colored_layers_3d(
     if not clean_view:
         ghost = getattr(canvas, "_collision_ghost_3d", None)
         if ghost is not None:
+            if canvas._vao is not None:
+                canvas._vao.bind()
             ghost.draw_gl(gl, q_mvp, float(canvas.z_scale))
 
 

@@ -145,3 +145,49 @@ def test_viewport_3d_overlays_vis_blockers_toggle_and_in_game_restore() -> None:
         assert vp.canvas.show_vis_blockers is True
     finally:
         vp.close()
+
+
+def test_prepare_gl_frame_with_vis_blockers_enabled_has_no_undefined_q_mvp(monkeypatch) -> None:
+    """Regression: _prepare_gl_frame must never reference undefined q_mvp when show_vis_blockers=True."""
+    _app()
+    state, terrain = _mountain_state()
+    vp = TerrainViewport3D(ProjectController(state))
+    try:
+        vp.set_scene(state, terrain, MapOverlayFlags(vis_blockers=True))
+        assert vp.canvas._scene_backend is None
+        assert vp.canvas.show_vis_blockers is True
+        assert vp.canvas.in_game_mode is False
+        assert vp.canvas._playtest_active is False
+
+        class _StubVao:
+            def __init__(self) -> None:
+                self.binds = 0
+                self.releases = 0
+
+            def bind(self) -> None:
+                self.binds += 1
+
+            def release(self) -> None:
+                self.releases += 1
+
+        stub_vao = _StubVao()
+        paint_calls: list[object] = []
+        vp.canvas._gl_funcs = object()  # type: ignore[assignment]
+        vp.canvas._vao = stub_vao  # type: ignore[assignment]
+        monkeypatch.setattr(vp.canvas, "_flush_uploads", lambda: None)
+        monkeypatch.setattr(vp.canvas._shadow_map, "available", False, raising=False)
+        monkeypatch.setattr(
+            vp.canvas._vis_overlay,
+            "paint",
+            lambda *args, **kwargs: paint_calls.append((args, kwargs)),
+        )
+
+        # Previously raised NameError: name 'q_mvp' is not defined.
+        vp.canvas._prepare_gl_frame()
+        assert stub_vao.binds == 1
+        assert stub_vao.releases == 1
+        assert paint_calls == []
+    finally:
+        vp.canvas._gl_funcs = None
+        vp.canvas._vao = None
+        vp.close()
