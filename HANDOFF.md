@@ -1,6 +1,29 @@
 # Handoff — Mapire (V2)
 
-**Stand:** 2026-12-11 · **Version:** `2.3.0` · **Branch:** `wip/mountain-fortress` (auf `main` `6d911b4` + unveröffentlichtes `Mountain Fortress`-Delta)
+**Stand:** 2026-12-12 · **Version:** `2.3.0` · **Branch:** `main`
+
+---
+
+## Nächster Auftrag (Neuer Chat) — Right Sidebar Redesign („Precision Studio“)
+
+Der per `/grill-me` vollständig abgestimmte Implementierungsplan für den Komplett-Umbau der rechten Studio-Seitenleiste (**Prozedural & VMF/BSP**) liegt verbindlich im Repo unter [`docs/right_sidebar_redesign_plan.md`](docs/right_sidebar_redesign_plan.md).
+
+### Gerade abgeschlossen & voll verifiziert (`tools.fast_check --full`: `2096 passed, 12 skipped`, `release_smoke` PASS, `ui --smoke-check` PASS, `graphify update .`)
+1. **3D-Viewport Rechtsklick + `WASD`-Flug-Regression behoben:** `ActiveDragShortcutFilter` (`ui/studio_shortcut_guards.py`) und `has_active_edit_drag_gesture()` (`ui/studio_workspace_tabs.py`) unterscheiden 3D-Kamera-Navigation (`look`/`orbit`/`pan`/`playtest_look`) sauber von Edit-Drags; 3D-Flug- & Playtest-Tasten inkl. `Shift`-Boost & AZERTY-Scancodes funktionieren bei gehaltenem Rechtsklick, konkurrierende Shortcuts (`S`, `H`, `Ctrl+Z`, `Alt+1`) bleiben blockiert, und `_right_click_tracker` wird bei aktivem Flug unterdrückt (`tests/test_camera_3d_controls.py`).
+2. **Blender-Prefabs (`.mprefab`) unter `Props` im VMF-Modus wiederhergestellt:** `Blender Prefabs…` ist in der 2D-/3D-`VmfToolOptionsStrip` neben `Pick 3D…` (inkl. sauberem `suppress=show_mprefab_place` gegen doppelte Leisten in `ui/tool_options_bar.py`) sowie als 2×2-Raster im rechten *Quick Place & Terrain Sculpt*-Bereich (`ui/vmf_scene_tab.py`, `ui/vmf_inspector_panel.py`, `ui/vmf_workflow_presenter.py`) wieder zugänglich (`tests/test_gizmo_io_picker_mprefab_cordon.py`).
+3. **Bereits vorher auf `main`:** Linux x86_64 AppImage Build + CI (`775eb5d`), Mountain Fortress hinter deaktiviertem WIP-Selector (`f1036a1`), gehärteter `--setup-v2` / Steam-Launcher (`fef2655`).
+
+### Verbindlicher Fahrplan für den nächsten Chat (Details in [`docs/right_sidebar_redesign_plan.md`](docs/right_sidebar_redesign_plan.md))
+- **Etappe A — Shared „Precision Studio“ Primitives, Elevated-Card-Theme & Clipping-Fix:** `ui/studio_controls.py` (`AxisScrubField`, `StudioColorSwatch`, `StudioToggleSwitch`, `StudioSegmentedBar`, `SelectionContextBanner`), `ActivePageStack`-`heightForWidth`/`LayoutRequest`-Fix in `ui/collapsible_drawer.py` (behebt FGD-Text-Clipping & KV-Hilfezeilen-Überlappung endgültig), Elevated-Card-Stil in `ui/inspector_ui.py` & `ui/theme.py`.
+- **Etappe B — Komplette VMF-Seitenleiste:** `ui/vmf_entity_essential_card.py` (Smart Essential Controls nach Entity-Typ), `ui/vmf_fgd_property_list.py` (direkt inline editierbare durchsuchbare FGD-Property-Liste ohne 2-Schritt-Eingabezeile, `ui/vmf_fgd_kv_editor.py` → `< 550` Z.), Selection-First-Hero-Card + Auto-Focus + optionales 3D-Preview-Toggle (nur bei Modell-/Brush-Entities) in `ui/vmf_scene_tab.py`, Segment-Switcher `Atmosphere | Materials & UV | Visibility` in `ui/vmf_world_style_tab.py`, Hero-Cards in `Check` & `Build`.
+- **Etappe C — Komplette Procedural-Seitenleiste & Toolbar-Entschlackung:** `ui/procedural_selection_card.py` (kontextuelle Selection-Card oben in `Map` + Cross-Tab-Chip), Segment-Switcher `Textures | Sky & Light` in `ui/studio_tab_pages.py`, Elevated Cards & einsteigerfreundlich erkennbare `▸ Advanced …`-Drawers in `Map`/`Check`/`Build`, Entfernung des `Expert mode`-Toolbar-Buttons in `ui/main_window_chrome.py` (`Ctrl+E` & `View`-Menü bleiben erhalten).
+- **Etappe D — Tests, echte Screenshots & Promo-Update:** `tests/test_studio_sidebar_redesign.py`, neue Module in `STUDIO_UI_VIEW_MODULES` (`tests/test_core_boundaries.py`), `.venv/bin/python -m tools.fast_check --full`, `graphify update .`, echte Screenshots prüfen & `docs/screenshots/mapire-studio-3d.jpg` / `github-social-preview.jpg` nachziehen, `TODO.md` Punkte 3 & 4 abhaken.
+
+### Kopierfertiger Start-Prompt für den neuen Chat
+```text
+Lies bitte HANDOFF.md, AGENTS.md und docs/right_sidebar_redesign_plan.md und setze den freigegebenen „Precision Studio“ Right-Sidebar-Redesign-Plan (Etappen A → B → C → D) sauber schrittweise um.
+Halte dabei alle AST- & Zeilen-Ratschen aus tests/test_core_boundaries.py ein (ui/main_window.py <= 1249, ui/viewport_3d.py <= 6073, alle neuen UI-Module < 1000 Z. in STUDIO_UI_VIEW_MODULES, 0 source.* in UI-Views, Windows- & Linux-DPI-sicher), prüfe nach jeder Etappe mit `.venv/bin/python -m tools.fast_check` und schließe mit `.venv/bin/python -m tools.fast_check --full`, echten Screenshots und `graphify update .` ab.
+```
 
 ---
 
@@ -20,7 +43,7 @@ Die aktive V2-Architektur (`core/`, `source/`, `ui/`, `tools/`), das komplette *
   - **13 Empires- & Bot-Zonen (`Z`, Prozedural & VMF-Overlay):** 3 World Clips (`toolsclip`, `toolsplayerclip`, `toolsblockbullets`), 7 Empires-Brush-Entities (`emp_comm_restrict`, `emp_eng_restrict`, `emp_mine_restrict`, `emp_infantry_restrict`, `trigger_hurt`, `emp_vehicle_repair_brush`, `emp_vehicle_spawn_brush`) und 3 Bot-Nav-Zonen (`func_nav_avoid`, `func_nav_prefer`, `func_nav_blocker`), Box & konkave Polygone (CW/CCW-sicher), `Roof → Sky` / `Full Height`, VBSP-Safe-Bounds-Clamping (`±16288 HU`) sowie dynamische VMF-Hinweise & aktualisierte `F1`-Hilfe.
   - **Nicht-destruktiver VMF-Overlay-Editor & Cross-Platform-Compiler:** `source/vmf_scene/` + `core/scene/` + `VmfSceneIoService` mit `.mapire.json`-Sidecar, BVH-Analyse, Displacement-Sculpting, Procedural Zones, Zones und `*_mapire.vmf`-Export; `source.compiler` (GUI & CLI `./terrain.sh --compile` / `.\terrain.ps1 -Compile`), Cancel-Compile, BSP-Pakfile, Offline-Fallback-Cubemaps + `buildcubemaps`, Steam `-applaunch 17740`-Launch.
   - **Windows- & Packaging-Härtung (`2.1.0`):** UTF-8-Pflicht & binäres `mkstemp` (kein Windows-CRT-CRLF-Bruch in `source/export.py`), `core.atomic_io` (`WinError 32`-Retry) über alle verbleibenden Cache-/Export-Schreiber, Backslash-Normalisierung in `gameinfo.txt` `SearchPaths`, vereinheitlichter Windows-`steam.exe`-Lookup, Frozen-`_MEIPASS`-Auflösung für `source/qa_scenarios.py` sowie synchronisierte Versions- & Packaging-Prüfung in `tools/release_smoke.py`.
-- **Architektur- & Qualitäts-Ratschen (`v2.2.0`):** `ui/main_window.py` `1.415` Z. (`< 1.500`), `ui/viewport_3d.py` `7.348` Z. (Ratsche `<= 7.350`), `0` Schichtverstöße, `0` Import-Zyklen, `0` Main-Thread-Disk-I/O in UI-Widgets; verifiziert über volle `pytest -n 4`-Suite, `python -m tools.release_smoke`, `python -m ui --smoke-check` (`Mapire 2.2.0`) und `./terrain.sh --doctor`.
+- **Architektur- & Qualitäts-Ratschen (`v2.3.0`):** `ui/main_window.py` `1.249` Z. (`<= 1.249`), `ui/viewport_3d.py` `6.073` Z. (`<= 6.073`), `ui/tool_options_bar.py` `1.398` Z. (`<= 1.400`), `0` Schichtverstöße, `0` Import-Zyklen, `0` Main-Thread-Disk-I/O in UI-Widgets; verifiziert über `.venv/bin/python -m tools.fast_check --full` (`2096 passed, 12 skipped`, `release_smoke` PASS, `ui --smoke-check` PASS).
 
 ---
 
