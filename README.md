@@ -70,7 +70,7 @@ Get the latest standalone **Windows x64** or **Linux x86_64** release — **no P
 | :--- | :--- | :--- |
 | **Windows x64** | **`Mapire-*-Windows-x64-Setup.exe`** | **Recommended on Windows.** Standard installer with Start Menu shortcut, optional Desktop icon, and Explorer *"Open with"* for `.json` projects &amp; `.vmf` maps (no admin rights required). |
 | **Windows x64** | **`Mapire-*-Windows-x64-Portable.zip`** | Zero-install portable folder — unzip anywhere and double-click `Mapire.exe`. |
-| **Linux x86_64** | **`Mapire-*-Linux-x86_64.AppImage`** | **Recommended on Linux.** Single self-contained executable (Ubuntu 22.04 / Linux Mint 21+, Debian 12+, Fedora, Arch, SteamOS). Make executable (`chmod +x Mapire-*.AppImage` or *Properties → Allow executing*) and launch directly — bundles Python, PySide6, and `libxcb-cursor0`. |
+| **Linux x86_64** | **`Mapire-*-Linux-x86_64.AppImage`** | **Recommended on Linux.** Single self-contained executable (Ubuntu 22.04 / Linux Mint 21+, Debian 12+, Fedora, Arch, SteamOS). Right-click the `.AppImage` → **Properties → Permissions** → check *"Allow executing file as program"* (or *"Allow this file to run as a program"* on Linux Mint), then double-click to open — bundles Python, PySide6, and `libxcb-cursor0`. |
 
 > [!TIP]
 > **Automatic Steam detection:** Mapire detects your local **Empires** Steam installation automatically on both Windows and Linux so True-to-Game textures, props, and `vbsp.exe` / `vvis.exe` / `vrad.exe` compiling (native on Windows, via Wine on Linux) work out of the box.
@@ -80,7 +80,7 @@ Get the latest standalone **Windows x64** or **Linux x86_64** release — **no P
 <br />
 
 - **Windows SmartScreen:** Release binaries are currently unsigned open-source builds. On first launch Windows may show <em>"Windows protected your PC"</em> — click <strong>More info → Run anyway</strong>.
-- **Linux AppImage:** Run `chmod +x Mapire-*-Linux-x86_64.AppImage && ./Mapire-*-Linux-x86_64.AppImage` (or enable *"Allow executing file as program"* in your file manager). If your distro does not ship FUSE 2 (`libfuse2`), run with `--appimage-extract-and-run` or install `libfuse2` / `libfuse2t64`.
+- **Linux AppImage:** Right-click the downloaded `.AppImage` → **Properties → Permissions** tab → check **"Allow executing file as program"** (on Linux Mint: **"Allow this file to run as a program"**), then simply double-click to open. Alternatively, run `chmod +x Mapire-*-Linux-x86_64.AppImage && ./Mapire-*-Linux-x86_64.AppImage` in a terminal. If your distro does not ship FUSE 2 (`libfuse2`), run with `--appimage-extract-and-run` or install `libfuse2` / `libfuse2t64`.
 - **Integrity:** Every release includes `SHA256SUMS.txt` so you can verify download checksums.
 
 </details>

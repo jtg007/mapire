@@ -41,7 +41,7 @@ chmod +x Mapire-*-Linux-x86_64.AppImage
 ./Mapire-*-Linux-x86_64.AppImage
 ```
 
-You can also right-click the file in your file manager (Nemo on Linux Mint, Nautilus, Dolphin) → **Properties → Permissions → Allow executing file as program** and double-click it. Built against an Ubuntu 22.04 (`glibc 2.35`) baseline with Qt 6 XCB helpers (`libxcb-cursor0`) bundled, so it works out of the box on Linux Mint 21/22, Ubuntu 22.04+, Debian 12+, Fedora, Arch, and SteamOS. If your distribution omits FUSE 2 (`libfuse2`), run with `--appimage-extract-and-run` or install `libfuse2` / `libfuse2t64`.
+You can also right-click the `.AppImage` file in your file manager (Nemo on Linux Mint, Nautilus, Dolphin) → **Properties → Permissions** tab → check **"Allow executing file as program"** (on Linux Mint: **"Allow this file to run as a program"**), then simply double-click to open. Built against an Ubuntu 22.04 (`glibc 2.35`) baseline with Qt 6 XCB helpers (`libxcb-cursor0`) bundled, so it works out of the box on Linux Mint 21/22, Ubuntu 22.04+, Debian 12+, Fedora, Arch, and SteamOS. If your distribution omits FUSE 2 (`libfuse2`), run with `--appimage-extract-and-run` or install `libfuse2` / `libfuse2t64`.
 
 ### Running from Source on Linux: Launcher Script (`terrain.sh`)
 
