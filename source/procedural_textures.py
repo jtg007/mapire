@@ -12,6 +12,8 @@ import struct
 
 import numpy as np
 
+from core.native_backend import get_native_submodule
+
 # VTF v7.2 constants (Source SDK 2013 vtf.h)
 _VTF_HEADER_SIZE = 80
 _VTF_FMT_BGRA8888 = 12
@@ -52,20 +54,20 @@ def _fbm_periodic(h: int, w: int, octaves: tuple[tuple[int, int, float], ...], s
     return acc / np.float32(max(wsum, 1e-6))
 
 
-def encode_vtf_bgra8888_mipmapped(rgba_u8: np.ndarray, *, flags: int = _VTF_TRACK_FLAGS) -> bytes:
-    """Encode a power-of-two ``(H, W, 4)`` uint8 RGBA image to a valid Source VTF v7.2 with mipmaps."""
+def _encode_vtf_bgra8888_mipmapped_python(rgba_u8: np.ndarray, *, flags: int = _VTF_TRACK_FLAGS) -> bytes:
+    """Pure-NumPy VTF 7.2 BGRA8888 mipmapped reference encoder."""
 
     arr = np.ascontiguousarray(rgba_u8, dtype=np.uint8)
-    h, w, ch = arr.shape
-    if ch != 4 or (h & (h - 1)) != 0 or (w & (w - 1)) != 0 or h < 4 or w < 4:
+    if arr.ndim != 3 or arr.shape[2] != 4:
+        raise ValueError(f"VTF requires power-of-two RGBA image, got {arr.shape}")
+    h, w, _ = arr.shape
+    if (h & (h - 1)) != 0 or (w & (w - 1)) != 0 or h < 1 or w < 1:
         raise ValueError(f"VTF requires power-of-two RGBA image, got {arr.shape}")
 
     # Build full mipmap pyramid from full-res down to 1x1 (box filter), stored smallest-first in VTF!
     mips_largest_first: list[np.ndarray] = [arr]
     cur = arr.astype(np.float32)
     while cur.shape[0] > 1 or cur.shape[1] > 1:
-        nh = max(1, cur.shape[0] // 2)
-        nw = max(1, cur.shape[1] // 2)
         if cur.shape[0] > 1 and cur.shape[1] > 1:
             # Premultiply alpha during downsample so transparent borders never bleed bright fringes!
             a = cur[..., 3:4] * np.float32(1.0 / 255.0)
@@ -116,6 +118,21 @@ def encode_vtf_bgra8888_mipmapped(rgba_u8: np.ndarray, *, flags: int = _VTF_TRAC
         bgra = np.ascontiguousarray(mip[..., [2, 1, 0, 3]], dtype=np.uint8)
         chunks.append(bgra.tobytes())
     return b"".join(chunks)
+
+
+def encode_vtf_bgra8888_mipmapped(rgba_u8: np.ndarray, *, flags: int = _VTF_TRACK_FLAGS) -> bytes:
+    """Encode a power-of-two ``(H, W, 4)`` uint8 RGBA image to a valid Source VTF v7.2 with mipmaps."""
+
+    arr = np.ascontiguousarray(rgba_u8, dtype=np.uint8)
+    if arr.ndim != 3 or arr.shape[2] != 4:
+        raise ValueError(f"VTF requires power-of-two RGBA image, got {arr.shape}")
+    h, w, _ = arr.shape
+    if (h & (h - 1)) != 0 or (w & (w - 1)) != 0 or h < 1 or w < 1:
+        raise ValueError(f"VTF requires power-of-two RGBA image, got {arr.shape}")
+    native_textures = get_native_submodule("textures")
+    if native_textures is not None:
+        return bytes(native_textures.encode_vtf_bgra8888_mipmapped(arr, int(flags)))
+    return _encode_vtf_bgra8888_mipmapped_python(arr, flags=flags)
 
 
 def generate_country_dirt_track_rgba(size: int = 512) -> np.ndarray:

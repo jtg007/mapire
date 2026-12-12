@@ -155,9 +155,11 @@ def test_compiled_native_extension_loads_and_passes_diagnostics() -> None:
 
 
 def test_release_smoke_require_native_passes_and_fails_hard_when_disabled() -> None:
+    clean_env = {k: v for k, v in nb.os.environ.items() if k != nb.BACKEND_ENV_VAR}
     ok_res = subprocess.run(
         [sys.executable, "-m", "tools.release_smoke", "--require-native"],
         cwd=REPO_ROOT,
+        env=clean_env,
         capture_output=True,
         text=True,
         encoding="utf-8",

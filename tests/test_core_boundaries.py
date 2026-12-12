@@ -228,6 +228,7 @@ STAGE_7B_SOURCE_MODULES: tuple[str, ...] = (
     "source/compiler/cli.py",
     "source/compiler/__main__.py",
     "source/compiler/detail_vbsp.py",
+    "source/pbr_textures.py",
     "source/vmf_scene/compile_delta.py",
     "source/vmf_scene/cordon_export.py",
 )

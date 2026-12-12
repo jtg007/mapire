@@ -176,7 +176,7 @@ jobs:
           MKL_NUM_THREADS: "1"
           NUMEXPR_NUM_THREADS: "1"
         run: |
-          python -m pytest tests/test_core_boundaries.py tests/test_offline_invariants.py tests/test_ci_sharding.py tests/test_windows_ci_guard.py tests/test_native_backend.py -ra --tb=short
+          python -m pytest tests/test_core_boundaries.py tests/test_offline_invariants.py tests/test_ci_sharding.py tests/test_windows_ci_guard.py tests/test_native_backend.py tests/test_native_parity.py -ra --tb=short
 
   test:
     name: Test (${{ matrix.os }} · shard ${{ matrix.shard }}/4)

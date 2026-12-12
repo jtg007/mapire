@@ -19,9 +19,19 @@ import struct
 import numpy as np
 
 from core.app_paths import user_cache_dir
+from core.native_backend import get_native_submodule
 
+from .pbr_textures import (
+    VTF_DXT5_FLAGS,
+    VTF_FLAG_NORMAL,
+    _renormalize_normal_rgb_f32,
+    encode_dxt5,
+    encode_vtf_dxt5_mipmapped,
+    nearest_pot_capped,
+    prepare_pbr_texture,
+)
 from .procedural_textures import _fbm_periodic
-from .skybox_2d import encode_dxt1
+from .skybox_2d import _encode_dxt1_python
 from .vtf_read import read_header, read_vtf_mip
 
 _VTF_FMT_DXT1 = 13
@@ -235,20 +245,14 @@ def grade_terrain_albedo(
     return np.clip(image * tint_vec * hue_shift * np.clip(shade, 0.55, 1.45)[..., None], 0.0, 255.0)
 
 
-def compute_ssbump_from_albedo(
+def _compute_ssbump_from_albedo_python(
     rgb: np.ndarray,
     *,
     strength: float = 2.4,
     ao_strength: float = 0.22,
     out_size: int = 1024,
 ) -> np.ndarray:
-    """Synthesize a Source-2013 energy-conserving HL2 3-basis ``$ssbump 1`` map from a periodic albedo.
-
-    Uses only high/mid-frequency luminance detail (filtering out macro color blotches so large
-    tonal patches never warp surface normals) and projects unit normals onto Valve's orthonormal
-    radiosity basis ``B0..B2``, storing ``(N·B_i)^2 * AO`` so flat surfaces sum to ``~0.92``
-    (matching Empires' official ``silk_*_ssbump.vtf`` maps with zero brightness inflation).
-    """
+    """Pure-NumPy reference for Source-2013 energy-conserving HL2 3-basis ``$ssbump 1`` synthesis."""
 
     image = np.asarray(rgb, dtype=np.float32)[..., :3]
     # Box-downsample cleanly to out_size (power of two) for crisp yet compact SSBump VTFs.
@@ -296,8 +300,106 @@ def compute_ssbump_from_albedo(
     return np.round(np.clip(out, 0.0, 255.0)).astype(np.uint8)
 
 
-def encode_vtf_dxt1_mipmapped(rgb: np.ndarray, *, flags: int = _VTF_FLAGS) -> bytes:
-    """Encode a square power-of-two RGB image as VTF 7.2 DXT1 with a 16x16 low-res thumbnail and full mip chain.
+def compute_ssbump_from_albedo(
+    rgb: np.ndarray,
+    *,
+    strength: float = 2.4,
+    ao_strength: float = 0.22,
+    out_size: int = 1024,
+) -> np.ndarray:
+    """Synthesize a Source-2013 energy-conserving HL2 3-basis ``$ssbump 1`` map from a periodic albedo.
+
+    Uses only high/mid-frequency luminance detail (filtering out macro color blotches so large
+    tonal patches never warp surface normals) and projects unit normals onto Valve's orthonormal
+    radiosity basis ``B0..B2``, storing ``(N·B_i)^2 * AO`` so flat surfaces sum to ``~0.92``
+    (matching Empires' official ``silk_*_ssbump.vtf`` maps with zero brightness inflation).
+    """
+
+    native_textures = get_native_submodule("textures")
+    if native_textures is not None:
+        arr = np.asarray(rgb)
+        if (
+            arr.ndim == 3
+            and arr.shape[0] == arr.shape[1]
+            and arr.shape[2] >= 3
+            and arr.shape[0] >= 1
+            and (arr.shape[0] & (arr.shape[0] - 1)) == 0
+        ):
+            rgb_u8 = (
+                np.ascontiguousarray(arr[..., :3], dtype=np.uint8)
+                if arr.dtype == np.uint8
+                else np.ascontiguousarray(np.round(np.clip(arr[..., :3], 0.0, 255.0)), dtype=np.uint8)
+            )
+            return np.asarray(
+                native_textures.compute_ssbump_from_albedo(
+                    rgb_u8,
+                    float(strength),
+                    float(ao_strength),
+                    int(out_size),
+                ),
+                dtype=np.uint8,
+            )
+    return _compute_ssbump_from_albedo_python(rgb, strength=strength, ao_strength=ao_strength, out_size=out_size)
+
+
+def _encode_vtf_dxt1_mipmapped_python(
+    rgb: np.ndarray,
+    *,
+    flags: int = _VTF_FLAGS,
+    lowres_max: int = _VTF_LOWRES_MAX_DIM,
+    normal_map: bool = False,
+) -> bytes:
+    """Pure-NumPy VTF 7.2 DXT1 mipmapped reference encoder."""
+
+    image = np.clip(np.asarray(rgb, dtype=np.float32), 0.0, 255.0)
+    if image.ndim != 3 or image.shape[2] != 3:
+        raise ValueError(f"expected a power-of-two RGB image, got {image.shape}")
+    h, w, _ = image.shape
+    if h < 1 or w < 1 or (h & (h - 1)) != 0 or (w & (w - 1)) != 0:
+        raise ValueError(f"expected a power-of-two RGB image, got {image.shape}")
+    reflectivity = image.reshape(-1, 3).mean(axis=0, dtype=np.float64) / 255.0
+    low_fmt = -1
+    low_w = 0
+    low_h = 0
+    low_res_bytes = b""
+    mips: list[bytes] = []
+    while True:
+        ch, cw = image.shape[0], image.shape[1]
+        pad_h = max(0, 4 - ch)
+        pad_w = max(0, 4 - cw)
+        block = image if (pad_h == 0 and pad_w == 0) else np.pad(image, ((0, pad_h), (0, pad_w), (0, 0)), mode="edge")
+        encoded = _encode_dxt1_python(np.round(block).astype(np.uint8))
+        mips.append(encoded)
+        if lowres_max > 0 and low_fmt == -1 and cw <= lowres_max and ch <= lowres_max:
+            low_fmt = _VTF_FMT_DXT1
+            low_w, low_h = cw, ch
+            low_res_bytes = encoded
+        if ch == 1 and cw == 1:
+            break
+        if ch > 1 and cw > 1:
+            image = 0.25 * (image[0::2, 0::2] + image[1::2, 0::2] + image[0::2, 1::2] + image[1::2, 1::2])
+        elif ch > 1:
+            image = 0.5 * (image[0::2, :] + image[1::2, :])
+        else:
+            image = 0.5 * (image[:, 0::2] + image[:, 1::2])
+        if normal_map:
+            image = _renormalize_normal_rgb_f32(image)
+    header = bytearray(80)
+    struct.pack_into("<4sIIIHHIHH", header, 0, b"VTF\x00", 7, 2, 80, w, h, int(flags), 1, 0)
+    struct.pack_into("<3f", header, 32, *(float(value) for value in reflectivity))
+    struct.pack_into("<fiB", header, 48, 1.0, _VTF_FMT_DXT1, len(mips))
+    struct.pack_into("<iBBH", header, 57, low_fmt, low_w, low_h, 1)
+    return bytes(header) + low_res_bytes + b"".join(reversed(mips))
+
+
+def encode_vtf_dxt1_mipmapped(
+    rgb: np.ndarray,
+    *,
+    flags: int = _VTF_FLAGS,
+    lowres_max: int = _VTF_LOWRES_MAX_DIM,
+    normal_map: bool = False,
+) -> bytes:
+    """Encode a power-of-two RGB image as VTF 7.2 DXT1 with low-res thumbnail and full mip chain.
 
     Embedding the DXT1 low-resolution thumbnail (matching Valve's ``vtex`` and Empires' stock terrain VTFs) is
     critical for Source Engine runtime impact effects: ``client.dll``'s ``GetColorForSurface`` calls
@@ -306,30 +408,29 @@ def encode_vtf_dxt1_mipmapped(rgb: np.ndarray, *, flags: int = _VTF_FLAGS) -> by
     black / corrupted bullet impact dust and debris particles.
     """
 
-    image = np.clip(np.asarray(rgb, dtype=np.float32), 0.0, 255.0)
-    size = image.shape[0]
-    if image.shape != (size, size, 3) or size < 4 or size & (size - 1):
-        raise ValueError(f"expected a square power-of-two RGB image, got {image.shape}")
-    reflectivity = image.reshape(-1, 3).mean(axis=0, dtype=np.float64) / 255.0
-    low_size = min(_VTF_LOWRES_MAX_DIM, size)
-    low_res_bytes = b""
-    mips: list[bytes] = []
-    while True:
-        edge = image.shape[0]
-        block = image if edge >= 4 else np.pad(image, ((0, 4 - edge), (0, 4 - edge), (0, 0)), mode="edge")
-        encoded = encode_dxt1(np.round(block).astype(np.uint8))
-        mips.append(encoded)
-        if edge == low_size:
-            low_res_bytes = encoded
-        if edge == 1:
-            break
-        image = 0.25 * (image[0::2, 0::2] + image[1::2, 0::2] + image[0::2, 1::2] + image[1::2, 1::2])
-    header = bytearray(80)
-    struct.pack_into("<4sIIIHHIHH", header, 0, b"VTF\x00", 7, 2, 80, size, size, int(flags), 1, 0)
-    struct.pack_into("<3f", header, 32, *(float(value) for value in reflectivity))
-    struct.pack_into("<fiB", header, 48, 1.0, _VTF_FMT_DXT1, len(mips))
-    struct.pack_into("<iBBH", header, 57, _VTF_FMT_DXT1, low_size, low_size, 1)
-    return bytes(header) + low_res_bytes + b"".join(reversed(mips))
+    arr = np.asarray(rgb)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError(f"expected a power-of-two RGB image, got {arr.shape}")
+    h, w, _ = arr.shape
+    if h < 1 or w < 1 or (h & (h - 1)) != 0 or (w & (w - 1)) != 0:
+        raise ValueError(f"expected a power-of-two RGB image, got {arr.shape}")
+
+    native_textures = get_native_submodule("textures")
+    if native_textures is not None:
+        rgb_u8 = (
+            np.ascontiguousarray(arr, dtype=np.uint8)
+            if arr.dtype == np.uint8
+            else np.ascontiguousarray(np.round(np.clip(arr, 0.0, 255.0)), dtype=np.uint8)
+        )
+        return bytes(
+            native_textures.encode_vtf_dxt1_mipmapped(
+                rgb_u8,
+                int(flags),
+                int(lowres_max),
+                bool(normal_map),
+            )
+        )
+    return _encode_vtf_dxt1_mipmapped_python(arr, flags=flags, lowres_max=lowres_max, normal_map=normal_map)
 
 
 @dataclass(frozen=True)
@@ -567,12 +668,18 @@ __all__ = [
     "SYNTHESIZED_SSBUMP_TO_ALBEDO",
     "SYNTHESIZED_TEXTURES",
     "SynthesizedTexture",
+    "VTF_DXT5_FLAGS",
+    "VTF_FLAG_NORMAL",
     "VTF_FLAG_SSBUMP",
     "VTF_SSBUMP_FLAGS",
     "compute_ssbump_from_albedo",
+    "encode_dxt5",
     "encode_vtf_dxt1_mipmapped",
+    "encode_vtf_dxt5_mipmapped",
     "grade_canyon_rock",
     "grade_terrain_albedo",
+    "nearest_pot_capped",
+    "prepare_pbr_texture",
     "ssbump_texture_name",
     "synthesize_ssbump_rgb",
     "synthesize_texture_rgb",

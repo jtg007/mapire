@@ -23,6 +23,7 @@ import numpy as np
 from PIL import Image
 
 from core.atomic_io import atomic_write_bytes, atomic_write_text
+from core.native_backend import get_native_submodule
 from core.skybox_settings import balance_sun_and_ambient, derive_secondary_fog_color, format_rgb
 
 SKYBOX_FACE_SIZE_PX = 1024
@@ -348,14 +349,19 @@ def render_skybox_faces(
     return faces
 
 
-def encode_dxt1(rgb_uint8: np.ndarray) -> bytes:
-    """Compress a ``(H, W, 3)`` uint8 RGB image (multiples of 4) to raw DXT1 (BC1) bytes."""
+def _encode_dxt1_python(rgb_uint8: np.ndarray) -> bytes:
+    """Pure-NumPy DXT1 (BC1) block encoder (supports any (H, W, 3) uint8 via edge padding)."""
 
-    arr = np.asarray(rgb_uint8, dtype=np.uint8)
-    if arr.ndim != 3 or arr.shape[2] != 3 or arr.shape[0] % 4 != 0 or arr.shape[1] % 4 != 0:
-        raise ValueError("DXT1 input must be (H, W, 3) uint8 with H and W multiples of 4")
+    arr = np.ascontiguousarray(rgb_uint8, dtype=np.uint8)
+    if arr.ndim != 3 or arr.shape[2] != 3 or arr.shape[0] < 1 or arr.shape[1] < 1:
+        raise ValueError(f"DXT1 input must be (H, W, 3) uint8, got {arr.shape}")
     h, w, _ = arr.shape
-    bh, bw = h // 4, w // 4
+    pad_h = (4 - (h % 4)) % 4
+    pad_w = (4 - (w % 4)) % 4
+    if pad_h or pad_w:
+        arr = np.pad(arr, ((0, pad_h), (0, pad_w), (0, 0)), mode="edge")
+    ph, pw, _ = arr.shape
+    bh, bw = ph // 4, pw // 4
     blocks = arr.reshape(bh, 4, bw, 4, 3).transpose(0, 2, 1, 3, 4).reshape(bh * bw, 16, 3).astype(np.float32)
 
     # Project each 4x4 block onto its luminance axis to pick clean endpoints (avoids color-bleed
@@ -413,6 +419,18 @@ def encode_dxt1(rgb_uint8: np.ndarray) -> bytes:
     out[:, 6] = ((bitfield >> 16) & 0xFF).astype(np.uint8)
     out[:, 7] = ((bitfield >> 24) & 0xFF).astype(np.uint8)
     return out.tobytes()
+
+
+def encode_dxt1(rgb_uint8: np.ndarray) -> bytes:
+    """Compress a ``(H, W, 3)`` uint8 RGB image (multiples of 4) to raw DXT1 (BC1) bytes."""
+
+    arr = np.ascontiguousarray(rgb_uint8, dtype=np.uint8)
+    if arr.ndim != 3 or arr.shape[2] != 3 or arr.shape[0] < 1 or arr.shape[1] < 1 or arr.shape[0] % 4 != 0 or arr.shape[1] % 4 != 0:
+        raise ValueError("DXT1 input must be (H, W, 3) uint8 with H and W multiples of 4")
+    native_textures = get_native_submodule("textures")
+    if native_textures is not None:
+        return bytes(native_textures.encode_dxt1(arr))
+    return _encode_dxt1_python(arr)
 
 
 def _vtf_72_header(width: int, height: int, image_format: int) -> bytes:

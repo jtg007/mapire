@@ -12,6 +12,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py311"] }
+rayon = "1.12"
 
 [profile.release]
 opt-level = 3
