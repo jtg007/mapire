@@ -28,8 +28,17 @@ from typing import Any, Callable
 from urllib.parse import quote
 
 from ..game_paths import is_empires_game_dir, steam_library_paths
+from .fs_utils import clean_host_subprocess_env
 
 EMPIRES_STEAM_APP_ID = "17740"
+EMPIRES_STEAM_GAME_ARG = "./empires"
+EMPIRES_STEAM_DEFAULT_FLAGS: tuple[str, ...] = (
+    "-steam",
+    "-nobreakpad",
+    "-forceallmips",
+    "+r_hunkalloclightmaps",
+    "0",
+)
 BSP_HEADER_MAGIC = b"VBSP"
 MAP_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 
@@ -374,6 +383,60 @@ def _executable_exists(executable: str | Path | None) -> str | None:
     return shutil.which(text)
 
 
+def _find_linux_steam_command() -> tuple[str, ...] | None:
+    """Locate the native or Flatpak Steam launcher on Linux (including /usr/games/steam on Mint/Debian)."""
+
+    found = shutil.which("steam")
+    if found:
+        return (found,)
+    for candidate in (Path("/usr/games/steam"), Path("/usr/bin/steam"), Path("/usr/local/bin/steam")):
+        if candidate.is_file():
+            return (os.fspath(candidate),)
+    flatpak = shutil.which("flatpak")
+    if flatpak:
+        for app_dir in (
+            Path("/var/lib/flatpak/app/com.valvesoftware.Steam"),
+            Path.home() / ".local" / "share" / "flatpak" / "app" / "com.valvesoftware.Steam",
+        ):
+            if app_dir.is_dir():
+                return (flatpak, "run", "com.valvesoftware.Steam")
+    return None
+
+
+def _direct_game_arg(game_path: Path) -> str:
+    """Return Steam's exact ``-game`` argument so Source reads Steam's saved video settings.
+
+    Steam launches Empires (AppID 17740) with ``-game ./empires``, which stores
+    ``ScreenWidth`` / ``ScreenHeight`` / ``ScreenWindowed`` / HDR settings under
+    ``HKCU\\Software\\Valve\\Source\\./empires\\Settings``.  Passing bare ``empires``
+    causes Source Engine to read an empty registry key and fall back to 640x480.
+    """
+
+    mod_name = game_path.name or "empires"
+    if mod_name.casefold() == "empires":
+        return EMPIRES_STEAM_GAME_ARG
+    return mod_name
+
+
+def _build_direct_empires_args(cleaned_name: str, option_args: tuple[str, ...]) -> tuple[str, ...]:
+    """Build direct ``hl2`` arguments matching Steam's official Empires launch flags."""
+
+    lower_opt = {arg.lower() for arg in option_args}
+    steam_defaults: list[str] = []
+    idx = 0
+    while idx < len(EMPIRES_STEAM_DEFAULT_FLAGS):
+        token = EMPIRES_STEAM_DEFAULT_FLAGS[idx]
+        if token.startswith("+") and idx + 1 < len(EMPIRES_STEAM_DEFAULT_FLAGS):
+            if token.lower() not in lower_opt:
+                steam_defaults.extend((token, EMPIRES_STEAM_DEFAULT_FLAGS[idx + 1]))
+            idx += 2
+            continue
+        if token.lower() not in lower_opt:
+            steam_defaults.append(token)
+        idx += 1
+    return (*steam_defaults, "-hijack", *_build_map_args(cleaned_name, option_args))
+
+
 def _build_steam_uri(args: Sequence[str]) -> str:
     encoded = "%20".join(quote(arg, safe="+-._:/") for arg in args)
     return f"steam://rungameid/{EMPIRES_STEAM_APP_ID}//{encoded}"
@@ -441,9 +504,9 @@ def resolve_empires_launch_plan(
 
     platform_name = host_platform if host_platform is not None else _platform.system()
     empires_root = game_path.parent
-    game_mod_name = game_path.name or "empires"
+    game_mod_arg = _direct_game_arg(game_path)
     map_args = _build_map_args(cleaned_name, option_args)
-    direct_map_args = ("-hijack", *map_args)
+    direct_map_args = _build_direct_empires_args(cleaned_name, option_args)
 
     if _is_windows_host(platform_name):
         def _win_steam_cli() -> GameLaunchPlan | None:
@@ -492,7 +555,7 @@ def resolve_empires_launch_plan(
                 return None
             return GameLaunchPlan(
                 mode=GameLaunchMode.WINDOWS_DIRECT,
-                command=(os.fspath(hl2), "-game", game_mod_name, *direct_map_args),
+                command=(os.fspath(hl2), "-game", game_mod_arg, *direct_map_args),
                 working_directory=hl2.parent,
                 env_overrides=(
                     ("SteamAppId", EMPIRES_STEAM_APP_ID),
@@ -521,12 +584,16 @@ def resolve_empires_launch_plan(
 
     # Linux / POSIX host: build candidate providers ordered by prefer_steam.
     def _linux_steam_cli() -> GameLaunchPlan | None:
-        steam_cmd = _executable_exists(steam_executable) if steam_executable is not None else shutil.which("steam")
-        if not steam_cmd:
+        if steam_executable is not None:
+            resolved = _executable_exists(steam_executable)
+            steam_prefix: tuple[str, ...] | None = (resolved,) if resolved else None
+        else:
+            steam_prefix = _find_linux_steam_command()
+        if not steam_prefix:
             return None
         return GameLaunchPlan(
             mode=GameLaunchMode.STEAM_CLI,
-            command=(steam_cmd, "-applaunch", EMPIRES_STEAM_APP_ID, *map_args),
+            command=(*steam_prefix, "-applaunch", EMPIRES_STEAM_APP_ID, *map_args),
             working_directory=empires_root,
             env_overrides=(),
             map_name=cleaned_name,
@@ -544,7 +611,7 @@ def resolve_empires_launch_plan(
             if native_bin.is_file() and native_bin.suffix.casefold() != ".exe":
                 return GameLaunchPlan(
                     mode=GameLaunchMode.NATIVE_LINUX,
-                    command=(os.fspath(native_bin), "-game", game_mod_name, *direct_map_args),
+                    command=(os.fspath(native_bin), "-game", game_mod_arg, *direct_map_args),
                     working_directory=native_bin.parent,
                     env_overrides=(
                         ("SteamAppId", EMPIRES_STEAM_APP_ID),
@@ -582,7 +649,7 @@ def resolve_empires_launch_plan(
             return None
         return GameLaunchPlan(
             mode=GameLaunchMode.WINE,
-            command=(wine_cmd, os.fspath(hl2_exe), "-game", game_mod_name, *direct_map_args),
+            command=(wine_cmd, os.fspath(hl2_exe), "-game", game_mod_arg, *direct_map_args),
             working_directory=hl2_exe.parent,
             env_overrides=(
                 ("SteamAppId", EMPIRES_STEAM_APP_ID),
@@ -594,7 +661,7 @@ def resolve_empires_launch_plan(
         )
 
     linux_order = (
-        (_linux_steam_cli, _linux_native, _linux_steam_uri, _linux_wine)
+        (_linux_steam_cli, _linux_steam_uri, _linux_native, _linux_wine)
         if opts.prefer_steam
         else (_linux_native, _linux_wine, _linux_steam_cli, _linux_steam_uri)
     )
@@ -625,7 +692,7 @@ def launch_map_in_empires(
             error_message=plan.diagnostic_message or "Empires launch plan is unavailable.",
         )
 
-    env = os.environ.copy()
+    env = clean_host_subprocess_env()
     for key, value in plan.env_overrides:
         env[key] = value
 
@@ -693,6 +760,8 @@ __all__ = [
     "DISPLAY_MODE_STEAM_DEFAULT",
     "DISPLAY_MODE_WINDOWED",
     "EMPIRES_STEAM_APP_ID",
+    "EMPIRES_STEAM_DEFAULT_FLAGS",
+    "EMPIRES_STEAM_GAME_ARG",
     "GameLaunchMode",
     "GameLaunchOptions",
     "GameLaunchPlan",

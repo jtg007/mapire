@@ -104,9 +104,24 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "venv" ]; then
     mkdir -p "$target/bin"
     cp "$0" "$target/bin/python"
     chmod +x "$target/bin/python"
+    if [ "$(state_value venv_mode)" = "no_ensurepip" ]; then
+        printf 'venv-partial-fail %s\n' "$target" >> "$event_log"
+        printf 'The virtual environment was not created successfully because ensurepip is not available. On Debian/Ubuntu systems, you need to install the python3-venv package.\n' >&2
+        exit 1
+    fi
     cp "$0" "$target/bin/pip"
     chmod +x "$target/bin/pip"
     printf 'venv %s\n' "$target" >> "$event_log"
+    exit 0
+fi
+
+if [ "${1:-}" = "-m" ] && [ "${2:-}" = "ensurepip" ]; then
+    printf 'ensurepip\n' >> "$event_log"
+    if [ "$(state_value ensurepip_mode)" = "fail" ]; then
+        printf 'No module named ensurepip\n' >&2
+        exit 1
+    fi
+    sed -i 's/^installer=.*/installer=ok/' "$state_file"
     exit 0
 fi
 
@@ -116,6 +131,19 @@ if [ "${1:-}" = "-m" ] && [ "${2:-}" = "pip" ]; then
         for argument in "$@"; do printf ' <%s>' "$argument"; done
         printf '\n'
     } >> "$event_log"
+    if [ "$(state_value installer)" = "missing_pip" ]; then
+        printf '%s: No module named pip\n' "$0" >&2
+        exit 1
+    fi
+    if [ "$(state_value installer)" = "fail_long" ]; then
+        i=0
+        while [ "$i" -lt 25 ]; do
+            printf 'Collecting package-%s==1.0.0 from https://example.invalid/simple/package-%s/\n' "$i" "$i"
+            i=$((i + 1))
+        done
+        printf 'ERROR: FINAL_DIAGNOSTIC_AT_TAIL_OF_PIP_OUTPUT\n' >&2
+        exit 1
+    fi
     if [ "$(state_value installer)" = "fail" ]; then
         printf 'fake offline package index failure\n' >&2
         exit 42
@@ -202,6 +230,8 @@ def _context(tmp_path: Path, *, values: Mapping[str, str], with_venv: bool = Fal
             "health": "healthy",
             "missing": "",
             "installer": "ok",
+            "venv_mode": "ok",
+            "ensurepip_mode": "ok",
             "after_install": "",
             "gui_exit": "0",
             "compile_exit": "0",
@@ -579,3 +609,115 @@ def test_documented_v2_entrypoints_are_explicit() -> None:
     assert "[switch]$Compile" in ps1_text
     assert "-m source.compiler" in ps1_text
     assert "tools/compile_vmf.py" not in ps1_text
+
+
+def test_setup_cleans_up_partial_venv_and_reports_mint_hint_when_ensurepip_unavailable(tmp_path: Path) -> None:
+    context = _context(
+        tmp_path,
+        values={"version": "3.12.3", "health": "missing", "missing": "PySide6", "venv_mode": "no_ensurepip"},
+        with_venv=False,
+    )
+    # Isolate PATH so host `uv` (if installed on the developer machine) cannot mask python3-venv handling.
+    tool_bin = Path(context["root"]) / "minimal-tools"
+    tool_bin.mkdir()
+    for cmd in ("bash", "dirname", "sed", "head", "tr", "cut", "rm", "mkdir", "cp", "chmod", "cat", "mktemp"):
+        resolved = shutil.which(cmd)
+        assert resolved is not None
+        (tool_bin / cmd).symlink_to(resolved)
+    env = context["env"]
+    assert isinstance(env, dict)
+    env["PATH"] = os.pathsep.join((str(Path(context["root"]) / "fake-bin"), str(tool_bin)))
+
+    result = _run(context, "--setup-v2")
+
+    assert result.returncode != 0
+    assert not Path(context["venv"]).exists(), "half-created venv without pip must be cleaned up"
+    assert "sudo apt update && sudo apt install python3.12-venv" in result.stdout
+    assert "AppImage" in result.stdout
+    assert "Project environment creation failed" in result.stdout
+
+
+def test_setup_bootstraps_missing_pip_via_ensurepip_inside_existing_venv(tmp_path: Path) -> None:
+    context = _context(
+        tmp_path,
+        values={"version": "3.12.3", "health": "missing", "missing": "PySide6", "installer": "missing_pip"},
+        with_venv=True,
+    )
+
+    result = _run(context, "--setup-v2")
+
+    assert result.returncode == 0
+    assert "attempting to bootstrap pip via ensurepip" in result.stdout
+    assert "V2 setup completed successfully" in result.stdout
+    events = _events(context)
+    assert "ensurepip\n" in events
+    assert events.count("pip <-m> <pip>") == 2
+
+
+def test_setup_selects_compatible_versioned_python_and_rejects_old_only_python(tmp_path: Path) -> None:
+    def _isolated_tools(root: Path) -> Path:
+        tool_bin = root / "minimal-tools"
+        tool_bin.mkdir()
+        for cmd in ("bash", "dirname", "sed", "head", "tr", "cut", "rm", "mkdir", "cp", "chmod", "cat", "mktemp"):
+            resolved = shutil.which(cmd)
+            assert resolved is not None
+            (tool_bin / cmd).symlink_to(resolved)
+        return tool_bin
+
+    # 1) When python3 is 3.10.12 but python3.12 is present, --setup-v2 automatically chooses python3.12.
+    ctx_fallback = _context(
+        tmp_path / "fallback",
+        values={"version": "3.12.3", "health": "missing", "missing": "PySide6"},
+        with_venv=False,
+    )
+    fake_bin = Path(ctx_fallback["root"]) / "fake-bin"
+    shutil.copy2(fake_bin / "python3", fake_bin / "python3.12")
+    _write_executable(
+        fake_bin / "python3",
+        "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then echo 'Python 3.10.12'; exit 0; fi\nexit 99\n",
+    )
+    fb_env = ctx_fallback["env"]
+    assert isinstance(fb_env, dict)
+    fb_env["PATH"] = os.pathsep.join((str(fake_bin), str(_isolated_tools(Path(ctx_fallback["root"])))))
+    res_fallback = _run(ctx_fallback, "--setup-v2")
+    assert res_fallback.returncode == 0
+    assert "python3.12" in res_fallback.stdout
+    assert "V2 setup completed successfully" in res_fallback.stdout
+
+    # 2) When ONLY an older python3 (< 3.11) exists on PATH, --setup-v2 fails fast without creating a broken venv.
+    ctx_old = _context(
+        tmp_path / "old_only",
+        values={"version": "3.10.12", "compatible": "no", "health": "unhealthy"},
+        with_venv=False,
+    )
+    env = ctx_old["env"]
+    assert isinstance(env, dict)
+    env["PATH"] = os.pathsep.join(
+        (str(Path(ctx_old["root"]) / "fake-bin"), str(_isolated_tools(Path(ctx_old["root"]))))
+    )
+
+    res_old = _run(ctx_old, "--setup-v2")
+    assert res_old.returncode != 0
+    assert "Bootstrap interpreter is too old" in res_old.stdout
+    assert "requires Python 3.11+" in res_old.stdout
+    assert not Path(ctx_old["venv"]).exists()
+
+
+def test_recreate_when_missing_runs_setup_cleanly_and_failed_pip_shows_tail(tmp_path: Path) -> None:
+    ctx_missing = _context(
+        tmp_path / "recreate_missing",
+        values={"health": "missing", "missing": "PIL"},
+        with_venv=False,
+    )
+    res_recreate = _run(ctx_missing, "--recreate-v2")
+    assert res_recreate.returncode == 0
+    assert "V2 setup completed successfully" in res_recreate.stdout
+
+    ctx_tail = _context(
+        tmp_path / "pip_tail",
+        values={"health": "missing", "missing": "PySide6", "installer": "fail_long"},
+        with_venv=True,
+    )
+    res_tail = _run(ctx_tail, "--repair-v2")
+    assert res_tail.returncode != 0
+    assert "FINAL_DIAGNOSTIC_AT_TAIL_OF_PIP_OUTPUT" in res_tail.stdout

@@ -33,6 +33,8 @@ from source.compiler.game_launch import (
     DISPLAY_MODE_STEAM_DEFAULT,
     DISPLAY_MODE_WINDOWED,
     EMPIRES_STEAM_APP_ID,
+    EMPIRES_STEAM_DEFAULT_FLAGS,
+    EMPIRES_STEAM_GAME_ARG,
     MAX_LAUNCH_RESOLUTION,
     MIN_LAUNCH_RESOLUTION,
     GameLaunchOptions,
@@ -87,7 +89,8 @@ class LaunchOptionsDialog(QDialog):
 
         hint = QLabel(
             "Configure how Mapire launches Empires when opening a compiled map. "
-            "Launching via Steam applies your Steam launch options and saved video settings.",
+            "Leave Display mode and Resolution on Steam / Game Default to launch identically to Steam "
+            "(using your Steam launch options and Empires' saved video settings — no resolution needed).",
             self,
         )
         hint.setWordWrap(True)
@@ -125,7 +128,7 @@ class LaunchOptionsDialog(QDialog):
         form.addRow("Custom size:", res_row)
 
         self.prefer_steam_checkbox = QCheckBox(
-            "Prefer Steam launcher (recommended — avoids 640×480 fallback on Windows)",
+            "Prefer Steam launcher (recommended — uses your Steam launch options & saved video settings)",
             self,
         )
         self.prefer_steam_checkbox.setChecked(True)
@@ -263,7 +266,7 @@ class LaunchOptionsDialog(QDialog):
         if opts.prefer_steam:
             argv = ("steam", "-applaunch", EMPIRES_STEAM_APP_ID, *map_args)
         else:
-            argv = ("hl2.exe", "-game", "empires", "-hijack", *map_args)
+            argv = ("hl2.exe", "-game", EMPIRES_STEAM_GAME_ARG, *EMPIRES_STEAM_DEFAULT_FLAGS, "-hijack", *map_args)
         return _format_command_preview(argv)
 
     def _update_preview(self) -> None:

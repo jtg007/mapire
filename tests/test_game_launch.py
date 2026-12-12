@@ -126,8 +126,24 @@ def test_windows_steam_uri_fallback_and_direct_hl2_opt_in_and_fallback(tmp_path:
     assert direct_plan.available
     assert direct_plan.mode is GameLaunchMode.WINDOWS_DIRECT
     assert direct_plan.command[0].endswith("hl2.exe")
+    assert direct_plan.command[1:3] == ("-game", "./empires")
+    assert "-steam" in direct_plan.command
+    assert "-forceallmips" in direct_plan.command
+    assert ("+r_hunkalloclightmaps", "0") == direct_plan.command[
+        direct_plan.command.index("+r_hunkalloclightmaps") : direct_plan.command.index("+r_hunkalloclightmaps") + 2
+    ]
     assert ("-windowed", "-w", "1600", "-h", "900", "+map", "emp_direct") == direct_plan.command[-7:]
     assert ("SteamAppId", EMPIRES_STEAM_APP_ID) in direct_plan.env_overrides
+
+    # Default Steam launch emits NO resolution or display-mode flags so Empires' saved video settings apply.
+    default_steam = resolve_empires_launch_plan(
+        game_dir_both,
+        "emp_direct",
+        host_platform="Windows",
+        steam_executable=steam_exe,
+    )
+    for flag in ("-w", "-h", "-windowed", "-noborder", "-fullscreen"):
+        assert flag not in default_steam.command
 
 
 def test_linux_respects_prefer_steam_and_options(tmp_path: Path) -> None:
