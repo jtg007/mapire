@@ -183,7 +183,7 @@ class TexturesPanel(QWidget):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
-        outer.setSpacing(0)
+        outer.setSpacing(8)
 
         # ---- 1. Material Slots + compact Batch / Reset actions ----
         self.slots_box, s_layout = inspector_section(self, "MATERIAL SLOTS", divider=True)
@@ -347,6 +347,8 @@ class TexturesPanel(QWidget):
             self,
             settings=settings,
             settings_key="studio/adv_textures",
+            subtitle="Seamless cliff wrapper, extra material slots & seam check",
+            badge="Advanced",
         )
         self.advanced_drawer.add_widget(self.expert_box)
         outer.addWidget(self.advanced_drawer)

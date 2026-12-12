@@ -38,6 +38,7 @@ from .main_window_chrome import (
     sync_workspace_tool_availability,
 )
 from .map_overlay import TOOL_INFO, VIEW_3D
+from .procedural_selection_card import describe_procedural_selection
 from .simple_mode import map_check_items
 from .studio_clipboard import (
     ProceduralClipboardSnapshot,
@@ -136,6 +137,7 @@ class StudioWorkspaceTabsController:
             scroll.verticalScrollBar().setValue(0)
         w.vmf_mode_banner.set_vmf_active(flag, scene_name)
         self.sync_mode_shortcuts(flag)
+        self.sync_procedural_selection_ui()
         if flag:
             w.workflow_tabs.setCurrentIndex(0)
 
@@ -167,11 +169,23 @@ class StudioWorkspaceTabsController:
             lambda: w._schedule_auto_terrain_update() if tp.auto_update_enabled else None
         )
         tp.random_variant_applied.connect(w._terrain_bridge.on_random_variant_applied)
+        tp.selection_card.mirror_requested.connect(self._on_procedural_card_mirror)
+        tp.selection_card.focus_requested.connect(self._on_procedural_card_focus)
+        tp.selection_card.delete_requested.connect(self._on_procedural_card_delete)
+        tp.selection_card.layout_edited.connect(lambda: w._schedule_auto_terrain_update())
+        w.procedural_world_style_tab.inspect_selection_requested.connect(self._focus_procedural_map_tab)
+        w.procedural_check_tab.inspect_selection_requested.connect(self._focus_procedural_map_tab)
+        w.procedural_build_tab.inspect_selection_requested.connect(self._focus_procedural_map_tab)
+        w.procedural_check_tab.generate_terrain_requested.connect(w._generate_terrain)
+        w.procedural_check_tab.fix_symmetry_requested.connect(
+            lambda: w._on_fix_symmetry_requested(SymmetryFixOptions())
+        )
 
         ed = w.map_editor
         ed.set_embedded_palette_visible(False)
         ed.set_external_banner_active(True)
         ed.selection_changed.connect(w._selection_changed)
+        ed.selection_changed.connect(self.sync_procedural_selection_ui)
         ed.message.connect(w.statusBar().showMessage)
         ed.context_changed.connect(w._refresh_active_tool_banner)
         ed.layout_edited.connect(lambda: w._schedule_auto_terrain_update())
@@ -193,10 +207,101 @@ class StudioWorkspaceTabsController:
         w.vmf_inspector_panel.entity_context_menu_requested.connect(
             lambda gpos: self.context_menu_controller.show_viewport_menu(gpos, None, is_3d=False, outliner_only=True)
         )
+        w.vmf_inspector_panel.inspect_selection_requested.connect(self._focus_vmf_inspector_tab)
         w.minimap_widget.pan_requested.connect(w._on_minimap_pan)
         self._install_quick_hide_shortcuts()
         self.command_palette_controller.install_shortcuts()
         self._install_active_drag_shortcut_filter()
+
+    def _focus_vmf_inspector_tab(self) -> None:
+        w = self._win
+        w.workflow_tabs.setCurrentIndex(0)
+        w.vmf_inspector_panel.scene_tab.set_scene_view_mode("inspector")
+
+    def _focus_procedural_map_tab(self) -> None:
+        self._win.workflow_tabs.setCurrentIndex(0)
+
+    def _active_procedural_selections(self) -> list[Any]:
+        w = self._win
+        is_3d = w._viewport_3d is not None and w.map_stack.currentWidget() is w._viewport_3d
+        if is_3d and w._viewport_3d is not None:
+            return list(w._viewport_3d._multi_selection) or (
+                [w._viewport_3d.selection] if w._viewport_3d.selection is not None else []
+            )
+        return list(w.map_editor._multi_selection) or (
+            [w.map_editor.selection] if w.map_editor.selection is not None else []
+        )
+
+    def _active_procedural_symmetry_mode(self) -> SymmetryMode:
+        w = self._win
+        is_3d = w._viewport_3d is not None and w.map_stack.currentWidget() is w._viewport_3d
+        return w._viewport_3d.symmetry_mode if (is_3d and w._viewport_3d is not None) else w.map_editor.symmetry_mode
+
+    def sync_procedural_selection_ui(self, _selection: Any = None) -> None:
+        w = self._win
+        banners = (
+            w.procedural_world_style_tab.selection_banner,
+            w.procedural_check_tab.selection_banner,
+            w.procedural_build_tab.selection_banner,
+        )
+        if w.session.is_vmf_overlay_mode:
+            w.terrain_workflow_panel.selection_card.set_selections(())
+            for banner in banners:
+                banner.set_selection("")
+            return
+        sels = self._active_procedural_selections()
+        sym = self._active_procedural_symmetry_mode()
+        w.terrain_workflow_panel.selection_card.set_selections(sels, symmetry_mode=sym)
+        desc = describe_procedural_selection(w.project_controller, sels)
+        for banner in banners:
+            if desc is None:
+                banner.set_selection("")
+            else:
+                banner.set_selection(desc[0], subtitle=desc[1], accent_color=desc[2])
+
+    def _on_procedural_card_mirror(self) -> None:
+        w = self._win
+        if w.session.is_vmf_overlay_mode:
+            return
+        sels = [s for s in self._active_procedural_selections() if w.project_controller.selection_exists(s)]
+        if not sels:
+            return
+        sym = self.effective_symmetry_mode(self._active_procedural_symmetry_mode())
+        try:
+            res = w.project_controller.mirror_selections(sels, symmetry_mode=sym)
+        except CoreError as exc:
+            w.statusBar().showMessage(f"Mirror failed: {exc}")
+            return
+        if res.changed:
+            w._schedule_auto_terrain_update()
+            w.statusBar().showMessage(
+                f"Mirrored selection ({res.mode.value}: {res.created} created, {res.synced} synced).", 2500
+            )
+        else:
+            w.statusBar().showMessage(f"Selection already mirrored ({res.mode.value}).", 2500)
+
+    def _on_procedural_card_focus(self, x: float, y: float, z: float) -> None:
+        w = self._win
+        w.map_editor.pan_to_world(x, y)
+        if w._viewport_3d is not None:
+            w._viewport_3d.focus_world(x, y, z)
+
+    def _on_procedural_card_delete(self) -> None:
+        w = self._win
+        if w.session.is_vmf_overlay_mode:
+            return
+        sels = [s for s in self._active_procedural_selections() if w.project_controller.selection_exists(s)]
+        if not sels:
+            return
+        sym = self._active_procedural_symmetry_mode()
+        w.project_controller.delete_selections(sels, symmetry_mode=sym)
+        if w._viewport_3d is not None:
+            w._viewport_3d._multi_selection = []
+            w._viewport_3d._set_selection_3d(None)
+        w.map_editor._multi_selection = []
+        w.map_editor._set_selection(None)
+        w._schedule_auto_terrain_update()
+        self.sync_procedural_selection_ui()
 
     def _install_active_drag_shortcut_filter(self) -> None:
         w = self._win
@@ -336,6 +441,7 @@ class StudioWorkspaceTabsController:
             vp.overlays_changed.connect(w._on_3d_overlays_changed)
             vp.tool_changed.connect(w._on_3d_tool_changed)
             vp.selection_changed.connect(w._selection_changed)
+            vp.selection_changed.connect(self.sync_procedural_selection_ui)
             vp.symmetry_changed.connect(w._on_3d_symmetry_changed)
             vp.fix_symmetry_requested.connect(w._on_fix_symmetry_requested)
             vp.fix_symmetry_button.set_status_provider(w._symmetry_status_summary)
@@ -471,6 +577,7 @@ class StudioWorkspaceTabsController:
             w.map_editor._emit_viewport_bounds()
             w.map_editor.setFocus()
         w._update_route_inspector()
+        self.sync_procedural_selection_ui()
         w._refresh_active_tool_banner()
 
     def toggle_overlay_flag(self, *, skybox: bool | None = None, props: bool | None = None) -> None:
@@ -622,6 +729,12 @@ class StudioWorkspaceTabsController:
             vmf_backend=session.scene_controller.vmf_backend if session.is_vmf_overlay_mode else None,
         )
         w.map_check_panel.set_items(check_items)
+        if not session.is_vmf_overlay_mode:
+            w.procedural_check_tab.update_health_summary(
+                check_items,
+                has_terrain=(ctrl.terrain_result is not None),
+                terrain_stale=ctrl.terrain_generation_pending,
+            )
 
         io_running = w.io_busy
         act = w._workspace.action_state(
@@ -762,6 +875,7 @@ class StudioWorkspaceTabsController:
         sync_workspace_tool_availability(w.tool_rail, w.map_editor, w._viewport_3d, act.allowed_tools)
         self.sync_mode_shortcuts(act.vmf_overlay_active)
         w._update_route_inspector()
+        self.sync_procedural_selection_ui()
         w.setWindowTitle(act.window_title)
 
     # ------------------------------------------------------------------ Studio Clipboard (Ctrl+C / Ctrl+V)

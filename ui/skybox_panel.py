@@ -393,14 +393,14 @@ class SkyboxPanel(QWidget):
         columns = QBoxLayout(QBoxLayout.Direction.TopToBottom, body)
         self._columns = columns
         columns.setContentsMargins(0, 0, 0, 0)
-        columns.setSpacing(0)
+        columns.setSpacing(8)
         left = QVBoxLayout()
         left.setContentsMargins(0, 0, 0, 0)
-        left.setSpacing(0)
+        left.setSpacing(8)
         columns.addLayout(left, 0)
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
-        right.setSpacing(0)
+        right.setSpacing(8)
         columns.addLayout(right, 0)
 
         # 1 · Panorama -------------------------------------------------------
@@ -594,6 +594,8 @@ class SkyboxPanel(QWidget):
             body,
             settings=self._settings,
             settings_key="studio/adv_skybox",
+            subtitle="VTF compression format & direct VMF skybox patching",
+            badge="Advanced",
         )
         vmf_hint = QLabel("Optional", body)
         vmf_hint.setObjectName("hintLabel")

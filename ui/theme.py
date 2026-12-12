@@ -34,6 +34,11 @@ SURFACE_RAISED = "#24262b"
 SURFACE_HOVER = "#2d3036"
 BORDER = "#2c2f36"
 BORDER_STRONG = "#3d414b"
+STUDIO_CANVAS = "#13151a"
+STUDIO_CARD = "#1b1e26"
+STUDIO_RAISED = "#222631"
+STUDIO_BORDER = "#2a2f3c"
+STUDIO_BORDER_STRONG = "#3b4254"
 TEXT = "#e5e7eb"
 TEXT_MUTED = "#848a96"
 TEXT_SUBTLE = "#666c78"
@@ -248,15 +253,15 @@ QTabWidget::pane {{
 QTabWidget#studioWorkflowTabs::pane {{
     border: none;
     border-top: 1px solid #242832;
-    background: #17191f;
+    background: {STUDIO_CANVAS};
 }}
 QTabWidget#studioWorkflowTabs > QTabBar {{
-    background: #13151a;
+    background: {STUDIO_CANVAS};
 }}
 QTabWidget#studioWorkflowTabs > QTabBar::tab {{
-    background: #13151a;
+    background: {STUDIO_CANVAS};
     color: #828a9a;
-    padding: 8px 9px;
+    padding: 8px 10px;
     margin: 0px;
     border: none;
     border-bottom: 2px solid transparent;
@@ -265,11 +270,11 @@ QTabWidget#studioWorkflowTabs > QTabBar::tab {{
 }}
 QTabWidget#studioWorkflowTabs > QTabBar::tab:hover {{
     color: #dfe4ee;
-    background: #191c24;
+    background: #1a1d26;
 }}
 QTabWidget#studioWorkflowTabs > QTabBar::tab:selected {{
     color: #f3f6fb;
-    background: #17191f;
+    background: {STUDIO_CARD};
     border-bottom: 2px solid {ACCENT};
     font-weight: 600;
 }}
@@ -324,46 +329,67 @@ QGroupBox::title {{
     letter-spacing: 0.6px;
 }}
 
-/* Precision Dark Studio Inspector Sections & Accordions (UE5 / Blender 4 flush 1px hierarchy) */
-QFrame#inspectorSection {{
-    background: #17191f;
-    border: none;
-    border-bottom: 1px solid #232731;
-    border-radius: 0px;
+/* Precision Studio Elevated Cards & Accordions (Blender 4 / UE5 / Figma aesthetic) */
+QFrame#inspectorSection,
+QFrame#inspectorSectionPlain {{
+    background: {STUDIO_CARD};
+    border: 1px solid {STUDIO_BORDER};
+    border-radius: 6px;
     margin: 0px;
 }}
-QFrame#inspectorSectionPlain,
+QWidget#collapsibleAdvancedBody QFrame#inspectorSection,
+QWidget#collapsibleAdvancedBody QFrame#inspectorSectionPlain {{
+    background: transparent;
+    border: none;
+    border-radius: 0px;
+}}
+QLabel#inspectorSectionSubtitle {{
+    color: {TEXT_MUTED};
+    font-size: 8.1pt;
+    background: transparent;
+}}
 QFrame#inspectorMinimapSection {{
     background: transparent;
     border: none;
 }}
 QFrame#inspectorMinimapSection[pinned="true"] {{
-    background: #16181e;
+    background: {STUDIO_CANVAS};
     border: none;
-    border-top: 1px solid #272b35;
+    border-top: 1px solid {STUDIO_BORDER};
 }}
 QFrame#collapsibleAdvancedSection {{
-    background: transparent;
-    border: none;
+    background: {STUDIO_CARD};
+    border: 1px solid {STUDIO_BORDER};
+    border-radius: 6px;
+}}
+QFrame#collapsibleAdvancedSection:hover {{
+    border-color: #343b4c;
 }}
 QFrame#collapsibleAdvancedHeader {{
-    background: #1a1d24;
+    background: transparent;
     border: none;
-    border-bottom: 1px solid #232731;
-    border-radius: 0px;
+    border-radius: 5px;
 }}
 QFrame#collapsibleAdvancedHeader:hover {{
-    background: #20242e;
+    background: {STUDIO_RAISED};
 }}
 QFrame#collapsibleAdvancedSection[expanded="true"] QFrame#collapsibleAdvancedHeader {{
-    background: #1e222b;
-    border-bottom: 1px solid #262b36;
+    background: {STUDIO_RAISED};
+    border-bottom: 1px solid {STUDIO_BORDER};
+    border-bottom-left-radius: 0px;
+    border-bottom-right-radius: 0px;
 }}
 QWidget#collapsibleAdvancedBody {{
-    background: #15171d;
+    background: #171a22;
     border: none;
-    border-bottom: 1px solid #232731;
-    border-radius: 0px;
+    border-bottom-left-radius: 5px;
+    border-bottom-right-radius: 5px;
+}}
+QLabel#drawerSubtitleLabel {{
+    color: #7d8699;
+    font-size: 7.9pt;
+    padding-left: 16px;
+    background: transparent;
 }}
 QPushButton#collapsibleAdvancedToggle,
 QToolButton#collapsibleAdvancedToggle {{
@@ -372,13 +398,13 @@ QToolButton#collapsibleAdvancedToggle {{
     text-align: left;
     font-weight: 600;
     font-size: 8.7pt;
-    color: #c7cfdd;
-    padding: 2px 2px;
+    color: #d2d9e6;
+    padding: 1px 2px;
 }}
 QPushButton#collapsibleAdvancedToggle:hover,
 QToolButton#collapsibleAdvancedToggle:hover {{
     background: transparent;
-    color: #f3f6fb;
+    color: #f6f8fc;
 }}
 QToolButton#drawerResetButton {{
     background: transparent;
@@ -393,12 +419,12 @@ QToolButton#drawerResetButton:hover {{
     color: {TEXT};
 }}
 QLabel#drawerStatusBadge {{
-    background: #252934;
-    border: 1px solid #323847;
+    background: #252a36;
+    border: 1px solid #353c4e;
     border-radius: 9px;
     padding: 1px 7px;
-    color: #9ba4b4;
-    font-size: 7.8pt;
+    color: #a4aebf;
+    font-size: 7.7pt;
     font-weight: 600;
 }}
 QLabel#drawerStatusBadge[tone="accent"] {{
@@ -417,28 +443,113 @@ QLabel#drawerStatusBadge[tone="danger"] {{
     color: #fda4af;
 }}
 
+/* Cross-Tab Selection Context Banner & Studio Hero Cards */
+QFrame#selectionContextBanner {{
+    background: #1b2230;
+    border: 1px solid #31445f;
+    border-left: 3px solid {ACCENT};
+    border-radius: 6px;
+}}
+QLabel#selectionBannerTitle {{
+    color: #e4ecf8;
+    font-size: 8.5pt;
+    font-weight: 600;
+    background: transparent;
+}}
+QPushButton#selectionBannerInspectBtn {{
+    background: rgba(92, 156, 230, 34);
+    border: 1px solid rgba(92, 156, 230, 120);
+    border-radius: 4px;
+    padding: 1px 9px;
+    min-height: 22px;
+    color: #dbeafe;
+    font-size: 8.2pt;
+    font-weight: 600;
+}}
+QPushButton#selectionBannerInspectBtn:hover {{
+    background: rgba(92, 156, 230, 62);
+    border-color: {ACCENT};
+    color: #ffffff;
+}}
+QFrame#studioHeroCard {{
+    background: {STUDIO_CARD};
+    border: 1px solid {STUDIO_BORDER};
+    border-left: 3px solid {ACCENT};
+    border-radius: 6px;
+}}
+QFrame#studioHeroCard[tone="ok"] {{
+    border-left-color: {SUCCESS};
+}}
+QFrame#studioHeroCard[tone="warn"] {{
+    border-left-color: {WARN};
+}}
+QFrame#studioHeroCard[tone="danger"] {{
+    border-left-color: {ERROR};
+}}
+QFrame#studioHeroCard[tone="neutral"] {{
+    border-left-color: #64748b;
+}}
+QLabel#studioHeroTitle {{
+    color: #f3f6fb;
+    font-size: 9.6pt;
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel#studioHeroSubtitle {{
+    color: #939cad;
+    font-size: 8.3pt;
+    background: transparent;
+}}
+QFrame#fgdPropertyRow {{
+    background: #151820;
+    border: 1px solid #232836;
+    border-radius: 4px;
+}}
+QFrame#fgdPropertyRow[status="override"] {{
+    background: #17202d;
+    border-color: #2c4362;
+}}
+QFrame#fgdPropertyRow[status="added"] {{
+    background: #15231e;
+    border-color: #294c3e;
+}}
+QLabel#fgdPropKeyLabel {{
+    color: #b7c0d1;
+    font-size: 8.4pt;
+    background: transparent;
+}}
+QLabel#fgdPropKeyLabel[status="override"] {{
+    color: #93c5fd;
+    font-weight: 600;
+}}
+QLabel#fgdPropKeyLabel[status="added"] {{
+    color: #86efac;
+    font-weight: 600;
+}}
+
 /* Segmented Studio View Switcher & Quick Filter Chips */
 QFrame#studioSegmentedBar {{
-    background: #101216;
-    border: 1px solid #272b35;
-    border-radius: 7px;
+    background: #0f1116;
+    border: 1px solid {STUDIO_BORDER};
+    border-radius: 6px;
 }}
 QToolButton#studioSegmentBtn {{
     background: transparent;
     border: 1px solid transparent;
-    border-radius: 5px;
+    border-radius: 4px;
     padding: 4px 8px;
-    color: #8890a0;
-    font-size: 8.6pt;
+    min-height: 20px;
+    color: #8b94a6;
+    font-size: 8.5pt;
     font-weight: 500;
 }}
 QToolButton#studioSegmentBtn:hover {{
-    background: #1c2029;
-    color: #e2e7f0;
+    background: #1b1f29;
+    color: #e4e9f2;
 }}
 QToolButton#studioSegmentBtn:checked {{
-    background: #262c39;
-    border-color: #3c465a;
+    background: #252b39;
+    border-color: #3d475d;
     color: #ffffff;
     font-weight: 600;
 }}
@@ -629,32 +740,34 @@ QLabel#inspectorContextBadge {{
     font-size: 8.6pt;
 }}
 
-/* Buttons — clear primary vs. secondary hierarchy */
+/* Buttons — clear primary vs. secondary vs. subtle vs. danger hierarchy (28px uniform rhythm) */
 QPushButton {{
-    background: {SURFACE_RAISED};
-    border: 1px solid {BORDER};
+    background: {STUDIO_RAISED};
+    border: 1px solid {STUDIO_BORDER};
     border-radius: 4px;
-    padding: 5px 12px;
+    padding: 4px 11px;
+    min-height: 20px;
     color: {TEXT};
 }}
 QPushButton:hover {{
-    background: {SURFACE_HOVER};
-    border-color: {BORDER_STRONG};
+    background: #2a2f3e;
+    border-color: {STUDIO_BORDER_STRONG};
 }}
 QPushButton:pressed {{
-    background: {BORDER};
+    background: #1d212b;
 }}
 QPushButton:disabled {{
     color: {TEXT_SUBTLE};
-    background: {SURFACE};
-    border-color: {BORDER};
+    background: {STUDIO_CARD};
+    border-color: #232733;
 }}
 QPushButton#primaryButton {{
     background: {ACCENT};
     color: {ACCENT_TEXT};
     border: 1px solid {ACCENT};
     border-radius: 4px;
-    padding: 6px 14px;
+    padding: 5px 14px;
+    min-height: 20px;
     font-weight: 600;
 }}
 QPushButton#primaryButton:hover {{
@@ -665,21 +778,22 @@ QPushButton#primaryButton:pressed {{
     background: #4b89d1;
 }}
 QPushButton#primaryButton:disabled {{
-    background: {SURFACE_RAISED};
+    background: {STUDIO_RAISED};
     color: {TEXT_SUBTLE};
-    border-color: {BORDER};
+    border-color: {STUDIO_BORDER};
 }}
 QPushButton#subtleButton {{
     background: transparent;
-    border: 1px solid {BORDER};
+    border: 1px solid {STUDIO_BORDER};
     border-radius: 4px;
     padding: 4px 10px;
-    color: {TEXT_MUTED};
+    min-height: 20px;
+    color: #9ba3b4;
 }}
 QPushButton#subtleButton:hover {{
-    background: {SURFACE_HOVER};
+    background: {STUDIO_RAISED};
     color: {TEXT};
-    border-color: {BORDER_STRONG};
+    border-color: {STUDIO_BORDER_STRONG};
 }}
 QPushButton#kvResetCellButton {{
     background: #1b222e;
@@ -1392,6 +1506,11 @@ __all__ = [
     "BORDER",
     "BORDER_STRONG",
     "ERROR",
+    "STUDIO_BORDER",
+    "STUDIO_BORDER_STRONG",
+    "STUDIO_CANVAS",
+    "STUDIO_CARD",
+    "STUDIO_RAISED",
     "STYLE_SHEET",
     "SUCCESS",
     "SURFACE",

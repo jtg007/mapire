@@ -15,11 +15,9 @@ from collections.abc import Iterable, Sequence
 
 from PySide6.QtCore import QSettings, QSize, Qt, Signal
 from PySide6.QtWidgets import (
-    QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -46,7 +44,9 @@ from core.scene import (
 from .collapsible_drawer import ActivePageStack, CollapsibleAdvancedSection
 from .inspector_model_preview_3d import InspectorModelPreview3DWidget
 from .inspector_ui import inspector_field_label, inspector_section
+from .studio_controls import StudioSegmentedBar
 from .vmf_batch_edit_bar import VmfBatchEditBar, VmfSingleModelBar
+from .vmf_entity_essential_card import entity_supports_3d_preview
 from .vmf_fgd_kv_editor import VmfFgdKvEditor
 from .vmf_io_editor import VmfIoEditorWidget
 from .vmf_outliner_panel import VmfOutlinerPanel
@@ -118,47 +118,34 @@ class VmfSceneTabWidget(QWidget):
         self._empires_params_widget: QWidget | None = None
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 6)
-        root.setSpacing(2)
+        root.setContentsMargins(8, 8, 8, 10)
+        root.setSpacing(8)
 
-        # ---- Top Segmented Studio Mode Switcher: Inspector | Outliner | Changes + optional 3D Preview toggle
-        seg_wrap = QWidget(self)
-        seg_wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        seg_outer = QHBoxLayout(seg_wrap)
-        seg_outer.setContentsMargins(8, 8, 8, 4)
-        seg_outer.setSpacing(5)
+        # ---- Top Segmented Studio Mode Switcher: Inspector | Outliner | Changes
+        self.view_segmented_bar = StudioSegmentedBar(
+            (("inspector", "Inspector"), ("outliner", "Outliner"), ("diff", "Changes")),
+            self,
+        )
+        self.view_segmented_bar.keyChanged.connect(self.set_scene_view_mode)
+        self.inspector_view_btn = self.view_segmented_bar.button("inspector")
+        self.outliner_view_btn = self.view_segmented_bar.button("outliner")
+        self.diff_view_btn = self.view_segmented_bar.button("diff")
+        root.addWidget(self.view_segmented_bar, 0)
 
-        seg_bar = QFrame(seg_wrap)
-        seg_bar.setObjectName("studioSegmentedBar")
-        seg_bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        seg_row = QHBoxLayout(seg_bar)
-        seg_row.setContentsMargins(3, 3, 3, 3)
-        seg_row.setSpacing(3)
-
-        self._view_mode_group = QButtonGroup(self)
-        self._view_mode_group.setExclusive(True)
-        self.inspector_view_btn = self._make_segment_btn(seg_bar, "Inspector", "inspector")
-        self.outliner_view_btn = self._make_segment_btn(seg_bar, "Outliner", "outliner")
-        self.diff_view_btn = self._make_segment_btn(seg_bar, "Changes", "diff")
-        for btn in (self.inspector_view_btn, self.outliner_view_btn, self.diff_view_btn):
-            self._view_mode_group.addButton(btn)
-            seg_row.addWidget(btn, 1)
-        self.inspector_view_btn.setChecked(True)
-        seg_outer.addWidget(seg_bar, 1)
-
-        self.preview_3d_toggle_btn = QToolButton(seg_wrap)
+        # Compact 3D preview toggle mounted inside the Entity Hero Header (auto-hides on logic/point entities)
+        self.preview_3d_toggle_btn = QToolButton(self)
         self.preview_3d_toggle_btn.setObjectName("studioPreview3DToggle")
         self.preview_3d_toggle_btn.setText("3D")
         self.preview_3d_toggle_btn.setCheckable(True)
         self.preview_3d_toggle_btn.setChecked(self._preview_3d_enabled)
         self.preview_3d_toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.preview_3d_toggle_btn.setToolTip(
-            "Show interactive 3D preview of the selected model, prop, brush, or light in the Inspector (off by default)."
+            "Show interactive 3D preview of the selected model, prop, brush, or directional light (off by default)."
         )
-        self.preview_3d_toggle_btn.setFixedWidth(36)
+        self.preview_3d_toggle_btn.setFixedHeight(22)
+        self.preview_3d_toggle_btn.setFixedWidth(34)
+        self.preview_3d_toggle_btn.setVisible(False)
         self.preview_3d_toggle_btn.toggled.connect(self._on_preview_3d_toggled)
-        seg_outer.addWidget(self.preview_3d_toggle_btn, 0)
-        root.addWidget(seg_wrap, 0)
 
         # ---- Main View Stack (Page 0: Inspector | Page 1: Outliner & Changes)
         self.scene_view_stack = ActivePageStack(self)
@@ -167,13 +154,13 @@ class VmfSceneTabWidget(QWidget):
         self._inspector_view_page = QWidget(self.scene_view_stack)
         insp_root = QVBoxLayout(self._inspector_view_page)
         insp_root.setContentsMargins(0, 0, 0, 0)
-        insp_root.setSpacing(2)
+        insp_root.setSpacing(8)
 
-        # Live interactive 3D Studio Preview for the selected prop / model / brush / light / entity
+        # Live interactive 3D Studio Preview (only shown for model/brush/directional-light entities)
         self._preview_wrap = QWidget(self._inspector_view_page)
         self._preview_wrap.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         prev_lay = QVBoxLayout(self._preview_wrap)
-        prev_lay.setContentsMargins(8, 2, 8, 4)
+        prev_lay.setContentsMargins(0, 0, 0, 0)
         prev_lay.setSpacing(0)
         self.model_preview_3d = InspectorModelPreview3DWidget(self._preview_wrap)
         prev_lay.addWidget(self.model_preview_3d)
@@ -187,7 +174,7 @@ class VmfSceneTabWidget(QWidget):
         self._context_empty_page = QWidget(self.context_stack)
         empty_root = QVBoxLayout(self._context_empty_page)
         empty_root.setContentsMargins(0, 0, 0, 0)
-        empty_root.setSpacing(2)
+        empty_root.setSpacing(8)
         setup_hint = QLabel("Live · 1-Undo", self._context_empty_page)
         setup_hint.setObjectName("hintLabel")
         setup_box, setup_layout = inspector_section(self._context_empty_page, "EMPIRES MATCH SETUP", setup_hint)
@@ -196,7 +183,7 @@ class VmfSceneTabWidget(QWidget):
         self._empires_params_host_layout.setSpacing(0)
         setup_layout.addLayout(self._empires_params_host_layout)
         self.empty_selection_hint = QLabel(
-            "Click any object in 2D/3D to inspect Transform, KeyValues & I/O — or switch to Outliner above.",
+            "Click any object in 2D/3D to inspect Transform, Smart Settings & Properties — or switch to Outliner above.",
             setup_box,
         )
         self.empty_selection_hint.setObjectName("hintLabel")
@@ -209,27 +196,25 @@ class VmfSceneTabWidget(QWidget):
         empty_root.addWidget(setup_box)
         self.context_stack.addWidget(self._context_empty_page)
 
-        # Context Page 1: Single Selected Entity -> FGD KeyValues + Collapsible Entity I/O
+        # Context Page 1: Single Selected Entity -> Hero + Transform + Smart Essentials + Inline FGD + I/O
         self._context_single_page = QWidget(self.context_stack)
         single_root = QVBoxLayout(self._context_single_page)
         single_root.setContentsMargins(0, 0, 0, 0)
-        single_root.setSpacing(2)
-        sel_hint = QLabel("FGD · Live 1-Undo", self._context_single_page)
-        sel_hint.setObjectName("hintLabel")
-        sel_box, sel_layout = inspector_section(self._context_single_page, "INSPECTOR", sel_hint)
-        self.kv_editor = VmfFgdKvEditor(sel_box)
+        single_root.setSpacing(8)
+        self.kv_editor = VmfFgdKvEditor(self._context_single_page, settings=settings)
         self.kv_editor.transform_changed.connect(self.entity_transform_changed.emit)
         self.kv_editor.kv_changed.connect(self.entity_kv_changed.emit)
         self.kv_editor.kv_reset_requested.connect(self.entity_kv_reset_requested.emit)
+        self.kv_editor.focus_requested.connect(self.focus_object_requested.emit)
         self.kv_editor.duplicate_requested.connect(lambda _oid: self.duplicate_selected_requested.emit())
         self.kv_editor.delete_requested.connect(self.entity_delete_requested.emit)
         self.kv_editor.restore_requested.connect(self.entity_restore_requested.emit)
-        self.single_model_bar = VmfSingleModelBar(sel_box)
+        self.single_model_bar = VmfSingleModelBar(self._context_single_page)
         self.single_model_bar.browse_swap_model_requested.connect(self.browse_swap_model_requested.emit)
         self.single_model_bar.select_same_model_requested.connect(self.select_same_model_requested.emit)
         self.kv_editor.set_model_actions_widget(self.single_model_bar)
-        sel_layout.addWidget(self.kv_editor)
-        single_root.addWidget(sel_box)
+        self.kv_editor.set_preview_toggle_widget(self.preview_3d_toggle_btn)
+        single_root.addWidget(self.kv_editor)
 
         self.io_drawer = CollapsibleAdvancedSection(
             "Entity I/O (Connections)",
@@ -237,6 +222,7 @@ class VmfSceneTabWidget(QWidget):
             settings=settings,
             settings_key="studio/adv_vmf_entity_io",
             default_expanded=False,
+            subtitle="Inspect & wire Source trigger outputs",
         )
         self.io_drawer.set_badge("0 outputs", tone="neutral")
         self.io_editor = VmfIoEditorWidget(self.io_drawer.body_widget)
@@ -249,7 +235,7 @@ class VmfSceneTabWidget(QWidget):
         self._context_multi_page = QWidget(self.context_stack)
         multi_root = QVBoxLayout(self._context_multi_page)
         multi_root.setContentsMargins(0, 0, 0, 0)
-        multi_root.setSpacing(2)
+        multi_root.setSpacing(8)
         batch_hint = QLabel("1-Undo atomic", self._context_multi_page)
         batch_hint.setObjectName("hintLabel")
         batch_box, batch_layout = inspector_section(self._context_multi_page, "BATCH EDIT", batch_hint)
@@ -272,7 +258,7 @@ class VmfSceneTabWidget(QWidget):
         self._context_zone_route_page = QWidget(self.context_stack)
         zr_root = QVBoxLayout(self._context_zone_route_page)
         zr_root.setContentsMargins(0, 0, 0, 0)
-        zr_root.setSpacing(2)
+        zr_root.setSpacing(8)
         self.zone_route_back_btn = QPushButton("← Overview", self._context_zone_route_page)
         self.zone_route_back_btn.setObjectName("subtleButton")
         self.zone_route_back_btn.setToolTip("Return to entity selection / Empires match setup.")
@@ -296,6 +282,7 @@ class VmfSceneTabWidget(QWidget):
             settings=settings,
             settings_key="studio/adv_vmf_quick_place",
             default_expanded=False,
+            subtitle="Catalog props, Structures, Blender .mprefab & sculpt options",
         )
         add_box = self.quick_place_drawer.body_widget
         add_layout = self.quick_place_drawer.content_layout
@@ -365,6 +352,7 @@ class VmfSceneTabWidget(QWidget):
             settings=settings,
             settings_key="studio/adv_vmf_foliage_zones",
             default_expanded=False,
+            subtitle="Scatter tree & rock polygons across VMF displacements",
         )
         zone_box = self.procedural_zones_drawer.body_widget
         zone_layout = self.procedural_zones_drawer.content_layout
@@ -474,16 +462,6 @@ class VmfSceneTabWidget(QWidget):
         self.set_context_mode("empty")
         self.set_scene_view_mode("inspector")
 
-    def _make_segment_btn(self, parent: QWidget, text: str, mode: str) -> QToolButton:
-        btn = QToolButton(parent)
-        btn.setObjectName("studioSegmentBtn")
-        btn.setText(text)
-        btn.setCheckable(True)
-        btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        btn.clicked.connect(lambda _checked=False, m=mode: self.set_scene_view_mode(m))
-        return btn
-
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API name
         return QSize(0, max(0, super().minimumSizeHint().height()))
 
@@ -500,22 +478,17 @@ class VmfSceneTabWidget(QWidget):
         if mode not in self._SCENE_VIEW_MODES:
             mode = "inspector"
         self._scene_view_mode = mode
+        self.view_segmented_bar.set_current_key(mode, emit=False)
         if mode == "inspector":
             self.scene_view_stack.setCurrentIndex(0)
-            self.inspector_view_btn.setChecked(True)
         else:
             self.outliner_panel.set_active_subtab(1 if mode == "diff" else 0)
             self.scene_view_stack.setCurrentIndex(1)
-            if mode == "diff":
-                self.diff_view_btn.setChecked(True)
-                self._outliner_hint.setText("Non-destructive diff & trash")
-            else:
-                self.outliner_view_btn.setChecked(True)
-                self._outliner_hint.setText("Double-click focuses")
+            self._outliner_hint.setText("Non-destructive diff & trash" if mode == "diff" else "Double-click focuses")
 
     def _update_view_mode_counts(self, visible_outliner: int, total_diff: int) -> None:
-        self.outliner_view_btn.setText(f"Outliner · {visible_outliner}" if visible_outliner > 0 else "Outliner")
-        self.diff_view_btn.setText(f"Changes · {total_diff}" if total_diff > 0 else "Changes")
+        self.view_segmented_bar.set_segment_text("outliner", f"Outliner · {visible_outliner}" if visible_outliner > 0 else "Outliner")
+        self.view_segmented_bar.set_segment_text("diff", f"Changes · {total_diff}" if total_diff > 0 else "Changes")
 
     def _on_io_summary_changed(self, outgoing_count: int, incoming_count: int, broken_count: int) -> None:
         has_links = outgoing_count > 0 or incoming_count > 0
@@ -563,9 +536,12 @@ class VmfSceneTabWidget(QWidget):
         self.model_preview_3d.set_asset_context(game_dir, model_library)
 
     def _sync_model_preview_3d(self) -> None:
+        supports_3d = entity_supports_3d_preview(self._last_primary_obj)
+        self.preview_3d_toggle_btn.setVisible(self._context_mode == "single" and supports_3d)
         show = (
             self._preview_3d_enabled
             and self._context_mode in ("single", "multi")
+            and supports_3d
             and self._last_primary_obj is not None
         )
         self._preview_wrap.setVisible(show)
@@ -599,6 +575,7 @@ class VmfSceneTabWidget(QWidget):
 
     def set_expert_mode(self, expert: bool) -> None:
         flag = bool(expert)
+        self.kv_editor.set_expert_mode(flag)
         self.quick_place_drawer.set_expanded(flag, persist=False, emit=False)
         self.procedural_zones_drawer.set_expanded(flag, persist=False, emit=False)
 

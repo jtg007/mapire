@@ -79,7 +79,9 @@ from .minimap_dock import (
     MinimapPreviewWidget,
 )
 from .project_controller import ProjectController
+from .procedural_selection_card import ProceduralSelectionCard
 from .prop_categories_dialog import PropCategoriesDialog, summarize_prop_spawn_settings
+from .studio_controls import studio_hero_card
 from .walkability_view import (
     fit_rect,
     grid_point_at,
@@ -442,7 +444,7 @@ class TerrainSettingsPanel(QFrame):
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setSpacing(8)
 
         self.landscape_spins: dict[str, QDoubleSpinBox] = {}
         for name, _label, maximum, decimals, tip in LANDSCAPE_FIELDS:
@@ -1366,8 +1368,13 @@ class TerrainWorkflowPanel(QFrame):
         build_frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         build_outer = QVBoxLayout(build_frame)
         build_outer.setContentsMargins(0, 0, 0, 0)
-        build_outer.setSpacing(0)
-        build_sec, build_sec_layout = inspector_section(build_frame, "COMPILE & LAUNCH", divider=True)
+        build_outer.setSpacing(8)
+        build_sec, build_sec_layout, _build_title, _build_sub = studio_hero_card(
+            build_frame,
+            "Compile & Launch",
+            subtitle="Export a playable Empires .vmf, compile VBSP/VVIS/VRAD, or launch directly.",
+            tone="accent",
+        )
         profile_row = QHBoxLayout()
         profile_row.setContentsMargins(0, 0, 0, 0)
         profile_row.setSpacing(6)
@@ -1400,6 +1407,8 @@ class TerrainWorkflowPanel(QFrame):
             build_frame,
             settings=settings,
             settings_key="studio/adv_terrain_export",
+            subtitle="Raw terrain VMF, minimap export & compiler status",
+            badge="Advanced",
         )
         raw_exp_grid = QGridLayout()
         raw_exp_grid.setContentsMargins(0, 0, 0, 0)
@@ -1433,6 +1442,7 @@ class TerrainWorkflowPanel(QFrame):
         self.random_variant_applied = self.simple_panel.variant_applied
         self.simple_panel.terrain_edited.connect(self.terrain_settings_edited.emit)
         self.settings_panel.terrain_edited.connect(self.terrain_settings_edited.emit)
+        self.selection_card = ProceduralSelectionCard(controller, self)
         self.filter_bar = InspectorFilterBar(self)
         self.filter_bar.setVisible(False)
         self.filter_bar.filter_changed.connect(self._on_filter_changed)
@@ -1441,13 +1451,16 @@ class TerrainWorkflowPanel(QFrame):
             self,
             settings=settings,
             settings_key="studio/adv_terrain_shaping",
+            subtitle="Raw heightmap, wall slopes, pads & displacement geometry",
+            badge="Advanced",
         )
         self.advanced_shaping_drawer.add_widget(self.settings_panel)
         self._expert_mode = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
+        layout.setContentsMargins(8, 8, 8, 10)
+        layout.setSpacing(8)
+        layout.addWidget(self.selection_card, 0)
         layout.addWidget(self.filter_bar, 0)
         layout.addWidget(self.simple_panel, 0)
         layout.addWidget(self.advanced_shaping_drawer, 0)
