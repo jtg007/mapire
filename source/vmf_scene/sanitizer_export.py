@@ -37,7 +37,7 @@ from core.scene.vmf_sanitizer import (
 )
 
 from ._locale import c_numeric_locale
-from .loader import _reconstruct_solid_faces
+from .loader import _ReconstructedSolid, _reconstruct_solid_faces, _reconstruct_solids_batch
 from .srctools_adapter import downsample_displacement_side_power4_to_power3, iter_vmf_solids
 
 
@@ -91,17 +91,13 @@ def _ent_id_int(ent: object) -> int | None:
         return None
 
 
-def _classify_solid_geometry(
+def _classify_reconstructed_solid(
     solid: Solid,
-    owner_classname: str,
-    owner_id: int | None,
+    rec: _ReconstructedSolid | None,
     *,
     micro_threshold_hu: float,
 ) -> tuple[bool, bool, tuple[float, float, float] | None]:
-    """Return ``(is_degenerate, is_micro, centroid_or_none)`` for *solid*."""
-    rec = _reconstruct_solid_faces(solid, owner_classname, owner_id)
     if rec is None:
-        # Try fallback centroid from raw side planes
         pts = [pt for side in solid.sides for pt in (side.planes or ())]
         if pts:
             cx = sum(float(p.x) for p in pts) / len(pts)
@@ -117,6 +113,18 @@ def _classify_solid_geometry(
     dz = rec.bmax[2] - rec.bmin[2]
     is_micro = bool(dx < micro_threshold_hu and dy < micro_threshold_hu and dz < micro_threshold_hu)
     return False, is_micro, (cx, cy, cz)
+
+
+def _classify_solid_geometry(
+    solid: Solid,
+    owner_classname: str,
+    owner_id: int | None,
+    *,
+    micro_threshold_hu: float,
+) -> tuple[bool, bool, tuple[float, float, float] | None]:
+    """Return ``(is_degenerate, is_micro, centroid_or_none)`` for *solid*."""
+    rec = _reconstruct_solid_faces(solid, owner_classname, owner_id)
+    return _classify_reconstructed_solid(solid, rec, micro_threshold_hu=micro_threshold_hu)
 
 
 def analyze_vmf_sanitizer_dry_run(
@@ -145,7 +153,20 @@ def analyze_vmf_sanitizer_dry_run(
             for s in ent.solids:
                 solid_entries.append((s, cls_name, eid))
 
-        for solid, owner_cls, owner_id in solid_entries:
+        non_disp_indices: list[int] = []
+        non_disp_specs: list[tuple[Solid, str, int | None]] = []
+        if config.filter_micro_brushes or config.filter_degenerate_faces:
+            for idx_s, (solid, owner_cls, owner_id) in enumerate(solid_entries):
+                if not any(getattr(side, "is_disp", False) for side in solid.sides):
+                    non_disp_indices.append(idx_s)
+                    non_disp_specs.append((solid, owner_cls, owner_id))
+        reconstructed_by_idx: dict[int, _ReconstructedSolid | None] = (
+            dict(zip(non_disp_indices, _reconstruct_solids_batch(non_disp_specs)))
+            if non_disp_specs
+            else {}
+        )
+
+        for idx_s, (solid, owner_cls, owner_id) in enumerate(solid_entries):
             sid_solid = _solid_id_int(solid)
             if config.downsample_power4_displacements:
                 for side in solid.sides:
@@ -168,14 +189,10 @@ def analyze_vmf_sanitizer_dry_run(
                             )
                         )
 
-            if config.filter_micro_brushes or config.filter_degenerate_faces:
-                # Never drop displacement carrier brushes here
-                if any(getattr(side, "is_disp", False) for side in solid.sides):
-                    continue
-                is_degen, is_micro, centroid = _classify_solid_geometry(
+            if idx_s in reconstructed_by_idx:
+                is_degen, is_micro, centroid = _classify_reconstructed_solid(
                     solid,
-                    owner_cls,
-                    owner_id,
+                    reconstructed_by_idx[idx_s],
                     micro_threshold_hu=config.micro_brush_threshold_hu,
                 )
                 if is_degen and config.filter_degenerate_faces:

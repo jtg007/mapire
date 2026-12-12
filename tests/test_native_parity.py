@@ -26,6 +26,11 @@ import numpy as np
 import pytest
 
 from core import native_backend as nb
+from core.mesh_geometry import (
+    DEFAULT_MAX_CONVEX_HULLS,
+    audit_convex_collision_hulls,
+    transform_mesh_scale_normals,
+)
 from source.pbr_textures import (
     VTF_DXT5_FLAGS,
     VTF_FLAG_NORMAL,
@@ -71,6 +76,7 @@ def _require_compiled_native(monkeypatch: pytest.MonkeyPatch) -> None:
     nb.reset_native_backend_cache()
     nb.require_native_backend(capability="textures")
     nb.require_native_backend(capability="vmf_scan")
+    nb.require_native_backend(capability="geometry")
     yield
     nb.reset_native_backend_cache()
 
@@ -836,3 +842,499 @@ def test_vmf_scan_releases_gil_and_stays_fast_on_large_vmf(monkeypatch: pytest.M
 
     assert ticks >= 5, f"Sibling Python thread barely ran during native vmf_scan (ticks={ticks}) — GIL may be held"
     assert elapsed_per_call_ms < 100.0, f"Native parse_vmf_text too slow on 5 MB VMF: {elapsed_per_call_ms:.1f} ms"
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint 3b.2: mapire_native.geometry parity gate
+# ---------------------------------------------------------------------------
+
+
+def _run_both_geometry(monkeypatch: pytest.MonkeyPatch, fn):
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "python")
+    assert nb.active_native_backend(capability="geometry") == "python"
+    py_out = fn()
+
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    assert nb.active_native_backend(capability="geometry") == "native"
+    nat_out = fn()
+    nat_repeat = fn()
+    return py_out, nat_out, nat_repeat
+
+
+def _make_closed_box_mesh(
+    center: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    half_extents: tuple[float, float, float] = (64.0, 48.0, 32.0),
+    *,
+    invert_winding: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    cx, cy, cz = center
+    hx, hy, hz = half_extents
+    verts = np.array(
+        [
+            [cx - hx, cy - hy, cz - hz],  # 0
+            [cx + hx, cy - hy, cz - hz],  # 1
+            [cx + hx, cy + hy, cz - hz],  # 2
+            [cx - hx, cy + hy, cz - hz],  # 3
+            [cx - hx, cy - hy, cz + hz],  # 4
+            [cx + hx, cy - hy, cz + hz],  # 5
+            [cx + hx, cy + hy, cz + hz],  # 6
+            [cx - hx, cy + hy, cz + hz],  # 7
+        ],
+        dtype=np.float64,
+    )
+    # Outward-facing CCW triangles (verified by positive signed volume).
+    tris = np.array(
+        [
+            [0, 2, 1], [0, 3, 2],  # -Z
+            [4, 5, 6], [4, 6, 7],  # +Z
+            [0, 1, 5], [0, 5, 4],  # -Y
+            [2, 3, 7], [2, 7, 6],  # +Y
+            [0, 4, 7], [0, 7, 3],  # -X
+            [1, 2, 6], [1, 6, 5],  # +X
+        ],
+        dtype=np.int32,
+    )
+    if invert_winding:
+        tris = tris[:, [0, 2, 1]].copy()
+    return verts, tris
+
+
+def _make_concave_notched_box_mesh() -> tuple[np.ndarray, np.ndarray]:
+    """Closed manifold L-shaped / notched prism (strictly concave with positive volume)."""
+
+    # 2D L-polygon in XY (6 vertices, CCW), extruded Z in [0, 64]:
+    # (0,0) -> (128,0) -> (128,64) -> (64,64) -> (64,128) -> (0,128)
+    ring = [(0.0, 0.0), (128.0, 0.0), (128.0, 64.0), (64.0, 64.0), (64.0, 128.0), (0.0, 128.0)]
+    verts = np.array(
+        [[x, y, 0.0] for x, y in ring] + [[x, y, 64.0] for x, y in ring],
+        dtype=np.float64,
+    )
+    tris: list[list[int]] = [
+        # Bottom (-Z, CW from above -> outward -Z)
+        [0, 2, 1], [0, 3, 2], [0, 4, 3], [0, 5, 4],
+        # Top (+Z, CCW from above -> outward +Z)
+        [6, 7, 8], [6, 8, 9], [6, 9, 10], [6, 10, 11],
+    ]
+    n = len(ring)
+    for i in range(n):
+        j = (i + 1) % n
+        tris.append([i, j, j + n])
+        tris.append([i, j + n, i + n])
+    return verts, np.array(tris, dtype=np.int32)
+
+
+def test_geometry_reconstruct_solids_batch_f64_precision_and_steep_bevels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify f64 precision at +/-32,768 HU and steep bevel planes (zero lost or cracked faces)."""
+
+    from srctools import VMF, Vec
+    from srctools.vmf import Side, Solid
+    from source.vmf_scene.loader import _reconstruct_solids_batch
+
+    def _plane_side(vmf: VMF, n_out: tuple[float, float, float], point_on_plane: tuple[float, float, float]) -> Side:
+        nx, ny, nz = n_out
+        ln = math.sqrt(nx * nx + ny * ny + nz * nz)
+        nx, ny, nz = nx / ln, ny / ln, nz / ln
+        # srctools Side.normal() = cross(p1 - p0, p2 - p1) points INWARD (-n_out).
+        ref = (0.0, 0.0, 1.0) if abs(nz) < 0.9 else (1.0, 0.0, 0.0)
+        ux = ref[1] * nz - ref[2] * ny
+        uy = ref[2] * nx - ref[0] * nz
+        uz = ref[0] * ny - ref[1] * nx
+        ul = math.sqrt(ux * ux + uy * uy + uz * uz)
+        ux, uy, uz = ux / ul, uy / ul, uz / ul
+        vx = ny * uz - nz * uy
+        vy = nz * ux - nx * uz
+        vz = nx * uy - ny * ux
+        # cross(u, v) = +n_out, so cross(v, u) = -n_out = inward!
+        # Let p1 - p0 = v*10, p2 - p1 = u*10 -> cross(p1-p0, p2-p1) = 100 * cross(v, u) = -100 * n_out (inward).
+        px, py, pz = point_on_plane
+        p0 = Vec(px, py, pz)
+        p1 = Vec(px + vx * 10.0, py + vy * 10.0, pz + vz * 10.0)
+        p2 = Vec(px + vx * 10.0 + ux * 10.0, py + vy * 10.0 + uy * 10.0, pz + vz * 10.0 + uz * 10.0)
+        return Side(vmf, planes=(p0, p1, p2), mat="DEV/DEV_MEASUREGENERIC01")
+
+    vmf = VMF()
+    solid_specs: list[tuple[Solid, str, int | None]] = []
+
+    # 1) Steep beveled octagonal prism placed near extreme Source coordinates (+/-32,000 HU).
+    for cx, cy, cz in ((0.0, 0.0, 0.0), (31500.0, -31200.0, 14800.0), (-29800.0, 30400.0, -12000.0)):
+        sides: list[Side] = [
+            _plane_side(vmf, (0.0, 0.0, 1.0), (cx, cy, cz + 128.0)),
+            _plane_side(vmf, (0.0, 0.0, -1.0), (cx, cy, cz - 128.0)),
+        ]
+        # 8 perimeter sides + 4 steep 82-degree bevel planes.
+        for k in range(8):
+            ang = k * (math.pi / 4.0)
+            sides.append(_plane_side(vmf, (math.cos(ang), math.sin(ang), 0.0), (cx + math.cos(ang) * 96.0, cy + math.sin(ang) * 96.0, cz)))
+        for k in range(4):
+            ang = k * (math.pi / 2.0) + math.pi / 4.0
+            nx, ny, nz = math.cos(ang) * 0.99, math.sin(ang) * 0.99, 0.141067
+            sides.append(_plane_side(vmf, (nx, ny, nz), (cx + math.cos(ang) * 86.0, cy + math.sin(ang) * 86.0, cz + 80.0)))
+        solid_specs.append((Solid(vmf, id=len(solid_specs) + 1, sides=sides), "worldspawn", None))
+
+    # 2) Micro-brush (< 1 HU) at high coordinates.
+    mcx, mcy, mcz = 16384.0, -16384.0, 4096.0
+    micro_sides = [
+        _plane_side(vmf, (1, 0, 0), (mcx + 0.25, mcy, mcz)),
+        _plane_side(vmf, (-1, 0, 0), (mcx - 0.25, mcy, mcz)),
+        _plane_side(vmf, (0, 1, 0), (mcx, mcy + 0.25, mcz)),
+        _plane_side(vmf, (0, -1, 0), (mcx, mcy - 0.25, mcz)),
+        _plane_side(vmf, (0, 0, 1), (mcx, mcy, mcz + 0.25)),
+        _plane_side(vmf, (0, 0, -1), (mcx, mcy, mcz - 0.25)),
+    ]
+    solid_specs.append((Solid(vmf, id=90, sides=micro_sides), "worldspawn", None))
+
+    # 3) Degenerate solid (< 4 valid planes).
+    degen_solid = Solid(vmf, id=91, sides=[Side(vmf, planes=(Vec(0, 0, 0), Vec(0, 0, 0), Vec(1, 0, 0)), mat="DEV/DEV")])
+    solid_specs.append((degen_solid, "func_detail", 500))
+
+    # Repeat valid solids to exceed Rayon parallel threshold (>= 32 solids).
+    for rep in range(36):
+        solid_specs.append((solid_specs[rep % 3][0], "func_detail", 1000 + rep))
+
+    py_recs, nat_recs, nat_recs_rep = _run_both_geometry(
+        monkeypatch,
+        lambda: _reconstruct_solids_batch(solid_specs),
+    )
+
+    assert len(py_recs) == len(nat_recs) == len(nat_recs_rep) == len(solid_specs)
+    for idx, (pr, nr, nr2) in enumerate(zip(py_recs, nat_recs, nat_recs_rep)):
+        assert (pr is None) == (nr is None) == (nr2 is None), f"solid {idx} validity mismatch"
+        if pr is None or nr is None or nr2 is None:
+            continue
+        assert nr.is_micro == pr.is_micro == nr2.is_micro
+        assert nr.has_disp == pr.has_disp
+        assert nr.degenerate_faces == pr.degenerate_faces
+        assert np.allclose(nr.bmin, pr.bmin, atol=1e-6)
+        assert np.allclose(nr.bmax, pr.bmax, atol=1e-6)
+        assert len(nr.face_polys) == len(pr.face_polys) == len(nr2.face_polys)
+        for (ps, ppoly), (ns, npoly), (_ns2, npoly2) in zip(pr.face_polys, nr.face_polys, nr2.face_polys):
+            assert ps is ns
+            assert np.array_equal(npoly, npoly2), f"non-deterministic polygon on solid {idx}"
+            assert npoly.shape == ppoly.shape
+            assert np.allclose(npoly, ppoly, atol=1e-6), f"f64 polygon drift on solid {idx}"
+
+
+def test_geometry_load_vmf_scene_full_parity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from source.vmf_scene.loader import load_vmf_scene
+    from tests.test_offline_invariants import _write_combined_synthetic_vmf
+
+    vmf_path = _write_combined_synthetic_vmf(tmp_path / "geom_parity.vmf")
+    py_be, nat_be, _ = _run_both_geometry(
+        monkeypatch,
+        lambda: load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False),
+    )
+    pm = py_be.base_data.mesh
+    nm = nat_be.base_data.mesh
+    assert nm.triangle_count == pm.triangle_count > 0
+    assert nm.vertices.shape == pm.vertices.shape
+    assert np.allclose(nm.vertices, pm.vertices, atol=1e-4)
+    assert np.array_equal(nm.indices, pm.indices)
+    assert np.array_equal(nm.surface_kinds, pm.surface_kinds)
+    assert np.array_equal(nm.source_ids, pm.source_ids)
+    assert np.allclose(nm.vertex_normals, pm.vertex_normals, atol=1e-4)
+    assert np.allclose(nm.vertex_uvs, pm.vertex_uvs, atol=1e-4)
+    assert nat_be.base_data.stats.world_brushes == py_be.base_data.stats.world_brushes
+    assert nat_be.base_data.stats.detail_brushes == py_be.base_data.stats.detail_brushes
+    assert nat_be.base_data.stats.displacements == py_be.base_data.stats.displacements
+    assert nat_be.base_data.stats.degenerate_faces_skipped == py_be.base_data.stats.degenerate_faces_skipped
+    assert nat_be.base_data.stats.micro_brushes_skipped == py_be.base_data.stats.micro_brushes_skipped
+
+
+@pytest.mark.parametrize(
+    ("scale_xyz", "gltf_hu", "expect_flip"),
+    [
+        ((2.0, 2.0, 2.0), 0.0, False),
+        ((0.35, 3.5, 0.75), 0.0, False),
+        ((-1.0, 1.5, 2.0), 0.0, True),
+        ((-1.0, -1.0, -1.0), 0.0, True),
+        ((-1.25, -0.8, 1.5), 0.0, False),
+        ((0.75, 1.4, 2.25), 52.49, False),
+        ((-1.0, 1.0, 1.0), 48.0, True),
+    ],
+)
+def test_geometry_transform_mesh_scale_normals_parity_and_invariants(
+    monkeypatch: pytest.MonkeyPatch,
+    scale_xyz: tuple[float, float, float],
+    gltf_hu: float,
+    expect_flip: bool,
+) -> None:
+    # Slanted tetrahedron + one zero normal + one NaN normal + one orphan vertex normal.
+    verts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [0.0, 3.0, 0.0],
+            [0.4, 0.5, 4.0],
+            [10.0, 10.0, 10.0],  # orphan vertex not referenced by any triangle
+        ],
+        dtype=np.float32,
+    )
+    tris = np.array(
+        [
+            [0, 2, 1],
+            [0, 1, 3],
+            [1, 2, 3],
+            [2, 0, 3],
+        ],
+        dtype=np.int32,
+    )
+    # Build smooth outward vertex normals, then corrupt v0 (zero) and v4 (NaN) to test fallback.
+    v64 = verts.astype(np.float64)
+    norms = np.zeros_like(v64)
+    for i0, i1, i2 in tris:
+        c = np.cross(v64[i1] - v64[i0], v64[i2] - v64[i0])
+        norms[i0] += c
+        norms[i1] += c
+        norms[i2] += c
+    norms[:4] /= np.linalg.norm(norms[:4], axis=1, keepdims=True)
+    norms_f32 = norms.astype(np.float32)
+    norms_f32[0] = (0.0, 0.0, 0.0)
+    norms_f32[4] = (np.nan, 0.0, 0.0)
+
+    py_res, nat_res, nat_rep = _run_both_geometry(
+        monkeypatch,
+        lambda: transform_mesh_scale_normals(
+            verts,
+            scale_xyz,
+            normals=norms_f32,
+            indices=tris,
+            gltf_to_source_hu=gltf_hu,
+        ),
+    )
+
+    assert nat_res.winding_flipped is py_res.winding_flipped is expect_flip
+    assert nat_res.degenerate_normals_repaired == py_res.degenerate_normals_repaired == 2
+    assert np.array_equal(nat_res.vertices, nat_rep.vertices)
+    assert np.array_equal(nat_res.normals, nat_rep.normals)
+    assert np.array_equal(nat_res.indices, nat_rep.indices)
+    assert np.allclose(nat_res.vertices, py_res.vertices, atol=1e-5)
+    assert nat_res.normals is not None and py_res.normals is not None
+    assert np.allclose(nat_res.normals, py_res.normals, atol=1e-5)
+    assert nat_res.indices is not None and py_res.indices is not None
+    assert np.array_equal(nat_res.indices, py_res.indices)
+
+    # Every output normal MUST be finite and unit-length 1.0 +/- 1e-6; orphan vertex falls back to +Z.
+    lens = np.linalg.norm(nat_res.normals.astype(np.float64), axis=1)
+    assert np.all(np.isfinite(nat_res.normals))
+    assert np.allclose(lens, 1.0, atol=1e-6)
+    assert np.allclose(nat_res.normals[4], (0.0, 0.0, 1.0), atol=1e-6)
+
+    # Verify exact Inverse-Transpose orthogonality on an explicit slanted single-triangle face.
+    tri_v = np.array([[0.0, 0.0, 0.0], [3.0, 1.0, 0.0], [0.5, 2.0, 4.0]], dtype=np.float32)
+    e1 = tri_v[1].astype(np.float64) - tri_v[0].astype(np.float64)
+    e2 = tri_v[2].astype(np.float64) - tri_v[0].astype(np.float64)
+    fn = np.cross(e1, e2)
+    fn /= np.linalg.norm(fn)
+    tri_n = np.tile(fn.astype(np.float32), (3, 1))
+    tri_i = np.array([[0, 1, 2]], dtype=np.int32)
+    res_f = transform_mesh_scale_normals(tri_v, scale_xyz, normals=tri_n, indices=tri_i, gltf_to_source_hu=gltf_hu)
+    assert res_f.normals is not None and res_f.indices is not None
+    i0, i1, i2 = res_f.indices[0]
+    tv = res_f.vertices.astype(np.float64)
+    geom_n = np.cross(tv[i1] - tv[i0], tv[i2] - tv[i0])
+    geom_n /= np.linalg.norm(geom_n)
+    # Transformed Inverse-Transpose normal MUST match transformed geometric outward normal!
+    assert float(np.dot(geom_n, res_f.normals[0].astype(np.float64))) > 0.99999
+
+
+def test_geometry_transform_mesh_rejects_invalid_scale_in_both_backends(monkeypatch: pytest.MonkeyPatch) -> None:
+    verts = np.zeros((3, 3), dtype=np.float32)
+    for backend in ("python", "native"):
+        monkeypatch.setenv(nb.BACKEND_ENV_VAR, backend)
+        with pytest.raises(ValueError):
+            transform_mesh_scale_normals(verts, (1.0, 0.0, 1.0))
+        with pytest.raises(ValueError):
+            transform_mesh_scale_normals(verts, (float("nan"), 1.0, 1.0))
+        with pytest.raises(ValueError):
+            transform_mesh_scale_normals(verts, (1.0, 1.0, 1.0), gltf_to_source_hu=-1.0)
+
+
+def test_geometry_audit_convex_collision_hulls_parity_all_cases(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Assemble 6 distinct test hulls in one flat batch:
+    # 0: Valid closed box at high coordinates (+28000, -24000, +8000) HU
+    # 1: Inverted-winding closed box (valid convex after winding repair)
+    # 2: Concave notched L-prism (true concavity!)
+    # 3: Mixed-winding box (1 face flipped inward)
+    # 4: Open shell (box missing +Z cap -> 4 open boundary edges)
+    # 5: Zero-volume flat quad + degenerate zero-area triangle
+    v0, t0 = _make_closed_box_mesh(center=(28000.0, -24000.0, 8000.0), half_extents=(64.0, 48.0, 32.0))
+    v1, t1 = _make_closed_box_mesh(center=(0.0, 0.0, 0.0), half_extents=(32.0, 32.0, 32.0), invert_winding=True)
+    v2, t2 = _make_concave_notched_box_mesh()
+    v3, t3 = _make_closed_box_mesh(center=(256.0, 0.0, 0.0), half_extents=(40.0, 40.0, 40.0))
+    t3[0] = t3[0, [0, 2, 1]]  # Flip one face inward -> mixed winding!
+    v4, t4 = _make_closed_box_mesh(center=(512.0, 0.0, 0.0), half_extents=(40.0, 40.0, 40.0))
+    t4 = t4[:-2].copy()  # Drop +X cap -> open shell!
+    v5 = np.array([[0, 0, 0], [64, 0, 0], [64, 64, 0], [0, 64, 0]], dtype=np.float64)
+    t5 = np.array([[0, 1, 2], [0, 2, 3], [0, 0, 1]], dtype=np.int32)  # Flat + degenerate!
+
+    all_v_list = [v0, v1, v2, v3, v4, v5]
+    all_t_list = [t0, t1, t2, t3, t4, t5]
+    v_offset = 0
+    shifted_tris: list[np.ndarray] = []
+    offsets = [0]
+    for vv, tt in zip(all_v_list, all_t_list):
+        shifted_tris.append(tt + v_offset)
+        v_offset += vv.shape[0]
+        offsets.append(offsets[-1] + tt.shape[0])
+
+    verts_all = np.vstack(all_v_list)
+    tris_all = np.vstack(shifted_tris)
+
+    py_rep, nat_rep, nat_rep2 = _run_both_geometry(
+        monkeypatch,
+        lambda: audit_convex_collision_hulls(verts_all, tris_all, offsets, max_hulls=DEFAULT_MAX_CONVEX_HULLS),
+    )
+
+    assert nat_rep.hull_count == py_rep.hull_count == 6
+    assert nat_rep.exceeds_hull_limit is py_rep.exceeds_hull_limit is False
+    assert nat_rep.all_convex is py_rep.all_convex is False
+    assert nat_rep.valid_for_vphysics is py_rep.valid_for_vphysics is False
+    assert nat_rep.non_convex_indices == py_rep.non_convex_indices == (2, 3, 4, 5)
+    assert nat_rep.zero_volume_indices == py_rep.zero_volume_indices == (5,)
+    assert nat_rep.inverted_winding_indices == py_rep.inverted_winding_indices == (1,)
+    assert np.array_equal(nat_rep.repaired_indices, py_rep.repaired_indices)
+    assert np.array_equal(nat_rep.repaired_indices, nat_rep2.repaired_indices)
+
+    for ph, nh, nh2 in zip(py_rep.hulls, nat_rep.hulls, nat_rep2.hulls):
+        assert nh == nh2
+        assert nh.hull_index == ph.hull_index
+        assert nh.vertex_count == ph.vertex_count
+        assert nh.triangle_count == ph.triangle_count
+        assert nh.valid_triangle_count == ph.valid_triangle_count
+        assert nh.degenerate_triangle_count == ph.degenerate_triangle_count
+        assert nh.is_zero_volume == ph.is_zero_volume
+        assert nh.winding_inverted == ph.winding_inverted
+        assert nh.has_mixed_winding == ph.has_mixed_winding
+        assert nh.open_boundary_edges == ph.open_boundary_edges
+        assert nh.is_closed == ph.is_closed
+        assert nh.is_convex == ph.is_convex
+        assert math.isclose(nh.signed_volume, ph.signed_volume, rel_tol=1e-9, abs_tol=1e-6)
+        assert math.isclose(nh.max_concavity_hu, ph.max_concavity_hu, rel_tol=1e-9, abs_tol=1e-6)
+        assert np.allclose(nh.bounds_min, ph.bounds_min, atol=1e-9)
+        assert np.allclose(nh.bounds_max, ph.bounds_max, atol=1e-9)
+
+    # Check specific analytical expectations:
+    assert math.isclose(nat_rep.hulls[0].signed_volume, 128.0 * 96.0 * 64.0, rel_tol=1e-9)
+    assert nat_rep.hulls[0].is_convex is True
+    assert nat_rep.hulls[1].winding_inverted is True and nat_rep.hulls[1].is_convex is True
+    assert nat_rep.hulls[2].max_concavity_hu > 60.0 and nat_rep.hulls[2].is_convex is False
+    assert nat_rep.hulls[3].has_mixed_winding is True and nat_rep.hulls[3].is_convex is False
+    assert nat_rep.hulls[4].open_boundary_edges == 4 and nat_rep.hulls[4].is_closed is False
+    assert nat_rep.hulls[5].is_zero_volume is True and nat_rep.hulls[5].degenerate_triangle_count == 1
+
+    # Re-auditing repaired indices for hull 1 fixes its inverted winding to positive volume.
+    rep_h1 = audit_convex_collision_hulls(
+        verts_all, nat_rep.repaired_indices[offsets[1] : offsets[2]]
+    )
+    assert rep_h1.valid_for_vphysics is True
+    assert rep_h1.hulls[0].winding_inverted is False
+    assert rep_h1.hulls[0].signed_volume > 0.0
+
+    # Parts-limit check: 32 hulls pass, 33 hulls exceed limit!
+    box_v, box_t = _make_closed_box_mesh(half_extents=(16.0, 16.0, 16.0))
+    many_v = np.vstack([box_v + np.array([i * 40.0, 0.0, 0.0]) for i in range(33)])
+    many_t = np.vstack([box_t + i * 8 for i in range(33)])
+    offs_32 = [i * 12 for i in range(33)]
+    offs_33 = [i * 12 for i in range(34)]
+
+    py32, nat32, _ = _run_both_geometry(
+        monkeypatch, lambda: audit_convex_collision_hulls(many_v[: 32 * 8], many_t[: 32 * 12], offs_32, max_hulls=32)
+    )
+    assert nat32.valid_for_vphysics is py32.valid_for_vphysics is True
+    assert nat32.exceeds_hull_limit is False
+
+    py33, nat33, _ = _run_both_geometry(
+        monkeypatch, lambda: audit_convex_collision_hulls(many_v, many_t, offs_33, max_hulls=32)
+    )
+    assert nat33.all_convex is py33.all_convex is True
+    assert nat33.exceeds_hull_limit is py33.exceeds_hull_limit is True
+    assert nat33.valid_for_vphysics is py33.valid_for_vphysics is False
+
+    # Coplanarity tolerance sensitivity test on a tiny 0.02 HU inward dent on +Z face.
+    dent_v = np.vstack((box_v, np.array([[0.0, 0.0, 16.0 - 0.02]], dtype=np.float64)))
+    # Replace +Z quad [4,5,6],[4,6,7] with 4 triangles meeting at dented center vertex 8.
+    dent_t = np.vstack(
+        (
+            box_t[[0, 1, 4, 5, 6, 7, 8, 9, 10, 11]],
+            np.array([[4, 5, 8], [5, 6, 8], [6, 7, 8], [7, 4, 8]], dtype=np.int32),
+        )
+    )
+    py_strict, nat_strict, _ = _run_both_geometry(
+        monkeypatch, lambda: audit_convex_collision_hulls(dent_v, dent_t, coplanar_tol=1e-3)
+    )
+    assert nat_strict.hulls[0].is_convex is py_strict.hulls[0].is_convex is False
+    py_loose, nat_loose, _ = _run_both_geometry(
+        monkeypatch, lambda: audit_convex_collision_hulls(dent_v, dent_t, coplanar_tol=0.1)
+    )
+    assert nat_loose.hulls[0].is_convex is py_loose.hulls[0].is_convex is True
+
+
+def test_geometry_thread_count_invariance_and_gil_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = (
+        "import hashlib, numpy as np\n"
+        "from core.native_backend import require_native_backend\n"
+        "from core.mesh_geometry import transform_mesh_scale_normals, audit_convex_collision_hulls\n"
+        "geom = require_native_backend(capability='geometry').geometry\n"
+        "rng = np.random.default_rng(1234)\n"
+        "# 64 random-position axis-aligned solids\n"
+        "n_s = 64\n"
+        "planes = np.zeros((n_s * 6, 9), dtype=np.float64)\n"
+        "offs = np.arange(0, (n_s + 1) * 6, 6, dtype=np.uint32)\n"
+        "for s in range(n_s):\n"
+        "    cx, cy, cz = rng.uniform(-16000.0, 16000.0, size=3)\n"
+        "    hx, hy, hz = rng.uniform(32.0, 256.0, size=3)\n"
+        "    b = s * 6\n"
+        "    planes[b+0] = [cx+hx,cy,cz, cx+hx,cy,cz+10, cx+hx,cy+10,cz+10]\n"
+        "    planes[b+1] = [cx-hx,cy,cz, cx-hx,cy+10,cz, cx-hx,cy+10,cz+10]\n"
+        "    planes[b+2] = [cx,cy+hy,cz, cx+10,cy+hy,cz, cx+10,cy+hy,cz+10]\n"
+        "    planes[b+3] = [cx,cy-hy,cz, cx,cy-hy,cz+10, cx+10,cy-hy,cz+10]\n"
+        "    planes[b+4] = [cx,cy,cz+hz, cx,cy+10,cz+hz, cx+10,cy+10,cz+hz]\n"
+        "    planes[b+5] = [cx,cy,cz-hz, cx+10,cy,cz-hz, cx+10,cy+10,cz-hz]\n"
+        "res = geom.reconstruct_solids_batch(planes, offs)\n"
+        "h = hashlib.sha256(res[0].tobytes() + res[5].tobytes() + res[6].tobytes()).hexdigest()\n"
+        "print(h)\n"
+    )
+    env_1t = dict(os.environ, MAPIRE_BACKEND="native", RAYON_NUM_THREADS="1")
+    env_mt = dict(os.environ, MAPIRE_BACKEND="native", RAYON_NUM_THREADS="4")
+    out_1t = subprocess.check_output([sys.executable, "-c", script], cwd=REPO_ROOT, env=env_1t, text=True, encoding="utf-8").strip()
+    out_mt = subprocess.check_output([sys.executable, "-c", script], cwd=REPO_ROOT, env=env_mt, text=True, encoding="utf-8").strip()
+    assert out_1t == out_mt
+
+    # Verify GIL release during heavy batch solid reconstruction.
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    geom = nb.require_native_backend(capability="geometry").geometry
+    n_s = 12000
+    planes = np.zeros((n_s * 6, 9), dtype=np.float64)
+    offs = np.arange(0, (n_s + 1) * 6, 6, dtype=np.uint32)
+    planes[0::6] = [64, 0, 0, 64, 0, 10, 64, 10, 10]
+    planes[1::6] = [-64, 0, 0, -64, 10, 0, -64, 10, 10]
+    planes[2::6] = [0, 64, 0, 10, 64, 0, 10, 64, 10]
+    planes[3::6] = [0, -64, 0, 0, -64, 10, 10, -64, 10]
+    planes[4::6] = [0, 0, 64, 0, 10, 64, 10, 10, 64]
+    planes[5::6] = [0, 0, -64, 10, 0, -64, 10, 10, -64]
+
+    ticks = 0
+    stop = threading.Event()
+
+    def _counter() -> None:
+        nonlocal ticks
+        while not stop.is_set():
+            ticks += 1
+            time.sleep(0.0005)
+
+    worker = threading.Thread(target=_counter, daemon=True)
+    worker.start()
+    try:
+        for _ in range(4):
+            out = geom.reconstruct_solids_batch(planes, offs)
+            assert int(out[8].sum()) == n_s
+    finally:
+        stop.set()
+        worker.join(timeout=2.0)
+
+    assert ticks >= 5, f"Sibling Python thread barely ran during native geometry batch (ticks={ticks}) — GIL may be held"

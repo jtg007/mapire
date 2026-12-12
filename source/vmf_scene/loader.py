@@ -28,6 +28,7 @@ import numpy as np
 from srctools import Keyvalues, VMF
 from srctools.vmf import Entity, Side, Solid
 
+from core.native_backend import get_native_submodule
 from core.scene import (
     CompositeBVH,
     InspectionCategory,
@@ -320,6 +321,112 @@ def _reconstruct_solid_faces(
     )
 
 
+def _reconstruct_solids_batch(
+    solid_specs: list[tuple[Solid, str, int | None]],
+) -> list[_ReconstructedSolid | None]:
+    """Reconstruct all brush solids in one flat GIL-free native batch (or Python reference fallback)."""
+    n_solids = len(solid_specs)
+    if n_solids == 0:
+        return []
+
+    native = get_native_submodule("geometry")
+    if native is None:
+        return [
+            _reconstruct_solid_faces(solid, owner_cls, owner_eid)
+            for solid, owner_cls, owner_eid in solid_specs
+        ]
+
+    offsets = np.empty((n_solids + 1,), dtype=np.uint32)
+    offsets[0] = 0
+    total_sides = 0
+    for idx, (solid, _, _) in enumerate(solid_specs):
+        total_sides += len(solid.sides)
+        offsets[idx + 1] = total_sides
+
+    planes_3pt = np.empty((total_sides, 9), dtype=np.float64)
+    all_sides: list[Side] = []
+    cursor = 0
+    for solid, _, _ in solid_specs:
+        for side in solid.sides:
+            all_sides.append(side)
+            try:
+                p0, p1, p2 = side.planes
+                planes_3pt[cursor, 0] = float(p0.x)
+                planes_3pt[cursor, 1] = float(p0.y)
+                planes_3pt[cursor, 2] = float(p0.z)
+                planes_3pt[cursor, 3] = float(p1.x)
+                planes_3pt[cursor, 4] = float(p1.y)
+                planes_3pt[cursor, 5] = float(p1.z)
+                planes_3pt[cursor, 6] = float(p2.x)
+                planes_3pt[cursor, 7] = float(p2.y)
+                planes_3pt[cursor, 8] = float(p2.z)
+            except (ValueError, TypeError, IndexError, AttributeError):
+                planes_3pt[cursor, :] = np.nan
+            cursor += 1
+
+    (
+        poly_verts,
+        _poly_uvs,
+        poly_vert_offsets,
+        poly_side_indices,
+        solid_poly_offsets,
+        solid_bmin,
+        solid_bmax,
+        solid_degen,
+        solid_flags,
+        _side_normals_out,
+    ) = native.reconstruct_solids_batch(planes_3pt, offsets)
+
+    pvo = poly_vert_offsets.tolist()
+    psi = poly_side_indices.tolist()
+    spo = solid_poly_offsets.tolist()
+    sflags = solid_flags.tolist()
+    sdegen = solid_degen.tolist()
+
+    results: list[_ReconstructedSolid | None] = [None] * n_solids
+    for s_idx, (solid, owner_cls, owner_eid) in enumerate(solid_specs):
+        flag = sflags[s_idx]
+        if (flag & 1) == 0:
+            continue
+        f_start = spo[s_idx]
+        f_end = spo[s_idx + 1]
+        face_polys: list[tuple[Side, np.ndarray]] = []
+        has_disp = False
+        for f_idx in range(f_start, f_end):
+            side = all_sides[psi[f_idx]]
+            if side.is_disp:
+                has_disp = True
+            vs = pvo[f_idx]
+            ve = pvo[f_idx + 1]
+            face_polys.append((side, poly_verts[vs:ve]))
+        if not has_disp:
+            # Match Python reference: has_disp checks all valid planes of solid (even if a disp face clipped degenerate).
+            has_disp = any(
+                all_sides[k].is_disp
+                for k in range(int(offsets[s_idx]), int(offsets[s_idx + 1]))
+            )
+        results[s_idx] = _ReconstructedSolid(
+            solid=solid,
+            owner_classname=owner_cls,
+            owner_entity_id=owner_eid,
+            bmin=(
+                float(solid_bmin[s_idx, 0]),
+                float(solid_bmin[s_idx, 1]),
+                float(solid_bmin[s_idx, 2]),
+            ),
+            bmax=(
+                float(solid_bmax[s_idx, 0]),
+                float(solid_bmax[s_idx, 1]),
+                float(solid_bmax[s_idx, 2]),
+            ),
+            face_polys=face_polys,
+            has_disp=has_disp,
+            is_micro=bool(flag & 2),
+            degenerate_faces=int(sdegen[s_idx]),
+        )
+    return results
+
+
 def _project_source_uvs(side: Side, verts: np.ndarray) -> np.ndarray:
     """Project 3D world vertices onto Source raw texel UVs via ``side.uaxis`` / ``side.vaxis``."""
     n = int(verts.shape[0])
@@ -581,11 +688,16 @@ def _poly_to_triangles(poly: np.ndarray) -> list[tuple[np.ndarray, np.ndarray, n
     if poly.shape[0] < 3:
         return tris
     p0 = poly[0]
+    p0x, p0y, p0z = float(p0[0]), float(p0[1]), float(p0[2])
     for k in range(1, poly.shape[0] - 1):
         p1 = poly[k]
         p2 = poly[k + 1]
-        cross = np.cross(p1 - p0, p2 - p0)
-        if float(np.linalg.norm(cross)) > 1e-3:
+        e1x, e1y, e1z = float(p1[0]) - p0x, float(p1[1]) - p0y, float(p1[2]) - p0z
+        e2x, e2y, e2z = float(p2[0]) - p0x, float(p2[1]) - p0y, float(p2[2]) - p0z
+        cx = e1y * e2z - e1z * e2y
+        cy = e1z * e2x - e1x * e2z
+        cz = e1x * e2y - e1y * e2x
+        if cx * cx + cy * cy + cz * cz > 1e-6:
             tris.append((p0, p1, p2))
     return tris
 
@@ -741,13 +853,25 @@ def load_vmf_scene(
             except ValueError:
                 pass
 
-    # 1. Reconstruct all worldspawn and brush-entity solids
+    # 1. Reconstruct all worldspawn and brush-entity solids in one flat deterministic batch
     reconstructed: list[_ReconstructedSolid] = []
     micro_skipped = 0
     degenerate_faces_skipped = 0
 
-    for solid in vmf.brushes:
-        rec = _reconstruct_solid_faces(solid, "worldspawn", None)
+    solid_specs: list[tuple[Solid, str, int | None]] = [
+        (solid, "worldspawn", None) for solid in vmf.brushes
+    ]
+    for ent in vmf.entities:
+        if not ent.solids:
+            continue
+        cls_l = str(ent.get("classname", "")).strip().lower()
+        eid = _entity_id_int(ent)
+        for solid in ent.solids:
+            solid_specs.append((solid, cls_l, eid))
+
+    batch_recs = _reconstruct_solids_batch(solid_specs)
+    entity_solids_map: dict[int, list[_ReconstructedSolid]] = {}
+    for (solid, _cls_l, eid), rec in zip(solid_specs, batch_recs):
         if rec is None:
             degenerate_faces_skipped += len(solid.sides)
             continue
@@ -756,25 +880,8 @@ def load_vmf_scene(
             micro_skipped += 1
             continue
         reconstructed.append(rec)
-
-    entity_solids_map: dict[int, list[_ReconstructedSolid]] = {}
-    for ent in vmf.entities:
-        if not ent.solids:
-            continue
-        cls_l = str(ent.get("classname", "")).strip().lower()
-        eid = _entity_id_int(ent)
-        for solid in ent.solids:
-            rec = _reconstruct_solid_faces(solid, cls_l, eid)
-            if rec is None:
-                degenerate_faces_skipped += len(solid.sides)
-                continue
-            degenerate_faces_skipped += rec.degenerate_faces
-            if rec.is_micro:
-                micro_skipped += 1
-                continue
-            reconstructed.append(rec)
-            if eid is not None:
-                entity_solids_map.setdefault(eid, []).append(rec)
+        if eid is not None:
+            entity_solids_map.setdefault(eid, []).append(rec)
 
     # 2. Detect and filter 3D skybox room
     skybox_solid_indices, skybox_aabb = _detect_skybox_solids_and_bounds(reconstructed, sky_camera_origin)

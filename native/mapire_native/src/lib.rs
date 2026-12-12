@@ -3,6 +3,7 @@
 //! Built with PyO3 `abi3-py311` so a single compiled wheel supports Python 3.11+
 //! across Windows (MSVC x64) and Linux (glibc 2.35+ x86_64).
 
+mod geometry;
 mod textures;
 mod vmf_scan;
 
@@ -13,7 +14,7 @@ use pyo3::types::{PyDict, PyTuple};
 pub const ABI_VERSION: u32 = 1;
 
 /// Submodule capabilities compiled into this build of `mapire_native`.
-pub const CAPABILITIES: &[&str] = &["textures", "vmf_scan"];
+pub const CAPABILITIES: &[&str] = &["textures", "vmf_scan", "geometry"];
 
 #[cfg(debug_assertions)]
 const BUILD_PROFILE: &str = "debug";
@@ -53,5 +54,6 @@ fn mapire_native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(self_test, m)?)?;
     textures::register_submodule(py, m)?;
     vmf_scan::register_submodule(py, m)?;
+    geometry::register_submodule(py, m)?;
     Ok(())
 }
