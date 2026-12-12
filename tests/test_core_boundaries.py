@@ -121,20 +121,20 @@ UI_WIDGET_FORBIDDEN_TOKENS = (
 )
 
 MAIN_WINDOW_MODULE = "ui/main_window.py"
-MAIN_WINDOW_MAX_LINES = 1249
+MAIN_WINDOW_MAX_LINES = 1245
 UI_VIEW_HELPER_MAX_LINES = 1000
 WORKSPACE_COORDINATOR_MODULE = "ui/workspace_coordinator.py"
 WORKSPACE_COORDINATOR_MAX_LINES = 650
 VIEWPORT_3D_MODULE = "ui/viewport_3d.py"
-VIEWPORT_3D_MAX_LINES = 6071
+VIEWPORT_3D_MAX_LINES = 5967
 TOOL_OPTIONS_BAR_MODULE = "ui/tool_options_bar.py"
 TOOL_OPTIONS_BAR_MAX_LINES = 1400
 
 HIGH_WATER_MARK_MODULES: dict[str, int] = {
-    "ui/gl_scene_3d.py": 1676,
+    "ui/gl_scene_3d.py": 1610,
     "ui/vmf_topdown_renderer.py": 871,
     "core/scene/vmf_backend.py": 852,
-    "core/scene/bvh.py": 706,
+    "core/scene/bvh.py": 698,
 }
 
 STAGE_6C_UI_VIEW_HELPERS: tuple[str, ...] = (
