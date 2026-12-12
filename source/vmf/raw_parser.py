@@ -10,7 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
-from typing import TypeAlias
+from typing import Any, TypeAlias
+
+from core.native_backend import get_native_submodule
 
 
 @dataclass(frozen=True, order=True)
@@ -73,7 +75,7 @@ class VMFParseError(ValueError):
         return self.diagnostic.column
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False, slots=True)
 class RawVMFProperty:
     """One raw key/value pair, including duplicate occurrences."""
 
@@ -85,8 +87,36 @@ class RawVMFProperty:
     raw_key: str
     raw_value: str
 
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if not isinstance(other, RawVMFProperty):
+            return NotImplemented
+        return (
+            self.key == other.key
+            and self.value == other.value
+            and self.span == other.span
+            and self.key_span == other.key_span
+            and self.value_span == other.value_span
+            and self.raw_key == other.raw_key
+            and self.raw_value == other.raw_value
+        )
 
-@dataclass(frozen=True)
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self.key,
+                self.value,
+                self.span,
+                self.key_span,
+                self.value_span,
+                self.raw_key,
+                self.raw_value,
+            )
+        )
+
+
+@dataclass(frozen=True, eq=False, slots=True)
 class RawVMFBlock:
     """A named block whose entries retain their original order."""
 
@@ -110,11 +140,39 @@ class RawVMFBlock:
 
         return tuple(entry for entry in self.entries if isinstance(entry, RawVMFProperty))
 
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if not isinstance(other, RawVMFBlock):
+            return NotImplemented
+        return (
+            self.name == other.name
+            and self.entries == other.entries
+            and self.span == other.span
+            and self.name_span == other.name_span
+            and self.open_span == other.open_span
+            and self.close_span == other.close_span
+            and self.raw_name == other.raw_name
+        )
+
+    def __hash__(self) -> int:
+        return hash(
+            (
+                self.name,
+                self.entries,
+                self.span,
+                self.name_span,
+                self.open_span,
+                self.close_span,
+                self.raw_name,
+            )
+        )
+
 
 RawVMFEntry: TypeAlias = RawVMFBlock | RawVMFProperty
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False, slots=True)
 class RawVMFDocument:
     """The root raw syntax tree returned by :func:`parse_vmf_text`."""
 
@@ -132,6 +190,181 @@ class RawVMFDocument:
         """Return top-level properties while preserving ``entries`` as source order."""
 
         return tuple(entry for entry in self.entries if isinstance(entry, RawVMFProperty))
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if not isinstance(other, RawVMFDocument):
+            return NotImplemented
+        return self.entries == other.entries and self.span == other.span
+
+    def __hash__(self) -> int:
+        return hash((self.entries, self.span))
+
+
+class _NativeRawVMFProperty(RawVMFProperty):
+    """Lazy, immutable view over a property record inside a Rust ``NativeVmfTree``."""
+
+    __slots__ = ("_tree", "_idx")
+
+    def __init__(self, tree: Any, idx: int) -> None:
+        object.__setattr__(self, "_tree", tree)
+        object.__setattr__(self, "_idx", idx)
+
+    @property  # type: ignore[override]
+    def key(self) -> str:
+        return self._tree.prop_key(self._idx)
+
+    @property  # type: ignore[override]
+    def value(self) -> str:
+        return self._tree.prop_value(self._idx)
+
+    @property  # type: ignore[override]
+    def raw_key(self) -> str:
+        return self._tree.prop_raw_key(self._idx)
+
+    @property  # type: ignore[override]
+    def raw_value(self) -> str:
+        return self._tree.prop_raw_value(self._idx)
+
+    @property  # type: ignore[override]
+    def span(self) -> SourceSpan:
+        kl, ksc, _kec, vl, _vsc, vec = self._tree.prop_spans(self._idx)
+        return SourceSpan(SourcePosition(kl, ksc), SourcePosition(vl, vec))
+
+    @property  # type: ignore[override]
+    def key_span(self) -> SourceSpan:
+        kl, ksc, kec, _vl, _vsc, _vec = self._tree.prop_spans(self._idx)
+        return SourceSpan(SourcePosition(kl, ksc), SourcePosition(kl, kec))
+
+    @property  # type: ignore[override]
+    def value_span(self) -> SourceSpan:
+        _kl, _ksc, _kec, vl, vsc, vec = self._tree.prop_spans(self._idx)
+        return SourceSpan(SourcePosition(vl, vsc), SourcePosition(vl, vec))
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if isinstance(other, _NativeRawVMFProperty):
+            return bool(self._tree.prop_eq(self._idx, other._tree, other._idx))
+        return RawVMFProperty.__eq__(self, other)
+
+    __hash__ = RawVMFProperty.__hash__
+
+    def __repr__(self) -> str:
+        return f"RawVMFProperty(key={self.key!r}, value={self.value!r}, span={self.span!r})"
+
+
+class _NativeRawVMFBlock(RawVMFBlock):
+    """Lazy, immutable view over a block record inside a Rust ``NativeVmfTree``."""
+
+    __slots__ = ("_tree", "_idx")
+
+    def __init__(self, tree: Any, idx: int) -> None:
+        object.__setattr__(self, "_tree", tree)
+        object.__setattr__(self, "_idx", idx)
+
+    @property  # type: ignore[override]
+    def name(self) -> str:
+        return self._tree.block_name(self._idx)
+
+    @property  # type: ignore[override]
+    def raw_name(self) -> str:
+        return self._tree.block_raw_name(self._idx)
+
+    @property  # type: ignore[override]
+    def entries(self) -> tuple[RawVMFEntry, ...]:
+        tree = self._tree
+        return tuple(
+            _NativeRawVMFBlock(tree, cid) if is_blk else _NativeRawVMFProperty(tree, cid)
+            for is_blk, cid in tree.block_entry_refs(self._idx)
+        )
+
+    @property
+    def blocks(self) -> tuple[RawVMFBlock, ...]:
+        tree = self._tree
+        return tuple(_NativeRawVMFBlock(tree, cid) for cid in tree.block_block_indices(self._idx))
+
+    @property
+    def properties(self) -> tuple[RawVMFProperty, ...]:
+        tree = self._tree
+        return tuple(_NativeRawVMFProperty(tree, cid) for cid in tree.block_prop_indices(self._idx))
+
+    @property  # type: ignore[override]
+    def span(self) -> SourceSpan:
+        nl, nsc, _nec, _ol, _oc, cl, cc = self._tree.block_spans(self._idx)
+        return SourceSpan(SourcePosition(nl, nsc), SourcePosition(cl, cc + 1))
+
+    @property  # type: ignore[override]
+    def name_span(self) -> SourceSpan:
+        nl, nsc, nec, _ol, _oc, _cl, _cc = self._tree.block_spans(self._idx)
+        return SourceSpan(SourcePosition(nl, nsc), SourcePosition(nl, nec))
+
+    @property  # type: ignore[override]
+    def open_span(self) -> SourceSpan:
+        _nl, _nsc, _nec, ol, oc, _cl, _cc = self._tree.block_spans(self._idx)
+        return SourceSpan(SourcePosition(ol, oc), SourcePosition(ol, oc + 1))
+
+    @property  # type: ignore[override]
+    def close_span(self) -> SourceSpan:
+        _nl, _nsc, _nec, _ol, _oc, cl, cc = self._tree.block_spans(self._idx)
+        return SourceSpan(SourcePosition(cl, cc), SourcePosition(cl, cc + 1))
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if isinstance(other, _NativeRawVMFBlock):
+            return bool(self._tree.block_eq(self._idx, other._tree, other._idx))
+        return RawVMFBlock.__eq__(self, other)
+
+    __hash__ = RawVMFBlock.__hash__
+
+    def __repr__(self) -> str:
+        return f"RawVMFBlock(name={self.name!r}, span={self.span!r})"
+
+
+class _NativeRawVMFDocument(RawVMFDocument):
+    """Lazy, immutable view over a parsed Rust ``NativeVmfTree`` document."""
+
+    __slots__ = ("_tree",)
+
+    def __init__(self, tree: Any) -> None:
+        object.__setattr__(self, "_tree", tree)
+
+    @property  # type: ignore[override]
+    def entries(self) -> tuple[RawVMFEntry, ...]:
+        tree = self._tree
+        return tuple(
+            _NativeRawVMFBlock(tree, cid) if is_blk else _NativeRawVMFProperty(tree, cid)
+            for is_blk, cid in tree.root_entry_refs()
+        )
+
+    @property
+    def blocks(self) -> tuple[RawVMFBlock, ...]:
+        tree = self._tree
+        return tuple(_NativeRawVMFBlock(tree, cid) for cid in tree.root_block_indices())
+
+    @property
+    def properties(self) -> tuple[RawVMFProperty, ...]:
+        tree = self._tree
+        return tuple(_NativeRawVMFProperty(tree, cid) for cid in tree.root_prop_indices())
+
+    @property  # type: ignore[override]
+    def span(self) -> SourceSpan:
+        sl, sc, el, ec = self._tree.root_span()
+        return SourceSpan(SourcePosition(sl, sc), SourcePosition(el, ec))
+
+    def __eq__(self, other: object) -> bool:
+        if self is other:
+            return True
+        if isinstance(other, _NativeRawVMFDocument):
+            return bool(self._tree.doc_eq(other._tree))
+        return RawVMFDocument.__eq__(self, other)
+
+    __hash__ = RawVMFDocument.__hash__
+
+    def __repr__(self) -> str:
+        return f"RawVMFDocument(span={self.span!r})"
 
 
 class VMFTokenType(str, Enum):
@@ -180,21 +413,39 @@ def _tokenizer_error(
     )
 
 
-def tokenize_vmf(text: str) -> tuple[VMFToken, ...]:
-    """Tokenize VMF text without changing or normalizing the input string.
+_TOKEN_TYPE_BY_NAME: dict[str, VMFTokenType] = {
+    "string": VMFTokenType.STRING,
+    "identifier": VMFTokenType.IDENTIFIER,
+    "open_brace": VMFTokenType.OPEN_BRACE,
+    "close_brace": VMFTokenType.CLOSE_BRACE,
+    "eof": VMFTokenType.EOF,
+}
 
-    Block names are represented as ``IDENTIFIER`` tokens.  Quoted strings are
-    decoded only for their public ``value`` while ``raw`` retains the exact
-    token spelling, including quotes and escape characters.
-    """
 
-    if not isinstance(text, str):
-        raise _tokenizer_error("invalid_input", "VMF input must be a string", SourcePosition(1, 1))
+def _raise_native_diag(diag: tuple[Any, ...]) -> None:
+    code, message, line, column, token_type, token_value, section = diag
+    raise VMFParseError(
+        VMFParseDiagnostic(
+            code=str(code),
+            message=str(message),
+            line=int(line),
+            column=int(column),
+            token_type=None if token_type is None else str(token_type),
+            token_value=None if token_value is None else str(token_value),
+            section=tuple(str(part) for part in section),
+        )
+    )
 
+
+def _tokenize_vmf_python(text: str) -> tuple[VMFToken, ...]:
     tokens: list[VMFToken] = []
     index = 0
     line = 1
     column = 1
+    # Skip optional leading UTF-8 BOM cleanly while preserving 1-based char columns.
+    if text.startswith("\ufeff"):
+        index = 1
+        column = 2
 
     def position() -> SourcePosition:
         return SourcePosition(line, column)
@@ -315,6 +566,36 @@ def tokenize_vmf(text: str) -> tuple[VMFToken, ...]:
     return tuple(tokens)
 
 
+def tokenize_vmf(text: str) -> tuple[VMFToken, ...]:
+    """Tokenize VMF text without changing or normalizing the input string.
+
+    Block names are represented as ``IDENTIFIER`` tokens.  Quoted strings are
+    decoded only for their public ``value`` while ``raw`` retains the exact
+    token spelling, including quotes and escape characters.
+    """
+
+    if not isinstance(text, str):
+        raise _tokenizer_error("invalid_input", "VMF input must be a string", SourcePosition(1, 1))
+
+    native = get_native_submodule("vmf_scan")
+    if native is not None:
+        raw_tokens, err_diag = native.tokenize_vmf_raw(text)
+        if err_diag is not None:
+            _raise_native_diag(err_diag)
+        assert raw_tokens is not None
+        by_name = _TOKEN_TYPE_BY_NAME
+        return tuple(
+            VMFToken(
+                token_type=by_name[kind_name],
+                value=value,
+                raw=raw,
+                span=SourceSpan(SourcePosition(line, start_col), SourcePosition(line, end_col)),
+            )
+            for kind_name, value, raw, line, start_col, end_col in raw_tokens
+        )
+    return _tokenize_vmf_python(text)
+
+
 def _syntax_error(
     code: str,
     message: str,
@@ -429,7 +710,17 @@ def parse_vmf_text(text: str) -> RawVMFDocument:
     :class:`VMFParseError` with a stable code and source location.
     """
 
-    return _RawVMFParser(tokenize_vmf(text)).parse()
+    if not isinstance(text, str):
+        raise _tokenizer_error("invalid_input", "VMF input must be a string", SourcePosition(1, 1))
+
+    native = get_native_submodule("vmf_scan")
+    if native is not None:
+        tree, err_diag = native.parse_vmf_tree(text)
+        if err_diag is not None:
+            _raise_native_diag(err_diag)
+        assert tree is not None
+        return _NativeRawVMFDocument(tree)
+    return _RawVMFParser(_tokenize_vmf_python(text)).parse()
 
 
 __all__ = [

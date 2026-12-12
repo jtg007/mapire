@@ -23,6 +23,8 @@ from typing import Iterable, Iterator, Mapping
 from srctools import Keyvalues, VMF, Vec
 from srctools.vmf import DispVertex, Side, Solid
 
+from core.native_backend import get_native_submodule
+
 from ._locale import c_numeric_locale
 
 
@@ -250,7 +252,7 @@ class _VmfAstBlock:
 
 def _tokenize_vmf_spans(text: str) -> list[_VmfToken]:
     tokens: list[_VmfToken] = []
-    idx = 0
+    idx = 1 if text.startswith("\ufeff") else 0
     limit = len(text)
     while idx < limit:
         ch = text[idx]
@@ -367,6 +369,14 @@ def ensure_world_solid_visgroups(
             normalized_targets[sid] = ordered_vgs
     if not normalized_targets:
         return vmf_text
+
+    native = get_native_submodule("vmf_scan")
+    if native is not None:
+        patched_native = native.patch_world_solid_visgroups(
+            vmf_text,
+            [(sid, list(vgs)) for sid, vgs in normalized_targets.items()],
+        )
+        return vmf_text if patched_native is None else str(patched_native)
 
     newline = "\r\n" if "\r\n" in vmf_text else "\n"
     top_blocks = _parse_vmf_ast(_tokenize_vmf_spans(vmf_text))

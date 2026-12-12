@@ -1,18 +1,18 @@
-"""Dual-backend parity gate (MAPIRE_BACKEND=python vs MAPIRE_BACKEND=native) for mapire_native.textures.
+"""Dual-backend parity gate (MAPIRE_BACKEND=python vs MAPIRE_BACKEND=native) for mapire_native.
 
 Verifies:
-1. 100% bit-determinism across repeated runs and across thread counts (RAYON_NUM_THREADS=1 vs default).
-2. Byte-exact VTF 7.2 headers (80 bytes), flags, dimensions, mip counts, and low-res thumbnails.
-3. Full readback of EVERY mip level (from 1x1 up to full resolution) via Mapire's own VTF reader
-   (`source/vtf_read.py`) with exact equality on lossless paths (headers, BGRA8888, normal-invert,
-   alpha-pack) and tight PSNR / max-diff gates on lossy DXT1/DXT5 and float SSBump/PoT-resize paths.
-4. Edge cases: 1x1, 2x2, rectangular power-of-two, odd non-PoT PBR dimensions, normal-map mip
-   renormalization, non-contiguous slices, and GIL release concurrency.
-5. Memory bounds at 2048² and 4096² confirming streaming Rust execution avoids Python's 546 MB / >2.1 GB spikes.
+1. ``textures``: bit-determinism across repeated runs & thread counts, byte-exact VTF 7.2
+   headers, full mip readback via ``source/vtf_read.py``, PBR/SSBump parity, GIL release,
+   and 2048²/4096² peak-RAM ceilings.
+2. ``vmf_scan``: 100% structural AST & span parity for ``parse_vmf_text`` / ``tokenize_vmf``
+   (Hammer, Hammer++, BSPSource, UTF-8 BOM, non-ASCII UTF-8, comments, escapes, CRLF/LF/CR,
+   malformed diagnostics), 100% byte-identical SHA-256 parity for
+   ``ensure_world_solid_visgroups``, GIL release, and speed/RAM bounds on complex VMFs.
 """
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -35,12 +35,22 @@ from source.pbr_textures import (
     prepare_pbr_texture,
 )
 from source.procedural_textures import encode_vtf_bgra8888_mipmapped
-from source.skybox_2d import encode_dxt1
+from source.skybox_2d import SkyboxAtmosphere, encode_dxt1
 from source.texture_synthesis import (
     VTF_SSBUMP_FLAGS,
     compute_ssbump_from_albedo,
     encode_vtf_dxt1_mipmapped,
 )
+from source.vmf.raw_parser import (
+    RawVMFBlock,
+    RawVMFDocument,
+    RawVMFProperty,
+    VMFParseError,
+    parse_vmf_text,
+    tokenize_vmf,
+)
+from source.vmf_scene.srctools_adapter import ensure_world_solid_visgroups
+from source.vmf_skybox_patch import patch_vmf_skybox_text
 from source.vtf_read import (
     FORMAT_BGRA8888,
     FORMAT_DXT1,
@@ -60,6 +70,7 @@ def _require_compiled_native(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(nb.REQUIRE_NATIVE_ENV_VAR, raising=False)
     nb.reset_native_backend_cache()
     nb.require_native_backend(capability="textures")
+    nb.require_native_backend(capability="vmf_scan")
     yield
     nb.reset_native_backend_cache()
 
@@ -504,3 +515,324 @@ def test_native_memory_bounds_2048_and_4096() -> None:
     assert metrics["4096"]["tracemalloc_peak_mb"] < 40.0, metrics["4096"]
     if metrics["4096"]["rss_delta_mb"] is not None:
         assert metrics["4096"]["rss_delta_mb"] < 40.0, metrics["4096"]
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint 3b.1: mapire_native.vmf_scan parity gate
+# ---------------------------------------------------------------------------
+
+
+def _run_both_vmf_scan(monkeypatch: pytest.MonkeyPatch, fn):
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "python")
+    assert nb.active_native_backend(capability="vmf_scan") == "python"
+    py_out = fn()
+
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    assert nb.active_native_backend(capability="vmf_scan") == "native"
+    nat_out = fn()
+    nat_repeat = fn()
+    return py_out, nat_out, nat_repeat
+
+
+def _bspsource_stress_vmf() -> str:
+    """Realistic Hammer++ / BSPSource VMF exercising BOM, non-ASCII, comments, escapes, CRLF/LF mix, and hidden."""
+
+    return (
+        "\ufeff// Decompiled by BSPSource v1.4.0 — ÄÖÜß café 日本語 🗺️\r\n"
+        "versioninfo\r\n"
+        "{\r\n"
+        '\t"editorversion" "400"\r\n'
+        '\t"editorbuild" "8864" // Hammer++ trailing comment äöü\n'
+        "}\n"
+        "visgroups\r\n"
+        "{\r\n"
+        "\tvisgroup\r\n"
+        "\t{\r\n"
+        '\t\t"name" "Mapire // Östliche Festung"\r\n'
+        '\t\t"visgroupid" "9"\r\n'
+        '\t\t"color" "220 75 110"\r\n'
+        "\t}\r\n"
+        "}\r\n"
+        "world\r\n"
+        "{\r\n"
+        '\t"id" "1"\r\n'
+        '\t"classname" "worldspawn"\r\n'
+        '\t"skyname" "sky_emp_canyon"\r\n'
+        '\t"comment" "say \\"hi\\" // not a comment \\\\ C:\\maps\\test\\n äöü€"\n'
+        "\tsolid\r\n"
+        "\t{\r\n"
+        '\t\t"id" "10"\r\n'
+        "\t\tside\r\n"
+        "\t\t{\r\n"
+        '\t\t\t"id" "100"\r\n'
+        '\t\t\t"plane" "(0 64 64) (64 64 64) (64 0 64)"\r\n'
+        '\t\t\t"material" "TOOLS/TOOLSCLIP"\r\n'
+        '\t\t\t"uaxis" "[1 0 0 0] 0.25"\r\n'
+        '\t\t\t"vaxis" "[0 -1 0 0] 0.25"\r\n'
+        "\t\t}\r\n"
+        "\t\teditor\r\n"
+        "\t\t{\r\n"
+        '\t\t\t"color" "0 180 255"\r\n'
+        '\t\t\t"groupid" "4"\r\n'
+        '\t\t\t"visgroupshown" "1"\r\n'
+        "\t\t}\r\n"
+        "\t}\r\n"
+        "\tsolid\n"
+        "\t{\n"
+        '\t\t"id" "11"\n'
+        "\t\tside\n"
+        "\t\t{\n"
+        '\t\t\t"id" "101"\n'
+        '\t\t\t"plane" "(0 64 64) (64 64 64) (64 0 64)"\n'
+        '\t\t\t"material" "DEV/DEV_MEASUREGENERIC01"\n'
+        "\t\t}\n"
+        "\t\teditor\n"
+        "\t\t{\n"
+        '\t\t\t"visgroupshown" "1"\n'
+        '\t\t\t"visgroupid" "9"\n'
+        "\t\t}\n"
+        "\t}\n"
+        "\tsolid\r\n"
+        "\t{\r\n"
+        '\t\t"id" "12"\r\n'
+        "\t\tside\r\n"
+        "\t\t{\r\n"
+        '\t\t\t"id" "102"\r\n'
+        '\t\t\t"plane" "(0 64 64) (64 64 64) (64 0 64)"\r\n'
+        '\t\t\t"material" "TOOLS/TOOLSCLIP"\r\n'
+        "\t\t}\r\n"
+        "\t}\r\n"
+        "\thidden\r\n"
+        "\t{\r\n"
+        "\t\thidden\r\n"
+        "\t\t{\r\n"
+        "\t\t\tsolid\r\n"
+        "\t\t\t{\r\n"
+        '\t\t\t\t"id" "13"\r\n'
+        "\t\t\t\teditor\r\n"
+        "\t\t\t\t{\r\n"
+        "\t\t\t\t}\r\n"
+        "\t\t\t}\r\n"
+        "\t\t}\r\n"
+        "\t}\r\n"
+        "}\r\n"
+        "entity\r\n"
+        "{\r\n"
+        '\t"id" "50"\r\n'
+        '\t"classname" "info_player_start"\r\n'
+        '\t"origin" "0 0 64"\r\n'
+        '\t"targetname" "spawn // äöü {not a brace}"\r\n'
+        "\tsolid\r\n"
+        "\t{\r\n"
+        '\t\t"id" "10"\r\n'  # Entity solid sharing ID 10 must NOT be patched as world solid!
+        "\t}\r\n"
+        "}\r\n"
+        "// EOF comment without trailing newline äöü"
+    )
+
+
+def test_vmf_scan_parse_and_tokenize_parity_on_bspsource_and_fixtures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixtures_dir = REPO_ROOT / "tests" / "fixtures" / "vmf"
+    samples: list[tuple[str, str]] = [
+        ("bspsource_stress", _bspsource_stress_vmf()),
+        ("empty", ""),
+        ("bom_only", "\ufeff"),
+        ("comments_only_eof", "// trailing comment without newline äöü"),
+        ("bare_cr", 'world\r{\r\t"id" "1"\r\t"k" "v"\r}'),
+        ("quoted_block_name", '"world" { "k" "a\\"b\\\\c\\d" }'),
+        ("inline_solids", 'world { solid { "id" "1" } solid { "id" "2" } }'),
+    ]
+    for name in ("minimal_valid.vmf", "nested_blocks.vmf", "duplicate_keys.vmf", "comments.vmf"):
+        samples.append((name, (fixtures_dir / name).read_text(encoding="utf-8")))
+
+    for label, text in samples:
+        py_toks, nat_toks, nat_toks_rep = _run_both_vmf_scan(monkeypatch, lambda t=text: tokenize_vmf(t))
+        assert nat_toks == nat_toks_rep, f"tokenize_vmf non-deterministic on {label}"
+        assert nat_toks == py_toks, f"tokenize_vmf parity mismatch on {label}"
+
+        py_doc, nat_doc, nat_doc_rep = _run_both_vmf_scan(monkeypatch, lambda t=text: parse_vmf_text(t))
+        assert isinstance(nat_doc, RawVMFDocument)
+        assert nat_doc == nat_doc_rep, f"parse_vmf_text non-deterministic on {label}"
+        assert nat_doc == py_doc, f"parse_vmf_text nat==py mismatch on {label}"
+        assert py_doc == nat_doc, f"parse_vmf_text py==nat mismatch on {label}"
+        assert hash(nat_doc) == hash(py_doc), f"parse_vmf_text hash mismatch on {label}"
+
+        # Verify lazy child views preserve exact isinstance contracts and immutability.
+        for blk in nat_doc.blocks:
+            assert isinstance(blk, RawVMFBlock)
+            with pytest.raises(AttributeError):
+                blk.name = "mutated"  # type: ignore[misc]
+            for prop in blk.properties:
+                assert isinstance(prop, RawVMFProperty)
+                with pytest.raises(AttributeError):
+                    prop.value = "mutated"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize(
+    "bad_text",
+    [
+        "}",
+        'world {\n  "k" "unterminated\n}',
+        'world {\n  "k" "eof_unterminated',
+        'world {\n  "k" "trailing_bs\\',
+        'world {\n  "k" "trailing_bs_nl\\\n',
+        'world\n{\n\t"id" "1"\n',
+        'world { "orphan_key" }',
+        'world { "orphan_key"',
+        "world { { } }",
+        '}\nworld { "k" "unterminated\n}',  # Combined syntax + lex error precedence!
+        "\ufeffworld { \"äöü\" \"unterminated\n}",
+    ],
+)
+def test_vmf_scan_malformed_diagnostics_exact_parity(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_text: str,
+) -> None:
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "python")
+    with pytest.raises(VMFParseError) as py_exc:
+        parse_vmf_text(bad_text)
+
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    with pytest.raises(VMFParseError) as nat_exc:
+        parse_vmf_text(bad_text)
+
+    assert nat_exc.value.diagnostic == py_exc.value.diagnostic
+
+
+def test_vmf_scan_visgroup_patch_byte_identical_parity_and_edge_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    targets = {
+        10: (9, 14, 9),
+        11: (9, 21),
+        12: (9, 22),
+        13: (9,),
+        999: (5,),
+    }
+    cases = [
+        ("bspsource_mixed_crlf_lf_bom", _bspsource_stress_vmf(), targets),
+        ("lf_only", _bspsource_stress_vmf().replace("\r\n", "\n"), targets),
+        ("crlf_only", _bspsource_stress_vmf().replace("\r\n", "\n").replace("\n", "\r\n"), targets),
+        ("single_line_shared_pos", 'world { solid { "id" "1" } solid { "id" "2" } }', {1: (7,), 2: (8,)}),
+        ("no_op_empty_targets", _bspsource_stress_vmf(), {}),
+        ("no_op_missing_ids", _bspsource_stress_vmf(), {77777: (9,)}),
+        (
+            "escaped_and_comment_edge",
+            'world\n{\n\t// solid { "id" "10" }\n\t"note" "solid { \\"id\\" \\"10\\" }"\n\tsolid\n\t{\n\t\t"id" "10"\n\t\teditor\n\t\t{\n\t\t\t"color" "1 2 3" // trailing\n\t\t}\n\t}\n}\n',
+            {10: (9,)},
+        ),
+    ]
+
+    for label, raw_text, tmap in cases:
+        py_out, nat_out, nat_rep = _run_both_vmf_scan(
+            monkeypatch,
+            lambda txt=raw_text, tm=tmap: ensure_world_solid_visgroups(txt, tm),
+        )
+        assert nat_out == nat_rep, f"visgroup patch non-deterministic on {label}"
+        py_bytes = py_out.encode("utf-8")
+        nat_bytes = nat_out.encode("utf-8")
+        assert hashlib.sha256(nat_bytes).hexdigest() == hashlib.sha256(py_bytes).hexdigest(), (
+            f"visgroup patch byte mismatch on {label}"
+        )
+        assert nat_bytes == py_bytes
+        # Idempotency check under native backend (all multi-line VMFs where close braces are on their own line).
+        if label != "single_line_shared_pos":
+            monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+            assert ensure_world_solid_visgroups(nat_out, tmap) == nat_out
+
+
+def test_vmf_scan_skybox_patch_and_real_generated_vmf_parity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from tests.test_offline_invariants import _write_combined_synthetic_vmf
+
+    vmf_path = _write_combined_synthetic_vmf(tmp_path / "parity_real.vmf")
+    vmf_text = vmf_path.read_text(encoding="utf-8")
+
+    # 1) Full structural parse parity on a real combined VMF (world + displacements + brush & point entities).
+    py_doc, nat_doc, _ = _run_both_vmf_scan(monkeypatch, lambda: parse_vmf_text(vmf_text))
+    assert nat_doc == py_doc
+    assert py_doc == nat_doc
+
+    # 2) Byte-identical ensure_world_solid_visgroups on real VMF solids.
+    world_solid_ids = [
+        int(next(p.value for p in solid.properties if p.key.lower() == "id"))
+        for blk in nat_doc.blocks
+        if blk.name.lower() == "world"
+        for solid in blk.blocks
+        if solid.name.lower() == "solid"
+    ]
+    assert world_solid_ids
+    vg_targets = {sid: (17, 23) for sid in world_solid_ids}
+    py_patched, nat_patched, _ = _run_both_vmf_scan(
+        monkeypatch,
+        lambda: ensure_world_solid_visgroups(vmf_text, vg_targets),
+    )
+    assert nat_patched.encode("utf-8") == py_patched.encode("utf-8")
+
+    # 3) Skybox patcher end-to-end byte-identical parity with UTF-8 BOM + CRLF + comments.
+    bom_crlf = "\ufeff// Hammer++ header äöü\r\n" + vmf_text.replace("\r\n", "\n").replace("\n", "\r\n")
+    atmo = SkyboxAtmosphere(
+        sun_pitch_degrees=-35.0,
+        sun_yaw_degrees=135.0,
+        sun_light="255 244 214 550",
+        ambient_light="140 165 205 180",
+        fog_color="180 198 216",
+        env_sun_color="255 248 220",
+    )
+    py_sky, nat_sky, _ = _run_both_vmf_scan(
+        monkeypatch,
+        lambda: patch_vmf_skybox_text(bom_crlf, "sky_parity_01", atmo),
+    )
+    assert nat_sky.text == py_sky.text
+    assert nat_sky.text.startswith("\ufeff// Hammer++ header äöü\r\n")
+    assert nat_sky.changes == py_sky.changes
+
+
+def test_vmf_scan_releases_gil_and_stays_fast_on_large_vmf(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Build a synthetic ~5 MB VMF to stress GIL release and verify < 100 ms parse target.
+    solid_chunk = (
+        '\tsolid\n\t{\n\t\t"id" "{sid}"\n'
+        + "".join(
+            f'\t\tside\n\t\t{{\n\t\t\t"id" "{i}"\n\t\t\t"plane" "(0 64 64) (64 64 64) (64 0 64)"\n'
+            '\t\t\t"material" "TOOLS/TOOLSCLIP"\n\t\t\t"uaxis" "[1 0 0 0] 0.25"\n\t\t\t"vaxis" "[0 -1 0 0] 0.25"\n\t\t}\n'
+            for i in range(6)
+        )
+        + '\t\teditor\n\t\t{\n\t\t\t"color" "0 180 255"\n\t\t\t"visgroupshown" "1"\n\t\t}\n\t}\n'
+    )
+    big_vmf = (
+        'versioninfo\n{\n\t"editorversion" "400"\n}\nworld\n{\n\t"id" "1"\n\t"classname" "worldspawn"\n'
+        + "".join(solid_chunk.replace("{sid}", str(10 + idx)) for idx in range(4800))
+        + "}\n"
+    )
+    assert len(big_vmf) > 5_000_000
+
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    ticks = 0
+    stop = threading.Event()
+
+    def _counter() -> None:
+        nonlocal ticks
+        while not stop.is_set():
+            ticks += 1
+            time.sleep(0.0005)
+
+    worker = threading.Thread(target=_counter, daemon=True)
+    worker.start()
+    try:
+        t0 = time.perf_counter()
+        for _ in range(4):
+            doc = parse_vmf_text(big_vmf)
+            assert len(doc.blocks) == 2
+        elapsed_per_call_ms = (time.perf_counter() - t0) * 1000.0 / 4.0
+        patched = ensure_world_solid_visgroups(big_vmf, {10: (9,), 2500: (9,), 4209: (9,)})
+        assert '"visgroupid" "9"' in patched
+    finally:
+        stop.set()
+        worker.join(timeout=2.0)
+
+    assert ticks >= 5, f"Sibling Python thread barely ran during native vmf_scan (ticks={ticks}) — GIL may be held"
+    assert elapsed_per_call_ms < 100.0, f"Native parse_vmf_text too slow on 5 MB VMF: {elapsed_per_call_ms:.1f} ms"
