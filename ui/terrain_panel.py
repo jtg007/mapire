@@ -276,6 +276,8 @@ FIELDS_WITHOUT_EFFECT: dict[TerrainStyle, frozenset[str]] = {
     TerrainStyle.MESA: frozenset({"wall_roughness_hu", "slope_irregularity_hu"}),
     TerrainStyle.MOUNTAIN_FORTRESS: frozenset({"slope_irregularity_hu"}),
 }
+
+WIP_LANDSCAPE_STYLES: frozenset[TerrainStyle] = frozenset({TerrainStyle.MOUNTAIN_FORTRESS})
 # Fields that only refine another one: hidden while that one is 0.
 _DEPENDENT_FIELDS = {
     "floor_relief_wavelength_hu": "floor_relief_hu",
@@ -311,7 +313,22 @@ class TerrainSettingsPanel(QFrame):
         self._resource_pad_displayed: float = 512.0
         self.style_combo = QComboBox(self)
         for style in (*ACTIVE_LANDSCAPE_STYLES, TerrainStyle.CUSTOM_HEIGHTMAP):
-            self.style_combo.addItem(style.value, style)
+            if style in WIP_LANDSCAPE_STYLES:
+                self.style_combo.addItem("Work in Progress", style)
+                idx = self.style_combo.count() - 1
+                self.style_combo.setItemData(
+                    idx,
+                    "Work in Progress — upcoming landscape archetype currently in development.",
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+                model = self.style_combo.model()
+                item_getter = getattr(model, "item", None)
+                if callable(item_getter):
+                    model_item = item_getter(idx)
+                    if model_item is not None:
+                        model_item.setEnabled(False)
+            else:
+                self.style_combo.addItem(style.value, style)
         self.border_style_combo = QComboBox(self)
         self.border_style_combo.addItem("Rock edge", BorderStyle.ROCK_EDGE)
         self.border_style_combo.addItem("Fortified wall", BorderStyle.FORTIFIED_WALL)

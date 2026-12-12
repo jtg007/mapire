@@ -85,6 +85,8 @@ class LandscapeLook:
     extra_settings: tuple[tuple[str, float], ...] = ()
     # Applied when switching to this look while decoration is still 0 (off).
     default_decoration: float | None = None
+    # Hide unfinished archetypes behind a disabled "Work in Progress" dropdown placeholder.
+    work_in_progress: bool = False
 
 
 # Canyon = the verified high-end reference landscape (examples/canyon_paths, compiled and seen in game, D-127..D-153).
@@ -221,6 +223,7 @@ LOOKS: tuple[LandscapeLook, ...] = (
         "mountain_fortress", "Mountain Fortress",
         "Symmetric high-alpine citadel valleys with massive VVIS divide massif, twin tank passes, infantry cliff galleries and U-pockets.",
         TerrainStyle.MOUNTAIN_FORTRESS, WallShape.CLIFF, TerrainVariation.SMOOTH, 1920.0, _MOUNTAIN_FORTRESS, _MOUNTAIN_FORTRESS_EXTRA, 2.0,
+        work_in_progress=True,
     ),
 )
 LEGACY_LOOK_ALIASES: dict[str, str] = {"rugged_canyon": "canyon"}
@@ -355,8 +358,23 @@ class SimpleTerrainPanel(QFrame):
         self.look_combo = QComboBox(self)
         self.look_combo.setIconSize(QSize(24, 18))
         for look in LOOKS:
-            self.look_combo.addItem(archetype_icon(look.key, 18), look.title, look.key)
-            self.look_combo.setItemData(self.look_combo.count() - 1, look.description, Qt.ItemDataRole.ToolTipRole)
+            if look.work_in_progress:
+                self.look_combo.addItem(archetype_icon("wip", 18), "Work in Progress", look.key)
+                idx = self.look_combo.count() - 1
+                self.look_combo.setItemData(
+                    idx,
+                    "Work in Progress — upcoming landscape archetype currently in development.",
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+                model = self.look_combo.model()
+                item_getter = getattr(model, "item", None)
+                if callable(item_getter):
+                    model_item = item_getter(idx)
+                    if model_item is not None:
+                        model_item.setEnabled(False)
+            else:
+                self.look_combo.addItem(archetype_icon(look.key, 18), look.title, look.key)
+                self.look_combo.setItemData(self.look_combo.count() - 1, look.description, Qt.ItemDataRole.ToolTipRole)
         self.look_combo.addItem(archetype_icon(CUSTOM_LOOK, 18), "Custom (hand-tuned)", CUSTOM_LOOK)
         self.look_hint = QLabel(self)
         self.look_hint.setObjectName("hintLabel")
@@ -728,7 +746,13 @@ class SimpleTerrainPanel(QFrame):
             look = next((item for item in LOOKS if item.key == key), None)
             style_look = look or next((item for item in LOOKS if item.style is settings.style), LOOKS[0])
             self.look_hint.setText(
-                look.description if look else "Hand-tuned values — modified sliders show a blue dot (double-click to reset)."
+                "Work in Progress — upcoming landscape archetype currently in development."
+                if (look is not None and look.work_in_progress)
+                else (
+                    look.description
+                    if look
+                    else "Hand-tuned values — modified sliders show a blue dot (double-click to reset)."
+                )
             )
             self.height_slider.set_default_value(round(style_look.default_height_hu / HEIGHT_STEP_HU))
             default_dec = style_look.default_decoration if style_look.default_decoration is not None else 2.0
@@ -901,7 +925,8 @@ class SimpleTerrainPanel(QFrame):
 
     def _look_chosen(self, index: int) -> None:
         key = self.look_combo.itemData(index)
-        if key == CUSTOM_LOOK:
+        selected_look = next((item for item in LOOKS if item.key == key), None)
+        if key == CUSTOM_LOOK or (selected_look is not None and selected_look.work_in_progress):
             self.set_state(self.settings_panel.controller.draft_state)
             return
         if self.apply_look(key):

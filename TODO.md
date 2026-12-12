@@ -1,6 +1,6 @@
 # Mapire — Roadmap & Offenes Feature-Backlog
 
-**Stand:** 2026-12-10 · **Release:** `v2.3.0` · Verbindliche Entwicklungs-Leitplanken stehen in [`AGENTS.md`](AGENTS.md).
+**Stand:** 2026-12-12 · **Release:** `v2.3.0` · Verbindliche Entwicklungs-Leitplanken stehen in [`AGENTS.md`](AGENTS.md).
 
 ---
 
@@ -275,6 +275,15 @@ Die folgenden Ausbaustufen wurden vollständig umgesetzt, getestet und in Empire
   - **Sichtbare Bodennaht quer über die Fahrbahn:** Feine Spalt-/Belichtungsnaht am Modulstoß zweier Galerie-Segmente schließen (exakter Stoßabstand, UV-/Normal-Kontinuität und ggf. dezenter Dehnungsfugen-/Überlappungs-Abschluss).
 - [x] **Viaduct Bridge (`alpine_viaduct_bridge_01`, Sektor B4) — Z-Fighting an beiden Brückenköpfen beheben:** An Ein- und Ausfahrt liegt das angeschlossene Terrain-Displacement coplanar mit den Endbereichen der Brücken-Fahrbahnplatte (`<= 1 HU` Überlappung). Terrain unmittelbar ab der Brückenkopf-Schwelle unter das Brückendeck absenken, sodass nur ein sauberer Stirnkanten-Übergang ohne coplanare Überlappung entsteht.
 - [x] **Bodentexturen / Straßenkreuzungen (Sektor C2, vor der Avalanche Gallery) — Harte Displacement-Tile-Materialkanten beseitigen:** An Kreuzungen neben Steilwänden stößt dunkler Straßen-Asphalt (`blend_alpine_snow_road_01` / `alpine_pass_road_01`) entlang einer messerscharfen rechteckigen 90°-Tile-Grenze auf helleren Schieferfels (`blend_alpine_snow_slate_01` / `alpine_slate_01`) – zusätzlich bricht die dunkle Straße direkt vor der Galerie-Einfahrt hart ab. Helligkeit/Farbton/Skalierung der Straßen- und Fels-Layer an Dual-Blend-Tile-Grenzen angleichen bzw. Übergänge sauber über einheitliche Basisfarbe oder `info_overlay`-Straßenübergänge lösen (`source/export.py`, `source/alpine_fortress_dressing.py`, `source/displacement/alpha.py`).
+
+### Offene UX- & Regressions-Fixes (Nächster Fokus)
+
+- [ ] **3D-Viewport Rechtsklick + `WASD`-Flug-Regression beheben:** Wenn im 3D-View die rechte Maustaste zum Umschauen gedrückt wird, funktioniert die `WASD`-Kamerabewegung derzeit nicht mehr (Fokus-/Key-Event-Routing in `ui/viewport_3d.py` prüfen und per Regressionstest absichern).
+- [ ] **Blender-Prefabs (`.mprefab`) unter `Props` im VMF-Modus wiederherstellen:** Sobald eine `.vmf`-Map geladen ist, fehlt unter `Props` (linke Tool-Rail / Tool-Options-Bar sowie im rechten *Quick Place & Terrain Sculpt*-Bereich neben `Place Tool`, `3D Models...` und `Structures...`) der zuvor vorhandene Zugriff zum Platzieren eigener Blender-Prefabs (`.mprefab`).
+- [ ] **Rechter VMF-Inspector & Selektions-Sichtbarkeit polieren:**
+  - Layout-Clipping & Textüberlappungen im rechten VMF-Inspector beheben (abgeschnittene FGD-Beschreibungsbox im Entity-Header z. B. bei `emp_resource_point`, sowie die Keyvalue-Hilfezeile `Name (target_source): …`, die in den unteren Rahmen der `PROPERTIES (KEYVALUES)`-Tabelle überlappt).
+  - Wenn ein Objekt im 3D-Viewport ausgewählt wird, soll die Auswahl rechts im Inspector sofort klar hervorgehoben und vollständig lesbar sein, sodass das gesamte rechte Panel optisch sauber wirkt.
+- [ ] **Promo-Screenshot (Objekt + 3D-Gizmo + sauberer Inspector):** Nach den obigen Inspector-/UX-Fixes einen finalen GitHub-/Social-Preview-Screenshot mit markiertem Objekt, 3D-Gizmo und aufgeräumtem rechten Inspector nachziehen.
 
 ### AP 6 — „Coast House“-Prefab / Hütten-Set
 

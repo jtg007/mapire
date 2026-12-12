@@ -480,6 +480,14 @@ def archetype_icon(key: str, size: int = 20) -> QIcon:
         painter.drawPolygon(QPolygonF([QPointF(w * 0.41, h * 0.34), QPointF(w * 0.50, h * 0.16), QPointF(w * 0.59, h * 0.34)]))
         painter.setBrush(QColor("#36414f"))
         painter.drawRect(QRectF(0, h * 0.74, w, h * 0.28))
+    elif k == "wip":
+        # Neutral muted placeholder icon for work-in-progress archetypes
+        painter.fillRect(rect, QColor("#1b1e24"))
+        painter.setPen(QPen(QColor("#6c7482"), 1.2, Qt.PenStyle.DashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        painter.drawPolyline(QPolygonF([
+            QPointF(w * 0.14, h * 0.72), QPointF(w * 0.38, h * 0.40),
+            QPointF(w * 0.56, h * 0.60), QPointF(w * 0.86, h * 0.34),
+        ]))
     else:
         # Custom hand-tuned profile icon
         painter.fillRect(rect, QColor("#1f232b"))
