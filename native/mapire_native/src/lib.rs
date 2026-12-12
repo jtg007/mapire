@@ -4,6 +4,7 @@
 //! across Windows (MSVC x64) and Linux (glibc 2.35+ x86_64).
 
 mod geometry;
+mod spatial;
 mod textures;
 mod vmf_scan;
 
@@ -14,7 +15,7 @@ use pyo3::types::{PyDict, PyTuple};
 pub const ABI_VERSION: u32 = 1;
 
 /// Submodule capabilities compiled into this build of `mapire_native`.
-pub const CAPABILITIES: &[&str] = &["textures", "vmf_scan", "geometry"];
+pub const CAPABILITIES: &[&str] = &["textures", "vmf_scan", "geometry", "spatial"];
 
 #[cfg(debug_assertions)]
 const BUILD_PROFILE: &str = "debug";
@@ -55,5 +56,6 @@ fn mapire_native(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     textures::register_submodule(py, m)?;
     vmf_scan::register_submodule(py, m)?;
     geometry::register_submodule(py, m)?;
+    spatial::register_submodule(py, m)?;
     Ok(())
 }

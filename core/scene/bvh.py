@@ -7,11 +7,19 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
-from typing import Iterable
+from typing import Any
 
 import numpy as np
 
 from ..terrain.heightfield import HeightField
+from .bvh_native import (
+    build_native_triangle_bvh,
+    build_python_xy_grid,
+    hit_tuple_to_surface_hit,
+    native_any_hit_single,
+    native_raycast_single,
+    rasterize_triangle_bvh_to_z_grid,
+)
 from .interfaces import SURFACE_KIND_NAMES, SceneBounds, SurfaceHit, SurfaceKind, TriangleMeshData
 
 _EPS = 1e-7
@@ -35,30 +43,43 @@ class _BVHNode:
 class TriangleBVH:
     """Flat-array BVH + 2D vertical-query grid over a ``TriangleMeshData``."""
 
+    def _init_empty(self) -> None:
+        self._native: Any | None = None
+        self._v0 = np.zeros((0, 3), dtype=np.float32)
+        self._e1 = np.zeros((0, 3), dtype=np.float32)
+        self._e2 = np.zeros((0, 3), dtype=np.float32)
+        self._normals = np.zeros((0, 3), dtype=np.float32)
+        self._slopes_deg = np.zeros((0,), dtype=np.float32)
+        self._kinds = np.zeros((0,), dtype=np.uint8)
+        self._source_ids = np.zeros((0,), dtype=np.int32)
+        self._tri_idx_ordered = np.zeros((0, 3), dtype=np.int32)
+        self._tri_min_xy = np.zeros((0, 2), dtype=np.float32)
+        self._tri_max_xy = np.zeros((0, 2), dtype=np.float32)
+        self._nodes: tuple[_BVHNode, ...] = ()
+        self._bounds = SceneBounds(-512.0, 512.0, -512.0, 512.0, 0.0, 0.0)
+        self._xy_grid_nx = 1
+        self._xy_grid_ny = 1
+        self._xy_cell_w = 1024.0
+        self._xy_cell_h = 1024.0
+        self._xy_buckets: dict[int, np.ndarray] = {}
+
     def __init__(self, mesh: TriangleMeshData, *, leaf_size: int = _LEAF_SIZE) -> None:
         self._mesh = mesh
         self._leaf_size = max(8, int(leaf_size))
         n_tri = mesh.triangle_count
         self._n_raw_tris = n_tri
+        self._native = None
 
         if n_tri == 0:
-            self._v0 = np.zeros((0, 3), dtype=np.float32)
-            self._e1 = np.zeros((0, 3), dtype=np.float32)
-            self._e2 = np.zeros((0, 3), dtype=np.float32)
-            self._normals = np.zeros((0, 3), dtype=np.float32)
-            self._slopes_deg = np.zeros((0,), dtype=np.float32)
-            self._kinds = np.zeros((0,), dtype=np.uint8)
-            self._source_ids = np.zeros((0,), dtype=np.int32)
-            self._tri_idx_ordered = np.zeros((0, 3), dtype=np.int32)
-            self._tri_min_xy = np.zeros((0, 2), dtype=np.float32)
-            self._tri_max_xy = np.zeros((0, 2), dtype=np.float32)
-            self._nodes: tuple[_BVHNode, ...] = ()
-            self._bounds = SceneBounds(-512.0, 512.0, -512.0, 512.0, 0.0, 0.0)
-            self._xy_grid_nx = 1
-            self._xy_grid_ny = 1
-            self._xy_cell_w = 1024.0
-            self._xy_cell_h = 1024.0
-            self._xy_buckets: dict[int, np.ndarray] = {}
+            self._init_empty()
+            return
+
+        native_built = build_native_triangle_bvh(mesh, leaf_size=self._leaf_size)
+        if native_built is not None:
+            nbvh, bounds = native_built
+            self._init_empty()
+            self._native = nbvh
+            self._bounds = bounds
             return
 
         verts = mesh.vertices
@@ -89,23 +110,7 @@ class TriangleBVH:
 
         n_valid = int(v0.shape[0])
         if n_valid == 0:
-            self._v0 = np.zeros((0, 3), dtype=np.float32)
-            self._e1 = np.zeros((0, 3), dtype=np.float32)
-            self._e2 = np.zeros((0, 3), dtype=np.float32)
-            self._normals = np.zeros((0, 3), dtype=np.float32)
-            self._slopes_deg = np.zeros((0,), dtype=np.float32)
-            self._kinds = np.zeros((0,), dtype=np.uint8)
-            self._source_ids = np.zeros((0,), dtype=np.int32)
-            self._tri_idx_ordered = np.zeros((0, 3), dtype=np.int32)
-            self._tri_min_xy = np.zeros((0, 2), dtype=np.float32)
-            self._tri_max_xy = np.zeros((0, 2), dtype=np.float32)
-            self._nodes = ()
-            self._bounds = SceneBounds(-512.0, 512.0, -512.0, 512.0, 0.0, 0.0)
-            self._xy_grid_nx = 1
-            self._xy_grid_ny = 1
-            self._xy_cell_w = 1024.0
-            self._xy_cell_h = 1024.0
-            self._xy_buckets = {}
+            self._init_empty()
             return
 
         normals = (cross / lens[:, None]).astype(np.float32)
@@ -203,69 +208,13 @@ class TriangleBVH:
         self._build_xy_grid()
 
     def _build_xy_grid(self) -> None:
-        w = max(1.0, self._bounds.width_hu)
-        h = max(1.0, self._bounds.height_hu)
-        # Target ~64 cells on the longest axis (fast build, small buckets).
-        longest = max(w, h)
-        cell = max(128.0, longest / 64.0)
-        nx = max(1, min(96, int(math.ceil(w / cell))))
-        ny = max(1, min(96, int(math.ceil(h / cell))))
-        self._xy_grid_nx = nx
-        self._xy_grid_ny = ny
-        self._xy_cell_w = w / nx
-        self._xy_cell_h = h / ny
-
-        c0 = np.clip(np.floor((self._tri_min_xy[:, 0] - self._bounds.min_x) / self._xy_cell_w).astype(np.int32), 0, nx - 1)
-        c1 = np.clip(np.floor((self._tri_max_xy[:, 0] - self._bounds.min_x) / self._xy_cell_w).astype(np.int32), 0, nx - 1)
-        r0 = np.clip(np.floor((self._tri_min_xy[:, 1] - self._bounds.min_y) / self._xy_cell_h).astype(np.int32), 0, ny - 1)
-        r1 = np.clip(np.floor((self._tri_max_xy[:, 1] - self._bounds.min_y) / self._xy_cell_h).astype(np.int32), 0, ny - 1)
-
-        counts_x = (c1 - c0 + 1).astype(np.int64)
-        counts_y = (r1 - r0 + 1).astype(np.int64)
-        areas = counts_x * counts_y
-
-        # Vectorized expansion for normal triangles; giant triangles handled safely.
-        buckets: dict[int, list[np.ndarray]] = {}
-        small_mask = areas <= 32
-        if np.any(small_mask):
-            s_idx = np.nonzero(small_mask)[0].astype(np.int32)
-            s_c0, s_c1 = c0[small_mask], c1[small_mask]
-            s_r0, s_r1 = r0[small_mask], r1[small_mask]
-            s_cx = counts_x[small_mask]
-            s_cy = counts_y[small_mask]
-            s_areas = areas[small_mask]
-            total = int(s_areas.sum())
-            if total > 0:
-                tri_rep = np.repeat(s_idx, s_areas)
-                # Compute per-element local index within each triangle's cell rectangle.
-                starts = np.cumsum(s_areas) - s_areas
-                local = np.arange(total, dtype=np.int64) - np.repeat(starts, s_areas)
-                cx_rep = np.repeat(s_cx, s_areas)
-                dr = local // cx_rep
-                dc = local - dr * cx_rep
-                cell_r = np.repeat(s_r0, s_areas) + dr
-                cell_c = np.repeat(s_c0, s_areas) + dc
-                cell_key = (cell_r * nx + cell_c).astype(np.int32)
-                sort_ord = np.argsort(cell_key, kind="mergesort")
-                sorted_keys = cell_key[sort_ord]
-                sorted_tris = tri_rep[sort_ord]
-                uniq_keys, split_idx = np.unique(sorted_keys, return_index=True)
-                chunks = np.split(sorted_tris, split_idx[1:])
-                for k, chunk in zip(uniq_keys.tolist(), chunks):
-                    buckets[k] = [chunk]
-
-        large_indices = np.nonzero(~small_mask)[0]
-        for tid in large_indices.tolist():
-            tid_arr = np.array([tid], dtype=np.int32)
-            for rr in range(int(r0[tid]), int(r1[tid]) + 1):
-                base = rr * nx
-                for cc in range(int(c0[tid]), int(c1[tid]) + 1):
-                    buckets.setdefault(base + cc, []).append(tid_arr)
-
-        self._xy_buckets = {
-            k: (parts[0] if len(parts) == 1 else np.concatenate(parts))
-            for k, parts in buckets.items()
-        }
+        (
+            self._xy_grid_nx,
+            self._xy_grid_ny,
+            self._xy_cell_w,
+            self._xy_cell_h,
+            self._xy_buckets,
+        ) = build_python_xy_grid(self._tri_min_xy, self._tri_max_xy, self._bounds)
 
     @property
     def bounds(self) -> SceneBounds:
@@ -273,7 +222,7 @@ class TriangleBVH:
 
     @property
     def triangle_count(self) -> int:
-        return int(self._v0.shape[0])
+        return int(self._native.triangle_count) if self._native is not None else int(self._v0.shape[0])
 
     @property
     def mesh(self) -> TriangleMeshData:
@@ -281,7 +230,7 @@ class TriangleBVH:
 
     def iter_triangle_bvhs(self) -> tuple["TriangleBVH", ...]:
         """Yield non-empty underlying ``TriangleBVH`` leaves (API parity with ``CompositeBVH``)."""
-        return (self,) if self._nodes else ()
+        return (self,) if self.triangle_count > 0 else ()
 
     def _hit_from_triangle(self, tid: int, x: float, y: float, z: float, dist: float) -> SurfaceHit:
         nx, ny, nz = float(self._normals[tid, 0]), float(self._normals[tid, 1]), float(self._normals[tid, 2])
@@ -308,6 +257,9 @@ class TriangleBVH:
         min_upward_nz: float = 0.05,
     ) -> tuple[SurfaceHit, ...]:
         """Return all upward-facing surface hits at ``(x, y)`` sorted from highest Z to lowest Z."""
+        if self._native is not None:
+            raw = self._native.sample_layers_at_single(float(x), float(y), bool(include_water), float(min_upward_nz))
+            return tuple(h for h in (hit_tuple_to_surface_hit(r) for r in raw) if h is not None)
         if self._v0.shape[0] == 0:
             return ()
         if not self._bounds.contains_xy(x, y, eps=1.0):
@@ -339,10 +291,10 @@ class TriangleBVH:
         if cand.size == 0:
             return ()
 
-        # Vectorized 2D barycentric intersection
-        v0 = self._v0[cand]
-        e1 = self._e1[cand]
-        e2 = self._e2[cand]
+        # Vectorized 2D barycentric intersection (float64 for NumPy 2.x NEP-50 precision at large HU)
+        v0 = self._v0[cand].astype(np.float64)
+        e1 = self._e1[cand].astype(np.float64)
+        e2 = self._e2[cand].astype(np.float64)
         det = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
         valid_det = np.abs(det) > 1e-6
         if not np.any(valid_det):
@@ -380,6 +332,11 @@ class TriangleBVH:
 
     def sample_ground(self, x: float, y: float, *, ref_z: float | None = None) -> SurfaceHit | None:
         """Return the active ground hit at ``(x, y)`` (supports multi-level via ``ref_z``)."""
+        if self._native is not None:
+            raw = self._native.sample_ground_single(
+                float(x), float(y), float(ref_z) if ref_z is not None else None, False, 0.05
+            )
+            return hit_tuple_to_surface_hit(raw)
         layers = self.sample_layers_at(x, y)
         if not layers:
             return None
@@ -390,6 +347,30 @@ class TriangleBVH:
         if below:
             return below[0]
         return min(layers, key=lambda hit: abs(hit.z - ref_z))
+
+    def any_hit(
+        self,
+        origin: tuple[float, float, float],
+        direction: tuple[float, float, float],
+        max_dist: float,
+        *,
+        min_dist: float = 1e-3,
+        ignore_water: bool = True,
+        max_z: float | None = None,
+        skip_source_ids: frozenset[int] | None = None,
+        allow_source_ids: frozenset[int] | None = None,
+    ) -> bool:
+        """Early-exit occlusion test against the BVH."""
+        if self._native is not None:
+            return native_any_hit_single(
+                self._native, origin, direction, max_dist,
+                min_dist=min_dist, ignore_water=ignore_water, max_z=max_z,
+                skip_source_ids=skip_source_ids, allow_source_ids=allow_source_ids,
+            )
+        return self.raycast(
+            origin, direction, max_dist, min_dist=min_dist, ignore_water=ignore_water,
+            max_z=max_z, skip_source_ids=skip_source_ids, allow_source_ids=allow_source_ids,
+        ) is not None
 
     def raycast(
         self,
@@ -404,6 +385,12 @@ class TriangleBVH:
         allow_source_ids: frozenset[int] | None = None,
     ) -> SurfaceHit | None:
         """Double-sided 3D raycast against the BVH; returns closest hit in ``[min_dist, max_dist]``."""
+        if self._native is not None:
+            return native_raycast_single(
+                self._native, origin, direction, max_dist,
+                min_dist=min_dist, ignore_water=ignore_water, max_z=max_z,
+                skip_source_ids=skip_source_ids, allow_source_ids=allow_source_ids,
+            )
         if not self._nodes or max_dist <= min_dist:
             return None
         ox, oy, oz = float(origin[0]), float(origin[1]), float(origin[2])
@@ -470,7 +457,8 @@ class TriangleBVH:
 
             if node.count > 0:
                 s, e = node.start, node.start + node.count
-                e1, e2 = self._e1[s:e], self._e2[s:e]
+                e1 = self._e1[s:e].astype(np.float64)
+                e2 = self._e2[s:e].astype(np.float64)
                 e1x, e1y, e1z = e1[:, 0], e1[:, 1], e1[:, 2]
                 e2x, e2y, e2z = e2[:, 0], e2[:, 1], e2[:, 2]
                 px, py, pz = dy * e2z - dz * e2y, dz * e2x - dx * e2z, dx * e2y - dy * e2x
@@ -486,7 +474,7 @@ class TriangleBVH:
                     continue
                 local_idx = np.nonzero(mask)[0]
                 inv_det = 1.0 / det[local_idx]
-                v0_l = self._v0[s + local_idx]
+                v0_l = self._v0[s + local_idx].astype(np.float64)
                 tx, ty, tz = ox - v0_l[:, 0], oy - v0_l[:, 1], oz - v0_l[:, 2]
                 u = (tx * px[local_idx] + ty * py[local_idx] + tz * pz[local_idx]) * inv_det
                 u_ok = (u >= -1e-5) & (u <= 1.0 + 1e-5)
@@ -573,6 +561,14 @@ class TriangleBVH:
         obstructions; walls, ceilings, roofs, pillars, overhangs, and raised brush steps
         entering ``[min_z, max_z]`` report ``solid_blocked=True``.
         """
+        if self._native is not None:
+            return tuple(
+                self._native.query_aabb_obstructions_single(
+                    float(min_x), float(min_y), float(min_z), float(max_x), float(max_y), float(max_z),
+                    float(ground_z), float(ground_gx), float(ground_gy), float(origin_x), float(origin_y),
+                    float(ground_lift_hu), float(min_floor_normal_z), float(water_z_floor_margin_hu),
+                )
+            )
         if not self._nodes:
             return False, False
 
@@ -681,25 +677,21 @@ class TriangleBVH:
         grid_width: int = 257,
         grid_height: int = 257,
     ) -> HeightField:
-        """Project upward-facing solid/displacement triangles onto a 2D ``HeightField``.
-
-        Prefer displacements and highest walkable floors; fills any unhit border
-        cells smoothly so downstream 2D analyzers always receive finite heights.
-        """
-        from .bvh_composite import derive_primary_heightfield_from_arrays
+        """Project upward-facing solid/displacement triangles onto a 2D ``HeightField``."""
+        from .bvh_composite import fill_heightfield_voids
 
         b = self._bounds if bounds is None else bounds
-        return derive_primary_heightfield_from_arrays(
-            self._v0,
-            self._e1,
-            self._e2,
-            self._normals,
-            self._kinds,
-            getattr(self, "_tri_min_xy", np.zeros((0, 2), dtype=np.float32)),
-            getattr(self, "_tri_max_xy", np.zeros((0, 2), dtype=np.float32)),
-            b,
-            grid_width=grid_width,
-            grid_height=grid_height,
+        gw, gh = max(2, int(grid_width)), max(2, int(grid_height))
+        if self.triangle_count == 0:
+            z_grid = np.full((gh, gw), b.min_z, dtype=np.float64)
+        else:
+            z_grid = fill_heightfield_voids(
+                rasterize_triangle_bvh_to_z_grid(self, b, grid_width=gw, grid_height=gh),
+                min_z=b.min_z,
+            )
+        return HeightField(
+            z_grid, world_width_hu=b.width_hu, world_height_hu=b.height_hu,
+            origin_x_hu=b.center_x, origin_y_hu=b.center_y,
         )
 
 

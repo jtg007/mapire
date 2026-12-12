@@ -77,6 +77,7 @@ def _require_compiled_native(monkeypatch: pytest.MonkeyPatch) -> None:
     nb.require_native_backend(capability="textures")
     nb.require_native_backend(capability="vmf_scan")
     nb.require_native_backend(capability="geometry")
+    nb.require_native_backend(capability="spatial")
     yield
     nb.reset_native_backend_cache()
 
@@ -1338,3 +1339,381 @@ def test_geometry_thread_count_invariance_and_gil_release(monkeypatch: pytest.Mo
         worker.join(timeout=2.0)
 
     assert ticks >= 5, f"Sibling Python thread barely ran during native geometry batch (ticks={ticks}) — GIL may be held"
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint 3b.3: mapire_native.spatial (NativeTriangleBVH & Queries) parity
+# ---------------------------------------------------------------------------
+
+
+def _run_both_spatial(monkeypatch: pytest.MonkeyPatch, fn):
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "python")
+    assert nb.active_native_backend(capability="spatial") == "python"
+    py_out = fn()
+
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    assert nb.active_native_backend(capability="spatial") == "native"
+    nat_out = fn()
+    nat_repeat = fn()
+    return py_out, nat_out, nat_repeat
+
+
+def test_spatial_watertight_edges_and_deterministic_tie_breaking(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify watertight shared-edge/vertex rays and deterministic smaller-tri-index tie-breaking."""
+    from core.scene import TriangleBVH, TriangleMeshData
+
+    # 1) Subdivided 8x8 terrain grid: aim rays straight at every shared interior edge & vertex!
+    gw, gh = 9, 9
+    xs = np.linspace(-512.0, 512.0, gw, dtype=np.float32)
+    ys = np.linspace(-512.0, 512.0, gh, dtype=np.float32)
+    yy, xx = np.meshgrid(ys, xs, indexing="ij")
+    zz = (32.0 * np.sin(xx * 0.01) + 24.0 * np.cos(yy * 0.01)).astype(np.float32)
+    verts = np.stack((xx.ravel(), yy.ravel(), zz.ravel()), axis=1)
+    tris: list[list[int]] = []
+    for r in range(gh - 1):
+        for c in range(gw - 1):
+            tl = r * gw + c
+            tr = tl + 1
+            bl = tl + gw
+            br = bl + 1
+            tris.append([tl, tr, br])
+            tris.append([tl, br, bl])
+    idx = np.asarray(tris, dtype=np.int32)
+    n_tris = idx.shape[0]
+    mesh = TriangleMeshData(
+        vertices=verts,
+        indices=idx,
+        surface_kinds=np.full((n_tris,), TriangleMeshData.KIND_DISPLACEMENT, dtype=np.uint8),
+        source_ids=np.arange(100, 100 + n_tris, dtype=np.int32),
+        face_colors=np.zeros((n_tris, 3), dtype=np.float32),
+    )
+
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "python")
+    py_bvh = TriangleBVH(mesh)
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    nat_bvh = TriangleBVH(mesh)
+    assert nat_bvh._native is not None
+
+    # Test frozen immutability on NativeTriangleBVH
+    with pytest.raises(AttributeError):
+        nat_bvh._native.extra_attr = 1  # type: ignore[attr-defined]
+
+    # Fire rays directly onto every interior vertex, horizontal edge midpoint, vertical edge midpoint, and diagonal midpoint.
+    probe_xy: list[tuple[float, float]] = []
+    for r in range(1, gh - 1):
+        for c in range(1, gw - 1):
+            probe_xy.append((float(xs[c]), float(ys[r])))
+            probe_xy.append((0.5 * float(xs[c] + xs[c + 1]), float(ys[r])))
+            probe_xy.append((float(xs[c]), 0.5 * float(ys[r] + ys[r + 1])))
+            probe_xy.append((0.5 * float(xs[c] + xs[c + 1]), 0.5 * float(ys[r] + ys[r + 1])))
+
+    for px, py in probe_xy:
+        h_py = py_bvh.raycast((px, py, 500.0), (0.0, 0.0, -1.0), 2000.0)
+        h_nat = nat_bvh.raycast((px, py, 500.0), (0.0, 0.0, -1.0), 2000.0)
+        assert h_py is not None and h_nat is not None, f"Ray slipped through shared edge/vertex at ({px}, {py})"
+        assert abs(h_nat.distance_hu - h_py.distance_hu) <= 1e-4
+        assert abs(h_nat.z - h_py.z) <= 1e-4
+        assert nat_bvh.any_hit((px, py, 500.0), (0.0, 0.0, -1.0), 2000.0) is True
+
+    # 2) Deterministic tie-breaking on coplanar overlapping triangles at identical distance t:
+    #    Triangle 0 (source_id=701) and Triangle 1 (source_id=702) lie in the exact same Z=64 plane.
+    coplanar_v = np.array(
+        [[0, 0, 64], [128, 0, 64], [0, 128, 64], [0, 0, 64], [128, 0, 64], [0, 128, 64]],
+        dtype=np.float32,
+    )
+    coplanar_i = np.array([[0, 1, 2], [3, 4, 5]], dtype=np.int32)
+    coplanar_mesh = TriangleMeshData(
+        vertices=coplanar_v,
+        indices=coplanar_i,
+        surface_kinds=np.array([TriangleMeshData.KIND_WORLD_BRUSH, TriangleMeshData.KIND_DETAIL_BRUSH], dtype=np.uint8),
+        source_ids=np.array([701, 702], dtype=np.int32),
+        face_colors=np.zeros((2, 3), dtype=np.float32),
+    )
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    tie_bvh = TriangleBVH(coplanar_mesh)
+    hit_tie = tie_bvh.raycast((32.0, 32.0, 200.0), (0.0, 0.0, -1.0), 500.0)
+    assert hit_tie is not None
+    assert hit_tie.source_id == 701  # Smaller original triangle index (0 < 1) always wins!
+    assert abs(hit_tie.distance_hu - 136.0) <= 1e-4
+
+
+def test_spatial_bvh_single_batch_reground_and_obb_parity_on_real_scene(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Hard <= 1e-4 HU dual-backend parity on a real combined VMF + multi-level bridge + sculpt/reground."""
+    from core.scene import CompositeBVH, TriangleBVH
+    from core.scene.bvh_native import (
+        any_hit_bvh_batch,
+        query_aabb_obstructions_batch,
+        query_slanted_obb_obstructions_batch,
+        raycast_bvh_batch,
+        sample_ground_batch,
+    )
+    from core.scene.vmf_collision_ghost import _query_slanted_obb_solid_and_water
+    from core.scene.vmf_non_entity_pick_index import build_non_entity_pick_index_3d
+    from core.scene.vmf_reground import commit_displacement_preview_with_reground
+    from core.scene.vmf_structures import VmfBrushStructure, upsert_vmf_structure
+    from core.mprefab import VmfMprefabInstance, upsert_vmf_mprefab
+    from source.vmf_scene.loader import load_vmf_scene
+    from tests.test_engine_perf_invalidation_and_split_bvh import _build_mixed_static_and_disp_mesh
+    from tests.test_offline_invariants import _write_combined_synthetic_vmf
+
+    # Part A: Real combined VMF scene (world + displacements + entities) -> sculpt + reground parity!
+    vmf_path = _write_combined_synthetic_vmf(tmp_path / "spatial_parity.vmf")
+
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "python")
+    py_be = load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False)
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    nat_be = load_vmf_scene(vmf_path, use_disk_cache=False, load_sidecar=False)
+
+    py_bvh = py_be.surface.bvh
+    nat_bvh = nat_be.surface.bvh
+    assert isinstance(py_bvh, CompositeBVH) and isinstance(nat_bvh, CompositeBVH)
+    assert py_bvh.triangle_count == nat_bvh.triangle_count > 0
+    assert nat_bvh.displacement_bvh._native is not None
+
+    # Bounds & primary HeightField parity (<= 1e-4 HU)
+    for attr in ("min_x", "max_x", "min_y", "max_y", "min_z", "max_z"):
+        assert abs(getattr(nat_bvh.bounds, attr) - getattr(py_bvh.bounds, attr)) <= 1e-4
+    assert float(np.max(np.abs(nat_be.surface.primary_heightfield.heights - py_be.surface.primary_heightfield.heights))) <= 1e-4
+
+    # Sculpt displacement & commit with regrounding under BOTH backends -> exact reground Z parity!
+    bounds = nat_bvh.bounds
+    cx, cy = 0.5 * (bounds.min_x + bounds.max_x), 0.5 * (bounds.min_y + bounds.max_y)
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "python")
+    py_be.preview_displacement_brush("raise", cx, cy, radius_hu=512.0, strength=96.0, falloff="soft")
+    py_ok, py_reg = commit_displacement_preview_with_reground(py_be, reground_objects=True)
+
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    nat_be.preview_displacement_brush("raise", cx, cy, radius_hu=512.0, strength=96.0, falloff="soft")
+    nat_ok, nat_reg = commit_displacement_preview_with_reground(nat_be, reground_objects=True)
+
+    assert py_ok is True and nat_ok is True
+    assert nat_reg.regrounded_count == py_reg.regrounded_count
+    py_objs = {o.object_id: o for o in py_be.objects.active_objects()}
+    nat_objs = {o.object_id: o for o in nat_be.objects.active_objects()}
+    assert set(py_objs.keys()) == set(nat_objs.keys())
+    for oid in py_objs:
+        assert abs(nat_objs[oid].origin[2] - py_objs[oid].origin[2]) <= 1e-4, f"Reground Z drift on {oid}"
+    assert float(np.max(np.abs(nat_be.surface.primary_heightfield.heights - py_be.surface.primary_heightfield.heights))) <= 1e-4
+
+    # Part B: Mixed static + bridge + water + displacement mesh -> 500 rays, AABB, slanted OBB, ground, batch!
+    mesh, _patches = _build_mixed_static_and_disp_mesh()
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "python")
+    py_mono = TriangleBVH(mesh)
+    py_comp = CompositeBVH.from_mesh(mesh)
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    nat_mono = TriangleBVH(mesh)
+    nat_comp = CompositeBVH.from_mesh(mesh)
+    assert nat_mono._native is not None
+
+    rng = np.random.default_rng(2026)
+    mb = py_mono.bounds
+    n_q = 400
+    origins = np.column_stack(
+        (
+            rng.uniform(mb.min_x - 64.0, mb.max_x + 64.0, size=n_q),
+            rng.uniform(mb.min_y - 64.0, mb.max_y + 64.0, size=n_q),
+            rng.uniform(mb.min_z - 32.0, mb.max_z + 400.0, size=n_q),
+        )
+    ).astype(np.float32)
+    dirs = rng.normal(size=(n_q, 3)).astype(np.float64)
+    dirs[::3] = (0.0, 0.0, -1.0)
+    dirs /= np.maximum(1e-6, np.linalg.norm(dirs, axis=1, keepdims=True))
+    dirs_f32 = dirs.astype(np.float32)
+
+    # 1) Single & batch raycast + any_hit parity (<= 1e-4 HU)
+    py_bt, py_bpos, py_bn, _py_bsl, py_bk, py_bsid = raycast_bvh_batch(py_comp, origins, dirs_f32, 8000.0)
+    nat_bt, nat_bpos, nat_bn, _nat_bsl, nat_bk, nat_bsid = raycast_bvh_batch(nat_comp, origins, dirs_f32, 8000.0)
+    py_any = any_hit_bvh_batch(py_comp, origins, dirs_f32, np.full((n_q,), 8000.0, dtype=np.float32))
+    nat_any = any_hit_bvh_batch(nat_comp, origins, dirs_f32, np.full((n_q,), 8000.0, dtype=np.float32))
+
+    assert np.array_equal(nat_any, py_any)
+    hits_checked = 0
+    for i in range(n_q):
+        ro = (float(origins[i, 0]), float(origins[i, 1]), float(origins[i, 2]))
+        rd = (float(dirs_f32[i, 0]), float(dirs_f32[i, 1]), float(dirs_f32[i, 2]))
+        cut_z = 120.0 if (i % 7 == 0) else None
+        ign_w = i % 5 != 0
+        skip_s = frozenset({11, 12}) if (i % 9 == 0) else None
+        h_py = py_comp.raycast(ro, rd, 8000.0, ignore_water=ign_w, max_z=cut_z, skip_source_ids=skip_s)
+        h_nat = nat_comp.raycast(ro, rd, 8000.0, ignore_water=ign_w, max_z=cut_z, skip_source_ids=skip_s)
+        assert (h_nat is None) == (h_py is None)
+        assert nat_comp.any_hit(ro, rd, 8000.0, ignore_water=ign_w, max_z=cut_z, skip_source_ids=skip_s) == (h_py is not None)
+        if h_py is not None and h_nat is not None:
+            hits_checked += 1
+            assert abs(h_nat.distance_hu - h_py.distance_hu) <= 1e-4
+            assert abs(h_nat.x - h_py.x) <= 1e-4 and abs(h_nat.y - h_py.y) <= 1e-4 and abs(h_nat.z - h_py.z) <= 1e-4
+            assert np.allclose(h_nat.normal, h_py.normal, atol=1e-4)
+            assert h_nat.surface_kind == h_py.surface_kind
+            assert h_nat.source_id == h_py.source_id
+        # Compare default-filter batch vs Python batch
+        assert np.isfinite(nat_bt[i]) == np.isfinite(py_bt[i]) == bool(nat_any[i])
+        if np.isfinite(py_bt[i]):
+            assert abs(float(nat_bt[i]) - float(py_bt[i])) <= 1e-4
+            assert np.allclose(nat_bpos[i], py_bpos[i], atol=1e-4)
+            assert np.allclose(nat_bn[i], py_bn[i], atol=1e-4)
+            assert int(nat_bk[i]) == int(py_bk[i]) and int(nat_bsid[i]) == int(py_bsid[i])
+    assert hits_checked >= 100
+
+    # 2) Single & batch AABB + Slanted OBB obstruction parity
+    xy_samples = np.column_stack(
+        (
+            rng.uniform(mb.min_x + 32.0, mb.max_x - 32.0, size=120),
+            rng.uniform(mb.min_y + 32.0, mb.max_y - 32.0, size=120),
+        )
+    ).astype(np.float32)
+    boxes = np.empty((120, 6), dtype=np.float32)
+    gplanes = np.empty((120, 5), dtype=np.float32)
+    slanted_obbs = np.empty((120, 10), dtype=np.float32)
+    for i in range(120):
+        px, py = float(xy_samples[i, 0]), float(xy_samples[i, 1])
+        gz = float(rng.uniform(-40.0, 140.0))
+        boxes[i] = [px - 64.0, py - 64.0, gz + 4.0, px + 64.0, py + 64.0, gz + 96.0]
+        gplanes[i] = [gz, 0.0, 0.0, px, py]
+        slanted_obbs[i] = [px, py, gz, 96.0, 48.0, 96.0, float((i * 19) % 360), gz, 0.02, -0.01]
+
+    py_aabb_b = query_aabb_obstructions_batch(py_comp, boxes, gplanes)
+    nat_aabb_b = query_aabb_obstructions_batch(nat_comp, boxes, gplanes)
+    assert np.array_equal(nat_aabb_b, py_aabb_b)
+
+    py_obb_b = query_slanted_obb_obstructions_batch(py_comp, slanted_obbs)
+    nat_obb_b = query_slanted_obb_obstructions_batch(nat_comp, slanted_obbs)
+    assert np.array_equal(nat_obb_b, py_obb_b)
+    for i in range(25):
+        o = slanted_obbs[i]
+        py_s = _query_slanted_obb_solid_and_water(
+            py_comp, ox=float(o[0]), oy=float(o[1]), oz=float(o[2]), hx=float(o[3]), hy=float(o[4]),
+            height_hu=float(o[5]), yaw_degrees=float(o[6]), ground_z=float(o[7]), ground_gx=float(o[8]),
+            ground_gy=float(o[9]), ground_epsilon_hu=2.0, ground_lift_hu=10.0, min_floor_normal_z=0.70,
+        )
+        nat_s = _query_slanted_obb_solid_and_water(
+            nat_comp, ox=float(o[0]), oy=float(o[1]), oz=float(o[2]), hx=float(o[3]), hy=float(o[4]),
+            height_hu=float(o[5]), yaw_degrees=float(o[6]), ground_z=float(o[7]), ground_gx=float(o[8]),
+            ground_gy=float(o[9]), ground_epsilon_hu=2.0, ground_lift_hu=10.0, min_floor_normal_z=0.70,
+        )
+        assert nat_s == py_s
+
+    # 3) Single & batch ground / multi-level Z-drop parity (<= 1e-4 HU)
+    ref_z_arr = rng.uniform(-20.0, 320.0, size=120).astype(np.float32)
+    py_gm, py_gz, py_gn, _py_gsl, py_gk, py_gsid = sample_ground_batch(py_mono, xy_samples, ref_z=ref_z_arr)
+    nat_gm, nat_gz, nat_gn, _nat_gsl, nat_gk, nat_gsid = sample_ground_batch(nat_mono, xy_samples, ref_z=ref_z_arr)
+    assert np.array_equal(nat_gm, py_gm)
+    hit_g = py_gm
+    assert int(hit_g.sum()) >= 40
+    assert np.allclose(nat_gz[hit_g], py_gz[hit_g], atol=1e-4)
+    assert np.allclose(nat_gn[hit_g], py_gn[hit_g], atol=1e-4)
+    assert np.array_equal(nat_gk[hit_g], py_gk[hit_g])
+    assert np.array_equal(nat_gsid[hit_g], py_gsid[hit_g])
+
+    # 4) NonEntityPickIndex3D OBB ray-pick parity (structures + mprefabs + cutaway max_z)
+    ov = nat_be.overlay
+    for i in range(12):
+        ov = upsert_vmf_structure(
+            ov,
+            VmfBrushStructure(
+                structure_id=f"s_{i}", kind="bunker", origin=(-400.0 + i * 80.0, -200.0 + (i % 3) * 180.0, 0.0),
+                yaw_degrees=float(i * 25), length_hu=192.0, width_hu=128.0, height_hu=140.0,
+            ),
+        )
+        ov = upsert_vmf_mprefab(
+            ov,
+            VmfMprefabInstance(
+                instance_id=f"mp_{i}", asset_id="piece", bundle_path="p.mprefab", model_path="m.mdl",
+                origin=(-350.0 + i * 75.0, 220.0, 16.0), angles=(0.0, float(i * 30), 0.0),
+                bounds_min_hu=(-64.0, -48.0, 0.0), bounds_max_hu=(64.0, 48.0, 128.0),
+            ),
+        )
+    pick_idx = build_non_entity_pick_index_3d(ov)
+    for i in range(80):
+        ro = (float(origins[i, 0]), float(origins[i, 1]), float(origins[i, 2]))
+        rd = (float(dirs_f32[i, 0]), float(dirs_f32[i, 1]), float(dirs_f32[i, 2]))
+        cut_z = 96.0 if (i % 4 == 0) else None
+        monkeypatch.setenv(nb.BACKEND_ENV_VAR, "python")
+        r_py = pick_idx.pick_ray(ro, rd, max_z=cut_z)
+        monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+        r_nat = pick_idx.pick_ray(ro, rd, max_z=cut_z)
+        assert r_nat == r_py
+
+
+def test_spatial_thread_safety_invariance_and_gil_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify bit-determinism across Rayon thread counts, concurrent multi-thread safety, and GIL release."""
+    from core.scene import TriangleBVH, TriangleMeshData
+    from core.scene.bvh_native import raycast_bvh_batch
+
+    script = (
+        "import hashlib, numpy as np\n"
+        "from core.scene import TriangleBVH, TriangleMeshData\n"
+        "from core.scene.bvh_native import raycast_bvh_batch, sample_ground_batch\n"
+        "gw, gh = 65, 65\n"
+        "xs = np.linspace(-4096.0, 4096.0, gw, dtype=np.float32)\n"
+        "ys = np.linspace(-4096.0, 4096.0, gh, dtype=np.float32)\n"
+        "yy, xx = np.meshgrid(ys, xs, indexing='ij')\n"
+        "zz = (180.0 * np.sin(xx * 0.001) + 120.0 * np.cos(yy * 0.0015)).astype(np.float32)\n"
+        "verts = np.stack((xx.ravel(), yy.ravel(), zz.ravel()), axis=1)\n"
+        "r = np.arange(gh - 1, dtype=np.int32)[:, None]\n"
+        "c = np.arange(gw - 1, dtype=np.int32)[None, :]\n"
+        "tl = (r * gw + c).ravel()\n"
+        "tris = np.vstack((np.stack((tl, tl + 1, tl + gw + 1), 1), np.stack((tl, tl + gw + 1, tl + gw), 1)))\n"
+        "nt = tris.shape[0]\n"
+        "mesh = TriangleMeshData(verts, tris, np.full(nt, 2, np.uint8), np.arange(nt, dtype=np.int32), np.zeros((nt, 3), np.float32))\n"
+        "bvh = TriangleBVH(mesh)\n"
+        "rng = np.random.default_rng(77)\n"
+        "ro = np.column_stack((rng.uniform(-3500, 3500, 500), rng.uniform(-3500, 3500, 500), np.full(500, 1200.0))).astype(np.float32)\n"
+        "rd = np.tile(np.array([[0.1, -0.1, -0.9899495]], np.float32), (500, 1))\n"
+        "bt, bpos, bn, bsl, bk, bsid = raycast_bvh_batch(bvh, ro, rd, 8000.0)\n"
+        "gm, gz, gn, gsl, gk, gsid = sample_ground_batch(bvh, ro[:, :2])\n"
+        "h = hashlib.sha256(bt.tobytes() + bsid.tobytes() + gz.tobytes() + gsid.tobytes()).hexdigest()\n"
+        "print(h)\n"
+    )
+    env_1t = dict(os.environ, MAPIRE_BACKEND="native", RAYON_NUM_THREADS="1")
+    env_mt = dict(os.environ, MAPIRE_BACKEND="native", RAYON_NUM_THREADS="4")
+    out_1t = subprocess.check_output([sys.executable, "-c", script], cwd=REPO_ROOT, env=env_1t, text=True, encoding="utf-8").strip()
+    out_mt = subprocess.check_output([sys.executable, "-c", script], cwd=REPO_ROOT, env=env_mt, text=True, encoding="utf-8").strip()
+    assert out_1t == out_mt
+
+    # Build a 50k-triangle mesh and test concurrent multi-threaded reads + GIL release.
+    monkeypatch.setenv(nb.BACKEND_ENV_VAR, "native")
+    gw, gh = 160, 160
+    xs = np.linspace(-8192.0, 8192.0, gw, dtype=np.float32)
+    ys = np.linspace(-8192.0, 8192.0, gh, dtype=np.float32)
+    yy, xx = np.meshgrid(ys, xs, indexing="ij")
+    zz = (200.0 * np.sin(xx * 0.0007)).astype(np.float32)
+    verts = np.stack((xx.ravel(), yy.ravel(), zz.ravel()), axis=1)
+    r = np.arange(gh - 1, dtype=np.int32)[:, None]
+    c = np.arange(gw - 1, dtype=np.int32)[None, :]
+    tl = (r * gw + c).ravel()
+    tris = np.vstack((np.stack((tl, tl + 1, tl + gw + 1), 1), np.stack((tl, tl + gw + 1, tl + gw), 1)))
+    nt = tris.shape[0]
+    mesh = TriangleMeshData(
+        verts, tris, np.full(nt, 2, np.uint8), np.arange(nt, dtype=np.int32), np.zeros((nt, 3), np.float32)
+    )
+    bvh = TriangleBVH(mesh)
+
+    rng = np.random.default_rng(42)
+    n_rays = 20000
+    ro = np.column_stack(
+        (rng.uniform(-7500, 7500, n_rays), rng.uniform(-7500, 7500, n_rays), np.full(n_rays, 1500.0))
+    ).astype(np.float32)
+    rd = np.tile(np.array([[0.0, 0.0, -1.0]], dtype=np.float32), (n_rays, 1))
+
+    ticks = 0
+    stop = threading.Event()
+
+    def _counter() -> None:
+        nonlocal ticks
+        while not stop.is_set():
+            ticks += 1
+            time.sleep(0.0005)
+
+    worker = threading.Thread(target=_counter, daemon=True)
+    worker.start()
+    try:
+        for _ in range(6):
+            bt, *_ = raycast_bvh_batch(bvh, ro, rd, 8000.0)
+            assert int(np.isfinite(bt).sum()) == n_rays
+    finally:
+        stop.set()
+        worker.join(timeout=2.0)
+    assert ticks >= 5, f"Sibling Python thread barely ran during native spatial batch (ticks={ticks}) — GIL may be held"

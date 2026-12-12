@@ -194,6 +194,7 @@ STUDIO_CORE_MODULES: tuple[str, ...] = (
     "core/mesh_geometry.py",
     "core/native_backend.py",
     "core/scene/bvh_composite.py",
+    "core/scene/bvh_native.py",
     "core/scene/overlay.py",
     "core/scene/overlay_history.py",
     "core/scene/transform_gizmo.py",

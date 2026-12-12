@@ -183,10 +183,28 @@ def _query_slanted_obb_solid_and_water(
     - undersides of thin sloped floor brushes beneath ``p(x, y)``.
     """
     sub_bvhs = bvh.iter_triangle_bvhs() if hasattr(bvh, "iter_triangle_bvhs") else (bvh,)
-    sub_bvhs = tuple(sb for sb in sub_bvhs if getattr(sb, "_nodes", None))
+    sub_bvhs = tuple(
+        sb for sb in sub_bvhs if getattr(sb, "_nodes", None) or getattr(sb, "_native", None) is not None
+    )
     if not sub_bvhs:
         return False, False
     from .bvh import TriangleMeshData
+
+    if all(getattr(sb, "_native", None) is not None for sb in sub_bvhs):
+        wf = float(water_max_ford_depth_hu) if water_max_ford_depth_hu is not None else None
+        solid_b = False
+        water_b = False
+        for sb in sub_bvhs:
+            s_hit, w_hit = sb._native.query_slanted_obb_obstructions_single(
+                float(ox), float(oy), float(oz), float(hx), float(hy), float(height_hu),
+                float(yaw_degrees), float(ground_z), float(ground_gx), float(ground_gy),
+                float(ground_epsilon_hu), float(ground_lift_hu), float(min_floor_normal_z), wf,
+            )
+            solid_b = solid_b or bool(s_hit)
+            water_b = water_b or bool(w_hit)
+            if solid_b and water_b:
+                return True, True
+        return solid_b, water_b
 
     ax, ay = _rotated_xy_aabb_half_extents(hx, hy, yaw_degrees)
     slope_dz = _oriented_slope_half_dz(hx, hy, yaw_degrees, ground_gx, ground_gy)

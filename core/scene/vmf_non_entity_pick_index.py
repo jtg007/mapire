@@ -18,6 +18,7 @@ import numpy as np
 
 from ..block_zones import VmfBlockVolume
 from ..mprefab import extract_vmf_mprefabs
+from ..native_backend import get_native_submodule
 from .vmf_routes import VmfOverlayRoute
 from .vmf_structures import extract_vmf_instances, extract_vmf_structures
 
@@ -150,6 +151,7 @@ class NonEntityPickIndex3D:
     obbs: tuple[_ObbEntry, ...]
     obb_bmin: np.ndarray  # (M, 3) float64 world AABB mins
     obb_bmax: np.ndarray  # (M, 3) float64 world AABB maxs
+    obb_table: np.ndarray  # (M, 17) float64 packed native OBB table
     volumes: tuple[_VolEntry, ...]
     vol_bmin: np.ndarray  # (K, 3) float64
     vol_bmax: np.ndarray  # (K, 3) float64
@@ -232,74 +234,91 @@ class NonEntityPickIndex3D:
         obbs = self.obbs
         n_obbs = len(obbs)
         if n_obbs > 0:
-            best_t = _MAX_RAY_T + 1.0
-            best_ref: VmfSelectionRef | None = None
-            if n_obbs > _VEC_THRESHOLD:
-                cand_indices = _vectorized_aabb_candidates(
-                    self.obb_bmin, self.obb_bmax, rox, roy, roz, rdx, rdy, rdz
+            spatial_native = get_native_submodule("spatial")
+            if spatial_native is not None:
+                hidden_mask = (
+                    np.fromiter(
+                        (1 if quick_hide.is_ref_hidden(e[17]) else 0 for e in obbs),
+                        dtype=np.uint8,
+                        count=n_obbs,
+                    )
+                    if (qh_active and quick_hide is not None)
+                    else None
                 )
-                for idx in cand_indices.tolist():
-                    entry = obbs[idx]
-                    t = self._pick_obb_exact(entry, rox, roy, roz, rdx, rdy, rdz, cut_z, qh_active, quick_hide, best_t)
-                    if t is not None and t < best_t:
-                        best_t = t
-                        best_ref = entry[17]
+                hit_idx, _hit_t = spatial_native.pick_obbs_ray(
+                    rox, roy, roz, rdx, rdy, rdz, self.obb_table, cut_z, hidden_mask
+                )
+                if hit_idx >= 0:
+                    return obbs[int(hit_idx)][17]
             else:
-                inv_x = (1.0 / rdx) if not (-1e-9 < rdx < 1e-9) else None
-                inv_y = (1.0 / rdy) if not (-1e-9 < rdy < 1e-9) else None
-                inv_z = (1.0 / rdz) if not (-1e-9 < rdz < 1e-9) else None
-                for entry in obbs:
-                    wx0, wy0, wz0, wx1, wy1, wz1 = entry[0], entry[1], entry[2], entry[3], entry[4], entry[5]
-                    t_lo = 0.0
-                    t_hi = best_t if best_t <= _MAX_RAY_T else _MAX_RAY_T
-                    if inv_x is None:
-                        if rox < wx0 or rox > wx1:
-                            continue
-                    else:
-                        t1 = (wx0 - rox) * inv_x
-                        t2 = (wx1 - rox) * inv_x
-                        if t1 > t2:
-                            t1, t2 = t2, t1
-                        if t1 > t_lo:
-                            t_lo = t1
-                        if t2 < t_hi:
-                            t_hi = t2
-                        if t_lo > t_hi:
-                            continue
-                    if inv_y is None:
-                        if roy < wy0 or roy > wy1:
-                            continue
-                    else:
-                        t1 = (wy0 - roy) * inv_y
-                        t2 = (wy1 - roy) * inv_y
-                        if t1 > t2:
-                            t1, t2 = t2, t1
-                        if t1 > t_lo:
-                            t_lo = t1
-                        if t2 < t_hi:
-                            t_hi = t2
-                        if t_lo > t_hi:
-                            continue
-                    if inv_z is None:
-                        if roz < wz0 or roz > wz1:
-                            continue
-                    else:
-                        t1 = (wz0 - roz) * inv_z
-                        t2 = (wz1 - roz) * inv_z
-                        if t1 > t2:
-                            t1, t2 = t2, t1
-                        if t1 > t_lo:
-                            t_lo = t1
-                        if t2 < t_hi:
-                            t_hi = t2
-                        if t_lo > t_hi:
-                            continue
-                    t = self._pick_obb_exact(entry, rox, roy, roz, rdx, rdy, rdz, cut_z, qh_active, quick_hide, best_t)
-                    if t is not None and t < best_t:
-                        best_t = t
-                        best_ref = entry[17]
-            if best_ref is not None:
-                return best_ref
+                best_t = _MAX_RAY_T + 1.0
+                best_ref: VmfSelectionRef | None = None
+                if n_obbs > _VEC_THRESHOLD:
+                    cand_indices = _vectorized_aabb_candidates(
+                        self.obb_bmin, self.obb_bmax, rox, roy, roz, rdx, rdy, rdz
+                    )
+                    for idx in cand_indices.tolist():
+                        entry = obbs[idx]
+                        t = self._pick_obb_exact(entry, rox, roy, roz, rdx, rdy, rdz, cut_z, qh_active, quick_hide, best_t)
+                        if t is not None and t < best_t:
+                            best_t = t
+                            best_ref = entry[17]
+                else:
+                    inv_x = (1.0 / rdx) if not (-1e-9 < rdx < 1e-9) else None
+                    inv_y = (1.0 / rdy) if not (-1e-9 < rdy < 1e-9) else None
+                    inv_z = (1.0 / rdz) if not (-1e-9 < rdz < 1e-9) else None
+                    for entry in obbs:
+                        wx0, wy0, wz0, wx1, wy1, wz1 = entry[0], entry[1], entry[2], entry[3], entry[4], entry[5]
+                        t_lo = 0.0
+                        t_hi = best_t if best_t <= _MAX_RAY_T else _MAX_RAY_T
+                        if inv_x is None:
+                            if rox < wx0 or rox > wx1:
+                                continue
+                        else:
+                            t1 = (wx0 - rox) * inv_x
+                            t2 = (wx1 - rox) * inv_x
+                            if t1 > t2:
+                                t1, t2 = t2, t1
+                            if t1 > t_lo:
+                                t_lo = t1
+                            if t2 < t_hi:
+                                t_hi = t2
+                            if t_lo > t_hi:
+                                continue
+                        if inv_y is None:
+                            if roy < wy0 or roy > wy1:
+                                continue
+                        else:
+                            t1 = (wy0 - roy) * inv_y
+                            t2 = (wy1 - roy) * inv_y
+                            if t1 > t2:
+                                t1, t2 = t2, t1
+                            if t1 > t_lo:
+                                t_lo = t1
+                            if t2 < t_hi:
+                                t_hi = t2
+                            if t_lo > t_hi:
+                                continue
+                        if inv_z is None:
+                            if roz < wz0 or roz > wz1:
+                                continue
+                        else:
+                            t1 = (wz0 - roz) * inv_z
+                            t2 = (wz1 - roz) * inv_z
+                            if t1 > t2:
+                                t1, t2 = t2, t1
+                            if t1 > t_lo:
+                                t_lo = t1
+                            if t2 < t_hi:
+                                t_hi = t2
+                            if t_lo > t_hi:
+                                continue
+                        t = self._pick_obb_exact(entry, rox, roy, roz, rdx, rdy, rdz, cut_z, qh_active, quick_hide, best_t)
+                        if t is not None and t < best_t:
+                            best_t = t
+                            best_ref = entry[17]
+                if best_ref is not None:
+                    return best_ref
 
         # 2) Surface-projected routes -> block volumes -> procedural zones
         surf_ok = surface_hit_xyz is not None and (cut_z is None or float(surface_hit_xyz[2]) <= cut_z + 1e-3)
@@ -534,9 +553,23 @@ def build_non_entity_pick_index_3d(overlay: "VmfOverlayDocument") -> NonEntityPi
     if obb_list:
         obb_bmin = np.ascontiguousarray(np.array([(e[0], e[1], e[2]) for e in obb_list], dtype=np.float64))
         obb_bmax = np.ascontiguousarray(np.array([(e[3], e[4], e[5]) for e in obb_list], dtype=np.float64))
+        obb_table = np.ascontiguousarray(
+            np.array(
+                [
+                    (
+                        e[0], e[1], e[2], e[3], e[4], e[5],
+                        e[6], e[7], e[8], e[9], e[10], e[11], e[12], e[13], e[14], e[15],
+                        1.0 if e[16] else 0.0,
+                    )
+                    for e in obb_list
+                ],
+                dtype=np.float64,
+            )
+        )
     else:
         obb_bmin = np.zeros((0, 3), dtype=np.float64)
         obb_bmax = np.zeros((0, 3), dtype=np.float64)
+        obb_table = np.zeros((0, 17), dtype=np.float64)
 
     if vol_list:
         vol_bmin = np.ascontiguousarray(np.array([(e[0], e[1], e[2]) for e in vol_list], dtype=np.float64))
@@ -550,6 +583,7 @@ def build_non_entity_pick_index_3d(overlay: "VmfOverlayDocument") -> NonEntityPi
         obbs=tuple(obb_list),
         obb_bmin=obb_bmin,
         obb_bmax=obb_bmax,
+        obb_table=obb_table,
         volumes=tuple(vol_list),
         vol_bmin=vol_bmin,
         vol_bmax=vol_bmax,

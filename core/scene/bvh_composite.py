@@ -17,6 +17,7 @@ import numpy as np
 
 from ..terrain.heightfield import HeightField
 from .bvh import TriangleBVH, _BVHNode
+from .bvh_native import rasterize_triangle_bvh_to_z_grid, refit_native_triangle_bvh
 from .interfaces import SceneBounds, SurfaceHit, TriangleMeshData
 
 
@@ -345,6 +346,9 @@ def refit_triangle_bvh_vertex_z(
     Falls back cleanly to a full ``TriangleBVH(new_mesh)`` rebuild if triangle count,
     vertex count, or non-degenerate validity changed.
     """
+    if getattr(prev_bvh, "_native", None) is not None:
+        return refit_native_triangle_bvh(prev_bvh, new_mesh)
+
     n_valid = prev_bvh.triangle_count
     if (
         n_valid == 0
@@ -466,6 +470,7 @@ def refit_triangle_bvh_vertex_z(
     )
 
     out = TriangleBVH.__new__(TriangleBVH)
+    out._native = None
     out._mesh = new_mesh
     out._leaf_size = prev_bvh._leaf_size
     out._n_raw_tris = prev_bvh._n_raw_tris
@@ -637,32 +642,17 @@ class CompositeBVH:
 
                 updated_disp_z = prev_disp_z.copy()
                 updated_disp_z[r0 : r1 + 1, c0 : c1 + 1] = -np.inf
-                tmin = new_disp_bvh._tri_min_xy
-                tmax = new_disp_bvh._tri_max_xy
-                ov_mask = (
-                    (tmax[:, 0] >= cell_x0 - 1e-3)
-                    & (tmin[:, 0] <= cell_x1 + 1e-3)
-                    & (tmax[:, 1] >= cell_y0 - 1e-3)
-                    & (tmin[:, 1] <= cell_y1 + 1e-3)
+                patch_bounds = SceneBounds(min_x, max_x, min_y, max_y, new_disp_bvh.bounds.min_z, new_disp_bvh.bounds.max_z)
+                rasterize_triangle_bvh_to_z_grid(
+                    new_disp_bvh,
+                    patch_bounds,
+                    grid_width=gw,
+                    grid_height=gh,
+                    z_grid=updated_disp_z,
+                    allow_vertical_fallback=False,
+                    cell_clip=(r0, r1, c0, c1),
+                    xy_filter=(cell_x0, cell_y0, cell_x1, cell_y1),
                 )
-                if np.any(ov_mask):
-                    patch_bounds = SceneBounds(min_x, max_x, min_y, max_y, new_disp_bvh.bounds.min_z, new_disp_bvh.bounds.max_z)
-                    rasterize_bvh_triangles_to_z_grid(
-                        new_disp_bvh._v0,
-                        new_disp_bvh._e1,
-                        new_disp_bvh._e2,
-                        new_disp_bvh._normals,
-                        new_disp_bvh._kinds,
-                        tmin,
-                        tmax,
-                        patch_bounds,
-                        grid_width=gw,
-                        grid_height=gh,
-                        z_grid=updated_disp_z,
-                        allow_vertical_fallback=False,
-                        tri_mask=ov_mask,
-                        cell_clip=(r0, r1, c0, c1),
-                    )
                 next_disp_hf_cache = (cache_key, updated_disp_z)
 
         return CompositeBVH(
@@ -720,6 +710,29 @@ class CompositeBVH:
         if below:
             return below[0]
         return min(layers, key=lambda hit: abs(hit.z - ref_z))
+
+    def any_hit(
+        self,
+        origin: tuple[float, float, float],
+        direction: tuple[float, float, float],
+        max_dist: float,
+        *,
+        min_dist: float = 1e-3,
+        ignore_water: bool = True,
+        max_z: float | None = None,
+        skip_source_ids: frozenset[int] | None = None,
+        allow_source_ids: frozenset[int] | None = None,
+    ) -> bool:
+        """Early-exit occlusion test across static world + displacement BVHs."""
+        if not self._non_empty_bvhs or max_dist <= min_dist:
+            return False
+        for sub in self._non_empty_bvhs:
+            if sub.any_hit(
+                origin, direction, max_dist, min_dist=min_dist, ignore_water=ignore_water,
+                max_z=max_z, skip_source_ids=skip_source_ids, allow_source_ids=allow_source_ids,
+            ):
+                return True
+        return False
 
     def raycast(
         self,
@@ -844,38 +857,16 @@ class CompositeBVH:
         if self._static_hf_cache is not None and self._static_hf_cache[0] == key:
             static_z = self._static_hf_cache[1]
         else:
-            sb = self._static_bvh
-            static_z = rasterize_bvh_triangles_to_z_grid(
-                sb._v0,
-                sb._e1,
-                sb._e2,
-                sb._normals,
-                sb._kinds,
-                sb._tri_min_xy,
-                sb._tri_max_xy,
-                b,
-                grid_width=gw,
-                grid_height=gh,
-                allow_vertical_fallback=False,
+            static_z = rasterize_triangle_bvh_to_z_grid(
+                self._static_bvh, b, grid_width=gw, grid_height=gh, allow_vertical_fallback=False
             )
             self._static_hf_cache = (key, static_z)
 
         if self._disp_hf_cache is not None and self._disp_hf_cache[0] == key:
             disp_z = self._disp_hf_cache[1]
         else:
-            db = self._disp_bvh
-            disp_z = rasterize_bvh_triangles_to_z_grid(
-                db._v0,
-                db._e1,
-                db._e2,
-                db._normals,
-                db._kinds,
-                db._tri_min_xy,
-                db._tri_max_xy,
-                b,
-                grid_width=gw,
-                grid_height=gh,
-                allow_vertical_fallback=False,
+            disp_z = rasterize_triangle_bvh_to_z_grid(
+                self._disp_bvh, b, grid_width=gw, grid_height=gh, allow_vertical_fallback=False
             )
             self._disp_hf_cache = (key, disp_z)
 
@@ -883,19 +874,8 @@ class CompositeBVH:
         if not np.any(np.isfinite(combined)):
             # Rare fallback when map contains only vertical non-water walls (matches monolithic TriangleBVH)
             for sub in self._non_empty_bvhs:
-                rasterize_bvh_triangles_to_z_grid(
-                    sub._v0,
-                    sub._e1,
-                    sub._e2,
-                    sub._normals,
-                    sub._kinds,
-                    sub._tri_min_xy,
-                    sub._tri_max_xy,
-                    b,
-                    grid_width=gw,
-                    grid_height=gh,
-                    z_grid=combined,
-                    allow_vertical_fallback=True,
+                rasterize_triangle_bvh_to_z_grid(
+                    sub, b, grid_width=gw, grid_height=gh, z_grid=combined, allow_vertical_fallback=True
                 )
 
         filled = fill_heightfield_voids(combined, min_z=b.min_z)
