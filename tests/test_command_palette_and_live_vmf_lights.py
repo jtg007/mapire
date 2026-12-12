@@ -34,15 +34,19 @@ Verifies:
 
 from __future__ import annotations
 
+from dataclasses import replace
 import math
 from pathlib import Path
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit
+from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QComboBox, QLineEdit, QToolButton
 
-from core import HeightField, ProjectState, generate_terrain
+from core import GridSampling, HeightField, ProjectState, StructureKind, generate_terrain
+from core.terrain_settings import TerrainStyle
+from core.texture_settings import TextureSettings, TextureSlots
 from core.playtest_sim import EMPIRES_VEHICLES, PlaytestMode
 from core.scene import (
     DEFAULT_MAX_LIVE_LIGHTS,
@@ -81,7 +85,7 @@ from ui.gl_scene_3d import COLOR_FRAG, VMF_MAT_FRAG
 from ui.main_window import MainWindow
 from ui.map_overlay import VIEW_3D
 from ui.playtest_spawn_3d import spawn_playtest_here_3d
-from ui.project_controller import ProjectController
+from ui.project_controller import ProjectController, new_project_state
 from ui.theme import apply_theme
 from ui.tools import EditorTool
 from ui.vmf_collision_ghost_3d import CollisionGhostRenderer3D, update_vmf_collision_ghost_3d
@@ -310,6 +314,126 @@ def test_qt_command_palette_resets_3d_input_commits_preview_and_persists_bookmar
         assert vp.camera.distance_hu == pytest.approx(1850.0, abs=1.0)
     finally:
         win.close()
+
+
+def test_qt_command_palette_procedural_startup_terrain_and_ux_guards() -> None:
+    app = _app()
+    win = MainWindow(ProjectController(new_project_state()), settings=None)
+    try:
+        win.show()
+        app.processEvents()
+
+        # 1) Clicking the toolbar "Search & Goto... Ctrl+K" button in fresh procedural mode MUST open visibly.
+        btn = win.findChild(QToolButton, "commandPaletteButton")
+        assert btn is not None and btn.isEnabled()
+        QTest.mouseClick(btn, Qt.MouseButton.LeftButton)
+        app.processEvents()
+        popup = win.command_palette_controller.popup
+        assert popup is not None and popup.isVisible()
+        assert len(popup.current_matches) > 0
+
+        # 2) Procedural biome materials are searchable without AttributeError on ProjectState.
+        popup.search_edit.setText("blend_rocklayered")
+        app.processEvents()
+        assert any(m.command.category == "material" for m in popup.current_matches)
+
+        # 3) Clicking outside the frameless modal popup dismisses it and restores MainWindow activation.
+        QTest.mouseClick(win.map_editor, Qt.MouseButton.LeftButton, pos=QPoint(10, 10))
+        app.processEvents()
+        assert not popup.isVisible()
+
+        # 4) Ctrl+K immediately re-opens and Ctrl+K while open toggles closed; close button also dismisses.
+        QTest.keyClick(win, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
+        app.processEvents()
+        assert popup.isVisible()
+        QTest.keyClick(popup.search_edit, Qt.Key.Key_K, Qt.KeyboardModifier.ControlModifier)
+        app.processEvents()
+        assert not popup.isVisible()
+
+        win.open_command_palette()
+        app.processEvents()
+        assert popup.isVisible()
+        QTest.mouseClick(popup.close_button, Qt.MouseButton.LeftButton)
+        app.processEvents()
+        assert not popup.isVisible()
+
+        # 5) Executing procedural prop & structure entries activates both the tool and the requested asset kind.
+        win.open_command_palette("rock_large")
+        app.processEvents()
+        assert popup.execute_selected() is True
+        assert win.map_editor.current_tool is EditorTool.PROP
+        assert win.map_editor.tool_options_bar.prop_kind_combo.currentData() == "rock_large"
+
+        win.open_command_palette("Structure: Bunker")
+        app.processEvents()
+        assert popup.execute_selected() is True
+        assert win.map_editor.current_tool is EditorTool.STRUCTURE
+        assert win.map_editor.tool_options_bar.structure_kind is StructureKind.BUNKER
+
+        # 6) Single-click KDE double-signal guard: itemClicked + itemActivated executes exactly once.
+        win.open_command_palette("Expert mode")
+        app.processEvents()
+        was_expert = win.expert_mode
+        first_item = popup.results_list.item(0)
+        assert first_item is not None
+        popup._on_item_activated(first_item)
+        popup._on_item_activated(first_item)
+        assert win.expert_mode is (not was_expert)
+
+        # 7) Pre-terrain playtest gives actionable status message instead of failing silently.
+        win.open_command_palette("Playtest: Walk")
+        app.processEvents()
+        assert popup.execute_selected() is False
+        assert "Generate terrain" in win.statusBar().currentMessage()
+    finally:
+        win.close()
+
+    # 8) With generated terrain (HeightField.sample_world) + custom texture overrides + 3D goto.
+    base_state = new_project_state()
+    custom_textures = TextureSettings(slots=TextureSlots(main_material="custom/alpine_test_blend"))
+    terrain = generate_terrain(base_state, sampling=GridSampling(17, 17))
+    state_with_terrain = replace(base_state, terrain_result=terrain, textures=custom_textures)
+    win2 = MainWindow(ProjectController(state_with_terrain), settings=None)
+    try:
+        win2.show()
+        app.processEvents()
+        popup2 = win2.open_command_palette("alpine_test_blend")
+        app.processEvents()
+        assert popup2.isVisible()
+        assert any(
+            m.command.category == "material" and "alpine_test_blend" in m.command.subtitle
+            for m in popup2.current_matches
+        )
+
+        popup2.search_edit.setText("View: 3D")
+        app.processEvents()
+        assert popup2.execute_selected() is True
+        assert win2._viewport_3d is not None
+        assert win2.map_stack.currentWidget() is win2._viewport_3d
+
+        popup2 = win2.open_command_palette("512 -256")
+        app.processEvents()
+        assert popup2.current_matches[0].command.command_id == "goto:coord"
+        assert popup2.execute_selected() is True
+        assert win2._viewport_3d.camera.target_x == pytest.approx(512.0, abs=1.0)
+        assert win2._viewport_3d.camera.target_y == pytest.approx(-256.0, abs=1.0)
+    finally:
+        win2.close()
+
+    # 9) Implicit biome preset (Mountain Fortress) materials also surface without explicit overrides.
+    mf_base = new_project_state()
+    mf_state = replace(
+        mf_base,
+        terrain_settings=replace(mf_base.terrain_settings, style=TerrainStyle.MOUNTAIN_FORTRESS),
+    )
+    win3 = MainWindow(ProjectController(mf_state), settings=None)
+    try:
+        popup3 = win3.open_command_palette("alpine_snow")
+        app.processEvents()
+        assert popup3.isVisible()
+        assert any(m.command.category == "material" for m in popup3.current_matches)
+    finally:
+        win3.close()
 
 
 # ------------------------------------------------------------------ 3. Live Source-Accurate 3D Spotlights
