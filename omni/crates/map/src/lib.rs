@@ -49,6 +49,7 @@ mod glb_collision_hull;
 mod hill_blockers;
 mod hill_limits;
 mod hotspot_uv;
+mod lightmap_budget;
 mod lightmap_smooth;
 mod map_resize;
 mod map_zones;
@@ -223,6 +224,11 @@ pub use hill_limits::{
 pub use hotspot_uv::{
     HotspotLayout, HotspotRegion, HotspotRole, apply_hotspot_uv, classify_hotspot_role,
     default_trim_hotspot_layout,
+};
+pub use lightmap_budget::{
+    LightmapBudgetEstimate, LightmapBudgetGrade, LightmapQualityPreset, MAX_DISP_LUXELS_PER_FACE,
+    SOURCE_LIGHTMAP_PAGE_BYTES, estimate_map_lightmap_budget, min_safe_lightmap_scale_capped,
+    optimize_lightmaps_with_preset,
 };
 pub use lightmap_smooth::{
     LightmapOptReport, MAX_SOURCE_LUXELS_PER_FACE, NodrawBlockRole, auto_smooth_blocks,

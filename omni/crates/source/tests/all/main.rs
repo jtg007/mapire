@@ -4,6 +4,7 @@ mod autopak_skybox_3_3;
 mod builtin_asset_names;
 mod empires_assets_and_starter;
 mod fgd_io_tests;
+mod lighting_presets;
 mod native_compile_3_3;
 mod paket_42b_bsp_prt;
 mod paket_43a_instance_vmf;

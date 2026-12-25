@@ -63,6 +63,41 @@ struct EssentialFieldsFile {
     classes: BTreeMap<String, Vec<String>>,
 }
 
+const VRAD_PLUSPLUS_FGD_EXT: &str = r#"
+@ExtendClass = light
+[
+    _light_radius(float) : "Soft Shadow Radius (VRAD++)" : "0"
+]
+@ExtendClass = light_spot
+[
+    _light_radius(float) : "Soft Shadow Radius (VRAD++)" : "0"
+]
+@PointClass base(Targetname) lightcone() sphere(_fifty_percent_distance) sphere(_zero_percent_distance) = light_projected : "Baked texture-projecting spotlight (VRAD++, 0 FPS cost)"
+[
+    angles(angle) : "Angles" : "0 0 0"
+    target(target_destination) : "Entity to point at" : ""
+    texturename(string) : "Projected Texture (VTF)" : "effects/flashlight001"
+    _light(color255) : "Brightness" : "255 255 255 200"
+    _inner_cone(integer) : "Inner (bright) angle" : 30
+    _cone(integer) : "Outer (fading) angle" : 45
+    _exponent(integer) : "Focus" : 1
+    _distance(integer) : "Maximum distance" : 0
+    _fifty_percent_distance(float) : "50 percent falloff distance" : "0"
+    _zero_percent_distance(float) : "0 percent falloff distance" : "0"
+    pitch(angle_negative_pitch) : "Pitch" : -90
+    spawnflags(flags) = [ 1 : "Initially dark" : 0 ]
+]
+@PointClass base(Targetname) color(255 255 128) = light_directional : "Extra baked directional light without falloff (VRAD++, 0 FPS cost)"
+[
+    angles(angle) : "Angles" : "0 315 0"
+    pitch(integer) : "Pitch" : -45
+    _light(color255) : "Brightness" : "255 245 225 200"
+    _lightHDR(color255) : "Brightness HDR" : "-1 -1 -1 1"
+    _lightscaleHDR(float) : "Brightness Scale HDR" : "0.7"
+    SunSpreadAngle(float) : "Spread Angle" : 5
+]
+"#;
+
 /// Flattened FGD catalog supporting real Empires FGDs and offline fallback.
 #[derive(Debug, Clone)]
 pub struct FgdCatalog {
@@ -88,7 +123,11 @@ impl FgdCatalog {
                     empires_root.display()
                 ))
             })?;
-        Self::load_from_file(&fgd_path)
+        let mut visited = BTreeSet::new();
+        let mut raw_classes = Vec::new();
+        load_fgd_recursive(&fgd_path, &mut visited, &mut raw_classes)?;
+        raw_classes.extend(parse_fgd_source(VRAD_PLUSPLUS_FGD_EXT).classes);
+        Ok(Self::from_raw_classes(raw_classes))
     }
 
     /// Load one `.fgd` file and recursively follow relative `@include` directives.

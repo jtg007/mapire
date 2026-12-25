@@ -245,6 +245,16 @@ impl Session {
     /// When the export directory differs from the session's instance base directory, referenced
     /// relative `func_instance` `.vmf` files are copied alongside the exported VMF atomically.
     pub fn export_vmf(&self, out_path: impl AsRef<Path>) -> Result<(), SessionError> {
+        self.export_vmf_map(self.history.map(), out_path)
+    }
+
+    /// Exports an explicit `map` snapshot (e.g. with non-destructive compile-time lightmap tiering)
+    /// while preserving the non-destructive source-VMF guard and copying referenced `func_instance`s.
+    pub(crate) fn export_vmf_map(
+        &self,
+        map: &omni_map::Map,
+        out_path: impl AsRef<Path>,
+    ) -> Result<(), SessionError> {
         if self.is_editing_instance() {
             return Err(SessionError::InvalidConfig(
                 "cannot export main VMF while editing a func_instance; exit instance edit first"
@@ -269,13 +279,13 @@ impl Session {
             });
         }
 
-        write_vmf(self.history.map(), target)?;
+        write_vmf(map, target)?;
         let out_dir = match target.parent() {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
         let base_dir = self.resolve_instance_base_dir();
-        copy_referenced_instances(self.history.map(), &base_dir, out_dir)?;
+        copy_referenced_instances(map, &base_dir, out_dir)?;
         Ok(())
     }
 

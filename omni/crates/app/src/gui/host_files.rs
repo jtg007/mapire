@@ -260,6 +260,7 @@ impl StudioHost {
         self.ui_state.studio_42b.tactics_62.reset_session();
         self.ui_state.studio_43a.reset_session();
         self.luxel_cache.clear();
+        self.ui_state.compile_lightmap_budget_cache = None;
         self.ui_state.last_measure_readout = None;
         self.ui_state.leak_banner = None;
         self.ui_state.pending_discard = None;

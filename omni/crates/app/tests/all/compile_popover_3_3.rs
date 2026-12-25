@@ -22,7 +22,10 @@ use omni_app::gui::{
 #[cfg(not(target_os = "windows"))]
 use omni_mcp::{LocalSessionBackend, McpBackend};
 use omni_mcp::{ToolRequest, parse_tool_call, tool_definitions};
-use omni_session::{DisplayModeOption, NativeCompileProfile, Session};
+use omni_session::{
+    DisplayModeOption, LightingQualityPreset, LightmapQualityPreset, NativeCompileProfile,
+    PropIndirectMode, Session,
+};
 use serde_json::json;
 
 struct HarnessState {
@@ -358,4 +361,100 @@ fn mcp_play_tool_supports_paket_3_3_options_within_token_budgets() {
             "missing free_edicts: {resp}"
         );
     }
+}
+
+#[test]
+fn compile_popover_selectable_aaa_lighting_and_adaptive_lightmaps_sync_to_play_request_and_mcp() {
+    let mut session = Session::new_in_memory();
+    session
+        .apply(&build_practice_room_commands())
+        .expect("build practice room");
+    let ui_state = EditorUiState {
+        show_compile_popover: true,
+        ..EditorUiState::default()
+    };
+    let state = HarnessState {
+        ui_state,
+        session,
+        last_actions: Rc::new(RefCell::new(Vec::new())),
+        last_metrics: Rc::new(RefCell::new(UiFrameMetrics::default())),
+    };
+    let (mut harness, _) = run_harness(state);
+
+    // Default Fast -> Draft lighting, KeepManual lightmaps; switching to Final LDR+HDR -> AAA Baked.
+    harness.get_by_label("Final LDR+HDR").click();
+    harness.run_steps(1);
+    assert_eq!(
+        harness
+            .state()
+            .ui_state
+            .compile_lighting
+            .resolve(NativeCompileProfile::FinalLdrHdr)
+            .preset,
+        LightingQualityPreset::AaaBaked
+    );
+
+    // Select Ultra lighting + AAA Budget lightmaps explicitly.
+    harness.get_by_label("Ultra").click();
+    harness.run_steps(1);
+    harness.get_by_label("AAA Budget").click();
+    harness.run_steps(1);
+    let req = harness.state().ui_state.build_play_request(false);
+    assert_eq!(
+        req.lighting.preset,
+        Some(LightingQualityPreset::UltraCinematic)
+    );
+    assert_eq!(
+        req.lighting.lightmap_preset,
+        LightmapQualityPreset::AaaBalanced
+    );
+
+    // Switch to German and verify localized lighting & lightmap controls render cleanly.
+    harness.state_mut().ui_state.lang = Lang::De;
+    harness.run_steps(2);
+    assert!(harness.query_by_label("AAA-Licht").is_some());
+    assert!(harness.query_by_label("AAA-Budget").is_some());
+    assert!(harness.query_by_label("Scharf").is_some());
+
+    // MCP `play` parses selectable lighting/lightmap options cleanly & stays <= 4,800 chars.
+    let defs_json = serde_json::to_string(&tool_definitions()).unwrap();
+    assert!(
+        defs_json.len() <= 4_800,
+        "tools/list exceeded 4,800 chars: {}",
+        defs_json.len()
+    );
+    let parsed = parse_tool_call(
+        "play",
+        json!({
+            "profile": "final_ldr_hdr",
+            "lighting_preset": "aaa_baked",
+            "lightmap_preset": "aaa_balanced",
+            "ambient_occlusion": true,
+            "soft_sun_deg": 2.5,
+            "prop_ambient": true,
+            "prop_indirect_mode": "modern",
+            "launch": false
+        })
+        .as_object()
+        .cloned(),
+    )
+    .expect("parse MCP play lighting options");
+    let ToolRequest::Play { request } = parsed else {
+        panic!("expected ToolRequest::Play");
+    };
+    assert_eq!(
+        request.lighting.preset,
+        Some(LightingQualityPreset::AaaBaked)
+    );
+    assert_eq!(
+        request.lighting.lightmap_preset,
+        LightmapQualityPreset::AaaBalanced
+    );
+    assert_eq!(request.lighting.ambient_occlusion, Some(true));
+    assert_eq!(request.lighting.soft_sun_deg, Some(2.5));
+    assert_eq!(request.lighting.prop_ambient, Some(true));
+    assert_eq!(
+        request.lighting.prop_indirect_mode,
+        Some(PropIndirectMode::Modern)
+    );
 }

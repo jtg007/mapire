@@ -121,13 +121,19 @@ pub(crate) fn describe_command_4c(
             }),
         )),
         "surface_op" => Some((
-            "Run a surface maintenance op: auto_smooth, optimize_lightmaps64p (every face <= 126 luxels), nodraw_hidden_faces, or replace_material.",
+            "Run a surface maintenance op: auto_smooth, optimize_lightmaps64p, optimize_lightmaps_preset (performance_64p|aaa_balanced|crisp_hero), nodraw_hidden_faces, or replace_material.",
             vec![
                 field(
                     "op",
-                    "auto_smooth|optimize_lightmaps64p|nodraw_hidden_faces|replace_material",
+                    "auto_smooth|optimize_lightmaps64p|optimize_lightmaps_preset|nodraw_hidden_faces|replace_material",
                     true,
                     "Flattened surface operation variant",
+                ),
+                field(
+                    "preset",
+                    "keep_manual|performance_64p|aaa_balanced|crisp_hero",
+                    false,
+                    "Adaptive lightmap tier preset (optimize_lightmaps_preset; keeps brushes <= 126 & disps <= 124 luxels)",
                 ),
                 field(
                     "targets",

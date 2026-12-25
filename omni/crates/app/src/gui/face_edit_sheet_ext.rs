@@ -5,7 +5,9 @@
 //! - `Material Suchen / Ersetzen` (`Find` / `Replace with` + `Exact` checkbox)
 
 use egui::{Button, Color32, RichText, Stroke, Ui, vec2};
-use omni_session::{FaceRef, MAX_SOURCE_LUXELS_PER_FACE, Session, SurfaceOpKind};
+use omni_session::{
+    FaceRef, LightmapQualityPreset, MAX_SOURCE_LUXELS_PER_FACE, Session, SurfaceOpKind,
+};
 
 use crate::gui::chrome::UiAction;
 use crate::gui::face_edit_sheet::{FaceEditPatch, compact_btn, section_eyebrow};
@@ -194,6 +196,31 @@ fn draw_lightmap_and_surface_ops(
             actions.push(UiAction::RunSurfaceOp(SurfaceOpKind::NodrawHiddenFaces {
                 targets: op_targets.to_vec(),
             }));
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        ui.label(
+            RichText::new(if de { "Stufe:" } else { "Tier:" })
+                .size(10.0)
+                .color(theme::TEXT_MUTED),
+        );
+        for &(preset, lbl) in &[
+            (LightmapQualityPreset::Performance64p, "64p Perf"),
+            (
+                LightmapQualityPreset::AaaBalanced,
+                if de { "AAA-Stufe" } else { "AAA Tier" },
+            ),
+            (
+                LightmapQualityPreset::CrispHero,
+                if de { "Scharf" } else { "Crisp" },
+            ),
+        ] {
+            if ui.add(compact_btn(lbl, false)).clicked() {
+                actions.push(UiAction::RunSurfaceOp(
+                    SurfaceOpKind::OptimizeLightmapsPreset { preset },
+                ));
+            }
         }
     });
 }

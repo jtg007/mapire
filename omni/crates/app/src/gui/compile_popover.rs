@@ -126,7 +126,7 @@ pub fn draw_compile_popover(
     theme::studio_card_frame().show(ui, |ui| {
         let card_w = ui.available_width().clamp(320.0, 420.0);
         ui.set_width(card_w);
-        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().item_spacing.y = 4.0;
 
         // Header
         ui.horizontal(|ui| {
@@ -157,7 +157,7 @@ pub fn draw_compile_popover(
 
         ui.separator();
 
-        let body_h = (ui.available_height() - 6.0).clamp(180.0, 560.0);
+        let body_h = (ui.available_height() - 6.0).clamp(180.0, 680.0);
         let body_w = (card_w - 6.0).max(260.0);
         egui::ScrollArea::vertical()
             .id_salt("omni_compile_popover_body")
@@ -203,7 +203,16 @@ fn draw_compile_popover_body(
         },
     ];
     if let Some(idx) = segmented_switch(ui, "omni_compile_profile", card_w, 26.0, &prof_items) {
-        state.compile_profile = NativeCompileProfile::ALL[idx];
+        let next = NativeCompileProfile::ALL[idx];
+        if next != state.compile_profile {
+            state.compile_profile = next;
+            // Re-sync lighting preset to the newly chosen profile while keeping lightmap budget.
+            let lm = state.compile_lighting.lightmap_preset;
+            state.compile_lighting = omni_session::CompileLightingOptions {
+                lightmap_preset: lm,
+                ..Default::default()
+            };
+        }
     }
     ui.label(
         RichText::new(profile_description(state.compile_profile, de))
@@ -211,9 +220,15 @@ fn draw_compile_popover_body(
             .color(theme::TEXT_MUTED),
     );
 
+    crate::gui::compile_popover_lighting::draw_compile_popover_lighting_section(
+        ui, state, session, card_w,
+    );
+
     ui.add_enabled_ui(!state.compile_running, |ui| {
-        ui.checkbox(&mut state.compile_auto_pak, l.auto_pak);
-        ui.checkbox(&mut state.compile_launch_after, l.launch_after);
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut state.compile_auto_pak, l.auto_pak);
+            ui.checkbox(&mut state.compile_launch_after, l.launch_after);
+        });
 
         // Collapsible Custom Compiler Flags
         egui::CollapsingHeader::new(RichText::new(l.custom_flags).size(11.0).color(theme::TEXT))
@@ -496,6 +511,7 @@ fn draw_telemetry_card(ui: &mut Ui, summary: &PlaySummary, de: bool) {
                 theme::TEXT_MUTED
             };
             ui.label(RichText::new(line.join(" · ")).size(10.0).color(peak_col));
+            crate::gui::compile_popover_lighting::draw_lightmap_telemetry_line(ui, budget, de);
         }
         for warn in tel.warnings.iter().take(2) {
             ui.label(
@@ -566,10 +582,10 @@ fn profile_description(profile: NativeCompileProfile, de: bool) -> &'static str 
             "Quick iteration build: VVIS -fast + VRAD -ldr -fast."
         }
         (NativeCompileProfile::FinalLdrHdr, true) => {
-            "Release-Qualität: Full VVIS + getrenntes VRAD -ldr & -hdr + -StaticPropPolys."
+            "Release: Full VVIS + getrenntes VRAD -ldr & -hdr + AAA-Licht (0 FPS-Kosten)."
         }
         (NativeCompileProfile::FinalLdrHdr, false) => {
-            "Release quality: Full VVIS + separate VRAD -ldr & -hdr + -StaticPropPolys."
+            "Release: Full VVIS + separate VRAD -ldr & -hdr + AAA baked lighting (0 FPS cost)."
         }
         (NativeCompileProfile::CordonOnly, true) => {
             "Schneidet die Karte auf den Cordon-Bereich zu, dichtet mit Skybox ab + Fast Compile."

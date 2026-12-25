@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use omni_session::{
-    CheckFocus, CustomCompileFlags, DescribeKind, DisplayModeOption, FindQuery, GameLaunchOptions,
-    LookRequest, NativeCompileProfile, PlayRequest,
+    CheckFocus, CompileLightingOptions, CustomCompileFlags, DescribeKind, DisplayModeOption,
+    FindQuery, GameLaunchOptions, LightingQualityPreset, LightmapQualityPreset, LookRequest,
+    NativeCompileProfile, PlayRequest, PropIndirectMode,
 };
 use rmcp::model::{JsonObject, Tool};
 use serde_json::{Value, json};
@@ -104,11 +105,17 @@ pub fn tool_definitions() -> Vec<Tool> {
         ),
         Tool::new(
             "play",
-            "Compile natively (profiles, auto-pakfile, telemetry) and optionally launch Empires.",
+            "Compile & launch Empires (lighting_preset/lightmap_preset/AO/soft_sun).",
             schema_obj(json!({
                 "type": "object",
                 "properties": {
                     "profile": { "type": "string", "enum": ["vbsp_only", "fast", "final_ldr_hdr", "cordon_only"] },
+                    "lighting_preset": { "type": "string" },
+                    "lightmap_preset": { "type": "string" },
+                    "ambient_occlusion": { "type": "boolean" },
+                    "soft_sun_deg": { "type": "number" },
+                    "prop_ambient": { "type": "boolean" },
+                    "prop_indirect_mode": { "type": "string" },
                     "launch": { "type": "boolean" },
                     "vbsp_only": { "type": "boolean" },
                     "hotpatch_entities": { "type": "boolean" },
@@ -265,6 +272,18 @@ pub fn parse_tool_call(name: &str, args: Option<JsonObject>) -> Result<ToolReque
                 #[serde(default)]
                 profile: Option<NativeCompileProfile>,
                 #[serde(default)]
+                lighting_preset: Option<LightingQualityPreset>,
+                #[serde(default)]
+                lightmap_preset: LightmapQualityPreset,
+                #[serde(default)]
+                ambient_occlusion: Option<bool>,
+                #[serde(default)]
+                soft_sun_deg: Option<f32>,
+                #[serde(default)]
+                prop_ambient: Option<bool>,
+                #[serde(default)]
+                prop_indirect_mode: Option<PropIndirectMode>,
+                #[serde(default)]
                 launch: bool,
                 #[serde(default)]
                 vbsp_only: bool,
@@ -299,6 +318,15 @@ pub fn parse_tool_call(name: &str, args: Option<JsonObject>) -> Result<ToolReque
             })?;
             let request = PlayRequest {
                 profile: parsed.profile,
+                lighting: CompileLightingOptions {
+                    preset: parsed.lighting_preset,
+                    lightmap_preset: parsed.lightmap_preset,
+                    ambient_occlusion: parsed.ambient_occlusion,
+                    soft_sun_deg: parsed.soft_sun_deg,
+                    prop_ambient: parsed.prop_ambient,
+                    prop_indirect_mode: parsed.prop_indirect_mode,
+                    ..CompileLightingOptions::default()
+                },
                 vbsp_only: parsed.vbsp_only,
                 hotpatch_entities: parsed.hotpatch_entities,
                 cordon_only: parsed.profile == Some(NativeCompileProfile::CordonOnly),

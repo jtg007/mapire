@@ -116,6 +116,16 @@ pub(crate) fn compact_play_json(s: &PlaySummary, selection: &[String]) -> Value 
             obj.insert("free_edicts".to_owned(), json!(ed.free_edicts));
         }
         if let Some(b) = &t.bsp_budget {
+            if b.lightmap_ldr_bytes + b.lightmap_hdr_bytes > 0 {
+                obj.insert(
+                    "lightmap_mb".to_owned(),
+                    json!((b.lightmap_total_mb() * 10.0).round() / 10.0),
+                );
+                obj.insert(
+                    "lightmap_pages".to_owned(),
+                    json!(b.estimated_lightmap_pages()),
+                );
+            }
             let over: Vec<&str> = b
                 .over_limit()
                 .into_iter()

@@ -10,6 +10,7 @@ pub(crate) const BUILTIN_FGD_EXTRA: &str = r#"
     _linear_attn(integer) : "Linear Attenuation" : 0
     _fifty_percent_distance(float) : "50 percent falloff distance" : "0"
     _zero_percent_distance(float) : "0 percent falloff distance" : "0"
+    _light_radius(float) : "Soft Shadow Radius (VRAD++)" : "0"
     input TurnOn(void) : "Turn the light on."
     input TurnOff(void) : "Turn the light off."
     input Toggle(void) : "Toggle the light's current state."
@@ -58,7 +59,28 @@ pub(crate) const BUILTIN_FGD_EXTRA: &str = r#"
     _exponent(integer) : "Focus" : 1
     _distance(integer) : "Maximum distance" : 0
     pitch(angle_negative_pitch) : "Pitch" : -90
+    spawnflags(Flags) = [ 1 : "Initially dark" : 0 ]
+]
+@PointClass base(Light, Targetname) lightcone() sphere(_fifty_percent_distance) sphere(_zero_percent_distance) = light_projected : "Baked texture-projecting spotlight (VRAD++, 0 FPS cost)"
+[
+    angles(angle) : "Angles" : "0 0 0"
+    target(target_destination) : "Entity to point at" : ""
+    texturename(string) : "Projected Texture (VTF)" : "effects/flashlight001"
+    _inner_cone(integer) : "Inner (bright) angle" : 30
+    _cone(integer) : "Outer (fading) angle" : 45
+    _exponent(integer) : "Focus" : 1
+    _distance(integer) : "Maximum distance" : 0
+    pitch(angle_negative_pitch) : "Pitch" : -90
     spawnflags(flags) = [ 1 : "Initially dark" : 0 ]
+]
+@PointClass base(Targetname) color(255 255 128) = light_directional : "Extra baked directional light without falloff (VRAD++, 0 FPS cost)"
+[
+    angles(angle) : "Angles" : "0 315 0"
+    pitch(integer) : "Pitch" : -45
+    _light(color255) : "Brightness" : "255 245 225 200"
+    _lightHDR(color255) : "Brightness HDR" : "-1 -1 -1 1"
+    _lightscaleHDR(float) : "Brightness Scale HDR" : "0.7"
+    SunSpreadAngle(float) : "Spread Angle" : 5
 ]
 @PointClass base(Targetname, Parentname, RenderFields) color(20 140 20) size(-2 -2 -2, 2 2 2) = env_sprite : "World-space sprite glow"
 [

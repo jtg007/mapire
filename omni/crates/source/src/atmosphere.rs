@@ -29,6 +29,7 @@ pub struct AtmosphereSpec {
     pub sun_pitch: &'static str,
     pub sun_light: &'static str,
     pub sun_ambient: &'static str,
+    pub sun_spread_angle: &'static str,
     pub fog_color: &'static str,
     pub fog_start_hu: u32,
     pub fog_end_hu: u32,
@@ -47,6 +48,7 @@ impl AtmospherePreset {
                 sun_pitch: "-42",
                 sun_light: "255 232 192 470",
                 sun_ambient: "142 174 210 220",
+                sun_spread_angle: "2.0",
                 fog_color: "162 166 158",
                 fog_start_hu: 4096,
                 fog_end_hu: 24576,
@@ -61,6 +63,7 @@ impl AtmospherePreset {
                 sun_pitch: "-55",
                 sun_light: "220 228 238 360",
                 sun_ambient: "155 166 180 230",
+                sun_spread_angle: "6.0",
                 fog_color: "186 196 204",
                 fog_start_hu: 2560,
                 fog_end_hu: 18432,
@@ -75,6 +78,7 @@ impl AtmospherePreset {
                 sun_pitch: "-22",
                 sun_light: "255 176 118 420",
                 sun_ambient: "102 114 152 175",
+                sun_spread_angle: "3.0",
                 fog_color: "178 146 124",
                 fog_start_hu: 3072,
                 fog_end_hu: 20480,
@@ -89,6 +93,7 @@ impl AtmospherePreset {
                 sun_pitch: "-44",
                 sun_light: "255 232 196 500",
                 sun_ambient: "190 170 142 200",
+                sun_spread_angle: "1.5",
                 fog_color: "214 202 184",
                 fog_start_hu: 4608,
                 fog_end_hu: 26624,
@@ -140,7 +145,8 @@ pub fn apply_atmosphere_preset(
             .with_property("angles", spec.sun_angles)
             .with_property("pitch", spec.sun_pitch)
             .with_property("_light", spec.sun_light)
-            .with_property("_ambient", spec.sun_ambient),
+            .with_property("_ambient", spec.sun_ambient)
+            .with_property("SunSpreadAngle", spec.sun_spread_angle),
         false,
     );
 

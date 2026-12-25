@@ -4,8 +4,10 @@
 use glam::{DVec2, DVec3};
 use serde::{Deserialize, Serialize};
 
+use crate::disp_water::is_water_material;
 use crate::face_uv::{normalized_face_axes, project_bounds};
 use crate::model::{Block, Face, Map};
+use crate::skybox_ring_geom::is_skybox_ring_block;
 
 /// Source Engine / VBSP hard limit on lightmap luxels per face axis.
 pub const MAX_SOURCE_LUXELS_PER_FACE: f64 = 126.0;
@@ -28,9 +30,18 @@ const TOOL_LIGHTMAP_TOKENS: &[&str] = &[
     "toolsnodraw",
     "toolsclip",
     "toolsplayerclip",
+    "toolsnpcclip",
     "toolstrigger",
     "toolshint",
     "toolsskip",
+    "toolsareaportal",
+    "toolsoccluder",
+    "toolsinvisible",
+    "toolsblockbullets",
+    "toolsblocklight",
+    "toolsblocklos",
+    "toolsfog",
+    "toolsblack",
 ];
 
 const NON_OCCLUDING_TOOL_TOKENS: &[&str] = &[
@@ -342,16 +353,27 @@ fn optimize_block_slice(
     }
 }
 
-fn estimate_roof_elevation(blocks: &[Block]) -> f64 {
+pub(crate) fn estimate_roof_elevation(blocks: &[Block]) -> f64 {
     let mut min_upward_z = f64::INFINITY;
     let mut min_any_z = f64::INFINITY;
     for block in blocks {
+        if is_skybox_ring_block(block) {
+            continue;
+        }
         let Ok(rec) = block.reconstruct() else {
             continue;
         };
+        let has_playable_face = rec.faces.iter().any(|rf| {
+            let mat = &block.faces[rf.face_index].material;
+            !is_tool_lightmap_material(mat) && !is_water_material(mat)
+        });
+        if !has_playable_face {
+            continue;
+        }
         min_any_z = min_any_z.min(rec.bounds.min.z);
         for rf in rec.faces {
-            if is_tool_lightmap_material(&block.faces[rf.face_index].material) {
+            let mat = &block.faces[rf.face_index].material;
+            if is_tool_lightmap_material(mat) || is_water_material(mat) {
                 continue;
             }
             if rf.normal_out.z > ROOF_NORMAL_Z_THRESHOLD {
@@ -370,7 +392,7 @@ fn estimate_roof_elevation(blocks: &[Block]) -> f64 {
     playable_min_z + ROOF_OFFSET_ABOVE_PLAYABLE_HU
 }
 
-fn face_axis_spans(face: &Face, verts: &[DVec3]) -> (f64, f64) {
+pub(crate) fn face_axis_spans(face: &Face, verts: &[DVec3]) -> (f64, f64) {
     let (u_dir, v_dir) = normalized_face_axes(face);
     let Some((u_min, u_max, v_min, v_max)) = project_bounds(verts.iter().copied(), u_dir, v_dir)
     else {
@@ -379,7 +401,7 @@ fn face_axis_spans(face: &Face, verts: &[DVec3]) -> (f64, f64) {
     ((u_max - u_min).max(0.0), (v_max - v_min).max(0.0))
 }
 
-fn z_range(verts: &[DVec3]) -> (f64, f64) {
+pub(crate) fn z_range(verts: &[DVec3]) -> (f64, f64) {
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
     for pt in verts.iter().copied().filter(|p| p.is_finite()) {
         lo = lo.min(pt.z);
@@ -388,7 +410,7 @@ fn z_range(verts: &[DVec3]) -> (f64, f64) {
     if lo.is_finite() { (lo, hi) } else { (0.0, 0.0) }
 }
 
-fn has_spawn_on_face(spawns: &[DVec3], verts: &[DVec3], face_max_z: f64) -> bool {
+pub(crate) fn has_spawn_on_face(spawns: &[DVec3], verts: &[DVec3], face_max_z: f64) -> bool {
     if spawns.is_empty() || verts.is_empty() {
         return false;
     }
@@ -480,7 +502,7 @@ fn normalize_mat(mat: &str) -> String {
     mat.trim().replace('\\', "/").to_ascii_lowercase()
 }
 
-fn is_tool_lightmap_material(mat: &str) -> bool {
+pub(crate) fn is_tool_lightmap_material(mat: &str) -> bool {
     let norm = normalize_mat(mat);
     TOOL_LIGHTMAP_TOKENS.iter().any(|tok| norm.contains(tok))
 }

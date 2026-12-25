@@ -68,6 +68,10 @@ const UNIVERSAL_ENGINE_KEYS: &[&str] = &[
     "disablex360",
     "renderinfastreflection",
     "generatelightmaps",
+    "disableambientocclusion",
+    "vrad_model_cast_shadows",
+    "_light_radius",
+    "sunspreadangle",
     "comments",
     "editor_color",
 ];

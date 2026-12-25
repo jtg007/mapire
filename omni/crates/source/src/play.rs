@@ -12,8 +12,9 @@ use crate::bsp_autopak_scan::{rename_replace_atomic, unique_temp_path};
 use crate::bsp_pak::BSP_MAGIC;
 use crate::bsp_telemetry::{CompileTelemetryReport, build_compile_telemetry};
 use crate::compiler::{
-    CompileCancelToken, CompileProgressEvent, CustomCompileFlags, NativeCompileOptions,
-    NativeCompileProfile, discover_compiler_toolchain_with_override, run_native_compile_streaming,
+    CompileCancelToken, CompileLightingOptions, CompileProgressEvent, CustomCompileFlags,
+    NativeCompileOptions, NativeCompileProfile, discover_compiler_toolchain_with_override,
+    run_native_compile_streaming,
 };
 use crate::lin::LeakExplanation;
 use crate::release::sanitize_map_name;
@@ -27,11 +28,12 @@ pub use crate::game_launch::{
 };
 
 /// Options controlling native Rust [`compile_for_play`] / [`compile_for_play_streaming`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlayCompileOptions {
     pub game_dir: Option<PathBuf>,
     pub compiler_dir: Option<PathBuf>,
     pub profile: NativeCompileProfile,
+    pub lighting: CompileLightingOptions,
     pub vbsp_only: bool,
     pub custom_flags: CustomCompileFlags,
     pub lights_rad: Option<PathBuf>,
@@ -49,6 +51,7 @@ impl Default for PlayCompileOptions {
             game_dir: None,
             compiler_dir: None,
             profile: NativeCompileProfile::Fast,
+            lighting: CompileLightingOptions::default(),
             vbsp_only: false,
             custom_flags: CustomCompileFlags::default(),
             lights_rad: None,
@@ -128,6 +131,7 @@ pub fn compile_for_play_streaming(
     let profile = options.effective_profile();
     let native_opts = NativeCompileOptions {
         profile,
+        lighting: options.lighting.clone(),
         custom_flags: options.custom_flags.clone(),
         lights_rad: options.lights_rad.clone(),
         search_roots: options.search_roots.clone(),

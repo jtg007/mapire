@@ -4,8 +4,8 @@ use glam::DVec3;
 use omni_map::{
     Block, Face, JustifyMode, Map, NodrawBlockRole, ReconstructedBlock, UvAlignMode, align_face_uv,
     apply_hotspot_uv, auto_smooth_blocks, default_trim_hotspot_layout, justify_faces,
-    nodraw_hidden_faces_scoped, optimize_lightmaps_64p, rotate_face_uv, rotate_face_uv_preserve,
-    wrap_face_uv_edge,
+    nodraw_hidden_faces_scoped, optimize_lightmaps_64p, optimize_lightmaps_with_preset,
+    rotate_face_uv, rotate_face_uv_preserve, wrap_face_uv_edge,
 };
 
 use crate::command::{FaceRef, FaceSelector, SurfaceOpKind};
@@ -306,6 +306,31 @@ pub(crate) fn exec_surface_op(
                 })
                 .collect();
             let _ = optimize_lightmaps_64p(ctx.map);
+            for (slot, prev) in slots.into_iter().zip(before) {
+                let changed = block_at(ctx.map, slot)
+                    .faces
+                    .iter()
+                    .zip(prev)
+                    .any(|(f, old_lm)| f.lightmap_scale != old_lm);
+                if changed {
+                    record_modified_slot(ctx.map, slot, &mut ctx.outcome.modified_ids);
+                }
+            }
+            Ok(())
+        }
+        SurfaceOpKind::OptimizeLightmapsPreset { preset } => {
+            let slots = resolve_block_slots(ctx.map, &[], true)?;
+            let before: Vec<Vec<u32>> = slots
+                .iter()
+                .map(|&s| {
+                    block_at(ctx.map, s)
+                        .faces
+                        .iter()
+                        .map(|f| f.lightmap_scale)
+                        .collect()
+                })
+                .collect();
+            let _ = optimize_lightmaps_with_preset(ctx.map, *preset);
             for (slot, prev) in slots.into_iter().zip(before) {
                 let changed = block_at(ctx.map, slot)
                     .faces

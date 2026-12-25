@@ -101,6 +101,7 @@ impl EditorUiState {
     pub fn build_play_request(&self, launch: bool) -> PlayRequest {
         PlayRequest {
             profile: Some(self.compile_profile),
+            lighting: self.compile_lighting.clone(),
             vbsp_only: self.compile_profile == NativeCompileProfile::VbspOnly,
             hotpatch_entities: false,
             cordon_only: self.compile_profile == NativeCompileProfile::CordonOnly,

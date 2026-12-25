@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::builtin_materials::install_builtin_materials;
 use crate::compiler::{
     CompileStep, CompilerToolchain, NativeCompileOptions, NativeCompileProfile,
-    build_compile_steps_with_options,
+    build_compile_steps_with_lighting,
 };
 use crate::lin::{LeakExplanation, explain_leak, read_lin_for_vmf};
 use crate::vbsp::VbspError;
@@ -130,7 +130,21 @@ pub fn run_native_compile_streaming(
             line: format!("Warning: ground materials are missing in the game folder: {message}"),
         });
     }
-    let steps = build_compile_steps_with_options(
+    let skipped_pp = options
+        .lighting
+        .resolve(options.profile)
+        .skipped_plusplus_features(toolchain.is_plusplus);
+    if !skipped_pp.is_empty() && options.profile.runs_vvis() {
+        on_event(CompileProgressEvent::LogLine {
+            stage: "vrad".to_owned(),
+            is_stderr: false,
+            line: format!(
+                "Note: stock VRAD active — skipped VRAD++-only flags ({}); install Tools++ for baked AO & soft sun.",
+                skipped_pp.join(", ")
+            ),
+        });
+    }
+    let steps = build_compile_steps_with_lighting(
         toolchain,
         vmf_path,
         game_dir,
@@ -138,6 +152,7 @@ pub fn run_native_compile_streaming(
         &options.custom_flags,
         options.lights_rad.as_deref(),
         &options.search_roots,
+        &options.lighting,
     )?;
     let total_steps = steps.len();
     let mut steps_run = Vec::new();

@@ -1,26 +1,24 @@
 use glam::DVec3;
-use omni_map::Aabb;
+use omni_map::{Aabb, LightmapQualityPreset, Map, optimize_lightmaps_with_preset};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-use omni_map::Map;
 use omni_source::{
-    CompileCancelToken, CompileProgressEvent, CompileTelemetryReport, CustomCompileFlags,
-    GameLaunchOptions, NativeCompileProfile, PlayCompileOptions, build_launch_plan_with_options,
-    compile_for_play_streaming, discover_empires_game_dir, launch_empires_with_options,
-    slice_map_to_cordon, write_vmf,
+    CompileCancelToken, CompileLightingOptions, CompileProgressEvent, CompileTelemetryReport,
+    CustomCompileFlags, FOLIAGE_RAD_FILENAME, GameLaunchOptions, NativeCompileProfile,
+    PlayCompileOptions, build_foliage_rad_text, compile_for_play_streaming,
+    discover_empires_game_dir, slice_map_to_cordon, write_vmf,
 };
 use serde::{Deserialize, Serialize};
 
 pub use crate::chalk_81::{LookCapture, LookProvider, LookRequest};
 use crate::compile_delta::{CompileDeltaKind, detect_prt_path, hotpatch_bsp_files};
+use crate::empires_helpers::{
+    map_references_paket_63b_assets, maybe_launch_empires, resolve_play_staging,
+};
 use crate::error::SessionError;
 use crate::session::Session;
-use crate::storage::LOCAL_DIR;
-
-static PLAY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn default_true() -> bool {
     true
@@ -31,6 +29,8 @@ fn default_true() -> bool {
 pub struct PlayRequest {
     #[serde(default)]
     pub profile: Option<NativeCompileProfile>,
+    #[serde(default)]
+    pub lighting: CompileLightingOptions,
     #[serde(default)]
     pub vbsp_only: bool,
     #[serde(default)]
@@ -57,6 +57,7 @@ impl Default for PlayRequest {
     fn default() -> Self {
         Self {
             profile: None,
+            lighting: CompileLightingOptions::default(),
             vbsp_only: false,
             hotpatch_entities: false,
             cordon_only: false,
@@ -156,6 +157,7 @@ pub struct PreparedPlayJob {
     req: PlayRequest,
     hotpatch: Option<HotpatchJobSpec>,
     pending_stage_63b: Option<(PathBuf, Map)>,
+    pending_foliage_rad: Option<String>,
 }
 
 impl PreparedPlayJob {
@@ -245,16 +247,27 @@ impl PreparedPlayJob {
         }
 
         let profile = self.req.effective_profile();
-        let lights_rad = self
+        let resolved_lighting = self.req.lighting.resolve(profile);
+        let mut lights_rad = self
             .search_roots
             .iter()
-            .chain(std::iter::once(&self.compile_dir))
-            .map(|r| r.join(omni_source::FOLIAGE_RAD_FILENAME))
+            .map(|r| r.join(FOLIAGE_RAD_FILENAME))
             .find(|p| p.is_file());
+        if lights_rad.is_none()
+            && resolved_lighting.static_prop_lighting
+            && let Some(rad_text) = self.pending_foliage_rad.take()
+            && !rad_text.is_empty()
+        {
+            let target = self.compile_dir.join(FOLIAGE_RAD_FILENAME);
+            if crate::atomic::atomic_write_bytes(&target, rad_text.as_bytes()).is_ok() {
+                lights_rad = Some(target);
+            }
+        }
         let options = PlayCompileOptions {
             game_dir: resolved_game_dir.clone(),
             compiler_dir: self.req.compiler_dir.clone(),
             profile,
+            lighting: self.req.lighting.clone(),
             vbsp_only: profile == NativeCompileProfile::VbspOnly,
             custom_flags: self.req.custom_flags.clone(),
             lights_rad,
@@ -360,37 +373,6 @@ impl PreparedPlayJob {
     }
 }
 
-fn maybe_launch_empires(
-    resolved_game_dir: Option<PathBuf>,
-    map_name: &str,
-    launch_options: &GameLaunchOptions,
-    diagnostics: &mut Vec<String>,
-) -> Result<(bool, Option<String>), SessionError> {
-    let game_dir = resolved_game_dir.ok_or_else(|| {
-        SessionError::InvalidConfig(
-            "cannot launch Empires: game directory not found (choose it under Mapire menu > Settings)".to_owned(),
-        )
-    })?;
-    let launch_plan = build_launch_plan_with_options(&game_dir, map_name, launch_options)
-        .ok()
-        .map(|plan| plan.display_text);
-    match launch_empires_with_options(&game_dir, map_name, launch_options) {
-        Ok(mut child) => {
-            // Reap the detached game/Steam launcher on exit so Unix never leaves zombies.
-            let _ = std::thread::Builder::new()
-                .name("omni-game-reaper".to_owned())
-                .spawn(move || {
-                    let _ = child.wait();
-                });
-            Ok((true, launch_plan))
-        }
-        Err(err) => {
-            diagnostics.push(format!("launch failed: {err}"));
-            Ok((false, launch_plan))
-        }
-    }
-}
-
 pub fn prepare_play_job(
     session: &Session,
     req: &PlayRequest,
@@ -443,6 +425,7 @@ pub fn prepare_play_job(
                 prt_path: rec.prt_path.clone(),
             }),
             pending_stage_63b: None,
+            pending_foliage_rad: None,
         });
     }
 
@@ -455,8 +438,16 @@ pub fn prepare_play_job(
             min: DVec3::from_array(mn),
             max: DVec3::from_array(mx),
         });
-        let sliced = slice_map_to_cordon(session.map(), explicit).map_err(SessionError::Compile)?;
+        let mut sliced =
+            slice_map_to_cordon(session.map(), explicit).map_err(SessionError::Compile)?;
+        if req.lighting.lightmap_preset != LightmapQualityPreset::KeepManual {
+            let _ = optimize_lightmaps_with_preset(&mut sliced.map, req.lighting.lightmap_preset);
+        }
         write_vmf(&sliced.map, &vmf_path)?;
+    } else if req.lighting.lightmap_preset != LightmapQualityPreset::KeepManual {
+        let mut staged = session.map().clone();
+        let _ = optimize_lightmaps_with_preset(&mut staged, req.lighting.lightmap_preset);
+        session.export_vmf_map(&staged, &vmf_path)?;
     } else {
         session.export_vmf(&vmf_path)?;
     }
@@ -471,6 +462,11 @@ pub fn prepare_play_job(
             .unwrap_or_else(|| compile_dir.clone());
         (stage_root, session.map().clone())
     });
+    let pending_foliage_rad = req
+        .lighting
+        .resolve(req.effective_profile())
+        .static_prop_lighting
+        .then(|| build_foliage_rad_text(session.map()));
 
     Ok(PreparedPlayJob {
         vmf_path,
@@ -481,6 +477,7 @@ pub fn prepare_play_job(
         req: req.clone(),
         hotpatch: None,
         pending_stage_63b,
+        pending_foliage_rad,
     })
 }
 
@@ -509,73 +506,4 @@ pub fn execute_play(session: &mut Session, req: &PlayRequest) -> Result<PlaySumm
     let (summary, leak) = job.run_blocking()?;
     apply_play_outcome(session, &summary, leak);
     Ok(summary)
-}
-
-fn map_references_paket_63b_assets(map: &Map) -> bool {
-    if map.world_properties.iter().any(|(k, v)| {
-        k.eq_ignore_ascii_case("detailvbsp") && v.to_ascii_lowercase().contains("detail_omni")
-    }) {
-        return true;
-    }
-    let is_63b_mat = |raw: &str| {
-        let low = raw
-            .trim()
-            .replace('\\', "/")
-            .trim_start_matches('/')
-            .to_ascii_lowercase();
-        low.starts_with("omni_sky/") || low.starts_with("omni_detail/")
-    };
-    map.blocks
-        .iter()
-        .chain(map.entities.iter().flat_map(|e| e.blocks.iter()))
-        .flat_map(|b| b.faces.iter())
-        .any(|f| is_63b_mat(&f.material))
-        || map.entities.iter().any(|e| {
-            e.properties
-                .iter()
-                .any(|(k, v)| k.eq_ignore_ascii_case("material") && is_63b_mat(v))
-        })
-}
-
-fn resolve_play_staging(project_dir: Option<&Path>) -> Result<(PathBuf, String), SessionError> {
-    if let Some(dir) = project_dir {
-        let play_dir = dir.join(LOCAL_DIR).join("play");
-        fs::create_dir_all(&play_dir).map_err(|e| {
-            SessionError::io(
-                format!("create play staging dir `{}`", play_dir.display()),
-                e,
-            )
-        })?;
-        let raw_name = dir
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("omni_map");
-        Ok((play_dir, sanitize_map_name(raw_name)))
-    } else {
-        let seq = PLAY_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let play_dir = env::temp_dir().join(format!("omni_play_{pid}_{seq}"));
-        fs::create_dir_all(&play_dir).map_err(|e| {
-            SessionError::io(format!("create temp play dir `{}`", play_dir.display()), e)
-        })?;
-        Ok((play_dir, format!("omni_preview_{seq}")))
-    }
-}
-
-fn sanitize_map_name(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        let lower = ch.to_ascii_lowercase();
-        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || lower == '_' {
-            out.push(lower);
-        } else if matches!(lower, '-' | ' ' | '.') && !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    let trimmed = out.trim_matches('_');
-    if trimmed.is_empty() {
-        "omni_map".to_owned()
-    } else {
-        trimmed.to_owned()
-    }
 }

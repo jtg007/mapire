@@ -11,6 +11,7 @@ mod hardening_3_2d;
 mod hardening_3_2d_domain;
 mod hill_blockers;
 mod landscape_keeps_objects;
+mod lighting_presets;
 mod map_resize;
 mod mcp_tester_regressions;
 mod overlay_roundtrip;

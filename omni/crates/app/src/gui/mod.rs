@@ -19,6 +19,7 @@ pub mod chrome_sheets;
 mod clipboard;
 mod compile_popover;
 mod compile_popover_42b;
+mod compile_popover_lighting;
 mod context_menu_43a;
 mod cordon_overlay_2d;
 mod dock_cards;

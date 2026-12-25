@@ -21,6 +21,7 @@ pub const SOURCE_MAX_EDICTS: usize = 2_048;
 pub const EMPIRES_MIN_FREE_EDICTS_RECOMMENDED: usize = 1_200;
 pub const HIGH_PVS_VISIBLE_WARNING_PCT: f64 = 55.0;
 pub const HIGH_LUMP_USAGE_WARNING_SHARE: f64 = 0.80;
+pub const HIGH_LIGHTMAP_PASS_WARNING_MB: f64 = 32.0;
 
 /// Source 2013 / Empires entity classes stripped during compile or never occupying a networked
 /// runtime server edict slot (`worldspawn` itself occupies edict 0).
@@ -39,6 +40,8 @@ pub const NON_EDICT_ENTITY_CLASSES: &[&str] = &[
     "light",
     "light_environment",
     "light_spot",
+    "light_projected",
+    "light_directional",
     "info_null",
     "info_no_dynamic_shadow",
     "info_node",
@@ -328,6 +331,15 @@ pub fn build_compile_telemetry(
                 ));
             }
         }
+        let pass_mb = budget.lightmap_max_pass_mb();
+        if pass_mb > HIGH_LIGHTMAP_PASS_WARNING_MB {
+            warnings.push(format!(
+                "Heavy lightmaps: {:.1} MB/pass ({:.1} MB LDR+HDR, ~{} pages) — consider AAA Balanced or 64p Performance lightmap preset to protect FPS & FastDL size.",
+                pass_mb,
+                budget.lightmap_total_mb(),
+                budget.estimated_lightmap_pages(),
+            ));
+        }
     }
 
     let headline = format_telemetry_headline(&vvis, edicts.as_ref(), bsp_budget.as_ref());
@@ -365,16 +377,23 @@ fn format_telemetry_headline(
             ed.used_edicts, ed.max_edicts, ed.free_edicts
         ));
     }
-    if let Some(b) = budget
-        && let Some(peak) = b.usages.iter().max_by(|x, y| x.share.total_cmp(&y.share))
-    {
-        parts.push(format!(
-            "Peak {} {}/{} ({:.0}%)",
-            peak.name,
-            peak.used,
-            peak.limit,
-            peak.share * 100.0
-        ));
+    if let Some(b) = budget {
+        if b.lightmap_ldr_bytes + b.lightmap_hdr_bytes > 0 {
+            parts.push(format!(
+                "LM {:.1} MB (~{}p)",
+                b.lightmap_total_mb(),
+                b.estimated_lightmap_pages()
+            ));
+        }
+        if let Some(peak) = b.usages.iter().max_by(|x, y| x.share.total_cmp(&y.share)) {
+            parts.push(format!(
+                "Peak {} {}/{} ({:.0}%)",
+                peak.name,
+                peak.used,
+                peak.limit,
+                peak.share * 100.0
+            ));
+        }
     }
     parts.join(" · ")
 }

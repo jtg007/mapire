@@ -101,6 +101,7 @@ impl StudioHost {
         self.ui_state.compile_running = false;
         self.ui_state.compile_stage = None;
         self.ui_state.last_play_summary = None;
+        self.ui_state.compile_lightmap_budget_cache = None;
     }
 
     /// Cooperatively cancels the active compiler process tree cleanly (POSIX `kill(-pgid)` /

@@ -9,7 +9,9 @@ use crate::vpk::AssetError;
 pub const BSP_MAGIC: &[u8; 4] = b"VBSP";
 pub const BSP_LUMP_COUNT: usize = 64;
 pub const LUMP_ENTITIES: usize = 0;
+pub const LUMP_LIGHTING: usize = 8;
 pub const LUMP_PAKFILE: usize = 40;
+pub const LUMP_LIGHTING_HDR: usize = 53;
 const BSP_HEADER_SIZE: usize = 8 + BSP_LUMP_COUNT * 16 + 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,11 +35,37 @@ pub struct BspBudgetReport {
     pub version: i32,
     pub usages: Vec<BspLumpUsage>,
     pub pakfile_bytes: usize,
+    #[serde(default)]
+    pub lightmap_ldr_bytes: usize,
+    #[serde(default)]
+    pub lightmap_hdr_bytes: usize,
 }
 
 impl BspBudgetReport {
     pub fn over_limit(&self) -> Vec<&BspLumpUsage> {
         self.usages.iter().filter(|u| u.used > u.limit).collect()
+    }
+
+    /// Combined LDR + HDR baked lightmap lump footprint in MiB.
+    pub fn lightmap_total_mb(&self) -> f64 {
+        (self.lightmap_ldr_bytes + self.lightmap_hdr_bytes) as f64 / (1024.0 * 1024.0)
+    }
+
+    /// Peak single-pass (LDR or HDR) runtime lightmap footprint in MiB.
+    pub fn lightmap_max_pass_mb(&self) -> f64 {
+        self.lightmap_ldr_bytes.max(self.lightmap_hdr_bytes) as f64 / (1024.0 * 1024.0)
+    }
+
+    /// Estimated runtime Source DX9 `1024 × 512` RGBE lightmap atlas pages (`2 MiB` each).
+    pub fn estimated_lightmap_pages(&self) -> u32 {
+        let peak = self.lightmap_ldr_bytes.max(self.lightmap_hdr_bytes);
+        if peak == 0 {
+            0
+        } else {
+            (peak as f64 / omni_map::SOURCE_LIGHTMAP_PAGE_BYTES)
+                .ceil()
+                .max(1.0) as u32
+        }
     }
 }
 
@@ -107,17 +135,21 @@ pub fn analyze_bsp_budget(data: &[u8]) -> Result<BspBudgetReport, AssetError> {
     let (version, lumps) = parse_bsp_header(data)?;
     let mut usages = Vec::with_capacity(BUDGET_SPECS.len() + 1);
 
-    for &(name, lump_idx, rec_bytes, limit) in BUDGET_SPECS {
-        let entry = lumps[lump_idx];
+    let lump_uncompressed_len = |idx: usize| -> usize {
+        let entry = lumps[idx];
         let raw_len = entry.length as usize;
         let slice = &data[entry.offset as usize..(entry.offset as usize + raw_len)];
-        let uncompressed_len = if slice.len() >= 17 && &slice[0..4] == b"LZMA" {
+        if slice.len() >= 17 && &slice[0..4] == b"LZMA" {
             read_u32(slice, 4) as usize
         } else if entry.fourcc > 0 {
             entry.fourcc as usize
         } else {
             raw_len
-        };
+        }
+    };
+
+    for &(name, lump_idx, rec_bytes, limit) in BUDGET_SPECS {
+        let uncompressed_len = lump_uncompressed_len(lump_idx);
         if !uncompressed_len.is_multiple_of(rec_bytes) {
             return Err(AssetError::InvalidFormat(format!(
                 "BSP lump `{name}` length {uncompressed_len} is not a multiple of {rec_bytes}"
@@ -146,6 +178,8 @@ pub fn analyze_bsp_budget(data: &[u8]) -> Result<BspBudgetReport, AssetError> {
         version,
         usages,
         pakfile_bytes: lumps[LUMP_PAKFILE].length as usize,
+        lightmap_ldr_bytes: lump_uncompressed_len(LUMP_LIGHTING),
+        lightmap_hdr_bytes: lump_uncompressed_len(LUMP_LIGHTING_HDR),
     })
 }
 

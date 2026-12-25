@@ -3,8 +3,9 @@ use std::path::PathBuf;
 
 use glam::DVec3;
 use omni_session::{
-    AtmospherePreset, BuildRecipeKind, CustomCompileFlags, EntityCategory, GameLaunchOptions,
-    MaterialCategory, NativeCompileProfile, PlaySummary, PropCategory, ScaleGaugeKind,
+    AtmospherePreset, BuildRecipeKind, CompileLightingOptions, CustomCompileFlags, EntityCategory,
+    GameLaunchOptions, LightmapBudgetEstimate, LightmapQualityPreset, MaterialCategory,
+    NativeCompileProfile, PlaySummary, PropCategory, ScaleGaugeKind,
 };
 use omni_view::{GizmoMode, MeasureReadout};
 
@@ -221,6 +222,8 @@ pub struct EditorUiState {
     pub show_guardian_popover: bool,
     pub show_compile_popover: bool,
     pub compile_profile: NativeCompileProfile,
+    pub compile_lighting: CompileLightingOptions,
+    pub compile_lightmap_budget_cache: Option<(u64, LightmapQualityPreset, LightmapBudgetEstimate)>,
     pub compile_auto_pak: bool,
     pub compile_launch_after: bool,
     pub compile_custom_flags: CustomCompileFlags,
@@ -340,6 +343,8 @@ impl Default for EditorUiState {
             show_guardian_popover: false,
             show_compile_popover: false,
             compile_profile: NativeCompileProfile::Fast,
+            compile_lighting: CompileLightingOptions::default(),
+            compile_lightmap_budget_cache: None,
             compile_auto_pak: true,
             compile_launch_after: true,
             compile_custom_flags: CustomCompileFlags::default(),

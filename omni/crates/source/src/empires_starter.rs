@@ -234,7 +234,8 @@ fn push_atmosphere_and_params(map: &mut Map, atmo: &AtmosphereConfig, sky_top_z:
             .with_property("angles", &atmo.sun_angles)
             .with_property("pitch", &atmo.sun_pitch)
             .with_property("_light", &atmo.sun_light)
-            .with_property("_ambient", &atmo.sun_ambient),
+            .with_property("_ambient", &atmo.sun_ambient)
+            .with_property("SunSpreadAngle", "2.0"),
     );
     map.entities.push(
         Entity::point("starter_fog", "env_fog_controller")

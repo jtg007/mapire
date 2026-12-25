@@ -1,4 +1,4 @@
-use omni_map::{Face, RopeChainSpec, TracktrainSpec, WeatherSpec};
+use omni_map::{Face, LightmapQualityPreset, RopeChainSpec, TracktrainSpec, WeatherSpec};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_WALL_THICKNESS: f64 = 16.0;
@@ -94,6 +94,9 @@ pub enum SurfaceOpKind {
         max_angle_deg: f64,
     },
     OptimizeLightmaps64p,
+    OptimizeLightmapsPreset {
+        preset: LightmapQualityPreset,
+    },
     NodrawHiddenFaces {
         #[serde(default)]
         targets: Vec<String>,

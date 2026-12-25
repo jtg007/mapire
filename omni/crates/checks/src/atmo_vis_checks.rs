@@ -235,7 +235,10 @@ fn check_named_static_light_edict_waste(map: &Map, findings: &mut Vec<CheckFindi
         .iter()
         .filter(|e| {
             let c = e.classname.trim();
-            (c.eq_ignore_ascii_case("light") || c.eq_ignore_ascii_case("light_spot"))
+            (c.eq_ignore_ascii_case("light")
+                || c.eq_ignore_ascii_case("light_spot")
+                || c.eq_ignore_ascii_case("light_projected")
+                || c.eq_ignore_ascii_case("light_directional"))
                 && prop_ci(e, "targetname").is_some()
         })
         .map(|e| e.id.clone())

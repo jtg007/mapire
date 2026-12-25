@@ -113,6 +113,20 @@ impl StudioHost {
                             )
                         }
                     }
+                    SurfaceOpKind::OptimizeLightmapsPreset { preset } => {
+                        let max_lux = compute_max_map_luxels(&sess);
+                        if de {
+                            format!(
+                                "Lightmap-Preset `{}`: {count} Blöcke/Entities angepasst (max {max_lux:.0} Luxel)",
+                                preset.as_str()
+                            )
+                        } else {
+                            format!(
+                                "Lightmap preset `{}`: {count} blocks/entities updated (max {max_lux:.0} luxels)",
+                                preset.as_str()
+                            )
+                        }
+                    }
                     SurfaceOpKind::NodrawHiddenFaces { .. } => {
                         if de {
                             format!("Verdeckte -> Nodraw: {count} Blöcke/Entities aktualisiert")

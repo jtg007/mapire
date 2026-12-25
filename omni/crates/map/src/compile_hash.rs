@@ -15,6 +15,8 @@ const BAKED_COMPILE_ENTITIES: &[&str] = &[
     "prop_static",
     "light",
     "light_spot",
+    "light_projected",
+    "light_directional",
     "light_environment",
     "env_sun",
     "env_cubemap",

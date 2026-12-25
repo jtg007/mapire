@@ -22,6 +22,7 @@ pub mod bzip2_write;
 pub mod compiler;
 pub mod compiler_exec;
 mod compiler_gameinfo;
+pub mod compiler_lighting;
 pub mod compiler_paths;
 pub mod cordon;
 pub mod cubemap_bake;
@@ -117,24 +118,26 @@ pub use bsp_entity_patch::{
 };
 pub use bsp_pak::{
     BSP_LUMP_COUNT, BSP_MAGIC, BspBudgetReport, BspLumpDirEntry, BspLumpUsage, LUMP_ENTITIES,
-    LUMP_PAKFILE, analyze_bsp_budget, list_bsp_pakfile_names, pack_files_into_bsp_bytes,
-    parse_bsp_header, read_bsp_pakfile_entries,
+    LUMP_LIGHTING, LUMP_LIGHTING_HDR, LUMP_PAKFILE, analyze_bsp_budget, list_bsp_pakfile_names,
+    pack_files_into_bsp_bytes, parse_bsp_header, read_bsp_pakfile_entries,
 };
 pub use bsp_telemetry::{
     CompileTelemetryReport, EMPIRES_MIN_FREE_EDICTS_RECOMMENDED, EdictBudgetReport,
-    HIGH_PVS_VISIBLE_WARNING_PCT, NON_EDICT_ENTITY_CLASSES, SOURCE_MAX_EDICTS, VvisMode,
-    VvisTelemetry, analyze_bsp_edict_budget_bytes, analyze_entity_list_edict_budget,
-    build_compile_telemetry, parse_bsp_entities_from_bytes, parse_entity_lump_text,
-    parse_vvis_telemetry,
+    HIGH_LIGHTMAP_PASS_WARNING_MB, HIGH_PVS_VISIBLE_WARNING_PCT, NON_EDICT_ENTITY_CLASSES,
+    SOURCE_MAX_EDICTS, VvisMode, VvisTelemetry, analyze_bsp_edict_budget_bytes,
+    analyze_entity_list_edict_budget, build_compile_telemetry, parse_bsp_entities_from_bytes,
+    parse_entity_lump_text, parse_vvis_telemetry,
 };
 pub use bzip2_write::{compress_file_to_bz2, encode_bzip2, encode_bzip2_level};
 pub use compiler::{
-    CompileCancelToken, CompileProgressEvent, CompileStep, CompilerRuntime, CompilerToolchain,
-    CustomCompileFlags, NativeCompileOptions, NativeCompileOutcome, NativeCompileProfile,
-    build_compile_steps, build_compile_steps_with_flags, build_compile_steps_with_lights,
-    discover_compiler_toolchain, discover_compiler_toolchain_with_override,
-    generate_posix_gameinfo, is_windows_binary, parse_safe_cli_args, prepare_posix_gameinfo_dir,
-    run_native_compile, run_native_compile_streaming, to_wine_windows_path,
+    CompileCancelToken, CompileLightingOptions, CompileProgressEvent, CompileStep, CompilerRuntime,
+    CompilerToolchain, CustomCompileFlags, LightingQualityPreset, NativeCompileOptions,
+    NativeCompileOutcome, NativeCompileProfile, PropIndirectMode, ResolvedLightingOptions,
+    build_compile_steps, build_compile_steps_with_flags, build_compile_steps_with_lighting,
+    build_compile_steps_with_lights, discover_compiler_toolchain,
+    discover_compiler_toolchain_with_override, generate_posix_gameinfo, is_windows_binary,
+    parse_safe_cli_args, prepare_posix_gameinfo_dir, run_native_compile,
+    run_native_compile_streaming, to_wine_windows_path,
 };
 pub use cordon::{CordonSliceOutcome, parse_map_cordon_bounds, slice_map_to_cordon};
 pub use cubemap_bake::{

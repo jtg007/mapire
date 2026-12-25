@@ -12,6 +12,9 @@ pub use crate::compiler_exec::{
     run_native_compile_streaming,
 };
 use crate::compiler_gameinfo::canonical_tool_path;
+pub use crate::compiler_lighting::{
+    CompileLightingOptions, LightingQualityPreset, PropIndirectMode, ResolvedLightingOptions,
+};
 pub use crate::compiler_paths::{
     discover_compiler_toolchain, discover_compiler_toolchain_with_override,
     generate_posix_gameinfo, is_windows_binary, prepare_compile_gameinfo_dir,
@@ -153,9 +156,10 @@ pub struct CompileStep {
 }
 
 /// Options controlling native compilation (`run_native_compile_streaming`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NativeCompileOptions {
     pub profile: NativeCompileProfile,
+    pub lighting: CompileLightingOptions,
     pub custom_flags: CustomCompileFlags,
     pub lights_rad: Option<PathBuf>,
     pub search_roots: Vec<PathBuf>,
@@ -167,6 +171,7 @@ impl Default for NativeCompileOptions {
     fn default() -> Self {
         Self {
             profile: NativeCompileProfile::Fast,
+            lighting: CompileLightingOptions::default(),
             custom_flags: CustomCompileFlags::default(),
             lights_rad: None,
             search_roots: Vec::new(),
@@ -277,6 +282,30 @@ pub fn build_compile_steps_with_options(
     lights_rad: Option<&Path>,
     search_roots: &[PathBuf],
 ) -> Result<Vec<CompileStep>, VbspError> {
+    build_compile_steps_with_lighting(
+        toolchain,
+        vmf_path,
+        game_dir,
+        profile,
+        custom_flags,
+        lights_rad,
+        search_roots,
+        &CompileLightingOptions::default(),
+    )
+}
+
+/// Full compile-step builder supporting selectable baked lighting presets (`vrad++` / stock `vrad`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_compile_steps_with_lighting(
+    toolchain: &CompilerToolchain,
+    vmf_path: &Path,
+    game_dir: &Path,
+    profile: NativeCompileProfile,
+    custom_flags: &CustomCompileFlags,
+    lights_rad: Option<&Path>,
+    search_roots: &[PathBuf],
+    lighting: &CompileLightingOptions,
+) -> Result<Vec<CompileStep>, VbspError> {
     let extra_vbsp = parse_safe_cli_args(&custom_flags.vbsp)
         .map_err(|msg| VbspError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg)))?;
     let extra_vvis = parse_safe_cli_args(&custom_flags.vvis)
@@ -372,29 +401,10 @@ pub fn build_compile_steps_with_options(
         NativeCompileProfile::FinalLdrHdr => &[("vrad_ldr", "-ldr"), ("vrad_hdr", "-hdr")],
         NativeCompileProfile::VbspOnly => &[],
     };
+    let resolved_lighting = lighting.resolve(profile);
     for &(stage, mode_flag) in passes {
         let mut args = vec![mode_flag.to_owned()];
-        if profile == NativeCompileProfile::FinalLdrHdr {
-            args.extend([
-                "-StaticPropPolys".to_owned(),
-                "-StaticPropLighting".to_owned(),
-                "-TextureShadows".to_owned(),
-            ]);
-        }
-        if toolchain.is_plusplus {
-            args.push("-StaticPropIndirectMode".to_owned());
-            args.push("1".to_owned());
-        }
-        // Only pass `-fast` to legacy CPU `vrad.exe`: GPU `vrad++` runs full hemisphere sky
-        // lighting in ~1s, whereas `vrad++ -fast` drops sky ambient on steep cliffs & under trees
-        // leaving pure-black (0,0,0) lightmap holes.
-        if matches!(
-            profile,
-            NativeCompileProfile::Fast | NativeCompileProfile::CordonOnly
-        ) && !toolchain.is_plusplus
-        {
-            args.push("-fast".to_owned());
-        }
+        resolved_lighting.append_vrad_args(&mut args, profile, toolchain.is_plusplus, &extra_vrad);
         if let Some(rad_path) = lights_rad {
             let abs_rad = absolutize_path(rad_path);
             let rad_str = if toolchain.runtime.uses_windows_paths() {

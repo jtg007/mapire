@@ -45,6 +45,8 @@ const PRESERVED_WORLD_KEYS: &[&str] = &[
 const PRESERVED_BAKED_CLASSES: &[&str] = &[
     "light",
     "light_spot",
+    "light_projected",
+    "light_directional",
     "light_environment",
     "info_overlay_accessor",
     "env_sun",

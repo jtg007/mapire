@@ -30,6 +30,8 @@ pub const NON_EDICT_ENTITY_CLASSES: &[&str] = &[
     "light",
     "light_environment",
     "light_spot",
+    "light_projected",
+    "light_directional",
     "info_null",
     "info_no_dynamic_shadow",
     "info_node",
