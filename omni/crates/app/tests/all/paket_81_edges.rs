@@ -5,7 +5,7 @@
 //!
 //! Ortho Chalk padding & brush-entity AABB dedup live as unit tests in `tools_chalk_81` & `host_actions_81`.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -14,7 +14,7 @@ use omni_mcp::{LocalSessionBackend, McpBackend, ToolRequest};
 use omni_session::Session;
 use serde_json::json;
 
-static CATALOG_LOCK: Mutex<()> = Mutex::new(());
+use crate::CATALOG_LOCK;
 type HostState = (StudioHost, Option<egui::TextureHandle>, UiFrameMetrics);
 
 fn make_harness(

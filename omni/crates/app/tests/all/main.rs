@@ -1,0 +1,51 @@
+// Consolidated integration test binary for `omni-app` (avoids linking 45 separate executables).
+
+pub(crate) static CATALOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+mod hut_common;
+
+mod asset_picker_placement;
+mod compile_popover_3_3;
+mod custom_skybox_shortcut;
+mod file_dialogs_and_dnd;
+mod ground_brush;
+mod hardening_3_2d_app;
+mod hybrid_gizmo_grounding;
+mod images_and_keyboard_editing;
+mod insert_place;
+mod landscape_props;
+mod live_mouse_editing;
+mod mcp_stdio;
+mod onboarding_ux_3_2c;
+mod paket_42a_acceptance;
+mod paket_42a_smartedit;
+mod paket_42b_acceptance;
+mod paket_42b_hardening;
+mod paket_43a_acceptance;
+mod paket_43a_hardening;
+mod paket_43b_acceptance;
+mod paket_43b_particles_app;
+mod paket_4a_acceptance;
+mod paket_4a_csg_ui;
+mod paket_4b_acceptance;
+mod paket_4c_acceptance;
+mod paket_51a_acceptance;
+mod paket_51b_acceptance;
+mod paket_52_acceptance;
+mod paket_53_acceptance;
+mod paket_61a_acceptance;
+mod paket_61b_acceptance;
+mod paket_62_acceptance;
+mod paket_63a_acceptance;
+mod paket_63b_acceptance;
+mod paket_72_acceptance;
+mod paket_73_acceptance;
+mod paket_81_acceptance;
+mod paket_81_edges;
+mod playtest_tool_visibility;
+mod river_brush;
+mod starter_selection;
+mod stufe1_acceptance;
+mod stufe2_hut_acceptance;
+mod ui_chrome_kittest;
+mod world_3d_visual_qa;

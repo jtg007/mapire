@@ -1,4 +1,4 @@
-mod hut_common;
+use super::hut_common;
 
 use std::collections::BTreeSet;
 use std::io::BufReader;

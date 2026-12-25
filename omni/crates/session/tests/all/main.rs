@@ -1,0 +1,44 @@
+// Consolidated integration test binary for `omni-session` (avoids linking 40 separate executables).
+
+pub(crate) static CATALOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+mod atmosphere_skybox_preserve;
+mod boundary_wall;
+mod empires_facade;
+mod flat_floor;
+mod flat_ground;
+mod hardening_3_2d;
+mod hardening_3_2d_domain;
+mod hill_blockers;
+mod landscape_keeps_objects;
+mod map_resize;
+mod mcp_tester_regressions;
+mod overlay_roundtrip;
+mod paket_42a;
+mod paket_42b;
+mod paket_43a;
+mod paket_43b;
+mod paket_43b_particles;
+mod paket_4a;
+mod paket_4b;
+mod paket_4c;
+mod paket_51a_terrain_storage;
+mod paket_51b_cave_vbsp;
+mod paket_51b_session;
+mod paket_52_session;
+mod paket_53_session;
+mod paket_61a_session;
+mod paket_61b_session;
+mod paket_62_session;
+mod paket_63a_session;
+mod paket_63b_session;
+mod paket_71a_session;
+mod paket_71b_session;
+mod paket_72_playtest_session;
+mod paket_73_session;
+mod paket_81_session;
+mod prerelease_qa_regressions;
+mod session_tests;
+mod starter_maps;
+mod umzug_pipeline;
+mod vmf_companions;

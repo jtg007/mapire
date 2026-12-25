@@ -11,7 +11,7 @@
 //! - Autonomous Agent Loop with real `ViewLookProvider` (skipping GPU render only on `NoGpuAdapter`
 //!   / headless Wine environments).
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -30,7 +30,7 @@ use serde_json::json;
 
 const BANNED_GLYPHS: &[char] = &['▾', '→', '≥', '≤', '◀', '▶', '⚠', '↺', '×'];
 const EXPECTED_REST_CONTROLS: usize = 25;
-static CATALOG_LOCK: Mutex<()> = Mutex::new(());
+use crate::CATALOG_LOCK;
 type HostState = (StudioHost, Option<egui::TextureHandle>, UiFrameMetrics);
 
 fn make_harness(

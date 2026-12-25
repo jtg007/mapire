@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use omni_session::{
@@ -22,7 +21,7 @@ use omni_session::{
 };
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-static CATALOG_LOCK: Mutex<()> = Mutex::new(());
+use crate::CATALOG_LOCK;
 
 struct TempDir(PathBuf);
 impl TempDir {

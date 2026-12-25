@@ -481,12 +481,19 @@ mod tests {
         .expect("steps");
 
         assert_eq!(steps.len(), 4);
-        assert!(
-            steps[0]
-                .args
-                .iter()
-                .any(|a| a == r"Z:\games\Empires\empires")
+        assert_eq!(
+            to_wine_windows_path(Path::new("/games/Empires/empires")),
+            r"Z:\games\Empires\empires"
         );
+        // On POSIX hosts `/games/Empires/empires` is absolute and maps to `Z:\games\Empires\empires`;
+        // on Windows hosts a drive-less root path is resolved against the current drive letter.
+        assert!(steps[0].args.iter().any(|a| {
+            if cfg!(windows) {
+                a.ends_with(r":\games\Empires\empires")
+            } else {
+                a == r"Z:\games\Empires\empires"
+            }
+        }));
         assert!(steps[0].args.iter().any(|a| a == "-threads"));
         assert_eq!(
             steps[0].args.last().map(String::as_str),

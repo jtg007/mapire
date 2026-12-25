@@ -41,11 +41,11 @@ jobs:
           cache-on-failure: "true"
           save-if: "true"
       # Software graphics driver: the runner has no graphics card. Windows brings its own (WARP).
-      - name: Install a software Vulkan driver
+      - name: Install software Vulkan driver and fast linker
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libxkbcommon0 libwayland-client0
+          sudo apt-get install -y --no-install-recommends lld mesa-vulkan-drivers libxkbcommon0 libwayland-client0
       - uses: taiki-e/install-action@nextest
       - name: Architecture, line limits, format, lints
         run: cargo xtask quick -p xtask
@@ -55,10 +55,12 @@ jobs:
       # limits are off. "cargo xtask check" on a computer with the game runs everything.
       - name: Tests
         env:
-          RUSTFLAGS: '--cfg ci'
-        run: |
-          cargo nextest run --workspace --locked --no-fail-fast
-          cargo test --workspace --doc --locked
+          RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld --cfg ci' || '--cfg ci' }}
+        run: cargo nextest run --workspace --locked --no-fail-fast
+      - name: Doc tests
+        env:
+          RUSTFLAGS: ${{ runner.os == 'Linux' && '-C link-arg=-fuse-ld=lld --cfg ci' || '--cfg ci' }}
+        run: cargo test --workspace --doc --locked
 
   package:
     name: Package (${{ matrix.system }})

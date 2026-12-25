@@ -49,8 +49,21 @@ winit = "0.30"
 panic = "unwind"
 debug = 0
 
-# Terrain shaping is pure number crunching; without optimization every test map takes seconds.
+# Optimize dependencies and heavy domain crates in dev/test so CI software-Vulkan
+# and terrain/geometry tests run fast (compiled once and cached).
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.dev.package.omni-terrain]
+opt-level = 2
+
+[profile.dev.package.omni-checks]
+opt-level = 2
+
+[profile.dev.package.omni-map]
+opt-level = 2
+
+[profile.dev.package.omni-view]
 opt-level = 2
 
 [profile.test]

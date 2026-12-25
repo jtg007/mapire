@@ -13,7 +13,7 @@
 
 use std::fs;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui_kittest::Harness;
@@ -32,7 +32,7 @@ use omni_session::{
 
 const BANNED_GLYPHS: &[char] = &['▾', '→', '≥', '≤', '◀', '▶', '⚠', '↺', '×'];
 const EXPECTED_REST_CONTROLS: usize = 25;
-static CATALOG_LOCK: Mutex<()> = Mutex::new(());
+use crate::CATALOG_LOCK;
 type HostState = (StudioHost, Option<egui::TextureHandle>, UiFrameMetrics);
 
 fn r73<'a>(h: &'a Harness<'_, HostState>) -> &'a Rescue73State {
