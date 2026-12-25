@@ -1,14 +1,9 @@
-name: CI & Desktop Releases
+name: Legacy Mapire 2 (Python CI & Releases)
 
 on:
   push:
-    branches: [main, master]
-    paths-ignore: ['omni/**', '.github/workflows/omni.yml']
     tags:
-      - 'v[0-2].*' # v3 is built by omni.yml
-  pull_request:
-    branches: [main, master]
-    paths-ignore: ['omni/**', '.github/workflows/omni.yml']
+      - 'v[0-2].*' # Legacy v2 releases only; Mapire 3 uses omni.yml
   workflow_dispatch:
 
 concurrency:
