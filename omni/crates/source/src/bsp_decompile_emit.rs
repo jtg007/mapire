@@ -132,14 +132,10 @@ pub(crate) fn emit_overlays(
         ent.properties.insert("EndV".to_owned(), fmt_f(ov.v_max));
         ent.properties
             .insert("RenderOrder".to_owned(), ov.render_order.to_string());
-        for i in 0..4 {
+        for (i, uv) in ov.uv_points.iter().enumerate() {
             ent.properties.insert(
                 format!("uv{i}"),
-                format!(
-                    "{} {} 0",
-                    fmt_f(ov.uv_points[i][0]),
-                    fmt_f(ov.uv_points[i][1])
-                ),
+                format!("{} {} 0", fmt_f(uv[0]), fmt_f(uv[1])),
             );
         }
         map.entities.push(ent);

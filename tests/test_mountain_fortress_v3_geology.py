@@ -343,14 +343,20 @@ def test_bare_terrain_vmf_seams_splatting_entities_and_guardians(four_tier_bundl
     doc = four_tier_bundle["doc"]
     vmf_path = four_tier_bundle["vmf_path"]
 
-    # 1. Exact 0.0 HU displacement seams + physical splatting (ice, roads, steep rock)
+    # 1. Exact 0.0 HU displacement seams + physical splatting (ice/rock, roads, steep rock)
+    from source.alpine_env_pack import is_alpine_moon_env_available
+
     disp_count, max_seam, mat_counts, steep_alphas = _measure_displacement_seam_error(doc)
     assert disp_count == 1024
     assert max_seam <= 1e-3, f"Displacement seam crack detected: {max_seam:.4f} HU"
-    assert mat_counts.get(ALPINE_MOON_GLACIER_ICE_MATERIAL.lower(), 0) >= 6, (
-        f"Expected >= 6 glacier-ice tiles on Tier 0 floor, got {mat_counts}"
-    )
-    assert any("blend_alpine_snow_road_01" in m for m in mat_counts), f"Missing alpine road blend in {mat_counts}"
+    if is_alpine_moon_env_available():
+        assert mat_counts.get(ALPINE_MOON_GLACIER_ICE_MATERIAL.lower(), 0) >= 6, (
+            f"Expected >= 6 glacier-ice tiles on Tier 0 floor, got {mat_counts}"
+        )
+        assert any("blend_alpine_snow_road_01" in m for m in mat_counts), f"Missing alpine road blend in {mat_counts}"
+    else:
+        assert any("blend_alpine_snow_rock_seamless" in m for m in mat_counts), f"Missing alpine rock blend in {mat_counts}"
+        assert any("blend_alpine_snow_road_seamless" in m for m in mat_counts), f"Missing alpine road blend in {mat_counts}"
     assert steep_alphas and float(np.median(steep_alphas)) >= 200.0, (
         f"Steep walls >34° should expose alpine_slate_01 rock (median alpha={np.median(steep_alphas):.1f})"
     )

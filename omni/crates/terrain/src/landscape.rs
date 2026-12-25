@@ -251,9 +251,9 @@ fn shape_landscape(
     let pockets = apply_prefab_pockets(&mut hf, &cfg.pockets);
     if let Some(z) = cfg.rim_z {
         let (w, h) = (hf.width, hf.height);
-        for i in 0..w * h {
+        for (i, slot) in hf.heights.iter_mut().enumerate().take(w * h) {
             if i % w == 0 || i % w == w - 1 || i / w == 0 || i / w == h - 1 {
-                hf.heights[i] = z;
+                *slot = z;
             }
         }
     }

@@ -429,9 +429,18 @@ def test_wide_font_header_preserves_zero_jump_and_unclipped_overflow_at_1440x860
 
         # In a wide desktop viewport at standard theme, all 3D controls expand back inline cleanly
         apply_theme(app, force=True)
+        win.ensurePolished()
+        vp.header_bar.ensurePolished()
+        app.processEvents()
         win.resize(2400, 860)
         app.processEvents()
-        assert not vp._header_overflow.overflow_button.isVisibleTo(vp.header_bar)
+        vp._header_overflow.relayout(refresh_polish=True)
+        app.processEvents()
+        assert not vp._header_overflow.overflow_button.isVisibleTo(vp.header_bar), (
+            f"Unexpected overflow at 2400x860: win_w={win.width()} hdr_w={vp.header_bar.width()} "
+            f"nat_w={vp._header_overflow._natural_header_width()} "
+            f"tucked={[type(e.widget).__name__ for e in vp._header_overflow.tucked_entries]}"
+        )
         assert vp.playtest_bar.vehicle_button.isVisibleTo(vp.header_bar)
         assert vp.snap_button.isVisibleTo(vp.header_bar)
     finally:

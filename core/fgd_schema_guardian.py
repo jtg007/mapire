@@ -177,12 +177,13 @@ def _check_io_connections(
         target_classes = targetname_to_classes.get(tgt)
         if not target_classes:
             continue
-        # Only warn when ALL matching target entities have known FGD schemas lacking this input.
+        # Only warn when ALL matching target entities have parsed FGD input schemas
+        # lacking this input (builtin metadata fallbacks carry empty inputs=()).
         schemas: list[FgdEntitySchema] = []
         all_known = True
         for tc in sorted(target_classes):
             sc = catalog.get_entity(tc)
-            if sc is None:
+            if sc is None or not sc.inputs:
                 all_known = False
                 break
             schemas.append(sc)

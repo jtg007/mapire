@@ -303,8 +303,19 @@ class ViewportHeaderOverflowController(QObject):
             QEvent.Type.FontChange,
             QEvent.Type.StyleChange,
         ):
-            self.relayout()
+            self.relayout(
+                refresh_polish=event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange)
+            )
         return super().eventFilter(watched, event)
+
+    @staticmethod
+    def _ensure_polished_recursive(widget: QWidget) -> None:
+        widget.ensurePolished()
+        for child in widget.findChildren(QWidget):
+            child.ensurePolished()
+        lay = widget.layout()
+        if isinstance(lay, QLayout):
+            lay.invalidate()
 
     def _entry_priority(self, entry: HeaderOverflowEntry) -> int:
         return int(entry.priority()) if callable(entry.priority) else int(entry.priority)
@@ -359,7 +370,7 @@ class ViewportHeaderOverflowController(QObject):
             hdr_lay.invalidate()
             hdr_lay.activate()
 
-    def relayout(self) -> None:
+    def relayout(self, *, refresh_polish: bool = False) -> None:
         if self._updating:
             return
         header = self._header_bar
@@ -367,11 +378,16 @@ class ViewportHeaderOverflowController(QObject):
             return
         self._updating = True
         try:
+            if refresh_polish:
+                self._ensure_polished_recursive(header)
             desired: list[tuple[int, HeaderOverflowEntry]] = []
             for idx, entry in enumerate(self._entries):
                 want = bool(entry.should_show())
+                was_hidden = entry.widget.isHidden()
                 entry.widget.setVisible(want)
                 if want:
+                    if was_hidden or refresh_polish:
+                        self._ensure_polished_recursive(entry.widget)
                     desired.append((idx, entry))
             self.overflow_button.setVisible(False)
             self._sync_companions()

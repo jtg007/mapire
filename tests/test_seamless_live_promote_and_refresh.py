@@ -466,9 +466,12 @@ def test_clean_canvas_24576_sealed_zero_auto_dressing_1024_power3_displacements(
     assert str(tmp_path / "saves") in str(vmf_path)
 
     # Raw VMF inspection: exact 1,024 playable Power-3 displacements (+ 3D skybox Power-3 ring),
-    # 0 prop_static, 0 info_overlay, valid skybox & entities.
+    # 0 prop_static, 0 info_overlay, valid skybox & entities (external pack or stock fallback).
+    from source.alpine_env_pack import is_alpine_moon_env_available
+
     info = _inspect_raw_vmf(vmf_path)
-    assert info["world_props"].get("skyname") == "mapire_alpine_moon"
+    expected_sky = "mapire_alpine_moon" if is_alpine_moon_env_available() else "empsky_overcast1"
+    assert info["world_props"].get("skyname") == expected_sky
     assert len(info["playable_disp_powers"]) == 1024
     assert all(p == 3 for p in info["playable_disp_powers"])
     assert len(info["skybox_disp_powers"]) > 0
