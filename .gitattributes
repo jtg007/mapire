@@ -65,8 +65,10 @@ tools/** linguist-vendored
 tests/** linguist-vendored
 native/** linguist-vendored
 packaging/** linguist-vendored
+config/** linguist-vendored
 build_exe.py linguist-vendored
 build_appimage.py linguist-vendored
+mapire.spec linguist-vendored
 terrain.sh linguist-vendored
 terrain.ps1 linguist-vendored
 mapire.bat linguist-vendored
