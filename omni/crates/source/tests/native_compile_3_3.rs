@@ -411,6 +411,9 @@ fn empires_launch_options_build_display_mode_resolution_steam_and_reject_injecti
     let game_dir = empires_root.join("empires");
     fs::create_dir_all(&game_dir).unwrap();
     fs::write(empires_root.join("hl2.exe"), b"MZ").unwrap();
+    // On Linux runners without Wine installed, `try_direct` needs a native launcher (`hl2.sh`)
+    // so it does not fall back to `xdg-open steam://rungameid/...`.
+    fs::write(empires_root.join("hl2.sh"), b"#!/bin/sh\n").unwrap();
 
     let borderless = build_launch_plan_with_options(
         &game_dir,

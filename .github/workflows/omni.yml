@@ -38,12 +38,15 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: omni
+          cache-on-failure: "true"
+          save-if: "true"
       # Software graphics driver: the runner has no graphics card. Windows brings its own (WARP).
       - name: Install a software Vulkan driver
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libxkbcommon0 libwayland-client0
+      - uses: taiki-e/install-action@nextest
       - name: Architecture, line limits, format, lints
         run: cargo xtask quick -p xtask
       - name: Lints
@@ -53,11 +56,12 @@ jobs:
       - name: Tests
         env:
           RUSTFLAGS: '--cfg ci'
-        run: cargo test --workspace --locked
+        run: |
+          cargo nextest run --workspace --locked --no-fail-fast
+          cargo test --workspace --doc --locked
 
   package:
     name: Package (${{ matrix.system }})
-    needs: test
     if: startsWith(github.ref, 'refs/tags/v3.') || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -74,6 +78,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: omni
+          cache-on-failure: "true"
+          save-if: "true"
       - name: Build the folder that is shipped
         run: cargo xtask dist
       - name: Read the version
@@ -170,7 +176,7 @@ jobs:
   # A tag like v3.0.0 prepares a release. It stays a draft until someone publishes it on GitHub.
   release:
     name: Draft release
-    needs: package
+    needs: [test, package]
     if: startsWith(github.ref, 'refs/tags/v3.')
     runs-on: ubuntu-latest
     permissions:
