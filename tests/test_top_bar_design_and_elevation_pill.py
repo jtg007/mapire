@@ -427,17 +427,19 @@ def test_wide_font_header_preserves_zero_jump_and_unclipped_overflow_at_1440x860
         vp._header_overflow._rebuild_overflow_menu()
         assert len(vp._header_overflow.overflow_menu.actions()) >= 1
 
-        # In a wide desktop viewport at standard theme, all 3D controls expand back inline cleanly
+        # In a wide desktop viewport at standard theme, all 3D controls expand back inline cleanly.
+        # Use 3000 px so even headless Windows offscreen fallback fonts (~1.65x wider than Segoe UI)
+        # clear the full header including the ortho/grid strip and Z-cutaway button.
         apply_theme(app, force=True)
         win.ensurePolished()
         vp.header_bar.ensurePolished()
         app.processEvents()
-        win.resize(2400, 860)
+        win.resize(3000, 860)
         app.processEvents()
         vp._header_overflow.relayout(refresh_polish=True)
         app.processEvents()
         assert not vp._header_overflow.overflow_button.isVisibleTo(vp.header_bar), (
-            f"Unexpected overflow at 2400x860: win_w={win.width()} hdr_w={vp.header_bar.width()} "
+            f"Unexpected overflow at 3000x860: win_w={win.width()} hdr_w={vp.header_bar.width()} "
             f"nat_w={vp._header_overflow._natural_header_width()} "
             f"tucked={[type(e.widget).__name__ for e in vp._header_overflow.tucked_entries]}"
         )
