@@ -14,16 +14,106 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Share a concurrency group between branch and tag pushes on the same commit so pushing
+  # main + v3.* together never runs Tests twice. Only tag pushes (and PR updates) cancel
+  # an in-progress run in the group, so a branch push can never cancel a release tag build.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number)) || (github.event_name == 'workflow_dispatch' && format('dispatch-{0}', github.run_id)) || format('sha-{0}', github.sha) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/tags/v3.') }}
 
 defaults:
   run:
     working-directory: omni
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: read
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      run_tests: ${{ steps.decide.outputs.run_tests }}
+      run_package: ${{ steps.decide.outputs.run_package }}
+      run_release: ${{ steps.decide.outputs.run_release }}
+    steps:
+      - name: Decide jobs for this ref
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          is_tag=false
+          if [[ "${GITHUB_REF}" == refs/tags/v3.* ]]; then
+            is_tag=true
+          fi
+
+          run_tests=true
+          run_package=false
+          run_release=false
+          reason="Run full test matrix."
+
+          if [[ "$is_tag" == "true" ]]; then
+            run_package=true
+            run_release=true
+            reason="Tag ${GITHUB_REF_NAME}: run tests, packaging, and draft release."
+
+            # If both CI test jobs already passed on this exact commit SHA, skip re-running them.
+            if checks_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?per_page=100" 2>/dev/null)"; then
+              already_passed="$(printf '%s' "$checks_json" | jq -r '
+                [.[].check_runs[]] as $runs
+                | ["Tests (ubuntu-22.04)", "Tests (windows-latest)"]
+                | all(
+                    . as $name
+                    | ($runs
+                        | map(select(
+                            .name == $name
+                            and .app.slug == "github-actions"
+                            and .status == "completed"
+                            and (.conclusion == "success" or .conclusion == "failure" or .conclusion == "timed_out")
+                          ))
+                        | sort_by(.id)
+                        | last
+                      ) as $last
+                    | ($last != null and $last.conclusion == "success")
+                  )
+              ' || echo false)"
+              if [[ "$already_passed" == "true" ]]; then
+                run_tests=false
+                reason="Tag ${GITHUB_REF_NAME}: both Tests (ubuntu-22.04) and Tests (windows-latest) already passed on ${GITHUB_SHA}; skipping duplicate test run."
+              fi
+            fi
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            run_package=true
+            reason="Manual dispatch: run tests and packaging."
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "branch" ]]; then
+            # If this exact commit is tagged with v3.*, the tag workflow handles tests + packaging + release.
+            if tags_on_sha="$(
+              git -c 'credential.helper=!f() { echo username=x-access-token; echo password=$GH_TOKEN; }; f' \
+                ls-remote --tags "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git" 'refs/tags/v3.*' 2>/dev/null \
+                | awk -v sha="${GITHUB_SHA}" '$1 == sha { print $2 }'
+            )"; then
+              if [[ -n "$tags_on_sha" ]]; then
+                run_tests=false
+                reason="Commit ${GITHUB_SHA} is tagged (${tags_on_sha//$'\n'/, }); skipping duplicate branch run."
+              fi
+            fi
+          fi
+
+          echo "$reason"
+          echo "$reason" >> "$GITHUB_STEP_SUMMARY"
+          echo "run_tests=$run_tests" >> "$GITHUB_OUTPUT"
+          echo "run_package=$run_package" >> "$GITHUB_OUTPUT"
+          echo "run_release=$run_release" >> "$GITHUB_OUTPUT"
+
   test:
     name: Tests (${{ matrix.os }})
+    needs: [plan]
+    if: needs.plan.outputs.run_tests == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -64,7 +154,8 @@ jobs:
 
   package:
     name: Package (${{ matrix.system }})
-    if: startsWith(github.ref, 'refs/tags/v3.') || github.event_name == 'workflow_dispatch'
+    needs: [plan]
+    if: needs.plan.outputs.run_package == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -178,8 +269,13 @@ jobs:
   # A tag like v3.0.0 prepares a release. It stays a draft until someone publishes it on GitHub.
   release:
     name: Draft release
-    needs: [test, package]
-    if: startsWith(github.ref, 'refs/tags/v3.')
+    needs: [plan, test, package]
+    if: >-
+      !cancelled() &&
+      needs.plan.result == 'success' &&
+      needs.plan.outputs.run_release == 'true' &&
+      (needs.test.result == 'success' || (needs.test.result == 'skipped' && needs.plan.outputs.run_tests == 'false')) &&
+      needs.package.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
