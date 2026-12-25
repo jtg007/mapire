@@ -60,7 +60,7 @@ jobs:
           if [[ "$is_tag" == "true" ]]; then
             run_package=true
             run_release=true
-            reason="Tag ${GITHUB_REF_NAME}: run tests, packaging, and draft release."
+            reason="Tag ${GITHUB_REF_NAME}: run tests, packaging, and release."
 
             # If both CI test jobs already passed on this exact commit SHA, skip re-running them.
             if checks_json="$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?per_page=100" 2>/dev/null)"; then
@@ -266,9 +266,9 @@ jobs:
             omni/target/dist/*.AppImage
             omni/target/dist/*.tar.gz
 
-  # A tag like v3.0.0 prepares a release. It stays a draft until someone publishes it on GitHub.
+  # A tag like v3.0.0-beta.3 publishes the release automatically and marks it as Latest.
   release:
-    name: Draft release
+    name: Publish release
     needs: [plan, test, package]
     if: >-
       !cancelled() &&
@@ -287,15 +287,11 @@ jobs:
         with:
           path: files
           merge-multiple: true
-      - name: Create the draft
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd files
           sha256sum * > SHA256SUMS.txt
-          prerelease_flag=()
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            prerelease_flag=(--prerelease)
-          fi
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft "${prerelease_flag[@]}" --title "Mapire ${GITHUB_REF_NAME#v}" --generate-notes ./*
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --latest --title "Mapire ${GITHUB_REF_NAME#v}" --generate-notes ./*
